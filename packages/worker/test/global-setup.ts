@@ -100,6 +100,8 @@ export async function startRedisContainer(): Promise<IsolatedRedis | null> {
     'create',
     '--name',
     name,
+    '--label',
+    'agentport.test.ephemeral=1',
     '--pull=never',
     '-p',
     '127.0.0.1::6379',

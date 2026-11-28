@@ -1,9 +1,9 @@
-import { existsSync } from 'node:fs';
 import { BACKEND_DIST_PACKAGES, ensureDistFresh } from './check-dist-fresh.js';
+import { loadTestEnv } from './test-env.js';
 
 const root = Bun.fileURLToPath(new URL('..', import.meta.url));
 process.chdir(root);
-if (existsSync('.env')) process.loadEnvFile('.env');
+loadTestEnv(root);
 
 const rawArgs = process.argv.slice(2);
 const autoBuild = rawArgs.includes('--auto-build');

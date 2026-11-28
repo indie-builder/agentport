@@ -307,7 +307,14 @@ const isScriptsTestTriggerFile = (file: string): boolean =>
   file.startsWith('scripts/check-ratchets') ||
   file.startsWith('scripts/check-dist-fresh') ||
   file.startsWith('scripts/check-db-migrations') ||
+  file.startsWith('scripts/test-env') ||
   file.startsWith('scripts/baselines/');
+
+const BACKEND_TEST_ENTRYPOINT_FILES = new Set([
+  'scripts/test-backend.ts',
+  'scripts/test-backend-sharded.ts',
+  'scripts/test-env.ts',
+]);
 
 const isJsOrTsFile = (file: string): boolean => /\.(?:[cm]?[jt]sx?)$/.test(file);
 
@@ -382,7 +389,10 @@ export const planCi = (input: CiPlanInput): CiPlan => {
   const typecheckActive =
     fullRun || anyPackageAffected || dbMigrationActive || (openuiCheckActive && !options.fast);
   const testSupportChanged = changedFiles.some((file) => file.startsWith('tests/support/'));
-  const testActive = fullRun || anyBackendAffected || testSupportChanged;
+  const backendTestEntryChanged = changedFiles.some((file) =>
+    BACKEND_TEST_ENTRYPOINT_FILES.has(file),
+  );
+  const testActive = fullRun || anyBackendAffected || testSupportChanged || backendTestEntryChanged;
   const testEnabled = testActive && !options.fast;
 
   const stages: PlannedStage[] = [
@@ -524,6 +534,7 @@ export const planCi = (input: CiPlanInput): CiPlan => {
         './check-ratchets.test.ts',
         './check-dist-fresh.test.ts',
         './check-db-migrations.test.ts',
+        './test-env.test.ts',
       ],
       fullRun || changedFiles.some(isScriptsTestTriggerFile),
     ),

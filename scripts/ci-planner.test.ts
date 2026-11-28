@@ -467,6 +467,7 @@ describe('planCi', () => {
       './check-ratchets.test.ts',
       './check-dist-fresh.test.ts',
       './check-db-migrations.test.ts',
+      './test-env.test.ts',
     ]);
 
     const linesPlan = planCi({
@@ -483,6 +484,21 @@ describe('planCi', () => {
       changedFiles: ['scripts/check-dist-fresh.ts'],
     });
     expect(byName(distFreshPlan).get('scripts:test')?.enabled).toBe(true);
+
+    const testEnvPlan = planCi({
+      options: parseCiArgs(['--changed']),
+      changedFiles: ['scripts/test-env.ts'],
+    });
+    expect(byName(testEnvPlan).get('scripts:test')?.enabled).toBe(true);
+    expect(byName(testEnvPlan).get('test')?.enabled).toBe(true);
+
+    for (const file of ['scripts/test-backend.ts', 'scripts/test-backend-sharded.ts']) {
+      const backendEntryPlan = planCi({
+        options: parseCiArgs(['--changed']),
+        changedFiles: [file],
+      });
+      expect(byName(backendEntryPlan).get('test')?.enabled).toBe(true);
+    }
   });
 
   test('includes audit:high only when --security is passed and keeps it enabled in --fast', () => {
