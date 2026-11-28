@@ -35,7 +35,9 @@
     "msgpackr-extract"
   ],
   "overrides": {
+    "@esbuild-kit/core-utils>esbuild": "0.25.12",
     "@hono/node-server": "2.1.11",
+    "@openuidev/react-headless>@ag-ui/core": "1.0.5",
     "body-parser": "2.4.0",
     "fast-uri": "3.1.9",
     "hono": "4.13.23",
@@ -73,6 +75,7 @@
     "openui:meta": "bun scripts/generate-openui-meta.mjs",
     "openui:spec": "bun scripts/generate-openui-meta.mjs && openui generate packages/web/src/openui/library.tsx --spec --out packages/core/src/generated/openui.spec.json --no-telemetry",
     "test": "bun scripts/test-backend.ts",
+    "test:clean": "bun scripts/cleanup-test-infra.ts",
     "test:sharded": "bun scripts/test-backend-sharded.ts",
     "test:web": "bun scripts/test-web.ts",
     "test:watch": "bun scripts/test-backend.ts --watch",
