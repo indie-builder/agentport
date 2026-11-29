@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { resolveEnvFile } from './test-env.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const LOG_DIR = join(ROOT, '.visual', 'logs');
@@ -151,24 +152,19 @@ function parseArgs(argv) {
 }
 
 function readDotEnv() {
-  const path = join(ROOT, '.env');
-  if (!existsSync(path))
-    fail(`缺少 ${path}：需要 ADMIN_USER、ADMIN_PASSWORD，隔离模式还需要 DATABASE_URL`);
+  const path = resolveEnvFile(ROOT);
+  if (!path)
+    fail(
+      `缺少 .env（已检查 ${ROOT} 与主 checkout 回落）：需要 ADMIN_USER、ADMIN_PASSWORD，隔离模式还需要 DATABASE_URL`,
+    );
   const env = {};
   for (const raw of readFileSync(path, 'utf8').split('\n')) {
     const line = raw.trim();
-    if (!line || line.startsWith('#')) continue;
-    const eq = line.indexOf('=');
+    const eq = line && !line.startsWith('#') ? line.indexOf('=') : -1;
     if (eq === -1) continue;
     const key = line.slice(0, eq).trim();
-    let value = line.slice(eq + 1).trim();
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
-      value = value.slice(1, -1);
-    }
-    env[key] = value;
+    const value = line.slice(eq + 1).trim();
+    env[key] = /^(['"]).*\1$/.test(value) ? value.slice(1, -1) : value;
   }
   for (const key of ['ADMIN_USER', 'ADMIN_PASSWORD']) {
     if (process.env[key]) env[key] = process.env[key];
@@ -204,6 +200,8 @@ async function startRedis(state) {
       'create',
       '--name',
       name,
+      '--label',
+      'agentport.test.ephemeral=1',
       '--pull=never',
       '-p',
       '127.0.0.1::6379',

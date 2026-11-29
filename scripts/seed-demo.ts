@@ -1,4 +1,3 @@
-import { existsSync } from 'node:fs';
 import { createDb, platformBootstrap, repo } from '@agentport/db';
 import { eq } from 'drizzle-orm';
 import { seedActivity } from './seed/activity.js';
@@ -7,9 +6,10 @@ import { seedChannels } from './seed/channels.js';
 import { seedKnowledge } from './seed/knowledge.js';
 import { seedOps } from './seed/ops.js';
 import type { DemoCatalog, SeedContext } from './seed/types.js';
+import { loadTestEnv } from './test-env.js';
 
-const envPath = Bun.fileURLToPath(new URL('../.env', import.meta.url));
-if (existsSync(envPath)) process.loadEnvFile(envPath);
+const root = Bun.fileURLToPath(new URL('..', import.meta.url));
+loadTestEnv(root);
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) {

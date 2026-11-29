@@ -68,7 +68,7 @@
   "packages/worker/test/session-sandboxes.test.ts": 1699,
   "scripts/check-project-contract.test.ts": 1682,
   "scripts/e2e-channel.ts": 2030,
-  "scripts/visual-shots.mjs": 1072,
+  "scripts/visual-shots.mjs": 1070,
   "tests/dev-data/business.e2e.ts": 2576,
   "tests/dev-data/knowledge.e2e.ts": 1993,
   "tests/ui-contrast.e2e.ts": 1570
