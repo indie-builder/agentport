@@ -55,6 +55,8 @@
     "down": "bash scripts/down.sh",
     "build": "tsc -b tsconfig.json && bun run --filter @agentport/web build",
     "typecheck": "tsc -b tsconfig.json packages/web",
+    "typecheck:backend": "tsc -b tsconfig.json",
+    "typecheck:web": "tsc -b packages/web",
     "typecheck:scripts": "tsc -p tsconfig.scripts.json",
     "typecheck:e2e": "tsc -p tsconfig.e2e.json",
     "typecheck:tests": "tsc -p tsconfig.tests.json",

@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { access, cp, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -107,26 +108,187 @@ async function requestClose(targets: SessionCleanupTarget[]): Promise<void> {
 
 let buildContext = '';
 
-async function buildTestImage(): Promise<void> {
-  const compiled = spawnSync(
-    'bun',
-    ['run', 'tsc', '-b', 'packages/sandbox/tsconfig.json', '--force'],
-    {
+function filesUnder(dir: string): string[] {
+  return readdirSync(dir, { recursive: true, encoding: 'utf8' })
+    .filter((name) => statSync(join(dir, name)).isFile())
+    .sort();
+}
+
+function sourceDigest(dir: string): string {
+  const hash = new Bun.CryptoHasher('sha256');
+  for (const name of filesUnder(dir)) {
+    hash
+      .update(name)
+      .update('\0')
+      .update(readFileSync(join(dir, name)))
+      .update('\0');
+  }
+  return hash.digest('hex');
+}
+
+function newestSourceMtime(dir: string, suffix?: string): number {
+  return filesUnder(dir)
+    .filter((name) => suffix === undefined || name.endsWith(suffix))
+    .reduce((max, name) => Math.max(max, statSync(join(dir, name)).mtimeMs), 0);
+}
+
+function maxFileMtime(paths: string[]): number {
+  return paths.reduce(
+    (max, path) => (existsSync(path) ? Math.max(max, statSync(path).mtimeMs) : max),
+    0,
+  );
+}
+
+function freshPrebuiltSources(): { sandbox: string; shared: string } | null {
+  const sharedSrc = join(REPO_ROOT, 'packages/shared/src');
+  const sandboxSrc = join(REPO_ROOT, 'packages/sandbox/src');
+  const sharedDist = join(REPO_ROOT, 'packages/shared/dist');
+  const sandboxDist = join(REPO_ROOT, 'packages/sandbox/dist');
+  const required = [
+    [join(sharedDist, 'sandbox-session.js'), join(sharedSrc, 'sandbox-session.ts')],
+    [join(sharedDist, 'index.js'), join(sharedSrc, 'index.ts')],
+    [join(sharedDist, 'index.d.ts'), join(sharedSrc, 'index.ts')],
+    [join(sandboxDist, 'session-supervisor.js'), join(sandboxSrc, 'session-supervisor.ts')],
+    [join(sandboxDist, 'runner.js'), join(sandboxSrc, 'runner.ts')],
+  ] as const;
+  if (required.some(([distPath]) => !existsSync(distPath))) return null;
+  if (
+    required.some(
+      ([distPath, srcPath]) =>
+        existsSync(srcPath) && statSync(distPath).mtimeMs < statSync(srcPath).mtimeMs,
+    )
+  ) {
+    return null;
+  }
+
+  const baseTsconfig = join(REPO_ROOT, 'tsconfig.base.json');
+  const sharedNewestSrc = Math.max(
+    newestSourceMtime(sharedSrc),
+    maxFileMtime([
+      join(REPO_ROOT, 'packages/shared/package.json'),
+      join(REPO_ROOT, 'packages/shared/tsconfig.json'),
+      baseTsconfig,
+    ]),
+  );
+  const sandboxNewestSrc = Math.max(
+    newestSourceMtime(sandboxSrc),
+    maxFileMtime([
+      join(REPO_ROOT, 'packages/sandbox/package.json'),
+      join(REPO_ROOT, 'packages/sandbox/tsconfig.json'),
+      baseTsconfig,
+    ]),
+  );
+  const sharedBuildMtime = Math.max(
+    newestSourceMtime(sharedDist),
+    maxFileMtime([join(REPO_ROOT, 'packages/shared/tsconfig.tsbuildinfo')]),
+  );
+  const sandboxBuildMtime = Math.max(
+    newestSourceMtime(sandboxDist),
+    maxFileMtime([join(REPO_ROOT, 'packages/sandbox/tsconfig.tsbuildinfo')]),
+  );
+  const sharedDtsNewest = newestSourceMtime(sharedDist, '.d.ts');
+  if (
+    sharedBuildMtime < sharedNewestSrc ||
+    sandboxBuildMtime < sandboxNewestSrc ||
+    sandboxBuildMtime < sharedDtsNewest
+  ) {
+    return null;
+  }
+  return { sandbox: sandboxDist, shared: sharedDist };
+}
+
+async function compileCurrentSourcesToContext(context: string): Promise<void> {
+  const sources = {
+    shared: join(REPO_ROOT, 'packages/shared/src'),
+    sandbox: join(REPO_ROOT, 'packages/sandbox/src'),
+  };
+  const outputs = {
+    shared: join(context, 'shared'),
+    sandbox: join(context, 'dist'),
+  };
+  const compileDir = await mkdtemp(join(tmpdir(), 'session-cleanup-tsc-'));
+  try {
+    const sharedConfig = join(compileDir, 'tsconfig.shared.json');
+    const sandboxConfig = join(compileDir, 'tsconfig.sandbox.json');
+    await Promise.all([
+      writeFile(
+        sharedConfig,
+        `${JSON.stringify(
+          {
+            extends: join(REPO_ROOT, 'packages/shared/tsconfig.json'),
+            compilerOptions: {
+              outDir: outputs.shared,
+              tsBuildInfoFile: join(compileDir, 'shared.tsbuildinfo'),
+            },
+          },
+          null,
+          2,
+        )}\n`,
+      ),
+      writeFile(
+        sandboxConfig,
+        `${JSON.stringify(
+          {
+            extends: join(REPO_ROOT, 'packages/sandbox/tsconfig.json'),
+            compilerOptions: {
+              outDir: outputs.sandbox,
+              tsBuildInfoFile: join(compileDir, 'sandbox.tsbuildinfo'),
+              paths: { '@agentport/shared': [join(outputs.shared, 'index.d.ts')] },
+            },
+            references: [{ path: sharedConfig }],
+          },
+          null,
+          2,
+        )}\n`,
+      ),
+    ]);
+
+    const before = { shared: sourceDigest(sources.shared), sandbox: sourceDigest(sources.sandbox) };
+    const compiled = spawnSync('bun', ['run', 'tsc', '-b', sandboxConfig, '--force'], {
       cwd: REPO_ROOT,
       encoding: 'utf8',
       timeout: 180_000,
-    },
-  );
-  if (compiled.status !== 0) {
-    throw new Error(`compiling current shared/sandbox sources failed: ${compiled.stderr}`);
+    });
+    if (compiled.status !== 0) {
+      const output = `${compiled.stdout}${compiled.stderr}`.trim();
+      throw new Error(`compiling current shared/sandbox sources failed: ${output}`);
+    }
+    const after = { shared: sourceDigest(sources.shared), sandbox: sourceDigest(sources.sandbox) };
+    if (before.shared !== after.shared || before.sandbox !== after.sandbox) {
+      throw new Error('shared/sandbox sources changed during compilation; rerun this suite');
+    }
+
+    const newestSource = Math.max(
+      newestSourceMtime(sources.shared),
+      newestSourceMtime(sources.sandbox),
+    );
+    for (const [label, path] of [
+      ['shared/sandbox-session.js', join(outputs.shared, 'sandbox-session.js')],
+      ['sandbox/session-supervisor.js', join(outputs.sandbox, 'session-supervisor.js')],
+    ] as const) {
+      if (!existsSync(path)) {
+        throw new Error(`${label} is missing after compiling current shared/sandbox sources`);
+      }
+      if (statSync(path).mtimeMs < newestSource) {
+        throw new Error(`${label} predates the current sources; refusing stale artifacts`);
+      }
+    }
+  } finally {
+    await rm(compileDir, { recursive: true, force: true });
   }
+}
+
+async function buildTestImage(): Promise<void> {
   buildContext = await mkdtemp(join(tmpdir(), 'session-cleanup-image-'));
-  await cp(join(REPO_ROOT, 'packages/sandbox/dist'), join(buildContext, 'dist'), {
-    recursive: true,
-  });
-  await cp(join(REPO_ROOT, 'packages/shared/dist'), join(buildContext, 'shared'), {
-    recursive: true,
-  });
+  const prebuilt = freshPrebuiltSources();
+  if (prebuilt !== null) {
+    await Promise.all([
+      cp(prebuilt.sandbox, join(buildContext, 'dist'), { recursive: true }),
+      cp(prebuilt.shared, join(buildContext, 'shared'), { recursive: true }),
+    ]);
+  } else {
+    await compileCurrentSourcesToContext(buildContext);
+  }
   await writeFile(
     join(buildContext, 'Dockerfile'),
     [

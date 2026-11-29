@@ -213,9 +213,6 @@ afterEach(async () => {
   host.remove();
   document.body.replaceChildren();
   vi.unstubAllGlobals();
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 120));
-  });
 });
 
 async function render(element: ReactElement) {

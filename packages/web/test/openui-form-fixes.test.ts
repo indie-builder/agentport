@@ -62,7 +62,11 @@ function dateInput(): HTMLInputElement {
 async function settle(rounds = 8) {
   for (let attempt = 0; attempt < rounds; attempt += 1) {
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (vi.isFakeTimers()) {
+        await vi.advanceTimersByTimeAsync(0);
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
     });
   }
 }
@@ -452,28 +456,33 @@ describe('selection groups', () => {
   });
 
   it('writes every switch state back with its default', async () => {
-    const onSaveState = vi.fn().mockResolvedValue(undefined);
-    await render(
-      [
-        'root = Card([switches])',
-        'switches = SwitchGroup("notify", [mail, push])',
-        'mail = SwitchItem("邮件", "每日摘要", "email", true)',
-        'push = SwitchItem("推送", "即时提醒", "push", false)',
-      ].join('\n'),
-      { conversationId: 'c1', messageId: 'm1', blockKey: '0', onSaveState },
-    );
+    vi.useFakeTimers();
+    try {
+      const onSaveState = vi.fn().mockResolvedValue(undefined);
+      await render(
+        [
+          'root = Card([switches])',
+          'switches = SwitchGroup("notify", [mail, push])',
+          'mail = SwitchItem("邮件", "每日摘要", "email", true)',
+          'push = SwitchItem("推送", "即时提醒", "push", false)',
+        ].join('\n'),
+        { conversationId: 'c1', messageId: 'm1', blockKey: '0', onSaveState },
+      );
 
-    const switches = [...host.querySelectorAll<HTMLElement>('[role="switch"]')];
-    expect(switches.map((item) => item.getAttribute('aria-checked'))).toEqual(['true', 'false']);
+      const switches = [...host.querySelectorAll<HTMLElement>('[role="switch"]')];
+      expect(switches.map((item) => item.getAttribute('aria-checked'))).toEqual(['true', 'false']);
 
-    await click(switches[1]);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 500));
-    });
-    expect(onSaveState.mock.calls.at(-1)?.[0]?.state?.notify?.value).toEqual({
-      email: true,
-      push: true,
-    });
+      await click(switches[1]);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(500);
+      });
+      expect(onSaveState.mock.calls.at(-1)?.[0]?.state?.notify?.value).toEqual({
+        email: true,
+        push: true,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('submits defaultChecked checkboxes without clicking and satisfies required', async () => {

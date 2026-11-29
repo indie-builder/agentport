@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, stat, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
@@ -50,6 +50,22 @@ const tools = [
   'date',
 ];
 
+const toolPaths = new Map<string, string | null>();
+
+function resolveTool(name: string): string | null {
+  let resolved = toolPaths.get(name);
+  if (resolved === undefined) {
+    resolved = Bun.which(name);
+    toolPaths.set(name, resolved);
+  }
+  return resolved;
+}
+
+const resolvedTools = tools.flatMap((tool) => {
+  const path = resolveTool(tool);
+  return path === null ? [] : ([[tool, path]] as const);
+});
+
 export function createBackupScriptSuite() {
   let env: Env;
 
@@ -59,30 +75,29 @@ export function createBackupScriptSuite() {
     const workspaces = join(dir, 'workspaces');
     const knowledge = join(dir, 'knowledge');
     const backupDir = join(dir, 'backups');
-    await mkdir(bin);
-    await mkdir(join(workspaces, 'demo-agent', 'agent-memory'), { recursive: true });
-    await mkdir(join(workspaces, 'demo-agent', 'run_01abc'), { recursive: true });
-    await mkdir(join(workspaces, 'demo-agent', 'sessions'), { recursive: true });
-    await mkdir(join(workspaces, 'sandbox-probes'), { recursive: true });
-    await writeFile(join(workspaces, 'demo-agent', 'agent-memory', 'MEMORY.md'), '# memory\n');
-    await writeFile(join(workspaces, 'demo-agent', 'run_01abc', 'workspace.txt'), 'derived\n');
-    await writeFile(join(workspaces, 'demo-agent', 'sessions', 'transcript.jsonl'), '{"x":1}\n');
+    await Promise.all([
+      mkdir(bin),
+      mkdir(join(workspaces, 'demo-agent', 'agent-memory'), { recursive: true }),
+      mkdir(join(workspaces, 'demo-agent', 'run_01abc'), { recursive: true }),
+      mkdir(join(workspaces, 'demo-agent', 'sessions'), { recursive: true }),
+      mkdir(join(workspaces, 'sandbox-probes'), { recursive: true }),
+    ]);
+    await Promise.all([
+      writeFile(join(workspaces, 'demo-agent', 'agent-memory', 'MEMORY.md'), '# memory\n'),
+      writeFile(join(workspaces, 'demo-agent', 'run_01abc', 'workspace.txt'), 'derived\n'),
+      writeFile(join(workspaces, 'demo-agent', 'sessions', 'transcript.jsonl'), '{"x":1}\n'),
+      writeFile(
+        join(dir, '.env'),
+        [
+          'APP_SECRET_KEY=super-secret-value',
+          'DATABASE_URL=postgres://u:secret@db:5432/app',
+          '',
+        ].join('\n'),
+        { mode: 0o644 },
+      ),
+      ...resolvedTools.map(([tool, path]) => symlink(path, join(bin, tool))),
+    ]);
     const envFile = join(dir, '.env');
-    await writeFile(
-      envFile,
-      [
-        'APP_SECRET_KEY=super-secret-value',
-        'DATABASE_URL=postgres://u:secret@db:5432/app',
-        '',
-      ].join('\n'),
-      { mode: 0o644 },
-    );
-    for (const tool of tools) {
-      const path = (
-        await run('sh', ['-c', `command -v ${tool}`]).catch(() => ({ stdout: '' }))
-      ).stdout.trim();
-      if (path) await symlink(path, join(bin, tool));
-    }
     return { dir, bin, workspaces, knowledge, backupDir, envFile, log: join(dir, 'calls.log') };
   }
 
@@ -96,14 +111,18 @@ export function createBackupScriptSuite() {
   }
 
   async function addPassThrough(name: string) {
-    const path = (await run('sh', ['-c', `command -v ${name}`])).stdout.trim();
+    const path = resolveTool(name);
+    if (path === null) throw new Error(`command not found: ${name}`);
     const link = join(env.bin, name);
     const existing = await stat(link).catch(() => null);
     if (!existing) await symlink(path, link);
   }
 
   async function stubDocker() {
-    const code = `#!/usr/bin/env node
+    const shebang = process.execPath.includes(' ')
+      ? '#!/usr/bin/env node'
+      : `#!${process.execPath}`;
+    const code = `${shebang}
 const fs = require('node:fs');
 const { spawnSync } = require('node:child_process');
 const log = (line) => fs.appendFileSync(process.env.STUB_LOG, line + '\\n');
@@ -219,28 +238,30 @@ process.exit(0);
   }
 
   async function readArchiveFile(file: string, member: string): Promise<Buffer> {
-    const { stdout } = await run('bash', ['-c', `tar -xzOf "${file}" "${member}"`], {
+    const { stdout } = await run('tar', ['-xzOf', file, member], {
       encoding: 'buffer',
     } as never);
     return stdout as unknown as Buffer;
   }
 
   async function defaultStubs() {
-    await stub('psql', 'cat </dev/null; printf 0');
-    await stub(
-      'pg_dump',
-      'printf "PGDUMP %s\\n" "$*" >>"$STUB_LOG"; for a in "$@"; do case "$a" in postgres*) printf "dump-of:%s" "$a";; esac; done',
-    );
-    await stub(
-      'pg_restore',
-      `printf "PGRESTORE %s\\n" "$*" >>"$STUB_LOG"; cat </dev/null; for a in "$@"; do case "$a" in --dbname=*) printf "%s" "\${a#--dbname=}";; esac; done`,
-    );
-    await stub(
-      'bun',
-      `printf "BUN %s DATABASE_URL=%s\\n" "$*" "$DATABASE_URL" >>"$STUB_LOG"\nif [ "$1" = "-e" ]; then exec "${process.execPath}" "$@"; fi`,
-    );
-    await addPassThrough('gzip');
-    await addPassThrough('shasum');
+    await Promise.all([
+      stub('psql', 'cat </dev/null; printf 0'),
+      stub(
+        'pg_dump',
+        'printf "PGDUMP %s\\n" "$*" >>"$STUB_LOG"; for a in "$@"; do case "$a" in postgres*) printf "dump-of:%s" "$a";; esac; done',
+      ),
+      stub(
+        'pg_restore',
+        `printf "PGRESTORE %s\\n" "$*" >>"$STUB_LOG"; cat </dev/null; for a in "$@"; do case "$a" in --dbname=*) printf "%s" "\${a#--dbname=}";; esac; done`,
+      ),
+      stub(
+        'bun',
+        `printf "BUN %s DATABASE_URL=%s\\n" "$*" "$DATABASE_URL" >>"$STUB_LOG"\nif [ "$1" = "-e" ]; then exec "${process.execPath}" "$@"; fi`,
+      ),
+      addPassThrough('gzip'),
+      addPassThrough('shasum'),
+    ]);
   }
 
   async function stubLog(): Promise<string[]> {
@@ -266,10 +287,14 @@ process.exit(0);
   }
 
   async function seedKnowledge() {
-    await mkdir(join(env.knowledge, 'blobs', 'ab'), { recursive: true });
-    await mkdir(join(env.knowledge, 'docs', 'doc-1', 'ver-1'), { recursive: true });
-    await writeFile(join(env.knowledge, 'blobs', 'ab', 'abcdef'), 'original-bytes\n');
-    await writeFile(join(env.knowledge, 'docs', 'doc-1', 'ver-1', 'markdown.md'), '# parsed\n');
+    await Promise.all([
+      mkdir(join(env.knowledge, 'blobs', 'ab'), { recursive: true }),
+      mkdir(join(env.knowledge, 'docs', 'doc-1', 'ver-1'), { recursive: true }),
+    ]);
+    await Promise.all([
+      writeFile(join(env.knowledge, 'blobs', 'ab', 'abcdef'), 'original-bytes\n'),
+      writeFile(join(env.knowledge, 'docs', 'doc-1', 'ver-1', 'markdown.md'), '# parsed\n'),
+    ]);
   }
 
   async function backupFile(): Promise<string> {
@@ -297,7 +322,7 @@ process.exit(0);
   }
 
   async function teardown() {
-    await run('rm', ['-rf', env.dir]);
+    await rm(env.dir, { recursive: true, force: true });
   }
 
   return {

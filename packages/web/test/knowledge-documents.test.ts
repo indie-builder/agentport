@@ -1050,7 +1050,11 @@ describe('knowledge version images', () => {
     await mount('/knowledge/kb_1');
     await click(button('上线流程'));
     const viewer = dialog('上线流程');
-    await flush();
+    await waitFor(() =>
+      [...viewer.querySelectorAll<HTMLImageElement>('img')].some(
+        (image) => image.getAttribute('src') === 'blob:two',
+      ),
+    );
     const images = [...viewer.querySelectorAll<HTMLImageElement>('img')];
     expect(images.map((image) => image.getAttribute('src'))).toEqual(['blob:one', 'blob:two']);
     expect(calls.some((call) => call.path.includes('/images/chart.png'))).toBe(true);

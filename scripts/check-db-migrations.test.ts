@@ -190,7 +190,9 @@ describe('check-db-migrations', () => {
     expect(res.stderr).toContain('[db-migrations]');
   });
 
-  test('passes full 3-layer check against repo and leaves zero tmp/db-drift-* dirs', () => {
+  test('passes full 3-layer check against repo and leaves zero tmp/db-drift-* dirs', {
+    timeout: 20_000,
+  }, () => {
     const sharedDist = join(REPO_ROOT, 'packages', 'shared', 'dist', 'index.js');
     const coreDist = join(REPO_ROOT, 'packages', 'core', 'dist', 'index.js');
     if (!existsSync(sharedDist) || !existsSync(coreDist)) {
@@ -210,7 +212,9 @@ describe('check-db-migrations', () => {
     expect(leftovers).toEqual([]);
   });
 
-  test('fails when drizzle-kit generate hits interactive TTY rename prompt and exits 0', () => {
+  test('fails when drizzle-kit generate hits interactive TTY rename prompt and exits 0', {
+    timeout: 20_000,
+  }, () => {
     const sharedDist = join(REPO_ROOT, 'packages', 'shared', 'dist', 'index.js');
     const coreDist = join(REPO_ROOT, 'packages', 'core', 'dist', 'index.js');
     if (!existsSync(sharedDist) || !existsSync(coreDist)) {

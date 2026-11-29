@@ -34,7 +34,11 @@ afterEach(async () => {
 async function settle(rounds = 12): Promise<void> {
   for (let attempt = 0; attempt < rounds; attempt += 1) {
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 0));
+      if (vi.isFakeTimers()) {
+        await vi.advanceTimersByTimeAsync(0);
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
     });
   }
 }
@@ -48,7 +52,7 @@ async function render(props: Record<string, unknown>): Promise<void> {
 
 async function waitDebounce(): Promise<void> {
   await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 450));
+    await vi.advanceTimersByTimeAsync(450);
   });
   await settle();
 }
@@ -222,105 +226,120 @@ describe('approval outside the query error slot', () => {
 
 describe('late message id', () => {
   it('keeps the pending value across debounce and hidden, then flushes when the id arrives', async () => {
-    const onSaveState = vi.fn(async () => undefined);
-    await render({
-      program: FORM_PROGRAM,
-      streaming: false,
-      ...SAVE_SOURCE,
-      onSaveState,
-      onAction: vi.fn(),
-    });
+    vi.useFakeTimers();
+    try {
+      const onSaveState = vi.fn(async () => undefined);
+      await render({
+        program: FORM_PROGRAM,
+        streaming: false,
+        ...SAVE_SOURCE,
+        onSaveState,
+        onAction: vi.fn(),
+      });
 
-    await type('fullName', '实时输入');
-    await waitDebounce();
-    expect(onSaveState).not.toHaveBeenCalled();
+      await type('fullName', '实时输入');
+      await waitDebounce();
+      expect(onSaveState).not.toHaveBeenCalled();
 
-    const state = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
-    await act(async () => {
-      document.dispatchEvent(new Event('visibilitychange'));
-    });
-    state.mockRestore();
-    expect(onSaveState).not.toHaveBeenCalled();
+      const state = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+      await act(async () => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      state.mockRestore();
+      expect(onSaveState).not.toHaveBeenCalled();
 
-    await render({
-      program: FORM_PROGRAM,
-      streaming: false,
-      ...SAVE_SOURCE,
-      messageId: 'message_late',
-      onSaveState,
-      onAction: vi.fn(),
-    });
+      await render({
+        program: FORM_PROGRAM,
+        streaming: false,
+        ...SAVE_SOURCE,
+        messageId: 'message_late',
+        onSaveState,
+        onAction: vi.fn(),
+      });
 
-    expect(onSaveState).toHaveBeenCalledTimes(1);
-    expect(onSaveState.mock.calls[0]?.[0]).toMatchObject({ messageId: 'message_late' });
-    expect(savedValue(onSaveState.mock.calls[0]?.[0] as OpenUiStateSaveInput)).toBe('实时输入');
-    expect(host.querySelector('[role="alert"]')).toBeNull();
+      expect(onSaveState).toHaveBeenCalledTimes(1);
+      expect(onSaveState.mock.calls[0]?.[0]).toMatchObject({ messageId: 'message_late' });
+      expect(savedValue(onSaveState.mock.calls[0]?.[0] as OpenUiStateSaveInput)).toBe('实时输入');
+      expect(host.querySelector('[role="alert"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('does not send a value recorded for one message to another message', async () => {
-    const onSaveState = vi.fn(async () => undefined);
-    const props = {
-      program: FORM_PROGRAM,
-      streaming: false,
-      conversationId: 'conversation_s',
-      blockKey: 's0',
-      onSaveState,
-      onAction: vi.fn(),
-    };
-    await render({ ...props, messageId: 'message_a' });
+    vi.useFakeTimers();
+    try {
+      const onSaveState = vi.fn(async () => undefined);
+      const props = {
+        program: FORM_PROGRAM,
+        streaming: false,
+        conversationId: 'conversation_s',
+        blockKey: 's0',
+        onSaveState,
+        onAction: vi.fn(),
+      };
+      await render({ ...props, messageId: 'message_a' });
 
-    await type('fullName', '甲消息');
-    await render({ ...props, messageId: 'message_b' });
-    await waitDebounce();
+      await type('fullName', '甲消息');
+      await render({ ...props, messageId: 'message_b' });
+      await waitDebounce();
 
-    const seen = onSaveState.mock.calls.map(([input]) => input as OpenUiStateSaveInput);
-    expect(seen.filter((input) => input.messageId === 'message_b')).toEqual([]);
-    expect(host.querySelector('[role="alert"]')).toBeNull();
+      const seen = onSaveState.mock.calls.map(([input]) => input as OpenUiStateSaveInput);
+      expect(seen.filter((input) => input.messageId === 'message_b')).toEqual([]);
+      expect(host.querySelector('[role="alert"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
 describe('serial state writes', () => {
   it('retries the newest value when an older save rejects after newer input', async () => {
-    let rejectFirst: (error: Error) => void = () => {};
-    const first = new Promise<void>((_resolve, reject) => {
-      rejectFirst = reject;
-    });
-    const onSaveState = vi
-      .fn<(input: OpenUiStateSaveInput) => Promise<unknown>>()
-      .mockReturnValueOnce(first)
-      .mockRejectedValueOnce(new Error('再次失败'))
-      .mockResolvedValue(undefined);
+    vi.useFakeTimers();
+    try {
+      let rejectFirst: (error: Error) => void = () => {};
+      const first = new Promise<void>((_resolve, reject) => {
+        rejectFirst = reject;
+      });
+      const onSaveState = vi
+        .fn<(input: OpenUiStateSaveInput) => Promise<unknown>>()
+        .mockReturnValueOnce(first)
+        .mockRejectedValueOnce(new Error('再次失败'))
+        .mockResolvedValue(undefined);
 
-    await render({
-      program: FORM_PROGRAM,
-      streaming: false,
-      ...SAVE_SOURCE,
-      messageId: 'message_serial',
-      onSaveState,
-      onAction: vi.fn(),
-    });
+      await render({
+        program: FORM_PROGRAM,
+        streaming: false,
+        ...SAVE_SOURCE,
+        messageId: 'message_serial',
+        onSaveState,
+        onAction: vi.fn(),
+      });
 
-    await type('fullName', '旧值');
-    await waitDebounce();
-    expect(savedValue(onSaveState.mock.calls[0]?.[0] as OpenUiStateSaveInput)).toBe('旧值');
+      await type('fullName', '旧值');
+      await waitDebounce();
+      expect(savedValue(onSaveState.mock.calls[0]?.[0] as OpenUiStateSaveInput)).toBe('旧值');
 
-    await type('fullName', '新值');
-    await act(async () => {
-      rejectFirst(new Error('网络中断'));
-    });
-    await settle();
+      await type('fullName', '新值');
+      await act(async () => {
+        rejectFirst(new Error('网络中断'));
+      });
+      await settle();
 
-    const autoRetry = onSaveState.mock.calls.map(([input]) => input as OpenUiStateSaveInput);
-    expect(savedValue(autoRetry[1] as OpenUiStateSaveInput)).toBe('新值');
-    expect(host.textContent).toContain('再次失败');
+      const autoRetry = onSaveState.mock.calls.map(([input]) => input as OpenUiStateSaveInput);
+      expect(savedValue(autoRetry[1] as OpenUiStateSaveInput)).toBe('新值');
+      expect(host.textContent).toContain('再次失败');
 
-    await act(async () => buttonByText('重试').click());
-    await settle();
+      await act(async () => buttonByText('重试').click());
+      await settle();
 
-    const calls = onSaveState.mock.calls.map(([input]) => input as OpenUiStateSaveInput);
-    expect(calls).toHaveLength(3);
-    expect(savedValue(calls[2] as OpenUiStateSaveInput)).toBe('新值');
-    expect(host.querySelector('[role="alert"]')).toBeNull();
+      const calls = onSaveState.mock.calls.map(([input]) => input as OpenUiStateSaveInput);
+      expect(calls).toHaveLength(3);
+      expect(savedValue(calls[2] as OpenUiStateSaveInput)).toBe('新值');
+      expect(host.querySelector('[role="alert"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

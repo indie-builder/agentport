@@ -67,7 +67,10 @@ beforeEach(() => {
 
 afterEach(async () => {
   setUiAgentConfirmHandler(null);
-  await act(async () => root.unmount());
+  await act(async () => {
+    root.unmount();
+    await settle();
+  });
   activeHistory?.destroy();
   activeHistory = undefined;
   host.remove();
@@ -78,7 +81,6 @@ afterEach(async () => {
   } else {
     Reflect.deleteProperty(document, 'modelContext');
   }
-  await new Promise((resolve) => setTimeout(resolve, 120));
 });
 
 async function render(element: ReactElement) {

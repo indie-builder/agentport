@@ -73,7 +73,7 @@ describe.skipIf(!ready)('reconcileOrphanedRuns against a live queue', () => {
     });
     await db.insert(schema.agents).values({
       id: agentId,
-      slug: `reconcile-${agentId.slice(4, 12)}`,
+      slug: `reconcile-${agentId.slice(-10)}`,
       name: 'reconcile',
       model: 'test',
       ...agentOwnership,
@@ -176,9 +176,13 @@ describe.skipIf(!ready)('reconcileOrphanedRuns against a live queue', () => {
     offline.on('error', () => undefined);
     const started = Date.now();
     try {
-      expect(await reconcileOrphanedRuns(db, logger, AGENT_TIMEOUT_MS, offline, cleanup)).toBe(0);
-      expect(Date.now() - started).toBeGreaterThanOrEqual(19_000);
-      expect(Date.now() - started).toBeLessThan(27_000);
+      expect(
+        await reconcileOrphanedRuns(db, logger, AGENT_TIMEOUT_MS, offline, cleanup, {
+          queueProbeTimeoutMs: 500,
+        }),
+      ).toBe(0);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(450);
+      expect(Date.now() - started).toBeLessThan(3_000);
       const rows = await db
         .select({ id: schema.agentRuns.id, status: schema.agentRuns.status })
         .from(schema.agentRuns)
@@ -201,7 +205,7 @@ describe.skipIf(!ready)('reconcileOrphanedRuns against a live queue', () => {
     const agentActive = newId('agent');
     await db.insert(schema.agents).values({
       id: agentActive,
-      slug: `reconcile-${agentActive.slice(4, 12)}`,
+      slug: `reconcile-active-${agentActive.slice(-10)}`,
       name: 'reconcile-active',
       model: 'test',
       timeoutMs: AGENT_TIMEOUT_MS,

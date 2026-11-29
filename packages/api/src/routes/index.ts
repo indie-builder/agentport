@@ -21,7 +21,7 @@ import { registerAuthRoutes } from '../modules/auth/routes.js';
 import { registerChannelsHttp } from '../modules/channels/http.js';
 import { channelsRouter } from '../modules/channels/router.js';
 import { registerChatHttp } from '../modules/chat/http.js';
-import { chatRouter } from '../modules/chat/router.js';
+import { createChatRouter } from '../modules/chat/router.js';
 import { dataDomainsRouter } from '../modules/data-domains/router.js';
 import { registerEvalHttp } from '../modules/eval/http.js';
 import { evalRouter } from '../modules/eval/router.js';
@@ -60,37 +60,6 @@ type RpcContract = Omit<typeof apiContract, 'auth'> & {
   auth: Omit<typeof apiContract.auth, keyof typeof authNativeContract>;
 };
 
-const apiRouter: Router<RpcContract, RequestContext> = {
-  agents: agentsRouter,
-  audit: auditRouter,
-  auth: authRouter,
-  channels: channelsRouter,
-  chat: chatRouter,
-  dataDomains: dataDomainsRouter,
-  eval: evalRouter,
-  governance: governanceRouter,
-  integrations: integrationsRouter,
-  knowledge: knowledgeRouter,
-  market: marketRouter,
-  memory: memoryRouter,
-  memoryReviews: memoryReviewsRouter,
-  modelProviders: modelProvidersRouter,
-  notifications: notificationsRouter,
-  observability: observabilityRouter,
-  ops: opsRouter,
-  outputShares: outputSharesRouter,
-  overview: overviewRouter,
-  personal: personalRouter,
-  plugins: pluginsRouter,
-  runs: runsRouter,
-  runtimeEnvironments: runtimeEnvironmentsRouter,
-  search: searchRouter,
-  security: securityRouter,
-  servers: serversRouter,
-  skills: skillsRouter,
-  workflows: workflowsRouter,
-};
-
 const JSON_BODY_LIMIT = 1_048_576;
 
 export function registerRoutes(
@@ -98,7 +67,38 @@ export function registerRoutes(
   runtime: AppContext,
   native: NativeHttpDependencies,
   bootstrap: () => Promise<void>,
+  options?: { sessionCleanupTimeoutMs?: number | undefined },
 ): void {
+  const apiRouter: Router<RpcContract, RequestContext> = {
+    agents: agentsRouter,
+    audit: auditRouter,
+    auth: authRouter,
+    channels: channelsRouter,
+    chat: createChatRouter(options),
+    dataDomains: dataDomainsRouter,
+    eval: evalRouter,
+    governance: governanceRouter,
+    integrations: integrationsRouter,
+    knowledge: knowledgeRouter,
+    market: marketRouter,
+    memory: memoryRouter,
+    memoryReviews: memoryReviewsRouter,
+    modelProviders: modelProvidersRouter,
+    notifications: notificationsRouter,
+    observability: observabilityRouter,
+    ops: opsRouter,
+    outputShares: outputSharesRouter,
+    overview: overviewRouter,
+    personal: personalRouter,
+    plugins: pluginsRouter,
+    runs: runsRouter,
+    runtimeEnvironments: runtimeEnvironmentsRouter,
+    search: searchRouter,
+    security: securityRouter,
+    servers: serversRouter,
+    skills: skillsRouter,
+    workflows: workflowsRouter,
+  };
   registerAuthRoutes(app, bootstrap);
   registerAgentsHttp(app);
   registerSkillsHttp(app);

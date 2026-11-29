@@ -51,15 +51,23 @@ async function mount(element: ReturnType<typeof createElement>) {
   await flush();
 }
 
-function flush() {
-  return act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  });
+async function flush() {
+  for (let tick = 0; tick < 4; tick += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
 }
 
 async function waitFor(check: () => boolean, message: string) {
-  for (let attempt = 0; attempt < 40; attempt += 1) {
-    await flush();
+  if (check()) return;
+  await flush();
+  if (check()) return;
+  const deadline = Date.now() + 400;
+  while (Date.now() < deadline) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
     if (check()) return;
   }
   throw new Error(message);

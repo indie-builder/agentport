@@ -24,7 +24,8 @@ export type StageName =
   | 'lint:ratchet'
   | 'lint:lines'
   | 'lint:docs'
-  | 'typecheck'
+  | 'typecheck:backend'
+  | 'typecheck:web'
   | 'typecheck:scripts'
   | 'typecheck:e2e'
   | 'typecheck:tests'
@@ -308,6 +309,7 @@ const isScriptsTestTriggerFile = (file: string): boolean =>
   file.startsWith('scripts/check-ratchets') ||
   file.startsWith('scripts/check-dist-fresh') ||
   file.startsWith('scripts/check-db-migrations') ||
+  file.startsWith('scripts/test-backend-sharded') ||
   file.startsWith('scripts/test-env') ||
   file.startsWith('scripts/baselines/');
 
@@ -387,8 +389,9 @@ export const planCi = (input: CiPlanInput): CiPlan => {
     changedFiles.includes('scripts/audit-openui-coverage.mjs') ||
     deletedOrRenamedFiles.some((file) => file.startsWith('packages/web/test/'));
   const dbMigrationActive = fullRun || changedFiles.some(isDbMigrationTriggerFile);
-  const typecheckActive =
+  const typecheckBackendActive =
     fullRun || anyPackageAffected || dbMigrationActive || (openuiCheckActive && !options.fast);
+  const typecheckWebActive = fullRun || webAffected || (openuiCheckActive && !options.fast);
   const testSupportChanged = changedFiles.some((file) => file.startsWith('tests/support/'));
   const backendTestEntryChanged = changedFiles.some((file) =>
     BACKEND_TEST_ENTRYPOINT_FILES.has(file),
@@ -432,7 +435,7 @@ export const planCi = (input: CiPlanInput): CiPlan => {
     ),
     stageFromFlag('lint:db', ['run', 'lint:db'], dbMigrationActive, {
       fixHint: 'bun run db:generate',
-      dependsOn: ['typecheck'],
+      dependsOn: ['typecheck:backend'],
     }),
     stageFromFlag(
       'lint:deadcode',
@@ -472,7 +475,10 @@ export const planCi = (input: CiPlanInput): CiPlan => {
         changedFiles.includes('scripts/check-docs.mjs') ||
         deletedOrRenamedFiles.some((file) => /^(?:packages|scripts|tests)\//.test(file)),
     ),
-    stageFromFlag('typecheck', ['run', 'typecheck'], typecheckActive),
+    stageFromFlag('typecheck:backend', ['run', 'typecheck:backend'], typecheckBackendActive),
+    stageFromFlag('typecheck:web', ['run', 'typecheck:web'], typecheckWebActive, {
+      dependsOn: ['typecheck:backend'],
+    }),
     stageFromFlag(
       'typecheck:scripts',
       ['run', 'typecheck:scripts'],
@@ -480,19 +486,19 @@ export const planCi = (input: CiPlanInput): CiPlan => {
         anyPackageAffected ||
         testSupportChanged ||
         changedFiles.some((file) => file.startsWith('scripts/')),
-      { dependsOn: ['typecheck'] },
+      { dependsOn: ['typecheck:backend'] },
     ),
     stageFromFlag(
       'typecheck:e2e',
       ['run', 'typecheck:e2e'],
       fullRun || anyBackendAffected || changedFiles.some((file) => file.startsWith('tests/')),
-      { dependsOn: ['typecheck'] },
+      { dependsOn: ['typecheck:backend'] },
     ),
     stageFromFlag(
       'typecheck:tests',
       ['run', 'typecheck:tests'],
       fullRun || TEST_CHECKED_PACKAGES.some((pkg) => affectedSet.has(pkg)),
-      { dependsOn: ['typecheck'] },
+      { dependsOn: ['typecheck:backend'] },
     ),
     stageFromFlag(
       'formal',
@@ -504,7 +510,7 @@ export const planCi = (input: CiPlanInput): CiPlan => {
       'build:web',
       ['run', '--filter', '@agentport/web', 'build'],
       fullRun || webAffected,
-      { fastSkipped: true, dependsOn: ['typecheck'] },
+      { fastSkipped: true, dependsOn: ['typecheck:backend'] },
     ),
     stageFromFlag(
       'openui:check',
@@ -513,17 +519,17 @@ export const planCi = (input: CiPlanInput): CiPlan => {
       {
         fastSkipped: true,
         fixHint: 'bun run openui:spec',
-        dependsOn: ['typecheck'],
+        dependsOn: ['typecheck:backend'],
       },
     ),
     stageFromFlag('openui:audit', ['run', 'openui:audit'], openuiAuditActive),
     stageFromFlag('test', ['run', 'test:sharded'], testActive, {
       fastSkipped: true,
-      dependsOn: ['typecheck'],
+      dependsOn: ['typecheck:backend'],
     }),
     stageFromFlag('test:web', ['run', 'test:web', '--', '--maxWorkers=4'], fullRun || webAffected, {
       fastSkipped: true,
-      dependsOn: ['typecheck'],
+      dependsOn: ['typecheck:backend'],
     }),
     stageFromFlag(
       'scripts:test',
@@ -532,6 +538,7 @@ export const planCi = (input: CiPlanInput): CiPlan => {
         '--cwd',
         'scripts',
         './ci-planner.test.ts',
+        './test-backend-sharded.test.ts',
         './check-ratchets.test.ts',
         './check-dist-fresh.test.ts',
         './check-db-migrations.test.ts',
@@ -546,7 +553,8 @@ export const planCi = (input: CiPlanInput): CiPlan => {
       stageFromFlag('e2e', ['run', 'e2e:suite'], true, {
         fastSkipped: true,
         dependsOn: [
-          'typecheck',
+          'typecheck:backend',
+          'typecheck:web',
           'typecheck:e2e',
           'build:web',
           'openui:check',

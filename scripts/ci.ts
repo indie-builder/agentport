@@ -104,6 +104,69 @@ const detectChangedFiles = async (
   };
 };
 
+const DEFAULT_SIDECAR_CONCURRENCY = 3;
+
+const UNTHROTTLED_STAGES = new Set<StageName>(['typecheck:backend', 'test', 'test:web', 'e2e']);
+
+const SIDECAR_PRIORITY: Partial<Record<StageName, number>> = {
+  formal: 100,
+  'build:web': 90,
+  'typecheck:tests': 85,
+  'lint:contract:test': 80,
+  'scripts:test': 75,
+  'lint:contract': 70,
+  'lint:deadcode': 65,
+  'lint:db': 60,
+  'lint:design': 55,
+  'openui:check': 50,
+  'typecheck:e2e': 45,
+  'lint:ratchet': 40,
+  'typecheck:scripts': 35,
+  'lint:biome': 30,
+  'lint:lines': 20,
+  'typecheck:web': 15,
+  'audit:high': 10,
+  'lint:docs': 5,
+  'lint:focus': 2,
+  'openui:audit': 1,
+};
+
+const stagePriority = (stage: StageName): number =>
+  UNTHROTTLED_STAGES.has(stage) ? Number.MAX_SAFE_INTEGER : (SIDECAR_PRIORITY[stage] ?? 0);
+
+const resolveSidecarConcurrency = (): number => {
+  const raw = process.env.CI_SIDECAR_CONCURRENCY?.trim();
+  const parsed = raw ? Number(raw) : Number.NaN;
+  return Number.isSafeInteger(parsed) && parsed > 0 ? parsed : DEFAULT_SIDECAR_CONCURRENCY;
+};
+
+type SemaphoreWaiter = { priority: number; resolve: () => void };
+
+const createSemaphore = (limit: number) => {
+  let active = 0;
+  const queue: SemaphoreWaiter[] = [];
+  const release = () => {
+    const next = queue.shift();
+    if (next) next.resolve();
+    else active -= 1;
+  };
+  return async <T>(priority: number, fn: () => Promise<T>): Promise<T> => {
+    if (active < limit) active += 1;
+    else {
+      await new Promise<void>((resolve) => {
+        const idx = queue.findIndex((item) => item.priority < priority);
+        if (idx === -1) queue.push({ priority, resolve });
+        else queue.splice(idx, 0, { priority, resolve });
+      });
+    }
+    try {
+      return await fn();
+    } finally {
+      release();
+    }
+  };
+};
+
 const combineOutput = (stdout: string, stderr: string): string => {
   const parts = [stdout.trim(), stderr.trim()].filter((part) => part.length > 0);
   return parts.join('\n');
@@ -113,6 +176,7 @@ const executeStage = async (
   planned: PlannedStage,
   verbose: boolean,
   typecheckRan: boolean,
+  acquireSidecar: <T>(priority: number, fn: () => Promise<T>) => Promise<T>,
 ): Promise<StageResult> => {
   const command = `bun ${planned.args.join(' ')}`;
   if (!planned.enabled) {
@@ -126,46 +190,52 @@ const executeStage = async (
     };
   }
 
-  const started = performance.now();
-  const env =
-    typecheckRan && (planned.stage === 'test' || planned.stage === 'test:web')
-      ? { ...process.env, AGENTPORT_DIST_FRESH_CHECKED: '1' }
-      : process.env;
-  try {
-    const proc = Bun.spawn([process.execPath, ...planned.args], {
-      env,
-      stdin: verbose ? 'inherit' : 'ignore',
-      stdout: verbose ? 'inherit' : 'pipe',
-      stderr: verbose ? 'inherit' : 'pipe',
-    });
-    const [code, stdout, stderr] = verbose
-      ? [await proc.exited, '', '']
-      : await Promise.all([
-          proc.exited,
-          new Response(proc.stdout).text(),
-          new Response(proc.stderr).text(),
-        ]);
-    const seconds = (performance.now() - started) / 1000;
-    const output = combineOutput(stdout, stderr);
-    return {
-      stage: planned.stage,
-      status: code === 0 ? 'PASS' : 'FAIL',
-      seconds,
-      command,
-      ...(planned.fixHint ? { fixHint: planned.fixHint } : {}),
-      ...(code !== 0 && output.length > 0 ? { output } : {}),
-    };
-  } catch (error) {
-    const seconds = (performance.now() - started) / 1000;
-    return {
-      stage: planned.stage,
-      status: 'FAIL',
-      seconds,
-      command,
-      ...(planned.fixHint ? { fixHint: planned.fixHint } : {}),
-      output: error instanceof Error ? error.message : String(error),
-    };
-  }
+  const runSpawn = async (): Promise<StageResult> => {
+    const started = performance.now();
+    const env =
+      typecheckRan && (planned.stage === 'test' || planned.stage === 'test:web')
+        ? { ...process.env, AGENTPORT_DIST_FRESH_CHECKED: '1' }
+        : process.env;
+    try {
+      const proc = Bun.spawn([process.execPath, ...planned.args], {
+        env,
+        stdin: verbose ? 'inherit' : 'ignore',
+        stdout: verbose ? 'inherit' : 'pipe',
+        stderr: verbose ? 'inherit' : 'pipe',
+      });
+      const [code, stdout, stderr] = verbose
+        ? [await proc.exited, '', '']
+        : await Promise.all([
+            proc.exited,
+            new Response(proc.stdout).text(),
+            new Response(proc.stderr).text(),
+          ]);
+      const seconds = (performance.now() - started) / 1000;
+      const output = combineOutput(stdout, stderr);
+      return {
+        stage: planned.stage,
+        status: code === 0 ? 'PASS' : 'FAIL',
+        seconds,
+        command,
+        ...(planned.fixHint ? { fixHint: planned.fixHint } : {}),
+        ...(code !== 0 && output.length > 0 ? { output } : {}),
+      };
+    } catch (error) {
+      const seconds = (performance.now() - started) / 1000;
+      return {
+        stage: planned.stage,
+        status: 'FAIL',
+        seconds,
+        command,
+        ...(planned.fixHint ? { fixHint: planned.fixHint } : {}),
+        output: error instanceof Error ? error.message : String(error),
+      };
+    }
+  };
+
+  return UNTHROTTLED_STAGES.has(planned.stage)
+    ? runSpawn()
+    : acquireSidecar(stagePriority(planned.stage), runSpawn);
 };
 
 const run = async (): Promise<void> => {
@@ -213,7 +283,8 @@ const run = async (): Promise<void> => {
   const plannedByName = new Map<StageName, PlannedStage>(
     plan.stages.map((stage) => [stage.stage, stage]),
   );
-  const typecheckRan = Boolean(plannedByName.get('typecheck')?.enabled);
+  const typecheckRan = Boolean(plannedByName.get('typecheck:backend')?.enabled);
+  const acquireSidecar = createSemaphore(resolveSidecarConcurrency());
 
   const schedule = (stageName: StageName): Promise<StageResult> => {
     const existing = stagePromises.get(stageName);
@@ -226,7 +297,7 @@ const run = async (): Promise<void> => {
 
     const promise = (async (): Promise<StageResult> => {
       if (!planned.enabled) {
-        return executeStage(planned, verbose, typecheckRan);
+        return executeStage(planned, verbose, typecheckRan, acquireSidecar);
       }
 
       const depResults = await Promise.all(
@@ -252,13 +323,20 @@ const run = async (): Promise<void> => {
         };
       }
 
-      return executeStage(planned, verbose, typecheckRan);
+      return executeStage(planned, verbose, typecheckRan, acquireSidecar);
     })();
 
     stagePromises.set(stageName, promise);
     return promise;
   };
 
+  const scheduled = [...plan.stages].sort(
+    (a, b) =>
+      a.dependsOn.length - b.dependsOn.length || stagePriority(b.stage) - stagePriority(a.stage),
+  );
+  for (const stage of scheduled) {
+    schedule(stage.stage);
+  }
   const results = await Promise.all(plan.stages.map((stage) => schedule(stage.stage)));
   const totalSeconds = (performance.now() - started) / 1000;
   const ok = results.every((result) => result.status !== 'FAIL');

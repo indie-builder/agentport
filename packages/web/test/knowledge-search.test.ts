@@ -47,62 +47,72 @@ registerKnowledgeHarness();
 
 describe('knowledge document search debounce', () => {
   it('echoes every keystroke but sends one query after the typing pause', async () => {
-    baseHandlers();
-    server.use(
-      http.get('/api/knowledge/bases/kb_1/documents', () =>
-        HttpResponse.json({ items: [doc], nextCursor: null }),
-      ),
-    );
-    await mount('/knowledge/kb_1');
-    const input = document.querySelector<HTMLInputElement>('input[aria-label="搜索文档"]');
-    if (!input) throw new Error('Missing document search input');
-    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-    for (const value of ['a', 'ab', 'abc']) {
-      await act(async () => {
-        setValue?.call(input, value);
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-      });
+    vi.useFakeTimers();
+    try {
+      baseHandlers();
+      server.use(
+        http.get('/api/knowledge/bases/kb_1/documents', () =>
+          HttpResponse.json({ items: [doc], nextCursor: null }),
+        ),
+      );
+      await mount('/knowledge/kb_1');
+      const input = document.querySelector<HTMLInputElement>('input[aria-label="搜索文档"]');
+      if (!input) throw new Error('Missing document search input');
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      for (const value of ['a', 'ab', 'abc']) {
+        await act(async () => {
+          setValue?.call(input, value);
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+      }
+      expect(input.value).toBe('abc');
+      await waitFor(() =>
+        calls.some((item) => item.path.includes('/api/knowledge/bases/kb_1/documents?q=abc')),
+      );
+      const terms = calls
+        .filter((item) => item.path.startsWith('/api/knowledge/bases/kb_1/documents?'))
+        .map((item) => new URL(item.path, 'http://localhost').searchParams.get('q'))
+        .filter((term) => term !== null);
+      expect(terms).toEqual(['abc']);
+    } finally {
+      vi.useRealTimers();
     }
-    expect(input.value).toBe('abc');
-    await waitFor(() =>
-      calls.some((item) => item.path.includes('/api/knowledge/bases/kb_1/documents?q=abc')),
-    );
-    const terms = calls
-      .filter((item) => item.path.startsWith('/api/knowledge/bases/kb_1/documents?'))
-      .map((item) => new URL(item.path, 'http://localhost').searchParams.get('q'))
-      .filter((term) => term !== null);
-    expect(terms).toEqual(['abc']);
   });
 
   it('keeps the previous search empty state while a cleared query is still debouncing', async () => {
-    baseHandlers();
-    server.use(
-      http.get('/api/knowledge/bases/kb_1/documents', ({ request }) =>
-        HttpResponse.json({
-          items: new URL(request.url).searchParams.get('q') ? [] : [doc],
-          nextCursor: null,
-        }),
-      ),
-    );
-    await mount('/knowledge/kb_1');
-    await waitFor(() => document.body.textContent?.includes('上线流程') === true);
-    const input = document.querySelector<HTMLInputElement>('input[aria-label="搜索文档"]');
-    if (!input) throw new Error('Missing document search input');
-    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-    const type = (value: string) =>
-      act(async () => {
-        setValue?.call(input, value);
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-      });
+    vi.useFakeTimers();
+    try {
+      baseHandlers();
+      server.use(
+        http.get('/api/knowledge/bases/kb_1/documents', ({ request }) =>
+          HttpResponse.json({
+            items: new URL(request.url).searchParams.get('q') ? [] : [doc],
+            nextCursor: null,
+          }),
+        ),
+      );
+      await mount('/knowledge/kb_1');
+      await waitFor(() => document.body.textContent?.includes('上线流程') === true);
+      const input = document.querySelector<HTMLInputElement>('input[aria-label="搜索文档"]');
+      if (!input) throw new Error('Missing document search input');
+      const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      const type = (value: string) =>
+        act(async () => {
+          setValue?.call(input, value);
+          input.dispatchEvent(new Event('input', { bubbles: true }));
+        });
 
-    await type('不存在');
-    await waitFor(() => document.body.textContent?.includes('没有匹配的文档') === true);
+      await type('不存在');
+      await waitFor(() => document.body.textContent?.includes('没有匹配的文档') === true);
 
-    await type('');
-    expect(document.body.textContent).toContain('没有匹配的文档');
-    expect(document.body.textContent).not.toContain('还没有文档');
+      await type('');
+      expect(document.body.textContent).toContain('没有匹配的文档');
+      expect(document.body.textContent).not.toContain('还没有文档');
 
-    await waitFor(() => document.body.textContent?.includes('上线流程') === true);
+      await waitFor(() => document.body.textContent?.includes('上线流程') === true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -895,147 +905,168 @@ describe('knowledge UX guards', () => {
   });
 
   it('polls a sync job pushed out of the latest 50 until it finishes', async () => {
-    listHandlers();
-    const noise = Array.from({ length: 50 }, (_, index) =>
-      wikiJob('succeeded', `kjob_noise_${index}`),
-    );
-    let detailPolls = 0;
-    let documentCalls = 0;
-    let sourceCalls = 0;
-    let runCalls = 0;
-    server.use(
-      http.get('/api/knowledge/jobs', () => HttpResponse.json({ items: noise, nextCursor: null })),
-      http.get('/api/knowledge/jobs/kjob_sync', () => {
-        detailPolls += 1;
-        return HttpResponse.json(syncJob(detailPolls === 1 ? 'running' : 'succeeded'));
-      }),
-      http.get('/api/knowledge/bases/kb_1/documents', () => {
-        documentCalls += 1;
-        return HttpResponse.json({ items: [doc], nextCursor: null });
-      }),
-      http.get('/api/knowledge/bases/kb_1/sources', () => {
-        sourceCalls += 1;
-        return HttpResponse.json({ items: [source], nextCursor: null });
-      }),
-      http.get('/api/knowledge/sources/ksrc_1/runs', () => {
-        runCalls += 1;
-        return HttpResponse.json({ items: [], nextCursor: null });
-      }),
-      http.post('/api/knowledge/sources/ksrc_1/sync', () =>
-        HttpResponse.json({ jobId: 'kjob_sync', syncRunId: 'ksyn_1' }, { status: 202 }),
-      ),
-    );
-    await mount('/knowledge/kb_1');
-    expect(documentCalls).toBeGreaterThan(0);
-    await click(button('来源'));
-    await click(button('立即同步'));
-    const sourceBefore = sourceCalls;
-    const runBefore = runCalls;
+    vi.useFakeTimers();
+    try {
+      listHandlers();
+      const noise = Array.from({ length: 50 }, (_, index) =>
+        wikiJob('succeeded', `kjob_noise_${index}`),
+      );
+      let detailPolls = 0;
+      let documentCalls = 0;
+      let sourceCalls = 0;
+      let runCalls = 0;
+      server.use(
+        http.get('/api/knowledge/jobs', () =>
+          HttpResponse.json({ items: noise, nextCursor: null }),
+        ),
+        http.get('/api/knowledge/jobs/kjob_sync', () => {
+          detailPolls += 1;
+          return HttpResponse.json(syncJob(detailPolls === 1 ? 'running' : 'succeeded'));
+        }),
+        http.get('/api/knowledge/bases/kb_1/documents', () => {
+          documentCalls += 1;
+          return HttpResponse.json({ items: [doc], nextCursor: null });
+        }),
+        http.get('/api/knowledge/bases/kb_1/sources', () => {
+          sourceCalls += 1;
+          return HttpResponse.json({ items: [source], nextCursor: null });
+        }),
+        http.get('/api/knowledge/sources/ksrc_1/runs', () => {
+          runCalls += 1;
+          return HttpResponse.json({ items: [], nextCursor: null });
+        }),
+        http.post('/api/knowledge/sources/ksrc_1/sync', () =>
+          HttpResponse.json({ jobId: 'kjob_sync', syncRunId: 'ksyn_1' }, { status: 202 }),
+        ),
+      );
+      await mount('/knowledge/kb_1');
+      expect(documentCalls).toBeGreaterThan(0);
+      await click(button('来源'));
+      await click(button('立即同步'));
+      const sourceBefore = sourceCalls;
+      const runBefore = runCalls;
 
-    await waitFor(() => detailPolls >= 2, 120);
-    await waitFor(() => sourceCalls > sourceBefore, 60);
-    expect(runCalls).toBeGreaterThan(runBefore);
-    expect(
-      calls.filter((item) => item.method === 'GET' && item.path === '/api/knowledge/jobs/kjob_sync')
-        .length,
-    ).toBeGreaterThanOrEqual(2);
-    const documentQueries =
-      mountState.client
-        ?.getQueryCache()
-        .findAll({ queryKey: ['knowledge', 'documents', 'kb_1'] }) ?? [];
-    expect(documentQueries.length).toBeGreaterThan(0);
-    expect(documentQueries.every((query) => query.state.isInvalidated)).toBe(true);
+      await waitFor(() => detailPolls >= 2, 120);
+      await waitFor(() => sourceCalls > sourceBefore, 60);
+      expect(runCalls).toBeGreaterThan(runBefore);
+      expect(
+        calls.filter(
+          (item) => item.method === 'GET' && item.path === '/api/knowledge/jobs/kjob_sync',
+        ).length,
+      ).toBeGreaterThanOrEqual(2);
+      const documentQueries =
+        mountState.client
+          ?.getQueryCache()
+          .findAll({ queryKey: ['knowledge', 'documents', 'kb_1'] }) ?? [];
+      expect(documentQueries.length).toBeGreaterThan(0);
+      expect(documentQueries.every((query) => query.state.isInvalidated)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('stops tracking a sync job that the deleted source took with it', async () => {
-    listHandlers();
-    let detailCalls = 0;
-    let runCalls = 0;
-    const warning = vi.spyOn(toast, 'warning');
-    server.use(
-      http.get('/api/knowledge/jobs', () => HttpResponse.json({ items: [], nextCursor: null })),
-      http.get('/api/knowledge/bases/kb_1/documents', () =>
-        HttpResponse.json({ items: [doc], nextCursor: null }),
-      ),
-      http.get('/api/knowledge/jobs/kjob_gone', async () => {
-        detailCalls += 1;
-        await delay(30);
-        return HttpResponse.json({ code: 'NOT_FOUND', message: '任务不存在' }, { status: 404 });
-      }),
-      http.get('/api/knowledge/sources/ksrc_1/runs', () => {
-        runCalls += 1;
-        return HttpResponse.json({ items: [], nextCursor: null });
-      }),
-      http.post('/api/knowledge/sources/ksrc_1/sync', () =>
-        HttpResponse.json({ jobId: 'kjob_gone', syncRunId: 'ksyn_1' }, { status: 202 }),
-      ),
-    );
-    await mount('/knowledge/kb_1');
-    await click(button('来源'));
-    await click(button('立即同步'));
-    await waitFor(() => detailCalls >= 1);
-    await waitFor(() => warning.mock.calls.length > 0);
-    expect(warning).toHaveBeenCalledTimes(1);
-    expect(warning).toHaveBeenCalledWith('同步任务已不存在，可能来源已删除；请刷新来源列表');
-    expect(toastError).not.toHaveBeenCalled();
+    vi.useFakeTimers();
+    try {
+      listHandlers();
+      let detailCalls = 0;
+      let runCalls = 0;
+      const warning = vi.spyOn(toast, 'warning');
+      server.use(
+        http.get('/api/knowledge/jobs', () => HttpResponse.json({ items: [], nextCursor: null })),
+        http.get('/api/knowledge/bases/kb_1/documents', () =>
+          HttpResponse.json({ items: [doc], nextCursor: null }),
+        ),
+        http.get('/api/knowledge/jobs/kjob_gone', async () => {
+          detailCalls += 1;
+          await delay(30);
+          return HttpResponse.json({ code: 'NOT_FOUND', message: '任务不存在' }, { status: 404 });
+        }),
+        http.get('/api/knowledge/sources/ksrc_1/runs', () => {
+          runCalls += 1;
+          return HttpResponse.json({ items: [], nextCursor: null });
+        }),
+        http.post('/api/knowledge/sources/ksrc_1/sync', () =>
+          HttpResponse.json({ jobId: 'kjob_gone', syncRunId: 'ksyn_1' }, { status: 202 }),
+        ),
+      );
+      await mount('/knowledge/kb_1');
+      await click(button('来源'));
+      await click(button('立即同步'));
+      await waitFor(() => detailCalls >= 1);
+      await waitFor(() => warning.mock.calls.length > 0);
+      expect(warning).toHaveBeenCalledTimes(1);
+      expect(warning).toHaveBeenCalledWith('同步任务已不存在，可能来源已删除；请刷新来源列表');
+      expect(toastError).not.toHaveBeenCalled();
 
-    const jobQuery = mountState.client
-      ?.getQueryCache()
-      .find({ queryKey: ['knowledge', 'job', 'kjob_gone'] });
-    expect(jobQuery?.state.status).toBe('error');
-    const runBefore = runCalls;
+      const jobQuery = mountState.client
+        ?.getQueryCache()
+        .find({ queryKey: ['knowledge', 'job', 'kjob_gone'] });
+      expect(jobQuery?.state.status).toBe('error');
+      const runBefore = runCalls;
 
-    for (let tick = 0; tick < 55; tick += 1) await flush();
-    expect(detailCalls).toBe(1);
-    expect(runCalls).toBe(runBefore);
-    expect(warning).toHaveBeenCalledTimes(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_750);
+      });
+      await flush();
+      expect(detailCalls).toBe(1);
+      expect(runCalls).toBe(runBefore);
+      expect(warning).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps polling through a 5xx and still settles the sync normally', async () => {
-    listHandlers();
-    let detailCalls = 0;
-    let documentCalls = 0;
-    let runCalls = 0;
-    const warning = vi.spyOn(toast, 'warning');
-    server.use(
-      http.get('/api/knowledge/jobs', () => HttpResponse.json({ items: [], nextCursor: null })),
-      http.get('/api/knowledge/jobs/kjob_sync', () => {
-        detailCalls += 1;
-        if (detailCalls === 1) {
-          return HttpResponse.json(
-            { code: 'INTERNAL', message: '任务服务不可用' },
-            { status: 500 },
-          );
-        }
-        return HttpResponse.json(syncJob(detailCalls === 2 ? 'running' : 'succeeded'));
-      }),
-      http.get('/api/knowledge/bases/kb_1/documents', () => {
-        documentCalls += 1;
-        return HttpResponse.json({ items: [doc], nextCursor: null });
-      }),
-      http.get('/api/knowledge/sources/ksrc_1/runs', () => {
-        runCalls += 1;
-        return HttpResponse.json({ items: [], nextCursor: null });
-      }),
-      http.post('/api/knowledge/sources/ksrc_1/sync', () =>
-        HttpResponse.json({ jobId: 'kjob_sync', syncRunId: 'ksyn_1' }, { status: 202 }),
-      ),
-    );
-    await mount('/knowledge/kb_1');
-    expect(documentCalls).toBeGreaterThan(0);
-    await click(button('来源'));
-    await click(button('立即同步'));
-    const runBefore = runCalls;
+    vi.useFakeTimers();
+    try {
+      listHandlers();
+      let detailCalls = 0;
+      let documentCalls = 0;
+      let runCalls = 0;
+      const warning = vi.spyOn(toast, 'warning');
+      server.use(
+        http.get('/api/knowledge/jobs', () => HttpResponse.json({ items: [], nextCursor: null })),
+        http.get('/api/knowledge/jobs/kjob_sync', () => {
+          detailCalls += 1;
+          if (detailCalls === 1) {
+            return HttpResponse.json(
+              { code: 'INTERNAL', message: '任务服务不可用' },
+              { status: 500 },
+            );
+          }
+          return HttpResponse.json(syncJob(detailCalls === 2 ? 'running' : 'succeeded'));
+        }),
+        http.get('/api/knowledge/bases/kb_1/documents', () => {
+          documentCalls += 1;
+          return HttpResponse.json({ items: [doc], nextCursor: null });
+        }),
+        http.get('/api/knowledge/sources/ksrc_1/runs', () => {
+          runCalls += 1;
+          return HttpResponse.json({ items: [], nextCursor: null });
+        }),
+        http.post('/api/knowledge/sources/ksrc_1/sync', () =>
+          HttpResponse.json({ jobId: 'kjob_sync', syncRunId: 'ksyn_1' }, { status: 202 }),
+        ),
+      );
+      await mount('/knowledge/kb_1');
+      expect(documentCalls).toBeGreaterThan(0);
+      await click(button('来源'));
+      await click(button('立即同步'));
+      const runBefore = runCalls;
 
-    await waitFor(() => detailCalls >= 3, 120);
-    await waitFor(() => runCalls > runBefore, 60);
-    expect(warning).not.toHaveBeenCalled();
-    const documentQueries =
-      mountState.client
-        ?.getQueryCache()
-        .findAll({ queryKey: ['knowledge', 'documents', 'kb_1'] }) ?? [];
-    expect(documentQueries.length).toBeGreaterThan(0);
-    expect(documentQueries.every((query) => query.state.isInvalidated)).toBe(true);
+      await waitFor(() => detailCalls >= 3, 120);
+      await waitFor(() => runCalls > runBefore, 60);
+      expect(warning).not.toHaveBeenCalled();
+      const documentQueries =
+        mountState.client
+          ?.getQueryCache()
+          .findAll({ queryKey: ['knowledge', 'documents', 'kb_1'] }) ?? [];
+      expect(documentQueries.length).toBeGreaterThan(0);
+      expect(documentQueries.every((query) => query.state.isInvalidated)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('offers a retry when the tag filter cannot load', async () => {

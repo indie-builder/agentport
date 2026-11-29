@@ -28,9 +28,15 @@ let onSelect: ReturnType<typeof vi.fn>;
 let onOpenChange: ReturnType<typeof vi.fn>;
 
 async function flush(): Promise<void> {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  });
+  for (let tick = 0; tick < 3; tick += 1) {
+    await act(async () => {
+      if (vi.isFakeTimers()) {
+        await vi.advanceTimersByTimeAsync(0);
+      } else {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    });
+  }
 }
 
 async function mount(): Promise<void> {
@@ -79,7 +85,7 @@ async function press(input: HTMLInputElement, key: string, which = 0): Promise<v
 
 async function waitForDebounce(): Promise<void> {
   await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 350));
+    await vi.advanceTimersByTimeAsync(350);
   });
   await flush();
 }
@@ -133,16 +139,21 @@ describe('conversation search overlay', () => {
   });
 
   it('debounces typing and only queries the settled text', async () => {
-    const search = vi.spyOn(api, 'searchConversations').mockResolvedValue(response([]));
-    await mount();
-    search.mockClear();
+    vi.useFakeTimers();
+    try {
+      const search = vi.spyOn(api, 'searchConversations').mockResolvedValue(response([]));
+      await mount();
+      search.mockClear();
 
-    await setInput(searchInput(), '进');
-    await setInput(searchInput(), '进度');
-    await waitForDebounce();
+      await setInput(searchInput(), '进');
+      await setInput(searchInput(), '进度');
+      await waitForDebounce();
 
-    expect(search).toHaveBeenCalledTimes(1);
-    expect(search).toHaveBeenCalledWith({ q: '进度', limit: 20 }, expect.anything());
+      expect(search).toHaveBeenCalledTimes(1);
+      expect(search).toHaveBeenCalledWith({ q: '进度', limit: 20 }, expect.anything());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('selects the highlighted result with arrow keys and Enter', async () => {
@@ -161,25 +172,30 @@ describe('conversation search overlay', () => {
   });
 
   it('opens the highlighted result after typing and waiting for results', async () => {
-    vi.spyOn(api, 'searchConversations').mockResolvedValue(
-      response([item('c1', '项目进度同步'), item('c2', '另一条会话')]),
-    );
-    await mount();
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(api, 'searchConversations').mockResolvedValue(
+        response([item('c1', '项目进度同步'), item('c2', '另一条会话')]),
+      );
+      await mount();
 
-    const input = searchInput();
-    await setInput(input, 'q');
-    await waitForDebounce();
-    const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
-    expect(options).toHaveLength(2);
+      const input = searchInput();
+      await setInput(input, 'q');
+      await waitForDebounce();
+      const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')];
+      expect(options).toHaveLength(2);
 
-    await press(input, 'ArrowDown');
-    const highlighted = document.querySelector<HTMLElement>('[role="option"][data-highlighted]');
-    expect(highlighted?.textContent).toContain('另一条会话');
-    await press(input, 'Enter', 13);
+      await press(input, 'ArrowDown');
+      const highlighted = document.querySelector<HTMLElement>('[role="option"][data-highlighted]');
+      expect(highlighted?.textContent).toContain('另一条会话');
+      await press(input, 'Enter', 13);
 
-    expect(onSelect).toHaveBeenCalledTimes(1);
-    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 'c2' }));
-    expect(input.value).toBe('q');
+      expect(onSelect).toHaveBeenCalledTimes(1);
+      expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: 'c2' }));
+      expect(input.value).toBe('q');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('selects with the real highlighted item even when the synthesized click never runs', async () => {
@@ -319,35 +335,45 @@ describe('conversation search overlay', () => {
   });
 
   it('clears the query and returns to the recent conversations request', async () => {
-    const search = vi.spyOn(api, 'searchConversations').mockResolvedValue(response([]));
-    await mount();
+    vi.useFakeTimers();
+    try {
+      const search = vi.spyOn(api, 'searchConversations').mockResolvedValue(response([]));
+      await mount();
 
-    await setInput(searchInput(), '进度');
-    await waitForDebounce();
-    expect(search).toHaveBeenLastCalledWith({ q: '进度', limit: 20 }, expect.anything());
+      await setInput(searchInput(), '进度');
+      await waitForDebounce();
+      expect(search).toHaveBeenLastCalledWith({ q: '进度', limit: 20 }, expect.anything());
 
-    const clear = document.querySelector<HTMLButtonElement>('button[aria-label="清除搜索"]');
-    if (!clear) throw new Error('Missing clear button');
-    await act(async () => clear.click());
-    await waitForDebounce();
+      const clear = document.querySelector<HTMLButtonElement>('button[aria-label="清除搜索"]');
+      if (!clear) throw new Error('Missing clear button');
+      await act(async () => clear.click());
+      await waitForDebounce();
 
-    expect(searchInput().value).toBe('');
-    expect(search).toHaveBeenLastCalledWith({ limit: 20 }, expect.anything());
+      expect(searchInput().value).toBe('');
+      expect(search).toHaveBeenLastCalledWith({ limit: 20 }, expect.anything());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps the search field focused when the overlay opens and after clearing', async () => {
-    vi.spyOn(api, 'searchConversations').mockResolvedValue(response([]));
-    await mount();
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(api, 'searchConversations').mockResolvedValue(response([]));
+      await mount();
 
-    const input = searchInput();
-    expect(document.activeElement).toBe(input);
+      const input = searchInput();
+      expect(document.activeElement).toBe(input);
 
-    await setInput(input, '进度');
-    await waitForDebounce();
-    const clear = document.querySelector<HTMLButtonElement>('button[aria-label="清除搜索"]');
-    if (!clear) throw new Error('Missing clear button');
-    await act(async () => clear.click());
+      await setInput(input, '进度');
+      await waitForDebounce();
+      const clear = document.querySelector<HTMLButtonElement>('button[aria-label="清除搜索"]');
+      if (!clear) throw new Error('Missing clear button');
+      await act(async () => clear.click());
 
-    expect(document.activeElement).toBe(input);
+      expect(document.activeElement).toBe(input);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

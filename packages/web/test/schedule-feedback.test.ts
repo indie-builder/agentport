@@ -55,6 +55,10 @@ let history: ReturnType<typeof createBrowserHistory>;
 let schedules: Schedule[];
 let blockedNavigations: Promise<boolean>[];
 
+async function waitFor<T>(callback: () => T | Promise<T>): Promise<T> {
+  return vi.waitFor(callback, { interval: 5 });
+}
+
 async function mount() {
   client = new QueryClient({
     defaultOptions: { queries: { retry: false, refetchOnMount: false } },
@@ -95,7 +99,7 @@ async function mount() {
       createElement(QueryClientProvider, { client }, createElement(RouterProvider, { router })),
     );
   });
-  await vi.waitFor(() => expect(container.textContent).toContain('Morning report'));
+  await waitFor(() => expect(container.textContent).toContain('Morning report'));
   return router;
 }
 
@@ -309,7 +313,7 @@ describe('schedule draft navigation', () => {
     expect(document.body.textContent).toContain('放弃未保存的更改？');
     expect(router.state.location.pathname).toBe('/schedules');
     await clickDialogButton('放弃未保存的更改？', '取消');
-    await vi.waitFor(() => expect(dialogByTitle('放弃未保存的更改？')).toBeNull());
+    await waitFor(() => expect(dialogByTitle('放弃未保存的更改？')).toBeNull());
     expect(router.state.location.pathname).toBe('/schedules');
     expect((document.getElementById('schedule-name') as HTMLInputElement).value).toBe(
       'Unsaved name',
@@ -364,7 +368,7 @@ describe('schedule draft navigation', () => {
     await act(async () => {
       void router.navigate({ to: '/away' });
     });
-    await vi.waitFor(() => expect(blockedNavigations).toHaveLength(1));
+    await waitFor(() => expect(blockedNavigations).toHaveLength(1));
     expect(document.body.textContent).toContain('正在保存，请等待请求完成。');
     expect(button('放弃并离开').disabled).toBe(true);
     expect(router.state.location.pathname).toBe('/schedules');
@@ -522,7 +526,7 @@ describe('schedule dialog fields and payload', () => {
       finish();
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
     });
-    await vi.waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
+    await waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
     await msw.waitForRequests();
     const call = msw.calls.find(
       (entry) => entry.method === 'POST' && entry.path === '/api/schedules',
@@ -547,7 +551,7 @@ describe('schedule dialog fields and payload', () => {
     await fill('schedule-prompt', 'Summarize the evening');
     await clickElement(document.getElementById('schedule-enabled') as HTMLElement);
     await click('保存更改');
-    await vi.waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
+    await waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
     await msw.waitForRequests();
     const call = msw.calls.find(
       (entry) => entry.method === 'PATCH' && entry.path === '/api/schedules/sch_1',
@@ -571,7 +575,7 @@ describe('schedule dialog fields and payload', () => {
     await fill('schedule-prompt', 'Summarize the day');
     await fill('schedule-time', '18:30');
     await click('创建任务');
-    await vi.waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
+    await waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
     await msw.waitForRequests();
     const call = msw.calls.find(
       (entry) => entry.method === 'POST' && entry.path === '/api/schedules',
@@ -598,7 +602,7 @@ describe('schedule dialog fields and payload', () => {
     await clickElement(weekdayButton('周日'));
     await fill('schedule-time', '07:05');
     await click('创建任务');
-    await vi.waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
+    await waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
     await msw.waitForRequests();
     const call = msw.calls.find(
       (entry) => entry.method === 'POST' && entry.path === '/api/schedules',
@@ -615,11 +619,11 @@ describe('schedule dialog fields and payload', () => {
     await fill('schedule-time', '');
     await click('创建任务');
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(document.getElementById('schedule-time-error')?.textContent).toContain('请选择时间'),
     );
     expect(timeValue()).toBe('');
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(document.getElementById('schedule-time')?.contains(document.activeElement)).toBe(true),
     );
     expect(msw.calls.some((entry) => entry.method === 'POST')).toBe(false);
@@ -638,12 +642,12 @@ describe('schedule dialog fields and payload', () => {
     expect(selectedDays()).toEqual([]);
 
     await click('创建任务');
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(document.getElementById('schedule-weekdays-error')?.textContent).toContain(
         '至少选择一天',
       ),
     );
-    await vi.waitFor(() => expect(document.activeElement).toBe(weekdayGroup()));
+    await waitFor(() => expect(document.activeElement).toBe(weekdayGroup()));
     expect(msw.calls.some((entry) => entry.method === 'POST')).toBe(false);
 
     await selectOption('schedule-frequency', '每天');
@@ -699,11 +703,11 @@ describe('schedule dialog fields and payload', () => {
     );
     if (!keepEditing) throw new Error('Missing confirm cancel');
     await clickElement(keepEditing);
-    await vi.waitFor(() => expect(dialogByTitle('放弃未保存的更改？')).toBeNull());
+    await waitFor(() => expect(dialogByTitle('放弃未保存的更改？')).toBeNull());
 
     await selectOption('schedule-frequency', '每天');
     await click('取消');
-    await vi.waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
+    await waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
     expect(dialogByTitle('放弃未保存的更改？')).toBeNull();
     expect(unloadPrevented()).toBe(false);
   });
@@ -746,7 +750,7 @@ describe('schedule dialog fields and payload', () => {
 
     await fill('schedule-name', 'Renamed report');
     await click('保存更改');
-    await vi.waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
+    await waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
     await msw.waitForRequests();
     const call = msw.calls.find(
       (entry) => entry.method === 'PATCH' && entry.path === '/api/schedules/sch_1',
@@ -764,7 +768,7 @@ describe('schedule dialog fields and payload', () => {
     expect(timeValue()).toBe('09:00');
     await fill('schedule-name', 'Renamed report');
     await click('保存更改');
-    await vi.waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
+    await waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
     await msw.waitForRequests();
     const call = msw.calls.find(
       (entry) => entry.method === 'PATCH' && entry.path === '/api/schedules/sch_1',
@@ -782,10 +786,10 @@ describe('schedule dialog fields and payload', () => {
     await fill('schedule-cron', '0 9 * *');
     await click('创建任务');
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(document.getElementById('schedule-cron-error')?.textContent).toContain('5 段'),
     );
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(document.activeElement).toBe(document.getElementById('schedule-cron')),
     );
     expect(msw.calls.some((entry) => entry.method === 'POST')).toBe(false);
@@ -844,7 +848,7 @@ describe('schedule dialog fields and payload', () => {
       finish();
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
     });
-    await vi.waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
+    await waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
   });
 
   it('reports missing fields in place, focuses the first visible invalid one, and keeps the dialog open', async () => {
@@ -852,7 +856,7 @@ describe('schedule dialog fields and payload', () => {
     await click('新建定时任务');
     await click('创建任务');
 
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(document.getElementById('schedule-name-error')?.textContent).toContain('不能为空'),
     );
     expect(document.getElementById('schedule-prompt-error')?.textContent).toContain('不能为空');
@@ -860,7 +864,7 @@ describe('schedule dialog fields and payload', () => {
     expect(document.getElementById('schedule-cron')).toBeNull();
     const firstInvalid = document.querySelector<HTMLElement>('[aria-invalid="true"]');
     expect(firstInvalid).not.toBeNull();
-    await vi.waitFor(() => expect(document.activeElement).toBe(firstInvalid));
+    await waitFor(() => expect(document.activeElement).toBe(firstInvalid));
     expect(msw.calls.some((entry) => entry.method === 'POST')).toBe(false);
     expect(document.getElementById('schedule-name')).not.toBeNull();
   });
@@ -878,7 +882,7 @@ describe('schedule dialog fields and payload', () => {
     );
     if (!keepEditing) throw new Error('Missing confirm cancel');
     await clickElement(keepEditing);
-    await vi.waitFor(() => expect(dialogByTitle('放弃未保存的更改？')).toBeNull());
+    await waitFor(() => expect(dialogByTitle('放弃未保存的更改？')).toBeNull());
     expect((document.getElementById('schedule-name') as HTMLInputElement).value).toBe('Draft name');
 
     await click('取消');
@@ -889,7 +893,7 @@ describe('schedule dialog fields and payload', () => {
     );
     if (!discard) throw new Error('Missing discard button');
     await clickElement(discard);
-    await vi.waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
+    await waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
   });
 });
 
@@ -898,12 +902,12 @@ describe('schedule delete focus', () => {
     await mount();
     await click('删除 Morning report');
     await click('删除');
-    await vi.waitFor(() => expect(container.textContent).not.toContain('Morning report'));
+    await waitFor(() => expect(container.textContent).not.toContain('Morning report'));
     const headerCreate = [
       ...container.querySelectorAll<HTMLButtonElement>('[data-slot="page-header"] button'),
     ].find((element) => element.textContent?.trim() === '新建定时任务');
     expect(headerCreate).toBeDefined();
-    await vi.waitFor(() => expect(document.activeElement).toBe(headerCreate));
+    await waitFor(() => expect(document.activeElement).toBe(headerCreate));
   });
 
   it('restores focus to the row delete button when deletion fails and keeps the row', async () => {
@@ -917,10 +921,10 @@ describe('schedule delete focus', () => {
     await act(async () => rowDelete.focus());
     await click('删除 Morning report');
     await click('删除');
-    await vi.waitFor(() => expect(toastError).toHaveBeenCalled());
+    await waitFor(() => expect(toastError).toHaveBeenCalled());
     expect(document.body.textContent).toContain('删除定时任务');
     await click('取消');
-    await vi.waitFor(() => expect(document.activeElement).toBe(rowDelete));
+    await waitFor(() => expect(document.activeElement).toBe(rowDelete));
     expect(document.activeElement).not.toBe(document.body);
     expect(container.textContent).toContain('Morning report');
   });
@@ -946,7 +950,7 @@ describe('schedule row mutation locking', () => {
     await mount();
     await clickElement(rowSwitch('暂停 Morning report'));
 
-    await vi.waitFor(() => expect(switchDisabled('暂停 Evening digest')).toBe(true));
+    await waitFor(() => expect(switchDisabled('暂停 Evening digest')).toBe(true));
     expect(switchDisabled('启用 Morning report')).toBe(true);
     expect(button('编辑 Evening digest').disabled).toBe(true);
     expect(button('删除 Evening digest').disabled).toBe(true);
@@ -964,8 +968,8 @@ describe('schedule row mutation locking', () => {
       finish();
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
     });
-    await vi.waitFor(() => expect(rowSwitch('启用 Morning report')).toBeTruthy());
-    await vi.waitFor(() => {
+    await waitFor(() => expect(rowSwitch('启用 Morning report')).toBeTruthy());
+    await waitFor(() => {
       expect(switchDisabled('暂停 Evening digest')).toBe(false);
       expect(button('编辑 Evening digest').disabled).toBe(false);
       expect(button('删除 Evening digest').disabled).toBe(false);
@@ -980,8 +984,8 @@ describe('schedule row mutation locking', () => {
     );
     await mount();
     await clickElement(rowSwitch('暂停 Morning report'));
-    await vi.waitFor(() => expect(toastError).toHaveBeenCalled());
-    await vi.waitFor(() => expect(button('编辑 Evening digest').disabled).toBe(false));
+    await waitFor(() => expect(toastError).toHaveBeenCalled());
+    await waitFor(() => expect(button('编辑 Evening digest').disabled).toBe(false));
     expect(switchDisabled('暂停 Morning report')).toBe(false);
     expect(switchDisabled('暂停 Evening digest')).toBe(false);
     expect(button('删除 Evening digest').disabled).toBe(false);
@@ -1004,7 +1008,7 @@ describe('schedule row mutation locking', () => {
     await mount();
     await click('删除 Morning report');
     await click('删除');
-    await vi.waitFor(() => expect(button('编辑 Evening digest').disabled).toBe(true));
+    await waitFor(() => expect(button('编辑 Evening digest').disabled).toBe(true));
     expect(switchDisabled('暂停 Evening digest')).toBe(true);
     expect(switchDisabled('暂停 Morning report')).toBe(true);
 
@@ -1017,7 +1021,7 @@ describe('schedule row mutation locking', () => {
       finish();
       await new Promise<void>((resolve) => setTimeout(resolve, 0));
     });
-    await vi.waitFor(() => expect(container.textContent).not.toContain('Morning report'));
+    await waitFor(() => expect(container.textContent).not.toContain('Morning report'));
     expect(button('编辑 Evening digest').disabled).toBe(false);
   });
 });
@@ -1042,7 +1046,7 @@ describe('schedule stale conflict recovery', () => {
     await fill('schedule-name', 'Local draft');
     await click('保存更改');
 
-    await vi.waitFor(() => expect(document.body.textContent).toContain('当前草稿已保留'));
+    await waitFor(() => expect(document.body.textContent).toContain('当前草稿已保留'));
     expect((document.getElementById('schedule-name') as HTMLInputElement).value).toBe(
       'Local draft',
     );
@@ -1067,7 +1071,7 @@ describe('schedule stale conflict recovery', () => {
     await click('编辑 Morning report');
     await fill('schedule-name', 'Local draft');
     await click('保存更改');
-    await vi.waitFor(() => expect(button('重新加载')).toBeTruthy());
+    await waitFor(() => expect(button('重新加载')).toBeTruthy());
 
     const remote: Schedule = {
       ...schedule,
@@ -1083,7 +1087,7 @@ describe('schedule stale conflict recovery', () => {
     await click('重新加载');
     expect(dialogByTitle('放弃草稿并加载最新版本？')).not.toBeNull();
     await click('放弃并加载');
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect((document.getElementById('schedule-name') as HTMLInputElement).value).toBe(
         'Remote name',
       ),
@@ -1103,7 +1107,7 @@ describe('schedule stale conflict recovery', () => {
 
     await fill('schedule-name', 'After reload');
     await click('保存更改');
-    await vi.waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
+    await waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
     await msw.waitForRequests();
     const saves = msw.calls.filter(
       (entry) => entry.method === 'PATCH' && entry.path === '/api/schedules/sch_1',
@@ -1122,11 +1126,11 @@ describe('schedule stale conflict recovery', () => {
     await click('编辑 Morning report');
     await fill('schedule-name', 'Local draft');
     await click('保存更改');
-    await vi.waitFor(() => expect(button('重新加载')).toBeTruthy());
+    await waitFor(() => expect(button('重新加载')).toBeTruthy());
 
     await click('重新加载');
     await clickDialogButton('放弃草稿并加载最新版本？', '取消');
-    await vi.waitFor(() => expect(dialogByTitle('放弃草稿并加载最新版本？')).toBeNull());
+    await waitFor(() => expect(dialogByTitle('放弃草稿并加载最新版本？')).toBeNull());
     expect((document.getElementById('schedule-name') as HTMLInputElement).value).toBe(
       'Local draft',
     );
@@ -1139,17 +1143,17 @@ describe('schedule stale conflict recovery', () => {
     await click('编辑 Morning report');
     await fill('schedule-name', 'Local draft');
     await click('保存更改');
-    await vi.waitFor(() => expect(button('重新加载')).toBeTruthy());
+    await waitFor(() => expect(button('重新加载')).toBeTruthy());
 
     msw.server.use(
       http.get('/api/schedules', () =>
         HttpResponse.json({ message: 'Reload failed' }, { status: 500 }),
       ),
     );
-    await vi.waitFor(() => expect(button('重新加载').disabled).toBe(false));
+    await waitFor(() => expect(button('重新加载').disabled).toBe(false));
     await click('重新加载');
     await click('放弃并加载');
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(dialogByTitle('放弃草稿并加载最新版本？')?.textContent).toContain(
         '服务端暂时无法完成请求',
       ),
@@ -1166,18 +1170,18 @@ describe('schedule stale conflict recovery', () => {
     await click('编辑 Morning report');
     await fill('schedule-name', 'Local draft');
     await click('保存更改');
-    await vi.waitFor(() => expect(button('重新加载')).toBeTruthy());
+    await waitFor(() => expect(button('重新加载')).toBeTruthy());
 
     msw.server.use(
       http.get('/api/schedules', () => HttpResponse.json({ items: [], nextCursor: null })),
     );
     await click('重新加载');
     await click('放弃并加载');
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(dialogByTitle('放弃草稿并加载最新版本？')?.textContent).toContain('已被删除'),
     );
     await clickDialogButton('放弃草稿并加载最新版本？', '取消');
-    await vi.waitFor(() => expect(dialogByTitle('放弃草稿并加载最新版本？')).toBeNull());
+    await waitFor(() => expect(dialogByTitle('放弃草稿并加载最新版本？')).toBeNull());
     expect((document.getElementById('schedule-name') as HTMLInputElement).value).toBe(
       'Local draft',
     );
@@ -1186,7 +1190,7 @@ describe('schedule stale conflict recovery', () => {
     expect(msw.calls.filter((entry) => entry.method === 'PATCH')).toHaveLength(1);
 
     await click('另存为新建');
-    await vi.waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
+    await waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
     await msw.waitForRequests();
     const created = msw.calls.find((entry) => entry.method === 'POST');
     expect(created?.body).toMatchObject({
@@ -1218,7 +1222,7 @@ describe('schedule stale conflict recovery', () => {
     await fill('schedule-name', 'Local draft');
     await click('保存更改');
 
-    await vi.waitFor(() => expect(button('另存为新建')).toBeTruthy());
+    await waitFor(() => expect(button('另存为新建')).toBeTruthy());
     const lastCall = vi.mocked(toastError).mock.calls.at(-1);
     if (!lastCall) throw new Error('Missing toast');
     expect((lastCall[0] as Error).message).toContain('已被删除');
@@ -1231,7 +1235,7 @@ describe('schedule stale conflict recovery', () => {
     expect(msw.calls.filter((entry) => entry.method === 'PATCH')).toHaveLength(1);
 
     await click('另存为新建');
-    await vi.waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
+    await waitFor(() => expect(document.getElementById('schedule-name')).toBeNull());
     await msw.waitForRequests();
     expect(msw.calls.filter((entry) => entry.method === 'PATCH')).toHaveLength(1);
     const created = msw.calls.find((entry) => entry.method === 'POST');

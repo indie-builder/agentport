@@ -1,7 +1,7 @@
 import { expect } from 'bun:test';
 import { spawn } from 'node:child_process';
-import { appendFileSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFileSync, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -115,6 +115,243 @@ function sourceDigest(dir: string): string {
 
 function newestSourceMtime(dir: string): number {
   return filesUnder(dir).reduce((max, name) => Math.max(max, statSync(join(dir, name)).mtimeMs), 0);
+}
+
+function newestMtimeMatching(dir: string, suffix: string): number {
+  return filesUnder(dir)
+    .filter((name) => name.endsWith(suffix))
+    .reduce((max, name) => Math.max(max, statSync(join(dir, name)).mtimeMs), 0);
+}
+
+function maxFileMtime(paths: string[]): number {
+  return paths.reduce(
+    (max, path) => (existsSync(path) ? Math.max(max, statSync(path).mtimeMs) : max),
+    0,
+  );
+}
+
+function freshPrebuiltSources(): { sandbox: string; shared: string } | null {
+  const sharedSrc = join(REPO_ROOT, 'packages/shared/src');
+  const sandboxSrc = join(REPO_ROOT, 'packages/sandbox/src');
+  const sharedDist = join(REPO_ROOT, 'packages/shared/dist');
+  const sandboxDist = join(REPO_ROOT, 'packages/sandbox/dist');
+  const required = [
+    [join(sharedDist, 'sandbox-session.js'), join(sharedSrc, 'sandbox-session.ts')],
+    [join(sharedDist, 'index.js'), join(sharedSrc, 'index.ts')],
+    [join(sharedDist, 'index.d.ts'), join(sharedSrc, 'index.ts')],
+    [join(sandboxDist, 'session-supervisor.js'), join(sandboxSrc, 'session-supervisor.ts')],
+    [join(sandboxDist, 'runner.js'), join(sandboxSrc, 'runner.ts')],
+  ] as const;
+  if (required.some(([distPath]) => !existsSync(distPath))) return null;
+  if (
+    required.some(
+      ([distPath, srcPath]) =>
+        existsSync(srcPath) && statSync(distPath).mtimeMs < statSync(srcPath).mtimeMs,
+    )
+  ) {
+    return null;
+  }
+
+  const baseTsconfig = join(REPO_ROOT, 'tsconfig.base.json');
+  const sharedNewestSrc = Math.max(
+    newestSourceMtime(sharedSrc),
+    maxFileMtime([
+      join(REPO_ROOT, 'packages/shared/package.json'),
+      join(REPO_ROOT, 'packages/shared/tsconfig.json'),
+      baseTsconfig,
+    ]),
+  );
+  const sandboxNewestSrc = Math.max(
+    newestSourceMtime(sandboxSrc),
+    maxFileMtime([
+      join(REPO_ROOT, 'packages/sandbox/package.json'),
+      join(REPO_ROOT, 'packages/sandbox/tsconfig.json'),
+      baseTsconfig,
+    ]),
+  );
+  const sharedBuildMtime = Math.max(
+    newestSourceMtime(sharedDist),
+    maxFileMtime([join(REPO_ROOT, 'packages/shared/tsconfig.tsbuildinfo')]),
+  );
+  const sandboxBuildMtime = Math.max(
+    newestSourceMtime(sandboxDist),
+    maxFileMtime([join(REPO_ROOT, 'packages/sandbox/tsconfig.tsbuildinfo')]),
+  );
+  const sharedDtsNewest = newestMtimeMatching(sharedDist, '.d.ts');
+  if (
+    sharedBuildMtime < sharedNewestSrc ||
+    sandboxBuildMtime < sandboxNewestSrc ||
+    sandboxBuildMtime < sharedDtsNewest
+  ) {
+    return null;
+  }
+  return { sandbox: sandboxDist, shared: sharedDist };
+}
+
+interface ImageProbeResult {
+  bashOk: boolean;
+  bashDetail: string;
+  pdftoppmOk: boolean;
+  pdftoppmDetail: string;
+  pdfinfoOk: boolean;
+  pdfinfoDetail: string;
+  uid: string;
+  uidDetail: string;
+  sdkVersion: string;
+  sharedDir: string;
+  resolveError: string;
+}
+
+interface CachedImageProbe {
+  imageId: string;
+  bashOk: boolean;
+  pdftoppmOk: boolean;
+  pdfinfoOk: boolean;
+  uid: string;
+  sdkVersion: string;
+  sharedDir: string;
+}
+
+const IMAGE_PROBE_SCRIPT = `
+const fs = require('node:fs');
+const path = require('node:path');
+const { createRequire } = require('node:module');
+const check = (cmd) => {
+  try {
+    const r = Bun.spawnSync(cmd, { stdout: 'pipe', stderr: 'pipe' });
+    return { ok: r.exitCode === 0, stdout: r.stdout.toString(), stderr: r.stderr.toString() };
+  } catch (error) {
+    return { ok: false, stdout: '', stderr: String(error) };
+  }
+};
+const bash = check(['bash', '--version']);
+const pdftoppm = check(['pdftoppm', '-v']);
+const pdfinfo = check(['pdfinfo', '-v']);
+const uid = check(['id', '-u']);
+let sdkVersion = '';
+let sharedDir = '';
+let resolveError = '';
+try {
+  const base = createRequire('/app/packages/sandbox/package.json');
+  sdkVersion = JSON.parse(
+    fs.readFileSync(
+      path.join(path.dirname(base.resolve('@anthropic-ai/claude-agent-sdk')), 'package.json'),
+      'utf8',
+    ),
+  ).version;
+  sharedDir = path.dirname(path.dirname(base.resolve('@agentport/shared')));
+} catch (error) {
+  resolveError = String(error);
+}
+process.stdout.write(JSON.stringify({
+  bashOk: bash.ok && bash.stdout.includes('GNU bash'),
+  bashDetail: (bash.stderr || bash.stdout).trim(),
+  pdftoppmOk: pdftoppm.ok,
+  pdftoppmDetail: pdftoppm.stderr.trim(),
+  pdfinfoOk: pdfinfo.ok,
+  pdfinfoDetail: pdfinfo.stderr.trim(),
+  uid: uid.ok ? uid.stdout.trim() : '',
+  uidDetail: uid.stderr.trim(),
+  sdkVersion,
+  sharedDir,
+  resolveError,
+}));
+`;
+
+async function readVerifiedImageProbe(
+  cachePath: string,
+  expectedImageId: string,
+): Promise<CachedImageProbe | null> {
+  const file = Bun.file(cachePath);
+  if (!(await file.exists())) return null;
+  let parsed: unknown;
+  try {
+    parsed = await file.json();
+  } catch {
+    return null;
+  }
+  if (typeof parsed !== 'object' || parsed === null) return null;
+  const cached = parsed as Partial<CachedImageProbe>;
+  if (
+    SDK_VERSION === undefined ||
+    cached.imageId !== expectedImageId ||
+    cached.bashOk !== true ||
+    cached.pdftoppmOk !== true ||
+    cached.pdfinfoOk !== true ||
+    cached.uid !== '1000' ||
+    cached.sdkVersion !== SDK_VERSION ||
+    typeof cached.sharedDir !== 'string' ||
+    cached.sharedDir === ''
+  ) {
+    return null;
+  }
+  return cached as CachedImageProbe;
+}
+
+async function writeVerifiedImageProbe(cachePath: string, probe: CachedImageProbe): Promise<void> {
+  const tempPath = join(
+    tmpdir(),
+    `.agentport-sdk-image-probe-v1-${process.pid}-${crypto.randomUUID()}.tmp`,
+  );
+  try {
+    await Bun.write(tempPath, `${JSON.stringify(probe)}\n`);
+    await rename(tempPath, cachePath);
+  } catch {
+    await rm(tempPath, { force: true }).catch(() => undefined);
+  }
+}
+
+async function resolveVerifiedSharedDir(imageId: string): Promise<string> {
+  if (SDK_VERSION === undefined) {
+    throw new Error('missing @anthropic-ai/claude-agent-sdk version in package.json');
+  }
+  const hash = new Bun.CryptoHasher('sha256').update(imageId).digest('hex').slice(0, 16);
+  const cachePath = join(tmpdir(), `agentport-sdk-image-probe-v1-${hash}.json`);
+  const cached = await readVerifiedImageProbe(cachePath, imageId);
+  if (cached !== null) {
+    expect(cached.sdkVersion).toBe(SDK_VERSION);
+    return cached.sharedDir;
+  }
+
+  const probe = await run(
+    'docker',
+    ['run', '--rm', '--entrypoint', 'bun', IMAGE, '-e', IMAGE_PROBE_SCRIPT],
+    30_000,
+  );
+  if (probe.code !== 0) {
+    throw new Error(`probing sandbox image ${IMAGE} failed: ${probe.stderr.trim()}`);
+  }
+  const result = JSON.parse(probe.stdout) as ImageProbeResult;
+  if (!result.bashOk) {
+    throw new Error(`${IMAGE} does not ship a real GNU bash: ${result.bashDetail}`);
+  }
+  if (!result.pdftoppmOk) {
+    throw new Error(`${IMAGE} is missing pdftoppm: ${result.pdftoppmDetail}`);
+  }
+  if (!result.pdfinfoOk) {
+    throw new Error(`${IMAGE} is missing pdfinfo: ${result.pdfinfoDetail}`);
+  }
+  if (result.uid !== '1000') {
+    throw new Error(`${IMAGE} must run as uid 1000, got ${result.uid}: ${result.uidDetail}`);
+  }
+  if (result.sdkVersion === '') {
+    throw new Error(`cannot read the SDK version inside ${IMAGE}: ${result.resolveError}`);
+  }
+  expect(result.sdkVersion).toBe(SDK_VERSION);
+  if (result.sharedDir === '') {
+    throw new Error(`cannot resolve @agentport/shared inside ${IMAGE}: ${result.resolveError}`);
+  }
+
+  await writeVerifiedImageProbe(cachePath, {
+    imageId,
+    bashOk: true,
+    pdftoppmOk: true,
+    pdfinfoOk: true,
+    uid: result.uid,
+    sdkVersion: result.sdkVersion,
+    sharedDir: result.sharedDir,
+  });
+  return result.sharedDir;
 }
 
 function artifact(path: string) {
@@ -932,78 +1169,29 @@ export function createSessionSdkSuite() {
   }
 
   async function setup(specNames: readonly SpecName[]) {
-    sourceBuildRoot = await mkdtemp(join(tmpdir(), 'session-sdk-source-'));
-    const built = await compileCurrentSources(sourceBuildRoot);
-
     const image = await run('docker', ['image', 'inspect', IMAGE, '--format', '{{.Id}}'], 10_000);
     if (image.code !== 0) {
       throw new Error(
         `sandbox image ${IMAGE} is missing; build it with bun run --filter @agentport/sandbox image`,
       );
     }
+    const imageId = image.stdout.trim();
+    const prebuilt = freshPrebuiltSources();
+    const resolveBuilt = async () => {
+      if (prebuilt !== null) return prebuilt;
+      sourceBuildRoot = await mkdtemp(join(tmpdir(), 'session-sdk-source-'));
+      return compileCurrentSources(sourceBuildRoot);
+    };
 
-    const bash = await run(
-      'docker',
-      ['run', '--rm', '--entrypoint', 'bash', IMAGE, '--version'],
-      30_000,
-    );
-    if (bash.code !== 0 || !bash.stdout.includes('GNU bash')) {
-      throw new Error(`${IMAGE} does not ship a real GNU bash: ${bash.stderr.trim()}`);
-    }
-    for (const tool of ['pdftoppm', 'pdfinfo']) {
-      const probe = await run('docker', ['run', '--rm', '--entrypoint', tool, IMAGE, '-v'], 30_000);
-      if (probe.code !== 0) {
-        throw new Error(`${IMAGE} is missing ${tool}: ${probe.stderr.trim()}`);
-      }
-    }
-    const uid = await run('docker', ['run', '--rm', '--entrypoint', 'id', IMAGE, '-u'], 30_000);
-    if (uid.code !== 0 || uid.stdout.trim() !== '1000') {
-      throw new Error(
-        `${IMAGE} must run as uid 1000, got ${uid.stdout.trim()}: ${uid.stderr.trim()}`,
-      );
-    }
-
-    const sdk = await run(
-      'docker',
-      [
-        'run',
-        '--rm',
-        '--entrypoint',
-        'bun',
-        IMAGE,
-        '-e',
-        "const fs=require('node:fs');const path=require('node:path');const base=require('node:module').createRequire('/app/packages/sandbox/package.json');process.stdout.write(JSON.parse(fs.readFileSync(path.join(path.dirname(base.resolve('@anthropic-ai/claude-agent-sdk')),'package.json'),'utf8')).version)",
-      ],
-      30_000,
-    );
-    if (sdk.code !== 0) {
-      throw new Error(`cannot read the SDK version inside ${IMAGE}: ${sdk.stderr.trim()}`);
-    }
-    expect(sdk.stdout.trim()).toBe(SDK_VERSION);
-
-    const sharedDir = await run(
-      'docker',
-      [
-        'run',
-        '--rm',
-        '--entrypoint',
-        'bun',
-        IMAGE,
-        '-e',
-        "const base=require('node:module').createRequire('/app/packages/sandbox/package.json');process.stdout.write(require('node:path').dirname(require('node:path').dirname(base.resolve('@agentport/shared'))))",
-      ],
-      30_000,
-    );
-    if (sharedDir.code !== 0 || sharedDir.stdout.trim() === '') {
-      throw new Error(
-        `cannot resolve @agentport/shared inside ${IMAGE}: ${sharedDir.stderr.trim()}`,
-      );
-    }
+    const [built, sharedDir] = await Promise.all([
+      resolveBuilt(),
+      resolveVerifiedSharedDir(imageId),
+    ]);
     providerMounts = [
       { hostPath: built.sandbox, containerPath: '/app/dist', readonly: true },
       {
         hostPath: built.shared,
-        containerPath: join(sharedDir.stdout.trim(), 'dist'),
+        containerPath: join(sharedDir, 'dist'),
         readonly: true,
       },
     ];

@@ -372,7 +372,14 @@ describe('knowledge worker queue', () => {
       });
 
       embeddingFailuresRemaining = 3;
-      await queue.add('knowledge', { jobId: reindex.id }, knowledgeEnqueueOptions(reindex.id));
+      await queue.add(
+        'knowledge',
+        { jobId: reindex.id },
+        {
+          ...knowledgeEnqueueOptions(reindex.id),
+          backoff: { type: 'exponential', delay: 250 },
+        },
+      );
       const statuses = ['queued'];
       let last = 'queued';
       let oldVersionHeldDuringRetry = false;
@@ -541,7 +548,14 @@ describe('knowledge worker queue', () => {
         });
       });
       embeddingFailuresRemaining = 3;
-      await queue.add('knowledge', { jobId: job.id }, knowledgeEnqueueOptions(job.id));
+      await queue.add(
+        'knowledge',
+        { jobId: job.id },
+        {
+          ...knowledgeEnqueueOptions(job.id),
+          backoff: { type: 'exponential', delay: 250 },
+        },
+      );
 
       const delayed = await Promise.race([
         retryScheduled,

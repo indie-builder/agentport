@@ -161,20 +161,36 @@ export default async function setup(): Promise<{
   env: BackendInfra;
   close(): Promise<void>;
 }> {
-  const database = await createIsolatedDatabase('backend_test');
-  let redis: IsolatedRedis | null = null;
-  try {
-    redis = await startRedisContainer();
-  } catch (error) {
-    try {
-      await database?.close();
-    } catch (cleanupError) {
-      throw new AggregateError(
-        [error, cleanupError],
-        'backend tests: setup failed and database cleanup also failed',
-      );
+  const [dbResult, redisResult] = await Promise.allSettled([
+    createIsolatedDatabase('backend_test'),
+    startRedisContainer(),
+  ]);
+
+  const database = dbResult.status === 'fulfilled' ? dbResult.value : null;
+  const redis = redisResult.status === 'fulfilled' ? redisResult.value : null;
+
+  const setupErrors: unknown[] = [];
+  if (dbResult.status === 'rejected') setupErrors.push(dbResult.reason);
+  if (redisResult.status === 'rejected') setupErrors.push(redisResult.reason);
+
+  if (setupErrors.length > 0) {
+    const cleanupResults = await Promise.allSettled([
+      database ? database.close() : Promise.resolve(),
+      stopRedisContainer(redis),
+    ]);
+    const cleanupErrors = cleanupResults.flatMap((result) =>
+      result.status === 'rejected' ? [result.reason] : [],
+    );
+    const allErrors = [...setupErrors, ...cleanupErrors];
+    if (allErrors.length === 1) {
+      throw allErrors[0];
     }
-    throw error;
+    throw new AggregateError(
+      allErrors,
+      cleanupErrors.length > 0
+        ? 'backend tests: setup failed and cleanup also failed'
+        : 'backend tests: setup failed',
+    );
   }
 
   if (!database) {

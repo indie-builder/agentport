@@ -90,6 +90,7 @@ export async function deleteConversationWithSandboxes(input: {
   client: SQL;
   redisUrl: string;
   deletion: repo.chat.ConversationDeletionInput;
+  sessionCleanupTimeoutMs?: number | undefined;
 }): Promise<repo.chat.ConversationDeletionSnapshot | null> {
   return repo.locks.withAdvisoryLock(
     input.client,
@@ -97,7 +98,13 @@ export async function deleteConversationWithSandboxes(input: {
     async (lockedDb) => {
       const snapshot = await repo.chat.prepareConversationDeletion(lockedDb, input.deletion);
       if (snapshot === null) return null;
-      await closeSessionSandboxes({ redisUrl: input.redisUrl, targets: snapshot.targets });
+      await closeSessionSandboxes({
+        redisUrl: input.redisUrl,
+        targets: snapshot.targets,
+        ...(input.sessionCleanupTimeoutMs === undefined
+          ? {}
+          : { timeoutMs: input.sessionCleanupTimeoutMs }),
+      });
       const deleted = await repo.chat.deleteConversation(lockedDb, {
         ...input.deletion,
         expected: snapshot,

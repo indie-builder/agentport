@@ -42,7 +42,10 @@ describe.skipIf(!isolated)('delete lifecycle over HTTP', () => {
   beforeAll(async () => {
     isolatedDb = await createIsolatedDatabase('api_delete_lifecycle');
     if (isolatedDb === null) throw new Error('cannot create an isolated database');
-    app = await startApp({ DATABASE_URL: isolatedDb.url, REDIS_URL });
+    app = await startApp(
+      { DATABASE_URL: isolatedDb.url, REDIS_URL },
+      { sessionCleanupTimeoutMs: 400 },
+    );
     cookie = await loginCookie(app);
   });
 

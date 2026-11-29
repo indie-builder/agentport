@@ -315,14 +315,19 @@ describe.skipIf(!ready)('withAdvisoryLock', () => {
     try {
       const started = Date.now();
       await expect(
-        withAdvisoryLock(proxied, key, async () => {
-          ran = true;
-        }),
+        withAdvisoryLock(
+          proxied,
+          key,
+          async () => {
+            ran = true;
+          },
+          { controlTimeoutMs: 300 },
+        ),
       ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
       const elapsed = Date.now() - started;
       expect(proxy.blocked()).toBe(true);
-      expect(elapsed).toBeGreaterThanOrEqual(4_500);
-      expect(elapsed).toBeLessThan(8_000);
+      expect(elapsed).toBeGreaterThanOrEqual(250);
+      expect(elapsed).toBeLessThan(2_000);
       expect(releases).toEqual([true]);
       expect(ran).toBe(false);
       expect(await canTakeSameKey(observer.client, key)).toBe(true);
@@ -330,7 +335,7 @@ describe.skipIf(!ready)('withAdvisoryLock', () => {
       await real.close();
       await proxy.close();
     }
-  }, 12_000);
+  });
 
   it('aborts a blocked lock acquisition by the client deadline and leaks no lock', async () => {
     const proxy = await startBlockingProxy(
@@ -344,14 +349,19 @@ describe.skipIf(!ready)('withAdvisoryLock', () => {
     try {
       const started = Date.now();
       await expect(
-        withAdvisoryLock(proxied, key, async () => {
-          ran = true;
-        }),
+        withAdvisoryLock(
+          proxied,
+          key,
+          async () => {
+            ran = true;
+          },
+          { controlTimeoutMs: 300 },
+        ),
       ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
       const elapsed = Date.now() - started;
       expect(proxy.blocked()).toBe(true);
-      expect(elapsed).toBeGreaterThanOrEqual(4_500);
-      expect(elapsed).toBeLessThan(8_000);
+      expect(elapsed).toBeGreaterThanOrEqual(250);
+      expect(elapsed).toBeLessThan(2_000);
       expect(releases).toEqual([true]);
       expect(ran).toBe(false);
       expect(await lockReleased(key)).toBe(true);
@@ -359,7 +369,7 @@ describe.skipIf(!ready)('withAdvisoryLock', () => {
       await real.close();
       await proxy.close();
     }
-  }, 12_000);
+  });
 
   it('aborts a blocked settings restore by the client deadline before the callback starts', async () => {
     const proxy = await startBlockingProxy(
@@ -374,14 +384,19 @@ describe.skipIf(!ready)('withAdvisoryLock', () => {
     try {
       const started = Date.now();
       await expect(
-        withAdvisoryLock(proxied, key, async () => {
-          ran = true;
-        }),
+        withAdvisoryLock(
+          proxied,
+          key,
+          async () => {
+            ran = true;
+          },
+          { controlTimeoutMs: 300 },
+        ),
       ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
       const elapsed = Date.now() - started;
       expect(proxy.blocked()).toBe(true);
-      expect(elapsed).toBeGreaterThanOrEqual(4_500);
-      expect(elapsed).toBeLessThan(8_000);
+      expect(elapsed).toBeGreaterThanOrEqual(250);
+      expect(elapsed).toBeLessThan(2_000);
       expect(releases).toEqual([true]);
       expect(ran).toBe(false);
       expect(await lockReleased(key)).toBe(true);
@@ -389,7 +404,7 @@ describe.skipIf(!ready)('withAdvisoryLock', () => {
       await real.close();
       await proxy.close();
     }
-  }, 12_000);
+  });
 
   it('aborts a blocked unlock request by the client deadline and leaks no lock', async () => {
     const proxy = await startBlockingProxy(
@@ -403,15 +418,20 @@ describe.skipIf(!ready)('withAdvisoryLock', () => {
     try {
       const started = Date.now();
       await expect(
-        withAdvisoryLock(proxied, key, async () => {
-          ran = true;
-          return 'done';
-        }),
+        withAdvisoryLock(
+          proxied,
+          key,
+          async () => {
+            ran = true;
+            return 'done';
+          },
+          { controlTimeoutMs: 300 },
+        ),
       ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
       const elapsed = Date.now() - started;
       expect(proxy.blocked()).toBe(true);
-      expect(elapsed).toBeGreaterThanOrEqual(4_500);
-      expect(elapsed).toBeLessThan(8_000);
+      expect(elapsed).toBeGreaterThanOrEqual(250);
+      expect(elapsed).toBeLessThan(2_000);
       expect(releases).toEqual([true]);
       expect(ran).toBe(true);
       expect(await lockReleased(key)).toBe(true);
@@ -419,7 +439,7 @@ describe.skipIf(!ready)('withAdvisoryLock', () => {
       await real.close();
       await proxy.close();
     }
-  }, 12_000);
+  });
 
   it('starts the hold deadline when the lock is confirmed, so it also covers settings restore', async () => {
     const proxy = await startBlockingProxy(

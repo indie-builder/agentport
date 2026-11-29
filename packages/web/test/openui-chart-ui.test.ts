@@ -66,7 +66,7 @@ afterEach(async () => {
 async function settle(rounds = 8): Promise<void> {
   for (let attempt = 0; attempt < rounds; attempt += 1) {
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
   }
 }

@@ -149,56 +149,6 @@ const chatMainRouter = {
       createdAt: conversation.createdAt.toISOString(),
     };
   }),
-  deleteConversation: os.deleteConversation.handler(async ({ input, context }) => {
-    await loadReadableConversation(context, input.params.id);
-    const deleted = await deleteConversationWithSandboxes({
-      client: context.client,
-      redisUrl: context.config.REDIS_URL,
-      deletion: {
-        id: input.params.id,
-        access: accessFilter(context, 'conversations.delete'),
-      },
-    });
-    if (deleted === null) notFound('conversation');
-    const agent = { slug: deleted.agentSlug };
-    await Promise.all([
-      rm(sdkSessionDir(context.config.WORKSPACES_DIR, agent.slug, deleted.id), {
-        recursive: true,
-        force: true,
-      }).catch((err: unknown) => {
-        context.log.warn({ err, conversationId: deleted.id }, 'sdk session cleanup failed');
-      }),
-      rm(sessionSandboxDir(context.config.WORKSPACES_DIR, agent.slug, deleted.id), {
-        recursive: true,
-        force: true,
-      }).catch((err: unknown) => {
-        context.log.warn({ err, conversationId: deleted.id }, 'session sandbox cleanup failed');
-      }),
-      removeConversationOutputs({
-        root: context.config.WORKSPACES_DIR,
-        slug: agent.slug,
-        conversationId: deleted.id,
-      }).catch((err: unknown) => {
-        context.log.warn({ err, conversationId: deleted.id }, 'output cleanup failed');
-      }),
-      removeConversationInputs({
-        root: context.config.WORKSPACES_DIR,
-        slug: agent.slug,
-        conversationId: deleted.id,
-      }).catch((err: unknown) => {
-        context.log.warn({ err, conversationId: deleted.id }, 'input cleanup failed');
-      }),
-    ]);
-    await repo.audit.writeAudit(context.db, context.log, {
-      actor: actorOf(context),
-      action: 'conversation.deleted',
-      target: input.params.id,
-      input: { fields: [] },
-      status: 'ok',
-      requestId: context.requestId,
-    });
-    return undefined;
-  }),
   cancelRun: os.cancelRun.handler(async ({ input, context }) => {
     const { runId } = input.params;
     const run = await authorizeRun(context, runId, 'runs.cancel');
@@ -350,9 +300,64 @@ const chatMainRouter = {
     };
   }),
 };
-export const chatRouter = {
-  ...chatMainRouter,
-  ...chatStateRouter,
-  ...chatToolsRouter,
-  ...chatOutputsRouter,
-};
+export function createChatRouter(options?: { sessionCleanupTimeoutMs?: number | undefined }) {
+  return {
+    ...chatMainRouter,
+    deleteConversation: os.deleteConversation.handler(async ({ input, context }) => {
+      await loadReadableConversation(context, input.params.id);
+      const deleted = await deleteConversationWithSandboxes({
+        client: context.client,
+        redisUrl: context.config.REDIS_URL,
+        deletion: {
+          id: input.params.id,
+          access: accessFilter(context, 'conversations.delete'),
+        },
+        ...(options?.sessionCleanupTimeoutMs === undefined
+          ? {}
+          : { sessionCleanupTimeoutMs: options.sessionCleanupTimeoutMs }),
+      });
+      if (deleted === null) notFound('conversation');
+      const agent = { slug: deleted.agentSlug };
+      await Promise.all([
+        rm(sdkSessionDir(context.config.WORKSPACES_DIR, agent.slug, deleted.id), {
+          recursive: true,
+          force: true,
+        }).catch((err: unknown) => {
+          context.log.warn({ err, conversationId: deleted.id }, 'sdk session cleanup failed');
+        }),
+        rm(sessionSandboxDir(context.config.WORKSPACES_DIR, agent.slug, deleted.id), {
+          recursive: true,
+          force: true,
+        }).catch((err: unknown) => {
+          context.log.warn({ err, conversationId: deleted.id }, 'session sandbox cleanup failed');
+        }),
+        removeConversationOutputs({
+          root: context.config.WORKSPACES_DIR,
+          slug: agent.slug,
+          conversationId: deleted.id,
+        }).catch((err: unknown) => {
+          context.log.warn({ err, conversationId: deleted.id }, 'output cleanup failed');
+        }),
+        removeConversationInputs({
+          root: context.config.WORKSPACES_DIR,
+          slug: agent.slug,
+          conversationId: deleted.id,
+        }).catch((err: unknown) => {
+          context.log.warn({ err, conversationId: deleted.id }, 'input cleanup failed');
+        }),
+      ]);
+      await repo.audit.writeAudit(context.db, context.log, {
+        actor: actorOf(context),
+        action: 'conversation.deleted',
+        target: input.params.id,
+        input: { fields: [] },
+        status: 'ok',
+        requestId: context.requestId,
+      });
+      return undefined;
+    }),
+    ...chatStateRouter,
+    ...chatToolsRouter,
+    ...chatOutputsRouter,
+  };
+}

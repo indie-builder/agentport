@@ -197,6 +197,77 @@ function newestSourceMtime(dir: string): number {
   return filesUnder(dir).reduce((max, name) => Math.max(max, statSync(join(dir, name)).mtimeMs), 0);
 }
 
+function newestMtimeMatching(dir: string, suffix: string): number {
+  return filesUnder(dir)
+    .filter((name) => name.endsWith(suffix))
+    .reduce((max, name) => Math.max(max, statSync(join(dir, name)).mtimeMs), 0);
+}
+
+function maxFileMtime(paths: string[]): number {
+  return paths.reduce(
+    (max, path) => (existsSync(path) ? Math.max(max, statSync(path).mtimeMs) : max),
+    0,
+  );
+}
+
+function freshPrebuiltSources(): { sandbox: string; shared: string } | null {
+  const sharedSrc = join(REPO_ROOT, 'packages/shared/src');
+  const sandboxSrc = join(REPO_ROOT, 'packages/sandbox/src');
+  const sharedDist = join(REPO_ROOT, 'packages/shared/dist');
+  const sandboxDist = join(REPO_ROOT, 'packages/sandbox/dist');
+  const required = [
+    [join(sharedDist, 'sandbox-session.js'), join(sharedSrc, 'sandbox-session.ts')],
+    [join(sharedDist, 'index.js'), join(sharedSrc, 'index.ts')],
+    [join(sharedDist, 'index.d.ts'), join(sharedSrc, 'index.ts')],
+    [join(sandboxDist, 'session-supervisor.js'), join(sandboxSrc, 'session-supervisor.ts')],
+    [join(sandboxDist, 'runner.js'), join(sandboxSrc, 'runner.ts')],
+  ] as const;
+  if (required.some(([distPath]) => !existsSync(distPath))) return null;
+  if (
+    required.some(
+      ([distPath, srcPath]) =>
+        existsSync(srcPath) && statSync(distPath).mtimeMs < statSync(srcPath).mtimeMs,
+    )
+  ) {
+    return null;
+  }
+
+  const baseTsconfig = join(REPO_ROOT, 'tsconfig.base.json');
+  const sharedNewestSrc = Math.max(
+    newestSourceMtime(sharedSrc),
+    maxFileMtime([
+      join(REPO_ROOT, 'packages/shared/package.json'),
+      join(REPO_ROOT, 'packages/shared/tsconfig.json'),
+      baseTsconfig,
+    ]),
+  );
+  const sandboxNewestSrc = Math.max(
+    newestSourceMtime(sandboxSrc),
+    maxFileMtime([
+      join(REPO_ROOT, 'packages/sandbox/package.json'),
+      join(REPO_ROOT, 'packages/sandbox/tsconfig.json'),
+      baseTsconfig,
+    ]),
+  );
+  const sharedBuildMtime = Math.max(
+    newestSourceMtime(sharedDist),
+    maxFileMtime([join(REPO_ROOT, 'packages/shared/tsconfig.tsbuildinfo')]),
+  );
+  const sandboxBuildMtime = Math.max(
+    newestSourceMtime(sandboxDist),
+    maxFileMtime([join(REPO_ROOT, 'packages/sandbox/tsconfig.tsbuildinfo')]),
+  );
+  const sharedDtsNewest = newestMtimeMatching(sharedDist, '.d.ts');
+  if (
+    sharedBuildMtime < sharedNewestSrc ||
+    sandboxBuildMtime < sandboxNewestSrc ||
+    sandboxBuildMtime < sharedDtsNewest
+  ) {
+    return null;
+  }
+  return { sandbox: sandboxDist, shared: sharedDist };
+}
+
 function artifact(path: string) {
   return {
     path,
@@ -304,20 +375,47 @@ async function buildTestImage(
   imageTag: string,
   sourceEvidenceFile: string,
 ): Promise<void> {
-  await compileCurrentSources(context, sourceEvidenceFile);
+  const prebuilt = freshPrebuiltSources();
+  if (prebuilt !== null) {
+    await Promise.all([
+      cp(prebuilt.sandbox, join(context, 'dist'), { recursive: true }),
+      cp(prebuilt.shared, join(context, 'shared'), { recursive: true }),
+      writeFile(
+        sourceEvidenceFile,
+        `${JSON.stringify(
+          {
+            suite: 'session-sandbox-docker',
+            mode: 'prebuilt',
+            repoRoot: REPO_ROOT,
+            artifacts: {
+              'shared/sandbox-session.js': artifact(join(prebuilt.shared, 'sandbox-session.js')),
+              'sandbox/session-supervisor.js': artifact(
+                join(prebuilt.sandbox, 'session-supervisor.js'),
+              ),
+            },
+          },
+          null,
+          2,
+        )}\n`,
+      ),
+    ]);
+  } else {
+    await compileCurrentSources(context, sourceEvidenceFile);
+  }
   const dist = join(context, 'dist');
-  await cp(FIXTURE, join(dist, 'session-task.mjs'));
-  await writeFile(join(dist, 'runner.js'), "import './session-task.mjs';\n");
-
-  await writeFile(
-    join(context, 'Dockerfile'),
-    [
-      `FROM ${BASE_IMAGE}`,
-      'COPY --chown=node:node dist/ /app/dist/',
-      'COPY --chown=node:node shared/ /app/packages/shared/dist/',
-      '',
-    ].join('\n'),
-  );
+  await Promise.all([
+    cp(FIXTURE, join(dist, 'session-task.mjs')),
+    writeFile(join(dist, 'runner.js'), "import './session-task.mjs';\n"),
+    writeFile(
+      join(context, 'Dockerfile'),
+      [
+        `FROM ${BASE_IMAGE}`,
+        'COPY --chown=node:node dist/ /app/dist/',
+        'COPY --chown=node:node shared/ /app/packages/shared/dist/',
+        '',
+      ].join('\n'),
+    ),
+  ]);
   const build = docker(
     ['build', '--pull=false', '--network', 'none', '-t', imageTag, context],
     120_000,
