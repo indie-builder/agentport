@@ -4,8 +4,7 @@ import { dirname, join, resolve } from 'node:path';
 
 const ROOT = resolve(import.meta.dir, '..');
 const FORMAL_DIR = join(ROOT, 'formal');
-const CACHE_DIR = join(ROOT, '.cache');
-const JAR_PATH = join(CACHE_DIR, 'tla2tools-1.7.4.jar');
+const JAR_PATH = join(ROOT, '.cache', 'tla2tools-1.7.4.jar');
 const JAR_URL = 'https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar';
 const JAR_SHA256 = '936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88';
 const HEAVY_WORKERS = Math.min(4, Math.max(2, Math.floor(availableParallelism() / 3)));
@@ -16,7 +15,9 @@ type CheckSpec = {
   tla: string;
   cfg: string;
   workers?: number;
-} & ({ kind: 'pass' } | { kind: 'expect-fail' | 'finding'; invariant: string });
+  kind: 'pass' | 'expect-fail' | 'finding';
+  invariant?: string;
+};
 
 const CHECKS: CheckSpec[] = [
   {
@@ -84,84 +85,72 @@ const CHECKS: CheckSpec[] = [
   },
 ];
 
-function javaMajorVersion(bin: string): number | null {
-  const proc = Bun.spawnSync([bin, '-version'], { stdout: 'pipe', stderr: 'pipe' });
-  if (proc.exitCode !== 0) return null;
-  const text = `${proc.stdout.toString()}\n${proc.stderr.toString()}`;
-  const match = text.match(/version\s+"(\d+)(?:\.(\d+))?/i);
-  if (!match) return null;
-  const major = Number(match[1]);
-  return major === 1 && match[2] !== undefined ? Number(match[2]) : major;
-}
-
-function collectMacJvmBins(baseDir: string): string[] {
-  const entries = (() => {
-    try {
-      return readdirSync(baseDir);
-    } catch {
-      return [];
-    }
-  })();
-  return entries
-    .sort()
-    .reverse()
-    .map((entry) => join(baseDir, entry, 'Contents', 'Home', 'bin', 'java'));
-}
+const macJvms = (base: string) => {
+  try {
+    return readdirSync(base)
+      .sort()
+      .reverse()
+      .map((e) => join(base, e, 'Contents', 'Home', 'bin', 'java'));
+  } catch {
+    return [];
+  }
+};
 
 async function resolveJava17(): Promise<string> {
-  const candidates: string[] = [];
-  if (process.env.JAVA) candidates.push(process.env.JAVA);
-  if (process.env.JAVA_HOME) candidates.push(join(process.env.JAVA_HOME, 'bin', 'java'));
-  if (process.env.HOME) {
-    candidates.push(
-      ...collectMacJvmBins(join(process.env.HOME, 'Library', 'Java', 'JavaVirtualMachines')),
+  const candidates = [
+    process.env.JAVA,
+    process.env.JAVA_HOME ? join(process.env.JAVA_HOME, 'bin', 'java') : undefined,
+    ...(process.env.HOME
+      ? macJvms(join(process.env.HOME, 'Library', 'Java', 'JavaVirtualMachines'))
+      : []),
+    ...macJvms('/Library/Java/JavaVirtualMachines'),
+    Bun.which('java'),
+  ].filter((c): c is string => Boolean(c));
+  for (const bin of candidates) {
+    if (!(await Bun.file(bin).exists())) continue;
+    const proc = Bun.spawnSync([bin, '-version'], { stdout: 'pipe', stderr: 'pipe' });
+    if (proc.exitCode !== 0) continue;
+    const m = `${proc.stdout.toString()}\n${proc.stderr.toString()}`.match(
+      /version\s+"(\d+)(?:\.(\d+))?/i,
     );
-  }
-  candidates.push(...collectMacJvmBins('/Library/Java/JavaVirtualMachines'));
-  const pathJava = Bun.which('java');
-  if (pathJava) candidates.push(pathJava);
-
-  for (const candidate of candidates) {
-    if (!(await Bun.file(candidate).exists())) continue;
-    const major = javaMajorVersion(candidate);
-    if (major !== null && major >= 17) return candidate;
+    const major = m ? (Number(m[1]) === 1 && m[2] !== undefined ? Number(m[2]) : Number(m[1])) : 0;
+    if (major >= 17) return bin;
   }
   throw new Error('Java 17+ not found. Set JAVA=/path/to/java (JDK 17+).');
 }
 
-async function sha256Hex(path: string): Promise<string> {
-  const bytes = await Bun.file(path).arrayBuffer();
-  return new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
-}
+const sha256Hex = (bytes: ArrayBuffer | Uint8Array<ArrayBuffer>) =>
+  new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
 
 async function ensureTlaJar(): Promise<string> {
   mkdirSync(dirname(JAR_PATH), { recursive: true });
-  if ((await Bun.file(JAR_PATH).exists()) && (await sha256Hex(JAR_PATH)) === JAR_SHA256) {
+  if (
+    (await Bun.file(JAR_PATH).exists()) &&
+    sha256Hex(await Bun.file(JAR_PATH).arrayBuffer()) === JAR_SHA256
+  )
     return JAR_PATH;
-  }
-  const response = await fetch(JAR_URL);
-  if (!response.ok) {
-    throw new Error(`Failed to download tla2tools.jar: ${response.status} ${response.statusText}`);
-  }
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  const actual = new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
-  if (actual !== JAR_SHA256) {
+  const res = await fetch(JAR_URL);
+  if (!res.ok) throw new Error(`Failed to download tla2tools.jar: ${res.status} ${res.statusText}`);
+  const bytes = new Uint8Array(await res.arrayBuffer());
+  const actual = sha256Hex(bytes);
+  if (actual !== JAR_SHA256)
     throw new Error(`tla2tools.jar SHA-256 mismatch: expected ${JAR_SHA256}, got ${actual}`);
-  }
   await Bun.write(JAR_PATH, bytes);
   return JAR_PATH;
 }
 
-function summarizeTlc(output: string): string {
-  const stats = output.match(/(\d+)\s+states generated,\s+(\d+)\s+distinct states found/);
-  const depth = output.match(/The depth of the complete state graph search is (\d+)/);
-  const finished = output.match(/Finished in ([^\s]+)\s/);
-  const parts: string[] = [];
-  if (stats?.[1] && stats[2]) parts.push(`${stats[1]} states / ${stats[2]} distinct`);
-  if (depth?.[1]) parts.push(`depth ${depth[1]}`);
-  if (finished?.[1]) parts.push(finished[1]);
-  return parts.join(', ');
-}
+const summarizeTlc = (out: string) => {
+  const stats = out.match(/(\d+)\s+states generated,\s+(\d+)\s+distinct states found/);
+  const depth = out.match(/The depth of the complete state graph search is (\d+)/);
+  const finished = out.match(/Finished in ([^\s]+)\s/);
+  return [
+    stats?.[1] && stats[2] ? `${stats[1]} states / ${stats[2]} distinct` : '',
+    depth?.[1] ? `depth ${depth[1]}` : '',
+    finished?.[1] ?? '',
+  ]
+    .filter(Boolean)
+    .join(', ');
+};
 
 async function runTlc(javaBin: string, jarPath: string, check: CheckSpec) {
   const metaDir = mkdtempSync(join(tmpdir(), 'agentport-tlc-'));
@@ -188,41 +177,27 @@ async function runTlc(javaBin: string, jarPath: string, check: CheckSpec) {
       new Response(proc.stderr).text(),
       proc.exited,
     ]);
-    return { exitCode, output: `${stdout}\n${stderr}` };
+    return { check, exitCode, output: `${stdout}\n${stderr}` };
   } finally {
     rmSync(metaDir, { recursive: true, force: true });
   }
 }
 
-async function mapLimit<T, R>(
-  items: readonly T[],
-  limit: number,
-  fn: (item: T) => Promise<R>,
-): Promise<R[]> {
-  const results: R[] = [];
-  let cursor = 0;
-  const worker = async () => {
-    while (cursor < items.length) {
-      const index = cursor;
-      cursor += 1;
-      const item = items[index];
-      if (item !== undefined) {
-        results[index] = await fn(item);
-      }
-    }
-  };
-  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, () => worker()));
-  return results;
-}
-
 const started = performance.now();
 const javaBin = await resolveJava17();
 const jarPath = await ensureTlaJar();
-
-const outcomes = await mapLimit(CHECKS, 2, async (check) => ({
-  check,
-  ...(await runTlc(javaBin, jarPath, check)),
-}));
+const outcomes: Awaited<ReturnType<typeof runTlc>>[] = [];
+let cursor = 0;
+await Promise.all(
+  Array.from({ length: Math.min(2, CHECKS.length) }, async () => {
+    while (cursor < CHECKS.length) {
+      const i = cursor;
+      cursor += 1;
+      const spec = CHECKS[i];
+      if (spec) outcomes[i] = await runTlc(javaBin, jarPath, spec);
+    }
+  }),
+);
 
 let failed = false;
 for (const { check, exitCode, output } of outcomes) {
@@ -231,33 +206,26 @@ for (const { check, exitCode, output } of outcomes) {
     if (exitCode !== 0) {
       failed = true;
       console.error(`FAIL ${check.name} (expected pass, got exit ${exitCode})\n${output}`);
-    } else {
-      console.log(`PASS ${check.name} (${summary})`);
-    }
+    } else console.log(`PASS ${check.name} (${summary})`);
     continue;
   }
-
-  const violated = `Invariant ${check.invariant} is violated`;
+  const violated = `Invariant ${check.invariant ?? ''} is violated`;
   if (exitCode === 0) {
     failed = true;
-    if (check.kind === 'finding') {
-      console.error(
-        `FAIL ${check.name}: Finding ${check.name} 已被生产代码修复：请将 ${check.invariant} 移回 AgentRunLifecycle.cfg 并移除 ${check.cfg}`,
-      );
-    } else {
-      console.error(`FAIL ${check.name}: expected violation of ${check.invariant}, but TLC passed`);
-    }
-    continue;
-  }
-  if (!output.includes(violated)) {
+    console.error(
+      check.kind === 'finding'
+        ? `FAIL ${check.name}: Finding ${check.name} 已被生产代码修复：请将 ${check.invariant ?? ''} 移回 AgentRunLifecycle.cfg 并移除 ${check.cfg}`
+        : `FAIL ${check.name}: expected violation of ${check.invariant ?? ''}, but TLC passed`,
+    );
+  } else if (!output.includes(violated)) {
     failed = true;
     console.error(
       `FAIL ${check.name}: expected "${violated}", got exit ${exitCode} with different output\n${output}`,
     );
-    continue;
-  }
-  const tag = check.kind === 'finding' ? 'FINDING' : 'BUG-RED';
-  console.log(`${tag} ${check.name} (${violated}; ${summary})`);
+  } else
+    console.log(
+      `${check.kind === 'finding' ? 'FINDING' : 'BUG-RED'} ${check.name} (${violated}; ${summary})`,
+    );
 }
 
 console.log(

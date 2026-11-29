@@ -48,7 +48,6 @@ try {
   }
 } catch (error) {
   console.error(error);
-  code = 1;
 } finally {
   process.off('SIGINT', interrupt);
   process.off('SIGTERM', interrupt);

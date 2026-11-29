@@ -1,35 +1,35 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, relative } from 'node:path';
 import { parse } from '@babel/parser';
-import traverse, { type Binding, type NodePath } from '@babel/traverse';
+import traverse from '@babel/traverse';
 import {
-  type AstNode,
   importedBinding,
   isInTypePosition,
   isMember,
   isUnboundGlobalOrMember,
   nameOf,
+  type PackageRef,
   type ParsedModule,
+  resolvePackageRef,
   stringLiteral,
-  unwrapExpression,
-  unwrapNodePath,
 } from './ast-utils.js';
-import { findCycles } from './cycles.js';
-import {
-  lineAt,
-  scanTemplateLiteral,
-  skipBalancedBraces,
-  skipBalancedParens,
-  skipQuoted,
-  stripComments,
-  stripCssComments,
-} from './scanner.js';
+import { lineAt, stripComments } from './scanner.js';
 
-type ModuleImport = {
-  specifier: string;
-  line: number;
-  isTypeOnly: boolean;
-  isDynamic: boolean;
+type ModuleImport = { specifier: string; line: number; isTypeOnly: boolean; isDynamic: boolean };
+type ImportRule = {
+  rule: string;
+  files: readonly string[];
+  forbidden?: readonly string[];
+  match?: (imp: ModuleImport, file: string) => boolean;
+  emit: (file: string, imp: ModuleImport) => void;
+};
+type RegexRule = {
+  rule: string;
+  files: readonly string[];
+  pattern: RegExp;
+  stripped?: boolean;
+  filter?: (file: string, rel: string) => boolean;
+  emit: (rel: string, line: number, match: RegExpMatchArray) => void;
 };
 
 export type ContractContext = {
@@ -44,33 +44,14 @@ export type ContractContext = {
   readStripped: (file: string) => string;
   readModule: (file: string) => ParsedModule;
   getModuleImports: (file: string) => ModuleImport[];
-  extractModuleImports: (file: string) => ModuleImport[];
-  lineAt: (src: string, index: number) => number;
-  stripComments: (src: string) => string;
-  stripCssComments: (src: string) => string;
-  scanTemplateLiteral: typeof scanTemplateLiteral;
-  skipBalancedBraces: typeof skipBalancedBraces;
-  skipBalancedParens: typeof skipBalancedParens;
-  skipQuoted: typeof skipQuoted;
-  importedBinding: typeof importedBinding;
-  unwrapExpression: typeof unwrapExpression;
-  unwrapNodePath: typeof unwrapNodePath;
-  stringLiteral: typeof stringLiteral;
-  isMember: typeof isMember;
-  isUnboundGlobalOrMember: typeof isUnboundGlobalOrMember;
-  matchesPackage: (spec: string, pkg: string) => boolean;
-  checkForbiddenImports: (
-    files: readonly string[],
-    forbiddenPackages: readonly string[],
-    onViolation: (file: string, imp: ModuleImport) => void,
-  ) => void;
+  checkImportRules: (rules: readonly ImportRule[]) => void;
+  checkRegexRules: (rules: readonly RegexRule[]) => void;
   checkEnvAccess: (
     files: readonly string[],
     excludeRelPath: string | null,
-    onViolation: (displayPath: string, line: number, source: string) => void,
+    onViolation: (rel: string, line: number, source: string) => void,
   ) => void;
   resolveModule: (file: string, specifier: string) => string | undefined;
-  findCycles: typeof findCycles;
   packagesDir: string;
   webFiles: string[];
   apiFiles: string[];
@@ -84,14 +65,9 @@ export type ContractContext = {
   allSrcFiles: string[];
 };
 
-export type RuleModule = {
-  rules: readonly string[];
-  run: (ctx: ContractContext) => void;
-};
-
-export function matchesPackage(spec: string, pkg: string): boolean {
-  return spec === pkg || spec.startsWith(`${pkg}/`);
-}
+export type RuleModule = { rules: readonly string[]; run: (ctx: ContractContext) => void };
+export const matchesPackage = (spec: string, pkg: string): boolean =>
+  spec === pkg || spec.startsWith(`${pkg}/`);
 
 function walkDir(dir: string, ext: RegExp): string[] {
   if (!existsSync(dir)) return [];
@@ -104,87 +80,17 @@ function walkDir(dir: string, ext: RegExp): string[] {
   return out;
 }
 
-function envSourceOfModule(specifier: string): 'process' | 'Bun' | null {
-  if (specifier === 'node:process' || specifier === 'process') return 'process';
-  if (specifier === 'bun') return 'Bun';
-  return null;
-}
+const envSourceOfModule = (s: string): 'process' | 'Bun' | null =>
+  s === 'node:process' || s === 'process' ? 'process' : s === 'bun' ? 'Bun' : null;
 
-function resolveEnvRootSource(
-  path: NodePath<AstNode | null>,
-  seen: Set<Binding> = new Set(),
-): 'process' | 'Bun' | null {
-  const unwrapped = unwrapNodePath(path);
-  if (unwrapped.node === null) return null;
-  if (unwrapped.isIdentifier()) {
-    const name = unwrapped.node.name;
-    const binding = unwrapped.scope.getBinding(name);
-    if (!binding) return name === 'process' ? 'process' : name === 'Bun' ? 'Bun' : null;
-    const impPath = binding.path;
-    if (
-      (impPath.isImportDefaultSpecifier() || impPath.isImportNamespaceSpecifier()) &&
-      impPath.parent.type === 'ImportDeclaration' &&
-      impPath.parent.importKind !== 'type'
-    ) {
-      return envSourceOfModule(impPath.parent.source.value);
-    }
-    const imp = importedBinding(binding);
-    if (imp?.name === 'default') return envSourceOfModule(imp.source);
-    if (
-      binding.constant &&
-      impPath.isVariableDeclarator() &&
-      impPath.get('id').isIdentifier() &&
-      impPath.node.init &&
-      !seen.has(binding)
-    ) {
-      seen.add(binding);
-      return resolveEnvRootSource(impPath.get('init'), seen);
-    }
-    return null;
+function envSourceFromRef(ref: PackageRef | null): 'process' | 'Bun' | null {
+  if (!ref) return null;
+  if (ref.source === '__global__') {
+    const p = ref.path;
+    const name = p.length === 1 ? p[0] : p.length === 2 && p[0] === 'globalThis' ? p[1] : null;
+    return name === 'process' || name === 'Bun' ? name : null;
   }
-  if (unwrapped.isMemberExpression() || unwrapped.isOptionalMemberExpression()) {
-    if (isMember(unwrapped.node, 'default')) {
-      return resolveEnvRootSource(unwrapped.get('object'), seen);
-    }
-    const target = isMember(unwrapped.node, 'process')
-      ? 'process'
-      : isMember(unwrapped.node, 'Bun')
-        ? 'Bun'
-        : null;
-    if (!target) return null;
-    const obj = unwrapNodePath(unwrapped.get('object'));
-    if (obj.node === null) return null;
-    return obj.isIdentifier() &&
-      obj.node.name === 'globalThis' &&
-      !obj.scope.getBinding('globalThis')
-      ? target
-      : null;
-  }
-  if (unwrapped.isAwaitExpression()) {
-    const arg = unwrapNodePath(unwrapped.get('argument'));
-    if (arg.isImportExpression()) {
-      const spec = stringLiteral(arg.node.source);
-      return spec ? envSourceOfModule(spec) : null;
-    }
-  }
-  if (unwrapped.isImportExpression()) {
-    const spec = stringLiteral(unwrapped.node.source);
-    return spec ? envSourceOfModule(spec) : null;
-  }
-  if (
-    (unwrapped.isCallExpression() || unwrapped.isOptionalCallExpression()) &&
-    isUnboundGlobalOrMember(unwrapped.get('callee'), 'require')
-  ) {
-    const spec = stringLiteral(unwrapped.node.arguments[0]);
-    return spec ? envSourceOfModule(spec) : null;
-  }
-  return null;
-}
-
-function isEnvObjectProperty(prop: AstNode): boolean {
-  if (prop.type !== 'ObjectProperty') return false;
-  if (!prop.computed && prop.key.type === 'Identifier') return prop.key.name === 'env';
-  return stringLiteral(prop.key) === 'env';
+  return ref.path.every((p) => p === 'default') ? envSourceOfModule(ref.source) : null;
 }
 
 export function createContractContext(
@@ -197,33 +103,27 @@ export function createContractContext(
   const modules = new Map<string, ParsedModule>();
   const fileImports = new Map<string, ModuleImport[]>();
 
-  const hasRule = (rule: string): boolean => !activeRules || activeRules.has(rule);
-  const hasAnyRule = (rules: readonly string[]): boolean =>
+  const hasRule = (rule: string) => !activeRules || activeRules.has(rule);
+  const hasAnyRule = (rules: readonly string[]) =>
     !activeRules || rules.some((rule) => activeRules.has(rule));
-
-  const report = (rule: string, message: string): void => {
-    if (activeRules && !activeRules.has(rule)) return;
-    problems.push(`[${rule}] ${message}`);
+  const report = (rule: string, message: string) => {
+    if (!activeRules || activeRules.has(rule)) problems.push(`[${rule}] ${message}`);
   };
-
-  const rel = (file: string): string => relative(root, file);
-
-  const read = (file: string): string => {
+  const rel = (file: string) => relative(root, file);
+  const read = (file: string) => {
     const cached = fileSources.get(file);
     if (cached !== undefined) return cached;
     const text = readFileSync(file, 'utf8');
     fileSources.set(file, text);
     return text;
   };
-
-  const readStripped = (file: string): string => {
+  const readStripped = (file: string) => {
     const cached = strippedSources.get(file);
     if (cached !== undefined) return cached;
     const stripped = stripComments(read(file));
     strippedSources.set(file, stripped);
     return stripped;
   };
-
   const readModule = (file: string): ParsedModule => {
     const cached = modules.get(file);
     if (cached) return cached;
@@ -244,85 +144,81 @@ export function createContractContext(
     return parsed;
   };
 
-  const extractModuleImports = (file: string): ModuleImport[] => {
+  const getModuleImports = (file: string): ModuleImport[] => {
+    const cached = fileImports.get(file);
+    if (cached) return cached;
     const imports: ModuleImport[] = [];
-    const push = (
-      specifier: string | undefined,
-      line: number,
-      isTypeOnly: boolean,
-      isDynamic: boolean,
-    ): void => {
-      if (specifier !== undefined) imports.push({ specifier, line, isTypeOnly, isDynamic });
+    const push = (s: string | undefined, line: number, isTypeOnly: boolean, isDynamic: boolean) => {
+      if (s !== undefined) imports.push({ specifier: s, line, isTypeOnly, isDynamic });
     };
+    const isTypeOnlyDecl = (kind: string | null | undefined, specs: readonly { type: string }[]) =>
+      kind === 'type' ||
+      (specs.length > 0 &&
+        specs.every(
+          (s) =>
+            ('importKind' in s && s.importKind === 'type') ||
+            ('exportKind' in s && s.exportKind === 'type'),
+        ));
     traverse(readModule(file).ast, {
-      ImportDeclaration(path) {
-        const { importKind, specifiers, source, loc } = path.node;
-        const isTypeOnly =
-          importKind === 'type' ||
-          (specifiers.length > 0 &&
-            specifiers.every(
-              (spec) => spec.type === 'ImportSpecifier' && spec.importKind === 'type',
-            ));
-        push(source.value, loc?.start.line ?? 0, isTypeOnly, false);
+      ImportDeclaration({ node: { importKind, specifiers, source, loc } }) {
+        push(source.value, loc?.start.line ?? 0, isTypeOnlyDecl(importKind, specifiers), false);
       },
-      ExportNamedDeclaration(path) {
-        const { exportKind, specifiers, source, loc } = path.node;
-        if (!source) return;
-        const isTypeOnly =
-          exportKind === 'type' ||
-          (specifiers.length > 0 &&
-            specifiers.every(
-              (spec) => spec.type === 'ExportSpecifier' && spec.exportKind === 'type',
-            ));
-        push(source.value, loc?.start.line ?? 0, isTypeOnly, false);
+      ExportNamedDeclaration({ node: { exportKind, specifiers, source, loc } }) {
+        if (source)
+          push(source.value, loc?.start.line ?? 0, isTypeOnlyDecl(exportKind, specifiers), false);
       },
-      ExportAllDeclaration(path) {
-        const { exportKind, source, loc } = path.node;
+      ExportAllDeclaration({ node: { exportKind, source, loc } }) {
         push(source.value, loc?.start.line ?? 0, exportKind === 'type', false);
       },
-      TSImportEqualsDeclaration(path) {
-        const { importKind, moduleReference, loc } = path.node;
-        if (moduleReference.type === 'TSExternalModuleReference') {
+      TSImportEqualsDeclaration({ node: { importKind, moduleReference, loc } }) {
+        if (moduleReference.type === 'TSExternalModuleReference')
           push(
             moduleReference.expression.value,
             loc?.start.line ?? 0,
             importKind === 'type',
             false,
           );
-        }
       },
-      ImportExpression(path) {
-        push(stringLiteral(path.node.source), path.node.loc?.start.line ?? 0, false, true);
+      ImportExpression({ node }) {
+        push(stringLiteral(node.source), node.loc?.start.line ?? 0, false, true);
       },
-      TSImportType(path) {
-        push(stringLiteral(path.node.source), path.node.loc?.start.line ?? 0, true, false);
+      TSImportType({ node }) {
+        push(stringLiteral(node.source), node.loc?.start.line ?? 0, true, false);
       },
       'CallExpression|OptionalCallExpression'(path) {
-        if (!isUnboundGlobalOrMember(path.get('callee'), 'require')) return;
-        push(stringLiteral(path.node.arguments[0]), path.node.loc?.start.line ?? 0, false, true);
+        if (isUnboundGlobalOrMember(path.get('callee'), 'require'))
+          push(stringLiteral(path.node.arguments[0]), path.node.loc?.start.line ?? 0, false, true);
       },
     });
+    fileImports.set(file, imports);
     return imports;
   };
 
-  const getModuleImports = (file: string): ModuleImport[] => {
-    const cached = fileImports.get(file);
-    if (cached) return cached;
-    const computed = extractModuleImports(file);
-    fileImports.set(file, computed);
-    return computed;
+  const checkImportRules = (rules: readonly ImportRule[]) => {
+    for (const r of rules) {
+      if (!hasRule(r.rule)) continue;
+      for (const file of r.files) {
+        for (const imp of getModuleImports(file)) {
+          if (
+            r.match
+              ? r.match(imp, file)
+              : r.forbidden?.some((p) => matchesPackage(imp.specifier, p))
+          )
+            r.emit(file, imp);
+        }
+      }
+    }
   };
 
-  const checkForbiddenImports = (
-    files: readonly string[],
-    forbiddenPackages: readonly string[],
-    onViolation: (file: string, imp: ModuleImport) => void,
-  ): void => {
-    for (const file of files) {
-      for (const imp of getModuleImports(file)) {
-        if (forbiddenPackages.some((pkg) => matchesPackage(imp.specifier, pkg))) {
-          onViolation(file, imp);
-        }
+  const checkRegexRules = (rules: readonly RegexRule[]) => {
+    for (const r of rules) {
+      if (!hasRule(r.rule)) continue;
+      for (const file of r.files) {
+        const displayPath = rel(file);
+        if (r.filter && !r.filter(file, displayPath)) continue;
+        const text = r.stripped ? readStripped(file) : read(file);
+        for (const m of text.matchAll(r.pattern))
+          if (m.index !== undefined) r.emit(displayPath, lineAt(text, m.index), m);
       }
     }
   };
@@ -330,60 +226,60 @@ export function createContractContext(
   const checkEnvAccess = (
     files: readonly string[],
     excludeRelPath: string | null,
-    onViolation: (displayPath: string, line: number, source: string) => void,
-  ): void => {
+    onViolation: (rel: string, line: number, source: string) => void,
+  ) => {
     for (const file of files) {
       const displayPath = rel(file);
       if (excludeRelPath && displayPath === excludeRelPath) continue;
       traverse(readModule(file).ast, {
         'MemberExpression|OptionalMemberExpression'(path) {
           if (!isMember(path.node, 'env') || isInTypePosition(path)) return;
-          const source = resolveEnvRootSource(path.get('object'));
-          if (source) onViolation(displayPath, path.node.loc?.start.line ?? 0, source);
+          const src = envSourceFromRef(resolvePackageRef(path.get('object'), new Set(), true));
+          if (src) onViolation(displayPath, path.node.loc?.start.line ?? 0, src);
         },
         'VariableDeclarator|AssignmentExpression'(path) {
           const pattern = path.isVariableDeclarator() ? path.node.id : path.node.left;
           const rhsPath = path.isVariableDeclarator() ? path.get('init') : path.get('right');
           if (pattern.type !== 'ObjectPattern' || !rhsPath.hasNode()) return;
-          const source = resolveEnvRootSource(rhsPath);
-          if (!source) return;
+          const src = envSourceFromRef(resolvePackageRef(rhsPath, new Set(), true));
+          if (!src) return;
           for (const prop of pattern.properties) {
-            if (isEnvObjectProperty(prop)) {
-              onViolation(displayPath, prop.loc?.start.line ?? 0, source);
+            if (
+              prop.type === 'ObjectProperty' &&
+              ((!prop.computed && prop.key.type === 'Identifier' && prop.key.name === 'env') ||
+                stringLiteral(prop.key) === 'env')
+            ) {
+              onViolation(displayPath, prop.loc?.start.line ?? 0, src);
             }
           }
         },
         ImportSpecifier(path) {
           const binding = path.scope.getBinding(path.node.local.name);
           const imp = importedBinding(binding);
-          const source = imp?.name === 'env' ? envSourceOfModule(imp.source) : null;
-          if (!source || !binding) return;
+          const src = imp?.name === 'env' ? envSourceOfModule(imp.source) : null;
+          if (!src || !binding) return;
           for (const refPath of binding.referencePaths) {
             if (isInTypePosition(refPath)) continue;
-            const parent = refPath.parentPath;
+            const p = refPath.parentPath;
             if (
-              parent?.isExportSpecifier() &&
-              (parent.node.exportKind === 'type' ||
-                (parent.parent.type === 'ExportNamedDeclaration' &&
-                  parent.parent.exportKind === 'type'))
-            ) {
+              p?.isExportSpecifier() &&
+              (p.node.exportKind === 'type' ||
+                (p.parent.type === 'ExportNamedDeclaration' && p.parent.exportKind === 'type'))
+            )
               continue;
-            }
-            onViolation(displayPath, refPath.node.loc?.start.line ?? 0, source);
+            onViolation(displayPath, refPath.node.loc?.start.line ?? 0, src);
           }
         },
-        ExportNamedDeclaration(path) {
-          const { exportKind, specifiers, source } = path.node;
-          if (!source || exportKind === 'type') return;
-          const envSource = envSourceOfModule(source.value);
-          if (!envSource) return;
+        ExportNamedDeclaration({ node: { exportKind, specifiers, source } }) {
+          const envSrc = source && exportKind !== 'type' ? envSourceOfModule(source.value) : null;
+          if (!envSrc) return;
           for (const spec of specifiers) {
             if (
               spec.type === 'ExportSpecifier' &&
               spec.exportKind !== 'type' &&
               nameOf(spec.local) === 'env'
             ) {
-              onViolation(displayPath, spec.loc?.start.line ?? 0, envSource);
+              onViolation(displayPath, spec.loc?.start.line ?? 0, envSrc);
             }
           }
         },
@@ -392,46 +288,35 @@ export function createContractContext(
   };
 
   const resolveSourceTarget = (base: string): string | undefined => {
-    const extension = extname(base);
+    const ext = extname(base);
     const candidates =
-      extension === '.js'
+      ext === '.js'
         ? [`${base.slice(0, -3)}.ts`, `${base.slice(0, -3)}.tsx`]
-        : extension === '.jsx'
+        : ext === '.jsx'
           ? [`${base.slice(0, -4)}.tsx`, `${base.slice(0, -4)}.ts`]
-          : extension === '.ts' || extension === '.tsx'
+          : ext === '.ts' || ext === '.tsx'
             ? [base]
             : [`${base}.ts`, `${base}.tsx`, join(base, 'index.ts'), join(base, 'index.tsx')];
-    return candidates.find((candidate) => existsSync(candidate) && statSync(candidate).isFile());
+    return candidates.find((c) => existsSync(c) && statSync(c).isFile());
   };
 
   const resolveModule = (file: string, specifier: string): string | undefined => {
-    const workspace = /^@agentport\/([^/]+)(?:\/(.+))?$/.exec(specifier);
-    if (workspace?.[1]) {
-      return resolveSourceTarget(
-        join(root, 'packages', workspace[1], 'src', workspace[2] ?? 'index'),
-      );
-    }
+    const ws = /^@agentport\/([^/]+)(?:\/(.+))?$/.exec(specifier);
+    if (ws?.[1]) return resolveSourceTarget(join(root, 'packages', ws[1], 'src', ws[2] ?? 'index'));
     if (specifier.startsWith('@/') && rel(file).startsWith('packages/web/src/')) {
       return resolveSourceTarget(join(root, 'packages/web/src', specifier.slice(2)));
     }
-    if (!specifier.startsWith('./') && !specifier.startsWith('../')) return undefined;
-    return resolveSourceTarget(join(dirname(file), specifier));
+    return specifier.startsWith('./') || specifier.startsWith('../')
+      ? resolveSourceTarget(join(dirname(file), specifier))
+      : undefined;
   };
 
   const packagesDir = join(root, 'packages');
-  const webFiles = walkDir(join(root, 'packages/web/src'), /\.(ts|tsx)$/);
-  const apiFiles = walkDir(join(root, 'packages/api/src'), /\.(ts|tsx)$/);
-  const workerFiles = walkDir(join(root, 'packages/worker/src'), /\.(ts|tsx)$/);
-  const coreFiles = walkDir(join(root, 'packages/core/src'), /\.ts$/);
-  const sharedFiles = walkDir(join(root, 'packages/shared/src'), /\.ts$/);
-  const contractFiles = walkDir(join(root, 'packages/contract/src'), /\.ts$/);
-  const dbFiles = walkDir(join(root, 'packages/db/src'), /\.ts$/);
-  const dbSchemaFiles = walkDir(join(root, 'packages/db/src/schema'), /\.ts$/);
-  const sandboxFiles = walkDir(join(root, 'packages/sandbox/src'), /\.(ts|tsx)$/);
+  const pkgSrc = (pkg: string, ext: RegExp) => walkDir(join(packagesDir, pkg, 'src'), ext);
   const allSrcFiles = existsSync(packagesDir)
     ? readdirSync(packagesDir)
         .sort()
-        .flatMap((name) => walkDir(join(packagesDir, name, 'src'), /\.(ts|tsx)$/))
+        .flatMap((name) => pkgSrc(name, /\.(ts|tsx)$/))
     : [];
 
   return {
@@ -446,35 +331,20 @@ export function createContractContext(
     readStripped,
     readModule,
     getModuleImports,
-    extractModuleImports,
-    lineAt,
-    stripComments,
-    stripCssComments,
-    scanTemplateLiteral,
-    skipBalancedBraces,
-    skipBalancedParens,
-    skipQuoted,
-    importedBinding,
-    unwrapExpression,
-    unwrapNodePath,
-    stringLiteral,
-    isMember,
-    isUnboundGlobalOrMember,
-    matchesPackage,
-    checkForbiddenImports,
+    checkImportRules,
+    checkRegexRules,
     checkEnvAccess,
     resolveModule,
-    findCycles,
     packagesDir,
-    webFiles,
-    apiFiles,
-    workerFiles,
-    coreFiles,
-    sharedFiles,
-    contractFiles,
-    dbFiles,
-    dbSchemaFiles,
-    sandboxFiles,
+    webFiles: pkgSrc('web', /\.(ts|tsx)$/),
+    apiFiles: pkgSrc('api', /\.(ts|tsx)$/),
+    workerFiles: pkgSrc('worker', /\.(ts|tsx)$/),
+    coreFiles: pkgSrc('core', /\.ts$/),
+    sharedFiles: pkgSrc('shared', /\.ts$/),
+    contractFiles: pkgSrc('contract', /\.ts$/),
+    dbFiles: pkgSrc('db', /\.ts$/),
+    dbSchemaFiles: walkDir(join(packagesDir, 'db/src/schema'), /\.ts$/),
+    sandboxFiles: pkgSrc('sandbox', /\.(ts|tsx)$/),
     allSrcFiles,
   };
 }

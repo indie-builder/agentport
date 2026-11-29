@@ -1,84 +1,52 @@
-import { type Browser, test } from '@e2e-dev/web';
-import type { AgentSummary } from '../../packages/shared/src/agent.js';
+import { test } from '@e2e-dev/web';
 import type {
   ChannelDetail,
   ChannelListItem,
   ChannelMessage,
 } from '../../packages/shared/src/channels.js';
 import {
-  api,
-  apiAllPages,
+  type AgentSummary,
+  apiClient,
+  createVerifier,
   DATASET_ID,
   datasetPath,
+  enc,
+  failer,
+  nowIso,
+  originOf,
+  ownBy,
   readManifest,
+  requireAdminSession,
+  requireOrigin,
   writeManifest,
-} from '../support/business-dataset.js';
-import { resolveOwnership } from '../support/dataset-ownership.js';
+} from './lib.js';
 
 const CHANNEL_NAME = '【青禾演示】采购与售后协作';
 const CHANNEL_DESCRIPTION = `DEV-DATA ${DATASET_ID} · 采购与售后协作 v1；由 tests/dev-data/channels.e2e.ts 生成，请勿手工改名`;
 const AGENT_SLUGS = [`${DATASET_ID}-main`, `${DATASET_ID}-supplier-analyst`];
-
-async function listAllChannels(browser: Browser): Promise<ChannelListItem[]> {
-  const items: ChannelListItem[] = [];
-  let cursor: string | undefined;
-  while (true) {
-    const page = await api<{ items: ChannelListItem[]; nextCursor: string | null }>(
-      browser,
-      cursor === undefined ? '/api/channels' : `/api/channels?cursor=${encodeURIComponent(cursor)}`,
-    );
-    items.push(...page.items);
-    if (page.nextCursor === null) return items;
-    cursor = page.nextCursor;
-  }
-}
 const MESSAGES = [
-  {
-    key: 'welcome',
-    body: `DEV-DATA ${DATASET_ID} · 采购与售后协作频道已建立，本周交付与售后进展在这里同步。`,
-  },
-  {
-    key: 'purchase',
-    body: `DEV-DATA ${DATASET_ID} · 采购单 QH-PO-2026-001 已完成验收，交期与抽检比例按合同执行。`,
-  },
-  {
-    key: 'aftersales',
-    body: `DEV-DATA ${DATASET_ID} · 售后反馈已归档，等待供应商确认换货方案。`,
-  },
+  ['welcome', `DEV-DATA ${DATASET_ID} · 采购与售后协作频道已建立，本周交付与售后进展在这里同步。`],
+  [
+    'purchase',
+    `DEV-DATA ${DATASET_ID} · 采购单 QH-PO-2026-001 已完成验收，交期与抽检比例按合同执行。`,
+  ],
+  ['aftersales', `DEV-DATA ${DATASET_ID} · 售后反馈已归档，等待供应商确认换货方案。`],
 ] as const;
 
-interface ChannelsManifest {
-  datasetId: string;
-  version: 1;
-  origin: string | null;
-  actor: { businessId: string; username: string } | null;
-  channel: { id: string; name: string } | null;
-  members: string[];
-  agents: Array<{ id: string; name: string }>;
-  messages: Array<{ key: string; clientMessageId: string; id: string; seq: number }>;
-  gaps: string[];
-  updatedAt: string;
-}
-
-interface AccountRow {
-  businessId: string;
-  status: string;
-}
-
-function emptyManifest(origin: string): ChannelsManifest {
-  return {
-    datasetId: DATASET_ID,
-    version: 1,
-    origin,
-    actor: null,
-    channel: null,
-    members: [],
-    agents: [],
-    messages: [],
-    gaps: [],
-    updatedAt: new Date().toISOString(),
-  };
-}
+const emptyManifest = (origin: string) => ({
+  datasetId: DATASET_ID,
+  version: 1 as const,
+  origin: origin as string | null,
+  actor: null as { businessId: string; username: string } | null,
+  channel: null as { id: string; name: string } | null,
+  members: [] as string[],
+  agents: [] as Array<{ id: string; name: string }>,
+  messages: [] as Array<{ key: string; clientMessageId: string; id: string; seq: number }>,
+  gaps: [] as string[],
+  updatedAt: nowIso(),
+});
+type ChannelsManifest = ReturnType<typeof emptyManifest>;
+const failCh = failer('');
 
 test('channels dataset build: fixed channel, dataset members, expert bindings, idempotent messages', {
   session: 'admin',
@@ -87,127 +55,96 @@ test('channels dataset build: fixed channel, dataset members, expert bindings, i
   test.skip(process.env.E2E_DEV_DATA !== '1', '专用数据构建：设置 E2E_DEV_DATA=1 才运行');
   test.skip(process.env.E2E_DEV_DATA_VERIFY === '1', 'E2E_DEV_DATA_VERIFY=1 只做只读验收');
 
-  const origin = app.baseUrl === undefined ? null : new URL(app.baseUrl).origin;
-  if (origin === null) throw new Error('E2E 实例地址缺失');
-  const manifest = await readManifest<ChannelsManifest>('channels', emptyManifest(origin));
-  if (manifest.datasetId !== DATASET_ID || manifest.origin !== origin)
-    throw new Error('channels manifest 身份或 origin 不一致');
+  const origin = await requireOrigin(app, browser);
+  const m = await readManifest<ChannelsManifest>('channels', emptyManifest(origin));
+  if (m.datasetId !== DATASET_ID || m.origin !== origin)
+    return failCh('channels manifest 身份或 origin 不一致');
 
   await app.open('/channels');
-  const me = await api<{
-    authenticated: boolean;
-    user?: { businessId: string; username: string };
-  }>(browser, '/api/auth/me');
-  if (!me.authenticated || me.user === undefined) throw new Error('E2E 管理员会话未生效');
-  if (manifest.actor !== null && manifest.actor.businessId !== me.user.businessId)
-    throw new Error('channels manifest 主体与当前账户不一致');
-  const actorBusinessId = me.user.businessId;
-  manifest.actor = { businessId: actorBusinessId, username: me.user.username };
+  const client = apiClient(browser);
+  const me = await requireAdminSession(client);
+  if (m.actor !== null && m.actor.businessId !== me.businessId)
+    return failCh('channels manifest 主体与当前账户不一致');
+  m.actor = { businessId: me.businessId, username: me.username };
 
-  const list = await listAllChannels(browser);
-  const decision = resolveOwnership({
-    dataset: DATASET_ID,
-    label: `频道 ${CHANNEL_NAME}`,
-    hasRecord: manifest.channel !== null,
-    owned:
-      manifest.channel === null ? undefined : list.find((item) => item.id === manifest.channel?.id),
-    named: list.find((item) => item.name === CHANNEL_NAME),
-    expectedName: CHANNEL_NAME,
-    nameOf: (item) => item.name,
-  });
-  if (decision.kind === 'conflict') throw new Error(decision.message);
-  let channelId: string;
-  if (decision.kind === 'reuse') {
-    if (decision.entity.description !== CHANNEL_DESCRIPTION)
-      throw new Error('频道描述已被修改，未覆盖');
-    if (decision.entity.archivedAt !== null) throw new Error('频道已归档，未复用');
-    channelId = decision.entity.id;
+  const channels = await client.pages<ChannelListItem>('/api/channels');
+  let ch = ownBy(channels, m.channel?.id, 'name', CHANNEL_NAME, `频道 ${CHANNEL_NAME}`, failCh);
+  if (ch) {
+    if (ch.description !== CHANNEL_DESCRIPTION || ch.archivedAt !== null)
+      return failCh('频道描述已改或已归档，未覆盖');
   } else {
-    const created = await api<{ id: string; name: string }>(browser, '/api/channels', {
-      method: 'POST',
-      body: { name: CHANNEL_NAME, description: CHANNEL_DESCRIPTION },
+    ch = await client.post<ChannelListItem>('/api/channels', {
+      name: CHANNEL_NAME,
+      description: CHANNEL_DESCRIPTION,
     });
-    channelId = created.id;
-    manifest.channel = { id: created.id, name: created.name };
-    writeManifest('channels', manifest);
+    m.channel = { id: ch.id, name: ch.name };
+    writeManifest('channels', m);
   }
 
-  const detail = await api<ChannelDetail>(browser, `/api/channels/${channelId}`);
-
-  const accounts = (
-    await api<{ items: AccountRow[] }>(
-      browser,
-      `/api/accounts?q=${encodeURIComponent(DATASET_ID)}&limit=100&offset=0`,
-    )
-  ).items.filter(
-    (account) =>
-      account.status === 'active' &&
-      account.businessId.startsWith(DATASET_ID) &&
-      account.businessId !== actorBusinessId,
+  const [detail, accItems, summaries] = await Promise.all([
+    client.get<ChannelDetail>(`/api/channels/${ch.id}`),
+    client.items<{ businessId: string; status: string }>(
+      `/api/accounts?q=${enc(DATASET_ID)}&limit=100&offset=0`,
+    ),
+    client.pages<AgentSummary>('/api/agents'),
+  ]);
+  const accounts = accItems.filter(
+    (a) =>
+      a.status === 'active' &&
+      a.businessId.startsWith(DATASET_ID) &&
+      a.businessId !== me.businessId,
   );
-  if (accounts.length === 0) throw new Error(`缺少 ${DATASET_ID} 可复用账户，先运行 assets 分片`);
-  for (const account of accounts.slice(0, 2)) {
-    if (detail.members.some((member) => member.businessId === account.businessId)) continue;
-    await api(browser, `/api/channels/${channelId}/members`, {
-      method: 'POST',
-      body: { businessId: account.businessId, role: 'member' },
-    });
-  }
+  if (accounts.length === 0) return failCh(`缺少 ${DATASET_ID} 可复用账户，先运行 assets 分片`);
+  for (const acc of accounts.slice(0, 2))
+    if (!detail.members.some((x) => x.businessId === acc.businessId))
+      await client.post(`/api/channels/${ch.id}/members`, {
+        businessId: acc.businessId,
+        role: 'member',
+      });
 
-  const summaries = await apiAllPages<AgentSummary>(browser, '/api/agents');
   const agents = AGENT_SLUGS.flatMap((slug) =>
-    summaries.filter((agent) => agent.enabled && agent.slug === slug),
+    summaries.filter((a) => a.enabled && a.slug === slug),
   ).slice(0, 2);
-  if (agents.length === 0) throw new Error(`缺少 ${DATASET_ID} 可绑定专家，先运行 business 分片`);
+  if (agents.length === 0) return failCh(`缺少 ${DATASET_ID} 可绑定专家，先运行 business 分片`);
   for (const agent of agents) {
-    const binding = detail.agentBindings.find((item) => item.agentId === agent.id);
-    if (binding !== undefined) {
-      if (binding.status !== 'active' || binding.autoWakeOnAll)
-        throw new Error(`专家 ${agent.name} 的频道绑定已偏离数据集定义`);
-      continue;
-    }
-    await api(browser, `/api/channels/${channelId}/agents`, {
-      method: 'POST',
-      body: { agentId: agent.id, autoWakeOnAll: false },
-    });
+    const b = detail.agentBindings.find((item) => item.agentId === agent.id);
+    if (b) {
+      if (b.status !== 'active' || b.autoWakeOnAll)
+        return failCh(`专家 ${agent.name} 的频道绑定已偏离数据集定义`);
+    } else
+      await client.post(`/api/channels/${ch.id}/agents`, {
+        agentId: agent.id,
+        autoWakeOnAll: false,
+      });
   }
 
-  const messages: ChannelsManifest['messages'] = MESSAGES.map((spec) => {
-    const clientMessageId = `${DATASET_ID}:channels:${spec.key}`;
-    return { key: spec.key, clientMessageId, id: '', seq: 0 };
-  });
-  for (const [index, spec] of MESSAGES.entries()) {
-    const clientMessageId = `${DATASET_ID}:channels:${spec.key}`;
-    const posted = await api<ChannelMessage>(browser, `/api/channels/${channelId}/messages`, {
-      method: 'POST',
-      body: { body: spec.body, clientMessageId },
+  m.messages = [];
+  for (const [key, body] of MESSAGES) {
+    const clientMessageId = `${DATASET_ID}:channels:${key}`;
+    const p = await client.post<ChannelMessage>(`/api/channels/${ch.id}/messages`, {
+      body,
+      clientMessageId,
     });
     if (
-      posted.kind !== 'human' ||
-      posted.clientMessageId !== clientMessageId ||
-      posted.body !== spec.body ||
-      posted.authorBusinessId !== actorBusinessId
+      p.kind !== 'human' ||
+      p.clientMessageId !== clientMessageId ||
+      p.body !== body ||
+      p.authorBusinessId !== me.businessId
     )
-      throw new Error(`频道消息 ${spec.key} 写入结果已偏离数据集定义`);
-    messages[index] = {
-      key: spec.key,
-      clientMessageId,
-      id: posted.id,
-      seq: posted.seq,
-    };
+      return failCh(`频道消息 ${key} 写入结果已偏离数据集定义`);
+    m.messages.push({ key, clientMessageId, id: p.id, seq: p.seq });
   }
 
-  const current = await api<ChannelDetail>(browser, `/api/channels/${channelId}`);
-  manifest.members = current.members.map((member) => member.businessId);
-  manifest.agents = agents.map((agent) => ({ id: agent.id, name: agent.name }));
-  manifest.messages = messages;
-  manifest.gaps = [
+  const current = await client.get<ChannelDetail>(`/api/channels/${ch.id}`);
+  m.members = current.members.map((x) => x.businessId);
+  m.agents = agents.map((a) => ({ id: a.id, name: a.name }));
+  m.gaps = [
     'kind=system 消息没有公共写入入口，只由真实 run 生命周期（忙碌提示、唤醒失败、运行收尾）产生；本分片不发模型请求，未生成 system 消息。',
     'agent 回复需要 @ 唤醒真实 run，会消耗模型与 worker；本分片未触发。',
     'runs、审批、questions、outputs 都依附于真实 run；本分片没有 run，不伪造这些状态。',
   ];
-  manifest.updatedAt = new Date().toISOString();
-  writeManifest('channels', manifest);
+  m.updatedAt = nowIso();
+  writeManifest('channels', m);
 });
 
 test('channels dataset verify: read-only checks for channel, members, bindings, messages, unread', {
@@ -219,132 +156,98 @@ test('channels dataset verify: read-only checks for channel, members, bindings, 
     '专用数据验收：设置 E2E_DEV_DATA_VERIFY=1 才运行',
   );
 
-  const manifest = await readManifest<ChannelsManifest | null>('channels', null);
-  if (manifest === null) throw new Error(`缺少 ${datasetPath('channels')}；先运行构建`);
-  const problems: string[] = [];
-  const check = (condition: unknown, message: string): void => {
-    if (!condition) problems.push(message);
-  };
-
-  check(manifest.datasetId === DATASET_ID, `manifest datasetId 不是 ${DATASET_ID}`);
-  check(
-    manifest.origin !== null &&
-      app.baseUrl !== undefined &&
-      new URL(app.baseUrl).origin === manifest.origin,
-    `manifest origin 与当前实例不一致：${manifest.origin}`,
+  const m = await readManifest<ChannelsManifest | null>('channels', null);
+  if (!m) return failCh(`缺少 ${datasetPath('channels')}；先运行构建`);
+  const { check: c, failIfAny } = createVerifier('频道数据验收失败');
+  c(
+    m.datasetId === DATASET_ID && m.origin !== null && originOf(app.baseUrl) === m.origin,
+    'manifest datasetId 或 origin 不一致',
   );
-  if (manifest.channel === null) throw new Error('channels manifest 缺少频道 ID');
-  const actorBusinessId = manifest.actor?.businessId;
-  if (actorBusinessId === undefined) throw new Error('channels manifest 缺少主体 businessId');
+  if (!m.channel || m.actor?.businessId === undefined)
+    return failCh('channels manifest 缺少频道或主体 ID');
+  const actorId = m.actor.businessId;
 
   await app.open('/channels');
-  const me = await api<{
-    authenticated: boolean;
-    user?: { businessId: string };
-  }>(browser, '/api/auth/me');
-  check(
-    me.authenticated && me.user?.businessId === actorBusinessId,
-    '管理员会话主体与 manifest 不一致',
+  const client = apiClient(browser);
+  const [me, list, detail] = await Promise.all([
+    client.get<{ authenticated: boolean; user?: { businessId: string } }>('/api/auth/me'),
+    client.pages<ChannelListItem>('/api/channels'),
+    client.get<ChannelDetail>(`/api/channels/${m.channel.id}`),
+  ]);
+  const item = list.find((x) => x.id === m.channel?.id);
+  const activeBindings = detail.agentBindings.filter((b) => b.status === 'active');
+  c(me.authenticated && me.user?.businessId === actorId, '管理员会话主体与 manifest 不一致');
+  c(
+    item !== undefined &&
+      detail.name === CHANNEL_NAME &&
+      detail.description === CHANNEL_DESCRIPTION,
+    '频道列表、名称或描述异常',
   );
-  const list = await listAllChannels(browser);
-  const item = list.find((channel) => channel.id === manifest.channel?.id);
-  check(item !== undefined, '频道不在当前账户的频道列表中');
-  const detail = await api<ChannelDetail>(browser, `/api/channels/${manifest.channel.id}`);
-  check(detail.name === CHANNEL_NAME, `频道名称已被改为 ${detail.name}`);
-  check(
-    detail.description === CHANNEL_DESCRIPTION,
-    `频道描述已被改为 ${String(detail.description)}`,
+  c(
+    detail.members.some((x) => x.businessId === actorId && x.role === 'owner'),
+    '主体不是频道 owner',
   );
-  check(detail.members.length >= 1, '频道没有成员');
-  check(
-    detail.members.some(
-      (member) => member.businessId === actorBusinessId && member.role === 'owner',
-    ),
-    '数据集主体不是频道 owner',
-  );
-  for (const businessId of manifest.members) {
-    check(
-      detail.members.some((member) => member.businessId === businessId),
-      `manifest 成员 ${businessId} 已不在频道内`,
+  c(activeBindings.length >= 1, '频道没有 active 的专家绑定');
+  for (const id of m.members)
+    c(
+      detail.members.some((x) => x.businessId === id),
+      `缺成员 ${id}`,
     );
-  }
-  const activeBindings = detail.agentBindings.filter((binding) => binding.status === 'active');
-  check(activeBindings.length >= 1, '频道没有 active 的专家绑定');
-  for (const agent of manifest.agents) {
-    check(
-      activeBindings.some((binding) => binding.agentId === agent.id),
-      `manifest 专家 ${agent.name} 已不在频道绑定中`,
+  for (const a of m.agents)
+    c(
+      activeBindings.some((b) => b.agentId === a.id),
+      `缺绑定专家 ${a.name}`,
     );
-  }
 
   const messages: ChannelMessage[] = [];
-  let after = 0;
-  while (true) {
-    const page = await api<ChannelMessage[]>(
-      browser,
-      `/api/channels/${manifest.channel.id}/messages?after=${after}&limit=200`,
+  for (let after = 0; ; ) {
+    const page = await client.get<ChannelMessage[]>(
+      `/api/channels/${m.channel.id}/messages?after=${after}&limit=200`,
     );
     messages.push(...page);
     const cursor = page.at(-1)?.seq;
     if (page.length < 200 || cursor === undefined) break;
     after = cursor;
   }
-  const humanMessages = messages.filter((message) => message.kind === 'human');
-  check(humanMessages.length >= 2, `human 消息不足 2 条：${humanMessages.length}`);
-  check(
-    messages.every((message, index) => {
-      const previous = messages[index - 1];
-      return previous === undefined || message.seq > previous.seq;
-    }),
-    '消息 seq 不是严格递增',
-  );
-  for (const spec of MESSAGES) {
-    const clientMessageId = `${DATASET_ID}:channels:${spec.key}`;
-    const actual = messages.find((message) => message.clientMessageId === clientMessageId);
-    check(
-      actual?.kind === 'human' &&
-        actual.body === spec.body &&
-        actual.authorBusinessId === actorBusinessId,
-      `固定消息 ${spec.key} 缺失或内容/作者不一致`,
+  const incSeq = messages.every((x, i) => i === 0 || x.seq > (messages[i - 1]?.seq ?? -1));
+  c(messages.filter((x) => x.kind === 'human').length >= 2 && incSeq, '消息数量或 seq 顺序异常');
+  for (const [key, body] of MESSAGES) {
+    const cid = `${DATASET_ID}:channels:${key}`;
+    const act = messages.find((x) => x.clientMessageId === cid);
+    const rec = m.messages.find((e) => e.clientMessageId === cid);
+    c(
+      act?.kind === 'human' && act.body === body && act.authorBusinessId === actorId,
+      `消息 ${key} 异常`,
     );
-    const record = manifest.messages.find((entry) => entry.clientMessageId === clientMessageId);
-    check(
-      record !== undefined && actual?.id === record.id && actual.seq === record.seq,
-      `manifest 消息 ${spec.key} 与时间线不一致`,
+    c(
+      rec !== undefined && act?.id === rec.id && act.seq === rec.seq,
+      `manifest 消息 ${key} 不一致`,
     );
   }
   const last = messages.at(-1);
-  check(last !== undefined, '频道没有消息');
-  if (item !== undefined && last !== undefined) {
-    check(
+  c(last !== undefined, '频道没有消息');
+  if (item && last) {
+    const unread = messages.filter(
+      (x) => x.seq > item.lastReadSeq && x.authorBusinessId !== actorId,
+    ).length;
+    c(
       item.lastMessage?.id === last.id &&
         item.lastMessage.seq === last.seq &&
         item.lastMessage.kind === last.kind,
       '列表末条消息与时间线不一致',
     );
-    const expectedUnread = messages.filter(
-      (message) => message.seq > item.lastReadSeq && message.authorBusinessId !== actorBusinessId,
-    ).length;
-    check(
-      item.unreadCount === expectedUnread,
-      `未读数 ${item.unreadCount} 与时间线计算值 ${expectedUnread} 不一致`,
+    c(
+      item.unreadCount === unread &&
+        item.memberCount === detail.members.length &&
+        item.agentCount === detail.agentBindings.length,
+      '列表计数或未读数异常',
     );
-    check(item.memberCount === detail.members.length, '列表成员数与详情不一致');
-    check(item.agentCount === detail.agentBindings.length, '列表专家数与详情不一致');
   }
-  check(
-    detail.members.some(
-      (member) =>
-        member.businessId !== actorBusinessId &&
-        messages.some(
-          (message) =>
-            message.seq > member.lastReadSeq && message.authorBusinessId !== member.businessId,
-        ),
-    ),
-    '没有其他成员按自身游标存在未读消息，频道未形成未读数据',
+  const otherUnread = detail.members.some(
+    (x) =>
+      x.businessId !== actorId &&
+      messages.some((msg) => msg.seq > x.lastReadSeq && msg.authorBusinessId !== x.businessId),
   );
-
-  if (problems.length > 0) {
-    throw new Error(`频道数据验收失败：\n- ${[...new Set(problems)].join('\n- ')}`);
-  }
+  c(otherUnread, '频道未形成其他成员未读数据');
+  failIfAny();
 });

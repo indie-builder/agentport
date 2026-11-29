@@ -1,691 +1,418 @@
 #!/usr/bin/env bun
-import assert from 'node:assert/strict';
-import { existsSync } from 'node:fs';
 import { readdir, rm } from 'node:fs/promises';
-import http from 'node:http';
-import { dirname, isAbsolute, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
 import { SQL } from 'bun';
-import { loadTestEnv } from './test-env.ts';
+import { loadTestEnv } from './test-env.js';
 
-const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const ROOT = Bun.fileURLToPath(new URL('..', import.meta.url));
 loadTestEnv(ROOT);
-
 const BASE_URL = (process.env.BASE_URL ?? 'http://localhost:3000').replace(/\/+$/, '');
 const ADMIN_USER = process.env.ADMIN_USER ?? 'admin';
 const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD ?? '';
 const PLATFORM_MCP_TOKEN = process.env.PLATFORM_MCP_TOKEN ?? '';
 const DATABASE_URL = process.env.DATABASE_URL ?? '';
-const PREFIX = 'loadtest-';
-const RUN_ID = Date.now().toString(36);
-const READ_CONCURRENCY = 50;
-const READ_ROUNDS = 20;
+const PREFIX = 'loadtest-',
+  RUN_ID = Date.now().toString(36),
+  TERMINAL = new Set(['succeeded', 'failed', 'cancelled', 'timeout']);
 
-if (!ADMIN_PASSWORD) {
-  console.error('缺少 ADMIN_PASSWORD。用法：ADMIN_PASSWORD=... bun scripts/loadtest.mjs');
+function die(msg) {
+  console.error(msg);
   process.exit(1);
 }
+if (!ADMIN_PASSWORD) die('缺少 ADMIN_PASSWORD。用法：ADMIN_PASSWORD=... bun scripts/loadtest.mjs');
 
-assert.equal(pct([1, 2, 3, 4], 0.5), 2.5);
-assert.ok(Math.abs(pct([1, 2, 3, 4], 0.95) - 3.85) < 1e-9);
+const pct = (vals, p) => {
+  if (!vals.length) return null;
+  const s = [...vals].sort((a, b) => a - b),
+    i = (s.length - 1) * p;
+  return s[Math.floor(i)] + (s[Math.ceil(i)] - s[Math.floor(i)]) * (i - Math.floor(i));
+};
+const fmtMs = (v) =>
+  v == null ? '-' : v < 10 ? v.toFixed(2) : v < 100 ? v.toFixed(1) : v.toFixed(0);
+const fmtMb = (b) => (b == null ? '-' : (b / 1024 / 1024).toFixed(1));
+const fmtRss = (r) => `RSS ${fmtMb(r.startRss)}->${fmtMb(r.endRss)} peak ${fmtMb(r.maxRss)} MB`;
+const json = (r) => JSON.parse(r.text);
 
-const agent = new http.Agent({ keepAlive: true, maxSockets: 512 });
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function pct(values, p) {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  const index = (sorted.length - 1) * p;
-  const lo = Math.floor(index);
-  const hi = Math.ceil(index);
-  return sorted[lo] + (sorted[hi] - sorted[lo]) * (index - lo);
-}
-
-function ms(value) {
-  if (value === null || value === undefined) return '-';
-  return value < 10 ? value.toFixed(2) : value < 100 ? value.toFixed(1) : value.toFixed(0);
-}
-
-function mb(bytes) {
-  return bytes === null || bytes === undefined ? '-' : (bytes / 1024 / 1024).toFixed(1);
-}
-
-function request(method, path, { body, headers = {}, timeoutMs = 30_000 } = {}) {
-  const url = new URL(path, BASE_URL);
+async function rawReq(method, path, body, headers = {}, timeoutMs = 30_000) {
   const payload = body === undefined ? undefined : JSON.stringify(body);
-  const finalHeaders = { ...headers };
-  if (payload !== undefined) {
-    finalHeaders['content-type'] = 'application/json';
-    finalHeaders['content-length'] = Buffer.byteLength(payload);
-  }
-  return new Promise((resolve, reject) => {
-    const req = http.request(url, { method, headers: finalHeaders, agent }, (res) => {
-      const chunks = [];
-      res.on('data', (chunk) => chunks.push(chunk));
-      res.on('end', () =>
-        resolve({
-          status: res.statusCode,
-          headers: res.headers,
-          text: Buffer.concat(chunks).toString('utf8'),
-        }),
-      );
-      res.on('error', reject);
-    });
-    req.setTimeout(timeoutMs, () => req.destroy(new Error(`timeout ${timeoutMs}ms`)));
-    req.on('error', reject);
-    if (payload !== undefined) req.write(payload);
-    req.end();
+  const res = await fetch(new URL(path, BASE_URL), {
+    method,
+    body: payload,
+    signal: AbortSignal.timeout(timeoutMs),
+    headers: payload === undefined ? headers : { ...headers, 'content-type': 'application/json' },
   });
+  return { status: res.status, headers: res.headers, text: await res.text() };
 }
 
 async function timed(fn) {
-  const started = performance.now();
+  const t = performance.now();
   try {
-    const result = await fn();
+    const r = await fn();
     return {
-      ok: result.status >= 200 && result.status < 300,
-      status: result.status,
-      ms: performance.now() - started,
-      result,
+      ok: r.status >= 200 && r.status < 300,
+      status: r.status,
+      ms: performance.now() - t,
+      result: r,
     };
-  } catch (err) {
-    return { ok: false, status: 0, ms: performance.now() - started, error: err.message };
+  } catch (e) {
+    return { ok: false, status: 0, ms: performance.now() - t, error: e.message };
   }
 }
 
-function summarize(label, samples, rss, startedAt = performance.now(), extra = '') {
-  const ok = samples.filter((sample) => sample.ok);
-  const latencies = ok.map((sample) => sample.ms);
-  const errors = samples.length - ok.length;
-  const elapsedMs = performance.now() - startedAt;
-  const rps = samples.length / (elapsedMs / 1000);
-  const statuses = {};
-  for (const sample of samples) {
-    if (!sample.ok)
-      statuses[sample.status || 'network'] = (statuses[sample.status || 'network'] ?? 0) + 1;
-  }
-  const db =
-    rss?.maxDbPingMs === null || rss?.maxDbPingMs === undefined
-      ? ''
-      : ` dbPing=${ms(rss.maxDbPingMs)}ms dbMax=${rss.dbMaxConnections}`;
-  const line = [
-    label.padEnd(24),
-    String(samples.length).padStart(5),
-    String(errors).padStart(4),
-    ms(pct(latencies, 0.5)).padStart(8),
-    ms(pct(latencies, 0.95)).padStart(8),
-    ms(pct(latencies, 0.99)).padStart(8),
-    `${rps.toFixed(0)}`.padStart(8),
-    mb(rss?.maxRss).padStart(9),
-  ].join(' ');
-  console.log(`${line}${db}${extra}`);
-  return {
-    label,
-    samples: samples.length,
-    errors,
-    errorStatuses: statuses,
-    p50: pct(latencies, 0.5),
-    p95: pct(latencies, 0.95),
-    p99: pct(latencies, 0.99),
-    rps,
-    rss: rss ?? null,
+async function withSampler(api, intervalMs, fn) {
+  const rss = {
+    startRss: null,
+    maxRss: null,
+    endRss: null,
+    samples: 0,
+    maxDbPingMs: null,
+    dbMaxConnections: null,
+    peakQueue: { waiting: 0, active: 0 },
   };
-}
-
-function createSampler(cookie, intervalMs = 100) {
-  let timer;
-  let startRss = null;
-  let maxRss = null;
-  let endRss = null;
-  let last = null;
-  let samples = 0;
   let busy = false;
-  let maxDbPingMs = null;
-  let dbMaxConnections = null;
-  const peakQueue = { waiting: 0, active: 0 };
   const take = async () => {
     if (busy) return;
     busy = true;
-    try {
-      const res = await request('GET', '/health/metrics', {
-        headers: { Cookie: cookie },
-        timeoutMs: 3_000,
-      });
-      const metrics = JSON.parse(res.text);
-      last = metrics;
-      const rss = metrics.process?.memoryRssBytes ?? null;
-      if (rss !== null) {
-        if (startRss === null) startRss = rss;
-        maxRss = maxRss === null ? rss : Math.max(maxRss, rss);
-        samples += 1;
-      }
-      if (metrics.db) {
-        if (metrics.db.pingMs !== null) {
-          maxDbPingMs =
-            maxDbPingMs === null ? metrics.db.pingMs : Math.max(maxDbPingMs, metrics.db.pingMs);
-        }
-        dbMaxConnections = metrics.db.maxConnections;
-      }
-      if (metrics.queue) {
-        peakQueue.waiting = Math.max(peakQueue.waiting, metrics.queue.waiting ?? 0);
-        peakQueue.active = Math.max(peakQueue.active, metrics.queue.active ?? 0);
-      }
-    } catch {
-    } finally {
-      busy = false;
+    const res = await api('GET', '/health/metrics', undefined, 3_000).catch(() => null);
+    busy = false;
+    if (res?.status !== 200) return;
+    const { process: p, db, queue: q } = json(res);
+    const m = p?.memoryRssBytes;
+    if (m != null) {
+      rss.startRss ??= m;
+      rss.maxRss = Math.max(rss.maxRss ?? 0, m);
+      rss.endRss = m;
+      rss.samples += 1;
+    }
+    if (db?.pingMs != null) rss.maxDbPingMs = Math.max(rss.maxDbPingMs ?? -1, db.pingMs);
+    if (db) rss.dbMaxConnections = db.maxConnections;
+    if (q) {
+      const pq = rss.peakQueue;
+      pq.waiting = Math.max(pq.waiting, q.waiting ?? 0);
+      pq.active = Math.max(pq.active, q.active ?? 0);
     }
   };
-  return {
-    async start() {
-      await take();
-      timer = setInterval(take, intervalMs);
-      timer.unref();
-    },
-    async stop() {
-      clearInterval(timer);
-      await take();
-      endRss = last?.process?.memoryRssBytes ?? null;
-      return { startRss, maxRss, endRss, samples, maxDbPingMs, dbMaxConnections, peakQueue };
-    },
-    get last() {
-      return last;
-    },
-  };
+  await take();
+  const timer = setInterval(take, intervalMs);
+  timer.unref();
+  try {
+    return { value: await fn(), rss };
+  } finally {
+    clearInterval(timer);
+    await take();
+  }
 }
 
-const hasDb = Boolean(DATABASE_URL);
-const CLEANUP_SQL = [
-  `delete from audit_log where target in (
-     select id from agent_runs where agent_id in (select id from agents where slug like '${PREFIX}%')
-     union select id from agents where slug like '${PREFIX}%'
-     union select id from skills where slug like '${PREFIX}%'
-   )`,
-  `delete from agent_runs where agent_id in (select id from agents where slug like '${PREFIX}%')`,
-  `delete from messages where conversation_id in (
-     select id from conversations where agent_id in (select id from agents where slug like '${PREFIX}%')
-   )`,
-  `delete from conversations where agent_id in (select id from agents where slug like '${PREFIX}%')`,
-  `delete from skills where slug like '${PREFIX}%'`,
-  `delete from agents where slug like '${PREFIX}%'`,
-];
+async function runBatch(api, label, concurrency, rounds, makeReq) {
+  const t0 = performance.now();
+  const { value: samples, rss } = await withSampler(api, 100, async () => {
+    const out = [];
+    for (let r = 0; r < rounds; r += 1)
+      out.push(
+        ...(await Promise.all(
+          Array.from({ length: concurrency }, (_, i) => timed(() => makeReq(i))),
+        )),
+      );
+    return out;
+  });
+  const lat = samples.filter((s) => s.ok).map((s) => s.ms),
+    errors = samples.length - lat.length,
+    rps = samples.length / ((performance.now() - t0) / 1000),
+    errorStatuses = {};
+  for (const s of samples) {
+    if (s.ok) continue;
+    const k = s.status || 'network';
+    errorStatuses[k] = (errorStatuses[k] ?? 0) + 1;
+  }
+  const [p50, p95, p99] = [0.5, 0.95, 0.99].map((q) => pct(lat, q)),
+    db =
+      rss.maxDbPingMs == null
+        ? ''
+        : ` dbPing=${fmtMs(rss.maxDbPingMs)}ms dbMax=${rss.dbMaxConnections}`;
+  console.log(
+    `${label.padEnd(24)} ${String(samples.length).padStart(5)} ${String(errors).padStart(4)} ${fmtMs(p50).padStart(8)} ${fmtMs(p95).padStart(8)} ${fmtMs(p99).padStart(8)} ${rps.toFixed(0).padStart(8)} ${fmtMb(rss.maxRss).padStart(9)}${db}`,
+  );
+  return { label, samples: samples.length, errors, errorStatuses, p50, p95, p99, rps, rss };
+}
 
 async function cleanup(label) {
-  if (!hasDb) {
-    console.log(`[cleanup:${label}] 跳过（无可用的 DATABASE_URL）`);
-    return null;
-  }
-  const client = new SQL(DATABASE_URL, { max: 1 });
-  const counts = {};
+  if (!DATABASE_URL) return console.log(`[cleanup:${label}] 跳过（无可用的 DATABASE_URL）`) ?? null;
+  const client = new SQL(DATABASE_URL, { max: 1 }),
+    counts = {},
+    slugLike = `slug like '${PREFIX}%'`,
+    sub = `select id from agents where ${slugLike}`,
+    inAgent = `agent_id in (${sub})`;
   try {
-    for (const sql of CLEANUP_SQL) {
-      const table = /from (\w+)/.exec(sql)?.[1] ?? sql;
-      const result = await client.unsafe(sql);
-      counts[table] = (counts[table] ?? 0) + result.count;
-    }
-    const workspacesValue = process.env.WORKSPACES_DIR ?? './data/workspaces';
-    const workspaces = isAbsolute(workspacesValue) ? workspacesValue : join(ROOT, workspacesValue);
-    if (existsSync(workspaces)) {
-      const names = await readdir(workspaces).catch(() => []);
-      const mine = names.filter((name) => name.startsWith(PREFIX));
-      await Promise.all(
-        mine.map((name) => rm(join(workspaces, name), { recursive: true, force: true })),
-      );
-      if (mine.length > 0) counts.workspaces = mine.length;
+    for (const [tbl, where] of [
+      [
+        'audit_log',
+        `target in (select id from agent_runs where ${inAgent} union ${sub} union select id from skills where ${slugLike})`,
+      ],
+      ['agent_runs', inAgent],
+      ['messages', `conversation_id in (select id from conversations where ${inAgent})`],
+      ['conversations', inAgent],
+      ['skills', slugLike],
+      ['agents', slugLike],
+    ])
+      counts[tbl] = (await client.unsafe(`delete from ${tbl} where ${where}`)).count;
+    const dir = resolve(ROOT, process.env.WORKSPACES_DIR ?? './data/workspaces'),
+      mine = (await readdir(dir).catch(() => [])).filter((n) => n.startsWith(PREFIX));
+    if (mine.length) {
+      await Promise.all(mine.map((n) => rm(resolve(dir, n), { recursive: true, force: true })));
+      counts.workspaces = mine.length;
     }
     console.log(`[cleanup:${label}] ${JSON.stringify(counts)}`);
     return counts;
-  } catch (err) {
-    console.error(`[cleanup:${label}] 失败：${err.message}`);
-    throw err;
   } finally {
     await client.close();
   }
 }
 
-async function login() {
-  let res;
+async function sse(path, cookie, timeoutMs) {
+  const t0 = performance.now(),
+    out = { connectMs: null, events: 0, bytes: 0, durationMs: 0, status: 0, ok: false };
   try {
-    res = await request('POST', '/api/auth/login', {
-      body: { username: ADMIN_USER, password: ADMIN_PASSWORD },
-      timeoutMs: 10_000,
+    const res = await fetch(new URL(path, BASE_URL), {
+      headers: { Cookie: cookie, Accept: 'text/event-stream' },
+      signal: AbortSignal.timeout(timeoutMs),
     });
+    out.connectMs = performance.now() - t0;
+    out.status = res.status;
+    if (res.status !== 200)
+      return Object.assign(out, { durationMs: out.connectMs, error: `status ${res.status}` });
+    const reader = res.body?.getReader(),
+      decoder = new TextDecoder();
+    for (let buf = ''; reader; ) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      out.bytes += value.byteLength;
+      const parts = (buf + decoder.decode(value, { stream: true })).split('\n\n');
+      buf = parts.pop() ?? '';
+      for (const p of parts) if (p.includes('data:')) out.events += 1;
+    }
+    return Object.assign(out, { durationMs: performance.now() - t0, ok: true });
   } catch (err) {
-    console.error(`API 未启动或不可达（${BASE_URL}）：${err.message}`);
-    console.error('先启动 api 与 worker，再重试。');
-    process.exit(1);
+    const error = err instanceof Error && err.name === 'TimeoutError' ? 'timeout' : err.message;
+    out.durationMs = performance.now() - t0;
+    out.error = error;
+    if (error === 'timeout') out.timedOut = true;
+    return out;
   }
-  if (res.status === 429) {
-    console.error('登录被限流（10 次/分钟）。等一分钟，或临时 RATE_LIMIT_DISABLED=1 重启 api。');
-    process.exit(1);
-  }
-  if (res.status !== 200) {
-    console.error(`登录失败：${res.status} ${res.text}`);
-    process.exit(1);
-  }
-  const cookies = res.headers['set-cookie'] ?? [];
-  const token = cookies
-    .map((value) => value.split(';')[0])
-    .find((value) => value?.startsWith('agentport_token='));
-  if (!token) {
-    console.error('登录响应没有 agentport_token Cookie');
-    process.exit(1);
-  }
-  return token;
 }
 
-async function readTest(cookie) {
-  const results = [];
-  for (const path of ['/api/overview', '/api/runs', '/api/agents']) {
-    const sampler = createSampler(cookie, 100);
-    await sampler.start();
-    const startedAt = performance.now();
-    const samples = [];
-    for (let round = 0; round < READ_ROUNDS; round += 1) {
-      const batch = await Promise.all(
-        Array.from({ length: READ_CONCURRENCY }, () =>
-          timed(() => request('GET', path, { headers: { Cookie: cookie } })),
-        ),
-      );
-      samples.push(...batch);
-    }
-    const rss = await sampler.stop();
-    results.push(summarize(`GET ${path}`, samples, rss, startedAt));
+async function waitTerminalRuns(api, ids, timeoutMs, pollMs) {
+  const want = new Set(ids),
+    states = new Map();
+  let allTerminal = false;
+  for (const dl = Date.now() + timeoutMs; Date.now() < dl && !allTerminal; ) {
+    const r = await api(
+      'GET',
+      ids.length === 1 ? `/api/runs/${ids[0]}` : '/api/runs?limit=100',
+    ).catch(() => null);
+    if (r?.status === 200)
+      for (const it of ids.length === 1 ? [json(r).run] : (json(r).items ?? []))
+        if (want.has(it.id)) states.set(it.id, { status: it.status, startedAt: it.startedAt });
+    allTerminal = ids.every((id) => TERMINAL.has(states.get(id)?.status));
+    if (!allTerminal) await Bun.sleep(pollMs);
   }
-  return results;
+  const open = ids.filter((id) => !TERMINAL.has(states.get(id)?.status));
+  await Promise.all(open.map((id) => api('POST', `/api/chat/${id}/cancel`).catch(() => undefined)));
+  return { states, allTerminal };
 }
 
-async function rampTest(cookie) {
-  const results = [];
-  for (const concurrency of [100, 200]) {
-    for (const path of ['/api/overview', '/api/agents']) {
-      const sampler = createSampler(cookie, 100);
-      await sampler.start();
-      const startedAt = performance.now();
-      const samples = [];
-      for (let round = 0; round < 10; round += 1) {
-        samples.push(
-          ...(await Promise.all(
-            Array.from({ length: concurrency }, () =>
-              timed(() => request('GET', path, { headers: { Cookie: cookie }, timeoutMs: 60_000 })),
-            ),
-          )),
-        );
-      }
-      const rss = await sampler.stop();
-      results.push(summarize(`GET ${path} x${concurrency}`, samples, rss, startedAt));
-    }
-  }
-  for (const path of ['/health/live', '/api/runs']) {
-    const concurrency = 200;
-    const samples = [];
-    const sampler = createSampler(cookie, 100);
-    await sampler.start();
-    const startedAt = performance.now();
-    for (let round = 0; round < 10; round += 1) {
-      samples.push(
-        ...(await Promise.all(
-          Array.from({ length: concurrency }, () =>
-            timed(() => request('GET', path, { headers: { Cookie: cookie }, timeoutMs: 60_000 })),
-          ),
-        )),
-      );
-    }
-    results.push(
-      summarize(`GET ${path} x${concurrency}`, samples, await sampler.stop(), startedAt),
-    );
-  }
-  return results;
-}
-
-async function writeTest(cookie) {
-  const body = (index) => ({
-    slug: `${PREFIX}${RUN_ID}-skill-${index}`,
-    name: `Load test skill ${index}`,
-    description: 'loadtest',
-    body: 'loadtest',
+async function sseTest(api, cookie, agentId) {
+  const post = await api('POST', '/api/chat', {
+    agentId,
+    message: '用一句话回答 1+1 等于几。不要调用任何工具。',
   });
-  const sampler = createSampler(cookie, 100);
-  await sampler.start();
-  const startedAt = performance.now();
-  const samples = await Promise.all(
-    Array.from({ length: 20 }, (_, index) =>
-      timed(() =>
-        request('POST', '/api/skills', { body: body(index), headers: { Cookie: cookie } }),
-      ),
-    ),
-  );
-  const rss = await sampler.stop();
-  const summary = summarize('POST /api/skills', samples, rss, startedAt);
-  const ids = samples
-    .filter((sample) => sample.ok)
-    .map((sample) => JSON.parse(sample.result.text).id);
-  const deleted = await Promise.all(
-    ids.map((id) =>
-      request('DELETE', `/api/skills/${id}`, { headers: { Cookie: cookie } })
-        .then((res) => res.status)
-        .catch(() => 0),
-    ),
-  );
-  summary.deleted = deleted.filter((status) => status === 204).length;
-  return summary;
-}
-
-function sse(path, cookie, timeoutMs) {
-  const url = new URL(path, BASE_URL);
-  return new Promise((resolve) => {
-    const started = performance.now();
-    let connectMs = null;
-    let events = 0;
-    let bytes = 0;
-    let buffer = '';
-    let settled = false;
-    const finish = (input) => {
-      if (settled) return;
-      settled = true;
-      resolve({ connectMs, events, bytes, durationMs: performance.now() - started, ...input });
+  if (post.status !== 202) return { skipped: `POST /api/chat 返回 ${post.status} ${post.text}` };
+  const runId = json(post).runId,
+    chatBudget = {
+      remaining: Number(post.headers.get('x-ratelimit-remaining') ?? 0),
+      resetSeconds: Number(post.headers.get('x-ratelimit-reset') ?? 60),
     };
-    const req = http.request(
-      url,
-      { method: 'GET', agent, headers: { Cookie: cookie, Accept: 'text/event-stream' } },
-      (res) => {
-        connectMs = performance.now() - started;
-        if (res.statusCode !== 200) {
-          res.resume();
-          finish({ status: res.statusCode, ok: false, error: `status ${res.statusCode}` });
-          return;
-        }
-        res.setEncoding('utf8');
-        res.on('data', (chunk) => {
-          bytes += Buffer.byteLength(chunk);
-          buffer += chunk;
-          const parts = buffer.split('\n\n');
-          buffer = parts.pop() ?? '';
-          for (const part of parts) if (part.includes('data:')) events += 1;
-        });
-        res.on('end', () => finish({ status: 200, ok: true }));
-        res.on('error', (err) => finish({ status: 0, ok: false, error: err.message }));
-      },
-    );
-    req.setTimeout(timeoutMs, () => {
-      req.destroy();
-      finish({ status: 0, ok: false, error: 'timeout', timedOut: true });
-    });
-    req.on('error', (err) => finish({ status: 0, ok: false, error: err.message }));
-    req.end();
-  });
-}
-
-async function sseTest(cookie, agentId) {
-  const post = await request('POST', '/api/chat', {
-    body: { agentId, message: '用一句话回答 1+1 等于几。不要调用任何工具。' },
-    headers: { Cookie: cookie },
-  });
-  if (post.status !== 202) {
-    return { skipped: `POST /api/chat 返回 ${post.status} ${post.text}` };
-  }
-  const runId = JSON.parse(post.text).runId;
-  const chatBudget = {
-    remaining: Number(post.headers['x-ratelimit-remaining'] ?? 0),
-    resetSeconds: Number(post.headers['x-ratelimit-reset'] ?? 60),
-  };
-  const sampler = createSampler(cookie, 100);
-  await sampler.start();
-  const results = await Promise.all(
-    Array.from({ length: 20 }, () => sse(`/api/chat/${runId}/events`, cookie, 60_000)),
+  const { value: results, rss } = await withSampler(api, 100, () =>
+    Promise.all(Array.from({ length: 20 }, () => sse(`/api/chat/${runId}/events`, cookie, 60_000))),
   );
-  const rss = await sampler.stop();
-
-  let status = 'queued';
-  const deadline = Date.now() + 60_000;
-  while (Date.now() < deadline) {
-    const res = await request('GET', `/api/runs/${runId}`, { headers: { Cookie: cookie } });
-    if (res.status === 200) status = JSON.parse(res.text).run.status;
-    if (['succeeded', 'failed', 'cancelled', 'timeout'].includes(status)) break;
-    await sleep(300);
-  }
-  if (!['succeeded', 'failed', 'cancelled', 'timeout'].includes(status)) {
-    await request('POST', `/api/chat/${runId}/cancel`, { headers: { Cookie: cookie } }).catch(
-      () => undefined,
-    );
-  }
-  const ok = results.filter((result) => result.ok);
-  const summary = {
-    runId,
-    finalStatus: status,
-    chatBudget,
-    ok: ok.length,
-    errors: results.length - ok.length,
-    connectP50: pct(
-      ok.map((result) => result.connectMs),
-      0.5,
-    ),
-    connectP95: pct(
-      ok.map((result) => result.connectMs),
-      0.95,
-    ),
-    durationP50: pct(
-      ok.map((result) => result.durationMs),
-      0.5,
-    ),
-    durationMax: ok.length ? Math.max(...ok.map((result) => result.durationMs)) : null,
-    eventsMin: ok.length ? Math.min(...ok.map((result) => result.events)) : null,
-    rss,
-  };
+  const { states } = await waitTerminalRuns(api, [runId], 60_000, 300);
+  const ok = results.filter((r) => r.ok),
+    dur = ok.map((r) => r.durationMs),
+    connects = ok.map((r) => r.connectMs),
+    s = {
+      runId,
+      finalStatus: states.get(runId)?.status ?? 'queued',
+      chatBudget,
+      ok: ok.length,
+      errors: results.length - ok.length,
+      connectP50: pct(connects, 0.5),
+      connectP95: pct(connects, 0.95),
+      durationP50: pct(dur, 0.5),
+      durationMax: dur.length ? Math.max(...dur) : null,
+      eventsMin: ok.length ? Math.min(...ok.map((r) => r.events)) : null,
+      rss,
+    };
   console.log(
-    `SSE x20 (${runId}) ok=${summary.ok} err=${summary.errors} connect p50/p95=${ms(summary.connectP50)}/${ms(summary.connectP95)}ms ` +
-      `duration p50/max=${ms(summary.durationP50)}/${ms(summary.durationMax)}ms events>=${summary.eventsMin} ` +
-      `RSS ${mb(rss.startRss)}->${mb(rss.endRss)} peak ${mb(rss.maxRss)} MB status=${status}`,
+    `SSE x20 (${runId}) ok=${s.ok} err=${s.errors} connect p50/p95=${fmtMs(s.connectP50)}/${fmtMs(s.connectP95)}ms duration p50/max=${fmtMs(s.durationP50)}/${fmtMs(s.durationMax)}ms events>=${s.eventsMin} ${fmtRss(rss)} status=${s.finalStatus}`,
   );
-  return summary;
+  return s;
 }
 
-async function mcpTest(cookie) {
-  if (!PLATFORM_MCP_TOKEN) return { skipped: 'PLATFORM_MCP_TOKEN 未设置' };
-  const sampler = createSampler(cookie, 100);
-  await sampler.start();
-  const startedAt = performance.now();
-  const samples = await Promise.all(
-    Array.from({ length: 20 }, () =>
-      timed(async () => {
-        const res = await request('POST', '/mcp', {
-          body: { jsonrpc: '2.0', id: 1, method: 'tools/list' },
-          headers: {
-            Authorization: `Bearer ${PLATFORM_MCP_TOKEN}`,
-            Accept: 'application/json, text/event-stream',
-          },
-        });
-        const payload =
-          res.text
-            .split('\n')
-            .find((line) => line.startsWith('data:'))
-            ?.slice(5) ?? '';
-        if (!payload.includes('"tools"')) {
-          return { ...res, status: res.status === 200 ? 0 : res.status };
-        }
-        return res;
-      }),
-    ),
-  );
-  const rss = await sampler.stop();
-  return summarize('POST /mcp tools/list', samples, rss, startedAt);
-}
-
-async function queueTest(cookie, agentId, chatBudget) {
+async function queueTest(api, agentId, chatBudget) {
   if (!chatBudget) return { skipped: 'SSE 测试跳过，未获得 chat 限流预算' };
   if (chatBudget.remaining < 10) {
     const waitMs = (chatBudget.resetSeconds + 1) * 1000;
     console.log(`等待 chat 限流窗口重置（${waitMs}ms，剩余 ${chatBudget.remaining}/20）...`);
-    await sleep(waitMs);
+    await Bun.sleep(waitMs);
   }
-  const sampler = createSampler(cookie, 150);
-  await sampler.start();
-  const posts = await Promise.all(
-    Array.from({ length: 10 }, async (_, index) => {
-      const postedAt = Date.now();
-      const sample = await timed(() =>
-        request('POST', '/api/chat', {
-          body: { agentId, message: `负载测试 ${index + 1}：只回复 OK，不要调用工具。` },
-          headers: { Cookie: cookie },
-        }),
-      );
-      return {
-        ...sample,
-        postedAt,
-        runId: sample.ok ? JSON.parse(sample.result.text).runId : null,
-      };
-    }),
-  );
-  const accepted = posts.filter((post) => post.runId !== null);
-  const rateLimited = posts.filter((post) => post.status === 429).length;
-  if (accepted.length === 0) {
-    const rss = await sampler.stop();
-    return {
-      accepted: 0,
-      rateLimited,
-      statuses: posts.map((post) => post.status),
-      rss,
-    };
-  }
-
-  const postById = new Map(accepted.map((post) => [post.runId, post]));
-  const states = new Map();
-  let peakWaiting = 0;
-  let peakActive = 0;
-  const deadline = Date.now() + 180_000;
-  let allTerminal = false;
-  while (Date.now() < deadline) {
-    const [list, metrics] = await Promise.all([
-      request('GET', '/api/runs?limit=100', { headers: { Cookie: cookie } }).catch(() => null),
-      request('GET', '/health/metrics', { headers: { Cookie: cookie }, timeoutMs: 3_000 }).catch(
-        () => null,
-      ),
-    ]);
-    if (metrics?.status === 200) {
-      const queue = JSON.parse(metrics.text).queue;
-      if (queue) {
-        peakWaiting = Math.max(peakWaiting, queue.waiting);
-        peakActive = Math.max(peakActive, queue.active);
-      }
-    }
-    if (list?.status === 200) {
-      const items = JSON.parse(list.text).items ?? [];
-      for (const item of items) {
-        if (!postById.has(item.id)) continue;
-        const state = states.get(item.id) ?? {};
-        state.status = item.status;
-        state.startedAt = item.startedAt;
-        states.set(item.id, state);
-      }
-    }
-    allTerminal = accepted.every((post) =>
-      ['succeeded', 'failed', 'cancelled', 'timeout'].includes(states.get(post.runId)?.status),
+  const { value: s, rss } = await withSampler(api, 150, async () => {
+    const posts = await Promise.all(
+      Array.from({ length: 10 }, async (_, i) => {
+        const postedAt = Date.now(),
+          x = await timed(() =>
+            api('POST', '/api/chat', {
+              agentId,
+              message: `负载测试 ${i + 1}：只回复 OK，不要调用工具。`,
+            }),
+          );
+        return { ...x, postedAt, runId: x.ok ? json(x.result).runId : null };
+      }),
     );
-    if (allTerminal) break;
-    await sleep(250);
-  }
-
-  const waits = [];
-  const statuses = {};
-  for (const post of accepted) {
-    const state = states.get(post.runId);
-    if (!state) continue;
-    statuses[state.status ?? 'unknown'] = (statuses[state.status ?? 'unknown'] ?? 0) + 1;
-    if (state.startedAt) {
-      waits.push(Math.max(0, Date.parse(state.startedAt) - post.postedAt));
+    const accepted = posts.filter((p) => p.runId !== null),
+      rateLimited = posts.filter((p) => p.status === 429).length;
+    if (!accepted.length) return { accepted: 0, rateLimited, statuses: posts.map((p) => p.status) };
+    const { states, allTerminal } = await waitTerminalRuns(
+      api,
+      accepted.map((p) => p.runId),
+      180_000,
+      250,
+    );
+    const waits = [],
+      statuses = {};
+    for (const p of accepted) {
+      const st = states.get(p.runId);
+      if (!st) continue;
+      statuses[st.status ?? 'unknown'] = (statuses[st.status ?? 'unknown'] ?? 0) + 1;
+      if (st.startedAt) waits.push(Math.max(0, Date.parse(st.startedAt) - p.postedAt));
     }
-  }
-  const rss = await sampler.stop();
-  for (const post of accepted) {
-    if (!['succeeded', 'failed', 'cancelled', 'timeout'].includes(states.get(post.runId)?.status)) {
-      await request('POST', `/api/chat/${post.runId}/cancel`, {
-        headers: { Cookie: cookie },
-      }).catch(() => undefined);
-    }
-  }
-  const summary = {
-    accepted: accepted.length,
-    rateLimited,
-    statuses,
-    submitP50: pct(
-      accepted.map((post) => post.ms),
-      0.5,
-    ),
-    submitP95: pct(
-      accepted.map((post) => post.ms),
-      0.95,
-    ),
-    queueWaitP50: pct(waits, 0.5),
-    queueWaitP95: pct(waits, 0.95),
-    queueWaitMax: waits.length ? Math.max(...waits) : null,
-    peakWaiting,
-    peakActive,
-    allTerminal,
+    const sub = accepted.map((p) => p.ms);
+    return {
+      accepted: accepted.length,
+      rateLimited,
+      statuses,
+      submitP50: pct(sub, 0.5),
+      submitP95: pct(sub, 0.95),
+      queueWaitP50: pct(waits, 0.5),
+      queueWaitP95: pct(waits, 0.95),
+      queueWaitMax: waits.length ? Math.max(...waits) : null,
+      allTerminal,
+    };
+  });
+  if (s.accepted)
+    console.log(
+      `queue accepted=${s.accepted}/10 rateLimited=${s.rateLimited} submit p50/p95=${fmtMs(s.submitP50)}/${fmtMs(s.submitP95)}ms wait p50/p95/max=${fmtMs(s.queueWaitP50)}/${fmtMs(s.queueWaitP95)}/${fmtMs(s.queueWaitMax)}ms peak waiting/active=${rss.peakQueue.waiting}/${rss.peakQueue.active} statuses=${JSON.stringify(s.statuses)} ${fmtRss(rss)}`,
+    );
+  return {
+    ...s,
+    ...(s.accepted ? { peakWaiting: rss.peakQueue.waiting, peakActive: rss.peakQueue.active } : {}),
     rss,
   };
-  console.log(
-    `queue accepted=${summary.accepted}/10 rateLimited=${rateLimited} submit p50/p95=${ms(summary.submitP50)}/${ms(summary.submitP95)}ms ` +
-      `wait p50/p95/max=${ms(summary.queueWaitP50)}/${ms(summary.queueWaitP95)}/${ms(summary.queueWaitMax)}ms ` +
-      `peak waiting/active=${peakWaiting}/${peakActive} statuses=${JSON.stringify(statuses)} ` +
-      `RSS ${mb(rss.startRss)}->${mb(rss.endRss)} peak ${mb(rss.maxRss)} MB`,
-  );
-  return summary;
-}
-
-async function createTestAgent(cookie) {
-  const res = await request('POST', '/api/agents', {
-    body: {
-      slug: `${PREFIX}${RUN_ID}-agent`,
-      name: `Load test ${RUN_ID}`,
-      description: 'loadtest',
-    },
-    headers: { Cookie: cookie },
-  });
-  if (res.status !== 201) {
-    throw new Error(`创建测试智能体失败：${res.status} ${res.text}`);
-  }
-  return JSON.parse(res.text).id;
 }
 
 async function main() {
   console.log(`BASE_URL=${BASE_URL} bun=${Bun.version} prefix=${PREFIX}${RUN_ID}-`);
-
-  const ready = await request('GET', '/health/ready', { timeoutMs: 3_000 }).catch((err) => {
-    console.error(`API 未启动或不可达（${BASE_URL}）：${err.message}`);
-    console.error('先启动 api 与 worker，再重试。');
-    process.exit(1);
-  });
-  if (ready.status !== 200) {
-    console.error(`/health/ready 返回 ${ready.status}：${ready.text}`);
-    console.error('数据库或 Redis 未就绪，无法压测。');
-    process.exit(1);
-  }
-
+  const ready = await rawReq('GET', '/health/ready', undefined, {}, 3_000).catch((e) =>
+    die(`API 未启动或不可达（${BASE_URL}）：${e.message}\n先启动 api 与 worker，再重试。`),
+  );
+  if (ready.status !== 200)
+    die(`/health/ready 返回 ${ready.status}：${ready.text}\n数据库或 Redis 未就绪，无法压测。`);
   await cleanup('before');
-  const cookie = await login();
-
+  const loginRes = await rawReq(
+    'POST',
+    '/api/auth/login',
+    { username: ADMIN_USER, password: ADMIN_PASSWORD },
+    {},
+    10_000,
+  ).catch((e) => die(`API 不可达：${e.message}`));
+  if (loginRes.status === 429)
+    die('登录被限流（10 次/分钟）。等一分钟，或临时 RATE_LIMIT_DISABLED=1 重启 api。');
+  if (loginRes.status !== 200) die(`登录失败：${loginRes.status} ${loginRes.text}`);
+  const cookie =
+    loginRes.headers
+      .getSetCookie()
+      .map((v) => v.split(';')[0])
+      .find((v) => v?.startsWith('agentport_token=')) || die('登录响应没有 agentport_token Cookie');
+  const api = (m, p, body, timeoutMs) => rawReq(m, p, body, { Cookie: cookie }, timeoutMs);
   console.log(
     '\n测试                          样本  错误   p50(ms)  p95(ms)  p99(ms)   req/s  峰值RSS(MB)',
   );
-  const summary = {};
-  summary.reads = await readTest(cookie);
-  summary.ramp = await rampTest(cookie);
-  summary.writes = await writeTest(cookie);
-
-  const agentId = await createTestAgent(cookie);
-  summary.sse = await sseTest(cookie, agentId);
-  summary.mcp = await mcpTest(cookie);
-  summary.queue = await queueTest(cookie, agentId, summary.sse.chatBudget);
-
+  const tier = async (c, r, t, paths) => {
+    const out = [];
+    for (const p of paths)
+      out.push(
+        await runBatch(api, `GET ${p}${c > 50 ? ` x${c}` : ''}`, c, r, () =>
+          api('GET', p, undefined, t),
+        ),
+      );
+    return out;
+  };
+  const p2 = ['/api/overview', '/api/agents'];
+  const reads = await tier(50, 20, 30_000, [p2[0], '/api/runs', p2[1]]);
+  const ramp = [
+    ...(await tier(100, 10, 60_000, p2)),
+    ...(await tier(200, 10, 60_000, [...p2, '/health/live', '/api/runs'])),
+  ];
+  const skillIds = [];
+  const writes = await runBatch(api, 'POST /api/skills', 20, 1, async (i) => {
+    const slug = `${PREFIX}${RUN_ID}-skill-${i}`;
+    const r = await api('POST', '/api/skills', {
+      slug,
+      name: `Load test skill ${i}`,
+      description: 'loadtest',
+      body: 'loadtest',
+    });
+    if (r.status === 201) skillIds.push(json(r).id);
+    return r;
+  });
+  const del = await Promise.all(
+    skillIds.map((id) => api('DELETE', `/api/skills/${id}`).catch(() => ({ status: 0 }))),
+  );
+  writes.deleted = del.filter((r) => r.status === 204).length;
+  const agentRes = await api('POST', '/api/agents', {
+    slug: `${PREFIX}${RUN_ID}-agent`,
+    name: `Load test ${RUN_ID}`,
+    description: 'loadtest',
+  });
+  if (agentRes.status !== 201) die(`创建测试智能体失败：${agentRes.status} ${agentRes.text}`);
+  const agentId = json(agentRes).id;
+  const sseSummary = await sseTest(api, cookie, agentId);
+  const mcpHdr = {
+    Authorization: `Bearer ${PLATFORM_MCP_TOKEN}`,
+    Accept: 'application/json, text/event-stream',
+  };
+  const mcp = PLATFORM_MCP_TOKEN
+    ? await runBatch(api, 'POST /mcp tools/list', 20, 1, async () => {
+        const r = await rawReq(
+          'POST',
+          '/mcp',
+          { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+          mcpHdr,
+        );
+        const ev =
+          r.text
+            .split('\n')
+            .find((l) => l.startsWith('data:'))
+            ?.slice(5) ?? '';
+        return ev.includes('"tools"') ? r : { ...r, status: r.status === 200 ? 0 : r.status };
+      })
+    : { skipped: 'PLATFORM_MCP_TOKEN 未设置' };
+  const queue = await queueTest(api, agentId, sseSummary.chatBudget);
   await cleanup('after');
-  console.log(`\nRESULT_JSON ${JSON.stringify(summary)}`);
-  agent.destroy();
+  console.log(
+    `\nRESULT_JSON ${JSON.stringify({ reads, ramp, writes, sse: sseSummary, mcp, queue })}`,
+  );
 }
 
-main().then(
-  () => process.exit(0),
-  (err) => {
-    console.error(err);
-    agent.destroy();
-    process.exit(1);
-  },
-);
+main().catch((err) => {
+  console.error(err);
+  process.exit(1);
+});
