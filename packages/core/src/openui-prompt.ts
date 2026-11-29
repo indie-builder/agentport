@@ -71,6 +71,8 @@ export function openuiSystemPrompt(tools: OpenUiToolDescriptor[] = []): string {
     library,
     promptOptions: {
       ...options,
+      bindings: true,
+      builtinFunctions: true,
       preamble: INLINE_PREAMBLE,
       examples,
       ...(tools.length === 0 ? {} : { tools: tools.map(toToolSpec), toolExamples: TOOL_EXAMPLES }),

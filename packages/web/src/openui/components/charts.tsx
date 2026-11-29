@@ -267,10 +267,11 @@ function hasData(labels: string[], series: SeriesEntry[]): boolean {
 
 type SliceInput = { category: string; label: string; key: string; value: number | null };
 
-function buildSlices(labels: string[], values: unknown[]): SliceInput[] {
+function buildSlices(labels: unknown[], values: unknown[]): SliceInput[] {
   const occurrences = new Map<string, number>();
   return labels
     .map((category, index) => {
+      if (typeof category !== 'string' || category === '') return null;
       const count = (occurrences.get(category) ?? 0) + 1;
       occurrences.set(category, count);
       return {
@@ -280,7 +281,7 @@ function buildSlices(labels: string[], values: unknown[]): SliceInput[] {
         value: finiteValue(values[index]),
       };
     })
-    .filter((slice) => slice.category !== '');
+    .filter((slice): slice is SliceInput => slice !== null);
 }
 
 function sliceRows(slices: SliceInput[]): ChartRow[] {
@@ -966,19 +967,16 @@ export function SingleStackedBarChartRenderer({
   const visible = slices
     .map((slice, index) => ({ ...slice, index }))
     .filter((slice) => slice.value !== null);
+  const compactHeight = slices.length > 4 ? 112 : 96;
   if (visible.length === 0) {
-    return isQueryLoading ? <ChartLoading /> : null;
+    return isQueryLoading ? <ChartLoading height={compactHeight} /> : null;
   }
   const row = Object.fromEntries(visible.map((slice) => [slice.key, slice.value as number]));
   return (
-    <ChartFrame
-      height={DEFAULT_CHART_HEIGHT}
-      loading={isQueryLoading}
-      dataView={sliceDataView(slices)}
-    >
+    <ChartFrame height={compactHeight} loading={isQueryLoading} dataView={sliceDataView(slices)}>
       <ChartContainer
         config={config}
-        initialDimension={{ width: 320, height: DEFAULT_CHART_HEIGHT }}
+        initialDimension={{ width: 320, height: compactHeight }}
         className="aspect-auto h-full w-full"
       >
         <RechartsBarChart
@@ -991,6 +989,7 @@ export function SingleStackedBarChartRenderer({
           <XAxis type="number" hide />
           <YAxis type="category" dataKey="category" hide />
           <ChartTooltipPortal content={<FixedTooltipContent />} />
+          <ChartLegend content={<ChartLegendContent className="flex-wrap gap-x-4 gap-y-1" />} />
           {visible.map((slice, position) => (
             <Bar
               key={slice.key}

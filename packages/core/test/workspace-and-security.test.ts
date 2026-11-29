@@ -39,6 +39,7 @@ import {
   parseOutputStyleMd,
   parseRuleMd,
 } from '../src/official-files.js';
+import { openuiSystemPrompt } from '../src/openui-prompt.js';
 import { resolveOpenUiResponseDetailed } from '../src/openui-response.js';
 import {
   listOutputFiles,
@@ -586,5 +587,13 @@ describe('core workspace, security and OpenUI contracts', () => {
     expect(patchIgnoringBroken.diagnostics).toEqual([
       expect.objectContaining({ blockKey: 's1', code: 'missing-baseline' }),
     ]);
+  });
+
+  it('documents $bindings, @Set/@Reset, and built-in functions in openuiSystemPrompt even without tools', () => {
+    const prompt = openuiSystemPrompt([]);
+    expect(prompt).toContain('$varName = defaultValue');
+    expect(prompt).toContain('@Set');
+    expect(prompt).toContain('@Reset');
+    expect(prompt).toContain('## Built-in Functions');
   });
 });

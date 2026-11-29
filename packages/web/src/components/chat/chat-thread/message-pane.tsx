@@ -346,7 +346,7 @@ export function MessagePane({
                                   streaming &&
                                   item.kind === 'text' &&
                                   item.parentToolUseId === undefined
-                                    ? openUiSegmentsState(item.text)
+                                    ? openUiSegmentsState(item.text, latest && streaming)
                                     : 'none';
                                 const unresolvedPatch =
                                   item.kind === 'text' &&
@@ -355,7 +355,8 @@ export function MessagePane({
                                 const itemStreaming =
                                   latest &&
                                   streaming &&
-                                  (!(item.kind === 'text' && item.closed === true) ||
+                                  (item.kind !== 'text' ||
+                                    item.messageId === undefined ||
                                     unresolvedPatch);
                                 const turnOpenUiSnapshot = itemStreaming
                                   ? runningPreviousUiProgram === previousUiProgram
@@ -603,8 +604,10 @@ function anchoredOutputs(
 
 const HAS_ROOT = /^\s*root\s*=/m;
 
-function openUiSegmentsState(text: string): 'none' | 'complete' | 'patch' {
-  const openUiSegments = segmentOpenUi(text).filter((segment) => segment.kind === 'openui');
+function openUiSegmentsState(text: string, streaming = false): 'none' | 'complete' | 'patch' {
+  const openUiSegments = segmentOpenUi(text, streaming).filter(
+    (segment) => segment.kind === 'openui',
+  );
   if (openUiSegments.length === 0) return 'none';
   return openUiSegments.every((segment) => HAS_ROOT.test(segment.text)) ? 'complete' : 'patch';
 }

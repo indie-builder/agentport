@@ -7,7 +7,7 @@ import {
   useTriggerAction,
 } from '@openuidev/react-lang';
 import { ExternalLink } from 'lucide-react';
-import { type CSSProperties, useState } from 'react';
+import { type CSSProperties, useId, useState } from 'react';
 import { Button } from '../../components/ui/button.js';
 import {
   DatePicker,
@@ -189,7 +189,8 @@ function parseDateValue(raw: string): string | null {
 function uniqueColumnKeys(columns: EditableColumn[]): string[] {
   const seen = new Map<string, number>();
   return columns.map((column, index) => {
-    const base = column.key?.trim() || `col-${index}`;
+    const rawKey = typeof column.key === 'string' ? column.key.trim() : '';
+    const base = rawKey || `col-${index}`;
     const count = (seen.get(base) ?? 0) + 1;
     seen.set(base, count);
     return count === 1 ? base : `${base}__${count}`;
@@ -209,7 +210,11 @@ function EditableCell({
   disabled: boolean;
   onChange: (value: string) => void;
 }) {
-  const label = `${column.header} 第 ${rowIndex + 1} 行`;
+  const headerLabel =
+    (typeof column.header === 'string' && column.header) ||
+    (typeof column.key === 'string' && column.key) ||
+    '列';
+  const label = `${headerLabel} 第 ${rowIndex + 1} 行`;
 
   if (column.type === 'select') {
     const options = column.options ?? [];
@@ -337,21 +342,31 @@ function EditableTableBody({ props }: { props: EditableTableProps }) {
   const streaming = useIsStreaming();
   const setFieldValue = useSetFieldValue();
   const getFieldValue = useGetFieldValue();
-  const columns = props.columns ?? [];
-  const tableName = props.name;
+  const fallbackId = useId();
+  const columns = (Array.isArray(props.columns) ? props.columns : []).filter(
+    (column): column is EditableColumn => column != null && typeof column === 'object',
+  );
+  const rawName = typeof props.name === 'string' ? props.name.trim() : '';
+  const tableName = rawName || `editable-table-${fallbackId}`;
   const columnKeys = uniqueColumnKeys(columns);
 
   const stored = getFieldValue(tableName, tableName) as EditableRow[] | undefined;
-  const source = stored ?? props.data ?? [];
+  const rawSource = Array.isArray(stored) ? stored : Array.isArray(props.data) ? props.data : [];
+  const source = rawSource.filter(
+    (row): row is EditableRow => row != null && typeof row === 'object',
+  );
   const [draft, setDraft] = useState<EditableDraft | null>(null);
 
   if (columns.length === 0) return null;
 
   const fromSource = (): EditableDraft => {
-    const rows = source.map((row) => ({
-      id: row.id,
-      values: columnKeys.map((_, index) => String(row.values[index] ?? '')),
-    }));
+    const rows = source.map((row, rowIndex) => {
+      const values = Array.isArray(row.values) ? row.values : [];
+      return {
+        id: typeof row.id === 'string' && row.id ? row.id : `row-${rowIndex}`,
+        values: columnKeys.map((_, index) => String(values[index] ?? '')),
+      };
+    });
     return { keys: columnKeys, rows, baseline: rows.map((row) => [...row.values]) };
   };
 
@@ -415,7 +430,7 @@ function EditableTableBody({ props }: { props: EditableTableProps }) {
   };
 
   return (
-    <section aria-label={tableName || '可编辑表格'} className="flex min-w-0 flex-col gap-2">
+    <section aria-label={rawName || '可编辑表格'} className="flex min-w-0 flex-col gap-2">
       <Table>
         <TableHeader>
           <TableRow>
@@ -465,7 +480,7 @@ function EditableTableBody({ props }: { props: EditableTableProps }) {
         <Button
           size="sm"
           variant="outline"
-          aria-label={tableName ? `Reset ${tableName}` : 'Reset'}
+          aria-label={rawName ? `Reset ${rawName}` : 'Reset'}
           disabled={streaming || dirtyCount === 0}
           onClick={() => setDraft(null)}
         >
@@ -474,7 +489,7 @@ function EditableTableBody({ props }: { props: EditableTableProps }) {
         <Button
           size="sm"
           variant="outline"
-          aria-label={tableName ? `Save Changes ${tableName}` : 'Save Changes'}
+          aria-label={rawName ? `Save Changes ${rawName}` : 'Save Changes'}
           disabled={streaming || dirtyCount === 0}
           onClick={save}
         >
@@ -492,7 +507,14 @@ export function EditableTableRenderer({ props }: RenderProps<EditableTableProps>
 type Trend = { direction: 'up' | 'down'; value: number };
 
 function TrendLabel({ trend }: { trend?: Trend | undefined }) {
-  if (!trend) return null;
+  if (
+    !trend ||
+    typeof trend.value !== 'number' ||
+    !Number.isFinite(trend.value) ||
+    (trend.direction !== 'up' && trend.direction !== 'down')
+  ) {
+    return null;
+  }
   return (
     <span className="font-mono text-xs tabular-nums text-muted-foreground">
       {trend.direction === 'up' ? '↑' : '↓'} {Math.abs(trend.value)}%

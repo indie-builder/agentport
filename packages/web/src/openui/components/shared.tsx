@@ -179,7 +179,7 @@ export function CardBlockGrid({
     return (
       <Carousel aria-label="卡片轮播" align="start" className="@container min-w-0">
         <CarouselViewport>
-          <CarouselContent gap="variable" style={trackStyle} className="ml-0">
+          <CarouselContent padding="y" gap="variable" style={trackStyle} className="ml-0">
             {slideItems.map(({ child, key }) => (
               <CarouselItem key={key} className={itemClass}>
                 {child}
@@ -195,7 +195,7 @@ export function CardBlockGrid({
     );
   }
   return (
-    <div className="@container min-w-0">
+    <div className="@container min-w-0 pt-2">
       <div
         className={cn(
           'grid',
