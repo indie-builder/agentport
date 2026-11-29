@@ -376,6 +376,7 @@ describe('账户弹窗的未保存保护', () => {
     const member = await waitFor(() =>
       assignDialog.querySelector<HTMLElement>('[role="checkbox"]'),
     );
+    if (!member) throw new Error('Missing role checkbox');
     expect(member.getAttribute('aria-checked')).toBe('true');
     await click(member);
 
@@ -427,6 +428,7 @@ describe('账户弹窗保存中', () => {
     await openMenu('操作 爱丽丝');
     await click(menuItem('分配角色'));
     const member = await waitFor(() => document.querySelector<HTMLElement>('#role-role_member'));
+    if (!member) throw new Error('Missing role checkbox');
     await click(member);
     await click(button('保存'));
     expect(document.body.textContent).toContain('正在保存…');

@@ -11,14 +11,16 @@ import type {
 } from '@agentport/shared';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
+  type AnyValidator,
   createMemoryHistory,
   createRootRoute,
   createRoute,
   createRouter,
   Outlet,
+  type RouteComponent,
   RouterProvider,
 } from '@tanstack/react-router';
-import { act, type ComponentType, createElement } from 'react';
+import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ApiError, api } from '../src/lib/api.js';
@@ -152,20 +154,18 @@ async function flush() {
 
 async function mount(options: {
   path: string;
-  component: ComponentType;
-  validateSearch?: (input: unknown) => unknown;
+  component: RouteComponent;
+  validateSearch?: AnyValidator;
   me: AuthMe;
 }) {
-  const pathname = options.path.split('?')[0] as string;
+  const pathname = options.path.split('?')[0] ?? options.path;
   const rootRoute = createRootRoute({ component: Outlet });
   const shell = createRoute({ getParentRoute: () => rootRoute, id: '_shell', component: Outlet });
   const page = createRoute({
     getParentRoute: () => shell,
     path: pathname,
     component: options.component,
-    ...(options.validateSearch === undefined
-      ? {}
-      : { validateSearch: options.validateSearch as never }),
+    ...(options.validateSearch === undefined ? {} : { validateSearch: options.validateSearch }),
   });
   const stubs = ['/login', '/chat', '/personal/reviews', '/personal/memory', '/runs/$runId']
     .filter((path) => path !== pathname)
@@ -409,7 +409,7 @@ describe('账号安全', () => {
   it('改密请求进行中不能收起表单', async () => {
     vi.spyOn(api, 'me').mockResolvedValue(meWith([]));
     vi.spyOn(api, 'meSessions').mockResolvedValue({ items: [sessionCurrent] });
-    let finish: ((value: { ok: boolean }) => void) | undefined;
+    let finish: ((value: { ok: true }) => void) | undefined;
     const change = vi.spyOn(api, 'changePassword').mockImplementation(
       () =>
         new Promise((resolve) => {
@@ -562,7 +562,7 @@ describe('使用记录', () => {
     vi.spyOn(api, 'me').mockResolvedValue(me);
     const pageRun = (id: string): PersonalRun => ({ ...chatRun, id });
     const runs = vi.spyOn(api, 'personalRuns').mockImplementation(async (query) => {
-      if (!query.cursor) return { items: [pageRun('run_p1')], nextCursor: 'cursor-2' };
+      if (!query?.cursor) return { items: [pageRun('run_p1')], nextCursor: 'cursor-2' };
       if (query.cursor === 'cursor-2')
         return { items: [pageRun('run_p2')], nextCursor: 'cursor-3' };
       if (query.cursor === 'cursor-3') return { items: [pageRun('run_p3')], nextCursor: null };
@@ -855,17 +855,23 @@ describe('会话与成果', () => {
   const outputA: PersonalOutputItem = {
     conversationId: 'conv-manual',
     conversationTitle: '需求评审整理',
+    agentId: 'agent-a',
+    agentName: '产品文档专家',
     runId: 'run-1',
     path: 'reports/spec.md',
     size: 2048,
+    mimeType: 'text/markdown',
     createdAt: '2026-10-21T08:30:00.000Z',
   };
   const outputB: PersonalOutputItem = {
     conversationId: 'conv-scheduled',
     conversationTitle: '定时: 每日早报汇总',
+    agentId: 'agent-b',
+    agentName: '巡检助手',
     runId: 'run-2',
     path: 'briefing/daily.md',
     size: 512,
+    mimeType: 'text/markdown',
     createdAt: '2026-10-21T09:30:00.000Z',
   };
 

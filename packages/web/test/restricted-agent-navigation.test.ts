@@ -29,6 +29,8 @@ vi.mock('../src/lib/toast.js', () => ({ toastError: vi.fn(), toastSuccess: vi.fn
 const agent: Agent = {
   ...agentInputSchema.parse({ slug: 'expert', name: 'Expert' }),
   id: 'expert',
+  createdBy: 'u_admin',
+  ownerBusinessId: 'admin',
   isDefault: false,
   parentId: null,
   createdAt: '2026-01-01T00:00:00Z',
@@ -96,10 +98,12 @@ const files: WorkspaceFiles = {
   settingsJson: '{}',
   skills: [],
   subAgents: [],
+  workflows: [],
   rules: [],
   outputStyles: [],
   selectedOutputStyle: null,
   plugins: [],
+  hookFiles: [],
 };
 
 let client: QueryClient;
@@ -254,7 +258,10 @@ beforeEach(() => {
       disconnect() {}
     },
   );
-  vi.spyOn(api, 'agentReference').mockResolvedValue({ items: [agent], truncated: false });
+  vi.spyOn(api, 'agentReference').mockResolvedValue({
+    items: [{ ...agent, isFavorite: false }],
+    truncated: false,
+  });
   configGet = vi.spyOn(api, 'agent').mockRejectedValue(new Error('config GET is not allowed'));
   vi.spyOn(api, 'me').mockResolvedValue(me);
   vi.spyOn(api, 'agentAccess').mockResolvedValue({
@@ -360,7 +367,7 @@ describe('restricted expert task navigation', () => {
     expect(router.state.location.search.tab).toBe('memory');
     expect(editorView('memory-content').state.doc.toString()).toBe('# 保存中的记忆');
 
-    const navigation = router.navigate({ to: '/away' });
+    const navigation = router.navigate({ href: '/away' });
     await flush();
     expect(dialog('当前操作尚未完成')).toBeDefined();
     expect(button('放弃并离开').disabled).toBe(true);
@@ -404,7 +411,7 @@ describe('restricted expert task navigation', () => {
     await click(button('删除', dialog('删除专家「Expert」')));
     expect(button('返回列表').disabled).toBe(true);
 
-    const navigation = router.navigate({ to: '/away' });
+    const navigation = router.navigate({ href: '/away' });
     await flush();
     expect(dialog('当前操作尚未完成')).toBeDefined();
     expect(blockerSettled).toBe(false);
@@ -503,7 +510,7 @@ describe('restricted expert task navigation', () => {
     const confirmation = dialog('放弃未保存的修改并切换？');
     expect(router.state.location.search.instruction).toBe('rules');
     await click(button('取消', confirmation));
-    expect(document.getElementById('rule-slug')?.value).toBe('no-console');
+    expect(document.querySelector<HTMLInputElement>('#rule-slug')?.value).toBe('no-console');
 
     await click(tab('输出风格'));
     await click(button('放弃并切换', dialog('放弃未保存的修改并切换？')));

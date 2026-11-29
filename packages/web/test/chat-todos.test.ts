@@ -43,6 +43,9 @@ const message = (
   content,
   runId: null,
   createdAt: id,
+  uiFormat: 'markdown',
+  uiProgram: null,
+  uiState: null,
 });
 
 function pane(items: ChatItem[]) {
@@ -61,6 +64,7 @@ function pane(items: ChatItem[]) {
       approvalItems: [],
       lastRun: null,
       historyMetrics: new Map(),
+      currentRunId: null,
       onBranchMessage() {},
       branchingMessageId: null,
       running: false,

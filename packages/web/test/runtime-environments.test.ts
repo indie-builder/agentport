@@ -90,12 +90,21 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
         .join('&');
       return { href: `/runtime-environments${query ? `?${query}` : ''}` };
     },
-    useSearch: (options?: never) => (state.realRouter ? realSearch(options) : state.search),
-    useParams: (options?: never) =>
+    useSearch: (options: Parameters<typeof actual.useSearch>[0]) =>
+      state.realRouter ? realSearch(options) : state.search,
+    useParams: (options: Parameters<typeof actual.useParams>[0]) =>
       state.realRouter ? realParams(options) : { environmentId: 'rte_1' },
-    useBlocker: (options?: never) => {
+    useBlocker: (options: {
+      shouldBlockFn: () => boolean | Promise<boolean>;
+      enableBeforeUnload?: boolean | (() => boolean);
+      disabled?: boolean;
+      withResolver?: boolean;
+    }) => {
       if (state.realRouter) return realBlocker(options);
-      state.blockerOptions.push(options as (typeof state.blockerOptions)[number]);
+      state.blockerOptions.push({
+        shouldBlockFn: () => Boolean(options.shouldBlockFn()),
+        enableBeforeUnload: Boolean(options.enableBeforeUnload),
+      });
       return { status: 'idle', proceed: vi.fn(), reset: vi.fn() };
     },
   };
@@ -964,7 +973,7 @@ describe('runtime environment navigation guards with the real router', () => {
     state.search = {};
     const page = await mountWithRouter('/away');
     await act(async () => {
-      await page.router.navigate({ to: '/runtime-environments/' });
+      await page.router.navigate({ to: '/runtime-environments' });
     });
     await flush();
     await click(button('新建环境'));
@@ -1003,7 +1012,7 @@ describe('runtime environment navigation guards with the real router', () => {
     state.createPending = true;
     const page = await mountWithRouter('/away');
     await act(async () => {
-      await page.router.navigate({ to: '/runtime-environments/' });
+      await page.router.navigate({ to: '/runtime-environments' });
     });
     await flush();
     await click(button('新建环境'));
@@ -1035,7 +1044,7 @@ describe('runtime environment navigation guards with the real router', () => {
     );
     const page = await mountWithRouter('/away');
     await act(async () => {
-      await page.router.navigate({ to: '/runtime-environments/' });
+      await page.router.navigate({ to: '/runtime-environments' });
     });
     await flush();
     await click(button('新建环境'));

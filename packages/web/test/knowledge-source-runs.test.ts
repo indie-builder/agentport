@@ -121,7 +121,8 @@ let host: HTMLDivElement | undefined;
 let root: Root | undefined;
 
 afterEach(async () => {
-  if (root) await act(async () => root.unmount());
+  const mountedRoot = root;
+  if (mountedRoot) await act(async () => mountedRoot.unmount());
   client?.clear();
   host?.remove();
   vi.restoreAllMocks();
@@ -147,20 +148,26 @@ async function mount() {
     }),
     component: KnowledgeDetailPage,
   });
-  client = new QueryClient({
+  const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, retryOnMount: false }, mutations: { retry: false } },
   });
+  client = queryClient;
   host = document.createElement('div');
   document.body.append(host);
-  root = createRoot(host);
+  const mountedRoot = createRoot(host);
+  root = mountedRoot;
   const router = createRouter({
     routeTree: rootRoute.addChildren([shell.addChildren([detail])]),
     history: createMemoryHistory({ initialEntries: ['/knowledge/kb_1?panel=sources'] }),
   });
   await act(async () => {
     await router.load();
-    root?.render(
-      createElement(QueryClientProvider, { client }, createElement(RouterProvider, { router })),
+    mountedRoot.render(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(RouterProvider, { router }),
+      ),
     );
   });
   await flush();

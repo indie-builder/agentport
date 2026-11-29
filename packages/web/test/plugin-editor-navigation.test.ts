@@ -152,7 +152,7 @@ describe('plugin editor blocked navigation', () => {
     expect(history.location.pathname).toBe('/plugins/');
 
     await act(async () => {
-      await router.navigate({ to: '/plugins/other' });
+      await router.navigate({ href: '/plugins/other' });
     });
     expect(document.body.textContent).toContain('其他页面');
   });

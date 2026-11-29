@@ -2,7 +2,7 @@ import type { ConversationSearchItem, ConversationSearchResponse } from '@agentp
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from 'vitest';
 import { ConversationSearch } from '../src/components/chat/conversation-search.js';
 import { api } from '../src/lib/api.js';
 
@@ -24,8 +24,8 @@ const response = (
 let client: QueryClient;
 let host: HTMLDivElement;
 let root: Root;
-let onSelect: ReturnType<typeof vi.fn>;
-let onOpenChange: ReturnType<typeof vi.fn>;
+let onSelect: Mock<(item: ConversationSearchItem) => void>;
+let onOpenChange: Mock<(open: boolean) => void>;
 
 async function flush(): Promise<void> {
   await act(async () => {
@@ -101,8 +101,8 @@ beforeEach(() => {
     },
   );
   client = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
-  onSelect = vi.fn();
-  onOpenChange = vi.fn();
+  onSelect = vi.fn<(item: ConversationSearchItem) => void>();
+  onOpenChange = vi.fn<(open: boolean) => void>();
 });
 
 afterEach(async () => {

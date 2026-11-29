@@ -12,7 +12,17 @@ function detail(messages: ConversationMessage[]): ConversationDetail {
 }
 
 function message(id: string, role: 'user' | 'assistant', content: unknown): ConversationMessage {
-  return { id, conversationId: 'c1', role, content, runId: null, createdAt: id };
+  return {
+    id,
+    conversationId: 'c1',
+    role,
+    content,
+    runId: null,
+    createdAt: id,
+    uiFormat: 'markdown',
+    uiProgram: null,
+    uiState: null,
+  };
 }
 
 test('跨页的工具调用与结果合并成一行，历史 id 稳定且不受后续页影响', () => {

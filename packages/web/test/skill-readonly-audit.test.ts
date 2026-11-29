@@ -377,7 +377,7 @@ describe('skill support file permissions', () => {
     expect(api.skillFiles).toHaveBeenCalledOnce();
 
     await setMe(meWith('skills.read', 'skills.files.read', 'skills.files.write'));
-    await waitFor(() => api.skillFiles.mock.calls.length === 2);
+    await waitFor(() => vi.mocked(api.skillFiles).mock.calls.length === 2);
 
     await click(await waitFor(() => byLabel('编辑支持文件 notes.md')));
     expect(editorView('skill-file-content').state.doc.toString()).toBe('after save');
@@ -458,7 +458,7 @@ describe('skill support file permissions', () => {
     await flush();
 
     await setMe(meWith('skills.read', 'skills.files.read', 'skills.files.write'));
-    await waitFor(() => api.skillFiles.mock.calls.length === 2);
+    await waitFor(() => vi.mocked(api.skillFiles).mock.calls.length === 2);
 
     expect(byLabelOrUndefined('编辑支持文件 notes.md')).toBeUndefined();
 

@@ -452,6 +452,7 @@ describe('knowledge folder and tag management', () => {
         ]),
       ),
     );
+    if (!mountState.client) throw new Error('Expected mounted QueryClient');
     await mountState.client.invalidateQueries({ queryKey: ['knowledge', 'folders', 'kb_1'] });
     await flush();
     await openMenu('文件夹操作 规范');

@@ -42,6 +42,8 @@ const agent: Agent = {
     pluginBindings: [{ pluginId: 'plugin_a', allowHooks: false, allowMcp: true }],
   }),
   id: 'expert',
+  createdBy: 'user_1',
+  ownerBusinessId: 'user_1',
   role: '内容运营',
   isDefault: false,
   parentId: null,

@@ -1,3 +1,4 @@
+import type { KnowledgeBase } from '@agentport/shared';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   createMemoryHistory,
@@ -24,15 +25,16 @@ const withoutExecuteMe = {
   grants: allAccessMe.grants.filter((grant) => grant.permissionId !== 'knowledge.execute'),
 };
 
-const base = {
+const base: KnowledgeBase = {
   id: 'kb_1',
   slug: 'handbook',
   name: '产品手册',
   description: '',
   serverId: 'srv_1',
-  status: 'active' as const,
+  status: 'active',
   embeddingProfileId: 'profile_embed',
   rerankProfileId: 'profile_rerank',
+  asrProfileId: null,
   settings: {
     chunkTokens: 800,
     chunkOverlap: 120,
@@ -212,12 +214,14 @@ async function flush() {
 }
 
 async function mount(element: ReactElement) {
-  client = new QueryClient({
+  const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
+  client = queryClient;
   host = document.createElement('div');
   document.body.append(host);
-  root = createRoot(host);
+  const mountedRoot = createRoot(host);
+  root = mountedRoot;
   const rootRoute = createRootRoute({ component: () => element });
   const router = createRouter({
     routeTree: rootRoute,
@@ -225,8 +229,12 @@ async function mount(element: ReactElement) {
   });
   await act(async () => {
     await router.load();
-    root?.render(
-      createElement(QueryClientProvider, { client }, createElement(RouterProvider, { router })),
+    mountedRoot.render(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(RouterProvider, { router }),
+      ),
     );
   });
   await flush();

@@ -228,7 +228,7 @@ describe('run question form', () => {
     await click(button('提交回答'));
 
     expect(host.querySelector('[role="alert"]')?.textContent).toContain('回答必须对应本次提问');
-    expect(role('radio')[0].getAttribute('aria-checked')).toBe('true');
+    expect(role('radio')[0]?.getAttribute('aria-checked')).toBe('true');
     expect(button('提交回答')).not.toBeUndefined();
   });
 

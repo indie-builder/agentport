@@ -57,8 +57,10 @@ const testCase: EvalCase = {
   name: 'Case A',
   prompt: 'Prompt',
   expectation: '',
+  judgeMode: 'contains',
   expectedTools: null,
   forbiddenTools: null,
+  createdBy: 'u_admin',
   createdAt: '2026-10-28T00:00:00Z',
 };
 
@@ -70,6 +72,7 @@ function result(name: string, output: string): EvalResult {
     expectation: '',
     passed: true,
     output,
+    judgeReason: null,
     runId: null,
   };
 }

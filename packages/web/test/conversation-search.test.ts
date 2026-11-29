@@ -47,9 +47,9 @@ describe('conversation search client', () => {
   it('omits undefined options', async () => {
     const fetch = mockFetch(Response.json({ items: [], nextCursor: null }));
     await api.searchConversations({});
-    expect(new URL((fetch.mock.calls[0][0] as Request).url).pathname).toBe(
-      '/api/conversations/search',
-    );
-    expect(new URL((fetch.mock.calls[0][0] as Request).url).search).toBe('');
+    const [request] = fetch.mock.calls[0] ?? [];
+    if (!(request instanceof Request)) throw new Error('Expected Request');
+    expect(new URL(request.url).pathname).toBe('/api/conversations/search');
+    expect(new URL(request.url).search).toBe('');
   });
 });

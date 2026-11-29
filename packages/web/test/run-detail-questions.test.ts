@@ -67,6 +67,7 @@ const detail: RunDetail = {
     initiatedBy: null,
     sessionId: null,
     sandboxId: null,
+    runtimeEnvironment: null,
   },
   steps: [
     { kind: 'user', at, text: '帮我部署' },

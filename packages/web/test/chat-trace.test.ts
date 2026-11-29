@@ -1,6 +1,6 @@
 import type { ConversationMessage, PublicRunQuestion } from '@agentport/shared';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { createElement, type ReactElement } from 'react';
+import { createElement, type ReactElement, type ReactNode } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { MessagePane } from '../src/components/chat/chat-thread/message-pane.js';
@@ -13,7 +13,7 @@ vi.mock('@tanstack/react-router', async (original) => {
   const { createElement } = await import('react');
   return {
     ...actual,
-    Link: (props: { children?: unknown }) => createElement('a', null, props.children),
+    Link: (props: { children?: ReactNode }) => createElement('a', null, props.children),
     useLocation: () => ({ href: '/chat' }),
   };
 });
@@ -43,9 +43,10 @@ function pane(
       welcome: null,
       approvals: { pending: null, onApprove() {} },
       approvalItems: options.approvalItems ?? [],
-      questionsByToolUseId: options.questions,
+      ...(options.questions === undefined ? {} : { questionsByToolUseId: options.questions }),
       lastRun: null,
       historyMetrics: options.historyMetrics ?? new Map(),
+      currentRunId: null,
       onBranchMessage() {},
       branchingMessageId: null,
       running: options.running ?? false,
@@ -120,6 +121,9 @@ const message = (
   content,
   runId: null,
   createdAt: id,
+  uiFormat: 'markdown',
+  uiProgram: null,
+  uiState: null,
 });
 
 describe('per-turn execution trace', () => {

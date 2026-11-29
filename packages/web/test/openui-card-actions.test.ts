@@ -79,7 +79,7 @@ function contextOf(action: { params: { context?: unknown } }): {
   selected: Record<string, unknown>;
 } {
   const raw = String(action.params.context);
-  const [original, suffix] = raw.split('\nSelected item: ');
+  const [original = '', suffix] = raw.split('\nSelected item: ');
   expect(suffix, raw).toBeDefined();
   return { original, selected: JSON.parse(suffix as string) };
 }

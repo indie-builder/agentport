@@ -22,7 +22,10 @@ vi.mock('../src/lib/toast.js', () => ({ toastError: vi.fn(), toastSuccess: vi.fn
 const agent = {
   ...agentInputSchema.parse({ slug: 'expert', name: 'Expert' }),
   id: 'agent-a',
+  createdBy: 'admin',
+  ownerBusinessId: 'admin',
   isDefault: false,
+  isFavorite: false,
   parentId: null,
   createdAt: '',
   updatedAt: '',
@@ -30,7 +33,10 @@ const agent = {
 const other = {
   ...agentInputSchema.parse({ slug: 'other', name: 'Other Expert' }),
   id: 'agent-b',
+  createdBy: 'admin',
+  ownerBusinessId: 'admin',
   isDefault: false,
+  isFavorite: false,
   parentId: null,
   createdAt: '',
   updatedAt: '',
@@ -422,6 +428,9 @@ describe('composer attachments', () => {
         },
         runId: 'run-1',
         createdAt: '',
+        uiFormat: 'markdown',
+        uiProgram: null,
+        uiState: null,
       },
       {
         id: 'message-assistant',
@@ -430,6 +439,9 @@ describe('composer attachments', () => {
         content: [{ type: 'text', text: '完整回答' }],
         runId: 'run-1',
         createdAt: '',
+        uiFormat: 'markdown',
+        uiProgram: null,
+        uiState: null,
       },
     ]);
     vi.mocked(api.conversation).mockImplementation(async (id: string, options = {}) =>
@@ -483,7 +495,13 @@ describe('composer attachments', () => {
           },
         ],
       },
-      { id: 'message-assistant:0', kind: 'text', text: '完整回答', runId: 'run-1' },
+      {
+        id: 'message-assistant:0',
+        kind: 'text',
+        text: '完整回答',
+        runId: 'run-1',
+        uiFormat: 'markdown',
+      },
     ]);
   });
 
@@ -570,6 +588,9 @@ describe('history attachments', () => {
         },
         runId: 'run-1',
         createdAt: '',
+        uiFormat: 'markdown',
+        uiProgram: null,
+        uiState: null,
       },
     ]);
 
@@ -606,6 +627,9 @@ describe('history attachments', () => {
         },
         runId: null,
         createdAt: '',
+        uiFormat: 'markdown',
+        uiProgram: null,
+        uiState: null,
       },
     ]);
 
@@ -636,6 +660,9 @@ describe('history attachments', () => {
           },
           runId: null,
           createdAt: '',
+          uiFormat: 'markdown',
+          uiProgram: null,
+          uiState: null,
         },
       ]),
     );

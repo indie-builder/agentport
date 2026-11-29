@@ -189,7 +189,7 @@ describe('PluginDocument', () => {
   });
 
   it('does not navigate relative links when no file callback is supplied', () => {
-    mount({ file: skillFile, files: undefined });
+    mount({ file: skillFile });
 
     expect(body().querySelector('a[href^="./"]')).toBeNull();
     expect(body().querySelector('a[href^="skills/"]')).toBeNull();

@@ -9,7 +9,9 @@ import {
 } from '../src/lib/channel-state.js';
 import type { ChatItem } from '../src/lib/chat-state.js';
 
-function message(overrides: Partial<ChannelMessage> & Pick<ChannelMessage, 'id' | 'seq'>) {
+function message(
+  overrides: Partial<ChannelMessage> & Pick<ChannelMessage, 'id' | 'seq'>,
+): ChannelMessage {
   return {
     channelId: 'channel_1',
     kind: 'human',
@@ -19,9 +21,10 @@ function message(overrides: Partial<ChannelMessage> & Pick<ChannelMessage, 'id' 
     body: 'hello',
     clientMessageId: null,
     sourceMessageId: null,
+    attachments: [],
     createdAt: '2026-11-01T00:00:00.000Z',
     ...overrides,
-  } satisfies ChannelMessage;
+  };
 }
 
 describe('channel mentions', () => {
