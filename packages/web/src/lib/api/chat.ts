@@ -1,20 +1,19 @@
 import type {
-  ConversationBranch,
-  ConversationSearchResponse,
-  ConversationSummary,
-  CursorPage,
-  OpenUiToolResult,
   OutputContent,
-  OutputFile,
-  OutputList,
-  OutputShare,
   PublicOutputShare,
   ChatRequest as SharedChatRequest,
   ConversationDetail as SharedConversationDetail,
 } from '@agentport/shared';
 import { type ApiClient, ApiError, fetchResponse, responseApiError, rpc } from '../orpc.js';
-import type { ApiOutput } from './shared.js';
-import { clientOptions, nativeRequest } from './shared.js';
+import {
+  type ApiOutput,
+  byId,
+  byIdBody,
+  byOptQuery,
+  clientOptions,
+  nativeRequest,
+  voidKey,
+} from './shared.js';
 
 async function publicShareRequest<T>(
   id: string,
@@ -41,141 +40,84 @@ export type ChatAccepted = Extract<
   ApiOutput<ApiClient['chat']['startRun']>,
   { status: 202 }
 >['body'];
-
 export type ChatAttachmentInput = NonNullable<SharedChatRequest['attachments']>[number];
-
-type ChatRequest = SharedChatRequest;
-
 export type ConversationDetail = SharedConversationDetail;
-
 type ConversationPageOptions = Omit<
   Parameters<ApiClient['chat']['conversation']>[0]['query'],
   'limit'
 > & { limit?: number };
-
 export type ConversationSearchOptions = Omit<
   Parameters<ApiClient['chat']['searchConversations']>[0]['query'],
   'limit'
 > & { limit?: number };
-
 export type OutputShareList = ApiOutput<ApiClient['outputShares']['list']>;
-
 type PublicOutputShareContent = ApiOutput<ApiClient['outputShares']['publicContent']>;
 
+const c = rpc.chat;
+const os = rpc.outputShares;
+const outputPath = (conversationId: string, runId: string, action: string, path: string) =>
+  `/conversations/${conversationId}/outputs/${encodeURIComponent(runId)}/${action}?path=${encodeURIComponent(path)}`;
+
 export default {
-  renameConversation: (id: string, title: string): Promise<ConversationDetail['conversation']> =>
-    rpc.chat.renameConversation({ params: { id }, body: { title } }),
-  deleteConversation: (id: string): Promise<void> =>
-    rpc.chat.deleteConversation({ params: { id } }),
-  conversations: (
-    query: { agentId?: string; limit?: number; cursor?: string } = {},
-    signal?: AbortSignal,
-  ): Promise<CursorPage<ConversationSummary>> =>
-    rpc.chat.listConversations({ query }, clientOptions(signal)),
-  searchConversations: (
-    options: ConversationSearchOptions = {},
-    signal?: AbortSignal,
-  ): Promise<ConversationSearchResponse> =>
-    rpc.chat.searchConversations({ query: options }, clientOptions(signal)),
-  conversation: (
-    id: string,
-    options: ConversationPageOptions = {},
-    signal?: AbortSignal,
-  ): Promise<ConversationDetail> =>
-    rpc.chat.conversation({ params: { id }, query: options }, clientOptions(signal)),
+  renameConversation: (id: string, title: string) =>
+    c.renameConversation({ params: { id }, body: { title } }),
+  deleteConversation: byId(c.deleteConversation),
+  conversations: byOptQuery(c.listConversations),
+  searchConversations: byOptQuery<
+    ConversationSearchOptions,
+    ApiOutput<ApiClient['chat']['searchConversations']>
+  >(c.searchConversations),
+  conversation: (id: string, query: ConversationPageOptions = {}, signal?: AbortSignal) =>
+    c.conversation({ params: { id }, query }, clientOptions(signal)),
   outputs: (
-    conversationId: string,
-    options: { limit?: number; cursor?: string; runId?: string } = {},
+    id: string,
+    query: { limit?: number; cursor?: string; runId?: string } = {},
     signal?: AbortSignal,
-  ): Promise<OutputList> =>
-    rpc.chat.listOutputs({ params: { id: conversationId }, query: options }, clientOptions(signal)),
-  outputContent: (
-    conversationId: string,
-    runId: string,
-    path: string,
-    signal?: AbortSignal,
-  ): Promise<OutputContent> =>
-    nativeRequest(
-      `/conversations/${conversationId}/outputs/${encodeURIComponent(runId)}/content?path=${encodeURIComponent(path)}`,
-      { signal },
-    ),
-  outputFile: (
-    conversationId: string,
-    runId: string,
-    path: string,
-    signal?: AbortSignal,
-  ): Promise<{ file: OutputFile }> =>
-    rpc.chat.output(
-      { params: { id: conversationId, runId }, query: { path } },
-      clientOptions(signal),
-    ),
-  outputBlob: (
-    conversationId: string,
-    runId: string,
-    path: string,
-    signal?: AbortSignal,
-  ): Promise<Blob> =>
-    nativeRequest(
-      `/conversations/${conversationId}/outputs/${encodeURIComponent(runId)}/download?path=${encodeURIComponent(path)}`,
-      { signal, responseType: 'blob' },
-    ),
-  outputDownloadUrl: (conversationId: string, runId: string, path: string): string =>
-    `/api/conversations/${conversationId}/outputs/${encodeURIComponent(runId)}/download?path=${encodeURIComponent(path)}`,
-  outputShares: (
-    conversationId: string,
-    input: { runId: string; path: string },
-    signal?: AbortSignal,
-  ): Promise<OutputShareList> =>
-    rpc.outputShares.list({ params: { id: conversationId }, query: input }, clientOptions(signal)),
-  createOutputShare: (
-    conversationId: string,
-    input: { runId: string; path: string },
-  ): Promise<OutputShare> =>
-    rpc.outputShares.create({ params: { id: conversationId }, body: input }),
-  revokeOutputShare: (id: string): Promise<void> => rpc.outputShares.revoke({ params: { id } }),
-  publicOutputShare: (id: string, token: string): Promise<PublicOutputShare> =>
-    publicShareRequest(id, token, '', 'json'),
-  publicOutputShareContent: (id: string, token: string): Promise<PublicOutputShareContent> =>
-    publicShareRequest(id, token, '/content', 'json'),
-  publicOutputShareDownload: (id: string, token: string): Promise<Blob> =>
-    publicShareRequest(id, token, '/download', 'blob'),
-  branchConversation: (id: string, fromMessageId?: string): Promise<ConversationBranch> =>
-    rpc.chat.branchConversation({
-      params: { id },
-      body: { ...(fromMessageId === undefined ? {} : { fromMessageId }) },
+  ) => c.listOutputs({ params: { id }, query }, clientOptions(signal)),
+  outputContent: (conversationId: string, runId: string, path: string, signal?: AbortSignal) =>
+    nativeRequest<OutputContent>(outputPath(conversationId, runId, 'content', path), { signal }),
+  outputFile: (id: string, runId: string, path: string, signal?: AbortSignal) =>
+    c.output({ params: { id, runId }, query: { path } }, clientOptions(signal)),
+  outputBlob: (conversationId: string, runId: string, path: string, signal?: AbortSignal) =>
+    nativeRequest<Blob>(outputPath(conversationId, runId, 'download', path), {
+      signal,
+      responseType: 'blob',
     }),
-  regenerate: async (conversationId: string): Promise<ChatAccepted> => {
-    const result = await rpc.chat.regenerate({ params: { conversationId } });
-    return result.body;
-  },
+  outputDownloadUrl: (conversationId: string, runId: string, path: string) =>
+    `/api${outputPath(conversationId, runId, 'download', path)}`,
+  outputShares: (id: string, query: { runId: string; path: string }, signal?: AbortSignal) =>
+    os.list({ params: { id }, query }, clientOptions(signal)),
+  createOutputShare: byIdBody(os.create),
+  revokeOutputShare: byId(os.revoke),
+  publicOutputShare: (id: string, token: string) =>
+    publicShareRequest<PublicOutputShare>(id, token, '', 'json'),
+  publicOutputShareContent: (id: string, token: string) =>
+    publicShareRequest<PublicOutputShareContent>(id, token, '/content', 'json'),
+  publicOutputShareDownload: (id: string, token: string) =>
+    publicShareRequest<Blob>(id, token, '/download', 'blob'),
+  branchConversation: (id: string, fromMessageId?: string) =>
+    c.branchConversation({
+      params: { id },
+      body: fromMessageId === undefined ? {} : { fromMessageId },
+    }),
+  regenerate: async (conversationId: string) =>
+    (await c.regenerate({ params: { conversationId } })).body,
   callOpenUiTool: async (
     conversationId: string,
     toolName: string,
-    input: { args: Record<string, unknown>; messageId: string; blockKey: string },
-  ): Promise<OpenUiToolResult> =>
-    (
-      await rpc.chat.callOpenuiTool({
-        params: { conversationId, toolName },
-        body: input,
-      })
-    ).body,
-  approveOpenUiTool: (
-    conversationId: string,
-    approvalId: string,
-  ): Promise<{ approvalId: string; approvedAt: string | null }> =>
-    rpc.chat.approveOpenuiTool({ params: { conversationId, approvalId } }),
-  sendChat: async (input: ChatRequest): Promise<ChatAccepted> => {
-    const result = await rpc.chat.startRun({ body: input });
+    body: { args: Record<string, unknown>; messageId: string; blockKey: string },
+  ) => (await c.callOpenuiTool({ params: { conversationId, toolName }, body })).body,
+  approveOpenUiTool: (conversationId: string, approvalId: string) =>
+    c.approveOpenuiTool({ params: { conversationId, approvalId } }),
+  sendChat: async (body: SharedChatRequest): Promise<ChatAccepted> => {
+    const result = await c.startRun({ body });
     if (result.status === 202) return result.body;
     throw new ApiError(204, '该操作已在本地完成，不需要发起运行。');
   },
   saveOpenUiState: (
     conversationId: string,
     messageId: string,
-    input: { blockKey: string; state: Record<string, unknown> },
-  ): Promise<{ version: number; blockKey: string }> =>
-    rpc.chat.saveOpenuiState({ params: { conversationId, messageId }, body: input }),
-  cancelRun: async (runId: string): Promise<void> => {
-    await rpc.chat.cancelRun({ params: { runId } });
-  },
+    body: { blockKey: string; state: Record<string, unknown> },
+  ) => c.saveOpenuiState({ params: { conversationId, messageId }, body }),
+  cancelRun: voidKey('runId', c.cancelRun),
 };

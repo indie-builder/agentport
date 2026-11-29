@@ -1,26 +1,16 @@
 import type { RunTrigger } from '@agentport/shared';
 import type { AuditStatus, EvalComparison, EvalRunStatus, RunStatus } from './api.js';
 
-const dateFormatter = new Intl.DateTimeFormat('zh-CN', {
+const BASE_TIME: Intl.DateTimeFormatOptions = {
   month: '2-digit',
   day: '2-digit',
   hour: '2-digit',
   minute: '2-digit',
   hour12: false,
-});
+};
 
-export function formatDateTime(value: string | null | undefined): string {
-  if (!value) return '—';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '—' : dateFormatter.format(date);
-}
-
-export function formatLastUsed(value: string | null | undefined): string | null {
-  if (!value) return null;
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? null : dateFormatter.format(date);
-}
-
+const dateFormatter = new Intl.DateTimeFormat('zh-CN', BASE_TIME);
+const utcDateTimeFormatter = new Intl.DateTimeFormat('zh-CN', { ...BASE_TIME, timeZone: 'UTC' });
 const badgeTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric',
   month: '2-digit',
@@ -29,83 +19,72 @@ const badgeTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
   minute: '2-digit',
   timeZoneName: 'short',
 });
-
-export function badgeCreatedAt(value: string | undefined): { label: string; iso: string | null } {
-  if (!value) return { label: '未记录', iso: null };
-  const date = new Date(value);
-  return Number.isNaN(date.getTime())
-    ? { label: '未记录', iso: null }
-    : { label: badgeTimeFormatter.format(date), iso: value };
-}
-
-const utcDateTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
-  month: '2-digit',
-  day: '2-digit',
-  hour: '2-digit',
-  minute: '2-digit',
-  hour12: false,
-  timeZone: 'UTC',
-});
-
-export function formatUtcDateTime(value: string | null | undefined): string {
-  if (!value) return '—';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '—' : utcDateTimeFormatter.format(date);
-}
-
-export function formatZonedDateTime(value: string | null | undefined, timeZone: string): string {
-  if (!value) return '—';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '—';
-  return new Intl.DateTimeFormat('zh-CN', {
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-    timeZone,
-  }).format(date);
-}
-
 const dateOnlyFormatter = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric',
   month: '2-digit',
   day: '2-digit',
 });
-
-export function formatDate(value: string | null | undefined): string {
-  if (!value) return '—';
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? '—' : dateOnlyFormatter.format(date);
-}
-
-export function formatRelative(value: string | null | undefined): string {
-  if (!value) return '—';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '—';
-  const seconds = Math.round((Date.now() - date.getTime()) / 1000);
-  if (seconds < 60) return '刚刚';
-  if (seconds < 3600) return `${Math.floor(seconds / 60)} 分钟前`;
-  if (seconds < 86_400) return `${Math.floor(seconds / 3600)} 小时前`;
-  if (seconds < 604_800) return `${Math.floor(seconds / 86_400)} 天前`;
-  return dateFormatter.format(date);
-}
-
 const tokenCountFormatter = new Intl.NumberFormat('zh-CN');
 
-export function formatTokenCount(value: number): string {
-  return tokenCountFormatter.format(value);
+function parseDate(value: string | null | undefined): Date | null {
+  if (!value) return null;
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) ? null : date;
 }
 
+const formatWith = (
+  value: string | null | undefined,
+  formatter: Intl.DateTimeFormat,
+  fallback = '—',
+) => {
+  const date = parseDate(value);
+  return date ? formatter.format(date) : fallback;
+};
+
+export const formatDateTime = (value: string | null | undefined) =>
+  formatWith(value, dateFormatter);
+export const formatLastUsed = (value: string | null | undefined): string | null => {
+  const date = parseDate(value);
+  return date ? dateFormatter.format(date) : null;
+};
+export const formatUtcDateTime = (value: string | null | undefined) =>
+  formatWith(value, utcDateTimeFormatter);
+export const formatDate = (value: string | null | undefined) =>
+  formatWith(value, dateOnlyFormatter);
+
+export function badgeCreatedAt(value: string | undefined): { label: string; iso: string | null } {
+  const date = parseDate(value);
+  return date && value
+    ? { label: badgeTimeFormatter.format(date), iso: value }
+    : { label: '未记录', iso: null };
+}
+
+export function formatZonedDateTime(value: string | null | undefined, timeZone: string): string {
+  const date = parseDate(value);
+  return date ? new Intl.DateTimeFormat('zh-CN', { ...BASE_TIME, timeZone }).format(date) : '—';
+}
+
+const RELATIVE_UNITS = [
+  [86_400, '天前'],
+  [3_600, '小时前'],
+  [60, '分钟前'],
+] as const;
+
+export function formatRelative(value: string | null | undefined): string {
+  const date = parseDate(value);
+  if (!date) return '—';
+  const seconds = Math.round((Date.now() - date.getTime()) / 1000);
+  if (seconds >= 604_800) return dateFormatter.format(date);
+  const match = RELATIVE_UNITS.find(([size]) => seconds >= size);
+  return match ? `${Math.floor(seconds / match[0])} ${match[1]}` : '刚刚';
+}
+
+export const formatTokenCount = (value: number): string => tokenCountFormatter.format(value);
+
 export function formatTimestamp(ms: number, withHours: boolean): string {
-  const pad = (value: number, size = 2): string => String(value).padStart(size, '0');
-  const hours = Math.floor(ms / 3_600_000);
-  const minutes = Math.floor((ms % 3_600_000) / 60_000);
-  const seconds = Math.floor((ms % 60_000) / 1000);
-  const millis = ms % 1000;
-  return withHours
-    ? `${pad(hours)}:${pad(minutes)}:${pad(seconds)}.${pad(millis, 3)}`
-    : `${pad(minutes)}:${pad(seconds)}.${pad(millis, 3)}`;
+  const pad = (value: number, size = 2) => String(value).padStart(size, '0');
+  const tail = `${pad(Math.floor((ms % 3_600_000) / 60_000))}:${pad(Math.floor((ms % 60_000) / 1000))}.${pad(ms % 1000, 3)}`;
+  return withHours ? `${pad(Math.floor(ms / 3_600_000))}:${tail}` : tail;
 }
 
 export function formatUptime(seconds: number): string {
@@ -119,8 +98,7 @@ export function formatUptime(seconds: number): string {
 
 export function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms)) return '—';
-  if (ms < 1000) return `${Math.round(ms)} ms`;
-  return `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)} s`;
+  return ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(ms < 10_000 ? 2 : 1)} s`;
 }
 
 export function formatPercent(ratio: number | null | undefined): string {
@@ -128,11 +106,25 @@ export function formatPercent(ratio: number | null | undefined): string {
   return `${(ratio * 100).toFixed(ratio === 0 ? 0 : 1)}%`;
 }
 
+const scaleUnits = (
+  value: number,
+  units: readonly (readonly [number, string, number])[],
+  fallback: string,
+) => {
+  const match = units.find(([limit]) => value >= limit);
+  return match ? `${(value / match[0]).toFixed(match[2])}${match[1]}` : fallback;
+};
+
 export function formatTokens(value: number | null | undefined): string {
   if (value === null || value === undefined || !Number.isFinite(value)) return '—';
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`;
-  if (value >= 1000) return `${(value / 1000).toFixed(1)}k`;
-  return String(value);
+  return scaleUnits(
+    value,
+    [
+      [1_000_000, 'M', 1],
+      [1000, 'k', 1],
+    ],
+    String(value),
+  );
 }
 
 export function formatCost(value: number | string | null | undefined): string {
@@ -142,11 +134,15 @@ export function formatCost(value: number | string | null | undefined): string {
   return number === 0 ? '$0' : `$${number.toFixed(4)}`;
 }
 
-export function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
-  return `${(bytes / 1024 / 1024).toFixed(0)} MB`;
-}
+export const formatBytes = (bytes: number): string =>
+  scaleUnits(
+    bytes,
+    [
+      [1024 * 1024, ' MB', 0],
+      [1024, ' KB', 0],
+    ],
+    `${bytes} B`,
+  );
 
 export const runStatusLabel: Record<RunStatus, string> = {
   queued: '排队中',
@@ -176,12 +172,12 @@ export const timeRangeOptions = [
 export function runtimeEnvironmentOptions(
   environments: readonly { id: string; name: string; isDefault: boolean }[],
 ): { value: string; label: string }[] {
-  const defaultEnvironment = environments.find((environment) => environment.isDefault);
+  const def = environments.find((env) => env.isDefault);
   return [
-    { value: 'default', label: defaultEnvironment?.name ?? '平台默认环境' },
+    { value: 'default', label: def?.name ?? '平台默认环境' },
     ...environments
-      .filter((environment) => !environment.isDefault)
-      .map((environment) => ({ value: environment.id, label: environment.name })),
+      .filter((env) => !env.isDefault)
+      .map((env) => ({ value: env.id, label: env.name })),
   ];
 }
 

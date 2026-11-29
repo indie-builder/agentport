@@ -1,23 +1,18 @@
-import type {
-  PublicQuestionResponse,
-  PublicRunQuestion,
-  RunDetail,
-  RunFeedback,
-  RunFeedbackList,
-  RunListItem,
-  RunStatus,
-  RunTrigger,
-  Skill,
-  SubmitRunFeedback,
-} from '@agentport/shared';
+import type { PublicQuestionResponse, RunListItem, RunStatus, RunTrigger } from '@agentport/shared';
 import type { ApiClient } from '../orpc.js';
 import { rpc } from '../orpc.js';
-import type { ApiOutput } from './shared.js';
-import { clientOptions, nativeRequest } from './shared.js';
+import {
+  type ApiOutput,
+  byId,
+  byIdBody,
+  byIdSig,
+  byOptQuery,
+  nativeRequest,
+  querySearch,
+} from './shared.js';
 
 export type {
   RunDetail,
-  RunFeedbackList,
   RunListItem,
   RunStatus,
   RunStep,
@@ -25,53 +20,35 @@ export type {
 } from '@agentport/shared';
 
 export type RunList = ApiOutput<ApiClient['runs']['list']>;
-
-export type ApprovalRequestList = ApiOutput<ApiClient['runs']['approvals']>;
-
+type ApprovalRequestList = ApiOutput<ApiClient['runs']['approvals']>;
 export type ApprovalRequest = ApprovalRequestList['items'][number];
-
 export type RunQuery = Omit<Parameters<ApiClient['runs']['list']>[0]['query'], 'limit'> & {
   limit?: number;
 };
 
+const r = rpc.runs;
+
 export default {
-  runApprovals: (runId: string): Promise<ApprovalRequestList> =>
-    rpc.runs.approvals({ params: { id: runId } }),
-  approveRun: (runId: string, approvalId: string) =>
-    rpc.runs.approve({ params: { id: runId }, body: { approvalId } }),
-  denyRun: (runId: string, approvalId: string) =>
-    rpc.runs.deny({ params: { id: runId }, body: { approvalId } }),
-  runs: (query: RunQuery = {}, signal?: AbortSignal): Promise<RunList> =>
-    rpc.runs.list({ query }, clientOptions(signal)),
+  runApprovals: byId(r.approvals),
+  approveRun: (id: string, approvalId: string) =>
+    r.approve({ params: { id }, body: { approvalId } }),
+  denyRun: (id: string, approvalId: string) => r.deny({ params: { id }, body: { approvalId } }),
+  runs: byOptQuery<RunQuery, RunList>(r.list),
   exportRuns: (query: {
     agentId?: string;
     status?: RunStatus;
     trigger?: RunTrigger;
     since?: string;
-  }): Promise<{ format: string; exportedAt: string; items: RunListItem[] }> => {
-    const params = new URLSearchParams();
-    if (query.agentId) params.set('agentId', query.agentId);
-    if (query.status) params.set('status', query.status);
-    if (query.trigger) params.set('trigger', query.trigger);
-    if (query.since) params.set('since', query.since);
-    const search = params.size > 0 ? `?${params.toString()}` : '';
-    return nativeRequest(`/runs/export${search}`);
-  },
-  exportRun: (id: string): Promise<Record<string, unknown>> => nativeRequest(`/runs/${id}/export`),
-  run: (id: string, signal?: AbortSignal): Promise<RunDetail> =>
-    rpc.runs.detail({ params: { id } }, clientOptions(signal)),
-  runQuestions: (id: string): Promise<{ items: PublicRunQuestion[] }> =>
-    rpc.runs.questions({ params: { id } }),
-  runFeedback: (runId: string): Promise<RunFeedbackList> =>
-    rpc.runs.feedback({ params: { id: runId } }),
-  submitRunFeedback: (runId: string, input: SubmitRunFeedback): Promise<RunFeedback> =>
-    rpc.runs.submitFeedback({ params: { id: runId }, body: input }),
-  respondToQuestion: (
-    runId: string,
-    requestId: string,
-    response: PublicQuestionResponse,
-  ): Promise<PublicRunQuestion> =>
-    rpc.runs.respondToQuestion({ params: { id: runId, requestId }, body: response }),
-  skillDraftFromRun: (runId: string): Promise<Skill> =>
-    rpc.runs.skillDraft({ params: { id: runId } }),
+  }) =>
+    nativeRequest<{ format: string; exportedAt: string; items: RunListItem[] }>(
+      `/runs/export${querySearch(query)}`,
+    ),
+  exportRun: (id: string) => nativeRequest<Record<string, unknown>>(`/runs/${id}/export`),
+  run: byIdSig(r.detail),
+  runQuestions: byId(r.questions),
+  runFeedback: byId(r.feedback),
+  submitRunFeedback: byIdBody(r.submitFeedback),
+  respondToQuestion: (id: string, requestId: string, body: PublicQuestionResponse) =>
+    r.respondToQuestion({ params: { id, requestId }, body }),
+  skillDraftFromRun: byId(r.skillDraft),
 };

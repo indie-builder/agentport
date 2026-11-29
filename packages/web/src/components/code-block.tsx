@@ -4,6 +4,7 @@ import { CopyButton } from './copy-button.js';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from './motion-collapsible.js';
 
 export const CodeBlockCopyAllowed = createContext(true);
+export const LARGE_CONTENT_CHARS = 64 * 1024;
 
 const JSON_TOKEN =
   /"(?:\\u[a-fA-F0-9]{4}|\\[^u]|[^\\"])*"\s*:|"(?:\\u[a-fA-F0-9]{4}|\\[^u]|[^\\"])*"|\b(?:true|false|(null))\b|-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?/g;
@@ -16,9 +17,11 @@ function highlightJson(text: string): ReactNode[] {
     const start = match.index;
     if (start > last) nodes.push(text.slice(last, start));
     const [token] = match;
-    const className = match[1] === 'null' ? 'text-code-block-dim' : 'text-code-block-fg';
     nodes.push(
-      <span key={index++} className={className}>
+      <span
+        key={index++}
+        className={match[1] === 'null' ? 'text-code-block-dim' : 'text-code-block-fg'}
+      >
         {token}
       </span>,
     );
@@ -42,8 +45,6 @@ export function prettyJson(value: string | unknown): string {
     return String(value);
   }
 }
-
-export const LARGE_CONTENT_CHARS = 64 * 1024;
 
 /** 行拆分放在子组件里：Panel 收起时不挂载它，超大内容就不会被提前构造。 */
 function CodeLines({
@@ -97,11 +98,10 @@ export function CodeBlock({
   const copyAllowed = useContext(CodeBlockCopyAllowed);
   const [expanded, setExpanded] = useState(false);
   const large = code.length > LARGE_CONTENT_CHARS;
-  const open = !large || expanded;
 
   return (
     <Collapsible
-      open={open}
+      open={!large || expanded}
       onOpenChange={setExpanded}
       className={cn(
         'cds-code-surface group relative overflow-hidden rounded-card border border-code-block-border bg-code-block text-code-block-fg',
@@ -115,7 +115,7 @@ export function CodeBlock({
       )}
       <CollapsibleContent animated>
         {copyable && copyAllowed ? (
-          <span className="absolute right-2 top-2 z-10 inline-flex [@media(hover:hover)_and_(pointer:fine)]:opacity-0 transition-opacity duration-150 ease-out-soft group-focus-within:opacity-100 has-focus-visible:opacity-100 group-hover:opacity-100">
+          <span className="absolute right-2 top-2 z-10 inline-flex transition-opacity duration-150 ease-out-soft group-focus-within:opacity-100 group-hover:opacity-100 has-focus-visible:opacity-100 [@media(hover:hover)_and_(pointer:fine)]:opacity-0">
             <CopyButton value={code} label={copyLabel} showLabel />
           </span>
         ) : null}

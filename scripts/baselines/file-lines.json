@@ -1,13 +1,8 @@
 {
-  "packages/web/src/components/app-shell.tsx": 861,
   "packages/web/src/components/knowledge/faq/faq-import-dialog.tsx": 857,
   "packages/web/src/components/knowledge/knowledge-settings.tsx": 915,
   "packages/web/src/components/knowledge/knowledge-wiki.tsx": 1297,
   "packages/web/src/components/memory/review/create-memory-review-dialog.tsx": 1029,
-  "packages/web/src/lib/use-chat-stream.ts": 997,
-  "packages/web/src/openui/components/charts.tsx": 1130,
-  "packages/web/src/openui/components/data.tsx": 988,
-  "packages/web/src/openui/components/forms.tsx": 1238,
   "packages/web/src/pages/accounts.tsx": 1863,
   "packages/web/src/pages/agents/agent-editor.tsx": 2807,
   "packages/web/src/pages/agents/agents-page.tsx": 1193,

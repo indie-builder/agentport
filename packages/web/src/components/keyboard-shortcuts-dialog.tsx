@@ -1,17 +1,14 @@
 import { ariaKeyshortcuts, formatShortcut, shortcuts, useShortcut } from '@ui-sdk/react/shortcuts';
-import type { ReactNode } from 'react';
 import { useState } from 'react';
 import { DialogShell } from './dialog-shell.js';
 import { Dialog } from './ui/dialog.js';
 
 const isMac = formatShortcut('mod').includes('⌘');
-const modifierLabels: Record<string, string> = {
+const KEY_LABELS: Record<string, string> = {
   Meta: isMac ? '⌘' : 'Ctrl',
   Control: isMac ? '⌃' : 'Ctrl',
   Alt: isMac ? '⌥' : 'Alt',
   Shift: isMac ? '⇧' : 'Shift',
-};
-const keyLabels: Record<string, string> = {
   Enter: 'Enter',
   Escape: 'Esc',
   Backspace: isMac ? '⌫' : 'Backspace',
@@ -27,18 +24,11 @@ const keyLabels: Record<string, string> = {
   Home: 'Home',
   End: 'End',
 };
+
 const keyLabel = (token: string): string => {
   const canonical = ariaKeyshortcuts(token);
-  return modifierLabels[canonical] ?? keyLabels[canonical] ?? canonical;
+  return KEY_LABELS[canonical] ?? canonical;
 };
-
-function Kbd({ children }: { children: ReactNode }) {
-  return (
-    <kbd className="inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-tag border border-line bg-sunken px-1.5 font-mono text-2xs leading-none text-fg">
-      {children}
-    </kbd>
-  );
-}
 
 export function KeyboardShortcutsDialog() {
   const [open, setOpen] = useState(false);
@@ -67,10 +57,7 @@ export function KeyboardShortcutsDialog() {
         { label: '换行', keys: 'shift+enter' },
       ],
     },
-    {
-      title: '通用',
-      items: [{ label: '关闭弹层', keys: 'escape' }],
-    },
+    { title: '通用', items: [{ label: '关闭弹层', keys: 'escape' }] },
   ].filter((group) => group.items.length > 0);
 
   return (
@@ -85,7 +72,12 @@ export function KeyboardShortcutsDialog() {
                   <span className="text-sm text-fg">{item.label}</span>
                   <span className="flex items-center gap-1">
                     {item.keys.split('+').map((token) => (
-                      <Kbd key={token}>{keyLabel(token)}</Kbd>
+                      <kbd
+                        key={token}
+                        className="inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-tag border border-line bg-sunken px-1.5 font-mono text-2xs leading-none text-fg"
+                      >
+                        {keyLabel(token)}
+                      </kbd>
                     ))}
                   </span>
                 </div>

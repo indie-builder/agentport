@@ -1,6 +1,11 @@
-import { ACTION_STEPS, BuiltinActionType } from '@openuidev/react-lang';
+import {
+  ACTION_STEPS,
+  BuiltinActionType,
+  useIsStreaming,
+  useTriggerAction,
+} from '@openuidev/react-lang';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
-import { Children, type CSSProperties, createContext, isValidElement, type ReactNode } from 'react';
+import { type CSSProperties, createContext, type ReactNode } from 'react';
 import {
   Carousel,
   CarouselContent,
@@ -11,12 +16,7 @@ import {
 } from '../../components/ui/carousel.js';
 import { cn } from '../../lib/cn.js';
 
-export type CardSource = {
-  url?: string | undefined;
-  title: string;
-  sourceName: string;
-};
-
+export type CardSource = { url?: string | undefined; title: string; sourceName: string };
 export const CardSourceContext = createContext<readonly CardSource[]>([]);
 
 export interface RenderProps<P> {
@@ -28,13 +28,35 @@ export interface RenderProps<P> {
 export function childProps<T = Record<string, unknown>>(node: unknown): T | undefined {
   if (typeof node !== 'object' || node === null) return undefined;
   const candidate = node as { type?: unknown; props?: unknown };
-  if (candidate.type !== 'element') return undefined;
-  return (candidate.props ?? {}) as T;
+  return candidate.type === 'element' ? ((candidate.props ?? {}) as T) : undefined;
+}
+
+export function childItems<T = Record<string, unknown>>(
+  nodes: unknown,
+  keep?: (item: T) => boolean,
+): T[] {
+  return asArray(nodes)
+    .map((node) => childProps<T>(node))
+    .filter((item): item is T => item !== undefined && (!keep || keep(item)));
 }
 
 export function asArray<T>(value: T | T[] | null | undefined): T[] {
   if (value == null) return [];
   return Array.isArray(value) ? value : [value];
+}
+
+export function keyedBy<T>(
+  items: readonly T[],
+  baseOf: (item: T) => string,
+  separator = '-',
+): Array<{ item: T; key: string }> {
+  const seen = new Map<string, number>();
+  return items.map((item) => {
+    const base = baseOf(item);
+    const count = (seen.get(base) ?? 0) + 1;
+    seen.set(base, count);
+    return { item, key: count === 1 ? base : `${base}${separator}${count}` };
+  });
 }
 
 export function isActionPlan(action: unknown): action is { steps: Array<Record<string, unknown>> } {
@@ -49,11 +71,9 @@ export function isActionPlan(action: unknown): action is { steps: Array<Record<s
  * 与官方 cardActionUtils 相同的语义：把点中的卡片信息附加到动作上下文。
  * react-lang 只把 ToAssistant 步骤的 context 透传给宿主，所以只改这一类步骤。
  */
-export function withItemContext(action: unknown, context: Record<string, unknown>): unknown {
+function withItemContext(action: unknown, context: Record<string, unknown>): unknown {
   const filled = Object.fromEntries(Object.entries(context).filter(([, v]) => v !== undefined));
-  if (action == null) {
-    return { type: BuiltinActionType.ContinueConversation, params: filled };
-  }
+  if (action == null) return { type: BuiltinActionType.ContinueConversation, params: filled };
   if (isActionPlan(action)) {
     if (Object.keys(filled).length === 0) return action;
     const suffix = `Selected item: ${JSON.stringify(filled)}`;
@@ -79,13 +99,7 @@ export function withItemContext(action: unknown, context: Record<string, unknown
   };
 }
 
-const TEXT_SIZES = {
-  xs: 'text-xs',
-  sm: 'text-sm',
-  md: 'text-base',
-  lg: 'text-lg',
-} as const;
-
+const TEXT_SIZES = { xs: 'text-xs', sm: 'text-sm', md: 'text-base', lg: 'text-lg' } as const;
 export type TextSize = keyof typeof TEXT_SIZES;
 
 export function ValueText({
@@ -121,9 +135,11 @@ export function ValueText({
         <span
           className={cn(
             'text-sm',
-            subtextTone === 'positive' && 'text-success',
-            subtextTone === 'negative' && 'text-danger',
-            subtextTone === undefined && 'text-muted-foreground',
+            subtextTone === 'positive'
+              ? 'text-success'
+              : subtextTone === 'negative'
+                ? 'text-danger'
+                : 'text-muted-foreground',
             numeric && 'font-mono tabular-nums',
           )}
         >
@@ -141,26 +157,97 @@ export function metricTone(subtext: string | undefined): 'neutral' | 'positive' 
   return 'neutral';
 }
 
-export function CardBlockGrid({
-  layout,
-  responsive,
-  gap,
-  count,
-  size = 'small',
-  children,
+export function OpenUICarousel({
+  ariaLabel,
+  carouselGap,
+  padding,
+  items,
+  itemClassName,
 }: {
+  ariaLabel: string;
+  carouselGap?: string;
+  padding?: 'y';
+  items: Array<{ key: string; node: ReactNode }>;
+  itemClassName: string;
+}) {
+  return (
+    <Carousel aria-label={ariaLabel} align="start" className="@container min-w-0">
+      <CarouselViewport>
+        <CarouselContent
+          {...(carouselGap
+            ? {
+                gap: 'variable' as const,
+                style: { '--carousel-gap': carouselGap } as CSSProperties,
+              }
+            : {})}
+          {...(padding ? { padding } : {})}
+          className="ml-0"
+        >
+          {items.map(({ key, node }) => (
+            <CarouselItem key={key} className={itemClassName}>
+              {node}
+            </CarouselItem>
+          ))}
+        </CarouselContent>
+      </CarouselViewport>
+      <div className="mt-2 flex items-center justify-end gap-1">
+        <CarouselPrevious position="inline" />
+        <CarouselNext position="inline" />
+      </div>
+    </Carousel>
+  );
+}
+
+export type BlockLayoutProps = {
   layout: 'grid' | 'carousel';
   responsive: boolean;
-  gap?: number | string | undefined;
-  count: number;
+  action?: unknown;
+  gap?: number | string;
+};
+
+type BlockActivate = (label: string, context: Record<string, unknown>) => void;
+
+export function BlockCardGrid({
+  layoutProps,
+  items,
+  size = 'small',
+  renderItem,
+}: {
+  layoutProps: BlockLayoutProps;
+  items: unknown[];
   size?: 'small' | 'medium' | 'overview';
-  children: ReactNode;
+  renderItem: (
+    item: unknown,
+    index: number,
+    card: { clickable: boolean; activate: BlockActivate },
+  ) => ReactNode;
 }) {
-  const gapValue = gap === undefined ? undefined : typeof gap === 'number' ? `${gap}px` : gap;
-  if (layout === 'carousel') {
+  const trigger = useTriggerAction();
+  const streaming = useIsStreaming();
+  const clickable = layoutProps.action != null && !streaming;
+  if (items.length === 0) return null;
+
+  const activate: BlockActivate = (label, context) => {
+    if (clickable) {
+      void trigger(
+        label || 'Open',
+        undefined,
+        withItemContext(layoutProps.action, context) as Parameters<typeof trigger>[2],
+      );
+    }
+  };
+  const rendered = items.map((item, index) => renderItem(item, index, { clickable, activate }));
+  const responsive = layoutProps.responsive !== false;
+  const gapValue =
+    layoutProps.gap === undefined
+      ? undefined
+      : typeof layoutProps.gap === 'number'
+        ? `${layoutProps.gap}px`
+        : layoutProps.gap;
+
+  if (layoutProps.layout === 'carousel') {
     const carouselGap = gapValue ?? 'calc(var(--spacing) * 3)';
-    const trackStyle = { '--carousel-gap': carouselGap } as CSSProperties;
-    const itemClass = cn(
+    const itemClassName = cn(
       size === 'overview'
         ? 'basis-60 @max-[30rem]:basis-50'
         : responsive
@@ -169,31 +256,21 @@ export function CardBlockGrid({
             ? 'basis-80'
             : 'basis-70',
     );
-    const seenSlides = new Map<string, number>();
-    const slideItems = Children.toArray(children).map((child) => {
-      const rawKey = isValidElement(child) && child.key != null ? String(child.key) : String(child);
-      const count = (seenSlides.get(rawKey) ?? 0) + 1;
-      seenSlides.set(rawKey, count);
-      return { child, key: count === 1 ? rawKey : `${rawKey}-${count}` };
-    });
+    const slideItems = keyedBy(rendered, (node) =>
+      typeof node === 'object' && node !== null && 'key' in node && node.key != null
+        ? String(node.key)
+        : 'slide',
+    ).map(({ item, key }) => ({ key, node: item }));
     return (
-      <Carousel aria-label="卡片轮播" align="start" className="@container min-w-0">
-        <CarouselViewport>
-          <CarouselContent gap="variable" style={trackStyle} className="ml-0">
-            {slideItems.map(({ child, key }) => (
-              <CarouselItem key={key} className={itemClass}>
-                {child}
-              </CarouselItem>
-            ))}
-          </CarouselContent>
-        </CarouselViewport>
-        <div className="mt-2 flex items-center justify-end gap-1">
-          <CarouselPrevious position="inline" />
-          <CarouselNext position="inline" />
-        </div>
-      </Carousel>
+      <OpenUICarousel
+        ariaLabel="卡片轮播"
+        carouselGap={carouselGap}
+        items={slideItems}
+        itemClassName={itemClassName}
+      />
     );
   }
+
   return (
     <div className="@container min-w-0">
       <div
@@ -203,9 +280,11 @@ export function CardBlockGrid({
           responsive
             ? cn(
                 'grid-cols-1 @min-[481px]:grid-cols-2',
-                count % 2 === 1 && count > 1 && '@min-[481px]:[&>*:last-child]:col-span-2',
+                items.length % 2 === 1 &&
+                  items.length > 1 &&
+                  '@min-[481px]:[&>*:last-child]:col-span-2',
               )
-            : count > 1
+            : items.length > 1
               ? 'grid-cols-2'
               : 'grid-cols-1',
         )}
@@ -213,7 +292,7 @@ export function CardBlockGrid({
           gapValue !== undefined ? ({ '--openui-card-gap': gapValue } as CSSProperties) : undefined
         }
       >
-        {children}
+        {rendered}
       </div>
     </div>
   );
@@ -244,33 +323,33 @@ export function BlockCard({
       </div>
     );
   }
-  const fromInnerControl = (target: EventTarget) =>
-    target instanceof Element && target.closest('button, a, input, textarea, select') !== null;
   const splitFooter = footer !== undefined && footer !== null && footer !== false;
   const body = (
     <ButtonPrimitive
       render={<div />}
-      className={
-        splitFooter
-          ? 'flex min-w-0 flex-1 cursor-pointer flex-col gap-3 rounded-card text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
-          : cn(
-              surface,
-              'cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-            )
-      }
+      className={cn(
+        splitFooter ? 'flex min-w-0 flex-1 flex-col gap-3 rounded-card text-left' : surface,
+        'cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+      )}
       onClick={(event) => {
-        if (fromInnerControl(event.target)) return;
+        if (
+          event.target instanceof Element &&
+          event.target.closest('button, a, input, textarea, select') !== null
+        ) {
+          return;
+        }
         onActivate?.();
       }}
     >
       {children}
     </ButtonPrimitive>
   );
-  if (!splitFooter) return body;
-  return (
+  return splitFooter ? (
     <div className={surface}>
       {body}
       {footer}
     </div>
+  ) : (
+    body
   );
 }

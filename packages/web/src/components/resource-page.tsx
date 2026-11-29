@@ -50,10 +50,18 @@ export function ResourcePage({
   | { sort: 'newest' | 'name'; onSortChange: (value: 'newest' | 'name') => void }
   | { sort?: never; onSortChange?: never }
 )) {
-  const current = RESOURCE_SECTIONS[section];
-  const label = current.label;
+  const { label, to: currentTo } = RESOURCE_SECTIONS[section];
   const me = useQuery(meQuery);
   const visibleSections = RESOURCE_MENU.filter((item) => canAny(me.data, item.permissionIds));
+  const statusText =
+    status === 'pending'
+      ? '加载中…'
+      : status === 'error'
+        ? '数量不可用'
+        : count !== undefined
+          ? `${countPartial ? '已加载' : '共'} ${count} 个${label}`
+          : null;
+
   return (
     <Page>
       <PageTopbar>
@@ -65,13 +73,11 @@ export function ResourcePage({
                 <li key={to} className="flex-none">
                   <Link
                     to={to}
-                    aria-current={to === current.to ? 'page' : undefined}
+                    aria-current={to === currentTo ? 'page' : undefined}
                     className={cn(
                       "relative inline-flex h-8 flex-none items-center justify-center gap-1.5 rounded-md border border-transparent px-1.5 py-0.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-[color,background-color,border-color,box-shadow] duration-150 ease-out-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
                       'after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary after:opacity-0 after:transition-opacity',
-                      to === current.to
-                        ? 'text-primary after:opacity-100'
-                        : 'hover:text-foreground',
+                      to === currentTo ? 'text-primary after:opacity-100' : 'hover:text-foreground',
                     )}
                   >
                     <Icon data-icon="inline-start" />
@@ -115,17 +121,13 @@ export function ResourcePage({
                 className="w-32"
               />
             ) : null}
-            {!(status === 'success' && count === undefined) || toolbarActions ? (
+            {statusText !== null || toolbarActions ? (
               <div className="ml-auto flex min-w-0 flex-wrap items-center gap-3">
-                {status === 'success' && count === undefined ? null : (
+                {statusText !== null ? (
                   <span role="status" className="text-xs text-muted-foreground">
-                    {status === 'pending'
-                      ? '加载中…'
-                      : status === 'error'
-                        ? '数量不可用'
-                        : `${countPartial ? '已加载' : '共'} ${count} 个${label}`}
+                    {statusText}
                   </span>
-                )}
+                ) : null}
                 {toolbarActions}
               </div>
             ) : null}

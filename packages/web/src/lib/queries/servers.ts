@@ -1,274 +1,115 @@
-import type {
-  ApiTool,
-  ApiToolInput,
-  CursorPage,
-  Server,
-  ServerInput,
-  ServerTestResult,
-} from '@agentport/shared';
-import {
-  type InfiniteData,
-  queryOptions,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from '@tanstack/react-query';
+import type { ApiTool, ApiToolInput, CursorPage, Server, ServerInput } from '@agentport/shared';
+import { type InfiniteData, type QueryClient, queryOptions } from '@tanstack/react-query';
 import { api } from '../api.js';
 import { AGENTS_QUERY_KEY } from './agents.js';
-import { useCursorList } from './client.js';
-import { OVERVIEW_QUERY_KEY } from './overview.js';
+import { flatQ, idQ, mapCursorItems, mut, optimistic, scopedMut, useMut, useQ } from './client.js';
+import { OVERVIEW_QUERY_KEY } from './platform.js';
 
 export const SERVERS_QUERY_KEY = ['servers'] as const;
-
-const serverKeys = {
+const k = {
   all: SERVERS_QUERY_KEY,
   tools: (id: string) => ['tools', id] as const,
   impact: (id: string) => ['server-impact', id] as const,
   token: (id: string) => ['server-token', id] as const,
 };
-
 type ServerPages = InfiniteData<CursorPage<Server>, string | undefined>;
-
-function mapServerItems(
-  data: ServerPages | undefined,
-  update: (server: Server) => Server,
-): ServerPages | undefined {
-  return data === undefined
-    ? undefined
-    : {
-        ...data,
-        pages: data.pages.map((page) => ({ ...page, items: page.items.map(update) })),
-      };
-}
-
-export function useServers(enabled = true) {
-  return useCursorList({
-    queryKey: serverKeys.all,
-    queryFn: (cursor, signal) => api.servers(cursor, signal),
-    enabled,
-    select: (data) => data.pages.flatMap((page) => page.items ?? []),
-  });
-}
 
 export const toolsQuery = (serverId: string) =>
   queryOptions({
-    queryKey: serverKeys.tools(serverId),
+    queryKey: k.tools(serverId),
     queryFn: () => api.tools(serverId),
     staleTime: 60_000,
   });
 
-export function useTools(serverId: string | null) {
-  return useQuery({
-    ...toolsQuery(serverId ?? ''),
-    enabled: serverId !== null,
-  });
-}
+export const useServers = flatQ(k.all, api.servers);
+export const useTools = (id: string | null) => idQ(k.tools, api.tools, { staleTime: 60_000 })(id);
+export const useServerImpact = (id: string) =>
+  useQ(k.impact(id), () => api.serverImpact(id), { staleTime: 0, refetchOnMount: 'always' });
+export const useServerToken = (id: string) =>
+  useQ(k.token(id), () => api.serverToken(id), { staleTime: 0 });
 
-export function useServerImpact(id: string) {
-  return useQuery({
-    queryKey: serverKeys.impact(id),
-    queryFn: () => api.serverImpact(id),
-    staleTime: 0,
-    refetchOnMount: 'always',
-  });
-}
+export const useUpdateServer = mut(
+  (v: { id: string; input: Partial<ServerInput>; expectedUpdatedAt?: string }) =>
+    api.updateServer(v.id, v.input, v.expectedUpdatedAt),
+  undefined,
+  optimistic<ServerPages, { id: string; input: Partial<ServerInput>; expectedUpdatedAt?: string }>(
+    k.all,
+    (o, { id, input }) =>
+      mapCursorItems(o, (items) =>
+        items.map((s) => (s.id === id ? ({ ...s, ...input } as Server) : s)),
+      ),
+    { settle: [k.all, OVERVIEW_QUERY_KEY] },
+  ),
+);
 
-export function useUpdateServer() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { id: string; input: Partial<ServerInput>; expectedUpdatedAt?: string }) =>
-      api.updateServer(vars.id, vars.input, vars.expectedUpdatedAt),
-    onMutate: async ({ id, input }) => {
-      await client.cancelQueries({ queryKey: serverKeys.all });
-      const previous = client.getQueryData<ServerPages>(serverKeys.all);
-      client.setQueryData<ServerPages>(serverKeys.all, (old) =>
-        mapServerItems(old, (server) =>
-          server.id === id ? ({ ...server, ...input } as Server) : server,
-        ),
-      );
-      return { previous };
+export const useCreateServer = mut(api.createServer, [k.all, OVERVIEW_QUERY_KEY]);
+export const useDeleteServer = mut(
+  api.deleteServer,
+  undefined,
+  optimistic<ServerPages, string>(
+    k.all,
+    (o, id) => mapCursorItems(o, (items) => items.filter((s) => s.id !== id)),
+    { settle: [k.all, AGENTS_QUERY_KEY, OVERVIEW_QUERY_KEY] },
+  ),
+);
+export const useTestServer = mut(
+  (v: { id: string; runtimeEnvironmentId?: string | null }) =>
+    api.testServer(v.id, v.runtimeEnvironmentId),
+  [k.all],
+);
+export const useImportMcpFile = mut(api.importMcpFile, [k.all]);
+
+export const useRotateServerToken = (id: string) =>
+  useMut(
+    () => api.rotateServerToken(id),
+    (data, _v, client) => {
+      client.setQueryData(k.token(id), data);
+      return [k.all];
     },
-    onError: (_error, _vars, context) => {
-      if (context?.previous) client.setQueryData(serverKeys.all, context.previous);
-    },
-    onSettled: () => {
-      void client.invalidateQueries({ queryKey: serverKeys.all });
-      void client.invalidateQueries({ queryKey: OVERVIEW_QUERY_KEY });
-    },
-  });
-}
+  );
+export const useBatchSetToolsEnabled = (id: string) =>
+  useMut(
+    (v: { toolIds: string[]; enabled: boolean }) =>
+      api.batchSetToolsEnabled(id, v.toolIds, v.enabled),
+    [k.tools(id)],
+  );
+export const useTestInvokeTool = (id: string) =>
+  useMut((v: { toolId: string; args: Record<string, unknown> }) =>
+    api.testInvokeTool(id, v.toolId, v.args),
+  );
+export const useCreateTool = scopedMut(api.createTool, (id) => [k.tools(id)]);
+export const usePreviewOpenApi = scopedMut(api.previewOpenApiTools);
+export const useImportOpenApi = (id: string) =>
+  useMut(
+    (v: { spec: string; selectedNames: string[] }) =>
+      api.importOpenApiTools(id, v.spec, v.selectedNames),
+    [k.tools(id)],
+  );
 
-export function useCreateServer() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: ServerInput) => api.createServer(input),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: serverKeys.all });
-      void client.invalidateQueries({ queryKey: OVERVIEW_QUERY_KEY });
-    },
-  });
-}
+const updateToolCache = (id: string) => (tool: ApiTool, _v: unknown, client: QueryClient) => {
+  client.setQueryData<ApiTool[]>(k.tools(id), (o) =>
+    o?.map((item) => (item.id === tool.id ? tool : item)),
+  );
+  return [k.tools(id)];
+};
 
-export function useDeleteServer() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (id: string) => api.deleteServer(id),
-    onMutate: async (id) => {
-      await client.cancelQueries({ queryKey: serverKeys.all });
-      const previous = client.getQueryData<ServerPages>(serverKeys.all);
-      client.setQueryData<ServerPages>(serverKeys.all, (old) =>
-        old === undefined
-          ? undefined
-          : {
-              ...old,
-              pages: old.pages.map((page) => ({
-                ...page,
-                items: page.items.filter((server) => server.id !== id),
-              })),
-            },
-      );
-      return { previous };
-    },
-    onError: (_error, _id, context) => {
-      if (context?.previous) client.setQueryData(serverKeys.all, context.previous);
-    },
-    onSettled: () => {
-      void client.invalidateQueries({ queryKey: serverKeys.all });
-      void client.invalidateQueries({ queryKey: AGENTS_QUERY_KEY });
-      void client.invalidateQueries({ queryKey: OVERVIEW_QUERY_KEY });
-    },
-  });
-}
-
-export function useTestServer() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: {
-      id: string;
-      runtimeEnvironmentId?: string | null;
-    }): Promise<ServerTestResult> => api.testServer(vars.id, vars.runtimeEnvironmentId),
-    onSuccess: () => void client.invalidateQueries({ queryKey: serverKeys.all }),
-  });
-}
-
-export function useImportMcpFile() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (content: string) => api.importMcpFile(content),
-    onSuccess: () => void client.invalidateQueries({ queryKey: serverKeys.all }),
-  });
-}
-
-export function useServerToken(serverId: string) {
-  return useQuery({
-    queryKey: serverKeys.token(serverId),
-    queryFn: () => api.serverToken(serverId),
-    staleTime: 0,
-  });
-}
-
-export function useRotateServerToken(serverId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: () => api.rotateServerToken(serverId),
-    onSuccess: (data) => {
-      client.setQueryData(serverKeys.token(serverId), data);
-      void client.invalidateQueries({ queryKey: serverKeys.all });
-    },
-  });
-}
-
-export function useBatchSetToolsEnabled(serverId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { toolIds: string[]; enabled: boolean }) =>
-      api.batchSetToolsEnabled(serverId, vars.toolIds, vars.enabled),
-    onSuccess: () => void client.invalidateQueries({ queryKey: serverKeys.tools(serverId) }),
-  });
-}
-
-export function useTestInvokeTool(serverId: string) {
-  return useMutation({
-    mutationFn: (vars: { toolId: string; args: Record<string, unknown> }) =>
-      api.testInvokeTool(serverId, vars.toolId, vars.args),
-  });
-}
-
-export function useCreateTool(serverId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: ApiToolInput) => api.createTool(serverId, input),
-    onSuccess: () => void client.invalidateQueries({ queryKey: serverKeys.tools(serverId) }),
-  });
-}
-
-export function usePreviewOpenApi(serverId: string) {
-  return useMutation({
-    mutationFn: (spec: string) => api.previewOpenApiTools(serverId, spec),
-  });
-}
-
-export function useImportOpenApi(serverId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { spec: string; selectedNames: string[] }) =>
-      api.importOpenApiTools(serverId, vars.spec, vars.selectedNames),
-    onSuccess: () => void client.invalidateQueries({ queryKey: serverKeys.tools(serverId) }),
-  });
-}
-
-export function useSetToolEnabled(serverId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: {
-      toolId: string;
-      enabled?: boolean;
-      approvalMode?: ApiTool['approvalMode'];
-    }) =>
-      api.updateTool(serverId, vars.toolId, {
-        ...(vars.enabled === undefined ? {} : { enabled: vars.enabled }),
-        ...(vars.approvalMode === undefined ? {} : { approvalMode: vars.approvalMode }),
+export const useSetToolEnabled = (id: string) =>
+  useMut(
+    (v: { toolId: string; enabled?: boolean; approvalMode?: ApiTool['approvalMode'] }) =>
+      api.updateTool(id, v.toolId, {
+        ...(v.enabled === undefined ? {} : { enabled: v.enabled }),
+        ...(v.approvalMode === undefined ? {} : { approvalMode: v.approvalMode }),
       }),
-    onSuccess: (tool) => {
-      client.setQueryData<ApiTool[]>(serverKeys.tools(serverId), (old) =>
-        old?.map((item) => (item.id === tool.id ? tool : item)),
-      );
-      void client.invalidateQueries({ queryKey: serverKeys.tools(serverId) });
-    },
-  });
-}
-
-export function useUpdateTool(serverId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { toolId: string; patch: Partial<ApiToolInput> & { enabled?: boolean } }) =>
-      api.updateTool(serverId, vars.toolId, vars.patch),
-    onSuccess: (tool) => {
-      client.setQueryData<ApiTool[]>(serverKeys.tools(serverId), (old) =>
-        old?.map((item) => (item.id === tool.id ? tool : item)),
-      );
-      void client.invalidateQueries({ queryKey: serverKeys.tools(serverId) });
-    },
-  });
-}
-
-export function useDeleteTool(serverId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (toolId: string) => api.deleteTool(serverId, toolId),
-    onMutate: async (toolId) => {
-      await client.cancelQueries({ queryKey: serverKeys.tools(serverId) });
-      const previous = client.getQueryData<ApiTool[]>(serverKeys.tools(serverId));
-      client.setQueryData<ApiTool[]>(serverKeys.tools(serverId), (old) =>
-        old?.filter((tool) => tool.id !== toolId),
-      );
-      return { previous };
-    },
-    onError: (_error, _toolId, context) => {
-      if (context?.previous) client.setQueryData(serverKeys.tools(serverId), context.previous);
-    },
-    onSettled: () => {
-      void client.invalidateQueries({ queryKey: serverKeys.tools(serverId) });
-    },
-  });
-}
+    updateToolCache(id),
+  );
+export const useUpdateTool = (id: string) =>
+  useMut(
+    (v: { toolId: string; patch: Partial<ApiToolInput> & { enabled?: boolean } }) =>
+      api.updateTool(id, v.toolId, v.patch),
+    updateToolCache(id),
+  );
+export const useDeleteTool = scopedMut(api.deleteTool, undefined, (id) =>
+  optimistic<ApiTool[], string>(k.tools(id), (o, toolId) => o?.filter((t) => t.id !== toolId), {
+    settle: [k.tools(id)],
+  }),
+);
