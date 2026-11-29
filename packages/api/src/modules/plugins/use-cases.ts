@@ -1,6 +1,6 @@
 import { fail, NOT_FOUND_MESSAGES } from '@agentport/core';
 import { repo as pluginRepo } from '@agentport/db';
-import type { PluginFileInput } from '@agentport/shared';
+import type { PermissionId, PluginFileInput, ResourceAccessLevel } from '@agentport/shared';
 import type { Logger } from 'pino';
 import { authorizeResourceAccess } from '../../http/access.js';
 import type { RequestContext } from '../../http/context.js';
@@ -17,9 +17,25 @@ type PluginWriteDependencies = {
   ownerBusinessId: string;
   requestId: string;
 };
+
+export function authorizePlugin(
+  context: RequestContext,
+  row: PluginRow,
+  permissionId: PermissionId,
+  level: ResourceAccessLevel,
+) {
+  return authorizeResourceAccess(
+    context,
+    permissionId,
+    { kind: 'plugin', resourceId: row.id, ownerBusinessId: row.ownerBusinessId, level },
+    NOT_FOUND_MESSAGES.plugin,
+  );
+}
+
 export async function reusedPlugin(db: Db, row: PluginRow, warnings: string[] = []) {
   return { plugin: toApi(row, await pluginFiles(db, row.id)), warnings, reused: true };
 }
+
 function sameFiles(current: PluginFileInput[], next: PluginFileInput[]): boolean {
   if (current.length !== next.length) return false;
   const byPath = new Map(current.map((file) => [file.path, file]));
@@ -32,6 +48,7 @@ function sameFiles(current: PluginFileInput[], next: PluginFileInput[]): boolean
     );
   });
 }
+
 export async function adoptNativePlugin(
   deps: PluginWriteDependencies,
   params: {
@@ -45,32 +62,12 @@ export async function adoptNativePlugin(
   const parsed = parsePluginFiles({ files: params.files, slug: params.slug });
   const { files: parsedFiles, ...input } = parsed.input;
   if (existing) {
-    await authorizeResourceAccess(
-      deps.context,
-      'plugins.read',
-      {
-        kind: 'plugin',
-        resourceId: existing.id,
-        ownerBusinessId: existing.ownerBusinessId,
-        level: 'read',
-      },
-      NOT_FOUND_MESSAGES.plugin,
-    );
+    await authorizePlugin(deps.context, existing, 'plugins.read', 'read');
     const current = await pluginFiles(deps.db, existing.id);
     if (existing.version === parsed.input.version && sameFiles(current, parsedFiles)) {
       return reusedPlugin(deps.db, existing);
     }
-    await authorizeResourceAccess(
-      deps.context,
-      'plugins.update',
-      {
-        kind: 'plugin',
-        resourceId: existing.id,
-        ownerBusinessId: existing.ownerBusinessId,
-        level: 'manage',
-      },
-      NOT_FOUND_MESSAGES.plugin,
-    );
+    await authorizePlugin(deps.context, existing, 'plugins.update', 'manage');
     const updated = await repo.replacePluginWithFiles(
       deps.db,
       existing.id,
@@ -107,17 +104,7 @@ export async function adoptNativePlugin(
     if (!isPgCode(err, '23505')) throw err;
     const raced = await repo.getPluginBySourceId(deps.db, params.pluginId);
     if (raced) {
-      await authorizeResourceAccess(
-        deps.context,
-        'plugins.read',
-        {
-          kind: 'plugin',
-          resourceId: raced.id,
-          ownerBusinessId: raced.ownerBusinessId,
-          level: 'read',
-        },
-        NOT_FOUND_MESSAGES.plugin,
-      );
+      await authorizePlugin(deps.context, raced, 'plugins.read', 'read');
       return reusedPlugin(deps.db, raced);
     }
     return fail('CONFLICT', '已有同名插件占用该 slug 或名称，请先删除或换一个 slug');

@@ -11,10 +11,21 @@ import type { RequestContext } from '../../http/context.js';
 import { isRunCancelRequested } from '../../queue/producer.js';
 import { summarizeToolArguments } from './tool-arguments.js';
 
-type ApprovalTool = Pick<
+type ApprovalToolSpec = Pick<
   ApiTool,
-  'id' | 'name' | 'method' | 'pathTemplate' | 'approvalMode' | 'paramsIn'
-> & { baseUrl: string };
+  'id' | 'method' | 'pathTemplate' | 'approvalMode' | 'paramsIn'
+>;
+type ApprovalTool = ApprovalToolSpec & Pick<ApiTool, 'name'> & { baseUrl: string };
+
+function sameApprovalToolSpec(a: ApprovalToolSpec, b: ApprovalToolSpec): boolean {
+  return (
+    a.id === b.id &&
+    a.method === b.method &&
+    a.pathTemplate === b.pathTemplate &&
+    a.approvalMode === b.approvalMode &&
+    a.paramsIn === b.paramsIn
+  );
+}
 
 export function createApprovalEvaluator({
   db,
@@ -40,13 +51,7 @@ export function createApprovalEvaluator({
         return null;
       }
       const current = await evaluateLockedApproval(tx, runId, serverId, currentTool, approvalId);
-      return currentTool.id === tool.id &&
-        currentTool.method === tool.method &&
-        currentTool.pathTemplate === tool.pathTemplate &&
-        currentTool.approvalMode === tool.approvalMode &&
-        currentTool.paramsIn === tool.paramsIn
-        ? current
-        : null;
+      return sameApprovalToolSpec(currentTool, tool) ? current : null;
     });
     return decision ?? fail('FORBIDDEN', '无法确认运行发起者的工具审批身份');
   };
@@ -83,20 +88,18 @@ export async function evaluateLockedApproval(
   });
   const key = { ...scope, decisionHash: decision.decisionHash };
   await repo.runs.supersedeMismatchedApprovals(tx, key);
-  const approval =
-    decision.effectiveMode !== 'ask'
-      ? null
-      : approvalId === undefined
-        ? await repo.runs.getCurrentApproval(tx, key)
-        : await repo.runs
-            .getApprovalById(tx, { ...scope, approvalId })
-            .then((row) =>
-              row !== null &&
-              row.supersededAt === null &&
-              row.decisionHash === decision.decisionHash
-                ? row
-                : null,
-            );
+  let approval: Awaited<ReturnType<typeof repo.runs.getCurrentApproval>> = null;
+  if (decision.effectiveMode === 'ask') {
+    if (approvalId === undefined) {
+      approval = await repo.runs.getCurrentApproval(tx, key);
+    } else {
+      const row = await repo.runs.getApprovalById(tx, { ...scope, approvalId });
+      approval =
+        row !== null && row.supersededAt === null && row.decisionHash === decision.decisionHash
+          ? row
+          : null;
+    }
+  }
   return {
     ...decision,
     matchedRuleIds: decision.matchedRules.map((rule) => rule.id),
@@ -130,14 +133,7 @@ export async function getRunApprovalTool(
   };
   if (snapshot?.tools === undefined) return current;
   const snapshotTool = snapshot.tools.find((tool) => tool.enabled && tool.name === toolName);
-  if (!snapshotTool) return null;
-  return snapshotTool.id === current.id &&
-    snapshotTool.method === current.method &&
-    snapshotTool.pathTemplate === current.pathTemplate &&
-    snapshotTool.approvalMode === current.approvalMode &&
-    snapshotTool.paramsIn === current.paramsIn
-    ? current
-    : null;
+  return snapshotTool && sameApprovalToolSpec(snapshotTool, current) ? current : null;
 }
 
 export function recheckRunApproval(log: RequestContext['log']): repo.runs.RecheckApproval {

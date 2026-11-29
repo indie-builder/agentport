@@ -15,21 +15,26 @@ const EXPORT_CASE_LIMIT = 500;
 const EXPORT_RESULT_LIMIT = 500;
 const EXPORT_BYTE_LIMIT = 1024 * 1024;
 
+function jsonExportResponse(filename: string, payload: unknown, limitMessage: string): Response {
+  const body = JSON.stringify(payload, null, 2);
+  if (Buffer.byteLength(body, 'utf8') > EXPORT_BYTE_LIMIT) fail('CONFLICT', limitMessage);
+  return attachmentResponse(body, filename, 'application/json; charset=utf-8');
+}
+
 export function registerEvalHttp(app: Hono<HttpEnv>): void {
   app.get(
     '/api/eval/cases/export',
     access({ kind: 'permission', permissionId: 'eval.read' }),
     async (c) => {
       const context = requestContext(c);
-
       const parsed = evalCaseExportQuerySchema.safeParse(
         Object.fromEntries(new URL(context.request.url).searchParams),
       );
-      if (!parsed.success)
+      if (!parsed.success) {
         fail('INVALID_INPUT', parsed.error.issues[0]?.message ?? INVALID_REQUEST_FALLBACK_MESSAGE);
+      }
       const { agentId } = parsed.data;
       await authorizeObject(context, 'eval.read', { agentId }, AGENT_SELECTION_MISSING_MESSAGE);
-
       const cases = await context.db
         .select({
           name: schema.evalCases.name,
@@ -46,8 +51,8 @@ export function registerEvalHttp(app: Hono<HttpEnv>): void {
       if (cases.length > EXPORT_CASE_LIMIT) {
         fail('CONFLICT', `用例超过 ${EXPORT_CASE_LIMIT} 条，请拆分成多个数据集后导出`);
       }
-
-      const body = JSON.stringify(
+      return jsonExportResponse(
+        'eval-cases.json',
         {
           format: 'agentport/eval@1',
           exportedAt: new Date().toISOString(),
@@ -57,13 +62,8 @@ export function registerEvalHttp(app: Hono<HttpEnv>): void {
             ...(forbiddenTools === null ? {} : { forbiddenTools }),
           })),
         },
-        null,
-        2,
+        '导出内容超过 1 MiB，请拆分成多个数据集后导出',
       );
-      if (Buffer.byteLength(body, 'utf8') > EXPORT_BYTE_LIMIT) {
-        fail('CONFLICT', '导出内容超过 1 MiB，请拆分成多个数据集后导出');
-      }
-      return attachmentResponse(body, 'eval-cases.json', 'application/json; charset=utf-8');
     },
   );
 
@@ -72,9 +72,11 @@ export function registerEvalHttp(app: Hono<HttpEnv>): void {
     access({ kind: 'permission', permissionId: 'eval.read' }),
     async (c) => {
       const context = requestContext(c);
-
-      const id = c.req.param('id');
-      const detail = await repo.evalRepo.getRunDetail(context.db, id, EXPORT_RESULT_LIMIT + 1);
+      const detail = await repo.evalRepo.getRunDetail(
+        context.db,
+        c.req.param('id'),
+        EXPORT_RESULT_LIMIT + 1,
+      );
       if (!detail) fail('NOT_FOUND', EVAL_RUN_MISSING_MESSAGE);
       await authorizeObject(
         context,
@@ -88,8 +90,8 @@ export function registerEvalHttp(app: Hono<HttpEnv>): void {
       if (detail.results.length > EXPORT_RESULT_LIMIT) {
         fail('CONFLICT', `结果超过 ${EXPORT_RESULT_LIMIT} 条，请拆分为多次运行后再导出`);
       }
-
-      const body = JSON.stringify(
+      return jsonExportResponse(
+        'eval-result.json',
         evalRunExportSchema.parse({
           format: 'agentport/eval-run@1',
           exportedAt: new Date().toISOString(),
@@ -97,13 +99,8 @@ export function registerEvalHttp(app: Hono<HttpEnv>): void {
           evalRun: toEvalRun(detail.evalRun),
           results: detail.results,
         }),
-        null,
-        2,
+        '导出内容超过 1 MiB，请拆分为多次运行后再导出',
       );
-      if (Buffer.byteLength(body, 'utf8') > EXPORT_BYTE_LIMIT) {
-        fail('CONFLICT', '导出内容超过 1 MiB，请拆分为多次运行后再导出');
-      }
-      return attachmentResponse(body, 'eval-result.json', 'application/json; charset=utf-8');
     },
   );
 }

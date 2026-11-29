@@ -1,79 +1,45 @@
-import {
-  agentStatsSchema,
-  attentionSchema,
-  cursorPageSchema,
-  idParams,
-  pageQuerySchema,
-  retentionSettingsSchema,
-  retentionUpdateSchema,
-  scheduleInputSchema,
-  schedulePatchSchema,
-  scheduleRunSchema,
-  scheduleSchema,
-} from '@agentport/shared';
+import * as s from '@agentport/shared';
 import { z } from 'zod';
-import { contractProcedure } from './base.js';
-import { domainErrors } from './errors.js';
+import { get, put, reqId, scope } from './base.js';
 
 export const opsDaysQuerySchema = z.object({
   days: z.coerce.number().int().min(1).max(365).default(30),
 });
-
 export const scheduleRunsQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).max(50).default(20),
 });
 
+const schedules = scope({ prefix: '/schedules' });
+const schedule = schedules.with({ prefix: '/{id}', params: s.idParams });
+
 export const opsContract = {
-  attention: contractProcedure
-    .route({ method: 'GET', path: '/attention' })
-    .output(attentionSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'operations.read' } }),
-  retention: contractProcedure
-    .route({ method: 'GET', path: '/retention' })
-    .output(retentionSettingsSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'operations.read' } }),
-  updateRetention: contractProcedure
-    .route({ method: 'PUT', path: '/retention' })
-    .input(z.object({ body: retentionUpdateSchema }))
-    .output(retentionSettingsSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'operations.manage' } }),
+  attention: get('/attention', 'operations.read', s.attentionSchema),
+  retention: get('/retention', 'operations.read', s.retentionSettingsSchema),
+  updateRetention: put('/retention', 'operations.manage', s.retentionSettingsSchema, {
+    body: s.retentionUpdateSchema,
+  }),
   schedules: {
-    list: contractProcedure
-      .route({ method: 'GET', path: '/schedules' })
-      .input(z.object({ query: pageQuerySchema }))
-      .output(cursorPageSchema(scheduleSchema))
-      .meta({ access: { kind: 'permission', permissionId: 'schedules.read' } }),
-    create: contractProcedure
-      .route({ method: 'POST', path: '/schedules', successStatus: 201 })
-      .input(z.object({ body: scheduleInputSchema }))
-      .output(scheduleSchema)
-      .meta({ access: { kind: 'permission', permissionId: 'schedules.manage' } }),
-    update: contractProcedure
-      .errors(domainErrors('CONFLICT_STALE'))
-      .route({ method: 'PATCH', path: '/schedules/{id}' })
-      .input(z.object({ params: idParams, body: schedulePatchSchema }))
-      .output(scheduleSchema)
-      .meta({ access: { kind: 'permission', permissionId: 'schedules.manage' } }),
-    runs: contractProcedure
-      .route({ method: 'GET', path: '/schedules/{id}/runs' })
-      .input(z.object({ params: idParams, query: scheduleRunsQuerySchema }))
-      .output(z.array(scheduleRunSchema))
-      .meta({ access: { kind: 'permission', permissionId: 'schedules.read' } }),
-    retry: contractProcedure
-      .errors(domainErrors('CONFLICT'))
-      .route({ method: 'POST', path: '/schedules/{id}/runs/{runId}/retry', successStatus: 201 })
-      .input(z.object({ params: idParams.extend({ runId: z.string().min(1) }) }))
-      .output(scheduleRunSchema)
-      .meta({ access: { kind: 'permission', permissionId: 'schedules.manage' } }),
-    remove: contractProcedure
-      .route({ method: 'DELETE', path: '/schedules/{id}', successStatus: 204 })
-      .input(z.object({ params: idParams }))
-      .output(z.void())
-      .meta({ access: { kind: 'permission', permissionId: 'schedules.manage' } }),
+    list: schedules.get('', 'schedules.read', s.cursorPageSchema(s.scheduleSchema), {
+      query: s.pageQuerySchema,
+    }),
+    create: schedules.created('', 'schedules.manage', s.scheduleSchema, {
+      body: s.scheduleInputSchema,
+    }),
+    update: schedule.patch('', 'schedules.manage', s.scheduleSchema, {
+      errors: ['CONFLICT_STALE'],
+      body: s.schedulePatchSchema,
+    }),
+    runs: schedule.get('/runs', 'schedules.read', z.array(s.scheduleRunSchema), {
+      query: scheduleRunsQuerySchema,
+    }),
+    retry: schedule.created('/runs/{runId}/retry', 'schedules.manage', s.scheduleRunSchema, {
+      errors: ['CONFLICT'],
+      params: s.idParams.extend({ runId: reqId }),
+    }),
+    remove: schedule.delVoid('', 'schedules.manage'),
   },
-  agentStats: contractProcedure
-    .route({ method: 'GET', path: '/agents/{id}/stats' })
-    .input(z.object({ params: idParams, query: opsDaysQuerySchema }))
-    .output(agentStatsSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'agents.read' } }),
+  agentStats: get('/agents/{id}/stats', 'agents.read', s.agentStatsSchema, {
+    params: s.idParams,
+    query: opsDaysQuerySchema,
+  }),
 };

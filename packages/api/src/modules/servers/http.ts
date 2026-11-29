@@ -27,6 +27,27 @@ export type ServersHttpDependencies = AppContext & {
   invoker?: AgentInvoker;
 };
 
+type ApprovalRow = NonNullable<
+  Awaited<ReturnType<ReturnType<typeof createApprovalEvaluator>>>['approval']
+>;
+
+function approvalPayload(approval: ApprovalRow | null) {
+  if (approval === null) return { status: 'pending', approvalId: null, expiresAt: null };
+  const status =
+    approval.deniedAt !== null
+      ? 'denied'
+      : approval.approvedAt !== null
+        ? 'approved'
+        : approval.expiresAt !== null && approval.expiresAt.getTime() <= Date.now()
+          ? 'expired'
+          : 'pending';
+  return {
+    status,
+    approvalId: approval.id,
+    expiresAt: approval.expiresAt?.toISOString() ?? null,
+  };
+}
+
 export function registerServersHttp(app: Hono<HttpEnv>, deps: ServersHttpDependencies): void {
   app.on('POST', '/api/servers/import-file', requestBodyLimit(8 * 1024 * 1024));
   const invoker = deps.invoker ?? createInvoker(deps);
@@ -85,8 +106,9 @@ export function registerServersHttp(app: Hono<HttpEnv>, deps: ServersHttpDepende
       if (
         c.req.header('x-agentport-run-id') !== runId ||
         !(await validRunToken(context, runId, serverId, bearerToken(c.req.header('authorization'))))
-      )
+      ) {
         fail('UNAUTHORIZED', INVALID_BEARER_TOKEN_MESSAGE);
+      }
       if (
         !(await repo.runs.isRunActive(context.db, runId)) ||
         (await isRunCancelRequested(runId))
@@ -121,31 +143,6 @@ export function registerServersHttp(app: Hono<HttpEnv>, deps: ServersHttpDepende
         undefined,
         boundApprovalId,
       ).catch(evaluationFailed);
-      if (boundApprovalId !== undefined) {
-        if (decision.effectiveMode === 'deny') {
-          await auditToolPolicyDenial(context, {
-            runId,
-            serverId,
-            toolName,
-            matchedRuleIds: decision.matchedRuleIds,
-          });
-        }
-        const bound = decision.approval ?? null;
-        if (bound === null || decision.effectiveMode !== 'ask' || bound.id !== boundApprovalId)
-          fail('CONFLICT', APPROVAL_STALE_MESSAGE);
-        return c.json({
-          status:
-            bound.deniedAt !== null
-              ? 'denied'
-              : bound.approvedAt !== null
-                ? 'approved'
-                : bound.expiresAt !== null && bound.expiresAt.getTime() <= Date.now()
-                  ? 'expired'
-                  : 'pending',
-          approvalId: bound.id,
-          expiresAt: bound.expiresAt?.toISOString() ?? null,
-        });
-      }
       if (decision.effectiveMode === 'deny') {
         await auditToolPolicyDenial(context, {
           runId,
@@ -153,7 +150,16 @@ export function registerServersHttp(app: Hono<HttpEnv>, deps: ServersHttpDepende
           toolName,
           matchedRuleIds: decision.matchedRuleIds,
         });
-        return c.json({ status: 'denied', approvalId: null, expiresAt: null });
+        if (boundApprovalId === undefined) {
+          return c.json({ status: 'denied', approvalId: null, expiresAt: null });
+        }
+      }
+      if (boundApprovalId !== undefined) {
+        const bound = decision.approval ?? null;
+        if (bound === null || decision.effectiveMode !== 'ask' || bound.id !== boundApprovalId) {
+          fail('CONFLICT', APPROVAL_STALE_MESSAGE);
+        }
+        return c.json(approvalPayload(bound));
       }
       if (decision.effectiveMode === 'allow') {
         return c.json({ status: 'approved', approvalId: null, expiresAt: null });
@@ -173,21 +179,7 @@ export function registerServersHttp(app: Hono<HttpEnv>, deps: ServersHttpDepende
               decision,
             )
           : decision.approval;
-      if (approval === null)
-        return c.json({ status: 'pending', approvalId: null, expiresAt: null });
-      const status =
-        approval.deniedAt !== null
-          ? 'denied'
-          : approval.approvedAt !== null
-            ? 'approved'
-            : approval.expiresAt !== null && approval.expiresAt.getTime() <= Date.now()
-              ? 'expired'
-              : 'pending';
-      return c.json({
-        status,
-        approvalId: approval.id,
-        expiresAt: approval.expiresAt?.toISOString() ?? null,
-      });
+      return c.json(approvalPayload(approval));
     },
   );
   app.all(
@@ -199,9 +191,6 @@ export function registerServersHttp(app: Hono<HttpEnv>, deps: ServersHttpDepende
       boundary: 'mcp',
       reason: 'MCP endpoint uses bearer/run token',
     }),
-    async (c) => {
-      const context = c.get('context');
-      return serverMcpResponse(c.req.raw, context, c.req.param('serverId'));
-    },
+    async (c) => serverMcpResponse(c.req.raw, c.get('context'), c.req.param('serverId')),
   );
 }

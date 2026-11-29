@@ -20,11 +20,10 @@ import {
   notFound,
   VERSION_NOT_IN_DOCUMENT_MESSAGE,
 } from './shared.js';
+import { assignDocumentTags, requireActiveBase } from './version-staging.js';
 
 const URL_FETCH_TIMEOUT_MS = 20_000;
-
 const MAX_URL_BYTES = 32 * 1024 * 1024;
-
 const MANUAL_BODY_LIMIT = 2 * 1024 * 1024;
 
 const ACCEPTED_TYPES: Record<string, string> = {
@@ -46,11 +45,7 @@ function safeDecode(value: string): string {
   }
 }
 
-async function fetchSource(rawUrl: string): Promise<{
-  data: Buffer;
-  mimeType: string;
-  filename: string;
-}> {
+async function fetchSource(rawUrl: string) {
   let response: Response;
   try {
     response = await fetch(rawUrl, {
@@ -91,11 +86,9 @@ async function fetchSource(rawUrl: string): Promise<{
     onExceeded: () => fail('PAYLOAD_TOO_LARGE', '目标文件超过 32MiB 上限'),
   });
   if (data.length === 0) fail('UPSTREAM_FAILED', '目标地址返回空内容');
-  const path = new URL(rawUrl).pathname;
-  const rawName = basename(path);
+  const rawName = basename(new URL(rawUrl).pathname);
   const name = rawName.length > 0 && rawName !== '/' ? safeDecode(rawName) : 'index';
-  const filename = extname(name) === '' ? `${name}.${extension}` : name;
-  return { data, mimeType, filename };
+  return { data, mimeType, filename: extname(name) === '' ? `${name}.${extension}` : name };
 }
 
 async function manualDocument(deps: KnowledgeDeps, documentId: string) {
@@ -107,22 +100,17 @@ async function manualDocument(deps: KnowledgeDeps, documentId: string) {
   return document;
 }
 
-async function readVersionContent(
-  deps: KnowledgeDeps,
-  documentId: string,
-  versionId: string,
-): Promise<string | null> {
-  return Bun.file(knowledgeVersionMarkdownPath(deps.config.KNOWLEDGE_DIR, documentId, versionId))
+const readVersionContent = (deps: KnowledgeDeps, documentId: string, versionId: string) =>
+  Bun.file(knowledgeVersionMarkdownPath(deps.config.KNOWLEDGE_DIR, documentId, versionId))
     .text()
     .catch(() => null);
-}
 
-function pendingDraftVersion(
-  document: DocumentRow,
-  versions: NonNullable<Awaited<ReturnType<typeof repo.knowledge.listDocumentVersions>>>['items'],
-) {
+async function pendingDraftVersion(deps: KnowledgeDeps, document: DocumentRow) {
+  const versions = requireCursorPage(
+    await repo.knowledge.listDocumentVersions(deps.db, document.id, { limit: 200 }),
+  );
   return (
-    versions.find(
+    versions.items.find(
       (row) => row.metadata.publication === 'draft' && row.id !== document.currentVersionId,
     ) ?? null
   );
@@ -130,11 +118,10 @@ function pendingDraftVersion(
 
 export async function getManualDocument(deps: KnowledgeDeps, documentId: string) {
   const document = await manualDocument(deps, documentId);
-  const pendingJobId = await repo.knowledge.findActiveIngestJobId(deps.db, document.id);
-  const versions = requireCursorPage(
-    await repo.knowledge.listDocumentVersions(deps.db, document.id, { limit: 200 }),
-  );
-  const draft = pendingDraftVersion(document, versions.items);
+  const [pendingJobId, draft] = await Promise.all([
+    repo.knowledge.findActiveIngestJobId(deps.db, document.id),
+    pendingDraftVersion(deps, document),
+  ]);
   if (draft) {
     const content = await readVersionContent(deps, document.id, draft.id);
     if (content === null) throw new AppError('NOT_FOUND', '草稿正文缺失，请重新保存');
@@ -162,10 +149,7 @@ export async function saveManualDraft(
   const base = await repo.knowledge.getBase(deps.db, document.baseId);
   if (!base) notFound('知识库');
   assertBodyBytes(body.content, MANUAL_BODY_LIMIT);
-  const versions = requireCursorPage(
-    await repo.knowledge.listDocumentVersions(deps.db, document.id, { limit: 200 }),
-  );
-  const draft = pendingDraftVersion(document, versions.items);
+  const draft = await pendingDraftVersion(deps, document);
   const editableVersionId = draft?.id ?? document.currentVersionId;
   if (!editableVersionId || body.expectedVersionId !== editableVersionId) {
     throw new AppError('CONFLICT_STALE', '正文已被修改，请刷新后重试');
@@ -204,10 +188,6 @@ export async function saveManualDraft(
   return { documentId: document.id, jobId: job.id };
 }
 
-async function tagNames(deps: KnowledgeDeps, documentId: string): Promise<string[]> {
-  return (await repo.knowledge.getDocumentTagNames(deps.db, [documentId])).get(documentId) ?? [];
-}
-
 export async function publishManualDocument(
   deps: KnowledgeDeps,
   documentId: string,
@@ -226,11 +206,13 @@ export async function publishManualDocument(
   const published =
     row.status === 'ready' && row.disabledReason === null
       ? row
-      : await repo.knowledge.updateDocument(deps.db, row.id, {
+      : ((await repo.knowledge.updateDocument(deps.db, row.id, {
           status: 'ready',
           disabledReason: null,
-        });
-  return documentWire(published ?? row, await tagNames(deps, published?.id ?? row.id));
+        })) ?? row);
+  const tags =
+    (await repo.knowledge.getDocumentTagNames(deps.db, [published.id])).get(published.id) ?? [];
+  return documentWire(published, tags);
 }
 
 async function importDocument(
@@ -265,14 +247,8 @@ async function importDocument(
   let jobId: string;
   try {
     await repo.knowledge.updateDocument(deps.db, document.id, { contentHash: sha });
-    if (input.tags.length > 0) {
-      const rows = await repo.knowledge.upsertTags(deps.db, input.baseId, input.tags);
-      await repo.knowledge.setDocumentTags(
-        deps.db,
-        document.id,
-        rows.map((tag) => tag.id),
-      );
-    }
+    if (input.tags.length > 0)
+      await assignDocumentTags(deps.db, input.baseId, document.id, input.tags);
     const job = await enqueue(
       deps,
       {
@@ -310,24 +286,12 @@ async function importDocument(
   return { documentId: document.id, jobId };
 }
 
-async function loadActiveBase(deps: KnowledgeDeps, id: string) {
-  const base = await repo.knowledge.getBase(deps.db, id);
-  if (!base) notFound('知识库');
-  if (base.status !== 'active') throw new AppError('CONFLICT', '知识库已禁用，启用后再导入');
-  return base;
-}
-
 export async function createManualDocument(
   deps: KnowledgeDeps,
   id: string,
-  body: {
-    title: string;
-    content: string;
-    folderId: string | null;
-    tags: string[];
-  },
+  body: { title: string; content: string; folderId: string | null; tags: string[] },
 ) {
-  const base = await loadActiveBase(deps, id);
+  const base = await requireActiveBase(deps, id, '知识库已禁用，启用后再导入');
   await assertFolderInBase(deps, base.id, body.folderId);
   assertBodyBytes(body.content, MANUAL_BODY_LIMIT);
   return importDocument(deps, {
@@ -349,7 +313,7 @@ export async function createUrlDocument(
   id: string,
   body: { url: string; title?: string | undefined; folderId: string | null },
 ) {
-  const base = await loadActiveBase(deps, id);
+  const base = await requireActiveBase(deps, id, '知识库已禁用，启用后再导入');
   await assertFolderInBase(deps, base.id, body.folderId);
   const sourceUrl = new URL(body.url).href;
   await assertSafeUrl(sourceUrl, deps.config.NODE_ENV);

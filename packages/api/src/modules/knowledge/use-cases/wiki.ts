@@ -3,47 +3,27 @@ import { type Database, repo, schema } from '@agentport/db';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { z } from 'zod';
-import { type PageQuery, pageOptions, requireCursorPage } from '../../../http/pagination.js';
+import { type PageQuery, pageOptions } from '../../../http/pagination.js';
+import { mapCursorPage } from '../../../http/route-helpers.js';
 import { createJob, enqueueKnowledgeJobAfterCommit, storeBlob } from '../service.js';
+import { toWikiPage, toWikiVersion } from './mappers.js';
 import { type KnowledgeDeps, notFound } from './shared.js';
 
 const VERSION_NOT_IN_PAGE = '版本不存在或不属于该页面';
+const WIKI_LINK_PATTERN = /\[\[([^[\]]+)\]\]/g;
+const WIKI_GRAPH_NODE_LIMIT = 300;
 
 type WikiPageRow = typeof schema.knowledgeWikiPages.$inferSelect;
-
-function toWikiPage(row: WikiPageRow) {
-  return {
-    id: row.id,
-    baseId: row.baseId,
-    slug: row.slug,
-    title: row.title,
-    parentId: row.parentId,
-    position: row.position,
-    status: row.status,
-    currentVersionId: row.currentVersionId,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  };
-}
-
-function toWikiVersion(row: typeof schema.knowledgeWikiVersions.$inferSelect) {
-  return {
-    id: row.id,
-    pageId: row.pageId,
-    version: row.version,
-    markdown: row.markdown,
-    sourceChunkIds: row.sourceChunkIds,
-    model: row.model,
-    generatedBy: row.generatedBy,
-    createdAt: row.createdAt.toISOString(),
-  };
-}
-
-const WIKI_LINK_PATTERN = /\[\[([^[\]]+)\]\]/g;
 
 interface WikiLinkToken {
   slug: string;
   anchor: string | null;
+}
+
+interface MarkdownNode {
+  type: string;
+  value?: string | undefined;
+  children?: MarkdownNode[] | undefined;
 }
 
 function parseWikiLinkToken(raw: string): WikiLinkToken | null {
@@ -54,12 +34,6 @@ function parseWikiLinkToken(raw: string): WikiLinkToken | null {
   if (slug.length === 0) return null;
   const anchor = anchorParts.join('#').trim();
   return { slug, anchor: anchor.length > 0 ? anchor : null };
-}
-
-interface MarkdownNode {
-  type: string;
-  value?: string | undefined;
-  children?: MarkdownNode[] | undefined;
 }
 
 function extractWikiLinks(markdown: string): WikiLinkToken[] {
@@ -91,13 +65,7 @@ const pageMarkdownRowSchema = z.object({
   markdown: z.string().nullable(),
 });
 
-type PageMarkdownRow = z.infer<typeof pageMarkdownRowSchema>;
-
-async function latestPageMarkdowns(
-  db: Database,
-  baseId: string,
-  limit?: number,
-): Promise<PageMarkdownRow[]> {
+async function latestPageMarkdowns(db: Database, baseId: string, limit?: number) {
   const result = await db.execute<{
     id: string;
     slug: string;
@@ -120,67 +88,39 @@ async function latestPageMarkdowns(
   return z.array(pageMarkdownRowSchema).parse(result);
 }
 
-async function latestWikiVersion(
-  db: Database,
-  pageId: string,
-): Promise<typeof schema.knowledgeWikiVersions.$inferSelect | null> {
-  const [row] = await db
-    .select()
-    .from(schema.knowledgeWikiVersions)
-    .where(eq(schema.knowledgeWikiVersions.pageId, pageId))
-    .orderBy(desc(schema.knowledgeWikiVersions.version))
-    .limit(1);
-  return row ?? null;
+async function requireWikiPage(db: Database, pageId: string) {
+  const page = await repo.knowledge.getWikiPage(db, pageId);
+  if (!page) notFound('Wiki 页面');
+  return page;
 }
 
-type PreparedWikiIndex = {
-  versionId: string;
-  sizeBytes: number;
-  input: {
-    blobSha256: string;
-    filename: string;
-    mimeType: string;
-    expectedCurrentVersionId: string | null;
-  };
-};
-
-async function prepareWikiIndex(
-  deps: KnowledgeDeps,
-  page: WikiPageRow,
-  versionId: string,
-): Promise<PreparedWikiIndex | null> {
-  const [version] = await deps.db
+async function findWikiVersion(db: Database, pageId: string, versionId: string) {
+  const [row] = await db
     .select()
     .from(schema.knowledgeWikiVersions)
     .where(
       and(
         eq(schema.knowledgeWikiVersions.id, versionId),
-        eq(schema.knowledgeWikiVersions.pageId, page.id),
+        eq(schema.knowledgeWikiVersions.pageId, pageId),
       ),
     )
     .limit(1);
-  if (!version) return null;
-  const data = Buffer.from(version.markdown, 'utf8');
-  const sha = await storeBlob(deps.config.KNOWLEDGE_DIR, data);
-  return {
-    versionId: version.id,
-    sizeBytes: data.length,
-    input: {
-      blobSha256: sha,
-      filename: `${page.slug}.md`,
-      mimeType: 'text/markdown',
-      expectedCurrentVersionId: null,
-    },
-  };
+  return row ?? null;
 }
 
 async function publishWithWikiIndex(
   deps: KnowledgeDeps,
   page: WikiPageRow,
-  prepared: PreparedWikiIndex,
+  versionId: string,
 ): Promise<WikiPageRow | null> {
+  const version = await findWikiVersion(deps.db, page.id, versionId);
+  if (!version) return null;
+  const data = Buffer.from(version.markdown, 'utf8');
+  const sha = await storeBlob(deps.config.KNOWLEDGE_DIR, data);
+  const filename = `${page.slug}.md`;
+
   const committed = await deps.db.transaction(async (tx) => {
-    const updated = await repo.knowledge.publishWikiVersionTx(tx, page.id, prepared.versionId);
+    const updated = await repo.knowledge.publishWikiVersionTx(tx, page.id, version.id);
     if (!updated) return null;
     const [existing] = await tx
       .select()
@@ -196,8 +136,8 @@ async function publishWithWikiIndex(
     const metadata = {
       ...(existing?.metadata ?? {}),
       wikiPageId: page.id,
-      wikiVersionId: prepared.versionId,
-      originalFilename: prepared.input.filename,
+      wikiVersionId: version.id,
+      originalFilename: filename,
     };
     let document: Awaited<ReturnType<typeof repo.knowledge.createDocument>>;
     if (existing) {
@@ -217,7 +157,7 @@ async function publishWithWikiIndex(
         sourceUrl: null,
         sourcePath: null,
         mimeType: 'text/markdown',
-        sizeBytes: prepared.sizeBytes,
+        sizeBytes: data.length,
         contentKind: 'wiki',
         metadata,
       });
@@ -230,10 +170,12 @@ async function publishWithWikiIndex(
         documentId: document.id,
         publish: 'automatic',
         input: {
-          ...prepared.input,
+          blobSha256: sha,
+          filename,
+          mimeType: 'text/markdown',
           expectedCurrentVersionId: document.currentVersionId,
         },
-        versionMetadata: { wikiPageId: page.id, wikiVersionId: prepared.versionId },
+        versionMetadata: { wikiPageId: page.id, wikiVersionId: version.id },
       },
     });
     return { page: updated, jobId: job.id };
@@ -246,10 +188,10 @@ async function publishWithWikiIndex(
 
 export async function listWikiPages(deps: KnowledgeDeps, id: string, query: PageQuery) {
   if (!(await repo.knowledge.getBase(deps.db, id))) notFound('知识库');
-  const page = requireCursorPage(
+  return mapCursorPage(
     await repo.knowledge.listWikiPages(deps.db, id, pageOptions(query)),
+    toWikiPage,
   );
-  return { items: page.items.map(toWikiPage), nextCursor: page.nextCursor };
 }
 
 export async function createWikiPage(
@@ -275,16 +217,12 @@ export async function createWikiPage(
 }
 
 export async function getWikiPage(deps: KnowledgeDeps, pageId: string, query: PageQuery) {
-  const page = await repo.knowledge.getWikiPage(deps.db, pageId);
-  if (!page) notFound('Wiki 页面');
-  const versions = requireCursorPage(
+  const page = await requireWikiPage(deps.db, pageId);
+  const versions = mapCursorPage(
     await repo.knowledge.listWikiVersions(deps.db, page.id, pageOptions(query)),
+    toWikiVersion,
   );
-  return {
-    ...toWikiPage(page),
-    versions: versions.items.map(toWikiVersion),
-    nextCursor: versions.nextCursor,
-  };
+  return { ...toWikiPage(page), versions: versions.items, nextCursor: versions.nextCursor };
 }
 
 export async function updateWikiPage(
@@ -298,8 +236,7 @@ export async function updateWikiPage(
     expectedVersion?: string | null | undefined;
   },
 ) {
-  const page = await repo.knowledge.getWikiPage(deps.db, pageId);
-  if (!page) notFound('Wiki 页面');
+  const page = await requireWikiPage(deps.db, pageId);
   const structure = {
     ...(body.title === undefined ? {} : { title: body.title }),
     ...(body.parentId === undefined ? {} : { parentId: body.parentId }),
@@ -307,7 +244,12 @@ export async function updateWikiPage(
   };
   const hasStructure = Object.keys(structure).length > 0;
   if (body.markdown !== undefined) {
-    const previous = await latestWikiVersion(deps.db, page.id);
+    const [previous] = await deps.db
+      .select()
+      .from(schema.knowledgeWikiVersions)
+      .where(eq(schema.knowledgeWikiVersions.pageId, page.id))
+      .orderBy(desc(schema.knowledgeWikiVersions.version))
+      .limit(1);
     await repo.knowledge.saveWikiDraft(deps.db, page.id, {
       markdown: body.markdown,
       sourceChunkIds: previous?.sourceChunkIds ?? [],
@@ -322,9 +264,7 @@ export async function updateWikiPage(
       ...(body.expectedVersion === undefined ? {} : { expectedVersionId: body.expectedVersion }),
     });
   }
-  const updated = await repo.knowledge.getWikiPage(deps.db, page.id);
-  if (!updated) notFound('Wiki 页面');
-  return toWikiPage(updated);
+  return toWikiPage(await requireWikiPage(deps.db, page.id));
 }
 
 export async function generateWiki(
@@ -332,8 +272,7 @@ export async function generateWiki(
   pageId: string,
   body: { instruction?: string | undefined; sourceDocumentIds?: string[] | undefined },
 ) {
-  const page = await repo.knowledge.getWikiPage(deps.db, pageId);
-  if (!page) notFound('Wiki 页面');
+  const page = await requireWikiPage(deps.db, pageId);
   const job = await createJob(deps.db, {
     baseId: page.baseId,
     documentId: null,
@@ -352,17 +291,15 @@ export async function generateWiki(
 }
 
 export async function listWikiVersions(deps: KnowledgeDeps, pageId: string, query: PageQuery) {
-  const page = await repo.knowledge.getWikiPage(deps.db, pageId);
-  if (!page) notFound('Wiki 页面');
-  const versions = requireCursorPage(
+  const page = await requireWikiPage(deps.db, pageId);
+  return mapCursorPage(
     await repo.knowledge.listWikiVersions(deps.db, page.id, pageOptions(query)),
+    toWikiVersion,
   );
-  return { items: versions.items.map(toWikiVersion), nextCursor: versions.nextCursor };
 }
 
 export async function wikiLinks(deps: KnowledgeDeps, pageId: string) {
-  const page = await repo.knowledge.getWikiPage(deps.db, pageId);
-  if (!page) notFound('Wiki 页面');
+  const page = await requireWikiPage(deps.db, pageId);
   const rows = await latestPageMarkdowns(deps.db, page.baseId);
   const bySlug = new Map(rows.map((row) => [row.slug.toLowerCase(), row.id]));
   const current = rows.find((row) => row.id === page.id);
@@ -370,16 +307,15 @@ export async function wikiLinks(deps: KnowledgeDeps, pageId: string) {
     targetPageId: bySlug.get(link.slug) ?? null,
     anchor: link.anchor,
   }));
-  const incoming = rows.flatMap((row) => {
-    if (row.id === page.id || !row.markdown) return [];
-    return extractWikiLinks(row.markdown).flatMap((link) =>
-      bySlug.get(link.slug) === page.id ? [{ sourcePageId: row.id, anchor: link.anchor }] : [],
-    );
-  });
+  const incoming = rows.flatMap((row) =>
+    row.id === page.id || !row.markdown
+      ? []
+      : extractWikiLinks(row.markdown).flatMap((link) =>
+          bySlug.get(link.slug) === page.id ? [{ sourcePageId: row.id, anchor: link.anchor }] : [],
+        ),
+  );
   return { outgoing, incoming };
 }
-
-const WIKI_GRAPH_NODE_LIMIT = 300;
 
 export async function wikiGraph(deps: KnowledgeDeps, baseId: string) {
   if (!(await repo.knowledge.getBase(deps.db, baseId))) notFound('知识库');
@@ -391,12 +327,11 @@ export async function wikiGraph(deps: KnowledgeDeps, baseId: string) {
     if (!row.markdown) continue;
     for (const link of extractWikiLinks(row.markdown)) {
       const to = bySlug.get(link.slug);
-      if (!to || to === row.id) continue;
-      edges.set(`${row.id}:${to}`, { from: row.id, to });
+      if (to && to !== row.id) edges.set(`${row.id}:${to}`, { from: row.id, to });
     }
   }
   return {
-    nodes: visible.map((row) => ({ id: row.id, slug: row.slug, title: row.title })),
+    nodes: visible.map(({ id, slug, title }) => ({ id, slug, title })),
     edges: [...edges.values()],
     truncated: rows.length > WIKI_GRAPH_NODE_LIMIT,
   };
@@ -407,8 +342,7 @@ export async function wikiDiff(
   pageId: string,
   query: { fromVersionId: string; toVersionId: string },
 ) {
-  const page = await repo.knowledge.getWikiPage(deps.db, pageId);
-  if (!page) notFound('Wiki 页面');
+  const page = await requireWikiPage(deps.db, pageId);
   const diff = await repo.knowledge.getWikiVersionDiff(
     deps.db,
     page.id,
@@ -420,28 +354,15 @@ export async function wikiDiff(
 }
 
 export async function publishWiki(deps: KnowledgeDeps, pageId: string, versionId: string) {
-  const page = await repo.knowledge.getWikiPage(deps.db, pageId);
-  if (!page) notFound('Wiki 页面');
-  const prepared = await prepareWikiIndex(deps, page, versionId);
-  if (!prepared) throw new AppError('NOT_FOUND', VERSION_NOT_IN_PAGE);
-  const updated = await publishWithWikiIndex(deps, page, prepared);
+  const page = await requireWikiPage(deps.db, pageId);
+  const updated = await publishWithWikiIndex(deps, page, versionId);
   if (!updated) throw new AppError('NOT_FOUND', VERSION_NOT_IN_PAGE);
   return toWikiPage(updated);
 }
 
 export async function rollbackWiki(deps: KnowledgeDeps, pageId: string, versionId: string) {
-  const page = await repo.knowledge.getWikiPage(deps.db, pageId);
-  if (!page) notFound('Wiki 页面');
-  const [source] = await deps.db
-    .select()
-    .from(schema.knowledgeWikiVersions)
-    .where(
-      and(
-        eq(schema.knowledgeWikiVersions.id, versionId),
-        eq(schema.knowledgeWikiVersions.pageId, page.id),
-      ),
-    )
-    .limit(1);
+  const page = await requireWikiPage(deps.db, pageId);
+  const source = await findWikiVersion(deps.db, page.id, versionId);
   if (!source) throw new AppError('NOT_FOUND', VERSION_NOT_IN_PAGE);
   const draft = await repo.knowledge.saveWikiDraft(deps.db, page.id, {
     markdown: source.markdown,
@@ -450,9 +371,7 @@ export async function rollbackWiki(deps: KnowledgeDeps, pageId: string, versionI
     generatedBy: source.generatedBy,
   });
   if (!draft) notFound('Wiki 页面');
-  const prepared = await prepareWikiIndex(deps, page, draft.id);
-  if (!prepared) throw new AppError('NOT_FOUND', VERSION_NOT_IN_PAGE);
-  const published = await publishWithWikiIndex(deps, page, prepared);
+  const published = await publishWithWikiIndex(deps, page, draft.id);
   if (!published) notFound('Wiki 页面');
   return toWikiVersion(draft);
 }

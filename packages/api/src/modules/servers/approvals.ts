@@ -5,6 +5,17 @@ import { isRunCancelRequested, publishChannelEventSafely } from '../../queue/pro
 import { evaluateLockedApproval, getRunApprovalTool } from '../runs/approval-policy.js';
 import { summarizeToolArguments } from '../runs/tool-arguments.js';
 
+function notifyApproval(
+  app: AppContext,
+  input: Parameters<typeof repo.notifications.createNotification>[1],
+  meta: Record<string, unknown>,
+  logMessage: string,
+) {
+  return repo.notifications
+    .createNotification(app.db, input)
+    .catch((err: unknown) => app.log.warn({ err, ...meta }, logMessage));
+}
+
 export async function requestToolApproval(
   app: AppContext,
   runId: string,
@@ -20,8 +31,9 @@ export async function requestToolApproval(
     const tool = await getRunApprovalTool(tx, runId, serverId, toolName);
     if (tool === null) return null;
     const decision = await evaluateLockedApproval(tx, runId, serverId, tool);
-    if (decision?.effectiveMode !== 'ask' || decision.decisionHash !== expected.decisionHash)
+    if (decision?.effectiveMode !== 'ask' || decision.decisionHash !== expected.decisionHash) {
       return null;
+    }
     const approval = await repo.runs.requestApproval(tx, {
       runId,
       serverId,
@@ -59,18 +71,19 @@ export async function requestToolApproval(
       return null;
     });
     if (recipient !== null) {
-      await repo.notifications
-        .createNotification(app.db, {
+      await notifyApproval(
+        app,
+        {
           businessId: recipient,
           kind: 'approval',
           title: '工具调用等待审批',
           body: `工具 ${approval.toolName} 正在等待你的批准`,
           link: `/runs/${runId}`,
           sourceId: `approval:${runId}:${approval.id}`,
-        })
-        .catch((err: unknown) => {
-          app.log.warn({ err, runId, approvalId: approval.id }, 'approval notification failed');
-        });
+        },
+        { runId, approvalId: approval.id },
+        'approval notification failed',
+      );
     }
     return approval;
   }
@@ -85,21 +98,19 @@ export async function requestToolApproval(
     });
   await Promise.all(
     approvers.map((businessId) =>
-      repo.notifications
-        .createNotification(app.db, {
+      notifyApproval(
+        app,
+        {
           businessId,
           kind: 'approval',
           title: '频道工具调用等待审批',
           body: `工具 ${approval.toolName} 正在等待你批准`,
           link: `/channels/${approval.channelId}`,
           sourceId: `channel-approval:${approval.id}`,
-        })
-        .catch((err: unknown) => {
-          app.log.warn(
-            { err, businessId, approvalId: approval.id },
-            'channel approval notification failed',
-          );
-        }),
+        },
+        { businessId, approvalId: approval.id },
+        'channel approval notification failed',
+      ),
     ),
   );
   await publishChannelEventSafely(

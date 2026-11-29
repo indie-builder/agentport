@@ -1,107 +1,59 @@
-import {
-  contentPolicyActionSchema,
-  contentPolicyCreateSchema,
-  contentPolicySchema,
-  contentPolicyUpdateSchema,
-  cursorPageSchema,
-  idParams,
-  pageQuerySchema,
-  policyApprovalDecisionSchema,
-  policyApprovalSchema,
-  policyApprovalStatusSchema,
-  policyEventSchema,
-  policySourceKindSchema,
-  toolApprovalPolicyCreateSchema,
-  toolApprovalPolicySchema,
-  toolApprovalPolicyUpdateSchema,
-  violationCaseSchema,
-  violationCaseStatusSchema,
-  violationCaseUpdateSchema,
-} from '@agentport/shared';
+import * as s from '@agentport/shared';
 import { z } from 'zod';
-import { contractProcedure } from './base.js';
-import { domainErrors } from './errors.js';
+import { scope } from './base.js';
 
-const read = contractProcedure.meta({
-  access: { kind: 'permission', permissionId: 'security.read' },
-});
-const manage = contractProcedure.meta({
-  access: { kind: 'permission', permissionId: 'security.manage' },
-});
-
-const eventListQuery = pageQuerySchema.extend({
-  sourceKind: policySourceKindSchema.optional(),
-  action: contentPolicyActionSchema.optional(),
-});
-
-const approvalListQuery = pageQuerySchema.extend({
-  status: policyApprovalStatusSchema.default('pending'),
-});
-
-const violationListQuery = pageQuerySchema.extend({
-  status: violationCaseStatusSchema.optional(),
-});
+const sec = scope({ prefix: '/security' });
+const read = sec.access('security.read');
+const manage = sec.access('security.manage');
 
 export const securityContract = {
   policies: {
-    list: read
-      .route({ method: 'GET', path: '/security/policies' })
-      .output(z.array(contentPolicySchema)),
-    create: manage
-      .route({ method: 'POST', path: '/security/policies', successStatus: 201 })
-      .input(z.object({ body: contentPolicyCreateSchema }))
-      .output(contentPolicySchema),
-    update: manage
-      .route({ method: 'PATCH', path: '/security/policies/{id}' })
-      .input(z.object({ params: idParams, body: contentPolicyUpdateSchema }))
-      .output(contentPolicySchema),
-    remove: manage
-      .route({ method: 'DELETE', path: '/security/policies/{id}', successStatus: 204 })
-      .input(z.object({ params: idParams }))
-      .output(z.void()),
+    list: read.get('/policies', z.array(s.contentPolicySchema)),
+    create: manage.created('/policies', s.contentPolicySchema, {
+      body: s.contentPolicyCreateSchema,
+    }),
+    update: manage.patch('/policies/{id}', s.contentPolicySchema, {
+      params: s.idParams,
+      body: s.contentPolicyUpdateSchema,
+    }),
+    remove: manage.delVoid('/policies/{id}', { params: s.idParams }),
   },
   events: {
-    list: read
-      .route({ method: 'GET', path: '/security/events' })
-      .input(z.object({ query: eventListQuery }))
-      .output(cursorPageSchema(policyEventSchema)),
+    list: read.get('/events', s.cursorPageSchema(s.policyEventSchema), {
+      query: s.pageQuerySchema.extend({
+        sourceKind: s.policySourceKindSchema.optional(),
+        action: s.contentPolicyActionSchema.optional(),
+      }),
+    }),
   },
   approvals: {
-    list: read
-      .route({ method: 'GET', path: '/security/approvals' })
-      .input(z.object({ query: approvalListQuery }))
-      .output(cursorPageSchema(policyApprovalSchema)),
-    decide: manage
-      .errors(domainErrors('CONFLICT'))
-      .route({ method: 'POST', path: '/security/approvals/{id}/decision' })
-      .input(z.object({ params: idParams, body: policyApprovalDecisionSchema }))
-      .output(policyApprovalSchema),
+    list: read.get('/approvals', s.cursorPageSchema(s.policyApprovalSchema), {
+      query: s.pageQuerySchema.extend({ status: s.policyApprovalStatusSchema.default('pending') }),
+    }),
+    decide: manage.post('/approvals/{id}/decision', s.policyApprovalSchema, {
+      errors: ['CONFLICT'],
+      params: s.idParams,
+      body: s.policyApprovalDecisionSchema,
+    }),
   },
   violations: {
-    list: read
-      .route({ method: 'GET', path: '/security/violations' })
-      .input(z.object({ query: violationListQuery }))
-      .output(cursorPageSchema(violationCaseSchema)),
-    update: manage
-      .route({ method: 'PATCH', path: '/security/violations/{id}' })
-      .input(z.object({ params: idParams, body: violationCaseUpdateSchema }))
-      .output(violationCaseSchema),
+    list: read.get('/violations', s.cursorPageSchema(s.violationCaseSchema), {
+      query: s.pageQuerySchema.extend({ status: s.violationCaseStatusSchema.optional() }),
+    }),
+    update: manage.patch('/violations/{id}', s.violationCaseSchema, {
+      params: s.idParams,
+      body: s.violationCaseUpdateSchema,
+    }),
   },
   toolPolicies: {
-    list: read
-      .route({ method: 'GET', path: '/security/tool-policies' })
-      .output(z.array(toolApprovalPolicySchema)),
-    create: manage
-      .route({ method: 'POST', path: '/security/tool-policies', successStatus: 201 })
-      .input(z.object({ body: toolApprovalPolicyCreateSchema }))
-      .output(toolApprovalPolicySchema),
-    update: manage
-      .route({ method: 'PATCH', path: '/security/tool-policies/{id}' })
-      .input(z.object({ params: idParams, body: toolApprovalPolicyUpdateSchema }))
-      .output(toolApprovalPolicySchema),
-    remove: manage
-      .route({ method: 'DELETE', path: '/security/tool-policies/{id}', successStatus: 204 })
-      .input(z.object({ params: idParams }))
-      .output(z.void()),
+    list: read.get('/tool-policies', z.array(s.toolApprovalPolicySchema)),
+    create: manage.created('/tool-policies', s.toolApprovalPolicySchema, {
+      body: s.toolApprovalPolicyCreateSchema,
+    }),
+    update: manage.patch('/tool-policies/{id}', s.toolApprovalPolicySchema, {
+      params: s.idParams,
+      body: s.toolApprovalPolicyUpdateSchema,
+    }),
+    remove: manage.delVoid('/tool-policies/{id}', { params: s.idParams }),
   },
 };

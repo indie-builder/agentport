@@ -43,7 +43,8 @@ export function invalid(message: string, path?: string): never {
 }
 
 export const PACKAGE_PATH_SEGMENT_MESSAGE = '包内路径不能包含空段、. 或 ..';
-export const ZIP_CORRUPT_MESSAGE = 'ZIP 内容损坏，无法解压';
+const ZIP_CORRUPT_MESSAGE = 'ZIP 内容损坏，无法解压';
+const ZIP_EMPTY_MESSAGE = 'ZIP 包是空的';
 const ZIP_CONTENT_TYPE_MESSAGE = '不支持的 Content-Type，请使用 application/zip';
 
 export function assertPackagePath(path: string): void {
@@ -264,7 +265,7 @@ async function readCentralDirectory(
   if (entriesOnDisk !== entries) {
     invalid('ZIP 条目数不一致，包可能被截断或损坏');
   }
-  if (entries === 0) invalid('ZIP 包是空的');
+  if (entries === 0) invalid(ZIP_EMPTY_MESSAGE);
   if (entries > limits.maxEntries) {
     invalid(`ZIP 包内文件数超过 ${limits.maxEntries} 个`);
   }
@@ -413,7 +414,7 @@ function unixAttributes(executable: boolean): { os: number; attrs: number } {
   };
 }
 
-export function encodePackageEntries(
+function encodePackageEntries(
   files: ReadonlyArray<{ path: string; content: string; executable: boolean }>,
 ): Buffer {
   const entries: Record<string, [Uint8Array, { os: number; attrs: number }]> = {};
@@ -431,7 +432,7 @@ export function encodePackage(files: Record<string, string>): Buffer {
   );
 }
 
-export async function inspectZipEntries(
+async function inspectZipEntries(
   data: Buffer,
   limits: ZipReadLimits = AGENT_PACKAGE_LIMITS,
 ): Promise<
@@ -493,19 +494,110 @@ export async function decodePackage(data: Buffer): Promise<Map<string, string>> 
   );
 }
 
-export async function readZipUpload(
-  request: Request,
-  fallbackMessage: string,
-): Promise<Map<string, { content: string; executable: boolean }>> {
+export function assertZipContentType(request: Request): void {
   if (
     request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/zip'
   ) {
     fail('UNSUPPORTED_MEDIA_TYPE', ZIP_CONTENT_TYPE_MESSAGE);
   }
+}
+
+export interface ZipArchiveReadOptions extends ZipReadLimits {
+  maxArchiveBytes?: number | undefined;
+}
+
+export async function readZipArchive(
+  bytes: Uint8Array,
+  limits: ZipArchiveReadOptions = AGENT_PACKAGE_LIMITS,
+): Promise<Map<string, ZipFileEntry>> {
+  const data = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes);
+  if (data.length === 0) invalid(ZIP_EMPTY_MESSAGE);
+  if (limits.maxArchiveBytes !== undefined && data.length > limits.maxArchiveBytes) {
+    fail('PAYLOAD_TOO_LARGE', `ZIP 包超过 ${limits.maxArchiveBytes} 字节`);
+  }
   try {
-    return await decodePackageEntries(Buffer.from(await request.arrayBuffer()));
+    return await decodeZipEntries(data, limits);
   } catch (error) {
     if (isAppError(error)) throw error;
-    fail('INVALID_INPUT', error instanceof Error ? error.message : fallbackMessage);
+    invalid(ZIP_CORRUPT_MESSAGE);
   }
+}
+
+export interface ZipArchiveWriteEntry {
+  path: string;
+  data: string | Uint8Array;
+  executable?: boolean | undefined;
+}
+
+export interface ZipArchiveWriteLimits {
+  maxEntries?: number | undefined;
+  maxEntryBytes?: number | undefined;
+  maxUncompressedBytes?: number | undefined;
+  maxArchiveBytes?: number | undefined;
+  verify?: boolean | undefined;
+}
+
+function normalizeWriteEntries(
+  entries: ReadonlyArray<ZipArchiveWriteEntry> | Record<string, string | Uint8Array>,
+): ZipArchiveWriteEntry[] {
+  return Array.isArray(entries)
+    ? [...entries]
+    : Object.entries(entries).map(([path, data]) => ({ path, data }));
+}
+
+export function assertZipCapacity(
+  entries: ReadonlyArray<ZipArchiveWriteEntry> | Record<string, string | Uint8Array>,
+  limits: Pick<ZipArchiveWriteLimits, 'maxEntries' | 'maxEntryBytes' | 'maxUncompressedBytes'> = {},
+): void {
+  const list = normalizeWriteEntries(entries);
+  if (limits.maxEntries !== undefined && list.length > limits.maxEntries) {
+    fail('CONFLICT', `ZIP 包条目数超过 ${limits.maxEntries} 个，无法导出`);
+  }
+  let total = 0;
+  for (const entry of list) {
+    const size =
+      typeof entry.data === 'string'
+        ? Buffer.byteLength(entry.data, 'utf8')
+        : entry.data.byteLength;
+    if (limits.maxEntryBytes !== undefined && size > limits.maxEntryBytes) {
+      fail('CONFLICT', `ZIP 条目「${entry.path}」超过 ${limits.maxEntryBytes} 字节，无法导出`);
+    }
+    total += size;
+    if (limits.maxUncompressedBytes !== undefined && total > limits.maxUncompressedBytes) {
+      fail('CONFLICT', `ZIP 解压后总大小超过 ${limits.maxUncompressedBytes} 字节，无法导出`);
+    }
+  }
+}
+
+export async function encodeZipArchive(
+  entries: ReadonlyArray<ZipArchiveWriteEntry> | Record<string, string | Uint8Array>,
+  limits: ZipArchiveWriteLimits = {},
+): Promise<Buffer> {
+  const list = normalizeWriteEntries(entries);
+  assertZipCapacity(list, limits);
+  const encoder = new TextEncoder();
+  const rawEntries: Record<string, [Uint8Array, { os: number; attrs: number }]> =
+    Object.create(null);
+  for (const entry of list) {
+    assertPackagePath(entry.path);
+    const bytes = typeof entry.data === 'string' ? encoder.encode(entry.data) : entry.data;
+    rawEntries[entry.path] = [bytes, unixAttributes(entry.executable === true)];
+  }
+  const body = Buffer.from(zipSync(rawEntries, { level: 6 }));
+  if (limits.maxArchiveBytes !== undefined && body.byteLength > limits.maxArchiveBytes) {
+    fail('CONFLICT', `ZIP 包压缩后超过 ${limits.maxArchiveBytes} 字节，无法导出`);
+  }
+  if (limits.verify) {
+    try {
+      await inspectZipEntries(body, {
+        maxEntries: limits.maxEntries ?? AGENT_PACKAGE_MAX_ENTRIES,
+        maxUncompressedBytes: limits.maxUncompressedBytes ?? AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES,
+        ...(limits.maxEntryBytes === undefined ? {} : { maxEntryBytes: limits.maxEntryBytes }),
+      });
+    } catch (error) {
+      if (!isAppError(error)) throw error;
+      fail('CONFLICT', `导出的 ZIP 包不符合导入约束：${error.message}`, { cause: error });
+    }
+  }
+  return body;
 }

@@ -1,62 +1,36 @@
-import {
-  createMemoryReviewInputSchema,
-  cursorPageSchema,
-  memoryChangeSchema,
-  memoryReviewSchema,
-  pageQuerySchema,
-} from '@agentport/shared';
+import * as s from '@agentport/shared';
 import { z } from 'zod';
-import { contractProcedure } from './base.js';
-import { domainErrors } from './errors.js';
+import { reqId, scope } from './base.js';
 
-const runParams = z.object({ runId: z.string().min(1) });
-
-export const memoryReviewListQuerySchema = pageQuerySchema.extend({
-  conversationId: z.string().min(1).optional(),
-  agentId: z.string().min(1).optional(),
+const runParams = z.object({ runId: reqId });
+export const memoryReviewListQuerySchema = s.pageQuerySchema.extend({
+  conversationId: reqId.optional(),
+  agentId: reqId.optional(),
 });
-
-export const memoryReviewListSchema = cursorPageSchema(memoryReviewSchema);
-
+export const memoryReviewListSchema = s.cursorPageSchema(s.memoryReviewSchema);
 export const memoryReviewCreateQuerySchema = z.object({ scope: z.literal('own').optional() });
-
 export const memoryReviewCreateResponseSchema = z.object({ runId: z.string() });
-
 export const memoryReviewDecisionSchema = z.object({ decision: z.literal('rejected') });
 
+const reviews = scope({ prefix: '/memory-reviews' });
+const review = reviews.with({ prefix: '/{runId}', params: runParams });
+
 export const memoryReviewsContract = {
-  create: contractProcedure
-    .errors(domainErrors('AGENT_DISABLED', 'BUDGET_EXCEEDED', 'CONFLICT'))
-    .route({ method: 'POST', path: '/memory-reviews', successStatus: 202 })
-    .input(
-      z.object({
-        headers: z.object({ 'idempotency-key': z.uuid() }),
-        query: memoryReviewCreateQuerySchema,
-        body: createMemoryReviewInputSchema,
-      }),
-    )
-    .output(memoryReviewCreateResponseSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'personal_memory.review' } }),
-  list: contractProcedure
-    .route({ method: 'GET', path: '/memory-reviews' })
-    .input(z.object({ query: memoryReviewListQuerySchema }))
-    .output(memoryReviewListSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'personal_memory.read' } }),
-  detail: contractProcedure
-    .route({ method: 'GET', path: '/memory-reviews/{runId}' })
-    .input(z.object({ params: runParams }))
-    .output(memoryReviewSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'personal_memory.read' } }),
-  apply: contractProcedure
-    .errors(domainErrors('CONFLICT', 'CONFLICT_STALE'))
-    .route({ method: 'POST', path: '/memory-reviews/{runId}/apply' })
-    .input(z.object({ params: runParams }))
-    .output(memoryChangeSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'personal_memory.write' } }),
-  decide: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'PATCH', path: '/memory-reviews/{runId}' })
-    .input(z.object({ params: runParams, body: memoryReviewDecisionSchema }))
-    .output(memoryReviewSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'personal_memory.review' } }),
+  create: reviews.accepted('', 'personal_memory.review', memoryReviewCreateResponseSchema, {
+    errors: ['AGENT_DISABLED', 'BUDGET_EXCEEDED', 'CONFLICT'],
+    headers: z.object({ 'idempotency-key': z.uuid() }),
+    query: memoryReviewCreateQuerySchema,
+    body: s.createMemoryReviewInputSchema,
+  }),
+  list: reviews.get('', 'personal_memory.read', memoryReviewListSchema, {
+    query: memoryReviewListQuerySchema,
+  }),
+  detail: review.get('', 'personal_memory.read', s.memoryReviewSchema),
+  apply: review.post('/apply', 'personal_memory.write', s.memoryChangeSchema, {
+    errors: ['CONFLICT', 'CONFLICT_STALE'],
+  }),
+  decide: review.patch('', 'personal_memory.review', s.memoryReviewSchema, {
+    errors: ['CONFLICT'],
+    body: memoryReviewDecisionSchema,
+  }),
 };

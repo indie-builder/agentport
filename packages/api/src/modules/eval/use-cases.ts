@@ -6,23 +6,11 @@ import {
   type evalDatasetSchema,
 } from '@agentport/shared';
 import type { z } from 'zod';
+import { serializeDates } from '../../http/route-helpers.js';
 import { getEvalQueue, getQueue } from '../../queue/producer.js';
 import { requireRunQueueCapacity } from '../runs/capacity.js';
 
-export function toEvalRun(row: repo.evalRepo.EvalRunSummary) {
-  return {
-    id: row.id,
-    agentId: row.agentId,
-    agentVersion: row.agentVersion,
-    resourceVersions: row.resourceVersions,
-    status: row.status,
-    total: row.total,
-    passed: row.passed,
-    error: row.error,
-    createdAt: row.createdAt.toISOString(),
-    finishedAt: row.finishedAt === null ? null : row.finishedAt.toISOString(),
-  };
-}
+export const toEvalRun = (row: repo.evalRepo.EvalRunSummary) => serializeDates(row);
 
 export async function importEvalCases(
   db: Database,

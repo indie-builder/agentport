@@ -17,128 +17,102 @@ async function authorizeBaseId(
   await authorizeResourceAccess(
     context,
     permissionId,
-    {
-      kind: 'knowledge_base',
-      resourceId: base.id,
-      ownerBusinessId: base.ownerBusinessId,
-      level,
-    },
+    { kind: 'knowledge_base', resourceId: base.id, ownerBusinessId: base.ownerBusinessId, level },
     message,
   );
   return base;
 }
 
-export function authorizeBase(
+async function authorizeChild<T extends { baseId: string }>(
   context: RequestContext,
-  baseId: string,
+  load: Promise<T | null | undefined>,
+  what: string,
   permissionId: PermissionId,
   level: ResourceAccessLevel,
-) {
-  return authorizeBaseId(context, baseId, permissionId, level, notFoundMessage('知识库'));
+): Promise<T> {
+  const row = await load;
+  if (!row) notFound(what);
+  await authorizeBaseId(context, row.baseId, permissionId, level, notFoundMessage(what));
+  return row;
 }
 
-export async function authorizeDocument(
-  context: RequestContext,
-  documentId: string,
-  permissionId: PermissionId,
+export const authorizeBase = (
+  ctx: RequestContext,
+  id: string,
+  perm: PermissionId,
   level: ResourceAccessLevel,
-) {
-  const document = await repo.knowledge.getDocument(context.db, documentId);
-  if (!document) notFound('文档');
-  await authorizeBaseId(context, document.baseId, permissionId, level, notFoundMessage('文档'));
-  return document;
-}
+) => authorizeBaseId(ctx, id, perm, level, notFoundMessage('知识库'));
+
+export const authorizeDocument = (
+  ctx: RequestContext,
+  id: string,
+  perm: PermissionId,
+  level: ResourceAccessLevel,
+) => authorizeChild(ctx, repo.knowledge.getDocument(ctx.db, id), '文档', perm, level);
+
+export const authorizeChunk = (
+  ctx: RequestContext,
+  id: string,
+  perm: PermissionId,
+  level: ResourceAccessLevel,
+) => authorizeChild(ctx, repo.knowledge.getChunk(ctx.db, id), '分块', perm, level);
+
+export const authorizeFolder = (
+  ctx: RequestContext,
+  id: string,
+  perm: PermissionId,
+  level: ResourceAccessLevel,
+) => authorizeChild(ctx, repo.knowledge.getFolder(ctx.db, id), '文件夹', perm, level);
+
+export const authorizeTag = (
+  ctx: RequestContext,
+  id: string,
+  perm: PermissionId,
+  level: ResourceAccessLevel,
+) => authorizeChild(ctx, repo.knowledge.getTag(ctx.db, id), '标签', perm, level);
+
+export const authorizeSource = (
+  ctx: RequestContext,
+  id: string,
+  perm: PermissionId,
+  level: ResourceAccessLevel,
+) => authorizeChild(ctx, repo.knowledge.getSource(ctx.db, id), '来源', perm, level);
+
+export const authorizeWikiPage = (
+  ctx: RequestContext,
+  id: string,
+  perm: PermissionId,
+  level: ResourceAccessLevel,
+) => authorizeChild(ctx, repo.knowledge.getWikiPage(ctx.db, id), 'Wiki 页面', perm, level);
 
 export async function authorizeVersion(
-  context: RequestContext,
+  ctx: RequestContext,
   versionId: string,
-  permissionId: PermissionId,
+  perm: PermissionId,
   level: ResourceAccessLevel,
 ) {
-  const version = await repo.knowledge.getVersion(context.db, versionId);
-  const document = version
-    ? await repo.knowledge.getDocument(context.db, version.documentId)
-    : null;
+  const version = await repo.knowledge.getVersion(ctx.db, versionId);
+  const document = version ? await repo.knowledge.getDocument(ctx.db, version.documentId) : null;
   if (!version || !document) notFound('版本');
-  await authorizeBaseId(context, document.baseId, permissionId, level, notFoundMessage('版本'));
+  await authorizeBaseId(ctx, document.baseId, perm, level, notFoundMessage('版本'));
   return { version, document };
 }
 
-export async function authorizeChunk(
-  context: RequestContext,
-  chunkId: string,
-  permissionId: PermissionId,
-  level: ResourceAccessLevel,
-) {
-  const chunk = await repo.knowledge.getChunk(context.db, chunkId);
-  if (!chunk) notFound('分块');
-  await authorizeBaseId(context, chunk.baseId, permissionId, level, notFoundMessage('分块'));
-  return chunk;
-}
-
-export async function authorizeFolder(
-  context: RequestContext,
-  folderId: string,
-  permissionId: PermissionId,
-  level: ResourceAccessLevel,
-) {
-  const folder = await repo.knowledge.getFolder(context.db, folderId);
-  if (!folder) notFound('文件夹');
-  await authorizeBaseId(context, folder.baseId, permissionId, level, notFoundMessage('文件夹'));
-  return folder;
-}
-
-export async function authorizeTag(
-  context: RequestContext,
-  tagId: string,
-  permissionId: PermissionId,
-  level: ResourceAccessLevel,
-) {
-  const tag = await repo.knowledge.getTag(context.db, tagId);
-  if (!tag) notFound('标签');
-  await authorizeBaseId(context, tag.baseId, permissionId, level, notFoundMessage('标签'));
-  return tag;
-}
-
-export async function authorizeSource(
-  context: RequestContext,
-  sourceId: string,
-  permissionId: PermissionId,
-  level: ResourceAccessLevel,
-) {
-  const source = await repo.knowledge.getSource(context.db, sourceId);
-  if (!source) notFound('来源');
-  await authorizeBaseId(context, source.baseId, permissionId, level, notFoundMessage('来源'));
-  return source;
-}
-
-export async function authorizeWikiPage(
-  context: RequestContext,
-  pageId: string,
-  permissionId: PermissionId,
-  level: ResourceAccessLevel,
-) {
-  const page = await repo.knowledge.getWikiPage(context.db, pageId);
-  if (!page) notFound('Wiki 页面');
-  await authorizeBaseId(context, page.baseId, permissionId, level, notFoundMessage('Wiki 页面'));
-  return page;
-}
-
 export async function authorizeJob(
-  context: RequestContext,
+  ctx: RequestContext,
   jobId: string,
-  permissionId: PermissionId,
+  perm: PermissionId,
   level: ResourceAccessLevel,
 ) {
-  const job = await repo.knowledge.getJob(context.db, jobId);
+  const job = await repo.knowledge.getJob(ctx.db, jobId);
   if (!job) notFound('任务');
   if (job.baseId === null) {
-    const platform = requireUser(context).grants.some(
-      (grant) => grant.permissionId === permissionId && grant.scope === 'platform',
+    const platform = requireUser(ctx).grants.some(
+      (grant) => grant.permissionId === perm && grant.scope === 'platform',
     );
     if (!platform) throw new AppError('NOT_FOUND', notFoundMessage('任务'));
     return job;
   }
-  await authorizeBaseId(context, job.baseId, permissionId, level, notFoundMessage('任务'));
+  await authorizeBaseId(ctx, job.baseId, perm, level, notFoundMessage('任务'));
   return job;
 }

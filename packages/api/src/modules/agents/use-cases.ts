@@ -27,6 +27,30 @@ const BINDING_RESOURCES = {
   },
 } as const;
 
+export const agentSlugConflictMessage = '该 slug 已被其他智能体占用，请换一个';
+export const agentReferenceConflict = {
+  code: 'INVALID_REFERENCE',
+  message: '引用的 MCP Server、技能或插件不存在，请刷新后重新选择',
+} as const;
+
+type AgentWriteDependencies = {
+  db: Database;
+  log: Logger;
+  actor: string;
+  requestId: string;
+};
+
+function auditWrite(deps: AgentWriteDependencies, action: string, target: string, input?: unknown) {
+  return allRepo.audit.writeAudit(deps.db, deps.log, {
+    actor: deps.actor,
+    action,
+    target,
+    ...(input === undefined ? {} : { input }),
+    status: 'ok',
+    requestId: deps.requestId,
+  });
+}
+
 export async function authorizeBoundResources(
   context: RequestContext,
   bindings: {
@@ -42,9 +66,7 @@ export async function authorizeBoundResources(
     ['plugin', bindings.pluginIds ?? []],
     [
       'runtime_environment',
-      bindings.runtimeEnvironmentId === undefined || bindings.runtimeEnvironmentId === null
-        ? []
-        : [bindings.runtimeEnvironmentId],
+      bindings.runtimeEnvironmentId == null ? [] : [bindings.runtimeEnvironmentId],
     ],
   ] as const;
   for (const [kind, ids] of resources) {
@@ -72,11 +94,6 @@ export async function authorizeBoundResources(
   }
 }
 
-export const agentSlugConflictMessage = '该 slug 已被其他智能体占用，请换一个';
-export const agentReferenceConflict = {
-  code: 'INVALID_REFERENCE',
-  message: '引用的 MCP Server、技能或插件不存在，请刷新后重新选择',
-} as const;
 export function toWrite(
   input: Omit<AgentInput, 'serverIds' | 'skillIds' | 'subAgentIds' | 'pluginBindings'>,
   ownerBusinessId: string,
@@ -88,51 +105,39 @@ export function toWrite(
     ownerBusinessId,
   };
 }
+
 export async function validateSubAgents(
   db: Database,
   selfId: string | null,
   subAgentIds: string[],
 ): Promise<string | undefined> {
-  if (new Set(subAgentIds).size !== subAgentIds.length) {
-    return SUB_AGENT_DUPLICATE_MESSAGE;
-  }
+  if (new Set(subAgentIds).size !== subAgentIds.length) return SUB_AGENT_DUPLICATE_MESSAGE;
   if (selfId !== null && subAgentIds.includes(selfId)) return SUB_AGENT_SELF_MESSAGE;
   const rows = await repo.getAgentsByIds(db, subAgentIds);
   if (rows.length !== subAgentIds.length) return SUB_AGENT_MISSING_MESSAGE;
+  const ids = rows.map((row) => row.id);
+  const [nested, bindings, workflowAgentIds] = await Promise.all([
+    repo.listAgentSubAgentIds(db, ids),
+    allRepo.plugins.listAgentPluginBindingInputs(db, ids),
+    allRepo.workflows.listAgentIdsWithWorkflows(db, ids),
+  ]);
   for (const row of rows) {
     if (row.parentId !== null && row.parentId !== selfId) {
       return `「${row.name}」已经是其他智能体的子智能体；只支持一层委派`;
     }
-  }
-  const nested = await repo.listAgentSubAgentIds(
-    db,
-    rows.map((row) => row.id),
-  );
-  for (const row of rows) {
     if ((nested.get(row.id) ?? []).length > 0) {
       return `「${row.name}」自己还有子智能体；只支持一层委派，请先解除它的子智能体`;
     }
-  }
-  const bindings = await allRepo.plugins.listAgentPluginBindingInputs(
-    db,
-    rows.map((row) => row.id),
-  );
-  for (const row of rows) {
     if ((bindings.get(row.id) ?? []).length > 0) {
       return `「${row.name}」绑定了插件；插件只在会话级加载，请先解除它的插件绑定`;
     }
-  }
-  const workflowAgentIds = await allRepo.workflows.listAgentIdsWithWorkflows(
-    db,
-    rows.map((row) => row.id),
-  );
-  for (const row of rows) {
     if (workflowAgentIds.has(row.id)) {
       return `「${row.name}」已有工作流；工作流是 project 级能力，请先删除它的工作流再设为子智能体`;
     }
   }
   return undefined;
 }
+
 export async function validateRuntimeEnvironment(
   db: Database,
   id: string | null,
@@ -145,12 +150,7 @@ export async function validateRuntimeEnvironment(
   }
   return undefined;
 }
-type AgentWriteDependencies = {
-  db: Database;
-  log: Logger;
-  actor: string;
-  requestId: string;
-};
+
 export async function createAgent(deps: AgentWriteDependencies, input: AgentInput) {
   const { serverIds, skillIds, subAgentIds, pluginBindings, ...rest } = input;
   try {
@@ -162,19 +162,13 @@ export async function createAgent(deps: AgentWriteDependencies, input: AgentInpu
       subAgentIds,
       pluginBindings,
     );
-    await allRepo.audit.writeAudit(deps.db, deps.log, {
-      actor: deps.actor,
-      action: 'agent.created',
-      target: row.id,
-      input,
-      status: 'ok',
-      requestId: deps.requestId,
-    });
+    await auditWrite(deps, 'agent.created', row.id, input);
     return repo.toAgent(row, serverIds, skillIds, subAgentIds, pluginBindings);
   } catch (error) {
     rethrowConflict(error, agentSlugConflictMessage, agentReferenceConflict);
   }
 }
+
 export async function agentDetail(db: Database, row: allRepo.agents.AgentRow): Promise<Agent> {
   const [serverIds, skillIds, subAgentIds, pluginBindings, latest] = await Promise.all([
     repo.getAgentServerIds(db, row.id),
@@ -188,31 +182,27 @@ export async function agentDetail(db: Database, row: allRepo.agents.AgentRow): P
     hasDraft: latest !== null && (row.publishedVersion === null || latest > row.publishedVersion),
   };
 }
+
 export function toVersionDefinition(definition: AgentDefinition): AgentDefinition {
   const mask = (value: unknown) => (typeof value === 'string' ? maskUrlCredentials(value) : '');
   return {
     ...definition,
     resources: {
       ...definition.resources,
-      servers: definition.resources.servers.map((server) => {
-        const { secretsEncrypted: _secretsEncrypted, config, ...rest } = server;
-        const publicConfig =
-          server.kind === 'stdio'
-            ? { command: config.command ?? '', args: config.args ?? [] }
-            : server.kind === 'http'
-              ? { url: mask(config.url) }
-              : server.kind === 'generated'
-                ? { baseUrl: mask(config.baseUrl) }
-                : server.kind === 'knowledge'
-                  ? { knowledgeBaseId: config.knowledgeBaseId ?? '' }
-                  : server.kind === 'data_domain'
-                    ? { dataDomainId: config.dataDomainId ?? '' }
-                    : {};
-        return { ...rest, config: publicConfig };
+      servers: definition.resources.servers.map(({ secretsEncrypted: _, config, ...rest }) => {
+        const byKind: Record<string, Record<string, unknown>> = {
+          stdio: { command: config.command ?? '', args: config.args ?? [] },
+          http: { url: mask(config.url) },
+          generated: { baseUrl: mask(config.baseUrl) },
+          knowledge: { knowledgeBaseId: config.knowledgeBaseId ?? '' },
+          data_domain: { dataDomainId: config.dataDomainId ?? '' },
+        };
+        return { ...rest, config: byKind[rest.kind] ?? {} };
       }),
     },
   };
 }
+
 function snapshotToWrite(
   snapshot: Agent,
   current: allRepo.agents.AgentRow,
@@ -237,34 +227,28 @@ function snapshotToWrite(
     }),
   };
 }
+
 export async function importAgent(
   deps: AgentWriteDependencies,
   parsed: ReturnType<typeof parseAgentPackage>,
   options: Parameters<typeof importAgentPackage>[2],
   authorization?: Parameters<typeof importAgentPackage>[3],
 ) {
-  const result = await importAgentPackage(deps.db, parsed, options, authorization);
-  await allRepo.audit.writeAudit(deps.db, deps.log, {
-    actor: deps.actor,
-    action: 'agent.imported',
-    target: result.agent.id,
-    input: {
-      slug: result.agent.slug,
-      servers: { created: result.createdServers.length, reused: result.reusedServers.length },
-      skills: result.createdSkills.length,
-      files: result.counts.files,
-      workflows: result.counts.workflows,
-      rules: result.counts.rules,
-      outputStyles: result.counts.outputStyles,
-      hookFiles: result.counts.hookFiles,
-      subAgents: result.createdSubAgents.length,
-    },
-    status: 'ok',
-    requestId: deps.requestId,
+  const { counts, ...response } = await importAgentPackage(deps.db, parsed, options, authorization);
+  await auditWrite(deps, 'agent.imported', response.agent.id, {
+    slug: response.agent.slug,
+    servers: { created: response.createdServers.length, reused: response.reusedServers.length },
+    skills: response.createdSkills.length,
+    files: counts.files,
+    workflows: counts.workflows,
+    rules: counts.rules,
+    outputStyles: counts.outputStyles,
+    hookFiles: counts.hookFiles,
+    subAgents: response.createdSubAgents.length,
   });
-  const { counts: _counts, ...response } = result;
   return response;
 }
+
 export async function transferAgent(
   deps: AgentWriteDependencies,
   row: allRepo.agents.AgentRow,
@@ -283,27 +267,18 @@ export async function transferAgent(
   if (!canCreate) {
     return fail('INVALID_INPUT', '新负责人需要具备「创建专家」权限');
   }
-  const transferred = await allRepo.access.transferAgent(deps.db, row.id, ownerBusinessId);
-  if (!transferred) return notFound('agent');
-  await allRepo.audit.writeAudit(deps.db, deps.log, {
-    actor: deps.actor,
-    action: 'agent.transferred',
-    target: row.id,
-    input: ownerBusinessId,
-    status: 'ok',
-    requestId: deps.requestId,
-  });
+  if (!(await allRepo.access.transferAgent(deps.db, row.id, ownerBusinessId))) {
+    return notFound('agent');
+  }
+  await auditWrite(deps, 'agent.transferred', row.id, ownerBusinessId);
   const updated = await repo.getAgent(deps.db, row.id);
-  if (!updated) return notFound('agent');
-  return agentDetail(deps.db, updated);
+  return updated ? agentDetail(deps.db, updated) : notFound('agent');
 }
+
 export async function restoreAgentVersion(
   deps: AgentWriteDependencies,
   current: allRepo.agents.AgentRow,
-  target: {
-    version: number;
-    snapshot: Agent;
-  },
+  target: { version: number; snapshot: Agent },
 ) {
   const snapshot = target.snapshot;
   try {
@@ -318,25 +293,13 @@ export async function restoreAgentVersion(
           `rollback to v${target.version}`,
           snapshot.subAgentIds,
           undefined,
-          (
-            snapshot as {
-              pluginBindings?: Agent['pluginBindings'];
-            }
-          ).pluginBindings,
+          (snapshot as { pluginBindings?: Agent['pluginBindings'] }).pluginBindings,
         );
-        if (!updated) return null;
-        return allRepo.agentDefinitions.markLatestPublishedTx(tx, current.id);
+        return updated ? allRepo.agentDefinitions.markLatestPublishedTx(tx, current.id) : null;
       }),
     );
     if (!row) return notFound('agent');
-    await allRepo.audit.writeAudit(deps.db, deps.log, {
-      actor: deps.actor,
-      action: 'agent.rolled_back',
-      target: row.id,
-      input: { version: target.version },
-      status: 'ok',
-      requestId: deps.requestId,
-    });
+    await auditWrite(deps, 'agent.rolled_back', row.id, { version: target.version });
     return row;
   } catch (err) {
     rethrowConflict(err, agentSlugConflictMessage, agentReferenceConflict);

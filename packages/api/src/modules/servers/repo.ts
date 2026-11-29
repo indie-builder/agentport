@@ -15,6 +15,8 @@ import {
   type Server,
   type ServerInput,
 } from '@agentport/shared';
+import { serializeDates } from '../../http/route-helpers.js';
+import { toIso } from '../../lib/iso.js';
 
 export function maskServer(s: Server): Server {
   if (s.kind === 'knowledge' || s.kind === 'data_domain') return s;
@@ -24,8 +26,6 @@ export function maskServer(s: Server): Server {
   if (s.kind === 'http') return { ...s, url: maskUrlCredentials(s.url), headers: masked };
   return { ...s, baseUrl: maskUrlCredentials(s.baseUrl), headers: masked };
 }
-
-type Db = Database;
 
 export function str(value: unknown): string {
   return typeof value === 'string' ? value : '';
@@ -44,7 +44,7 @@ export async function toApiServer(row: repo.servers.ServerRow, keyB64url: string
     description: row.description,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
-    lastTestedAt: row.lastTestedAt ? row.lastTestedAt.toISOString() : null,
+    lastTestedAt: toIso(row.lastTestedAt),
     lastTestOk: row.lastTestOk,
     lastToolCount: row.lastToolCount,
     lastTestRuntimeEnvironment: row.lastTestRuntimeEnvironment,
@@ -78,39 +78,9 @@ export async function toApiServer(row: repo.servers.ServerRow, keyB64url: string
       : typeof config.baseUrl === 'string'
         ? config.baseUrl
         : '';
-  if (row.kind === 'http') return { ...base, kind: 'http', url, headers: secrets };
-  return { ...base, kind: 'generated', baseUrl: url, headers: secrets };
-}
-
-async function splitInput(
-  input: ServerInput,
-  keyB64url: string,
-  mcpToken?: string,
-): Promise<{ config: Record<string, unknown>; secretsEncrypted: string | null }> {
-  switch (input.kind) {
-    case 'stdio':
-      return {
-        config: { command: input.command, args: input.args },
-        secretsEncrypted:
-          Object.keys(input.env).length > 0 ? await encryptSecrets(input.env, keyB64url) : null,
-      };
-    case 'http':
-      return {
-        config: { url: input.url },
-        secretsEncrypted:
-          Object.keys(input.headers).length > 0
-            ? await encryptSecrets(input.headers, keyB64url)
-            : null,
-      };
-    case 'generated':
-      return {
-        config: { baseUrl: input.baseUrl, mcpToken: mcpToken ?? randomToken() },
-        secretsEncrypted:
-          Object.keys(input.headers).length > 0
-            ? await encryptSecrets(input.headers, keyB64url)
-            : null,
-      };
-  }
+  return row.kind === 'http'
+    ? { ...base, kind: 'http', url, headers: secrets }
+    : { ...base, kind: 'generated', baseUrl: url, headers: secrets };
 }
 
 function randomToken(): string {
@@ -119,8 +89,25 @@ function randomToken(): string {
     .toBase64({ alphabet: 'base64url', omitPadding: true });
 }
 
+async function splitInput(
+  input: ServerInput,
+  keyB64url: string,
+  mcpToken?: string,
+): Promise<{ config: Record<string, unknown>; secretsEncrypted: string | null }> {
+  const secretMap = input.kind === 'stdio' ? input.env : input.headers;
+  const secretsEncrypted =
+    Object.keys(secretMap).length > 0 ? await encryptSecrets(secretMap, keyB64url) : null;
+  const config =
+    input.kind === 'stdio'
+      ? { command: input.command, args: input.args }
+      : input.kind === 'http'
+        ? { url: input.url }
+        : { baseUrl: input.baseUrl, mcpToken: mcpToken ?? randomToken() };
+  return { config, secretsEncrypted };
+}
+
 export async function listServerPage(
-  db: Db,
+  db: Database,
   key: string,
   options: {
     access?: ResourceAccessFilter | undefined;
@@ -146,6 +133,8 @@ export async function getServerWithSecrets(
   const row = await repo.servers.getServer(db, id);
   return row ? await toApiServer(row, key) : null;
 }
+
+type Db = Database;
 
 export async function createServer(
   db: Db,
@@ -226,6 +215,16 @@ export interface ServerPatch {
   headers?: Record<string, string> | undefined;
 }
 
+function mergeSecrets(
+  next: Record<string, string> | undefined,
+  prev: Record<string, string>,
+): Record<string, string> {
+  if (!next) return prev;
+  return Object.fromEntries(
+    Object.entries(next).map(([k, v]) => [k, v === SECRET_MASK ? (prev[k] ?? '') : v]),
+  );
+}
+
 export async function updateServer(
   db: Db,
   id: string,
@@ -246,47 +245,35 @@ export async function updateServer(
     if (patch.kind !== undefined && patch.kind !== current.kind) {
       fail('INVALID_INPUT', 'Server 类型创建后不能修改；需要其他类型请新建一个 Server');
     }
-
-    const mergedSecrets = (
-      next: Record<string, string> | undefined,
-      prev: Record<string, string>,
-    ) => {
-      if (!next) return prev;
-      const out: Record<string, string> = {};
-      for (const [k, v] of Object.entries(next)) out[k] = v === SECRET_MASK ? (prev[k] ?? '') : v;
-      return out;
-    };
-
-    let next: ServerInput;
-    if (current.kind === 'stdio') {
-      next = {
-        kind: 'stdio',
-        name: patch.name ?? current.name,
-        description: patch.description ?? current.description,
-        command: patch.command ?? current.command,
-        args: patch.args ?? current.args,
-        env: mergedSecrets(patch.env, current.env),
-      };
-    } else if (current.kind === 'http') {
-      next = {
-        kind: 'http',
-        name: patch.name ?? current.name,
-        description: patch.description ?? current.description,
-        url: patch.url ?? current.url,
-        headers: mergedSecrets(patch.headers, current.headers),
-      };
-    } else if (current.kind === 'generated') {
-      next = {
-        kind: 'generated',
-        name: patch.name ?? current.name,
-        description: patch.description ?? current.description,
-        baseUrl: patch.baseUrl ?? current.baseUrl,
-        headers: mergedSecrets(patch.headers, current.headers),
-      };
-    } else {
+    if (current.kind === 'knowledge' || current.kind === 'data_domain') {
       fail('FORBIDDEN', '平台托管连接由所属设置管理');
     }
-
+    const common = {
+      name: patch.name ?? current.name,
+      description: patch.description ?? current.description,
+    };
+    const next: ServerInput =
+      current.kind === 'stdio'
+        ? {
+            ...common,
+            kind: 'stdio',
+            command: patch.command ?? current.command,
+            args: patch.args ?? current.args,
+            env: mergeSecrets(patch.env, current.env),
+          }
+        : current.kind === 'http'
+          ? {
+              ...common,
+              kind: 'http',
+              url: patch.url ?? current.url,
+              headers: mergeSecrets(patch.headers, current.headers),
+            }
+          : {
+              ...common,
+              kind: 'generated',
+              baseUrl: patch.baseUrl ?? current.baseUrl,
+              headers: mergeSecrets(patch.headers, current.headers),
+            };
     const split = await splitInput(
       next,
       key,
@@ -321,40 +308,28 @@ export async function updateServer(
 }
 
 function toApiTool(row: repo.servers.ApiToolRow): ApiTool {
-  return {
-    id: row.id,
-    serverId: row.serverId,
-    name: row.name,
-    description: row.description,
-    method: row.method as ApiTool['method'],
-    pathTemplate: row.pathTemplate,
-    inputSchema: row.inputSchema,
-    outputSchema: row.outputSchema,
-    paramsIn: row.paramsIn,
-    enabled: row.enabled,
-    approvalMode: row.approvalMode,
-    createdAt: row.createdAt.toISOString(),
-  };
+  const { method, ...rest } = serializeDates(row);
+  return { ...rest, method: method as ApiTool['method'] };
 }
 
 export async function listTools(db: Db, serverId: string): Promise<ApiTool[]> {
-  const rows = await repo.servers.listApiTools(db, serverId);
-  return rows.map(toApiTool);
+  return (await repo.servers.listApiTools(db, serverId)).map(toApiTool);
 }
 
 export async function createTool(db: Db, serverId: string, input: ApiToolInput): Promise<ApiTool> {
-  const row = await repo.servers.createApiTool(db, {
-    serverId,
-    name: input.name,
-    description: input.description,
-    method: input.method,
-    pathTemplate: input.pathTemplate,
-    inputSchema: input.inputSchema,
-    outputSchema: input.outputSchema ?? null,
-    paramsIn: input.paramsIn,
-    approvalMode: input.approvalMode,
-  });
-  return toApiTool(row);
+  return toApiTool(
+    await repo.servers.createApiTool(db, {
+      serverId,
+      name: input.name,
+      description: input.description,
+      method: input.method,
+      pathTemplate: input.pathTemplate,
+      inputSchema: input.inputSchema,
+      outputSchema: input.outputSchema ?? null,
+      paramsIn: input.paramsIn,
+      approvalMode: input.approvalMode,
+    }),
+  );
 }
 
 export async function createTools(
@@ -362,8 +337,7 @@ export async function createTools(
   serverId: string,
   inputs: ApiToolInput[],
 ): Promise<ApiTool[]> {
-  const rows = await repo.servers.createApiTools(db, serverId, inputs);
-  return rows.map(toApiTool);
+  return (await repo.servers.createApiTools(db, serverId, inputs)).map(toApiTool);
 }
 
 export async function updateTool(

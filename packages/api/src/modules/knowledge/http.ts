@@ -8,6 +8,7 @@ import { requestBodyLimit } from '../../http/body-limit.js';
 import type { HttpEnv } from '../../http/context.js';
 import { requestContext } from '../../http/context.js';
 import { access } from '../../http/middleware.js';
+import { readZipUpload, zipDownloadResponse } from '../../http/route-helpers.js';
 import { authorizeBase, authorizeVersion } from './access.js';
 import { FAQ_MAX_BYTES } from './faq.js';
 import { KNOWLEDGE_PACKAGE_MAX_BYTES } from './package.js';
@@ -19,7 +20,7 @@ import {
   importPackage,
 } from './use-cases/binary.js';
 import { KNOWLEDGE_UPLOAD_BODY_LIMIT } from './use-cases/documents.js';
-import { exportFaqs } from './use-cases/faq-commands.js';
+import { exportFaqs } from './use-cases/faq-import.js';
 import { depsOf } from './use-cases/shared.js';
 
 const BATCH_DOWNLOAD_MAX_BYTES = 64 * 1024 * 1024;
@@ -34,11 +35,7 @@ const batchDownloadBodySchema = z.object({
 
 function uniqueZipName(filename: string, usedLower: Set<string>): string {
   const cleaned = [...filename]
-    .map((character) =>
-      character === '/' || character === '\\' || (character.codePointAt(0) ?? 0) < 0x20
-        ? '_'
-        : character,
-    )
+    .map((ch) => (ch === '/' || ch === '\\' || (ch.codePointAt(0) ?? 0) < 0x20 ? '_' : ch))
     .join('')
     .trim();
   let name = !cleaned || cleaned === '.' || cleaned === '..' ? 'document' : cleaned;
@@ -71,13 +68,18 @@ export function registerKnowledgeHttp(app: Hono<HttpEnv>): void {
   );
   app.on('POST', '/api/knowledge/bases/import', requestBodyLimit(KNOWLEDGE_PACKAGE_MAX_BYTES));
   app.on('POST', '/api/knowledge/bases/:id/documents/download', requestBodyLimit(64 * 1024));
+
   app.get(
     '/api/knowledge/versions/:versionId/images/:name',
     access({ kind: 'permission', permissionId: 'knowledge.read' }),
     async (c) => {
       const context = requestContext(c);
-      const versionId = c.req.param('versionId');
-      const { version } = await authorizeVersion(context, versionId, 'knowledge.read', 'read');
+      const { version } = await authorizeVersion(
+        context,
+        c.req.param('versionId'),
+        'knowledge.read',
+        'read',
+      );
       const name = c.req.param('name');
       const image = await getVersionImage(depsOf(context), version, name);
       const response = attachmentResponse(new Uint8Array(image.data), name, image.mimeType);
@@ -91,8 +93,12 @@ export function registerKnowledgeHttp(app: Hono<HttpEnv>): void {
     access({ kind: 'permission', permissionId: 'knowledge.read' }),
     async (c) => {
       const context = requestContext(c);
-      const versionId = c.req.param('versionId');
-      const { version } = await authorizeVersion(context, versionId, 'knowledge.read', 'read');
+      const { version } = await authorizeVersion(
+        context,
+        c.req.param('versionId'),
+        'knowledge.read',
+        'read',
+      );
       const content = await getVersionContent(depsOf(context), version);
       return attachmentResponse(new Uint8Array(content.data), content.filename, content.mimeType);
     },
@@ -103,10 +109,9 @@ export function registerKnowledgeHttp(app: Hono<HttpEnv>): void {
     access({ kind: 'permission', permissionId: 'knowledge.read' }),
     async (c) => {
       const context = requestContext(c);
-      const versionId = c.req.param('versionId');
       const { version, document } = await authorizeVersion(
         context,
-        versionId,
+        c.req.param('versionId'),
         'knowledge.read',
         'read',
       );
@@ -127,9 +132,8 @@ export function registerKnowledgeHttp(app: Hono<HttpEnv>): void {
       const context = requestContext(c);
       const id = c.req.param('id');
       await authorizeBase(context, id, 'knowledge.export', 'read');
-
       const pkg = await exportPackage(depsOf(context), id);
-      return attachmentResponse(new Uint8Array(pkg.body), pkg.filename, 'application/zip');
+      return zipDownloadResponse(new Uint8Array(pkg.body), pkg.filename);
     },
   );
 
@@ -140,39 +144,35 @@ export function registerKnowledgeHttp(app: Hono<HttpEnv>): void {
       const context = requestContext(c);
       const id = c.req.param('id');
       const base = await authorizeBase(context, id, 'knowledge.read', 'read');
-
       const parsed = batchDownloadBodySchema.safeParse(await c.req.json().catch(() => null));
       if (!parsed.success) {
         throw new AppError('INVALID_INPUT', 'documentIds 需包含 1-200 个不重复的文档 ID');
       }
-
       const documents = await repo.knowledge.getDocumentsByIds(context.db, parsed.data.documentIds);
-      const downloadable: Array<NonNullable<ReturnType<typeof versions.get>>> = [];
       const versionIds: string[] = [];
-      let declaredBytes = 0;
       for (const documentId of parsed.data.documentIds) {
         const document = documents.get(documentId);
         if (!document || document.baseId !== id) {
           throw new AppError('NOT_FOUND', KNOWLEDGE_DOCUMENT_MISSING_MESSAGE);
         }
-        if (!document.currentVersionId) continue;
-        if (document.status === 'disabled' || document.disabledReason !== null) continue;
-        versionIds.push(document.currentVersionId);
+        if (
+          document.currentVersionId &&
+          document.status !== 'disabled' &&
+          document.disabledReason === null
+        ) {
+          versionIds.push(document.currentVersionId);
+        }
       }
       const versions = await repo.knowledge.getVersionsByIds(context.db, versionIds);
-      for (const versionId of versionIds) {
-        const version = versions.get(versionId);
-        if (!version) continue;
-        declaredBytes += version.sizeBytes;
-        downloadable.push(version);
-      }
-      if (downloadable.length === 0) {
+      const downloadable = versionIds.flatMap((vid) => {
+        const v = versions.get(vid);
+        return v ? [v] : [];
+      });
+      if (downloadable.length === 0)
         throw new AppError('INVALID_INPUT', '所选文档没有可下载的原件');
-      }
-      if (declaredBytes > BATCH_DOWNLOAD_MAX_BYTES) {
+      if (downloadable.reduce((sum, v) => sum + v.sizeBytes, 0) > BATCH_DOWNLOAD_MAX_BYTES) {
         throw new AppError('PAYLOAD_TOO_LARGE', '所选文档原件合计超过 64MiB 上限');
       }
-
       const deps = depsOf(context);
       const entries: Record<string, Uint8Array> = Object.create(null);
       const usedLower = new Set<string>();
@@ -185,11 +185,7 @@ export function registerKnowledgeHttp(app: Hono<HttpEnv>): void {
         }
         entries[uniqueZipName(content.filename, usedLower)] = new Uint8Array(content.data);
       }
-      return attachmentResponse(
-        zipSync(entries, { level: 6 }),
-        `${base.slug}-documents.zip`,
-        'application/zip',
-      );
+      return zipDownloadResponse(zipSync(entries, { level: 6 }), `${base.slug}-documents.zip`);
     },
   );
 
@@ -198,9 +194,8 @@ export function registerKnowledgeHttp(app: Hono<HttpEnv>): void {
     access({ kind: 'permission', permissionId: 'knowledge.import' }),
     async (c) => {
       const context = requestContext(c);
-      const body = Buffer.from(await c.req.arrayBuffer());
-      const result = await importPackage(depsOf(context), body);
-      return c.json(result, 201);
+      const body = await readZipUpload(c.req.raw, KNOWLEDGE_PACKAGE_MAX_BYTES);
+      return c.json(await importPackage(depsOf(context), body), 201);
     },
   );
 
@@ -211,13 +206,9 @@ export function registerKnowledgeHttp(app: Hono<HttpEnv>): void {
       const context = requestContext(c);
       const id = c.req.param('id');
       await authorizeBase(context, id, 'knowledge.export', 'read');
-
       const format = c.req.query('format') === 'csv' ? 'csv' : 'json';
       const version = c.req.query('version') === 'draft' ? 'draft' : 'published';
-      const exported = await exportFaqs(depsOf(context), id, {
-        format,
-        version,
-      });
+      const exported = await exportFaqs(depsOf(context), id, { format, version });
       return attachmentResponse(exported.content, exported.filename, exported.contentType);
     },
   );

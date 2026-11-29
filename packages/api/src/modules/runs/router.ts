@@ -5,8 +5,8 @@ import { implement } from '@orpc/server';
 import { accessFilter, requireUser } from '../../http/access.js';
 import { actorOf, type RequestContext } from '../../http/context.js';
 import { isPgCode, RUN_NOT_FOUND_MESSAGE } from '../../http/errors.js';
-import { cursorOption, requireCursorPage } from '../../http/pagination.js';
-import { toIso } from '../../lib/iso.js';
+import { cursorOption } from '../../http/pagination.js';
+import { mapCursorPage, serializeDates } from '../../http/route-helpers.js';
 import { readWorkspaceOutput } from '../../lib/outputs.js';
 import { toApi as toApiSkill } from '../skills/api.js';
 import { authorizeRun, authorizeRunFeedback, RUN_MISSING } from './access.js';
@@ -15,6 +15,7 @@ import { toRunDetail, toRunItem } from './events.js';
 import { runsQuestionsRouter } from './questions.js';
 
 const runsRepo = repo.runs;
+
 async function decideRunApproval(
   context: RequestContext,
   runId: string,
@@ -29,8 +30,9 @@ async function decideRunApproval(
     recheckRunApproval(context.log),
   );
   if (result.kind === 'not_found') notFound('approval');
-  if (result.kind === 'conflict')
+  if (result.kind === 'conflict') {
     fail('CONFLICT', '工具审批已失效、被拒绝或运行已结束，请刷新后重试');
+  }
   const { serverId, toolName } = result.approval;
   await repo.notifications
     .markBySource(context.db, 'approval', `approval:${runId}:${approvalId}`)
@@ -48,14 +50,11 @@ async function decideRunApproval(
   return result;
 }
 
-function toFeedback(row: repo.runFeedback.RunFeedbackRow) {
-  return { ...row, createdAt: row.createdAt.toISOString() };
-}
 const os = implement(runsContract).$context<RequestContext>();
 const runsMainRouter = {
   list: os.list.handler(async ({ input, context }) => {
     const { agentId, status, trigger, since, cursor, limit } = input.query;
-    const page = requireCursorPage(
+    return mapCursorPage(
       await runsRepo.listRuns(context.db, {
         ...(agentId === undefined ? {} : { agentId }),
         ...(status === undefined ? {} : { status }),
@@ -65,8 +64,8 @@ const runsMainRouter = {
         limit,
         access: accessFilter(context, 'runs.read'),
       }),
+      toRunItem,
     );
-    return { items: page.items.map(toRunItem), nextCursor: page.nextCursor };
   }),
   detail: os.detail.handler(async ({ input, context }) => {
     await authorizeRun(context, input.params.id, 'runs.read');
@@ -77,7 +76,7 @@ const runsMainRouter = {
   feedback: os.feedback.handler(async ({ input, context }) => {
     await authorizeRunFeedback(context, input.params.id, 'runs.read');
     const rows = await repo.runFeedback.listRunFeedback(context.db, input.params.id);
-    return { items: rows.map(toFeedback) };
+    return { items: rows.map(serializeDates) };
   }),
   submitFeedback: os.submitFeedback.handler(async ({ input, context }) => {
     const { run } = await authorizeRunFeedback(context, input.params.id, 'runs.feedback');
@@ -85,9 +84,11 @@ const runsMainRouter = {
       return fail('CONFLICT', '运行尚未结束，暂不能验收');
     }
     const messageId = input.body.messageId ?? null;
-    if (messageId !== null) {
-      const message = await repo.runFeedback.getRunMessage(context.db, run.id, messageId);
-      if (!message) return fail('INVALID_INPUT', '验收消息不属于该运行');
+    if (
+      messageId !== null &&
+      !(await repo.runFeedback.getRunMessage(context.db, run.id, messageId))
+    ) {
+      return fail('INVALID_INPUT', '验收消息不属于该运行');
     }
     const outputPath = input.body.outputPath ?? null;
     let outputSha256: string | null = null;
@@ -135,7 +136,7 @@ const runsMainRouter = {
       status: 'ok',
       requestId: context.requestId,
     });
-    return toFeedback(row);
+    return serializeDates(row);
   }),
   approvals: os.approvals.handler(async ({ input, context }) => {
     await authorizeRun(context, input.params.id, 'runs.read');
@@ -143,14 +144,7 @@ const runsMainRouter = {
     const now = Date.now();
     return {
       items: rows.map((row) => ({
-        id: row.id,
-        serverId: row.serverId,
-        serverName: row.serverName,
-        toolName: row.toolName,
-        createdAt: row.createdAt.toISOString(),
-        approvedAt: row.approvedAt === null ? null : row.approvedAt.toISOString(),
-        deniedAt: toIso(row.deniedAt),
-        expiresAt: toIso(row.expiresAt),
+        ...serializeDates(row),
         waiting:
           row.approvedAt === null &&
           row.deniedAt === null &&
@@ -191,13 +185,14 @@ const runsMainRouter = {
     await authorizeRun(context, input.params.id, 'runs.read');
     const detail = await runsRepo.getRunDetail(context.db, input.params.id);
     if (!detail) return fail('NOT_FOUND', RUN_NOT_FOUND_MESSAGE);
-    const steps = detail.steps.map((s) =>
-      s.kind === 'tool' ? { kind: 'tool' as const, name: s.name } : { kind: s.kind, text: s.text },
-    );
     const draft = buildSkillDraft({
       agentName: detail.run.agentName ?? '专家',
       runId: detail.run.id,
-      steps,
+      steps: detail.steps.map((s) =>
+        s.kind === 'tool'
+          ? { kind: 'tool' as const, name: s.name }
+          : { kind: s.kind, text: s.text },
+      ),
     });
     try {
       const row = await repo.skills.createSkill(context.db, {

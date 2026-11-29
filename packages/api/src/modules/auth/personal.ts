@@ -11,6 +11,7 @@ import {
   INVALID_REQUEST_MESSAGE,
   NOT_LOGGED_IN_MESSAGE,
 } from '../../http/errors.js';
+import { serializeDates } from '../../http/route-helpers.js';
 import { forwardSetCookie, normalizeSession } from './session.js';
 
 function rethrowAuthError(error: unknown): never {
@@ -49,15 +50,15 @@ function toPersonalSession(
   },
   currentId: string,
 ): PersonalSession {
-  return {
+  return serializeDates({
     id: session.id,
-    createdAt: session.createdAt.toISOString(),
-    updatedAt: session.updatedAt.toISOString(),
-    expiresAt: session.expiresAt.toISOString(),
+    createdAt: session.createdAt,
+    updatedAt: session.updatedAt,
+    expiresAt: session.expiresAt,
     ipAddress: session.ipAddress ?? null,
     userAgent: session.userAgent ?? null,
     current: session.id === currentId,
-  };
+  });
 }
 
 const os = implement(authContract).$context<RequestContext>();

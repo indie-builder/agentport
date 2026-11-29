@@ -1,17 +1,23 @@
-import { fail, NOT_FOUND_MESSAGES } from '@agentport/core';
+import { fail } from '@agentport/core';
 import { repo } from '@agentport/db';
 import { idParams } from '@agentport/shared';
 import type { Hono } from 'hono';
-import { authorizeResourceAccess, requireUser } from '../../http/access.js';
-import { attachmentResponse } from '../../http/attachment.js';
+import { requireUser } from '../../http/access.js';
 import { requestBodyLimit } from '../../http/body-limit.js';
 import { actorOf, type HttpEnv, requestContext } from '../../http/context.js';
 import { isPgCode } from '../../http/errors.js';
 import { access } from '../../http/middleware.js';
 import { PLUGIN_ZIP_MAX_BYTES, pluginImportQuerySchema } from '../../http/native-schemas.js';
-import { encodePackageEntries, readZipUpload } from '../../lib/package-zip.js';
+import {
+  loadAuthorizedResource,
+  readZipUpload,
+  zipDownloadResponse,
+} from '../../http/route-helpers.js';
+import { encodeZipArchive, readZipArchive } from '../../lib/package-zip.js';
 import { toApi, toPluginWrite } from './api.js';
 import { parsePluginFiles } from './parse.js';
+
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
 
 export function registerPluginsHttp(app: Hono<HttpEnv>): void {
   app.post(
@@ -20,16 +26,23 @@ export function registerPluginsHttp(app: Hono<HttpEnv>): void {
     requestBodyLimit(PLUGIN_ZIP_MAX_BYTES),
     async (c) => {
       const context = requestContext(c);
-      const entries = await readZipUpload(c.req.raw, '插件包无法解析');
-      const query = pluginImportQuerySchema.parse(c.req.query());
-      const parsed = parsePluginFiles({
-        files: [...entries.entries()].map(([path, file]) => ({
-          path,
-          content: file.content,
-          executable: file.executable,
-        })),
-        slug: query.slug,
+      const bytes = await readZipUpload(c.req.raw, PLUGIN_ZIP_MAX_BYTES);
+      const archive = await readZipArchive(bytes, {
+        maxEntries: 500,
+        maxUncompressedBytes: 10 * 1024 * 1024,
+        maxArchiveBytes: PLUGIN_ZIP_MAX_BYTES,
       });
+      const filesInput = [...archive.entries()].map(([path, entry]) => {
+        try {
+          return { path, content: strictUtf8.decode(entry.data), executable: entry.executable };
+        } catch {
+          return fail('INVALID_INPUT', `「${path}」不是 UTF-8 文本；插件包只支持文本资源`, {
+            path,
+          });
+        }
+      });
+      const query = pluginImportQuerySchema.parse(c.req.query());
+      const parsed = parsePluginFiles({ files: filesInput, slug: query.slug });
       const { files, ...input } = parsed.input;
       try {
         const row = await repo.plugins.createPluginWithFiles(
@@ -47,8 +60,9 @@ export function registerPluginsHttp(app: Hono<HttpEnv>): void {
         });
         return c.json({ plugin: toApi(row, files), warnings: parsed.warnings }, 201);
       } catch (error) {
-        if (isPgCode(error, '23505'))
+        if (isPgCode(error, '23505')) {
           fail('CONFLICT', '已有同名插件，请换一个 slug 或先删除原插件');
+        }
         throw error;
       }
     },
@@ -60,20 +74,23 @@ export function registerPluginsHttp(app: Hono<HttpEnv>): void {
     async (c) => {
       const context = requestContext(c);
       const { id } = idParams.parse(c.req.param());
-      const row = await repo.plugins.getPlugin(context.db, id);
-      if (!row) fail('NOT_FOUND', NOT_FOUND_MESSAGES.plugin);
-      await authorizeResourceAccess(
+      const row = await loadAuthorizedResource({
         context,
-        'plugins.export',
-        { kind: 'plugin', resourceId: row.id, ownerBusinessId: row.ownerBusinessId, level: 'read' },
-        NOT_FOUND_MESSAGES.plugin,
-      );
+        load: () => repo.plugins.getPlugin(context.db, id),
+        permissionId: 'plugins.export',
+        kind: 'plugin',
+        level: 'read',
+        resource: 'plugin',
+      });
       const files = await repo.plugins.listPluginFiles(context.db, row.id);
-      return attachmentResponse(
-        new Uint8Array(encodePackageEntries(files)),
-        `${row.slug}.zip`,
-        'application/zip',
+      const bytes = await encodeZipArchive(
+        files.map((file) => ({
+          path: file.path,
+          data: file.content,
+          executable: file.executable,
+        })),
       );
+      return zipDownloadResponse(new Uint8Array(bytes), `${row.slug}.zip`);
     },
   );
 }

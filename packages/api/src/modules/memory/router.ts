@@ -1,10 +1,11 @@
 import { memoryContract } from '@agentport/contract/memory';
-import { AGENT_SELECTION_MISSING_MESSAGE, fail, notFound } from '@agentport/core';
+import { AGENT_SELECTION_MISSING_MESSAGE, fail } from '@agentport/core';
 import { repo, schema } from '@agentport/db';
 import {
   INDEX_FILE_NAME,
   MEMORY_ROLLBACK_STALE_MESSAGE,
   MEMORY_VERSION_NOT_FOUND_MESSAGE,
+  type MemoryReviewTarget,
   memoryReviewTargetSchema,
   PERSONAL_MEMORY_STALE_MESSAGE,
 } from '@agentport/shared';
@@ -12,23 +13,72 @@ import { implement } from '@orpc/server';
 import { and, eq } from 'drizzle-orm';
 import { authorizeObject, requireUser } from '../../http/access.js';
 import type { RequestContext } from '../../http/context.js';
-import { cursorOption, requireCursorPage } from '../../http/pagination.js';
-import { writeMemoryTarget } from './changes.js';
-import { buildMemoryAssembly, buildMemoryOverview, countMemoryTopics } from './overview.js';
+import { cursorOption } from '../../http/pagination.js';
+import { mapCursorPage } from '../../http/route-helpers.js';
+import { requireAgentSlug, writeMemoryTarget } from './changes.js';
+import {
+  buildMemoryAssembly,
+  buildMemoryOverview,
+  countMemoryTopics,
+  type MemoryReadInput,
+} from './overview.js';
 import { listPersonalMemoryVersions, readPersonalMemory, writePersonalMemory } from './personal.js';
-
-async function requireAgentSlug(db: RequestContext['db'], agentId: string): Promise<string> {
-  const slug = await repo.agents.findAgentSlug(db, agentId);
-  if (slug === null) notFound('agent');
-  return slug;
-}
 
 const os = implement(memoryContract).$context<RequestContext>();
 
+async function readAgentMemoryContext(
+  context: RequestContext,
+  agentId: string,
+): Promise<MemoryReadInput> {
+  await authorizeObject(
+    context,
+    'agents.memory.read',
+    { agentId },
+    AGENT_SELECTION_MISSING_MESSAGE,
+  );
+  return {
+    db: context.db,
+    workspacesDir: context.config.WORKSPACES_DIR,
+    agentId,
+    slug: await requireAgentSlug(context.db, agentId),
+    businessId: requireUser(context).businessId,
+  };
+}
+
+const ROLLBACK_TARGET_AUTH: {
+  [K in MemoryReviewTarget['kind']]: (
+    context: RequestContext,
+    change: repo.memoryChanges.MemoryChangeRow,
+    target: Extract<MemoryReviewTarget, { kind: K }>,
+  ) => Promise<void>;
+} = {
+  personal: (context, change) =>
+    authorizeObject(
+      context,
+      'personal_memory.write',
+      { objectId: change.id, createdBy: change.businessId, privateContent: true },
+      MEMORY_VERSION_NOT_FOUND_MESSAGE,
+    ),
+  agent_memory: (context, _change, target) =>
+    authorizeObject(
+      context,
+      'agents.memory.write',
+      { agentId: target.agentId },
+      AGENT_SELECTION_MISSING_MESSAGE,
+    ),
+  agent_rule: (context, _change, target) =>
+    authorizeObject(
+      context,
+      'agents.rules.write',
+      { agentId: target.agentId },
+      AGENT_SELECTION_MISSING_MESSAGE,
+    ),
+};
+
 export const memoryRouter = os.router({
-  readPersonal: os.readPersonal.handler(async ({ context }) => {
-    return readPersonalMemory(context.db, requireUser(context).businessId);
-  }),
+  readPersonal: os.readPersonal.handler(async ({ context }) =>
+    readPersonalMemory(context.db, requireUser(context).businessId),
+  ),
   writePersonal: os.writePersonal.handler(async ({ input, context }) => {
     const saved = await writePersonalMemory({
       db: context.db,
@@ -42,13 +92,12 @@ export const memoryRouter = os.router({
     if (saved === null) fail('CONFLICT', PERSONAL_MEMORY_STALE_MESSAGE);
     return saved;
   }),
-  personalVersions: os.personalVersions.handler(async ({ input, context }) => {
-    const { limit, cursor } = input.query;
-    return listPersonalMemoryVersions(context.db, requireUser(context).businessId, {
-      limit,
-      ...cursorOption(cursor),
-    });
-  }),
+  personalVersions: os.personalVersions.handler(async ({ input, context }) =>
+    listPersonalMemoryVersions(context.db, requireUser(context).businessId, {
+      limit: input.query.limit,
+      ...cursorOption(input.query.cursor),
+    }),
+  ),
   agentFileVersions: os.agentFileVersions.handler(async ({ input, context }) => {
     await authorizeObject(
       context,
@@ -57,21 +106,17 @@ export const memoryRouter = os.router({
       AGENT_SELECTION_MISSING_MESSAGE,
     );
     await requireAgentSlug(context.db, input.params.id);
-    const limit = input.query.limit;
-    const page = requireCursorPage(
+    return mapCursorPage(
       await repo.memoryChanges.listFilteredPage(context.db, {
         agentId: input.params.id,
         kind: 'agent_memory',
         name: input.params.name,
         includeIndexChanges: input.params.name === INDEX_FILE_NAME,
-        limit,
+        limit: input.query.limit,
         ...cursorOption(input.query.cursor),
       }),
+      repo.memoryChanges.toMemoryChange,
     );
-    return {
-      items: page.items.map(repo.memoryChanges.toMemoryChange),
-      nextCursor: page.nextCursor,
-    };
   }),
   agentRuleVersions: os.agentRuleVersions.handler(async ({ input, context }) => {
     await authorizeObject(
@@ -81,51 +126,23 @@ export const memoryRouter = os.router({
       AGENT_SELECTION_MISSING_MESSAGE,
     );
     await requireAgentSlug(context.db, input.params.id);
-    const limit = input.query.limit;
-    const page = requireCursorPage(
+    return mapCursorPage(
       await repo.memoryChanges.listFilteredPage(context.db, {
         agentId: input.params.id,
         kind: 'agent_rule',
         slug: input.params.slug,
-        limit,
+        limit: input.query.limit,
         ...cursorOption(input.query.cursor),
       }),
+      repo.memoryChanges.toMemoryChange,
     );
-    return {
-      items: page.items.map(repo.memoryChanges.toMemoryChange),
-      nextCursor: page.nextCursor,
-    };
   }),
-  agentMemoryOverview: os.agentMemoryOverview.handler(async ({ input, context }) => {
-    await authorizeObject(
-      context,
-      'agents.memory.read',
-      { agentId: input.params.id },
-      AGENT_SELECTION_MISSING_MESSAGE,
-    );
-    return buildMemoryOverview({
-      db: context.db,
-      workspacesDir: context.config.WORKSPACES_DIR,
-      agentId: input.params.id,
-      slug: await requireAgentSlug(context.db, input.params.id),
-      businessId: requireUser(context).businessId,
-    });
-  }),
-  agentMemoryAssembly: os.agentMemoryAssembly.handler(async ({ input, context }) => {
-    await authorizeObject(
-      context,
-      'agents.memory.read',
-      { agentId: input.params.id },
-      AGENT_SELECTION_MISSING_MESSAGE,
-    );
-    return buildMemoryAssembly({
-      db: context.db,
-      workspacesDir: context.config.WORKSPACES_DIR,
-      agentId: input.params.id,
-      slug: await requireAgentSlug(context.db, input.params.id),
-      businessId: requireUser(context).businessId,
-    });
-  }),
+  agentMemoryOverview: os.agentMemoryOverview.handler(async ({ input, context }) =>
+    buildMemoryOverview(await readAgentMemoryContext(context, input.params.id)),
+  ),
+  agentMemoryAssembly: os.agentMemoryAssembly.handler(async ({ input, context }) =>
+    buildMemoryAssembly(await readAgentMemoryContext(context, input.params.id)),
+  ),
   updateAgentMemoryPolicy: os.updateAgentMemoryPolicy.handler(async ({ input, context }) => {
     await authorizeObject(
       context,
@@ -185,32 +202,7 @@ export const memoryRouter = os.router({
     if (!change) fail('NOT_FOUND', MEMORY_VERSION_NOT_FOUND_MESSAGE);
     const target = memoryReviewTargetSchema.safeParse(change.target);
     if (!target.success) fail('INVALID_INPUT', '记忆版本的目标非法，无法回滚');
-    if (target.data.kind === 'personal') {
-      await authorizeObject(
-        context,
-        'personal_memory.write',
-        {
-          objectId: change.id,
-          createdBy: change.businessId,
-          privateContent: true,
-        },
-        MEMORY_VERSION_NOT_FOUND_MESSAGE,
-      );
-    } else if (target.data.kind === 'agent_memory') {
-      await authorizeObject(
-        context,
-        'agents.memory.write',
-        { agentId: target.data.agentId },
-        AGENT_SELECTION_MISSING_MESSAGE,
-      );
-    } else {
-      await authorizeObject(
-        context,
-        'agents.rules.write',
-        { agentId: target.data.agentId },
-        AGENT_SELECTION_MISSING_MESSAGE,
-      );
-    }
+    await ROLLBACK_TARGET_AUTH[target.data.kind](context, change, target.data as never);
     const reverse = await writeMemoryTarget(context.db, {
       client: context.client,
       workspacesDir: context.config.WORKSPACES_DIR,

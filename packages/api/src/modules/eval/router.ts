@@ -4,33 +4,20 @@ import { newId, repo, schema } from '@agentport/db';
 import { implement } from '@orpc/server';
 import { eq } from 'drizzle-orm';
 import { accessFilter, authorizeObject, requireUser } from '../../http/access.js';
-import { writeCrossUserAudit } from '../../http/audit.js';
-import { actorOf, type RequestContext } from '../../http/context.js';
+import { domainAudit, writeCrossUserAudit } from '../../http/audit.js';
+import type { RequestContext } from '../../http/context.js';
 import { EVAL_RUN_MISSING_MESSAGE } from '../../http/errors.js';
-import { cursorOption, requireCursorPage } from '../../http/pagination.js';
+import { cursorOption } from '../../http/pagination.js';
+import { mapCursorPage, serializeDates } from '../../http/route-helpers.js';
 import { authorizeRun, authorizeRunFeedback, RUN_MISSING } from '../runs/access.js';
-
-const EVAL_CASE_MISSING = '用例不存在，可能已被删除；请刷新后重试';
-
 import { importEvalCases, startEvalRun, toEvalRun } from './use-cases.js';
 
+const EVAL_CASE_MISSING = '用例不存在，可能已被删除；请刷新后重试';
 const os = implement(evalContract).$context<RequestContext>();
 const evalRepo = repo.evalRepo;
+const auditEval = domainAudit('eval');
 
-function toEvalCase(row: repo.evalRepo.EvalCase) {
-  return {
-    id: row.id,
-    agentId: row.agentId,
-    name: row.name,
-    prompt: row.prompt,
-    expectation: row.expectation,
-    judgeMode: row.judgeMode,
-    expectedTools: row.expectedTools,
-    forbiddenTools: row.forbiddenTools,
-    createdBy: row.createdBy,
-    createdAt: row.createdAt.toISOString(),
-  };
-}
+const toEvalCase = (row: repo.evalRepo.EvalCase) => serializeDates(row);
 
 async function authorizeEvalAgent(
   context: RequestContext,
@@ -42,32 +29,34 @@ async function authorizeEvalAgent(
   }
 }
 
+async function loadManagedEvalCase(context: RequestContext, id: string) {
+  const existing = await evalRepo.getCase(context.db, id);
+  if (!existing) fail('NOT_FOUND', EVAL_CASE_MISSING);
+  await authorizeEvalAgent(context, existing.agentId, ['eval.read', 'eval.manage']);
+  return existing;
+}
+
 export const evalRouter = os.router({
   cases: {
-    list: os.cases.list.handler(async ({ input, context }) => {
-      const page = requireCursorPage(
+    list: os.cases.list.handler(async ({ input, context }) =>
+      mapCursorPage(
         await evalRepo.listCases(context.db, accessFilter(context, 'eval.read'), {
           ...(input.query.agentId === undefined ? {} : { agentId: input.query.agentId }),
           ...cursorOption(input.query.cursor),
           limit: input.query.limit,
         }),
-      );
-      return { items: page.items.map(toEvalCase), nextCursor: page.nextCursor };
-    }),
+        toEvalCase,
+      ),
+    ),
     create: os.cases.create.handler(async ({ input, context }) => {
-      const businessId = requireUser(context).businessId;
       await authorizeEvalAgent(context, input.body.agentId, ['eval.read', 'eval.manage']);
       const row = await evalRepo.createCase(context.db, newId('evalCase'), {
         ...input.body,
-        createdBy: businessId,
+        createdBy: requireUser(context).businessId,
       });
-      await repo.audit.writeAudit(context.db, context.log, {
-        actor: actorOf(context),
-        action: 'eval.case.created',
-        target: row.id,
-        input: { agentId: input.body.agentId, name: input.body.name },
-        status: 'ok',
-        requestId: context.requestId,
+      await auditEval(context, 'case.created', row.id, {
+        agentId: input.body.agentId,
+        name: input.body.name,
       });
       return toEvalCase(row);
     }),
@@ -84,9 +73,7 @@ export const evalRouter = os.router({
       const detail = await repo.runs.getRunDetail(context.db, run.id);
       if (!detail) notFound('run', RUN_MISSING);
       const prompt = detail.steps.find((step) => step.kind === 'user')?.text;
-      if (!prompt?.trim()) {
-        fail('INVALID_INPUT', '该运行没有可用的用户输入，无法生成评估用例');
-      }
+      if (!prompt?.trim()) fail('INVALID_INPUT', '该运行没有可用的用户输入，无法生成评估用例');
       const lastAnswer = [...detail.steps]
         .reverse()
         .find((step) => step.kind === 'assistant')?.text;
@@ -120,13 +107,11 @@ export const evalRouter = os.router({
         }
         return created;
       });
-      await repo.audit.writeAudit(context.db, context.log, {
-        actor: actorOf(context),
-        action: 'eval.case.created',
-        target: row.id,
-        input: { agentId, name, fromRun: detail.run.id, fromFeedback: feedbackId ?? null },
-        status: 'ok',
-        requestId: context.requestId,
+      await auditEval(context, 'case.created', row.id, {
+        agentId,
+        name,
+        fromRun: detail.run.id,
+        fromFeedback: feedbackId ?? null,
       });
       return toEvalCase(row);
     }),
@@ -152,80 +137,50 @@ export const evalRouter = os.router({
           }
         }
       }
-      return rows.map((row) => ({
-        runId: row.runId,
-        conversationId: row.conversationId,
-        title: row.title,
-        prompt: row.prompt,
-        endedAt: row.endedAt.toISOString(),
-      }));
+      return rows.map(({ initiatedBy: _initiatedBy, ...row }) => serializeDates(row));
     }),
     update: os.cases.update.handler(async ({ input, context }) => {
-      const existing = await evalRepo.getCase(context.db, input.params.id);
-      if (!existing) fail('NOT_FOUND', EVAL_CASE_MISSING);
-      await authorizeEvalAgent(context, existing.agentId, ['eval.read', 'eval.manage']);
+      await loadManagedEvalCase(context, input.params.id);
       const row = await evalRepo.updateCase(context.db, input.params.id, input.body);
       if (!row) fail('NOT_FOUND', EVAL_CASE_MISSING);
-      await repo.audit.writeAudit(context.db, context.log, {
-        actor: actorOf(context),
-        action: 'eval.case.updated',
-        target: input.params.id,
-        input: { fields: Object.keys(input.body) },
-        status: 'ok',
-        requestId: context.requestId,
+      await auditEval(context, 'case.updated', input.params.id, {
+        fields: Object.keys(input.body),
       });
       return toEvalCase(row);
     }),
     remove: os.cases.remove.handler(async ({ input, context }) => {
-      const existing = await evalRepo.getCase(context.db, input.params.id);
-      if (!existing) fail('NOT_FOUND', EVAL_CASE_MISSING);
-      await authorizeEvalAgent(context, existing.agentId, ['eval.read', 'eval.manage']);
-      const deleted = await evalRepo.deleteCase(context.db, input.params.id);
-      if (!deleted) fail('NOT_FOUND', EVAL_CASE_MISSING);
-      await repo.audit.writeAudit(context.db, context.log, {
-        actor: actorOf(context),
-        action: 'eval.case.deleted',
-        target: input.params.id,
-        status: 'ok',
-        requestId: context.requestId,
-      });
+      await loadManagedEvalCase(context, input.params.id);
+      if (!(await evalRepo.deleteCase(context.db, input.params.id))) {
+        fail('NOT_FOUND', EVAL_CASE_MISSING);
+      }
+      await auditEval(context, 'case.deleted', input.params.id);
       return undefined;
     }),
     import: os.cases.import.handler(async ({ input, context }) => {
-      const businessId = requireUser(context).businessId;
       await authorizeEvalAgent(context, input.body.agentId, ['eval.read', 'eval.manage']);
       const result = await importEvalCases(
         context.db,
         input.body.agentId,
         input.body.dataset,
-        businessId,
+        requireUser(context).businessId,
       );
-      await repo.audit.writeAudit(context.db, context.log, {
-        actor: actorOf(context),
-        action: 'eval.cases.imported',
-        target: input.body.agentId,
-        input: { imported: result.imported, skipped: result.skipped },
-        status: 'ok',
-        requestId: context.requestId,
-      });
+      await auditEval(context, 'cases.imported', input.body.agentId, result);
       return result;
     }),
   },
   runs: {
-    list: os.runs.list.handler(async ({ input, context }) => {
-      const page = requireCursorPage(
+    list: os.runs.list.handler(async ({ input, context }) =>
+      mapCursorPage(
         await evalRepo.listRuns(context.db, {
           ...(input.query.agentId === undefined ? {} : { agentId: input.query.agentId }),
           ...cursorOption(input.query.cursor),
           limit: input.query.limit,
           access: accessFilter(context, 'eval.read'),
         }),
-      );
-
-      return { items: page.items.map(toEvalRun), nextCursor: page.nextCursor };
-    }),
+        toEvalRun,
+      ),
+    ),
     create: os.runs.create.handler(async ({ input, context }) => {
-      const businessId = requireUser(context).businessId;
       await authorizeEvalAgent(context, input.body.agentId, [
         'eval.read',
         'eval.execute',
@@ -234,16 +189,12 @@ export const evalRouter = os.router({
       const created = await startEvalRun(
         context.db,
         input.body.agentId,
-        businessId,
+        requireUser(context).businessId,
         input.body.target,
       );
-      await repo.audit.writeAudit(context.db, context.log, {
-        actor: actorOf(context),
-        action: 'eval.run.requested',
-        target: created.evalRunId,
-        input: { agentId: input.body.agentId, target: input.body.target },
-        status: 'ok',
-        requestId: context.requestId,
+      await auditEval(context, 'run.requested', created.evalRunId, {
+        agentId: input.body.agentId,
+        target: input.body.target,
       });
       return created;
     }),
@@ -256,13 +207,7 @@ export const evalRouter = os.router({
       if (!run) fail('NOT_FOUND', EVAL_RUN_MISSING_MESSAGE);
       await authorizeEvalAgent(context, run.agentId, ['eval.read', 'eval.manage']);
       if (await evalRepo.cancelEvalRun(context.db, input.params.id)) {
-        await repo.audit.writeAudit(context.db, context.log, {
-          actor: actorOf(context),
-          action: 'eval.run.cancelled',
-          target: input.params.id,
-          status: 'ok',
-          requestId: context.requestId,
-        });
+        await auditEval(context, 'run.cancelled', input.params.id);
       }
       return { ok: true as const };
     }),
@@ -277,10 +222,9 @@ export const evalRouter = os.router({
       if (comparison.baseRun.agentId !== comparison.headRun.agentId) {
         fail('INVALID_INPUT', '只能对比同一智能体的评估运行');
       }
-      const running = [comparison.baseRun, comparison.headRun].find(
-        (run) => run.status === 'running',
-      );
-      if (running) fail('EVAL_RUN_IN_PROGRESS', '评估运行尚未结束，无法对比');
+      if (comparison.baseRun.status === 'running' || comparison.headRun.status === 'running') {
+        fail('EVAL_RUN_IN_PROGRESS', '评估运行尚未结束，无法对比');
+      }
       return {
         baseRun: toEvalRun(comparison.baseRun),
         headRun: toEvalRun(comparison.headRun),

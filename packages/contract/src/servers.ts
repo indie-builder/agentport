@@ -1,208 +1,134 @@
-import {
-  apiToolInputSchema,
-  apiToolSchema,
-  connectorCatalogSchema,
-  cursorPageSchema,
-  expectedUpdatedAtSchema,
-  generatedServerSchema,
-  httpServerSchema,
-  idParams,
-  pageQuerySchema,
-  serverInputSchema,
-  serverKindSchema,
-  serverSchema,
-  serverTestResultSchema,
-  stdioServerSchema,
-} from '@agentport/shared';
+import * as s from '@agentport/shared';
 import { z } from 'zod';
-import { contractProcedure } from './base.js';
+import { contractProcedure, paged, pageQ, patchOf, reqId, scope } from './base.js';
 import { domainErrors } from './errors.js';
 
-const serversProcedure = contractProcedure.errors(domainErrors('AGENT_DISABLED'));
-
-const editableServerKindSchema = serverKindSchema.extract(['stdio', 'http', 'generated']);
-
-const toolParams = idParams.extend({ toolId: z.string().min(1) });
+const editableKind = s.serverKindSchema.extract(['stdio', 'http', 'generated']);
+const toolParams = s.idParams.extend({ toolId: reqId });
+const f = s.stdioServerSchema.shape;
 const serverPatchSchema = z.object({
-  kind: editableServerKindSchema.optional(),
-  name: stdioServerSchema.shape.name.optional(),
-  description: stdioServerSchema.shape.description.removeDefault().optional(),
-  command: stdioServerSchema.shape.command.optional(),
-  args: stdioServerSchema.shape.args.removeDefault().optional(),
-  env: stdioServerSchema.shape.env.removeDefault().optional(),
-  url: httpServerSchema.shape.url.optional(),
-  baseUrl: generatedServerSchema.shape.baseUrl.optional(),
-  headers: httpServerSchema.shape.headers.removeDefault().optional(),
-  expectedUpdatedAt: expectedUpdatedAtSchema,
+  kind: editableKind.optional(),
+  name: f.name.optional(),
+  description: f.description.removeDefault().optional(),
+  command: f.command.optional(),
+  args: f.args.removeDefault().optional(),
+  env: f.env.removeDefault().optional(),
+  url: s.httpServerSchema.shape.url.optional(),
+  baseUrl: s.generatedServerSchema.shape.baseUrl.optional(),
+  headers: s.httpServerSchema.shape.headers.removeDefault().optional(),
+  expectedUpdatedAt: s.expectedUpdatedAtSchema,
 });
-const toolPatchSchema = z
-  .object({
-    name: apiToolInputSchema.shape.name.optional(),
-    description: apiToolInputSchema.shape.description.removeDefault().optional(),
-    method: apiToolInputSchema.shape.method.removeDefault().optional(),
-    pathTemplate: apiToolInputSchema.shape.pathTemplate.optional(),
-    inputSchema: apiToolInputSchema.shape.inputSchema.removeDefault().optional(),
-    outputSchema: apiToolInputSchema.shape.outputSchema.optional(),
-    paramsIn: apiToolInputSchema.shape.paramsIn.removeDefault().optional(),
-    approvalMode: apiToolInputSchema.shape.approvalMode.removeDefault().optional(),
-    enabled: z.boolean().optional(),
-  })
-  .refine((value) => Object.keys(value).length > 0, { message: '至少需要修改一项' });
-const serverTestBodySchema = z
-  .object({
-    runtimeEnvironmentId: z.string().min(1).nullable().optional(),
-  })
-  .strict()
-  .nullish();
-const importedServerSummarySchema = z.object({
+const toolPatchSchema = patchOf(s.apiToolInputSchema)
+  .extend({ enabled: z.boolean().optional() })
+  .refine((v) => Object.keys(v).length > 0, { message: '至少需要修改一项' });
+const importedSummary = z.object({
   id: z.string(),
   name: z.string(),
-  kind: editableServerKindSchema,
+  kind: editableKind,
   secretKeys: z.array(z.string()),
 });
-const readServers = serversProcedure.meta({
-  access: { kind: 'permission', permissionId: 'servers.read' },
-});
-const manageTools = serversProcedure.meta({
-  access: { kind: 'permission', permissionId: 'servers.tools.manage' },
-});
+
+const root = scope({ base: contractProcedure.errors(domainErrors('AGENT_DISABLED')) });
+const srv = root.with({ prefix: '/servers' });
+const item = srv.with({ prefix: '/{id}', params: s.idParams });
+const tools = item.with({ prefix: '/tools' }).access('servers.tools.manage');
 
 export const serversContract = {
-  list: readServers
-    .route({ method: 'GET', path: '/servers' })
-    .input(z.object({ query: pageQuerySchema }))
-    .output(cursorPageSchema(serverSchema)),
-  catalog: readServers
-    .route({ method: 'GET', path: '/connector-catalog' })
-    .output(connectorCatalogSchema),
-  create: serversProcedure
-    .errors(domainErrors('CONFLICT'))
-    .meta({ access: { kind: 'permission', permissionId: 'servers.create' } })
-    .route({ method: 'POST', path: '/servers', successStatus: 201 })
-    .input(z.object({ body: serverInputSchema }))
-    .output(serverSchema),
-  importFile: serversProcedure
-    .errors(domainErrors('CONFLICT'))
-    .meta({ access: { kind: 'permission', permissionId: 'servers.import' } })
-    .route({ method: 'POST', path: '/servers/import-file', successStatus: 201 })
-    .input(z.object({ body: z.object({ mcpJson: z.string().max(1_048_576) }) }))
-    .output(
-      z.object({ servers: z.array(importedServerSummarySchema), warnings: z.array(z.string()) }),
-    ),
-  get: readServers
-    .route({ method: 'GET', path: '/servers/{id}' })
-    .input(z.object({ params: idParams }))
-    .output(serverSchema),
-  token: serversProcedure
-    .meta({ access: { kind: 'permission', permissionId: 'servers.tokens.read' } })
-    .route({ method: 'GET', path: '/servers/{id}/token' })
-    .input(z.object({ params: idParams }))
-    .output(z.object({ maskedToken: z.string(), endpoint: z.string() })),
-  rotateToken: serversProcedure
-    .meta({ access: { kind: 'permission', permissionId: 'servers.tokens.rotate' } })
-    .route({ method: 'POST', path: '/servers/{id}/rotate-token' })
-    .input(z.object({ params: idParams }))
-    .output(z.object({ token: z.string(), endpoint: z.string() })),
-  update: serversProcedure
-    .errors(domainErrors('CONFLICT', 'CONFLICT_STALE'))
-    .meta({ access: { kind: 'permission', permissionId: 'servers.update' } })
-    .route({ method: 'PATCH', path: '/servers/{id}' })
-    .input(z.object({ params: idParams, body: serverPatchSchema }))
-    .output(serverSchema),
-  delete: serversProcedure
-    .meta({ access: { kind: 'permission', permissionId: 'servers.delete' } })
-    .route({ method: 'DELETE', path: '/servers/{id}', successStatus: 204 })
-    .input(z.object({ params: idParams }))
-    .output(z.void()),
-  impact: serversProcedure
-    .meta({ access: { kind: 'permission', permissionId: 'servers.delete' } })
-    .route({ method: 'GET', path: '/servers/{id}/impact' })
-    .input(z.object({ params: idParams }))
-    .output(
-      z.object({
-        agents: z.array(z.object({ id: z.string(), name: z.string() })),
-        hiddenCount: z.number().int().nonnegative(),
-        toolCount: z.number().int().nonnegative(),
-      }),
-    ),
-  test: serversProcedure
-    .meta({ access: { kind: 'permission', permissionId: 'servers.test' }, rateLimit: 20 })
-    .route({ method: 'POST', path: '/servers/{id}/test' })
-    .input(z.object({ params: idParams, body: serverTestBodySchema }))
-    .output(serverTestResultSchema),
+  list: srv.get('', 'servers.read', paged(s.serverSchema), { query: pageQ }),
+  catalog: root.get('/connector-catalog', 'servers.read', s.connectorCatalogSchema),
+  create: srv.created('', 'servers.create', s.serverSchema, {
+    errors: ['CONFLICT'],
+    body: s.serverInputSchema,
+  }),
+  importFile: srv.created(
+    '/import-file',
+    'servers.import',
+    z.object({ servers: z.array(importedSummary), warnings: z.array(z.string()) }),
+    {
+      errors: ['CONFLICT'],
+      body: z.object({ mcpJson: z.string().max(1_048_576) }),
+    },
+  ),
+  get: item.get('', 'servers.read', s.serverSchema),
+  token: item.get(
+    '/token',
+    'servers.tokens.read',
+    z.object({ maskedToken: z.string(), endpoint: z.string() }),
+  ),
+  rotateToken: item.post(
+    '/rotate-token',
+    'servers.tokens.rotate',
+    z.object({ token: z.string(), endpoint: z.string() }),
+  ),
+  update: item.patch('', 'servers.update', s.serverSchema, {
+    errors: ['CONFLICT', 'CONFLICT_STALE'],
+    body: serverPatchSchema,
+  }),
+  delete: item.delVoid('', 'servers.delete'),
+  impact: item.get(
+    '/impact',
+    'servers.delete',
+    z.object({
+      agents: z.array(z.object({ id: z.string(), name: z.string() })),
+      hiddenCount: z.number().int().nonnegative(),
+      toolCount: z.number().int().nonnegative(),
+    }),
+  ),
+  test: item.post('/test', 'servers.test', s.serverTestResultSchema, {
+    rateLimit: 20,
+    body: z.object({ runtimeEnvironmentId: reqId.nullable().optional() }).strict().nullish(),
+  }),
   tools: {
-    list: readServers
-      .route({ method: 'GET', path: '/servers/{id}/tools' })
-      .input(z.object({ params: idParams }))
-      .output(z.array(apiToolSchema)),
-    create: manageTools
-      .errors(domainErrors('CONFLICT'))
-      .route({ method: 'POST', path: '/servers/{id}/tools', successStatus: 201 })
-      .input(z.object({ params: idParams, body: apiToolInputSchema }))
-      .output(apiToolSchema),
-    previewOpenApi: manageTools
-      .route({ method: 'POST', path: '/servers/{id}/tools/import-openapi/preview' })
-      .input(
-        z.object({ params: idParams, body: z.object({ spec: z.string().min(1).max(5_000_000) }) }),
-      )
-      .output(
-        z.object({
-          tools: z.array(apiToolInputSchema),
-          warnings: z.array(z.string()),
-          total: z.number().int(),
+    list: item.get('/tools', 'servers.read', z.array(s.apiToolSchema)),
+    create: tools.created('', s.apiToolSchema, {
+      errors: ['CONFLICT'],
+      body: s.apiToolInputSchema,
+    }),
+    previewOpenApi: tools.post(
+      '/import-openapi/preview',
+      z.object({
+        tools: z.array(s.apiToolInputSchema),
+        warnings: z.array(z.string()),
+        total: z.number().int(),
+      }),
+      {
+        body: z.object({ spec: z.string().min(1).max(5_000_000) }),
+      },
+    ),
+    importOpenApi: tools.created(
+      '/import-openapi',
+      z.object({ created: z.array(s.apiToolSchema), warnings: z.array(z.string()) }),
+      {
+        errors: ['CONFLICT'],
+        body: z.object({
+          spec: z.string().min(1).max(5_000_000),
+          selectedNames: z.array(z.string()).optional(),
         }),
-      ),
-    importOpenApi: manageTools
-      .errors(domainErrors('CONFLICT'))
-      .route({ method: 'POST', path: '/servers/{id}/tools/import-openapi', successStatus: 201 })
-      .input(
-        z.object({
-          params: idParams,
-          body: z.object({
-            spec: z.string().min(1).max(5_000_000),
-            selectedNames: z.array(z.string()).optional(),
-          }),
-        }),
-      )
-      .output(z.object({ created: z.array(apiToolSchema), warnings: z.array(z.string()) })),
-    batchSetEnabled: manageTools
-      .route({ method: 'POST', path: '/servers/{id}/tools/batch-enabled' })
-      .input(
-        z.object({
-          params: idParams,
-          body: z.object({
-            toolIds: z.array(z.string().min(1)).min(1).max(200),
-            enabled: z.boolean(),
-          }),
-        }),
-      )
-      .output(z.object({ updated: z.number().int() })),
-    testInvoke: manageTools
-      .meta({ rateLimit: 20 })
-      .route({ method: 'POST', path: '/servers/{id}/tools/{toolId}/test-invoke' })
-      .input(
-        z.object({
-          params: toolParams,
-          body: z.object({ args: z.record(z.string(), z.unknown()).default({}) }),
-        }),
-      )
-      .output(
-        z.object({
-          ok: z.boolean(),
-          text: z.string().optional(),
-          isError: z.boolean().optional(),
-          error: z.string().optional(),
-          durationMs: z.number().int(),
-        }),
-      ),
-    update: manageTools
-      .errors(domainErrors('CONFLICT'))
-      .route({ method: 'PATCH', path: '/servers/{id}/tools/{toolId}' })
-      .input(z.object({ params: toolParams, body: toolPatchSchema }))
-      .output(apiToolSchema),
-    delete: manageTools
-      .route({ method: 'DELETE', path: '/servers/{id}/tools/{toolId}', successStatus: 204 })
-      .input(z.object({ params: toolParams }))
-      .output(z.void()),
+      },
+    ),
+    batchSetEnabled: tools.post('/batch-enabled', z.object({ updated: z.number().int() }), {
+      body: z.object({ toolIds: z.array(reqId).min(1).max(200), enabled: z.boolean() }),
+    }),
+    testInvoke: tools.post(
+      '/{toolId}/test-invoke',
+      z.object({
+        ok: z.boolean(),
+        text: z.string().optional(),
+        isError: z.boolean().optional(),
+        error: z.string().optional(),
+        durationMs: z.number().int(),
+      }),
+      {
+        rateLimit: 20,
+        params: toolParams,
+        body: z.object({ args: z.record(z.string(), z.unknown()).default({}) }),
+      },
+    ),
+    update: tools.patch('/{toolId}', s.apiToolSchema, {
+      errors: ['CONFLICT'],
+      params: toolParams,
+      body: toolPatchSchema,
+    }),
+    delete: tools.delVoid('/{toolId}', { params: toolParams }),
   },
 };

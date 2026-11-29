@@ -7,7 +7,8 @@ import {
   type PersonalMemory,
 } from '@agentport/shared';
 import type { SQL } from 'bun';
-import { requireCursorPage } from '../../http/pagination.js';
+import { mapCursorPage } from '../../http/route-helpers.js';
+import type { MemoryWriteLogger } from './journal.js';
 import { recordMemoryChange } from './ledger.js';
 
 const PERSONAL_MEMORY_LIMIT_MESSAGE = `个人偏好最多 ${PERSONAL_MEMORY_MAX_CHARS} 个字符，请精简后保存`;
@@ -23,10 +24,6 @@ function assertPersonalMemoryLimit(content: string): void {
 
 export interface PersonalMemoryWriteResult extends PersonalMemory {
   changeId: string;
-}
-
-export interface MemoryWriteLogger {
-  warn(obj: unknown, msg?: string): void;
 }
 
 export async function readPersonalMemory(
@@ -123,8 +120,8 @@ export async function listPersonalMemoryVersions(
   businessId: string,
   options: { cursor?: string; limit: number },
 ): Promise<CursorPage<MemoryChange>> {
-  const page = requireCursorPage(
+  return mapCursorPage(
     await repo.memoryChanges.listPersonalByUser(db, businessId, options),
+    repo.memoryChanges.toMemoryChange,
   );
-  return { items: page.items.map(repo.memoryChanges.toMemoryChange), nextCursor: page.nextCursor };
 }

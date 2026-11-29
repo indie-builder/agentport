@@ -2,62 +2,26 @@ import { integrationsContract } from '@agentport/contract';
 import { AGENT_SELECTION_MISSING_MESSAGE, encryptSecrets, fail, sha256Hex } from '@agentport/core';
 import { assertServerEndpoint } from '@agentport/core/net-guard';
 import { repo } from '@agentport/db';
-import type { ApiToken, WebhookEndpoint } from '@agentport/shared';
 import { implement } from '@orpc/server';
 import { authorizeObject, requireUser } from '../../http/access.js';
 import { actorOf, type RequestContext } from '../../http/context.js';
-import { cursorOption, requireCursorPage } from '../../http/pagination.js';
+import { cursorOption } from '../../http/pagination.js';
+import { mapCursorPage, serializeDates } from '../../http/route-helpers.js';
 
 const os = implement(integrationsContract).$context<RequestContext>();
 
-type ApiTokenRow = NonNullable<
-  Awaited<ReturnType<typeof repo.integrations.listApiTokens>>
->['items'][number];
-type WebhookEndpointRow = NonNullable<
-  Awaited<ReturnType<typeof repo.integrations.listWebhookEndpoints>>
->['items'][number];
-
-function toApiToken(row: ApiTokenRow): ApiToken {
-  return {
-    id: row.id,
-    name: row.name,
-    tokenPrefix: row.tokenPrefix,
-    scopes: row.scopes,
-    expiresAt: row.expiresAt?.toISOString() ?? null,
-    revokedAt: row.revokedAt?.toISOString() ?? null,
-    lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
-    createdAt: row.createdAt.toISOString(),
-  };
-}
-
-function toWebhookEndpoint(row: WebhookEndpointRow): WebhookEndpoint {
-  return {
-    id: row.id,
-    name: row.name,
-    direction: row.direction,
-    agentId: row.agentId,
-    agentName: row.agentName,
-    url: row.url,
-    events: row.events,
-    enabled: row.enabled,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  };
-}
-
 export const integrationsRouter = os.router({
   tokens: {
-    list: os.tokens.list.handler(async ({ input, context }) => {
-      const businessId = requireUser(context).businessId;
-      const page = requireCursorPage(
+    list: os.tokens.list.handler(async ({ input, context }) =>
+      mapCursorPage(
         await repo.integrations.listApiTokens(context.db, {
-          businessId,
+          businessId: requireUser(context).businessId,
           ...cursorOption(input.query.cursor),
           limit: input.query.limit,
         }),
-      );
-      return { items: page.items.map(toApiToken), nextCursor: page.nextCursor };
-    }),
+        serializeDates,
+      ),
+    ),
     create: os.tokens.create.handler(async ({ input, context }) => {
       const actor = requireUser(context);
       const token = `atk_${crypto
@@ -80,13 +44,12 @@ export const integrationsRouter = os.router({
         status: 'ok',
         requestId: context.requestId,
       });
-      return { ...toApiToken(row), token };
+      return { ...serializeDates(row), token };
     }),
     revoke: os.tokens.revoke.handler(async ({ input, context }) => {
-      const businessId = requireUser(context).businessId;
       const revoked = await repo.integrations.revokeApiToken(
         context.db,
-        businessId,
+        requireUser(context).businessId,
         input.params.id,
       );
       if (revoked) {
@@ -102,17 +65,16 @@ export const integrationsRouter = os.router({
     }),
   },
   webhooks: {
-    list: os.webhooks.list.handler(async ({ input, context }) => {
-      const businessId = requireUser(context).businessId;
-      const page = requireCursorPage(
+    list: os.webhooks.list.handler(async ({ input, context }) =>
+      mapCursorPage(
         await repo.integrations.listWebhookEndpoints(context.db, {
-          businessId,
+          businessId: requireUser(context).businessId,
           ...cursorOption(input.query.cursor),
           limit: input.query.limit,
         }),
-      );
-      return { items: page.items.map(toWebhookEndpoint), nextCursor: page.nextCursor };
-    }),
+        serializeDates,
+      ),
+    ),
     create: os.webhooks.create.handler(async ({ input, context }) => {
       const actor = requireUser(context);
       const { name, direction, agentId, url, events } = input.body;
@@ -152,13 +114,12 @@ export const integrationsRouter = os.router({
         status: 'ok',
         requestId: context.requestId,
       });
-      return { ...toWebhookEndpoint(row), secret };
+      return { ...serializeDates(row), secret };
     }),
     remove: os.webhooks.remove.handler(async ({ input, context }) => {
-      const businessId = requireUser(context).businessId;
       const removed = await repo.integrations.deleteWebhookEndpoint(
         context.db,
-        businessId,
+        requireUser(context).businessId,
         input.params.id,
       );
       if (removed) {

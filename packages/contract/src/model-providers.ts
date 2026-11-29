@@ -1,46 +1,23 @@
-import {
-  idParams,
-  modelProviderCreateSchema,
-  modelProviderSchema,
-  modelProviderTestResultSchema,
-  modelProviderUpdateSchema,
-  modelProviderUsageSchema,
-} from '@agentport/shared';
+import * as s from '@agentport/shared';
 import { z } from 'zod';
-import { contractProcedure } from './base.js';
+import { contractProcedure, scope } from './base.js';
 import { domainErrors } from './errors.js';
 
-const modelProvidersProcedure = contractProcedure.errors(domainErrors('INVALID_URL'));
-
-const read = modelProvidersProcedure.meta({
-  access: { kind: 'permission', permissionId: 'models.read' },
+const mp = scope({
+  base: contractProcedure.errors(domainErrors('INVALID_URL')),
+  prefix: '/model-providers',
 });
-const manage = modelProvidersProcedure.meta({
-  access: { kind: 'permission', permissionId: 'models.manage' },
-});
+const read = mp.access('models.read');
+const manage = mp.access('models.manage');
 
 export const modelProvidersContract = {
-  list: read
-    .route({ method: 'GET', path: '/model-providers' })
-    .output(z.array(modelProviderSchema)),
-  usage: read
-    .route({ method: 'GET', path: '/model-providers/usage' })
-    .output(z.array(modelProviderUsageSchema)),
-  create: manage
-    .route({ method: 'POST', path: '/model-providers', successStatus: 201 })
-    .input(z.object({ body: modelProviderCreateSchema }))
-    .output(modelProviderSchema),
-  update: manage
-    .route({ method: 'PATCH', path: '/model-providers/{id}' })
-    .input(z.object({ params: idParams, body: modelProviderUpdateSchema }))
-    .output(modelProviderSchema),
-  remove: manage
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'DELETE', path: '/model-providers/{id}', successStatus: 204 })
-    .input(z.object({ params: idParams }))
-    .output(z.void()),
-  test: manage
-    .route({ method: 'POST', path: '/model-providers/{id}/test' })
-    .input(z.object({ params: idParams }))
-    .output(modelProviderTestResultSchema),
+  list: read.get('', z.array(s.modelProviderSchema)),
+  usage: read.get('/usage', z.array(s.modelProviderUsageSchema)),
+  create: manage.created('', s.modelProviderSchema, { body: s.modelProviderCreateSchema }),
+  update: manage.patch('/{id}', s.modelProviderSchema, {
+    params: s.idParams,
+    body: s.modelProviderUpdateSchema,
+  }),
+  remove: manage.delVoid('/{id}', { errors: ['CONFLICT'], params: s.idParams }),
+  test: manage.post('/{id}/test', s.modelProviderTestResultSchema, { params: s.idParams }),
 };

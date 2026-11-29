@@ -22,52 +22,19 @@ import { answerRunQuestion } from '../runs/questions.js';
 
 const ANSWER_FORBIDDEN = '当前频道角色无权回答该提问';
 
-const runsRepo = repo.runs;
-const questionsRepo = repo.questions;
-const channelControl = repo.channelControl;
-
 async function memberRun(context: RequestContext, channelId: string, runId: string) {
-  const access = await channelControl.getChannelRunForMember(
+  const access = await repo.channelControl.getChannelRunForMember(
     context.db,
     requireUser(context).businessId,
     channelId,
     runId,
   );
-  if (!access) return fail('NOT_FOUND', RUN_NOT_IN_CHANNEL_MESSAGE);
-  return access;
+  return access ?? fail('NOT_FOUND', RUN_NOT_IN_CHANNEL_MESSAGE);
 }
 
 async function runConversation(context: RequestContext, runId: string) {
-  const detail = await runsRepo.getRunDetail(context.db, runId);
-  if (!detail) return fail('NOT_FOUND', RUN_NOT_FOUND_MESSAGE);
-  return detail;
-}
-
-async function readOutput(
-  context: RequestContext,
-  conversationId: string,
-  agentId: string,
-  runId: string,
-  path: string,
-): Promise<{ file: OutputFile; data: Buffer }> {
-  const slug = await repo.agents.findAgentSlug(context.db, agentId);
-  if (slug === null) return fail('NOT_FOUND', OUTPUT_MISSING_MESSAGE);
-  try {
-    return await readWorkspaceOutput(context, {
-      slug,
-      conversationId,
-      runId,
-      path,
-    });
-  } catch (err) {
-    if (isAppError(err) && err.code === 'NOT_FOUND') {
-      return fail('NOT_FOUND', OUTPUT_MISSING_MESSAGE);
-    }
-    if (isAppError(err) && err.code === 'INVALID_INPUT') {
-      return fail('INVALID_INPUT', '所选成果路径不合法；请刷新成果列表后重试');
-    }
-    throw err;
-  }
+  const detail = await repo.runs.getRunDetail(context.db, runId);
+  return detail ?? fail('NOT_FOUND', RUN_NOT_FOUND_MESSAGE);
 }
 
 export async function readChannelRunOutput(
@@ -78,7 +45,23 @@ export async function readChannelRunOutput(
 ): Promise<{ file: OutputFile; data: Buffer }> {
   await memberRun(context, channelId, runId);
   const detail = await runConversation(context, runId);
-  return readOutput(context, detail.conversation.id, detail.conversation.agentId, runId, path);
+  const slug = await repo.agents.findAgentSlug(context.db, detail.conversation.agentId);
+  if (slug === null) return fail('NOT_FOUND', OUTPUT_MISSING_MESSAGE);
+  try {
+    return await readWorkspaceOutput(context, {
+      slug,
+      conversationId: detail.conversation.id,
+      runId,
+      path,
+    });
+  } catch (err) {
+    if (isAppError(err) && err.code === 'NOT_FOUND')
+      return fail('NOT_FOUND', OUTPUT_MISSING_MESSAGE);
+    if (isAppError(err) && err.code === 'INVALID_INPUT') {
+      return fail('INVALID_INPUT', '所选成果路径不合法；请刷新成果列表后重试');
+    }
+    throw err;
+  }
 }
 
 const os = implement(channelsContract).$context<RequestContext>();
@@ -86,22 +69,23 @@ export const channelsRunsRouter = {
   runDetail: os.runDetail.handler(async ({ input, context }) => {
     const { id, runId } = input.params;
     await memberRun(context, id, runId);
-    const detail = await runConversation(context, runId);
-    return toRunDetail(detail);
+    return toRunDetail(await runConversation(context, runId));
   }),
   runQuestions: os.runQuestions.handler(async ({ input, context }) => {
     const { id, runId } = input.params;
     await memberRun(context, id, runId);
     return {
-      items: (await questionsRepo.listQuestions(context.db, runId)).map(publicRunQuestion),
+      items: (await repo.questions.listQuestions(context.db, runId)).map(publicRunQuestion),
     };
   }),
   respondToRunQuestion: os.respondToRunQuestion.handler(async ({ input, context }) => {
     const { id, runId, requestId } = input.params;
     const businessId = requireUser(context).businessId;
     const access = await memberRun(context, id, runId);
-    if (access.role === 'viewer') return fail('FORBIDDEN', ANSWER_FORBIDDEN);
-    if (access.role === 'member' && access.run.initiatedBy !== businessId) {
+    if (
+      access.role === 'viewer' ||
+      (access.role === 'member' && access.run.initiatedBy !== businessId)
+    ) {
       return fail('FORBIDDEN', ANSWER_FORBIDDEN);
     }
     return answerRunQuestion(context, runId, requestId, input.body);

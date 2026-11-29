@@ -17,6 +17,11 @@ import {
 
 export const VERSION_NOT_IN_DOCUMENT_MESSAGE = '版本不存在或不属于该文档';
 export const CHUNK_OVERLAP_INVALID_MESSAGE = '分块重叠必须小于分块长度';
+export const FAQ_DISABLED_BASE_MESSAGE = '知识库已禁用，启用后再编辑 FAQ';
+export const VERSION_PUBLISH_REQUIRED_MESSAGE = '发布需要 versionId 与 expectedVersionId';
+export const DOCUMENT_NOT_IN_BASE_MESSAGE = '文档不属于该知识库';
+export const FAQ_NOT_IN_BASE_MESSAGE = 'FAQ 不存在或不属于该知识库';
+export const BATCH_ITEM_FAILED_MESSAGE = '操作失败';
 
 export type KnowledgeDeps = {
   db: Database;
@@ -39,10 +44,9 @@ export function depsOf(context: RequestContext): KnowledgeDeps {
 }
 
 export type DocumentRow = KnowledgeDocumentRow;
-
 export type VersionRow = typeof schema.knowledgeDocumentVersions.$inferSelect;
-
 export type FullChunkRow = typeof schema.knowledgeChunks.$inferSelect;
+export type BaseRow = NonNullable<Awaited<ReturnType<typeof repo.knowledge.getBase>>>;
 
 export function assertBodyBytes(value: string, limit: number): void {
   if (Buffer.byteLength(value, 'utf8') > limit) {
@@ -116,20 +120,14 @@ export async function enqueueSourceSync(deps: KnowledgeDeps, sourceId: string) {
   return created;
 }
 
-async function folderIssue(deps: KnowledgeDeps, baseId: string, folderId: string | null) {
-  if (!folderId) return false;
-  const folder = await repo.knowledge.getFolder(deps.db, folderId);
-  return !folder || folder.baseId !== baseId;
-}
-
-const FOLDER_MISSING_MESSAGE = '文件夹不存在或属于其他知识库';
-
 export async function assertFolderInBase(
   deps: KnowledgeDeps,
   baseId: string,
   folderId: string | null,
 ): Promise<void> {
-  if (await folderIssue(deps, baseId, folderId)) {
-    throw new AppError('INVALID_INPUT', FOLDER_MISSING_MESSAGE);
+  if (!folderId) return;
+  const folder = await repo.knowledge.getFolder(deps.db, folderId);
+  if (!folder || folder.baseId !== baseId) {
+    throw new AppError('INVALID_INPUT', '文件夹不存在或属于其他知识库');
   }
 }

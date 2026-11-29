@@ -3,6 +3,7 @@ import { repo } from '@agentport/db';
 import type { OutputFile, OutputShare } from '@agentport/shared';
 import { bearerToken, tokenMatches } from '../../http/bearer.js';
 import { actorOf, type RequestContext } from '../../http/context.js';
+import { serializeDates } from '../../http/route-helpers.js';
 import { readWorkspaceOutput } from '../../lib/outputs.js';
 
 export type OutputShareRow = repo.outputShares.OutputShareRow;
@@ -14,14 +15,17 @@ export async function toOutputShare(
   >,
   context: RequestContext,
 ): Promise<OutputShare> {
+  const { token } = await decryptSecrets(row.tokenEncrypted, context.config.APP_SECRET_KEY);
   return {
-    id: row.id,
-    runId: row.runId,
-    path: row.path,
-    sha256: row.sha256,
-    createdAt: row.createdAt.toISOString(),
-    revokedAt: row.revokedAt?.toISOString() ?? null,
-    urlPath: `/s/${row.id}#${(await decryptSecrets(row.tokenEncrypted, context.config.APP_SECRET_KEY)).token}`,
+    ...serializeDates({
+      id: row.id,
+      runId: row.runId,
+      path: row.path,
+      sha256: row.sha256,
+      createdAt: row.createdAt,
+      revokedAt: row.revokedAt,
+    }),
+    urlPath: `/s/${row.id}#${token}`,
   };
 }
 

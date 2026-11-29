@@ -1,29 +1,62 @@
 import { AppError } from '@agentport/core';
-import { repo } from '@agentport/db';
+import { type Database, repo, schema } from '@agentport/db';
+import { and, eq } from 'drizzle-orm';
 import { isPgCode } from '../../../http/errors.js';
 import { collectPages } from '../../../http/pagination.js';
-import { type KnowledgeDeps, notFound } from './shared.js';
+import { serializeDates } from '../../../http/route-helpers.js';
+import { type BaseRow, type KnowledgeDeps, notFound } from './shared.js';
 
-type BaseRow = NonNullable<Awaited<ReturnType<typeof repo.knowledge.getBase>>>;
 type FolderRow = NonNullable<
   Awaited<ReturnType<typeof repo.knowledge.listFolders>>
 >['items'][number];
-
 type TagRow = Awaited<ReturnType<typeof repo.knowledge.listTags>>[number];
 
-function toFolder(row: FolderRow) {
-  return {
-    id: row.id,
-    baseId: row.baseId,
-    parentId: row.parentId,
-    name: row.name,
-    path: row.path,
-    createdAt: row.createdAt.toISOString(),
-  };
-}
+const FOLDER_SLASH_MESSAGE = '文件夹名称不能包含 "/"';
+const FOLDER_CONFLICT_MESSAGE = '同级下已有同名文件夹';
 
-function toTag(row: TagRow) {
-  return { ...row, createdAt: row.createdAt.toISOString() };
+const toFolder = ({ id, baseId, parentId, name, path, createdAt }: FolderRow) =>
+  serializeDates({ id, baseId, parentId, name, path, createdAt });
+const toTag = (row: TagRow) => serializeDates(row);
+
+export async function folderForPath(
+  db: Database,
+  baseId: string,
+  rootFolderId: string | null,
+  parts: string[],
+): Promise<string | null> {
+  let parentId = rootFolderId;
+  let parentPath = '';
+  if (rootFolderId !== null) {
+    const root = await repo.knowledge.getFolder(db, rootFolderId);
+    if (!root || root.baseId !== baseId) throw new Error('root folder missing');
+    parentPath = root.path;
+  }
+  for (const name of parts) {
+    const path = `${parentPath}/${name}`;
+    const find = () =>
+      db
+        .select({ id: schema.knowledgeFolders.id })
+        .from(schema.knowledgeFolders)
+        .where(
+          and(eq(schema.knowledgeFolders.baseId, baseId), eq(schema.knowledgeFolders.path, path)),
+        )
+        .limit(1);
+    const [existing] = await find();
+    if (existing) {
+      parentId = existing.id;
+    } else {
+      try {
+        parentId = (await repo.knowledge.createFolder(db, { baseId, parentId, name, path })).id;
+      } catch (err) {
+        if (!isPgCode(err, '23505')) throw err;
+        const [row] = await find();
+        if (!row) throw err;
+        parentId = row.id;
+      }
+    }
+    parentPath = path;
+  }
+  return parentId;
 }
 
 export async function listFolders(deps: KnowledgeDeps, base: BaseRow) {
@@ -42,17 +75,18 @@ export async function createFolder(
   if (body.parentId && (!parent || parent.baseId !== base.id)) {
     throw new AppError('INVALID_INPUT', '父文件夹不存在或属于其他知识库');
   }
-  if (body.name.includes('/')) throw new AppError('INVALID_INPUT', '文件夹名称不能包含 "/"');
+  if (body.name.includes('/')) throw new AppError('INVALID_INPUT', FOLDER_SLASH_MESSAGE);
   try {
-    const row = await repo.knowledge.createFolder(deps.db, {
-      baseId: base.id,
-      parentId: parent?.id ?? null,
-      name: body.name,
-      path: parent ? `${parent.path}/${body.name}` : `/${body.name}`,
-    });
-    return toFolder(row);
+    return toFolder(
+      await repo.knowledge.createFolder(deps.db, {
+        baseId: base.id,
+        parentId: parent?.id ?? null,
+        name: body.name,
+        path: parent ? `${parent.path}/${body.name}` : `/${body.name}`,
+      }),
+    );
   } catch (err) {
-    if (isPgCode(err, '23505')) throw new AppError('CONFLICT', '同级下已有同名文件夹');
+    if (isPgCode(err, '23505')) throw new AppError('CONFLICT', FOLDER_CONFLICT_MESSAGE);
     throw err;
   }
 }
@@ -64,14 +98,11 @@ export async function updateFolder(
 ) {
   const current = await repo.knowledge.getFolder(deps.db, folderId);
   if (!current) notFound('文件夹');
-  if (body.name?.includes('/')) {
-    throw new AppError('INVALID_INPUT', '文件夹名称不能包含 "/"');
-  }
+  if (body.name?.includes('/')) throw new AppError('INVALID_INPUT', FOLDER_SLASH_MESSAGE);
   try {
-    const row = (await repo.knowledge.updateFolder(deps.db, current.id, body)) ?? current;
-    return toFolder(row);
+    return toFolder((await repo.knowledge.updateFolder(deps.db, current.id, body)) ?? current);
   } catch (err) {
-    if (isPgCode(err, '23505')) throw new AppError('CONFLICT', '同级下已有同名文件夹');
+    if (isPgCode(err, '23505')) throw new AppError('CONFLICT', FOLDER_CONFLICT_MESSAGE);
     throw err;
   }
 }
@@ -81,8 +112,7 @@ export async function deleteFolder(deps: KnowledgeDeps, folderId: string): Promi
 }
 
 export async function listTags(deps: KnowledgeDeps, id: string) {
-  const rows = await repo.knowledge.listTags(deps.db, id);
-  return rows.map(toTag);
+  return (await repo.knowledge.listTags(deps.db, id)).map(toTag);
 }
 
 export async function createTag(deps: KnowledgeDeps, base: BaseRow, name: string) {

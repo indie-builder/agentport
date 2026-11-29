@@ -1,12 +1,11 @@
-import { fail, readCappedText } from '@agentport/core';
+import { fail } from '@agentport/core';
 import type { MarketSkill, MarketView } from '@agentport/shared';
 import { LRUCache } from 'lru-cache';
+import { fetchMarketText } from './fetch.js';
 
 const BASE_URL = 'https://www.skills.sh';
 const TIMEOUT_MS = 10_000;
-const CACHE_TTL_MS = 10 * 60 * 1000;
 const MAX_ROWS = 50;
-
 const PATHS: Record<MarketView, string> = {
   'all-time': '/',
   trending: '/trending',
@@ -15,7 +14,7 @@ const PATHS: Record<MarketView, string> = {
 
 const cache = new LRUCache<MarketView, MarketSkill[]>({
   max: 10,
-  ttl: CACHE_TTL_MS,
+  ttl: 10 * 60 * 1000,
   ttlResolution: 0,
   perf: { now: () => Date.now() },
 });
@@ -111,20 +110,12 @@ export async function fetchLeaderboard(view: MarketView): Promise<MarketSkill[]>
   if (cached && cache.getRemainingTTL(view) > 0) return cached;
 
   try {
-    const response = await fetch(`${BASE_URL}${PATHS[view]}`, {
-      headers: { 'user-agent': 'agentport-market/1.0', accept: 'text/html' },
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+    const html = await fetchMarketText(`${BASE_URL}${PATHS[view]}`, {
+      accept: 'text/html',
+      timeoutMs: TIMEOUT_MS,
+      exceededMessage: '技能市场榜单响应超过大小限制',
     });
-    if (!response.ok) {
-      await response.body?.cancel();
-      throw new Error(`skills.sh responded ${response.status}`);
-    }
-    const data = await parseLeaderboard(
-      await readCappedText(response, 20 * 1024 * 1024, 'market', {
-        onExceeded: () => fail('INVALID_INPUT', '技能市场榜单响应超过大小限制'),
-        checkContentLength: false,
-      }),
-    );
+    const data = await parseLeaderboard(html);
     cache.set(view, data);
     return data;
   } catch (err) {
