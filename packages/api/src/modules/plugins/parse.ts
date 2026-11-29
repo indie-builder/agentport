@@ -28,7 +28,6 @@ const UNSUPPORTED_MANIFEST_KEYS: Record<string, string> = {
 };
 
 const RUNTIME_DEPENDENCY_FIELDS = ['dependencies', 'optionalDependencies'] as const;
-
 const UNSUPPORTED_MCP_PLACEHOLDERS = /\$\{user_config\./;
 
 export interface ParsedPlugin {
@@ -44,38 +43,41 @@ interface ManifestShape {
   mcpServers?: unknown;
 }
 
-function topLevelOf(path: string): string {
-  const [first] = path.split('/');
-  return first ?? path;
-}
-
-function assertCleanPath(path: string): void {
-  const result = pluginFilePathSchema.safeParse(path);
-  if (!result.success) {
-    fail('INVALID_INPUT', result.error.issues[0]?.message ?? '插件路径非法', { path });
+function parseJsonObject(
+  file: PluginFileInput,
+  invalidJsonMessage: string,
+  nonObjectMessage?: string,
+): Record<string, unknown> | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(file.content);
+  } catch {
+    return fail('INVALID_INPUT', invalidJsonMessage, { path: file.path });
   }
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    if (nonObjectMessage !== undefined) {
+      return fail('INVALID_INPUT', nonObjectMessage, { path: file.path });
+    }
+    return null;
+  }
+  return parsed as Record<string, unknown>;
 }
 
 function rejectUnsupported(path: string): void {
   if (path.split('/').includes('node_modules')) {
     fail('INVALID_INPUT', '插件不能包含 node_modules；运行时依赖暂不支持', { path });
   }
-  const reason = UNSUPPORTED_TOP_LEVEL[topLevelOf(path)];
+  const reason = UNSUPPORTED_TOP_LEVEL[path.split('/')[0] ?? path];
   if (reason !== undefined) fail('INVALID_INPUT', `插件包含不支持的组件：${reason}`, { path });
 }
 
 function assertNoRuntimeDependencies(files: PluginFileInput[]): void {
   const pkg = files.find((file) => file.path === 'package.json');
   if (pkg === undefined) return;
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(pkg.content);
-  } catch {
-    fail('INVALID_INPUT', 'package.json 不是合法 JSON', { path: pkg.path });
-  }
-  if (typeof parsed !== 'object' || parsed === null) return;
+  const parsed = parseJsonObject(pkg, 'package.json 不是合法 JSON');
+  if (parsed === null) return;
   for (const field of RUNTIME_DEPENDENCY_FIELDS) {
-    const value = (parsed as Record<string, unknown>)[field];
+    const value = parsed[field];
     if (typeof value === 'object' && value !== null && Object.keys(value).length > 0) {
       fail('INVALID_INPUT', `插件 package.json 声明了 ${field}，运行依赖暂不支持`, {
         path: pkg.path,
@@ -98,15 +100,12 @@ function parseManifest(files: PluginFileInput[], warnings: string[]): ManifestSh
     warnings.push('插件没有 .claude-plugin/plugin.json，按目录名作为插件名');
     return {};
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(manifest.content);
-  } catch {
-    return fail('INVALID_INPUT', 'plugin.json 不是合法 JSON', { path: manifest.path });
-  }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return fail('INVALID_INPUT', 'plugin.json 必须是 JSON 对象', { path: manifest.path });
-  }
+  const parsed = parseJsonObject(
+    manifest,
+    'plugin.json 不是合法 JSON',
+    'plugin.json 必须是 JSON 对象',
+  );
+  if (parsed === null) return {};
   for (const key of Object.keys(parsed)) {
     const reason = UNSUPPORTED_MANIFEST_KEYS[key];
     if (reason !== undefined) {
@@ -116,19 +115,17 @@ function parseManifest(files: PluginFileInput[], warnings: string[]): ManifestSh
   return parsed as ManifestShape;
 }
 
-function manifestMcpServers(manifest: ManifestShape): string[] {
-  const declared = manifest.mcpServers;
-  if (declared === undefined) return [];
-  if (typeof declared === 'object' && declared !== null && !Array.isArray(declared)) {
-    return Object.keys(declared);
-  }
-  return fail('INVALID_INPUT', 'manifest 的 mcpServers 只支持内联对象写法', {
-    path: '.claude-plugin/plugin.json',
-  });
-}
-
 function detectMcpServers(files: PluginFileInput[], manifest: ManifestShape): string[] {
-  const names = new Set(manifestMcpServers(manifest));
+  const declared = manifest.mcpServers;
+  if (
+    declared !== undefined &&
+    (typeof declared !== 'object' || declared === null || Array.isArray(declared))
+  ) {
+    return fail('INVALID_INPUT', 'manifest 的 mcpServers 只支持内联对象写法', {
+      path: '.claude-plugin/plugin.json',
+    });
+  }
+  const names = new Set(declared ? Object.keys(declared) : []);
   const mcpFile = files.find((file) => file.path === '.mcp.json');
   if (mcpFile === undefined) return [...names];
   if (UNSUPPORTED_MCP_PLACEHOLDERS.test(mcpFile.content)) {
@@ -136,36 +133,12 @@ function detectMcpServers(files: PluginFileInput[], manifest: ManifestShape): st
       path: mcpFile.path,
     });
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(mcpFile.content);
-  } catch {
-    return fail('INVALID_INPUT', MCP_JSON_INVALID_MESSAGE, { path: mcpFile.path });
-  }
-  if (typeof parsed !== 'object' || parsed === null) {
-    return fail('INVALID_INPUT', '.mcp.json 必须是 JSON 对象', { path: mcpFile.path });
-  }
-  const servers = (parsed as { mcpServers?: unknown }).mcpServers ?? parsed;
+  const parsed = parseJsonObject(mcpFile, MCP_JSON_INVALID_MESSAGE, '.mcp.json 必须是 JSON 对象');
+  const servers = (parsed as { mcpServers?: unknown } | null)?.mcpServers ?? parsed;
   if (typeof servers === 'object' && servers !== null) {
     for (const name of Object.keys(servers)) names.add(name);
   }
   return [...names];
-}
-
-function skillNamesOf(files: PluginFileInput[]): string[] {
-  const names = new Set<string>();
-  for (const file of files) {
-    const match = /^skills\/([^/]+)\/SKILL\.md$/.exec(file.path);
-    if (match?.[1] !== undefined) names.add(match[1]);
-  }
-  return [...names];
-}
-
-/** 官方允许 agents/ 下再分子目录，子目录名会成为 agent 名的一部分。 */
-function agentNamesOf(files: PluginFileInput[]): string[] {
-  return files
-    .filter((file) => /^agents\/.+\.md$/.test(file.path))
-    .map((file) => file.path.slice('agents/'.length, -'.md'.length));
 }
 
 export function parsePluginFiles(params: {
@@ -180,7 +153,10 @@ export function parsePluginFiles(params: {
   for (const file of params.files) {
     if (seen.has(file.path)) fail('INVALID_INPUT', '插件目录存在重复路径', { path: file.path });
     seen.add(file.path);
-    assertCleanPath(file.path);
+    const result = pluginFilePathSchema.safeParse(file.path);
+    if (!result.success) {
+      fail('INVALID_INPUT', result.error.issues[0]?.message ?? '插件路径非法', { path: file.path });
+    }
     rejectUnsupported(file.path);
   }
   for (const file of params.files) {
@@ -195,7 +171,6 @@ export function parsePluginFiles(params: {
     }
   }
   assertNoRuntimeDependencies(params.files);
-
   const manifest = parseManifest(params.files, warnings);
   const manifestName = typeof manifest.name === 'string' ? manifest.name : undefined;
   if (manifest.name !== undefined && manifestName === undefined) {
@@ -207,26 +182,27 @@ export function parsePluginFiles(params: {
   if (slugify(runtimeName) !== runtimeName) {
     fail('INVALID_INPUT', `插件名 "${runtimeName}" 不能作为 SDK 插件命名空间`);
   }
-
-  const mcpServers = detectMcpServers(params.files, manifest);
-  const agents = agentNamesOf(params.files);
-  const hasHooks =
-    params.files.some((file) => file.path === 'hooks/hooks.json') || manifest.hooks !== undefined;
-
-  const description =
-    params.name ?? (typeof manifest.description === 'string' ? manifest.description : '');
-
+  const skills = new Set<string>();
+  for (const file of params.files) {
+    const match = /^skills\/([^/]+)\/SKILL\.md$/.exec(file.path);
+    if (match?.[1] !== undefined) skills.add(match[1]);
+  }
   const input = pluginInputSchema.safeParse({
     slug: params.slug,
     runtimeName,
     name: manifestName ?? params.name ?? params.slug,
-    description,
+    description:
+      params.name ?? (typeof manifest.description === 'string' ? manifest.description : ''),
     version: typeof manifest.version === 'string' ? manifest.version : '',
     capabilities: {
-      skills: skillNamesOf(params.files),
-      agents,
-      hasHooks,
-      mcpServers,
+      skills: [...skills],
+      agents: params.files
+        .filter((file) => /^agents\/.+\.md$/.test(file.path))
+        .map((file) => file.path.slice('agents/'.length, -'.md'.length)),
+      hasHooks:
+        params.files.some((file) => file.path === 'hooks/hooks.json') ||
+        manifest.hooks !== undefined,
+      mcpServers: detectMcpServers(params.files, manifest),
     },
     files: params.files,
   });
@@ -237,6 +213,5 @@ export function parsePluginFiles(params: {
       ...(path === undefined ? {} : { path }),
     });
   }
-
   return { input: input.data, warnings };
 }

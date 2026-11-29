@@ -1,23 +1,9 @@
 import type { repo } from '@agentport/db';
 import type { AuditActorKind, AuditStatus } from '@agentport/shared';
+import { serializeDates } from '../../http/route-helpers.js';
 
-export function toItem(row: repo.audit.AuditEntry) {
-  return {
-    id: row.id,
-    actor: row.actor,
-    actorKind: row.actorKind,
-    subjectBusinessId: row.subjectBusinessId,
-    action: row.action,
-    target: row.target,
-    status: row.status,
-    durationMs: row.durationMs,
-    requestId: row.requestId,
-    inputDigest: row.inputDigest,
-    detail: row.detail,
-    detailType: row.detailType,
-    createdAt: row.createdAt.toISOString(),
-  };
-}
+export const toItem = ({ chainSeq: _, prevHash: __, hash: ___, ...rest }: repo.audit.AuditEntry) =>
+  serializeDates(rest);
 
 type AuditQueryParams = {
   action?: string | undefined;

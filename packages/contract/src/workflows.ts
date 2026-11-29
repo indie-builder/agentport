@@ -1,45 +1,24 @@
-import {
-  agentWorkflowInputSchema,
-  agentWorkflowSchema,
-  expectedUpdatedAtSchema,
-  idParams,
-} from '@agentport/shared';
+import * as s from '@agentport/shared';
 import { z } from 'zod';
-import { contractProcedure } from './base.js';
-import { domainErrors } from './errors.js';
+import { reqId, scope } from './base.js';
 
-const workflowParams = z.object({
-  id: z.string().min(1),
-  workflowId: z.string().min(1),
-});
-const createBody = agentWorkflowInputSchema.pick({ slug: true, content: true });
-const updateBody = z.object({
-  content: agentWorkflowInputSchema.shape.content,
-  expectedUpdatedAt: expectedUpdatedAtSchema,
-});
+const workflowParams = z.object({ id: reqId, workflowId: reqId });
+const workflows = scope({ prefix: '/agents/{id}/workflows', params: s.idParams });
+const write = workflows.access('agents.workflows.write');
 
 export const workflowsContract = {
-  list: contractProcedure
-    .meta({ access: { kind: 'permission', permissionId: 'agents.workflows.read' } })
-    .route({ method: 'GET', path: '/agents/{id}/workflows', successStatus: 200 })
-    .input(z.object({ params: idParams }))
-    .output(z.array(agentWorkflowSchema)),
-  create: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .meta({ access: { kind: 'permission', permissionId: 'agents.workflows.write' } })
-    .route({ method: 'POST', path: '/agents/{id}/workflows', successStatus: 201 })
-    .input(z.object({ params: idParams, body: createBody }))
-    .output(agentWorkflowSchema),
-  update: contractProcedure
-    .errors(domainErrors('CONFLICT', 'CONFLICT_STALE'))
-    .meta({ access: { kind: 'permission', permissionId: 'agents.workflows.write' } })
-    .route({ method: 'PATCH', path: '/agents/{id}/workflows/{workflowId}', successStatus: 200 })
-    .input(z.object({ params: workflowParams, body: updateBody }))
-    .output(agentWorkflowSchema),
-  delete: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .meta({ access: { kind: 'permission', permissionId: 'agents.workflows.write' } })
-    .route({ method: 'DELETE', path: '/agents/{id}/workflows/{workflowId}', successStatus: 204 })
-    .input(z.object({ params: workflowParams }))
-    .output(z.void()),
+  list: workflows.get('', 'agents.workflows.read', z.array(s.agentWorkflowSchema)),
+  create: write.created('', s.agentWorkflowSchema, {
+    errors: ['CONFLICT'],
+    body: s.agentWorkflowInputSchema.pick({ slug: true, content: true }),
+  }),
+  update: write.patch('/{workflowId}', s.agentWorkflowSchema, {
+    errors: ['CONFLICT', 'CONFLICT_STALE'],
+    params: workflowParams,
+    body: z.object({
+      content: s.agentWorkflowInputSchema.shape.content,
+      expectedUpdatedAt: s.expectedUpdatedAtSchema,
+    }),
+  }),
+  delete: write.delVoid('/{workflowId}', { errors: ['CONFLICT'], params: workflowParams }),
 };

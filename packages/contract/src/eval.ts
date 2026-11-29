@@ -1,20 +1,6 @@
-import {
-  cursorPageSchema,
-  evalCaseFieldsSchema,
-  evalComparisonSchema,
-  evalDatasetImportResultSchema,
-  evalDatasetSchema,
-  evalJudgeModeSchema,
-  evalRunDetailSchema,
-  evalRunListQuerySchema,
-  evalRunPageSchema,
-  evalToolNamesSchema,
-  idParams,
-  pageQuerySchema,
-} from '@agentport/shared';
+import * as s from '@agentport/shared';
 import { z } from 'zod';
-import { contractProcedure } from './base.js';
-import { domainErrors } from './errors.js';
+import { okOutput, reqId, scope, trimStr } from './base.js';
 
 export const evalCaseSchema = z.object({
   id: z.string(),
@@ -22,135 +8,86 @@ export const evalCaseSchema = z.object({
   name: z.string(),
   prompt: z.string(),
   expectation: z.string(),
-  judgeMode: evalJudgeModeSchema,
-  expectedTools: evalToolNamesSchema.nullable(),
-  forbiddenTools: evalToolNamesSchema.nullable(),
+  judgeMode: s.evalJudgeModeSchema,
+  expectedTools: s.evalToolNamesSchema.nullable(),
+  forbiddenTools: s.evalToolNamesSchema.nullable(),
   createdBy: z.string(),
   createdAt: z.iso.datetime(),
 });
 
-export const createEvalCaseSchema = evalCaseFieldsSchema.extend({ agentId: z.string().min(1) });
-
+export const createEvalCaseSchema = s.evalCaseFieldsSchema.extend({ agentId: reqId });
 export const patchEvalCaseSchema = createEvalCaseSchema.omit({ agentId: true }).partial().extend({
-  expectation: evalCaseFieldsSchema.shape.expectation.removeDefault().optional(),
-  judgeMode: evalJudgeModeSchema.optional(),
+  expectation: s.evalCaseFieldsSchema.shape.expectation.removeDefault().optional(),
+  judgeMode: s.evalJudgeModeSchema.optional(),
 });
+export const evalCaseListQuerySchema = s.pageQuerySchema.extend({ agentId: reqId.optional() });
+export const evalCaseExportQuerySchema = z.object({ agentId: reqId });
+export const evalImportBodySchema = z.object({ agentId: reqId, dataset: s.evalDatasetSchema });
 
-export const evalCaseListQuerySchema = pageQuerySchema.extend({
-  agentId: z.string().min(1).optional(),
-});
-
-export const evalCaseExportQuerySchema = z.object({ agentId: z.string().min(1) });
-
-export const evalImportBodySchema = z.object({
-  agentId: z.string().min(1),
-  dataset: evalDatasetSchema,
-});
+const cases = scope({ prefix: '/eval/cases' });
+const runs = scope({ prefix: '/eval/runs' });
+const readCases = cases.access('eval.read');
+const manageCases = cases.access('eval.manage');
+const readRuns = runs.access('eval.read');
 
 export const evalContract = {
   cases: {
-    list: contractProcedure
-      .route({ method: 'GET', path: '/eval/cases' })
-      .input(z.object({ query: evalCaseListQuerySchema }))
-      .output(cursorPageSchema(evalCaseSchema))
-      .meta({ access: { kind: 'permission', permissionId: 'eval.read' } }),
-    create: contractProcedure
-      .route({ method: 'POST', path: '/eval/cases', successStatus: 201 })
-      .input(z.object({ body: createEvalCaseSchema }))
-      .output(evalCaseSchema)
-      .meta({ access: { kind: 'permission', permissionId: 'eval.manage' } }),
-    update: contractProcedure
-      .route({ method: 'PATCH', path: '/eval/cases/{id}' })
-      .input(z.object({ params: idParams, body: patchEvalCaseSchema }))
-      .output(evalCaseSchema)
-      .meta({ access: { kind: 'permission', permissionId: 'eval.manage' } }),
-    remove: contractProcedure
-      .route({ method: 'DELETE', path: '/eval/cases/{id}', successStatus: 204 })
-      .input(z.object({ params: idParams }))
-      .output(z.void())
-      .meta({ access: { kind: 'permission', permissionId: 'eval.manage' } }),
-    import: contractProcedure
-      .route({ method: 'POST', path: '/eval/cases/import', successStatus: 201 })
-      .input(z.object({ body: evalImportBodySchema }))
-      .output(evalDatasetImportResultSchema)
-      .meta({ access: { kind: 'permission', permissionId: 'eval.manage' } }),
-    fromRun: contractProcedure
-      .errors(domainErrors('CONFLICT'))
-      .route({ method: 'POST', path: '/eval/cases/from-run', successStatus: 201 })
-      .input(
+    list: readCases.get('', s.cursorPageSchema(evalCaseSchema), { query: evalCaseListQuerySchema }),
+    create: manageCases.created('', evalCaseSchema, { body: createEvalCaseSchema }),
+    update: manageCases.patch('/{id}', evalCaseSchema, {
+      params: s.idParams,
+      body: patchEvalCaseSchema,
+    }),
+    remove: manageCases.delVoid('/{id}', { params: s.idParams }),
+    import: manageCases.created('/import', s.evalDatasetImportResultSchema, {
+      body: evalImportBodySchema,
+    }),
+    fromRun: manageCases.created('/from-run', evalCaseSchema, {
+      errors: ['CONFLICT'],
+      body: z.object({
+        runId: reqId,
+        name: trimStr(128).optional(),
+        expectation: trimStr(5000),
+        judgeMode: s.evalJudgeModeSchema.default('contains'),
+        confirmed: z.literal(true),
+        feedbackId: z.string().min(1).max(200).optional(),
+      }),
+    }),
+    sampleCandidates: readCases.get(
+      '/sample-candidates',
+      z.array(
         z.object({
-          body: z.object({
-            runId: z.string().min(1),
-            name: z.string().trim().min(1).max(128).optional(),
-            expectation: z.string().trim().min(1).max(5000),
-            judgeMode: evalJudgeModeSchema.default('contains'),
-            confirmed: z.literal(true),
-            feedbackId: z.string().min(1).max(200).optional(),
-          }),
+          runId: z.string(),
+          conversationId: z.string(),
+          title: z.string(),
+          prompt: z.string(),
+          endedAt: z.string(),
         }),
-      )
-      .output(evalCaseSchema)
-      .meta({ access: { kind: 'permission', permissionId: 'eval.manage' } }),
-    sampleCandidates: contractProcedure
-      .route({ method: 'GET', path: '/eval/cases/sample-candidates' })
-      .input(
-        z.object({
-          query: z.object({
-            agentId: z.string().min(1),
-            limit: z.coerce.number().int().min(1).max(50).default(10),
-          }),
+      ),
+      {
+        query: z.object({
+          agentId: reqId,
+          limit: z.coerce.number().int().min(1).max(50).default(10),
         }),
-      )
-      .output(
-        z.array(
-          z.object({
-            runId: z.string(),
-            conversationId: z.string(),
-            title: z.string(),
-            prompt: z.string(),
-            endedAt: z.string(),
-          }),
-        ),
-      )
-      .meta({ access: { kind: 'permission', permissionId: 'eval.read' } }),
+      },
+    ),
   },
   runs: {
-    list: contractProcedure
-      .route({ method: 'GET', path: '/eval/runs' })
-      .input(z.object({ query: evalRunListQuerySchema }))
-      .output(evalRunPageSchema)
-      .meta({ access: { kind: 'permission', permissionId: 'eval.read' } }),
-    create: contractProcedure
-      .route({ method: 'POST', path: '/eval/runs', successStatus: 202 })
-      .errors(domainErrors('EVAL_RUN_IN_PROGRESS'))
-      .input(
-        z.object({
-          body: z.object({
-            agentId: z.string().min(1),
-            target: z.enum(['published', 'draft']).default('published'),
-          }),
-        }),
-      )
-      .output(z.object({ evalRunId: z.string() }))
-      .meta({
-        access: { kind: 'permission', permissionId: 'eval.execute' },
-        rateLimit: 10,
+    list: readRuns.get('', s.evalRunPageSchema, { query: s.evalRunListQuerySchema }),
+    create: runs.accepted('', 'eval.execute', z.object({ evalRunId: z.string() }), {
+      rateLimit: 10,
+      errors: ['EVAL_RUN_IN_PROGRESS'],
+      body: z.object({
+        agentId: reqId,
+        target: z.enum(['published', 'draft']).default('published'),
       }),
-    cancel: contractProcedure
-      .route({ method: 'POST', path: '/eval/runs/{id}/cancel', successStatus: 202 })
-      .input(z.object({ params: idParams }))
-      .output(z.object({ ok: z.literal(true) }))
-      .meta({ access: { kind: 'permission', permissionId: 'eval.manage' } }),
-    compare: contractProcedure
-      .route({ method: 'GET', path: '/eval/runs/{id}/compare' })
-      .errors(domainErrors('EVAL_RUN_IN_PROGRESS'))
-      .input(z.object({ params: idParams, query: z.object({ head: z.string().min(1) }) }))
-      .output(evalComparisonSchema)
-      .meta({ access: { kind: 'permission', permissionId: 'eval.read' } }),
-    detail: contractProcedure
-      .route({ method: 'GET', path: '/eval/runs/{id}' })
-      .input(z.object({ params: idParams }))
-      .output(evalRunDetailSchema)
-      .meta({ access: { kind: 'permission', permissionId: 'eval.read' } }),
+    }),
+    cancel: runs.accepted('/{id}/cancel', 'eval.manage', okOutput, { params: s.idParams }),
+    compare: readRuns.get('/{id}/compare', s.evalComparisonSchema, {
+      errors: ['EVAL_RUN_IN_PROGRESS'],
+      params: s.idParams,
+      query: z.object({ head: reqId }),
+    }),
+    detail: readRuns.get('/{id}', s.evalRunDetailSchema, { params: s.idParams }),
   },
 };

@@ -1,47 +1,109 @@
 import { channelsContract } from '@agentport/contract/channels';
-import { fail, isAppError, removeChannelInputs, writeChannelAttachments } from '@agentport/core';
+import { fail, isAppError, writeChannelAttachments } from '@agentport/core';
 import { newId, repo } from '@agentport/db';
 import {
   ATTACHMENT_LIMITS,
   attachmentByteLimit,
   attachmentMimeForFilename,
-  type ChatAttachmentInput,
   isActiveRunStatus,
   type MessageAttachment,
+  type OutputFile,
 } from '@agentport/shared';
 import { implement } from '@orpc/server';
 import { requireUser } from '../../http/access.js';
-import { actorOf, type RequestContext } from '../../http/context.js';
+import type { RequestContext } from '../../http/context.js';
 import { CHANNEL_NOT_FOUND_MESSAGE } from '../../http/errors.js';
 import { listWorkspaceOutputs, readWorkspaceOutput } from '../../lib/outputs.js';
-import { getQueue } from '../../queue/producer.js';
 import { loadReadableConversation } from '../chat/access.js';
-import { publishChannelMessageSafely } from './publish.js';
-import { dispatchChannelWakes } from './wakes.js';
+import {
+  auditChannel,
+  discardChannelAttachments,
+  postChannelMessageSafe,
+  publishAndWakeChannelMessage,
+} from './result.js';
 
 const SOURCE_RUN_MISSING = '来源运行不存在，可能已被删除';
-
-const channelRepo = repo.channels;
+const VIEWER_HANDOFF_FORBIDDEN = 'viewer 不能发起交接';
 const HANDOFF_BODY_LIMIT = 32000;
-const HANDOFF_FIRST_USER_CHARS = 500;
-const HANDOFF_LAST_ASSISTANT_CHARS = 2000;
 
-function clip(value: string, max: number): string {
+const clip = (value: string, max: number) => {
   const chars = Array.from(value);
   return chars.length <= max ? value : chars.slice(0, max).join('');
+};
+
+async function collectHandoffAttachments(
+  context: RequestContext,
+  channelId: string,
+  messageId: string,
+  sourceAgentSlug: string,
+  sourceRun: { id: string; conversationId: string },
+  items: OutputFile[],
+): Promise<MessageAttachment[]> {
+  const picked: OutputFile[] = [];
+  let pickedBytes = 0;
+  for (const file of items) {
+    if (picked.length >= ATTACHMENT_LIMITS.count) break;
+    const mime = attachmentMimeForFilename(file.path);
+    if (mime === null || file.size === 0 || file.size > attachmentByteLimit(mime)) continue;
+    if (pickedBytes + file.size > ATTACHMENT_LIMITS.totalBytes) continue;
+    picked.push(file);
+    pickedBytes += file.size;
+  }
+  const written: MessageAttachment[] = [];
+  try {
+    for (const file of picked) {
+      try {
+        const { data } = await readWorkspaceOutput(context, {
+          slug: sourceAgentSlug,
+          conversationId: sourceRun.conversationId,
+          runId: sourceRun.id,
+          path: file.path,
+        });
+        const [attachment] = await writeChannelAttachments({
+          root: context.config.WORKSPACES_DIR,
+          channelId,
+          messageId,
+          inputs: [
+            {
+              filename: file.path.split('/').at(-1) ?? file.path,
+              dataBase64: data.toString('base64'),
+            },
+          ],
+        });
+        if (attachment !== undefined) written.push(attachment);
+      } catch (err) {
+        if (isAppError(err) && (err.code === 'NOT_FOUND' || err.code === 'INVALID_INPUT')) {
+          context.log.warn({ err, path: file.path }, 'handoff output attachment skipped');
+          continue;
+        }
+        throw err;
+      }
+    }
+  } catch (err) {
+    if (picked.length > 0) {
+      await discardChannelAttachments(
+        context,
+        channelId,
+        messageId,
+        'channel handoff attachment cleanup failed',
+      );
+    }
+    throw err;
+  }
+  return written;
 }
 
 const os = implement(channelsContract).$context<RequestContext>();
 export const channelsHandoffRouter = {
   handoff: os.handoff.handler(async ({ input, context }) => {
-    const principal = requireUser(context);
+    const businessId = requireUser(context).businessId;
     const { id } = input.params;
-    const subject = { businessId: principal.businessId };
-    const detail = await channelRepo.getChannelDetail(context.db, subject, id);
+    const subject = { businessId };
+    const detail = await repo.channels.getChannelDetail(context.db, subject, id);
     if ('kind' in detail) return fail('NOT_FOUND', CHANNEL_NOT_FOUND_MESSAGE);
-    const role = detail.members.find((member) => member.businessId === principal.businessId)?.role;
+    const role = detail.members.find((member) => member.businessId === businessId)?.role;
     if (role === undefined) return fail('NOT_FOUND', CHANNEL_NOT_FOUND_MESSAGE);
-    if (role === 'viewer') return fail('FORBIDDEN', 'viewer 不能发起交接');
+    if (role === 'viewer') return fail('FORBIDDEN', VIEWER_HANDOFF_FORBIDDEN);
     if (detail.channel.archivedAt !== null) return fail('CONFLICT', '频道已关闭，不能发起交接');
     const binding = detail.agentBindings.find((item) => item.agentId === input.body.targetAgentId);
     if (binding === undefined || binding.status !== 'active') {
@@ -56,13 +118,12 @@ export const channelsHandoffRouter = {
     if (targetActiveRun !== null) {
       return fail('CONFLICT', '目标智能体正在运行，请等本轮结束后再交接');
     }
-
     const source = await repo.runs.getRunDetail(context.db, input.body.sourceRunId);
     if (!source) return fail('NOT_FOUND', SOURCE_RUN_MISSING);
     if (source.run.channelId !== null) {
       const access = await repo.channelControl.getChannelRunForMember(
         context.db,
-        principal.businessId,
+        businessId,
         source.run.channelId,
         source.run.id,
       );
@@ -70,9 +131,7 @@ export const channelsHandoffRouter = {
     } else {
       await loadReadableConversation(context, source.run.conversationId);
     }
-    if (isActiveRunStatus(source.run.status)) {
-      return fail('CONFLICT', '运行结束后才能交接');
-    }
+    if (isActiveRunStatus(source.run.status)) return fail('CONFLICT', '运行结束后才能交接');
     if (source.run.agentId === targetAgent.id) {
       return fail('INVALID_INPUT', '不能交接给来源智能体自身');
     }
@@ -81,171 +140,86 @@ export const channelsHandoffRouter = {
 
     const triggerMessage =
       source.run.channelId !== null && source.run.channelTriggerMessageId !== null
-        ? await channelRepo.getMessageForMember(
+        ? await repo.channels.getMessageForMember(
             context.db,
-            principal.businessId,
+            businessId,
             source.run.channelId,
             source.run.channelTriggerMessageId,
           )
         : null;
     const firstUser =
       triggerMessage?.body || source.steps.find((step) => step.kind === 'user')?.text || '';
-
+    const lastAssistant = [...source.steps]
+      .reverse()
+      .find((step) => step.kind === 'assistant')?.text;
     const outputs = await listWorkspaceOutputs(context, {
       slug: sourceAgent.slug,
       conversationId: source.run.conversationId,
       runId: source.run.id,
       limit: 20,
     });
-
-    const picked: Array<(typeof outputs.items)[number]> = [];
-    let pickedBytes = 0;
-    for (const file of outputs.items) {
-      if (picked.length >= ATTACHMENT_LIMITS.count) break;
-      const mime = attachmentMimeForFilename(file.path);
-      if (mime === null) continue;
-      if (file.size === 0 || file.size > attachmentByteLimit(mime)) continue;
-      if (pickedBytes + file.size > ATTACHMENT_LIMITS.totalBytes) continue;
-      picked.push(file);
-      pickedBytes += file.size;
-    }
-
     const messageId = newId('channelMessage');
-    const discardAttachments = async (): Promise<void> => {
-      try {
-        await removeChannelInputs({
-          root: context.config.WORKSPACES_DIR,
-          channelId: id,
-          messageId,
-        });
-      } catch (err) {
-        context.log.warn(
-          { err, channelId: id, messageId },
-          'channel handoff attachment cleanup failed',
-        );
-      }
-    };
-
-    const written: MessageAttachment[] = [];
-    if (picked.length > 0) {
-      try {
-        for (const file of picked) {
-          let input: ChatAttachmentInput;
-          try {
-            const { data } = await readWorkspaceOutput(context, {
-              slug: sourceAgent.slug,
-              conversationId: source.run.conversationId,
-              runId: source.run.id,
-              path: file.path,
-            });
-            input = {
-              filename: file.path.split('/').at(-1) ?? file.path,
-              dataBase64: data.toString('base64'),
-            };
-          } catch (err) {
-            if (isAppError(err) && (err.code === 'NOT_FOUND' || err.code === 'INVALID_INPUT')) {
-              context.log.warn({ err, path: file.path }, 'handoff output skipped');
-              continue;
-            }
-            throw err;
-          }
-          try {
-            const [attachment] = await writeChannelAttachments({
-              root: context.config.WORKSPACES_DIR,
-              channelId: id,
-              messageId,
-              inputs: [input],
-            });
-            if (attachment !== undefined) written.push(attachment);
-          } catch (err) {
-            if (isAppError(err) && err.code === 'INVALID_INPUT') {
-              context.log.warn({ err, path: file.path }, 'handoff output attachment skipped');
-              continue;
-            }
-            throw err;
-          }
-        }
-      } catch (err) {
-        await discardAttachments();
-        throw err;
-      }
-    }
-
-    const lastAssistant = [...source.steps]
-      .reverse()
-      .find((step) => step.kind === 'assistant')?.text;
-    const lines = [
-      `【运行交接】来自智能体「${sourceAgent.name}」的运行 ${source.run.id}。`,
-      '',
-      '原任务：',
-      clip(firstUser, HANDOFF_FIRST_USER_CHARS) || '（无记录）',
-      '',
-      '最近回复：',
-      clip(lastAssistant ?? '', HANDOFF_LAST_ASSISTANT_CHARS) || '（无记录）',
-      '',
-      '成果引用：',
-      ...(outputs.items.length === 0
-        ? ['（本次运行没有成果文件）']
-        : outputs.items.map((file) => `- ${file.path}`)),
-      ...(input.body.note === undefined || input.body.note === ''
-        ? []
-        : ['', '备注：', input.body.note]),
-      '',
-      `请「${targetAgent.name}」基于以上上下文继续推进。`,
-    ];
-    const body = clip(lines.join('\n'), HANDOFF_BODY_LIMIT);
-
-    let result: Awaited<ReturnType<typeof channelRepo.postMessage>>;
-    try {
-      result = await channelRepo.postMessage(context.db, subject, id, {
-        id: messageId,
-        body,
-        mentions: [targetAgent.id],
-        ...(written.length === 0 ? {} : { attachments: written }),
-      });
-    } catch (err) {
-      await discardAttachments();
-      throw err;
-    }
-    if (result.kind !== 'ok' || result.duplicate) {
-      await discardAttachments();
-    }
-    switch (result.kind) {
-      case 'not_found':
-        return fail('NOT_FOUND', CHANNEL_NOT_FOUND_MESSAGE);
-      case 'forbidden':
-        return fail('FORBIDDEN', 'viewer 不能发起交接');
-      case 'invalid_mentions':
-        return fail('INVALID_INPUT', '目标智能体不在频道内或状态异常');
-      case 'too_many_wakes':
-        return fail('INVALID_INPUT', '一次最多唤醒一个目标智能体');
-      case 'ok': {
-        if (result.duplicate) return fail('CONFLICT', '交接消息重复，请刷新后重试');
-        const message = repo.channels.toChannelMessage(result.message);
-        await publishChannelMessageSafely(context.log, id, message, { seq: message.seq });
-        await dispatchChannelWakes({
-          db: context.db,
-          log: context.log,
-          queue: getQueue(),
-          workspacesDir: context.config.WORKSPACES_DIR,
-          anthropicBaseUrl: context.config.ANTHROPIC_BASE_URL,
-          channelMessageId: message.id,
-        });
-        await repo.audit.writeAudit(context.db, context.log, {
-          actor: actorOf(context),
-          action: 'channel.handoff.created',
-          target: message.id,
-          input: {
-            channelId: id,
-            sourceRunId: source.run.id,
-            targetAgentId: targetAgent.id,
-            attachmentCount: written.length,
-          },
-          status: 'ok',
-          requestId: context.requestId,
-        });
-        return message;
-      }
-    }
+    const written = await collectHandoffAttachments(
+      context,
+      id,
+      messageId,
+      sourceAgent.slug,
+      source.run,
+      outputs.items,
+    );
+    const body = clip(
+      [
+        `【运行交接】来自智能体「${sourceAgent.name}」的运行 ${source.run.id}。`,
+        '',
+        '原任务：',
+        clip(firstUser, 500) || '（无记录）',
+        '',
+        '最近回复：',
+        clip(lastAssistant ?? '', 2000) || '（无记录）',
+        '',
+        '成果引用：',
+        ...(outputs.items.length === 0
+          ? ['（本次运行没有成果文件）']
+          : outputs.items.map((file) => `- ${file.path}`)),
+        ...(input.body.note === undefined || input.body.note === ''
+          ? []
+          : ['', '备注：', input.body.note]),
+        '',
+        `请「${targetAgent.name}」基于以上上下文继续推进。`,
+      ].join('\n'),
+      HANDOFF_BODY_LIMIT,
+    );
+    const { duplicate, message } = await postChannelMessageSafe(context, {
+      channelId: id,
+      messageId,
+      hasAttachments: written.length > 0,
+      cleanupLabel: 'channel handoff attachment cleanup failed',
+      post: () =>
+        repo.channels.postMessage(context.db, subject, id, {
+          id: messageId,
+          body,
+          mentions: [targetAgent.id],
+          ...(written.length === 0 ? {} : { attachments: written }),
+        }),
+      errors: {
+        not_found: CHANNEL_NOT_FOUND_MESSAGE,
+        forbidden: VIEWER_HANDOFF_FORBIDDEN,
+        invalid_mentions: '目标智能体不在频道内或状态异常',
+        too_many_wakes: '一次最多唤醒一个目标智能体',
+      },
+    });
+    if (duplicate) return fail('CONFLICT', '交接消息重复，请刷新后重试');
+    await publishAndWakeChannelMessage(context, id, message);
+    await auditChannel(context, {
+      action: 'channel.handoff.created',
+      target: message.id,
+      input: {
+        channelId: id,
+        sourceRunId: source.run.id,
+        targetAgentId: targetAgent.id,
+        attachmentCount: written.length,
+      },
+    });
+    return message;
   }),
 };

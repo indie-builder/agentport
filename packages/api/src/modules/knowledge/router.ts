@@ -1,612 +1,407 @@
 import { type KnowledgeContract, knowledgeContract } from '@agentport/contract/knowledge';
-
 import { AppError } from '@agentport/core';
-import type { KnowledgeFaqImportResult } from '@agentport/shared';
+import type {
+  KnowledgeFaqImportResult,
+  PermissionId,
+  ResourceAccessLevel,
+} from '@agentport/shared';
 import { implement, type Router } from '@orpc/server';
 import { requirePermission, resourceAccessFilter } from '../../http/access.js';
 import type { RequestContext } from '../../http/context.js';
 import { publicErrorMessage, toAppError } from '../../http/errors.js';
-import {
-  authorizeBase,
-  authorizeChunk,
-  authorizeDocument,
-  authorizeFolder,
-  authorizeJob,
-  authorizeSource,
-  authorizeTag,
-  authorizeVersion,
-  authorizeWikiPage,
-} from './access.js';
-import {
-  createBase,
-  deleteBase,
-  duplicateBase,
-  getBase,
-  getBaseSummary,
-  listBaseActivity,
-  listBases,
-  listPins,
-  previewChunks,
-  setPin,
-  updateBase,
-} from './use-cases/bases.js';
+import * as auth from './access.js';
+import * as bases from './use-cases/bases.js';
 import { getVersionDetails } from './use-cases/binary.js';
-import {
-  createChunk,
-  deleteChunk,
-  deleteDocument,
-  documentDiff,
-  generateDocumentSummary,
-  generateDocumentTags,
-  getDocument,
-  listChunks,
-  listDocuments,
-  listImageAssets,
-  listVersions,
-  reprocessDocument,
-  rollbackDocument,
-  updateChunk,
-  updateDocument,
-  uploadDocument,
-} from './use-cases/documents.js';
+import * as chunks from './use-cases/chunks.js';
+import * as docs from './use-cases/documents.js';
 import { evaluateBase } from './use-cases/evaluation.js';
-import {
-  createFaq,
-  deleteFaq,
-  faqBatch,
-  faqDrafts,
-  getFaq,
-  importFaqs,
-  listFaqs,
-  publishFaq,
-  setFaqStatus,
-  testFaqs,
-  updateFaq,
-} from './use-cases/faq-commands.js';
-import {
-  createFolder,
-  createTag,
-  deleteFolder,
-  deleteTag,
-  listFolders,
-  listTags,
-  renameTag,
-  updateFolder,
-} from './use-cases/folders-tags.js';
-import { cancelJob, getJob, listJobs, retryJob } from './use-cases/jobs.js';
-import {
-  createManualDocument,
-  createUrlDocument,
-  getManualDocument,
-  publishManualDocument,
-  saveManualDraft,
-} from './use-cases/manual-documents.js';
-import {
-  createModelProfile,
-  deleteModelProfile,
-  listModelProfiles,
-  testModelProfile,
-  updateModelProfile,
-} from './use-cases/model-profiles.js';
-import { batchDocuments, rebuildBase, searchBase } from './use-cases/search.js';
-import { depsOf } from './use-cases/shared.js';
-import {
-  createSource,
-  deleteSource,
-  listSourceRunItems,
-  listSourceRuns,
-  listSources,
-  syncSource,
-  testSource,
-  updateSource,
-} from './use-cases/sources.js';
-import {
-  createWikiPage,
-  generateWiki,
-  getWikiPage,
-  listWikiPages,
-  listWikiVersions,
-  publishWiki,
-  rollbackWiki,
-  updateWikiPage,
-  wikiDiff,
-  wikiGraph,
-  wikiLinks,
-} from './use-cases/wiki.js';
+import * as faqCrud from './use-cases/faq-crud.js';
+import * as faqImport from './use-cases/faq-import.js';
+import * as ft from './use-cases/folders-tags.js';
+import * as jobs from './use-cases/jobs.js';
+import * as manual from './use-cases/manual-documents.js';
+import * as models from './use-cases/model-profiles.js';
+import * as search from './use-cases/search.js';
+import { type BaseRow, depsOf, type KnowledgeDeps } from './use-cases/shared.js';
+import * as sources from './use-cases/sources.js';
+import * as wiki from './use-cases/wiki.js';
 
 const os = implement(knowledgeContract).$context<RequestContext>();
+type Ctx = RequestContext;
+type AuthFn = (c: Ctx, id: string, p: PermissionId, l: ResourceAccessLevel) => Promise<unknown>;
+type JobRow = Awaited<ReturnType<typeof auth.authorizeJob>>;
 
-export const knowledgeRouter: Router<KnowledgeContract, RequestContext> = os.router({
+const withDeps =
+  <I, R>(fn: (d: KnowledgeDeps, i: I, c: Ctx) => R) =>
+  ({ input, context }: { input: I; context: Ctx }) =>
+    fn(depsOf(context), input, context);
+
+const withBase =
+  <I extends { params: { id: string } }, R>(
+    p: PermissionId,
+    l: ResourceAccessLevel,
+    fn: (d: KnowledgeDeps, b: BaseRow, i: I) => R,
+  ) =>
+  async ({ input, context }: { input: I; context: Ctx }): Promise<Awaited<R>> =>
+    await fn(depsOf(context), await auth.authorizeBase(context, input.params.id, p, l), input);
+
+const byId = <K extends string>(key: K, check: AuthFn) => ({
+  id:
+    <I extends { params: Record<K, string> }, R>(
+      p: PermissionId,
+      l: ResourceAccessLevel,
+      fn: (d: KnowledgeDeps, id: string, i: I) => R,
+    ) =>
+    async ({ input, context }: { input: I; context: Ctx }): Promise<Awaited<R>> => {
+      const id = input.params[key];
+      await check(context, id, p, l);
+      return await fn(depsOf(context), id, input);
+    },
+  body:
+    <B, I extends { params: Record<K, string>; body: B }, R>(
+      p: PermissionId,
+      l: ResourceAccessLevel,
+      fn: (d: KnowledgeDeps, id: string, body: B) => R,
+    ) =>
+    async ({ input, context }: { input: I; context: Ctx }): Promise<Awaited<R>> => {
+      const id = input.params[key];
+      await check(context, id, p, l);
+      return await fn(depsOf(context), id, input.body);
+    },
+  query:
+    <Q, I extends { params: Record<K, string>; query: Q }, R>(
+      p: PermissionId,
+      l: ResourceAccessLevel,
+      fn: (d: KnowledgeDeps, id: string, query: Q) => R,
+    ) =>
+    async ({ input, context }: { input: I; context: Ctx }): Promise<Awaited<R>> => {
+      const id = input.params[key];
+      await check(context, id, p, l);
+      return await fn(depsOf(context), id, input.query);
+    },
+});
+
+const base = byId('id', auth.authorizeBase);
+const doc = byId('documentId', auth.authorizeDocument);
+const wikiH = byId('pageId', auth.authorizeWikiPage);
+const src = byId('sourceId', auth.authorizeSource);
+const chk = byId('chunkId', auth.authorizeChunk);
+const fld = byId('folderId', auth.authorizeFolder);
+const withJob =
+  <I extends { params: { jobId: string } }, R>(
+    p: PermissionId,
+    l: ResourceAccessLevel,
+    fn: (d: KnowledgeDeps, j: JobRow, i: I, c: Ctx) => R,
+  ) =>
+  async ({ input, context }: { input: I; context: Ctx }): Promise<Awaited<R>> =>
+    await fn(
+      depsOf(context),
+      await auth.authorizeJob(context, input.params.jobId, p, l),
+      input,
+      context,
+    );
+
+export const knowledgeRouter: Router<KnowledgeContract, Ctx> = os.router({
   bases: {
-    pins: os.bases.pins.handler(async ({ context }) => {
-      return listPins(depsOf(context));
-    }),
-    setPin: os.bases.setPin.handler(async ({ input, context }) => {
-      const base = await authorizeBase(context, input.params.id, 'knowledge.read', 'read');
-      return setPin(depsOf(context), base, input.body.pinned);
-    }),
-    list: os.bases.list.handler(async ({ input, context }) => {
-      const access = await resourceAccessFilter(
-        context,
-        'knowledge.read',
-        'knowledge_base',
-        'read',
-      );
-      return listBases(depsOf(context), input.query, access);
-    }),
-    create: os.bases.create.handler(async ({ input, context }) => {
-      return createBase(depsOf(context), input.body);
-    }),
-    get: os.bases.get.handler(async ({ input, context }) => {
-      const base = await authorizeBase(context, input.params.id, 'knowledge.read', 'read');
-      return getBase(base);
-    }),
-    summary: os.bases.summary.handler(async ({ input, context }) => {
-      await authorizeBase(context, input.params.id, 'knowledge.read', 'read');
-      return getBaseSummary(depsOf(context), input.params.id);
-    }),
-    activity: os.bases.activity.handler(async ({ input, context }) => {
-      const base = await authorizeBase(context, input.params.id, 'knowledge.read', 'read');
-      return listBaseActivity(depsOf(context), base, input.query);
-    }),
-    chunkPreview: os.bases.chunkPreview.handler(async ({ input, context }) => {
-      const base = await authorizeBase(context, input.params.id, 'knowledge.read', 'read');
-      return previewChunks(base, input.body);
-    }),
-    update: os.bases.update.handler(async ({ input, context }) => {
-      const base = await authorizeBase(context, input.params.id, 'knowledge.update', 'manage');
-      return updateBase(depsOf(context), base, input.body);
-    }),
-    remove: os.bases.remove.handler(async ({ input, context }) => {
-      const base = await authorizeBase(context, input.params.id, 'knowledge.delete', 'manage');
-      await deleteBase(depsOf(context), base);
-    }),
-    duplicate: os.bases.duplicate.handler(async ({ input, context }) => {
-      const base = await authorizeBase(context, input.params.id, 'knowledge.read', 'read');
-      return duplicateBase(depsOf(context), base, input.body);
-    }),
-    folders: os.bases.folders.handler(async ({ input, context }) => {
-      const base = await authorizeBase(context, input.params.id, 'knowledge.read', 'read');
-      return listFolders(depsOf(context), base);
-    }),
-    createFolder: os.bases.createFolder.handler(async ({ input, context }) => {
-      const base = await authorizeBase(
-        context,
-        input.params.id,
-        'knowledge.content.manage',
-        'manage',
-      );
-      return createFolder(depsOf(context), base, input.body);
-    }),
-    tags: os.bases.tags.handler(async ({ input, context }) => {
-      await authorizeBase(context, input.params.id, 'knowledge.read', 'read');
-      return listTags(depsOf(context), input.params.id);
-    }),
-    createTag: os.bases.createTag.handler(async ({ input, context }) => {
-      const base = await authorizeBase(
-        context,
-        input.params.id,
-        'knowledge.content.manage',
-        'manage',
-      );
-      return createTag(depsOf(context), base, input.body.name);
-    }),
-    documents: os.bases.documents.handler(async ({ input, context }) => {
-      await authorizeBase(context, input.params.id, 'knowledge.read', 'read');
-      return listDocuments(depsOf(context), input.params.id, input.query);
-    }),
-    images: os.bases.images.handler(async ({ input, context }) => {
-      await authorizeBase(context, input.params.id, 'knowledge.read', 'read');
-      return listImageAssets(depsOf(context), input.params.id, input.query);
-    }),
-    upload: os.bases.upload.handler(async ({ input, context }) => {
-      await authorizeBase(context, input.params.id, 'knowledge.content.manage', 'manage');
-      return uploadDocument(depsOf(context), input.params.id, input.body);
-    }),
-    createManual: os.bases.createManual.handler(async ({ input, context }) => {
-      await authorizeBase(context, input.params.id, 'knowledge.content.manage', 'manage');
-      return createManualDocument(depsOf(context), input.params.id, input.body);
-    }),
-    createUrl: os.bases.createUrl.handler(async ({ input, context }) => {
-      await authorizeBase(context, input.params.id, 'knowledge.content.manage', 'manage');
-      return createUrlDocument(depsOf(context), input.params.id, input.body);
-    }),
-    search: os.bases.search.handler(async ({ input, context }) => {
-      await authorizeBase(context, input.params.id, 'knowledge.execute', 'read');
-      return searchBase(depsOf(context), input.params.id, input.query);
-    }),
-    rebuild: os.bases.rebuild.handler(async ({ input, context }) => {
-      await authorizeBase(context, input.params.id, 'knowledge.execute', 'read');
-      return rebuildBase(depsOf(context), input.params.id, input.body);
-    }),
+    pins: os.bases.pins.handler(withDeps((d) => bases.listPins(d))),
+    setPin: os.bases.setPin.handler(
+      withBase('knowledge.read', 'read', (d, b, i) => bases.setPin(d, b, i.body.pinned)),
+    ),
+    list: os.bases.list.handler(
+      withDeps(async (d, i, c) =>
+        bases.listBases(
+          d,
+          i.query,
+          await resourceAccessFilter(c, 'knowledge.read', 'knowledge_base', 'read'),
+        ),
+      ),
+    ),
+    create: os.bases.create.handler(withDeps((d, i) => bases.createBase(d, i.body))),
+    get: os.bases.get.handler(withBase('knowledge.read', 'read', (_d, b) => bases.getBase(b))),
+    summary: os.bases.summary.handler(base.id('knowledge.read', 'read', bases.getBaseSummary)),
+    activity: os.bases.activity.handler(
+      withBase('knowledge.read', 'read', (d, b, i) => bases.listBaseActivity(d, b, i.query)),
+    ),
+    chunkPreview: os.bases.chunkPreview.handler(
+      withBase('knowledge.read', 'read', (_d, b, i) => bases.previewChunks(b, i.body)),
+    ),
+    update: os.bases.update.handler(
+      withBase('knowledge.update', 'manage', (d, b, i) => bases.updateBase(d, b, i.body)),
+    ),
+    remove: os.bases.remove.handler(withBase('knowledge.delete', 'manage', bases.deleteBase)),
+    duplicate: os.bases.duplicate.handler(
+      withBase('knowledge.read', 'read', (d, b, i) => bases.duplicateBase(d, b, i.body)),
+    ),
+    folders: os.bases.folders.handler(withBase('knowledge.read', 'read', ft.listFolders)),
+    createFolder: os.bases.createFolder.handler(
+      withBase('knowledge.content.manage', 'manage', (d, b, i) => ft.createFolder(d, b, i.body)),
+    ),
+    tags: os.bases.tags.handler(base.id('knowledge.read', 'read', ft.listTags)),
+    createTag: os.bases.createTag.handler(
+      withBase('knowledge.content.manage', 'manage', (d, b, i) => ft.createTag(d, b, i.body.name)),
+    ),
+    documents: os.bases.documents.handler(base.query('knowledge.read', 'read', docs.listDocuments)),
+    images: os.bases.images.handler(base.query('knowledge.read', 'read', docs.listImageAssets)),
+    upload: os.bases.upload.handler(
+      base.body('knowledge.content.manage', 'manage', docs.uploadDocument),
+    ),
+    createManual: os.bases.createManual.handler(
+      base.body('knowledge.content.manage', 'manage', manual.createManualDocument),
+    ),
+    createUrl: os.bases.createUrl.handler(
+      base.body('knowledge.content.manage', 'manage', manual.createUrlDocument),
+    ),
+    search: os.bases.search.handler(base.query('knowledge.execute', 'read', search.searchBase)),
+    rebuild: os.bases.rebuild.handler(base.body('knowledge.execute', 'read', search.rebuildBase)),
     batch: os.bases.batch.handler(async ({ input, context }) => {
-      const permissionId =
+      const perm =
         input.body.action === 'reprocess' ? 'knowledge.execute' : 'knowledge.content.manage';
-      await requirePermission(context, permissionId);
-      await authorizeBase(
+      await requirePermission(context, perm);
+      await auth.authorizeBase(
         context,
         input.params.id,
-        permissionId,
+        perm,
         input.body.action === 'reprocess' ? 'read' : 'manage',
       );
-      return batchDocuments(depsOf(context), input.params.id, input.body);
+      return search.batchDocuments(depsOf(context), input.params.id, input.body);
     }),
-    sources: os.bases.sources.handler(async ({ input, context }) => {
-      await authorizeBase(context, input.params.id, 'knowledge.read', 'read');
-      return listSources(depsOf(context), input.params.id, input.query);
-    }),
-    createSource: os.bases.createSource.handler(async ({ input, context }) => {
-      await authorizeBase(context, input.params.id, 'knowledge.sources.manage', 'manage');
-      return createSource(depsOf(context), input.params.id, input.body);
-    }),
-    wikiPages: os.bases.wikiPages.handler(async ({ input, context }) => {
-      await authorizeBase(context, input.params.id, 'knowledge.read', 'read');
-      return listWikiPages(depsOf(context), input.params.id, input.query);
-    }),
-    createWikiPage: os.bases.createWikiPage.handler(async ({ input, context }) => {
-      await authorizeBase(context, input.params.id, 'knowledge.content.manage', 'manage');
-      return createWikiPage(depsOf(context), input.params.id, input.body);
-    }),
-    wikiGraph: os.bases.wikiGraph.handler(async ({ input, context }) => {
-      await authorizeBase(context, input.params.id, 'knowledge.read', 'read');
-      return wikiGraph(depsOf(context), input.params.id);
-    }),
-    faqs: os.bases.faqs.handler(async ({ input, context }) => {
-      await authorizeBase(context, input.params.id, 'knowledge.read', 'read');
-      return listFaqs(depsOf(context), input.params.id, input.query);
-    }),
-    createFaq: os.bases.createFaq.handler(async ({ input, context }) => {
-      await authorizeBase(context, input.params.id, 'knowledge.content.manage', 'manage');
-      return createFaq(depsOf(context), input.params.id, input.body);
-    }),
+    sources: os.bases.sources.handler(base.query('knowledge.read', 'read', sources.listSources)),
+    createSource: os.bases.createSource.handler(
+      base.body('knowledge.sources.manage', 'manage', sources.createSource),
+    ),
+    wikiPages: os.bases.wikiPages.handler(base.query('knowledge.read', 'read', wiki.listWikiPages)),
+    createWikiPage: os.bases.createWikiPage.handler(
+      base.body('knowledge.content.manage', 'manage', wiki.createWikiPage),
+    ),
+    wikiGraph: os.bases.wikiGraph.handler(base.id('knowledge.read', 'read', wiki.wikiGraph)),
+    faqs: os.bases.faqs.handler(base.query('knowledge.read', 'read', faqCrud.listFaqs)),
+    createFaq: os.bases.createFaq.handler(
+      base.body('knowledge.content.manage', 'manage', faqCrud.createFaq),
+    ),
     faqBatch: os.bases.faqBatch.handler(async ({ input, context }) => {
-      const permissionId =
+      const perm =
         input.body.action === 'publish' ? 'knowledge.publish' : 'knowledge.content.manage';
-      await requirePermission(context, permissionId);
-      await authorizeBase(context, input.params.id, permissionId, 'manage');
-
+      await requirePermission(context, perm);
+      await auth.authorizeBase(context, input.params.id, perm, 'manage');
       try {
-        const body = await faqBatch(depsOf(context), input.params.id, input.body);
-        return { status: 200, body };
+        return {
+          status: 200,
+          body: await faqImport.faqBatch(depsOf(context), input.params.id, input.body),
+        };
       } catch (err) {
         if (input.body.importBatchId === undefined) throw err;
         const appError = toAppError(err);
         const message = publicErrorMessage(appError);
-        const results: KnowledgeFaqImportResult[] = input.body.items.map((item, index) => ({
-          row: index + 1,
+        const results: KnowledgeFaqImportResult[] = input.body.items.map((item, idx) => ({
+          row: idx + 1,
           status: 'failed',
           operation: null,
           documentId: item.documentId,
           issues: [{ field: 'batch', code: appError.code, message }],
         }));
         throw new AppError(appError.code, message, {
-          path: appError.path,
-          resource: appError.resource,
-          resourceId: appError.resourceId,
-          hint: appError.hint,
-          retryable: appError.retryable,
+          ...appError,
           cause: err,
           extra: { ...appError.extra, results },
         });
       }
     }),
-    importFaqs: os.bases.importFaqs.handler(async ({ input, context }) => {
-      await authorizeBase(context, input.params.id, 'knowledge.import', 'manage');
-
-      const body = await importFaqs(depsOf(context), input.params.id, input.body);
-      return { status: body.committed ? 202 : 200, body };
-    }),
-    testFaqs: os.bases.testFaqs.handler(async ({ input, context }) => {
-      await authorizeBase(context, input.params.id, 'knowledge.execute', 'read');
-      return testFaqs(depsOf(context), input.params.id, input.body);
-    }),
-    evaluate: os.bases.evaluate.handler(async ({ input, context }) => {
-      const base = await authorizeBase(context, input.params.id, 'knowledge.execute', 'read');
-      return evaluateBase(depsOf(context), base, input.body);
-    }),
+    importFaqs: os.bases.importFaqs.handler(
+      base.id('knowledge.import', 'manage', async (d, id, i) => {
+        const res = await faqImport.importFaqs(d, id, i.body);
+        return { status: res.committed ? 202 : 200, body: res };
+      }),
+    ),
+    testFaqs: os.bases.testFaqs.handler(base.body('knowledge.execute', 'read', faqImport.testFaqs)),
+    evaluate: os.bases.evaluate.handler(
+      withBase('knowledge.execute', 'read', (d, b, i) => evaluateBase(d, b, i.body)),
+    ),
   },
   folders: {
-    remove: os.folders.remove.handler(async ({ input, context }) => {
-      await authorizeFolder(context, input.params.folderId, 'knowledge.content.manage', 'manage');
-      await deleteFolder(depsOf(context), input.params.folderId);
-    }),
-    update: os.folders.update.handler(async ({ input, context }) => {
-      await authorizeFolder(context, input.params.folderId, 'knowledge.content.manage', 'manage');
-      return updateFolder(depsOf(context), input.params.folderId, input.body);
-    }),
+    remove: os.folders.remove.handler(
+      fld.id('knowledge.content.manage', 'manage', ft.deleteFolder),
+    ),
+    update: os.folders.update.handler(
+      fld.body('knowledge.content.manage', 'manage', ft.updateFolder),
+    ),
   },
   tags: {
-    update: os.tags.update.handler(async ({ input, context }) => {
-      await authorizeTag(context, input.params.tagId, 'knowledge.content.manage', 'manage');
-      return renameTag(depsOf(context), input.params.tagId, input.body.name);
-    }),
-    remove: os.tags.remove.handler(async ({ input, context }) => {
-      const tag = await authorizeTag(
-        context,
-        input.params.tagId,
-        'knowledge.content.manage',
-        'manage',
-      );
-      await deleteTag(depsOf(context), tag);
-    }),
+    update: os.tags.update.handler(
+      byId('tagId', auth.authorizeTag).id('knowledge.content.manage', 'manage', (d, id, i) =>
+        ft.renameTag(d, id, i.body.name),
+      ),
+    ),
+    remove: os.tags.remove.handler(async ({ input, context }) =>
+      ft.deleteTag(
+        depsOf(context),
+        await auth.authorizeTag(context, input.params.tagId, 'knowledge.content.manage', 'manage'),
+      ),
+    ),
   },
   documents: {
-    get: os.documents.get.handler(async ({ input, context }) => {
-      await authorizeDocument(context, input.params.documentId, 'knowledge.read', 'read');
-      return getDocument(depsOf(context), input.params.documentId);
-    }),
-    update: os.documents.update.handler(async ({ input, context }) => {
-      await authorizeDocument(
-        context,
-        input.params.documentId,
-        'knowledge.content.manage',
-        'manage',
-      );
-      return updateDocument(depsOf(context), input.params.documentId, input.body);
-    }),
-    remove: os.documents.remove.handler(async ({ input, context }) => {
-      await authorizeDocument(
-        context,
-        input.params.documentId,
-        'knowledge.content.manage',
-        'manage',
-      );
-      return deleteDocument(depsOf(context), input.params.documentId);
-    }),
-    reprocess: os.documents.reprocess.handler(async ({ input, context }) => {
-      await authorizeDocument(context, input.params.documentId, 'knowledge.execute', 'read');
-      return reprocessDocument(depsOf(context), input.params.documentId, input.body);
-    }),
-    summary: os.documents.summary.handler(async ({ input, context }) => {
-      await authorizeDocument(
-        context,
-        input.params.documentId,
-        'knowledge.content.manage',
-        'manage',
-      );
-      return generateDocumentSummary(depsOf(context), input.params.documentId);
-    }),
-    tagsGenerate: os.documents.tagsGenerate.handler(async ({ input, context }) => {
-      await authorizeDocument(
-        context,
-        input.params.documentId,
-        'knowledge.content.manage',
-        'manage',
-      );
-      return generateDocumentTags(depsOf(context), input.params.documentId);
-    }),
-    chunks: os.documents.chunks.handler(async ({ input, context }) => {
-      await authorizeDocument(context, input.params.documentId, 'knowledge.read', 'read');
-      return listChunks(depsOf(context), input.params.documentId, input.query);
-    }),
-    createChunk: os.documents.createChunk.handler(async ({ input, context }) => {
-      await authorizeDocument(
-        context,
-        input.params.documentId,
-        'knowledge.content.manage',
-        'manage',
-      );
-      return createChunk(depsOf(context), input.params.documentId, input.body);
-    }),
-    versions: os.documents.versions.handler(async ({ input, context }) => {
-      await authorizeDocument(context, input.params.documentId, 'knowledge.read', 'read');
-      return listVersions(depsOf(context), input.params.documentId, input.query);
-    }),
-    diff: os.documents.diff.handler(async ({ input, context }) => {
-      await authorizeDocument(context, input.params.documentId, 'knowledge.read', 'read');
-      return documentDiff(depsOf(context), input.params.documentId, input.query);
-    }),
-    rollback: os.documents.rollback.handler(async ({ input, context }) => {
-      await authorizeDocument(context, input.params.documentId, 'knowledge.publish', 'manage');
-      return rollbackDocument(depsOf(context), input.params.documentId, input.body);
-    }),
-    manual: os.documents.manual.handler(async ({ input, context }) => {
-      await authorizeDocument(context, input.params.documentId, 'knowledge.read', 'read');
-      return getManualDocument(depsOf(context), input.params.documentId);
-    }),
-    saveManual: os.documents.saveManual.handler(async ({ input, context }) => {
-      await authorizeDocument(
-        context,
-        input.params.documentId,
-        'knowledge.content.manage',
-        'manage',
-      );
-      return saveManualDraft(depsOf(context), input.params.documentId, input.body);
-    }),
-    publish: os.documents.publish.handler(async ({ input, context }) => {
-      await authorizeDocument(context, input.params.documentId, 'knowledge.publish', 'manage');
-      return publishManualDocument(depsOf(context), input.params.documentId, input.body);
-    }),
+    get: os.documents.get.handler(doc.id('knowledge.read', 'read', docs.getDocument)),
+    update: os.documents.update.handler(
+      doc.body('knowledge.content.manage', 'manage', docs.updateDocument),
+    ),
+    remove: os.documents.remove.handler(
+      doc.id('knowledge.content.manage', 'manage', docs.deleteDocument),
+    ),
+    reprocess: os.documents.reprocess.handler(
+      doc.body('knowledge.execute', 'read', docs.reprocessDocument),
+    ),
+    summary: os.documents.summary.handler(
+      doc.id('knowledge.content.manage', 'manage', docs.generateDocumentSummary),
+    ),
+    tagsGenerate: os.documents.tagsGenerate.handler(
+      doc.id('knowledge.content.manage', 'manage', docs.generateDocumentTags),
+    ),
+    chunks: os.documents.chunks.handler(doc.query('knowledge.read', 'read', chunks.listChunks)),
+    createChunk: os.documents.createChunk.handler(
+      doc.body('knowledge.content.manage', 'manage', chunks.createChunk),
+    ),
+    versions: os.documents.versions.handler(doc.query('knowledge.read', 'read', docs.listVersions)),
+    diff: os.documents.diff.handler(doc.query('knowledge.read', 'read', docs.documentDiff)),
+    rollback: os.documents.rollback.handler(
+      doc.body('knowledge.publish', 'manage', docs.rollbackDocument),
+    ),
+    manual: os.documents.manual.handler(doc.id('knowledge.read', 'read', manual.getManualDocument)),
+    saveManual: os.documents.saveManual.handler(
+      doc.body('knowledge.content.manage', 'manage', manual.saveManualDraft),
+    ),
+    publish: os.documents.publish.handler(
+      doc.body('knowledge.publish', 'manage', manual.publishManualDocument),
+    ),
   },
   chunks: {
-    update: os.chunks.update.handler(async ({ input, context }) => {
-      await authorizeChunk(context, input.params.chunkId, 'knowledge.content.manage', 'manage');
-      return updateChunk(depsOf(context), input.params.chunkId, input.body);
-    }),
-    remove: os.chunks.remove.handler(async ({ input, context }) => {
-      await authorizeChunk(context, input.params.chunkId, 'knowledge.content.manage', 'manage');
-      return deleteChunk(depsOf(context), input.params.chunkId, input.body);
-    }),
+    update: os.chunks.update.handler(
+      chk.body('knowledge.content.manage', 'manage', chunks.updateChunk),
+    ),
+    remove: os.chunks.remove.handler(
+      chk.body('knowledge.content.manage', 'manage', chunks.deleteChunk),
+    ),
   },
   versions: {
-    details: os.versions.details.handler(async ({ input, context }) => {
-      const { version } = await authorizeVersion(
-        context,
-        input.params.versionId,
-        'knowledge.read',
-        'read',
-      );
-      return getVersionDetails(version);
-    }),
+    details: os.versions.details.handler(async ({ input, context }) =>
+      getVersionDetails(
+        (await auth.authorizeVersion(context, input.params.versionId, 'knowledge.read', 'read'))
+          .version,
+      ),
+    ),
   },
   sources: {
-    update: os.sources.update.handler(async ({ input, context }) => {
-      await authorizeSource(context, input.params.sourceId, 'knowledge.sources.manage', 'manage');
-      return updateSource(depsOf(context), input.params.sourceId, input.body);
-    }),
-    remove: os.sources.remove.handler(async ({ input, context }) => {
-      await authorizeSource(context, input.params.sourceId, 'knowledge.sources.manage', 'manage');
-      return deleteSource(depsOf(context), input.params.sourceId, input.query.documents);
-    }),
-    test: os.sources.test.handler(async ({ input, context }) => {
-      await authorizeSource(context, input.params.sourceId, 'knowledge.sources.manage', 'manage');
-      return testSource(depsOf(context), input.params.sourceId);
-    }),
-    sync: os.sources.sync.handler(async ({ input, context }) => {
-      await authorizeSource(context, input.params.sourceId, 'knowledge.execute', 'read');
-      return syncSource(depsOf(context), input.params.sourceId);
-    }),
-    runs: os.sources.runs.handler(async ({ input, context }) => {
-      await authorizeSource(context, input.params.sourceId, 'knowledge.read', 'read');
-      return listSourceRuns(depsOf(context), input.params.sourceId, input.query);
-    }),
-    runItems: os.sources.runItems.handler(async ({ input, context }) => {
-      await authorizeSource(context, input.params.sourceId, 'knowledge.read', 'read');
-      return listSourceRunItems(
-        depsOf(context),
-        input.params.sourceId,
-        input.params.syncRunId,
-        input.query,
-      );
-    }),
+    update: os.sources.update.handler(
+      src.body('knowledge.sources.manage', 'manage', sources.updateSource),
+    ),
+    remove: os.sources.remove.handler(
+      src.id('knowledge.sources.manage', 'manage', (d, id, i) =>
+        sources.deleteSource(d, id, i.query.documents),
+      ),
+    ),
+    test: os.sources.test.handler(src.id('knowledge.sources.manage', 'manage', sources.testSource)),
+    sync: os.sources.sync.handler(src.id('knowledge.execute', 'read', sources.syncSource)),
+    runs: os.sources.runs.handler(src.query('knowledge.read', 'read', sources.listSourceRuns)),
+    runItems: os.sources.runItems.handler(
+      src.id('knowledge.read', 'read', (d, id, i) =>
+        sources.listSourceRunItems(d, id, i.params.syncRunId, i.query),
+      ),
+    ),
   },
   wiki: {
-    get: os.wiki.get.handler(async ({ input, context }) => {
-      await authorizeWikiPage(context, input.params.pageId, 'knowledge.read', 'read');
-      return getWikiPage(depsOf(context), input.params.pageId, input.query);
-    }),
-    update: os.wiki.update.handler(async ({ input, context }) => {
-      await authorizeWikiPage(context, input.params.pageId, 'knowledge.publish', 'manage');
-      return updateWikiPage(depsOf(context), input.params.pageId, input.body);
-    }),
-    generate: os.wiki.generate.handler(async ({ input, context }) => {
-      await authorizeWikiPage(context, input.params.pageId, 'knowledge.execute', 'read');
-      return generateWiki(depsOf(context), input.params.pageId, input.body);
-    }),
-    versions: os.wiki.versions.handler(async ({ input, context }) => {
-      await authorizeWikiPage(context, input.params.pageId, 'knowledge.read', 'read');
-      return listWikiVersions(depsOf(context), input.params.pageId, input.query);
-    }),
-    links: os.wiki.links.handler(async ({ input, context }) => {
-      await authorizeWikiPage(context, input.params.pageId, 'knowledge.read', 'read');
-      return wikiLinks(depsOf(context), input.params.pageId);
-    }),
-    diff: os.wiki.diff.handler(async ({ input, context }) => {
-      await authorizeWikiPage(context, input.params.pageId, 'knowledge.read', 'read');
-      return wikiDiff(depsOf(context), input.params.pageId, input.query);
-    }),
-    publish: os.wiki.publish.handler(async ({ input, context }) => {
-      await authorizeWikiPage(context, input.params.pageId, 'knowledge.publish', 'manage');
-      return publishWiki(depsOf(context), input.params.pageId, input.body.versionId);
-    }),
-    rollback: os.wiki.rollback.handler(async ({ input, context }) => {
-      await authorizeWikiPage(context, input.params.pageId, 'knowledge.publish', 'manage');
-      return rollbackWiki(depsOf(context), input.params.pageId, input.body.versionId);
-    }),
+    get: os.wiki.get.handler(wikiH.query('knowledge.read', 'read', wiki.getWikiPage)),
+    update: os.wiki.update.handler(wikiH.body('knowledge.publish', 'manage', wiki.updateWikiPage)),
+    generate: os.wiki.generate.handler(wikiH.body('knowledge.execute', 'read', wiki.generateWiki)),
+    versions: os.wiki.versions.handler(
+      wikiH.query('knowledge.read', 'read', wiki.listWikiVersions),
+    ),
+    links: os.wiki.links.handler(wikiH.id('knowledge.read', 'read', wiki.wikiLinks)),
+    diff: os.wiki.diff.handler(wikiH.query('knowledge.read', 'read', wiki.wikiDiff)),
+    publish: os.wiki.publish.handler(
+      wikiH.id('knowledge.publish', 'manage', (d, id, i) =>
+        wiki.publishWiki(d, id, i.body.versionId),
+      ),
+    ),
+    rollback: os.wiki.rollback.handler(
+      wikiH.id('knowledge.publish', 'manage', (d, id, i) =>
+        wiki.rollbackWiki(d, id, i.body.versionId),
+      ),
+    ),
   },
   faqs: {
-    drafts: os.faqs.drafts.handler(async ({ input, context }) => {
-      const access = await resourceAccessFilter(
-        context,
-        'knowledge.read',
-        'knowledge_base',
-        'read',
-      );
-      const drafts = await faqDrafts(depsOf(context), input.body.documentIds, access);
-      await Promise.all(
-        [...new Set(drafts.map((draft) => draft.baseId))].map((baseId) =>
-          authorizeBase(context, baseId, 'knowledge.read', 'read'),
-        ),
-      );
-      return drafts.map(({ documentId, draft }) => ({ documentId, draft }));
-    }),
-    remove: os.faqs.remove.handler(async ({ input, context }) => {
-      await authorizeDocument(
-        context,
-        input.params.documentId,
-        'knowledge.content.manage',
-        'manage',
-      );
-      await deleteFaq(depsOf(context), input.params.documentId);
-    }),
-    get: os.faqs.get.handler(async ({ input, context }) => {
-      await authorizeDocument(context, input.params.documentId, 'knowledge.read', 'read');
-      return getFaq(depsOf(context), input.params.documentId);
-    }),
-    update: os.faqs.update.handler(async ({ input, context }) => {
-      await authorizeDocument(
-        context,
-        input.params.documentId,
-        'knowledge.content.manage',
-        'manage',
-      );
-      return updateFaq(depsOf(context), input.params.documentId, input.body);
-    }),
-    publish: os.faqs.publish.handler(async ({ input, context }) => {
-      await authorizeDocument(context, input.params.documentId, 'knowledge.publish', 'manage');
-      return publishFaq(depsOf(context), input.params.documentId, input.body);
-    }),
-    status: os.faqs.status.handler(async ({ input, context }) => {
-      await authorizeDocument(
-        context,
-        input.params.documentId,
-        'knowledge.content.manage',
-        'manage',
-      );
-      return setFaqStatus(depsOf(context), input.params.documentId, input.body.enabled);
-    }),
+    drafts: os.faqs.drafts.handler(
+      withDeps(async (d, i, c) => {
+        const drafts = await faqCrud.faqDrafts(
+          d,
+          i.body.documentIds,
+          await resourceAccessFilter(c, 'knowledge.read', 'knowledge_base', 'read'),
+        );
+        await Promise.all(
+          [...new Set(drafts.map((x) => x.baseId))].map((id) =>
+            auth.authorizeBase(c, id, 'knowledge.read', 'read'),
+          ),
+        );
+        return drafts.map(({ documentId, draft }) => ({ documentId, draft }));
+      }),
+    ),
+    remove: os.faqs.remove.handler(doc.id('knowledge.content.manage', 'manage', faqCrud.deleteFaq)),
+    get: os.faqs.get.handler(doc.id('knowledge.read', 'read', faqCrud.getFaq)),
+    update: os.faqs.update.handler(
+      doc.body('knowledge.content.manage', 'manage', faqCrud.updateFaq),
+    ),
+    publish: os.faqs.publish.handler(doc.body('knowledge.publish', 'manage', faqCrud.publishFaq)),
+    status: os.faqs.status.handler(
+      doc.id('knowledge.content.manage', 'manage', (d, id, i) =>
+        faqCrud.setFaqStatus(d, id, i.body.enabled),
+      ),
+    ),
   },
   jobs: {
-    list: os.jobs.list.handler(async ({ input, context }) => {
-      const baseId = input.query.baseId;
-      if (baseId !== undefined) {
-        await authorizeBase(context, baseId, 'knowledge.read', 'read');
-      }
-      const access =
-        baseId === undefined
-          ? await resourceAccessFilter(context, 'knowledge.read', 'knowledge_base', 'read')
-          : undefined;
-      return listJobs(depsOf(context), input.query, access);
-    }),
-    get: os.jobs.get.handler(async ({ input, context }) => {
-      const job = await authorizeJob(context, input.params.jobId, 'knowledge.read', 'read');
-      return getJob(job);
-    }),
-    retry: os.jobs.retry.handler(async ({ input, context }) => {
-      const job = await authorizeJob(context, input.params.jobId, 'knowledge.execute', 'read');
-      if (job.type === 'summary' || job.type === 'tag_generate') {
-        await requirePermission(context, 'knowledge.content.manage');
-        if (job.documentId === null) {
-          throw new AppError('CONFLICT', '任务缺少目标文档，无法重试');
+    list: os.jobs.list.handler(
+      withDeps(async (d, i, c) => {
+        const baseId = i.query.baseId;
+        if (baseId !== undefined) await auth.authorizeBase(c, baseId, 'knowledge.read', 'read');
+        return jobs.listJobs(
+          d,
+          i.query,
+          baseId === undefined
+            ? await resourceAccessFilter(c, 'knowledge.read', 'knowledge_base', 'read')
+            : undefined,
+        );
+      }),
+    ),
+    get: os.jobs.get.handler(withJob('knowledge.read', 'read', (_d, job) => jobs.getJob(job))),
+    retry: os.jobs.retry.handler(
+      withJob('knowledge.execute', 'read', async (d, job, _i, c) => {
+        if (job.type === 'summary' || job.type === 'tag_generate') {
+          await requirePermission(c, 'knowledge.content.manage');
+          if (job.documentId === null) throw new AppError('CONFLICT', '任务缺少目标文档，无法重试');
+          await auth.authorizeDocument(c, job.documentId, 'knowledge.content.manage', 'manage');
         }
-        await authorizeDocument(context, job.documentId, 'knowledge.content.manage', 'manage');
-      }
-      return retryJob(depsOf(context), job);
-    }),
-    cancel: os.jobs.cancel.handler(async ({ input, context }) => {
-      const job = await authorizeJob(context, input.params.jobId, 'knowledge.execute', 'read');
-      return cancelJob(depsOf(context), job);
-    }),
+        return jobs.retryJob(d, job);
+      }),
+    ),
+    cancel: os.jobs.cancel.handler(withJob('knowledge.execute', 'read', jobs.cancelJob)),
   },
   modelProfiles: {
-    remove: os.modelProfiles.remove.handler(async ({ input, context }) => {
-      await deleteModelProfile(depsOf(context), input.params.profileId);
-    }),
-    list: os.modelProfiles.list.handler(async ({ input, context }) => {
-      await requirePermission(
-        context,
-        input.query.view === 'selection' ? 'knowledge.read' : 'knowledge.models.manage',
-      );
-      return listModelProfiles(depsOf(context), input.query.view);
-    }),
-    create: os.modelProfiles.create.handler(async ({ input, context }) => {
-      return createModelProfile(depsOf(context), input.body);
-    }),
-    update: os.modelProfiles.update.handler(async ({ input, context }) => {
-      return updateModelProfile(depsOf(context), input.params.profileId, input.body);
-    }),
-    test: os.modelProfiles.test.handler(async ({ input, context }) => {
-      return testModelProfile(depsOf(context), input.params.profileId);
-    }),
+    remove: os.modelProfiles.remove.handler(
+      withDeps((d, i) => models.deleteModelProfile(d, i.params.profileId)),
+    ),
+    list: os.modelProfiles.list.handler(
+      withDeps(async (d, i, c) => {
+        await requirePermission(
+          c,
+          i.query.view === 'selection' ? 'knowledge.read' : 'knowledge.models.manage',
+        );
+        return models.listModelProfiles(d, i.query.view);
+      }),
+    ),
+    create: os.modelProfiles.create.handler(
+      withDeps((d, i) => models.createModelProfile(d, i.body)),
+    ),
+    update: os.modelProfiles.update.handler(
+      withDeps((d, i) => models.updateModelProfile(d, i.params.profileId, i.body)),
+    ),
+    test: os.modelProfiles.test.handler(
+      withDeps((d, i) => models.testModelProfile(d, i.params.profileId)),
+    ),
   },
 });

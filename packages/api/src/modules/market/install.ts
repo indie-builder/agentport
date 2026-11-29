@@ -1,5 +1,6 @@
-import { fail, isAppError, type ParsedSkill, parseSkillMd, readCappedText } from '@agentport/core';
+import { fail, isAppError, type ParsedSkill, parseSkillMd } from '@agentport/core';
 import { type MarketInstallInput, skillFileInputSchema, slugSchema } from '@agentport/shared';
+import { fetchMarketText } from './fetch.js';
 
 const DOWNLOAD_URL = 'https://skills.sh/api/download';
 const TIMEOUT_MS = 30_000;
@@ -73,32 +74,33 @@ export async function installFromMarket(input: MarketInstallInput): Promise<{
   if (!owner || !repo || !slug) fail('INVALID_INPUT', '市场技能 id 不合法');
 
   const url = `${DOWNLOAD_URL}/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(slug)}`;
-  let response: Response;
+  let text: string;
   try {
-    response = await fetch(url, {
-      headers: { accept: 'application/json', 'user-agent': 'agentport-market/1.0' },
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+    text = await fetchMarketText(url, {
+      accept: 'application/json',
+      timeoutMs: TIMEOUT_MS,
+      exceededMessage: '技能快照超过大小限制，无法安装',
+      onResponse: async (response) => {
+        if (response.status === 404) {
+          await response.body?.cancel();
+          fail('NOT_FOUND', '该技能在 skills.sh 上没有可用快照，暂不支持安装');
+        }
+        if (!response.ok) {
+          await response.body?.cancel();
+          fail('UPSTREAM_FAILED', `技能快照下载失败（${response.status}），请稍后重试`, {
+            retryable: true,
+          });
+        }
+      },
     });
   } catch (err) {
+    if (isAppError(err)) throw err;
     fail('UPSTREAM_FAILED', '暂时无法下载市场技能，请稍后重试', { cause: err, retryable: true });
-  }
-  if (response.status === 404) {
-    fail('NOT_FOUND', '该技能在 skills.sh 上没有可用快照，暂不支持安装');
-  }
-  if (!response.ok) {
-    fail('UPSTREAM_FAILED', `技能快照下载失败（${response.status}），请稍后重试`, {
-      retryable: true,
-    });
   }
   let body: { files?: unknown };
   try {
-    const text = await readCappedText(response, 20 * 1024 * 1024, 'market', {
-      onExceeded: () => fail('INVALID_INPUT', '技能快照超过大小限制，无法安装'),
-      checkContentLength: false,
-    });
     body = JSON.parse(text) as { files?: unknown };
   } catch (err) {
-    if (isAppError(err)) throw err;
     fail('UPSTREAM_FAILED', '技能快照格式不正确，请稍后重试', { cause: err, retryable: true });
   }
   if (!Array.isArray(body.files)) {

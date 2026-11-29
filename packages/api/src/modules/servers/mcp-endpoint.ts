@@ -31,6 +31,23 @@ export async function validRunToken(
   );
 }
 
+function unauthorizedMcp(context: RequestContext): never {
+  context.responseHeaders.set('WWW-Authenticate', 'Bearer realm="agentport-mcp"');
+  return fail('UNAUTHORIZED', INVALID_BEARER_TOKEN_MESSAGE);
+}
+
+async function requireRunToken(
+  context: RequestContext,
+  runId: string | null,
+  serverId: string,
+  token: string | undefined,
+): Promise<string> {
+  if (runId === null || !(await validRunToken(context, runId, serverId, token))) {
+    unauthorizedMcp(context);
+  }
+  return runId;
+}
+
 function handlerFor(app: AppContext, serverId: string, runId: string | null): McpHttpHandler {
   return createMcpHandler(
     async () => {
@@ -87,9 +104,7 @@ function handlerFor(app: AppContext, serverId: string, runId: string | null): Mc
             }),
       });
     },
-    {
-      onerror: (err) => app.log.error({ err, serverId, runId }, 'mcp endpoint error'),
-    },
+    { onerror: (err) => app.log.error({ err, serverId, runId }, 'mcp endpoint error') },
   );
 }
 
@@ -102,33 +117,27 @@ export async function serverMcpResponse(
   const runId = request.headers.get('x-agentport-run-id');
   const token = bearerToken(request.headers.get('authorization') ?? undefined);
   if (row?.kind === 'knowledge') {
-    if (runId === null || !(await validRunToken(context, runId, serverId, token))) {
-      context.responseHeaders.set('WWW-Authenticate', 'Bearer realm="agentport-mcp"');
-      fail('UNAUTHORIZED', INVALID_BEARER_TOKEN_MESSAGE);
-    }
+    const validId = await requireRunToken(context, runId, serverId, token);
     const baseId = row.config.knowledgeBaseId;
     if (typeof baseId !== 'string') fail('NOT_FOUND', 'knowledge server unbound');
     return buildKnowledgeServer({
       db: context.db,
       baseId,
       serverId,
-      runId,
+      runId: validId,
       secretKey: context.config.APP_SECRET_KEY,
       knowledgeDir: context.config.KNOWLEDGE_DIR,
     }).fetch(request);
   }
   if (row?.kind === 'data_domain') {
-    if (runId === null || !(await validRunToken(context, runId, serverId, token))) {
-      context.responseHeaders.set('WWW-Authenticate', 'Bearer realm="agentport-mcp"');
-      fail('UNAUTHORIZED', INVALID_BEARER_TOKEN_MESSAGE);
-    }
+    const validId = await requireRunToken(context, runId, serverId, token);
     const dataDomainId = row.config.dataDomainId;
     if (typeof dataDomainId !== 'string') fail('NOT_FOUND', 'data domain server unbound');
     return buildDataDomainServer({
       db: context.db,
       serverId,
       dataDomainId,
-      runId,
+      runId: validId,
       secretKey: context.config.APP_SECRET_KEY,
       wrenRuntimeUrl: context.config.WREN_RUNTIME_URL,
       log: context.log,
@@ -136,9 +145,6 @@ export async function serverMcpResponse(
   }
   if (row?.kind !== 'generated') fail('NOT_FOUND', 'generated server not found');
   const hasRunToken = await validRunToken(context, runId, serverId, token);
-  if (!hasRunToken && !tokenMatches(row.config.mcpToken, token)) {
-    context.responseHeaders.set('WWW-Authenticate', 'Bearer realm="agentport-mcp"');
-    fail('UNAUTHORIZED', INVALID_BEARER_TOKEN_MESSAGE);
-  }
+  if (!hasRunToken && !tokenMatches(row.config.mcpToken, token)) unauthorizedMcp(context);
   return handlerFor(context, serverId, hasRunToken ? runId : null).fetch(request);
 }

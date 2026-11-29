@@ -1,132 +1,75 @@
-import {
-  adminPageQuerySchema,
-  alertSettingsSchema,
-  budgetInputSchema,
-  budgetStatusSchema,
-  businessIdSchema,
-  costGroupBySchema,
-  costSummarySchema,
-  cursorPageSchema,
-  departmentInputSchema,
-  departmentMembersInputSchema,
-  departmentSchema,
-  governanceIdentitySchema,
-  governanceResourceSchema,
-  handoverChecklistSchema,
-  handoverTransferInputSchema,
-  handoverTransferResultSchema,
-  idParams,
-  resourceGrantInputSchema,
-  resourceGrantSchema,
-  resourceKindSchema,
-} from '@agentport/shared';
+import * as s from '@agentport/shared';
 import { z } from 'zod';
-import { contractProcedure } from './base.js';
-import { domainErrors } from './errors.js';
+import { reqId, scope } from './base.js';
 
-const read = contractProcedure.meta({
-  access: { kind: 'permission', permissionId: 'governance.read' },
-});
-const manage = contractProcedure.meta({
-  access: { kind: 'permission', permissionId: 'governance.manage' },
-});
-const resourceQuery = z.object({ resourceKind: resourceKindSchema, resourceId: z.string().min(1) });
-const businessParams = z.object({ businessId: businessIdSchema });
+const gov = scope({ prefix: '/governance' });
+const read = gov.access('governance.read');
+const manage = gov.access('governance.manage');
+const resourceQuery = z.object({ resourceKind: s.resourceKindSchema, resourceId: reqId });
+const businessParams = z.object({ businessId: s.businessIdSchema });
 
 export const governanceContract = {
   departments: {
-    list: read
-      .route({ method: 'GET', path: '/governance/departments' })
-      .input(z.object({ query: adminPageQuerySchema }))
-      .output(cursorPageSchema(departmentSchema)),
-    create: manage
-      .errors(domainErrors('CONFLICT'))
-      .route({ method: 'POST', path: '/governance/departments', successStatus: 201 })
-      .input(z.object({ body: departmentInputSchema }))
-      .output(departmentSchema),
-    update: manage
-      .errors(domainErrors('CONFLICT'))
-      .route({ method: 'PATCH', path: '/governance/departments/{id}' })
-      .input(z.object({ params: idParams, body: departmentInputSchema }))
-      .output(departmentSchema),
-    remove: manage
-      .route({ method: 'DELETE', path: '/governance/departments/{id}', successStatus: 204 })
-      .input(z.object({ params: idParams }))
-      .output(z.void()),
-    members: manage
-      .route({ method: 'PUT', path: '/governance/departments/{id}/members' })
-      .input(z.object({ params: idParams, body: departmentMembersInputSchema }))
-      .output(departmentSchema),
+    list: read.get('/departments', s.cursorPageSchema(s.departmentSchema), {
+      query: s.adminPageQuerySchema,
+    }),
+    create: manage.created('/departments', s.departmentSchema, {
+      errors: ['CONFLICT'],
+      body: s.departmentInputSchema,
+    }),
+    update: manage.patch('/departments/{id}', s.departmentSchema, {
+      errors: ['CONFLICT'],
+      params: s.idParams,
+      body: s.departmentInputSchema,
+    }),
+    remove: manage.delVoid('/departments/{id}', { params: s.idParams }),
+    members: manage.put('/departments/{id}/members', s.departmentSchema, {
+      params: s.idParams,
+      body: s.departmentMembersInputSchema,
+    }),
   },
   budgets: {
-    list: read
-      .route({ method: 'GET', path: '/governance/budgets' })
-      .input(z.object({ query: adminPageQuerySchema }))
-      .output(cursorPageSchema(budgetStatusSchema)),
-    upsert: manage
-      .route({ method: 'PUT', path: '/governance/budgets' })
-      .input(z.object({ body: budgetInputSchema }))
-      .output(budgetStatusSchema),
-    remove: manage
-      .route({ method: 'DELETE', path: '/governance/budgets/{id}', successStatus: 204 })
-      .input(z.object({ params: idParams }))
-      .output(z.void()),
+    list: read.get('/budgets', s.cursorPageSchema(s.budgetStatusSchema), {
+      query: s.adminPageQuerySchema,
+    }),
+    upsert: manage.put('/budgets', s.budgetStatusSchema, { body: s.budgetInputSchema }),
+    remove: manage.delVoid('/budgets/{id}', { params: s.idParams }),
   },
   resourceGrants: {
-    list: read
-      .route({ method: 'GET', path: '/governance/resource-grants' })
-      .input(z.object({ query: resourceQuery }))
-      .output(z.array(resourceGrantSchema)),
-    upsert: manage
-      .route({ method: 'PUT', path: '/governance/resource-grants' })
-      .input(z.object({ body: resourceGrantInputSchema }))
-      .output(resourceGrantSchema),
-    remove: manage
-      .route({ method: 'DELETE', path: '/governance/resource-grants', successStatus: 204 })
-      .input(z.object({ query: resourceQuery.extend({ businessId: businessIdSchema }) }))
-      .output(z.void()),
+    list: read.get('/resource-grants', z.array(s.resourceGrantSchema), { query: resourceQuery }),
+    upsert: manage.put('/resource-grants', s.resourceGrantSchema, {
+      body: s.resourceGrantInputSchema,
+    }),
+    remove: manage.delVoid('/resource-grants', {
+      query: resourceQuery.extend({ businessId: s.businessIdSchema }),
+    }),
   },
-  resources: read
-    .route({ method: 'GET', path: '/governance/resources' })
-    .input(
-      z.object({
-        query: adminPageQuerySchema.extend({
-          resourceKind: resourceKindSchema,
-          q: z.string().max(200).optional(),
-        }),
-      }),
-    )
-    .output(cursorPageSchema(governanceResourceSchema)),
-  identities: read
-    .route({ method: 'GET', path: '/governance/identities' })
-    .input(z.object({ query: adminPageQuerySchema.extend({ q: z.string().max(200).optional() }) }))
-    .output(cursorPageSchema(governanceIdentitySchema)),
+  resources: read.get('/resources', s.cursorPageSchema(s.governanceResourceSchema), {
+    query: s.adminPageQuerySchema.extend({
+      resourceKind: s.resourceKindSchema,
+      q: z.string().max(200).optional(),
+    }),
+  }),
+  identities: read.get('/identities', s.cursorPageSchema(s.governanceIdentitySchema), {
+    query: s.adminPageQuerySchema.extend({ q: z.string().max(200).optional() }),
+  }),
   handover: {
-    checklist: read
-      .route({ method: 'GET', path: '/governance/handover/{businessId}' })
-      .input(z.object({ params: businessParams }))
-      .output(handoverChecklistSchema),
-    transfer: manage
-      .route({ method: 'POST', path: '/governance/handover/{businessId}/transfer' })
-      .input(z.object({ params: businessParams, body: handoverTransferInputSchema }))
-      .output(handoverTransferResultSchema),
+    checklist: read.get('/handover/{businessId}', s.handoverChecklistSchema, {
+      params: businessParams,
+    }),
+    transfer: manage.post('/handover/{businessId}/transfer', s.handoverTransferResultSchema, {
+      params: businessParams,
+      body: s.handoverTransferInputSchema,
+    }),
   },
-  costSummary: read
-    .route({ method: 'GET', path: '/governance/cost-summary' })
-    .input(
-      z.object({
-        query: z.object({
-          days: z.coerce.number().int().min(1).max(365).default(30),
-          groupBy: costGroupBySchema.default('user'),
-        }),
-      }),
-    )
-    .output(costSummarySchema),
+  costSummary: read.get('/cost-summary', s.costSummarySchema, {
+    query: z.object({
+      days: z.coerce.number().int().min(1).max(365).default(30),
+      groupBy: s.costGroupBySchema.default('user'),
+    }),
+  }),
   alerts: {
-    get: read.route({ method: 'GET', path: '/governance/alerts' }).output(alertSettingsSchema),
-    update: manage
-      .route({ method: 'PUT', path: '/governance/alerts' })
-      .input(z.object({ body: alertSettingsSchema }))
-      .output(alertSettingsSchema),
+    get: read.get('/alerts', s.alertSettingsSchema),
+    update: manage.put('/alerts', s.alertSettingsSchema, { body: s.alertSettingsSchema }),
   },
 };

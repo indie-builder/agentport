@@ -3,34 +3,29 @@ import { fail, NOT_FOUND_MESSAGES } from '@agentport/core';
 import { repo } from '@agentport/db';
 import type { PermissionId, ResourceAccessLevel } from '@agentport/shared';
 import { implement } from '@orpc/server';
-import { authorizeResourceAccess, requireUser, resourceAccessFilter } from '../../http/access.js';
+import { requireUser, resourceAccessFilter } from '../../http/access.js';
 import { actorOf, type RequestContext } from '../../http/context.js';
 import { cursorOption, requireCursorPage } from '../../http/pagination.js';
+import { loadAuthorizedResource } from '../../http/route-helpers.js';
 import { requestRuntimeEnvironmentBuild } from './use-cases.js';
 
 const os = implement(runtimeEnvironmentsContract).$context<RequestContext>();
 const envs = repo.runtimeEnvironments;
 
-async function authorizedEnvironment(
+function authorizedEnvironment(
   context: RequestContext,
   id: string,
   permissionId: PermissionId,
   level: ResourceAccessLevel,
 ): Promise<repo.runtimeEnvironments.RuntimeEnvironmentRow> {
-  const row = await envs.getRuntimeEnvironmentRow(context.db, id);
-  if (!row) fail('NOT_FOUND', NOT_FOUND_MESSAGES.runtimeEnvironment);
-  await authorizeResourceAccess(
+  return loadAuthorizedResource({
     context,
+    load: () => envs.getRuntimeEnvironmentRow(context.db, id),
     permissionId,
-    {
-      kind: 'runtime_environment',
-      resourceId: row.id,
-      ownerBusinessId: row.ownerBusinessId,
-      level,
-    },
-    NOT_FOUND_MESSAGES.runtimeEnvironment,
-  );
-  return row;
+    kind: 'runtime_environment',
+    level,
+    resource: 'runtimeEnvironment',
+  });
 }
 
 export const runtimeEnvironmentsRouter = os.router({

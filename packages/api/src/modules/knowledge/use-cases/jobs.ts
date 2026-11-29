@@ -7,7 +7,8 @@ import {
   type ResourceAccessFilter,
   SUMMARY_CANCELLED_MESSAGE,
 } from '@agentport/shared';
-import { type PageQuery, pageOptions, requireCursorPage } from '../../../http/pagination.js';
+import { type PageQuery, pageOptions } from '../../../http/pagination.js';
+import { mapCursorPage } from '../../../http/route-helpers.js';
 import { publishKnowledgeCancel } from '../../../queue/producer.js';
 import { enqueueKnowledgeJobAfterCommit } from '../service.js';
 import { enqueue, enqueueSourceSync, type KnowledgeDeps, notFound } from './shared.js';
@@ -47,7 +48,7 @@ export async function listJobs(
   access?: ResourceAccessFilter,
 ) {
   const { baseId, documentId, status, ids, ...rest } = query;
-  const page = requireCursorPage(
+  return mapCursorPage(
     await repo.knowledge.listJobs(deps.db, {
       ...pageOptions(rest),
       ...(baseId === undefined ? {} : { baseId }),
@@ -56,8 +57,8 @@ export async function listJobs(
       ...(ids === undefined ? {} : { ids }),
       ...(access === undefined ? {} : { access }),
     }),
+    toJob,
   );
-  return { items: page.items.map(toJob), nextCursor: page.nextCursor };
 }
 
 type JobRow = NonNullable<Awaited<ReturnType<typeof repo.knowledge.getJob>>>;
@@ -75,10 +76,9 @@ export async function retryJob(deps: KnowledgeDeps, row: JobRow) {
     const created = await enqueueSourceSync(deps, payload.sourceId);
     return { jobId: created.job.id };
   }
-  let faqDraftBinding: {
-    versionId: string;
-    jobKey: 'indexingJobId' | 'faqImportJobId';
-  } | null = null;
+
+  let faqDraftBinding: { versionId: string; jobKey: 'indexingJobId' | 'faqImportJobId' } | null =
+    null;
   if (payload.type === 'ingest' && payload.publish === 'draft' && payload.versionId !== undefined) {
     const document = await repo.knowledge.getDocument(deps.db, payload.documentId);
     const version = document ? await repo.knowledge.getVersion(deps.db, payload.versionId) : null;
@@ -96,31 +96,24 @@ export async function retryJob(deps: KnowledgeDeps, row: JobRow) {
       }
     }
   }
-  if (faqDraftBinding) {
-    const documentId = row.documentId;
-    if (documentId === null) notFound('文档');
-    const job = await repo.knowledge.createDocumentRetryJob(deps.db, {
-      baseId: row.baseId,
-      documentId,
-      sourceId: row.sourceId,
-      payload,
-      faqDraftBinding,
-    });
-    if (!job) notFound('文档');
-    await enqueueKnowledgeJobAfterCommit(deps.log, job);
-    return { jobId: job.id };
-  }
-  if ((payload.type === 'ingest' || payload.type === 'reindex') && row.documentId !== null) {
+
+  if (
+    faqDraftBinding ||
+    ((payload.type === 'ingest' || payload.type === 'reindex') && row.documentId !== null)
+  ) {
+    if (row.documentId === null) notFound('文档');
     const job = await repo.knowledge.createDocumentRetryJob(deps.db, {
       baseId: row.baseId,
       documentId: row.documentId,
       sourceId: row.sourceId,
       payload,
+      ...(faqDraftBinding ? { faqDraftBinding } : {}),
     });
     if (!job) notFound('文档');
     await enqueueKnowledgeJobAfterCommit(deps.log, job);
     return { jobId: job.id };
   }
+
   const job = await enqueue(deps, payload, {
     baseId: row.baseId,
     documentId: row.documentId,
@@ -149,9 +142,7 @@ export async function cancelJob(deps: KnowledgeDeps, row: JobRow) {
       return toJob(cancelled);
     }
     const claimed = await repo.knowledge.getJob(deps.db, row.id);
-    if (claimed?.status !== 'running') {
-      throw new AppError('CONFLICT', '任务已结束，无法取消');
-    }
+    if (claimed?.status !== 'running') throw new AppError('CONFLICT', '任务已结束，无法取消');
     await publishKnowledgeCancel(claimed.id);
     return toJob(claimed);
   }

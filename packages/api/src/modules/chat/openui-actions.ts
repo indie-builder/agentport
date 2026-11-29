@@ -1,15 +1,14 @@
-import type { Database } from '@agentport/db';
-import { repo, schema } from '@agentport/db';
+import { fail } from '@agentport/core';
+import { type Database, repo } from '@agentport/db';
 import {
   type OpenUiAction,
   openUiActionPartSchema,
   outputRefSchema,
   segmentOpenUi,
 } from '@agentport/shared';
-import { and, eq } from 'drizzle-orm';
 import { z } from 'zod';
+import { MESSAGE_NOT_IN_CONVERSATION_MESSAGE } from './access.js';
 
-type OpenUiActionRequest = OpenUiAction;
 export const OPENUI_ACTION_MAX_BYTES = 64 * 1024;
 export const openUiActionContentSchema = z.tuple([
   z.object({ type: z.literal('text'), text: z.string(), output: outputRefSchema.optional() }),
@@ -19,9 +18,10 @@ export const openUiActionContentSchema = z.tuple([
     blockKey: z.string().optional(),
   }),
 ]);
+type OpenUiActionPart = z.infer<typeof openUiActionContentSchema>[1];
 
 export function openUiActionContent(
-  action: OpenUiActionRequest,
+  action: OpenUiAction,
 ): z.infer<typeof openUiActionContentSchema> {
   const params: Record<string, unknown> = action.params;
   const context = action.context !== undefined ? action.context : params.context;
@@ -38,32 +38,29 @@ export function openUiActionContent(
     },
   ];
 }
-type OpenUiActionPart = z.infer<typeof openUiActionContentSchema>[1];
 
-function stringLeaves(value: unknown): string[] {
-  if (typeof value === 'string') return [value];
-  if (Array.isArray(value)) return value.flatMap(stringLeaves);
-  return value !== null && typeof value === 'object'
-    ? Object.values(value).flatMap(stringLeaves)
-    : [];
-}
-
-function objectKeys(value: unknown): string[] {
-  if (Array.isArray(value)) return value.flatMap(objectKeys);
-  return value !== null && typeof value === 'object'
-    ? Object.entries(value).flatMap(([key, child]) => [key, ...objectKeys(child)])
-    : [];
-}
-
-function applyStringLeaves(value: unknown, next: () => string): unknown {
-  if (typeof value === 'string') return next();
-  if (Array.isArray(value)) return value.map((item) => applyStringLeaves(item, next));
+function walkLeaves(value: unknown, fn: (v: string) => unknown): unknown {
+  if (typeof value === 'string') return fn(value);
+  if (Array.isArray(value)) return value.map((item) => walkLeaves(item, fn));
   if (value !== null && typeof value === 'object') {
-    return Object.fromEntries(
-      Object.entries(value).map(([key, child]) => [key, applyStringLeaves(child, next)]),
-    );
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, walkLeaves(v, fn)]));
   }
   return value;
+}
+
+function collectStrings(value: unknown): string[] {
+  if (typeof value === 'string') return [value];
+  if (Array.isArray(value)) return value.flatMap(collectStrings);
+  return value !== null && typeof value === 'object'
+    ? Object.values(value).flatMap(collectStrings)
+    : [];
+}
+
+function collectKeys(value: unknown): string[] {
+  if (Array.isArray(value)) return value.flatMap(collectKeys);
+  return value !== null && typeof value === 'object'
+    ? Object.entries(value).flatMap(([k, v]) => [k, ...collectKeys(v)])
+    : [];
 }
 
 export function openUiActionPolicyInputs(action: OpenUiActionPart): {
@@ -71,20 +68,18 @@ export function openUiActionPolicyInputs(action: OpenUiActionPart): {
   keys: string[];
   apply: (redactedValues: readonly string[]) => OpenUiActionPart;
 } {
-  const values = [
-    ...stringLeaves(action.params),
-    ...stringLeaves(action.context),
-    ...stringLeaves(action.formState),
-    ...stringLeaves(action.formName),
-  ];
-  const keys = [
-    ...objectKeys(action.params),
-    ...objectKeys(action.context),
-    ...objectKeys(action.formState),
-  ];
   return {
-    values,
-    keys,
+    values: [
+      ...collectStrings(action.params),
+      ...collectStrings(action.context),
+      ...collectStrings(action.formState),
+      ...collectStrings(action.formName),
+    ],
+    keys: [
+      ...collectKeys(action.params),
+      ...collectKeys(action.context),
+      ...collectKeys(action.formState),
+    ],
     apply(redactedValues) {
       let cursor = 0;
       const next = () => redactedValues[cursor++] ?? '';
@@ -92,55 +87,71 @@ export function openUiActionPolicyInputs(action: OpenUiActionPart): {
         ...action,
         ...(action.params === undefined
           ? {}
-          : { params: applyStringLeaves(action.params, next) as Record<string, unknown> }),
-        ...(action.context === undefined
-          ? {}
-          : { context: applyStringLeaves(action.context, next) }),
+          : { params: walkLeaves(action.params, next) as Record<string, unknown> }),
+        ...(action.context === undefined ? {} : { context: walkLeaves(action.context, next) }),
         ...(action.formState === undefined
           ? {}
-          : { formState: applyStringLeaves(action.formState, next) as Record<string, unknown> }),
+          : { formState: walkLeaves(action.formState, next) as Record<string, unknown> }),
         ...(action.formName === undefined
           ? {}
-          : { formName: applyStringLeaves(action.formName, next) as string }),
+          : { formName: walkLeaves(action.formName, next) as string }),
       };
     },
   };
 }
 
-export function sourcePairingProblem(action: OpenUiActionRequest): string | null {
+export function sourcePairingProblem(action: OpenUiAction): string | null {
   const { messageId, blockKey } = action;
   if (messageId === undefined && blockKey === undefined) return null;
   if (messageId === undefined) return '动作缺少来源消息 id，请刷新页面后重试';
   if (blockKey === undefined) return '动作缺少来源 UI 段，请刷新页面后重试';
   return null;
 }
-export function hasOpenUiBlock(text: string, blockKey: string): boolean {
-  return segmentOpenUi(text).some(
-    (segment) => segment.kind === 'openui' && segment.blockKey === blockKey,
-  );
+
+const hasOpenUiBlock = (text: string, blockKey: string) =>
+  segmentOpenUi(text).some((segment) => segment.kind === 'openui' && segment.blockKey === blockKey);
+
+export async function requireOpenUiMessageBlock(
+  db: Database,
+  conversationId: string,
+  messageId: string,
+  blockKey: string,
+  messages: {
+    notOpenUi: string;
+    subAgent: string;
+    missingContent?: string;
+  },
+) {
+  const message = await repo.openui.getMessageInConversation(db, conversationId, messageId);
+  if (!message) return fail('NOT_FOUND', MESSAGE_NOT_IN_CONVERSATION_MESSAGE);
+  if (message.role !== 'assistant' || message.uiFormat !== 'openui') {
+    return fail('INVALID_INPUT', messages.notOpenUi);
+  }
+  const content = message.content as Record<string, unknown> | null;
+  if (typeof content?.parentToolUseId === 'string') {
+    return fail('FORBIDDEN', messages.subAgent);
+  }
+  const contentText = typeof content?.text === 'string' ? content.text : null;
+  if (messages.missingContent !== undefined && contentText === null) {
+    return fail('INVALID_INPUT', messages.missingContent);
+  }
+  if (!hasOpenUiBlock(message.uiProgram ?? contentText ?? '', blockKey)) {
+    return fail('INVALID_INPUT', `该消息没有 ${blockKey} 这个界面段；请刷新后重试`);
+  }
+  return message;
 }
+
 export async function checkOpenUiActionSource(
   db: Database,
   conversationId: string | undefined,
-  action: OpenUiActionRequest,
+  action: OpenUiAction,
 ): Promise<string | null> {
   const pairing = sourcePairingProblem(action);
   if (pairing !== null) return pairing;
   const { messageId, blockKey } = action;
   if (messageId === undefined || blockKey === undefined) return null;
   if (conversationId === undefined) return '动作来源不属于任何会话，请刷新页面后重试';
-  const [row] = await db
-    .select({
-      role: schema.messages.role,
-      uiFormat: schema.messages.uiFormat,
-      uiProgram: schema.messages.uiProgram,
-      content: schema.messages.content,
-    })
-    .from(schema.messages)
-    .where(
-      and(eq(schema.messages.id, messageId), eq(schema.messages.conversationId, conversationId)),
-    )
-    .limit(1);
+  const row = await repo.openui.getMessageInConversation(db, conversationId, messageId);
   if (!row) return '动作来源消息不存在或不属于该会话，请刷新页面后重试';
   if (row.role !== 'assistant' || row.uiFormat !== 'openui') {
     return '动作来源不是生成式 UI 的助手消息，请刷新页面后重试';
@@ -149,18 +160,10 @@ export async function checkOpenUiActionSource(
   if (
     typeof content === 'object' &&
     content !== null &&
-    typeof (
-      content as {
-        parentToolUseId?: unknown;
-      }
-    ).parentToolUseId === 'string'
+    typeof (content as { parentToolUseId?: unknown }).parentToolUseId === 'string'
   ) {
     return '动作来源不是主助手消息，请刷新页面后重试';
   }
   const text = row.uiProgram ?? repo.chat.messageText(content) ?? '';
-  const exists = hasOpenUiBlock(text, blockKey);
-  if (!exists) {
-    return '动作来源的 UI 段已不存在，请刷新页面后重试';
-  }
-  return null;
+  return hasOpenUiBlock(text, blockKey) ? null : '动作来源的 UI 段已不存在，请刷新页面后重试';
 }

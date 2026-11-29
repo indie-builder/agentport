@@ -36,32 +36,25 @@ export interface GeneratedServerInput {
   ) => Promise<{ blocked: boolean; args: Record<string, unknown> }>;
 }
 
-function approvalRequiredMessage(toolName: string): string {
-  return `需要批准：${toolName}。请在运行详情页批准后重试。`;
-}
+const toolError = (text: string): CallToolResult => ({
+  isError: true,
+  content: [{ type: 'text', text }],
+});
 
-function callCancelledMessage(toolName: string): string {
-  return `调用已取消：${toolName}。运行已结束或请求已断开；已发送的上游请求可能仍在处理。`;
-}
+const cancelledResult = (toolName: string) =>
+  toolError(`调用已取消：${toolName}。运行已结束或请求已断开；已发送的上游请求可能仍在处理。`);
 
-function approvalDeniedMessage(toolName: string): string {
-  return `已拒绝：${toolName}。用户拒绝了本次调用。`;
-}
+const policyDeniedResult = (toolName: string) =>
+  toolError(`禁止调用：${toolName}。该工具被策略禁止调用，请联系管理员。`);
 
-function cancelledResult(toolName: string): CallToolResult {
-  return { isError: true, content: [{ type: 'text', text: callCancelledMessage(toolName) }] };
-}
-
-function deniedResult(toolName: string): CallToolResult {
-  return { isError: true, content: [{ type: 'text', text: approvalDeniedMessage(toolName) }] };
-}
-
-function policyDeniedMessage(toolName: string): string {
-  return `禁止调用：${toolName}。该工具被策略禁止调用，请联系管理员。`;
-}
-
-function policyDeniedResult(toolName: string): CallToolResult {
-  return { isError: true, content: [{ type: 'text', text: policyDeniedMessage(toolName) }] };
+async function checkCancelled(
+  signal: AbortSignal,
+  toolName: string,
+  isRunActive?: () => Promise<boolean>,
+): Promise<CallToolResult | null> {
+  if (signal.aborted) return cancelledResult(toolName);
+  if (isRunActive && !(await isRunActive())) return cancelledResult(toolName);
+  return signal.aborted ? cancelledResult(toolName) : null;
 }
 
 type FilledPath =
@@ -97,36 +90,19 @@ async function callUpstream(
   recheckApproval: (() => Promise<CallToolResult | null>) | undefined,
 ): Promise<CallToolResult> {
   if (tool.paramsIn === 'body' && (tool.method === 'GET' || tool.method === 'DELETE')) {
-    return {
-      isError: true,
-      content: [
-        {
-          type: 'text',
-          text: `${tool.method} 工具「${tool.name}」不能使用 body 参数；请改为 query`,
-        },
-      ],
-    };
+    return toolError(`${tool.method} 工具「${tool.name}」不能使用 body 参数；请改为 query`);
   }
   const filled = fillPath(tool.pathTemplate, args);
   if (!filled.ok) {
-    return {
-      isError: true,
-      content: [
-        {
-          type: 'text',
-          text: `${tool.method} 工具「${tool.name}」的参数 ${filled.param} 不能是 "." 或 ".."`,
-        },
-      ],
-    };
+    return toolError(
+      `${tool.method} 工具「${tool.name}」的参数 ${filled.param} 不能是 "." 或 ".."`,
+    );
   }
   const { path, rest } = filled;
   const url = new URL(baseUrl.replace(/\/+$/, '') + (path.startsWith('/') ? path : `/${path}`));
-  await assertServerEndpoint(url.toString(), {
-    nodeEnv,
-    allowlist: privateHostAllowlist,
-  });
-  if (signal.aborted) return cancelledResult(tool.name);
-  if (isRunActive && !(await isRunActive())) return cancelledResult(tool.name);
+  await assertServerEndpoint(url.toString(), { nodeEnv, allowlist: privateHostAllowlist });
+  const earlyCancel = await checkCancelled(signal, tool.name, isRunActive);
+  if (earlyCancel) return earlyCancel;
 
   const init: RequestInit = { method: tool.method, headers: { ...headers } };
   if (tool.paramsIn === 'query') {
@@ -140,13 +116,14 @@ async function callUpstream(
   }
 
   return runMcpExecution(async () => {
-    if (signal.aborted) return cancelledResult(tool.name);
-    if (isRunActive && !(await isRunActive())) return cancelledResult(tool.name);
-    if (signal.aborted) return cancelledResult(tool.name);
+    const cancel = await checkCancelled(signal, tool.name, isRunActive);
+    if (cancel) return cancel;
     const blocked = await recheckApproval?.();
     if (blocked) return blocked;
-    if (recheckApproval && isRunActive && !(await isRunActive())) return cancelledResult(tool.name);
-    if (signal.aborted) return cancelledResult(tool.name);
+    if (recheckApproval) {
+      const recheckCancel = await checkCancelled(signal, tool.name, isRunActive);
+      if (recheckCancel) return recheckCancel;
+    }
     try {
       const res = await fetch(url, {
         ...init,
@@ -162,13 +139,9 @@ async function callUpstream(
         },
       });
       if (truncated) text = `${text}\n…[truncated at ${MAX_BODY} chars]`;
-      if (!res.ok) {
-        return {
-          isError: true,
-          content: [{ type: 'text', text: `upstream ${res.status}: ${text}` }],
-        };
-      }
-      return { content: [{ type: 'text', text }] };
+      return res.ok
+        ? { content: [{ type: 'text', text }] }
+        : toolError(`upstream ${res.status}: ${text}`);
     } catch (err) {
       if (signal.aborted) return cancelledResult(tool.name);
       throw err;
@@ -197,28 +170,24 @@ export function buildGeneratedServer(input: GeneratedServerInput): McpServer {
       },
       async (args, ctx) => {
         const signal = ctx.mcpReq.signal;
-        if (signal.aborted) return cancelledResult(tool.name);
-        if (input.isRunActive && !(await input.isRunActive())) return cancelledResult(tool.name);
+        const initialCancel = await checkCancelled(signal, tool.name, input.isRunActive);
+        if (initialCancel) return initialCancel;
         const approvalGate = async (decision?: ApprovalEvaluation) => {
           switch (decision?.effectiveMode ?? tool.approvalMode) {
             case 'deny':
               await input.onDenied?.(tool.name, args, decision?.matchedRuleIds);
               return policyDeniedResult(tool.name);
-            case 'ask':
+            case 'ask': {
               if (decision?.approved) return null;
-              if (
-                signal.aborted ||
-                (input.isRunActive && !(await input.isRunActive())) ||
-                signal.aborted
-              )
-                return cancelledResult(tool.name);
-              if (decision?.approval?.deniedAt != null) return deniedResult(tool.name);
+              const cancel = await checkCancelled(signal, tool.name, input.isRunActive);
+              if (cancel) return cancel;
+              if (decision?.approval?.deniedAt != null) {
+                return toolError(`已拒绝：${tool.name}。用户拒绝了本次调用。`);
+              }
               if (decision !== undefined)
                 await input.onApprovalRequired?.(tool.name, args, decision);
-              return {
-                isError: true,
-                content: [{ type: 'text' as const, text: approvalRequiredMessage(tool.name) }],
-              };
+              return toolError(`需要批准：${tool.name}。请在运行详情页批准后重试。`);
+            }
             case 'allow':
               return null;
           }
@@ -244,11 +213,9 @@ export function buildGeneratedServer(input: GeneratedServerInput): McpServer {
             (async () => {
               const current = await evaluateApproval(tool, input.baseUrl);
               if (current?.decisionHash !== decision?.decisionHash) {
-                if (current.effectiveMode === 'deny') return approvalGate(current);
-                return {
-                  isError: true,
-                  content: [{ type: 'text', text: '工具审批判定已变更，调用未执行。' }],
-                };
+                return current.effectiveMode === 'deny'
+                  ? approvalGate(current)
+                  : toolError('工具审批判定已变更，调用未执行。');
               }
               return approvalGate(current);
             }),
@@ -259,15 +226,9 @@ export function buildGeneratedServer(input: GeneratedServerInput): McpServer {
           // MCP SDK 要求声明 outputSchema 的工具必须返回 structuredContent，否则整次调用被判失败。
           return { ...result, structuredContent: JSON.parse(text) };
         } catch (err) {
-          return {
-            isError: true,
-            content: [
-              {
-                type: 'text',
-                text: `上游返回非 JSON，无法满足 outputSchema：${err instanceof Error ? err.message : '解析失败'}`,
-              },
-            ],
-          };
+          return toolError(
+            `上游返回非 JSON，无法满足 outputSchema：${err instanceof Error ? err.message : '解析失败'}`,
+          );
         }
       },
     );

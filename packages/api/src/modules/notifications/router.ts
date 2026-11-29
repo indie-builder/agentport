@@ -4,43 +4,26 @@ import { repo } from '@agentport/db';
 import { implement } from '@orpc/server';
 import { requireUser } from '../../http/access.js';
 import type { RequestContext } from '../../http/context.js';
-import { cursorOption, requireCursorPage } from '../../http/pagination.js';
-import { toIso } from '../../lib/iso.js';
+import { cursorOption } from '../../http/pagination.js';
+import { mapCursorPage, serializeDates } from '../../http/route-helpers.js';
 
 const notificationsRepo = repo.notifications;
-
-function toNotification(row: repo.notifications.NotificationRow) {
-  return {
-    id: row.id,
-    kind: row.kind,
-    title: row.title,
-    body: row.body,
-    link: row.link,
-    readAt: toIso(row.readAt),
-    createdAt: row.createdAt.toISOString(),
-  };
-}
-
 const os = implement(notificationsContract).$context<RequestContext>();
 
 export const notificationsRouter = os.router({
   list: os.list.handler(async ({ input, context }) => {
     const businessId = requireUser(context).businessId;
-    const page = requireCursorPage(
+    const page = mapCursorPage(
       await notificationsRepo.listNotifications(context.db, {
         businessId,
         unreadOnly: input.query.unreadOnly,
         ...cursorOption(input.query.cursor),
         limit: input.query.limit,
       }),
+      serializeDates,
     );
-
     const unreadCount = await notificationsRepo.unreadCount(context.db, businessId);
-    return {
-      items: page.items.map(toNotification),
-      nextCursor: page.nextCursor,
-      unreadCount,
-    };
+    return { ...page, unreadCount };
   }),
   unreadCount: os.unreadCount.handler(async ({ context }) => {
     const businessId = requireUser(context).businessId;

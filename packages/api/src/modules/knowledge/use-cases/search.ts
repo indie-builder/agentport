@@ -1,10 +1,8 @@
-import { mkdir, rm } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import {
   AppError,
   isAppError,
   knowledgeDocumentDir,
-  knowledgeVersionDir,
-  knowledgeVersionImagesDir,
   knowledgeVersionMarkdownPath,
   sha256Hex,
 } from '@agentport/core';
@@ -15,14 +13,16 @@ import { searchKnowledge } from '../retrieval.js';
 import { deleteDocument, reprocessDocument, updateDocument } from './documents.js';
 import {
   assertFolderInBase,
+  BATCH_ITEM_FAILED_MESSAGE,
   collectChunks,
-  copyVersionImages,
+  DOCUMENT_NOT_IN_BASE_MESSAGE,
   type DocumentRow,
   enqueue,
   type FullChunkRow,
   type KnowledgeDeps,
   notFound,
 } from './shared.js';
+import { stageVersionFiles } from './version-staging.js';
 
 function cloneChunk(chunk: FullChunkRow): repo.knowledge.NewChunk {
   return {
@@ -44,14 +44,12 @@ function cloneChunk(chunk: FullChunkRow): repo.knowledge.NewChunk {
   };
 }
 
-export async function searchBase(
+export function searchBase(
   deps: KnowledgeDeps,
   id: string,
   query: KnowledgeSearchQuery,
 ): Promise<KnowledgeSearchResult> {
-  return searchKnowledge(deps.db, id, query, {
-    secretKey: deps.config.APP_SECRET_KEY,
-  });
+  return searchKnowledge(deps.db, id, query, { secretKey: deps.config.APP_SECRET_KEY });
 }
 
 export async function rebuildBase(
@@ -76,9 +74,7 @@ export async function rebuildBase(
           inArray(schema.knowledgeDocuments.id, ids),
         ),
       );
-    if (rows.length !== ids.length) {
-      throw new AppError('INVALID_INPUT', '存在不属于该知识库的文档');
-    }
+    if (rows.length !== ids.length) throw new AppError('INVALID_INPUT', '存在不属于该知识库的文档');
   }
   if (!body.chunksOnly && !body.confirmOverwriteManualChunks) {
     const [edited] = await deps.db
@@ -157,22 +153,16 @@ async function copyDocument(deps: KnowledgeDeps, document: DocumentRow): Promise
   const newDocumentId = newId('knowledgeDocument');
   const newVersionId = newId('knowledgeVersion');
   const knowledgeDir = deps.config.KNOWLEDGE_DIR;
-  const targetDir = knowledgeVersionDir(knowledgeDir, newDocumentId, newVersionId);
-  await mkdir(targetDir, { recursive: true });
   try {
     const markdown =
       (await Bun.file(knowledgeVersionMarkdownPath(knowledgeDir, document.id, version.id))
         .text()
         .catch(() => null)) ?? chunks.map((chunk) => chunk.content).join('\n\n');
-    await Bun.write(
-      knowledgeVersionMarkdownPath(knowledgeDir, newDocumentId, newVersionId),
-      markdown,
-    );
-    await copyVersionImages(
-      knowledgeVersionImagesDir(knowledgeDir, document.id, version.id),
-      knowledgeVersionImagesDir(knowledgeDir, newDocumentId, newVersionId),
-      version.images ?? [],
-    );
+    await stageVersionFiles(knowledgeDir, newDocumentId, newVersionId, markdown, {
+      documentId: document.id,
+      versionId: version.id,
+      images: version.images ?? [],
+    });
     const tags =
       (await repo.knowledge.getDocumentTagNames(deps.db, [document.id])).get(document.id) ?? [];
     await repo.knowledge.copyDocumentSnapshot(deps.db, {
@@ -194,7 +184,7 @@ async function copyDocument(deps: KnowledgeDeps, document: DocumentRow): Promise
       audit: { actor: deps.actor, requestId: deps.requestId },
     });
   } catch (err) {
-    await rm(knowledgeDocumentDir(deps.config.KNOWLEDGE_DIR, newDocumentId), {
+    await rm(knowledgeDocumentDir(knowledgeDir, newDocumentId), {
       recursive: true,
       force: true,
     }).catch(() => undefined);
@@ -226,9 +216,7 @@ export async function batchDocuments(
     if (input.folderId === undefined) {
       throw new AppError('INVALID_INPUT', '移动文档需要 folderId（根目录传 null）');
     }
-    if (input.folderId !== null) {
-      await assertFolderInBase(deps, base.id, input.folderId);
-    }
+    if (input.folderId !== null) await assertFolderInBase(deps, base.id, input.folderId);
   }
   if (input.action === 'tag' && (!input.tags || !input.tagMode)) {
     throw new AppError('INVALID_INPUT', '批量标签需要 tags 与 tagMode');
@@ -246,7 +234,7 @@ export async function batchDocuments(
         documentId,
         status: 'failed',
         code: 'INVALID_INPUT',
-        message: '文档不属于该知识库',
+        message: DOCUMENT_NOT_IN_BASE_MESSAGE,
       });
       continue;
     }
@@ -290,7 +278,7 @@ export async function batchDocuments(
         documentId,
         status: 'failed',
         code: isAppError(err) ? err.code : 'INTERNAL_ERROR',
-        message: isAppError(err) ? err.message : '操作失败',
+        message: isAppError(err) ? err.message : BATCH_ITEM_FAILED_MESSAGE,
       });
       if (!isAppError(err)) deps.log.error({ err, documentId }, 'knowledge batch item failed');
     }

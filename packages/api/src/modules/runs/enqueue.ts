@@ -87,55 +87,44 @@ export async function enqueueRunJob(
   deps: { db: Database; log: Logger; requestId: string },
   job: { runId: string; agentId: string; conversationId: string; prompt: string },
 ): Promise<void> {
-  const markEnqueueFailed = async (runId: string) => {
-    try {
-      await failQueuedRunEnqueue(deps.db, runId);
-    } catch {
-      deps.log.warn({ runId }, 'chat enqueue failure cleanup failed');
-    }
-  };
-  const recoverEnqueuedRun = async () => {
-    await repo.chat.requeueInfraFailedRun(deps.db, job.runId);
-  };
   const queue = getQueue();
-  let existing: Awaited<ReturnType<typeof queue.getJob>>;
-  try {
-    existing = await queue.getJob(job.runId);
-  } catch {
-    await markEnqueueFailed(job.runId);
-    failRunEnqueue();
-  }
-  if (existing != null) {
-    let state: Awaited<ReturnType<typeof existing.getState>>;
+  const abortEnqueue = async (): Promise<never> => {
+    await cleanupQueuedRunEnqueue(
+      deps.db,
+      deps.log,
+      job.runId,
+      'chat enqueue failure cleanup failed',
+    );
+    return failRunEnqueue();
+  };
+  const recover = () => repo.chat.requeueInfraFailedRun(deps.db, job.runId);
+  const readExisting = async () => {
     try {
-      state = await existing.getState();
+      const entry = await queue.getJob(job.runId);
+      if (entry == null) return null;
+      return { entry, state: await entry.getState() };
     } catch {
-      await markEnqueueFailed(job.runId);
-      failRunEnqueue();
+      return abortEnqueue();
     }
-    if (isActiveJobState(state)) return recoverEnqueuedRun();
-    if (state === 'completed' || state === 'failed') {
+  };
+
+  const existing = await readExisting();
+  if (existing !== null) {
+    if (isActiveJobState(existing.state)) {
+      await recover();
+      return;
+    }
+    if (existing.state === 'completed' || existing.state === 'failed') {
       try {
-        await existing.remove();
+        await existing.entry.remove();
       } catch {
-        let current: Awaited<ReturnType<typeof queue.getJob>>;
-        try {
-          current = await queue.getJob(job.runId);
-        } catch {
-          await markEnqueueFailed(job.runId);
-          failRunEnqueue();
-        }
-        if (current != null) {
-          let currentState: Awaited<ReturnType<typeof current.getState>>;
-          try {
-            currentState = await current.getState();
-          } catch {
-            await markEnqueueFailed(job.runId);
-            failRunEnqueue();
+        const current = await readExisting();
+        if (current !== null) {
+          if (isActiveJobState(current.state)) {
+            await recover();
+            return;
           }
-          if (isActiveJobState(currentState)) return recoverEnqueuedRun();
-          await markEnqueueFailed(job.runId);
-          failRunEnqueue();
+          await abortEnqueue();
         }
       }
     }
@@ -153,21 +142,21 @@ export async function enqueueRunJob(
       runEnqueueOptions(job.runId),
     );
   } catch {
-    const active = async (): Promise<boolean> => {
-      const queued = await queue.getJob(job.runId);
-      return queued != null && isActiveJobState(await queued.getState());
-    };
-    const raced = await active().catch(() => null);
-    if (raced === null) {
-      await markEnqueueFailed(job.runId);
-      failRunEnqueue();
-    }
+    const isActive = () =>
+      queue
+        .getJob(job.runId)
+        .then(async (queued) => queued != null && isActiveJobState(await queued.getState()));
+    const raced = await isActive().catch(() => null);
+    if (raced === null) await abortEnqueue();
     if (!raced) {
-      await markEnqueueFailed(job.runId);
-      if (!(await active().catch(() => false))) {
-        failRunEnqueue();
-      }
+      await cleanupQueuedRunEnqueue(
+        deps.db,
+        deps.log,
+        job.runId,
+        'chat enqueue failure cleanup failed',
+      );
+      if (!(await isActive().catch(() => false))) failRunEnqueue();
     }
   }
-  await recoverEnqueuedRun();
+  await recover();
 }

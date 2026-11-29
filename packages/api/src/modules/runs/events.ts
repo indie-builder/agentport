@@ -1,7 +1,7 @@
 import type { repo } from '@agentport/db';
 import { type ChatEvent, isTerminalRunStatus, wireFailureKind } from '@agentport/shared';
 import type { SSEStreamingApi } from 'hono/streaming';
-import { toIso } from '../../lib/iso.js';
+import { serializeDates } from '../../http/route-helpers.js';
 
 type Run = Pick<
   NonNullable<Awaited<ReturnType<typeof repo.chat.getRun>>>,
@@ -10,20 +10,10 @@ type Run = Pick<
 
 type RunDetail = NonNullable<Awaited<ReturnType<typeof repo.runs.getRunDetail>>>;
 
-export function toRunItem(run: repo.runs.RunListItem) {
-  return { ...run, startedAt: toIso(run.startedAt), endedAt: toIso(run.endedAt) };
-}
+export const toRunItem = (run: repo.runs.RunListItem) => serializeDates(run);
 
 export function toRunDetail(detail: RunDetail) {
-  return {
-    run: {
-      ...detail.run,
-      startedAt: toIso(detail.run.startedAt),
-      endedAt: toIso(detail.run.endedAt),
-    },
-    steps: detail.steps,
-    conversation: detail.conversation,
-  };
+  return { ...detail, run: serializeDates(detail.run) };
 }
 
 export function terminalRunEvent(run: Run): ChatEvent | null {

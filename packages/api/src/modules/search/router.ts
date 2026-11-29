@@ -1,12 +1,54 @@
 import { searchContract } from '@agentport/contract/search';
-import { repo } from '@agentport/db';
-import type { SearchItem } from '@agentport/shared';
+import { type Database, repo } from '@agentport/db';
+import type {
+  PermissionId,
+  ResourceAccessFilter,
+  ResourceKind,
+  SearchItem,
+} from '@agentport/shared';
 import { implement } from '@orpc/server';
 import { accessFilter, hasPermission, resourceAccessFilter } from '../../http/access.js';
 import type { RequestContext } from '../../http/context.js';
 import { collectPersonalOutputs } from './outputs.js';
 
 const os = implement(searchContract).$context<RequestContext>();
+
+const RESOURCE_SEARCHERS: ReadonlyArray<{
+  kind: 'knowledge' | 'server' | 'skill' | 'plugin';
+  permissionId: PermissionId;
+  resourceKind: ResourceKind;
+  search: (
+    db: Database,
+    access: ResourceAccessFilter,
+    q: string,
+    limit: number,
+  ) => Promise<Array<{ id: string; name: string; description: string }>>;
+}> = [
+  {
+    kind: 'knowledge',
+    permissionId: 'knowledge.read',
+    resourceKind: 'knowledge_base',
+    search: repo.search.searchKnowledgeBases,
+  },
+  {
+    kind: 'server',
+    permissionId: 'servers.read',
+    resourceKind: 'server',
+    search: repo.search.searchServers,
+  },
+  {
+    kind: 'skill',
+    permissionId: 'skills.read',
+    resourceKind: 'skill',
+    search: repo.search.searchSkills,
+  },
+  {
+    kind: 'plugin',
+    permissionId: 'plugins.read',
+    resourceKind: 'plugin',
+    search: repo.search.searchPlugins,
+  },
+];
 
 async function agentItems(
   context: RequestContext,
@@ -46,109 +88,48 @@ async function conversationItems(
   }));
 }
 
-async function knowledgeItems(
-  context: RequestContext,
-  q: string,
-  limit: number,
-): Promise<SearchItem[]> {
-  const access = await resourceAccessFilter(context, 'knowledge.read', 'knowledge_base', 'read');
-  const rows = await repo.search.searchKnowledgeBases(context.db, access, q, limit);
-  return rows.map((row) => ({
-    kind: 'knowledge',
-    id: row.id,
-    title: row.name,
-    subtitle: row.description,
-  }));
-}
-
-async function serverItems(
-  context: RequestContext,
-  q: string,
-  limit: number,
-): Promise<SearchItem[]> {
-  const access = await resourceAccessFilter(context, 'servers.read', 'server', 'read');
-  const rows = await repo.search.searchServers(context.db, access, q, limit);
-  return rows.map((row) => ({
-    kind: 'server',
-    id: row.id,
-    title: row.name,
-    subtitle: row.description,
-  }));
-}
-
-async function skillItems(
-  context: RequestContext,
-  q: string,
-  limit: number,
-): Promise<SearchItem[]> {
-  const access = await resourceAccessFilter(context, 'skills.read', 'skill', 'read');
-  const rows = await repo.search.searchSkills(context.db, access, q, limit);
-  return rows.map((row) => ({
-    kind: 'skill',
-    id: row.id,
-    title: row.name,
-    subtitle: row.description,
-  }));
-}
-
-async function pluginItems(
-  context: RequestContext,
-  q: string,
-  limit: number,
-): Promise<SearchItem[]> {
-  const access = await resourceAccessFilter(context, 'plugins.read', 'plugin', 'read');
-  const rows = await repo.search.searchPlugins(context.db, access, q, limit);
-  return rows.map((row) => ({
-    kind: 'plugin',
-    id: row.id,
-    title: row.name,
-    subtitle: row.description,
-  }));
-}
-
 export const searchRouter = os.router({
   search: os.search.handler(async ({ input, context }) => {
     context.responseHeaders.set('cache-control', 'no-store');
     const { q, limit } = input.query;
     const canReadConversations = hasPermission(context, 'conversations.read');
-    const [agents, conversations, knowledge, servers, skills, plugins, outputs] = await Promise.all(
-      [
-        hasPermission(context, 'agents.read') ? agentItems(context, q, limit) : [],
-        canReadConversations ? conversationItems(context, q, limit) : [],
-        hasPermission(context, 'knowledge.read') ? knowledgeItems(context, q, limit) : [],
-        hasPermission(context, 'servers.read') ? serverItems(context, q, limit) : [],
-        hasPermission(context, 'skills.read') ? skillItems(context, q, limit) : [],
-        hasPermission(context, 'plugins.read') ? pluginItems(context, q, limit) : [],
-        canReadConversations
-          ? collectPersonalOutputs(context, { q, limit }).then((result) =>
-              result.items.map(
-                (item): SearchItem => ({
-                  kind: 'output',
-                  id: `${item.conversationId}:${item.runId}:${item.path}`,
-                  title: item.path.split('/').at(-1) ?? item.path,
-                  subtitle: item.conversationTitle,
-                  updatedAt: item.createdAt,
-                  conversationId: item.conversationId,
-                  agentId: item.agentId,
-                  runId: item.runId,
-                  path: item.path,
-                }),
-              ),
-            )
-          : [],
-      ],
-    );
-
-    return {
-      items: [
-        ...agents,
-        ...conversations,
-        ...knowledge,
-        ...servers,
-        ...skills,
-        ...plugins,
-        ...outputs,
-      ],
-    };
+    const groups = await Promise.all([
+      hasPermission(context, 'agents.read') ? agentItems(context, q, limit) : [],
+      canReadConversations ? conversationItems(context, q, limit) : [],
+      ...RESOURCE_SEARCHERS.map(async (entry): Promise<SearchItem[]> => {
+        if (!hasPermission(context, entry.permissionId)) return [];
+        const access = await resourceAccessFilter(
+          context,
+          entry.permissionId,
+          entry.resourceKind,
+          'read',
+        );
+        const rows = await entry.search(context.db, access, q, limit);
+        return rows.map((row) => ({
+          kind: entry.kind,
+          id: row.id,
+          title: row.name,
+          subtitle: row.description,
+        }));
+      }),
+      canReadConversations
+        ? collectPersonalOutputs(context, { q, limit }).then((result) =>
+            result.items.map(
+              (item): SearchItem => ({
+                kind: 'output',
+                id: `${item.conversationId}:${item.runId}:${item.path}`,
+                title: item.path.split('/').at(-1) ?? item.path,
+                subtitle: item.conversationTitle,
+                updatedAt: item.createdAt,
+                conversationId: item.conversationId,
+                agentId: item.agentId,
+                runId: item.runId,
+                path: item.path,
+              }),
+            ),
+          )
+        : [],
+    ]);
+    return { items: groups.flat() };
   }),
 });

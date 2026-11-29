@@ -12,12 +12,14 @@ import { requestBodyLimit } from '../../http/body-limit.js';
 import { type HttpEnv, requestContext } from '../../http/context.js';
 import { INVALID_JSON_BODY_MESSAGE } from '../../http/errors.js';
 import { access } from '../../http/middleware.js';
+import { serializeDates } from '../../http/route-helpers.js';
 import { authorizeRun } from '../runs/access.js';
 import { authenticateApiToken, principalForBusinessId } from './auth.js';
 import { verifyWebhookSignature } from './signature.js';
 import { submitExternalRun } from './use-cases.js';
 
 const bodyLimitHandler = requestBodyLimit(1_048_576);
+const INVALID_PAYLOAD_MESSAGE = '请求体格式不正确';
 
 type ExternalRunAccepted = Awaited<ReturnType<typeof submitExternalRun>>;
 
@@ -41,19 +43,21 @@ function parseJson(body: string): unknown {
 
 function toExternalRunStatus(run: NonNullable<Awaited<ReturnType<typeof repo.chat.getRun>>>) {
   return {
-    id: run.id,
-    status: run.status,
-    agentId: run.agentId,
-    conversationId: run.conversationId,
-    trigger: run.trigger,
-    createdAt: run.createdAt.toISOString(),
-    startedAt: run.startedAt?.toISOString() ?? null,
-    endedAt: run.endedAt?.toISOString() ?? null,
-    error: run.error,
+    ...serializeDates({
+      id: run.id,
+      status: run.status,
+      agentId: run.agentId,
+      conversationId: run.conversationId,
+      trigger: run.trigger,
+      createdAt: run.createdAt,
+      startedAt: run.startedAt,
+      endedAt: run.endedAt,
+      error: run.error,
+      turns: run.turns,
+      inputTokens: run.inputTokens,
+      outputTokens: run.outputTokens,
+    }),
     costUsd: run.costUsd === null ? null : Number(run.costUsd),
-    turns: run.turns,
-    inputTokens: run.inputTokens,
-    outputTokens: run.outputTokens,
   };
 }
 
@@ -81,7 +85,7 @@ export function registerIntegrationsHttp(app: Hono<HttpEnv>): void {
         parseJson(await c.req.text().catch(() => fail('INVALID_INPUT', INVALID_JSON_BODY_MESSAGE))),
       );
       if (!parsed.success) {
-        fail('INVALID_INPUT', parsed.error.issues[0]?.message ?? '请求体格式不正确');
+        fail('INVALID_INPUT', parsed.error.issues[0]?.message ?? INVALID_PAYLOAD_MESSAGE);
       }
       const result = await submitExternalRun(context, {
         principal,
@@ -158,7 +162,7 @@ export function registerIntegrationsHttp(app: Hono<HttpEnv>): void {
       }
       const parsed = inboundWebhookPayloadSchema.safeParse(parseJson(rawBody));
       if (!parsed.success) {
-        fail('INVALID_INPUT', parsed.error.issues[0]?.message ?? '请求体格式不正确');
+        fail('INVALID_INPUT', parsed.error.issues[0]?.message ?? INVALID_PAYLOAD_MESSAGE);
       }
       const headerKey = c.req.header('x-idempotency-key');
       if (headerKey !== undefined && headerKey !== parsed.data.eventId) {

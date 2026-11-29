@@ -1,27 +1,23 @@
-import {
-  marketInstallInputSchema,
-  marketSkillSchema,
-  marketViewSchema,
-  skillSchema,
-} from '@agentport/shared';
+import * as s from '@agentport/shared';
 import { z } from 'zod';
-import { contractProcedure } from './base.js';
-import { domainErrors } from './errors.js';
+import { scope } from './base.js';
 
-const listQuerySchema = z.object({
-  view: marketViewSchema.optional(),
-  q: z.string().trim().max(100).optional(),
-});
+const market = scope({ prefix: '/market/skills' });
+
 export const marketContract = {
-  list: contractProcedure
-    .meta({ access: { kind: 'permission', permissionId: 'market.read' } })
-    .route({ method: 'GET', path: '/market/skills', successStatus: 200 })
-    .input(z.object({ query: listQuerySchema }))
-    .output(z.array(marketSkillSchema)),
-  install: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .meta({ access: { kind: 'permission', permissionId: 'market.install' } })
-    .route({ method: 'POST', path: '/market/skills/install', successStatus: 201 })
-    .input(z.object({ body: marketInstallInputSchema }))
-    .output(z.object({ skill: skillSchema, warnings: z.array(z.string()) })),
+  list: market.get('', 'market.read', z.array(s.marketSkillSchema), {
+    query: z.object({
+      view: s.marketViewSchema.optional(),
+      q: z.string().trim().max(100).optional(),
+    }),
+  }),
+  install: market.created(
+    '/install',
+    'market.install',
+    z.object({ skill: s.skillSchema, warnings: z.array(z.string()) }),
+    {
+      errors: ['CONFLICT'],
+      body: s.marketInstallInputSchema,
+    },
+  ),
 };

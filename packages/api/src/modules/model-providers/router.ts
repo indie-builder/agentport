@@ -13,6 +13,7 @@ import {
 import { implement } from '@orpc/server';
 import { domainAudit } from '../../http/audit.js';
 import type { RequestContext } from '../../http/context.js';
+import { serializeDates } from '../../http/route-helpers.js';
 import { toIso } from '../../lib/iso.js';
 
 const providers = repo.modelProviders;
@@ -55,29 +56,13 @@ function healthOf(row: repo.modelProviders.ModelProviderRow): ModelProvider['hea
 function toModelProvider(
   row: repo.modelProviders.ModelProviderRow & { usage: repo.modelProviders.ProviderUsage },
 ): ModelProvider {
+  const { credentialEncrypted, ...rest } = row;
   return {
-    id: row.id,
-    name: row.name,
-    protocol: row.protocol,
-    baseUrl: row.baseUrl,
-    models: row.models,
-    priority: row.priority,
-    enabled: row.enabled,
+    ...serializeDates(rest),
     monthlyBudgetUsd: row.monthlyBudgetUsd === null ? null : Number(row.monthlyBudgetUsd),
     alertRatio: Number(row.alertRatio),
-    hasCredential: row.credentialEncrypted.length > 0,
+    hasCredential: credentialEncrypted.length > 0,
     health: healthOf(row),
-    usage: {
-      requests: row.usage.requests,
-      inputTokens: row.usage.inputTokens,
-      outputTokens: row.usage.outputTokens,
-      costUsd: row.usage.costUsd,
-    },
-    lastError: row.lastError,
-    lastErrorAt: toIso(row.lastErrorAt),
-    lastSuccessAt: toIso(row.lastSuccessAt),
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
   };
 }
 

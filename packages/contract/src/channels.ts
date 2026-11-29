@@ -1,35 +1,6 @@
-import {
-  channelAgentBindingSchema,
-  channelAgentInputSchema,
-  channelAgentWakeInputSchema,
-  channelCreateSchema,
-  channelDetailSchema,
-  channelHandoffInputSchema,
-  channelListItemSchema,
-  channelMemberInputSchema,
-  channelMemberSchema,
-  channelMessageInputSchema,
-  channelMessageSchema,
-  channelMessagesQuerySchema,
-  channelReadInputSchema,
-  channelReadStateSchema,
-  channelRoleSchema,
-  channelSchema,
-  channelUpdateSchema,
-  cursorPageSchema,
-  idParams,
-  outputContentSchema,
-  outputListSchema,
-  outputPathSchema,
-  pageQuerySchema,
-  publicQuestionResponseSchema,
-  publicRunQuestionSchema,
-  runDetailSchema,
-  runStatusSchema,
-} from '@agentport/shared';
+import * as s from '@agentport/shared';
 import { z } from 'zod';
-import { contractProcedure } from './base.js';
-import { domainErrors } from './errors.js';
+import { authed, itemsOf, okOutput, paged, pageQ, reqId, scope, statusBody } from './base.js';
 
 const channelApprovalSchema = z.object({
   id: z.string(),
@@ -43,217 +14,100 @@ const channelApprovalSchema = z.object({
   approvedAt: z.string().nullable(),
   expiresAt: z.string().nullable(),
 });
-const channelRunParams = z.object({
-  id: z.string().min(1),
-  runId: z.string().min(1),
-});
+
+const channelRunParams = z.object({ id: reqId, runId: reqId });
+const memberParams = z.object({ id: reqId, businessId: reqId });
+const agentParams = z.object({ id: reqId, agentId: reqId });
+const approvalParams = z.object({ id: reqId, approvalId: reqId });
+
+const base = scope({ prefix: '/channels' });
+const ch = base.access(authed);
+const item = base.with({ prefix: '/{id}', params: s.idParams }).access(authed);
+const run = base.with({ prefix: '/{id}/runs/{runId}', params: channelRunParams }).access(authed);
+
 export const channelsContract = {
-  list: contractProcedure
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'GET', path: '/channels', successStatus: 200 })
-    .input(z.object({ query: pageQuerySchema }))
-    .output(cursorPageSchema(channelListItemSchema)),
-  create: contractProcedure
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'POST', path: '/channels', successStatus: 201 })
-    .input(z.object({ body: channelCreateSchema }))
-    .output(channelSchema),
-  detail: contractProcedure
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'GET', path: '/channels/{id}', successStatus: 200 })
-    .input(z.object({ params: idParams }))
-    .output(channelDetailSchema),
-  update: contractProcedure
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'PATCH', path: '/channels/{id}', successStatus: 200 })
-    .input(z.object({ params: idParams, body: channelUpdateSchema }))
-    .output(channelSchema),
-  addMember: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'POST', path: '/channels/{id}/members', successStatus: 201 })
-    .input(z.object({ params: idParams, body: channelMemberInputSchema }))
-    .output(channelMemberSchema),
-  updateMember: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'PATCH', path: '/channels/{id}/members/{businessId}', successStatus: 200 })
-    .input(
-      z.object({
-        params: z.object({ id: z.string().min(1), businessId: z.string().min(1) }),
-        body: z.object({ role: channelRoleSchema }),
-      }),
-    )
-    .output(channelMemberSchema),
-  removeMember: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'DELETE', path: '/channels/{id}/members/{businessId}', successStatus: 204 })
-    .input(z.object({ params: z.object({ id: z.string().min(1), businessId: z.string().min(1) }) }))
-    .output(z.undefined()),
-  addAgent: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'POST', path: '/channels/{id}/agents', successStatus: 201 })
-    .input(z.object({ params: idParams, body: channelAgentInputSchema }))
-    .output(channelAgentBindingSchema),
-  updateAgent: contractProcedure
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'PATCH', path: '/channels/{id}/agents/{agentId}', successStatus: 200 })
-    .input(
-      z.object({
-        params: z.object({ id: z.string().min(1), agentId: z.string().min(1) }),
-        body: channelAgentWakeInputSchema,
-      }),
-    )
-    .output(channelAgentBindingSchema),
-  removeAgent: contractProcedure
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'DELETE', path: '/channels/{id}/agents/{agentId}', successStatus: 204 })
-    .input(z.object({ params: z.object({ id: z.string().min(1), agentId: z.string().min(1) }) }))
-    .output(z.undefined()),
-  messages: contractProcedure
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'GET', path: '/channels/{id}/messages', successStatus: 200 })
-    .input(z.object({ params: idParams, query: channelMessagesQuerySchema }))
-    .output(z.array(channelMessageSchema)),
-  postMessage: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .meta({ access: { kind: 'authenticated' } })
-    .route({
-      method: 'POST',
-      path: '/channels/{id}/messages',
-      successStatus: 200,
+  list: ch.get('', paged(s.channelListItemSchema), { query: pageQ }),
+  create: ch.created('', s.channelSchema, { body: s.channelCreateSchema }),
+  detail: item.get('', s.channelDetailSchema),
+  update: item.patch('', s.channelSchema, { body: s.channelUpdateSchema }),
+  addMember: item.created('/members', s.channelMemberSchema, {
+    errors: ['CONFLICT'],
+    body: s.channelMemberInputSchema,
+  }),
+  updateMember: item.patch('/members/{businessId}', s.channelMemberSchema, {
+    errors: ['CONFLICT'],
+    params: memberParams,
+    body: z.object({ role: s.channelRoleSchema }),
+  }),
+  removeMember: item.del('/members/{businessId}', z.undefined(), {
+    status: 204,
+    errors: ['CONFLICT'],
+    params: memberParams,
+  }),
+  addAgent: item.created('/agents', s.channelAgentBindingSchema, {
+    errors: ['CONFLICT'],
+    body: s.channelAgentInputSchema,
+  }),
+  updateAgent: item.patch('/agents/{agentId}', s.channelAgentBindingSchema, {
+    params: agentParams,
+    body: s.channelAgentWakeInputSchema,
+  }),
+  removeAgent: item.del('/agents/{agentId}', z.undefined(), { status: 204, params: agentParams }),
+  messages: item.get('/messages', z.array(s.channelMessageSchema), {
+    query: s.channelMessagesQuerySchema,
+  }),
+  postMessage: item.post(
+    '/messages',
+    z.union([statusBody(200, s.channelMessageSchema), statusBody(201, s.channelMessageSchema)]),
+    {
+      status: 200,
       outputStructure: 'detailed',
-    })
-    .input(z.object({ params: idParams, body: channelMessageInputSchema }))
-    .output(
-      z.union([
-        z.object({ status: z.literal(200), body: channelMessageSchema }),
-        z.object({ status: z.literal(201), body: channelMessageSchema }),
-      ]),
-    ),
-  markRead: contractProcedure
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'POST', path: '/channels/{id}/read', successStatus: 200 })
-    .input(z.object({ params: idParams, body: channelReadInputSchema }))
-    .output(channelReadStateSchema),
-  handoff: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'POST', path: '/channels/{id}/handoffs', successStatus: 201 })
-    .input(z.object({ params: idParams, body: channelHandoffInputSchema }))
-    .output(channelMessageSchema),
-  activeRuns: contractProcedure
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'GET', path: '/channels/{id}/runs', successStatus: 200 })
-    .input(
+      errors: ['CONFLICT'],
+      body: s.channelMessageInputSchema,
+    },
+  ),
+  markRead: item.post('/read', s.channelReadStateSchema, { body: s.channelReadInputSchema }),
+  handoff: item.created('/handoffs', s.channelMessageSchema, {
+    errors: ['CONFLICT'],
+    body: s.channelHandoffInputSchema,
+  }),
+  activeRuns: item.get(
+    '/runs',
+    itemsOf(
       z.object({
-        params: idParams,
-        query: z.object({
-          status: z.literal('active').default('active'),
-        }),
-      }),
-    )
-    .output(
-      z.object({
-        items: z.array(
-          z.object({
-            runId: z.string(),
-            agentId: z.string(),
-            status: runStatusSchema,
-            initiatedBy: z.string().nullable(),
-            startedAt: z.string().nullable(),
-          }),
-        ),
+        runId: z.string(),
+        agentId: z.string(),
+        status: s.runStatusSchema,
+        initiatedBy: z.string().nullable(),
+        startedAt: z.string().nullable(),
       }),
     ),
-  stopRun: contractProcedure
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'POST', path: '/channels/{id}/runs/{runId}/stop', successStatus: 202 })
-    .input(z.object({ params: z.object({ id: z.string().min(1), runId: z.string().min(1) }) }))
-    .output(z.object({ ok: z.literal(true) })),
-  runDetail: contractProcedure
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'GET', path: '/channels/{id}/runs/{runId}', successStatus: 200 })
-    .input(z.object({ params: channelRunParams }))
-    .output(runDetailSchema),
-  runQuestions: contractProcedure
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'GET', path: '/channels/{id}/runs/{runId}/questions', successStatus: 200 })
-    .input(z.object({ params: channelRunParams }))
-    .output(z.object({ items: z.array(publicRunQuestionSchema) })),
-  respondToRunQuestion: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .meta({ access: { kind: 'authenticated' } })
-    .route({
-      method: 'POST',
-      path: '/channels/{id}/runs/{runId}/questions/{requestId}/response',
-      successStatus: 200,
-    })
-    .input(
-      z.object({
-        params: channelRunParams.extend({ requestId: z.string().min(1).max(256) }),
-        body: publicQuestionResponseSchema,
-      }),
-    )
-    .output(publicRunQuestionSchema),
-  runOutputs: contractProcedure
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'GET', path: '/channels/{id}/runs/{runId}/outputs', successStatus: 200 })
-    .input(
-      z.object({
-        params: channelRunParams,
-        query: pageQuerySchema,
-      }),
-    )
-    .output(outputListSchema),
-  runOutputContent: contractProcedure
-    .meta({ access: { kind: 'authenticated' } })
-    .route({
-      method: 'GET',
-      path: '/channels/{id}/runs/{runId}/outputs/content',
-      successStatus: 200,
-    })
-    .input(z.object({ params: channelRunParams, query: z.object({ path: outputPathSchema }) }))
-    .output(outputContentSchema),
-  disconnectAgent: contractProcedure
-    .meta({ access: { kind: 'authenticated' } })
-    .route({
-      method: 'POST',
-      path: '/channels/{id}/agents/{agentId}/disconnect',
-      successStatus: 204,
-    })
-    .input(z.object({ params: z.object({ id: z.string().min(1), agentId: z.string().min(1) }) }))
-    .output(z.undefined()),
-  close: contractProcedure
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'POST', path: '/channels/{id}/close', successStatus: 200 })
-    .input(z.object({ params: idParams }))
-    .output(z.object({ id: z.string(), archivedAt: z.string() })),
-  approvals: contractProcedure
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'GET', path: '/channels/{id}/approvals', successStatus: 200 })
-    .input(z.object({ params: idParams }))
-    .output(z.object({ items: z.array(channelApprovalSchema) })),
-  approve: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .meta({ access: { kind: 'authenticated' } })
-    .route({
-      method: 'POST',
-      path: '/channels/{id}/approvals/{approvalId}/approve',
-      successStatus: 200,
-    })
-    .input(z.object({ params: z.object({ id: z.string().min(1), approvalId: z.string().min(1) }) }))
-    .output(channelApprovalSchema),
-  deny: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .meta({ access: { kind: 'authenticated' } })
-    .route({
-      method: 'POST',
-      path: '/channels/{id}/approvals/{approvalId}/deny',
-      successStatus: 200,
-    })
-    .input(z.object({ params: z.object({ id: z.string().min(1), approvalId: z.string().min(1) }) }))
-    .output(channelApprovalSchema),
+    { query: z.object({ status: z.literal('active').default('active') }) },
+  ),
+  stopRun: run.accepted('/stop', okOutput),
+  runDetail: run.get('', s.runDetailSchema),
+  runQuestions: run.get('/questions', itemsOf(s.publicRunQuestionSchema)),
+  respondToRunQuestion: run.post('/questions/{requestId}/response', s.publicRunQuestionSchema, {
+    errors: ['CONFLICT'],
+    params: channelRunParams.extend({ requestId: z.string().min(1).max(256) }),
+    body: s.publicQuestionResponseSchema,
+  }),
+  runOutputs: run.get('/outputs', s.outputListSchema, { query: pageQ }),
+  runOutputContent: run.get('/outputs/content', s.outputContentSchema, {
+    query: z.object({ path: s.outputPathSchema }),
+  }),
+  disconnectAgent: item.post('/agents/{agentId}/disconnect', z.undefined(), {
+    status: 204,
+    params: agentParams,
+  }),
+  close: item.post('/close', z.object({ id: z.string(), archivedAt: z.string() })),
+  approvals: item.get('/approvals', itemsOf(channelApprovalSchema)),
+  approve: item.post('/approvals/{approvalId}/approve', channelApprovalSchema, {
+    errors: ['CONFLICT'],
+    params: approvalParams,
+  }),
+  deny: item.post('/approvals/{approvalId}/deny', channelApprovalSchema, {
+    errors: ['CONFLICT'],
+    params: approvalParams,
+  }),
 };

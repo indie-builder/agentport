@@ -1,154 +1,83 @@
-import {
-  businessIdSchema,
-  dataDomainApprovalDecisionSchema,
-  dataDomainConnectionTestInputSchema,
-  dataDomainConnectionTestResultSchema,
-  dataDomainEnrichInputSchema,
-  dataDomainEnrichmentProposalDetailSchema,
-  dataDomainEnrichmentProposalSchema,
-  dataDomainIdentityInputSchema,
-  dataDomainIdentitySchema,
-  dataDomainInputSchema,
-  dataDomainListQuerySchema,
-  dataDomainListSchema,
-  dataDomainOnlineVersionInputSchema,
-  dataDomainPatchSchema,
-  dataDomainProposalDecisionResultSchema,
-  dataDomainProposalDecisionSchema,
-  dataDomainQueryApprovalListQuerySchema,
-  dataDomainQueryApprovalListSchema,
-  dataDomainQueryApprovalSchema,
-  dataDomainQueryLogListQuerySchema,
-  dataDomainQueryLogListSchema,
-  dataDomainSchema,
-  dataDomainVersionDetailSchema,
-  dataDomainVersionInputSchema,
-  dataDomainVersionSchema,
-  idParams,
-} from '@agentport/shared';
+import * as s from '@agentport/shared';
 import { z } from 'zod';
-import { contractProcedure } from './base.js';
+import { contractProcedure, reqId, scope } from './base.js';
 import { domainErrors } from './errors.js';
 
-const dataDomainsProcedure = contractProcedure.errors(domainErrors('BUDGET_EXCEEDED'));
-
-const identityParams = idParams.extend({ businessId: businessIdSchema });
-const approvalParams = idParams.extend({ approvalId: z.string().min(1) });
-const versionParams = idParams.extend({ versionId: z.string().min(1) });
-const proposalParams = idParams.extend({ proposalId: z.string().min(1) });
-
-const read = dataDomainsProcedure.meta({
-  access: { kind: 'permission', permissionId: 'data_domains.read' },
+const root = scope({
+  base: contractProcedure.errors(domainErrors('BUDGET_EXCEEDED')),
+  prefix: '/data-domains',
 });
+const item = root.with({ prefix: '/{id}', params: s.idParams });
+const readRoot = root.access('data_domains.read');
+const read = item.access('data_domains.read');
+const update = item.access('data_domains.update');
+const build = item.access('data_domains.build');
 
 export const dataDomainsContract = {
-  list: read
-    .route({ method: 'GET', path: '/data-domains' })
-    .input(z.object({ query: dataDomainListQuerySchema }))
-    .output(dataDomainListSchema),
-  create: dataDomainsProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'POST', path: '/data-domains', successStatus: 201 })
-    .input(z.object({ body: dataDomainInputSchema }))
-    .output(dataDomainSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'data_domains.create' } }),
-  testConnection: dataDomainsProcedure
-    .route({ method: 'POST', path: '/data-domains/test-connection' })
-    .input(z.object({ body: dataDomainConnectionTestInputSchema }))
-    .output(dataDomainConnectionTestResultSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'data_domains.create' } }),
-  detail: read
-    .route({ method: 'GET', path: '/data-domains/{id}' })
-    .input(z.object({ params: idParams }))
-    .output(dataDomainSchema),
-  update: dataDomainsProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'PATCH', path: '/data-domains/{id}' })
-    .input(z.object({ params: idParams, body: dataDomainPatchSchema }))
-    .output(dataDomainSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'data_domains.update' } }),
-  remove: dataDomainsProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'DELETE', path: '/data-domains/{id}', successStatus: 204 })
-    .input(z.object({ params: idParams }))
-    .output(z.void())
-    .meta({ access: { kind: 'permission', permissionId: 'data_domains.delete' } }),
-  versions: read
-    .route({ method: 'GET', path: '/data-domains/{id}/versions' })
-    .input(z.object({ params: idParams }))
-    .output(z.array(dataDomainVersionSchema)),
-  versionDetail: read
-    .route({ method: 'GET', path: '/data-domains/{id}/versions/{versionId}' })
-    .input(z.object({ params: versionParams }))
-    .output(dataDomainVersionDetailSchema),
-  createVersion: dataDomainsProcedure
-    .route({ method: 'POST', path: '/data-domains/{id}/versions', successStatus: 202 })
-    .input(z.object({ params: idParams, body: dataDomainVersionInputSchema }))
-    .output(dataDomainVersionSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'data_domains.build' } }),
-  generateMdl: dataDomainsProcedure
-    .route({ method: 'POST', path: '/data-domains/{id}/generate-mdl', successStatus: 202 })
-    .input(z.object({ params: idParams }))
-    .output(dataDomainVersionSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'data_domains.build' } }),
-  publish: dataDomainsProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'PUT', path: '/data-domains/{id}/online-version' })
-    .input(z.object({ params: idParams, body: dataDomainOnlineVersionInputSchema }))
-    .output(dataDomainSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'data_domains.publish' } }),
-  identities: read
-    .route({ method: 'GET', path: '/data-domains/{id}/identities' })
-    .input(z.object({ params: idParams }))
-    .output(z.array(dataDomainIdentitySchema)),
-  queryLogs: read
-    .route({ method: 'GET', path: '/data-domains/{id}/query-logs' })
-    .input(z.object({ params: idParams, query: dataDomainQueryLogListQuerySchema }))
-    .output(dataDomainQueryLogListSchema),
-  approvals: read
-    .route({ method: 'GET', path: '/data-domains/{id}/approvals' })
-    .input(z.object({ params: idParams, query: dataDomainQueryApprovalListQuerySchema }))
-    .output(dataDomainQueryApprovalListSchema),
-  decideApproval: dataDomainsProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'POST', path: '/data-domains/{id}/approvals/{approvalId}/decision' })
-    .input(z.object({ params: approvalParams, body: dataDomainApprovalDecisionSchema }))
-    .output(dataDomainQueryApprovalSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'data_domains.update' } }),
-  upsertIdentity: dataDomainsProcedure
-    .route({ method: 'PUT', path: '/data-domains/{id}/identities/{businessId}' })
-    .input(z.object({ params: identityParams, body: dataDomainIdentityInputSchema }))
-    .output(dataDomainIdentitySchema)
-    .meta({ access: { kind: 'permission', permissionId: 'data_domains.update' } }),
-  removeIdentity: dataDomainsProcedure
-    .route({
-      method: 'DELETE',
-      path: '/data-domains/{id}/identities/{businessId}',
-      successStatus: 204,
-    })
-    .input(z.object({ params: identityParams }))
-    .output(z.void())
-    .meta({ access: { kind: 'permission', permissionId: 'data_domains.update' } }),
-  enrich: dataDomainsProcedure
-    .route({ method: 'POST', path: '/data-domains/{id}/enrich', successStatus: 202 })
-    .input(z.object({ params: idParams, body: dataDomainEnrichInputSchema }))
-    .output(dataDomainEnrichmentProposalSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'data_domains.build' } }),
-  proposals: read
-    .route({ method: 'GET', path: '/data-domains/{id}/proposals' })
-    .input(z.object({ params: idParams }))
-    .output(z.array(dataDomainEnrichmentProposalSchema)),
-  proposalDetail: read
-    .route({ method: 'GET', path: '/data-domains/{id}/proposals/{proposalId}' })
-    .input(z.object({ params: proposalParams }))
-    .output(dataDomainEnrichmentProposalDetailSchema),
-  decideProposal: dataDomainsProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({
-      method: 'POST',
-      path: '/data-domains/{id}/proposals/{proposalId}/decision',
-    })
-    .input(z.object({ params: proposalParams, body: dataDomainProposalDecisionSchema }))
-    .output(dataDomainProposalDecisionResultSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'data_domains.build' } }),
+  list: readRoot.get('', s.dataDomainListSchema, { query: s.dataDomainListQuerySchema }),
+  create: root.created('', 'data_domains.create', s.dataDomainSchema, {
+    errors: ['CONFLICT'],
+    body: s.dataDomainInputSchema,
+  }),
+  testConnection: root.post(
+    '/test-connection',
+    'data_domains.create',
+    s.dataDomainConnectionTestResultSchema,
+    {
+      body: s.dataDomainConnectionTestInputSchema,
+    },
+  ),
+  detail: read.get('', s.dataDomainSchema),
+  update: update.patch('', s.dataDomainSchema, {
+    errors: ['CONFLICT'],
+    body: s.dataDomainPatchSchema,
+  }),
+  remove: item.delVoid('', 'data_domains.delete', { errors: ['CONFLICT'] }),
+  versions: read.get('/versions', z.array(s.dataDomainVersionSchema)),
+  versionDetail: read.get('/versions/{versionId}', s.dataDomainVersionDetailSchema, {
+    params: s.idParams.extend({ versionId: reqId }),
+  }),
+  createVersion: build.accepted('/versions', s.dataDomainVersionSchema, {
+    body: s.dataDomainVersionInputSchema,
+  }),
+  generateMdl: build.accepted('/generate-mdl', s.dataDomainVersionSchema),
+  publish: item.put('/online-version', 'data_domains.publish', s.dataDomainSchema, {
+    errors: ['CONFLICT'],
+    body: s.dataDomainOnlineVersionInputSchema,
+  }),
+  identities: read.get('/identities', z.array(s.dataDomainIdentitySchema)),
+  queryLogs: read.get('/query-logs', s.dataDomainQueryLogListSchema, {
+    query: s.dataDomainQueryLogListQuerySchema,
+  }),
+  approvals: read.get('/approvals', s.dataDomainQueryApprovalListSchema, {
+    query: s.dataDomainQueryApprovalListQuerySchema,
+  }),
+  decideApproval: update.post('/approvals/{approvalId}/decision', s.dataDomainQueryApprovalSchema, {
+    errors: ['CONFLICT'],
+    params: s.idParams.extend({ approvalId: reqId }),
+    body: s.dataDomainApprovalDecisionSchema,
+  }),
+  upsertIdentity: update.put('/identities/{businessId}', s.dataDomainIdentitySchema, {
+    params: s.idParams.extend({ businessId: s.businessIdSchema }),
+    body: s.dataDomainIdentityInputSchema,
+  }),
+  removeIdentity: update.delVoid('/identities/{businessId}', {
+    params: s.idParams.extend({ businessId: s.businessIdSchema }),
+  }),
+  enrich: build.accepted('/enrich', s.dataDomainEnrichmentProposalSchema, {
+    body: s.dataDomainEnrichInputSchema,
+  }),
+  proposals: read.get('/proposals', z.array(s.dataDomainEnrichmentProposalSchema)),
+  proposalDetail: read.get('/proposals/{proposalId}', s.dataDomainEnrichmentProposalDetailSchema, {
+    params: s.idParams.extend({ proposalId: reqId }),
+  }),
+  decideProposal: build.post(
+    '/proposals/{proposalId}/decision',
+    s.dataDomainProposalDecisionResultSchema,
+    {
+      errors: ['CONFLICT'],
+      params: s.idParams.extend({ proposalId: reqId }),
+      body: s.dataDomainProposalDecisionSchema,
+    },
+  ),
 };

@@ -22,7 +22,8 @@ import type { HttpEnv, RequestContext } from '../../http/context.js';
 import { requestContext } from '../../http/context.js';
 import { access } from '../../http/middleware.js';
 import { agentImportQuerySchema } from '../../http/native-schemas.js';
-import { encodePackage, readZipUpload } from '../../lib/package-zip.js';
+import { loadOrNotFound, readZipUpload, zipDownloadResponse } from '../../http/route-helpers.js';
+import { encodeZipArchive, readZipArchive } from '../../lib/package-zip.js';
 import { withMemoryTargetLock } from '../memory/changes.js';
 import { listMemoryFiles, readMemoryFile } from '../memory/memory-files.js';
 import { authorizeAgent, authorizedAgent } from './access.js';
@@ -36,24 +37,26 @@ import { importAgent } from './use-cases.js';
 import { renderAgentWorkspace } from './workspace.js';
 
 const subAgentFileParams = z.object({ id: z.string().min(1), childId: z.string().min(1) });
+const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
 const packageResourcePermissions = {
   server: 'servers.read',
   skill: 'skills.read',
   plugin: 'plugins.read',
   runtime_environment: 'runtime_environments.read',
 } as const;
+
 async function authorizePackageResource(
   context: RequestContext,
   resource: PackageResourceAuthorization,
 ): Promise<void> {
-  const permissionId = packageResourcePermissions[resource.kind];
   await authorizeResourceAccess(
     context,
-    permissionId,
+    packageResourcePermissions[resource.kind],
     { ...resource, level: 'read' },
     '专家包引用的资源不存在或无权访问',
   );
 }
+
 export function registerAgentsHttp(app: Hono<HttpEnv>): void {
   app.post(
     '/api/import/agents',
@@ -61,16 +64,28 @@ export function registerAgentsHttp(app: Hono<HttpEnv>): void {
     requestBodyLimit(AGENT_PACKAGE_MAX_BYTES),
     async (c) => {
       const context = requestContext(c);
-      const entries = await readZipUpload(c.req.raw, '专家包无法解析');
+      const bytes = await readZipUpload(c.req.raw, AGENT_PACKAGE_MAX_BYTES);
+      const archive = await readZipArchive(bytes, {
+        maxEntries: AGENT_PACKAGE_MAX_ENTRIES,
+        maxUncompressedBytes: AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES,
+        maxArchiveBytes: AGENT_PACKAGE_MAX_BYTES,
+      });
+      const files = new Map<string, string>();
+      const executables = new Map<string, boolean>();
+      for (const [path, entry] of archive) {
+        try {
+          files.set(path, strictUtf8.decode(entry.data));
+        } catch {
+          fail('INVALID_INPUT', `「${path}」不是 UTF-8 文本；专家包只支持文本资源`, { path });
+        }
+        executables.set(path, entry.executable);
+      }
       const query = agentImportQuerySchema.parse(c.req.query());
-      const parsed = parseAgentPackage(
-        new Map([...entries].map(([path, entry]) => [path, entry.content])),
-        {
-          ...(query.slug === undefined ? {} : { slug: query.slug }),
-          ...(query.name === undefined ? {} : { name: query.name }),
-          executables: new Map([...entries].map(([path, entry]) => [path, entry.executable])),
-        },
-      );
+      const parsed = parseAgentPackage(files, {
+        ...(query.slug === undefined ? {} : { slug: query.slug }),
+        ...(query.name === undefined ? {} : { name: query.name }),
+        executables,
+      });
       const principal = requireUser(context);
       await authorize(context, 'agents.create', { createdBy: principal.businessId });
       const serverNames = [...new Set(parsed.servers.map((entry) => entry.name))];
@@ -89,8 +104,9 @@ export function registerAgentsHttp(app: Hono<HttpEnv>): void {
           .where(inArray(schema.skills.slug, skillSlugs));
         if (existing.length < skillSlugs.length) await authorize(context, 'skills.create');
       }
-      if (query.runtimeEnvironmentId !== undefined)
+      if (query.runtimeEnvironmentId !== undefined) {
         await authorize(context, 'runtime_environments.read');
+      }
       const response = await importAgent(
         {
           db: context.db,
@@ -108,9 +124,7 @@ export function registerAgentsHttp(app: Hono<HttpEnv>): void {
             ? {}
             : { runtimeEnvironmentId: query.runtimeEnvironmentId }),
         },
-        {
-          authorizeResource: (resource) => authorizePackageResource(context, resource),
-        },
+        { authorizeResource: (resource) => authorizePackageResource(context, resource) },
       );
       return c.json(response, 201);
     },
@@ -121,9 +135,8 @@ export function registerAgentsHttp(app: Hono<HttpEnv>): void {
     async (c) => {
       const context = requestContext(c);
       const { id } = idParams.parse(c.req.param());
-      const row = await repo.agents.getAgent(context.db, id);
-      if (!row) notFound('agent');
-      for (const permissionId of [
+      const row = loadOrNotFound(await repo.agents.getAgent(context.db, id), 'agent');
+      const perms = [
         'agents.export',
         'agents.files.read',
         'agents.config.read',
@@ -131,7 +144,8 @@ export function registerAgentsHttp(app: Hono<HttpEnv>): void {
         'agents.styles.read',
         'agents.workflows.read',
         'agents.memory.read',
-      ] as const) {
+      ] as const;
+      for (const permissionId of perms) {
         await authorizeObject(context, permissionId, { agentId: row.id }, NOT_FOUND_MESSAGES.agent);
       }
       if (row.hooksEnabled || (await repo.hooks.listHookFiles(context.db, row.id)).length > 0) {
@@ -147,14 +161,11 @@ export function registerAgentsHttp(app: Hono<HttpEnv>): void {
         context.config.APP_SECRET_KEY,
         context.config.SELF_URL,
         row,
-        {
-          authorizeResource: (resource) => authorizePackageResource(context, resource),
-        },
+        { authorizeResource: (resource) => authorizePackageResource(context, resource) },
       );
-      const response = attachmentResponse(
+      const response = zipDownloadResponse(
         new Uint8Array(await packAgentPackage(pkg)),
         `${pkg.slug}.zip`,
-        'application/zip',
       );
       response.headers.set('x-package-warnings', encodeURIComponent(JSON.stringify(pkg.warnings)));
       return response;
@@ -170,12 +181,15 @@ export function registerAgentsHttp(app: Hono<HttpEnv>): void {
         repo.agents.getAgent(context.db, params.id),
         repo.agents.getAgent(context.db, params.childId),
       ]);
-      if (!parent || !child || child.parentId !== parent.id || child.id === parent.id)
+      if (!parent || !child || child.parentId !== parent.id || child.id === parent.id) {
         notFound('agent');
+      }
       await authorizeAgent(context, parent, ['agents.files.read', 'agents.config.read']);
       const files = await renderAgentWorkspace(context, parent.id);
-      const rendered = files?.subAgents.find((subAgent) => subAgent.slug === child.slug);
-      if (!rendered) notFound('agent');
+      const rendered = loadOrNotFound(
+        files?.subAgents.find((subAgent) => subAgent.slug === child.slug),
+        'agent',
+      );
       return attachmentResponse(
         rendered.content,
         `${child.slug}.md`,
@@ -197,10 +211,7 @@ export function registerAgentsHttp(app: Hono<HttpEnv>): void {
         async () => {
           const listed = await listMemoryFiles(context.config.WORKSPACES_DIR, row.slug);
           if (listed.files.length === 0) fail('NOT_FOUND', '该专家还没有可下载的记忆文件');
-          if (listed.files.length > AGENT_PACKAGE_MAX_ENTRIES)
-            fail('CONFLICT', `记忆文件数超过 ${AGENT_PACKAGE_MAX_ENTRIES} 个，无法打包下载`);
           const files: Record<string, string> = {};
-          let total = 0;
           for (const file of listed.files) {
             const content = await readMemoryFile(
               context.config.WORKSPACES_DIR,
@@ -208,25 +219,16 @@ export function registerAgentsHttp(app: Hono<HttpEnv>): void {
               file.name,
             );
             if (!content) fail('NOT_FOUND', '记忆文件在下载过程中被删除');
-            total += Buffer.byteLength(content.content, 'utf8');
-            if (total > AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES)
-              fail(
-                'CONFLICT',
-                `记忆目录解压后超过 ${AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES} 字节，无法打包下载`,
-              );
             files[file.name] = content.content;
           }
-          const body = encodePackage(files);
-          if (body.byteLength > AGENT_PACKAGE_MAX_BYTES)
-            fail('CONFLICT', `记忆目录压缩后超过 ${AGENT_PACKAGE_MAX_BYTES} 字节，无法打包下载`);
-          return body;
+          return encodeZipArchive(files, {
+            maxEntries: AGENT_PACKAGE_MAX_ENTRIES,
+            maxUncompressedBytes: AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES,
+            maxArchiveBytes: AGENT_PACKAGE_MAX_BYTES,
+          });
         },
       );
-      return attachmentResponse(
-        new Uint8Array(archive),
-        `${row.slug}-memory.zip`,
-        'application/zip',
-      );
+      return zipDownloadResponse(new Uint8Array(archive), `${row.slug}-memory.zip`);
     },
   );
 }

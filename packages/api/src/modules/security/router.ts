@@ -1,126 +1,22 @@
 import { securityContract } from '@agentport/contract/security';
 import { fail } from '@agentport/core';
 import { repo } from '@agentport/db';
-import type {
-  ContentPolicy,
-  PolicyApproval,
-  PolicyEvent,
-  ToolApprovalPolicy,
-  ViolationCase,
-} from '@agentport/shared';
 import { implement } from '@orpc/server';
 import { requireUser } from '../../http/access.js';
 import { domainAudit } from '../../http/audit.js';
 import { actorOf, type RequestContext } from '../../http/context.js';
-import { cursorOption, requireCursorPage } from '../../http/pagination.js';
-import { toIso } from '../../lib/iso.js';
+import { cursorOption } from '../../http/pagination.js';
+import { mapCursorPage, serializeDates } from '../../http/route-helpers.js';
 
 const security = repo.security;
 const toolPolicies = repo.toolApprovalPolicies;
 const os = implement(securityContract).$context<RequestContext>();
 
 const audit = domainAudit('security');
-
-function toPolicy(row: repo.security.ContentPolicyRow): ContentPolicy {
-  return {
-    id: row.id,
-    name: row.name,
-    description: row.description,
-    direction: row.direction,
-    action: row.action,
-    matchType: row.matchType,
-    pattern: row.pattern,
-    caseSensitive: row.caseSensitive,
-    agentId: row.agentId,
-    priority: row.priority,
-    enabled: row.enabled,
-    version: row.version,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  };
-}
-
-function toEvent(row: repo.security.PolicyEventRow): PolicyEvent {
-  return {
-    id: row.id,
-    policyId: row.policyId,
-    policyName: row.policyName,
-    policyVersion: row.policyVersion,
-    direction: row.direction,
-    action: row.action,
-    sourceKind: row.sourceKind,
-    sourceId: row.sourceId,
-    runId: row.runId,
-    channelId: row.channelId,
-    actor: row.actor,
-    snippet: row.snippet,
-    destination: row.destination,
-    createdAt: row.createdAt.toISOString(),
-  };
-}
-
-function toApproval(row: repo.security.PolicyApprovalRow): PolicyApproval {
-  return {
-    id: row.id,
-    policyId: row.policyId,
-    policyName: row.policyName,
-    policyVersion: row.policyVersion,
-    sourceKind: row.sourceKind,
-    sourceId: row.sourceId,
-    runId: row.runId,
-    channelId: row.channelId,
-    payloadHash: row.payloadHash,
-    destination: row.destination,
-    status: row.status,
-    requestedBy: row.requestedBy,
-    requestedAt: row.requestedAt.toISOString(),
-    decidedBy: row.decidedBy,
-    decidedAt: toIso(row.decidedAt),
-    expiresAt: row.expiresAt.toISOString(),
-    note: row.note,
-    consumedAt: toIso(row.consumedAt),
-  };
-}
-
-function toViolation(row: repo.security.ViolationCaseRow): ViolationCase {
-  return {
-    id: row.id,
-    policyId: row.policyId,
-    policyName: row.policyName,
-    eventId: row.eventId,
-    runId: row.runId,
-    subjectKind: row.subjectKind,
-    subjectId: row.subjectId,
-    severity: row.severity,
-    status: row.status,
-    assigneeBusinessId: row.assigneeBusinessId,
-    summary: row.summary,
-    resolution: row.resolution,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  };
-}
+const CONTENT_POLICY_NOT_FOUND = '内容策略不存在';
+const TOOL_POLICY_NOT_FOUND = '审批策略不存在';
 
 type ToolPolicyRow = repo.toolApprovalPolicies.ToolApprovalPolicyRow;
-
-function toToolPolicy(row: ToolPolicyRow): ToolApprovalPolicy {
-  return {
-    id: row.id,
-    agentId: row.agentId,
-    serverId: row.serverId,
-    toolId: row.toolId,
-    role: row.role,
-    httpMethod: row.httpMethod,
-    pathTemplate: row.pathTemplate,
-    approvalMode: row.approvalMode,
-    enabled: row.enabled,
-    version: row.version,
-    createdBy: row.createdBy,
-    updatedBy: row.updatedBy,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  };
-}
 
 function serializeToolPolicy(row: ToolPolicyRow): string {
   return JSON.stringify({
@@ -175,7 +71,7 @@ async function validateToolPolicySelectors(
 export const securityRouter = os.router({
   policies: {
     list: os.policies.list.handler(async ({ context }) =>
-      (await security.listContentPolicies(context.db)).map(toPolicy),
+      (await security.listContentPolicies(context.db)).map(serializeDates),
     ),
     create: os.policies.create.handler(async ({ input, context }) => {
       const row = await security.createContentPolicy(
@@ -188,51 +84,49 @@ export const securityRouter = os.router({
         direction: row.direction,
         action: row.action,
       });
-      return toPolicy(row);
+      return serializeDates(row);
     }),
     update: os.policies.update.handler(async ({ input, context }) => {
       const row = await security.updateContentPolicy(context.db, input.params.id, input.body);
-      if (row === null) fail('NOT_FOUND', '内容策略不存在');
+      if (row === null) fail('NOT_FOUND', CONTENT_POLICY_NOT_FOUND);
       await audit(context, 'policy.updated', row.id, {
         matchType: row.matchType,
         direction: row.direction,
         action: row.action,
       });
-      return toPolicy(row);
+      return serializeDates(row);
     }),
     remove: os.policies.remove.handler(async ({ input, context }) => {
       const removed = await security.deleteContentPolicy(context.db, input.params.id);
-      if (!removed) fail('NOT_FOUND', '内容策略不存在');
+      if (!removed) fail('NOT_FOUND', CONTENT_POLICY_NOT_FOUND);
       await audit(context, 'policy.deleted', input.params.id);
     }),
   },
   events: {
     list: os.events.list.handler(async ({ input, context }) => {
       const query = input.query;
-      const page = requireCursorPage(
+      return mapCursorPage(
         await security.listPolicyEvents(context.db, {
           limit: query.limit,
           ...cursorOption(query.cursor),
           ...(query.sourceKind === undefined ? {} : { sourceKind: query.sourceKind }),
           ...(query.action === undefined ? {} : { action: query.action }),
         }),
+        serializeDates,
       );
-
-      return { items: page.items.map(toEvent), nextCursor: page.nextCursor };
     }),
   },
   approvals: {
     list: os.approvals.list.handler(async ({ input, context }) => {
       const query = input.query;
-      const page = requireCursorPage(
+      return mapCursorPage(
         await security.listPolicyApprovals(context.db, {
           status: query.status,
           limit: query.limit,
           ...cursorOption(query.cursor),
         }),
+        serializeDates,
       );
-
-      return { items: page.items.map(toApproval), nextCursor: page.nextCursor };
     }),
     decide: os.approvals.decide.handler(async ({ input, context }) => {
       const principal = requireUser(context);
@@ -263,32 +157,31 @@ export const securityRouter = os.router({
         link: '/security?tab=approvals',
         sourceId: `policy-approval-decision:${row.id}`,
       });
-      return toApproval(row);
+      return serializeDates(row);
     }),
   },
   violations: {
     list: os.violations.list.handler(async ({ input, context }) => {
       const query = input.query;
-      const page = requireCursorPage(
+      return mapCursorPage(
         await security.listViolationCases(context.db, {
           limit: query.limit,
           ...cursorOption(query.cursor),
           ...(query.status === undefined ? {} : { status: query.status }),
         }),
+        serializeDates,
       );
-
-      return { items: page.items.map(toViolation), nextCursor: page.nextCursor };
     }),
     update: os.violations.update.handler(async ({ input, context }) => {
       const row = await security.updateViolationCase(context.db, input.params.id, input.body);
       if (row === null) fail('NOT_FOUND', '违规工单不存在');
       await audit(context, 'violation.updated', row.id, { status: row.status });
-      return toViolation(row);
+      return serializeDates(row);
     }),
   },
   toolPolicies: {
     list: os.toolPolicies.list.handler(async ({ context }) =>
-      (await toolPolicies.listToolApprovalPolicies(context.db)).map(toToolPolicy),
+      (await toolPolicies.listToolApprovalPolicies(context.db)).map(serializeDates),
     ),
     create: os.toolPolicies.create.handler(async ({ input, context }) => {
       const actor = requireUser(context).businessId;
@@ -302,7 +195,7 @@ export const securityRouter = os.router({
         status: 'ok',
         requestId: context.requestId,
       });
-      return toToolPolicy(row);
+      return serializeDates(row);
     }),
     update: os.toolPolicies.update.handler(async ({ input, context }) => {
       const actor = requireUser(context).businessId;
@@ -321,7 +214,7 @@ export const securityRouter = os.router({
           });
         },
       );
-      if (result === null) fail('NOT_FOUND', '审批策略不存在');
+      if (result === null) fail('NOT_FOUND', TOOL_POLICY_NOT_FOUND);
       await repo.audit.writeAudit(context.db, context.log, {
         actor: actorOf(context),
         action: 'security.tool_policy.updated',
@@ -334,11 +227,11 @@ export const securityRouter = os.router({
         status: 'ok',
         requestId: context.requestId,
       });
-      return toToolPolicy(result.updated);
+      return serializeDates(result.updated);
     }),
     remove: os.toolPolicies.remove.handler(async ({ input, context }) => {
       const row = await toolPolicies.delete(context.db, input.params.id);
-      if (row === null) fail('NOT_FOUND', '审批策略不存在');
+      if (row === null) fail('NOT_FOUND', TOOL_POLICY_NOT_FOUND);
       await repo.audit.writeAudit(context.db, context.log, {
         actor: actorOf(context),
         action: 'security.tool_policy.deleted',

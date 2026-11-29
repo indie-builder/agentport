@@ -14,29 +14,17 @@ import type {
 import { knowledgeBaseSettingsSchema, supportsKnowledgeImageVectors } from '@agentport/shared';
 import { sql } from 'drizzle-orm';
 import { isPgCode } from '../../../http/errors.js';
-import { type PageQuery, pageOptions, requireCursorPage } from '../../../http/pagination.js';
-import { CHUNK_OVERLAP_INVALID_MESSAGE, type KnowledgeDeps, notFound } from './shared.js';
+import { type PageQuery, pageOptions } from '../../../http/pagination.js';
+import { mapCursorPage } from '../../../http/route-helpers.js';
+import { toBase } from './mappers.js';
+import {
+  type BaseRow,
+  CHUNK_OVERLAP_INVALID_MESSAGE,
+  type KnowledgeDeps,
+  notFound,
+} from './shared.js';
 
-type BaseRow = NonNullable<Awaited<ReturnType<typeof repo.knowledge.getBase>>>;
-
-function toBase(row: BaseRow) {
-  return {
-    id: row.id,
-    slug: row.slug,
-    name: row.name,
-    description: row.description,
-    serverId: row.serverId,
-    status: row.status,
-    embeddingProfileId: row.embeddingProfileId,
-    rerankProfileId: row.rerankProfileId,
-    asrProfileId: row.asrProfileId,
-    settings: row.settings,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  };
-}
-
-async function imageSettingsProblem(
+function imageSettingsProblem(
   settings: KnowledgeBaseSettings,
   embedding: {
     embeddingProtocol: string;
@@ -44,23 +32,50 @@ async function imageSettingsProblem(
     imageInputEnabled: boolean;
     enabled: boolean;
   } | null,
-): Promise<string | null> {
+): string | null {
   if (!embedding) return 'embedding profile 不存在，可能已被删除';
-  if (!settings.imageProcessing.enabled) return null;
-  if (
-    !settings.imageProcessing.imageVectorEnabled ||
-    (embedding.enabled &&
-      supportsKnowledgeImageVectors({
-        protocol: embedding.embeddingProtocol,
-        model: embedding.model,
-        supportsImageInput: embedding.imageInputEnabled,
-      }))
-  )
+  if (!settings.imageProcessing.enabled || !settings.imageProcessing.imageVectorEnabled)
     return null;
+  if (
+    embedding.enabled &&
+    supportsKnowledgeImageVectors({
+      protocol: embedding.embeddingProtocol,
+      model: embedding.model,
+      supportsImageInput: embedding.imageInputEnabled,
+    })
+  ) {
+    return null;
+  }
   return (
     '图片向量需要当前 embedding profile 为 cohere_v2 + embed-v4.0 且开启图片输入；' +
     '请先创建并切换到满足条件的 profile'
   );
+}
+
+async function resolveValidatedProfiles(
+  deps: KnowledgeDeps,
+  ids: { embeddingId: string; rerankId: string | null; asrId: string | null },
+  unchanged?: { embedding: boolean; rerank: boolean; asr: boolean },
+) {
+  const [embedding, rerank, asr] = await Promise.all([
+    repo.knowledge.getModelProfileWithSecret(deps.db, ids.embeddingId),
+    ids.rerankId ? repo.knowledge.getModelProfileWithSecret(deps.db, ids.rerankId) : null,
+    ids.asrId ? repo.knowledge.getModelProfileWithSecret(deps.db, ids.asrId) : null,
+  ]);
+  if (unchanged?.embedding) {
+    if (!embedding) throw new AppError('INVALID_INPUT', 'embedding profile 不存在，可能已被删除');
+  } else if (embedding?.kind !== 'embedding' || !embedding.enabled) {
+    throw new AppError('INVALID_INPUT', 'embedding profile 不存在、类型不符或已禁用');
+  }
+  if (!unchanged?.rerank && ids.rerankId && (rerank?.kind !== 'rerank' || !rerank.enabled)) {
+    throw new AppError('INVALID_INPUT', 'rerank profile 不存在、类型不符或已禁用');
+  }
+  if (unchanged?.asr) {
+    if (ids.asrId && !asr) throw new AppError('INVALID_INPUT', 'ASR profile 不存在，可能已被删除');
+  } else if (ids.asrId && (asr?.kind !== 'asr' || !asr.enabled)) {
+    throw new AppError('INVALID_INPUT', ASR_PROFILE_INVALID_MESSAGE);
+  }
+  return embedding;
 }
 
 export async function listBases(
@@ -68,10 +83,7 @@ export async function listBases(
   query: PageQuery,
   access?: ResourceAccessFilter,
 ) {
-  const page = requireCursorPage(
-    await repo.knowledge.listBases(deps.db, pageOptions(query), access),
-  );
-  return { items: page.items.map(toBase), nextCursor: page.nextCursor };
+  return mapCursorPage(await repo.knowledge.listBases(deps.db, pageOptions(query), access), toBase);
 }
 
 export async function listPins(deps: KnowledgeDeps) {
@@ -97,28 +109,15 @@ export async function createBase(
     settings: KnowledgeBaseSettings;
   },
 ) {
-  const [embedding, rerank, asr] = await Promise.all([
-    repo.knowledge.getModelProfileWithSecret(deps.db, input.embeddingProfileId),
-    input.rerankProfileId
-      ? repo.knowledge.getModelProfileWithSecret(deps.db, input.rerankProfileId)
-      : null,
-    input.asrProfileId
-      ? repo.knowledge.getModelProfileWithSecret(deps.db, input.asrProfileId)
-      : null,
-  ]);
-  if (embedding?.kind !== 'embedding' || !embedding.enabled) {
-    throw new AppError('INVALID_INPUT', 'embedding profile 不存在、类型不符或已禁用');
-  }
-  if (input.rerankProfileId && (rerank?.kind !== 'rerank' || !rerank.enabled)) {
-    throw new AppError('INVALID_INPUT', 'rerank profile 不存在、类型不符或已禁用');
-  }
-  if (input.asrProfileId && (asr?.kind !== 'asr' || !asr.enabled)) {
-    throw new AppError('INVALID_INPUT', ASR_PROFILE_INVALID_MESSAGE);
-  }
+  const embedding = await resolveValidatedProfiles(deps, {
+    embeddingId: input.embeddingProfileId,
+    rerankId: input.rerankProfileId,
+    asrId: input.asrProfileId,
+  });
   if (input.settings.chunkOverlap >= input.settings.chunkTokens) {
     throw new AppError('INVALID_INPUT', CHUNK_OVERLAP_INVALID_MESSAGE);
   }
-  const settingsProblem = await imageSettingsProblem(input.settings, embedding);
+  const settingsProblem = imageSettingsProblem(input.settings, embedding);
   if (settingsProblem !== null) throw new AppError('CONFLICT', settingsProblem);
   try {
     const baseId = newId('knowledgeBase');
@@ -185,48 +184,16 @@ type UpdateBaseBody = {
 };
 
 function settingsChanged(current: KnowledgeBaseSettings, next: KnowledgeBaseSettings): boolean {
-  if (
+  return (
     current.chunkTokens !== next.chunkTokens ||
     current.chunkOverlap !== next.chunkOverlap ||
     current.wikiAutoUpdate !== next.wikiAutoUpdate ||
     current.autoSummary !== next.autoSummary ||
-    current.autoTag !== next.autoTag
-  ) {
-    return true;
-  }
-  const keys = Object.keys(next.imageProcessing) as Array<
-    keyof KnowledgeBaseSettings['imageProcessing']
-  >;
-  return keys.some((key) => current.imageProcessing[key] !== next.imageProcessing[key]);
-}
-
-function changedBaseFields(
-  current: NonNullable<Awaited<ReturnType<typeof repo.knowledge.getBase>>>,
-  body: UpdateBaseBody,
-  settings: KnowledgeBaseSettings,
-): string[] {
-  const fields: string[] = [];
-  if (body.name !== undefined && body.name !== current.name) fields.push('name');
-  if (body.description !== undefined && body.description !== current.description) {
-    fields.push('description');
-  }
-  if (body.status !== undefined && body.status !== current.status) fields.push('status');
-  if (
-    body.embeddingProfileId !== undefined &&
-    body.embeddingProfileId !== current.embeddingProfileId
-  ) {
-    fields.push('embeddingProfileId');
-  }
-  if (body.rerankProfileId !== undefined && body.rerankProfileId !== current.rerankProfileId) {
-    fields.push('rerankProfileId');
-  }
-  if (body.asrProfileId !== undefined && body.asrProfileId !== current.asrProfileId) {
-    fields.push('asrProfileId');
-  }
-  if (body.settings !== undefined && settingsChanged(current.settings, settings)) {
-    fields.push('settings');
-  }
-  return fields;
+    current.autoTag !== next.autoTag ||
+    (
+      Object.keys(next.imageProcessing) as Array<keyof KnowledgeBaseSettings['imageProcessing']>
+    ).some((key) => current.imageProcessing[key] !== next.imageProcessing[key])
+  );
 }
 
 export async function updateBase(deps: KnowledgeDeps, current: BaseRow, body: UpdateBaseBody) {
@@ -249,41 +216,39 @@ export async function updateBase(deps: KnowledgeDeps, current: BaseRow, body: Up
   if (settings.chunkOverlap >= settings.chunkTokens) {
     throw new AppError('INVALID_INPUT', CHUNK_OVERLAP_INVALID_MESSAGE);
   }
-  const nextEmbeddingProfileId = body.embeddingProfileId ?? current.embeddingProfileId;
-  const nextRerankProfileId =
+
+  const nextEmbeddingId = body.embeddingProfileId ?? current.embeddingProfileId;
+  const nextRerankId =
     body.rerankProfileId === undefined ? current.rerankProfileId : body.rerankProfileId;
-  const nextAsrProfileId =
-    body.asrProfileId === undefined ? current.asrProfileId : body.asrProfileId;
-  const [embedding, rerank, asr] = await Promise.all([
-    repo.knowledge.getModelProfileWithSecret(deps.db, nextEmbeddingProfileId),
-    nextRerankProfileId
-      ? repo.knowledge.getModelProfileWithSecret(deps.db, nextRerankProfileId)
-      : null,
-    nextAsrProfileId ? repo.knowledge.getModelProfileWithSecret(deps.db, nextAsrProfileId) : null,
-  ]);
-  if (nextEmbeddingProfileId !== current.embeddingProfileId) {
-    if (embedding?.kind !== 'embedding' || !embedding.enabled) {
-      throw new AppError('INVALID_INPUT', 'embedding profile 不存在、类型不符或已禁用');
-    }
-  } else if (!embedding) {
-    throw new AppError('INVALID_INPUT', 'embedding profile 不存在，可能已被删除');
-  }
-  if (nextRerankProfileId !== current.rerankProfileId) {
-    if (nextRerankProfileId && (rerank?.kind !== 'rerank' || !rerank.enabled)) {
-      throw new AppError('INVALID_INPUT', 'rerank profile 不存在、类型不符或已禁用');
-    }
-  }
-  if (nextAsrProfileId !== current.asrProfileId) {
-    if (nextAsrProfileId && (asr?.kind !== 'asr' || !asr.enabled)) {
-      throw new AppError('INVALID_INPUT', ASR_PROFILE_INVALID_MESSAGE);
-    }
-  } else if (nextAsrProfileId && !asr) {
-    throw new AppError('INVALID_INPUT', 'ASR profile 不存在，可能已被删除');
-  }
-  const settingsProblem = await imageSettingsProblem(settings, embedding);
+  const nextAsrId = body.asrProfileId === undefined ? current.asrProfileId : body.asrProfileId;
+  const embedding = await resolveValidatedProfiles(
+    deps,
+    { embeddingId: nextEmbeddingId, rerankId: nextRerankId, asrId: nextAsrId },
+    {
+      embedding: nextEmbeddingId === current.embeddingProfileId,
+      rerank: nextRerankId === current.rerankProfileId,
+      asr: nextAsrId === current.asrProfileId,
+    },
+  );
+  const settingsProblem = imageSettingsProblem(settings, embedding);
   if (settingsProblem !== null) throw new AppError('CONFLICT', settingsProblem);
+
   const { settings: _settings, ...rest } = body;
-  const fields = changedBaseFields(current, body, settings);
+  const fields = [
+    ...(
+      [
+        'name',
+        'description',
+        'status',
+        'embeddingProfileId',
+        'rerankProfileId',
+        'asrProfileId',
+      ] as const
+    ).filter((key) => body[key] !== undefined && body[key] !== current[key]),
+    ...(body.settings !== undefined && settingsChanged(current.settings, settings)
+      ? ['settings']
+      : []),
+  ];
   const row = await repo.knowledge.updateBase(deps.db, current.id, {
     ...rest,
     ...(settingsPatch === undefined ? {} : { settings }),
@@ -348,20 +313,17 @@ export async function getBaseSummary(deps: KnowledgeDeps, id: string) {
 }
 
 export async function listBaseActivity(deps: KnowledgeDeps, base: BaseRow, query: PageQuery) {
-  const page = requireCursorPage(
+  return mapCursorPage(
     await repo.knowledge.listBaseActivity(deps.db, base.id, pageOptions(query)),
+    ({ id, action, actor, status, targetKind, createdAt }) => ({
+      id,
+      action,
+      actor,
+      status,
+      targetKind,
+      createdAt: createdAt.toISOString(),
+    }),
   );
-  return {
-    items: page.items.map((entry) => ({
-      id: entry.id,
-      action: entry.action,
-      actor: entry.actor,
-      status: entry.status,
-      targetKind: entry.targetKind,
-      createdAt: entry.createdAt.toISOString(),
-    })),
-    nextCursor: page.nextCursor,
-  };
 }
 
 const CHUNK_PREVIEW_MAX_CHUNKS = 50;
@@ -381,10 +343,7 @@ export function previewChunks(
     startOffset: offset,
     endOffset,
   }));
-  const chunks = chunkBlocks(blocks, body.sample, {
-    chunkSize: chunkTokens,
-    chunkOverlap,
-  });
+  const chunks = chunkBlocks(blocks, body.sample, { chunkSize: chunkTokens, chunkOverlap });
   const lengths = chunks.map((chunk) => chunk.content.length);
   const total = lengths.reduce((sum, length) => sum + length, 0);
   return {
@@ -405,17 +364,12 @@ export function previewChunks(
 }
 
 const DUPLICATE_NAME_MAX = 120;
-
 const DUPLICATE_SLUG_MAX = 64;
-
-const DUPLICATE_SLUG_SUFFIX = '-copy';
-
-function slugWithSuffix(sourceSlug: string, suffix: string): string {
-  return `${sourceSlug.slice(0, DUPLICATE_SLUG_MAX - suffix.length)}${suffix}`;
-}
+const slugWithSuffix = (sourceSlug: string, suffix: string) =>
+  `${sourceSlug.slice(0, DUPLICATE_SLUG_MAX - suffix.length)}${suffix}`;
 
 async function availableCopySlug(deps: KnowledgeDeps, sourceSlug: string): Promise<string> {
-  const preferred = slugWithSuffix(sourceSlug, DUPLICATE_SLUG_SUFFIX);
+  const preferred = slugWithSuffix(sourceSlug, '-copy');
   if (!(await repo.knowledge.baseSlugExists(deps.db, preferred))) return preferred;
   for (let index = 2; ; index += 1) {
     const candidate = slugWithSuffix(sourceSlug, `-${index}`);

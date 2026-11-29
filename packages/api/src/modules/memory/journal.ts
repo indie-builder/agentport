@@ -2,11 +2,20 @@ import { constants } from 'node:fs';
 import { chmod, lstat, open, readdir, rename, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fail, sha256Hex } from '@agentport/core';
-import { hasErrorCode, type MemoryReviewTarget, memoryFileNameSchema } from '@agentport/shared';
+import { hasErrorCode, type MemoryContentSnapshot, memoryFileNameSchema } from '@agentport/shared';
 import { z } from 'zod';
-import { withMemoryJournalDir } from './memory-files.js';
+import type { AgentMemoryTarget } from './ledger.js';
+import {
+  deleteMemoryFile,
+  readMemoryFileBytes,
+  restoreMemoryFile,
+  withMemoryJournalDir,
+  writeMemoryFile,
+} from './memory-files.js';
 
-export type AgentMemoryTarget = Extract<MemoryReviewTarget, { kind: 'agent_memory' }>;
+export interface MemoryWriteLogger {
+  warn(obj: unknown, msg?: string): void;
+}
 
 const MAX_JOURNAL_BYTES = 512 * 1024;
 const operationIdPattern = /^[A-Za-z0-9_-]{1,128}$/;
@@ -41,6 +50,18 @@ export type MemoryJournalEntry = z.infer<typeof journalSchema>;
 
 export function bufferSha256(content: Buffer | null): string | null {
   return content === null ? null : sha256Hex(content);
+}
+
+export function fileContent(
+  target: AgentMemoryTarget,
+  snapshot: MemoryContentSnapshot,
+  name: string,
+): string | null {
+  return name === target.name ? snapshot.content : (snapshot.index?.content ?? null);
+}
+
+export function contentBytes(content: string | null): Buffer | null {
+  return content === null ? null : Buffer.from(content, 'utf8');
 }
 
 function journalName(operationId: string): string {
@@ -150,5 +171,108 @@ export async function deleteMemoryJournal(
     });
   } catch (error) {
     if (!hasErrorCode(error, 'ENOENT')) throw error;
+  }
+}
+
+export async function discardJournalQuietly(
+  workspacesDir: string,
+  slug: string,
+  operationId: string,
+  logger?: MemoryWriteLogger,
+): Promise<void> {
+  try {
+    await deleteMemoryJournal(workspacesDir, slug, operationId);
+  } catch (error) {
+    logger?.warn({ err: error }, 'failed to remove memory write journal');
+  }
+}
+
+export async function currentFileHashes(
+  workspacesDir: string,
+  slug: string,
+  entry: MemoryJournalEntry,
+): Promise<Map<string, string | null>> {
+  const entries = await Promise.all(
+    entry.files.map(
+      async (file) =>
+        [
+          file.name,
+          bufferSha256(await readMemoryFileBytes(workspacesDir, slug, file.name)),
+        ] as const,
+    ),
+  );
+  return new Map(entries);
+}
+
+export async function restoreJournalFiles(
+  workspacesDir: string,
+  slug: string,
+  entry: MemoryJournalEntry,
+): Promise<void> {
+  for (const file of entry.files) {
+    const bytes = file.beforeBase64 === null ? null : Buffer.from(file.beforeBase64, 'base64');
+    if (bytes === null) await deleteMemoryFile(workspacesDir, slug, file.name);
+    else await restoreMemoryFile(workspacesDir, slug, file.name, bytes);
+  }
+  const restored = await currentFileHashes(workspacesDir, slug, entry);
+  for (const file of entry.files) {
+    if ((restored.get(file.name) ?? null) !== file.beforeSha256) {
+      throw new Error('memory write journal restore did not restore the baseline bytes');
+    }
+  }
+}
+
+export async function commitWithMemoryJournal<R>(options: {
+  workspacesDir: string;
+  slug: string;
+  operation: MemoryJournalEntry['operation'];
+  operationId: string;
+  businessId: string;
+  target: AgentMemoryTarget;
+  ordered: string[];
+  after: MemoryContentSnapshot;
+  logger?: MemoryWriteLogger;
+  commit: () => Promise<R>;
+}): Promise<R> {
+  const { workspacesDir, slug, operation, operationId, target, ordered, after, logger } = options;
+  const entry: MemoryJournalEntry = {
+    operation,
+    operationId,
+    businessId: options.businessId,
+    target,
+    files: await Promise.all(
+      ordered.map(async (name) => {
+        const beforeBytes = await readMemoryFileBytes(workspacesDir, slug, name);
+        const afterBytes = contentBytes(fileContent(target, after, name));
+        return {
+          name,
+          beforeSha256: bufferSha256(beforeBytes),
+          afterSha256: bufferSha256(afterBytes),
+          beforeBase64: beforeBytes?.toString('base64') ?? null,
+        };
+      }),
+    ),
+  };
+  await writeMemoryJournal(workspacesDir, slug, entry);
+  try {
+    for (const name of ordered) {
+      const content = fileContent(target, after, name);
+      if (content === null) await deleteMemoryFile(workspacesDir, slug, name);
+      else await writeMemoryFile(workspacesDir, slug, name, content);
+    }
+    const result = await options.commit();
+    await discardJournalQuietly(workspacesDir, slug, operationId, logger);
+    return result;
+  } catch (error) {
+    try {
+      await restoreJournalFiles(workspacesDir, slug, entry);
+      await discardJournalQuietly(workspacesDir, slug, operationId, logger);
+    } catch (restoreError) {
+      throw new AggregateError(
+        [error, restoreError],
+        'memory write failed and the original files could not be restored; journal kept',
+      );
+    }
+    throw error;
   }
 }

@@ -2,54 +2,81 @@ import { pluginsContract } from '@agentport/contract/plugins';
 import { fail, NOT_FOUND_MESSAGES } from '@agentport/core';
 import { repo as pluginRepo } from '@agentport/db';
 import type {
-  NativeInstalledPlugin,
+  NativePluginAction,
   PermissionId,
   PluginWithAgentCount,
   ResourceAccessLevel,
 } from '@agentport/shared';
 import { implement } from '@orpc/server';
-import { authorizeResourceAccess, requireUser, resourceAccessFilter } from '../../http/access.js';
+import { requireUser, resourceAccessFilter } from '../../http/access.js';
 import { actorOf, type RequestContext } from '../../http/context.js';
 import { isPgCode } from '../../http/errors.js';
-import { requireCursorPage } from '../../http/pagination.js';
+import { loadAuthorizedResource, loadOrNotFound, mapCursorPage } from '../../http/route-helpers.js';
 import { pluginFiles, toApi } from './api.js';
 import { runNativePluginAction } from './native.js';
-import { adoptNativePlugin, reusedPlugin } from './use-cases.js';
+import { adoptNativePlugin, authorizePlugin, reusedPlugin } from './use-cases.js';
 
 const repo = pluginRepo.plugins;
-async function requirePlugin(
+
+function requirePlugin(
   context: RequestContext,
   id: string,
   permissionId: PermissionId,
   level: ResourceAccessLevel,
 ) {
-  const row = await repo.getPlugin(context.db, id);
-  if (!row) return fail('NOT_FOUND', NOT_FOUND_MESSAGES.plugin);
-  await authorizeResourceAccess(
+  return loadAuthorizedResource({
     context,
+    load: () => repo.getPlugin(context.db, id),
     permissionId,
-    { kind: 'plugin', resourceId: row.id, ownerBusinessId: row.ownerBusinessId, level },
-    NOT_FOUND_MESSAGES.plugin,
-  );
-  return row;
+    kind: 'plugin',
+    level,
+    resource: 'plugin',
+  });
 }
-function nativeFailure(error: string) {
+
+function auditPlugin(context: RequestContext, action: string, target: string, input?: unknown) {
+  return pluginRepo.audit.writeAudit(context.db, context.log, {
+    actor: actorOf(context),
+    action,
+    target,
+    ...(input === undefined ? {} : { input }),
+    status: 'ok',
+    requestId: context.requestId,
+  });
+}
+
+function nativeFailure(error: string): never {
   const unavailable = /无法启动|沙盒|安装缓存|docker|Docker|镜像|worker/i.test(error);
   return fail(unavailable ? 'SERVICE_UNAVAILABLE' : 'INVALID_INPUT', error);
 }
-function nameOfPluginId(pluginId: string): string {
-  return pluginId.split('@')[0] ?? pluginId;
-}
 
-function adoptDeps(context: RequestContext) {
-  return {
-    context,
-    db: context.db,
-    log: context.log,
-    actor: actorOf(context),
-    ownerBusinessId: requireUser(context).businessId,
-    requestId: context.requestId,
-  };
+async function fetchAndAdoptNativePlugin(
+  context: RequestContext,
+  action: Extract<NativePluginAction, { action: 'install' | 'read' }>,
+  slug: string | undefined,
+  auditAction: string,
+  missingFilesMessage: string,
+) {
+  const output = await runNativePluginAction(context.config.REDIS_URL, context.log, action);
+  if (!output.ok) return nativeFailure(output.error);
+  if (!('files' in output)) return fail('UPSTREAM_FAILED', missingFilesMessage);
+  const body = await adoptNativePlugin(
+    {
+      context,
+      db: context.db,
+      log: context.log,
+      actor: actorOf(context),
+      ownerBusinessId: requireUser(context).businessId,
+      requestId: context.requestId,
+    },
+    {
+      slug: slug ?? output.plugin.pluginId.split('@')[0] ?? output.plugin.pluginId,
+      pluginId: output.plugin.pluginId,
+      files: output.files,
+      action: auditAction,
+    },
+  );
+  return { status: body.reused ? (200 as const) : (201 as const), body };
 }
 
 const os = implement(pluginsContract).$context<RequestContext>();
@@ -57,16 +84,10 @@ export const pluginsRouter = os.router({
   list: os.list.handler(async ({ context, input: routeInput }) => {
     const access = await resourceAccessFilter(context, 'plugins.read', 'plugin', 'read');
     const { cursor, limit } = routeInput.query;
-    const page = requireCursorPage(await repo.listPlugins(context.db, { access, limit, cursor }));
-    return {
-      items: page.items.map(
-        (row): PluginWithAgentCount => ({
-          ...toApi(row, []),
-          agentCount: row.agentCount,
-        }),
-      ),
-      nextCursor: page.nextCursor,
-    };
+    return mapCursorPage(
+      await repo.listPlugins(context.db, { access, limit, cursor }),
+      (row): PluginWithAgentCount => ({ ...toApi(row, []), agentCount: row.agentCount }),
+    );
   }),
   native: os.native.handler(async ({ context }) => {
     const output = await runNativePluginAction(context.config.REDIS_URL, context.log, {
@@ -80,127 +101,74 @@ export const pluginsRouter = os.router({
       context.db,
       output.installed.map((plugin) => plugin.pluginId),
     );
-    const installed: Array<
-      NativeInstalledPlugin & {
-        imported: boolean;
-      }
-    > = output.installed.map((plugin) => ({
-      ...plugin,
-      imported: importedSourceIds.has(plugin.pluginId),
-    }));
-    return { installed };
+    return {
+      installed: output.installed.map((plugin) => ({
+        ...plugin,
+        imported: importedSourceIds.has(plugin.pluginId),
+      })),
+    };
   }),
-  install: os.install.handler(async ({ context, input: routeInput }) => {
+  install: os.install.handler(({ context, input: routeInput }) => {
     const { marketplace, plugin, slug } = routeInput.body;
-    const output = await runNativePluginAction(context.config.REDIS_URL, context.log, {
-      action: 'install',
-      marketplace,
-      plugin,
-    });
-    if (!output.ok) return nativeFailure(output.error);
-    if (!('files' in output)) {
-      return fail('UPSTREAM_FAILED', '安装器没有返回插件文件，请稍后重试');
-    }
-    const body = await adoptNativePlugin(adoptDeps(context), {
-      slug: slug ?? nameOfPluginId(output.plugin.pluginId),
-      pluginId: output.plugin.pluginId,
-      files: output.files,
-      action: 'plugin.installed',
-    });
-    return { status: body.reused ? 200 : 201, body };
+    return fetchAndAdoptNativePlugin(
+      context,
+      { action: 'install', marketplace, plugin },
+      slug,
+      'plugin.installed',
+      '安装器没有返回插件文件，请稍后重试',
+    );
   }),
   importNative: os.importNative.handler(async ({ context, input: routeInput }) => {
     const { pluginId, slug } = routeInput.body;
     const existing = await repo.getPluginBySourceId(context.db, pluginId);
     if (existing) {
-      await authorizeResourceAccess(
-        context,
-        'plugins.read',
-        {
-          kind: 'plugin',
-          resourceId: existing.id,
-          ownerBusinessId: existing.ownerBusinessId,
-          level: 'read',
-        },
-        NOT_FOUND_MESSAGES.plugin,
-      );
-      return { status: 200, body: await reusedPlugin(context.db, existing) };
+      await authorizePlugin(context, existing, 'plugins.read', 'read');
+      return { status: 200 as const, body: await reusedPlugin(context.db, existing) };
     }
-    const output = await runNativePluginAction(context.config.REDIS_URL, context.log, {
-      action: 'read',
-      pluginId,
-    });
-    if (!output.ok) return nativeFailure(output.error);
-    if (!('files' in output)) {
-      return fail('UPSTREAM_FAILED', '读取器没有返回插件文件，请稍后重试');
-    }
-    const body = await adoptNativePlugin(adoptDeps(context), {
-      slug: slug ?? nameOfPluginId(output.plugin.pluginId),
-      pluginId: output.plugin.pluginId,
-      files: output.files,
-      action: 'plugin.adopted',
-    });
-    return { status: body.reused ? 200 : 201, body };
+    return fetchAndAdoptNativePlugin(
+      context,
+      { action: 'read', pluginId },
+      slug,
+      'plugin.adopted',
+      '读取器没有返回插件文件，请稍后重试',
+    );
   }),
   get: os.get.handler(async ({ context, input: routeInput }) => {
     const { id } = routeInput.params;
     await requirePlugin(context, id, 'plugins.read', 'read');
-    const row = await repo.getPluginWithAgentCount(context.db, id);
-    if (row === null) return fail('NOT_FOUND', NOT_FOUND_MESSAGES.plugin);
-    const files = await pluginFiles(context.db, row.id);
-    return { ...toApi(row, files), agentCount: row.agentCount };
+    const row = loadOrNotFound(await repo.getPluginWithAgentCount(context.db, id), 'plugin');
+    return { ...toApi(row, await pluginFiles(context.db, row.id)), agentCount: row.agentCount };
   }),
   update: os.update.handler(async ({ context, input: routeInput }) => {
     await requirePlugin(context, routeInput.params.id, 'plugins.update', 'manage');
     const { expectedUpdatedAt, ...patch } = routeInput.body;
     try {
-      const row = await repo.updatePluginMeta(
-        context.db,
-        routeInput.params.id,
-        {
-          ...(patch.name === undefined ? {} : { name: patch.name }),
-          ...(patch.description === undefined ? {} : { description: patch.description }),
-          ...(patch.version === undefined ? {} : { version: patch.version }),
-        },
-        expectedUpdatedAt === undefined ? undefined : new Date(expectedUpdatedAt),
+      const row = loadOrNotFound(
+        await repo.updatePluginMeta(
+          context.db,
+          routeInput.params.id,
+          {
+            ...(patch.name === undefined ? {} : { name: patch.name }),
+            ...(patch.description === undefined ? {} : { description: patch.description }),
+            ...(patch.version === undefined ? {} : { version: patch.version }),
+          },
+          expectedUpdatedAt === undefined ? undefined : new Date(expectedUpdatedAt),
+        ),
+        'plugin',
       );
-      if (row === null) return fail('NOT_FOUND', NOT_FOUND_MESSAGES.plugin);
-      await pluginRepo.audit.writeAudit(context.db, context.log, {
-        actor: actorOf(context),
-        action: 'plugin.updated',
-        target: row.id,
-        input: patch,
-        status: 'ok',
-        requestId: context.requestId,
-      });
-      const files = await repo.listPluginFiles(context.db, row.id);
-      return toApi(
-        row,
-        files.map((file) => ({
-          path: file.path,
-          content: file.content,
-          executable: file.executable,
-        })),
-      );
+      await auditPlugin(context, 'plugin.updated', row.id, patch);
+      return toApi(row, await pluginFiles(context.db, row.id));
     } catch (err) {
-      if (isPgCode(err, '23505')) {
-        return fail('CONFLICT', '插件名或版本与已有插件冲突');
-      }
+      if (isPgCode(err, '23505')) return fail('CONFLICT', '插件名或版本与已有插件冲突');
       throw err;
     }
   }),
   delete: os.delete.handler(async ({ context, input: routeInput }) => {
     await requirePlugin(context, routeInput.params.id, 'plugins.delete', 'manage');
-    const deleted = await repo.deletePlugin(context.db, routeInput.params.id);
-    if (!deleted) return fail('NOT_FOUND', NOT_FOUND_MESSAGES.plugin);
-    await pluginRepo.audit.writeAudit(context.db, context.log, {
-      actor: actorOf(context),
-      action: 'plugin.deleted',
-      target: routeInput.params.id,
-      input: {},
-      status: 'ok',
-      requestId: context.requestId,
-    });
+    if (!(await repo.deletePlugin(context.db, routeInput.params.id))) {
+      return fail('NOT_FOUND', NOT_FOUND_MESSAGES.plugin);
+    }
+    await auditPlugin(context, 'plugin.deleted', routeInput.params.id, {});
     return undefined;
   }),
 });

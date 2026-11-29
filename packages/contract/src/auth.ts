@@ -1,26 +1,6 @@
-import {
-  accessScopeSchema,
-  accountCreateSchema,
-  accountPasswordSchema,
-  accountRolesSchema,
-  accountSchema,
-  accountStatusSchema,
-  accountUpdateSchema,
-  authMeSchema,
-  businessIdSchema,
-  changeOwnPasswordSchema,
-  listQuerySchema,
-  offsetPageSchema,
-  permissionIdSchema,
-  personalProfileSchema,
-  personalSessionListSchema,
-  roleMatrixInputSchema,
-  roleMatrixSchema,
-  updatePersonalProfileInputSchema,
-} from '@agentport/shared';
+import * as s from '@agentport/shared';
 import { z } from 'zod';
-import { contractProcedure } from './base.js';
-import { domainErrors } from './errors.js';
+import { authed, get, okOutput, post, pub, put, reqId, scope } from './base.js';
 
 export const loginBodySchema = z.object({
   username: z
@@ -33,122 +13,75 @@ export const loginBodySchema = z.object({
     .max(128, '密码不能超过 128 个字符'),
 });
 
-const accountParams = z.object({ businessId: businessIdSchema });
-const accountListQuerySchema = listQuerySchema.extend({
-  status: accountStatusSchema.optional(),
-  roleId: z.string().min(1).optional(),
+const accountParams = z.object({ businessId: s.businessIdSchema });
+const accountListQuerySchema = s.listQuerySchema.extend({
+  status: s.accountStatusSchema.optional(),
+  roleId: reqId.optional(),
 });
-const sessionParams = z.object({ id: z.string().min(1).max(200) });
-const okSchema = z.object({ ok: z.literal(true) });
 
 export const authNativeContract = {
-  login: contractProcedure
-    .meta({ access: { kind: 'public', reason: 'login' }, rateLimit: 10 })
-    .route({ method: 'POST', path: '/auth/login' })
-    .input(z.object({ body: loginBodySchema }))
-    .output(okSchema),
-  logout: contractProcedure
-    .meta({ access: { kind: 'public', reason: 'logout' } })
-    .route({ method: 'POST', path: '/auth/logout' })
-    .output(okSchema),
+  login: post('/auth/login', pub('login'), okOutput, { rateLimit: 10, body: loginBodySchema }),
+  logout: post('/auth/logout', pub('logout'), okOutput),
 };
-const readAccounts = contractProcedure.meta({
-  access: { kind: 'permission', permissionId: 'accounts.read' },
-});
-const manageAccounts = contractProcedure.meta({
-  access: { kind: 'permission', permissionId: 'accounts.manage' },
-});
-const readRoles = contractProcedure.meta({
-  access: { kind: 'permission', permissionId: 'roles.read' },
-});
-const manageRoles = contractProcedure.meta({
-  access: { kind: 'permission', permissionId: 'roles.manage' },
-});
+
+const me = scope({ prefix: '/me' }).access(authed);
+const accounts = scope({ prefix: '/accounts' });
+const accountItem = accounts.with({ prefix: '/{businessId}', params: accountParams });
+const manageAcc = accountItem.access('accounts.manage');
+const manageAccC = accountItem.with({ errors: ['CONFLICT'] }).access('accounts.manage');
 
 export const authContract = {
-  me: contractProcedure
-    .meta({ access: { kind: 'public', reason: 'auth status' } })
-    .route({ method: 'GET', path: '/auth/me' })
-    .output(authMeSchema),
-  changePassword: contractProcedure
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'POST', path: '/auth/change-password' })
-    .input(z.object({ body: changeOwnPasswordSchema }))
-    .output(okSchema),
-  profile: contractProcedure
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'PATCH', path: '/me/profile' })
-    .input(z.object({ body: updatePersonalProfileInputSchema }))
-    .output(personalProfileSchema),
-  sessions: contractProcedure
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'GET', path: '/me/sessions' })
-    .output(personalSessionListSchema),
-  revokeSession: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .meta({ access: { kind: 'authenticated' } })
-    .route({ method: 'DELETE', path: '/me/sessions/{id}', successStatus: 204 })
-    .input(z.object({ params: sessionParams }))
-    .output(z.void()),
+  me: get('/auth/me', pub('auth status'), s.authMeSchema),
+  changePassword: post('/auth/change-password', authed, okOutput, {
+    body: s.changeOwnPasswordSchema,
+  }),
+  profile: me.patch('/profile', s.personalProfileSchema, {
+    body: s.updatePersonalProfileInputSchema,
+  }),
+  sessions: me.get('/sessions', s.personalSessionListSchema),
+  revokeSession: me.delVoid('/sessions/{id}', {
+    errors: ['CONFLICT'],
+    params: z.object({ id: z.string().min(1).max(200) }),
+  }),
   accounts: {
-    list: readAccounts
-      .route({ method: 'GET', path: '/accounts' })
-      .input(z.object({ query: accountListQuerySchema }))
-      .output(offsetPageSchema(accountSchema)),
-    create: manageAccounts
-      .errors(domainErrors('CONFLICT'))
-      .route({ method: 'POST', path: '/accounts', successStatus: 201 })
-      .input(z.object({ body: accountCreateSchema }))
-      .output(accountSchema),
-    status: manageAccounts
-      .errors(domainErrors('CONFLICT'))
-      .route({ method: 'PATCH', path: '/accounts/{businessId}/status' })
-      .input(
-        z.object({
-          params: accountParams,
-          body: z.object({ status: accountStatusSchema }).strict(),
-        }),
-      )
-      .output(accountSchema),
-    update: manageAccounts
-      .errors(domainErrors('CONFLICT'))
-      .route({ method: 'PATCH', path: '/accounts/{businessId}' })
-      .input(z.object({ params: accountParams, body: accountUpdateSchema }))
-      .output(accountSchema),
-    password: manageAccounts
-      .route({ method: 'POST', path: '/accounts/{businessId}/password' })
-      .input(z.object({ params: accountParams, body: accountPasswordSchema }))
-      .output(okSchema),
-    delete: manageAccounts
-      .errors(domainErrors('CONFLICT'))
-      .route({ method: 'DELETE', path: '/accounts/{businessId}' })
-      .input(z.object({ params: accountParams }))
-      .output(okSchema),
-    roles: manageRoles
-      .errors(domainErrors('CONFLICT'))
-      .route({ method: 'PUT', path: '/accounts/{businessId}/roles' })
-      .input(z.object({ params: accountParams, body: accountRolesSchema }))
-      .output(okSchema),
+    list: accounts.get('', 'accounts.read', s.offsetPageSchema(s.accountSchema), {
+      query: accountListQuerySchema,
+    }),
+    create: accounts.created('', 'accounts.manage', s.accountSchema, {
+      errors: ['CONFLICT'],
+      body: s.accountCreateSchema,
+    }),
+    status: manageAccC.patch('/status', s.accountSchema, {
+      body: z.object({ status: s.accountStatusSchema }).strict(),
+    }),
+    update: manageAccC.patch('', s.accountSchema, { body: s.accountUpdateSchema }),
+    password: manageAcc.post('/password', okOutput, { body: s.accountPasswordSchema }),
+    delete: manageAccC.del('', okOutput),
+    roles: accountItem.put('/roles', 'roles.manage', okOutput, {
+      errors: ['CONFLICT'],
+      body: s.accountRolesSchema,
+    }),
   },
   roles: {
-    list: readRoles.route({ method: 'GET', path: '/roles' }).output(roleMatrixSchema),
-    replace: manageRoles
-      .errors(domainErrors('CONFLICT'))
-      .route({ method: 'PUT', path: '/roles' })
-      .input(z.object({ body: roleMatrixInputSchema }))
-      .output(roleMatrixSchema),
+    list: get('/roles', 'roles.read', s.roleMatrixSchema),
+    replace: put('/roles', 'roles.manage', s.roleMatrixSchema, {
+      errors: ['CONFLICT'],
+      body: s.roleMatrixInputSchema,
+    }),
   },
-  permissions: readRoles.route({ method: 'GET', path: '/permissions' }).output(
+  permissions: get(
+    '/permissions',
+    'roles.read',
     z.object({
       permissions: z.array(
         z.object({
-          id: permissionIdSchema,
+          id: s.permissionIdSchema,
           label: z.string(),
           treePath: z.array(z.string()),
-          scopes: z.array(accessScopeSchema),
+          scopes: z.array(s.accessScopeSchema),
         }),
       ),
-      scopes: z.array(z.object({ id: accessScopeSchema, label: z.string() })),
+      scopes: z.array(z.object({ id: s.accessScopeSchema, label: z.string() })),
     }),
   ),
 };

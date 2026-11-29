@@ -1,31 +1,11 @@
-import {
-  idParams,
-  notificationListQuerySchema,
-  notificationListSchema,
-  notificationUnreadCountSchema,
-} from '@agentport/shared';
-import { z } from 'zod';
-import { contractProcedure } from './base.js';
+import * as s from '@agentport/shared';
+import { authed, emptyInput, scope } from './base.js';
+
+const notif = scope({ prefix: '/notifications' }).access(authed);
 
 export const notificationsContract = {
-  list: contractProcedure
-    .route({ method: 'GET', path: '/notifications' })
-    .input(z.object({ query: notificationListQuerySchema }))
-    .output(notificationListSchema)
-    .meta({ access: { kind: 'authenticated' } }),
-  unreadCount: contractProcedure
-    .route({ method: 'GET', path: '/notifications/unread-count' })
-    .input(z.object({}))
-    .output(notificationUnreadCountSchema)
-    .meta({ access: { kind: 'authenticated' } }),
-  markRead: contractProcedure
-    .route({ method: 'POST', path: '/notifications/{id}/read' })
-    .input(z.object({ params: idParams }))
-    .output(notificationUnreadCountSchema)
-    .meta({ access: { kind: 'authenticated' } }),
-  markAllRead: contractProcedure
-    .route({ method: 'POST', path: '/notifications/read-all' })
-    .input(z.object({}))
-    .output(notificationUnreadCountSchema)
-    .meta({ access: { kind: 'authenticated' } }),
+  list: notif.get('', s.notificationListSchema, { query: s.notificationListQuerySchema }),
+  unreadCount: notif.get('/unread-count', s.notificationUnreadCountSchema, { input: emptyInput }),
+  markRead: notif.post('/{id}/read', s.notificationUnreadCountSchema, { params: s.idParams }),
+  markAllRead: notif.post('/read-all', s.notificationUnreadCountSchema, { input: emptyInput }),
 };

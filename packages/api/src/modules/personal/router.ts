@@ -6,7 +6,7 @@ import { implement } from '@orpc/server';
 import { requireUser } from '../../http/access.js';
 import type { RequestContext } from '../../http/context.js';
 import { cursorOption, requireCursorPage } from '../../http/pagination.js';
-import { toIso } from '../../lib/iso.js';
+import { mapCursorPage, serializeDates } from '../../http/route-helpers.js';
 import { SHARE_MISSING_MESSAGE } from '../../lib/outputs.js';
 import { auditShareRevoked, toOutputShare } from '../output-shares/shared.js';
 import { collectPersonalOutputs } from '../search/outputs.js';
@@ -73,7 +73,7 @@ export const personalRouter = os.router({
   runs: os.runs.handler(async ({ input, context }) => {
     const now = new Date();
     const { days, agentId, status, trigger, cursor, limit } = input.query;
-    const page = requireCursorPage(
+    const page = mapCursorPage(
       await repo.runs.listPersonalRuns(context.db, {
         businessId: requireUser(context).businessId,
         since: utcWindowStart(days, now),
@@ -84,18 +84,10 @@ export const personalRouter = os.router({
         ...cursorOption(cursor),
         limit,
       }),
+      serializeDates,
     );
-
     context.responseHeaders.set('cache-control', 'no-store');
-    return {
-      items: page.items.map((row) => ({
-        ...row,
-        startedAt: toIso(row.startedAt),
-        endedAt: toIso(row.endedAt),
-        createdAt: row.createdAt.toISOString(),
-      })),
-      nextCursor: page.nextCursor,
-    };
+    return page;
   }),
 
   exportRuns: os.exportRuns.handler(async ({ input, context }) => {
@@ -113,12 +105,7 @@ export const personalRouter = os.router({
     return {
       format: 'agentport/personal-usage@1',
       exportedAt: now.toISOString(),
-      items: items.map((row) => ({
-        ...row,
-        startedAt: toIso(row.startedAt),
-        endedAt: toIso(row.endedAt),
-        createdAt: row.createdAt.toISOString(),
-      })),
+      items: items.map(serializeDates),
       truncated,
     };
   }),
@@ -134,26 +121,19 @@ export const personalRouter = os.router({
 
   conversations: os.conversations.handler(async ({ input, context }) => {
     const { agentId, limit, cursor } = input.query;
-    const page = requireCursorPage(
+    const page = mapCursorPage(
       await repo.chat.listConversations(context.db, {
         ...(agentId === undefined ? {} : { agentId }),
         ...cursorOption(cursor),
         limit,
         access: { businessId: requireUser(context).businessId, scopes: ['own_data'] },
       }),
+      (row) => ({
+        ...serializeDates(row),
+        lastMessage: row.lastMessage === null ? null : serializeDates(row.lastMessage),
+      }),
     );
     context.responseHeaders.set('cache-control', 'no-store');
-    return {
-      items: page.items.map((row) => ({
-        ...row,
-        createdAt: row.createdAt.toISOString(),
-        updatedAt: row.updatedAt.toISOString(),
-        lastMessage:
-          row.lastMessage === null
-            ? null
-            : { ...row.lastMessage, createdAt: row.lastMessage.createdAt.toISOString() },
-      })),
-      nextCursor: page.nextCursor,
-    };
+    return page;
   }),
 });

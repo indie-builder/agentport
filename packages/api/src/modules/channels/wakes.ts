@@ -8,6 +8,7 @@ import {
 import { type Database, repo } from '@agentport/db';
 import {
   type AgentRunJob,
+  type ErrorCode,
   errorText,
   isTextAttachment,
   runEnqueueOptions,
@@ -27,15 +28,21 @@ const WAKE_MIN_AGE_MS = 5_000;
 const WAKE_LEASE_MS = 120_000;
 const WAKE_BATCH = 20;
 const WAKE_MAX_ATTEMPTS = 5;
-
 const WAKE_STOP_TIMEOUT_MS = 5_000;
 
-const LANE_BUSY_NOTICE = '当前智能体正在处理上一轮消息，本条已保存；请等它结束后再 @ 继续。';
 const WAKE_FAILED_NOTICE = '智能体启动失败，请重新 @ 该智能体。';
 const AGENT_GONE_NOTICE = '该智能体已不在频道内，本条消息未执行。';
 const BINDING_INACTIVE_NOTICE = '该智能体在频道内已断开，本条消息未执行。';
-const AGENT_DISABLED_NOTICE = '该智能体已停用、归档或删除，本条消息未执行。';
-const AGENT_BUDGET_EXCEEDED_NOTICE = '该智能体本月预算已用尽，本条消息未执行。';
+const WAKE_ERROR_NOTICE: Partial<Record<ErrorCode, string | null>> = {
+  CONTENT_BLOCKED: null,
+  BUDGET_EXCEEDED: null,
+  CONTENT_APPROVAL_REQUIRED:
+    '消息需要外发审批，未发送给智能体。审批通过后请重新发送相同内容并 @ 智能体。',
+  CONFLICT: '当前智能体正在处理上一轮消息，本条已保存；请等它结束后再 @ 继续。',
+  AGENT_DISABLED: '该智能体已停用、归档或删除，本条消息未执行。',
+  AGENT_BUDGET_EXCEEDED: '该智能体本月预算已用尽，本条消息未执行。',
+  NOT_FOUND: AGENT_GONE_NOTICE,
+};
 
 type WakeContext = {
   db: Database;
@@ -44,179 +51,125 @@ type WakeContext = {
   workspacesDir: string;
   anthropicBaseUrl: string | undefined;
 };
-
+type WakeRow = repo.channelWakes.ChannelWakeRow;
 type WakeMessage = NonNullable<Awaited<ReturnType<typeof channelWakeRepo.getChannelWakeMessage>>>;
-
 type WakeDispatchResult = { enqueued: number; skipped: number; retried: number; failed: number };
 type WakeOutcome = keyof WakeDispatchResult;
 
-function retryAt(attempts: number): Date {
-  return new Date(Date.now() + Math.min(5_000 * 2 ** (attempts - 1), 300_000));
-}
+const claimKey = (wake: WakeRow) => ({ id: wake.id, claimedAt: wake.claimedAt as Date });
+const retryAt = (attempts: number) =>
+  new Date(Date.now() + Math.min(5_000 * 2 ** (attempts - 1), 300_000));
 
 async function postNotice(
   context: WakeContext,
   target: { channelId: string; agentId: string },
   body: string,
-): Promise<void> {
+) {
   try {
-    const notice = await channelRepo.postSystemMessage(context.db, {
-      channelId: target.channelId,
-      agentId: target.agentId,
-      body,
-    });
-    if (notice === null) return;
-    await publishChannelMessageSafely(
-      context.log,
-      target.channelId,
-      repo.channels.toChannelMessage(notice),
-    );
+    const notice = await channelRepo.postSystemMessage(context.db, { ...target, body });
+    if (notice !== null) {
+      await publishChannelMessageSafely(
+        context.log,
+        target.channelId,
+        channelRepo.toChannelMessage(notice),
+      );
+    }
   } catch (err) {
-    context.log.warn(
-      { err, channelId: target.channelId, agentId: target.agentId },
-      'channel wake notice failed',
-    );
+    context.log.warn({ err, ...target }, 'channel wake notice failed');
   }
 }
 
-async function skipWake(
-  context: WakeContext,
-  wake: repo.channelWakes.ChannelWakeRow,
-  notice: string,
-): Promise<'skipped'> {
-  const skipped = await channelWakeRepo.markChannelWakeSkipped(context.db, {
-    id: wake.id,
-    claimedAt: wake.claimedAt as Date,
-  });
-  if (skipped) await postNotice(context, wake, notice);
+async function skipWake(context: WakeContext, wake: WakeRow, notice?: string): Promise<'skipped'> {
+  if (
+    (await channelWakeRepo.markChannelWakeSkipped(context.db, claimKey(wake))) &&
+    notice !== undefined
+  ) {
+    await postNotice(context, wake, notice);
+  }
   return 'skipped';
 }
 
-async function handleEnqueueFailure(
-  context: WakeContext,
-  wake: repo.channelWakes.ChannelWakeRow,
-  runId: string,
-  err: unknown,
-): Promise<WakeOutcome> {
-  if (wake.attempts >= WAKE_MAX_ATTEMPTS) {
-    await cleanupQueuedRunEnqueue(
-      context.db,
-      context.log,
-      runId,
-      'channel wake queued run cleanup failed',
-      { wakeId: wake.id },
-    );
-    const failed = await channelWakeRepo.markChannelWakeFailed(context.db, {
-      id: wake.id,
-      claimedAt: wake.claimedAt as Date,
-      lastError: errorText(err),
-    });
-    if (failed) await postNotice(context, wake, WAKE_FAILED_NOTICE);
-    return 'failed';
-  }
+async function retryWake(context: WakeContext, wake: WakeRow, err: unknown): Promise<'retried'> {
   await channelWakeRepo.markChannelWakeRetry(context.db, {
-    id: wake.id,
-    claimedAt: wake.claimedAt as Date,
+    ...claimKey(wake),
     lastError: errorText(err),
     nextAttemptAt: retryAt(wake.attempts),
   });
   return 'retried';
 }
 
-async function copyMessageAttachments(
+async function failWake(
   context: WakeContext,
-  wake: repo.channelWakes.ChannelWakeRow,
-  message: WakeMessage,
-  agentSlug: string,
-  conversationId: string,
-): Promise<void> {
-  if (message.attachments.length === 0) return;
-  await copyChannelAttachmentsToConversation({
-    root: context.workspacesDir,
-    channelId: wake.channelId,
-    messageId: wake.channelMessageId,
-    slug: agentSlug,
-    conversationId,
-    attachments: message.attachments,
-  });
+  wake: WakeRow,
+  runId: string | null,
+  lastError: string,
+): Promise<'failed'> {
+  if (runId !== null) {
+    await cleanupQueuedRunEnqueue(
+      context.db,
+      context.log,
+      runId,
+      'channel wake queued run cleanup failed',
+      {
+        wakeId: wake.id,
+      },
+    );
+  }
+  if (await channelWakeRepo.markChannelWakeFailed(context.db, { ...claimKey(wake), lastError })) {
+    await postNotice(context, wake, WAKE_FAILED_NOTICE);
+  }
+  return 'failed';
 }
 
-async function dispatchWake(
+async function deliverWakeRun(
   context: WakeContext,
-  wake: repo.channelWakes.ChannelWakeRow,
+  wake: WakeRow,
+  target: {
+    runId: string;
+    conversationId: string;
+    prompt: string;
+    agentSlug: string;
+    message: WakeMessage;
+  },
 ): Promise<WakeOutcome> {
-  const message = await channelWakeRepo.getChannelWakeMessage(context.db, wake.channelMessageId);
-  if (message === null || message.channelArchivedAt !== null || message.authorBusinessId === null) {
-    await channelWakeRepo.markChannelWakeSkipped(context.db, {
-      id: wake.id,
-      claimedAt: wake.claimedAt as Date,
-    });
-    return 'skipped';
-  }
-  if (wake.attempts > WAKE_MAX_ATTEMPTS) {
-    const run = await channelWakeRepo.findChannelRunByTrigger(context.db, {
-      channelId: wake.channelId,
-      channelMessageId: wake.channelMessageId,
-      agentId: wake.agentId,
-    });
-    if (run !== null && run.status === 'queued') {
-      await cleanupQueuedRunEnqueue(
-        context.db,
-        context.log,
-        run.id,
-        'channel wake queued run cleanup failed',
-        { wakeId: wake.id },
-      );
+  try {
+    if (target.message.attachments.length > 0) {
+      await copyChannelAttachmentsToConversation({
+        root: context.workspacesDir,
+        channelId: wake.channelId,
+        messageId: wake.channelMessageId,
+        slug: target.agentSlug,
+        conversationId: target.conversationId,
+        attachments: target.message.attachments,
+      });
     }
-    const failed = await channelWakeRepo.markChannelWakeFailed(context.db, {
-      id: wake.id,
-      claimedAt: wake.claimedAt as Date,
-      lastError: 'channel wake exceeded max attempts',
-    });
-    if (failed) await postNotice(context, wake, WAKE_FAILED_NOTICE);
-    return 'failed';
+    await context.queue.add(
+      'run',
+      {
+        runId: target.runId,
+        agentId: wake.agentId,
+        conversationId: target.conversationId,
+        prompt: target.prompt,
+      },
+      runEnqueueOptions(target.runId),
+    );
+  } catch (err) {
+    return wake.attempts >= WAKE_MAX_ATTEMPTS
+      ? failWake(context, wake, target.runId, errorText(err))
+      : retryWake(context, wake, err);
   }
-  const agent = await repo.agents.getAgent(context.db, wake.agentId);
-  if (!agent) return skipWake(context, wake, AGENT_GONE_NOTICE);
-  const existing = await channelWakeRepo.findChannelRunByTrigger(context.db, {
-    channelId: wake.channelId,
-    channelMessageId: wake.channelMessageId,
-    agentId: wake.agentId,
-  });
-  if (existing !== null) {
-    if (existing.status === 'queued') {
-      try {
-        await copyMessageAttachments(context, wake, message, agent.slug, existing.conversationId);
-      } catch (err) {
-        return handleEnqueueFailure(context, wake, existing.id, err);
-      }
-      try {
-        await context.queue.add(
-          'run',
-          {
-            runId: existing.id,
-            agentId: wake.agentId,
-            conversationId: existing.conversationId,
-            prompt: existing.prompt,
-          },
-          runEnqueueOptions(existing.id),
-        );
-      } catch (err) {
-        return handleEnqueueFailure(context, wake, existing.id, err);
-      }
-    }
-    await channelWakeRepo.markChannelWakeEnqueued(context.db, {
-      id: wake.id,
-      claimedAt: wake.claimedAt as Date,
-    });
-    return 'enqueued';
-  }
-  const binding = await channelWakeRepo.getChannelWakeBindingStatus(context.db, {
-    channelId: wake.channelId,
-    agentId: wake.agentId,
-  });
-  if (binding === null) return skipWake(context, wake, AGENT_GONE_NOTICE);
-  if (binding.status !== 'active') return skipWake(context, wake, BINDING_INACTIVE_NOTICE);
+  await channelWakeRepo.markChannelWakeEnqueued(context.db, claimKey(wake));
+  return 'enqueued';
+}
+
+async function admitAndDeliverWake(
+  context: WakeContext,
+  wake: WakeRow,
+  agent: NonNullable<Awaited<ReturnType<typeof repo.agents.getAgent>>>,
+  message: WakeMessage,
+  bindingConversationId: string | null,
+): Promise<WakeOutcome> {
+  const authorBusinessId = message.authorBusinessId as string;
   const activeRun = await channelWakeRepo.findActiveChannelRunForAgent(context.db, {
     channelId: wake.channelId,
     agentId: wake.agentId,
@@ -234,149 +187,147 @@ async function dispatchWake(
         return data.toString('utf8');
       }),
   );
-  let admitted: Awaited<ReturnType<typeof repo.chat.admitChatRun>>;
-  let prompt: string;
-  const authorBusinessId = message.authorBusinessId;
-  try {
-    const targetRunId = message.attachments.length === 0 ? activeRun?.id : undefined;
-    const checkPolicy = (runId: string | undefined) =>
-      enforceContentPolicy({
-        db: context.db,
-        log: context.log,
-        requestId: `channel-wake:${wake.id}`,
-        actor: authorBusinessId,
-        anthropicBaseUrl: context.anthropicBaseUrl,
-        agentId: wake.agentId,
-        origin: 'channel',
-        sourceKind: 'channel_message',
-        sourceId: wake.channelMessageId,
-        channelId: wake.channelId,
-        ...(runId !== undefined
-          ? { runId }
-          : binding.conversationId === null
-            ? {}
-            : { conversationId: binding.conversationId }),
-        texts: [message.body],
-        extraTexts: [...attachmentTexts, ...message.attachments.map(({ filename }) => filename)],
-        payload: ([body]) => ({
-          data: body,
-          binding: {
-            channelId: wake.channelId,
-            body,
-            submittedBodyHash: sha256Hex(message.body),
-            attachments: message.attachments.map(({ filename, sha256 }) => ({ filename, sha256 })),
-          },
-        }),
-      });
-    let policyDecision = await checkPolicy(targetRunId);
-    if (targetRunId !== undefined) {
-      const appended = await repo.runInstructions.createRunInstruction(context.db, {
-        runId: targetRunId,
-        channelMessageId: wake.channelMessageId,
-        body: policyDecision.payload,
-        createdBy: authorBusinessId,
-        fallbackDestination: providerRouteDestination(
-          envProviderDestination(context.anthropicBaseUrl),
-        ),
-        wake: { id: wake.id, claimedAt: wake.claimedAt as Date },
-        ...(policyDecision.approvalId === null
-          ? {}
-          : { consumePolicyApprovalId: policyDecision.approvalId }),
-      });
-      if (appended === 'enqueued') return 'enqueued';
-      if (appended === 'claim_lost') return 'skipped';
-      policyDecision = await checkPolicy(undefined);
-    }
-    prompt = policyDecision.payload;
-    const agentVersion = agent.publishedVersion;
-    admitted = await repo.chat.admitChatRun(context.db, {
+  const checkPolicy = (runId: string | undefined) => {
+    const scope =
+      runId !== undefined
+        ? { runId }
+        : bindingConversationId !== null
+          ? { conversationId: bindingConversationId }
+          : {};
+    return enforceContentPolicy({
+      db: context.db,
+      log: context.log,
+      requestId: `channel-wake:${wake.id}`,
+      actor: authorBusinessId,
+      anthropicBaseUrl: context.anthropicBaseUrl,
       agentId: wake.agentId,
-      message: prompt,
-      subject: { kind: 'user', businessId: message.authorBusinessId },
-      ...(agentVersion === null ? {} : { agentVersion }),
-      trigger: 'channel',
-      channel: {
-        channelId: wake.channelId,
-        channelMessageId: wake.channelMessageId,
-        filterContext:
-          policyDecision.approvalId === null ? policyDecision.filterChannelContext : () => null,
-      },
+      origin: 'channel',
+      sourceKind: 'channel_message',
+      sourceId: wake.channelMessageId,
+      channelId: wake.channelId,
+      ...scope,
+      texts: [message.body],
+      extraTexts: [...attachmentTexts, ...message.attachments.map(({ filename }) => filename)],
+      payload: ([body]) => ({
+        data: body,
+        binding: {
+          channelId: wake.channelId,
+          body,
+          submittedBodyHash: sha256Hex(message.body),
+          attachments: message.attachments.map(({ filename, sha256 }) => ({ filename, sha256 })),
+        },
+      }),
+    });
+  };
+  const targetRunId = message.attachments.length === 0 ? activeRun?.id : undefined;
+  let policyDecision = await checkPolicy(targetRunId);
+  if (targetRunId !== undefined) {
+    const appended = await repo.runInstructions.createRunInstruction(context.db, {
+      runId: targetRunId,
+      channelMessageId: wake.channelMessageId,
+      body: policyDecision.payload,
+      createdBy: authorBusinessId,
+      fallbackDestination: providerRouteDestination(
+        envProviderDestination(context.anthropicBaseUrl),
+      ),
+      wake: claimKey(wake),
       ...(policyDecision.approvalId === null
         ? {}
         : { consumePolicyApprovalId: policyDecision.approvalId }),
-      ...(policyDecision.eventId === null ? {} : { policyEventId: policyDecision.eventId }),
-      ...(message.attachments.length === 0 ? {} : { attachments: message.attachments }),
     });
-  } catch (err) {
-    if (err instanceof AppError) {
-      if (err.code === 'CONTENT_BLOCKED') return skipWake(context, wake, err.message);
-      if (err.code === 'CONTENT_APPROVAL_REQUIRED') {
-        return skipWake(
-          context,
-          wake,
-          '消息需要外发审批，未发送给智能体。审批通过后请重新发送相同内容并 @ 智能体。',
-        );
-      }
-      const notice =
-        err.code === 'CONFLICT'
-          ? LANE_BUSY_NOTICE
-          : err.code === 'AGENT_DISABLED'
-            ? AGENT_DISABLED_NOTICE
-            : err.code === 'BUDGET_EXCEEDED'
-              ? err.message
-              : err.code === 'AGENT_BUDGET_EXCEEDED'
-                ? AGENT_BUDGET_EXCEEDED_NOTICE
-                : err.code === 'NOT_FOUND'
-                  ? AGENT_GONE_NOTICE
-                  : WAKE_FAILED_NOTICE;
-      return skipWake(context, wake, notice);
-    }
-    await channelWakeRepo.markChannelWakeRetry(context.db, {
-      id: wake.id,
-      claimedAt: wake.claimedAt as Date,
-      lastError: errorText(err),
-      nextAttemptAt: retryAt(wake.attempts),
-    });
-    return 'retried';
+    if (appended === 'enqueued') return 'enqueued';
+    if (appended === 'claim_lost') return 'skipped';
+    policyDecision = await checkPolicy(undefined);
   }
-  try {
-    await copyMessageAttachments(context, wake, message, agent.slug, admitted.conversationId);
-  } catch (err) {
-    return handleEnqueueFailure(context, wake, admitted.run.id, err);
-  }
-  try {
-    await context.queue.add(
-      'run',
-      {
-        runId: admitted.run.id,
-        agentId: wake.agentId,
-        conversationId: admitted.conversationId,
-        prompt,
-      },
-      runEnqueueOptions(admitted.run.id),
-    );
-  } catch (err) {
-    return handleEnqueueFailure(context, wake, admitted.run.id, err);
-  }
-  await channelWakeRepo.markChannelWakeEnqueued(context.db, {
-    id: wake.id,
-    claimedAt: wake.claimedAt as Date,
+  const prompt = policyDecision.payload;
+  const admitted = await repo.chat.admitChatRun(context.db, {
+    agentId: wake.agentId,
+    message: prompt,
+    subject: { kind: 'user', businessId: authorBusinessId },
+    ...(agent.publishedVersion === null ? {} : { agentVersion: agent.publishedVersion }),
+    trigger: 'channel',
+    channel: {
+      channelId: wake.channelId,
+      channelMessageId: wake.channelMessageId,
+      filterContext:
+        policyDecision.approvalId === null ? policyDecision.filterChannelContext : () => null,
+    },
+    ...(policyDecision.approvalId === null
+      ? {}
+      : { consumePolicyApprovalId: policyDecision.approvalId }),
+    ...(policyDecision.eventId === null ? {} : { policyEventId: policyDecision.eventId }),
+    ...(message.attachments.length === 0 ? {} : { attachments: message.attachments }),
   });
-  return 'enqueued';
+  return deliverWakeRun(context, wake, {
+    runId: admitted.run.id,
+    conversationId: admitted.conversationId,
+    prompt,
+    agentSlug: agent.slug,
+    message,
+  });
 }
 
-export async function dispatchChannelWakes(input: {
-  db: Database;
-  log: Logger;
-  queue: Queue<AgentRunJob>;
-  workspacesDir: string;
-  anthropicBaseUrl: string | undefined;
-  channelMessageId?: string;
-  minAgeMs?: number;
-  limit?: number;
-}): Promise<WakeDispatchResult> {
+async function dispatchWake(context: WakeContext, wake: WakeRow): Promise<WakeOutcome> {
+  const message = await channelWakeRepo.getChannelWakeMessage(context.db, wake.channelMessageId);
+  if (message === null || message.channelArchivedAt !== null || message.authorBusinessId === null) {
+    return skipWake(context, wake);
+  }
+  const trigger = {
+    channelId: wake.channelId,
+    channelMessageId: wake.channelMessageId,
+    agentId: wake.agentId,
+  };
+  if (wake.attempts > WAKE_MAX_ATTEMPTS) {
+    const run = await channelWakeRepo.findChannelRunByTrigger(context.db, trigger);
+    return failWake(
+      context,
+      wake,
+      run?.status === 'queued' ? run.id : null,
+      'channel wake exceeded max attempts',
+    );
+  }
+  const agent = await repo.agents.getAgent(context.db, wake.agentId);
+  if (!agent) return skipWake(context, wake, AGENT_GONE_NOTICE);
+  const existing = await channelWakeRepo.findChannelRunByTrigger(context.db, trigger);
+  if (existing !== null) {
+    if (existing.status === 'queued') {
+      return deliverWakeRun(context, wake, {
+        runId: existing.id,
+        conversationId: existing.conversationId,
+        prompt: existing.prompt,
+        agentSlug: agent.slug,
+        message,
+      });
+    }
+    await channelWakeRepo.markChannelWakeEnqueued(context.db, claimKey(wake));
+    return 'enqueued';
+  }
+  const binding = await channelWakeRepo.getChannelWakeBindingStatus(context.db, {
+    channelId: wake.channelId,
+    agentId: wake.agentId,
+  });
+  if (binding === null) return skipWake(context, wake, AGENT_GONE_NOTICE);
+  if (binding.status !== 'active') return skipWake(context, wake, BINDING_INACTIVE_NOTICE);
+  try {
+    return await admitAndDeliverWake(context, wake, agent, message, binding.conversationId);
+  } catch (err) {
+    if (err instanceof AppError) {
+      const mapped = WAKE_ERROR_NOTICE[err.code];
+      return skipWake(
+        context,
+        wake,
+        mapped === null ? err.message : (mapped ?? WAKE_FAILED_NOTICE),
+      );
+    }
+    return retryWake(context, wake, err);
+  }
+}
+
+export async function dispatchChannelWakes(
+  input: WakeContext & { channelMessageId?: string; minAgeMs?: number; limit?: number },
+): Promise<WakeDispatchResult> {
   const result: WakeDispatchResult = { enqueued: 0, skipped: 0, retried: 0, failed: 0 };
-  let claimed: repo.channelWakes.ChannelWakeRow[];
+  let claimed: WakeRow[];
   try {
     claimed = await channelWakeRepo.claimChannelWakes(input.db, {
       limit: input.limit ?? WAKE_BATCH,
@@ -394,13 +345,7 @@ export async function dispatchChannelWakes(input: {
     } catch (err) {
       input.log.error({ err, wakeId: wake.id }, 'channel wake dispatch failed');
       try {
-        await channelWakeRepo.markChannelWakeRetry(input.db, {
-          id: wake.id,
-          claimedAt: wake.claimedAt as Date,
-          lastError: errorText(err),
-          nextAttemptAt: retryAt(wake.attempts),
-        });
-        result.retried += 1;
+        result[await retryWake(input, wake, err)] += 1;
       } catch (markErr) {
         input.log.error({ err: markErr, wakeId: wake.id }, 'channel wake retry mark failed');
       }
@@ -409,31 +354,19 @@ export async function dispatchChannelWakes(input: {
   return result;
 }
 
-export function startChannelWakeSweeper(input: {
-  db: Database;
-  log: Logger;
-  queue: Queue<AgentRunJob>;
-  workspacesDir: string;
-  anthropicBaseUrl: string | undefined;
-}): () => Promise<void> {
+export function startChannelWakeSweeper(input: WakeContext): () => Promise<void> {
   let inFlight: Promise<void> | null = null;
   let stopped = false;
   const tick = (): Promise<void> => {
     if (stopped) return Promise.resolve();
-    if (inFlight !== null) return inFlight;
-    inFlight = (async () => {
+    inFlight ??= (async () => {
       try {
         const result = await dispatchChannelWakes({
           ...input,
           minAgeMs: WAKE_MIN_AGE_MS,
           limit: WAKE_BATCH,
         });
-        if (
-          result.enqueued !== 0 ||
-          result.skipped !== 0 ||
-          result.retried !== 0 ||
-          result.failed !== 0
-        ) {
+        if (result.enqueued + result.skipped + result.retried + result.failed > 0) {
           input.log.info(result, 'channel wake sweep');
         }
       } catch (err) {

@@ -1,10 +1,11 @@
 import { outputSharesContract } from '@agentport/contract/output-shares';
-import { encryptSecrets, fail, isAppError, notFound, sha256Hex } from '@agentport/core';
+import { encryptSecrets, fail, isAppError, sha256Hex } from '@agentport/core';
 import { repo } from '@agentport/db';
 import type { OutputFile, PublicOutputShare } from '@agentport/shared';
 import { implement } from '@orpc/server';
 import { authorizeObject } from '../../http/access.js';
 import { actorOf, type RequestContext } from '../../http/context.js';
+import { loadAuthorizedResource } from '../../http/route-helpers.js';
 import {
   OUTPUT_MISSING_MESSAGE,
   previewText,
@@ -26,20 +27,21 @@ function publicFile(file: OutputFile, sha256: string): PublicOutputShare['file']
   };
 }
 
-async function requireShareableConversation(context: RequestContext, id: string) {
-  const conversation = await repo.chat.getConversation(context.db, id);
-  if (!conversation) notFound('conversation');
-  await authorizeObject(
+function requireShareableConversation(context: RequestContext, id: string) {
+  return loadAuthorizedResource({
     context,
-    'conversations.share',
-    {
-      objectId: conversation.id,
-      createdBy: conversation.createdBy,
-      privateContent: true,
-    },
-    CONVERSATION_MISSING,
-  );
-  return conversation;
+    load: () => repo.chat.getConversation(context.db, id),
+    permissionId: 'conversations.share',
+    resource: 'conversation',
+    message: CONVERSATION_MISSING,
+    object: (c) => ({ objectId: c.id, createdBy: c.createdBy, privateContent: true }),
+  });
+}
+
+async function requireSharedFile(context: RequestContext, id: string) {
+  context.responseHeaders.set('cache-control', 'no-store');
+  const shared = await resolveSharedFile(context, id);
+  return shared ?? fail('NOT_FOUND', SHARE_MISSING_MESSAGE);
 }
 
 export const outputSharesRouter = os.router({
@@ -78,7 +80,7 @@ export const outputSharesRouter = os.router({
       input.body.path,
     );
     if (existing !== null && existing.sha256 === file.sha256) {
-      return await toOutputShare(existing, context);
+      return toOutputShare(existing, context);
     }
 
     const token = crypto
@@ -100,7 +102,7 @@ export const outputSharesRouter = os.router({
       status: 'ok',
       requestId: context.requestId,
     });
-    return await toOutputShare(row, context);
+    return toOutputShare(row, context);
   }),
 
   list: os.list.handler(async ({ input, context }) => {
@@ -111,9 +113,7 @@ export const outputSharesRouter = os.router({
       input.query.runId,
       input.query.path,
     );
-    return {
-      items: await Promise.all(rows.map(async (row) => toOutputShare(row, context))),
-    };
+    return { items: await Promise.all(rows.map((row) => toOutputShare(row, context))) };
   }),
 
   revoke: os.revoke.handler(async ({ input, context }) => {
@@ -124,32 +124,22 @@ export const outputSharesRouter = os.router({
       await authorizeObject(
         context,
         'conversations.share',
-        {
-          objectId: active.id,
-          createdBy: conversation.createdBy,
-          privateContent: true,
-        },
+        { objectId: active.id, createdBy: conversation.createdBy, privateContent: true },
         SHARE_MISSING_MESSAGE,
       );
     }
     const row = await repo.outputShares.revoke(context.db, input.params.id);
-    if (row !== null) {
-      await auditShareRevoked(context, row);
-    }
+    if (row !== null) await auditShareRevoked(context, row);
     return undefined;
   }),
 
   publicMetadata: os.publicMetadata.handler(async ({ input, context }) => {
-    context.responseHeaders.set('cache-control', 'no-store');
-    const shared = await resolveSharedFile(context, input.params.id);
-    if (shared === null) fail('NOT_FOUND', SHARE_MISSING_MESSAGE);
+    const shared = await requireSharedFile(context, input.params.id);
     return { file: publicFile(shared.file, shared.row.sha256) };
   }),
 
   publicContent: os.publicContent.handler(async ({ input, context }) => {
-    context.responseHeaders.set('cache-control', 'no-store');
-    const shared = await resolveSharedFile(context, input.params.id);
-    if (shared === null) fail('NOT_FOUND', SHARE_MISSING_MESSAGE);
+    const shared = await requireSharedFile(context, input.params.id);
     const preview = previewText(shared.data, shared.file.mediaType);
     if (!preview.ok) fail(preview.code, preview.message);
     return { file: publicFile(shared.file, shared.row.sha256), content: preview.content };

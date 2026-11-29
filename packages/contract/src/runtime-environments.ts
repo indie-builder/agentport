@@ -1,71 +1,43 @@
-import {
-  cursorPageSchema,
-  idParams,
-  pageQuerySchema,
-  runtimeEnvironmentInputSchema,
-  runtimeEnvironmentOnlineVersionInputSchema,
-  runtimeEnvironmentPatchSchema,
-  runtimeEnvironmentSchema,
-  runtimeEnvironmentVersionSchema,
-  runtimeEnvironmentVersionSummarySchema,
-} from '@agentport/shared';
+import * as s from '@agentport/shared';
 import { z } from 'zod';
-import { contractProcedure } from './base.js';
-import { domainErrors } from './errors.js';
+import { reqId, scope } from './base.js';
 
-const versionParams = z.object({
-  id: z.string().min(1),
-  versionId: z.string().min(1),
-});
+const versionParams = z.object({ id: reqId, versionId: reqId });
+const envs = scope({ prefix: '/runtime-environments' });
+const item = envs.with({ prefix: '/{id}', params: s.idParams });
 
 export const runtimeEnvironmentsContract = {
-  list: contractProcedure
-    .route({ method: 'GET', path: '/runtime-environments' })
-    .input(z.object({ query: pageQuerySchema }))
-    .output(cursorPageSchema(runtimeEnvironmentSchema))
-    .meta({ access: { kind: 'permission', permissionId: 'runtime_environments.read' } }),
-  create: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'POST', path: '/runtime-environments', successStatus: 201 })
-    .input(z.object({ body: runtimeEnvironmentInputSchema }))
-    .output(runtimeEnvironmentSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'runtime_environments.create' } }),
-  detail: contractProcedure
-    .route({ method: 'GET', path: '/runtime-environments/{id}' })
-    .input(z.object({ params: idParams }))
-    .output(runtimeEnvironmentSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'runtime_environments.read' } }),
-  update: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'PATCH', path: '/runtime-environments/{id}' })
-    .input(z.object({ params: idParams, body: runtimeEnvironmentPatchSchema }))
-    .output(runtimeEnvironmentSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'runtime_environments.update' } }),
-  remove: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'DELETE', path: '/runtime-environments/{id}', successStatus: 204 })
-    .input(z.object({ params: idParams }))
-    .output(z.void())
-    .meta({ access: { kind: 'permission', permissionId: 'runtime_environments.delete' } }),
-  versions: contractProcedure
-    .route({ method: 'GET', path: '/runtime-environments/{id}/versions' })
-    .input(z.object({ params: idParams }))
-    .output(z.array(runtimeEnvironmentVersionSummarySchema))
-    .meta({ access: { kind: 'permission', permissionId: 'runtime_environments.read' } }),
-  build: contractProcedure
-    .route({ method: 'POST', path: '/runtime-environments/{id}/versions', successStatus: 202 })
-    .input(z.object({ params: idParams }))
-    .output(runtimeEnvironmentVersionSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'runtime_environments.build' } }),
-  versionDetail: contractProcedure
-    .route({ method: 'GET', path: '/runtime-environments/{id}/versions/{versionId}' })
-    .input(z.object({ params: versionParams }))
-    .output(runtimeEnvironmentVersionSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'runtime_environments.read' } }),
-  publish: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'PUT', path: '/runtime-environments/{id}/online-version' })
-    .input(z.object({ params: idParams, body: runtimeEnvironmentOnlineVersionInputSchema }))
-    .output(runtimeEnvironmentSchema)
-    .meta({ access: { kind: 'permission', permissionId: 'runtime_environments.publish' } }),
+  list: envs.get('', 'runtime_environments.read', s.cursorPageSchema(s.runtimeEnvironmentSchema), {
+    query: s.pageQuerySchema,
+  }),
+  create: envs.created('', 'runtime_environments.create', s.runtimeEnvironmentSchema, {
+    errors: ['CONFLICT'],
+    body: s.runtimeEnvironmentInputSchema,
+  }),
+  detail: item.get('', 'runtime_environments.read', s.runtimeEnvironmentSchema),
+  update: item.patch('', 'runtime_environments.update', s.runtimeEnvironmentSchema, {
+    errors: ['CONFLICT'],
+    body: s.runtimeEnvironmentPatchSchema,
+  }),
+  remove: item.delVoid('', 'runtime_environments.delete', { errors: ['CONFLICT'] }),
+  versions: item.get(
+    '/versions',
+    'runtime_environments.read',
+    z.array(s.runtimeEnvironmentVersionSummarySchema),
+  ),
+  build: item.accepted(
+    '/versions',
+    'runtime_environments.build',
+    s.runtimeEnvironmentVersionSchema,
+  ),
+  versionDetail: item.get(
+    '/versions/{versionId}',
+    'runtime_environments.read',
+    s.runtimeEnvironmentVersionSchema,
+    { params: versionParams },
+  ),
+  publish: item.put('/online-version', 'runtime_environments.publish', s.runtimeEnvironmentSchema, {
+    errors: ['CONFLICT'],
+    body: s.runtimeEnvironmentOnlineVersionInputSchema,
+  }),
 };

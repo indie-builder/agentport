@@ -26,10 +26,7 @@ import {
 } from '../../lib/outputs.js';
 import { CONVERSATION_MISSING, loadReadableConversation } from './access.js';
 
-function selectionProblem(err: unknown): {
-  code: ErrorCode;
-  message: string;
-} | null {
+function selectionProblem(err: unknown): { code: ErrorCode; message: string } | null {
   if (!isAppError(err)) return null;
   if (err.code === 'NOT_FOUND') {
     return { code: 'INVALID_INPUT', message: '所选成果不存在或不属于该会话；请刷新成果列表后重试' };
@@ -39,27 +36,21 @@ function selectionProblem(err: unknown): {
   }
   return null;
 }
-export interface OutputSelection {
-  conversationId: string | undefined;
-  output: OutputRef;
-}
+
 export async function checkOutputSelection(
   context: Pick<AppContext, 'db' | 'config'>,
-  input: OutputSelection,
-): Promise<{
-  code: ErrorCode;
-  message: string;
-  resource?: string;
-} | null> {
+  input: { conversationId: string | undefined; output: OutputRef },
+): Promise<{ code: ErrorCode; message: string; resource?: string } | null> {
   if (input.conversationId === undefined) {
     return { code: 'INVALID_INPUT', message: '选择已发布成果前，需要先在对应会话里继续' };
   }
   const conversation = await repo.chat.getConversation(context.db, input.conversationId);
-  if (!conversation)
+  const slug = conversation
+    ? await repo.agents.findAgentSlug(context.db, conversation.agentId)
+    : null;
+  if (!conversation || slug === null) {
     return { code: 'NOT_FOUND', message: CONVERSATION_MISSING, resource: 'conversation' };
-  const slug = await repo.agents.findAgentSlug(context.db, conversation.agentId);
-  if (slug === null)
-    return { code: 'NOT_FOUND', message: CONVERSATION_MISSING, resource: 'conversation' };
+  }
   try {
     await readWorkspaceOutput(context, {
       slug,
@@ -74,6 +65,7 @@ export async function checkOutputSelection(
     throw err;
   }
 }
+
 const os = implement(chatContract).$context<RequestContext>();
 export const chatOutputsRouter = {
   listOutputs: os.listOutputs.handler(async ({ input, context }) => {
@@ -111,6 +103,7 @@ export const chatOutputsRouter = {
     }
   }),
 };
+
 async function readRequestedOutput(c: HttpContext) {
   const context = requestContext(c);
   const input = parseRequest(

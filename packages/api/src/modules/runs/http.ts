@@ -18,13 +18,10 @@ export function registerRunExportHttp(app: Hono<HttpEnv>): void {
     access({ kind: 'permission', permissionId: 'runs.export' }),
     async (c) => {
       const context = requestContext(c);
-      const input = parseRequest(
+      const { agentId, status, trigger, since, limit } = parseRequest(
         c,
-        z.object({
-          query: runExportQuerySchema,
-        }),
-      );
-      const { agentId, status, trigger, since, limit } = input.query;
+        z.object({ query: runExportQuerySchema }),
+      ).query;
       const page = requireCursorPage(
         await repo.runs.listRuns(context.db, {
           ...(agentId === undefined ? {} : { agentId }),
@@ -58,12 +55,15 @@ export function registerRunExportHttp(app: Hono<HttpEnv>): void {
       await authorizeRun(context, id, 'runs.export');
       const detail = await repo.runs.getRunDetail(context.db, id);
       if (!detail) notFound('run', RUN_MISSING);
-      const body = JSON.stringify({
-        format: 'agentport/run-trajectory@1',
-        exportedAt: new Date().toISOString(),
-        ...toRunDetail(detail),
-      });
-      return attachmentResponse(body, `run-${id}.json`, 'application/json');
+      return attachmentResponse(
+        JSON.stringify({
+          format: 'agentport/run-trajectory@1',
+          exportedAt: new Date().toISOString(),
+          ...toRunDetail(detail),
+        }),
+        `run-${id}.json`,
+        'application/json',
+      );
     },
   );
 }
