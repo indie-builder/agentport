@@ -4,6 +4,7 @@ import {
   KNOWLEDGE_JOB_TIMEOUT_MS,
   KNOWLEDGE_JOBS_QUEUE,
   type KnowledgeJobQueuePayload,
+  knowledgeBaseSettingsSchema,
   knowledgeEnqueueOptions,
 } from '@agentport/shared';
 import { type Job, Queue, Worker } from 'bullmq';
@@ -124,7 +125,11 @@ describe.skipIf(!ready)('reconcileKnowledgeJobs against a live queue', () => {
       description: '',
       serverId,
       embeddingProfileId: profileId,
-      settings: { chunkTokens: 400, chunkOverlap: 40, wikiAutoUpdate: false },
+      settings: knowledgeBaseSettingsSchema.parse({
+        chunkTokens: 400,
+        chunkOverlap: 40,
+        wikiAutoUpdate: false,
+      }),
     });
   });
 
@@ -236,7 +241,7 @@ describe.skipIf(!ready)('reconcileKnowledgeJobs against a live queue', () => {
     expect(result.requeued).toBeGreaterThanOrEqual(1);
     expect(await (await queue.getJob(created.job.id))?.getState()).toBe('waiting');
     expect((await rowOf(created.job.id)).status).toBe('queued');
-    expect((await repo.knowledge.listSyncRuns(db, sourceId)).items[0]?.status).toBe('queued');
+    expect((await repo.knowledge.listSyncRuns(db, sourceId))?.items[0]?.status).toBe('queued');
 
     await queue.remove(created.job.id);
     await db.delete(schema.knowledgeJobs).where(eq(schema.knowledgeJobs.sourceId, sourceId));
@@ -282,7 +287,7 @@ describe.skipIf(!ready)('reconcileKnowledgeJobs against a live queue', () => {
 
     await reconcileKnowledgeJobs(db, logger, liveQueue());
     const runs = await repo.knowledge.listSyncRuns(db, sourceId);
-    expect(runs.items[0]).toMatchObject({
+    expect(runs?.items[0]).toMatchObject({
       id: syncRunId,
       status: 'failed',
       error: KNOWLEDGE_LOST_ERROR,

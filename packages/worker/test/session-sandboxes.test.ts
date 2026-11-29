@@ -1,6 +1,4 @@
 import { afterEach, describe, expect, it, jest, spyOn } from 'bun:test';
-import { EventEmitter } from 'node:events';
-import { PassThrough } from 'node:stream';
 import {
   type ChatEvent,
   type ResolvedRuntimeEnvironment,
@@ -31,31 +29,65 @@ function abortError(): Error {
   return error;
 }
 
-function line(value: unknown): string {
-  return `${JSON.stringify(value)}\n`;
+const line = (value: unknown): string => `${JSON.stringify(value)}\n`;
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const noop = () => undefined;
+
+function pipe() {
+  let controller: ReadableStreamDefaultController<Uint8Array<ArrayBuffer>> | null = null;
+  const stream = new ReadableStream<Uint8Array<ArrayBuffer>>({
+    start: (next) => {
+      controller = next;
+    },
+  });
+  return {
+    stream,
+    push: (chunk: string) => controller?.enqueue(encoder.encode(chunk)),
+    close: () => controller?.close(),
+  };
 }
 
-class FakeChild extends EventEmitter {
-  readonly stdin = new PassThrough();
-  readonly stdout = new PassThrough();
-  readonly stderr = new PassThrough();
+class FakeChild implements Bun.Subprocess<'pipe', 'pipe', 'pipe'> {
+  readonly terminal = undefined;
+  readonly stdio: [null, null, null] = [null, null, null];
+  readonly pid = 0;
+  private readonly out = pipe();
+  private readonly err = pipe();
+  readonly stdout = this.out.stream;
+  readonly stderr = this.err.stream;
+  readonly readable = this.stdout;
+  readonly stdin: Bun.FileSink = {
+    write: (chunk) => {
+      const text =
+        typeof chunk === 'string'
+          ? chunk
+          : decoder.decode(chunk instanceof SharedArrayBuffer ? new Uint8Array(chunk) : chunk);
+      this.input += text;
+      return Buffer.byteLength(text);
+    },
+    flush: () => 0,
+    end: () => 0,
+    start: noop,
+    ref: noop,
+    unref: noop,
+  };
   readonly exited: Promise<number>;
   exitCode: number | null = null;
   signalCode: NodeJS.Signals | null = null;
+  killed = false;
   input = '';
-  private settleExited!: (code: number) => void;
+  private settleExited: (code: number) => void = noop;
   private exitedOnce = false;
 
   constructor() {
-    super();
     this.exited = new Promise<number>((resolve) => {
       this.settleExited = resolve;
     });
-    this.stdin.setEncoding('utf8');
-    this.stdin.on('data', (chunk: string) => {
-      this.input += chunk;
-    });
-    this.stdin.on('error', () => undefined);
+  }
+
+  push(chunk: string): void {
+    if (!this.exitedOnce) this.out.push(chunk);
   }
 
   finish(code: number | null, signal: NodeJS.Signals | null = null): void {
@@ -63,15 +95,22 @@ class FakeChild extends EventEmitter {
     this.exitedOnce = true;
     this.exitCode = signal === null ? code : null;
     this.signalCode = signal;
-    this.stdout.end();
-    this.stderr.end();
+    this.out.close();
+    this.err.close();
     this.settleExited(signal === null ? (code ?? 0) : 137);
   }
 
-  kill(signal: NodeJS.Signals = 'SIGKILL'): boolean {
-    this.finish(null, signal);
-    return true;
+  kill(signal: number | NodeJS.Signals = 'SIGKILL'): void {
+    this.killed = true;
+    this.finish(null, typeof signal === 'number' ? 'SIGKILL' : signal);
   }
+
+  ref = noop;
+  unref = noop;
+  send = noop;
+  disconnect = noop;
+  resourceUsage = noop;
+  [Symbol.asyncDispose] = async () => undefined;
 }
 
 interface FakeSandbox extends Sandbox {
@@ -127,13 +166,13 @@ class FakeProvider implements SandboxProvider {
     const child = new FakeChild();
     const sandbox: FakeSandbox = { id: `sandbox-${count}`, child };
     this.sandboxes.push(sandbox);
-    if (!this.holdReady) setTimeout(() => child.stdout.write(line({ type: 'ready' })), 0);
+    if (!this.holdReady) setTimeout(() => child.push(line({ type: 'ready' })), 0);
     return sandbox;
   }
 
   async destroy(sandbox: Sandbox): Promise<void> {
     await this.destroyById(sandbox.id);
-    (sandbox as FakeSandbox).child.finish(0, 'SIGTERM');
+    this.sandboxes.find((item) => item.id === sandbox.id)?.child.finish(0, 'SIGTERM');
   }
 
   async destroyById(id: string): Promise<void> {
@@ -165,11 +204,7 @@ class FakeProvider implements SandboxProvider {
   }
 }
 
-function spec(overrides: Partial<ReturnType<typeof baseSpec>> = {}) {
-  return { ...baseSpec(), ...overrides };
-}
-
-function baseSpec() {
+function spec(overrides: Partial<SessionSandboxSpec> = {}): SessionSandboxSpec {
   return {
     agentId: 'agent_1',
     conversationId: 'conv_1',
@@ -181,21 +216,18 @@ function baseSpec() {
     memoryWritable: true,
     sessionsDir: '/host/sessions',
     personalDir: '/host/user',
+    ...overrides,
   };
 }
 
-function runtime(versionId: string, imageId: string): ResolvedRuntimeEnvironment {
-  return {
-    environmentId: 'env_1',
-    environmentName: '默认环境',
-    versionId,
-    imageId,
-  };
-}
+const runtime = (versionId: string, imageId: string): ResolvedRuntimeEnvironment => ({
+  environmentId: 'env_1',
+  environmentName: '默认环境',
+  versionId,
+  imageId,
+});
 
-function imageId(fill: string): string {
-  return `sha256:${fill.repeat(64)}`;
-}
+const imageId = (fill: string): string => `sha256:${fill.repeat(64)}`;
 
 function task(runId: string) {
   return {
@@ -223,6 +255,11 @@ async function createManager(
   });
 }
 
+async function setup(idleTimeoutMs = 300_000) {
+  const provider = new FakeProvider();
+  return { provider, sessions: await createManager(provider, idleTimeoutMs) };
+}
+
 async function acquire(
   sessions: Awaited<ReturnType<typeof createManager>>,
   target: SessionSandboxSpec,
@@ -248,7 +285,7 @@ async function startRun(
   });
   const child = provider.childOf(lease.sandboxId);
   await waitFor(() => expect(child.input).toContain('"type":"start"'));
-  child.stdout.write(line({ type: 'started', runId }));
+  child.push(line({ type: 'started', runId }));
   return starting;
 }
 
@@ -279,7 +316,7 @@ function settle(
   runId: string,
   outcome: { code?: number | null; signal?: string | null; stopped?: boolean; error?: string } = {},
 ): void {
-  child.stdout.write(
+  child.push(
     line({
       type: 'settled',
       runId,
@@ -297,8 +334,7 @@ afterEach(() => {
 
 describe('session sandboxes', () => {
   it('reuses one supervisor container for repeated leases in the same conversation', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const target = spec();
 
     const lease1 = await acquire(sessions, target);
@@ -318,8 +354,7 @@ describe('session sandboxes', () => {
   });
 
   it('creates the supervisor with session mounts, a clean env, and an init process', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const target = spec();
 
     const lease = await acquire(sessions, target);
@@ -344,8 +379,7 @@ describe('session sandboxes', () => {
   });
 
   it('keeps two business users of the same agent in separate containers and mounts', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
 
     const first = await acquire(
       sessions,
@@ -374,9 +408,8 @@ describe('session sandboxes', () => {
   });
 
   it('omits the personal memory mount when injectPersonalMemory is off', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
-    const target: SessionSandboxSpec = { ...baseSpec() };
+    const { provider, sessions } = await setup();
+    const target: SessionSandboxSpec = spec();
     delete target.personalDir;
 
     const lease = await acquire(sessions, target);
@@ -393,8 +426,7 @@ describe('session sandboxes', () => {
   });
 
   it('omits the expert memory mount when the memory policy is disabled', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     expect(memoryMountFor(resolveMemoryPolicy({ enabled: false }), '/host/memory')).toEqual({});
     const target: SessionSandboxSpec = {
       ...spec({ subAgentMemoryDirs: [{ slug: 'child', memoryDir: '/host/child' }] }),
@@ -451,8 +483,7 @@ describe('session sandboxes', () => {
   );
 
   it('mounts every child memory directory writable under the project memory root', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const target = spec({
       subAgentMemoryDirs: [
         { slug: 'alpha', memoryDir: '/host/memory-alpha' },
@@ -481,8 +512,7 @@ describe('session sandboxes', () => {
   });
 
   it('rebuilds when child memory bindings start, stop, or move', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const withChild = (memoryDir: string) =>
       spec({ subAgentMemoryDirs: [{ slug: 'child', memoryDir }] });
 
@@ -512,8 +542,7 @@ describe('session sandboxes', () => {
   });
 
   it('isolates different conversations and rejects concurrent writers for one conversation', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { sessions } = await setup();
 
     const first = await acquire(sessions, spec());
     const second = await acquire(sessions, spec({ conversationId: 'conv_2' }));
@@ -526,7 +555,10 @@ describe('session sandboxes', () => {
     await sessions.close();
   });
 
-  it.each([
+  type SpecChange = Omit<Partial<SessionSandboxSpec>, 'personalDir'> & {
+    personalDir?: string | undefined;
+  };
+  const specChanges: SpecChange[] = [
     { runtimeEnvironmentId: 'env_2' },
     { workspaceDir: '/host/workspace-2' },
     { outputsDir: '/host/outputs-2' },
@@ -539,20 +571,27 @@ describe('session sandboxes', () => {
     { personalDir: undefined },
     { subAgentMemoryDirs: [{ slug: 'child', memoryDir: '/host/child' }] },
     { subAgentMemoryDirs: [{ slug: 'renamed', memoryDir: '/host/child' }] },
-  ])('rebuilds when a bound environment or session path changes: %j', async (change) => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
-    const target = spec();
-    const first = await acquire(sessions, target);
-    await first.release({ reuse: true });
-    const next = { ...target, ...change };
-    if (change.personalDir === undefined && 'personalDir' in change) delete next.personalDir;
-    const changed = await acquire(sessions, next);
-    expect(changed.sandboxId).toBe('sandbox-2');
-    expect(provider.destroyed).toEqual(['sandbox-1']);
-    await changed.release({ reuse: false });
-    await sessions.close();
-  });
+  ];
+  it.each(specChanges)(
+    'rebuilds when a bound environment or session path changes: %j',
+    async (change) => {
+      const { provider, sessions } = await setup();
+      const target = spec();
+      const first = await acquire(sessions, target);
+      await first.release({ reuse: true });
+      const { personalDir, ...rest } = change;
+      const next: SessionSandboxSpec = { ...target, ...rest };
+      if ('personalDir' in change) {
+        if (personalDir === undefined) delete next.personalDir;
+        else next.personalDir = personalDir;
+      }
+      const changed = await acquire(sessions, next);
+      expect(changed.sandboxId).toBe('sandbox-2');
+      expect(provider.destroyed).toEqual(['sandbox-1']);
+      await changed.release({ reuse: false });
+      await sessions.close();
+    },
+  );
 
   it('keeps the live container and its recorded identity across publish and rollback', async () => {
     const provider = new FakeProvider();
@@ -677,22 +716,17 @@ describe('session sandboxes', () => {
   });
 
   it('routes events and stderr per run and never forwards control frames as chat events', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     const events: ChatEvent[] = [];
     const stderr: string[] = [];
     const execution = await startRun(lease, provider, 'run_1', events, stderr);
     const child = provider.childOf(lease.sandboxId);
 
-    child.stdout.write(line({ type: 'ready' }));
-    child.stdout.write(
-      line({ type: 'event', runId: 'run_1', event: { type: 'error', message: 'a' } }),
-    );
-    child.stdout.write(line({ type: 'stderr', runId: 'run_1', text: 'warn\n' }));
-    child.stdout.write(
-      line({ type: 'event', runId: 'run_2', event: { type: 'error', message: 'cross' } }),
-    );
+    child.push(line({ type: 'ready' }));
+    child.push(line({ type: 'event', runId: 'run_1', event: { type: 'error', message: 'a' } }));
+    child.push(line({ type: 'stderr', runId: 'run_1', text: 'warn\n' }));
+    child.push(line({ type: 'event', runId: 'run_2', event: { type: 'error', message: 'cross' } }));
     settle(child, 'run_1');
 
     await expect(execution.done).resolves.toEqual({ state: 'stopped', code: 0, signal: null });
@@ -703,15 +737,9 @@ describe('session sandboxes', () => {
     const next = await acquire(sessions, spec());
     const nextEvents: ChatEvent[] = [];
     await startRun(next, provider, 'run_2', nextEvents);
-    child.stdout.write(
-      line({ type: 'event', runId: 'run_1', event: { type: 'error', message: 'late' } }),
-    );
-    child.stdout.write(
-      line({ type: 'settled', runId: 'run_1', code: 0, signal: null, stopped: true }),
-    );
-    child.stdout.write(
-      line({ type: 'event', runId: 'run_2', event: { type: 'error', message: 'fresh' } }),
-    );
+    child.push(line({ type: 'event', runId: 'run_1', event: { type: 'error', message: 'late' } }));
+    child.push(line({ type: 'settled', runId: 'run_1', code: 0, signal: null, stopped: true }));
+    child.push(line({ type: 'event', runId: 'run_2', event: { type: 'error', message: 'fresh' } }));
     await waitFor(() => expect(nextEvents).toEqual([{ type: 'error', message: 'fresh' }]));
     settle(child, 'run_2');
     await next.release({ reuse: false });
@@ -719,8 +747,7 @@ describe('session sandboxes', () => {
   });
 
   it('resolves start only after the supervisor acknowledges it', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     const child = provider.childOf(lease.sandboxId);
     let resolved = false;
@@ -741,7 +768,7 @@ describe('session sandboxes', () => {
     await Promise.resolve();
     expect(resolved).toBe(false);
 
-    child.stdout.write(line({ type: 'started', runId: 'run_1' }));
+    child.push(line({ type: 'started', runId: 'run_1' }));
     const execution = await starting;
     expect(resolved).toBe(true);
 
@@ -760,8 +787,7 @@ describe('session sandboxes', () => {
   });
 
   it('rejects start when the supervisor reports a rejected frame', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     const child = provider.childOf(lease.sandboxId);
     const starting = lease.start({
@@ -772,7 +798,7 @@ describe('session sandboxes', () => {
       onStderr: () => undefined,
     });
     await waitFor(() => expect(child.input).toContain('"type":"start"'));
-    child.stdout.write(
+    child.push(
       line({ type: 'rejected', runId: 'run_1', code: 'SPAWN_FAILED', message: 'no runner' }),
     );
 
@@ -782,8 +808,7 @@ describe('session sandboxes', () => {
   });
 
   it('marks the run unconfirmed when the supervisor process exits before settling', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     const execution = await startRun(lease, provider, 'run_1');
 
@@ -798,8 +823,7 @@ describe('session sandboxes', () => {
   });
 
   it('returns the supervisor cancel acknowledgement when it arrives in time', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     const execution = await startRun(lease, provider, 'run_1');
     const child = provider.childOf(lease.sandboxId);
@@ -823,8 +847,7 @@ describe('session sandboxes', () => {
   });
 
   it('gives up after the cancel grace and never waits forever', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     const execution = await startRun(lease, provider, 'run_1');
     const child = provider.childOf(lease.sandboxId);
@@ -882,8 +905,7 @@ describe('session sandboxes', () => {
   });
 
   it('destroys the container when the supervisor exits while idle, not just forgets it', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     await lease.release({ reuse: true });
     provider.holdDestroy = true;
@@ -913,8 +935,7 @@ describe('session sandboxes', () => {
   });
 
   it('retries a failed idle-exit cleanup from acquisition and again from close', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     await lease.release({ reuse: true });
 
@@ -932,8 +953,7 @@ describe('session sandboxes', () => {
   });
 
   it('destroys instead of idling when released before the run settled', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     const execution = await startRun(lease, provider, 'run_1');
 
@@ -992,8 +1012,7 @@ describe('session sandboxes', () => {
   });
 
   it('closes every active and idle container and rejects new acquisitions', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
 
     const active = await acquire(sessions, spec());
     const execution = await startRun(active, provider, 'run_1');
@@ -1044,8 +1063,7 @@ describe('session sandboxes', () => {
   });
 
   it('rebuilds the session once the broken container can finally be destroyed', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     provider.failing.add(lease.sandboxId);
     await expect(lease.release({ reuse: false })).rejects.toThrow(/cleanup failed for sandbox-1/);
@@ -1062,8 +1080,7 @@ describe('session sandboxes', () => {
   });
 
   it('retries a broken destroy through cleanup and coalesces concurrent recovery', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     const sandboxId = lease.sandboxId;
 
@@ -1117,8 +1134,7 @@ describe('session sandboxes', () => {
   });
 
   it('rejects cleanup for the old run while a new lease holds the container before start', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
 
     const first = await acquire(sessions, spec(), undefined, 'run_1');
     const sandboxId = first.sandboxId;
@@ -1176,8 +1192,7 @@ describe('session sandboxes', () => {
   });
 
   it('reports the sandbox id when replacing the container cannot destroy the old one', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     const sandboxId = lease.sandboxId;
     await lease.release({ reuse: true });
@@ -1221,8 +1236,7 @@ describe('session sandboxes', () => {
   });
 
   it('cleans an older container by id without destroying the current one', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const first = await acquire(sessions, spec());
     const oldId = first.sandboxId;
     await first.release({ reuse: false });
@@ -1243,8 +1257,7 @@ describe('session sandboxes', () => {
   });
 
   it('keeps refusing replacement while the broken cleanup still fails and retries once per acquire', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     provider.failing.add(lease.sandboxId);
     await expect(lease.release({ reuse: false })).rejects.toThrow(/cleanup failed for sandbox-1/);
@@ -1272,8 +1285,7 @@ describe('session sandboxes', () => {
   });
 
   it('lets only one acquire retry a broken cleanup and create the replacement', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     provider.failing.add(lease.sandboxId);
     await expect(lease.release({ reuse: false })).rejects.toThrow(/cleanup failed for sandbox-1/);
@@ -1294,8 +1306,7 @@ describe('session sandboxes', () => {
   });
 
   it('does not let a second acquire replace the recovery container for a broken entry', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     provider.failing.add(lease.sandboxId);
     await expect(lease.release({ reuse: false })).rejects.toThrow(/cleanup failed for sandbox-1/);
@@ -1316,8 +1327,7 @@ describe('session sandboxes', () => {
   });
 
   it('does not let a second acquire replace the container during a spec-change destroy', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     await lease.release({ reuse: true });
 
@@ -1356,8 +1366,7 @@ describe('session sandboxes', () => {
   });
 
   it('does not create a replacement when close begins during the recovery destroy', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     provider.failing.add(lease.sandboxId);
     await expect(lease.release({ reuse: false })).rejects.toThrow(/cleanup failed for sandbox-1/);
@@ -1375,8 +1384,7 @@ describe('session sandboxes', () => {
   });
 
   it('does not create a replacement when the acquire is cancelled during recovery', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     provider.failing.add(lease.sandboxId);
     await expect(lease.release({ reuse: false })).rejects.toThrow(/cleanup failed for sandbox-1/);
@@ -1396,8 +1404,7 @@ describe('session sandboxes', () => {
   });
 
   it('throws from release(false) when cleanup fails and aggregates close failures', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const first = await acquire(sessions, spec());
     const second = await acquire(sessions, spec({ conversationId: 'conv_2' }));
     provider.failing.add(first.sandboxId);
@@ -1444,8 +1451,7 @@ describe('session sandboxes', () => {
   });
 
   it('rejects every repeated release call when cleanup fails', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     provider.failing.add(lease.sandboxId);
 
@@ -1460,17 +1466,14 @@ describe('session sandboxes', () => {
   });
 
   it('drops an oversized NDJSON line and keeps parsing the next frame', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     const events: ChatEvent[] = [];
     const execution = await startRun(lease, provider, 'run_1', events);
     const child = provider.childOf(lease.sandboxId);
 
-    child.stdout.write(`${'x'.repeat(8 * 1024 * 1024 + 1)}\n`);
-    child.stdout.write(
-      line({ type: 'event', runId: 'run_1', event: { type: 'error', message: 'kept' } }),
-    );
+    child.push(`${'x'.repeat(8 * 1024 * 1024 + 1)}\n`);
+    child.push(line({ type: 'event', runId: 'run_1', event: { type: 'error', message: 'kept' } }));
     settle(child, 'run_1');
 
     await execution.done;
@@ -1480,8 +1483,7 @@ describe('session sandboxes', () => {
   });
 
   it('closes only the idle container for a deleted conversation', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     await lease.release({ reuse: true });
 
@@ -1492,8 +1494,7 @@ describe('session sandboxes', () => {
   });
 
   it('closes an idle entry by conversation even without a persisted container id', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     await lease.release({ reuse: true });
 
@@ -1504,8 +1505,7 @@ describe('session sandboxes', () => {
   });
 
   it('refuses to close an active run or a held lease', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
 
     const held = await acquire(sessions, spec());
     await expect(sessions.closeIdle('conv_1', [held.sandboxId])).rejects.toThrow(/busy/i);
@@ -1542,8 +1542,7 @@ describe('session sandboxes', () => {
   });
 
   it('closes persisted containers by id when the manager has no entry, deduping repeats', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
 
     await sessions.closeIdle('conv_missing', ['sandbox-old', 'sandbox-old']);
     expect(provider.destroyed).toEqual(['sandbox-old']);
@@ -1554,8 +1553,7 @@ describe('session sandboxes', () => {
   });
 
   it('keeps a failed idle close retryable and reports it', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     await lease.release({ reuse: true });
 
@@ -1570,8 +1568,7 @@ describe('session sandboxes', () => {
   });
 
   it('attempts the remaining persisted ids after one close fails', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     provider.failing.add('sandbox-b');
 
     await expect(sessions.closeIdle('conv_missing', ['sandbox-a', 'sandbox-b'])).rejects.toThrow(
@@ -1584,8 +1581,7 @@ describe('session sandboxes', () => {
   });
 
   it('removes an older container by id without touching the current idle one', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const first = await acquire(sessions, spec());
     await first.release({ reuse: false });
     const current = await acquire(sessions, spec());
@@ -1601,18 +1597,15 @@ describe('session sandboxes', () => {
   });
 
   it('ignores invalid JSON and non-contract frames', async () => {
-    const provider = new FakeProvider();
-    const sessions = await createManager(provider);
+    const { provider, sessions } = await setup();
     const lease = await acquire(sessions, spec());
     const events: ChatEvent[] = [];
     const execution = await startRun(lease, provider, 'run_1', events);
     const child = provider.childOf(lease.sandboxId);
 
-    child.stdout.write('not json\n');
-    child.stdout.write(line({ type: 'unknown', runId: 'run_1' }));
-    child.stdout.write(
-      line({ type: 'event', runId: 'run_1', event: { type: 'error', message: 'ok' } }),
-    );
+    child.push('not json\n');
+    child.push(line({ type: 'unknown', runId: 'run_1' }));
+    child.push(line({ type: 'event', runId: 'run_1', event: { type: 'error', message: 'ok' } }));
     settle(child, 'run_1');
 
     await execution.done;

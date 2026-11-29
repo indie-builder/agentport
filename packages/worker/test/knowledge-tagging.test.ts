@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDb, newId, repo, schema } from '@agentport/db';
+import { knowledgeBaseSettingsSchema } from '@agentport/shared';
 import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { runKnowledgeTagging, type TaggingQueryFn } from '../src/knowledge/tagging.js';
 
@@ -90,7 +91,11 @@ async function makeDocument(
     serverId,
     embeddingProfileId: profileId,
     rerankProfileId: null,
-    settings: { chunkTokens: 400, chunkOverlap: 40 },
+    settings: knowledgeBaseSettingsSchema.parse({
+      chunkTokens: 400,
+      chunkOverlap: 40,
+      wikiAutoUpdate: false,
+    }),
   });
   baseIds.push(base.id);
   const document = await repo.knowledge.createDocument(db, {
@@ -168,6 +173,7 @@ describe('runKnowledgeTagging', () => {
   it('writes auto tags, keeps manual tags, and replaces previous auto tags', async () => {
     const seeded = await makeDocument('第一段正文。\n\n第二段正文。');
     const [manual] = await repo.knowledge.upsertTags(db, seeded.baseId, ['人工标签']);
+    if (!manual) throw new Error('manual tag missing');
     await repo.knowledge.setDocumentTags(db, seeded.documentId, [manual.id]);
 
     const captured: Captured[] = [];
@@ -212,6 +218,7 @@ describe('runKnowledgeTagging', () => {
   it('throws and leaves tags unchanged when the SDK returns invalid JSON', async () => {
     const seeded = await makeDocument('正文。');
     const [manual] = await repo.knowledge.upsertTags(db, seeded.baseId, ['人工标签']);
+    if (!manual) throw new Error('manual tag missing');
     await repo.knowledge.setDocumentTags(db, seeded.documentId, [manual.id]);
     await runKnowledgeTagging(
       await startTagJob(seeded.documentId),

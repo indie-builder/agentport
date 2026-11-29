@@ -40,18 +40,24 @@ let calls: Call[] = [];
 function installFetch(handler: Handler): void {
   calls = [];
   stubFetch(
-    mock(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const request = new Request(input, init);
-      const call: Call = {
-        method: request.method,
-        url: request.url,
-        headers: Object.fromEntries(request.headers),
-        body: await request.text(),
-      };
-      calls.push(call);
-      // 直接用调用方传入的 signal：Request 复制出的 signal 在 Node 下不总是跟随中止。
-      return handler(call, init?.signal ?? request.signal);
-    }),
+    Object.assign(
+      mock(async (input: string | URL | Request, init?: RequestInit) => {
+        const request =
+          input instanceof Request
+            ? new Request(input, init)
+            : new Request(typeof input === 'string' ? input : input.href, init);
+        const call: Call = {
+          method: request.method,
+          url: request.url,
+          headers: Object.fromEntries(request.headers),
+          body: await request.text(),
+        };
+        calls.push(call);
+        // 直接用调用方传入的 signal：Request 复制出的 signal 在 Node 下不总是跟随中止。
+        return handler(call, init?.signal ?? request.signal);
+      }),
+      { preconnect: globalThis.fetch.preconnect },
+    ),
   );
 }
 
@@ -417,10 +423,18 @@ describe('notion database range', () => {
         return json(titleItems('Record B'));
       }
       if (call.method === 'GET' && path === `/v1/pages/${RECORD_A}/markdown`) {
-        return json({ ...load('markdown-root.json'), id: RECORD_A, markdown: 'Record A body' });
+        return json({
+          ...load<Json>('markdown-root.json'),
+          id: RECORD_A,
+          markdown: 'Record A body',
+        });
       }
       if (call.method === 'GET' && path === `/v1/pages/${RECORD_B}/markdown`) {
-        return json({ ...load('markdown-root.json'), id: RECORD_B, markdown: 'Record B body' });
+        return json({
+          ...load<Json>('markdown-root.json'),
+          id: RECORD_B,
+          markdown: 'Record B body',
+        });
       }
       if (
         call.method === 'GET' &&
@@ -753,7 +767,11 @@ describe('notion data source traversal', () => {
         return json(titleItems('Record A'));
       }
       if (call.method === 'GET' && path === `/v1/pages/${RECORD_A}/markdown`) {
-        return json({ ...load('markdown-root.json'), id: RECORD_A, markdown: 'Record A body' });
+        return json({
+          ...load<Json>('markdown-root.json'),
+          id: RECORD_A,
+          markdown: 'Record A body',
+        });
       }
       if (call.method === 'GET' && path === `/v1/blocks/${RECORD_A}/children`) {
         return json(load('blocks-empty.json'));
@@ -782,7 +800,7 @@ describe('notion expiring downloads', () => {
   const FILE_BLOCK = 'aaaaaaaa-0000-4000-8000-000000000009';
 
   function blockPage(url: string, handler: Handler): Handler {
-    return (call) => {
+    return (call, signal) => {
       if (call.method === 'GET' && pathOf(call) === `/v1/blocks/${ROOT_ID}/children`) {
         return json({
           object: 'list',
@@ -808,7 +826,7 @@ describe('notion expiring downloads', () => {
       if (call.method === 'GET' && path === `/v1/pages/${ROOT_ID}/markdown`) {
         return json(load('markdown-root.json'));
       }
-      return handler(call);
+      return handler(call, signal);
     };
   }
 

@@ -291,8 +291,8 @@ describe('createParsingAdapter', () => {
 
     expect(chunks.length).toBeGreaterThan(1);
     const lineAt = (offset: number) => parsed.markdown.slice(0, offset).split(/\r\n|\r|\n/).length;
-    expect(chunks[0]?.locator.startOffset).toBe(0);
-    expect(new Set(chunks.map((chunk) => chunk.locator.startOffset)).size).toBe(chunks.length);
+    expect(chunks[0]?.locator?.startOffset).toBe(0);
+    expect(new Set(chunks.map((chunk) => chunk.locator?.startOffset)).size).toBe(chunks.length);
     for (const chunk of chunks) {
       const { startOffset, endOffset, lineFrom } = chunk.locator as {
         startOffset: number;
@@ -304,7 +304,7 @@ describe('createParsingAdapter', () => {
       );
       expect(lineFrom).toBe(lineAt(startOffset));
     }
-    expect(chunks.at(-1)?.locator.endOffset).toBe(parsed.markdown.length);
+    expect(chunks.at(-1)?.locator?.endOffset).toBe(parsed.markdown.length);
   });
 
   it('drops the whole-block text range when a table is split by rows', () => {
@@ -710,7 +710,9 @@ describe('createParsingAdapter().parse -> chunkMarkdown reading order', () => {
     expect(parsed.blocks?.map((block) => block.content)).toEqual(expected);
     expect(parsed.pageMap.map((range) => range.page)).toEqual([1, 2, 3, 4, 5, 6]);
     for (const [index, range] of parsed.pageMap.entries()) {
-      expect(parsed.markdown.slice(range.startOffset, range.endOffset)).toBe(expected[index]);
+      const expectedText = expected[index];
+      if (expectedText === undefined) throw new Error(`missing expected text at index ${index}`);
+      expect(parsed.markdown.slice(range.startOffset, range.endOffset)).toBe(expectedText);
     }
     const chunks = adapter.chunkMarkdown(
       parsed.markdown,

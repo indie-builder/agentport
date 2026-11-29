@@ -59,18 +59,23 @@ function body(init: RequestInit): string | null {
 
 beforeEach(() => {
   calls = [];
-  stubFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = new URL(
-      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
-    );
-    calls.push({
-      url: url.href,
-      method: init?.method ?? 'GET',
-      headers: new Headers(init?.headers),
-      body: body(init ?? {}),
-    });
-    return handler(url, init ?? {});
-  });
+  stubFetch(
+    Object.assign(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+        );
+        calls.push({
+          url: url.href,
+          method: init?.method ?? 'GET',
+          headers: new Headers(init?.headers),
+          body: body(init ?? {}),
+        });
+        return handler(url, init ?? {});
+      },
+      { preconnect: globalThis.fetch.preconnect },
+    ),
+  );
 });
 
 afterEach(() => {
@@ -187,10 +192,10 @@ describe('confluence cloud_basic', () => {
     expect(attachment?.path).toBe('DOC/Root Page/diagram.png');
     expect(attachment?.title).toBe('diagram.png');
     expect(attachment?.mimeType).toBe('image/png');
-    expect(Buffer.from(attachment?.bytes ?? [])).toEqual(PNG);
-    expect(new Bun.CryptoHasher('sha256').update(attachment?.bytes ?? []).digest('hex')).toBe(
-      new Bun.CryptoHasher('sha256').update(fixtureFile('attachment.bin')).digest('hex'),
-    );
+    expect(Buffer.from(attachment?.bytes ?? [])).toEqual(Buffer.from(PNG));
+    expect(
+      new Bun.CryptoHasher('sha256').update(attachment?.bytes ?? new Uint8Array()).digest('hex'),
+    ).toBe(new Bun.CryptoHasher('sha256').update(fixtureFile('attachment.bin')).digest('hex'));
     expect(attachment?.revision).toBe('2');
 
     const gateway = calls.find((call) =>

@@ -1,41 +1,63 @@
 import { afterAll, afterEach, describe, expect, it, jest, mock, spyOn } from 'bun:test';
 import { RunFailure } from '@agentport/core';
-import type { ChatEvent, ExecutionSettlement } from '@agentport/shared';
+import type { ChatEvent, ExecutionSettlement, ResolvedRuntimeEnvironment } from '@agentport/shared';
 import { runCancelKey } from '@agentport/shared';
 import { RedisClient } from 'bun';
 import type { Logger } from 'pino';
 import { SandboxCleanupError } from '../src/sandbox/provider.js';
-import type { SessionSandboxLease } from '../src/sandbox/sessions.js';
+import type {
+  SandboxExecution,
+  SessionSandboxLease,
+  SessionSandboxSpec,
+} from '../src/sandbox/sessions.js';
 import { advanceTimersByTimeAsync, waitFor } from './fixtures/native-test.js';
 
-const cancelHandlers = new Map<string, Set<unknown>>();
+const cancelHandlers = new Map<string, Set<RedisClient.StringPubSubListener>>();
 const redisMock = {
   subscribe: spyOn(RedisClient.prototype, 'subscribe'),
   unsubscribe: spyOn(RedisClient.prototype, 'unsubscribe'),
   exists: spyOn(RedisClient.prototype, 'exists'),
   connections: [
     {
-      listenerCount: () => [...cancelHandlers.values()].reduce((total, set) => total + set.size, 0),
+      listenerCount: (_event?: string) =>
+        [...cancelHandlers.values()].reduce((total, set) => total + set.size, 0),
       emit: (_event: string, channel: string, message: string) => {
-        for (const handler of cancelHandlers.get(channel) ?? [])
-          (handler as (message: string, channel: string) => void)(message, channel);
+        for (const handler of cancelHandlers.get(channel) ?? []) handler(message, channel);
       },
     },
   ],
 };
 const resetRedisMock = (): void => {
   cancelHandlers.clear();
-  redisMock.subscribe.mockReset().mockImplementation(async (channel: string, listener: unknown) => {
-    const handlers = cancelHandlers.get(channel) ?? new Set();
-    handlers.add(listener);
-    cancelHandlers.set(channel, handlers);
-  });
+  redisMock.subscribe
+    .mockReset()
+    .mockImplementation(async (channel: string | string[], listener) => {
+      const channels = Array.isArray(channel) ? channel : [channel];
+      let count = 0;
+      for (const key of channels) {
+        const handlers = cancelHandlers.get(key) ?? new Set();
+        handlers.add(listener);
+        cancelHandlers.set(key, handlers);
+        count = handlers.size;
+      }
+      return count;
+    });
   redisMock.unsubscribe
     .mockReset()
-    .mockImplementation(async (channel: string, listener: unknown) => {
-      cancelHandlers.get(channel)?.delete(listener);
-    });
-  redisMock.exists.mockReset().mockResolvedValue(0);
+    .mockImplementation(
+      async (channel?: string | string[], listener?: RedisClient.StringPubSubListener) => {
+        if (channel === undefined) {
+          cancelHandlers.clear();
+          return;
+        }
+        const channels = Array.isArray(channel) ? channel : [channel];
+        for (const key of channels) {
+          if (listener === undefined) cancelHandlers.delete(key);
+          else cancelHandlers.get(key)?.delete(listener);
+        }
+      },
+    );
+  redisMock.exists.mockReset().mockResolvedValue(false);
 };
 resetRedisMock();
 const { acquireSessionSandbox, closeRunnerClient, runInSandbox, isRetryable } = await import(
@@ -43,6 +65,12 @@ const { acquireSessionSandbox, closeRunnerClient, runInSandbox, isRetryable } = 
 );
 const logger = { info() {}, warn() {}, debug() {}, error() {} } as unknown as Logger;
 const stopped: ExecutionSettlement = { state: 'stopped', code: 0, signal: null };
+const fakeRuntimeEnvironment: ResolvedRuntimeEnvironment = {
+  environmentId: 'env_fake',
+  environmentName: 'fake',
+  versionId: 'rtv_fake',
+  imageId: `sha256:${'0'.repeat(64)}`,
+};
 const task = {
   prompt: 'hi',
   model: 'test',
@@ -96,8 +124,9 @@ function fixture(
   });
   const lease: SessionSandboxLease = {
     sandboxId: 'session-container',
+    runtimeEnvironment: fakeRuntimeEnvironment,
     release,
-    start: mock(async (options) => {
+    start: mock<SessionSandboxLease['start']>(async (options) => {
       event = options.onEvent;
       if (!input.timeout)
         queueMicrotask(() => {
@@ -112,10 +141,10 @@ function fixture(
 }
 
 describe('subscription preparation cancellation', () => {
-  const spec = {
+  const spec: SessionSandboxSpec = {
     agentId: 'a',
     conversationId: 'c',
-    image: 'i',
+    runtimeEnvironmentId: null,
     workspaceDir: '/w',
     outputsDir: '/o',
     inputsDir: '/i',
@@ -127,10 +156,16 @@ describe('subscription preparation cancellation', () => {
       for (const stop of ['shutdown', 'budget'] as const) {
         it(`${entry}: ${stop} interrupts pending ${pending} and removes its listener`, async () => {
           jest.useFakeTimers();
-          redisMock[pending].mockImplementationOnce(() => new Promise(() => undefined));
+          if (pending === 'subscribe') {
+            redisMock.subscribe.mockImplementationOnce(() => new Promise(() => undefined));
+          } else {
+            redisMock.exists.mockImplementationOnce(() => new Promise(() => undefined));
+          }
           redisMock.unsubscribe.mockImplementationOnce(
-            async (channel: string, listener: unknown) => {
-              cancelHandlers.get(channel)?.delete(listener);
+            async (channel?: string | string[], listener?: RedisClient.StringPubSubListener) => {
+              if (typeof channel === 'string' && listener !== undefined) {
+                cancelHandlers.get(channel)?.delete(listener);
+              }
               return new Promise<void>(() => undefined);
             },
           );
@@ -201,10 +236,12 @@ describe('subscription preparation cancellation', () => {
         const { lease, release } = fixture();
         const acquire = mock(async () => lease);
         const closing = new AbortController();
-        if (cancellation === 'exists') redisMock.exists.mockResolvedValueOnce(1);
+        if (cancellation === 'exists') redisMock.exists.mockResolvedValueOnce(true);
         if (cancellation === 'callback')
           redisMock.subscribe.mockImplementationOnce(async (channel, listener) => {
-            (listener as (message: string, channel: string) => void)('1', channel);
+            const key = Array.isArray(channel) ? (channel[0] ?? '') : channel;
+            listener('1', key);
+            return 1;
           });
         if (cancellation === 'signal') closing.abort();
         if (entry === 'acquire') {
@@ -240,12 +277,21 @@ describe('subscription preparation cancellation', () => {
     'ignores late %s rejection after shutdown',
     async (pending) => {
       let rejectPending: (error: Error) => void = () => undefined;
-      redisMock[pending].mockImplementationOnce(
-        () =>
-          new Promise((_resolve, reject) => {
-            rejectPending = reject;
-          }),
-      );
+      if (pending === 'subscribe') {
+        redisMock.subscribe.mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectPending = reject;
+            }),
+        );
+      } else {
+        redisMock.exists.mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectPending = reject;
+            }),
+        );
+      }
       if (pending === 'subscribe') {
         redisMock.unsubscribe.mockImplementationOnce(() => {
           throw new Error(
@@ -280,10 +326,10 @@ describe('subscription preparation cancellation', () => {
   );
 
   it('does not continue to EXISTS when a cancelled subscription resolves late', async () => {
-    let resolveSubscribe: () => void = () => undefined;
+    let resolveSubscribe: (value: number) => void = () => undefined;
     redisMock.subscribe.mockImplementationOnce(
       () =>
-        new Promise((resolve) => {
+        new Promise<number>((resolve) => {
           resolveSubscribe = resolve;
         }),
     );
@@ -301,7 +347,7 @@ describe('subscription preparation cancellation', () => {
     await waitFor(() => expect(redisMock.subscribe).toHaveBeenCalled());
     closing.abort();
     await running;
-    resolveSubscribe();
+    resolveSubscribe(1);
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(redisMock.exists).not.toHaveBeenCalled();
     expect(lease.start).not.toHaveBeenCalled();
@@ -343,7 +389,7 @@ describe('subscription preparation cancellation', () => {
 
   it('keeps metadata received while waiting for start ACK during cancellation', async () => {
     const { lease } = fixture();
-    lease.start = mock(async ({ onEvent }) => {
+    lease.start = mock<SessionSandboxLease['start']>(async ({ onEvent }) => {
       onEvent({
         type: 'run_finished',
         status: 'cancelled',
@@ -352,7 +398,7 @@ describe('subscription preparation cancellation', () => {
         inputTokens: 10,
         outputTokens: 2,
       });
-      return new Promise(() => undefined);
+      return new Promise<SandboxExecution>(() => undefined);
     });
     const closing = new AbortController();
     const running = runInSandbox({
@@ -378,10 +424,12 @@ describe('subscription preparation cancellation', () => {
   it('keeps one startup budget across subscription and start ACK', async () => {
     jest.useFakeTimers();
     redisMock.subscribe.mockImplementationOnce(
-      () => new Promise((resolve) => setTimeout(resolve, 20_000)),
+      () => new Promise<number>((resolve) => setTimeout(() => resolve(1), 20_000)),
     );
     const { lease } = fixture();
-    lease.start = mock(() => new Promise(() => undefined));
+    lease.start = mock<SessionSandboxLease['start']>(
+      () => new Promise<SandboxExecution>(() => undefined),
+    );
     let outcome: unknown;
     void runInSandbox({
       runId: 'single-budget',
@@ -416,10 +464,10 @@ describe('subscription preparation cancellation', () => {
 });
 
 describe('session acquire cancellation and budget', () => {
-  const spec = {
+  const spec: SessionSandboxSpec = {
     agentId: 'a',
     conversationId: 'c',
-    image: 'i',
+    runtimeEnvironmentId: null,
     workspaceDir: '/w',
     outputsDir: '/o',
     inputsDir: '/i',

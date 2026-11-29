@@ -8,6 +8,7 @@ import {
   KNOWLEDGE_JOB_TIMEOUT_MS,
   KNOWLEDGE_JOBS_QUEUE,
   type KnowledgeJobQueuePayload,
+  knowledgeBaseSettingsSchema,
   knowledgeCancelKey,
   knowledgeEnqueueOptions,
 } from '@agentport/shared';
@@ -85,7 +86,11 @@ async function seedJob(): Promise<{ jobId: string; documentId: string; baseId: s
     serverId,
     embeddingProfileId: profileId,
     rerankProfileId: null,
-    settings: { chunkTokens: 400, chunkOverlap: 40, wikiAutoUpdate: false },
+    settings: knowledgeBaseSettingsSchema.parse({
+      chunkTokens: 400,
+      chunkOverlap: 40,
+      wikiAutoUpdate: false,
+    }),
   });
   const documentId = newId('knowledgeDocument');
   await db.insert(schema.knowledgeDocuments).values({
@@ -101,7 +106,7 @@ async function seedJob(): Promise<{ jobId: string; documentId: string; baseId: s
     baseId: base.id,
     documentId,
     sourceId: null,
-    payload: { type: 'ingest', documentId },
+    payload: { type: 'ingest', documentId, publish: 'automatic' },
   });
   return { jobId: job.id, documentId, baseId: base.id };
 }
@@ -161,7 +166,7 @@ async function syncRowsOf(sourceId: string, jobId: string) {
   const job = await repo.knowledge.getJob(db, jobId);
   const runs = await repo.knowledge.listSyncRuns(db, sourceId);
   const source = await repo.knowledge.getSource(db, sourceId);
-  return { job, run: runs.items[0] ?? null, source };
+  return { job, run: runs?.items[0] ?? null, source };
 }
 
 describe('knowledge job claim', () => {
@@ -343,7 +348,13 @@ describe('knowledge worker queue', () => {
         baseId,
         documentId,
         sourceId: null,
-        payload: { type: 'reindex', baseId, documentIds: [documentId] },
+        payload: {
+          type: 'reindex',
+          baseId,
+          documentIds: [documentId],
+          chunksOnly: false,
+          confirmOverwriteManualChunks: false,
+        },
       });
       let active = 0;
       let delayed = 0;
@@ -420,8 +431,8 @@ describe('knowledge worker queue', () => {
       expect(current?.currentVersionId).not.toBe(oldVersionId);
       expect(await repo.knowledge.getVersion(db, oldVersionId ?? '')).not.toBeNull();
       const chunks = await repo.knowledge.listChunks(db, current?.currentVersionId ?? '');
-      expect(chunks.items.length).toBeGreaterThan(0);
-      expect(chunks.items.every((chunk) => chunk.embedding?.length === 1024)).toBe(true);
+      expect(chunks?.items.length).toBeGreaterThan(0);
+      expect(chunks?.items.every((chunk) => chunk.embedding?.length === 1024)).toBe(true);
     } finally {
       await queue.close();
       await events.close();
@@ -552,7 +563,7 @@ describe('knowledge worker queue', () => {
       expect(await queueJob?.getState()).toBe('delayed');
       expect(queueJob?.failedReason).toContain('HTTP 503');
 
-      const during = (await repo.knowledge.listSyncRuns(db, source.id)).items.find(
+      const during = (await repo.knowledge.listSyncRuns(db, source.id))?.items.find(
         (item) => item.id === created.run.id,
       );
       expect(during?.status).toBe('running');
@@ -570,7 +581,7 @@ describe('knowledge worker queue', () => {
       expect(final?.attempts).toBeGreaterThanOrEqual(2);
       expect(embeddingCalls).toBe(4);
 
-      const finished = (await repo.knowledge.listSyncRuns(db, source.id)).items.find(
+      const finished = (await repo.knowledge.listSyncRuns(db, source.id))?.items.find(
         (item) => item.id === created.run.id,
       );
       expect(finished?.status).toBe('succeeded');
@@ -578,13 +589,14 @@ describe('knowledge worker queue', () => {
       expect(finished?.error).toBeNull();
       expect(finished?.cursorAfter).toEqual({ page: 1 });
       expect(finished?.stats).toMatchObject({ listed: 1, failed: 0 });
-      expect(finished?.stats.created + finished?.stats.updated).toBe(1);
+      if (!finished) throw new Error('sync run missing');
+      expect(finished.stats.created + finished.stats.updated).toBe(1);
 
       const synced = await repo.knowledge.getSource(db, source.id);
       expect(synced?.cursor).toEqual({ page: 1 });
       expect(synced?.lastSyncStatus).toBe('succeeded');
       const documents = await repo.knowledge.listDocuments(db, { baseId });
-      expect(documents.items.find((document) => document.title === 'item.md')?.status).toBe(
+      expect(documents?.items.find((document) => document.title === 'item.md')?.status).toBe(
         'ready',
       );
     } finally {
@@ -936,11 +948,15 @@ describe('knowledge worker queue', () => {
       const sha = new Bun.CryptoHasher('sha256').update(body).digest('hex');
       await mkdir(join(knowledgeDir, 'blobs', sha.slice(0, 2)), { recursive: true });
       await writeFile(join(knowledgeDir, 'blobs', sha.slice(0, 2), sha), body);
-      await repo.knowledge.updateDocument(db, seeded.documentId, {
-        contentHash: sha,
-        mimeType: 'application/pdf',
-        metadata: { originalFilename: 'report.pdf' },
-      });
+      await db
+        .update(schema.knowledgeDocuments)
+        .set({
+          contentHash: sha,
+          mimeType: 'application/pdf',
+          metadata: { originalFilename: 'report.pdf' },
+          updatedAt: new Date(),
+        })
+        .where(eq(schema.knowledgeDocuments.id, seeded.documentId));
       return seeded;
     };
     const worker = await startKnowledgeWorker({
@@ -1031,6 +1047,7 @@ describe('knowledge worker queue', () => {
       ],
     });
     if (!sourceChunk) throw new Error('chunk missing');
+    const sourceChunkId = sourceChunk.id;
     const page = await repo.knowledge.createWikiPage(db, {
       baseId,
       slug: 'auth',
@@ -1064,7 +1081,7 @@ describe('knowledge worker queue', () => {
             };
             if (index === 0) {
               saveResult = (await server.instance._registeredTools.wiki_save_draft?.handler(
-                { markdown: '# 草稿', sourceChunkIds: [sourceChunk.id] },
+                { markdown: '# 草稿', sourceChunkIds: [sourceChunkId] },
                 {},
               )) as typeof saveResult;
             }
@@ -1100,7 +1117,7 @@ describe('knowledge worker queue', () => {
       const failed = rows.find((row) => row?.status === 'failed');
       expect(failed?.error).toContain('模型没有保存任何草稿');
       const versions = await repo.knowledge.listWikiVersions(db, page.id);
-      expect(versions.items).toHaveLength(1);
+      expect(versions?.items).toHaveLength(1);
     } finally {
       await queue.close();
       await worker.close();
@@ -1203,7 +1220,8 @@ describe('knowledge worker queue', () => {
 
       expect((await repo.knowledge.getJob(db, jobId))?.status).toBe('queued');
       const retryState = await (await queue.getJob(jobId))?.getState();
-      expect(['delayed', 'waiting']).toContain(retryState);
+      expect(retryState).toBeDefined();
+      expect(['delayed', 'waiting']).toContain(retryState ?? '');
 
       const next = await seedJob();
       await queue.add('knowledge', { jobId: next.jobId }, knowledgeEnqueueOptions(next.jobId));

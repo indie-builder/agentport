@@ -327,7 +327,7 @@ describe.skipIf(!ready)('runSandboxProbe', () => {
     const serverId = await seedStdio({});
     const child = hangingChild();
     const destroyed: string[] = [];
-    const captured: { signal?: AbortSignal; resolve?: (value: Sandbox) => void } = {};
+    const captured: { signal?: AbortSignal | undefined; resolve?: (value: Sandbox) => void } = {};
     const provider: SandboxProbeDeps['provider'] = {
       create: (options) => {
         captured.signal = options.signal;
@@ -361,7 +361,7 @@ describe.skipIf(!ready)('runSandboxProbe', () => {
     const serverId = await seedStdio({});
     const closing = new AbortController();
     let rejectCreate: ((error: Error) => void) | undefined;
-    const captured: { signal?: AbortSignal } = {};
+    const captured: { signal?: AbortSignal | undefined } = {};
     const provider: SandboxProbeDeps['provider'] = {
       create: (options) => {
         captured.signal = options.signal;

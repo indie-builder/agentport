@@ -4,6 +4,7 @@ import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDb, newId, repo, schema } from '@agentport/db';
+import { knowledgeBaseSettingsSchema } from '@agentport/shared';
 import { and, eq } from 'drizzle-orm';
 import {
   type ChunkDraft,
@@ -126,7 +127,11 @@ async function makeBase(settings: { wikiAutoUpdate: boolean }): Promise<Fixture>
     serverId,
     embeddingProfileId: profileId,
     rerankProfileId: null,
-    settings: { chunkTokens: 400, chunkOverlap: 40, ...settings },
+    settings: knowledgeBaseSettingsSchema.parse({
+      chunkTokens: 400,
+      chunkOverlap: 40,
+      ...settings,
+    }),
   });
   const notified: WikiUpdateInput[] = [];
   baseIds.push(base.id);
@@ -246,7 +251,7 @@ async function startIngest(
     baseId: document.baseId,
     documentId,
     sourceId: null,
-    payload: { type: 'ingest', documentId },
+    payload: { type: 'ingest', documentId, publish: 'automatic' },
   });
   const claimed = await repo.knowledge.claimJob(db, job.id);
   if (!claimed) throw new Error('job not claimed');
@@ -364,9 +369,9 @@ describe('ingestion → wiki linkage', () => {
     await runIngest(fixtureBase.deps, first, new AbortController().signal);
 
     const pagesAfterFirst = await repo.knowledge.listWikiPages(db, fixtureBase.baseId);
-    expect(pagesAfterFirst.items).toHaveLength(1);
-    expect(pagesAfterFirst.items[0]?.slug).toBe('overview');
-    const overviewId = pagesAfterFirst.items[0]?.id;
+    expect(pagesAfterFirst?.items).toHaveLength(1);
+    expect(pagesAfterFirst?.items[0]?.slug).toBe('overview');
+    const overviewId = pagesAfterFirst?.items[0]?.id;
     await db
       .update(schema.knowledgeJobs)
       .set({ status: 'succeeded', endedAt: new Date() })
@@ -376,7 +381,7 @@ describe('ingestion → wiki linkage', () => {
     await runIngest(fixtureBase.deps, second, new AbortController().signal);
 
     const pagesAfterSecond = await repo.knowledge.listWikiPages(db, fixtureBase.baseId);
-    expect(pagesAfterSecond.items).toHaveLength(1);
+    expect(pagesAfterSecond?.items).toHaveLength(1);
     expect(fixtureBase.notified).toHaveLength(2);
     const jobs = await wikiJobs(fixtureBase.baseId);
     expect(jobs.map((job) => job.payload.pageId)).toEqual([overviewId, overviewId]);
@@ -436,7 +441,7 @@ async function startIngestForNewDocument(
     baseId,
     documentId: document.id,
     sourceId: null,
-    payload: { type: 'ingest', documentId: document.id },
+    payload: { type: 'ingest', documentId: document.id, publish: 'automatic' },
   });
   const claimed = await repo.knowledge.claimJob(db, job.id);
   if (!claimed) throw new Error('job not claimed');

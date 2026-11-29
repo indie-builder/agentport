@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { visibleDocumentSummary } from '@agentport/core';
 import { createDb, newId, repo, schema } from '@agentport/db';
+import { knowledgeBaseSettingsSchema } from '@agentport/shared';
 import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { runKnowledgeSummary, type SummaryQueryFn } from '../src/knowledge/summary.js';
 
@@ -104,7 +105,11 @@ async function makeDocument(
     serverId,
     embeddingProfileId: profileId,
     rerankProfileId: null,
-    settings: { chunkTokens: 400, chunkOverlap: 40 },
+    settings: knowledgeBaseSettingsSchema.parse({
+      chunkTokens: 400,
+      chunkOverlap: 40,
+      wikiAutoUpdate: false,
+    }),
   });
   baseIds.push(base.id);
   const document = await repo.knowledge.createDocument(db, {

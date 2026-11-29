@@ -36,17 +36,21 @@ function installFetch(
 ): RequestRecord[] {
   const records: RequestRecord[] = [];
   stubFetch(
-    mock(async (input: string | URL | Request, init?: RequestInit) => {
-      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
-      const record: RequestRecord = {
-        url,
-        method: init?.method ?? 'GET',
-        headers: headerObject(init?.headers),
-        body: typeof init?.body === 'string' ? init.body : '',
-      };
-      records.push(record);
-      return handler(record);
-    }),
+    Object.assign(
+      mock(async (input: string | URL | Request, init?: RequestInit) => {
+        const url =
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const record: RequestRecord = {
+          url,
+          method: init?.method ?? 'GET',
+          headers: headerObject(init?.headers),
+          body: typeof init?.body === 'string' ? init.body : '',
+        };
+        records.push(record);
+        return handler(record);
+      }),
+      { preconnect: globalThis.fetch.preconnect },
+    ),
   );
   return records;
 }
@@ -739,17 +743,20 @@ describe('readDingtalk', () => {
       started = resolve;
     });
     stubFetch(
-      mock(
-        (_input: string | URL | Request, init?: RequestInit) =>
-          new Promise<Response>((_resolve, reject) => {
-            const fail = () => reject(new DOMException('aborted', 'AbortError'));
-            if (init?.signal?.aborted) {
-              fail();
-              return;
-            }
-            init?.signal?.addEventListener('abort', fail);
-            started();
-          }),
+      Object.assign(
+        mock(
+          (_input: string | URL | Request, init?: RequestInit) =>
+            new Promise<Response>((_resolve, reject) => {
+              const fail = () => reject(new DOMException('aborted', 'AbortError'));
+              if (init?.signal?.aborted) {
+                fail();
+                return;
+              }
+              init?.signal?.addEventListener('abort', fail);
+              started();
+            }),
+        ),
+        { preconnect: globalThis.fetch.preconnect },
       ),
     );
     const controller = new AbortController();

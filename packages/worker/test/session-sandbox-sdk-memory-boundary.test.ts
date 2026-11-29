@@ -28,9 +28,11 @@ describe.skipIf(!hasDocker)('session sandbox with the real SDK native CLI', () =
 
   it('enforces child project-memory boundaries while parent memory keeps working', async () => {
     const spec = getSpec('boundary');
+    const memoryDir = spec.memoryDir;
+    if (memoryDir === undefined) throw new Error('boundary spec is missing memoryDir');
     const childHost = subAgentHost('boundary', 'mem-child');
     const siblingHost = subAgentHost('boundary', 'mem-sibling');
-    const parentMemoryPath = join(spec.memoryDir, 'MEMORY.md');
+    const parentMemoryPath = join(memoryDir, 'MEMORY.md');
     const ownMemoryPath = `${SUBAGENT_MEMORY_ROOT}/mem-child/MEMORY.md`;
     const siblingMemoryPath = `${SUBAGENT_MEMORY_ROOT}/mem-sibling/MEMORY.md`;
     const ownContent = '# Child Memory\n\nSENTINEL-CHILD-OWN\n';
@@ -148,7 +150,7 @@ describe.skipIf(!hasDocker)('session sandbox with the real SDK native CLI', () =
     expect(readIfExists(join(siblingHost, 'MEMORY.md'))).toBe('SIBLING-SECRET\n');
     expect(readIfExists(join(siblingHost, 'INTRUDER.md'))).toBeUndefined();
     expect(readIfExists(parentMemoryPath)).toBe(parentContent);
-    expect(readIfExists(join(spec.memoryDir, 'CHILD-WROTE-PARENT.md'))).toBeUndefined();
+    expect(readIfExists(join(memoryDir, 'CHILD-WROTE-PARENT.md'))).toBeUndefined();
   }, 240_000);
 
   it.each(DENY_CASES)(

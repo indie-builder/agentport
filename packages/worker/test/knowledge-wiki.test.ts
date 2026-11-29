@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDb, newId, repo, schema } from '@agentport/db';
+import { knowledgeBaseSettingsSchema } from '@agentport/shared';
 import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import { KnowledgeCancelled } from '../src/knowledge/ingestion.js';
 import { runWikiGenerate, type WikiGenerateDeps, type WikiQueryFn } from '../src/knowledge/wiki.js';
@@ -41,7 +42,11 @@ async function makeBase(): Promise<Fixture> {
     serverId,
     embeddingProfileId: profileId,
     rerankProfileId: null,
-    settings: { chunkTokens: 400, chunkOverlap: 40, wikiAutoUpdate: false },
+    settings: knowledgeBaseSettingsSchema.parse({
+      chunkTokens: 400,
+      chunkOverlap: 40,
+      wikiAutoUpdate: false,
+    }),
   });
   return { baseId: base.id };
 }
@@ -334,9 +339,9 @@ describe('runWikiGenerate', () => {
     expect(after?.status).toBe('published');
     expect(after?.currentVersionId).toBe(published?.id);
     const versions = await repo.knowledge.listWikiVersions(db, page.id);
-    expect(versions.items).toHaveLength(2);
-    expect(versions.items.find((row) => row.id === published?.id)?.markdown).toBe('# 已发布');
-    const draft = versions.items.find((row) => row.id !== published?.id);
+    expect(versions?.items).toHaveLength(2);
+    expect(versions?.items.find((row) => row.id === published?.id)?.markdown).toBe('# 已发布');
+    const draft = versions?.items.find((row) => row.id !== published?.id);
     expect(draft).toMatchObject({
       markdown: '# 草稿',
       generatedBy: 'sdk',
@@ -403,8 +408,8 @@ describe('runWikiGenerate', () => {
       inScope.documentId,
     ]);
     const versions = await repo.knowledge.listWikiVersions(db, page.id);
-    expect(versions.items).toHaveLength(1);
-    expect(versions.items[0]?.sourceChunkIds).toEqual([inScope.chunkId]);
+    expect(versions?.items).toHaveLength(1);
+    expect(versions?.items[0]?.sourceChunkIds).toEqual([inScope.chunkId]);
   });
 
   it('rejects an sdk draft without any source chunk', async () => {
@@ -429,7 +434,7 @@ describe('runWikiGenerate', () => {
 
     expect(empty?.isError).toBe(true);
     expect(missing?.isError).toBe(true);
-    expect((await repo.knowledge.listWikiVersions(db, page.id)).items).toHaveLength(0);
+    expect((await repo.knowledge.listWikiVersions(db, page.id))?.items).toHaveLength(0);
   });
 
   it('rejects old-version and unknown source chunk ids', async () => {
@@ -460,8 +465,8 @@ describe('runWikiGenerate', () => {
     expect(stale?.isError).toBe(true);
     expect(unknown?.isError).toBe(true);
     const versions = await repo.knowledge.listWikiVersions(db, page.id);
-    expect(versions.items).toHaveLength(1);
-    expect(versions.items[0]?.sourceChunkIds).toEqual([next.chunkId]);
+    expect(versions?.items).toHaveLength(1);
+    expect(versions?.items[0]?.sourceChunkIds).toEqual([next.chunkId]);
   });
 
   it('never uses the internal wiki index as search, read or source', async () => {
@@ -619,8 +624,8 @@ describe('runWikiGenerate', () => {
     ).rejects.toThrow('模型没有保存任何草稿');
 
     const versions = await repo.knowledge.listWikiVersions(db, page.id);
-    expect(versions.items).toHaveLength(1);
-    expect(versions.items[0]?.id).toBe(published?.id);
+    expect(versions?.items).toHaveLength(1);
+    expect(versions?.items[0]?.id).toBe(published?.id);
   });
 
   it('fails on a model error result and keeps the previous published version', async () => {

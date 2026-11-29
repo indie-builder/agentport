@@ -5,6 +5,7 @@ import {
   KNOWLEDGE_SYNC_TRIGGERS_QUEUE,
   type KnowledgeJobQueuePayload,
   type KnowledgeSyncTriggerPayload,
+  knowledgeBaseSettingsSchema,
 } from '@agentport/shared';
 import { Queue } from 'bullmq';
 import { eq } from 'drizzle-orm';
@@ -125,7 +126,11 @@ describe.skipIf(!ready)('knowledge sync scheduler against live redis and postgre
       description: '',
       serverId,
       embeddingProfileId: profileId,
-      settings: { chunkTokens: 400, chunkOverlap: 40, wikiAutoUpdate: false },
+      settings: knowledgeBaseSettingsSchema.parse({
+        chunkTokens: 400,
+        chunkOverlap: 40,
+        wikiAutoUpdate: false,
+      }),
     });
   });
 
@@ -317,12 +322,14 @@ describe.skipIf(!ready)('knowledge sync scheduler against live redis and postgre
         .from(schema.knowledgeJobs)
         .where(eq(schema.knowledgeJobs.sourceId, sourceId));
       expect(jobs).toHaveLength(1);
-      expect(jobs[0]).toMatchObject({ type: 'sync', status: 'queued', sourceId });
-      expect(added).toEqual([jobs[0]?.id]);
+      const [job] = jobs;
+      expect(job).toMatchObject({ type: 'sync', status: 'queued', sourceId });
+      if (!job) throw new Error('sync job missing');
+      expect(added).toEqual([job.id]);
       const runs = await repo.knowledge.listSyncRuns(db, sourceId);
-      expect(runs.items).toHaveLength(1);
-      expect(runs.items[0]).toMatchObject({ status: 'queued' });
-      expect(jobs[0]?.payload).toMatchObject({ syncRunId: runs.items[0]?.id });
+      expect(runs?.items).toHaveLength(1);
+      expect(runs?.items[0]).toMatchObject({ status: 'queued' });
+      expect(job.payload).toMatchObject({ syncRunId: runs?.items[0]?.id });
     });
 
     it('skips paused, missing and cron-less sources', async () => {
@@ -396,7 +403,7 @@ describe.skipIf(!ready)('knowledge sync scheduler against live redis and postgre
         .where(eq(schema.knowledgeJobs.sourceId, sourceId));
       expect(job).toMatchObject({ status: 'failed', error: '定时同步入队失败' });
       const runs = await repo.knowledge.listSyncRuns(db, sourceId);
-      expect(runs.items[0]).toMatchObject({ status: 'failed', error: '定时同步入队失败' });
+      expect(runs?.items[0]).toMatchObject({ status: 'failed', error: '定时同步入队失败' });
       const source = await repo.knowledge.getSource(db, sourceId);
       expect(source).toMatchObject({
         lastSyncStatus: 'failed',
@@ -420,7 +427,7 @@ describe.skipIf(!ready)('knowledge sync scheduler against live redis and postgre
         .where(eq(schema.knowledgeJobs.sourceId, sourceId));
       expect(job).toMatchObject({ status: 'running' });
       const runs = await repo.knowledge.listSyncRuns(db, sourceId);
-      expect(runs.items[0]).toMatchObject({ status: 'running', endedAt: null });
+      expect(runs?.items[0]).toMatchObject({ status: 'running', endedAt: null });
       expect((await repo.knowledge.getSource(db, sourceId))?.lastSyncStatus).toBeNull();
     });
 

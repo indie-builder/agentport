@@ -483,13 +483,20 @@ describe.skipIf(!ready)('unconfirmed stop handoff', () => {
         inputTokens: 5,
         outputTokens: 7,
       });
-      expect(sandboxState.destroyed.at(-1)).toBe(pendingSnapshot?.sandboxId);
+      if (
+        pendingSnapshot === undefined ||
+        pendingSnapshot.sandboxId === null ||
+        pendingSnapshot.pendingFinish === null
+      ) {
+        throw new Error('expected pending snapshot with sandboxId and pendingFinish');
+      }
+      expect(sandboxState.destroyed.at(-1)).toBe(pendingSnapshot.sandboxId);
 
       const finished = (await readStream(fixture.runId)).filter(
         (event) => event.type === 'run_finished',
       );
       expect(finished).toHaveLength(1);
-      expect(finished[0]).toEqual(pendingSnapshot?.pendingFinish);
+      expect(finished[0]).toEqual(pendingSnapshot.pendingFinish);
 
       const reconciled = await db
         .select({ action: schema.auditLog.action, status: schema.auditLog.status })
