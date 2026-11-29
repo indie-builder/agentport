@@ -1,6 +1,7 @@
 import { fail, messageText } from '@agentport/core';
+import { isRecord } from '@agentport/core/record';
 import type { ChatMessageRole, ExecutionSubject } from '@agentport/shared';
-import { and, asc, desc, eq, exists, isNotNull, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, isNotNull, type SQL } from 'drizzle-orm';
 import type { Database, DbHandle } from '../../client.js';
 import { newId } from '../../id.js';
 import { agentRuns, conversations, messages } from '../../schema.js';
@@ -109,18 +110,46 @@ export async function requeueInfraFailedRun(
   });
 }
 
+function replaceUserMessageText(content: unknown, text: string): unknown {
+  if (Array.isArray(content)) {
+    const index = content.findIndex((part) => isRecord(part) && part.type === 'text');
+    if (index >= 0) {
+      return content.map((part, i) => (i === index && isRecord(part) ? { ...part, text } : part));
+    }
+    return [{ type: 'text', text }, ...content];
+  }
+  if (isRecord(content) && content.type === 'text') {
+    return { ...content, text };
+  }
+  return { type: 'text', text };
+}
+
 export async function updateRunUserMessageText(db: DbHandle, runId: string, text: string) {
-  const queuedRun = db
-    .select({ id: agentRuns.id })
-    .from(agentRuns)
-    .where(and(eq(agentRuns.id, runId), eq(agentRuns.status, 'queued')))
-    .for('update');
-  const [updated] = await db
-    .update(messages)
-    .set({ content: { type: 'text', text } })
-    .where(and(eq(messages.runId, runId), eq(messages.role, 'user'), exists(queuedRun)))
-    .returning({ id: messages.id });
-  return updated !== undefined;
+  return db.transaction(async (tx) => {
+    const [queuedRun] = await tx
+      .select({ id: agentRuns.id })
+      .from(agentRuns)
+      .where(and(eq(agentRuns.id, runId), eq(agentRuns.status, 'queued')))
+      .limit(1)
+      .for('update');
+    if (queuedRun === undefined) return false;
+
+    const [existing] = await tx
+      .select({ id: messages.id, content: messages.content })
+      .from(messages)
+      .where(and(eq(messages.runId, runId), eq(messages.role, 'user')))
+      .orderBy(asc(messages.createdAt), asc(messages.id))
+      .limit(1)
+      .for('update');
+    if (existing === undefined) return false;
+
+    const [updated] = await tx
+      .update(messages)
+      .set({ content: replaceUserMessageText(existing.content, text) })
+      .where(eq(messages.id, existing.id))
+      .returning({ id: messages.id });
+    return updated !== undefined;
+  });
 }
 
 export async function getLastUserMessage(db: DbHandle, conversationId: string) {

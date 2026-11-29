@@ -54,6 +54,7 @@ describe.skipIf(!ready)(
     const serverNames: string[] = [];
     const runIds: string[] = [];
     const businessIds: string[] = [];
+    const policyIds: string[] = [];
 
     beforeAll(async () => {
       app = await startApp();
@@ -96,6 +97,9 @@ describe.skipIf(!ready)(
           ids,
         ]);
         await app.client.unsafe('delete from "user" where business_id = any($1::text[])', [ids]);
+      }
+      for (const policyId of policyIds) {
+        await repo.toolApprovalPolicies.delete(app.db, policyId).catch(() => undefined);
       }
       await cleanup(app, { agentSlugs, serverNames, runIds });
       redis.close();
@@ -651,6 +655,171 @@ describe.skipIf(!ready)(
       });
       expect(memoryRes.statusCode, memoryRes.body).toBe(200);
       expect(memoryRes.json<{ content: string }>().content).toBe(proposedContent);
+    });
+
+    it('8. OpenUI 动作来源校验、段内声明工具校验与审批策略变更导致 decisionHash 失效', async () => {
+      const srv = await createServer(app, cookie, {
+        name: unique('openui-srv'),
+        track: serverNames,
+      });
+      const declaredTool = await repo.servers.createApiTool(app.db, {
+        serverId: srv.id,
+        name: unique('declared_tool'),
+        description: '',
+        method: 'GET',
+        pathTemplate: '/',
+        inputSchema: {},
+        paramsIn: 'query',
+        approvalMode: 'ask',
+      });
+      const undeclaredTool = await repo.servers.createApiTool(app.db, {
+        serverId: srv.id,
+        name: unique('undeclared_tool'),
+        description: '',
+        method: 'GET',
+        pathTemplate: '/',
+        inputSchema: {},
+        paramsIn: 'query',
+        approvalMode: 'allow',
+      });
+
+      const slug = unique('openui-agent');
+      agentSlugs.push(slug);
+      const agentRes = await request(app, {
+        method: 'POST',
+        url: '/api/agents',
+        headers: auth(),
+        payload: {
+          slug,
+          name: `Agent ${slug}`,
+          systemPrompt: 'You are helpful.',
+          uiFormat: 'openui',
+          serverIds: [srv.id],
+        },
+      });
+      expect(agentRes.statusCode, agentRes.body).toBe(201);
+      const agent = agentRes.json<Agent>();
+
+      const missingSourceRes = await request(app, {
+        method: 'POST',
+        url: '/api/chat',
+        headers: auth(),
+        payload: {
+          agentId: agent.id,
+          message: 'go',
+          openuiAction: { type: 'continue_conversation', message: 'go', params: {} },
+        },
+      });
+      expectProblem(missingSourceRes, 'INVALID_INPUT');
+
+      const conversationId = newId('conversation');
+      await repo.chat.createConversation(app.db, {
+        id: conversationId,
+        agentId: agent.id,
+        title: 'OpenUI 工具回归',
+        subject: { kind: 'user', businessId: ADMIN_BUSINESS_ID },
+      });
+
+      const declaredToolName = `mcp__${srv.name}__${declaredTool.name}`;
+      const undeclaredToolName = `mcp__${srv.name}__${undeclaredTool.name}`;
+      const messageId = newId('message');
+      const uiProgram = [
+        '```openui-lang',
+        'root = Card([q])',
+        `q = Query(${JSON.stringify(declaredToolName)}, {}, {})`,
+        '```',
+      ].join('\n');
+      await app.client.unsafe(
+        'insert into messages (id, conversation_id, role, content, ui_format, ui_program) values ($1, $2, $3, $4::jsonb, $5, $6)',
+        [
+          messageId,
+          conversationId,
+          'assistant',
+          JSON.stringify({ type: 'text', text: uiProgram }),
+          'openui',
+          uiProgram,
+        ],
+      );
+
+      const undeclaredRes = await request(app, {
+        method: 'POST',
+        url: `/api/chat/${conversationId}/openui/tools/${encodeURIComponent(undeclaredToolName)}`,
+        headers: auth(),
+        payload: { messageId, blockKey: 's0', args: {} },
+      });
+      expectProblem(undeclaredRes, 'FORBIDDEN');
+      expect(undeclaredRes.body).toContain('该界面段未声明此工具调用');
+
+      const firstCall = await request(app, {
+        method: 'POST',
+        url: `/api/chat/${conversationId}/openui/tools/${encodeURIComponent(declaredToolName)}`,
+        headers: auth(),
+        payload: { messageId, blockKey: 's0', args: {} },
+      });
+      expect(firstCall.statusCode, firstCall.body).toBe(202);
+      const firstBody = firstCall.json<{ status: string; approvalId: string }>();
+      expect(firstBody.status).toBe('approval_required');
+      expect(typeof firstBody.approvalId).toBe('string');
+      expect(firstBody.approvalId.length).toBeGreaterThan(0);
+
+      const approvedRes = await request(app, {
+        method: 'POST',
+        url: `/api/chat/${conversationId}/openui/approvals/${firstBody.approvalId}/approve`,
+        headers: auth(),
+      });
+      expect(approvedRes.statusCode, approvedRes.body).toBe(200);
+
+      const [firstApprovalRow] = await app.client.unsafe<Array<{ decision_hash: string }>>(
+        'select decision_hash from approval_requests where id = $1',
+        [firstBody.approvalId],
+      );
+      const firstDecisionHash = firstApprovalRow?.decision_hash ?? '';
+      expect(firstDecisionHash.length).toBeGreaterThan(0);
+
+      const cachedApproval = await repo.openui.getOpenUiApproval(
+        app.db,
+        conversationId,
+        srv.id,
+        declaredToolName,
+        firstDecisionHash,
+      );
+      expect(cachedApproval).toMatchObject({
+        id: firstBody.approvalId,
+        approvedAt: expect.any(Date),
+      });
+
+      const policy = await repo.toolApprovalPolicies.create(
+        app.db,
+        {
+          agentId: agent.id,
+          serverId: srv.id,
+          toolId: declaredTool.id,
+          role: null,
+          httpMethod: null,
+          pathTemplate: null,
+          approvalMode: 'ask',
+          enabled: true,
+        },
+        ADMIN_BUSINESS_ID,
+      );
+      policyIds.push(policy.id);
+
+      const secondCall = await request(app, {
+        method: 'POST',
+        url: `/api/chat/${conversationId}/openui/tools/${encodeURIComponent(declaredToolName)}`,
+        headers: auth(),
+        payload: { messageId, blockKey: 's0', args: {} },
+      });
+      expect(secondCall.statusCode, secondCall.body).toBe(202);
+      const secondBody = secondCall.json<{ status: string; approvalId: string }>();
+      expect(secondBody.status).toBe('approval_required');
+      expect(secondBody.approvalId).not.toBe(firstBody.approvalId);
+
+      const [secondApprovalRow] = await app.client.unsafe<Array<{ decision_hash: string }>>(
+        'select decision_hash from approval_requests where id = $1',
+        [secondBody.approvalId],
+      );
+      expect(secondApprovalRow?.decision_hash).not.toBe(firstDecisionHash);
     });
   },
 );

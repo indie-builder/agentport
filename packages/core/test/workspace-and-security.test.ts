@@ -13,7 +13,11 @@ import {
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { createOpenUiDefinitions, PERSONAL_MEMORY_FILENAME } from '@agentport/shared';
+import {
+  createOpenUiDefinitions,
+  PERSONAL_MEMORY_FILENAME,
+  segmentOpenUi,
+} from '@agentport/shared';
 import {
   action,
   createLibrary,
@@ -40,7 +44,7 @@ import {
   parseRuleMd,
 } from '../src/official-files.js';
 import { openuiSystemPrompt } from '../src/openui-prompt.js';
-import { resolveOpenUiResponseDetailed } from '../src/openui-response.js';
+import { declaredOpenUiTools, resolveOpenUiResponseDetailed } from '../src/openui-response.js';
 import {
   listOutputFiles,
   prepareOutputDraft,
@@ -595,5 +599,99 @@ describe('core workspace, security and OpenUI contracts', () => {
     expect(prompt).toContain('@Set');
     expect(prompt).toContain('@Reset');
     expect(prompt).toContain('## Built-in Functions');
+    expect(prompt).toContain('Example 1');
+    expect(prompt).not.toContain('Every response is a single Card');
+  });
+
+  it('converges openuiSystemPrompt when tools are provided without outputSchema', () => {
+    const prompt = openuiSystemPrompt([
+      {
+        name: 'mcp__demo__list',
+        description: 'List demo records',
+        inputSchema: { type: 'object', properties: { filter: { type: 'string' } } },
+      },
+    ]);
+    expect(prompt).toContain('mcp__demo__list');
+    expect(prompt).toContain('Example 6');
+    expect(prompt).not.toContain('Example 1');
+    expect(prompt).not.toContain('→ object');
+    expect(prompt).not.toContain('- mcp__demo__list: `{}`');
+    expect(prompt).not.toContain('Every response is a single Card');
+    expect(prompt).not.toContain('When asked about data, generate realistic/plausible data');
+  });
+
+  it('segments CommonMark outer fences, opener-line code, and unclosed EOF fences', () => {
+    const outerNested = [
+      '````markdown',
+      '```ts',
+      'const x = 1;',
+      '```',
+      '```openui-lang',
+      'root = Card([t])',
+      't = TextContent("nested")',
+      '```',
+      '````',
+    ].join('\n');
+    expect(segmentOpenUi(outerNested, false)).toEqual([{ kind: 'markdown', text: outerNested }]);
+
+    const openerLine = '```openui-lang root = Card([t])\nt = TextContent("hi")\n```';
+    expect(segmentOpenUi(openerLine, false)).toEqual([
+      { kind: 'openui', text: 'root = Card([t])\nt = TextContent("hi")', blockKey: 's0' },
+    ]);
+
+    const openerOnly = '```openui-lang root = Card([t])\n```';
+    expect(segmentOpenUi(openerOnly, false)).toEqual([
+      { kind: 'openui', text: 'root = Card([t])', blockKey: 's0' },
+    ]);
+
+    const unclosed = 'Intro\n```openui-lang\nroot = Card([t])\nt = TextContent("eof")';
+    expect(segmentOpenUi(unclosed, false)).toEqual([
+      { kind: 'markdown', text: 'Intro\n' },
+      { kind: 'openui', text: 'root = Card([t])\nt = TextContent("eof")', blockKey: 's0' },
+    ]);
+
+    const inlineFenceThenReal = [
+      '```openui-lang title = TextContent("Updated")```',
+      '',
+      'Here is the updated card:',
+      '',
+      '```openui-lang',
+      'root = Card([t])',
+      't = TextContent("Real")',
+      '```',
+    ].join('\n');
+    expect(segmentOpenUi(inlineFenceThenReal, false)).toEqual([
+      {
+        kind: 'markdown',
+        text: '```openui-lang title = TextContent("Updated")```\n\nHere is the updated card:\n\n',
+      },
+      { kind: 'openui', text: 'root = Card([t])\nt = TextContent("Real")', blockKey: 's0' },
+    ]);
+
+    const tildeOuterNested = [
+      '~~~markdown',
+      '```openui-lang',
+      'root = Card([t])',
+      't = TextContent("nested")',
+      '```',
+      '~~~',
+    ].join('\n');
+    expect(segmentOpenUi(tildeOuterNested, false)).toEqual([
+      { kind: 'markdown', text: tildeOuterNested },
+    ]);
+  });
+
+  it('extracts declared Query and Mutation tool names and ignores unrelated strings', () => {
+    const program = [
+      'root = Card([hdr, txt, btn])',
+      'hdr = CardHeader("Mutation(\\"fake_mut\\", {})", "Query(\\"fake_hdr\\", {}, {})")',
+      'txt = TextContent("Query(\\"fake_txt\\", {}, {})")',
+      'q = Query("tool_a", { status: "open" }, { rows: [] })',
+      'm = Mutation("tool_b", { id: 1 })',
+      'btn = Button("Run", Action([@Run(m), @Run(q)]))',
+    ].join('\n');
+
+    expect(declaredOpenUiTools(program)).toEqual(new Set(['tool_a', 'tool_b']));
+    expect(declaredOpenUiTools('')).toEqual(new Set());
   });
 });

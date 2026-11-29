@@ -110,7 +110,7 @@ packages/shared/src/openui/definitions.ts   真实 Zod 契约（唯一手工维�
 
 ## 兼容范围（写进手册的事实）
 
-- **官方声明的兼容范围**是 `react-ui` 的 peer：`@openuidev/react-lang >=1.0.0 <2.0.0`。
+- **官方声明的兼容范围**是 `react-ui` 的 peer：`@openuidev/react-lang >=1.2.0 <2.0.0`。
   本仓库锁定的具体版本是自身策略，不是官方要求。
 - 生成物必须与**已安装**的 `react-ui`/`react-lang` 对应；不对应就是「提示词里的组件集」
   与「运行时能渲染的组件集」错位——这是最隐蔽的线上故障。
