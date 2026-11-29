@@ -39,11 +39,11 @@
 
 - `@ui-sdk/*` 用原生 API 直连、不套封装层；升级按 [../../docs/UI-SDK-UPGRADE.md](../../docs/UI-SDK-UPGRADE.md) 执行，版本只在根 `catalog` 精确 pin。
 - 使用或改动 ui-sdk 组件前遵循 `ui-sdk` 技能，优先查阅 `packages/web/node_modules/@ui-sdk/react/docs/llms.txt` 与对应 `components/<name>.md`；自定义 primitive 查阅同目录 `core.md` 与 `rendering.md`。
-- `packages/web` 第三方依赖源码与文档位于 `packages/web/node_modules/`（如 `@ui-sdk/*`、`@openuidev/*`），临时探测脚本统一用 `bun --cwd packages/web -e`，前端单测走 `bun run test:web`（Vitest），不用 `bun test`。
+- `packages/web` 第三方依赖源码与文档位于 `packages/web/node_modules/`（如 `@ui-sdk/*`、`@openuidev/*`），临时探测脚本统一用 `bun --cwd packages/web -e`。
 
 ## 验证
 
-- 按改动面选用根脚本：`bun run --filter @agentport/web typecheck`、`bun run --filter @agentport/web build`、`bun run test:web`、`bun run lint:focus` / `bun run lint:design`（含 `shadcn/no-restyle` 棘轮；定位单文件用 `bun --cwd packages/web oxlint <文件>`）/ `bun run lint:contract`；OpenUI 改动加 `bun run openui:audit`。策略见 [DEV-WORKFLOW](../../docs/DEV-WORKFLOW.md) §5。
+- 按改动面选用根脚本：`bun run --filter @agentport/web typecheck`、`bun run --filter @agentport/web build`、`bun run lint:focus` / `bun run lint:design`（含 `shadcn/no-restyle` 棘轮；定位单文件用 `bun --cwd packages/web oxlint <文件>`）/ `bun run lint:contract`；OpenUI 改动加 `bun run openui:check`。策略见 [DEV-WORKFLOW](../../docs/DEV-WORKFLOW.md) §5。
 - 视觉、几何、焦点与 AX 结论以真实渲染证据为准（`getBoundingClientRect()` / 计算样式 / 实际 AX 树），类名与截图不能替代。窄桌面检查无横向溢出、单一 `h1`、焦点与键盘可用。
 
 ## UI 验收（硬性）

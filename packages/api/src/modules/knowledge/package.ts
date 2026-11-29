@@ -268,7 +268,7 @@ async function readZip(data: Buffer): Promise<Map<string, Buffer>> {
   }
 }
 
-export function assertPackageCapacity(
+function assertPackageCapacity(
   entries: Record<string, Uint8Array>,
   limits: ZipReadLimits = ZIP_READ_LIMITS,
 ): void {

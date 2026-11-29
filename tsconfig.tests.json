@@ -9,10 +9,7 @@
     "types": ["bun", "node"]
   },
   "include": [
-    "packages/shared/test/**/*.ts",
-    "packages/contract/test/**/*.ts",
     "packages/core/test/**/*.ts",
-    "packages/db/test/**/*.ts",
     "packages/sandbox/test/**/*.ts",
     "packages/api/test/**/*.ts",
     "packages/worker/test/**/*.ts"

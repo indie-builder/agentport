@@ -294,7 +294,7 @@ const RunTrendChart = lazy(() =>
   import('./overview-trend-chart.js').then((module) => ({ default: module.RunTrendChart })),
 );
 
-export function RunTrendCard({ days, enabled = true }: { days: number; enabled?: boolean }) {
+function RunTrendCard({ days, enabled = true }: { days: number; enabled?: boolean }) {
   const { data, isPending, isError, error, refetch } = useOverviewTimeseries(days, enabled);
   const [open, setOpen] = useState(false);
   const points = data ?? [];

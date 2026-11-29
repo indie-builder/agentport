@@ -2,18 +2,8 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "workspaces": {
     ".": {
-      "entry": [
-        "scripts/*.{ts,mjs}",
-        "scripts/**/*.test.ts",
-        "e2e*.config.ts",
-        "tests/**/*.e2e.ts",
-        "tests/support/*.test.ts",
-        "formal/**/*.mjs"
-      ],
-      "project": ["scripts/**/*.{ts,mjs}", "tests/**/*.ts", "formal/**/*.mjs"],
-      "vitest": {
-        "config": ["packages/web/vitest.config.ts"]
-      }
+      "entry": ["scripts/*.{ts,mjs}", "e2e*.config.ts", "tests/**/*.e2e.ts", "formal/**/*.mjs"],
+      "project": ["scripts/**/*.{ts,mjs}", "tests/**/*.ts", "formal/**/*.mjs"]
     },
     "packages/api": {
       "entry": ["src/index.ts", "test/**/*.test.ts"],
@@ -24,24 +14,25 @@
       "project": ["src/**/*.ts"]
     },
     "packages/core": {
+      "entry": ["test/**/*.test.ts"],
       "project": ["src/**/*.ts", "test/**/*.ts"]
     },
     "packages/db": {
-      "project": ["src/**/*.ts", "scripts/**/*.js", "test/**/*.ts"]
+      "project": ["src/**/*.ts", "scripts/**/*.js"]
     },
     "packages/sandbox": {
       "entry": ["src/{runner,session-supervisor,probe,native-plugins}.ts", "test/**/*.test.ts"],
       "project": ["src/**/*.ts", "test/**/*.ts"]
     },
     "packages/shared": {
-      "project": ["src/**/*.ts", "test/**/*.ts"]
+      "project": ["src/**/*.ts"]
     },
     "packages/web": {
       "entry": ["src/openui/library.tsx", "src/components/ui/*.tsx"],
-      "project": ["src/**/*.{ts,tsx,css}", "test/**/*.{ts,tsx}"]
+      "project": ["src/**/*.{ts,tsx,css}"]
     },
     "packages/worker": {
-      "entry": ["src/index.ts", "test/fixtures/*.mjs"],
+      "entry": ["src/index.ts", "test/**/*.test.ts"],
       "project": ["src/**/*.ts", "test/**/*.{ts,mjs}"]
     }
   }

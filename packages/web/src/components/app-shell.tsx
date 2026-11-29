@@ -169,7 +169,7 @@ function SidebarLink({
   );
 }
 
-export function AccessDenied({
+function AccessDenied({
   home,
   noPermissions,
   onLogout,

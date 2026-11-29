@@ -1,7 +1,5 @@
 {
   "suppressions": {
-    "packages/sandbox/test/plugin-discovery.test.ts": 1,
-    "packages/sandbox/test/skill-discovery.test.ts": 1,
     "packages/web/src/components/app-shell.tsx": 2,
     "packages/web/src/components/chat/chat-thread/composer.tsx": 1,
     "packages/web/src/components/chat/chat-thread/message-pane.tsx": 2,
@@ -22,11 +20,7 @@
     "packages/web/src/pages/overview.tsx": 1,
     "packages/web/src/pages/plugins/plugin-detail.tsx": 1,
     "packages/web/src/pages/servers/tool-catalog-dialog.tsx": 1,
-    "packages/web/test/knowledge-sources.test.ts": 2,
-    "packages/web/test/resource-count.test.ts": 3,
-    "packages/worker/src/knowledge/source-paths.ts": 1,
-    "packages/worker/test/knowledge-ingestion.test.ts": 5,
-    "packages/worker/test/knowledge-queue.test.ts": 5
+    "packages/worker/src/knowledge/source-paths.ts": 1
   },
   "doubleCasts": {}
 }

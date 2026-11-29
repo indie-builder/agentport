@@ -116,9 +116,6 @@ const validateJournal = (migrationsDir: string): { errors: string[]; count: numb
   return { errors, count: entries.length };
 };
 
-export const checkMigrationJournal = (migrationsDir: string): string[] =>
-  validateJournal(migrationsDir).errors;
-
 const formatProcessOutput = (stdout: Uint8Array, stderr: Uint8Array): string =>
   [Buffer.from(stderr).toString('utf8').trim(), Buffer.from(stdout).toString('utf8').trim()]
     .filter(Boolean)

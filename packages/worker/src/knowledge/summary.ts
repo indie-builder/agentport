@@ -30,7 +30,7 @@ type SummaryPayload = Extract<KnowledgeJobPayload, { type: 'summary' }>;
 
 const CONTENT_LIMIT = 12_000;
 
-export type SummaryQueryFn = (params: {
+type SummaryQueryFn = (params: {
   prompt: string;
   options: Options;
 }) => AsyncGenerator<SDKMessage, void>;

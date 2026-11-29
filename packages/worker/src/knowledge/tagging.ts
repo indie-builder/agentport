@@ -30,7 +30,7 @@ const CONTENT_LIMIT = 12_000;
 const MAX_TAGS = 8;
 const MAX_TAG_LENGTH = 64;
 
-export type TaggingQueryFn = (params: {
+type TaggingQueryFn = (params: {
   prompt: string;
   options: Options;
 }) => AsyncGenerator<SDKMessage, void>;

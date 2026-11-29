@@ -34,7 +34,7 @@ import type {
   SessionSandboxSpec,
 } from './sandbox/sessions.js';
 
-export interface SandboxQuestionCallbacks {
+interface SandboxQuestionCallbacks {
   request(
     event: {
       requestId: string;
@@ -103,7 +103,7 @@ function isPersistable(event: ChatEvent): boolean {
   );
 }
 
-export function createStreamBlockIds(): (event: ChatEvent) => ChatEvent {
+function createStreamBlockIds(): (event: ChatEvent) => ChatEvent {
   const open = new Map<string, string>();
   const lastOpen = new Map<string, string>();
   let issued = 0;
@@ -492,7 +492,7 @@ function withPublishTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
-export async function publishChannelEvent(
+async function publishChannelEvent(
   channelId: string,
   event: ChannelEvent,
   logger: Logger,

@@ -40,7 +40,6 @@
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@modelcontextprotocol/node": "2.1.2",
     "@types/bun": "catalog:",
     "@types/node": "catalog:",
     "nodemon": "catalog:",

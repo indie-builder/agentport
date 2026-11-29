@@ -38,7 +38,7 @@ interface DispatchDeps extends KnowledgeDeps {
   queryFn?: WikiQueryFn;
 }
 
-export async function dispatchKnowledgeJob(
+async function dispatchKnowledgeJob(
   job: KnowledgeJobRow,
   deps: DispatchDeps,
 ): Promise<KnowledgeJobResult | undefined> {

@@ -15,14 +15,14 @@ import { api } from '../api.js';
 import { agentKeys } from './agents.js';
 import { useCursorList } from './client.js';
 
-export const agentMemoryKeys = {
+const agentMemoryKeys = {
   list: (...ids: [] | [string]) => ['agent-memory', ...ids] as const,
   file: (...parts: [] | [string] | [string, string]) => ['agent-memory-file', ...parts] as const,
   overview: (id: string) => ['agent-memory', id, 'overview'] as const,
   assembly: (id: string) => ['agent-memory', id, 'assembly'] as const,
 };
 
-export const memoryKeys = {
+const memoryKeys = {
   personal: ['personal-memory'] as const,
   versions: (target: MemoryReviewTarget) => ['memory-versions', target] as const,
   versionsAll: ['memory-versions'] as const,
@@ -156,7 +156,7 @@ function invalidateMemoryReviews(client: ReturnType<typeof useQueryClient>): voi
   void client.invalidateQueries({ queryKey: memoryKeys.reviewAll });
 }
 
-export const memoryReviewQuery = (runId: string) =>
+const memoryReviewQuery = (runId: string) =>
   queryOptions<MemoryReview>({
     queryKey: memoryKeys.review(runId),
     queryFn: ({ signal }) => api.memoryReview(runId, signal),

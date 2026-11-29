@@ -94,7 +94,7 @@ export function normalizeFaqQuestion(value: string): string {
     .trim();
 }
 
-export function faqContentHash(faq: FaqEntry): string {
+function faqContentHash(faq: FaqEntry): string {
   const sortedUnique = (values: string[]): string[] =>
     [...new Set(values.map((value) => value.trim()).filter((value) => value.length > 0))].sort();
   const normalizedUnique = (values: string[]): string[] =>

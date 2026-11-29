@@ -73,7 +73,7 @@ interface SessionSandboxesOptions {
   resolveRuntimeEnvironment: RuntimeEnvironmentResolver;
 }
 
-export const CANCEL_GRACE_MS = SUPERVISOR_CANCEL_GRACE_MS + 2_000;
+const CANCEL_GRACE_MS = SUPERVISOR_CANCEL_GRACE_MS + 2_000;
 
 const IDLE_DESTROY_RETRY_MS = 30_000;
 

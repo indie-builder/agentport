@@ -74,7 +74,7 @@ export function useSchedules() {
   });
 }
 
-export const scheduleRunsQuery = (id: string) =>
+const scheduleRunsQuery = (id: string) =>
   queryOptions<ScheduleRun[]>({
     queryKey: opsKeys.scheduleRuns(id),
     queryFn: () => api.scheduleRuns(id),

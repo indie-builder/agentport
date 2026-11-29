@@ -25,7 +25,7 @@ type StageResult = {
 const USAGE = `Usage: bun scripts/ci.ts [options]
 
 Options:
-  --fast             Skip build:web, openui:check, formal, test, test:web, e2e
+  --fast             Skip build:web, openui:check, formal, test, e2e
   --changed [base]   Run only stages affected by git diff against base (default: origin/main -> HEAD)
   --json             Print a single JSON report to stdout
   --verbose          Stream stage output live instead of buffering
@@ -54,7 +54,7 @@ const formatGitError = (prefix: string, result: { stderr: string }): string => {
 
 const detectChangedFiles = async (
   explicitBase: string | undefined,
-): Promise<{ base: string; changedFiles: string[]; deletedOrRenamedFiles: string[] }> => {
+): Promise<{ changedFiles: string[]; deletedOrRenamedFiles: string[] }> => {
   let base = explicitBase;
   if (base) {
     const verified = await runGit(['rev-parse', '--verify', `${base}^{commit}`]);
@@ -99,7 +99,6 @@ const detectChangedFiles = async (
   for (const file of parsed.deletedOrRenamedFiles) deletedSet.add(file);
 
   return {
-    base,
     changedFiles: [...changedSet],
     deletedOrRenamedFiles: [...deletedSet],
   };
@@ -107,14 +106,12 @@ const detectChangedFiles = async (
 
 const DEFAULT_SIDECAR_CONCURRENCY = 3;
 
-const UNTHROTTLED_STAGES = new Set<StageName>(['typecheck:backend', 'test', 'test:web', 'e2e']);
+const UNTHROTTLED_STAGES = new Set<StageName>(['typecheck:backend', 'test', 'e2e']);
 
 const SIDECAR_PRIORITY: Partial<Record<StageName, number>> = {
   formal: 100,
   'build:web': 90,
   'typecheck:tests': 85,
-  'lint:contract:test': 80,
-  'scripts:test': 75,
   'lint:contract': 70,
   'lint:deadcode': 65,
   'lint:db': 60,
@@ -129,7 +126,6 @@ const SIDECAR_PRIORITY: Partial<Record<StageName, number>> = {
   'audit:high': 10,
   'lint:docs': 5,
   'lint:focus': 2,
-  'openui:audit': 1,
 };
 
 const stagePriority = (stage: StageName): number =>
@@ -194,7 +190,7 @@ const executeStage = async (
   const runSpawn = async (): Promise<StageResult> => {
     const started = performance.now();
     const env =
-      typecheckRan && (planned.stage === 'test' || planned.stage === 'test:web')
+      typecheckRan && planned.stage === 'test'
         ? { ...process.env, AGENTPORT_DIST_FRESH_CHECKED: '1' }
         : process.env;
     try {
@@ -257,14 +253,13 @@ const run = async (): Promise<void> => {
 
   const started = performance.now();
   let gitChanges: {
-    base: string | undefined;
     changedFiles: string[];
     deletedOrRenamedFiles: string[];
   };
   try {
     gitChanges = options.changed
       ? await detectChangedFiles(options.base)
-      : { base: undefined, changedFiles: [], deletedOrRenamedFiles: [] };
+      : { changedFiles: [], deletedOrRenamedFiles: [] };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (options.json) {
@@ -280,7 +275,6 @@ const run = async (): Promise<void> => {
     options,
     changedFiles: gitChanges.changedFiles,
     deletedOrRenamedFiles: gitChanges.deletedOrRenamedFiles,
-    resolvedBase: gitChanges.base,
   });
 
   const verbose = options.verbose && !options.json;

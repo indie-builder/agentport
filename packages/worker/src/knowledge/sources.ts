@@ -39,7 +39,7 @@ import {
 } from './source-utils.js';
 import { probeYuque, readYuque } from './source-yuque.js';
 
-export { SourceAuthError, validateSourceUrl } from './source-http.js';
+export { SourceAuthError } from './source-http.js';
 
 type FeedEntry = { id: string; title: string; link: string; html: string; summary: string };
 

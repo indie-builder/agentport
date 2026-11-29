@@ -21,7 +21,7 @@ function toolName(slug: string): string {
   return `run_${slug.replace(/[^a-z0-9_-]/gi, '_').toLowerCase()}`;
 }
 
-export function buildAgentServer(specs: AgentToolSpec[], invoker: AgentInvoker): McpServer {
+function buildAgentServer(specs: AgentToolSpec[], invoker: AgentInvoker): McpServer {
   const server = new McpServer({ name: 'agentport', version: '1.0.0' });
 
   for (const spec of specs) {

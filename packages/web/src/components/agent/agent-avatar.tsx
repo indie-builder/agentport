@@ -80,7 +80,7 @@ const occupationAvatars: Record<(typeof AGENT_ROLES)[number], string> = {
 
 export type AgentDisplay = Pick<AgentSummary, 'name' | 'description' | 'role' | 'slug'>;
 
-export function agentAvatar(agent: AgentDisplay): string {
+function agentAvatar(agent: AgentDisplay): string {
   const occupation =
     agent.role && Object.hasOwn(occupationAvatars, agent.role)
       ? occupationAvatars[agent.role as (typeof AGENT_ROLES)[number]]

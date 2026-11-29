@@ -27,7 +27,7 @@ interface MessageRow {
   streamBlockId?: string;
 }
 
-export function buildMessageRows(events: ChatEvent[]): MessageRow[] {
+function buildMessageRows(events: ChatEvent[]): MessageRow[] {
   const rows: MessageRow[] = [];
   const toolNames = new Map<string, string>();
   const toolInputs = new Map<string, string>();

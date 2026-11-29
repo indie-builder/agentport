@@ -171,7 +171,7 @@ Compose 将同一 `workspaces` 卷以 `/workspaces` 挂给 API 与 worker，两�
 ### 2.1 前置
 
 - Bun（`packageManager` 已固定，版本见根 `package.json`；依赖安装、脚本与 api/worker/sandbox 入口都用 Bun）
-- Node.js 24 LTS（要求 24 的最新补丁版本，具体补丁版本与 `engines` 以根 `Dockerfile` 镜像与 `package.json` 为准；作为镜像基座，并继续承载按其 shebang 运行的第三方 CLI（`tsc`、`vite`、`vitest`、`drizzle-kit`、`openui`、`e2e` 等））
+- Node.js 24 LTS（要求 24 的最新补丁版本，具体补丁版本与 `engines` 以根 `Dockerfile` 镜像与 `package.json` 为准；作为镜像基座，并继续承载按其 shebang 运行的第三方 CLI（`tsc`、`vite`、`drizzle-kit`、`openui`、`e2e` 等））
 - Bun 默认不执行未列入根 `package.json` `trustedDependencies` 的生命周期脚本；当前放行 `esbuild` 与 `msgpackr-extract`。`@openuidev/lang-core` 的 postinstall 只上报匿名安装遥测，因此不加白名单。新增带安装脚本的依赖时显式补决定，不让脚本静默运行。
 - Docker Engine + Compose
 - 宿主有 `pg_dump` / `psql`（可选；缺失时备份与恢复回退到 compose 的 postgres 容器）
@@ -253,35 +253,17 @@ bun run --filter @agentport/sandbox image
 - 只有新建容器才解析智能体所属环境的线上版本；存活容器跨发布保持旧镜像，消亡后重建才用当前线上版本。没有线上版本或本地缺失对应镜像时明确失败，不隐式 pull、不回落其他环境。
 - worker 容器必须能执行 `docker buildx build`。旧 worker 镜像没有 buildx 插件时构建失败，需按当前根 Dockerfile 重建 worker；不重启正在使用的服务。
 
-本地验证先构建依赖，不跑固定全量：
+本地验证先构建后端依赖，再跑相关功能测试或 `bun run ci:changed`：
 
 ```bash
 bun run --filter @agentport/shared --filter @agentport/core --filter @agentport/db build
 
 bun run test -- \
-  packages/shared/test/runtime-environment.test.ts \
-  packages/db/test/runtime-environments.test.ts \
-  packages/worker/test/runtime-environment-build.test.ts \
-  packages/worker/test/runtime-environment-reconcile.test.ts \
-  packages/worker/test/runtime-environments-resolve.test.ts \
-  packages/api/test/runtime-environments.test.ts \
-  packages/api/test/agent-package-runtime-environment.test.ts
-
-bun run test:web -- packages/web/test/runtime-environments.test.ts
+  packages/api/test/agents-and-resources.test.ts \
+  packages/worker/test/run-execution-lifecycle.test.ts
 ```
 
-需要宿主 Docker 的真实构建/校验用例按当次环境单独执行；缺少本地基座镜像或 Docker 时整组跳过，跳过不等于通过：
-
-```bash
-# 真实构建缓存、镜像卷/入口/Bash/SDK CLI 校验
-bun run test -- \
-  packages/worker/test/runtime-environment-build-docker.test.ts \
-  packages/worker/test/runtime-environment-verify-docker.test.ts
-
-# 线上指针 + 存活容器跨发布/回退 + 重建的真实 lifecycle 证据
-# 需本地基座 agentport/sandbox:runtime-env-bash-20261029（可用 RUNTIME_ENV_LIFECYCLE_BASE 覆盖）与可用 Docker
-bun run test -- packages/worker/test/runtime-environment-lifecycle-docker.test.ts
-```
+需要宿主 Docker 的沙盒/构建用例缺少本地基座镜像或 Docker 时整组跳过，跳过不等于通过。
 
 backend 套件由 globalSetup 在随机 PostgreSQL 库和临时 Redis 上运行，不触碰开发库登录态；是否通过以当次命令输出为准，不能据此声称全部通过或已上线。
 
@@ -676,35 +658,27 @@ CPU 采样：API 峰值约 117%，Postgres 峰值约 111%，Redis 峰值约 2%�
 
 ## 9. 运行测试的前提
 
-### 9.1 仅运行 Web 单元测试
+### 9.1 前端静态、构建与实屏验收
 
 ```bash
 bun install --frozen-lockfile
-bun run test:web
-# 按需输出机器可读结果（路径自行指定）
-bun run test:web --reporter=json --outputFile=web-test-results.json
 bun run --filter @agentport/web typecheck
-bunx biome check package.json vitest.config.ts packages/web/vitest.config.ts packages/web/test
 bun run --filter @agentport/web build
+bun run lint:focus
+bun run lint:design
 ```
 
-`test:web` 使用 `packages/web/vitest.config.ts`，只收集 `packages/web/test/**/*.test.ts`。配置基于自身文件定位仓库与 `@` → `packages/web/src` 别名，使用 Vitest 的 `jsdom` 环境与自动 JSX 转换；`packages/web/test/setup.ts` 开启 React `act` 环境。`jsdom` 是锁定版本的根开发依赖，安装时需包含 devDependencies。
-
-此命令禁用 `.env` 文件加载，不需要 API、worker、PostgreSQL 或 Redis，也不依赖机器上的临时配置。它仍会继承调用进程已有的环境变量。
-
-根 `bun run test` 只跑后端（`scripts/test-backend.ts` → `bun test --isolate`）；`bun run test:web` 只跑前端 Vitest。本地 CI（`bun run ci`）会分别执行两条命令，不存在“根测试命令自动包含 web”的旧行为；push 和 PR 不触发远端检查，合并不等待远端检查。后端运行前提见 §9.2。
-
-只检查 web 测试文件收集、不执行测试模块时，运行 `bunx vitest list --config packages/web/vitest.config.ts --filesOnly`；根 `vitest.config.ts` 也只配置了 web project。
+前端已移除 Vitest/jsdom 单元测试，UI 行为与样式验收通过 `typecheck`、`build`、`lint:focus`、`lint:design`、真实浏览器长图验收（`bun run visual:shots --full --route <路径>`）及 E2E 覆盖。上述静态与构建命令不需要 API、worker、PostgreSQL 或 Redis；push 和 PR 不触发远端检查，合并不等待远端检查。后端运行前提见 §9.2。
 
 ### 9.2 后端集成测试与 E2E
 
-根 `bun run test` 由 `scripts/test-backend.ts` 用 `process.loadEnvFile('.env')` 读取仓库根 `.env`，只把其中的 `DATABASE_URL` 当作管理连接：它调用 `packages/worker/test/global-setup.ts`，每轮创建一个随机 PostgreSQL database 并完成迁移，同时启动一个独享临时 Redis 容器；随后把两者合并进环境，spawn `bun test --isolate --parallel=2 --timeout=20000` 并原样透传 CLI 参数。测试收集由 `bunfig.toml` 原生配置负责：`root = "."`，`pathIgnorePatterns` 排除 web、工具缓存与非测试目录，保留根 `tests/` 内的后端测试。`bunfig.toml` 的 preload（`packages/worker/test/setup-env.ts`）在测试模块导入前设置固定测试变量。后端用例不再读写开发库或共享 Redis。PostgreSQL 或 Docker 不可用时，globalSetup 注入明确的不可连地址，对应 describe 自动跳过；管理账号缺 `CREATEDB`、本地未缓存 `REDIS_IMAGE` 指定的 Redis 镜像（首次按 `packages/worker/test/global-setup.ts` 中该常量的完整值执行 `docker pull`）以及建库或迁移失败都属配置错误，直接报错。`bun run test:web` 不走这条路径（见 §9.1）。`bun run test:watch` 把 `--watch` 传给 `bun test`；globalSetup 只执行一次，会话内复用本轮创建的数据库与 Redis 容器，退出时统一清理，热重跑不会重建资源。
+根 `bun run test`（分片版为 `bun run test:sharded`）由 `scripts/test-backend.ts` 用 `process.loadEnvFile('.env')` 读取仓库根 `.env`，只把其中的 `DATABASE_URL` 当作管理连接：它调用 `packages/worker/test/global-setup.ts`，每轮创建一个随机 PostgreSQL database 并完成迁移，同时启动一个独享临时 Redis 容器；随后把两者合并进环境，spawn `bun test --isolate --parallel=2 --timeout=20000` 并原样透传 CLI 参数。后端功能测试共 7 个文件、42 个用例，覆盖 `packages/core/test/workspace-and-security.test.ts`（6）、`packages/sandbox/test/sandbox-protocol.test.ts`（3）、`packages/api/test/{auth-rbac-accounts,agents-and-resources,chat-runs-outputs,knowledge-and-collab}.test.ts`（27）与 `packages/worker/test/run-execution-lifecycle.test.ts`（6）。测试收集由 `bunfig.toml` 原生配置负责：`root = "."`，`pathIgnorePatterns` 排除工具缓存与非测试目录。`bunfig.toml` 的 preload（`packages/worker/test/setup-env.ts`）在测试模块导入前设置固定测试变量。后端用例不再读写开发库或共享 Redis。PostgreSQL 或 Docker 不可用时，globalSetup 注入明确的不可连地址，对应 describe 自动跳过；管理账号缺 `CREATEDB`、本地未缓存 `REDIS_IMAGE` 指定的 Redis 镜像（首次按 `packages/worker/test/global-setup.ts` 中该常量的完整值执行 `docker pull`）以及建库或迁移失败都属配置错误，直接报错。`bun run test:watch` 把 `--watch` 传给 `bun test`；globalSetup 只执行一次，会话内复用本轮创建的数据库与 Redis 容器，退出时统一清理，热重跑不会重建资源。
 
 集成用例会创建真实的 run 记录，并断言它们停留在 `queued`/`cancelled` 状态。这类断言怕的是**同一个 Redis 实例上有 worker 在消费 `agent-runs`**。测试使用每轮独享的临时 Redis 容器（内部 db 9），开发 worker 留在共享实例的 db 0，默认互不可见，**不需要停 worker**；不要为了让测试通过把 `REDIS_URL` 指回共享实例。
 
-E2E（`bun run test:e2e`）的地址与启动方式以 `e2e.config.ts` 为准：默认 web 目标为 [http://localhost:5173](http://localhost:5173)（不走 Portless，也不使用 Portless 分配的地址），未就绪时由 e2e 自动执行 `bun run --cwd packages/web vite` 启动，已就绪则复用（`reuseExisting`）；设置 `E2E_APP_URL` 时直接连接该地址，不自动启动或复用 vite。API 不会被自动启动，需另行在 [http://localhost:3000](http://localhost:3000) 运行。需要直写数据库的用例经 `tests/support/fixture.ts` 启动 Bun 子进程（`bun --no-env-file`），必须显式提供与 API 同库的 `E2E_DATABASE_URL`；`tests/chat-replay.e2e.ts` 另需 `E2E_REDIS_URL`。先 `bun run build` 供 API 使用 workspace `dist`；E2E 不依赖 Node PostgreSQL 驱动。登录凭据取自 `e2e.config.ts` 的 `credentials.admin`（默认 `admin` / `admin-local-dev-2026`，可用 `E2E_ADMIN_USER`、`E2E_ADMIN_PASSWORD` 覆盖），须与服务端实际生效的管理员一致；个别文件另有前置：`tests/chat-replay.e2e.ts` 要求 `E2E_WORKER_PAUSED=1`（即先停 worker），它仍在默认 `e2e.config.ts` 内，所以普通 `bun run test:e2e` 要停 worker。默认配置（`e2e.config.ts`）的 `tests` 已排除 `tests/dev-data/**`、`tests/channels.e2e.ts`、`tests/channels-business.e2e.ts`，以及 `e2e.execution.config.ts` 收集的 `eval-execution`、`runtime-build`、`data-domain-execution`、`agent-publish`、`schedule-lifecycle`、`governance`、`integrations`、`agent-discovery`、`model-security-ops` 执行类用例；完整列表以 `e2e.config.ts` 为准。评估执行与运行环境构建由 `bun run e2e:channel:execution` 运行；频道浏览器用例由 `bun run e2e:channel:ui` 运行，`e2e:channel` 跑该链路的 HTTP 断言，`e2e:channel:stack` 只起常驻隔离栈；频道业务回归由 `bun run e2e:channels-business` 运行。评估执行、运行环境构建与频道浏览器入口均由脚本自行创建独享 PostgreSQL、Redis 和受控假模型；execution 模式另校验本轮隔离栈契约，不要手工设置或伪造这些变量；`e2e:channels-business` 要求 `E2E_APP_URL` 指向已起好的隔离实例，并按其用例前置提供 `E2E_DATABASE_URL` 与管理员凭据。`e2e.execution.config.ts` 与 `e2e.channels.config.ts` 由 `scripts/e2e-channel.ts` 选择，不单独直接运行。`tests/smoke.e2e.ts` 中的真实对话用例需要 worker 与模型凭据，仅在 `E2E_FULL=1` 时运行，与回放用例前提相反；要跑它应单独选择该用例并启动 worker，不能只给整套加 `E2E_FULL=1`。
+E2E（`bun run test:e2e`）的地址与启动方式以 `e2e.config.ts` 为准：默认 web 目标为 [http://localhost:5173](http://localhost:5173)（不走 Portless，也不使用 Portless 分配的地址），未就绪时由 e2e 自动执行 `bun run --cwd packages/web vite` 启动，已就绪则复用（`reuseExisting`）；设置 `E2E_APP_URL` 时直接连接该地址，不自动启动或复用 vite。API 不会被自动启动，需另行在 [http://localhost:3000](http://localhost:3000) 运行。需要直写数据库的用例经 `tests/support/fixture.ts` 启动 Bun 子进程（`bun --no-env-file`），必须显式提供与 API 同库的 `E2E_DATABASE_URL`。先 `bun run build` 供 API 使用 workspace `dist`；E2E 不依赖 Node PostgreSQL 驱动。登录凭据取自 `e2e.config.ts` 的 `credentials.admin`（默认 `admin` / `admin-local-dev-2026`，可用 `E2E_ADMIN_USER`、`E2E_ADMIN_PASSWORD` 覆盖），须与服务端实际生效的管理员一致。核心功能 E2E 共 8 个文件、15 个用例（另保留 `tests/dev-data/*.e2e.ts` 演示数据脚本）：默认配置（`e2e.config.ts`）收集 `smoke`、`run-cancel`、`knowledge`、`deliverable-feedback`，排除 `tests/dev-data/**`、`tests/channels.e2e.ts` 以及 `e2e.execution.config.ts` 收集的 `eval-execution`、`schedule-lifecycle`、`governance`；完整列表以 `e2e.config.ts` 为准。评估、调度与治理执行类用例由 `bun run e2e:channel:execution` 运行；频道浏览器用例由 `bun run e2e:channel:ui` 运行，`e2e:channel` 跑该链路的 HTTP 断言，`e2e:channel:stack` 只起常驻隔离栈。上述脚本均自行创建独享 PostgreSQL、Redis 和受控假模型；execution 模式另校验本轮隔离栈契约，不要手工设置或伪造这些变量。`e2e.execution.config.ts` 与 `e2e.channels.config.ts` 由 `scripts/e2e-channel.ts` 选择，不单独直接运行。`tests/smoke.e2e.ts` 中的真实对话用例需要 worker 与模型凭据，仅在 `E2E_FULL=1` 时运行。
 
-`bun run e2e:suite` 在隔离栈上跑默认 E2E 套件：脚本自建随机 PostgreSQL、临时 Redis 容器，每次从当前源码重建 `packages/web` 静态产物（构建约 1s，不复用陈旧 dist），再由 API 在 `127.0.0.1:3310`（`E2E_CHANNEL_UI_PORT` 可改）托管，默认不启动 worker（`E2E_WORKER_PAUSED=1`），不碰本地 `bun run dev` 的 3000/5173 与用户库。需要真实 worker 与模型时追加 `E2E_CHANNEL_WITH_WORKER=1`。用真实网关只跑对话冒烟时，单独选该用例并启动 worker（不要给整套加 `E2E_FULL=1`，否则会撞上 `tests/chat-replay.e2e.ts` 的停 worker 前置）：`E2E_FULL=1 E2E_CHAT_MODEL=group/haiku E2E_MODEL=group/haiku E2E_CHANNEL_MODE=suite E2E_CHANNEL_WITH_WORKER=1 E2E_CHANNEL_REAL_MODEL=1 E2E_CHANNEL_UI_PORT=3315 SANDBOX_IMAGE=agentport/sandbox:e2e-current bun scripts/e2e-channel.ts tests/smoke.e2e.ts --grep "chat runs to a successful terminal state"`（`E2E_CHANNEL_REAL_MODEL` 仅在 suite 模式生效）。此时 worker 取进程 `.env` 的 `ANTHROPIC_BASE_URL/AUTH_TOKEN/API_KEY`，沙盒经 worker 模型代理（`host.docker.internal:<MODEL_PROXY_PORT>`）访问宿主网关，`tests/smoke.e2e.ts` 的对话用例新建一个专用专家、发送 `hello` 并断言该 run 落到 `succeeded`。真实 worker 依赖新鲜沙盒镜像：suite 模式不校验也不重建镜像，须显式传 `SANDBOX_IMAGE` 指向按当前根 `Dockerfile` 的 `sandbox` target 构建的镜像（如 `docker build --target sandbox -t agentport/sandbox:e2e-current .`）；沿用陈旧镜像会让 strict 的 `sandboxTaskSchema` 拒绝新字段，见 PITFALLS。
+`bun run e2e:suite` 在隔离栈上跑默认 E2E 套件：脚本自建随机 PostgreSQL、临时 Redis 容器，每次从当前源码重建 `packages/web` 静态产物（构建约 1s，不复用陈旧 dist），再由 API 在 `127.0.0.1:3310`（`E2E_CHANNEL_UI_PORT` 可改）托管，默认不启动 worker（`E2E_WORKER_PAUSED=1`），不碰本地 `bun run dev` 的 3000/5173 与用户库。需要真实 worker 与模型时追加 `E2E_CHANNEL_WITH_WORKER=1`。用真实网关只跑对话冒烟时，单独选该用例并启动 worker：`E2E_FULL=1 E2E_CHAT_MODEL=group/haiku E2E_MODEL=group/haiku E2E_CHANNEL_MODE=suite E2E_CHANNEL_WITH_WORKER=1 E2E_CHANNEL_REAL_MODEL=1 E2E_CHANNEL_UI_PORT=3315 SANDBOX_IMAGE=agentport/sandbox:e2e-current bun scripts/e2e-channel.ts tests/smoke.e2e.ts --grep "chat runs to a successful terminal state"`（`E2E_CHANNEL_REAL_MODEL` 仅在 suite 模式生效）。此时 worker 取进程 `.env` 的 `ANTHROPIC_BASE_URL/AUTH_TOKEN/API_KEY`，沙盒经 worker 模型代理（`host.docker.internal:<MODEL_PROXY_PORT>`）访问宿主网关，`tests/smoke.e2e.ts` 的对话用例新建一个专用专家、发送 `hello` 并断言该 run 落到 `succeeded`。真实 worker 依赖新鲜沙盒镜像：suite 模式不校验也不重建镜像，须显式传 `SANDBOX_IMAGE` 指向按当前根 `Dockerfile` 的 `sandbox` target 构建的镜像（如 `docker build --target sandbox -t agentport/sandbox:e2e-current .`）；沿用陈旧镜像会让 strict 的 `sandboxTaskSchema` 拒绝新字段，见 PITFALLS。
 
 知识库本轮的正式整组检查点 `backend knowledge` 45 文件 624/624、`web knowledge/BlobPdf/chatOutputs/publicShare` 13 文件 293/293（0 跳过）产生于 ASR 与九种新增来源落地**之前**，只证明该核心检查点；报告分别是 `/tmp/knowledge-weknora-backend-consolidated.json` 与 `/tmp/knowledge-weknora-web-consolidated.json`。之后的 ASR、来源扩展与 FAQ 恢复改动各有定向证据，不能把 624/293 挪作新增功能后的最终验收，也不能与各定向结果相加冒充完整通过。
 

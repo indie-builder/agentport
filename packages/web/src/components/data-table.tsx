@@ -278,7 +278,7 @@ function ColumnPicker({
   );
 }
 
-export function reorderColumns(
+function reorderColumns(
   columns: { id: string; locked?: boolean }[],
   from: number,
   to: number,

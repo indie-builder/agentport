@@ -10,7 +10,7 @@ import { rpc } from '../orpc.js';
 import type { ApiOutput } from './shared.js';
 import { clientOptions, nativeRequest } from './shared.js';
 
-export type { EvalComparison, EvalRun, EvalRunPage, EvalRunStatus } from '@agentport/shared';
+export type { EvalComparison, EvalRun, EvalRunStatus } from '@agentport/shared';
 
 export type EvalTarget = NonNullable<
   Parameters<ApiClient['eval']['runs']['create']>[0]['body']['target']

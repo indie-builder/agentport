@@ -760,7 +760,7 @@ function InstallPluginDialog({
   );
 }
 
-export function PluginDialog({
+function PluginDialog({
   plugin,
   onClose: onClosed,
   finalFocus,

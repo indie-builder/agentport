@@ -69,7 +69,7 @@ rg -n "@ui-sdk/" packages/web/src
 2. **定范围**：`rg -n "@ui-sdk/" packages/web/src`。
 3. **改版本**：改根 `catalog` 的精确版本 → `bun install`（`bun.lock` 随之更新）。**回滚**：把 `catalog` 改回原版本再 `bun install`，或 `git restore package.json bun.lock` 后重装。
 4. **兜底定位破点**：`bun run --filter @agentport/web typecheck`，报错逐个对照「升级前备份的 docs / 新版 docs」修。typecheck 只能发现类型与签名变化，发现不了 `data-*` 状态属性、默认交互行为或可访问性变化；这些必须靠第 5 步的真实渲染与测试。
-5. **验证**：`bun run --filter @agentport/web build`；再跑 `bun run test:web` 与 `bun run visual:shots --full --route <受影响路由>` 对照 `packages/web/DESIGN.md`，重点核对 `data-slot`/状态属性样式没有失效、聚焦态未叠第二层框。
+5. **验证**：`bun run --filter @agentport/web build`；再跑 `bun run ci:changed`（覆盖 `typecheck`、`lint:focus`、`lint:design`、`lint:contract` 等）与 `bun run visual:shots --full --route <受影响路由>` 对照 `packages/web/DESIGN.md`，重点核对 `data-slot`/状态属性样式没有失效、聚焦态未叠第二层框。
 6. **留痕**：在本文「升级记录」追加一条（日期、from → to、改动、踩坑、验证）。当前版本不写进本文，只以根 `package.json` catalog 与 `bun.lock` 为准。
 
 ## 关注点

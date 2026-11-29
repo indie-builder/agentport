@@ -31,7 +31,7 @@ function shareError(error: unknown): Error {
   return new Error(message, { cause: error });
 }
 
-export function readShareToken(): string | null {
+function readShareToken(): string | null {
   const token = window.location.hash.slice(1);
   return token === '' ? null : token;
 }
@@ -41,7 +41,7 @@ export function PublicSharePage() {
   return <ShareView shareId={shareId} token={readShareToken()} />;
 }
 
-export function ShareView({ shareId, token }: { shareId: string; token: string | null }) {
+function ShareView({ shareId, token }: { shareId: string; token: string | null }) {
   const share = usePublicOutputShare(shareId, token);
   const isLoading =
     !share.isInvalid && (share.isPending || (share.isFetching && share.data === undefined));

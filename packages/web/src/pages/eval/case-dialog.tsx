@@ -31,7 +31,7 @@ import { useCreateEvalCase, useUpdateEvalCase } from '../../lib/queries.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
 
-export function parseToolList(text: string): string[] {
+function parseToolList(text: string): string[] {
   return [
     ...new Set(
       text

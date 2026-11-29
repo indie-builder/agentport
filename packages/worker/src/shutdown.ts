@@ -4,7 +4,7 @@ const SHUTDOWN_WAIT_MS = 10_000;
 const CLOSE_WAIT_MS = 5_000;
 const DATABASE_WAIT_MS = 2_000;
 
-export interface ShutdownStep {
+interface ShutdownStep {
   label: string;
   close: () => Promise<unknown>;
 }

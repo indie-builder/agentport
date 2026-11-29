@@ -3,7 +3,7 @@ type TemplateExpression = {
   index: number;
 };
 
-export type ScannedTemplateLiteral = {
+type ScannedTemplateLiteral = {
   end: number;
   staticText: string;
   exprText: string;

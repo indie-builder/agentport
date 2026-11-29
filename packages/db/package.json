@@ -24,7 +24,6 @@
   },
   "devDependencies": {
     "@types/bun": "catalog:",
-    "better-auth": "catalog:",
     "drizzle-kit": "0.31.11"
   }
 }

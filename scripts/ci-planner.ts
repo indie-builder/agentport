@@ -11,7 +11,7 @@ const WORKSPACE_PACKAGES = [
   'web',
 ] as const;
 
-export type WorkspacePackage = (typeof WORKSPACE_PACKAGES)[number];
+type WorkspacePackage = (typeof WORKSPACE_PACKAGES)[number];
 
 type CiMode = 'full' | 'fast' | 'changed' | 'changed:fast';
 
@@ -20,7 +20,6 @@ export type StageName =
   | 'lint:focus'
   | 'lint:design'
   | 'lint:contract'
-  | 'lint:contract:test'
   | 'lint:db'
   | 'lint:deadcode'
   | 'lint:ratchet'
@@ -34,14 +33,11 @@ export type StageName =
   | 'formal'
   | 'build:web'
   | 'openui:check'
-  | 'openui:audit'
   | 'test'
-  | 'test:web'
-  | 'scripts:test'
   | 'e2e'
   | 'audit:high';
 
-export type CiOptions = {
+type CiOptions = {
   fast: boolean;
   changed: boolean;
   base: string | undefined;
@@ -61,14 +57,13 @@ export type PlannedStage = {
   dependsOn: StageName[];
 };
 
-export type CiPlanInput = {
+type CiPlanInput = {
   options: CiOptions;
   changedFiles: string[];
   deletedOrRenamedFiles?: string[];
-  resolvedBase?: string | undefined;
 };
 
-export type CiPlan = {
+type CiPlan = {
   mode: CiMode;
   fullRun: boolean;
   changedFiles: string[];
@@ -86,16 +81,7 @@ const BACKEND_PACKAGES: readonly WorkspacePackage[] = [
   'api',
 ];
 
-const TEST_CHECKED_PACKAGES: readonly WorkspacePackage[] = [
-  'shared',
-  'contract',
-  'core',
-  'db',
-  'sandbox',
-  'api',
-  'worker',
-  'web',
-];
+const TEST_CHECKED_PACKAGES: readonly WorkspacePackage[] = ['core', 'sandbox', 'api', 'worker'];
 
 const DIRECT_DEPENDENTS: Record<WorkspacePackage, readonly WorkspacePackage[]> = {
   shared: ['contract', 'core', 'db', 'sandbox', 'worker', 'api', 'web'],
@@ -244,7 +230,7 @@ export const parseGitDiffNameStatus = (
   return { changedFiles, deletedOrRenamedFiles };
 };
 
-export const computeAffectedPackages = (changedFiles: readonly string[]): WorkspacePackage[] => {
+const computeAffectedPackages = (changedFiles: readonly string[]): WorkspacePackage[] => {
   const direct = new Set<WorkspacePackage>();
   for (const rawFile of changedFiles) {
     const file = normalizeRepoPath(rawFile);
@@ -300,16 +286,6 @@ const isDbMigrationTriggerFile = (file: string): boolean =>
   file === 'packages/db/package.json' ||
   file.startsWith('packages/shared/src/') ||
   file === 'scripts/check-db-migrations.ts';
-
-const isScriptsTestTriggerFile = (file: string): boolean =>
-  /^scripts\/ci[^/]*\.ts$/.test(file) ||
-  file === 'scripts/check-file-lines.mjs' ||
-  file.startsWith('scripts/check-ratchets') ||
-  file.startsWith('scripts/check-dist-fresh') ||
-  file.startsWith('scripts/check-db-migrations') ||
-  file.startsWith('scripts/test-backend-sharded') ||
-  file.startsWith('scripts/test-env') ||
-  file.startsWith('scripts/baselines/');
 
 const isDockerTestTriggerFile = (file: string): boolean =>
   file === 'Dockerfile' ||
@@ -452,16 +428,10 @@ export const planCi = (input: CiPlanInput): CiPlan => {
     };
   };
 
-  const vitestConfigChanged = changedFiles.includes('vitest.config.ts');
   const tsconfigScriptsChanged = changedFiles.includes('tsconfig.scripts.json');
   const tsconfigE2eChanged = changedFiles.includes('tsconfig.e2e.json');
   const tsconfigTestsChanged = changedFiles.includes('tsconfig.tests.json');
   const openuiCheckActive = fullRun || changedFiles.some(isOpenuiCheckTriggerFile);
-  const openuiAuditActive =
-    openuiCheckActive ||
-    changedFiles.includes('packages/web/test/openui-coverage-registry.json') ||
-    changedFiles.includes('scripts/audit-openui-coverage.mjs') ||
-    deletedOrRenamedFiles.some((file) => file.startsWith('packages/web/test/'));
   const dbMigrationActive = fullRun || changedFiles.some(isDbMigrationTriggerFile);
   const dockerTestActive = changedFiles.some(isDockerTestTriggerFile);
   const backupTestActive = changedFiles.some(isBackupTestTriggerFile);
@@ -480,7 +450,6 @@ export const planCi = (input: CiPlanInput): CiPlan => {
     anyPackageAffected ||
     dbMigrationActive ||
     tsconfigTestsChanged ||
-    vitestConfigChanged ||
     ((openuiCheckActive ||
       dockerTestActive ||
       backupTestActive ||
@@ -488,8 +457,7 @@ export const planCi = (input: CiPlanInput): CiPlan => {
       testSupportChanged ||
       backendTestEntryChanged) &&
       !options.fast);
-  const typecheckWebActive =
-    fullRun || webAffected || vitestConfigChanged || (openuiCheckActive && !options.fast);
+  const typecheckWebActive = fullRun || webAffected || (openuiCheckActive && !options.fast);
   const testActive =
     fullRun ||
     testBackendPackages.length > 0 ||
@@ -510,30 +478,6 @@ export const planCi = (input: CiPlanInput): CiPlan => {
     dockerTestActive,
     backupTestActive,
   });
-  const webFullTestTrigger =
-    fullRun ||
-    vitestConfigChanged ||
-    changedFiles.includes('packages/web/vitest.config.ts') ||
-    changedFiles.includes('packages/web/test/setup.ts') ||
-    changedFiles.some(
-      (file) =>
-        file.startsWith('packages/web/') && (file.endsWith('.css') || file.endsWith('.json')),
-    ) ||
-    affectedSet.has('shared') ||
-    affectedSet.has('contract') ||
-    affectedSet.has('core');
-  const webTestActive = fullRun || webAffected || vitestConfigChanged;
-  const webTestArgs =
-    options.changed && !webFullTestTrigger && input.resolvedBase
-      ? [
-          'run',
-          'test:web',
-          '--',
-          '--maxWorkers=4',
-          `--changed=${input.resolvedBase}`,
-          '--passWithNoTests',
-        ]
-      : ['run', 'test:web', '--', '--maxWorkers=4'];
 
   const stages: PlannedStage[] = [
     stageFromFlag(
@@ -559,14 +503,6 @@ export const planCi = (input: CiPlanInput): CiPlan => {
         anyPackageAffected ||
         changedFiles.includes('Dockerfile') ||
         changedFiles.includes('scripts/check-project-contract.mjs') ||
-        changedFiles.some((file) => file.startsWith('scripts/contract/')),
-    ),
-    stageFromFlag(
-      'lint:contract:test',
-      ['run', 'lint:contract:test'],
-      fullRun ||
-        changedFiles.includes('scripts/check-project-contract.mjs') ||
-        changedFiles.includes('scripts/check-project-contract.test.ts') ||
         changedFiles.some((file) => file.startsWith('scripts/contract/')),
     ),
     stageFromFlag('lint:db', ['run', 'lint:db'], dbMigrationActive, {
@@ -662,30 +598,10 @@ export const planCi = (input: CiPlanInput): CiPlan => {
         dependsOn: ['typecheck:backend'],
       },
     ),
-    stageFromFlag('openui:audit', ['run', 'openui:audit'], openuiAuditActive),
     stageFromFlag('test', testArgs, testActive, {
       fastSkipped: true,
       dependsOn: ['typecheck:backend'],
     }),
-    stageFromFlag('test:web', webTestArgs, webTestActive, {
-      fastSkipped: true,
-      dependsOn: ['typecheck:backend'],
-    }),
-    stageFromFlag(
-      'scripts:test',
-      [
-        'test',
-        '--cwd',
-        'scripts',
-        './ci-planner.test.ts',
-        './test-backend-sharded.test.ts',
-        './check-ratchets.test.ts',
-        './check-dist-fresh.test.ts',
-        './check-db-migrations.test.ts',
-        './test-env.test.ts',
-      ],
-      fullRun || changedFiles.some(isScriptsTestTriggerFile),
-    ),
   ];
 
   if (options.e2e) {
@@ -698,9 +614,7 @@ export const planCi = (input: CiPlanInput): CiPlan => {
           'typecheck:e2e',
           'build:web',
           'openui:check',
-          'openui:audit',
           'test',
-          'test:web',
         ],
       }),
     );

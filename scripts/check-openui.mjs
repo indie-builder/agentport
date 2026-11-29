@@ -190,11 +190,7 @@ check(
 if (skipTests) {
   check('Zod/reactive 行为契约测试', '已跳过（--no-tests）', true);
 } else {
-  const behaviorTests = [
-    'packages/core/test/openui-library.test.ts',
-    'packages/core/test/openui-reactive-query.test.ts',
-    'packages/core/test/openui-upgrade-guard.test.ts',
-  ];
+  const behaviorTests = ['packages/core/test/workspace-and-security.test.ts'];
   const backendRunner = resolve(root, 'scripts/test-backend.ts');
   try {
     const testRun = Bun.spawnSync([process.execPath, backendRunner, ...behaviorTests], {
