@@ -248,6 +248,18 @@ describe('planCi', () => {
     expect(stages.get('typecheck:tests')?.dependsOn).toEqual(['typecheck']);
   });
 
+  test('activates typecheck:tests when packages/api source or test files change', () => {
+    for (const file of ['packages/api/src/app.ts', 'packages/api/test/helpers.ts']) {
+      const plan = planCi({
+        options: parseCiArgs(['--changed']),
+        changedFiles: [file],
+      });
+      const stages = byName(plan);
+      expect(stages.get('typecheck:tests')?.enabled).toBe(true);
+      expect(stages.get('typecheck:tests')?.dependsOn).toEqual(['typecheck']);
+    }
+  });
+
   test('scopes web-only change precisely', () => {
     const plan = planCi({
       options: parseCiArgs(['--changed']),

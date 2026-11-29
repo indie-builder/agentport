@@ -76,7 +76,12 @@ interface Manifest {
       sourceChunkIds: string[];
       unresolvedSourceChunkIds?: string[];
     }>;
-    sources: Array<{ documentId: string | null; versionId: string | null; chunkId: string | null }>;
+    sources: Array<{
+      documentId: string | null;
+      versionId: string | null;
+      chunkId: string | null;
+      stale: boolean;
+    }>;
   }>;
   files: Array<{ path: string; sha256: string; size: number }>;
 }
@@ -117,7 +122,7 @@ describe.skipIf(!ready)('knowledge package import/export', () => {
   let versionId = '';
   let chunkId = '';
   let wikiPageId = '';
-  let exported = Buffer.alloc(0);
+  let exported: Buffer = Buffer.alloc(0);
   const baseIds: string[] = [];
   const profileIds: string[] = [];
 
@@ -349,7 +354,10 @@ describe.skipIf(!ready)('knowledge package import/export', () => {
     const files = unzipSync(new Uint8Array(exported));
     expect(Buffer.from(files[imagePath]!)).toEqual(TINY_PNG);
     expect(sha256(Buffer.from(files[version.originalPath]!))).toBe(version.blobSha256);
-    expect(sha256(Buffer.from(files[version.markdownPath!]!))).toBe(version.markdownSha256);
+    expect(version.markdownPath).not.toBeNull();
+    expect(version.markdownSha256).toBe(
+      sha256(Buffer.from(files[version.markdownPath ?? ''] ?? [])),
+    );
     for (const [path, bytes] of Object.entries(files)) {
       if (path === 'manifest.json') continue;
       const entry = manifest.files.find((file) => file.path === path);
@@ -390,7 +398,14 @@ describe.skipIf(!ready)('knowledge package import/export', () => {
     expect(res.statusCode, res.body).toBe(201);
     const result = res.json<{
       baseId: string;
-      counts: { documents: number; versions: number; chunks: number; wikiPages: number };
+      counts: {
+        folders: number;
+        tags: number;
+        documents: number;
+        versions: number;
+        chunks: number;
+        wikiPages: number;
+      };
     }>();
     baseIds.push(result.baseId);
     expect(result.counts).toEqual({
@@ -441,7 +456,13 @@ describe.skipIf(!ready)('knowledge package import/export', () => {
     const importedVersion = await app.client.unsafe<
       {
         id: string;
-        images: Array<{ name: string; sha256: string; mimeType: string; page: number }>;
+        images: Array<{
+          name: string;
+          sha256: string;
+          mimeType: string;
+          page: number;
+          warnings: string[];
+        }>;
       }[]
     >('select id, images from knowledge_document_versions where document_id = $1', [imported.id]);
     expect(importedVersion[0]!.id).not.toBe(versionId);

@@ -18,7 +18,6 @@ afterEach(async () => {
   await Promise.all(handlers.splice(0));
   for (const connection of connections.splice(0)) connection.close();
   for (const server of servers.splice(0)) {
-    server.closeAllConnections?.();
     server.close();
   }
 });

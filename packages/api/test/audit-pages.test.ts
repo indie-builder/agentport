@@ -122,7 +122,9 @@ describe.skipIf(!ready)('audit ID cursor pages', () => {
     expect(first.items).toHaveLength(100);
     expect(first.items[0]?.id).toBe(ids[124]);
     expect(first.items.at(-1)?.id).toBe(ids[25]);
-    expect(first.nextCursor).toBe(ids[25]);
+    const expectedCursor = ids[25];
+    if (expectedCursor === undefined) throw new Error('missing expected cursor id');
+    expect(first.nextCursor).toBe(expectedCursor);
 
     const second = await page(`${targetQuery(target)}&limit=100${cursor(first.nextCursor ?? '')}`);
     expect(second.items).toHaveLength(25);
@@ -162,7 +164,9 @@ describe.skipIf(!ready)('audit ID cursor pages', () => {
     const first = await page(`${targetQuery(target)}&limit=100`);
     expect(first.items).toHaveLength(100);
     expect(first.items.map((row) => row.id)).toEqual(expected.slice(0, 100).map((row) => row.id));
-    expect(first.nextCursor).toBe(expected[99]?.id);
+    const expectedCursor = expected[99]?.id;
+    if (expectedCursor === undefined) throw new Error('missing expected cursor id');
+    expect(first.nextCursor).toBe(expectedCursor);
 
     const second = await page(`${targetQuery(target)}&limit=100${cursor(first.nextCursor ?? '')}`);
     expect(second.items).toHaveLength(25);

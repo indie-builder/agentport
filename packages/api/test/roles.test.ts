@@ -91,7 +91,7 @@ describe.skipIf(!ready)('roles', () => {
     expect(catalog.permissions.map((permission) => permission.id)).toEqual(
       PERMISSIONS.map((permission) => permission.id),
     );
-    expect(catalog.scopes).toEqual(ACCESS_SCOPES);
+    expect(catalog.scopes).toEqual([...ACCESS_SCOPES]);
   });
 
   it('rejects a stale revision without partial writes', async () => {

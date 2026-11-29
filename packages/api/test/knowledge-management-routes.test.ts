@@ -97,6 +97,12 @@ describe.skipIf(!ready)('knowledge management routes', () => {
     return sha;
   }
 
+  async function requireChunk(versionId: string, index = 0) {
+    const chunk = (await repo.knowledge.listChunks(app.db, versionId))?.items[index];
+    if (!chunk) throw new Error(`chunk[${index}] missing for version ${versionId}`);
+    return chunk;
+  }
+
   async function seedDocument(
     baseId: string,
     options: {
@@ -111,7 +117,7 @@ describe.skipIf(!ready)('knowledge management routes', () => {
         name: string;
         sha256: string;
         mimeType: string;
-        page: number | null;
+        page: number;
         warnings: string[];
       }>;
     } = {},
@@ -304,8 +310,7 @@ describe.skipIf(!ready)('knowledge management routes', () => {
   it('chunk add/update/delete create new versions and keep old chunks immutable', async () => {
     const baseId = await createBase();
     const seeded = await seedDocument(baseId, { contents: ['原文一', '原文二'] });
-    const oldChunks = await repo.knowledge.listChunks(app.db, seeded.version.id);
-    const firstChunk = oldChunks.items[0]!;
+    const firstChunk = await requireChunk(seeded.version.id);
     expect(firstChunk.pageFrom).toBe(1);
 
     const added = await request(app, {
@@ -327,7 +332,7 @@ describe.skipIf(!ready)('knowledge management routes', () => {
     expect(addedBody.jobId).toMatch(/^kjob_/);
 
     const old = await repo.knowledge.listChunks(app.db, seeded.version.id);
-    expect(old.items.map((chunk) => chunk.content)).toEqual(['原文一', '原文二']);
+    expect(old?.items.map((chunk) => chunk.content)).toEqual(['原文一', '原文二']);
     const newVersion = await repo.knowledge.getVersion(app.db, addedBody.document.currentVersionId);
     expect(newVersion).toMatchObject({
       origin: 'manual',
@@ -392,7 +397,7 @@ describe.skipIf(!ready)('knowledge management routes', () => {
       app.db,
       removed.json<{ document: { currentVersionId: string } }>().document.currentVersionId,
     );
-    expect(afterDelete.items.map((chunk) => chunk.content)).toEqual(['原文一', '原文二']);
+    expect(afterDelete?.items.map((chunk) => chunk.content)).toEqual(['原文一', '原文二']);
   });
 
   it('manual draft stays out of the current pointer until publish', async () => {
@@ -624,25 +629,19 @@ describe.skipIf(!ready)('knowledge management routes', () => {
         source_type: string;
         source_connection_id: string | null;
         title: string;
+        current_version_id: string;
       }[]
-    >('select source_type, source_connection_id, title from knowledge_documents where id = $1', [
-      newDocumentId,
-    ]);
+    >(
+      'select source_type, source_connection_id, title, current_version_id from knowledge_documents where id = $1',
+      [newDocumentId],
+    );
     expect(copyRow[0], copied.body).toMatchObject({
       source_type: 'manual',
       source_connection_id: null,
       title: first.document.title,
     });
-    const copyChunks = await repo.knowledge.listChunkSummaries(
-      app.db,
-      (
-        await app.client.unsafe<{ current_version_id: string }[]>(
-          'select current_version_id from knowledge_documents where id = $1',
-          [newDocumentId],
-        )
-      )[0]!.current_version_id,
-    );
-    expect(copyChunks.items.map((chunk) => chunk.content)).toEqual(['第一段', '第二段']);
+    const chunks = await repo.knowledge.listChunkSummaries(app.db, copyRow[0]!.current_version_id);
+    expect(chunks?.items.map((chunk) => chunk.content)).toEqual(['第一段', '第二段']);
 
     const moved = await request(app, {
       method: 'POST',
@@ -652,8 +651,8 @@ describe.skipIf(!ready)('knowledge management routes', () => {
     });
     expect(moved.statusCode, moved.body).toBe(200);
 
-    const edited = await repo.knowledge.listChunks(app.db, second.version.id);
-    await repo.knowledge.patchChunk(app.db, edited.items[0]!.id, { editedByUser: true });
+    const editedChunk = await requireChunk(second.version.id);
+    await repo.knowledge.patchChunk(app.db, editedChunk.id, { editedByUser: true });
     const blocked = await request(app, {
       method: 'POST',
       url: `/api/knowledge/bases/${baseId}/documents/batch`,
@@ -796,11 +795,11 @@ describe.skipIf(!ready)('knowledge management routes', () => {
     await writeImages(source.document.id, source.version.id, {
       'fig-1.png': Buffer.from('cow-image'),
     });
-    const [chunk] = (await repo.knowledge.listChunks(app.db, source.version.id)).items;
+    const chunk = await requireChunk(source.version.id);
 
     const edited = await request(app, {
       method: 'PATCH',
-      url: `/api/knowledge/chunks/${chunk!.id}`,
+      url: `/api/knowledge/chunks/${chunk.id}`,
       headers: { cookie },
       payload: { content: '修改后的内容', expectedVersionId: source.version.id },
     });
@@ -834,10 +833,10 @@ describe.skipIf(!ready)('knowledge management routes', () => {
     await writeImages(broken.document.id, broken.version.id, {
       'fig-1.png': Buffer.from('present'),
     });
-    const [brokenChunk] = (await repo.knowledge.listChunks(app.db, broken.version.id)).items;
+    const brokenChunk = await requireChunk(broken.version.id);
     const rejected = await request(app, {
       method: 'PATCH',
-      url: `/api/knowledge/chunks/${brokenChunk!.id}`,
+      url: `/api/knowledge/chunks/${brokenChunk.id}`,
       headers: { cookie },
       payload: { content: '不应提交', expectedVersionId: broken.version.id },
     });
@@ -859,10 +858,10 @@ describe.skipIf(!ready)('knowledge management routes', () => {
     await mkdir(join(knowledgeDir, 'docs', empty.document.id, empty.version.id, 'images'), {
       recursive: true,
     });
-    const [emptyChunk] = (await repo.knowledge.listChunks(app.db, empty.version.id)).items;
+    const emptyChunk = await requireChunk(empty.version.id);
     const emptyRejected = await request(app, {
       method: 'PATCH',
-      url: `/api/knowledge/chunks/${emptyChunk!.id}`,
+      url: `/api/knowledge/chunks/${emptyChunk.id}`,
       headers: { cookie },
       payload: { content: '不应提交', expectedVersionId: empty.version.id },
     });
@@ -908,7 +907,7 @@ describe.skipIf(!ready)('knowledge management routes', () => {
        where d.base_id = $1 order by f.path`,
       [baseId],
     );
-    expect(documents).toEqual([
+    expect([...documents]).toEqual([
       { title: 'notes', folder_id: '/a' },
       { title: 'notes', folder_id: '/b' },
     ]);
@@ -1110,7 +1109,7 @@ describe.skipIf(!ready)('knowledge management routes', () => {
        where p.base_id = $1 order by p.slug`,
       [importedBaseId],
     );
-    expect(wikiRows).toEqual([
+    expect([...wikiRows]).toEqual([
       { slug: 'child', parent_slug: 'parent', position: 3 },
       { slug: 'parent', parent_slug: null, position: 0 },
     ]);
@@ -1141,7 +1140,7 @@ describe.skipIf(!ready)('knowledge management routes', () => {
     );
     expect(row[0]).toEqual({ current_version_id: seeded.version.id, status: 'ready' });
     const chunks = await repo.knowledge.listChunkSummaries(app.db, seeded.version.id);
-    expect(chunks.items.map((chunk) => chunk.content)).toEqual(['第一段', '第二段']);
+    expect(chunks?.items.map((chunk) => chunk.content)).toEqual(['第一段', '第二段']);
     const markdown = await request(app, {
       method: 'GET',
       url: `/api/knowledge/versions/${seeded.version.id}/markdown`,
@@ -1154,8 +1153,7 @@ describe.skipIf(!ready)('knowledge management routes', () => {
   it('cloning chunks keeps an old disabled chunk disabled', async () => {
     const baseId = await createBase();
     const seeded = await seedDocument(baseId, { contents: ['第一段', '第二段'] });
-    const initial = await repo.knowledge.listChunks(app.db, seeded.version.id);
-    const disabled = initial.items[0]!;
+    const disabled = await requireChunk(seeded.version.id);
     const toggled = await request(app, {
       method: 'PATCH',
       url: `/api/knowledge/chunks/${disabled.id}`,
@@ -1175,7 +1173,7 @@ describe.skipIf(!ready)('knowledge management routes', () => {
     const addedVersionId = added.json<{ document: { currentVersionId: string } }>().document
       .currentVersionId;
     const current = await repo.knowledge.listChunkSummaries(app.db, addedVersionId);
-    expect(current.items.map((chunk) => [chunk.content, chunk.enabled])).toEqual([
+    expect(current?.items.map((chunk) => [chunk.content, chunk.enabled])).toEqual([
       ['第一段', false],
       ['第二段', true],
       ['第三段', true],
@@ -1294,8 +1292,8 @@ describe.skipIf(!ready)('knowledge management routes', () => {
   it('passes confirmOverwriteManualChunks through reprocess, rebuild and batch jobs', async () => {
     const baseId = await createBase();
     const seeded = await seedDocument(baseId, { contents: ['人工段'] });
-    const chunks = await repo.knowledge.listChunks(app.db, seeded.version.id);
-    await repo.knowledge.patchChunk(app.db, chunks.items[0]!.id, { editedByUser: true });
+    const chunk = await requireChunk(seeded.version.id);
+    await repo.knowledge.patchChunk(app.db, chunk.id, { editedByUser: true });
 
     async function payloadOf(jobId: string): Promise<Record<string, unknown>> {
       const rows = await app.client.unsafe<{ payload: Record<string, unknown> }[]>(
@@ -1476,6 +1474,8 @@ describe.skipIf(!ready)('knowledge management routes', () => {
           content: '索引内容 alpha',
           searchText: '索引内容 alpha',
           embedding: null,
+          pageFrom: null,
+          pageTo: null,
           tokenCount: 1,
         },
       ],
@@ -1812,10 +1812,10 @@ describe.skipIf(!ready)('knowledge management routes', () => {
       },
     );
     await repo.knowledge.setCurrentVersion(app.db, seeded.document.id, seeded.version.id);
-    const initial = await repo.knowledge.listChunks(app.db, seeded.version.id);
+    const secondChunk = await requireChunk(seeded.version.id, 1);
     const disabled = await request(app, {
       method: 'PATCH',
-      url: `/api/knowledge/chunks/${initial.items[1]!.id}`,
+      url: `/api/knowledge/chunks/${secondChunk.id}`,
       headers: { cookie },
       payload: { expectedVersionId: seeded.version.id, enabled: false },
     });
@@ -1859,11 +1859,8 @@ describe.skipIf(!ready)('knowledge management routes', () => {
       source_type: 'manual',
       source_connection_id: null,
     });
-    const copyChunks = await repo.knowledge.listChunkSummaries(
-      app.db,
-      copyRow[0]!.current_version_id,
-    );
-    expect(copyChunks.items.map((chunk) => [chunk.content, chunk.enabled])).toEqual([
+    const chunks = await repo.knowledge.listChunkSummaries(app.db, copyRow[0]!.current_version_id);
+    expect(chunks?.items.map((chunk) => [chunk.content, chunk.enabled])).toEqual([
       ['启用段', true],
       ['停用段', false],
     ]);
@@ -1874,7 +1871,7 @@ describe.skipIf(!ready)('knowledge management routes', () => {
     const baseId = await createBase();
     const profileId = profileIds.at(-1)!;
     for (const contentKind of ['faq', 'wiki'] as const) {
-      let metadata: Record<string, unknown> | undefined;
+      let metadata: Record<string, unknown> = {};
       if (contentKind === 'wiki') {
         const page = await repo.knowledge.createWikiPage(app.db, {
           baseId,
@@ -1932,6 +1929,8 @@ describe.skipIf(!ready)('knowledge management routes', () => {
             content: '内部块',
             searchText: '内部块',
             embedding: null,
+            pageFrom: null,
+            pageTo: null,
             tokenCount: 1,
           },
         ],
@@ -1967,7 +1966,7 @@ describe.skipIf(!ready)('knowledge management routes', () => {
       );
       expect(pointer[0]?.current_version_id).toBe(version.id);
       const versions = await repo.knowledge.listVersions(app.db, document.id);
-      expect(versions.items).toHaveLength(1);
+      expect(versions?.items).toHaveLength(1);
     }
   });
 

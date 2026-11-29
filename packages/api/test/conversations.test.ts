@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { newId, repo } from '@agentport/db';
-import { type Agent, conversationSummarySchema } from '@agentport/shared';
+import { type Agent, type ConversationSummary, conversationSummarySchema } from '@agentport/shared';
 import {
   ADMIN_BUSINESS_ID,
   cleanup,
@@ -105,7 +105,17 @@ describe.skipIf(!ready)('conversations', () => {
     });
     const beforeBody = before.json<{
       conversation: { createdAt: string; agentId: string; title: string };
-      messages: Array<{ id: string; content: unknown; createdAt: string }>;
+      messages: Array<{
+        id: string;
+        conversationId: string;
+        role: string;
+        content: unknown;
+        runId: string | null;
+        uiFormat: string;
+        uiProgram: unknown;
+        uiState: unknown;
+        createdAt: string;
+      }>;
     }>();
 
     const res = await rename(id, { title: '  会议 ✨  ', agentId: 'agt_other', id: 'conv_x' });
@@ -131,6 +141,8 @@ describe.skipIf(!ready)('conversations', () => {
       ...beforeBody.conversation,
       title: '会议 ✨',
     });
+    const beforeCreatedAt = beforeBody.messages[0]?.createdAt;
+    if (beforeCreatedAt === undefined) throw new Error('expected initial message createdAt');
     expect(afterBody.messages).toEqual([
       {
         id: message.id,
@@ -141,7 +153,7 @@ describe.skipIf(!ready)('conversations', () => {
         uiFormat: 'markdown',
         uiProgram: null,
         uiState: null,
-        createdAt: beforeBody.messages[0]?.createdAt,
+        createdAt: beforeCreatedAt,
       },
     ]);
 
@@ -150,9 +162,7 @@ describe.skipIf(!ready)('conversations', () => {
       url: `/api/conversations?agentId=${agent.id}`,
       headers: auth(),
     });
-    const listBody = list.json<{
-      items: Array<{ id: string; title: string; createdAt: string; lastMessage: unknown }>;
-    }>();
+    const listBody = list.json<{ items: ConversationSummary[] }>();
     expect(conversationSummarySchema.array().parse(listBody.items)).toEqual(listBody.items);
     const item = listBody.items.find((entry) => entry.id === id);
     expect(item).toMatchObject({ title: '会议 ✨', createdAt: beforeBody.conversation.createdAt });
@@ -193,12 +203,11 @@ describe.skipIf(!ready)('conversations', () => {
     await repo.chat.updateRun(app.db, run.id, {
       status: 'succeeded',
       endedAt: new Date('2026-10-22T00:00:10.000Z'),
-      latencyMs: 2400,
       turns: 3,
       costUsd: '0.0250',
     });
     await app.client.unsafe(
-      'update agent_runs set input_tokens = 120, output_tokens = 80 where id = $1',
+      'update agent_runs set latency_ms = 2400, input_tokens = 120, output_tokens = 80 where id = $1',
       [run.id],
     );
     for (const [role, content] of [
@@ -320,7 +329,9 @@ describe.skipIf(!ready)('conversations', () => {
     expect(firstBody.conversation).not.toHaveProperty('createdBy');
     expect(firstBody.conversation).not.toHaveProperty('serviceId');
     expect(firstBody.messages.map((message) => message.id)).toEqual([messageIds[1], messageIds[2]]);
-    expect(firstBody.nextCursor).toBe(messageIds[1]);
+    const expectedNextCursor = messageIds[1];
+    if (expectedNextCursor === undefined) throw new Error('missing expected nextCursor id');
+    expect(firstBody.nextCursor).toBe(expectedNextCursor);
 
     const assistant = firstBody.messages[0];
     expect(assistant).toBeDefined();

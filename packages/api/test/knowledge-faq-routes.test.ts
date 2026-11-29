@@ -72,7 +72,7 @@ describe.skipIf(!ready)('knowledge FAQ routes', () => {
     return id;
   }
 
-  async function createFaq(baseId: string, entry: KnowledgeFaqTransferEntry) {
+  async function createFaq(baseId: string, entry: KnowledgeFaq) {
     return request(app, {
       method: 'POST',
       url: `/api/knowledge/bases/${baseId}/faqs`,
@@ -457,9 +457,15 @@ describe.skipIf(!ready)('knowledge FAQ routes', () => {
       payload: { action: 'publish', items, importBatchId: body.importBatchId },
     });
     expect(batch.statusCode, batch.body).toBe(200);
-    expect(batch.json<{ results: Array<{ status: string }> }>().results).toEqual([
-      { documentId: items[0]?.documentId, status: 'succeeded' },
-      { documentId: items[1]?.documentId, status: 'succeeded' },
+    const [firstItem, secondItem] = items;
+    expect(firstItem).toBeDefined();
+    expect(secondItem).toBeDefined();
+    if (!firstItem || !secondItem) return;
+    expect(
+      batch.json<{ results: Array<{ documentId: string; status: string }> }>().results,
+    ).toEqual([
+      { documentId: firstItem.documentId, status: 'succeeded' },
+      { documentId: secondItem.documentId, status: 'succeeded' },
     ]);
     expect((await detail(items[1]?.documentId ?? '')).document).toMatchObject({
       status: 'disabled',
@@ -654,7 +660,9 @@ describe.skipIf(!ready)('knowledge FAQ routes', () => {
         },
       ],
     });
-    expect((await detail(documentId)).document.currentVersionId).toBe(first.draftVersion?.id);
+    expect((await detail(documentId)).document.currentVersionId).toBe(
+      first.draftVersion?.id ?? null,
+    );
 
     const published = await request(app, {
       method: 'POST',

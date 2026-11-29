@@ -64,12 +64,18 @@ beforeEach(async () => {
   baseUrl = `http://127.0.0.1:${typeof address === 'object' && address ? address.port : 0}`;
 
   const nativeFetch = globalThis.fetch;
-  stubGlobal('fetch', ((input: string | URL | Request, init?: RequestInit) => {
-    const url = new URL(
-      typeof input === 'string' ? input : input instanceof URL ? input : input.url,
-    );
-    return nativeFetch(new URL(`${url.pathname}${url.search}`, baseUrl), init);
-  }) satisfies typeof fetch);
+  stubGlobal(
+    'fetch',
+    Object.assign(
+      (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input : input.url,
+        );
+        return nativeFetch(new URL(`${url.pathname}${url.search}`, baseUrl), init);
+      },
+      { preconnect: nativeFetch.preconnect },
+    ) satisfies typeof fetch,
+  );
 });
 
 afterEach(async () => {

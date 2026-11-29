@@ -96,6 +96,23 @@ function portable(tool: PortableTool): PortableTool {
 const sortByName = <T extends { name: string }>(items: T[]): T[] =>
   [...items].sort((a, b) => a.name.localeCompare(b.name));
 
+const httpServer = (name: string, url: string, secretKeys: string[] = []) => ({
+  name,
+  description: '',
+  kind: 'http' as const,
+  url,
+  secretKeys,
+});
+
+const stdioServer = (name: string, command: string, secretKeys: string[] = []) => ({
+  name,
+  description: '',
+  kind: 'stdio' as const,
+  command,
+  args: [] as string[],
+  secretKeys,
+});
+
 describe.skipIf(!ready)('agent package (official .claude directory ZIP)', () => {
   let app: TestApp;
   let cookie: string;
@@ -444,9 +461,7 @@ describe.skipIf(!ready)('agent package (official .claude directory ZIP)', () => 
     const reused = await importZip(
       packageZip({
         agent: { slug, name: slug, serverNames: [serverName] },
-        servers: [
-          { name: serverName, kind: 'http', url: 'https://example.com/mcp', secretKeys: [] },
-        ],
+        servers: [httpServer(serverName, 'https://example.com/mcp')],
       }),
     );
     expect(reused.statusCode, reused.body).toBe(201);
@@ -465,7 +480,7 @@ describe.skipIf(!ready)('agent package (official .claude directory ZIP)', () => 
     const conflict = await importZip(
       packageZip({
         agent: { slug: kindSlug, name: kindSlug, serverNames: [kindName] },
-        servers: [{ name: kindName, kind: 'http', url: 'https://example.com/mcp', secretKeys: [] }],
+        servers: [httpServer(kindName, 'https://example.com/mcp')],
       }),
     );
     expect(conflict.statusCode).toBe(400);
@@ -475,14 +490,7 @@ describe.skipIf(!ready)('agent package (official .claude directory ZIP)', () => 
     const res = await importZip(
       packageZip({
         agent: { slug: unique('imp-ssrf'), name: 'ssrf' },
-        servers: [
-          {
-            name: unique('imp-ssrf-srv'),
-            kind: 'http',
-            url: 'http://10.0.0.1/mcp',
-            secretKeys: [],
-          },
-        ],
+        servers: [httpServer(unique('imp-ssrf-srv'), 'http://10.0.0.1/mcp')],
       }),
     );
     expect(res.statusCode).toBe(400);
@@ -762,14 +770,7 @@ describe.skipIf(!ready)('agent package (official .claude directory ZIP)', () => 
     const res = await importZip(
       packageZip({
         agent: { slug, name: slug, serverNames: [serverName] },
-        servers: [
-          {
-            name: serverName,
-            kind: 'http',
-            url: 'https://example.com/other',
-            secretKeys: ['Authorization'],
-          },
-        ],
+        servers: [httpServer(serverName, 'https://example.com/other', ['Authorization'])],
       }),
     );
     expect(res.statusCode, res.body).toBe(201);
@@ -796,14 +797,7 @@ describe.skipIf(!ready)('agent package (official .claude directory ZIP)', () => 
     const res = await importZip(
       packageZip({
         agent: { slug, name: slug, serverNames: [serverName] },
-        servers: [
-          {
-            name: serverName,
-            kind: 'stdio',
-            command: 'node',
-            secretKeys: ['API_KEY', 'TOKEN'],
-          },
-        ],
+        servers: [stdioServer(serverName, 'node', ['API_KEY', 'TOKEN'])],
       }),
     );
     expect(res.statusCode, res.body).toBe(201);
@@ -821,7 +815,7 @@ describe.skipIf(!ready)('agent package (official .claude directory ZIP)', () => 
     const imported = servers
       .json<{ items: Server[] }>()
       .items.find((server) => server.name === serverName);
-    expect(imported?.kind === 'stdio' ? imported.env : imported?.headers).toEqual({});
+    expect(imported?.kind === 'stdio' ? imported.env : undefined).toEqual({});
   });
 
   it('reuses skills, preserving content and warning about drift', async () => {
@@ -1056,10 +1050,7 @@ describe.skipIf(!ready)('agent package (official .claude directory ZIP)', () => 
     const res = await importZip(
       packageZip({
         agent: { slug, name: slug, serverNames: [serverName] },
-        servers: [
-          { name: serverName, kind: 'stdio', command: 'node', secretKeys: [] },
-          { name: serverName, kind: 'stdio', command: 'deno', secretKeys: [] },
-        ],
+        servers: [stdioServer(serverName, 'node'), stdioServer(serverName, 'deno')],
       }),
     );
     expect(res.statusCode).toBe(400);

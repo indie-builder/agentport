@@ -88,6 +88,7 @@ const TEST_CHECKED_PACKAGES: readonly WorkspacePackage[] = [
   'core',
   'db',
   'sandbox',
+  'api',
 ];
 
 const DIRECT_DEPENDENTS: Record<WorkspacePackage, readonly WorkspacePackage[]> = {

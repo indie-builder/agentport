@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { newId } from '@agentport/db';
-import type { Agent, EvalDataset, EvalDatasetImportResult } from '@agentport/shared';
+import type { Agent, EvalDatasetImportResult, evalDatasetSchema } from '@agentport/shared';
+import type { z } from 'zod';
 import {
   ADMIN_BUSINESS_ID,
   cleanup,
@@ -50,7 +51,9 @@ describe.skipIf(!ready)('eval dataset files', () => {
       await createAgent(app, cookie, { slug: unique('eval-file'), track: createdAgents })
     ).json<Agent>();
 
-  const dataset = (cases: EvalDataset['cases']): EvalDataset => ({
+  type EvalDatasetInput = z.input<typeof evalDatasetSchema>;
+
+  const dataset = (cases: EvalDatasetInput['cases']): EvalDatasetInput => ({
     format: 'agentport/eval@1',
     exportedAt: new Date().toISOString(),
     cases,
@@ -291,7 +294,7 @@ describe.skipIf(!ready)('eval dataset files', () => {
 
   it('applies the expectation default when the file omits it', async () => {
     const agent = await newAgent();
-    const file = dataset([{ name: 'no-expectation', prompt: 'p' } as never]);
+    const file = dataset([{ name: 'no-expectation', prompt: 'p' }]);
     const res = await importCases(agent.id, file);
     expect(res.statusCode).toBe(201);
     const [row] = await listCases(agent.id);

@@ -219,7 +219,14 @@ describe.skipIf(!ready)('channel resilience and authorization', () => {
       await connection.next(
         (event) => event.type === 'message.created' && event.message.body === 'another',
       );
-      const audit = await app.client.unsafe(
+      const audit = await app.client.unsafe<
+        Array<{
+          actor: string;
+          subject_business_id: string | null;
+          action: string;
+          request_id: string | null;
+        }>
+      >(
         "select actor, subject_business_id, action, request_id from audit_log where target = $1 and action = 'access.cross_user.conversations.read' order by created_at",
         [value.id],
       );
@@ -245,7 +252,7 @@ describe.skipIf(!ready)('channel resilience and authorization', () => {
     const spy = spyOn(app.client, 'unsafe').mockImplementation(((
       ...args: Parameters<typeof app.client.unsafe>
     ) => {
-      const text = typeof args[0] === 'string' ? args[0] : args[0].text;
+      const text = args[0];
       if (!revoked && /from "channel_messages"/i.test(text) && /order by/i.test(text)) {
         revoked = true;
         const pending = query(

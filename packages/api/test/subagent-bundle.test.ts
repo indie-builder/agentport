@@ -30,10 +30,10 @@ interface ImportResult {
 interface PortableTool {
   name: string;
   description: string;
-  method: string;
+  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   pathTemplate: string;
   inputSchema: Record<string, unknown>;
-  paramsIn: string;
+  paramsIn: 'body' | 'query';
   enabled: boolean;
   approvalMode: 'allow' | 'ask' | 'deny';
 }
@@ -140,12 +140,14 @@ describe.skipIf(!ready)('sub-agent packages (official files)', () => {
       servers: [
         {
           name: sharedServer,
+          description: '',
           kind: 'generated',
           baseUrl: 'https://jsonplaceholder.typicode.com',
           secretKeys: [],
         },
         {
           name: firstServer,
+          description: '',
           kind: 'generated',
           baseUrl: 'https://jsonplaceholder.typicode.com',
           secretKeys: [],
@@ -183,9 +185,10 @@ describe.skipIf(!ready)('sub-agent packages (official files)', () => {
     const parent = await agentRow(parentSlug);
     const first = await agentRow(firstSlug);
     const second = await agentRow(secondSlug);
-    expect(first?.parent_id).toBe(parent?.id);
-    expect(second?.parent_id).toBe(parent?.id);
-    expect(body.agent.id).toBe(parent?.id);
+    if (!parent) throw new Error('expected imported parent agent');
+    expect(first?.parent_id).toBe(parent.id);
+    expect(second?.parent_id).toBe(parent.id);
+    expect(body.agent.id).toBe(parent.id);
 
     expect(await boundSkillSlugs(parent?.id ?? '')).toEqual([rootSkill]);
     expect(await boundSkillSlugs(first?.id ?? '')).toEqual([firstSkill]);
@@ -368,15 +371,38 @@ describe.skipIf(!ready)('sub-agent packages (official files)', () => {
     const duplicateServer = await importPackage({
       agent: agent(parentSlug, { serverNames: [serverName] }),
       servers: [
-        { name: serverName, kind: 'stdio', command: 'node', secretKeys: [] },
-        { name: serverName, kind: 'stdio', command: 'deno', secretKeys: [] },
+        {
+          name: serverName,
+          description: '',
+          kind: 'stdio',
+          command: 'node',
+          args: [],
+          secretKeys: [],
+        },
+        {
+          name: serverName,
+          description: '',
+          kind: 'stdio',
+          command: 'deno',
+          args: [],
+          secretKeys: [],
+        },
       ],
     });
     expectProblem(duplicateServer, 'INVALID_INPUT');
 
     const duplicateRef = await importPackage({
       agent: agent(parentSlug, { serverNames: [serverName, serverName] }),
-      servers: [{ name: serverName, kind: 'stdio', command: 'node', secretKeys: [] }],
+      servers: [
+        {
+          name: serverName,
+          description: '',
+          kind: 'stdio',
+          command: 'node',
+          args: [],
+          secretKeys: [],
+        },
+      ],
       skills: [{ ...skill(skillSlug), body: 'kept' }],
     });
     expectProblem(duplicateRef, 'INVALID_INPUT');
@@ -420,11 +446,18 @@ describe.skipIf(!ready)('sub-agent packages (official files)', () => {
       servers: [
         {
           name: freshName,
+          description: '',
           kind: 'generated',
           baseUrl: 'https://jsonplaceholder.typicode.com',
           secretKeys: [],
         },
-        { name: existingName, kind: 'http', url: 'https://example.com/mcp', secretKeys: [] },
+        {
+          name: existingName,
+          description: '',
+          kind: 'http',
+          url: 'https://example.com/mcp',
+          secretKeys: [],
+        },
       ],
       subAgents: [child(childSlug)],
     });
@@ -451,6 +484,7 @@ describe.skipIf(!ready)('sub-agent packages (official files)', () => {
       servers: [
         {
           name: serverName,
+          description: '',
           kind: 'generated',
           baseUrl: 'https://jsonplaceholder.typicode.com',
           secretKeys: [],
@@ -540,7 +574,8 @@ describe.skipIf(!ready)('sub-agent packages (official files)', () => {
     expect((await agentRow(rootSlug))?.id).toBe(sourceRoot?.id);
     expect((await agentRow(childSlug))?.parent_id).toBe(sourceRoot?.id);
     expect(await versionsOf(sourceChild?.id ?? '')).toHaveLength(1);
-    expect((await versionsOf(newRoot?.id ?? ''))[0]?.snapshot.subAgentIds).toEqual([newChild?.id]);
+    if (!newChild) throw new Error('expected re-imported child');
+    expect((await versionsOf(newRoot?.id ?? ''))[0]?.snapshot.subAgentIds).toEqual([newChild.id]);
   });
 
   it('records the import in the audit log without raw prompts', async () => {
@@ -594,12 +629,14 @@ describe.skipIf(!ready)('sub-agent packages (official files)', () => {
       servers: [
         {
           name: sharedServer,
+          description: '',
           kind: 'generated',
           baseUrl: 'https://jsonplaceholder.typicode.com',
           secretKeys: [],
         },
         {
           name: childServer,
+          description: '',
           kind: 'generated',
           baseUrl: 'https://jsonplaceholder.typicode.com',
           secretKeys: [],

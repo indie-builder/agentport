@@ -118,6 +118,9 @@ describe.skipIf(!ready)('agents', () => {
     const summary = list
       .json<{ items: Array<Record<string, unknown>> }>()
       .items.find((item) => item.id === agent.id);
+    if (!summary || typeof summary.createdAt !== 'string') {
+      throw new Error('expected created agent summary with string createdAt');
+    }
     expect(summary).toMatchObject({
       id: agent.id,
       name: 'Role agent',
@@ -128,7 +131,7 @@ describe.skipIf(!ready)('agents', () => {
       uiFormat: 'markdown',
       parentId: null,
     });
-    expect(new Date(String(summary.createdAt)).toISOString()).toBe(summary.createdAt);
+    expect(new Date(summary.createdAt).toISOString()).toBe(summary.createdAt);
     expect(summary).not.toHaveProperty('systemPrompt');
 
     const changed = await request(app, {

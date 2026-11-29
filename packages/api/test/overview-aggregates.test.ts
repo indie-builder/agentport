@@ -83,9 +83,20 @@ describe.skipIf(!(ready && isolated))('overview aggregates', () => {
     );
   }
 
+  interface OverviewCounts {
+    servers: number;
+    agents: number;
+    runs: number;
+    running: number;
+    failed: number;
+    tokens: number;
+    costUsd: number;
+    avgLatencyMs: number | null;
+  }
+
   interface OverviewBody {
     window: { days: number; since: string };
-    counts: Record<string, number | null>;
+    counts: OverviewCounts;
     agents: {
       agentId: string;
       totalTokens: number;
@@ -117,7 +128,7 @@ describe.skipIf(!(ready && isolated))('overview aggregates', () => {
     });
   }
 
-  function counts(days: number): Promise<Record<string, number | null>> {
+  function counts(days: number): Promise<OverviewCounts> {
     return overview(days).then((body) => body.counts);
   }
 
@@ -158,7 +169,8 @@ describe.skipIf(!(ready && isolated))('overview aggregates', () => {
       latencyP99: null,
     });
     const createdAt = result.agents.find((agent) => agent.agentId === agentId)?.createdAt;
-    expect(new Date(createdAt as string).toISOString()).toBe(createdAt);
+    if (!createdAt) throw new Error('expected agent createdAt');
+    expect(new Date(createdAt).toISOString()).toBe(createdAt);
     expect(result.recent.find((run) => run.agentId === agentId)).toMatchObject({
       startedAt: startedAt.toISOString(),
       endedAt: startedAt.toISOString(),

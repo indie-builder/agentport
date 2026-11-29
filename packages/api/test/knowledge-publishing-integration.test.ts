@@ -1039,7 +1039,7 @@ describe.skipIf(!ready)(
       });
       expect(saved.statusCode, saved.body).toBe(200);
       const versions = await repo.knowledge.listWikiVersions(app.db, pageId, { limit: 1 });
-      const versionId = versions.items[0]?.id;
+      const versionId = versions?.items[0]?.id;
       if (!versionId) throw new Error('wiki draft missing');
       const published = await request(app, {
         method: 'POST',

@@ -1439,7 +1439,12 @@ describe.skipIf(!ready)('knowledge multimodal API', () => {
         baseId: imported.baseId,
         documentId: null,
         sourceId: null,
-        payload: { type: 'reindex', baseId: imported.baseId, chunksOnly: true },
+        payload: {
+          type: 'reindex',
+          baseId: imported.baseId,
+          chunksOnly: true,
+          confirmOverwriteManualChunks: false,
+        },
       });
       await repo.knowledge.claimJob(app.db, job.id);
       const claimed = await repo.knowledge.getJob(app.db, job.id);

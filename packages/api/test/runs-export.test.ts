@@ -18,6 +18,7 @@ interface ExportedItem {
   agentId: string;
   agentName: string | null;
   status: string;
+  trigger: string;
   startedAt: string | null;
   endedAt: string | null;
   latencyMs: number | null;
@@ -26,6 +27,8 @@ interface ExportedItem {
   inputTokens: number | null;
   outputTokens: number | null;
   error: string | null;
+  scheduleId: string | null;
+  agentVersion: number | null;
 }
 
 interface ExportBody {
@@ -130,6 +133,7 @@ describe.skipIf(!(ready && isolated))('runs export', () => {
       'select conversation_id from agent_runs where id = $1',
       [id],
     );
+    if (!runRow) throw new Error('expected seeded run row');
     const conversationId = runRow.conversation_id;
     await app.client.unsafe(
       `insert into messages (id, conversation_id, role, content, run_id, created_at)

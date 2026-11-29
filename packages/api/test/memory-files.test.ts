@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
+import type { BigIntStats, StatOptions, Stats } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -196,11 +197,17 @@ describe('memory files', () => {
       const handle = await original.open(...args);
       if (String(args[0]).endsWith('/MEMORY.md')) {
         const stat = handle.stat.bind(handle);
-        spyOn(handle, 'stat').mockImplementation(async () => {
-          const info = await stat();
+        async function wrappedStat(
+          opts?: StatOptions & { bigint?: false | undefined },
+        ): Promise<Stats>;
+        async function wrappedStat(opts: StatOptions & { bigint: true }): Promise<BigIntStats>;
+        async function wrappedStat(opts?: StatOptions): Promise<Stats | BigIntStats>;
+        async function wrappedStat(opts?: StatOptions) {
+          const info = await stat(opts);
           await fs.appendFile(target, 'x'.repeat(200_001));
           return info;
-        });
+        }
+        spyOn(handle, 'stat').mockImplementation(wrappedStat);
       }
       return handle;
     });

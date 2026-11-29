@@ -57,7 +57,15 @@ describe.skipIf(!ready)('openui tools', () => {
     return server;
   });
   const mcpHttp = createServer((request, response) => {
-    void toNodeHandler(mcpHandler)(request, response);
+    void toNodeHandler(mcpHandler)(
+      {
+        headers: request.headers,
+        ...(request.method !== undefined ? { method: request.method } : {}),
+        ...(request.url !== undefined ? { url: request.url } : {}),
+        [Symbol.asyncIterator]: () => request[Symbol.asyncIterator](),
+      },
+      response,
+    );
   });
   const upstream = createServer((request, response) => {
     const url = request.url?.split('?')[0];
@@ -404,8 +412,10 @@ describe.skipIf(!ready)('openui tools', () => {
     );
     expect(after[0]?.approved_at).toEqual(before[0]?.approved_at);
     expect(after[0]?.authorization_expires_at).toEqual(before[0]?.authorization_expires_at);
+    const beforeRow = before[0];
+    if (!beforeRow) throw new Error('expected approval row');
     expect(again.json<{ expiresAt: string }>().expiresAt).toBe(
-      before[0]?.authorization_expires_at.toISOString(),
+      beforeRow.authorization_expires_at.toISOString(),
     );
     expect((await callTool(conversationId, toolName, { messageId })).statusCode).toBe(200);
   });
@@ -894,13 +904,14 @@ describe.skipIf(!ready)('openui tools', () => {
     const { agent, server, conversationId } = await seedAgent();
     const snapshot = await repo.agentDefinitions.loadLiveDefinition(app.db, agent.id);
     expect(snapshot).not.toBeNull();
+    if (!snapshot) throw new Error('expected live definition snapshot');
     const runId = newId('run');
     await repo.chat.createRun(app.db, {
       id: runId,
       conversationId,
       agentId: agent.id,
       subject: { kind: 'user', businessId: ADMIN_BUSINESS_ID },
-      definitionSnapshot: snapshot ?? undefined,
+      definitionSnapshot: snapshot,
     });
     const message = await repo.chat.appendMessage(app.db, {
       id: newId('message'),
@@ -935,6 +946,7 @@ describe.skipIf(!ready)('openui tools', () => {
     const { agent, server } = await seedAgent();
     const snapshot = await repo.agentDefinitions.loadLiveDefinition(app.db, agent.id);
     expect(snapshot).not.toBeNull();
+    if (!snapshot) throw new Error('expected live definition snapshot');
 
     const parentConversationId = newId('conversation');
     await repo.chat.createConversation(app.db, {
@@ -955,7 +967,7 @@ describe.skipIf(!ready)('openui tools', () => {
       conversationId: parentConversationId,
       agentId: agent.id,
       subject: { kind: 'user', businessId: ADMIN_BUSINESS_ID },
-      definitionSnapshot: snapshot ?? undefined,
+      definitionSnapshot: snapshot,
     });
     const sourceUuid = 'sdk_msg_openui_fork_source';
     const parentMessage = await repo.chat.appendMessage(app.db, {
@@ -982,6 +994,7 @@ describe.skipIf(!ready)('openui tools', () => {
     conversationIds.push(firstForkId);
     const firstForkMessageId = firstFork?.messageIds[parentMessage.id];
     expect(firstForkMessageId).toEqual(expect.any(String));
+    if (!firstForkMessageId) throw new Error('expected first fork message id');
 
     const nestedForkId = newId('conversation');
     const nestedFork = await repo.chat.branchConversation(app.db, {
@@ -992,7 +1005,7 @@ describe.skipIf(!ready)('openui tools', () => {
     });
     expect(nestedFork).not.toBeNull();
     conversationIds.push(nestedForkId);
-    const nestedForkMessageId = nestedFork?.messageIds[firstForkMessageId ?? ''];
+    const nestedForkMessageId = nestedFork?.messageIds[firstForkMessageId];
     expect(nestedForkMessageId).toEqual(expect.any(String));
 
     await app.client.unsafe(

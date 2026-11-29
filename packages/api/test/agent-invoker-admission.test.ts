@@ -92,7 +92,7 @@ describe.skipIf(!ready)('agent invoker admission', () => {
       'select action, actor from audit_log where target = $1 order by action',
       [run.run_id],
     );
-    expect(audits).toEqual([
+    expect([...audits]).toEqual([
       { action: 'agent.run.cancelled', actor: 'mcp' },
       { action: 'agent.run.requested', actor: 'mcp' },
     ]);

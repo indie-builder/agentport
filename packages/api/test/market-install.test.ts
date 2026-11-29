@@ -186,11 +186,9 @@ describe.skipIf(!ready)('market skill install', () => {
       const result = await install(`acme/skills/${slug}`);
       expectProblem(result, 'INVALID_INPUT');
       expect(await repo.skills.getSkillBySourceId(app.db, `acme/skills/${slug}`)).toBeNull();
-      expect(
-        (await repo.skills.listSkills(app.db, { limit: 100 })).items.some(
-          (row) => row.slug === slug,
-        ),
-      ).toBe(false);
+      const listed = await repo.skills.listSkills(app.db, { limit: 100 });
+      expect(listed).not.toBeNull();
+      expect(listed?.items.some((row) => row.slug === slug)).toBe(false);
     },
   );
 });

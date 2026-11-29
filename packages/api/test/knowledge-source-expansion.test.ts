@@ -553,8 +553,8 @@ describe.skipIf(!ready)('knowledge source expansion', () => {
       documentId: string;
       versionId: string;
       chunkIds: [string, string];
-      original: Buffer;
-      markdown: Buffer;
+      original: Buffer<ArrayBuffer>;
+      markdown: Buffer<ArrayBuffer>;
       sourcePath: string;
       mimeType: string;
       blobSha256: string;

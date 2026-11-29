@@ -227,6 +227,10 @@ type TableNodeLike = {
   }>;
 };
 
+function isTableNode(node: object): node is TableNodeLike {
+  return 'getElementsByTagName' in node && typeof node.getElementsByTagName === 'function';
+}
+
 function htmlTableToMarkdown(table: TableNodeLike): string {
   const rows: string[][] = [];
   const rowNodes = table.getElementsByTagName('tr');
@@ -253,28 +257,12 @@ function htmlToMarkdown(html: string): string {
     emDelimiter: '*',
     strongDelimiter: '**',
   });
-  service.remove([
-    'head',
-    'title',
-    'script',
-    'style',
-    'noscript',
-    'template',
-    'nav',
-    'footer',
-    'aside',
-    'iframe',
-    'svg',
-    'canvas',
-    'form',
-    'button',
-    'input',
-    'select',
-    'textarea',
-  ]);
+  service.remove(['head', 'title', 'script', 'style', 'noscript', 'template']);
+  service.remove(['nav', 'footer', 'aside', 'iframe', 'svg', 'canvas']);
+  service.remove(['form', 'button', 'input', 'select', 'textarea']);
   service.addRule('gfmTable', {
     filter: 'table',
-    replacement: (_content, node) => htmlTableToMarkdown(node),
+    replacement: (_content, node) => (isTableNode(node) ? htmlTableToMarkdown(node) : ''),
   });
   return service
     .turndown(html)

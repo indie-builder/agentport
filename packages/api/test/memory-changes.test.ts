@@ -362,7 +362,7 @@ describe.skipIf(!ready)('memory changes', () => {
       "select before->>'content' as before_content, after->>'content' as after_content from memory_changes where agent_id = $1 and target->>'kind' = 'agent_memory'",
       [agent.id],
     );
-    expect(rows).toEqual([{ before_content: '外部内容', after_content: '外部内容' }]);
+    expect([...rows]).toEqual([{ before_content: '外部内容', after_content: '外部内容' }]);
 
     const second = await put();
     expect(second.statusCode, second.body).toBe(200);
@@ -571,7 +571,7 @@ describe.skipIf(!ready)('memory changes', () => {
       "select before, after from memory_changes where agent_id = $1 and target->>'name' = 'deploy.md'",
       [agent.id],
     );
-    expect(rows).toEqual([
+    expect([...rows]).toEqual([
       {
         before: { content: null, globs: null, index: { content: null } },
         after: {
@@ -639,7 +639,9 @@ describe.skipIf(!ready)('memory changes', () => {
       nextCursor: string | null;
     }>();
     expect(firstIndexBody.items.map((item) => item.target.name)).toEqual(['ops.md']);
-    expect(firstIndexBody.nextCursor).toBe(firstIndexBody.items[0]?.id);
+    const [firstIndexItem] = firstIndexBody.items;
+    if (!firstIndexItem) throw new Error('expected first index item');
+    expect(firstIndexBody.nextCursor).toBe(firstIndexItem.id);
 
     const secondIndexPage = await request(app, {
       method: 'GET',
@@ -1031,7 +1033,7 @@ describe.skipIf(!ready)('memory changes', () => {
       'select id, before, after from memory_changes where agent_id = $1',
       [agent.id],
     );
-    expect(rows).toEqual([
+    expect([...rows]).toEqual([
       {
         id: operationId,
         before: { content: null, globs: null, index: null },

@@ -45,10 +45,25 @@ describe.skipIf(!ready)('eval run cancellation', () => {
       name: 'hello',
       prompt: 'say hello',
       expectation: 'hello',
+      judgeMode: 'contains',
       createdBy: ADMIN_BUSINESS_ID,
     });
-    const caseSnapshot = [
-      { id: evalCase.id, name: 'hello', prompt: 'say hello', expectation: 'hello' },
+    const caseSnapshot: [
+      {
+        id: string;
+        name: string;
+        prompt: string;
+        expectation: string;
+        judgeMode: 'contains';
+      },
+    ] = [
+      {
+        id: evalCase.id,
+        name: 'hello',
+        prompt: 'say hello',
+        expectation: 'hello',
+        judgeMode: 'contains',
+      },
     ];
     const run = await repo.evalRepo.createEvalRun(app.db, {
       id: newId('evalRun'),

@@ -58,6 +58,8 @@ export interface AgentSpec {
   uiFormat?: 'markdown' | 'openui';
   maxTurns?: number;
   maxBudgetUsd?: number;
+  monthlyBudgetUsd?: number | null;
+  budgetAlertRatio?: number;
   timeoutMs?: number;
   effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   enabled?: boolean;
@@ -101,7 +103,6 @@ const CHILD_MD = (child: ChildSpec, serverNames: string[]) =>
       effort: child.effort ?? null,
       allowedTools: child.allowedTools ?? [],
       disallowedTools: child.disallowedTools ?? [],
-      timeoutMs: child.timeoutMs ?? 600_000,
       serverNames: child.serverNames ?? [],
     },
     servers: serverNames.map((name) => ({
@@ -162,6 +163,8 @@ export function packageFiles(spec: PackageSpec): Record<string, string> {
         uiFormat: agent.uiFormat ?? 'markdown',
         maxTurns: agent.maxTurns ?? 20,
         maxBudgetUsd: agent.maxBudgetUsd ?? 2,
+        monthlyBudgetUsd: agent.monthlyBudgetUsd ?? null,
+        budgetAlertRatio: agent.budgetAlertRatio ?? 0.8,
         timeoutMs: agent.timeoutMs ?? 600_000,
         ...(agent.effort === undefined ? {} : { effort: agent.effort }),
         enabled: agent.enabled ?? true,

@@ -156,7 +156,7 @@ describe.skipIf(!ready)('knowledge image routes', () => {
   });
 
   it('路径穿越与非常规文件名在 schema 边界被拒绝，不读磁盘', async () => {
-    for (const [name, statuses] of [
+    const invalidCases: Array<[string, number[]]> = [
       ['..%2F..%2Fetc%2Fpasswd', [400]],
       ['..', [400, 404]],
       ['.', [400, 404]],
@@ -164,7 +164,8 @@ describe.skipIf(!ready)('knowledge image routes', () => {
       ['image-1.png%00', [400]],
       ['%2e%2e%2fsecret.png', [400]],
       ['a%5Cb.png', [400]],
-    ] as const) {
+    ];
+    for (const [name, statuses] of invalidCases) {
       const res = await request(app, {
         method: 'GET',
         url: `/api/knowledge/versions/${versionId}/images/${name}`,

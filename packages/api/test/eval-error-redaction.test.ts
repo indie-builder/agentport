@@ -67,6 +67,7 @@ describe.skipIf(!ready)('eval error redaction', () => {
       name: 'wire-secret',
       prompt: 'prompt',
       expectation: 'expectation',
+      judgeMode: 'contains',
       createdBy: ADMIN_BUSINESS_ID,
     });
     const head = await repo.evalRepo.createEvalRun(app.db, {
@@ -186,6 +187,7 @@ describe.skipIf(!ready)('eval error redaction', () => {
       name: 'case-message-secret',
       prompt,
       expectation: 'expectation',
+      judgeMode: 'contains',
       createdBy: ADMIN_BUSINESS_ID,
     });
     const head = await repo.evalRepo.createEvalRun(app.db, {
@@ -207,6 +209,7 @@ describe.skipIf(!ready)('eval error redaction', () => {
           name: testCase.name,
           prompt: testCase.prompt,
           expectation: testCase.expectation,
+          judgeMode: testCase.judgeMode,
         },
       ],
     });

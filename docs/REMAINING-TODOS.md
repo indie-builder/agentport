@@ -49,7 +49,7 @@
 - **性能测量候选**：运行详情无界 + 2s 轮询；记忆审核列表整段读会话（**既有审计称实测非问题，须先复测**）；`listServers` 每次解密全部 secret；knowledge 包导入请求内同步 CPU。
 - **安全候选**：OpenUI 来源链接 scheme 白名单（需先核对 React/CSP 处理 `javascript:`）；知识图片内联返回且接受 SVG。
 - **一致性 / 技术债**：三个超大前端文件（`agent-editor` / `knowledge-faq` / `memory-review`）。
-- **测试类型检查补齐**：`tsconfig.tests.json` 已覆盖 `shared`/`contract`/`core`/`sandbox`（63 文件）与 `packages/db/test`（2026-11-29 纳入）；剩余 `api`（共 166 文件，68 文件 / 215 处报错）、`worker`（共 106 文件，46 文件 / 285 处报错）、`web`（共 164 文件，96 文件 / 428 处报错），3 个包共 436 个测试文件待按波次清零并接入 `ci-planner.ts`。
+- **测试类型检查补齐**：`tsconfig.tests.json` 已覆盖 `shared`/`contract`/`core`/`sandbox`（63 文件）与 `db`/`api`（共 194 个测试文件，2026-11-29 纳入）；剩余 `worker`（共 106 文件，46 文件 / 285 处报错）与 `web`（共 164 文件，96 文件 / 428 处报错），2 个包共 270 个测试文件待按波次清零并接入 `ci-planner.ts`。
 
 ## 已考虑并否决（勿再报）
 

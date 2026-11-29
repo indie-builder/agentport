@@ -209,7 +209,7 @@ describe.skipIf(!ready)('subagent export', () => {
       effort: 'high',
       enabled: true,
     });
-    expect(sidecar.agent.serverIds).toBeUndefined();
+    expect('serverIds' in sidecar.agent).toBe(false);
 
     const childFiles = [...files.keys()].filter((path) => path.startsWith('.claude/agents/'));
     expect(childFiles.sort()).toEqual(

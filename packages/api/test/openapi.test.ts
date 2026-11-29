@@ -37,7 +37,11 @@ describe.skipIf(!ready)('openapi', () => {
       headers: { cookie },
     });
     expect(res.statusCode, res.body).toBe(200);
-    const doc = res.json();
+    const doc = res.json<{
+      openapi: string;
+      paths: Record<string, unknown>;
+      servers: Array<{ url: string }>;
+    }>();
     expect(doc.openapi).toMatch(/^3\.1\./);
     expect(doc.paths).toHaveProperty('/servers');
     expect(doc.servers).toEqual([{ url: '/api' }]);
@@ -60,6 +64,6 @@ describe.skipIf(!ready)('openapi', () => {
       headers: { cookie },
     });
     expect(spec.statusCode, spec.body).toBe(200);
-    expect(spec.json().paths).toHaveProperty('/servers');
+    expect(spec.json<{ paths: Record<string, unknown> }>().paths).toHaveProperty('/servers');
   });
 });

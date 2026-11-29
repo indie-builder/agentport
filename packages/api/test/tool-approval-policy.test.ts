@@ -426,6 +426,7 @@ describe.skipIf(!ready || isolated === null)('tool approval policy governance', 
   });
 
   it('keeps the audit chain verifiable after null-value details', async () => {
+    if (!isolated) throw new Error('expected isolated database');
     const { db, client } = createDb(isolated.url);
     try {
       const result = await repo.audit.verifyAuditChain(db);

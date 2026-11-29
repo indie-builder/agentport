@@ -104,6 +104,12 @@ describe.skipIf(!ready)('chat history pagination', () => {
       headers: auth(),
     });
 
+  const idAt = (ids: string[], index: number): string => {
+    const id = ids[index];
+    if (id === undefined) throw new Error(`missing id at index ${index}`);
+    return id;
+  };
+
   it('defaults to the latest 50 messages and continues backwards without overlap', async () => {
     const { id, ids } = await newConversation(52);
 
@@ -111,7 +117,7 @@ describe.skipIf(!ready)('chat history pagination', () => {
     expect(first.statusCode, first.body).toBe(200);
     const firstBody = first.json<HistoryBody>();
     expect(firstBody.messages.map((message) => message.id)).toEqual(ids.slice(2));
-    expect(firstBody.nextCursor).toBe(ids[2]);
+    expect(firstBody.nextCursor).toBe(idAt(ids, 2));
     expect(firstBody.conversation.id).toBe(id);
     expect(typeof firstBody.conversation.createdAt).toBe('string');
     expect(firstBody.messages.every((message) => typeof message.createdAt === 'string')).toBe(true);
@@ -156,7 +162,7 @@ describe.skipIf(!ready)('chat history pagination', () => {
 
     const first = (await getPage(id, 'limit=100')).json<HistoryBody>();
     expect(first.messages.map((message) => message.id)).toEqual(ids.slice(25));
-    expect(first.nextCursor).toBe(ids[25]);
+    expect(first.nextCursor).toBe(idAt(ids, 25));
 
     const second = (
       await getPage(id, `limit=100&cursor=${encodeURIComponent(first.nextCursor ?? '')}`)
@@ -258,6 +264,6 @@ describe.skipIf(!ready)('chat history pagination', () => {
 
     const firstPage = (await getPage(id)).json<HistoryBody>();
     expect(firstPage.messages).toHaveLength(50);
-    expect(firstPage.nextCursor).toBe(ids[75]);
+    expect(firstPage.nextCursor).toBe(idAt(ids, 75));
   });
 });

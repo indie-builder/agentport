@@ -20,7 +20,9 @@ describe.skipIf(!ready)('run subscribers', () => {
     const runId = unique('sse-run');
     const types: string[] = [];
     const first = await subscribeRun(runId, () => undefined);
-    const second = await subscribeRun(runId, (event) => types.push(event.type));
+    const second = await subscribeRun(runId, (event) => {
+      types.push(event.type);
+    });
 
     first.close();
     await Bun.sleep(100);
@@ -60,7 +62,9 @@ describe.skipIf(!ready)('run subscribers', () => {
     try {
       const stale = await subscribeRun(runId, () => undefined);
       await closeProducer();
-      const live = await subscribeRun(runId, (event) => types.push(event.type));
+      const live = await subscribeRun(runId, (event) => {
+        types.push(event.type);
+      });
 
       stale.close();
       await Bun.sleep(100);
@@ -78,7 +82,9 @@ describe.skipIf(!ready)('run subscribers', () => {
     const runId = unique('sse-run');
     const probe = new RedisClient(testConfig().REDIS_URL);
     const types: string[] = [];
-    const sub = await subscribeRun(runId, (event) => types.push(event.type));
+    const sub = await subscribeRun(runId, (event) => {
+      types.push(event.type);
+    });
     try {
       expect(await waitFor(async () => (await eventFollowerCount(probe, runId)) === 1)).toBe(true);
 
@@ -103,11 +109,12 @@ describe.skipIf(!ready)('run subscribers', () => {
       expect(await waitFor(() => texts.includes('before'))).toBe(true);
 
       expect(await waitFor(async () => (await eventFollowerCount(probe, runId)) === 1)).toBe(true);
-      const list = await probe.client('LIST');
+      const list = String(await probe.client('LIST'));
       const line = list.split('\n').find((entry) => entry.includes(`name=run-events:${runId}`));
       const clientId = line?.match(/\bid=(\d+)/)?.[1];
       expect(clientId).toBeDefined();
-      await probe.client('KILL', 'ID', clientId as string);
+      if (!clientId) throw new Error('expected follower client id');
+      await probe.client('KILL', 'ID', clientId);
 
       await publishRun(runId, { type: 'text_delta', text: 'after' });
       expect(await waitFor(() => texts.includes('after'))).toBe(true);

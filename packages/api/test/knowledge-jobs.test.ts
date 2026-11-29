@@ -539,6 +539,8 @@ describe.skipIf(!raceReady)('queued cancel loses to a claimed sync job', () => {
       expect(finished).toMatchObject({ status: 'cancelled', error: 'cancelled' });
 
       const runs = await repo.knowledge.listSyncRuns(app.db, sourceId);
+      expect(runs).not.toBeNull();
+      if (!runs) return;
       const run = runs.items.find((item) => item.id === runId);
       expect(run).toMatchObject({ status: 'cancelled', error: 'cancelled' });
       expect(run?.endedAt).toBeInstanceOf(Date);

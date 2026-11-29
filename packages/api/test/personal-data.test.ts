@@ -348,7 +348,9 @@ describe.skipIf(!ready)('personal data', () => {
       expect(res.statusCode, res.body).toBe(200);
       const page = personalRunListSchema.parse(res.json());
       const ids = page.items.map((item) => item.id);
-      expect(ids).toContain(expected.get(label));
+      const expectedRunId = expected.get(label);
+      if (!expectedRunId) throw new Error(`expected run id for ${label}`);
+      expect(ids).toContain(expectedRunId);
       for (const [otherLabel, otherRunId] of expected) {
         if (otherLabel !== label) expect(ids).not.toContain(otherRunId);
       }
@@ -455,7 +457,7 @@ describe.skipIf(!ready)('personal data', () => {
         'select role from channel_members where channel_id = $1 and business_id = $2',
         [channelId, author.businessId],
       );
-      expect(membership).toEqual([{ role: 'member' }]);
+      expect([...membership]).toEqual([{ role: 'member' }]);
       await app.client.unsafe(
         'delete from channel_members where channel_id = $1 and business_id = $2',
         [channelId, author.businessId],

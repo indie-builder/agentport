@@ -18,7 +18,7 @@ it('rejects overloaded chat with 503 before creating a run', async () => {
       payload: { agentId: agent.id, message: 'hello' },
     });
     expect(result.statusCode).toBe(503);
-    expect(result.json().code).toBe('SERVICE_UNAVAILABLE');
+    expect(result.json<{ code: string }>().code).toBe('SERVICE_UNAVAILABLE');
     const runs = await app.client.unsafe<{ count: number }[]>(
       'select count(*)::int as count from agent_runs where agent_id = $1',
       [agent.id],

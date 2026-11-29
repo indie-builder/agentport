@@ -259,7 +259,7 @@ describe.skipIf(!ready)('delegation memory occupancy', () => {
     const scheduleId = await insertSchedule(parent.id);
 
     const client = await app.client.reserve();
-    let pending: Promise<'claimed' | 'duplicate' | 'agent_disabled'> | undefined;
+    let pending: ReturnType<typeof repo.ops.claimScheduleTrigger> | undefined;
     try {
       await client.unsafe('begin');
       const holder = await backendPid(client);
