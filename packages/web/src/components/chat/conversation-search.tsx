@@ -24,8 +24,6 @@ import {
   InputGroupInput,
 } from '../ui/input-group.js';
 
-const LIMIT = 20;
-
 export function ConversationSearch({
   open,
   onOpenChange,
@@ -43,7 +41,7 @@ export function ConversationSearch({
   const inputRef = useRef<HTMLInputElement>(null);
   const composing = useRef(false);
   const hintsId = useId();
-  const search = useConversationSearch(q, open, LIMIT);
+  const search = useConversationSearch(q, open, 20);
 
   const items = useMemo(
     () => search.data?.pages.flatMap((page) => page.items) ?? [],

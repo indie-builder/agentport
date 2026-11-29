@@ -9,6 +9,9 @@ import {
   FormDialog,
   type FormDialogControls,
   FormField,
+  RhfInput,
+  RhfSelect,
+  RhfTextarea,
   SelectInput,
 } from '../../components/form-fields.js';
 import {
@@ -17,18 +20,8 @@ import {
   CollapsibleTrigger,
 } from '../../components/motion-collapsible.js';
 import { RequiredMark } from '../../components/required-mark.js';
-import {
-  Autocomplete,
-  AutocompleteContent,
-  AutocompleteEmpty,
-  AutocompleteInput,
-  AutocompleteItem,
-  AutocompleteItemText,
-  AutocompleteList,
-} from '../../components/ui/autocomplete.js';
 import { Field, FieldError, FieldGroup, FieldLabel } from '../../components/ui/field.js';
 import { Input } from '../../components/ui/input.js';
-import { Textarea } from '../../components/ui/textarea.js';
 import { ApiError } from '../../lib/api.js';
 import { cn } from '../../lib/cn.js';
 import { applyProblemToForm } from '../../lib/form.js';
@@ -36,20 +29,15 @@ import { useCreateAgent, useDuplicateAgent } from '../../lib/queries.js';
 import { slugFromName } from '../../lib/slug.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
+import { ModelAutocompleteField, VISIBILITY_OPTIONS } from './editor/form-sections.js';
 import {
   agentCreateFormSchema,
   draftFromInput,
   duplicateFormSchema,
   emptyInput,
   inputFromDraft,
-  models,
   roleOptions,
 } from './shared.js';
-
-const VISIBILITY_OPTIONS = [
-  { value: 'private', label: '私有' },
-  { value: 'organization', label: '组织可见' },
-] as const;
 
 export function CreateAgentDialog({
   onClose,
@@ -72,9 +60,6 @@ export function CreateAgentDialog({
   });
   const errors = rhf.formState.errors;
   const roleField = useController({ control: rhf.control, name: 'role' }).field;
-  const visibilityField = useController({ control: rhf.control, name: 'visibility' }).field;
-  const tagsField = useController({ control: rhf.control, name: 'tags' }).field;
-  const modelField = useController({ control: rhf.control, name: 'model' }).field;
   const isTwin = roleField.value === '数字分身';
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const createdRef = useRef<Agent | null>(null);
@@ -83,10 +68,9 @@ export function CreateAgentDialog({
   const submit = rhf.handleSubmit(
     (draft) => {
       if (create.isPending) return;
-      const generatedSlug = slugFromName(draft.name);
       const input = inputFromDraft({
         ...draft,
-        slug: draft.slug || generatedSlug || `agent-${crypto.randomUUID().slice(0, 8)}`,
+        slug: draft.slug || slugFromName(draft.name) || `agent-${crypto.randomUUID().slice(0, 8)}`,
       });
       create.mutate(input, {
         onSuccess: (agent) => {
@@ -100,9 +84,7 @@ export function CreateAgentDialog({
         },
       });
     },
-    (invalid) => {
-      if (invalid.model || invalid.slug) setAdvancedOpen(true);
-    },
+    (invalid) => (invalid.model || invalid.slug) && setAdvancedOpen(true),
   );
 
   return (
@@ -119,10 +101,7 @@ export function CreateAgentDialog({
         draft: '离开后新专家的配置会丢失。',
         closeDraft: '关闭后新专家的配置会丢失。',
       }}
-      onClose={() => {
-        if (createdRef.current) onCreated(createdRef.current);
-        else onClose();
-      }}
+      onClose={() => (createdRef.current ? onCreated(createdRef.current) : onClose())}
       onSubmit={submit}
       formClassName="gap-3"
     >
@@ -176,67 +155,47 @@ export function CreateAgentDialog({
                   aria-invalid={Boolean(errors.role)}
                   onValueChange={(role) => {
                     roleField.onChange(role);
-                    if (role === '数字分身') {
+                    if (role === '数字分身')
                       rhf.setValue('name', rhf.getValues('name') || '我的分身', {
                         shouldDirty: true,
                       });
-                    }
                   }}
                 />
               </FormField>
             </FieldGroup>
             <FieldGroup className="grid gap-3 sm:grid-cols-2">
-              <FormField
+              <RhfSelect
+                control={rhf.control}
+                name="visibility"
+                id="new-agent-visibility"
                 label="可见范围"
-                htmlFor="new-agent-visibility"
-                disabled={create.isPending}
+                options={VISIBILITY_OPTIONS}
                 description="组织可见需发布后对其他成员开放。"
-                className="gap-1.5"
-              >
-                <SelectInput
-                  id="new-agent-visibility"
-                  disabled={create.isPending}
-                  value={visibilityField.value}
-                  options={VISIBILITY_OPTIONS}
-                  onValueChange={(next) => {
-                    if (next === 'private' || next === 'organization')
-                      visibilityField.onChange(next);
-                  }}
-                />
-              </FormField>
-              <FormField
-                label="标签"
-                htmlFor="new-agent-tags"
                 disabled={create.isPending}
-                error={errors.tags?.message}
-                description={errors.tags ? undefined : '用逗号分隔，最多 10 个。'}
                 className="gap-1.5"
-              >
-                <Input
-                  disabled={create.isPending}
-                  id="new-agent-tags"
-                  value={tagsField.value}
-                  placeholder="客服、写作"
-                  aria-invalid={Boolean(errors.tags)}
-                  onChange={(event) => tagsField.onChange(event.target.value)}
-                />
-              </FormField>
+              />
+              <RhfInput
+                control={rhf.control}
+                name="tags"
+                id="new-agent-tags"
+                label="标签"
+                placeholder="客服、写作"
+                description={errors.tags ? undefined : '用逗号分隔，最多 10 个。'}
+                disabled={create.isPending}
+                className="gap-1.5"
+              />
             </FieldGroup>
-            <FormField
+            <RhfTextarea
+              control={rhf.control}
+              name="systemPrompt"
+              id="new-agent-prompt"
               label={isTwin ? '工作背景与表达方式' : '职责与工作方式'}
-              htmlFor="new-agent-prompt"
+              rows={6}
+              placeholder="描述这位专家的职责范围、回答风格与注意事项…"
+              inputClassName="text-sm"
               disabled={create.isPending}
               className="gap-1.5"
-            >
-              <Textarea
-                {...rhf.register('systemPrompt')}
-                disabled={create.isPending}
-                id="new-agent-prompt"
-                rows={6}
-                placeholder="描述这位专家的职责范围、回答风格与注意事项…"
-                className="text-sm"
-              />
-            </FormField>
+            />
             <Collapsible
               open={advancedOpen}
               onOpenChange={setAdvancedOpen}
@@ -257,67 +216,27 @@ export function CreateAgentDialog({
               </CollapsibleTrigger>
               <CollapsibleContent keepMounted animated>
                 <div className="flex flex-col gap-3 border-t p-3">
-                  <FormField
-                    label="模型"
-                    htmlFor="new-agent-model"
+                  <ModelAutocompleteField
+                    control={rhf.control}
+                    id="new-agent-model"
                     disabled={create.isPending}
-                    error={errors.model?.message}
                     className="gap-1.5"
-                  >
-                    <Autocomplete
-                      disabled={create.isPending}
-                      value={modelField.value}
-                      onValueChange={(next) => modelField.onChange(next)}
-                      openOnFocus
-                      filter={(item, query) => {
-                        const needle = query.trim().toLowerCase();
-                        return (
-                          !needle ||
-                          models.includes(query) ||
-                          item.label.toLowerCase().includes(needle)
-                        );
-                      }}
-                    >
-                      <AutocompleteInput
-                        ref={modelField.ref}
-                        id="new-agent-model"
-                        onBlur={modelField.onBlur}
-                        aria-invalid={Boolean(errors.model)}
-                        mono
-                      />
-                      <AutocompleteContent>
-                        <AutocompleteEmpty>无匹配预设，可直接保留输入</AutocompleteEmpty>
-                        <AutocompleteList>
-                          {models.map((model) => (
-                            <AutocompleteItem key={model} value={model}>
-                              <AutocompleteItemText mono />
-                            </AutocompleteItem>
-                          ))}
-                        </AutocompleteList>
-                      </AutocompleteContent>
-                    </Autocomplete>
-                  </FormField>
-                  <FormField
+                  />
+                  <RhfInput
+                    control={rhf.control}
+                    name="slug"
+                    id="new-agent-slug"
                     label="标识（可选）"
-                    htmlFor="new-agent-slug"
-                    disabled={create.isPending}
-                    error={errors.slug?.message}
+                    placeholder="support-bot"
+                    inputClassName="font-mono"
                     description={
                       errors.slug
                         ? undefined
                         : '留空时由名称自动生成；仅支持小写字母、数字、- 和 _，创建后不可修改。'
                     }
+                    disabled={create.isPending}
                     className="gap-1.5"
-                  >
-                    <Input
-                      {...rhf.register('slug')}
-                      disabled={create.isPending}
-                      id="new-agent-slug"
-                      placeholder="support-bot"
-                      className="font-mono"
-                      aria-invalid={Boolean(errors.slug)}
-                    />
-                  </FormField>
+                  />
                 </div>
               </CollapsibleContent>
             </Collapsible>
@@ -344,7 +263,6 @@ export function DuplicateAgentDialog({
     slug: `${agent.slug}-copy`.slice(0, 64),
   }));
   const rhf = useZodForm(duplicateFormSchema, { defaultValues: initial });
-  const errors = rhf.formState.errors;
   const createdRef = useRef<Agent | null>(null);
   const controlsRef = useRef<FormDialogControls | null>(null);
 
@@ -385,10 +303,7 @@ export function DuplicateAgentDialog({
       isSubmitting={duplicate.isPending}
       submitLabel="克隆"
       submittingLabel="克隆中…"
-      confirmDiscard={{
-        draft: '离开后克隆信息会丢失。',
-        closeDraft: '关闭后克隆信息会丢失。',
-      }}
+      confirmDiscard={{ draft: '离开后克隆信息会丢失。', closeDraft: '关闭后克隆信息会丢失。' }}
       onClose={() => {
         const created = createdRef.current;
         onClose();
@@ -401,39 +316,25 @@ export function DuplicateAgentDialog({
         controlsRef.current = controls;
         return (
           <FieldGroup className="grid gap-3 sm:grid-cols-2">
-            <FormField
+            <RhfInput
+              control={rhf.control}
+              name="name"
+              id="duplicate-agent-name"
               label="名称"
-              htmlFor="duplicate-agent-name"
               required
               disabled={duplicate.isPending}
-              error={errors.name?.message}
               className="gap-1.5 sm:col-span-2"
-            >
-              <Input
-                {...rhf.register('name')}
-                disabled={duplicate.isPending}
-                id="duplicate-agent-name"
-                aria-required="true"
-                aria-invalid={Boolean(errors.name)}
-              />
-            </FormField>
-            <FormField
+            />
+            <RhfInput
+              control={rhf.control}
+              name="slug"
+              id="duplicate-agent-slug"
               label="标识"
-              htmlFor="duplicate-agent-slug"
               required
+              inputClassName="font-mono"
               disabled={duplicate.isPending}
-              error={errors.slug?.message}
               className="gap-1.5 sm:col-span-2"
-            >
-              <Input
-                {...rhf.register('slug')}
-                disabled={duplicate.isPending}
-                id="duplicate-agent-slug"
-                className="font-mono"
-                aria-required="true"
-                aria-invalid={Boolean(errors.slug)}
-              />
-            </FormField>
+            />
           </FieldGroup>
         );
       }}

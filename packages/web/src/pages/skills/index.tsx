@@ -1,13 +1,30 @@
 import { MARKDOWN_FILE_MAX_BYTES, type Skill, type SkillWithAgentCount } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
-import { createMenuController } from '@ui-sdk/react/menu';
-import { EllipsisVertical, Plus, Upload } from 'lucide-react';
+import { createMenuController, type MenuController } from '@ui-sdk/react/menu';
+import {
+  Check,
+  Download,
+  EllipsisVertical,
+  Pencil,
+  Plus,
+  Send,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import { FilterSelect } from '../../components/filter-select.js';
-import { ListStateBoundary } from '../../components/list-scaffold.js';
+import {
+  ActionConfirm,
+  EntityCard,
+  ListStateBoundary,
+  MappedStatusBadge,
+  type StatusMapEntry,
+  useActionConfirm,
+} from '../../components/list-scaffold.js';
+import { RecordRows } from '../../components/record-rows.js';
 import { ResourcePage } from '../../components/resource-page.js';
-import type { EmptyFilterChip } from '../../components/states.js';
 import { Button } from '../../components/ui/button.js';
 import {
   DropdownMenu,
@@ -24,24 +41,64 @@ import {
   useApproveSkill,
   useDeleteSkill,
   useImportSkillFile,
-  useInstallMarketSkill,
   useSkills,
   useSubmitSkill,
 } from '../../lib/queries.js';
-import { matchesQuery } from '../../lib/search.js';
+import { buildFilterChips, matchesQuery, patchSearch } from '../../lib/search.js';
 import { compareBySort } from '../../lib/sort.js';
 import { toast, toastError, toastSuccess } from '../../lib/toast.js';
-import { MarketSkillsTab } from './market-skills-tab.js';
-import { RejectSkillDialog, SkillDialog } from './skill-dialog.js';
-import {
-  DeleteSkillConfirm,
-  SKILL_STATUS_MAP,
-  SkillListViews,
-  SkillRowDropdown,
-  skillScopeOptions,
-  skillStatusOptions,
-  skillUsageOptions,
-} from './skill-list-views.js';
+import { RejectSkillDialog, SkillDialog } from './dialogs.js';
+import { MarketSkillsTab, skillScopeOptions } from './market-skills-tab.js';
+
+const usageOptions = [
+  { value: 'all', label: '全部技能' },
+  { value: 'bound', label: '已绑定' },
+  { value: 'unbound', label: '未绑定' },
+];
+
+const statusOptions = [
+  { value: 'all', label: '全部状态' },
+  { value: 'draft', label: '草稿' },
+  { value: 'pending', label: '待审' },
+  { value: 'published', label: '已发布' },
+  { value: 'rejected', label: '已驳回' },
+];
+
+const SKILL_STATUS_MAP: Record<Skill['status'], StatusMapEntry> = {
+  draft: { label: '草稿', tone: 'outline' },
+  pending: { label: '待审', tone: 'warn' },
+  published: { label: '已发布', tone: 'success' },
+  rejected: { label: '已驳回', tone: 'danger' },
+};
+
+function SkillMenuTrigger({
+  skill,
+  menu,
+  onTrigger,
+}: {
+  skill: SkillWithAgentCount;
+  menu: MenuController<SkillWithAgentCount>;
+  onTrigger: (el: HTMLElement) => void;
+}) {
+  return (
+    <DropdownMenuTrigger
+      controller={menu}
+      payload={skill}
+      render={
+        <Button
+          variant="ghost"
+          size="icon"
+          aria-label={`操作 ${skill.name}`}
+          onFocus={(e) => onTrigger(e.currentTarget)}
+          onPointerDown={(e) => onTrigger(e.currentTarget)}
+          onClick={(e) => onTrigger(e.currentTarget)}
+        >
+          <EllipsisVertical />
+        </Button>
+      }
+    />
+  );
+}
 
 export function SkillsPage() {
   const me = useQuery(meQuery);
@@ -68,7 +125,6 @@ export function SkillsPage() {
 
   const [editing, setEditing] = useState<Skill | null>(null);
   const [creating, setCreating] = useState(false);
-  const [deleting, setDeleting] = useState<SkillWithAgentCount | null>(null);
   const [rejecting, setRejecting] = useState<SkillWithAgentCount | null>(null);
   const createButtonRef = useRef<HTMLButtonElement>(null);
   const actionTriggerRef = useRef<HTMLElement | null>(null);
@@ -77,19 +133,17 @@ export function SkillsPage() {
   const importSkill = useImportSkillFile();
   const submitSkill = useSubmitSkill();
   const approveSkill = useApproveSkill();
-  const install = useInstallMarketSkill();
   const deleteSkill = useDeleteSkill();
+
+  const deleteConfirm = useActionConfirm<SkillWithAgentCount>(async (skill) => {
+    await deleteSkill.mutateAsync(skill.id);
+    toastSuccess('技能已删除');
+  });
 
   const panelFocus = () =>
     actionTriggerRef.current?.isConnected ? actionTriggerRef.current : createButtonRef.current;
-  const setFilter = (
-    patch: {
-      q?: string | undefined;
-      usage?: 'bound' | 'unbound' | undefined;
-      status?: Skill['status'] | undefined;
-    },
-    replace = false,
-  ) => void navigate({ to: '/skills', search: { ...search, ...patch }, replace });
+  const setFilter = (patch: Parameters<typeof patchSearch<typeof search>>[1], replace = false) =>
+    void navigate({ to: '/skills', search: patchSearch(search, patch), replace });
   const openMarket = () =>
     void navigate({
       to: '/skills',
@@ -112,41 +166,34 @@ export function SkillsPage() {
   }, [skills.data, query, sort, usage]);
 
   if (scope === 'market' || (!canReadSkills && canReadMarket)) {
-    return <MarketSkillsTab skills={skills} install={install} canInstall={canInstallMarket} />;
+    return <MarketSkillsTab skills={skills} canInstall={canInstallMarket} />;
   }
 
-  const activeFilters: EmptyFilterChip[] = [
-    ...(query.trim()
-      ? [
-          {
-            key: 'q',
-            label: '关键词',
-            value: query.trim(),
-            onRemove: () => setFilter({ q: undefined }, true),
-          },
-        ]
-      : []),
-    ...(skillStatus
-      ? [
-          {
-            key: 'status',
-            label: '状态',
-            value: SKILL_STATUS_MAP[skillStatus].label,
-            onRemove: () => setFilter({ status: undefined }),
-          },
-        ]
-      : []),
-    ...(usage !== 'all'
-      ? [
-          {
-            key: 'usage',
-            label: '使用情况',
-            value: usage === 'bound' ? '已绑定' : '未绑定',
-            onRemove: () => setFilter({ usage: undefined }),
-          },
-        ]
-      : []),
-  ];
+  const activeFilters = buildFilterChips([
+    Boolean(query.trim()) && {
+      key: 'q',
+      label: '关键词',
+      value: query.trim(),
+      onRemove: () => setFilter({ q: undefined }, true),
+    },
+    skillStatus && {
+      key: 'status',
+      label: '状态',
+      value: SKILL_STATUS_MAP[skillStatus].label,
+      onRemove: () => setFilter({ status: undefined }),
+    },
+    usage !== 'all' && {
+      key: 'usage',
+      label: '使用情况',
+      value: usage === 'bound' ? '已绑定' : '未绑定',
+      onRemove: () => setFilter({ usage: undefined }),
+    },
+  ]);
+
+  const inspectSkill = (skill: Skill, el: HTMLElement) => {
+    actionTriggerRef.current = el;
+    setEditing(skill);
+  };
 
   return (
     <ResourcePage
@@ -154,12 +201,7 @@ export function SkillsPage() {
       query={query}
       onQueryChange={(next) => setFilter({ q: next || undefined }, true)}
       sort={sort}
-      onSortChange={(next) =>
-        void navigate({
-          to: '/skills',
-          search: { ...search, sort: next === 'newest' ? undefined : next },
-        })
-      }
+      onSortChange={(next) => setFilter({ sort: next === 'newest' ? undefined : next })}
       count={visibleSkills.length}
       countPartial={skills.hasNextPage}
       status={skills.status}
@@ -175,27 +217,19 @@ export function SkillsPage() {
         <>
           <FilterSelect
             value={skillStatus ?? 'all'}
-            onValueChange={(next) => {
-              if (next === 'all') setFilter({ status: undefined });
-              else if (
-                next === 'draft' ||
-                next === 'pending' ||
-                next === 'published' ||
-                next === 'rejected'
-              )
-                setFilter({ status: next });
-            }}
-            options={skillStatusOptions}
+            onValueChange={(next) =>
+              setFilter({ status: next === 'all' ? undefined : (next as Skill['status']) })
+            }
+            options={statusOptions}
             label="按审核状态筛选"
             className="w-full"
           />
           <FilterSelect
             value={usage}
-            onValueChange={(next) => {
-              if (next === 'all' || next === 'bound' || next === 'unbound')
-                setFilter({ usage: next === 'all' ? undefined : next });
-            }}
-            options={skillUsageOptions}
+            onValueChange={(next) =>
+              setFilter({ usage: next === 'all' ? undefined : (next as 'bound' | 'unbound') })
+            }
+            options={usageOptions}
             label="按使用情况筛选"
             className="w-full"
           />
@@ -274,12 +308,7 @@ export function SkillsPage() {
             toolbarActions: (
               <ViewToggle
                 value={view}
-                onChange={(next) =>
-                  void navigate({
-                    to: '/skills',
-                    search: { ...search, view: next === 'cards' ? undefined : next },
-                  })
-                }
+                onChange={(next) => setFilter({ view: next === 'cards' ? undefined : next })}
               />
             ),
           }
@@ -326,18 +355,121 @@ export function SkillsPage() {
               : undefined,
         }}
       >
-        <SkillListViews
-          skills={visibleSkills}
-          view={view}
-          rowMenu={rowMenu}
-          onInspect={(skill, el) => {
-            actionTriggerRef.current = el;
-            setEditing(skill);
-          }}
-          onTrigger={(el) => {
-            actionTriggerRef.current = el;
-          }}
-        />
+        {view !== 'cards' ? (
+          <ul className="divide-y divide-line border-y">
+            {visibleSkills.map((skill) => (
+              <li
+                key={skill.id}
+                className="flex min-h-14 items-center gap-4 py-2 transition-colors duration-150 ease-out-soft hover:bg-hover"
+              >
+                <div className="min-w-0 flex-1">
+                  <Button
+                    variant="ghost"
+                    size="none"
+                    aria-label={`查看技能 ${skill.name}`}
+                    className="w-full min-w-0 justify-start text-left"
+                    onClick={(e) => inspectSkill(skill, e.currentTarget)}
+                  >
+                    <span className="truncate text-base" title={skill.name}>
+                      {skill.name}
+                    </span>
+                  </Button>
+                  <p className="truncate text-sm text-muted-foreground">{skill.description}</p>
+                  {skill.status === 'rejected' && skill.reviewNote ? (
+                    <p className="truncate text-sm text-danger" title={skill.reviewNote}>
+                      {`驳回原因：${skill.reviewNote}`}
+                    </p>
+                  ) : null}
+                </div>
+                <MappedStatusBadge value={skill.status} map={SKILL_STATUS_MAP} />
+                <span className="shrink-0 text-sm tabular-nums text-muted-foreground">
+                  {skill.agentCount > 0 ? `${skill.agentCount} 个专家` : '未绑定'}
+                </span>
+                {skill.sourceId ? (
+                  <span
+                    className="max-w-48 shrink-0 truncate text-sm text-muted-foreground"
+                    title={skill.sourceId}
+                  >
+                    {skill.sourceId.split('/').slice(0, 2).join('/')}
+                  </span>
+                ) : null}
+                <SkillMenuTrigger
+                  skill={skill}
+                  menu={rowMenu}
+                  onTrigger={(el) => {
+                    actionTriggerRef.current = el;
+                  }}
+                />
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <ul
+            aria-label="技能列表"
+            className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,288px),1fr))] gap-4 pt-2"
+          >
+            {visibleSkills.map((skill) => (
+              <li key={skill.id} className="min-w-0">
+                <EntityCard
+                  title={
+                    <Button
+                      variant="ghost"
+                      size="none"
+                      aria-label={`查看技能 ${skill.name}`}
+                      className="w-full min-w-0 justify-start text-left"
+                      onClick={(e) => inspectSkill(skill, e.currentTarget)}
+                    >
+                      <span className="block min-w-0 truncate" title={skill.name}>
+                        {skill.name}
+                      </span>
+                    </Button>
+                  }
+                  titleAttr={skill.name}
+                  badge={<MappedStatusBadge value={skill.status} map={SKILL_STATUS_MAP} />}
+                  action={
+                    <SkillMenuTrigger
+                      skill={skill}
+                      menu={rowMenu}
+                      onTrigger={(el) => {
+                        actionTriggerRef.current = el;
+                      }}
+                    />
+                  }
+                >
+                  <p className="line-clamp-2 break-words text-sm text-muted-foreground">
+                    {skill.description}
+                  </p>
+                  {skill.status === 'rejected' && skill.reviewNote ? (
+                    <p
+                      className="line-clamp-2 break-words text-sm text-danger"
+                      title={skill.reviewNote}
+                    >
+                      {`驳回原因：${skill.reviewNote}`}
+                    </p>
+                  ) : null}
+                  <RecordRows
+                    rows={[
+                      {
+                        label: '专家',
+                        value: skill.agentCount > 0 ? `${skill.agentCount} 个专家` : '未绑定',
+                      },
+                      ...(skill.sourceId
+                        ? [
+                            {
+                              label: '来源',
+                              value: skill.sourceId.split('/').slice(0, 2).join('/'),
+                              mono: true,
+                              title: skill.sourceId,
+                            },
+                          ]
+                        : []),
+                    ]}
+                  />
+                </EntityCard>
+              </li>
+            ))}
+          </ul>
+        )}
       </ListStateBoundary>
 
       {skills.hasNextPage ? (
@@ -366,14 +498,14 @@ export function SkillsPage() {
           }}
         />
       ) : null}
-      <DeleteSkillConfirm
-        skill={deleting}
-        finalFocus={panelFocus}
-        onClose={() => setDeleting(null)}
-        onConfirm={async (id) => {
-          await deleteSkill.mutateAsync(id);
-          toastSuccess('技能已删除');
-        }}
+      <ActionConfirm
+        state={deleteConfirm}
+        title="删除技能"
+        description={(skill) =>
+          skill.agentCount > 0
+            ? `将删除「${skill.name}」。${skill.agentCount} 个智能体将失去该技能，需要重新绑定。`
+            : `将删除「${skill.name}」。此操作不可撤销。`
+        }
       />
       {rejecting ? (
         <RejectSkillDialog
@@ -382,30 +514,64 @@ export function SkillsPage() {
           onClose={() => setRejecting(null)}
         />
       ) : null}
-      <SkillRowDropdown
-        controller={rowMenu}
-        canUpdate={canUpdateSkill}
-        canReadFiles={canReadSkillFiles}
-        canReview={canReviewSkill}
-        canDelete={canDeleteSkill}
-        submitPending={submitSkill.isPending}
-        approvePending={approveSkill.isPending}
-        onEdit={setEditing}
-        onSubmit={(s) =>
-          submitSkill.mutate(s.id, {
-            onSuccess: (saved) => toastSuccess(`已提交「${saved.name}」审核`),
-            onError: toastError,
-          })
-        }
-        onApprove={(s) =>
-          approveSkill.mutate(s.id, {
-            onSuccess: (saved) => toastSuccess(`已发布「${saved.name}」`),
-            onError: toastError,
-          })
-        }
-        onReject={setRejecting}
-        onDelete={setDeleting}
-      />
+      <DropdownMenu controller={rowMenu}>
+        <DropdownMenuContent align="end" sideOffset={4} className="w-44">
+          {(state) => {
+            const skill = state.payload as SkillWithAgentCount | undefined;
+            if (!skill) return null;
+            return (
+              <DropdownMenuGroup>
+                {canUpdateSkill ? (
+                  <DropdownMenuItem onSelect={() => setEditing(skill)}>
+                    <Pencil /> 编辑
+                  </DropdownMenuItem>
+                ) : null}
+                {canReadSkillFiles && skill.status === 'published' ? (
+                  <DropdownMenuItem render={<a href={`/api/skills/${skill.id}/file`} />}>
+                    <Download /> 导出 SKILL.md
+                  </DropdownMenuItem>
+                ) : null}
+                {canUpdateSkill && (skill.status === 'draft' || skill.status === 'rejected') ? (
+                  <DropdownMenuItem
+                    disabled={submitSkill.isPending}
+                    onSelect={() =>
+                      submitSkill.mutate(skill.id, {
+                        onSuccess: (saved) => toastSuccess(`已提交「${saved.name}」审核`),
+                        onError: toastError,
+                      })
+                    }
+                  >
+                    <Send /> 提交审核
+                  </DropdownMenuItem>
+                ) : null}
+                {canReviewSkill && skill.status === 'pending' ? (
+                  <>
+                    <DropdownMenuItem
+                      disabled={approveSkill.isPending}
+                      onSelect={() =>
+                        approveSkill.mutate(skill.id, {
+                          onSuccess: (saved) => toastSuccess(`已发布「${saved.name}」`),
+                          onError: toastError,
+                        })
+                      }
+                    >
+                      <Check /> 批准
+                    </DropdownMenuItem>
+                    <DropdownMenuItem variant="destructive" onSelect={() => setRejecting(skill)}>
+                      <X /> 驳回
+                    </DropdownMenuItem>
+                  </>
+                ) : null}
+                {canDeleteSkill ? (
+                  <DropdownMenuItem variant="destructive" onSelect={() => deleteConfirm.ask(skill)}>
+                    <Trash2 /> 删除
+                  </DropdownMenuItem>
+                ) : null}
+              </DropdownMenuGroup>
+            );
+          }}
+        </DropdownMenuContent>
+      </DropdownMenu>
     </ResourcePage>
   );
 }

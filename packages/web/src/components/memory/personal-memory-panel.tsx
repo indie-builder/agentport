@@ -1,6 +1,6 @@
 import { type MemoryChange, PERSONAL_MEMORY_MAX_CHARS } from '@agentport/shared';
 import { Link } from '@tanstack/react-router';
-import { Download, Pencil } from 'lucide-react';
+import { ChevronRight, Download, History, Pencil, RotateCcw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, api, errorMessage } from '../../lib/api.js';
 import { cn } from '../../lib/cn.js';
@@ -15,12 +15,14 @@ import { toastError, toastSuccess } from '../../lib/toast.js';
 import { useEditStateNotify } from '../../lib/use-edit-state-notify.js';
 import { ConfirmDialog } from '../confirm-dialog.js';
 import { FormField } from '../form-fields.js';
+import { ActionConfirm, ListStateBoundary, useActionConfirm } from '../list-scaffold.js';
 import { Markdown } from '../markdown.js';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../motion-collapsible.js';
+import { PageSection } from '../page.js';
 import { SourceEditor } from '../source-editor.js';
 import { EmptyState, ErrorState, LoadingState } from '../states.js';
 import { Button, buttonVariants } from '../ui/button.js';
 import { FieldError } from '../ui/field.js';
-import { PersonalMemoryVersions } from './personal-memory-versions.js';
 
 const PERSONAL_MEMORY_NEAR_LIMIT = 8500;
 
@@ -49,8 +51,8 @@ export function PersonalMemoryPanel({
   const [reloadOpen, setReloadOpen] = useState(false);
   const [reloadError, setReloadError] = useState<string | null>(null);
   const [cancelOpen, setCancelOpen] = useState(false);
-  const [rollbackTarget, setRollbackTarget] = useState<MemoryChange | null>(null);
   const [rollbackError, setRollbackError] = useState<string | null>(null);
+  const [versionsOpen, setVersionsOpen] = useState(false);
   const editTrigger = useRef<HTMLButtonElement>(null);
   const restoreFocus = useRef(false);
 
@@ -70,7 +72,7 @@ export function PersonalMemoryPanel({
     return () => cancelAnimationFrame(frame);
   }, [editing]);
 
-  const exitEditing = (): void => {
+  const exitEditing = () => {
     setEditing(false);
     setDraft(null);
     setDraftBaseline(null);
@@ -78,7 +80,7 @@ export function PersonalMemoryPanel({
     restoreFocus.current = true;
   };
 
-  const beginEditing = (): void => {
+  const beginEditing = () => {
     if (!memory.data || !canWrite) return;
     setSavedNotice(false);
     setConflict(false);
@@ -87,7 +89,7 @@ export function PersonalMemoryPanel({
     setEditing(true);
   };
 
-  const submit = (): void => {
+  const submit = () => {
     if (!memory.data || overLimit || save.isPending) return;
     setConflict(false);
     save.mutate(
@@ -106,7 +108,7 @@ export function PersonalMemoryPanel({
     );
   };
 
-  const reload = async (): Promise<void> => {
+  const reload = async () => {
     const [memoryResult, versionsResult] = await Promise.all([
       memory.refetch(),
       versions.refetch(),
@@ -122,14 +124,14 @@ export function PersonalMemoryPanel({
     setReloadError(null);
   };
 
-  const requestReload = (): void => {
+  const requestReload = () => {
     if (dirty) {
       setReloadOpen(true);
       setReloadError(null);
     } else void reload().catch(toastError);
   };
 
-  const rollbackTo = async (change: MemoryChange): Promise<void> => {
+  const rollbackConfirm = useActionConfirm<MemoryChange>(async (change) => {
     try {
       await rollback.mutateAsync(change.id);
       exitEditing();
@@ -139,7 +141,7 @@ export function PersonalMemoryPanel({
     } catch (error) {
       setRollbackError(errorMessage(error));
     }
-  };
+  });
 
   if (memory.isPending) return <LoadingState rows={4} />;
   if (memory.data === undefined) {
@@ -155,6 +157,7 @@ export function PersonalMemoryPanel({
         : savedNotice
           ? '已保存'
           : null;
+  const versionItems = versions.data?.items ?? [];
 
   return (
     <div className="flex min-w-0 flex-col gap-6">
@@ -332,17 +335,95 @@ export function PersonalMemoryPanel({
         )}
       </section>
 
-      <PersonalMemoryVersions
-        canWrite={canWrite}
-        pending={pending}
-        dirty={dirty}
-        rollbackError={rollbackError}
-        onSelectRollback={(change) => {
-          setRollbackError(null);
-          setRollbackTarget(change);
-        }}
-        onReload={requestReload}
-      />
+      <PageSection>
+        <Collapsible open={versionsOpen} onOpenChange={setVersionsOpen}>
+          <CollapsibleTrigger
+            render={
+              <Button variant="plain" size="none" className="justify-start" aria-label="版本历史" />
+            }
+          >
+            <span className="inline-flex h-7 items-center gap-1 rounded-lg text-sm text-fg group-hover/button:bg-hover">
+              <ChevronRight
+                className={cn(
+                  'size-3.5 transition-transform duration-150 ease-out-soft',
+                  versionsOpen && 'rotate-90',
+                )}
+                aria-hidden="true"
+              />
+              版本历史{versionItems.length > 0 ? `（${versionItems.length}）` : ''}
+            </span>
+          </CollapsibleTrigger>
+          <CollapsibleContent animated>
+            <aside aria-label="个人记忆版本" className="flex min-w-0 flex-col gap-2 pt-2">
+              <ListStateBoundary
+                isLoading={versions.isPending}
+                loadingRows={3}
+                error={versions.data === undefined ? versions.error : undefined}
+                refreshError={
+                  versions.data !== undefined && versions.isError ? versions.error : undefined
+                }
+                onRetry={() => void versions.refetch()}
+                isEmpty={versionItems.length === 0}
+                empty={{
+                  scale: 'inline',
+                  icon: <History className="size-4" aria-hidden="true" />,
+                  title: '保存修改后会自动记录版本历史',
+                }}
+              >
+                <ul className="divide-y border-y">
+                  {versionItems.map((change) => {
+                    const preview = change.after.content?.trim().split('\n')[0] ?? '';
+                    return (
+                      <li key={change.id} className="flex items-start gap-2 py-2.5">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm text-fg">{formatDateTime(change.createdAt)}</div>
+                          <div
+                            className="truncate text-xs text-muted-foreground"
+                            title={change.after.content ?? ''}
+                          >
+                            {preview || '空内容'}
+                          </div>
+                          {change.reversesChangeId ? (
+                            <div className="text-xs text-muted-foreground">回滚记录</div>
+                          ) : null}
+                        </div>
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={pending || dirty || !canWrite}
+                          title={
+                            !canWrite
+                              ? '没有修改个人记忆的权限'
+                              : dirty
+                                ? '先保存或放弃当前草稿再回滚'
+                                : undefined
+                          }
+                          aria-label={`回滚 ${formatDateTime(change.createdAt)} 的保存`}
+                          onClick={() => {
+                            setRollbackError(null);
+                            rollbackConfirm.ask(change);
+                          }}
+                        >
+                          <RotateCcw data-icon="inline-start" aria-hidden="true" />
+                          回滚
+                        </Button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              </ListStateBoundary>
+              {rollbackError ? (
+                <div role="alert" className="text-sm text-danger">
+                  {rollbackError}
+                  <Button variant="link" size="sm" onClick={requestReload}>
+                    重新加载
+                  </Button>
+                </div>
+              ) : null}
+            </aside>
+          </CollapsibleContent>
+        </Collapsible>
+      </PageSection>
 
       <ConfirmDialog
         open={reloadOpen}
@@ -368,20 +449,13 @@ export function PersonalMemoryPanel({
         onConfirm={async () => exitEditing()}
       />
 
-      <ConfirmDialog
-        open={rollbackTarget !== null}
-        onClose={() => setRollbackTarget(null)}
+      <ActionConfirm
+        state={rollbackConfirm}
         title="回滚这次保存？"
-        description={
-          rollbackTarget
-            ? `将撤销 ${formatDateTime(rollbackTarget.createdAt)} 的这次保存，恢复到它保存前的内容。`
-            : ''
-        }
         confirmLabel="回滚"
-        confirmDisabled={pending || dirty}
-        onConfirm={async () => {
-          if (rollbackTarget) await rollbackTo(rollbackTarget);
-        }}
+        description={(c) =>
+          `将撤销 ${formatDateTime(c.createdAt)} 的这次保存，恢复到它保存前的内容。`
+        }
       />
     </div>
   );

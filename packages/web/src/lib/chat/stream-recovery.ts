@@ -8,9 +8,22 @@ import {
   type ChatSession,
   dispatchPhase,
   invalidateChatQueries,
+  type RegenerateSnapshot,
   recordRunDetailOutcome,
-  restoreRegenerateSnapshot,
 } from './stream-runtime.js';
+
+export function restoreRegenerateSnapshot(
+  session: ChatSession,
+  snapshot: RegenerateSnapshot,
+): void {
+  const store = useChatStore.getState();
+  store.setItems(snapshot.items);
+  store.setLastRun(snapshot.lastRun);
+  store.setLastRunId(snapshot.lastRunId);
+  session.baseItems = snapshot.items;
+  session.setHistoryPrefix(snapshot.historyPrefix);
+  dispatchPhase({ type: 'finish' });
+}
 
 export async function loadRunMessages(
   conversationId: string,
@@ -23,9 +36,8 @@ export async function loadRunMessages(
       limit: 100,
       ...(cursor === undefined ? {} : { cursor }),
     });
-    if (detail.conversation.id !== conversationId) {
+    if (detail.conversation.id !== conversationId)
       throw new Error('会话历史不匹配，请重新打开会话');
-    }
     all = [...detail.messages, ...all];
     const oldest = detail.messages[0];
     if (
@@ -195,8 +207,7 @@ export async function reconcileRunDetail(
   if (!owns()) return;
   session.recovery = null;
   session.hydratedRef.current = detail.conversationId;
-  const finished = { type: 'run_finished', status: terminalStatus } as const;
-  store.setItems((items) => applyEvent(items, finished));
+  store.setItems((items) => applyEvent(items, { type: 'run_finished', status: terminalStatus }));
   dispatchPhase({ type: 'finish' });
   recordRunDetailOutcome(
     session.client,

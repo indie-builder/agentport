@@ -1,11 +1,37 @@
 import type { Agent, AgentInput, AgentPatch, PermissionId } from '@agentport/shared';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
+import {
+  Check,
+  Copy,
+  Download,
+  EllipsisVertical,
+  History,
+  Play,
+  PowerOff,
+  Rocket,
+  Trash2,
+} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { type Path, type PathValue, useController } from 'react-hook-form';
-import { AgentOverview } from '../../components/agent/agent-overview.js';
-import { MemoryPanel } from '../../components/memory/memory-panel.js';
-import { PageBody } from '../../components/page.js';
+import { PageBody, PageTopbar } from '../../components/page.js';
 import { Button } from '../../components/ui/button.js';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '../../components/ui/dropdown-menu.js';
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '../../components/ui/select.js';
+import { Switch } from '../../components/ui/switch.js';
+import { Tabs, TabsList, TabsTrigger } from '../../components/ui/tabs.js';
 import { hasAnyGrant } from '../../lib/access.js';
 import { ApiError, api } from '../../lib/api.js';
 import { downloadBlob } from '../../lib/browser-files.js';
@@ -20,15 +46,16 @@ import {
 } from '../../lib/queries.js';
 import { toast, toastError, toastSuccess } from '../../lib/toast.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
-import { AgentInstructions } from './agent-instructions.js';
+import { AgentSharedTabBody } from './agent-tabs.js';
 import { CapabilitySection } from './editor/capability-section.js';
+import { useAgentCatalogs } from './editor/catalog-preview.js';
 import { AgentEditorDialogs, type EditorModal } from './editor/editor-dialogs.js';
-import { AgentEditorTopbar } from './editor/editor-topbar.js';
-import { AgentFilesTab } from './editor/files-tab.js';
-import { BehaviorSection, IdentitySection } from './editor/identity-behavior-sections.js';
-import { LimitsSection, PermissionsSection } from './editor/permissions-limits-sections.js';
-import { useAgentCatalogs } from './editor/use-agent-catalogs.js';
-import { useAgentTabNavigation } from './editor/use-agent-tabs.js';
+import {
+  BehaviorSection,
+  IdentitySection,
+  LimitsSection,
+  PermissionsSection,
+} from './editor/form-sections.js';
 import {
   type AgentDraft,
   activeAgentTab,
@@ -43,6 +70,7 @@ import {
   inputFromDraft,
   type SectionId,
   toInput,
+  useAgentTabNavigation,
 } from './shared.js';
 
 export function AgentEditor({
@@ -63,10 +91,12 @@ export function AgentEditor({
   onDeleteRequest: () => void;
 }) {
   const allow = (id: PermissionId) => hasAnyGrant(permissions, id);
-  const canUpdateConfig = allow('agents.config.update');
-  const canEnable = allow('agents.enable');
-  const canPublish = allow('agents.publish');
-  const canBindings = allow('agents.bindings.manage');
+  const [canUpdateConfig, canEnable, canPublish, canBindings] = [
+    allow('agents.config.update'),
+    allow('agents.enable'),
+    allow('agents.publish'),
+    allow('agents.bindings.manage'),
+  ];
   const availableTabs = tabItems.filter((item) => canOpenTab(item.id, permissions));
 
   const update = useUpdateAgent();
@@ -109,7 +139,6 @@ export function AgentEditor({
     defaultTab: 'config',
   });
   const activeTab = nav.tab;
-  const instruction = nav.instruction;
   const sectionFromUrl = nav.search.section ?? 'identity';
   const [activeSection, setActiveSectionState] = useState<SectionId>(sectionFromUrl);
   useEffect(() => setActiveSectionState(sectionFromUrl), [sectionFromUrl]);
@@ -141,7 +170,7 @@ export function AgentEditor({
     try {
       downloadBlob(
         await api.exportAgent(agent.id, undefined, (warnings) => {
-          for (const warning of warnings) toast.warning(warning);
+          for (const w of warnings) toast.warning(w);
         }),
         `${agent.slug}.zip`,
       );
@@ -219,23 +248,21 @@ export function AgentEditor({
     },
     (invalid) => {
       const section = (Object.keys(invalid) as Array<keyof AgentInput>)
-        .map((key) => errorSections[key])
-        .find((item): item is SectionId => item !== undefined);
-      if (section) {
-        focusSection(section);
-        requestAnimationFrame(() => {
-          const target = document
-            .getElementById(`agent-${section}`)
-            ?.querySelector<HTMLElement>('[aria-invalid="true"]');
-          target?.scrollIntoView({ block: 'center' });
-          target?.focus();
-        });
-      }
+        .map((k) => errorSections[k])
+        .find((s): s is SectionId => s !== undefined);
+      if (!section) return;
+      focusSection(section);
+      requestAnimationFrame(() => {
+        const target = document
+          .getElementById(`agent-${section}`)
+          ?.querySelector<HTMLElement>('[aria-invalid="true"]');
+        target?.scrollIntoView({ block: 'center' });
+        target?.focus();
+      });
     },
   );
 
   const configDisabled = pending || !canUpdateConfig;
-  const bindingsDisabled = pending || !canBindings;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-5">
@@ -256,50 +283,190 @@ export function AgentEditor({
         </div>
       ) : null}
 
-      <AgentEditorTopbar
-        availableTabs={availableTabs}
-        optimisticTab={nav.optimisticTab}
-        tab={activeTab}
-        locked={locked}
-        pending={pending}
-        dirty={dirty}
-        guarded={guarded}
-        exporting={exporting}
-        agentEnabled={agent.enabled}
-        enabledValue={enabledField.value}
-        onEnabledChange={enabledField.onChange}
-        canEnable={canEnable}
-        canSave={canSave}
-        canUpdateConfig={canUpdateConfig}
-        canUse={allow('agents.use')}
-        canPublish={canPublish}
-        canVersionsRead={allow('agents.versions.read')}
-        canClone={allow('agents.clone')}
-        canExport={allow('agents.export')}
-        canDelete={allow('agents.delete')}
-        saveHint={saveHint}
-        duplicateTriggerRef={duplicateTriggerRef}
-        onTabChange={nav.setTab}
-        onFixInvalid={() => focusSection('permissions', 'agent-allowed-tools')}
-        onSave={save}
-        onDownload={() => void download()}
-        onOpenModal={setModal}
-        onDeleteRequest={onDeleteRequest}
-      />
+      <PageTopbar>
+        <div className="flex min-w-0 flex-wrap items-center gap-3 border-b pb-3">
+          <Tabs
+            value={nav.optimisticTab}
+            onValueChange={(next, details) =>
+              next === nav.optimisticTab || locked
+                ? details?.cancel()
+                : nav.setTab(next as typeof activeTab)
+            }
+            className="hidden min-w-0 md:flex"
+          >
+            <TabsList variant="line" aria-label="配置任务">
+              {availableTabs.map((item) => (
+                <TabsTrigger key={item.id} value={item.id} disabled={locked}>
+                  {item.label}
+                </TabsTrigger>
+              ))}
+            </TabsList>
+          </Tabs>
+          <Select
+            value={nav.optimisticTab}
+            disabled={locked}
+            items={availableTabs.map((item) => ({ value: item.id, label: item.label }))}
+            onValueChange={(next, details) =>
+              next === null || next === nav.optimisticTab || locked
+                ? details.cancel()
+                : nav.setTab(next as typeof activeTab)
+            }
+          >
+            <SelectTrigger className="w-full md:hidden" aria-label="配置任务">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectGroup>
+                {availableTabs.map((item) => (
+                  <SelectItem key={item.id} value={item.id}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectGroup>
+            </SelectContent>
+          </Select>
+          {activeTab === 'config' ? (
+            <div className="ml-auto flex min-w-0 flex-wrap items-center gap-2">
+              <label
+                data-disabled={pending}
+                htmlFor="agent-enabled"
+                className="-ml-1 inline-flex items-center gap-2 rounded-item p-1 text-sm text-muted-foreground transition-colors duration-150 ease-out-soft hover:bg-hover hover:text-fg"
+              >
+                <Switch
+                  disabled={pending || !canEnable}
+                  id="agent-enabled"
+                  checked={enabledField.value}
+                  onCheckedChange={enabledField.onChange}
+                  aria-label="启用专家"
+                  title={enabledField.value ? '已启用，点击停用' : '已停用，点击启用'}
+                />
+                {enabledField.value ? '已启用' : '已停用'}
+              </label>
+              <div className="flex min-w-0 flex-wrap items-center gap-2 [&>:last-child[data-variant=ghost][data-size=icon]]:-mr-2">
+                {dirty ? (
+                  <span className="mr-1 inline-flex items-center gap-1.5 text-xs text-warning">
+                    <span className="size-1.5 rounded-full bg-warning" aria-hidden="true" />
+                    未保存
+                  </span>
+                ) : null}
+                {saveHint ? (
+                  <span className="mr-1 flex items-center gap-1.5 text-sm text-danger">
+                    <span id="agent-save-hint" role="alert">
+                      {saveHint}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="link"
+                      size="xs"
+                      onClick={() => focusSection('permissions', 'agent-allowed-tools')}
+                    >
+                      去修正
+                    </Button>
+                  </span>
+                ) : null}
+                {dirty ? (
+                  <Button variant="outline" disabled={pending} onClick={() => setModal('cancel')}>
+                    取消
+                  </Button>
+                ) : null}
+                <Button
+                  disabled={!dirty || pending || saveHint !== null || !canSave}
+                  aria-busy={pending}
+                  aria-describedby={saveHint ? 'agent-save-hint' : undefined}
+                  onClick={save}
+                >
+                  {pending ? (
+                    '保存中…'
+                  ) : dirty ? (
+                    '保存草稿'
+                  ) : (
+                    <>
+                      <Check data-icon="inline-start" /> 已保存
+                    </>
+                  )}
+                </Button>
+                {canUpdateConfig && allow('agents.use') ? (
+                  <Button variant="outline" disabled={pending} onClick={() => setModal('trial')}>
+                    <Play /> 试跑
+                  </Button>
+                ) : null}
+                {canPublish ? (
+                  <Button
+                    disabled={pending || guarded}
+                    title={guarded ? '先保存草稿再发布' : undefined}
+                    onClick={() => setModal('publish')}
+                  >
+                    <Rocket /> 发布
+                  </Button>
+                ) : null}
+                {allow('agents.versions.read') ? (
+                  <Button
+                    variant="ghost"
+                    size="icon"
+                    aria-label="版本历史"
+                    title="配置版本历史"
+                    disabled={pending}
+                    onClick={() => setModal('history')}
+                  >
+                    <History />
+                  </Button>
+                ) : null}
+                <DropdownMenu>
+                  <DropdownMenuTrigger
+                    render={
+                      <Button
+                        ref={duplicateTriggerRef}
+                        variant="ghost"
+                        size="icon"
+                        aria-label="更多操作"
+                        disabled={pending}
+                      />
+                    }
+                  >
+                    <EllipsisVertical />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end" sideOffset={4} className="w-40">
+                    <DropdownMenuGroup>
+                      {allow('agents.clone') ? (
+                        <DropdownMenuItem
+                          disabled={pending || dirty}
+                          onSelect={() => setModal('duplicate')}
+                        >
+                          <Copy /> 克隆专家
+                        </DropdownMenuItem>
+                      ) : null}
+                      {allow('agents.export') ? (
+                        <DropdownMenuItem disabled={exporting} onSelect={() => void download()}>
+                          <Download /> {exporting ? '导出中…' : '导出 ZIP'}
+                        </DropdownMenuItem>
+                      ) : null}
+                      {canEnable && agent.enabled ? (
+                        <DropdownMenuItem
+                          disabled={pending || guarded}
+                          onSelect={() => setModal('offline')}
+                        >
+                          <PowerOff /> 下线专家
+                        </DropdownMenuItem>
+                      ) : null}
+                    </DropdownMenuGroup>
+                    {allow('agents.delete') ? (
+                      <DropdownMenuItem
+                        variant="destructive"
+                        disabled={pending}
+                        onSelect={onDeleteRequest}
+                      >
+                        <Trash2 /> 删除专家
+                      </DropdownMenuItem>
+                    ) : null}
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      </PageTopbar>
 
       <PageBody className="-mx-4 gap-5 px-4 pt-2">
-        {activeTab === 'overview' ? (
-          <AgentOverview
-            agentId={agent.id}
-            agent={agent}
-            config={agent}
-            permissions={permissions}
-            canReadKnowledge={catalogs.canKnowledge}
-            canViewRuns={canViewRuns}
-            usageDays={nav.search.usageDays ?? 30}
-            onNavigate={nav.navigateSearch}
-          />
-        ) : null}
         {activeTab === 'config' ? (
           <div className="grid items-start gap-5 md:grid-cols-[220px_minmax(0,1fr)]">
             <nav aria-label="配置分区" className="min-w-0">
@@ -325,8 +492,8 @@ export function AgentEditor({
             <div className="min-w-0">
               <form
                 noValidate
-                onSubmit={(event) => {
-                  event.preventDefault();
+                onSubmit={(e) => {
+                  e.preventDefault();
                   if (dirty && !pending) return save();
                 }}
               >
@@ -341,7 +508,7 @@ export function AgentEditor({
                     <CapabilitySection
                       agent={agent}
                       control={rhf.control}
-                      disabled={bindingsDisabled}
+                      disabled={pending || !canBindings}
                       catalogs={catalogs}
                       onSetBindings={(b) => set('pluginBindings', b)}
                     />
@@ -371,41 +538,25 @@ export function AgentEditor({
               </form>
             </div>
           </div>
-        ) : null}
-        {activeTab === 'files' ? (
-          <AgentFilesTab
-            files={files}
-            activeFile={nav.search.file ?? '.mcp.json'}
-            onFileChange={(file) => nav.navigateSearch({ file })}
-            dirty={dirty}
-            canVersionsRead={allow('agents.versions.read')}
-            pending={pending}
-            onOpenHistory={() => setModal('history')}
-          />
-        ) : null}
-        {activeTab === 'memory' ? (
-          <div className="min-w-0 cds-card-surface rounded-card bg-surface px-6 py-5">
-            <MemoryPanel
-              agentId={agent.id}
-              canWrite={allow('agents.memory.write')}
-              view={nav.search.view ?? 'overview'}
-              onViewChange={(view) => nav.confirmChildSwitch({ view })}
-              onDirtyChange={setChildDirty}
-              onPendingChange={setChildPending}
-            />
-          </div>
-        ) : null}
-        {activeTab === 'instructions' && instruction ? (
-          <AgentInstructions
+        ) : (
+          <AgentSharedTabBody
+            tab={activeTab}
             agentId={agent.id}
+            agent={agent}
+            config={agent}
             permissions={permissions}
-            instruction={instruction}
-            isSubAgent={agent.parentId !== null}
-            onInstructionChange={(next) => nav.confirmChildSwitch({ instruction: next })}
-            onDirtyChange={setChildDirty}
-            onPendingChange={setChildPending}
+            canReadKnowledge={catalogs.canKnowledge}
+            canViewRuns={canViewRuns}
+            nav={nav}
+            files={files}
+            dirty={dirty}
+            pending={pending}
+            canVersionsRead={allow('agents.versions.read')}
+            onOpenHistory={() => setModal('history')}
+            onChildDirty={setChildDirty}
+            onChildPending={setChildPending}
           />
-        ) : null}
+        )}
       </PageBody>
 
       <AgentEditorDialogs

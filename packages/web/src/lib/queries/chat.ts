@@ -1,4 +1,12 @@
-import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
+import type { PublicQuestionResponse, PublicRunQuestion } from '@agentport/shared';
+import {
+  type QueryClient,
+  type QueryKey,
+  queryOptions,
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useEffect, useMemo, useRef } from 'react';
 import {
   ApiError,
@@ -6,12 +14,178 @@ import {
   type ConversationDetail,
   type ConversationSearchOptions,
   type OutputShareList,
+  type RunDetail,
+  type RunList,
+  type RunQuery,
+  type SubmitRunFeedback,
 } from '../api.js';
 import type { SharePreviewKind } from '../output-preview.js';
-import { mut, pairMut, useCursor, useFlatCursor, useIdQ, useQ } from './client.js';
-import { OVERVIEW_QUERY_KEY } from './platform.js';
-import { runKeys } from './runs.js';
+import {
+  argQ,
+  mut,
+  OVERVIEW_QUERY_KEY,
+  pairMut,
+  useCursor,
+  useFlatCursor,
+  useIdQ,
+  useQ,
+} from './client.js';
 
+// run-questions shared helpers
+export function useRefetchWhenRunEnds(identity: string, active: boolean, queryKey: QueryKey): void {
+  const client = useQueryClient();
+  const previous = useRef({ identity, active });
+  useEffect(() => {
+    const wasActive = previous.current.identity === identity && previous.current.active;
+    previous.current = { identity, active };
+    if (!identity || active || !wasActive) return;
+    void client.cancelQueries({ queryKey }).then(() => client.invalidateQueries({ queryKey }));
+  }, [identity, active, client, queryKey]);
+}
+
+const mergeRunQuestion = (previous: PublicRunQuestion, incoming: PublicRunQuestion) =>
+  previous.status !== 'pending' && incoming.status === 'pending' ? previous : incoming;
+
+export function withRunQuestion(
+  items: PublicRunQuestion[] | undefined,
+  question: PublicRunQuestion,
+): PublicRunQuestion[] {
+  if (items === undefined) return [question];
+  const index = items.findIndex((item) => item.requestId === question.requestId);
+  if (index < 0) return [...items, question];
+  const current = items[index];
+  return current === undefined ? items : items.with(index, mergeRunQuestion(current, question));
+}
+
+export function mergeRunQuestions(
+  previous: PublicRunQuestion[] | undefined,
+  incoming: PublicRunQuestion[],
+): PublicRunQuestion[] {
+  const merged = [...incoming];
+  for (const item of previous ?? []) {
+    const index = merged.findIndex((q) => q.requestId === item.requestId);
+    if (index < 0) merged.push(item);
+    else {
+      const current = merged[index];
+      if (current !== undefined) merged[index] = mergeRunQuestion(item, current);
+    }
+  }
+  return merged;
+}
+
+export async function applyRunQuestion(
+  client: QueryClient,
+  queryKey: QueryKey,
+  question: PublicRunQuestion,
+): Promise<void> {
+  await client.cancelQueries({ queryKey });
+  client.setQueryData<{ items: PublicRunQuestion[] }>(queryKey, (prev) => ({
+    items: withRunQuestion(prev?.items, question),
+  }));
+}
+
+// runs
+export const runKeys = {
+  all: ['runs'] as const,
+  list: (q: RunQuery = {}) =>
+    [
+      'runs',
+      q.agentId ?? null,
+      q.status ?? null,
+      q.trigger ?? null,
+      q.since ?? null,
+      q.limit ?? 50,
+    ] as const,
+  detail: (runId: string) => ['run', runId] as const,
+  approvals: (runId: string | null) => ['run-approvals', runId] as const,
+  feedback: (runId: string) => ['run-feedback', runId] as const,
+  feedbackAll: ['run-feedback'] as const,
+  questions: (runId: string) => ['run-questions', runId] as const,
+};
+
+export interface RunQuestionList {
+  items: PublicRunQuestion[];
+}
+export const runQuestionsQueryKey = (runId: string) => runKeys.questions(runId);
+
+export const useRuns = (query: RunQuery = {}, enabled = true) =>
+  useCursor<RunList>(
+    runKeys.list(query),
+    (c, s) => api.runs({ ...query, ...(c === undefined ? {} : { cursor: c }) }, s),
+    {
+      enabled,
+      staleTime: 5_000,
+      refetchInterval: (q) =>
+        q.state.data?.pages.some((p) =>
+          p.items.some((r) => r.status === 'queued' || r.status === 'running'),
+        )
+          ? 5_000
+          : false,
+    },
+  );
+
+export const runQuery = (runId: string) =>
+  queryOptions<RunDetail>({
+    queryKey: runKeys.detail(runId),
+    queryFn: ({ signal }) => api.run(runId, signal),
+    staleTime: 5_000,
+  });
+
+export const useRun = (runId: string, poll = true) =>
+  useQuery({
+    ...runQuery(runId),
+    refetchInterval: (q) =>
+      poll && (q.state.data?.run.status === 'running' || q.state.data?.run.status === 'queued')
+        ? 2_000
+        : false,
+  });
+
+export function useRunApprovals(runId: string | null, active = true) {
+  const queryKey = useMemo(() => runKeys.approvals(runId), [runId]);
+  useRefetchWhenRunEnds(runId ?? '', active, queryKey);
+  return useIdQ(queryKey, runId, api.runApprovals, { refetchInterval: active ? 2_000 : false });
+}
+
+export const useApproveRun = pairMut('runId', 'approvalId', api.approveRun, (_d, i) => [
+  runKeys.approvals(i.runId),
+]);
+export const useDenyRun = pairMut('runId', 'approvalId', api.denyRun, (_d, i) => [
+  runKeys.approvals(i.runId),
+]);
+export const useCancelRun = mut(api.cancelRun, (_d, id) => [runKeys.detail(id), runKeys.all]);
+export const useRunFeedback = argQ(runKeys.feedback, api.runFeedback, { staleTime: 5_000 });
+export const useSubmitRunFeedback = mut(
+  ({ runId, ...body }: { runId: string } & SubmitRunFeedback) => api.submitRunFeedback(runId, body),
+  (_f, i) => [runKeys.feedback(i.runId)],
+);
+
+export function useRunQuestions(runId: string | null, active = true) {
+  const client = useQueryClient();
+  const queryKey = useMemo(() => runKeys.questions(runId ?? ''), [runId]);
+  useRefetchWhenRunEnds(runId ?? '', active, queryKey);
+  return useIdQ(
+    queryKey,
+    runId,
+    async (id) => ({
+      items: mergeRunQuestions(
+        client.getQueryData<RunQuestionList>(queryKey)?.items,
+        (await api.runQuestions(id)).items,
+      ),
+    }),
+    { staleTime: 5_000, refetchInterval: active ? 2_000 : false },
+  );
+}
+
+export const useRespondToQuestion = mut(
+  (i: { runId: string; requestId: string; response: PublicQuestionResponse }) =>
+    api.respondToQuestion(i.runId, i.requestId, i.response),
+  undefined,
+  { onSuccess: (q, _v, _c, client) => applyRunQuestion(client, runKeys.questions(q.runId), q) },
+);
+
+export const useRerun = mut(api.sendChat, [runKeys.all]);
+
+// chat & outputs
 export const chatKeys = {
   conversations: (...ids: [] | [string | null]) => ['conversations', ...ids] as const,
   conversation: (id: string | null) => ['conversation', id] as const,
@@ -98,7 +272,7 @@ export const useConversationOutputs = (
       enabled: conversationId !== null,
       staleTime: 0,
       select: (data) => ({
-        items: data.pages.flatMap((page) => page.items),
+        items: data.pages.flatMap((p) => p.items),
         nextCursor: data.pages.at(-1)?.nextCursor ?? null,
       }),
     },
@@ -216,11 +390,7 @@ export function usePublicOutputShare(shareId: string, token: string | null) {
     k.publicOutputShare(shareId, token),
     token,
     (t) => api.publicOutputShare(shareId, t),
-    {
-      retry: false,
-      staleTime: 0,
-      gcTime: 0,
-    },
+    { retry: false, staleTime: 0, gcTime: 0 },
   );
   return {
     ...query,

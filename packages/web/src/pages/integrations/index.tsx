@@ -5,22 +5,22 @@ import { useRef, useState } from 'react';
 import { CopyButton } from '../../components/copy-button.js';
 import { InspectorSheet } from '../../components/inspector-sheet.js';
 import { Page, PageHeader, PageTopbar } from '../../components/page.js';
+import { RecordRows } from '../../components/record-rows.js';
 import { Button } from '../../components/ui/button.js';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../components/ui/tabs.js';
 import type { ListView } from '../../components/view-toggle.js';
 import { can } from '../../lib/access.js';
 import { useDialogClose } from '../../lib/dialog-guard.js';
 import { meQuery } from '../../lib/queries.js';
+import { patchSearch } from '../../lib/search.js';
 import { useOptimisticValue } from '../../lib/use-optimistic-value.js';
-import { ApiTokensSection, type TokenStatusFilter } from './api-tokens-section.js';
-import { DetailList, inboundWebhookUrl } from './shared.js';
-import { ApiTokenDialog } from './token-dialog.js';
-import { WebhookDialog } from './webhook-dialog.js';
+import { ApiTokenDialog, inboundWebhookUrl, WebhookDialog } from './dialogs.js';
+import { ApiTokensSection, type TokenStatusFilter } from './tokens.js';
 import {
   type WebhookDirectionFilter,
   WebhookEndpointsSection,
   type WebhookStatusFilter,
-} from './webhook-endpoints-section.js';
+} from './webhooks.js';
 
 const TABS = [
   { value: 'tokens', label: 'API 令牌' },
@@ -53,9 +53,8 @@ export function IntegrationsPage() {
   const [inboundDocOpen, setInboundDocOpen] = useState(false);
   const inboundDocTriggerRef = useRef<HTMLElement | null>(null);
 
-  const updateSearch = (patch: IntegrationsSearchPatch) => {
-    void navigate({ to: '/integrations', search: { ...search, ...patch }, replace: true });
-  };
+  const updateSearch = (patch: IntegrationsSearchPatch) =>
+    void navigate({ to: '/integrations', search: patchSearch(search, patch), replace: true });
 
   return (
     <Page>
@@ -215,13 +214,11 @@ function InboundSignatureSheet({
         </section>
         <section className="flex flex-col gap-3 border-t border-line pt-5">
           <h2 className="text-sm font-medium text-fg">签名头与幂等键</h2>
-          <DetailList
-            labelWidth="152px"
+          <RecordRows
             rows={[
               {
                 label: 'X-Agentport-Timestamp',
                 value: '请求时间戳（秒或毫秒），超出 5 分钟时间窗口将被拒绝。',
-                className: 'font-mono',
               },
               {
                 label: 'X-Agentport-Signature',
@@ -231,12 +228,10 @@ function InboundSignatureSheet({
                     <code className="font-mono">HMAC-SHA256(secret, timestamp.rawBody)</code>。
                   </span>
                 ),
-                className: 'font-mono',
               },
               {
                 label: 'eventId',
                 value: '请求体内的必填幂等键，重复事件不会重复触发运行。',
-                className: 'font-mono',
               },
               {
                 label: 'X-Idempotency-Key',
@@ -246,7 +241,6 @@ function InboundSignatureSheet({
                     相同。
                   </>
                 ),
-                className: 'font-mono',
               },
             ]}
           />

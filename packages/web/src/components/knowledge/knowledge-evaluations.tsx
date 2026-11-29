@@ -1,76 +1,60 @@
 import { knowledgeTargetSchema } from '@agentport/shared';
 import { useState } from 'react';
-import { Controller } from 'react-hook-form';
 import { z } from 'zod';
 import { errorMessage } from '../../lib/api.js';
 import { downloadJson } from '../../lib/browser-files.js';
 import { useEvaluateKnowledgeRetrieval } from '../../lib/queries.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
-import { FormField, NumberField } from '../form-fields.js';
+import { RhfNumber, RhfSwitch, RhfTextarea } from '../form-fields.js';
 import { Button } from '../ui/button.js';
 import { FieldError, FieldGroup } from '../ui/field.js';
-import { Switch } from '../ui/switch.js';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ui/table.js';
-import { Textarea } from '../ui/textarea.js';
+import { splitLines } from './knowledge-shared.js';
 
-function parseTargets(raw: string) {
-  return raw
-    .split(/[\n,]/)
-    .map((value) => value.trim())
-    .filter(Boolean)
-    .map((value) => {
-      const colon = value.indexOf(':');
-      return colon <= 0
-        ? { kind: '', id: value }
-        : { kind: value.slice(0, colon), id: value.slice(colon + 1) };
-    });
-}
-
-function parseChunkIds(raw: string) {
-  return raw
-    .split(/[\n,]/)
-    .map((value) => value.trim())
-    .filter(Boolean);
-}
+const parseTargets = (raw: string) =>
+  splitLines(raw).map((v) => {
+    const colon = v.indexOf(':');
+    return colon <= 0 ? { kind: '', id: v } : { kind: v.slice(0, colon), id: v.slice(colon + 1) };
+  });
 
 const targetsSchema = z
   .array(knowledgeTargetSchema.extend({ id: z.string().min(1) }))
   .min(1)
   .max(50);
 const chunkIdsSchema = z.array(z.string().min(1)).max(100);
+const limitMsg = '检索条数 K 需为 1–50 的整数';
 
 const evaluationFormSchema = z.object({
   query: z.string().trim().min(1, '请填写查询内容').max(500, '查询不能超过 500 字'),
   targets: z
     .string()
     .superRefine((raw, ctx) => {
-      if (!targetsSchema.safeParse(parseTargets(raw)).success) {
+      if (!targetsSchema.safeParse(parseTargets(raw)).success)
         ctx.addIssue({
           code: 'custom',
           message: '请填写 1–50 个有效目标（document:ID、faq:ID 或 wiki:ID）',
         });
-      }
     })
     .transform((raw) => targetsSchema.parse(parseTargets(raw))),
   chunks: z
     .string()
     .superRefine((raw, ctx) => {
-      if (!chunkIdsSchema.safeParse(parseChunkIds(raw)).success) {
+      if (!chunkIdsSchema.safeParse(splitLines(raw)).success)
         ctx.addIssue({ code: 'custom', message: '最多填写 100 个分块 ID' });
-      }
     })
-    .transform((raw) => chunkIdsSchema.parse(parseChunkIds(raw))),
+    .transform((raw) => chunkIdsSchema.parse(splitLines(raw))),
   limit: z
-    .string()
-    .trim()
-    .refine((raw) => {
-      if (raw === '') return false;
-      const next = Number(raw);
-      return Number.isInteger(next) && next >= 1 && next <= 50;
-    }, '检索条数 K 需为 1–50 的整数')
-    .transform((raw) => Number(raw)),
+    .number()
+    .int(limitMsg)
+    .min(1, limitMsg)
+    .max(50, limitMsg)
+    .nullable()
+    .refine((v): v is number => v !== null, limitMsg),
   rerank: z.boolean(),
 });
+
+const percent = (v: number | null) => (v === null ? '—' : `${(v * 100).toFixed(1)}%`);
+const evalHeads = ['查询', '命中', 'Recall@K', 'MRR', '分块 Recall@K', '耗时', '警告'] as const;
 
 export function KnowledgeEvaluations({
   baseId,
@@ -81,141 +65,86 @@ export function KnowledgeEvaluations({
 }) {
   const evaluation = useEvaluateKnowledgeRetrieval(baseId);
   const [formError, setFormError] = useState<string | null>(null);
-  const { register, handleSubmit, control, formState } = useZodForm(evaluationFormSchema, {
-    defaultValues: { query: '', targets: '', chunks: '', limit: '10', rerank: true },
+  const { handleSubmit, control } = useZodForm(evaluationFormSchema, {
+    defaultValues: { query: '', targets: '', chunks: '', limit: 10, rerank: true },
   });
-  const { errors } = formState;
   const pending = evaluation.isPending;
   const report = evaluation.data;
-  const percent = (value: number | null) => (value === null ? '—' : `${(value * 100).toFixed(1)}%`);
+  const fp = { control, disabled: pending, className: 'gap-1.5' };
 
-  const submit = handleSubmit((values) => {
-    if (!canExecute || pending) return;
+  const submit = handleSubmit((v) => {
+    if (!canExecute || pending || v.limit === null) return;
     setFormError(null);
     evaluation.mutate(
       {
         cases: [
           {
-            q: values.query,
-            expectedTargets: values.targets,
-            ...(values.chunks.length ? { expectedChunkIds: values.chunks } : {}),
+            q: v.query,
+            expectedTargets: v.targets,
+            ...(v.chunks.length ? { expectedChunkIds: v.chunks } : {}),
           },
         ],
-        limit: values.limit,
-        rerank: values.rerank,
+        limit: v.limit,
+        rerank: v.rerank,
       },
       { onError: (reason) => setFormError(errorMessage(reason)) },
     );
   });
+
+  const summaryRow = report
+    ? [
+        '总体',
+        '—',
+        percent(report.recallAtK),
+        report.mrr.toFixed(3),
+        percent(report.chunkRecallAtK),
+        '—',
+        '—',
+      ]
+    : [];
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <form
         noValidate
         className="flex flex-col gap-4"
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!canExecute) return;
-          void submit();
+        onSubmit={(e) => {
+          e.preventDefault();
+          if (canExecute) void submit();
         }}
       >
         <FieldGroup className="grid grid-cols-2 gap-5">
-          <FormField
-            label="查询"
-            htmlFor="knowledge-evaluation-query"
-            error={errors.query?.message}
-            className="gap-1.5"
-          >
-            <Textarea
-              id="knowledge-evaluation-query"
-              disabled={pending}
-              maxLength={500}
-              aria-invalid={Boolean(errors.query)}
-              aria-describedby={errors.query ? 'knowledge-evaluation-query-error' : undefined}
-              {...register('query')}
-            />
-          </FormField>
-          <FormField
+          <RhfTextarea {...fp} name="query" id="knowledge-evaluation-query" label="查询" />
+          <RhfTextarea
+            {...fp}
+            name="targets"
+            id="knowledge-evaluation-targets"
             label="期望目标"
-            htmlFor="knowledge-evaluation-targets"
             description="每行一个 document:ID、faq:ID 或 wiki:ID。"
-            descriptionId="knowledge-evaluation-target-format"
-            error={errors.targets?.message}
-            className="gap-1.5"
-          >
-            <Textarea
-              id="knowledge-evaluation-targets"
-              disabled={pending}
-              aria-invalid={Boolean(errors.targets)}
-              aria-describedby={
-                errors.targets
-                  ? 'knowledge-evaluation-target-format knowledge-evaluation-targets-error'
-                  : 'knowledge-evaluation-target-format'
-              }
-              {...register('targets')}
-            />
-          </FormField>
-          <FormField
+          />
+          <RhfTextarea
+            {...fp}
+            name="chunks"
+            id="knowledge-evaluation-chunks"
             label="期望分块 ID（可选）"
-            htmlFor="knowledge-evaluation-chunks"
-            error={errors.chunks?.message}
-            className="gap-1.5"
-          >
-            <Textarea
-              id="knowledge-evaluation-chunks"
-              disabled={pending}
-              aria-invalid={Boolean(errors.chunks)}
-              aria-describedby={errors.chunks ? 'knowledge-evaluation-chunks-error' : undefined}
-              {...register('chunks')}
-            />
-          </FormField>
+          />
           <div className="flex flex-col items-start gap-4">
-            <FormField
+            <RhfNumber
+              {...fp}
+              name="limit"
+              id="knowledge-evaluation-limit"
               label="检索条数 K"
-              htmlFor="knowledge-evaluation-limit"
-              error={errors.limit?.message}
-              className="gap-1.5"
-            >
-              <Controller
-                control={control}
-                name="limit"
-                render={({ field }) => {
-                  const trimmed = field.value.trim();
-                  const parsed = trimmed === '' ? Number.NaN : Number(trimmed);
-                  return (
-                    <NumberField
-                      id="knowledge-evaluation-limit"
-                      value={Number.isFinite(parsed) ? parsed : null}
-                      step={1}
-                      disabled={pending}
-                      inputMode="numeric"
-                      controlRef={field.ref}
-                      onBlur={field.onBlur}
-                      className="w-32 max-w-32"
-                      onValueChange={(next) => field.onChange(next === null ? '' : String(next))}
-                    />
-                  );
-                }}
-              />
-            </FormField>
-            <Controller
+              step={1}
+              inputMode="numeric"
+              inputClassName="w-32 max-w-32"
+            />
+            <RhfSwitch
               control={control}
               name="rerank"
-              render={({ field }) => (
-                <FormField
-                  label="重排"
-                  htmlFor="knowledge-evaluation-rerank"
-                  orientation="horizontal"
-                  className="gap-2"
-                >
-                  <Switch
-                    id="knowledge-evaluation-rerank"
-                    checked={field.value}
-                    disabled={pending}
-                    onCheckedChange={field.onChange}
-                  />
-                </FormField>
-              )}
+              id="knowledge-evaluation-rerank"
+              label="重排"
+              disabled={pending}
+              className="gap-2"
             />
           </div>
         </FieldGroup>
@@ -227,10 +156,7 @@ export function KnowledgeEvaluations({
             type="button"
             variant="outline"
             disabled={!report || pending}
-            onClick={() => {
-              if (!report) return;
-              downloadJson(report, `retrieval-evaluation-${baseId}.json`);
-            }}
+            onClick={() => report && downloadJson(report, `retrieval-evaluation-${baseId}.json`)}
           >
             下载结果
           </Button>
@@ -245,53 +171,40 @@ export function KnowledgeEvaluations({
         <Table aria-label="检索评估结果">
           <TableHeader>
             <TableRow>
-              <TableHead>查询</TableHead>
-              <TableHead>命中</TableHead>
-              <TableHead className="text-right">Recall@K</TableHead>
-              <TableHead className="text-right">MRR</TableHead>
-              <TableHead className="text-right">分块 Recall@K</TableHead>
-              <TableHead className="text-right">耗时</TableHead>
-              <TableHead>警告</TableHead>
+              {evalHeads.map((h, i) => (
+                <TableHead key={h} className={i >= 2 && i <= 5 ? 'text-right' : undefined}>
+                  {h}
+                </TableHead>
+              ))}
             </TableRow>
           </TableHeader>
           <TableBody>
-            {report.results.map((result) => (
-              <TableRow key={result.q} hover="none">
-                <TableCell>{result.q}</TableCell>
-                <TableCell>{result.hit ? '命中' : '未命中'}</TableCell>
-                <TableCell className="text-right font-mono tabular-nums">
-                  {percent(result.recallAtK)}
-                </TableCell>
-                <TableCell className="text-right font-mono tabular-nums">
-                  {result.reciprocalRank.toFixed(3)}
-                </TableCell>
-                <TableCell className="text-right font-mono tabular-nums">
-                  {percent(result.chunkRecallAtK)}
-                </TableCell>
-                <TableCell className="text-right font-mono tabular-nums">
-                  {result.elapsedMs} ms
-                </TableCell>
-                <TableCell>
-                  {result.degraded ? '检索降级 ' : ''}
-                  {result.warnings.map((warning) => warning.message).join('；') || '—'}
-                </TableCell>
+            {[
+              ...report.results.map((r) => [
+                r.q,
+                r.hit ? '命中' : '未命中',
+                percent(r.recallAtK),
+                r.reciprocalRank.toFixed(3),
+                percent(r.chunkRecallAtK),
+                `${r.elapsedMs} ms`,
+                `${r.degraded ? '检索降级 ' : ''}${r.warnings.map((w) => w.message).join('；') || '—'}`,
+              ]),
+              summaryRow,
+            ].map((cells, rowIdx) => (
+              <TableRow
+                key={rowIdx === report.results.length ? '__total__' : `${cells[0]}-${rowIdx}`}
+                hover="none"
+              >
+                {cells.map((cell, i) => (
+                  <TableCell
+                    key={evalHeads[i]}
+                    className={i >= 2 && i <= 5 ? 'text-right font-mono tabular-nums' : undefined}
+                  >
+                    {cell}
+                  </TableCell>
+                ))}
               </TableRow>
             ))}
-            <TableRow hover="none">
-              <TableCell>总体</TableCell>
-              <TableCell>—</TableCell>
-              <TableCell className="text-right font-mono tabular-nums">
-                {percent(report.recallAtK)}
-              </TableCell>
-              <TableCell className="text-right font-mono tabular-nums">
-                {report.mrr.toFixed(3)}
-              </TableCell>
-              <TableCell className="text-right font-mono tabular-nums">
-                {percent(report.chunkRecallAtK)}
-              </TableCell>
-              <TableCell className="text-right font-mono tabular-nums">—</TableCell>
-              <TableCell>—</TableCell>
-            </TableRow>
           </TableBody>
         </Table>
       ) : null}

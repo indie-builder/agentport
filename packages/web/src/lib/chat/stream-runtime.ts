@@ -113,17 +113,16 @@ export function invalidateChatQueries(
   conversationId: string,
   includeConversation = true,
 ): void {
-  if (includeConversation) {
+  if (includeConversation)
     void client.invalidateQueries({ queryKey: chatKeys.conversation(conversationId) });
-  }
   void client.invalidateQueries({ queryKey: chatKeys.outputs(conversationId) });
   void client.invalidateQueries({ queryKey: chatKeys.conversations() });
 }
 
-export function replaceLastUser(items: ChatItem[], prompt: ChatItem): ChatItem[] {
+export const replaceLastUser = (items: ChatItem[], prompt: ChatItem): ChatItem[] => {
   const index = items.findLastIndex((item) => item.kind === 'user');
   return index < 0 ? items : items.with(index, prompt);
-}
+};
 
 export const sumRunTokens = (
   inTokens: number | null | undefined,
@@ -223,9 +222,8 @@ export function patchFinishedRunItems(
     for (const [key, indexes] of live) {
       const queue = queues.get(key);
       if (queue?.length === indexes.length) {
-        indexes.forEach((index, pos) => {
+        for (const [pos, index] of indexes.entries())
           matched.set(index, queue[pos] as PersistedBlock);
-        });
       }
     }
     const questions = new Map(
@@ -258,17 +256,4 @@ export function patchFinishedRunItems(
       };
     });
   });
-}
-
-export function restoreRegenerateSnapshot(
-  session: ChatSession,
-  snapshot: RegenerateSnapshot,
-): void {
-  const store = useChatStore.getState();
-  store.setItems(snapshot.items);
-  store.setLastRun(snapshot.lastRun);
-  store.setLastRunId(snapshot.lastRunId);
-  session.baseItems = snapshot.items;
-  session.setHistoryPrefix(snapshot.historyPrefix);
-  dispatchPhase({ type: 'finish' });
 }

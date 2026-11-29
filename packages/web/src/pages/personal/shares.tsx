@@ -3,16 +3,17 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { Check, Copy, FileText, RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { ConfirmDialog } from '../../components/confirm-dialog.js';
-import { type DataColumn, DataTable } from '../../components/data-table.js';
-import { ListStateBoundary } from '../../components/list-scaffold.js';
+import type { DataColumn } from '../../components/data-table.js';
+import {
+  ActionConfirm,
+  EntityCard,
+  DataView as ListDataView,
+  useActionConfirm,
+} from '../../components/list-scaffold.js';
 import { Page, PageBody, PageHeader, PageTopbar } from '../../components/page.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
-import { Card, CardContent } from '../../components/ui/card.js';
-import { FieldError } from '../../components/ui/field.js';
 import { type ListView, ViewToggle } from '../../components/view-toggle.js';
 import { can } from '../../lib/access.js';
-import { errorMessage } from '../../lib/api.js';
 import { cn } from '../../lib/cn.js';
 import { formatDateTime } from '../../lib/format.js';
 import {
@@ -71,20 +72,6 @@ function ShareSourceCell({
   );
 }
 
-function ShareFile({ share }: { share: PersonalOutputShare }) {
-  const name = fileName(share.path);
-  return (
-    <div className="flex min-w-0 flex-col gap-0.5">
-      <span className="break-words text-base text-fg" title={share.path}>
-        {name}
-      </span>
-      {name === share.path ? null : (
-        <span className="break-all font-mono text-xs text-muted-foreground">{share.path}</span>
-      )}
-    </div>
-  );
-}
-
 function ShareCopyButton({ value, name }: { value: string; name: string }) {
   const [copiedValue, setCopiedValue] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
@@ -98,7 +85,7 @@ function ShareCopyButton({ value, name }: { value: string; name: string }) {
     };
   }, [value]);
 
-  const copy = async (): Promise<void> => {
+  const copy = async () => {
     try {
       await navigator.clipboard.writeText(value);
       if (timer.current !== null) clearTimeout(timer.current);
@@ -188,15 +175,13 @@ export function PersonalSharesPage() {
   const view = search.view ?? 'cards';
   const shares = usePersonalOutputShares(cursor);
   const revoke = useRevokePersonalOutputShare();
-  const [target, setTarget] = useState<PersonalOutputShare | null>(null);
-  const [modalError, setModalError] = useState<string | null>(null);
   const canOpenConversation = can(me.data, 'conversations.read');
   const items = shares.data?.items ?? [];
 
-  const requestRevoke = (share: PersonalOutputShare) => {
-    setModalError(null);
-    setTarget(share);
-  };
+  const revoking = useActionConfirm<PersonalOutputShare>(async (share) => {
+    await revoke.mutateAsync(share.id);
+    toastSuccess('分享已撤销');
+  });
 
   const columns: DataColumn<PersonalOutputShare>[] = [
     {
@@ -204,7 +189,21 @@ export function PersonalSharesPage() {
       header: '文件',
       locked: true,
       width: 'minmax(150px,1.4fr)',
-      cell: (share) => <ShareFile share={share} />,
+      cell: (share) => {
+        const name = fileName(share.path);
+        return (
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <span className="break-words text-base text-fg" title={share.path}>
+              {name}
+            </span>
+            {name === share.path ? null : (
+              <span className="break-all font-mono text-xs text-muted-foreground">
+                {share.path}
+              </span>
+            )}
+          </div>
+        );
+      },
     },
     {
       id: 'conversation',
@@ -218,7 +217,7 @@ export function PersonalSharesPage() {
         <ShareActions
           share={share}
           revokePending={revoke.isPending}
-          onRevoke={requestRevoke}
+          onRevoke={revoking.ask}
           className="justify-end"
         />
       ),
@@ -260,15 +259,18 @@ export function PersonalSharesPage() {
       </PageTopbar>
 
       <PageBody>
-        <ListStateBoundary
+        <ListDataView
+          view={view}
+          items={items}
+          itemKey={(s) => s.id}
+          label={view === 'cards' ? '公开分享列表' : '我的会话分享'}
+          columns={columns}
           isLoading={shares.isPending}
           loadingRows={3}
-          loadingLayout={view === 'cards' ? 'cards' : 'rows'}
           error={shares.data === undefined ? shares.error : undefined}
           refreshError={shares.data !== undefined && shares.isError ? shares.error : undefined}
           refreshErrorTitle="刷新失败，已保留加载的内容"
           onRetry={() => void shares.refetch()}
-          isEmpty={items.length === 0}
           empty={{
             scale: 'page',
             specimen: 'shares',
@@ -280,107 +282,90 @@ export function PersonalSharesPage() {
               </Link>
             ),
           }}
-        >
-          {view === 'cards' ? (
-            <ul
-              aria-label="公开分享列表"
-              className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 p-0 pt-2"
-            >
-              {items.map((share) => (
-                <li key={share.id} className="min-w-0">
-                  <Card size="sm" className="h-full">
-                    <CardContent className="flex flex-1 flex-col gap-3">
-                      <div className="flex items-start gap-2">
-                        <FileText
-                          className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-                          aria-hidden="true"
-                        />
-                        <ShareFile share={share} />
-                      </div>
-                      <span className="text-xs text-muted-foreground" title={share.createdAt}>
-                        分享于 {formatDateTime(share.createdAt)}
-                      </span>
-                      <div className="flex min-w-0 flex-col gap-1">
-                        <span className="text-xs text-muted-foreground">来源会话</span>
-                        <ShareSourceCell share={share} canOpenConversation={canOpenConversation} />
-                      </div>
-                      <ShareActions
-                        share={share}
-                        revokePending={revoke.isPending}
-                        onRevoke={requestRevoke}
-                        className="mt-auto flex-wrap justify-end gap-y-1"
-                      />
-                    </CardContent>
-                  </Card>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <DataTable rows={items} columns={columns} rowKey={(s) => s.id} label="我的会话分享" />
-          )}
+          renderCard={(share) => {
+            const name = fileName(share.path);
+            return (
+              <EntityCard
+                title={
+                  <span className="flex items-start gap-2">
+                    <FileText
+                      className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <span className="min-w-0 break-words">{name}</span>
+                  </span>
+                }
+                titleAttr={share.path}
+                subtitle={
+                  name === share.path ? undefined : (
+                    <span className="break-all font-mono text-xs">{share.path}</span>
+                  )
+                }
+                footer={
+                  <ShareActions
+                    share={share}
+                    revokePending={revoke.isPending}
+                    onRevoke={revoking.ask}
+                    className="flex-wrap justify-end gap-y-1"
+                  />
+                }
+              >
+                <span className="text-xs text-muted-foreground" title={share.createdAt}>
+                  分享于 {formatDateTime(share.createdAt)}
+                </span>
+                <div className="flex min-w-0 flex-col gap-1">
+                  <span className="text-xs text-muted-foreground">来源会话</span>
+                  <ShareSourceCell share={share} canOpenConversation={canOpenConversation} />
+                </div>
+              </EntityCard>
+            );
+          }}
+        />
 
-          {cursor || shares.data?.nextCursor ? (
-            <div className="flex flex-wrap items-center gap-2">
-              {cursor ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() =>
-                    void navigate({
-                      to: '/personal/shares',
-                      search: (current) => ({ ...current, cursor: undefined }),
-                    })
-                  }
-                >
-                  回到最新
-                </Button>
-              ) : null}
-              {shares.data?.nextCursor ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="ml-auto"
-                  onClick={() =>
-                    void navigate({
-                      to: '/personal/shares',
-                      search: (current) => ({
-                        ...current,
-                        cursor: shares.data?.nextCursor ?? undefined,
-                      }),
-                    })
-                  }
-                >
-                  下一页
-                </Button>
-              ) : null}
-            </div>
-          ) : null}
-        </ListStateBoundary>
+        {cursor || shares.data?.nextCursor ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {cursor ? (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  void navigate({
+                    to: '/personal/shares',
+                    search: (current) => ({ ...current, cursor: undefined }),
+                  })
+                }
+              >
+                回到最新
+              </Button>
+            ) : null}
+            {shares.data?.nextCursor ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="ml-auto"
+                onClick={() =>
+                  void navigate({
+                    to: '/personal/shares',
+                    search: (current) => ({
+                      ...current,
+                      cursor: shares.data?.nextCursor ?? undefined,
+                    }),
+                  })
+                }
+              >
+                下一页
+              </Button>
+            ) : null}
+          </div>
+        ) : null}
       </PageBody>
 
-      <ConfirmDialog
-        open={target !== null}
-        onClose={() => {
-          setTarget(null);
-          setModalError(null);
-        }}
+      <ActionConfirm
+        state={revoking}
         title="撤销这次分享？"
-        description={
-          target ? `「${fileName(target.path)}」的公开链接会立即失效，已打开的人也无法再访问。` : ''
-        }
         confirmLabel="撤销分享"
-        confirmDisabled={revoke.isPending}
-        onConfirm={async () => {
-          if (!target) return;
-          await revoke.mutateAsync(target.id);
-          setTarget(null);
-          setModalError(null);
-          toastSuccess('分享已撤销');
-        }}
-        onError={(error) => setModalError(errorMessage(error))}
-      >
-        {modalError ? <FieldError>{modalError}</FieldError> : null}
-      </ConfirmDialog>
+        description={(s) => `「${fileName(s.path)}」的公开链接会立即失效，已打开的人也无法再访问。`}
+      />
     </Page>
   );
 }

@@ -1,41 +1,117 @@
 import { KNOWLEDGE_DOCUMENT_MAX_BYTES, type KnowledgeDocument } from '@agentport/shared';
-import { Upload } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { ToolbarButton } from '@ui-sdk/react/toolbar';
+import { ChevronDown, Download, FileText, FolderOpen, Search, Tags, Upload } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { ConfirmDialog } from '../../../components/confirm-dialog.js';
 import { CursorListFooter } from '../../../components/cursor-list-footer.js';
+import { FilterSelect } from '../../../components/filter-select.js';
 import { BatchActionDialog } from '../../../components/knowledge/knowledge-documents.js';
-import { AUDIO_MAX_BYTES, isAudioUpload } from '../../../components/knowledge/knowledge-shared.js';
+import {
+  AUDIO_MAX_BYTES,
+  documentStatusLabel,
+  isAudioUpload,
+  type KnowledgeCaps,
+  parseKnowledgeDocumentStatusFilter,
+  queryStateProps,
+  SelectionToolbar,
+  StalePollingNote,
+  useSelection,
+} from '../../../components/knowledge/knowledge-shared.js';
 import { ListStateBoundary, SplitSidebarLayout } from '../../../components/list-scaffold.js';
-import { PageNote } from '../../../components/page.js';
+import { PageToolbar } from '../../../components/page.js';
+import { SearchInput } from '../../../components/search-input.js';
 import { ErrorState, LoadingState } from '../../../components/states.js';
-import { Button } from '../../../components/ui/button.js';
-import { createFileInputController, relativePath } from '../../../components/ui/file-input.js';
+import { Button, buttonVariants } from '../../../components/ui/button.js';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '../../../components/ui/dropdown-menu.js';
+import {
+  createFileInputController,
+  FileInput,
+  relativePath,
+} from '../../../components/ui/file-input.js';
 import { downloadBlob, readFileBase64 } from '../../../lib/browser-files.js';
 import { useFormBlocker } from '../../../lib/form.js';
-import {
-  knowledgeShouldPoll,
-  useDownloadKnowledgeDocuments,
-  useKnowledgeDocument,
-  useKnowledgeDocuments,
-  useKnowledgeFolders,
-  useKnowledgeTags,
-  useUploadKnowledgeDocument,
-} from '../../../lib/queries.js';
+import * as Q from '../../../lib/queries.js';
+import { buildFilterChips } from '../../../lib/search.js';
 import { toastError, toastSuccess } from '../../../lib/toast.js';
-import { DocumentDialog, TagDialog } from './document-dialogs.js';
-import { ManualDocumentDialog, UrlImportDialog } from './document-imports.js';
-import { DocumentViewer } from './document-viewer.js';
-import { type BatchActionKind, DocumentsBatchBar } from './documents-batch-bar.js';
-import { buildFolderFilterOptions, DocumentsFolderSidebar } from './documents-folder-sidebar.js';
-import { DocumentsTable } from './documents-table.js';
 import {
-  buildDocumentActiveFilters,
-  type DocumentSearchPatch,
-  type DocumentSort,
-  DocumentsToolbar,
-  useDebouncedSearchQuery,
-} from './documents-toolbar.js';
-import type { KnowledgeCaps } from './shared.js';
+  DocumentDialog,
+  ManualDocumentDialog,
+  TagDialog,
+  UrlImportDialog,
+} from './document-dialogs.js';
+import { DocumentViewer } from './document-viewer.js';
+import {
+  buildFolderFilterOptions,
+  DocumentsFolderSidebar,
+  DocumentsTable,
+} from './documents-parts.js';
+
+type DocumentSort = 'updated' | 'created' | 'title';
+type BatchActionKind = 'move' | 'copy' | 'tag' | 'delete' | 'reprocess';
+type DocumentSearchPatch = {
+  q?: string | undefined;
+  status?: KnowledgeDocument['status'] | undefined;
+  tag?: string | undefined;
+  sort?: DocumentSort | undefined;
+  folder?: string | undefined;
+};
+
+const statusFilterOptions = [
+  { value: 'all', label: '全部状态' },
+  ...Object.entries(documentStatusLabel).map(([value, label]) => ({ value, label })),
+];
+const sortOptions = [
+  { value: 'updated', label: '最近更新' },
+  { value: 'created', label: '最近创建' },
+  { value: 'title', label: '名称' },
+];
+
+function useDebouncedSearchQuery(
+  query: string,
+  onSearchChange: (patch: DocumentSearchPatch, replace?: boolean) => void,
+) {
+  const [queryDraft, setQueryDraft] = useState(query);
+  const [composing, setComposing] = useState(false);
+  const lastRef = useRef(query);
+  const onChangeRef = useRef(onSearchChange);
+  onChangeRef.current = onSearchChange;
+
+  useEffect(() => {
+    if (query === lastRef.current) return;
+    lastRef.current = query;
+    setQueryDraft(query);
+  }, [query]);
+
+  useEffect(() => {
+    if (composing) return;
+    const trimmed = queryDraft.trim();
+    if (trimmed === lastRef.current) return;
+    const timer = window.setTimeout(() => {
+      lastRef.current = trimmed;
+      onChangeRef.current({ q: trimmed === '' ? undefined : trimmed }, true);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [queryDraft, composing]);
+
+  return {
+    queryDraft,
+    setQueryDraft,
+    compositionProps: {
+      onCompositionStart: () => setComposing(true),
+      onCompositionEnd: () => setComposing(false),
+    },
+    resetDraft: () => {
+      lastRef.current = '';
+      setQueryDraft('');
+    },
+  };
+}
 
 export function DocumentsTab({
   baseId,
@@ -68,31 +144,31 @@ export function DocumentsTab({
   onSearchChange: (patch: DocumentSearchPatch, replace?: boolean) => void;
   onViewJobs: (documentId: string) => void;
 }) {
-  const { queryDraft, setQueryDraft, searchBoxRef, resetDraft } = useDebouncedSearchQuery(
+  const { queryDraft, setQueryDraft, compositionProps, resetDraft } = useDebouncedSearchQuery(
     query,
     onSearchChange,
   );
   const settledQuery = query.trim();
-  const folders = useKnowledgeFolders(baseId);
-  const tags = useKnowledgeTags(baseId);
-  const documents = useKnowledgeDocuments(baseId, {
+  const folders = Q.useKnowledgeFolders(baseId);
+  const tags = Q.useKnowledgeTags(baseId);
+  const documents = Q.useKnowledgeDocuments(baseId, {
     ...(folderId === undefined ? {} : { folderId }),
     ...(status === 'all' ? {} : { status }),
     ...(tag === 'all' ? {} : { tag }),
     ...(settledQuery === '' ? {} : { q: settledQuery }),
     ...(sort === undefined ? {} : { sort, order: sort === 'title' ? 'asc' : 'desc' }),
   });
-  const documentItems = documents.data?.pages.flatMap((page) => page.items) ?? [];
-  const upload = useUploadKnowledgeDocument(baseId);
-  const downloadDocuments = useDownloadKnowledgeDocuments(baseId);
+  const documentItems = documents.data?.pages.flatMap((p) => p.items) ?? [];
+  const upload = Q.useUploadKnowledgeDocument(baseId);
+  const downloadDocuments = Q.useDownloadKnowledgeDocuments(baseId);
   const [uploadController] = useState(createFileInputController);
   const [folderController] = useState(createFileInputController);
   const [editing, setEditing] = useState<KnowledgeDocument | null>(null);
   const [viewingSnapshot, setViewingSnapshot] = useState<KnowledgeDocument | null>(null);
-  const listedDocument = documentItems.find((item) => item.id === documentId);
+  const listedDocument = documentItems.find((i) => i.id === documentId);
   const knownDocument =
     listedDocument ?? (viewingSnapshot?.id === documentId ? viewingSnapshot : undefined);
-  const selectedDocument = useKnowledgeDocument(documentId ?? null, knownDocument === undefined);
+  const selectedDocument = Q.useKnowledgeDocument(documentId ?? null, knownDocument === undefined);
   const resolvedDocument = knownDocument ?? selectedDocument.data;
   useEffect(() => {
     if (listedDocument && listedDocument !== viewingSnapshot) setViewingSnapshot(listedDocument);
@@ -101,42 +177,30 @@ export function DocumentsTab({
   const [managingTags, setManagingTags] = useState(false);
   const [manualOpen, setManualOpen] = useState(false);
   const [urlOpen, setUrlOpen] = useState(false);
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set());
+  const {
+    selectedIds,
+    selectedItems: selectedDocuments,
+    allSelected,
+    toggleOne,
+    toggleAll,
+    clearSelection,
+  } = useSelection(documentItems);
   const [batchAction, setBatchAction] = useState<BatchActionKind | null>(null);
   const [uploading, setUploading] = useState<{ done: number; total: number } | null>(null);
   const [leaveCancelled, setLeaveCancelled] = useState(false);
   const uploadBlocker = useFormBlocker(false, uploading !== null);
   useEffect(() => {
-    if (uploading === null && uploadBlocker.status === 'blocked' && !leaveCancelled) {
+    if (uploading === null && uploadBlocker.status === 'blocked' && !leaveCancelled)
       uploadBlocker.proceed();
-    }
   }, [uploading, uploadBlocker, leaveCancelled]);
 
-  const candidateDocument = resolvedDocument ?? knownDocument;
+  const candidate = resolvedDocument ?? knownDocument;
   const viewingDocument =
-    documentId !== undefined && candidateDocument?.baseId === baseId ? candidateDocument : null;
-  useEffect(() => {
-    const visibleIds = new Set(documentItems.map((item) => item.id));
-    setSelectedIds((prev) => {
-      const next = new Set([...prev].filter((id) => visibleIds.has(id)));
-      return next.size === prev.size ? prev : next;
-    });
-  }, [documentItems]);
-  const selectedDocuments = documentItems.filter((item) => selectedIds.has(item.id));
-  const allSelected =
-    documentItems.length > 0 && documentItems.every((item) => selectedIds.has(item.id));
-  const toggleSelected = (id: string) =>
-    setSelectedIds((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
-    });
+    documentId !== undefined && candidate?.baseId === baseId ? candidate : null;
   const viewerDocuments =
-    viewingDocument !== null && !documentItems.some((item) => item.id === viewingDocument.id)
+    viewingDocument !== null && !documentItems.some((i) => i.id === viewingDocument.id)
       ? [...documentItems, viewingDocument]
       : documentItems;
-
   const targetFolderId = folderId === undefined || folderId === 'null' ? null : folderId;
   const filtersActive =
     settledQuery !== '' || status !== 'all' || tag !== 'all' || folderId !== undefined;
@@ -145,8 +209,8 @@ export function DocumentsTab({
     if (files.length === 0) return;
     const failed: string[] = [];
     setUploading({ done: 0, total: files.length });
-    for (const [index, file] of files.entries()) {
-      setUploading({ done: index, total: files.length });
+    for (const [idx, file] of files.entries()) {
+      setUploading({ done: idx, total: files.length });
       if (isAudioUpload(file) && file.size > AUDIO_MAX_BYTES) {
         failed.push(`${file.name}（音频超过 25 MB）`);
         continue;
@@ -172,24 +236,69 @@ export function DocumentsTab({
     setUploading(null);
     const uploaded = files.length - failed.length;
     if (uploaded > 0) toastSuccess(`已上传 ${uploaded} 个文件，正在解析`);
-    if (failed.length > 0) {
+    if (failed.length > 0)
       toastError(new Error(`${failed.length} 个文件未上传：${failed.join('、')}`));
+  };
+
+  const downloadBatchZip = async () => {
+    try {
+      const blob = await downloadDocuments.mutateAsync(selectedDocuments.map((i) => i.id));
+      downloadBlob(blob, baseSlug ? `${baseSlug}-documents.zip` : 'documents.zip');
+      toastSuccess('已开始下载文档 ZIP');
+      clearSelection();
+    } catch (err) {
+      toastError(err);
     }
   };
 
-  const activeFilters = buildDocumentActiveFilters({
-    folderId,
-    folderOptions: buildFolderFilterOptions(folders.data ?? []),
-    status,
-    tag,
-    settledQuery,
-    onFolderChange,
-    onSearchChange,
-    onClearQuery: () => {
-      resetDraft();
-      onSearchChange({ q: undefined }, true);
+  const folderOpts = buildFolderFilterOptions(folders.data ?? []);
+  const activeFilters = buildFilterChips([
+    folderId !== undefined && {
+      key: 'folder',
+      label: '文件夹',
+      value:
+        folderOpts.find((o) => o.id === folderId)?.label ??
+        (folderId === 'null' ? '未分类' : folderId),
+      onRemove: () => onFolderChange(undefined),
     },
-  });
+    status !== 'all' && {
+      key: 'status',
+      label: '状态',
+      value: documentStatusLabel[status],
+      onRemove: () => onSearchChange({ status: undefined }, true),
+    },
+    tag !== 'all' && {
+      key: 'tag',
+      label: '标签',
+      value: tag,
+      onRemove: () => onSearchChange({ tag: undefined }, true),
+    },
+    settledQuery !== '' && {
+      key: 'q',
+      label: '关键词',
+      value: settledQuery,
+      onRemove: () => {
+        resetDraft();
+        onSearchChange({ q: undefined }, true);
+      },
+    },
+  ]);
+  const emptyCfg = {
+    specimen: 'documents' as const,
+    title: '上传你的第一份文档',
+    description: '支持文件上传、文件夹导入、手写文档或抓取网页。',
+    action: caps.content ? (
+      <Button onClick={() => uploadController.open()}>
+        <Upload data-icon="inline-start" aria-hidden="true" /> 上传文件
+      </Button>
+    ) : undefined,
+    secondaryAction: caps.content ? (
+      <Button variant="outline" onClick={() => setManualOpen(true)}>
+        手写文档
+      </Button>
+    ) : undefined,
+    footer: caps.content ? undefined : '当前账户没有上传文档的权限。',
+  };
 
   return (
     <SplitSidebarLayout
@@ -206,29 +315,124 @@ export function DocumentsTab({
         />
       }
     >
-      <DocumentsToolbar
-        caps={caps}
-        status={status}
-        tag={tag}
-        sort={sort}
-        tags={tags.data}
-        tagsError={tags.isError}
-        onRetryTags={() => void tags.refetch()}
-        documentCount={documentItems.length}
-        documentsPending={documents.isPending}
-        hasNextPage={documents.hasNextPage}
-        queryDraft={queryDraft}
-        onQueryDraftChange={setQueryDraft}
-        searchBoxRef={searchBoxRef}
-        uploading={uploading}
-        uploadController={uploadController}
-        folderController={folderController}
-        onFiles={(files) => void onFiles(files)}
-        onSearchChange={onSearchChange}
-        onManageTags={() => setManagingTags(true)}
-        onOpenManual={() => setManualOpen(true)}
-        onOpenUrl={() => setUrlOpen(true)}
-      />
+      <PageToolbar>
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
+          <FilterSelect
+            label="按状态筛选"
+            value={status}
+            onValueChange={(next) => {
+              const v = parseKnowledgeDocumentStatusFilter(next);
+              if (v !== undefined) onSearchChange({ status: v === 'all' ? undefined : v }, true);
+            }}
+            options={statusFilterOptions}
+            className="w-36"
+          />
+          {tags.data && tags.data.length > 0 ? (
+            <FilterSelect
+              label="按标签筛选"
+              value={tag}
+              onValueChange={(n) => onSearchChange({ tag: n === 'all' ? undefined : n }, true)}
+              options={[
+                { value: 'all', label: '全部标签' },
+                ...tags.data.map((i) => ({ value: i.name, label: i.name })),
+              ]}
+              className="w-36"
+            />
+          ) : null}
+          <FilterSelect
+            label="按排序展示文档"
+            value={sort ?? 'created'}
+            onValueChange={(n) =>
+              onSearchChange({ sort: n === 'updated' || n === 'title' ? n : undefined }, true)
+            }
+            options={sortOptions}
+            className="w-32"
+          />
+          {tags.isError ? (
+            <Button variant="link" size="xs" onClick={() => void tags.refetch()}>
+              标签没有加载出来，重试
+            </Button>
+          ) : null}
+          {caps.content ? (
+            <Button variant="ghost" size="sm" onClick={() => setManagingTags(true)}>
+              <Tags data-icon="inline-start" aria-hidden="true" /> 管理标签
+            </Button>
+          ) : null}
+          <span role="status" className="text-xs text-muted-foreground">
+            {documents.isPending
+              ? '加载中…'
+              : documents.hasNextPage
+                ? `已加载 ${documentItems.length} 个文档`
+                : `共 ${documentItems.length} 个文档`}
+          </span>
+        </div>
+        <div
+          {...compositionProps}
+          className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2"
+        >
+          <SearchInput
+            label="搜索文档"
+            placeholder="搜索文档…"
+            value={queryDraft}
+            onChange={setQueryDraft}
+            className="min-w-40 flex-1 sm:w-56 sm:flex-none"
+          />
+          {caps.content ? (
+            <>
+              <DropdownMenu>
+                <DropdownMenuTrigger
+                  render={
+                    <Button variant="outline" disabled={uploading !== null}>
+                      导入 <ChevronDown data-icon="inline-end" aria-hidden="true" />
+                    </Button>
+                  }
+                />
+                <DropdownMenuContent align="end" sideOffset={4} className="w-44">
+                  <DropdownMenuGroup>
+                    <DropdownMenuItem onSelect={() => folderController.open()}>
+                      <FolderOpen /> 上传文件夹
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setManualOpen(true)}>
+                      <FileText /> 手写文档
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => setUrlOpen(true)}>
+                      <Search /> 导入网址
+                    </DropdownMenuItem>
+                  </DropdownMenuGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+              <Button
+                disabled={uploading !== null}
+                aria-busy={uploading !== null}
+                onClick={() => uploadController.open()}
+              >
+                <Upload data-icon="inline-start" aria-hidden="true" />
+                {uploading ? `上传中 ${uploading.done}/${uploading.total}` : '上传文件'}
+              </Button>
+              {(
+                [
+                  [uploadController, '上传文档文件', false],
+                  [folderController, '上传文档文件夹', true],
+                ] as const
+              ).map(([controller, label, dir]) => (
+                <FileInput
+                  key={label}
+                  controller={controller}
+                  aria-label={label}
+                  multiple={!dir}
+                  directory={dir}
+                  disabled={uploading !== null}
+                  className="contents"
+                  onValueChange={(files, details) => {
+                    details.cancel();
+                    void onFiles([...files]);
+                  }}
+                />
+              ))}
+            </>
+          ) : null}
+        </div>
+      </PageToolbar>
 
       {caps.content ? (
         <p className="text-sm text-muted-foreground">
@@ -240,49 +444,67 @@ export function DocumentsTab({
       ) : null}
 
       {(caps.content || caps.execute) && selectedDocuments.length > 0 ? (
-        <DocumentsBatchBar
-          caps={caps}
+        <SelectionToolbar
+          ariaLabel="批量操作"
           count={selectedDocuments.length}
-          downloadPending={downloadDocuments.isPending}
-          onAction={setBatchAction}
-          onClear={() => setSelectedIds(new Set())}
-          onDownload={async () => {
-            try {
-              const blob = await downloadDocuments.mutateAsync(
-                selectedDocuments.map((item) => item.id),
-              );
-              downloadBlob(blob, baseSlug ? `${baseSlug}-documents.zip` : 'documents.zip');
-              toastSuccess('已开始下载文档 ZIP');
-              setSelectedIds(new Set());
-            } catch (err) {
-              toastError(err);
-            }
-          }}
-        />
+          onClear={clearSelection}
+        >
+          {caps.content
+            ? (
+                [
+                  ['move', '移动'],
+                  ['copy', '复制'],
+                  ['tag', '标签'],
+                ] as const
+              ).map(([action, label]) => (
+                <ToolbarButton
+                  key={action}
+                  className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                  onClick={() => setBatchAction(action)}
+                >
+                  {label}
+                </ToolbarButton>
+              ))
+            : null}
+          {caps.execute ? (
+            <ToolbarButton
+              className={buttonVariants({ variant: 'outline', size: 'sm' })}
+              onClick={() => setBatchAction('reprocess')}
+            >
+              重新解析
+            </ToolbarButton>
+          ) : null}
+          <ToolbarButton
+            className={buttonVariants({ variant: 'outline', size: 'sm' })}
+            disabled={downloadDocuments.isPending || selectedDocuments.length > 200}
+            aria-busy={downloadDocuments.isPending}
+            title={selectedDocuments.length > 200 ? '一次最多下载 200 个文档' : undefined}
+            onClick={() => void downloadBatchZip()}
+          >
+            <Download data-icon="inline-start" aria-hidden="true" />{' '}
+            {downloadDocuments.isPending ? '下载中…' : '下载'}
+          </ToolbarButton>
+          {caps.content ? (
+            <ToolbarButton
+              className={buttonVariants({ variant: 'destructive', size: 'sm' })}
+              onClick={() => setBatchAction('delete')}
+            >
+              删除
+            </ToolbarButton>
+          ) : null}
+        </SelectionToolbar>
       ) : null}
 
       {documentItems.some((d) => d.status === 'pending' || d.status === 'processing') &&
-      !knowledgeShouldPoll(documentItems) ? (
-        <PageNote
-          title="已停止自动刷新"
+      !Q.knowledgeShouldPoll(documentItems) ? (
+        <StalePollingNote
           description="解析已超过 30 分钟仍未结束，可能已经卡住；刷新查看状态，或在任务页取消后重试。"
-          action={
-            <Button variant="outline" size="sm" onClick={() => void documents.refetch()}>
-              刷新
-            </Button>
-          }
+          onRefresh={() => void documents.refetch()}
         />
       ) : null}
 
       <ListStateBoundary
-        isLoading={documents.isPending}
-        error={documents.isError && !documents.data ? documents.error : undefined}
-        refreshError={
-          documents.isError && documents.data && !documents.isFetchNextPageError
-            ? documents.error
-            : undefined
-        }
-        onRetry={() => void documents.refetch()}
+        {...queryStateProps(documents)}
         loadingRows={4}
         isEmpty={documents.isSuccess && documentItems.length === 0}
         isFiltered={filtersActive}
@@ -295,22 +517,7 @@ export function DocumentsTab({
           );
         }}
         filteredEmpty={{ title: '没有匹配的文档' }}
-        empty={{
-          specimen: 'documents',
-          title: '上传你的第一份文档',
-          description: '支持文件上传、文件夹导入、手写文档或抓取网页。',
-          action: caps.content ? (
-            <Button onClick={() => uploadController.open()}>
-              <Upload data-icon="inline-start" aria-hidden="true" /> 上传文件
-            </Button>
-          ) : undefined,
-          secondaryAction: caps.content ? (
-            <Button variant="outline" onClick={() => setManualOpen(true)}>
-              手写文档
-            </Button>
-          ) : undefined,
-          footer: caps.content ? undefined : '当前账户没有上传文档的权限。',
-        }}
+        empty={emptyCfg}
       >
         <DocumentsTable
           baseId={baseId}
@@ -318,10 +525,8 @@ export function DocumentsTab({
           documents={documentItems}
           selectedIds={selectedIds}
           allSelected={allSelected}
-          onToggleAll={(checked) =>
-            setSelectedIds(checked ? new Set(documentItems.map((i) => i.id)) : new Set())
-          }
-          onToggleOne={toggleSelected}
+          onToggleAll={toggleAll}
+          onToggleOne={toggleOne}
           onOpenDocument={onDocumentChange}
           onEdit={setEditing}
           onViewJobs={onViewJobs}
@@ -371,12 +576,12 @@ export function DocumentsTab({
         <BatchActionDialog
           baseId={baseId}
           action={batchAction}
-          documentIds={selectedDocuments.map((item) => item.id)}
-          titles={Object.fromEntries(selectedDocuments.map((item) => [item.id, item.title]))}
+          documentIds={selectedDocuments.map((i) => i.id)}
+          titles={Object.fromEntries(selectedDocuments.map((i) => [i.id, i.title]))}
           folders={folders.data ?? []}
           onClose={() => {
             setBatchAction(null);
-            setSelectedIds(new Set());
+            clearSelection();
           }}
         />
       ) : null}

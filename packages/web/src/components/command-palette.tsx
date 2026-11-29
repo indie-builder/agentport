@@ -48,41 +48,6 @@ const COMMAND_SOURCES: ReadonlyArray<readonly [string, readonly MenuItem[]]> = [
   ['个人', PERSONAL_NAV_GROUPS.flatMap((g) => g.items)],
 ];
 
-function PaletteItem({
-  value,
-  label,
-  keywords,
-  icon: Icon,
-  subtitle,
-}: {
-  value: string;
-  label: string;
-  keywords?: string[];
-  icon: MenuItem['icon'];
-  subtitle?: string;
-}) {
-  return (
-    <CommandItem
-      value={value}
-      label={label}
-      {...(keywords ? { keywords } : {})}
-      className={ITEM_CLS}
-    >
-      <CommandItemIcon className="flex size-4 shrink-0 items-center justify-center text-muted-foreground">
-        <Icon aria-hidden="true" />
-      </CommandItemIcon>
-      {subtitle ? (
-        <span className="flex min-w-0 flex-col">
-          <span className="truncate">{label}</span>
-          <span className="truncate text-xs text-muted-foreground">{subtitle}</span>
-        </span>
-      ) : (
-        <span className="truncate">{label}</span>
-      )}
-    </CommandItem>
-  );
-}
-
 export function CommandPalette({ me }: { me: AuthMe | undefined }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
@@ -111,9 +76,12 @@ export function CommandPalette({ me }: { me: AuthMe | undefined }) {
   const groups = COMMAND_SOURCES.map(([label, items]) => ({
     label,
     items: items.filter((item) => {
-      if (!me?.authenticated) return false;
-      if (item.permissionIds.length > 0 && !canAny(me, item.permissionIds)) return false;
-      if (seen.has(item.to)) return false;
+      if (
+        !me?.authenticated ||
+        (item.permissionIds.length > 0 && !canAny(me, item.permissionIds)) ||
+        seen.has(item.to)
+      )
+        return false;
       seen.add(item.to);
       return true;
     }),
@@ -127,6 +95,34 @@ export function CommandPalette({ me }: { me: AuthMe | undefined }) {
     changeOpen(false);
     void navigate({ href });
   };
+  const renderItem = (
+    key: string,
+    value: string,
+    label: string,
+    Icon: MenuItem['icon'],
+    subtitle?: string | null,
+    keywords?: string[],
+  ) => (
+    <CommandItem
+      key={key}
+      value={value}
+      label={label}
+      {...(keywords ? { keywords } : {})}
+      className={ITEM_CLS}
+    >
+      <CommandItemIcon className="flex size-4 shrink-0 items-center justify-center text-muted-foreground">
+        <Icon aria-hidden="true" />
+      </CommandItemIcon>
+      {subtitle ? (
+        <span className="flex min-w-0 flex-col">
+          <span className="truncate">{label}</span>
+          <span className="truncate text-xs text-muted-foreground">{subtitle}</span>
+        </span>
+      ) : (
+        <span className="truncate">{label}</span>
+      )}
+    </CommandItem>
+  );
 
   return (
     <Dialog open={open} onOpenChange={changeOpen}>
@@ -150,12 +146,8 @@ export function CommandPalette({ me }: { me: AuthMe | undefined }) {
               autoFocus
               aria-label="搜索页面或操作"
               placeholder="搜索页面或操作…"
-              onCompositionStart={() => {
-                composing.current = true;
-              }}
-              onCompositionEnd={() => {
-                composing.current = false;
-              }}
+              onCompositionStart={() => (composing.current = true)}
+              onCompositionEnd={() => (composing.current = false)}
               onKeyDown={(e) => {
                 if (e.key !== 'Escape') return;
                 e.preventDefault();
@@ -206,12 +198,12 @@ export function CommandPalette({ me }: { me: AuthMe | undefined }) {
               />
             )}
           </CommandEmpty>
-          {debouncedQuery !== '' && search.isFetching ? (
+          {debouncedQuery !== '' && search.isFetching && (
             <div role="status" className="shrink-0 px-4 py-2 text-xs text-muted-foreground">
               搜索中…
             </div>
-          ) : null}
-          {debouncedQuery !== '' && !search.isFetching && search.isError ? (
+          )}
+          {debouncedQuery !== '' && !search.isFetching && search.isError && (
             <div
               role="alert"
               className="flex shrink-0 items-center justify-between gap-2 px-4 py-2 text-xs text-danger"
@@ -221,43 +213,41 @@ export function CommandPalette({ me }: { me: AuthMe | undefined }) {
                 重试
               </Button>
             </div>
-          ) : null}
+          )}
           <CommandList className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
-            {debouncedQuery !== '' ? (
+            {debouncedQuery !== '' && (
               <>
                 {searchGroups.map((group) => (
                   <CommandGroup key={group.kind}>
                     <CommandGroupLabel className={LABEL_CLS}>{group.label}</CommandGroupLabel>
-                    {group.items.map((item) => (
-                      <PaletteItem
-                        key={item.id}
-                        value={searchItemHref(item)}
-                        label={item.title}
-                        icon={group.icon}
-                        {...(item.subtitle ? { subtitle: item.subtitle } : {})}
-                        keywords={
-                          item.subtitle ? [item.subtitle, debouncedQuery] : [debouncedQuery]
-                        }
-                      />
-                    ))}
+                    {group.items.map((item) =>
+                      renderItem(
+                        item.id,
+                        searchItemHref(item),
+                        item.title,
+                        group.icon,
+                        item.subtitle,
+                        item.subtitle ? [item.subtitle, debouncedQuery] : [debouncedQuery],
+                      ),
+                    )}
                   </CommandGroup>
                 ))}
                 <CommandGroup>
-                  <PaletteItem
-                    value={`/search?${new URLSearchParams({ q: debouncedQuery }).toString()}`}
-                    label="查看全部搜索结果"
-                    icon={Search}
-                    keywords={[debouncedQuery]}
-                  />
+                  {renderItem(
+                    'all-results',
+                    `/search?${new URLSearchParams({ q: debouncedQuery }).toString()}`,
+                    '查看全部搜索结果',
+                    Search,
+                    null,
+                    [debouncedQuery],
+                  )}
                 </CommandGroup>
               </>
-            ) : null}
+            )}
             {groups.map((group) => (
               <CommandGroup key={group.label}>
                 <CommandGroupLabel className={LABEL_CLS}>{group.label}</CommandGroupLabel>
-                {group.items.map((item) => (
-                  <PaletteItem key={item.to} value={item.to} label={item.label} icon={item.icon} />
-                ))}
+                {group.items.map((item) => renderItem(item.to, item.to, item.label, item.icon))}
               </CommandGroup>
             ))}
           </CommandList>

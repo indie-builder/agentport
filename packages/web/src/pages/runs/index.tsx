@@ -6,15 +6,17 @@ import {
 } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
+import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { Download, EllipsisVertical, RefreshCw } from 'lucide-react';
-import { useCallback, useMemo, useRef, useState } from 'react';
-import { CursorListFooter } from '../../components/cursor-list-footer.js';
-import { DataTable } from '../../components/data-table.js';
+import { type ReactNode, useCallback, useMemo, useRef, useState } from 'react';
+import type { DataColumn } from '../../components/data-table.js';
 import { FilterPopover } from '../../components/filter-popover.js';
 import { FilterSelect } from '../../components/filter-select.js';
-import { ListStateBoundary } from '../../components/list-scaffold.js';
+import { EntityCard, DataView as ListDataView } from '../../components/list-scaffold.js';
 import { Page, PageBody, PageHeader, PageToolbar, PageTopbar } from '../../components/page.js';
-import { ActiveFilterChips, type EmptyFilterChip, ErrorState } from '../../components/states.js';
+import { RecordRows } from '../../components/record-rows.js';
+import { RunStatusBadge } from '../../components/run/run-status-badge.js';
+import { ActiveFilterChips, ErrorState } from '../../components/states.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
 import {
   DropdownMenu,
@@ -25,21 +27,166 @@ import {
 } from '../../components/ui/dropdown-menu.js';
 import { type ListView, ViewToggle } from '../../components/view-toggle.js';
 import { can } from '../../lib/access.js';
-import { api, type RunStatus } from '../../lib/api.js';
+import { api, type RunListItem, type RunStatus } from '../../lib/api.js';
 import { downloadBlob, downloadJson } from '../../lib/browser-files.js';
+import { cn } from '../../lib/cn.js';
 import { toCsv } from '../../lib/csv.js';
 import {
+  formatCost,
   formatDateTime,
+  formatDuration,
+  formatRelative,
+  formatTokens,
   runStatusLabel,
   runTriggerLabel,
   shortId,
   timeRangeOptions,
 } from '../../lib/format.js';
 import { meQuery, useAgents, useRuns } from '../../lib/queries.js';
+import { buildFilterChips, patchSearch, type SearchPatch } from '../../lib/search.js';
+import { col } from '../../lib/table-columns.js';
 import { toastError } from '../../lib/toast.js';
-import { RunCard } from './run-card.js';
-import { createRunColumns } from './run-columns.js';
-import { RunPreviewSheet } from './run-preview-sheet.js';
+import { RunPreviewSheet } from './run-panels.js';
+
+const numCol = (
+  id: string,
+  header: string,
+  width: string,
+  sortValue: (r: RunListItem) => number | null,
+  cell: (r: RunListItem) => ReactNode,
+  hiddenByDefault = false,
+): DataColumn<RunListItem> => ({
+  id,
+  header,
+  numeric: true,
+  width,
+  hiddenByDefault,
+  sortValue,
+  cell,
+});
+
+function ExpandableError({ error }: { error: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="flex min-w-0 items-baseline gap-2">
+      <span
+        className={cn(
+          'min-w-0 text-danger',
+          open
+            ? 'whitespace-normal break-words'
+            : 'overflow-hidden text-ellipsis whitespace-nowrap',
+        )}
+        title={open ? undefined : error}
+      >
+        {error}
+      </span>
+      <ButtonPrimitive
+        aria-expanded={open}
+        onClick={(e) => {
+          e.stopPropagation();
+          setOpen((v) => !v);
+        }}
+        className="shrink-0 text-xs text-muted-foreground underline underline-offset-2 hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        {open ? '收起' : '展开全文'}
+      </ButtonPrimitive>
+    </div>
+  );
+}
+
+function RunCard({
+  run,
+  onPreview,
+}: {
+  run: RunListItem;
+  onPreview: (runId: string, trigger: HTMLElement) => void;
+}) {
+  const backTo = useLocation().href;
+  const agentName = run.agentName ?? '已删除的专家';
+  const detailLink = { to: '/runs/$runId' as const, params: { runId: run.id }, search: { backTo } };
+  const hasTokens = run.inputTokens != null || run.outputTokens != null;
+  return (
+    <EntityCard
+      titleAttr={agentName}
+      title={
+        <h2 className="min-w-0">
+          <Link {...detailLink} className="block truncate hover:underline">
+            {run.agentName ?? <span className="text-muted-foreground">已删除的专家</span>}
+          </Link>
+        </h2>
+      }
+      badge={<RunStatusBadge status={run.status} />}
+      footer={
+        <div className="flex w-full items-center justify-between gap-2">
+          <span className="flex min-w-0 items-baseline gap-1.5">
+            <span className="shrink-0 text-xs text-muted-foreground">运行 ID</span>
+            <code
+              className="min-w-0 truncate font-mono text-xs text-muted-foreground"
+              title={run.id}
+            >
+              {shortId(run.id)}
+            </code>
+          </span>
+          <div className="-me-2.5 flex shrink-0 items-center gap-1">
+            <Button
+              variant="ghost"
+              size="sm"
+              aria-label={`速览运行 ${shortId(run.id)}`}
+              onClick={(e) => onPreview(run.id, e.currentTarget)}
+            >
+              速览
+            </Button>
+            <Link
+              {...detailLink}
+              data-variant="ghost"
+              data-size="sm"
+              aria-label={`查看 ${agentName} 运行 ${shortId(run.id)} 详情`}
+              className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'shrink-0')}
+            >
+              查看详情
+            </Link>
+          </div>
+        </div>
+      }
+    >
+      <RecordRows
+        rows={[
+          {
+            label: '开始',
+            value: (
+              <span title={formatDateTime(run.startedAt)}>
+                {formatRelative(run.startedAt)}
+                {run.latencyMs != null ? ` · ${formatDuration(run.latencyMs)}` : ''}
+              </span>
+            ),
+          },
+          {
+            label: '成本 / 轮次',
+            ...(hasTokens
+              ? { title: `输入 ${run.inputTokens ?? '—'} / 输出 ${run.outputTokens ?? '—'}` }
+              : {}),
+            value: `${formatCost(run.costUsd)}${run.turns != null ? ` · ${run.turns} 轮` : ''}`,
+          },
+          ...(hasTokens
+            ? [
+                {
+                  label: 'Tokens',
+                  mono: true,
+                  value: `${formatTokens(run.inputTokens)} / ${formatTokens(run.outputTokens)}`,
+                },
+              ]
+            : []),
+        ]}
+      />
+      {run.error ? (
+        <div className="flex min-w-0 flex-col gap-0.5 text-xs">
+          <span className="text-xs text-muted-foreground">错误</span>
+          <ExpandableError error={run.error} />
+        </div>
+      ) : null}
+    </EntityCard>
+  );
+}
 
 export function RunsPage() {
   const navigate = useNavigate();
@@ -59,19 +206,13 @@ export function RunsPage() {
   const searchRef = useRef(search);
   searchRef.current = search;
 
-  const setFilter = (patch: {
-    agent?: string | undefined;
-    status?: RunStatus | undefined;
-    trigger?: RunTrigger | undefined;
-    range?: '7' | '30' | '90' | undefined;
-  }): void => {
-    void navigate({ to: '/runs', search: { ...search, ...patch } });
-  };
-  const clearAllFilters = (): void =>
+  const setFilter = (patch: SearchPatch<typeof search>) =>
+    void navigate({ to: '/runs', search: patchSearch(search, patch) });
+  const clearAllFilters = () =>
     setFilter({ agent: undefined, status: undefined, trigger: undefined, range: undefined });
-  const openPreview = useCallback(
-    (runId: string, triggerElement: HTMLElement): void => {
-      previewTriggerRef.current = triggerElement;
+  const setPreview = useCallback(
+    (runId: string | undefined, el?: HTMLElement) => {
+      if (el) previewTriggerRef.current = el;
       void navigate({
         to: '/runs',
         search: { ...searchRef.current, preview: runId },
@@ -80,14 +221,95 @@ export function RunsPage() {
     },
     [navigate],
   );
-  const closePreview = useCallback((): void => {
-    void navigate({
-      to: '/runs',
-      search: { ...searchRef.current, preview: undefined },
-      replace: true,
-    });
-  }, [navigate]);
-  const columns = useMemo(() => createRunColumns(openPreview), [openPreview]);
+  const openPreview = useCallback(
+    (id: string, el: HTMLElement) => setPreview(id, el),
+    [setPreview],
+  );
+
+  const columns = useMemo<DataColumn<RunListItem>[]>(
+    () => [
+      col.mono('id', '运行 ID', (r) => r.id, { locked: true, width: '148px', format: shortId }),
+      col.text('agent', '专家', (r) => r.agentName, {
+        locked: true,
+        width: 'minmax(140px,1fr)',
+        fallback: '已删除的专家',
+      }),
+      {
+        id: 'status',
+        header: '状态',
+        width: '104px',
+        sortValue: (r) => r.status,
+        cell: (r) => <RunStatusBadge status={r.status} />,
+      },
+      col.date('startedAt', '开始', (r) => r.startedAt, { mode: 'relative', width: '96px' }),
+      numCol(
+        'latency',
+        '耗时',
+        '80px',
+        (r) => r.latencyMs ?? null,
+        (r) => formatDuration(r.latencyMs),
+      ),
+      numCol(
+        'cost',
+        '成本',
+        '80px',
+        (r) => (r.costUsd === null ? null : Number(r.costUsd)),
+        (r) => formatCost(r.costUsd),
+      ),
+      numCol(
+        'turns',
+        '轮次',
+        '64px',
+        (r) => r.turns ?? null,
+        (r) => r.turns ?? '—',
+        true,
+      ),
+      numCol(
+        'tokens',
+        'Tokens',
+        '104px',
+        (r) => (r.inputTokens ?? 0) + (r.outputTokens ?? 0),
+        (r) => (
+          <span title={`输入 ${r.inputTokens ?? '—'} / 输出 ${r.outputTokens ?? '—'}`}>
+            {formatTokens(r.inputTokens)} / {formatTokens(r.outputTokens)}
+          </span>
+        ),
+        true,
+      ),
+      col.text('trigger', '来源', (r) => (r.trigger ? runTriggerLabel[r.trigger] : null), {
+        hiddenByDefault: true,
+        width: '88px',
+      }),
+      {
+        id: 'error',
+        header: '错误',
+        width: 'minmax(140px,1fr)',
+        cell: (r) =>
+          r.error ? (
+            <ExpandableError error={r.error} />
+          ) : (
+            <span className="text-muted-foreground">—</span>
+          ),
+      },
+      col.actions(
+        (r) => (
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-label={`速览运行 ${shortId(r.id)}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              openPreview(r.id, e.currentTarget);
+            }}
+          >
+            速览
+          </Button>
+        ),
+        { width: '72px' },
+      ),
+    ],
+    [openPreview],
+  );
 
   const filterParams = {
     ...(agentId ? { agentId } : {}),
@@ -98,7 +320,7 @@ export function RunsPage() {
   const runs = useRuns(filterParams);
   const [exportFormat, setExportFormat] = useState<'json' | 'csv' | null>(null);
 
-  const exportAs = async (format: 'json' | 'csv'): Promise<void> => {
+  const exportAs = async (format: 'json' | 'csv') => {
     setExportFormat(format);
     try {
       const data = await api.exportRuns(filterParams);
@@ -107,16 +329,16 @@ export function RunsPage() {
       } else {
         const csv = toCsv(
           ['运行ID', '专家', '状态', '来源', '时间', '耗时ms', '成本USD', '输入Token', '输出Token'],
-          data.items.map((run) => [
-            run.id,
-            run.agentName ?? '已删除的专家',
-            runStatusLabel[run.status],
-            run.trigger ? runTriggerLabel[run.trigger] : '',
-            formatDateTime(run.startedAt),
-            run.latencyMs ?? '',
-            run.costUsd ?? '',
-            run.inputTokens,
-            run.outputTokens,
+          data.items.map((r) => [
+            r.id,
+            r.agentName ?? '已删除的专家',
+            runStatusLabel[r.status],
+            r.trigger ? runTriggerLabel[r.trigger] : '',
+            formatDateTime(r.startedAt),
+            r.latencyMs ?? '',
+            r.costUsd ?? '',
+            r.inputTokens,
+            r.outputTokens,
           ]),
         );
         downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), 'runs.csv');
@@ -131,64 +353,79 @@ export function RunsPage() {
   const items = runs.data?.pages.flatMap((page) => page.items) ?? [];
   const firstLoadFailed = runs.isError && runs.data === undefined;
   const empty = !runs.isPending && !firstLoadFailed && items.length === 0;
-  const filtered = Boolean(agentId || status || trigger || range !== 'all');
-  const activeFilterCount =
-    (agentId ? 1 : 0) + (status ? 1 : 0) + (trigger ? 1 : 0) + (range !== 'all' ? 1 : 0);
+  const activeFilters = buildFilterChips([
+    agentId
+      ? {
+          key: 'agent',
+          label: '专家',
+          value: agents.data?.find((a) => a.id === agentId)?.name ?? agentId,
+          onRemove: () => setFilter({ agent: undefined }),
+        }
+      : null,
+    status
+      ? {
+          key: 'status',
+          label: '状态',
+          value: runStatusLabel[status],
+          onRemove: () => setFilter({ status: undefined }),
+        }
+      : null,
+    trigger
+      ? {
+          key: 'trigger',
+          label: '触发',
+          value: runTriggerLabel[trigger],
+          onRemove: () => setFilter({ trigger: undefined }),
+        }
+      : null,
+    range !== 'all'
+      ? {
+          key: 'range',
+          label: '时间范围',
+          value: timeRangeOptions.find((o) => o.value === range)?.label ?? range,
+          onRemove: () => setFilter({ range: undefined }),
+        }
+      : null,
+  ]);
+  const activeFilterCount = activeFilters.length;
 
-  const activeFilters: EmptyFilterChip[] = [
-    ...(agentId
-      ? [
-          {
-            key: 'agent',
-            label: '专家',
-            value: agents.data?.find((agent) => agent.id === agentId)?.name ?? agentId,
-            onRemove: () => setFilter({ agent: undefined }),
-          },
-        ]
-      : []),
-    ...(status
-      ? [
-          {
-            key: 'status',
-            label: '状态',
-            value: runStatusLabel[status],
-            onRemove: () => setFilter({ status: undefined }),
-          },
-        ]
-      : []),
-    ...(trigger
-      ? [
-          {
-            key: 'trigger',
-            label: '触发',
-            value: runTriggerLabel[trigger],
-            onRemove: () => setFilter({ trigger: undefined }),
-          },
-        ]
-      : []),
-    ...(range !== 'all'
-      ? [
-          {
-            key: 'range',
-            label: '时间范围',
-            value: timeRangeOptions.find((option) => option.value === range)?.label ?? range,
-            onRemove: () => setFilter({ range: undefined }),
-          },
-        ]
-      : []),
-  ];
-
-  const agentOptions = [
-    { value: '', label: '全部专家' },
-    ...(agents.data ?? []).map((agent) => ({ value: agent.id, label: agent.name })),
-  ];
-  const statusOptions = [
-    { value: '', label: '全部状态' },
-    ...runStatusSchema.options.map((value) => ({ value, label: runStatusLabel[value] })),
-  ];
-  const triggerOptions = [
-    { value: '', label: '全部触发' },
-    ...runTriggerSchema.options.map((value) => ({ value, label: runTriggerLabel[value] })),
+  const filterSelects = [
+    {
+      label: '按专家筛选',
+      value: agentId,
+      options: [
+        { value: '', label: '全部专家' },
+        ...(agents.data ?? []).map((a) => ({ value: a.id, label: a.name })),
+      ],
+      onChange: (next: string) => setFilter({ agent: next || undefined }),
+    },
+    {
+      label: '按状态筛选',
+      value: status,
+      options: [
+        { value: '', label: '全部状态' },
+        ...runStatusSchema.options.map((v) => ({ value: v, label: runStatusLabel[v] })),
+      ],
+      onChange: (next: string) =>
+        setFilter({ status: (next || undefined) as RunStatus | undefined }),
+    },
+    {
+      label: '按触发筛选',
+      value: trigger,
+      options: [
+        { value: '', label: '全部触发' },
+        ...runTriggerSchema.options.map((v) => ({ value: v, label: runTriggerLabel[v] })),
+      ],
+      onChange: (next: string) =>
+        setFilter({ trigger: (next || undefined) as RunTrigger | undefined }),
+    },
+    {
+      label: '按时间范围过滤',
+      value: range,
+      options: timeRangeOptions,
+      onChange: (next: string) =>
+        setFilter({ range: next === 'all' ? undefined : (next as '7' | '30' | '90') }),
+    },
   ];
 
   return (
@@ -196,7 +433,7 @@ export function RunsPage() {
       <PageTopbar>
         <PageHeader
           title="运行"
-          description={`${filtered ? '符合筛选条件的运行' : '全部运行'} · 排序仅作用于当前显示`}
+          description={`${activeFilterCount > 0 ? '符合筛选条件的运行' : '全部运行'} · 排序仅作用于当前显示`}
           actions={
             <>
               <Button onClick={() => void runs.refetch()} disabled={runs.isFetching}>
@@ -218,22 +455,22 @@ export function RunsPage() {
                   />
                   <DropdownMenuContent align="end" sideOffset={4} className="w-48">
                     <DropdownMenuGroup>
-                      <DropdownMenuItem
-                        disabled={exportFormat === 'json'}
-                        aria-busy={exportFormat === 'json'}
-                        onSelect={() => void exportAs('json')}
-                      >
-                        <Download aria-hidden="true" />
-                        {exportFormat === 'json' ? '导出中…' : '导出运行 (JSON)'}
-                      </DropdownMenuItem>
-                      <DropdownMenuItem
-                        disabled={exportFormat === 'csv'}
-                        aria-busy={exportFormat === 'csv'}
-                        onSelect={() => void exportAs('csv')}
-                      >
-                        <Download aria-hidden="true" />
-                        {exportFormat === 'csv' ? '导出中…' : '导出 CSV'}
-                      </DropdownMenuItem>
+                      {(
+                        [
+                          ['json', '导出运行 (JSON)'],
+                          ['csv', '导出 CSV'],
+                        ] as const
+                      ).map(([fmt, label]) => (
+                        <DropdownMenuItem
+                          key={fmt}
+                          disabled={exportFormat === fmt}
+                          aria-busy={exportFormat === fmt}
+                          onSelect={() => void exportAs(fmt)}
+                        >
+                          <Download aria-hidden="true" />
+                          {exportFormat === fmt ? '导出中…' : label}
+                        </DropdownMenuItem>
+                      ))}
                     </DropdownMenuGroup>
                   </DropdownMenuContent>
                 </DropdownMenu>
@@ -244,56 +481,28 @@ export function RunsPage() {
 
         <PageToolbar>
           <FilterPopover activeCount={activeFilterCount}>
-            <FilterSelect
-              value={agentId}
-              onValueChange={(next) => setFilter({ agent: next || undefined })}
-              options={agentOptions}
-              label="按专家筛选"
-              className="w-full"
-            />
-            <FilterSelect
-              value={status}
-              onValueChange={(next) =>
-                setFilter({ status: (next || undefined) as RunStatus | undefined })
-              }
-              options={statusOptions}
-              label="按状态筛选"
-              className="w-full"
-            />
-            <FilterSelect
-              value={trigger}
-              onValueChange={(next) =>
-                setFilter({ trigger: (next || undefined) as RunTrigger | undefined })
-              }
-              options={triggerOptions}
-              label="按触发筛选"
-              className="w-full"
-            />
-            <FilterSelect
-              value={range}
-              onValueChange={(next) =>
-                setFilter({ range: next === 'all' ? undefined : (next as '7' | '30' | '90') })
-              }
-              options={timeRangeOptions}
-              label="按时间范围过滤"
-              className="w-full"
-            />
+            {filterSelects.map((f) => (
+              <FilterSelect
+                key={f.label}
+                value={f.value}
+                onValueChange={f.onChange}
+                options={f.options}
+                label={f.label}
+                className="w-full"
+              />
+            ))}
           </FilterPopover>
           {!empty && activeFilters.length > 0 ? (
             <ActiveFilterChips filters={activeFilters} onClearAll={clearAllFilters} />
           ) : null}
-          <span className="sr-only">
-            {`时间范围：${timeRangeOptions.find((option) => option.value === range)?.label ?? '全部时间'}`}
-          </span>
+          <span className="sr-only">{`时间范围：${timeRangeOptions.find((o) => o.value === range)?.label ?? '全部时间'}`}</span>
           <div className="ml-auto flex min-w-0 flex-wrap items-center gap-3">
             <span role="status" className="text-xs text-muted-foreground">
               {runs.isPending
                 ? '加载中…'
                 : firstLoadFailed
                   ? '数量不可用'
-                  : runs.hasNextPage
-                    ? `已加载 ${items.length} 条运行`
-                    : `共 ${items.length} 条运行`}
+                  : `${runs.hasNextPage ? '已加载' : '共'} ${items.length} 条运行`}
             </span>
             <ViewToggle
               value={view}
@@ -309,17 +518,25 @@ export function RunsPage() {
         {agents.isError ? (
           <ErrorState error={agents.error} onRetry={() => void agents.refetch()} />
         ) : null}
-
-        <ListStateBoundary
+        <ListDataView
+          view={view}
+          items={items}
+          itemKey={(run) => run.id}
+          rowLabel={(run) =>
+            `${run.agentName ?? '已删除的专家'} · ${formatDateTime(run.startedAt)} · ${shortId(run.id)}`
+          }
+          label="运行列表"
+          hideRowCount
+          storageKey="pace.runs.columns-v2"
+          initialSorting={[{ id: 'startedAt', desc: true }]}
           isLoading={runs.isPending}
           error={firstLoadFailed ? runs.error : undefined}
           refreshError={!firstLoadFailed && runs.isError ? runs.error : undefined}
           refreshErrorTitle="刷新失败，保留上次运行记录"
           onRetry={() => void runs.refetch()}
           loadingRows={3}
-          loadingLayout={view === 'cards' ? 'cards' : 'rows'}
           isEmpty={empty}
-          isFiltered={filtered}
+          isFiltered={activeFilterCount > 0}
           activeFilters={activeFilters}
           onClearFilters={clearAllFilters}
           filteredEmpty={{ title: '没有匹配的运行记录' }}
@@ -334,48 +551,21 @@ export function RunsPage() {
               </Link>
             ),
           }}
-        >
-          {view === 'cards' ? (
-            <ul
-              aria-label="运行列表"
-              className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 pt-2"
-            >
-              {items.map((run) => (
-                <li key={run.id} className="min-w-0">
-                  <RunCard run={run} onPreview={openPreview} />
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <DataTable
-              rows={items}
-              columns={columns}
-              rowKey={(run) => run.id}
-              rowLabel={(run) =>
-                `${run.agentName ?? '已删除的专家'} · ${formatDateTime(run.startedAt)} · ${shortId(run.id)}`
-              }
-              label="运行列表"
-              loading={runs.isPending}
-              hideRowCount
-              storageKey="pace.runs.columns-v2"
-              initialSorting={[{ id: 'startedAt', desc: true }]}
-              empty="没有匹配的运行"
-              onRowClick={(run) =>
-                void navigate({
-                  to: '/runs/$runId',
-                  params: { runId: run.id },
-                  search: { backTo: location.href },
-                })
-              }
-            />
-          )}
-        </ListStateBoundary>
-
-        <CursorListFooter
-          className="pt-2"
-          query={runs}
-          errorVariant="note"
-          errorTitle="更多运行没有加载出来"
+          columns={columns}
+          onRowClick={(run) =>
+            void navigate({
+              to: '/runs/$runId',
+              params: { runId: run.id },
+              search: { backTo: location.href },
+            })
+          }
+          pagination={{
+            className: 'pt-2',
+            query: runs,
+            errorVariant: 'note',
+            errorTitle: '更多运行没有加载出来',
+          }}
+          renderCard={(run) => <RunCard run={run} onPreview={openPreview} />}
         />
       </PageBody>
 
@@ -385,7 +575,7 @@ export function RunsPage() {
           runId={previewId}
           fallback={items.find((item) => item.id === previewId)}
           backTo={location.href}
-          onClose={closePreview}
+          onClose={() => setPreview(undefined)}
           finalFocus={() =>
             previewTriggerRef.current?.isConnected ? previewTriggerRef.current : null
           }

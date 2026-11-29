@@ -1,4 +1,9 @@
-import type { KnowledgeSourceInput } from '@agentport/shared';
+import {
+  type KnowledgeSourceInput,
+  knowledgeSourceConfigTypeSchema,
+  knowledgeSourceRangeKindSchema,
+  knowledgeSourceStatusSchema,
+} from '@agentport/shared';
 import {
   BookMarked,
   BookOpen,
@@ -13,6 +18,7 @@ import {
   NotebookText,
   Rss,
 } from 'lucide-react';
+import { z } from 'zod';
 import type { KnowledgeSource } from '../../../lib/api.js';
 
 export type RangeKind = KnowledgeSourceInput['ranges'][number]['kind'];
@@ -20,37 +26,6 @@ export type RangeDraft = Omit<KnowledgeSourceInput['ranges'][number], 'kind'> & 
   clientId: string;
   kind: RangeKind;
 };
-
-export const rangeKindLabel: Record<RangeKind, string> = {
-  wiki_space: '知识空间',
-  wiki_node: '知识节点',
-  drive_folder: '云盘目录',
-  gitlab_project: 'GitLab 项目',
-  github_repo: '仓库',
-  feed: 'Feed',
-  notion_page: '页面',
-  notion_database: '数据库',
-  notion_data_source: '数据源',
-  confluence_space: '空间',
-  confluence_page: '页面',
-  yuque_repo: '知识库',
-  dingtalk_workspace: '知识空间',
-  dingtalk_node: '节点',
-  ima_kb: '知识库',
-  seafile_repo: '知识库',
-  nextcloud_path: '目录',
-};
-
-export function toRangeInput({ clientId: _clientId, ...range }: RangeDraft) {
-  const paths =
-    range.kind === 'seafile_repo'
-      ? range.paths.some((p) => p.trim() === '/')
-        ? []
-        : range.paths.map((p) => p.trim().replace(/^\/+|\/+$/g, ''))
-      : range.paths;
-  return { ...range, externalId: range.externalId.trim(), paths };
-}
-
 export type SourceType = KnowledgeSourceInput['type'];
 export type AuthMode = 'cloud_basic' | 'cloud_scoped' | 'dc_pat';
 export type SourceFieldKey =
@@ -106,12 +81,41 @@ export type SourceAdapter = {
   ) => Record<string, unknown>;
 };
 
+export const RANGE_META: Record<RangeKind, { label: string; external: string }> = {
+  wiki_space: { label: '知识空间', external: '空间 ID' },
+  wiki_node: { label: '知识节点', external: '节点 Token' },
+  drive_folder: { label: '云盘目录', external: '目录 Token' },
+  gitlab_project: { label: 'GitLab 项目', external: 'Project ID' },
+  github_repo: { label: '仓库', external: '仓库' },
+  feed: { label: 'Feed', external: 'Feed 地址' },
+  notion_page: { label: '页面', external: '页面 UUID' },
+  notion_database: { label: '数据库', external: '数据库 UUID' },
+  notion_data_source: { label: '数据源', external: '数据源 UUID' },
+  confluence_space: { label: '空间', external: '空间 ID' },
+  confluence_page: { label: '页面', external: '页面 ID' },
+  yuque_repo: { label: '知识库', external: '知识库 ID' },
+  dingtalk_workspace: { label: '知识空间', external: '知识空间 ID' },
+  dingtalk_node: { label: '节点', external: '节点 ID' },
+  ima_kb: { label: '知识库', external: '知识库 ID' },
+  seafile_repo: { label: '知识库', external: '库 ID' },
+  nextcloud_path: { label: '目录', external: '目录路径' },
+};
+
+export function toRangeInput({ clientId: _clientId, ...range }: RangeDraft) {
+  const paths =
+    range.kind === 'seafile_repo'
+      ? range.paths.some((p) => p.trim() === '/')
+        ? []
+        : range.paths.map((p) => p.trim().replace(/^\/+|\/+$/g, ''))
+      : range.paths;
+  return { ...range, externalId: range.externalId.trim(), paths };
+}
+
 const f = (
   key: SourceFieldKey,
   label: string,
   opts?: Omit<SourceFieldSpec, 'key' | 'label'>,
 ): SourceFieldSpec => ({ key, label, ...opts });
-
 const feishuCommon = {
   credential: { key: 'appSecret' as const, label: 'App Secret' },
   fields: [
@@ -126,7 +130,6 @@ const feishuCommon = {
   requiredConfig: ['appId'] as SourceFieldKey[],
   optionalConfig: ['baseUrl'] as SourceFieldKey[],
 };
-
 const larkCommon = {
   credential: { key: 'appSecret' as const, label: 'App Secret' },
   fields: [f('appId', 'App ID', { identity: true })],
@@ -146,9 +149,9 @@ export const SOURCE_ADAPTERS: Record<SourceType, SourceAdapter> = {
     },
     fields: [f('baseUrl', 'API 地址', { placeholder: 'https://api.github.com', required: false })],
     rangeKinds: ['github_repo'],
-    buildConfig: ({ fields, syncDeletions }, normalized) => ({
+    buildConfig: ({ fields, syncDeletions }, norm) => ({
       ...(fields.baseUrl.trim() ? { baseUrl: fields.baseUrl.trim() } : {}),
-      projectId: normalized[0]?.externalId ?? '',
+      projectId: norm[0]?.externalId ?? '',
       syncDeletions,
     }),
   },
@@ -161,9 +164,9 @@ export const SOURCE_ADAPTERS: Record<SourceType, SourceAdapter> = {
       f('baseUrl', '实例 URL', { placeholder: 'https://gitlab.example.com', required: true }),
     ],
     rangeKinds: ['gitlab_project'],
-    buildConfig: ({ fields, ranges, syncDeletions }, normalized) => ({
+    buildConfig: ({ fields, ranges, syncDeletions }, norm) => ({
       ...(fields.baseUrl.trim() ? { baseUrl: fields.baseUrl.trim() } : {}),
-      projectId: normalized[0]?.externalId ?? '',
+      projectId: norm[0]?.externalId ?? '',
       ref: ranges.find((r) => r.ref)?.ref?.trim() ?? '',
       syncDeletions,
     }),
@@ -309,34 +312,30 @@ export function buildSourceConfig(
   const adapter = SOURCE_ADAPTERS[values.type];
   if (adapter.buildConfig) return adapter.buildConfig(values, normalized);
   const out: Record<string, unknown> = { syncDeletions: values.syncDeletions };
-  for (const key of adapter.requiredConfig ?? []) out[key] = values.fields[key].trim();
-  for (const key of adapter.optionalConfig ?? []) {
-    const val = values.fields[key].trim();
-    if (val) out[key] = val;
+  for (const k of adapter.requiredConfig ?? []) out[k] = values.fields[k].trim();
+  for (const k of adapter.optionalConfig ?? []) {
+    const val = values.fields[k].trim();
+    if (val) out[k] = val;
   }
   return out;
 }
 
 export const SOURCE_TYPES = Object.keys(SOURCE_ADAPTERS) as SourceType[];
-
-const UNKNOWN_PROVIDER = {
-  label: '未知来源',
-  description: '当前界面不支持这个来源类型',
-  icon: CircleHelp,
-};
-
-export const getSourceProvider = (type: SourceType) => SOURCE_ADAPTERS[type] ?? UNKNOWN_PROVIDER;
+export const getSourceProvider = (type: SourceType) =>
+  SOURCE_ADAPTERS[type] ?? {
+    label: '未知来源',
+    description: '当前界面不支持这个来源类型',
+    icon: CircleHelp,
+  };
 
 export const authModeOptions: Array<{ value: AuthMode; label: string }> = [
   { value: 'cloud_basic', label: 'Cloud Basic' },
   { value: 'cloud_scoped', label: 'Cloud Scoped' },
   { value: 'dc_pat', label: 'Data Center PAT' },
 ];
-
 export const isAuthMode = (v: unknown): v is AuthMode =>
   v === 'cloud_basic' || v === 'cloud_scoped' || v === 'dc_pat';
-
-export const FIELD_KEYS: SourceFieldKey[] = [
+const FIELD_KEYS: SourceFieldKey[] = [
   'appId',
   'baseUrl',
   'email',
@@ -345,7 +344,6 @@ export const FIELD_KEYS: SourceFieldKey[] = [
   'operatorUnionId',
   'clientId',
 ];
-
 export const emptySourceFields = Object.fromEntries(
   FIELD_KEYS.map((k) => [k, '']),
 ) as SourceFieldState;
@@ -354,17 +352,14 @@ export const resolveCredential = (type: SourceType, authMode: AuthMode): Credent
   const c = SOURCE_ADAPTERS[type]?.credential ?? null;
   return typeof c === 'function' ? c(authMode) : c;
 };
-
 export const visibleAdapterFields = (type: SourceType, authMode: AuthMode): SourceFieldSpec[] =>
   (SOURCE_ADAPTERS[type]?.fields ?? []).filter(
     (s) => s.visible === undefined || s.visible(authMode),
   );
-
 export const sourceFieldRequired = (spec: SourceFieldSpec, authMode: AuthMode) =>
   typeof spec.required === 'function' ? spec.required(authMode) : (spec.required ?? true);
-
 export const sourceFieldId = (key: SourceFieldKey) =>
-  `source-${key.replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
+  `source-${key.replace(/[A-Z]/g, (l) => `-${l.toLowerCase()}`)}`;
 
 export function sourceTargetSummary(source: KnowledgeSource): string {
   const summary = source.ranges
@@ -373,8 +368,124 @@ export function sourceTargetSummary(source: KnowledgeSource): string {
       if (kind === 'github_repo') return `${r.externalId}@${r.ref ?? '默认分支'}`;
       if (kind === 'gitlab_project') return r.ref ? `${r.externalId}@${r.ref}` : r.externalId;
       if (kind === 'seafile_repo') return `${r.externalId}:${r.paths.join(', ') || '/'}`;
-      return `${rangeKindLabel[kind]} ${r.externalId}`;
+      return `${RANGE_META[kind].label} ${r.externalId}`;
     })
     .join(' · ');
   return source.syncCron ? `${summary} · cron ${source.syncCron}` : summary;
+}
+
+function seafilePathIssue(paths: string[]): string | null {
+  if (paths.some((p) => p.trim() === '/')) return null;
+  if (paths.length === 0 || paths.some((p) => p.trim().replace(/^\/+|\/+$/g, '') === ''))
+    return '每个 Seafile 范围都需要目录根；全库请填 /';
+  if (paths.some((p) => /[\\\0]/.test(p) || p.split('/').some((seg) => seg === '..')))
+    return 'Seafile 路径不能包含反斜杠或 ..';
+  return null;
+}
+
+export const newRangeDraft = (kind: RangeKind): RangeDraft => ({
+  clientId: crypto.randomUUID(),
+  kind,
+  externalId: '',
+  ref: null,
+  paths: kind === 'seafile_repo' ? ['/'] : [],
+  enabled: true,
+});
+
+const str = z.string();
+const sourceFormBaseSchema = z.object({
+  type: knowledgeSourceConfigTypeSchema,
+  name: str,
+  secret: str,
+  fields: z.object({
+    appId: str,
+    baseUrl: str,
+    email: str,
+    cloudId: str,
+    username: str,
+    operatorUnionId: str,
+    clientId: str,
+  }),
+  authMode: z.enum(['cloud_basic', 'cloud_scoped', 'dc_pat']),
+  cron: str,
+  syncDeletions: z.boolean(),
+  status: knowledgeSourceStatusSchema,
+  ranges: z.array(
+    z.object({
+      clientId: str,
+      kind: knowledgeSourceRangeKindSchema,
+      externalId: str,
+      ref: str.nullable(),
+      paths: z.array(str),
+      enabled: z.boolean(),
+    }),
+  ),
+});
+
+export function createSourceFormSchema(editing: boolean, hasExistingSecret: boolean) {
+  return sourceFormBaseSchema.superRefine((values, ctx) => {
+    const add = (path: Array<string | number>, message: string) =>
+      ctx.addIssue({ code: 'custom', path, message });
+    if (values.name.trim() === '') add(['name'], '请填写来源名称');
+    const cred = resolveCredential(values.type, values.authMode);
+    if (cred !== null && !(editing && hasExistingSecret) && values.secret === '')
+      add(['secret'], `请填写 ${cred.label}`);
+    for (const spec of visibleAdapterFields(values.type, values.authMode)) {
+      if (sourceFieldRequired(spec, values.authMode) && values.fields[spec.key].trim() === '')
+        add(['fields', spec.key], `请填写 ${spec.label}`);
+    }
+    let rootMsg: string | null = values.ranges.length === 0 ? '至少需要一个范围' : null;
+    values.ranges.forEach((r, i) => {
+      const ext = r.externalId.trim();
+      if (ext === '') {
+        add(['ranges', i, 'externalId'], `请填写${RANGE_META[r.kind].external}`);
+        rootMsg ??= '每个范围都需要外部 ID';
+      }
+      // GitLab 的来源级 config.ref 由范围回填；空 ref 会静默改到默认分支。
+      if (values.type === 'gitlab' && !r.ref?.trim()) {
+        add(['ranges', i, 'ref'], '请填写 Ref');
+        rootMsg ??= '每个 GitLab 范围都需要 Ref';
+      }
+      if (values.type === 'seafile') {
+        const err = seafilePathIssue(r.paths);
+        if (err) {
+          add(['ranges', i, 'paths'], err);
+          rootMsg ??= err;
+        }
+      }
+    });
+    rootMsg ??=
+      values.type === 'yuque' && values.ranges.some((r) => !/^[1-9]\d*$/.test(r.externalId.trim()))
+        ? '语雀知识库 ID 需为正整数'
+        : values.type === 'nextcloud' &&
+            values.ranges.some((r) => !r.externalId.trim().startsWith('/'))
+          ? 'Nextcloud 目录路径需以 / 开头'
+          : !values.ranges.some((r) => r.enabled)
+            ? '至少需要一个启用的范围'
+            : null;
+    if (rootMsg) add(['ranges', 'root'], rootMsg);
+  });
+}
+
+export function createInitialSourceValues(source: KnowledgeSource | undefined): SourceFormValues {
+  const fields = Object.fromEntries(
+    FIELD_KEYS.map((k) => [k, typeof source?.config[k] === 'string' ? source.config[k] : '']),
+  ) as SourceFieldState;
+  return {
+    type: source ? source.type : 'feishu_wiki',
+    name: source?.name ?? '',
+    secret: '',
+    fields,
+    authMode: isAuthMode(source?.config.authMode) ? source.config.authMode : 'cloud_basic',
+    cron: source?.syncCron ?? '',
+    syncDeletions: source?.config.syncDeletions === true,
+    status: source?.status ?? 'active',
+    ranges: source
+      ? source.ranges.map(({ id, ...r }) => ({
+          ...r,
+          clientId: id,
+          paths: r.kind === 'seafile_repo' && r.paths.length === 0 ? ['/'] : r.paths,
+        }))
+      : [newRangeDraft(SOURCE_ADAPTERS.feishu_wiki.rangeKinds[0] as RangeKind)],
+  };
 }

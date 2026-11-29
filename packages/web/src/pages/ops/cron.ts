@@ -10,6 +10,7 @@ import {
 import { type InfiniteData, useQueryClient } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { z } from 'zod';
+import { useActionConfirm } from '../../components/list-scaffold.js';
 import { ApiError } from '../../lib/api.js';
 import { fieldErrors } from '../../lib/form.js';
 import { opsKeys, useCreateSchedule, useUpdateSchedule } from '../../lib/queries.js';
@@ -45,10 +46,10 @@ export const missedPolicyOptions = [
   { value: 'run_once', label: '补跑一次' },
 ] as const;
 
-function parseTime(value: string) {
+const parseTime = (value: string) => {
   const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value);
   return m ? { hours: Number(m[1]), minutes: Number(m[2]) } : null;
-}
+};
 
 function timeFromCronParts(minStr: string, hourStr: string) {
   const m = Number(minStr);
@@ -126,9 +127,8 @@ const scheduleFormSchema = z
     if (values.frequency !== 'custom') {
       if (!parseTime(values.time))
         ctx.addIssue({ code: 'custom', path: ['time'], message: '请选择时间' });
-      else if (values.frequency === 'weekly' && values.weekdays.length === 0) {
+      else if (values.frequency === 'weekly' && values.weekdays.length === 0)
         ctx.addIssue({ code: 'custom', path: ['weekdays'], message: '至少选择一天' });
-      }
     }
   });
 
@@ -179,61 +179,47 @@ function projectScheduleInput(values: ScheduleFormValues): ScheduleInput {
   };
 }
 
-export function buildTimeZoneChoices(tz: string) {
-  return tz && !knownTimeZones.has(tz)
-    ? [{ value: tz, label: tz }, ...timeZoneOptions]
-    : timeZoneOptions;
-}
+export const buildTimeZoneChoices = (tz: string) =>
+  tz && !knownTimeZones.has(tz) ? [{ value: tz, label: tz }, ...timeZoneOptions] : timeZoneOptions;
 
-export function buildScheduleAgentOptions(agents: AgentSummary[], schedule?: Schedule) {
-  return [
-    ...(schedule && !agents.some((a) => a.id === schedule.agentId)
-      ? [{ value: schedule.agentId, label: schedule.agentName ?? '已删除的专家' }]
-      : []),
-    ...agents.map((agent) => ({ value: agent.id, label: agent.name, agent })),
-  ];
-}
+export const buildScheduleAgentOptions = (agents: AgentSummary[], schedule?: Schedule) => [
+  ...(schedule && !agents.some((a) => a.id === schedule.agentId)
+    ? [{ value: schedule.agentId, label: schedule.agentName ?? '已删除的专家' }]
+    : []),
+  ...agents.map((agent) => ({ value: agent.id, label: agent.name, agent })),
+];
 
 export function useScheduleEditor(schedule: Schedule | undefined, onFinish: () => void) {
   const client = useQueryClient();
   const firstWeekly = useRef(true);
-  const [confirmReload, setConfirmReload] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [deleted, setDeleted] = useState(false);
-  const [reloading, setReloading] = useState(false);
-  const [reloadError, setReloadError] = useState<string | null>(null);
   const [baseline, setBaseline] = useState(schedule?.updatedAt);
   const form = useZodForm(scheduleFormSchema, {
     defaultValues: schedule ? draftFromSchedule(schedule) : emptyScheduleForm,
   });
   const create = useCreateSchedule();
   const update = useUpdateSchedule();
-  const pending = create.isPending || update.isPending || reloading;
 
-  const reload = async () => {
-    if (!schedule || pending) return;
-    setReloading(true);
-    try {
-      await client.refetchQueries({ queryKey: opsKeys.schedules }, { throwOnError: true });
-      const latest = client
-        .getQueryData<InfiniteData<CursorPage<Schedule>>>(opsKeys.schedules)
-        ?.pages.flatMap((page) => page.items)
-        .find((item) => item.id === schedule.id);
-      if (!latest) {
-        setDeleted(true);
-        throw new Error('该定时任务已被删除，当前草稿已保留；可另存为新建。');
-      }
-      form.reset(draftFromSchedule(latest));
-      firstWeekly.current = true;
-      setBaseline(latest.updatedAt);
-      setConflict(false);
-      setDeleted(false);
-      setConfirmReload(false);
-      setReloadError(null);
-    } finally {
-      setReloading(false);
+  const reloadConfirm = useActionConfirm<true>(async () => {
+    if (!schedule) return;
+    await client.refetchQueries({ queryKey: opsKeys.schedules }, { throwOnError: true });
+    const latest = client
+      .getQueryData<InfiniteData<CursorPage<Schedule>>>(opsKeys.schedules)
+      ?.pages.flatMap((page) => page.items)
+      .find((item) => item.id === schedule.id);
+    if (!latest) {
+      setDeleted(true);
+      throw new Error('该定时任务已被删除，当前草稿已保留；可另存为新建。');
     }
-  };
+    form.reset(draftFromSchedule(latest));
+    firstWeekly.current = true;
+    setBaseline(latest.updatedAt);
+    setConflict(false);
+    setDeleted(false);
+  });
+
+  const pending = create.isPending || update.isPending || reloadConfirm.pending;
 
   const changeFrequency = (next: ScheduleFrequency) => {
     const current = form.getValues('frequency');
@@ -321,11 +307,7 @@ export function useScheduleEditor(schedule: Schedule | undefined, onFinish: () =
     pending,
     conflict,
     deleted,
-    confirmReload,
-    setConfirmReload,
-    reloadError,
-    setReloadError,
-    reload,
+    reloadConfirm,
     changeFrequency,
     submit,
     saveAsNew,

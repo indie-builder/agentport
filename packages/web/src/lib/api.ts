@@ -1,15 +1,14 @@
-export * from './api/agents.js';
-export * from './api/audit.js';
-export * from './api/auth.js';
-export * from './api/channels.js';
-export * from './api/chat.js';
-export * from './api/client.js';
-export * from './api/data-domains.js';
-export * from './api/eval.js';
-export * from './api/health.js';
 export * from './api/knowledge.js';
-export * from './api/overview.js';
-export * from './api/plugins.js';
-export * from './api/runs.js';
-export * from './api/security.js';
-export * from './api/skills.js';
+export * from './api/platform.js';
+export * from './api/workspace.js';
+export { ApiError, describeError, errorMessage } from './orpc.js';
+
+import knowledge from './api/knowledge.js';
+import platform from './api/platform.js';
+import workspace from './api/workspace.js';
+
+export const api = {
+  ...workspace,
+  ...platform,
+  ...knowledge,
+};

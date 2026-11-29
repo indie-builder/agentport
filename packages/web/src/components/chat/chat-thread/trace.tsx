@@ -20,18 +20,15 @@ import {
   TraceLine,
   TraceTitle,
 } from '../../ui/trace.js';
-import { ApprovalCard } from './approval.js';
+import { ApprovalCard } from './run-widgets.js';
 
 const DataDomainResultView = lazy(() =>
-  import('./data-domain-result.js').then((module) => ({ default: module.DataDomainResultView })),
+  import('./data-domain-result.js').then((m) => ({ default: m.DataDomainResultView })),
 );
 
 export type ToolItem = Extract<ChatItem, { kind: 'tool' }>;
 export const NO_KIDS: ToolItem[] = [];
-
-export function isTool(item: ChatItem): item is ToolItem {
-  return item.kind === 'tool';
-}
+export const isTool = (item: ChatItem): item is ToolItem => item.kind === 'tool';
 
 export interface ToolRuntimeProps {
   approvalHosts: ReadonlyMap<string, ApprovalRequest>;
@@ -43,9 +40,8 @@ export interface ToolRuntimeProps {
   liveRunId: string | null;
 }
 
-function toolRunning(item: ToolItem): boolean {
-  return item.result === undefined && item.startedAt !== undefined && item.endedAt === undefined;
-}
+const toolRunning = (item: ToolItem) =>
+  item.result === undefined && item.startedAt !== undefined && item.endedAt === undefined;
 
 function toolNeedsAttention(
   item: ToolItem,
@@ -53,19 +49,22 @@ function toolNeedsAttention(
   approvalHosts: ReadonlyMap<string, ApprovalRequest>,
   questionsByToolUseId: ReadonlyMap<string, PublicRunQuestion> | undefined,
 ): boolean {
-  if (approvalHosts.has(item.toolUseId)) return true;
-  if ((questionsByToolUseId?.get(item.toolUseId) ?? item.question) !== undefined) return true;
+  if (
+    approvalHosts.has(item.toolUseId) ||
+    (questionsByToolUseId?.get(item.toolUseId) ?? item.question) !== undefined
+  )
+    return true;
   if (item.result === undefined ? !toolRunning(item) : toolFailed(item.result)) return true;
   return kids.some((kid) => toolNeedsAttention(kid, NO_KIDS, approvalHosts, questionsByToolUseId));
 }
 
-export function foldableToolRoots(
+export const foldableToolRoots = (
   items: ChatItem[],
   structure: ReturnType<typeof buildStructure>,
   approvalHosts: ReadonlyMap<string, ApprovalRequest>,
   questionsByToolUseId: ReadonlyMap<string, PublicRunQuestion> | undefined,
-): ToolItem[] {
-  return items.filter(
+): ToolItem[] =>
+  items.filter(
     (item): item is ToolItem =>
       item.kind === 'tool' &&
       !structure.root.has(item.toolUseId) &&
@@ -76,20 +75,15 @@ export function foldableToolRoots(
         questionsByToolUseId,
       ),
   );
-}
 
 export const TurnTrace = memo(function TurnTrace({
   roots,
   kids,
   live,
   ...runtime
-}: ToolRuntimeProps & {
-  roots: ToolItem[];
-  kids: ReadonlyMap<string, ToolItem[]>;
-  live: boolean;
-}) {
+}: ToolRuntimeProps & { roots: ToolItem[]; kids: ReadonlyMap<string, ToolItem[]>; live: boolean }) {
   const anyRunning = roots.some(
-    (root) => toolRunning(root) || (kids.get(root.toolUseId) ?? NO_KIDS).some(toolRunning),
+    (r) => toolRunning(r) || (kids.get(r.toolUseId) ?? NO_KIDS).some(toolRunning),
   );
   const [open, setOpen] = useState(live || anyRunning);
   useEffect(() => setOpen(live || anyRunning), [live, anyRunning]);
@@ -135,34 +129,28 @@ function ToolEntry({
   item,
   nested,
   childCount,
-  approvalHosts,
-  pending,
-  denying = null,
-  onApprove,
-  onDeny,
-  questionsByToolUseId,
-  liveRunId,
+  ...rt
 }: ToolRuntimeProps & { item: ToolItem; nested: boolean; childCount: number }) {
-  const approval = approvalHosts.get(item.toolUseId);
-  const question = questionsByToolUseId?.get(item.toolUseId) ?? item.question;
+  const approval = rt.approvalHosts.get(item.toolUseId);
+  const question = rt.questionsByToolUseId?.get(item.toolUseId) ?? item.question;
   return (
     <div className="flex flex-col gap-1.5">
       {question ? (
         <RunQuestionCard
           key={question.requestId}
           question={question}
-          live={liveRunId !== null && question.runId === liveRunId}
+          live={rt.liveRunId !== null && question.runId === rt.liveRunId}
         />
       ) : (
         <ToolRow item={item} nested={nested} childCount={childCount} />
       )}
-      {approval && onApprove ? (
+      {approval && rt.onApprove ? (
         <ApprovalCard
           item={approval}
-          pending={pending}
-          denying={denying}
-          onApprove={onApprove}
-          {...(onDeny ? { onDeny } : {})}
+          pending={rt.pending}
+          denying={rt.denying ?? null}
+          onApprove={rt.onApprove}
+          {...(rt.onDeny ? { onDeny: rt.onDeny } : {})}
         />
       ) : null}
     </div>
@@ -195,20 +183,18 @@ export const ToolGroup = memo(function ToolGroup({
   );
 });
 
-function approvalMatchesTool(item: ToolItem, approval: ApprovalRequest): boolean {
-  return approval.serverName
-    ? item.name === `mcp__${approval.serverName}__${approval.toolName}`
-    : item.name === approval.toolName || item.name.endsWith(`__${approval.toolName}`);
-}
-
 export function assignApprovals(
   turnTools: ToolItem[],
   approvalItems: ApprovalRequest[],
 ): Map<string, ApprovalRequest> {
   const hosts = new Map<string, ApprovalRequest>();
   for (const approval of approvalItems) {
-    const candidates = turnTools.filter((tool) => approvalMatchesTool(tool, approval));
-    const awaiting = candidates.filter((tool) => tool.result === undefined);
+    const candidates = turnTools.filter((item) =>
+      approval.serverName
+        ? item.name === `mcp__${approval.serverName}__${approval.toolName}`
+        : item.name === approval.toolName || item.name.endsWith(`__${approval.toolName}`),
+    );
+    const awaiting = candidates.filter((t) => t.result === undefined);
     const host =
       candidates.length === 1 ? candidates[0] : awaiting.length === 1 ? awaiting[0] : undefined;
     if (host) hosts.set(host.toolUseId, approval);
@@ -219,9 +205,7 @@ export function assignApprovals(
 export function stableTools(items: ChatItem[], previous: ToolItem[]): ToolItem[] {
   const tools = items.filter(isTool);
   if (tools.length !== previous.length) return tools;
-  for (let index = 0; index < tools.length; index += 1) {
-    if (tools[index] !== previous[index]) return tools;
-  }
+  for (let i = 0; i < tools.length; i += 1) if (tools[i] !== previous[i]) return tools;
   return previous;
 }
 
@@ -271,7 +255,6 @@ const ToolRow = memo(function ToolRow({
   const lineStatus = running ? 'running' : missing ? 'pending' : failed ? 'error' : undefined;
   const [open, setOpen] = useState(running);
   useEffect(() => setOpen(running), [running]);
-
   const duration =
     item.startedAt !== undefined && item.endedAt !== undefined
       ? item.endedAt - item.startedAt

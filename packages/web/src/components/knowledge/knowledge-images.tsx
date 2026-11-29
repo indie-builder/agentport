@@ -4,6 +4,7 @@ import { Image } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { formatRelative } from '../../lib/format.js';
 import { useKnowledgeImages } from '../../lib/queries.js';
+import { buildFilterChips } from '../../lib/search.js';
 import { useDebouncedValue } from '../../lib/use-debounced-value.js';
 import { CursorListFooter } from '../cursor-list-footer.js';
 import { FormDialog } from '../form-fields.js';
@@ -11,7 +12,46 @@ import { ListStateBoundary } from '../list-scaffold.js';
 import { PageToolbar } from '../page.js';
 import { SearchInput } from '../search-input.js';
 import { Button } from '../ui/button.js';
-import { KnowledgeImage } from './knowledge-hit-dialog.js';
+import { KnowledgeImage } from './knowledge-citations.js';
+import { connectedEl } from './knowledge-shared.js';
+
+const imagePageLabel = (a: KnowledgeImageAsset) => (a.page === null ? '' : ` 第 ${a.page} 页`);
+const imageAlt = (a: KnowledgeImageAsset) =>
+  a.caption ?? `${a.documentTitle}${imagePageLabel(a)} · ${a.name}`;
+
+function LazyKnowledgeImage({
+  versionId,
+  name,
+  alt,
+  className,
+}: {
+  versionId: string;
+  name: string;
+  alt: string;
+  className: string;
+}) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [near, setNear] = useState(false);
+
+  useEffect(() => {
+    const el = ref.current;
+    if (el === null) return;
+    const observer = new IntersectionObserver(
+      ([entry]) => setNear(entry?.isIntersecting === true),
+      { rootMargin: '200px 0px' },
+    );
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <span ref={ref} className="block h-full w-full">
+      {near ? (
+        <KnowledgeImage versionId={versionId} name={name} alt={alt} className={className} />
+      ) : null}
+    </span>
+  );
+}
 
 export function ImagesTab({
   baseId,
@@ -26,7 +66,7 @@ export function ImagesTab({
   const items = Array.from(
     new Map(
       (images.data?.pages.flatMap((page) => page.items) ?? []).map(
-        (asset) => [`${asset.versionId}:${asset.name}`, asset] as const,
+        (a) => [`${a.versionId}:${a.name}`, a] as const,
       ),
     ).values(),
   );
@@ -61,11 +101,14 @@ export function ImagesTab({
         loadingRows={8}
         isEmpty={images.isSuccess && items.length === 0}
         isFiltered={settledQuery !== ''}
-        activeFilters={
-          settledQuery === ''
-            ? undefined
-            : [{ key: 'q', label: '关键词', value: settledQuery, onRemove: () => setQuery('') }]
-        }
+        activeFilters={buildFilterChips([
+          settledQuery !== '' && {
+            key: 'q',
+            label: '关键词',
+            value: settledQuery,
+            onRemove: () => setQuery(''),
+          },
+        ])}
         empty={{
           icon: <Image aria-hidden="true" />,
           title: '还没有可浏览的图片',
@@ -110,8 +153,8 @@ export function ImagesTab({
                 </div>
                 <ButtonPrimitive
                   aria-label={`查看 ${asset.documentTitle}${imagePageLabel(asset)} 的图片：${asset.name}`}
-                  onClick={(event) => {
-                    setTrigger(event.currentTarget);
+                  onClick={(e) => {
+                    setTrigger(e.currentTarget);
                     setActive(asset);
                   }}
                   className="absolute inset-0 rounded-card focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset focus-visible:outline-none"
@@ -130,115 +173,51 @@ export function ImagesTab({
       />
 
       {active === null ? null : (
-        <ImageDialog
-          asset={active}
+        <FormDialog
+          title={active.documentTitle}
+          size="xl"
+          readOnly
+          finalFocus={() => connectedEl(trigger)}
           onClose={() => setActive(null)}
-          finalFocus={() => (trigger?.isConnected ? trigger : null)}
-          {...(onOpenDocument === undefined ? {} : { onOpenDocument })}
-        />
+          footer={
+            onOpenDocument === undefined
+              ? null
+              : (controls) => (
+                  <div className="flex justify-end">
+                    <Button
+                      onClick={() => {
+                        controls.finish();
+                        onOpenDocument(active.documentId);
+                      }}
+                    >
+                      查看文档
+                    </Button>
+                  </div>
+                )
+          }
+        >
+          <KnowledgeImage
+            versionId={active.versionId}
+            name={active.name}
+            alt={imageAlt(active)}
+            className="max-h-[60vh] w-full rounded-card border border-line object-contain"
+          />
+          <div className="flex min-w-0 flex-wrap items-center gap-3 text-xs text-muted-foreground">
+            {active.page === null ? null : <span>第 {active.page} 页</span>}
+            <span>{active.mimeType}</span>
+            <span>{formatRelative(active.createdAt)}</span>
+          </div>
+          {active.caption === null ? null : <p className="text-sm text-fg">{active.caption}</p>}
+          {active.ocrText === null ? null : (
+            <div className="flex min-w-0 flex-col gap-1">
+              <span className="text-xs font-medium text-fg">OCR 文本</span>
+              <p className="max-h-48 overflow-y-auto break-words whitespace-pre-wrap text-sm text-muted-foreground">
+                {active.ocrText}
+              </p>
+            </div>
+          )}
+        </FormDialog>
       )}
     </div>
-  );
-}
-
-function imagePageLabel(asset: KnowledgeImageAsset): string {
-  return asset.page === null ? '' : ` 第 ${asset.page} 页`;
-}
-
-function imageAlt(asset: KnowledgeImageAsset): string {
-  if (asset.caption) return asset.caption;
-  return `${asset.documentTitle}${imagePageLabel(asset)} · ${asset.name}`;
-}
-
-function LazyKnowledgeImage({
-  versionId,
-  name,
-  alt,
-  className,
-}: {
-  versionId: string;
-  name: string;
-  alt: string;
-  className: string;
-}) {
-  const ref = useRef<HTMLSpanElement>(null);
-  const [near, setNear] = useState(false);
-
-  useEffect(() => {
-    const element = ref.current;
-    if (element === null) return;
-    const observer = new IntersectionObserver(
-      ([entry]) => setNear(entry?.isIntersecting === true),
-      { rootMargin: '200px 0px' },
-    );
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
-
-  return (
-    <span ref={ref} className="block h-full w-full">
-      {near ? (
-        <KnowledgeImage versionId={versionId} name={name} alt={alt} className={className} />
-      ) : null}
-    </span>
-  );
-}
-
-function ImageDialog({
-  asset,
-  onClose,
-  onOpenDocument,
-  finalFocus,
-}: {
-  asset: KnowledgeImageAsset;
-  onClose: () => void;
-  onOpenDocument?: (documentId: string) => void;
-  finalFocus: () => HTMLElement | null;
-}) {
-  return (
-    <FormDialog
-      title={asset.documentTitle}
-      size="xl"
-      readOnly
-      finalFocus={finalFocus}
-      onClose={onClose}
-      footer={
-        onOpenDocument === undefined
-          ? null
-          : (controls) => (
-              <div className="flex justify-end">
-                <Button
-                  onClick={() => {
-                    controls.finish();
-                    onOpenDocument(asset.documentId);
-                  }}
-                >
-                  查看文档
-                </Button>
-              </div>
-            )
-      }
-    >
-      <KnowledgeImage
-        versionId={asset.versionId}
-        name={asset.name}
-        alt={imageAlt(asset)}
-        className="max-h-[60vh] w-full rounded-card border border-line object-contain"
-      />
-      <div className="flex min-w-0 flex-wrap items-center gap-3 text-xs text-muted-foreground">
-        {asset.page === null ? null : <span>第 {asset.page} 页</span>}
-        <span>{asset.mimeType}</span>
-        <span>{formatRelative(asset.createdAt)}</span>
-      </div>
-      {asset.caption === null ? null : <p className="text-sm text-fg">{asset.caption}</p>}
-      {asset.ocrText === null ? null : (
-        <div className="flex min-w-0 flex-col gap-1">
-          <span className="text-xs font-medium text-fg">OCR 文本</span>
-          <p className="max-h-48 overflow-y-auto break-words whitespace-pre-wrap text-sm text-muted-foreground">
-            {asset.ocrText}
-          </p>
-        </div>
-      )}
-    </FormDialog>
   );
 }

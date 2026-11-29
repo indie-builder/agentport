@@ -3,9 +3,13 @@ import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { EllipsisVertical, Pencil, Trash2 } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import { BackLink } from '../../components/back-link.js';
-import { ConfirmDialog } from '../../components/confirm-dialog.js';
-import { ListStateBoundary } from '../../components/list-scaffold.js';
+import {
+  ActionConfirm,
+  ListStateBoundary,
+  useActionConfirm,
+} from '../../components/list-scaffold.js';
 import { Page, PageBody, PageHeader, PageSection, PageTopbar } from '../../components/page.js';
+import { RecordRows } from '../../components/record-rows.js';
 import { Badge } from '../../components/ui/badge.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
 import {
@@ -25,12 +29,13 @@ import {
   useServers,
 } from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
-import { DataDomainApprovals } from './data-domain-approvals.js';
-import { DataDomainEnrichment } from './data-domain-enrichment.js';
-import { DataDomainFormDialog } from './data-domain-form-dialog.js';
-import { DataDomainIdentities } from './data-domain-identities.js';
-import { DataDomainQueryLogs } from './data-domain-query-logs.js';
-import { DataDomainVersionsSection } from './data-domain-versions.js';
+import { DataDomainFormDialog } from './data-domain-dialogs.js';
+import {
+  DataDomainApprovals,
+  DataDomainIdentities,
+  DataDomainQueryLogs,
+} from './data-domain-governance.js';
+import { DataDomainEnrichment, DataDomainVersionsSection } from './data-domain-versions.js';
 
 export function DataDomainDetailPage() {
   const { dataDomainId } = useParams({ from: '/_shell/data-domains/$dataDomainId' });
@@ -45,12 +50,10 @@ export function DataDomainDetailPage() {
   const canBuild = can(me.data, 'data_domains.build');
   const canPublish = can(me.data, 'data_domains.publish');
   const canTest = can(me.data, 'data_domains.create');
-  const canReadServers = can(me.data, 'servers.read');
-  const servers = useServers(canReadServers);
+  const servers = useServers(can(me.data, 'servers.read'));
   useDrainPages(servers);
   const backTo = search.backTo ?? '/data-domains';
   const [editing, setEditing] = useState(false);
-  const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [versionsBusy, setVersionsBusy] = useState(false);
   const [loadedDomainId, setLoadedDomainId] = useState(dataDomainId);
   if (loadedDomainId !== dataDomainId) {
@@ -58,7 +61,12 @@ export function DataDomainDetailPage() {
     setEditing(false);
   }
   const editTriggerRef = useRef<HTMLButtonElement>(null);
-  const deleteTriggerRef = useRef<HTMLButtonElement>(null);
+
+  const confirmDelete = useActionConfirm<string>(async (id) => {
+    await remove.mutateAsync(id);
+    toastSuccess('已删除数据域');
+    void navigate({ href: backTo, ignoreBlocker: true });
+  });
 
   const shownVersions = useMemo(
     () =>
@@ -95,16 +103,10 @@ export function DataDomainDetailPage() {
 
   const current = domain.data;
   const connector = servers.data?.find(
-    (server) => server.kind === 'data_domain' && server.config.dataDomainId === current.id,
+    (s) => s.kind === 'data_domain' && s.config.dataDomainId === current.id,
   );
   const connectorName = connector?.name ?? `dd-${current.slug}`;
   const interacting = versionsBusy || remove.isPending;
-
-  const deleteDomain = async (): Promise<void> => {
-    await remove.mutateAsync(current.id);
-    toastSuccess('已删除数据域');
-    void navigate({ href: backTo, ignoreBlocker: true });
-  };
 
   return (
     <Page>
@@ -137,7 +139,6 @@ export function DataDomainDetailPage() {
                     <DropdownMenuTrigger
                       render={
                         <Button
-                          ref={deleteTriggerRef}
                           variant="ghost"
                           size="icon"
                           aria-label="更多操作"
@@ -151,7 +152,7 @@ export function DataDomainDetailPage() {
                       <DropdownMenuItem
                         variant="destructive"
                         disabled={interacting}
-                        onSelect={() => setConfirmingDelete(true)}
+                        onSelect={() => confirmDelete.ask(current.id)}
                       >
                         <Trash2 /> 删除
                       </DropdownMenuItem>
@@ -166,39 +167,32 @@ export function DataDomainDetailPage() {
 
       <PageBody>
         <PageSection title="配置" divided={false}>
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
-            <dt className="text-muted-foreground">标识</dt>
-            <dd className="min-w-0">
-              <code className="font-mono text-xs text-fg [overflow-wrap:anywhere]">
-                {current.slug}
-              </code>
-            </dd>
-            <dt className="text-muted-foreground">数据源</dt>
-            <dd className="font-mono text-xs text-fg">{current.datasource}</dd>
-            <dt className="text-muted-foreground">查询审批</dt>
-            <dd className="text-fg">
-              {current.queryApprovalMode === 'all' ? '每次查询需审批' : '关闭'}
-            </dd>
-            <dt className="text-muted-foreground">连接器</dt>
-            <dd className="flex min-w-0 flex-wrap items-center gap-2">
-              <code className="font-mono text-xs text-fg">{connectorName}</code>
-              <Link
-                to="/servers"
-                search={{ q: connectorName, kind: 'data_domain' }}
-                className={buttonVariants({ variant: 'outline', size: 'sm' })}
-              >
-                去连接器查看
-              </Link>
-            </dd>
-            {current.description ? (
-              <>
-                <dt className="text-muted-foreground">描述</dt>
-                <dd className="min-w-0 whitespace-pre-wrap break-words text-fg">
-                  {current.description}
-                </dd>
-              </>
-            ) : null}
-          </dl>
+          <RecordRows
+            rows={[
+              { label: '标识', value: current.slug, mono: true },
+              { label: '数据源', value: current.datasource, mono: true },
+              {
+                label: '查询审批',
+                value: current.queryApprovalMode === 'all' ? '每次查询需审批' : '关闭',
+              },
+              {
+                label: '连接器',
+                value: (
+                  <span className="inline-flex flex-wrap items-center gap-2">
+                    <code className="font-mono text-xs text-fg">{connectorName}</code>
+                    <Link
+                      to="/servers"
+                      search={{ q: connectorName, kind: 'data_domain' }}
+                      className={buttonVariants({ variant: 'outline', size: 'sm' })}
+                    >
+                      去连接器查看
+                    </Link>
+                  </span>
+                ),
+              },
+              ...(current.description ? [{ label: '描述', value: current.description }] : []),
+            ]}
+          />
           <p className="text-sm text-muted-foreground">
             在「专家编辑 → 连接器」中勾选 {connectorName}，专家即可通过该数据域查询。
           </p>
@@ -251,18 +245,11 @@ export function DataDomainDetailPage() {
         />
       ) : null}
 
-      {confirmingDelete ? (
-        <ConfirmDialog
-          open
-          title="删除数据域"
-          description={`删除「${current.name}」及其全部构建版本记录，此操作不可撤销。`}
-          onClose={() => setConfirmingDelete(false)}
-          onConfirm={deleteDomain}
-          finalFocus={() =>
-            deleteTriggerRef.current?.isConnected ? deleteTriggerRef.current : null
-          }
-        />
-      ) : null}
+      <ActionConfirm
+        state={confirmDelete}
+        title="删除数据域"
+        description={`删除「${current.name}」及其全部构建版本记录，此操作不可撤销。`}
+      />
     </Page>
   );
 }

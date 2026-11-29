@@ -16,7 +16,6 @@ import {
 import { cn } from '../../../lib/cn.js';
 import type { useAgentFiles } from '../../../lib/queries.js';
 import { useOptimisticValue } from '../../../lib/use-optimistic-value.js';
-import { FilesPreview } from '../files-preview.js';
 import { baseFileEntries, listWorkspaceFiles } from '../shared.js';
 
 export function AgentFilesTab({
@@ -44,6 +43,7 @@ export function AgentFilesTab({
   const [optimisticFileId, commitFileId] = useOptimisticValue(resolvedId ?? null);
   const setActiveFile = (next: string) => commitFileId(next, () => onFileChange(next));
   const groups = [...new Set(entries.map((entry) => entry.group))];
+  const disabled = files.isPending || files.isError || !files.data;
 
   if (readonlyMode) {
     if (files.isPending) return <LoadingState rows={4} />;
@@ -75,7 +75,7 @@ export function AgentFilesTab({
                   <p className="px-2 pt-1 pb-0.5 text-xs text-muted-foreground">{group}</p>
                 </li>
                 {entries
-                  .filter((entry) => entry.group === group)
+                  .filter((e) => e.group === group)
                   .map((entry) => (
                     <li key={entry.id} className="min-w-0">
                       <ButtonPrimitive
@@ -116,11 +116,8 @@ export function AgentFilesTab({
           <div className="flex min-w-0 flex-col gap-3 md:hidden">
             <Select
               value={optimisticFileId}
-              items={entries.map((entry) => ({ value: entry.id, label: entry.path }))}
-              onValueChange={(next, details) => {
-                if (next === null) details.cancel();
-                else setActiveFile(next);
-              }}
+              items={entries.map((e) => ({ value: e.id, label: e.path }))}
+              onValueChange={(next, d) => (next === null ? d.cancel() : setActiveFile(next))}
             >
               <SelectTrigger className="w-full min-w-0" aria-label="当前文件">
                 <SelectValue className="truncate" placeholder="选择文件" />
@@ -130,10 +127,10 @@ export function AgentFilesTab({
                   <SelectGroup key={group}>
                     <SelectGroupLabel>{group}</SelectGroupLabel>
                     {entries
-                      .filter((entry) => entry.group === group)
-                      .map((entry) => (
-                        <SelectItem key={entry.id} value={entry.id}>
-                          {entry.path}
+                      .filter((e) => e.group === group)
+                      .map((e) => (
+                        <SelectItem key={e.id} value={e.id}>
+                          {e.path}
                         </SelectItem>
                       ))}
                   </SelectGroup>
@@ -151,7 +148,39 @@ export function AgentFilesTab({
               <CodeBlock code={resolvedEntry.content} lineNumbers />
             ) : null
           ) : (
-            <FilesPreview entry={resolvedEntry} dirty={dirty} files={files} />
+            <div className="flex flex-col gap-3">
+              {resolvedEntry?.id === '.mcp.json' ? (
+                <p className="rounded-item bg-chip px-3 py-2 text-sm text-muted-foreground">
+                  密钥在运行时注入，此处显示为占位符。
+                </p>
+              ) : null}
+              {dirty ? (
+                <p className="rounded-item bg-chip px-3 py-2 text-sm text-muted-foreground">
+                  显示上次保存的文件；未保存内容见配置草稿。
+                </p>
+              ) : null}
+              {files.isPending ? <LoadingState rows={6} /> : null}
+              {files.isError ? (
+                <ErrorState error={files.error} onRetry={() => void files.refetch()} />
+              ) : null}
+              {!disabled && resolvedEntry?.content ? (
+                <CodeBlock
+                  key={resolvedEntry.id}
+                  code={resolvedEntry.content}
+                  lineNumbers
+                  maxHeight="calc(100vh - 22rem)"
+                />
+              ) : null}
+              {!disabled && resolvedEntry && !resolvedEntry.content ? (
+                <div className="py-6 text-center text-sm text-muted-foreground">
+                  该文件当前没有内容
+                </div>
+              ) : null}
+              <p className="py-2 text-sm text-muted-foreground">
+                除根文件外，路径相对 <code className="font-mono">.claude/</code>；agent md
+                仅供预览，不落盘。
+              </p>
+            </div>
           )}
         </div>
       </div>

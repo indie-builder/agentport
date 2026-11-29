@@ -1,19 +1,11 @@
 import { type RetentionSettings, retentionUpdateSchema } from '@agentport/shared';
 import { type ComponentProps, useEffect, useRef, useState } from 'react';
-import { Controller } from 'react-hook-form';
 import { DraftGuardDialogs, useDraftGuard } from '../../components/draft-guard.js';
-import { NumberField } from '../../components/form-fields.js';
+import { RhfNumber } from '../../components/form-fields.js';
 import { InspectorSheet } from '../../components/inspector-sheet.js';
 import { ErrorState, LoadingState } from '../../components/states.js';
 import { Button } from '../../components/ui/button.js';
-import {
-  Field,
-  FieldContent,
-  FieldDescription,
-  FieldError,
-  FieldGroup,
-  FieldLabel,
-} from '../../components/ui/field.js';
+import { FieldGroup } from '../../components/ui/field.js';
 import { useDialogClose } from '../../lib/dialog-guard.js';
 import { formatDateTime } from '../../lib/format.js';
 import { useRetention, useUpdateRetention } from '../../lib/queries.js';
@@ -23,42 +15,46 @@ import { useZodForm } from '../../lib/use-zod-form.js';
 const retentionFormSchema = retentionUpdateSchema.required();
 type RetentionFormValues = Pick<RetentionSettings, 'runDays' | 'messageDays' | 'agentVersions'>;
 
-const RETENTION_FIELDS = [
+const RETENTION_FIELDS: ReadonlyArray<{
+  name: keyof RetentionFormValues;
+  id: string;
+  label: string;
+  description: string;
+}> = [
   {
     name: 'runDays',
     id: 'retention-run-days',
     label: '运行记录保留天数',
-    hint: '超过该天数的运行记录及其消息会被清理。',
+    description: '超过该天数的运行记录及其消息会被清理。',
   },
   {
     name: 'messageDays',
     id: 'retention-message-days',
     label: '消息保留天数',
-    hint: '无运行归属的会话消息与频道消息超过该天数后清理（随运行的对话消息按运行记录保留天数清理）。',
+    description:
+      '无运行归属的会话消息与频道消息超过该天数后清理（随运行的对话消息按运行记录保留天数清理）。',
   },
   {
     name: 'agentVersions',
     id: 'retention-agent-versions',
     label: '版本保留个数',
-    hint: '每个专家保留最近的历史版本数量。',
+    description: '每个专家保留最近的历史版本数量。',
   },
-] as const satisfies ReadonlyArray<{
-  name: keyof RetentionFormValues;
-  id: string;
-  label: string;
-  hint: string;
-}>;
+];
 
 const RETENTION_FORM_ID = 'operations-retention-form';
 
-export interface RetentionSheetProps {
+export function RetentionSheet({
+  open,
+  onOpenChange,
+  canManage,
+  finalFocus,
+}: {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   canManage: boolean;
   finalFocus?: ComponentProps<typeof InspectorSheet>['finalFocus'];
-}
-
-export function RetentionSheet({ open, onOpenChange, canManage, finalFocus }: RetentionSheetProps) {
+}) {
   if (!open) return null;
   return (
     <RetentionSheetInner
@@ -89,10 +85,9 @@ function RetentionSheetInner({
       agentVersions: settings?.agentVersions ?? 10,
     },
   });
-  const { errors, isDirty } = formState;
   const [saved, setSaved] = useState(false);
   const pending = save.isPending && !saved;
-  const dirty = !saved && Boolean(settings) && isDirty;
+  const dirty = !saved && Boolean(settings) && formState.isDirty;
   const disabled = pending || !canManage;
   const guard = useDraftGuard(dirty, pending, dialog.close);
 
@@ -100,14 +95,14 @@ function RetentionSheetInner({
   useEffect(() => {
     if (!settings || settingsRef.current === settings) return;
     settingsRef.current = settings;
-    if (!isDirty) {
+    if (!formState.isDirty) {
       reset({
         runDays: settings.runDays,
         messageDays: settings.messageDays,
         agentVersions: settings.agentVersions,
       });
     }
-  }, [settings, isDirty, reset]);
+  }, [settings, formState.isDirty, reset]);
 
   const submit = handleSubmit(async (values) => {
     if (disabled) return;
@@ -126,23 +121,6 @@ function RetentionSheetInner({
     }
   });
 
-  const footer =
-    canManage && settings ? (
-      <div className="flex items-center justify-end gap-2">
-        <Button type="button" variant="outline" disabled={pending} onClick={guard.close}>
-          取消
-        </Button>
-        <Button
-          type="submit"
-          form={RETENTION_FORM_ID}
-          disabled={disabled || !dirty}
-          aria-busy={pending}
-        >
-          {pending ? '保存中…' : '保存'}
-        </Button>
-      </div>
-    ) : undefined;
-
   return (
     <>
       <InspectorSheet
@@ -156,7 +134,25 @@ function RetentionSheetInner({
         description="每日维护任务据此清理；修改后下次维护生效。"
         closeDisabled={pending}
         {...(finalFocus === undefined ? {} : { finalFocus })}
-        {...(footer === undefined ? {} : { footer })}
+        {...(canManage && settings
+          ? {
+              footer: (
+                <div className="flex items-center justify-end gap-2">
+                  <Button type="button" variant="outline" disabled={pending} onClick={guard.close}>
+                    取消
+                  </Button>
+                  <Button
+                    type="submit"
+                    form={RETENTION_FORM_ID}
+                    disabled={disabled || !dirty}
+                    aria-busy={pending}
+                  >
+                    {pending ? '保存中…' : '保存'}
+                  </Button>
+                </div>
+              ),
+            }
+          : {})}
       >
         {retention.isPending ? (
           <LoadingState rows={3} />
@@ -171,42 +167,19 @@ function RetentionSheetInner({
             }}
           >
             <FieldGroup className="gap-4">
-              {RETENTION_FIELDS.map((field) => {
-                const error = errors[field.name]?.message;
-                return (
-                  <Field
-                    key={field.name}
-                    orientation="horizontal"
-                    className="items-start gap-3"
-                    data-disabled={disabled}
-                    data-invalid={Boolean(error)}
-                  >
-                    <FieldContent>
-                      <FieldLabel htmlFor={field.id}>{field.label}</FieldLabel>
-                      <FieldDescription id={`${field.id}-hint`}>{field.hint}</FieldDescription>
-                      <FieldError id={`${field.id}-error`}>{error}</FieldError>
-                    </FieldContent>
-                    <Controller
-                      control={control}
-                      name={field.name}
-                      render={({ field: cf }) => (
-                        <NumberField
-                          id={field.id}
-                          name={cf.name}
-                          value={Number.isFinite(cf.value) ? cf.value : null}
-                          onValueChange={(next) => cf.onChange(next ?? Number.NaN)}
-                          onBlur={cf.onBlur}
-                          controlRef={cf.ref}
-                          inputMode="numeric"
-                          disabled={disabled}
-                          aria-invalid={Boolean(error)}
-                          className="w-32 shrink-0"
-                        />
-                      )}
-                    />
-                  </Field>
-                );
-              })}
+              {RETENTION_FIELDS.map((f) => (
+                <RhfNumber
+                  key={f.name}
+                  control={control}
+                  name={f.name}
+                  id={f.id}
+                  label={f.label}
+                  description={f.description}
+                  inputMode="numeric"
+                  emptyValue={Number.NaN}
+                  disabled={disabled}
+                />
+              ))}
             </FieldGroup>
             {settings.updatedAt && settings.updatedBy ? (
               <p className="text-xs text-muted-foreground">

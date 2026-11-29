@@ -32,24 +32,28 @@ import {
   useRuntimeEnvironments,
   useSetAgentFavorite,
 } from '../../lib/queries.js';
+import { patchSearch } from '../../lib/search.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
-import { AgentCardItem, AgentRowMenu, CreateAgentFanCards } from './agent-cards.js';
+import { EmployeeBadgeDialog, ImportAgentDialog } from './agent-dialogs.js';
 import {
+  AgentCardItem,
+  AgentRowMenu,
   AgentsHeader,
   type AgentsSearchPatch,
   AgentsToolbar,
   buildActiveFilters,
-} from './agents-toolbar.js';
+  CreateAgentFanCards,
+} from './agents-parts.js';
 import { CreateAgentDialog } from './create-agent-dialog.js';
-import { EmployeeBadgeDialog } from './employee-badge-dialog.js';
-import { ImportAgentDialog } from './import-agent-dialog.js';
 
 export function AgentsPage() {
   const me = useQuery(meQuery);
-  const canCreate = can(me.data, 'agents.create');
-  const canImport = can(me.data, 'agents.import');
-  const canUse = can(me.data, 'agents.use');
-  const canDeleteAny = can(me.data, 'agents.delete');
+  const [canCreate, canImport, canUse, canDeleteAny] = [
+    can(me.data, 'agents.create'),
+    can(me.data, 'agents.import'),
+    can(me.data, 'agents.use'),
+    can(me.data, 'agents.delete'),
+  ];
   const currentBusinessId = me.data?.authenticated ? me.data.user.businessId : '';
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -65,8 +69,8 @@ export function AgentsPage() {
 
   const agents = useAgentsBrowse({
     status: lifecycle,
-    ...(query.trim() === '' ? {} : { q: query.trim() }),
-    ...(tag === '' ? {} : { tag }),
+    ...(query.trim() ? { q: query.trim() } : {}),
+    ...(tag ? { tag } : {}),
     ...(favoriteOnly ? { favorite: 'true' as const } : {}),
     ...(sort === 'name' || sort === 'recent' ? { sort } : {}),
   });
@@ -95,45 +99,43 @@ export function AgentsPage() {
   const updateSearch = (patch: AgentsSearchPatch, replace = false) =>
     void navigate({
       to: '/agents',
-      search: { ...search, ...patch },
+      search: patchSearch(search, patch as Record<string, unknown>),
       ...(replace ? { replace: true } : {}),
     });
 
-  const openAgent = (id: string) =>
+  const openAgent = (id: string, tab?: 'config') =>
     void navigate({
       to: '/agents/$agentId',
       params: { agentId: id },
-      search: { backTo: location.href },
+      search: { ...(tab ? { tab } : {}), backTo: location.href },
     });
 
   const importFile = async (file: File, runtimeEnvironmentId?: string): Promise<void> => {
     setImporting(true);
     try {
-      const isMarkdown = file.name.toLowerCase().endsWith('.md');
-      if (file.size > (isMarkdown ? MARKDOWN_FILE_MAX_BYTES : AGENT_PACKAGE_MAX_BYTES)) {
+      const isMd = file.name.toLowerCase().endsWith('.md');
+      if (file.size > (isMd ? MARKDOWN_FILE_MAX_BYTES : AGENT_PACKAGE_MAX_BYTES)) {
         toastError(
-          new Error(
-            isMarkdown ? 'agent.md 不能超过 128 KB，请精简后重试。' : '导入文件不能超过 1 MiB。',
-          ),
+          new Error(isMd ? 'agent.md 不能超过 128 KB，请精简后重试。' : '导入文件不能超过 1 MiB。'),
         );
         return;
       }
-      const result = isMarkdown
+      const res = isMd
         ? await api.importAgentFile(await file.text())
         : await api.importAgent(file, undefined, runtimeEnvironmentId);
       await Promise.all(
         [AGENTS_QUERY_KEY[0], SERVERS_QUERY_KEY[0], SKILLS_QUERY_KEY[0], OVERVIEW_QUERY_KEY[0]].map(
-          (key) => queryClient.invalidateQueries({ queryKey: [key] }),
+          (k) => queryClient.invalidateQueries({ queryKey: [k] }),
         ),
       );
       toastSuccess(
-        `已导入「${result.agent.name}」${result.warnings.length > 0 ? `，${result.warnings.length} 条提示` : ''}`,
+        `已导入「${res.agent.name}」${res.warnings.length > 0 ? `，${res.warnings.length} 条提示` : ''}`,
       );
       void navigate({
         to: '/agents/$agentId',
-        params: { agentId: result.agent.id },
+        params: { agentId: res.agent.id },
         search: { backTo: location.href },
-        state: { importWarnings: [...new Set(result.warnings)] },
+        state: { importWarnings: [...new Set(res.warnings)] },
       });
     } catch (error) {
       toastError(error);
@@ -142,15 +144,15 @@ export function AgentsPage() {
     }
   };
 
-  const hasRoleData = (agents.data ?? []).some((agent) => agent.role !== undefined);
+  const hasRoleData = (agents.data ?? []).some((a) => a.role !== undefined);
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return (agents.data ?? []).filter(
-      (agent) =>
-        (lifecycle !== 'active' || status === 'all' || agent.enabled === (status === 'enabled')) &&
-        (!hasRoleData || !role || (agent.role?.trim() || '通用助手') === role) &&
-        (needle === '' ||
-          [agent.name, agent.slug, agent.description, agent.role?.trim() || '通用助手']
+      (a) =>
+        (lifecycle !== 'active' || status === 'all' || a.enabled === (status === 'enabled')) &&
+        (!hasRoleData || !role || (a.role?.trim() || '通用助手') === role) &&
+        (!needle ||
+          [a.name, a.slug, a.description, a.role?.trim() || '通用助手']
             .join(' ')
             .toLowerCase()
             .includes(needle)),
@@ -171,9 +173,7 @@ export function AgentsPage() {
     !agents.hasNextPage &&
     agents.data?.length === 0 &&
     !hasSearchOrAttrFilter;
-  const badgeAgent = badgeId
-    ? ((agents.data ?? []).find((agent) => agent.id === badgeId) ?? null)
-    : null;
+  const badgeAgent = badgeId ? ((agents.data ?? []).find((a) => a.id === badgeId) ?? null) : null;
   const editorReturnFocus = () =>
     editorTriggerRef.current?.isConnected ? editorTriggerRef.current : createButtonRef.current;
 
@@ -393,26 +393,20 @@ export function AgentsPage() {
       <AgentRowMenu
         rowMenu={rowMenu}
         importing={importing}
-        canDeleteFor={(agent) =>
+        canDeleteFor={(a) =>
           canDeleteAny &&
-          (agent.ownerBusinessId === currentBusinessId || can(me.data, 'agents.transfer'))
+          (a.ownerBusinessId === currentBusinessId || can(me.data, 'agents.transfer'))
         }
         restorePending={restore.isPending}
         archivePending={archive.isPending}
-        onConfigure={(id) =>
-          void navigate({
-            to: '/agents/$agentId',
-            params: { agentId: id },
-            search: { tab: 'config', backTo: location.href },
-          })
-        }
+        onConfigure={(id) => openAgent(id, 'config')}
         onRestore={(id) =>
           restore.mutate(id, { onSuccess: () => toastSuccess('已恢复专家'), onError: toastError })
         }
         onArchive={(id) =>
           archive.mutate(id, { onSuccess: () => toastSuccess('已归档专家'), onError: toastError })
         }
-        onDelete={(agent) => setDeleting(agent)}
+        onDelete={setDeleting}
       />
     </Page>
   );

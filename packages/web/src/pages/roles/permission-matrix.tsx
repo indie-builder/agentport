@@ -43,11 +43,6 @@ export const matrixFeatures = tableFeatures({
 
 export const matrixColumns = [{ id: 'permission' }];
 
-interface MatrixControlProps {
-  control: Control<FormValues>;
-  baseline: Baseline;
-}
-
 export const PermissionMatrix = memo(function PermissionMatrix({
   rows,
   fields,
@@ -60,7 +55,9 @@ export const PermissionMatrix = memo(function PermissionMatrix({
   onOpenSettings,
   onToggleLeaf,
   onToggleGroup,
-}: MatrixControlProps & {
+}: {
+  control: Control<FormValues>;
+  baseline: Baseline;
   rows: Row<typeof matrixFeatures, MatrixRow>[];
   fields: RoleField[];
   tree: PermissionTreeGroup[];
@@ -184,7 +181,9 @@ function RoleHeader({
   baseline,
   pending,
   onOpen,
-}: MatrixControlProps & {
+}: {
+  control: Control<FormValues>;
+  baseline: Baseline;
   role: RoleField;
   index: number;
   pending: boolean;
@@ -221,7 +220,9 @@ const LeafCell = memo(function LeafCell({
   leaf,
   disabled,
   onToggle,
-}: MatrixControlProps & {
+}: {
+  control: Control<FormValues>;
+  baseline: Baseline;
   role: RoleField;
   index: number;
   leaf: PermissionDefinition;
@@ -232,8 +233,6 @@ const LeafCell = memo(function LeafCell({
   const { field } = useController({ control, name: `roles.${index}.scopes.${permission}` });
   const displayName = useRoleDisplayName(control, index, role.roleId, baseline);
   const kind = changeKind(baselineScopes(baseline, role.roleId, permission), field.value);
-  const description =
-    kind === null ? undefined : `${displayName}：${leaf.label} 未保存，${CHANGE_LABELS[kind]}`;
   return (
     <MatrixCell
       roleName={displayName}
@@ -242,7 +241,9 @@ const LeafCell = memo(function LeafCell({
       indeterminate={false}
       disabled={disabled}
       changed={kind !== null}
-      description={description}
+      description={
+        kind === null ? undefined : `${displayName}：${leaf.label} 未保存，${CHANGE_LABELS[kind]}`
+      }
       inputRef={field.ref}
       onBlur={field.onBlur}
       onToggle={() => onToggle(index, leaf)}
@@ -260,7 +261,9 @@ const GroupCell = memo(function GroupCell({
   aggregate,
   disabled,
   onToggle,
-}: MatrixControlProps & {
+}: {
+  control: Control<FormValues>;
+  baseline: Baseline;
   role: RoleField;
   index: number;
   group: PermissionTreeGroup;
@@ -304,7 +307,7 @@ const GroupCell = memo(function GroupCell({
   );
 });
 
-interface MatrixCellProps {
+function MatrixCell(p: {
   roleName: string;
   label: string;
   checked: boolean;
@@ -315,9 +318,7 @@ interface MatrixCellProps {
   inputRef?: (element: HTMLElement | null) => void;
   onBlur?: () => void;
   onToggle: () => void;
-}
-
-function MatrixCell(p: MatrixCellProps) {
+}) {
   return (
     <TableCell
       data-changed={p.changed}

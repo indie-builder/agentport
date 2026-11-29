@@ -37,22 +37,14 @@ export interface OutputSelection {
 function latestByPath(list: OutputList): OutputFile[] {
   const latest = new Map<string, OutputFile>();
   for (const file of list.items) {
-    const current = latest.get(file.path);
-    if (!current || file.createdAt > current.createdAt) latest.set(file.path, file);
+    const cur = latest.get(file.path);
+    if (!cur || file.createdAt > cur.createdAt) latest.set(file.path, file);
   }
   return [...latest.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
-function versionsOf(list: OutputList, path: string): OutputFile[] {
-  return list.items
-    .filter((file) => file.path === path)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-}
-
-function versionLabel(index: number, createdAt: string): string {
-  const position = index === 0 ? '最新' : index === 1 ? '上一版' : `前 ${index} 版`;
-  return `${position} · ${formatDateTime(createdAt)}`;
-}
+const versionLabel = (i: number, createdAt: string) =>
+  `${i === 0 ? '最新' : i === 1 ? '上一版' : `前 ${i} 版`} · ${formatDateTime(createdAt)}`;
 
 export function ConversationOutputs({
   inline = false,
@@ -70,9 +62,14 @@ export function ConversationOutputs({
   const me = useQuery(meQuery);
   const canShare = can(me.data, 'conversations.share');
   const outputs = useConversationOutputs(conversationId);
-  const list: OutputList | null = outputs.data ?? null;
+  const list = outputs.data ?? null;
   const files = useMemo(() => (list ? latestByPath(list) : []), [list]);
-  const versions = list && selection ? versionsOf(list, selection.path) : [];
+  const versions =
+    list && selection
+      ? list.items
+          .filter((f) => f.path === selection.path)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      : [];
   const meta = versions.find((file) => file.runId === selection?.runId) ?? null;
   const fileQuery = useOutputFile(
     conversationId,
@@ -172,7 +169,6 @@ export function ConversationOutputs({
                   );
                 })}
               </ul>
-
               {outputs.hasNextPage ? (
                 <Button
                   variant="muted"
@@ -204,11 +200,7 @@ export function ConversationOutputs({
                   {...(shownKind !== 'binary' && content.data
                     ? { copy: { value: content.data.content, label: `复制 ${selection.path}` } }
                     : {})}
-                  download={{
-                    href: downloadUrl,
-                    label: `下载 ${selection.path}`,
-                    text: '下载',
-                  }}
+                  download={{ href: downloadUrl, label: `下载 ${selection.path}`, text: '下载' }}
                   actions={
                     <>
                       {versions.length > 1 ? (

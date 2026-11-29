@@ -12,12 +12,16 @@ import { can } from '../lib/access.js';
 import { meQuery } from '../lib/queries.js';
 import { useOptimisticValue } from '../lib/use-optimistic-value.js';
 import { governanceTabSchema } from '../routes/-search.js';
-import { AlertsSection } from './governance/alerts-section.js';
 import { BudgetsSection } from './governance/budgets-section.js';
-import { COST_GROUPS, COST_WINDOWS, CostSection } from './governance/cost-section.js';
 import { DepartmentsSection } from './governance/departments-section.js';
 import { GrantsSection } from './governance/grants-section.js';
-import { HandoverSection } from './governance/handover-section.js';
+import {
+  AlertsSection,
+  COST_GROUPS,
+  COST_WINDOWS,
+  CostSection,
+  HandoverSection,
+} from './governance/operations-sections.js';
 
 const TABS: readonly { value: z.infer<typeof governanceTabSchema>; label: string }[] = [
   { value: 'cost', label: '成本' },

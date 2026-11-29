@@ -1,12 +1,12 @@
 import { useQueries } from '@tanstack/react-query';
 import { api, type KnowledgeFaqDetail, type KnowledgeSearchResponse } from '../api.js';
-import { idQ, mut, scopedMut, useCursor, useMut, useQ } from './client.js';
+import { idQ, invMut, mut, scopedMut, useCursor, useMut, useQ } from './client.js';
 import {
   isMissingJob,
   isTerminalKnowledgeJob,
   KNOWLEDGE_PAGE_SIZE,
   knowledgeKeys as k,
-} from './knowledge-shared.js';
+} from './knowledge.js';
 
 const faqItemKeys = (b: string, d: string) => [k.faqs(b), k.faq(d), k.documents(b)];
 
@@ -21,8 +21,7 @@ export const useKnowledgeFaqs = (
       s,
     ),
   );
-export const useKnowledgeFaq = (id: string | null) =>
-  idQ(k.faq, api.knowledgeFaq, { staleTime: 0 })(id);
+export const useKnowledgeFaq = idQ(k.faq, api.knowledgeFaq, { staleTime: 0 });
 export const useCreateKnowledgeFaq = scopedMut(api.createKnowledgeFaq, (b) => [
   k.faqs(b),
   k.jobs(b),
@@ -48,7 +47,7 @@ export const useSetKnowledgeFaqStatus = (b: string) =>
       api.setKnowledgeFaqStatus(v.documentId, v.enabled),
     (_d, v) => faqItemKeys(b, v.documentId),
   );
-export const useDeleteKnowledgeFaq = (b: string) => useMut(api.deleteKnowledgeFaq, [k.faqs(b)]);
+export const useDeleteKnowledgeFaq = invMut(api.deleteKnowledgeFaq, (b: string) => [k.faqs(b)]);
 export const useImportKnowledgeFaqs = scopedMut(api.importKnowledgeFaqs, (b) => [
   k.faqs(b),
   k.jobs(b),
