@@ -214,7 +214,7 @@ describe('ImageGallery', () => {
   it('renders nothing without usable sources', async () => {
     await mount(
       createElement(ImageGallery, {
-        props: { images: [{ src: '' }, { details: '没有地址' }] },
+        props: { images: [{ src: '' }, { src: '', details: '没有地址' }] },
         renderNode,
       }),
     );

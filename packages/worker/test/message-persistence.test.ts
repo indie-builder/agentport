@@ -156,11 +156,11 @@ async function withLockedTx(
 ): Promise<void> {
   const locker = await client.reserve();
   try {
-    const [{ pid }] = await locker.unsafe<{ pid: number }[]>('select pg_backend_pid() as pid');
+    const [row] = await locker.unsafe<{ pid: number }[]>('select pg_backend_pid() as pid');
 
-    if (pid === undefined) throw new Error('lock client has no backend pid');
+    if (row === undefined) throw new Error('lock client has no backend pid');
     await locker.unsafe('begin');
-    await run(locker as unknown as LockClient, pid);
+    await run(locker as unknown as LockClient, row.pid);
   } finally {
     await locker.unsafe('rollback').catch(() => undefined);
     locker.release();
@@ -638,7 +638,6 @@ describe.skipIf(!ready)('persistRunMessages fence and lock order', () => {
       conversationId: fixture.conversationId,
       role: 'assistant',
       content: { type: 'text', text: 'branch point' },
-      runId: null,
       sdkMessageUuid: from,
     });
 

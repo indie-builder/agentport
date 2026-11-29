@@ -103,13 +103,17 @@ afterEach(async () => {
 });
 
 async function mount(children: ReactNode) {
-  client = new QueryClient({
+  const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, retryOnMount: false }, mutations: { retry: false } },
   });
+  client = queryClient;
   host = document.createElement('div');
   document.body.append(host);
-  root = createRoot(host);
-  await act(async () => root?.render(createElement(QueryClientProvider, { client }, children)));
+  const mountedRoot = createRoot(host);
+  root = mountedRoot;
+  await act(async () =>
+    mountedRoot.render(createElement(QueryClientProvider, { client: queryClient }, children)),
+  );
 }
 
 describe('useKnowledgeJobs', () => {

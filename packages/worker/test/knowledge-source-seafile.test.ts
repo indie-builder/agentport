@@ -49,17 +49,22 @@ function linkResponse(href: string, oid?: string): Response {
 
 beforeEach(() => {
   calls = [];
-  stubFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = new URL(
-      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
-    );
-    calls.push({
-      url: url.href,
-      method: init?.method ?? 'GET',
-      headers: new Headers(init?.headers),
-    });
-    return handler(url);
-  });
+  stubFetch(
+    Object.assign(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+        );
+        calls.push({
+          url: url.href,
+          method: init?.method ?? 'GET',
+          headers: new Headers(init?.headers),
+        });
+        return handler(url);
+      },
+      { preconnect: globalThis.fetch.preconnect },
+    ),
+  );
 });
 
 afterEach(() => {

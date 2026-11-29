@@ -38,6 +38,8 @@ vi.mock('../src/lib/toast.js', () => ({
 const agent: Agent = {
   ...agentInputSchema.parse({ slug: 'expert', name: 'Expert' }),
   id: 'expert',
+  createdBy: 'u_admin',
+  ownerBusinessId: 'admin',
   isDefault: false,
   parentId: null,
   createdAt: '2026-01-01',
@@ -81,7 +83,6 @@ const tool: ApiTool = {
   approvalMode: 'allow',
   enabled: true,
   createdAt: '2026-01-01',
-  updatedAt: '2026-01-01',
 };
 const allPermissions: readonly PermissionId[] = PERMISSIONS.map((permission) => permission.id);
 
@@ -365,6 +366,7 @@ describe('resource async state regressions', () => {
             item.textContent?.includes('配置'),
           ),
         );
+        if (!configItem) throw new Error('Missing config menu item');
         expect(isDisabled(configItem)).toBe(true);
       }
     },
@@ -479,7 +481,7 @@ describe('resource async state regressions', () => {
       } else {
         vi.spyOn(api, 'agentReference')
           .mockRejectedValueOnce(new Error('Experts unavailable'))
-          .mockResolvedValue({ items: [agent], truncated: false });
+          .mockResolvedValue({ items: [{ ...agent, isFavorite: false }], truncated: false });
       }
 
       await mountRoute(client, '/servers?view=table');
@@ -509,6 +511,7 @@ describe('resource async state regressions', () => {
         item.textContent?.includes('工具定义'),
       ),
     );
+    if (!toolsItem) throw new Error('Missing tools menu item');
     await click(toolsItem);
 
     const editButton = await waitFor(() => button('编辑工具 list-users'));

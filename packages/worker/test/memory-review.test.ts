@@ -236,6 +236,8 @@ describe.skipIf(!ready)('executeMemoryReview', () => {
         { role: 'assistant', text: '好的，我会记住。' },
       ],
     });
+    const [firstMessageId] = seeded.messageIds;
+    if (!firstMessageId) throw new Error('expected seeded message');
     const captured: Captured[] = [];
     await executeMemoryReview(
       db,
@@ -247,9 +249,7 @@ describe.skipIf(!ready)('executeMemoryReview', () => {
               structured_output: {
                 summary: '记录语言与结论优先偏好',
                 proposedContent: '始终用中文回答，并且先给结论。',
-                evidence: [
-                  { messageId: seeded.messageIds[0], quote: '始终用中文', kind: 'user_fact' },
-                ],
+                evidence: [{ messageId: firstMessageId, quote: '始终用中文', kind: 'user_fact' }],
               },
               total_cost_usd: 0.0123,
               num_turns: 2,
@@ -285,7 +285,7 @@ describe.skipIf(!ready)('executeMemoryReview', () => {
     expect(review?.proposal).toEqual({
       summary: '记录语言与结论优先偏好',
       proposedContent: '始终用中文回答，并且先给结论。',
-      evidence: [{ messageId: seeded.messageIds[0], quote: '始终用中文', kind: 'user_fact' }],
+      evidence: [{ messageId: firstMessageId, quote: '始终用中文', kind: 'user_fact' }],
     });
     expect(await runOf(seeded.runId)).toMatchObject({
       status: 'succeeded',
@@ -302,11 +302,11 @@ describe.skipIf(!ready)('executeMemoryReview', () => {
   });
 
   it('keeps an existing topic body and passes MEMORY.md as organization background', async () => {
-    const before: MemoryContentSnapshot = {
+    const before = {
       content: '- 开启严格模式\n- 禁止 any',
       globs: null,
       index: { content: '- [TypeScript](typescript.md)\n- [Other](other.md)' },
-    };
+    } satisfies MemoryContentSnapshot;
     const seeded = await seed({
       target: { kind: 'agent_memory', agentId, name: 'typescript.md' },
       before,

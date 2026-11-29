@@ -239,10 +239,14 @@ describe.skipIf(!dockerReady || !baseImageReady || !dbReady)(
       );
 
       environmentName = `lifecycle-${crypto.randomUUID().slice(0, 8)}`;
-      const environment = await repo.runtimeEnvironments.createRuntimeEnvironment(db, {
-        name: environmentName,
-        dockerfile: dockerfileFor('placeholder'),
-      });
+      const environment = await repo.runtimeEnvironments.createRuntimeEnvironment(
+        db,
+        {
+          name: environmentName,
+          dockerfile: dockerfileFor('placeholder'),
+        },
+        'test-owner',
+      );
       environmentId = environment.id;
 
       builtVersions.push(await buildVersion(`runtime-env-A-${crypto.randomUUID()}`));

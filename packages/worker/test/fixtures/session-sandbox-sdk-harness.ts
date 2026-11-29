@@ -25,7 +25,7 @@ const sandboxPkgSdkVersion = (
     dependencies: Record<string, string>;
   }
 ).dependencies['@anthropic-ai/claude-agent-sdk'];
-const SDK_VERSION =
+const rawSdkVersion =
   sandboxPkgSdkVersion === 'catalog:'
     ? (
         JSON.parse(readFileSync(new URL('../../../../package.json', import.meta.url), 'utf8')) as {
@@ -33,6 +33,10 @@ const SDK_VERSION =
         }
       ).workspaces.catalog['@anthropic-ai/claude-agent-sdk']
     : sandboxPkgSdkVersion;
+if (typeof rawSdkVersion !== 'string') {
+  throw new Error('missing @anthropic-ai/claude-agent-sdk version in package.json');
+}
+const SDK_VERSION = rawSdkVersion;
 export const SUBAGENT_MEMORY_ROOT = '/workspace/.claude/agent-memory';
 const REPO_ROOT = Bun.fileURLToPath(new URL('../../../..', import.meta.url));
 

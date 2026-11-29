@@ -84,7 +84,7 @@ function renderHealth({
   client.setQueryData(['me'], allAccessMe);
   client.setQueryData(overviewQuery.queryKey, overview());
   if (!pending) {
-    const query = client.getQueryCache().build(client, healthMetricsQuery);
+    const query = client.getQueryCache().build(client, { queryKey: healthMetricsQuery.queryKey });
     if (loaded) query.setData(value);
     if (error) query.setState({ status: 'error', error: new Error('Offline') });
   }

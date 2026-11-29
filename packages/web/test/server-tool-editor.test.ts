@@ -145,7 +145,8 @@ describe('tool inputSchema editor', () => {
       const element = document.getElementById('tool-schema-srv');
       return element?.getAttribute('aria-invalid') === 'true' ? element : null;
     });
-    expect(editor.getAttribute('aria-describedby')).toBe('tool-schema-error-srv');
+    expect(editor).not.toBeNull();
+    expect(editor?.getAttribute('aria-describedby')).toBe('tool-schema-error-srv');
     expect(document.getElementById('tool-schema-error-srv')?.textContent).toContain(
       '不是合法 JSON',
     );

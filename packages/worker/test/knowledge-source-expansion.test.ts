@@ -71,31 +71,34 @@ beforeEach(() => {
   calls = [];
   handler = () => new Response('not mocked', { status: 599 });
   stubFetch(
-    mock(async (input: string | URL | Request, init?: RequestInit) => {
-      const url = new URL(
-        typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
-      );
-      const request = init ?? {};
-      const call: Call = {
-        method: request.method ?? 'GET',
-        url,
-        headers: new Headers(request.headers),
-        body: request.body,
-      };
-      calls.push(call);
-      if (url.origin === EMBED_ORIGIN && url.pathname === '/embeddings') {
-        const parsed = JSON.parse(String(request.body ?? '{}')) as { input?: string[] };
-        return json({
-          data: (parsed.input ?? []).map((_, index) => ({
-            index,
-            embedding: Array.from({ length: 1024 }, (_, position) =>
-              position === 0 ? index + 1 : 0,
-            ),
-          })),
-        });
-      }
-      return handler(url, request, call);
-    }),
+    Object.assign(
+      mock(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+        );
+        const request = init ?? {};
+        const call: Call = {
+          method: request.method ?? 'GET',
+          url,
+          headers: new Headers(request.headers),
+          body: request.body,
+        };
+        calls.push(call);
+        if (url.origin === EMBED_ORIGIN && url.pathname === '/embeddings') {
+          const parsed = JSON.parse(String(request.body ?? '{}')) as { input?: string[] };
+          return json({
+            data: (parsed.input ?? []).map((_, index) => ({
+              index,
+              embedding: Array.from({ length: 1024 }, (_, position) =>
+                position === 0 ? index + 1 : 0,
+              ),
+            })),
+          });
+        }
+        return handler(url, request, call);
+      }),
+      { preconnect: globalThis.fetch.preconnect },
+    ),
   );
 });
 
@@ -243,15 +246,17 @@ async function documentsOfBase(fixtureBase: FixtureBase) {
 }
 
 async function versionsOf(documentId: string) {
-  return (await repo.knowledge.listVersions(db, documentId, { limit: 50 })).items;
+  const result = await repo.knowledge.listVersions(db, documentId, { limit: 50 });
+  if (!result) throw new Error(`missing versions for document ${documentId}`);
+  return result.items;
 }
 
 async function chunkContents(documentId: string): Promise<string[]> {
   const document = await repo.knowledge.getDocument(db, documentId);
   if (!document?.currentVersionId) throw new Error('document has no current version');
-  return (await repo.knowledge.listChunks(db, document.currentVersionId, { limit: 200 })).items.map(
-    (chunk) => chunk.content,
-  );
+  const result = await repo.knowledge.listChunks(db, document.currentVersionId, { limit: 200 });
+  if (!result) throw new Error(`missing chunks for version ${document.currentVersionId}`);
+  return result.items.map((chunk) => chunk.content);
 }
 
 async function readDocument(fixtureBase: FixtureBase, documentId: string) {

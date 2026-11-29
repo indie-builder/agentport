@@ -54,117 +54,120 @@ function sha256(value: Uint8Array): string {
 
 function mockFetch(): void {
   stubFetch(
-    mock(async (input: string | URL | Request, init?: RequestInit) => {
-      const url = new URL(String(input));
-      const request = init ?? {};
-      const headers = new Headers(request.headers);
-      const body = typeof request.body === 'string' ? request.body : '';
-      calls.push({ method: request.method ?? 'GET', url, headers, body });
+    Object.assign(
+      mock(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(String(input));
+        const request = init ?? {};
+        const headers = new Headers(request.headers);
+        const body = typeof request.body === 'string' ? request.body : '';
+        calls.push({ method: request.method ?? 'GET', url, headers, body });
 
-      const path = decodeURIComponent(url.pathname);
-      if (path === '/open-apis/auth/v3/tenant_access_token/internal') {
-        return json({ code: 0, tenant_access_token: 'lark-token' });
-      }
-      if (path === '/open-apis/wiki/v2/spaces/get_node') {
-        return json(fixture('wiki-node-root.json'));
-      }
-      if (path === '/open-apis/wiki/v2/spaces/spc1/nodes') {
-        if (
-          state.wikiRootPage !== null &&
-          !url.searchParams.get('parent_node_token') &&
-          !url.searchParams.get('page_token')
-        ) {
-          return json(state.wikiRootPage);
+        const path = decodeURIComponent(url.pathname);
+        if (path === '/open-apis/auth/v3/tenant_access_token/internal') {
+          return json({ code: 0, tenant_access_token: 'lark-token' });
         }
-        if (url.searchParams.get('parent_node_token') === 'nod1') {
-          return json(fixture('wiki-nodes-child.json'));
+        if (path === '/open-apis/wiki/v2/spaces/get_node') {
+          return json(fixture('wiki-node-root.json'));
         }
-        if (url.searchParams.get('page_token') === 'np2') {
-          return json(fixture('wiki-nodes-page2.json'));
-        }
-        return json(fixture('wiki-nodes-page1.json'));
-      }
-      if (/^\/open-apis\/docx\/v1\/documents\/[^/]+\/blocks$/.test(path)) {
-        return json({
-          code: 0,
-          data: {
-            items: [
-              {
-                block_id: 'p1',
-                block_type: 2,
-                text: { elements: [{ text_run: { content: 'hi' } }] },
-              },
-            ],
-            has_more: false,
-          },
-        });
-      }
-      if (path === '/open-apis/drive/v1/files') {
-        const folder = url.searchParams.get('folder_token');
-        if (folder === 'fldroot') {
-          if (state.driveRootPage !== null && !url.searchParams.get('page_token')) {
-            return json(state.driveRootPage);
+        if (path === '/open-apis/wiki/v2/spaces/spc1/nodes') {
+          if (
+            state.wikiRootPage !== null &&
+            !url.searchParams.get('parent_node_token') &&
+            !url.searchParams.get('page_token')
+          ) {
+            return json(state.wikiRootPage);
           }
-          return json(
-            url.searchParams.get('page_token') === 'dp2'
-              ? fixture('drive-files-page1b.json')
-              : fixture('drive-files-page1.json'),
-          );
+          if (url.searchParams.get('parent_node_token') === 'nod1') {
+            return json(fixture('wiki-nodes-child.json'));
+          }
+          if (url.searchParams.get('page_token') === 'np2') {
+            return json(fixture('wiki-nodes-page2.json'));
+          }
+          return json(fixture('wiki-nodes-page1.json'));
         }
-        if (folder === 'fldA') return json(fixture('drive-files-page2.json'));
-        if (folder === 'fldB') return json(fixture('drive-files-nested.json'));
-        throw new Error(`unexpected folder token ${folder}`);
-      }
-      if (path === '/open-apis/drive/v1/export_tasks') {
-        if (state.createdError) return json(state.createdError);
-        const parsed = JSON.parse(body) as {
-          token: string;
-          type: string;
-          file_extension: string;
-        };
-        exportsByToken.set(parsed.token, parsed.file_extension);
-        return json({ code: 0, data: { ticket: `ticket-${parsed.token}` } });
-      }
-      if (path.startsWith('/open-apis/drive/v1/export_tasks/file/')) {
-        const fileToken = path.slice(
-          '/open-apis/drive/v1/export_tasks/file/'.length,
-          -'/download'.length,
-        );
-        const token = fileToken.replace(/^file-/, '');
-        const kind = exportsByToken.get(token);
-        return bytes(kind === 'xlsx' ? xlsxFixture.bytesBase64 : docxFixture.bytesBase64);
-      }
-      if (path.startsWith('/open-apis/drive/v1/export_tasks/')) {
-        if (state.statusError) return json(state.statusError);
-        const token = url.searchParams.get('token') ?? '';
-        if (state.pending.has(token)) {
-          return json({ code: 0, data: { result: { job_status: 1 } } });
-        }
-        if (state.failures.has(token)) {
+        if (/^\/open-apis\/docx\/v1\/documents\/[^/]+\/blocks$/.test(path)) {
           return json({
             code: 0,
-            data: { result: { job_status: 3, job_error_msg: 'export failed' } },
+            data: {
+              items: [
+                {
+                  block_id: 'p1',
+                  block_type: 2,
+                  text: { elements: [{ text_run: { content: 'hi' } }] },
+                },
+              ],
+              has_more: false,
+            },
           });
         }
-        return json({
-          code: 0,
-          data: { result: { job_status: 0, file_token: `file-${token}` } },
-        });
-      }
-      const download = /^\/open-apis\/drive\/v1\/files\/([^/]+)\/download$/.exec(path);
-      if (download) {
-        const headers = new Headers();
-        if (state.downloadFilename) {
-          headers.set('content-disposition', `attachment; filename="${state.downloadFilename}"`);
+        if (path === '/open-apis/drive/v1/files') {
+          const folder = url.searchParams.get('folder_token');
+          if (folder === 'fldroot') {
+            if (state.driveRootPage !== null && !url.searchParams.get('page_token')) {
+              return json(state.driveRootPage);
+            }
+            return json(
+              url.searchParams.get('page_token') === 'dp2'
+                ? fixture('drive-files-page1b.json')
+                : fixture('drive-files-page1.json'),
+            );
+          }
+          if (folder === 'fldA') return json(fixture('drive-files-page2.json'));
+          if (folder === 'fldB') return json(fixture('drive-files-nested.json'));
+          throw new Error(`unexpected folder token ${folder}`);
         }
-        if (state.downloadContentType) headers.set('content-type', state.downloadContentType);
-        return new Response(Buffer.from(originalFixture.bytesBase64, 'base64'), {
-          status: 200,
-          headers,
-        });
-      }
-      throw new Error(`unexpected request ${url.href}`);
-    }),
+        if (path === '/open-apis/drive/v1/export_tasks') {
+          if (state.createdError) return json(state.createdError);
+          const parsed = JSON.parse(body) as {
+            token: string;
+            type: string;
+            file_extension: string;
+          };
+          exportsByToken.set(parsed.token, parsed.file_extension);
+          return json({ code: 0, data: { ticket: `ticket-${parsed.token}` } });
+        }
+        if (path.startsWith('/open-apis/drive/v1/export_tasks/file/')) {
+          const fileToken = path.slice(
+            '/open-apis/drive/v1/export_tasks/file/'.length,
+            -'/download'.length,
+          );
+          const token = fileToken.replace(/^file-/, '');
+          const kind = exportsByToken.get(token);
+          return bytes(kind === 'xlsx' ? xlsxFixture.bytesBase64 : docxFixture.bytesBase64);
+        }
+        if (path.startsWith('/open-apis/drive/v1/export_tasks/')) {
+          if (state.statusError) return json(state.statusError);
+          const token = url.searchParams.get('token') ?? '';
+          if (state.pending.has(token)) {
+            return json({ code: 0, data: { result: { job_status: 1 } } });
+          }
+          if (state.failures.has(token)) {
+            return json({
+              code: 0,
+              data: { result: { job_status: 3, job_error_msg: 'export failed' } },
+            });
+          }
+          return json({
+            code: 0,
+            data: { result: { job_status: 0, file_token: `file-${token}` } },
+          });
+        }
+        const download = /^\/open-apis\/drive\/v1\/files\/([^/]+)\/download$/.exec(path);
+        if (download) {
+          const headers = new Headers();
+          if (state.downloadFilename) {
+            headers.set('content-disposition', `attachment; filename="${state.downloadFilename}"`);
+          }
+          if (state.downloadContentType) headers.set('content-type', state.downloadContentType);
+          return new Response(Buffer.from(originalFixture.bytesBase64, 'base64'), {
+            status: 200,
+            headers,
+          });
+        }
+        throw new Error(`unexpected request ${url.href}`);
+      }),
+      { preconnect: globalThis.fetch.preconnect },
+    ),
   );
 }
 

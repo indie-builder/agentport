@@ -27,6 +27,40 @@ import { createIsolatedDatabase } from './isolated-db.js';
 const sha256Of = (data: Buffer): string =>
   new Bun.CryptoHasher('sha256').update(data).digest('hex');
 
+function req<T>(value: T | null | undefined, label = 'value'): T {
+  if (value === null || value === undefined) throw new Error(`${label} missing`);
+  return value;
+}
+
+type IngestJobPayload = Extract<
+  Parameters<typeof repo.knowledge.createJob>[1]['payload'],
+  { type: 'ingest' }
+>;
+type ReindexJobPayload = Extract<
+  Parameters<typeof repo.knowledge.createJob>[1]['payload'],
+  { type: 'reindex' }
+>;
+
+async function claimReindexJob(
+  fixtureBase: Fixture,
+  payload: Partial<Omit<ReindexJobPayload, 'type' | 'baseId'>> = {},
+) {
+  const job = await repo.knowledge.createJob(db, {
+    type: 'reindex',
+    baseId: fixtureBase.baseId,
+    documentId: payload.documentIds?.[0] ?? null,
+    sourceId: null,
+    payload: {
+      type: 'reindex',
+      baseId: fixtureBase.baseId,
+      chunksOnly: payload.chunksOnly ?? false,
+      confirmOverwriteManualChunks: payload.confirmOverwriteManualChunks ?? false,
+      ...(payload.documentIds ? { documentIds: payload.documentIds } : {}),
+    },
+  });
+  return req(await repo.knowledge.claimJob(db, job.id), 'job');
+}
+
 const isolated = await createIsolatedDatabase('worker_knowledge_ingestion');
 const ready = isolated !== null;
 if (isolated) process.env.DATABASE_URL = isolated.url;
@@ -276,7 +310,7 @@ async function makeBase(
 async function makeUploadedDocument(
   fixtureBase: Fixture,
   body: string | Buffer = '# 标题\n\n第一段内容。\n\n第二段内容。',
-  payload: Record<string, unknown> = {},
+  payload: Partial<Omit<IngestJobPayload, 'type' | 'documentId'>> = {},
   meta: { title?: string; mimeType?: string; originalFilename?: string } = {},
 ): Promise<{ documentId: string; jobId: string }> {
   const data = Buffer.isBuffer(body) ? body : Buffer.from(body, 'utf8');
@@ -304,7 +338,7 @@ async function makeUploadedDocument(
     baseId: fixtureBase.baseId,
     documentId,
     sourceId: null,
-    payload: { type: 'ingest', documentId, ...payload },
+    payload: { type: 'ingest', documentId, ...payload, publish: payload.publish ?? 'automatic' },
   });
   await repo.knowledge.claimJob(db, job.id);
   return { documentId, jobId: job.id };
@@ -314,15 +348,14 @@ describe.skipIf(!ready)('runIngest', () => {
   it('indexes a document and switches to the new version in one step', async () => {
     const fixtureBase = await makeBase();
     const { documentId, jobId } = await makeUploadedDocument(fixtureBase);
-    const job = await repo.knowledge.getJob(db, jobId);
-    if (!job) throw new Error('job missing');
+    const job = req(await repo.knowledge.getJob(db, jobId), 'job');
 
     await runIngest(fixtureBase.deps, job, new AbortController().signal);
 
     const document = await repo.knowledge.getDocument(db, documentId);
     expect(document?.status).toBe('ready');
     expect(document?.currentVersionId).not.toBeNull();
-    const chunks = await repo.knowledge.listChunks(db, document?.currentVersionId ?? '');
+    const chunks = req(await repo.knowledge.listChunks(db, document?.currentVersionId ?? ''));
     expect(chunks.items.length).toBe(3);
     expect(chunks.items[0]?.embedding?.length).toBe(1024);
     expect(chunks.items[0]?.searchText).toContain('标题');
@@ -338,8 +371,7 @@ describe.skipIf(!ready)('runIngest', () => {
       throw new Error('docling exploded');
     };
     const { documentId, jobId } = await makeUploadedDocument(fixtureBase);
-    const job = await repo.knowledge.getJob(db, jobId);
-    if (!job) throw new Error('job missing');
+    const job = req(await repo.knowledge.getJob(db, jobId), 'job');
 
     await expect(runIngest(fixtureBase.deps, job, new AbortController().signal)).rejects.toThrow(
       'docling exploded',
@@ -353,8 +385,7 @@ describe.skipIf(!ready)('runIngest', () => {
     const fixtureBase = await makeBase();
     embeddingBehaviour = { status: 401, body: { error: 'bad key' } };
     const { documentId, jobId } = await makeUploadedDocument(fixtureBase);
-    const job = await repo.knowledge.getJob(db, jobId);
-    if (!job) throw new Error('job missing');
+    const job = req(await repo.knowledge.getJob(db, jobId), 'job');
 
     const error = await runIngest(fixtureBase.deps, job, new AbortController().signal).catch(
       (err: unknown) => err,
@@ -369,8 +400,7 @@ describe.skipIf(!ready)('runIngest', () => {
   it('stops after cancellation without writing a version', async () => {
     const fixtureBase = await makeBase();
     const { documentId, jobId } = await makeUploadedDocument(fixtureBase);
-    const job = await repo.knowledge.getJob(db, jobId);
-    if (!job) throw new Error('job missing');
+    const job = req(await repo.knowledge.getJob(db, jobId), 'job');
     const controller = new AbortController();
     controller.abort();
 
@@ -380,15 +410,14 @@ describe.skipIf(!ready)('runIngest', () => {
     const document = await repo.knowledge.getDocument(db, documentId);
     expect(document?.status).toBe('failed');
     expect(document?.currentVersionId).toBeNull();
-    const versions = await repo.knowledge.listVersions(db, documentId);
+    const versions = req(await repo.knowledge.listVersions(db, documentId));
     expect(versions.items).toHaveLength(0);
   });
 
   it('keeps the published version ready when cancellation hits a re-ingest', async () => {
     const fixtureBase = await makeBase();
     const first = await makeUploadedDocument(fixtureBase);
-    const firstJob = await repo.knowledge.getJob(db, first.jobId);
-    if (!firstJob) throw new Error('job missing');
+    const firstJob = req(await repo.knowledge.getJob(db, first.jobId), 'job');
     await runIngest(fixtureBase.deps, firstJob, new AbortController().signal);
     const before = await repo.knowledge.getDocument(db, first.documentId);
     const oldVersionId = before?.currentVersionId ?? '';
@@ -405,11 +434,10 @@ describe.skipIf(!ready)('runIngest', () => {
       baseId: fixtureBase.baseId,
       documentId: first.documentId,
       sourceId: null,
-      payload: { type: 'ingest', documentId: first.documentId },
+      payload: { type: 'ingest', documentId: first.documentId, publish: 'automatic' },
     });
     await repo.knowledge.claimJob(db, job.id);
-    const claimed = await repo.knowledge.getJob(db, job.id);
-    if (!claimed) throw new Error('job missing');
+    const claimed = req(await repo.knowledge.getJob(db, job.id), 'job');
     const controller = new AbortController();
     controller.abort();
 
@@ -419,9 +447,9 @@ describe.skipIf(!ready)('runIngest', () => {
     const after = await repo.knowledge.getDocument(db, first.documentId);
     expect(after?.status).toBe('ready');
     expect(after?.currentVersionId).toBe(oldVersionId);
-    const versions = await repo.knowledge.listVersions(db, first.documentId);
+    const versions = req(await repo.knowledge.listVersions(db, first.documentId));
     expect(versions.items).toHaveLength(1);
-    const oldChunks = await repo.knowledge.listChunks(db, oldVersionId);
+    const oldChunks = req(await repo.knowledge.listChunks(db, oldVersionId));
     expect(oldChunks.items.map((chunk) => chunk.content)).toEqual([
       '# 标题',
       '第一段内容。',
@@ -433,8 +461,7 @@ describe.skipIf(!ready)('runIngest', () => {
   it('does not publish a new version when aborted during chunk insertion', async () => {
     const fixtureBase = await makeBase();
     const first = await makeUploadedDocument(fixtureBase);
-    const firstJob = await repo.knowledge.getJob(db, first.jobId);
-    if (!firstJob) throw new Error('job missing');
+    const firstJob = req(await repo.knowledge.getJob(db, first.jobId), 'job');
     await runIngest(fixtureBase.deps, firstJob, new AbortController().signal);
     const before = await repo.knowledge.getDocument(db, first.documentId);
     const oldVersionId = before?.currentVersionId ?? '';
@@ -451,11 +478,10 @@ describe.skipIf(!ready)('runIngest', () => {
       baseId: fixtureBase.baseId,
       documentId: first.documentId,
       sourceId: null,
-      payload: { type: 'ingest', documentId: first.documentId },
+      payload: { type: 'ingest', documentId: first.documentId, publish: 'automatic' },
     });
     await repo.knowledge.claimJob(db, job.id);
-    const claimed = await repo.knowledge.getJob(db, job.id);
-    if (!claimed) throw new Error('job missing');
+    const claimed = req(await repo.knowledge.getJob(db, job.id), 'job');
     let inserted = false;
     const signalForCall = new AbortController();
     const depsForCall: KnowledgeDeps = {
@@ -481,10 +507,10 @@ describe.skipIf(!ready)('runIngest', () => {
     );
     expect(signalForCall.signal.aborted).toBe(true);
     expect(inserted).toBe(true);
-    const versions = await repo.knowledge.listVersions(db, first.documentId);
+    const versions = req(await repo.knowledge.listVersions(db, first.documentId));
     const newVersion = versions.items.find((version) => version.id !== oldVersionId);
     expect(newVersion).toBeDefined();
-    const newChunks = await repo.knowledge.listChunks(db, newVersion?.id ?? '');
+    const newChunks = req(await repo.knowledge.listChunks(db, newVersion?.id ?? ''));
     expect(newChunks.items.map((chunk) => chunk.content)).toEqual(['# 新标题', '新的正文。']);
     const after = await repo.knowledge.getDocument(db, first.documentId);
     expect(after?.currentVersionId).toBe(oldVersionId);
@@ -496,8 +522,7 @@ describe.skipIf(!ready)('runIngest', () => {
     const { documentId, jobId } = await makeUploadedDocument(fixtureBase, '# 标题\n\n草稿正文。', {
       publish: 'draft',
     });
-    const job = await repo.knowledge.getJob(db, jobId);
-    if (!job) throw new Error('job missing');
+    const job = req(await repo.knowledge.getJob(db, jobId), 'job');
 
     let inserted = false;
     const controller = new AbortController();
@@ -526,7 +551,7 @@ describe.skipIf(!ready)('runIngest', () => {
     const document = await repo.knowledge.getDocument(db, documentId);
     expect(document?.currentVersionId).toBeNull();
     expect(document?.status).toBe('failed');
-    const versions = await repo.knowledge.listVersions(db, documentId);
+    const versions = req(await repo.knowledge.listVersions(db, documentId));
     expect(versions.items).toHaveLength(1);
     expect(versions.items[0]?.metadata).toMatchObject({
       publication: 'draft',
@@ -537,8 +562,7 @@ describe.skipIf(!ready)('runIngest', () => {
   it('does not publish when cancellation lands while the publish guard reads job/base', async () => {
     const fixtureBase = await makeBase();
     const first = await makeUploadedDocument(fixtureBase);
-    const firstJob = await repo.knowledge.getJob(db, first.jobId);
-    if (!firstJob) throw new Error('job missing');
+    const firstJob = req(await repo.knowledge.getJob(db, first.jobId), 'job');
     await runIngest(fixtureBase.deps, firstJob, new AbortController().signal);
     const before = await repo.knowledge.getDocument(db, first.documentId);
     const oldVersionId = before?.currentVersionId ?? '';
@@ -555,11 +579,10 @@ describe.skipIf(!ready)('runIngest', () => {
       baseId: fixtureBase.baseId,
       documentId: first.documentId,
       sourceId: null,
-      payload: { type: 'ingest', documentId: first.documentId },
+      payload: { type: 'ingest', documentId: first.documentId, publish: 'automatic' },
     });
     await repo.knowledge.claimJob(db, job.id);
-    const claimed = await repo.knowledge.getJob(db, job.id);
-    if (!claimed) throw new Error('job missing');
+    const claimed = req(await repo.knowledge.getJob(db, job.id), 'job');
 
     type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
     const controller = new AbortController();
@@ -739,7 +762,7 @@ describe.skipIf(!ready)('runIngest image processing', () => {
         warnings: [],
       },
     ]);
-    const chunks = await repo.knowledge.listChunks(db, document?.currentVersionId ?? '');
+    const chunks = req(await repo.knowledge.listChunks(db, document?.currentVersionId ?? ''));
     const imageChunks = chunks.items.filter((chunk) => chunk.kind === 'image');
     expect(
       imageChunks.map((chunk) => [
@@ -791,7 +814,7 @@ describe.skipIf(!ready)('runIngest image processing', () => {
     const document = await repo.knowledge.getDocument(db, documentId);
     const version = await repo.knowledge.getVersion(db, document?.currentVersionId ?? '');
     expect(version?.images[0]?.warnings).toEqual([expect.stringContaining('ocr')]);
-    const chunks = await repo.knowledge.listChunks(db, document?.currentVersionId ?? '');
+    const chunks = req(await repo.knowledge.listChunks(db, document?.currentVersionId ?? ''));
     expect(chunks.items.filter((chunk) => chunk.kind === 'image')).toHaveLength(1);
 
     const second = await makeBase();
@@ -853,7 +876,7 @@ describe.skipIf(!ready)('runIngest image processing', () => {
       images: [`data:image/png;base64,${TINY_PNG.toString('base64')}`],
     });
     const document = await repo.knowledge.getDocument(db, documentId);
-    const chunks = await repo.knowledge.listChunks(db, document?.currentVersionId ?? '');
+    const chunks = req(await repo.knowledge.listChunks(db, document?.currentVersionId ?? ''));
     const vectors = chunks.items.filter(
       (chunk) => (chunk.metadata as { imageRole?: string }).imageRole === 'vector',
     );
@@ -914,7 +937,7 @@ describe.skipIf(!ready)('runIngest image processing', () => {
     const document = await repo.knowledge.getDocument(db, documentId);
     expect(document?.status).toBe('ready');
     const versionId = document?.currentVersionId ?? '';
-    const chunks = await repo.knowledge.listChunks(db, versionId);
+    const chunks = req(await repo.knowledge.listChunks(db, versionId));
     const imageChunks = chunks.items.filter((chunk) => chunk.kind === 'image');
     expect(
       imageChunks.map((chunk) => [
@@ -942,19 +965,10 @@ describe.skipIf(!ready)('runIngest image processing', () => {
     embeddingBehaviour = { status: 200 };
     cohereCalls = [];
     const queriesBefore = imageQueries;
-    const reindexJob = await repo.knowledge.createJob(db, {
-      type: 'reindex',
-      baseId: fixtureBase.baseId,
-      documentId: null,
-      sourceId: null,
-      payload: { type: 'reindex', baseId: fixtureBase.baseId, chunksOnly: true },
-    });
-    await repo.knowledge.claimJob(db, reindexJob.id);
-    const claimed = await repo.knowledge.getJob(db, reindexJob.id);
-    if (!claimed) throw new Error('job missing');
+    const claimed = await claimReindexJob(fixtureBase, { chunksOnly: true });
     await runReindex(fixtureBase.deps, claimed, new AbortController().signal);
 
-    const restored = (await repo.knowledge.listChunks(db, versionId)).items.find(
+    const restored = req(await repo.knowledge.listChunks(db, versionId)).items.find(
       (chunk) => (chunk.metadata as { imageRole?: string }).imageRole === 'vector',
     );
     expect(restored?.embedding?.length).toBe(1024);
@@ -972,8 +986,7 @@ describe.skipIf(!ready)('runIngest image processing', () => {
       'image/png',
       'shot.png',
     );
-    const base = await repo.knowledge.getBase(db, fixtureBase.baseId);
-    if (!base) throw new Error('base missing');
+    const base = req(await repo.knowledge.getBase(db, fixtureBase.baseId), 'base');
     const inner = fakeImageQuery([{ ocr: 'a' }, { caption: 'b' }]);
     let changed = false;
     fixtureBase.deps.imageQueryFn = (params) => {
@@ -988,8 +1001,7 @@ describe.skipIf(!ready)('runIngest image processing', () => {
       }
       return run();
     };
-    const job = await repo.knowledge.getJob(db, jobId);
-    if (!job) throw new Error('job missing');
+    const job = req(await repo.knowledge.getJob(db, jobId), 'job');
     await expect(runIngest(fixtureBase.deps, job, new AbortController().signal)).rejects.toThrow(
       /配置已变化/,
     );
@@ -1001,23 +1013,13 @@ describe.skipIf(!ready)('runReindex', () => {
   it('keeps the previous version when reindexing fails', async () => {
     const fixtureBase = await makeBase();
     const { documentId, jobId } = await makeUploadedDocument(fixtureBase);
-    const ingestJob = await repo.knowledge.getJob(db, jobId);
-    if (!ingestJob) throw new Error('job missing');
+    const ingestJob = req(await repo.knowledge.getJob(db, jobId), 'job');
     await runIngest(fixtureBase.deps, ingestJob, new AbortController().signal);
     const before = await repo.knowledge.getDocument(db, documentId);
     expect(before?.currentVersionId).not.toBeNull();
 
     embeddingBehaviour = { status: 400, body: { error: 'bad request' } };
-    const job = await repo.knowledge.createJob(db, {
-      type: 'reindex',
-      baseId: fixtureBase.baseId,
-      documentId,
-      sourceId: null,
-      payload: { type: 'reindex', baseId: fixtureBase.baseId, documentIds: [documentId] },
-    });
-    await repo.knowledge.claimJob(db, job.id);
-    const claimed = await repo.knowledge.getJob(db, job.id);
-    if (!claimed) throw new Error('job missing');
+    const claimed = await claimReindexJob(fixtureBase, { documentIds: [documentId] });
 
     await expect(
       runReindex(fixtureBase.deps, claimed, new AbortController().signal),
@@ -1029,22 +1031,12 @@ describe.skipIf(!ready)('runReindex', () => {
   it('propagates a transient embedding failure so the queue can retry', async () => {
     const fixtureBase = await makeBase();
     const { documentId, jobId } = await makeUploadedDocument(fixtureBase);
-    const ingestJob = await repo.knowledge.getJob(db, jobId);
-    if (!ingestJob) throw new Error('job missing');
+    const ingestJob = req(await repo.knowledge.getJob(db, jobId), 'job');
     await runIngest(fixtureBase.deps, ingestJob, new AbortController().signal);
     const before = await repo.knowledge.getDocument(db, documentId);
 
     embeddingBehaviour = { status: 503, body: { error: 'down' } };
-    const job = await repo.knowledge.createJob(db, {
-      type: 'reindex',
-      baseId: fixtureBase.baseId,
-      documentId,
-      sourceId: null,
-      payload: { type: 'reindex', baseId: fixtureBase.baseId, documentIds: [documentId] },
-    });
-    await repo.knowledge.claimJob(db, job.id);
-    const claimed = await repo.knowledge.getJob(db, job.id);
-    if (!claimed) throw new Error('job missing');
+    const claimed = await claimReindexJob(fixtureBase, { documentIds: [documentId] });
 
     await expect(
       runReindex(fixtureBase.deps, claimed, new AbortController().signal),
@@ -1071,30 +1063,20 @@ describe.skipIf(!ready)('runReindex', () => {
       { ocr: '发票号码 12345' },
       { caption: '一张发票照片' },
     ]);
-    const job = await repo.knowledge.getJob(db, jobId);
-    if (!job) throw new Error('job missing');
+    const job = req(await repo.knowledge.getJob(db, jobId), 'job');
     await runIngest(fixtureBase.deps, job, new AbortController().signal);
 
     const document = await repo.knowledge.getDocument(db, documentId);
     const versionId = document?.currentVersionId ?? '';
-    const chunks = await repo.knowledge.listChunks(db, versionId);
+    const chunks = req(await repo.knowledge.listChunks(db, versionId));
     for (const chunk of chunks.items) {
       await repo.knowledge.patchChunk(db, chunk.id, { embedding: null });
     }
     cohereCalls = [];
-    const reindexJob = await repo.knowledge.createJob(db, {
-      type: 'reindex',
-      baseId: fixtureBase.baseId,
-      documentId: null,
-      sourceId: null,
-      payload: { type: 'reindex', baseId: fixtureBase.baseId, chunksOnly: true },
-    });
-    await repo.knowledge.claimJob(db, reindexJob.id);
-    const claimed = await repo.knowledge.getJob(db, reindexJob.id);
-    if (!claimed) throw new Error('job missing');
+    const claimed = await claimReindexJob(fixtureBase, { chunksOnly: true });
     await runReindex(fixtureBase.deps, claimed, new AbortController().signal);
 
-    const after = await repo.knowledge.listChunks(db, versionId);
+    const after = req(await repo.knowledge.listChunks(db, versionId));
     expect(after.items.every((chunk) => chunk.embedding?.length === 1024)).toBe(true);
     expect(cohereCalls.some((call) => Array.isArray(call.images))).toBe(true);
     expect(cohereCalls.some((call) => Array.isArray(call.texts))).toBe(true);
@@ -1103,12 +1085,11 @@ describe.skipIf(!ready)('runReindex', () => {
   it('refuses chunksOnly when the base profile differs from the version profile', async () => {
     const fixtureBase = await makeBase();
     const { documentId, jobId } = await makeUploadedDocument(fixtureBase);
-    const ingestJob = await repo.knowledge.getJob(db, jobId);
-    if (!ingestJob) throw new Error('job missing');
+    const ingestJob = req(await repo.knowledge.getJob(db, jobId), 'job');
     await runIngest(fixtureBase.deps, ingestJob, new AbortController().signal);
     const document = await repo.knowledge.getDocument(db, documentId);
     const versionId = document?.currentVersionId ?? '';
-    const before = await repo.knowledge.listChunks(db, versionId);
+    const before = req(await repo.knowledge.listChunks(db, versionId));
     for (const chunk of before.items) {
       await repo.knowledge.patchChunk(db, chunk.id, { embedding: null });
     }
@@ -1118,26 +1099,15 @@ describe.skipIf(!ready)('runReindex', () => {
       embeddingProfileId: other.profileId,
     });
     cohereCalls = [];
-    const job = await repo.knowledge.createJob(db, {
-      type: 'reindex',
-      baseId: fixtureBase.baseId,
-      documentId,
-      sourceId: null,
-      payload: {
-        type: 'reindex',
-        baseId: fixtureBase.baseId,
-        documentIds: [documentId],
-        chunksOnly: true,
-      },
+    const claimed = await claimReindexJob(fixtureBase, {
+      documentIds: [documentId],
+      chunksOnly: true,
     });
-    await repo.knowledge.claimJob(db, job.id);
-    const claimed = await repo.knowledge.getJob(db, job.id);
-    if (!claimed) throw new Error('job missing');
     await expect(
       runReindex(fixtureBase.deps, claimed, new AbortController().signal),
     ).rejects.toThrow(/profile/);
 
-    const after = await repo.knowledge.listChunks(db, versionId);
+    const after = req(await repo.knowledge.listChunks(db, versionId));
     expect(after.items.every((chunk) => chunk.embedding === null)).toBe(true);
     expect(cohereCalls).toHaveLength(0);
   });
@@ -1211,7 +1181,7 @@ describe.skipIf(!ready)('knowledge audio ingestion', () => {
       ],
     });
 
-    const chunks = await repo.knowledge.listChunks(db, versionId);
+    const chunks = req(await repo.knowledge.listChunks(db, versionId));
     expect(chunks.items).toHaveLength(1);
     expect(chunks.items[0]?.locator).toEqual({
       startOffset: 0,
@@ -1240,7 +1210,7 @@ describe.skipIf(!ready)('knowledge audio ingestion', () => {
     const document = await repo.knowledge.getDocument(db, documentId);
     expect(document?.status).toBe('failed');
     expect(document?.currentVersionId).toBeNull();
-    expect((await repo.knowledge.listVersions(db, documentId)).items).toHaveLength(0);
+    expect(req(await repo.knowledge.listVersions(db, documentId)).items).toHaveLength(0);
     expect(embeddingCalls).toBe(0);
     expect(asrCalls).toHaveLength(0);
   });
@@ -1269,7 +1239,7 @@ describe.skipIf(!ready)('knowledge audio ingestion', () => {
     const { documentId, jobId } = await makeAudioDocument(fixtureBase);
     await ingest(fixtureBase, jobId);
     const before = await repo.knowledge.getDocument(db, documentId);
-    const versionCount = (await repo.knowledge.listVersions(db, documentId)).items.length;
+    const versionCount = req(await repo.knowledge.listVersions(db, documentId)).items.length;
 
     const replacement = await makeAsrProfile();
     const inner = fixtureBase.deps.parse;
@@ -1285,14 +1255,14 @@ describe.skipIf(!ready)('knowledge audio ingestion', () => {
       baseId: fixtureBase.baseId,
       documentId,
       sourceId: null,
-      payload: { type: 'ingest', documentId },
+      payload: { type: 'ingest', documentId, publish: 'automatic' },
     });
     await repo.knowledge.claimJob(db, reingest.id);
 
     await expect(ingest(fixtureBase, reingest.id)).rejects.toThrow(/音频转录配置已变化/);
     const after = await repo.knowledge.getDocument(db, documentId);
     expect(after?.currentVersionId).toBe(before?.currentVersionId);
-    expect((await repo.knowledge.listVersions(db, documentId)).items).toHaveLength(versionCount);
+    expect(req(await repo.knowledge.listVersions(db, documentId)).items).toHaveLength(versionCount);
   });
 
   it('never re-transcribes on chunksOnly and only backfills embeddings', async () => {
@@ -1303,7 +1273,7 @@ describe.skipIf(!ready)('knowledge audio ingestion', () => {
     await ingest(fixtureBase, jobId);
     const document = await repo.knowledge.getDocument(db, documentId);
     const versionId = document?.currentVersionId ?? '';
-    for (const chunk of (await repo.knowledge.listChunks(db, versionId)).items) {
+    for (const chunk of req(await repo.knowledge.listChunks(db, versionId)).items) {
       await repo.knowledge.patchChunk(db, chunk.id, { embedding: null });
     }
     const asrBefore = asrCalls.length;
@@ -1311,20 +1281,11 @@ describe.skipIf(!ready)('knowledge audio ingestion', () => {
       throw new Error('chunksOnly must not parse audio again');
     };
 
-    const job = await repo.knowledge.createJob(db, {
-      type: 'reindex',
-      baseId: fixtureBase.baseId,
-      documentId: null,
-      sourceId: null,
-      payload: { type: 'reindex', baseId: fixtureBase.baseId, chunksOnly: true },
-    });
-    await repo.knowledge.claimJob(db, job.id);
-    const claimed = await repo.knowledge.getJob(db, job.id);
-    if (!claimed) throw new Error('job missing');
+    const claimed = await claimReindexJob(fixtureBase, { chunksOnly: true });
     await runReindex(fixtureBase.deps, claimed, new AbortController().signal);
 
     expect(asrCalls).toHaveLength(asrBefore);
-    const chunks = await repo.knowledge.listChunks(db, versionId);
+    const chunks = req(await repo.knowledge.listChunks(db, versionId));
     expect(chunks.items.every((chunk) => chunk.embedding?.length === 1024)).toBe(true);
   });
 
@@ -1337,23 +1298,14 @@ describe.skipIf(!ready)('knowledge audio ingestion', () => {
     const before = await repo.knowledge.getDocument(db, documentId);
     const asrBefore = asrCalls.length;
 
-    const job = await repo.knowledge.createJob(db, {
-      type: 'reindex',
-      baseId: fixtureBase.baseId,
-      documentId,
-      sourceId: null,
-      payload: { type: 'reindex', baseId: fixtureBase.baseId, documentIds: [documentId] },
-    });
-    await repo.knowledge.claimJob(db, job.id);
-    const claimed = await repo.knowledge.getJob(db, job.id);
-    if (!claimed) throw new Error('job missing');
+    const claimed = await claimReindexJob(fixtureBase, { documentIds: [documentId] });
     await runReindex(fixtureBase.deps, claimed, new AbortController().signal);
 
     const after = await repo.knowledge.getDocument(db, documentId);
     expect(after?.currentVersionId).not.toBe(before?.currentVersionId);
     expect(asrCalls).toHaveLength(asrBefore + 1);
-    const versions = await repo.knowledge.listVersions(db, documentId);
-    expect(versions.items.map((version) => version.id)).toContain(before?.currentVersionId);
+    const versions = req(await repo.knowledge.listVersions(db, documentId));
+    expect(versions.items.map((version) => version.id)).toContain(req(before?.currentVersionId));
     const reprocessed = await repo.knowledge.getVersion(db, after?.currentVersionId ?? '');
     expect(reprocessed?.metadata.audio).toMatchObject({
       protocol: 'openai_transcriptions',
@@ -1370,6 +1322,7 @@ async function allChunks(versionId: string) {
   let cursor: string | null = null;
   do {
     const page = await repo.knowledge.listChunks(db, versionId, { limit: 200, cursor });
+    if (!page) throw new Error('chunks missing');
     items.push(...page.items);
     cursor = page.nextCursor;
   } while (cursor);
@@ -1410,7 +1363,7 @@ async function seedDocuments(
       mimeType: 'text/markdown',
       sizeBytes: 0,
       status: statusOf(index),
-      disabledReason: statusOf(index) === 'disabled' ? 'source' : null,
+      disabledReason: statusOf(index) === 'disabled' ? ('source' as const) : null,
       contentHash: values.contentHash ?? null,
       metadata: metadataOf(index),
       ...(values.createdAt ? { createdAt: values.createdAt(index) } : {}),
@@ -1451,21 +1404,10 @@ describe.skipIf(!ready)('runReindex pagination', () => {
     expect(before).toHaveLength(OVER_PAGE);
     expect(before.filter((chunk) => chunk.embedding === null)).toHaveLength(OVER_PAGE - 3);
 
-    const job = await repo.knowledge.createJob(db, {
-      type: 'reindex',
-      baseId: fixtureBase.baseId,
-      documentId,
-      sourceId: null,
-      payload: {
-        type: 'reindex',
-        baseId: fixtureBase.baseId,
-        documentIds: [documentId],
-        chunksOnly: true,
-      },
+    const claimed = await claimReindexJob(fixtureBase, {
+      documentIds: [documentId],
+      chunksOnly: true,
     });
-    await repo.knowledge.claimJob(db, job.id);
-    const claimed = await repo.knowledge.getJob(db, job.id);
-    if (!claimed) throw new Error('job missing');
 
     await runReindex(fixtureBase.deps, claimed, new AbortController().signal);
 
@@ -1486,24 +1428,14 @@ describe.skipIf(!ready)('runReindex pagination', () => {
       createdAt: (index) => new Date(Date.UTC(2026, 0, 1) - index * 1000),
     });
     const sentinels = documentIds.slice(200);
-    const firstPage = await repo.knowledge.listDocuments(db, {
-      baseId: fixtureBase.baseId,
-      limit: 200,
-    });
+    const firstPage = req(
+      await repo.knowledge.listDocuments(db, { baseId: fixtureBase.baseId, limit: 200 }),
+    );
     expect(firstPage.items).toHaveLength(200);
     expect(firstPage.items.every((document) => document.status === 'disabled')).toBe(true);
     expect(firstPage.nextCursor).not.toBeNull();
 
-    const job = await repo.knowledge.createJob(db, {
-      type: 'reindex',
-      baseId: fixtureBase.baseId,
-      documentId: null,
-      sourceId: null,
-      payload: { type: 'reindex', baseId: fixtureBase.baseId },
-    });
-    await repo.knowledge.claimJob(db, job.id);
-    const claimed = await repo.knowledge.getJob(db, job.id);
-    if (!claimed) throw new Error('job missing');
+    const claimed = await claimReindexJob(fixtureBase);
 
     await runReindex(fixtureBase.deps, claimed, new AbortController().signal);
 
@@ -1623,7 +1555,7 @@ describe.skipIf(!ready)('runSync', () => {
 
     const document = await repo.knowledge.getDocument(db, documentId);
     expect(document?.status).toBe('ready');
-    const run = (await repo.knowledge.listSyncRuns(db, sourceId)).items.find(
+    const run = req(await repo.knowledge.listSyncRuns(db, sourceId)).items.find(
       (item) => item.id === syncRunId,
     );
     expect(run?.status).toBe('running');
@@ -1750,13 +1682,13 @@ describe.skipIf(!ready)('runSync', () => {
       expect(byId.get(id)?.status).toBe('ready');
     }
     for (const id of [manualId, missingId, nullValueId, jsonNullId]) {
-      expect(byId.get(id)?.status).toBe('ready');
+      expect(byId.get(req(id))?.status).toBe('ready');
     }
     nonReadyIds.forEach((id, index) => {
       expect(byId.get(id)?.status).toBe(nonReadyStatuses[index]);
     });
 
-    const run = (await repo.knowledge.listSyncRuns(db, sourceId)).items.find(
+    const run = req(await repo.knowledge.listSyncRuns(db, sourceId)).items.find(
       (item) => item.id === syncRunId,
     );
     expect(run?.status).toBe('succeeded');
@@ -1881,7 +1813,7 @@ describe.skipIf(!ready)('runSync', () => {
     const documents = await documentsOfType(fixtureBase, 'gitlab');
     expect(documents).toHaveLength(1);
     expect(documents[0]?.status).toBe('disabled');
-    const run = (await repo.knowledge.listSyncRuns(db, sourceId)).items[0];
+    const run = req(await repo.knowledge.listSyncRuns(db, sourceId)).items[0];
     expect(run?.stats.disabled).toBe(1);
   });
 
@@ -1900,15 +1832,14 @@ describe.skipIf(!ready)('runSync', () => {
     const { sourceId, syncRunId, jobId } = await makeSource(fixtureBase, connector, {
       type: 'gitlab',
     });
-    const job = await repo.knowledge.getJob(db, jobId);
-    if (!job) throw new Error('job missing');
+    const job = req(await repo.knowledge.getJob(db, jobId), 'job');
     await expect(runSync(fixtureBase.deps, job, new AbortController().signal)).rejects.toThrow(
       'second range failed',
     );
 
     const source = await repo.knowledge.getSource(db, sourceId);
     expect(source?.cursor).toEqual({});
-    const run = (await repo.knowledge.listSyncRuns(db, sourceId)).items.find(
+    const run = req(await repo.knowledge.listSyncRuns(db, sourceId)).items.find(
       (item) => item.id === syncRunId,
     );
     expect(run?.status).toBe('running');
@@ -1926,13 +1857,12 @@ describe.skipIf(!ready)('runSync', () => {
     const { sourceId, syncRunId, jobId } = await makeSource(fixtureBase, connector, {
       type: 'gitlab',
     });
-    const job = await repo.knowledge.getJob(db, jobId);
-    if (!job) throw new Error('job missing');
+    const job = req(await repo.knowledge.getJob(db, jobId), 'job');
     await expect(runSync(fixtureBase.deps, job, new AbortController().signal)).rejects.toThrow(
       'cancelled',
     );
 
-    const run = (await repo.knowledge.listSyncRuns(db, sourceId)).items.find(
+    const run = req(await repo.knowledge.listSyncRuns(db, sourceId)).items.find(
       (item) => item.id === syncRunId,
     );
     expect(run?.status).toBe('running');
@@ -1955,15 +1885,14 @@ describe.skipIf(!ready)('runSync', () => {
       type: 'gitlab',
       status: 'paused',
     });
-    const job = await repo.knowledge.getJob(db, jobId);
-    if (!job) throw new Error('job missing');
+    const job = req(await repo.knowledge.getJob(db, jobId), 'job');
     await expect(runSync(fixtureBase.deps, job, new AbortController().signal)).rejects.toThrow(
       'cancelled',
     );
 
     expect(called).toBe(false);
     const source = await repo.knowledge.getSource(db, job.sourceId ?? '');
-    const run = (await repo.knowledge.listSyncRuns(db, job.sourceId ?? '')).items.find(
+    const run = req(await repo.knowledge.listSyncRuns(db, job.sourceId ?? '')).items.find(
       (item) => item.id === syncRunId,
     );
     expect(run?.status).toBe('running');
@@ -2081,13 +2010,12 @@ describe.skipIf(!ready)('runSync', () => {
     const { sourceId, syncRunId, jobId } = await makeSource(fixtureBase, connector, {
       type: 'gitlab',
     });
-    const job = await repo.knowledge.getJob(db, jobId);
-    if (!job) throw new Error('job missing');
+    const job = req(await repo.knowledge.getJob(db, jobId), 'job');
     await expect(runSync(fixtureBase.deps, job, new AbortController().signal)).rejects.toThrow(
       /1 个条目同步失败/,
     );
 
-    const run = (await repo.knowledge.listSyncRuns(db, sourceId)).items.find(
+    const run = req(await repo.knowledge.listSyncRuns(db, sourceId)).items.find(
       (item) => item.id === syncRunId,
     );
     expect(run?.status).toBe('running');
@@ -2123,13 +2051,12 @@ describe.skipIf(!ready)('runSync', () => {
       .update(schema.knowledgeSyncRuns)
       .set({ status: 'failed', endedAt: priorEndedAt, error: 'prior attempt' })
       .where(eq(schema.knowledgeSyncRuns.id, syncRunId));
-    const job = await repo.knowledge.getJob(db, jobId);
-    if (!job) throw new Error('job missing');
+    const job = req(await repo.knowledge.getJob(db, jobId), 'job');
 
     const result = await runSync(fixtureBase.deps, job, new AbortController().signal);
 
     expect(observed).toMatchObject({ status: 'failed' });
-    const run = (await repo.knowledge.listSyncRuns(db, job.sourceId ?? '')).items.find(
+    const run = req(await repo.knowledge.listSyncRuns(db, job.sourceId ?? '')).items.find(
       (item) => item.id === syncRunId,
     );
     expect(run).toMatchObject({ status: 'failed', error: 'prior attempt', endedAt: priorEndedAt });
@@ -2167,13 +2094,12 @@ describe.skipIf(!ready)('runSync', () => {
     const { sourceId, syncRunId, jobId } = await makeSource(fixtureBase, connector, {
       type: 'gitlab',
     });
-    const job = await repo.knowledge.getJob(db, jobId);
-    if (!job) throw new Error('job missing');
+    const job = req(await repo.knowledge.getJob(db, jobId), 'job');
 
     await expect(
       runSync(fixtureBase.deps, job, new AbortController().signal),
     ).rejects.toBeInstanceOf(KnowledgeParseError);
-    const firstRun = (await repo.knowledge.listSyncRuns(db, sourceId)).items.find(
+    const firstRun = req(await repo.knowledge.listSyncRuns(db, sourceId)).items.find(
       (entry) => entry.id === syncRunId,
     );
     expect(firstRun?.status).toBe('running');
@@ -2187,9 +2113,9 @@ describe.skipIf(!ready)('runSync', () => {
     const ok = documents.find((document) => document.sourceId === 'ok');
     const transient = documents.find((document) => document.sourceId === 'transient');
     if (!ok || !transient) throw new Error('documents missing');
-    expect((await repo.knowledge.listVersions(db, ok.id)).items).toHaveLength(1);
-    expect((await repo.knowledge.listVersions(db, transient.id)).items).toHaveLength(1);
-    const retriedRun = (await repo.knowledge.listSyncRuns(db, sourceId)).items.find(
+    expect(req(await repo.knowledge.listVersions(db, ok.id)).items).toHaveLength(1);
+    expect(req(await repo.knowledge.listVersions(db, transient.id)).items).toHaveLength(1);
+    const retriedRun = req(await repo.knowledge.listSyncRuns(db, sourceId)).items.find(
       (entry) => entry.id === syncRunId,
     );
     expect(retriedRun?.status).toBe('succeeded');

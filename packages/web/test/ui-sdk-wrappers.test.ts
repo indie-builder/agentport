@@ -2,7 +2,7 @@ import { checkPattern, settle } from '@ui-sdk/core/testing';
 import { createAgent } from '@ui-sdk/react/agent';
 import { createMenuController } from '@ui-sdk/react/menu';
 import { createTooltipController } from '@ui-sdk/react/tooltip';
-import { act, createElement, type ReactElement, useRef, useState } from 'react';
+import { act, createElement, type ReactElement, type ReactNode, useRef, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FilterSelect } from '../src/components/filter-select.js';
@@ -110,6 +110,11 @@ import { ToggleGroup, ToggleGroupItem } from '../src/components/ui/toggle-group.
 import { Tooltip, TooltipContent, TooltipTrigger } from '../src/components/ui/tooltip.js';
 import { type ListView, ViewToggle } from '../src/components/view-toggle.js';
 
+const renderWithChildren = <P extends object>(
+  component: (props: P) => ReactNode,
+  props: P,
+): ReactElement => createElement(component, props);
+
 const agent = createAgent();
 
 let host: HTMLDivElement;
@@ -160,9 +165,7 @@ beforeEach(() => {
                 devicePixelContentBoxSize: [{ inlineSize: width, blockSize: height }],
               } as ResizeObserverEntry;
             });
-          if (entries.length > 0) {
-            this.callback(entries, this);
-          }
+          if (entries.length > 0) this.callback(entries, this);
         });
       }
 
@@ -182,9 +185,7 @@ beforeEach(() => {
       observe() {}
       unobserve() {}
       disconnect() {}
-      takeRecords() {
-        return [];
-      }
+      takeRecords = () => [];
       root = null;
       rootMargin = '';
       thresholds = [];
@@ -1137,7 +1138,7 @@ describe('High-frequency UI wrappers & Wave 4 detached controllers', () => {
             {
               items: frameworks,
               itemToLabel: (value) =>
-                frameworks.find((item) => item.value === value)?.label ?? value,
+                frameworks.find((item) => item.value === value)?.label ?? String(value),
               onValueChange: (value, details) => onComboChange(value, details.source),
             },
             createElement(ComboboxInput, { placeholder: '搜索框架' }),
@@ -1146,15 +1147,16 @@ describe('High-frequency UI wrappers & Wave 4 detached controllers', () => {
               ComboboxContent,
               null,
               createElement(ComboboxEmpty, null, '未找到框架'),
-              createElement(ComboboxList, null, (state) =>
-                (state.items as typeof frameworks).map((item) =>
-                  createElement(
-                    ComboboxItem,
-                    { key: item.value, value: item.value, label: item.label },
-                    item.label,
+              renderWithChildren(ComboboxList, {
+                children: ({ items }) =>
+                  (items as typeof frameworks).map((item) =>
+                    createElement(
+                      ComboboxItem,
+                      { key: item.value, value: item.value, label: item.label },
+                      item.label,
+                    ),
                   ),
-                ),
-              ),
+              }),
             ),
           ),
         ),
@@ -1239,6 +1241,9 @@ describe('High-frequency UI wrappers & Wave 4 detached controllers', () => {
     const onDetachedAction = vi.fn();
     type RowPayload = { id: string; name: string };
 
+    const renderRowBtn = (label: string, text: string) =>
+      createElement(Button, { type: 'button', 'aria-label': label }, text);
+
     function MenuHarness() {
       const [rowMenu] = useState(() => createMenuController<RowPayload>());
       return createElement(
@@ -1264,20 +1269,12 @@ describe('High-frequency UI wrappers & Wave 4 detached controllers', () => {
         createElement(DropdownMenuTrigger, {
           controller: rowMenu,
           payload: { id: 'a1', name: '规划师' },
-          render: createElement(
-            Button,
-            { type: 'button', 'aria-label': '操作 规划师' },
-            '规划师菜单',
-          ),
+          render: renderRowBtn('操作 规划师', '规划师菜单'),
         }),
         createElement(DropdownMenuTrigger, {
           controller: rowMenu,
           payload: { id: 'a2', name: '研究员' },
-          render: createElement(
-            Button,
-            { type: 'button', 'aria-label': '操作 研究员' },
-            '研究员菜单',
-          ),
+          render: renderRowBtn('操作 研究员', '研究员菜单'),
         }),
         createElement(
           DropdownMenu,
@@ -1285,15 +1282,16 @@ describe('High-frequency UI wrappers & Wave 4 detached controllers', () => {
             controller: rowMenu,
             onAction: (value) => onDetachedAction(value, rowMenu.getPayload()?.id),
           },
-          createElement(DropdownMenuContent<RowPayload>, null, (state) => {
-            const payload = state.payload;
-            if (!payload) return null;
-            return createElement(
-              DropdownMenuGroup,
-              null,
-              createElement(DropdownMenuItem, { value: 'configure' }, `配置 ${payload.name}`),
-              createElement(DropdownMenuItem, { value: 'archive' }, `归档 ${payload.name}`),
-            );
+          renderWithChildren(DropdownMenuContent<RowPayload>, {
+            children: ({ payload }) =>
+              payload
+                ? createElement(
+                    DropdownMenuGroup,
+                    null,
+                    createElement(DropdownMenuItem, { value: 'configure' }, `配置 ${payload.name}`),
+                    createElement(DropdownMenuItem, { value: 'archive' }, `归档 ${payload.name}`),
+                  )
+                : null,
           }),
         ),
       );
@@ -1306,9 +1304,7 @@ describe('High-frequency UI wrappers & Wave 4 detached controllers', () => {
     );
     const alphaTrigger = host.querySelector<HTMLButtonElement>('button[aria-label="操作 规划师"]');
     const betaTrigger = host.querySelector<HTMLButtonElement>('button[aria-label="操作 研究员"]');
-    if (!standardTrigger || !alphaTrigger || !betaTrigger) {
-      throw new Error('missing menu triggers');
-    }
+    if (!standardTrigger || !alphaTrigger || !betaTrigger) throw new Error('missing menu triggers');
 
     await focusElement(standardTrigger);
     await clickElement(standardTrigger);
@@ -1383,9 +1379,9 @@ describe('High-frequency UI wrappers & Wave 4 detached controllers', () => {
         createElement(
           Tooltip,
           { controller: tooltip },
-          createElement(TooltipContent<TipPayload>, null, (state) =>
-            state.payload ? `${state.payload.id}: ${state.payload.summary}` : null,
-          ),
+          renderWithChildren(TooltipContent<TipPayload>, {
+            children: ({ payload }) => (payload ? `${payload.id}: ${payload.summary}` : null),
+          }),
         ),
       );
     }

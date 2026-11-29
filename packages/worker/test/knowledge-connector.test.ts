@@ -351,7 +351,8 @@ describe('knowledgeConnectors range mapping', () => {
       { appSecret: 'cli_secret' },
     );
     expect(wiki.items.map((item) => item.sourceId)).toEqual([withConnection('feishu:wiki:nod1')]);
-    expect(wiki.items[0]?.content.markdown).toContain('hi');
+    const wikiContent = wiki.items[0]?.content;
+    expect(wikiContent && 'markdown' in wikiContent ? wikiContent.markdown : '').toContain('hi');
 
     const gitlab = await run(
       'gitlab',
@@ -575,47 +576,50 @@ describe('connector item sourceId limit', () => {
 
   function installImaFetch(lists: Record<string, string[]>): void {
     stubFetch(
-      mock(async (input: string | URL | Request, init?: RequestInit) => {
-        const url = new URL(
-          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
-        );
-        if (url.origin === 'https://ima.qq.com') {
-          const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
-          if (url.pathname === '/openapi/wiki/v1/get_knowledge_list') {
-            const ids = lists[String(body.knowledge_base_id ?? '')] ?? [];
-            return new Response(
-              JSON.stringify({
-                code: 0,
-                data: {
-                  knowledge_list: ids.map((id) => ({
-                    media_id: id,
+      Object.assign(
+        mock(async (input: string | URL | Request, init?: RequestInit) => {
+          const url = new URL(
+            typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+          );
+          if (url.origin === 'https://ima.qq.com') {
+            const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+            if (url.pathname === '/openapi/wiki/v1/get_knowledge_list') {
+              const ids = lists[String(body.knowledge_base_id ?? '')] ?? [];
+              return new Response(
+                JSON.stringify({
+                  code: 0,
+                  data: {
+                    knowledge_list: ids.map((id) => ({
+                      media_id: id,
+                      media_type: 7,
+                      title: `doc-${id.length}`,
+                    })),
+                    is_end: true,
+                  },
+                }),
+                { headers: { 'content-type': 'application/json' } },
+              );
+            }
+            if (url.pathname === '/openapi/wiki/v1/get_media_info') {
+              return new Response(
+                JSON.stringify({
+                  code: 0,
+                  data: {
                     media_type: 7,
-                    title: `doc-${id.length}`,
-                  })),
-                  is_end: true,
-                },
-              }),
-              { headers: { 'content-type': 'application/json' } },
-            );
+                    url_info: { url: `${fixtureUrl}/ima-media`, headers: {} },
+                  },
+                }),
+                { headers: { 'content-type': 'application/json' } },
+              );
+            }
           }
-          if (url.pathname === '/openapi/wiki/v1/get_media_info') {
-            return new Response(
-              JSON.stringify({
-                code: 0,
-                data: {
-                  media_type: 7,
-                  url_info: { url: `${fixtureUrl}/ima-media`, headers: {} },
-                },
-              }),
-              { headers: { 'content-type': 'application/json' } },
-            );
+          if (url.href === `${fixtureUrl}/ima-media`) {
+            return new Response('# doc', { headers: { 'content-type': 'text/markdown' } });
           }
-        }
-        if (url.href === `${fixtureUrl}/ima-media`) {
-          return new Response('# doc', { headers: { 'content-type': 'text/markdown' } });
-        }
-        return new Response('unexpected request', { status: 599 });
-      }),
+          return new Response('unexpected request', { status: 599 });
+        }),
+        { preconnect: globalThis.fetch.preconnect },
+      ),
     );
   }
 

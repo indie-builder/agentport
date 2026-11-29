@@ -1,4 +1,9 @@
-import { type Agent, agentInputSchema, type RuntimeEnvironment } from '@agentport/shared';
+import {
+  type Agent,
+  type AgentSummary,
+  agentInputSchema,
+  type RuntimeEnvironment,
+} from '@agentport/shared';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   createBrowserHistory,
@@ -15,12 +20,17 @@ import { ApiError, api } from '../src/lib/api.js';
 import { toast } from '../src/lib/toast.js';
 import { AgentDetailPage } from '../src/pages/agents/agent-detail-page.js';
 import { AgentsPage } from '../src/pages/agents/agents-page.js';
+import { agentDetailSearchSchema, agentsSearchSchema } from '../src/routes/-search.js';
 import { allAccessMe } from './me-fixture.js';
 
-const agent: Agent = {
+type TestAgent = Agent & { isFavorite: boolean };
+const agent: TestAgent = {
   ...agentInputSchema.parse({ slug: 'expert', name: 'Expert' }),
   id: 'expert',
+  createdBy: 'user_1',
+  ownerBusinessId: 'user_1',
   isDefault: false,
+  isFavorite: false,
   parentId: null,
   createdAt: '2026-01-01T00:00:00Z',
   updatedAt: '2026-01-01T00:00:00Z',
@@ -109,9 +119,9 @@ function menuItem(text: string): HTMLElement {
   if (!element) throw new Error(`Missing menu item: ${text}`);
   return element;
 }
-function field(): HTMLInputElement {
-  const element = document.querySelector<HTMLInputElement>('#agent-name');
-  if (!element) throw new Error('Missing name field');
+function field(id = 'agent-name'): HTMLInputElement {
+  const element = document.getElementById(id);
+  if (!(element instanceof HTMLInputElement)) throw new Error(`Missing input: ${id}`);
   return element;
 }
 async function editName(value: string) {
@@ -154,16 +164,18 @@ async function mount() {
   const experts = createRoute({
     getParentRoute: () => shell,
     path: '/agents/',
+    validateSearch: agentsSearchSchema,
     component: AgentsPage,
   });
   const expertDetail = createRoute({
     getParentRoute: () => shell,
     path: '/agents/$agentId',
+    validateSearch: agentDetailSearchSchema,
     component: AgentDetailPage,
   });
   const away = createRoute({
     getParentRoute: () => shell,
-    path: '/away',
+    path: '/skills',
     component: () => createElement('h1', null, 'Away'),
   });
   window.history.replaceState(null, '', '/agents');
@@ -181,7 +193,7 @@ async function mount() {
   await flush();
   return router;
 }
-function useAgentAs(current: Agent): void {
+function useAgentAs(current: TestAgent): void {
   vi.mocked(api.agents).mockResolvedValue({ items: [current], nextCursor: null });
   vi.mocked(api.agent).mockResolvedValue(current);
   client.setQueryData(['agents'], { items: [current], truncated: false });
@@ -209,14 +221,16 @@ async function chooseFile(name: string, content = 'PK'): Promise<File> {
   await flush();
   return file;
 }
+const importResult = (warnings: string[] = [], imported: Agent = agent) => ({
+  agent: imported,
+  warnings,
+  createdServers: [],
+  reusedServers: [],
+  createdSkills: [],
+  createdSubAgents: [],
+});
 async function importFile(warnings: string[]) {
-  vi.spyOn(api, 'importAgent').mockResolvedValue({
-    agent,
-    warnings,
-    createdServers: [],
-    reusedServers: [],
-    createdSkills: [],
-  });
+  vi.spyOn(api, 'importAgent').mockResolvedValue(importResult(warnings));
   await chooseFile('expert.zip');
   await click(button('导入', dialog('导入专家包')));
   await waitFor(() => tab('配置'));
@@ -291,7 +305,7 @@ beforeEach(() => {
   vi.spyOn(api, 'agentRules').mockResolvedValue([]);
   vi.spyOn(api, 'agentOutputStyles').mockResolvedValue([]);
   vi.spyOn(api, 'knowledgeBases').mockResolvedValue({ items: [], nextCursor: null });
-  vi.spyOn(api, 'runs').mockResolvedValue({ items: [] });
+  vi.spyOn(api, 'runs').mockResolvedValue({ items: [], nextCursor: null });
   vi.spyOn(api, 'agentVersion').mockResolvedValue({
     version: 1,
     snapshot: restored,
@@ -565,7 +579,7 @@ describe('expert creation lifecycle', () => {
     await click(button('新建专家'));
     await editInput('new-agent-slug', 'twin');
     await act(async () => {
-      void router.navigate({ to: '/away' });
+      void router.navigate({ to: '/skills' });
     });
     await flush();
     expect(router.state.location.pathname).toBe('/agents');
@@ -632,7 +646,7 @@ describe('expert creation lifecycle', () => {
 });
 
 describe('expert employee badges', () => {
-  const badgeAgent: Agent = {
+  const badgeAgent: TestAgent = {
     ...agent,
     id: 'badge',
     slug: 'badge',
@@ -667,7 +681,7 @@ describe('expert employee badges', () => {
   });
 
   it('labels an empty introduction and an invalid creation time instead of inventing them', async () => {
-    const empty: Agent = {
+    const empty: TestAgent = {
       ...badgeAgent,
       id: 'empty',
       name: '空介绍',
@@ -685,12 +699,8 @@ describe('expert employee badges', () => {
   });
 
   it('shows 未记录 when the creation time is missing', async () => {
-    const missing = {
-      ...badgeAgent,
-      id: 'no-clock',
-      name: '无时间',
-      createdAt: undefined,
-    } as unknown as Agent;
+    const { createdAt: _, ...withoutCreatedAt } = badgeAgent;
+    const missing: AgentSummary = { ...withoutCreatedAt, id: 'no-clock', name: '无时间' };
     client.setQueryData(['agents'], { items: [missing], truncated: false });
     vi.mocked(api.agents).mockResolvedValue({ items: [missing], nextCursor: null });
     await mount();
@@ -701,7 +711,7 @@ describe('expert employee badges', () => {
   });
 
   it('keeps the badge available for a disabled digital twin', async () => {
-    const twin: Agent = {
+    const twin: TestAgent = {
       ...badgeAgent,
       id: 'twin-badge',
       slug: 'twin-badge',
@@ -733,7 +743,7 @@ describe('expert employee badges', () => {
   });
 
   it('closes without stale data when the selected expert disappears', async () => {
-    const other: Agent = { ...agent, id: 'other', slug: 'other', name: 'Other' };
+    const other: TestAgent = { ...agent, id: 'other', slug: 'other', name: 'Other' };
     client.setQueryData(['agents'], { items: [badgeAgent, other], truncated: false });
     vi.mocked(api.agents).mockResolvedValue({ items: [badgeAgent, other], nextCursor: null });
     await mount();
@@ -810,9 +820,9 @@ describe('expert discovery', () => {
       }),
     );
     await flush();
-    await act(async () => router.navigate({ to: '/away' }));
+    await act(async () => router.navigate({ to: '/skills' }));
     await flush();
-    await waitFor(() => router.state.location.pathname === '/away');
+    await waitFor(() => router.state.location.pathname === '/skills');
 
     await act(async () => history.back());
     await flush();
@@ -1187,7 +1197,7 @@ describe('expert rollback lifecycle', () => {
     window.dispatchEvent(unload);
     expect(unload.defaultPrevented).toBe(true);
     await act(async () => {
-      void router.navigate({ to: '/away' });
+      void router.navigate({ to: '/skills' });
     });
     await flush();
     expect(router.state.location.pathname).toBe('/agents/expert');
@@ -1204,7 +1214,7 @@ describe('expert rollback lifecycle', () => {
     expect(after.defaultPrevented).toBe(false);
     await click(button('返回列表'));
     await flush();
-    await act(async () => router.navigate({ to: '/away' }));
+    await act(async () => router.navigate({ to: '/skills' }));
     expect(host.textContent).toBe('Away');
   });
 
@@ -1271,7 +1281,7 @@ describe('expert deletion lifecycle', () => {
     window.dispatchEvent(unload);
     expect(unload.defaultPrevented).toBe(true);
     await act(async () => {
-      void router.navigate({ to: '/away' });
+      void router.navigate({ to: '/skills' });
     });
     await flush();
     expect(router.state.location.pathname).toBe('/agents/expert');
@@ -1367,10 +1377,10 @@ describe('expert same-page task guard', () => {
     await flush();
     await waitFor(() => document.querySelector('[role="dialog"], [role="alertdialog"]'));
     const confirmation = dialog('放弃未保存的修改并切换？');
-    expect(document.getElementById('rule-slug')?.value).toBe('no-console');
+    expect(field('rule-slug').value).toBe('no-console');
     await click(button('取消', confirmation));
     await flush();
-    expect(document.getElementById('rule-slug')?.value).toBe('no-console');
+    expect(field('rule-slug').value).toBe('no-console');
     expect(router.state.location.search).toMatchObject({
       tab: 'instructions',
       instruction: 'rules',
@@ -1378,7 +1388,7 @@ describe('expert same-page task guard', () => {
 
     await click(button('配置'));
     const again = dialog('放弃未保存的修改并切换？');
-    expect(document.getElementById('rule-slug')?.value).toBe('no-console');
+    expect(field('rule-slug').value).toBe('no-console');
     await click(button('放弃并切换', again));
     await flush();
     await waitFor(() => router.state.location.search.tab === undefined);
@@ -1404,7 +1414,7 @@ describe('expert same-page task guard', () => {
     await click(button('新建规则'));
     await editInput('rule-slug', 'no-console');
     await click(button('保存规则'));
-    expect(document.getElementById('rule-slug')?.disabled).toBe(true);
+    expect(field('rule-slug').disabled).toBe(true);
 
     await act(async () => {
       void router.navigate({
@@ -1416,12 +1426,12 @@ describe('expert same-page task guard', () => {
     await flush();
     const confirmation = dialog('放弃未保存的修改并切换？');
     expect(button('放弃并切换', confirmation).disabled).toBe(true);
-    expect(document.getElementById('rule-slug')?.value).toBe('no-console');
+    expect(field('rule-slug').value).toBe('no-console');
     await click(button('取消', confirmation));
 
     await act(async () => save.reject(new Error('Save unavailable')));
     await flush();
-    expect(document.getElementById('rule-slug')?.value).toBe('no-console');
+    expect(field('rule-slug').value).toBe('no-console');
     expect(router.state.location.search).toMatchObject({
       tab: 'instructions',
       instruction: 'rules',
@@ -1515,6 +1525,8 @@ describe('expert review details', () => {
       vi.spyOn(api, 'agentVersion').mockResolvedValue({
         version: 1,
         snapshot: target,
+        definition: null,
+        definitionState: 'legacy',
         createdAt: agent.createdAt,
       });
       await mount();
@@ -1639,13 +1651,7 @@ describe('expert review details', () => {
   });
 
   it('imports a ZIP by package name when no environment override is chosen', async () => {
-    const importZip = vi.spyOn(api, 'importAgent').mockResolvedValue({
-      agent,
-      warnings: [],
-      createdServers: [],
-      reusedServers: [],
-      createdSkills: [],
-    });
+    const importZip = vi.spyOn(api, 'importAgent').mockResolvedValue(importResult());
     await mount();
     const file = await chooseFile('expert.zip');
     await click(button('导入', dialog('导入专家包')));
@@ -1657,13 +1663,7 @@ describe('expert review details', () => {
     ['数据分析', 'rte_named'],
     ['默认环境', 'rte_default'],
   ])('maps a ZIP to the explicitly chosen environment %s', async (name, id) => {
-    const importZip = vi.spyOn(api, 'importAgent').mockResolvedValue({
-      agent,
-      warnings: [],
-      createdServers: [],
-      reusedServers: [],
-      createdSkills: [],
-    });
+    const importZip = vi.spyOn(api, 'importAgent').mockResolvedValue(importResult());
     await mount();
     await chooseFile('expert.zip');
     await selectRole(name, 'agent-import-environment');
@@ -1674,13 +1674,7 @@ describe('expert review details', () => {
 
   it('shows the default environment name for an explicitly mapped default after ZIP import', async () => {
     const imported = { ...agent, runtimeEnvironmentId: 'rte_default' };
-    vi.spyOn(api, 'importAgent').mockResolvedValue({
-      agent: imported,
-      warnings: [],
-      createdServers: [],
-      reusedServers: [],
-      createdSkills: [],
-    });
+    vi.spyOn(api, 'importAgent').mockResolvedValue(importResult([], imported));
     vi.mocked(api.agents).mockResolvedValue({ items: [imported], nextCursor: null });
     await mount();
     await chooseFile('expert.zip');

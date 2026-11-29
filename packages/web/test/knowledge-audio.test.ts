@@ -1,3 +1,4 @@
+import type { KnowledgeBase } from '@agentport/shared';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   createMemoryHistory,
@@ -25,7 +26,7 @@ import { createMsw, runCleanup } from './msw.js';
 
 vi.mock('../src/lib/toast.js', () => ({ toastError: vi.fn(), toastSuccess: vi.fn() }));
 
-const base = {
+const base: KnowledgeBase = {
   id: 'kb_1',
   slug: 'handbook',
   name: '产品手册',
@@ -35,7 +36,21 @@ const base = {
   embeddingProfileId: 'profile_embed',
   rerankProfileId: null,
   asrProfileId: 'profile_asr',
-  settings: { chunkTokens: 800, chunkOverlap: 120, wikiAutoUpdate: false },
+  settings: {
+    chunkTokens: 800,
+    chunkOverlap: 120,
+    wikiAutoUpdate: false,
+    imageProcessing: {
+      enabled: false,
+      model: null,
+      ocrEnabled: true,
+      captionEnabled: true,
+      descriptionLanguage: 'zh-CN',
+      customInstructions: '',
+      imageVectorEnabled: false,
+      imageVectorMinScore: 0.3,
+    },
+  },
   createdAt: '2026-01-01T00:00:00Z',
   updatedAt: '2026-01-02T00:00:00Z',
 };
@@ -306,20 +321,26 @@ async function mountRoute(path: string) {
     validateSearch: z.object({ panel: z.string().optional(), document: z.string().optional() }),
     component: KnowledgeDetailPage,
   });
-  client = new QueryClient({
+  const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, retryOnMount: false }, mutations: { retry: false } },
   });
+  client = queryClient;
   host = document.createElement('div');
   document.body.append(host);
-  root = createRoot(host);
+  const mountedRoot = createRoot(host);
+  root = mountedRoot;
   const router = createRouter({
     routeTree: rootRoute.addChildren([shell.addChildren([list, detail])]),
     history: createMemoryHistory({ initialEntries: [path] }),
   });
   await act(async () => {
     await router.load();
-    root?.render(
-      createElement(QueryClientProvider, { client }, createElement(RouterProvider, { router })),
+    mountedRoot.render(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(RouterProvider, { router }),
+      ),
     );
   });
   await flush();
@@ -327,12 +348,14 @@ async function mountRoute(path: string) {
 }
 
 async function mountElement(element: ReactElement) {
-  client = new QueryClient({
+  const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
+  client = queryClient;
   host = document.createElement('div');
   document.body.append(host);
-  root = createRoot(host);
+  const mountedRoot = createRoot(host);
+  root = mountedRoot;
   const rootRoute = createRootRoute({ component: () => element });
   const router = createRouter({
     routeTree: rootRoute,
@@ -340,8 +363,12 @@ async function mountElement(element: ReactElement) {
   });
   await act(async () => {
     await router.load();
-    root?.render(
-      createElement(QueryClientProvider, { client }, createElement(RouterProvider, { router })),
+    mountedRoot.render(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(RouterProvider, { router }),
+      ),
     );
   });
   await flush();

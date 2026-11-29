@@ -112,7 +112,7 @@ async function mount(
   } else {
     history = createMemoryHistory({
       initialEntries: historyOptions.entries ?? [url],
-      initialIndex: historyOptions.index,
+      ...(historyOptions.index === undefined ? {} : { initialIndex: historyOptions.index }),
     });
   }
   router = createRouter({
@@ -513,7 +513,7 @@ describe('个人记忆页', () => {
 
     await vi.waitFor(() => expect(api.personalMemoryVersions).toHaveBeenCalledTimes(2));
     await vi.waitFor(() => expect(host.textContent).toContain('更早的偏好'));
-    expect(api.personalMemory.mock.calls.length).toBeGreaterThan(1);
+    expect(vi.mocked(api.personalMemory).mock.calls.length).toBeGreaterThan(1);
     expect(host.querySelector('aside[aria-label="个人记忆版本"]')?.textContent).toContain(
       '回滚记录',
     );

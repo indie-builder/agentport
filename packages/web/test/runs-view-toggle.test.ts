@@ -182,8 +182,9 @@ describe('run list view toggle', () => {
       if (!clear) throw new Error('Missing clear filters button');
     });
     if (!clear) throw new Error('Missing clear filters button');
+    const clearButton = clear;
 
-    await act(async () => clear.click());
+    await act(async () => clearButton.click());
 
     expect(router.state.location.search.range).toBeUndefined();
     expect(host.textContent).toContain('全部时间');

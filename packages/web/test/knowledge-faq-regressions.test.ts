@@ -152,6 +152,10 @@ function job(status: KnowledgeJob['status'], id: string): KnowledgeJob {
     createdAt: now,
     startedAt: now,
     endedAt: status === 'running' ? null : now,
+    documentId: null,
+    sourceId: null,
+    documentTitle: null,
+    sourceName: null,
   };
 }
 
@@ -180,10 +184,8 @@ let client: QueryClient | undefined;
 let host: HTMLDivElement | undefined;
 let root: Root | undefined;
 
-async function cleanup() {
-  const mountedRoot = root,
-    mountedClient = client,
-    mountedHost = host;
+afterEach(async () => {
+  const [mountedRoot, mountedClient, mountedHost] = [root, client, host];
   root = client = host = undefined;
   await runCleanup([
     () => mountedRoot && act(async () => mountedRoot.unmount()),
@@ -194,9 +196,7 @@ async function cleanup() {
     () => vi.unstubAllGlobals(),
     () => msw.assertClean(),
   ]);
-}
-
-afterEach(() => cleanup());
+});
 
 async function flush(ms = 0, ticks = 4) {
   for (let tick = 0; tick < ticks; tick += 1) {
@@ -238,9 +238,10 @@ async function mount(path: string, search: Record<string, string> = {}) {
     }),
     component: KnowledgeDetailPage,
   });
-  client = new QueryClient({
+  const qc = new QueryClient({
     defaultOptions: { queries: { retry: false, retryOnMount: false }, mutations: { retry: false } },
   });
+  client = qc;
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
@@ -255,11 +256,11 @@ async function mount(path: string, search: Record<string, string> = {}) {
   await act(async () => {
     await router.load();
     root?.render(
-      createElement(QueryClientProvider, { client }, createElement(RouterProvider, { router })),
+      createElement(QueryClientProvider, { client: qc }, createElement(RouterProvider, { router })),
     );
   });
   await flush();
-  return { router, client };
+  return { router, client: qc };
 }
 
 function dialog(title: string): HTMLElement {
@@ -985,9 +986,7 @@ describe('FAQ import batch recovery', () => {
     await waitFor(() => maybeButton('发布批次 2 条 FAQ', importer)?.disabled === false);
 
     detailFails = true;
-    await act(async () => {
-      await mounted.client.invalidateQueries({ queryKey: ['knowledge', 'faq-drafts'] });
-    });
+    await act(() => mounted.client.invalidateQueries({ queryKey: ['knowledge', 'faq-drafts'] }));
     await flush();
     expect(importer.textContent).not.toContain('索引已完成，可整批发布');
     expect(importer.textContent).toContain('批次成员读取不完整');
@@ -1257,9 +1256,7 @@ describe('FAQ committed import publish readiness', () => {
 
     const readsBeforeMissing = detailReads;
     dropDraft = true;
-    await act(async () => {
-      await mounted.client.invalidateQueries({ queryKey: ['knowledge', 'faq-drafts'] });
-    });
+    await act(() => mounted.client.invalidateQueries({ queryKey: ['knowledge', 'faq-drafts'] }));
     await flush();
     expect(importer.textContent).toContain('草稿版本读取失败');
     expect(button('发布本批 1 条 FAQ', importer).disabled).toBe(true);

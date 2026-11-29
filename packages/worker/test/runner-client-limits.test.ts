@@ -97,6 +97,12 @@ function fakeProvider(
 ): SessionSandboxLease {
   return {
     sandboxId: 'fake',
+    runtimeEnvironment: {
+      environmentId: 'env_fake',
+      environmentName: 'fake',
+      versionId: 'rtv_fake',
+      imageId: `sha256:${'0'.repeat(64)}`,
+    },
     start: async ({ onEvent, onStderr }) => {
       let finish: (value: ExecutionSettlement) => void = () => undefined;
       const done = new Promise<ExecutionSettlement>((resolve) => {
@@ -226,7 +232,7 @@ describe.skipIf(!ready)('runInSandbox event budgets', () => {
         [string, string[]]
       >;
       const payloads = entries.map(
-        ([, fields]) => JSON.parse(fields[1] ?? '{}') as { type: string },
+        ([, fields]) => JSON.parse(fields[1] ?? '{}') as { type: string; reason?: string },
       );
       expect(payloads.filter((event) => event.type === 'error')).toEqual([]);
       expect(payloads.filter((event) => event.type === 'replay_truncated')).toEqual([
@@ -281,7 +287,7 @@ describe.skipIf(!ready)('runInSandbox event budgets', () => {
         [string, string[]]
       >;
       const payloads = entries.map(
-        ([, fields]) => JSON.parse(fields[1] ?? '{}') as { type: string },
+        ([, fields]) => JSON.parse(fields[1] ?? '{}') as { type: string; reason?: string },
       );
       expect(payloads.filter((event) => event.type === 'error')).toEqual([]);
       expect(payloads.filter((event) => event.type === 'replay_truncated')).toEqual([

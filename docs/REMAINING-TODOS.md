@@ -49,7 +49,6 @@
 - **性能测量候选**：运行详情无界 + 2s 轮询；记忆审核列表整段读会话（**既有审计称实测非问题，须先复测**）；`listServers` 每次解密全部 secret；knowledge 包导入请求内同步 CPU。
 - **安全候选**：OpenUI 来源链接 scheme 白名单（需先核对 React/CSP 处理 `javascript:`）；知识图片内联返回且接受 SVG。
 - **一致性 / 技术债**：三个超大前端文件（`agent-editor` / `knowledge-faq` / `memory-review`）。
-- **测试类型检查补齐**：`tsconfig.tests.json` 已覆盖 `shared`/`contract`/`core`/`sandbox`（63 文件）与 `db`/`api`（共 194 个测试文件，2026-11-29 纳入）；剩余 `worker`（共 106 文件，46 文件 / 285 处报错）与 `web`（共 164 文件，96 文件 / 428 处报错），2 个包共 270 个测试文件待按波次清零并接入 `ci-planner.ts`。
 
 ## 已考虑并否决（勿再报）
 
@@ -64,5 +63,5 @@
 ## 已完成摘要（详见 `CHANGELOG.md` 与 Git 历史）
 
 - **智能体执行与工作台交付**：原生任务清单进度（PR #96）、会话产出查看与不可变版本快照（D-67）、图片原生预览（PR #121）、PDF 原生预览（PR #123）、原生澄清提问（D-68）、聊天附件输入（D-69）、运行中补充指令（`run_instructions`）、子智能体自有 MCP 接通与技能 `references` 读取放行、任意用户消息分支 UI、`/api/overview` 查询合并（`f733d08`）、统一列表分页（[PAGINATION.md](PAGINATION.md)）、原计划 001–003（PR #396–#398）。
-- **质量、安全与文档基线**：全量回归与 20 条用户故事首轮验收、空库部署演练、UI/UX 10/10 审查（见 `docs/archive/UI-UX-REVIEW.md`）、真实部署安全验收与 `SANDBOX_EGRESS` 收敛、死代码与幻影配置清理、全仓 Biome 错误清零（PR #859）及文档口径同步（含 D-15 / `PROJECT-BRIEF.md §9.4`）。
+- **质量、安全与文档基线**：全量回归与 20 条用户故事首轮验收、空库部署演练、UI/UX 10/10 审查（见 `docs/archive/UI-UX-REVIEW.md`）、真实部署安全验收与 `SANDBOX_EGRESS` 收敛、死代码与幻影配置清理、全仓 Biome 错误清零（PR #859）、全仓 8/8 包测试文件严格 TypeScript 检查（`tsconfig.tests.json` + `packages/web/tsconfig.test.json`）及文档口径同步（含 D-15 / `PROJECT-BRIEF.md §9.4`）。
 - **原 50 条已判定完成 / 过时项**：前端与视觉（12 条）、安全与运行（13 条）、定义/评估与探索（11 条）、运维与交付（14 条）均已归档，不再跟踪。

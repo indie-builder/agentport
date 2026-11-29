@@ -206,9 +206,10 @@ describe.skipIf(isolated === null)('eval result persistence against a real datab
         output: `reply:${testCase.prompt}`,
       })),
     );
-    const runIds = detail?.results.map((result) => result.runId) ?? [];
+    const rawRunIds = detail?.results.map((result) => result.runId) ?? [];
+    expect(rawRunIds).toHaveLength(2);
+    const runIds = rawRunIds.filter((runId): runId is string => runId !== null);
     expect(runIds).toHaveLength(2);
-    expect(runIds.every((runId) => runId !== null)).toBe(true);
     const runs = await db
       .select({ id: schema.agentRuns.id })
       .from(schema.agentRuns)
@@ -535,13 +536,15 @@ describe.skipIf(isolated === null)('eval result persistence against a real datab
       { name: 'alpha', prompt: 'prompt-alpha', expectation: 'reply:prompt-alpha' },
       { name: 'beta', prompt: 'prompt-beta', expectation: 'reply:prompt-beta' },
     ]);
+    const [firstCase] = snapshot;
+    if (!firstCase) throw new Error('expected first snapshot case');
     await repo.evalRepo.addResult(
       db,
       {
         id: newId('evalResult'),
         evalRunId,
-        caseId: snapshot[0]?.id ?? '',
-        caseSnapshot: snapshot[0],
+        caseId: firstCase.id,
+        caseSnapshot: firstCase,
         runId: null,
         passed: true,
         output: 'reply:prompt-alpha',
@@ -589,13 +592,15 @@ describe.skipIf(isolated === null)('eval result persistence against a real datab
       { name: 'alpha', prompt: 'prompt-alpha', expectation: 'reply:prompt-alpha' },
       { name: 'beta', prompt: 'prompt-beta', expectation: 'reply:prompt-beta' },
     ]);
+    const [firstCase, secondCase] = snapshot;
+    if (!firstCase || !secondCase) throw new Error('expected two snapshot cases');
     await repo.evalRepo.addResult(
       db,
       {
         id: newId('evalResult'),
         evalRunId,
-        caseId: snapshot[0]?.id ?? '',
-        caseSnapshot: snapshot[0],
+        caseId: firstCase.id,
+        caseSnapshot: firstCase,
         runId: null,
         passed: true,
         output: 'reply:prompt-alpha',
@@ -615,8 +620,8 @@ describe.skipIf(isolated === null)('eval result persistence against a real datab
       {
         id: newId('evalResult'),
         evalRunId,
-        caseId: snapshot[1]?.id ?? '',
-        caseSnapshot: snapshot[1],
+        caseId: secondCase.id,
+        caseSnapshot: secondCase,
         runId: null,
         passed: true,
         output: 'reply:prompt-beta',

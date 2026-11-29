@@ -28,6 +28,10 @@ const adminMe = {
 const agent = {
   ...agentInputSchema.parse({ slug: 'expert', name: 'Expert' }),
   id: 'agent-a',
+  createdBy: 'admin',
+  ownerBusinessId: 'admin',
+  isDefault: false,
+  isFavorite: false,
   parentId: null,
   createdAt: '',
   updatedAt: '',
@@ -67,6 +71,9 @@ const history: ConversationDetail = {
       content: 'prompt',
       runId: 'run-a',
       createdAt: '',
+      uiFormat: 'markdown',
+      uiProgram: null,
+      uiState: null,
     },
   ],
 };

@@ -67,7 +67,9 @@ async function mount(
   page?: number,
 ) {
   await act(async () => {
-    root.render(createElement(BlobPdf, { blob, title, className, page }));
+    root.render(
+      createElement(BlobPdf, { blob, title, className, ...(page === undefined ? {} : { page }) }),
+    );
   });
   await flush();
 }

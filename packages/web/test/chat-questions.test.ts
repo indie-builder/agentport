@@ -61,6 +61,7 @@ function pane(items: Parameters<typeof MessagePane>[0]['items'], extra: Record<s
         approvalItems: [],
         lastRun: null,
         historyMetrics: new Map(),
+        currentRunId: null,
         onBranchMessage() {},
         branchingMessageId: null,
         running: Boolean(extra.liveRunId),
@@ -83,6 +84,9 @@ describe('question snapshots in history', () => {
         role: 'assistant',
         runId: 'run_1',
         createdAt: at,
+        uiFormat: 'markdown',
+        uiProgram: null,
+        uiState: null,
         content: [
           {
             type: 'tool_use',
@@ -109,6 +113,9 @@ describe('question snapshots in history', () => {
         role: 'assistant',
         runId: 'run_1',
         createdAt: at,
+        uiFormat: 'markdown',
+        uiProgram: null,
+        uiState: null,
         content: [
           {
             type: 'tool_use',
@@ -125,6 +132,9 @@ describe('question snapshots in history', () => {
         role: 'assistant',
         runId: 'run_1',
         createdAt: '2026-10-28T00:01:00.000Z',
+        uiFormat: 'markdown',
+        uiProgram: null,
+        uiState: null,
         content: [
           {
             type: 'tool_result',

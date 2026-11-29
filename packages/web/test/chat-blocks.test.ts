@@ -168,6 +168,9 @@ describe('history block reconstruction', () => {
     content,
     runId: null,
     createdAt: '',
+    uiFormat: 'markdown',
+    uiProgram: null,
+    uiState: null,
   });
 
   it('keeps blockIndex and sub-agent attribution on text rows', () => {
@@ -177,14 +180,21 @@ describe('history block reconstruction', () => {
         message({ type: 'text', text: 'b', blockIndex: 2, parentToolUseId: 'toolu_p' }),
       ]),
     ).toEqual([
-      { id: 'm1:0', kind: 'text', text: 'a', blockIndex: 0 },
-      { id: 'm1:0', kind: 'text', text: 'b', blockIndex: 2, parentToolUseId: 'toolu_p' },
+      { id: 'm1:0', kind: 'text', text: 'a', blockIndex: 0, uiFormat: 'markdown' },
+      {
+        id: 'm1:0',
+        kind: 'text',
+        text: 'b',
+        blockIndex: 2,
+        parentToolUseId: 'toolu_p',
+        uiFormat: 'markdown',
+      },
     ]);
   });
 
   it('leaves legacy rows without block fields unchanged', () => {
     expect(historyToItems([message({ type: 'text', text: 'old' })])).toEqual([
-      { id: 'm1:0', kind: 'text', text: 'old' },
+      { id: 'm1:0', kind: 'text', text: 'old', uiFormat: 'markdown' },
     ]);
   });
 });

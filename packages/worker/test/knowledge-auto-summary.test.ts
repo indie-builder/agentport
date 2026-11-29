@@ -4,6 +4,7 @@ import { createServer, type Server } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDb, newId, repo, schema } from '@agentport/db';
+import { knowledgeBaseSettingsSchema } from '@agentport/shared';
 import { and, eq } from 'drizzle-orm';
 import { type ChunkDraft, type KnowledgeDeps, runIngest } from '../src/knowledge/ingestion.js';
 
@@ -117,7 +118,12 @@ async function makeBase(
     serverId,
     embeddingProfileId: profileId,
     rerankProfileId: null,
-    settings: { chunkTokens: 400, chunkOverlap: 40, wikiAutoUpdate: false, ...settings },
+    settings: knowledgeBaseSettingsSchema.parse({
+      chunkTokens: 400,
+      chunkOverlap: 40,
+      wikiAutoUpdate: false,
+      ...settings,
+    }),
   });
   const notified: Fixture['notified'] = [];
   baseIds.push(base.id);
@@ -130,6 +136,7 @@ async function makeBase(
       knowledgeDir,
       parse: async ({ data }) => ({ markdown: data.toString('utf8'), images: [], pageMap: [] }),
       chunkMarkdown: chunkStub,
+      anthropicBaseUrl: undefined,
       connectors: {},
       decrypt: () => ({}),
       summaryModel: options.summaryModel,
@@ -160,7 +167,7 @@ async function startIngest(
     baseId,
     documentId,
     sourceId: null,
-    payload: { type: 'ingest', documentId },
+    payload: { type: 'ingest', documentId, publish: 'automatic' },
   });
   const claimed = await repo.knowledge.claimJob(db, job.id);
   if (!claimed) throw new Error('job not claimed');
@@ -216,7 +223,9 @@ describe('ingestion → auto summary', () => {
     expect(jobs[0]?.payload.versionId).toBeString();
     expect(document?.summaryStatus).toBe('pending');
     expect(document?.summaryVersionId).toBe(document?.currentVersionId);
-    expect(fixtureBase.notified).toEqual([{ baseId: fixtureBase.baseId, jobIds: [jobs[0]?.id] }]);
+    const [summaryJob] = jobs;
+    if (!summaryJob) throw new Error('summary job missing');
+    expect(fixtureBase.notified).toEqual([{ baseId: fixtureBase.baseId, jobIds: [summaryJob.id] }]);
   });
 
   it('enqueues a summary job for a new version while the previous summary is still queued', async () => {
@@ -243,9 +252,10 @@ describe('ingestion → auto summary', () => {
     const currentJob = jobs.find((job) => job.payload.versionId === document?.currentVersionId);
     expect(firstJob?.status).toBe('queued');
     expect(currentJob?.status).toBe('queued');
+    if (!firstJob || !currentJob) throw new Error('summary jobs missing');
     expect(fixtureBase.notified).toEqual([
-      { baseId: fixtureBase.baseId, jobIds: [firstJob?.id] },
-      { baseId: fixtureBase.baseId, jobIds: [currentJob?.id] },
+      { baseId: fixtureBase.baseId, jobIds: [firstJob.id] },
+      { baseId: fixtureBase.baseId, jobIds: [currentJob.id] },
     ]);
     expect(document?.summaryStatus).toBe('pending');
     expect(document?.summaryVersionId).toBe(document?.currentVersionId);

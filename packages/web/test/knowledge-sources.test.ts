@@ -610,7 +610,7 @@ describe('knowledge package export and import', () => {
         () => new HttpResponse('zip', { headers: { 'content-type': 'application/zip' } }),
       ),
     );
-    const createObjectURL = vi.fn(() => 'blob:kit');
+    const createObjectURL = vi.fn<(obj: Blob | MediaSource) => string>(() => 'blob:kit');
     vi.stubGlobal('URL', Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() }));
     await mount('/knowledge');
     await openMenu('操作 产品手册');
@@ -618,7 +618,9 @@ describe('knowledge package export and import', () => {
     await flush();
     expect(calls.some((item) => item.path === '/api/knowledge/bases/kb_1/export')).toBe(true);
     expect(createObjectURL).toHaveBeenCalled();
-    const blob = createObjectURL.mock.calls[0]?.[0] as Blob;
+    const blob = createObjectURL.mock.calls[0]?.[0];
+    expect(blob).toBeInstanceOf(Blob);
+    if (!(blob instanceof Blob)) return;
     expect(await blob.text()).toBe('zip');
   });
 

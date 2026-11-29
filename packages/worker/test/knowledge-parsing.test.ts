@@ -387,7 +387,7 @@ describe('parseDocument standalone images', () => {
     'base64',
   );
   // 真实可解码的 3x2 小图：magic 之后的视觉校验会真的解码，fixture 不能再是截断头。
-  const cases: Array<[string, Buffer, string]> = [
+  const cases: Array<[string, Buffer<ArrayBuffer>, string]> = [
     ['png', TINY_PNG, 'image/png'],
     [
       'jpg',

@@ -507,14 +507,14 @@ describe('knowledge document metadata', () => {
 
     let navigation: Promise<unknown> | undefined;
     await act(async () => {
-      navigation = router.navigate({ to: '/knowledge/' });
+      navigation = router.navigate({ to: '/knowledge' });
     });
     expect(dialog('放弃未保存的更改？')).toBeDefined();
     await click(button('取消', dialog('放弃未保存的更改？')));
     expect(document.querySelector<HTMLInputElement>('#document-title')?.value).toBe('上线流程 v2');
 
     await act(async () => {
-      navigation = router.navigate({ to: '/knowledge/' });
+      navigation = router.navigate({ to: '/knowledge' });
     });
     await click(button('放弃并离开', dialog('放弃未保存的更改？')));
     await act(async () => {
@@ -567,7 +567,7 @@ describe('knowledge document metadata', () => {
 
       let blocked: Promise<unknown> | undefined;
       await act(async () => {
-        blocked = router.navigate({ to: '/knowledge/' });
+        blocked = router.navigate({ to: '/knowledge' });
         void blocked.catch(() => undefined);
       });
       expect(dialog('放弃未保存的更改？')).toBeDefined();
@@ -580,7 +580,7 @@ describe('knowledge document metadata', () => {
       expect(router.state.location.pathname).toBe('/knowledge/kb_1');
 
       await act(async () => {
-        await router.navigate({ to: '/knowledge/' });
+        await router.navigate({ to: '/knowledge' });
       });
       expect(router.state.location.pathname).toBe('/knowledge');
     });

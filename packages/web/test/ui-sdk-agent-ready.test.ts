@@ -7,7 +7,14 @@ import {
   RouterProvider,
 } from '@tanstack/react-router';
 import { settle } from '@ui-sdk/core/testing';
-import { act, createElement, type ReactElement, StrictMode, useState } from 'react';
+import {
+  act,
+  type ComponentProps,
+  createElement,
+  type ReactElement,
+  StrictMode,
+  useState,
+} from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConfirmDialog } from '../src/components/confirm-dialog.js';
@@ -191,6 +198,15 @@ async function mountWithInlineRouter(element: ReactElement) {
   await flushUi();
 }
 
+function confirmButton(confirm: string, onClick: () => void, label: string) {
+  const props: ComponentProps<typeof Button> & { 'data-agent-confirm': string } = {
+    type: 'button',
+    'data-agent-confirm': confirm,
+    onClick,
+  };
+  return createElement(Button, props, label);
+}
+
 describe('lib/ui-agent bridge and confirm handler registration', () => {
   it('denies data-agent-confirm actions without a confirm handler while allowing normal actions', async () => {
     const isolatedAgent = createUiAgent();
@@ -202,11 +218,7 @@ describe('lib/ui-agent bridge and confirm handler registration', () => {
         'div',
         null,
         createElement(Button, { type: 'button', onClick: onNormal }, '执行普通动作'),
-        createElement(
-          Button,
-          { type: 'button', 'data-agent-confirm': '删除孤立测试数据', onClick: onSensitive },
-          '执行受保护动作',
-        ),
+        confirmButton('删除孤立测试数据', onSensitive, '执行受保护动作'),
       ),
     );
 
@@ -226,13 +238,7 @@ describe('lib/ui-agent bridge and confirm handler registration', () => {
 
   it('registers confirm handlers and returns a cleanup that only clears if still active', async () => {
     const onAction = vi.fn();
-    await render(
-      createElement(
-        Button,
-        { type: 'button', 'data-agent-confirm': '确认清理边界', onClick: onAction },
-        '验证句柄清理',
-      ),
-    );
+    await render(confirmButton('确认清理边界', onAction, '验证句柄清理'));
 
     const firstHandler = vi.fn<UiAgentConfirmHandler>(async () => false);
     const secondHandler = vi.fn<UiAgentConfirmHandler>(async () => true);
@@ -283,11 +289,7 @@ describe('UiAgentHost end-to-end confirmation flow', () => {
         'div',
         null,
         showHost ? createElement(UiAgentHost) : null,
-        createElement(
-          Button,
-          { type: 'button', 'data-agent-confirm': '删除测试项目', onClick: onDanger },
-          '删除测试项目按钮',
-        ),
+        confirmButton('删除测试项目', onDanger, '删除测试项目按钮'),
       );
     }
 
@@ -371,16 +373,8 @@ describe('UiAgentHost end-to-end confirmation flow', () => {
         'div',
         null,
         createElement(UiAgentHost),
-        createElement(
-          Button,
-          { type: 'button', 'data-agent-confirm': '删除第一个资源', onClick: onFirst },
-          '触发第一操作',
-        ),
-        createElement(
-          Button,
-          { type: 'button', 'data-agent-confirm': '删除第二个资源', onClick: onSecond },
-          '触发第二操作',
-        ),
+        confirmButton('删除第一个资源', onFirst, '触发第一操作'),
+        confirmButton('删除第二个资源', onSecond, '触发第二操作'),
       ),
     );
 
@@ -480,11 +474,7 @@ describe('UiAgentHost end-to-end confirmation flow', () => {
         'div',
         null,
         createElement(UiAgentHost),
-        createElement(
-          Button,
-          { type: 'button', 'data-agent-confirm': '重置系统配置', onClick: onConfirm },
-          '重置配置按钮',
-        ),
+        confirmButton('重置系统配置', onConfirm, '重置配置按钮'),
       ),
     );
 
@@ -519,11 +509,7 @@ describe('UiAgentHost end-to-end confirmation flow', () => {
         'div',
         null,
         createElement(UiAgentHost),
-        createElement(
-          Button,
-          { type: 'button', 'data-agent-confirm': '清空工作区缓存', onClick: onConfirm },
-          '清空缓存按钮',
-        ),
+        confirmButton('清空工作区缓存', onConfirm, '清空缓存按钮'),
       ),
     );
 
@@ -618,11 +604,7 @@ describe('WebMCP registerTools bridge on UiAgentHost', () => {
         null,
         createElement(UiAgentHost),
         createElement(Button, { type: 'button', onClick: onNormal }, 'WebMCP普通按钮'),
-        createElement(
-          Button,
-          { type: 'button', 'data-agent-confirm': '执行WebMCP敏感操作', onClick: onConfirm },
-          'WebMCP确认按钮',
-        ),
+        confirmButton('执行WebMCP敏感操作', onConfirm, 'WebMCP确认按钮'),
       ),
     );
 
@@ -697,11 +679,7 @@ describe('WebMCP registerTools bridge on UiAgentHost', () => {
           'div',
           null,
           createElement(UiAgentHost),
-          createElement(
-            Button,
-            { type: 'button', 'data-agent-confirm': 'StrictMode敏感操作', onClick: onConfirm },
-            'StrictMode确认按钮',
-          ),
+          confirmButton('StrictMode敏感操作', onConfirm, 'StrictMode确认按钮'),
         ),
       ),
     );
@@ -825,6 +803,14 @@ describe('real app UI agent-readiness checks', () => {
   });
 
   it('redacts data-agent-secret Input, Textarea, and ServerFormDialog #server-env and #server-headers', async () => {
+    const secretInputProps: ComponentProps<typeof Input> & { 'data-agent-secret': true } = {
+      id: 'secret-token-input',
+      'data-agent-secret': true,
+    };
+    const secretTextareaProps: ComponentProps<typeof Textarea> & { 'data-agent-secret': true } = {
+      id: 'secret-pem-textarea',
+      'data-agent-secret': true,
+    };
     await render(
       createElement(
         'div',
@@ -833,19 +819,13 @@ describe('real app UI agent-readiness checks', () => {
           Field,
           null,
           createElement(FieldLabel, { htmlFor: 'secret-token-input' }, '集成访问令牌'),
-          createElement(Input, {
-            id: 'secret-token-input',
-            'data-agent-secret': true,
-          }),
+          createElement(Input, secretInputProps),
         ),
         createElement(
           Field,
           null,
           createElement(FieldLabel, { htmlFor: 'secret-pem-textarea' }, '私钥内容'),
-          createElement(Textarea, {
-            id: 'secret-pem-textarea',
-            'data-agent-secret': true,
-          }),
+          createElement(Textarea, secretTextareaProps),
         ),
       ),
     );

@@ -56,7 +56,7 @@ beforeEach(async () => {
   vi.spyOn(api, 'run')
     .mockResolvedValueOnce(detail('running'))
     .mockResolvedValue(detail('succeeded'));
-  vi.spyOn(api, 'runs').mockResolvedValue({ items: [] });
+  vi.spyOn(api, 'runs').mockResolvedValue({ items: [], nextCursor: null });
   client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   });

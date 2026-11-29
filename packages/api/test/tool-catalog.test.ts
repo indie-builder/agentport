@@ -127,7 +127,7 @@ describe('testConnection tool catalog limits', () => {
     expect(mocks.close).toHaveBeenCalledTimes(1);
   });
 
-  it('keeps exactly 1000 tools but maps only the four contract fields', async () => {
+  it('keeps exactly 1000 tools but maps only the five contract fields', async () => {
     const inputSchema = {
       type: 'object',
       properties: { id: { type: 'integer' } },
@@ -149,8 +149,15 @@ describe('testConnection tool catalog limits', () => {
     expect(result.serverInfo).toEqual({ name: 'fixture-mcp', version: '1.2.3' });
     expect(result.tools).toHaveLength(1000);
     for (const tool of result.tools) {
-      expect(Object.keys(tool).sort()).toEqual(['description', 'inputSchema', 'name', 'title']);
+      expect(Object.keys(tool).sort()).toEqual([
+        'description',
+        'inputSchema',
+        'name',
+        'outputSchema',
+        'title',
+      ]);
       expect(tool.inputSchema).toEqual(inputSchema);
+      expect(tool.outputSchema).toEqual({ type: 'object' });
     }
     expect(JSON.stringify(result)).not.toContain('fixture-token');
     expect(mocks.close).toHaveBeenCalledTimes(1);

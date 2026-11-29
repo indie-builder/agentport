@@ -524,7 +524,7 @@ describe('audit row details', () => {
     vi.useFakeTimers();
     try {
       vi.spyOn(api, 'audit').mockImplementation(async (query) =>
-        query.action
+        query?.action
           ? page([
               entry('audit_aaa', { actor: 'bob', inputDigest: 'feed'.repeat(8) }),
               entry('audit_zzz', { actor: 'carol', inputDigest: null }),
@@ -560,7 +560,7 @@ describe('audit row details', () => {
       entry(`e${index}`, index === 0 ? { actor: 'first-page', inputDigest: DIGEST } : {}),
     );
     vi.spyOn(api, 'audit').mockImplementation(async (query) =>
-      query.cursor === 'e99'
+      query?.cursor === 'e99'
         ? page([entry('new_row', { actor: 'new-user', inputDigest: 'feed'.repeat(8) })])
         : page(first, 'e99'),
     );

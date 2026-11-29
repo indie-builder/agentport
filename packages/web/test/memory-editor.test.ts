@@ -201,7 +201,14 @@ async function mountFiles(
     onPendingChange?: ((pending: boolean) => void) | undefined;
   } = {},
 ) {
-  mount(createElement(MemoryPanel, { agentId: 'expert', ...props }));
+  mount(
+    createElement(MemoryPanel, {
+      agentId: 'expert',
+      ...(props.canWrite === undefined ? {} : { canWrite: props.canWrite }),
+      ...(props.onDirtyChange === undefined ? {} : { onDirtyChange: props.onDirtyChange }),
+      ...(props.onPendingChange === undefined ? {} : { onPendingChange: props.onPendingChange }),
+    }),
+  );
   await click(button('文件'));
 }
 

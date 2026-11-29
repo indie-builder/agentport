@@ -15,6 +15,9 @@ function message(id: string, conversationId = 'c1'): ConversationMessage {
     content: { type: 'text', text: id },
     runId: null,
     createdAt: '',
+    uiFormat: 'markdown',
+    uiProgram: null,
+    uiState: null,
   };
 }
 
@@ -34,9 +37,12 @@ function pane(items: ReturnType<typeof historyToItems>) {
       approvalItems: [],
       lastRun: null,
       historyMetrics: new Map(),
+      currentRunId: null,
       onBranchMessage() {},
       branchingMessageId: null,
       running: false,
+      openUi: false,
+      streaming: false,
     }),
   );
 }

@@ -275,6 +275,33 @@ describe('planCi', () => {
     }
   });
 
+  test('activates typecheck:tests when packages/worker source or test files change', () => {
+    for (const file of [
+      'packages/worker/src/index.ts',
+      'packages/worker/test/eval-judge.test.ts',
+    ]) {
+      const plan = planCi({
+        options: parseCiArgs(['--changed']),
+        changedFiles: [file],
+      });
+      const stages = byName(plan);
+      expect(stages.get('typecheck:tests')?.enabled).toBe(true);
+      expect(stages.get('typecheck:tests')?.dependsOn).toEqual(['typecheck:backend']);
+    }
+  });
+
+  test('activates typecheck:tests when packages/web test files change', () => {
+    for (const file of ['packages/web/test/setup.ts', 'packages/web/tsconfig.test.json']) {
+      const plan = planCi({
+        options: parseCiArgs(['--changed']),
+        changedFiles: [file],
+      });
+      const stages = byName(plan);
+      expect(stages.get('typecheck:tests')?.enabled).toBe(true);
+      expect(stages.get('typecheck:tests')?.dependsOn).toEqual(['typecheck:backend']);
+    }
+  });
+
   test('scopes web-only change precisely', () => {
     const plan = planCi({
       options: parseCiArgs(['--changed']),
@@ -291,7 +318,8 @@ describe('planCi', () => {
     expect(stages.get('typecheck:backend')?.enabled).toBe(true);
     expect(stages.get('typecheck:web')?.enabled).toBe(true);
     expect(stages.get('typecheck:web')?.dependsOn).toEqual(['typecheck:backend']);
-    expect(stages.get('typecheck:tests')?.enabled).toBe(false);
+    expect(stages.get('typecheck:tests')?.enabled).toBe(true);
+    expect(stages.get('typecheck:tests')?.dependsOn).toEqual(['typecheck:backend']);
     expect(stages.get('build:web')?.enabled).toBe(true);
     expect(stages.get('test:web')?.enabled).toBe(true);
     expect(stages.get('test')?.enabled).toBe(false);

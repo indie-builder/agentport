@@ -231,7 +231,7 @@ async function mount(path: string, component: () => React.ReactNode): Promise<vo
   const shell = createRoute({ getParentRoute: () => rootRoute, id: '_shell', component: Outlet });
   const page = createRoute({
     getParentRoute: () => shell,
-    path: path as never,
+    path,
     component,
   });
   window.history.replaceState(null, '', path);

@@ -99,11 +99,11 @@ describe('public share page', () => {
     });
     const createObjectURL = vi.fn(() => 'blob:download');
     Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() });
-    let clicked: HTMLAnchorElement | null = null;
+    const clicked: HTMLAnchorElement[] = [];
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (
       this: HTMLAnchorElement,
     ) {
-      clicked = this;
+      clicked.push(this);
     });
 
     await mount('share-a', readShareToken());
@@ -131,8 +131,9 @@ describe('public share page', () => {
     const downloadCall = calls.find((call) => call.url.endsWith('/download'));
     expect(downloadCall?.init?.headers).toMatchObject({ authorization: 'Bearer token-a' });
     expect(createObjectURL).toHaveBeenCalled();
-    expect(clicked).not.toBeNull();
-    expect(clicked?.download).toBe('report.md');
+    const lastClicked = clicked.at(-1);
+    expect(lastClicked).toBeDefined();
+    expect(lastClicked?.download).toBe('report.md');
   });
 
   it('shows one invalid state for a missing token and does not fetch', async () => {

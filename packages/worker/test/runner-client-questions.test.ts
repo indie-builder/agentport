@@ -153,6 +153,12 @@ async function run(
 
   const lease: SessionSandboxLease = {
     sandboxId: 'fake',
+    runtimeEnvironment: {
+      environmentId: 'env_fake',
+      environmentName: 'fake',
+      versionId: 'rtv_fake',
+      imageId: `sha256:${'0'.repeat(64)}`,
+    },
     start: async ({ onEvent, task }) => {
       await new Promise((resolve) => setTimeout(resolve, options.createDelayMs ?? 0));
       createdAt = Date.now();

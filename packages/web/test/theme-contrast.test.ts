@@ -8,17 +8,19 @@ const css = await readFile(
   'utf8',
 );
 const theme = /@theme\s*\{([\s\S]*?)^\}/m.exec(css);
-if (!theme) throw new Error('missing @theme block');
+const themeBody = theme?.[1];
+if (!themeBody) throw new Error('missing @theme block');
 const declarations = new Map<string, string>();
-for (const match of theme[1].matchAll(/(--color-[a-z0-9-]+):\s*([^;]+);/g)) {
-  declarations.set(match[1], match[2].trim());
+for (const match of themeBody.matchAll(/(--color-[a-z0-9-]+):\s*([^;]+);/g)) {
+  const [, name, rawValue] = match;
+  if (name && rawValue) declarations.set(name, rawValue.trim());
 }
 
 function value(name: string): string {
   const declared = declarations.get(name);
   if (!declared) throw new Error(`missing ${name}`);
   const alias = /^var\((--color-[a-z0-9-]+)\)$/.exec(declared);
-  return alias ? value(alias[1]) : declared;
+  return alias?.[1] ? value(alias[1]) : declared;
 }
 
 type Rgba = { r: number; g: number; b: number; a: number };
@@ -26,8 +28,9 @@ type Rgb = [number, number, number];
 
 function parse(raw: string): Rgba {
   const hex = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(raw);
-  if (hex) {
-    const digits = hex[1].length === 3 ? [...hex[1]].map((c) => c + c).join('') : hex[1];
+  const hexRaw = hex?.[1];
+  if (hexRaw) {
+    const digits = hexRaw.length === 3 ? [...hexRaw].map((c) => c + c).join('') : hexRaw;
     const [r, g, b] = [0, 2, 4].map((i) => Number.parseInt(digits.slice(i, i + 2), 16)) as Rgb;
     return { r, g, b, a: 1 };
   }

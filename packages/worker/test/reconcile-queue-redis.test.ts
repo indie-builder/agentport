@@ -88,7 +88,7 @@ describe.skipIf(!ready)('reconcileOrphanedRuns against a live queue', () => {
         id,
         conversationId,
         agentId,
-        status: 'queued',
+        status: 'queued' as const,
         createdAt: stale,
         ...runSubjectFields,
       })),

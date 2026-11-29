@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { createDb, newId, repo, schema } from '@agentport/db';
 import {
   KNOWLEDGE_JOBS_QUEUE,
+  knowledgeBaseSettingsSchema,
   knowledgeCancelKey,
   knowledgeEnqueueOptions,
 } from '@agentport/shared';
@@ -71,7 +72,11 @@ describe('knowledge queue cancellation across attempts', () => {
         serverId,
         embeddingProfileId: profileId,
         rerankProfileId: null,
-        settings: { chunkTokens: 400, chunkOverlap: 40, wikiAutoUpdate: false },
+        settings: knowledgeBaseSettingsSchema.parse({
+          chunkTokens: 400,
+          chunkOverlap: 40,
+          wikiAutoUpdate: false,
+        }),
       });
       const { source } = await repo.knowledge.createSource(db, {
         baseId: base.id,
@@ -174,7 +179,9 @@ describe('knowledge queue cancellation across attempts', () => {
           cursor: {},
           lastSyncStatus: null,
         });
-        expect((await repo.knowledge.listSyncRuns(db, source.id)).items[0]?.status).toBe('running');
+        expect((await repo.knowledge.listSyncRuns(db, source.id))?.items[0]?.status).toBe(
+          'running',
+        );
         if (mode === 'close') worker = await startKnowledgeWorker(options);
         await queued.promote();
         await queued.waitUntilFinished(events, 10_000);
@@ -183,7 +190,7 @@ describe('knowledge queue cancellation across attempts', () => {
           status: 'cancelled',
           attempts: 2,
         });
-        expect((await repo.knowledge.listSyncRuns(db, source.id)).items[0]).toMatchObject({
+        expect((await repo.knowledge.listSyncRuns(db, source.id))?.items[0]).toMatchObject({
           status: 'cancelled',
           error: 'cancelled',
         });

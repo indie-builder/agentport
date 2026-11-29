@@ -5,6 +5,7 @@ import {
   type ComponentProps,
   createElement,
   type ReactElement,
+  type ReactNode,
   useRef,
   useState,
 } from 'react';
@@ -64,6 +65,11 @@ import {
   sortableList,
 } from '../src/components/ui/sortable-list.js';
 import { Textarea } from '../src/components/ui/textarea.js';
+
+const renderWithChildren = <P extends object>(
+  component: (props: P) => ReactNode,
+  props: P,
+): ReactElement => createElement(component, props);
 
 let approve = false;
 const agent = createAgent({
@@ -229,18 +235,15 @@ describe('SortableList primitive and agent integration', () => {
     const onReorder = vi.fn();
     function SortableHarness() {
       const [order, setOrder] = useState(['a', 'b', 'c']);
-      return createElement(
-        SortableList,
-        {
-          value: order,
-          labels: { a: '第一列', b: '第二列', c: '第三列' },
-          'aria-label': '列顺序',
-          onValueChange: (next) => {
-            setOrder(next);
-            onReorder(next);
-          },
+      return renderWithChildren(SortableList, {
+        value: order,
+        labels: { a: '第一列', b: '第二列', c: '第三列' },
+        'aria-label': '列顺序',
+        onValueChange: (next) => {
+          setOrder(next);
+          onReorder(next);
         },
-        ({ order: currentOrder }: { order: string[] }) =>
+        children: ({ order: currentOrder }) =>
           currentOrder.map((id) =>
             createElement(
               SortableListItem,
@@ -248,7 +251,7 @@ describe('SortableList primitive and agent integration', () => {
               createElement(SortableListHandle, { value: id, 'aria-label': `调整 ${id}` }, id),
             ),
           ),
-      );
+      });
     }
 
     await render(createElement(SortableHarness));
@@ -299,18 +302,15 @@ describe('SortableList primitive and agent integration', () => {
     const labels: Record<string, string> = { a: '第一列', b: '第二列', c: '第三列' };
     function SortableAgentHarness() {
       const [order, setOrder] = useState(['a', 'b', 'c']);
-      return createElement(
-        SortableList,
-        {
-          value: order,
-          labels,
-          'aria-label': '导出列顺序',
-          onValueChange: (next, details) => {
-            setOrder(next);
-            onReorder(next, details.source);
-          },
+      return renderWithChildren(SortableList, {
+        value: order,
+        labels,
+        'aria-label': '导出列顺序',
+        onValueChange: (next, details) => {
+          setOrder(next);
+          onReorder(next, details.source);
         },
-        ({ order: currentOrder }: { order: string[] }) =>
+        children: ({ order: currentOrder }) =>
           currentOrder.map((id) =>
             createElement(
               SortableListItem,
@@ -322,7 +322,7 @@ describe('SortableList primitive and agent integration', () => {
               ),
             ),
           ),
-      );
+      });
     }
 
     await render(createElement(SortableAgentHarness));
@@ -680,9 +680,9 @@ describe('Slider, PasswordInput, Rating, Meter, SegmentedControl, FileInput, and
           createElement(
             FileInputList,
             { 'aria-label': '待上传文件' },
-            createElement(FileInputItem, null, ({ file }) =>
-              createElement('span', null, file.name),
-            ),
+            renderWithChildren(FileInputItem, {
+              children: ({ file }) => createElement('span', null, file.name),
+            }),
           ),
         ),
       ),
@@ -748,6 +748,13 @@ describe('Slider, PasswordInput, Rating, Meter, SegmentedControl, FileInput, and
       onTriggerConfirm: ComponentProps<typeof ConfirmDialog>['onConfirm'];
     }) {
       const [open, setOpen] = useState(false);
+      const confirmCloseProps: ComponentProps<typeof AlertDialogClose> & {
+        'data-agent-confirm': string;
+      } = {
+        value: 'confirm',
+        'data-agent-confirm': '永久删除资源',
+        onClick: () => void onTriggerConfirm(),
+      };
       return createElement(
         'div',
         null,
@@ -769,15 +776,7 @@ describe('Slider, PasswordInput, Rating, Meter, SegmentedControl, FileInput, and
               AlertDialogFooter,
               null,
               createElement(AlertDialogClose, null, '取消'),
-              createElement(
-                AlertDialogClose,
-                {
-                  value: 'confirm',
-                  'data-agent-confirm': '永久删除资源',
-                  onClick: () => void onTriggerConfirm(),
-                },
-                '彻底删除',
-              ),
+              createElement(AlertDialogClose, confirmCloseProps, '彻底删除'),
             ),
           ),
         ),

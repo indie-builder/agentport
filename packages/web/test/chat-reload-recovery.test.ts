@@ -1,7 +1,7 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, type MockInstance, vi } from 'vitest';
 import { ApiError, api, type ConversationDetail, type RunDetail } from '../src/lib/api.js';
 import { mergeOlderHistory } from '../src/lib/chat-state.js';
 import { useChatStore } from '../src/lib/chat-store.js';
@@ -32,6 +32,9 @@ function message(
     content: role === 'user' ? text : [{ type: 'text', text }],
     runId,
     createdAt: `2026-01-01T00:00:${id.replace(/\D/g, '').padStart(2, '0')}Z`,
+    uiFormat: 'markdown',
+    uiProgram: null,
+    uiState: null,
   };
 }
 
@@ -91,8 +94,8 @@ function deferred<T>() {
 let client: QueryClient;
 let root: Root;
 let stream: ReturnType<typeof useChatStream>;
-let readConversation: ReturnType<typeof vi.spyOn<typeof api, 'conversation'>>;
-let readRun: ReturnType<typeof vi.spyOn<typeof api, 'run'>>;
+let readConversation: MockInstance<typeof api.conversation>;
+let readRun: MockInstance<typeof api.run>;
 
 function visibleTexts(): string[] {
   return useChatStore

@@ -26,7 +26,9 @@ describe('conversation list contract', () => {
     const page = { items: list, nextCursor: null };
     const fetch = mockFetch(Response.json(page));
     await expect(api.conversations({ agentId: 'agent-a' })).resolves.toEqual(page);
-    const url = new URL((fetch.mock.calls[0][0] as Request).url);
+    const [request] = fetch.mock.calls[0] ?? [];
+    if (!(request instanceof Request)) throw new Error('Expected fetch to be called with Request');
+    const url = new URL(request.url);
     expect(url.pathname + url.search).toBe('/api/conversations?agentId=agent-a');
   });
 

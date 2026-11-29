@@ -29,18 +29,24 @@ let calls: Call[] = [];
 function installFetch(handler: Handler): void {
   calls = [];
   stubFetch(
-    mock(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const request = new Request(input, init);
-      const call: Call = {
-        method: request.method,
-        url: request.url,
-        headers: Object.fromEntries(request.headers),
-        body: await request.text(),
-      };
-      calls.push(call);
-      // 直接用调用方传入的 signal：Request 复制出的 signal 在 Node 下不总是跟随中止。
-      return handler(call, init?.signal ?? request.signal);
-    }),
+    Object.assign(
+      mock(async (input: string | URL | Request, init?: RequestInit) => {
+        const request =
+          input instanceof Request
+            ? new Request(input, init)
+            : new Request(typeof input === 'string' ? input : input.href, init);
+        const call: Call = {
+          method: request.method,
+          url: request.url,
+          headers: Object.fromEntries(request.headers),
+          body: await request.text(),
+        };
+        calls.push(call);
+        // 直接用调用方传入的 signal：Request 复制出的 signal 在 Node 下不总是跟随中止。
+        return handler(call, init?.signal ?? request.signal);
+      }),
+      { preconnect: globalThis.fetch.preconnect },
+    ),
   );
 }
 

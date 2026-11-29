@@ -90,13 +90,16 @@ let client: QueryClient | undefined;
 function mount() {
   host = document.createElement('div');
   document.body.append(host);
-  client = new QueryClient({
+  const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
-  client.setQueryData(['me'], allAccessMe);
+  client = queryClient;
+  queryClient.setQueryData(['me'], allAccessMe);
   root = createRoot(host);
   act(() =>
-    root?.render(createElement(QueryClientProvider, { client }, createElement(PluginsPage))),
+    root?.render(
+      createElement(QueryClientProvider, { client: queryClient }, createElement(PluginsPage)),
+    ),
   );
 }
 

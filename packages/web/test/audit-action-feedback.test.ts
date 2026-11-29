@@ -262,7 +262,6 @@ describe('permission feedback stays visible and the action stays disabled', () =
         agent: agent as never,
         send: vi.fn(),
         textareaRef: { current: null },
-        lastRunId: null,
         welcome: false,
       }),
     );

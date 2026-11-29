@@ -179,8 +179,11 @@ async function selectOption(id: string, label: string) {
   const options = [...document.querySelectorAll<HTMLElement>('[role="option"]')].filter((item) =>
     item.textContent?.includes(label),
   );
-  if (options.length !== 1) throw new Error(`Option "${label}" matched ${options.length} items`);
-  await clickElement(options[0]);
+  const option = options[0];
+  if (options.length !== 1 || !option) {
+    throw new Error(`Option "${label}" matched ${options.length} items`);
+  }
+  await clickElement(option);
 }
 
 function frequencyText(): string {
@@ -308,7 +311,7 @@ describe('schedule draft navigation', () => {
 
     let navigation: Promise<unknown> | undefined;
     await act(async () => {
-      navigation = router.navigate({ to: '/away' });
+      navigation = router.navigate({ href: '/away' });
     });
     expect(document.body.textContent).toContain('放弃未保存的更改？');
     expect(router.state.location.pathname).toBe('/schedules');
@@ -320,7 +323,7 @@ describe('schedule draft navigation', () => {
     );
 
     await act(async () => {
-      navigation = router.navigate({ to: '/away' });
+      navigation = router.navigate({ href: '/away' });
     });
     await click('放弃并离开');
     await act(async () => {
@@ -335,7 +338,7 @@ describe('schedule draft navigation', () => {
     await click('新建定时任务');
     expect(document.getElementById('schedule-name')).not.toBeNull();
     await act(async () => {
-      await router.navigate({ to: '/away' });
+      await router.navigate({ href: '/away' });
     });
     expect(container.textContent).toBe('Destination');
   });
@@ -366,7 +369,7 @@ describe('schedule draft navigation', () => {
     expect(unloadPrevented()).toBe(true);
 
     await act(async () => {
-      void router.navigate({ to: '/away' });
+      void router.navigate({ href: '/away' });
     });
     await waitFor(() => expect(blockedNavigations).toHaveLength(1));
     expect(document.body.textContent).toContain('正在保存，请等待请求完成。');
@@ -388,7 +391,7 @@ describe('schedule draft navigation', () => {
     expect(unloadPrevented()).toBe(false);
 
     await act(async () => {
-      await router.navigate({ to: '/away' });
+      await router.navigate({ href: '/away' });
     });
     expect(container.textContent).toBe('Destination');
   });
@@ -446,7 +449,7 @@ describe('schedule dialog fields and payload', () => {
       ['schedule-prompt', '任务内容'],
       ['schedule-agent', '专家'],
       ['schedule-time', '时间'],
-    ]) {
+    ] as const) {
       expect(labelOf(id)).toContain(text);
       expect(labelOf(id)).toContain('必填');
     }
@@ -796,7 +799,8 @@ describe('schedule dialog fields and payload', () => {
   });
 
   it('disables every new frequency control while saving', async () => {
-    schedules = [{ ...schedule, cron: '30 18 * * 1,2,3,4,5' }, { ...other }];
+    const first = { ...schedule, cron: '30 18 * * 1,2,3,4,5' };
+    schedules = [first, { ...other }];
     let finish!: () => void;
     msw.server.use(
       http.patch(
@@ -804,7 +808,7 @@ describe('schedule dialog fields and payload', () => {
         () =>
           new Promise<Response>((resolve) => {
             finish = () => {
-              schedules = [{ ...schedules[0], name: 'Saving name' }];
+              schedules = [{ ...first, name: 'Saving name' }];
               resolve(HttpResponse.json(schedules[0]));
             };
           }),
@@ -1082,7 +1086,8 @@ describe('schedule stale conflict recovery', () => {
       enabled: false,
       updatedAt: '2026-10-05T00:00:00.000Z',
     };
-    schedules = [remote, schedules[1]];
+    const second = schedules[1];
+    schedules = second ? [remote, second] : [remote];
 
     await click('重新加载');
     expect(dialogByTitle('放弃草稿并加载最新版本？')).not.toBeNull();
@@ -1113,7 +1118,7 @@ describe('schedule stale conflict recovery', () => {
       (entry) => entry.method === 'PATCH' && entry.path === '/api/schedules/sch_1',
     );
     expect(saves).toHaveLength(2);
-    expect(saves[1].body).toMatchObject({
+    expect(saves[1]?.body).toMatchObject({
       name: 'After reload',
       cron: '30 18 * * 1,3,5',
       expectedUpdatedAt: remote.updatedAt,

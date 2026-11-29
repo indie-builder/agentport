@@ -59,7 +59,7 @@
     "typecheck:web": "tsc -b packages/web",
     "typecheck:scripts": "tsc -p tsconfig.scripts.json",
     "typecheck:e2e": "tsc -p tsconfig.e2e.json",
-    "typecheck:tests": "tsc -p tsconfig.tests.json",
+    "typecheck:tests": "tsc -p tsconfig.tests.json && tsc -p packages/web/tsconfig.test.json",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "audit": "bun audit --registry https://registry.npmjs.org",

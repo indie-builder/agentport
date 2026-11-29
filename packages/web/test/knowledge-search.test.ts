@@ -127,18 +127,20 @@ describe('knowledge search cache keys', () => {
       useKnowledgeSearch('kb_1', { q: '发布', limit });
       return null;
     }
-    mountState.client = new QueryClient({
+    const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false, staleTime: Infinity } },
     });
+    mountState.client = queryClient;
     mountState.host = document.createElement('div');
     document.body.append(mountState.host);
-    mountState.root = createRoot(mountState.host);
+    const mountedRoot = createRoot(mountState.host);
+    mountState.root = mountedRoot;
     const renderProbe = async (limit: number) => {
       await act(async () => {
-        mountState.root?.render(
+        mountedRoot.render(
           createElement(
             QueryClientProvider,
-            { client: mountState.client },
+            { client: queryClient },
             createElement(Probe, { limit }),
           ),
         );
@@ -668,7 +670,7 @@ describe('knowledge UX guards', () => {
 
     let leaving: Promise<unknown> | undefined;
     await act(async () => {
-      leaving = router.navigate({ to: '/knowledge/' });
+      leaving = router.navigate({ to: '/knowledge' });
       void leaving.catch(() => undefined);
     });
     expect(dialog('放弃未保存的更改？')).toBeDefined();
@@ -717,7 +719,11 @@ describe('knowledge UX guards', () => {
 
     let leaving: Promise<unknown> | undefined;
     await act(async () => {
-      leaving = router.navigate({ to: '/knowledge/kb_1', search: { panel: 'sources' } });
+      leaving = router.navigate({
+        to: '/knowledge/$baseId',
+        params: { baseId: 'kb_1' },
+        search: { panel: 'sources' },
+      });
       void leaving.catch(() => undefined);
     });
     expect(dialog('放弃未保存的更改？')).toBeDefined();
@@ -751,7 +757,7 @@ describe('knowledge UX guards', () => {
 
     let leaving: Promise<unknown> | undefined;
     await act(async () => {
-      leaving = router.navigate({ to: '/knowledge/' });
+      leaving = router.navigate({ to: '/knowledge' });
       void leaving.catch(() => undefined);
     });
     expect(dialog('放弃未保存的更改？')).toBeDefined();
@@ -853,7 +859,7 @@ describe('knowledge UX guards', () => {
 
     let navigation: Promise<unknown> | undefined;
     await act(async () => {
-      navigation = router.navigate({ to: '/knowledge/' });
+      navigation = router.navigate({ to: '/knowledge' });
       void navigation.catch(() => undefined);
     });
     expect(dialog('上传尚未完成')).toBeDefined();

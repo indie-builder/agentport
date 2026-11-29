@@ -4,11 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { personalMemoryDir, personalMemoryPath, RunFailure } from '@agentport/core';
 import { createDb, newId, repo, schema } from '@agentport/db';
-import { chatEventSchema } from '@agentport/shared';
+import { type ChannelEvent, type ChatEvent, chatEventSchema } from '@agentport/shared';
 import type { UserPromptSubmitHookInput } from '@anthropic-ai/claude-agent-sdk';
 import type { Job } from 'bullmq';
 import { and, eq } from 'drizzle-orm';
-import pino from 'pino';
+import pino, { type Logger } from 'pino';
 import { createPersonalMemoryHook } from '../../sandbox/src/memory-permissions.js';
 import { SandboxCleanupError } from '../src/sandbox/provider.js';
 import type { SessionSandboxes } from '../src/sandbox/sessions.js';
@@ -25,8 +25,10 @@ const mocks = (() => ({
   run: mock(),
   start: mock(),
   release: mock(),
-  publishRun: mock(async () => undefined),
-  publishChannelEvent: mock(async () => undefined),
+  publishRun: mock(async (_runId: string, _event: ChatEvent, _logger: Logger) => undefined),
+  publishChannelEvent: mock(
+    async (_channelId: string, _event: ChannelEvent, _logger: Logger) => undefined,
+  ),
   checkAccess: mock(),
 }))();
 
@@ -548,9 +550,7 @@ describe.skipIf(isolated === null)('run runtime environment identity persistence
     expect(mocks.run).not.toHaveBeenCalled();
     expect(mocks.release).not.toHaveBeenCalled();
     expect(
-      mocks.publishRun.mock.calls.filter(
-        ([, event]) => (event as { type?: string }).type === 'run_finished',
-      ),
+      mocks.publishRun.mock.calls.filter(([, event]) => event.type === 'run_finished'),
     ).toHaveLength(1);
   });
 
@@ -585,9 +585,7 @@ describe.skipIf(isolated === null)('run runtime environment identity persistence
     });
     expect(mocks.release).not.toHaveBeenCalled();
     expect(
-      mocks.publishRun.mock.calls.filter(
-        ([, event]) => (event as { type?: string }).type === 'run_finished',
-      ),
+      mocks.publishRun.mock.calls.filter(([, event]) => event.type === 'run_finished'),
     ).toHaveLength(0);
   });
 
@@ -631,7 +629,7 @@ describe.skipIf(isolated === null)('run runtime environment identity persistence
     });
 
     const finished = mocks.publishRun.mock.calls.filter(
-      ([, event]) => (event as { type?: string }).type === 'run_finished',
+      ([, event]) => event.type === 'run_finished',
     );
     expect(finished).toHaveLength(0);
     const audits = await db
@@ -999,7 +997,7 @@ describe.skipIf(isolated === null)('run runtime environment identity persistence
         ...(scenario.status === 'succeeded' ? {} : { error: 'model failed without output' }),
       });
 
-      if ('sdk' in scenario) {
+      if ('sdk' in scenario && scenario.sdk !== undefined) {
         mocks.sdkFailure = scenario.sdk;
         mocks.sdkSynthetic = scenario.synthetic;
         mocks.run.mockImplementation(async (input) => {

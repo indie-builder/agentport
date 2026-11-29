@@ -8,6 +8,7 @@ import {
 } from '@agentport/shared';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
+  type AnyRoute,
   createBrowserHistory,
   createRootRoute,
   createRoute,
@@ -60,6 +61,8 @@ const allPermissions = PERMISSIONS.map((permission) => permission.id);
 const agent: Agent = {
   ...agentInputSchema.parse({ slug: 'expert', name: 'Expert' }),
   id: 'expert',
+  createdBy: 'u_admin',
+  ownerBusinessId: 'admin',
   isDefault: false,
   parentId: null,
   createdAt: 'v1',
@@ -98,10 +101,7 @@ async function waitFor<T>(probe: () => T, tries = 60): Promise<T> {
   return probe();
 }
 
-async function mountRouter(
-  initialEntry: string,
-  extra?: (shell: ReturnType<typeof createRoute>) => ReturnType<typeof createRoute>[],
-) {
+async function mountRouter(initialEntry: string, extra?: (shell: AnyRoute) => AnyRoute[]) {
   window.history.replaceState(null, '', initialEntry);
   history = createBrowserHistory();
   const rootRoute = createRootRoute({ component: Outlet });
@@ -274,10 +274,12 @@ beforeEach(() => {
     settingsJson: '{}',
     skills: [],
     subAgents: [],
+    workflows: [],
     rules: [],
     outputStyles: [],
     selectedOutputStyle: null,
     plugins: [],
+    hookFiles: [],
   });
   vi.spyOn(api, 'connectorCatalog').mockResolvedValue([]);
   vi.spyOn(api, 'runtimeEnvironments').mockResolvedValue({ items: [], nextCursor: null });
@@ -315,6 +317,10 @@ describe('skills toolbar', () => {
   });
 });
 
+function renderResourcePage(props: Parameters<typeof ResourcePage>[0]) {
+  return createElement(ResourcePage, props);
+}
+
 describe('resource navigation', () => {
   it.each(['skills', 'servers', 'plugins', 'knowledge'] as const)(
     'renders %s as real navigation links instead of tabs',
@@ -325,19 +331,16 @@ describe('resource navigation', () => {
             getParentRoute: () => shell,
             path: `/${path}`,
             component: () =>
-              createElement(
-                ResourcePage,
-                {
-                  section,
-                  query: '',
-                  onQueryChange() {},
-                  sort: 'newest',
-                  onSortChange() {},
-                  count: 0,
-                  status: 'success',
-                },
-                null,
-              ),
+              renderResourcePage({
+                section,
+                query: '',
+                onQueryChange() {},
+                sort: 'newest',
+                onSortChange() {},
+                count: 0,
+                status: 'success',
+                children: null,
+              }),
           }),
         ),
       );
@@ -367,22 +370,19 @@ describe('resource toolbar reading order', () => {
         getParentRoute: () => shell,
         path: '/skills',
         component: () =>
-          createElement(
-            ResourcePage,
-            {
-              section: 'skills',
-              query: '',
-              onQueryChange,
-              sort: 'newest',
-              onSortChange() {},
-              count: 2,
-              status: 'success',
-              leadingFilters: createElement('button', { type: 'button' }, '来源'),
-              filters: createElement('button', { type: 'button' }, '使用情况'),
-              actions: createElement('button', { type: 'button', onClick: onAction }, '新建'),
-            },
-            null,
-          ),
+          renderResourcePage({
+            section: 'skills',
+            query: '',
+            onQueryChange,
+            sort: 'newest',
+            onSortChange() {},
+            count: 2,
+            status: 'success',
+            leadingFilters: createElement('button', { type: 'button' }, '来源'),
+            filters: createElement('button', { type: 'button' }, '使用情况'),
+            actions: createElement('button', { type: 'button', onClick: onAction }, '新建'),
+            children: null,
+          }),
       }),
       ...['/servers', '/plugins', '/knowledge', '/data-domains'].map((path) =>
         createRoute({
@@ -437,17 +437,14 @@ describe('resource toolbar reading order', () => {
         getParentRoute: () => shell,
         path: '/skills',
         component: () =>
-          createElement(
-            ResourcePage,
-            {
-              section: 'skills',
-              query: '',
-              onQueryChange() {},
-              count: 0,
-              status: 'success',
-            },
-            null,
-          ),
+          renderResourcePage({
+            section: 'skills',
+            query: '',
+            onQueryChange() {},
+            count: 0,
+            status: 'success',
+            children: null,
+          }),
       }),
       ...['/servers', '/plugins', '/knowledge', '/data-domains'].map((path) =>
         createRoute({
@@ -505,6 +502,7 @@ describe('resource draft navigation', () => {
             item.textContent?.includes('工具定义'),
           ),
         );
+        if (!toolsItem) throw new Error('Missing tools menu item');
         await click(toolsItem);
         const nameInput = await waitFor(() =>
           document.querySelector<HTMLInputElement>('#tool-name-server'),
@@ -515,7 +513,7 @@ describe('resource draft navigation', () => {
 
       expect(unloadPrevented()).toBe(true);
       await act(async () => {
-        void router.navigate({ to: '/away' });
+        void router.navigate({ href: '/away' });
       });
       await waitFor(() => hasDialog('放弃未保存的更改？'));
       const dirtyConfirm = dialogByTitle('放弃未保存的更改？');
@@ -532,7 +530,7 @@ describe('resource draft navigation', () => {
         await waitFor(() => vi.mocked(api.createSkill).mock.calls.length === 1);
         expect(unloadPrevented()).toBe(true);
         await act(async () => {
-          void router.navigate({ to: '/away' });
+          void router.navigate({ href: '/away' });
         });
         await waitFor(() => hasDialog('放弃未保存的更改？'));
         const pendingConfirm = dialogByTitle('放弃未保存的更改？');
@@ -568,7 +566,7 @@ describe('resource draft navigation', () => {
         await waitFor(() => vi.mocked(api.createServer).mock.calls.length === 1);
         expect(unloadPrevented()).toBe(true);
         await act(async () => {
-          void router.navigate({ to: '/away' });
+          void router.navigate({ href: '/away' });
         });
         await waitFor(() => hasDialog('放弃未保存的更改？'));
         const pendingConfirm = dialogByTitle('放弃未保存的更改？');
@@ -586,7 +584,7 @@ describe('resource draft navigation', () => {
         await waitFor(() => vi.mocked(api.createTool).mock.calls.length === 1);
         expect(unloadPrevented()).toBe(true);
         await act(async () => {
-          void router.navigate({ to: '/away' });
+          void router.navigate({ href: '/away' });
         });
         await waitFor(() => hasDialog('放弃未保存的更改？'));
         const pendingConfirm = dialogByTitle('放弃未保存的更改？');
@@ -606,7 +604,6 @@ describe('resource draft navigation', () => {
             approvalMode: 'allow',
             enabled: true,
             createdAt: 'v1',
-            updatedAt: 'v1',
           });
         });
         await flush();

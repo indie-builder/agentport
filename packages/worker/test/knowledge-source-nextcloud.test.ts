@@ -80,18 +80,23 @@ function multistatus(body: string): string {
 
 beforeEach(() => {
   calls = [];
-  stubFetch(async (input: RequestInfo | URL, init?: RequestInit) => {
-    const url = new URL(
-      typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
-    );
-    calls.push({
-      url: url.href,
-      method: init?.method ?? 'GET',
-      headers: new Headers(init?.headers),
-      body: typeof init?.body === 'string' ? init.body : null,
-    });
-    return handler(url, init ?? {});
-  });
+  stubFetch(
+    Object.assign(
+      async (input: string | URL | Request, init?: RequestInit) => {
+        const url = new URL(
+          typeof input === 'string' ? input : input instanceof URL ? input.href : input.url,
+        );
+        calls.push({
+          url: url.href,
+          method: init?.method ?? 'GET',
+          headers: new Headers(init?.headers),
+          body: typeof init?.body === 'string' ? init.body : null,
+        });
+        return handler(url, init ?? {});
+      },
+      { preconnect: globalThis.fetch.preconnect },
+    ),
+  );
 });
 
 afterEach(() => {
@@ -151,10 +156,14 @@ describe('nextcloud', () => {
     expect(snapshot.items[0]?.mimeType).toBe('text/markdown');
     expect(Buffer.from(snapshot.items[0]?.bytes ?? []).toString('utf8')).toBe('abc');
     expect(
-      new Bun.CryptoHasher('sha256').update(snapshot.items[0]?.bytes ?? []).digest('hex'),
+      new Bun.CryptoHasher('sha256')
+        .update(snapshot.items[0]?.bytes ?? new Uint8Array())
+        .digest('hex'),
     ).toBe(new Bun.CryptoHasher('sha256').update(A_MD).digest('hex'));
     expect(
-      new Bun.CryptoHasher('sha256').update(snapshot.items[1]?.bytes ?? []).digest('hex'),
+      new Bun.CryptoHasher('sha256')
+        .update(snapshot.items[1]?.bytes ?? new Uint8Array())
+        .digest('hex'),
     ).toBe(new Bun.CryptoHasher('sha256').update(B_PDF).digest('hex'));
     expect(snapshot.items[0]?.revision).toBe('"v1"');
     expect(snapshot.items[0]?.externalId).not.toContain('77');

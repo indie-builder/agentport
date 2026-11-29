@@ -1,8 +1,9 @@
+import type { Attention } from '@agentport/shared';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, createElement, type ReactElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { type Attention, api, type HealthMetrics, type Overview } from '../src/lib/api.js';
+import { api, type HealthMetrics, type Overview } from '../src/lib/api.js';
 import { downloadBlob } from '../src/lib/browser-files.js';
 import {
   attentionQuery,

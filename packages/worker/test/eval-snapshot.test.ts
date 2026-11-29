@@ -1,7 +1,6 @@
 import { afterAll, beforeEach, describe, expect, it, mock } from 'bun:test';
 import { inspect } from 'node:util';
-import { createDb, newId, repo, schema } from '@agentport/db';
-import type { EvalCaseSnapshot } from '@agentport/db/schema';
+import { createDb, type EvalCaseSnapshot, newId, repo, schema } from '@agentport/db';
 import { and, asc, eq } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { createIsolatedDatabase } from './isolated-db.js';
