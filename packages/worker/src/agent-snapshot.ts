@@ -45,33 +45,6 @@ export function applyAgentDefinition(definition: AgentDefinition): AgentRow {
   };
 }
 
-async function resolveAgentVersionSnapshot(
-  db: Database,
-  run: {
-    agentId: string;
-    agentVersion: number | null;
-    definitionSnapshot: AgentDefinition | null;
-  },
-  options: { requireVersion?: boolean; logger?: Logger } = {},
-): Promise<AgentDefinition | null> {
-  if (run.definitionSnapshot !== null) return run.definitionSnapshot;
-  if (run.agentVersion === null) return null;
-  const version = await repo.agentVersions.getAgentVersion(db, run.agentId, run.agentVersion);
-  if (!version) {
-    if (options.requireVersion) {
-      throw new Error(`agent ${run.agentId} version ${run.agentVersion} not found`);
-    }
-    return null;
-  }
-  if (version.definition === null) {
-    options.logger?.warn(
-      { agentVersion: run.agentVersion },
-      'legacy agent version has no definition snapshot',
-    );
-  }
-  return version.definition;
-}
-
 export async function resolveAgentExecutionConfig(
   db: Database,
   run: {
@@ -81,18 +54,29 @@ export async function resolveAgentExecutionConfig(
     model?: string | null;
   },
   options: { requireVersion?: boolean; logger?: Logger } = {},
-): Promise<{
-  agent: AgentRow;
-  definition: AgentDefinition | null;
-  effectiveAgent: AgentRow;
-}> {
+): Promise<{ agent: AgentRow; definition: AgentDefinition | null; effectiveAgent: AgentRow }> {
   const [agent] = await db
     .select()
     .from(schema.agents)
     .where(eq(schema.agents.id, run.agentId))
     .limit(1);
   if (!agent) throw new Error(`agent ${run.agentId} not found`);
-  const definition = await resolveAgentVersionSnapshot(db, run, options);
+  let definition = run.definitionSnapshot;
+  if (definition === null && run.agentVersion !== null) {
+    const version = await repo.agentVersions.getAgentVersion(db, run.agentId, run.agentVersion);
+    if (!version) {
+      if (options.requireVersion)
+        throw new Error(`agent ${run.agentId} version ${run.agentVersion} not found`);
+    } else {
+      if (version.definition === null) {
+        options.logger?.warn(
+          { agentVersion: run.agentVersion },
+          'legacy agent version has no definition snapshot',
+        );
+      }
+      definition = version.definition;
+    }
+  }
   const baseAgent = definition === null ? agent : applyAgentDefinition(definition);
   const effectiveAgent =
     definition === null && run.model ? { ...baseAgent, model: run.model } : baseAgent;

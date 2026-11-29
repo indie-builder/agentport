@@ -3,12 +3,14 @@ import { AGENT_SELECTION_MISSING_MESSAGE, encryptSecrets, fail, sha256Hex } from
 import { assertServerEndpoint } from '@agentport/core/net-guard';
 import { repo } from '@agentport/db';
 import { implement } from '@orpc/server';
-import { authorizeObject, requireUser } from '../../http/access.js';
-import { actorOf, type RequestContext } from '../../http/context.js';
+import { auditOk, authorizeObject, requireUser } from '../../http/access.js';
+import type { RequestContext } from '../../http/context.js';
 import { cursorOption } from '../../http/pagination.js';
 import { mapCursorPage, serializeDates } from '../../http/route-helpers.js';
 
 const os = implement(integrationsContract).$context<RequestContext>();
+const randomSecret = (prefix: string) =>
+  `${prefix}_${crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: 'base64url', omitPadding: true })}`;
 
 export const integrationsRouter = os.router({
   tokens: {
@@ -24,9 +26,7 @@ export const integrationsRouter = os.router({
     ),
     create: os.tokens.create.handler(async ({ input, context }) => {
       const actor = requireUser(context);
-      const token = `atk_${crypto
-        .getRandomValues(new Uint8Array(32))
-        .toBase64({ alphabet: 'base64url', omitPadding: true })}`;
+      const token = randomSecret('atk');
       const row = await repo.integrations.createApiToken(context.db, {
         name: input.body.name,
         tokenHash: sha256Hex(token),
@@ -36,30 +36,21 @@ export const integrationsRouter = os.router({
         ownerBusinessId: actor.businessId,
         expiresAt: input.body.expiresAt === undefined ? null : new Date(input.body.expiresAt),
       });
-      await repo.audit.writeAudit(context.db, context.log, {
-        actor: actorOf(context),
-        action: 'integration.token.created',
-        target: row.id,
-        input: { name: row.name, scopes: row.scopes },
-        status: 'ok',
-        requestId: context.requestId,
+      await auditOk(context, 'integration.token.created', row.id, {
+        name: row.name,
+        scopes: row.scopes,
       });
       return { ...serializeDates(row), token };
     }),
     revoke: os.tokens.revoke.handler(async ({ input, context }) => {
-      const revoked = await repo.integrations.revokeApiToken(
-        context.db,
-        requireUser(context).businessId,
-        input.params.id,
-      );
-      if (revoked) {
-        await repo.audit.writeAudit(context.db, context.log, {
-          actor: actorOf(context),
-          action: 'integration.token.revoked',
-          target: input.params.id,
-          status: 'ok',
-          requestId: context.requestId,
-        });
+      if (
+        await repo.integrations.revokeApiToken(
+          context.db,
+          requireUser(context).businessId,
+          input.params.id,
+        )
+      ) {
+        await auditOk(context, 'integration.token.revoked', input.params.id);
       }
       return undefined;
     }),
@@ -88,9 +79,7 @@ export const integrationsRouter = os.router({
           allowDevLocal: false,
         });
       }
-      const secret = `whsec_${crypto
-        .getRandomValues(new Uint8Array(32))
-        .toBase64({ alphabet: 'base64url', omitPadding: true })}`;
+      const secret = randomSecret('whsec');
       const row = await repo.integrations.createWebhookEndpoint(context.db, {
         name,
         direction,
@@ -101,35 +90,23 @@ export const integrationsRouter = os.router({
         authUserId: actor.authUserId,
         ownerBusinessId: actor.businessId,
       });
-      await repo.audit.writeAudit(context.db, context.log, {
-        actor: actorOf(context),
-        action: 'integration.webhook.created',
-        target: row.id,
-        input: {
-          name: row.name,
-          direction: row.direction,
-          agentId: row.agentId,
-          events: row.events,
-        },
-        status: 'ok',
-        requestId: context.requestId,
+      await auditOk(context, 'integration.webhook.created', row.id, {
+        name: row.name,
+        direction: row.direction,
+        agentId: row.agentId,
+        events: row.events,
       });
       return { ...serializeDates(row), secret };
     }),
     remove: os.webhooks.remove.handler(async ({ input, context }) => {
-      const removed = await repo.integrations.deleteWebhookEndpoint(
-        context.db,
-        requireUser(context).businessId,
-        input.params.id,
-      );
-      if (removed) {
-        await repo.audit.writeAudit(context.db, context.log, {
-          actor: actorOf(context),
-          action: 'integration.webhook.deleted',
-          target: input.params.id,
-          status: 'ok',
-          requestId: context.requestId,
-        });
+      if (
+        await repo.integrations.deleteWebhookEndpoint(
+          context.db,
+          requireUser(context).businessId,
+          input.params.id,
+        )
+      ) {
+        await auditOk(context, 'integration.webhook.deleted', input.params.id);
       }
       return undefined;
     }),

@@ -1,5 +1,5 @@
 import { errorText } from '@agentport/shared';
-import { parseYamlFrontmatter } from './markdown-frontmatter.js';
+import { parseYamlFrontmatter } from './official-files.js';
 
 interface PluginMarkdown {
   name: string;
@@ -7,19 +7,13 @@ interface PluginMarkdown {
   body: string;
   issue?: string;
 }
-
-function raw(content: string, fallbackName: string, issue?: string): PluginMarkdown {
-  return {
-    name: fallbackName,
-    description: '',
-    body: content,
-    ...(issue === undefined ? {} : { issue }),
-  };
-}
-
-function textField(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
+const raw = (content: string, fallbackName: string, issue?: string): PluginMarkdown => ({
+  name: fallbackName,
+  description: '',
+  body: content,
+  ...(issue === undefined ? {} : { issue }),
+});
+const textField = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
 
 export function readPluginMarkdown(content: string, fallbackName: string): PluginMarkdown {
   const parsed = parseYamlFrontmatter(content);

@@ -11,6 +11,9 @@ export const scheduleRunsQuerySchema = z.object({
 
 const schedules = scope({ prefix: '/schedules' });
 const schedule = schedules.with({ prefix: '/{id}', params: s.idParams });
+const integrations = scope({ prefix: '/integrations' });
+const iRead = integrations.access('integrations.read');
+const iManage = integrations.access('integrations.manage');
 
 export const opsContract = {
   attention: get('/attention', 'operations.read', s.attentionSchema),
@@ -42,4 +45,23 @@ export const opsContract = {
     params: s.idParams,
     query: opsDaysQuerySchema,
   }),
+};
+
+export const integrationsContract = {
+  tokens: {
+    list: iRead.get('/tokens', s.cursorPageSchema(s.apiTokenSchema), { query: s.pageQuerySchema }),
+    create: iManage.created('/tokens', s.apiTokenCreateResultSchema, {
+      body: s.apiTokenCreateInputSchema,
+    }),
+    revoke: iManage.delVoid('/tokens/{id}', { params: s.idParams }),
+  },
+  webhooks: {
+    list: iRead.get('/webhooks', s.cursorPageSchema(s.webhookEndpointSchema), {
+      query: s.pageQuerySchema,
+    }),
+    create: iManage.created('/webhooks', s.webhookEndpointCreateResultSchema, {
+      body: s.webhookEndpointCreateInputSchema,
+    }),
+    remove: iManage.delVoid('/webhooks/{id}', { params: s.idParams }),
+  },
 };

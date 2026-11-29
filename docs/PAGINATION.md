@@ -1,6 +1,6 @@
 # 分页契约
 
-> 2026-11-21 统一。权威实现：`packages/shared/src/pagination.ts`（wire 与参数 schema）、`packages/db/src/repo/pagination.ts`（keyset）、`packages/api/src/http/pagination.ts`（API 兜底）。新增或修改列表前先读本文；文档与代码冲突时按代码修正本文。
+> 2026-11-21 统一。权威实现：`packages/shared/src/schema-helpers.ts`（wire 与参数 schema）、`packages/db/src/repo/pagination.ts`（keyset）、`packages/api/src/http/pagination.ts`（API 兜底）。新增或修改列表前先读本文；文档与代码冲突时按代码修正本文。
 
 ## 1. 机制选择
 
@@ -19,7 +19,7 @@
 
 ## 2. wire 形状
 
-`packages/shared/src/pagination.ts`：
+`packages/shared/src/schema-helpers.ts`：
 
 ```ts
 cursorPageSchema(item)   // { items: item[], nextCursor: string | null }
@@ -55,9 +55,9 @@ offsetPageSchema(item)   // { items: item[], total: number }
 | `adminPageQuerySchema` | 50 | 200 | `cursor` |
 | `offsetQuerySchema` | 50 | 100 | `offset`（默认 0） |
 
-`cursor` 是不透明字符串。`CURSOR_MAX_LENGTH = 16384`（`packages/shared/src/pagination.ts`）只约束 `pageQuerySchema` / `adminPageQuerySchema` 系列（含在其上 `extend` 的查询）。知识库文档标题游标内嵌标题原文，但标题在写入边界统一收敛到 `KNOWLEDGE_DOCUMENT_TITLE_MAX_CHARS = 300` 个 Unicode 码点（`packages/shared/src/knowledge.ts`），编码后的最长游标仍远低于 16 KB 的 HTTP 请求行预算。
+`cursor` 是不透明字符串。`CURSOR_MAX_LENGTH = 16384`（`packages/shared/src/schema-helpers.ts`）只约束 `pageQuerySchema` / `adminPageQuerySchema` 系列（含在其上 `extend` 的查询）。知识库文档标题游标内嵌标题原文，但标题在写入边界统一收敛到 `KNOWLEDGE_DOCUMENT_TITLE_MAX_CHARS = 300` 个 Unicode 码点（`packages/shared/src/knowledge.ts`），编码后的最长游标仍远低于 16 KB 的 HTTP 请求行预算。
 
-专用游标契约各自定义边界：`evalRunListQuerySchema`（`packages/shared/src/schemas.ts`）与 `personalRunListQuerySchema`、`personalShareListQuerySchema`（`packages/shared/src/personal.ts`）保留 200 字符上限，它们只签当前页末条的 TypeID；数据域列表、查询记录与审批列表（`packages/shared/src/data-domain.ts`）的 `cursor` 只要求非空。通知（`/api/notifications`）与会话搜索（`/api/conversations/search`）的游标也只要求非空，且两者都在绑定 SQL 前拒绝含 NUL 的值，按无效游标返回 400。
+专用游标契约各自定义边界：`evalRunListQuerySchema`（`packages/shared/src/schemas.ts`）与 `personalRunListQuerySchema`、`personalShareListQuerySchema`（`packages/shared/src/schemas.ts`）保留 200 字符上限，它们只签当前页末条的 TypeID；数据域列表、查询记录与审批列表（`packages/shared/src/data-domain.ts`）的 `cursor` 只要求非空。通知（`/api/notifications`）与会话搜索（`/api/conversations/search`）的游标也只要求非空，且两者都在绑定 SQL 前拒绝含 NUL 的值，按无效游标返回 400。
 
 接口专属上限仍可收窄或放宽，但必须写在契约里，例如：
 

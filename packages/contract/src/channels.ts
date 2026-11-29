@@ -1,29 +1,32 @@
 import * as s from '@agentport/shared';
 import { z } from 'zod';
-import { authed, itemsOf, okOutput, paged, pageQ, reqId, scope, statusBody } from './base.js';
+import * as b from './base.js';
 
-const channelApprovalSchema = z.object({
-  id: z.string(),
-  channelId: z.string(),
-  runId: z.string(),
-  serverId: z.string(),
-  serverName: z.string().nullable(),
-  toolName: z.string(),
-  argumentsSummary: z.record(z.string(), z.unknown()).nullable(),
-  createdAt: z.string(),
-  approvedAt: z.string().nullable(),
-  expiresAt: z.string().nullable(),
+const { authed, itemsOf, nsf, o, okOutput, paged, pageQ, reqId, scope, sf, statusBody, zr, zs } = b;
+
+const approvalSchema = o({
+  ...sf('id channelId runId serverId toolName createdAt'),
+  ...nsf('serverName approvedAt expiresAt'),
+  argumentsSummary: zr.nullable(),
 });
-
-const channelRunParams = z.object({ id: reqId, runId: reqId });
-const memberParams = z.object({ id: reqId, businessId: reqId });
-const agentParams = z.object({ id: reqId, agentId: reqId });
-const approvalParams = z.object({ id: reqId, approvalId: reqId });
+const activeRunSchema = o({
+  ...sf('runId agentId'),
+  status: s.runStatusSchema,
+  ...nsf('initiatedBy startedAt'),
+});
+const runP = o({ id: reqId, runId: reqId });
+const memberP = o({ id: reqId, businessId: reqId });
+const agentP = o({ id: reqId, agentId: reqId });
+const approvalP = o({ id: reqId, approvalId: reqId });
+const postMsgOut = z.union([
+  statusBody(200, s.channelMessageSchema),
+  statusBody(201, s.channelMessageSchema),
+]);
 
 const base = scope({ prefix: '/channels' });
 const ch = base.access(authed);
 const item = base.with({ prefix: '/{id}', params: s.idParams }).access(authed);
-const run = base.with({ prefix: '/{id}/runs/{runId}', params: channelRunParams }).access(authed);
+const run = base.with({ prefix: '/{id}/runs/{runId}', params: runP }).access(authed);
 
 export const channelsContract = {
   list: ch.get('', paged(s.channelListItemSchema), { query: pageQ }),
@@ -36,78 +39,64 @@ export const channelsContract = {
   }),
   updateMember: item.patch('/members/{businessId}', s.channelMemberSchema, {
     errors: ['CONFLICT'],
-    params: memberParams,
-    body: z.object({ role: s.channelRoleSchema }),
+    params: memberP,
+    body: o({ role: s.channelRoleSchema }),
   }),
   removeMember: item.del('/members/{businessId}', z.undefined(), {
     status: 204,
     errors: ['CONFLICT'],
-    params: memberParams,
+    params: memberP,
   }),
   addAgent: item.created('/agents', s.channelAgentBindingSchema, {
     errors: ['CONFLICT'],
     body: s.channelAgentInputSchema,
   }),
   updateAgent: item.patch('/agents/{agentId}', s.channelAgentBindingSchema, {
-    params: agentParams,
+    params: agentP,
     body: s.channelAgentWakeInputSchema,
   }),
-  removeAgent: item.del('/agents/{agentId}', z.undefined(), { status: 204, params: agentParams }),
+  removeAgent: item.del('/agents/{agentId}', z.undefined(), { status: 204, params: agentP }),
   messages: item.get('/messages', z.array(s.channelMessageSchema), {
     query: s.channelMessagesQuerySchema,
   }),
-  postMessage: item.post(
-    '/messages',
-    z.union([statusBody(200, s.channelMessageSchema), statusBody(201, s.channelMessageSchema)]),
-    {
-      status: 200,
-      outputStructure: 'detailed',
-      errors: ['CONFLICT'],
-      body: s.channelMessageInputSchema,
-    },
-  ),
+  postMessage: item.post('/messages', postMsgOut, {
+    status: 200,
+    outputStructure: 'detailed',
+    errors: ['CONFLICT'],
+    body: s.channelMessageInputSchema,
+  }),
   markRead: item.post('/read', s.channelReadStateSchema, { body: s.channelReadInputSchema }),
   handoff: item.created('/handoffs', s.channelMessageSchema, {
     errors: ['CONFLICT'],
     body: s.channelHandoffInputSchema,
   }),
-  activeRuns: item.get(
-    '/runs',
-    itemsOf(
-      z.object({
-        runId: z.string(),
-        agentId: z.string(),
-        status: s.runStatusSchema,
-        initiatedBy: z.string().nullable(),
-        startedAt: z.string().nullable(),
-      }),
-    ),
-    { query: z.object({ status: z.literal('active').default('active') }) },
-  ),
+  activeRuns: item.get('/runs', itemsOf(activeRunSchema), {
+    query: o({ status: z.literal('active').default('active') }),
+  }),
   stopRun: run.accepted('/stop', okOutput),
   runDetail: run.get('', s.runDetailSchema),
   runQuestions: run.get('/questions', itemsOf(s.publicRunQuestionSchema)),
   respondToRunQuestion: run.post('/questions/{requestId}/response', s.publicRunQuestionSchema, {
     errors: ['CONFLICT'],
-    params: channelRunParams.extend({ requestId: z.string().min(1).max(256) }),
+    params: runP.extend({ requestId: zs.min(1).max(256) }),
     body: s.publicQuestionResponseSchema,
   }),
   runOutputs: run.get('/outputs', s.outputListSchema, { query: pageQ }),
   runOutputContent: run.get('/outputs/content', s.outputContentSchema, {
-    query: z.object({ path: s.outputPathSchema }),
+    query: o({ path: s.outputPathSchema }),
   }),
   disconnectAgent: item.post('/agents/{agentId}/disconnect', z.undefined(), {
     status: 204,
-    params: agentParams,
+    params: agentP,
   }),
-  close: item.post('/close', z.object({ id: z.string(), archivedAt: z.string() })),
-  approvals: item.get('/approvals', itemsOf(channelApprovalSchema)),
-  approve: item.post('/approvals/{approvalId}/approve', channelApprovalSchema, {
+  close: item.post('/close', o(sf('id archivedAt'))),
+  approvals: item.get('/approvals', itemsOf(approvalSchema)),
+  approve: item.post('/approvals/{approvalId}/approve', approvalSchema, {
     errors: ['CONFLICT'],
-    params: approvalParams,
+    params: approvalP,
   }),
-  deny: item.post('/approvals/{approvalId}/deny', channelApprovalSchema, {
+  deny: item.post('/approvals/{approvalId}/deny', approvalSchema, {
     errors: ['CONFLICT'],
-    params: approvalParams,
+    params: approvalP,
   }),
 };

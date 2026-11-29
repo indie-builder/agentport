@@ -2,7 +2,7 @@ import { decryptSecrets, isAppError } from '@agentport/core';
 import { assertServerEndpoint } from '@agentport/core/net-guard';
 import { type Database, repo } from '@agentport/db';
 import type { Logger } from 'pino';
-import { startIntervalTicker } from '../interval-ticker.js';
+import { startIntervalTicker } from '../queue-runtime.js';
 
 const TICK_MS = 1_000;
 const BATCH_SIZE = 20;
@@ -11,7 +11,6 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_BACKOFF_MS = 300_000;
 
 type DeliveryClaim = Awaited<ReturnType<typeof repo.integrations.claimWebhookDeliveries>>[number];
-
 interface DeliveryDeps {
   db: Database;
   logger: Logger;
@@ -20,21 +19,21 @@ interface DeliveryDeps {
   allowlist: string;
 }
 
-function sign(secret: string, timestamp: number, payload: string): string {
-  return `sha256=${new Bun.CryptoHasher('sha256', secret).update(`${timestamp}.${payload}`).digest('hex')}`;
-}
-
-function retryDelayMs(attempts: number): number {
-  return Math.min(2 ** attempts * 1_000, MAX_BACKOFF_MS);
-}
+const sign = (secret: string, timestamp: number, payload: string) =>
+  `sha256=${new Bun.CryptoHasher('sha256', secret).update(`${timestamp}.${payload}`).digest('hex')}`;
+const nextRetry = (attempts: number) =>
+  attempts < MAX_ATTEMPTS
+    ? new Date(Date.now() + Math.min(2 ** attempts * 1_000, MAX_BACKOFF_MS))
+    : null;
 
 async function deliverOne(deps: DeliveryDeps, row: DeliveryClaim): Promise<void> {
-  if (!row.enabled) {
-    await repo.integrations.failWebhookDelivery(deps.db, row.id, 'endpoint disabled', null);
-    return;
-  }
-  if (row.url === null) {
-    await repo.integrations.failWebhookDelivery(deps.db, row.id, 'endpoint url missing', null);
+  if (!row.enabled || row.url === null) {
+    await repo.integrations.failWebhookDelivery(
+      deps.db,
+      row.id,
+      row.enabled ? 'endpoint url missing' : 'endpoint disabled',
+      null,
+    );
     return;
   }
   try {
@@ -49,18 +48,14 @@ async function deliverOne(deps: DeliveryDeps, row: DeliveryClaim): Promise<void>
       deps.db,
       row.id,
       retryable ? 'endpoint url resolution failed' : 'endpoint url rejected',
-      retryable && row.attempts < MAX_ATTEMPTS
-        ? new Date(Date.now() + retryDelayMs(row.attempts))
-        : null,
+      retryable ? nextRetry(row.attempts) : null,
     );
     return;
   }
-  let secret: string;
-  try {
-    secret = (await decryptSecrets(row.secretEncrypted, deps.secretKey)).secret ?? '';
-  } catch {
-    secret = '';
-  }
+  const secret = await decryptSecrets(row.secretEncrypted, deps.secretKey).then(
+    (s) => s.secret ?? '',
+    () => '',
+  );
   if (secret === '') {
     await repo.integrations.failWebhookDelivery(deps.db, row.id, 'secret unavailable', null);
     return;
@@ -93,34 +88,30 @@ async function deliverOne(deps: DeliveryDeps, row: DeliveryClaim): Promise<void>
     { deliveryId: row.id, eventType: row.eventType, error },
     'webhook delivery failed',
   );
-  await repo.integrations.failWebhookDelivery(
-    deps.db,
-    row.id,
-    error,
-    row.attempts < MAX_ATTEMPTS ? new Date(Date.now() + retryDelayMs(row.attempts)) : null,
-  );
-}
-
-async function deliverBatch(deps: DeliveryDeps): Promise<void> {
-  const rows = await repo.integrations.claimWebhookDeliveries(deps.db, BATCH_SIZE);
-  await Promise.all(
-    rows.map((row) =>
-      deliverOne(deps, row).catch((err: unknown) => {
-        deps.logger.warn(
-          { err, deliveryId: row.id, eventType: row.eventType },
-          'webhook delivery errored',
-        );
-      }),
-    ),
-  );
+  await repo.integrations.failWebhookDelivery(deps.db, row.id, error, nextRetry(row.attempts));
 }
 
 export function startWebhookDeliveryReconciler(deps: DeliveryDeps): () => Promise<void> {
   return startIntervalTicker(
     () =>
-      deliverBatch(deps).catch((err: unknown) => {
-        deps.logger.warn({ err }, 'webhook delivery tick failed');
-      }),
+      repo.integrations
+        .claimWebhookDeliveries(deps.db, BATCH_SIZE)
+        .then((rows) =>
+          Promise.all(
+            rows.map((row) =>
+              deliverOne(deps, row).catch((err: unknown) => {
+                deps.logger.warn(
+                  { err, deliveryId: row.id, eventType: row.eventType },
+                  'webhook delivery errored',
+                );
+              }),
+            ),
+          ),
+        )
+        .then(() => undefined)
+        .catch((err: unknown) => {
+          deps.logger.warn({ err }, 'webhook delivery tick failed');
+        }),
     TICK_MS,
   );
 }

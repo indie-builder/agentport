@@ -1,27 +1,116 @@
+import { readdirSync, readFileSync } from 'node:fs';
 import type { Readable, Writable } from 'node:stream';
-import {
-  chatEventSchema,
-  errorText,
-  SUPERVISOR_CANCEL_GRACE_MS,
-  SUPERVISOR_INPUT_MAX_BYTES,
-  type SupervisorOutput,
-  supervisorInputSchema,
-} from '@agentport/shared';
+import * as s from '@agentport/shared';
 import * as Bun from 'bun';
 import { createNdjsonStream, isEntryPoint, streamChunks } from './ndjson-stream.js';
-import { type RunExit, settleRun, signalGroup } from './process-group.js';
 
-const killProc = (proc: Bun.PipedSubprocess, signal: NodeJS.Signals): void => {
+type RunExit = { code: number | null; signal: string | null };
+type ProcInfo = { pid: number; ppid: number; pgid: number; state: string };
+
+const killProc = (proc: Bun.PipedSubprocess, sig: NodeJS.Signals) => {
   try {
-    proc.kill(signal);
+    proc.kill(sig);
   } catch {}
 };
+const signalGroup = (pid: number | undefined, sig: NodeJS.Signals) => {
+  if (pid !== undefined && pid > 1 && pid !== process.pid) {
+    try {
+      process.kill(-pid, sig);
+    } catch {}
+  }
+};
 
-const runIdOf = (raw: unknown): string =>
+/** 解析 /proc/<pid>/stat：进程名可能含空格/括号，从最后一个 ')' 之后取字段。 */
+function procTable(): ProcInfo[] | undefined {
+  if (process.platform !== 'linux') return undefined;
+  try {
+    const table: ProcInfo[] = [];
+    for (const entry of readdirSync('/proc')) {
+      if (!/^\d+$/.test(entry)) continue;
+      try {
+        const raw = readFileSync(`/proc/${entry}/stat`, 'utf8');
+        const end = raw.lastIndexOf(')');
+        if (end === -1) continue;
+        const [state, ppidText, pgidText] = raw.slice(end + 2).split(' ');
+        const [ppid, pgid] = [Number(ppidText), Number(pgidText)];
+        if (state !== undefined && Number.isFinite(ppid) && Number.isFinite(pgid))
+          table.push({ pid: Number(entry), ppid, pgid, state });
+      } catch {}
+    }
+    return table;
+  } catch {
+    return undefined;
+  }
+}
+
+function descendsFrom(pid: number, ancestor: number, byPid: Map<number, ProcInfo>) {
+  const seen = new Set<number>();
+  for (let cur = byPid.get(pid); cur && !seen.has(cur.pid); cur = byPid.get(cur.ppid)) {
+    if (cur.ppid === ancestor) return true;
+    if (cur.ppid <= 1) return false;
+    seen.add(cur.pid);
+  }
+  return false;
+}
+
+function liveProcesses(rootPid: number) {
+  const table = procTable();
+  if (table === undefined) {
+    if (rootPid <= 1 || rootPid === process.pid) return [];
+    try {
+      process.kill(-rootPid, 0);
+      return [rootPid];
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'EPERM' ? [rootPid] : [];
+    }
+  }
+  const byPid = new Map(table.map((info) => [info.pid, info]));
+  const dedicated = process.pid === 1 || process.ppid === 1;
+  return table
+    .filter(
+      (i) =>
+        i.pid !== process.pid &&
+        i.pid !== 1 &&
+        i.state !== 'Z' &&
+        (i.pgid === rootPid || descendsFrom(i.pid, rootPid, byPid) || (dedicated && i.ppid === 1)),
+    )
+    .map((i) => i.pid)
+    .sort((a, b) => a - b);
+}
+
+async function settleRun(
+  rootPid: number | undefined,
+  graceMs: number,
+  exit: RunExit,
+): Promise<s.ExecutionSettlement> {
+  if (rootPid === undefined) return { state: 'stopped', code: exit.code, signal: exit.signal };
+  let live = liveProcesses(rootPid);
+  if (live.length > 0) {
+    signalGroup(rootPid, 'SIGTERM');
+    for (const pid of live)
+      if (pid > 1 && pid !== process.pid)
+        try {
+          process.kill(pid, 'SIGTERM');
+        } catch {}
+    for (
+      const deadline = Date.now() + graceMs;
+      Date.now() < deadline && live.length > 0;
+      live = liveProcesses(rootPid)
+    )
+      await Bun.sleep(50);
+  }
+  return live.length === 0
+    ? { state: 'stopped', code: exit.code, signal: exit.signal }
+    : {
+        state: 'unconfirmed',
+        error: `processes still running after ${graceMs}ms: ${live.join(', ')}`,
+      };
+}
+
+const runIdOf = (raw: unknown) =>
   typeof raw === 'object' && raw !== null && typeof (raw as { runId?: unknown }).runId === 'string'
     ? (raw as { runId: string }).runId
     : '';
-
 const parseJson = (line: string): { ok: true; value: unknown } | { ok: false } => {
   try {
     return { ok: true, value: JSON.parse(line) };
@@ -29,11 +118,10 @@ const parseJson = (line: string): { ok: true; value: unknown } | { ok: false } =
     return { ok: false };
   }
 };
-
-async function writeLine(sink: Bun.FileSink, text: string): Promise<void> {
+const writeLine = async (sink: Bun.FileSink, text: string) => {
   await sink.write(text);
   await sink.flush();
-}
+};
 
 export async function runSupervisor(options: {
   stdin: Readable;
@@ -44,19 +132,16 @@ export async function runSupervisor(options: {
 }): Promise<void> {
   const runnerPath =
     options.runnerPath ?? Bun.fileURLToPath(new URL('./runner.js', import.meta.url));
-  const graceMs = options.graceMs ?? SUPERVISOR_CANCEL_GRACE_MS;
-
-  const emit = (output: SupervisorOutput): void => {
-    options.stdout.write(`${JSON.stringify(output)}\n`);
-  };
+  const graceMs = options.graceMs ?? s.SUPERVISOR_CANCEL_GRACE_MS;
+  const emit = (output: s.SupervisorOutput) => options.stdout.write(`${JSON.stringify(output)}\n`);
   const reject = (
     runId: string,
-    code: Extract<SupervisorOutput, { type: 'rejected' }>['code'],
+    code: Extract<s.SupervisorOutput, { type: 'rejected' }>['code'],
     message: string,
-  ): void => emit({ type: 'rejected', runId, code, message });
+  ) => emit({ type: 'rejected', runId, code, message });
 
   const reader = createNdjsonStream(options.stdin, {
-    maxBytes: SUPERVISOR_INPUT_MAX_BYTES,
+    maxBytes: s.SUPERVISOR_INPUT_MAX_BYTES,
     ...(options.signal && { signal: options.signal }),
     onOverflow: (maxBytes) => reject('', 'INVALID_COMMAND', `input line exceeds ${maxBytes} bytes`),
   });
@@ -71,7 +156,7 @@ export async function runSupervisor(options: {
     const startDeferred = Promise.withResolvers<string | null>();
     const stderr = streamChunks(proc.stderr);
     let outcome: string | null | undefined;
-    const resolveStart = (error: string | null): void => {
+    const resolveStart = (error: string | null) => {
       if (outcome !== undefined) return;
       outcome = error;
       if (error === null) emit({ type: 'started', runId });
@@ -86,10 +171,10 @@ export async function runSupervisor(options: {
       outputError: undefined as string | undefined,
       finish: Promise.resolve(),
       outputReader: createNdjsonStream(proc.stdout, {
-        maxBytes: SUPERVISOR_INPUT_MAX_BYTES,
+        maxBytes: s.SUPERVISOR_INPUT_MAX_BYTES,
         onOverflow: () => {
           if (run.outputError !== undefined) return;
-          run.outputError = `runner output line exceeds ${SUPERVISOR_INPUT_MAX_BYTES} bytes`;
+          run.outputError = `runner output line exceeds ${s.SUPERVISOR_INPUT_MAX_BYTES} bytes`;
           run.outputReader.close();
           killProc(proc, 'SIGTERM');
           setTimeout(() => !run.exited && signalGroup(proc.pid, 'SIGKILL'), graceMs).unref();
@@ -97,14 +182,14 @@ export async function runSupervisor(options: {
       }),
     };
 
-    const pumpStdout = async (): Promise<void> => {
+    const pumpStdout = async () => {
       for (
         let line = await run.outputReader.next();
         line !== null;
         line = await run.outputReader.next()
       ) {
         const json = parseJson(line);
-        const parsed = json.ok ? chatEventSchema.safeParse(json.value) : null;
+        const parsed = json.ok ? s.chatEventSchema.safeParse(json.value) : null;
         if (parsed?.success) emit({ type: 'event', runId, event: parsed.data });
         else
           emit({
@@ -114,7 +199,7 @@ export async function runSupervisor(options: {
           });
       }
     };
-    const pumpStderr = async (): Promise<void> => {
+    const pumpStderr = async () => {
       const decoder = new TextDecoder();
       try {
         for await (const chunk of stderr.chunks)
@@ -134,7 +219,7 @@ export async function runSupervisor(options: {
     });
     void writeLine(proc.stdin, `${JSON.stringify(task)}\n`).then(
       () => resolveStart(null),
-      (error: unknown) => resolveStart(errorText(error)),
+      (e: unknown) => resolveStart(s.errorText(e)),
     );
 
     const closeStreams = () => {
@@ -152,11 +237,9 @@ export async function runSupervisor(options: {
         reject(runId, 'SPAWN_FAILED', outcome ?? 'runner failed to start');
       } else {
         let settlement = await settleRun(proc.pid, graceMs, exit);
-        const drained = await Promise.race([
-          pumpDone.then(() => true),
-          Bun.sleep(graceMs).then(() => false),
-        ]);
-        if (!drained) {
+        if (
+          !(await Promise.race([pumpDone.then(() => true), Bun.sleep(graceMs).then(() => false)]))
+        ) {
           closeStreams();
           await pumpDone;
           if (settlement.state === 'stopped')
@@ -184,58 +267,43 @@ export async function runSupervisor(options: {
   };
 
   let active: ReturnType<typeof spawnRun> | undefined;
-  const cancelActive = (): void => {
+  const cancelActive = () => {
     if (!active || active.cancelling || active.exited) return;
     active.cancelling = true;
     killProc(active.proc, 'SIGTERM');
   };
 
-  const handleLine = (line: string): void => {
+  const handleLine = (line: string) => {
     const json = parseJson(line);
-    if (!json.ok) {
-      reject('', 'INVALID_COMMAND', 'input is not valid JSON');
-      return;
-    }
-    const parsed = supervisorInputSchema.safeParse(json.value);
-    if (!parsed.success) {
-      reject(
+    if (!json.ok) return reject('', 'INVALID_COMMAND', 'input is not valid JSON');
+    const parsed = s.supervisorInputSchema.safeParse(json.value);
+    if (!parsed.success)
+      return reject(
         runIdOf(json.value),
         'INVALID_COMMAND',
         parsed.error.issues[0]?.message ?? 'invalid supervisor input',
       );
-      return;
-    }
     const input = parsed.data;
     if (input.type === 'start') {
-      if (active !== undefined) {
-        reject(input.runId, 'BUSY', `run ${active.runId} is still active`);
-        return;
-      }
+      if (active !== undefined)
+        return reject(input.runId, 'BUSY', `run ${active.runId} is still active`);
       try {
         active = spawnRun(input.runId, input.task, input.env);
-      } catch (error) {
-        reject(input.runId, 'SPAWN_FAILED', errorText(error));
+      } catch (e) {
+        reject(input.runId, 'SPAWN_FAILED', s.errorText(e));
       }
       return;
     }
-    if (active === undefined || active.runId !== input.runId) {
-      reject(input.runId, 'NOT_ACTIVE', `run ${input.runId} is not active`);
-      return;
-    }
-    if (input.type === 'cancel') {
-      cancelActive();
-      return;
-    }
-    if (active.exited || active.proc.exitCode !== null) {
-      reject(active.runId, 'NOT_ACTIVE', `run ${active.runId} is no longer accepting input`);
-      return;
-    }
+    if (active === undefined || active.runId !== input.runId)
+      return reject(input.runId, 'NOT_ACTIVE', `run ${input.runId} is not active`);
+    if (input.type === 'cancel') return cancelActive();
+    if (active.exited || active.proc.exitCode !== null)
+      return reject(active.runId, 'NOT_ACTIVE', `run ${active.runId} is no longer accepting input`);
     const targetRunId = active.runId;
     void writeLine(active.proc.stdin, `${JSON.stringify(input.command)}\n`).then(
       undefined,
-      (error) => {
-        reject(targetRunId, 'NOT_ACTIVE', `failed to forward input: ${errorText(error)}`);
-      },
+      (error) =>
+        reject(targetRunId, 'NOT_ACTIVE', `failed to forward input: ${s.errorText(error)}`),
     );
   };
 
@@ -259,7 +327,7 @@ export async function runSupervisor(options: {
 
 if (isEntryPoint(import.meta.url)) {
   const controller = new AbortController();
-  const abort = (): void => controller.abort();
+  const abort = () => controller.abort();
   process.once('SIGTERM', abort);
   process.once('SIGINT', abort);
   void runSupervisor({ stdin: process.stdin, stdout: process.stdout, signal: controller.signal })
@@ -267,7 +335,7 @@ if (isEntryPoint(import.meta.url)) {
       process.exitCode = 0;
     })
     .catch((error: unknown) => {
-      process.stderr.write(`[supervisor] ${errorText(error)}\n`);
+      process.stderr.write(`[supervisor] ${s.errorText(error)}\n`);
       process.exitCode = 1;
     })
     .finally(() => process.stdin.destroy());

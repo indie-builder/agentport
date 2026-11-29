@@ -25,6 +25,13 @@ export async function checkOutboundToolArgs(input: {
     });
     return decision.policy === null || decision.action === 'allow' ? null : decision;
   };
+  const inspectNoRedact = (text: string) => {
+    const decision = inspect(text);
+    if (decision !== null) {
+      if (decision.action === 'redact') decision.action = 'block';
+      decisions.push(decision);
+    }
+  };
   const rewrite = (value: unknown): unknown => {
     if (typeof value === 'string') {
       const decision = inspect(value);
@@ -33,23 +40,15 @@ export async function checkOutboundToolArgs(input: {
       return decision.text;
     }
     if (typeof value === 'number') {
-      const decision = inspect(String(value));
-      if (decision !== null) {
-        if (decision.action === 'redact') decision.action = 'block';
-        decisions.push(decision);
-      }
+      inspectNoRedact(String(value));
       return value;
     }
     if (Array.isArray(value)) return value.map(rewrite);
     if (value !== null && typeof value === 'object') {
       return Object.fromEntries(
-        Object.entries(value).map(([key, item]) => {
-          const decision = inspect(key);
-          if (decision !== null) {
-            if (decision.action === 'redact') decision.action = 'block';
-            decisions.push(decision);
-          }
-          return [key, rewrite(item)];
+        Object.entries(value).map(([k, item]) => {
+          inspectNoRedact(k);
+          return [k, rewrite(item)];
         }),
       );
     }
@@ -57,13 +56,11 @@ export async function checkOutboundToolArgs(input: {
   };
   const scanned = rewrite(input.args) as Record<string, unknown>;
   const strongest = decisions.reduce<ContentPolicyDecision | null>(
-    (best, current) =>
-      best === null || ACTION_RANK[current.action] > ACTION_RANK[best.action] ? current : best,
+    (best, cur) =>
+      best === null || ACTION_RANK[cur.action] > ACTION_RANK[best.action] ? cur : best,
     null,
   );
-  if (strongest === null || strongest.policy === null) {
-    return { blocked: false, args: input.args };
-  }
+  if (strongest === null || strongest.policy === null) return { blocked: false, args: input.args };
 
   const action = strongest.action === 'redact' ? 'redact' : 'block';
   const blocked = action === 'block';

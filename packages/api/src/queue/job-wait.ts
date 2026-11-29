@@ -5,7 +5,6 @@ import { RedisClient } from 'bun';
 export interface QueueJobLogger {
   warn: (obj: object, msg: string) => void;
 }
-
 export interface RunQueueJobAndWaitInput {
   redisUrl: string;
   queueName: string;
@@ -14,7 +13,6 @@ export interface RunQueueJobAndWaitInput {
   timeoutMs: number;
   logger: QueueJobLogger;
 }
-
 export type QueueJobOutcome =
   | { status: 'completed'; value: unknown }
   | { status: 'failed'; message: string }
@@ -23,12 +21,13 @@ export type QueueJobOutcome =
 
 export async function runQueueJobAndWait(input: RunQueueJobAndWaitInput): Promise<QueueJobOutcome> {
   const { redisUrl, queueName, jobName, payload, timeoutMs, logger } = input;
-  const raw = new RedisClient(redisUrl, {
-    autoReconnect: false,
-    enableOfflineQueue: false,
-    connectionTimeout: Math.min(2000, timeoutMs),
-  });
-  const connection = createBunRedisClient(raw);
+  const connection = createBunRedisClient(
+    new RedisClient(redisUrl, {
+      autoReconnect: false,
+      enableOfflineQueue: false,
+      connectionTimeout: Math.min(2000, timeoutMs),
+    }),
+  );
   const queue = new Queue<unknown>(queueName, { connection });
   const events = new QueueEvents(queueName, { connection, lastEventId: '0-0' });
   const onError = (error: Error) => logger.warn({ err: error }, 'queue error');
@@ -44,21 +43,19 @@ export async function runQueueJobAndWait(input: RunQueueJobAndWaitInput): Promis
   const pending = (async () => {
     await Promise.all([queue.waitUntilReady(), events.waitUntilReady()]);
     if (timedOut) return;
-    const job = await queue.add(jobName, payload, {
-      attempts: 1,
-      ...SHORT_JOB_RETENTION,
-    });
+    const job = await queue.add(jobName, payload, { attempts: 1, ...SHORT_JOB_RETENTION });
     const jobId = job.id;
     if (timedOut || !jobId) return;
-    events.on('completed', (event) => {
-      if (event.jobId === jobId) outcome.resolve({ status: 'completed', value: event.returnvalue });
-    });
-    events.on('failed', (event) => {
-      if (event.jobId === jobId) outcome.resolve({ status: 'failed', message: event.failedReason });
-    });
+    events.on(
+      'completed',
+      (e) => e.jobId === jobId && outcome.resolve({ status: 'completed', value: e.returnvalue }),
+    );
+    events.on(
+      'failed',
+      (e) => e.jobId === jobId && outcome.resolve({ status: 'failed', message: e.failedReason }),
+    );
     const state = await queue.getBackend().isFinished(jobId, true);
-    if (timedOut) return;
-    if (typeof state !== 'number' && state[0] !== 0) {
+    if (!timedOut && typeof state !== 'number' && state[0] !== 0) {
       outcome.resolve(
         state[0] === -1 || state[0] === 2
           ? { status: 'failed', message: state[1] }

@@ -1,369 +1,247 @@
-import {
-  AppError,
-  CONFIG_STALE_MESSAGE,
-  decryptSecrets,
-  encryptSecrets,
-  fail,
-} from '@agentport/core';
+import * as core from '@agentport/core';
 import { type CursorPage, type Database, repo } from '@agentport/db';
-import {
-  type ApiTool,
-  type ApiToolInput,
-  maskUrlCredentials,
-  type ResourceAccessFilter,
-  SECRET_MASK,
-  type Server,
-  type ServerInput,
-} from '@agentport/shared';
-import { serializeDates } from '../../http/route-helpers.js';
-import { toIso } from '../../lib/iso.js';
+import * as sp from '@agentport/shared';
 
-export function maskServer(s: Server): Server {
+type Iso<T> = {
+  [K in keyof T]: T[K] extends Date ? string : T[K] extends Date | null ? string | null : T[K];
+};
+const isoDates = <T extends object>(row: T): Iso<T> =>
+  Object.fromEntries(
+    Object.entries(row).map(([k, v]) => [k, v instanceof Date ? v.toISOString() : v]),
+  ) as Iso<T>;
+
+export const str = (v: unknown) => (typeof v === 'string' ? v : '');
+const strArr = (v: unknown) =>
+  Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+const randomToken = () =>
+  crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: 'base64url', omitPadding: true });
+
+export function maskServer(s: sp.Server): sp.Server {
   if (s.kind === 'knowledge' || s.kind === 'data_domain') return s;
-  const keys = Object.keys(s.kind === 'stdio' ? s.env : s.headers);
-  const masked = Object.fromEntries(keys.map((k) => [k, SECRET_MASK]));
+  const src = s.kind === 'stdio' ? s.env : s.headers;
+  const masked = Object.fromEntries(Object.keys(src).map((k) => [k, sp.SECRET_MASK]));
   if (s.kind === 'stdio') return { ...s, env: masked };
-  if (s.kind === 'http') return { ...s, url: maskUrlCredentials(s.url), headers: masked };
-  return { ...s, baseUrl: maskUrlCredentials(s.baseUrl), headers: masked };
+  if (s.kind === 'http') return { ...s, url: sp.maskUrlCredentials(s.url), headers: masked };
+  return { ...s, baseUrl: sp.maskUrlCredentials(s.baseUrl), headers: masked };
 }
 
-export function str(value: unknown): string {
-  return typeof value === 'string' ? value : '';
-}
-
-function strArray(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : [];
-}
-
-export async function toApiServer(row: repo.servers.ServerRow, keyB64url: string): Promise<Server> {
-  const secrets = row.secretsEncrypted ? await decryptSecrets(row.secretsEncrypted, keyB64url) : {};
-  const config = row.config;
-  const base = {
-    id: row.id,
-    name: row.name,
-    description: row.description,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-    lastTestedAt: toIso(row.lastTestedAt),
-    lastTestOk: row.lastTestOk,
-    lastToolCount: row.lastToolCount,
-    lastTestRuntimeEnvironment: row.lastTestRuntimeEnvironment,
-  };
-  if (row.kind === 'knowledge') {
-    return {
-      ...base,
-      kind: 'knowledge',
-      config: { knowledgeBaseId: str(config.knowledgeBaseId) },
-    };
-  }
-  if (row.kind === 'data_domain') {
-    return {
-      ...base,
-      kind: 'data_domain',
-      config: { dataDomainId: str(config.dataDomainId) },
-    };
-  }
-  if (row.kind === 'stdio') {
+export async function toApiServer(row: repo.servers.ServerRow, key: string): Promise<sp.Server> {
+  const secrets = row.secretsEncrypted ? await core.decryptSecrets(row.secretsEncrypted, key) : {};
+  const { config, secretsEncrypted: _s, ownerBusinessId: _o, kind: _k, ...rest } = row;
+  const base = isoDates(rest);
+  if (row.kind === 'knowledge')
+    return { ...base, kind: 'knowledge', config: { knowledgeBaseId: str(config.knowledgeBaseId) } };
+  if (row.kind === 'data_domain')
+    return { ...base, kind: 'data_domain', config: { dataDomainId: str(config.dataDomainId) } };
+  if (row.kind === 'stdio')
     return {
       ...base,
       kind: 'stdio',
       command: str(config.command),
-      args: strArray(config.args),
+      args: strArr(config.args),
       env: secrets,
     };
-  }
-  const url =
-    typeof config.url === 'string'
-      ? config.url
-      : typeof config.baseUrl === 'string'
-        ? config.baseUrl
-        : '';
+  const url = typeof config.url === 'string' ? config.url : str(config.baseUrl);
   return row.kind === 'http'
     ? { ...base, kind: 'http', url, headers: secrets }
     : { ...base, kind: 'generated', baseUrl: url, headers: secrets };
 }
 
-function randomToken(): string {
-  return crypto
-    .getRandomValues(new Uint8Array(32))
-    .toBase64({ alphabet: 'base64url', omitPadding: true });
-}
-
-async function splitInput(
-  input: ServerInput,
-  keyB64url: string,
-  mcpToken?: string,
-): Promise<{ config: Record<string, unknown>; secretsEncrypted: string | null }> {
+async function splitInput(input: sp.ServerInput, key: string, mcpToken?: string) {
   const secretMap = input.kind === 'stdio' ? input.env : input.headers;
-  const secretsEncrypted =
-    Object.keys(secretMap).length > 0 ? await encryptSecrets(secretMap, keyB64url) : null;
   const config =
     input.kind === 'stdio'
       ? { command: input.command, args: input.args }
       : input.kind === 'http'
         ? { url: input.url }
         : { baseUrl: input.baseUrl, mcpToken: mcpToken ?? randomToken() };
-  return { config, secretsEncrypted };
+  return {
+    config,
+    secretsEncrypted:
+      Object.keys(secretMap).length > 0 ? await core.encryptSecrets(secretMap, key) : null,
+  };
 }
 
 export async function listServerPage(
   db: Database,
   key: string,
-  options: {
-    access?: ResourceAccessFilter | undefined;
-    cursor?: string | undefined;
-    limit: number;
-  },
-): Promise<CursorPage<Server> | null> {
+  options: { access?: sp.ResourceAccessFilter; cursor?: string; limit: number },
+): Promise<CursorPage<sp.Server> | null> {
   const page = await repo.servers.listServerPage(db, options);
-  if (page === null) return null;
-  return {
-    items: await Promise.all(
-      page.items.map(async (row) => maskServer(await toApiServer(row, key))),
-    ),
-    nextCursor: page.nextCursor,
-  };
+  if (!page) return null;
+  const items = await Promise.all(
+    page.items.map(async (r) => maskServer(await toApiServer(r, key))),
+  );
+  return { items, nextCursor: page.nextCursor };
 }
-
-export async function getServerWithSecrets(
-  db: Db,
-  id: string,
-  key: string,
-): Promise<Server | null> {
-  const row = await repo.servers.getServer(db, id);
-  return row ? await toApiServer(row, key) : null;
-}
-
-type Db = Database;
 
 export async function createServer(
-  db: Db,
-  input: ServerInput,
+  db: Database,
+  input: sp.ServerInput,
   key: string,
-  ownerBusinessId: string,
-): Promise<Server> {
-  const split = await splitInput(input, key);
-  const row = await repo.servers.createServer(
-    db,
-    {
-      name: input.name,
-      kind: input.kind,
-      description: input.description,
-      config: split.config,
-      secretsEncrypted: split.secretsEncrypted,
-    },
-    ownerBusinessId,
-  );
-  return maskServer(await toApiServer(row, key));
-}
-
-export interface ImportedServerSummary {
-  id: string;
-  name: string;
-  kind: ServerInput['kind'];
-  secretKeys: string[];
+  owner: string,
+) {
+  const write = {
+    name: input.name,
+    kind: input.kind,
+    description: input.description,
+    ...(await splitInput(input, key)),
+  };
+  return maskServer(await toApiServer(await repo.servers.createServer(db, write, owner), key));
 }
 
 export async function createServers(
-  db: Db,
-  inputs: ServerInput[],
+  db: Database,
+  inputs: sp.ServerInput[],
   key: string,
-  ownerBusinessId: string,
-): Promise<ImportedServerSummary[]> {
-  if (inputs.length === 0) return [];
-  const prepared = await Promise.all(
-    inputs.map(async (input) => {
-      const split = await splitInput(input, key);
-      return {
-        write: {
-          name: input.name,
-          kind: input.kind,
-          description: input.description,
-          config: split.config,
-          secretsEncrypted: split.secretsEncrypted,
-        },
-        secretKeys: Object.keys(input.kind === 'stdio' ? input.env : input.headers),
-      };
-    }),
+  owner: string,
+) {
+  if (!inputs.length) return [];
+  const prep = await Promise.all(
+    inputs.map(async (i) => ({
+      write: {
+        name: i.name,
+        kind: i.kind,
+        description: i.description,
+        ...(await splitInput(i, key)),
+      },
+      secretKeys: Object.keys(i.kind === 'stdio' ? i.env : i.headers),
+    })),
   );
-  const byName = new Map(prepared.map((entry) => [entry.write.name, entry]));
+  const byName = new Map(prep.map((e) => [e.write.name, e]));
   const rows = await repo.servers.createServers(
     db,
-    prepared.map((entry) => entry.write),
-    ownerBusinessId,
+    prep.map((e) => e.write),
+    owner,
   );
-  return rows.map((row) => {
-    const entry = byName.get(row.name);
-    return {
-      id: row.id,
-      name: row.name,
-      kind: entry?.write.kind ?? (row.kind as ServerInput['kind']),
-      secretKeys: entry?.secretKeys ?? [],
-    };
-  });
+  return rows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    kind: byName.get(r.name)?.write.kind ?? (r.kind as sp.ServerInput['kind']),
+    secretKeys: byName.get(r.name)?.secretKeys ?? [],
+  }));
 }
 
-export interface ServerPatch {
-  kind?: ServerInput['kind'] | undefined;
-  name?: string | undefined;
-  description?: string | undefined;
-  command?: string | undefined;
-  args?: string[] | undefined;
-  env?: Record<string, string> | undefined;
-  url?: string | undefined;
-  baseUrl?: string | undefined;
-  headers?: Record<string, string> | undefined;
-}
-
-function mergeSecrets(
-  next: Record<string, string> | undefined,
-  prev: Record<string, string>,
-): Record<string, string> {
-  if (!next) return prev;
-  return Object.fromEntries(
-    Object.entries(next).map(([k, v]) => [k, v === SECRET_MASK ? (prev[k] ?? '') : v]),
-  );
-}
+const mergeSecrets = (next: Record<string, string> | undefined, prev: Record<string, string>) =>
+  next
+    ? Object.fromEntries(
+        Object.entries(next).map(([k, v]) => [k, v === sp.SECRET_MASK ? (prev[k] ?? '') : v]),
+      )
+    : prev;
 
 export async function updateServer(
-  db: Db,
+  db: Database,
   id: string,
-  patch: ServerPatch,
+  patch: {
+    kind?: sp.ServerInput['kind'] | undefined;
+    name?: string | undefined;
+    description?: string | undefined;
+    command?: string | undefined;
+    args?: string[] | undefined;
+    env?: Record<string, string> | undefined;
+    url?: string | undefined;
+    baseUrl?: string | undefined;
+    headers?: Record<string, string> | undefined;
+  },
   key: string,
   expectedUpdatedAt?: Date,
-): Promise<Server | null> {
+): Promise<sp.Server | null> {
   return db.transaction(async (tx) => {
     const row = await repo.servers.lockServer(tx, id);
     if (!row) return null;
-    if (
-      expectedUpdatedAt !== undefined &&
-      row.updatedAt.getTime() !== expectedUpdatedAt.getTime()
-    ) {
-      throw new AppError('CONFLICT_STALE', CONFIG_STALE_MESSAGE);
-    }
-    const current = await toApiServer(row, key);
-    if (patch.kind !== undefined && patch.kind !== current.kind) {
-      fail('INVALID_INPUT', 'Server 类型创建后不能修改；需要其他类型请新建一个 Server');
-    }
-    if (current.kind === 'knowledge' || current.kind === 'data_domain') {
-      fail('FORBIDDEN', '平台托管连接由所属设置管理');
-    }
-    const common = {
-      name: patch.name ?? current.name,
-      description: patch.description ?? current.description,
-    };
-    const next: ServerInput =
-      current.kind === 'stdio'
+    if (expectedUpdatedAt && row.updatedAt.getTime() !== expectedUpdatedAt.getTime())
+      core.fail('CONFLICT_STALE', core.CONFIG_STALE_MESSAGE);
+    const cur = await toApiServer(row, key);
+    if (patch.kind !== undefined && patch.kind !== cur.kind)
+      core.fail('INVALID_INPUT', 'Server 类型创建后不能修改；需要其他类型请新建一个 Server');
+    if (cur.kind === 'knowledge' || cur.kind === 'data_domain')
+      core.fail('FORBIDDEN', '平台托管连接由所属设置管理');
+    const name = patch.name ?? cur.name;
+    const description = patch.description ?? cur.description;
+    const next: sp.ServerInput =
+      cur.kind === 'stdio'
         ? {
-            ...common,
+            name,
+            description,
             kind: 'stdio',
-            command: patch.command ?? current.command,
-            args: patch.args ?? current.args,
-            env: mergeSecrets(patch.env, current.env),
+            command: patch.command ?? cur.command,
+            args: patch.args ?? cur.args,
+            env: mergeSecrets(patch.env, cur.env),
           }
-        : current.kind === 'http'
+        : cur.kind === 'http'
           ? {
-              ...common,
+              name,
+              description,
               kind: 'http',
-              url: patch.url ?? current.url,
-              headers: mergeSecrets(patch.headers, current.headers),
+              url: patch.url ?? cur.url,
+              headers: mergeSecrets(patch.headers, cur.headers),
             }
           : {
-              ...common,
+              name,
+              description,
               kind: 'generated',
-              baseUrl: patch.baseUrl ?? current.baseUrl,
-              headers: mergeSecrets(patch.headers, current.headers),
+              baseUrl: patch.baseUrl ?? cur.baseUrl,
+              headers: mergeSecrets(patch.headers, cur.headers),
             };
-    const split = await splitInput(
-      next,
-      key,
-      typeof row.config.mcpToken === 'string' ? row.config.mcpToken : undefined,
-    );
+    const token = typeof row.config.mcpToken === 'string' ? row.config.mcpToken : undefined;
+    const split = await splitInput(next, key, token);
     const secretsUnchanged =
       next.kind === 'stdio'
-        ? current.kind === 'stdio' && Bun.deepEquals(next.env, current.env, true)
-        : (current.kind === 'http' || current.kind === 'generated') &&
-          Bun.deepEquals(next.headers, current.headers, true);
+        ? cur.kind === 'stdio' && Bun.deepEquals(next.env, cur.env, true)
+        : (cur.kind === 'http' || cur.kind === 'generated') &&
+          Bun.deepEquals(next.headers, cur.headers, true);
     const nextConfig: Record<string, unknown> = { ...row.config, ...split.config };
-    if (
-      current.kind === 'http' &&
-      next.kind === 'http' &&
-      (next.url !== current.url || !secretsUnchanged)
-    ) {
+    if (cur.kind === 'http' && next.kind === 'http' && (next.url !== cur.url || !secretsUnchanged))
       delete nextConfig.toolCatalog;
-    }
-    const updated = await repo.servers.updateServer(
-      tx,
-      id,
-      {
-        name: next.name,
-        description: next.description,
-        config: nextConfig,
-        secretsEncrypted: secretsUnchanged ? row.secretsEncrypted : split.secretsEncrypted,
-      },
-      expectedUpdatedAt,
-    );
+    const write = {
+      name: next.name,
+      description: next.description,
+      config: nextConfig,
+      secretsEncrypted: secretsUnchanged ? row.secretsEncrypted : split.secretsEncrypted,
+    };
+    const updated = await repo.servers.updateServer(tx, id, write, expectedUpdatedAt);
     return updated ? maskServer(await toApiServer(updated, key)) : null;
   });
 }
 
-function toApiTool(row: repo.servers.ApiToolRow): ApiTool {
-  const { method, ...rest } = serializeDates(row);
-  return { ...rest, method: method as ApiTool['method'] };
-}
+const toApiTool = (row: repo.servers.ApiToolRow): sp.ApiTool => {
+  const { method, ...rest } = isoDates(row);
+  return { ...rest, method: method as sp.ApiTool['method'] };
+};
 
-export async function listTools(db: Db, serverId: string): Promise<ApiTool[]> {
-  return (await repo.servers.listApiTools(db, serverId)).map(toApiTool);
-}
-
-export async function createTool(db: Db, serverId: string, input: ApiToolInput): Promise<ApiTool> {
-  return toApiTool(
+export const listTools = async (db: Database, serverId: string) =>
+  (await repo.servers.listApiTools(db, serverId)).map(toApiTool);
+export const createTool = async (db: Database, serverId: string, input: sp.ApiToolInput) =>
+  toApiTool(
     await repo.servers.createApiTool(db, {
       serverId,
-      name: input.name,
-      description: input.description,
-      method: input.method,
-      pathTemplate: input.pathTemplate,
-      inputSchema: input.inputSchema,
+      ...input,
       outputSchema: input.outputSchema ?? null,
-      paramsIn: input.paramsIn,
-      approvalMode: input.approvalMode,
     }),
   );
-}
-
-export async function createTools(
-  db: Db,
-  serverId: string,
-  inputs: ApiToolInput[],
-): Promise<ApiTool[]> {
-  return (await repo.servers.createApiTools(db, serverId, inputs)).map(toApiTool);
-}
-
+export const createTools = async (db: Database, serverId: string, inputs: sp.ApiToolInput[]) =>
+  (await repo.servers.createApiTools(db, serverId, inputs)).map(toApiTool);
 export async function updateTool(
-  db: Db,
+  db: Database,
   serverId: string,
   toolId: string,
   patch: repo.servers.ApiToolPatch,
-): Promise<ApiTool | null> {
+) {
   const row = await repo.servers.updateApiTool(db, serverId, toolId, patch);
   return row ? toApiTool(row) : null;
 }
-
-export async function getMcpToken(db: Db, id: string): Promise<string | null> {
-  const row = await repo.servers.getServer(db, id);
-  const token = row?.config.mcpToken;
+export async function getMcpToken(db: Database, id: string) {
+  const token = (await repo.servers.getServer(db, id))?.config.mcpToken;
   return typeof token === 'string' ? token : null;
 }
-
-export async function rotateMcpToken(db: Db, id: string): Promise<string | null> {
+export async function rotateMcpToken(db: Database, id: string) {
   return db.transaction(async (tx) => {
     const row = await repo.servers.lockServer(tx, id);
     if (row?.kind !== 'generated') return null;
     const token = randomToken();
-    const updated = await repo.servers.updateServer(tx, id, {
+    const ok = await repo.servers.updateServer(tx, id, {
       config: { ...row.config, mcpToken: token },
     });
-    return updated ? token : null;
+    return ok ? token : null;
   });
 }

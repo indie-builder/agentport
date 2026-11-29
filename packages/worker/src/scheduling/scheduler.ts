@@ -15,13 +15,11 @@ import { RedisClient } from 'bun';
 import { and, eq } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { checkRunPromptPolicy } from '../content-policy.js';
-import { startIntervalTicker } from '../interval-ticker.js';
+import { startIntervalTicker, startSingleFlight } from '../queue-runtime.js';
 import { checkUserAgentAccess } from '../runs/run-access.js';
-import { startSingleFlight } from './single-flight.js';
 
 const ENQUEUE_ATTEMPTS = 3;
 const TRIGGER_MISSED_GRACE_MS = 60_000;
-
 type Db = ReturnType<typeof createDb>['db'];
 
 interface RunsQueueLike {
@@ -36,22 +34,15 @@ export interface ScheduleTriggerJobLike {
   updateData: (data: ScheduleTriggerJob) => Promise<void>;
 }
 
-type ScheduleTriggerOutcome = 'fired' | 'skipped' | 'duplicate' | 'failed';
-
-interface ScheduleScheduler {
-  sync: () => Promise<void>;
-  close: () => Promise<void>;
-}
-
-async function audit(
+const audit = (
   db: Db,
   logger: Logger,
   action: string,
   target: string,
   status: 'ok' | 'error',
   input?: unknown,
-): Promise<void> {
-  await repo.audit.writeAudit(db, logger, {
+) =>
+  repo.audit.writeAudit(db, logger, {
     actor: 'worker',
     actorKind: 'service',
     action,
@@ -59,47 +50,29 @@ async function audit(
     status,
     input,
   });
-}
 
-async function failScheduleRun(
+const failScheduleRun = async (
   db: Db,
   runId: string,
   error: string,
   errorKind: Extract<RunErrorKind, 'agent' | 'infra'>,
-) {
-  return (
-    (await repo.runs.failUnstartedRun(db, runId, {
-      error,
-      errorKind,
-      includeNeverStarted: errorKind === 'agent',
-    })) !== undefined
-  );
-}
+) =>
+  (await repo.runs.failUnstartedRun(db, runId, {
+    error,
+    errorKind,
+    includeNeverStarted: errorKind === 'agent',
+  })) !== undefined;
 
 async function enqueueRun(
   db: Db,
   logger: Logger,
   queue: RunsQueueLike,
-  job: {
-    runId: string;
-    agentId: string;
-    conversationId: string;
-    prompt: string;
-  },
+  job: { runId: string; agentId: string; conversationId: string; prompt: string },
   schedule: repo.ops.ScheduleRow,
 ): Promise<boolean> {
   for (let attempt = 1; attempt <= ENQUEUE_ATTEMPTS; attempt += 1) {
     try {
-      await queue.add(
-        'run',
-        {
-          runId: job.runId,
-          agentId: job.agentId,
-          conversationId: job.conversationId,
-          prompt: job.prompt,
-        },
-        runEnqueueOptions(job.runId),
-      );
+      await queue.add('run', job, runEnqueueOptions(job.runId));
       return true;
     } catch (err) {
       logger.warn({ err, runId: job.runId, attempt }, 'schedule enqueue failed');
@@ -127,7 +100,14 @@ async function enqueueRun(
 export async function processScheduleTrigger(
   input: { db: Db; logger: Logger; runsQueue: RunsQueueLike },
   job: ScheduleTriggerJobLike,
-): Promise<ScheduleTriggerOutcome> {
+): Promise<'fired' | 'skipped' | 'duplicate' | 'failed'> {
+  const skip = async (reason: string, extra?: Record<string, unknown>) => {
+    await audit(input.db, input.logger, 'schedule.skipped', job.data.scheduleId ?? '', 'ok', {
+      reason,
+      ...extra,
+    });
+    return 'skipped' as const;
+  };
   const parsed = scheduleTriggerJobSchema.safeParse(job.data);
   if (!parsed.success) {
     input.logger.warn({ data: job.data }, 'skip schedule trigger: invalid payload');
@@ -140,33 +120,19 @@ export async function processScheduleTrigger(
     return 'skipped';
   }
   const schedule = await repo.ops.getSchedule(input.db, data.scheduleId);
-  if (!schedule?.enabled) {
-    await audit(input.db, input.logger, 'schedule.skipped', data.scheduleId, 'ok', {
-      reason: schedule ? 'disabled' : 'missing',
-    });
-    return 'skipped';
-  }
+  if (!schedule?.enabled) return skip(schedule ? 'disabled' : 'missing');
   const agent = await repo.agents.getAgent(input.db, schedule.agentId);
-  if (!agent?.enabled) {
-    await audit(input.db, input.logger, 'schedule.skipped', data.scheduleId, 'ok', {
-      reason: 'agent_disabled',
-      agentId: schedule.agentId,
-    });
-    return 'skipped';
-  }
+  if (!agent?.enabled) return skip('agent_disabled', { agentId: schedule.agentId });
   const denial = await checkUserAgentAccess(input.db, {
     businessId: schedule.executeAsBusinessId,
     agentId: schedule.agentId,
     permissions: ['agents.use', 'schedules.manage'],
   });
-  if (denial !== null) {
-    await audit(input.db, input.logger, 'schedule.skipped', data.scheduleId, 'ok', {
-      reason: denial.reason,
+  if (denial !== null)
+    return skip(denial.reason, {
       agentId: schedule.agentId,
       businessId: schedule.executeAsBusinessId,
     });
-    return 'skipped';
-  }
 
   const existing = data.runId === undefined ? null : await repo.chat.getRun(input.db, data.runId);
   const retryingFailed = repo.runPredicates.isNeverStartedFailure(existing);
@@ -175,21 +141,9 @@ export async function processScheduleTrigger(
   const missed = Date.now() - triggerAt > TRIGGER_MISSED_GRACE_MS;
   if (existing === null) {
     if (schedule.lastRunAt !== null && triggerAt < schedule.lastRunAt.getTime()) return 'duplicate';
-    if (schedule.missedPolicy === 'skip' && missed) {
-      await audit(input.db, input.logger, 'schedule.skipped', data.scheduleId, 'ok', {
-        reason: 'missed',
-      });
-      return 'skipped';
-    }
-
-    const backlog = await input.runsQueue.getWaitingCount();
-    if (backlog > RUN_QUEUE_MAX_WAITING) {
-      await audit(input.db, input.logger, 'schedule.skipped', data.scheduleId, 'ok', {
-        reason: 'backlog',
-        waiting: backlog,
-      });
-      return 'skipped';
-    }
+    if (schedule.missedPolicy === 'skip' && missed) return skip('missed');
+    const waiting = await input.runsQueue.getWaitingCount();
+    if (waiting > RUN_QUEUE_MAX_WAITING) return skip('backlog', { waiting });
   }
 
   let originalPrompt = schedule.prompt;
@@ -199,11 +153,7 @@ export async function processScheduleTrigger(
       message?.runId === existing.id ? repo.chat.messageText(message.content) : null;
     if (storedPrompt === null) {
       await failScheduleRun(input.db, existing.id, '定时任务运行正文不存在', 'agent');
-      await audit(input.db, input.logger, 'schedule.skipped', schedule.id, 'ok', {
-        reason: 'missing_run_prompt',
-        runId: existing.id,
-      });
-      return 'skipped';
+      return skip('missing_run_prompt', { runId: existing.id });
     }
     originalPrompt = storedPrompt;
   }
@@ -214,14 +164,9 @@ export async function processScheduleTrigger(
     subject: { kind: 'agent', id: schedule.agentId },
   });
   if (prompt === null) {
-    if (existing !== null) {
+    if (existing !== null)
       await failScheduleRun(input.db, existing.id, '定时任务正文命中安全策略', 'agent');
-    }
-    await audit(input.db, input.logger, 'schedule.skipped', schedule.id, 'ok', {
-      reason: 'content_policy',
-      agentId: schedule.agentId,
-    });
-    return 'skipped';
+    return skip('content_policy', { agentId: schedule.agentId });
   }
 
   if (existing !== null) {
@@ -240,10 +185,9 @@ export async function processScheduleTrigger(
             .returning({ id: schema.agentRuns.id });
           if (requeued.length !== 1) return false;
         }
-        if (prompt !== originalPrompt) {
-          return repo.chat.updateRunUserMessageText(tx, existing.id, prompt);
-        }
-        return true;
+        return prompt !== originalPrompt
+          ? repo.chat.updateRunUserMessageText(tx, existing.id, prompt)
+          : true;
       });
       if (!ready) return 'duplicate';
     }
@@ -266,7 +210,6 @@ export async function processScheduleTrigger(
   const conversationId = data.conversationId ?? newId('conversation');
   const messageId = data.messageId ?? newId('message');
   await job.updateData({ ...data, runId, conversationId, messageId });
-
   const claim = await repo.ops.claimScheduleTrigger(input.db, {
     scheduleId: data.scheduleId,
     runId,
@@ -277,31 +220,14 @@ export async function processScheduleTrigger(
     ...(data.triggerAt !== undefined || missed ? { recordedAt: Date.now() } : {}),
   });
   if (claim === 'duplicate') return 'duplicate';
-  if (claim === 'agent_disabled') {
-    await audit(input.db, input.logger, 'schedule.skipped', data.scheduleId, 'ok', {
-      reason: 'agent_disabled',
-      agentId: schedule.agentId,
-    });
-    return 'skipped';
-  }
-  if (claim === 'budget_exceeded') {
-    await audit(input.db, input.logger, 'schedule.skipped', data.scheduleId, 'ok', {
-      reason: 'budget_exceeded',
-      agentId: schedule.agentId,
-    });
-    return 'skipped';
-  }
+  if (claim === 'agent_disabled' || claim === 'budget_exceeded')
+    return skip(claim, { agentId: schedule.agentId });
 
   const enqueued = await enqueueRun(
     input.db,
     input.logger,
     input.runsQueue,
-    {
-      runId,
-      agentId: schedule.agentId,
-      conversationId,
-      prompt,
-    },
+    { runId, agentId: schedule.agentId, conversationId, prompt },
     schedule,
   );
   if (!enqueued) return 'failed';
@@ -319,10 +245,12 @@ export function startScheduleScheduler(input: {
   redisUrl: string;
   reconcileMs: number;
   prefix?: string;
-}): ScheduleScheduler {
+}): { sync: () => Promise<void>; close: () => Promise<void> } {
   const connection = createBunRedisClient(new RedisClient(input.redisUrl));
-  const prefix = input.prefix;
-  const queueOptions = { connection, ...(prefix === undefined ? {} : { prefix }) };
+  const queueOptions = {
+    connection,
+    ...(input.prefix === undefined ? {} : { prefix: input.prefix }),
+  };
   const queue = new Queue<ScheduleTriggerJob>(SCHEDULE_TRIGGERS_QUEUE, queueOptions);
   const runsQueue = new Queue<AgentRunJob>(RUNS_QUEUE, queueOptions);
   const worker = new Worker<ScheduleTriggerJob>(
@@ -330,48 +258,44 @@ export function startScheduleScheduler(input: {
     (job) => processScheduleTrigger({ db: input.db, logger: input.logger, runsQueue }, job),
     { ...queueOptions, concurrency: 1 },
   );
-  worker.on('failed', (job, err) => {
-    input.logger.error({ jobId: job?.id, err }, 'schedule trigger failed');
-  });
+  worker.on('failed', (job, err) =>
+    input.logger.error({ jobId: job?.id, err }, 'schedule trigger failed'),
+  );
   queue.on('error', (err) => input.logger.error({ err }, 'schedule queue error'));
 
-  async function syncOnce(): Promise<void> {
-    const rows = await repo.ops.listSchedulesForSync(input.db);
-    const desired = new Map(rows.filter((row) => row.enabled).map((row) => [row.id, row]));
-    const existing = new Map((await queue.getJobSchedulers()).map((entry) => [entry.key, entry]));
-    for (const [id, row] of desired) {
-      const args = scheduleTriggerArgs(id, row.cron, row.timezone);
-      const entry = existing.get(id);
-      if (entry?.pattern !== row.cron || entry.tz !== row.timezone) {
-        await queue.upsertJobScheduler(...args);
-      }
-      if (row.missedPolicy !== 'run_once') continue;
-      try {
-        const anchor = row.lastRunAt ?? row.createdAt;
-        const next = getNextMillis(anchor.getTime(), { pattern: row.cron, tz: row.timezone });
-        if (next !== undefined && next <= Date.now()) {
-          await queue.add(
-            args[2].name,
-            { scheduleId: id, triggerAt: next },
-            { ...args[2].opts, jobId: `catch-up:${id}:${anchor.getTime()}` },
-          );
-        }
-      } catch (err) {
-        input.logger.warn({ err, scheduleId: id }, 'schedule catch-up failed');
-      }
-    }
-    for (const id of existing.keys()) {
-      if (!desired.has(id)) await queue.removeJobScheduler(id);
-    }
-  }
-
   const syncTask = startSingleFlight(() =>
-    syncOnce().catch((err: unknown) => {
+    (async () => {
+      const rows = await repo.ops.listSchedulesForSync(input.db);
+      const desired = new Map(rows.filter((r) => r.enabled).map((r) => [r.id, r]));
+      const existing = new Map((await queue.getJobSchedulers()).map((e) => [e.key, e]));
+      for (const [id, row] of desired) {
+        const args = scheduleTriggerArgs(id, row.cron, row.timezone);
+        const entry = existing.get(id);
+        if (entry?.pattern !== row.cron || entry.tz !== row.timezone)
+          await queue.upsertJobScheduler(...args);
+        if (row.missedPolicy !== 'run_once') continue;
+        try {
+          const anchor = row.lastRunAt ?? row.createdAt;
+          const next = getNextMillis(anchor.getTime(), { pattern: row.cron, tz: row.timezone });
+          if (next !== undefined && next <= Date.now()) {
+            await queue.add(
+              args[2].name,
+              { scheduleId: id, triggerAt: next },
+              { ...args[2].opts, jobId: `catch-up:${id}:${anchor.getTime()}` },
+            );
+          }
+        } catch (err) {
+          input.logger.warn({ err, scheduleId: id }, 'schedule catch-up failed');
+        }
+      }
+      for (const id of existing.keys()) {
+        if (!desired.has(id)) await queue.removeJobScheduler(id);
+      }
+    })().catch((err: unknown) => {
       input.logger.error({ err }, 'schedule reconcile failed');
     }),
   );
   const stopTicker = startIntervalTicker(syncTask.run, input.reconcileMs);
-
   return {
     sync: syncTask.run,
     close: async () => {

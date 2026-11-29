@@ -2,9 +2,10 @@ import * as s from '@agentport/shared';
 import { z } from 'zod';
 import { reqId, scope, trimStr } from './base.js';
 
-const skillFileParams = z.object({ id: reqId, path: s.skillFileInputSchema.shape.path });
+const o = z.object;
+const skillFileParams = o({ id: reqId, path: s.skillFileInputSchema.shape.path });
 const f = s.skillInputSchema.shape;
-const patchSchema = z.object({
+const patchSchema = o({
   name: f.name.optional(),
   description: f.description.optional(),
   body: f.body.removeDefault().optional(),
@@ -28,11 +29,8 @@ export const skillsContract = {
   importFile: skills.created(
     '/import',
     'skills.import',
-    z.object({ skill: s.skillSchema, warnings: z.array(z.string()) }),
-    {
-      errors: ['CONFLICT'],
-      body: z.object({ skillMd: z.string().max(s.MARKDOWN_FILE_MAX_CODE_POINTS) }),
-    },
+    o({ skill: s.skillSchema, warnings: z.array(z.string()) }),
+    { errors: ['CONFLICT'], body: o({ skillMd: z.string().max(s.MARKDOWN_FILE_MAX_CODE_POINTS) }) },
   ),
   get: item.get('', 'skills.read', s.skillSchema),
   update: item.patch('', 'skills.update', s.skillSchema, {
@@ -50,6 +48,6 @@ export const skillsContract = {
   approve: item.post('/approve', 'skills.review', s.skillSchema, { errors: ['CONFLICT'] }),
   reject: item.post('/reject', 'skills.review', s.skillSchema, {
     errors: ['CONFLICT'],
-    body: z.object({ note: trimStr(500) }),
+    body: o({ note: trimStr(500) }),
   }),
 };

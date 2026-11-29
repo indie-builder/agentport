@@ -1,28 +1,34 @@
 import { fail, notFound } from '@agentport/core';
-import type {
-  AgentDefinition,
-  ExecutionSubject,
-  MessageAttachment,
-  RunTrigger,
-} from '@agentport/shared';
 import {
   ACTIVE_RUN_STATUSES,
+  type AgentDefinition,
   CHAT_AGENT_DISABLED_MESSAGE,
   CONVERSATION_NOT_IN_AGENT_MESSAGE,
+  type ExecutionSubject,
+  type MessageAttachment,
   REGENERATE_MISSING_MESSAGE,
+  type RunTrigger,
 } from '@agentport/shared';
-import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
-import type { Database, Transaction } from '../../client.js';
+import { and, desc, eq, gt, inArray, isNotNull, lt, sql } from 'drizzle-orm';
+import type { Database, DbHandle, Transaction } from '../../client.js';
 import { newId } from '../../id.js';
-import { agentRuns, agents, conversations, externalRequestKeys, messages } from '../../schema.js';
-import { isAgentInactive } from '../agent-lifecycle.js';
-import { getAgentVersion } from '../agent-versions.js';
+import {
+  agentRuns,
+  agents,
+  channelAgentBindings,
+  channelMessages,
+  conversations,
+  externalRequestKeys,
+  messages,
+} from '../../schema.js';
+import { getAgentVersion } from '../agent-configs.js';
 import { getAgentServerIds } from '../agents.js';
-import { existsWhere } from '../crud.js';
-import { assertRunBudget, getDepartmentIdForBusinessId } from '../governance.js';
+import { channelMemberRole, lockChannelRow } from '../channels.js';
+import { definedPatch, existsWhere, isAgentInactive, pickOne } from '../crud.js';
+import { assertRunBudget } from '../governance/budgets.js';
+import { getDepartmentIdForBusinessId } from '../governance/org.js';
 import { lockRunResources } from '../locks.js';
 import { selectProviderForModel } from '../model-providers.js';
-import { definedPatch } from '../query-helpers.js';
 import {
   consumePolicyApproval,
   getApprovedPolicyApprovalForConversation,
@@ -30,11 +36,29 @@ import {
   linkPolicyEventToRun,
   POLICY_APPROVAL_STALE_MESSAGE,
 } from '../security.js';
-import { resolveChannelContextTx } from './channel-context.js';
-import { createConversation } from './conversations.js';
-import { type ExternalRequest, resolveExternalRequestTx } from './external-requests.js';
-import { appendMessage, getLastUserMessage, messageText } from './messages.js';
-import { type AgentRun, createRun } from './run-context.js';
+import {
+  createConversation,
+  type ExternalRequest,
+  resolveExternalRequestTx,
+} from './conversations.js';
+import {
+  type AgentRun,
+  appendMessage,
+  createRun,
+  getLastUserMessage,
+  messageText,
+} from './messages.js';
+
+export const CHANNEL_CONTEXT_MESSAGE_LIMIT = 20;
+export const CHANNEL_CONTEXT_CHAR_LIMIT = 8000;
+const CHANNEL_CONTEXT_HEADER = '【频道上下文】\n';
+const CHANNEL_CONTEXT_CURRENT = '【当前消息】\n';
+const CHANNEL_CONTEXT_OMITTED = '更早的消息已省略\n';
+
+type ChannelContextMessage = Pick<
+  typeof channelMessages.$inferSelect,
+  'kind' | 'authorBusinessId' | 'agentId' | 'body' | 'attachments'
+>;
 
 export interface AdmitChatRunInput {
   agentId: string;
@@ -70,6 +94,163 @@ export interface AdmitChatRunResult {
   replayed?: true;
 }
 
+const attachmentNames = (m: ChannelContextMessage) =>
+  m.attachments?.length ? `（附件：${m.attachments.map((a) => a.filename).join('、')}）` : '';
+
+function channelContextLine(m: ChannelContextMessage) {
+  if (m.kind === 'human')
+    return `成员 ${(m.authorBusinessId ?? '').slice(-6)}：${m.body}${attachmentNames(m)}\n`;
+  return m.kind === 'agent' ? `智能体 ${m.agentId ?? ''}：${m.body}\n` : `系统：${m.body}\n`;
+}
+
+export function buildChannelContext(rows: ChannelContextMessage[], truncated: boolean) {
+  if (rows.length === 0) return null;
+  const lines = rows.map(channelContextLine);
+  const fixed = CHANNEL_CONTEXT_HEADER.length + CHANNEL_CONTEXT_CURRENT.length;
+  if (
+    !truncated &&
+    fixed + lines.reduce((sum, l) => sum + l.length, 0) <= CHANNEL_CONTEXT_CHAR_LIMIT
+  ) {
+    return `${CHANNEL_CONTEXT_HEADER}${lines.reverse().join('')}${CHANNEL_CONTEXT_CURRENT}`;
+  }
+  const budget = CHANNEL_CONTEXT_CHAR_LIMIT - fixed - CHANNEL_CONTEXT_OMITTED.length;
+  const included: string[] = [];
+  let used = 0;
+  for (const line of lines) {
+    if (used + line.length > budget) break;
+    included.push(line);
+    used += line.length;
+  }
+  return `${CHANNEL_CONTEXT_HEADER}${CHANNEL_CONTEXT_OMITTED}${included.reverse().join('')}${CHANNEL_CONTEXT_CURRENT}`;
+}
+
+export async function consumeChannelContext(
+  db: DbHandle,
+  input: { channelId: string; agentId: string; conversationId: string; channelMessageId: string },
+) {
+  await db
+    .update(channelAgentBindings)
+    .set({ contextSeq: sql`greatest(${channelAgentBindings.contextSeq}, ${channelMessages.seq})` })
+    .from(channelMessages)
+    .where(
+      and(
+        eq(channelAgentBindings.channelId, input.channelId),
+        eq(channelAgentBindings.agentId, input.agentId),
+        eq(channelAgentBindings.conversationId, input.conversationId),
+        eq(channelMessages.channelId, input.channelId),
+        eq(channelMessages.id, input.channelMessageId),
+      ),
+    );
+}
+
+async function resolveChannelContextTx(
+  tx: Transaction,
+  input: {
+    agentId: string;
+    message: string;
+    title?: string;
+    subject: ExecutionSubject;
+    channel: NonNullable<AdmitChatRunInput['channel']>;
+  },
+) {
+  const { channelId, channelMessageId, filterContext } = input.channel;
+  if (input.subject.kind !== 'user') fail('INVALID_INPUT', '频道触发必须由自然人发起');
+  const channel = await lockChannelRow(tx, channelId);
+  if (!channel) fail('NOT_FOUND', '频道不存在，可能已被删除');
+  if (channel.archivedAt !== null) fail('CONFLICT', '频道已归档，无法触发智能体');
+  const role = await channelMemberRole(tx, channelId, input.subject.businessId);
+  if (role === null) fail('NOT_FOUND', '频道不存在，可能已被删除');
+  if (role === 'viewer') fail('FORBIDDEN', '当前频道角色不能触发智能体');
+  const trigger = await pickOne(
+    tx,
+    channelMessages,
+    {
+      seq: channelMessages.seq,
+      kind: channelMessages.kind,
+      authorBusinessId: channelMessages.authorBusinessId,
+    },
+    and(eq(channelMessages.id, channelMessageId), eq(channelMessages.channelId, channelId)),
+  );
+  if (!trigger) fail('NOT_FOUND', '触发消息不存在，可能已被删除');
+  if (trigger.kind !== 'human' || trigger.authorBusinessId !== input.subject.businessId) {
+    fail('FORBIDDEN', '只能从自己发送的频道消息触发智能体');
+  }
+  const bindingScope = and(
+    eq(channelAgentBindings.channelId, channelId),
+    eq(channelAgentBindings.agentId, input.agentId),
+  );
+  const [binding] = await tx
+    .select({
+      conversationId: channelAgentBindings.conversationId,
+      status: channelAgentBindings.status,
+      contextSeq: channelAgentBindings.contextSeq,
+    })
+    .from(channelAgentBindings)
+    .where(bindingScope)
+    .limit(1)
+    .for('update');
+  if (!binding) notFound('agent', '该智能体未加入频道，无法触发');
+  if (binding.status !== 'active') fail('CONFLICT', '该智能体在频道内已断开，无法触发');
+  const contextRows = await tx
+    .select({
+      kind: channelMessages.kind,
+      authorBusinessId: channelMessages.authorBusinessId,
+      agentId: channelMessages.agentId,
+      body: channelMessages.body,
+      attachments: channelMessages.attachments,
+    })
+    .from(channelMessages)
+    .where(
+      and(
+        eq(channelMessages.channelId, channelId),
+        gt(channelMessages.seq, binding.contextSeq),
+        lt(channelMessages.seq, trigger.seq),
+      ),
+    )
+    .orderBy(desc(channelMessages.seq))
+    .limit(CHANNEL_CONTEXT_MESSAGE_LIMIT + 1);
+  const channelContext = buildChannelContext(
+    contextRows.slice(0, CHANNEL_CONTEXT_MESSAGE_LIMIT).flatMap((row) => {
+      if (filterContext === undefined) return [row];
+      const body = filterContext(row.body + attachmentNames(row));
+      return body === null ? [] : [{ ...row, body, attachments: null }];
+    }),
+    contextRows.length > CHANNEL_CONTEXT_MESSAGE_LIMIT,
+  );
+  let conversationId: string;
+  if (binding.conversationId === null) {
+    const [existing] = await tx
+      .select({ id: conversations.id })
+      .from(conversations)
+      .where(and(eq(conversations.channelId, channelId), eq(conversations.agentId, input.agentId)))
+      .limit(1)
+      .for('update');
+    conversationId = existing?.id ?? newId('conversation');
+    if (!existing) {
+      await createConversation(tx, {
+        id: conversationId,
+        agentId: input.agentId,
+        title: input.title ?? input.message.slice(0, 80),
+        subject: input.subject,
+        channelId,
+      });
+    }
+    await tx.update(channelAgentBindings).set({ conversationId }).where(bindingScope);
+  } else {
+    conversationId = binding.conversationId;
+    const [lane] = await tx
+      .select({ agentId: conversations.agentId, channelId: conversations.channelId })
+      .from(conversations)
+      .where(eq(conversations.id, conversationId))
+      .limit(1)
+      .for('update');
+    if (lane?.channelId !== channelId || lane.agentId !== input.agentId) {
+      fail('INTERNAL_ERROR', '频道智能体会话与绑定不一致，请刷新后重试');
+    }
+  }
+  return { conversationId, channelContext };
+}
+
 async function resolveConversationTx(tx: Transaction, input: AdmitChatRunInput) {
   let conversationId: string;
   let conversationSdkSessionId: string | null = null;
@@ -95,21 +276,22 @@ async function resolveConversationTx(tx: Transaction, input: AdmitChatRunInput) 
       .where(eq(conversations.id, conversationId))
       .limit(1)
       .for('update');
-    if (!conversation || conversation.agentId !== input.agentId) {
+    if (!conversation || conversation.agentId !== input.agentId)
       notFound('conversation', CONVERSATION_NOT_IN_AGENT_MESSAGE);
-    }
     conversationSdkSessionId = conversation.sdkSessionId;
   }
-
-  const hasActiveRun = await existsWhere(
-    tx,
-    agentRuns,
-    and(
-      eq(agentRuns.conversationId, conversationId),
-      inArray(agentRuns.status, [...ACTIVE_RUN_STATUSES]),
-    ),
-  );
-  if (hasActiveRun) fail('CONFLICT', '该会话仍有运行未结束，请等待完成或取消后再发送');
+  if (
+    await existsWhere(
+      tx,
+      agentRuns,
+      and(
+        eq(agentRuns.conversationId, conversationId),
+        inArray(agentRuns.status, [...ACTIVE_RUN_STATUSES]),
+      ),
+    )
+  ) {
+    fail('CONFLICT', '该会话仍有运行未结束，请等待完成或取消后再发送');
+  }
   return { conversationId, conversationSdkSessionId, channelContext };
 }
 
@@ -123,22 +305,24 @@ async function resolveRegenerateTx(
   if (input.conversationId === undefined) fail('INVALID_INPUT', '重新生成需要指定会话');
   const u = await getLastUserMessage(tx, conversationId);
   if (u === null || u.runId === null) fail('CONFLICT', REGENERATE_MISSING_MESSAGE);
-  if (input.regeneratePrompt !== undefined && input.regeneratePrompt.messageId !== u.id) {
+  if (input.regeneratePrompt !== undefined && input.regeneratePrompt.messageId !== u.id)
     fail('CONFLICT', '会话最新消息已变化，请重新生成');
-  }
   const beforeU = sql`(select b.created_at, b.id from ${messages} b where b.id = ${u.id} and b.conversation_id = ${conversationId})`;
   const msgOp = (op: '<' | '>') =>
     sql`(${messages.createdAt}, ${messages.id}) ${sql.raw(op)} ${beforeU}`;
-  const hasLater = await existsWhere(
-    tx,
-    messages,
-    and(
-      eq(messages.conversationId, conversationId),
-      msgOp('>'),
-      sql`${messages.runId} is distinct from ${u.runId}`,
-    ),
-  );
-  if (hasLater) fail('CONFLICT', '只能重新生成最后一轮回复');
+  if (
+    await existsWhere(
+      tx,
+      messages,
+      and(
+        eq(messages.conversationId, conversationId),
+        msgOp('>'),
+        sql`${messages.runId} is distinct from ${u.runId}`,
+      ),
+    )
+  ) {
+    fail('CONFLICT', '只能重新生成最后一轮回复');
+  }
   let forkFromMessageUuid: string | undefined;
   if (
     await existsWhere(tx, messages, and(eq(messages.conversationId, conversationId), msgOp('<')))
@@ -256,10 +440,7 @@ async function finalizeAdmittedRunTx(
   };
 }
 
-export async function admitChatRun(
-  db: Database,
-  input: AdmitChatRunInput,
-): Promise<AdmitChatRunResult> {
+export function admitChatRun(db: Database, input: AdmitChatRunInput): Promise<AdmitChatRunResult> {
   return db.transaction(async (tx) => {
     const ext = await resolveExternalRequestTx(tx, input.externalRequest);
     if (ext.replayed !== null) return ext.replayed;

@@ -1,18 +1,24 @@
 import { runsContract } from '@agentport/contract/runs';
 import { buildSkillDraft, fail, isAppError, notFound } from '@agentport/core';
 import { repo } from '@agentport/db';
+import { publicRunQuestion } from '@agentport/shared';
 import { implement } from '@orpc/server';
-import { accessFilter, requireUser } from '../../http/access.js';
+import { accessFilter, auditOk, requireUser } from '../../http/access.js';
 import { actorOf, type RequestContext } from '../../http/context.js';
 import { isPgCode, RUN_NOT_FOUND_MESSAGE } from '../../http/errors.js';
 import { cursorOption } from '../../http/pagination.js';
 import { mapCursorPage, serializeDates } from '../../http/route-helpers.js';
 import { readWorkspaceOutput } from '../../lib/outputs.js';
-import { toApi as toApiSkill } from '../skills/api.js';
-import { authorizeRun, authorizeRunFeedback, RUN_MISSING } from './access.js';
+import { toSkillApi as toApiSkill } from '../skills/http.js';
 import { recheckRunApproval } from './approval-policy.js';
-import { toRunDetail, toRunItem } from './events.js';
-import { runsQuestionsRouter } from './questions.js';
+import {
+  answerRunQuestion,
+  authorizeRun,
+  authorizeRunFeedback,
+  RUN_MISSING,
+  toRunDetail,
+  toRunItem,
+} from './stream.js';
 
 const runsRepo = repo.runs;
 
@@ -23,50 +29,45 @@ async function decideRunApproval(
   decision: 'approve' | 'deny',
 ) {
   await authorizeRun(context, runId, 'runs.approve');
-  const businessId = actorOf(context);
   const result = await runsRepo.decideToolApproval(
     context.db,
-    { runId, approvalId, businessId, decision },
+    { runId, approvalId, businessId: actorOf(context), decision },
     recheckRunApproval(context.log),
   );
   if (result.kind === 'not_found') notFound('approval');
-  if (result.kind === 'conflict') {
+  if (result.kind === 'conflict')
     fail('CONFLICT', '工具审批已失效、被拒绝或运行已结束，请刷新后重试');
-  }
   const { serverId, toolName } = result.approval;
   await repo.notifications
     .markBySource(context.db, 'approval', `approval:${runId}:${approvalId}`)
-    .catch((err: unknown) => {
-      context.log.warn({ err, runId, approvalId }, 'approval notification mark-read failed');
-    });
-  await repo.audit.writeAudit(context.db, context.log, {
-    actor: businessId,
-    action: decision === 'approve' ? 'agent.run.approved' : 'agent.run.denied',
-    target: runId,
-    input: { approvalId, serverId, toolName },
-    status: 'ok',
-    requestId: context.requestId,
-  });
+    .catch((err: unknown) =>
+      context.log.warn({ err, runId, approvalId }, 'approval notification mark-read failed'),
+    );
+  await auditOk(
+    context,
+    decision === 'approve' ? 'agent.run.approved' : 'agent.run.denied',
+    runId,
+    { approvalId, serverId, toolName },
+  );
   return result;
 }
 
 const os = implement(runsContract).$context<RequestContext>();
-const runsMainRouter = {
-  list: os.list.handler(async ({ input, context }) => {
-    const { agentId, status, trigger, since, cursor, limit } = input.query;
-    return mapCursorPage(
+export const runsRouter = os.router({
+  list: os.list.handler(async ({ input: { query: q }, context }) =>
+    mapCursorPage(
       await runsRepo.listRuns(context.db, {
-        ...(agentId === undefined ? {} : { agentId }),
-        ...(status === undefined ? {} : { status }),
-        ...(trigger === undefined ? {} : { trigger }),
-        ...(since === undefined ? {} : { since: new Date(since) }),
-        ...cursorOption(cursor),
-        limit,
+        ...(q.agentId === undefined ? {} : { agentId: q.agentId }),
+        ...(q.status === undefined ? {} : { status: q.status }),
+        ...(q.trigger === undefined ? {} : { trigger: q.trigger }),
+        ...(q.since === undefined ? {} : { since: new Date(q.since) }),
+        ...cursorOption(q.cursor),
+        limit: q.limit,
         access: accessFilter(context, 'runs.read'),
       }),
       toRunItem,
-    );
-  }),
+    ),
+  ),
   detail: os.detail.handler(async ({ input, context }) => {
     await authorizeRun(context, input.params.id, 'runs.read');
     const detail = await runsRepo.getRunDetail(context.db, input.params.id);
@@ -75,14 +76,16 @@ const runsMainRouter = {
   }),
   feedback: os.feedback.handler(async ({ input, context }) => {
     await authorizeRunFeedback(context, input.params.id, 'runs.read');
-    const rows = await repo.runFeedback.listRunFeedback(context.db, input.params.id);
-    return { items: rows.map(serializeDates) };
+    return {
+      items: (await repo.runFeedback.listRunFeedback(context.db, input.params.id)).map(
+        serializeDates,
+      ),
+    };
   }),
   submitFeedback: os.submitFeedback.handler(async ({ input, context }) => {
     const { run } = await authorizeRunFeedback(context, input.params.id, 'runs.feedback');
-    if (run.status === 'queued' || run.status === 'running') {
+    if (run.status === 'queued' || run.status === 'running')
       return fail('CONFLICT', '运行尚未结束，暂不能验收');
-    }
     const messageId = input.body.messageId ?? null;
     if (
       messageId !== null &&
@@ -96,13 +99,14 @@ const runsMainRouter = {
       const slug = await repo.agents.findAgentSlug(context.db, run.agentId);
       if (slug === null) return fail('INVALID_INPUT', '验收成果不存在或不属于该运行');
       try {
-        const { file } = await readWorkspaceOutput(context, {
-          slug,
-          conversationId: run.conversationId,
-          runId: run.id,
-          path: outputPath,
-        });
-        outputSha256 = file.sha256;
+        outputSha256 = (
+          await readWorkspaceOutput(context, {
+            slug,
+            conversationId: run.conversationId,
+            runId: run.id,
+            path: outputPath,
+          })
+        ).file.sha256;
       } catch (error) {
         if (isAppError(error) && (error.code === 'NOT_FOUND' || error.code === 'INVALID_INPUT')) {
           return fail('INVALID_INPUT', '验收成果不存在或不属于该运行');
@@ -122,28 +126,20 @@ const runsMainRouter = {
       reason: input.body.reason,
       createdBy: requireUser(context).businessId,
     });
-    await repo.audit.writeAudit(context.db, context.log, {
-      actor: actorOf(context),
-      action: 'agent.run.feedback',
-      target: run.id,
-      input: {
-        feedbackId: row.id,
-        decision: row.decision,
-        rating: row.rating,
-        hasMessage: messageId !== null,
-        outputPath,
-      },
-      status: 'ok',
-      requestId: context.requestId,
+    await auditOk(context, 'agent.run.feedback', run.id, {
+      feedbackId: row.id,
+      decision: row.decision,
+      rating: row.rating,
+      hasMessage: messageId !== null,
+      outputPath,
     });
     return serializeDates(row);
   }),
   approvals: os.approvals.handler(async ({ input, context }) => {
     await authorizeRun(context, input.params.id, 'runs.read');
-    const rows = await runsRepo.listApprovalRequests(context.db, input.params.id);
     const now = Date.now();
     return {
-      items: rows.map((row) => ({
+      items: (await runsRepo.listApprovalRequests(context.db, input.params.id)).map((row) => ({
         ...serializeDates(row),
         waiting:
           row.approvedAt === null &&
@@ -200,13 +196,10 @@ const runsMainRouter = {
         ownerBusinessId: requireUser(context).businessId,
         status: 'draft',
       });
-      await repo.audit.writeAudit(context.db, context.log, {
-        actor: actorOf(context),
-        action: 'skill.draft.created',
-        target: row.id,
-        input: { fromRun: detail.run.id, slug: row.slug, status: row.status },
-        status: 'ok',
-        requestId: context.requestId,
+      await auditOk(context, 'skill.draft.created', row.id, {
+        fromRun: detail.run.id,
+        slug: row.slug,
+        status: row.status,
       });
       return toApiSkill(row);
     } catch (err) {
@@ -214,6 +207,16 @@ const runsMainRouter = {
       throw err;
     }
   }),
-};
-
-export const runsRouter = { ...runsMainRouter, ...runsQuestionsRouter };
+  questions: os.questions.handler(async ({ input, context }) => {
+    await authorizeRun(context, input.params.id, 'runs.read');
+    return {
+      items: (await repo.questions.listQuestions(context.db, input.params.id)).map(
+        publicRunQuestion,
+      ),
+    };
+  }),
+  respondToQuestion: os.respondToQuestion.handler(async ({ input, context }) => {
+    await authorizeRun(context, input.params.id, 'runs.questions.answer');
+    return answerRunQuestion(context, input.params.id, input.params.requestId, input.body);
+  }),
+});

@@ -3,30 +3,33 @@ import { AGENT_SELECTION_MISSING_MESSAGE, fail, notFound } from '@agentport/core
 import { newId, repo, schema } from '@agentport/db';
 import { implement } from '@orpc/server';
 import { eq } from 'drizzle-orm';
-import { accessFilter, authorizeObject, requireUser } from '../../http/access.js';
-import { domainAudit, writeCrossUserAudit } from '../../http/audit.js';
+import {
+  accessFilter,
+  authorizeObject,
+  domainAudit,
+  requireUser,
+  writeCrossUserAudit,
+} from '../../http/access.js';
 import type { RequestContext } from '../../http/context.js';
 import { EVAL_RUN_MISSING_MESSAGE } from '../../http/errors.js';
 import { cursorOption } from '../../http/pagination.js';
 import { mapCursorPage, serializeDates } from '../../http/route-helpers.js';
-import { authorizeRun, authorizeRunFeedback, RUN_MISSING } from '../runs/access.js';
-import { importEvalCases, startEvalRun, toEvalRun } from './use-cases.js';
+import { authorizeRun, authorizeRunFeedback, RUN_MISSING } from '../runs/stream.js';
+import { importEvalCases, startEvalRun, toEvalRun } from './http.js';
 
 const EVAL_CASE_MISSING = '用例不存在，可能已被删除；请刷新后重试';
 const os = implement(evalContract).$context<RequestContext>();
 const evalRepo = repo.evalRepo;
 const auditEval = domainAudit('eval');
-
 const toEvalCase = (row: repo.evalRepo.EvalCase) => serializeDates(row);
 
 async function authorizeEvalAgent(
   context: RequestContext,
   agentId: string,
   permissionIds: ReadonlyArray<'eval.read' | 'eval.manage' | 'eval.execute' | 'agents.use'>,
-): Promise<void> {
-  for (const permissionId of permissionIds) {
+) {
+  for (const permissionId of permissionIds)
     await authorizeObject(context, permissionId, { agentId }, AGENT_SELECTION_MISSING_MESSAGE);
-  }
 }
 
 async function loadManagedEvalCase(context: RequestContext, id: string) {
@@ -64,33 +67,28 @@ export const evalRouter = os.router({
       const businessId = requireUser(context).businessId;
       const run = await repo.chat.getRun(context.db, input.body.runId);
       if (!run) notFound('run', RUN_MISSING);
-      if (run.channelId === null) {
-        await authorizeRun(context, run.id, 'runs.read');
-      } else {
-        const { channelRole } = await authorizeRunFeedback(context, run.id, 'runs.read');
-        if (channelRole === 'viewer') fail('FORBIDDEN', '当前频道角色无权转评测用例');
-      }
+      if (run.channelId === null) await authorizeRun(context, run.id, 'runs.read');
+      else if ((await authorizeRunFeedback(context, run.id, 'runs.read')).channelRole === 'viewer')
+        fail('FORBIDDEN', '当前频道角色无权转评测用例');
       const detail = await repo.runs.getRunDetail(context.db, run.id);
       if (!detail) notFound('run', RUN_MISSING);
-      const prompt = detail.steps.find((step) => step.kind === 'user')?.text;
+      const prompt = detail.steps.find((s) => s.kind === 'user')?.text;
       if (!prompt?.trim()) fail('INVALID_INPUT', '该运行没有可用的用户输入，无法生成评估用例');
-      const lastAnswer = [...detail.steps]
-        .reverse()
-        .find((step) => step.kind === 'assistant')?.text;
+      const lastAnswer = [...detail.steps].reverse().find((s) => s.kind === 'assistant')?.text;
       if (lastAnswer !== undefined && input.body.expectation.trim() === lastAnswer.trim()) {
         fail('INVALID_INPUT', '期望答案不能直接使用原回答，请人工填写正确答案');
       }
       const feedbackId = input.body.feedbackId;
       if (feedbackId !== undefined) {
-        const feedback = await repo.runFeedback.getRunFeedback(context.db, feedbackId);
-        if (!feedback || feedback.runId !== run.id) fail('INVALID_INPUT', '反馈不属于该运行');
-        if (feedback.decision !== 'rejected') fail('INVALID_INPUT', '只有退回的样本可以转评测用例');
-        if (feedback.evalCaseId !== null) fail('CONFLICT', '该反馈已转为评测用例');
+        const fb = await repo.runFeedback.getRunFeedback(context.db, feedbackId);
+        if (!fb || fb.runId !== run.id) fail('INVALID_INPUT', '反馈不属于该运行');
+        if (fb.decision !== 'rejected') fail('INVALID_INPUT', '只有退回的样本可以转评测用例');
+        if (fb.evalCaseId !== null) fail('CONFLICT', '该反馈已转为评测用例');
       }
       const agentId = detail.run.agentId;
       await authorizeEvalAgent(context, agentId, ['eval.read', 'eval.manage']);
       const rawName = input.body.name ?? detail.conversation.title;
-      const name = (rawName.trim() ? rawName.trim() : `运行 ${detail.run.id}`).slice(0, 128);
+      const name = (rawName.trim() || `运行 ${detail.run.id}`).slice(0, 128);
       const row = await context.db.transaction(async (tx) => {
         const created = await evalRepo.createCase(tx, newId('evalCase'), {
           agentId,
@@ -101,9 +99,11 @@ export const evalRouter = os.router({
           sourceRunId: detail.run.id,
           createdBy: businessId,
         });
-        if (feedbackId !== undefined) {
-          const linked = await repo.runFeedback.setRunFeedbackEvalCase(tx, feedbackId, created.id);
-          if (linked === null) fail('CONFLICT', '该反馈已转为评测用例');
+        if (
+          feedbackId !== undefined &&
+          !(await repo.runFeedback.setRunFeedbackEvalCase(tx, feedbackId, created.id))
+        ) {
+          fail('CONFLICT', '该反馈已转为评测用例');
         }
         return created;
       });
@@ -150,9 +150,8 @@ export const evalRouter = os.router({
     }),
     remove: os.cases.remove.handler(async ({ input, context }) => {
       await loadManagedEvalCase(context, input.params.id);
-      if (!(await evalRepo.deleteCase(context.db, input.params.id))) {
+      if (!(await evalRepo.deleteCase(context.db, input.params.id)))
         fail('NOT_FOUND', EVAL_CASE_MISSING);
-      }
       await auditEval(context, 'case.deleted', input.params.id);
       return undefined;
     }),
@@ -206,9 +205,8 @@ export const evalRouter = os.router({
         .limit(1);
       if (!run) fail('NOT_FOUND', EVAL_RUN_MISSING_MESSAGE);
       await authorizeEvalAgent(context, run.agentId, ['eval.read', 'eval.manage']);
-      if (await evalRepo.cancelEvalRun(context.db, input.params.id)) {
+      if (await evalRepo.cancelEvalRun(context.db, input.params.id))
         await auditEval(context, 'run.cancelled', input.params.id);
-      }
       return { ok: true as const };
     }),
     compare: os.runs.compare.handler(async ({ input, context }) => {
@@ -219,12 +217,10 @@ export const evalRouter = os.router({
       if (!comparison) fail('NOT_FOUND', EVAL_RUN_MISSING_MESSAGE);
       await authorizeEvalAgent(context, comparison.baseRun.agentId, ['eval.read']);
       await authorizeEvalAgent(context, comparison.headRun.agentId, ['eval.read']);
-      if (comparison.baseRun.agentId !== comparison.headRun.agentId) {
+      if (comparison.baseRun.agentId !== comparison.headRun.agentId)
         fail('INVALID_INPUT', '只能对比同一智能体的评估运行');
-      }
-      if (comparison.baseRun.status === 'running' || comparison.headRun.status === 'running') {
+      if (comparison.baseRun.status === 'running' || comparison.headRun.status === 'running')
         fail('EVAL_RUN_IN_PROGRESS', '评估运行尚未结束，无法对比');
-      }
       return {
         baseRun: toEvalRun(comparison.baseRun),
         headRun: toEvalRun(comparison.headRun),

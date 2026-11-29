@@ -9,26 +9,20 @@ import {
   sessionSandboxesRoot,
   WORKSPACE_DIR_MODE,
   WORKSPACE_FILE_MODE,
+  type WorkspaceFiles,
 } from '@agentport/core';
 import { type Database, idPrefixes, schema } from '@agentport/db';
 import { ACTIVE_RUN_STATUSES } from '@agentport/shared';
 import { inArray } from 'drizzle-orm';
 import type { Logger } from 'pino';
 
-export function runWorkspaceDir(workspacesDir: string, slug: string, runId: string): string {
-  return join(workspacesDir, slug, runId);
-}
+export const runWorkspaceDir = (workspacesDir: string, slug: string, runId: string) =>
+  join(workspacesDir, slug, runId);
 
-function isRunWorkspaceName(name: string): boolean {
-  return name.startsWith(`${idPrefixes.run}_`);
-}
-
-export function toHostWorkspacePath(
+export const toHostWorkspacePath = (
   input: { workspacesDir: string; hostWorkspacesDir: string },
   dir: string,
-): string {
-  return join(input.hostWorkspacesDir, relative(input.workspacesDir, dir));
-}
+) => join(input.hostWorkspacesDir, relative(input.workspacesDir, dir));
 
 export async function ensureSessionWorkspace(input: {
   workspacesDir: string;
@@ -78,27 +72,26 @@ export async function ensureSessionWorkspace(input: {
     paths.memoryDir,
     paths.sessionsDir,
     ...(personalDir === undefined ? [] : [join(input.workspacesDir, '_users'), personalDir]),
-  ];
-  for (const { slug, memoryDir } of subAgentMemoryDirs) {
-    dirs.push(
+    ...subAgentMemoryDirs.flatMap(({ slug, memoryDir }) => [
       join(input.workspacesDir, slug),
       memoryDir,
       join(paths.workspaceDir, '.claude'),
       join(paths.workspaceDir, '.claude', 'agent-memory'),
       join(paths.workspaceDir, '.claude', 'agent-memory', slug),
-    );
-  }
+    ]),
+  ];
   for (const dir of dirs) {
     await mkdir(dir, { recursive: true, mode: WORKSPACE_DIR_MODE });
     const info = await lstat(dir);
-    if (!info.isDirectory() || info.isSymbolicLink())
+    if (!info.isDirectory() || info.isSymbolicLink()) {
       throw new Error(`Session path must be a real directory: ${dir}`);
+    }
     await chmod(dir, WORKSPACE_DIR_MODE);
   }
   return { ...paths, subAgentMemoryDirs };
 }
 
-export async function writeRulesDirectory(
+async function writeRulesDirectory(
   rulesDir: string,
   rules: ReadonlyArray<{ slug: string; content: string }>,
 ): Promise<void> {
@@ -111,6 +104,97 @@ export async function writeRulesDirectory(
       mode: WORKSPACE_FILE_MODE,
     });
   }
+}
+
+async function writeNestedWorkspaceFiles(
+  rootDir: string,
+  files: ReadonlyArray<{ path: string; content: string; executable?: boolean }>,
+): Promise<void> {
+  for (const file of files) {
+    const filePath = join(rootDir, file.path);
+    await mkdir(join(filePath, '..'), { mode: WORKSPACE_DIR_MODE, recursive: true });
+    await writeFile(filePath, file.content, {
+      encoding: 'utf8',
+      mode: file.executable ? WORKSPACE_DIR_MODE : WORKSPACE_FILE_MODE,
+    });
+  }
+}
+
+async function writeOptionalNamedFiles(
+  dir: string,
+  items: ReadonlyArray<{ slug: string; content: string }>,
+  ext: string,
+): Promise<void> {
+  await rm(dir, { recursive: true, force: true });
+  if (items.length === 0) return;
+  await mkdir(dir, { mode: WORKSPACE_DIR_MODE, recursive: true });
+  for (const item of items) {
+    await writeFile(join(dir, `${item.slug}${ext}`), item.content, {
+      encoding: 'utf8',
+      mode: WORKSPACE_FILE_MODE,
+    });
+  }
+}
+
+export async function materializeWorkspace(rootDir: string, files: WorkspaceFiles): Promise<void> {
+  const claudeDir = join(rootDir, '.claude');
+  const agentsDir = join(claudeDir, 'agents');
+  const skillsDir = join(claudeDir, 'skills');
+  await rm(agentsDir, { recursive: true, force: true });
+  await mkdir(agentsDir, { mode: WORKSPACE_DIR_MODE, recursive: true });
+  await writeFile(join(rootDir, '.mcp.json'), files.mcpJson, {
+    encoding: 'utf8',
+    mode: WORKSPACE_FILE_MODE,
+  });
+  await Bun.write(join(rootDir, 'CLAUDE.md'), files.claudeMd);
+  for (const subAgent of files.subAgents) {
+    await writeFile(join(agentsDir, `${subAgent.slug}.md`), subAgent.content, {
+      encoding: 'utf8',
+      mode: WORKSPACE_FILE_MODE,
+    });
+  }
+  await rm(skillsDir, { recursive: true, force: true });
+  for (const skill of files.skills) {
+    const target = join(skillsDir, skill.slug);
+    await mkdir(target, { mode: WORKSPACE_DIR_MODE, recursive: true });
+    await writeFile(join(target, 'SKILL.md'), skill.content, {
+      encoding: 'utf8',
+      mode: WORKSPACE_FILE_MODE,
+    });
+    await writeNestedWorkspaceFiles(target, skill.files);
+  }
+  await writeOptionalNamedFiles(join(claudeDir, 'workflows'), files.workflows, '.js');
+  await writeRulesDirectory(join(claudeDir, 'rules'), files.rules);
+  await writeOptionalNamedFiles(join(claudeDir, 'output-styles'), files.outputStyles, '.md');
+  const hooksDir = join(claudeDir, 'hooks');
+  await rm(hooksDir, { recursive: true, force: true });
+  if (files.hookFiles.length > 0) {
+    await mkdir(hooksDir, { mode: WORKSPACE_DIR_MODE, recursive: true });
+    await writeNestedWorkspaceFiles(hooksDir, files.hookFiles);
+  }
+  const pluginsDir = join(claudeDir, 'plugins');
+  await rm(pluginsDir, { recursive: true, force: true });
+  if (files.plugins.length > 0) {
+    await mkdir(pluginsDir, { mode: WORKSPACE_DIR_MODE, recursive: true });
+    for (const plugin of files.plugins) {
+      await writeNestedWorkspaceFiles(join(pluginsDir, plugin.slug), plugin.files);
+    }
+    await chmod(pluginsDir, WORKSPACE_DIR_MODE);
+  }
+  await writeFile(join(claudeDir, 'settings.json'), files.settingsJson, {
+    encoding: 'utf8',
+    mode: WORKSPACE_FILE_MODE,
+  });
+  await chmod(rootDir, WORKSPACE_DIR_MODE);
+  await chmod(claudeDir, WORKSPACE_DIR_MODE);
+  await chmod(join(rootDir, '.mcp.json'), WORKSPACE_FILE_MODE);
+}
+
+async function assertRealDir(path: string, message: string): Promise<boolean> {
+  const info = await lstat(path).catch(() => null);
+  if (info === null) return false;
+  if (!info.isDirectory() || info.isSymbolicLink()) throw new Error(`${message}: ${path}`);
+  return true;
 }
 
 export async function refreshSessionDirectory(
@@ -126,51 +210,42 @@ export async function refreshSessionDirectory(
     if (info.isDirectory()) for (const name of await readdir(path)) await check(join(path, name));
   };
   await check(source);
-  const destination = await lstat(target);
-  if (!destination.isDirectory() || destination.isSymbolicLink())
+  if (!(await assertRealDir(target, 'Session target must be a real directory'))) {
     throw new Error(`Session target must be a real directory: ${target}`);
-
+  }
   const replace = async (from: string, to: string, skip?: string): Promise<void> => {
     for (const name of await readdir(to)) {
-      if (name === skip) continue;
-      await rm(join(to, name), { recursive: true, force: true });
+      if (name !== skip) await rm(join(to, name), { recursive: true, force: true });
     }
     for (const name of await readdir(from)) {
-      if (name === skip) continue;
-      await cp(join(from, name), join(to, name), { recursive: true });
+      if (name !== skip) await cp(join(from, name), join(to, name), { recursive: true });
     }
   };
-
   if (options.preserveMemoryMount !== true) {
     await replace(source, target);
     return;
   }
-
   const sourceClaude = join(source, '.claude');
   const sourceClaudeInfo = await lstat(sourceClaude).catch(() => null);
-  if (sourceClaudeInfo !== null && !sourceClaudeInfo.isDirectory())
+  if (sourceClaudeInfo !== null && !sourceClaudeInfo.isDirectory()) {
     throw new Error(`Session source .claude must be a directory: ${sourceClaude}`);
+  }
   const targetClaude = join(target, '.claude');
-  const targetClaudeInfo = await lstat(targetClaude).catch(() => null);
-  if (
-    targetClaudeInfo !== null &&
-    (!targetClaudeInfo.isDirectory() || targetClaudeInfo.isSymbolicLink())
-  )
-    throw new Error(`Session target .claude must be a real directory: ${targetClaude}`);
-
+  const hasTargetClaude = await assertRealDir(
+    targetClaude,
+    'Session target .claude must be a real directory',
+  );
   await replace(source, target, '.claude');
-
-  if (sourceClaudeInfo === null && targetClaudeInfo === null) return;
-
-  const preservedMemory = join(targetClaude, 'agent-memory');
-  const memoryInfo = await lstat(preservedMemory).catch(() => null);
-  if (memoryInfo !== null && (!memoryInfo.isDirectory() || memoryInfo.isSymbolicLink()))
-    throw new Error(`Session memory mount must be a real directory: ${preservedMemory}`);
+  if (sourceClaudeInfo === null && !hasTargetClaude) return;
+  await assertRealDir(
+    join(targetClaude, 'agent-memory'),
+    'Session memory mount must be a real directory',
+  );
   await mkdir(targetClaude, { recursive: true, mode: WORKSPACE_DIR_MODE });
   if (sourceClaudeInfo === null) {
     for (const name of await readdir(targetClaude)) {
-      if (name === 'agent-memory') continue;
-      await rm(join(targetClaude, name), { recursive: true, force: true });
+      if (name !== 'agent-memory')
+        await rm(join(targetClaude, name), { recursive: true, force: true });
     }
     return;
   }
@@ -197,7 +272,8 @@ export async function sweepStaleWorkspaces(
   for (const agent of agents) {
     if (!agent.isDirectory()) continue;
     for (const run of await readdir(resolve(workspacesDir, agent.name), { withFileTypes: true })) {
-      if (!run.isDirectory() || !isRunWorkspaceName(run.name) || liveIds.has(run.name)) continue;
+      if (!run.isDirectory() || !run.name.startsWith(`${idPrefixes.run}_`) || liveIds.has(run.name))
+        continue;
       await rm(runWorkspaceDir(workspacesDir, agent.name, run.name), {
         recursive: true,
         force: true,

@@ -25,7 +25,7 @@ packages/shared/src/openui/definitions.ts   真实 Zod 契约（唯一手工维�
         │   packages/core/src/generated/openui.spec.json   提交进仓库的 LibrarySpec
         │        │
         │        ▼
-        └─▶ packages/core/src/openui-prompt.ts     只读 spec 生成系统提示词（构建期不调用 web）
+        └─▶ packages/core/src/openui.ts            只读 spec 生成系统提示词（构建期不调用 web）
 ```
 
 - `definitions.ts` 是**每个字段照抄官方源码**的手写 Zod；不是从 JSON Schema 反编译。
@@ -41,9 +41,8 @@ packages/shared/src/openui/definitions.ts   真实 Zod 契约（唯一手工维�
 | `packages/shared/src/openui/definitions.ts` | `zod` | 官方组件的字段顺序/default/枚举/`reactive` 是否变化 |
 | `packages/web/src/openui/library.tsx` | `@openuidev/react-lang` | `defineComponent`/`action`/`reactive` 三个原语签名 |
 | `packages/web/src/openui/components/**` | `@openuidev/react-lang` hooks | `useTriggerAction`、`useStateField`、`useIsStreaming`、`useFormValidation`、`ACTION_STEPS` |
-| `packages/core/src/openui-response.ts` | `@openuidev/lang-core` | `createParser`、`mergeStatements`、`ParseResult.meta` 字段 |
-| `packages/core/src/openui-prompt.ts` | `@openuidev/lang-core` | `generateSystemPrompt({library, promptOptions})` 形状 |
-| `packages/shared/src/openui/segment.ts` | — | 围栏语法 `` ```openui-lang `` 是否变化 |
+| `packages/core/src/openui.ts` | `@openuidev/lang-core` | `createParser`、`mergeStatements`、`ParseResult.meta`、`generateSystemPrompt({library, promptOptions})` |
+| `packages/shared/src/openui/index.ts` | — | 围栏语法 `` ```openui-lang `` 是否变化 |
 
 ## 升级步骤
 
@@ -120,9 +119,9 @@ packages/shared/src/openui/definitions.ts   真实 Zod 契约（唯一手工维�
 
 | 风险 | 现状 | 升级时怎么做 |
 |---|---|---|
-| 解析器会提取**任意**三反引号围栏 | shared 的 `segment.ts` 只按 `openui-lang` 精确分段 | 若官方改为只认该标签，可简化分段器，但先加测试 |
+| 解析器会提取**任意**三反引号围栏 | shared 的 `openui/index.ts` 只按 `openui-lang` 精确分段 | 若官方改为只认该标签，可简化分段器，但先加测试 |
 | 动作事件字段（`formState`/`formName`/`context`） | 依赖渲染器自动附带；shared `protocol.ts` 定义唯一形状 | 检查 `triggerAction` 是否改名或改结构 |
-| `editMode` 合并语义 | core 用官方 `mergeStatements`；root 不可达语句会被移除 | 若语义变化，核对 `packages/core/src/openui-response.ts` 并验证合并行为 |
+| `editMode` 合并语义 | core 用官方 `mergeStatements`；root 不可达语句会被移除 | 若语义变化，核对 `packages/core/src/openui.ts` 并验证合并行为 |
 | `reactive` 字段 | 真实 Zod 里用 `K.reactive(...)` 标记 | 新版若要求新原语，改 `kit.ts` 的接口再改 web 注入 |
 | 渲染器 devtools | react-lang 会自动挂 devtools（jsdelivr），CSP 下失败被包内 catch | 若强制加载，需要在 web 侧关闭 |
 | 生成物提交策略 | spec 提交进 git，构建只读 | 官方示例可能 gitignore；本项目按「可重生成 + check 校验」提交 |

@@ -8,7 +8,6 @@ const NAT64_PREFIX = ipaddr.IPv6.parseCIDR('64:ff9b::/96');
 const DEV_PROXY_V4 = ipaddr.IPv4.parseCIDR('198.18.0.0/15');
 const DEV_PROXY_V6 = ipaddr.IPv6.parseCIDR('2001:2::/48');
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
-
 const stripAddress = (ip: string) => ip.replace(/^\[|\]$/g, '').split('%')[0] ?? '';
 const defaultPort = (protocol: string) =>
   protocol === 'http:' ? '80' : protocol === 'https:' ? '443' : '';
@@ -19,40 +18,41 @@ export function isPrivateAddress(ip: string, allowDevProxy = false): boolean {
   const parsed = ipaddr.process(address);
   if (allowDevProxy && parsed.match(parsed instanceof ipaddr.IPv6 ? DEV_PROXY_V6 : DEV_PROXY_V4))
     return false;
-  if (parsed instanceof ipaddr.IPv6 && parsed.match(NAT64_PREFIX)) {
+  if (parsed instanceof ipaddr.IPv6 && parsed.match(NAT64_PREFIX))
     return ipaddr.fromByteArray(parsed.toByteArray().slice(-4)).range() !== 'unicast';
-  }
   return parsed.range() !== 'unicast';
 }
 
-export function isLoopbackAddress(ip: string): boolean {
+export function isLoopbackAddress(ip: string) {
   const address = stripAddress(ip);
   return isIP(address)
     ? ipaddr.process(address).range() === 'loopback'
     : address.toLowerCase() === 'localhost';
 }
 
+const parseUrlOrNull = (raw: string) => {
+  try {
+    return new URL(raw);
+  } catch {
+    return null;
+  }
+};
+const bareHost = (url: URL) => url.hostname.replace(/^\[|\]$/g, '');
+
 async function assertSafeUrlInternal(
   raw: string,
   nodeEnv: string | undefined,
   allowDevLocal: boolean,
-): Promise<void> {
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    fail('INVALID_URL', '地址格式不合法');
-  }
+) {
+  const url = parseUrlOrNull(raw) ?? fail('INVALID_URL', '地址格式不合法');
   if (url.protocol !== 'http:' && url.protocol !== 'https:')
     fail('INVALID_URL', HTTP_URL_ONLY_MESSAGE);
   if (url.username || url.password) fail('INVALID_URL', URL_CREDENTIALS_MESSAGE);
-  const host = url.hostname.replace(/^\[|\]$/g, '');
+  const host = bareHost(url);
   if (allowDevLocal && nodeEnv === 'development' && LOCAL_HOSTS.has(host.toLowerCase())) return;
-
   let addresses: string[];
-  if (isIP(host)) {
-    addresses = [host];
-  } else {
+  if (isIP(host)) addresses = [host];
+  else {
     try {
       addresses = (await Bun.dns.lookup(host, { backend: 'system' })).map((a) => a.address);
     } catch (err) {
@@ -62,50 +62,37 @@ async function assertSafeUrlInternal(
   if (
     addresses.length === 0 ||
     addresses.some((addr) => isPrivateAddress(addr, nodeEnv === 'development'))
-  ) {
+  )
     fail('INVALID_URL', '该地址解析到内网，生产环境不允许');
-  }
 }
 
-export const assertSafeUrl = (
-  raw: string,
-  nodeEnv: string | undefined = process.env.NODE_ENV,
-): Promise<void> => assertSafeUrlInternal(raw, nodeEnv, true);
+export const assertSafeUrl = (raw: string, nodeEnv: string | undefined = process.env.NODE_ENV) =>
+  assertSafeUrlInternal(raw, nodeEnv, true);
 
-function parseAllowlistEntry(raw: string): { host: string; port: string | null } {
+function parseAllowlistEntry(raw: string) {
   if (raw.includes('://')) {
-    try {
-      const url = new URL(raw);
-      return {
-        host: url.hostname.replace(/^\[|\]$/g, '').toLowerCase(),
-        port: url.port || defaultPort(url.protocol),
-      };
-    } catch {
-      return { host: raw.toLowerCase(), port: null };
-    }
+    const url = parseUrlOrNull(raw);
+    return url
+      ? { host: bareHost(url).toLowerCase(), port: url.port || defaultPort(url.protocol) }
+      : { host: raw.toLowerCase(), port: null };
   }
   const bracketed = /^\[([^\]]+)\](?::(\d+))?$/.exec(raw);
   if (bracketed?.[1]) return { host: bracketed[1].toLowerCase(), port: bracketed[2] ?? null };
   const colon = raw.indexOf(':');
-  if (colon >= 0 && colon === raw.lastIndexOf(':')) {
-    return { host: raw.slice(0, colon).toLowerCase(), port: raw.slice(colon + 1) || null };
-  }
-  return { host: raw.toLowerCase(), port: null };
+  return colon >= 0 && colon === raw.lastIndexOf(':')
+    ? { host: raw.slice(0, colon).toLowerCase(), port: raw.slice(colon + 1) || null }
+    : { host: raw.toLowerCase(), port: null };
 }
 
 export async function assertServerEndpoint(
   raw: string,
   opts: { nodeEnv: string | undefined; allowlist: string; allowDevLocal?: boolean },
-): Promise<void> {
+) {
   const allowDevLocal = opts.allowDevLocal ?? true;
   const nodeEnv = opts.nodeEnv ?? process.env.NODE_ENV;
-  let url: URL;
-  try {
-    url = new URL(raw);
-  } catch {
-    return assertSafeUrlInternal(raw, nodeEnv, allowDevLocal);
-  }
-  const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  const url = parseUrlOrNull(raw);
+  if (!url) return assertSafeUrlInternal(raw, nodeEnv, allowDevLocal);
+  const host = bareHost(url).toLowerCase();
   const port = url.port || defaultPort(url.protocol);
   const allowed = opts.allowlist
     .split(',')

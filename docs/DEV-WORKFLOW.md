@@ -164,7 +164,7 @@
 | 8 包跨包分层边界（`shared` / `contract` / `core` / `db` / `api` / `worker` / `web` / `sandbox` 单向依赖与纯子路径白名单） | 架构 + Lint + CI | `package.json`、`packages/*/package.json` + `scripts/check-project-contract.mjs` → `scripts/contract/`（`bun run lint:contract`） |
 | 文件级、API 模块级与 Worker 子域级循环依赖禁止 | 架构 + Lint + CI | `packages/api/src/modules/`、`packages/worker/src/` + `scripts/check-project-contract.mjs` → `scripts/contract/`（`bun run lint:contract`） |
 | API 内部单向分层（`http`/`lib`/`queue` 不反向依赖 `modules/*`、禁跨模块 `router` 导入、禁散落 `process.env` 与裸 `bodyLimit`） | 架构 + Lint + CI | `packages/api/src/config.ts`、`packages/api/src/http/body-limit.ts` + `scripts/check-project-contract.mjs` → `scripts/contract/`（`bun run lint:contract`） |
-| DB 层禁读 `process.env`（连接与池上限由调用方经 `createDb(url, { max })` 传入） | 架构 + Lint + CI | `packages/db/src/client.ts`、`packages/shared/src/config.ts` + `scripts/check-project-contract.mjs` → `scripts/contract/`（`bun run lint:contract`） |
+| DB 层禁读 `process.env`（连接与池上限由调用方经 `createDb(url, { max })` 传入） | 架构 + Lint + CI | `packages/db/src/client.ts`、`packages/shared/src/sandbox-session.ts` + `scripts/check-project-contract.mjs` → `scripts/contract/`（`bun run lint:contract`） |
 | Worker 单组合根（`createDb` 与 `DockerSandboxProvider` 收口于主入口，独立 CLI 脚本除外） | 架构 + Lint + CI | `packages/worker/src/index.ts` + `scripts/check-project-contract.mjs` → `scripts/contract/`（`bun run lint:contract`） |
 | 多包共享第三方依赖强制走 `workspaces.catalog` 单一版本源 | 架构 + Lint + CI | `package.json` + `scripts/check-project-contract.mjs` → `scripts/contract/`（`bun run lint:contract`） |
 | 请求校验只在 oRPC 契约完成，handler/router 禁 `safeParse` | 架构 + Lint + CI | `packages/api/src/http/orpc.ts` + `scripts/check-project-contract.mjs` → `scripts/contract/`（`bun run lint:contract`） |

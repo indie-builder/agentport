@@ -7,10 +7,12 @@ import {
   type SDKMessage,
   type SDKResultMessage,
   type SDKResultSuccess,
+  type SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { resolveTmpDir } from './tmp.js';
-import { sdkEnv } from './upstream.js';
+import { sdkEnv } from './model-proxy.js';
+
+export const resolveTmpDir = () => (Bun.env.TMPDIR || '/tmp').replace(/\/+$/, '');
 
 type HermeticQueryOverrides = Pick<
   Options,
@@ -73,7 +75,6 @@ export async function runOneShotSdkQuery(opts: {
   opts.signal.addEventListener('abort', onAbort, { once: true });
   if (opts.signal.aborted) controller.abort();
   let messages: AsyncGenerator<SDKMessage, void> | undefined;
-
   try {
     messages = opts.create(controller);
     let failure: string | null = null;
@@ -82,18 +83,14 @@ export async function runOneShotSdkQuery(opts: {
       if (message.type !== 'result') continue;
       sawResult = true;
       opts.onResultFrame?.(message);
-      if (message.subtype !== 'success') {
+      if (message.subtype !== 'success')
         failure = [message.subtype, ...message.errors].filter(Boolean).join(': ');
-      } else if (message.is_error) {
-        failure = `success: ${message.result}`;
-      } else {
-        opts.onSuccessFrame?.(message);
-      }
+      else if (message.is_error) failure = `success: ${message.result}`;
+      else opts.onSuccessFrame?.(message);
     }
     if (opts.signal.aborted || controller.signal.aborted) return { status: 'aborted' };
     if (!sawResult) return { status: 'no_result' };
-    if (failure !== null) return { status: 'failure', message: failure };
-    return { status: 'success' };
+    return failure !== null ? { status: 'failure', message: failure } : { status: 'success' };
   } catch (err) {
     if (opts.signal.aborted || controller.signal.aborted) return { status: 'aborted' };
     throw err;
@@ -126,10 +123,8 @@ function spendOf(result: SDKResultMessage): OneShotSpend {
   };
 }
 
-export type OneShotQueryFn = (params: {
-  prompt: string;
-  options: Options;
-}) => AsyncGenerator<SDKMessage, void>;
+export type OneShotQueryFn<TPrompt extends string | AsyncIterable<SDKUserMessage> = string> =
+  (params: { prompt: TPrompt; options: Options }) => AsyncGenerator<SDKMessage, void>;
 
 export type TimedOneShotResult<T> =
   | { ok: true; data: T; text: string; spend: OneShotSpend | null }
@@ -213,33 +208,21 @@ export async function runTimedStructuredOneShot<T = string>(opts: {
         success = message;
       },
     });
-    if (outcome.status === 'aborted') {
+    if (outcome.status === 'aborted')
       return {
         ok: false,
         reason: timedOut ? 'timeout' : 'aborted',
         message: timedOut ? '请求超时' : 'aborted',
         spend,
       };
-    }
-    if (outcome.status === 'no_result') {
+    if (outcome.status === 'no_result' || (outcome.status === 'success' && success === undefined)) {
       return { ok: false, reason: 'no_result', message: ONE_SHOT_NO_RESULT_MESSAGE, spend };
     }
-    if (outcome.status === 'failure') {
+    if (outcome.status === 'failure')
       return { ok: false, reason: 'failure', message: outcome.message, spend };
-    }
-    if (success === undefined) {
-      return { ok: false, reason: 'no_result', message: ONE_SHOT_NO_RESULT_MESSAGE, spend };
-    }
-    const text = success.result.trim();
-    if (opts.schema === undefined) {
-      return {
-        ok: true,
-        data: text as T,
-        text,
-        spend,
-      };
-    }
-    if (success.structured_output === undefined || success.structured_output === null) {
+    const text = success?.result.trim() ?? '';
+    if (opts.schema === undefined) return { ok: true, data: text as T, text, spend };
+    if (success?.structured_output === undefined || success.structured_output === null) {
       return {
         ok: false,
         reason: 'no_structured_output',
@@ -248,15 +231,14 @@ export async function runTimedStructuredOneShot<T = string>(opts: {
       };
     }
     const parsed = opts.schema.safeParse(success.structured_output);
-    if (!parsed.success) {
+    if (!parsed.success)
       return {
         ok: false,
         reason: 'invalid_schema',
         message: `模型返回的提案不符合结构: ${parsed.error.message}`,
         spend,
       };
-    }
-    return { ok: true, data: parsed.data, text: success.result.trim(), spend };
+    return { ok: true, data: parsed.data, text, spend };
   } catch (err) {
     return { ok: false, reason: 'error', message: errorText(err), spend };
   } finally {

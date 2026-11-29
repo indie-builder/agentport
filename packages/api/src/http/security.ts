@@ -31,15 +31,15 @@ export function createSecurity(context: AppContext) {
       limiter = rateLimiter<HttpEnv>({
         windowMs: 60_000,
         limit: max,
-        keyGenerator: (c) => c.get('context').remoteAddress,
+        keyGenerator: (ctx) => ctx.get('context').remoteAddress,
         store: new RedisStore({
           prefix: `http:rl:${key}:`,
           client: {
             scriptLoad: (script) => redis.send('SCRIPT', ['LOAD', script]),
             evalsha: (sha, keys, args) =>
               redis.send('EVALSHA', [sha, String(keys.length), ...keys, ...args.map(String)]),
-            decr: (key) => redis.decr(key),
-            del: (key) => redis.del(key),
+            decr: (k) => redis.decr(k),
+            del: (k) => redis.del(k),
           },
         }),
         handler: () => {
@@ -61,14 +61,12 @@ export function createSecurity(context: AppContext) {
     }
   }
 
-  const apiLimit: MiddlewareHandler<HttpEnv> = async (c, next) => {
-    await limit(c, 600, 'global');
-    await next();
-  };
-
   return {
     limit,
-    apiLimit,
+    apiLimit: (async (c, next) => {
+      await limit(c, 600, 'global');
+      await next();
+    }) as MiddlewareHandler<HttpEnv>,
     middleware: [
       secureHeaders({
         contentSecurityPolicy: {

@@ -1,5 +1,5 @@
-import { TERMINAL_RUN_STATUSES, utcMonthStart } from '@agentport/shared';
-import { and, eq, gte, inArray, isNull, lt, or, sql } from 'drizzle-orm';
+import { FINISHED_RUN_STATUSES, TERMINAL_RUN_STATUSES, utcMonthStart } from '@agentport/shared';
+import { and, count, eq, gte, inArray, isNull, lt, or, sql } from 'drizzle-orm';
 import type { Database, DbHandle } from '../client.js';
 import { newId } from '../id.js';
 import {
@@ -10,20 +10,16 @@ import {
   policyApprovals,
   providerRequestLogs,
 } from '../schema.js';
-import { firstOrNull, getById, insertOne } from './crud.js';
-import { defined, definedPatch } from './query-helpers.js';
+import { defined, getById, insertNew, lockWhere, touchPatch, updateById } from './crud.js';
 
 export type ModelProviderRow = typeof modelProviders.$inferSelect;
-type ProviderRequestLogRow = typeof providerRequestLogs.$inferSelect;
-
 export interface ProviderUsage {
   requests: number;
   costUsd: number;
   inputTokens: number;
   outputTokens: number;
 }
-
-export interface ModelProviderWrite {
+interface ModelProviderWrite {
   name: string;
   protocol: ModelProviderRow['protocol'];
   baseUrl: string;
@@ -34,13 +30,12 @@ export interface ModelProviderWrite {
   monthlyBudgetUsd: number | null;
   alertRatio: number;
 }
-
 export interface ProviderRequestRecord {
   providerId: string;
   runId?: string | null;
   model?: string | null;
   statusCode?: number | null;
-  errorKind?: ProviderRequestLogRow['errorKind'];
+  errorKind?: (typeof providerRequestLogs.$inferSelect)['errorKind'];
   durationMs: number;
   logOnly?: boolean;
   upstreamRequestId?: string | null;
@@ -49,12 +44,10 @@ export interface ProviderRequestRecord {
 }
 
 const emptyUsage: ProviderUsage = { requests: 0, costUsd: 0, inputTokens: 0, outputTokens: 0 };
-
-function providerAttribution() {
-  return sql<
+const providerAttribution = () =>
+  sql<
     string | null
   >`coalesce(${agentRuns.servedProviderId}, case when ${agentRuns.status} = 'succeeded' or ${agentRuns.providerFailovers} > 0 then null else ${agentRuns.providerId} end)`;
-}
 
 export function providerUsageByPeriod(db: DbHandle, start: Date, end: Date) {
   const successes = db
@@ -116,110 +109,75 @@ export async function listModelProviders(db: DbHandle) {
   return rows.map((row) => ({ ...row, usage: usageByProvider.get(row.id) ?? emptyUsage }));
 }
 
-export async function listHistoricalProviderDestinations(
+export const listHistoricalProviderDestinations = (
   db: DbHandle,
   conversationId: string,
   runId: string,
-) {
-  return db.execute<{ destination: string | null }>(sql`
+) =>
+  db.execute<{ destination: string | null }>(sql`
     with recursive history as (
-      select id, parent_id, branch_of_message_id, provider_destination, null::timestamptz as cutoff
-      from ${conversations} where id = ${conversationId}
+      select id, parent_id, branch_of_message_id, provider_destination, null::timestamptz as cutoff from ${conversations} where id = ${conversationId}
       union all
-      select parent.id, parent.parent_id, parent.branch_of_message_id, parent.provider_destination,
-        least(history.cutoff, branch.created_at)
-      from history
-      join ${conversations} parent on parent.id = history.parent_id
-      join ${messages} branch on branch.id = history.branch_of_message_id
+      select parent.id, parent.parent_id, parent.branch_of_message_id, parent.provider_destination, least(history.cutoff, branch.created_at)
+      from history join ${conversations} parent on parent.id = history.parent_id join ${messages} branch on branch.id = history.branch_of_message_id
     )
-    select ${policyApprovals.destination} as destination
-    from history
-    join ${agentRuns} on ${agentRuns.conversationId} = history.id
-    join ${policyApprovals} on ${policyApprovals.runId} = ${agentRuns.id}
-    where ${agentRuns.id} <> ${runId}
-      and ${policyApprovals.status} = 'approved'
-      and ${policyApprovals.consumedAt} is not null
-      and (history.cutoff is null or ${agentRuns.createdAt} <= history.cutoff)
+    select ${policyApprovals.destination} as destination from history
+    join ${agentRuns} on ${agentRuns.conversationId} = history.id join ${policyApprovals} on ${policyApprovals.runId} = ${agentRuns.id}
+    where ${agentRuns.id} <> ${runId} and ${policyApprovals.status} = 'approved' and ${policyApprovals.consumedAt} is not null and (history.cutoff is null or ${agentRuns.createdAt} <= history.cutoff)
     union
-    select null from history
-    where provider_destination is null and branch_of_message_id is not null and history.parent_id is not null and not exists (
-      select 1 from ${messages} branch
-      where branch.id = history.branch_of_message_id and branch.conversation_id = history.parent_id
-    )
+    select null from history where provider_destination is null and branch_of_message_id is not null and history.parent_id is not null
+      and not exists (select 1 from ${messages} branch where branch.id = history.branch_of_message_id and branch.conversation_id = history.parent_id)
     limit 2
   `);
-}
 
-export function getModelProvider(db: DbHandle, id: string) {
-  return getById(db, modelProviders, id);
-}
+export const getModelProvider = (db: DbHandle, id: string) => getById(db, modelProviders, id);
 
-export async function createModelProvider(db: Database, input: ModelProviderWrite) {
-  const rows = await db
-    .insert(modelProviders)
-    .values({
-      ...input,
-      id: newId('modelProvider'),
-      monthlyBudgetUsd: input.monthlyBudgetUsd === null ? null : String(input.monthlyBudgetUsd),
-      alertRatio: String(input.alertRatio),
-    })
-    .returning();
-  return insertOne(rows, 'model provider');
-}
-
-export async function updateModelProvider(
-  db: Database,
-  id: string,
-  patch: Partial<ModelProviderWrite>,
-) {
-  const { monthlyBudgetUsd, alertRatio, ...rest } = patch;
-  const set = definedPatch({
-    ...rest,
-    monthlyBudgetUsd: defined(monthlyBudgetUsd, (v) => (v === null ? null : String(v))),
-    alertRatio: defined(alertRatio, String),
+export const createModelProvider = (db: Database, input: ModelProviderWrite) =>
+  insertNew(db, modelProviders, 'modelProvider', {
+    ...input,
+    monthlyBudgetUsd: input.monthlyBudgetUsd === null ? null : String(input.monthlyBudgetUsd),
+    alertRatio: String(input.alertRatio),
   });
-  const rows = await db
-    .update(modelProviders)
-    .set({ ...set, updatedAt: new Date() })
-    .where(eq(modelProviders.id, id))
-    .returning();
-  return firstOrNull(rows);
+
+export function updateModelProvider(db: Database, id: string, patch: Partial<ModelProviderWrite>) {
+  const { monthlyBudgetUsd, alertRatio, ...rest } = patch;
+  return updateById(
+    db,
+    modelProviders,
+    id,
+    touchPatch({
+      ...rest,
+      monthlyBudgetUsd: defined(monthlyBudgetUsd, (v) => (v === null ? null : String(v))),
+      alertRatio: defined(alertRatio, String),
+    }),
+  );
 }
 
-export async function deleteModelProvider(
+export function deleteModelProvider(
   db: Database,
   id: string,
 ): Promise<'deleted' | 'not_found' | 'in_use'> {
   return db.transaction(async (tx) => {
-    const [provider] = await tx
-      .select({ id: modelProviders.id })
-      .from(modelProviders)
-      .where(eq(modelProviders.id, id))
-      .for('update');
-    if (!provider) return 'not_found';
-
+    if (!(await lockWhere(tx, modelProviders, eq(modelProviders.id, id)))) return 'not_found';
     const destinationPrefix = `provider:${id}:`;
     const [reference] = await tx.execute(sql`
-      select 1
-      where exists (select 1 from ${providerRequestLogs} where ${providerRequestLogs.providerId} = ${id})
+      select 1 where exists (select 1 from ${providerRequestLogs} where ${providerRequestLogs.providerId} = ${id})
         or exists (select 1 from ${agentRuns} where ${agentRuns.providerId} = ${id} or ${agentRuns.servedProviderId} = ${id})
         or exists (select 1 from ${policyApprovals} where starts_with(${policyApprovals.destination}, ${destinationPrefix}))
         or exists (select 1 from ${conversations} where starts_with(${conversations.providerDestination}, ${destinationPrefix}))
     `);
     if (reference) return 'in_use';
-
     await tx.delete(modelProviders).where(eq(modelProviders.id, id));
     return 'deleted';
   });
 }
 
-export function listEnabledModelProviders(db: DbHandle) {
-  return db
+export const listEnabledModelProviders = (db: DbHandle) =>
+  db
     .select()
     .from(modelProviders)
     .where(eq(modelProviders.enabled, true))
     .orderBy(modelProviders.priority, modelProviders.id);
-}
 
 export async function markRunServedProvider(db: DbHandle, runId: string, providerId: string) {
   await db.update(agentRuns).set({ servedProviderId: providerId }).where(eq(agentRuns.id, runId));
@@ -270,7 +228,7 @@ export async function selectProviderForModel(
   db: DbHandle,
   model: string | null,
   options: { allowExhausted?: boolean } = {},
-): Promise<string | null> {
+) {
   if (model === null) return null;
   const now = new Date();
   const usage = providerUsageByPeriod(db, utcMonthStart(now), now).as('provider_usage');
@@ -295,7 +253,7 @@ export async function selectProviderForModel(
   return row?.id ?? null;
 }
 
-export async function pruneProviderRequestLogs(db: Database, before: Date): Promise<number> {
+export async function pruneProviderRequestLogs(db: Database, before: Date) {
   const rows = await db
     .delete(providerRequestLogs)
     .where(
@@ -304,30 +262,16 @@ export async function pruneProviderRequestLogs(db: Database, before: Date): Prom
         or(
           isNull(providerRequestLogs.runId),
           sql`not exists (select 1 from ${agentRuns} where ${agentRuns.id} = ${providerRequestLogs.runId})`,
-          sql`exists (
-            select 1 from ${agentRuns}
-            where ${agentRuns.id} = ${providerRequestLogs.runId}
-              and ${inArray(agentRuns.status, [...TERMINAL_RUN_STATUSES])}
-              and coalesce(${agentRuns.endedAt}, ${agentRuns.startedAt}) < ${before}
-          )`,
+          sql`exists (select 1 from ${agentRuns} where ${agentRuns.id} = ${providerRequestLogs.runId} and ${inArray(agentRuns.status, [...TERMINAL_RUN_STATUSES])} and coalesce(${agentRuns.endedAt}, ${agentRuns.startedAt}) < ${before})`,
         ),
-        sql`not exists (
-          select 1 from ${agentRuns}
-          where ${agentRuns.id} = ${providerRequestLogs.runId}
-            and ${agentRuns.startedAt} >= date_trunc('month', now(), 'UTC')
-            and (${agentRuns.providerId} is not null or ${agentRuns.servedProviderId} is not null)
-        )`,
+        sql`not exists (select 1 from ${agentRuns} where ${agentRuns.id} = ${providerRequestLogs.runId} and ${agentRuns.startedAt} >= date_trunc('month', now(), 'UTC') and (${agentRuns.providerId} is not null or ${agentRuns.servedProviderId} is not null))`,
       ),
     )
     .returning({ id: providerRequestLogs.id });
   return rows.length;
 }
 
-export async function providerUsageForModel(
-  db: DbHandle,
-  providerId: string,
-  monthStartAt: Date,
-): Promise<ProviderUsage> {
+export async function providerUsageForModel(db: DbHandle, providerId: string, monthStartAt: Date) {
   const usage = providerUsageByPeriod(db, monthStartAt, new Date()).as('provider_usage');
   const [row] = await db
     .select({
@@ -340,3 +284,79 @@ export async function providerUsageForModel(
     .where(eq(usage.providerId, providerId));
   return row ?? emptyUsage;
 }
+
+export const observability = {
+  async runWindowStats(db: DbHandle, since: Date) {
+    const finished = inArray(agentRuns.status, [...FINISHED_RUN_STATUSES]);
+    const [row] = await db
+      .select({
+        total: sql<number>`count(*)::int`,
+        finished: sql<number>`count(*) filter (where ${finished})::int`,
+        succeeded: sql<number>`count(*) filter (where ${agentRuns.status} = 'succeeded')::int`,
+        failed: sql<number>`count(*) filter (where ${agentRuns.status} = 'failed')::int`,
+        timeout: sql<number>`count(*) filter (where ${agentRuns.status} = 'timeout')::int`,
+        cancelled: sql<number>`count(*) filter (where ${agentRuns.status} = 'cancelled')::int`,
+        running: sql<number>`count(*) filter (where ${agentRuns.status} = 'running')::int`,
+        p50LatencyMs: sql<
+          number | null
+        >`percentile_cont(0.5) within group (order by ${agentRuns.latencyMs}) filter (where ${finished})`,
+        p95LatencyMs: sql<
+          number | null
+        >`percentile_cont(0.95) within group (order by ${agentRuns.latencyMs}) filter (where ${finished})`,
+        p99LatencyMs: sql<
+          number | null
+        >`percentile_cont(0.99) within group (order by ${agentRuns.latencyMs}) filter (where ${finished})`,
+        latencySamples: sql<number>`count(${agentRuns.latencyMs}) filter (where ${finished})::int`,
+        costUsd: sql<number>`coalesce(sum(${agentRuns.costUsd}), 0)::float`,
+        inputTokens: sql<number>`coalesce(sum(${agentRuns.inputTokens}), 0)::float`,
+        outputTokens: sql<number>`coalesce(sum(${agentRuns.outputTokens}), 0)::float`,
+      })
+      .from(agentRuns)
+      .where(sql`coalesce(${agentRuns.startedAt}, ${agentRuns.createdAt}) >= ${since}`);
+    return (
+      row ?? {
+        total: 0,
+        finished: 0,
+        succeeded: 0,
+        failed: 0,
+        timeout: 0,
+        cancelled: 0,
+        running: 0,
+        p50LatencyMs: null,
+        p95LatencyMs: null,
+        p99LatencyMs: null,
+        latencySamples: 0,
+        costUsd: 0,
+        inputTokens: 0,
+        outputTokens: 0,
+      }
+    );
+  },
+  async providerWindowStats(db: DbHandle, since: Date) {
+    const [logRows, usageRows] = await Promise.all([
+      db
+        .select({
+          providerId: providerRequestLogs.providerId,
+          requests: count(),
+          errors: sql<number>`count(*) filter (where ${providerRequestLogs.statusCode} >= 400 or ${providerRequestLogs.errorKind} is not null)::int`,
+        })
+        .from(providerRequestLogs)
+        .where(gte(providerRequestLogs.createdAt, since))
+        .groupBy(providerRequestLogs.providerId),
+      providerUsageByPeriod(db, since, new Date()),
+    ]);
+    const logsByProvider = new Map(logRows.map((r) => [r.providerId, r]));
+    const usageByProvider = new Map(
+      usageRows.map(({ providerId, costUsd }) => [providerId, costUsd]),
+    );
+    return [...new Set([...logsByProvider.keys(), ...usageByProvider.keys()])].map((providerId) => {
+      const logs = logsByProvider.get(providerId);
+      return {
+        providerId,
+        requests: logs?.requests ?? 0,
+        errors: logs?.errors ?? 0,
+        costUsd: usageByProvider.get(providerId) ?? 0,
+      };
+    });
+  },
+};

@@ -2,8 +2,7 @@ import { securityContract } from '@agentport/contract/security';
 import { fail } from '@agentport/core';
 import { repo } from '@agentport/db';
 import { implement } from '@orpc/server';
-import { requireUser } from '../../http/access.js';
-import { domainAudit } from '../../http/audit.js';
+import { auditOk, domainAudit, requireUser } from '../../http/access.js';
 import { actorOf, type RequestContext } from '../../http/context.js';
 import { cursorOption } from '../../http/pagination.js';
 import { mapCursorPage, serializeDates } from '../../http/route-helpers.js';
@@ -11,15 +10,12 @@ import { mapCursorPage, serializeDates } from '../../http/route-helpers.js';
 const security = repo.security;
 const toolPolicies = repo.toolApprovalPolicies;
 const os = implement(securityContract).$context<RequestContext>();
-
 const audit = domainAudit('security');
 const CONTENT_POLICY_NOT_FOUND = '内容策略不存在';
 const TOOL_POLICY_NOT_FOUND = '审批策略不存在';
 
-type ToolPolicyRow = repo.toolApprovalPolicies.ToolApprovalPolicyRow;
-
-function serializeToolPolicy(row: ToolPolicyRow): string {
-  return JSON.stringify({
+const serializeToolPolicy = (row: repo.toolApprovalPolicies.ToolApprovalPolicyRow) =>
+  JSON.stringify({
     id: row.id,
     serverId: row.serverId,
     agentId: row.agentId,
@@ -30,41 +26,36 @@ function serializeToolPolicy(row: ToolPolicyRow): string {
     enabled: row.enabled,
     version: row.version,
   });
-}
 
 async function validateToolPolicySelectors(
   context: RequestContext,
-  selectors: {
+  s: {
     serverId: string | null;
     toolId: string | null;
     agentId: string | null;
     role: string | null;
   },
-): Promise<void> {
-  if (selectors.serverId !== null) {
-    const server = await repo.servers.getServer(context.db, selectors.serverId);
-    if (server === null || server.kind !== 'generated') {
+) {
+  if (s.serverId !== null) {
+    const server = await repo.servers.getServer(context.db, s.serverId);
+    if (server?.kind !== 'generated')
       fail('INVALID_INPUT', '审批策略只能绑定生成的连接器', { path: '/body/serverId' });
-    }
   }
-  if (selectors.toolId !== null) {
-    if (selectors.serverId === null) {
+  if (s.toolId !== null) {
+    if (s.serverId === null)
       fail('INVALID_INPUT', '指定工具时必须同时指定连接器', { path: '/body/toolId' });
-    }
-    const tool = await repo.servers.getApiTool(context.db, selectors.toolId);
-    if (tool === null || tool.serverId !== selectors.serverId) {
+    const tool = await repo.servers.getApiTool(context.db, s.toolId);
+    if (tool?.serverId !== s.serverId)
       fail('INVALID_INPUT', '工具不属于该连接器', { path: '/body/toolId' });
-    }
   }
-  if (selectors.agentId !== null) {
-    const agent = await repo.agents.getAgent(context.db, selectors.agentId);
-    if (agent === null) fail('INVALID_INPUT', '专家不存在', { path: '/body/agentId' });
+  if (s.agentId !== null && !(await repo.agents.getAgent(context.db, s.agentId))) {
+    fail('INVALID_INPUT', '专家不存在', { path: '/body/agentId' });
   }
-  if (selectors.role?.startsWith('platform:')) {
-    const roleId = selectors.role.slice('platform:'.length);
-    if (!(await repo.access.roleExists(context.db, roleId))) {
-      fail('INVALID_INPUT', '角色不存在', { path: '/body/role' });
-    }
+  if (
+    s.role?.startsWith('platform:') &&
+    !(await repo.access.roleExists(context.db, s.role.slice(9)))
+  ) {
+    fail('INVALID_INPUT', '角色不存在', { path: '/body/role' });
   }
 }
 
@@ -97,37 +88,35 @@ export const securityRouter = os.router({
       return serializeDates(row);
     }),
     remove: os.policies.remove.handler(async ({ input, context }) => {
-      const removed = await security.deleteContentPolicy(context.db, input.params.id);
-      if (!removed) fail('NOT_FOUND', CONTENT_POLICY_NOT_FOUND);
+      if (!(await security.deleteContentPolicy(context.db, input.params.id)))
+        fail('NOT_FOUND', CONTENT_POLICY_NOT_FOUND);
       await audit(context, 'policy.deleted', input.params.id);
     }),
   },
   events: {
-    list: os.events.list.handler(async ({ input, context }) => {
-      const query = input.query;
-      return mapCursorPage(
+    list: os.events.list.handler(async ({ input: { query: q }, context }) =>
+      mapCursorPage(
         await security.listPolicyEvents(context.db, {
-          limit: query.limit,
-          ...cursorOption(query.cursor),
-          ...(query.sourceKind === undefined ? {} : { sourceKind: query.sourceKind }),
-          ...(query.action === undefined ? {} : { action: query.action }),
+          limit: q.limit,
+          ...cursorOption(q.cursor),
+          ...(q.sourceKind === undefined ? {} : { sourceKind: q.sourceKind }),
+          ...(q.action === undefined ? {} : { action: q.action }),
         }),
         serializeDates,
-      );
-    }),
+      ),
+    ),
   },
   approvals: {
-    list: os.approvals.list.handler(async ({ input, context }) => {
-      const query = input.query;
-      return mapCursorPage(
+    list: os.approvals.list.handler(async ({ input: { query: q }, context }) =>
+      mapCursorPage(
         await security.listPolicyApprovals(context.db, {
-          status: query.status,
-          limit: query.limit,
-          ...cursorOption(query.cursor),
+          status: q.status,
+          limit: q.limit,
+          ...cursorOption(q.cursor),
         }),
         serializeDates,
-      );
-    }),
+      ),
+    ),
     decide: os.approvals.decide.handler(async ({ input, context }) => {
       const principal = requireUser(context);
       const row = await context.db.transaction(async (tx) => {
@@ -161,17 +150,16 @@ export const securityRouter = os.router({
     }),
   },
   violations: {
-    list: os.violations.list.handler(async ({ input, context }) => {
-      const query = input.query;
-      return mapCursorPage(
+    list: os.violations.list.handler(async ({ input: { query: q }, context }) =>
+      mapCursorPage(
         await security.listViolationCases(context.db, {
-          limit: query.limit,
-          ...cursorOption(query.cursor),
-          ...(query.status === undefined ? {} : { status: query.status }),
+          limit: q.limit,
+          ...cursorOption(q.cursor),
+          ...(q.status === undefined ? {} : { status: q.status }),
         }),
         serializeDates,
-      );
-    }),
+      ),
+    ),
     update: os.violations.update.handler(async ({ input, context }) => {
       const row = await security.updateViolationCase(context.db, input.params.id, input.body);
       if (row === null) fail('NOT_FOUND', '违规工单不存在');
@@ -184,61 +172,47 @@ export const securityRouter = os.router({
       (await toolPolicies.listToolApprovalPolicies(context.db)).map(serializeDates),
     ),
     create: os.toolPolicies.create.handler(async ({ input, context }) => {
-      const actor = requireUser(context).businessId;
       await validateToolPolicySelectors(context, input.body);
-      const row = await toolPolicies.create(context.db, input.body, actor);
-      await repo.audit.writeAudit(context.db, context.log, {
-        actor: actorOf(context),
-        action: 'security.tool_policy.created',
-        target: row.id,
+      const row = await toolPolicies.create(
+        context.db,
+        input.body,
+        requireUser(context).businessId,
+      );
+      await auditOk(context, 'security.tool_policy.created', row.id, undefined, {
         detail: { policyId: row.id, to: serializeToolPolicy(row) },
-        status: 'ok',
-        requestId: context.requestId,
       });
       return serializeDates(row);
     }),
     update: os.toolPolicies.update.handler(async ({ input, context }) => {
-      const actor = requireUser(context).businessId;
       const patch = input.body;
       const result = await toolPolicies.update(
         context.db,
         input.params.id,
         patch,
-        actor,
-        async (current) => {
-          await validateToolPolicySelectors(context, {
-            serverId: patch.serverId !== undefined ? patch.serverId : current.serverId,
-            toolId: patch.toolId !== undefined ? patch.toolId : current.toolId,
-            agentId: patch.agentId !== undefined ? patch.agentId : current.agentId,
-            role: patch.role !== undefined ? patch.role : current.role,
-          });
-        },
+        requireUser(context).businessId,
+        (cur) =>
+          validateToolPolicySelectors(context, {
+            serverId: patch.serverId !== undefined ? patch.serverId : cur.serverId,
+            toolId: patch.toolId !== undefined ? patch.toolId : cur.toolId,
+            agentId: patch.agentId !== undefined ? patch.agentId : cur.agentId,
+            role: patch.role !== undefined ? patch.role : cur.role,
+          }),
       );
       if (result === null) fail('NOT_FOUND', TOOL_POLICY_NOT_FOUND);
-      await repo.audit.writeAudit(context.db, context.log, {
-        actor: actorOf(context),
-        action: 'security.tool_policy.updated',
-        target: result.updated.id,
+      await auditOk(context, 'security.tool_policy.updated', result.updated.id, undefined, {
         detail: {
           policyId: result.updated.id,
           from: serializeToolPolicy(result.previous),
           to: serializeToolPolicy(result.updated),
         },
-        status: 'ok',
-        requestId: context.requestId,
       });
       return serializeDates(result.updated);
     }),
     remove: os.toolPolicies.remove.handler(async ({ input, context }) => {
       const row = await toolPolicies.delete(context.db, input.params.id);
       if (row === null) fail('NOT_FOUND', TOOL_POLICY_NOT_FOUND);
-      await repo.audit.writeAudit(context.db, context.log, {
-        actor: actorOf(context),
-        action: 'security.tool_policy.deleted',
-        target: row.id,
+      await auditOk(context, 'security.tool_policy.deleted', row.id, undefined, {
         detail: { policyId: row.id, from: serializeToolPolicy(row), to: null },
-        status: 'ok',
-        requestId: context.requestId,
       });
     }),
   },

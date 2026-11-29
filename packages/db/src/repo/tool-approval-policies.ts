@@ -6,12 +6,10 @@ import type {
 import { and, asc, eq, isNull, or, sql } from 'drizzle-orm';
 import type { PgColumn } from 'drizzle-orm/pg-core';
 import type { Database, DbHandle } from '../client.js';
-import { newId } from '../id.js';
 import { toolApprovalPolicies } from '../schema.js';
-import { firstOrNull, insertOne } from './crud.js';
+import { firstOrNull, insertNew, lockById, updateOne } from './crud.js';
 
 export type ToolApprovalPolicyRow = typeof toolApprovalPolicies.$inferSelect;
-
 export interface ToolLookup {
   serverId: string;
   agentId: string | null;
@@ -20,11 +18,10 @@ export interface ToolLookup {
   pathTemplate: string;
 }
 
-function nullableOrEq<T>(column: PgColumn, value: T | null) {
-  return value === null ? isNull(column) : or(isNull(column), eq(column, value));
-}
+const nullableOrEq = <T>(column: PgColumn, value: T | null) =>
+  value === null ? isNull(column) : or(isNull(column), eq(column, value));
 
-function listEnabledPolicies(
+const listEnabledPolicies = (
   db: DbHandle,
   input: {
     serverId: string;
@@ -33,8 +30,8 @@ function listEnabledPolicies(
     method: ToolApprovalMethod | null;
     pathTemplate: string | null;
   },
-) {
-  return db
+) =>
+  db
     .select()
     .from(toolApprovalPolicies)
     .where(
@@ -48,83 +45,51 @@ function listEnabledPolicies(
       ),
     )
     .orderBy(asc(toolApprovalPolicies.id));
-}
 
-export async function listToolApprovalPolicies(db: Database) {
-  return db
+export const listToolApprovalPolicies = (db: Database) =>
+  db
     .select()
     .from(toolApprovalPolicies)
     .orderBy(asc(toolApprovalPolicies.createdAt), asc(toolApprovalPolicies.id));
-}
 
-export function listEnabledForTool(db: DbHandle, input: ToolLookup) {
-  return listEnabledPolicies(db, input);
-}
+export const listEnabledForTool = (db: DbHandle, input: ToolLookup) =>
+  listEnabledPolicies(db, input);
 
-export function listEnabledForServer(
+export const listEnabledForServer = (
   db: DbHandle,
   input: { serverId: string; agentId: string | null },
-) {
-  return listEnabledPolicies(db, {
+) => listEnabledPolicies(db, { ...input, toolId: null, method: null, pathTemplate: null });
+
+export const create = (db: Database, input: ToolApprovalPolicyCreate, actor: string) =>
+  insertNew(db, toolApprovalPolicies, 'toolApprovalPolicy', {
     ...input,
-    toolId: null,
-    method: null,
-    pathTemplate: null,
+    createdBy: actor,
+    updatedBy: actor,
   });
-}
 
-export async function create(db: Database, input: ToolApprovalPolicyCreate, actor: string) {
-  return insertOne(
-    await db
-      .insert(toolApprovalPolicies)
-      .values({
-        id: newId('toolApprovalPolicy'),
-        ...input,
-        createdBy: actor,
-        updatedBy: actor,
-      })
-      .returning(),
-    'tool approval policy',
-  );
-}
-
-export async function update(
+export const update = (
   db: Database,
   id: string,
   patch: ToolApprovalPolicyUpdate,
   actor: string,
   validate?: (current: ToolApprovalPolicyRow) => Promise<void>,
-) {
-  return db.transaction(async (tx) => {
-    const previous = firstOrNull(
-      await tx
-        .select()
-        .from(toolApprovalPolicies)
-        .where(eq(toolApprovalPolicies.id, id))
-        .for('update'),
-    );
+) =>
+  db.transaction(async (tx) => {
+    const previous = await lockById(tx, toolApprovalPolicies, id);
     if (previous === null) return null;
     await validate?.(previous);
-    const updated = firstOrNull(
-      await tx
-        .update(toolApprovalPolicies)
-        .set({
-          ...patch,
-          updatedBy: actor,
-          version: sql`${toolApprovalPolicies.version} + 1`,
-          updatedAt: new Date(),
-        })
-        .where(eq(toolApprovalPolicies.id, id))
-        .returning(),
-    );
+    const updated = await updateOne(tx, toolApprovalPolicies, eq(toolApprovalPolicies.id, id), {
+      ...patch,
+      updatedBy: actor,
+      version: sql`${toolApprovalPolicies.version} + 1`,
+      updatedAt: new Date(),
+    });
     return updated === null ? null : { previous, updated };
   });
-}
 
-async function deleteToolApprovalPolicy(db: Database, id: string) {
-  return firstOrNull(
+const deleteToolApprovalPolicy = async (db: Database, id: string) =>
+  firstOrNull(
     await db.delete(toolApprovalPolicies).where(eq(toolApprovalPolicies.id, id)).returning(),
   );
-}
 
 export { deleteToolApprovalPolicy as delete };

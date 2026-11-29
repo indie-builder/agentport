@@ -1,12 +1,16 @@
 import * as s from '@agentport/shared';
 import { z } from 'zod';
-import { reqId, scope } from './base.js';
+import { o, reqId, scope } from './base.js';
 
 const gov = scope({ prefix: '/governance' });
 const read = gov.access('governance.read');
 const manage = gov.access('governance.manage');
-const resourceQuery = z.object({ resourceKind: s.resourceKindSchema, resourceId: reqId });
-const businessParams = z.object({ businessId: s.businessIdSchema });
+const resourceQuery = o({ resourceKind: s.resourceKindSchema, resourceId: reqId });
+const businessParams = o({ businessId: s.businessIdSchema });
+const costQ = o({
+  days: z.coerce.number().int().min(1).max(365).default(30),
+  groupBy: s.costGroupBySchema.default('user'),
+});
 
 export const governanceContract = {
   departments: {
@@ -62,12 +66,7 @@ export const governanceContract = {
       body: s.handoverTransferInputSchema,
     }),
   },
-  costSummary: read.get('/cost-summary', s.costSummarySchema, {
-    query: z.object({
-      days: z.coerce.number().int().min(1).max(365).default(30),
-      groupBy: s.costGroupBySchema.default('user'),
-    }),
-  }),
+  costSummary: read.get('/cost-summary', s.costSummarySchema, { query: costQ }),
   alerts: {
     get: read.get('/alerts', s.alertSettingsSchema),
     update: manage.put('/alerts', s.alertSettingsSchema, { body: s.alertSettingsSchema }),

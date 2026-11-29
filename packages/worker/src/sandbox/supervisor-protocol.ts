@@ -22,9 +22,7 @@ import {
   USER_CONTAINER_DIR,
 } from '@agentport/shared';
 import type { Logger } from 'pino';
-import { readChunks } from './docker-cli.js';
-import type { Sandbox, SandboxProvider } from './provider.js';
-import { SandboxCleanupError } from './provider.js';
+import { readChunks, type Sandbox, SandboxCleanupError, type SandboxProvider } from './provider.js';
 
 export type RuntimeEnvironmentResolver = (
   environmentId: string | null,
@@ -75,31 +73,20 @@ export interface SessionSandboxesOptions {
 
 export const CANCEL_GRACE_MS = SUPERVISOR_CANCEL_GRACE_MS + 2_000;
 
-export function abortError(): Error {
-  const error = new Error('session sandbox acquire aborted');
-  error.name = 'AbortError';
-  return error;
-}
-
-export function toError(err: unknown): Error {
-  return err instanceof Error ? err : new Error(String(err));
-}
-
-export function cleanupFailure(
-  sandboxId: string,
-  reason: string,
-  cause: unknown,
-): SandboxCleanupError {
-  return new SandboxCleanupError(
+export const abortError = () =>
+  Object.assign(new Error('session sandbox acquire aborted'), { name: 'AbortError' });
+export const toError = (err: unknown): Error =>
+  err instanceof Error ? err : new Error(String(err));
+export const cleanupFailure = (sandboxId: string, reason: string, cause: unknown) =>
+  new SandboxCleanupError(
     sandboxId,
     `session sandbox ${sandboxId} cleanup failed after ${reason}: ${errorText(cause)}`,
     cause,
   );
-}
-
-export function unconfirmed(error: string): ExecutionSettlement {
-  return { state: 'unconfirmed', error };
-}
+export const unconfirmed = (error: string): ExecutionSettlement => ({
+  state: 'unconfirmed',
+  error,
+});
 
 export interface Deferred<T> {
   promise: Promise<T>;
@@ -115,16 +102,6 @@ export function deferred<T>(): Deferred<T> {
     reject = fail;
   });
   return { promise, resolve, reject };
-}
-
-export interface ReadyWaiter {
-  resolve(): void;
-  reject(error: unknown): void;
-}
-
-export interface LeaseState {
-  released: boolean;
-  releasing: Promise<void> | null;
 }
 
 export interface ActiveExecution {
@@ -153,39 +130,31 @@ export interface SessionEntry {
   idleTimer: NodeJS.Timeout | null;
   active: ActiveExecution | null;
   ready: boolean;
-  readyWaiter: ReadyWaiter | null;
+  readyWaiter: { resolve(): void; reject(error: unknown): void } | null;
   lastUsedSeq: number;
 }
 
-type SessionPhase =
-  | 'creating'
-  | 'starting'
-  | 'ready-idle'
-  | 'leased'
-  | 'running'
-  | 'destroying'
-  | 'broken'
-  | 'destroyed';
-
-export function sessionPhase(entry: SessionEntry): SessionPhase {
+function sessionPhase(entry: SessionEntry) {
   if (entry.destroying !== null) return 'destroying';
   if (entry.broken !== null) return 'broken';
-  if (entry.alive === false) return 'destroyed';
+  if (!entry.alive) return 'destroyed';
   if (entry.active !== null) return 'running';
-  if (entry.sandbox !== null && entry.ready === true) {
-    return entry.leaseHeld ? 'leased' : 'ready-idle';
-  }
-  if (entry.sandbox !== null && entry.ready === false) return 'starting';
+  if (entry.sandbox !== null)
+    return entry.ready ? (entry.leaseHeld ? 'leased' : 'ready-idle') : 'starting';
   return 'creating';
 }
 
-export function memoryMountFor(
+export const entryLog = (entry: SessionEntry, extra?: Record<string, unknown>) => ({
+  conversationId: entry.conversationId,
+  phase: sessionPhase(entry),
+  ...extra,
+});
+
+export const memoryMountFor = (
   policy: MemoryPolicy,
   memoryDir: string,
-): Pick<SessionSandboxSpec, 'memoryDir' | 'memoryWritable'> {
-  if (!policy.enabled) return {};
-  return { memoryDir, memoryWritable: memoryWritable(policy) };
-}
+): Pick<SessionSandboxSpec, 'memoryDir' | 'memoryWritable'> =>
+  policy.enabled ? { memoryDir, memoryWritable: memoryWritable(policy) } : {};
 
 export function mountsFor(
   spec: SessionSandboxSpec,
@@ -215,21 +184,19 @@ export function mountsFor(
 }
 
 export function specMatches(current: SessionSandboxSpec, next: SessionSandboxSpec): boolean {
-  const currentMounts = mountsFor(current);
-  const nextMounts = mountsFor(next);
+  const cm = mountsFor(current);
+  const nm = mountsFor(next);
   return (
     current.runtimeEnvironmentId === next.runtimeEnvironmentId &&
     current.runtimeEnvironmentVersionId === next.runtimeEnvironmentVersionId &&
     current.workspaceDir === next.workspaceDir &&
-    currentMounts.length === nextMounts.length &&
-    currentMounts.every((mount, index) => {
-      const other = nextMounts[index];
-      return (
-        mount.hostPath === other?.hostPath &&
-        mount.containerPath === other.containerPath &&
-        mount.readonly === other.readonly
-      );
-    })
+    cm.length === nm.length &&
+    cm.every(
+      (m, i) =>
+        m.hostPath === nm[i]?.hostPath &&
+        m.containerPath === nm[i]?.containerPath &&
+        m.readonly === nm[i]?.readonly,
+    )
   );
 }
 
@@ -261,26 +228,20 @@ export function writeSupervisorFrame(
 ): boolean {
   const child = entry.sandbox?.child;
   if (child === undefined || child.exitCode !== null || child.signalCode !== null) {
-    logger.warn(
-      { conversationId: entry.conversationId, phase: sessionPhase(entry) },
-      'session supervisor stdin is not writable',
-    );
+    logger.warn(entryLog(entry), 'session supervisor stdin is not writable');
     return false;
   }
   const written = child.stdin.write(`${JSON.stringify(frame)}\n`);
   if (!written) return false;
   if (written instanceof Promise) {
-    void written.catch((err: unknown) => {
-      logger.warn(
-        { err, conversationId: entry.conversationId, phase: sessionPhase(entry) },
-        'session supervisor stdin error',
-      );
-    });
+    void written.catch((err: unknown) =>
+      logger.warn(entryLog(entry, { err }), 'session supervisor stdin error'),
+    );
   }
   return true;
 }
 
-const activeFor = (entry: SessionEntry, runId: string): ActiveExecution | null =>
+const activeFor = (entry: SessionEntry, runId: string) =>
   entry.active?.runId === runId ? entry.active : null;
 
 const SUPERVISOR_HANDLERS: {
@@ -302,19 +263,15 @@ const SUPERVISOR_HANDLERS: {
     active.startedAcked = true;
     active.started.resolve();
   },
-  event: (entry, output) => {
-    activeFor(entry, output.runId)?.onEvent(output.event);
-  },
+  event: (entry, output) => activeFor(entry, output.runId)?.onEvent(output.event),
   stderr: (entry, output, logger) => {
     const active = activeFor(entry, output.runId);
-    if (active === null) {
+    if (active === null)
       logger.debug(
         { conversationId: entry.conversationId, runId: output.runId },
         redactSecrets(output.text),
       );
-      return;
-    }
-    active.onStderr(output.text);
+    else active.onStderr(output.text);
   },
   settled: (entry, output, logger) => {
     const active = activeFor(entry, output.runId);
@@ -322,12 +279,7 @@ const SUPERVISOR_HANDLERS: {
     if (output.stopped) {
       if (output.error !== undefined) {
         logger.warn(
-          {
-            conversationId: entry.conversationId,
-            phase: sessionPhase(entry),
-            runId: output.runId,
-            error: output.error,
-          },
+          entryLog(entry, { runId: output.runId, error: output.error }),
           'session supervisor stopped the run with an error',
         );
       }
@@ -349,20 +301,13 @@ const SUPERVISOR_HANDLERS: {
     if (active === null) return;
     if (active.startedAcked) {
       logger.warn(
-        {
-          conversationId: entry.conversationId,
-          phase: sessionPhase(entry),
-          runId: output.runId,
-          code: output.code,
-          message: output.message,
-        },
+        entryLog(entry, { runId: output.runId, code: output.code, message: output.message }),
         'session supervisor rejected a command',
       );
       return;
     }
-    const error = Object.assign(new Error(output.message), { code: output.code });
     active.startedAcked = true;
-    active.started.reject(error);
+    active.started.reject(Object.assign(new Error(output.message), { code: output.code }));
     settleExecution(entry, active, unconfirmed(output.message));
   },
 };
@@ -375,7 +320,6 @@ export function attachSupervisorIo(
   const sandbox = entry.sandbox;
   if (sandbox === null) return;
   const { child } = sandbox;
-
   const reader = createNdjsonReader({
     maxBytes: SUPERVISOR_INPUT_MAX_BYTES,
     onLine: (line) => {
@@ -384,11 +328,7 @@ export function attachSupervisorIo(
         raw = JSON.parse(line);
       } catch {
         logger.warn(
-          {
-            conversationId: entry.conversationId,
-            phase: sessionPhase(entry),
-            line: redactSecrets(line.slice(0, 500)),
-          },
+          entryLog(entry, { line: redactSecrets(line.slice(0, 500)) }),
           'session supervisor emitted non-JSON line',
         );
         return;
@@ -396,39 +336,29 @@ export function attachSupervisorIo(
       const parsed = supervisorOutputSchema.safeParse(raw);
       if (!parsed.success) {
         logger.warn(
-          {
-            conversationId: entry.conversationId,
-            phase: sessionPhase(entry),
-            line: redactSecrets(line.slice(0, 500)),
-          },
+          entryLog(entry, { line: redactSecrets(line.slice(0, 500)) }),
           'session supervisor emitted non-contract frame',
         );
         return;
       }
-      const handler = SUPERVISOR_HANDLERS[parsed.data.type] as (
-        e: SessionEntry,
-        out: SupervisorOutput,
-        log: Logger,
-      ) => void;
-      handler(entry, parsed.data, logger);
+      (
+        SUPERVISOR_HANDLERS[parsed.data.type] as (
+          e: SessionEntry,
+          out: SupervisorOutput,
+          log: Logger,
+        ) => void
+      )(entry, parsed.data, logger);
     },
-    onOversize: () => {
-      logger.warn(
-        { conversationId: entry.conversationId, phase: sessionPhase(entry) },
-        'session supervisor line exceeded the 8MiB cap, dropped',
-      );
-    },
+    onOversize: () =>
+      logger.warn(entryLog(entry), 'session supervisor line exceeded the 8MiB cap, dropped'),
   });
-
-  const stdoutDone = readChunks(child.stdout, (text) => reader.push(text)).catch((err) => {
-    onExit(entry, `session supervisor error: ${errorText(err)}`);
-  });
+  const stdoutDone = readChunks(child.stdout, (text) => reader.push(text)).catch((err) =>
+    onExit(entry, `session supervisor error: ${errorText(err)}`),
+  );
   const stderrDone = readChunks(child.stderr, (text) => {
-    const active = entry.active;
-    if (active !== null) active.onStderr(text);
+    if (entry.active !== null) entry.active.onStderr(text);
     else logger.debug({ conversationId: entry.conversationId }, redactSecrets(text));
   }).catch(() => undefined);
-
   void Promise.all([stdoutDone, stderrDone, child.exited]).then(([, , exitCode]) => {
     const code = child.signalCode === null ? exitCode : null;
     onExit(

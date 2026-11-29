@@ -1,7 +1,6 @@
 import { isRecord } from './record.js';
 
-const IV_LEN = 12;
-const TAG_LEN = 16;
+const [IV_LEN, TAG_LEN] = [12, 16];
 const INFO = new TextEncoder().encode('agentport:secrets:v1');
 
 async function deriveKey(keyB64url: string): Promise<CryptoKey> {

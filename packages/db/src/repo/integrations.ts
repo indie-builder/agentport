@@ -7,9 +7,9 @@ import {
 import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
 import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
-import { agents, apiTokens, authUsers, webhookDeliveries, webhookEndpoints } from '../schema.js';
+import * as s from '../schema.js';
 import { lockAdminMutation } from './access.js';
-import { deleteWhere, firstOrNull, insertOne } from './crud.js';
+import * as c from './crud.js';
 import { keysetPage, keysetQueryPage } from './pagination.js';
 
 interface IntegrationOwner {
@@ -19,170 +19,141 @@ interface IntegrationOwner {
 
 async function lockActiveIntegrationOwner(tx: Transaction, owner: IntegrationOwner) {
   await lockAdminMutation(tx);
-  const [row] = await tx
-    .select({ id: authUsers.id })
-    .from(authUsers)
-    .where(
-      and(
-        eq(authUsers.id, owner.authUserId),
-        eq(authUsers.businessId, owner.ownerBusinessId),
-        eq(authUsers.disabled, false),
-      ),
-    );
+  const row = await c.pickOne(
+    tx,
+    s.authUsers,
+    { id: s.authUsers.id },
+    and(
+      eq(s.authUsers.id, owner.authUserId),
+      eq(s.authUsers.businessId, owner.ownerBusinessId),
+      eq(s.authUsers.disabled, false),
+    ),
+  );
   if (!row) fail('UNAUTHORIZED', '账户已删除或停用');
 }
 
+const tk = s.apiTokens;
 const apiTokenColumns = {
-  id: apiTokens.id,
-  name: apiTokens.name,
-  tokenPrefix: apiTokens.tokenPrefix,
-  scopes: apiTokens.scopes,
-  expiresAt: apiTokens.expiresAt,
-  revokedAt: apiTokens.revokedAt,
-  lastUsedAt: apiTokens.lastUsedAt,
-  createdAt: apiTokens.createdAt,
+  id: tk.id,
+  name: tk.name,
+  tokenPrefix: tk.tokenPrefix,
+  scopes: tk.scopes,
+  expiresAt: tk.expiresAt,
+  revokedAt: tk.revokedAt,
+  lastUsedAt: tk.lastUsedAt,
+  createdAt: tk.createdAt,
 };
 
-export function listApiTokens(
+export const listApiTokens = (
   db: DbHandle,
   input: { businessId: string; cursor?: string; limit: number },
-) {
-  return keysetQueryPage(db, {
-    table: apiTokens,
+) =>
+  keysetQueryPage(db, {
+    table: tk,
     cursor: input.cursor,
     limit: input.limit,
-    where: [eq(apiTokens.ownerBusinessId, input.businessId)],
+    where: [eq(tk.ownerBusinessId, input.businessId)],
     columns: apiTokenColumns,
   });
-}
 
-export interface CreateApiTokenInput extends IntegrationOwner {
-  name: string;
-  tokenHash: string;
-  tokenPrefix: string;
-  scopes: IntegrationScope[];
-  expiresAt?: Date | null;
-}
-
-export async function createApiToken(db: Database, input: CreateApiTokenInput) {
+export function createApiToken(
+  db: Database,
+  input: IntegrationOwner & {
+    name: string;
+    tokenHash: string;
+    tokenPrefix: string;
+    scopes: IntegrationScope[];
+    expiresAt?: Date | null;
+  },
+) {
   return db.transaction(async (tx) => {
     const { authUserId, ...values } = input;
     await lockActiveIntegrationOwner(tx, { authUserId, ownerBusinessId: values.ownerBusinessId });
-    const rows = await tx
-      .insert(apiTokens)
-      .values({ id: newId('apiToken'), ...values, expiresAt: values.expiresAt ?? null })
-      .returning(apiTokenColumns);
-    return insertOne(rows, 'api token');
+    return c.insertOne(
+      await tx
+        .insert(tk)
+        .values({ id: newId('apiToken'), ...values, expiresAt: values.expiresAt ?? null })
+        .returning(apiTokenColumns),
+      'api token',
+    );
   });
 }
 
-export async function revokeApiToken(
-  db: Database,
-  businessId: string,
-  id: string,
-): Promise<boolean> {
-  const rows = await db
-    .update(apiTokens)
-    .set({ revokedAt: new Date(), updatedAt: new Date() })
-    .where(
-      and(
-        eq(apiTokens.id, id),
-        eq(apiTokens.ownerBusinessId, businessId),
-        isNull(apiTokens.revokedAt),
-      ),
-    )
-    .returning({ id: apiTokens.id });
-  return rows.length > 0;
+export const revokeApiToken = (db: Database, businessId: string, id: string) =>
+  c.updateAny(
+    db,
+    tk,
+    and(eq(tk.id, id), eq(tk.ownerBusinessId, businessId), isNull(tk.revokedAt)),
+    { revokedAt: new Date(), updatedAt: new Date() },
+  );
+
+export const getApiTokenByHash = (db: DbHandle, tokenHash: string) =>
+  c.pickOne(
+    db,
+    tk,
+    {
+      id: tk.id,
+      ownerBusinessId: tk.ownerBusinessId,
+      scopes: tk.scopes,
+      expiresAt: tk.expiresAt,
+      revokedAt: tk.revokedAt,
+    },
+    eq(tk.tokenHash, tokenHash),
+  );
+
+export async function touchApiToken(db: Database, id: string) {
+  await db.update(tk).set({ lastUsedAt: new Date() }).where(eq(tk.id, id));
 }
 
-export interface ApiTokenAuthRow {
-  id: string;
-  ownerBusinessId: string;
-  scopes: IntegrationScope[];
-  expiresAt: Date | null;
-  revokedAt: Date | null;
-}
-
-export async function getApiTokenByHash(
-  db: DbHandle,
-  tokenHash: string,
-): Promise<ApiTokenAuthRow | null> {
-  const rows = await db
-    .select({
-      id: apiTokens.id,
-      ownerBusinessId: apiTokens.ownerBusinessId,
-      scopes: apiTokens.scopes,
-      expiresAt: apiTokens.expiresAt,
-      revokedAt: apiTokens.revokedAt,
-    })
-    .from(apiTokens)
-    .where(eq(apiTokens.tokenHash, tokenHash))
-    .limit(1);
-  return firstOrNull(rows);
-}
-
-export async function touchApiToken(db: Database, id: string): Promise<void> {
-  await db.update(apiTokens).set({ lastUsedAt: new Date() }).where(eq(apiTokens.id, id));
-}
-
+const wh = s.webhookEndpoints;
 const webhookEndpointColumns = {
-  id: webhookEndpoints.id,
-  name: webhookEndpoints.name,
-  direction: webhookEndpoints.direction,
-  agentId: webhookEndpoints.agentId,
-  agentName: agents.name,
-  url: webhookEndpoints.url,
-  events: webhookEndpoints.events,
-  enabled: webhookEndpoints.enabled,
-  createdAt: webhookEndpoints.createdAt,
-  updatedAt: webhookEndpoints.updatedAt,
+  id: wh.id,
+  name: wh.name,
+  direction: wh.direction,
+  agentId: wh.agentId,
+  agentName: s.agents.name,
+  url: wh.url,
+  events: wh.events,
+  enabled: wh.enabled,
+  createdAt: wh.createdAt,
+  updatedAt: wh.updatedAt,
 };
 
-async function findWebhookEndpoint(db: DbHandle, id: string) {
-  const rows = await db
-    .select(webhookEndpointColumns)
-    .from(webhookEndpoints)
-    .leftJoin(agents, eq(agents.id, webhookEndpoints.agentId))
-    .where(eq(webhookEndpoints.id, id))
-    .limit(1);
-  return firstOrNull(rows);
-}
-
-export function listWebhookEndpoints(
+export const listWebhookEndpoints = (
   db: DbHandle,
   input: { businessId: string; cursor?: string; limit: number },
-) {
-  return keysetPage(db, {
-    table: webhookEndpoints,
+) =>
+  keysetPage(db, {
+    table: wh,
     cursor: input.cursor,
     limit: input.limit,
-    where: [eq(webhookEndpoints.ownerBusinessId, input.businessId)],
+    where: [eq(wh.ownerBusinessId, input.businessId)],
     load: ({ where, limit }) =>
       db
         .select(webhookEndpointColumns)
-        .from(webhookEndpoints)
-        .leftJoin(agents, eq(agents.id, webhookEndpoints.agentId))
+        .from(wh)
+        .leftJoin(s.agents, eq(s.agents.id, wh.agentId))
         .where(where)
-        .orderBy(desc(webhookEndpoints.createdAt), desc(webhookEndpoints.id))
+        .orderBy(desc(wh.createdAt), desc(wh.id))
         .limit(limit),
   });
-}
 
-export interface CreateWebhookEndpointInput extends IntegrationOwner {
-  name: string;
-  direction: 'inbound' | 'outbound';
-  agentId?: string | null;
-  url?: string | null;
-  events?: WebhookEventType[];
-  secretEncrypted: string;
-}
-
-export async function createWebhookEndpoint(db: Database, input: CreateWebhookEndpointInput) {
+export function createWebhookEndpoint(
+  db: Database,
+  input: IntegrationOwner & {
+    name: string;
+    direction: 'inbound' | 'outbound';
+    agentId?: string | null;
+    url?: string | null;
+    events?: WebhookEventType[];
+    secretEncrypted: string;
+  },
+) {
   return db.transaction(async (tx) => {
     await lockActiveIntegrationOwner(tx, input);
-    const inserted = insertOne(
+    const inserted = c.insertOne(
       await tx
-        .insert(webhookEndpoints)
+        .insert(wh)
         .values({
           id: newId('webhookEndpoint'),
           name: input.name,
@@ -193,206 +164,154 @@ export async function createWebhookEndpoint(db: Database, input: CreateWebhookEn
           secretEncrypted: input.secretEncrypted,
           ownerBusinessId: input.ownerBusinessId,
         })
-        .returning({ id: webhookEndpoints.id }),
+        .returning({ id: wh.id }),
       'webhook endpoint',
     );
-    const row = await findWebhookEndpoint(tx, inserted.id);
+    const [row] = await tx
+      .select(webhookEndpointColumns)
+      .from(wh)
+      .leftJoin(s.agents, eq(s.agents.id, wh.agentId))
+      .where(eq(wh.id, inserted.id))
+      .limit(1);
     if (!row) throw new Error('webhook endpoint insert returned no row');
     return row;
   });
 }
 
-export function deleteWebhookEndpoint(
-  db: Database,
-  businessId: string,
-  id: string,
-): Promise<boolean> {
-  return deleteWhere(
+export const deleteWebhookEndpoint = (db: Database, businessId: string, id: string) =>
+  c.deleteWhere(db, wh, and(eq(wh.id, id), eq(wh.ownerBusinessId, businessId)));
+
+export async function getInboundWebhookEndpoint(db: DbHandle, id: string) {
+  const row = await c.pickOne(
     db,
-    webhookEndpoints,
-    and(eq(webhookEndpoints.id, id), eq(webhookEndpoints.ownerBusinessId, businessId)),
+    wh,
+    {
+      id: wh.id,
+      name: wh.name,
+      agentId: wh.agentId,
+      secretEncrypted: wh.secretEncrypted,
+      enabled: wh.enabled,
+      ownerBusinessId: wh.ownerBusinessId,
+    },
+    and(eq(wh.id, id), eq(wh.direction, 'inbound')),
   );
+  return !row || row.agentId === null ? null : { ...row, agentId: row.agentId };
 }
 
-export interface InboundWebhookEndpoint {
-  id: string;
-  name: string;
-  agentId: string;
-  secretEncrypted: string;
-  enabled: boolean;
-  ownerBusinessId: string;
-}
-
-export async function getInboundWebhookEndpoint(
+export function enqueueWebhookEvent(
   db: DbHandle,
-  id: string,
-): Promise<InboundWebhookEndpoint | null> {
-  const [row] = await db
-    .select({
-      id: webhookEndpoints.id,
-      name: webhookEndpoints.name,
-      agentId: webhookEndpoints.agentId,
-      secretEncrypted: webhookEndpoints.secretEncrypted,
-      enabled: webhookEndpoints.enabled,
-      ownerBusinessId: webhookEndpoints.ownerBusinessId,
-    })
-    .from(webhookEndpoints)
-    .where(and(eq(webhookEndpoints.id, id), eq(webhookEndpoints.direction, 'inbound')))
-    .limit(1);
-  if (!row || row.agentId === null) return null;
-  return { ...row, agentId: row.agentId };
-}
-
-export interface EnqueueWebhookEventInput {
-  eventType: WebhookEventType;
-  sourceId: string;
-  ownerBusinessId: string;
-  payload: string;
-}
-
-export async function enqueueWebhookEvent(
-  db: DbHandle,
-  input: EnqueueWebhookEventInput,
-): Promise<string[]> {
+  input: {
+    eventType: WebhookEventType;
+    sourceId: string;
+    ownerBusinessId: string;
+    payload: string;
+  },
+) {
   return db.transaction(async (tx) => {
     const endpoints = await tx
-      .select({ id: webhookEndpoints.id })
-      .from(webhookEndpoints)
+      .select({ id: wh.id })
+      .from(wh)
       .where(
         and(
-          eq(webhookEndpoints.enabled, true),
-          eq(webhookEndpoints.direction, 'outbound'),
-          eq(webhookEndpoints.ownerBusinessId, input.ownerBusinessId),
-          sql`${webhookEndpoints.events} @> array[${input.eventType}]::text[]`,
+          eq(wh.enabled, true),
+          eq(wh.direction, 'outbound'),
+          eq(wh.ownerBusinessId, input.ownerBusinessId),
+          sql`${wh.events} @> array[${input.eventType}]::text[]`,
         ),
       )
       .for('key share');
     if (endpoints.length === 0) return [];
     const rows = await tx
-      .insert(webhookDeliveries)
+      .insert(s.webhookDeliveries)
       .values(
-        endpoints.map((endpoint) => ({
+        endpoints.map((e) => ({
           id: newId('webhookDelivery'),
-          endpointId: endpoint.id,
+          endpointId: e.id,
           eventType: input.eventType,
           sourceId: input.sourceId,
           payload: input.payload,
         })),
       )
       .onConflictDoNothing()
-      .returning({ id: webhookDeliveries.id });
+      .returning({ id: s.webhookDeliveries.id });
     return rows.map((row) => row.id);
   });
 }
 
-export async function cancelPendingRunFailedWebhooks(db: DbHandle, runId: string): Promise<void> {
+export async function cancelPendingRunFailedWebhooks(db: DbHandle, runId: string) {
   await db
-    .delete(webhookDeliveries)
+    .delete(s.webhookDeliveries)
     .where(
       and(
-        inArray(webhookDeliveries.status, ['pending']),
-        eq(webhookDeliveries.eventType, 'run.failed'),
-        eq(webhookDeliveries.sourceId, runWebhookSourceId(runId, 'failed')),
+        inArray(s.webhookDeliveries.status, ['pending']),
+        eq(s.webhookDeliveries.eventType, 'run.failed'),
+        eq(s.webhookDeliveries.sourceId, runWebhookSourceId(runId, 'failed')),
       ),
     );
 }
 
-export interface WebhookDeliveryClaim {
-  id: string;
-  endpointId: string;
-  eventType: WebhookEventType;
-  sourceId: string;
-  payload: string;
-  attempts: number;
-  endpointName: string;
-  url: string | null;
-  secretEncrypted: string;
-  enabled: boolean;
-}
-
-export async function claimWebhookDeliveries(
-  db: Database,
-  limit: number,
-): Promise<WebhookDeliveryClaim[]> {
+export function claimWebhookDeliveries(db: Database, limit: number) {
+  const wd = s.webhookDeliveries;
   return db.transaction(async (tx) => {
     const rows = await tx
       .select({
-        id: webhookDeliveries.id,
-        endpointId: webhookDeliveries.endpointId,
-        eventType: webhookDeliveries.eventType,
-        sourceId: webhookDeliveries.sourceId,
-        payload: webhookDeliveries.payload,
-        attempts: webhookDeliveries.attempts,
-        endpointName: webhookEndpoints.name,
-        url: webhookEndpoints.url,
-        secretEncrypted: webhookEndpoints.secretEncrypted,
-        enabled: webhookEndpoints.enabled,
+        id: wd.id,
+        endpointId: wd.endpointId,
+        eventType: wd.eventType,
+        sourceId: wd.sourceId,
+        payload: wd.payload,
+        attempts: wd.attempts,
+        endpointName: wh.name,
+        url: wh.url,
+        secretEncrypted: wh.secretEncrypted,
+        enabled: wh.enabled,
       })
-      .from(webhookDeliveries)
-      .innerJoin(webhookEndpoints, eq(webhookEndpoints.id, webhookDeliveries.endpointId))
+      .from(wd)
+      .innerJoin(wh, eq(wh.id, wd.endpointId))
       .where(
         or(
-          and(
-            eq(webhookDeliveries.status, 'pending'),
-            sql`${webhookDeliveries.nextAttemptAt} <= now()`,
-          ),
-          and(
-            eq(webhookDeliveries.status, 'delivering'),
-            sql`${webhookDeliveries.updatedAt} < now() - interval '2 minutes'`,
-          ),
+          and(eq(wd.status, 'pending'), sql`${wd.nextAttemptAt} <= now()`),
+          and(eq(wd.status, 'delivering'), sql`${wd.updatedAt} < now() - interval '2 minutes'`),
         ),
       )
-      .orderBy(asc(webhookDeliveries.nextAttemptAt), asc(webhookDeliveries.id))
+      .orderBy(asc(wd.nextAttemptAt), asc(wd.id))
       .limit(limit)
-      .for('update', { of: webhookDeliveries, skipLocked: true });
+      .for('update', { of: wd, skipLocked: true });
     if (rows.length === 0) return [];
     const claimed = await tx
-      .update(webhookDeliveries)
-      .set({
-        status: 'delivering',
-        attempts: sql`${webhookDeliveries.attempts} + 1`,
-        updatedAt: new Date(),
-      })
+      .update(wd)
+      .set({ status: 'delivering', attempts: sql`${wd.attempts} + 1`, updatedAt: new Date() })
       .where(
         inArray(
-          webhookDeliveries.id,
-          rows.map((row) => row.id),
+          wd.id,
+          rows.map((r) => r.id),
         ),
       )
-      .returning({ id: webhookDeliveries.id, attempts: webhookDeliveries.attempts });
+      .returning({ id: wd.id, attempts: wd.attempts });
     const attemptsById = new Map(claimed.map((row) => [row.id, row.attempts]));
     return rows.map((row) => ({ ...row, attempts: attemptsById.get(row.id) ?? row.attempts + 1 }));
   });
 }
 
-export async function completeWebhookDelivery(db: Database, id: string): Promise<boolean> {
-  const rows = await db
-    .update(webhookDeliveries)
-    .set({
-      status: 'succeeded',
-      deliveredAt: new Date(),
-      lastError: null,
-      updatedAt: new Date(),
-    })
-    .where(and(eq(webhookDeliveries.id, id), eq(webhookDeliveries.status, 'delivering')))
-    .returning({ id: webhookDeliveries.id });
-  return rows.length > 0;
-}
+export const completeWebhookDelivery = (db: Database, id: string) =>
+  c.updateAny(
+    db,
+    s.webhookDeliveries,
+    and(eq(s.webhookDeliveries.id, id), eq(s.webhookDeliveries.status, 'delivering')),
+    { status: 'succeeded', deliveredAt: new Date(), lastError: null, updatedAt: new Date() },
+  );
 
-export async function failWebhookDelivery(
+export const failWebhookDelivery = (
   db: Database,
   id: string,
   error: string,
   nextAttemptAt: Date | null,
-): Promise<boolean> {
-  const rows = await db
-    .update(webhookDeliveries)
-    .set(
-      nextAttemptAt === null
-        ? { status: 'failed', lastError: error, updatedAt: new Date() }
-        : { status: 'pending', lastError: error, nextAttemptAt, updatedAt: new Date() },
-    )
-    .where(and(eq(webhookDeliveries.id, id), eq(webhookDeliveries.status, 'delivering')))
-    .returning({ id: webhookDeliveries.id });
-  return rows.length > 0;
-}
+) =>
+  c.updateAny(
+    db,
+    s.webhookDeliveries,
+    and(eq(s.webhookDeliveries.id, id), eq(s.webhookDeliveries.status, 'delivering')),
+    nextAttemptAt === null
+      ? { status: 'failed', lastError: error, updatedAt: new Date() }
+      : { status: 'pending', lastError: error, nextAttemptAt, updatedAt: new Date() },
+  );

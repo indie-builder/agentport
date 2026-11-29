@@ -26,15 +26,18 @@ import { inArray } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import type { Config } from './config.js';
 import { checkOutboundPolicy } from './content-policy.js';
-import { handleEvalJobFailed } from './eval-job.js';
-import { evalFailureDiagnostics } from './eval-runner.js';
-import { resolveProviderUpstreams } from './model-providers.js';
-import { type ModelProxy, startModelProxy } from './model-proxy.js';
+import { evalFailureDiagnostics, handleEvalJobFailed } from './eval-runner.js';
+import {
+  type ModelProxy,
+  modelProxyUpstream,
+  resolveProviderUpstreams,
+  startModelProxy,
+  toDockerHostUrl,
+} from './model-proxy.js';
 import { finalizeRun } from './run-finish.js';
 import type { RunAccessDenial } from './runs/run-access.js';
 import { SandboxCleanupError } from './sandbox/provider.js';
 import { runWorkspaceDir } from './session-workspace.js';
-import { modelProxyUpstream, toDockerHostUrl } from './upstream.js';
 
 export async function toEntry(
   server: AgentDefinitionServer,
@@ -49,11 +52,7 @@ export async function toEntry(
   const secrets = server.secretsEncrypted
     ? await decryptSecrets(server.secretsEncrypted, secretKey)
     : {};
-  const input = serverInputSchema.parse({
-    ...server.config,
-    name: server.name,
-    kind: server.kind,
-  });
+  const input = serverInputSchema.parse({ ...server.config, name: server.name, kind: server.kind });
   if (input.kind === 'generated') {
     return generatedMcpEntry({ apiUrl, serverId: server.id, runId, runToken }, input.headers);
   }
@@ -90,30 +89,26 @@ export function createLoadAgentPlugins(db: Database, logger: Logger) {
           ])
         : [snapshotPlugins, new Map(snapshotPlugins.map((plugin) => [plugin.id, plugin.files]))];
     const pluginsById = new Map(pluginRows.map((plugin) => [plugin.id, plugin]));
-    const plugins = bindings.flatMap(({ pluginId, allowHooks, allowMcp }) => {
+    return bindings.flatMap(({ pluginId, allowHooks, allowMcp }) => {
       const plugin = pluginsById.get(pluginId);
       if (plugin === undefined) return [];
-      return [
-        renderPlugin({
-          slug: plugin.slug,
-          runtimeName: plugin.runtimeName,
-          allowHooks,
-          allowMcp,
-          files: (filesByPlugin.get(plugin.id) ?? []).map((file) => ({
-            path: file.path,
-            content: file.content,
-            executable: file.executable,
-          })),
-        }),
-      ];
-    });
-    return plugins.filter((plugin) => {
-      if (plugin.files.length > 0) return true;
+      const rendered = renderPlugin({
+        slug: plugin.slug,
+        runtimeName: plugin.runtimeName,
+        allowHooks,
+        allowMcp,
+        files: (filesByPlugin.get(plugin.id) ?? []).map((f) => ({
+          path: f.path,
+          content: f.content,
+          executable: f.executable,
+        })),
+      });
+      if (rendered.files.length > 0) return [rendered];
       logger.warn(
-        { agentId: agent.id, slug: plugin.slug },
+        { agentId: agent.id, slug: rendered.slug },
         'plugin has nothing authorized; skipped',
       );
-      return false;
+      return [];
     });
   };
 }
@@ -130,7 +125,6 @@ export function createSandboxEnvFactory(
       ANTHROPIC_AUTH_TOKEN: modelProxy.issueToken(runId),
       ANTHROPIC_API_KEY: '',
     };
-
     if (config.SANDBOX_EGRESS === 'proxy') {
       for (const key of ['HTTPS_PROXY', 'HTTP_PROXY'] as const) {
         const value = config[key];
@@ -145,9 +139,8 @@ export function createSandboxEnvFactory(
 
 export function cleanupSandboxIdOf(err: unknown): string | undefined {
   if (err instanceof SandboxCleanupError) return err.sandboxId;
-  if (err instanceof RunFailure && err.cause instanceof SandboxCleanupError) {
+  if (err instanceof RunFailure && err.cause instanceof SandboxCleanupError)
     return err.cause.sandboxId;
-  }
   return undefined;
 }
 
@@ -202,6 +195,10 @@ export function createRunFailedHandler(input: {
     const parsed = job ? agentRunJobSchema.safeParse(job.data) : null;
     // BullMQ increments attemptsMade before emitting failed.
     const finalAttempt = job !== undefined && job.attemptsMade >= (job.opts.attempts ?? 1);
+    const reqId =
+      parsed?.success && parsed.data.requestId !== undefined
+        ? { requestId: parsed.data.requestId }
+        : {};
     if (parsed?.success && job !== undefined && finalAttempt) {
       logEvent(
         input.logger,
@@ -212,20 +209,11 @@ export function createRunFailedHandler(input: {
           ...(isAppError(err) ? { code: err.code } : {}),
         },
         'error',
-        {
-          err,
-          ...(parsed.data.requestId === undefined ? {} : { requestId: parsed.data.requestId }),
-        },
+        { err, ...reqId },
       );
     } else {
       input.logger.error(
-        parsed?.success
-          ? {
-              runId: parsed.data.runId,
-              ...(parsed.data.requestId === undefined ? {} : { requestId: parsed.data.requestId }),
-              err,
-            }
-          : { jobId: job?.id, err },
+        parsed?.success ? { runId: parsed.data.runId, ...reqId, err } : { jobId: job?.id, err },
         'job failed',
       );
     }

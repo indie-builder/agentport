@@ -1,31 +1,43 @@
 import { rm } from 'node:fs/promises';
+import { join } from 'node:path';
+import { RunFailure } from '@agentport/core';
 import { runScopedLogger } from '@agentport/core/logger';
 import { repo, schema } from '@agentport/db';
-import { agentRunJobSchema, isActiveRunStatus } from '@agentport/shared';
+import { agentRunJobSchema, errorText, isActiveRunStatus } from '@agentport/shared';
 import type { Job } from 'bullmq';
 import { eq } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { executeMemoryReview } from '../memory/memory-review.js';
 import type { ModelProxy } from '../model-proxy.js';
-import { acquireSessionSandbox, type SandboxRunOutcome } from '../runner-client.js';
+import { acquireSessionSandbox, runInSandbox, type SandboxRunOutcome } from '../runner-client.js';
 import type { SessionSandboxes, SessionSandboxLease } from '../sandbox/sessions.js';
 import { runWorkspaceDir } from '../session-workspace.js';
 import { buildSandboxTaskContext } from './build-task.js';
-import { claimRunForExecution, publishRunStarted } from './claim.js';
-import { prepareSessionContext, type RunAgentDeps } from './resolve-context.js';
 import {
   checkQueuedAgentActive,
   checkQueuedRunAccess,
+  claimRunForExecution,
+  publishRunStarted,
   type RunAccessDenial,
   runExecutionSubject,
 } from './run-access.js';
-import {
-  cleanupAfterSandboxRun,
-  crashedSandboxOutcome,
-  forceReleaseLease,
-  runSandboxExecution,
-} from './sandbox-run.js';
 import { settleRunExecution } from './settle.js';
+import { prepareSessionContext, type RunAgentDeps } from './workspace-assembly.js';
+
+async function forceReleaseLease(
+  lease: SessionSandboxLease,
+  outcome: SandboxRunOutcome,
+): Promise<boolean> {
+  try {
+    await lease.release({ reuse: false });
+    outcome.settlement = { state: 'stopped', code: null, signal: null };
+    return true;
+  } catch (cleanupError) {
+    outcome.cleanupError = errorText(cleanupError);
+    outcome.settlement = { state: 'unconfirmed', error: outcome.cleanupError };
+    return false;
+  }
+}
 
 export async function runAgentJob(
   job: Job,
@@ -111,15 +123,13 @@ export async function runAgentJob(
     agentId,
     conversationId,
   });
-
   const claim = await claimRunForExecution(db, runId, run.trigger);
   if (claim === 'review_rejected') {
-    if (run.status === 'queued') {
+    if (run.status === 'queued')
       await deps.denyQueuedRun(db, logger, runId, {
         reason: 'permission_denied',
         message: '审核已拒绝，未执行',
       });
-    }
     return;
   }
   if (claim === 'not_claimable') {
@@ -135,14 +145,7 @@ export async function runAgentJob(
     return;
   }
 
-  await publishRunStarted({
-    db,
-    runId,
-    conversationId,
-    agentId,
-    channelId: run.channelId,
-    runLog,
-  });
+  await publishRunStarted({ db, runId, conversationId, agentId, channelId: run.channelId, runLog });
 
   let lease: SessionSandboxLease | undefined;
   let leaseReleased = false;
@@ -213,47 +216,102 @@ export async function runAgentJob(
       runUiFormat = taskCtx.runUiFormat;
       stableOutputsPrepared = true;
 
-      const execResult = await runSandboxExecution({
-        db,
+      const startedAt = Date.now();
+      outcome = await runInSandbox({
         runId,
         timeoutMs: taskCtx.timeoutMs,
         task: taskCtx.task,
         lease,
         signal: deps.sandboxClosing.signal,
         env: deps.sandboxEnv(deps.sandboxApiUrl, runId),
-        runLog,
-        initiatedBy: run.initiatedBy,
-        channelId: run.channelId,
+        logger: runLog,
+        questions: {
+          request: async (event, expiresAt) => {
+            const question = await repo.questions.createQuestion(db, {
+              runId,
+              requestId: event.requestId,
+              toolUseId: event.toolUseId,
+              questions: event.questions,
+              expiresAt,
+            });
+            if (run.initiatedBy !== null) {
+              await repo.notifications
+                .createNotification(db, {
+                  businessId: run.initiatedBy,
+                  kind: 'question',
+                  title: '运行需要你的回答',
+                  body: event.questions[0]?.question ?? '运行正在等待你的回答',
+                  link: run.channelId === null ? `/runs/${runId}` : `/channels/${run.channelId}`,
+                  sourceId: `question:${runId}:${event.requestId}`,
+                })
+                .catch((err: unknown) =>
+                  runLog.warn(
+                    { err, runId, requestId: event.requestId },
+                    'question notification failed',
+                  ),
+                );
+            }
+            return question;
+          },
+          list: () => repo.questions.listQuestions(db, runId),
+          close: (reason, requestId) => repo.questions.closeQuestions(db, runId, reason, requestId),
+          expireStale: () =>
+            repo.questions.expireStaleQuestions(db, { runId }).then(() => undefined),
+        },
+        ...(run.channelId === null
+          ? {}
+          : {
+              instructions: {
+                list: () => repo.runInstructions.listPendingRunInstructions(db, runId),
+                markDelivered: (id) => repo.runInstructions.markRunInstructionDelivered(db, id),
+              },
+            }),
       });
-      outcome = execResult.outcome;
-      runLatencyMs = execResult.latencyMs;
-      leaseReleased = execResult.leaseReleased;
+      runLatencyMs = Date.now() - startedAt;
+      leaseReleased = outcome.leaseReleased === true;
       reuseSession =
         outcome.settlement.state === 'stopped' &&
         (outcome.status === 'succeeded' || outcome.status === 'cancelled') &&
         !leaseReleased;
     } catch (err) {
       runLog.error({ err }, 'agent run crashed');
-      outcome = crashedSandboxOutcome(err, deps.cleanupSandboxIdOf(err), lease?.sandboxId);
+      const cleanupSandboxId = deps.cleanupSandboxIdOf(err);
+      const error = err instanceof RunFailure || err instanceof Error ? err.message : String(err);
+      outcome = {
+        status: err instanceof RunFailure && err.reason === 'cancelled' ? 'cancelled' : 'failed',
+        ...(err instanceof RunFailure ? { failure: err } : {}),
+        sandboxId: cleanupSandboxId ?? lease?.sandboxId ?? '',
+        settlement:
+          cleanupSandboxId === undefined
+            ? { state: 'stopped', code: null, signal: null }
+            : { state: 'unconfirmed', error },
+        ...(cleanupSandboxId === undefined ? {} : { cleanupError: error }),
+        error,
+        events: [],
+      };
       if (lease && !leaseReleased) {
         leaseReleased = true;
         await forceReleaseLease(lease, outcome);
       }
     }
 
-    const cleanup = await cleanupAfterSandboxRun({
-      db,
-      runId,
-      runLog,
-      modelProxy: deps.modelProxy,
-      outcome,
-      stableWorkspaceDir,
-      lease,
-      leaseReleased,
-      reuseSession,
-    });
-    leaseReleased = cleanup.leaseReleased;
-    reuseSession = cleanup.reuseSession;
+    if (outcome.settlement.state === 'stopped' && stableWorkspaceDir) {
+      try {
+        await rm(join(stableWorkspaceDir, '.mcp.json'), { force: true });
+      } catch (err) {
+        reuseSession = false;
+        runLog.error({ err }, 'failed to remove idle workspace mcp credentials');
+        if (lease && !leaseReleased) {
+          leaseReleased = true;
+          if (!(await forceReleaseLease(lease, outcome)))
+            runLog.error({ error: outcome.cleanupError }, 'sandbox cleanup failed');
+        }
+      }
+    }
+    await repo.runs
+      .clearRunTokens(db, runId)
+      .catch((err: unknown) => runLog.warn({ err }, 'failed to clear run tokens'));
+    deps.modelProxy.revokeToken(runId);
 
     await settleRunExecution({
       db,
@@ -283,9 +341,9 @@ export async function runAgentJob(
       force: true,
     }).catch((err: unknown) => runLog.warn({ err }, 'workspace cleanup failed'));
     if (lease && !leaseReleased) {
-      await lease.release({ reuse: reuseSession }).catch((err: unknown) => {
-        runLog.error({ err }, 'session lease release failed');
-      });
+      await lease
+        .release({ reuse: reuseSession })
+        .catch((err: unknown) => runLog.error({ err }, 'session lease release failed'));
     }
   }
 }

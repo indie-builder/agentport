@@ -10,7 +10,6 @@ export interface OpenUiKit<C> {
   action(): z.core.$ZodType & { optional(): z.core.$ZodType };
   reactive<T extends z.ZodType>(schema: T): z.core.$ZodType;
 }
-
 export interface OpenUiDefinedComponent<C, T extends z.core.$ZodObject = z.core.$ZodObject> {
   name: string;
   description: string;
@@ -18,7 +17,6 @@ export interface OpenUiDefinedComponent<C, T extends z.core.$ZodObject = z.core.
   component: C;
   ref: z.core.$ZodType;
 }
-
 export interface OpenUiDefinitions<C> {
   root: string;
   components: OpenUiDefinedComponent<C>[];

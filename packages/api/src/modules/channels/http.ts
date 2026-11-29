@@ -17,40 +17,44 @@ import { attachmentResponse } from '../../http/attachment.js';
 import { requestBodyLimit } from '../../http/body-limit.js';
 import type { HttpEnv, NativeHttpDependencies } from '../../http/context.js';
 import { parseRequest, requestContext } from '../../http/context.js';
-import { CHANNEL_NOT_FOUND_MESSAGE, isAppError } from '../../http/errors.js';
+import {
+  CHANNEL_NOT_FOUND_MESSAGE,
+  isAppError,
+  RUN_NOT_IN_CHANNEL_MESSAGE,
+} from '../../http/errors.js';
 import { access } from '../../http/middleware.js';
-import { beginSse } from '../../http/sse.js';
+import { beginSse } from '../../http/route-helpers.js';
 import { safeMediaType } from '../../lib/outputs.js';
 import { type RunSubscription, subscribeChannel } from '../../queue/producer.js';
-import { ATTACHMENT_MISSING_MESSAGE } from '../chat/access.js';
-import { auditChannelRead, channelSubject } from './access.js';
-import { registerChannelRunEventsHttp } from './control.js';
-import { readChannelRunOutput } from './runs.js';
+import { ATTACHMENT_MISSING_MESSAGE } from '../chat/use-cases.js';
+import { relayRunEvents, writeChatEvent } from '../runs/stream.js';
+import { auditChannelRead, channelSubject, readChannelRunOutput } from './runtime.js';
 
 const SSE_BATCH = 200;
 const SSE_POLL_MS = 3000;
 const SSE_FALLBACK_POLL_MS = 30_000;
-
 const writeEvent = (stream: SSEStreamingApi, event: ChannelEvent, id?: string) =>
   stream.writeSSE({ ...(id === undefined ? {} : { id }), data: JSON.stringify(event) });
 
 function parseEventCursor(raw: string | undefined): number | undefined {
-  if (raw === undefined || raw.trim() === '') return undefined;
+  if (!raw?.trim()) return undefined;
   const value = Number(raw);
   return Number.isSafeInteger(value) && value >= 0 ? value : undefined;
 }
 
-function registerChannelEventsHttp(app: Hono<HttpEnv>, deps: NativeHttpDependencies): void {
-  app.get('/api/channels/:id/events', access({ kind: 'authenticated' }), async (c) => {
+export function registerChannelsHttp(app: Hono<HttpEnv>, deps: NativeHttpDependencies): void {
+  const auth = access({ kind: 'authenticated' });
+  app.on('POST', '/api/channels/:id/messages', requestBodyLimit(ATTACHMENT_LIMITS.bodyBytes));
+
+  app.get('/api/channels/:id/events', auth, async (c) => {
     const context = requestContext(c);
     const input = parseRequest(c, z.object({ params: idParams, query: channelEventsQuerySchema }));
     const { id } = input.params;
     const subject = channelSubject(context);
     const readAccess = await repo.channels.getChannelReadAccess(context.db, subject, id);
     if (!readAccess) return fail('NOT_FOUND', CHANNEL_NOT_FOUND_MESSAGE);
-    if (input.query.after > readAccess.maxSeq) {
+    if (input.query.after > readAccess.maxSeq)
       return fail('INVALID_INPUT', '事件游标超过频道当前消息序号');
-    }
     const lastEventId = parseEventCursor(c.req.header('Last-Event-ID'));
     let cursor =
       lastEventId === undefined
@@ -66,8 +70,8 @@ function registerChannelEventsHttp(app: Hono<HttpEnv>, deps: NativeHttpDependenc
     return streamSSE(c, async (stream) => {
       await stream.write('retry: 3000\n\n');
       let resolveClosed!: () => void;
-      const ended = new Promise<void>((resolve) => {
-        resolveClosed = resolve;
+      const ended = new Promise<void>((r) => {
+        resolveClosed = r;
       });
       let closed = false;
       let pollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -155,8 +159,7 @@ function registerChannelEventsHttp(app: Hono<HttpEnv>, deps: NativeHttpDependenc
         }, pollInterval);
       };
       const startPolling = (interval: number) => {
-        if (closed) return;
-        if (pollTimer !== undefined && pollInterval === interval) return;
+        if (closed || (pollTimer !== undefined && pollInterval === interval)) return;
         if (pollTimer !== undefined) clearTimeout(pollTimer);
         pollInterval = interval;
         schedulePoll();
@@ -200,15 +203,64 @@ function registerChannelEventsHttp(app: Hono<HttpEnv>, deps: NativeHttpDependenc
       await ended;
     });
   });
-}
 
-export function registerChannelsHttp(app: Hono<HttpEnv>, deps: NativeHttpDependencies): void {
-  app.on('POST', '/api/channels/:id/messages', requestBodyLimit(ATTACHMENT_LIMITS.bodyBytes));
-  registerChannelEventsHttp(app, deps);
-  registerChannelRunEventsHttp(app, deps);
+  app.get('/api/channels/:id/runs/:runId/events', auth, async (c) => {
+    const context = requestContext(c);
+    const { id, runId } = parseRequest(
+      c,
+      z.object({ params: z.object({ id: z.string().min(1), runId: z.string().min(1) }) }),
+    ).params;
+    const businessId = requireUser(context).businessId;
+    const loadRun = () =>
+      repo.channelControl.getChannelRunForMember(context.db, businessId, id, runId);
+    const initial = await loadRun();
+    if (!initial) return fail('NOT_FOUND', RUN_NOT_IN_CHANNEL_MESSAGE);
+    beginSse(c, deps.timeout);
+    return streamSSE(c, async (stream) => {
+      await relayRunEvents({
+        stream,
+        signal: c.req.raw.signal,
+        runId,
+        initialRun: initial.run,
+        log: context.log,
+        domain: {
+          load: async () => {
+            const current = await loadRun();
+            return current
+              ? { kind: 'run', run: current.run }
+              : { kind: 'unavailable', reason: 'missing' };
+          },
+          guard: async () => {
+            try {
+              return (await loadRun()) ? 'ok' : 'forbidden';
+            } catch {
+              return 'error';
+            }
+          },
+          writeUnavailable: async () => {
+            try {
+              await writeChatEvent(stream, {
+                type: 'run_unavailable',
+                message: '运行记录已不存在，或当前账户已无权读取该频道运行，已停止接收。',
+              });
+            } catch (err) {
+              context.log.warn({ err, runId }, 'channel run sse lost-access write failed');
+            }
+          },
+          labels: {
+            recheckFailed: 'channel run sse recheck failed',
+            writeFailed: 'channel run sse write failed',
+            subscribeFailed: 'channel run sse subscribe failed',
+            guardFailed: 'channel run sse membership check failed',
+          },
+        },
+      });
+    });
+  });
+
   app.get(
     '/api/channels/:id/messages/:messageId/attachments/:attachmentId/download',
-    access({ kind: 'authenticated' }),
+    auth,
     async (c) => {
       const context = requestContext(c);
       const { params } = parseRequest(
@@ -238,32 +290,23 @@ export function registerChannelsHttp(app: Hono<HttpEnv>, deps: NativeHttpDepende
         });
         return attachmentResponse(new Uint8Array(file.data), file.filename, file.mimeType);
       } catch (err) {
-        if (isAppError(err) && err.code === 'NOT_FOUND') {
+        if (isAppError(err) && err.code === 'NOT_FOUND')
           return fail('NOT_FOUND', ATTACHMENT_MISSING_MESSAGE);
-        }
         throw err;
       }
     },
   );
-  app.get(
-    '/api/channels/:id/runs/:runId/outputs/download',
-    access({ kind: 'authenticated' }),
-    async (c) => {
-      const context = requestContext(c);
-      const { params, query } = parseRequest(
-        c,
-        z.object({
-          params: z.object({ id: z.string().min(1), runId: z.string().min(1) }),
-          query: z.object({ path: outputPathSchema }),
-        }),
-      );
-      const { file, data } = await readChannelRunOutput(
-        context,
-        params.id,
-        params.runId,
-        query.path,
-      );
-      return attachmentResponse(new Uint8Array(data), file.path, safeMediaType(file.mediaType));
-    },
-  );
+
+  app.get('/api/channels/:id/runs/:runId/outputs/download', auth, async (c) => {
+    const context = requestContext(c);
+    const { params, query } = parseRequest(
+      c,
+      z.object({
+        params: z.object({ id: z.string().min(1), runId: z.string().min(1) }),
+        query: z.object({ path: outputPathSchema }),
+      }),
+    );
+    const { file, data } = await readChannelRunOutput(context, params.id, params.runId, query.path);
+    return attachmentResponse(new Uint8Array(data), file.path, safeMediaType(file.mediaType));
+  });
 }

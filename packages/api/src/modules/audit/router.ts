@@ -3,7 +3,7 @@ import { repo } from '@agentport/db';
 import { implement } from '@orpc/server';
 import type { RequestContext } from '../../http/context.js';
 import { mapCursorPage } from '../../http/route-helpers.js';
-import { auditOptions, toItem } from './shared.js';
+import { auditOptions, toAuditItem as toItem } from './http.js';
 
 const os = implement(auditContract).$context<RequestContext>();
 

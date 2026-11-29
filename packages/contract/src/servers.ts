@@ -1,12 +1,14 @@
 import * as s from '@agentport/shared';
 import { z } from 'zod';
-import { contractProcedure, paged, pageQ, patchOf, reqId, scope } from './base.js';
+import * as b from './base.js';
 import { domainErrors } from './errors.js';
+
+const { contractProcedure, o, paged, pageQ, patchOf, reqId, scope, sf, zb, zi, zs } = b;
 
 const editableKind = s.serverKindSchema.extract(['stdio', 'http', 'generated']);
 const toolParams = s.idParams.extend({ toolId: reqId });
 const f = s.stdioServerSchema.shape;
-const serverPatchSchema = z.object({
+const serverPatchSchema = o({
   kind: editableKind.optional(),
   name: f.name.optional(),
   description: f.description.removeDefault().optional(),
@@ -19,13 +21,20 @@ const serverPatchSchema = z.object({
   expectedUpdatedAt: s.expectedUpdatedAtSchema,
 });
 const toolPatchSchema = patchOf(s.apiToolInputSchema)
-  .extend({ enabled: z.boolean().optional() })
+  .extend({ enabled: zb.optional() })
   .refine((v) => Object.keys(v).length > 0, { message: '至少需要修改一项' });
-const importedSummary = z.object({
-  id: z.string(),
-  name: z.string(),
-  kind: editableKind,
-  secretKeys: z.array(z.string()),
+const importedSummary = o({ ...sf('id name'), kind: editableKind, secretKeys: z.array(zs) });
+const impactOut = o({
+  agents: z.array(o(sf('id name'))),
+  hiddenCount: zi.nonnegative(),
+  toolCount: zi.nonnegative(),
+});
+const invokeOut = o({
+  ok: zb,
+  text: zs.optional(),
+  isError: zb.optional(),
+  error: zs.optional(),
+  durationMs: zi,
 });
 
 const root = scope({ base: contractProcedure.errors(domainErrors('AGENT_DISABLED')) });
@@ -43,40 +52,24 @@ export const serversContract = {
   importFile: srv.created(
     '/import-file',
     'servers.import',
-    z.object({ servers: z.array(importedSummary), warnings: z.array(z.string()) }),
+    o({ servers: z.array(importedSummary), warnings: z.array(zs) }),
     {
       errors: ['CONFLICT'],
-      body: z.object({ mcpJson: z.string().max(1_048_576) }),
+      body: o({ mcpJson: zs.max(1_048_576) }),
     },
   ),
   get: item.get('', 'servers.read', s.serverSchema),
-  token: item.get(
-    '/token',
-    'servers.tokens.read',
-    z.object({ maskedToken: z.string(), endpoint: z.string() }),
-  ),
-  rotateToken: item.post(
-    '/rotate-token',
-    'servers.tokens.rotate',
-    z.object({ token: z.string(), endpoint: z.string() }),
-  ),
+  token: item.get('/token', 'servers.tokens.read', o(sf('maskedToken endpoint'))),
+  rotateToken: item.post('/rotate-token', 'servers.tokens.rotate', o(sf('token endpoint'))),
   update: item.patch('', 'servers.update', s.serverSchema, {
     errors: ['CONFLICT', 'CONFLICT_STALE'],
     body: serverPatchSchema,
   }),
   delete: item.delVoid('', 'servers.delete'),
-  impact: item.get(
-    '/impact',
-    'servers.delete',
-    z.object({
-      agents: z.array(z.object({ id: z.string(), name: z.string() })),
-      hiddenCount: z.number().int().nonnegative(),
-      toolCount: z.number().int().nonnegative(),
-    }),
-  ),
+  impact: item.get('/impact', 'servers.delete', impactOut),
   test: item.post('/test', 'servers.test', s.serverTestResultSchema, {
     rateLimit: 20,
-    body: z.object({ runtimeEnvironmentId: reqId.nullable().optional() }).strict().nullish(),
+    body: o({ runtimeEnvironmentId: reqId.nullable().optional() }).strict().nullish(),
   }),
   tools: {
     list: item.get('/tools', 'servers.read', z.array(s.apiToolSchema)),
@@ -86,44 +79,27 @@ export const serversContract = {
     }),
     previewOpenApi: tools.post(
       '/import-openapi/preview',
-      z.object({
-        tools: z.array(s.apiToolInputSchema),
-        warnings: z.array(z.string()),
-        total: z.number().int(),
-      }),
+      o({ tools: z.array(s.apiToolInputSchema), warnings: z.array(zs), total: zi }),
       {
-        body: z.object({ spec: z.string().min(1).max(5_000_000) }),
+        body: o({ spec: zs.min(1).max(5_000_000) }),
       },
     ),
     importOpenApi: tools.created(
       '/import-openapi',
-      z.object({ created: z.array(s.apiToolSchema), warnings: z.array(z.string()) }),
+      o({ created: z.array(s.apiToolSchema), warnings: z.array(zs) }),
       {
         errors: ['CONFLICT'],
-        body: z.object({
-          spec: z.string().min(1).max(5_000_000),
-          selectedNames: z.array(z.string()).optional(),
-        }),
+        body: o({ spec: zs.min(1).max(5_000_000), selectedNames: z.array(zs).optional() }),
       },
     ),
-    batchSetEnabled: tools.post('/batch-enabled', z.object({ updated: z.number().int() }), {
-      body: z.object({ toolIds: z.array(reqId).min(1).max(200), enabled: z.boolean() }),
+    batchSetEnabled: tools.post('/batch-enabled', o({ updated: zi }), {
+      body: o({ toolIds: z.array(reqId).min(1).max(200), enabled: zb }),
     }),
-    testInvoke: tools.post(
-      '/{toolId}/test-invoke',
-      z.object({
-        ok: z.boolean(),
-        text: z.string().optional(),
-        isError: z.boolean().optional(),
-        error: z.string().optional(),
-        durationMs: z.number().int(),
-      }),
-      {
-        rateLimit: 20,
-        params: toolParams,
-        body: z.object({ args: z.record(z.string(), z.unknown()).default({}) }),
-      },
-    ),
+    testInvoke: tools.post('/{toolId}/test-invoke', invokeOut, {
+      rateLimit: 20,
+      params: toolParams,
+      body: o({ args: z.record(zs, z.unknown()).default({}) }),
+    }),
     update: tools.patch('/{toolId}', s.apiToolSchema, {
       errors: ['CONFLICT'],
       params: toolParams,

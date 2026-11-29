@@ -14,21 +14,22 @@ const requests = new AsyncLocalStorage<RequestContext>();
 
 export function createOpenAPIHandler(router: AnyRouter) {
   traverseContractProcedures({ router, path: [] }, ({ contract, path }) => {
-    if (contract['~orpc'].meta.access === undefined)
+    if (contract['~orpc'].meta.access === undefined) {
       throw new Error(`contract procedure ${path.join('.')} is missing access metadata`);
+    }
   });
   return new OpenAPIHandler<RequestContext>(router, {
     rootInterceptors: [({ context, next }) => requests.run(context, next)],
     clientInterceptors: [
       async ({ context, procedure, next }) => {
-        const metadata: Partial<RouteMeta> = procedure['~orpc'].meta;
-        const access = metadata.access;
-        if (access === undefined) throw new Error('contract procedure is missing access metadata');
+        const meta: Partial<RouteMeta> = procedure['~orpc'].meta;
+        if (meta.access === undefined)
+          throw new Error('contract procedure is missing access metadata');
         context.route = procedure['~orpc'].route.path ?? 'orpc';
         try {
-          if (metadata.rateLimit !== undefined)
-            await context.limit(metadata.rateLimit, context.route ?? 'orpc');
-          await enforceAccess(context, access);
+          if (meta.rateLimit !== undefined)
+            await context.limit(meta.rateLimit, context.route ?? 'orpc');
+          await enforceAccess(context, meta.access);
           return await next();
         } catch (error) {
           if (error instanceof ORPCError) throw error;
@@ -47,12 +48,11 @@ export function createOpenAPIHandler(router: AnyRouter) {
       },
     ],
     customErrorResponseBodyEncoder: (error) => {
-      const parsed = problemSchema.safeParse(error.data);
-      if (parsed.success) return error.data;
+      if (problemSchema.safeParse(error.data).success) return error.data;
       const context = requests.getStore();
       if (context === undefined) throw new AppError('INTERNAL_ERROR', 'missing request context');
-      const normalized = toAppError(error);
-      if (normalized.status >= 500) context.log.error({ err: error }, 'unhandled transport error');
+      if (toAppError(error).status >= 500)
+        context.log.error({ err: error }, 'unhandled transport error');
       return errorProblem(context.requestId, error);
     },
   });

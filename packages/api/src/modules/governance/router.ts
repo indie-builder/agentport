@@ -1,14 +1,12 @@
 import { governanceContract } from '@agentport/contract/governance';
 import { repo } from '@agentport/db';
 import { implement } from '@orpc/server';
-import { requireUser } from '../../http/access.js';
-import { domainAudit } from '../../http/audit.js';
+import { domainAudit, requireUser } from '../../http/access.js';
 import type { RequestContext } from '../../http/context.js';
 import { cursorOption, requireCursorPage } from '../../http/pagination.js';
 
 const os = implement(governanceContract).$context<RequestContext>();
 const governance = repo.governance;
-
 const audit = domainAudit('governance');
 
 export const governanceRouter = os.router({
@@ -54,18 +52,17 @@ export const governanceRouter = os.router({
     list: os.resourceGrants.list.handler(({ context, input }) =>
       governance.listResourceGrants(context.db, input.query.resourceKind, input.query.resourceId),
     ),
-    upsert: os.resourceGrants.upsert.handler(async ({ context, input }) => {
-      const result = await governance.upsertResourceGrant(context.db, input.body);
+    upsert: os.resourceGrants.upsert.handler(async ({ context, input: { body } }) => {
+      const result = await governance.upsertResourceGrant(context.db, body);
       await audit(
         context,
         'resource_grant.upsert',
-        `${input.body.resourceKind}:${input.body.resourceId}:${input.body.businessId}`,
-        input.body,
+        `${body.resourceKind}:${body.resourceId}:${body.businessId}`,
+        body,
       );
       return result;
     }),
-    remove: os.resourceGrants.remove.handler(async ({ context, input }) => {
-      const query = input.query;
+    remove: os.resourceGrants.remove.handler(async ({ context, input: { query } }) => {
       await governance.deleteResourceGrant(
         context.db,
         query.resourceKind,
@@ -79,21 +76,21 @@ export const governanceRouter = os.router({
       );
     }),
   },
-  resources: os.resources.handler(async ({ context, input }) =>
+  resources: os.resources.handler(async ({ context, input: { query } }) =>
     requireCursorPage(
-      await governance.listGovernanceResources(context.db, input.query.resourceKind, {
-        ...(input.query.q === undefined ? {} : { q: input.query.q }),
-        ...cursorOption(input.query.cursor),
-        limit: input.query.limit,
+      await governance.listGovernanceResources(context.db, query.resourceKind, {
+        ...(query.q === undefined ? {} : { q: query.q }),
+        ...cursorOption(query.cursor),
+        limit: query.limit,
       }),
     ),
   ),
-  identities: os.identities.handler(async ({ context, input }) =>
+  identities: os.identities.handler(async ({ context, input: { query } }) =>
     requireCursorPage(
       await repo.accounts.listIdentityPage(context.db, {
-        ...(input.query.q === undefined ? {} : { q: input.query.q }),
-        ...cursorOption(input.query.cursor),
-        limit: input.query.limit,
+        ...(query.q === undefined ? {} : { q: query.q }),
+        ...cursorOption(query.cursor),
+        limit: query.limit,
       }),
     ),
   ),

@@ -1,11 +1,22 @@
 import type { RouteAccess } from '@agentport/contract/access';
+import { AppError } from '@agentport/core';
 import type { MiddlewareHandler } from 'hono';
-import { assertNever } from '../lib/assert-never.js';
+import { getTrustedOrigins, isTrustedOrigin } from '../config.js';
 import { requirePermission, requireUser } from './access.js';
 import type { HttpEnv, RequestContext } from './context.js';
-import { requireTrustedOrigin } from './origin.js';
 
 const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
+
+export function requireTrustedOrigin(context: RequestContext): void {
+  const origin = context.request.headers.get('origin');
+  if (
+    origin &&
+    origin !== new URL(context.request.url).origin &&
+    !isTrustedOrigin(origin, getTrustedOrigins(context.config))
+  ) {
+    throw new AppError('FORBIDDEN', 'origin not allowed');
+  }
+}
 
 export async function enforceAccess(context: RequestContext, access: RouteAccess): Promise<void> {
   switch (access.kind) {
@@ -20,17 +31,17 @@ export async function enforceAccess(context: RequestContext, access: RouteAccess
       await context.authenticate(context);
       await requirePermission(context, access.permissionId);
       break;
-    default:
-      return assertNever(access);
+    default: {
+      const neverAccess: never = access;
+      throw new Error(`Unexpected access kind: ${String(neverAccess)}`);
+    }
   }
-  if (!SAFE_METHODS.has(context.request.method)) {
-    requireTrustedOrigin(context);
-  }
+  if (!SAFE_METHODS.has(context.request.method)) requireTrustedOrigin(context);
 }
 
-export function access(access: RouteAccess): MiddlewareHandler<HttpEnv> {
-  return async (context, next) => {
-    await enforceAccess(context.get('context'), access);
+export const access =
+  (routeAccess: RouteAccess): MiddlewareHandler<HttpEnv> =>
+  async (context, next) => {
+    await enforceAccess(context.get('context'), routeAccess);
     await next();
   };
-}

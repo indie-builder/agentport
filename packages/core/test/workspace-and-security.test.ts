@@ -38,6 +38,7 @@ import {
   parseClaudeMd,
   parseOutputStyleMd,
   parseRuleMd,
+  parseSkillMd,
 } from '../src/official-files.js';
 import {
   listOutputFiles,
@@ -51,7 +52,6 @@ import {
   writePersonalMemoryProjection,
 } from '../src/personal-memory.js';
 import { decryptSecrets, encryptSecrets } from '../src/secrets.js';
-import { parseSkillMd } from '../src/skill-md.js';
 import { renderWorkspace } from '../src/workspace.js';
 
 async function withTempRoot(run: (root: string) => Promise<void>): Promise<void> {

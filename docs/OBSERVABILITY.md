@@ -63,7 +63,7 @@ BullMQ 的 `Queue` / `QueueEvents` 错误统一写 logger，不直接写 stderr�
 
 - api 的队列生产器与调度队列用 `logEvent(logger, 'queue error', { queue }, 'error', { err })`。
 - worker 的队列、reconciler 与调度器用各自的 `logger.warn` / `logger.error` 短事件名（如 `knowledge sync queue error`、`schedule queue error`）。
-- api/worker 应用源码中没有 `process.stderr.write` / `console.*` 日志旁路；`packages/worker/src/runtime-environments/verify.ts` 内嵌的容器自检脚本使用 `console.error` / `process.stdout.write` 输出校验结果，属于子进程协议，不是服务日志。
+- api/worker 应用源码中没有 `process.stderr.write` / `console.*` 日志旁路；`packages/worker/src/runtime-environments/build.ts` 内嵌的容器自检脚本使用 `console.error` / `process.stdout.write` 输出校验结果，属于子进程协议，不是服务日志。
 
 ## 关联请求与后台运行
 

@@ -1,44 +1,42 @@
-import { fail } from '@agentport/core';
-import { type Database, type DbHandle, newId, repo, schema } from '@agentport/db';
+import { fail, writePersonalMemoryProjection } from '@agentport/core';
+import { type CursorPage, type Database, type DbHandle, newId, repo, schema } from '@agentport/db';
 import {
   DEFAULT_MEMORY_POLICY,
   INDEX_FILE_NAME,
   MEMORY_FILE_MAX_BYTES,
   MEMORY_FILE_TOO_LARGE_MESSAGE,
   MEMORY_ROLLBACK_STALE_MESSAGE,
+  type MemoryChange,
   type MemoryContentSnapshot,
   type MemoryReviewTarget,
   memoryReviewAfter,
+  PERSONAL_MEMORY_MAX_BYTES,
+  PERSONAL_MEMORY_MAX_CHARS,
   PERSONAL_MEMORY_STALE_MESSAGE,
+  type PersonalMemory,
   validateMemoryContent,
 } from '@agentport/shared';
 import type { SQL } from 'bun';
 import { and, eq } from 'drizzle-orm';
+import { mapCursorPage } from '../../http/route-helpers.js';
 import {
+  type AgentMemoryTarget,
+  assertNoPendingReviewWrite,
   commitWithMemoryJournal,
+  discardReviewWriteJournal,
   fileContent,
   type MemoryJournalEntry,
   type MemoryWriteLogger,
-} from './journal.js';
-import {
-  assertNoPendingReviewWrite,
-  discardReviewWriteJournal,
+  recordMemoryChange,
   requireAgentSlug,
   resolveJournalsForWrite,
-} from './journal-recovery.js';
-import {
-  type AgentMemoryTarget,
-  recordManualSameContent,
-  recordMemoryChange,
-  sameMemorySnapshot,
-} from './ledger.js';
-import { readMemoryFile } from './memory-files.js';
-import { countMemoryTopics } from './overview.js';
-import { readPersonalMemory, writePersonalMemoryLocked } from './personal.js';
+} from './journal.js';
+import { listMemoryFiles, readMemoryFile } from './memory-files.js';
 
 export { assertNoPendingReviewWrite, discardReviewWriteJournal, requireAgentSlug };
 
 const STALE_AFTER_REVIEW_MESSAGE = '目标内容在审核后已被修改，请重新生成';
+const PERSONAL_MEMORY_LIMIT_MESSAGE = `个人偏好最多 ${PERSONAL_MEMORY_MAX_CHARS} 个字符，请精简后保存`;
 
 export interface MemoryTargetState {
   content: string | null;
@@ -78,6 +76,146 @@ type TargetAdapter<K extends MemoryReviewTarget['kind'] = MemoryReviewTarget['ki
 const sameIndex = (a: MemoryContentSnapshot['index'], b: MemoryContentSnapshot['index']) =>
   !a || !b ? !a && !b : a.content === b.content;
 
+const sameMemorySnapshot = (a: MemoryContentSnapshot, b: MemoryContentSnapshot) =>
+  a.content === b.content && (a.globs ?? '') === (b.globs ?? '') && sameIndex(a.index, b.index);
+
+export async function readPersonalMemory(
+  db: Database,
+  businessId: string,
+): Promise<PersonalMemory> {
+  const row = await repo.userPreferences.get(db, businessId);
+  return row === null
+    ? { content: '', revision: 0, updatedAt: null }
+    : { content: row.content, revision: row.revision, updatedAt: row.updatedAt.toISOString() };
+}
+
+async function writePersonalMemoryLocked(input: {
+  db: Database;
+  workspacesDir: string;
+  businessId: string;
+  content: string;
+  expectedRevision: number;
+  expectedContent?: string;
+  sourceReviewRunId?: string;
+  reversesChangeId?: string;
+  logger?: MemoryWriteLogger;
+}): Promise<(PersonalMemory & { changeId: string }) | null> {
+  if (
+    [...input.content].length > PERSONAL_MEMORY_MAX_CHARS ||
+    Buffer.byteLength(input.content, 'utf8') > PERSONAL_MEMORY_MAX_BYTES
+  ) {
+    fail('PAYLOAD_TOO_LARGE', PERSONAL_MEMORY_LIMIT_MESSAGE);
+  }
+  const before = await repo.userPreferences.get(input.db, input.businessId);
+  if (input.expectedContent !== undefined && (before?.content ?? '') !== input.expectedContent) {
+    fail('CONFLICT', '目标内容在审核后已被修改，请刷新后重试');
+  }
+  const saved = await input.db.transaction(async (tx) => {
+    const row = await repo.userPreferences.upsertWithRevision(
+      tx,
+      input.businessId,
+      input.content,
+      input.expectedRevision,
+    );
+    if (row === null) return null;
+    const change = await recordMemoryChange(tx, {
+      businessId: input.businessId,
+      target: { kind: 'personal' },
+      before: { content: before?.content ?? '', globs: null, index: null },
+      after: { content: input.content, globs: null, index: null },
+      sourceReviewRunId: input.sourceReviewRunId ?? null,
+      reversesChangeId: input.reversesChangeId ?? null,
+    });
+    return {
+      content: row.content,
+      revision: row.revision,
+      updatedAt: row.updatedAt,
+      changeId: change.id,
+    };
+  });
+  if (saved === null) return null;
+  try {
+    await writePersonalMemoryProjection(input.workspacesDir, input.businessId, input.content);
+  } catch (error) {
+    input.logger?.warn(
+      { err: error },
+      'personal memory projection failed; database content will be projected before the next run',
+    );
+  }
+  return {
+    content: saved.content,
+    revision: saved.revision,
+    updatedAt: saved.updatedAt.toISOString(),
+    changeId: saved.changeId,
+  };
+}
+
+export function writePersonalMemory(input: {
+  db: Database;
+  client: SQL;
+  workspacesDir: string;
+  businessId: string;
+  content: string;
+  expectedRevision: number;
+  logger?: MemoryWriteLogger;
+}) {
+  return repo.locks.withAdvisoryLock(
+    input.client,
+    repo.locks.memoryTargetLockKey({ kind: 'personal' }, input.businessId),
+    () => writePersonalMemoryLocked(input),
+  );
+}
+
+export async function listPersonalMemoryVersions(
+  db: Database,
+  businessId: string,
+  options: { cursor?: string; limit: number },
+): Promise<CursorPage<MemoryChange>> {
+  return mapCursorPage(
+    await repo.memoryChanges.listPersonalByUser(db, businessId, options),
+    repo.memoryChanges.toMemoryChange,
+  );
+}
+
+export async function countMemoryTopics(workspacesDir: string, slug: string): Promise<number> {
+  return (await listMemoryFiles(workspacesDir, slug)).files.filter(
+    (f) => f.name !== INDEX_FILE_NAME,
+  ).length;
+}
+
+async function recordManualSameContent(
+  db: Database,
+  businessId: string,
+  target: AgentMemoryTarget,
+  current: MemoryContentSnapshot,
+): Promise<repo.memoryChanges.MemoryChangeRow | null> {
+  const [latest] = await repo.memoryChanges.listFiltered(db, {
+    agentId: target.agentId,
+    kind: 'agent_memory',
+    name: target.name,
+    includeIndexChanges: target.name === INDEX_FILE_NAME,
+    limit: 1,
+  });
+  const latestTarget = latest?.target;
+  const latestIndexContent =
+    latestTarget?.kind === 'agent_memory' && latestTarget.name === INDEX_FILE_NAME
+      ? (latest?.after.content ?? null)
+      : (latest?.after.index?.content ?? null);
+  const same =
+    latest !== undefined &&
+    (target.name === INDEX_FILE_NAME
+      ? latestIndexContent === current.content
+      : sameMemorySnapshot(latest.after, current));
+  if (same) return null;
+  return repo.memoryChanges.insert(db, {
+    businessId,
+    agentId: target.agentId,
+    target,
+    before: current,
+    after: current,
+  });
+}
+
 function changedFiles(
   target: AgentMemoryTarget,
   before: MemoryContentSnapshot,
@@ -85,9 +223,8 @@ function changedFiles(
 ): string[] {
   const names: string[] = [];
   if ((before.content ?? null) !== (after.content ?? null)) names.push(target.name);
-  if (target.name !== INDEX_FILE_NAME && !sameIndex(before.index, after.index)) {
+  if (target.name !== INDEX_FILE_NAME && !sameIndex(before.index, after.index))
     names.push(INDEX_FILE_NAME);
-  }
   return names;
 }
 
@@ -122,15 +259,15 @@ async function assertNoActiveRun(db: Database, agentId: string): Promise<void> {
   }
 }
 
-function insertChange(
+const insertChange = (
   db: DbHandle,
   input: WriteMemoryTargetInput,
   agentId: string | null,
   before: MemoryContentSnapshot,
   after: MemoryContentSnapshot,
   changeId?: string,
-): Promise<repo.memoryChanges.MemoryChangeRow> {
-  return recordMemoryChange(db, {
+) =>
+  recordMemoryChange(db, {
     ...(changeId === undefined ? {} : { id: changeId }),
     businessId: input.businessId,
     agentId,
@@ -140,7 +277,6 @@ function insertChange(
     sourceReviewRunId: input.sourceReviewRunId ?? null,
     reversesChangeId: input.reversesChangeId ?? null,
   });
-}
 
 const operationOf = (input: WriteMemoryTargetInput): MemoryJournalEntry['operation'] =>
   input.sourceReviewRunId ? 'review' : input.reversesChangeId ? 'rollback' : 'manual';
@@ -201,7 +337,6 @@ const TARGET_ADAPTERS: { [K in MemoryReviewTarget['kind']]: TargetAdapter<K> } =
       return change;
     },
   },
-
   agent_memory: {
     async read(db, workspacesDir, target) {
       const slug = await requireAgentSlug(db, target.agentId);
@@ -238,9 +373,8 @@ const TARGET_ADAPTERS: { [K in MemoryReviewTarget['kind']]: TargetAdapter<K> } =
         }
       }
       if (changed.length === 0) {
-        if (input.before === undefined) {
+        if (input.before === undefined)
           return recordManualSameContent(db, input.businessId, target, current);
-        }
         if (input.sourceReviewRunId) fail('CONFLICT', '该提案不需要改动记忆文件');
         const before = input.before;
         return db.transaction((tx) => insertChange(tx, input, target.agentId, before, after));
@@ -276,7 +410,6 @@ const TARGET_ADAPTERS: { [K in MemoryReviewTarget['kind']]: TargetAdapter<K> } =
       });
     },
   },
-
   agent_rule: {
     async read(db, _workspacesDir, target) {
       await requireAgentSlug(db, target.agentId);
@@ -322,38 +455,30 @@ const TARGET_ADAPTERS: { [K in MemoryReviewTarget['kind']]: TargetAdapter<K> } =
   },
 };
 
-export function readMemoryTarget(
+export const readMemoryTarget = (
   db: Database,
   workspacesDir: string,
   target: MemoryReviewTarget,
   businessId: string,
-): Promise<MemoryTargetState> {
-  return TARGET_ADAPTERS[target.kind].read(db, workspacesDir, target as never, businessId);
-}
+): Promise<MemoryTargetState> =>
+  TARGET_ADAPTERS[target.kind].read(db, workspacesDir, target as never, businessId);
 
-export function memorySnapshot(
+export const memorySnapshot = (
   state: MemoryTargetState,
   target: MemoryReviewTarget,
-): MemoryContentSnapshot {
-  return {
-    content: state.content,
-    globs: target.kind === 'agent_rule' ? state.globs : null,
-    index: state.index,
-  };
-}
+): MemoryContentSnapshot => ({
+  content: state.content,
+  globs: target.kind === 'agent_rule' ? state.globs : null,
+  index: state.index,
+});
 
-export function withMemoryTargetLock<T>(
+export const withMemoryTargetLock = <T>(
   client: SQL,
   target: MemoryReviewTarget,
   businessId: string,
   fn: () => Promise<T>,
-): Promise<T> {
-  return repo.locks.withAdvisoryLock(
-    client,
-    repo.locks.memoryTargetLockKey(target, businessId),
-    fn,
-  );
-}
+): Promise<T> =>
+  repo.locks.withAdvisoryLock(client, repo.locks.memoryTargetLockKey(target, businessId), fn);
 
 export async function assertTopicCapacity(
   db: Database,
@@ -368,18 +493,16 @@ export async function assertTopicCapacity(
   }
 }
 
-export function writeMemoryTargetLocked(
+export const writeMemoryTargetLocked = (
   db: Database,
   input: WriteMemoryTargetInput,
-): Promise<repo.memoryChanges.MemoryChangeRow | null> {
-  return TARGET_ADAPTERS[input.target.kind].write(db, input, input.target as never);
-}
+): Promise<repo.memoryChanges.MemoryChangeRow | null> =>
+  TARGET_ADAPTERS[input.target.kind].write(db, input, input.target as never);
 
-export function writeMemoryTarget(
+export const writeMemoryTarget = (
   db: Database,
   input: WriteMemoryTargetInput & { client: SQL },
-): Promise<repo.memoryChanges.MemoryChangeRow | null> {
-  return withMemoryTargetLock(input.client, input.target, input.businessId, () =>
+): Promise<repo.memoryChanges.MemoryChangeRow | null> =>
+  withMemoryTargetLock(input.client, input.target, input.businessId, () =>
     writeMemoryTargetLocked(db, input),
   );
-}

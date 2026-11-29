@@ -10,14 +10,14 @@ import { createBunRedisClient, Queue, Worker } from 'bullmq';
 import { RedisClient } from 'bun';
 import { eq } from 'drizzle-orm';
 import type { Logger } from 'pino';
-import { loadConfig } from './config.js';
-import { createWorkerLogger } from './logger.js';
+import { createWorkerLogger, loadConfig } from './config.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const OPS_ALERT_INTERVAL_MS = 5 * 60 * 1000;
+type Db = ReturnType<typeof createDb>['db'];
 
 export async function reconcileExpiredApprovals(
-  db: ReturnType<typeof createDb>['db'],
+  db: Db,
   logger: Logger,
   now: Date,
 ): Promise<number> {
@@ -33,18 +33,16 @@ export async function reconcileExpiredApprovals(
     });
     const sourceId =
       row.channelId === null ? `approval:${row.runId}:${row.id}` : `channel-approval:${row.id}`;
-    await repo.notifications.markBySource(db, 'approval', sourceId).catch((err: unknown) => {
-      logger.warn({ err, approvalId: row.id }, 'approval notification cleanup failed');
-    });
+    await repo.notifications
+      .markBySource(db, 'approval', sourceId)
+      .catch((err: unknown) =>
+        logger.warn({ err, approvalId: row.id }, 'approval notification cleanup failed'),
+      );
   }
   return rows.length;
 }
 
-async function runOpsAlerts(input: {
-  db: ReturnType<typeof createDb>['db'];
-  logger: Logger;
-  redisUrl: string;
-}): Promise<void> {
+async function runOpsAlerts(input: { db: Db; logger: Logger; redisUrl: string }): Promise<void> {
   const now = new Date();
   const [settings, slo] = await Promise.all([
     repo.governance.getAlertSettings(input.db),
@@ -64,9 +62,7 @@ async function runOpsAlerts(input: {
   }> = [];
   if (settings.queueFailed.enabled || settings.queueWaiting.enabled || slo.enabled) {
     const connection = createBunRedisClient(new RedisClient(input.redisUrl));
-    const queues = QUEUE_REGISTRY.map((queue) => queue.name).map(
-      (name) => new Queue(name, { connection }),
-    );
+    const queues = QUEUE_REGISTRY.map((q) => new Queue(q.name, { connection }));
     try {
       queueCounts = await Promise.all(
         queues.map(async (queue) => {
@@ -90,72 +86,55 @@ async function runOpsAlerts(input: {
       await Promise.all(queues.map((queue) => queue.close())).finally(() => connection.quit());
     }
   }
-  const failed = queueCounts.reduce((total, queue) => total + queue.failed, 0);
-  const waiting = queueCounts.reduce((total, queue) => total + queue.waiting, 0);
   const bucket = Math.floor(now.getTime() / OPS_ALERT_INTERVAL_MS);
-  const queueAlertSpecs = [
+  const alerts: Array<{ title: string; body: string; link: string; sourceId: string }> = [];
+  if (settings.runFailures.enabled && failedRuns >= settings.runFailures.threshold) {
+    alerts.push({
+      title: '运行失败告警',
+      body: `最近 ${settings.runFailures.windowMinutes} 分钟有 ${failedRuns} 次运行失败，达到 ${settings.runFailures.threshold} 次阈值`,
+      link: '/operations',
+      sourceId: `ops-alert:run_failures:${bucket}`,
+    });
+  }
+  for (const spec of [
     {
-      enabled: settings.queueFailed.enabled,
-      count: failed,
-      threshold: settings.queueFailed.threshold,
+      s: settings.queueFailed,
       kind: 'queue_failed',
       title: '队列失败告警',
       noun: '失败',
-      pick: (q: (typeof queueCounts)[number]) => q.failed,
+      key: 'failed' as const,
     },
     {
-      enabled: settings.queueWaiting.enabled,
-      count: waiting,
-      threshold: settings.queueWaiting.threshold,
+      s: settings.queueWaiting,
       kind: 'queue_waiting',
       title: '队列积压告警',
       noun: '等待',
-      pick: (q: (typeof queueCounts)[number]) => q.waiting,
+      key: 'waiting' as const,
     },
-  ];
-  const alerts: Array<{
-    kind: string;
-    title: string;
-    body: string;
-    link: string;
-    sourceId: string;
-  }> = [
-    ...(settings.runFailures.enabled && failedRuns >= settings.runFailures.threshold
-      ? [
-          {
-            kind: 'run_failures',
-            title: '运行失败告警',
-            body: `最近 ${settings.runFailures.windowMinutes} 分钟有 ${failedRuns} 次运行失败，达到 ${settings.runFailures.threshold} 次阈值`,
-            link: '/operations',
-            sourceId: `ops-alert:run_failures:${bucket}`,
-          },
-        ]
-      : []),
-    ...queueAlertSpecs
-      .filter((s) => s.enabled && s.count >= s.threshold)
-      .map((s) => ({
-        kind: s.kind,
-        title: s.title,
-        body: `队列共有 ${s.count} 个${s.noun}任务，达到 ${s.threshold} 个阈值。${queueCounts
-          .filter((q) => s.pick(q) > 0)
-          .map((q) => `${q.name}: ${s.pick(q)}`)
-          .join('；')}`,
-        link: '/operations',
-        sourceId: `ops-alert:${s.kind}:${bucket}`,
-      })),
-  ];
+  ]) {
+    const count = queueCounts.reduce((t, q) => t + q[spec.key], 0);
+    if (!spec.s.enabled || count < spec.s.threshold) continue;
+    alerts.push({
+      title: spec.title,
+      body: `队列共有 ${count} 个${spec.noun}任务，达到 ${spec.s.threshold} 个阈值。${queueCounts
+        .filter((q) => q[spec.key] > 0)
+        .map((q) => `${q.name}: ${q[spec.key]}`)
+        .join('；')}`,
+      link: '/operations',
+      sourceId: `ops-alert:${spec.kind}:${bucket}`,
+    });
+  }
   if (slo.enabled) {
     const since = new Date(now.getTime() - slo.windowMinutes * 60_000);
     const [runs, providerStats] = await Promise.all([
       repo.observability.runWindowStats(input.db, since),
       repo.observability.providerWindowStats(input.db, since),
     ]);
-    const queueWaits = queueCounts.flatMap((queue) =>
-      queue.oldestWaitingMs === null ? [] : [queue.oldestWaitingMs],
+    const queueWaits = queueCounts.flatMap((q) =>
+      q.oldestWaitingMs === null ? [] : [q.oldestWaitingMs],
     );
-    const providerRequests = providerStats.reduce((total, row) => total + row.requests, 0);
-    const providerErrors = providerStats.reduce((total, row) => total + row.errors, 0);
-    const statuses = evaluateSloStatuses({
+    const sloBucket = Math.floor(now.getTime() / (slo.windowMinutes * 60_000));
+    for (const status of evaluateSloStatuses({
       settings: slo,
       finishedRuns: runs.finished,
       successRate: runs.finished > 0 ? runs.succeeded / runs.finished : 0,
@@ -163,39 +142,33 @@ async function runOpsAlerts(input: {
       latencySamples: runs.latencySamples,
       queueOldestWaitMs: queueWaits.length === 0 ? null : Math.max(...queueWaits),
       queueSamples: queueWaits.length,
-      providerRequests,
-      providerErrors,
-    });
-    const bucket = Math.floor(now.getTime() / (slo.windowMinutes * 60_000));
-    for (const status of statuses) {
+      providerRequests: providerStats.reduce((t, r) => t + r.requests, 0),
+      providerErrors: providerStats.reduce((t, r) => t + r.errors, 0),
+    })) {
       if (status.ok !== false) continue;
       alerts.push({
-        kind: `slo_${status.key}`,
         title: `SLO 未达标：${status.label}`,
         body: `目标 ${status.target}，实际 ${status.actual}（样本 ${status.sampleSize}）`,
         link: '/operations?section=observability',
-        sourceId: `slo:${status.key}:${bucket}`,
+        sourceId: `slo:${status.key}:${sloBucket}`,
       });
     }
   }
-  const providers = await repo.modelProviders.listModelProviders(input.db);
-  for (const provider of providers) {
+  for (const provider of await repo.modelProviders.listModelProviders(input.db)) {
     if (!provider.enabled || provider.monthlyBudgetUsd === null) continue;
     const budget = Number(provider.monthlyBudgetUsd);
-    if (budget <= 0) continue;
     const ratio = Number(provider.alertRatio);
-    if (provider.usage.costUsd < budget * ratio) continue;
+    if (budget <= 0 || provider.usage.costUsd < budget * ratio) continue;
     alerts.push({
-      kind: 'provider_budget',
       title: `模型供应商预算告警：${provider.name}`,
       body: `当月成本 $${provider.usage.costUsd.toFixed(2)}，达到月预算 $${budget.toFixed(2)} 的 ${Math.round(ratio * 100)}%。`,
       link: '/models',
       sourceId: `provider-budget:${provider.id}:${now.toISOString().slice(0, 7)}`,
     });
   }
-  await reconcileExpiredApprovals(input.db, input.logger, now).catch((err) => {
-    input.logger.warn({ err }, 'approval expiry reconcile failed');
-  });
+  await reconcileExpiredApprovals(input.db, input.logger, now).catch((err) =>
+    input.logger.warn({ err }, 'approval expiry reconcile failed'),
+  );
   if (alerts.length === 0) return;
   const recipients = await repo.governance.listAlertRecipientBusinessIds(input.db);
   await Promise.all(
@@ -204,16 +177,18 @@ async function runOpsAlerts(input: {
         repo.notifications.createNotification(input.db, {
           businessId,
           kind: 'ops_alert',
-          title: alert.title,
-          body: alert.body,
-          link: alert.link,
-          sourceId: alert.sourceId,
+          ...alert,
         }),
       ),
     ),
   );
   input.logger.info(
-    { failedRuns, failed, waiting, alerts: alerts.length },
+    {
+      failedRuns,
+      failed: queueCounts.reduce((t, q) => t + q.failed, 0),
+      waiting: queueCounts.reduce((t, q) => t + q.waiting, 0),
+      alerts: alerts.length,
+    },
     'operations alerts checked',
   );
 }
@@ -224,23 +199,12 @@ interface Retention {
   agentVersions: number;
 }
 
-interface MaintenanceSummary extends Retention {
-  agentVersionsDeleted: number;
-  runsDeleted: number;
-  runMessagesDeleted: number;
-  orphanMessagesDeleted: number;
-  channelMessagesDeleted: number;
-  channelInputsCleaned: number;
-  providerLogsDeleted: number;
-  durationMs: number;
-}
-
 export async function runMaintenance(
-  db: ReturnType<typeof createDb>['db'],
+  db: Db,
   logger: Logger,
   retain: Retention,
   workspacesDir: string,
-): Promise<MaintenanceSummary> {
+) {
   const startedAt = Date.now();
   const settings = await repo.ops.getRetentionSettings(db);
   const effective: Retention = {
@@ -248,24 +212,23 @@ export async function runMaintenance(
     messageDays: settings?.messageDays ?? retain.messageDays,
     agentVersions: settings?.agentVersions ?? retain.agentVersions,
   };
-  const agentVersionsDeleted = await repo.maintenance.pruneAgentVersions(
-    db,
-    effective.agentVersions,
-  );
-  const providerLogsDeleted = await repo.modelProviders.pruneProviderRequestLogs(
-    db,
-    new Date(Date.now() - effective.runDays * DAY_MS),
-  );
-  const conversations = await db
-    .select({ slug: schema.agents.slug, conversationId: schema.conversations.id })
-    .from(schema.conversations)
-    .innerJoin(schema.agents, eq(schema.agents.id, schema.conversations.agentId));
+  const [agentVersionsDeleted, providerLogsDeleted, conversations] = await Promise.all([
+    repo.maintenance.pruneAgentVersions(db, effective.agentVersions),
+    repo.modelProviders.pruneProviderRequestLogs(
+      db,
+      new Date(Date.now() - effective.runDays * DAY_MS),
+    ),
+    db
+      .select({ slug: schema.agents.slug, conversationId: schema.conversations.id })
+      .from(schema.conversations)
+      .innerJoin(schema.agents, eq(schema.agents.id, schema.conversations.agentId)),
+  ]);
   const retainedMessageIds = new Set<string>();
-  for (const conversation of conversations) {
+  for (const c of conversations) {
     for (const id of await outputMessageAnchors({
       root: workspacesDir,
-      slug: conversation.slug,
-      conversationId: conversation.conversationId,
+      slug: c.slug,
+      conversationId: c.conversationId,
     })) {
       retainedMessageIds.add(id);
     }
@@ -297,7 +260,7 @@ export async function runMaintenance(
       );
     }
   }
-  const summary: MaintenanceSummary = {
+  const summary = {
     ...effective,
     agentVersionsDeleted,
     runsDeleted: runs.runs,
@@ -308,7 +271,6 @@ export async function runMaintenance(
     providerLogsDeleted,
     durationMs: Date.now() - startedAt,
   };
-
   await repo.audit.writeAudit(db, logger, {
     actor: 'worker',
     actorKind: 'service',
@@ -322,7 +284,7 @@ export async function runMaintenance(
 }
 
 export async function startMaintenanceWorker(input: {
-  db: ReturnType<typeof createDb>['db'];
+  db: Db;
   logger: Logger;
   redisUrl: string;
   retain: Retention;
@@ -335,14 +297,10 @@ export async function startMaintenanceWorker(input: {
     queue.upsertJobScheduler(
       'ops-alerts',
       { every: OPS_ALERT_INTERVAL_MS },
-      {
-        name: 'ops-alerts',
-        opts: DEFAULT_JOB_RETENTION,
-      },
+      { name: 'ops-alerts', opts: DEFAULT_JOB_RETENTION },
     ),
   ]);
   await queue.close();
-
   const worker = new Worker(
     MAINTENANCE_QUEUE,
     (job) =>
@@ -351,12 +309,10 @@ export async function startMaintenanceWorker(input: {
         : runMaintenance(input.db, input.logger, input.retain, input.workspacesDir),
     { connection },
   );
-  worker.on('failed', (job, err) => {
-    input.logger.error({ jobId: job?.id, err }, 'maintenance job failed');
-  });
-  return {
-    close: () => worker.close().finally(() => connection.quit()),
-  };
+  worker.on('failed', (job, err) =>
+    input.logger.error({ jobId: job?.id, err }, 'maintenance job failed'),
+  );
+  return { close: () => worker.close().finally(() => connection.quit()) };
 }
 
 if (process.argv[1] && import.meta.url === Bun.pathToFileURL(process.argv[1]).href) {

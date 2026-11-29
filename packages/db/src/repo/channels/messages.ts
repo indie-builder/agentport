@@ -14,48 +14,41 @@ import {
   channelMessages,
   channels,
 } from '../../schema.js';
-import { activeAgentWhere } from '../agent-lifecycle.js';
 import { createChannelWakes } from '../channel-wakes.js';
-import { existsWhere, getOneWhere, insertOne } from '../crud.js';
-import { definedPatch } from '../query-helpers.js';
+import {
+  activeAgentWhere,
+  definedPatch,
+  existsWhere,
+  getOneWhere,
+  insertRow,
+  pickVal,
+} from '../crud.js';
 import {
   allows,
   type ChannelMessageRow,
-  type ChannelNotFound,
   type ChannelSubject,
   channelMemberRole,
+  fb,
   getChannelReadAccess,
   lockChannelRow,
+  nf,
   readCondition,
-} from './access.js';
+} from './core.js';
 
-export function toChannelMessage(row: ChannelMessageRow): ChannelMessage {
-  return {
-    id: row.id,
-    channelId: row.channelId,
-    seq: row.seq,
-    kind: row.kind,
-    authorBusinessId: row.authorBusinessId,
-    agentId: row.agentId,
-    runId: row.runId,
-    body: row.body,
-    clientMessageId: row.clientMessageId,
-    sourceMessageId: row.sourceMessageId,
-    attachments: row.attachments ?? [],
-    createdAt: row.createdAt.toISOString(),
-  };
-}
+export const toChannelMessage = (row: ChannelMessageRow): ChannelMessage => ({
+  ...row,
+  attachments: row.attachments ?? [],
+  createdAt: row.createdAt.toISOString(),
+});
 
 export async function listMessages(
   db: Database,
   subject: ChannelSubject,
   channelId: string,
   options: { after?: number; before?: number; limit: number },
-): Promise<
-  { kind: 'ok'; items: ChannelMessageRow[]; createdBy: string; maxSeq: number } | ChannelNotFound
-> {
+) {
   const channel = await getChannelReadAccess(db, subject, channelId);
-  if (!channel) return { kind: 'not_found', target: 'channel' };
+  if (!channel) return nf('channel');
   const backward = options.before !== undefined;
   const rows = await db
     .select()
@@ -72,19 +65,18 @@ export async function listMessages(
     .orderBy(backward ? desc(channelMessages.seq) : asc(channelMessages.seq))
     .limit(options.limit);
   const items = backward ? rows.reverse() : rows;
-  if (items.length === 0 && !(await getChannelReadAccess(db, subject, channelId))) {
-    return { kind: 'not_found', target: 'channel' };
-  }
-  return { kind: 'ok', items, ...channel };
+  if (items.length === 0 && !(await getChannelReadAccess(db, subject, channelId)))
+    return nf('channel');
+  return { kind: 'ok' as const, items, ...channel };
 }
 
-export function getMessageForMember(
+export const getMessageForMember = (
   db: Database,
   businessId: string,
   channelId: string,
   messageId: string,
-): Promise<ChannelMessageRow | null> {
-  return getOneWhere(
+) =>
+  getOneWhere(
     db,
     channelMessages,
     and(
@@ -93,13 +85,12 @@ export function getMessageForMember(
       readCondition({ businessId }, channelId),
     ),
   );
-}
 
 async function resolveWakeAgents(
   tx: DbHandle,
   channelId: string,
   input: { mentions?: string[]; mentionAll?: boolean },
-): Promise<string[] | null> {
+) {
   const wake = new Set<string>();
   const fetchIds = (cond: SQL) =>
     tx
@@ -122,15 +113,14 @@ async function resolveWakeAgents(
     for (const row of rows) wake.add(row.agentId);
   }
   if (input.mentionAll === true) {
-    for (const row of await fetchIds(eq(channelAgentBindings.autoWakeOnAll, true))) {
+    for (const row of await fetchIds(eq(channelAgentBindings.autoWakeOnAll, true)))
       wake.add(row.agentId);
-    }
   }
   return [...wake];
 }
 
-function findClientMessage(tx: DbHandle, channelId: string, clientMessageId: string) {
-  return getOneWhere(
+const findClientMessage = (tx: DbHandle, channelId: string, clientMessageId: string) =>
+  getOneWhere(
     tx,
     channelMessages,
     and(
@@ -138,9 +128,8 @@ function findClientMessage(tx: DbHandle, channelId: string, clientMessageId: str
       eq(channelMessages.clientMessageId, clientMessageId),
     ),
   );
-}
 
-export async function postMessage(
+export const postMessage = (
   db: DbHandle,
   subject: ChannelSubject,
   channelId: string,
@@ -152,30 +141,30 @@ export async function postMessage(
     mentionAll?: boolean;
     attachments?: MessageAttachment[];
   },
-): Promise<
-  | { kind: 'ok'; message: ChannelMessageRow; duplicate: boolean; wakeAgentIds: string[] }
-  | ChannelNotFound
-  | { kind: 'forbidden'; reason: 'channel_role' }
-  | { kind: 'invalid_mentions' }
-  | { kind: 'too_many_wakes' }
-> {
-  return db.transaction(async (tx) => {
+) =>
+  db.transaction(async (tx) => {
     const channel = await lockChannelRow(tx, channelId);
-    if (!channel) return { kind: 'not_found', target: 'channel' };
+    if (!channel) return nf('channel');
     const role = await channelMemberRole(tx, channelId, subject.businessId);
-    if (role === null) return { kind: 'not_found', target: 'channel' };
-    if (!allows(role, 'post')) return { kind: 'forbidden', reason: 'channel_role' };
+    if (role === null) return nf('channel');
+    if (!allows(role, 'post')) return fb('channel_role');
     if (channel.archivedAt !== null) fail('CONFLICT', '频道已关闭，不能发送消息');
     if (input.clientMessageId !== undefined) {
       const replayed = await findClientMessage(tx, channelId, input.clientMessageId);
-      if (replayed) return { kind: 'ok', message: replayed, duplicate: true, wakeAgentIds: [] };
+      if (replayed)
+        return {
+          kind: 'ok' as const,
+          message: replayed,
+          duplicate: true,
+          wakeAgentIds: [] as string[],
+        };
     }
     let wakeAgentIds: string[] = [];
     if ((input.mentions?.length ?? 0) > 0 || input.mentionAll === true) {
-      if (role === 'viewer') return { kind: 'forbidden', reason: 'channel_role' };
+      if (role === 'viewer') return fb('channel_role');
       const resolved = await resolveWakeAgents(tx, channelId, input);
-      if (resolved === null) return { kind: 'invalid_mentions' };
-      if (resolved.length > CHANNEL_MAX_WAKE_AGENTS) return { kind: 'too_many_wakes' };
+      if (resolved === null) return { kind: 'invalid_mentions' as const };
+      if (resolved.length > CHANNEL_MAX_WAKE_AGENTS) return { kind: 'too_many_wakes' as const };
       wakeAgentIds = resolved;
     }
     const [inserted] = await tx
@@ -198,18 +187,21 @@ export async function postMessage(
         channelMessageId: inserted.id,
         agentIds: wakeAgentIds,
       });
-      return { kind: 'ok', message: inserted, duplicate: false, wakeAgentIds };
+      return { kind: 'ok' as const, message: inserted, duplicate: false, wakeAgentIds };
     }
-    if (input.clientMessageId === undefined) {
+    if (input.clientMessageId === undefined)
       throw new Error('channel message insert returned no row');
-    }
     const existing = await findClientMessage(tx, channelId, input.clientMessageId);
     if (!existing) throw new Error('channel message conflict without existing row');
-    return { kind: 'ok', message: existing, duplicate: true, wakeAgentIds: [] };
+    return {
+      kind: 'ok' as const,
+      message: existing,
+      duplicate: true,
+      wakeAgentIds: [] as string[],
+    };
   });
-}
 
-export async function postSystemMessage(
+export const postSystemMessage = (
   db: DbHandle,
   input: {
     channelId: string;
@@ -218,8 +210,8 @@ export async function postSystemMessage(
     runId?: string;
     allowArchived?: boolean;
   },
-): Promise<ChannelMessageRow | null> {
-  return db.transaction(async (tx) => {
+) =>
+  db.transaction(async (tx) => {
     const channel = await lockChannelRow(tx, input.channelId);
     if (!channel) fail('NOT_FOUND', '频道不存在，可能已被删除');
     if (channel.archivedAt !== null && input.allowArchived !== true) return null;
@@ -237,18 +229,17 @@ export async function postSystemMessage(
     ) {
       return null;
     }
-    const inserted = insertOne(
-      await tx
-        .insert(channelMessages)
-        .values({
-          id: newId('channelMessage'),
-          channelId: input.channelId,
-          kind: 'system',
-          agentId: input.agentId,
-          runId: input.runId ?? null,
-          body: input.body,
-        })
-        .returning(),
+    const inserted = await insertRow(
+      tx,
+      channelMessages,
+      {
+        id: newId('channelMessage'),
+        channelId: input.channelId,
+        kind: 'system',
+        agentId: input.agentId,
+        runId: input.runId ?? null,
+        body: input.body,
+      },
       'channel system message',
     );
     await tx
@@ -257,26 +248,22 @@ export async function postSystemMessage(
       .where(eq(channels.id, input.channelId));
     return inserted;
   });
-}
 
-export async function markRead(
-  db: Database,
-  subject: ChannelSubject,
-  channelId: string,
-  seq: number,
-): Promise<{ kind: 'ok'; lastReadSeq: number } | ChannelNotFound> {
-  return db.transaction(async (tx) => {
+export const markRead = (db: Database, subject: ChannelSubject, channelId: string, seq: number) =>
+  db.transaction(async (tx) => {
     if (
       !(await existsWhere(tx, channels, eq(channels.id, channelId))) ||
       (await channelMemberRole(tx, channelId, subject.businessId)) === null
     ) {
-      return { kind: 'not_found', target: 'channel' };
+      return nf('channel');
     }
-    const [latest] = await tx
-      .select({ max: sql<string | number | null>`max(${channelMessages.seq})` })
-      .from(channelMessages)
-      .where(eq(channelMessages.channelId, channelId));
-    const target = Math.min(seq, Number(latest?.max ?? 0));
+    const latest = await pickVal(
+      tx,
+      channelMessages,
+      sql<string | number | null>`max(${channelMessages.seq})` as never,
+      eq(channelMessages.channelId, channelId),
+    );
+    const target = Math.min(seq, Number(latest ?? 0));
     const [updated] = await tx
       .update(channelMembers)
       .set({ lastReadSeq: sql`greatest(${channelMembers.lastReadSeq}, ${target})` })
@@ -287,8 +274,5 @@ export async function markRead(
         ),
       )
       .returning({ lastReadSeq: channelMembers.lastReadSeq });
-    return updated
-      ? { kind: 'ok', lastReadSeq: updated.lastReadSeq }
-      : { kind: 'not_found', target: 'channel' };
+    return updated ? { kind: 'ok' as const, lastReadSeq: updated.lastReadSeq } : nf('channel');
   });
-}

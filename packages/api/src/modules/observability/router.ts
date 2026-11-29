@@ -4,18 +4,13 @@ import { evaluateSloStatuses, type QueueSnapshot, type SloStatus } from '@agentp
 import { implement } from '@orpc/server';
 import type { Queue } from 'bullmq';
 import type { Config } from '../../config.js';
-import { requireUser } from '../../http/access.js';
-import { domainAudit } from '../../http/audit.js';
+import { domainAudit, requireUser } from '../../http/access.js';
 import type { RequestContext } from '../../http/context.js';
-import { getQueues } from '../../queue/catalog.js';
-import { jobCounts } from '../../queue/metrics.js';
-
-const QUEUE_CACHE_MS = 5000;
+import { jobCounts } from '../../queue/producer.js';
+import { getQueues } from '../../queue/schedule.js';
 
 let queueCache: { at: number; rows: QueueSnapshot[] } | undefined;
-
 const os = implement(observabilityContract).$context<RequestContext>();
-
 const audit = domainAudit('observability');
 
 async function queueSnapshot(queue: Queue, log: RequestContext['log']): Promise<QueueSnapshot> {
@@ -40,11 +35,10 @@ async function queueSnapshots(
   nodeEnv: Config['NODE_ENV'],
   log: RequestContext['log'],
 ): Promise<QueueSnapshot[]> {
-  if (queueCache !== undefined && Date.now() - queueCache.at < QUEUE_CACHE_MS) {
-    return queueCache.rows;
-  }
-  const queues: Queue[] = getQueues(redisUrl, nodeEnv);
-  const rows = await Promise.all(queues.map((queue) => queueSnapshot(queue, log)));
+  if (queueCache !== undefined && Date.now() - queueCache.at < 5000) return queueCache.rows;
+  const rows = await Promise.all(
+    getQueues(redisUrl, nodeEnv).map((queue) => queueSnapshot(queue, log)),
+  );
   queueCache = { at: Date.now(), rows };
   return rows;
 }
@@ -72,27 +66,25 @@ export const observabilityRouter = os.router({
       repo.security.countPolicyApprovalsByStatus(context.db, 'pending'),
       repo.notifications.countNotificationsByKindSince(context.db, 'ops_alert', since),
     ]);
-    const statsByProvider = new Map(providerStats.map((row) => [row.providerId, row]));
-    const providers = providerRows.map((row) => {
-      const stats = statsByProvider.get(row.id);
-      const requests = stats?.requests ?? 0;
-      const errors = stats?.errors ?? 0;
+    const statsByProvider = new Map(providerStats.map((r) => [r.providerId, r]));
+    const providers = providerRows.map((r) => {
+      const s = statsByProvider.get(r.id);
+      const [requests, errors] = [s?.requests ?? 0, s?.errors ?? 0];
       return {
-        providerId: row.id,
-        name: row.name,
-        enabled: row.enabled,
-        priority: row.priority,
+        providerId: r.id,
+        name: r.name,
+        enabled: r.enabled,
+        priority: r.priority,
         requests,
         errors,
         errorRate: requests > 0 ? errors / requests : 0,
-        costUsd: stats?.costUsd ?? 0,
-        lastError: row.lastError,
-        lastErrorAt: row.lastErrorAt?.toISOString() ?? null,
+        costUsd: s?.costUsd ?? 0,
+        lastError: r.lastError,
+        lastErrorAt: r.lastErrorAt?.toISOString() ?? null,
       };
     });
-    const successRate = runs.finished > 0 ? runs.succeeded / runs.finished : 0;
-    const queueWaits = queues.flatMap((row) =>
-      row.oldestWaitingMs === null ? [] : [row.oldestWaitingMs],
+    const queueWaits = queues.flatMap((r) =>
+      r.oldestWaitingMs === null ? [] : [r.oldestWaitingMs],
     );
     let sloStatuses: SloStatus[] = [];
     if (slo.enabled) {
@@ -112,8 +104,8 @@ export const observabilityRouter = os.router({
         latencySamples: sloRuns.latencySamples,
         queueOldestWaitMs: queueWaits.length === 0 ? null : Math.max(...queueWaits),
         queueSamples: queueWaits.length,
-        providerRequests: sloProviderStats.reduce((total, row) => total + row.requests, 0),
-        providerErrors: sloProviderStats.reduce((total, row) => total + row.errors, 0),
+        providerRequests: sloProviderStats.reduce((t, r) => t + r.requests, 0),
+        providerErrors: sloProviderStats.reduce((t, r) => t + r.errors, 0),
       });
     }
     return {
@@ -123,7 +115,7 @@ export const observabilityRouter = os.router({
       generatedAt: now.toISOString(),
       runs: {
         ...runs,
-        successRate,
+        successRate: runs.finished > 0 ? runs.succeeded / runs.finished : 0,
         errorRate: runs.finished > 0 ? (runs.failed + runs.timeout) / runs.finished : 0,
       },
       queues,

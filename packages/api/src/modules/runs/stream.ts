@@ -1,16 +1,178 @@
-import { STREAM_INTERRUPTED_MESSAGE } from '@agentport/shared';
+import { fail, notFound } from '@agentport/core';
+import { repo } from '@agentport/db';
+import {
+  type ChannelRole,
+  type ChatEvent,
+  isTerminalRunStatus,
+  publicRunQuestion,
+  STREAM_INTERRUPTED_MESSAGE,
+  wireFailureKind,
+} from '@agentport/shared';
 import type { SSEStreamingApi } from 'hono/streaming';
 import type { Logger } from 'pino';
-import { subscribeRun } from '../../queue/producer.js';
-import { terminalRunEvent, writeChatEvent } from './events.js';
+import { auditOk, authorizeObject, requireUser } from '../../http/access.js';
+import { actorOf, type RequestContext } from '../../http/context.js';
+import { serializeDates } from '../../http/route-helpers.js';
+import { isRunCancelRequested, subscribeRun } from '../../queue/producer.js';
+import { enforceContentPolicy } from '../security/policy-gate.js';
 
-const TERMINAL_RECHECK_MS = 2000;
-type TerminalRun = Parameters<typeof terminalRunEvent>[0];
+export const RUN_MISSING = '运行记录不存在，可能已被清理；请刷新运行列表';
+export const toRunItem = (run: repo.runs.RunListItem) => serializeDates(run);
+export const toRunDetail = (
+  detail: NonNullable<Awaited<ReturnType<typeof repo.runs.getRunDetail>>>,
+) => ({
+  ...detail,
+  run: serializeDates(detail.run),
+});
+
+type TerminalRun = Pick<
+  NonNullable<Awaited<ReturnType<typeof repo.chat.getRun>>>,
+  'status' | 'costUsd' | 'turns' | 'error' | 'errorKind'
+>;
+
+export function terminalRunEvent(run: TerminalRun): ChatEvent | null {
+  if (!isTerminalRunStatus(run.status)) return null;
+  return {
+    type: 'run_finished',
+    status: run.status,
+    ...(run.costUsd !== null ? { costUsd: Number(run.costUsd) } : {}),
+    ...(run.turns !== null ? { turns: run.turns } : {}),
+    ...(run.error !== null ? { error: run.error } : {}),
+    ...(run.errorKind === null ? {} : { failureKind: wireFailureKind(run.errorKind) }),
+  };
+}
+
+export const writeChatEvent = (stream: SSEStreamingApi, event: ChatEvent) =>
+  stream.writeSSE({ data: JSON.stringify(event) });
+
+const authorizePrivateRun = (
+  context: RequestContext,
+  run: { id: string; initiatedBy: string | null },
+  permissionId:
+    | 'runs.read'
+    | 'runs.approve'
+    | 'runs.cancel'
+    | 'runs.export'
+    | 'runs.feedback'
+    | 'runs.questions.answer',
+) =>
+  authorizeObject(
+    context,
+    permissionId,
+    { objectId: run.id, createdBy: run.initiatedBy, privateContent: true },
+    RUN_MISSING,
+    'run',
+  );
+
+export async function authorizeRun(
+  context: RequestContext,
+  runId: string,
+  permissionId:
+    | 'runs.read'
+    | 'runs.approve'
+    | 'runs.cancel'
+    | 'runs.export'
+    | 'runs.feedback'
+    | 'runs.questions.answer',
+) {
+  const run = await repo.chat.getRun(context.db, runId);
+  if (!run || run.channelId !== null) notFound('run');
+  await authorizePrivateRun(context, run, permissionId);
+  return run;
+}
+
+export async function authorizeRunFeedback(
+  context: RequestContext,
+  runId: string,
+  permissionId: 'runs.read' | 'runs.feedback',
+): Promise<{
+  run: NonNullable<Awaited<ReturnType<typeof repo.chat.getRun>>>;
+  channelRole: ChannelRole | null;
+}> {
+  const run = await repo.chat.getRun(context.db, runId);
+  if (!run) notFound('run', RUN_MISSING);
+  if (run.channelId === null) {
+    await authorizePrivateRun(context, run, permissionId);
+    return { run, channelRole: null };
+  }
+  const access = await repo.channelControl.getChannelRunForMember(
+    context.db,
+    requireUser(context).businessId,
+    run.channelId,
+    run.id,
+  );
+  if (!access) notFound('run', RUN_MISSING);
+  if (permissionId === 'runs.feedback' && access.role === 'viewer')
+    fail('FORBIDDEN', '当前频道角色无权验收');
+  return { run, channelRole: access.role };
+}
+
+export async function answerRunQuestion(
+  context: RequestContext,
+  runId: string,
+  requestId: string,
+  body: Parameters<typeof repo.questions.respondToQuestion>[3],
+): Promise<ReturnType<typeof publicRunQuestion>> {
+  if (await isRunCancelRequested(runId)) fail('CONFLICT', '运行正在停止，无法回答这次提问');
+  const sourceId = `question:${runId}:${requestId}`;
+  const missingMsg = '这次提问不存在，可能已失效；请刷新后重试';
+  if ('answers' in body) {
+    const [run, questions] = await Promise.all([
+      repo.chat.getRun(context.db, runId),
+      repo.questions.listQuestions(context.db, runId),
+    ]);
+    const question = questions.find((item) => item.requestId === requestId);
+    if (run === null || question === undefined) fail('NOT_FOUND', missingMsg);
+    const answers = repo.questions.buildQuestionAnswers(question.questions, body);
+    const originalTexts = question.questions.map((item) => answers[item.question] ?? '');
+    const [first, ...rest] = originalTexts;
+    if (first !== undefined) {
+      body = (
+        await enforceContentPolicy({
+          db: context.db,
+          log: context.log,
+          requestId: context.requestId,
+          actor: actorOf(context),
+          anthropicBaseUrl: context.config.ANTHROPIC_BASE_URL,
+          agentId: run.agentId,
+          runId,
+          origin: 'question',
+          sourceKind: 'run_prompt',
+          sourceId,
+          texts: [first, ...rest],
+          payload: (texts) => ({
+            data: texts.some((t, i) => t !== originalTexts[i])
+              ? {
+                  ...body,
+                  choices: {},
+                  answers: Object.fromEntries(texts.map((t, i) => [String(i), t])),
+                }
+              : body,
+            binding: { runId, requestId, answers },
+          }),
+        })
+      ).payload;
+    }
+  }
+  const question = await repo.questions.respondToQuestion(context.db, runId, requestId, body);
+  if (!question) fail('NOT_FOUND', missingMsg);
+  await repo.notifications
+    .markBySource(context.db, 'question', sourceId)
+    .catch((err: unknown) =>
+      context.log.warn({ err, runId, requestId }, 'question notification mark-read failed'),
+    );
+  await auditOk(context, 'agent.run.question.responded', runId, {
+    requestId,
+    status: question.status,
+  });
+  return publicRunQuestion(question);
+}
+
 type RelayLoadResult<TRun extends TerminalRun> =
   | { kind: 'run'; run: TRun }
   | { kind: 'unavailable'; reason: 'missing' | 'forbidden' };
 
-export interface RelayRunEventsOptions<TRun extends TerminalRun> {
+export async function relayRunEvents<TRun extends TerminalRun>(opts: {
   stream: SSEStreamingApi;
   signal: AbortSignal;
   runId: string;
@@ -27,19 +189,14 @@ export interface RelayRunEventsOptions<TRun extends TerminalRun> {
     };
   };
   log: Logger;
-}
-
-export async function relayRunEvents<TRun extends TerminalRun>(
-  opts: RelayRunEventsOptions<TRun>,
-): Promise<void> {
+}): Promise<void> {
   const { stream, signal, runId, initialRun, domain, log } = opts;
   await stream.write('retry: 3000\n\n');
   let resolveClosed!: () => void;
-  const ended = new Promise<void>((resolve) => {
-    resolveClosed = resolve;
+  const ended = new Promise<void>((r) => {
+    resolveClosed = r;
   });
-  let closed = false;
-  let finishing = false;
+  let [closed, finishing] = [false, false];
   let recheckTimer: ReturnType<typeof setTimeout> | undefined;
   const subscriptionAbort = new AbortController();
   let subscription: { close: () => void } | undefined;
@@ -62,8 +219,8 @@ export async function relayRunEvents<TRun extends TerminalRun>(
     await fn();
     finish();
   };
-  const writeTerminal = async (event: NonNullable<ReturnType<typeof terminalRunEvent>>) => {
-    await finishWith(async () => {
+  const writeTerminal = (event: NonNullable<ReturnType<typeof terminalRunEvent>>) =>
+    finishWith(async () => {
       try {
         await writeChatEvent(stream, { type: 'replay_truncated', reason: 'terminal_missing' });
         await writeChatEvent(stream, event);
@@ -71,13 +228,12 @@ export async function relayRunEvents<TRun extends TerminalRun>(
         log.error({ err, runId }, domain.labels.writeFailed);
       }
     });
-  };
   const scheduleRecheck = () => {
     if (closed || finishing) return;
     recheckTimer = setTimeout(() => {
       recheckTimer = undefined;
       void recheck();
-    }, TERMINAL_RECHECK_MS);
+    }, 2000);
   };
   const recheck = async () => {
     let current: RelayLoadResult<TRun>;
@@ -120,9 +276,8 @@ export async function relayRunEvents<TRun extends TerminalRun>(
             });
           }
           if (closed || finishing) return;
-          if (verdict === 'forbidden') {
+          if (verdict === 'forbidden')
             return finishWith(() => domain.writeUnavailable('forbidden'));
-          }
         }
         const terminal =
           event.type === 'run_finished' ||
