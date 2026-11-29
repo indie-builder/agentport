@@ -14,6 +14,7 @@
     "packages/core/test/**/*.ts",
     "packages/db/test/**/*.ts",
     "packages/sandbox/test/**/*.ts",
-    "packages/api/test/**/*.ts"
+    "packages/api/test/**/*.ts",
+    "packages/worker/test/**/*.ts"
   ]
 }

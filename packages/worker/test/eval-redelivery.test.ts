@@ -111,6 +111,7 @@ describe.skipIf(!ready)('eval failure lifecycle on a live queue', () => {
     const snapshot = cases.map((testCase) => ({
       id: newId('evalCase'),
       ...testCase,
+      judgeMode: 'contains' as const,
     }));
     await db
       .insert(schema.evalCases)

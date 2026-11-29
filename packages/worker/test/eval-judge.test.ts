@@ -70,14 +70,16 @@ describe('gradeTrajectory', () => {
 
 describe('messagesForRun', () => {
   it('只保留当前 run 的消息，排除同会话后续轮次', () => {
+    const first = { runId: 'run-a', role: 'assistant', content: { type: 'text', text: 'a' } };
+    const third = { runId: 'run-a', role: 'tool', content: { type: 'tool_use', name: 'Read' } };
     const messages = [
-      { runId: 'run-a', role: 'assistant', content: { type: 'text', text: 'a' } },
+      first,
       { runId: 'run-b', role: 'assistant', content: { type: 'text', text: 'b' } },
-      { runId: 'run-a', role: 'tool', content: { type: 'tool_use', name: 'Read' } },
+      third,
       { runId: 'run-b', role: 'tool', content: { type: 'tool_use', name: 'Bash' } },
       { runId: null, role: 'assistant', content: { type: 'text', text: 'legacy' } },
     ];
-    expect(messagesForRun(messages, 'run-a')).toEqual([messages[0], messages[2]]);
+    expect(messagesForRun(messages, 'run-a')).toEqual([first, third]);
   });
 });
 

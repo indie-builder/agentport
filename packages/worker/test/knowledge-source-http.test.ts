@@ -18,12 +18,15 @@ function headersOf(init: RequestInit): Headers {
 
 function mockFetch(handler: (url: string, init: RequestInit) => Promise<Response>): void {
   stubFetch(
-    mock(async (input: string | URL | Request, init?: RequestInit) => {
-      const url = String(input);
-      const request = init ?? {};
-      calls.push({ url, init: request });
-      return handler(url, request);
-    }),
+    Object.assign(
+      mock(async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input);
+        const request = init ?? {};
+        calls.push({ url, init: request });
+        return handler(url, request);
+      }),
+      { preconnect: globalThis.fetch.preconnect },
+    ),
   );
 }
 
@@ -124,7 +127,9 @@ describe('source HTTP helper', () => {
 
     const missingLocation = await fetchChecked('https://a.test/start?token=super-secret', {
       trustedHosts,
-    }).catch((caught: unknown) => caught as Error);
+    }).catch((caught: unknown) => caught);
+    expect(missingLocation).toBeInstanceOf(Error);
+    if (!(missingLocation instanceof Error)) throw new Error('expected redirect error');
     expect(missingLocation.message).toContain('https://a.test/start');
     expect(missingLocation.message).not.toContain('super-secret');
   });
@@ -136,7 +141,9 @@ describe('source HTTP helper', () => {
 
     const limited = await fetchChecked('https://a.test/start?token=super-secret', {
       trustedHosts,
-    }).catch((caught: unknown) => caught as Error);
+    }).catch((caught: unknown) => caught);
+    expect(limited).toBeInstanceOf(Error);
+    if (!(limited instanceof Error)) throw new Error('expected redirect-limit error');
     expect(limited.message).toContain('https://a.test/start');
     expect(limited.message).not.toContain('super-secret');
   });

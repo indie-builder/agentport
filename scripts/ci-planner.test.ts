@@ -260,6 +260,21 @@ describe('planCi', () => {
     }
   });
 
+  test('activates typecheck:tests when packages/worker source or test files change', () => {
+    for (const file of [
+      'packages/worker/src/index.ts',
+      'packages/worker/test/eval-judge.test.ts',
+    ]) {
+      const plan = planCi({
+        options: parseCiArgs(['--changed']),
+        changedFiles: [file],
+      });
+      const stages = byName(plan);
+      expect(stages.get('typecheck:tests')?.enabled).toBe(true);
+      expect(stages.get('typecheck:tests')?.dependsOn).toEqual(['typecheck']);
+    }
+  });
+
   test('scopes web-only change precisely', () => {
     const plan = planCi({
       options: parseCiArgs(['--changed']),

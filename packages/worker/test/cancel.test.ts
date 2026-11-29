@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from 'bun:test';
-import type { ExecutionSettlement } from '@agentport/shared';
+import type { ExecutionSettlement, ResolvedRuntimeEnvironment } from '@agentport/shared';
 import { runCancelKey } from '@agentport/shared';
 import { RedisClient } from 'bun';
 import {
@@ -26,6 +26,13 @@ const quietLogger = {
   debug: () => undefined,
   child: () => quietLogger,
 } as unknown as Parameters<typeof runInSandbox>[0]['logger'];
+
+const fakeRuntimeEnvironment: ResolvedRuntimeEnvironment = {
+  environmentId: 'env_fake',
+  environmentName: 'fake',
+  versionId: 'rtv_fake',
+  imageId: `sha256:${'0'.repeat(64)}`,
+};
 
 const task = {
   prompt: 'hi',
@@ -67,6 +74,7 @@ describe.skipIf(!ready)('runInSandbox task payload', () => {
     const outcome = await runInSandbox(
       input(`run-payload-${crypto.randomUUID()}`, {
         sandboxId: 'fake',
+        runtimeEnvironment: fakeRuntimeEnvironment,
         start: async (options) => {
           received = options.task;
           options.onEvent({ type: 'run_finished', status: 'succeeded' });
@@ -103,7 +111,7 @@ describe.skipIf(!ready)('session acquire cancellation', () => {
       spec: {
         agentId: 'a',
         conversationId: 'c',
-        image: 'i',
+        runtimeEnvironmentId: null,
         workspaceDir: '/w',
         outputsDir: '/o',
         inputsDir: '/i',
@@ -150,6 +158,7 @@ describe.skipIf(!ready)('runInSandbox cancellation', () => {
       const running = runInSandbox(
         input(runId, {
           sandboxId: 'fake',
+          runtimeEnvironment: fakeRuntimeEnvironment,
           start: async ({ onEvent }) => {
             let finish: (value: ExecutionSettlement) => void = () => undefined;
             const done = new Promise<ExecutionSettlement>((resolve) => {

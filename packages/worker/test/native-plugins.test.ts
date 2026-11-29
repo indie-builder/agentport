@@ -29,26 +29,37 @@ class FakeChild {
   signalCode: NodeJS.Signals | number | null = null;
   exitCode: number | null = null;
   private readonly encoder = new TextEncoder();
-  private readonly stdoutController!: ReadableStreamDefaultController<Uint8Array>;
-  private readonly stderrController!: ReadableStreamDefaultController<Uint8Array>;
-  private readonly settle!: (code: number) => void;
+  private readonly stdoutController: ReadableStreamDefaultController<Uint8Array>;
+  private readonly stderrController: ReadableStreamDefaultController<Uint8Array>;
+  private readonly settle: (code: number) => void;
   private done = false;
 
   constructor() {
     this.stdin = { write: () => 0, end: () => 0 };
+    let stdoutController: ReadableStreamDefaultController<Uint8Array> | undefined;
     this.stdout = new ReadableStream<Uint8Array>({
       start: (controller) => {
-        this.stdoutController = controller;
+        stdoutController = controller;
       },
     });
+    if (!stdoutController) throw new Error('stdout controller not initialized');
+    this.stdoutController = stdoutController;
+
+    let stderrController: ReadableStreamDefaultController<Uint8Array> | undefined;
     this.stderr = new ReadableStream<Uint8Array>({
       start: (controller) => {
-        this.stderrController = controller;
+        stderrController = controller;
       },
     });
+    if (!stderrController) throw new Error('stderr controller not initialized');
+    this.stderrController = stderrController;
+
+    let settle: ((code: number) => void) | undefined;
     this.exited = new Promise<number>((resolve) => {
-      this.settle = resolve;
+      settle = resolve;
     });
+    if (!settle) throw new Error('exit resolver not initialized');
+    this.settle = settle;
   }
 
   writeStdout(chunk: string): void {
@@ -289,7 +300,7 @@ describe('runNativePluginAction', () => {
   });
 
   it('aborts a pending create when the action budget expires', async () => {
-    const captured: { signal?: AbortSignal } = {};
+    const captured: { signal?: AbortSignal | undefined } = {};
     const provider: FakeProvider['provider'] = {
       create: (options) => {
         captured.signal = options.signal;
@@ -309,7 +320,7 @@ describe('runNativePluginAction', () => {
 
   it('aborts a pending create when the worker closes', async () => {
     const closing = new AbortController();
-    const captured: { signal?: AbortSignal } = {};
+    const captured: { signal?: AbortSignal | undefined } = {};
     const provider: FakeProvider['provider'] = {
       create: (options) => {
         captured.signal = options.signal;
