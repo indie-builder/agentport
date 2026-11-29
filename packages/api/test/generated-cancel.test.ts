@@ -18,7 +18,7 @@ mock.module('@modelcontextprotocol/server', () => ({
   fromJsonSchema: (schema: unknown) => schema,
 }));
 
-const ssrfMock = mock(async () => undefined);
+const ssrfMock = mock(async (): Promise<void> => {});
 
 mock.module('@agentport/core/net-guard', () => ({
   assertSafeUrl: ssrfMock,

@@ -101,10 +101,11 @@ describe.skipIf(!ready)('subagent file download', () => {
     const workspace = files.json<WorkspaceFiles>();
     const rendered = workspace.subAgents.find((subAgent) => subAgent.slug === child.slug);
     expect(rendered).toBeDefined();
+    if (!rendered) throw new Error('expected rendered subagent');
 
     const res = await download(parent.id, child.id);
     expect(res.statusCode, res.body).toBe(200);
-    expect(res.body).toBe(rendered?.content);
+    expect(res.body).toBe(rendered.content);
 
     expect(res.body).toContain(childPrompt);
     expect(res.body).toContain(`name: "${child.slug}"`);

@@ -326,7 +326,10 @@ describe.skipIf(!ready)('knowledge package regressions', () => {
     });
     expect(links.statusCode, links.body).toBe(200);
     expect(
-      links.json<{ outgoing: Array<{ targetPageId: string | null; anchor: string | null }> }>(),
+      links.json<{
+        outgoing: Array<{ targetPageId: string | null; anchor: string | null }>;
+        incoming: Array<{ sourcePageId: string | null; anchor: string | null }>;
+      }>(),
     ).toEqual({
       outgoing: [{ targetPageId: importedBetaId, anchor: null }],
       incoming: [],

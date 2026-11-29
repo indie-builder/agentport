@@ -107,7 +107,9 @@ describe('testConnection tool catalog limits', () => {
     expect(result.error).not.toContain('abcdefghijklmnop');
     expect(result.error).not.toContain('superSecretValue123');
     expect(logger.warn).toHaveBeenCalledTimes(1);
-    const [fields, message] = logger.warn.mock.calls[0];
+    const firstCall = logger.warn.mock.calls[0];
+    if (!firstCall) throw new Error('expected warn call');
+    const [fields, message] = firstCall;
     expect(message).toBe('mcp server test failed');
     expect(fields.error).toBe(result.error);
     expect(JSON.stringify(fields)).not.toContain('superSecretValue123');
@@ -121,7 +123,7 @@ describe('testConnection tool catalog limits', () => {
     const result = await testConnection(server, 'production', undefined, logger);
 
     expect(result.error).toBe('Bearer xxxx***');
-    expect(logger.warn.mock.calls[0][0].error).toBe('Bearer xxxx***');
+    expect(logger.warn.mock.calls[0]?.[0]?.error).toBe('Bearer xxxx***');
     expect(mocks.close).toHaveBeenCalledTimes(1);
   });
 

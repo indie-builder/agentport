@@ -191,7 +191,7 @@ describe.skipIf(!ready)('generated MCP endpoint', () => {
     });
     runIds.push(runId);
 
-    const call = async (): Promise<{ isError?: boolean; content: Array<{ text?: string }> }> => {
+    const call = async () => {
       const client = new Client({ name: 'agentport-test', version: '0.0.0' });
       const transport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp/${server.id}`), {
         requestInit: {
@@ -200,10 +200,14 @@ describe.skipIf(!ready)('generated MCP endpoint', () => {
       });
       try {
         await client.connect(transport);
-        return await client.callTool({
+        const result = await client.callTool({
           name: 'approved-user',
           arguments: { id: 1 },
         });
+        return {
+          isError: result.isError,
+          content: result.content.map((item) => (item.type === 'text' ? { text: item.text } : {})),
+        };
       } finally {
         await client.close();
       }
@@ -302,17 +306,18 @@ describe.skipIf(!ready)('generated MCP endpoint', () => {
     expect(rows[0]?.count).toBeGreaterThan(0);
   });
 
-  const callRegisteredTool = async (
-    name: string,
-    args: Record<string, unknown>,
-  ): Promise<{ isError?: boolean; content: Array<{ text?: string }> }> => {
+  const callRegisteredTool = async (name: string, args: Record<string, unknown>) => {
     const client = new Client({ name: 'agentport-test', version: '0.0.0' });
     const transport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp/${server.id}`), {
       requestInit: { headers: { authorization: `Bearer ${token}` } },
     });
     try {
       await client.connect(transport);
-      return await client.callTool({ name, arguments: args });
+      const result = await client.callTool({ name, arguments: args });
+      return {
+        isError: result.isError,
+        content: result.content.map((item) => (item.type === 'text' ? { text: item.text } : {})),
+      };
     } finally {
       await client.close();
     }

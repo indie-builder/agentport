@@ -425,7 +425,7 @@ describe.skipIf(!ready)('route access', () => {
       ).statusCode,
     ).toBe(200);
 
-    const audit = await runtime.client.unsafe(
+    const audit = await runtime.client.unsafe<{ actor: string; target: string }[]>(
       `select actor, target from audit_log
         where action = 'access.cross_user.runs.read' and target = $1`,
       [privateRunId],

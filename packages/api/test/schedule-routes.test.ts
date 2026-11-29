@@ -104,7 +104,7 @@ describe.skipIf(!ready)('schedule routes', () => {
     app = await startApp();
     cookie = await loginCookie(app);
     agentSlug = unique('sched-agent');
-    agentId = (await createAgent(app, cookie, { slug: agentSlug })).json().id;
+    agentId = (await createAgent(app, cookie, { slug: agentSlug })).json<{ id: string }>().id;
     queueConnection = createBunRedisClient(new RedisClient(REDIS_URL));
     queue = new Queue<ScheduleTriggerJob>(SCHEDULE_TRIGGERS_QUEUE, {
       connection: queueConnection,

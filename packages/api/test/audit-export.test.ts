@@ -18,6 +18,7 @@ interface ExportedItem {
   id: string;
   actor: string;
   actorKind: string;
+  subjectBusinessId: string | null;
   action: string;
   target: string | null;
   status: string;

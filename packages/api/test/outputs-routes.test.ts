@@ -165,10 +165,7 @@ describe.skipIf(!ready || isolated === null)('conversation outputs', () => {
 
     const first = await get(`/api/conversations/${id}/outputs?limit=2`);
     expect(first.statusCode, first.body).toBe(200);
-    const page = first.json<{
-      items: Array<{ runId: string; path: string; mediaType: string; status: string }>;
-      nextCursor: string | null;
-    }>();
+    const page = first.json<ReturnType<typeof outputListSchema.parse>>();
     expect(outputListSchema.parse(page)).toEqual(page);
     expect(page.items.map((item) => `${item.runId}:${item.path}`)).toEqual([
       'run_2:report.md',

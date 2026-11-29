@@ -87,7 +87,9 @@ describe.skipIf(!ready)('MCP capacity: approval requests must not block executio
       res.end('upstream-ok');
     });
     await new Promise<void>((resolve) => upstreamServer.listen(0, '127.0.0.1', resolve));
-    upstream.close = () => upstreamServer.close();
+    upstream.close = () => {
+      upstreamServer.close();
+    };
     const upstreamPort = (upstreamServer.address() as AddressInfo).port;
 
     const name = unique('capacity-mcp');

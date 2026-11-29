@@ -18,17 +18,17 @@ import {
 const ready = await infraReady;
 const QUESTION = '你希望用什么语言？';
 
-const questionSet = [
-  {
-    question: QUESTION,
-    header: '语言',
-    options: [
-      { label: 'TypeScript', description: '类型安全' },
-      { label: 'Python', description: '生态丰富' },
-    ],
-    multiSelect: false,
-  },
-];
+const baseQuestion = {
+  question: QUESTION,
+  header: '语言',
+  options: [
+    { label: 'TypeScript', description: '类型安全' },
+    { label: 'Python', description: '生态丰富' },
+  ],
+  multiSelect: false,
+};
+
+const questionSet = [baseQuestion];
 
 describe.skipIf(!ready)('run question routes', () => {
   let app: TestApp;
@@ -137,7 +137,7 @@ describe.skipIf(!ready)('run question routes', () => {
       headers: auth(),
     });
     expect(res.statusCode, res.body).toBe(200);
-    expect(res.json().steps).toMatchObject([
+    expect(res.json<{ steps: unknown[] }>().steps).toMatchObject([
       { kind: 'tool', toolUseId: 'tool-detail', question: snapshot },
     ]);
   });
@@ -205,7 +205,7 @@ describe.skipIf(!ready)('run question routes', () => {
       toolUseId: 'tool-secret',
       questions: [
         {
-          ...questionSet[0],
+          ...baseQuestion,
           question: originalText,
           options: [
             { label: secret, description: `TOKEN=${secret}` },
@@ -218,14 +218,18 @@ describe.skipIf(!ready)('run question routes', () => {
     const pending = await list(runId);
     expect(pending.statusCode).toBe(200);
     expect(pending.body).not.toContain(secret);
-    expect(pending.json().items[0].questions[0].options[0]).toMatchObject({ value: '0' });
+    expect(
+      pending.json<{ items: PublicRunQuestion[] }>().items[0]?.questions[0]?.options[0],
+    ).toMatchObject({ value: '0' });
     const answered = await respond(runId, 'secret', { answers: {}, choices: { '0': ['0'] } });
     expect(answered.statusCode, answered.body).toBe(200);
     expect(answered.body).not.toContain(secret);
     expect(answered.json()).toMatchObject({ status: 'answered', answers: { '0': 'sk-t***' } });
     const stored = (await repo.questions.listQuestions(app.db, runId))[0];
     expect(stored).toMatchObject({ answers: { [originalText]: secret } });
-    expect((await list(runId)).json().items[0]).toEqual(answered.json());
+    expect((await list(runId)).json<{ items: PublicRunQuestion[] }>().items[0]).toEqual(
+      answered.json<PublicRunQuestion>(),
+    );
     const repeated = await respond(runId, 'secret', { answers: {}, choices: { '0': ['0'] } });
     expect(repeated.statusCode, repeated.body).toBe(200);
   });

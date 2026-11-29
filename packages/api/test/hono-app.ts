@@ -18,6 +18,7 @@ export function contextApp(runtime: AppContext): Hono<HttpEnv> {
       request: c.req.raw,
       responseHeaders: new Headers({ 'x-request-id': crypto.randomUUID() }),
       remoteAddress: '127.0.0.1',
+      startedAt: performance.now(),
       limit: async () => undefined,
     };
     c.set('context', context);

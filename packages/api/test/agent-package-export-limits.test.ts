@@ -226,6 +226,6 @@ describe.skipIf(!ready)('agent package export limits', () => {
       'select count(*)::text as count, max(length(content)) as longest from agent_rules where agent_id = $1',
       [result.agent.id],
     );
-    expect(rules).toEqual([{ count: '50', longest: 20_000 }]);
+    expect([...rules]).toEqual([{ count: '50', longest: 20_000 }]);
   });
 });

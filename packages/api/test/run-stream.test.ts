@@ -58,7 +58,9 @@ describe.skipIf(!ready)('run stream contract', () => {
   it('publishes nothing on pub/sub; the stream read alone wakes subscribers', async () => {
     const runId = newRun();
     const types: string[] = [];
-    const subscription = await subscribeRun(runId, (event) => types.push(event.type));
+    const subscription = await subscribeRun(runId, (event) => {
+      types.push(event.type);
+    });
     try {
       await publishRun(runId, { type: 'text_delta', text: 'wake me' });
       expect(await waitFor(() => types.length === 1)).toBe(true);

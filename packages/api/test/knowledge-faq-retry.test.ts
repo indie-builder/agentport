@@ -3,10 +3,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { newId, repo } from '@agentport/db';
-import type {
-  KnowledgeFaq,
-  KnowledgeFaqTransferEntry,
-  KnowledgeJobPayload,
+import {
+  type KnowledgeFaq,
+  type KnowledgeFaqTransferEntry,
+  type KnowledgeJobPayload,
+  knowledgeJobPayloadSchema,
 } from '@agentport/shared';
 import { infraReady, loginCookie, request, startApp, type TestApp, unique } from './helpers.js';
 
@@ -136,7 +137,7 @@ describe.skipIf(!ready)('knowledge FAQ job retry', () => {
   async function jobPayload(jobId: string): Promise<KnowledgeJobPayload> {
     const job = await repo.knowledge.getJob(app.db, jobId);
     if (!job) throw new Error(`job ${jobId} missing`);
-    return job.payload;
+    return knowledgeJobPayloadSchema.parse(job.payload);
   }
 
   async function settleJob(jobId: string, status: 'failed' | 'succeeded') {

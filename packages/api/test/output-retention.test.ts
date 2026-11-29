@@ -168,10 +168,11 @@ describe.skipIf(!isolated)('output retention through maintenance and HTTP fork',
         source.attachmentId,
       ]);
       expect(attachment).toEqual([{ run_id: null }]);
-      const anchors = await app.client.unsafe(
-        'select id, run_id, content from messages where id = any($1::text[]) order by id',
-        [app.client.array([source.userMessageId, source.afterMessageId], 'TEXT')],
-      );
+      const anchors = await app.client.unsafe<
+        { id: string; run_id: string | null; content: unknown }[]
+      >('select id, run_id, content from messages where id = any($1::text[]) order by id', [
+        app.client.array([source.userMessageId, source.afterMessageId], 'TEXT'),
+      ]);
       expect(anchors).toHaveLength(2);
       expect(anchors.every((row) => row.run_id === null)).toBe(true);
       const sourceList = await request(app, {

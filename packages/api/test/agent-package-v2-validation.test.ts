@@ -210,7 +210,7 @@ describe.skipIf(!ready)('agent package validation (official files)', () => {
       label: 'duplicate child rule slugs',
       build: ({ spec }: Fixture) => {
         const target = structuredClone(spec);
-        const child = target.subAgents[0];
+        const child = target.subAgents?.[0];
         if (child === undefined) throw new Error('fixture is missing a child subagent');
         child.rules = [
           { slug: 'guide', content: 'a', globs: '' },
@@ -223,7 +223,7 @@ describe.skipIf(!ready)('agent package validation (official files)', () => {
       label: 'duplicate child style slugs',
       build: ({ spec }: Fixture) => {
         const target = structuredClone(spec);
-        const child = target.subAgents[0];
+        const child = target.subAgents?.[0];
         if (child === undefined) throw new Error('fixture is missing a child subagent');
         child.outputStyles = [childStyle, { ...childStyle, isSelected: false }];
         return packageZip(target);
@@ -233,7 +233,7 @@ describe.skipIf(!ready)('agent package validation (official files)', () => {
       label: 'two selected child styles',
       build: ({ spec }: Fixture) => {
         const target = structuredClone(spec);
-        const child = target.subAgents[0];
+        const child = target.subAgents?.[0];
         if (child === undefined) throw new Error('fixture is missing a child subagent');
         child.outputStyles = [childStyle, { ...childStyle, slug: 'second' }];
         return packageZip(target);
@@ -296,7 +296,7 @@ describe.skipIf(!ready)('agent package validation (official files)', () => {
       label: '51 skill resources',
       build: ({ spec }: Fixture) => {
         const target = structuredClone(spec);
-        const skill = target.skills[0];
+        const skill = target.skills?.[0];
         if (skill === undefined) throw new Error('fixture is missing a skill');
         skill.files = Array.from({ length: 51 }, (_, index) => ({
           path: `references/file-${index}.md`,
@@ -353,7 +353,7 @@ describe.skipIf(!ready)('agent package validation (official files)', () => {
   it('round-trips a legal nested SKILL.md resource', async () => {
     const value = fixture();
     const nested = { path: 'references/nested/SKILL.md', content: 'Nested entry.\n' };
-    const skill = value.spec.skills[0];
+    const skill = value.spec.skills?.[0];
     if (skill === undefined) throw new Error('fixture is missing a skill');
     skill.files = [nested];
     const imported = await importSpec(value.spec);
@@ -364,7 +364,7 @@ describe.skipIf(!ready)('agent package validation (official files)', () => {
 
   it('preserves resource spelling and content when only directory casing differs', async () => {
     const value = fixture();
-    const skill = value.spec.skills[0];
+    const skill = value.spec.skills?.[0];
     if (skill === undefined) throw new Error('fixture is missing a skill');
     skill.files = [
       { path: 'Refs/B.md', content: 'Uppercase directory.\n' },
@@ -446,7 +446,7 @@ describe.skipIf(!ready)('agent package validation (official files)', () => {
       'select body, is_selected from agent_output_styles where agent_id = $1',
       [childId],
     );
-    expect(childStyles).toEqual([{ body: 'Child style.', is_selected: true }]);
+    expect([...childStyles]).toEqual([{ body: 'Child style.', is_selected: true }]);
 
     const rootRules = await app.client.unsafe<{ content: string }[]>(
       'select content from agent_rules where agent_id = $1',

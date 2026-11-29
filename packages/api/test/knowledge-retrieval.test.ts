@@ -1,6 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 import { createServer, type Server } from 'node:http';
 import { createDb, repo } from '@agentport/db';
+import { knowledgeBaseSettingsSchema } from '@agentport/shared';
 import { sql } from 'drizzle-orm';
 import { searchKnowledge } from '../src/modules/knowledge/retrieval.js';
 
@@ -187,13 +188,17 @@ async function createBase() {
     enabled: true,
   });
   rerankProfileId = rerank.id;
-  const server = await repo.servers.createServer(db, {
-    name: `kb-retrieval-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-    kind: 'knowledge' as never,
-    description: '',
-    config: {},
-    secretsEncrypted: null,
-  });
+  const server = await repo.servers.createServer(
+    db,
+    {
+      name: `kb-retrieval-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      kind: 'knowledge' as never,
+      description: '',
+      config: {},
+      secretsEncrypted: null,
+    },
+    null,
+  );
   const base = await repo.knowledge.createBase(db, {
     slug: `kb-${Math.random().toString(36).slice(2, 10)}`,
     name: 'Retrieval base',
@@ -201,7 +206,11 @@ async function createBase() {
     serverId: server.id,
     embeddingProfileId: embedding.id,
     rerankProfileId: rerank.id,
-    settings: { chunkTokens: 800, chunkOverlap: 120, wikiAutoUpdate: false },
+    settings: knowledgeBaseSettingsSchema.parse({
+      chunkTokens: 800,
+      chunkOverlap: 120,
+      wikiAutoUpdate: false,
+    }),
   });
   baseId = base.id;
 }
@@ -353,17 +362,25 @@ describe('searchKnowledge', () => {
       name: 'Other',
       description: '',
       serverId: (
-        await repo.servers.createServer(db, {
-          name: `kb-retrieval-other-${Math.random().toString(36).slice(2)}`,
-          kind: 'knowledge' as never,
-          description: '',
-          config: {},
-          secretsEncrypted: null,
-        })
+        await repo.servers.createServer(
+          db,
+          {
+            name: `kb-retrieval-other-${Math.random().toString(36).slice(2)}`,
+            kind: 'knowledge' as never,
+            description: '',
+            config: {},
+            secretsEncrypted: null,
+          },
+          null,
+        )
       ).id,
       embeddingProfileId: profileId,
       rerankProfileId: null,
-      settings: { chunkTokens: 800, chunkOverlap: 120, wikiAutoUpdate: false },
+      settings: knowledgeBaseSettingsSchema.parse({
+        chunkTokens: 800,
+        chunkOverlap: 120,
+        wikiAutoUpdate: false,
+      }),
     });
     try {
       await seedDocument({
@@ -472,8 +489,10 @@ describe('searchKnowledge', () => {
     );
     expect(reranked.hits.length).toBeGreaterThan(0);
     expect(reranked.hits[0]?.scoreKind).toBe('rerank');
-    expect(reranked.hits[0]?.scores.rerank).not.toBeNull();
-    expect(reranked.hits[0]?.score).toBe(reranked.hits[0]?.scores.rerank);
+    const rerankScore = reranked.hits[0]?.scores.rerank;
+    expect(rerankScore).not.toBeNull();
+    if (rerankScore == null) return;
+    expect(reranked.hits[0]?.score).toBe(rerankScore);
     expect(reranked.hits[0]?.scores.rrf).toBeGreaterThan(0);
     expect(reranked.hits[0]?.scores.keyword).not.toBeNull();
     expect(reranked.warnings).toEqual([]);
@@ -616,7 +635,10 @@ describe('searchKnowledge', () => {
     expect(hit.faq?.answers).toEqual(['打开设置页面重置。', '联系管理员重置。']);
     expect(hit.faq?.answerStrategy).toBe('all');
     expect(hit.faq?.isRecommended).toBe(true);
-    expect(['如何重置密码', '忘记密码怎么办']).toContain(hit.faq?.matchedQuestion);
+    const matchedQuestion = hit.faq?.matchedQuestion;
+    expect(matchedQuestion).toBeDefined();
+    if (!matchedQuestion) return;
+    expect(['如何重置密码', '忘记密码怎么办']).toContain(matchedQuestion);
     expect(hit.faq?.questionKind).toBe(
       hit.faq?.matchedQuestion === '忘记密码怎么办' ? 'similar' : 'standard',
     );
@@ -691,9 +713,12 @@ describe('searchKnowledge', () => {
       const hit = result.hits.find((entry) => entry.target.id === faq.document.id);
       expect(hit?.faq?.answerStrategy).toBe('random');
       expect(hit?.faq?.answers).toHaveLength(1);
-      expect(hit?.parentContent).toBe(hit?.faq?.answers[0]);
-      expect(answers).toContain(hit?.faq?.answers[0]);
-      seen.add(hit!.faq!.answers[0]!);
+      const firstAnswer = hit?.faq?.answers[0];
+      expect(firstAnswer).toBeDefined();
+      if (!firstAnswer) return;
+      expect(hit?.parentContent).toBe(firstAnswer);
+      expect(answers).toContain(firstAnswer);
+      seen.add(firstAnswer);
     }
     expect(seen.size).toBe(answers.length);
     const version = await repo.knowledge.getVersion(db, faq.version.id);

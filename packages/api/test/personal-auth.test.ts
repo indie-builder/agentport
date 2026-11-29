@@ -256,6 +256,7 @@ describe.skipIf(!ready)('personal profile and session routes', () => {
     const otherId = mine.items.find((item) => !item.current)?.id;
     expect(currentId).toBeTruthy();
     expect(otherId).toBeTruthy();
+    if (!otherId) throw new Error('expected second session id');
 
     const bSessions = (await listSessions(app, b.cookie)).json<PersonalSessionBody>();
     const otherUserSessionId = bSessions.items[0]?.id;

@@ -12,6 +12,8 @@ const faq: KnowledgeFaq = {
   similarQuestions: [],
   negativeQuestions: [],
   answers: ['离线评估答案'],
+  answerStrategy: 'all',
+  isRecommended: true,
 };
 
 describe.skipIf(!ready)('retrieval evaluation route', () => {

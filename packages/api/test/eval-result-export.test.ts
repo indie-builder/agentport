@@ -21,6 +21,7 @@ interface Snapshot {
   name: string;
   prompt: string;
   expectation: string;
+  judgeMode: 'contains' | 'llm';
 }
 
 interface ResultBody {
@@ -87,9 +88,16 @@ describe.skipIf(!ready)('eval result export', () => {
       name,
       prompt: `${name} prompt`,
       expectation: `${name} expectation`,
+      judgeMode: 'contains',
       createdBy: ADMIN_BUSINESS_ID,
     });
-    return { id: row.id, name, prompt: row.prompt, expectation: row.expectation };
+    return {
+      id: row.id,
+      name,
+      prompt: row.prompt,
+      expectation: row.expectation,
+      judgeMode: row.judgeMode,
+    };
   }
 
   const record = (
@@ -100,7 +108,7 @@ describe.skipIf(!ready)('eval result export', () => {
       id: newId('evalResult'),
       evalRunId,
       caseId: options.caseId,
-      caseSnapshot: options.snapshot,
+      ...(options.snapshot === undefined ? {} : { caseSnapshot: options.snapshot }),
       runId: null,
       passed: options.passed,
       output: options.output,
@@ -211,9 +219,16 @@ describe.skipIf(!ready)('eval result export', () => {
       name,
       prompt,
       expectation,
+      judgeMode: 'contains',
       createdBy: ADMIN_BUSINESS_ID,
     });
-    const snapshot = { id: created.id, name, prompt, expectation };
+    const snapshot: Snapshot = {
+      id: created.id,
+      name,
+      prompt,
+      expectation,
+      judgeMode: created.judgeMode,
+    };
 
     const run = await newRun(agent.id);
     await record(run, { caseId: created.id, snapshot, passed: true, output });

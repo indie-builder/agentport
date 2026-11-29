@@ -550,7 +550,7 @@ describe.skipIf(!ready)('channels', () => {
       'select conversation_id from channel_agent_bindings where channel_id = $1 and agent_id = $2',
       [channel.id, agent.id],
     );
-    expect(rows).toEqual([{ conversation_id: null }]);
+    expect([...rows]).toEqual([{ conversation_id: null }]);
 
     const duplicate = await call('POST', `/api/channels/${channel.id}/agents`, owner.cookie, {
       agentId: agent.id,
@@ -646,7 +646,7 @@ describe.skipIf(!ready)('channels', () => {
     ).json<ChannelMessage>();
 
     const channelEventConnections = async (): Promise<number> =>
-      (await redis.client('LIST'))
+      String(await redis.client('LIST'))
         .split('\n')
         .filter((line) => line.includes(`name=channel-events:${channel.id}`)).length;
 
@@ -688,10 +688,14 @@ describe.skipIf(!ready)('channels', () => {
     })();
 
     try {
-      expect(await waitFor(() => events.some((event) => event.seq === second.seq))).toBe(true);
-      expect(events.some((event) => event.seq <= first.seq)).toBe(false);
-      expect(events.filter((event) => event.seq === second.seq)).toHaveLength(1);
-      expect(events.find((event) => event.seq === second.seq)).toMatchObject({
+      const hasSeq = (seq: number) => (event: ChannelEvent) =>
+        event.type === 'message.created' && event.seq === seq;
+      expect(await waitFor(() => events.some(hasSeq(second.seq)))).toBe(true);
+      expect(
+        events.some((event) => event.type === 'message.created' && event.seq <= first.seq),
+      ).toBe(false);
+      expect(events.filter(hasSeq(second.seq))).toHaveLength(1);
+      expect(events.find(hasSeq(second.seq))).toMatchObject({
         type: 'message.created',
         channelId: channel.id,
         message: expect.objectContaining({ seq: second.seq, authorBusinessId: owner.businessId }),
@@ -701,9 +705,9 @@ describe.skipIf(!ready)('channels', () => {
       const live = (
         await postMessage(channel.id, member.cookie, 'live three')
       ).json<ChannelMessage>();
-      expect(await waitFor(() => events.some((event) => event.seq === live.seq))).toBe(true);
-      expect(events.filter((event) => event.seq === second.seq)).toHaveLength(1);
-      expect(events.filter((event) => event.seq === live.seq)).toHaveLength(1);
+      expect(await waitFor(() => events.some(hasSeq(live.seq)))).toBe(true);
+      expect(events.filter(hasSeq(second.seq))).toHaveLength(1);
+      expect(events.filter(hasSeq(live.seq))).toHaveLength(1);
     } finally {
       controller.abort();
       await reader.cancel().catch(() => undefined);
@@ -775,7 +779,7 @@ describe.skipIf(!ready)('channels', () => {
     expect(expected).toHaveLength(total - 1);
 
     const channelEventConnections = async (): Promise<number> =>
-      (await redis.client('LIST'))
+      String(await redis.client('LIST'))
         .split('\n')
         .filter((line) => line.includes(`name=channel-events:${channel.id}`)).length;
 
@@ -840,7 +844,7 @@ describe.skipIf(!ready)('channels', () => {
     ).json<ChannelMessage>();
 
     const channelEventConnections = async (): Promise<number> =>
-      (await redis.client('LIST'))
+      String(await redis.client('LIST'))
         .split('\n')
         .filter((line) => line.includes(`name=channel-events:${channel.id}`)).length;
 
@@ -935,7 +939,7 @@ describe.skipIf(!ready)('channels', () => {
       'select business_id, role from channel_members where channel_id = $1',
       [channel.id],
     );
-    expect(rows).toEqual([{ business_id: survivor, role: 'owner' }]);
+    expect([...rows]).toEqual([{ business_id: survivor, role: 'owner' }]);
 
     const survivorCookie = survivor === owner.businessId ? owner.cookie : channelAdmin.cookie;
     const detail = await call('GET', `/api/channels/${channel.id}`, survivorCookie);

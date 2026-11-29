@@ -539,15 +539,17 @@ describe('retrieval evaluation', () => {
             ],
             degraded: false,
             warnings: [],
+            directAnswer: null,
           };
         }
         if (query.q === 'q2') {
-          return { hits: [], degraded: true, warnings: [] };
+          return { hits: [], degraded: true, warnings: [], directAnswer: null };
         }
         return {
           hits: [hit({ kind: 'wiki', id: 'w1' }, 'c8')],
           degraded: false,
           warnings: [],
+          directAnswer: null,
         };
       },
     });
@@ -579,6 +581,7 @@ describe('retrieval evaluation', () => {
         hits: [hit({ kind: 'document', id: 'd1' }, 'c1')],
         degraded: false,
         warnings: [],
+        directAnswer: null,
       }),
     });
     expect(report.results[0]?.recallAtK).toBe(1);
@@ -588,7 +591,7 @@ describe('retrieval evaluation', () => {
         limit: 5,
         rerank: false,
         minVectorScore: 0.3,
-        search: async () => ({ hits: [], degraded: false, warnings: [] }),
+        search: async () => ({ hits: [], degraded: false, warnings: [], directAnswer: null }),
       }),
     ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
   });

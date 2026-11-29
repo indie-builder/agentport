@@ -231,7 +231,10 @@ describe.skipIf(!ready)('skills', () => {
     expect(first.statusCode, first.body).toBe(200);
     const updated = await put('updated');
     expect(updated.statusCode, updated.body).toBe(200);
-    expect(updated.json()).toEqual({ ...first.json(), content: 'updated' });
+    expect(updated.json<Record<string, unknown>>()).toEqual({
+      ...first.json<Record<string, unknown>>(),
+      content: 'updated',
+    });
     const listed = await request(app, {
       method: 'GET',
       url: `/api/skills/${skill.id}/files`,

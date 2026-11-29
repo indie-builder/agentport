@@ -419,10 +419,7 @@ describe.skipIf(!ready)('channel approvals', () => {
       hashMcpToken(token),
       new Date(Date.now() + 60_000),
     );
-    const callTool = async (): Promise<{
-      isError?: boolean;
-      content: Array<{ text?: string }>;
-    }> => {
+    const callTool = async () => {
       const client = new Client({ name: 'agentport-test', version: '0.0.0' });
       const transport = new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp/${server.id}`), {
         requestInit: {
@@ -431,7 +428,11 @@ describe.skipIf(!ready)('channel approvals', () => {
       });
       try {
         await client.connect(transport);
-        return await client.callTool({ name: toolName, arguments: { id: 1 } });
+        const result = await client.callTool({ name: toolName, arguments: { id: 1 } });
+        return {
+          isError: result.isError,
+          content: result.content.map((item) => (item.type === 'text' ? { text: item.text } : {})),
+        };
       } finally {
         await client.close();
       }

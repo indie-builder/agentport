@@ -227,7 +227,9 @@ describe.skipIf(!ready)('personal memory', () => {
       nextCursor: string | null;
     }>();
     expect(limitedBody.items).toMatchObject([{ after: { content: 'two' } }]);
-    expect(limitedBody.nextCursor).toBe(limitedBody.items[0]?.id);
+    const [firstVersion] = limitedBody.items;
+    if (!firstVersion) throw new Error('expected memory version item');
+    expect(limitedBody.nextCursor).toBe(firstVersion.id);
 
     const next = await request(app, {
       method: 'GET',

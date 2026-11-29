@@ -89,7 +89,7 @@ export async function request(app: TestApp, opts: TestRequest): Promise<TestResp
         .join('; '),
     );
   }
-  let body: BodyInit | undefined;
+  let body: NonNullable<RequestInit['body']> | undefined;
   if (typeof opts.payload === 'string') {
     body = opts.payload;
   } else if (opts.payload instanceof Uint8Array) {
@@ -100,10 +100,10 @@ export async function request(app: TestApp, opts: TestRequest): Promise<TestResp
     headers.set('content-type', 'application/json');
   }
   const response = await app.app.request(
-    new Request(url, {
+    new Request(url.href, {
       method: opts.method ?? (body === undefined ? 'GET' : 'POST'),
       headers,
-      body,
+      ...(body === undefined ? {} : { body }),
     }),
   );
   const rawPayload = Buffer.from(await response.arrayBuffer());
@@ -190,8 +190,8 @@ async function probeQueueIdle(redisUrl: string): Promise<boolean> {
     // BullMQ 6 用 BZPOPMIN 拉取延迟任务，不再用 BRPOP。
     return !clients
       .split('\n')
-      .filter((line) => line.includes(` db=${db} `) && line.includes(ownedBy))
-      .some((line) => /cmd=(blpop|brpop|bzpopmin)/i.test(line));
+      .filter((line: string) => line.includes(` db=${db} `) && line.includes(ownedBy))
+      .some((line: string) => /cmd=(blpop|brpop|bzpopmin)/i.test(line));
   } catch {
     return true;
   } finally {
@@ -455,7 +455,8 @@ export async function waitFor(
 export async function eventFollowerCount(redis: RedisClient, runId: string): Promise<number> {
   const name = `name=${runEventsConnectionName(runId)}`;
   const list = await redis.client('LIST');
-  return list.split('\n').filter((line) => line.includes(`${name} `) || line.endsWith(name)).length;
+  return list.split('\n').filter((line: string) => line.includes(`${name} `) || line.endsWith(name))
+    .length;
 }
 
 /**

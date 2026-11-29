@@ -363,7 +363,7 @@ describe.skipIf(!ready)('knowledge source routes', () => {
       'select kind, external_id from knowledge_source_ranges where source_id = $1 order by id',
       [source.id],
     );
-    expect(ranges).toEqual([{ kind: 'github_repo', external_id: 'octo/proj' }]);
+    expect([...ranges]).toEqual([{ kind: 'github_repo', external_id: 'octo/proj' }]);
   });
 
   it('reports every enabled invalid range and still allows a rename-only patch', async () => {

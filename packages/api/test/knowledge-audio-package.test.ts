@@ -106,7 +106,7 @@ let knowledgeDir = '';
 let embeddingProfileId = '';
 let asrProfileId = '';
 let asrProfileName = '';
-let exported = Buffer.alloc(0);
+let exported: Buffer = Buffer.alloc(0);
 let exportedManifest: Manifest;
 const profileIds: string[] = [];
 const baseIds: string[] = [];

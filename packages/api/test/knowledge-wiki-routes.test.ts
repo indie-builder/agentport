@@ -310,7 +310,7 @@ describe.skipIf(!ready)('knowledge wiki routes', () => {
       'select version, markdown from knowledge_wiki_versions where page_id = $1 order by version',
       [page.id],
     );
-    expect(versions).toEqual([
+    expect([...versions]).toEqual([
       { version: 1, markdown: expect.stringMatching(/^# 并发 [AB]$/) },
       { version: 2, markdown: expect.stringMatching(/^# 并发 [AB]$/) },
     ]);
@@ -489,7 +489,7 @@ describe.skipIf(!ready)('knowledge wiki routes', () => {
     expect(updated[0]?.metadata.wikiVersionId).toBe(rolledBackVersionId);
     const jobs = await indexJobs(index.id);
     expect(jobs.map((job) => job.payload.versionMetadata.wikiVersionId)).toEqual([
-      first?.id,
+      first?.id ?? '',
       rolledBackVersionId,
     ]);
     expect(await blobForJob(firstRow(jobs))).toBe('# 索引第一版');
@@ -575,7 +575,7 @@ describe.skipIf(!ready)('knowledge wiki routes', () => {
     const jobs = await indexJobs(firstRow(indexes).id);
     expect(jobs).toHaveLength(2);
     expect(jobs.map((job) => job.payload.versionMetadata.wikiVersionId).sort()).toEqual(
-      [first?.id, second?.id].sort(),
+      [first?.id ?? '', second?.id ?? ''].sort(),
     );
     expect((await Promise.all(jobs.map(blobForJob))).sort()).toEqual([
       '# 并发索引 A',
@@ -723,7 +723,7 @@ describe.skipIf(!ready)('knowledge wiki routes', () => {
          and d.metadata ->> 'wikiPageId' = $2 and j.type = 'ingest'`,
       [baseId, page.id],
     );
-    expect(jobs).toEqual([{ status: 'queued' }]);
+    expect([...jobs]).toEqual([{ status: 'queued' }]);
   });
 
   it('回退的索引准备失败时保留原线上版本', async () => {

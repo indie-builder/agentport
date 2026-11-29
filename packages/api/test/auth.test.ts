@@ -102,12 +102,32 @@ describe.skipIf(!ready)('auth', () => {
     const getSession = spyOn(app.auth.api, 'getSession');
     let firstCookie: string | null = null;
     let failReads = false;
-    getSession.mockImplementation(async (options) => {
+    async function interceptedGetSession(input: {
+      headers: Headers;
+      query?: { disableRefresh?: boolean };
+      returnHeaders: true;
+    }): Promise<{ response: unknown; headers: Headers }>;
+    async function interceptedGetSession(input: {
+      headers: Headers;
+      query?: { disableRefresh?: boolean };
+      returnHeaders?: false;
+    }): Promise<unknown>;
+    async function interceptedGetSession(
+      options:
+        | { headers: Headers; query?: { disableRefresh?: boolean }; returnHeaders: true }
+        | { headers: Headers; query?: { disableRefresh?: boolean }; returnHeaders?: false },
+    ): Promise<unknown> {
       if (failReads) throw new Error('session read failed');
-      const cookie = options?.headers.get('cookie') ?? '';
+      const cookie = options.headers.get('cookie') ?? '';
       firstCookie ??= cookie;
+      if (options.returnHeaders === true) {
+        return cookie === firstCookie
+          ? { response: null, headers: new Headers() }
+          : realGetSession(options);
+      }
       return cookie === firstCookie ? null : realGetSession(options);
-    });
+    }
+    getSession.mockImplementation(interceptedGetSession);
     try {
       const retried = await login(app, config.ADMIN_USER, config.ADMIN_PASSWORD);
       expect(retried.statusCode, retried.body).toBe(200);
@@ -133,14 +153,14 @@ describe.skipIf(!ready)('auth', () => {
     const cookie = await adminCookie(app);
     const me = await request(app, { method: 'GET', url: '/api/auth/me', headers: { cookie } });
     expect(me.statusCode, me.body).toBe(200);
-    const body = me.json();
+    const body = me.json<{ grants: Array<{ scope: string }> }>();
     expect(body).toMatchObject({
       authenticated: true,
       user: { businessId: 'bootstrap-admin', username: config.ADMIN_USER },
       roles: [{ systemKey: 'admin' }],
     });
     expect(body.grants).toHaveLength(PERMISSIONS.length);
-    expect(body.grants.every((grant: { scope: string }) => grant.scope === 'platform')).toBe(true);
+    expect(body.grants.every((grant) => grant.scope === 'platform')).toBe(true);
   });
 
   it('logout clears the cookie and revokes the session', async () => {
