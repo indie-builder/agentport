@@ -1,19 +1,22 @@
 import {
   ACTION_STEPS,
+  builtInValidators,
   FormNameContext,
   FormValidationContext,
+  type FormValidationContextValue,
   type ParsedRule,
   parseStructuredRules,
-  useCreateFormValidation,
   useFormName,
   useFormValidation,
   useIsStreaming,
   useSetDefaultValue,
   useStateField,
   useTriggerAction,
+  type ValidatorFn,
+  validate,
 } from '@openuidev/react-lang';
 import { CircleAlert } from 'lucide-react';
-import { createContext, useContext, useEffect, useId, useMemo, useRef } from 'react';
+import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Button as UiButton } from '../../components/ui/button.js';
 import { Checkbox, CheckboxGroup } from '../../components/ui/checkbox.js';
 import {
@@ -68,11 +71,115 @@ interface FieldWiring {
 }
 
 const FieldWiringContext = createContext<FieldWiring | null>(null);
-
 const LABELABLE_INPUTS = new Set(['Input', 'TextArea', 'Select', 'DatePicker']);
+const EMPTY_RULES: readonly ParsedRule[] = [];
+const INVALID_DATE_SENTINEL = '__openui_invalid_date__';
+const INVALID_DATE_RULES: readonly ParsedRule[] = [{ type: 'validDate' }];
+const SLIDER_CUSTOM_RULE_KEYS = new Set(['min', 'max', 'numeric']);
+
+function checkSliderBound(value: unknown, arg: number | string | undefined, kind: 'min' | 'max') {
+  if (value == null || (Array.isArray(value) && value.length === 0)) return undefined;
+  if (!Array.isArray(value)) return builtInValidators[kind]?.(value, arg);
+  const bound = Number(arg);
+  const fails = value.some((item) => {
+    const n = typeof item === 'number' ? item : Number.parseFloat(String(item));
+    return !Number.isNaN(n) && (kind === 'min' ? n < bound : n > bound);
+  });
+  if (!fails) return undefined;
+  return kind === 'min' ? `Must be at least ${bound}` : `Must be no more than ${bound}`;
+}
+
+const FORM_CUSTOM_VALIDATORS: Record<string, ValidatorFn> = {
+  validDate: (value) => (value === INVALID_DATE_SENTINEL ? '请输入有效的日期' : undefined),
+  sliderNumeric: (value) => {
+    if (value == null || (Array.isArray(value) && value.length === 0)) return undefined;
+    if (Array.isArray(value)) {
+      return value.every((item) => typeof item === 'number' && Number.isFinite(item))
+        ? undefined
+        : 'Must be a number';
+    }
+    return builtInValidators.numeric?.(value);
+  },
+  sliderMin: (value, arg) => checkSliderBound(value, arg, 'min'),
+  sliderMax: (value, arg) => checkSliderBound(value, arg, 'max'),
+};
+
+function splitSliderRules(rules: Rules | undefined) {
+  if (!rules) return { baseRules: undefined, extraRules: EMPTY_RULES };
+  const extra: ParsedRule[] = [];
+  const rest: Rules = {};
+  let stripped = false;
+  for (const [key, val] of Object.entries(rules)) {
+    if (!SLIDER_CUSTOM_RULE_KEYS.has(key)) {
+      rest[key] = val;
+      continue;
+    }
+    stripped = true;
+    if (key === 'numeric' && val === true) extra.push({ type: 'sliderNumeric' });
+    else if ((key === 'min' || key === 'max') && typeof val === 'number' && Number.isFinite(val)) {
+      extra.push({ type: key === 'min' ? 'sliderMin' : 'sliderMax', arg: val });
+    }
+  }
+  return {
+    baseRules: stripped ? rest : rules,
+    extraRules: extra.length > 0 ? extra : EMPTY_RULES,
+  };
+}
 
 function inputTypeName(input: unknown): string | undefined {
   return (input as { typeName?: string } | null | undefined)?.typeName;
+}
+
+function parseChildItems<T extends object>(
+  items: unknown[] | undefined,
+  keep?: (item: T) => boolean,
+): T[] {
+  const out: T[] = [];
+  for (const raw of items ?? []) {
+    const item = childProps<T>(raw);
+    if (item && (!keep || keep(item))) out.push(item);
+  }
+  return out;
+}
+
+function controlA11y(error: string | undefined, wiring: FieldWiring | null) {
+  return {
+    'aria-invalid': error ? true : undefined,
+    'aria-required': wiring?.required ? true : undefined,
+  } as const;
+}
+
+function toggleGroupProps(
+  state: ReturnType<typeof useSelectionField>,
+  wiring: FieldWiring | null,
+  type: 'single' | 'multiple',
+) {
+  return {
+    'aria-labelledby': wiring?.labelId,
+    'aria-describedby': wiring?.describedBy,
+    ...controlA11y(state.error, wiring),
+    disabled: state.streaming,
+    multiple: type === 'multiple',
+    value: state.selection,
+    onValueChange: (next: string[]) => state.setSelection(next),
+  };
+}
+
+function useBooleanGroupField(
+  name: string,
+  value: Record<string, unknown> | undefined,
+  rules: Rules | undefined,
+  items: ReadonlyArray<{ name: string; defaultChecked?: boolean | undefined }>,
+  componentType: string,
+) {
+  const defaultMap = useDefaultCheckedMap(items);
+  const field = useField(
+    name,
+    value,
+    rules,
+    defaultMap === undefined ? undefined : { componentType, defaultValue: defaultMap },
+  );
+  return { field, wiring: useFieldWiring(), aggregate: resolveBooleanGroup(items, field.value) };
 }
 
 function useFieldWiring() {
@@ -83,12 +190,12 @@ function useFieldRules(
   name: string,
   rules: Rules | undefined,
   getValue: () => unknown,
-  extraRules: readonly ParsedRule[] = [],
+  extraRules: readonly ParsedRule[] = EMPTY_RULES,
 ) {
   const validation = useFormValidation();
   const streaming = useIsStreaming();
   const parsed = useMemo(
-    () => [...parseStructuredRules(rules), ...extraRules],
+    () => [...extraRules, ...parseStructuredRules(rules)],
     [rules, extraRules],
   );
   const hasRules = parsed.length > 0;
@@ -122,7 +229,7 @@ function useField(
     ...(options?.componentType ? { componentType: options.componentType } : {}),
     name,
     existingValue: field.value,
-    defaultValue: options?.defaultValue,
+    defaultValue: field.isReactive ? undefined : options?.defaultValue,
   });
   const {
     validation,
@@ -167,40 +274,22 @@ export function InputRenderer({
   const wiring = useFieldWiring();
   const numberControlRef = useRef<HTMLInputElement | null>(null);
   if (props.type === 'number') {
-    const trimmed = typeof field.value === 'string' ? field.value.trim() : '';
-    const numericValue =
+    const num =
       typeof field.value === 'number'
-        ? Number.isFinite(field.value)
-          ? field.value
-          : null
-        : trimmed !== '' && Number.isFinite(Number(trimmed))
-          ? Number(trimmed)
-          : null;
-    const min =
-      typeof props.rules?.min === 'number' && Number.isFinite(props.rules.min)
-        ? props.rules.min
-        : undefined;
-    const max =
-      typeof props.rules?.max === 'number' && Number.isFinite(props.rules.max)
-        ? props.rules.max
-        : undefined;
+        ? field.value
+        : typeof field.value === 'string' && field.value.trim() !== ''
+          ? Number(field.value.trim())
+          : Number.NaN;
     return (
       <NumberInput
         name={field.name}
-        value={numericValue}
-        {...(min === undefined ? {} : { min })}
-        {...(max === undefined ? {} : { max })}
+        value={Number.isFinite(num) ? num : null}
         format={{ useGrouping: false, maximumFractionDigits: 12 }}
         disabled={field.streaming}
         onValueChange={(next, details) => {
           if (details.reason === 'input-commit') {
             const raw = numberControlRef.current?.value.trim() ?? '';
-            const parsed = raw !== '' ? Number(raw) : Number.NaN;
-            const inBounds =
-              Number.isFinite(parsed) &&
-              (min === undefined || parsed >= min) &&
-              (max === undefined || parsed <= max);
-            if (inBounds) {
+            if (raw !== '' && Number.isFinite(Number(raw))) {
               details.cancel();
               return;
             }
@@ -215,8 +304,7 @@ export function InputRenderer({
             ref={numberControlRef}
             id={wiring?.controlId ?? field.name}
             placeholder={props.placeholder ?? ''}
-            aria-invalid={field.error ? true : undefined}
-            aria-required={wiring?.required ? true : undefined}
+            {...controlA11y(field.error, wiring)}
             onBlur={(event) => field.validate(event.currentTarget.value)}
           />
           <NumberInputIncrement />
@@ -232,8 +320,7 @@ export function InputRenderer({
       type={props.type ?? 'text'}
       value={field.value == null ? '' : String(field.value)}
       disabled={field.streaming}
-      aria-invalid={field.error ? true : undefined}
-      aria-required={wiring?.required ? true : undefined}
+      {...controlA11y(field.error, wiring)}
       onChange={(event) => field.setValue(event.target.value)}
       onBlur={(event) => field.validate(event.target.value)}
     />
@@ -259,17 +346,16 @@ export function TextAreaRenderer({
       rows={props.rows ?? 3}
       value={field.value == null ? '' : String(field.value)}
       disabled={field.streaming}
-      aria-invalid={field.error ? true : undefined}
-      aria-required={wiring?.required ? true : undefined}
+      {...controlA11y(field.error, wiring)}
       onChange={(event) => field.setValue(event.target.value)}
       onBlur={(event) => field.validate(event.target.value)}
     />
   );
 }
 
-export function LabelRenderer({ props }: RenderProps<{ text: string }>) {
-  return <span className="text-sm font-medium text-fg">{props.text}</span>;
-}
+export const LabelRenderer = ({ props }: RenderProps<{ text: string }>) => (
+  <span className="text-sm font-medium text-fg">{props.text}</span>
+);
 
 export function SelectRenderer({
   props,
@@ -283,9 +369,9 @@ export function SelectRenderer({
 }>) {
   const field = useField(props.name, props.value, props.rules);
   const wiring = useFieldWiring();
-  const items = (props.items ?? [])
-    .map((item) => childProps<{ value: string; label: string }>(item))
-    .filter((item): item is { value: string; label: string } => !!item?.value);
+  const items = parseChildItems<{ value: string; label: string }>(props.items, (x) =>
+    Boolean(x.value),
+  );
   const value = typeof field.value === 'string' ? field.value : '';
   return (
     <Select
@@ -301,8 +387,7 @@ export function SelectRenderer({
       <SelectTrigger
         id={wiring?.controlId ?? field.name}
         size={props.size === 'small' ? 'sm' : 'default'}
-        aria-invalid={field.error ? true : undefined}
-        aria-required={wiring?.required ? true : undefined}
+        {...controlA11y(field.error, wiring)}
         className="w-full"
       >
         <SelectValue placeholder={props.placeholder ?? '请选择...'} />
@@ -318,20 +403,18 @@ export function SelectRenderer({
   );
 }
 
-export function SelectItemRenderer() {
-  return null;
-}
+export const SelectItemRenderer = () => null;
 
 const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
-const INVALID_DATE_SENTINEL = '__openui_invalid_date__';
-const INVALID_DATE_RULES: readonly ParsedRule[] = [
-  { type: 'pattern', arg: `^(?!${INVALID_DATE_SENTINEL}$)` },
-];
 
 function isoDate(value: unknown): string | null {
   if (typeof value !== 'string') return null;
   const date = value.slice(0, 10);
   return ISO_DATE.test(date) ? date : null;
+}
+
+function runAfterMicrotasks(fn: () => void) {
+  queueMicrotask(() => queueMicrotask(fn));
 }
 
 export function DatePickerRenderer({
@@ -344,6 +427,8 @@ export function DatePickerRenderer({
 }>) {
   const pickerRef = useRef<HTMLDivElement>(null);
   const hasInvalidDateText = () => pickerRef.current?.hasAttribute('data-invalid') ?? false;
+  const isFocusWithinPicker = (target: EventTarget | null) =>
+    target instanceof Node && Boolean(pickerRef.current?.contains(target));
   const latestValueRef = useRef<unknown>(props.value);
   const field = useField(props.name, props.value, props.rules, {
     extraRules: INVALID_DATE_RULES,
@@ -354,35 +439,37 @@ export function DatePickerRenderer({
   const wiring = useFieldWiring();
   const mode = props.mode ?? 'single';
   const selected = mode === 'range' ? null : isoDate(field.value);
-  const rangeValue =
+  const rv =
     mode === 'range' && typeof field.value === 'object' && field.value !== null
       ? (field.value as { from?: unknown; to?: unknown })
       : undefined;
-  const from = mode === 'range' ? isoDate(rangeValue?.from) : null;
-  const to = mode === 'range' ? isoDate(rangeValue?.to) : null;
+  const from = isoDate(rv?.from);
+  const to = isoDate(rv?.to);
   const range = from && to ? ([from, to] as [string, string]) : null;
   const monthSeed = selected ?? from;
 
-  const scheduleValidation = () => {
-    queueMicrotask(() => {
-      queueMicrotask(() => {
-        field.validate(hasInvalidDateText() ? INVALID_DATE_SENTINEL : latestValueRef.current);
-      });
+  const scheduleValidation = (relatedTarget: EventTarget | null = null) => {
+    const withinRangeGroup = mode === 'range' && isFocusWithinPicker(relatedTarget);
+    runAfterMicrotasks(() => {
+      if (hasInvalidDateText()) field.validate(INVALID_DATE_SENTINEL);
+      else if (!withinRangeGroup) field.validate(latestValueRef.current);
     });
   };
 
   const handleInput = (text: string) => {
-    queueMicrotask(() => {
-      queueMicrotask(() => {
-        if (hasInvalidDateText()) {
-          field.validate(INVALID_DATE_SENTINEL);
-        } else if (text.trim() === '') {
-          field.validate(latestValueRef.current);
-        } else {
-          field.clearError();
-        }
-      });
+    runAfterMicrotasks(() => {
+      if (hasInvalidDateText()) field.validate(INVALID_DATE_SENTINEL);
+      else if (text.trim() === '' && mode !== 'range') field.validate(latestValueRef.current);
+      else field.clearError();
     });
+  };
+
+  const inputHandlers = {
+    onInput: (event: React.FormEvent<HTMLInputElement>) => handleInput(event.currentTarget.value),
+    onBlur: (event: React.FocusEvent<HTMLInputElement>) => scheduleValidation(event.relatedTarget),
+    onKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => {
+      if (event.key === 'Enter') scheduleValidation(event.currentTarget);
+    },
   };
 
   return (
@@ -393,7 +480,7 @@ export function DatePickerRenderer({
       value={mode === 'range' ? range : selected}
       {...(monthSeed ? { defaultMonth: monthSeed.slice(0, 7) } : {})}
       disabled={field.streaming}
-      onValueChange={(next) => {
+      onValueChange={(next, details) => {
         if (mode === 'range') {
           const start = Array.isArray(next) ? next[0] : undefined;
           const end = Array.isArray(next) ? next[1] : undefined;
@@ -403,7 +490,13 @@ export function DatePickerRenderer({
               : '';
           latestValueRef.current = value;
           field.setValue(value);
-          field.validate(value);
+          const related =
+            details.event && 'relatedTarget' in details.event ? details.event.relatedTarget : null;
+          const movingWithinRange =
+            details.reason === 'input-commit' &&
+            value === '' &&
+            (isFocusWithinPicker(related) || isFocusWithinPicker(document.activeElement));
+          if (!movingWithinRange) field.validate(value);
           return;
         }
         const value = typeof next === 'string' ? next : '';
@@ -416,13 +509,8 @@ export function DatePickerRenderer({
         <DatePickerInput
           id={wiring?.controlId ?? field.name}
           placeholder={mode === 'range' ? '开始日期' : '选择日期'}
-          aria-invalid={field.error ? true : undefined}
-          aria-required={wiring?.required ? true : undefined}
-          onInput={(event) => handleInput(event.currentTarget.value)}
-          onBlur={scheduleValidation}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter') scheduleValidation();
-          }}
+          {...controlA11y(field.error, wiring)}
+          {...inputHandlers}
         />
         {mode === 'range' ? (
           <>
@@ -433,14 +521,9 @@ export function DatePickerRenderer({
               end
               placeholder="结束日期"
               aria-label={wiring?.label ? `${wiring.label} 结束日期` : '结束日期'}
-              aria-invalid={field.error ? true : undefined}
-              aria-required={wiring?.required ? true : undefined}
+              {...controlA11y(field.error, wiring)}
               aria-describedby={wiring?.describedBy}
-              onInput={(event) => handleInput(event.currentTarget.value)}
-              onBlur={scheduleValidation}
-              onKeyDown={(event) => {
-                if (event.key === 'Enter') scheduleValidation();
-              }}
+              {...inputHandlers}
             />
           </>
         ) : null}
@@ -452,26 +535,22 @@ export function DatePickerRenderer({
   );
 }
 
+function finiteNumbers(value: unknown): number[] {
+  return Array.isArray(value)
+    ? value.filter((item): item is number => typeof item === 'number' && Number.isFinite(item))
+    : [];
+}
+
 function resolveSliderValues(fieldValue: unknown, defaultValue: unknown, min: number): number[] {
-  if (fieldValue === undefined) {
-    const initial = Array.isArray(defaultValue)
-      ? defaultValue.filter(
-          (item): item is number => typeof item === 'number' && Number.isFinite(item),
-        )
-      : [];
+  if (fieldValue == null) {
+    const initial = finiteNumbers(defaultValue);
     return initial.length > 0 ? initial : [min];
   }
-  if (fieldValue === null) return [min];
   if (Array.isArray(fieldValue)) {
-    const filtered = fieldValue.filter(
-      (item): item is number => typeof item === 'number' && Number.isFinite(item),
-    );
+    const filtered = finiteNumbers(fieldValue);
     return filtered.length > 0 ? filtered : [min];
   }
-  if (typeof fieldValue === 'number' && Number.isFinite(fieldValue)) {
-    return [fieldValue];
-  }
-  return [min];
+  return typeof fieldValue === 'number' && Number.isFinite(fieldValue) ? [fieldValue] : [min];
 }
 
 export function SliderRenderer({
@@ -487,9 +566,11 @@ export function SliderRenderer({
   rules?: Rules;
   value?: number[];
 }>) {
-  const field = useField(props.name, props.value, props.rules, {
+  const { baseRules, extraRules } = useMemo(() => splitSliderRules(props.rules), [props.rules]);
+  const field = useField(props.name, props.value, baseRules, {
     componentType: 'Slider',
     defaultValue: props.defaultValue,
+    extraRules,
   });
   const wiring = useFieldWiring();
   const standaloneLabelId = useId();
@@ -513,11 +594,7 @@ export function SliderRenderer({
     : showStandaloneLabel
       ? standaloneLabelId
       : undefined;
-  const sliderAriaLabel = isMulti
-    ? contextLabel
-    : !wiring && !showStandaloneLabel
-      ? contextLabel
-      : undefined;
+  const sliderAriaLabel = isMulti || (!wiring && !showStandaloneLabel) ? contextLabel : undefined;
   return (
     <div className="flex min-w-0 flex-col gap-2">
       {showStandaloneLabel ? (
@@ -530,8 +607,7 @@ export function SliderRenderer({
       <Slider
         {...(sliderAriaLabel ? { 'aria-label': sliderAriaLabel } : {})}
         {...(labelledBy ? { 'aria-labelledby': labelledBy } : {})}
-        aria-invalid={field.error ? true : undefined}
-        aria-required={wiring?.required ? true : undefined}
+        {...controlA11y(field.error, wiring)}
         {...(wiring?.required ? { required: true } : {})}
         min={props.min}
         max={props.max}
@@ -557,14 +633,38 @@ function useDefaultCheckedMap(
     ? JSON.stringify(items.map((item) => [item.name, Boolean(item.defaultChecked)]))
     : '';
   return useMemo(
-    () =>
-      key
-        ? (Object.fromEntries(JSON.parse(key) as Array<[string, boolean]>) as Record<
-            string,
-            boolean
-          >)
-        : undefined,
+    () => (key ? (Object.fromEntries(JSON.parse(key)) as Record<string, boolean>) : undefined),
     [key],
+  );
+}
+
+function resolveBooleanGroup(
+  items: ReadonlyArray<{ name: string; defaultChecked?: boolean | undefined }>,
+  value: unknown,
+): Record<string, boolean> {
+  const isCleared = value === null;
+  const stored =
+    typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : undefined;
+  return Object.fromEntries(
+    items.map((item) => [
+      item.name,
+      isCleared
+        ? false
+        : stored !== undefined
+          ? Boolean(stored[item.name] ?? item.defaultChecked ?? false)
+          : Boolean(item.defaultChecked ?? false),
+    ]),
+  );
+}
+
+function FieldLabelBlock({ label, description }: { label: string; description?: string }) {
+  return (
+    <FieldContent className="gap-0">
+      <FieldLabel variant="plain" tone="fg">
+        {label}
+      </FieldLabel>
+      {description ? <FieldDescription>{description}</FieldDescription> : null}
+    </FieldContent>
   );
 }
 
@@ -576,42 +676,18 @@ export function CheckBoxGroupRenderer({
   rules?: Rules;
   value?: Record<string, unknown>;
 }>) {
-  const items = (props.items ?? [])
-    .map((item) =>
-      childProps<{ label: string; description: string; name: string; defaultChecked?: boolean }>(
-        item,
-      ),
-    )
-    .filter(
-      (
-        item,
-      ): item is { label: string; description: string; name: string; defaultChecked?: boolean } =>
-        !!item,
-    );
-  const defaultMap = useDefaultCheckedMap(items);
-  const field = useField(
+  const items = parseChildItems<{
+    label: string;
+    description: string;
+    name: string;
+    defaultChecked?: boolean;
+  }>(props.items);
+  const { field, wiring, aggregate } = useBooleanGroupField(
     props.name,
     props.value,
     props.rules,
-    defaultMap === undefined
-      ? undefined
-      : { componentType: 'CheckBoxGroup', defaultValue: defaultMap },
-  );
-  const wiring = useFieldWiring();
-  const isCleared = field.value === null;
-  const stored =
-    typeof field.value === 'object' && field.value !== null
-      ? (field.value as Record<string, unknown>)
-      : undefined;
-  const aggregate: Record<string, boolean> = Object.fromEntries(
-    items.map((item) => [
-      item.name,
-      isCleared
-        ? false
-        : stored !== undefined
-          ? Boolean(stored[item.name] ?? item.defaultChecked ?? false)
-          : Boolean(item.defaultChecked ?? false),
-    ]),
+    items,
+    'CheckBoxGroup',
   );
   const selectedValues = items.filter((item) => aggregate[item.name]).map((item) => item.name);
 
@@ -620,8 +696,7 @@ export function CheckBoxGroupRenderer({
     <CheckboxGroup
       name={field.name}
       aria-labelledby={wiring?.labelId}
-      aria-invalid={field.error ? true : undefined}
-      aria-required={wiring?.required ? true : undefined}
+      {...controlA11y(field.error, wiring)}
       disabled={field.streaming}
       value={selectedValues}
       onValueChange={(nextValues) => {
@@ -639,21 +714,14 @@ export function CheckBoxGroupRenderer({
             aria-describedby={wiring?.describedBy}
             className="mt-0.5"
           />
-          <FieldContent className="gap-0">
-            <FieldLabel variant="plain" tone="fg">
-              {item.label}
-            </FieldLabel>
-            {item.description ? <FieldDescription>{item.description}</FieldDescription> : null}
-          </FieldContent>
+          <FieldLabelBlock label={item.label} description={item.description} />
         </Field>
       ))}
     </CheckboxGroup>
   );
 }
 
-export function CheckBoxItemRenderer() {
-  return null;
-}
+export const CheckBoxItemRenderer = () => null;
 
 export function RadioGroupRenderer({
   props,
@@ -669,9 +737,7 @@ export function RadioGroupRenderer({
     defaultValue: props.defaultValue,
   });
   const wiring = useFieldWiring();
-  const items = (props.items ?? [])
-    .map((item) => childProps<{ label: string; description: string; value: string }>(item))
-    .filter((item): item is { label: string; description: string; value: string } => !!item);
+  const items = parseChildItems<{ label: string; description: string; value: string }>(props.items);
   const value =
     field.value === undefined
       ? (props.defaultValue ?? '')
@@ -683,8 +749,7 @@ export function RadioGroupRenderer({
     <RadioGroup
       allowNull
       aria-labelledby={wiring?.labelId}
-      aria-invalid={field.error ? true : undefined}
-      aria-required={wiring?.required ? true : undefined}
+      {...controlA11y(field.error, wiring)}
       value={value === '' ? null : value}
       disabled={field.streaming}
       onValueChange={(next) => {
@@ -717,9 +782,7 @@ export function RadioGroupRenderer({
   );
 }
 
-export function RadioItemRenderer() {
-  return null;
-}
+export const RadioItemRenderer = () => null;
 
 export function SwitchGroupRenderer({
   props,
@@ -729,42 +792,18 @@ export function SwitchGroupRenderer({
   items: unknown[];
   value?: Record<string, unknown>;
 }>) {
-  const items = (props.items ?? [])
-    .map((item) =>
-      childProps<{ label?: string; description?: string; name: string; defaultChecked?: boolean }>(
-        item,
-      ),
-    )
-    .filter(
-      (
-        item,
-      ): item is { label?: string; description?: string; name: string; defaultChecked?: boolean } =>
-        !!item,
-    );
-  const defaultMap = useDefaultCheckedMap(items);
-  const field = useField(
+  const items = parseChildItems<{
+    label?: string;
+    description?: string;
+    name: string;
+    defaultChecked?: boolean;
+  }>(props.items);
+  const { field, wiring, aggregate } = useBooleanGroupField(
     props.name,
     props.value,
     undefined,
-    defaultMap === undefined
-      ? undefined
-      : { componentType: 'SwitchGroup', defaultValue: defaultMap },
-  );
-  const wiring = useFieldWiring();
-  const isCleared = field.value === null;
-  const stored =
-    typeof field.value === 'object' && field.value !== null
-      ? (field.value as Record<string, unknown>)
-      : undefined;
-  const aggregate: Record<string, boolean> = Object.fromEntries(
-    items.map((item) => [
-      item.name,
-      isCleared
-        ? false
-        : stored !== undefined
-          ? Boolean(stored[item.name] ?? item.defaultChecked ?? false)
-          : Boolean(item.defaultChecked ?? false),
-    ]),
+    items,
+    'SwitchGroup',
   );
   if (items.length === 0) return null;
   return (
@@ -786,12 +825,10 @@ export function SwitchGroupRenderer({
           orientation="horizontal"
           className="items-start justify-between gap-3"
         >
-          <FieldContent className="gap-0">
-            <FieldLabel variant="plain" tone="fg">
-              {item.label ?? item.name}
-            </FieldLabel>
-            {item.description ? <FieldDescription>{item.description}</FieldDescription> : null}
-          </FieldContent>
+          <FieldLabelBlock
+            label={item.label ?? item.name}
+            {...(item.description ? { description: item.description } : {})}
+          />
           <Switch
             checked={aggregate[item.name] ?? false}
             disabled={field.streaming}
@@ -806,9 +843,7 @@ export function SwitchGroupRenderer({
   );
 }
 
-export function SwitchItemRenderer() {
-  return null;
-}
+export const SwitchItemRenderer = () => null;
 
 function useSelectionField(
   name: string,
@@ -830,20 +865,14 @@ function useSelectionField(
   const stored = field.value;
   const selection = useMemo(() => {
     if (stored === null) return [];
+    const source = stored !== undefined ? stored : storedDefault;
     if (type === 'single') {
-      if (typeof stored === 'string') return stored ? [stored] : [];
-      if (Array.isArray(stored) && typeof stored[0] === 'string')
-        return stored[0] ? [stored[0]] : [];
-      if (stored !== undefined) return [];
-      return typeof storedDefault === 'string' && storedDefault ? [storedDefault] : [];
+      if (typeof source === 'string') return source ? [source] : [];
+      return Array.isArray(source) && typeof source[0] === 'string' && source[0] ? [source[0]] : [];
     }
-    if (Array.isArray(stored))
-      return stored.filter((item): item is string => typeof item === 'string');
-    if (typeof stored === 'string') return stored ? [stored] : [];
-    if (stored !== undefined) return [];
-    if (Array.isArray(storedDefault))
-      return storedDefault.filter((item): item is string => typeof item === 'string');
-    return typeof storedDefault === 'string' && storedDefault ? [storedDefault] : [];
+    if (Array.isArray(source))
+      return source.filter((item): item is string => typeof item === 'string');
+    return typeof source === 'string' && source ? [source] : [];
   }, [stored, storedDefault, type]);
 
   const setSelection = (next: string[]) => {
@@ -855,38 +884,28 @@ function useSelectionField(
   return { ...field, selection, setSelection };
 }
 
-export function ChipsRenderer({
-  props,
-  renderNode,
-}: RenderProps<{
+type SelectionProps = RenderProps<{
   name: string;
   type: 'single' | 'multiple';
   items: unknown[];
   rules?: Rules;
   defaultValue?: string | string[];
-}>) {
+}>;
+
+export function ChipsRenderer({ props, renderNode }: SelectionProps) {
   const type = props.type ?? 'multiple';
   const state = useSelectionField(props.name, type, props.defaultValue, props.rules, 'Chips');
-  const items = (props.items ?? [])
-    .map((item) =>
-      childProps<{ value: string; label: string; icon?: unknown; disabled?: boolean }>(item),
-    )
-    .filter(
-      (item): item is { value: string; label: string; icon?: unknown; disabled?: boolean } =>
-        !!item?.value,
-    );
+  const items = parseChildItems<{
+    value: string;
+    label: string;
+    icon?: unknown;
+    disabled?: boolean;
+  }>(props.items, (x) => Boolean(x.value));
   const wiring = useFieldWiring();
   if (items.length === 0) return null;
   return (
     <ToggleGroup
-      aria-labelledby={wiring?.labelId}
-      aria-describedby={wiring?.describedBy}
-      aria-invalid={state.error ? true : undefined}
-      aria-required={wiring?.required ? true : undefined}
-      disabled={state.streaming}
-      multiple={type === 'multiple'}
-      value={state.selection}
-      onValueChange={(next) => state.setSelection(next)}
+      {...toggleGroupProps(state, wiring, type)}
       variant="pill"
       size="pill"
       spacing={1.5}
@@ -908,55 +927,23 @@ export function ChipsRenderer({
   );
 }
 
-export function ChipItemRenderer() {
-  return null;
-}
+export const ChipItemRenderer = () => null;
 
-export function OptionCardsRenderer({
-  props,
-  renderNode,
-}: RenderProps<{
-  name: string;
-  type: 'single' | 'multiple';
-  items: unknown[];
-  rules?: Rules;
-  defaultValue?: string | string[];
-}>) {
+export function OptionCardsRenderer({ props, renderNode }: SelectionProps) {
   const type = props.type ?? 'single';
   const state = useSelectionField(props.name, type, props.defaultValue, props.rules, 'OptionCards');
-  const items = (props.items ?? [])
-    .map((item) =>
-      childProps<{
-        value: string;
-        title: string;
-        subtitle?: string;
-        topContent?: unknown;
-        disabled?: boolean;
-      }>(item),
-    )
-    .filter(
-      (
-        item,
-      ): item is {
-        value: string;
-        title: string;
-        subtitle?: string;
-        topContent?: unknown;
-        disabled?: boolean;
-      } => !!item?.value,
-    );
+  const items = parseChildItems<{
+    value: string;
+    title: string;
+    subtitle?: string;
+    topContent?: unknown;
+    disabled?: boolean;
+  }>(props.items, (x) => Boolean(x.value));
   const wiring = useFieldWiring();
   if (items.length === 0) return null;
   return (
     <ToggleGroup
-      aria-labelledby={wiring?.labelId}
-      aria-describedby={wiring?.describedBy}
-      aria-invalid={state.error ? true : undefined}
-      aria-required={wiring?.required ? true : undefined}
-      disabled={state.streaming}
-      multiple={type === 'multiple'}
-      value={state.selection}
-      onValueChange={(next) => state.setSelection(next)}
+      {...toggleGroupProps(state, wiring, type)}
       variant="card"
       size="card"
       className="grid w-full min-w-0 grid-cols-1 items-stretch sm:grid-cols-2"
@@ -994,15 +981,56 @@ export function OptionCardsRenderer({
   );
 }
 
-export function OptionCardRenderer() {
-  return null;
+export const OptionCardRenderer = () => null;
+
+function useFormValidationState(): FormValidationContextValue {
+  const [errors, setErrors] = useState<Record<string, string | undefined>>({});
+  const errorsRef = useRef(errors);
+  errorsRef.current = errors;
+  const fieldsRef = useRef<Record<string, { rules: ParsedRule[]; getValue: () => unknown }>>({});
+  const actions = useMemo(
+    () => ({
+      getFieldError: (name: string) => errorsRef.current[name],
+      validateField: (name: string, value: unknown, rules: ParsedRule[]) => {
+        const error = validate(value, rules, FORM_CUSTOM_VALIDATORS);
+        setErrors((prev) => (prev[name] === error ? prev : { ...prev, [name]: error }));
+        return !error;
+      },
+      registerField: (name: string, rules: ParsedRule[], getValue: () => unknown) => {
+        fieldsRef.current[name] = { rules, getValue };
+      },
+      unregisterField: (name: string) => {
+        delete fieldsRef.current[name];
+      },
+      validateForm: () => {
+        let allValid = true;
+        const next: Record<string, string | undefined> = {};
+        for (const [name, reg] of Object.entries(fieldsRef.current)) {
+          const raw = reg.getValue();
+          const val =
+            raw != null && typeof raw === 'object' && 'value' in raw && 'componentType' in raw
+              ? (raw as { value: unknown }).value
+              : raw;
+          next[name] = validate(val, reg.rules, FORM_CUSTOM_VALIDATORS);
+          if (next[name]) allValid = false;
+        }
+        setErrors(next);
+        return allValid;
+      },
+      clearFieldError: (name: string) => {
+        setErrors((prev) => (prev[name] === undefined ? prev : { ...prev, [name]: undefined }));
+      },
+    }),
+    [],
+  );
+  return useMemo(() => ({ errors, ...actions }), [errors, actions]);
 }
 
 export function FormRenderer({
   props,
   renderNode,
 }: RenderProps<{ name: string; buttons: unknown; fields: unknown[] }>) {
-  const validation = useCreateFormValidation();
+  const validation = useFormValidationState();
   return (
     <FormValidationContext.Provider value={validation}>
       <FormNameContext.Provider value={props.name}>
@@ -1044,16 +1072,17 @@ export function FormControlRenderer({
     inputType === 'Slider' &&
     resolveSliderValues(sliderField.value, inputProps?.defaultValue, 0).length <= 1;
   const labelable = LABELABLE_INPUTS.has(inputType) || isSingleSlider;
+  const describedBy = [hintId, errorId].filter(Boolean).join(' ') || undefined;
   const wiring = useMemo<FieldWiring>(
-    () => ({
-      controlId,
-      labelId,
-      label: props.label,
-      required,
-      describedBy: [hintId, errorId].filter(Boolean).join(' ') || undefined,
-    }),
-    [controlId, labelId, props.label, required, hintId, errorId],
+    () => ({ controlId, labelId, label: props.label, required, describedBy }),
+    [controlId, labelId, props.label, required, describedBy],
   );
+
+  const requiredMark = required ? (
+    <span className="ml-0.5 text-danger" aria-hidden="true">
+      *
+    </span>
+  ) : null;
 
   return (
     <Field
@@ -1064,20 +1093,12 @@ export function FormControlRenderer({
       {labelable ? (
         <FieldLabel id={labelId} {...(isSingleSlider ? {} : { htmlFor: controlId })} tone="fg">
           {props.label}
-          {required ? (
-            <span className="ml-0.5 text-danger" aria-hidden="true">
-              *
-            </span>
-          ) : null}
+          {requiredMark}
         </FieldLabel>
       ) : (
         <FieldTitle id={labelId} tone="fg">
           {props.label}
-          {required ? (
-            <span className="ml-0.5 text-danger" aria-hidden="true">
-              *
-            </span>
-          ) : null}
+          {requiredMark}
         </FieldTitle>
       )}
       <FieldWiringContext.Provider value={wiring}>
@@ -1112,12 +1133,16 @@ export function ButtonsRenderer({
   );
 }
 
-const BUTTON_VARIANTS = {
-  primary: 'default',
-  secondary: 'outline',
-  tertiary: 'ghost',
+const BUTTON_VARIANTS = { primary: 'default', secondary: 'outline', tertiary: 'ghost' } as const;
+const BUTTON_SIZES = { 'extra-small': 'xs', small: 'sm', medium: 'default', large: 'lg' } as const;
+const ICON_BUTTON_SIZES = {
+  'extra-small': 'icon-xs',
+  small: 'icon-sm',
+  medium: 'icon',
+  large: 'icon-lg',
 } as const;
 
+const DESTRUCTIVE_GHOST_CLASS = 'text-destructive hover:bg-danger-soft hover:text-destructive';
 const DESTRUCTIVE_BUTTON_STYLES = {
   primary: {
     variant: 'destructive' as const,
@@ -1125,12 +1150,9 @@ const DESTRUCTIVE_BUTTON_STYLES = {
   },
   secondary: {
     variant: 'outline' as const,
-    className: 'border-destructive/40 text-destructive hover:bg-danger-soft hover:text-destructive',
+    className: `border-destructive/40 ${DESTRUCTIVE_GHOST_CLASS}`,
   },
-  tertiary: {
-    variant: 'ghost' as const,
-    className: 'text-destructive hover:bg-danger-soft hover:text-destructive',
-  },
+  tertiary: { variant: 'ghost' as const, className: DESTRUCTIVE_GHOST_CLASS },
 } as const;
 
 function needsFormValidation(action: unknown): boolean {
@@ -1150,14 +1172,13 @@ export function ButtonRenderer({
   action?: unknown;
   variant?: keyof typeof BUTTON_VARIANTS;
   type?: 'normal' | 'destructive';
-  size?: 'extra-small' | 'small' | 'medium' | 'large';
+  size?: keyof typeof BUTTON_SIZES;
 }>) {
   const trigger = useTriggerAction();
   const formName = useFormName();
   const streaming = useIsStreaming();
   const validation = useFormValidation();
   const variant = props.variant ?? 'primary';
-  const size = props.size ?? 'medium';
   const destructiveStyle =
     props.type === 'destructive' ? DESTRUCTIVE_BUTTON_STYLES[variant] : undefined;
 
@@ -1166,28 +1187,15 @@ export function ButtonRenderer({
       type="button"
       variant={destructiveStyle ? destructiveStyle.variant : BUTTON_VARIANTS[variant]}
       {...(destructiveStyle ? { className: destructiveStyle.className } : {})}
-      size={
-        size === 'extra-small'
-          ? 'xs'
-          : size === 'small'
-            ? 'sm'
-            : size === 'large'
-              ? 'lg'
-              : 'default'
-      }
+      size={BUTTON_SIZES[props.size ?? 'medium']}
       {...(props.type === 'destructive'
         ? { 'data-agent-confirm': `执行危险操作「${props.label}」` }
         : {})}
       disabled={streaming}
       onClick={() => {
-        if (
-          variant === 'primary' &&
-          validation &&
-          needsFormValidation(props.action) &&
-          !validation.validateForm()
-        ) {
-          return;
-        }
+        const shouldValidate =
+          variant === 'primary' && validation && needsFormValidation(props.action);
+        if (shouldValidate && !validation.validateForm()) return;
         void trigger(props.label, formName, props.action as Parameters<typeof trigger>[2]);
       }}
     >
@@ -1204,28 +1212,19 @@ export function IconButtonRenderer({
   icon: unknown;
   action?: unknown;
   variant?: keyof typeof BUTTON_VARIANTS;
-  size?: 'extra-small' | 'small' | 'medium' | 'large';
+  size?: keyof typeof ICON_BUTTON_SIZES;
   shape?: 'square' | 'circle';
 }>) {
   const trigger = useTriggerAction();
   const formName = useFormName();
   const streaming = useIsStreaming();
-  const size = props.size ?? 'medium';
   return (
     <UiButton
       type="button"
       aria-label={props.name}
       title={props.name}
       variant={BUTTON_VARIANTS[props.variant ?? 'secondary']}
-      size={
-        size === 'extra-small'
-          ? 'icon-xs'
-          : size === 'small'
-            ? 'icon-sm'
-            : size === 'large'
-              ? 'icon-lg'
-              : 'icon'
-      }
+      size={ICON_BUTTON_SIZES[props.size ?? 'medium']}
       {...(props.shape === 'circle' ? { className: 'rounded-full' } : {})}
       disabled={streaming}
       onClick={() =>

@@ -1,4 +1,10 @@
-import type { AgentSummary, OpenUiAction, OutputFile, PublicRunQuestion } from '@agentport/shared';
+import {
+  type AgentSummary,
+  type OpenUiAction,
+  type OutputFile,
+  openUiStateEnvelopeSchema,
+  type PublicRunQuestion,
+} from '@agentport/shared';
 import { type ReactNode, type RefObject, useCallback, useMemo, useRef } from 'react';
 import { Composer } from '../../components/chat/chat-thread/composer.js';
 import { MessagePane } from '../../components/chat/chat-thread/message-pane.js';
@@ -13,7 +19,12 @@ import { ErrorState } from '../../components/states.js';
 import { Button } from '../../components/ui/button.js';
 import { type ApprovalRequest, api } from '../../lib/api.js';
 import type { ChatItem } from '../../lib/chat-state.js';
-import { type ChatPhase, isActivePhase, type RunMetrics } from '../../lib/chat-store.js';
+import {
+  type ChatPhase,
+  isActivePhase,
+  type RunMetrics,
+  useChatStore,
+} from '../../lib/chat-store.js';
 import {
   type useConversation,
   useConversationOutputs,
@@ -109,10 +120,8 @@ export function ChatColumn({
 }) {
   const sendRef = useRef(send);
   sendRef.current = send;
-  const phaseKindRef = useRef(phase.kind);
-  phaseKindRef.current = phase.kind;
   const openUiAction = useCallback((action: OpenUiAction) => {
-    if (phaseKindRef.current !== 'idle') {
+    if (useChatStore.getState().phase.kind !== 'idle') {
       toast.info('当前回复正在生成，请完成后再操作');
       return;
     }
@@ -127,14 +136,38 @@ export function ChatColumn({
       }),
     [],
   );
-  const openUiSaveState = useCallback(
-    (input: OpenUiStateSaveInput) =>
-      api.saveOpenUiState(input.conversationId, input.messageId, {
-        blockKey: input.blockKey,
-        state: input.state,
-      }),
-    [],
-  );
+  const openUiSaveState = useCallback(async (input: OpenUiStateSaveInput) => {
+    const result = await api.saveOpenUiState(input.conversationId, input.messageId, {
+      blockKey: input.blockKey,
+      state: input.state,
+    });
+    const store = useChatStore.getState();
+    if (store.conversationId === input.conversationId) {
+      store.setItems((previous) => {
+        let changed = false;
+        const next = previous.map((item) => {
+          if (
+            item.kind !== 'text' ||
+            (item.messageId ?? item.id?.split(':')[0]) !== input.messageId
+          ) {
+            return item;
+          }
+          changed = true;
+          const parsed = openUiStateEnvelopeSchema.safeParse(item.uiState);
+          const existingBlocks = parsed.success ? parsed.data.blocks : {};
+          return {
+            ...item,
+            uiState: {
+              version: 1 as const,
+              blocks: { ...existingBlocks, [input.blockKey]: input.state },
+            },
+          };
+        });
+        return changed ? next : previous;
+      });
+    }
+    return result;
+  }, []);
   const openUiApprove = useCallback(
     (input: OpenUiApprovalInput) => api.approveOpenUiTool(input.conversationId, input.approvalId),
     [],
@@ -251,7 +284,7 @@ export function ChatColumn({
           regenerating={regenerating}
           running={phase.kind !== 'idle'}
           openUi={agent?.uiFormat === 'openui'}
-          streaming={phase.kind !== 'idle'}
+          streaming={phase.kind !== 'idle' && phase.kind !== 'detached'}
           onAction={openUiAction}
           openUiSnapshot={openUiSnapshot}
           welcome={

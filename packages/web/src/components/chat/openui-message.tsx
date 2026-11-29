@@ -1,7 +1,7 @@
 import { isRecord } from '@agentport/core/record';
 import type { OpenUiAction, OpenUiToolResult } from '@agentport/shared';
 import { openUiStateEnvelopeSchema, segmentOpenUi } from '@agentport/shared';
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { Component, lazy, type ReactNode, Suspense, useMemo, useState } from 'react';
 import type {
   OpenUiApprovalInput,
   OpenUiStateSaveInput,
@@ -88,7 +88,7 @@ export function AssistantText({
         const previousProgram = previousPrograms?.get(blockKey);
         return (
           <OpenUiSegment
-            key={blockKey}
+            key={`${messageId ?? 'draft'}-${blockKey}`}
             blockKey={blockKey}
             program={segment.text}
             streaming={streaming}
@@ -108,6 +108,41 @@ export function AssistantText({
 }
 
 const HAS_ROOT = /^\s*root\s*=/m;
+
+interface ErrorBoundaryProps {
+  program: string;
+  children: ReactNode;
+}
+
+interface ErrorBoundaryState {
+  hasError: boolean;
+  program: string;
+}
+
+class OpenUiErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundaryState> {
+  state: ErrorBoundaryState = { hasError: false, program: this.props.program };
+
+  static getDerivedStateFromError(): Partial<ErrorBoundaryState> {
+    return { hasError: true };
+  }
+
+  static getDerivedStateFromProps(
+    props: ErrorBoundaryProps,
+    state: ErrorBoundaryState,
+  ): Partial<ErrorBoundaryState> | null {
+    if (props.program !== state.program) {
+      return { hasError: false, program: props.program };
+    }
+    return null;
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return <Markdown text={`\`\`\`openui-lang\n${this.props.program}\n\`\`\``} />;
+    }
+    return this.props.children;
+  }
+}
 
 function OpenUiSegment({
   program,
@@ -149,25 +184,27 @@ function OpenUiSegment({
   }
 
   return (
-    <Suspense
-      fallback={
-        <Skeleton role="status" aria-busy="true" aria-label="加载中" className="h-6.5 w-full" />
-      }
-    >
-      <OpenUiBlock
-        program={program}
-        streaming={streaming}
-        blockKey={blockKey}
-        onInvalid={(failed) => setInvalid(failed)}
-        {...(previousProgram === undefined ? {} : { previousProgram })}
-        {...(onAction ? { onAction } : {})}
-        {...(messageId === undefined ? {} : { messageId })}
-        {...(conversationId === undefined ? {} : { conversationId })}
-        {...(onToolCall ? { onToolCall } : {})}
-        {...(onSaveState ? { onSaveState } : {})}
-        {...(onApprove ? { onApprove } : {})}
-        {...(initialState ? { initialState } : {})}
-      />
-    </Suspense>
+    <OpenUiErrorBoundary program={program}>
+      <Suspense
+        fallback={
+          <Skeleton role="status" aria-busy="true" aria-label="加载中" className="h-6.5 w-full" />
+        }
+      >
+        <OpenUiBlock
+          program={program}
+          streaming={streaming}
+          blockKey={blockKey}
+          onInvalid={(failed) => setInvalid(failed)}
+          {...(previousProgram === undefined ? {} : { previousProgram })}
+          {...(onAction ? { onAction } : {})}
+          {...(messageId === undefined ? {} : { messageId })}
+          {...(conversationId === undefined ? {} : { conversationId })}
+          {...(onToolCall ? { onToolCall } : {})}
+          {...(onSaveState ? { onSaveState } : {})}
+          {...(onApprove ? { onApprove } : {})}
+          {...(initialState ? { initialState } : {})}
+        />
+      </Suspense>
+    </OpenUiErrorBoundary>
   );
 }

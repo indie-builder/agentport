@@ -226,7 +226,7 @@ function SourceStrip({ sources }: { sources: readonly CardSource[] }) {
               rel="noopener noreferrer"
               className="min-w-0 break-words font-medium text-fg underline decoration-line-strong underline-offset-2 hover:decoration-fg"
             >
-              {source.title}
+              {source.title || source.url}
             </a>
           ) : (
             <span className="min-w-0 break-words font-medium text-fg">{source.title}</span>
@@ -243,15 +243,22 @@ export function CardRenderer({
   renderNode,
 }: RenderProps<{
   children: unknown[];
-  sources?: Array<{ url?: string; title: string; sourceName: string }>;
+  sources?: Array<{ url?: string; title?: string; sourceName?: string }>;
 }>) {
   const sources = useMemo<CardSource[]>(
     () =>
-      (props.sources ?? []).map((source) => ({
-        title: source.title,
-        sourceName: source.sourceName,
-        ...(source.url && isSafeOpenUrl(source.url) ? { url: source.url } : {}),
-      })),
+      asArray(props.sources)
+        .filter(
+          (source): source is { url?: string; title?: string; sourceName?: string } =>
+            source != null && typeof source === 'object',
+        )
+        .map((source) => ({
+          title: typeof source.title === 'string' ? source.title : '',
+          sourceName: typeof source.sourceName === 'string' ? source.sourceName : '',
+          ...(typeof source.url === 'string' && source.url && isSafeOpenUrl(source.url)
+            ? { url: source.url }
+            : {}),
+        })),
     [props.sources],
   );
   return (
@@ -762,6 +769,8 @@ function EntityRowView({ row, kind }: { row: EntityRow; kind: 'header' | 'body' 
   );
 }
 
+const isEntityRow = (row: unknown): row is EntityRow => row != null && typeof row === 'object';
+
 export function EntityListRenderer({
   props,
 }: RenderProps<{
@@ -770,17 +779,21 @@ export function EntityListRenderer({
   header?: EntityRow;
   footer?: EntityRow;
 }>) {
-  const rows = asArray(props.rows ?? []);
+  const rows = asArray(props.rows ?? []).filter(isEntityRow);
   if (rows.length === 0) return null;
   const showHeaderFooter = props.size !== 'small';
   return (
     <div className="flex min-w-0 flex-col">
-      {showHeaderFooter && props.header ? <EntityRowView row={props.header} kind="header" /> : null}
+      {showHeaderFooter && isEntityRow(props.header) ? (
+        <EntityRowView row={props.header} kind="header" />
+      ) : null}
       {rows.map((row, index) => (
         // biome-ignore lint/suspicious/noArrayIndexKey: 键值行由模型按顺序生成
         <EntityRowView key={index} row={row} kind="body" />
       ))}
-      {showHeaderFooter && props.footer ? <EntityRowView row={props.footer} kind="footer" /> : null}
+      {showHeaderFooter && isEntityRow(props.footer) ? (
+        <EntityRowView row={props.footer} kind="footer" />
+      ) : null}
     </div>
   );
 }

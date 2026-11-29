@@ -6,14 +6,13 @@ import {
   type OpenUIError,
   type ParseResult,
   Renderer,
-  ToolNotFoundError,
   useRendererQuery,
 } from '@openuidev/react-lang';
 import { CircleAlert, CircleCheck, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ErrorState } from '../components/states.js';
 import { Button } from '../components/ui/button.js';
-import { ApiError, errorMessage } from '../lib/api.js';
+import { errorMessage } from '../lib/api.js';
 import { library as openUiLibrary } from './library.js';
 
 export interface OpenUiToolCallInput {
@@ -110,31 +109,44 @@ export function OpenUiBlock({
     state: Record<string, unknown>;
   } | null>(null);
 
+  const [hydratedInitialState] = useState(() => initialState);
   const pendingState = useRef<PendingSave | null>(null);
-  const initialStateKey = JSON.stringify(initialState ?? null);
-  const latestState = useRef<Record<string, unknown>>(initialState ?? {});
+  const inFlight = useRef<Promise<void> | null>(null);
+  const initialStateKey = useMemo(() => JSON.stringify(initialState ?? null), [initialState]);
+  const latestState = useRef<Record<string, unknown>>(hydratedInitialState ?? {});
+  const lastSyncedJson = useRef(JSON.stringify(hydratedInitialState ?? null));
   const prevInitialStateKey = useRef(initialStateKey);
   if (prevInitialStateKey.current !== initialStateKey) {
     prevInitialStateKey.current = initialStateKey;
-    latestState.current = initialState ?? {};
+    if (pendingState.current === null && inFlight.current === null) {
+      lastSyncedJson.current = initialStateKey;
+      latestState.current = initialState ?? {};
+    }
   }
   const declaredBindings = useRef<Record<string, unknown>>({});
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const inFlight = useRef<Promise<void> | null>(null);
   const mounted = useRef(true);
   const flushRef = useRef<() => Promise<void>>(() => Promise.resolve());
+  const dispatchingAction = useRef(false);
 
   const sendState = useCallback((state: Record<string, unknown>, target: Source): Promise<void> => {
-    if (!target.conversationId || !target.messageId || target.blockKey === undefined)
+    if (
+      !target.conversationId ||
+      !target.messageId ||
+      target.blockKey === undefined ||
+      !saveRef.current
+    )
       return Promise.resolve();
+    const save = saveRef.current;
     const saving = (async () => {
       try {
-        await saveRef.current?.({
+        await save({
           conversationId: target.conversationId as string,
           messageId: target.messageId as string,
           blockKey: target.blockKey as string,
           state,
         });
+        lastSyncedJson.current = JSON.stringify(state);
         if (mounted.current) setSaveError(null);
       } catch (error) {
         if (pendingState.current === null)
@@ -157,17 +169,18 @@ export function OpenUiBlock({
     const pending = pendingState.current;
     if (pending === null) return inFlight.current ?? Promise.resolve();
     const current = source.current;
-    if (!belongsTo(pending.source, current)) {
-      pendingState.current = null;
+    const sameSource = belongsTo(pending.source, current);
+    const target: Source = sameSource
+      ? {
+          conversationId: pending.source.conversationId ?? current.conversationId,
+          messageId: pending.source.messageId ?? current.messageId,
+          blockKey: pending.source.blockKey ?? current.blockKey,
+        }
+      : pending.source;
+    if (!target.conversationId || !target.messageId || target.blockKey === undefined) {
+      if (!sameSource) pendingState.current = null;
       return inFlight.current ?? Promise.resolve();
     }
-    const target: Source = {
-      conversationId: pending.source.conversationId ?? current.conversationId,
-      messageId: pending.source.messageId ?? current.messageId,
-      blockKey: pending.source.blockKey ?? current.blockKey,
-    };
-    if (!target.conversationId || !target.messageId || target.blockKey === undefined)
-      return inFlight.current ?? Promise.resolve();
     if (!saveRef.current) {
       pendingState.current = null;
       return inFlight.current ?? Promise.resolve();
@@ -220,6 +233,16 @@ export function OpenUiBlock({
 
   const handleState = (state: Record<string, unknown>) => {
     latestState.current = state;
+    if (inFlight.current === null && JSON.stringify(state) === lastSyncedJson.current) {
+      if (timer.current !== null) {
+        clearTimeout(timer.current);
+        timer.current = null;
+      }
+      if (pendingState.current !== null && !pendingState.current.failed) {
+        pendingState.current = null;
+      }
+      return;
+    }
     pendingState.current = { state, source: { ...source.current } };
     if (timer.current !== null) clearTimeout(timer.current);
     timer.current = setTimeout(() => void flush(), 400);
@@ -232,21 +255,13 @@ export function OpenUiBlock({
       if (!conversation || !message || key === undefined || !handler) {
         throw new Error('这一轮界面还没保存，暂时无法查询数据；请等本轮结束后重试');
       }
-      let result: OpenUiToolResult;
-      try {
-        result = await handler({
-          conversationId: conversation,
-          messageId: message,
-          blockKey: key,
-          toolName: params.name,
-          args: params.arguments ?? {},
-        });
-      } catch (error) {
-        if (error instanceof ApiError && error.code === 'NOT_FOUND') {
-          throw new ToolNotFoundError(params.name);
-        }
-        throw error;
-      }
+      const result = await handler({
+        conversationId: conversation,
+        messageId: message,
+        blockKey: key,
+        toolName: params.name,
+        args: params.arguments ?? {},
+      });
       if (result.status === 'ok') {
         return { content: [], structuredContent: result.data };
       }
@@ -368,10 +383,15 @@ export function OpenUiBlock({
       (pendingState.current === null || pendingState.current.failed) &&
       inFlight.current === null
     ) {
+      if (dispatchingAction.current) return;
       actionRef.current?.(payload);
       return;
     }
+    if (dispatchingAction.current) return;
+    dispatchingAction.current = true;
     void drainFlush().finally(() => {
+      dispatchingAction.current = false;
+      if (!mounted.current) return;
       actionRef.current?.(payload);
     });
   };
@@ -384,7 +404,7 @@ export function OpenUiBlock({
         isStreaming={streaming}
         publishObservability={false}
         queryLoader={false}
-        {...(initialState ? { initialState } : {})}
+        {...(hydratedInitialState ? { initialState: hydratedInitialState } : {})}
         {...(toolProvider ? { toolProvider } : {})}
         onStateUpdate={handleState}
         onParseResult={handleParseResult}

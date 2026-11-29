@@ -33,11 +33,18 @@ function replaceCitationsInProse(segment: string, sources: readonly CardSource[]
     const source = sources[index];
     if (!source) return match;
     if (source.url && isSafeOpenUrl(source.url)) {
+      const label =
+        typeof source?.title === 'string' && source.title
+          ? source.title
+          : typeof source?.sourceName === 'string'
+            ? source.sourceName
+            : '';
+      if (!label) return match;
       const href = new URL(source.url).href
         .replaceAll('(', '%28')
         .replaceAll(')', '%29')
         .replaceAll('"', '%22');
-      const title = (source.title || source.sourceName)
+      const title = label
         .replaceAll('\\', '\\\\')
         .replaceAll('"', '\\"')
         .replace(/\s+/g, ' ')
