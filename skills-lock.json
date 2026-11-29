@@ -43,6 +43,13 @@
       "skillPath": "skills/apple-design/SKILL.md",
       "computedHash": ""
     },
+    "be-delusional": {
+      "source": "DannyMac180/skills",
+      "commit": "ab09f6af925c2105bfbe54fe652f61a933e316e8",
+      "sourceType": "github",
+      "skillPath": "be-delusional/SKILL.md",
+      "computedHash": "ccfea61d1dd3efccfb55de97993e54080808f7c71c81a76b02013986f0ecd277"
+    },
     "better-auth-best-practices": {
       "source": "better-auth/skills",
       "sourceType": "github",
