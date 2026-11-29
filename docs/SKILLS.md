@@ -118,6 +118,10 @@
 
 上游 `vercel-labs/ui`，已登记在 `skills-lock.json`（`skillPath: packages/core/skills/ui-sdk/SKILL.md`），canonical 目录 `.agents/skills/ui-sdk/`，`.claude/skills/ui-sdk` 为同相对链接。用途：用 ui-sdk 原生组件与 `@ui-sdk/core` 行为定义构建、迁移和测试前端组件；读取 API 时优先看已安装的 `node_modules/@ui-sdk/*/docs/`（与当前版本一致），不以记忆或线上最新文档代替。`SKILL.md` 与 `references/` 保持上游原样，升级或重装后按上游恢复，不做本地改写。
 
+### be-delusional（2026-11-29）
+
+上游 `DannyMac180/skills`（MIT，Copyright (c) 2026 Dan McAteer），经 CLI 1.9.1 按 `--agent claude-code --agent universal -y` 安装，canonical 目录 `.agents/skills/be-delusional/`，`.claude/skills/be-delusional` 为相对链接，`skills-lock.json` 的 `computedHash` 保留上游 CLI 值。用途：将增量式提示词按数量级升级目标，并配齐硬不变量与客观验证标准后重写提示词（无项目栈冲突）。`SKILL.md` 与 `README.md` 保持上游原样；CLI 不带上游根 `LICENSE`，已从上游补入技能目录；升级或重装后补回 `LICENSE` 并跑「完成核验」。
+
 ## pstack 项目适配
 
 pstack 按上游原样使用，冲突处按本表执行，其余以上游为准。项目在 `.agents/playbooks/` 维护 Feature、Refactoring、Opening a PR、Shipping、Pause safely、Worktree cleanup 六个短适配器，只把对应上游步骤接到本规范，不复制完整政策。
