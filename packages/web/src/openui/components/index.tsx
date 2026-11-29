@@ -1,5 +1,12 @@
 import type { ComponentType } from 'react';
 import {
+  CompositeCardBlockRenderer,
+  ContextCardBlockRenderer,
+  OverviewCardBlockRenderer,
+  SnippetCardBlockRenderer,
+  VisualCardBlockRenderer,
+} from './cards.js';
+import {
   AreaChartRenderer,
   BarChartRenderer,
   HorizontalBarChartRenderer,
@@ -30,15 +37,10 @@ import {
 } from './content.js';
 import {
   ColRenderer,
-  CompositeCardBlockRenderer,
-  ContextCardBlockRenderer,
   EditableTableRenderer,
   MetricIndicatorInlineRenderer,
   MetricIndicatorWithStrikethroughRenderer,
-  OverviewCardBlockRenderer,
-  SnippetCardBlockRenderer,
   TableRenderer,
-  VisualCardBlockRenderer,
 } from './data.js';
 import {
   ButtonRenderer,

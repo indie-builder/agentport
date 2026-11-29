@@ -399,6 +399,7 @@ export async function requestOpenUiApproval(
     messageId: string;
     serverId: string;
     toolName: string;
+    decisionHash: string;
   },
 ): Promise<OpenUiApproval> {
   const [row] = await db
@@ -411,12 +412,14 @@ export async function requestOpenUiApproval(
       source: 'openui',
       serverId: input.serverId,
       toolName: input.toolName,
+      decisionHash: input.decisionHash,
     })
     .onConflictDoUpdate({
       target: [
         approvalRequests.conversationId,
         approvalRequests.serverId,
         approvalRequests.toolName,
+        approvalRequests.decisionHash,
       ],
       targetWhere: isNull(approvalRequests.runId),
       set: {
@@ -425,7 +428,7 @@ export async function requestOpenUiApproval(
         approvedByBusinessId: null,
         authorizationExpiresAt: null,
       },
-      setWhere: sql`${approvalRequests.approvedAt} is null or ${approvalRequests.authorizationExpiresAt} is null or ${approvalRequests.authorizationExpiresAt} < now()`,
+      setWhere: sql`${approvalRequests.approvedAt} is null or ${approvalRequests.authorizationExpiresAt} is null or ${approvalRequests.authorizationExpiresAt} <= now()`,
     })
     .returning({
       id: approvalRequests.id,
@@ -446,6 +449,7 @@ export async function requestOpenUiApproval(
         isNull(approvalRequests.runId),
         eq(approvalRequests.serverId, input.serverId),
         eq(approvalRequests.toolName, input.toolName),
+        eq(approvalRequests.decisionHash, input.decisionHash),
       ),
     )
     .limit(1);
@@ -516,6 +520,7 @@ export async function getOpenUiApproval(
   conversationId: string,
   serverId: string,
   toolName: string,
+  decisionHash: string,
 ): Promise<OpenUiApproval | null> {
   const [row] = await db
     .select({
@@ -529,6 +534,7 @@ export async function getOpenUiApproval(
         eq(approvalRequests.conversationId, conversationId),
         eq(approvalRequests.serverId, serverId),
         eq(approvalRequests.toolName, toolName),
+        eq(approvalRequests.decisionHash, decisionHash),
         isNull(approvalRequests.runId),
         gt(approvalRequests.authorizationExpiresAt, sql`now()`),
       ),

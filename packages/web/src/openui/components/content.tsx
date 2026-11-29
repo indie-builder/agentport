@@ -261,9 +261,10 @@ function ReservedImage({ src, alt }: { src: string; alt: string }) {
 
 function ReservedImageState({ src, alt }: { src: string; alt: string }) {
   const [failed, setFailed] = useState(false);
+  const safeSrc = typeof src === 'string' && isSafeOpenUrl(src) ? src : null;
   return (
     <div className="aspect-[3/2] w-full overflow-hidden rounded-card bg-sunken">
-      {failed ? (
+      {failed || !safeSrc ? (
         <div className="h-full w-full overflow-y-auto p-3">
           {alt ? (
             <span className="block text-center text-xs text-muted-foreground [overflow-wrap:anywhere]">
@@ -273,7 +274,7 @@ function ReservedImageState({ src, alt }: { src: string; alt: string }) {
         </div>
       ) : (
         <img
-          src={src}
+          src={safeSrc}
           alt={alt}
           loading="lazy"
           onError={() => setFailed(true)}
@@ -297,7 +298,8 @@ export function ImageBlock({ props }: RenderProps<{ src: string; alt?: string }>
 function ImageBlockImage({ src, alt }: { src: string; alt: string }) {
   const [loaded, setLoaded] = useState(false);
   const [failed, setFailed] = useState(false);
-  if (failed) {
+  const safeSrc = typeof src === 'string' && isSafeOpenUrl(src) ? src : null;
+  if (failed || !safeSrc) {
     return alt ? (
       <p className="rounded-card bg-sunken p-3 text-center text-xs text-muted-foreground [overflow-wrap:anywhere]">
         {alt}
@@ -315,7 +317,7 @@ function ImageBlockImage({ src, alt }: { src: string; alt: string }) {
         />
       ) : null}
       <img
-        src={src}
+        src={safeSrc}
         alt={alt}
         loading="lazy"
         onLoad={() => setLoaded(true)}
@@ -330,7 +332,8 @@ const MAX_GRID_IMAGES = 5;
 
 function GalleryThumbnail({ src, alt }: { src: string; alt: string }) {
   const [failed, setFailed] = useState(false);
-  if (failed) {
+  const safeSrc = typeof src === 'string' && isSafeOpenUrl(src) ? src : null;
+  if (failed || !safeSrc) {
     return (
       <div className="flex aspect-square w-full items-center justify-center overflow-y-auto rounded-card bg-sunken p-3">
         {alt ? (
@@ -343,7 +346,7 @@ function GalleryThumbnail({ src, alt }: { src: string; alt: string }) {
   }
   return (
     <img
-      src={src}
+      src={safeSrc}
       alt={alt}
       loading="lazy"
       onError={() => setFailed(true)}
@@ -354,7 +357,8 @@ function GalleryThumbnail({ src, alt }: { src: string; alt: string }) {
 
 function GalleryPreviewImage({ src, alt }: { src: string; alt: string }) {
   const [failed, setFailed] = useState(false);
-  if (failed) {
+  const safeSrc = typeof src === 'string' && isSafeOpenUrl(src) ? src : null;
+  if (failed || !safeSrc) {
     return (
       <div className="flex min-h-48 w-full items-center justify-center rounded-card bg-sunken p-4">
         {alt ? (
@@ -368,7 +372,7 @@ function GalleryPreviewImage({ src, alt }: { src: string; alt: string }) {
   return (
     <div className="flex max-h-[65vh] w-full items-center justify-center overflow-hidden rounded-card bg-sunken">
       <img
-        src={src}
+        src={safeSrc}
         alt={alt}
         onError={() => setFailed(true)}
         className="max-h-[65vh] w-auto max-w-full object-contain"
@@ -504,19 +508,22 @@ export function ImageText({
   if (!props.src) return null;
   const vertical = props.layout === 'vertical';
   const size = props.imageSize ?? 40;
+  const safeSrc = typeof props.src === 'string' && isSafeOpenUrl(props.src) ? props.src : null;
   return (
     <div className={cn('flex min-w-0 gap-3', vertical ? 'flex-col items-start' : 'items-center')}>
-      <div
-        className="size-(--media-size) shrink-0 overflow-hidden rounded-icon bg-sunken"
-        style={{ '--media-size': `${size}px` } as CSSProperties}
-      >
-        <img
-          src={props.src}
-          alt={props.alt ?? props.title ?? ''}
-          loading="lazy"
-          className="h-full w-full object-cover"
-        />
-      </div>
+      {safeSrc ? (
+        <div
+          className="size-(--media-size) shrink-0 overflow-hidden rounded-icon bg-sunken"
+          style={{ '--media-size': `${size}px` } as CSSProperties}
+        >
+          <img
+            src={safeSrc}
+            alt={props.alt ?? props.title ?? ''}
+            loading="lazy"
+            className="h-full w-full object-cover"
+          />
+        </div>
+      ) : null}
       <ValueText
         value={props.title}
         subtext={props.subtitle}

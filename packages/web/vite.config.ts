@@ -7,7 +7,10 @@ import { defineConfig } from 'vite';
 
 const apiTarget = process.env.VITE_API_TARGET ?? 'http://localhost:3000';
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
+  define: {
+    'process.env.NODE_ENV': JSON.stringify(mode === 'production' ? 'production' : 'development'),
+  },
   plugins: [
     tanstackRouter({ target: 'react', autoCodeSplitting: true }),
     react(),
@@ -60,4 +63,4 @@ export default defineConfig({
       '/health': { target: apiTarget, changeOrigin: true },
     },
   },
-});
+}));

@@ -296,6 +296,7 @@ export const chatToolsRouter = {
       conversationId,
       tool.serverId,
       tool.name,
+      decision.decisionHash,
     );
     if (decision.effectiveMode === 'ask' && approval?.approvedAt == null) {
       const pending = await repo.openui.requestOpenUiApproval(context.db, {
@@ -303,6 +304,7 @@ export const chatToolsRouter = {
         messageId,
         serverId: tool.serverId,
         toolName: tool.name,
+        decisionHash: decision.decisionHash,
       });
       await repo.audit.writeAudit(context.db, context.log, {
         actor: actorOf(context),

@@ -108,8 +108,11 @@ export function openUiActionPolicyInputs(action: OpenUiActionPart): {
 }
 
 export function sourcePairingProblem(action: OpenUiActionRequest): string | null {
+  if (action.type === 'open_url') return null;
   const { messageId, blockKey } = action;
-  if (messageId === undefined && blockKey === undefined) return null;
+  if (messageId === undefined && blockKey === undefined) {
+    return '动作缺少来源消息信息，请刷新页面后重试';
+  }
   if (messageId === undefined) return '动作缺少来源消息 id，请刷新页面后重试';
   if (blockKey === undefined) return '动作缺少来源 UI 段，请刷新页面后重试';
   return null;

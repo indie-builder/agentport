@@ -13,7 +13,7 @@
     "packages/web/src/lib/use-channel-stream.ts": 2,
     "packages/web/src/openui/components/charts.tsx": 3,
     "packages/web/src/openui/components/content.tsx": 2,
-    "packages/web/src/openui/components/data.tsx": 2,
+    "packages/web/src/openui/components/data.tsx": 1,
     "packages/web/src/openui/components/forms.tsx": 2,
     "packages/web/src/openui/components/layout.tsx": 4,
     "packages/web/src/pages/agents/agents-page.tsx": 1,

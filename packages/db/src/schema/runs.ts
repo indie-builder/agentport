@@ -116,7 +116,7 @@ export const approvalRequests = pgTable(
       .on(t.runId, t.serverId, t.toolName, t.decisionHash)
       .where(sql`${t.supersededAt} is null`),
     uniqueIndex('approval_requests_openui_idx')
-      .on(t.conversationId, t.serverId, t.toolName)
+      .on(t.conversationId, t.serverId, t.toolName, t.decisionHash)
       .where(sql`${t.runId} is null`),
     index('approval_requests_conversation_idx').on(t.conversationId).where(sql`${t.runId} is null`),
   ],

@@ -39,6 +39,7 @@ import {
   parseOutputStyleMd,
   parseRuleMd,
 } from '../src/official-files.js';
+import { resolveOpenUiResponseDetailed } from '../src/openui-response.js';
 import {
   listOutputFiles,
   prepareOutputDraft,
@@ -519,5 +520,71 @@ describe('core workspace, security and OpenUI contracts', () => {
       manager.dispose();
       store.dispose();
     }
+  });
+
+  it('resolves OpenUI responses without stale multi-block carry-over or baseline poisoning', () => {
+    const blockA = ['root = Card([title])', 'title = TextContent("Panel A")'].join('\n');
+    const blockB = ['root = Card([summary])', 'summary = TextContent("Panel B")'].join('\n');
+    const previousMulti = `\`\`\`openui-lang\n${blockA}\n\`\`\`\n\n\`\`\`openui-lang\n${blockB}\n\`\`\``;
+
+    const freshBlock = ['root = Card([heading])', 'heading = TextContent("Fresh UI")'].join('\n');
+    const replaced = resolveOpenUiResponseDetailed(
+      previousMulti,
+      `\`\`\`openui-lang\n${freshBlock}\n\`\`\``,
+    );
+    expect(replaced).toEqual({
+      text: `\`\`\`openui-lang\n${freshBlock}\n\`\`\``,
+      diagnostics: [],
+      usable: true,
+    });
+
+    const patched = resolveOpenUiResponseDetailed(
+      previousMulti,
+      '```openui-lang\ntitle = TextContent("Panel A v2")\n```',
+    );
+    expect(patched.usable).toBe(true);
+    expect(patched.diagnostics).toEqual([]);
+    expect(patched.text).toContain('Panel A v2');
+    expect(patched.text).toContain(blockB);
+
+    const previousSingle = `\`\`\`openui-lang\n${blockA}\n\`\`\``;
+
+    const emptyStmt = resolveOpenUiResponseDetailed(previousSingle, '```openui-lang\n???\n```');
+    expect(emptyStmt.usable).toBe(true);
+    expect(emptyStmt.text).toBe(previousSingle);
+    expect(emptyStmt.diagnostics).toEqual([
+      expect.objectContaining({ blockKey: 's0', code: 'invalid-program' }),
+    ]);
+
+    const unresolvedPatch = resolveOpenUiResponseDetailed(
+      previousSingle,
+      '```openui-lang\ntitle = TextContent(missingVar)\n```',
+    );
+    expect(unresolvedPatch.usable).toBe(true);
+    expect(unresolvedPatch.text).toBe(previousSingle);
+    expect(unresolvedPatch.diagnostics).toEqual([
+      expect.objectContaining({ blockKey: 's0', code: 'invalid-program' }),
+    ]);
+
+    const unanchored = resolveOpenUiResponseDetailed(
+      '',
+      '```openui-lang\ntitle = TextContent("Orphan patch")\n```',
+    );
+    expect(unanchored.usable).toBe(false);
+    expect(unanchored.diagnostics).toEqual([
+      expect.objectContaining({ blockKey: 's0', code: 'missing-baseline' }),
+    ]);
+
+    const brokenSecond = `\`\`\`openui-lang\n${blockA}\n\`\`\`\n\n\`\`\`openui-lang\nroot = Card([missingRef])\n\`\`\``;
+    const patchIgnoringBroken = resolveOpenUiResponseDetailed(
+      brokenSecond,
+      '```openui-lang\ntitle = TextContent("Panel A v3")\n```\n\n```openui-lang\nextra = TextContent("Patch")\n```',
+    );
+    expect(patchIgnoringBroken.usable).toBe(true);
+    expect(patchIgnoringBroken.text).toContain('Panel A v3');
+    expect(patchIgnoringBroken.text).not.toContain('missingRef');
+    expect(patchIgnoringBroken.diagnostics).toEqual([
+      expect.objectContaining({ blockKey: 's1', code: 'missing-baseline' }),
+    ]);
   });
 });
