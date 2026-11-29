@@ -5,10 +5,10 @@ import {
   BUILD_LOG_WRITE_FAILED_MESSAGE,
   BUILD_TIMEOUT_MESSAGE,
 } from '@agentport/core';
+import { type Database, repo } from '@agentport/db';
 import {
   errorText,
   RUNTIME_ENVIRONMENT_BUILD_CONCURRENCY,
-  RUNTIME_ENVIRONMENT_BUILD_LOG_LIMIT,
   RUNTIME_ENVIRONMENT_BUILDS_QUEUE,
   type RuntimeEnvironmentBuildJob,
 } from '@agentport/shared';
@@ -16,31 +16,13 @@ import type { Job } from 'bullmq';
 import type { Logger } from 'pino';
 import { startRedisWorker } from '../queue-worker.js';
 import { resolveTmpDir } from '../tmp.js';
-import { keepTail, runDocker, type SpawnFn, spawnDocker } from './command.js';
+import { createBuildLogStream, createInMemoryBuildLog } from './build-log-stream.js';
+import { detail, lastLine, runDocker, type SpawnFn, spawnDocker } from './command.js';
 import { verifyRuntimeEnvironmentImage } from './verify.js';
 
 export const RUNTIME_ENVIRONMENT_BUILD_JOB = 'build';
-
 export const RUNTIME_ENVIRONMENT_BUILD_TIMEOUT_MS = 30 * 60_000;
-
-const BUILD_LOG_FLUSH_BYTES = 16 * 1024;
-const BUILD_LOG_FLUSH_MS = 1_000;
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
-
-function lastLine(text: string): string {
-  return (
-    text
-      .split('\n')
-      .map((line) => line.trim())
-      .filter((line) => line !== '')
-      .at(-1) ?? ''
-  );
-}
-
-function detail(stderr: string): string {
-  const line = lastLine(stderr);
-  return line === '' ? '' : `: ${line}`;
-}
 
 function repositoryFor(imageRef: string, fallbackRef?: string): string {
   const ref = IMAGE_ID.test(imageRef)
@@ -53,10 +35,6 @@ function repositoryFor(imageRef: string, fallbackRef?: string): string {
   const slash = name.lastIndexOf('/');
   const colon = name.lastIndexOf(':');
   return colon > slash ? name.slice(0, colon) : name;
-}
-
-function imageTagFor(baseImageRef: string, versionId: string, sandboxImage?: string): string {
-  return `${repositoryFor(baseImageRef, sandboxImage)}:runtime-env-${versionId}`;
 }
 
 /** BuildKit 不接受裸镜像 ID 作为 FROM；用 ID 派生不可变 tag 再传给构建。 */
@@ -95,30 +73,8 @@ interface RuntimeEnvironmentBuildInput {
   signal?: AbortSignal | undefined;
 }
 
-function createLog(): {
-  append: (chunk: string) => void;
-  text: () => string;
-  truncated: () => boolean;
-} {
-  let text = '';
-  let truncated = false;
-  return {
-    append: (chunk) => {
-      const next = text + chunk;
-      if (next.length > RUNTIME_ENVIRONMENT_BUILD_LOG_LIMIT) {
-        text = keepTail(next);
-        truncated = true;
-      } else {
-        text = next;
-      }
-    },
-    text: () => text,
-    truncated: () => truncated,
-  };
-}
-
-function failure(
-  log: ReturnType<typeof createLog>,
+function buildFailure(
+  log: ReturnType<typeof createInMemoryBuildLog>,
   error: string,
   aborted: boolean,
 ): RuntimeEnvironmentBuildFailure {
@@ -128,14 +84,14 @@ function failure(
 async function executeRuntimeEnvironmentBuild(
   input: RuntimeEnvironmentBuildInput,
 ): Promise<RuntimeEnvironmentBuildResult> {
-  const log = createLog();
+  const log = createInMemoryBuildLog();
   const spawnFn = input.spawn ?? spawnDocker;
   const { signal } = input;
   const emit = (chunk: string): void => {
     log.append(chunk);
     input.onOutput?.(chunk);
   };
-  if (signal?.aborted) return failure(log, BUILD_ABORTED_MESSAGE, true);
+  if (signal?.aborted) return buildFailure(log, BUILD_ABORTED_MESSAGE, true);
 
   let tempDir: string | undefined;
   try {
@@ -145,10 +101,10 @@ async function executeRuntimeEnvironmentBuild(
       signal,
       emit,
     );
-    if (inspected.aborted) return failure(log, BUILD_ABORTED_MESSAGE, true);
+    if (inspected.aborted) return buildFailure(log, BUILD_ABORTED_MESSAGE, true);
     const baseImageId = inspected.stdout.trim();
     if (inspected.code !== 0 || !IMAGE_ID.test(baseImageId)) {
-      return failure(
+      return buildFailure(
         log,
         `基座镜像 ${input.baseImageId} 不存在或不可用${detail(inspected.stderr)}`,
         false,
@@ -156,15 +112,15 @@ async function executeRuntimeEnvironmentBuild(
     }
     const baseTag = immutableBaseTagFor(input.baseImageId, baseImageId, input.sandboxImage);
     const tagged = await runDocker(spawnFn, ['tag', baseImageId, baseTag], signal, emit);
-    if (tagged.aborted) return failure(log, BUILD_ABORTED_MESSAGE, true);
+    if (tagged.aborted) return buildFailure(log, BUILD_ABORTED_MESSAGE, true);
     if (tagged.code !== 0) {
-      return failure(log, `固定基座镜像失败${detail(tagged.stderr)}`, false);
+      return buildFailure(log, `固定基座镜像失败${detail(tagged.stderr)}`, false);
     }
 
     tempDir = await mkdtemp(join(resolveTmpDir(), 'runtime-env-build-'));
     const iidFile = join(tempDir, 'image.iid');
     await Bun.write(join(tempDir, 'Dockerfile'), input.dockerfile);
-    const imageTag = imageTagFor(input.baseImageId, input.versionId, input.sandboxImage);
+    const imageTag = `${repositoryFor(input.baseImageId, input.sandboxImage)}:runtime-env-${input.versionId}`;
 
     const built = await runDocker(
       spawnFn,
@@ -185,9 +141,9 @@ async function executeRuntimeEnvironmentBuild(
       signal,
       emit,
     );
-    if (built.aborted) return failure(log, BUILD_ABORTED_MESSAGE, true);
+    if (built.aborted) return buildFailure(log, BUILD_ABORTED_MESSAGE, true);
     if (built.code !== 0) {
-      return failure(
+      return buildFailure(
         log,
         lastLine(built.stderr) || lastLine(built.stdout) || `构建失败 (exit ${built.code})`,
         false,
@@ -195,7 +151,7 @@ async function executeRuntimeEnvironmentBuild(
     }
 
     const imageId = (await Bun.file(iidFile).text()).trim();
-    if (!IMAGE_ID.test(imageId)) return failure(log, '构建未产出有效的镜像 ID', false);
+    if (!IMAGE_ID.test(imageId)) return buildFailure(log, '构建未产出有效的镜像 ID', false);
 
     const user = await runDocker(
       spawnFn,
@@ -203,13 +159,13 @@ async function executeRuntimeEnvironmentBuild(
       signal,
       emit,
     );
-    if (user.aborted) return failure(log, BUILD_ABORTED_MESSAGE, true);
+    if (user.aborted) return buildFailure(log, BUILD_ABORTED_MESSAGE, true);
     const configuredUser = user.stdout.trim();
     if (user.code !== 0) {
-      return failure(log, `无法检查镜像用户${detail(user.stderr)}`, false);
+      return buildFailure(log, `无法检查镜像用户${detail(user.stderr)}`, false);
     }
     if (configuredUser !== 'node' && configuredUser !== '1000' && configuredUser !== '1000:1000') {
-      return failure(
+      return buildFailure(
         log,
         `镜像默认用户必须是 uid 1000 或 node，实际为 ${configuredUser || '(root)'}`,
         false,
@@ -222,7 +178,7 @@ async function executeRuntimeEnvironmentBuild(
       onOutput: emit,
       ...(signal === undefined ? {} : { signal }),
     });
-    if (!verified.ok) return failure(log, verified.error, verified.aborted);
+    if (!verified.ok) return buildFailure(log, verified.error, verified.aborted);
 
     return {
       ok: true,
@@ -233,7 +189,7 @@ async function executeRuntimeEnvironmentBuild(
       logTruncated: log.truncated(),
     };
   } catch (err) {
-    return failure(log, errorText(err), signal?.aborted === true);
+    return buildFailure(log, errorText(err), signal?.aborted === true);
   } finally {
     if (tempDir !== undefined) await rm(tempDir, { recursive: true, force: true }).catch(() => {});
   }
@@ -261,6 +217,37 @@ export interface RuntimeEnvironmentBuildStore {
   ) => Promise<boolean>;
 }
 
+export function createRuntimeEnvironmentBuildStore(db: Database): RuntimeEnvironmentBuildStore {
+  return {
+    claimBuild: async (versionId) => {
+      const version = await repo.runtimeEnvironments.claimRuntimeEnvironmentBuild(db, versionId);
+      return version === null
+        ? null
+        : {
+            environmentId: version.environmentId,
+            versionId: version.id,
+            dockerfile: version.dockerfile,
+            baseImageId: version.baseImageId,
+          };
+    },
+    appendBuildLog: (versionId, chunk) =>
+      repo.runtimeEnvironments.appendRuntimeEnvironmentBuildLog(db, versionId, chunk),
+    completeBuild: async (versionId, image) => {
+      await repo.runtimeEnvironments.completeRuntimeEnvironmentBuild(db, versionId, image);
+    },
+    failBuild: async (versionId, error) => {
+      await repo.runtimeEnvironments.failRuntimeEnvironmentBuild(db, versionId, error);
+    },
+    publishIfOnlineMatches: (environmentId, versionId, expectedOnlineVersionId) =>
+      repo.runtimeEnvironments.publishRuntimeEnvironmentVersionIfOnlineMatches(
+        db,
+        environmentId,
+        versionId,
+        expectedOnlineVersionId,
+      ),
+  };
+}
+
 interface RuntimeEnvironmentBuildDeps {
   store: RuntimeEnvironmentBuildStore;
   logger: Logger;
@@ -268,61 +255,6 @@ interface RuntimeEnvironmentBuildDeps {
   signal?: AbortSignal | undefined;
   spawn?: SpawnFn | undefined;
   timeoutMs?: number | undefined;
-}
-
-interface BuildLogStream {
-  append: (chunk: string) => void;
-  flush: () => Promise<void>;
-  close: () => void;
-}
-
-function createBuildLogStream(
-  store: RuntimeEnvironmentBuildStore,
-  versionId: string,
-  logger: Logger,
-): BuildLogStream {
-  let pending = '';
-  let appendError: unknown;
-  let draining: Promise<void> | null = null;
-  const drain = (): Promise<void> => {
-    if (draining !== null) return draining;
-    if (pending === '') return Promise.resolve();
-    const owned = Promise.resolve()
-      .then(async () => {
-        while (pending !== '') {
-          const chunk = pending;
-          pending = '';
-          await store.appendBuildLog(versionId, chunk);
-        }
-      })
-      .catch((err) => {
-        if (appendError === undefined) {
-          appendError = err;
-          logger.warn({ err, versionId }, 'runtime environment build log append failed');
-        }
-      })
-      .finally(() => {
-        draining = null;
-      });
-    draining = owned;
-    return owned;
-  };
-  const append = (chunk: string): void => {
-    pending += chunk;
-    if (pending.length >= BUILD_LOG_FLUSH_BYTES) void drain();
-  };
-  const timer = setInterval(() => {
-    void drain();
-  }, BUILD_LOG_FLUSH_MS);
-  timer.unref();
-  return {
-    append,
-    flush: async () => {
-      while (draining !== null || pending !== '') await drain();
-      if (appendError !== undefined) throw appendError;
-    },
-    close: () => clearInterval(timer),
-  };
 }
 
 function createRuntimeEnvironmentBuildHandler(
@@ -365,22 +297,20 @@ function createRuntimeEnvironmentBuildHandler(
           imageId: result.imageId,
           baseImageId: result.baseImageId,
         });
-        if (
-          job.data.autoPublishIfOnlineVersionId !== undefined &&
-          deps.store.publishIfOnlineMatches !== undefined
-        ) {
+        const expectedOnline = job.data.autoPublishIfOnlineVersionId;
+        if (expectedOnline !== undefined && deps.store.publishIfOnlineMatches !== undefined) {
           try {
             const published = await deps.store.publishIfOnlineMatches(
               claim.environmentId,
               versionId,
-              job.data.autoPublishIfOnlineVersionId,
+              expectedOnline,
             );
             if (published) {
               deps.logger.info(
                 {
                   environmentId: claim.environmentId,
                   versionId,
-                  previousOnlineVersionId: job.data.autoPublishIfOnlineVersionId,
+                  previousOnlineVersionId: expectedOnline,
                 },
                 'runtime environment auto-published after base image rebuild',
               );

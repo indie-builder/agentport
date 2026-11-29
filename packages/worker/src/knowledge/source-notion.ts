@@ -1,250 +1,50 @@
-import { z } from 'zod';
+import {
+  type Block,
+  collectNotionBlocks,
+  compactId,
+  databaseSchema,
+  dataSourceSchema,
+  fetchNotionBlockFile,
+  fetchNotionPage,
+  initNotion,
+  markdownSchema,
+  type NotionAuth,
+  normalizeUuid,
+  queryNotionDataSource,
+} from './notion-api.js';
+import {
+  completePageProperties,
+  type FileObject,
+  fileNameFromUrl,
+  fileObjectSchema,
+  fileUrl,
+  type Page,
+  pageContent,
+  pageTitle,
+  richTextPlain,
+} from './notion-properties.js';
+import { downloadValidatedBinary, guardSourceItem } from './source-connector-kit.js';
 import {
   declaredMime,
   extensionForMime,
   extensionWithDot,
   mimeForExtension,
 } from './source-formats.js';
-import {
-  type FetchOptions,
-  fetchChecked,
-  fetchJson,
-  readBytesCapped,
-  rethrowAuth,
-  SourceAuthError,
-  sourceNetworkOptions,
-  validateSourceUrl,
-} from './source-http.js';
+import { fetchJson, SourceAuthError } from './source-http.js';
 import { sanitizeSegment, uniquePath } from './source-paths.js';
 import type { SourceConfig, SourceFailure, SourceItem, SourceSnapshot } from './source-types.js';
 import {
   failureOf,
   isAbort,
-  paginateCursor,
   parseInitialCursor,
   SourceTruncatedError,
   snapshotOf,
 } from './source-utils.js';
 
-const NOTION_API = 'https://api.notion.com';
-const NOTION_VERSION = '2026-03-11';
-const MAX_BLOCKS = 50_000;
-const DATA_SOURCE_RESULT_LIMIT = 10_000;
-
-const richTextSchema = z.looseObject({
-  plain_text: z.string().optional(),
-  href: z.string().nullish(),
-});
-
-const fileObjectSchema = z.looseObject({
-  type: z.string(),
-  name: z.string().nullish(),
-  file: z.looseObject({ url: z.string(), expiry_time: z.string().optional() }).nullish(),
-  external: z.looseObject({ url: z.string() }).nullish(),
-  file_upload: z.looseObject({ id: z.string() }).nullish(),
-  caption: z.array(richTextSchema).nullish(),
-});
-
-const propertySchema = z.looseObject({
-  id: z.string().optional(),
-  type: z.string(),
-  title: z.array(richTextSchema).optional(),
-  rich_text: z.array(richTextSchema).optional(),
-  number: z.number().nullish(),
-  select: z.looseObject({ name: z.string() }).nullish(),
-  status: z.looseObject({ name: z.string() }).nullish(),
-  multi_select: z.array(z.looseObject({ name: z.string() })).optional(),
-  date: z.looseObject({ start: z.string(), end: z.string().nullish() }).nullish(),
-  checkbox: z.boolean().nullish(),
-  url: z.string().nullish(),
-  email: z.string().nullish(),
-  phone_number: z.string().nullish(),
-  relation: z.array(z.looseObject({ id: z.string() })).optional(),
-  people: z
-    .array(z.looseObject({ id: z.string().optional(), name: z.string().nullish() }))
-    .optional(),
-  // 官方关系等数组属性超过一页时会在值上标记 has_more，必须再走 property-item 分页。
-  has_more: z.boolean().optional(),
-  files: z.array(fileObjectSchema).optional(),
-  unique_id: z.looseObject({ prefix: z.string().nullish(), number: z.number() }).nullish(),
-  created_time: z.string().nullish(),
-  last_edited_time: z.string().nullish(),
-  created_by: z.looseObject({ id: z.string().optional(), name: z.string().nullish() }).nullish(),
-  last_edited_by: z
-    .looseObject({ id: z.string().optional(), name: z.string().nullish() })
-    .nullish(),
-  formula: z
-    .looseObject({
-      type: z.string(),
-      string: z.string().nullish(),
-      number: z.number().nullish(),
-      boolean: z.boolean().nullish(),
-      date: z.looseObject({ start: z.string() }).nullish(),
-    })
-    .nullish(),
-  rollup: z
-    .looseObject({
-      type: z.string(),
-      number: z.number().nullish(),
-      date: z.looseObject({ start: z.string() }).nullish(),
-      array: z.array(z.unknown()).nullish(),
-    })
-    .nullish(),
-});
-
-const pageSchema = z.looseObject({
-  object: z.string().optional(),
-  id: z.string(),
-  url: z.string().optional(),
-  last_edited_time: z.string().optional(),
-  archived: z.boolean().optional(),
-  in_trash: z.boolean().optional(),
-  properties: z.record(z.string(), propertySchema).optional(),
-  title: z.array(richTextSchema).optional(),
-});
-
-const databaseSchema = z.looseObject({
-  object: z.string().optional(),
-  id: z.string(),
-  title: z.array(richTextSchema).optional(),
-  // 官方 database 一定返回 data_sources；缺字段是部分对象，不能当成空数据库完整收尾。
-  data_sources: z.array(z.looseObject({ id: z.string(), name: z.string().optional() })),
-});
-
-const dataSourceSchema = z.looseObject({ object: z.string().optional(), id: z.string() });
-
-const propertyItemListSchema = z.looseObject({
-  object: z.literal('list'),
-  type: z.string().optional(),
-  property_item: z
-    .looseObject({
-      id: z.string().optional(),
-      type: z.string().optional(),
-      next_url: z.string().nullish(),
-    })
-    .optional(),
-  results: z.array(z.looseObject({ object: z.string().optional(), type: z.string() })),
-  has_more: z.boolean(),
-  next_cursor: z.string().nullish(),
-});
-
-const markdownSchema = z.looseObject({
-  object: z.string().optional(),
-  id: z.string(),
-  markdown: z.string(),
-  truncated: z.boolean(),
-  unknown_block_ids: z.array(z.string()),
-  warnings: z.array(z.unknown()).optional(),
-});
-
-const blockSchema = z.looseObject({
-  id: z.string(),
-  type: z.string(),
-  has_children: z.boolean().optional(),
-  child_page: z.looseObject({ title: z.string().optional() }).optional(),
-  child_database: z.looseObject({ title: z.string().optional() }).optional(),
-  file: fileObjectSchema.optional(),
-  pdf: fileObjectSchema.optional(),
-  image: fileObjectSchema.optional(),
-  video: fileObjectSchema.optional(),
-  audio: fileObjectSchema.optional(),
-});
-
-const blockListSchema = z.looseObject({
-  object: z.string().optional(),
-  results: z.array(blockSchema),
-  has_more: z.boolean(),
-  next_cursor: z.string().nullish(),
-  request_status: z
-    .looseObject({ type: z.string(), incomplete_reason: z.string().optional() })
-    .optional(),
-});
-
-const dataSourceResultSchema = z.looseObject({
-  object: z.literal('data_source'),
-  id: z.string(),
-  title: z.array(richTextSchema).optional(),
-});
-
-const pageResultSchema = pageSchema.extend({ object: z.literal('page') });
-
-const queryResultSchema = z.union([dataSourceResultSchema, pageResultSchema]);
-
-const querySchema = z.looseObject({
-  object: z.string().optional(),
-  results: z.array(queryResultSchema),
-  has_more: z.boolean(),
-  next_cursor: z.string().nullish(),
-  request_status: z
-    .looseObject({ type: z.string(), incomplete_reason: z.string().optional() })
-    .optional(),
-});
-
-const settingsSchema = z.object({
-  rangeKind: z.enum(['notion_page', 'notion_database', 'notion_data_source']),
-  resourceId: z.string(),
-});
-
-type Page = z.infer<typeof pageSchema>;
-type Block = z.infer<typeof blockSchema>;
-type FileObject = z.infer<typeof fileObjectSchema>;
-type Property = z.infer<typeof propertySchema>;
-
 const UNSUPPORTED_TEXT_EXTENSIONS = new Set(['.mdx', '.rst', '.adoc']);
 
-function mimeForName(name: string, contentType: string | null): string {
-  const extension = extensionWithDot(name);
-  const byExtension = UNSUPPORTED_TEXT_EXTENSIONS.has(extension)
-    ? undefined
-    : mimeForExtension(extension);
-  return byExtension ?? declaredMime(contentType) ?? 'application/octet-stream';
-}
-
-function ensureExtension(name: string, mimeType: string): string {
-  if (extensionWithDot(name)) return name;
-  return `${name}${extensionForMime(mimeType, { dot: true }) ?? '.bin'}`;
-}
-
-function compactId(id: string): string {
-  return id.trim().toLowerCase().replace(/-/g, '');
-}
-
-function normalizeUuid(raw: string): string {
-  const compact = compactId(raw);
-  if (!/^[0-9a-f]{32}$/.test(compact)) {
-    throw new Error(`invalid Notion UUID: ${raw}`);
-  }
-  return [
-    compact.slice(0, 8),
-    compact.slice(8, 12),
-    compact.slice(12, 16),
-    compact.slice(16, 20),
-    compact.slice(20),
-  ].join('-');
-}
-
-function notionPageUrl(id: string): string {
-  return `https://www.notion.so/${compactId(id)}`;
-}
-
-function fileNameFromUrl(raw: string): string {
-  try {
-    const last = new URL(raw).pathname.split('/').pop() ?? '';
-    let decoded = last;
-    try {
-      decoded = decodeURIComponent(last);
-    } catch {}
-    return sanitizeSegment(decoded, 'attachment');
-  } catch {
-    return 'attachment';
-  }
-}
-
-type NotionContext = {
-  config: SourceConfig;
-  base: string;
-  apiKey: string;
-  signal: AbortSignal | undefined;
+type NotionWalkState = {
+  auth: NotionAuth;
   items: SourceItem[];
   failures: SourceFailure[];
   visitedPages: Set<string>;
@@ -253,237 +53,6 @@ type NotionContext = {
   usedPaths: Set<string>;
 };
 
-function notionNetwork(config: SourceConfig, signal: AbortSignal | undefined) {
-  return {
-    ...sourceNetworkOptions(config),
-    ...(signal === undefined ? {} : { signal }),
-  };
-}
-
-function notionOptions(
-  config: SourceConfig,
-  apiKey: string,
-  signal: AbortSignal | undefined,
-  method?: 'GET' | 'POST',
-  body?: string,
-): FetchOptions {
-  return {
-    headers: {
-      authorization: `Bearer ${apiKey}`,
-      'notion-version': NOTION_VERSION,
-      ...(method === 'POST' ? { 'content-type': 'application/json' } : {}),
-    },
-    authOrigin: new URL(notionBase(config)).origin,
-    ...notionNetwork(config, signal),
-    ...(method ? { method } : {}),
-    ...(body === undefined ? {} : { body }),
-  };
-}
-
-function notionBase(config: SourceConfig): string {
-  return (config.url.trim() || NOTION_API).replace(/\/+$/, '');
-}
-
-function richTextPlain(items: readonly { plain_text?: string | undefined }[] | undefined): string {
-  return (items ?? []).map((item) => item.plain_text ?? '').join('');
-}
-
-function rollupArrayValues(items: readonly unknown[]): string {
-  return items
-    .map((item) =>
-      item !== null && typeof item === 'object' && 'type' in item
-        ? propertyValue(item as Property)
-        : '',
-    )
-    .filter((value) => value !== '')
-    .join(', ');
-}
-
-function propertyValue(property: Property): string {
-  switch (property.type) {
-    case 'title':
-      return richTextPlain(property.title);
-    case 'rich_text':
-      return richTextPlain(property.rich_text);
-    case 'number':
-      return property.number === null || property.number === undefined
-        ? ''
-        : String(property.number);
-    case 'select':
-      return property.select?.name ?? '';
-    case 'status':
-      return property.status?.name ?? '';
-    case 'multi_select':
-      return (property.multi_select ?? []).map((entry) => entry.name).join(', ');
-    case 'date':
-      return property.date
-        ? `${property.date.start}${property.date.end ? ` → ${property.date.end}` : ''}`
-        : '';
-    case 'checkbox':
-      return property.checkbox === null || property.checkbox === undefined
-        ? ''
-        : String(property.checkbox);
-    case 'url':
-      return property.url ?? '';
-    case 'email':
-      return property.email ?? '';
-    case 'phone_number':
-      return property.phone_number ?? '';
-    case 'relation':
-      return (property.relation ?? []).map((entry) => entry.id).join(', ');
-    case 'people':
-      return (property.people ?? []).map((entry) => entry.name ?? entry.id ?? '').join(', ');
-    case 'files':
-      return (property.files ?? [])
-        .map((entry) => entry.name ?? fileNameFromUrl(fileUrl(entry) ?? ''))
-        .join(', ');
-    case 'unique_id':
-      return property.unique_id
-        ? `${property.unique_id.prefix ?? ''}${property.unique_id.number}`
-        : '';
-    case 'created_time':
-      return property.created_time ?? '';
-    case 'last_edited_time':
-      return property.last_edited_time ?? '';
-    case 'created_by':
-      return property.created_by?.name ?? property.created_by?.id ?? '';
-    case 'last_edited_by':
-      return property.last_edited_by?.name ?? property.last_edited_by?.id ?? '';
-    case 'formula': {
-      const formula = property.formula;
-      if (!formula) return '';
-      if (formula.string !== null && formula.string !== undefined) return formula.string;
-      if (formula.number !== null && formula.number !== undefined) return String(formula.number);
-      if (formula.boolean !== null && formula.boolean !== undefined) return String(formula.boolean);
-      return formula.date?.start ?? '';
-    }
-    case 'rollup': {
-      const rollup = property.rollup;
-      if (!rollup) return '';
-      if (rollup.number !== null && rollup.number !== undefined) return String(rollup.number);
-      if (rollup.type === 'array') return rollupArrayValues(rollup.array ?? []);
-      return rollup.date?.start ?? '';
-    }
-    default:
-      return '';
-  }
-}
-
-function pageTitle(page: Page): string {
-  for (const property of Object.values(page.properties ?? {})) {
-    if (property.type === 'title') return richTextPlain(property.title).trim();
-  }
-  return richTextPlain(page.title).trim();
-}
-
-const PAGINATED_PROPERTY_TYPES = new Set(['title', 'rich_text', 'people', 'relation']);
-
-/**
- * 官方内联的 title/rich_text/people 超过阈值会静默截断，且不一定给 has_more，
- * 只有 property-item 接口能读全；relation 仍按内联 has_more 决定是否补页。
- */
-const ALWAYS_COMPLETE_PROPERTY_TYPES = new Set(['title', 'rich_text', 'people']);
-
-async function completePaginatedProperty(
-  ctx: NotionContext,
-  pageId: string,
-  name: string,
-  property: Property,
-): Promise<Property> {
-  if (property.has_more !== true && !ALWAYS_COMPLETE_PROPERTY_TYPES.has(property.type)) {
-    return property;
-  }
-  if (!PAGINATED_PROPERTY_TYPES.has(property.type)) {
-    throw new Error(
-      `notion property ${name} on ${pageId} reports has_more for unsupported type ${property.type}`,
-    );
-  }
-  if (!property.id) {
-    throw new Error(
-      `notion property ${name} on ${pageId} has no property id; cannot prove complete`,
-    );
-  }
-  const inline = (property as Record<string, unknown>)[property.type];
-  const propertyId = property.id;
-  const values = await paginateCursor<unknown>({
-    label: `notion property ${name} on ${pageId}`,
-    cursorName: 'next_cursor',
-    initialCursor: '',
-    fetchPage: async (cursor) => {
-      const params = new URLSearchParams({ page_size: '100' });
-      if (cursor) params.set('start_cursor', cursor);
-      const response = await fetchJson(
-        `${ctx.base}/v1/pages/${encodeURIComponent(pageId)}/properties/${encodeURIComponent(propertyId)}?${params.toString()}`,
-        propertyItemListSchema,
-        notionOptions(ctx.config, ctx.apiKey, ctx.signal),
-        'notion page property',
-      );
-      const pageValues: unknown[] = [];
-      for (const item of response.results) {
-        if (item.type !== property.type) {
-          throw new Error(
-            `notion property ${name} on ${pageId} returned ${item.type} instead of ${property.type}`,
-          );
-        }
-        const value = (item as Record<string, unknown>)[item.type];
-        if (value === undefined) {
-          throw new Error(`notion property ${name} on ${pageId} has no ${item.type} value`);
-        }
-        pageValues.push(value);
-      }
-      if (!response.has_more) {
-        return { items: pageValues, hasMore: false };
-      }
-      const next = response.next_cursor ?? '';
-      return { items: pageValues, ...(next ? { next } : {}), hasMore: true };
-    },
-  });
-  if (values.length === 0 && Array.isArray(inline) && inline.length > 0) {
-    throw new Error(`notion property ${name} on ${pageId} returned no items`);
-  }
-  const merged = { ...property } as Record<string, unknown>;
-  merged[property.type] = values;
-  merged.has_more = false;
-  return merged as Property;
-}
-
-async function completePageProperties(
-  ctx: NotionContext,
-  pageId: string,
-  page: Page,
-): Promise<Page> {
-  if (!page.properties) return page;
-  const entries = Object.entries(page.properties);
-  const needsCompletion = entries.some(
-    ([, property]) =>
-      property.has_more === true || ALWAYS_COMPLETE_PROPERTY_TYPES.has(property.type),
-  );
-  if (!needsCompletion) return page;
-  const properties: Record<string, Property> = {};
-  for (const [name, property] of entries) {
-    properties[name] = await completePaginatedProperty(ctx, pageId, name, property);
-  }
-  return { ...page, properties };
-}
-
-function pageContent(title: string, page: Page, markdown: string): string {
-  const lines = [`# ${title}`];
-  for (const [name, property] of Object.entries(page.properties ?? {})) {
-    if (property.type === 'title') continue;
-    const value = propertyValue(property)
-      .replace(/\s*\n\s*/g, ' ')
-      .trim();
-    if (value !== '') lines.push(`- ${name}: ${value}`);
-  }
-  const body = markdown.trim();
-  if (body !== '') lines.push('', body);
-  return `${lines.join('\n')}\n`;
-}
-
-function fileUrl(file: FileObject): string | undefined {
-  return file.file?.url ?? file.external?.url;
-}
-
 function isExpiredFile(file: FileObject): boolean {
   const expiry = file.file?.expiry_time;
   if (!expiry) return false;
@@ -491,169 +60,8 @@ function isExpiredFile(file: FileObject): boolean {
   return Number.isFinite(time) && time <= Date.now();
 }
 
-function isExpiredAuthError(err: unknown): boolean {
-  return err instanceof Error && /^HTTP (401|403) /.test(err.message);
-}
-
-function downloadOptions(ctx: NotionContext): FetchOptions {
-  return { ...notionNetwork(ctx.config, ctx.signal), authFailure: 'item' };
-}
-
-async function listBlockChildren(ctx: NotionContext, blockId: string): Promise<Block[]> {
-  return paginateCursor<Block>({
-    label: `notion block pagination for ${blockId}`,
-    cursorName: 'next_cursor',
-    initialCursor: '',
-    fetchPage: async (cursor, { collected }) => {
-      const params = new URLSearchParams({ page_size: '100' });
-      if (cursor) params.set('start_cursor', cursor);
-      const response = await fetchJson(
-        `${ctx.base}/v1/blocks/${encodeURIComponent(blockId)}/children?${params.toString()}`,
-        blockListSchema,
-        notionOptions(ctx.config, ctx.apiKey, ctx.signal),
-        'notion block children',
-      );
-      if (response.request_status?.type === 'incomplete') {
-        throw new SourceTruncatedError(
-          `notion block children for ${blockId} are incomplete (${response.request_status.incomplete_reason ?? 'unknown reason'})`,
-        );
-      }
-      if (collected.length + response.results.length > MAX_BLOCKS) {
-        throw new SourceTruncatedError(`notion block tree exceeded ${MAX_BLOCKS} blocks`);
-      }
-      if (!response.has_more) {
-        return { items: response.results, hasMore: false };
-      }
-      const next = response.next_cursor ?? '';
-      return { items: response.results, ...(next ? { next } : {}), hasMore: true };
-    },
-  });
-}
-
-async function collectBlocks(ctx: NotionContext, rootId: string): Promise<Block[]> {
-  const result: Block[] = [];
-  const pending = [rootId];
-  const visited = new Set<string>();
-  for (let index = 0; index < pending.length; index += 1) {
-    const containerId = pending[index] as string;
-    if (visited.has(containerId)) continue;
-    visited.add(containerId);
-    for (const block of await listBlockChildren(ctx, containerId)) {
-      if (result.length >= MAX_BLOCKS) {
-        throw new SourceTruncatedError(`notion block tree exceeded ${MAX_BLOCKS} blocks`);
-      }
-      result.push(block);
-      if (
-        block.has_children === true &&
-        block.type !== 'child_page' &&
-        block.type !== 'child_database'
-      ) {
-        pending.push(block.id);
-      }
-    }
-  }
-  return result;
-}
-
-async function queryDataSource(ctx: NotionContext, dataSourceId: string): Promise<Page[]> {
-  const sourceKey = compactId(dataSourceId);
-  if (ctx.visitedDataSources.has(sourceKey)) return [];
-  ctx.visitedDataSources.add(sourceKey);
-
-  return paginateCursor<Page>({
-    label: `notion data source ${dataSourceId} pagination`,
-    cursorName: 'next_cursor',
-    initialCursor: '',
-    fetchPage: async (cursor, { collected }) => {
-      const body: Record<string, unknown> = { page_size: 100 };
-      if (cursor) body.start_cursor = cursor;
-      const response = await fetchJson(
-        `${ctx.base}/v1/data_sources/${encodeURIComponent(dataSourceId)}/query`,
-        querySchema,
-        notionOptions(ctx.config, ctx.apiKey, ctx.signal, 'POST', JSON.stringify(body)),
-        'notion data source query',
-      );
-      if (response.request_status?.type === 'incomplete') {
-        throw new SourceTruncatedError(
-          `notion data source ${dataSourceId} query is incomplete (${response.request_status.incomplete_reason ?? 'unknown reason'}); split the range`,
-        );
-      }
-      const pageRows: Page[] = [];
-      for (const result of response.results) {
-        // Wiki data source 的查询结果可以是子 data_source；按 object 递归，绝不能拿它的 ID 当 page 读。
-        if (result.object === 'data_source') {
-          pageRows.push(...(await queryDataSource(ctx, result.id)));
-        } else {
-          pageRows.push(result);
-        }
-      }
-      if (collected.length + pageRows.length >= DATA_SOURCE_RESULT_LIMIT) {
-        throw new SourceTruncatedError(
-          `notion data source ${dataSourceId} reached the ${DATA_SOURCE_RESULT_LIMIT} result limit; split the range`,
-        );
-      }
-      if (!response.has_more) {
-        return { items: pageRows, hasMore: false };
-      }
-      const next = response.next_cursor ?? '';
-      return { items: pageRows, ...(next ? { next } : {}), hasMore: true };
-    },
-  });
-}
-
-async function fetchPage(ctx: NotionContext, pageId: string): Promise<Page> {
-  return fetchJson(
-    `${ctx.base}/v1/pages/${encodeURIComponent(pageId)}`,
-    pageSchema,
-    notionOptions(ctx.config, ctx.apiKey, ctx.signal),
-    'notion page',
-  );
-}
-
-async function fetchMarkdown(
-  ctx: NotionContext,
-  pageId: string,
-): Promise<z.infer<typeof markdownSchema>> {
-  return fetchJson(
-    `${ctx.base}/v1/pages/${encodeURIComponent(pageId)}/markdown?markdown_version=v2`,
-    markdownSchema,
-    notionOptions(ctx.config, ctx.apiKey, ctx.signal),
-    'notion page markdown',
-  );
-}
-
-async function fetchBlockFile(ctx: NotionContext, block: Block): Promise<FileObject> {
-  const resolved = await fetchJson(
-    `${ctx.base}/v1/blocks/${encodeURIComponent(block.id)}`,
-    blockSchema,
-    notionOptions(ctx.config, ctx.apiKey, ctx.signal),
-    'notion block',
-  );
-  const raw = (resolved as Record<string, unknown>)[resolved.type];
-  const parsed = fileObjectSchema.safeParse(raw);
-  if (!parsed.success) {
-    throw new Error(`notion block ${block.id} file upload has no readable shape`);
-  }
-  if (!fileUrl(parsed.data)) {
-    throw new Error(`notion block ${block.id} file upload did not resolve to a URL`);
-  }
-  return parsed.data;
-}
-
-async function resolveFileObject(
-  ctx: NotionContext,
-  block: Block,
-  file: FileObject,
-): Promise<FileObject> {
-  if (fileUrl(file)) return file;
-  if (!file.file_upload?.id) {
-    throw new Error(`notion block ${block.id} has no downloadable file URL`);
-  }
-  return fetchBlockFile(ctx, block);
-}
-
 async function emitAttachment(
-  ctx: NotionContext,
+  state: NotionWalkState,
   input: {
     externalId: string;
     pageId: string;
@@ -673,79 +81,100 @@ async function emitAttachment(
     url = fileUrl(file);
     if (!url) throw new Error(`notion attachment ${input.externalId} has no download URL`);
   }
+  const downloadOnce = (targetUrl: string) =>
+    downloadValidatedBinary({
+      url: targetUrl,
+      fetchOptions: state.auth.downloadOpts,
+      label: `notion attachment ${input.externalId}`,
+      emptyError: new Error(`notion attachment ${input.externalId} is empty`),
+    });
   // 附件 URL 是供应商签名/外链，401/403 只说明链接或 ACL 失效，不能停掉整个来源。
-  let response: Response;
+  let downloaded: { bytes: Buffer; contentType: string | null };
   try {
-    response = await fetchChecked(url, downloadOptions(ctx));
+    downloaded = await downloadOnce(url);
   } catch (err) {
-    if (refreshed || !input.refresh || !isExpiredAuthError(err)) throw err;
+    if (
+      refreshed ||
+      !input.refresh ||
+      !(err instanceof Error && /^HTTP (401|403) /.test(err.message))
+    ) {
+      throw err;
+    }
     file = await input.refresh();
     url = fileUrl(file);
     if (!url) throw new Error(`notion attachment ${input.externalId} has no download URL`);
-    response = await fetchChecked(url, downloadOptions(ctx));
+    downloaded = await downloadOnce(url);
   }
-  const bytes = await readBytesCapped(response, `notion attachment ${input.externalId}`);
-  if (bytes.length === 0) throw new Error(`notion attachment ${input.externalId} is empty`);
   const rawName = file.name?.trim() || fileNameFromUrl(url);
-  const mimeType = mimeForName(rawName, response.headers.get('content-type'));
-  const title = ensureExtension(sanitizeSegment(rawName, 'attachment'), mimeType);
-  ctx.items.push({
+  const ext = extensionWithDot(rawName);
+  const byExt = UNSUPPORTED_TEXT_EXTENSIONS.has(ext) ? undefined : mimeForExtension(ext);
+  const mimeType = byExt ?? declaredMime(downloaded.contentType) ?? 'application/octet-stream';
+  const cleanName = sanitizeSegment(rawName, 'attachment');
+  const title = extensionWithDot(cleanName)
+    ? cleanName
+    : `${cleanName}${extensionForMime(mimeType, { dot: true }) ?? '.bin'}`;
+  state.items.push({
     externalId: input.externalId,
     title,
     path: uniquePath(
       [...input.pathPrefix, title].join('/'),
-      ctx.usedPaths,
+      state.usedPaths,
       compactId(input.pageId),
     ),
     sourceUrl: input.pageUrl,
     content: '',
-    bytes,
+    bytes: downloaded.bytes,
     mimeType,
   });
 }
 
 async function emitBlockAttachment(
-  ctx: NotionContext,
+  state: NotionWalkState,
   pageId: string,
   pageUrl: string,
   pathPrefix: string[],
   block: Block,
 ): Promise<void> {
   const externalId = `notion:file:${pageId}:${block.id}`;
-  const title = block.type;
   if (block.type === 'video' || block.type === 'audio') {
-    ctx.failures.push(
-      failureOf(externalId, title, new Error(`unsupported notion block type ${block.type}`), false),
+    state.failures.push(
+      failureOf(
+        externalId,
+        block.type,
+        new Error(`unsupported notion block type ${block.type}`),
+        false,
+      ),
     );
     return;
   }
-  const raw = (block as Record<string, unknown>)[block.type];
-  const parsed = fileObjectSchema.safeParse(raw);
+  const parsed = fileObjectSchema.safeParse((block as Record<string, unknown>)[block.type]);
   if (!parsed.success) {
-    ctx.failures.push(
-      failureOf(externalId, title, new Error(`invalid notion ${block.type} block`), false),
+    state.failures.push(
+      failureOf(externalId, block.type, new Error(`invalid notion ${block.type} block`), false),
     );
     return;
   }
-  try {
-    const file = await resolveFileObject(ctx, block, parsed.data);
-    await emitAttachment(ctx, {
+  await guardSourceItem(state.failures, externalId, block.type, state.auth.signal, async () => {
+    const file = fileUrl(parsed.data)
+      ? parsed.data
+      : parsed.data.file_upload?.id
+        ? await fetchNotionBlockFile(state.auth, block)
+        : (() => {
+            throw new Error(`notion block ${block.id} has no downloadable file URL`);
+          })();
+    await emitAttachment(state, {
       externalId,
       pageId,
       pageUrl,
       pathPrefix: [...pathPrefix, 'attachments'],
       file,
-      refresh: () => fetchBlockFile(ctx, block),
+      refresh: () => fetchNotionBlockFile(state.auth, block),
     });
-  } catch (err) {
-    rethrowAuth(err);
-    if (isAbort(err, ctx.signal)) throw err;
-    ctx.failures.push(failureOf(externalId, title, err, true));
-  }
+  });
 }
 
 async function emitPropertyFiles(
-  ctx: NotionContext,
+  state: NotionWalkState,
   pageId: string,
   pageUrl: string,
   pathPrefix: string[],
@@ -757,7 +186,7 @@ async function emitPropertyFiles(
       const fileId = file.file_upload?.id ?? String(index);
       const externalId = `notion:file:${pageId}:${property.id ?? name}:${fileId}`;
       const refresh = async (): Promise<FileObject> => {
-        const freshPage = await fetchPage(ctx, pageId);
+        const freshPage = await fetchNotionPage(state.auth, pageId);
         const freshProperty = freshPage.properties?.[name];
         if (freshProperty?.type !== 'files') {
           throw new Error(`notion page ${pageId} property ${name} is no longer a files property`);
@@ -774,43 +203,44 @@ async function emitPropertyFiles(
         }
         return fresh;
       };
-      try {
-        await emitAttachment(ctx, {
-          externalId,
-          pageId,
-          pageUrl,
-          pathPrefix: [...pathPrefix, 'attachments'],
-          file,
-          refresh,
-        });
-      } catch (err) {
-        rethrowAuth(err);
-        if (isAbort(err, ctx.signal)) throw err;
-        ctx.failures.push(failureOf(externalId, file.name ?? `${name} ${index}`, err, true));
-      }
+      await guardSourceItem(
+        state.failures,
+        externalId,
+        file.name ?? `${name} ${index}`,
+        state.auth.signal,
+        () =>
+          emitAttachment(state, {
+            externalId,
+            pageId,
+            pageUrl,
+            pathPrefix: [...pathPrefix, 'attachments'],
+            file,
+            refresh,
+          }),
+      );
     }
   }
 }
 
 async function walkPage(
-  ctx: NotionContext,
+  state: NotionWalkState,
   rawPageId: string,
   prefix: string[],
   options: { knownPage?: Page; root?: boolean } = {},
 ): Promise<void> {
   const pageId = normalizeUuid(rawPageId);
-  if (ctx.visitedPages.has(pageId)) return;
-  ctx.visitedPages.add(pageId);
+  if (state.visitedPages.has(pageId)) return;
+  state.visitedPages.add(pageId);
 
   const externalId = `notion:page:${pageId}`;
   let page = options.knownPage;
   if (!page) {
     try {
-      page = await fetchPage(ctx, pageId);
+      page = await fetchNotionPage(state.auth, pageId);
     } catch (err) {
-      if (err instanceof SourceAuthError || options.root) throw err;
-      if (isAbort(err, ctx.signal)) throw err;
-      ctx.failures.push(failureOf(externalId, pageId, err, true));
+      if (err instanceof SourceAuthError || options.root || isAbort(err, state.auth.signal))
+        throw err;
+      state.failures.push(failureOf(externalId, pageId, err, true));
       return;
     }
   }
@@ -819,112 +249,119 @@ async function walkPage(
     return;
   }
 
-  try {
-    page = await completePageProperties(ctx, pageId, page);
-  } catch (err) {
-    rethrowAuth(err);
-    if (isAbort(err, ctx.signal)) throw err;
-    ctx.failures.push(failureOf(externalId, pageTitle(page) || pageId, err, true));
-    return;
-  }
+  const targetPage = page;
+  const completed = await guardSourceItem(
+    state.failures,
+    externalId,
+    pageTitle(targetPage) || pageId,
+    state.auth.signal,
+    () => completePageProperties(state.auth.base, state.auth.options, pageId, targetPage),
+  );
+  if (!completed) return;
+  page = completed;
 
   const title = sanitizeSegment(pageTitle(page) || 'Untitled', pageId);
   const pagePath = [...prefix, title];
-  const pageUrl = page.url ?? notionPageUrl(pageId);
+  const pageUrl = page.url ?? `https://www.notion.so/${compactId(pageId)}`;
 
-  let markdown: string | undefined;
-  try {
-    const response = await fetchMarkdown(ctx, pageId);
-    if (compactId(response.id) !== compactId(pageId)) {
-      throw new Error(`notion markdown id ${response.id} did not match page ${pageId}`);
-    }
-    if (response.truncated) {
-      throw new SourceTruncatedError(`notion markdown for ${pageId} is truncated`);
-    }
-    if (response.unknown_block_ids.length > 0) {
-      throw new SourceTruncatedError(
-        `notion markdown for ${pageId} has unknown blocks: ${response.unknown_block_ids.join(', ')}`,
+  const markdown = await guardSourceItem(
+    state.failures,
+    externalId,
+    title,
+    state.auth.signal,
+    async () => {
+      const response = await fetchJson(
+        `${state.auth.base}/v1/pages/${encodeURIComponent(pageId)}/markdown?markdown_version=v2`,
+        markdownSchema,
+        state.auth.options,
+        'notion page markdown',
       );
-    }
-    if ((response.warnings?.length ?? 0) > 0) {
-      throw new SourceTruncatedError(`notion markdown for ${pageId} returned warnings`);
-    }
-    markdown = response.markdown;
-  } catch (err) {
-    rethrowAuth(err);
-    if (isAbort(err, ctx.signal)) throw err;
-    ctx.failures.push(failureOf(externalId, title, err, true));
-  }
+      if (compactId(response.id) !== compactId(pageId)) {
+        throw new Error(`notion markdown id ${response.id} did not match page ${pageId}`);
+      }
+      if (response.truncated)
+        throw new SourceTruncatedError(`notion markdown for ${pageId} is truncated`);
+      if (response.unknown_block_ids.length > 0) {
+        throw new SourceTruncatedError(
+          `notion markdown for ${pageId} has unknown blocks: ${response.unknown_block_ids.join(', ')}`,
+        );
+      }
+      if ((response.warnings?.length ?? 0) > 0) {
+        throw new SourceTruncatedError(`notion markdown for ${pageId} returned warnings`);
+      }
+      return response.markdown;
+    },
+  );
 
   if (markdown !== undefined) {
-    ctx.items.push({
+    state.items.push({
       externalId,
       title,
-      path: uniquePath(`${pagePath.join('/')}.md`, ctx.usedPaths, compactId(pageId)),
+      path: uniquePath(`${pagePath.join('/')}.md`, state.usedPaths, compactId(pageId)),
       sourceUrl: pageUrl,
       content: pageContent(title, page, markdown),
       mimeType: 'text/markdown',
       ...(page.last_edited_time ? { revision: page.last_edited_time } : {}),
     });
-    await emitPropertyFiles(ctx, pageId, pageUrl, pagePath, page);
+    await emitPropertyFiles(state, pageId, pageUrl, pagePath, page);
   }
 
-  let blocks: Block[];
-  try {
-    blocks = await collectBlocks(ctx, pageId);
-  } catch (err) {
-    rethrowAuth(err);
-    if (isAbort(err, ctx.signal)) throw err;
-    ctx.failures.push(failureOf(externalId, title, err, true));
-    return;
-  }
+  const blocks = await guardSourceItem(state.failures, externalId, title, state.auth.signal, () =>
+    collectNotionBlocks(state.auth, pageId),
+  );
+  if (!blocks) return;
 
   for (const block of blocks) {
-    if (block.type === 'child_page') {
-      await walkPage(ctx, block.id, pagePath);
-      continue;
-    }
-    if (block.type === 'child_database') {
-      await walkDatabase(ctx, block.id, pagePath);
-      continue;
-    }
-    if (
-      block.type === 'file' ||
-      block.type === 'pdf' ||
-      block.type === 'image' ||
-      block.type === 'video' ||
-      block.type === 'audio'
+    if (block.type === 'child_page') await walkPage(state, block.id, pagePath);
+    else if (block.type === 'child_database') await walkDatabase(state, block.id, pagePath);
+    else if (
+      markdown !== undefined &&
+      (block.type === 'file' ||
+        block.type === 'pdf' ||
+        block.type === 'image' ||
+        block.type === 'video' ||
+        block.type === 'audio')
     ) {
-      if (markdown === undefined) continue;
-      await emitBlockAttachment(ctx, pageId, pageUrl, pagePath, block);
+      await emitBlockAttachment(state, pageId, pageUrl, pagePath, block);
     }
   }
 }
 
+async function walkDataSource(
+  state: NotionWalkState,
+  dataSourceId: string,
+  prefix: string[],
+): Promise<void> {
+  for (const record of await queryNotionDataSource(
+    state.auth,
+    state.visitedDataSources,
+    dataSourceId,
+  )) {
+    if (record.archived === true || record.in_trash === true) continue;
+    await walkPage(state, record.id, prefix, { knownPage: record });
+  }
+}
+
 async function walkDatabase(
-  ctx: NotionContext,
+  state: NotionWalkState,
   rawDatabaseId: string,
   prefix: string[],
 ): Promise<void> {
   const databaseId = normalizeUuid(rawDatabaseId);
-  if (ctx.visitedDatabases.has(databaseId)) return;
-  ctx.visitedDatabases.add(databaseId);
+  if (state.visitedDatabases.has(databaseId)) return;
+  state.visitedDatabases.add(databaseId);
 
   const database = await fetchJson(
-    `${ctx.base}/v1/databases/${encodeURIComponent(databaseId)}`,
+    `${state.auth.base}/v1/databases/${encodeURIComponent(databaseId)}`,
     databaseSchema,
-    notionOptions(ctx.config, ctx.apiKey, ctx.signal),
+    state.auth.options,
     'notion database',
   );
   const databaseTitle = richTextPlain(database.title).trim();
   const recordPrefix =
     databaseTitle === '' ? prefix : [...prefix, sanitizeSegment(databaseTitle, databaseId)];
   for (const dataSource of database.data_sources) {
-    const records = await queryDataSource(ctx, dataSource.id);
-    for (const record of records) {
-      if (record.archived === true || record.in_trash === true) continue;
-      await walkPage(ctx, record.id, recordPrefix, { knownPage: record });
-    }
+    await walkDataSource(state, dataSource.id, recordPrefix);
   }
 }
 
@@ -934,18 +371,9 @@ export async function readNotion(
   signal: AbortSignal | undefined,
 ): Promise<SourceSnapshot> {
   const previous = parseInitialCursor(cursor);
-  const settings = settingsSchema.parse(config.settings);
-  const apiKey = config.credentials.apiKey?.trim();
-  if (!apiKey) throw new Error('notion credentials.apiKey is required');
-
-  const base = notionBase(config);
-  await validateSourceUrl(base, notionNetwork(config, signal));
-
-  const ctx: NotionContext = {
-    config,
-    base,
-    apiKey,
-    signal,
+  const auth = await initNotion(config, signal);
+  const state: NotionWalkState = {
+    auth,
     items: [],
     failures: [],
     visitedPages: new Set(),
@@ -953,57 +381,33 @@ export async function readNotion(
     visitedDataSources: new Set(),
     usedPaths: new Set(),
   };
-  const resourceId = normalizeUuid(settings.resourceId);
 
-  if (settings.rangeKind === 'notion_page') {
-    await walkPage(ctx, resourceId, [], { root: true });
-  } else if (settings.rangeKind === 'notion_database') {
-    await walkDatabase(ctx, resourceId, []);
-  } else {
-    const records = await queryDataSource(ctx, resourceId);
-    for (const record of records) {
-      if (record.archived === true || record.in_trash === true) continue;
-      await walkPage(ctx, record.id, [], { knownPage: record });
-    }
-  }
+  if (auth.rangeKind === 'notion_page') await walkPage(state, auth.resourceId, [], { root: true });
+  else if (auth.rangeKind === 'notion_database') await walkDatabase(state, auth.resourceId, []);
+  else await walkDataSource(state, auth.resourceId, []);
 
-  return snapshotOf(ctx.items, ctx.failures, previous);
+  return snapshotOf(state.items, state.failures, previous);
 }
 
 export async function probeNotion(
   config: SourceConfig,
   signal: AbortSignal | undefined,
 ): Promise<void> {
-  const settings = settingsSchema.parse(config.settings);
-  const apiKey = config.credentials.apiKey?.trim();
-  if (!apiKey) throw new Error('notion credentials.apiKey is required');
-  const base = notionBase(config);
-  await validateSourceUrl(base, notionNetwork(config, signal));
-  const resourceId = normalizeUuid(settings.resourceId);
-  const options = notionOptions(config, apiKey, signal);
-
-  if (settings.rangeKind === 'notion_page') {
+  const auth = await initNotion(config, signal);
+  if (auth.rangeKind === 'notion_page') await fetchNotionPage(auth, auth.resourceId);
+  else if (auth.rangeKind === 'notion_database') {
     await fetchJson(
-      `${base}/v1/pages/${encodeURIComponent(resourceId)}`,
-      pageSchema,
-      options,
-      'notion page',
-    );
-    return;
-  }
-  if (settings.rangeKind === 'notion_database') {
-    await fetchJson(
-      `${base}/v1/databases/${encodeURIComponent(resourceId)}`,
+      `${auth.base}/v1/databases/${encodeURIComponent(auth.resourceId)}`,
       databaseSchema,
-      options,
+      auth.options,
       'notion database',
     );
-    return;
+  } else {
+    await fetchJson(
+      `${auth.base}/v1/data_sources/${encodeURIComponent(auth.resourceId)}`,
+      dataSourceSchema,
+      auth.options,
+      'notion data source',
+    );
   }
-  await fetchJson(
-    `${base}/v1/data_sources/${encodeURIComponent(resourceId)}`,
-    dataSourceSchema,
-    options,
-    'notion data source',
-  );
 }

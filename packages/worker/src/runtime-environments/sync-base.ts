@@ -1,6 +1,12 @@
 import { BUILD_ENQUEUE_FAILED_MESSAGE } from '@agentport/core';
-import type { repo } from '@agentport/db';
-import { type RuntimeEnvironmentBuildJob, runtimeBuildEnqueueOptions } from '@agentport/shared';
+import { type Database, repo } from '@agentport/db';
+import {
+  RUNTIME_ENVIRONMENT_BUILDS_QUEUE,
+  type RuntimeEnvironmentBuildJob,
+  runtimeBuildEnqueueOptions,
+} from '@agentport/shared';
+import { createBunRedisClient, Queue } from 'bullmq';
+import { RedisClient } from 'bun';
 import type { Logger } from 'pino';
 import { RUNTIME_ENVIRONMENT_BUILD_JOB } from './build.js';
 
@@ -26,7 +32,7 @@ interface SyncStaleRuntimeEnvironmentsDeps {
   signal?: AbortSignal | undefined;
 }
 
-export async function syncStaleRuntimeEnvironments(
+async function syncStaleRuntimeEnvironments(
   deps: SyncStaleRuntimeEnvironmentsDeps,
 ): Promise<{ queued: number }> {
   if (deps.signal?.aborted) return { queued: 0 };
@@ -76,4 +82,50 @@ export async function syncStaleRuntimeEnvironments(
     }
   }
   return { queued };
+}
+
+export async function runRuntimeEnvironmentBaseSync(input: {
+  db: Database;
+  redisUrl: string;
+  sandboxImage: string;
+  resolveImageId: (image: string) => Promise<string | null>;
+  logger: Logger;
+  signal: AbortSignal;
+}): Promise<void> {
+  if (input.signal.aborted) return;
+  const connection = createBunRedisClient(new RedisClient(input.redisUrl));
+  const queue = new Queue<RuntimeEnvironmentBuildJob>(RUNTIME_ENVIRONMENT_BUILDS_QUEUE, {
+    connection,
+  });
+  queue.on('error', () =>
+    input.logger.warn('runtime environment base sync queue connection failed'),
+  );
+  try {
+    await syncStaleRuntimeEnvironments({
+      sandboxImage: input.sandboxImage,
+      resolveImageId: input.resolveImageId,
+      listStale: (currentBaseImageId, sandboxImage) =>
+        repo.runtimeEnvironments.listStaleOnlineRuntimeEnvironments(
+          input.db,
+          currentBaseImageId,
+          sandboxImage,
+        ),
+      enqueueBuild: (environmentId, baseImageId) =>
+        repo.runtimeEnvironments.enqueueRuntimeEnvironmentBuild(
+          input.db,
+          environmentId,
+          baseImageId,
+        ),
+      failBuild: (versionId, error) =>
+        repo.runtimeEnvironments.failRuntimeEnvironmentBuild(input.db, versionId, error),
+      queue,
+      logger: input.logger,
+      signal: input.signal,
+    });
+  } catch (err) {
+    input.logger.warn({ err }, 'runtime environment base sync failed');
+  } finally {
+    await queue.close().catch(() => undefined);
+    await connection.quit().catch(() => undefined);
+  }
 }

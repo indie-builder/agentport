@@ -1,3 +1,4 @@
+import type { createServiceLogger } from '@agentport/core/logger';
 import { repo, type schema } from '@agentport/db';
 import {
   KNOWLEDGE_JOB_TIMEOUT_MS,
@@ -8,7 +9,6 @@ import {
 } from '@agentport/shared';
 import { createBunRedisClient, DelayedError, type Job, Queue, Worker } from 'bullmq';
 import { RedisClient } from 'bun';
-import type { Logger } from 'pino';
 import type { Config } from '../config.js';
 import { knowledgeConnectors } from './connector-adapter.js';
 import type { ImageQueryFn } from './image-processing.js';
@@ -17,70 +17,19 @@ import {
   isRetryableKnowledgeError,
   KnowledgeCancelled,
   type KnowledgeDeps,
-  type KnowledgeJobResult,
   runKnowledgeJob,
 } from './ingestion.js';
 import { createParsingAdapter } from './parsing-adapter.js';
 import { sourceNetworkOptions } from './source-http.js';
-import { runKnowledgeSummary } from './summary.js';
-import { runKnowledgeTagging } from './tagging.js';
-import { runWikiGenerate, type WikiQueryFn } from './wiki.js';
+import type { WikiQueryFn } from './wiki.js';
 
+type Logger = ReturnType<typeof createServiceLogger>;
 type KnowledgeJobRow = typeof schema.knowledgeJobs.$inferSelect;
 
 const CANCEL_POLL_MS = 1_000;
 const REDELIVERY_DELAY_MS = 60_000;
 
-interface DispatchDeps extends KnowledgeDeps {
-  knowledgeDir: string;
-  wikiModel?: string | undefined;
-  signal: AbortSignal;
-  queryFn?: WikiQueryFn;
-}
-
-async function dispatchKnowledgeJob(
-  job: KnowledgeJobRow,
-  deps: DispatchDeps,
-): Promise<KnowledgeJobResult | undefined> {
-  if (job.type === 'wiki_generate') {
-    await runWikiGenerate(job, {
-      db: deps.db,
-      config: {
-        KNOWLEDGE_DIR: deps.knowledgeDir,
-        KNOWLEDGE_WIKI_MODEL: deps.wikiModel,
-        ANTHROPIC_BASE_URL: deps.anthropicBaseUrl,
-      },
-      signal: deps.signal,
-      ...(deps.queryFn === undefined ? {} : { queryFn: deps.queryFn }),
-    });
-    return;
-  }
-  if (job.type === 'summary') {
-    await runKnowledgeSummary(job, {
-      db: deps.db,
-      config: {
-        KNOWLEDGE_DIR: deps.knowledgeDir,
-        KNOWLEDGE_SUMMARY_MODEL: deps.summaryModel,
-        ANTHROPIC_BASE_URL: deps.anthropicBaseUrl,
-      },
-      signal: deps.signal,
-      ...(deps.queryFn === undefined ? {} : { queryFn: deps.queryFn }),
-    });
-    return;
-  }
-  if (job.type === 'tag_generate') {
-    await runKnowledgeTagging(job, {
-      db: deps.db,
-      config: {
-        KNOWLEDGE_DIR: deps.knowledgeDir,
-        KNOWLEDGE_SUMMARY_MODEL: deps.summaryModel,
-        ANTHROPIC_BASE_URL: deps.anthropicBaseUrl,
-      },
-      signal: deps.signal,
-      ...(deps.queryFn === undefined ? {} : { queryFn: deps.queryFn }),
-    });
-    return;
-  }
+function dispatchKnowledgeJob(job: KnowledgeJobRow, deps: KnowledgeDeps & { signal: AbortSignal }) {
   return runKnowledgeJob(deps, job, deps.signal);
 }
 
@@ -118,6 +67,12 @@ export async function startKnowledgeWorker(
     ...(config.prefix === undefined ? {} : { prefix: config.prefix }),
   });
   followups.on('error', (err) => config.logger.warn({ err }, 'knowledge follow-up enqueue error'));
+  const enqueueFollowups = async ({ jobIds }: { jobIds: string[] }) => {
+    for (const jobId of jobIds) {
+      await followups.add('knowledge', { jobId }, knowledgeEnqueueOptions(jobId));
+    }
+  };
+
   const deps: KnowledgeDeps = {
     db: config.db,
     logger: config.logger,
@@ -126,18 +81,12 @@ export async function startKnowledgeWorker(
     chunkMarkdown: config.chunkMarkdown ?? parsing.chunkMarkdown,
     connectors: config.connectors ?? knowledgeConnectors,
     decrypt: config.decrypt,
-    onWikiUpdate: async ({ jobIds }) => {
-      for (const jobId of jobIds) {
-        await followups.add('knowledge', { jobId }, knowledgeEnqueueOptions(jobId));
-      }
-    },
+    onWikiUpdate: enqueueFollowups,
+    wikiModel: config.wikiModel,
     summaryModel: config.summaryModel,
-    onSummaryJobs: async ({ jobIds }) => {
-      for (const jobId of jobIds) {
-        await followups.add('knowledge', { jobId }, knowledgeEnqueueOptions(jobId));
-      }
-    },
+    onSummaryJobs: enqueueFollowups,
     ...sourceNetworkOptions(config),
+    ...(config.queryFn === undefined ? {} : { queryFn: config.queryFn }),
     ...(config.imageQueryFn === undefined ? {} : { imageQueryFn: config.imageQueryFn }),
     anthropicBaseUrl: config.anthropicBaseUrl,
   };
@@ -146,12 +95,8 @@ export async function startKnowledgeWorker(
   const activeJobs = new Set<AbortController>();
   let closing = false;
 
-  const dispatch: Omit<DispatchDeps, 'signal'> = {
-    ...deps,
-    knowledgeDir: config.knowledgeDir,
-    wikiModel: config.wikiModel,
-    ...(config.queryFn === undefined ? {} : { queryFn: config.queryFn }),
-  };
+  const finish = async (job: KnowledgeJobRow, input: repo.knowledge.FinishJobInput) =>
+    (await repo.knowledge.finishJob(config.db, job.id, input)) !== null;
 
   const worker = new Worker(
     KNOWLEDGE_JOBS_QUEUE,
@@ -186,28 +131,24 @@ export async function startKnowledgeWorker(
       }, CANCEL_POLL_MS);
 
       let terminal = false;
+      const requeue = async (error: string, err: unknown): Promise<never> => {
+        await repo.knowledge.requeueKnowledgeJob(config.db, row.id, { error, keepStartedAt: true });
+        throw err;
+      };
       try {
-        const pendingCancel = (await scanner.get(knowledgeCancelKey(row.id))) !== null;
-        if (closing || pendingCancel || controller.signal.aborted) throw new KnowledgeCancelled();
-        const result = await dispatchKnowledgeJob(row, { ...dispatch, signal: controller.signal });
-        const cancelRequested = (await scanner.get(knowledgeCancelKey(row.id))) !== null;
-        if (cancelRequested || controller.signal.aborted) {
+        if (closing || controller.signal.aborted) throw new KnowledgeCancelled();
+        if ((await scanner.get(knowledgeCancelKey(row.id))) !== null) {
           throw new KnowledgeCancelled();
         }
-        terminal = await finish(config.db, row, {
-          status: 'succeeded',
-          ...result,
-        });
-      } catch (err) {
-        if (closing) {
-          await repo.knowledge.requeueKnowledgeJob(config.db, row.id, {
-            error: 'worker shutting down',
-            keepStartedAt: true,
-          });
-          throw err;
+        const result = await dispatchKnowledgeJob(row, { ...deps, signal: controller.signal });
+        if (controller.signal.aborted || (await scanner.get(knowledgeCancelKey(row.id))) !== null) {
+          throw new KnowledgeCancelled();
         }
+        terminal = await finish(row, { status: 'succeeded', ...result });
+      } catch (err) {
+        if (closing) return await requeue('worker shutting down', err);
         if (controller.signal.aborted || err instanceof KnowledgeCancelled) {
-          terminal = await finish(config.db, row, {
+          terminal = await finish(row, {
             status: timedOut ? 'failed' : 'cancelled',
             error: timedOut ? '任务超时' : 'cancelled',
           });
@@ -215,14 +156,8 @@ export async function startKnowledgeWorker(
         }
         const error = describeKnowledgeError(err);
         const lastAttempt = job.attemptsMade + 1 >= (job.opts.attempts ?? 1);
-        if (isRetryableKnowledgeError(err) && !lastAttempt) {
-          await repo.knowledge.requeueKnowledgeJob(config.db, row.id, {
-            error,
-            keepStartedAt: true,
-          });
-          throw err;
-        }
-        terminal = await finish(config.db, row, { status: 'failed', error });
+        if (isRetryableKnowledgeError(err) && !lastAttempt) return await requeue(error, err);
+        terminal = await finish(row, { status: 'failed', error });
       } finally {
         activeJobs.delete(controller);
         clearTimeout(timeout);
@@ -256,12 +191,4 @@ export async function startKnowledgeWorker(
       scanner.close();
     },
   };
-}
-
-async function finish(
-  db: KnowledgeDeps['db'],
-  job: KnowledgeJobRow,
-  input: repo.knowledge.FinishJobInput,
-): Promise<boolean> {
-  return (await repo.knowledge.finishJob(db, job.id, input)) !== null;
 }

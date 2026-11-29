@@ -92,6 +92,27 @@ async function runOpsAlerts(input: {
   }
   const failed = queueCounts.reduce((total, queue) => total + queue.failed, 0);
   const waiting = queueCounts.reduce((total, queue) => total + queue.waiting, 0);
+  const bucket = Math.floor(now.getTime() / OPS_ALERT_INTERVAL_MS);
+  const queueAlertSpecs = [
+    {
+      enabled: settings.queueFailed.enabled,
+      count: failed,
+      threshold: settings.queueFailed.threshold,
+      kind: 'queue_failed',
+      title: '队列失败告警',
+      noun: '失败',
+      pick: (q: (typeof queueCounts)[number]) => q.failed,
+    },
+    {
+      enabled: settings.queueWaiting.enabled,
+      count: waiting,
+      threshold: settings.queueWaiting.threshold,
+      kind: 'queue_waiting',
+      title: '队列积压告警',
+      noun: '等待',
+      pick: (q: (typeof queueCounts)[number]) => q.waiting,
+    },
+  ];
   const alerts: Array<{
     kind: string;
     title: string;
@@ -106,38 +127,22 @@ async function runOpsAlerts(input: {
             title: '运行失败告警',
             body: `最近 ${settings.runFailures.windowMinutes} 分钟有 ${failedRuns} 次运行失败，达到 ${settings.runFailures.threshold} 次阈值`,
             link: '/operations',
-            sourceId: `ops-alert:run_failures:${Math.floor(now.getTime() / OPS_ALERT_INTERVAL_MS)}`,
+            sourceId: `ops-alert:run_failures:${bucket}`,
           },
         ]
       : []),
-    ...(settings.queueFailed.enabled && failed >= settings.queueFailed.threshold
-      ? [
-          {
-            kind: 'queue_failed',
-            title: '队列失败告警',
-            body: `队列共有 ${failed} 个失败任务，达到 ${settings.queueFailed.threshold} 个阈值。${queueCounts
-              .filter((queue) => queue.failed > 0)
-              .map((queue) => `${queue.name}: ${queue.failed}`)
-              .join('；')}`,
-            link: '/operations',
-            sourceId: `ops-alert:queue_failed:${Math.floor(now.getTime() / OPS_ALERT_INTERVAL_MS)}`,
-          },
-        ]
-      : []),
-    ...(settings.queueWaiting.enabled && waiting >= settings.queueWaiting.threshold
-      ? [
-          {
-            kind: 'queue_waiting',
-            title: '队列积压告警',
-            body: `队列共有 ${waiting} 个等待任务，达到 ${settings.queueWaiting.threshold} 个阈值。${queueCounts
-              .filter((queue) => queue.waiting > 0)
-              .map((queue) => `${queue.name}: ${queue.waiting}`)
-              .join('；')}`,
-            link: '/operations',
-            sourceId: `ops-alert:queue_waiting:${Math.floor(now.getTime() / OPS_ALERT_INTERVAL_MS)}`,
-          },
-        ]
-      : []),
+    ...queueAlertSpecs
+      .filter((s) => s.enabled && s.count >= s.threshold)
+      .map((s) => ({
+        kind: s.kind,
+        title: s.title,
+        body: `队列共有 ${s.count} 个${s.noun}任务，达到 ${s.threshold} 个阈值。${queueCounts
+          .filter((q) => s.pick(q) > 0)
+          .map((q) => `${q.name}: ${s.pick(q)}`)
+          .join('；')}`,
+        link: '/operations',
+        sourceId: `ops-alert:${s.kind}:${bucket}`,
+      })),
   ];
   if (slo.enabled) {
     const since = new Date(now.getTime() - slo.windowMinutes * 60_000);

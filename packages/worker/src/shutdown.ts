@@ -26,6 +26,23 @@ export interface ShutdownOptions {
   waits?: ShutdownWaits;
 }
 
+export function createShutdownRegistry() {
+  const workers: ShutdownStep[] = [];
+  const steps: ShutdownStep[] = [];
+  const finalSteps: ShutdownStep[] = [];
+  return {
+    addWorker: (label: string, close: () => Promise<unknown>) => workers.push({ label, close }),
+    addStep: (label: string, close: () => Promise<unknown>) => steps.push({ label, close }),
+    addFinal: (label: string, close: () => Promise<unknown>) => finalSteps.push({ label, close }),
+    build: (rest: Omit<ShutdownOptions, 'workers' | 'steps' | 'finalSteps'>): ShutdownOptions => ({
+      ...rest,
+      workers,
+      steps,
+      finalSteps,
+    }),
+  };
+}
+
 export async function runShutdown(options: ShutdownOptions): Promise<number> {
   const waits = options.waits ?? {
     shutdownMs: SHUTDOWN_WAIT_MS,

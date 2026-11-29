@@ -474,26 +474,6 @@ export async function decodeZipEntries(
   return files;
 }
 
-async function decodePackageEntries(
-  data: Buffer,
-): Promise<Map<string, { content: string; executable: boolean }>> {
-  const files = new Map<string, { content: string; executable: boolean }>();
-  for (const [path, entry] of await decodeZipEntries(data)) {
-    try {
-      files.set(path, { content: strictUtf8.decode(entry.data), executable: entry.executable });
-    } catch {
-      invalid(`「${path}」不是 UTF-8 文本；包内只支持文本资源`, path);
-    }
-  }
-  return files;
-}
-
-export async function decodePackage(data: Buffer): Promise<Map<string, string>> {
-  return new Map(
-    [...(await decodePackageEntries(data))].map(([path, entry]) => [path, entry.content]),
-  );
-}
-
 export function assertZipContentType(request: Request): void {
   if (
     request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase() !== 'application/zip'
@@ -545,7 +525,7 @@ function normalizeWriteEntries(
     : Object.entries(entries).map(([path, data]) => ({ path, data }));
 }
 
-export function assertZipCapacity(
+function assertZipCapacity(
   entries: ReadonlyArray<ZipArchiveWriteEntry> | Record<string, string | Uint8Array>,
   limits: Pick<ZipArchiveWriteLimits, 'maxEntries' | 'maxEntryBytes' | 'maxUncompressedBytes'> = {},
 ): void {

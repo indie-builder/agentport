@@ -21,7 +21,6 @@ import {
 import { z } from 'zod';
 import {
   assertPackagePath,
-  assertZipCapacity,
   invalid,
   PACKAGE_PATH_SEGMENT_MESSAGE,
   type ZipReadLimits,
@@ -223,13 +222,6 @@ export function withoutRuntimeMetadata(metadata: Record<string, unknown>): Recor
 export function assertEntryPath(path: string): void {
   assertPackagePath(path);
   if (path.endsWith('/')) invalid(PACKAGE_PATH_SEGMENT_MESSAGE, path);
-}
-
-export function assertPackageCapacity(
-  entries: Record<string, Uint8Array>,
-  limits: ZipReadLimits = ZIP_READ_LIMITS,
-): void {
-  assertZipCapacity(entries, limits);
 }
 
 export function imageNameProblem(name: string): string | null {

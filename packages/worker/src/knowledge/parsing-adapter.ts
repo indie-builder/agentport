@@ -1,7 +1,7 @@
 import { type AsrProfile, chunkBlocks, inspectKnowledgeAudio } from '@agentport/core';
 import type { KnowledgeLocator } from '@agentport/shared';
 import { parseKnowledgeAudio } from './audio.js';
-import type { ChunkDraft } from './ingestion.js';
+import type { ChunkDraft } from './ingestion/types.js';
 import {
   isTableBlock,
   KnowledgeParseError,
@@ -9,6 +9,76 @@ import {
   type ParsedDocument,
   parseDocument,
 } from './parsing.js';
+
+const NUMERIC_LOCATOR_FIELDS = [
+  ['page', 'pageFrom'],
+  ['pageTo', 'pageTo'],
+  ['line', 'lineFrom'],
+  ['startOffset', 'startOffset'],
+  ['endOffset', 'endOffset'],
+] as const;
+
+function toKnowledgeLocator(locator: Record<string, unknown>, heading: string): KnowledgeLocator {
+  const result: KnowledgeLocator = {};
+  for (const [src, dest] of NUMERIC_LOCATOR_FIELDS) {
+    if (typeof locator[src] === 'number') result[dest] = locator[src];
+  }
+  if (typeof locator.timeFromMs === 'number' && typeof locator.timeToMs === 'number') {
+    result.timeFromMs = locator.timeFromMs;
+    result.timeToMs = locator.timeToMs;
+  }
+  if (typeof locator.ref === 'string') result.parserRef = locator.ref;
+  const bbox = locator.bbox;
+  if (bbox && typeof bbox === 'object') {
+    const box = bbox as { l?: unknown; t?: unknown; r?: unknown; b?: unknown };
+    if (
+      typeof box.l === 'number' &&
+      typeof box.t === 'number' &&
+      typeof box.r === 'number' &&
+      typeof box.b === 'number'
+    ) {
+      result.bbox = { left: box.l, top: box.t, right: box.r, bottom: box.b };
+    }
+  }
+  if (heading !== '') result.headingPath = heading.split(' > ').filter(Boolean);
+  return result;
+}
+
+function chunkForIngestion(
+  markdown: string,
+  pageMap: ParsedDocument['pageMap'],
+  options: { chunkTokens: number; overlap: number },
+  parsedBlocks?: ParsedDocument['blocks'],
+): ChunkDraft[] {
+  const blocks =
+    parsedBlocks !== undefined && parsedBlocks.length > 0
+      ? parsedBlocks
+      : markdownBlocks(markdown, (line, offset = 0, endOffset) => {
+          const range = pageMap.find(
+            (entry) => offset >= entry.startOffset && offset < entry.endOffset,
+          );
+          return {
+            line,
+            startOffset: offset,
+            ...(endOffset === undefined ? {} : { endOffset }),
+            ...(range ? { page: range.page } : {}),
+          };
+        });
+  return chunkBlocks(blocks, markdown, {
+    chunkSize: options.chunkTokens,
+    chunkOverlap: options.overlap,
+  }).map((chunk) => {
+    const locator = toKnowledgeLocator(chunk.locator, chunk.heading);
+    return {
+      kind: isTableBlock(chunk.content) ? ('table' as const) : ('text' as const),
+      heading: chunk.heading || null,
+      content: chunk.content,
+      pageFrom: locator.pageFrom ?? null,
+      pageTo: locator.pageTo ?? null,
+      locator,
+    };
+  });
+}
 
 export function createParsingAdapter(
   options: { parserUrl?: string | undefined; parserKey?: string | undefined } = {},
@@ -49,7 +119,7 @@ export function createParsingAdapter(
           ...(input.signal ? { signal: input.signal } : {}),
         });
       }
-      const doc = await parseDocument({
+      return parseDocument({
         bytes,
         filename: input.filename,
         mimeType: input.mimeType,
@@ -57,71 +127,7 @@ export function createParsingAdapter(
         ...(options.parserKey ? { parserKey: options.parserKey } : {}),
         ...(input.signal ? { signal: input.signal } : {}),
       });
-      return doc;
     },
     chunkMarkdown: chunkForIngestion,
   };
-}
-
-function toKnowledgeLocator(locator: Record<string, unknown>, heading: string): KnowledgeLocator {
-  const isNumber = (value: unknown): value is number => typeof value === 'number';
-  const result: KnowledgeLocator = {};
-  if (isNumber(locator.page)) {
-    result.pageFrom = locator.page;
-  }
-  if (isNumber(locator.pageTo)) result.pageTo = locator.pageTo;
-  if (isNumber(locator.line)) result.lineFrom = locator.line;
-  if (isNumber(locator.startOffset)) result.startOffset = locator.startOffset;
-  if (isNumber(locator.endOffset)) result.endOffset = locator.endOffset;
-  if (isNumber(locator.timeFromMs) && isNumber(locator.timeToMs)) {
-    result.timeFromMs = locator.timeFromMs;
-    result.timeToMs = locator.timeToMs;
-  }
-  if (typeof locator.ref === 'string') result.parserRef = locator.ref;
-  const bbox = locator.bbox;
-  if (bbox && typeof bbox === 'object') {
-    const box = bbox as { l?: unknown; t?: unknown; r?: unknown; b?: unknown };
-    if (isNumber(box.l) && isNumber(box.t) && isNumber(box.r) && isNumber(box.b)) {
-      result.bbox = { left: box.l, top: box.t, right: box.r, bottom: box.b };
-    }
-  }
-  if (heading !== '') result.headingPath = heading.split(' > ').filter(Boolean);
-  return result;
-}
-
-function chunkForIngestion(
-  markdown: string,
-  pageMap: ParsedDocument['pageMap'],
-  options: { chunkTokens: number; overlap: number },
-  parsedBlocks?: ParsedDocument['blocks'],
-): ChunkDraft[] {
-  const blocks =
-    parsedBlocks !== undefined && parsedBlocks.length > 0
-      ? parsedBlocks
-      : markdownBlocks(markdown, (line, offset = 0, endOffset) => {
-          const range = pageMap.find(
-            (entry) => offset >= entry.startOffset && offset < entry.endOffset,
-          );
-          return {
-            line,
-            startOffset: offset,
-            ...(endOffset === undefined ? {} : { endOffset }),
-            ...(range ? { page: range.page } : {}),
-          };
-        });
-  const chunks = chunkBlocks(blocks, markdown, {
-    chunkSize: options.chunkTokens,
-    chunkOverlap: options.overlap,
-  });
-  return chunks.map((chunk) => {
-    const locator = toKnowledgeLocator(chunk.locator, chunk.heading);
-    return {
-      kind: isTableBlock(chunk.content) ? ('table' as const) : ('text' as const),
-      heading: chunk.heading || null,
-      content: chunk.content,
-      pageFrom: locator.pageFrom ?? null,
-      pageTo: locator.pageTo ?? null,
-      locator,
-    };
-  });
 }

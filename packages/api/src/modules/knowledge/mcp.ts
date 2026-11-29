@@ -20,8 +20,6 @@ import {
 } from './read-image.js';
 import { type SearchKnowledgeResult, searchKnowledge } from './retrieval.js';
 
-export { readKnowledgeTarget };
-
 const baseIdArg = z.object({
   baseId: z
     .string()

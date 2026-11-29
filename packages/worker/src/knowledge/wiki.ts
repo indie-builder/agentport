@@ -1,4 +1,3 @@
-import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
   KNOWLEDGE_BASE_NOT_FOUND_MESSAGE,
@@ -8,44 +7,33 @@ import {
 import { type Database, repo, schema } from '@agentport/db';
 import type { KnowledgeJobPayload } from '@agentport/shared';
 import { errorText, knowledgeJobPayloadSchema } from '@agentport/shared';
-import {
-  createSdkMcpServer,
-  type Options,
-  query,
-  type SDKMessage,
-  tool,
-} from '@anthropic-ai/claude-agent-sdk';
+import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import { z } from 'zod';
-import {
-  hermeticQueryOptions,
-  requireOneShotSuccess,
-  runOneShotSdkQuery,
-} from '../one-shot-sdk.js';
-import { KnowledgeCancelled } from './ingestion.js';
+import { checkAborted, KnowledgeCancelled } from './ingestion/errors.js';
+import { requireKnowledgeOneShot, type SdkQueryFn } from './sdk-helpers.js';
 
 type WikiPageRow = typeof schema.knowledgeWikiPages.$inferSelect;
 type JobRow = typeof schema.knowledgeJobs.$inferSelect;
 type WikiGeneratePayload = Extract<KnowledgeJobPayload, { type: 'wiki_generate' }>;
 
-const WIKI_TOOL_NAMES = ['wiki_search', 'wiki_read', 'wiki_save_draft'] as const;
-const WIKI_ALLOWED_TOOLS = WIKI_TOOL_NAMES.map((name) => `mcp__knowledge__${name}`);
-
+const WIKI_ALLOWED_TOOLS = ['wiki_search', 'wiki_read', 'wiki_save_draft'].map(
+  (name) => `mcp__knowledge__${name}`,
+);
 const READ_LIMIT = 20_000;
 const QUOTE_LIMIT = 1200;
 const SEARCH_LIMIT = 10;
 
 type ToolResult = { content: Array<{ type: 'text'; text: string }>; isError?: boolean };
+const text = (value: unknown): ToolResult => ({
+  content: [{ type: 'text', text: JSON.stringify(value) }],
+});
+const toolError = (message: string): ToolResult => ({
+  isError: true,
+  content: [{ type: 'text', text: message }],
+});
 
-/**
- * SDK 边界：测试可替换 query 实现，真实运行时直接使用官方 query。
- * 返回 AsyncGenerator 而非 AsyncIterable：收尾要 await return()，
- * 官方 Query.return() 才会等 cleanup（含子进程退出）完成。
- */
-export type WikiQueryFn = (params: {
-  prompt: string;
-  options: Options;
-}) => AsyncGenerator<SDKMessage, void>;
+export type WikiQueryFn = SdkQueryFn<string>;
 
 export interface WikiGenerateDeps {
   db: Database;
@@ -58,21 +46,14 @@ export interface WikiGenerateDeps {
   queryFn?: WikiQueryFn;
 }
 
-function text(value: unknown): ToolResult {
-  return { content: [{ type: 'text', text: JSON.stringify(value) }] };
-}
-
-function toolError(message: string): ToolResult {
-  return { isError: true, content: [{ type: 'text', text: message }] };
-}
-
 function slugify(title: string): string {
-  const slug = title
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 60);
-  return slug.length > 0 ? slug : 'page';
+  return (
+    title
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-+|-+$/g, '')
+      .slice(0, 60) || 'page'
+  );
 }
 
 async function resolvePage(db: Database, payload: WikiGeneratePayload): Promise<WikiPageRow> {
@@ -82,15 +63,18 @@ async function resolvePage(db: Database, payload: WikiGeneratePayload): Promise<
     return page;
   }
   const title = payload.title?.trim() || '未命名页面';
+  const baseSlug = slugify(title);
   const [existing] = await db
     .select({ id: schema.knowledgeWikiPages.id })
     .from(schema.knowledgeWikiPages)
     .where(
-      sql`${schema.knowledgeWikiPages.baseId} = ${payload.baseId}
-        and ${schema.knowledgeWikiPages.slug} = ${slugify(title)}`,
+      and(
+        eq(schema.knowledgeWikiPages.baseId, payload.baseId),
+        eq(schema.knowledgeWikiPages.slug, baseSlug),
+      ),
     )
     .limit(1);
-  const slug = existing ? `${slugify(title)}-${Date.now().toString(36).slice(-5)}` : slugify(title);
+  const slug = existing ? `${baseSlug}-${Date.now().toString(36).slice(-5)}` : baseSlug;
   return repo.knowledge.createWikiPage(db, { baseId: payload.baseId, slug, title });
 }
 
@@ -183,14 +167,10 @@ async function validateSourceChunks(
   baseId: string,
   sourceChunkIds: string[],
   allowedDocumentIds: string[],
-): Promise<Array<{ id: string; documentId: string; versionId: string }>> {
+): Promise<Array<{ id: string }>> {
   if (sourceChunkIds.length === 0) return [];
   const rows = await db
-    .select({
-      id: schema.knowledgeChunks.id,
-      documentId: schema.knowledgeChunks.documentId,
-      versionId: schema.knowledgeChunks.versionId,
-    })
+    .select({ id: schema.knowledgeChunks.id })
     .from(schema.knowledgeChunks)
     .innerJoin(
       schema.knowledgeDocuments,
@@ -217,28 +197,9 @@ async function validateSourceChunks(
   return rows;
 }
 
-function buildPrompt(input: {
-  baseName: string;
-  pageTitle: string;
-  instruction?: string | undefined;
-  sourceDocumentIds?: string[] | undefined;
-}): string {
-  const lines = [
-    `你是知识库《${input.baseName}》的 Wiki 编辑。请为页面「${input.pageTitle}」撰写 Markdown 草稿。`,
-    '步骤：先用 wiki_search 检索证据，必要时用 wiki_read 阅读原文，最后用 wiki_save_draft 提交完整草稿。',
-    '草稿必须基于检索到的内容，不得编造；sourceChunkIds 必须列出至少一个实际引用到的 chunkId。',
-    '只提交一次草稿，提交后不要再修改。',
-  ];
-  if (input.instruction) lines.push(`补充要求：${input.instruction}`);
-  if (input.sourceDocumentIds && input.sourceDocumentIds.length > 0) {
-    lines.push(`只允许使用这些文档：${input.sourceDocumentIds.join(', ')}`);
-  }
-  return lines.join('\n');
-}
-
 export async function runWikiGenerate(job: JobRow, deps: WikiGenerateDeps): Promise<void> {
   const { db, signal } = deps;
-  if (signal.aborted) throw new KnowledgeCancelled();
+  checkAborted(signal);
   const payload = knowledgeJobPayloadSchema.parse(job.payload);
   if (payload.type !== 'wiki_generate') throw new Error('只有 wiki_generate 任务可以生成 Wiki');
 
@@ -250,118 +211,109 @@ export async function runWikiGenerate(job: JobRow, deps: WikiGenerateDeps): Prom
   const page = await resolvePage(db, payload);
   const knowledgeDir = deps.config.KNOWLEDGE_DIR;
   const allowedDocumentIds = payload.sourceDocumentIds ?? [];
-  const cwd = join(knowledgeDir, 'wiki-sdk', job.id);
+  const savedVersions: string[] = [];
 
-  try {
-    const savedVersions: string[] = [];
-    const save = async (input: { markdown: string; sourceChunkIds: string[] }) => {
-      if (signal.aborted) throw new KnowledgeCancelled();
-      if (input.sourceChunkIds.length === 0) {
-        throw new Error('MODEL_SOURCE_REQUIRED: 模型草稿必须引用至少一个来源 chunk');
-      }
-      const current = await repo.knowledge.getJob(db, job.id);
-      if (current?.status !== 'running') throw new Error('任务已结束，拒绝写入草稿');
-      const chunks = await validateSourceChunks(
-        db,
-        payload.baseId,
-        input.sourceChunkIds,
-        allowedDocumentIds,
-      );
-      const version = await repo.knowledge.saveWikiDraft(db, page.id, {
-        markdown: input.markdown,
-        sourceChunkIds: chunks.map((chunk) => chunk.id),
-        model,
-        generatedBy: 'sdk',
-      });
-      if (!version) throw new Error('Wiki 页面不存在，可能已被删除');
-      savedVersions.push(version.id);
-      return version.id;
-    };
+  const save = async (input: { markdown: string; sourceChunkIds: string[] }) => {
+    checkAborted(signal);
+    if (input.sourceChunkIds.length === 0) {
+      throw new Error('MODEL_SOURCE_REQUIRED: 模型草稿必须引用至少一个来源 chunk');
+    }
+    const current = await repo.knowledge.getJob(db, job.id);
+    if (current?.status !== 'running') throw new Error('任务已结束，拒绝写入草稿');
+    const chunks = await validateSourceChunks(
+      db,
+      payload.baseId,
+      input.sourceChunkIds,
+      allowedDocumentIds,
+    );
+    const version = await repo.knowledge.saveWikiDraft(db, page.id, {
+      markdown: input.markdown,
+      sourceChunkIds: chunks.map((chunk) => chunk.id),
+      model,
+      generatedBy: 'sdk',
+    });
+    if (!version) throw new Error('Wiki 页面不存在，可能已被删除');
+    savedVersions.push(version.id);
+    return version.id;
+  };
 
-    const server = createSdkMcpServer({
-      name: 'knowledge',
-      version: '1.0.0',
-      tools: [
-        tool(
-          'wiki_search',
-          'Search the bound knowledge base; returns chunks with ids you can cite.',
-          { q: z.string().min(1).max(500), limit: z.number().int().min(1).max(20).optional() },
-          async (args) => {
-            const hits = await searchBase(
+  const server = createSdkMcpServer({
+    name: 'knowledge',
+    version: '1.0.0',
+    tools: [
+      tool(
+        'wiki_search',
+        'Search the bound knowledge base; returns chunks with ids you can cite.',
+        { q: z.string().min(1).max(500), limit: z.number().int().min(1).max(20).optional() },
+        async (args) =>
+          text({
+            hits: await searchBase(
               db,
               payload.baseId,
               args.q,
               args.limit ?? SEARCH_LIMIT,
               allowedDocumentIds,
-            );
-            return text({ hits });
-          },
-        ),
-        tool(
-          'wiki_read',
-          'Read the current version of one document as markdown.',
-          { documentId: z.string().min(1) },
-          async (args) => {
-            if (allowedDocumentIds.length > 0 && !allowedDocumentIds.includes(args.documentId)) {
-              return toolError('DOCUMENT_NOT_IN_SCOPE: 该文档不在本次生成范围内');
-            }
-            const result = await readDocument(db, knowledgeDir, payload.baseId, args.documentId);
-            return result ? text(result) : toolError('DOCUMENT_NOT_FOUND: 文档不存在或尚未就绪');
-          },
-        ),
-        tool(
-          'wiki_save_draft',
-          'Save the full markdown draft for the bound page. Does not publish it.',
-          {
-            markdown: z.string().min(1),
-            sourceChunkIds: z.array(z.string().min(1)).min(1),
-          },
-          async (args) => {
-            try {
-              const versionId = await save({
-                markdown: args.markdown,
-                sourceChunkIds: args.sourceChunkIds ?? [],
-              });
-              return text({ pageId: page.id, versionId, saved: true });
-            } catch (err) {
-              return toolError(errorText(err));
-            }
-          },
-        ),
-      ],
-    });
+            ),
+          }),
+      ),
+      tool(
+        'wiki_read',
+        'Read the current version of one document as markdown.',
+        { documentId: z.string().min(1) },
+        async (args) => {
+          if (allowedDocumentIds.length > 0 && !allowedDocumentIds.includes(args.documentId)) {
+            return toolError('DOCUMENT_NOT_IN_SCOPE: 该文档不在本次生成范围内');
+          }
+          const result = await readDocument(db, knowledgeDir, payload.baseId, args.documentId);
+          return result ? text(result) : toolError('DOCUMENT_NOT_FOUND: 文档不存在或尚未就绪');
+        },
+      ),
+      tool(
+        'wiki_save_draft',
+        'Save the full markdown draft for the bound page. Does not publish it.',
+        { markdown: z.string().min(1), sourceChunkIds: z.array(z.string().min(1)).min(1) },
+        async (args) => {
+          try {
+            const versionId = await save({
+              markdown: args.markdown,
+              sourceChunkIds: args.sourceChunkIds ?? [],
+            });
+            return text({ pageId: page.id, versionId, saved: true });
+          } catch (err) {
+            return toolError(errorText(err));
+          }
+        },
+      ),
+    ],
+  });
 
-    await mkdir(cwd, { recursive: true, mode: 0o700 });
-    const queryFn = deps.queryFn ?? query;
-    const outcome = await runOneShotSdkQuery({
+  const promptLines = [
+    `你是知识库《${base.name}》的 Wiki 编辑。请为页面「${page.title}」撰写 Markdown 草稿。`,
+    '步骤：先用 wiki_search 检索证据，必要时用 wiki_read 阅读原文，最后用 wiki_save_draft 提交完整草稿。',
+    '草稿必须基于检索到的内容，不得编造；sourceChunkIds 必须列出至少一个实际引用到的 chunkId。',
+    '只提交一次草稿，提交后不要再修改。',
+    ...(payload.instruction ? [`补充要求：${payload.instruction}`] : []),
+    ...(allowedDocumentIds.length > 0
+      ? [`只允许使用这些文档：${allowedDocumentIds.join(', ')}`]
+      : []),
+  ];
+
+  try {
+    await requireKnowledgeOneShot({
       signal,
-      cwd,
-      create: (controller) =>
-        queryFn({
-          prompt: buildPrompt({
-            baseName: base.name,
-            pageTitle: page.title,
-            instruction: payload.instruction,
-            sourceDocumentIds: payload.sourceDocumentIds,
-          }),
-          options: hermeticQueryOptions({
-            model,
-            cwd,
-            anthropicBaseUrl: deps.config.ANTHROPIC_BASE_URL,
-            mcpServers: { knowledge: server },
-            allowedTools: WIKI_ALLOWED_TOOLS,
-            abortController: controller,
-            maxTurns: 12,
-            maxBudgetUsd: 0.5,
-          }),
-        }),
+      cwd: join(knowledgeDir, 'wiki-sdk', job.id),
+      prompt: promptLines.join('\n'),
+      model,
+      anthropicBaseUrl: deps.config.ANTHROPIC_BASE_URL,
+      mcpServers: { knowledge: server },
+      allowedTools: WIKI_ALLOWED_TOOLS,
+      maxTurns: 12,
+      maxBudgetUsd: 0.5,
+      queryFn: deps.queryFn,
     });
-    requireOneShotSuccess(outcome, () => new KnowledgeCancelled());
     if (savedVersions.length === 0) throw new Error('模型没有保存任何草稿');
   } catch (err) {
-    if (signal.aborted || err instanceof KnowledgeCancelled) {
-      throw new KnowledgeCancelled();
-    }
+    if (signal.aborted || err instanceof KnowledgeCancelled) throw new KnowledgeCancelled();
     throw err;
   }
 }

@@ -20,7 +20,7 @@ import {
 } from '@agentport/shared';
 import type { Logger } from 'pino';
 import { startRedisWorker } from './queue-worker.js';
-import { runSandboxTask, SANDBOX_TASK_OUTPUT_MAX_BYTES } from './sandbox/one-shot.js';
+import { oneShotHandlers, runSandboxTask } from './sandbox/one-shot.js';
 import type { Sandbox, SandboxCreateOptions } from './sandbox/provider.js';
 import type { RuntimeEnvironmentResolver } from './sandbox/sessions.js';
 
@@ -120,75 +120,32 @@ async function runSandboxProbe(
       cleanupLog: 'sandbox probe cleanup failed',
       lateCleanupLog: 'sandbox probe cleanup failed after timeout',
     },
-    {
-      complete: (outcome) => {
-        if (!outcome.started) {
-          return failure(
-            outcome.exit.kind === 'closing'
-              ? 'worker 正在关停，连接测试已取消'
-              : `沙盒启动超时（${timeoutMs}ms），请检查 Docker 服务与镜像后重试`,
-          );
-        }
-        const stderrTail =
-          redactSecrets(outcome.stderr.trim()).split('\n').at(-1)?.slice(0, 300) ?? '';
-        if (outcome.result !== undefined) {
-          const output = outcome.result;
-          if (!output.ok) {
-            deps.logger.warn(
-              {
-                serverId,
-                durationMs: Date.now() - startedAt,
-                stderr: redactSecrets(outcome.stderr),
-              },
-              'sandbox probe reported failure',
-            );
-            return failure(
-              redactSecrets(output.error ?? 'connection failed'),
-              stderrTail || undefined,
-            );
-          }
-          let tools: ProbeOutcome['tools'];
-          try {
-            tools = limitToolCatalog(output.tools);
-          } catch (err) {
-            return failure(redactSecrets(errorText(err)), stderrTail || undefined);
-          }
+    oneShotHandlers<SandboxProbeOutput, ProbeOutcome>({
+      logger: deps.logger,
+      logContext: { serverId },
+      elapsed,
+      timeoutMs,
+      closingMessage: 'worker 正在关停，连接测试已取消',
+      timeoutMessage: `连接测试超时（${timeoutMs}ms），请检查 Server 是否能正常启动`,
+      reportedFailureLog: 'sandbox probe reported failure',
+      failedLog: 'sandbox probe failed',
+      cancelledLog: 'sandbox probe cancelled by shutdown',
+      crashedLog: 'sandbox probe crashed',
+      onFailure: failure,
+      onSuccess: (output, stderrTail) => {
+        try {
           return {
             ok: true,
             ...(output.serverInfo ? { serverInfo: output.serverInfo } : {}),
-            tools,
+            tools: limitToolCatalog(output.tools),
             runtimeEnvironment,
             ...elapsed(),
           };
+        } catch (err) {
+          return failure(redactSecrets(errorText(err)), stderrTail);
         }
-
-        const reason =
-          outcome.exit.kind === 'closing'
-            ? 'worker 正在关停，连接测试已取消'
-            : outcome.exit.kind === 'timeout' || outcome.exit.kind === 'startup_timeout'
-              ? `连接测试超时（${timeoutMs}ms），请检查 Server 是否能正常启动`
-              : outcome.exit.kind === 'output_too_large'
-                ? `沙盒输出超过 ${SANDBOX_TASK_OUTPUT_MAX_BYTES} 字节上限`
-                : `沙盒没有返回结果（${outcome.exit.detail}）`;
-        deps.logger.warn(
-          {
-            serverId,
-            durationMs: Date.now() - startedAt,
-            stderr: redactSecrets(outcome.stderr),
-          },
-          'sandbox probe failed',
-        );
-        return failure(stderrTail ? `${reason}: ${stderrTail}` : reason, stderrTail || undefined);
       },
-      fail: (err, closing) => {
-        if (closing) {
-          deps.logger.warn({ serverId }, 'sandbox probe cancelled by shutdown');
-          return failure('worker 正在关停，连接测试已取消');
-        }
-        deps.logger.warn({ err, serverId }, 'sandbox probe crashed');
-        return failure(`无法启动沙盒：${redactSecrets(errorText(err))}`);
-      },
-    },
+    }),
   );
 }
 
