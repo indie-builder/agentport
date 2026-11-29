@@ -208,7 +208,7 @@ function canonicalPrograms(rows: MessageRow[], baseline: string, uiFormat: 'mark
     if (resolved.diagnostics.length > 0) {
       diagnostics.push(...resolved.diagnostics);
     }
-    if (resolved.text.trim() === '') {
+    if (!resolved.usable || resolved.text.trim() === '') {
       programs.set(index, null);
       return;
     }

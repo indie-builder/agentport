@@ -771,6 +771,13 @@
       "when": 1795280280493,
       "tag": "0109_bounded_document_titles",
       "breakpoints": true
+    },
+    {
+      "idx": 110,
+      "version": "7",
+      "when": 1795953347342,
+      "tag": "0110_optimal_celestials",
+      "breakpoints": true
     }
   ]
 }

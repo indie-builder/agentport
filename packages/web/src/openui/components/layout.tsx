@@ -631,19 +631,23 @@ export function ListRenderer({
         const itemProps = childProps<{
           title: string;
           subtitle?: string;
-          image?: { src: string; alt: string };
+          image?: { src?: string; alt?: string };
           actionLabel?: string;
           action?: unknown;
         }>(item);
         if (!itemProps) return null;
         const action = itemProps.action;
         const clickable = action != null && !streaming;
+        const safeImageSrc =
+          typeof itemProps.image?.src === 'string' && isSafeOpenUrl(itemProps.image.src)
+            ? itemProps.image.src
+            : null;
         const content = (
           <>
-            {props.variant === 'image' && itemProps.image ? (
+            {props.variant === 'image' && safeImageSrc ? (
               <img
-                src={itemProps.image.src}
-                alt={itemProps.image.alt}
+                src={safeImageSrc}
+                alt={itemProps.image?.alt ?? ''}
                 loading="lazy"
                 className="size-10 shrink-0 rounded-icon object-cover"
               />

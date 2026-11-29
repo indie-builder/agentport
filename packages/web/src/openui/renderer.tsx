@@ -337,6 +337,7 @@ export function OpenUiBlock({
     }
     if (event.type !== 'continue_conversation') return;
     if (!event.humanFriendlyMessage) return;
+    if (!messageId || blockKey === undefined) return;
     let formState = event.formState;
     if (event.formName) {
       const mergedBindings: Record<string, unknown> = {
@@ -360,8 +361,8 @@ export function OpenUiBlock({
       ...(params.context === undefined ? {} : { context: params.context }),
       ...(formState === undefined ? {} : { formState }),
       ...(event.formName === undefined ? {} : { formName: event.formName }),
-      ...(messageId === undefined ? {} : { messageId }),
-      ...(blockKey === undefined ? {} : { blockKey }),
+      messageId,
+      blockKey,
     };
     if (
       (pendingState.current === null || pendingState.current.failed) &&
@@ -382,6 +383,7 @@ export function OpenUiBlock({
         library={openUiLibrary}
         isStreaming={streaming}
         publishObservability={false}
+        queryLoader={false}
         {...(initialState ? { initialState } : {})}
         {...(toolProvider ? { toolProvider } : {})}
         onStateUpdate={handleState}
@@ -389,7 +391,7 @@ export function OpenUiBlock({
         onError={handleError}
         onAction={handleAction}
       >
-        <Renderer.Content />
+        <Renderer.DefaultContent />
         <Renderer.QueryLoading>
           <p className="text-xs text-muted-foreground" role="status">
             正在查询数据…

@@ -28,6 +28,7 @@ interface OpenUiDiagnostic {
 interface OpenUiResolution {
   text: string;
   diagnostics: OpenUiDiagnostic[];
+  usable: boolean;
 }
 
 function fence(program: string): string {
@@ -40,13 +41,15 @@ export function resolveOpenUiResponseDetailed(
 ): OpenUiResolution {
   const baseline = new Map<string, string>(
     segmentOpenUi(previous)
-      .filter((segment) => segment.kind === 'openui')
+      .filter((segment) => segment.kind === 'openui' && parsesUsable(segment.text))
       .map((segment) => [segment.blockKey ?? 's0', segment.text]),
   );
 
   const diagnostics: OpenUiDiagnostic[] = [];
   const covered = new Set<string>();
   const parts: string[] = [];
+  let hasPatched = false;
+  let usableBlockCount = 0;
 
   for (const segment of segmentOpenUi(response)) {
     if (segment.kind === 'markdown') {
@@ -65,6 +68,7 @@ export function resolveOpenUiResponseDetailed(
 
     if (isCompleteReplacement(parsedPatch)) {
       parts.push(fence(patch));
+      usableBlockCount += 1;
       continue;
     }
 
@@ -82,9 +86,11 @@ export function resolveOpenUiResponseDetailed(
       diagnostics.push({
         blockKey,
         code: 'invalid-program',
-        message: `UI segment ${blockKey} contains no valid openui-lang statements; keeping the original segment`,
+        message: `UI segment ${blockKey} contains no valid openui-lang statements; preserving previous valid UI segment`,
       });
-      parts.push(fence(patch));
+      parts.push(fence(base.trim()));
+      usableBlockCount += 1;
+      hasPatched = true;
       continue;
     }
 
@@ -97,7 +103,9 @@ export function resolveOpenUiResponseDetailed(
         code: 'merge-failed',
         message: errorText(error),
       });
-      parts.push(fence(patch));
+      parts.push(fence(base.trim()));
+      usableBlockCount += 1;
+      hasPatched = true;
       continue;
     }
 
@@ -105,20 +113,26 @@ export function resolveOpenUiResponseDetailed(
       diagnostics.push({
         blockKey,
         code: 'invalid-program',
-        message: `merged program for ${blockKey} does not parse; keeping the original segment`,
+        message: `merged program for ${blockKey} does not parse; preserving previous valid UI segment`,
       });
-      parts.push(fence(patch));
+      parts.push(fence(base.trim()));
+      usableBlockCount += 1;
+      hasPatched = true;
       continue;
     }
     parts.push(fence(merged));
+    usableBlockCount += 1;
+    hasPatched = true;
   }
 
-  for (const [blockKey, program] of baseline) {
-    if (covered.has(blockKey)) continue;
-    parts.push(fence(program.trim()));
+  if (hasPatched) {
+    for (const [blockKey, program] of baseline) {
+      if (covered.has(blockKey)) continue;
+      parts.push(fence(program.trim()));
+    }
   }
 
-  return { text: joinParts(parts), diagnostics };
+  return { text: joinParts(parts), diagnostics, usable: usableBlockCount > 0 };
 }
 
 function joinParts(parts: string[]): string {
