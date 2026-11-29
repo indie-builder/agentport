@@ -2,7 +2,6 @@ import { z } from 'zod';
 import { outputPathSchema } from './outputs.js';
 
 export const runFeedbackDecisionSchema = z.enum(['accepted', 'rejected']);
-
 export type RunFeedbackDecision = z.infer<typeof runFeedbackDecisionSchema>;
 
 export const runFeedbackSchema = z.object({
@@ -20,15 +19,13 @@ export const runFeedbackSchema = z.object({
   createdBy: z.string(),
   createdAt: z.iso.datetime(),
 });
-
 export type RunFeedback = z.infer<typeof runFeedbackSchema>;
 
 export const runFeedbackListSchema = z.object({ items: z.array(runFeedbackSchema) });
-
 export type RunFeedbackList = z.infer<typeof runFeedbackListSchema>;
 
 export const submitRunFeedbackSchema = z
-  .object({
+  .strictObject({
     decision: runFeedbackDecisionSchema,
     rating: z
       .number({ error: '评分必须是数字' })
@@ -57,7 +54,6 @@ export const submitRunFeedbackSchema = z
       .optional(),
     outputPath: outputPathSchema.nullable().optional(),
   })
-  .strict()
   .refine((value) => value.decision !== 'rejected' || value.reason.length > 0, {
     message: '拒绝成果时必须填写原因',
     path: ['reason'],
@@ -66,5 +62,4 @@ export const submitRunFeedbackSchema = z
     message: '消息锚点与成果路径不能同时指定',
     path: ['outputPath'],
   });
-
 export type SubmitRunFeedback = z.infer<typeof submitRunFeedbackSchema>;

@@ -4,11 +4,13 @@ import {
   type MemoryContentSnapshot,
   type MemoryReviewTarget,
 } from '@agentport/shared';
-import { and, desc, eq, or, type SQL, sql } from 'drizzle-orm';
+import { desc, eq, or, type SQL, sql } from 'drizzle-orm';
 import type { Database, DbHandle } from '../client.js';
 import { newId } from '../id.js';
 import { memoryChanges } from '../schema.js';
-import { type CursorPage, keysetPage } from './pagination.js';
+import { deleteById, getById, getOneWhere, insertOne } from './crud.js';
+import { type CursorPage, keysetQueryPage } from './pagination.js';
+import { when, whereAll } from './query-helpers.js';
 
 export type MemoryChangeRow = typeof memoryChanges.$inferSelect;
 
@@ -28,45 +30,34 @@ export async function insert(
   input: InsertMemoryChangeInput,
 ): Promise<MemoryChangeRow> {
   const { id = newId('memoryChange'), ...values } = input;
-  const [row] = await db
+  const rows = await db
     .insert(memoryChanges)
     .values({ id, ...values, state: 'applied' })
     .returning();
-  if (!row) throw new Error('memory change insert returned no row');
-  return row;
+  return insertOne(rows, 'memory change');
 }
 
-export async function find(db: Database, id: string): Promise<MemoryChangeRow | null> {
-  const [row] = await db.select().from(memoryChanges).where(eq(memoryChanges.id, id)).limit(1);
-  return row ?? null;
+export function find(db: Database, id: string): Promise<MemoryChangeRow | null> {
+  return getById(db, memoryChanges, id);
 }
 
-export async function remove(db: Database, id: string): Promise<boolean> {
-  const rows = await db
-    .delete(memoryChanges)
-    .where(eq(memoryChanges.id, id))
-    .returning({ id: memoryChanges.id });
-  return rows.length > 0;
+export function remove(db: Database, id: string): Promise<boolean> {
+  return deleteById(db, memoryChanges, id);
 }
 
-export async function findByReverses(
+export function findByReverses(
   db: Database,
   reversesChangeId: string,
 ): Promise<MemoryChangeRow | null> {
-  const [row] = await db
-    .select()
-    .from(memoryChanges)
-    .where(eq(memoryChanges.reversesChangeId, reversesChangeId))
-    .limit(1);
-  return row ?? null;
+  return getOneWhere(db, memoryChanges, eq(memoryChanges.reversesChangeId, reversesChangeId));
 }
 
-export async function listPersonalByUser(
+export function listPersonalByUser(
   db: Database,
   businessId: string,
   options: { cursor?: string; limit: number },
 ): Promise<CursorPage<MemoryChangeRow> | null> {
-  return keysetPage(db, {
+  return keysetQueryPage(db, {
     table: memoryChanges,
     cursor: options.cursor,
     limit: options.limit,
@@ -74,7 +65,6 @@ export async function listPersonalByUser(
       eq(memoryChanges.businessId, businessId),
       sql`${memoryChanges.target}->>'kind' = 'personal'`,
     ],
-    load: ({ where, limit }) => memoryChangeRows(db, where, limit),
   });
 }
 
@@ -90,57 +80,45 @@ export interface ListMemoryChangesOptions extends MemoryChangeFilterOptions {
   limit: number;
 }
 
-function changeFilters(options: MemoryChangeFilterOptions): SQL[] {
-  const filters: SQL[] = [
+function changeFilters(options: MemoryChangeFilterOptions): (SQL | undefined)[] {
+  return [
     eq(memoryChanges.agentId, options.agentId),
     sql`${memoryChanges.target}->>'kind' = ${options.kind}`,
+    when(options.slug !== undefined, () => sql`${memoryChanges.target}->>'slug' = ${options.slug}`),
+    when(options.name !== undefined, () => {
+      const ownTarget = sql`${memoryChanges.target}->>'name' = ${options.name}`;
+      return options.includeIndexChanges
+        ? or(
+            ownTarget,
+            sql`${memoryChanges.before}->'index' IS DISTINCT FROM ${memoryChanges.after}->'index'`,
+          )
+        : ownTarget;
+    }),
   ];
-  if (options.slug !== undefined) {
-    filters.push(sql`${memoryChanges.target}->>'slug' = ${options.slug}`);
-  }
-  if (options.name !== undefined) {
-    const ownTarget = sql`${memoryChanges.target}->>'name' = ${options.name}`;
-    if (options.includeIndexChanges) {
-      filters.push(
-        or(
-          ownTarget,
-          sql`${memoryChanges.before}->'index' IS DISTINCT FROM ${memoryChanges.after}->'index'`,
-        ) as SQL,
-      );
-    } else {
-      filters.push(ownTarget);
-    }
-  }
-  return filters;
 }
 
-export async function listFiltered(
+export function listFiltered(
   db: Database,
   options: ListMemoryChangesOptions,
 ): Promise<MemoryChangeRow[]> {
-  return memoryChangeRows(db, and(...changeFilters(options)), options.limit);
+  return db
+    .select()
+    .from(memoryChanges)
+    .where(whereAll(...changeFilters(options)))
+    .orderBy(desc(memoryChanges.createdAt), desc(memoryChanges.id))
+    .limit(options.limit);
 }
 
-export async function listFilteredPage(
+export function listFilteredPage(
   db: Database,
   options: ListMemoryChangesOptions & { cursor?: string | undefined },
 ): Promise<CursorPage<MemoryChangeRow> | null> {
-  return keysetPage(db, {
+  return keysetQueryPage(db, {
     table: memoryChanges,
     cursor: options.cursor,
     limit: options.limit,
     where: changeFilters(options),
-    load: ({ where, limit }) => memoryChangeRows(db, where, limit),
   });
-}
-
-function memoryChangeRows(db: Database, where: SQL | undefined, limit: number) {
-  return db
-    .select()
-    .from(memoryChanges)
-    .where(where)
-    .orderBy(desc(memoryChanges.createdAt), desc(memoryChanges.id))
-    .limit(limit);
 }
 
 export async function countFiltered(
@@ -150,7 +128,7 @@ export async function countFiltered(
   const [row] = await db
     .select({ total: sql<number>`count(*)::int` })
     .from(memoryChanges)
-    .where(and(...changeFilters(options)));
+    .where(whereAll(...changeFilters(options)));
   return row?.total ?? 0;
 }
 

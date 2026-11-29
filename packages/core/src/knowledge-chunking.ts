@@ -1,318 +1,89 @@
-import type { KnowledgeAudioMetadata } from '@agentport/shared';
+import {
+  emptyHeading,
+  fenceCloser,
+  fenceStartMarker,
+  isFenceStart,
+  isTableBlock,
+  isTableDelimiterLine,
+  KnowledgeParseError,
+  lineAtOffset,
+  markdownBlocks,
+  type PageRange,
+  type ParsedBlock,
+  type ParsedDocument,
+  type ParsedImage,
+  splitLines,
+} from './knowledge-markdown.js';
 
-export type ParsedBlock = {
-  content: string;
-  heading: string;
-  locator: Record<string, unknown>;
+export {
+  emptyHeading,
+  fenceCloser,
+  fenceStartMarker,
+  isFenceStart,
+  isTableBlock,
+  isTableDelimiterLine,
+  KnowledgeParseError,
+  lineAtOffset,
+  markdownBlocks,
+  type PageRange,
+  type ParsedBlock,
+  type ParsedDocument,
+  type ParsedImage,
+  splitLines,
 };
 
-export type ParsedImage = {
-  name: string;
-  data: Uint8Array;
-  mimeType: string;
-  page: number;
-};
+const isAtomicBlock = (content: string): boolean => isTableBlock(content) || isFenceStart(content);
 
-export type PageRange = { page: number; startOffset: number; endOffset: number };
+const numericValues = (blocks: ParsedBlock[], key: string): number[] =>
+  blocks.map((block) => block.locator[key]).filter((v): v is number => typeof v === 'number');
 
-export type ParsedDocument = {
-  markdown: string;
-  blocks: ParsedBlock[];
-  images: ParsedImage[];
-  pageMap: PageRange[];
-  audio?: KnowledgeAudioMetadata;
-};
-
-export type ParseErrorCode =
-  | 'invalid_input'
-  | 'parser_unavailable'
-  | 'upstream_http'
-  | 'redirect'
-  | 'invalid_response'
-  | 'partial_success'
-  | 'upstream_failure'
-  | 'unsupported'
-  | 'aborted';
-
-export class KnowledgeParseError extends Error {
-  readonly code: ParseErrorCode;
-
-  constructor(code: ParseErrorCode, message: string) {
-    super(message);
-    this.name = 'KnowledgeParseError';
-    this.code = code;
-  }
-}
-
-export function emptyHeading(heading: string[]): string {
-  return heading.filter((part) => part !== '').join(' > ');
-}
-
-const FENCE = /^\s*(`{3,}|~{3,})/;
-const TABLE_DELIMITER = /^\s*\|?\s*:?-+:?\s*(?:\|\s*:?-+:?\s*)*\|?\s*$/;
-const SETEXT = /^ {0,3}(=+|-+)\s*$/;
-
-export function isFenceStart(value: string): boolean {
-  return FENCE.test(value);
-}
-
-export function fenceStartMarker(line: string): string | null {
-  return FENCE.exec(line)?.[1] ?? null;
-}
-
-export function fenceCloser(marker: string): RegExp {
-  const char = marker[0] ?? '`';
-  return new RegExp(`^\\s*${char}{${marker.length},}\\s*$`);
-}
-
-export function isTableDelimiterLine(line: string): boolean {
-  return line.includes('|') && TABLE_DELIMITER.test(line);
-}
-
-export function isTableBlock(content: string): boolean {
-  if (isFenceStart(content)) return false;
-  return content.split('\n').some(isTableDelimiterLine);
-}
-
-function isAtomicBlock(content: string): boolean {
-  return isTableBlock(content) || isFenceStart(content);
-}
-
-export function splitLines(markdown: string): { lines: string[]; offsets: number[] } {
-  const lines: string[] = [];
-  const offsets: number[] = [];
-  let start = 0;
-  for (let index = 0; index <= markdown.length; index += 1) {
-    const char = markdown[index];
-    if (index === markdown.length || char === '\n' || char === '\r') {
-      lines.push(markdown.slice(start, index));
-      offsets.push(start);
-      if (char === '\r' && markdown[index + 1] === '\n') index += 1;
-      start = index + 1;
-    }
-  }
-  return { lines, offsets };
-}
-
-export function lineAtOffset(lineStarts: number[], offset: number): number {
-  let low = 0;
-  let high = lineStarts.length - 1;
-  while (low < high) {
-    const middle = Math.ceil((low + high) / 2);
-    if ((lineStarts[middle] ?? 0) <= offset) low = middle;
-    else high = middle - 1;
-  }
-  return low + 1;
-}
-
-export function markdownBlocks(
-  markdown: string,
-  locator: (line: number, offset?: number, endOffset?: number) => Record<string, unknown>,
-): ParsedBlock[] {
-  const { lines, offsets } = splitLines(markdown);
-  const blocks: ParsedBlock[] = [];
-  const headings: string[] = [];
-  let pending: Array<{
-    level: number;
-    title: string;
-    line: number;
-    startOffset: number;
-    endOffset: number;
-  }> = [];
-  let paragraph: string[] = [];
-  let paragraphIndex = 0;
-  let paragraphEnd = 0;
-
-  const contentStart = (lineIndex: number) => {
-    const line = lines[lineIndex] ?? '';
-    return (offsets[lineIndex] ?? 0) + line.length - line.trimStart().length;
-  };
-  const contentEnd = (lineIndex: number) => {
-    const line = lines[lineIndex] ?? '';
-    return (offsets[lineIndex] ?? 0) + line.trimEnd().length;
-  };
-
-  const flush = () => {
-    if (paragraph.length === 0) return;
-    blocks.push({
-      content: paragraph.join('\n').trim(),
-      heading: emptyHeading(headings),
-      locator: locator(paragraphIndex + 1, contentStart(paragraphIndex), contentEnd(paragraphEnd)),
-    });
-    paragraph = [];
-  };
-
-  const setHeading = (level: number, title: string) => {
-    headings.length = Math.min(headings.length, level - 1);
-    headings[level - 1] = title;
-  };
-
-  const commitPending = () => {
-    for (const entry of pending) setHeading(entry.level, entry.title);
-    pending = [];
-  };
-
-  const flushPending = (level: number) => {
-    if (!pending.some((entry) => entry.level >= level)) return;
-    for (const entry of pending) {
-      setHeading(entry.level, entry.title);
-      blocks.push({
-        content: entry.title,
-        heading: emptyHeading(headings),
-        locator: locator(entry.line + 1, entry.startOffset, entry.endOffset),
-      });
-    }
-    pending = [];
-  };
-
-  const pushHeading = (level: number, title: string, line: number, startOffset: number) => {
-    flushPending(level);
-    pending.push({ level, title, line, startOffset, endOffset: startOffset + title.length });
-  };
-
-  let index = 0;
-  while (index < lines.length) {
-    const line = lines[index] ?? '';
-    const fence = FENCE.exec(line);
-    if (fence) {
-      commitPending();
-      flush();
-      const marker = fence[1] ?? '```';
-      const closer = fenceCloser(marker);
-      const start = index;
-      index += 1;
-      while (index < lines.length && !closer.test(lines[index] ?? '')) index += 1;
-      if (index < lines.length) index += 1;
-      blocks.push({
-        content: lines.slice(start, index).join('\n').trim(),
-        heading: emptyHeading(headings),
-        locator: locator(start + 1, contentStart(start), contentEnd(index - 1)),
-      });
-      continue;
-    }
-    if (line.includes('|') && isTableDelimiterLine(lines[index + 1] ?? '')) {
-      commitPending();
-      flush();
-      const start = index;
-      index += 1;
-      while (index < lines.length) {
-        const row = lines[index] ?? '';
-        if (row.trim() === '' || !row.includes('|')) break;
-        index += 1;
-      }
-      blocks.push({
-        content: lines.slice(start, index).join('\n').trim(),
-        heading: emptyHeading(headings),
-        locator: locator(start + 1, contentStart(start), contentEnd(index - 1)),
-      });
-      continue;
-    }
-    const heading = /^(#{1,6})\s+(.+?)(?:\s+#+)?\s*$/.exec(line);
-    if (heading) {
-      flush();
-      const title = (heading[2] ?? '').trim();
-      const titleAt = line.indexOf(title);
-      pushHeading(
-        (heading[1] ?? '#').length,
-        title,
-        index,
-        titleAt === -1 ? contentStart(index) : (offsets[index] ?? 0) + titleAt,
-      );
-      index += 1;
-      continue;
-    }
-    const setext = SETEXT.exec(line);
-    if (setext && paragraph.length === 1) {
-      pushHeading(
-        setext[1]?.startsWith('=') ? 1 : 2,
-        (paragraph[0] ?? '').trim(),
-        paragraphIndex,
-        contentStart(paragraphIndex),
-      );
-      paragraph = [];
-      index += 1;
-      continue;
-    }
-    if (line.trim() === '') {
-      flush();
-      index += 1;
-      continue;
-    }
-    if (paragraph.length > 0 || !SETEXT.test(lines[index + 1] ?? '')) commitPending();
-    if (paragraph.length === 0) paragraphIndex = index;
-    paragraphEnd = index;
-    paragraph.push(line);
-    index += 1;
-  }
-  flushPending(1);
-  flush();
-  return blocks;
+function mergeRange(
+  blocks: ParsedBlock[],
+  fromKey: string,
+  toKey: string,
+): [number, number] | null {
+  const froms = numericValues(blocks, fromKey);
+  const tos = numericValues(blocks, toKey);
+  return froms.length === blocks.length && tos.length === blocks.length && froms.length > 0
+    ? [Math.min(...froms), Math.max(...tos)]
+    : null;
 }
 
 function mergeLocators(blocks: ParsedBlock[]): Record<string, unknown> {
-  const pages = blocks
-    .map((block) => block.locator.page)
-    .filter((page): page is number => typeof page === 'number');
   const locator: Record<string, unknown> = {};
+  const pages = numericValues(blocks, 'page');
   if (pages.length > 0) {
     const page = Math.min(...pages);
     const pageTo = Math.max(...pages);
     locator.page = page;
     if (pageTo > page) locator.pageTo = pageTo;
   }
-  const located = blocks.every(
-    (block) =>
-      typeof block.locator.startOffset === 'number' && typeof block.locator.endOffset === 'number',
-  );
-  const lines = located
-    ? blocks
-        .map((block) => block.locator.line)
-        .filter((line): line is number => typeof line === 'number')
-    : [];
-  if (lines.length > 0) locator.line = Math.min(...lines);
-  const starts = blocks
-    .map((block) => block.locator.startOffset)
-    .filter((offset): offset is number => typeof offset === 'number');
-  const ends = blocks
-    .map((block) => block.locator.endOffset)
-    .filter((offset): offset is number => typeof offset === 'number');
-  if (located && starts.length > 0) locator.startOffset = Math.min(...starts);
-  if (located && ends.length > 0) locator.endOffset = Math.max(...ends);
-  const timed = blocks.every(
-    (block) =>
-      typeof block.locator.timeFromMs === 'number' && typeof block.locator.timeToMs === 'number',
-  );
-  if (timed) {
-    locator.timeFromMs = Math.min(...blocks.map((block) => block.locator.timeFromMs as number));
-    locator.timeToMs = Math.max(...blocks.map((block) => block.locator.timeToMs as number));
+  const offsets = mergeRange(blocks, 'startOffset', 'endOffset');
+  if (offsets) {
+    const lines = numericValues(blocks, 'line');
+    if (lines.length > 0) locator.line = Math.min(...lines);
+    [locator.startOffset, locator.endOffset] = offsets;
   }
+  const times = mergeRange(blocks, 'timeFromMs', 'timeToMs');
+  if (times) [locator.timeFromMs, locator.timeToMs] = times;
   const only = blocks.length === 1 ? blocks[0]?.locator : undefined;
   if (typeof only?.ref === 'string') locator.ref = only.ref;
   if (only?.bbox !== undefined) locator.bbox = only.bbox;
-  if (Object.keys(locator).length === 0) return { page: 'unknown' };
-  return locator;
+  return Object.keys(locator).length === 0 ? { page: 'unknown' } : locator;
 }
 
-function mapContentOffsets(
-  markdown: string,
-  start: number,
-  end: number,
-  content: string,
-): { starts: number[]; ends: number[] } | null {
+function mapContentOffsets(markdown: string, start: number, end: number, content: string) {
   if (start < 0 || end > markdown.length || end < start) return null;
   const starts = new Array<number>(content.length);
   const ends = new Array<number>(content.length);
-  let at = start;
-  for (let index = 0; index < content.length; index += 1) {
+  for (let index = 0, at = start; index < content.length; index += 1) {
     const before = at;
     if (content[index] === '\n') {
       if (markdown[at] === '\r' && markdown[at + 1] === '\n') at += 2;
       else if (markdown[at] === '\r' || markdown[at] === '\n') at += 1;
       else return null;
-    } else {
-      if (markdown[at] !== content[index]) return null;
-      at += 1;
-    }
+    } else if (markdown[at] === content[index]) at += 1;
+    else return null;
     if (at > end) return null;
     starts[index] = before;
     ends[index] = at;
@@ -320,87 +91,69 @@ function mapContentOffsets(
   return { starts, ends };
 }
 
-const isHighSurrogate = (code: number): boolean => code >= 0xd800 && code <= 0xdbff;
-const isLowSurrogate = (code: number): boolean => code >= 0xdc00 && code <= 0xdfff;
-
-function codePointBoundary(text: string, index: number): number {
-  return index > 0 &&
-    index < text.length &&
-    isLowSurrogate(text.charCodeAt(index)) &&
-    isHighSurrogate(text.charCodeAt(index - 1))
-    ? index - 1
-    : index;
-}
-
-function codePointLength(text: string, index: number): number {
-  return isHighSurrogate(text.charCodeAt(index)) && isLowSurrogate(text.charCodeAt(index + 1))
-    ? 2
-    : 1;
-}
-
-function withoutTextRange(block: ParsedBlock): ParsedBlock {
-  const locator = { ...block.locator };
-  delete locator.startOffset;
-  delete locator.endOffset;
-  delete locator.line;
-  delete locator.charStart;
-  delete locator.charEnd;
-  return { ...block, locator };
-}
+const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff;
+const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff;
+const codePointBoundary = (t: string, i: number) =>
+  i > 0 && i < t.length && isLow(t.charCodeAt(i)) && isHigh(t.charCodeAt(i - 1)) ? i - 1 : i;
+const codePointLength = (t: string, i: number) =>
+  isHigh(t.charCodeAt(i)) && isLow(t.charCodeAt(i + 1)) ? 2 : 1;
 
 function splitFramedLines(
   block: ParsedBlock,
   maxChars: number,
-  frame: { head: string[]; tail: string[]; body: string[] },
-): ParsedBlock[] {
+  head: string[],
+  tail: string[],
+  body: string[],
+) {
+  const {
+    startOffset: _s,
+    endOffset: _e,
+    line: _l,
+    charStart: _cs,
+    charEnd: _ce,
+    ...cleanLocator
+  } = block.locator;
+  const frameSize = [...head, ...tail].join('\n').length;
   const parts: ParsedBlock[] = [];
   let current: string[] = [];
-  let size = [...frame.head, ...frame.tail].join('\n').length;
+  let size = frameSize;
   const flush = () => {
     if (current.length === 0) return;
-    parts.push(
-      withoutTextRange({
-        ...block,
-        content: [...frame.head, ...current, ...frame.tail].join('\n'),
-      }),
-    );
+    parts.push({
+      ...block,
+      locator: { ...cleanLocator },
+      content: [...head, ...current, ...tail].join('\n'),
+    });
     current = [];
-    size = [...frame.head, ...frame.tail].join('\n').length;
+    size = frameSize;
   };
-  for (const line of frame.body) {
+  for (const line of body) {
     if (current.length > 0 && size + line.length + 1 > maxChars) flush();
     current.push(line);
     size += line.length + 1;
   }
   flush();
-  if (parts.length === 0) return [block];
-  return parts;
-}
-
-function splitTable(block: ParsedBlock, maxChars: number): ParsedBlock[] {
-  const lines = block.content.split('\n');
-  const separator = lines[1] !== undefined && isTableDelimiterLine(lines[1]) ? lines[1] : null;
-  const header = separator ? [lines[0] ?? '', separator] : [];
-  const head = header.length > 0 ? lines.slice(0, 2) : [lines[0] ?? ''];
-  const rows = lines.slice(head.length);
-  return splitFramedLines(block, maxChars, { head, tail: [], body: rows });
-}
-
-function splitFence(block: ParsedBlock, maxChars: number): ParsedBlock[] {
-  const lines = block.content.split('\n');
-  const opener = lines[0] ?? '';
-  const marker = fenceStartMarker(opener) ?? '```';
-  const isClosed = lines.length > 1 && fenceCloser(marker).test(lines.at(-1) ?? '');
-  const body = isClosed ? lines.slice(1, -1) : lines.slice(1);
-  const tail = [isClosed ? (lines.at(-1) ?? '') : marker];
-  return splitFramedLines(block, maxChars, { head: [opener], tail, body });
+  return parts.length === 0 ? [block] : parts;
 }
 
 function clampChunk(block: ParsedBlock, maxChars: number): ParsedBlock[] {
   if (block.content.length <= maxChars) return [block];
-  if (isTableBlock(block.content)) return splitTable(block, maxChars);
-  if (isFenceStart(block.content)) return splitFence(block, maxChars);
-  return [block];
+  const lines = block.content.split('\n');
+  if (isTableBlock(block.content)) {
+    const headCount = lines[1] !== undefined && isTableDelimiterLine(lines[1]) ? 2 : 1;
+    return splitFramedLines(block, maxChars, lines.slice(0, headCount), [], lines.slice(headCount));
+  }
+  if (!isFenceStart(block.content)) return [block];
+  const opener = lines[0] ?? '';
+  const marker = fenceStartMarker(opener) ?? '```';
+  const closed = lines.length > 1 && fenceCloser(marker).test(lines.at(-1) ?? '');
+  return splitFramedLines(
+    block,
+    maxChars,
+    [opener],
+    [closed ? (lines.at(-1) ?? '') : marker],
+    closed ? lines.slice(1, -1) : lines.slice(1),
+  );
 }
 
 export function chunkBlocks(
@@ -410,21 +163,17 @@ export function chunkBlocks(
 ): Array<{ content: string; heading: string; locator: Record<string, unknown> }> {
   const maxChars = Math.max(200, options.chunkSize);
   const overlap = Math.max(0, Math.min(options.chunkOverlap, maxChars - 1));
-  const rows = blocks.flatMap((block) => clampChunk(block, maxChars));
-
   const groups: ParsedBlock[][] = [];
   let atomicGroup = false;
-  for (const block of rows) {
+  for (const block of blocks.flatMap((item) => clampChunk(item, maxChars))) {
     const atomic = isAtomicBlock(block.content);
     const last = groups.at(-1);
-    if (!atomic && last && !atomicGroup) {
-      last.push(block);
-      continue;
+    if (!atomic && last && !atomicGroup) last.push(block);
+    else {
+      groups.push([block]);
+      atomicGroup = atomic;
     }
-    groups.push([block]);
-    atomicGroup = atomic;
   }
-
   return groups.flatMap((group) =>
     chunkDocument(
       { markdown, blocks: group, images: [], pageMap: [] },
@@ -452,48 +201,15 @@ export function chunkDocument(
   const chunks: Array<{ content: string; heading: string; locator: Record<string, unknown> }> = [];
   let pending: ParsedBlock[] = [];
   let pendingSize = 0;
-
   const flush = () => {
     if (pending.length === 0) return;
     chunks.push({
-      content: pending.map((block) => block.content).join('\n\n'),
+      content: pending.map((b) => b.content).join('\n\n'),
       heading: pending[0]?.heading ?? '',
       locator: mergeLocators(pending),
     });
     pending = [];
     pendingSize = 0;
-  };
-
-  const splitLong = (block: ParsedBlock) => {
-    const { content, heading, locator } = block;
-    const sourceStart = locator.startOffset;
-    const sourceEnd = locator.endOffset;
-    const mapped =
-      typeof sourceStart === 'number' && typeof sourceEnd === 'number'
-        ? mapContentOffsets(parsed.markdown, sourceStart, sourceEnd, content)
-        : null;
-    const lineStarts = mapped ? splitLines(parsed.markdown).offsets : [];
-    let start = 0;
-    while (start < content.length) {
-      let end = Math.min(start + chunkSize, content.length);
-      end = codePointBoundary(content, end);
-      if (end <= start) end = start + codePointLength(content, start);
-      const chunkLocator: Record<string, unknown> = { ...locator, charStart: start, charEnd: end };
-      if (mapped) {
-        const chunkStart = mapped.starts[start] ?? (sourceStart as number);
-        chunkLocator.startOffset = chunkStart;
-        chunkLocator.endOffset = mapped.ends[end - 1] ?? chunkStart;
-        chunkLocator.line = lineAtOffset(lineStarts, chunkStart);
-      } else if (typeof sourceStart === 'number' || typeof sourceEnd === 'number') {
-        delete chunkLocator.startOffset;
-        delete chunkLocator.endOffset;
-        delete chunkLocator.line;
-      }
-      chunks.push({ content: content.slice(start, end), heading, locator: chunkLocator });
-      if (end === content.length) break;
-      const next = codePointBoundary(content, end - chunkOverlap);
-      start = next > start ? next : start + codePointLength(content, start);
-    }
   };
 
   for (const block of parsed.blocks) {
@@ -502,13 +218,43 @@ export function chunkDocument(
       flush();
       if (isAtomicBlock(block.content)) {
         chunks.push({ content: block.content, heading: block.heading, locator: block.locator });
-      } else {
-        splitLong(block);
+        continue;
+      }
+      const { content, heading, locator } = block;
+      const sourceStart = locator.startOffset;
+      const sourceEnd = locator.endOffset;
+      const mapped =
+        typeof sourceStart === 'number' && typeof sourceEnd === 'number'
+          ? mapContentOffsets(parsed.markdown, sourceStart, sourceEnd, content)
+          : null;
+      const lineStarts = mapped ? splitLines(parsed.markdown).offsets : [];
+      for (let start = 0; start < content.length; ) {
+        let end = codePointBoundary(content, Math.min(start + chunkSize, content.length));
+        if (end <= start) end = start + codePointLength(content, start);
+        const { startOffset: _s, endOffset: _e, line: _l, ...baseLocator } = locator;
+        const chunkLocator: Record<string, unknown> =
+          mapped && typeof sourceStart === 'number'
+            ? {
+                ...baseLocator,
+                charStart: start,
+                charEnd: end,
+                startOffset: mapped.starts[start] ?? sourceStart,
+                endOffset: mapped.ends[end - 1] ?? mapped.starts[start] ?? sourceStart,
+                line: lineAtOffset(lineStarts, mapped.starts[start] ?? sourceStart),
+              }
+            : { ...baseLocator, charStart: start, charEnd: end };
+        chunks.push({ content: content.slice(start, end), heading, locator: chunkLocator });
+        if (end === content.length) break;
+        const next = codePointBoundary(content, end - chunkOverlap);
+        start = next > start ? next : start + codePointLength(content, start);
       }
       continue;
     }
-    if (pending.length > 0 && pending[0]?.heading !== block.heading) flush();
-    if (pending.length > 0 && pendingSize + block.content.length + 2 > chunkSize) flush();
+    if (
+      pending.length > 0 &&
+      (pending[0]?.heading !== block.heading || pendingSize + block.content.length + 2 > chunkSize)
+    )
+      flush();
     pending.push(block);
     pendingSize += block.content.length + (pending.length > 1 ? 2 : 0);
   }

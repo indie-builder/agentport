@@ -1,15 +1,24 @@
-import { AppError, fail, type SkillProvenance } from '@agentport/core';
+import { fail, type SkillProvenance } from '@agentport/core';
 import { findSkillResourcePathConflict, type ResourceAccessFilter } from '@agentport/shared';
-import { and, asc, count, eq, inArray, type SQL } from 'drizzle-orm';
+import { and, asc, count, eq, getTableColumns, inArray } from 'drizzle-orm';
+import type { PgUpdateSetSource } from 'drizzle-orm/pg-core';
 import type { Database } from '../client.js';
 import { newId } from '../id.js';
 import { agentSkills, skillFiles, skills } from '../schema.js';
 import { resourceScopeWhere } from './access.js';
-import { notStale, touchUpdatedAt } from './freshness.js';
+import {
+  deleteById,
+  firstOrNull,
+  getById,
+  getOneWhere,
+  insertOne,
+  updateWithStaleCheck,
+} from './crud.js';
+import { touchUpdatedAt } from './freshness.js';
 import { type CursorPage, keysetPage } from './pagination.js';
+import { defined, definedPatch, eqIf } from './query-helpers.js';
 
 export type SkillRow = typeof skills.$inferSelect;
-
 export type SkillWithAgentCount = SkillRow & { agentCount: number };
 
 export function toSkillDefinition(
@@ -23,9 +32,11 @@ export function toSkillDefinition(
     name: row.name,
     description: row.description,
     body: row.body,
-    ...(row.license === null ? {} : { license: row.license }),
-    ...(row.compatibility === null ? {} : { compatibility: row.compatibility }),
-    ...(Object.keys(row.metadata).length === 0 ? {} : { metadata: row.metadata }),
+    ...definedPatch({
+      license: row.license ?? undefined,
+      compatibility: row.compatibility ?? undefined,
+      metadata: Object.keys(row.metadata).length === 0 ? undefined : row.metadata,
+    }),
   };
 }
 
@@ -42,7 +53,7 @@ export interface SkillWrite {
   status?: SkillRow['status'];
 }
 
-export async function listSkills(
+export function listSkills(
   db: Database,
   options: {
     access?: ResourceAccessFilter | undefined;
@@ -51,40 +62,24 @@ export async function listSkills(
     cursor?: string | undefined;
   },
 ): Promise<CursorPage<SkillWithAgentCount> | null> {
-  const page = await keysetPage(db, {
+  return keysetPage(db, {
     table: skills,
     column: skills.name,
     direction: 'asc',
     limit: options.limit,
     cursor: options.cursor,
-    valueCursor: (row: { cursorValue: string }) => row.cursorValue,
     cursorKind: 'text',
+    stripCursorValue: true,
     where: [
-      options.access === undefined
-        ? undefined
-        : resourceScopeWhere(options.access, skills.id, skills.ownerBusinessId),
-      options.status === undefined ? undefined : eq(skills.status, options.status),
+      defined(options.access, (access) =>
+        resourceScopeWhere(access, skills.id, skills.ownerBusinessId),
+      ),
+      eqIf(skills.status, options.status),
     ],
-    load: ({ where, limit }: { where: SQL | undefined; limit: number }) =>
+    load: ({ where, limit }) =>
       db
         .select({
-          id: skills.id,
-          slug: skills.slug,
-          name: skills.name,
-          description: skills.description,
-          body: skills.body,
-          license: skills.license,
-          compatibility: skills.compatibility,
-          metadata: skills.metadata,
-          sourceId: skills.sourceId,
-          ownerBusinessId: skills.ownerBusinessId,
-          status: skills.status,
-          submittedAt: skills.submittedAt,
-          reviewedAt: skills.reviewedAt,
-          reviewedBy: skills.reviewedBy,
-          reviewNote: skills.reviewNote,
-          createdAt: skills.createdAt,
-          updatedAt: skills.updatedAt,
+          ...getTableColumns(skills),
           cursorValue: skills.name,
           agentCount: count(agentSkills.agentId),
         })
@@ -95,30 +90,24 @@ export async function listSkills(
         .orderBy(asc(skills.name), asc(skills.id))
         .limit(limit),
   });
-  if (page === null) return null;
-  return {
-    items: page.items.map(({ cursorValue, ...row }) => row),
-    nextCursor: page.nextCursor,
-  };
 }
 
-export async function getSkill(db: Database, id: string): Promise<SkillRow | null> {
-  const [row] = await db.select().from(skills).where(eq(skills.id, id)).limit(1);
-  return row ?? null;
+export function getSkill(db: Database, id: string): Promise<SkillRow | null> {
+  return getById(db, skills, id);
 }
 
-export async function getSkillBySourceId(db: Database, sourceId: string): Promise<SkillRow | null> {
-  const [row] = await db.select().from(skills).where(eq(skills.sourceId, sourceId)).limit(1);
-  return row ?? null;
+export function getSkillBySourceId(db: Database, sourceId: string): Promise<SkillRow | null> {
+  return getOneWhere(db, skills, eq(skills.sourceId, sourceId));
 }
 
 export async function createSkill(db: Database, input: SkillWrite): Promise<SkillRow> {
-  const [row] = await db
-    .insert(skills)
-    .values({ id: newId('skill'), ...input, sourceId: input.sourceId ?? null })
-    .returning();
-  if (!row) throw new Error('skill insert returned no row');
-  return row;
+  return insertOne(
+    await db
+      .insert(skills)
+      .values({ id: newId('skill'), ...input, sourceId: input.sourceId ?? null })
+      .returning(),
+    'skill',
+  );
 }
 
 export async function createSkillWithFiles(
@@ -133,11 +122,13 @@ export async function createSkillWithFiles(
     });
   }
   return db.transaction(async (tx) => {
-    const [row] = await tx
-      .insert(skills)
-      .values({ id: newId('skill'), ...input, sourceId: input.sourceId ?? null })
-      .returning();
-    if (!row) throw new Error('skill insert returned no row');
+    const row = insertOne(
+      await tx
+        .insert(skills)
+        .values({ id: newId('skill'), ...input, sourceId: input.sourceId ?? null })
+        .returning(),
+      'skill',
+    );
     if (files.length > 0) {
       await tx.insert(skillFiles).values(
         files.map((file) => ({
@@ -152,86 +143,68 @@ export async function createSkillWithFiles(
   });
 }
 
-export async function updateSkill(
+export function updateSkill(
   db: Database,
   id: string,
   patch: Partial<SkillWrite>,
   expectedUpdatedAt?: Date,
 ): Promise<SkillRow | null> {
-  const [row] = await db
-    .update(skills)
-    .set({
-      ...patch,
-      updatedAt: touchUpdatedAt(skills.updatedAt),
-    })
-    .where(
-      expectedUpdatedAt === undefined
-        ? eq(skills.id, id)
-        : and(eq(skills.id, id), notStale(skills.updatedAt, expectedUpdatedAt)),
-    )
-    .returning();
-  if (!row && expectedUpdatedAt !== undefined && (await getSkill(db, id))) {
-    throw new AppError('CONFLICT_STALE', '技能已被修改，请刷新后重试');
-  }
-  return row ?? null;
+  return updateWithStaleCheck(db, skills, {
+    where: eq(skills.id, id),
+    set: patch,
+    expectedUpdatedAt,
+    staleMessage: '技能已被修改，请刷新后重试',
+  });
 }
 
-export async function submitSkillForReview(db: Database, id: string): Promise<SkillRow | null> {
-  const [row] = await db
-    .update(skills)
-    .set({
-      status: 'pending',
-      submittedAt: new Date(),
-      reviewedAt: null,
-      reviewedBy: null,
-      reviewNote: null,
-      updatedAt: touchUpdatedAt(skills.updatedAt),
-    })
-    .where(and(eq(skills.id, id), inArray(skills.status, ['draft', 'rejected'])))
-    .returning();
-  return row ?? null;
-}
-
-export async function approveSkill(
+async function transitionSkillStatus(
   db: Database,
   id: string,
-  reviewer: string,
+  fromStatuses: readonly SkillRow['status'][],
+  set: PgUpdateSetSource<typeof skills>,
 ): Promise<SkillRow | null> {
-  const [row] = await db
-    .update(skills)
-    .set({
-      status: 'published',
-      reviewedAt: new Date(),
-      reviewedBy: reviewer,
-      reviewNote: null,
-      updatedAt: touchUpdatedAt(skills.updatedAt),
-    })
-    .where(and(eq(skills.id, id), eq(skills.status, 'pending')))
-    .returning();
-  return row ?? null;
+  return firstOrNull(
+    await db
+      .update(skills)
+      .set({ ...set, updatedAt: touchUpdatedAt(skills.updatedAt) })
+      .where(and(eq(skills.id, id), inArray(skills.status, [...fromStatuses])))
+      .returning(),
+  );
 }
 
-export async function rejectSkill(
+export function submitSkillForReview(db: Database, id: string): Promise<SkillRow | null> {
+  return transitionSkillStatus(db, id, ['draft', 'rejected'], {
+    status: 'pending',
+    submittedAt: new Date(),
+    reviewedAt: null,
+    reviewedBy: null,
+    reviewNote: null,
+  });
+}
+
+export function approveSkill(db: Database, id: string, reviewer: string): Promise<SkillRow | null> {
+  return transitionSkillStatus(db, id, ['pending'], {
+    status: 'published',
+    reviewedAt: new Date(),
+    reviewedBy: reviewer,
+    reviewNote: null,
+  });
+}
+
+export function rejectSkill(
   db: Database,
   id: string,
   reviewer: string,
   note: string,
 ): Promise<SkillRow | null> {
-  const [row] = await db
-    .update(skills)
-    .set({
-      status: 'rejected',
-      reviewedAt: new Date(),
-      reviewedBy: reviewer,
-      reviewNote: note,
-      updatedAt: touchUpdatedAt(skills.updatedAt),
-    })
-    .where(and(eq(skills.id, id), eq(skills.status, 'pending')))
-    .returning();
-  return row ?? null;
+  return transitionSkillStatus(db, id, ['pending'], {
+    status: 'rejected',
+    reviewedAt: new Date(),
+    reviewedBy: reviewer,
+    reviewNote: note,
+  });
 }
 
-export async function deleteSkill(db: Database, id: string): Promise<boolean> {
-  const rows = await db.delete(skills).where(eq(skills.id, id)).returning({ id: skills.id });
-  return rows.length > 0;
+export function deleteSkill(db: Database, id: string): Promise<boolean> {
+  return deleteById(db, skills, id);
 }

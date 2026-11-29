@@ -2,6 +2,7 @@ import { and, asc, eq } from 'drizzle-orm';
 import type { DbHandle } from '../client.js';
 import { newId } from '../id.js';
 import { agentRules } from '../schema.js';
+import { deleteWhere, insertOne } from './crud.js';
 
 export type AgentRuleRow = typeof agentRules.$inferSelect;
 
@@ -24,22 +25,23 @@ export async function upsertRule(
   agentId: string,
   input: RuleWrite,
 ): Promise<AgentRuleRow> {
-  const [row] = await db
-    .insert(agentRules)
-    .values({ id: newId('rule'), agentId, ...input })
-    .onConflictDoUpdate({
-      target: [agentRules.agentId, agentRules.slug],
-      set: { content: input.content, globs: input.globs, updatedAt: new Date() },
-    })
-    .returning();
-  if (!row) throw new Error('rule upsert returned no row');
-  return row;
+  return insertOne(
+    await db
+      .insert(agentRules)
+      .values({ id: newId('rule'), agentId, ...input })
+      .onConflictDoUpdate({
+        target: [agentRules.agentId, agentRules.slug],
+        set: { content: input.content, globs: input.globs, updatedAt: new Date() },
+      })
+      .returning(),
+    'rule upsert',
+  );
 }
 
-export async function deleteRule(db: DbHandle, agentId: string, slug: string): Promise<boolean> {
-  const rows = await db
-    .delete(agentRules)
-    .where(and(eq(agentRules.agentId, agentId), eq(agentRules.slug, slug)))
-    .returning({ slug: agentRules.slug });
-  return rows.length > 0;
+export function deleteRule(db: DbHandle, agentId: string, slug: string): Promise<boolean> {
+  return deleteWhere(
+    db,
+    agentRules,
+    and(eq(agentRules.agentId, agentId), eq(agentRules.slug, slug)),
+  );
 }

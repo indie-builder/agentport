@@ -8,10 +8,18 @@ import { maintainedAgentScopeWhere } from '../access.js';
 import { isAgentInactive } from '../agent-lifecycle.js';
 import { getAgentVersion } from '../agent-versions.js';
 import { getAgentServerIds } from '../agents.js';
-import { notStale, touchUpdatedAt } from '../freshness.js';
+import {
+  deleteById,
+  existsWhere,
+  firstOrNull,
+  getById,
+  insertOne,
+  updateWithStaleCheck,
+} from '../crud.js';
 import { assertRunBudget, getDepartmentIdForBusinessId } from '../governance.js';
 import { lockRunResources } from '../locks.js';
 import { keysetPage } from '../pagination.js';
+import { definedPatch } from '../query-helpers.js';
 import {
   consumePolicyApproval,
   linkPolicyApprovalToRun,
@@ -33,15 +41,14 @@ export interface ScheduleWrite {
 }
 
 export async function createSchedule(db: DbHandle, input: ScheduleWrite): Promise<ScheduleRow> {
-  const [row] = await db
+  const rows = await db
     .insert(agentSchedules)
     .values({ id: newId('schedule'), ...input })
     .returning();
-  if (!row) throw new Error('schedule insert returned no row');
-  return row;
+  return insertOne(rows, 'schedule');
 }
 
-export async function listSchedules(
+export function listSchedules(
   db: Database,
   input: { access: AccessFilter; cursor?: string; limit: number },
 ) {
@@ -61,41 +68,32 @@ export async function listSchedules(
   });
 }
 
-export async function getSchedule(db: DbHandle, id: string): Promise<ScheduleRow | null> {
-  const [row] = await db.select().from(agentSchedules).where(eq(agentSchedules.id, id)).limit(1);
-  return row ?? null;
+export function getSchedule(db: DbHandle, id: string): Promise<ScheduleRow | null> {
+  return getById(db, agentSchedules, id);
 }
 
-export async function updateSchedule(
+export function updateSchedule(
   db: Database,
   id: string,
   patch: Partial<Omit<ScheduleWrite, 'agentId'>>,
   expectedUpdatedAt?: string,
 ): Promise<ScheduleRow | null> {
-  const [row] = await db
-    .update(agentSchedules)
-    .set({
-      ...(patch.name === undefined ? {} : { name: patch.name }),
-      ...(patch.cron === undefined ? {} : { cron: patch.cron }),
-      ...(patch.timezone === undefined ? {} : { timezone: patch.timezone }),
-      ...(patch.missedPolicy === undefined ? {} : { missedPolicy: patch.missedPolicy }),
-      ...(patch.prompt === undefined ? {} : { prompt: patch.prompt }),
-      ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
-      updatedAt: touchUpdatedAt(agentSchedules.updatedAt),
-    })
-    .where(
-      and(
-        eq(agentSchedules.id, id),
-        ...(expectedUpdatedAt === undefined
-          ? []
-          : [notStale(agentSchedules.updatedAt, new Date(expectedUpdatedAt))]),
-      ),
-    )
-    .returning();
-  return row ?? null;
+  return updateWithStaleCheck(db, agentSchedules, {
+    where: eq(agentSchedules.id, id),
+    set: definedPatch({
+      name: patch.name,
+      cron: patch.cron,
+      timezone: patch.timezone,
+      missedPolicy: patch.missedPolicy,
+      prompt: patch.prompt,
+      enabled: patch.enabled,
+    }),
+    expectedUpdatedAt: expectedUpdatedAt === undefined ? undefined : new Date(expectedUpdatedAt),
+    staleMessage: '该定时任务已被修改，请刷新后重试',
+  });
 }
 
-export async function listSchedulesForSync(db: Database) {
+export function listSchedulesForSync(db: Database) {
   return db
     .select({
       id: agentSchedules.id,
@@ -121,7 +119,7 @@ const scheduleRunColumns = {
   costUsd: agentRuns.costUsd,
 };
 
-export async function listScheduleRuns(db: Database, scheduleId: string, limit: number) {
+export function listScheduleRuns(db: Database, scheduleId: string, limit: number) {
   return db
     .select(scheduleRunColumns)
     .from(agentRuns)
@@ -131,19 +129,16 @@ export async function listScheduleRuns(db: Database, scheduleId: string, limit: 
 }
 
 export async function getScheduleRun(db: Database, scheduleId: string, runId: string) {
-  const [row] = await db
+  const rows = await db
     .select(scheduleRunColumns)
     .from(agentRuns)
     .where(and(eq(agentRuns.scheduleId, scheduleId), eq(agentRuns.id, runId)))
     .limit(1);
-  return row ?? null;
+  return firstOrNull(rows);
 }
 
-export async function deleteSchedule(db: Database, id: string): Promise<boolean> {
-  const rows = await db.delete(agentSchedules).where(eq(agentSchedules.id, id)).returning({
-    id: agentSchedules.id,
-  });
-  return rows.length > 0;
+export function deleteSchedule(db: Database, id: string): Promise<boolean> {
+  return deleteById(db, agentSchedules, id);
 }
 
 export interface ScheduleTriggerWrite {
@@ -180,7 +175,7 @@ async function admitScheduleRun(
       .where(eq(agents.id, owner.agentId))
       .limit(1);
     const preDefinition =
-      pre?.publishedVersion === null || pre?.publishedVersion === undefined
+      pre?.publishedVersion == null
         ? null
         : ((await getAgentVersion(tx, owner.agentId, pre.publishedVersion))?.definition ?? null);
     await lockRunResources(tx, owner.agentId, preDefinition?.agent.subAgentIds);
@@ -307,20 +302,15 @@ async function admitScheduleRun(
   });
 }
 
-export async function claimScheduleTrigger(
+export function claimScheduleTrigger(
   db: Database,
   input: ScheduleTriggerWrite,
 ): Promise<ScheduleClaimResult> {
   return admitScheduleRun(db, { mode: 'trigger', ...input });
 }
 
-export async function scheduleRetryExists(db: DbHandle, previousRunId: string): Promise<boolean> {
-  const [row] = await db
-    .select({ id: agentRuns.id })
-    .from(agentRuns)
-    .where(eq(agentRuns.retryOfRunId, previousRunId))
-    .limit(1);
-  return row !== undefined;
+export function scheduleRetryExists(db: DbHandle, previousRunId: string): Promise<boolean> {
+  return existsWhere(db, agentRuns, eq(agentRuns.retryOfRunId, previousRunId));
 }
 
 export interface ScheduleRetryWrite {
@@ -333,7 +323,7 @@ export interface ScheduleRetryWrite {
   consumePolicyApprovalId?: string;
 }
 
-export async function claimScheduleRetry(
+export function claimScheduleRetry(
   db: Database,
   input: ScheduleRetryWrite,
 ): Promise<ScheduleClaimResult> {

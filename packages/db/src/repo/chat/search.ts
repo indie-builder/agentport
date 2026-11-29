@@ -3,31 +3,10 @@ import { desc, eq, isNull, type SQL, type SQLWrapper, sql } from 'drizzle-orm';
 import type { Database } from '../../client.js';
 import { agents, conversations, messages } from '../../schema.js';
 import { cursorValueSql, keysetPage } from '../pagination.js';
+import { eqIf } from '../query-helpers.js';
 import { conversationAccessWhere } from './shared.js';
 
 const SEARCH_EXCERPT_CHARS = 240;
-
-function messageTextSql(): SQL<string | null> {
-  return sql<string | null>`case
-    when jsonb_typeof(${messages.content}) = 'object'
-      and ${messages.content}->>'type' = 'text'
-      then ${messages.content}->>'text'
-    when jsonb_typeof(${messages.content}) = 'array'
-      then (
-        select string_agg(elem->>'text', E'\\n')
-        from jsonb_array_elements(${messages.content}) as elem
-        where elem->>'type' = 'text'
-      )
-  end`;
-}
-
-function normalizeWhitespaceSql(value: SQLWrapper): SQL<string> {
-  return sql<string>`regexp_replace(replace(${value}, chr(160), ' '), '\\s+', ' ', 'g')`;
-}
-
-function normalizedMessageTextSql(): SQL<string | null> {
-  return normalizeWhitespaceSql(messageTextSql());
-}
 
 export interface ConversationSearchOptions {
   q: string;
@@ -51,6 +30,26 @@ export interface ConversationSearchRow {
   match: ConversationSearchMatch | null;
 }
 
+function messageTextSql(): SQL<string | null> {
+  return sql<string | null>`case
+    when jsonb_typeof(${messages.content}) = 'object'
+      and ${messages.content}->>'type' = 'text'
+      then ${messages.content}->>'text'
+    when jsonb_typeof(${messages.content}) = 'array'
+      then (
+        select string_agg(elem->>'text', E'\\n')
+        from jsonb_array_elements(${messages.content}) as elem
+        where elem->>'type' = 'text'
+      )
+  end`;
+}
+
+function normalizeWhitespaceSql(value: SQLWrapper): SQL<string> {
+  return sql<string>`regexp_replace(replace(${value}, chr(160), ' '), '\\s+', ' ', 'g')`;
+}
+
+const normalizedMessageTextSql = () => normalizeWhitespaceSql(messageTextSql());
+
 export function searchConversations(
   db: Database,
   options: ConversationSearchOptions & { before?: never },
@@ -63,8 +62,6 @@ export async function searchConversations(
   db: Database,
   options: ConversationSearchOptions,
 ): Promise<{ items: ConversationSearchRow[]; nextBefore: string | null } | null> {
-  const agentFilter =
-    options.agentId === undefined ? undefined : eq(conversations.agentId, options.agentId);
   const needle =
     options.q === ''
       ? null
@@ -89,15 +86,15 @@ export async function searchConversations(
     cursor: options.before,
     limit: options.limit,
     column: conversations.lastMessageAt,
-    valueCursor: (row: { cursorValue: string }) => row.cursorValue,
     cursorKind: 'timestamp',
+    stripCursorValue: true,
     where: [
-      agentFilter,
+      eqIf(conversations.agentId, options.agentId),
       conversationAccessWhere(options.access),
       isNull(conversations.channelId),
       matchFilter,
     ],
-    load: ({ where, limit }: { where: SQL | undefined; limit: number }) =>
+    load: ({ where, limit }) =>
       db
         .select({
           id: conversations.id,
@@ -124,7 +121,7 @@ export async function searchConversations(
   const excerptById = new Map<string, string | null>();
   if (needle !== null && page.length > 0) {
     const text = normalizedMessageTextSql();
-    const result = await db.execute<{ conversationId: string; excerpt: string | null }>(sql`
+    const rows = await db.execute<{ conversationId: string; excerpt: string | null }>(sql`
       select distinct on (${messages.conversationId})
         ${messages.conversationId} as "conversationId",
         substr(
@@ -146,32 +143,19 @@ export async function searchConversations(
         and strpos(lower(normalized.body), ${needle}) > 0
       order by ${messages.conversationId}, ${messages.createdAt} desc, ${messages.id} desc
     `);
-    for (const row of result) {
-      excerptById.set(row.conversationId, row.excerpt);
-    }
+    for (const row of rows) excerptById.set(row.conversationId, row.excerpt);
   }
 
-  const items = page.map((row): ConversationSearchRow => {
-    let match: ConversationSearchMatch | null = null;
-    if (needle !== null) {
-      match =
-        row.matchKind === 'id'
-          ? { kind: 'id', excerpt: null }
-          : row.matchKind === 'title'
-            ? { kind: 'title', excerpt: null }
-            : { kind: 'message', excerpt: excerptById.get(row.id) ?? null };
-    }
-    return {
-      id: row.id,
-      agentId: row.agentId,
-      agentName: row.agentName,
-      title: row.title,
-      updatedAt: row.updatedAt,
-      match,
-    };
-  });
   return {
-    items,
+    items: page.map(({ matchKind, ...row }) => ({
+      ...row,
+      match:
+        needle === null
+          ? null
+          : matchKind === 'id' || matchKind === 'title'
+            ? { kind: matchKind, excerpt: null }
+            : { kind: 'message', excerpt: excerptById.get(row.id) ?? null },
+    })),
     nextBefore: result.nextCursor,
   };
 }

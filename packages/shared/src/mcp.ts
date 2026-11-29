@@ -2,6 +2,15 @@ import { z } from 'zod';
 import { HTTP_URL_ONLY_MESSAGE, URL_CREDENTIALS_MESSAGE } from './errors.js';
 import { slugSchema } from './params.js';
 import { resolvedRuntimeEnvironmentSchema } from './runtime-environment.js';
+import {
+  hasNoUrlCredentials,
+  httpMethodSchema,
+  int,
+  jsonRecord,
+  reqStr,
+  stringMap,
+  timestamps,
+} from './schema-helpers.js';
 import { hasEmbeddedCredentials, parseUrl } from './url.js';
 
 export const serverKindSchema = z.enum(['stdio', 'http', 'generated', 'knowledge', 'data_domain']);
@@ -40,7 +49,7 @@ const isStringMap = (value: unknown): value is Record<string, string> => {
   return Reflect.ownKeys(value).every((key) => {
     if (typeof key !== 'string') return false;
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
-    if (descriptor === undefined || !descriptor.enumerable) return false;
+    if (!descriptor?.enumerable) return false;
     return 'value' in descriptor && typeof descriptor.value === 'string';
   });
 };
@@ -63,26 +72,21 @@ export const mcpJsonArtifactEntrySchema = z.discriminatedUnion('type', [
   mcpJsonArtifactStdioEntrySchema,
   z.strictObject(mcpJsonArtifactHttpBase),
 ]);
-
 export type McpJsonArtifactEntry = z.infer<typeof mcpJsonArtifactEntrySchema> & {
   readonly _note?: never;
 };
 
 export const previewMcpJsonArtifactEntrySchema = z.discriminatedUnion('type', [
   mcpJsonArtifactStdioEntrySchema,
-  z.strictObject({
-    ...mcpJsonArtifactHttpBase,
-    _note: z.string().optional(),
-  }),
+  z.strictObject({ ...mcpJsonArtifactHttpBase, _note: z.string().optional() }),
 ]);
-
 export type PreviewMcpJsonArtifactEntry = z.infer<typeof previewMcpJsonArtifactEntrySchema>;
 
 export function previewMcpEntry(
   server: { kind: ServerKind; config: Record<string, unknown> },
   values: Record<string, string> = {},
 ): McpJsonArtifactEntry {
-  const config = server.config;
+  const { config } = server;
   if (server.kind === 'stdio') {
     return {
       command: typeof config.command === 'string' ? config.command : '',
@@ -111,24 +115,8 @@ export function knowledgeTokenEnv(serverName: string): string {
   return `KNOWLEDGE_${serverName.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_TOKEN`;
 }
 
-export function knowledgeMcpEntry(input: {
-  apiUrl: string;
-  serverId: string;
-  runId: string;
-  runToken: string;
-}) {
-  return {
-    type: 'http' as const,
-    url: `${input.apiUrl.replace(/\/$/, '')}${mcpEndpointPath(input.serverId)}`,
-    headers: {
-      Authorization: `Bearer ${input.runToken}`,
-      'x-agentport-run-id': input.runId,
-    },
-  };
-}
-
 export function generatedMcpEntry(
-  input: Parameters<typeof knowledgeMcpEntry>[0],
+  input: { apiUrl: string; serverId: string; runId: string; runToken: string },
   headers: Record<string, string> = {},
 ) {
   return {
@@ -142,25 +130,25 @@ export function generatedMcpEntry(
   };
 }
 
-const baseServer = {
-  name: slugSchema,
-  description: z.string().max(500).default(''),
-};
+export function knowledgeMcpEntry(input: Parameters<typeof generatedMcpEntry>[0]) {
+  return generatedMcpEntry(input);
+}
+
+const baseServer = { name: slugSchema, description: z.string().max(500).default('') };
 
 export const stdioServerSchema = z.object({
   ...baseServer,
   kind: z.literal('stdio'),
-  command: z.string().min(1),
+  command: reqStr,
   args: z.array(z.string()).default([]),
-  env: z.record(z.string(), z.string()).default({}),
+  env: stringMap.default({}),
 });
 
 export const httpUrlSchema = z
   .url()
   .refine((value) => /^https?:\/\//i.test(value), HTTP_URL_ONLY_MESSAGE)
   .refine((value) => {
-    const url = parseUrl(value);
-    return url !== null && !hasEmbeddedCredentials(url);
+    return hasNoUrlCredentials(value);
   }, URL_CREDENTIALS_MESSAGE);
 
 /** 入口即拒绝 `${...}`：SDK 可能展开模板，导入的配置不能把展开时机留到运行时。 */
@@ -194,14 +182,14 @@ export const httpServerSchema = z.object({
   ...baseServer,
   kind: z.literal('http'),
   url: httpUrlSchema,
-  headers: z.record(z.string(), z.string()).default({}),
+  headers: stringMap.default({}),
 });
 
 export const generatedServerSchema = z.object({
   ...baseServer,
   kind: z.literal('generated'),
   baseUrl: httpUrlSchema,
-  headers: z.record(z.string(), z.string()).default({}),
+  headers: stringMap.default({}),
 });
 
 export const knowledgeServerSchema = z.object({
@@ -223,16 +211,14 @@ export const serverInputSchema = z.discriminatedUnion('kind', [
   httpServerSchema,
   generatedServerSchema,
 ]);
-
 export type ServerInput = z.infer<typeof serverInputSchema>;
 
 const serverIdFields = {
   id: z.string(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
+  ...timestamps,
   lastTestedAt: z.string().nullable().optional(),
   lastTestOk: z.boolean().nullable().optional(),
-  lastToolCount: z.number().int().nullable().optional(),
+  lastToolCount: int.nullable().optional(),
   lastTestRuntimeEnvironment: resolvedRuntimeEnvironmentSchema.nullable().optional(),
 };
 
@@ -247,7 +233,6 @@ export const serverSchema = z.discriminatedUnion('kind', [
   knowledgeServerSchema.extend(serverIdFields),
   dataDomainServerSchema.extend(serverIdFields),
 ]);
-
 export type Server = z.infer<typeof serverSchema>;
 
 export const apiToolParamsInSchema = z.enum(['query', 'body']);
@@ -259,25 +244,21 @@ export type ApiToolApprovalMode = z.infer<typeof apiToolApprovalModeSchema>;
 export const apiToolInputSchema = z.object({
   name: slugSchema,
   description: z.string().max(1000).default(''),
-  method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']).default('GET'),
-  pathTemplate: z.string().min(1),
-  inputSchema: z.record(z.string(), z.unknown()).default({ type: 'object', properties: {} }),
-  outputSchema: z.record(z.string(), z.unknown()).nullable().optional(),
+  method: httpMethodSchema.default('GET'),
+  pathTemplate: reqStr,
+  inputSchema: jsonRecord.default({ type: 'object', properties: {} }),
+  outputSchema: jsonRecord.nullable().optional(),
   paramsIn: apiToolParamsInSchema.default('query'),
   approvalMode: apiToolApprovalModeSchema.default('allow'),
 });
-
 export type ApiToolInput = z.infer<typeof apiToolInputSchema>;
 
-export const apiToolSchema = apiToolInputSchema.and(
-  z.object({
-    id: z.string(),
-    serverId: z.string(),
-    enabled: z.boolean(),
-    createdAt: z.string(),
-  }),
-);
-
+export const apiToolSchema = apiToolInputSchema.extend({
+  id: z.string(),
+  serverId: z.string(),
+  enabled: z.boolean(),
+  createdAt: z.string(),
+});
 export type ApiTool = z.infer<typeof apiToolSchema>;
 
 export const toolApprovalResponseSchema = z.object({
@@ -290,10 +271,9 @@ export const mcpToolSummarySchema = z.object({
   name: z.string(),
   title: z.string().optional(),
   description: z.string().optional(),
-  inputSchema: z.record(z.string(), z.unknown()).optional(),
-  outputSchema: z.record(z.string(), z.unknown()).optional(),
+  inputSchema: jsonRecord.optional(),
+  outputSchema: jsonRecord.optional(),
 });
-
 export type McpToolSummary = z.infer<typeof mcpToolSummarySchema>;
 
 export const serverTestResultSchema = z.object({
@@ -304,5 +284,4 @@ export const serverTestResultSchema = z.object({
   runtimeEnvironment: resolvedRuntimeEnvironmentSchema.optional(),
   durationMs: z.number(),
 });
-
 export type ServerTestResult = z.infer<typeof serverTestResultSchema>;

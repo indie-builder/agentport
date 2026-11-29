@@ -1,6 +1,6 @@
 import { AppError, fail } from '@agentport/core';
 import type { Account, RoleSummary } from '@agentport/shared';
-import { and, asc, count, eq, exists, inArray, isNull, ne, or, type SQL, sql } from 'drizzle-orm';
+import { and, asc, count, eq, exists, inArray, isNull, ne, or, sql } from 'drizzle-orm';
 import type { DbHandle, Transaction } from '../client.js';
 import {
   apiTokens,
@@ -17,16 +17,17 @@ import {
   lockAdminMutation,
   toSummary,
 } from './access.js';
+import { existsWhere, firstOrNull, getOneWhere, mapGroupBy, replaceChildren } from './crud.js';
 import { hasBusinessHistory, listIdentities, listIdentityPage } from './identities.js';
 import { ilikeContains } from './like.js';
+import { defined, definedPatch, whereAll } from './query-helpers.js';
 
 export { hasBusinessHistory, listIdentities, listIdentityPage };
 
 type AccountRow = typeof authUsers.$inferSelect;
 
 async function rolesFor(db: DbHandle, businessIds: string[]): Promise<Map<string, RoleSummary[]>> {
-  const map = new Map<string, RoleSummary[]>();
-  if (businessIds.length === 0) return map;
+  if (businessIds.length === 0) return new Map();
   const rows = await db
     .select({
       businessId: userRoles.businessId,
@@ -38,32 +39,23 @@ async function rolesFor(db: DbHandle, businessIds: string[]): Promise<Map<string
     .innerJoin(roles, eq(roles.id, userRoles.roleId))
     .where(inArray(userRoles.businessId, businessIds))
     .orderBy(asc(roles.createdAt), asc(roles.id));
-  for (const row of rows) {
-    const list = map.get(row.businessId);
-    if (list) list.push(toSummary(row));
-    else map.set(row.businessId, [toSummary(row)]);
-  }
-  return map;
+  const grouped = mapGroupBy(rows, (row) => row.businessId);
+  return new Map([...grouped.entries()].map(([id, list]) => [id, list.map(toSummary)]));
 }
 
-function toAccount(row: AccountRow, roles: RoleSummary[]): Account {
+function toAccount(row: AccountRow, userRoleList: RoleSummary[]): Account {
   return {
     businessId: row.businessId,
     username: row.username ?? '',
     name: row.name,
     status: row.disabled ? 'disabled' : 'active',
-    roles,
+    roles: userRoleList,
     createdAt: row.createdAt.toISOString(),
   };
 }
 
-async function getAccountRow(db: DbHandle, businessId: string): Promise<AccountRow | null> {
-  const [row] = await db
-    .select()
-    .from(authUsers)
-    .where(eq(authUsers.businessId, businessId))
-    .limit(1);
-  return row ?? null;
+function getAccountRow(db: DbHandle, businessId: string): Promise<AccountRow | null> {
+  return getOneWhere(db, authUsers, eq(authUsers.businessId, businessId));
 }
 
 export async function getAuthUserForPrincipal(
@@ -76,7 +68,7 @@ export async function getAuthUserForPrincipal(
   name: string;
   disabled: boolean;
 } | null> {
-  const [row] = await db
+  const rows = await db
     .select({
       id: authUsers.id,
       businessId: authUsers.businessId,
@@ -87,7 +79,7 @@ export async function getAuthUserForPrincipal(
     .from(authUsers)
     .where(eq(authUsers.businessId, businessId))
     .limit(1);
-  return row ?? null;
+  return firstOrNull(rows);
 }
 
 async function accountFromRow(db: DbHandle, row: AccountRow): Promise<Account> {
@@ -105,31 +97,24 @@ export async function listAccounts(
     offset: number;
   },
 ): Promise<{ items: Account[]; total: number }> {
-  const filters: SQL[] = [];
-  if (input.q !== undefined && input.q !== '') {
-    const search = or(
-      ilikeContains(authUsers.businessId, input.q),
-      ilikeContains(authUsers.username, input.q),
-      ilikeContains(authUsers.name, input.q),
-    );
-    if (search) filters.push(search);
-  }
-  if (input.status !== undefined) {
-    filters.push(eq(authUsers.disabled, input.status === 'disabled'));
-  }
-  if (input.roleId !== undefined) {
-    filters.push(
+  const where = whereAll(
+    input.q
+      ? or(
+          ilikeContains(authUsers.businessId, input.q),
+          ilikeContains(authUsers.username, input.q),
+          ilikeContains(authUsers.name, input.q),
+        )
+      : undefined,
+    defined(input.status, (status) => eq(authUsers.disabled, status === 'disabled')),
+    defined(input.roleId, (roleId) =>
       exists(
         db
           .select({ one: sql`1` })
           .from(userRoles)
-          .where(
-            and(eq(userRoles.businessId, authUsers.businessId), eq(userRoles.roleId, input.roleId)),
-          ),
+          .where(and(eq(userRoles.businessId, authUsers.businessId), eq(userRoles.roleId, roleId))),
       ),
-    );
-  }
-  const where = and(...filters);
+    ),
+  );
   const [rows, total] = await Promise.all([
     db
       .select()
@@ -163,19 +148,20 @@ export async function getIdentity(
     .from(authUsers)
     .where(eq(authUsers.businessId, businessId))
     .limit(1);
-  if (row) {
-    return { businessId: row.businessId, name: row.name, accountActive: !row.disabled };
-  }
+  if (row) return { businessId: row.businessId, name: row.name, accountActive: !row.disabled };
   if (!(await hasBusinessHistory(db, businessId))) return null;
   return { businessId, name: businessId, accountActive: false };
 }
 
 async function assignRoles(tx: Transaction, businessId: string, roleIds: readonly string[]) {
   const unique = await assertRoleIdsExist(tx, roleIds);
-  await tx.delete(userRoles).where(eq(userRoles.businessId, businessId));
-  if (unique.length > 0) {
-    await tx.insert(userRoles).values(unique.map((roleId) => ({ businessId, roleId })));
-  }
+  await replaceChildren(
+    tx,
+    userRoles,
+    userRoles.businessId,
+    businessId,
+    unique.map((roleId) => ({ businessId, roleId })),
+  );
 }
 
 export async function createAccount(
@@ -190,14 +176,10 @@ export async function createAccount(
   },
 ): Promise<Account> {
   return db.transaction(async (tx) => {
-    const existing = await getAccountRow(tx, input.businessId);
-    if (existing) fail('CONFLICT', '该业务 ID 已有账户');
-    const [usernameTaken] = await tx
-      .select({ id: authUsers.id })
-      .from(authUsers)
-      .where(eq(authUsers.username, input.username))
-      .limit(1);
-    if (usernameTaken) fail('CONFLICT', '用户名已存在');
+    if (await getAccountRow(tx, input.businessId)) fail('CONFLICT', '该业务 ID 已有账户');
+    if (await existsWhere(tx, authUsers, eq(authUsers.username, input.username))) {
+      fail('CONFLICT', '用户名已存在');
+    }
 
     const history = await hasBusinessHistory(tx, input.businessId);
     if (history && !input.restore) {
@@ -255,25 +237,24 @@ export async function updateAccount(
 ): Promise<Account | null> {
   const row = await getAccountRow(db, businessId);
   if (!row) return null;
-  if (input.username !== undefined && input.username !== row.username) {
-    const [taken] = await db
-      .select({ id: authUsers.id })
-      .from(authUsers)
-      .where(and(eq(authUsers.username, input.username), ne(authUsers.id, row.id)))
-      .limit(1);
-    if (taken) fail('CONFLICT', '用户名已存在');
+  if (
+    input.username !== undefined &&
+    input.username !== row.username &&
+    (await existsWhere(
+      db,
+      authUsers,
+      and(eq(authUsers.username, input.username), ne(authUsers.id, row.id)),
+    ))
+  ) {
+    fail('CONFLICT', '用户名已存在');
   }
-  const [updated] = await db
+  const rows = await db
     .update(authUsers)
-    .set({
-      ...(input.username === undefined ? {} : { username: input.username }),
-      ...(input.name === undefined ? {} : { name: input.name }),
-      updatedAt: new Date(),
-    })
+    .set({ ...definedPatch({ username: input.username, name: input.name }), updatedAt: new Date() })
     .where(eq(authUsers.id, row.id))
     .returning();
-  if (!updated) return null;
-  return accountFromRow(db, updated);
+  const updated = firstOrNull(rows);
+  return updated === null ? null : accountFromRow(db, updated);
 }
 
 export async function revokeAuthUserSessions(db: DbHandle, authUserId: string): Promise<void> {
@@ -293,15 +274,14 @@ export async function setAccountStatus(
     if (disabling && !row.disabled) {
       await assertCanRemoveActiveAdmin(tx, businessId);
     }
-    const [updated] = await tx
+    const rows = await tx
       .update(authUsers)
       .set({ disabled: disabling, updatedAt: new Date() })
       .where(eq(authUsers.id, row.id))
       .returning();
+    const updated = firstOrNull(rows);
     if (!updated) return null;
-    if (disabling) {
-      await revokeAuthUserSessions(tx, row.id);
-    }
+    if (disabling) await revokeAuthUserSessions(tx, row.id);
     return accountFromRow(tx, updated);
   });
 }

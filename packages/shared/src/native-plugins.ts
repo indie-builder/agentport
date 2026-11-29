@@ -5,42 +5,25 @@ import {
 } from './agent-package.js';
 import { slugSchema } from './params.js';
 import { pluginFileInputSchema } from './plugin.js';
+import { reqStr } from './schema-helpers.js';
 import { hasEmbeddedCredentials, parseUrl } from './url.js';
 import { utf8Bytes } from './utf8.js';
 
 export const NATIVE_PLUGINS_QUEUE = 'native-plugins';
-
 export const NATIVE_PLUGIN_TIMEOUT_MS = 120_000;
 export const NATIVE_PLUGIN_WAIT_TIMEOUT_MS = NATIVE_PLUGIN_TIMEOUT_MS + 30_000;
 
 const pluginNamePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 const githubRepoPattern = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
-
 function hasWhitespaceOrControl(value: string): boolean {
   for (const ch of value) {
     const c = ch.codePointAt(0) ?? 0;
-    if (
-      c <= 0x20 ||
-      c === 0x7f ||
-      c === 0xa0 ||
-      c === 0x1680 ||
-      (c >= 0x2000 && c <= 0x200a) ||
-      c === 0x2028 ||
-      c === 0x2029 ||
-      c === 0x202f ||
-      c === 0x205f ||
-      c === 0x3000 ||
-      c === 0xfeff
-    ) {
-      return true;
-    }
+    if (c <= 0x20 || c === 0x7f || c === 0xfeff || /\s/.test(ch)) return true;
   }
   return false;
 }
 
-export const nativePluginMarketplaceSchema = z
-  .string()
-  .min(1)
+export const nativePluginMarketplaceSchema = reqStr
   .max(500)
   .refine((value) => !hasWhitespaceOrControl(value), '市场来源不能包含空白或控制字符')
   .refine((value) => !value.startsWith('-'), '市场来源不能以 - 开头')
@@ -51,9 +34,7 @@ export const nativePluginMarketplaceSchema = z
     return url !== null && url.hostname !== '' && !hasEmbeddedCredentials(url);
   }, '市场来源只接受 GitHub owner/repo 或 https URL');
 
-export const nativePluginNameSchema = z
-  .string()
-  .min(1)
+export const nativePluginNameSchema = reqStr
   .max(64)
   .regex(pluginNamePattern, '插件名只允许小写字母、数字和 -');
 
@@ -70,7 +51,6 @@ export const nativeInstalledPluginSchema = z.object({
   pluginId: nativePluginIdSchema,
   version: z.string().max(64).default(''),
 });
-
 export type NativeInstalledPlugin = z.infer<typeof nativeInstalledPluginSchema>;
 
 export const nativePluginActionSchema = z.discriminatedUnion('action', [
@@ -82,7 +62,6 @@ export const nativePluginActionSchema = z.discriminatedUnion('action', [
   }),
   z.object({ action: z.literal('read'), pluginId: nativePluginIdSchema }),
 ]);
-
 export type NativePluginAction = z.infer<typeof nativePluginActionSchema>;
 
 const nativePluginFilesSchema = z
@@ -105,9 +84,8 @@ export const nativePluginOutputSchema = z.union([
     plugin: nativeInstalledPluginSchema,
     files: nativePluginFilesSchema,
   }),
-  z.object({ ok: z.literal(false), error: z.string().min(1) }),
+  z.object({ ok: z.literal(false), error: reqStr }),
 ]);
-
 export type NativePluginOutput = z.infer<typeof nativePluginOutputSchema>;
 
 export const nativePluginInstallInputSchema = z.object({
@@ -115,12 +93,10 @@ export const nativePluginInstallInputSchema = z.object({
   plugin: nativePluginNameSchema,
   slug: slugSchema.optional(),
 });
-
 export type NativePluginInstallInput = z.infer<typeof nativePluginInstallInputSchema>;
 
 export const nativePluginImportInputSchema = z.object({
   pluginId: nativePluginIdSchema,
   slug: slugSchema.optional(),
 });
-
 export type NativePluginImportInput = z.infer<typeof nativePluginImportInputSchema>;

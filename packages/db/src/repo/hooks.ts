@@ -2,6 +2,7 @@ import { and, asc, eq } from 'drizzle-orm';
 import type { DbHandle } from '../client.js';
 import { newId } from '../id.js';
 import { agentHookFiles, agents } from '../schema.js';
+import { deleteWhere, insertOne } from './crud.js';
 
 export type AgentHookFileRow = typeof agentHookFiles.$inferSelect;
 
@@ -18,28 +19,25 @@ export async function upsertHookFile(
   agentId: string,
   input: { path: string; content: string; executable: boolean },
 ): Promise<AgentHookFileRow> {
-  const [row] = await db
-    .insert(agentHookFiles)
-    .values({ id: newId('agentHookFile'), agentId, ...input })
-    .onConflictDoUpdate({
-      target: [agentHookFiles.agentId, agentHookFiles.path],
-      set: { content: input.content, executable: input.executable, updatedAt: new Date() },
-    })
-    .returning();
-  if (!row) throw new Error('hook file upsert returned no row');
-  return row;
+  return insertOne(
+    await db
+      .insert(agentHookFiles)
+      .values({ id: newId('agentHookFile'), agentId, ...input })
+      .onConflictDoUpdate({
+        target: [agentHookFiles.agentId, agentHookFiles.path],
+        set: { content: input.content, executable: input.executable, updatedAt: new Date() },
+      })
+      .returning(),
+    'hook file upsert',
+  );
 }
 
-export async function deleteHookFile(
-  db: DbHandle,
-  agentId: string,
-  path: string,
-): Promise<boolean> {
-  const rows = await db
-    .delete(agentHookFiles)
-    .where(and(eq(agentHookFiles.agentId, agentId), eq(agentHookFiles.path, path)))
-    .returning({ id: agentHookFiles.id });
-  return rows.length > 0;
+export function deleteHookFile(db: DbHandle, agentId: string, path: string): Promise<boolean> {
+  return deleteWhere(
+    db,
+    agentHookFiles,
+    and(eq(agentHookFiles.agentId, agentId), eq(agentHookFiles.path, path)),
+  );
 }
 
 export async function updateHooksSettings(

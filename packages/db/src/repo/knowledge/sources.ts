@@ -1,6 +1,6 @@
-import { AppError, KNOWLEDGE_SOURCE_NOT_FOUND_MESSAGE } from '@agentport/core';
-import { asc, desc, eq, inArray, type SQL, sql } from 'drizzle-orm';
-import type { Database, Transaction } from '../../client.js';
+import { fail, KNOWLEDGE_SOURCE_NOT_FOUND_MESSAGE } from '@agentport/core';
+import { asc, eq, inArray, sql } from 'drizzle-orm';
+import type { Database, DbHandle, Transaction } from '../../client.js';
 import { newId } from '../../id.js';
 import {
   knowledgeDocumentSourceRanges,
@@ -8,13 +8,25 @@ import {
   knowledgeSourceRanges,
   knowledgeSources,
 } from '../../schema.js';
-import { keysetPage } from '../pagination.js';
+import {
+  firstOrNull,
+  firstOrThrow,
+  getById,
+  indexBy,
+  insertOne,
+  mapGroupBy,
+  replaceChildren,
+} from '../crud.js';
+import { keysetQueryPage } from '../pagination.js';
+import { definedPatch } from '../query-helpers.js';
 import {
   clampDocumentTitle,
   disableDocumentsBySourceTx,
   type KnowledgeDocumentRow,
   type KnowledgeSourceRangeRow,
   type KnowledgeSourceRow,
+  listRangeSnapshotsTx,
+  lockById,
   markWikiStaleByDocumentsTx,
   type Page,
   type PageOptions,
@@ -30,44 +42,32 @@ export async function getSourceReadSnapshot(
   sourceId: string,
 ): Promise<{ source: KnowledgeSourceRow; snapshot: SourceReadSnapshot } | null> {
   return db.transaction(async (tx) => {
-    const [source] = await tx
-      .select()
-      .from(knowledgeSources)
-      .where(eq(knowledgeSources.id, sourceId))
-      .for('share');
+    const source = await lockById(tx, knowledgeSources, sourceId, 'share');
     if (!source) return null;
-    const ranges = await tx
-      .select({
-        id: knowledgeSourceRanges.id,
-        kind: knowledgeSourceRanges.kind,
-        externalId: knowledgeSourceRanges.externalId,
-        ref: knowledgeSourceRanges.ref,
-        paths: knowledgeSourceRanges.paths,
-        enabled: knowledgeSourceRanges.enabled,
-      })
-      .from(knowledgeSourceRanges)
-      .where(eq(knowledgeSourceRanges.sourceId, sourceId))
-      .orderBy(asc(knowledgeSourceRanges.id));
+    const { id, baseId, type, config, secretsEncrypted } = source;
     return {
       source,
       snapshot: {
-        sourceId: source.id,
-        baseId: source.baseId,
-        type: source.type,
-        config: source.config,
-        secretsEncrypted: source.secretsEncrypted,
-        ranges,
+        sourceId: id,
+        baseId,
+        type,
+        config,
+        secretsEncrypted,
+        ranges: await listRangeSnapshotsTx(tx, sourceId),
       },
     };
   });
 }
+
 function rangeCoversSourcePath(
   range: Pick<KnowledgeSourceRangeRow, 'paths'>,
   sourcePath: string | null,
 ): boolean {
   if (range.paths.length === 0) return true;
-  if (sourcePath === null) return false;
-  return range.paths.some((prefix) => sourcePath === prefix || sourcePath.startsWith(`${prefix}/`));
+  return (
+    sourcePath !== null &&
+    range.paths.some((p) => sourcePath === p || sourcePath.startsWith(`${p}/`))
+  );
 }
 
 export interface CreateSourceInput {
@@ -86,43 +86,31 @@ export async function createSource(
 ): Promise<{ source: KnowledgeSourceRow; ranges: KnowledgeSourceRangeRow[] }> {
   const { ranges, ...fields } = input;
   return db.transaction(async (tx) => {
-    const [source] = await tx
-      .insert(knowledgeSources)
-      .values({ id: newId('knowledgeSource'), ...fields })
-      .returning();
-    if (!source) throw new Error('knowledge source insert returned no row');
+    const source = insertOne(
+      await tx
+        .insert(knowledgeSources)
+        .values({ id: newId('knowledgeSource'), ...fields })
+        .returning(),
+      'knowledge source',
+    );
     return { source, ranges: await replaceRangesTx(tx, source.id, ranges) };
   });
 }
 
-export async function getSource(db: Database, id: string): Promise<KnowledgeSourceRow | null> {
-  const [row] = await db
-    .select()
-    .from(knowledgeSources)
-    .where(eq(knowledgeSources.id, id))
-    .limit(1);
-  return row ?? null;
+export function getSource(db: Database, id: string): Promise<KnowledgeSourceRow | null> {
+  return getById(db, knowledgeSources, id);
 }
 
-export async function listSources(
+export function listSources(
   db: Database,
   baseId: string,
   options: PageOptions = {},
 ): Promise<Page<KnowledgeSourceRow> | null> {
-  const limit = pageLimit(options);
-  const filters: SQL[] = [eq(knowledgeSources.baseId, baseId)];
-  return keysetPage(db, {
+  return keysetQueryPage(db, {
     table: knowledgeSources,
     cursor: options.cursor,
-    limit,
-    where: filters,
-    load: ({ where, limit }) =>
-      db
-        .select()
-        .from(knowledgeSources)
-        .where(where)
-        .orderBy(desc(knowledgeSources.createdAt), desc(knowledgeSources.id))
-        .limit(limit),
+    limit: pageLimit(options),
+    where: [eq(knowledgeSources.baseId, baseId)],
   });
 }
 
@@ -143,12 +131,13 @@ export async function updateSource(
   id: string,
   patch: SourcePatch,
 ): Promise<KnowledgeSourceRow | null> {
-  const [row] = await db
-    .update(knowledgeSources)
-    .set({ ...patch, updatedAt: new Date() })
-    .where(eq(knowledgeSources.id, id))
-    .returning();
-  return row ?? null;
+  return firstOrNull(
+    await db
+      .update(knowledgeSources)
+      .set({ ...definedPatch({ ...patch }), updatedAt: new Date() })
+      .where(eq(knowledgeSources.id, id))
+      .returning(),
+  );
 }
 
 export async function deleteSource(
@@ -157,11 +146,7 @@ export async function deleteSource(
   documents: 'keep' | 'delete',
 ): Promise<{ documents: 'keep' | 'delete'; affected: number } | null> {
   return db.transaction(async (tx) => {
-    const [source] = await tx
-      .select({ id: knowledgeSources.id })
-      .from(knowledgeSources)
-      .where(eq(knowledgeSources.id, id))
-      .for('update');
+    const source = await lockById(tx, knowledgeSources, id);
     if (!source) return null;
     const rows = await tx
       .select({ id: knowledgeDocuments.id })
@@ -192,20 +177,6 @@ function rangeKey(range: { kind: string; externalId: string; ref: string | null 
   return `${range.kind}\u0000${range.externalId}\u0000${range.ref ?? ''}`;
 }
 
-async function pruneSourceRangeMemberships(tx: Transaction, sourceId: string): Promise<void> {
-  await tx.execute(sql`
-    delete from knowledge_document_source_ranges dsr
-    using knowledge_source_ranges r, knowledge_documents d
-    where dsr.range_id = r.id
-      and dsr.document_id = d.id
-      and r.source_id = ${sourceId}
-      and (
-        d.source_connection_id is distinct from ${sourceId}
-        or not (r.enabled and ${rangeCoversPathSql(sql`d.source_path`)})
-      )
-  `);
-}
-
 async function replaceRangesTx(
   tx: Transaction,
   sourceId: string,
@@ -216,46 +187,48 @@ async function replaceRangesTx(
     .from(knowledgeSourceRanges)
     .where(eq(knowledgeSourceRanges.sourceId, sourceId))
     .for('update');
-  const byKey = new Map(existing.map((row) => [rangeKey(row), row]));
+  const byKey = indexBy(existing, rangeKey);
   const seen = new Set<string>();
   const keepIds = new Set<string>();
   const rows: KnowledgeSourceRangeRow[] = [];
   for (const range of ranges) {
     const key = rangeKey(range);
-    if (seen.has(key)) throw new AppError('CONFLICT', '存在重复的来源范围');
+    if (seen.has(key)) fail('CONFLICT', '存在重复的来源范围');
     seen.add(key);
     const current = byKey.get(key);
-    if (current) {
-      const [updated] = await tx
-        .update(knowledgeSourceRanges)
-        .set({ paths: range.paths, enabled: range.enabled })
-        .where(eq(knowledgeSourceRanges.id, current.id))
-        .returning();
-      if (!updated) throw new Error('knowledge source range update returned no row');
-      rows.push(updated);
-      keepIds.add(updated.id);
-    } else {
-      const [inserted] = await tx
-        .insert(knowledgeSourceRanges)
-        .values({ id: newId('knowledgeSourceRange'), sourceId, ...range })
-        .returning();
-      if (!inserted) throw new Error('knowledge source range insert returned no row');
-      rows.push(inserted);
-      keepIds.add(inserted.id);
-    }
+    const row = current
+      ? firstOrThrow(
+          await tx
+            .update(knowledgeSourceRanges)
+            .set({ paths: range.paths, enabled: range.enabled })
+            .where(eq(knowledgeSourceRanges.id, current.id))
+            .returning(),
+          'knowledge source range update',
+        )
+      : insertOne(
+          await tx
+            .insert(knowledgeSourceRanges)
+            .values({ id: newId('knowledgeSourceRange'), sourceId, ...range })
+            .returning(),
+          'knowledge source range',
+        );
+    rows.push(row);
+    keepIds.add(row.id);
   }
   const removed = existing.filter((row) => !keepIds.has(row.id)).map((row) => row.id);
   if (removed.length > 0) {
     await tx.delete(knowledgeSourceRanges).where(inArray(knowledgeSourceRanges.id, removed));
   }
-  await pruneSourceRangeMemberships(tx, sourceId);
+  await tx.execute(sql`
+    delete from knowledge_document_source_ranges dsr
+    using knowledge_source_ranges r, knowledge_documents d
+    where dsr.range_id = r.id and dsr.document_id = d.id and r.source_id = ${sourceId}
+      and (d.source_connection_id is distinct from ${sourceId} or not (r.enabled and ${rangeCoversPathSql(sql`d.source_path`)}))
+  `);
   return rows;
 }
 
-export async function listRanges(
-  db: Database,
-  sourceId: string,
-): Promise<KnowledgeSourceRangeRow[]> {
+export function listRanges(db: DbHandle, sourceId: string): Promise<KnowledgeSourceRangeRow[]> {
   return db
     .select()
     .from(knowledgeSourceRanges)
@@ -273,7 +246,7 @@ export async function listRangesBySourceIds(
     .from(knowledgeSourceRanges)
     .where(inArray(knowledgeSourceRanges.sourceId, sourceIds))
     .orderBy(asc(knowledgeSourceRanges.sourceId), asc(knowledgeSourceRanges.id));
-  return Map.groupBy(rows, (row) => row.sourceId);
+  return mapGroupBy(rows, (row) => row.sourceId);
 }
 
 export interface SourceScopePatch {
@@ -297,34 +270,22 @@ export async function replaceSourceScope(
   patch: SourceScopePatch,
 ): Promise<SourceScopeResult> {
   return db.transaction(async (tx) => {
-    const [current] = await tx
-      .select()
-      .from(knowledgeSources)
-      .where(eq(knowledgeSources.id, sourceId))
-      .for('update');
-    if (!current) throw new AppError('NOT_FOUND', KNOWLEDGE_SOURCE_NOT_FOUND_MESSAGE);
+    const current = await lockById(tx, knowledgeSources, sourceId);
+    if (!current) fail('NOT_FOUND', KNOWLEDGE_SOURCE_NOT_FOUND_MESSAGE);
 
-    const fields: Partial<KnowledgeSourceRow> = { updatedAt: new Date() };
-    if (patch.name !== undefined) fields.name = patch.name;
-    if (patch.config !== undefined) fields.config = patch.config;
-    if (patch.secretsEncrypted !== undefined) fields.secretsEncrypted = patch.secretsEncrypted;
-    if (patch.status !== undefined) fields.status = patch.status;
-    if (patch.syncCron !== undefined) fields.syncCron = patch.syncCron;
-    const [source] = await tx
-      .update(knowledgeSources)
-      .set(fields)
-      .where(eq(knowledgeSources.id, sourceId))
-      .returning();
-    if (!source) throw new Error('knowledge source update returned no row');
-
+    const { ranges: nextRanges, ...sourcePatch } = patch;
+    const source = firstOrThrow(
+      await tx
+        .update(knowledgeSources)
+        .set({ ...definedPatch({ ...sourcePatch }), updatedAt: new Date() })
+        .where(eq(knowledgeSources.id, sourceId))
+        .returning(),
+      'knowledge source update',
+    );
     const ranges =
-      patch.ranges === undefined
-        ? await tx
-            .select()
-            .from(knowledgeSourceRanges)
-            .where(eq(knowledgeSourceRanges.sourceId, sourceId))
-            .orderBy(asc(knowledgeSourceRanges.id))
-        : await replaceRangesTx(tx, sourceId, patch.ranges);
+      nextRanges === undefined
+        ? await listRanges(tx, sourceId)
+        : await replaceRangesTx(tx, sourceId, nextRanges);
 
     const documents = await tx
       .select()
@@ -337,10 +298,8 @@ export async function replaceSourceScope(
       from knowledge_document_source_ranges dsr
       join knowledge_source_ranges r on r.id = dsr.range_id
       join knowledge_documents d on d.id = dsr.document_id
-      where r.source_id = ${sourceId}
-        and d.source_connection_id = ${sourceId}
-        and r.enabled
-        and ${rangeCoversPathSql(sql`d.source_path`)}
+      where r.source_id = ${sourceId} and d.source_connection_id = ${sourceId}
+        and r.enabled and ${rangeCoversPathSql(sql`d.source_path`)}
     `);
     const coveredIds = new Set(covered.map((row) => row.id));
     const statusAllowsRead = source.status === 'active' || source.status === 'paused';
@@ -374,11 +333,7 @@ export async function setDocumentSourceRanges(
   const unique = [...new Set(rangeIds)];
   return db.transaction(async (tx) => {
     if (!(await sourceSnapshotMatchesTx(tx, snapshot))) return null;
-    const [document] = await tx
-      .select()
-      .from(knowledgeDocuments)
-      .where(eq(knowledgeDocuments.id, documentId))
-      .for('update');
+    const document = await lockById(tx, knowledgeDocuments, documentId);
     if (
       !document ||
       document.baseId !== snapshot.baseId ||
@@ -386,44 +341,40 @@ export async function setDocumentSourceRanges(
     ) {
       return null;
     }
-    const selected: SourceReadSnapshot['ranges'] = [];
-    for (const rangeId of unique) {
+    const selected = unique.map((rangeId) => {
       const range = snapshot.ranges.find((entry) => entry.id === rangeId);
-      if (!range?.enabled) {
-        throw new AppError('INVALID_INPUT', '范围不属于该来源的当前快照');
-      }
-      selected.push(range);
-    }
+      if (!range?.enabled) fail('INVALID_INPUT', '范围不属于该来源的当前快照');
+      return range;
+    });
     if (!selected.some((range) => rangeCoversSourcePath(range, patch.sourcePath))) {
-      throw new AppError('INVALID_INPUT', '来源范围未覆盖条目路径');
+      fail('INVALID_INPUT', '来源范围未覆盖条目路径');
     }
     const manualDisabled = document.disabledReason === 'manual';
-    const [row] = await tx
-      .update(knowledgeDocuments)
-      .set({
-        title: clampDocumentTitle(patch.title),
-        sourceUrl: patch.sourceUrl,
-        sourcePath: patch.sourcePath,
-        mimeType: patch.mimeType,
-        sizeBytes: patch.sizeBytes,
-        metadata: patch.metadata,
-        lastSyncedAt: new Date(),
-        ...(manualDisabled
-          ? {}
-          : {
-              status: document.currentVersionId ? ('ready' as const) : ('processing' as const),
-              disabledReason: null,
-            }),
-        updatedAt: new Date(),
-      })
-      .where(eq(knowledgeDocuments.id, documentId))
-      .returning();
-    await tx
-      .delete(knowledgeDocumentSourceRanges)
-      .where(eq(knowledgeDocumentSourceRanges.documentId, documentId));
-    await tx
-      .insert(knowledgeDocumentSourceRanges)
-      .values(unique.map((rangeId) => ({ documentId, rangeId })));
-    return row ?? null;
+    const row = firstOrNull(
+      await tx
+        .update(knowledgeDocuments)
+        .set({
+          ...patch,
+          title: clampDocumentTitle(patch.title),
+          lastSyncedAt: new Date(),
+          ...(manualDisabled
+            ? {}
+            : {
+                status: document.currentVersionId ? ('ready' as const) : ('processing' as const),
+                disabledReason: null,
+              }),
+          updatedAt: new Date(),
+        })
+        .where(eq(knowledgeDocuments.id, documentId))
+        .returning(),
+    );
+    await replaceChildren(
+      tx,
+      knowledgeDocumentSourceRanges,
+      knowledgeDocumentSourceRanges.documentId,
+      documentId,
+      unique.map((rangeId) => ({ documentId, rangeId })),
+    );
+    return row;
   });
 }

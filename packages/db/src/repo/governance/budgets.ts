@@ -5,7 +5,7 @@ import {
   type BudgetScopeKind,
   utcMonthStart,
 } from '@agentport/shared';
-import { and, count, desc, eq, getTableColumns, gte, lt, or, type SQL, sql } from 'drizzle-orm';
+import { and, count, eq, getTableColumns, gte, lt, or, sql } from 'drizzle-orm';
 import type { Database, DbHandle, Transaction } from '../../client.js';
 import { newId } from '../../id.js';
 import {
@@ -19,12 +19,21 @@ import {
   knowledgeDocuments,
 } from '../../schema.js';
 import { getIdentity } from '../accounts.js';
+import { deleteById } from '../crud.js';
 import { enqueueWebhookEvent } from '../integrations.js';
 import { createNotification } from '../notifications.js';
-import { type CursorPage, cursorValueSql, keysetPage } from '../pagination.js';
+import { type CursorPage, cursorValueSql, keysetQueryPage } from '../pagination.js';
 import { getDepartmentIdForBusinessId } from './departments.js';
 import { listAlertRecipientBusinessIds } from './reporting.js';
 import { resourceTables } from './resources.js';
+
+const SCOPE_LABELS: Record<BudgetScopeKind, string> = {
+  user: '用户',
+  department: '部门',
+  agent: '专家',
+  knowledge_base: '知识库',
+  data_domain: '数据域',
+};
 
 function monthWindow(now = new Date()) {
   const since = utcMonthStart(now);
@@ -97,29 +106,23 @@ export async function listBudgetStatuses(
   db: DbHandle,
   input: { cursor?: string | undefined; limit: number },
 ): Promise<CursorPage<Awaited<ReturnType<typeof budgetStatus>>> | null> {
-  const page = await keysetPage(db, {
+  const page = await keysetQueryPage(db, {
     table: budgetLimits,
     cursor: input.cursor,
     limit: input.limit,
     column: budgetLimits.updatedAt,
     direction: 'desc',
-    valueCursor: (row: { cursorValue: string }) => row.cursorValue,
     cursorKind: 'timestamp',
+    stripCursorValue: true,
     where: [],
-    load: ({ where, limit }: { where: SQL | undefined; limit: number }) =>
-      db
-        .select({
-          ...getTableColumns(budgetLimits),
-          cursorValue: cursorValueSql(budgetLimits.updatedAt),
-        })
-        .from(budgetLimits)
-        .where(where)
-        .orderBy(desc(budgetLimits.updatedAt), desc(budgetLimits.id))
-        .limit(limit),
+    columns: {
+      ...getTableColumns(budgetLimits),
+      cursorValue: cursorValueSql(budgetLimits.updatedAt),
+    },
   });
   if (!page) return null;
   return {
-    items: await Promise.all(page.items.map(({ cursorValue, ...row }) => budgetStatus(db, row))),
+    items: await Promise.all(page.items.map((row) => budgetStatus(db, row))),
     nextCursor: page.nextCursor,
   };
 }
@@ -170,11 +173,7 @@ export async function upsertBudget(db: Database, input: BudgetInput) {
 }
 
 export async function deleteBudget(db: Database, id: string) {
-  const rows = await db
-    .delete(budgetLimits)
-    .where(eq(budgetLimits.id, id))
-    .returning({ id: budgetLimits.id });
-  if (rows.length === 0) fail('NOT_FOUND', '预算不存在');
+  if (!(await deleteById(db, budgetLimits, id))) fail('NOT_FOUND', '预算不存在');
 }
 
 export async function assertRunBudget(
@@ -185,15 +184,13 @@ export async function assertRunBudget(
     input.initiatedBy === null ? null : await getDepartmentIdForBusinessId(tx, input.initiatedBy);
   const scopes = [
     and(eq(budgetLimits.scopeKind, 'agent'), eq(budgetLimits.scopeId, input.agentId)),
+    ...(input.initiatedBy === null
+      ? []
+      : [and(eq(budgetLimits.scopeKind, 'user'), eq(budgetLimits.scopeId, input.initiatedBy))]),
+    ...(departmentId === null
+      ? []
+      : [and(eq(budgetLimits.scopeKind, 'department'), eq(budgetLimits.scopeId, departmentId))]),
   ];
-  if (input.initiatedBy !== null)
-    scopes.push(
-      and(eq(budgetLimits.scopeKind, 'user'), eq(budgetLimits.scopeId, input.initiatedBy)),
-    );
-  if (departmentId !== null)
-    scopes.push(
-      and(eq(budgetLimits.scopeKind, 'department'), eq(budgetLimits.scopeId, departmentId)),
-    );
   const rows = await tx
     .select()
     .from(budgetLimits)
@@ -206,11 +203,12 @@ export async function assertRunBudget(
       .map(async (row) => {
         const used = await usedBudget(tx, row.scopeKind, row.scopeId);
         const limit = Number(row.limitValue);
-        if (used >= limit)
+        if (used >= limit) {
           fail(
             'BUDGET_EXCEEDED',
-            `${row.scopeKind === 'agent' ? '专家' : row.scopeKind === 'user' ? '用户' : '部门'}本月预算已用尽（已用 $${used.toFixed(2)} / 上限 $${limit.toFixed(2)}）`,
+            `${SCOPE_LABELS[row.scopeKind]}本月预算已用尽（已用 $${used.toFixed(2)} / 上限 $${limit.toFixed(2)}）`,
           );
+        }
       }),
   );
   if (!rows.some((row) => row.scopeKind === 'agent')) {
@@ -226,11 +224,12 @@ export async function assertRunBudget(
         : Number(agent.limit);
     if (limit !== null) {
       const used = await usedBudget(tx, 'agent', input.agentId);
-      if (used >= limit)
+      if (used >= limit) {
         fail(
           'BUDGET_EXCEEDED',
           `专家本月预算已用尽（已用 $${used.toFixed(2)} / 上限 $${limit.toFixed(2)}）`,
         );
+      }
     }
   }
 }
@@ -257,26 +256,23 @@ async function assertQuota(
   if (row) {
     const used = await usedBudget(db, kind, id);
     const limit = Number(row.limit);
-    if (used + additional > limit)
+    if (used + additional > limit) {
       fail(
         'BUDGET_EXCEEDED',
         kind === 'knowledge_base'
           ? `知识库文档配额已用尽（已用 ${used} / 上限 ${limit}）`
           : `数据域本月查询配额已用尽（已用 ${used} / 上限 ${limit}）`,
       );
+    }
   }
 }
 
-export async function assertKnowledgeDocumentQuota(
-  db: DbHandle,
-  baseId: string,
-  additionalDocs = 1,
-) {
-  await assertQuota(db, 'knowledge_base', baseId, additionalDocs);
+export function assertKnowledgeDocumentQuota(db: DbHandle, baseId: string, additionalDocs = 1) {
+  return assertQuota(db, 'knowledge_base', baseId, additionalDocs);
 }
 
-export async function assertDataDomainQueryQuota(db: DbHandle, dataDomainId: string) {
-  await assertQuota(db, 'data_domain', dataDomainId);
+export function assertDataDomainQueryQuota(db: DbHandle, dataDomainId: string) {
+  return assertQuota(db, 'data_domain', dataDomainId);
 }
 
 async function notifyBudget(db: Database, kind: BudgetScopeKind, id: string) {
@@ -296,16 +292,7 @@ async function notifyBudget(db: Database, kind: BudgetScopeKind, id: string) {
   const limit = Number(row.limitValue);
   if (used < limit * Number(row.alertRatio)) return;
   const tier = used >= limit ? 'exceeded' : 'alert';
-  const label =
-    kind === 'user'
-      ? '用户'
-      : kind === 'department'
-        ? '部门'
-        : kind === 'agent'
-          ? '专家'
-          : kind === 'knowledge_base'
-            ? '知识库'
-            : '数据域';
+  const label = SCOPE_LABELS[kind];
   const name = (await budgetScopeName(db, kind, id)) ?? id;
   const [admins, managers, owners] = await Promise.all([
     listAlertRecipientBusinessIds(db),
@@ -367,12 +354,12 @@ async function notifyBudget(db: Database, kind: BudgetScopeKind, id: string) {
   );
 }
 
-export async function notifyKnowledgeDocumentQuota(db: Database, baseId: string) {
-  await notifyBudget(db, 'knowledge_base', baseId);
+export function notifyKnowledgeDocumentQuota(db: Database, baseId: string) {
+  return notifyBudget(db, 'knowledge_base', baseId);
 }
 
-export async function notifyDataDomainQueryQuota(db: Database, dataDomainId: string) {
-  await notifyBudget(db, 'data_domain', dataDomainId);
+export function notifyDataDomainQueryQuota(db: Database, dataDomainId: string) {
+  return notifyBudget(db, 'data_domain', dataDomainId);
 }
 
 export async function notifyRunBudgets(

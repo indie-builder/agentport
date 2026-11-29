@@ -1,6 +1,7 @@
 import { fail, ORIGINAL_RUN_UNAVAILABLE_MESSAGE } from '@agentport/core';
 import { and, eq } from 'drizzle-orm';
-import type { DbHandle } from '../../client.js';
+import type { DbHandle, Transaction } from '../../client.js';
+import { newId } from '../../id.js';
 import { agentRuns, externalRequestKeys } from '../../schema.js';
 
 export type ExternalRequest = Pick<
@@ -34,4 +35,28 @@ export async function findExternalRequestRun(db: DbHandle, request: ExternalRequ
   }
   if (existing.run === null) fail('CONFLICT', ORIGINAL_RUN_UNAVAILABLE_MESSAGE);
   return existing.run;
+}
+
+export async function resolveExternalRequestTx(
+  tx: Transaction,
+  externalRequest: ExternalRequest | undefined,
+) {
+  if (externalRequest === undefined) return { replayed: null, externalRequestId: undefined };
+  const [inserted] = await tx
+    .insert(externalRequestKeys)
+    .values({ id: newId('externalRequest'), ...externalRequest })
+    .onConflictDoNothing()
+    .returning({ id: externalRequestKeys.id });
+  if (inserted !== undefined) return { replayed: null, externalRequestId: inserted.id };
+  const existingRun = await findExternalRequestRun(tx, externalRequest);
+  if (existingRun === null) fail('CONFLICT', '同一幂等键已用于不同的请求');
+  return {
+    replayed: {
+      run: existingRun,
+      conversationId: existingRun.conversationId,
+      userMessageUuid: '',
+      replayed: true as const,
+    },
+    externalRequestId: undefined,
+  };
 }

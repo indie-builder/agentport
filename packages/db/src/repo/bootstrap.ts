@@ -12,18 +12,13 @@ import {
 } from '../schema.js';
 import { BOOTSTRAP_ID } from './access.js';
 import { ensureDefaultAgent } from './agents.js';
+import { getOneWhere } from './crud.js';
 import { lockBootstrap } from './locks.js';
 
 async function seedDefaultRoles(tx: Transaction): Promise<string> {
   const now = new Date();
   for (const role of DEFAULT_ROLES) {
-    const [existing] = await tx
-      .select({ id: roles.id })
-      .from(roles)
-      .where(eq(roles.systemKey, role.systemKey))
-      .limit(1);
-    if (existing) continue;
-
+    if (await getOneWhere(tx, roles, eq(roles.systemKey, role.systemKey))) continue;
     const id = newId('role');
     await tx.insert(roles).values({
       id,
@@ -42,24 +37,14 @@ async function seedDefaultRoles(tx: Transaction): Promise<string> {
       );
     }
   }
-
-  const [admin] = await tx
-    .select({ id: roles.id })
-    .from(roles)
-    .where(eq(roles.systemKey, 'admin'))
-    .limit(1);
+  const admin = await getOneWhere(tx, roles, eq(roles.systemKey, 'admin'));
   if (!admin) throw new Error('default admin role seed failed');
   return admin.id;
 }
 
 async function ensureAdminRolePermissions(tx: Transaction): Promise<void> {
-  const [admin] = await tx
-    .select({ id: roles.id })
-    .from(roles)
-    .where(eq(roles.systemKey, 'admin'))
-    .limit(1);
+  const admin = await getOneWhere(tx, roles, eq(roles.systemKey, 'admin'));
   if (!admin) return;
-
   await tx
     .insert(rolePermissions)
     .values(
@@ -90,19 +75,15 @@ export async function ensureBootstrap(
 ): Promise<void> {
   await db.transaction(async (tx) => {
     await lockBootstrap(tx);
-
     await ensureDefaultAgent(tx, input.adminBusinessId);
     await ensureAdminRolePermissions(tx);
 
-    const [initialized] = await tx
-      .select({
-        id: platformBootstrap.id,
-        adminBusinessId: platformBootstrap.adminBusinessId,
-      })
-      .from(platformBootstrap)
-      .where(eq(platformBootstrap.id, BOOTSTRAP_ID))
-      .limit(1);
-    if (initialized !== undefined && initialized.adminBusinessId !== null) return;
+    const initialized = await getOneWhere(
+      tx,
+      platformBootstrap,
+      eq(platformBootstrap.id, BOOTSTRAP_ID),
+    );
+    if (initialized !== null && initialized.adminBusinessId !== null) return;
 
     const [existingAdmin] = await tx
       .select({ businessId: authUsers.businessId })

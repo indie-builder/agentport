@@ -2,13 +2,13 @@ import { z } from 'zod';
 import { ATTACHMENT_LIMITS } from './attachments.js';
 import { runTriggerSchema } from './ops.js';
 import { runStatusSchema } from './run-state.js';
+import { entityMeta, maxUtf8Bytes, reqStr, trimmedStr } from './schema-helpers.js';
 import { hasEmbeddedCredentials, parseUrl } from './url.js';
-import { utf8Bytes } from './utf8.js';
 
 const messageSchema = z
   .string()
   .min(1, '请输入消息')
-  .refine((value) => utf8Bytes(value) <= ATTACHMENT_LIMITS.messageBytes, '消息不能超过 64KiB');
+  .refine(maxUtf8Bytes(ATTACHMENT_LIMITS.messageBytes), '消息不能超过 64KiB');
 
 export const integrationScopeSchema = z.enum(['runs.create', 'runs.read']);
 export type IntegrationScope = z.infer<typeof integrationScopeSchema>;
@@ -28,16 +28,14 @@ export const apiTokenSchema = z.object({
 });
 export type ApiToken = z.infer<typeof apiTokenSchema>;
 
-export const apiTokenCreateInputSchema = z
-  .object({
-    name: z.string().trim().min(1).max(100),
-    scopes: z
-      .array(integrationScopeSchema)
-      .min(1, '至少选择一个权限范围')
-      .refine((scopes) => new Set(scopes).size === scopes.length, '权限范围不能重复'),
-    expiresAt: z.iso.datetime().optional(),
-  })
-  .strict();
+export const apiTokenCreateInputSchema = z.strictObject({
+  name: trimmedStr(100),
+  scopes: z
+    .array(integrationScopeSchema)
+    .min(1, '至少选择一个权限范围')
+    .refine((scopes) => new Set(scopes).size === scopes.length, '权限范围不能重复'),
+  expiresAt: z.iso.datetime().optional(),
+});
 export type ApiTokenCreateInput = z.infer<typeof apiTokenCreateInputSchema>;
 
 export const apiTokenCreateResultSchema = apiTokenSchema.extend({ token: z.string() });
@@ -55,7 +53,7 @@ export const webhookDirectionSchema = z.enum(['inbound', 'outbound']);
 export type WebhookDirection = z.infer<typeof webhookDirectionSchema>;
 
 export const webhookEndpointSchema = z.object({
-  id: z.string(),
+  ...entityMeta,
   name: z.string(),
   direction: webhookDirectionSchema,
   agentId: z.string().nullable(),
@@ -63,16 +61,26 @@ export const webhookEndpointSchema = z.object({
   url: z.string().nullable(),
   events: z.array(webhookEventTypeSchema),
   enabled: z.boolean(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
 });
 export type WebhookEndpoint = z.infer<typeof webhookEndpointSchema>;
 
+function validateOutboundUrl(url: string | undefined): string | null {
+  if (!url) return '出站端点必须配置 URL';
+  const parsed = parseUrl(url);
+  if (!parsed) return '请输入合法的 URL';
+  if (!/^https?:$/.test(parsed.protocol)) return 'URL 必须使用 http 或 https';
+  if (!/^https?:\/\//.test(url) || parsed.hostname === '') return '请输入合法的 URL';
+  if (hasEmbeddedCredentials(parsed)) {
+    return 'Webhook URL 不能包含账号密码，请移除 URL 中的用户名或密码';
+  }
+  return null;
+}
+
 export const webhookEndpointCreateInputSchema = z
-  .object({
-    name: z.string().trim().min(1).max(100),
+  .strictObject({
+    name: trimmedStr(100),
     direction: webhookDirectionSchema,
-    agentId: z.string().min(1).optional(),
+    agentId: reqStr.optional(),
     url: z
       .string()
       .trim()
@@ -80,44 +88,21 @@ export const webhookEndpointCreateInputSchema = z
       .optional(),
     events: z.array(webhookEventTypeSchema).optional(),
   })
-  .strict()
   .superRefine((input, ctx) => {
+    const add = (path: string[], message: string) =>
+      ctx.addIssue({ code: 'custom', path, message });
     if (input.direction === 'inbound') {
-      if (!input.agentId) {
-        ctx.addIssue({ code: 'custom', path: ['agentId'], message: '入站端点必须选择专家' });
-      }
-      if (input.url !== undefined) {
-        ctx.addIssue({ code: 'custom', path: ['url'], message: '入站端点不能配置 URL' });
-      }
+      if (!input.agentId) add(['agentId'], '入站端点必须选择专家');
+      if (input.url !== undefined) add(['url'], '入站端点不能配置 URL');
       if (input.events !== undefined && input.events.length > 0) {
-        ctx.addIssue({ code: 'custom', path: ['events'], message: '入站端点不订阅事件' });
+        add(['events'], '入站端点不订阅事件');
       }
       return;
     }
-    if (!input.url) {
-      ctx.addIssue({ code: 'custom', path: ['url'], message: '出站端点必须配置 URL' });
-    } else {
-      const parsed = parseUrl(input.url);
-      if (!parsed) {
-        ctx.addIssue({ code: 'custom', path: ['url'], message: '请输入合法的 URL' });
-      } else if (!/^https?:$/.test(parsed.protocol)) {
-        ctx.addIssue({ code: 'custom', path: ['url'], message: 'URL 必须使用 http 或 https' });
-      } else if (!/^https?:\/\//.test(input.url) || parsed.hostname === '') {
-        ctx.addIssue({ code: 'custom', path: ['url'], message: '请输入合法的 URL' });
-      } else if (hasEmbeddedCredentials(parsed)) {
-        ctx.addIssue({
-          code: 'custom',
-          path: ['url'],
-          message: 'Webhook URL 不能包含账号密码，请移除 URL 中的用户名或密码',
-        });
-      }
-    }
-    if (!input.events || input.events.length === 0) {
-      ctx.addIssue({ code: 'custom', path: ['events'], message: '至少订阅一个事件' });
-    }
-    if (input.agentId !== undefined) {
-      ctx.addIssue({ code: 'custom', path: ['agentId'], message: '出站端点不能绑定专家' });
-    }
+    const urlError = validateOutboundUrl(input.url);
+    if (urlError) add(['url'], urlError);
+    if (!input.events || input.events.length === 0) add(['events'], '至少订阅一个事件');
+    if (input.agentId !== undefined) add(['agentId'], '出站端点不能绑定专家');
   });
 export type WebhookEndpointCreateInput = z.infer<typeof webhookEndpointCreateInputSchema>;
 
@@ -126,13 +111,11 @@ export const webhookEndpointCreateResultSchema = webhookEndpointSchema.extend({
 });
 export type WebhookEndpointCreateResult = z.infer<typeof webhookEndpointCreateResultSchema>;
 
-export const externalRunInputSchema = z
-  .object({
-    agentId: z.string().min(1),
-    message: messageSchema,
-    conversationId: z.string().min(1).optional(),
-  })
-  .strict();
+export const externalRunInputSchema = z.strictObject({
+  agentId: reqStr,
+  message: messageSchema,
+  conversationId: reqStr.optional(),
+});
 
 export const externalRunAcceptedSchema = z.object({
   runId: z.string(),
@@ -157,10 +140,8 @@ export const externalRunStatusSchema = z.object({
   outputTokens: z.number().nullable(),
 });
 
-export const inboundWebhookPayloadSchema = z
-  .object({
-    eventId: z.string().min(1).max(200),
-    message: messageSchema,
-    conversationId: z.string().min(1).optional(),
-  })
-  .strict();
+export const inboundWebhookPayloadSchema = z.strictObject({
+  eventId: reqStr.max(200),
+  message: messageSchema,
+  conversationId: reqStr.optional(),
+});

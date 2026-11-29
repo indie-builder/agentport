@@ -23,6 +23,7 @@ import {
   recordPublishedVersion,
 } from './agent-versions.js';
 import { type AgentWrite, toAgent } from './agents.js';
+import { existsWhere, indexBy, insertOne, mapGroupBy, replaceAgentChildren } from './crud.js';
 import { isPgCode } from './pg-errors.js';
 
 export interface ImportAgentServerEntry {
@@ -141,46 +142,65 @@ function metadataKey(metadata: Record<string, unknown> | undefined): string {
 }
 
 async function uniqueSlug(tx: Transaction, base: string): Promise<string> {
-  const taken = async (candidate: string): Promise<boolean> => {
-    const rows = await tx
-      .select({ id: agents.id })
-      .from(agents)
-      .where(eq(agents.slug, candidate))
-      .limit(1);
-    return rows.length > 0;
-  };
-  if (!(await taken(base))) return base;
+  if (!(await existsWhere(tx, agents, eq(agents.slug, base)))) return base;
   const candidate = (n: number) => {
     const suffix = `-${n}`;
     return `${base.slice(0, Math.min(60, 64 - suffix.length))}${suffix}`;
   };
   let n = 2;
-  while (await taken(candidate(n))) n += 1;
+  while (await existsWhere(tx, agents, eq(agents.slug, candidate(n)))) n += 1;
   return candidate(n);
 }
 
-async function insertAgentFiles(
+const mapAgentRows = <T extends object>(
+  entity: Parameters<typeof newId>[0],
+  agentId: string,
+  items: readonly T[],
+) => items.map((item) => ({ id: newId(entity), agentId, ...item }));
+
+async function syncImportedAgentChildren(
   tx: Transaction,
   agentId: string,
-  rules: ImportAgentRuleInput[],
-  styles: ImportAgentStyleInput[],
-  workflows: ImportAgentWorkflowInput[],
+  input: {
+    serverIds: string[];
+    skillIds: string[];
+    rules: ImportAgentRuleInput[];
+    styles: ImportAgentStyleInput[];
+    workflows?: ImportAgentWorkflowInput[];
+    hookFiles?: Array<{ path: string; content: string; executable: boolean }>;
+  },
 ): Promise<void> {
-  if (rules.length > 0) {
-    await tx
-      .insert(agentRules)
-      .values(rules.map((rule) => ({ id: newId('rule'), agentId, ...rule })));
-  }
-  if (styles.length > 0) {
-    await tx
-      .insert(agentOutputStyles)
-      .values(styles.map((style) => ({ id: newId('outputStyle'), agentId, ...style })));
-  }
-  if (workflows.length > 0) {
-    await tx
-      .insert(agentWorkflows)
-      .values(workflows.map((workflow) => ({ id: newId('agentWorkflow'), agentId, ...workflow })));
-  }
+  await replaceAgentChildren(
+    tx,
+    agentServers,
+    agentId,
+    input.serverIds.map((serverId) => ({ agentId, serverId })),
+  );
+  await replaceAgentChildren(
+    tx,
+    agentSkills,
+    agentId,
+    input.skillIds.map((skillId) => ({ agentId, skillId })),
+  );
+  await replaceAgentChildren(tx, agentRules, agentId, mapAgentRows('rule', agentId, input.rules));
+  await replaceAgentChildren(
+    tx,
+    agentOutputStyles,
+    agentId,
+    mapAgentRows('outputStyle', agentId, input.styles),
+  );
+  await replaceAgentChildren(
+    tx,
+    agentWorkflows,
+    agentId,
+    mapAgentRows('agentWorkflow', agentId, input.workflows ?? []),
+  );
+  await replaceAgentChildren(
+    tx,
+    agentHookFiles,
+    agentId,
+    mapAgentRows('agentHookFile', agentId, input.hookFiles ?? []),
+  );
 }
 
 export async function importAgentPackage(
@@ -210,7 +230,7 @@ export async function importAgentPackage(
                   input.servers.map((entry) => entry.input.name),
                 ),
               );
-      const existingByName = new Map(existingServers.map((row) => [row.name, row]));
+      const existingByName = indexBy(existingServers, (row) => row.name);
       const serverIdsByName = new Map(existingServers.map((row) => [row.name, row.id]));
       for (const {
         input: serverInput,
@@ -226,17 +246,14 @@ export async function importAgentPackage(
             resourceId: existing.id,
             ownerBusinessId: existing.ownerBusinessId,
           });
-          if (existing.kind === 'knowledge' && serverInput.kind === 'http') {
+          if (
+            (existing.kind === 'knowledge' || existing.kind === 'data_domain') &&
+            serverInput.kind === 'http'
+          ) {
+            const label = existing.kind === 'knowledge' ? '知识库' : '数据域';
             reusedServers.push(serverInput.name);
             warnings.push(
-              `「${serverInput.name}」是知识库连接，已复用对应的知识库；凭据由运行时注入，不需要重新填写`,
-            );
-            continue;
-          }
-          if (existing.kind === 'data_domain' && serverInput.kind === 'http') {
-            reusedServers.push(serverInput.name);
-            warnings.push(
-              `「${serverInput.name}」是数据域连接，已复用对应的数据域；凭据由运行时注入，不需要重新填写`,
+              `「${serverInput.name}」是${label}连接，已复用对应的${label}；凭据由运行时注入，不需要重新填写`,
             );
             continue;
           }
@@ -259,19 +276,21 @@ export async function importAgentPackage(
           }
           continue;
         }
-        const [row] = await tx
-          .insert(servers)
-          .values({
-            id: newId('server'),
-            name: serverInput.name,
-            kind: serverInput.kind,
-            description: serverInput.description,
-            config: serverConfig(serverInput),
-            secretsEncrypted: null,
-            ownerBusinessId: input.businessId,
-          })
-          .returning();
-        if (!row) throw new Error('server insert returned no row');
+        const row = insertOne(
+          await tx
+            .insert(servers)
+            .values({
+              id: newId('server'),
+              name: serverInput.name,
+              kind: serverInput.kind,
+              description: serverInput.description,
+              config: serverConfig(serverInput),
+              secretsEncrypted: null,
+              ownerBusinessId: input.businessId,
+            })
+            .returning(),
+          'server',
+        );
         if (secretKeys.length > 0) {
           warnings.push(
             knowledge
@@ -301,7 +320,7 @@ export async function importAgentPackage(
                   input.skills.map((skill) => skill.slug),
                 ),
               );
-      const existingSkillBySlug = new Map(existingSkills.map((row) => [row.slug, row]));
+      const existingSkillBySlug = indexBy(existingSkills, (row) => row.slug);
       const skillIdsBySlug = new Map(existingSkills.map((row) => [row.slug, row.id]));
       const existingFiles =
         existingSkills.length === 0
@@ -315,12 +334,7 @@ export async function importAgentPackage(
                   existingSkills.map((skill) => skill.id),
                 ),
               );
-      const existingFilesBySkillId = new Map<string, typeof existingFiles>();
-      for (const file of existingFiles) {
-        const files = existingFilesBySkillId.get(file.skillId) ?? [];
-        files.push(file);
-        existingFilesBySkillId.set(file.skillId, files);
-      }
+      const existingFilesBySkillId = mapGroupBy(existingFiles, (file) => file.skillId);
       for (const skillInput of input.skills) {
         const existing = existingSkillBySlug.get(skillInput.slug);
         if (existing) {
@@ -358,11 +372,13 @@ export async function importAgentPackage(
           continue;
         }
         const { files, ...skillValues } = skillInput;
-        const [row] = await tx
-          .insert(skills)
-          .values({ id: newId('skill'), ...skillValues, ownerBusinessId: input.businessId })
-          .returning();
-        if (!row) throw new Error('skill insert returned no row');
+        const row = insertOne(
+          await tx
+            .insert(skills)
+            .values({ id: newId('skill'), ...skillValues, ownerBusinessId: input.businessId })
+            .returning(),
+          'skill',
+        );
         if (files.length > 0) {
           await tx
             .insert(skillFiles)
@@ -379,39 +395,29 @@ export async function importAgentPackage(
         names.map((name) => ids.get(name)).filter((id): id is string => id !== undefined);
       const serverIds = resolve(input.agent.serverNames, serverIdsByName);
       const skillIds = resolve(input.agent.skillSlugs, skillIdsBySlug);
-      const [row] = await tx
-        .insert(agents)
-        .values({
-          id: newId('agent'),
-          slug,
-          createdBy: input.businessId,
-          ownerBusinessId: input.businessId,
-          ...input.agent.values,
-          hooksEnabled: false,
-          hooksConfig: input.hooks.config,
-        })
-        .returning();
-      if (!row) throw new Error('agent insert returned no row');
-      if (serverIds.length > 0) {
+      const row = insertOne(
         await tx
-          .insert(agentServers)
-          .values(serverIds.map((serverId) => ({ agentId: row.id, serverId })));
-      }
-      if (skillIds.length > 0) {
-        await tx
-          .insert(agentSkills)
-          .values(skillIds.map((skillId) => ({ agentId: row.id, skillId })));
-      }
-      await insertAgentFiles(tx, row.id, input.rules, input.styles, input.workflows);
-      if (input.hooks.files.length > 0) {
-        await tx.insert(agentHookFiles).values(
-          input.hooks.files.map((file) => ({
-            id: newId('agentHookFile'),
-            agentId: row.id,
-            ...file,
-          })),
-        );
-      }
+          .insert(agents)
+          .values({
+            id: newId('agent'),
+            slug,
+            createdBy: input.businessId,
+            ownerBusinessId: input.businessId,
+            ...input.agent.values,
+            hooksEnabled: false,
+            hooksConfig: input.hooks.config,
+          })
+          .returning(),
+        'agent',
+      );
+      await syncImportedAgentChildren(tx, row.id, {
+        serverIds,
+        skillIds,
+        rules: input.rules,
+        styles: input.styles,
+        workflows: input.workflows,
+        hookFiles: input.hooks.files,
+      });
       const createdSubAgents: string[] = [];
       const childIds: string[] = [];
       for (const child of input.children) {
@@ -419,31 +425,26 @@ export async function importAgentPackage(
         if (childSlug !== child.slug) {
           warnings.push(`子智能体 slug "${child.slug}" 已存在，导入为 "${childSlug}"`);
         }
-        const childServerIds = resolve(child.serverNames, serverIdsByName);
-        const childSkillIds = resolve(child.skillSlugs, skillIdsBySlug);
-        const [childRow] = await tx
-          .insert(agents)
-          .values({
-            id: newId('agent'),
-            slug: childSlug,
-            parentId: row.id,
-            createdBy: input.businessId,
-            ownerBusinessId: input.businessId,
-            ...child.values,
-          })
-          .returning();
-        if (!childRow) throw new Error('sub-agent insert returned no row');
-        if (childServerIds.length > 0) {
+        const childRow = insertOne(
           await tx
-            .insert(agentServers)
-            .values(childServerIds.map((serverId) => ({ agentId: childRow.id, serverId })));
-        }
-        if (childSkillIds.length > 0) {
-          await tx
-            .insert(agentSkills)
-            .values(childSkillIds.map((skillId) => ({ agentId: childRow.id, skillId })));
-        }
-        await insertAgentFiles(tx, childRow.id, child.rules, child.outputStyles, []);
+            .insert(agents)
+            .values({
+              id: newId('agent'),
+              slug: childSlug,
+              parentId: row.id,
+              createdBy: input.businessId,
+              ownerBusinessId: input.businessId,
+              ...child.values,
+            })
+            .returning(),
+          'sub-agent',
+        );
+        await syncImportedAgentChildren(tx, childRow.id, {
+          serverIds: resolve(child.serverNames, serverIdsByName),
+          skillIds: resolve(child.skillSlugs, skillIdsBySlug),
+          rules: child.rules,
+          styles: child.outputStyles,
+        });
         childIds.push(childRow.id);
         createdSubAgents.push(childRow.slug);
       }

@@ -10,6 +10,8 @@ import {
   policyApprovals,
   providerRequestLogs,
 } from '../schema.js';
+import { firstOrNull, getById, insertOne } from './crud.js';
+import { defined, definedPatch } from './query-helpers.js';
 
 export type ModelProviderRow = typeof modelProviders.$inferSelect;
 type ProviderRequestLogRow = typeof providerRequestLogs.$inferSelect;
@@ -148,29 +150,21 @@ export async function listHistoricalProviderDestinations(
   `);
 }
 
-export async function getModelProvider(db: DbHandle, id: string) {
-  const [row] = await db.select().from(modelProviders).where(eq(modelProviders.id, id)).limit(1);
-  return row ?? null;
+export function getModelProvider(db: DbHandle, id: string) {
+  return getById(db, modelProviders, id);
 }
 
 export async function createModelProvider(db: Database, input: ModelProviderWrite) {
-  const [row] = await db
+  const rows = await db
     .insert(modelProviders)
     .values({
+      ...input,
       id: newId('modelProvider'),
-      name: input.name,
-      protocol: input.protocol,
-      baseUrl: input.baseUrl,
-      credentialEncrypted: input.credentialEncrypted,
-      models: input.models,
-      priority: input.priority,
-      enabled: input.enabled,
       monthlyBudgetUsd: input.monthlyBudgetUsd === null ? null : String(input.monthlyBudgetUsd),
       alertRatio: String(input.alertRatio),
     })
     .returning();
-  if (!row) throw new Error('model provider insert returned no row');
-  return row;
+  return insertOne(rows, 'model provider');
 }
 
 export async function updateModelProvider(
@@ -178,30 +172,18 @@ export async function updateModelProvider(
   id: string,
   patch: Partial<ModelProviderWrite>,
 ) {
-  const [row] = await db
+  const { monthlyBudgetUsd, alertRatio, ...rest } = patch;
+  const set = definedPatch({
+    ...rest,
+    monthlyBudgetUsd: defined(monthlyBudgetUsd, (v) => (v === null ? null : String(v))),
+    alertRatio: defined(alertRatio, String),
+  });
+  const rows = await db
     .update(modelProviders)
-    .set({
-      ...(patch.name === undefined ? {} : { name: patch.name }),
-      ...(patch.protocol === undefined ? {} : { protocol: patch.protocol }),
-      ...(patch.baseUrl === undefined ? {} : { baseUrl: patch.baseUrl }),
-      ...(patch.credentialEncrypted === undefined
-        ? {}
-        : { credentialEncrypted: patch.credentialEncrypted }),
-      ...(patch.models === undefined ? {} : { models: patch.models }),
-      ...(patch.priority === undefined ? {} : { priority: patch.priority }),
-      ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
-      ...(patch.monthlyBudgetUsd === undefined
-        ? {}
-        : {
-            monthlyBudgetUsd:
-              patch.monthlyBudgetUsd === null ? null : String(patch.monthlyBudgetUsd),
-          }),
-      ...(patch.alertRatio === undefined ? {} : { alertRatio: String(patch.alertRatio) }),
-      updatedAt: new Date(),
-    })
+    .set({ ...set, updatedAt: new Date() })
     .where(eq(modelProviders.id, id))
     .returning();
-  return row ?? null;
+  return firstOrNull(rows);
 }
 
 export async function deleteModelProvider(
@@ -231,7 +213,7 @@ export async function deleteModelProvider(
   });
 }
 
-export async function listEnabledModelProviders(db: DbHandle) {
+export function listEnabledModelProviders(db: DbHandle) {
   return db
     .select()
     .from(modelProviders)
@@ -270,9 +252,7 @@ export async function recordProviderRequest(db: Database, input: ProviderRequest
               lastError:
                 input.error ??
                 input.errorKind ??
-                (input.statusCode === null || input.statusCode === undefined
-                  ? '模型请求失败'
-                  : `HTTP ${input.statusCode}`),
+                (statusCode == null ? '模型请求失败' : `HTTP ${statusCode}`),
               lastErrorAt: now,
             },
       )

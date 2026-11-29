@@ -1,12 +1,22 @@
-import { AppError, diffLines } from '@agentport/core';
+import { diffLines, fail } from '@agentport/core';
 import { and, desc, eq, inArray, type SQL, sql } from 'drizzle-orm';
 import type { Database, DbHandle, Transaction } from '../../client.js';
 import { newId } from '../../id.js';
 import { knowledgeWikiPages, knowledgeWikiSources, knowledgeWikiVersions } from '../../schema.js';
-import { keysetPage } from '../pagination.js';
+import {
+  firstOrNull,
+  firstOrThrow,
+  getById,
+  getOneWhere,
+  insertOne,
+  replaceChildren,
+} from '../crud.js';
+import { keysetQueryPage } from '../pagination.js';
+import { definedPatch } from '../query-helpers.js';
 import {
   type KnowledgeWikiPageRow,
   type KnowledgeWikiVersionRow,
+  lockById,
   lockWikiSourceScope,
   markWikiStaleByDocumentsTx,
   type Page,
@@ -26,28 +36,27 @@ export async function createWikiPage(
     position?: number | undefined;
   },
 ): Promise<KnowledgeWikiPageRow> {
-  const create = async (handle: DbHandle): Promise<KnowledgeWikiPageRow> => {
-    const [row] = await handle
-      .insert(knowledgeWikiPages)
-      .values({
-        id: newId('knowledgeWikiPage'),
-        baseId: input.baseId,
-        slug: input.slug,
-        title: input.title,
-      })
-      .returning();
-    if (!row) throw new Error('knowledge wiki page insert returned no row');
-    return row;
-  };
-  if (input.parentId === undefined && input.position === undefined) {
-    return create(db);
-  }
+  const create = async (handle: DbHandle): Promise<KnowledgeWikiPageRow> =>
+    insertOne(
+      await handle
+        .insert(knowledgeWikiPages)
+        .values({
+          id: newId('knowledgeWikiPage'),
+          baseId: input.baseId,
+          slug: input.slug,
+          title: input.title,
+        })
+        .returning(),
+      'knowledge wiki page',
+    );
+  if (input.parentId === undefined && input.position === undefined) return create(db);
   return db.transaction(async (tx) => {
     const row = await create(tx);
-    return applyWikiStructureTx(tx, row, {
-      ...(input.parentId === undefined ? {} : { parentId: input.parentId }),
-      ...(input.position === undefined ? {} : { position: input.position }),
-    });
+    return applyWikiStructureTx(
+      tx,
+      row,
+      definedPatch({ parentId: input.parentId, position: input.position }),
+    );
   });
 }
 
@@ -62,34 +71,20 @@ export async function listWikiSourcesByPageIds(
     .where(inArray(knowledgeWikiSources.pageId, pageIds));
 }
 
-export async function getWikiPage(db: DbHandle, id: string): Promise<KnowledgeWikiPageRow | null> {
-  const [row] = await db
-    .select()
-    .from(knowledgeWikiPages)
-    .where(eq(knowledgeWikiPages.id, id))
-    .limit(1);
-  return row ?? null;
+export function getWikiPage(db: DbHandle, id: string): Promise<KnowledgeWikiPageRow | null> {
+  return getById(db, knowledgeWikiPages, id);
 }
 
-export async function listWikiPages(
+export function listWikiPages(
   db: Database,
   baseId: string,
   options: PageOptions = {},
 ): Promise<Page<KnowledgeWikiPageRow> | null> {
-  const limit = pageLimit(options);
-  const filters: SQL[] = [eq(knowledgeWikiPages.baseId, baseId)];
-  return keysetPage(db, {
+  return keysetQueryPage(db, {
     table: knowledgeWikiPages,
     cursor: options.cursor,
-    limit,
-    where: filters,
-    load: ({ where, limit }) =>
-      db
-        .select()
-        .from(knowledgeWikiPages)
-        .where(where)
-        .orderBy(desc(knowledgeWikiPages.createdAt), desc(knowledgeWikiPages.id))
-        .limit(limit),
+    limit: pageLimit(options),
+    where: [eq(knowledgeWikiPages.baseId, baseId)],
   });
 }
 
@@ -107,14 +102,27 @@ export interface SaveWikiVersionInput {
   };
   sources?: Array<{ documentId: string | null; versionId: string | null; chunkId: string | null }>;
 }
-async function latestWikiVersionId(db: DbHandle, pageId: string): Promise<string | null> {
-  const [row] = await db
-    .select({ id: knowledgeWikiVersions.id })
-    .from(knowledgeWikiVersions)
-    .where(eq(knowledgeWikiVersions.pageId, pageId))
-    .orderBy(desc(knowledgeWikiVersions.version))
-    .limit(1);
-  return row?.id ?? null;
+
+async function lockWikiPageForEditTx(
+  tx: Transaction,
+  pageId: string,
+  expectedVersion: string | null | undefined,
+): Promise<KnowledgeWikiPageRow | null> {
+  const page = await lockById(tx, knowledgeWikiPages, pageId);
+  if (!page) return null;
+  if (expectedVersion !== undefined) {
+    // Wiki 版本号在页面行锁内递增，事务 now() 可能倒挂，必须按 version 倒序取最新版。
+    const [latest] = await tx
+      .select({ id: knowledgeWikiVersions.id })
+      .from(knowledgeWikiVersions)
+      .where(eq(knowledgeWikiVersions.pageId, pageId))
+      .orderBy(desc(knowledgeWikiVersions.version))
+      .limit(1);
+    if ((latest?.id ?? null) !== expectedVersion) {
+      fail('CONFLICT_STALE', 'Wiki 页面已被修改，请刷新后重试');
+    }
+  }
+  return page;
 }
 
 export async function saveWikiDraft(
@@ -123,35 +131,24 @@ export async function saveWikiDraft(
   input: SaveWikiVersionInput,
 ): Promise<KnowledgeWikiVersionRow | null> {
   return db.transaction(async (tx) => {
-    const [page] = await tx
-      .select()
-      .from(knowledgeWikiPages)
-      .where(eq(knowledgeWikiPages.id, pageId))
-      .for('update');
+    const page = await lockWikiPageForEditTx(tx, pageId, input.expectedVersion);
     if (!page) return null;
-    if (input.expectedVersion !== undefined) {
-      const latest = await latestWikiVersionId(tx, pageId);
-      if (latest !== input.expectedVersion) {
-        throw new AppError('CONFLICT_STALE', 'Wiki 页面已被修改，请刷新后重试');
-      }
-    }
-    if (input.structure !== undefined) {
-      await applyWikiStructureTx(tx, page, input.structure);
-    }
-    const [version] = await tx
-      .insert(knowledgeWikiVersions)
-      .values({
-        id: newId('knowledgeWikiVersion'),
-        pageId,
-        version: sql`(select coalesce(max(${knowledgeWikiVersions.version}), 0) + 1 from ${knowledgeWikiVersions} where ${knowledgeWikiVersions.pageId} = ${pageId})`,
-        markdown: input.markdown,
-        sourceChunkIds: input.sourceChunkIds,
-        model: input.model,
-        generatedBy: input.generatedBy,
-      })
-      .returning();
-    if (!version) throw new Error('knowledge wiki version insert returned no row');
-    return version;
+    if (input.structure !== undefined) await applyWikiStructureTx(tx, page, input.structure);
+    return insertOne(
+      await tx
+        .insert(knowledgeWikiVersions)
+        .values({
+          id: newId('knowledgeWikiVersion'),
+          pageId,
+          version: sql`(select coalesce(max(${knowledgeWikiVersions.version}), 0) + 1 from ${knowledgeWikiVersions} where ${knowledgeWikiVersions.pageId} = ${pageId})`,
+          markdown: input.markdown,
+          sourceChunkIds: input.sourceChunkIds,
+          model: input.model,
+          generatedBy: input.generatedBy,
+        })
+        .returning(),
+      'knowledge wiki version',
+    );
   });
 }
 
@@ -160,48 +157,43 @@ export async function publishWikiVersionTx(
   pageId: string,
   versionId: string,
 ): Promise<KnowledgeWikiPageRow | null> {
-  const [preview] = await tx
-    .select()
-    .from(knowledgeWikiPages)
-    .where(eq(knowledgeWikiPages.id, pageId))
-    .limit(1);
+  const preview = await getById(tx, knowledgeWikiPages, pageId);
   if (!preview) return null;
-  const [version] = await tx
-    .select()
-    .from(knowledgeWikiVersions)
-    .where(and(eq(knowledgeWikiVersions.id, versionId), eq(knowledgeWikiVersions.pageId, pageId)))
-    .limit(1);
+  const version = await getOneWhere(
+    tx,
+    knowledgeWikiVersions,
+    and(eq(knowledgeWikiVersions.id, versionId), eq(knowledgeWikiVersions.pageId, pageId)),
+  );
   if (!version) return null;
   if (version.generatedBy === 'sdk' && version.sourceChunkIds.length === 0) {
-    throw new AppError('CONFLICT', '模型生成的 Wiki 没有来源，不能发布');
+    fail('CONFLICT', '模型生成的 Wiki 没有来源，不能发布');
   }
   await lockWikiSourceScope(tx, preview.baseId, version.sourceChunkIds);
-  const [page] = await tx
-    .select()
-    .from(knowledgeWikiPages)
-    .where(eq(knowledgeWikiPages.id, pageId))
-    .for('update');
+  const page = await lockById(tx, knowledgeWikiPages, pageId);
   if (!page) return null;
 
   const checked = await usableSourceChunks(tx, page, version.sourceChunkIds);
   if (checked.unusable > 0) {
-    throw new AppError('CONFLICT', '草稿引用的来源已删除或禁用，请重新生成后再发布');
+    fail('CONFLICT', '草稿引用的来源已删除或禁用，请重新生成后再发布');
   }
-  const [row] = await tx
-    .update(knowledgeWikiPages)
-    .set({ currentVersionId: version.id, status: 'published', updatedAt: new Date() })
-    .where(eq(knowledgeWikiPages.id, pageId))
-    .returning();
-  await tx.delete(knowledgeWikiSources).where(eq(knowledgeWikiSources.pageId, pageId));
-  if (checked.usable.length > 0) {
+  const row = firstOrNull(
     await tx
-      .insert(knowledgeWikiSources)
-      .values(checked.usable.map((source) => ({ pageId, ...source, stale: false })));
-  }
-  return row ?? null;
+      .update(knowledgeWikiPages)
+      .set({ currentVersionId: version.id, status: 'published', updatedAt: new Date() })
+      .where(eq(knowledgeWikiPages.id, pageId))
+      .returning(),
+  );
+  await replaceChildren(
+    tx,
+    knowledgeWikiSources,
+    knowledgeWikiSources.pageId,
+    pageId,
+    checked.usable.map((source) => ({ pageId, ...source, stale: false })),
+  );
+  return row;
 }
 
-export async function publishWikiVersion(
+export function publishWikiVersion(
   db: Database,
   pageId: string,
   versionId: string,
@@ -209,26 +201,18 @@ export async function publishWikiVersion(
   return db.transaction((tx) => publishWikiVersionTx(tx, pageId, versionId));
 }
 
-export async function listWikiVersions(
+export function listWikiVersions(
   db: Database,
   pageId: string,
   options: PageOptions = {},
 ): Promise<Page<KnowledgeWikiVersionRow> | null> {
-  const limit = pageLimit(options);
-  const filters: SQL[] = [eq(knowledgeWikiVersions.pageId, pageId)];
-  return keysetPage(db, {
+  return keysetQueryPage(db, {
     table: knowledgeWikiVersions,
     cursor: options.cursor,
-    limit,
+    limit: pageLimit(options),
     column: knowledgeWikiVersions.version,
-    where: filters,
-    load: ({ where, limit }) =>
-      db
-        .select()
-        .from(knowledgeWikiVersions)
-        .where(where)
-        .orderBy(desc(knowledgeWikiVersions.version), desc(knowledgeWikiVersions.id))
-        .limit(limit),
+    direction: 'desc',
+    where: [eq(knowledgeWikiVersions.pageId, pageId)],
   });
 }
 
@@ -265,21 +249,22 @@ export async function getReadableWikiPage(
   baseId: string,
   pageId: string,
 ): Promise<ReadableWikiPage | null> {
-  const [row] = await db
-    .select({ page: knowledgeWikiPages, version: knowledgeWikiVersions })
-    .from(knowledgeWikiPages)
-    .innerJoin(
-      knowledgeWikiVersions,
-      and(
-        eq(knowledgeWikiVersions.id, knowledgeWikiPages.currentVersionId),
-        eq(knowledgeWikiVersions.pageId, knowledgeWikiPages.id),
-      ),
-    )
-    .where(
-      and(eq(knowledgeWikiPages.id, pageId), readableWikiPageSql('knowledge_wiki_pages', baseId)),
-    )
-    .limit(1);
-  return row ?? null;
+  return firstOrNull(
+    await db
+      .select({ page: knowledgeWikiPages, version: knowledgeWikiVersions })
+      .from(knowledgeWikiPages)
+      .innerJoin(
+        knowledgeWikiVersions,
+        and(
+          eq(knowledgeWikiVersions.id, knowledgeWikiPages.currentVersionId),
+          eq(knowledgeWikiVersions.pageId, knowledgeWikiPages.id),
+        ),
+      )
+      .where(
+        and(eq(knowledgeWikiPages.id, pageId), readableWikiPageSql('knowledge_wiki_pages', baseId)),
+      )
+      .limit(1),
+  );
 }
 
 export interface WikiPageStructurePatch {
@@ -295,17 +280,16 @@ async function applyWikiStructureTx(
   page: KnowledgeWikiPageRow,
   patch: Omit<WikiPageStructurePatch, 'expectedVersionId'>,
 ): Promise<KnowledgeWikiPageRow> {
-  const pageId = page.id;
   if (patch.parentId !== undefined && patch.parentId !== null) {
-    const [parent] = await tx
-      .select({ baseId: knowledgeWikiPages.baseId })
-      .from(knowledgeWikiPages)
-      .where(eq(knowledgeWikiPages.id, patch.parentId))
-      .limit(1);
-    if (!parent) throw new AppError('NOT_FOUND', '父 Wiki 页面不存在');
-    if (parent.baseId !== page.baseId) {
-      throw new AppError('INVALID_INPUT', '父 Wiki 页面属于其他知识库');
-    }
+    const parent = firstOrNull(
+      await tx
+        .select({ baseId: knowledgeWikiPages.baseId })
+        .from(knowledgeWikiPages)
+        .where(eq(knowledgeWikiPages.id, patch.parentId))
+        .limit(1),
+    );
+    if (!parent) fail('NOT_FOUND', '父 Wiki 页面不存在');
+    if (parent.baseId !== page.baseId) fail('INVALID_INPUT', '父 Wiki 页面属于其他知识库');
     const cycle = await tx.execute<{ id: string }>(sql`
       with recursive ancestors as (
         select id, parent_id from knowledge_wiki_pages where id = ${patch.parentId}
@@ -314,25 +298,18 @@ async function applyWikiStructureTx(
         from knowledge_wiki_pages p
         join ancestors a on p.id = a.parent_id
       )
-      select id from ancestors where id = ${pageId} limit 1
+      select id from ancestors where id = ${page.id} limit 1
     `);
-    if (cycle.length > 0) {
-      throw new AppError('INVALID_INPUT', '不能把 Wiki 页面移动到自身或子孙页面下');
-    }
+    if (cycle.length > 0) fail('INVALID_INPUT', '不能把 Wiki 页面移动到自身或子孙页面下');
   }
-  const [row] = await tx
-    .update(knowledgeWikiPages)
-    .set({
-      ...(patch.title === undefined ? {} : { title: patch.title }),
-      ...(patch.slug === undefined ? {} : { slug: patch.slug }),
-      ...(patch.parentId === undefined ? {} : { parentId: patch.parentId }),
-      ...(patch.position === undefined ? {} : { position: patch.position }),
-      updatedAt: new Date(),
-    })
-    .where(eq(knowledgeWikiPages.id, pageId))
-    .returning();
-  if (!row) throw new Error('knowledge wiki page update returned no row');
-  return row;
+  return firstOrThrow(
+    await tx
+      .update(knowledgeWikiPages)
+      .set({ ...definedPatch(patch), updatedAt: new Date() })
+      .where(eq(knowledgeWikiPages.id, page.id))
+      .returning(),
+    'knowledge wiki page update',
+  );
 }
 
 export async function updateWikiPageStructure(
@@ -341,19 +318,10 @@ export async function updateWikiPageStructure(
   patch: WikiPageStructurePatch,
 ): Promise<KnowledgeWikiPageRow | null> {
   return db.transaction(async (tx) => {
-    const [page] = await tx
-      .select()
-      .from(knowledgeWikiPages)
-      .where(eq(knowledgeWikiPages.id, pageId))
-      .for('update');
+    const page = await lockWikiPageForEditTx(tx, pageId, patch.expectedVersionId);
     if (!page) return null;
-    if (patch.expectedVersionId !== undefined) {
-      const latest = await latestWikiVersionId(tx, pageId);
-      if (latest !== patch.expectedVersionId) {
-        throw new AppError('CONFLICT_STALE', 'Wiki 页面已被修改，请刷新后重试');
-      }
-    }
-    return applyWikiStructureTx(tx, page, patch);
+    const { expectedVersionId: _expected, ...fields } = patch;
+    return applyWikiStructureTx(tx, page, fields);
   });
 }
 
@@ -394,10 +362,7 @@ export async function getWikiVersionDiff(
     removedSourceChunkIds: from.sourceChunkIds.filter((id) => !toSources.has(id)),
   };
 }
-async function markWikiStaleByDocumentTx(tx: Transaction, documentId: string): Promise<number> {
-  return markWikiStaleByDocumentsTx(tx, [documentId]);
-}
 
-export async function markWikiStaleByDocument(db: Database, documentId: string): Promise<number> {
-  return db.transaction((tx) => markWikiStaleByDocumentTx(tx, documentId));
+export function markWikiStaleByDocument(db: Database, documentId: string): Promise<number> {
+  return db.transaction((tx) => markWikiStaleByDocumentsTx(tx, [documentId]));
 }

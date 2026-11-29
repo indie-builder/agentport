@@ -3,12 +3,8 @@ import { ACTIVE_RUN_STATUSES } from '@agentport/shared';
 import { and, eq, inArray, sql } from 'drizzle-orm';
 import type { Database, DbHandle } from '../../client.js';
 import { agentRuns, conversations, messages } from '../../schema.js';
-
-function runSubject(subject: ExecutionSubject) {
-  return subject.kind === 'user'
-    ? { subjectKind: 'user' as const, initiatedBy: subject.businessId, serviceId: null }
-    : { subjectKind: 'service' as const, initiatedBy: null, serviceId: subject.serviceId };
-}
+import { firstOrNull, getById, insertOne } from '../crud.js';
+import { definedPatch } from '../query-helpers.js';
 
 export type AgentRun = typeof agentRuns.$inferSelect;
 export type RunStatus = NonNullable<typeof agentRuns.$inferInsert.status>;
@@ -41,6 +37,12 @@ export interface RunMetricsRow {
   endedAt: Date | null;
 }
 
+function runSubject(subject: ExecutionSubject) {
+  return subject.kind === 'user'
+    ? { subjectKind: 'user' as const, initiatedBy: subject.businessId, serviceId: null }
+    : { subjectKind: 'service' as const, initiatedBy: null, serviceId: subject.serviceId };
+}
+
 export async function listRunMetrics(db: Database, runIds: string[]): Promise<RunMetricsRow[]> {
   if (runIds.length === 0) return [];
   return db
@@ -63,16 +65,16 @@ export async function getConversationSdkState(
   db: DbHandle,
   conversationId: string,
 ): Promise<ConversationSdkState | null> {
-  const [row] = await db
-    .select({
-      sdkSessionId: conversations.sdkSessionId,
-      forkFromSdkMessageUuid: conversations.forkFromSdkMessageUuid,
-    })
-    .from(conversations)
-    .where(eq(conversations.id, conversationId))
-    .limit(1);
-  if (!row) return null;
-  return row;
+  return firstOrNull(
+    await db
+      .select({
+        sdkSessionId: conversations.sdkSessionId,
+        forkFromSdkMessageUuid: conversations.forkFromSdkMessageUuid,
+      })
+      .from(conversations)
+      .where(eq(conversations.id, conversationId))
+      .limit(1),
+  );
 }
 
 export async function createRun(
@@ -94,32 +96,31 @@ export async function createRun(
     channelTriggerMessageId?: string;
   },
 ): Promise<AgentRun> {
-  const [row] = await db
-    .insert(agentRuns)
-    .values({
-      id: input.id,
-      conversationId: input.conversationId,
-      agentId: input.agentId,
-      evalRunId: input.evalRunId,
-      status: 'queued',
-      ...runSubject(input.subject),
-      ...(input.trigger === undefined ? {} : { trigger: input.trigger }),
-      ...(input.agentVersion === undefined ? {} : { agentVersion: input.agentVersion }),
-      ...(input.model === undefined ? {} : { model: input.model }),
-      ...(input.providerId === undefined ? {} : { providerId: input.providerId }),
-      ...(input.departmentId === undefined ? {} : { departmentId: input.departmentId }),
-      ...(input.definitionSnapshot === undefined
-        ? {}
-        : { definitionSnapshot: input.definitionSnapshot }),
-      ...(input.serverIds === undefined ? {} : { serverIds: input.serverIds }),
-      ...(input.channelId === undefined ? {} : { channelId: input.channelId }),
-      ...(input.channelTriggerMessageId === undefined
-        ? {}
-        : { channelTriggerMessageId: input.channelTriggerMessageId }),
-    })
-    .returning();
-  if (!row) throw new Error('agent run insert returned no row');
-  return row;
+  return insertOne(
+    await db
+      .insert(agentRuns)
+      .values({
+        id: input.id,
+        conversationId: input.conversationId,
+        agentId: input.agentId,
+        status: 'queued',
+        ...runSubject(input.subject),
+        ...definedPatch({
+          evalRunId: input.evalRunId,
+          trigger: input.trigger,
+          agentVersion: input.agentVersion,
+          model: input.model,
+          providerId: input.providerId,
+          departmentId: input.departmentId,
+          definitionSnapshot: input.definitionSnapshot,
+          serverIds: input.serverIds,
+          channelId: input.channelId,
+          channelTriggerMessageId: input.channelTriggerMessageId,
+        }),
+      })
+      .returning(),
+    'agent run',
+  );
 }
 
 export async function saveSdkState(
@@ -148,9 +149,8 @@ export async function saveSdkState(
   `);
 }
 
-export async function getRun(db: Database, runId: string): Promise<AgentRun | null> {
-  const [row] = await db.select().from(agentRuns).where(eq(agentRuns.id, runId)).limit(1);
-  return row ?? null;
+export function getRun(db: Database, runId: string): Promise<AgentRun | null> {
+  return getById(db, agentRuns, runId);
 }
 
 export async function updateRun(
@@ -159,15 +159,17 @@ export async function updateRun(
   patch: RunPatch,
 ): Promise<AgentRun | null> {
   if (Object.keys(patch).length === 0) return getRun(db, runId);
-  const [row] = await db.update(agentRuns).set(patch).where(eq(agentRuns.id, runId)).returning();
-  return row ?? null;
+  return firstOrNull(
+    await db.update(agentRuns).set(patch).where(eq(agentRuns.id, runId)).returning(),
+  );
 }
 
 export async function cancelRun(db: Database, runId: string): Promise<AgentRun | null> {
-  const [row] = await db
-    .update(agentRuns)
-    .set({ status: 'cancelled', endedAt: new Date() })
-    .where(and(eq(agentRuns.id, runId), inArray(agentRuns.status, [...ACTIVE_RUN_STATUSES])))
-    .returning();
-  return row ?? null;
+  return firstOrNull(
+    await db
+      .update(agentRuns)
+      .set({ status: 'cancelled', endedAt: new Date() })
+      .where(and(eq(agentRuns.id, runId), inArray(agentRuns.status, [...ACTIVE_RUN_STATUSES])))
+      .returning(),
+  );
 }

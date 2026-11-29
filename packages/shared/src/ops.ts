@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { runErrorKindSchema, runStatusSchema } from './run-state.js';
+import { entityMeta, nullStr, optStr, patchSchema, posInt, reqStr } from './schema-helpers.js';
 
 export const MAINTENANCE_QUEUE = 'maintenance';
 
@@ -31,21 +32,20 @@ export const scheduleTimezoneSchema = z
 export const DEFAULT_TIMEZONE = 'Asia/Shanghai';
 
 export const scheduleInputSchema = z.object({
-  agentId: z.string().min(1),
-  name: z.string().min(1).max(120),
+  agentId: reqStr,
+  name: reqStr.max(120),
   cron: cronSchema,
   timezone: scheduleTimezoneSchema.default(DEFAULT_TIMEZONE),
   missedPolicy: scheduleMissedPolicySchema.default('skip'),
-  prompt: z.string().min(1).max(8000),
+  prompt: reqStr.max(8000),
   enabled: z.boolean().default(true),
 });
-
 export type ScheduleInput = z.infer<typeof scheduleInputSchema>;
 
 export const scheduleSchema = z.object({
-  id: z.string(),
+  ...entityMeta,
   agentId: z.string(),
-  agentName: z.string().nullable(),
+  agentName: nullStr,
   name: z.string(),
   cron: z.string(),
   timezone: z.string(),
@@ -53,60 +53,47 @@ export const scheduleSchema = z.object({
   description: z.string(),
   prompt: z.string(),
   enabled: z.boolean(),
-  lastRunAt: z.string().nullable(),
-  nextDueAt: z.string().nullable(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
+  lastRunAt: nullStr,
+  nextDueAt: nullStr,
 });
-
 export type Schedule = z.infer<typeof scheduleSchema>;
 
-// `.partial()` 只把字段设为可选，不会移除 `default()`；直接 partial 会在省略
-// enabled 时仍注入 true，把停用的任务重新启用。这里显式覆盖成纯可选。
-export const schedulePatchSchema = scheduleInputSchema.omit({ agentId: true }).partial().extend({
-  enabled: z.boolean().optional(),
-  timezone: scheduleTimezoneSchema.optional(),
-  missedPolicy: scheduleMissedPolicySchema.optional(),
-  expectedUpdatedAt: z.string().optional(),
+export const schedulePatchSchema = patchSchema(scheduleInputSchema.omit({ agentId: true })).extend({
+  expectedUpdatedAt: optStr,
 });
-
 export type SchedulePatch = z.infer<typeof schedulePatchSchema>;
 
 export const scheduleRunSchema = z.object({
   id: z.string(),
   status: runStatusSchema,
   createdAt: z.string(),
-  startedAt: z.string().nullable(),
-  endedAt: z.string().nullable(),
+  startedAt: nullStr,
+  endedAt: nullStr,
   latencyMs: z.number().nullable(),
-  error: z.string().nullable(),
+  error: nullStr,
   errorKind: runErrorKindSchema.nullable(),
-  costUsd: z.string().nullable(),
+  costUsd: nullStr,
 });
-
 export type ScheduleRun = z.infer<typeof scheduleRunSchema>;
 
 export const memoryFileSchema = z.object({
   name: z.string(),
   size: z.number(),
-  updatedAt: z.string().nullable(),
+  updatedAt: nullStr,
 });
-
 export type MemoryFile = z.infer<typeof memoryFileSchema>;
 
 export const memoryFileListSchema = z.object({
   files: z.array(memoryFileSchema),
   initialized: z.boolean(),
 });
-
 export type MemoryFileList = z.infer<typeof memoryFileListSchema>;
 
 export const memoryFileContentSchema = z.object({
   name: z.string(),
   content: z.string(),
-  updatedAt: z.string().nullable(),
+  updatedAt: nullStr,
 });
-
 export type MemoryFileContent = z.infer<typeof memoryFileContentSchema>;
 
 export const attentionItemSchema = z.discriminatedUnion('kind', [
@@ -114,19 +101,19 @@ export const attentionItemSchema = z.discriminatedUnion('kind', [
     kind: z.literal('approval'),
     runId: z.string(),
     agentId: z.string(),
-    agentName: z.string().nullable(),
+    agentName: nullStr,
     serverId: z.string(),
     toolName: z.string(),
     createdAt: z.string(),
-    expiresAt: z.string().nullable(),
+    expiresAt: nullStr,
   }),
   z.object({
     kind: z.literal('failed_run'),
     runId: z.string(),
     agentId: z.string(),
-    agentName: z.string().nullable(),
-    error: z.string().nullable(),
-    endedAt: z.string().nullable(),
+    agentName: nullStr,
+    error: nullStr,
+    endedAt: nullStr,
   }),
 ]);
 
@@ -135,7 +122,6 @@ export const attentionSchema = z.object({
   failedRuns: z.array(attentionItemSchema),
   total: z.number(),
 });
-
 export type Attention = z.infer<typeof attentionSchema>;
 
 const DAY_MS = 86_400_000;
@@ -158,19 +144,18 @@ export const ALERT_DEFAULTS = {
 } as const;
 
 export const retentionSettingsSchema = z.object({
-  runDays: z.number().int().positive(),
-  messageDays: z.number().int().positive(),
-  agentVersions: z.number().int().positive(),
+  runDays: posInt,
+  messageDays: posInt,
+  agentVersions: posInt,
   updatedAt: z.string().nullable(),
   updatedBy: z.string().nullable(),
 });
 
 export const retentionUpdateSchema = z.object({
-  runDays: z.number().int().positive().max(3650).optional(),
-  messageDays: z.number().int().positive().max(3650).optional(),
-  agentVersions: z.number().int().positive().max(1000).optional(),
+  runDays: posInt.max(3650).optional(),
+  messageDays: posInt.max(3650).optional(),
+  agentVersions: posInt.max(1000).optional(),
 });
-
 export type RetentionSettings = z.infer<typeof retentionSettingsSchema>;
 export type RetentionUpdate = z.infer<typeof retentionUpdateSchema>;
 

@@ -2,6 +2,7 @@ import { and, asc, eq } from 'drizzle-orm';
 import type { Database, DbHandle } from '../client.js';
 import { newId } from '../id.js';
 import { agentOutputStyles, agents } from '../schema.js';
+import { deleteWhere, insertOne } from './crud.js';
 
 export type OutputStyleRow = typeof agentOutputStyles.$inferSelect;
 
@@ -35,22 +36,23 @@ export async function upsertOutputStyle(
       .update(agentOutputStyles)
       .set({ isSelected: false })
       .where(eq(agentOutputStyles.agentId, agentId));
-    const [row] = await tx
-      .insert(agentOutputStyles)
-      .values({ id: newId('outputStyle'), agentId, ...input, isSelected: true })
-      .onConflictDoUpdate({
-        target: [agentOutputStyles.agentId, agentOutputStyles.slug],
-        set: {
-          description: input.description,
-          keepCodingInstructions: input.keepCodingInstructions,
-          body: input.body,
-          isSelected: true,
-          updatedAt: new Date(),
-        },
-      })
-      .returning();
-    if (!row) throw new Error('output style upsert returned no row');
-    return row;
+    return insertOne(
+      await tx
+        .insert(agentOutputStyles)
+        .values({ id: newId('outputStyle'), agentId, ...input, isSelected: true })
+        .onConflictDoUpdate({
+          target: [agentOutputStyles.agentId, agentOutputStyles.slug],
+          set: {
+            description: input.description,
+            keepCodingInstructions: input.keepCodingInstructions,
+            body: input.body,
+            isSelected: true,
+            updatedAt: new Date(),
+          },
+        })
+        .returning(),
+      'output style upsert',
+    );
   });
 }
 
@@ -67,14 +69,10 @@ export async function unselectOutputStyle(
   return rows.length > 0;
 }
 
-export async function deleteOutputStyle(
-  db: DbHandle,
-  agentId: string,
-  slug: string,
-): Promise<boolean> {
-  const rows = await db
-    .delete(agentOutputStyles)
-    .where(and(eq(agentOutputStyles.agentId, agentId), eq(agentOutputStyles.slug, slug)))
-    .returning({ slug: agentOutputStyles.slug });
-  return rows.length > 0;
+export function deleteOutputStyle(db: DbHandle, agentId: string, slug: string): Promise<boolean> {
+  return deleteWhere(
+    db,
+    agentOutputStyles,
+    and(eq(agentOutputStyles.agentId, agentId), eq(agentOutputStyles.slug, slug)),
+  );
 }

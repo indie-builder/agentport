@@ -15,6 +15,8 @@ import {
   roles,
   userRoles,
 } from '../../schema.js';
+import { getById } from '../crud.js';
+import { definedPatch } from '../query-helpers.js';
 
 export async function costSummary(db: DbHandle, input: { days: number; groupBy: CostGroupBy }) {
   const since = utcWindowStart(input.days);
@@ -53,11 +55,7 @@ export async function costSummary(db: DbHandle, input: { days: number; groupBy: 
 }
 
 export async function getAlertSettings(db: DbHandle): Promise<AlertSettings> {
-  const [row] = await db
-    .select()
-    .from(platformSettings)
-    .where(eq(platformSettings.id, 'singleton'))
-    .limit(1);
+  const row = await getById(db, platformSettings, 'singleton');
   return {
     runFailures: {
       enabled: row?.alertRunFailuresEnabled ?? ALERT_DEFAULTS.runFailures.enabled,
@@ -86,7 +84,7 @@ export async function updateAlertSettings(db: Database, input: AlertSettings, up
     alertQueueWaitingEnabled: input.queueWaiting.enabled,
     alertQueueWaitingThreshold: input.queueWaiting.threshold,
     updatedAt: new Date(),
-    ...(updatedBy === undefined ? {} : { updatedBy }),
+    ...definedPatch({ updatedBy }),
   };
   await db
     .insert(platformSettings)
@@ -96,11 +94,7 @@ export async function updateAlertSettings(db: Database, input: AlertSettings, up
 }
 
 export async function getSloSettings(db: DbHandle): Promise<SloSettings> {
-  const [row] = await db
-    .select()
-    .from(platformSettings)
-    .where(eq(platformSettings.id, 'singleton'))
-    .limit(1);
+  const row = await getById(db, platformSettings, 'singleton');
   return {
     enabled: row?.sloEnabled ?? SLO_DEFAULTS.enabled,
     windowMinutes: row?.sloWindowMinutes ?? SLO_DEFAULTS.windowMinutes,
@@ -130,7 +124,7 @@ export async function updateSloSettings(
     sloQueueOldestWaitMs: input.queueOldestWaitMs,
     sloProviderErrorRateTarget: String(input.providerErrorRateTarget),
     updatedAt: new Date(),
-    ...(updatedBy === undefined ? {} : { updatedBy }),
+    ...definedPatch({ updatedBy }),
   };
   await db
     .insert(platformSettings)

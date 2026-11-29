@@ -5,82 +5,71 @@ import { cursorPageSchema, pageQuerySchema } from './pagination.js';
 import { publicRunQuestionSchema } from './questions.js';
 import { runErrorKindSchema, runStatusSchema } from './run-state.js';
 import { resolvedRuntimeEnvironmentSchema } from './runtime-environment.js';
+import { isoTimestamp, nonNegInt, nullStr, optStr, reqStr, trimmedStr } from './schema-helpers.js';
 
 export const runListItemSchema = z.object({
   id: z.string(),
   agentId: z.string(),
-  agentName: z.string().nullable(),
+  agentName: nullStr,
   status: runStatusSchema,
-  startedAt: z.string().nullable(),
-  endedAt: z.string().nullable(),
+  startedAt: nullStr,
+  endedAt: nullStr,
   latencyMs: z.number().nullable(),
-  costUsd: z.string().nullable(),
+  costUsd: nullStr,
   turns: z.number().nullable(),
   inputTokens: z.number().nullable(),
   outputTokens: z.number().nullable(),
-  error: z.string().nullable(),
+  error: nullStr,
   trigger: runTriggerSchema.optional(),
-  scheduleId: z.string().nullable().optional(),
+  scheduleId: nullStr.optional(),
   agentVersion: z.number().nullable().optional(),
 });
-
 export type RunListItem = z.infer<typeof runListItemSchema>;
 
+const runStepTextBase = { at: z.string(), text: z.string(), messageId: optStr };
+
 export const runStepSchema = z.discriminatedUnion('kind', [
-  z.object({
-    kind: z.literal('user'),
-    at: z.string(),
-    text: z.string(),
-    messageId: z.string().optional(),
-  }),
-  z.object({
-    kind: z.literal('assistant'),
-    at: z.string(),
-    text: z.string(),
-    messageId: z.string().optional(),
-  }),
+  z.object({ kind: z.literal('user'), ...runStepTextBase }),
+  z.object({ kind: z.literal('assistant'), ...runStepTextBase }),
   z.object({
     kind: z.literal('tool'),
     at: z.string(),
-    name: z.string().nullable(),
-    toolUseId: z.string().nullable(),
+    name: nullStr,
+    toolUseId: nullStr,
     content: z.unknown(),
     result: z.unknown().optional(),
-    parentToolUseId: z.string().nullable(),
+    parentToolUseId: nullStr,
     question: publicRunQuestionSchema.optional(),
   }),
 ]);
-
 export type RunStep = z.infer<typeof runStepSchema>;
 
 export const runDetailSchema = z.object({
   run: runListItemSchema.extend({
     conversationId: z.string(),
-    initiatedBy: z.string().nullable(),
-    sessionId: z.string().nullable(),
-    sandboxId: z.string().nullable(),
+    initiatedBy: nullStr,
+    sessionId: nullStr,
+    sandboxId: nullStr,
     runtimeEnvironment: resolvedRuntimeEnvironmentSchema.nullable(),
     errorKind: runErrorKindSchema.nullable().optional(),
   }),
   steps: z.array(runStepSchema),
   conversation: z.object({ id: z.string(), agentId: z.string(), title: z.string() }),
 });
-
 export type RunDetail = z.infer<typeof runDetailSchema>;
 
-export const recentRunSchema = z.object({
-  id: z.string(),
-  agentId: z.string(),
-  agentName: z.string().nullable(),
-  status: runStatusSchema,
-  startedAt: z.string().nullable(),
-  endedAt: z.string().nullable(),
-  costUsd: z.string().nullable(),
-  turns: z.number().nullable(),
-  latencyMs: z.number().nullable(),
-  error: z.string().nullable(),
+export const recentRunSchema = runListItemSchema.pick({
+  id: true,
+  agentId: true,
+  agentName: true,
+  status: true,
+  startedAt: true,
+  endedAt: true,
+  costUsd: true,
+  turns: true,
+  latencyMs: true,
+  error: true,
 });
-
 export type RecentRun = z.infer<typeof recentRunSchema>;
 
 export const overviewSchema = z.object({
@@ -113,9 +102,7 @@ export const overviewSchema = z.object({
   ),
   recent: z.array(recentRunSchema),
 });
-
 export type Overview = z.infer<typeof overviewSchema>;
-
 export type OverviewAgentRow = z.infer<typeof overviewSchema>['agents'][number];
 
 export const overviewTimeseriesSchema = z.array(
@@ -127,7 +114,6 @@ export const overviewTimeseriesSchema = z.array(
     tokens: z.number(),
   }),
 );
-
 export type OverviewTimeseriesPoint = z.infer<typeof overviewTimeseriesSchema>[number];
 
 export const evalJudgeModeSchema = z.enum(['contains', 'llm']);
@@ -136,11 +122,11 @@ export type EvalJudgeMode = z.infer<typeof evalJudgeModeSchema>;
 export const evalRunStatusSchema = z.enum(['running', 'succeeded', 'failed', 'cancelled']);
 export type EvalRunStatus = z.infer<typeof evalRunStatusSchema>;
 
-export const evalToolNamesSchema = z.array(z.string().min(1).max(200)).max(50);
+export const evalToolNamesSchema = z.array(reqStr.max(200)).max(50);
 
 export const evalCaseFieldsSchema = z.object({
-  name: z.string().trim().min(1).max(128),
-  prompt: z.string().min(1).max(20_000),
+  name: trimmedStr(128),
+  prompt: reqStr.max(20_000),
   expectation: z.string().max(5_000).default(''),
   judgeMode: evalJudgeModeSchema.default('contains'),
   expectedTools: evalToolNamesSchema.optional(),
@@ -149,18 +135,16 @@ export const evalCaseFieldsSchema = z.object({
 
 export const evalDatasetSchema = z.object({
   format: z.literal('agentport/eval@1'),
-  exportedAt: z.iso.datetime(),
+  exportedAt: isoTimestamp,
   cases: z.array(evalCaseFieldsSchema).max(500),
 });
-
 export type EvalDataset = z.infer<typeof evalDatasetSchema>;
 
 export const evalDatasetImportResultSchema = z.object({
-  imported: z.number().int().nonnegative(),
-  skipped: z.number().int().nonnegative(),
+  imported: nonNegInt,
+  skipped: nonNegInt,
   warnings: z.array(z.string()),
 });
-
 export type EvalDatasetImportResult = z.infer<typeof evalDatasetImportResultSchema>;
 
 export const evalRunSchema = z.object({
@@ -171,40 +155,35 @@ export const evalRunSchema = z.object({
   resourceVersions: agentResourceVersionsSchema.nullable().optional(),
   total: z.number(),
   passed: z.number(),
-  error: z.string().nullable(),
+  error: nullStr,
   createdAt: z.string(),
-  finishedAt: z.string().nullable(),
+  finishedAt: nullStr,
 });
-
 export type EvalRun = z.infer<typeof evalRunSchema>;
 
 export const evalRunPageSchema = cursorPageSchema(evalRunSchema);
-
 export type EvalRunPage = z.infer<typeof evalRunPageSchema>;
 
-export const evalRunListQuerySchema = pageQuerySchema.extend({
-  agentId: z.string().min(1).optional(),
-});
+export const evalRunListQuerySchema = pageQuerySchema.extend({ agentId: reqStr.optional() });
 
 export const evalResultSchema = z.object({
-  caseId: z.string().nullable(),
+  caseId: nullStr,
   name: z.string(),
   prompt: z.string(),
   expectation: z.string(),
   passed: z.boolean(),
   output: z.string(),
-  judgeReason: z.string().nullable(),
-  runId: z.string().nullable(),
+  judgeReason: nullStr,
+  runId: nullStr,
 });
 
 export const evalRunExportSchema = z.object({
   format: z.literal('agentport/eval-run@1'),
-  exportedAt: z.iso.datetime(),
+  exportedAt: isoTimestamp,
   configurationPinned: z.literal(false),
   evalRun: evalRunSchema,
   results: z.array(evalResultSchema).max(500),
 });
-
 export type EvalRunExport = z.infer<typeof evalRunExportSchema>;
 
 export const evalComparisonRowSchema = z.object({
@@ -227,7 +206,6 @@ export const evalComparisonSchema = z.object({
   headRun: evalRunSchema,
   rows: z.array(evalComparisonRowSchema),
 });
-
 export type EvalComparison = z.infer<typeof evalComparisonSchema>;
 
 export const evalRunDetailSchema = z.object({

@@ -1,14 +1,22 @@
 import { fail } from '@agentport/core';
 import type { NativeQuestions, PublicQuestionResponse, RunQuestion } from '@agentport/shared';
 import { questionPhase, questionResponseSchema } from '@agentport/shared';
-import { and, asc, eq, lte } from 'drizzle-orm';
-import type { Database } from '../client.js';
+import { and, asc, eq, lte, type SQL } from 'drizzle-orm';
+import type { Database, DbHandle } from '../client.js';
 import { newId } from '../id.js';
 import { agentRuns, runQuestions } from '../schema.js';
+import { getOneWhere } from './crud.js';
+import { eqIf, whereAll } from './query-helpers.js';
 
-type RunQuestionRow = typeof runQuestions.$inferSelect;
+export interface CreateQuestionInput {
+  runId: string;
+  requestId: string;
+  toolUseId: string;
+  questions: NativeQuestions;
+  expiresAt: Date;
+}
 
-function toRunQuestion(row: RunQuestionRow): RunQuestion {
+function toRunQuestion(row: typeof runQuestions.$inferSelect): RunQuestion {
   return {
     requestId: row.requestId,
     runId: row.runId,
@@ -23,14 +31,6 @@ function toRunQuestion(row: RunQuestionRow): RunQuestion {
   };
 }
 
-export interface CreateQuestionInput {
-  runId: string;
-  requestId: string;
-  toolUseId: string;
-  questions: NativeQuestions;
-  expiresAt: Date;
-}
-
 export async function createQuestion(
   db: Database,
   input: CreateQuestionInput,
@@ -41,12 +41,11 @@ export async function createQuestion(
     .onConflictDoNothing()
     .returning();
   if (inserted) return toRunQuestion(inserted);
-
-  const [existing] = await db
-    .select()
-    .from(runQuestions)
-    .where(and(eq(runQuestions.runId, input.runId), eq(runQuestions.requestId, input.requestId)))
-    .limit(1);
+  const existing = await getOneWhere(
+    db,
+    runQuestions,
+    and(eq(runQuestions.runId, input.runId), eq(runQuestions.requestId, input.requestId)),
+  );
   if (!existing) fail('INTERNAL_ERROR', '提问记录写入失败');
   return toRunQuestion(existing);
 }
@@ -60,23 +59,24 @@ export async function listQuestions(db: Database, runId: string): Promise<RunQue
   return rows.map(toRunQuestion);
 }
 
-export async function expireStaleQuestions(
-  db: Database,
-  input: { runId: string; now?: Date },
+async function expirePendingQuestions(
+  db: DbHandle,
+  now: Date,
+  where: SQL | undefined,
 ): Promise<RunQuestion[]> {
-  const now = input.now ?? new Date();
   const rows = await db
     .update(runQuestions)
     .set({ status: 'expired', closeReason: '超时未回答', resolvedAt: now })
-    .where(
-      and(
-        eq(runQuestions.runId, input.runId),
-        eq(runQuestions.status, 'pending'),
-        lte(runQuestions.expiresAt, now),
-      ),
-    )
+    .where(and(where, eq(runQuestions.status, 'pending'), lte(runQuestions.expiresAt, now)))
     .returning();
   return rows.map(toRunQuestion);
+}
+
+export function expireStaleQuestions(
+  db: Database,
+  input: { runId: string; now?: Date },
+): Promise<RunQuestion[]> {
+  return expirePendingQuestions(db, input.now ?? new Date(), eq(runQuestions.runId, input.runId));
 }
 
 function sameAnswers(
@@ -84,10 +84,9 @@ function sameAnswers(
   incoming: Record<string, string>,
 ): boolean {
   if (stored === null) return false;
-  const storedKeys = Object.keys(stored);
   const incomingKeys = Object.keys(incoming);
   return (
-    storedKeys.length === incomingKeys.length &&
+    Object.keys(stored).length === incomingKeys.length &&
     incomingKeys.every((key) => stored[key] === incoming[key])
   );
 }
@@ -113,9 +112,7 @@ export function buildQuestionAnswers(
         if (option === undefined) fail('CONFLICT', '选项必须对应本次提问的有效选项');
         return option.label;
       });
-      if (new Set(selected).size !== selected.length) {
-        fail('CONFLICT', '选项不能重复');
-      }
+      if (new Set(selected).size !== selected.length) fail('CONFLICT', '选项不能重复');
       if (
         !item.multiSelect &&
         (selected.length > 1 || (selected.length > 0 && text !== undefined))
@@ -174,7 +171,7 @@ export async function respondToQuestion(
         .update(runQuestions)
         .set({ status: 'expired', closeReason: '超时未回答', resolvedAt: new Date() })
         .where(and(eq(runQuestions.id, row.id), eq(runQuestions.status, 'pending')));
-      return { expired: true };
+      return { expired: true as const };
     }
 
     const [updated] = await tx
@@ -202,22 +199,14 @@ export async function closeQuestions(
   requestId?: string,
 ): Promise<RunQuestion[]> {
   const now = new Date();
-  const matching = and(
-    eq(runQuestions.runId, runId),
-    eq(runQuestions.status, 'pending'),
-    ...(requestId === undefined ? [] : [eq(runQuestions.requestId, requestId)]),
-  );
+  const matching = whereAll(eq(runQuestions.runId, runId), eqIf(runQuestions.requestId, requestId));
   return db.transaction(async (tx) => {
-    const expired = await tx
-      .update(runQuestions)
-      .set({ status: 'expired', closeReason: '超时未回答', resolvedAt: now })
-      .where(and(matching, lte(runQuestions.expiresAt, now)))
-      .returning();
+    const expired = await expirePendingQuestions(tx, now, matching);
     const closed = await tx
       .update(runQuestions)
       .set({ status: 'closed', closeReason: reason, resolvedAt: now })
-      .where(matching)
+      .where(and(matching, eq(runQuestions.status, 'pending')))
       .returning();
-    return [...expired, ...closed].map(toRunQuestion);
+    return [...expired, ...closed.map(toRunQuestion)];
   });
 }

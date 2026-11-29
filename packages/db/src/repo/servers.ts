@@ -1,4 +1,4 @@
-import { AppError, CONFIG_STALE_MESSAGE, fail } from '@agentport/core';
+import { AppError, fail } from '@agentport/core';
 import type {
   ApiToolInput,
   ResolvedRuntimeEnvironment,
@@ -9,8 +9,18 @@ import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
 import { apiTools, servers } from '../schema.js';
 import { resourceScopeWhere } from './access.js';
-import { notStale, touchUpdatedAt } from './freshness.js';
-import { type CursorPage, keysetPage } from './pagination.js';
+import {
+  deleteById,
+  deleteWhere,
+  firstOrNull,
+  getById,
+  getOneWhere,
+  insertOne,
+  updateWithStaleCheck,
+} from './crud.js';
+import { touchUpdatedAt } from './freshness.js';
+import { type CursorPage, keysetQueryPage } from './pagination.js';
+import { defined } from './query-helpers.js';
 
 export type ServerRow = typeof servers.$inferSelect;
 export type ApiToolRow = typeof apiTools.$inferSelect;
@@ -55,24 +65,17 @@ export function listServerPage(
     limit: number;
   },
 ): Promise<CursorPage<ServerRow> | null> {
-  return keysetPage(db, {
+  return keysetQueryPage(db, {
     table: servers,
     cursor: options.cursor,
     limit: options.limit,
     direction: 'asc',
     where: [
-      options.access === undefined
-        ? undefined
-        : resourceScopeWhere(options.access, servers.id, servers.ownerBusinessId),
+      defined(options.access, (access) =>
+        resourceScopeWhere(access, servers.id, servers.ownerBusinessId),
+      ),
       ne(servers.kind, 'knowledge'),
     ],
-    load: ({ where, limit }) =>
-      db
-        .select()
-        .from(servers)
-        .where(where)
-        .orderBy(asc(servers.createdAt), asc(servers.id))
-        .limit(limit),
   });
 }
 
@@ -94,26 +97,27 @@ export async function recordTestResult(
     .where(eq(servers.id, id));
 }
 
-export async function getServer(db: DbHandle, id: string): Promise<ServerRow | null> {
-  const [row] = await db.select().from(servers).where(eq(servers.id, id)).limit(1);
-  return row ?? null;
+export function getServer(db: DbHandle, id: string): Promise<ServerRow | null> {
+  return getById(db, servers, id);
 }
 
 export async function getServerAccessRow(
   db: DbHandle,
   id: string,
 ): Promise<{ id: string; ownerBusinessId: string | null } | null> {
-  const [row] = await db
-    .select({ id: servers.id, ownerBusinessId: servers.ownerBusinessId })
-    .from(servers)
-    .where(eq(servers.id, id))
-    .limit(1);
-  return row ?? null;
+  return firstOrNull(
+    await db
+      .select({ id: servers.id, ownerBusinessId: servers.ownerBusinessId })
+      .from(servers)
+      .where(eq(servers.id, id))
+      .limit(1),
+  );
 }
 
 export async function lockServer(tx: Transaction, id: string): Promise<ServerRow | null> {
-  const [row] = await tx.select().from(servers).where(eq(servers.id, id)).limit(1).for('update');
-  return row ?? null;
+  return firstOrNull(
+    await tx.select().from(servers).where(eq(servers.id, id)).limit(1).for('update'),
+  );
 }
 
 export async function createServer(
@@ -121,12 +125,13 @@ export async function createServer(
   input: ServerWrite,
   ownerBusinessId: string | null,
 ): Promise<ServerRow> {
-  const [row] = await db
-    .insert(servers)
-    .values({ id: newId('server'), ...input, ownerBusinessId })
-    .returning();
-  if (!row) throw new Error('server insert returned no row');
-  return row;
+  return insertOne(
+    await db
+      .insert(servers)
+      .values({ id: newId('server'), ...input, ownerBusinessId })
+      .returning(),
+    'server',
+  );
 }
 
 export async function createServers(
@@ -142,7 +147,6 @@ export async function createServers(
       .from(servers)
       .where(inArray(servers.name, names));
     if (existing.length > 0) fail('CONFLICT', '已有同名连接器，未导入任何配置');
-
     return tx
       .insert(servers)
       .values(inputs.map((item) => ({ id: newId('server'), ...item, ownerBusinessId })))
@@ -150,33 +154,21 @@ export async function createServers(
   });
 }
 
-export async function updateServer(
+export function updateServer(
   db: DbHandle,
   id: string,
   patch: Partial<ServerWrite>,
   expectedUpdatedAt?: Date,
 ): Promise<ServerRow | null> {
-  const where =
-    expectedUpdatedAt === undefined
-      ? eq(servers.id, id)
-      : and(eq(servers.id, id), notStale(servers.updatedAt, expectedUpdatedAt));
-  const [row] = await db
-    .update(servers)
-    .set({
-      ...patch,
-      updatedAt: touchUpdatedAt(servers.updatedAt),
-    })
-    .where(where)
-    .returning();
-  if (!row && expectedUpdatedAt !== undefined && (await getServer(db, id))) {
-    throw new AppError('CONFLICT_STALE', CONFIG_STALE_MESSAGE);
-  }
-  return row ?? null;
+  return updateWithStaleCheck(db, servers, {
+    where: eq(servers.id, id),
+    set: patch,
+    expectedUpdatedAt,
+  });
 }
 
-export async function deleteServer(db: Database, id: string): Promise<boolean> {
-  const rows = await db.delete(servers).where(eq(servers.id, id)).returning({ id: servers.id });
-  return rows.length > 0;
+export function deleteServer(db: Database, id: string): Promise<boolean> {
+  return deleteById(db, servers, id);
 }
 
 export type ManagedServerKind = 'knowledge' | 'data_domain';
@@ -205,9 +197,16 @@ const MANAGED_SERVER_META: Record<
   },
 };
 
-function managedServerWhere(kind: ManagedServerKind, resourceId: string) {
-  const key = MANAGED_SERVER_META[kind].configKey;
-  return and(eq(servers.kind, kind), sql`${servers.config}->>${key} = ${resourceId}`);
+function managedServerTargetWhere(target: {
+  kind: ManagedServerKind;
+  resourceId: string;
+  serverId?: string | undefined;
+}) {
+  if (target.serverId !== undefined) {
+    return and(eq(servers.id, target.serverId), eq(servers.kind, target.kind));
+  }
+  const key = MANAGED_SERVER_META[target.kind].configKey;
+  return and(eq(servers.kind, target.kind), sql`${servers.config}->>${key} = ${target.resourceId}`);
 }
 
 async function assertManagedServerNameFree(
@@ -216,11 +215,9 @@ async function assertManagedServerNameFree(
   conflictLabel: string,
   excludeId?: string,
 ): Promise<void> {
-  const [clash] = await tx
-    .select({ id: servers.id })
-    .from(servers)
-    .where(eq(servers.name, name))
-    .limit(1);
+  const clash = firstOrNull(
+    await tx.select({ id: servers.id }).from(servers).where(eq(servers.name, name)).limit(1),
+  );
   if (clash && clash.id !== excludeId) {
     throw new AppError('CONFLICT', `连接器名称 ${name} 已被占用，请更换${conflictLabel}`);
   }
@@ -233,11 +230,9 @@ export async function upsertManagedServer(
   const meta = MANAGED_SERVER_META[input.kind];
   const name = `${meta.prefix}${input.slug}`;
   const config = { [meta.configKey]: input.resourceId };
-  const where =
-    input.serverId !== undefined
-      ? and(eq(servers.id, input.serverId), eq(servers.kind, input.kind))
-      : managedServerWhere(input.kind, input.resourceId);
-  const [existing] = await tx.select().from(servers).where(where).limit(1).for('update');
+  const existing = firstOrNull(
+    await tx.select().from(servers).where(managedServerTargetWhere(input)).limit(1).for('update'),
+  );
   if (existing) {
     if (existing.name !== name) {
       await assertManagedServerNameFree(tx, name, meta.conflictLabel, existing.id);
@@ -249,51 +244,48 @@ export async function upsertManagedServer(
     ) {
       return existing;
     }
-    const [updated] = await tx
-      .update(servers)
-      .set({
-        name,
-        config,
-        ownerBusinessId: input.ownerBusinessId,
-        updatedAt: touchUpdatedAt(servers.updatedAt),
-      })
-      .where(eq(servers.id, existing.id))
-      .returning();
+    const updated = firstOrNull(
+      await tx
+        .update(servers)
+        .set({
+          name,
+          config,
+          ownerBusinessId: input.ownerBusinessId,
+          updatedAt: touchUpdatedAt(servers.updatedAt),
+        })
+        .where(eq(servers.id, existing.id))
+        .returning(),
+    );
     return updated ?? existing;
   }
   await assertManagedServerNameFree(tx, name, meta.conflictLabel);
-  const [row] = await tx
-    .insert(servers)
-    .values({
-      id: input.serverId ?? newId('server'),
-      name,
-      kind: input.kind,
-      config,
-      secretsEncrypted: null,
-      ownerBusinessId: input.ownerBusinessId,
-    })
-    .returning();
-  if (!row) throw new Error('managed server insert returned no row');
-  return row;
+  return insertOne(
+    await tx
+      .insert(servers)
+      .values({
+        id: input.serverId ?? newId('server'),
+        name,
+        kind: input.kind,
+        config,
+        secretsEncrypted: null,
+        ownerBusinessId: input.ownerBusinessId,
+      })
+      .returning(),
+    'managed server',
+  );
 }
 
-export async function deleteManagedServer(
+export function deleteManagedServer(
   tx: Transaction,
   target: { kind: ManagedServerKind; resourceId: string; serverId?: string | undefined },
 ): Promise<boolean> {
-  const where =
-    target.serverId !== undefined
-      ? and(eq(servers.id, target.serverId), eq(servers.kind, target.kind))
-      : managedServerWhere(target.kind, target.resourceId);
-  const rows = await tx.delete(servers).where(where).returning({ id: servers.id });
-  return rows.length > 0;
+  return deleteWhere(tx, servers, managedServerTargetWhere(target));
 }
 
 export async function countApiTools(db: Database, serverId: string): Promise<number> {
-  const [row] = await db
-    .select({ total: count() })
-    .from(apiTools)
-    .where(eq(apiTools.serverId, serverId));
+  const row = firstOrNull(
+    await db.select({ total: count() }).from(apiTools).where(eq(apiTools.serverId, serverId)),
+  );
   return row?.total ?? 0;
 }
 
@@ -322,27 +314,26 @@ export async function listEnabledGeneratedToolNames(db: Database, serverIds: str
     );
 }
 
-export async function getApiToolByName(db: DbHandle, serverId: string, toolName: string) {
-  const [row] = await db
-    .select()
-    .from(apiTools)
-    .where(and(eq(apiTools.serverId, serverId), eq(apiTools.name, toolName)))
-    .limit(1);
-  return row ?? null;
+export function getApiToolByName(db: DbHandle, serverId: string, toolName: string) {
+  return getOneWhere(
+    db,
+    apiTools,
+    and(eq(apiTools.serverId, serverId), eq(apiTools.name, toolName)),
+  );
 }
 
-export async function getApiTool(db: DbHandle, id: string) {
-  const [row] = await db.select().from(apiTools).where(eq(apiTools.id, id)).limit(1);
-  return row ?? null;
+export function getApiTool(db: DbHandle, id: string) {
+  return getById(db, apiTools, id);
 }
 
 export async function createApiTool(db: DbHandle, input: ApiToolWrite): Promise<ApiToolRow> {
-  const [row] = await db
-    .insert(apiTools)
-    .values({ id: newId('tool'), ...input })
-    .returning();
-  if (!row) throw new Error('api tool insert returned no row');
-  return row;
+  return insertOne(
+    await db
+      .insert(apiTools)
+      .values({ id: newId('tool'), ...input })
+      .returning(),
+    'api tool',
+  );
 }
 
 export async function createApiTools(
@@ -365,22 +356,15 @@ export async function updateApiTool(
   toolId: string,
   patch: ApiToolPatch,
 ): Promise<ApiToolRow | null> {
-  const [row] = await db
-    .update(apiTools)
-    .set(patch)
-    .where(and(eq(apiTools.id, toolId), eq(apiTools.serverId, serverId)))
-    .returning();
-  return row ?? null;
+  return firstOrNull(
+    await db
+      .update(apiTools)
+      .set(patch)
+      .where(and(eq(apiTools.id, toolId), eq(apiTools.serverId, serverId)))
+      .returning(),
+  );
 }
 
-export async function deleteApiTool(
-  db: Database,
-  serverId: string,
-  toolId: string,
-): Promise<boolean> {
-  const rows = await db
-    .delete(apiTools)
-    .where(and(eq(apiTools.id, toolId), eq(apiTools.serverId, serverId)))
-    .returning({ id: apiTools.id });
-  return rows.length > 0;
+export function deleteApiTool(db: Database, serverId: string, toolId: string): Promise<boolean> {
+  return deleteWhere(db, apiTools, and(eq(apiTools.id, toolId), eq(apiTools.serverId, serverId)));
 }

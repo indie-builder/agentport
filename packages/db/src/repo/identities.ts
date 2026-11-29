@@ -25,6 +25,7 @@ import {
 } from '../schema.js';
 import { containsPattern } from './like.js';
 import type { CursorPage } from './pagination.js';
+import { whereAll } from './query-helpers.js';
 
 const identityIds = sql`
   select ${authUsers.businessId} as business_id from ${authUsers}
@@ -69,8 +70,8 @@ function searchFilter(q: string | undefined): SQL | undefined {
 }
 
 function whereClause(conditions: (SQL | undefined)[]) {
-  const active = conditions.filter((condition) => condition !== undefined);
-  return active.length === 0 ? sql`` : sql`where ${sql.join(active, sql` and `)}`;
+  const where = whereAll(...conditions);
+  return where === undefined ? sql`` : sql`where ${where}`;
 }
 
 export async function hasBusinessHistory(db: DbHandle, businessId: string): Promise<boolean> {
@@ -95,7 +96,7 @@ export async function listIdentities(
   db: DbHandle,
   input: { q?: string; limit: number; offset: number },
 ): Promise<IdentityList> {
-  const filter = searchFilter(input.q);
+  const where = whereClause([searchFilter(input.q)]);
   const [page, total] = await Promise.all([
     db.execute<IdentitySummary & Record<string, unknown>>(sql`
       select ids.business_id as "businessId",
@@ -103,7 +104,7 @@ export async function listIdentities(
         (u.id is not null and u.disabled = false) as "accountActive"
       from (${identityIds}) ids
       left join ${authUsers} u on u.business_id = ids.business_id
-      ${whereClause([filter])}
+      ${where}
       order by ids.business_id asc
       limit ${input.limit} offset ${input.offset}
     `),
@@ -111,7 +112,7 @@ export async function listIdentities(
       select count(*)::int as total
       from (${identityIds}) ids
       left join ${authUsers} u on u.business_id = ids.business_id
-      ${whereClause([filter])}
+      ${where}
     `),
   ]);
   return { items: page as IdentitySummary[], total: total[0]?.total ?? 0 };

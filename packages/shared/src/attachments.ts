@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { posInt } from './schema-helpers.js';
 
 const KiB = 1024;
 const MiB = 1024 * KiB;
@@ -27,7 +28,6 @@ export const attachmentMimeTypeSchema = z.enum([
   'image/webp',
   'application/pdf',
 ]);
-
 export type AttachmentMimeType = z.infer<typeof attachmentMimeTypeSchema>;
 
 const EXTENSION_MIME = new Map<string, AttachmentMimeType>([
@@ -84,13 +84,10 @@ export function attachmentByteLimit(mimeType: AttachmentMimeType): number {
   return ATTACHMENT_LIMITS.textBytes;
 }
 
-export const chatAttachmentInputSchema = z
-  .object({
-    filename: z.string().min(1, '附件文件名不能为空'),
-    dataBase64: z.string().min(1, '附件内容不能为空'),
-  })
-  .strict();
-
+export const chatAttachmentInputSchema = z.strictObject({
+  filename: z.string().min(1, '附件文件名不能为空'),
+  dataBase64: z.string().min(1, '附件内容不能为空'),
+});
 export type ChatAttachmentInput = z.infer<typeof chatAttachmentInputSchema>;
 
 export const chatAttachmentInputsSchema = z
@@ -101,16 +98,15 @@ export const messageAttachmentSchema = z.object({
   id: z.uuid('附件 id 必须是 UUID'),
   filename: z.string().min(1),
   mimeType: attachmentMimeTypeSchema,
-  size: z.number().int().positive(),
+  size: posInt,
   sha256: z.string().regex(/^[a-f0-9]{64}$/, '附件 sha256 非法'),
 });
-
 export type MessageAttachment = z.infer<typeof messageAttachmentSchema>;
 
 export function messageAttachments(content: unknown): MessageAttachment[] {
   const candidate = Array.isArray(content) ? content[0] : content;
-  if (typeof candidate !== 'object' || candidate === null) return [];
-  if (!('attachments' in candidate)) return [];
+  if (typeof candidate !== 'object' || candidate === null || !('attachments' in candidate))
+    return [];
   const parsed = z.array(messageAttachmentSchema).safeParse(candidate.attachments);
   return parsed.success ? parsed.data : [];
 }

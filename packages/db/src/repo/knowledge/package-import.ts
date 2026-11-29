@@ -1,5 +1,5 @@
 import { eq } from 'drizzle-orm';
-import type { Database } from '../../client.js';
+import type { Database, Transaction } from '../../client.js';
 import {
   knowledgeBases,
   knowledgeChunks,
@@ -38,16 +38,8 @@ export interface ImportKnowledgePackageInput {
     rerankProfileId: string | null;
     asrProfileId: string | null;
   };
-  folders: Array<{
-    id: string;
-    parentId: string | null;
-    name: string;
-    path: string;
-  }>;
-  tags: Array<{
-    id: string;
-    name: string;
-  }>;
+  folders: Array<{ id: string; parentId: string | null; name: string; path: string }>;
+  tags: Array<{ id: string; name: string }>;
   documents: Array<{
     id: string;
     folderId: string | null;
@@ -126,6 +118,60 @@ export interface ImportKnowledgePackageInput {
   }>;
 }
 
+async function importDocumentTx(
+  tx: Transaction,
+  baseId: string,
+  embeddingProfileId: string,
+  document: ImportKnowledgePackageInput['documents'][number],
+): Promise<void> {
+  const { versions, tagIds, currentVersionId, ...docFields } = document;
+  await tx.insert(knowledgeDocuments).values({
+    ...docFields,
+    baseId,
+    sourceConnectionId: null,
+    currentVersionId: null,
+  });
+  for (const version of versions) {
+    const { chunks, parentVersionId: _parent, ...versionFields } = version;
+    await tx.insert(knowledgeDocumentVersions).values({
+      ...versionFields,
+      documentId: document.id,
+      parentVersionId: null,
+      embeddingProfileId,
+    });
+    for (let offset = 0; offset < chunks.length; offset += INSERT_CHUNK) {
+      await tx.insert(knowledgeChunks).values(
+        chunks.slice(offset, offset + INSERT_CHUNK).map((chunk) => ({
+          ...chunk,
+          baseId,
+          documentId: document.id,
+          versionId: version.id,
+          folderId: document.folderId,
+          embedding: null,
+        })),
+      );
+    }
+  }
+  for (const version of versions) {
+    if (version.parentVersionId === null) continue;
+    await tx
+      .update(knowledgeDocumentVersions)
+      .set({ parentVersionId: version.parentVersionId })
+      .where(eq(knowledgeDocumentVersions.id, version.id));
+  }
+  if (currentVersionId !== null) {
+    await tx
+      .update(knowledgeDocuments)
+      .set({ currentVersionId })
+      .where(eq(knowledgeDocuments.id, document.id));
+  }
+  if (tagIds.length > 0) {
+    await tx
+      .insert(knowledgeDocumentTags)
+      .values(tagIds.map((tagId) => ({ documentId: document.id, tagId })));
+  }
+}
+
 export async function importKnowledgePackage(
   db: Database,
   input: ImportKnowledgePackageInput,
@@ -140,165 +186,44 @@ export async function importKnowledgePackage(
     });
     await tx.insert(knowledgeBases).values({
       id: input.baseId,
-      slug: input.base.slug,
-      name: input.base.name,
-      description: input.base.description,
-      status: input.base.status,
       serverId: input.serverId,
-      embeddingProfileId: input.base.embeddingProfileId,
-      rerankProfileId: input.base.rerankProfileId,
-      asrProfileId: input.base.asrProfileId,
-      settings: input.base.settings,
       ownerBusinessId: input.ownerBusinessId,
+      ...input.base,
     });
     await assertKnowledgeDocumentQuota(tx, input.baseId, input.documents.length);
 
     for (const folder of [...input.folders].sort((a, b) => a.path.length - b.path.length)) {
-      await tx.insert(knowledgeFolders).values({
-        id: folder.id,
-        baseId: input.baseId,
-        parentId: folder.parentId,
-        name: folder.name,
-        path: folder.path,
-      });
+      await tx.insert(knowledgeFolders).values({ baseId: input.baseId, ...folder });
     }
     if (input.tags.length > 0) {
-      await tx.insert(knowledgeTags).values(
-        input.tags.map((tag) => ({
-          id: tag.id,
-          baseId: input.baseId,
-          name: tag.name,
-        })),
-      );
+      await tx
+        .insert(knowledgeTags)
+        .values(input.tags.map((tag) => ({ baseId: input.baseId, ...tag })));
     }
-
     for (const document of input.documents) {
-      await tx.insert(knowledgeDocuments).values({
-        id: document.id,
-        baseId: input.baseId,
-        folderId: document.folderId,
-        title: document.title,
-        sourceType: document.sourceType,
-        sourceId: document.sourceId,
-        sourceUrl: document.sourceUrl,
-        sourcePath: document.sourcePath,
-        mimeType: document.mimeType,
-        sizeBytes: document.sizeBytes,
-        status: document.status,
-        contentKind: document.contentKind,
-        disabledReason: document.disabledReason,
-        sourceConnectionId: null,
-        currentVersionId: null,
-        contentHash: document.contentHash,
-        metadata: document.metadata,
-        lastSyncedAt: document.lastSyncedAt,
-      });
-      for (const version of document.versions) {
-        await tx.insert(knowledgeDocumentVersions).values({
-          id: version.id,
-          documentId: document.id,
-          version: version.version,
-          origin: version.origin,
-          parentVersionId: null,
-          metadata: version.metadata,
-          faq: version.faq,
-          blobSha256: version.blobSha256,
-          markdownSha256: version.markdownSha256,
-          originalFilename: version.originalFilename,
-          mimeType: version.mimeType,
-          sizeBytes: version.sizeBytes,
-          sourceRevision: version.sourceRevision,
-          parseStatus: version.parseStatus,
-          pageMap: version.pageMap,
-          images: version.images,
-          embeddingProfileId: input.base.embeddingProfileId,
-        });
-        for (let offset = 0; offset < version.chunks.length; offset += INSERT_CHUNK) {
-          const batch = version.chunks.slice(offset, offset + INSERT_CHUNK);
-          await tx.insert(knowledgeChunks).values(
-            batch.map((chunk) => ({
-              id: chunk.id,
-              baseId: input.baseId,
-              documentId: document.id,
-              versionId: version.id,
-              folderId: document.folderId,
-              ordinal: chunk.ordinal,
-              parentOrdinal: chunk.parentOrdinal,
-              indexRole: chunk.indexRole,
-              kind: chunk.kind,
-              heading: chunk.heading,
-              content: chunk.content,
-              searchText: chunk.searchText,
-              embedding: null,
-              enabled: chunk.enabled,
-              editedByUser: chunk.editedByUser,
-              pageFrom: chunk.pageFrom,
-              pageTo: chunk.pageTo,
-              locator: chunk.locator,
-              tokenCount: chunk.tokenCount,
-              metadata: chunk.metadata,
-            })),
-          );
-        }
-      }
-      for (const version of document.versions) {
-        if (version.parentVersionId === null) continue;
-        await tx
-          .update(knowledgeDocumentVersions)
-          .set({ parentVersionId: version.parentVersionId })
-          .where(eq(knowledgeDocumentVersions.id, version.id));
-      }
-      if (document.currentVersionId !== null) {
-        await tx
-          .update(knowledgeDocuments)
-          .set({ currentVersionId: document.currentVersionId })
-          .where(eq(knowledgeDocuments.id, document.id));
-      }
-      if (document.tagIds.length > 0) {
-        await tx
-          .insert(knowledgeDocumentTags)
-          .values(document.tagIds.map((tagId) => ({ documentId: document.id, tagId })));
-      }
+      await importDocumentTx(tx, input.baseId, input.base.embeddingProfileId, document);
     }
-
     for (const page of input.wikiPages) {
+      const { versions, sources, currentVersionId, parentId: _parentId, ...pageFields } = page;
       await tx.insert(knowledgeWikiPages).values({
-        id: page.id,
+        ...pageFields,
         baseId: input.baseId,
-        slug: page.slug,
-        title: page.title,
         parentId: null,
-        position: page.position,
-        status: page.status,
         currentVersionId: null,
       });
-      for (const version of page.versions) {
-        await tx.insert(knowledgeWikiVersions).values({
-          id: version.id,
-          pageId: page.id,
-          version: version.version,
-          markdown: version.markdown,
-          sourceChunkIds: version.sourceChunkIds,
-          model: version.model,
-          generatedBy: version.generatedBy,
-        });
+      for (const version of versions) {
+        await tx.insert(knowledgeWikiVersions).values({ pageId: page.id, ...version });
       }
-      if (page.currentVersionId !== null) {
+      if (currentVersionId !== null) {
         await tx
           .update(knowledgeWikiPages)
-          .set({ currentVersionId: page.currentVersionId })
+          .set({ currentVersionId })
           .where(eq(knowledgeWikiPages.id, page.id));
       }
-      if (page.sources.length > 0) {
-        await tx.insert(knowledgeWikiSources).values(
-          page.sources.map((source) => ({
-            pageId: page.id,
-            documentId: source.documentId,
-            versionId: source.versionId,
-            chunkId: source.chunkId,
-            stale: source.stale,
-          })),
-        );
+      if (sources.length > 0) {
+        await tx
+          .insert(knowledgeWikiSources)
+          .values(sources.map((source) => ({ pageId: page.id, ...source })));
       }
     }
     for (const page of input.wikiPages) {

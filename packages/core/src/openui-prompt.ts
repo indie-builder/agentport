@@ -3,7 +3,6 @@ import {
   generateSystemPrompt,
   type LibrarySpec,
   type SystemPromptSpec,
-  type ToolSpec,
 } from '@openuidev/lang-core';
 import { LRUCache } from 'lru-cache';
 import spec from './generated/openui.spec.json' with { type: 'json' };
@@ -18,43 +17,31 @@ const INLINE_PREAMBLE = [
   'If any general rule below mentions a single-Card full response or complete program output, this section takes precedence in `inlineMode` and `editMode`: keep UI inside ```openui-lang fences and emit incremental patches when editing an existing UI.',
 ].join(' ');
 
-const TOOL_EXAMPLE_PROGRAM = [
-  'root = Card([header, controls, tbl])',
-  '$status = "open"',
-  '$newTitle = ""',
-  'tickets = Query("mcp__support__list_tickets", { status: $status }, { rows: [{ title: "Sample ticket", status: "open" }] })',
-  'createTicket = Mutation("mcp__support__create_ticket", { title: $newTitle, status: $status })',
-  'header = CardHeader("Tickets", "Live query with filter and creation")',
-  'controls = Form("ticket-controls", formBtns, [statusField, titleField])',
-  'statusField = FormControl("Status", Select("status", [stOpen, stClosed], null, null, $status))',
-  'stOpen = SelectItem("open", "Open")',
-  'stClosed = SelectItem("closed", "Closed")',
-  'titleField = FormControl("New Ticket", Input("title", "Enter title", "text", { required: true }, $newTitle))',
-  'formBtns = Buttons([createBtn, refreshBtn], "row")',
-  'createBtn = Button("Create", Action([@Run(createTicket), @Run(tickets), @Reset($newTitle)]), "primary")',
-  'refreshBtn = Button("Refresh", Action([@Run(tickets)]), "secondary")',
-  'tbl = Table([Col("Title", tickets.rows.title, "string"), Col("Status", tickets.rows.status, "string")])',
-].join('\n');
-
 const TOOL_EXAMPLES = [
-  `Example 6 — Live data with Query, filter binding, and Mutation refresh:\n\n${TOOL_EXAMPLE_PROGRAM}`,
+  `Example 6 — Live data with Query, filter binding, and Mutation refresh:\n\n${[
+    'root = Card([header, controls, tbl])',
+    '$status = "open"',
+    '$newTitle = ""',
+    'tickets = Query("mcp__support__list_tickets", { status: $status }, { rows: [{ title: "Sample ticket", status: "open" }] })',
+    'createTicket = Mutation("mcp__support__create_ticket", { title: $newTitle, status: $status })',
+    'header = CardHeader("Tickets", "Live query with filter and creation")',
+    'controls = Form("ticket-controls", formBtns, [statusField, titleField])',
+    'statusField = FormControl("Status", Select("status", [stOpen, stClosed], null, null, $status))',
+    'stOpen = SelectItem("open", "Open")',
+    'stClosed = SelectItem("closed", "Closed")',
+    'titleField = FormControl("New Ticket", Input("title", "Enter title", "text", { required: true }, $newTitle))',
+    'formBtns = Buttons([createBtn, refreshBtn], "row")',
+    'createBtn = Button("Create", Action([@Run(createTicket), @Run(tickets), @Reset($newTitle)]), "primary")',
+    'refreshBtn = Button("Refresh", Action([@Run(tickets)]), "secondary")',
+    'tbl = Table([Col("Title", tickets.rows.title, "string"), Col("Status", tickets.rows.status, "string")])',
+  ].join('\n')}`,
 ];
-
-/** lang-core 的 ToolSpec 要求 outputSchema；平台侧可以没有，用 object 占位以保留入参签名。 */
-function toToolSpec(tool: OpenUiToolDescriptor): ToolSpec {
-  return {
-    name: tool.name,
-    description: tool.description,
-    inputSchema: tool.inputSchema,
-    outputSchema: tool.outputSchema ?? { type: 'object' },
-  };
-}
 
 export function openuiSystemPrompt(tools: OpenUiToolDescriptor[] = []): string {
   const key = tools
     .map(
-      (tool) =>
-        `${tool.name}:${tool.description}:${JSON.stringify(tool.inputSchema ?? null)}:${JSON.stringify(tool.outputSchema ?? null)}`,
+      (t) =>
+        `${t.name}:${t.description}:${JSON.stringify(t.inputSchema ?? null)}:${JSON.stringify(t.outputSchema ?? null)}`,
     )
     .sort()
     .join('|');
@@ -73,7 +60,17 @@ export function openuiSystemPrompt(tools: OpenUiToolDescriptor[] = []): string {
       ...options,
       preamble: INLINE_PREAMBLE,
       examples,
-      ...(tools.length === 0 ? {} : { tools: tools.map(toToolSpec), toolExamples: TOOL_EXAMPLES }),
+      ...(tools.length === 0
+        ? {}
+        : {
+            tools: tools.map((t) => ({
+              name: t.name,
+              description: t.description,
+              inputSchema: t.inputSchema,
+              outputSchema: t.outputSchema ?? { type: 'object' },
+            })),
+            toolExamples: TOOL_EXAMPLES,
+          }),
     },
   };
   const prompt = generateSystemPrompt(input);

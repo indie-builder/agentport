@@ -9,8 +9,9 @@ import {
   channelWakes,
   messages,
 } from '../schema.js';
-
 import { messageText } from './chat/messages.js';
+import { firstOrNull } from './crud.js';
+import { eqIf, whereAll } from './query-helpers.js';
 
 export type ChannelWakeRow = typeof channelWakes.$inferSelect;
 
@@ -42,10 +43,8 @@ export async function claimChannelWakes(
       .select()
       .from(channelWakes)
       .where(
-        and(
-          input.channelMessageId === undefined
-            ? undefined
-            : eq(channelWakes.channelMessageId, input.channelMessageId),
+        whereAll(
+          eqIf(channelWakes.channelMessageId, input.channelMessageId),
           or(
             and(
               eq(channelWakes.status, 'pending'),
@@ -101,41 +100,35 @@ async function updateClaimedWake(
   return updated !== undefined;
 }
 
-export async function markChannelWakeEnqueued(
+export const markChannelWakeEnqueued = (
   db: DbHandle,
   input: { id: string; claimedAt: Date },
-): Promise<boolean> {
-  return updateClaimedWake(db, input.id, input.claimedAt, { status: 'enqueued' });
-}
+): Promise<boolean> => updateClaimedWake(db, input.id, input.claimedAt, { status: 'enqueued' });
 
-export async function markChannelWakeSkipped(
+export const markChannelWakeSkipped = (
   db: Database,
   input: { id: string; claimedAt: Date },
-): Promise<boolean> {
-  return updateClaimedWake(db, input.id, input.claimedAt, { status: 'skipped' });
-}
+): Promise<boolean> => updateClaimedWake(db, input.id, input.claimedAt, { status: 'skipped' });
 
-export async function markChannelWakeFailed(
+export const markChannelWakeFailed = (
   db: Database,
   input: { id: string; claimedAt: Date; lastError?: string },
-): Promise<boolean> {
-  return updateClaimedWake(db, input.id, input.claimedAt, {
+): Promise<boolean> =>
+  updateClaimedWake(db, input.id, input.claimedAt, {
     status: 'failed',
     lastError: input.lastError ?? null,
   });
-}
 
-export async function markChannelWakeRetry(
+export const markChannelWakeRetry = (
   db: Database,
   input: { id: string; claimedAt: Date; lastError: string; nextAttemptAt: Date },
-): Promise<boolean> {
-  return updateClaimedWake(db, input.id, input.claimedAt, {
+): Promise<boolean> =>
+  updateClaimedWake(db, input.id, input.claimedAt, {
     status: 'pending',
     claimedAt: null,
     lastError: input.lastError,
     nextAttemptAt: input.nextAttemptAt,
   });
-}
 
 export async function findChannelRunByTrigger(
   db: Database,
@@ -167,20 +160,21 @@ export async function getChannelWakeBindingStatus(
   db: Database,
   input: { channelId: string; agentId: string },
 ) {
-  const [binding] = await db
-    .select({
-      status: channelAgentBindings.status,
-      conversationId: channelAgentBindings.conversationId,
-    })
-    .from(channelAgentBindings)
-    .where(
-      and(
-        eq(channelAgentBindings.channelId, input.channelId),
-        eq(channelAgentBindings.agentId, input.agentId),
-      ),
-    )
-    .limit(1);
-  return binding ?? null;
+  return firstOrNull(
+    await db
+      .select({
+        status: channelAgentBindings.status,
+        conversationId: channelAgentBindings.conversationId,
+      })
+      .from(channelAgentBindings)
+      .where(
+        and(
+          eq(channelAgentBindings.channelId, input.channelId),
+          eq(channelAgentBindings.agentId, input.agentId),
+        ),
+      )
+      .limit(1),
+  );
 }
 
 export async function getChannelWakeMessage(
@@ -214,21 +208,22 @@ export async function findActiveChannelRunForAgent(
   db: Database,
   input: { channelId: string; agentId: string },
 ): Promise<{ id: string; conversationId: string; status: string } | null> {
-  const [run] = await db
-    .select({
-      id: agentRuns.id,
-      conversationId: agentRuns.conversationId,
-      status: agentRuns.status,
-    })
-    .from(agentRuns)
-    .where(
-      and(
-        eq(agentRuns.channelId, input.channelId),
-        eq(agentRuns.agentId, input.agentId),
-        inArray(agentRuns.status, [...ACTIVE_RUN_STATUSES]),
-      ),
-    )
-    .orderBy(asc(agentRuns.createdAt))
-    .limit(1);
-  return run ?? null;
+  return firstOrNull(
+    await db
+      .select({
+        id: agentRuns.id,
+        conversationId: agentRuns.conversationId,
+        status: agentRuns.status,
+      })
+      .from(agentRuns)
+      .where(
+        and(
+          eq(agentRuns.channelId, input.channelId),
+          eq(agentRuns.agentId, input.agentId),
+          inArray(agentRuns.status, [...ACTIVE_RUN_STATUSES]),
+        ),
+      )
+      .orderBy(asc(agentRuns.createdAt))
+      .limit(1),
+  );
 }

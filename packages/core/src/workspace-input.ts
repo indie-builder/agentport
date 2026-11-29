@@ -34,20 +34,12 @@ export interface WorkspaceAgentRow {
 }
 
 export function toWorkspaceAgent(row: WorkspaceAgentRow): WorkspaceAgent {
+  const { systemPromptMd, enabled: _enabled, serverNames, skills, ...rest } = row;
   return {
-    slug: row.slug,
-    name: row.name,
-    description: row.description,
-    model: row.model,
-    systemPrompt: row.systemPromptMd,
-    maxTurns: row.maxTurns,
-    permissionMode: row.permissionMode,
-    uiFormat: row.uiFormat,
-    effort: row.effort,
-    allowedTools: row.allowedTools,
-    disallowedTools: row.disallowedTools,
-    ...(row.serverNames ? { serverNames: row.serverNames } : {}),
-    ...(row.skills ? { skills: row.skills } : {}),
+    ...rest,
+    systemPrompt: systemPromptMd,
+    ...(serverNames ? { serverNames } : {}),
+    ...(skills ? { skills } : {}),
   };
 }
 
@@ -89,22 +81,16 @@ export function toWorkspaceInput<
     servers: params.servers,
     skills: params.skills,
     subAgents: params.subAgents.filter((row) => row.enabled).map(toWorkspaceAgent),
-    ...(params.workflows && params.workflows.length > 0 ? { workflows: params.workflows } : {}),
-    ...(memoryPolicy?.injectRules !== false && params.rules && params.rules.length > 0
-      ? { rules: params.rules }
-      : {}),
-    ...(params.outputStyles && params.outputStyles.length > 0
-      ? { outputStyles: params.outputStyles }
-      : {}),
+    ...(params.workflows?.length ? { workflows: params.workflows } : {}),
+    ...(memoryPolicy?.injectRules !== false && params.rules?.length ? { rules: params.rules } : {}),
+    ...(params.outputStyles?.length ? { outputStyles: params.outputStyles } : {}),
     ...(params.selectedOutputStyle ? { selectedOutputStyle: params.selectedOutputStyle } : {}),
     ...(params.hooks && Object.keys(params.hooks).length > 0 ? { hooks: params.hooks } : {}),
-    ...(params.hookFiles && params.hookFiles.length > 0 ? { hookFiles: params.hookFiles } : {}),
-    ...(params.plugins && params.plugins.length > 0 ? { plugins: params.plugins } : {}),
+    ...(params.hookFiles?.length ? { hookFiles: params.hookFiles } : {}),
+    ...(params.plugins?.length ? { plugins: params.plugins } : {}),
     ...(agent.allowedTools.length > 0 ? { toolsAllow: agent.allowedTools } : {}),
     ...(agent.disallowedTools.length > 0 ? { toolsDeny: agent.disallowedTools } : {}),
-    ...(params.openuiTools && params.openuiTools.length > 0
-      ? { openuiTools: params.openuiTools }
-      : {}),
+    ...(params.openuiTools?.length ? { openuiTools: params.openuiTools } : {}),
     ...(memoryPolicy ? { memoryPolicy } : {}),
   };
 }
@@ -117,22 +103,9 @@ export function toOutputStyleSelection(
     body: string;
     isSelected: boolean;
   }>,
-): {
-  outputStyles: Array<{
-    slug: string;
-    description: string;
-    keepCodingInstructions: boolean;
-    body: string;
-  }>;
-  selectedOutputStyle: string | null;
-} {
+) {
   return {
-    outputStyles: rows.map((r) => ({
-      slug: r.slug,
-      description: r.description,
-      keepCodingInstructions: r.keepCodingInstructions,
-      body: r.body,
-    })),
+    outputStyles: rows.map(({ isSelected: _selected, ...style }) => style),
     selectedOutputStyle: rows.find((r) => r.isSelected)?.slug ?? null,
   };
 }

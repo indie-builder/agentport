@@ -7,25 +7,24 @@ import { isRecord } from './record.js';
 
 const MCP_JSON_MAX_BYTES = 1_048_576;
 const MCP_JSON_MAX_SERVERS = 100;
-
 const ENTRY_FIELDS = new Set(['type', 'command', 'args', 'env', 'url', 'headers']);
 
-function fieldPath(path: PropertyKey[]): string {
-  const parts: string[] = [];
-  for (const segment of path) {
-    if (typeof segment === 'number') parts.push(`[${segment}]`);
-    else if (typeof segment === 'string' && ENTRY_FIELDS.has(segment)) parts.push(segment);
-  }
-  return parts.join('.') || '条目';
-}
-
-function safeNames(keys: string[]): string {
+const safeNames = (keys: string[]) => {
   const names = keys.filter((key) => /^[\w.-]{1,64}$/.test(key));
   return names.length > 0 ? names.join('、') : '（已省略）';
-}
+};
 
 function describeIssue(issue: z.core.$ZodIssue): string {
-  const field = fieldPath(issue.path);
+  const field =
+    issue.path
+      .flatMap((seg) =>
+        typeof seg === 'number'
+          ? [`[${seg}]`]
+          : typeof seg === 'string' && ENTRY_FIELDS.has(seg)
+            ? [seg]
+            : [],
+      )
+      .join('.') || '条目';
   switch (issue.code) {
     case 'unrecognized_keys':
       return `${field} 含未知字段：${safeNames(issue.keys)}`;
@@ -50,12 +49,10 @@ function parseEntry(name: string, entry: Record<string, unknown>): ServerInput {
   if (!slugSchema.safeParse(name).success) {
     invalidInput('Server 名称只能是 1-64 位小写字母、数字、- 或 _', 'mcpJson');
   }
-
   const type = entry.type;
   if (type !== undefined && type !== 'stdio' && type !== 'http' && type !== 'streamable-http') {
     invalidInput('type 仅支持 http / streamable-http；stdio 条目省略 type', 'mcpJson');
   }
-
   const parsed = mcpJsonEntrySchema.safeParse(entry);
   if (!parsed.success) {
     invalidInput(
@@ -63,7 +60,6 @@ function parseEntry(name: string, entry: Record<string, unknown>): ServerInput {
       'mcpJson',
     );
   }
-
   const input = serverInputSchema.safeParse({
     ...parsed.data,
     name,
@@ -71,23 +67,18 @@ function parseEntry(name: string, entry: Record<string, unknown>): ServerInput {
     description: '',
   });
   if (!input.success) invalidInput(`「${name}」配置不完整`, 'mcpJson');
-
   return input.data;
 }
 
 export function parseMcpJson(text: string): ServerInput[] {
-  if (Buffer.byteLength(text, 'utf8') > MCP_JSON_MAX_BYTES) {
+  if (Buffer.byteLength(text, 'utf8') > MCP_JSON_MAX_BYTES)
     invalidInput('文件超过 1 MiB 上限', 'mcpJson');
-  }
-  const body = stripBom(text);
-
   let root: unknown;
   try {
-    root = JSON.parse(body);
+    root = JSON.parse(stripBom(text));
   } catch {
     invalidInput('不是合法的 JSON', 'mcpJson');
   }
-
   if (!isRecord(root)) invalidInput('顶层必须是对象', 'mcpJson');
   const unknownRoot = Object.keys(root).filter((key) => key !== 'mcpServers');
   if (unknownRoot.length > 0) invalidInput(`顶层含未知字段：${safeNames(unknownRoot)}`, 'mcpJson');
@@ -95,9 +86,8 @@ export function parseMcpJson(text: string): ServerInput[] {
 
   const entries = Object.entries(root.mcpServers);
   if (entries.length === 0) invalidInput('mcpServers 至少需要一个 Server', 'mcpJson');
-  if (entries.length > MCP_JSON_MAX_SERVERS) {
+  if (entries.length > MCP_JSON_MAX_SERVERS)
     invalidInput(`mcpServers 最多 ${MCP_JSON_MAX_SERVERS} 个 Server`, 'mcpJson');
-  }
 
   return entries.map(([name, entry]) => {
     if (!isRecord(entry)) invalidInput('Server 条目必须是对象', 'mcpJson');

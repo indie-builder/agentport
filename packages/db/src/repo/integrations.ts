@@ -9,7 +9,8 @@ import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
 import { agents, apiTokens, authUsers, webhookDeliveries, webhookEndpoints } from '../schema.js';
 import { lockAdminMutation } from './access.js';
-import { keysetPage } from './pagination.js';
+import { deleteWhere, firstOrNull, insertOne } from './crud.js';
+import { keysetPage, keysetQueryPage } from './pagination.js';
 
 interface IntegrationOwner {
   authUserId: string;
@@ -42,22 +43,16 @@ const apiTokenColumns = {
   createdAt: apiTokens.createdAt,
 };
 
-export async function listApiTokens(
+export function listApiTokens(
   db: DbHandle,
   input: { businessId: string; cursor?: string; limit: number },
 ) {
-  return keysetPage(db, {
+  return keysetQueryPage(db, {
     table: apiTokens,
     cursor: input.cursor,
     limit: input.limit,
     where: [eq(apiTokens.ownerBusinessId, input.businessId)],
-    load: ({ where, limit }) =>
-      db
-        .select(apiTokenColumns)
-        .from(apiTokens)
-        .where(where)
-        .orderBy(desc(apiTokens.createdAt), desc(apiTokens.id))
-        .limit(limit),
+    columns: apiTokenColumns,
   });
 }
 
@@ -73,12 +68,11 @@ export async function createApiToken(db: Database, input: CreateApiTokenInput) {
   return db.transaction(async (tx) => {
     const { authUserId, ...values } = input;
     await lockActiveIntegrationOwner(tx, { authUserId, ownerBusinessId: values.ownerBusinessId });
-    const [row] = await tx
+    const rows = await tx
       .insert(apiTokens)
       .values({ id: newId('apiToken'), ...values, expiresAt: values.expiresAt ?? null })
       .returning(apiTokenColumns);
-    if (!row) throw new Error('api token insert returned no row');
-    return row;
+    return insertOne(rows, 'api token');
   });
 }
 
@@ -87,7 +81,7 @@ export async function revokeApiToken(
   businessId: string,
   id: string,
 ): Promise<boolean> {
-  const [row] = await db
+  const rows = await db
     .update(apiTokens)
     .set({ revokedAt: new Date(), updatedAt: new Date() })
     .where(
@@ -98,7 +92,7 @@ export async function revokeApiToken(
       ),
     )
     .returning({ id: apiTokens.id });
-  return row !== undefined;
+  return rows.length > 0;
 }
 
 export interface ApiTokenAuthRow {
@@ -113,7 +107,7 @@ export async function getApiTokenByHash(
   db: DbHandle,
   tokenHash: string,
 ): Promise<ApiTokenAuthRow | null> {
-  const [row] = await db
+  const rows = await db
     .select({
       id: apiTokens.id,
       ownerBusinessId: apiTokens.ownerBusinessId,
@@ -124,7 +118,7 @@ export async function getApiTokenByHash(
     .from(apiTokens)
     .where(eq(apiTokens.tokenHash, tokenHash))
     .limit(1);
-  return row ?? null;
+  return firstOrNull(rows);
 }
 
 export async function touchApiToken(db: Database, id: string): Promise<void> {
@@ -145,16 +139,16 @@ const webhookEndpointColumns = {
 };
 
 async function findWebhookEndpoint(db: DbHandle, id: string) {
-  const [row] = await db
+  const rows = await db
     .select(webhookEndpointColumns)
     .from(webhookEndpoints)
     .leftJoin(agents, eq(agents.id, webhookEndpoints.agentId))
     .where(eq(webhookEndpoints.id, id))
     .limit(1);
-  return row ?? null;
+  return firstOrNull(rows);
 }
 
-export async function listWebhookEndpoints(
+export function listWebhookEndpoints(
   db: DbHandle,
   input: { businessId: string; cursor?: string; limit: number },
 ) {
@@ -186,36 +180,38 @@ export interface CreateWebhookEndpointInput extends IntegrationOwner {
 export async function createWebhookEndpoint(db: Database, input: CreateWebhookEndpointInput) {
   return db.transaction(async (tx) => {
     await lockActiveIntegrationOwner(tx, input);
-    const [inserted] = await tx
-      .insert(webhookEndpoints)
-      .values({
-        id: newId('webhookEndpoint'),
-        name: input.name,
-        direction: input.direction,
-        agentId: input.agentId ?? null,
-        url: input.url ?? null,
-        events: input.events ?? [],
-        secretEncrypted: input.secretEncrypted,
-        ownerBusinessId: input.ownerBusinessId,
-      })
-      .returning({ id: webhookEndpoints.id });
-    if (!inserted) throw new Error('webhook endpoint insert returned no row');
+    const inserted = insertOne(
+      await tx
+        .insert(webhookEndpoints)
+        .values({
+          id: newId('webhookEndpoint'),
+          name: input.name,
+          direction: input.direction,
+          agentId: input.agentId ?? null,
+          url: input.url ?? null,
+          events: input.events ?? [],
+          secretEncrypted: input.secretEncrypted,
+          ownerBusinessId: input.ownerBusinessId,
+        })
+        .returning({ id: webhookEndpoints.id }),
+      'webhook endpoint',
+    );
     const row = await findWebhookEndpoint(tx, inserted.id);
     if (!row) throw new Error('webhook endpoint insert returned no row');
     return row;
   });
 }
 
-export async function deleteWebhookEndpoint(
+export function deleteWebhookEndpoint(
   db: Database,
   businessId: string,
   id: string,
 ): Promise<boolean> {
-  const [row] = await db
-    .delete(webhookEndpoints)
-    .where(and(eq(webhookEndpoints.id, id), eq(webhookEndpoints.ownerBusinessId, businessId)))
-    .returning({ id: webhookEndpoints.id });
-  return row !== undefined;
+  return deleteWhere(
+    db,
+    webhookEndpoints,
+    and(eq(webhookEndpoints.id, id), eq(webhookEndpoints.ownerBusinessId, businessId)),
+  );
 }
 
 export interface InboundWebhookEndpoint {
@@ -370,7 +366,7 @@ export async function claimWebhookDeliveries(
 }
 
 export async function completeWebhookDelivery(db: Database, id: string): Promise<boolean> {
-  const [row] = await db
+  const rows = await db
     .update(webhookDeliveries)
     .set({
       status: 'succeeded',
@@ -380,7 +376,7 @@ export async function completeWebhookDelivery(db: Database, id: string): Promise
     })
     .where(and(eq(webhookDeliveries.id, id), eq(webhookDeliveries.status, 'delivering')))
     .returning({ id: webhookDeliveries.id });
-  return row !== undefined;
+  return rows.length > 0;
 }
 
 export async function failWebhookDelivery(
@@ -389,7 +385,7 @@ export async function failWebhookDelivery(
   error: string,
   nextAttemptAt: Date | null,
 ): Promise<boolean> {
-  const [row] = await db
+  const rows = await db
     .update(webhookDeliveries)
     .set(
       nextAttemptAt === null
@@ -398,5 +394,5 @@ export async function failWebhookDelivery(
     )
     .where(and(eq(webhookDeliveries.id, id), eq(webhookDeliveries.status, 'delivering')))
     .returning({ id: webhookDeliveries.id });
-  return row !== undefined;
+  return rows.length > 0;
 }

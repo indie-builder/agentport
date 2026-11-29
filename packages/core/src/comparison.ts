@@ -43,33 +43,20 @@ export interface EvalComparisonRow {
 }
 
 export function toPublicResult(row: StoredEvalResult): EvalResultRow {
-  return {
-    caseId: row.caseId,
-    name: row.name,
-    prompt: row.prompt,
-    expectation: row.expectation,
-    passed: row.passed,
-    output: row.output,
-    judgeReason: row.judgeReason,
-    runId: row.runId,
-  };
+  const { id: _id, caseSnapshot: _snap, ...publicRow } = row;
+  return publicRow;
 }
 
-export function snapshotInputs(row: Pick<StoredEvalResult, 'caseSnapshot'>): {
-  prompt: string;
-  expectation: string;
-  judgeMode: EvalJudgeMode;
-  expectedTools: string[];
-  forbiddenTools: string[];
-} | null {
-  return row.caseSnapshot === null
+export function snapshotInputs(row: Pick<StoredEvalResult, 'caseSnapshot'>) {
+  const snap = row.caseSnapshot;
+  return snap === null
     ? null
     : {
-        prompt: row.caseSnapshot.prompt,
-        expectation: row.caseSnapshot.expectation,
-        judgeMode: row.caseSnapshot.judgeMode ?? 'contains',
-        expectedTools: [...new Set(row.caseSnapshot.expectedTools ?? [])].sort(),
-        forbiddenTools: [...new Set(row.caseSnapshot.forbiddenTools ?? [])].sort(),
+        prompt: snap.prompt,
+        expectation: snap.expectation,
+        judgeMode: snap.judgeMode ?? 'contains',
+        expectedTools: [...new Set(snap.expectedTools ?? [])].sort(),
+        forbiddenTools: [...new Set(snap.forbiddenTools ?? [])].sort(),
       };
 }
 
@@ -78,93 +65,84 @@ export function comparePair(
   base: StoredEvalResult,
   head: StoredEvalResult,
 ): EvalComparisonRow {
-  const baseInputs = snapshotInputs(base);
-  const headInputs = snapshotInputs(head);
-  if (baseInputs === null || headInputs === null) {
+  const b = snapshotInputs(base);
+  const h = snapshotInputs(head);
+  if (b === null || h === null) {
     return { key, status: 'unverified', base: toPublicResult(base), head: toPublicResult(head) };
   }
-  if (
-    baseInputs.prompt !== headInputs.prompt ||
-    baseInputs.expectation !== headInputs.expectation ||
-    baseInputs.judgeMode !== headInputs.judgeMode ||
-    baseInputs.expectedTools.join('\u0000') !== headInputs.expectedTools.join('\u0000') ||
-    baseInputs.forbiddenTools.join('\u0000') !== headInputs.forbiddenTools.join('\u0000')
-  ) {
-    return {
-      key,
-      status: 'changed_inputs',
-      base: toPublicResult(base),
-      head: toPublicResult(head),
-    };
-  }
-  const status: EvalComparisonStatus =
-    base.passed === head.passed ? 'unchanged' : head.passed ? 'improved' : 'regressed';
+  const changed =
+    b.prompt !== h.prompt ||
+    b.expectation !== h.expectation ||
+    b.judgeMode !== h.judgeMode ||
+    b.expectedTools.join('\u0000') !== h.expectedTools.join('\u0000') ||
+    b.forbiddenTools.join('\u0000') !== h.forbiddenTools.join('\u0000');
+  const status: EvalComparisonStatus = changed
+    ? 'changed_inputs'
+    : base.passed === head.passed
+      ? 'unchanged'
+      : head.passed
+        ? 'improved'
+        : 'regressed';
   return { key, status, base: toPublicResult(base), head: toPublicResult(head) };
+}
+
+function groupRows(rows: StoredEvalResult[]) {
+  const groups = new Map<string, StoredEvalResult[]>();
+  const loose: StoredEvalResult[] = [];
+  for (const row of rows) {
+    const key = row.caseSnapshot?.id ?? row.caseId;
+    if (key === null) loose.push(row);
+    else {
+      const list = groups.get(key) ?? [];
+      list.push(row);
+      groups.set(key, list);
+    }
+  }
+  return { groups, loose };
 }
 
 export function compareResults(
   baseRows: StoredEvalResult[],
   headRows: StoredEvalResult[],
 ): EvalComparisonRow[] {
-  const keyOf = (row: StoredEvalResult): string | null => row.caseSnapshot?.id ?? row.caseId;
+  const base = groupRows(baseRows);
+  const head = groupRows(headRows);
+  const rows: EvalComparisonRow[] = base.loose.map((row) => ({
+    key: `base:${row.id}`,
+    status: 'unverified',
+    base: toPublicResult(row),
+    head: null,
+  }));
 
-  const group = (rows: StoredEvalResult[]) => {
-    const groups = new Map<string, StoredEvalResult[]>();
-    const loose: StoredEvalResult[] = [];
-    for (const row of rows) {
-      const key = keyOf(row);
-      if (key === null) loose.push(row);
-      else {
-        const existing = groups.get(key);
-        if (existing) existing.push(row);
-        else groups.set(key, [row]);
-      }
-    }
-    return { groups, loose };
-  };
-  const base = group(baseRows);
-  const head = group(headRows);
-
-  const rows: EvalComparisonRow[] = [];
-
-  for (const row of base.loose) {
-    rows.push({
-      key: `base:${row.id}`,
-      status: 'unverified',
-      base: toPublicResult(row),
-      head: null,
-    });
-  }
   for (const [key, baseGroup] of base.groups) {
     const headGroup = head.groups.get(key) ?? [];
     if (baseGroup.length > 1 || headGroup.length > 1) {
-      for (const result of baseGroup) {
+      for (const r of baseGroup)
         rows.push({
-          key: `base:${result.id}`,
+          key: `base:${r.id}`,
           status: 'unverified',
-          base: toPublicResult(result),
+          base: toPublicResult(r),
           head: null,
         });
-      }
-      for (const result of headGroup) {
+      for (const r of headGroup)
         rows.push({
-          key: `head:${result.id}`,
+          key: `head:${r.id}`,
           status: 'unverified',
           base: null,
-          head: toPublicResult(result),
+          head: toPublicResult(r),
         });
-      }
       continue;
     }
     const [baseResult] = baseGroup;
-    const [headResult] = headGroup;
     if (baseResult === undefined) continue;
+    const [headResult] = headGroup;
     rows.push(
       headResult === undefined
         ? { key, status: 'base_only', base: toPublicResult(baseResult), head: null }
         : comparePair(key, baseResult, headResult),
     );
   }
+
   for (const row of head.loose) {
     rows.push({
       key: `head:${row.id}`,
@@ -175,16 +153,15 @@ export function compareResults(
   }
   for (const [key, headGroup] of head.groups) {
     if (base.groups.has(key)) continue;
-    const status = headGroup.length > 1 ? 'unverified' : 'head_only';
-    for (const result of headGroup) {
+    const status: EvalComparisonStatus = headGroup.length > 1 ? 'unverified' : 'head_only';
+    for (const r of headGroup) {
       rows.push({
-        key: headGroup.length > 1 ? `head:${result.id}` : key,
+        key: headGroup.length > 1 ? `head:${r.id}` : key,
         status,
         base: null,
-        head: toPublicResult(result),
+        head: toPublicResult(r),
       });
     }
   }
-
   return rows;
 }

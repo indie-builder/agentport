@@ -4,8 +4,10 @@ import { and, asc, desc, eq, exists, isNotNull, type SQL } from 'drizzle-orm';
 import type { Database, DbHandle } from '../../client.js';
 import { newId } from '../../id.js';
 import { agentRuns, conversations, messages } from '../../schema.js';
+import { existsWhere, firstOrNull, insertOne } from '../crud.js';
 import { cancelPendingRunFailedWebhooks } from '../integrations.js';
-import { type CursorPage, keysetBound, keysetPage } from '../pagination.js';
+import { type CursorPage, keysetBound, keysetQueryPage } from '../pagination.js';
+import { definedPatch } from '../query-helpers.js';
 import { neverStartedFailureFilter } from '../run-predicates.js';
 import {
   consumePolicyApproval,
@@ -17,11 +19,16 @@ import { type Conversation, getConversation } from './conversations.js';
 import { conversationSubject } from './shared.js';
 
 export type Message = typeof messages.$inferSelect;
+export type MessageInsert = typeof messages.$inferInsert;
 
 export interface ListMessagesOptions {
   limit?: number;
   before?: string;
 }
+
+const INSERT_CHUNK = 500;
+
+export { messageText };
 
 export function listMessages(
   db: DbHandle,
@@ -48,12 +55,9 @@ export async function listMessages(
   const filters: SQL[] = [eq(messages.conversationId, conversationId)];
   if (options.before !== undefined) {
     if (options.before.includes('\u0000')) return null;
-    const [anchor] = await db
-      .select({ id: messages.id })
-      .from(messages)
-      .where(and(...filters, eq(messages.id, options.before)))
-      .limit(1);
-    if (anchor === undefined) return null;
+    if (!(await existsWhere(db, messages, and(...filters, eq(messages.id, options.before))))) {
+      return null;
+    }
     filters.push(keysetBound(messages, options.before, messages.createdAt, 'desc'));
   }
   return db
@@ -124,18 +128,19 @@ export async function updateRunUserMessageText(db: DbHandle, runId: string, text
 }
 
 export async function getLastUserMessage(db: DbHandle, conversationId: string) {
-  const [row] = await db
-    .select({
-      id: messages.id,
-      content: messages.content,
-      runId: messages.runId,
-      sdkMessageUuid: messages.sdkMessageUuid,
-    })
-    .from(messages)
-    .where(and(eq(messages.conversationId, conversationId), eq(messages.role, 'user')))
-    .orderBy(desc(messages.createdAt), desc(messages.id))
-    .limit(1);
-  return row ?? null;
+  return firstOrNull(
+    await db
+      .select({
+        id: messages.id,
+        content: messages.content,
+        runId: messages.runId,
+        sdkMessageUuid: messages.sdkMessageUuid,
+      })
+      .from(messages)
+      .where(and(eq(messages.conversationId, conversationId), eq(messages.role, 'user')))
+      .orderBy(desc(messages.createdAt), desc(messages.id))
+      .limit(1),
+  );
 }
 
 export function listMessagePage(
@@ -143,32 +148,19 @@ export function listMessagePage(
   conversationId: string,
   options: { limit: number; cursor?: string | undefined },
 ): Promise<CursorPage<Message> | null> {
-  return keysetPage(db, {
+  return keysetQueryPage(db, {
     table: messages,
     cursor: options.cursor,
     limit: options.limit,
     where: [eq(messages.conversationId, conversationId)],
-    load: ({ where, limit }) =>
-      db
-        .select()
-        .from(messages)
-        .where(where)
-        .orderBy(desc(messages.createdAt), desc(messages.id))
-        .limit(limit),
   });
 }
-
-const INSERT_CHUNK = 500;
-
-export type MessageInsert = typeof messages.$inferInsert;
 
 export async function insertMessages(db: DbHandle, rows: MessageInsert[]): Promise<void> {
   for (let i = 0; i < rows.length; i += INSERT_CHUNK) {
     await db.insert(messages).values(rows.slice(i, i + INSERT_CHUNK));
   }
 }
-
-export { messageText };
 
 export async function listConversationMessageUuids(
   db: DbHandle,
@@ -222,51 +214,53 @@ export async function branchConversation(
       .from(conversations)
       .where(eq(conversations.id, source.id))
       .limit(1);
-
     const providerDestination =
       source.providerDestination ??
       (await getApprovedPolicyApprovalForConversation(tx, source.id))?.destination ??
       null;
 
-    const [conversation] = await tx
-      .insert(conversations)
-      .values({
-        id: input.id,
-        agentId: source.agentId,
-        title: input.title ?? source.title,
-        parentId: source.id,
-        branchOfMessageId: copy.at(-1)?.id ?? null,
-        sdkSessionId: source.sdkSessionId,
-        forkFromSdkMessageUuid: forkPoint,
-        dataDomainRestricted: source.dataDomainRestricted || (restriction?.restricted ?? false),
-        providerDestination,
-        ...conversationSubject(input.subject),
-      })
-      .returning();
-    if (!conversation) throw new Error('conversation insert returned no row');
+    const conversation = insertOne(
+      await tx
+        .insert(conversations)
+        .values({
+          id: input.id,
+          agentId: source.agentId,
+          title: input.title ?? source.title,
+          parentId: source.id,
+          branchOfMessageId: copy.at(-1)?.id ?? null,
+          sdkSessionId: source.sdkSessionId,
+          forkFromSdkMessageUuid: forkPoint,
+          dataDomainRestricted: source.dataDomainRestricted || (restriction?.restricted ?? false),
+          providerDestination,
+          ...conversationSubject(input.subject),
+        })
+        .returning(),
+      'conversation',
+    );
 
     const messageIds: Record<string, string> = {};
     if (copy.length > 0) {
-      const copies = copy.map((row) => {
-        const id = newId('message');
-        messageIds[row.id] = id;
-        return {
-          id,
-          conversationId: conversation.id,
-          role: row.role,
-          senderBusinessId: row.senderBusinessId,
-          content: row.content,
-          runId: null,
-          sdkMessageUuid: row.sdkMessageUuid,
-          uiFormat: row.uiFormat,
-          uiProgram: row.uiProgram,
-          uiState: row.uiState,
-          createdAt: row.createdAt,
-        };
-      });
-      await insertMessages(tx, copies);
+      await insertMessages(
+        tx,
+        copy.map((row) => {
+          const id = newId('message');
+          messageIds[row.id] = id;
+          return {
+            id,
+            conversationId: conversation.id,
+            role: row.role,
+            senderBusinessId: row.senderBusinessId,
+            content: row.content,
+            runId: null,
+            sdkMessageUuid: row.sdkMessageUuid,
+            uiFormat: row.uiFormat,
+            uiProgram: row.uiProgram,
+            uiState: row.uiState,
+            createdAt: row.createdAt,
+          };
+        }),
+      );
     }
-
     return { conversation, copied: copy.length, messageIds };
   });
 }
@@ -284,19 +278,20 @@ export async function appendMessage(
     channelMessageId?: string;
   },
 ): Promise<Message> {
-  const [row] = await db
-    .insert(messages)
-    .values({
-      id: input.id,
-      conversationId: input.conversationId,
-      role: input.role,
-      senderBusinessId: input.senderBusinessId ?? null,
-      content: input.content,
-      runId: input.runId ?? null,
-      channelMessageId: input.channelMessageId ?? null,
-      ...(input.sdkMessageUuid === undefined ? {} : { sdkMessageUuid: input.sdkMessageUuid }),
-    })
-    .returning();
-  if (!row) throw new Error('message insert returned no row');
-  return row;
+  return insertOne(
+    await db
+      .insert(messages)
+      .values({
+        id: input.id,
+        conversationId: input.conversationId,
+        role: input.role,
+        senderBusinessId: input.senderBusinessId ?? null,
+        content: input.content,
+        runId: input.runId ?? null,
+        channelMessageId: input.channelMessageId ?? null,
+        ...definedPatch({ sdkMessageUuid: input.sdkMessageUuid }),
+      })
+      .returning(),
+    'message',
+  );
 }

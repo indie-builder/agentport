@@ -2,19 +2,27 @@ import { and, asc, eq, inArray } from 'drizzle-orm';
 import type { Database, DbHandle } from '../../client.js';
 import { newId } from '../../id.js';
 import { knowledgeDocumentTags, knowledgeTags } from '../../schema.js';
+import {
+  deleteById,
+  firstOrNull,
+  firstOrThrow,
+  getById,
+  getOneWhere,
+  indexBy,
+  replaceChildren,
+} from '../crud.js';
 import { INSERT_CHUNK, type KnowledgeTagRow } from './shared.js';
 
-export async function findTagByName(
+export function findTagByName(
   db: Database,
   baseId: string,
   name: string,
 ): Promise<KnowledgeTagRow | null> {
-  const [row] = await db
-    .select()
-    .from(knowledgeTags)
-    .where(and(eq(knowledgeTags.baseId, baseId), eq(knowledgeTags.name, name)))
-    .limit(1);
-  return row ?? null;
+  return getOneWhere(
+    db,
+    knowledgeTags,
+    and(eq(knowledgeTags.baseId, baseId), eq(knowledgeTags.name, name)),
+  );
 }
 
 export async function upsertTag(
@@ -22,19 +30,7 @@ export async function upsertTag(
   baseId: string,
   name: string,
 ): Promise<KnowledgeTagRow> {
-  const [row] = await db
-    .insert(knowledgeTags)
-    .values({ id: newId('knowledgeTag'), baseId, name })
-    .onConflictDoNothing()
-    .returning();
-  if (row) return row;
-  const [existing] = await db
-    .select()
-    .from(knowledgeTags)
-    .where(and(eq(knowledgeTags.baseId, baseId), eq(knowledgeTags.name, name)))
-    .limit(1);
-  if (!existing) throw new Error('knowledge tag upsert lost its row');
-  return existing;
+  return firstOrThrow(await upsertTags(db, baseId, [name]), 'knowledge tag upsert');
 }
 
 export async function upsertTags(
@@ -68,7 +64,7 @@ export async function upsertTags(
         .where(and(eq(knowledgeTags.baseId, baseId), inArray(knowledgeTags.name, missing)))),
     );
   }
-  const byName = new Map(rows.map((row) => [row.name, row]));
+  const byName = indexBy(rows, (row) => row.name);
   return unique.map((name) => {
     const row = byName.get(name);
     if (!row) throw new Error('knowledge tag upsert lost its row');
@@ -76,12 +72,11 @@ export async function upsertTags(
   });
 }
 
-export async function getTag(db: Database, id: string): Promise<KnowledgeTagRow | null> {
-  const [row] = await db.select().from(knowledgeTags).where(eq(knowledgeTags.id, id)).limit(1);
-  return row ?? null;
+export function getTag(db: Database, id: string): Promise<KnowledgeTagRow | null> {
+  return getById(db, knowledgeTags, id);
 }
 
-export async function listTags(db: Database, baseId: string): Promise<KnowledgeTagRow[]> {
+export function listTags(db: Database, baseId: string): Promise<KnowledgeTagRow[]> {
   return db
     .select()
     .from(knowledgeTags)
@@ -94,20 +89,13 @@ export async function updateTag(
   id: string,
   name: string,
 ): Promise<KnowledgeTagRow | null> {
-  const [row] = await db
-    .update(knowledgeTags)
-    .set({ name })
-    .where(eq(knowledgeTags.id, id))
-    .returning();
-  return row ?? null;
+  return firstOrNull(
+    await db.update(knowledgeTags).set({ name }).where(eq(knowledgeTags.id, id)).returning(),
+  );
 }
 
-export async function deleteTag(db: Database, id: string): Promise<boolean> {
-  const rows = await db
-    .delete(knowledgeTags)
-    .where(eq(knowledgeTags.id, id))
-    .returning({ id: knowledgeTags.id });
-  return rows.length > 0;
+export function deleteTag(db: Database, id: string): Promise<boolean> {
+  return deleteById(db, knowledgeTags, id);
 }
 
 export async function setDocumentTags(
@@ -116,14 +104,15 @@ export async function setDocumentTags(
   tagIds: string[],
 ): Promise<void> {
   const unique = [...new Set(tagIds)];
-  await db.transaction(async (tx) => {
-    await tx.delete(knowledgeDocumentTags).where(eq(knowledgeDocumentTags.documentId, documentId));
-    if (unique.length > 0) {
-      await tx
-        .insert(knowledgeDocumentTags)
-        .values(unique.map((tagId) => ({ documentId, tagId, origin: 'manual' as const })));
-    }
-  });
+  await db.transaction((tx) =>
+    replaceChildren(
+      tx,
+      knowledgeDocumentTags,
+      knowledgeDocumentTags.documentId,
+      documentId,
+      unique.map((tagId) => ({ documentId, tagId, origin: 'manual' as const })),
+    ),
+  );
 }
 
 export async function reconcileDocumentTags(
@@ -132,8 +121,7 @@ export async function reconcileDocumentTags(
   baseId: string,
   names: string[],
 ): Promise<void> {
-  const targetRows = await upsertTags(db, baseId, names);
-  const targetIds = new Set(targetRows.map((row) => row.id));
+  const targetIds = new Set((await upsertTags(db, baseId, names)).map((row) => row.id));
   await db.transaction(async (tx) => {
     const current = await tx
       .select({ tagId: knowledgeDocumentTags.tagId })
@@ -185,7 +173,7 @@ export async function replaceAutoTags(
   });
 }
 
-export async function getDocumentTagRows(
+export function getDocumentTagRows(
   db: Database,
   documentId: string,
 ): Promise<{ tagId: string; name: string; origin: 'manual' | 'auto' }[]> {

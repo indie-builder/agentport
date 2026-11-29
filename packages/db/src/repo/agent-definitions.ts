@@ -26,6 +26,7 @@ import {
   loadLiveDefinition,
   lockSubAgentBindings,
 } from './agents.js';
+import { firstOrNull, replaceAgentChildren } from './crud.js';
 import { lockAgentBindings } from './locks.js';
 
 export { loadLiveDefinition } from './agents.js';
@@ -41,9 +42,13 @@ export async function recordDraftVersionTx(
   return insertAgentVersion(tx, agentId, definition.agent, definition, note);
 }
 
+async function lockAgentRow(tx: Transaction, agentId: string): Promise<AgentRow | null> {
+  return firstOrNull(await tx.select().from(agents).where(eq(agents.id, agentId)).for('update'));
+}
+
 async function lockPublishTarget(tx: Transaction, agentId: string): Promise<AgentRow | null> {
   await lockAgentBindings(tx);
-  const [agent] = await tx.select().from(agents).where(eq(agents.id, agentId)).for('update');
+  const agent = await lockAgentRow(tx, agentId);
   if (!agent) return null;
   if (agent.enabled === false) {
     await assertAgentsIdle(tx, agent.parentId === null ? [agent.id] : [agent.id, agent.parentId]);
@@ -99,8 +104,7 @@ export async function markLatestPublishedTx(
   tx: Transaction,
   agentId: string,
 ): Promise<AgentRow | null> {
-  const [agent] = await tx.select().from(agents).where(eq(agents.id, agentId)).for('update');
-  if (!agent) return null;
+  if ((await lockAgentRow(tx, agentId)) === null) return null;
   const version = await latestAgentVersion(tx, agentId);
   return publishEnabledVersion(tx, agentId, version);
 }
@@ -112,17 +116,18 @@ export async function setAgentEnabled(
 ): Promise<AgentRow | null> {
   return db.transaction(async (tx) => {
     await lockAgentBindings(tx);
-    const [agent] = await tx.select().from(agents).where(eq(agents.id, agentId)).for('update');
+    const agent = await lockAgentRow(tx, agentId);
     if (!agent) return null;
     if (agent.enabled !== enabled) {
       await assertAgentsIdle(tx, agent.parentId === null ? [agent.id] : [agent.id, agent.parentId]);
     }
-    const [row] = await tx
-      .update(agents)
-      .set({ enabled, updatedAt: new Date() })
-      .where(eq(agents.id, agentId))
-      .returning();
-    return row ?? null;
+    return firstOrNull(
+      await tx
+        .update(agents)
+        .set({ enabled, updatedAt: new Date() })
+        .where(eq(agents.id, agentId))
+        .returning(),
+    );
   });
 }
 
@@ -192,64 +197,42 @@ async function applyDefinition(
       hooksConfig: definition.hooks.config,
     })
     .where(eq(agents.id, agentId));
-  await tx.delete(agentServers).where(eq(agentServers.agentId, agentId));
-  if (agent.serverIds.length > 0) {
-    await tx
-      .insert(agentServers)
-      .values(agent.serverIds.map((serverId) => ({ agentId, serverId })));
-  }
-  await tx.delete(agentSkills).where(eq(agentSkills.agentId, agentId));
-  if (agent.skillIds.length > 0) {
-    await tx.insert(agentSkills).values(agent.skillIds.map((skillId) => ({ agentId, skillId })));
-  }
-  await tx.delete(agentPlugins).where(eq(agentPlugins.agentId, agentId));
-  if (agent.pluginBindings.length > 0) {
-    await tx
-      .insert(agentPlugins)
-      .values(agent.pluginBindings.map((binding) => ({ agentId, ...binding })));
-  }
-  await tx.delete(agentRules).where(eq(agentRules.agentId, agentId));
-  if (definition.rules.length > 0) {
-    await tx.insert(agentRules).values(
-      definition.rules.map((item) => ({
-        ...item,
-        agentId,
-        createdAt: new Date(item.createdAt),
-        updatedAt: new Date(item.updatedAt),
-      })),
-    );
-  }
-  await tx.delete(agentOutputStyles).where(eq(agentOutputStyles.agentId, agentId));
-  if (definition.outputStyles.length > 0) {
-    await tx.insert(agentOutputStyles).values(
-      definition.outputStyles.map((item) => ({
-        ...item,
-        agentId,
-        createdAt: new Date(item.createdAt),
-        updatedAt: new Date(item.updatedAt),
-      })),
-    );
-  }
-  await tx.delete(agentWorkflows).where(eq(agentWorkflows.agentId, agentId));
-  if (definition.workflows.length > 0) {
-    await tx.insert(agentWorkflows).values(
-      definition.workflows.map((item) => ({
-        ...item,
-        agentId,
-        createdAt: new Date(item.createdAt),
-        updatedAt: new Date(item.updatedAt),
-      })),
-    );
-  }
-  await tx.delete(agentHookFiles).where(eq(agentHookFiles.agentId, agentId));
-  if (definition.hooks.files.length > 0) {
-    await tx.insert(agentHookFiles).values(
-      definition.hooks.files.map((item) => ({
-        ...item,
-        agentId,
-        createdAt: new Date(item.createdAt),
-        updatedAt: new Date(item.updatedAt),
-      })),
-    );
-  }
+
+  const withAgentDates = <T extends { createdAt: string; updatedAt: string }>(
+    items: readonly T[],
+  ) =>
+    items.map((item) => ({
+      ...item,
+      agentId,
+      createdAt: new Date(item.createdAt),
+      updatedAt: new Date(item.updatedAt),
+    }));
+
+  await replaceAgentChildren(
+    tx,
+    agentServers,
+    agentId,
+    agent.serverIds.map((serverId) => ({ agentId, serverId })),
+  );
+  await replaceAgentChildren(
+    tx,
+    agentSkills,
+    agentId,
+    agent.skillIds.map((skillId) => ({ agentId, skillId })),
+  );
+  await replaceAgentChildren(
+    tx,
+    agentPlugins,
+    agentId,
+    agent.pluginBindings.map((binding) => ({ agentId, ...binding })),
+  );
+  await replaceAgentChildren(tx, agentRules, agentId, withAgentDates(definition.rules));
+  await replaceAgentChildren(
+    tx,
+    agentOutputStyles,
+    agentId,
+    withAgentDates(definition.outputStyles),
+  );
+  await replaceAgentChildren(tx, agentWorkflows, agentId, withAgentDates(definition.workflows));
+  await replaceAgentChildren(tx, agentHookFiles, agentId, withAgentDates(definition.hooks.files));
 }

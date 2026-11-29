@@ -1,4 +1,4 @@
-import { and, desc, eq, inArray, type SQL } from 'drizzle-orm';
+import { and, eq, inArray } from 'drizzle-orm';
 import type { Database } from '../../client.js';
 import { newId } from '../../id.js';
 import {
@@ -7,8 +7,10 @@ import {
   knowledgeSyncItems,
   knowledgeSyncRuns,
 } from '../../schema.js';
+import { existsWhere, getById, insertOne } from '../crud.js';
 import { lockKnowledgeSyncSource } from '../locks.js';
-import { keysetPage } from '../pagination.js';
+import { keysetQueryPage } from '../pagination.js';
+import { eqIf } from '../query-helpers.js';
 import {
   type KnowledgeJobRow,
   type KnowledgeSyncItemRow,
@@ -27,72 +29,56 @@ export type CreateSyncJobResult =
 export async function createSyncJob(db: Database, sourceId: string): Promise<CreateSyncJobResult> {
   return db.transaction(async (tx) => {
     await lockKnowledgeSyncSource(tx, sourceId);
-    const [source] = await tx
-      .select()
-      .from(knowledgeSources)
-      .where(eq(knowledgeSources.id, sourceId))
-      .limit(1);
+    const source = await getById(tx, knowledgeSources, sourceId);
     if (!source) return { status: 'not_found' } as const;
     if (source.status !== 'active') return { status: 'not_active' } as const;
-    const [active] = await tx
-      .select({ id: knowledgeJobs.id })
-      .from(knowledgeJobs)
-      .where(
-        and(
-          eq(knowledgeJobs.sourceId, sourceId),
-          inArray(knowledgeJobs.status, ['queued', 'running']),
-        ),
-      )
-      .limit(1);
+    const active = await existsWhere(
+      tx,
+      knowledgeJobs,
+      and(
+        eq(knowledgeJobs.sourceId, sourceId),
+        inArray(knowledgeJobs.status, ['queued', 'running']),
+      ),
+    );
     if (active) return { status: 'in_progress' } as const;
 
     const runId = newId('knowledgeSyncRun');
-    const jobId = newId('knowledgeJob');
-    const [run] = await tx
-      .insert(knowledgeSyncRuns)
-      .values({
-        id: runId,
-        sourceId,
-        status: 'queued',
-        cursorBefore: source.cursor,
-      })
-      .returning();
-    const [job] = await tx
-      .insert(knowledgeJobs)
-      .values({
-        id: jobId,
-        type: 'sync',
-        baseId: source.baseId,
-        documentId: null,
-        sourceId,
-        status: 'queued',
-        payload: { type: 'sync', sourceId, syncRunId: runId },
-      })
-      .returning();
-    if (!run || !job) throw new Error('knowledge sync pair insert returned no row');
+    const run = insertOne(
+      await tx
+        .insert(knowledgeSyncRuns)
+        .values({ id: runId, sourceId, status: 'queued', cursorBefore: source.cursor })
+        .returning(),
+      'knowledge sync run',
+    );
+    const job = insertOne(
+      await tx
+        .insert(knowledgeJobs)
+        .values({
+          id: newId('knowledgeJob'),
+          type: 'sync',
+          baseId: source.baseId,
+          documentId: null,
+          sourceId,
+          status: 'queued',
+          payload: { type: 'sync', sourceId, syncRunId: runId },
+        })
+        .returning(),
+      'knowledge sync job',
+    );
     return { status: 'created', job, run } as const;
   });
 }
 
-export async function listSyncRuns(
+export function listSyncRuns(
   db: Database,
   sourceId: string,
   options: PageOptions = {},
 ): Promise<Page<KnowledgeSyncRunRow> | null> {
-  const limit = pageLimit(options);
-  const filters: SQL[] = [eq(knowledgeSyncRuns.sourceId, sourceId)];
-  return keysetPage(db, {
+  return keysetQueryPage(db, {
     table: knowledgeSyncRuns,
     cursor: options.cursor,
-    limit,
-    where: filters,
-    load: ({ where, limit }) =>
-      db
-        .select()
-        .from(knowledgeSyncRuns)
-        .where(where)
-        .orderBy(desc(knowledgeSyncRuns.createdAt), desc(knowledgeSyncRuns.id))
-        .limit(limit),
+    limit: pageLimit(options),
+    where: [eq(knowledgeSyncRuns.sourceId, sourceId)],
   });
 }
 
@@ -112,37 +98,31 @@ export async function recordSyncItem(
   db: Database,
   input: RecordSyncItemInput,
 ): Promise<KnowledgeSyncItemRow> {
-  const [row] = await db
-    .insert(knowledgeSyncItems)
-    .values({ id: newId('knowledgeSyncItem'), ...input })
-    .returning();
-  if (!row) throw new Error('knowledge sync item insert returned no row');
-  return row;
+  return insertOne(
+    await db
+      .insert(knowledgeSyncItems)
+      .values({ id: newId('knowledgeSyncItem'), ...input })
+      .returning(),
+    'knowledge sync item',
+  );
 }
 
 export interface ListSyncItemsFilter extends PageOptions {
   status?: KnowledgeSyncItemRow['status'];
 }
 
-export async function listSyncItems(
+export function listSyncItems(
   db: Database,
   syncRunId: string,
   filter: ListSyncItemsFilter = {},
 ): Promise<Page<KnowledgeSyncItemRow> | null> {
-  const limit = pageLimit(filter);
-  const filters: SQL[] = [eq(knowledgeSyncItems.syncRunId, syncRunId)];
-  if (filter.status) filters.push(eq(knowledgeSyncItems.status, filter.status));
-  return keysetPage(db, {
+  return keysetQueryPage(db, {
     table: knowledgeSyncItems,
     cursor: filter.cursor,
-    limit,
-    where: filters,
-    load: ({ where, limit }) =>
-      db
-        .select()
-        .from(knowledgeSyncItems)
-        .where(where)
-        .orderBy(desc(knowledgeSyncItems.createdAt), desc(knowledgeSyncItems.id))
-        .limit(limit),
+    limit: pageLimit(filter),
+    where: [
+      eq(knowledgeSyncItems.syncRunId, syncRunId),
+      eqIf(knowledgeSyncItems.status, filter.status),
+    ],
   });
 }

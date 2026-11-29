@@ -7,6 +7,7 @@ import { auditLog } from '../schema.js';
 import { likePrefix } from './like.js';
 import { lockAuditChain } from './locks.js';
 import { keysetBound, keysetPage } from './pagination.js';
+import { defined, whereAll } from './query-helpers.js';
 
 export interface AuditEvent {
   actor?: string;
@@ -261,25 +262,24 @@ const columns = {
   hash: auditLog.hash,
 };
 
-function auditFilters(query: AuditQuery): SQL[] {
-  const filters: SQL[] = [];
-  if (query.action) filters.push(likePrefix(auditLog.action, query.action));
-  if (query.status) filters.push(eq(auditLog.status, query.status));
-  if (query.target) filters.push(eq(auditLog.target, query.target));
-  if (query.actor) filters.push(eq(auditLog.actor, query.actor));
-  if (query.actorKind) filters.push(eq(auditLog.actorKind, query.actorKind));
-  if (query.since) filters.push(gte(auditLog.createdAt, query.since));
-  return filters;
+function auditFilters(query: AuditQuery): (SQL | undefined)[] {
+  return [
+    query.action ? likePrefix(auditLog.action, query.action) : undefined,
+    query.status ? eq(auditLog.status, query.status) : undefined,
+    query.target ? eq(auditLog.target, query.target) : undefined,
+    query.actor ? eq(auditLog.actor, query.actor) : undefined,
+    query.actorKind ? eq(auditLog.actorKind, query.actorKind) : undefined,
+    defined(query.since, (since) => gte(auditLog.createdAt, since)),
+    defined(query.before, (before) => lt(auditLog.createdAt, before)),
+  ];
 }
 
 export function listAuditPage(db: Database, query: AuditQuery = {}) {
-  const filters = auditFilters(query);
-  if (query.before) filters.push(lt(auditLog.createdAt, query.before));
   return keysetPage(db, {
     table: auditLog,
     cursor: query.beforeId,
     limit: Math.min(Math.max(query.limit ?? 100, 1), 1001),
-    where: filters,
+    where: auditFilters(query),
     load: ({ where, limit }) =>
       db
         .select(columns)
@@ -302,12 +302,11 @@ export async function listAudit(
   if (query.beforeId !== undefined) return (await listAuditPage(db, query))?.items ?? null;
 
   const filters = auditFilters(query);
-  if (query.before) filters.push(lt(auditLog.createdAt, query.before));
   if (query.afterSeq !== undefined && query.afterSeq > 0) {
     const [anchor] = await db
       .select({ id: auditLog.id })
       .from(auditLog)
-      .where(and(...filters, eq(auditLog.chainSeq, query.afterSeq)))
+      .where(whereAll(...filters, eq(auditLog.chainSeq, query.afterSeq)))
       .orderBy(asc(auditLog.id))
       .limit(1);
     if (!anchor) return null;
@@ -316,7 +315,7 @@ export async function listAudit(
   return db
     .select(columns)
     .from(auditLog)
-    .where(and(...filters))
+    .where(whereAll(...filters))
     .orderBy(
       ...(query.order === 'asc'
         ? [asc(auditLog.chainSeq), asc(auditLog.id)]

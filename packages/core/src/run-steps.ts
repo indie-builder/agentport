@@ -33,10 +33,7 @@ export function mergeToolSteps(steps: RunStep[]): RunStep[] {
   return merged;
 }
 
-function questionOf(content: Record<string, unknown>): PublicRunQuestion | undefined {
-  const question = content.question;
-  return isRecord(question) ? (question as PublicRunQuestion) : undefined;
-}
+const strOrNull = (value: unknown): string | null => (typeof value === 'string' ? value : null);
 
 export function toStep(message: {
   id?: string;
@@ -49,34 +46,26 @@ export function toStep(message: {
   const text = messageText(message.content);
   const messageId = message.id === undefined ? {} : { messageId: message.id };
 
-  if (message.role === 'user' && text !== null) {
-    return { kind: 'user', at, text, ...messageId };
-  }
+  if (message.role === 'user' && text !== null) return { kind: 'user', at, text, ...messageId };
   if (message.role === 'assistant' && content?.type === 'text' && text !== null) {
     return { kind: 'assistant', at, text, ...messageId };
   }
-  if (message.role === 'tool' && content?.type === 'tool_use') {
-    const question = questionOf(content);
+  if (
+    message.role === 'tool' &&
+    (content?.type === 'tool_use' || content?.type === 'tool_result')
+  ) {
+    const isUse = content.type === 'tool_use';
+    const question = isRecord(content.question)
+      ? (content.question as PublicRunQuestion)
+      : undefined;
     return {
       kind: 'tool',
       at,
-      name: typeof content.name === 'string' ? content.name : null,
-      toolUseId: typeof content.id === 'string' ? content.id : null,
-      content: content.input,
-      parentToolUseId: typeof content.parentToolUseId === 'string' ? content.parentToolUseId : null,
-      ...(question === undefined ? {} : { question }),
-    };
-  }
-  if (message.role === 'tool' && content?.type === 'tool_result') {
-    const question = questionOf(content);
-    return {
-      kind: 'tool',
-      at,
-      name: typeof content.name === 'string' ? content.name : null,
-      toolUseId: typeof content.toolUseId === 'string' ? content.toolUseId : null,
-      content: null,
-      result: content.content,
-      parentToolUseId: typeof content.parentToolUseId === 'string' ? content.parentToolUseId : null,
+      name: strOrNull(content.name),
+      toolUseId: strOrNull(isUse ? content.id : content.toolUseId),
+      content: isUse ? content.input : null,
+      ...(isUse ? {} : { result: content.content }),
+      parentToolUseId: strOrNull(content.parentToolUseId),
       ...(question === undefined ? {} : { question }),
     };
   }

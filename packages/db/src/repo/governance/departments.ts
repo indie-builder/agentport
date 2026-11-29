@@ -1,11 +1,12 @@
 import { fail } from '@agentport/core';
 import type { Department, DepartmentInput, DepartmentMembersInput } from '@agentport/shared';
-import { and, asc, eq, getTableColumns, inArray, ne, type SQL } from 'drizzle-orm';
+import { and, asc, eq, getTableColumns, inArray, ne } from 'drizzle-orm';
 import type { Database, DbHandle } from '../../client.js';
 import { newId } from '../../id.js';
 import { authUsers, departmentMembers, departments } from '../../schema.js';
 import { hasBusinessHistory } from '../accounts.js';
-import { type CursorPage, keysetPage } from '../pagination.js';
+import { deleteById, existsWhere, getById, mapGroupBy } from '../crud.js';
+import { type CursorPage, keysetQueryPage } from '../pagination.js';
 
 type DepartmentRow = typeof departments.$inferSelect;
 
@@ -33,14 +34,12 @@ function toDepartment(row: DepartmentRow, members: DepartmentMemberRow[]): Depar
     ...row,
     createdAt: row.createdAt.toISOString(),
     updatedAt: row.updatedAt.toISOString(),
-    members: members
-      .filter((member) => member.departmentId === row.id)
-      .map((member) => ({
-        businessId: member.businessId,
-        name: member.name ?? member.businessId,
-        isManager: member.isManager,
-        accountActive: member.userId !== null && member.disabled === false,
-      })),
+    members: members.map((member) => ({
+      businessId: member.businessId,
+      name: member.name ?? member.businessId,
+      isManager: member.isManager,
+      accountActive: member.userId !== null && member.disabled === false,
+    })),
   };
 }
 
@@ -48,41 +47,34 @@ export async function listDepartments(
   db: DbHandle,
   input: { cursor?: string | undefined; limit: number },
 ): Promise<CursorPage<Department> | null> {
-  const page = await keysetPage(db, {
+  const page = await keysetQueryPage(db, {
     table: departments,
     cursor: input.cursor,
     limit: input.limit,
     column: departments.name,
     direction: 'asc',
-    valueCursor: (row: { cursorValue: string }) => row.cursorValue,
     cursorKind: 'text',
+    stripCursorValue: true,
     where: [],
-    load: ({ where, limit }: { where: SQL | undefined; limit: number }) =>
-      db
-        .select({
-          ...getTableColumns(departments),
-          cursorValue: departments.name,
-        })
-        .from(departments)
-        .where(where)
-        .orderBy(asc(departments.name), asc(departments.id))
-        .limit(limit),
+    columns: { ...getTableColumns(departments), cursorValue: departments.name },
   });
   if (!page) return null;
-  const members = await departmentMembersFor(
-    db,
-    page.items.map((row) => row.id),
+  const membersByDept = mapGroupBy(
+    await departmentMembersFor(
+      db,
+      page.items.map((row) => row.id),
+    ),
+    (member) => member.departmentId,
   );
   return {
-    items: page.items.map(({ cursorValue, ...row }) => toDepartment(row, members)),
+    items: page.items.map((row) => toDepartment(row, membersByDept.get(row.id) ?? [])),
     nextCursor: page.nextCursor,
   };
 }
 
 async function getDepartmentById(db: DbHandle, id: string): Promise<Department | null> {
-  const [row] = await db.select().from(departments).where(eq(departments.id, id)).limit(1);
-  if (!row) return null;
-  return toDepartment(row, await departmentMembersFor(db, [id]));
+  const row = await getById(db, departments, id);
+  return row === null ? null : toDepartment(row, await departmentMembersFor(db, [id]));
 }
 
 export async function createDepartment(db: Database, input: DepartmentInput) {
@@ -100,12 +92,9 @@ export async function createDepartment(db: Database, input: DepartmentInput) {
 export async function updateDepartment(db: Database, id: string, input: DepartmentInput) {
   const name = input.name.trim();
   if (!name || name.length > 128) fail('INVALID_INPUT', '部门名称须为 1 到 128 个字符');
-  const [duplicate] = await db
-    .select({ id: departments.id })
-    .from(departments)
-    .where(and(eq(departments.name, name), ne(departments.id, id)))
-    .limit(1);
-  if (duplicate) fail('CONFLICT', '部门名称已存在');
+  if (await existsWhere(db, departments, and(eq(departments.name, name), ne(departments.id, id)))) {
+    fail('CONFLICT', '部门名称已存在');
+  }
   const [row] = await db
     .update(departments)
     .set({ name, updatedAt: new Date() })
@@ -118,11 +107,7 @@ export async function updateDepartment(db: Database, id: string, input: Departme
 }
 
 export async function deleteDepartment(db: Database, id: string) {
-  const rows = await db
-    .delete(departments)
-    .where(eq(departments.id, id))
-    .returning({ id: departments.id });
-  if (rows.length === 0) fail('NOT_FOUND', '部门不存在');
+  if (!(await deleteById(db, departments, id))) fail('NOT_FOUND', '部门不存在');
 }
 
 export async function setDepartmentMembers(

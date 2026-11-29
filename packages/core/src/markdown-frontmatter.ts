@@ -27,11 +27,9 @@ export function parseYamlFrontmatter(
 ): FrontmatterParseResult {
   const text = stripBom(content);
   const scanned = splitFrontmatter(text);
-  if (scanned.kind === 'missingOpen') return { kind: 'missingOpen', text };
-  if (scanned.kind === 'missingClose') return { kind: 'missingClose', text };
-  const { frontmatter, body } = scanned;
+  if (scanned.kind !== 'ok') return { kind: scanned.kind, text };
 
-  const doc = parseDocument(frontmatter, { schema: 'core', uniqueKeys: true });
+  const doc = parseDocument(scanned.frontmatter, { schema: 'core', uniqueKeys: true });
   const yamlError = doc.errors[0];
   if (yamlError) return { kind: 'invalidYaml', text, message: yamlError.message };
   if (!isMap(doc.contents)) return { kind: 'notMap', text };
@@ -39,22 +37,30 @@ export function parseYamlFrontmatter(
   if (options?.rejectAnchors) {
     let hasAnchor = false;
     visit(doc, {
-      Node: (_key, node) => {
+      Node: (_k, node) => {
         if (isAlias(node) || node.anchor) hasAnchor = true;
       },
     });
     if (hasAnchor) return { kind: 'hasAnchor', text };
   }
 
-  let fields: Map<unknown, unknown>;
   try {
-    fields = doc.toJS(
+    const fields = doc.toJS(
       options?.rejectAnchors ? { mapAsMap: true, maxAliasCount: 0 } : { mapAsMap: true },
     ) as Map<unknown, unknown>;
+    return { kind: 'ok', fields, body: scanned.body };
   } catch (error) {
     return { kind: 'toJsError', text, error };
   }
-  return { kind: 'ok', fields, body };
+}
+
+export function assertAllowedFrontmatterKeys(
+  fields: Map<string, unknown>,
+  allowed: ReadonlySet<string>,
+  onUnknown: (unknown: string[]) => never,
+): void {
+  const unknown = [...fields.keys()].filter((key) => !allowed.has(key));
+  if (unknown.length > 0) onUnknown(unknown);
 }
 
 export function parseMarkdownFrontmatter(
@@ -65,7 +71,7 @@ export function parseMarkdownFrontmatter(
 ): { fields: Map<string, unknown>; body: string } {
   const maxBytes = options?.maxBytes ?? MARKDOWN_FILE_MAX_BYTES;
   const text = stripBom(content);
-  if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+  if (new TextEncoder().encode(text).length > maxBytes) {
     invalidInput(`${label} 超过 ${maxBytes} 字节上限`, path);
   }
 

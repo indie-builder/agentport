@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { nonBlankStr, reqStr } from './schema-helpers.js';
 
 export const QUESTION_LIMITS = {
   questions: 4,
@@ -11,20 +12,13 @@ export const QUESTION_LIMITS = {
   responseBytes: 8 * 1_024,
 } as const;
 
-const nonBlank = (max: number) =>
-  z
-    .string()
-    .min(1)
-    .max(max)
-    .refine((value) => value.trim().length > 0, { message: '不能为空' });
-
 export const nativeQuestionSchema = z.object({
-  question: nonBlank(QUESTION_LIMITS.question),
-  header: nonBlank(QUESTION_LIMITS.header),
+  question: nonBlankStr(QUESTION_LIMITS.question),
+  header: nonBlankStr(QUESTION_LIMITS.header),
   options: z
     .array(
       z.object({
-        label: nonBlank(QUESTION_LIMITS.optionLabel),
+        label: nonBlankStr(QUESTION_LIMITS.optionLabel),
         description: z.string().max(QUESTION_LIMITS.optionDescription),
       }),
     )
@@ -32,7 +26,6 @@ export const nativeQuestionSchema = z.object({
     .max(QUESTION_LIMITS.options),
   multiSelect: z.boolean(),
 });
-
 export type NativeQuestion = z.infer<typeof nativeQuestionSchema>;
 
 export const nativeQuestionsSchema = z
@@ -52,13 +45,16 @@ export const nativeQuestionsSchema = z
       seen.add(item.question);
     }
   });
-
 export type NativeQuestions = z.infer<typeof nativeQuestionsSchema>;
 
 export const nativeQuestionInputSchema = z.object({ questions: nativeQuestionsSchema });
 
-const answersSchema = z
-  .record(nonBlank(QUESTION_LIMITS.question), nonBlank(QUESTION_LIMITS.answer))
+const questionAnswersRecord = z.record(
+  nonBlankStr(QUESTION_LIMITS.question),
+  nonBlankStr(QUESTION_LIMITS.answer),
+);
+
+const answersSchema = questionAnswersRecord
   .refine((answers) => Object.keys(answers).length <= QUESTION_LIMITS.questions, {
     message: `一次最多回答 ${QUESTION_LIMITS.questions} 个问题`,
   })
@@ -67,17 +63,16 @@ const answersSchema = z
   });
 
 export const questionResponseSchema = z.union([
-  z.object({ answers: answersSchema }).strict(),
-  z.object({ decline: z.literal(true) }).strict(),
+  z.strictObject({ answers: answersSchema }),
+  z.strictObject({ decline: z.literal(true) }),
 ]);
-
 export type QuestionResponse = z.infer<typeof questionResponseSchema>;
 
 const questionIndexSchema = z.string().regex(new RegExp(`^[0-${QUESTION_LIMITS.questions - 1}]$`));
 export const publicQuestionResponseSchema = z.union([
   z
-    .object({
-      answers: z.record(questionIndexSchema, nonBlank(QUESTION_LIMITS.answer)),
+    .strictObject({
+      answers: z.record(questionIndexSchema, nonBlankStr(QUESTION_LIMITS.answer)),
       choices: z
         .record(
           questionIndexSchema,
@@ -85,11 +80,10 @@ export const publicQuestionResponseSchema = z.union([
         )
         .optional(),
     })
-    .strict()
     .refine((response) => JSON.stringify(response).length <= QUESTION_LIMITS.responseBytes, {
       message: '回答内容超出大小限制',
     }),
-  z.object({ decline: z.literal(true) }).strict(),
+  z.strictObject({ decline: z.literal(true) }),
 ]);
 export type PublicQuestionResponse = z.infer<typeof publicQuestionResponseSchema>;
 
@@ -111,20 +105,17 @@ export function questionPhase(
 }
 
 export const runQuestionSchema = z.object({
-  requestId: z.string().min(1).max(256),
-  runId: z.string().min(1),
-  toolUseId: z.string().min(1).max(256),
+  requestId: reqStr.max(256),
+  runId: reqStr,
+  toolUseId: reqStr.max(256),
   questions: nativeQuestionsSchema,
   status: runQuestionStatusSchema,
-  answers: z
-    .record(nonBlank(QUESTION_LIMITS.question), nonBlank(QUESTION_LIMITS.answer))
-    .nullable(),
+  answers: questionAnswersRecord.nullable(),
   createdAt: z.string(),
   resolvedAt: z.string().nullable(),
   expiresAt: z.string(),
   closeReason: z.string().max(1_000).nullable(),
 });
-
 export type RunQuestion = z.infer<typeof runQuestionSchema>;
 
 export const publicRunQuestionSchema = runQuestionSchema.extend({
@@ -134,11 +125,7 @@ export const publicRunQuestionSchema = runQuestionSchema.extend({
       header: z.string(),
       multiSelect: z.boolean(),
       options: z.array(
-        z.object({
-          value: questionIndexSchema,
-          label: z.string(),
-          description: z.string(),
-        }),
+        z.object({ value: questionIndexSchema, label: z.string(), description: z.string() }),
       ),
     }),
   ),
@@ -149,14 +136,9 @@ export type PublicRunQuestion = z.infer<typeof publicRunQuestionSchema>;
 export const sandboxInputCommandSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('question_response'),
-    requestId: z.string().min(1).max(256),
+    requestId: reqStr.max(256),
     response: questionResponseSchema,
   }),
-  z.object({
-    type: z.literal('user_message'),
-    text: z.string().min(1).max(32000),
-    uuid: z.uuid(),
-  }),
+  z.object({ type: z.literal('user_message'), text: reqStr.max(32000), uuid: z.uuid() }),
 ]);
-
 export type SandboxInputCommand = z.infer<typeof sandboxInputCommandSchema>;

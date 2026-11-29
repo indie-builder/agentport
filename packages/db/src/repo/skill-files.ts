@@ -4,6 +4,7 @@ import { and, asc, eq, inArray } from 'drizzle-orm';
 import type { Database, DbHandle } from '../client.js';
 import { newId } from '../id.js';
 import { skillFiles } from '../schema.js';
+import { deleteWhere, insertOne, mapGroupBy } from './crud.js';
 
 export type SkillFileRow = typeof skillFiles.$inferSelect;
 
@@ -25,7 +26,7 @@ export async function getSkillFilesBySkillIds(
     .from(skillFiles)
     .where(inArray(skillFiles.skillId, skillIds))
     .orderBy(asc(skillFiles.path), asc(skillFiles.id));
-  return Map.groupBy(rows, (row) => row.skillId);
+  return mapGroupBy(rows, (row) => row.skillId);
 }
 
 export async function upsertSkillFile(
@@ -47,26 +48,23 @@ export async function upsertSkillFile(
       path: conflict.path,
     });
   }
-  const [row] = await db
-    .insert(skillFiles)
-    .values({ id: newId('skillFile'), skillId, path, content })
-    .onConflictDoUpdate({
-      target: [skillFiles.skillId, skillFiles.path],
-      set: { content },
-    })
-    .returning();
-  if (!row) throw new Error('skill file upsert returned no row');
-  return row;
+  return insertOne(
+    await db
+      .insert(skillFiles)
+      .values({ id: newId('skillFile'), skillId, path, content })
+      .onConflictDoUpdate({
+        target: [skillFiles.skillId, skillFiles.path],
+        set: { content },
+      })
+      .returning(),
+    'skill file upsert',
+  );
 }
 
-export async function deleteSkillFile(
-  db: Database,
-  skillId: string,
-  path: string,
-): Promise<boolean> {
-  const rows = await db
-    .delete(skillFiles)
-    .where(and(eq(skillFiles.skillId, skillId), eq(skillFiles.path, path)))
-    .returning({ id: skillFiles.id });
-  return rows.length > 0;
+export function deleteSkillFile(db: Database, skillId: string, path: string): Promise<boolean> {
+  return deleteWhere(
+    db,
+    skillFiles,
+    and(eq(skillFiles.skillId, skillId), eq(skillFiles.path, path)),
+  );
 }

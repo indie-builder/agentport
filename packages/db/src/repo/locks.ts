@@ -105,21 +105,17 @@ export async function withAdvisoryLock<T>(
   fn: (db: Database) => Promise<T>,
   holdTimeoutOrOptions?: number | AdvisoryLockOptions,
 ): Promise<T> {
-  const holdTimeoutMs =
+  const options: AdvisoryLockOptions =
     typeof holdTimeoutOrOptions === 'number'
-      ? holdTimeoutOrOptions
-      : holdTimeoutOrOptions?.holdTimeoutMs;
-  const timeoutMessage =
-    (typeof holdTimeoutOrOptions === 'object' ? holdTimeoutOrOptions.timeoutMessage : undefined) ??
-    '删除操作超过持锁时间上限，操作未完成';
-  const controlTimeoutMs =
-    (typeof holdTimeoutOrOptions === 'object'
-      ? holdTimeoutOrOptions.controlTimeoutMs
-      : undefined) ?? CONTROL_QUERY_TIMEOUT_MS;
+      ? { holdTimeoutMs: holdTimeoutOrOptions }
+      : (holdTimeoutOrOptions ?? {});
+  const holdTimeoutMs = options.holdTimeoutMs;
+  const timeoutMessage = options.timeoutMessage ?? '删除操作超过持锁时间上限，操作未完成';
+  const controlTimeoutMs = options.controlTimeoutMs ?? CONTROL_QUERY_TIMEOUT_MS;
   const controlTimeout =
-    typeof holdTimeoutOrOptions === 'object' && holdTimeoutOrOptions.controlTimeoutMs !== undefined
-      ? `${holdTimeoutOrOptions.controlTimeoutMs}ms`
-      : CONTROL_QUERY_TIMEOUT;
+    options.controlTimeoutMs === undefined
+      ? CONTROL_QUERY_TIMEOUT
+      : `${options.controlTimeoutMs}ms`;
   const client = await databaseClient.reserve().catch((err: unknown) => {
     throw serviceError('无法取得数据库锁，操作未执行', err);
   });

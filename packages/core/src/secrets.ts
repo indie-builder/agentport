@@ -35,10 +35,9 @@ export async function encryptSecrets(
     ),
   );
   const ciphertext = encrypted.subarray(0, encrypted.length - TAG_LEN);
-  const tag = encrypted.subarray(encrypted.length - TAG_LEN);
   const out = new Uint8Array(IV_LEN + TAG_LEN + ciphertext.length);
   out.set(iv, 0);
-  out.set(tag, IV_LEN);
+  out.set(encrypted.subarray(encrypted.length - TAG_LEN), IV_LEN);
   out.set(ciphertext, IV_LEN + TAG_LEN);
   return Buffer.from(out).toString('base64url');
 }
@@ -49,18 +48,16 @@ export async function decryptSecrets(
 ): Promise<Record<string, string>> {
   const buf = Buffer.from(payload, 'base64url');
   if (buf.length <= IV_LEN + TAG_LEN) throw new Error('secrets payload too short');
-  const key = await deriveKey(keyB64url);
-  const iv = buf.subarray(0, IV_LEN);
-  const tag = buf.subarray(IV_LEN, IV_LEN + TAG_LEN);
-  const ciphertext = buf.subarray(IV_LEN + TAG_LEN);
-  const data = new Uint8Array(ciphertext.length + TAG_LEN);
-  data.set(ciphertext, 0);
-  data.set(tag, ciphertext.length);
-  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv, tagLength: 128 }, key, data);
+  const data = new Uint8Array(buf.length - IV_LEN);
+  data.set(buf.subarray(IV_LEN + TAG_LEN), 0);
+  data.set(buf.subarray(IV_LEN, IV_LEN + TAG_LEN), buf.length - IV_LEN - TAG_LEN);
+  const plain = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: buf.subarray(0, IV_LEN), tagLength: 128 },
+    await deriveKey(keyB64url),
+    data,
+  );
   const parsed: unknown = JSON.parse(new TextDecoder().decode(plain));
-  if (!isRecord(parsed)) {
-    throw new Error('secrets payload is not an object');
-  }
+  if (!isRecord(parsed)) throw new Error('secrets payload is not an object');
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(parsed)) {
     if (typeof v !== 'string') throw new Error(`secret ${k} is not a string`);

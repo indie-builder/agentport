@@ -14,6 +14,7 @@ import {
   skills,
 } from '../../schema.js';
 import { hasBusinessHistory } from '../accounts.js';
+import { deleteWhere, existsWhere } from '../crud.js';
 import { ilikeContains } from '../like.js';
 import { type CursorPage, keysetPage } from '../pagination.js';
 
@@ -38,8 +39,8 @@ export async function listGovernanceResources(
     limit: input.limit,
     column: table.name,
     direction: 'asc',
-    valueCursor: (row: { cursorValue: string }) => row.cursorValue,
     cursorKind: 'text',
+    stripCursorValue: true,
     where: [input.q ? ilikeContains(table.name, input.q) : undefined],
     load: ({ where, limit }: { where: SQL | undefined; limit: number }) =>
       db
@@ -58,7 +59,7 @@ export async function listGovernanceResources(
   });
   if (!page) return null;
   return {
-    items: page.items.map(({ cursorValue, ...row }) => ({ resourceKind: kind, ...row })),
+    items: page.items.map((row) => ({ resourceKind: kind, ...row })),
     nextCursor: page.nextCursor,
   };
 }
@@ -90,14 +91,12 @@ export async function upsertResourceGrant(db: Database, input: ResourceGrantInpu
   if (!input.canUse && !input.canManage) fail('INVALID_INPUT', '至少授予使用或管理权限');
   return db.transaction(async (tx) => {
     const table = resourceTables[input.resourceKind];
-    const [resource] = await tx
-      .select({ id: table.id })
-      .from(table)
-      .where(eq(table.id, input.resourceId))
-      .limit(1);
-    if (!resource) fail('NOT_FOUND', '资源不存在');
-    if (!(await hasBusinessHistory(tx, input.businessId)))
+    if (!(await existsWhere(tx, table, eq(table.id, input.resourceId)))) {
+      fail('NOT_FOUND', '资源不存在');
+    }
+    if (!(await hasBusinessHistory(tx, input.businessId))) {
       fail('INVALID_INPUT', '成员必须是已登记的业务身份');
+    }
     await tx
       .insert(resourceGrants)
       .values({ id: newId('resourceGrant'), ...input })
@@ -119,15 +118,14 @@ export async function deleteResourceGrant(
   resourceId: string,
   businessId: string,
 ) {
-  const rows = await db
-    .delete(resourceGrants)
-    .where(
-      and(
-        eq(resourceGrants.resourceKind, kind),
-        eq(resourceGrants.resourceId, resourceId),
-        eq(resourceGrants.businessId, businessId),
-      ),
-    )
-    .returning({ id: resourceGrants.id });
-  if (rows.length === 0) fail('NOT_FOUND', '资源授权不存在');
+  const deleted = await deleteWhere(
+    db,
+    resourceGrants,
+    and(
+      eq(resourceGrants.resourceKind, kind),
+      eq(resourceGrants.resourceId, resourceId),
+      eq(resourceGrants.businessId, businessId),
+    ),
+  );
+  if (!deleted) fail('NOT_FOUND', '资源授权不存在');
 }

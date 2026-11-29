@@ -1,9 +1,10 @@
 import type { NotificationKind } from '@agentport/shared';
-import { and, count, desc, eq, gte, isNull, sql } from 'drizzle-orm';
+import { and, count, eq, gte, isNull, sql } from 'drizzle-orm';
 import type { Database, DbHandle } from '../client.js';
 import { newId } from '../id.js';
 import { notifications } from '../schema.js';
-import { keysetPage } from './pagination.js';
+import { keysetQueryPage } from './pagination.js';
+import { when } from './query-helpers.js';
 
 export type NotificationRow = typeof notifications.$inferSelect;
 
@@ -26,11 +27,11 @@ export async function createNotification(
     .onConflictDoNothing();
 }
 
-export async function createScheduleFailedNotification(
+export function createScheduleFailedNotification(
   db: DbHandle,
   input: { businessId: string; scheduleId: string; runId: string; title: string; body: string },
 ): Promise<void> {
-  await createNotification(db, {
+  return createNotification(db, {
     businessId: input.businessId,
     kind: 'schedule_failed',
     title: input.title,
@@ -40,25 +41,18 @@ export async function createScheduleFailedNotification(
   });
 }
 
-export async function listNotifications(
+export function listNotifications(
   db: Database,
   input: { businessId: string; unreadOnly: boolean; cursor?: string; limit: number },
 ): Promise<{ items: NotificationRow[]; nextCursor: string | null } | null> {
-  return keysetPage(db, {
+  return keysetQueryPage(db, {
     table: notifications,
     cursor: input.cursor,
     limit: input.limit,
     where: [
       eq(notifications.businessId, input.businessId),
-      ...(input.unreadOnly ? [isNull(notifications.readAt)] : []),
+      when(input.unreadOnly, () => isNull(notifications.readAt)),
     ],
-    load: ({ where, limit }) =>
-      db
-        .select()
-        .from(notifications)
-        .where(where)
-        .orderBy(desc(notifications.createdAt), desc(notifications.id))
-        .limit(limit),
   });
 }
 

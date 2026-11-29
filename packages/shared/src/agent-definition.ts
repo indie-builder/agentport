@@ -10,6 +10,7 @@ import {
 import { apiToolSchema } from './mcp.js';
 import { memoryPolicySchema } from './memory.js';
 import { pluginSchema } from './plugin.js';
+import { jsonRecord } from './schema-helpers.js';
 
 export const agentResourceVersionSchema = z.object({
   id: z.string(),
@@ -31,17 +32,15 @@ const agentDefinitionServerSchema = z.object({
   id: z.string(),
   name: z.string(),
   kind: z.string(),
-  config: z.record(z.string(), z.unknown()),
+  config: jsonRecord,
   secretsEncrypted: z.string().nullable().optional(),
   tools: z.array(apiToolSchema).optional(),
   updatedAt: z.string(),
 });
 
-const agentDefinitionSkillSchema = skillSchema.and(
-  z.object({ files: z.array(z.object({ path: z.string(), content: z.string() })) }),
-);
-
-const agentDefinitionPluginSchema = pluginSchema;
+const agentDefinitionSkillSchema = skillSchema.extend({
+  files: z.array(z.object({ path: z.string(), content: z.string() })),
+});
 
 const agentDefinitionSubAgentSchema = agentResourceVersionSchema.extend({
   publishedVersion: z.number().nullable(),
@@ -57,7 +56,7 @@ export const agentDefinitionSchema = z.object({
   resources: z.object({
     servers: z.array(agentDefinitionServerSchema),
     skills: z.array(agentDefinitionSkillSchema),
-    plugins: z.array(agentDefinitionPluginSchema),
+    plugins: z.array(pluginSchema),
     subAgents: z.array(agentDefinitionSubAgentSchema),
     runtimeEnvironment: agentResourceVersionsSchema.shape.runtimeEnvironment,
   }),

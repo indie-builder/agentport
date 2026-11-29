@@ -1,31 +1,64 @@
 import { AppError, fail } from '@agentport/core';
 import type { AccessFilter, ExecutionSubject } from '@agentport/shared';
 import { ACTIVE_RUN_STATUSES } from '@agentport/shared';
-import { and, desc, eq, inArray, isNotNull, isNull, type SQL, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import type { Database, DbHandle, Transaction } from '../../client.js';
 import { agentRuns, agents, conversations, messages } from '../../schema.js';
+import { deleteWhere, existsWhere, firstOrNull, getOneWhere, insertOne } from '../crud.js';
 import { lockAgentBindings } from '../locks.js';
 import { type CursorPage, cursorValueSql, keysetPage } from '../pagination.js';
+import { eqIf } from '../query-helpers.js';
 import { conversationAccessWhere, conversationSubject } from './shared.js';
 
 export type Conversation = typeof conversations.$inferSelect;
 
-export async function agentExists(db: Database, agentId: string): Promise<boolean> {
-  const rows = await db
-    .select({ id: agents.id })
-    .from(agents)
-    .where(eq(agents.id, agentId))
-    .limit(1);
-  return rows.length > 0;
+export interface ConversationSandboxTarget {
+  conversationId: string;
+  sandboxIds: string[];
 }
 
+export interface ConversationDeletionInput {
+  id: string;
+  access: AccessFilter;
+}
+
+export interface ConversationDeletionSnapshot {
+  id: string;
+  agentId: string;
+  agentSlug: string;
+  createdBy: string | null;
+  targets: ConversationSandboxTarget[];
+}
+
+export interface ConversationSummary {
+  id: string;
+  agentId: string;
+  agentName: string;
+  title: string;
+  createdAt: Date;
+  updatedAt: Date;
+  lastMessage: { role: string; text: string; createdAt: Date } | null;
+}
+
+export interface OwnConversationWithAgent {
+  id: string;
+  title: string;
+  agentId: string;
+  agentName: string;
+  agentSlug: string;
+  updatedAt: Date;
+}
+
+export const agentExists = (db: Database, agentId: string) =>
+  existsWhere(db, agents, eq(agents.id, agentId));
+
 export async function agentEnabled(db: Database, agentId: string): Promise<boolean> {
-  const rows = await db
+  const [row] = await db
     .select({ enabled: agents.enabled })
     .from(agents)
     .where(eq(agents.id, agentId))
     .limit(1);
-  return rows[0]?.enabled ?? false;
+  return row?.enabled ?? false;
 }
 
 export async function createConversation(
@@ -39,31 +72,33 @@ export async function createConversation(
     providerDestination?: string | null;
   },
 ): Promise<Conversation> {
-  const [row] = await db
-    .insert(conversations)
-    .values({
-      id: input.id,
-      agentId: input.agentId,
-      title: input.title,
-      channelId: input.channelId ?? null,
-      providerDestination: input.providerDestination ?? null,
-      ...conversationSubject(input.subject),
-    })
-    .returning();
-  if (!row) throw new Error('conversation insert returned no row');
-  return row;
+  return insertOne(
+    await db
+      .insert(conversations)
+      .values({
+        id: input.id,
+        agentId: input.agentId,
+        title: input.title,
+        channelId: input.channelId ?? null,
+        providerDestination: input.providerDestination ?? null,
+        ...conversationSubject(input.subject),
+      })
+      .returning(),
+    'conversation',
+  );
 }
 
 export async function renameConversation(
   db: Database,
   input: { id: string; title: string; access: AccessFilter },
 ): Promise<Conversation | null> {
-  const [row] = await db
-    .update(conversations)
-    .set({ title: input.title })
-    .where(and(eq(conversations.id, input.id), conversationAccessWhere(input.access)))
-    .returning();
-  return row ?? null;
+  return firstOrNull(
+    await db
+      .update(conversations)
+      .set({ title: input.title })
+      .where(and(eq(conversations.id, input.id), conversationAccessWhere(input.access)))
+      .returning(),
+  );
 }
 
 export async function markConversationDataDomainRestricted(
@@ -88,44 +123,25 @@ export async function isConversationDataDomainRestricted(
   return row?.restricted ?? false;
 }
 
-export async function getConversation(
+export function getConversation(
   db: DbHandle,
   conversationId: string,
 ): Promise<Conversation | null> {
-  const [row] = await db
-    .select()
-    .from(conversations)
-    .where(and(eq(conversations.id, conversationId), isNull(conversations.channelId)))
-    .limit(1);
-  return row ?? null;
+  return getOneWhere(
+    db,
+    conversations,
+    and(eq(conversations.id, conversationId), isNull(conversations.channelId)),
+  );
 }
 
-export interface ConversationSandboxTarget {
-  conversationId: string;
-  sandboxIds: string[];
-}
-
-export interface ConversationDeletionInput {
-  id: string;
-  access: AccessFilter;
-}
-
-export interface ConversationDeletionSnapshot {
-  id: string;
-  agentId: string;
-  agentSlug: string;
-  createdBy: string | null;
-  targets: ConversationSandboxTarget[];
-}
-
-export async function prepareConversationDeletion(
+export function prepareConversationDeletion(
   db: Database,
   input: ConversationDeletionInput,
 ): Promise<ConversationDeletionSnapshot | null> {
   return db.transaction((tx) => readConversationDeletionSnapshot(tx, input));
 }
 
-export async function deleteConversation(
+export function deleteConversation(
   db: Database,
   input: ConversationDeletionInput & { expected: ConversationDeletionSnapshot },
 ): Promise<boolean> {
@@ -135,11 +151,11 @@ export async function deleteConversation(
     if (!sameConversationSnapshot(input.expected, actual)) {
       throw new AppError('CONFLICT', '会话在删除期间发生变化，请重试', { retryable: true });
     }
-    const rows = await tx
-      .delete(conversations)
-      .where(and(eq(conversations.id, input.id), conversationAccessWhere(input.access)))
-      .returning({ id: conversations.id });
-    return rows.length > 0;
+    return deleteWhere(
+      tx,
+      conversations,
+      and(eq(conversations.id, input.id), conversationAccessWhere(input.access)),
+    );
   });
 }
 
@@ -166,17 +182,18 @@ async function readConversationDeletionSnapshot(
   const [locked] = await tx.select().from(conversations).where(scope).limit(1).for('update');
   if (!locked) return null;
 
-  const [active] = await tx
-    .select({ id: agentRuns.id })
-    .from(agentRuns)
-    .where(
+  if (
+    await existsWhere(
+      tx,
+      agentRuns,
       and(
         eq(agentRuns.conversationId, input.id),
         inArray(agentRuns.status, [...ACTIVE_RUN_STATUSES]),
       ),
     )
-    .limit(1);
-  if (active) fail('CONFLICT', '该会话仍有运行未结束，请等待完成或取消后再删除');
+  ) {
+    fail('CONFLICT', '该会话仍有运行未结束，请等待完成或取消后再删除');
+  }
 
   const [agent] = await tx
     .select({ slug: agents.slug })
@@ -185,77 +202,40 @@ async function readConversationDeletionSnapshot(
     .limit(1);
   if (!agent) return null;
 
+  const runRows = await tx
+    .select({ sandboxId: agentRuns.sandboxId })
+    .from(agentRuns)
+    .where(and(eq(agentRuns.conversationId, input.id), isNotNull(agentRuns.sandboxId)));
+  const sandboxIds = [
+    ...new Set(runRows.flatMap((run) => (run.sandboxId === null ? [] : [run.sandboxId]))),
+  ].sort();
+
   return {
     id: locked.id,
     agentId: locked.agentId,
     agentSlug: agent.slug,
     createdBy: locked.createdBy,
-    targets: await sandboxTargetsForConversation(tx, input.id),
+    targets: [{ conversationId: input.id, sandboxIds }],
   };
 }
 
-function sameTargets(
-  left: ConversationSandboxTarget[],
-  right: ConversationSandboxTarget[],
-): boolean {
-  return (
-    left.length === right.length &&
-    left.every((target, index) => {
-      const other = right[index];
-      return (
-        other !== undefined &&
-        target.conversationId === other.conversationId &&
-        target.sandboxIds.length === other.sandboxIds.length &&
-        target.sandboxIds.every((id, sandboxIndex) => id === other.sandboxIds[sandboxIndex])
-      );
-    })
-  );
-}
-
 function sameConversationSnapshot(
-  expected: ConversationDeletionSnapshot,
-  actual: ConversationDeletionSnapshot,
+  a: ConversationDeletionSnapshot,
+  b: ConversationDeletionSnapshot,
 ): boolean {
   return (
-    expected.id === actual.id &&
-    expected.agentId === actual.agentId &&
-    expected.agentSlug === actual.agentSlug &&
-    expected.createdBy === actual.createdBy &&
-    sameTargets(expected.targets, actual.targets)
+    a.id === b.id &&
+    a.agentId === b.agentId &&
+    a.agentSlug === b.agentSlug &&
+    a.createdBy === b.createdBy &&
+    a.targets.length === b.targets.length &&
+    a.targets.every(
+      (t, i) =>
+        t.conversationId === b.targets[i]?.conversationId &&
+        t.sandboxIds.length === b.targets[i]?.sandboxIds.length &&
+        t.sandboxIds.every((id, j) => id === b.targets[i]?.sandboxIds[j]),
+    )
   );
-}
-
-async function sandboxTargetsForConversation(
-  tx: Transaction,
-  conversationId: string,
-): Promise<ConversationSandboxTarget[]> {
-  const runRows = await tx
-    .select({ sandboxId: agentRuns.sandboxId })
-    .from(agentRuns)
-    .where(and(eq(agentRuns.conversationId, conversationId), isNotNull(agentRuns.sandboxId)));
-  const sandboxIds = [
-    ...new Set(runRows.flatMap((run) => (run.sandboxId === null ? [] : [run.sandboxId]))),
-  ].sort();
-  return [{ conversationId, sandboxIds }];
-}
-
-export interface ConversationSummary {
-  id: string;
-  agentId: string;
-  agentName: string;
-  title: string;
-  createdAt: Date;
-  updatedAt: Date;
-  lastMessage: { role: string; text: string; createdAt: Date } | null;
-}
-
-export interface OwnConversationWithAgent {
-  id: string;
-  title: string;
-  agentId: string;
-  agentName: string;
-  agentSlug: string;
-  updatedAt: Date;
 }
 
 export async function listOwnConversationsWithAgent(
@@ -283,17 +263,19 @@ export async function listConversations(
   db: Database,
   options: { agentId?: string; limit?: number; cursor?: string; access: AccessFilter },
 ): Promise<CursorPage<ConversationSummary> | null> {
-  const agentFilter =
-    options.agentId === undefined ? undefined : eq(conversations.agentId, options.agentId);
   const result = await keysetPage(db, {
     table: conversations,
     cursor: options.cursor,
     limit: options.limit ?? 50,
     column: conversations.lastMessageAt,
-    valueCursor: (row: { cursorValue: string }) => row.cursorValue,
     cursorKind: 'timestamp',
-    where: [agentFilter, conversationAccessWhere(options.access), isNull(conversations.channelId)],
-    load: ({ where, limit }: { where: SQL | undefined; limit: number }) => {
+    stripCursorValue: true,
+    where: [
+      eqIf(conversations.agentId, options.agentId),
+      conversationAccessWhere(options.access),
+      isNull(conversations.channelId),
+    ],
+    load: ({ where, limit }) => {
       const page = db
         .select({
           id: conversations.id,
@@ -339,9 +321,8 @@ export async function listConversations(
     },
   });
   if (result === null) return null;
-
   return {
-    items: result.items.map(({ cursorValue, lastRole, lastText, lastCreatedAt, ...row }) => ({
+    items: result.items.map(({ lastRole, lastText, lastCreatedAt, ...row }) => ({
       ...row,
       updatedAt: lastCreatedAt ?? row.createdAt,
       lastMessage:

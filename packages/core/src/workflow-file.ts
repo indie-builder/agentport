@@ -11,6 +11,8 @@ import { invalidInput } from './errors.js';
 import { stripBom } from './frontmatter-scan.js';
 
 const MAX_LITERAL_DEPTH = 64;
+const LITERAL_ONLY_MESSAGE = 'meta 只能包含字面量字段';
+const NESTING_LIMIT_MESSAGE = 'meta 字面量嵌套过深';
 
 function parseMetaObject(text: string): ObjectExpression {
   const options = { ecmaVersion: 'latest', sourceType: 'module', preserveParens: true } as const;
@@ -18,12 +20,11 @@ function parseMetaObject(text: string): ObjectExpression {
     const tokens = tokenizer(text, options);
     const header = [tokTypes._export, tokTypes._const, tokTypes.name, tokTypes.eq, tokTypes.braceL];
     const start = header.map(() => tokens.getToken());
-    const name = start[2];
-    const object = start[4];
+    const [, , name, , object] = start;
     if (
       !name ||
       !object ||
-      start.some((token, index) => token.type !== header[index]) ||
+      start.some((t, i) => t.type !== header[i]) ||
       text.slice(name.start, name.end) !== 'meta'
     ) {
       invalidInput(
@@ -31,9 +32,8 @@ function parseMetaObject(text: string): ObjectExpression {
         '/workflow',
       );
     }
-
     const meta = parseExpressionAt(text, object.start, options);
-    if (meta.type !== 'ObjectExpression') invalidInput('meta 只能包含字面量字段', '/workflow');
+    if (meta.type !== 'ObjectExpression') invalidInput(LITERAL_ONLY_MESSAGE, '/workflow');
     const next = tokenizer(text.slice(meta.end), options).getToken();
     if (
       next.type !== tokTypes.semi &&
@@ -45,23 +45,18 @@ function parseMetaObject(text: string): ObjectExpression {
     return meta;
   } catch (error) {
     if (error instanceof SyntaxError) invalidInput('工作流脚本的 meta 语法不合法', '/workflow');
-    if (error instanceof RangeError) invalidInput('meta 字面量嵌套过深', '/workflow');
+    if (error instanceof RangeError) invalidInput(NESTING_LIMIT_MESSAGE, '/workflow');
     throw error;
   }
 }
 
 function readLiteral(node: Expression | SpreadElement | null, depth: number): string | undefined {
-  if (depth > MAX_LITERAL_DEPTH) invalidInput('meta 字面量嵌套过深', '/workflow');
+  if (depth > MAX_LITERAL_DEPTH) invalidInput(NESTING_LIMIT_MESSAGE, '/workflow');
   switch (node?.type) {
     case 'Literal':
       if (typeof node.value === 'string') return node.value;
-      if (
-        node.value === null ||
-        typeof node.value === 'number' ||
-        typeof node.value === 'boolean'
-      ) {
+      if (node.value === null || typeof node.value === 'number' || typeof node.value === 'boolean')
         return undefined;
-      }
       break;
     case 'TemplateLiteral':
       if (node.expressions.length > 0) invalidInput('meta 不支持模板插值', '/workflow');
@@ -89,22 +84,22 @@ function readLiteral(node: Expression | SpreadElement | null, depth: number): st
 
 function readFields(node: ObjectExpression, depth: number) {
   const fields = new Map<string, string | undefined>();
-  for (const property of node.properties) {
+  for (const prop of node.properties) {
     if (
-      property.type !== 'Property' ||
-      property.kind !== 'init' ||
-      property.computed ||
-      property.method ||
-      property.shorthand
+      prop.type !== 'Property' ||
+      prop.kind !== 'init' ||
+      prop.computed ||
+      prop.method ||
+      prop.shorthand
     ) {
-      invalidInput('meta 只能包含字面量字段', '/workflow');
+      invalidInput(LITERAL_ONLY_MESSAGE, '/workflow');
     }
-    const { key } = property;
+    const { key } = prop;
     const name = key.type === 'Identifier' ? key.name : key.type === 'Literal' ? key.value : null;
     if (typeof name !== 'string')
       invalidInput('meta 的对象键必须是标识符或字符串字面量', '/workflow');
     if (fields.has(name)) invalidInput(`meta 的 ${name} 重复`, '/workflow');
-    const value = readLiteral(property.value, depth);
+    const value = readLiteral(prop.value, depth);
     if (depth === 0 && (name === 'name' || name === 'description') && value === undefined) {
       invalidInput(`meta 的 ${name} 必须是字符串字面量`, `/workflow/${name}`);
     }
@@ -118,7 +113,6 @@ export function parseWorkflowMeta(content: string): { name: string; description:
   if (text.length > AGENT_WORKFLOW_CONTENT_MAX) {
     invalidInput(`工作流脚本不能超过 ${AGENT_WORKFLOW_CONTENT_MAX} 个字符`, '/workflow');
   }
-
   const fields = readFields(parseMetaObject(text), 0);
   const name = fields.get('name');
   const description = fields.get('description');

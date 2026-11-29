@@ -1,11 +1,12 @@
 import { z } from 'zod';
+import { int, posInt } from './schema-helpers.js';
 
 export const sloSettingsSchema = z.object({
   enabled: z.boolean(),
-  windowMinutes: z.number().int().min(5).max(1440),
+  windowMinutes: int.min(5).max(1440),
   runSuccessTarget: z.number().min(0).max(1),
-  runP95LatencyMs: z.number().int().min(1),
-  queueOldestWaitMs: z.number().int().min(1),
+  runP95LatencyMs: posInt,
+  queueOldestWaitMs: posInt,
   providerErrorRateTarget: z.number().min(0).max(1),
 });
 export type SloSettings = z.infer<typeof sloSettingsSchema>;
@@ -21,12 +22,12 @@ export const SLO_DEFAULTS = {
 
 export const queueSnapshotSchema = z.object({
   name: z.string(),
-  waiting: z.number().int(),
-  active: z.number().int(),
-  completed: z.number().int(),
-  failed: z.number().int(),
-  delayed: z.number().int(),
-  oldestWaitingMs: z.number().int().nullable(),
+  waiting: int,
+  active: int,
+  completed: int,
+  failed: int,
+  delayed: int,
+  oldestWaitingMs: int.nullable(),
 });
 export type QueueSnapshot = z.infer<typeof queueSnapshotSchema>;
 
@@ -34,9 +35,9 @@ export const providerMetricSchema = z.object({
   providerId: z.string(),
   name: z.string(),
   enabled: z.boolean(),
-  priority: z.number().int(),
-  requests: z.number().int(),
-  errors: z.number().int(),
+  priority: int,
+  requests: int,
+  errors: int,
   errorRate: z.number(),
   costUsd: z.number(),
   lastError: z.string().nullable(),
@@ -50,7 +51,7 @@ export const sloStatusSchema = z.object({
   target: z.number(),
   actual: z.number().nullable(),
   ok: z.boolean().nullable(),
-  sampleSize: z.number().int(),
+  sampleSize: int,
 });
 export type SloStatus = z.infer<typeof sloStatusSchema>;
 
@@ -66,60 +67,70 @@ export function evaluateSloStatuses(input: {
   providerErrors: number;
 }): SloStatus[] {
   const { settings } = input;
+  const runActual = input.finishedRuns > 0 ? input.successRate : null;
   const providerActual =
     input.providerRequests > 0 ? input.providerErrors / input.providerRequests : null;
+  const check = (
+    key: SloStatus['key'],
+    label: string,
+    target: number,
+    actual: number | null,
+    sampleSize: number,
+    minTarget = false,
+  ): SloStatus => ({
+    key,
+    label,
+    target,
+    actual,
+    ok: actual === null ? null : minTarget ? actual >= target : actual <= target,
+    sampleSize,
+  });
   return [
-    {
-      key: 'run_success',
-      label: '运行成功率',
-      target: settings.runSuccessTarget,
-      actual: input.finishedRuns > 0 ? input.successRate : null,
-      ok: input.finishedRuns > 0 ? input.successRate >= settings.runSuccessTarget : null,
-      sampleSize: input.finishedRuns,
-    },
-    {
-      key: 'run_p95_latency',
-      label: '运行 P95 延迟',
-      target: settings.runP95LatencyMs,
-      actual: input.p95LatencyMs,
-      ok: input.p95LatencyMs === null ? null : input.p95LatencyMs <= settings.runP95LatencyMs,
-      sampleSize: input.latencySamples,
-    },
-    {
-      key: 'queue_oldest_wait',
-      label: '队列最长等待',
-      target: settings.queueOldestWaitMs,
-      actual: input.queueOldestWaitMs,
-      ok:
-        input.queueOldestWaitMs === null
-          ? null
-          : input.queueOldestWaitMs <= settings.queueOldestWaitMs,
-      sampleSize: input.queueSamples,
-    },
-    {
-      key: 'provider_error_rate',
-      label: '模型供应商错误率',
-      target: settings.providerErrorRateTarget,
-      actual: providerActual,
-      ok: providerActual === null ? null : providerActual <= settings.providerErrorRateTarget,
-      sampleSize: input.providerRequests,
-    },
+    check(
+      'run_success',
+      '运行成功率',
+      settings.runSuccessTarget,
+      runActual,
+      input.finishedRuns,
+      true,
+    ),
+    check(
+      'run_p95_latency',
+      '运行 P95 延迟',
+      settings.runP95LatencyMs,
+      input.p95LatencyMs,
+      input.latencySamples,
+    ),
+    check(
+      'queue_oldest_wait',
+      '队列最长等待',
+      settings.queueOldestWaitMs,
+      input.queueOldestWaitMs,
+      input.queueSamples,
+    ),
+    check(
+      'provider_error_rate',
+      '模型供应商错误率',
+      settings.providerErrorRateTarget,
+      providerActual,
+      input.providerRequests,
+    ),
   ];
 }
 
 export const observabilitySnapshotSchema = z.object({
-  window: z.object({ minutes: z.number().int(), since: z.string() }),
-  sloWindowMinutes: z.number().int(),
+  window: z.object({ minutes: int, since: z.string() }),
+  sloWindowMinutes: int,
   sloEnabled: z.boolean(),
   generatedAt: z.string(),
   runs: z.object({
-    total: z.number().int(),
-    finished: z.number().int(),
-    succeeded: z.number().int(),
-    failed: z.number().int(),
-    timeout: z.number().int(),
-    cancelled: z.number().int(),
-    running: z.number().int(),
+    total: int,
+    finished: int,
+    succeeded: int,
+    failed: int,
+    timeout: int,
+    cancelled: int,
+    running: int,
     successRate: z.number(),
     errorRate: z.number(),
     p50LatencyMs: z.number().nullable(),
@@ -132,10 +143,6 @@ export const observabilitySnapshotSchema = z.object({
   queues: z.array(queueSnapshotSchema),
   providers: z.array(providerMetricSchema),
   slo: z.array(sloStatusSchema),
-  alerts: z.object({
-    openViolations: z.number().int(),
-    pendingApprovals: z.number().int(),
-    recentOpsAlerts: z.number().int(),
-  }),
+  alerts: z.object({ openViolations: int, pendingApprovals: int, recentOpsAlerts: int }),
 });
 export type ObservabilitySnapshot = z.infer<typeof observabilitySnapshotSchema>;

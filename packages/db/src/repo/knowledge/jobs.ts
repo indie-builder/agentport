@@ -5,8 +5,8 @@ import {
   type KnowledgeSourceProbeResult,
   type ResourceAccessFilter,
 } from '@agentport/shared';
-import { and, desc, eq, inArray, type SQL, sql } from 'drizzle-orm';
-import type { Database, DbHandle } from '../../client.js';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import type { Database, DbHandle, Transaction } from '../../client.js';
 import { newId } from '../../id.js';
 import {
   knowledgeBases,
@@ -17,10 +17,13 @@ import {
   knowledgeSyncRuns,
 } from '../../schema.js';
 import { resourceScopeWhere } from '../access.js';
+import { firstOrNull, getById, insertOne } from '../crud.js';
 import { keysetPage } from '../pagination.js';
+import { definedPatch, eqIf, when } from '../query-helpers.js';
 import {
   type KnowledgeJobRow,
   type KnowledgeSyncRunRow,
+  lockById,
   type PageOptions,
   pageLimit,
 } from './shared.js';
@@ -35,12 +38,13 @@ export interface CreateJobInput {
 }
 
 export async function createJob(db: DbHandle, input: CreateJobInput): Promise<KnowledgeJobRow> {
-  const [row] = await db
-    .insert(knowledgeJobs)
-    .values({ id: newId('knowledgeJob'), ...input })
-    .returning();
-  if (!row) throw new Error('knowledge job insert returned no row');
-  return row;
+  return insertOne(
+    await db
+      .insert(knowledgeJobs)
+      .values({ id: newId('knowledgeJob'), ...input })
+      .returning(),
+    'knowledge job',
+  );
 }
 
 export async function createDocumentRetryJob(
@@ -54,22 +58,10 @@ export async function createDocumentRetryJob(
   },
 ): Promise<KnowledgeJobRow | null> {
   return db.transaction(async (tx) => {
-    if (input.baseId !== null) {
-      const [base] = await tx
-        .select({ id: knowledgeBases.id })
-        .from(knowledgeBases)
-        .where(eq(knowledgeBases.id, input.baseId))
-        .limit(1)
-        .for('key share');
-      if (!base) return null;
+    if (input.baseId !== null && !(await lockById(tx, knowledgeBases, input.baseId, 'key share'))) {
+      return null;
     }
-    const [document] = await tx
-      .select({ id: knowledgeDocuments.id })
-      .from(knowledgeDocuments)
-      .where(eq(knowledgeDocuments.id, input.documentId))
-      .limit(1)
-      .for('update');
-    if (!document) return null;
+    if (!(await lockById(tx, knowledgeDocuments, input.documentId))) return null;
     if ((await findActiveReprocessJobId(tx, input.documentId)) !== null) {
       throw new AppError('CONFLICT', DOCUMENT_JOB_IN_PROGRESS_MESSAGE);
     }
@@ -86,28 +78,29 @@ export async function createDocumentRetryJob(
         jobKey === 'indexingJobId'
           ? sql`jsonb_build_object('indexingJobId', ${created.id}::text)`
           : sql`jsonb_build_object('faqImportJobId', ${created.id}::text)`;
-      const [bound] = await tx
-        .update(knowledgeDocumentVersions)
-        .set({ metadata: sql`${knowledgeDocumentVersions.metadata} || ${rebind}` })
-        .where(
-          and(
-            eq(knowledgeDocumentVersions.id, versionId),
-            sql`${knowledgeDocumentVersions.metadata} ->> 'publication' = 'draft'`,
-            jobKey === 'indexingJobId'
-              ? sql`${knowledgeDocumentVersions.metadata} -> 'faqImport' is null`
-              : sql`${knowledgeDocumentVersions.metadata} -> 'faqImport' is not null`,
-          ),
-        )
-        .returning({ id: knowledgeDocumentVersions.id });
+      const bound = firstOrNull(
+        await tx
+          .update(knowledgeDocumentVersions)
+          .set({ metadata: sql`${knowledgeDocumentVersions.metadata} || ${rebind}` })
+          .where(
+            and(
+              eq(knowledgeDocumentVersions.id, versionId),
+              sql`${knowledgeDocumentVersions.metadata} ->> 'publication' = 'draft'`,
+              jobKey === 'indexingJobId'
+                ? sql`${knowledgeDocumentVersions.metadata} -> 'faqImport' is null`
+                : sql`${knowledgeDocumentVersions.metadata} -> 'faqImport' is not null`,
+            ),
+          )
+          .returning({ id: knowledgeDocumentVersions.id }),
+      );
       if (!bound) throw new AppError('CONFLICT', '目标 FAQ 草稿已变化，请刷新后重试');
     }
     return created;
   });
 }
 
-export async function getJob(db: Database, id: string): Promise<KnowledgeJobRow | null> {
-  const [row] = await db.select().from(knowledgeJobs).where(eq(knowledgeJobs.id, id)).limit(1);
-  return row ?? null;
+export function getJob(db: Database, id: string): Promise<KnowledgeJobRow | null> {
+  return getById(db, knowledgeJobs, id);
 }
 
 async function findActiveDocumentJobId(
@@ -115,32 +108,28 @@ async function findActiveDocumentJobId(
   documentId: string,
   types: KnowledgeJobRow['type'][],
 ): Promise<string | null> {
-  const [row] = await db
-    .select({ id: knowledgeJobs.id })
-    .from(knowledgeJobs)
-    .where(
-      and(
-        eq(knowledgeJobs.documentId, documentId),
-        inArray(knowledgeJobs.type, types),
-        inArray(knowledgeJobs.status, ['queued', 'running']),
-      ),
-    )
-    .orderBy(desc(knowledgeJobs.createdAt), desc(knowledgeJobs.id))
-    .limit(1);
+  const row = firstOrNull(
+    await db
+      .select({ id: knowledgeJobs.id })
+      .from(knowledgeJobs)
+      .where(
+        and(
+          eq(knowledgeJobs.documentId, documentId),
+          inArray(knowledgeJobs.type, types),
+          inArray(knowledgeJobs.status, ['queued', 'running']),
+        ),
+      )
+      .orderBy(desc(knowledgeJobs.createdAt), desc(knowledgeJobs.id))
+      .limit(1),
+  );
   return row?.id ?? null;
 }
 
-export async function findActiveIngestJobId(
-  db: DbHandle,
-  documentId: string,
-): Promise<string | null> {
+export function findActiveIngestJobId(db: DbHandle, documentId: string): Promise<string | null> {
   return findActiveDocumentJobId(db, documentId, ['ingest']);
 }
 
-export async function findActiveReprocessJobId(
-  db: DbHandle,
-  documentId: string,
-): Promise<string | null> {
+export function findActiveReprocessJobId(db: DbHandle, documentId: string): Promise<string | null> {
   return findActiveDocumentJobId(db, documentId, ['ingest', 'reindex']);
 }
 
@@ -169,34 +158,25 @@ const jobSummaryColumns = {
 };
 
 export async function listJobs(db: Database, filter: ListJobsFilter = {}) {
-  const limit = pageLimit(filter);
-  const filters: SQL[] = [];
-  if (filter.baseId) filters.push(eq(knowledgeJobs.baseId, filter.baseId));
-  if (filter.documentId) filters.push(eq(knowledgeJobs.documentId, filter.documentId));
-  if (filter.status) filters.push(eq(knowledgeJobs.status, filter.status));
-  if (filter.ids !== undefined && filter.ids.length > 0) {
-    filters.push(inArray(knowledgeJobs.id, filter.ids));
-  }
-  if (filter.access) {
-    const scope = resourceScopeWhere(
-      filter.access,
-      knowledgeBases.id,
-      knowledgeBases.ownerBusinessId,
-    );
-    if (scope) {
-      filters.push(
+  const scope = filter.access
+    ? resourceScopeWhere(filter.access, knowledgeBases.id, knowledgeBases.ownerBusinessId)
+    : undefined;
+  return keysetPage(db, {
+    table: knowledgeJobs,
+    cursor: filter.cursor,
+    limit: pageLimit(filter),
+    where: [
+      eqIf(knowledgeJobs.baseId, filter.baseId),
+      eqIf(knowledgeJobs.documentId, filter.documentId),
+      eqIf(knowledgeJobs.status, filter.status),
+      when(filter.ids && filter.ids.length > 0, () => inArray(knowledgeJobs.id, filter.ids ?? [])),
+      when(scope, () =>
         inArray(
           knowledgeJobs.baseId,
           db.select({ id: knowledgeBases.id }).from(knowledgeBases).where(scope),
         ),
-      );
-    }
-  }
-  return keysetPage(db, {
-    table: knowledgeJobs,
-    cursor: filter.cursor,
-    limit,
-    where: filters,
+      ),
+    ],
     load: ({ where, limit }) =>
       db
         .select({
@@ -231,37 +211,49 @@ function syncRefOf(job: KnowledgeJobRow): { syncRunId: string; sourceId: string 
   return { syncRunId: payload.syncRunId, sourceId: job.sourceId };
 }
 
+async function updateActiveSyncRunTx(
+  tx: Transaction,
+  job: KnowledgeJobRow,
+  set: Partial<KnowledgeSyncRunRow> | Record<string, unknown>,
+): Promise<string> {
+  const { syncRunId, sourceId } = syncRefOf(job);
+  const run = firstOrNull(
+    await tx
+      .update(knowledgeSyncRuns)
+      .set(set)
+      .where(
+        and(
+          eq(knowledgeSyncRuns.id, syncRunId),
+          eq(knowledgeSyncRuns.sourceId, sourceId),
+          inArray(knowledgeSyncRuns.status, ['queued', 'running']),
+        ),
+      )
+      .returning({ id: knowledgeSyncRuns.id }),
+  );
+  if (!run) throw new Error(`sync run ${syncRunId} is not active for job ${job.id}`);
+  return sourceId;
+}
+
 export async function claimJob(db: Database, id: string): Promise<KnowledgeJobRow | null> {
   return db.transaction(async (tx) => {
     const startedAt = new Date();
-    const startedAtIso = startedAt.toISOString();
-    const [row] = await tx
-      .update(knowledgeJobs)
-      .set({
-        status: 'running',
-        startedAt,
-        attempts: sql`${knowledgeJobs.attempts} + 1`,
-      })
-      .where(and(eq(knowledgeJobs.id, id), eq(knowledgeJobs.status, 'queued')))
-      .returning();
-    if (!row) return null;
-    if (row.type === 'sync') {
-      const { syncRunId, sourceId } = syncRefOf(row);
-      const [run] = await tx
-        .update(knowledgeSyncRuns)
+    const row = firstOrNull(
+      await tx
+        .update(knowledgeJobs)
         .set({
           status: 'running',
-          startedAt: sql`coalesce(${knowledgeSyncRuns.startedAt}, ${startedAtIso})`,
+          startedAt,
+          attempts: sql`${knowledgeJobs.attempts} + 1`,
         })
-        .where(
-          and(
-            eq(knowledgeSyncRuns.id, syncRunId),
-            eq(knowledgeSyncRuns.sourceId, sourceId),
-            inArray(knowledgeSyncRuns.status, ['queued', 'running']),
-          ),
-        )
-        .returning({ id: knowledgeSyncRuns.id });
-      if (!run) throw new Error(`sync run ${syncRunId} is not active for job ${row.id}`);
+        .where(and(eq(knowledgeJobs.id, id), eq(knowledgeJobs.status, 'queued')))
+        .returning(),
+    );
+    if (!row) return null;
+    if (row.type === 'sync') {
+      await updateActiveSyncRunTx(tx, row, {
+        status: 'running',
+        startedAt: sql`coalesce(${knowledgeSyncRuns.startedAt}, ${startedAt.toISOString()})`,
+      });
     }
     return row;
   });
@@ -278,7 +270,7 @@ export async function requeueKnowledgeJob(
       status: 'queued',
       ...(input.keepStartedAt === true ? {} : { startedAt: null }),
       step: null,
-      ...(input.error === undefined ? {} : { error: input.error }),
+      ...definedPatch({ error: input.error }),
     })
     .where(and(eq(knowledgeJobs.id, id), eq(knowledgeJobs.status, 'running')))
     .returning({ id: knowledgeJobs.id });
@@ -307,47 +299,34 @@ export async function finishJob(
 ): Promise<KnowledgeJobRow | null> {
   const fromStatus = input.fromStatus ?? 'running';
   const syncResult = input.result;
-  const probeResult = input.probeResult ?? null;
   return db.transaction(async (tx) => {
     const endedAt = new Date();
-    const [row] = await tx
-      .update(knowledgeJobs)
-      .set({
-        status: input.status,
-        error: input.error ?? null,
-        step: input.step ?? null,
-        progress: input.progress ?? 100,
-        result: probeResult,
-        endedAt,
-      })
-      .where(and(eq(knowledgeJobs.id, id), eq(knowledgeJobs.status, fromStatus)))
-      .returning();
-    if (row?.type !== 'sync') return row ?? null;
-
-    const { syncRunId, sourceId } = syncRefOf(row);
+    const row = firstOrNull(
+      await tx
+        .update(knowledgeJobs)
+        .set({
+          status: input.status,
+          error: input.error ?? null,
+          step: input.step ?? null,
+          progress: input.progress ?? 100,
+          result: input.probeResult ?? null,
+          endedAt,
+        })
+        .where(and(eq(knowledgeJobs.id, id), eq(knowledgeJobs.status, fromStatus)))
+        .returning(),
+    );
+    if (row?.type !== 'sync') return row;
     if (input.status === 'succeeded' && !syncResult) {
       throw new Error(`sync job ${row.id} succeeded without cursorAfter`);
     }
-    const [run] = await tx
-      .update(knowledgeSyncRuns)
-      .set({
-        status: input.status,
-        endedAt,
-        error: input.error ?? null,
-        ...(input.status === 'succeeded' && syncResult
-          ? { cursorAfter: syncResult.cursorAfter, stats: syncResult.stats }
-          : {}),
-      })
-      .where(
-        and(
-          eq(knowledgeSyncRuns.id, syncRunId),
-          eq(knowledgeSyncRuns.sourceId, sourceId),
-          inArray(knowledgeSyncRuns.status, ['queued', 'running']),
-        ),
-      )
-      .returning({ id: knowledgeSyncRuns.id });
-    if (!run) throw new Error(`sync run ${syncRunId} is not active for job ${row.id}`);
-
+    const sourceId = await updateActiveSyncRunTx(tx, row, {
+      status: input.status,
+      endedAt,
+      error: input.error ?? null,
+      ...(input.status === 'succeeded' && syncResult
+        ? { cursorAfter: syncResult.cursorAfter, stats: syncResult.stats }
+        : {}),
+    });
     await tx
       .update(knowledgeSources)
       .set({

@@ -38,8 +38,7 @@ export async function createRunInstruction(
       .where(eq(agentRuns.id, input.runId))
       .for('update');
     if (run === undefined || !isActiveRunStatus(run.status)) return 'run_ended';
-    const claimed = await markChannelWakeEnqueued(tx, input.wake);
-    if (!claimed) return 'claim_lost';
+    if (!(await markChannelWakeEnqueued(tx, input.wake))) return 'claim_lost';
     if (input.consumePolicyApprovalId !== undefined) {
       const lockedRoute = await getApprovedPolicyApprovalForConversation(tx, run.conversationId);
       let destination = lockedRoute?.destination ?? null;
@@ -129,7 +128,7 @@ export async function listPendingRunInstructions(
     .orderBy(asc(runInstructions.createdAt), asc(runInstructions.id));
 }
 
-export async function markRunInstructionDelivered(db: Database, id: string): Promise<void> {
+export async function markRunInstructionDelivered(db: DbHandle, id: string): Promise<void> {
   await db
     .update(runInstructions)
     .set({ deliveredAt: new Date() })

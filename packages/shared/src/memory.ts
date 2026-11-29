@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { slugSchema } from './params.js';
 import { runStatusSchema } from './run-state.js';
+import { int, nonNegInt, nullStr, reqStr, strList } from './schema-helpers.js';
 import { utf8Bytes } from './utf8.js';
 
 export const memoryFileNamePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}\.md$/;
@@ -23,16 +24,13 @@ export const MEMORY_TOPIC_STALE_DAYS = 60;
 
 const memoryWriteModeSchema = z.enum(['native_auto', 'proposal_only']);
 
-export const memoryPolicySchema = z
-  .object({
-    enabled: z.boolean().default(true),
-    writeMode: memoryWriteModeSchema.default('native_auto'),
-    injectPersonalMemory: z.boolean().default(true),
-    injectRules: z.boolean().default(true),
-    topicLimit: z.number().int().min(3).max(48).default(20),
-  })
-  .strict();
-
+export const memoryPolicySchema = z.strictObject({
+  enabled: z.boolean().default(true),
+  writeMode: memoryWriteModeSchema.default('native_auto'),
+  injectPersonalMemory: z.boolean().default(true),
+  injectRules: z.boolean().default(true),
+  topicLimit: int.min(3).max(48).default(20),
+});
 export type MemoryPolicy = z.infer<typeof memoryPolicySchema>;
 
 export const DEFAULT_MEMORY_POLICY: MemoryPolicy = memoryPolicySchema.parse({});
@@ -56,56 +54,34 @@ export const PERSONAL_MEMORY_MAX_BYTES = 36 * 1024;
 export const PERSONAL_MEMORY_FILENAME = 'CLAUDE.md';
 
 export const memoryReviewTargetSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('personal') }).strict(),
-  z
-    .object({
-      kind: z.literal('agent_memory'),
-      agentId: z.string().min(1),
-      name: memoryFileNameSchema,
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal('agent_rule'),
-      agentId: z.string().min(1),
-      slug: slugSchema,
-    })
-    .strict(),
+  z.strictObject({ kind: z.literal('personal') }),
+  z.strictObject({ kind: z.literal('agent_memory'), agentId: reqStr, name: memoryFileNameSchema }),
+  z.strictObject({ kind: z.literal('agent_rule'), agentId: reqStr, slug: slugSchema }),
 ]);
-
 export type MemoryReviewTarget = z.infer<typeof memoryReviewTargetSchema>;
 
-export const memoryIndexSnapshotSchema = z.object({ content: z.string().nullable() }).strict();
+export const memoryIndexSnapshotSchema = z.strictObject({ content: z.string().nullable() });
 
-export const memoryContentSnapshotSchema = z
-  .object({
-    content: z.string().nullable(),
-    globs: z.string().nullable(),
-    index: memoryIndexSnapshotSchema.nullable(),
-  })
-  .strict();
-
+export const memoryContentSnapshotSchema = z.strictObject({
+  content: z.string().nullable(),
+  globs: z.string().nullable(),
+  index: memoryIndexSnapshotSchema.nullable(),
+});
 export type MemoryContentSnapshot = z.infer<typeof memoryContentSnapshotSchema>;
 
-export const memoryReviewSourceSchema = z
-  .object({
-    conversationId: z.string().min(1),
-    fromMessageId: z.string().min(1).optional(),
-    throughMessageId: z.string().min(1).optional(),
-  })
-  .strict();
-
+export const memoryReviewSourceSchema = z.strictObject({
+  conversationId: reqStr,
+  fromMessageId: reqStr.optional(),
+  throughMessageId: reqStr.optional(),
+});
 export type MemoryReviewSource = z.infer<typeof memoryReviewSourceSchema>;
 
-export const createMemoryReviewInputSchema = z
-  .object({
-    modelAgentId: z.string().min(1),
-    target: memoryReviewTargetSchema,
-    sources: z.array(memoryReviewSourceSchema).min(1).max(10),
-    instruction: z.string().max(4000).default(''),
-  })
-  .strict();
-
+export const createMemoryReviewInputSchema = z.strictObject({
+  modelAgentId: reqStr,
+  target: memoryReviewTargetSchema,
+  sources: z.array(memoryReviewSourceSchema).min(1).max(10),
+  instruction: z.string().max(4000).default(''),
+});
 export type CreateMemoryReviewInput = z.infer<typeof createMemoryReviewInputSchema>;
 
 export const memoryReviewEvidenceKindSchema = z.enum([
@@ -113,27 +89,20 @@ export const memoryReviewEvidenceKindSchema = z.enum([
   'confirmed_decision',
   'assistant_suggestion',
 ]);
-
 export type MemoryReviewEvidenceKind = z.infer<typeof memoryReviewEvidenceKindSchema>;
 
-export const memoryReviewEvidenceSchema = z
-  .object({
-    messageId: z.string().min(1),
-    quote: z.string().min(1),
-    kind: memoryReviewEvidenceKindSchema,
-  })
-  .strict();
-
+export const memoryReviewEvidenceSchema = z.strictObject({
+  messageId: reqStr,
+  quote: reqStr,
+  kind: memoryReviewEvidenceKindSchema,
+});
 export type MemoryReviewEvidence = z.infer<typeof memoryReviewEvidenceSchema>;
 
-export const memoryReviewProposalSchema = z
-  .object({
-    summary: z.string().min(1),
-    proposedContent: z.string().nullable(),
-    evidence: z.array(memoryReviewEvidenceSchema),
-  })
-  .strict();
-
+export const memoryReviewProposalSchema = z.strictObject({
+  summary: reqStr,
+  proposedContent: z.string().nullable(),
+  evidence: z.array(memoryReviewEvidenceSchema),
+});
 export type MemoryReviewProposal = z.infer<typeof memoryReviewProposalSchema>;
 
 export const INDEX_FILE_NAME = 'MEMORY.md';
@@ -225,7 +194,6 @@ export function validateMemoryContent(name: string, content: string): string | n
 }
 
 export const memoryReviewDecisionValueSchema = z.enum(['pending', 'applied', 'rejected']);
-
 export type MemoryReviewDecision = z.infer<typeof memoryReviewDecisionValueSchema>;
 
 export const memoryChangeStateSchema = z.literal('applied');
@@ -238,36 +206,27 @@ export const memoryReviewSchema = z.object({
   decision: memoryReviewDecisionValueSchema,
   createdAt: z.string(),
   sources: z.array(
-    z.object({
-      conversationId: z.string(),
-      title: z.string(),
-      messageCount: z.number().int().nonnegative(),
-    }),
+    z.object({ conversationId: z.string(), title: z.string(), messageCount: nonNegInt }),
   ),
   before: memoryContentSnapshotSchema,
   proposal: memoryReviewProposalSchema.nullable(),
-  appliedChangeId: z.string().nullable(),
-  costUsd: z.string().nullable(),
-  error: z.string().nullable(),
+  appliedChangeId: nullStr,
+  costUsd: nullStr,
+  error: nullStr,
 });
-
 export type MemoryReview = z.infer<typeof memoryReviewSchema>;
 
 export const personalMemorySchema = z.object({
   content: z.string(),
-  revision: z.number().int().nonnegative(),
-  updatedAt: z.string().nullable(),
+  revision: nonNegInt,
+  updatedAt: nullStr,
 });
-
 export type PersonalMemory = z.infer<typeof personalMemorySchema>;
 
-export const writePersonalMemoryInputSchema = z
-  .object({
-    content: z.string(),
-    expectedRevision: z.number().int().nonnegative(),
-  })
-  .strict();
-
+export const writePersonalMemoryInputSchema = z.strictObject({
+  content: z.string(),
+  expectedRevision: nonNegInt,
+});
 export type WritePersonalMemoryInput = z.infer<typeof writePersonalMemoryInputSchema>;
 
 export const memoryChangeSchema = z.object({
@@ -275,105 +234,61 @@ export const memoryChangeSchema = z.object({
   target: memoryReviewTargetSchema,
   before: memoryContentSnapshotSchema,
   after: memoryContentSnapshotSchema,
-  sourceReviewRunId: z.string().nullable(),
-  reversesChangeId: z.string().nullable(),
+  sourceReviewRunId: nullStr,
+  reversesChangeId: nullStr,
   state: memoryChangeStateSchema,
   createdAt: z.string(),
 });
-
 export type MemoryChange = z.infer<typeof memoryChangeSchema>;
 
-export const memoryHealthSchema = z
-  .object({
-    code: z.string(),
-    level: z.enum(['ok', 'warn', 'danger']),
-    title: z.string(),
-    detail: z.string(),
-  })
-  .strict();
-
+export const memoryHealthSchema = z.strictObject({
+  code: z.string(),
+  level: z.enum(['ok', 'warn', 'danger']),
+  title: z.string(),
+  detail: z.string(),
+});
 export type MemoryHealth = z.infer<typeof memoryHealthSchema>;
 
-export const agentMemoryOverviewSchema = z
-  .object({
-    policy: memoryPolicySchema,
-    index: z
-      .object({
-        present: z.boolean(),
-        lines: z.number().int(),
-        bytes: z.number().int(),
-        maxLines: z.number().int(),
-        maxBytes: z.number().int(),
-      })
-      .strict(),
-    topics: z
-      .object({
-        count: z.number().int(),
-        bytes: z.number().int(),
-        unlinked: z.array(z.string()),
-        stale: z.array(z.string()),
-      })
-      .strict(),
-    rules: z
-      .object({
-        count: z.number().int(),
-        bytes: z.number().int(),
-      })
-      .strict(),
-    personal: z
-      .object({
-        chars: z.number().int(),
-        maxChars: z.number().int(),
-      })
-      .strict(),
-    unaccounted: z
-      .object({
-        count: z.number().int(),
-        names: z.array(z.string()),
-      })
-      .strict(),
-    health: z.array(memoryHealthSchema),
-    recentChanges: z.array(
-      z
-        .object({
-          name: z.string(),
-          createdAt: z.string(),
-          summary: z.string(),
-        })
-        .strict(),
-    ),
-    changesTotal: z.number().int(),
-  })
-  .strict();
-
+export const agentMemoryOverviewSchema = z.strictObject({
+  policy: memoryPolicySchema,
+  index: z.strictObject({
+    present: z.boolean(),
+    lines: int,
+    bytes: int,
+    maxLines: int,
+    maxBytes: int,
+  }),
+  topics: z.strictObject({ count: int, bytes: int, unlinked: strList, stale: strList }),
+  rules: z.strictObject({ count: int, bytes: int }),
+  personal: z.strictObject({ chars: int, maxChars: int }),
+  unaccounted: z.strictObject({ count: int, names: strList }),
+  health: z.array(memoryHealthSchema),
+  recentChanges: z.array(
+    z.strictObject({ name: z.string(), createdAt: z.string(), summary: z.string() }),
+  ),
+  changesTotal: int,
+});
 export type AgentMemoryOverview = z.infer<typeof agentMemoryOverviewSchema>;
 
-export const agentMemoryAssemblySchema = z
-  .object({
-    blocks: z.array(
-      z
-        .object({
-          kind: z.enum(['personal', 'index', 'rule', 'topic']),
-          name: z.string(),
-          path: z.string(),
-          chars: z.number().int(),
-          lines: z.number().int().nullable(),
-          trigger: z.enum(['every-run', 'on-demand', 'skipped']),
-          reason: z.string().nullable(),
-          globs: z.string().nullable(),
-        })
-        .strict(),
-    ),
-    totals: z
-      .object({
-        personalChars: z.number().int(),
-        indexBytes: z.number().int(),
-        rulesBytes: z.number().int(),
-        topicBytes: z.number().int(),
-      })
-      .strict(),
-    notes: z.array(z.string()),
-  })
-  .strict();
-
+export const agentMemoryAssemblySchema = z.strictObject({
+  blocks: z.array(
+    z.strictObject({
+      kind: z.enum(['personal', 'index', 'rule', 'topic']),
+      name: z.string(),
+      path: z.string(),
+      chars: int,
+      lines: int.nullable(),
+      trigger: z.enum(['every-run', 'on-demand', 'skipped']),
+      reason: nullStr,
+      globs: nullStr,
+    }),
+  ),
+  totals: z.strictObject({
+    personalChars: int,
+    indexBytes: int,
+    rulesBytes: int,
+    topicBytes: int,
+  }),
+  notes: strList,
+});
 export type AgentMemoryAssembly = z.infer<typeof agentMemoryAssemblySchema>;

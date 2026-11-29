@@ -1,14 +1,8 @@
 import { z } from 'zod';
-import {
-  agentInputSchema,
-  agentRoleSchema,
-  displayNameSchema,
-  outputStyleInputSchema,
-  permissionModeSchema,
-  ruleInputSchema,
-} from './agent.js';
+import { agentInputSchema, outputStyleInputSchema, ruleInputSchema } from './agent.js';
 import { apiToolInputSchema, httpUrlSchema } from './mcp.js';
 import { slugSchema } from './params.js';
+import { reqStr, trimmedStr } from './schema-helpers.js';
 
 export const AGENT_PACKAGE_SIDECAR = 'agentport.json';
 export const AGENT_PACKAGE_SIDECAR_VERSION = 1;
@@ -58,23 +52,20 @@ const serverBase = {
 };
 
 export const packageServerSchema = z.discriminatedUnion('kind', [
+  z.strictObject({
+    ...serverBase,
+    kind: z.literal('stdio'),
+    command: reqStr,
+    args: z.array(z.string()).default([]),
+  }),
+  z.strictObject({ ...serverBase, kind: z.literal('http'), url: httpUrlSchema }),
   z
-    .object({
-      ...serverBase,
-      kind: z.literal('stdio'),
-      command: z.string().min(1),
-      args: z.array(z.string()).default([]),
-    })
-    .strict(),
-  z.object({ ...serverBase, kind: z.literal('http'), url: httpUrlSchema }).strict(),
-  z
-    .object({
+    .strictObject({
       ...serverBase,
       kind: z.literal('generated'),
       baseUrl: httpUrlSchema,
       tools: z.array(packageToolSchema).max(AGENT_PACKAGE_LIMITS.tools).optional(),
     })
-    .strict()
     .superRefine((entry, ctx) => {
       const seen = new Set<string>();
       for (const [index, tool] of (entry.tools ?? []).entries()) {
@@ -90,42 +81,17 @@ export const packageServerSchema = z.discriminatedUnion('kind', [
     }),
 ]);
 
-const {
-  uiFormat,
-  maxTurns,
-  maxBudgetUsd,
-  monthlyBudgetUsd,
-  budgetAlertRatio,
-  timeoutMs,
-  effort,
-  enabled,
-  allowedTools,
-  disallowedTools,
-} = agentInputSchema.shape;
-
-const platformFields = {
-  permissionMode: permissionModeSchema.default('default'),
-  uiFormat,
-  maxTurns,
-  maxBudgetUsd,
-  monthlyBudgetUsd,
-  budgetAlertRatio,
-  timeoutMs,
-  effort,
-  enabled,
-  allowedTools,
-  disallowedTools,
-};
-
-export const packageSubAgentSchema = z
-  .object({
+export const packageSubAgentSchema = agentInputSchema
+  .pick({
+    permissionMode: true,
+    maxBudgetUsd: true,
+    timeoutMs: true,
+    enabled: true,
+    allowedTools: true,
+    disallowedTools: true,
+  })
+  .extend({
     slug: slugSchema,
-    permissionMode: permissionModeSchema.default('default'),
-    maxBudgetUsd: z.number().positive().default(2),
-    timeoutMs: z.number().int().positive().default(600_000),
-    enabled: z.boolean().default(true),
-    allowedTools: z.array(z.string()).default([]),
-    disallowedTools: z.array(z.string()).default([]),
     rules: z.array(packageRuleSchema).max(AGENT_PACKAGE_LIMITS.rules).default([]),
     outputStyles: z
       .array(packageOutputStyleSchema)
@@ -134,26 +100,29 @@ export const packageSubAgentSchema = z
   })
   .strict();
 
-export const agentPackageSidecarSchema = z
-  .object({
-    version: z.literal(AGENT_PACKAGE_SIDECAR_VERSION),
-    agent: z
-      .object({
-        slug: slugSchema,
-        name: displayNameSchema,
-        role: agentRoleSchema,
-        description: z.string().max(300).default(''),
-        model: z.string().min(1).default('claude-sonnet-5-5'),
-        ...platformFields,
-        serverNames: z.array(slugSchema).default([]),
-        skillSlugs: z.array(slugSchema).default([]),
-        runtimeEnvironmentName: z.string().trim().min(1).max(64).optional(),
-      })
-      .strict(),
-    servers: z.array(packageServerSchema).max(AGENT_PACKAGE_LIMITS.servers).default([]),
-    subAgents: z.array(packageSubAgentSchema).max(AGENT_PACKAGE_LIMITS.subAgents).default([]),
-  })
-  .strict();
+export const agentPackageSidecarSchema = z.strictObject({
+  version: z.literal(AGENT_PACKAGE_SIDECAR_VERSION),
+  agent: agentInputSchema
+    .omit({
+      systemPrompt: true,
+      serverIds: true,
+      skillIds: true,
+      pluginBindings: true,
+      subAgentIds: true,
+      runtimeEnvironmentId: true,
+      visibility: true,
+      tags: true,
+    })
+    .extend({
+      model: reqStr.default('claude-sonnet-5-5'),
+      serverNames: z.array(slugSchema).default([]),
+      skillSlugs: z.array(slugSchema).default([]),
+      runtimeEnvironmentName: trimmedStr(64).optional(),
+    })
+    .strict(),
+  servers: z.array(packageServerSchema).max(AGENT_PACKAGE_LIMITS.servers).default([]),
+  subAgents: z.array(packageSubAgentSchema).max(AGENT_PACKAGE_LIMITS.subAgents).default([]),
+});
 
 export type AgentPackageSidecar = z.infer<typeof agentPackageSidecarSchema>;
 export type PackageServer = z.infer<typeof packageServerSchema>;

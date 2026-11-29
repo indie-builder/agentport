@@ -4,6 +4,7 @@ import {
   PAGE_LIMIT_DEFAULT,
 } from '@agentport/shared';
 import { and, asc, eq, inArray, type SQL, sql } from 'drizzle-orm';
+import type { PgColumn, PgTable } from 'drizzle-orm/pg-core';
 import type { DbHandle, Transaction } from '../../client.js';
 import {
   type knowledgeBases,
@@ -22,6 +23,7 @@ import {
   knowledgeWikiSources,
   type knowledgeWikiVersions,
 } from '../../schema.js';
+import { firstOrNull } from '../crud.js';
 import type { CursorPage } from '../pagination.js';
 
 export type KnowledgeBaseRow = typeof knowledgeBases.$inferSelect;
@@ -39,21 +41,30 @@ export type KnowledgeWikiPageRow = typeof knowledgeWikiPages.$inferSelect;
 export type KnowledgeWikiVersionRow = typeof knowledgeWikiVersions.$inferSelect;
 export type KnowledgeModelProfileRow = typeof knowledgeModelProfiles.$inferSelect;
 
+export type SourceRangeSnapshot = Pick<
+  KnowledgeSourceRangeRow,
+  'id' | 'kind' | 'externalId' | 'ref' | 'paths' | 'enabled'
+>;
+
 export type SourceReadSnapshot = {
   sourceId: string;
   baseId: string;
   type: KnowledgeSourceRow['type'];
   config: Record<string, unknown>;
   secretsEncrypted: string | null;
-  ranges: Array<
-    Pick<KnowledgeSourceRangeRow, 'id' | 'kind' | 'externalId' | 'ref' | 'paths' | 'enabled'>
-  >;
+  ranges: SourceRangeSnapshot[];
 };
 
 export type SourceDocumentPatch = Pick<
   KnowledgeDocumentRow,
   'title' | 'sourceUrl' | 'sourcePath' | 'mimeType' | 'sizeBytes' | 'metadata'
 >;
+
+export const INSERT_CHUNK = 500;
+
+export function toDate(value: Date | string): Date {
+  return value instanceof Date ? value : new Date(value);
+}
 
 export function clampDocumentTitle(title: string): string {
   return [...title].slice(0, KNOWLEDGE_DOCUMENT_TITLE_MAX_CHARS).join('');
@@ -68,6 +79,22 @@ export interface PageOptions {
 
 export function pageLimit(options: PageOptions): number {
   return Math.min(Math.max(options.limit ?? PAGE_LIMIT_DEFAULT, 1), ADMIN_PAGE_LIMIT_MAX);
+}
+
+export async function lockById<TTable extends PgTable & { id: PgColumn }>(
+  tx: Transaction,
+  table: TTable,
+  id: string,
+  strength: 'update' | 'share' | 'key share' = 'update',
+): Promise<TTable['$inferSelect'] | null> {
+  const pgTable: PgTable = table;
+  return firstOrNull(
+    (await tx
+      .select()
+      .from(pgTable)
+      .where(eq(table.id, id))
+      .for(strength)) as TTable['$inferSelect'][],
+  );
 }
 
 export function readableDocumentSql(alias: string): SQL {
@@ -90,8 +117,7 @@ export function rangeCoversPathSql(sourcePath: SQL, paths: SQL = sql`r.paths`): 
       ${sourcePath} is not null
       and exists (
         select 1 from jsonb_array_elements_text(${paths}) p
-        where ${sourcePath} = p
-          or left(${sourcePath}, char_length(p) + 1) = p || '/'
+        where ${sourcePath} = p or left(${sourcePath}, char_length(p) + 1) = p || '/'
       )
     )
   )`;
@@ -112,8 +138,7 @@ function sourceScopeSql(document: {
         select 1 from knowledge_document_source_ranges dsr
         join knowledge_source_ranges r on r.id = dsr.range_id
         where dsr.document_id = ${document.id}
-          and r.source_id = s.id
-          and r.enabled
+          and r.source_id = s.id and r.enabled
           and ${rangeCoversPathSql(document.sourcePath)}
       )
   )`;
@@ -134,6 +159,25 @@ export async function sourceScopeAllowsDocument(
   `);
   return result[0]?.ok === true;
 }
+
+export function listRangeSnapshotsTx(
+  tx: Transaction,
+  sourceId: string,
+): Promise<SourceRangeSnapshot[]> {
+  return tx
+    .select({
+      id: knowledgeSourceRanges.id,
+      kind: knowledgeSourceRanges.kind,
+      externalId: knowledgeSourceRanges.externalId,
+      ref: knowledgeSourceRanges.ref,
+      paths: knowledgeSourceRanges.paths,
+      enabled: knowledgeSourceRanges.enabled,
+    })
+    .from(knowledgeSourceRanges)
+    .where(eq(knowledgeSourceRanges.sourceId, sourceId))
+    .orderBy(asc(knowledgeSourceRanges.id));
+}
+
 export async function sourceSnapshotMatchesTx(
   tx: Transaction,
   snapshot: SourceReadSnapshot,
@@ -154,32 +198,24 @@ export async function sourceSnapshotMatchesTx(
     .for('share')
     .limit(1);
   if (!source) return false;
-  const ranges = await tx
-    .select({
-      id: knowledgeSourceRanges.id,
-      kind: knowledgeSourceRanges.kind,
-      externalId: knowledgeSourceRanges.externalId,
-      ref: knowledgeSourceRanges.ref,
-      paths: knowledgeSourceRanges.paths,
-      enabled: knowledgeSourceRanges.enabled,
+  const ranges = await listRangeSnapshotsTx(tx, snapshot.sourceId);
+  return (
+    ranges.length === snapshot.ranges.length &&
+    ranges.every((range, index) => {
+      const expected = snapshot.ranges[index];
+      return (
+        expected !== undefined &&
+        range.id === expected.id &&
+        range.kind === expected.kind &&
+        range.externalId === expected.externalId &&
+        range.ref === expected.ref &&
+        range.enabled === expected.enabled &&
+        JSON.stringify(range.paths) === JSON.stringify(expected.paths)
+      );
     })
-    .from(knowledgeSourceRanges)
-    .where(eq(knowledgeSourceRanges.sourceId, snapshot.sourceId))
-    .orderBy(asc(knowledgeSourceRanges.id));
-  if (ranges.length !== snapshot.ranges.length) return false;
-  return ranges.every((range, index) => {
-    const expected = snapshot.ranges[index];
-    return (
-      expected !== undefined &&
-      range.id === expected.id &&
-      range.kind === expected.kind &&
-      range.externalId === expected.externalId &&
-      range.ref === expected.ref &&
-      range.enabled === expected.enabled &&
-      JSON.stringify(range.paths) === JSON.stringify(expected.paths)
-    );
-  });
+  );
 }
+
 export async function disableDocumentsBySourceTx(
   tx: Transaction,
   sourceId: string,
@@ -194,8 +230,7 @@ export async function disableDocumentsBySourceTx(
     .where(eq(knowledgeDocuments.sourceConnectionId, sourceId))
     .returning();
 }
-/** 单条 INSERT 的绑定参数上限是 65535；按 500 行分段，远低于该上限。 */
-export const INSERT_CHUNK = 500;
+
 export async function usableSourceChunks(
   tx: DbHandle,
   page: KnowledgeWikiPageRow,
@@ -226,6 +261,7 @@ export async function usableSourceChunks(
     );
   return { usable: rows, unusable: wanted.size - rows.length };
 }
+
 export async function lockWikiSourceScope(
   tx: Transaction,
   baseId: string,
@@ -242,11 +278,7 @@ export async function lockWikiSourceScope(
     .innerJoin(knowledgeDocuments, eq(knowledgeDocuments.id, knowledgeChunks.documentId))
     .where(and(eq(knowledgeChunks.baseId, baseId), inArray(knowledgeChunks.id, wanted)));
   const sourceIds = [
-    ...new Set(
-      rows
-        .map((row) => row.sourceConnectionId)
-        .filter((id): id is string => id !== null && id !== undefined),
-    ),
+    ...new Set(rows.map((r) => r.sourceConnectionId).filter((id): id is string => id != null)),
   ].sort();
   if (sourceIds.length > 0) {
     await tx
@@ -256,7 +288,7 @@ export async function lockWikiSourceScope(
       .orderBy(asc(knowledgeSources.id))
       .for('share');
   }
-  const documentIds = [...new Set(rows.map((row) => row.documentId))].sort();
+  const documentIds = [...new Set(rows.map((r) => r.documentId))].sort();
   if (documentIds.length > 0) {
     await tx
       .select({ id: knowledgeDocuments.id })
@@ -266,6 +298,7 @@ export async function lockWikiSourceScope(
       .for('share');
   }
 }
+
 export async function markWikiStaleByDocumentsTx(
   tx: Transaction,
   documentIds: string[],

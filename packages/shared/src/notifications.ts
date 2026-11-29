@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { cursorQuerySchema } from './pagination.js';
+import { nonNegInt } from './schema-helpers.js';
 
 export const notificationKindSchema = z.enum([
   'approval',
@@ -34,11 +35,9 @@ export const notificationListQuerySchema = cursorQuerySchema({ default: 30 }).ex
 export const notificationListSchema = z.object({
   items: z.array(notificationSchema),
   nextCursor: z.string().nullable(),
-  unreadCount: z.number().int().nonnegative(),
+  unreadCount: nonNegInt,
 });
 export type NotificationList = z.infer<typeof notificationListSchema>;
 
-export const notificationUnreadCountSchema = z.object({
-  unreadCount: z.number().int().nonnegative(),
-});
+export const notificationUnreadCountSchema = z.object({ unreadCount: nonNegInt });
 export type NotificationUnreadCount = z.infer<typeof notificationUnreadCountSchema>;

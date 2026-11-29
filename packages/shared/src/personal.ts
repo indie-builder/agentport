@@ -4,11 +4,11 @@ import { runTriggerSchema } from './ops.js';
 import { outputShareSchema } from './outputs.js';
 import { cursorPageSchema, pageQuerySchema } from './pagination.js';
 import { runStatusSchema } from './run-state.js';
+import { nonNegInt, reqStr } from './schema-helpers.js';
 import { runListItemSchema } from './schemas.js';
 
 export const updatePersonalProfileInputSchema = z
-  .object({ name: accountNameSchema })
-  .strict()
+  .strictObject({ name: accountNameSchema })
   .refine((input) => input.name.trim().length > 0, {
     message: '姓名不能只包含空白字符',
     path: ['name'],
@@ -19,7 +19,6 @@ export const personalProfileSchema = z.object({
   username: z.string(),
   name: z.string(),
 });
-
 export type PersonalProfile = z.infer<typeof personalProfileSchema>;
 
 export const authMeSchema = z.discriminatedUnion('authenticated', [
@@ -42,11 +41,9 @@ export const personalSessionSchema = z.object({
   userAgent: z.string().nullable(),
   current: z.boolean(),
 });
-
 export type PersonalSession = z.infer<typeof personalSessionSchema>;
 
 export const personalSessionListSchema = z.object({ items: z.array(personalSessionSchema) });
-
 export type PersonalSessionList = z.infer<typeof personalSessionListSchema>;
 
 export const personalOutputShareSchema = outputShareSchema.extend({
@@ -54,31 +51,28 @@ export const personalOutputShareSchema = outputShareSchema.extend({
   conversationTitle: z.string(),
   agentId: z.string(),
 });
-
 export type PersonalOutputShare = z.infer<typeof personalOutputShareSchema>;
 
 export const personalOutputShareListSchema = cursorPageSchema(personalOutputShareSchema);
-
 export type PersonalOutputShareList = z.infer<typeof personalOutputShareListSchema>;
 
 export const personalUsageSummarySchema = z.object({
   days: z.number().int().min(1).max(90),
   since: z.iso.datetime(),
   until: z.iso.datetime(),
-  runCount: z.number().int().nonnegative(),
-  succeeded: z.number().int().nonnegative(),
-  failed: z.number().int().nonnegative(),
-  cancelled: z.number().int().nonnegative(),
-  timeout: z.number().int().nonnegative(),
-  queued: z.number().int().nonnegative(),
-  running: z.number().int().nonnegative(),
-  inputTokens: z.number().int().nonnegative(),
-  outputTokens: z.number().int().nonnegative(),
+  runCount: nonNegInt,
+  succeeded: nonNegInt,
+  failed: nonNegInt,
+  cancelled: nonNegInt,
+  timeout: nonNegInt,
+  queued: nonNegInt,
+  running: nonNegInt,
+  inputTokens: nonNegInt,
+  outputTokens: nonNegInt,
   costUsd: z.string().nullable(),
-  costRecordedRuns: z.number().int().nonnegative(),
-  costMissingRuns: z.number().int().nonnegative(),
+  costRecordedRuns: nonNegInt,
+  costMissingRuns: nonNegInt,
 });
-
 export type PersonalUsageSummary = z.infer<typeof personalUsageSummarySchema>;
 
 export const personalRunSchema = runListItemSchema.extend({
@@ -86,41 +80,30 @@ export const personalRunSchema = runListItemSchema.extend({
   createdAt: z.iso.datetime(),
   conversationId: z.string().nullable(),
 });
-
 export type PersonalRun = z.infer<typeof personalRunSchema>;
 
 export const personalRunListSchema = cursorPageSchema(personalRunSchema);
-
 export type PersonalRunList = z.infer<typeof personalRunListSchema>;
 
 export const personalShareListQuerySchema = pageQuerySchema.strict();
 
-export const personalUsageQuerySchema = z
-  .object({
-    days: z.coerce.number().int().min(1).max(90).default(30),
-  })
-  .strict();
+const usageDaysField = z.coerce.number().int().min(1).max(90).default(30);
+
+export const personalUsageQuerySchema = z.strictObject({ days: usageDaysField });
 
 export const personalRunListQuerySchema = pageQuerySchema
   .extend({
-    days: z.coerce.number().int().min(1).max(90).default(30),
-    agentId: z.string().min(1).optional(),
+    days: usageDaysField,
+    agentId: reqStr.optional(),
     status: runStatusSchema.optional(),
     trigger: runTriggerSchema.optional(),
   })
   .strict();
-
 export type PersonalRunListQuery = z.infer<typeof personalRunListQuerySchema>;
 
-export const personalRunExportQuerySchema = z
-  .object({
-    days: z.coerce.number().int().min(1).max(90).default(30),
-    agentId: z.string().min(1).optional(),
-    status: runStatusSchema.optional(),
-    trigger: runTriggerSchema.optional(),
-  })
+export const personalRunExportQuerySchema = personalRunListQuerySchema
+  .omit({ cursor: true, limit: true })
   .strict();
-
 export type PersonalRunExportQuery = z.infer<typeof personalRunExportQuerySchema>;
 
 export const personalRunExportSchema = z.object({
@@ -129,15 +112,12 @@ export const personalRunExportSchema = z.object({
   items: z.array(personalRunSchema),
   truncated: z.boolean(),
 });
-
 export type PersonalRunExport = z.infer<typeof personalRunExportSchema>;
 
-export const personalOutputListQuerySchema = z
-  .object({
-    q: z.string().trim().max(128).optional(),
-    limit: pageQuerySchema.shape.limit,
-  })
-  .strict();
+export const personalOutputListQuerySchema = z.strictObject({
+  q: z.string().trim().max(128).optional(),
+  limit: pageQuerySchema.shape.limit,
+});
 
 export const personalOutputItemSchema = z.object({
   conversationId: z.string(),
@@ -150,12 +130,10 @@ export const personalOutputItemSchema = z.object({
   mimeType: z.string(),
   createdAt: z.string(),
 });
-
 export type PersonalOutputItem = z.infer<typeof personalOutputItemSchema>;
 
 export const personalOutputListSchema = z.object({
   items: z.array(personalOutputItemSchema),
   truncated: z.boolean(),
 });
-
 export type PersonalOutputList = z.infer<typeof personalOutputListSchema>;

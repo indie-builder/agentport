@@ -39,7 +39,6 @@ interface Span {
 export const ACTION_RANK = { allow: 0, redact: 1, require_approval: 2, block: 3 } as const;
 export const CONTENT_BLOCKED_MESSAGE = '内容命中安全策略，已阻止外发';
 const SNIPPET_LENGTH = 160;
-const DEFAULT_REPLACEMENT_PRIORITY = 1;
 
 const SECRET_RULES: ReadonlyArray<{ pattern: RegExp; replacement: string; priority: number }> = [
   { pattern: SECRET_PATTERNS.bearer, replacement: 'Bearer ***', priority: 0 },
@@ -49,21 +48,14 @@ const SECRET_RULES: ReadonlyArray<{ pattern: RegExp; replacement: string; priori
     priority: 1,
   })),
 ];
-
 const EMAIL_PATTERN = /[A-Za-z0-9._%+-]+(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})?/g;
-
 const PII_PATTERNS: ReadonlyArray<RegExp> = [
   /(?<!\d)1[3-9]\d{9}(?!\d)/g,
   /(?<!\d)\d{17}[\dXx](?!\d)/g,
   /(?<!\d)\d{16,19}(?!\d)/g,
 ];
 
-function patternSpans(
-  pattern: RegExp,
-  text: string,
-  replacement: string,
-  priority = DEFAULT_REPLACEMENT_PRIORITY,
-): Span[] {
+function patternSpans(pattern: RegExp, text: string, replacement: string, priority = 1): Span[] {
   const flags = pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`;
   return [...text.matchAll(new RegExp(pattern.source, flags))].flatMap((match) =>
     match[0].length === 0 || match.index === undefined
@@ -73,31 +65,25 @@ function patternSpans(
 }
 
 function policySpans(policy: ContentPolicyRule, text: string): Span[] {
+  const flags = policy.caseSensitive ? 'g' : 'gi';
   switch (policy.matchType) {
-    case 'keyword': {
-      if (policy.pattern.length === 0) return [];
-      const flags = policy.caseSensitive ? 'g' : 'gi';
-      return patternSpans(new RegExp(escapeRegExp(policy.pattern), flags), text, '[REDACTED]');
-    }
+    case 'keyword':
+      return policy.pattern.length === 0
+        ? []
+        : patternSpans(new RegExp(escapeRegExp(policy.pattern), flags), text, '[REDACTED]');
     case 'regex':
-      return patternSpans(
-        new RegExp(policy.pattern, policy.caseSensitive ? 'g' : 'gi'),
-        text,
-        '[REDACTED]',
-      );
+      return patternSpans(new RegExp(policy.pattern, flags), text, '[REDACTED]');
     case 'secret':
-      return SECRET_RULES.flatMap(({ pattern, replacement, priority }) =>
-        patternSpans(pattern, text, replacement, priority),
-      );
+      return SECRET_RULES.flatMap((r) => patternSpans(r.pattern, text, r.replacement, r.priority));
     case 'pii': {
-      const spans = PII_PATTERNS.flatMap((pattern) => patternSpans(pattern, text, '[REDACTED]'));
+      const spans = PII_PATTERNS.flatMap((p) => patternSpans(p, text, '[REDACTED]'));
       for (const match of text.matchAll(EMAIL_PATTERN)) {
         if (match[1] !== undefined) {
           spans.push({
             start: match.index,
             end: match.index + match[0].length,
             replacement: '[REDACTED]',
-            priority: DEFAULT_REPLACEMENT_PRIORITY,
+            priority: 1,
           });
         }
       }
@@ -109,7 +95,7 @@ function policySpans(policy: ContentPolicyRule, text: string): Span[] {
 function applySpans(text: string, spans: Span[]): string {
   const merged: Span[] = [];
   for (const span of [...spans].sort((a, b) => a.start - b.start || b.end - a.end)) {
-    const last = merged[merged.length - 1];
+    const last = merged.at(-1);
     if (last !== undefined && span.start < last.end) {
       last.end = Math.max(last.end, span.end);
       if (span.priority >= last.priority) {
@@ -127,11 +113,6 @@ function applySpans(text: string, spans: Span[]): string {
     return part;
   });
   return parts.join('') + text.slice(lastEnd);
-}
-
-function digestOf(spans: Span[], text: string): string {
-  const matched = spans.map((span) => text.slice(span.start, span.end)).sort();
-  return sha256Hex(matched.join('\n')).slice(0, 32);
 }
 
 export function evaluateContentPolicy(input: {
@@ -156,23 +137,24 @@ export function evaluateContentPolicy(input: {
       snippet: input.text.slice(0, SNIPPET_LENGTH),
     };
   }
-  const strongest = matches.reduce((best, current) =>
-    ACTION_RANK[current.policy.action] > ACTION_RANK[best.policy.action] ? current : best,
+  const strongest = matches.reduce((best, cur) =>
+    ACTION_RANK[cur.policy.action] > ACTION_RANK[best.policy.action] ? cur : best,
   );
-  const allSpans = matches.flatMap((match) => match.spans);
+  const allSpans = matches.flatMap((m) => m.spans);
   const redacted = applySpans(input.text, allSpans);
-  const approvalSafe =
+  const text =
     strongest.policy.action === 'require_approval'
       ? applySpans(
           input.text,
-          matches.flatMap((match) => (match.policy.action === 'redact' ? match.spans : [])),
+          matches.flatMap((m) => (m.policy.action === 'redact' ? m.spans : [])),
         )
       : redacted;
+  const matched = allSpans.map((span) => input.text.slice(span.start, span.end)).sort();
   return {
     action: strongest.policy.action,
-    text: approvalSafe,
+    text,
     policy: strongest.policy,
-    matchDigest: digestOf(allSpans, input.text),
+    matchDigest: sha256Hex(matched.join('\n')).slice(0, 32),
     snippet: redacted.slice(0, SNIPPET_LENGTH),
   };
 }

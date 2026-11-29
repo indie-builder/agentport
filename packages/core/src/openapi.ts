@@ -1,6 +1,13 @@
 import { slugSchema } from '@agentport/shared';
 import { parse as parseYaml } from 'yaml';
 import { fail, invalidInput } from './errors.js';
+import {
+  bodyObjectSchema,
+  convertSchema,
+  isObjectRoot,
+  type OpenApiCtx,
+  resolveNode,
+} from './openapi-schema.js';
 import { isRecord } from './record.js';
 
 interface ImportedHttpTool {
@@ -21,19 +28,59 @@ export interface ParsedOpenApi {
 }
 
 const HTTP_METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const;
-type HttpMethod = (typeof HTTP_METHODS)[number];
-
 const MAX_OPERATIONS = 200;
-const MAX_REF_DEPTH = 32;
-const MAX_SCHEMA_DEPTH = 32;
-const MAX_ALL_OF_BRANCHES = 256;
 const MAX_DESCRIPTION = 1000;
 const MAX_NAME = 64;
 
-interface Ctx {
-  root: Record<string, unknown>;
-  warnings: string[];
+interface OpenApiDialect {
+  paramSchema: (parameter: Record<string, unknown>) => unknown;
+  hasReadBody: (operation: Record<string, unknown>) => boolean;
+  readRequestBody: (
+    operation: Record<string, unknown>,
+    bodyParameter: Record<string, unknown> | undefined,
+    ctx: OpenApiCtx,
+    label: string,
+  ) => { schema: unknown; required: boolean } | undefined;
+  pickResponseStatus: (responses: Record<string, unknown>) => string | undefined;
+  responseSchemaSource: (response: Record<string, unknown>) => unknown;
 }
+
+const OAS3_DIALECT: OpenApiDialect = {
+  paramSchema: (p) => p.schema,
+  hasReadBody: (op) => op.requestBody !== undefined,
+  readRequestBody(operation, _bodyParameter, ctx, label) {
+    const resolved = resolveNode(operation.requestBody, ctx, `${label}的请求体`);
+    if (!resolved) return undefined;
+    const content = resolved.content;
+    if (!isRecord(content) || !Object.hasOwn(content, 'application/json')) {
+      ctx.warnings.push(`${label}缺少 application/json 请求体，未生成 body 参数`);
+      return undefined;
+    }
+    const media = content['application/json'];
+    if (!isRecord(media) || media.schema === undefined) {
+      ctx.warnings.push(`${label}的 application/json 请求体缺少 schema，未生成 body 参数`);
+      return undefined;
+    }
+    return { schema: media.schema, required: resolved.required === true };
+  },
+  pickResponseStatus: (r) =>
+    ['200', '201'].find((k) => Object.hasOwn(r, k)) ??
+    Object.keys(r).find((k) => /^2\d\d$/.test(k)) ??
+    (Object.hasOwn(r, 'default') ? 'default' : undefined),
+  responseSchemaSource: (r) =>
+    isRecord(r.content) && isRecord(r.content['application/json'])
+      ? r.content['application/json'].schema
+      : undefined,
+};
+
+const OAS2_DIALECT: OpenApiDialect = {
+  paramSchema: (p) => p,
+  hasReadBody: () => false,
+  readRequestBody: (_op, body) =>
+    body ? { schema: body.schema, required: body.required === true } : undefined,
+  pickResponseStatus: (r) => (Object.hasOwn(r, '200') ? '200' : undefined),
+  responseSchemaSource: (r) => r.schema,
+};
 
 function parseDocument(text: string): Record<string, unknown> {
   const body = text.startsWith('﻿') ? text.slice(1) : text;
@@ -51,329 +98,32 @@ function parseDocument(text: string): Record<string, unknown> {
   return root;
 }
 
-function assertSupportedVersion(root: Record<string, unknown>): boolean {
-  const openapi = root.openapi;
-  if (typeof openapi === 'string' && openapi.startsWith('3.')) return true;
-  if (root.swagger === '2.0') return false;
+function readDialect(root: Record<string, unknown>): OpenApiDialect {
+  if (typeof root.openapi === 'string' && root.openapi.startsWith('3.')) return OAS3_DIALECT;
+  if (root.swagger === '2.0') return OAS2_DIALECT;
   invalidInput('仅支持 OpenAPI 3.x 或 Swagger 2.0 文档', 'openapi');
 }
 
-function resolvePointer(root: unknown, ref: string): unknown {
-  let current: unknown = root;
-  for (const segment of ref.slice(2).split('/')) {
-    const key = segment.replace(/~1/g, '/').replace(/~0/g, '~');
-    if (Array.isArray(current)) {
-      const index = Number(key);
-      if (!Number.isInteger(index) || index < 0 || index >= current.length) return undefined;
-      current = current[index];
-    } else if (isRecord(current) && Object.hasOwn(current, key)) {
-      current = current[key];
-    } else {
-      return undefined;
-    }
-  }
-  return current;
-}
-
-function resolveNode(node: unknown, ctx: Ctx, label: string): Record<string, unknown> | undefined {
-  let current = node;
-  const seen = new Set<string>();
-  for (let depth = 0; ; depth += 1) {
-    if (!isRecord(current)) return undefined;
-    const ref = current.$ref;
-    if (typeof ref !== 'string') return current;
-    if (!ref.startsWith('#/')) {
-      ctx.warnings.push(`${label}引用了外部 $ref（${ref}），已跳过`);
-      return undefined;
-    }
-    if (seen.has(ref) || depth >= MAX_REF_DEPTH) {
-      ctx.warnings.push(`${label}的 $ref 存在循环或层级过深（${ref}），已跳过`);
-      return undefined;
-    }
-    seen.add(ref);
-    const target = resolvePointer(ctx.root, ref);
-    if (target === undefined) {
-      ctx.warnings.push(`${label}的 $ref 无法解析（${ref}），已跳过`);
-      return undefined;
-    }
-    current = target;
-  }
-}
-
-function convertSchema(
-  node: unknown,
-  ctx: Ctx,
+const readParameters = (
+  value: unknown,
+  ctx: OpenApiCtx,
   label: string,
-  refStack: Set<string>,
-  depth: number,
-): Record<string, unknown> | undefined {
-  if (depth > MAX_SCHEMA_DEPTH) {
-    ctx.warnings.push(`${label}的 schema 嵌套过深，已省略`);
-    return undefined;
-  }
-  if (!isRecord(node)) return undefined;
+): Record<string, unknown>[] =>
+  Array.isArray(value)
+    ? value.flatMap((entry) => {
+        const resolved = resolveNode(entry, ctx, `${label}的参数`);
+        return resolved ? [resolved] : [];
+      })
+    : [];
 
-  const ref = node.$ref;
-  if (typeof ref === 'string') {
-    if (!ref.startsWith('#/')) {
-      ctx.warnings.push(`${label}引用了外部 $ref（${ref}），已跳过`);
-      return undefined;
-    }
-    if (refStack.has(ref)) {
-      ctx.warnings.push(`${label}的 $ref 存在循环（${ref}），已跳过`);
-      return undefined;
-    }
-    const target = resolvePointer(ctx.root, ref);
-    if (target === undefined) {
-      ctx.warnings.push(`${label}的 $ref 无法解析（${ref}），已跳过`);
-      return undefined;
-    }
-    refStack.add(ref);
-    const converted = convertSchema(target, ctx, label, refStack, depth + 1);
-    refStack.delete(ref);
-    return converted;
-  }
-
-  const out: Record<string, unknown> = {};
-  if (typeof node.type === 'string') out.type = node.type;
-  else if (Array.isArray(node.type) && node.type.every((item) => typeof item === 'string')) {
-    out.type = node.type;
-  }
-  if (typeof node.format === 'string') out.format = node.format;
-  if (typeof node.description === 'string') out.description = node.description;
-  if (Array.isArray(node.enum)) out.enum = node.enum;
-  if (Object.hasOwn(node, 'default')) out.default = node.default;
-  if (typeof node.nullable === 'boolean') out.nullable = node.nullable;
-  if (Array.isArray(node.required)) {
-    const required = node.required.filter((item): item is string => typeof item === 'string');
-    if (required.length > 0) out.required = required;
-  }
-  if (isRecord(node.properties)) {
-    const properties: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(node.properties)) {
-      const converted = convertSchema(value, ctx, `${label}.${key}`, refStack, depth + 1);
-      if (converted) properties[key] = converted;
-    }
-    out.properties = properties;
-  }
-  const items = node.items;
-  if (isRecord(items)) {
-    const converted = convertSchema(items, ctx, `${label}[]`, refStack, depth + 1);
-    if (converted) out.items = converted;
-  } else if (Array.isArray(items)) {
-    const converted: Record<string, unknown>[] = [];
-    for (const item of items) {
-      const entry = convertSchema(item, ctx, `${label}[]`, refStack, depth + 1);
-      if (entry) converted.push(entry);
-    }
-    out.items = converted;
-  }
-  for (const keyword of ['allOf', 'anyOf', 'oneOf'] as const) {
-    const subschemas = node[keyword];
-    if (!Array.isArray(subschemas)) continue;
-    const converted: Record<string, unknown>[] = [];
-    for (const item of subschemas) {
-      const entry = convertSchema(item, ctx, `${label}.${keyword}`, refStack, depth + 1);
-      if (entry) converted.push(entry);
-    }
-    out[keyword] = converted;
-  }
-  if (isRecord(node.not)) {
-    const converted = convertSchema(node.not, ctx, `${label}.not`, refStack, depth + 1);
-    if (converted) out.not = converted;
-  }
-  const additional = node.additionalProperties;
-  if (typeof additional === 'boolean') {
-    out.additionalProperties = additional;
-  } else if (isRecord(additional)) {
-    const converted = convertSchema(
-      additional,
-      ctx,
-      `${label}.additionalProperties`,
-      refStack,
-      depth + 1,
-    );
-    if (converted) out.additionalProperties = converted;
-  }
-  return out;
-}
-
-function parameterSchema(
-  parameter: Record<string, unknown>,
-  ctx: Ctx,
-  label: string,
-  openapi3: boolean,
-): Record<string, unknown> {
-  const source = openapi3 ? parameter.schema : parameter;
-  const converted = convertSchema(source, ctx, label, new Set(), 0) ?? { type: 'string' };
-  if (typeof parameter.description === 'string' && typeof converted.description !== 'string') {
-    converted.description = parameter.description;
-  }
-  return converted;
-}
-
-function bodyObjectSchema(
-  node: unknown,
-  ctx: Ctx,
-  label: string,
-  bodyRequired: boolean,
-): { properties: Record<string, unknown>; required: string[] } | undefined {
-  const schema = resolveNode(node, ctx, label);
-  if (!schema) return undefined;
-  const rootRef = isRecord(node) && typeof node.$ref === 'string' ? node.$ref : undefined;
-  const sources: Record<string, unknown>[] = [];
-  const pending: { node: unknown; depth: number; refs: Set<string> }[] = [
-    { node: schema, depth: 0, refs: rootRef ? new Set([rootRef]) : new Set() },
-  ];
-  let expanded = 0;
-  while (pending.length > 0) {
-    const entry = pending.shift();
-    if (!entry) break;
-    const { node: next, depth, refs } = entry;
-    const ref = isRecord(next) && typeof next.$ref === 'string' ? next.$ref : undefined;
-    if (
-      depth > MAX_SCHEMA_DEPTH ||
-      (ref !== undefined && refs.has(ref)) ||
-      expanded >= MAX_ALL_OF_BRANCHES
-    ) {
-      ctx.warnings.push(`${label}存在循环或层级过深的 allOf，已跳过其余分支`);
-      break;
-    }
-    expanded += 1;
-    const resolved = resolveNode(next, ctx, label);
-    if (!resolved) continue;
-    if (resolved.anyOf !== undefined || resolved.oneOf !== undefined) {
-      ctx.warnings.push(`${label}包含 anyOf/oneOf 组合，无法可靠展开，未生成 body 参数`);
-      return undefined;
-    }
-    if (sources.includes(resolved)) continue;
-    sources.push(resolved);
-    if (Array.isArray(resolved.allOf)) {
-      const path = ref === undefined ? refs : new Set(refs).add(ref);
-      for (const branch of resolved.allOf) {
-        pending.push({ node: branch, depth: depth + 1, refs: path });
-      }
-    }
-  }
-  const hasProperties = sources.some((source) => isRecord(source.properties));
-  if (!hasProperties && schema.type !== 'object') {
-    ctx.warnings.push(`${label}不是 object，未生成 body 参数`);
-    return undefined;
-  }
-  const converted: Record<string, unknown> = {};
-  const required: string[] = [];
-  for (const source of sources) {
-    if (isRecord(source.properties)) {
-      for (const [key, value] of Object.entries(source.properties)) {
-        const entry = convertSchema(value, ctx, `${label}.${key}`, new Set(), 0);
-        if (!entry) continue;
-        const previous = converted[key];
-        if (isRecord(previous)) {
-          converted[key] = { ...previous, ...entry };
-          ctx.warnings.push(
-            `请求体属性「${key}」在多个 allOf 分支中重复，已合并（后者覆盖同名键）`,
-          );
-        } else {
-          converted[key] = entry;
-        }
-      }
-    }
-    if (Array.isArray(source.required)) {
-      for (const item of source.required) {
-        if (typeof item === 'string') required.push(item);
-      }
-    }
-  }
-  return { properties: converted, required: bodyRequired ? required : [] };
-}
-
-function requestBodySchema(
-  operation: Record<string, unknown>,
-  ctx: Ctx,
-  label: string,
-): { schema: unknown; required: boolean } | undefined {
-  const resolved = resolveNode(operation.requestBody, ctx, `${label}的请求体`);
-  if (!resolved) return undefined;
-  const content = resolved.content;
-  if (!isRecord(content) || !Object.hasOwn(content, 'application/json')) {
-    ctx.warnings.push(`${label}缺少 application/json 请求体，未生成 body 参数`);
-    return undefined;
-  }
-  const media = content['application/json'];
-  if (!isRecord(media) || media.schema === undefined) {
-    ctx.warnings.push(`${label}的 application/json 请求体缺少 schema，未生成 body 参数`);
-    return undefined;
-  }
-  return { schema: media.schema, required: resolved.required === true };
-}
-
-function isObjectRoot(schema: Record<string, unknown>): boolean {
-  if (schema.type === 'object' || isRecord(schema.properties)) return true;
-  for (const keyword of ['allOf', 'anyOf', 'oneOf'] as const) {
-    const branches = schema[keyword];
-    if (Array.isArray(branches)) {
-      return (
-        branches.length > 0 && branches.every((branch) => isRecord(branch) && isObjectRoot(branch))
-      );
-    }
-  }
-  return false;
-}
-
-function responseSchema(
-  operation: Record<string, unknown>,
-  ctx: Ctx,
-  label: string,
-  openapi3: boolean,
-): Record<string, unknown> | undefined {
-  const responses = resolveNode(operation.responses, ctx, `${label}的响应`);
-  if (!responses) return undefined;
-  let status: string | undefined;
-  if (openapi3) {
-    status = ['200', '201'].find((key) => Object.hasOwn(responses, key));
-    status ??= Object.keys(responses).find((key) => /^2\d\d$/.test(key));
-    status ??= Object.hasOwn(responses, 'default') ? 'default' : undefined;
-  } else if (Object.hasOwn(responses, '200')) {
-    status = '200';
-  }
-  if (!status) return undefined;
-  const response = resolveNode(responses[status], ctx, `${label}的响应`);
-  if (!response) return undefined;
-  let source: unknown;
-  if (openapi3) {
-    const media = isRecord(response.content) ? response.content['application/json'] : undefined;
-    source = isRecord(media) ? media.schema : undefined;
-  } else {
-    source = response.schema;
-  }
-  if (source === undefined) return undefined;
-  const converted = convertSchema(source, ctx, `${label}的响应`, new Set(), 0);
-  if (!converted) return undefined;
-  return isObjectRoot(converted) ? converted : undefined;
-}
-
-function readParameters(value: unknown, ctx: Ctx, label: string): Record<string, unknown>[] {
-  if (!Array.isArray(value)) return [];
-  const result: Record<string, unknown>[] = [];
-  for (const entry of value) {
-    const resolved = resolveNode(entry, ctx, `${label}的参数`);
-    if (resolved) result.push(resolved);
-  }
-  return result;
-}
-
-function slugify(source: string): string {
-  const slug = source
+function uniqueName(source: string, used: Set<string>, warnings: string[]): string {
+  const raw = source
     .toLowerCase()
     .replace(/[^a-z0-9-_]+/g, '_')
     .replace(/_+/g, '_')
     .replace(/^[-_]+/, '');
-  const candidate = slug.slice(0, MAX_NAME).replace(/[-_]+$/, '') || 'tool';
-  const parsed = slugSchema.safeParse(candidate);
-  return parsed.success ? parsed.data : 'tool';
-}
-
-function uniqueName(base: string, used: Set<string>, warnings: string[]): string {
+  const candidate0 = raw.slice(0, MAX_NAME).replace(/[-_]+$/, '') || 'tool';
+  const base = slugSchema.safeParse(candidate0).success ? candidate0 : 'tool';
   if (!used.has(base)) {
     used.add(base);
     return base;
@@ -381,100 +131,125 @@ function uniqueName(base: string, used: Set<string>, warnings: string[]): string
   for (let index = 2; ; index += 1) {
     const suffix = `-${index}`;
     const candidate = `${base.slice(0, MAX_NAME - suffix.length).replace(/[-_]+$/, '')}${suffix}`;
-    if (used.has(candidate)) continue;
-    used.add(candidate);
-    warnings.push(`工具名「${base}」重复，已改为「${candidate}」`);
-    return candidate;
+    if (!used.has(candidate)) {
+      used.add(candidate);
+      warnings.push(`工具名「${base}」重复，已改为「${candidate}」`);
+      return candidate;
+    }
   }
 }
 
-function textField(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
+interface ParamBuildState {
+  ctx: OpenApiCtx;
+  dialect: OpenApiDialect;
+  label: string;
+  isRead: boolean;
+  pathProperties: Record<string, unknown>;
+  payloadProperties: Record<string, unknown>;
+  required: string[];
+  bodyParameter?: Record<string, unknown>;
 }
+
+function paramSchemaOf(
+  s: ParamBuildState,
+  p: Record<string, unknown>,
+  name: string,
+): Record<string, unknown> {
+  const converted = convertSchema(
+    s.dialect.paramSchema(p),
+    s.ctx,
+    `${s.label}.${name}`,
+    new Set(),
+    0,
+  ) ?? {
+    type: 'string',
+  };
+  if (typeof p.description === 'string' && typeof converted.description !== 'string') {
+    converted.description = p.description;
+  }
+  return converted;
+}
+
+const ignoreUnmodeled = (s: ParamBuildState, p: Record<string, unknown>, name: string) =>
+  s.ctx.warnings.push(`${s.label}的 ${String(p.in)} 参数「${name}」未建模，已忽略`);
+
+const PARAM_HANDLERS: Record<
+  string,
+  (s: ParamBuildState, p: Record<string, unknown>, name: string) => void
+> = {
+  path: (s, p, name) => {
+    s.pathProperties[name] = paramSchemaOf(s, p, name);
+    s.required.push(name);
+  },
+  query: (s, p, name) => {
+    if (!s.isRead)
+      s.ctx.warnings.push(`${s.label}的 query 参数「${name}」在 body 模式下无法表达，已忽略`);
+    else {
+      s.payloadProperties[name] = paramSchemaOf(s, p, name);
+      if (p.required === true) s.required.push(name);
+    }
+  },
+  header: ignoreUnmodeled,
+  cookie: ignoreUnmodeled,
+  body: (s, p) => {
+    s.bodyParameter = p;
+  },
+};
 
 function buildTool(
   path: string,
-  method: HttpMethod,
+  method: (typeof HTTP_METHODS)[number],
   operation: Record<string, unknown>,
   itemParameters: Record<string, unknown>[],
-  ctx: Ctx,
+  ctx: OpenApiCtx,
   used: Set<string>,
-  openapi3: boolean,
+  dialect: OpenApiDialect,
 ): ImportedHttpTool | undefined {
   const upper = method.toUpperCase() as ImportedHttpTool['method'];
-  const operationId = typeof operation.operationId === 'string' ? operation.operationId : '';
-  const name = uniqueName(slugify(operationId || `${method}_${path}`), used, ctx.warnings);
+  const opId = typeof operation.operationId === 'string' ? operation.operationId : '';
+  const name = uniqueName(opId || `${method}_${path}`, used, ctx.warnings);
   const label = `工具「${name}」`;
-  const operationParameters = readParameters(operation.parameters, ctx, label);
   const merged = new Map<string, Record<string, unknown>>();
-  for (const parameter of [...itemParameters, ...operationParameters]) {
-    const location = parameter.in;
-    const paramName = parameter.name;
-    if (typeof location !== 'string' || typeof paramName !== 'string') continue;
-    merged.set(`${location}:${paramName}`, parameter);
-  }
-
-  const pathProperties: Record<string, unknown> = {};
-  const payloadProperties: Record<string, unknown> = {};
-  const required: string[] = [];
-  let bodyParameter: Record<string, unknown> | undefined;
-
-  for (const parameter of merged.values()) {
-    const location = parameter.in;
-    const paramName = typeof parameter.name === 'string' ? parameter.name : '';
-    if (!paramName) continue;
-    if (location === 'path') {
-      pathProperties[paramName] = parameterSchema(
-        parameter,
-        ctx,
-        `${label}.${paramName}`,
-        openapi3,
-      );
-      required.push(paramName);
-    } else if (location === 'query') {
-      if (method === 'get' || method === 'delete') {
-        payloadProperties[paramName] = parameterSchema(
-          parameter,
-          ctx,
-          `${label}.${paramName}`,
-          openapi3,
-        );
-        if (parameter.required === true) required.push(paramName);
-      } else {
-        ctx.warnings.push(`${label}的 query 参数「${paramName}」在 body 模式下无法表达，已忽略`);
-      }
-    } else if (location === 'header' || location === 'cookie') {
-      ctx.warnings.push(`${label}的 ${location} 参数「${paramName}」未建模，已忽略`);
-    } else if (location === 'body') {
-      bodyParameter = parameter;
-    } else {
-      ctx.warnings.push(`${label}的 ${location} 参数「${paramName}」未支持，已忽略`);
-    }
+  for (const p of [...itemParameters, ...readParameters(operation.parameters, ctx, label)]) {
+    if (typeof p.in === 'string' && typeof p.name === 'string') merged.set(`${p.in}:${p.name}`, p);
   }
 
   const isRead = method === 'get' || method === 'delete';
+  const state: ParamBuildState = {
+    ctx,
+    dialect,
+    label,
+    isRead,
+    pathProperties: {},
+    payloadProperties: {},
+    required: [],
+  };
+  for (const p of merged.values()) {
+    const paramName = typeof p.name === 'string' ? p.name : '';
+    const location = typeof p.in === 'string' ? p.in : '';
+    if (!paramName) continue;
+    const handler = Object.hasOwn(PARAM_HANDLERS, location) ? PARAM_HANDLERS[location] : undefined;
+    if (handler) handler(state, p, paramName);
+    else ctx.warnings.push(`${label}的 ${location} 参数「${paramName}」未支持，已忽略`);
+  }
+
   if (isRead) {
-    if (openapi3 && operation.requestBody !== undefined) {
-      ctx.warnings.push(`${label}的 ${upper} 请求体已忽略`);
-    }
-    if (bodyParameter) ctx.warnings.push(`${label}的 body 参数已忽略`);
+    if (dialect.hasReadBody(operation)) ctx.warnings.push(`${label}的 ${upper} 请求体已忽略`);
+    if (state.bodyParameter) ctx.warnings.push(`${label}的 body 参数已忽略`);
   } else {
-    const requestBody = openapi3 ? requestBodySchema(operation, ctx, label) : undefined;
-    const schema = openapi3 ? requestBody?.schema : bodyParameter?.schema;
-    const bodyRequired = openapi3
-      ? requestBody?.required === true
-      : bodyParameter?.required === true;
-    if (schema !== undefined) {
-      const body = bodyObjectSchema(schema, ctx, `${label}的请求体`, bodyRequired);
-      if (body) {
-        Object.assign(payloadProperties, body.properties);
-        required.push(...body.required);
-      }
+    const reqBody = dialect.readRequestBody(operation, state.bodyParameter, ctx, label);
+    const body =
+      reqBody?.schema !== undefined
+        ? bodyObjectSchema(reqBody.schema, ctx, `${label}的请求体`, reqBody.required)
+        : undefined;
+    if (body) {
+      Object.assign(state.payloadProperties, body.properties);
+      state.required.push(...body.required);
     }
   }
 
-  for (const key of Object.keys(payloadProperties)) {
-    if (Object.hasOwn(pathProperties, key)) {
+  for (const key of Object.keys(state.payloadProperties)) {
+    if (Object.hasOwn(state.pathProperties, key)) {
       ctx.warnings.push(
         `工具「${name}」的参数「${key}」同时出现在路径与请求体/查询中，当前模型无法表达，已跳过`,
       );
@@ -482,21 +257,29 @@ function buildTool(
     }
   }
 
-  const description =
-    textField(operation.summary) || textField(operation.description) || `${upper} ${path}`;
+  const responses = resolveNode(operation.responses, ctx, `${label}的响应`);
+  const status = responses ? dialect.pickResponseStatus(responses) : undefined;
+  const response =
+    responses && status ? resolveNode(responses[status], ctx, `${label}的响应`) : undefined;
+  const source = response ? dialect.responseSchemaSource(response) : undefined;
+  const convertedOutput =
+    source !== undefined ? convertSchema(source, ctx, `${label}的响应`, new Set(), 0) : undefined;
+  const rawDesc =
+    (typeof operation.summary === 'string' ? operation.summary.trim() : '') ||
+    (typeof operation.description === 'string' ? operation.description.trim() : '') ||
+    `${upper} ${path}`;
 
   return {
     name,
-    description:
-      description.length > MAX_DESCRIPTION ? description.slice(0, MAX_DESCRIPTION) : description,
+    description: rawDesc.length > MAX_DESCRIPTION ? rawDesc.slice(0, MAX_DESCRIPTION) : rawDesc,
     method: upper,
     pathTemplate: path.startsWith('/') ? path : `/${path}`,
     inputSchema: {
       type: 'object',
-      properties: { ...pathProperties, ...payloadProperties },
-      required: [...new Set(required)],
+      properties: { ...state.pathProperties, ...state.payloadProperties },
+      required: [...new Set(state.required)],
     },
-    outputSchema: responseSchema(operation, ctx, label, openapi3),
+    outputSchema: convertedOutput && isObjectRoot(convertedOutput) ? convertedOutput : undefined,
     paramsIn: isRead ? 'query' : 'body',
     approvalMode: 'allow',
   };
@@ -504,30 +287,25 @@ function buildTool(
 
 export function parseOpenApiDocument(text: string): ParsedOpenApi {
   const root = parseDocument(text);
-  const openapi3 = assertSupportedVersion(root);
-  const paths = root.paths;
-  if (!isRecord(paths)) invalidInput('OpenAPI 文档缺少 paths 对象', 'openapi');
+  const dialect = readDialect(root);
+  if (!isRecord(root.paths)) invalidInput('OpenAPI 文档缺少 paths 对象', 'openapi');
 
-  const warnings: string[] = [];
-  const ctx: Ctx = { root, warnings };
+  const ctx: OpenApiCtx = { root, warnings: [] };
   const tools: ImportedHttpTool[] = [];
   const used = new Set<string>();
-
-  for (const [path, rawItem] of Object.entries(paths)) {
+  for (const [path, rawItem] of Object.entries(root.paths)) {
     const item = resolveNode(rawItem, ctx, `路径「${path}」`);
     if (!item) continue;
     const itemParameters = readParameters(item.parameters, ctx, `路径「${path}」`);
     for (const method of HTTP_METHODS) {
       const operation = item[method];
       if (!isRecord(operation)) continue;
-      const tool = buildTool(path, method, operation, itemParameters, ctx, used, openapi3);
+      const tool = buildTool(path, method, operation, itemParameters, ctx, used, dialect);
       if (!tool) continue;
-      if (tools.length >= MAX_OPERATIONS) {
+      if (tools.length >= MAX_OPERATIONS)
         fail('PAYLOAD_TOO_LARGE', '接口数量超过上限 200，请拆分后再导入', { path: 'openapi' });
-      }
       tools.push(tool);
     }
   }
-
-  return { tools, warnings };
+  return { tools, warnings: ctx.warnings };
 }

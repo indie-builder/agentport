@@ -10,8 +10,10 @@ import type { Database, DbHandle } from '../client.js';
 import { newId } from '../id.js';
 import { agentRuns, agents, memoryReviews } from '../schema.js';
 import { getAgentVersion } from './agent-versions.js';
+import { firstOrNull, getOneWhere, insertOne } from './crud.js';
 import { getDepartmentIdForBusinessId } from './governance.js';
 import { type CursorPage, keysetPage } from './pagination.js';
+import { definedPatch, eqIf } from './query-helpers.js';
 
 export type MemoryReviewRow = typeof memoryReviews.$inferSelect;
 
@@ -63,9 +65,8 @@ export async function insert(
   db: DbHandle,
   input: InsertMemoryReviewInput,
 ): Promise<MemoryReviewRow> {
-  const [row] = await db.insert(memoryReviews).values(input).returning();
-  if (!row) throw new Error('memory review insert returned no row');
-  return row;
+  const rows = await db.insert(memoryReviews).values(input).returning();
+  return insertOne(rows, 'memory review');
 }
 
 export async function createWithRun(
@@ -102,26 +103,20 @@ export async function createWithRun(
   });
 }
 
-export async function find(db: Database, runId: string): Promise<MemoryReviewRow | null> {
-  const [row] = await db
-    .select()
-    .from(memoryReviews)
-    .where(eq(memoryReviews.runId, runId))
-    .limit(1);
-  return row ?? null;
+export function find(db: Database, runId: string): Promise<MemoryReviewRow | null> {
+  return getOneWhere(db, memoryReviews, eq(memoryReviews.runId, runId));
 }
 
-export async function findByRequest(
+export function findByRequest(
   db: Database,
   businessId: string,
   requestKey: string,
 ): Promise<MemoryReviewRow | null> {
-  const [row] = await db
-    .select()
-    .from(memoryReviews)
-    .where(and(eq(memoryReviews.businessId, businessId), eq(memoryReviews.requestKey, requestKey)))
-    .limit(1);
-  return row ?? null;
+  return getOneWhere(
+    db,
+    memoryReviews,
+    and(eq(memoryReviews.businessId, businessId), eq(memoryReviews.requestKey, requestKey)),
+  );
 }
 
 export async function findForUser(
@@ -129,13 +124,13 @@ export async function findForUser(
   businessId: string,
   runId: string,
 ): Promise<MemoryReviewDetail | null> {
-  const [row] = await db
+  const rows = await db
     .select({ ...reviewColumns, ...runColumns })
     .from(memoryReviews)
     .innerJoin(agentRuns, eq(agentRuns.id, memoryReviews.runId))
     .where(and(eq(memoryReviews.businessId, businessId), eq(memoryReviews.runId, runId)))
     .limit(1);
-  return row ?? null;
+  return firstOrNull(rows);
 }
 
 export interface ListMemoryReviewsOptions {
@@ -156,9 +151,7 @@ export async function listForUser(
     .where(
       and(
         eq(agentRuns.id, memoryReviews.runId),
-        options.conversationId === undefined
-          ? undefined
-          : eq(agentRuns.conversationId, options.conversationId),
+        eqIf(agentRuns.conversationId, options.conversationId),
         options.agentId === undefined
           ? undefined
           : or(
@@ -234,12 +227,12 @@ export async function updateDecisionIfPending(
   decision: Exclude<MemoryReviewDecision, 'pending'>,
   appliedChangeId?: string | null,
 ): Promise<MemoryReviewRow | null> {
-  const [row] = await db
+  const rows = await db
     .update(memoryReviews)
-    .set({ decision, ...(appliedChangeId !== undefined ? { appliedChangeId } : {}) })
+    .set({ decision, ...definedPatch({ appliedChangeId }) })
     .where(and(eq(memoryReviews.runId, runId), eq(memoryReviews.decision, 'pending')))
     .returning();
-  return row ?? null;
+  return firstOrNull(rows);
 }
 
 export async function updateProposal(
@@ -247,10 +240,10 @@ export async function updateProposal(
   runId: string,
   proposal: MemoryReviewProposal | null,
 ): Promise<MemoryReviewRow | null> {
-  const [row] = await db
+  const rows = await db
     .update(memoryReviews)
     .set({ proposal })
     .where(eq(memoryReviews.runId, runId))
     .returning();
-  return row ?? null;
+  return firstOrNull(rows);
 }

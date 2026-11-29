@@ -3,6 +3,7 @@ import { businessIdSchema } from './access.js';
 import { chatAttachmentInputsSchema, messageAttachmentSchema } from './attachments.js';
 import { errorCodeSchema } from './errors.js';
 import { type TerminalRunStatus, terminalRunStatusSchema } from './run-state.js';
+import { entityMeta, nonNegSafeInt, reqStr, trimmedStr } from './schema-helpers.js';
 
 export const channelRoleSchema = z.enum(['owner', 'admin', 'member', 'viewer']);
 export type ChannelRole = z.infer<typeof channelRoleSchema>;
@@ -14,17 +15,15 @@ export type ChannelMessageKind = z.infer<typeof channelMessageKindSchema>;
 export const channelAgentStatusSchema = z.enum(['active', 'disconnected']);
 export type ChannelAgentStatus = z.infer<typeof channelAgentStatusSchema>;
 
-const seqSchema = z.number().int().nonnegative().safe();
+const seqSchema = nonNegSafeInt;
 const cursorSchema = z.coerce.number().int().nonnegative().safe().default(0);
 
 export const channelSchema = z.object({
-  id: z.string(),
+  ...entityMeta,
   name: z.string(),
   description: z.string().nullable(),
   createdBy: z.string(),
   archivedAt: z.string().nullable(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
 });
 export type Channel = z.infer<typeof channelSchema>;
 
@@ -79,9 +78,9 @@ const channelLastMessageSchema = z.object({
 export const channelListItemSchema = channelSchema.extend({
   role: channelRoleSchema.nullable(),
   lastReadSeq: seqSchema,
-  unreadCount: z.number().int().nonnegative().safe(),
-  memberCount: z.number().int().nonnegative().safe(),
-  agentCount: z.number().int().nonnegative().safe(),
+  unreadCount: nonNegSafeInt,
+  memberCount: nonNegSafeInt,
+  agentCount: nonNegSafeInt,
   lastMessage: channelLastMessageSchema.nullable(),
 });
 export type ChannelListItem = z.infer<typeof channelListItemSchema>;
@@ -92,57 +91,40 @@ export const channelDetailSchema = channelSchema.extend({
 });
 export type ChannelDetail = z.infer<typeof channelDetailSchema>;
 
-export const channelCreateSchema = z
-  .object({
-    name: z.string().trim().min(1).max(128),
-    description: z.string().max(2000).nullable().optional(),
-  })
-  .strict();
+export const channelCreateSchema = z.strictObject({
+  name: trimmedStr(128),
+  description: z.string().max(2000).nullable().optional(),
+});
 
-export const channelUpdateSchema = z
-  .object({
-    name: z.string().trim().min(1).max(128).optional(),
-    description: z.string().max(2000).nullable().optional(),
-  })
-  .strict()
+export const channelUpdateSchema = channelCreateSchema
+  .partial()
   .refine((value) => value.name !== undefined || value.description !== undefined, {
     message: '至少提供一项修改',
   });
 
-export const channelMemberInputSchema = z
-  .object({
-    businessId: businessIdSchema,
-    role: channelRoleSchema.default('member'),
-  })
-  .strict();
+export const channelMemberInputSchema = z.strictObject({
+  businessId: businessIdSchema,
+  role: channelRoleSchema.default('member'),
+});
 
-export const channelAgentInputSchema = z
-  .object({
-    agentId: z.string().min(1),
-    autoWakeOnAll: z.boolean().default(false),
-  })
-  .strict();
+export const channelAgentInputSchema = z.strictObject({
+  agentId: reqStr,
+  autoWakeOnAll: z.boolean().default(false),
+});
 
-export const channelAgentWakeInputSchema = z
-  .object({
-    autoWakeOnAll: z.boolean(),
-  })
-  .strict();
+export const channelAgentWakeInputSchema = z.strictObject({ autoWakeOnAll: z.boolean() });
 
 export const channelMessageInputSchema = z
-  .object({
-    body: z
-      .string()
-      .min(1)
+  .strictObject({
+    body: reqStr
       .max(32000)
       .refine((body) => body.trim().length > 0, '消息不能为空')
       .optional(),
-    clientMessageId: z.string().min(1).max(160).optional(),
-    mentions: z.array(z.string().min(1)).max(CHANNEL_MAX_WAKE_AGENTS).optional(),
+    clientMessageId: reqStr.max(160).optional(),
+    mentions: z.array(reqStr).max(CHANNEL_MAX_WAKE_AGENTS).optional(),
     mentionAll: z.boolean().optional(),
     attachments: chatAttachmentInputsSchema.optional(),
   })
-  .strict()
   .refine(
     (value) =>
       (value.body !== undefined && value.body.trim().length > 0) ||
@@ -150,13 +132,11 @@ export const channelMessageInputSchema = z
     { message: '消息正文和附件至少提供一项', path: ['body'] },
   );
 
-export const channelHandoffInputSchema = z
-  .object({
-    sourceRunId: z.string().min(1),
-    targetAgentId: z.string().min(1),
-    note: z.string().trim().max(2000).optional(),
-  })
-  .strict();
+export const channelHandoffInputSchema = z.strictObject({
+  sourceRunId: reqStr,
+  targetAgentId: reqStr,
+  note: z.string().trim().max(2000).optional(),
+});
 
 export const channelMessagesQuerySchema = z
   .object({
@@ -168,19 +148,9 @@ export const channelMessagesQuerySchema = z
     message: 'before 与 after 不能同时使用',
   });
 
-export const channelEventsQuerySchema = z.object({
-  after: cursorSchema,
-});
-
-export const channelReadInputSchema = z
-  .object({
-    seq: seqSchema,
-  })
-  .strict();
-
-export const channelReadStateSchema = z.object({
-  lastReadSeq: seqSchema,
-});
+export const channelEventsQuerySchema = z.object({ after: cursorSchema });
+export const channelReadInputSchema = z.strictObject({ seq: seqSchema });
+export const channelReadStateSchema = z.object({ lastReadSeq: seqSchema });
 
 export const channelEventSchema = z.discriminatedUnion('type', [
   z.object({
@@ -226,8 +196,7 @@ export function channelRunFinishedEvent(input: {
   agentId: string;
   status: TerminalRunStatus;
 }): ChannelEvent {
-  const { channelId, runId, agentId, status } = input;
-  return { type: 'run.finished', channelId, runId, agentId, status };
+  return { type: 'run.finished', ...input };
 }
 
 export function channelStreamKey(channelId: string): string {

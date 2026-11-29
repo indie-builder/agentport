@@ -1,18 +1,9 @@
 import { isRecord } from './record.js';
 import type { WorkspacePlugin } from './workspace.js';
 
-interface PluginRenderFile {
-  path: string;
-  content: string;
-  executable: boolean;
-}
-
 const MANIFEST_PATH = '.claude-plugin/plugin.json';
 const MCP_PATH = '.mcp.json';
 
-function isHookFile(path: string): boolean {
-  return path === 'hooks' || path.startsWith('hooks/');
-}
 function parseObject(content: string): Record<string, unknown> | null {
   try {
     const parsed: unknown = JSON.parse(content);
@@ -22,38 +13,20 @@ function parseObject(content: string): Record<string, unknown> | null {
   }
 }
 
-function mcpServerNamesOf(
-  mcpContent: string | undefined,
-  manifest: Record<string, unknown> | null,
-): string[] {
-  const names = new Set<string>();
-  if (manifest !== null && isRecord(manifest.mcpServers)) {
-    for (const name of Object.keys(manifest.mcpServers)) names.add(name);
-  }
-  if (mcpContent !== undefined) {
-    const parsed = parseObject(mcpContent);
-    const servers = parsed === null ? null : (parsed.mcpServers ?? parsed);
-    if (isRecord(servers)) {
-      for (const name of Object.keys(servers)) names.add(name);
-    }
-  }
-  return [...names];
-}
-
 export function renderPlugin(params: {
   slug: string;
   runtimeName: string;
   allowHooks: boolean;
   allowMcp: boolean;
-  files: PluginRenderFile[];
+  files: Array<{ path: string; content: string; executable: boolean }>;
 }): WorkspacePlugin {
   const kept = params.files.filter(
     (file) =>
-      (params.allowHooks || !isHookFile(file.path)) && (params.allowMcp || file.path !== MCP_PATH),
+      (params.allowHooks || (file.path !== 'hooks' && !file.path.startsWith('hooks/'))) &&
+      (params.allowMcp || file.path !== MCP_PATH),
   );
-
   const manifestFile = kept.find((file) => file.path === MANIFEST_PATH);
-  const manifest = manifestFile === undefined ? null : parseObject(manifestFile.content);
+  const manifest = manifestFile ? parseObject(manifestFile.content) : null;
   // SDK 以 manifest 的 name 作插件命名空间，必须与任务里传的名字一致。
   const rewrite =
     manifest !== null &&
@@ -71,20 +44,25 @@ export function renderPlugin(params: {
       ? { ...file, content: `${JSON.stringify(manifest, null, 2)}\n` }
       : file,
   );
-
-  const skillNames = files.flatMap((file) => {
-    const match = /^skills\/([^/]+)\/SKILL\.md$/.exec(file.path);
-    return match?.[1] === undefined ? [] : [match[1]];
-  });
-  const mcpServerNames = params.allowMcp
-    ? mcpServerNamesOf(files.find((file) => file.path === MCP_PATH)?.content, manifest)
-    : [];
+  const mcpNames = new Set<string>();
+  if (params.allowMcp) {
+    if (manifest && isRecord(manifest.mcpServers)) {
+      for (const name of Object.keys(manifest.mcpServers)) mcpNames.add(name);
+    }
+    const mcpContent = files.find((file) => file.path === MCP_PATH)?.content;
+    const parsedMcp = mcpContent === undefined ? null : parseObject(mcpContent);
+    const servers = parsedMcp === null ? null : (parsedMcp.mcpServers ?? parsedMcp);
+    if (isRecord(servers)) for (const name of Object.keys(servers)) mcpNames.add(name);
+  }
 
   return {
     slug: params.slug,
     runtimeName: params.runtimeName,
-    skillNames,
-    mcpServerNames,
+    skillNames: files.flatMap((file) => {
+      const match = /^skills\/([^/]+)\/SKILL\.md$/.exec(file.path);
+      return match?.[1] ? [match[1]] : [];
+    }),
+    mcpServerNames: [...mcpNames],
     hasAgents: files.some((file) => /^agents\/.+\.md$/.test(file.path)),
     files,
   };

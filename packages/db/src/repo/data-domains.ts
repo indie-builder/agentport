@@ -1,6 +1,6 @@
 import { AppError } from '@agentport/core';
 import type { ResourceAccessFilter } from '@agentport/shared';
-import { and, asc, desc, eq, inArray, lt, type SQL } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, lt } from 'drizzle-orm';
 import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
 import {
@@ -12,9 +12,18 @@ import {
   dataDomainVersions,
 } from '../schema.js';
 import { resourceScopeWhere } from './access.js';
+import { deleteWhere, existsWhere, firstOrNull, getById, insertOne } from './crud.js';
 import { logTailFields } from './log-tail.js';
-import { type CursorPage, keysetPage } from './pagination.js';
+import { type CursorPage, keysetQueryPage } from './pagination.js';
 import { isPgCode } from './pg-errors.js';
+import { definedPatch, eqIf } from './query-helpers.js';
+import {
+  appendBuildLog,
+  claimQueuedBuild,
+  failStaleBuilds,
+  publishOnlineVersion,
+  transitionBuildStatus,
+} from './versioned-build.js';
 
 export type DataDomainRow = typeof dataDomains.$inferSelect;
 export type DataDomainVersionRow = typeof dataDomainVersions.$inferSelect;
@@ -22,19 +31,6 @@ export type DataDomainIdentityRow = typeof dataDomainIdentities.$inferSelect;
 export type DataDomainQueryLogRow = typeof dataDomainQueryLogs.$inferSelect;
 export type DataDomainQueryApprovalRow = typeof dataDomainQueryApprovals.$inferSelect;
 export type DataDomainEnrichmentProposalRow = typeof dataDomainEnrichmentProposals.$inferSelect;
-
-function versionLogTail(
-  chunk: string,
-  sourceTruncated: boolean,
-): { logTail: SQL; logTruncated: SQL } {
-  const { tail, truncated } = logTailFields({
-    tailColumn: dataDomainVersions.logTail,
-    truncatedColumn: dataDomainVersions.logTruncated,
-    chunk,
-    sourceTruncated,
-  });
-  return { logTail: tail, logTruncated: truncated };
-}
 
 export type DataDomainInput = Pick<
   typeof dataDomains.$inferInsert,
@@ -68,31 +64,21 @@ function rethrowSlugConflict(err: unknown): never {
   throw err;
 }
 
-function dataDomainRows(db: DbHandle, where: SQL | undefined) {
-  return db
-    .select()
-    .from(dataDomains)
-    .where(where)
-    .orderBy(asc(dataDomains.createdAt), asc(dataDomains.id));
-}
-
 export function listDataDomainPage(
   db: DbHandle,
   options: { access: ResourceAccessFilter; cursor?: string | undefined; limit: number },
 ): Promise<CursorPage<DataDomainRow> | null> {
-  return keysetPage(db, {
+  return keysetQueryPage(db, {
     table: dataDomains,
     cursor: options.cursor,
     limit: options.limit,
     direction: 'asc',
     where: [resourceScopeWhere(options.access, dataDomains.id, dataDomains.ownerBusinessId)],
-    load: ({ where, limit }) => dataDomainRows(db, where).limit(limit),
   });
 }
 
-export async function getDataDomain(db: DbHandle, id: string): Promise<DataDomainRow | null> {
-  const [row] = await db.select().from(dataDomains).where(eq(dataDomains.id, id)).limit(1);
-  return row ?? null;
+export function getDataDomain(db: DbHandle, id: string): Promise<DataDomainRow | null> {
+  return getById(db, dataDomains, id);
 }
 
 export async function createDataDomain(
@@ -100,12 +86,11 @@ export async function createDataDomain(
   input: DataDomainInput,
 ): Promise<DataDomainRow> {
   try {
-    const [row] = await db
+    const rows = await db
       .insert(dataDomains)
       .values({ id: newId('dataDomain'), ...input })
       .returning();
-    if (!row) throw new Error('data domain insert returned no row');
-    return row;
+    return insertOne(rows, 'data domain');
   } catch (err) {
     rethrowSlugConflict(err);
   }
@@ -117,12 +102,12 @@ export async function updateDataDomain(
   patch: DataDomainPatch,
 ): Promise<DataDomainRow | null> {
   try {
-    const [row] = await db
+    const rows = await db
       .update(dataDomains)
-      .set({ ...patch, updatedAt: new Date() })
+      .set({ ...definedPatch(patch), updatedAt: new Date() })
       .where(eq(dataDomains.id, id))
       .returning();
-    return row ?? null;
+    return firstOrNull(rows);
   } catch (err) {
     rethrowSlugConflict(err);
   }
@@ -136,17 +121,16 @@ export async function deleteDataDomain(db: Transaction, id: string): Promise<boo
     .limit(1)
     .for('update');
   if (!row) return false;
-  const [busy] = await db
-    .select({ id: dataDomainVersions.id })
-    .from(dataDomainVersions)
-    .where(
+  if (
+    await existsWhere(
+      db,
+      dataDomainVersions,
       and(
         eq(dataDomainVersions.dataDomainId, id),
         inArray(dataDomainVersions.status, ['queued', 'building']),
       ),
     )
-    .limit(1);
-  if (busy) {
+  ) {
     throw new AppError('CONFLICT', '数据域仍有排队或构建中的版本，请等待构建结束');
   }
   await db.update(dataDomains).set({ onlineVersionId: null }).where(eq(dataDomains.id, id));
@@ -159,12 +143,11 @@ export async function insertDataDomainVersion(
   dataDomainId: string,
   projectFiles: Record<string, string>,
 ): Promise<DataDomainVersionRow> {
-  const [row] = await db
+  const rows = await db
     .insert(dataDomainVersions)
     .values({ id: newId('dataDomainVersion'), dataDomainId, projectFiles })
     .returning();
-  if (!row) throw new Error('data domain version insert returned no row');
-  return row;
+  return insertOne(rows, 'data domain version');
 }
 
 export async function createDataDomainVersion(
@@ -184,19 +167,14 @@ export async function createDataDomainVersion(
   });
 }
 
-export async function getDataDomainVersion(
+export function getDataDomainVersion(
   db: DbHandle,
   versionId: string,
 ): Promise<DataDomainVersionRow | null> {
-  const [row] = await db
-    .select()
-    .from(dataDomainVersions)
-    .where(eq(dataDomainVersions.id, versionId))
-    .limit(1);
-  return row ?? null;
+  return getById(db, dataDomainVersions, versionId);
 }
 
-export async function listDataDomainVersions(
+export function listDataDomainVersions(
   db: DbHandle,
   dataDomainId: string,
 ): Promise<DataDomainVersionRow[]> {
@@ -207,45 +185,41 @@ export async function listDataDomainVersions(
     .orderBy(desc(dataDomainVersions.createdAt), desc(dataDomainVersions.id));
 }
 
-export async function claimDataDomainVersionBuild(
+export function claimDataDomainVersionBuild(
   db: DbHandle,
   versionId: string,
 ): Promise<DataDomainVersionRow | null> {
-  const [row] = await db
-    .update(dataDomainVersions)
-    .set({ status: 'building', updatedAt: new Date() })
-    .where(and(eq(dataDomainVersions.id, versionId), eq(dataDomainVersions.status, 'queued')))
-    .returning();
-  return row ?? null;
+  return claimQueuedBuild(db, dataDomainVersions, versionId, {
+    status: 'building',
+    updatedAt: new Date(),
+  });
 }
 
-export async function completeDataDomainVersionBuild(
+export function completeDataDomainVersionBuild(
   db: DbHandle,
   versionId: string,
   mdlManifest: string,
 ): Promise<DataDomainVersionRow | null> {
-  const [row] = await db
-    .update(dataDomainVersions)
-    .set({ status: 'ready', mdlManifest, updatedAt: new Date() })
-    .where(and(eq(dataDomainVersions.id, versionId), eq(dataDomainVersions.status, 'building')))
-    .returning();
-  return row ?? null;
+  return transitionBuildStatus(db, dataDomainVersions, {
+    versionId,
+    fromStatus: 'building',
+    set: { status: 'ready', mdlManifest, updatedAt: new Date() },
+  });
 }
 
-export async function failDataDomainVersionBuild(
+export function failDataDomainVersionBuild(
   db: DbHandle,
   versionId: string,
   expectedStatus: 'queued' | 'building',
 ): Promise<DataDomainVersionRow | null> {
-  const [row] = await db
-    .update(dataDomainVersions)
-    .set({ status: 'failed', updatedAt: new Date() })
-    .where(and(eq(dataDomainVersions.id, versionId), eq(dataDomainVersions.status, expectedStatus)))
-    .returning();
-  return row ?? null;
+  return transitionBuildStatus(db, dataDomainVersions, {
+    versionId,
+    fromStatus: expectedStatus,
+    set: { status: 'failed', updatedAt: new Date() },
+  });
 }
 
-export async function listStaleBuildingDataDomainVersions(
+export function listStaleBuildingDataDomainVersions(
   db: DbHandle,
   olderThan: Date,
 ): Promise<DataDomainVersionRow[]> {
@@ -263,72 +237,58 @@ export async function failStaleDataDomainVersionBuild(
   olderThan: Date,
   text: string,
 ): Promise<DataDomainVersionRow | null> {
-  const [row] = await db
-    .update(dataDomainVersions)
-    .set({ status: 'failed', ...versionLogTail(text, false), updatedAt: new Date() })
-    .where(
-      and(
-        eq(dataDomainVersions.id, versionId),
-        eq(dataDomainVersions.status, 'building'),
-        lt(dataDomainVersions.updatedAt, olderThan),
-      ),
-    )
-    .returning();
-  return row ?? null;
+  const { tail, truncated } = logTailFields({
+    tailColumn: dataDomainVersions.logTail,
+    truncatedColumn: dataDomainVersions.logTruncated,
+    chunk: text,
+    sourceTruncated: false,
+  });
+  const rows = await failStaleBuilds(db, dataDomainVersions, {
+    timestampColumn: dataDomainVersions.updatedAt,
+    olderThan,
+    versionId,
+    set: { status: 'failed', logTail: tail, logTruncated: truncated, updatedAt: new Date() },
+  });
+  return firstOrNull(rows);
 }
 
-export async function appendDataDomainVersionLog(
+export function appendDataDomainVersionLog(
   db: DbHandle,
   versionId: string,
   chunk: string,
   sourceTruncated = false,
 ): Promise<void> {
-  if (chunk === '' && !sourceTruncated) return;
-  await db
-    .update(dataDomainVersions)
-    .set({ ...versionLogTail(chunk, sourceTruncated), updatedAt: new Date() })
-    .where(and(eq(dataDomainVersions.id, versionId), eq(dataDomainVersions.status, 'building')));
+  return appendBuildLog(db, {
+    table: dataDomainVersions,
+    versionId,
+    tailColumn: dataDomainVersions.logTail,
+    truncatedColumn: dataDomainVersions.logTruncated,
+    chunk,
+    sourceTruncated,
+    set: ({ tail, truncated }) => ({
+      logTail: tail,
+      logTruncated: truncated,
+      updatedAt: new Date(),
+    }),
+  });
 }
 
-export async function publishDataDomainVersion(
+export function publishDataDomainVersion(
   db: Database,
   dataDomainId: string,
   versionId: string,
 ): Promise<DataDomainRow | null> {
-  return db.transaction(async (tx) => {
-    const [locked] = await tx
-      .select({ id: dataDomains.id })
-      .from(dataDomains)
-      .where(eq(dataDomains.id, dataDomainId))
-      .limit(1)
-      .for('update');
-    if (!locked) return null;
-    const [version] = await tx
-      .select({ id: dataDomainVersions.id, status: dataDomainVersions.status })
-      .from(dataDomainVersions)
-      .where(
-        and(
-          eq(dataDomainVersions.id, versionId),
-          eq(dataDomainVersions.dataDomainId, dataDomainId),
-        ),
-      )
-      .limit(1);
-    if (!version) {
-      throw new AppError('NOT_FOUND', '该版本不属于当前数据域');
-    }
-    if (version.status !== 'ready') {
-      throw new AppError('CONFLICT', '只有构建完成的版本才能设为线上版本');
-    }
-    const [row] = await tx
-      .update(dataDomains)
-      .set({ onlineVersionId: versionId, updatedAt: new Date() })
-      .where(eq(dataDomains.id, dataDomainId))
-      .returning();
-    return row ?? null;
+  return publishOnlineVersion(db, {
+    parentTable: dataDomains,
+    versionTable: dataDomainVersions,
+    parentId: dataDomainId,
+    versionId,
+    versionParentColumn: dataDomainVersions.dataDomainId,
+    notFoundMessage: '该版本不属于当前数据域',
   });
 }
 
-export async function listDataDomainIdentities(
+export function listDataDomainIdentities(
   db: DbHandle,
   dataDomainId: string,
 ): Promise<DataDomainIdentityRow[]> {
@@ -345,7 +305,7 @@ export async function upsertDataDomainIdentity(
   businessId: string,
   properties: Record<string, string>,
 ): Promise<DataDomainIdentityRow> {
-  const [row] = await db
+  const rows = await db
     .insert(dataDomainIdentities)
     .values({ id: newId('dataDomainIdentity'), dataDomainId, businessId, properties })
     .onConflictDoUpdate({
@@ -353,25 +313,22 @@ export async function upsertDataDomainIdentity(
       set: { properties, updatedAt: new Date() },
     })
     .returning();
-  if (!row) throw new Error('data domain identity upsert returned no row');
-  return row;
+  return insertOne(rows, 'data domain identity');
 }
 
-export async function deleteDataDomainIdentity(
+export function deleteDataDomainIdentity(
   db: DbHandle,
   dataDomainId: string,
   businessId: string,
 ): Promise<boolean> {
-  const rows = await db
-    .delete(dataDomainIdentities)
-    .where(
-      and(
-        eq(dataDomainIdentities.dataDomainId, dataDomainId),
-        eq(dataDomainIdentities.businessId, businessId),
-      ),
-    )
-    .returning({ id: dataDomainIdentities.id });
-  return rows.length > 0;
+  return deleteWhere(
+    db,
+    dataDomainIdentities,
+    and(
+      eq(dataDomainIdentities.dataDomainId, dataDomainId),
+      eq(dataDomainIdentities.businessId, businessId),
+    ),
+  );
 }
 
 export async function resolveDataDomainSessionProperties(
@@ -409,7 +366,7 @@ export async function writeDataDomainQueryLog(
   await db.insert(dataDomainQueryLogs).values({ id: newId('dataDomainQueryLog'), ...entry });
 }
 
-export async function listDataDomainQueryLogs(
+export function listDataDomainQueryLogs(
   db: DbHandle,
   options: {
     dataDomainId: string;
@@ -419,21 +376,15 @@ export async function listDataDomainQueryLogs(
     runId?: string;
   },
 ): Promise<CursorPage<DataDomainQueryLogRow> | null> {
-  const filters = [eq(dataDomainQueryLogs.dataDomainId, options.dataDomainId)];
-  if (options.status !== undefined) filters.push(eq(dataDomainQueryLogs.status, options.status));
-  if (options.runId !== undefined) filters.push(eq(dataDomainQueryLogs.runId, options.runId));
-  return keysetPage(db, {
+  return keysetQueryPage(db, {
     table: dataDomainQueryLogs,
     cursor: options.cursor,
     limit: options.limit,
-    where: filters,
-    load: ({ where, limit }) =>
-      db
-        .select()
-        .from(dataDomainQueryLogs)
-        .where(where)
-        .orderBy(desc(dataDomainQueryLogs.createdAt), desc(dataDomainQueryLogs.id))
-        .limit(limit),
+    where: [
+      eq(dataDomainQueryLogs.dataDomainId, options.dataDomainId),
+      eqIf(dataDomainQueryLogs.status, options.status),
+      eqIf(dataDomainQueryLogs.runId, options.runId),
+    ],
   });
 }
 
@@ -441,7 +392,7 @@ export async function getLatestDataDomainQueryApproval(
   db: DbHandle,
   options: { dataDomainId: string; runId: string; sqlHash: string },
 ): Promise<DataDomainQueryApprovalRow | null> {
-  const [row] = await db
+  const rows = await db
     .select()
     .from(dataDomainQueryApprovals)
     .where(
@@ -453,7 +404,7 @@ export async function getLatestDataDomainQueryApproval(
     )
     .orderBy(desc(dataDomainQueryApprovals.requestedAt), desc(dataDomainQueryApprovals.id))
     .limit(1);
-  return row ?? null;
+  return firstOrNull(rows);
 }
 
 export async function requestDataDomainQueryApproval(
@@ -492,7 +443,7 @@ export async function decideDataDomainQueryApproval(
     note: string;
   },
 ): Promise<DataDomainQueryApprovalRow | null> {
-  const [row] = await db
+  const rows = await db
     .update(dataDomainQueryApprovals)
     .set({
       status: options.status,
@@ -508,10 +459,10 @@ export async function decideDataDomainQueryApproval(
       ),
     )
     .returning();
-  return row ?? null;
+  return firstOrNull(rows);
 }
 
-export async function listDataDomainQueryApprovals(
+export function listDataDomainQueryApprovals(
   db: DbHandle,
   options: {
     dataDomainId: string;
@@ -520,22 +471,15 @@ export async function listDataDomainQueryApprovals(
     status?: 'pending' | 'approved' | 'rejected';
   },
 ): Promise<CursorPage<DataDomainQueryApprovalRow> | null> {
-  const filters = [eq(dataDomainQueryApprovals.dataDomainId, options.dataDomainId)];
-  if (options.status !== undefined)
-    filters.push(eq(dataDomainQueryApprovals.status, options.status));
-  return keysetPage(db, {
+  return keysetQueryPage(db, {
     table: dataDomainQueryApprovals,
     cursor: options.cursor,
     limit: options.limit,
     column: dataDomainQueryApprovals.requestedAt,
-    where: filters,
-    load: ({ where, limit }) =>
-      db
-        .select()
-        .from(dataDomainQueryApprovals)
-        .where(where)
-        .orderBy(desc(dataDomainQueryApprovals.requestedAt), desc(dataDomainQueryApprovals.id))
-        .limit(limit),
+    where: [
+      eq(dataDomainQueryApprovals.dataDomainId, options.dataDomainId),
+      eqIf(dataDomainQueryApprovals.status, options.status),
+    ],
   });
 }
 
@@ -556,28 +500,22 @@ export async function createDataDomainEnrichmentProposal(
       .limit(1)
       .for('share');
     if (!domain) return null;
-    const [row] = await tx
+    const rows = await tx
       .insert(dataDomainEnrichmentProposals)
       .values({ id: newId('dataDomainEnrichmentProposal'), ...input })
       .returning();
-    if (!row) throw new Error('data domain enrichment proposal insert returned no row');
-    return row;
+    return insertOne(rows, 'data domain enrichment proposal');
   });
 }
 
-export async function getDataDomainEnrichmentProposal(
+export function getDataDomainEnrichmentProposal(
   db: DbHandle,
   id: string,
 ): Promise<DataDomainEnrichmentProposalRow | null> {
-  const [row] = await db
-    .select()
-    .from(dataDomainEnrichmentProposals)
-    .where(eq(dataDomainEnrichmentProposals.id, id))
-    .limit(1);
-  return row ?? null;
+  return getById(db, dataDomainEnrichmentProposals, id);
 }
 
-export async function listDataDomainEnrichmentProposals(
+export function listDataDomainEnrichmentProposals(
   db: DbHandle,
   dataDomainId: string,
 ): Promise<DataDomainEnrichmentProposalRow[]> {
@@ -588,48 +526,36 @@ export async function listDataDomainEnrichmentProposals(
     .orderBy(desc(dataDomainEnrichmentProposals.createdAt), desc(dataDomainEnrichmentProposals.id));
 }
 
-export async function completeDataDomainEnrichmentProposal(
+export function completeDataDomainEnrichmentProposal(
   db: DbHandle,
   id: string,
   input: { summary: string; projectFiles: Record<string, string> },
 ): Promise<DataDomainEnrichmentProposalRow | null> {
-  const [row] = await db
-    .update(dataDomainEnrichmentProposals)
-    .set({
+  return transitionBuildStatus(db, dataDomainEnrichmentProposals, {
+    versionId: id,
+    fromStatus: 'generating',
+    set: {
       status: 'ready',
       summary: input.summary,
       projectFiles: input.projectFiles,
       updatedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(dataDomainEnrichmentProposals.id, id),
-        eq(dataDomainEnrichmentProposals.status, 'generating'),
-      ),
-    )
-    .returning();
-  return row ?? null;
+    },
+  });
 }
 
-export async function failDataDomainEnrichmentProposal(
+export function failDataDomainEnrichmentProposal(
   db: DbHandle,
   id: string,
   error: string,
 ): Promise<DataDomainEnrichmentProposalRow | null> {
-  const [row] = await db
-    .update(dataDomainEnrichmentProposals)
-    .set({ status: 'failed', error, updatedAt: new Date() })
-    .where(
-      and(
-        eq(dataDomainEnrichmentProposals.id, id),
-        eq(dataDomainEnrichmentProposals.status, 'generating'),
-      ),
-    )
-    .returning();
-  return row ?? null;
+  return transitionBuildStatus(db, dataDomainEnrichmentProposals, {
+    versionId: id,
+    fromStatus: 'generating',
+    set: { status: 'failed', error, updatedAt: new Date() },
+  });
 }
 
-export async function listStaleGeneratingDataDomainEnrichmentProposals(
+export function listStaleGeneratingDataDomainEnrichmentProposals(
   db: DbHandle,
   olderThan: Date,
 ): Promise<DataDomainEnrichmentProposalRow[]> {
@@ -644,44 +570,32 @@ export async function listStaleGeneratingDataDomainEnrichmentProposals(
     );
 }
 
-export async function failStaleDataDomainEnrichmentProposal(
+export function failStaleDataDomainEnrichmentProposal(
   db: DbHandle,
   id: string,
   olderThan: Date,
   error: string,
 ): Promise<DataDomainEnrichmentProposalRow | null> {
-  const [row] = await db
-    .update(dataDomainEnrichmentProposals)
-    .set({ status: 'failed', error, updatedAt: new Date() })
-    .where(
-      and(
-        eq(dataDomainEnrichmentProposals.id, id),
-        eq(dataDomainEnrichmentProposals.status, 'generating'),
-        lt(dataDomainEnrichmentProposals.updatedAt, olderThan),
-      ),
-    )
-    .returning();
-  return row ?? null;
+  return transitionBuildStatus(db, dataDomainEnrichmentProposals, {
+    versionId: id,
+    fromStatus: 'generating',
+    extraWhere: lt(dataDomainEnrichmentProposals.updatedAt, olderThan),
+    set: { status: 'failed', error, updatedAt: new Date() },
+  });
 }
 
-export async function claimDataDomainEnrichmentProposal(
+export function claimDataDomainEnrichmentProposal(
   db: DbHandle,
   id: string,
 ): Promise<DataDomainEnrichmentProposalRow | null> {
-  const [row] = await db
-    .update(dataDomainEnrichmentProposals)
-    .set({ updatedAt: new Date() })
-    .where(
-      and(
-        eq(dataDomainEnrichmentProposals.id, id),
-        eq(dataDomainEnrichmentProposals.status, 'generating'),
-      ),
-    )
-    .returning();
-  return row ?? null;
+  return transitionBuildStatus(db, dataDomainEnrichmentProposals, {
+    versionId: id,
+    fromStatus: 'generating',
+    set: { updatedAt: new Date() },
+  });
 }
 
-export async function decideDataDomainEnrichmentProposal(
+export function decideDataDomainEnrichmentProposal(
   db: DbHandle,
   input: {
     id: string;
@@ -690,21 +604,15 @@ export async function decideDataDomainEnrichmentProposal(
     decidedBy: string;
   },
 ): Promise<DataDomainEnrichmentProposalRow | null> {
-  const [row] = await db
-    .update(dataDomainEnrichmentProposals)
-    .set({
+  return transitionBuildStatus(db, dataDomainEnrichmentProposals, {
+    versionId: input.id,
+    fromStatus: 'ready',
+    extraWhere: eq(dataDomainEnrichmentProposals.dataDomainId, input.dataDomainId),
+    set: {
       status: input.status,
       decidedAt: new Date(),
       decidedByBusinessId: input.decidedBy,
       updatedAt: new Date(),
-    })
-    .where(
-      and(
-        eq(dataDomainEnrichmentProposals.id, input.id),
-        eq(dataDomainEnrichmentProposals.dataDomainId, input.dataDomainId),
-        eq(dataDomainEnrichmentProposals.status, 'ready'),
-      ),
-    )
-    .returning();
-  return row ?? null;
+    },
+  });
 }

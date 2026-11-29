@@ -2,6 +2,7 @@ import { RETENTION_DEFAULTS, type RetentionUpdate } from '@agentport/shared';
 import { eq } from 'drizzle-orm';
 import type { Database, DbHandle } from '../../client.js';
 import { platformSettings } from '../../schema.js';
+import { firstOrNull, insertOne } from '../crud.js';
 
 const SINGLETON_ID = 'singleton';
 
@@ -22,12 +23,12 @@ const retentionColumns = {
 };
 
 export async function getRetentionSettings(db: DbHandle): Promise<RetentionSettingsRow | null> {
-  const [row] = await db
+  const rows = await db
     .select(retentionColumns)
     .from(platformSettings)
     .where(eq(platformSettings.id, SINGLETON_ID))
     .limit(1);
-  return row ?? null;
+  return firstOrNull(rows);
 }
 
 export async function upsertRetentionSettings(
@@ -37,33 +38,21 @@ export async function upsertRetentionSettings(
 ): Promise<RetentionSettingsRow> {
   const existing = await getRetentionSettings(db);
   const next = {
-    runDays: patch.runDays ?? existing?.runDays ?? RETENTION_DEFAULTS.runDays,
-    messageDays: patch.messageDays ?? existing?.messageDays ?? RETENTION_DEFAULTS.messageDays,
-    agentVersions:
+    retentionRunDays: patch.runDays ?? existing?.runDays ?? RETENTION_DEFAULTS.runDays,
+    retentionMessageDays:
+      patch.messageDays ?? existing?.messageDays ?? RETENTION_DEFAULTS.messageDays,
+    retentionAgentVersions:
       patch.agentVersions ?? existing?.agentVersions ?? RETENTION_DEFAULTS.agentVersions,
   };
-  const [row] = await db
+  const rows = await db
     .insert(platformSettings)
-    .values({
-      id: SINGLETON_ID,
-      retentionRunDays: next.runDays,
-      retentionMessageDays: next.messageDays,
-      retentionAgentVersions: next.agentVersions,
-      updatedBy,
-    })
+    .values({ id: SINGLETON_ID, ...next, updatedBy })
     .onConflictDoUpdate({
       target: platformSettings.id,
-      set: {
-        retentionRunDays: next.runDays,
-        retentionMessageDays: next.messageDays,
-        retentionAgentVersions: next.agentVersions,
-        updatedAt: new Date(),
-        updatedBy,
-      },
+      set: { ...next, updatedAt: new Date(), updatedBy },
     })
     .returning(retentionColumns);
-  if (!row) throw new Error('retention settings upsert returned no row');
-  return row;
+  return insertOne(rows, 'retention settings');
 }
 
 export async function ensureRetentionDefaults(

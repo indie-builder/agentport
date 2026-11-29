@@ -1,6 +1,6 @@
 import { AppError, ASR_PROFILE_INVALID_MESSAGE } from '@agentport/core';
 import type { KnowledgeBaseSettings, ResourceAccessFilter } from '@agentport/shared';
-import { and, desc, eq, type SQL, sql } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import type { Database, DbHandle } from '../../client.js';
 import { newId } from '../../id.js';
 import {
@@ -10,13 +10,16 @@ import {
   knowledgeModelProfiles,
 } from '../../schema.js';
 import { resourceScopeWhere } from '../access.js';
-import { keysetPage } from '../pagination.js';
+import { deleteById, existsWhere, firstOrNull, getById, insertOne } from '../crud.js';
+import { keysetPage, keysetQueryPage } from '../pagination.js';
+import { definedPatch } from '../query-helpers.js';
 import {
   type KnowledgeBaseRow,
   type KnowledgeJobRow,
   type Page,
   type PageOptions,
   pageLimit,
+  toDate,
 } from './shared.js';
 
 export interface CreateBaseInput {
@@ -34,14 +37,16 @@ export interface CreateBaseInput {
 }
 
 async function assertUsableAsrProfile(db: DbHandle, profileId: string): Promise<void> {
-  const [profile] = await db
-    .select({
-      kind: knowledgeModelProfiles.kind,
-      enabled: knowledgeModelProfiles.enabled,
-    })
-    .from(knowledgeModelProfiles)
-    .where(eq(knowledgeModelProfiles.id, profileId))
-    .limit(1);
+  const profile = firstOrNull(
+    await db
+      .select({
+        kind: knowledgeModelProfiles.kind,
+        enabled: knowledgeModelProfiles.enabled,
+      })
+      .from(knowledgeModelProfiles)
+      .where(eq(knowledgeModelProfiles.id, profileId))
+      .limit(1),
+  );
   if (profile?.kind !== 'asr' || !profile.enabled) {
     throw new AppError('INVALID_INPUT', ASR_PROFILE_INVALID_MESSAGE);
   }
@@ -52,42 +57,33 @@ export async function createBase(db: DbHandle, input: CreateBaseInput): Promise<
     await assertUsableAsrProfile(db, input.asrProfileId);
   }
   const { id, ...rest } = input;
-  const [row] = await db
-    .insert(knowledgeBases)
-    .values({ id: id ?? newId('knowledgeBase'), ...rest })
-    .returning();
-  if (!row) throw new Error('knowledge base insert returned no row');
-  return row;
+  return insertOne(
+    await db
+      .insert(knowledgeBases)
+      .values({ id: id ?? newId('knowledgeBase'), ...rest })
+      .returning(),
+    'knowledge base',
+  );
 }
 
-export async function getBase(db: Database, id: string): Promise<KnowledgeBaseRow | null> {
-  const [row] = await db.select().from(knowledgeBases).where(eq(knowledgeBases.id, id)).limit(1);
-  return row ?? null;
+export function getBase(db: Database, id: string): Promise<KnowledgeBaseRow | null> {
+  return getById(db, knowledgeBases, id);
 }
 
-export async function listBases(
+export function listBases(
   db: Database,
   options: PageOptions = {},
   access?: ResourceAccessFilter,
 ): Promise<Page<KnowledgeBaseRow> | null> {
-  const limit = pageLimit(options);
-  const filters: SQL[] = [];
-  if (access) {
-    const scope = resourceScopeWhere(access, knowledgeBases.id, knowledgeBases.ownerBusinessId);
-    if (scope) filters.push(scope);
-  }
-  return keysetPage(db, {
+  return keysetQueryPage(db, {
     table: knowledgeBases,
     cursor: options.cursor,
-    limit,
-    where: filters,
-    load: ({ where, limit }) =>
-      db
-        .select()
-        .from(knowledgeBases)
-        .where(where)
-        .orderBy(desc(knowledgeBases.createdAt), desc(knowledgeBases.id))
-        .limit(limit),
+    limit: pageLimit(options),
+    where: [
+      access
+        ? resourceScopeWhere(access, knowledgeBases.id, knowledgeBases.ownerBusinessId)
+        : undefined,
+    ],
   });
 }
 
@@ -109,20 +105,17 @@ export async function updateBase(
   if (patch.asrProfileId !== null && patch.asrProfileId !== undefined) {
     await assertUsableAsrProfile(db, patch.asrProfileId);
   }
-  const [row] = await db
-    .update(knowledgeBases)
-    .set({ ...patch, updatedAt: new Date() })
-    .where(eq(knowledgeBases.id, id))
-    .returning();
-  return row ?? null;
+  return firstOrNull(
+    await db
+      .update(knowledgeBases)
+      .set({ ...definedPatch({ ...patch }), updatedAt: new Date() })
+      .where(eq(knowledgeBases.id, id))
+      .returning(),
+  );
 }
 
-export async function deleteBase(db: Database, id: string): Promise<boolean> {
-  const rows = await db
-    .delete(knowledgeBases)
-    .where(eq(knowledgeBases.id, id))
-    .returning({ id: knowledgeBases.id });
-  return rows.length > 0;
+export function deleteBase(db: Database, id: string): Promise<boolean> {
+  return deleteById(db, knowledgeBases, id);
 }
 
 export async function listPinnedBaseIds(db: Database, businessId: string): Promise<string[]> {
@@ -149,13 +142,8 @@ export async function setBasePin(
     .where(and(eq(knowledgeBasePins.businessId, businessId), eq(knowledgeBasePins.baseId, baseId)));
 }
 
-export async function baseSlugExists(db: DbHandle, slug: string): Promise<boolean> {
-  const [row] = await db
-    .select({ id: knowledgeBases.id })
-    .from(knowledgeBases)
-    .where(eq(knowledgeBases.slug, slug))
-    .limit(1);
-  return row !== undefined;
+export function baseSlugExists(db: DbHandle, slug: string): Promise<boolean> {
+  return existsWhere(db, knowledgeBases, eq(knowledgeBases.slug, slug));
 }
 
 export interface BaseSummaryCounts {
@@ -242,10 +230,6 @@ export async function getBaseSummary(
   };
 }
 
-function toDate(value: Date | string): Date {
-  return value instanceof Date ? value : new Date(value);
-}
-
 export interface BaseActivityEntry {
   id: string;
   action: string;
@@ -255,7 +239,7 @@ export interface BaseActivityEntry {
   createdAt: Date;
 }
 
-export async function listBaseActivity(
+export function listBaseActivity(
   db: Database,
   baseId: string,
   options: PageOptions = {},
@@ -266,14 +250,10 @@ export async function listBaseActivity(
     limit: pageLimit(options),
     where: [
       sql`(
-      ${auditLog.target} = ${baseId}
-      or exists (
-        select 1 from knowledge_documents d where d.id = ${auditLog.target} and d.base_id = ${baseId}
-      )
-      or exists (
-        select 1 from knowledge_tags t where t.id = ${auditLog.target} and t.base_id = ${baseId}
-      )
-    )`,
+        ${auditLog.target} = ${baseId}
+        or exists (select 1 from knowledge_documents d where d.id = ${auditLog.target} and d.base_id = ${baseId})
+        or exists (select 1 from knowledge_tags t where t.id = ${auditLog.target} and t.base_id = ${baseId})
+      )`,
     ],
     load: async ({ where, limit }) => {
       const rows = await db.execute<{
@@ -287,9 +267,7 @@ export async function listBaseActivity(
         select ${auditLog.id}, ${auditLog.action}, ${auditLog.actor}, ${auditLog.status},
           case
             when ${auditLog.target} = ${baseId} then 'base'
-            when exists (
-              select 1 from knowledge_documents d where d.id = ${auditLog.target} and d.base_id = ${baseId}
-            ) then 'document'
+            when exists (select 1 from knowledge_documents d where d.id = ${auditLog.target} and d.base_id = ${baseId}) then 'document'
             else 'tag'
           end as target_kind,
           ${auditLog.createdAt}

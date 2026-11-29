@@ -1,11 +1,15 @@
 import { z } from 'zod';
-import { DEFAULT_JOB_RETENTION } from './run-stream.js';
+import {
+  entityMeta,
+  jobEnqueueOptions,
+  patchSchema,
+  reqStr,
+  trimmedStr,
+} from './schema-helpers.js';
 
 export const RUNTIME_ENVIRONMENT_BUILDS_QUEUE = 'runtime-environment-builds';
 export const RUNTIME_ENVIRONMENT_BUILD_CONCURRENCY = 1;
-
 export const RUNTIME_ENVIRONMENT_BUILD_LOG_LIMIT = 64 * 1024;
-
 export const DEFAULT_RUNTIME_ENVIRONMENT_NAME = '默认环境';
 
 export const DEFAULT_RUNTIME_DOCKERFILE = `# syntax=docker/dockerfile:1
@@ -29,25 +33,20 @@ export const runtimeEnvironmentVersionStatusSchema = z.enum([
 export type RuntimeEnvironmentVersionStatus = z.infer<typeof runtimeEnvironmentVersionStatusSchema>;
 
 export const runtimeEnvironmentInputSchema = z.object({
-  name: z.string().trim().min(1).max(64),
-  dockerfile: z.string().min(1).max(200_000).default(DEFAULT_RUNTIME_DOCKERFILE),
+  name: trimmedStr(64),
+  dockerfile: reqStr.max(200_000).default(DEFAULT_RUNTIME_DOCKERFILE),
 });
 export type RuntimeEnvironmentInput = z.infer<typeof runtimeEnvironmentInputSchema>;
 
-export const runtimeEnvironmentPatchSchema = z.object({
-  name: z.string().trim().min(1).max(64).optional(),
-  dockerfile: z.string().min(1).max(200_000).optional(),
-});
+export const runtimeEnvironmentPatchSchema = patchSchema(runtimeEnvironmentInputSchema);
 export type RuntimeEnvironmentPatch = z.infer<typeof runtimeEnvironmentPatchSchema>;
 
 export const runtimeEnvironmentSchema = z.object({
-  id: z.string(),
+  ...entityMeta,
   name: z.string(),
   dockerfile: z.string(),
   isDefault: z.boolean(),
   onlineVersionId: z.string().nullable(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
 });
 export type RuntimeEnvironment = z.infer<typeof runtimeEnvironmentSchema>;
 
@@ -77,22 +76,17 @@ export type RuntimeEnvironmentVersionSummary = z.infer<
 >;
 
 export function runtimeBuildEnqueueOptions(versionId: string) {
-  return {
-    jobId: versionId,
-    attempts: 1,
-    ...DEFAULT_JOB_RETENTION,
-  };
+  return jobEnqueueOptions(versionId);
 }
 
 export const runtimeEnvironmentBuildJobSchema = z.object({
-  versionId: z.string().min(1),
-  autoPublishIfOnlineVersionId: z.string().min(1).optional(),
+  versionId: reqStr,
+  autoPublishIfOnlineVersionId: reqStr.optional(),
 });
 export type RuntimeEnvironmentBuildJob = z.infer<typeof runtimeEnvironmentBuildJobSchema>;
 
-export const runtimeEnvironmentOnlineVersionInputSchema = z.object({
-  versionId: z.string().min(1),
-});
+export const runtimeEnvironmentOnlineVersionInputSchema = z.object({ versionId: reqStr });
+
 export const resolvedRuntimeEnvironmentSchema = z.object({
   environmentId: z.string(),
   environmentName: z.string(),

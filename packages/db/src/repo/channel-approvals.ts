@@ -27,16 +27,18 @@ export interface DeniedChannelApproval extends ChannelApprovalItem {
   deniedByBusinessId: string;
 }
 
-type NotFound = { kind: 'not_found' };
+type ChannelApprovalFailure =
+  | { kind: 'not_found' }
+  | { kind: 'forbidden'; reason: 'channel_role' }
+  | { kind: 'conflict'; reason: 'decided' | 'expired' | 'run_inactive' | 'decision_changed' };
 
 export async function listChannelApprovals(
   db: Database,
   input: { channelId: string; businessId: string },
-): Promise<{ kind: 'ok'; items: ChannelApprovalItem[] } | NotFound> {
+): Promise<{ kind: 'ok'; items: ChannelApprovalItem[] } | { kind: 'not_found' }> {
   if ((await channelMemberRole(db, input.channelId, input.businessId)) === null) {
     return { kind: 'not_found' };
   }
-
   const rows = await db
     .select({
       id: approvalRequests.id,
@@ -67,7 +69,6 @@ export async function listChannelApprovals(
       ),
     )
     .orderBy(asc(approvalRequests.createdAt), asc(approvalRequests.id));
-
   return {
     kind: 'ok',
     items: rows.flatMap((row): ChannelApprovalItem[] =>
@@ -78,30 +79,15 @@ export async function listChannelApprovals(
   };
 }
 
-type Decision =
-  | { kind: 'ok'; approval: ApprovedChannelApproval }
-  | NotFound
-  | { kind: 'forbidden'; reason: 'channel_role' }
-  | { kind: 'conflict'; reason: 'decided' | 'expired' | 'run_inactive' | 'decision_changed' };
-
-type DenyDecision =
-  | { kind: 'ok'; approval: DeniedChannelApproval }
-  | NotFound
-  | { kind: 'forbidden'; reason: 'channel_role' }
-  | { kind: 'conflict'; reason: 'decided' | 'expired' | 'run_inactive' | 'decision_changed' };
-
-type ChannelDecision =
-  | { kind: 'ok'; approval: ChannelApprovalItem; decidedByBusinessId: string }
-  | NotFound
-  | { kind: 'forbidden'; reason: 'channel_role' }
-  | { kind: 'conflict'; reason: 'decided' | 'expired' | 'run_inactive' | 'decision_changed' };
-
 async function decideChannelApproval(
   db: Database,
   input: { channelId: string; approvalId: string; businessId: string },
   decision: 'approve' | 'deny',
   recheck: RecheckApproval,
-): Promise<ChannelDecision> {
+): Promise<
+  | { kind: 'ok'; approval: ChannelApprovalItem; decidedByBusinessId: string }
+  | ChannelApprovalFailure
+> {
   return db.transaction(async (tx) => {
     const role = await channelMemberRole(tx, input.channelId, input.businessId);
     if (role === null) return { kind: 'not_found' };
@@ -137,9 +123,7 @@ async function decideChannelApproval(
     if (role === 'member' && run.initiatedBy !== input.businessId) {
       return { kind: 'forbidden', reason: 'channel_role' };
     }
-    if (!isActiveRunStatus(run.status)) {
-      return { kind: 'conflict', reason: 'run_inactive' };
-    }
+    if (!isActiveRunStatus(run.status)) return { kind: 'conflict', reason: 'run_inactive' };
     if (approval.approvedAt !== null || approval.deniedAt !== null) {
       return { kind: 'conflict', reason: 'decided' };
     }
@@ -162,12 +146,8 @@ async function decideChannelApproval(
       },
       recheck,
     );
-    if (result.kind === 'decision_changed') {
-      return { kind: 'conflict', reason: 'decision_changed' };
-    }
-    if (result.kind !== 'ok') {
-      return { kind: 'conflict', reason: 'decided' };
-    }
+    if (result.kind === 'decision_changed') return { kind: 'conflict', reason: 'decision_changed' };
+    if (result.kind !== 'ok') return { kind: 'conflict', reason: 'decided' };
     const decided = result.approval;
     const decidedByBusinessId =
       decision === 'approve' ? decided.approvedByBusinessId : decided.deniedByBusinessId;
@@ -198,7 +178,7 @@ export async function approveChannelApproval(
   db: Database,
   input: { channelId: string; approvalId: string; businessId: string },
   recheck: RecheckApproval,
-): Promise<Decision> {
+): Promise<{ kind: 'ok'; approval: ApprovedChannelApproval } | ChannelApprovalFailure> {
   const result = await decideChannelApproval(db, input, 'approve', recheck);
   if (result.kind !== 'ok') return result;
   return {
@@ -211,7 +191,7 @@ export async function denyChannelApproval(
   db: Database,
   input: { channelId: string; approvalId: string; businessId: string },
   recheck: RecheckApproval,
-): Promise<DenyDecision> {
+): Promise<{ kind: 'ok'; approval: DeniedChannelApproval } | ChannelApprovalFailure> {
   const result = await decideChannelApproval(db, input, 'deny', recheck);
   if (result.kind !== 'ok') return result;
   return {

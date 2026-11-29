@@ -2,6 +2,8 @@ import { and, asc, eq, sql } from 'drizzle-orm';
 import type { Database, DbHandle } from '../../client.js';
 import { newId } from '../../id.js';
 import { knowledgeModelProfiles } from '../../schema.js';
+import { deleteById, firstOrNull, getById, getOneWhere, insertOne } from '../crud.js';
+import { definedPatch } from '../query-helpers.js';
 import type { KnowledgeModelProfileRow } from './shared.js';
 
 export interface CreateModelProfileInput {
@@ -20,12 +22,13 @@ export async function createModelProfile(
   db: DbHandle,
   input: CreateModelProfileInput,
 ): Promise<KnowledgeModelProfileRow> {
-  const [row] = await db
-    .insert(knowledgeModelProfiles)
-    .values({ id: newId('knowledgeModelProfile'), ...input })
-    .returning();
-  if (!row) throw new Error('knowledge model profile insert returned no row');
-  return row;
+  return insertOne(
+    await db
+      .insert(knowledgeModelProfiles)
+      .values({ id: newId('knowledgeModelProfile'), ...input })
+      .returning(),
+    'knowledge model profile',
+  );
 }
 
 export type ModelProfileListRow = Omit<KnowledgeModelProfileRow, 'secretsEncrypted'> & {
@@ -33,7 +36,7 @@ export type ModelProfileListRow = Omit<KnowledgeModelProfileRow, 'secretsEncrypt
 };
 
 export async function listModelProfiles(db: Database): Promise<ModelProfileListRow[]> {
-  const rows = await db
+  return db
     .select({
       id: knowledgeModelProfiles.id,
       kind: knowledgeModelProfiles.kind,
@@ -50,40 +53,29 @@ export async function listModelProfiles(db: Database): Promise<ModelProfileListR
     })
     .from(knowledgeModelProfiles)
     .orderBy(asc(knowledgeModelProfiles.kind), asc(knowledgeModelProfiles.name));
-  return rows;
 }
 
-export async function getModelProfileWithSecret(
+export function getModelProfileWithSecret(
   db: Database,
   id: string,
 ): Promise<KnowledgeModelProfileRow | null> {
-  const [row] = await db
-    .select()
-    .from(knowledgeModelProfiles)
-    .where(eq(knowledgeModelProfiles.id, id))
-    .limit(1);
-  return row ?? null;
+  return getById(db, knowledgeModelProfiles, id);
 }
 
-export async function findModelProfileByName(
+export function findModelProfileByName(
   db: DbHandle,
   kind: KnowledgeModelProfileRow['kind'],
   name: string,
 ): Promise<KnowledgeModelProfileRow | null> {
-  const [row] = await db
-    .select()
-    .from(knowledgeModelProfiles)
-    .where(and(eq(knowledgeModelProfiles.kind, kind), eq(knowledgeModelProfiles.name, name)))
-    .limit(1);
-  return row ?? null;
+  return getOneWhere(
+    db,
+    knowledgeModelProfiles,
+    and(eq(knowledgeModelProfiles.kind, kind), eq(knowledgeModelProfiles.name, name)),
+  );
 }
 
-export async function deleteModelProfile(db: DbHandle, id: string): Promise<boolean> {
-  const rows = await db
-    .delete(knowledgeModelProfiles)
-    .where(eq(knowledgeModelProfiles.id, id))
-    .returning({ id: knowledgeModelProfiles.id });
-  return rows.length > 0;
+export function deleteModelProfile(db: DbHandle, id: string): Promise<boolean> {
+  return deleteById(db, knowledgeModelProfiles, id);
 }
 
 export interface ModelProfilePatch {
@@ -102,10 +94,11 @@ export async function updateModelProfile(
   id: string,
   patch: ModelProfilePatch,
 ): Promise<KnowledgeModelProfileRow | null> {
-  const [row] = await db
-    .update(knowledgeModelProfiles)
-    .set({ ...patch, updatedAt: new Date() })
-    .where(eq(knowledgeModelProfiles.id, id))
-    .returning();
-  return row ?? null;
+  return firstOrNull(
+    await db
+      .update(knowledgeModelProfiles)
+      .set({ ...definedPatch({ ...patch }), updatedAt: new Date() })
+      .where(eq(knowledgeModelProfiles.id, id))
+      .returning(),
+  );
 }
