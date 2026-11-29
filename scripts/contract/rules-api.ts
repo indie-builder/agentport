@@ -1,6 +1,15 @@
 import { dirname, join } from 'node:path';
 import traverse, { type NodePath } from '@babel/traverse';
-import { type AstNode, type PackageRef, resolveExports, resolvePackageRef } from './ast-utils.js';
+import {
+  type AstNode,
+  importedBinding,
+  isMember,
+  type PackageRef,
+  resolvePackageRef,
+  resolveSingleExport,
+  stringLiteral,
+  unwrapExpression,
+} from './ast-utils.js';
 import { type ContractContext, matchesPackage, type RuleModule } from './context.js';
 
 const API_RULES = [
@@ -17,210 +26,119 @@ const API_RULES = [
 ] as const;
 
 const routerRe = /^packages\/api\/src\/modules\/[^/]+\/router\.ts$/;
-const routerSafeParseRe = /\binput\.(params|query|body)\.safeParse\b/g;
 const apiInfraDirRe = /^packages\/api\/src\/(http|lib|queue)\//;
 const apiRouterTargetRe = /^packages\/api\/src\/modules\/[^/]+\/router(?:\.(?:ts|js|tsx|jsx))?$/;
-
 const errorFunctions = new Set(['fail', 'notFound']);
-const dbNonTableExports = new Set([
-  'createDb',
-  'newId',
-  'idSuffix',
-  'idPrefixes',
-  'repo',
-  'schema',
-  'isCanonicalTimestamp',
-  'isPgCode',
-  'default',
-]);
+const dbNonTableExports = new Set(
+  'createDb newId idSuffix idPrefixes repo schema isCanonicalTimestamp isPgCode default'.split(' '),
+);
 const sqlIdent = '(?:[a-z_][\\w$]*|"[^"]+"|__expr__)';
-const sqlInsertRe = /(?<![.\w$])insert\s+into\b/i;
-const sqlDeleteRe = /(?<![.\w$])delete\s+from\b/i;
 const sqlUpdateSetRe = new RegExp(
   `(?<![.\\w$])update\\s+(?:only\\s+)?${sqlIdent}(?:\\s*\\.\\s*${sqlIdent})?(?:\\s+(?:as\\s+)?${sqlIdent})?\\s+set\\b`,
   'i',
 );
-const dmlMethods = ['insert', 'update', 'delete'];
 
-function resolveApiSpecPath(ctx: ContractContext, file: string, specifier: string): string | null {
-  const resolved = ctx.resolveModule(file, specifier);
+function resolveApiSpecPath(ctx: ContractContext, file: string, spec: string): string | null {
+  const resolved = ctx.resolveModule(file, spec);
   if (resolved) return ctx.rel(resolved);
-  if (specifier.startsWith('./') || specifier.startsWith('../')) {
-    return ctx.rel(join(dirname(file), specifier));
-  }
-  const ws = /^@agentport\/api(?:\/(.+))?$/.exec(specifier);
-  if (ws) return `packages/api/src/${ws[1] ?? 'index'}`;
-  return null;
+  if (spec.startsWith('./') || spec.startsWith('../')) return ctx.rel(join(dirname(file), spec));
+  const ws = /^@agentport\/api(?:\/(.+))?$/.exec(spec);
+  return ws ? `packages/api/src/${ws[1] ?? 'index'}` : null;
 }
 
-function isZodExpression(
-  ctx: ContractContext,
-  path: NodePath<AstNode | null>,
-  seen = new Set<unknown>(),
-): boolean {
+function isZodExpression(path: NodePath<AstNode | null>, seen = new Set<unknown>()): boolean {
   if (path.node === null) return false;
-  if (path.isCallExpression() || path.isOptionalCallExpression()) {
-    return isZodExpression(ctx, path.get('callee'), seen);
-  }
-  if (path.isMemberExpression() || path.isOptionalMemberExpression()) {
-    return isZodExpression(ctx, path.get('object'), seen);
-  }
+  if (path.isCallExpression() || path.isOptionalCallExpression())
+    return isZodExpression(path.get('callee'), seen);
+  if (path.isMemberExpression() || path.isOptionalMemberExpression())
+    return isZodExpression(path.get('object'), seen);
   if (!path.isIdentifier()) return false;
-  const binding = path.scope.getBinding(path.node.name);
-  if (!binding) return false;
-  const imported = ctx.importedBinding(binding);
-  if (imported?.source === 'zod' && imported.name === 'z') return true;
-  const declaration = binding.path;
-  if (
-    !binding.constant ||
-    !declaration.isVariableDeclarator() ||
-    !declaration.get('id').isIdentifier()
-  ) {
+  const b = path.scope.getBinding(path.node.name);
+  if (!b) return false;
+  const imp = importedBinding(b);
+  if (imp?.source === 'zod' && imp.name === 'z') return true;
+  const d = b.path;
+  if (!b.constant || !d.isVariableDeclarator() || !d.get('id').isIdentifier() || seen.has(b))
     return false;
-  }
-  if (seen.has(binding)) return false;
-  seen.add(binding);
-  return isZodExpression(ctx, declaration.get('init'), seen);
+  seen.add(b);
+  return isZodExpression(d.get('init'), seen);
 }
 
 function bannedThrownErrorKind(ref: PackageRef | null): 'ORPCError' | 'ZodError' | null {
   if (!ref) return null;
-  if (
-    ref.source.startsWith('@orpc/') &&
-    ((ref.path.length === 1 && ref.path[0] === 'ORPCError') ||
-      (ref.path.length === 2 && ref.path[0] === 'default' && ref.path[1] === 'ORPCError'))
-  ) {
+  const key = ref.path.join('.');
+  if (ref.source.startsWith('@orpc/') && (key === 'ORPCError' || key === 'default.ORPCError'))
     return 'ORPCError';
-  }
   if (
     matchesPackage(ref.source, 'zod') &&
-    ref.path.at(-1) === 'ZodError' &&
-    (ref.path.length === 1 ||
-      (ref.path.length === 2 && (ref.path[0] === 'z' || ref.path[0] === 'default')) ||
-      (ref.path.length === 3 && ref.path[0] === 'default' && ref.path[1] === 'z'))
-  ) {
+    ['ZodError', 'z.ZodError', 'default.ZodError', 'default.z.ZodError'].includes(key)
+  )
     return 'ZodError';
-  }
   return null;
 }
 
-function isDbSchemaTableRef(ref: PackageRef | null): boolean {
-  if (!ref) return false;
-  if (ref.source === '@agentport/db') {
-    return (
-      (ref.path.length === 2 && ref.path[0] === 'schema') ||
-      (ref.path.length === 1 && ref.path[0] !== undefined && !dbNonTableExports.has(ref.path[0]))
-    );
-  }
-  if (matchesPackage(ref.source, '@agentport/db/schema')) {
-    return ref.path.length === 1 && ref.path[0] !== 'default';
-  }
-  return false;
-}
-
-function isDbRepoRef(ref: PackageRef | null): boolean {
-  return ref?.source === '@agentport/db' && ref.path[0] === 'repo';
-}
-
-function isDrizzleSqlRef(ref: PackageRef | null): boolean {
-  if (!ref || !matchesPackage(ref.source, 'drizzle-orm')) return false;
-  return (
-    (ref.path.length === 1 && ref.path[0] === 'sql') ||
-    (ref.path.length === 2 && ref.path[0] === 'default' && ref.path[1] === 'sql')
+const isDbSchemaTableRef = (ref: PackageRef | null): boolean =>
+  Boolean(
+    ref &&
+      ((ref.source === '@agentport/db' &&
+        ((ref.path.length === 2 && ref.path[0] === 'schema') ||
+          (ref.path.length === 1 &&
+            ref.path[0] !== undefined &&
+            !dbNonTableExports.has(ref.path[0])))) ||
+        (matchesPackage(ref.source, '@agentport/db/schema') &&
+          ref.path.length === 1 &&
+          ref.path[0] !== 'default')),
   );
-}
 
-function stripSqlCommentsAndStrings(src: string): string {
-  let out = '';
-  let i = 0;
-  while (i < src.length) {
-    const ch = src[i];
-    const next = src[i + 1];
-    if (ch === '-' && next === '-') {
-      while (i < src.length && src[i] !== '\n') {
-        out += ' ';
-        i += 1;
-      }
-      continue;
-    }
-    if (ch === '/' && next === '*') {
-      out += '  ';
-      i += 2;
-      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) {
-        out += src[i] === '\n' ? '\n' : ' ';
-        i += 1;
-      }
-      if (i < src.length) {
-        out += '  ';
-        i += 2;
-      }
-      continue;
-    }
-    if (ch === "'") {
-      out += ' ';
-      i += 1;
-      while (i < src.length) {
-        if (src[i] === "'" && src[i + 1] === "'") {
-          i += 2;
-          continue;
-        }
-        if (src[i] === "'") {
-          i += 1;
-          break;
-        }
-        i += 1;
-      }
-      continue;
-    }
-    out += ch ?? '';
-    i += 1;
-  }
-  return out;
-}
+const isDrizzleSqlRef = (ref: PackageRef | null): boolean =>
+  Boolean(
+    ref &&
+      matchesPackage(ref.source, 'drizzle-orm') &&
+      (ref.path.join('.') === 'sql' || ref.path.join('.') === 'default.sql'),
+  );
 
 function findSqlDmlStatement(rawSqlText: string): string | null {
-  const stripped = stripSqlCommentsAndStrings(rawSqlText);
-  if (sqlInsertRe.test(stripped)) return 'INSERT INTO';
-  if (sqlDeleteRe.test(stripped)) return 'DELETE FROM';
-  if (sqlUpdateSetRe.test(stripped)) return 'UPDATE ... SET';
-  return null;
+  const stripped = rawSqlText.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'/g, ' ');
+  if (/(?<![.\w$])insert\s+into\b/i.test(stripped)) return 'INSERT INTO';
+  if (/(?<![.\w$])delete\s+from\b/i.test(stripped)) return 'DELETE FROM';
+  return sqlUpdateSetRe.test(stripped) ? 'UPDATE ... SET' : null;
 }
 
-function checkApiStaticRules(ctx: ContractContext): void {
-  if (ctx.hasRule('router-safe-parse')) {
-    for (const file of ctx.apiFiles) {
-      const displayPath = ctx.rel(file);
-      if (!routerRe.test(displayPath)) continue;
-      const code = ctx.readStripped(file);
-      for (const m of code.matchAll(routerSafeParseRe)) {
-        if (m.index !== undefined && m[1]) {
-          ctx.report(
-            'router-safe-parse',
-            `${displayPath}:${ctx.lineAt(code, m.index)}: router 内对 input.${m[1]} 使用 safeParse（校验只在 @agentport/contract 的 input schema 完成，不在 router.ts 重复 safeParse）`,
-          );
-        }
-      }
-    }
-  }
+function checkApiStaticRules(ctx: ContractContext) {
+  ctx.checkRegexRules([
+    {
+      rule: 'router-safe-parse',
+      files: ctx.apiFiles,
+      pattern: /\binput\.(params|query|body)\.safeParse\b/g,
+      stripped: true,
+      filter: (_f, rel) => routerRe.test(rel),
+      emit: (rel, line, m) =>
+        ctx.report(
+          'router-safe-parse',
+          `${rel}:${line}: router 内对 input.${m[1] ?? ''} 使用 safeParse（校验只在 @agentport/contract 的 input schema 完成，不在 router.ts 重复 safeParse）`,
+        ),
+    },
+  ]);
 
-  if (ctx.hasAnyRule(['pino-static', 'pino-dynamic'])) {
-    for (const file of [...ctx.apiFiles, ...ctx.workerFiles]) {
-      for (const imp of ctx.getModuleImports(file)) {
-        if (!ctx.matchesPackage(imp.specifier, 'pino')) continue;
-        if (imp.isDynamic) {
-          ctx.report(
-            'pino-dynamic',
-            `${ctx.rel(file)}:${imp.line}: 动态引入 pino（改用 @agentport/core/logger 的 createServiceLogger / requestScopedLogger / runScopedLogger）`,
-          );
-        } else if (!imp.isTypeOnly) {
-          ctx.report(
-            'pino-static',
-            `${ctx.rel(file)}:${imp.line}: 直接引入 pino 值（改用 @agentport/core/logger 的 createServiceLogger / requestScopedLogger / runScopedLogger）`,
-          );
-        }
-      }
-    }
-  }
+  const pinoHint =
+    '改用 @agentport/core/logger 的 createServiceLogger / requestScopedLogger / runScopedLogger';
+  const pinoFiles = [...ctx.apiFiles, ...ctx.workerFiles];
+  ctx.checkImportRules([
+    {
+      rule: 'pino-dynamic',
+      files: pinoFiles,
+      match: (i) => matchesPackage(i.specifier, 'pino') && i.isDynamic,
+      emit: (f, i) =>
+        ctx.report('pino-dynamic', `${ctx.rel(f)}:${i.line}: 动态引入 pino（${pinoHint}）`),
+    },
+    {
+      rule: 'pino-static',
+      files: pinoFiles,
+      match: (i) => matchesPackage(i.specifier, 'pino') && !i.isDynamic && !i.isTypeOnly,
+      emit: (f, i) =>
+        ctx.report('pino-static', `${ctx.rel(f)}:${i.line}: 直接引入 pino 值（${pinoHint}）`),
+    },
+  ]);
 
   if (
     ctx.hasAnyRule([
@@ -230,34 +148,32 @@ function checkApiStaticRules(ctx: ContractContext): void {
     ])
   ) {
     for (const file of ctx.apiFiles) {
-      const displayPath = ctx.rel(file);
-      const isInfra = apiInfraDirRe.test(displayPath);
-      const isRoutesIndex = displayPath === 'packages/api/src/routes/index.ts';
-      const isBodyLimitWrapper = displayPath === 'packages/api/src/http/body-limit.ts';
-
+      const rel = ctx.rel(file);
+      const isInfra = apiInfraDirRe.test(rel);
+      const isRoutesIdx = rel === 'packages/api/src/routes/index.ts';
+      const isBodyLimit = rel === 'packages/api/src/http/body-limit.ts';
       for (const imp of ctx.getModuleImports(file)) {
-        const targetRel = resolveApiSpecPath(ctx, file, imp.specifier);
+        const target = resolveApiSpecPath(ctx, file, imp.specifier);
         if (
           isInfra &&
-          targetRel &&
-          (targetRel === 'packages/api/src/modules' ||
-            targetRel.startsWith('packages/api/src/modules/'))
+          target &&
+          (target === 'packages/api/src/modules' || target.startsWith('packages/api/src/modules/'))
         ) {
           ctx.report(
             'api-http-no-module-import',
-            `${displayPath}:${imp.line}: 基础设施层禁止引入业务模块 ${imp.specifier}（将共享能力下沉到 http/、lib/、@agentport/core 或 @agentport/db）`,
+            `${rel}:${imp.line}: 基础设施层禁止引入业务模块 ${imp.specifier}（将共享能力下沉到 http/、lib/、@agentport/core 或 @agentport/db）`,
           );
         }
-        if (!isRoutesIndex && targetRel && apiRouterTargetRe.test(targetRel)) {
+        if (!isRoutesIdx && target && apiRouterTargetRe.test(target)) {
           ctx.report(
             'api-no-cross-router-import',
-            `${displayPath}:${imp.line}: 禁止在 routes/index.ts 之外导入 ${imp.specifier}（路由装配集中于 packages/api/src/routes/index.ts，共享逻辑抽取到同模块 helper 或 @agentport/core/@agentport/db）`,
+            `${rel}:${imp.line}: 禁止在 routes/index.ts 之外导入 ${imp.specifier}（路由装配集中于 packages/api/src/routes/index.ts，共享逻辑抽取到同模块 helper 或 @agentport/core/@agentport/db）`,
           );
         }
-        if (!isBodyLimitWrapper && ctx.matchesPackage(imp.specifier, 'hono/body-limit')) {
+        if (!isBodyLimit && matchesPackage(imp.specifier, 'hono/body-limit')) {
           ctx.report(
             'api-no-raw-hono-bodylimit',
-            `${displayPath}:${imp.line}: 禁止直接导入 ${imp.specifier}（改用 packages/api/src/http/body-limit.ts 的 requestBodyLimit）`,
+            `${rel}:${imp.line}: 禁止直接导入 ${imp.specifier}（改用 packages/api/src/http/body-limit.ts 的 requestBodyLimit）`,
           );
         }
       }
@@ -265,87 +181,145 @@ function checkApiStaticRules(ctx: ContractContext): void {
   }
 
   if (ctx.hasRule('api-no-process-env')) {
-    ctx.checkEnvAccess(ctx.apiFiles, 'packages/api/src/config.ts', (displayPath, line, source) =>
+    ctx.checkEnvAccess(ctx.apiFiles, 'packages/api/src/config.ts', (rel, line, src) =>
       ctx.report(
         'api-no-process-env',
-        `${displayPath}:${line}: 禁止在 config.ts 之外直接访问 ${source}.env（通过 packages/api/src/config.ts 的 Config 注入依赖）`,
+        `${rel}:${line}: 禁止在 config.ts 之外直接访问 ${src}.env（通过 packages/api/src/config.ts 的 Config 注入依赖）`,
       ),
     );
   }
 }
 
-function checkApiAstRules(ctx: ContractContext): void {
+function checkApiAstRules(ctx: ContractContext) {
   if (!ctx.hasAnyRule(['api-no-orpc-zod-throw', 'api-no-raw-dml'])) return;
-
+  const dmlSuffix = '（全部写操作收口至 @agentport/db/src/repo/）';
   for (const file of ctx.apiFiles) {
-    const displayPath = ctx.rel(file);
-    const isApiModule = displayPath.startsWith('packages/api/src/modules/');
+    const rel = ctx.rel(file);
+    const isApiModule = rel.startsWith('packages/api/src/modules/');
     traverse(ctx.readModule(file).ast, {
       NewExpression(path) {
-        if (!isApiModule) return;
-        const kind = bannedThrownErrorKind(resolvePackageRef(path.get('callee')));
-        if (!kind) return;
-        ctx.report(
-          'api-no-orpc-zod-throw',
-          `${displayPath}:${path.node.loc?.start.line ?? 0}: 业务模块禁止直接抛出 new ${kind}()（统一使用 @agentport/core 的 AppError / fail()（含 extra 扩展负载）走 http/orpc.ts 唯一错误与日志管道）`,
-        );
+        const kind = isApiModule
+          ? bannedThrownErrorKind(resolvePackageRef(path.get('callee')))
+          : null;
+        if (kind) {
+          ctx.report(
+            'api-no-orpc-zod-throw',
+            `${rel}:${path.node.loc?.start.line ?? 0}: 业务模块禁止直接抛出 new ${kind}()（统一使用 @agentport/core 的 AppError / fail()（含 extra 扩展负载）走 http/orpc.ts 唯一错误与日志管道）`,
+          );
+        }
       },
       'CallExpression|OptionalCallExpression'(path) {
         const { callee, arguments: args, loc } = path.node;
         const line = loc?.start.line ?? 0;
         if (
-          ctx.isMember(callee, 'raw') &&
+          isMember(callee, 'raw') &&
           isDrizzleSqlRef(resolvePackageRef(path.get('callee.object')))
         ) {
-          const rawSql = ctx.stringLiteral(args[0]);
+          const rawSql = stringLiteral(args[0]);
           const stmt = rawSql === undefined ? null : findSqlDmlStatement(rawSql);
-          if (stmt) {
+          if (stmt)
             ctx.report(
               'api-no-raw-dml',
-              `${displayPath}:${line}: 禁止在 API 层 sql.raw() 中直接执行 ${stmt}（全部写操作收口至 @agentport/db/src/repo/）`,
+              `${rel}:${line}: 禁止在 API 层 sql.raw() 中直接执行 ${stmt}${dmlSuffix}`,
             );
-          }
           return;
         }
-        const method = dmlMethods.find((name) => ctx.isMember(callee, name));
-        if (!method || args.length === 0) return;
+        const method = ['insert', 'update', 'delete'].find((name) => isMember(callee, name));
+        if (!method || !args.length) return;
         const calleeObj = path.get('callee.object');
-        if (!Array.isArray(calleeObj) && isDbRepoRef(resolvePackageRef(calleeObj))) return;
+        const objRef = Array.isArray(calleeObj) ? null : resolvePackageRef(calleeObj);
+        if (objRef?.source === '@agentport/db' && objRef.path[0] === 'repo') return;
         const arg0 = path.get('arguments.0');
         if (!arg0 || Array.isArray(arg0) || !isDbSchemaTableRef(resolvePackageRef(arg0))) return;
         ctx.report(
           'api-no-raw-dml',
-          `${displayPath}:${line}: 禁止在 API 层直接调用 Drizzle 表 DML .${method}()（全部写操作收口至 @agentport/db/src/repo/）`,
+          `${rel}:${line}: 禁止在 API 层直接调用 Drizzle 表 DML .${method}()${dmlSuffix}`,
         );
       },
       TaggedTemplateExpression(path) {
         if (!isDrizzleSqlRef(resolvePackageRef(path.get('tag')))) return;
-        const rawSql = path.node.quasi.quasis
-          .map((quasi) => quasi.value.cooked ?? quasi.value.raw)
-          .join(' __expr__ ');
-        const stmt = findSqlDmlStatement(rawSql);
-        if (!stmt) return;
-        ctx.report(
-          'api-no-raw-dml',
-          `${displayPath}:${path.node.loc?.start.line ?? 0}: 禁止在 API 层 sql 模板中直接执行 ${stmt}（全部写操作收口至 @agentport/db/src/repo/）`,
+        const stmt = findSqlDmlStatement(
+          path.node.quasi.quasis.map((q) => q.value.cooked ?? q.value.raw).join(' __expr__ '),
         );
+        if (stmt)
+          ctx.report(
+            'api-no-raw-dml',
+            `${rel}:${path.node.loc?.start.line ?? 0}: 禁止在 API 层 sql 模板中直接执行 ${stmt}${dmlSuffix}`,
+          );
       },
     });
   }
 }
 
-function checkDuplicateErrorMessages(ctx: ContractContext): void {
+function isTrackedErrorCall(
+  ctx: ContractContext,
+  file: string,
+  rel: string,
+  path: NodePath,
+  coreErrors: string,
+  mcpErrors: string,
+): boolean {
+  if (!path.isCallExpression() && !path.isOptionalCallExpression() && !path.isNewExpression())
+    return false;
+  const callee = path.node.callee;
+  const id = callee.type === 'Identifier' ? callee.name : undefined;
+  if (!id)
+    return (
+      !path.isNewExpression() &&
+      isMember(callee, 'refine') &&
+      isZodExpression(path.get('callee.object'))
+    );
+  const binding = path.scope.getBinding(id);
+  const imp = importedBinding(binding);
+  const matchesDecl = (targetFile: string, name: string, kind: 'class' | 'fn') => {
+    const entry = imp ? resolveSingleExport(ctx, file, imp.source, imp.name) : null;
+    if (!entry || entry.file !== targetFile) return false;
+    return kind === 'class'
+      ? entry.path.isClassDeclaration() && entry.path.node.id?.name === name
+      : entry.path.isFunctionDeclaration() && entry.path.node.id?.name === name;
+  };
+  if (path.isNewExpression()) {
+    if (!imp)
+      return (
+        file === coreErrors &&
+        id === 'AppError' &&
+        Boolean(binding?.scope.path.isProgram() && binding.path.isClassDeclaration())
+      );
+    return (
+      (imp.source === '@agentport/core' && imp.name === 'AppError') ||
+      matchesDecl(coreErrors, 'AppError', 'class')
+    );
+  }
+  if (imp?.name === 'toolError')
+    return (
+      ctx.resolveModule(file, imp.source) === mcpErrors && matchesDecl(mcpErrors, 'toolError', 'fn')
+    );
+  if (imp)
+    return (
+      errorFunctions.has(imp.name) &&
+      (imp.source === '@agentport/core' ||
+        (rel.startsWith('packages/core/src/') &&
+          ctx.resolveModule(file, imp.source) === coreErrors))
+    );
+  return (
+    file === coreErrors &&
+    errorFunctions.has(id) &&
+    Boolean(binding?.scope.path.isProgram() && binding.path.isFunctionDeclaration())
+  );
+}
+
+function checkDuplicateErrorMessages(ctx: ContractContext) {
   if (!ctx.hasRule('error-message-duplicate')) return;
-
   const errorFiles = [
-    ...ctx.apiFiles,
-    ...ctx.workerFiles,
-    ...ctx.coreFiles,
-    ...ctx.sharedFiles,
-    ...ctx.contractFiles,
-  ].filter((file) => file.endsWith('.ts') && !file.endsWith('.test.ts'));
-
-  const callsByMessage = new Map<
+    ctx.apiFiles,
+    ctx.workerFiles,
+    ctx.coreFiles,
+    ctx.sharedFiles,
+    ctx.contractFiles,
+  ]
+    .flat()
+    .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'));
+  const callsByMsg = new Map<
     string,
     { constant: AstNode | undefined; path: string; line: number }[]
   >();
@@ -353,134 +327,46 @@ function checkDuplicateErrorMessages(ctx: ContractContext): void {
   const mcpErrors = join(ctx.root, 'packages/api/src/lib/mcp.ts');
 
   for (const file of errorFiles) {
-    const displayPath = ctx.rel(file);
+    const rel = ctx.rel(file);
     traverse(ctx.readModule(file).ast, {
       'CallExpression|OptionalCallExpression|NewExpression'(path) {
-        const { callee, arguments: args, loc } = path.node;
-        const line = loc?.start.line ?? 0;
-        const identifier = callee.type === 'Identifier' ? callee.name : undefined;
-        let message = ctx.unwrapExpression(args[1]);
-        if (!message) return;
-        const binding = identifier ? path.scope.getBinding(identifier) : undefined;
-        const imported = ctx.importedBinding(binding);
-
-        if (path.isNewExpression()) {
-          if (!imported) {
-            if (
-              file !== coreErrors ||
-              !binding?.scope.path.isProgram() ||
-              !binding.path.isClassDeclaration() ||
-              identifier !== 'AppError'
-            ) {
-              return;
-            }
-          } else if (imported.source !== '@agentport/core' || imported.name !== 'AppError') {
-            const declarations = resolveExports(
-              ctx.readModule,
-              ctx.resolveModule,
-              ctx.resolveModule(file, imported.source),
-              imported.name,
-            );
-            const entry = declarations.length === 1 ? declarations[0] : null;
-            if (
-              !entry?.path.isClassDeclaration() ||
-              entry?.path.node.id?.name !== 'AppError' ||
-              entry?.file !== coreErrors
-            ) {
-              return;
-            }
-          }
-        } else if (identifier) {
-          if (imported?.name === 'toolError') {
-            if (ctx.resolveModule(file, imported.source) !== mcpErrors) return;
-            const declarations = resolveExports(
-              ctx.readModule,
-              ctx.resolveModule,
-              mcpErrors,
-              imported.name,
-            );
-            const entry = declarations.length === 1 ? declarations[0] : null;
-            if (
-              !entry?.path.isFunctionDeclaration() ||
-              entry?.path.node.id?.name !== 'toolError' ||
-              entry?.file !== mcpErrors
-            ) {
-              return;
-            }
-          } else if (imported) {
-            if (!errorFunctions.has(imported.name)) return;
-            if (
-              imported.source !== '@agentport/core' &&
-              !(
-                displayPath.startsWith('packages/core/src/') &&
-                ctx.resolveModule(file, imported.source) === coreErrors
-              )
-            ) {
-              return;
-            }
-          } else if (
-            !errorFunctions.has(identifier) ||
-            file !== coreErrors ||
-            !binding?.scope.path.isProgram() ||
-            !binding.path.isFunctionDeclaration()
-          ) {
-            return;
-          }
-        } else if (
-          !ctx.isMember(callee, 'refine') ||
-          !isZodExpression(ctx, path.get('callee.object'))
-        ) {
-          return;
-        }
-
+        if (!isTrackedErrorCall(ctx, file, rel, path, coreErrors, mcpErrors)) return;
+        let msg = unwrapExpression(path.node.arguments[1]);
         while (
-          message.type === 'LogicalExpression' &&
-          (message.operator === '??' || message.operator === '||')
-        ) {
-          message = ctx.unwrapExpression(message.right);
-          if (!message) return;
-        }
-
+          msg?.type === 'LogicalExpression' &&
+          (msg.operator === '??' || msg.operator === '||')
+        )
+          msg = unwrapExpression(msg.right);
+        if (!msg) return;
         let constant: AstNode | undefined;
-        if (message.type === 'Identifier') {
-          let resolvedBinding = path.scope.getBinding(message.name);
-          const importedConst = ctx.importedBinding(resolvedBinding);
-          if (importedConst) {
-            const declarations = resolveExports(
-              ctx.readModule,
-              ctx.resolveModule,
-              ctx.resolveModule(file, importedConst.source),
-              importedConst.name,
-            );
-            resolvedBinding = declarations.length === 1 ? declarations[0]?.binding : undefined;
-          }
+        if (msg.type === 'Identifier') {
+          let b = path.scope.getBinding(msg.name);
+          const impConst = importedBinding(b);
+          if (impConst) b = resolveSingleExport(ctx, file, impConst.source, impConst.name)?.binding;
           if (
-            resolvedBinding?.constant &&
-            resolvedBinding.path.isVariableDeclarator() &&
-            resolvedBinding.path.node.id.type === 'Identifier' &&
-            (!importedConst || resolvedBinding.kind === 'const')
-          ) {
-            constant = resolvedBinding.path.node;
-          }
+            b?.constant &&
+            b.path.isVariableDeclarator() &&
+            b.path.node.id.type === 'Identifier' &&
+            (!impConst || b.kind === 'const')
+          )
+            constant = b.path.node;
         }
-        const value = ctx.stringLiteral(
-          constant && constant.type === 'VariableDeclarator' ? constant.init : message,
+        const value = stringLiteral(
+          constant && constant.type === 'VariableDeclarator' ? constant.init : msg,
         );
         if (value == null) return;
-        const calls = callsByMessage.get(value) ?? [];
-        calls.push({ constant, path: displayPath, line });
-        callsByMessage.set(value, calls);
+        const list = callsByMsg.get(value) ?? [];
+        list.push({ constant, path: rel, line: path.node.loc?.start.line ?? 0 });
+        callsByMsg.set(value, list);
       },
     });
   }
 
-  for (const [value, calls] of callsByMessage) {
-    if (new Set(calls.map(({ path }) => path)).size < 2) continue;
-    const firstCall = calls[0];
-    if (!firstCall) continue;
-    const constant = firstCall.constant;
-    if (constant && calls.every((call) => call.constant === constant)) continue;
-    const locations = [...new Set(calls.map(({ path, line }) => `${path}:${line}`))].sort();
+  for (const [value, calls] of callsByMsg) {
+    if (new Set(calls.map((c) => c.path)).size < 2) continue;
+    const first = calls[0]?.constant;
+    if (first && calls.every((c) => c.constant === first)) continue;
+    const locations = [...new Set(calls.map((c) => `${c.path}:${c.line}`))].sort();
     ctx.report(
       'error-message-duplicate',
       `错误文案 ${JSON.stringify(value)} 在多个文件重复出现（${locations.join('、')}）；提取到 packages/core/src/errors.ts 或 packages/shared 的命名常量后再引用，API 内部可用 packages/api/src/http/errors.ts`,

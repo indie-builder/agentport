@@ -5,11 +5,10 @@ import { seedAgents } from './seed/agents.js';
 import { seedChannels } from './seed/channels.js';
 import { seedKnowledge } from './seed/knowledge.js';
 import { seedOps } from './seed/ops.js';
-import type { DemoCatalog, SeedContext } from './seed/types.js';
+import type { DemoCatalog, SeedContext } from './seed/shared.js';
 import { loadTestEnv } from './test-env.js';
 
-const root = Bun.fileURLToPath(new URL('..', import.meta.url));
-loadTestEnv(root);
+loadTestEnv(Bun.fileURLToPath(new URL('..', import.meta.url)));
 
 const databaseUrl = process.env.DATABASE_URL;
 if (!databaseUrl) {
@@ -32,19 +31,13 @@ try {
     .where(eq(platformBootstrap.id, repo.access.BOOTSTRAP_ID))
     .limit(1);
   const businessId = bootstrap?.adminBusinessId ?? 'bootstrap-admin';
-  if (!bootstrap?.adminBusinessId) {
+  if (!bootstrap?.adminBusinessId)
     console.log(
       '未找到 platform_bootstrap.admin_business_id，使用 bootstrap-admin；首次登录后管理员若使用其它 businessId，个人页可能看不到演示数据',
     );
-  }
 
   const catalog: DemoCatalog = {};
-  const ctx: SeedContext = {
-    db,
-    businessId,
-    now: new Date(),
-    log: (message) => console.log(message),
-  };
+  const ctx: SeedContext = { db, businessId, now: new Date(), log: (m) => console.log(m) };
 
   await seedAgents(ctx, catalog);
   await seedKnowledge(ctx);

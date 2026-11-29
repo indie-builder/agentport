@@ -1,5 +1,5 @@
-import { existsSync, readdirSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
+import { listRepoFiles, parseRatchetArgs, readBaselineJson, sortRecord } from './lib/git-files.mjs';
 
 const HARD_LIMIT = 3000;
 const DEFAULT_SRC_LIMIT = 800;
@@ -12,113 +12,24 @@ const EXCLUDED_DIRS = [
 ];
 const EXCLUDED_FILES = ['packages/web/src/routeTree.gen.ts', 'packages/web/src/lib/cn-tables.ts'];
 const EXTENSIONS = ['.ts', '.tsx', '.js', '.mjs', '.json'];
-const WALK_IGNORE = new Set(['node_modules', '.git', 'dist', '.claude', '.agents']);
 
-function parseArgs(argv) {
-  let root = process.cwd();
-  let baselineRel = 'scripts/baselines/file-lines.json';
-  let tighten = false;
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === '--tighten') {
-      tighten = true;
-    } else if (arg === '--root') {
-      const val = argv[++i];
-      if (!val) throw new Error('--root requires a directory path');
-      root = resolve(val);
-    } else if (arg.startsWith('--root=')) {
-      root = resolve(arg.slice('--root='.length));
-    } else if (arg === '--baseline') {
-      const val = argv[++i];
-      if (!val) throw new Error('--baseline requires a file path');
-      baselineRel = val;
-    } else if (arg.startsWith('--baseline=')) {
-      baselineRel = arg.slice('--baseline='.length);
-    } else {
-      throw new Error(`Unknown argument: ${arg}`);
-    }
-  }
-  return {
-    root,
-    baselinePath: resolve(root, baselineRel),
-    tighten,
-  };
-}
-
-function walkFiles(dir, prefix = '') {
-  const out = [];
-  for (const name of readdirSync(dir)) {
-    if (WALK_IGNORE.has(name)) continue;
-    const full = join(dir, name);
-    const rel = prefix ? `${prefix}/${name}` : name;
-    if (statSync(full).isDirectory()) {
-      out.push(...walkFiles(full, rel));
-    } else if (EXTENSIONS.some((ext) => name.endsWith(ext))) {
-      out.push(rel);
-    }
-  }
-  return out;
-}
-
-function listFiles(root) {
-  let rawFiles;
-  if (existsSync(join(root, '.git'))) {
-    const listedRun = Bun.spawnSync(
-      [
-        'git',
-        'ls-files',
-        '-z',
-        '--cached',
-        '--others',
-        '--exclude-standard',
-        '--',
-        '*.ts',
-        '*.tsx',
-        '*.js',
-        '*.mjs',
-        '*.json',
-      ],
-      { cwd: root, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
-    );
-    if (!listedRun.success) {
-      const reason = listedRun.signalCode
-        ? `signal ${listedRun.signalCode}`
-        : `exit ${listedRun.exitCode}`;
-      console.error(listedRun.stderr?.toString('utf8').trim() || `git ls-files failed (${reason})`);
-      process.exit(listedRun.exitCode || 1);
-    }
-    rawFiles = listedRun.stdout.toString('utf8').split('\0').filter(Boolean);
-  } else {
-    rawFiles = walkFiles(root);
-  }
-  return rawFiles
-    .map((file) => file.replaceAll('\\', '/'))
-    .filter((file) => !EXCLUDED_DIRS.some((dir) => file.startsWith(dir)))
-    .filter((file) => !EXCLUDED_FILES.includes(file))
-    .filter((file) => existsSync(join(root, file)))
-    .sort();
-}
-
-function sortRecord(record) {
-  const sorted = {};
-  for (const key of Object.keys(record).sort()) {
-    sorted[key] = record[key];
-  }
-  return sorted;
-}
-
-const { root, baselinePath, tighten } = parseArgs(process.argv.slice(2));
-const baselineExists = existsSync(baselinePath);
-const baselineRaw = baselineExists ? JSON.parse(await Bun.file(baselinePath).text()) : {};
-if (!baselineRaw || typeof baselineRaw !== 'object' || Array.isArray(baselineRaw)) {
-  console.error(`[file-lines] invalid baseline format: ${baselinePath}`);
-  process.exit(1);
-}
-const baseline = baselineRaw;
+const { root, baselinePath, tighten } = parseRatchetArgs(
+  process.argv.slice(2),
+  'scripts/baselines/file-lines.json',
+);
+const { exists: baselineExists, data: baseline } = await readBaselineJson(
+  baselinePath,
+  {},
+  'file-lines',
+);
 const nextBaseline = { ...baseline };
 let tightened = false;
 
-const files = listFiles(root);
+const files = listRepoFiles(root, {
+  extensions: EXTENSIONS,
+  excludedDirs: EXCLUDED_DIRS,
+  excludedFiles: EXCLUDED_FILES,
+});
 const checkedSet = new Set(files);
 const problems = [];
 const improved = [];
@@ -126,7 +37,6 @@ const improved = [];
 for (const file of files) {
   const text = await Bun.file(join(root, file)).text();
   const lines = text === '' ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
-  const isJson = file.endsWith('.json');
   const baselineLimit = baseline[file];
 
   if (lines > HARD_LIMIT) {
@@ -135,8 +45,7 @@ for (const file of files) {
     );
     continue;
   }
-
-  if (isJson) continue;
+  if (file.endsWith('.json')) continue;
 
   const defaultLimit = TEST_FILE_RE.test(file) ? DEFAULT_TEST_LIMIT : DEFAULT_SRC_LIMIT;
   if (baselineLimit !== undefined) {
@@ -169,15 +78,14 @@ for (const file of files) {
 }
 
 for (const file of Object.keys(baseline)) {
-  if (!checkedSet.has(file)) {
-    if (tighten) {
-      delete nextBaseline[file];
-      tightened = true;
-    } else {
-      problems.push(
-        `[file-lines] ${file}: 基线中的文件已不存在，请运行 bun run ratchet:tighten 清理僵尸条目`,
-      );
-    }
+  if (checkedSet.has(file)) continue;
+  if (tighten) {
+    delete nextBaseline[file];
+    tightened = true;
+  } else {
+    problems.push(
+      `[file-lines] ${file}: 基线中的文件已不存在，请运行 bun run ratchet:tighten 清理僵尸条目`,
+    );
   }
 }
 

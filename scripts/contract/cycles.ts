@@ -16,8 +16,7 @@ function findStronglyConnectedComponents(
     stack.push(v);
     onStack.add(v);
 
-    const neighbors = [...(adj.get(v) ?? [])].sort();
-    for (const w of neighbors) {
+    for (const w of [...(adj.get(v) ?? [])].sort()) {
       if (!indices.has(w)) {
         strongConnect(w);
         lowlink.set(v, Math.min(lowlink.get(v) ?? nextIndex, lowlink.get(w) ?? nextIndex));
@@ -28,9 +27,7 @@ function findStronglyConnectedComponents(
 
     if (lowlink.get(v) === indices.get(v)) {
       const comp: string[] = [];
-      while (true) {
-        const w = stack.pop();
-        if (w === undefined) break;
+      for (let w = stack.pop(); w !== undefined; w = stack.pop()) {
         onStack.delete(w);
         comp.push(w);
         if (w === v) break;
@@ -57,15 +54,10 @@ function findCyclePath(
   for (let i = 0; i < queue.length; i += 1) {
     const cur = queue[i];
     if (cur === undefined) continue;
-    const neighbors = [...(adj.get(cur) ?? [])].filter((n) => members.has(n)).sort();
-    for (const next of neighbors) {
+    for (const next of [...(adj.get(cur) ?? [])].filter((n) => members.has(n)).sort()) {
       if (next === start) {
         const cycle = [start];
-        let cursor: string | null = cur;
-        while (cursor !== null) {
-          cycle.unshift(cursor);
-          cursor = parent.get(cursor) ?? null;
-        }
+        for (let c: string | null = cur; c !== null; c = parent.get(c) ?? null) cycle.unshift(c);
         return cycle;
       }
       if (!parent.has(next)) {
