@@ -1,8 +1,235 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { BACKEND_DIST_PACKAGES, ensureDistFresh } from './check-dist-fresh.js';
+import { resolveMainCheckoutRoot } from './test-env.js';
 
 const filterPattern = /(?:^|\/)(?:[^/]+\.(?:test|spec)\.[cm]?[jt]sx?|[^/]+_test\.[cm]?[jt]sx?)$/;
+const DOCKER_TEST_PATTERN =
+  /(?:^|\/)(?:[^/]+-docker(?:-[^/]+)?|session-sandbox-sdk-[^/]+)\.test\.[cm]?[jt]sx?$/;
+const BACKUP_TEST_PATTERN = /^packages\/worker\/test\/backup-script-[^/]+\.test\.[cm]?[jt]sx?$/;
+const PACKAGE_TOKEN_PATTERN = /^[a-zA-Z0-9._-]+$/;
+
+const normalizeRelPath = (relPath: string): string =>
+  relPath.replace(/\\/g, '/').replace(/^\.\//, '');
+
+export const isDockerTestFile = (relPath: string): boolean =>
+  DOCKER_TEST_PATTERN.test(normalizeRelPath(relPath));
+
+export const isBackupTestFile = (relPath: string): boolean =>
+  BACKUP_TEST_PATTERN.test(normalizeRelPath(relPath));
+
+export type ShardedFilterOptions = {
+  packages?: readonly string[] | undefined;
+  excludeDocker?: boolean | undefined;
+  excludeBackup?: boolean | undefined;
+  onlyDocker?: boolean | undefined;
+  onlyBackup?: boolean | undefined;
+};
+
+export type ShardedCliOptions = {
+  autoBuild: boolean;
+  packages: string[];
+  excludeDocker: boolean;
+  excludeBackup: boolean;
+  onlyDocker: boolean;
+  onlyBackup: boolean;
+  shards: number | undefined;
+};
+
+const parsePackagesCsv = (raw: string): string[] => {
+  const tokens = raw.split(',').map((item) => item.trim());
+  if (raw.trim().length === 0 || tokens.some((item) => item.length === 0)) {
+    throw new Error(`Invalid --packages value: "${raw}"`);
+  }
+  for (const token of tokens) {
+    if (token === '.' || token === '..' || !PACKAGE_TOKEN_PATTERN.test(token)) {
+      throw new Error(`Invalid package name in --packages: "${token}"`);
+    }
+    if (token === 'web') {
+      throw new Error(
+        'Invalid backend package in --packages: "web" (only backend packages or "tests" allowed; use bun run test:web)',
+      );
+    }
+  }
+  return tokens;
+};
+
+const parsePositiveInt = (raw: string, flag: string): number => {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) {
+    throw new Error(`Invalid ${flag} value: "${raw}" (expected positive integer)`);
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
+    throw new Error(`Invalid ${flag} value: "${raw}" (expected positive integer)`);
+  }
+  return parsed;
+};
+
+export const parseShardedArgs = (argv: readonly string[]): ShardedCliOptions => {
+  let autoBuild = false;
+  const packageSet = new Set<string>();
+  let excludeDocker = false;
+  let excludeBackup = false;
+  let onlyDocker = false;
+  let onlyBackup = false;
+  let shards: number | undefined;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === undefined) continue;
+    if (arg === '--auto-build') {
+      autoBuild = true;
+    } else if (arg === '--exclude-docker') {
+      excludeDocker = true;
+    } else if (arg === '--only-docker') {
+      onlyDocker = true;
+    } else if (arg === '--exclude-backup') {
+      excludeBackup = true;
+    } else if (arg === '--only-backup') {
+      onlyBackup = true;
+    } else if (arg === '--packages') {
+      const next = argv[++i];
+      if (next === undefined || next.startsWith('-')) {
+        throw new Error('Missing value for --packages');
+      }
+      for (const pkg of parsePackagesCsv(next)) packageSet.add(pkg);
+    } else if (arg.startsWith('--packages=')) {
+      for (const pkg of parsePackagesCsv(arg.slice('--packages='.length))) packageSet.add(pkg);
+    } else if (arg === '--shards') {
+      const next = argv[++i];
+      if (next === undefined || next.startsWith('--')) {
+        throw new Error('Missing value for --shards');
+      }
+      shards = parsePositiveInt(next, '--shards');
+    } else if (arg.startsWith('--shards=')) {
+      shards = parsePositiveInt(arg.slice('--shards='.length), '--shards');
+    } else {
+      throw new Error(`Unknown argument: ${arg}`);
+    }
+  }
+
+  if (excludeDocker && onlyDocker) {
+    throw new Error('Cannot combine --exclude-docker and --only-docker');
+  }
+  if (excludeBackup && onlyBackup) {
+    throw new Error('Cannot combine --exclude-backup and --only-backup');
+  }
+
+  return {
+    autoBuild,
+    packages: [...packageSet],
+    excludeDocker,
+    excludeBackup,
+    onlyDocker,
+    onlyBackup,
+    shards,
+  };
+};
+
+/**
+ * Filter enumerated backend test files by workspace packages and execution tiers.
+ *
+ * - `packages`: when non-empty, restricts package selection to `packages/<pkg>/` (or `tests/` for `'tests'`);
+ *   when empty/omitted and neither `onlyDocker` nor `onlyBackup` is set, starts from all files.
+ * - `excludeDocker` / `excludeBackup`: dropped from the package/base branch (`isDockerTestFile` / `isBackupTestFile`).
+ * - `onlyDocker` / `onlyBackup`: union filter — keeps matching tier files (`isDockerTestFile` / `isBackupTestFile`),
+ *   and when `packages` is also set, unions package matches (minus excluded tiers) with requested `only*` tiers.
+ * - Combining `excludeDocker` with `onlyDocker` (or `excludeBackup` with `onlyBackup`) throws.
+ */
+export const filterTestFiles = (
+  files: readonly string[],
+  options: ShardedFilterOptions,
+): string[] => {
+  if (options.excludeDocker && options.onlyDocker) {
+    throw new Error('Cannot combine excludeDocker and onlyDocker');
+  }
+  if (options.excludeBackup && options.onlyBackup) {
+    throw new Error('Cannot combine excludeBackup and onlyBackup');
+  }
+
+  const packages = options.packages ?? [];
+  const hasPackages = packages.length > 0;
+  const hasOnlyTier = Boolean(options.onlyDocker || options.onlyBackup);
+
+  const matchesPackage = (relPath: string): boolean =>
+    packages.some((pkg) =>
+      pkg === 'tests' ? relPath.startsWith('tests/') : relPath.startsWith(`packages/${pkg}/`),
+    );
+
+  const isExcludedTier = (relPath: string): boolean =>
+    Boolean(
+      (options.excludeDocker && isDockerTestFile(relPath)) ||
+        (options.excludeBackup && isBackupTestFile(relPath)),
+    );
+
+  const matchesOnlyTier = (relPath: string): boolean =>
+    Boolean(
+      (options.onlyDocker && isDockerTestFile(relPath)) ||
+        (options.onlyBackup && isBackupTestFile(relPath)),
+    );
+
+  return files.filter((file) => {
+    const normalized = normalizeRelPath(file);
+    const includeByPackage = hasPackages
+      ? matchesPackage(normalized) && !isExcludedTier(normalized)
+      : !hasOnlyTier && !isExcludedTier(normalized);
+    return includeByPackage || matchesOnlyTier(normalized);
+  });
+};
+
+export type TimingsSource = 'local' | 'main' | 'none';
+
+export type LoadedTimings = {
+  timings: Record<string, number>;
+  source: TimingsSource;
+};
+
+const readTimingsFile = (filePath: string): Record<string, number> => {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(filePath, 'utf8'));
+  } catch {
+    return {};
+  }
+  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
+    return {};
+  }
+  const valid: Record<string, number> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+      valid[key] = value;
+    }
+  }
+  return valid;
+};
+
+export const loadTimings = (root: string): LoadedTimings => {
+  const localPath = join(root, 'tmp', 'ci-test-timings.json');
+  if (existsSync(localPath)) {
+    const timings = readTimingsFile(localPath);
+    return {
+      timings,
+      source: Object.keys(timings).length > 0 ? 'local' : 'none',
+    };
+  }
+
+  const mainRoot = resolveMainCheckoutRoot(root);
+  if (!mainRoot) {
+    return { timings: {}, source: 'none' };
+  }
+
+  const mainPath = join(mainRoot, 'tmp', 'ci-test-timings.json');
+  if (!existsSync(mainPath)) {
+    return { timings: {}, source: 'none' };
+  }
+
+  const timings = readTimingsFile(mainPath);
+  return {
+    timings,
+    source: Object.keys(timings).length > 0 ? 'main' : 'none',
+  };
+};
 const ignoredSegments = new Set([
   'node_modules',
   '.git',
@@ -117,10 +344,26 @@ const readSuites = (outfile: string): Suite[] => {
 
 async function main(): Promise<void> {
   const root = Bun.fileURLToPath(new URL('..', import.meta.url));
-  const autoBuild = process.argv.includes('--auto-build');
+
+  let options: ShardedCliOptions;
+  try {
+    options = parseShardedArgs(process.argv.slice(2));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  }
+
+  for (const pkg of options.packages) {
+    if (pkg !== 'tests' && !existsSync(join(root, 'packages', pkg))) {
+      console.error(
+        `test shards: unknown package "${pkg}" (expected workspace package under packages/ or "tests")`,
+      );
+      process.exit(1);
+    }
+  }
 
   try {
-    ensureDistFresh({ root, packages: BACKEND_DIST_PACKAGES, autoBuild });
+    ensureDistFresh({ root, packages: BACKEND_DIST_PACKAGES, autoBuild: options.autoBuild });
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exit(1);
@@ -130,21 +373,33 @@ async function main(): Promise<void> {
   const tmpDir = join(root, 'tmp');
   const timingsPath = join(tmpDir, 'ci-test-timings.json');
 
-  const files = collectTestFiles(root);
+  const hasActiveFilter =
+    options.packages.length > 0 ||
+    options.excludeDocker ||
+    options.excludeBackup ||
+    options.onlyDocker ||
+    options.onlyBackup;
+
+  const allFiles = collectTestFiles(root);
+  const files = filterTestFiles(allFiles, options);
   if (files.length === 0) {
+    if (hasActiveFilter) {
+      console.log('test shards: 0 matching backend test files; skipping');
+      return;
+    }
     console.error('test shards: no backend test files found');
     process.exit(1);
   }
 
   const defaultShards = 6;
-  const requested = Number(process.env.CI_TEST_SHARDS ?? defaultShards);
-  const shardCount = Number.isInteger(requested) && requested > 0 ? requested : defaultShards;
+  const envRequested = Number(process.env.CI_TEST_SHARDS ?? defaultShards);
+  const envShards =
+    Number.isInteger(envRequested) && envRequested > 0 ? envRequested : defaultShards;
+  const shardCount = options.shards ?? envShards;
+  const effectiveShards = Math.min(shardCount, files.length);
 
-  const timings: Record<string, number> = existsSync(timingsPath)
-    ? (JSON.parse(readFileSync(timingsPath, 'utf8')) as Record<string, number>)
-    : {};
-  const hasTimings = Object.keys(timings).length > 0;
-  const shards = partitionShards(files, timings, shardCount);
+  const { timings, source: timingsSource } = loadTimings(root);
+  const shards = partitionShards(files, timings, effectiveShards);
 
   const assigned = shards.flatMap((shard) => shard.files);
   if (new Set(assigned).size !== files.length || assigned.length !== files.length) {
@@ -222,9 +477,9 @@ async function main(): Promise<void> {
   const measured: Record<string, number> = {};
   const covered = new Set<string>();
 
-  console.log(
-    `\nbackend test shards (K=${shardCount}, timings=${hasTimings ? 'LPT' : 'round-robin'})`,
-  );
+  const timingsLabel =
+    timingsSource === 'local' ? 'LPT' : timingsSource === 'main' ? 'LPT(main)' : 'round-robin';
+  console.log(`\nbackend test shards (K=${effectiveShards}, timings=${timingsLabel})`);
   for (const result of results) {
     const suites = readSuites(result.outfile);
     const shardTotals = suites.reduce(

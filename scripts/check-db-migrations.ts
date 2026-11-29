@@ -156,11 +156,12 @@ const runDrizzleDriftCheck = (
   root: string,
   migrationsDir: string,
   expectedEntryCount: number,
+  tmpDir: string,
 ): string | null => {
   const sharedDist = join(root, 'packages', 'shared', 'dist', 'index.js');
   const coreDist = join(root, 'packages', 'core', 'dist', 'index.js');
   if (!existsSync(sharedDist) || !existsSync(coreDist)) {
-    return '[db-migrations] 缺少 workspace dist 产物，请先运行 bun run typecheck 后再执行 bun run lint:db';
+    return '[db-migrations] 缺少 workspace dist 产物，请先运行 bun run typecheck:backend 后再执行 bun run lint:db';
   }
 
   const pkgDbDir = join(root, 'packages', 'db');
@@ -169,9 +170,8 @@ const runDrizzleDriftCheck = (
     return `[db-migrations] 找不到 drizzle-kit 可执行文件: ${drizzleKitBin}`;
   }
 
-  const tmpParent = join(root, 'tmp');
-  mkdirSync(tmpParent, { recursive: true });
-  const scratch = mkdtempSync(join(tmpParent, 'db-drift-'));
+  mkdirSync(tmpDir, { recursive: true });
+  const scratch = mkdtempSync(join(tmpDir, 'db-drift-'));
 
   try {
     const tmpMigrationsDir = join(scratch, 'migrations');
@@ -238,32 +238,56 @@ const runDrizzleDriftCheck = (
   }
 };
 
-const parseArgs = (argv: string[]): { root: string; staticOnly: boolean } => {
+const readDirFlag = (
+  argv: string[],
+  index: number,
+  flag: '--root' | '--tmp-dir',
+): { value: string; nextIndex: number } | undefined => {
+  const arg = argv[index];
+  if (arg === flag) {
+    const val = argv[index + 1];
+    if (!val) throw new Error(`[db-migrations] ${flag} 需要提供目录路径`);
+    return { value: resolve(val), nextIndex: index + 1 };
+  }
+  if (arg?.startsWith(`${flag}=`)) {
+    const val = arg.slice(flag.length + 1);
+    if (!val) throw new Error(`[db-migrations] ${flag} 需要提供目录路径`);
+    return { value: resolve(val), nextIndex: index };
+  }
+  return undefined;
+};
+
+const parseArgs = (argv: string[]): { root: string; staticOnly: boolean; tmpDir: string } => {
   let root = resolve(import.meta.dir, '..');
   let staticOnly = false;
+  let customTmpDir: string | undefined;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (arg === '--static-only') {
       staticOnly = true;
-    } else if (arg === '--root') {
-      const val = argv[++i];
-      if (!val) throw new Error('[db-migrations] --root 需要提供目录路径');
-      root = resolve(val);
-    } else if (arg?.startsWith('--root=')) {
-      const val = arg.slice('--root='.length);
-      if (!val) throw new Error('[db-migrations] --root 需要提供目录路径');
-      root = resolve(val);
-    } else {
-      throw new Error(`[db-migrations] 未知参数: ${arg ?? ''}`);
+      continue;
     }
+    const rootOpt = readDirFlag(argv, i, '--root');
+    if (rootOpt) {
+      root = rootOpt.value;
+      i = rootOpt.nextIndex;
+      continue;
+    }
+    const tmpOpt = readDirFlag(argv, i, '--tmp-dir');
+    if (tmpOpt) {
+      customTmpDir = tmpOpt.value;
+      i = tmpOpt.nextIndex;
+      continue;
+    }
+    throw new Error(`[db-migrations] 未知参数: ${arg ?? ''}`);
   }
 
-  return { root, staticOnly };
+  return { root, staticOnly, tmpDir: customTmpDir ?? join(root, 'tmp') };
 };
 
 const main = () => {
-  const { root, staticOnly } = parseArgs(process.argv.slice(2));
+  const { root, staticOnly, tmpDir } = parseArgs(process.argv.slice(2));
   const migrationsDir = join(root, 'packages', 'db', 'migrations');
 
   const journalResult = validateJournal(migrationsDir);
@@ -283,7 +307,7 @@ const main = () => {
     process.exit(1);
   }
 
-  const driftError = runDrizzleDriftCheck(root, migrationsDir, journalResult.count);
+  const driftError = runDrizzleDriftCheck(root, migrationsDir, journalResult.count, tmpDir);
   if (driftError) {
     console.error(driftError);
     process.exit(1);

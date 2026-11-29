@@ -199,17 +199,35 @@ describe('check-db-migrations', () => {
       return;
     }
 
-    const res = runCli([], REPO_ROOT);
+    const isolatedTmpDir = createTempRoot();
+    const res = runCli(['--tmp-dir', isolatedTmpDir], REPO_ROOT);
     expect(res.exitCode).toBe(0);
     expect(res.stdout).toMatch(
       /^db migrations OK \(\d+ migrations, snapshots valid, 0 schema drift\)/,
     );
 
-    const tmpDir = join(REPO_ROOT, 'tmp');
-    const leftovers = existsSync(tmpDir)
-      ? readdirSync(tmpDir).filter((name) => name.startsWith('db-drift-'))
+    const leftovers = existsSync(isolatedTmpDir)
+      ? readdirSync(isolatedTmpDir).filter((name) => name.startsWith('db-drift-'))
       : [];
     expect(leftovers).toEqual([]);
+  });
+
+  test('supports --tmp-dir=<path> and rejects empty --tmp-dir values', () => {
+    const root = createTempRoot();
+    const isolatedTmpDir = createTempRoot();
+    setupMigrationsRoot(root, [{ idx: 0, tag: '0000_init', sql: 'CREATE TABLE a (id int);\n' }]);
+
+    const ok = runCli(['--root', root, `--tmp-dir=${isolatedTmpDir}`, '--static-only']);
+    expect(ok.exitCode).toBe(0);
+    expect(ok.stdout).toContain('db migrations OK (1 migrations, static)');
+
+    const missingSpace = runCli(['--root', root, '--tmp-dir']);
+    expect(missingSpace.exitCode).toBe(1);
+    expect(missingSpace.stderr).toContain('--tmp-dir');
+
+    const missingEquals = runCli(['--root', root, '--tmp-dir=']);
+    expect(missingEquals.exitCode).toBe(1);
+    expect(missingEquals.stderr).toContain('--tmp-dir');
   });
 
   test('fails when drizzle-kit generate hits interactive TTY rename prompt and exits 0', {

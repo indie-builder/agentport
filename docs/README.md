@@ -14,7 +14,7 @@
 | 升级依赖 / 技术栈 | [根 `package.json`](../package.json) + [`bun.lock`](../bun.lock) + [DEV-WORKFLOW.md §6](DEV-WORKFLOW.md#6-依赖升级) | `bun outdated --filter '*'` |
 | 加 / 改 oRPC 接口 | [packages/contract/AGENTS.md](../packages/contract/AGENTS.md)；校验约定见 [VALIDATION.md](VALIDATION.md) | `bun run typecheck` |
 | 写数据库迁移 | [packages/db/AGENTS.md](../packages/db/AGENTS.md) | `bun run db:generate && bun run db:migrate` |
-| 跑测试 / 本地 CI | [DEV-WORKFLOW.md §5](DEV-WORKFLOW.md#5-门禁策略个人项目) | `bun run test`、`bun run test:web`、`bun run ci` |
+| 跑测试 / 本地 CI | [DEV-WORKFLOW.md §5](DEV-WORKFLOW.md#5-门禁策略个人项目) | `bun run ci:changed`（日常默认）、`bun run ci:fast`（防腐快检）、`bun run ci`（全量兜底）、`bun run test`、`bun run test:web` |
 | 排查报错 / 踩坑 | [PITFALLS.md](PITFALLS.md)；运行故障见 [RUNBOOK.md](RUNBOOK.md) | — |
 
 ## 核心规范

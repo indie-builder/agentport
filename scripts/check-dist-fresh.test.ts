@@ -135,13 +135,74 @@ describe('check-dist-fresh', () => {
       }),
     ).not.toThrow();
 
-    expect(() =>
+    let missingError = '';
+    try {
       ensureDistFresh({
         root,
         packages: ['shared'],
         env: {},
+      });
+    } catch (error) {
+      missingError = error instanceof Error ? error.message : String(error);
+    }
+    expect(missingError).toContain(
+      '[dist-fresh] workspace 构建产物缺失或早于源码: shared (missing: dist)',
+    );
+    expect(missingError).toContain('bun run typecheck:backend');
+  });
+
+  test('runs typecheck:backend instead of typecheck when autoBuild is enabled', () => {
+    const root = createTempRoot();
+    setupPackage(root, 'shared', { withDist: false });
+    const buildScript = [
+      "const fs = require('node:fs');",
+      "const path = require('node:path');",
+      "const dist = path.join(process.cwd(), 'packages/shared/dist');",
+      'fs.mkdirSync(dist, { recursive: true });',
+      "fs.writeFileSync(path.join(dist, 'index.js'), 'export const value = 1;\\n');",
+      "fs.writeFileSync(path.join(dist, 'index.d.ts'), 'export declare const value: number;\\n');",
+    ].join(' ');
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({
+        name: 'temp-auto-build-pass',
+        scripts: {
+          'typecheck:backend': `bun -e ${JSON.stringify(buildScript)}`,
+        },
       }),
-    ).toThrow('[dist-fresh] workspace 构建产物缺失或早于源码: shared (missing: dist)');
+    );
+
+    expect(() =>
+      ensureDistFresh({
+        root,
+        packages: ['shared'],
+        autoBuild: true,
+        env: {},
+      }),
+    ).not.toThrow();
+    expect(findStaleDistPackages(root, ['shared'])).toEqual([]);
+  });
+
+  test('reports typecheck:backend hint when AGENTPORT_AUTO_BUILD=1 build fails', () => {
+    const root = createTempRoot();
+    setupPackage(root, 'shared', { withDist: false });
+    writeFileSync(
+      join(root, 'package.json'),
+      JSON.stringify({
+        name: 'temp-auto-build-fail',
+        scripts: {
+          'typecheck:backend': 'bun -e "process.exit(2)"',
+        },
+      }),
+    );
+
+    expect(() =>
+      ensureDistFresh({
+        root,
+        packages: ['shared'],
+        env: { AGENTPORT_AUTO_BUILD: '1' },
+      }),
+    ).toThrow('[dist-fresh] 自动构建失败 (exit 2)，请先手动执行 bun run typecheck:backend。');
   });
 
   test('ignores non-build files like LICENSE while flagging ts and json changes', () => {
