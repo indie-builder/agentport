@@ -115,22 +115,24 @@ export type AgentDraft = Omit<AgentInput, 'allowedTools' | 'tags'> & {
 };
 
 export function draftFromInput(input: AgentInput): AgentDraft {
-  return {
-    ...input,
-    allowedTools: input.allowedTools.join('\n'),
-    tags: input.tags.join('、'),
-  };
+  return { ...input, allowedTools: input.allowedTools.join('\n'), tags: input.tags.join('、') };
 }
 
 export function inputFromDraft(draft: AgentDraft): AgentInput {
-  return {
-    ...draft,
-    allowedTools: toolLines(draft.allowedTools),
-    tags: tagList(draft.tags),
-  };
+  return { ...draft, allowedTools: toolLines(draft.allowedTools), tags: tagList(draft.tags) };
 }
 
 const agentShape = agentInputSchema.shape;
+const positiveNumField = (
+  schema: z.ZodType,
+  messages: { tooSmall?: string | undefined; tooBig?: string | undefined } = {
+    tooSmall: positiveIntMessage,
+  },
+) =>
+  withFieldMessages(z.number({ error: invalidNumberMessage }), schema, {
+    invalidType: invalidNumberMessage,
+    ...messages,
+  });
 
 export const agentFormSchema = z
   .object({
@@ -148,11 +150,7 @@ export const agentFormSchema = z
     serverIds: agentShape.serverIds.unwrap(),
     skillIds: agentShape.skillIds.unwrap(),
     pluginBindings: z.array(
-      z.object({
-        pluginId: z.string(),
-        allowHooks: z.boolean(),
-        allowMcp: z.boolean(),
-      }),
+      z.object({ pluginId: z.string(), allowHooks: z.boolean(), allowMcp: z.boolean() }),
     ),
     subAgentIds: agentShape.subAgentIds.unwrap(),
     runtimeEnvironmentId: agentShape.runtimeEnvironmentId.unwrap(),
@@ -160,31 +158,18 @@ export const agentFormSchema = z
     disallowedTools: agentShape.disallowedTools.unwrap(),
     permissionMode: agentShape.permissionMode.unwrap(),
     uiFormat: agentShape.uiFormat.unwrap(),
-    maxTurns: withFieldMessages(
-      z.number({ error: invalidNumberMessage }),
-      agentShape.maxTurns.unwrap(),
-      { invalidType: invalidNumberMessage, tooSmall: positiveIntMessage },
-    ),
-    maxBudgetUsd: withFieldMessages(
-      z.number({ error: invalidNumberMessage }),
-      agentShape.maxBudgetUsd.unwrap(),
-      { invalidType: invalidNumberMessage, tooSmall: positiveIntMessage },
-    ),
+    maxTurns: positiveNumField(agentShape.maxTurns.unwrap()),
+    maxBudgetUsd: positiveNumField(agentShape.maxBudgetUsd.unwrap()),
     monthlyBudgetUsd: withFieldMessages(
       z.number({ error: invalidNumberMessage }).nullable(),
       agentShape.monthlyBudgetUsd.unwrap(),
       { invalidType: invalidNumberMessage, tooSmall: '至少 0.01 美元，留空表示不限' },
     ),
-    budgetAlertRatio: withFieldMessages(
-      z.number({ error: invalidNumberMessage }),
-      agentShape.budgetAlertRatio.unwrap(),
-      { invalidType: invalidNumberMessage, tooSmall: '至少 0.1%', tooBig: '最多 100%' },
-    ),
-    timeoutMs: withFieldMessages(
-      z.number({ error: invalidNumberMessage }),
-      agentShape.timeoutMs.unwrap(),
-      { invalidType: invalidNumberMessage, tooSmall: positiveIntMessage },
-    ),
+    budgetAlertRatio: positiveNumField(agentShape.budgetAlertRatio.unwrap(), {
+      tooSmall: '至少 0.1%',
+      tooBig: '最多 100%',
+    }),
+    timeoutMs: positiveNumField(agentShape.timeoutMs.unwrap()),
     effort: agentShape.effort,
     enabled: agentShape.enabled.unwrap(),
     visibility: agentShape.visibility.unwrap(),
@@ -275,10 +260,7 @@ export function activeAgentTab(value: unknown, permissions: readonly PermissionI
     : (available[0]?.id ?? 'overview');
 }
 
-export function availableInstructions(
-  permissions: readonly PermissionId[],
-  isSubAgent: boolean,
-): (typeof instructionItems)[number][] {
+export function availableInstructions(permissions: readonly PermissionId[], isSubAgent: boolean) {
   return instructionItems.filter(
     (item) =>
       ((item.id !== 'workflows' && item.id !== 'hooks') || !isSubAgent) &&
@@ -336,21 +318,20 @@ const agentFieldMap: Record<
   enabled: { section: null, editClass: 'enable' },
 };
 
-function fieldsByEditClass(editClass: AgentEditClass): Array<keyof AgentInput> {
-  return (Object.keys(agentFieldMap) as Array<keyof AgentInput>).filter(
+const fieldsByEditClass = (editClass: AgentEditClass) =>
+  (Object.keys(agentFieldMap) as Array<keyof AgentInput>).filter(
     (key) => agentFieldMap[key].editClass === editClass,
   );
-}
 
 export const configKeys = fieldsByEditClass('config');
 export const bindingKeys = fieldsByEditClass('binding');
 
 export const errorSections = Object.fromEntries(
-  (Object.keys(agentFieldMap) as Array<keyof AgentInput>).flatMap((key) => {
-    const section = agentFieldMap[key].section;
-    return section === null ? [] : [[key, section]];
-  }),
+  (Object.keys(agentFieldMap) as Array<keyof AgentInput>).flatMap((key) =>
+    agentFieldMap[key].section === null ? [] : [[key, agentFieldMap[key].section]],
+  ),
 ) as Partial<Record<keyof AgentInput, SectionId>>;
+
 export type FileEntry = { id: string; path: string; group: string; content: string };
 
 export const baseFileEntries: FileEntry[] = [
@@ -358,6 +339,13 @@ export const baseFileEntries: FileEntry[] = [
   { id: 'CLAUDE.md', path: 'CLAUDE.md', group: '根文件', content: '' },
   { id: 'preview:agent-md', path: 'agent md', group: '根文件', content: '' },
 ];
+
+const entry = (rel: string, group: string, content: string): FileEntry => ({
+  id: `.claude/${rel}`,
+  path: rel,
+  group,
+  content,
+});
 
 export function listWorkspaceFiles(files: AgentFiles): FileEntry[] {
   return [
@@ -371,56 +359,24 @@ export function listWorkspaceFiles(files: AgentFiles): FileEntry[] {
       content: files.settingsJson,
     },
     ...(files.skills ?? []).flatMap((skill) => [
-      {
-        id: `.claude/skills/${skill.slug}/SKILL.md`,
-        path: `skills/${skill.slug}/SKILL.md`,
-        group: '技能',
-        content: skill.content,
-      },
-      ...(skill.files ?? []).map((file) => ({
-        id: `.claude/skills/${skill.slug}/${file.path}`,
-        path: `skills/${skill.slug}/${file.path}`,
-        group: '技能',
-        content: file.content,
-      })),
+      entry(`skills/${skill.slug}/SKILL.md`, '技能', skill.content),
+      ...(skill.files ?? []).map((file) =>
+        entry(`skills/${skill.slug}/${file.path}`, '技能', file.content),
+      ),
     ]),
-    ...(files.subAgents ?? []).map((subAgent) => ({
-      id: `.claude/agents/${subAgent.slug}.md`,
-      path: `agents/${subAgent.slug}.md`,
-      group: '子智能体',
-      content: subAgent.content,
-    })),
-    ...(files.workflows ?? []).map((workflow) => ({
-      id: `.claude/workflows/${workflow.slug}.js`,
-      path: `workflows/${workflow.slug}.js`,
-      group: '工作流',
-      content: workflow.content,
-    })),
-    ...(files.rules ?? []).map((rule) => ({
-      id: `.claude/rules/${rule.slug}.md`,
-      path: `rules/${rule.slug}.md`,
-      group: '规则',
-      content: rule.content,
-    })),
-    ...(files.outputStyles ?? []).map((style) => ({
-      id: `.claude/output-styles/${style.slug}.md`,
-      path: `output-styles/${style.slug}.md`,
-      group: '输出风格',
-      content: style.content,
-    })),
-    ...(files.hookFiles ?? []).map((file) => ({
-      id: `.claude/hooks/${file.path}`,
-      path: `hooks/${file.path}`,
-      group: 'Hooks',
-      content: file.content,
-    })),
+    ...(files.subAgents ?? []).map((sub) =>
+      entry(`agents/${sub.slug}.md`, '子智能体', sub.content),
+    ),
+    ...(files.workflows ?? []).map((wf) => entry(`workflows/${wf.slug}.js`, '工作流', wf.content)),
+    ...(files.rules ?? []).map((rule) => entry(`rules/${rule.slug}.md`, '规则', rule.content)),
+    ...(files.outputStyles ?? []).map((style) =>
+      entry(`output-styles/${style.slug}.md`, '输出风格', style.content),
+    ),
+    ...(files.hookFiles ?? []).map((file) => entry(`hooks/${file.path}`, 'Hooks', file.content)),
     ...(files.plugins ?? []).flatMap((plugin) =>
-      plugin.files.map((file) => ({
-        id: `.claude/plugins/${plugin.slug}/${file.path}`,
-        path: `plugins/${plugin.slug}/${file.path}`,
-        group: '插件',
-        content: file.content,
-      })),
+      plugin.files.map((file) =>
+        entry(`plugins/${plugin.slug}/${file.path}`, '插件', file.content),
+      ),
     ),
   ];
 }

@@ -8,6 +8,7 @@ import type {
   ViolationCaseStatus,
   ViolationSeverity,
 } from '@agentport/shared';
+import type { StatusMapEntry } from '../../components/list-scaffold.js';
 
 export const DIRECTION_LABEL: Record<ContentPolicyDirection, string> = {
   inbound: '入站',
@@ -48,12 +49,6 @@ export const VIOLATION_STATUS_LABEL: Record<ViolationCaseStatus, string> = {
   dismissed: '已忽略',
 };
 
-export const SEVERITY_LABEL: Record<ViolationSeverity, string> = {
-  low: '低',
-  medium: '中',
-  high: '高',
-};
-
 export const SUBJECT_LABEL: Record<ViolationCase['subjectKind'], string> = {
   user: '用户',
   agent: '专家',
@@ -67,77 +62,54 @@ export const TABS = [
   { value: 'violations', label: '违规处置' },
 ] as const;
 
-export const DIRECTION_OPTIONS = Object.entries(DIRECTION_LABEL).map(([value, label]) => ({
-  value,
-  label,
-}));
+const toOptions = (record: Record<string, string>) =>
+  Object.entries(record).map(([value, label]) => ({ value, label }));
 
-export const ACTION_OPTIONS = Object.entries(ACTION_LABEL).map(([value, label]) => ({
-  value,
-  label,
-}));
-
+export const DIRECTION_OPTIONS = toOptions(DIRECTION_LABEL);
+export const ACTION_OPTIONS = toOptions(ACTION_LABEL);
 export const OUTBOUND_ACTION_OPTIONS = ACTION_OPTIONS.filter(
   ({ value }) => value !== 'require_approval',
 );
-
-export const MATCH_OPTIONS = Object.entries(MATCH_LABEL).map(([value, label]) => ({
-  value,
-  label,
-}));
-
-export const APPROVAL_STATUS_OPTIONS = Object.entries(APPROVAL_STATUS_LABEL).map(
-  ([value, label]) => ({
-    value,
-    label,
-  }),
-);
-
+export const MATCH_OPTIONS = toOptions(MATCH_LABEL);
+export const APPROVAL_STATUS_OPTIONS = toOptions(APPROVAL_STATUS_LABEL);
 export const EVENT_ACTION_OPTIONS = [{ value: 'all', label: '全部动作' }, ...ACTION_OPTIONS];
-
 export const EVENT_SOURCE_OPTIONS = [
   { value: 'all', label: '全部来源' },
-  ...Object.entries(SOURCE_LABEL).map(([value, label]) => ({ value, label })),
+  ...toOptions(SOURCE_LABEL),
 ];
-
 export const VIOLATION_STATUS_OPTIONS = [
   { value: 'all', label: '全部状态' },
-  ...Object.entries(VIOLATION_STATUS_LABEL).map(([value, label]) => ({ value, label })),
+  ...toOptions(VIOLATION_STATUS_LABEL),
 ];
+export const VIOLATION_STATUS_ITEMS = toOptions(VIOLATION_STATUS_LABEL);
 
-export const VIOLATION_STATUS_ITEMS = Object.entries(VIOLATION_STATUS_LABEL).map(
-  ([value, label]) => ({
-    value,
-    label,
-  }),
-);
+export const POLICY_ACTION_MAP: Record<ContentPolicyAction, StatusMapEntry> = {
+  block: { label: '拦截', tone: 'danger' },
+  redact: { label: '脱敏', tone: 'default' },
+  require_approval: { label: '人工审批', tone: 'warn' },
+};
 
-export function policyActionTone(action: ContentPolicyAction): 'danger' | 'warn' | 'default' {
-  if (action === 'block') return 'danger';
-  if (action === 'require_approval') return 'warn';
-  return 'default';
-}
+export const POLICY_ENABLED_MAP: Record<'on' | 'off', StatusMapEntry> = {
+  on: { label: '启用', tone: 'success' },
+  off: { label: '停用', tone: 'default' },
+};
 
-export function approvalStatusTone(
-  status: PolicyApprovalStatus,
-): 'success' | 'danger' | 'warn' | 'default' {
-  if (status === 'approved') return 'success';
-  if (status === 'rejected') return 'danger';
-  if (status === 'pending') return 'warn';
-  return 'default';
-}
+export const APPROVAL_STATUS_MAP: Record<PolicyApprovalStatus, StatusMapEntry> = {
+  pending: { label: '待审批', tone: 'warn' },
+  approved: { label: '已批准', tone: 'success' },
+  rejected: { label: '已拒绝', tone: 'danger' },
+  expired: { label: '已过期', tone: 'default' },
+};
 
-export function violationSeverityTone(severity: ViolationSeverity): 'danger' | 'warn' | 'default' {
-  if (severity === 'high') return 'danger';
-  if (severity === 'medium') return 'warn';
-  return 'default';
-}
+export const SEVERITY_MAP: Record<ViolationSeverity, StatusMapEntry> = {
+  low: { label: '低', tone: 'default' },
+  medium: { label: '中', tone: 'warn' },
+  high: { label: '高', tone: 'danger' },
+};
 
-export function violationStatusTone(
-  status: ViolationCaseStatus,
-): 'success' | 'brand' | 'warn' | 'default' {
-  if (status === 'resolved') return 'success';
-  if (status === 'investigating') return 'brand';
-  if (status === 'open') return 'warn';
-  return 'default';
-}
+export const VIOLATION_STATUS_MAP: Record<ViolationCaseStatus, StatusMapEntry> = {
+  open: { label: '待处理', tone: 'warn' },
+  investigating: { label: '调查中', tone: 'brand' },
+  resolved: { label: '已解决', tone: 'success' },
+  dismissed: { label: '已忽略', tone: 'default' },
+};

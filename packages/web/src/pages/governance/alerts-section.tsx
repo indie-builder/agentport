@@ -3,14 +3,10 @@ import { useState } from 'react';
 import { type Control, Controller, type FieldPath } from 'react-hook-form';
 import type { z } from 'zod';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
+import { NumberField } from '../../components/form-fields.js';
 import { ErrorState, LoadingState } from '../../components/states.js';
 import { Button } from '../../components/ui/button.js';
 import { FieldError } from '../../components/ui/field.js';
-import {
-  NumberInput,
-  NumberInputControl,
-  NumberInputGroup,
-} from '../../components/ui/number-input.js';
 import { Switch } from '../../components/ui/switch.js';
 import { errorMessage } from '../../lib/api.js';
 import { useFormBlocker } from '../../lib/form.js';
@@ -19,7 +15,6 @@ import { toastSuccess } from '../../lib/toast.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
 
 const alertsFormSchema = alertSettingsSchema.omit({ updatedAt: true });
-
 type AlertsFormValues = z.infer<typeof alertsFormSchema>;
 
 export function AlertsSection({ canManage }: { canManage: boolean }) {
@@ -62,32 +57,20 @@ function AlertThresholdField({
           control={control}
           name={name}
           render={({ field }) => (
-            <NumberInput
+            <NumberField
+              id={id}
               name={field.name}
               value={Number.isFinite(field.value) ? field.value : null}
-              onValueChange={(next, details) => {
-                if (details?.reason === 'input-commit') {
-                  details.cancel();
-                  return;
-                }
-                field.onChange(next ?? Number.NaN);
-              }}
-              step={1}
+              onValueChange={(next) => field.onChange(next ?? Number.NaN)}
+              onBlur={field.onBlur}
+              controlRef={field.ref}
+              inputMode="numeric"
               disabled={disabled}
-              className="w-24"
-            >
-              <NumberInputGroup>
-                <NumberInputControl
-                  ref={field.ref}
-                  id={id}
-                  inputMode="numeric"
-                  onBlur={field.onBlur}
-                  aria-label={label}
-                  aria-invalid={Boolean(error)}
-                  {...(error ? { 'aria-describedby': errorId } : {})}
-                />
-              </NumberInputGroup>
-            </NumberInput>
+              aria-label={label}
+              aria-invalid={Boolean(error)}
+              aria-describedby={error ? errorId : undefined}
+              className="w-32"
+            />
           )}
         />
         <span className="text-xs text-muted-foreground">{unit}</span>
@@ -127,119 +110,112 @@ function AlertsForm({ settings, canManage }: { settings: AlertSettings; canManag
     }
   });
 
+  const rows = [
+    {
+      title: '运行失败',
+      desc: '窗口内失败运行数',
+      enabledPath: 'runFailures.enabled' as const,
+      switchLabel: '启用运行失败告警',
+      threshold: {
+        name: 'runFailures.threshold' as const,
+        id: 'alerts-run-threshold',
+        unit: '次',
+        label: '运行失败阈值（次）',
+        error: errors.runFailures?.threshold?.message,
+      },
+      window: {
+        name: 'runFailures.windowMinutes' as const,
+        id: 'alerts-run-window',
+        unit: '分钟',
+        label: '运行失败统计窗口（分钟）',
+        error: errors.runFailures?.windowMinutes?.message,
+      },
+    },
+    {
+      title: '队列失败',
+      desc: '失败队列任务数',
+      enabledPath: 'queueFailed.enabled' as const,
+      switchLabel: '启用队列失败告警',
+      threshold: {
+        name: 'queueFailed.threshold' as const,
+        id: 'alerts-queue-failed-threshold',
+        unit: '个',
+        label: '队列失败阈值（个）',
+        error: errors.queueFailed?.threshold?.message,
+      },
+      window: null,
+    },
+    {
+      title: '队列积压',
+      desc: '等待中的队列任务数',
+      enabledPath: 'queueWaiting.enabled' as const,
+      switchLabel: '启用队列积压告警',
+      threshold: {
+        name: 'queueWaiting.threshold' as const,
+        id: 'alerts-queue-waiting-threshold',
+        unit: '个',
+        label: '队列积压阈值（个）',
+        error: errors.queueWaiting?.threshold?.message,
+      },
+      window: null,
+    },
+  ];
+
   return (
     <>
       <form
         aria-label="告警设置"
         noValidate
         className="flex min-w-0 flex-col gap-5"
-        onSubmit={(event) => {
-          event.preventDefault();
+        onSubmit={(e) => {
+          e.preventDefault();
           void submit();
         }}
       >
         <div className="flex min-w-0 flex-col">
-          <div className="grid grid-cols-[minmax(0,1fr)_72px_140px_140px] items-center gap-4 border-b pb-2 text-xs text-muted-foreground">
+          <div className="grid grid-cols-[minmax(0,1fr)_72px_168px_168px] items-center gap-4 border-b pb-2 text-xs text-muted-foreground">
             <span>告警</span>
             <span>启用</span>
             <span>阈值</span>
             <span>窗口</span>
           </div>
-
-          <div className="grid grid-cols-[minmax(0,1fr)_72px_140px_140px] items-start gap-4 border-b py-4">
-            <div className="min-w-0">
-              <p className="text-sm text-fg">运行失败</p>
-              <p className="text-xs text-muted-foreground">窗口内失败运行数</p>
-            </div>
-            <Controller
-              control={control}
-              name="runFailures.enabled"
-              render={({ field }) => (
-                <Switch
-                  checked={field.value}
+          {rows.map((row) => (
+            <div
+              key={row.title}
+              className="grid grid-cols-[minmax(0,1fr)_72px_168px_168px] items-start gap-4 border-b py-4"
+            >
+              <div className="min-w-0">
+                <p className="text-sm text-fg">{row.title}</p>
+                <p className="text-xs text-muted-foreground">{row.desc}</p>
+              </div>
+              <Controller
+                control={control}
+                name={row.enabledPath}
+                render={({ field }) => (
+                  <Switch
+                    checked={field.value}
+                    disabled={!canManage || pending}
+                    aria-label={row.switchLabel}
+                    onCheckedChange={field.onChange}
+                  />
+                )}
+              />
+              <AlertThresholdField
+                control={control}
+                {...row.threshold}
+                disabled={!canManage || pending}
+              />
+              {row.window ? (
+                <AlertThresholdField
+                  control={control}
+                  {...row.window}
                   disabled={!canManage || pending}
-                  aria-label="启用运行失败告警"
-                  onCheckedChange={field.onChange}
                 />
+              ) : (
+                <span className="text-xs text-muted-foreground">—</span>
               )}
-            />
-            <AlertThresholdField
-              control={control}
-              name="runFailures.threshold"
-              id="alerts-run-threshold"
-              unit="次"
-              label="运行失败阈值（次）"
-              error={errors.runFailures?.threshold?.message}
-              disabled={!canManage || pending}
-            />
-            <AlertThresholdField
-              control={control}
-              name="runFailures.windowMinutes"
-              id="alerts-run-window"
-              unit="分钟"
-              label="运行失败统计窗口（分钟）"
-              error={errors.runFailures?.windowMinutes?.message}
-              disabled={!canManage || pending}
-            />
-          </div>
-
-          <div className="grid grid-cols-[minmax(0,1fr)_72px_140px_140px] items-start gap-4 border-b py-4">
-            <div className="min-w-0">
-              <p className="text-sm text-fg">队列失败</p>
-              <p className="text-xs text-muted-foreground">失败队列任务数</p>
             </div>
-            <Controller
-              control={control}
-              name="queueFailed.enabled"
-              render={({ field }) => (
-                <Switch
-                  checked={field.value}
-                  disabled={!canManage || pending}
-                  aria-label="启用队列失败告警"
-                  onCheckedChange={field.onChange}
-                />
-              )}
-            />
-            <AlertThresholdField
-              control={control}
-              name="queueFailed.threshold"
-              id="alerts-queue-failed-threshold"
-              unit="个"
-              label="队列失败阈值（个）"
-              error={errors.queueFailed?.threshold?.message}
-              disabled={!canManage || pending}
-            />
-            <span className="text-xs text-muted-foreground">—</span>
-          </div>
-
-          <div className="grid grid-cols-[minmax(0,1fr)_72px_140px_140px] items-start gap-4 border-b py-4">
-            <div className="min-w-0">
-              <p className="text-sm text-fg">队列积压</p>
-              <p className="text-xs text-muted-foreground">等待中的队列任务数</p>
-            </div>
-            <Controller
-              control={control}
-              name="queueWaiting.enabled"
-              render={({ field }) => (
-                <Switch
-                  checked={field.value}
-                  disabled={!canManage || pending}
-                  aria-label="启用队列积压告警"
-                  onCheckedChange={field.onChange}
-                />
-              )}
-            />
-            <AlertThresholdField
-              control={control}
-              name="queueWaiting.threshold"
-              id="alerts-queue-waiting-threshold"
-              unit="个"
-              label="队列积压阈值（个）"
-              error={errors.queueWaiting?.threshold?.message}
-              disabled={!canManage || pending}
-            />
-            <span className="text-xs text-muted-foreground">—</span>
-          </div>
+          ))}
         </div>
 
         <FieldError>{error ?? undefined}</FieldError>

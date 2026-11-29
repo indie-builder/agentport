@@ -1,6 +1,6 @@
 import { type MemoryChange, PERSONAL_MEMORY_MAX_CHARS } from '@agentport/shared';
 import { Link } from '@tanstack/react-router';
-import { ChevronRight, Download, History, Pencil, RotateCcw } from 'lucide-react';
+import { Download, Pencil } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, api, errorMessage } from '../../lib/api.js';
 import { cn } from '../../lib/cn.js';
@@ -14,13 +14,13 @@ import {
 import { toastError, toastSuccess } from '../../lib/toast.js';
 import { useEditStateNotify } from '../../lib/use-edit-state-notify.js';
 import { ConfirmDialog } from '../confirm-dialog.js';
+import { FormField } from '../form-fields.js';
 import { Markdown } from '../markdown.js';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../motion-collapsible.js';
-import { PageSection } from '../page.js';
 import { SourceEditor } from '../source-editor.js';
 import { EmptyState, ErrorState, LoadingState } from '../states.js';
 import { Button, buttonVariants } from '../ui/button.js';
-import { Field, FieldError, FieldLabel } from '../ui/field.js';
+import { FieldError } from '../ui/field.js';
+import { PersonalMemoryVersions } from './personal-memory-versions.js';
 
 const PERSONAL_MEMORY_NEAR_LIMIT = 8500;
 
@@ -46,7 +46,6 @@ export function PersonalMemoryPanel({
   const [draftBaseline, setDraftBaseline] = useState<number | null>(null);
   const [conflict, setConflict] = useState(false);
   const [savedNotice, setSavedNotice] = useState(false);
-  const [versionsOpen, setVersionsOpen] = useState(false);
   const [reloadOpen, setReloadOpen] = useState(false);
   const [reloadError, setReloadError] = useState<string | null>(null);
   const [cancelOpen, setCancelOpen] = useState(false);
@@ -100,11 +99,8 @@ export function PersonalMemoryPanel({
           toastSuccess('个人记忆已保存，下一轮对话会带入');
         },
         onError: (error) => {
-          if (error instanceof ApiError && error.status === 409) {
-            setConflict(true);
-            return;
-          }
-          toastError(error);
+          if (error instanceof ApiError && error.status === 409) setConflict(true);
+          else toastError(error);
         },
       },
     );
@@ -130,7 +126,7 @@ export function PersonalMemoryPanel({
     if (dirty) {
       setReloadOpen(true);
       setReloadError(null);
-    } else void reload().catch((error) => toastError(error));
+    } else void reload().catch(toastError);
   };
 
   const rollbackTo = async (change: MemoryChange): Promise<void> => {
@@ -159,7 +155,6 @@ export function PersonalMemoryPanel({
         : savedNotice
           ? '已保存'
           : null;
-  const versionCount = versions.data?.items.length ?? 0;
 
   return (
     <div className="flex min-w-0 flex-col gap-6">
@@ -223,24 +218,31 @@ export function PersonalMemoryPanel({
 
         {editing ? (
           <>
-            <Field
-              data-disabled={save.isPending}
-              data-invalid={overLimit || undefined}
+            <FormField
+              label={
+                <span className="flex min-h-8 w-full flex-wrap items-center gap-2">
+                  <span>个人记忆内容（Markdown）</span>
+                  {nearLimit ? (
+                    <span
+                      className={cn(
+                        'ml-auto text-xs',
+                        overLimit ? 'text-danger' : 'text-muted-foreground',
+                      )}
+                    >
+                      {chars} / {PERSONAL_MEMORY_MAX_CHARS}
+                    </span>
+                  ) : null}
+                </span>
+              }
+              htmlFor="personal-memory-content"
+              disabled={save.isPending}
+              error={
+                overLimit
+                  ? `超出 ${chars - PERSONAL_MEMORY_MAX_CHARS} 个字符，请精简后再保存。`
+                  : undefined
+              }
               className="gap-1.5"
             >
-              <div className="flex min-h-8 flex-wrap items-center gap-2">
-                <FieldLabel htmlFor="personal-memory-content">个人记忆内容（Markdown）</FieldLabel>
-                {nearLimit ? (
-                  <span
-                    className={cn(
-                      'ml-auto text-xs',
-                      overLimit ? 'text-danger' : 'text-muted-foreground',
-                    )}
-                  >
-                    {chars} / {PERSONAL_MEMORY_MAX_CHARS}
-                  </span>
-                ) : null}
-              </div>
               <SourceEditor
                 id="personal-memory-content"
                 value={content}
@@ -260,12 +262,7 @@ export function PersonalMemoryPanel({
                 }}
                 className="min-h-96 [&_.cm-editor]:h-full"
               />
-            </Field>
-            {overLimit ? (
-              <FieldError>
-                超出 {chars - PERSONAL_MEMORY_MAX_CHARS} 个字符，请精简后再保存。
-              </FieldError>
-            ) : null}
+            </FormField>
             {conflict ? (
               <div
                 role="alert"
@@ -285,10 +282,7 @@ export function PersonalMemoryPanel({
                 variant="outline"
                 size="sm"
                 disabled={save.isPending}
-                onClick={() => {
-                  if (dirty) setCancelOpen(true);
-                  else exitEditing();
-                }}
+                onClick={() => (dirty ? setCancelOpen(true) : exitEditing())}
               >
                 取消
               </Button>
@@ -338,96 +332,17 @@ export function PersonalMemoryPanel({
         )}
       </section>
 
-      <PageSection>
-        <Collapsible open={versionsOpen} onOpenChange={setVersionsOpen}>
-          <CollapsibleTrigger
-            render={
-              <Button variant="plain" size="none" className="justify-start" aria-label="版本历史" />
-            }
-          >
-            <span className="inline-flex h-7 items-center gap-1 rounded-lg text-sm text-fg group-hover/button:bg-hover">
-              <ChevronRight
-                className={cn(
-                  'size-3.5 transition-transform duration-150 ease-out-soft',
-                  versionsOpen && 'rotate-90',
-                )}
-                aria-hidden="true"
-              />
-              版本历史{versionCount > 0 ? `（${versionCount}）` : ''}
-            </span>
-          </CollapsibleTrigger>
-          <CollapsibleContent animated>
-            <aside aria-label="个人记忆版本" className="flex min-w-0 flex-col gap-2 pt-2">
-              {versions.isPending ? <LoadingState rows={3} /> : null}
-              {versions.isError ? (
-                <ErrorState error={versions.error} onRetry={() => void versions.refetch()} />
-              ) : null}
-              {versions.data ? (
-                versions.data.items.length === 0 ? (
-                  <EmptyState
-                    variant="idle"
-                    scale="inline"
-                    icon={<History className="size-4" aria-hidden="true" />}
-                    title="保存修改后会自动记录版本历史"
-                  />
-                ) : (
-                  <ul className="divide-y border-y">
-                    {versions.data.items.map((change) => {
-                      const preview = change.after.content?.trim().split('\n')[0] ?? '';
-                      return (
-                        <li key={change.id} className="flex items-start gap-2 py-2.5">
-                          <div className="min-w-0 flex-1">
-                            <div className="text-sm text-fg">
-                              {formatDateTime(change.createdAt)}
-                            </div>
-                            <div
-                              className="truncate text-xs text-muted-foreground"
-                              title={change.after.content ?? ''}
-                            >
-                              {preview || '空内容'}
-                            </div>
-                            {change.reversesChangeId ? (
-                              <div className="text-xs text-muted-foreground">回滚记录</div>
-                            ) : null}
-                          </div>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            disabled={pending || dirty || !canWrite}
-                            title={
-                              !canWrite
-                                ? '没有修改个人记忆的权限'
-                                : dirty
-                                  ? '先保存或放弃当前草稿再回滚'
-                                  : undefined
-                            }
-                            aria-label={`回滚 ${formatDateTime(change.createdAt)} 的保存`}
-                            onClick={() => {
-                              setRollbackError(null);
-                              setRollbackTarget(change);
-                            }}
-                          >
-                            <RotateCcw data-icon="inline-start" aria-hidden="true" />
-                            回滚
-                          </Button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )
-              ) : null}
-              {rollbackError ? (
-                <div role="alert" className="text-sm text-danger">
-                  {rollbackError}
-                  <Button variant="link" size="sm" onClick={requestReload}>
-                    重新加载
-                  </Button>
-                </div>
-              ) : null}
-            </aside>
-          </CollapsibleContent>
-        </Collapsible>
-      </PageSection>
+      <PersonalMemoryVersions
+        canWrite={canWrite}
+        pending={pending}
+        dirty={dirty}
+        rollbackError={rollbackError}
+        onSelectRollback={(change) => {
+          setRollbackError(null);
+          setRollbackTarget(change);
+        }}
+        onReload={requestReload}
+      />
 
       <ConfirmDialog
         open={reloadOpen}

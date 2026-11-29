@@ -6,7 +6,6 @@ import type {
   KnowledgeSearchResult,
   KnowledgeTarget,
   KnowledgeWikiLinksResult,
-  KnowledgeWikiVersionDiff,
 } from '@agentport/shared';
 import type { ApiClient } from '../orpc.js';
 import { ApiError, rpc } from '../orpc.js';
@@ -68,8 +67,6 @@ export type KnowledgeFaqBatchResult = ApiOutput<Bases['faqBatch']>['body'];
 export type KnowledgeBatchInput = Parameters<Bases['batch']>[0]['body'];
 export type KnowledgeManualDraft = ApiOutput<Docs['manual']>;
 export type KnowledgeSearchResponse = KnowledgeSearchResult;
-export type KnowledgeWikiDiff = KnowledgeWikiVersionDiff;
-export type KnowledgeDocumentDiff = ApiOutput<Docs['diff']>;
 export type KnowledgeSource = ApiOutput<Bases['sources']>['items'][number];
 export type KnowledgeWikiVersion = ApiOutput<
   ApiClient['knowledge']['wiki']['versions']

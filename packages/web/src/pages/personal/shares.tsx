@@ -5,15 +5,8 @@ import { Check, Copy, FileText, RefreshCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { type DataColumn, DataTable } from '../../components/data-table.js';
-import {
-  Page,
-  PageBody,
-  PageHeader,
-  PageNote,
-  PageToolbar,
-  PageTopbar,
-} from '../../components/page.js';
-import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
+import { ListStateBoundary } from '../../components/list-scaffold.js';
+import { Page, PageBody, PageHeader, PageTopbar } from '../../components/page.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
 import { Card, CardContent } from '../../components/ui/card.js';
 import { FieldError } from '../../components/ui/field.js';
@@ -27,15 +20,11 @@ import {
   usePersonalOutputShares,
   useRevokePersonalOutputShare,
 } from '../../lib/queries.js';
+import { col } from '../../lib/table-columns.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
 
-function shareLink(share: PersonalOutputShare): string {
-  return `${window.location.origin}${share.urlPath}`;
-}
-
-function fileName(path: string): string {
-  return path.slice(path.lastIndexOf('/') + 1) || path;
-}
+const shareLink = (s: PersonalOutputShare) => `${window.location.origin}${s.urlPath}`;
+const fileName = (path: string) => path.slice(path.lastIndexOf('/') + 1) || path;
 
 function ShareSourceCell({
   share,
@@ -72,7 +61,7 @@ function ShareSourceCell({
         aria-label={
           open ? `收起 ${fileName(share.path)} 的来源` : `展开 ${fileName(share.path)} 的来源`
         }
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => setOpen((v) => !v)}
       >
         <span className="inline-flex h-7 w-full items-center rounded-lg text-sm text-muted-foreground group-hover/button:bg-hover group-hover/button:text-fg">
           {open ? '收起来源' : '展开来源'}
@@ -100,21 +89,22 @@ function ShareCopyButton({ value, name }: { value: string; name: string }) {
   const [copiedValue, setCopiedValue] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
   const copied = copiedValue === value;
-  const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
-    setCopiedValue((current) => (current === value ? current : null));
+    setCopiedValue((c) => (c === value ? c : null));
     return () => {
-      if (resetTimer.current !== null) clearTimeout(resetTimer.current);
-      resetTimer.current = null;
+      if (timer.current !== null) clearTimeout(timer.current);
+      timer.current = null;
     };
   }, [value]);
+
   const copy = async (): Promise<void> => {
     try {
       await navigator.clipboard.writeText(value);
-      if (resetTimer.current !== null) clearTimeout(resetTimer.current);
-      setNonce((current) => current + 1);
+      if (timer.current !== null) clearTimeout(timer.current);
+      setNonce((n) => n + 1);
       setCopiedValue(value);
-      resetTimer.current = setTimeout(() => setCopiedValue(null), 2500);
+      timer.current = setTimeout(() => setCopiedValue(null), 2500);
     } catch {
       toastError(new Error('无法复制，请选择内容后手动复制。'));
     }
@@ -190,42 +180,6 @@ function ShareActions({
   );
 }
 
-function ShareCard({
-  share,
-  canOpenConversation,
-  revokePending,
-  onRevoke,
-}: {
-  share: PersonalOutputShare;
-  canOpenConversation: boolean;
-  revokePending: boolean;
-  onRevoke: (share: PersonalOutputShare) => void;
-}) {
-  return (
-    <Card size="sm" className="h-full">
-      <CardContent className="flex flex-1 flex-col gap-3">
-        <div className="flex items-start gap-2">
-          <FileText className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <ShareFile share={share} />
-        </div>
-        <span className="text-xs text-muted-foreground" title={share.createdAt}>
-          分享于 {formatDateTime(share.createdAt)}
-        </span>
-        <div className="flex min-w-0 flex-col gap-1">
-          <span className="text-xs text-muted-foreground">来源会话</span>
-          <ShareSourceCell share={share} canOpenConversation={canOpenConversation} />
-        </div>
-        <ShareActions
-          share={share}
-          revokePending={revokePending}
-          onRevoke={onRevoke}
-          className="mt-auto flex-wrap justify-end gap-y-1"
-        />
-      </CardContent>
-    </Card>
-  );
-}
-
 export function PersonalSharesPage() {
   const me = useQuery(meQuery);
   const search = useSearch({ from: '/_shell/personal/shares' });
@@ -237,8 +191,9 @@ export function PersonalSharesPage() {
   const [target, setTarget] = useState<PersonalOutputShare | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
   const canOpenConversation = can(me.data, 'conversations.read');
+  const items = shares.data?.items ?? [];
 
-  const requestRevoke = (share: PersonalOutputShare): void => {
+  const requestRevoke = (share: PersonalOutputShare) => {
     setModalError(null);
     setTarget(share);
   };
@@ -257,22 +212,9 @@ export function PersonalSharesPage() {
       width: 'minmax(140px,1fr)',
       cell: (share) => <ShareSourceCell share={share} canOpenConversation={canOpenConversation} />,
     },
-    {
-      id: 'createdAt',
-      header: '分享于',
-      width: '96px',
-      cell: (share) => (
-        <span className="block text-xs text-muted-foreground" title={share.createdAt}>
-          {formatDateTime(share.createdAt)}
-        </span>
-      ),
-    },
-    {
-      id: 'actions',
-      header: '操作',
-      align: 'end',
-      width: 'minmax(270px,auto)',
-      cell: (share) => (
+    col.date('createdAt', '分享于', (s) => s.createdAt, { width: '96px', sortable: false }),
+    col.actions(
+      (share) => (
         <ShareActions
           share={share}
           revokePending={revoke.isPending}
@@ -280,7 +222,8 @@ export function PersonalSharesPage() {
           className="justify-end"
         />
       ),
-    },
+      { width: 'minmax(270px,auto)', locked: false },
+    ),
   ];
 
   return (
@@ -317,101 +260,102 @@ export function PersonalSharesPage() {
       </PageTopbar>
 
       <PageBody>
-        {shares.isError && shares.data !== undefined ? (
-          <PageNote
-            tone="danger"
-            title="刷新失败，已保留加载的内容"
-            description={errorMessage(shares.error)}
-            action={
-              <Button variant="outline" size="sm" onClick={() => void shares.refetch()}>
-                重试
-              </Button>
-            }
-          />
-        ) : null}
-
-        {shares.isError && shares.data === undefined ? (
-          <ErrorState error={shares.error} onRetry={() => void shares.refetch()} />
-        ) : shares.data && shares.data.items.length === 0 ? (
-          <EmptyState
-            variant="stage"
-            scale="page"
-            specimen="shares"
-            title="还没有分享过成果"
-            description="在对话右侧的会话成果面板中，可为任意版本生成只读分享链接。"
-            action={
+        <ListStateBoundary
+          isLoading={shares.isPending}
+          loadingRows={3}
+          loadingLayout={view === 'cards' ? 'cards' : 'rows'}
+          error={shares.data === undefined ? shares.error : undefined}
+          refreshError={shares.data !== undefined && shares.isError ? shares.error : undefined}
+          refreshErrorTitle="刷新失败，已保留加载的内容"
+          onRetry={() => void shares.refetch()}
+          isEmpty={items.length === 0}
+          empty={{
+            scale: 'page',
+            specimen: 'shares',
+            title: '还没有分享过成果',
+            description: '在对话右侧的会话成果面板中，可为任意版本生成只读分享链接。',
+            action: (
               <Link to="/chat" className={buttonVariants({ size: 'sm' })}>
                 去对话
               </Link>
-            }
-          />
-        ) : view === 'cards' ? (
-          shares.isPending ? (
-            <LoadingState rows={3} layout="cards" />
-          ) : (
+            ),
+          }}
+        >
+          {view === 'cards' ? (
             <ul
               aria-label="公开分享列表"
               className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 p-0 pt-2"
             >
-              {(shares.data?.items ?? []).map((share) => (
+              {items.map((share) => (
                 <li key={share.id} className="min-w-0">
-                  <ShareCard
-                    share={share}
-                    canOpenConversation={canOpenConversation}
-                    revokePending={revoke.isPending}
-                    onRevoke={requestRevoke}
-                  />
+                  <Card size="sm" className="h-full">
+                    <CardContent className="flex flex-1 flex-col gap-3">
+                      <div className="flex items-start gap-2">
+                        <FileText
+                          className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                        <ShareFile share={share} />
+                      </div>
+                      <span className="text-xs text-muted-foreground" title={share.createdAt}>
+                        分享于 {formatDateTime(share.createdAt)}
+                      </span>
+                      <div className="flex min-w-0 flex-col gap-1">
+                        <span className="text-xs text-muted-foreground">来源会话</span>
+                        <ShareSourceCell share={share} canOpenConversation={canOpenConversation} />
+                      </div>
+                      <ShareActions
+                        share={share}
+                        revokePending={revoke.isPending}
+                        onRevoke={requestRevoke}
+                        className="mt-auto flex-wrap justify-end gap-y-1"
+                      />
+                    </CardContent>
+                  </Card>
                 </li>
               ))}
             </ul>
-          )
-        ) : (
-          <DataTable
-            rows={shares.data?.items ?? []}
-            columns={columns}
-            rowKey={(share) => share.id}
-            label="我的会话分享"
-            loading={shares.isPending}
-            empty="没有分享链接"
-          />
-        )}
+          ) : (
+            <DataTable rows={items} columns={columns} rowKey={(s) => s.id} label="我的会话分享" />
+          )}
 
-        {cursor || shares.data?.nextCursor ? (
-          <PageToolbar>
-            {cursor ? (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() =>
-                  void navigate({
-                    to: '/personal/shares',
-                    search: (current) => ({ ...current, cursor: undefined }),
-                  })
-                }
-              >
-                回到最新
-              </Button>
-            ) : null}
-            {shares.data?.nextCursor ? (
-              <Button
-                variant="outline"
-                size="sm"
-                className="ml-auto"
-                onClick={() =>
-                  void navigate({
-                    to: '/personal/shares',
-                    search: (current) => ({
-                      ...current,
-                      cursor: shares.data?.nextCursor ?? undefined,
-                    }),
-                  })
-                }
-              >
-                下一页
-              </Button>
-            ) : null}
-          </PageToolbar>
-        ) : null}
+          {cursor || shares.data?.nextCursor ? (
+            <div className="flex flex-wrap items-center gap-2">
+              {cursor ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    void navigate({
+                      to: '/personal/shares',
+                      search: (current) => ({ ...current, cursor: undefined }),
+                    })
+                  }
+                >
+                  回到最新
+                </Button>
+              ) : null}
+              {shares.data?.nextCursor ? (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="ml-auto"
+                  onClick={() =>
+                    void navigate({
+                      to: '/personal/shares',
+                      search: (current) => ({
+                        ...current,
+                        cursor: shares.data?.nextCursor ?? undefined,
+                      }),
+                    })
+                  }
+                >
+                  下一页
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
+        </ListStateBoundary>
       </PageBody>
 
       <ConfirmDialog

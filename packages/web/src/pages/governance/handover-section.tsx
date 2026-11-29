@@ -3,6 +3,7 @@ import { useNavigate, useSearch } from '@tanstack/react-router';
 import { ArrowRight, ArrowRightLeft } from 'lucide-react';
 import { useState } from 'react';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
+import { MappedStatusBadge } from '../../components/list-scaffold.js';
 import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import {
@@ -32,6 +33,12 @@ const HANDOVER_GROUPS: readonly {
   { key: 'runtimeEnvironments', label: '运行环境' },
   { key: 'schedules', label: '定时任务' },
 ];
+
+const ACCOUNT_STATUS_MAP = {
+  active: { label: '启用', tone: 'success' },
+  deleted: { label: '已删除', tone: 'danger' },
+  inactive: { label: '停用', tone: 'default' },
+} as const;
 
 export function HandoverSection({ canManage }: { canManage: boolean }) {
   const search = useSearch({ from: '/_shell/governance' });
@@ -139,21 +146,16 @@ export function HandoverSection({ canManage }: { canManage: boolean }) {
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="text-sm font-medium text-fg">{data.name}</span>
                 <span className="font-mono text-xs text-muted-foreground">{data.businessId}</span>
-                <StatusBadge
-                  tone={
+                <MappedStatusBadge
+                  value={
                     data.status === 'active'
-                      ? 'success'
+                      ? 'active'
                       : data.status === 'deleted'
-                        ? 'danger'
-                        : 'default'
+                        ? 'deleted'
+                        : 'inactive'
                   }
-                >
-                  {data.status === 'active'
-                    ? '启用'
-                    : data.status === 'deleted'
-                      ? '已删除'
-                      : '停用'}
-                </StatusBadge>
+                  map={ACCOUNT_STATUS_MAP}
+                />
               </div>
               <span className="text-sm tabular-nums text-muted-foreground">
                 可转交资产 <strong className="font-medium text-fg">{total}</strong> 项

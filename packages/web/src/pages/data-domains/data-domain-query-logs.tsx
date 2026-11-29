@@ -2,16 +2,14 @@ import { useNavigate, useSearch } from '@tanstack/react-router';
 import { ScrollText } from 'lucide-react';
 import { CursorListFooter } from '../../components/cursor-list-footer.js';
 import { FilterSelect } from '../../components/filter-select.js';
+import {
+  ListStateBoundary,
+  MappedStatusBadge,
+  type StatusMapEntry,
+} from '../../components/list-scaffold.js';
 import { PageSection, PageToolbar } from '../../components/page.js';
 import { SearchInput } from '../../components/search-input.js';
-import {
-  type EmptyFilterChip,
-  EmptyState,
-  ErrorState,
-  LoadingState,
-} from '../../components/states.js';
-import { StatusBadge } from '../../components/status-badge.js';
-import { Button } from '../../components/ui/button.js';
+import type { EmptyFilterChip } from '../../components/states.js';
 import {
   Table,
   TableBody,
@@ -29,6 +27,11 @@ const statusOptions = [
   { value: 'ok', label: '成功' },
   { value: 'error', label: '失败' },
 ];
+
+const logStatusMap: Record<'ok' | 'error', StatusMapEntry> = {
+  ok: { label: '成功', tone: 'success' },
+  error: { label: '失败', tone: 'danger' },
+};
 
 export function DataDomainQueryLogs({ dataDomainId }: { dataDomainId: string }) {
   const search = useSearch({ from: '/_shell/data-domains/$dataDomainId' });
@@ -56,6 +59,29 @@ export function DataDomainQueryLogs({ dataDomainId }: { dataDomainId: string }) 
     });
   };
 
+  const activeFilters: EmptyFilterChip[] = [
+    ...(status !== 'all'
+      ? [
+          {
+            key: 'status',
+            label: '状态',
+            value: status === 'ok' ? '成功' : '失败',
+            onRemove: () => updateSearch({ queryStatus: undefined }),
+          },
+        ]
+      : []),
+    ...(settledRun
+      ? [
+          {
+            key: 'run',
+            label: '运行 ID',
+            value: settledRun,
+            onRemove: () => updateSearch({ run: undefined }),
+          },
+        ]
+      : []),
+  ];
+
   return (
     <PageSection title="查询日志" description="每次经连接器执行的查询都会记录摘要、耗时与发起人。">
       <PageToolbar>
@@ -78,60 +104,23 @@ export function DataDomainQueryLogs({ dataDomainId }: { dataDomainId: string }) 
           className="w-64"
         />
       </PageToolbar>
-      {logs.isPending ? <LoadingState rows={3} /> : null}
-      {logs.isError && !logs.data ? (
-        <ErrorState error={logs.error} onRetry={() => void logs.refetch()} />
-      ) : null}
-      {filtered && !logs.isPending && rows.length === 0 ? (
-        <EmptyState
-          variant="filter"
-          scale="section"
-          title="没有符合条件的记录"
-          activeFilters={
-            [
-              ...(status !== 'all'
-                ? [
-                    {
-                      key: 'status',
-                      label: '状态',
-                      value: status === 'ok' ? '成功' : '失败',
-                      onRemove: () => updateSearch({ queryStatus: undefined }),
-                    },
-                  ]
-                : []),
-              ...(settledRun
-                ? [
-                    {
-                      key: 'run',
-                      label: '运行 ID',
-                      value: settledRun,
-                      onRemove: () => updateSearch({ run: undefined }),
-                    },
-                  ]
-                : []),
-            ] satisfies EmptyFilterChip[]
-          }
-          action={
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => updateSearch({ queryStatus: undefined, run: undefined })}
-            >
-              清除筛选
-            </Button>
-          }
-        />
-      ) : null}
-      {!filtered && logs.data && rows.length === 0 ? (
-        <EmptyState
-          variant="stage"
-          scale="section"
-          icon={<ScrollText aria-hidden="true" />}
-          title="等待首次查询记录"
-          description="每次经连接器执行的查询都会自动记录摘要、耗时与发起人。"
-        />
-      ) : null}
-      {rows.length > 0 ? (
+
+      <ListStateBoundary
+        isLoading={logs.isPending}
+        error={!logs.data ? logs.error : undefined}
+        onRetry={() => void logs.refetch()}
+        loadingRows={3}
+        isEmpty={rows.length === 0}
+        isFiltered={filtered}
+        activeFilters={activeFilters}
+        onClearFilters={() => updateSearch({ queryStatus: undefined, run: undefined })}
+        filteredEmpty={{ title: '没有符合条件的记录' }}
+        empty={{
+          icon: <ScrollText aria-hidden="true" />,
+          title: '等待首次查询记录',
+          description: '每次经连接器执行的查询都会自动记录摘要、耗时与发起人。',
+        }}
+      >
         <Table aria-label="查询日志">
           <TableHeader>
             <TableRow>
@@ -166,9 +155,7 @@ export function DataDomainQueryLogs({ dataDomainId }: { dataDomainId: string }) 
                   {log.rowCount ?? '—'}
                 </TableCell>
                 <TableCell>
-                  <StatusBadge tone={log.status === 'ok' ? 'success' : 'danger'}>
-                    {log.status === 'ok' ? '成功' : '失败'}
-                  </StatusBadge>
+                  <MappedStatusBadge value={log.status} map={logStatusMap} />
                 </TableCell>
                 <TableCell className="text-right font-mono text-xs tabular-nums text-muted-foreground">
                   {formatDuration(log.durationMs)}
@@ -185,7 +172,8 @@ export function DataDomainQueryLogs({ dataDomainId }: { dataDomainId: string }) 
             ))}
           </TableBody>
         </Table>
-      ) : null}
+      </ListStateBoundary>
+
       <CursorListFooter
         query={logs}
         errorTitle="下一页加载失败，保留已加载的查询记录"

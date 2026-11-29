@@ -24,17 +24,9 @@ import {
 } from '../../../lib/data-domain-result.js';
 import { JsonBlock } from '../../code-block.js';
 import { type DataColumn, DataTable } from '../../data-table.js';
+import { FormField, SelectInput } from '../../form-fields.js';
 import { type ChartConfig, ChartContainer } from '../../ui/chart.js';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../ui/collapsible.js';
-import { Field, FieldLabel } from '../../ui/field.js';
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../../ui/select.js';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../ui/tabs.js';
 
 const MAX_ROWS = 200;
@@ -53,6 +45,16 @@ const CHART_TYPE_LABELS: Record<ChartType, string> = {
   line: '折线图',
   scatter: '散点图',
 };
+
+const AGGREGATION_OPTIONS = (Object.keys(AGGREGATION_LABELS) as ChartAggregation[]).map((v) => ({
+  value: v,
+  label: AGGREGATION_LABELS[v],
+}));
+
+const CHART_TYPE_OPTIONS = (Object.keys(CHART_TYPE_LABELS) as ChartType[]).map((v) => ({
+  value: v,
+  label: CHART_TYPE_LABELS[v],
+}));
 
 interface ResultRow {
   key: string;
@@ -76,8 +78,8 @@ export function DataDomainResultView({ result }: { result: DataDomainQueryResult
 
   const shown = effectiveRows.slice(0, MAX_ROWS);
   const sliced = effectiveRows.length > MAX_ROWS;
-  const dimensionColumn = dimensionColumns.find((column) => String(column.index) === dimension);
-  const measureColumn = plan.measures.find((column) => String(column.index) === measure);
+  const dimensionColumn = dimensionColumns.find((c) => String(c.index) === dimension);
+  const measureColumn = plan.measures.find((c) => String(c.index) === measure);
   const types = inferColumnTypes(result.columns, effectiveRows);
 
   const columns: DataColumn<ResultRow>[] = result.columns.map((name, index) => ({
@@ -106,15 +108,15 @@ export function DataDomainResultView({ result }: { result: DataDomainQueryResult
   const chartPoints = chartable
     ? aggregateChartData(effectiveRows, dimensionColumn.index, measureColumn.index, aggregation)
     : [];
-  const seriesData = chartPoints.slice(0, MAX_ROWS).map((point, index) => ({
-    position: index,
-    ...point,
-  }));
+  const seriesData = chartPoints
+    .slice(0, MAX_ROWS)
+    .map((point, position) => ({ position, ...point }));
   const hasNullGap = seriesData.some((point) => point.value === null);
   const scatterPoints =
     scatterValid && effectiveType === 'scatter'
       ? scatterChartData(effectiveRows, dimensionColumn.index, measureColumn.index)
       : [];
+  const scatterData = scatterPoints.slice(0, MAX_ROWS);
   const plottedCount = effectiveType === 'scatter' ? scatterPoints.length : chartPoints.length;
   const chartConfig = {
     value: { label: measureColumn?.name ?? '值', color: 'var(--color-chart-runs)' },
@@ -127,25 +129,21 @@ export function DataDomainResultView({ result }: { result: DataDomainQueryResult
     effectiveType === 'scatter'
       ? `散点图，维度 ${dimensionName}，度量 ${measureName}，散点不聚合${truncatedCaption}`
       : `${CHART_TYPE_LABELS[effectiveType]}，维度 ${dimensionName}，度量 ${measureName}，聚合方式 ${AGGREGATION_LABELS[aggregation]}${truncatedCaption}`;
-  const scatterData = scatterPoints.slice(0, MAX_ROWS);
   const chartTableHeaders =
     effectiveType === 'scatter'
       ? [`${dimensionName}(X)`, `${measureName}(Y)`]
       : [dimensionName, `${AGGREGATION_LABELS[aggregation]}(${measureName})`];
   const chartTableRows =
     effectiveType === 'scatter'
-      ? scatterData.map((point, index) => ({
-          key: String(index),
-          label: formatCell(point.x),
-          value: formatCell(point.y),
+      ? scatterData.map((p, i) => ({
+          key: String(i),
+          label: formatCell(p.x),
+          value: formatCell(p.y),
         }))
-      : seriesData.map((point, index) => ({
-          key: String(index),
-          label: point.label,
-          value: formatCell(point.value),
-        }));
+      : seriesData.map((p, i) => ({ key: String(i), label: p.label, value: formatCell(p.value) }));
   const chartRendered =
     effectiveType === 'scatter' ? scatterPoints.length > 0 : chartable && seriesData.length > 0;
+  const chartMargin = { top: 8, right: 8, bottom: 0, left: 8 };
 
   return (
     <div className="flex min-w-0 flex-col gap-2">
@@ -160,7 +158,7 @@ export function DataDomainResultView({ result }: { result: DataDomainQueryResult
           {result.truncated ? '结果已达查询上限，已截断' : null}
         </p>
       ) : null}
-      <Tabs value={view} onValueChange={(value) => setView(value)} className="min-w-0">
+      <Tabs value={view} onValueChange={setView} className="min-w-0">
         <TabsList aria-label="结果视图">
           <TabsTrigger value="table">
             <Table2 aria-hidden="true" />
@@ -187,143 +185,64 @@ export function DataDomainResultView({ result }: { result: DataDomainQueryResult
           ) : hasColumns ? (
             <div className="flex min-w-0 flex-col gap-2">
               <div className="flex flex-wrap items-end gap-3">
-                <Field className="w-44">
-                  <FieldLabel htmlFor={`${fieldId}-dimension`}>维度</FieldLabel>
-                  <Select
+                <FormField label="维度" htmlFor={`${fieldId}-dimension`} className="w-44">
+                  <SelectInput
+                    id={`${fieldId}-dimension`}
+                    aria-label="图表维度"
                     value={dimension}
-                    items={dimensionColumns.map((column) => ({
-                      value: String(column.index),
-                      label: column.name,
+                    onValueChange={setDimension}
+                    options={dimensionColumns.map((c) => ({
+                      value: String(c.index),
+                      label: c.name,
                     }))}
-                    onValueChange={(value) => {
-                      if (value !== null) setDimension(value);
-                    }}
-                  >
-                    <SelectTrigger
-                      id={`${fieldId}-dimension`}
-                      aria-label="图表维度"
-                      className="w-full"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {dimensionColumns.map((column) => (
-                          <SelectItem key={column.index} value={String(column.index)}>
-                            {column.name}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </Field>
-                <Field className="w-44">
-                  <FieldLabel htmlFor={`${fieldId}-measure`}>度量</FieldLabel>
-                  <Select
+                  />
+                </FormField>
+                <FormField label="度量" htmlFor={`${fieldId}-measure`} className="w-44">
+                  <SelectInput
+                    id={`${fieldId}-measure`}
+                    aria-label="图表度量"
                     value={measure}
-                    items={plan.measures.map((column) => ({
-                      value: String(column.index),
-                      label: column.name,
-                    }))}
-                    onValueChange={(value) => {
-                      if (value !== null) setMeasure(value);
-                    }}
-                  >
-                    <SelectTrigger
-                      id={`${fieldId}-measure`}
-                      aria-label="图表度量"
-                      className="w-full"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {plan.measures.map((column) => (
-                          <SelectItem key={column.index} value={String(column.index)}>
-                            {column.name}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </Field>
-                <Field className="w-36">
-                  <FieldLabel htmlFor={`${fieldId}-aggregation`}>聚合方式</FieldLabel>
-                  <Select
-                    value={aggregation}
-                    items={(Object.keys(AGGREGATION_LABELS) as ChartAggregation[]).map((value) => ({
-                      value,
-                      label: AGGREGATION_LABELS[value],
-                    }))}
+                    onValueChange={setMeasure}
+                    options={plan.measures.map((c) => ({ value: String(c.index), label: c.name }))}
+                  />
+                </FormField>
+                <FormField label="聚合方式" htmlFor={`${fieldId}-aggregation`} className="w-36">
+                  <SelectInput
+                    id={`${fieldId}-aggregation`}
+                    aria-label="图表聚合方式"
                     disabled={effectiveType === 'scatter'}
-                    onValueChange={(value) => {
-                      if (value !== null) setAggregation(value as ChartAggregation);
+                    value={effectiveType === 'scatter' ? '__scatter__' : aggregation}
+                    onValueChange={(v) => {
+                      if (v !== '__scatter__') setAggregation(v as ChartAggregation);
                     }}
-                  >
-                    <SelectTrigger
-                      id={`${fieldId}-aggregation`}
-                      aria-label="图表聚合方式"
-                      className="w-full"
-                    >
-                      <SelectValue>
-                        {effectiveType === 'scatter' ? '散点不聚合' : undefined}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {(Object.keys(AGGREGATION_LABELS) as ChartAggregation[]).map((value) => (
-                          <SelectItem key={value} value={value}>
-                            {AGGREGATION_LABELS[value]}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </Field>
-                <Field className="w-32">
-                  <FieldLabel htmlFor={`${fieldId}-type`}>图表类型</FieldLabel>
-                  <Select
+                    options={
+                      effectiveType === 'scatter'
+                        ? [{ value: '__scatter__', label: '散点不聚合' }, ...AGGREGATION_OPTIONS]
+                        : AGGREGATION_OPTIONS
+                    }
+                  />
+                </FormField>
+                <FormField label="图表类型" htmlFor={`${fieldId}-type`} className="w-32">
+                  <SelectInput
+                    id={`${fieldId}-type`}
+                    aria-label="图表类型"
                     value={effectiveType}
-                    items={(Object.keys(CHART_TYPE_LABELS) as ChartType[]).map((value) => ({
-                      value,
-                      label: CHART_TYPE_LABELS[value],
-                    }))}
-                    onValueChange={(value) => {
-                      if (value !== null) setChartTypeChoice(value as ChartType);
-                    }}
-                  >
-                    <SelectTrigger id={`${fieldId}-type`} aria-label="图表类型" className="w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {(Object.keys(CHART_TYPE_LABELS) as ChartType[]).map((value) => (
-                          <SelectItem key={value} value={value}>
-                            {CHART_TYPE_LABELS[value]}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </Field>
+                    onValueChange={(v) => setChartTypeChoice(v as ChartType)}
+                    options={CHART_TYPE_OPTIONS}
+                  />
+                </FormField>
               </div>
-              {effectiveType === 'scatter' ? (
-                <p className="text-xs text-muted-foreground">
-                  X：{dimensionName}，Y：{measureName}。
-                </p>
-              ) : !chartable ? (
-                <p className="text-xs text-muted-foreground">维度和度量不能是同一列。</p>
-              ) : aggregation === 'none' ? (
-                <p className="text-xs text-muted-foreground">不聚合：每行一个数据点。</p>
-              ) : aggregation === 'count' ? (
-                <p className="text-xs text-muted-foreground">
-                  按 {dimensionName} 计数（每个分组的有效数值个数）。
-                </p>
-              ) : (
-                <p className="text-xs text-muted-foreground">
-                  按 {dimensionName} {AGGREGATION_LABELS[aggregation]}。
-                </p>
-              )}
+              <p className="text-xs text-muted-foreground">
+                {effectiveType === 'scatter'
+                  ? `X：${dimensionName}，Y：${measureName}。`
+                  : !chartable
+                    ? '维度和度量不能是同一列。'
+                    : aggregation === 'none'
+                      ? '不聚合：每行一个数据点。'
+                      : aggregation === 'count'
+                        ? `按 ${dimensionName} 计数（每个分组的有效数值个数）。`
+                        : `按 ${dimensionName} ${AGGREGATION_LABELS[aggregation]}。`}
+              </p>
               {scatterFallback ? (
                 <p className="text-xs text-muted-foreground">散点图需要两个不同的数值列。</p>
               ) : null}
@@ -333,10 +252,7 @@ export function DataDomainResultView({ result }: { result: DataDomainQueryResult
                 ) : (
                   <div aria-hidden="true">
                     <ChartContainer config={chartConfig} className="aspect-auto h-64 w-full">
-                      <ScatterChart
-                        accessibilityLayer={false}
-                        margin={{ top: 8, right: 8, bottom: 0, left: 8 }}
-                      >
+                      <ScatterChart accessibilityLayer={false} margin={chartMargin}>
                         <CartesianGrid />
                         <XAxis
                           type="number"
@@ -372,7 +288,7 @@ export function DataDomainResultView({ result }: { result: DataDomainQueryResult
                         <LineChart
                           accessibilityLayer={false}
                           data={seriesData}
-                          margin={{ top: 8, right: 8, bottom: 0, left: 8 }}
+                          margin={chartMargin}
                         >
                           <CartesianGrid vertical={false} />
                           <XAxis
@@ -395,11 +311,7 @@ export function DataDomainResultView({ result }: { result: DataDomainQueryResult
                           />
                         </LineChart>
                       ) : (
-                        <BarChart
-                          accessibilityLayer={false}
-                          data={seriesData}
-                          margin={{ top: 8, right: 8, bottom: 0, left: 8 }}
-                        >
+                        <BarChart accessibilityLayer={false} data={seriesData} margin={chartMargin}>
                           <CartesianGrid vertical={false} />
                           <XAxis
                             dataKey="position"

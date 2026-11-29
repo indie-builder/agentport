@@ -1,4 +1,8 @@
-import { type KnowledgeDocument, knowledgeDocumentStatusSchema } from '@agentport/shared';
+import {
+  type KnowledgeBase,
+  type KnowledgeDocument,
+  knowledgeDocumentStatusSchema,
+} from '@agentport/shared';
 import type {
   KnowledgeContentKind,
   KnowledgeDocumentVersion,
@@ -6,10 +10,13 @@ import type {
   KnowledgeLocator,
   KnowledgeVersionOrigin,
 } from '../../lib/api.js';
-import { cn } from '../../lib/cn.js';
 import { formatTimestamp } from '../../lib/format.js';
+import type { StatusMapEntry } from '../list-scaffold.js';
 
-export { DraftGuardDialogs, useDraftGuard } from '../draft-guard.js';
+export const baseStatusMap: Record<KnowledgeBase['status'], StatusMapEntry> = {
+  active: { label: '启用', tone: 'success' },
+  disabled: { label: '停用', tone: 'outline' },
+};
 
 export const documentStatusLabel = {
   pending: '排队',
@@ -19,13 +26,13 @@ export const documentStatusLabel = {
   disabled: '已停用',
 } as const;
 
-export const documentStatusTone = {
-  pending: 'default',
-  processing: 'default',
-  ready: 'success',
-  failed: 'danger',
-  disabled: 'outline',
-} as const;
+export const documentStatusMap: Record<keyof typeof documentStatusLabel, StatusMapEntry> = {
+  pending: { label: '排队', tone: 'default' },
+  processing: { label: '解析中', tone: 'default' },
+  ready: { label: '可检索', tone: 'success' },
+  failed: { label: '失败', tone: 'danger' },
+  disabled: { label: '已停用', tone: 'outline' },
+};
 
 export const jobStatusLabel = {
   queued: '排队中',
@@ -35,13 +42,13 @@ export const jobStatusLabel = {
   cancelled: '已取消',
 } as const;
 
-export const jobStatusTone = {
-  queued: 'default',
-  running: 'brand',
-  succeeded: 'success',
-  failed: 'danger',
-  cancelled: 'outline',
-} as const;
+export const jobStatusMap: Record<keyof typeof jobStatusLabel, StatusMapEntry> = {
+  queued: { label: '排队中', tone: 'default' },
+  running: { label: '运行中', tone: 'brand' },
+  succeeded: { label: '成功', tone: 'success' },
+  failed: { label: '失败', tone: 'danger' },
+  cancelled: { label: '已取消', tone: 'outline' },
+};
 
 export const jobTypeLabel = {
   ingest: '文档摄取',
@@ -61,12 +68,26 @@ export const sourceStatusLabel = {
   disabled: '已停用',
 } as const;
 
+export const sourceStatusMap: Record<keyof typeof sourceStatusLabel, StatusMapEntry> = {
+  active: { label: '启用', tone: 'success' },
+  paused: { label: '已暂停', tone: 'outline' },
+  auth_error: { label: '凭证失效', tone: 'danger' },
+  disabled: { label: '已停用', tone: 'outline' },
+};
+
 export const pageStatusLabel = {
   draft: '草稿',
   published: '已发布',
   stale: '待刷新',
   failed: '生成失败',
 } as const;
+
+export const pageStatusMap: Record<keyof typeof pageStatusLabel, StatusMapEntry> = {
+  draft: { label: '草稿', tone: 'outline' },
+  published: { label: '已发布', tone: 'success' },
+  stale: { label: '待刷新', tone: 'warn' },
+  failed: { label: '生成失败', tone: 'danger' },
+};
 
 export const contentKindLabel: Record<KnowledgeContentKind, string> = {
   document: '文档',
@@ -181,61 +202,4 @@ export function locatorLabel(locator: KnowledgeLocator | null | undefined): stri
 
 export function scoreKindLabel(scoreKind: 'rrf' | 'rerank' | undefined): string {
   return scoreKind === 'rerank' ? '重排分数' : 'RRF 分数';
-}
-
-function keyedDiffLines(lines: readonly string[], prefix: string) {
-  const counts = new Map<string, number>();
-  return lines.map((line) => {
-    const occurrence = (counts.get(line) ?? 0) + 1;
-    counts.set(line, occurrence);
-    return { key: `${prefix}-${line}-${occurrence}`, line };
-  });
-}
-
-export function LineDiffColumns({
-  addedLines,
-  removedLines,
-  addedLabel = '新增行',
-  removedLabel = '删除行',
-}: {
-  addedLines: readonly string[];
-  removedLines: readonly string[];
-  addedLabel?: string;
-  removedLabel?: string;
-}) {
-  return (
-    <div className="grid min-w-0 gap-3 sm:grid-cols-2">
-      {[
-        {
-          entries: keyedDiffLines(addedLines, 'added'),
-          label: addedLabel,
-          prefix: '+',
-          tone: 'text-success',
-          keyPrefix: 'added',
-        },
-        {
-          entries: keyedDiffLines(removedLines, 'removed'),
-          label: removedLabel,
-          prefix: '−',
-          tone: 'text-danger',
-          keyPrefix: 'removed',
-        },
-      ].map((column) => (
-        <div key={column.keyPrefix} className="flex min-w-0 flex-col gap-1">
-          <span className={cn('text-xs font-medium', column.tone)}>{column.label}</span>
-          {column.entries.length === 0 ? (
-            <span className="text-xs text-muted-foreground">无</span>
-          ) : (
-            <ul className="flex flex-col gap-0.5 font-mono text-2xs">
-              {column.entries.map((entry) => (
-                <li key={entry.key} className={cn('whitespace-pre-wrap break-words', column.tone)}>
-                  {column.prefix} {entry.line}
-                </li>
-              ))}
-            </ul>
-          )}
-        </div>
-      ))}
-    </div>
-  );
 }

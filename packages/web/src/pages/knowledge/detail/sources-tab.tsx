@@ -5,13 +5,10 @@ import { Pencil, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { ConfirmDialog } from '../../../components/confirm-dialog.js';
 import { CursorListFooter } from '../../../components/cursor-list-footer.js';
-import {
-  jobStatusLabel,
-  sourceStatusLabel,
-} from '../../../components/knowledge/knowledge-shared.js';
+import { jobStatusLabel, sourceStatusMap } from '../../../components/knowledge/knowledge-shared.js';
+import { ListStateBoundary, MappedStatusBadge } from '../../../components/list-scaffold.js';
 import { Collapsible, CollapsibleContent } from '../../../components/motion-collapsible.js';
 import { PageToolbar } from '../../../components/page.js';
-import { EmptyState, ErrorState, LoadingState } from '../../../components/states.js';
 import { StatusBadge } from '../../../components/status-badge.js';
 import { Button } from '../../../components/ui/button.js';
 import { Checkbox } from '../../../components/ui/checkbox.js';
@@ -32,7 +29,8 @@ import {
   useTestKnowledgeSource,
 } from '../../../lib/queries.js';
 import { toast, toastError, toastSuccess } from '../../../lib/toast.js';
-import { type KnowledgeCaps, sourceProvider, sourceTargetSummary } from './shared.js';
+import type { KnowledgeCaps } from './shared.js';
+import { getSourceProvider, sourceTargetSummary } from './source-adapters.js';
 import { SourceDialog } from './source-dialog.js';
 import { SourceProbeStatus, SourceRuns } from './source-runs.js';
 
@@ -90,9 +88,7 @@ export function SourcesTab({
     });
     if (gone.length === 0) return;
     for (const entry of gone) settledJobs.current.add(entry.id);
-    setSyncJobs((previous) =>
-      previous.filter((entry) => !gone.some((item) => item.id === entry.id)),
-    );
+    setSyncJobs((prev) => prev.filter((e) => !gone.some((item) => item.id === e.id)));
     toast.warning('同步任务已不存在，可能来源已删除；请刷新来源列表');
   }, [missingSyncJobs, syncJobDetails]);
 
@@ -123,6 +119,8 @@ export function SourcesTab({
     }
   }, [baseId, client, knownSyncJobs, syncJobs]);
 
+  const items = sources.data ?? [];
+
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <PageToolbar>
@@ -131,7 +129,7 @@ export function SourcesTab({
             ? '加载中…'
             : sources.isError
               ? '数量不可用'
-              : `${sources.data?.length ?? 0} 个来源`}
+              : `${items.length} 个来源`}
         </span>
         {caps.sources ? (
           <Button className="ml-auto" onClick={() => setCreating(true)}>
@@ -139,32 +137,32 @@ export function SourcesTab({
           </Button>
         ) : null}
       </PageToolbar>
-      {sources.isPending ? <LoadingState rows={3} /> : null}
-      {sources.isError && !sources.isFetchNextPageError ? (
-        <ErrorState error={sources.error} onRetry={() => void sources.refetch()} />
-      ) : null}
-      <CursorListFooter query={sources} autoDrain label="其余来源" className="justify-start" />
-      {sources.data && sources.data.length === 0 ? (
-        <EmptyState
-          variant="stage"
-          scale="section"
-          specimen="connectors"
-          title="接入外部数据源"
-          description="定时同步外部文档库或站点内容，保持知识库持续更新。"
-          action={
-            caps.sources ? (
-              <Button onClick={() => setCreating(true)}>
-                <Plus data-icon="inline-start" aria-hidden="true" /> 新建来源
-              </Button>
-            ) : undefined
-          }
-          footer={caps.sources ? undefined : '当前账户没有管理外部来源的权限。'}
-        />
-      ) : null}
-      {sources.data && sources.data.length > 0 ? (
+      <ListStateBoundary
+        isLoading={sources.isPending}
+        error={sources.isError && !sources.data ? sources.error : undefined}
+        refreshError={
+          sources.isError && sources.data && !sources.isFetchNextPageError
+            ? sources.error
+            : undefined
+        }
+        onRetry={() => void sources.refetch()}
+        loadingRows={3}
+        isEmpty={items.length === 0}
+        empty={{
+          specimen: 'connectors',
+          title: '接入外部数据源',
+          description: '定时同步外部文档库或站点内容，保持知识库持续更新。',
+          action: caps.sources ? (
+            <Button onClick={() => setCreating(true)}>
+              <Plus data-icon="inline-start" aria-hidden="true" /> 新建来源
+            </Button>
+          ) : undefined,
+          footer: caps.sources ? undefined : '当前账户没有管理外部来源的权限。',
+        }}
+      >
         <ul className="flex flex-col">
-          {sources.data.map((source) => {
-            const provider = sourceProvider(source.type);
+          {items.map((source) => {
+            const provider = getSourceProvider(source.type);
             const ProviderIcon = provider.icon;
             const syncable = source.status === 'active';
             const lastSyncStatus = source.lastSyncStatus
@@ -187,17 +185,7 @@ export function SourcesTab({
                       {source.name}
                     </ButtonPrimitive>
                     <StatusBadge tone="outline">{provider.label}</StatusBadge>
-                    <StatusBadge
-                      tone={
-                        source.status === 'active'
-                          ? 'success'
-                          : source.status === 'auth_error'
-                            ? 'danger'
-                            : 'outline'
-                      }
-                    >
-                      {sourceStatusLabel[source.status]}
-                    </StatusBadge>
+                    <MappedStatusBadge value={source.status} map={sourceStatusMap} />
                     <span className="text-xs text-muted-foreground">
                       上次同步 {lastSyncStatus ? `${lastSyncStatus} · ` : ''}
                       {formatRelative(source.lastSyncAt)}
@@ -212,10 +200,7 @@ export function SourcesTab({
                           onClick={() =>
                             test.mutate(source.id, {
                               onSuccess: (result) => {
-                                setProbeJobs((previous) => ({
-                                  ...previous,
-                                  [source.id]: result.jobId,
-                                }));
+                                setProbeJobs((prev) => ({ ...prev, [source.id]: result.jobId }));
                                 toastSuccess('已提交连接测试，结果见下方');
                               },
                               onError: toastError,
@@ -241,8 +226,8 @@ export function SourcesTab({
                             sync.mutate(source.id, {
                               onSuccess: (result) => {
                                 selectSource(source.id);
-                                setSyncJobs((previous) => [
-                                  ...previous,
+                                setSyncJobs((prev) => [
+                                  ...prev,
                                   { id: result.jobId, sourceId: source.id },
                                 ]);
                                 toastSuccess('已提交同步任务');
@@ -296,7 +281,8 @@ export function SourcesTab({
             );
           })}
         </ul>
-      ) : null}
+      </ListStateBoundary>
+      <CursorListFooter query={sources} autoDrain label="其余来源" className="justify-start" />
       {creating ? <SourceDialog baseId={baseId} onClose={() => setCreating(false)} /> : null}
       {editing ? (
         <SourceDialog baseId={baseId} source={editing} onClose={() => setEditing(null)} />

@@ -26,6 +26,23 @@ const DataDomainResultView = lazy(() =>
   import('./data-domain-result.js').then((module) => ({ default: module.DataDomainResultView })),
 );
 
+export type ToolItem = Extract<ChatItem, { kind: 'tool' }>;
+export const NO_KIDS: ToolItem[] = [];
+
+export function isTool(item: ChatItem): item is ToolItem {
+  return item.kind === 'tool';
+}
+
+export interface ToolRuntimeProps {
+  approvalHosts: ReadonlyMap<string, ApprovalRequest>;
+  pending: string | null;
+  denying?: string | null;
+  onApprove: ((item: ApprovalRequest) => void) | undefined;
+  onDeny?: ((item: ApprovalRequest) => void) | undefined;
+  questionsByToolUseId?: ReadonlyMap<string, PublicRunQuestion> | undefined;
+  liveRunId: string | null;
+}
+
 function toolRunning(item: ToolItem): boolean {
   return item.result === undefined && item.startedAt !== undefined && item.endedAt === undefined;
 }
@@ -64,24 +81,11 @@ export function foldableToolRoots(
 export const TurnTrace = memo(function TurnTrace({
   roots,
   kids,
-  approvalHosts,
-  pending,
-  denying,
-  onApprove,
-  onDeny,
-  questionsByToolUseId,
-  liveRunId,
   live,
-}: {
+  ...runtime
+}: ToolRuntimeProps & {
   roots: ToolItem[];
   kids: ReadonlyMap<string, ToolItem[]>;
-  approvalHosts: ReadonlyMap<string, ApprovalRequest>;
-  pending: string | null;
-  denying?: string | null;
-  onApprove: ((item: ApprovalRequest) => void) | undefined;
-  onDeny?: ((item: ApprovalRequest) => void) | undefined;
-  questionsByToolUseId?: ReadonlyMap<string, PublicRunQuestion> | undefined;
-  liveRunId: string | null;
   live: boolean;
 }) {
   const anyRunning = roots.some(
@@ -89,6 +93,7 @@ export const TurnTrace = memo(function TurnTrace({
   );
   const [open, setOpen] = useState(live || anyRunning);
   useEffect(() => setOpen(live || anyRunning), [live, anyRunning]);
+
   return (
     <Trace>
       <TraceCollapsible open={open} onOpenChange={setOpen}>
@@ -116,13 +121,7 @@ export const TurnTrace = memo(function TurnTrace({
                 key={root.toolUseId}
                 tool={root}
                 kids={kids.get(root.toolUseId) ?? NO_KIDS}
-                approvalHosts={approvalHosts}
-                pending={pending}
-                denying={denying ?? null}
-                onApprove={onApprove}
-                onDeny={onDeny}
-                questionsByToolUseId={questionsByToolUseId}
-                liveRunId={liveRunId}
+                {...runtime}
               />
             ))}
           </div>
@@ -132,81 +131,66 @@ export const TurnTrace = memo(function TurnTrace({
   );
 });
 
-export const ToolGroup = memo(function ToolGroup({
-  tool,
-  kids,
+function ToolEntry({
+  item,
+  nested,
+  childCount,
   approvalHosts,
   pending,
-  denying,
+  denying = null,
   onApprove,
   onDeny,
   questionsByToolUseId,
   liveRunId,
-}: {
-  tool: ToolItem;
-  kids: ToolItem[];
-  approvalHosts: ReadonlyMap<string, ApprovalRequest>;
-  pending: string | null;
-  denying?: string | null;
-  onApprove: ((item: ApprovalRequest) => void) | undefined;
-  onDeny?: ((item: ApprovalRequest) => void) | undefined;
-  questionsByToolUseId?: ReadonlyMap<string, PublicRunQuestion> | undefined;
-  liveRunId: string | null;
-}) {
-  const approval = approvalHosts.get(tool.toolUseId);
-  const question = questionsByToolUseId?.get(tool.toolUseId) ?? tool.question;
+}: ToolRuntimeProps & { item: ToolItem; nested: boolean; childCount: number }) {
+  const approval = approvalHosts.get(item.toolUseId);
+  const question = questionsByToolUseId?.get(item.toolUseId) ?? item.question;
+  return (
+    <div className="flex flex-col gap-1.5">
+      {question ? (
+        <RunQuestionCard
+          key={question.requestId}
+          question={question}
+          live={liveRunId !== null && question.runId === liveRunId}
+        />
+      ) : (
+        <ToolRow item={item} nested={nested} childCount={childCount} />
+      )}
+      {approval && onApprove ? (
+        <ApprovalCard
+          item={approval}
+          pending={pending}
+          denying={denying}
+          onApprove={onApprove}
+          {...(onDeny ? { onDeny } : {})}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+export const ToolGroup = memo(function ToolGroup({
+  tool,
+  kids,
+  ...runtime
+}: ToolRuntimeProps & { tool: ToolItem; kids: ToolItem[] }) {
   return (
     <>
-      <div className="flex flex-col gap-1.5">
-        {question ? (
-          <RunQuestionCard
-            key={question.requestId}
-            question={question}
-            live={liveRunId !== null && question.runId === liveRunId}
-          />
-        ) : (
-          <ToolRow
-            item={tool}
-            nested={tool.parentToolUseId !== undefined}
-            childCount={kids.length}
-          />
-        )}
-        {approval && onApprove ? (
-          <ApprovalCard
-            item={approval}
-            pending={pending}
-            denying={denying ?? null}
-            onApprove={onApprove}
-            {...(onDeny ? { onDeny } : {})}
-          />
-        ) : null}
-      </div>
-      {kids.map((child) => {
-        const childApproval = approvalHosts.get(child.toolUseId);
-        const childQuestion = questionsByToolUseId?.get(child.toolUseId) ?? child.question;
-        return (
-          <div key={`${child.toolUseId}-child`} className="flex flex-col gap-1.5">
-            {childQuestion ? (
-              <RunQuestionCard
-                key={childQuestion.requestId}
-                question={childQuestion}
-                live={liveRunId !== null && childQuestion.runId === liveRunId}
-              />
-            ) : (
-              <ToolRow item={child} nested={true} childCount={0} />
-            )}
-            {childApproval && onApprove ? (
-              <ApprovalCard
-                item={childApproval}
-                pending={pending}
-                denying={denying ?? null}
-                onApprove={onApprove}
-                {...(onDeny ? { onDeny } : {})}
-              />
-            ) : null}
-          </div>
-        );
-      })}
+      <ToolEntry
+        item={tool}
+        nested={tool.parentToolUseId !== undefined}
+        childCount={kids.length}
+        {...runtime}
+      />
+      {kids.map((child) => (
+        <ToolEntry
+          key={`${child.toolUseId}-child`}
+          item={child}
+          nested
+          childCount={0}
+          {...runtime}
+        />
+      ))}
     </>
   );
 });
@@ -232,13 +216,6 @@ export function assignApprovals(
   return hosts;
 }
 
-export type ToolItem = Extract<ChatItem, { kind: 'tool' }>;
-export const NO_KIDS: ToolItem[] = [];
-
-export function isTool(item: ChatItem): item is ToolItem {
-  return item.kind === 'tool';
-}
-
 export function stableTools(items: ChatItem[], previous: ToolItem[]): ToolItem[] {
   const tools = items.filter(isTool);
   if (tools.length !== previous.length) return tools;
@@ -252,16 +229,13 @@ export function buildStructure(tools: ToolItem[]): {
   root: Map<string, string>;
   kids: Map<string, ToolItem[]>;
 } {
-  const toolById = new Map<string, ToolItem>();
-  for (const item of tools) toolById.set(item.toolUseId, item);
+  const toolById = new Map(tools.map((item) => [item.toolUseId, item]));
   const rootOf = (item: ToolItem): string | null => {
     let node = item.parentToolUseId ? toolById.get(item.parentToolUseId) : undefined;
-    let depth = 0;
-    while (node?.parentToolUseId && depth < 8) {
+    for (let depth = 0; node?.parentToolUseId && depth < 8; depth += 1) {
       const up = toolById.get(node.parentToolUseId);
       if (!up) break;
       node = up;
-      depth += 1;
     }
     return node?.toolUseId ?? null;
   };
@@ -284,12 +258,11 @@ const ToolRow = memo(function ToolRow({
   nested,
   childCount,
 }: {
-  item: Extract<ChatItem, { kind: 'tool' }>;
+  item: ToolItem;
   nested: boolean;
   childCount: number;
 }) {
-  const running =
-    item.result === undefined && item.startedAt !== undefined && item.endedAt === undefined;
+  const running = toolRunning(item);
   const missing = !running && item.result === undefined;
   const failed = toolFailed(item.result);
   const cited = knowledgeHitsFromTool(item.name, item.result)?.length ?? 0;
@@ -297,10 +270,7 @@ const ToolRow = memo(function ToolRow({
   const status = running ? '运行中' : missing ? '未收到结果' : failed ? '失败' : '完成';
   const lineStatus = running ? 'running' : missing ? 'pending' : failed ? 'error' : undefined;
   const [open, setOpen] = useState(running);
-
-  useEffect(() => {
-    setOpen(running);
-  }, [running]);
+  useEffect(() => setOpen(running), [running]);
 
   const duration =
     item.startedAt !== undefined && item.endedAt !== undefined

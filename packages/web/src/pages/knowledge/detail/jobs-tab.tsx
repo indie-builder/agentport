@@ -1,18 +1,9 @@
 import type { KnowledgeJob } from '@agentport/shared';
 import { CursorListFooter } from '../../../components/cursor-list-footer.js';
-import {
-  jobStatusLabel,
-  jobStatusTone,
-  jobTypeLabel,
-} from '../../../components/knowledge/knowledge-shared.js';
+import { type DataColumn, DataTable } from '../../../components/data-table.js';
+import { jobStatusMap, jobTypeLabel } from '../../../components/knowledge/knowledge-shared.js';
+import { ListStateBoundary } from '../../../components/list-scaffold.js';
 import { PageNote } from '../../../components/page.js';
-import {
-  type EmptyFilterChip,
-  EmptyState,
-  ErrorState,
-  LoadingState,
-} from '../../../components/states.js';
-import { StatusBadge } from '../../../components/status-badge.js';
 import { Button } from '../../../components/ui/button.js';
 import {
   Progress,
@@ -20,15 +11,7 @@ import {
   ProgressTrack,
   ProgressValue,
 } from '../../../components/ui/progress.js';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '../../../components/ui/table.js';
-import { formatDateTime, formatDuration, formatRelative } from '../../../lib/format.js';
+import { formatDuration } from '../../../lib/format.js';
 import { knowledgeJobErrorText } from '../../../lib/knowledge-errors.js';
 import {
   knowledgeShouldPoll,
@@ -36,6 +19,7 @@ import {
   useKnowledgeJobs,
   useRetryKnowledgeJob,
 } from '../../../lib/queries.js';
+import { col } from '../../../lib/table-columns.js';
 import { toastError, toastSuccess } from '../../../lib/toast.js';
 
 function jobTargetLabel(job: KnowledgeJob): string {
@@ -64,6 +48,116 @@ export function JobsTab({
   const jobs = useKnowledgeJobs(baseId, documentId === undefined ? {} : { documentId });
   const retry = useRetryKnowledgeJob(baseId);
   const cancel = useCancelKnowledgeJob(baseId);
+  const rows = jobs.data ?? [];
+  const busy = retry.isPending || cancel.isPending;
+
+  const columns: DataColumn<KnowledgeJob>[] = [
+    col.text('type', '类型', (job) => jobTypeLabel[job.type], { width: '128px' }),
+    {
+      id: 'target',
+      header: '对象',
+      width: 'minmax(224px,1fr)',
+      sortValue: jobTargetLabel,
+      cell: (job) => {
+        const targetId = job.documentId ?? job.sourceId ?? undefined;
+        const label = jobTargetLabel(job);
+        if (!targetId) {
+          return <span className="block break-words text-sm text-fg">{label}</span>;
+        }
+        return (
+          <Button
+            variant="link"
+            size="none"
+            title={targetId}
+            onClick={() => {
+              if (job.documentId) onOpenDocument(job.documentId);
+              else if (job.sourceId) onOpenSource(job.sourceId);
+            }}
+          >
+            <span className="min-w-0 whitespace-normal text-left break-words">{label}</span>
+          </Button>
+        );
+      },
+    },
+    col.status('status', '状态', (job) => job.status, jobStatusMap, { width: '96px' }),
+    col.text('step', '步骤', (job) => knowledgeJobErrorText(job.error) ?? job.step, {
+      width: 'minmax(240px,1fr)',
+      muted: true,
+    }),
+    {
+      id: 'progress',
+      header: '进度',
+      align: 'end',
+      width: '112px',
+      sortValue: (job) => job.progress,
+      cell: (job) => (
+        <Progress
+          value={job.progress}
+          gap="md"
+          aria-label={`${jobTypeLabel[job.type]} ${jobTargetLabel(job)} 进度`}
+          className="grid-cols-[minmax(0,1fr)_auto]"
+        >
+          <ProgressTrack className="col-span-1">
+            <ProgressIndicator />
+          </ProgressTrack>
+          <ProgressValue>{job.progress}%</ProgressValue>
+        </Progress>
+      ),
+    },
+    col.date('createdAt', '创建', (job) => job.createdAt, { mode: 'relative', width: '128px' }),
+    col.text(
+      'running',
+      '已运行',
+      (job) => {
+        const active = job.status === 'queued' || job.status === 'running';
+        if (!active || !job.startedAt) return null;
+        return `已运行 ${formatDuration(Date.now() - new Date(job.startedAt).getTime())}`;
+      },
+      { width: '128px', muted: true, sortable: false },
+    ),
+    col.actions(
+      (job) => {
+        if (!canExecute) return null;
+        const active = job.status === 'queued' || job.status === 'running';
+        if (active) {
+          return (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={() =>
+                cancel.mutate(job.id, {
+                  onSuccess: () => toastSuccess('已请求取消'),
+                  onError: toastError,
+                })
+              }
+            >
+              取消
+            </Button>
+          );
+        }
+        if (job.status === 'failed' || job.status === 'cancelled') {
+          return (
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={busy}
+              onClick={() =>
+                retry.mutate(job.id, {
+                  onSuccess: () => toastSuccess('已重新提交任务'),
+                  onError: toastError,
+                })
+              }
+            >
+              重试
+            </Button>
+          );
+        }
+        return null;
+      },
+      { width: '112px' },
+    ),
+  ];
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -83,11 +177,11 @@ export function JobsTab({
           : jobs.isError && jobs.data === undefined
             ? '数量不可用'
             : jobs.hasNextPage
-              ? `已加载 ${jobs.data?.length ?? 0} 条处理记录`
-              : `共 ${jobs.data?.length ?? 0} 条处理记录`}
+              ? `已加载 ${rows.length} 条处理记录`
+              : `共 ${rows.length} 条处理记录`}
       </span>
-      {jobs.data?.some((job) => job.status === 'queued' || job.status === 'running') &&
-      !knowledgeShouldPoll(jobs.data) ? (
+      {rows.some((job) => job.status === 'queued' || job.status === 'running') &&
+      !knowledgeShouldPoll(rows) ? (
         <PageNote
           title="已停止自动刷新"
           description="任务已超过其类型的最长执行时间仍未结束，可能已经卡住；刷新查看状态，或取消后重试。"
@@ -98,92 +192,48 @@ export function JobsTab({
           }
         />
       ) : null}
-      {jobs.isPending ? <LoadingState rows={4} /> : null}
-      {jobs.isError && jobs.data === undefined ? (
-        <ErrorState error={jobs.error} onRetry={() => void jobs.refetch()} />
-      ) : null}
-      {jobs.data && jobs.data.length === 0 ? (
-        documentId ? (
-          <EmptyState
-            variant="filter"
-            scale="section"
-            title="该文档还没有处理记录"
-            description="它可能尚未上传成功，或任务已被清理。重新上传文档后会生成新的处理记录。"
-            activeFilters={
-              [
-                {
-                  key: 'document',
-                  label: '文档',
-                  value: documentId,
-                  onRemove: onClearDocument,
-                },
-              ] satisfies EmptyFilterChip[]
-            }
-            action={
+      <ListStateBoundary
+        isLoading={jobs.isPending}
+        error={jobs.data === undefined ? jobs.error : undefined}
+        onRetry={() => void jobs.refetch()}
+        loadingRows={4}
+        isEmpty={jobs.data !== undefined && rows.length === 0}
+        isFiltered={Boolean(documentId)}
+        activeFilters={
+          documentId
+            ? [{ key: 'document', label: '文档', value: documentId, onRemove: onClearDocument }]
+            : undefined
+        }
+        empty={{
+          specimen: 'runs',
+          title: '还没有后台处理任务',
+          description: '上传文档或同步来源后，处理任务会出现在这里。',
+        }}
+        filteredEmpty={{
+          title: '该文档还没有处理记录',
+          description: '它可能尚未上传成功，或任务已被清理。重新上传文档后会生成新的处理记录。',
+          action: (
+            <div className="flex flex-wrap justify-center gap-2">
               <Button variant="outline" size="sm" onClick={onClearDocument}>
                 查看全部处理记录
               </Button>
-            }
-            secondaryAction={
-              canUpload ? (
+              {canUpload ? (
                 <Button variant="outline" size="sm" onClick={onGoDocuments}>
                   重新上传文档
                 </Button>
-              ) : undefined
-            }
-          />
-        ) : (
-          <EmptyState
-            variant="stage"
-            scale="section"
-            specimen="runs"
-            title="还没有后台处理任务"
-            description="上传文档或同步来源后，处理任务会出现在这里。"
-          />
-        )
-      ) : null}
-      {jobs.data && jobs.data.length > 0 ? (
-        <Table aria-label="知识库任务" className="min-w-5xl">
-          <TableHeader>
-            <TableRow>
-              <TableHead className="w-32">类型</TableHead>
-              <TableHead className="min-w-56">对象</TableHead>
-              <TableHead className="w-24">状态</TableHead>
-              <TableHead className="min-w-60">步骤</TableHead>
-              <TableHead className="w-28 text-end">进度</TableHead>
-              <TableHead className="w-32">创建</TableHead>
-              <TableHead className="w-32">已运行</TableHead>
-              <TableHead className="w-28">
-                <span className="sr-only">操作</span>
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {jobs.data.map((job) => (
-              <JobRow
-                key={job.id}
-                job={job}
-                canExecute={canExecute}
-                busy={retry.isPending || cancel.isPending}
-                onOpenDocument={onOpenDocument}
-                onOpenSource={onOpenSource}
-                onRetry={() =>
-                  retry.mutate(job.id, {
-                    onSuccess: () => toastSuccess('已重新提交任务'),
-                    onError: toastError,
-                  })
-                }
-                onCancel={() =>
-                  cancel.mutate(job.id, {
-                    onSuccess: () => toastSuccess('已请求取消'),
-                    onError: toastError,
-                  })
-                }
-              />
-            ))}
-          </TableBody>
-        </Table>
-      ) : null}
+              ) : null}
+            </div>
+          ),
+        }}
+      >
+        <DataTable
+          rows={rows}
+          columns={columns}
+          rowKey={(job) => job.id}
+          label="知识库任务"
+          hideRowCount
+        />
+      </ListStateBoundary>
       <CursorListFooter
         query={jobs}
         label="处理记录"
@@ -191,91 +241,5 @@ export function JobsTab({
         className="justify-start"
       />
     </div>
-  );
-}
-
-function JobRow({
-  job,
-  canExecute,
-  busy,
-  onRetry,
-  onCancel,
-  onOpenDocument,
-  onOpenSource,
-}: {
-  job: KnowledgeJob;
-  canExecute: boolean;
-  busy: boolean;
-  onRetry: () => void;
-  onCancel: () => void;
-  onOpenDocument: (documentId: string) => void;
-  onOpenSource: (sourceId: string) => void;
-}) {
-  const active = job.status === 'queued' || job.status === 'running';
-  const runningMs = job.startedAt ? Date.now() - new Date(job.startedAt).getTime() : null;
-  const reason = knowledgeJobErrorText(job.error);
-  const targetTitle = job.documentId ?? job.sourceId ?? undefined;
-  const openTarget = (): void => {
-    if (job.documentId) onOpenDocument(job.documentId);
-    else if (job.sourceId) onOpenSource(job.sourceId);
-  };
-  return (
-    <TableRow>
-      <TableCell className="text-sm">{jobTypeLabel[job.type]}</TableCell>
-      <TableCell className="whitespace-normal">
-        {targetTitle ? (
-          <Button variant="link" size="none" title={targetTitle} onClick={openTarget}>
-            <span className="min-w-0 whitespace-normal text-left break-words">
-              {jobTargetLabel(job)}
-            </span>
-          </Button>
-        ) : (
-          <span className="block break-words text-sm text-fg" title={targetTitle}>
-            {jobTargetLabel(job)}
-          </span>
-        )}
-      </TableCell>
-      <TableCell>
-        <StatusBadge tone={jobStatusTone[job.status]}>{jobStatusLabel[job.status]}</StatusBadge>
-      </TableCell>
-      <TableCell className="whitespace-normal">
-        <span
-          className="block break-words text-sm text-muted-foreground"
-          title={job.error ?? job.step ?? ''}
-        >
-          {reason ?? job.step ?? '—'}
-        </span>
-      </TableCell>
-      <TableCell className="text-end">
-        <Progress
-          value={job.progress}
-          gap="md"
-          aria-label={`${jobTypeLabel[job.type]} ${jobTargetLabel(job)} 进度`}
-          className="grid-cols-[minmax(0,1fr)_auto]"
-        >
-          <ProgressTrack className="col-span-1">
-            <ProgressIndicator />
-          </ProgressTrack>
-          <ProgressValue>{job.progress}%</ProgressValue>
-        </Progress>
-      </TableCell>
-      <TableCell className="text-xs text-muted-foreground" title={formatDateTime(job.createdAt)}>
-        {formatRelative(job.createdAt)}
-      </TableCell>
-      <TableCell className="text-xs text-muted-foreground">
-        {active && runningMs !== null ? `已运行 ${formatDuration(runningMs)}` : '—'}
-      </TableCell>
-      <TableCell>
-        {!canExecute ? null : active ? (
-          <Button variant="ghost" size="sm" disabled={busy} onClick={onCancel}>
-            取消
-          </Button>
-        ) : job.status === 'failed' || job.status === 'cancelled' ? (
-          <Button variant="ghost" size="sm" disabled={busy} onClick={onRetry}>
-            重试
-          </Button>
-        ) : null}
-      </TableCell>
-    </TableRow>
   );
 }

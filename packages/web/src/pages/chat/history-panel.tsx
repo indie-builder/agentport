@@ -9,7 +9,7 @@ import {
   Search,
 } from 'lucide-react';
 import { useRef, useState } from 'react';
-import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
+import { ListStateBoundary } from '../../components/list-scaffold.js';
 import { Button } from '../../components/ui/button.js';
 import {
   DropdownMenu,
@@ -58,6 +58,7 @@ export function HistoryPanel({
 }) {
   const menuTriggerRef = useRef<HTMLElement | null>(null);
   const [menu] = useState(() => createMenuController<HistoryEntry>());
+
   return (
     <>
       <div className="shrink-0 px-3">
@@ -73,81 +74,84 @@ export function HistoryPanel({
         </Button>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
-        {pending ? <LoadingState rows={4} /> : null}
-        {error ? <ErrorState error={error} onRetry={onRetry} /> : null}
-        {history.length === 0 && !pending && !error ? (
-          <EmptyState
-            variant="idle"
-            scale="panel"
-            icon={<MessageSquare className="size-5" aria-hidden="true" />}
-            title="还没有历史对话"
-            description="发出第一条消息后，会话会自动保存在这里。"
-          />
-        ) : null}
-        <ul className="flex flex-col gap-0.5">
-          {history.map((conversation) => (
-            <li key={conversation.id} className="group relative">
-              <ButtonPrimitive
-                type="button"
-                aria-current={conversation.id === conversationId ? 'true' : undefined}
-                onClick={() => onOpen(conversation.id)}
-                className={cn(
-                  'flex w-full min-w-0 flex-col items-start gap-0 rounded-item px-2.5 py-2 pr-8 text-left text-sm font-normal whitespace-normal outline-none transition-colors duration-150 ease-out-soft focus-visible:ring-2 focus-visible:ring-ring',
-                  conversation.id === conversationId
-                    ? 'bg-selected text-selected-foreground hover:bg-selected hover:text-selected-foreground'
-                    : 'text-muted-foreground hover:bg-hover hover:text-foreground',
-                )}
-              >
-                <span className="block w-full truncate text-sm">{conversation.title}</span>
-                <span className="mt-0.5 block text-xs text-muted-foreground">
-                  {formatRelative(conversation.updatedAt)}
+        <ListStateBoundary
+          isLoading={pending}
+          error={error}
+          onRetry={onRetry}
+          loadingRows={4}
+          isEmpty={history.length === 0}
+          empty={{
+            scale: 'panel',
+            icon: <MessageSquare className="size-5" aria-hidden="true" />,
+            title: '还没有历史对话',
+            description: '发出第一条消息后，会话会自动保存在这里。',
+          }}
+        >
+          <ul className="flex flex-col gap-0.5">
+            {history.map((conversation) => (
+              <li key={conversation.id} className="group relative">
+                <ButtonPrimitive
+                  type="button"
+                  aria-current={conversation.id === conversationId ? 'true' : undefined}
+                  onClick={() => onOpen(conversation.id)}
+                  className={cn(
+                    'flex w-full min-w-0 flex-col items-start gap-0 rounded-item px-2.5 py-2 pr-8 text-left text-sm font-normal whitespace-normal outline-none transition-colors duration-150 ease-out-soft focus-visible:ring-2 focus-visible:ring-ring',
+                    conversation.id === conversationId
+                      ? 'bg-selected text-selected-foreground hover:bg-selected hover:text-selected-foreground'
+                      : 'text-muted-foreground hover:bg-hover hover:text-foreground',
+                  )}
+                >
+                  <span className="block w-full truncate text-sm">{conversation.title}</span>
+                  <span className="mt-0.5 block text-xs text-muted-foreground">
+                    {formatRelative(conversation.updatedAt)}
+                  </span>
+                </ButtonPrimitive>
+                <span className="absolute right-1 top-2.5 inline-flex [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:transition-opacity [@media(hover:hover)_and_(pointer:fine)]:duration-150 ease-out-soft has-focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 has-data-open:opacity-100">
+                  <DropdownMenuTrigger
+                    controller={menu}
+                    payload={conversation}
+                    render={
+                      <Button
+                        variant="ghost"
+                        size="icon-sm"
+                        aria-label={`操作「${conversation.title}」`}
+                        disabled={branching !== null}
+                        onFocus={(e) => {
+                          menuTriggerRef.current = e.currentTarget;
+                        }}
+                        onPointerDown={(e) => {
+                          menuTriggerRef.current = e.currentTarget;
+                        }}
+                        onClick={(e) => {
+                          menuTriggerRef.current = e.currentTarget;
+                        }}
+                      >
+                        {branching === conversation.id ? (
+                          <LoaderCircle className="size-3.5 animate-spin" />
+                        ) : (
+                          <EllipsisVertical className="size-3.5" />
+                        )}
+                      </Button>
+                    }
+                  />
                 </span>
-              </ButtonPrimitive>
-              <span className="absolute right-1 top-2.5 inline-flex [@media(hover:hover)_and_(pointer:fine)]:opacity-0 [@media(hover:hover)_and_(pointer:fine)]:transition-opacity [@media(hover:hover)_and_(pointer:fine)]:duration-150 ease-out-soft has-focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100 has-data-open:opacity-100">
-                <DropdownMenuTrigger
-                  controller={menu}
-                  payload={conversation}
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`操作「${conversation.title}」`}
-                      disabled={branching !== null}
-                      onFocus={(event) => {
-                        menuTriggerRef.current = event.currentTarget;
-                      }}
-                      onPointerDown={(event) => {
-                        menuTriggerRef.current = event.currentTarget;
-                      }}
-                      onClick={(event) => {
-                        menuTriggerRef.current = event.currentTarget;
-                      }}
-                    >
-                      {branching === conversation.id ? (
-                        <LoaderCircle className="size-3.5 animate-spin" />
-                      ) : (
-                        <EllipsisVertical className="size-3.5" />
-                      )}
-                    </Button>
-                  }
-                />
-              </span>
-            </li>
-          ))}
-        </ul>
-        {hasNextPage ? (
-          <div className="flex justify-center px-2 pt-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={loadingMore}
-              aria-busy={loadingMore}
-              onClick={onLoadMore}
-            >
-              {loadingMore ? '加载中…' : '加载更多'}
-            </Button>
-          </div>
-        ) : null}
+              </li>
+            ))}
+          </ul>
+          {hasNextPage ? (
+            <div className="flex justify-center px-2 pt-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={loadingMore}
+                aria-busy={loadingMore}
+                onClick={onLoadMore}
+              >
+                {loadingMore ? '加载中…' : '加载更多'}
+              </Button>
+            </div>
+          ) : null}
+        </ListStateBoundary>
       </div>
       <DropdownMenu controller={menu}>
         <DropdownMenuContent align="end" sideOffset={4} className="w-40">
@@ -158,9 +162,7 @@ export function HistoryPanel({
               <DropdownMenuGroup>
                 <DropdownMenuItem
                   onSelect={() => {
-                    if (menuTriggerRef.current) {
-                      onRename(conversation, menuTriggerRef.current);
-                    }
+                    if (menuTriggerRef.current) onRename(conversation, menuTriggerRef.current);
                   }}
                 >
                   <Pencil /> 重命名

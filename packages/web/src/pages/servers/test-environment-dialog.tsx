@@ -1,19 +1,8 @@
 import type { RuntimeEnvironment, Server } from '@agentport/shared';
 import { useState } from 'react';
-import { DialogShell } from '../../components/dialog-shell.js';
+import { FormDialog, FormField, SelectInput } from '../../components/form-fields.js';
 import { ErrorState } from '../../components/states.js';
-import { Button } from '../../components/ui/button.js';
-import { Dialog } from '../../components/ui/dialog.js';
-import { Field, FieldDescription, FieldGroup, FieldLabel } from '../../components/ui/field.js';
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../../components/ui/select.js';
-import { useDialogClose } from '../../lib/dialog-guard.js';
+import { FieldDescription } from '../../components/ui/field.js';
 import { runtimeEnvironmentOptions } from '../../lib/format.js';
 import type { LastTest } from './shared.js';
 
@@ -54,81 +43,48 @@ export function TestEnvironmentDialog({
       ? lastEnvironmentId
       : 'default';
   const [selectedEnvironmentId, setSelectedEnvironmentId] = useState<string | null>(null);
-  const dialog = useDialogClose(onClose);
   const environmentId = selectedEnvironmentId ?? initialEnvironmentId;
   const environmentsAvailable = !environmentsLoading && environmentsError === null;
 
   return (
-    <Dialog
-      open={dialog.open}
-      onOpenChange={(next) => (next ? undefined : dialog.close())}
-      onOpenChangeComplete={dialog.onOpenChangeComplete}
+    <FormDialog
+      open
+      onClose={onClose}
+      title={`测试 ${server.name}`}
+      size="sm"
+      finalFocus={getReturnFocus}
+      onSubmit={() => onConfirm(environmentId)}
+      submitLabel="开始测试"
+      submitDisabled={!environmentsAvailable}
     >
-      <DialogShell
-        title={`测试 ${server.name}`}
-        finalFocus={getReturnFocus}
-        className="max-w-md sm:max-w-md"
+      <FormField
+        label="运行环境"
+        htmlFor="server-test-environment"
+        description={
+          lastEnvironmentMissing
+            ? '上次使用的环境已不在当前列表中，已预选默认环境；确认后按所选环境测试。'
+            : undefined
+        }
+        descriptionId="server-test-environment-hint"
       >
-        <FieldGroup>
-          <Field>
-            <FieldLabel htmlFor="server-test-environment">运行环境</FieldLabel>
-            {environmentsLoading ? (
-              <FieldDescription role="status">正在加载运行环境…</FieldDescription>
-            ) : environmentsError !== null ? (
-              <ErrorState
-                title="运行环境列表没有加载出来"
-                error={environmentsError}
-                onRetry={onRetryEnvironments}
-              />
-            ) : (
-              <>
-                <Select
-                  value={environmentId}
-                  items={options}
-                  onValueChange={(next) => {
-                    if (next !== null) setSelectedEnvironmentId(next);
-                  }}
-                >
-                  <SelectTrigger
-                    id="server-test-environment"
-                    className="w-full"
-                    aria-describedby={
-                      lastEnvironmentMissing ? 'server-test-environment-hint' : undefined
-                    }
-                  >
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      {options.map((option) => (
-                        <SelectItem key={option.value} value={option.value}>
-                          {option.label}
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-                {lastEnvironmentMissing ? (
-                  <FieldDescription id="server-test-environment-hint">
-                    上次使用的环境已不在当前列表中，已预选默认环境；确认后按所选环境测试。
-                  </FieldDescription>
-                ) : null}
-              </>
-            )}
-          </Field>
-        </FieldGroup>
-        <div className="mt-5 flex justify-end gap-2">
-          <Button variant="outline" onClick={dialog.close}>
-            取消
-          </Button>
-          <Button
-            disabled={!environmentsAvailable}
-            onClick={() => dialog.finish(() => onConfirm(environmentId))}
-          >
-            开始测试
-          </Button>
-        </div>
-      </DialogShell>
-    </Dialog>
+        {environmentsLoading ? (
+          <FieldDescription role="status">正在加载运行环境…</FieldDescription>
+        ) : environmentsError !== null ? (
+          <ErrorState
+            title="运行环境列表没有加载出来"
+            error={environmentsError}
+            onRetry={onRetryEnvironments}
+          />
+        ) : (
+          <SelectInput
+            id="server-test-environment"
+            value={environmentId}
+            onValueChange={setSelectedEnvironmentId}
+            options={options}
+            aria-describedby={lastEnvironmentMissing ? 'server-test-environment-hint' : undefined}
+          />
+        )}
+      </FormField>
+    </FormDialog>
   );
 }

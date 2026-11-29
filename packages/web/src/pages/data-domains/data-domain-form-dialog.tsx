@@ -1,26 +1,16 @@
 import { dataDomainInputSchema, dataDomainQueryApprovalModeSchema } from '@agentport/shared';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useFieldArray } from 'react-hook-form';
 import { z } from 'zod';
-import { ConfirmDialog } from '../../components/confirm-dialog.js';
-import { DialogShell } from '../../components/dialog-shell.js';
-import { RequiredMark } from '../../components/required-mark.js';
+import { FormDialog, FormField } from '../../components/form-fields.js';
 import { Button } from '../../components/ui/button.js';
-import { Dialog } from '../../components/ui/dialog.js';
-import {
-  Field,
-  FieldDescription,
-  FieldError,
-  FieldGroup,
-  FieldLabel,
-} from '../../components/ui/field.js';
+import { FieldDescription, FieldError, FieldGroup } from '../../components/ui/field.js';
 import { Input } from '../../components/ui/input.js';
 import { Textarea } from '../../components/ui/textarea.js';
 import { ToggleGroup, ToggleGroupItem } from '../../components/ui/toggle-group.js';
 import type { DataDomain, DataDomainInput, DataDomainPatch } from '../../lib/api.js';
 import { errorMessage } from '../../lib/api.js';
-import { guardedOpenChange, useDialogClose } from '../../lib/dialog-guard.js';
-import { fieldErrors, useFormBlocker } from '../../lib/form.js';
+import { fieldErrors } from '../../lib/form.js';
 import {
   useCreateDataDomain,
   useTestDataDomainConnection,
@@ -89,7 +79,7 @@ const emptyForm: FormValues = {
 export function DataDomainFormDialog({
   domain,
   canTest,
-  onClose: onClosed,
+  onClose,
   onSaved,
   getReturnFocus,
 }: {
@@ -99,8 +89,6 @@ export function DataDomainFormDialog({
   onSaved: (domain: DataDomain, created: boolean) => void;
   getReturnFocus: () => HTMLElement | null;
 }) {
-  const dialog = useDialogClose(onClosed);
-  const onClose = dialog.close;
   const creating = domain === null;
   const create = useCreateDataDomain();
   const update = useUpdateDataDomain();
@@ -112,20 +100,12 @@ export function DataDomainFormDialog({
   const { register, control, getValues, setValue, reset, watch, handleSubmit, formState } = form;
   const { fields, append, remove } = useFieldArray({ control, name: 'connection' });
   const { errors, isDirty } = formState;
-  const [testResult, setTestResult] = useState<{
-    ok: boolean;
-    error?: string | undefined;
-  } | null>(null);
+  const [testResult, setTestResult] = useState<{ ok: boolean; error?: string | undefined } | null>(
+    null,
+  );
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const [saved, setSaved] = useState(false);
   const busy = pending || test.isPending;
-  const dirty = !saved && isDirty;
-  const blocker = useFormBlocker(dirty, !saved && busy, { ignoreSamePath: true });
-  const blockerRef = useRef(blocker);
-  useEffect(() => {
-    blockerRef.current = blocker;
-  }, [blocker]);
+
   useEffect(() => {
     const subscription = watch((_values, { name }) => {
       if (name === 'datasource' || name?.startsWith('connection')) setTestResult(null);
@@ -135,13 +115,12 @@ export function DataDomainFormDialog({
 
   const runTest = async (): Promise<void> => {
     const values = getValues();
-    const rows = values.connection;
-    const rowIssue = keyValueRowIssues(rows, connectionRowMessages)[0];
+    const rowIssue = keyValueRowIssues(values.connection, connectionRowMessages)[0];
     if (rowIssue) {
       setTestResult({ ok: false, error: rowIssue.message });
       return;
     }
-    const connection = rowsToRecord(rows);
+    const connection = rowsToRecord(values.connection);
     if (Object.keys(connection).length === 0) {
       setTestResult({ ok: false, error: '请先填写连接配置' });
       return;
@@ -174,16 +153,6 @@ export function DataDomainFormDialog({
     }
   };
 
-  const finish = (): void => {
-    blockerRef.current.reset?.();
-    onClose();
-  };
-  const close = (): void => {
-    if (busy) return;
-    if (dirty) setConfirmDiscard(true);
-    else finish();
-  };
-
   const submit = handleSubmit(async (values) => {
     if (busy) return;
     const connection = rowsToRecord(values.connection);
@@ -200,10 +169,8 @@ export function DataDomainFormDialog({
         };
         const updated = await update.mutateAsync({ id: domain.id, patch });
         reset(domainToForm(updated));
-        setSaved(true);
-        blockerRef.current.reset?.();
         toastSuccess('已保存');
-        dialog.finish(() => onSaved(updated, false));
+        onSaved(updated, false);
         return;
       }
       const input: DataDomainInput = {
@@ -216,229 +183,173 @@ export function DataDomainFormDialog({
       };
       const created = await create.mutateAsync(input);
       reset(domainToForm(created));
-      setSaved(true);
-      blockerRef.current.reset?.();
       toastSuccess(`已创建「${created.name}」`);
-      dialog.finish(() => onSaved(created, true));
+      onSaved(created, true);
     } catch (error) {
       setSubmitError(errorMessage(error));
     }
   });
 
-  const keyError = (index: number): string | undefined => errors.connection?.[index]?.key?.message;
-  const valueError = (index: number): string | undefined =>
-    errors.connection?.[index]?.value?.message;
   const connectionError = errors.connection?.root?.message ?? errors.connection?.message;
 
   return (
-    <Dialog
-      open={dialog.open}
-      onOpenChangeComplete={dialog.onOpenChangeComplete}
-      onOpenChange={guardedOpenChange(busy, close)}
+    <FormDialog
+      open
+      onClose={onClose}
+      title={creating ? '新建数据域' : `编辑「${domain?.name ?? ''}」`}
+      formId="data-domain-form"
+      finalFocus={getReturnFocus}
+      isDirty={isDirty}
+      isSubmitting={busy}
+      submitLabel={creating ? '创建' : '保存更改'}
+      submittingLabel="保存中…"
+      submitDisabled={!creating && !isDirty}
+      onSubmit={submit}
+      confirmDiscard={{ closeDraft: '填写的内容会丢失。', draft: '填写的内容会丢失。' }}
     >
-      <DialogShell
-        title={creating ? '新建数据域' : `编辑「${domain?.name ?? ''}」`}
-        finalFocus={getReturnFocus}
-        closeDisabled={busy}
-        footer={
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" disabled={busy} onClick={close}>
-              取消
-            </Button>
-            <Button
-              type="submit"
-              form="data-domain-form"
-              disabled={busy || (!creating && !isDirty)}
-              aria-busy={pending}
-            >
-              {pending ? '保存中…' : creating ? '创建' : '保存更改'}
-            </Button>
-          </div>
-        }
-      >
-        <form
-          id="data-domain-form"
-          className="flex flex-col gap-5"
-          noValidate
-          onSubmit={(event) => {
-            event.preventDefault();
-            void submit();
-          }}
+      <FieldError>{submitError}</FieldError>
+      <FieldGroup>
+        <FormField
+          label="名称"
+          htmlFor="data-domain-name"
+          required
+          disabled={busy}
+          error={errors.name?.message}
+          errorId="data-domain-name-error"
         >
-          <FieldError>{submitError}</FieldError>
-          <FieldGroup>
-            <Field data-disabled={busy} data-invalid={Boolean(errors.name)}>
-              <FieldLabel htmlFor="data-domain-name">
-                名称
-                <RequiredMark />
-              </FieldLabel>
-              <Input
-                id="data-domain-name"
-                {...register('name')}
-                maxLength={64}
-                autoComplete="off"
-                disabled={busy}
-                aria-required="true"
-                aria-invalid={Boolean(errors.name)}
-                aria-describedby={errors.name ? 'data-domain-name-error' : undefined}
-              />
-              <FieldError id="data-domain-name-error">{errors.name?.message}</FieldError>
-            </Field>
-            <Field data-disabled={busy} data-invalid={Boolean(errors.slug)}>
-              <FieldLabel htmlFor="data-domain-slug">
-                标识
-                <RequiredMark />
-              </FieldLabel>
-              <Input
-                id="data-domain-slug"
-                {...register('slug')}
-                maxLength={61}
-                autoComplete="off"
-                placeholder="sales-db"
-                className="font-mono"
-                disabled={busy}
-                aria-required="true"
-                aria-invalid={Boolean(errors.slug)}
-                aria-describedby={errors.slug ? 'data-domain-slug-error' : 'data-domain-slug-hint'}
-              />
-              {errors.slug ? (
-                <FieldError id="data-domain-slug-error">{errors.slug.message}</FieldError>
-              ) : (
-                <FieldDescription id="data-domain-slug-hint">
-                  小写字母、数字、- 和 _。
-                </FieldDescription>
-              )}
-            </Field>
-            <Field data-disabled={busy} data-invalid={Boolean(errors.description)}>
-              <FieldLabel htmlFor="data-domain-description">描述</FieldLabel>
-              <Textarea
-                id="data-domain-description"
-                {...register('description')}
-                rows={3}
-                disabled={busy}
-                aria-invalid={Boolean(errors.description)}
-                aria-describedby={errors.description ? 'data-domain-description-error' : undefined}
-              />
-              <FieldError id="data-domain-description-error">
-                {errors.description?.message}
-              </FieldError>
-            </Field>
-            <Field data-disabled={busy} data-invalid={Boolean(errors.datasource)}>
-              <FieldLabel htmlFor="data-domain-datasource">
-                数据源
-                <RequiredMark />
-              </FieldLabel>
-              <Input
-                id="data-domain-datasource"
-                {...register('datasource')}
-                maxLength={64}
-                autoComplete="off"
-                className="font-mono"
-                disabled={busy}
-                aria-required="true"
-                aria-invalid={Boolean(errors.datasource)}
-                aria-describedby={errors.datasource ? 'data-domain-datasource-error' : undefined}
-              />
-              <FieldError id="data-domain-datasource-error">
-                {errors.datasource?.message}
-              </FieldError>
-            </Field>
-            <Field data-disabled={busy} data-invalid={Boolean(errors.connection)}>
-              <FieldLabel>
-                连接配置
-                {creating ? <RequiredMark /> : null}
-              </FieldLabel>
-              <KeyValueRowEditor
-                rows={fields}
-                prefix="data-domain-connection"
-                keyAriaLabel="配置名"
-                valueAriaLabel="配置值"
-                removeLabel="连接配置"
-                addLabel="添加配置项"
-                rootErrorId="data-domain-connection-error"
-                rootError={connectionError}
-                disabled={busy}
-                secretValue
-                registerKey={(index) => register(`connection.${index}.key` as const)}
-                registerValue={(index) => register(`connection.${index}.value` as const)}
-                keyError={keyError}
-                valueError={valueError}
-                onAppend={() => append({ key: '', value: '' })}
-                onRemove={remove}
-                extraActions={
-                  canTest ? (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={busy}
-                      aria-busy={test.isPending}
-                      onClick={() => void runTest()}
-                    >
-                      {test.isPending ? '测试中…' : '测试连接'}
-                    </Button>
-                  ) : null
-                }
-              />
-              {testResult ? (
-                <p
-                  role="status"
-                  className={testResult.ok ? 'text-sm text-success' : 'text-sm text-danger'}
+          <Input
+            id="data-domain-name"
+            {...register('name')}
+            maxLength={64}
+            autoComplete="off"
+            disabled={busy}
+            aria-required="true"
+            aria-invalid={Boolean(errors.name)}
+            aria-describedby={errors.name ? 'data-domain-name-error' : undefined}
+          />
+        </FormField>
+        <FormField
+          label="标识"
+          htmlFor="data-domain-slug"
+          required
+          disabled={busy}
+          error={errors.slug?.message}
+          description={errors.slug ? undefined : '小写字母、数字、- 和 _。'}
+          descriptionId="data-domain-slug-hint"
+          errorId="data-domain-slug-error"
+        >
+          <Input
+            id="data-domain-slug"
+            {...register('slug')}
+            maxLength={61}
+            autoComplete="off"
+            placeholder="sales-db"
+            className="font-mono"
+            disabled={busy}
+            aria-required="true"
+            aria-invalid={Boolean(errors.slug)}
+            aria-describedby={errors.slug ? 'data-domain-slug-error' : 'data-domain-slug-hint'}
+          />
+        </FormField>
+        <FormField
+          label="描述"
+          htmlFor="data-domain-description"
+          disabled={busy}
+          error={errors.description?.message}
+          errorId="data-domain-description-error"
+        >
+          <Textarea
+            id="data-domain-description"
+            {...register('description')}
+            rows={3}
+            disabled={busy}
+            aria-invalid={Boolean(errors.description)}
+            aria-describedby={errors.description ? 'data-domain-description-error' : undefined}
+          />
+        </FormField>
+        <FormField
+          label="数据源"
+          htmlFor="data-domain-datasource"
+          required
+          disabled={busy}
+          error={errors.datasource?.message}
+          errorId="data-domain-datasource-error"
+        >
+          <Input
+            id="data-domain-datasource"
+            {...register('datasource')}
+            maxLength={64}
+            autoComplete="off"
+            className="font-mono"
+            disabled={busy}
+            aria-required="true"
+            aria-invalid={Boolean(errors.datasource)}
+            aria-describedby={errors.datasource ? 'data-domain-datasource-error' : undefined}
+          />
+        </FormField>
+        <FormField label="连接配置" required={creating} disabled={busy}>
+          <KeyValueRowEditor
+            rows={fields}
+            prefix="data-domain-connection"
+            keyAriaLabel="配置名"
+            valueAriaLabel="配置值"
+            removeLabel="连接配置"
+            addLabel="添加配置项"
+            rootErrorId="data-domain-connection-error"
+            rootError={connectionError}
+            disabled={busy}
+            secretValue
+            registerKey={(index) => register(`connection.${index}.key` as const)}
+            registerValue={(index) => register(`connection.${index}.value` as const)}
+            keyError={(index) => errors.connection?.[index]?.key?.message}
+            valueError={(index) => errors.connection?.[index]?.value?.message}
+            onAppend={() => append({ key: '', value: '' })}
+            onRemove={remove}
+            extraActions={
+              canTest ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={busy}
+                  aria-busy={test.isPending}
+                  onClick={() => void runTest()}
                 >
-                  {testResult.ok ? '连接成功' : `连接失败：${testResult.error ?? '未知错误'}`}
-                </p>
-              ) : null}
-              {domain ? (
-                <FieldDescription>连接配置不回显；留空则保留现有配置。</FieldDescription>
-              ) : null}
-            </Field>
-            <Field data-disabled={busy}>
-              <FieldLabel>查询审批</FieldLabel>
-              <ToggleGroup
-                disabled={busy}
-                aria-label="查询审批模式"
-                variant="outline"
-                value={[watch('queryApprovalMode')]}
-                onValueChange={(values) => {
-                  const next = values[0];
-                  if (next === 'off' || next === 'all') {
-                    setValue('queryApprovalMode', next, { shouldDirty: true });
-                  }
-                }}
-              >
-                <ToggleGroupItem value="off">关闭</ToggleGroupItem>
-                <ToggleGroupItem value="all">每次查询需审批</ToggleGroupItem>
-              </ToggleGroup>
-            </Field>
-          </FieldGroup>
-        </form>
-        <ConfirmDialog
-          open={confirmDiscard}
-          onClose={() => setConfirmDiscard(false)}
-          title="放弃未保存的更改？"
-          description="关闭后填写的内容会丢失。"
-          confirmLabel="放弃并关闭"
-          confirmDisabled={busy}
-          onConfirm={async () => {
-            if (!busy) finish();
-          }}
-        />
-        <ConfirmDialog
-          open={blocker.status === 'blocked'}
-          onClose={() => blocker.reset?.()}
-          title="放弃未保存的更改？"
-          description={
-            pending
-              ? '正在保存，请等待请求完成。'
-              : test.isPending
-                ? '正在测试连接，请等待请求完成。'
-                : '离开后填写的内容会丢失。'
-          }
-          confirmLabel="放弃并离开"
-          confirmDisabled={busy}
-          onConfirm={async () => blocker.proceed()}
-        />
-      </DialogShell>
-    </Dialog>
+                  {test.isPending ? '测试中…' : '测试连接'}
+                </Button>
+              ) : null
+            }
+          />
+          {testResult ? (
+            <p
+              role="status"
+              className={testResult.ok ? 'text-sm text-success' : 'text-sm text-danger'}
+            >
+              {testResult.ok ? '连接成功' : `连接失败：${testResult.error ?? '未知错误'}`}
+            </p>
+          ) : null}
+          {domain ? (
+            <FieldDescription>连接配置不回显；留空则保留现有配置。</FieldDescription>
+          ) : null}
+        </FormField>
+        <FormField label="查询审批" disabled={busy}>
+          <ToggleGroup
+            disabled={busy}
+            aria-label="查询审批模式"
+            variant="outline"
+            value={[watch('queryApprovalMode')]}
+            onValueChange={(values) => {
+              const next = values[0];
+              if (next === 'off' || next === 'all') {
+                setValue('queryApprovalMode', next, { shouldDirty: true });
+              }
+            }}
+          >
+            <ToggleGroupItem value="off">关闭</ToggleGroupItem>
+            <ToggleGroupItem value="all">每次查询需审批</ToggleGroupItem>
+          </ToggleGroup>
+        </FormField>
+      </FieldGroup>
+    </FormDialog>
   );
 }

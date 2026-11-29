@@ -5,7 +5,6 @@ import { useEffect, useRef, useState } from 'react';
 import { can } from '../../lib/access.js';
 import { useDialogClose } from '../../lib/dialog-guard.js';
 import { useFormBlocker } from '../../lib/form.js';
-import { formatCost, runStatusLabel, runStatusVariant, shortId } from '../../lib/format.js';
 import {
   agentsQuery,
   memoryVersionsQuery,
@@ -13,33 +12,24 @@ import {
   useMemoryReview,
   useMemoryReviews,
 } from '../../lib/queries.js';
+import { CursorListFooter } from '../cursor-list-footer.js';
 import { DialogShell } from '../dialog-shell.js';
 import { FilterPopover } from '../filter-popover.js';
 import { FilterSelect } from '../filter-select.js';
+import { ListStateBoundary } from '../list-scaffold.js';
 import { PageBody, PageHeader, PageToolbar, PageTopbar } from '../page.js';
-import { type EmptyFilterChip, EmptyState, ErrorState, LoadingState } from '../states.js';
-import { StatusBadge } from '../status-badge.js';
+import { type EmptyFilterChip, ErrorState, LoadingState } from '../states.js';
 import { Button } from '../ui/button.js';
-import {
-  Card,
-  CardAction,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from '../ui/card.js';
 import { Dialog } from '../ui/dialog.js';
 import { type ListView, ViewToggle } from '../view-toggle.js';
 import { CreateMemoryReviewDialog } from './review/create-memory-review-dialog.js';
 import { MemoryReviewDetail } from './review/memory-review-detail.js';
+import { MemoryReviewList } from './review/memory-review-list.js';
 import {
-  decisionDisplay,
   type MemoryReviewView,
   reviewViewOf,
   reviewViewOptions,
   reviewViewPriority,
-  targetDisplay,
 } from './review/review-shared.js';
 
 export type { MemoryReviewView } from './review/review-shared.js';
@@ -85,14 +75,11 @@ export function MemoryReviews({
   const canWriteAgentMemory = can(me.data, 'agents.memory.write');
   const canReadAgentRules = can(me.data, 'agents.rules.read');
   const canWriteAgentRules = can(me.data, 'agents.rules.write');
-  const targetReadable = (target: MemoryReviewTarget): boolean =>
-    target.kind === 'personal' ||
-    (target.kind === 'agent_memory' ? canReadAgentMemory : canReadAgentRules);
-  const targetWritable = (target: MemoryReviewTarget): boolean =>
-    target.kind === 'personal' ||
-    (target.kind === 'agent_memory' ? canWriteAgentMemory : canWriteAgentRules);
-  const canUseAgentMemoryTarget = canReadAgentMemory && canWriteAgentMemory;
-  const canUseAgentRuleTarget = canReadAgentRules && canWriteAgentRules;
+  const targetReadable = (t: MemoryReviewTarget) =>
+    t.kind === 'personal' || (t.kind === 'agent_memory' ? canReadAgentMemory : canReadAgentRules);
+  const targetWritable = (t: MemoryReviewTarget) =>
+    t.kind === 'personal' || (t.kind === 'agent_memory' ? canWriteAgentMemory : canWriteAgentRules);
+
   const createSeedRef = useRef<MemoryReview | null>(null);
   const detailDialog = useDialogClose(() => onRunChange(null), runId !== null);
   const [detailPending, setDetailPending] = useState(false);
@@ -109,6 +96,7 @@ export function MemoryReviews({
     },
     [],
   );
+
   const createTrigger = useRef<HTMLButtonElement>(null);
   const detailTrigger = useRef<HTMLElement | null>(null);
   const items = reviews.data?.pages.flatMap((page) => page.items) ?? [];
@@ -119,54 +107,61 @@ export function MemoryReviews({
   const creating = canCreate && createRequested && agents.data !== undefined;
   const agentOptions = [
     { value: '', label: '全部专家' },
-    ...(agents.data?.items ?? []).map((agent) => ({ value: agent.id, label: agent.name })),
+    ...(agents.data?.items ?? []).map((a) => ({ value: a.id, label: a.name })),
   ];
 
   const visibleItems = items
     .filter((item) => stage === null || reviewViewOf(item) === stage)
     .slice()
-    .sort(
-      (left, right) =>
-        reviewViewPriority[reviewViewOf(left)] - reviewViewPriority[reviewViewOf(right)],
-    );
+    .sort((a, b) => reviewViewPriority[reviewViewOf(a)] - reviewViewPriority[reviewViewOf(b)]);
 
   const appliedTargets = [
     ...new Map(
       [...items, ...(detail ? [detail] : [])]
-        .filter((item) => item.decision === 'applied' && item.appliedChangeId !== null)
-        .map((item) => [JSON.stringify(item.target), item.target]),
+        .filter((i) => i.decision === 'applied' && i.appliedChangeId !== null)
+        .map((i) => [JSON.stringify(i.target), i.target]),
     ).values(),
   ];
   const versionQueries = useQueries({
     queries: appliedTargets.map((target) => memoryVersionsQuery(target, targetReadable(target))),
   });
   const reversedChangeIds = new Set(
-    versionQueries.flatMap((query) =>
-      (query.data?.items ?? []).flatMap((change) =>
-        change.reversesChangeId === null ? [] : [change.reversesChangeId],
+    versionQueries.flatMap((q) =>
+      (q.data?.items ?? []).flatMap((c) =>
+        c.reversesChangeId === null ? [] : [c.reversesChangeId],
       ),
     ),
   );
-  const rolledBack = (review: MemoryReview): boolean =>
-    review.appliedChangeId !== null && reversedChangeIds.has(review.appliedChangeId);
+  const rolledBack = (r: MemoryReview) =>
+    r.appliedChangeId !== null && reversedChangeIds.has(r.appliedChangeId);
 
-  const openCreate = (seed: MemoryReview | null = null): void => {
+  const openCreate = (seed: MemoryReview | null = null) => {
     createSeedRef.current = seed;
     onCreateRequestedChange(true);
   };
 
-  const closeCreate = (): void => {
-    createSeedRef.current = null;
-    onCreateRequestedChange(false);
-  };
-  const createSeed = createSeedRef.current;
-
-  const openDetail = (review: MemoryReview, trigger: HTMLElement): void => {
-    detailTrigger.current = trigger;
-    onRunChange(review.runId);
-  };
-
-  const activeFilterCount = (canReadAgents && agentId ? 1 : 0) + (stage ? 1 : 0);
+  const activeFilters: EmptyFilterChip[] = [
+    ...(agentId
+      ? [
+          {
+            key: 'agent',
+            label: '专家',
+            value: agents.data?.items.find((a) => a.id === agentId)?.name ?? agentId,
+            onRemove: () => onAgentChange(null),
+          },
+        ]
+      : []),
+    ...(stage
+      ? [
+          {
+            key: 'stage',
+            label: '状态',
+            value: reviewViewOptions.find((o) => o.value === stage)?.label ?? stage,
+            onRemove: () => onStageChange(null),
+          },
+        ]
+      : []),
+  ];
 
   return (
     <>
@@ -202,7 +197,7 @@ export function MemoryReviews({
           }
         />
         <PageToolbar>
-          <FilterPopover activeCount={activeFilterCount}>
+          <FilterPopover activeCount={(canReadAgents && agentId ? 1 : 0) + (stage ? 1 : 0)}>
             {canReadAgents ? (
               <FilterSelect
                 value={agentId ?? ''}
@@ -239,241 +234,72 @@ export function MemoryReviews({
         {agents.isError ? (
           <ErrorState error={agents.error} onRetry={() => void agents.refetch()} />
         ) : null}
-
-        {reviews.isPending ? (
-          <LoadingState rows={4} layout={view === 'cards' ? 'cards' : 'rows'} />
-        ) : null}
-        {reviews.isError ? (
-          <ErrorState error={reviews.error} onRetry={() => void reviews.refetch()} />
-        ) : null}
-        {reviews.data ? (
-          items.length === 0 && !agentId && !stage ? (
-            <EmptyState
-              variant="stage"
-              scale="page"
-              specimen="memory"
-              title="从历史对话中提炼记忆"
-              description="自动梳理近期对话里的关键信息，生成可审阅、可采纳的记忆提案。"
-              action={
-                canCreate ? (
-                  <Button
-                    onClick={() => openCreate()}
-                    disabled={agents.isPending || agents.isError}
-                  >
-                    <Plus data-icon="inline-start" aria-hidden="true" />
-                    生成记忆提案
-                  </Button>
-                ) : undefined
-              }
-            />
-          ) : visibleItems.length === 0 ? (
-            <EmptyState
-              variant="filter"
-              scale="section"
-              title="当前筛选下没有记忆提案"
-              description="仅筛选当前已加载的记录。"
-              activeFilters={
-                [
-                  ...(agentId
-                    ? [
-                        {
-                          key: 'agent',
-                          label: '专家',
-                          value:
-                            agents.data?.items.find((agent) => agent.id === agentId)?.name ??
-                            agentId,
-                          onRemove: () => onAgentChange(null),
-                        },
-                      ]
-                    : []),
-                  ...(stage
-                    ? [
-                        {
-                          key: 'stage',
-                          label: '状态',
-                          value:
-                            reviewViewOptions.find((option) => option.value === stage)?.label ??
-                            stage,
-                          onRemove: () => onStageChange(null),
-                        },
-                      ]
-                    : []),
-                ] satisfies EmptyFilterChip[]
-              }
-              action={
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => {
-                    onAgentChange(null);
-                    onStageChange(null);
-                  }}
-                >
-                  查看全部
-                </Button>
-              }
-            />
-          ) : view === 'cards' ? (
-            <ul
-              aria-label="记忆提案列表"
-              className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 p-0 pt-2"
-            >
-              {visibleItems.map((review) => {
-                const target = targetDisplay(review.target, agents.data?.items);
-                const status = decisionDisplay(review, rolledBack(review));
-                const accessibleTarget = target.detail
-                  ? `${target.label}（${target.detail}）`
-                  : target.label;
-                const summary =
-                  review.proposal?.summary ??
-                  review.sources
-                    .map((source) => source.title)
-                    .filter(Boolean)
-                    .join('、');
-                return (
-                  <li key={review.runId} className="min-w-0">
-                    <Card size="sm" className="h-full min-w-0">
-                      <CardHeader>
-                        <CardTitle className="min-w-0">
-                          <h2 className="break-words" title={target.detail ?? target.label}>
-                            {target.detail ?? target.label}
-                          </h2>
-                        </CardTitle>
-                        {target.detail ? (
-                          <CardDescription className="min-w-0 text-xs">
-                            {target.label}
-                          </CardDescription>
-                        ) : null}
-                        <CardAction>
-                          {status ? (
-                            <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
-                          ) : null}
-                        </CardAction>
-                      </CardHeader>
-                      <CardContent className="flex flex-1 flex-col gap-3">
-                        {review.proposal ? (
-                          <p className="line-clamp-2 max-w-[75ch] text-sm text-muted-foreground">
-                            {review.proposal.summary}
-                          </p>
-                        ) : null}
-                        <dl className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-4 gap-y-1.5 text-xs">
-                          <dt className="text-muted-foreground">运行状态</dt>
-                          <dd className="justify-self-end">
-                            <StatusBadge tone={runStatusVariant[review.status]}>
-                              {runStatusLabel[review.status]}
-                            </StatusBadge>
-                          </dd>
-                          {review.costUsd ? (
-                            <>
-                              <dt className="text-muted-foreground">成本</dt>
-                              <dd className="text-right font-mono text-muted-foreground">
-                                {formatCost(review.costUsd)}
-                              </dd>
-                            </>
-                          ) : null}
-                        </dl>
-                      </CardContent>
-                      <CardFooter className="justify-end">
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          aria-label={`查看${accessibleTarget}提案：${summary || '提案'}（${shortId(review.runId)}）`}
-                          onClick={(event) => openDetail(review, event.currentTarget)}
-                        >
-                          查看
-                        </Button>
-                      </CardFooter>
-                    </Card>
-                  </li>
-                );
-              })}
-            </ul>
-          ) : (
-            <ul className="divide-y border-y">
-              {visibleItems.map((review) => {
-                const target = targetDisplay(review.target, agents.data?.items);
-                const status = decisionDisplay(review, rolledBack(review));
-                const accessibleTarget = target.detail
-                  ? `${target.label}（${target.detail}）`
-                  : target.label;
-                const summary =
-                  review.proposal?.summary ??
-                  review.sources
-                    .map((source) => source.title)
-                    .filter(Boolean)
-                    .join('、');
-                return (
-                  <li key={review.runId}>
-                    <div className="flex min-h-14 items-center gap-3 py-2">
-                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <div className="flex min-w-0 flex-wrap items-center gap-2">
-                          <span className="min-w-0 break-words text-base font-medium text-fg">
-                            {target.detail ?? target.label}
-                          </span>
-                          {target.detail ? (
-                            <span className="shrink-0 text-xs text-muted-foreground">
-                              {target.label}
-                            </span>
-                          ) : null}
-                          {status ? (
-                            <StatusBadge tone={status.tone}>{status.label}</StatusBadge>
-                          ) : null}
-                        </div>
-                        {review.proposal ? (
-                          <p className="line-clamp-2 max-w-[75ch] text-sm text-muted-foreground">
-                            {review.proposal.summary}
-                          </p>
-                        ) : null}
-                      </div>
-                      <div className="flex shrink-0 items-center gap-3">
-                        <StatusBadge tone={runStatusVariant[review.status]}>
-                          {runStatusLabel[review.status]}
-                        </StatusBadge>
-                        {review.costUsd ? (
-                          <span className="font-mono text-xs text-muted-foreground">
-                            {formatCost(review.costUsd)}
-                          </span>
-                        ) : null}
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          aria-label={`查看${accessibleTarget}提案：${summary || '提案'}（${shortId(review.runId)}）`}
-                          onClick={(event) => openDetail(review, event.currentTarget)}
-                        >
-                          查看
-                        </Button>
-                      </div>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )
-        ) : null}
-        {reviews.hasNextPage ? (
-          <Button
-            variant="outline"
-            size="sm"
-            className="self-start"
-            onClick={() => void reviews.fetchNextPage()}
-            disabled={reviews.isFetchingNextPage}
-          >
-            {reviews.isFetchingNextPage ? '加载中…' : '加载更多'}
-          </Button>
-        ) : null}
+        <ListStateBoundary
+          isLoading={reviews.isPending}
+          loadingLayout={view === 'cards' ? 'cards' : 'rows'}
+          error={reviews.data === undefined ? reviews.error : undefined}
+          refreshError={reviews.data !== undefined && reviews.isError ? reviews.error : undefined}
+          onRetry={() => void reviews.refetch()}
+          isEmpty={visibleItems.length === 0}
+          isFiltered={Boolean(agentId || stage)}
+          activeFilters={activeFilters}
+          empty={{
+            scale: 'page',
+            specimen: 'memory',
+            title: '从历史对话中提炼记忆',
+            description: '自动梳理近期对话里的关键信息，生成可审阅、可采纳的记忆提案。',
+            action: canCreate ? (
+              <Button onClick={() => openCreate()} disabled={agents.isPending || agents.isError}>
+                <Plus data-icon="inline-start" aria-hidden="true" />
+                生成记忆提案
+              </Button>
+            ) : undefined,
+          }}
+          filteredEmpty={{
+            title: '当前筛选下没有记忆提案',
+            description: '仅筛选当前已加载的记录。',
+            action: (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  onAgentChange(null);
+                  onStageChange(null);
+                }}
+              >
+                查看全部
+              </Button>
+            ),
+          }}
+        >
+          <MemoryReviewList
+            items={visibleItems}
+            agents={agents.data?.items}
+            view={view}
+            rolledBack={rolledBack}
+            onOpenDetail={(review, trigger) => {
+              detailTrigger.current = trigger;
+              onRunChange(review.runId);
+            }}
+          />
+        </ListStateBoundary>
+        <CursorListFooter query={reviews} className="justify-start" />
       </PageBody>
 
       {creating ? (
         <CreateMemoryReviewDialog
           agents={agents.data?.items ?? []}
           defaultAgentId={agentId}
-          seed={createSeed}
+          seed={createSeedRef.current}
           canUseAgents={canUseAgents}
-          canUseAgentMemoryTarget={canUseAgentMemoryTarget}
-          canUseAgentRuleTarget={canUseAgentRuleTarget}
+          canUseAgentMemoryTarget={canReadAgentMemory && canWriteAgentMemory}
+          canUseAgentRuleTarget={canReadAgentRules && canWriteAgentRules}
           canReadAgentMemory={canReadAgentMemory}
           canReadAgentRules={canReadAgentRules}
-          onClose={closeCreate}
+          onClose={() => {
+            createSeedRef.current = null;
+            onCreateRequestedChange(false);
+          }}
           finalFocus={() => createTrigger.current}
         />
       ) : null}

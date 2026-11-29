@@ -2,10 +2,9 @@ import { conversationRenameSchema } from '@agentport/shared';
 import { type ComponentProps, type FormEvent, useState } from 'react';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { DialogShell } from '../../components/dialog-shell.js';
-import { RequiredMark } from '../../components/required-mark.js';
+import { FormField } from '../../components/form-fields.js';
 import { Button } from '../../components/ui/button.js';
 import { Dialog } from '../../components/ui/dialog.js';
-import { Field, FieldError, FieldLabel } from '../../components/ui/field.js';
 import { Input } from '../../components/ui/input.js';
 import { useDialogClose } from '../../lib/dialog-guard.js';
 import { fieldErrors, useFormBlocker } from '../../lib/form.js';
@@ -43,7 +42,6 @@ export function RenameDialog({
   finalFocus: ComponentProps<typeof DialogShell>['finalFocus'];
 }) {
   const dialog = useDialogClose(onClosed);
-  const onClose = dialog.close;
   const [confirmDiscard, setConfirmDiscard] = useState(false);
   const parsed = conversationRenameSchema.safeParse({ title });
   const error = parsed.success
@@ -52,11 +50,8 @@ export function RenameDialog({
   const saveDisabled = !parsed.success || !dirty || pending;
   const close = (): void => {
     if (pending) return;
-    if (dirty) {
-      setConfirmDiscard(true);
-      return;
-    }
-    onClose();
+    if (dirty) setConfirmDiscard(true);
+    else dialog.close();
   };
 
   const submit = (event: FormEvent): void => {
@@ -69,8 +64,6 @@ export function RenameDialog({
   };
 
   const leaving = blocker.status === 'blocked';
-  const discardOpen = confirmDiscard || leaving;
-
   return (
     <Dialog
       open={dialog.open}
@@ -81,10 +74,7 @@ export function RenameDialog({
     >
       <DialogShell title="重命名会话" closeDisabled={pending} finalFocus={finalFocus}>
         <form noValidate onSubmit={submit} className="flex flex-col gap-4">
-          <Field className="gap-1.5" data-invalid={Boolean(error)}>
-            <FieldLabel htmlFor="conversation-title">
-              标题 <RequiredMark />
-            </FieldLabel>
+          <FormField label="标题" htmlFor="conversation-title" required error={error}>
             <Input
               id="conversation-title"
               value={title}
@@ -94,8 +84,7 @@ export function RenameDialog({
               aria-describedby={error ? 'conversation-title-error' : undefined}
               onChange={(event) => onTitleChange(event.target.value)}
             />
-            <FieldError id="conversation-title-error">{error}</FieldError>
-          </Field>
+          </FormField>
           <div className="flex justify-end gap-2">
             <Button variant="outline" onClick={close} disabled={pending}>
               取消
@@ -106,7 +95,7 @@ export function RenameDialog({
           </div>
         </form>
         <ConfirmDialog
-          open={discardOpen}
+          open={confirmDiscard || leaving}
           onClose={() => {
             if (leaving) blocker.reset?.();
             setConfirmDiscard(false);
@@ -128,7 +117,9 @@ export function RenameDialog({
                 onClosed();
                 blocker.proceed();
               });
-            } else onClose();
+            } else {
+              dialog.close();
+            }
           }}
         />
       </DialogShell>

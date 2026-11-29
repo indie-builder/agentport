@@ -6,7 +6,7 @@ import { openEventStream, runOutcomeNotice } from './chat/stream-runtime.js';
 import { applyEvent, type ChatItem } from './chat-state.js';
 import { channelKeys, useChannelMessages, useChannelRuns } from './queries.js';
 
-interface ChannelRunStream {
+export interface ChannelRunStream {
   runId: string;
   agentId: string;
   initiatedBy: string | null;

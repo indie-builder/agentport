@@ -6,15 +6,9 @@ import { errorMessage } from '../../lib/api.js';
 import { downloadJson } from '../../lib/browser-files.js';
 import { useEvaluateKnowledgeRetrieval } from '../../lib/queries.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
+import { FormField, NumberField } from '../form-fields.js';
 import { Button } from '../ui/button.js';
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '../ui/field.js';
-import {
-  NumberInput,
-  NumberInputControl,
-  NumberInputDecrement,
-  NumberInputGroup,
-  NumberInputIncrement,
-} from '../ui/number-input.js';
+import { FieldError, FieldGroup } from '../ui/field.js';
 import { Switch } from '../ui/switch.js';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ui/table.js';
 import { Textarea } from '../ui/textarea.js';
@@ -62,10 +56,7 @@ const evaluationFormSchema = z.object({
     .string()
     .superRefine((raw, ctx) => {
       if (!chunkIdsSchema.safeParse(parseChunkIds(raw)).success) {
-        ctx.addIssue({
-          code: 'custom',
-          message: '最多填写 100 个分块 ID',
-        });
+        ctx.addIssue({ code: 'custom', message: '最多填写 100 个分块 ID' });
       }
     })
     .transform((raw) => chunkIdsSchema.parse(parseChunkIds(raw))),
@@ -91,13 +82,7 @@ export function KnowledgeEvaluations({
   const evaluation = useEvaluateKnowledgeRetrieval(baseId);
   const [formError, setFormError] = useState<string | null>(null);
   const { register, handleSubmit, control, formState } = useZodForm(evaluationFormSchema, {
-    defaultValues: {
-      query: '',
-      targets: '',
-      chunks: '',
-      limit: '10',
-      rerank: true,
-    },
+    defaultValues: { query: '', targets: '', chunks: '', limit: '10', rerank: true },
   });
   const { errors } = formState;
   const pending = evaluation.isPending;
@@ -135,8 +120,12 @@ export function KnowledgeEvaluations({
         }}
       >
         <FieldGroup className="grid grid-cols-2 gap-5">
-          <Field className="gap-1.5" data-invalid={Boolean(errors.query)}>
-            <FieldLabel htmlFor="knowledge-evaluation-query">查询</FieldLabel>
+          <FormField
+            label="查询"
+            htmlFor="knowledge-evaluation-query"
+            error={errors.query?.message}
+            className="gap-1.5"
+          >
             <Textarea
               id="knowledge-evaluation-query"
               disabled={pending}
@@ -145,10 +134,15 @@ export function KnowledgeEvaluations({
               aria-describedby={errors.query ? 'knowledge-evaluation-query-error' : undefined}
               {...register('query')}
             />
-            <FieldError id="knowledge-evaluation-query-error">{errors.query?.message}</FieldError>
-          </Field>
-          <Field className="gap-1.5" data-invalid={Boolean(errors.targets)}>
-            <FieldLabel htmlFor="knowledge-evaluation-targets">期望目标</FieldLabel>
+          </FormField>
+          <FormField
+            label="期望目标"
+            htmlFor="knowledge-evaluation-targets"
+            description="每行一个 document:ID、faq:ID 或 wiki:ID。"
+            descriptionId="knowledge-evaluation-target-format"
+            error={errors.targets?.message}
+            className="gap-1.5"
+          >
             <Textarea
               id="knowledge-evaluation-targets"
               disabled={pending}
@@ -160,15 +154,13 @@ export function KnowledgeEvaluations({
               }
               {...register('targets')}
             />
-            <FieldDescription id="knowledge-evaluation-target-format">
-              每行一个 document:ID、faq:ID 或 wiki:ID。
-            </FieldDescription>
-            <FieldError id="knowledge-evaluation-targets-error">
-              {errors.targets?.message}
-            </FieldError>
-          </Field>
-          <Field className="gap-1.5" data-invalid={Boolean(errors.chunks)}>
-            <FieldLabel htmlFor="knowledge-evaluation-chunks">期望分块 ID（可选）</FieldLabel>
+          </FormField>
+          <FormField
+            label="期望分块 ID（可选）"
+            htmlFor="knowledge-evaluation-chunks"
+            error={errors.chunks?.message}
+            className="gap-1.5"
+          >
             <Textarea
               id="knowledge-evaluation-chunks"
               disabled={pending}
@@ -176,11 +168,14 @@ export function KnowledgeEvaluations({
               aria-describedby={errors.chunks ? 'knowledge-evaluation-chunks-error' : undefined}
               {...register('chunks')}
             />
-            <FieldError id="knowledge-evaluation-chunks-error">{errors.chunks?.message}</FieldError>
-          </Field>
+          </FormField>
           <div className="flex flex-col items-start gap-4">
-            <Field className="gap-1.5" data-invalid={Boolean(errors.limit)}>
-              <FieldLabel htmlFor="knowledge-evaluation-limit">检索条数 K</FieldLabel>
+            <FormField
+              label="检索条数 K"
+              htmlFor="knowledge-evaluation-limit"
+              error={errors.limit?.message}
+              className="gap-1.5"
+            >
               <Controller
                 control={control}
                 name="limit"
@@ -188,48 +183,38 @@ export function KnowledgeEvaluations({
                   const trimmed = field.value.trim();
                   const parsed = trimmed === '' ? Number.NaN : Number(trimmed);
                   return (
-                    <NumberInput
+                    <NumberField
+                      id="knowledge-evaluation-limit"
                       value={Number.isFinite(parsed) ? parsed : null}
                       step={1}
                       disabled={pending}
+                      inputMode="numeric"
+                      controlRef={field.ref}
+                      onBlur={field.onBlur}
                       className="w-32 max-w-32"
-                      onValueChange={(next, details) => {
-                        if (details.reason === 'input-commit') {
-                          details.cancel();
-                          return;
-                        }
-                        field.onChange(next === null ? '' : String(next));
-                      }}
-                    >
-                      <NumberInputGroup>
-                        <NumberInputDecrement />
-                        <NumberInputControl
-                          ref={field.ref}
-                          id="knowledge-evaluation-limit"
-                          inputMode="numeric"
-                          onBlur={field.onBlur}
-                        />
-                        <NumberInputIncrement />
-                      </NumberInputGroup>
-                    </NumberInput>
+                      onValueChange={(next) => field.onChange(next === null ? '' : String(next))}
+                    />
                   );
                 }}
               />
-              <FieldError id="knowledge-evaluation-limit-error">{errors.limit?.message}</FieldError>
-            </Field>
+            </FormField>
             <Controller
               control={control}
               name="rerank"
               render={({ field }) => (
-                <Field orientation="horizontal" className="gap-2">
+                <FormField
+                  label="重排"
+                  htmlFor="knowledge-evaluation-rerank"
+                  orientation="horizontal"
+                  className="gap-2"
+                >
                   <Switch
                     id="knowledge-evaluation-rerank"
                     checked={field.value}
                     disabled={pending}
                     onCheckedChange={field.onChange}
                   />
-                  <FieldLabel htmlFor="knowledge-evaluation-rerank">重排</FieldLabel>
-                </Field>
+                </FormField>
               )}
             />
           </div>

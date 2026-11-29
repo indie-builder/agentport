@@ -145,6 +145,8 @@ function FileInputItemRemove({
   );
 }
 
+export type FileInputController = ReturnType<typeof createFileInputController>;
+
 export {
   createFileInputController,
   FileInput,

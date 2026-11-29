@@ -3,15 +3,11 @@ import { useNavigate, useSearch } from '@tanstack/react-router';
 import { Bell, CheckCheck } from 'lucide-react';
 import { CursorListFooter } from '../components/cursor-list-footer.js';
 import {
-  Page,
-  PageBody,
-  PageHeader,
-  PageNote,
-  PageToolbar,
-  PageTopbar,
-} from '../components/page.js';
-import { EmptyState, ErrorState, LoadingState } from '../components/states.js';
-import { StatusBadge } from '../components/status-badge.js';
+  ListStateBoundary,
+  MappedStatusBadge,
+  type StatusMapEntry,
+} from '../components/list-scaffold.js';
+import { Page, PageBody, PageHeader, PageToolbar, PageTopbar } from '../components/page.js';
 import { Button } from '../components/ui/button.js';
 import { SegmentedToggle } from '../components/view-toggle.js';
 import { safeInternalPath } from '../lib/auth-redirect.js';
@@ -24,17 +20,16 @@ import {
 } from '../lib/queries.js';
 import { toastSuccess } from '../lib/toast.js';
 
-const KIND_META: Record<NotificationKind, { label: string; tone: 'default' | 'warn' | 'danger' }> =
-  {
-    approval: { label: '审批', tone: 'warn' },
-    question: { label: '提问', tone: 'default' },
-    run_failed: { label: '运行失败', tone: 'danger' },
-    schedule_failed: { label: '定时任务失败', tone: 'danger' },
-    budget_alert: { label: '预算提醒', tone: 'warn' },
-    ops_alert: { label: '运维告警', tone: 'danger' },
-    policy_approval: { label: '外发审批', tone: 'warn' },
-    policy_violation: { label: '违规处置', tone: 'danger' },
-  };
+const KIND_MAP: Record<NotificationKind, StatusMapEntry> = {
+  approval: { label: '审批', tone: 'warn' },
+  question: { label: '提问', tone: 'default' },
+  run_failed: { label: '运行失败', tone: 'danger' },
+  schedule_failed: { label: '定时任务失败', tone: 'danger' },
+  budget_alert: { label: '预算提醒', tone: 'warn' },
+  ops_alert: { label: '运维告警', tone: 'danger' },
+  policy_approval: { label: '外发审批', tone: 'warn' },
+  policy_violation: { label: '违规处置', tone: 'danger' },
+};
 
 const FILTERS = [
   { value: 'all', label: '全部' },
@@ -51,7 +46,6 @@ function NotificationRow({
   onMarkRead: () => void;
 }) {
   const navigate = useNavigate();
-  const meta = KIND_META[item.kind];
   const unread = item.readAt === null;
   const link = safeInternalPath(item.link) ?? null;
 
@@ -61,11 +55,11 @@ function NotificationRow({
         <a
           href={link}
           aria-label={`打开通知：${item.title}`}
-          onClick={(event) => {
-            event.preventDefault();
+          onClick={(e) => {
+            e.preventDefault();
             void navigate({ href: link });
           }}
-          className="absolute inset-0 rounded-item outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          className="absolute inset-0 rounded-item focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-ring"
         >
           <span className="sr-only">打开通知：{item.title}</span>
         </a>
@@ -76,7 +70,7 @@ function NotificationRow({
       />
       <div className="flex min-w-0 flex-1 flex-col gap-1.5">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <StatusBadge tone={meta.tone}>{meta.label}</StatusBadge>
+          <MappedStatusBadge value={item.kind} map={KIND_MAP} />
           {unread ? <span className="sr-only">未读</span> : null}
           <span className="min-w-0 truncate text-sm font-medium text-fg underline-offset-2 group-hover:underline">
             {item.title}
@@ -120,16 +114,13 @@ export function NotificationsPage() {
 
   const items = notifications.data?.items ?? [];
   const unreadCount = notifications.data?.unreadCount ?? 0;
-  const firstLoadFailed = notifications.isError && notifications.data === undefined;
-  const empty = !notifications.isPending && !firstLoadFailed && items.length === 0;
 
-  const setFilter = (filter: 'all' | 'unread'): void => {
+  const setFilter = (filter: 'all' | 'unread') =>
     void navigate({
       to: '/notifications',
       search: filter === 'unread' ? { filter: 'unread' } : {},
       replace: true,
     });
-  };
 
   return (
     <Page>
@@ -145,9 +136,7 @@ export function NotificationsPage() {
                     disabled={markAll.isPending}
                     aria-busy={markAll.isPending}
                     onClick={() =>
-                      markAll.mutate(undefined, {
-                        onSuccess: () => toastSuccess('已全部标为已读'),
-                      })
+                      markAll.mutate(undefined, { onSuccess: () => toastSuccess('已全部标为已读') })
                     }
                   >
                     <CheckCheck data-icon="inline-start" aria-hidden="true" />
@@ -168,68 +157,54 @@ export function NotificationsPage() {
       </PageTopbar>
 
       <PageBody>
-        {notifications.isError && notifications.data !== undefined ? (
-          <PageNote
-            tone="danger"
-            title="刷新失败，保留已加载的通知"
-            action={
-              <Button variant="outline" size="sm" onClick={() => void notifications.refetch()}>
-                重试
+        <ListStateBoundary
+          isLoading={notifications.isPending}
+          loadingRows={5}
+          error={notifications.data === undefined ? notifications.error : undefined}
+          refreshError={
+            notifications.data !== undefined && notifications.isError
+              ? notifications.error
+              : undefined
+          }
+          refreshErrorTitle="刷新失败，保留已加载的通知"
+          onRetry={() => void notifications.refetch()}
+          isEmpty={items.length === 0}
+          isFiltered={unreadOnly}
+          empty={{
+            scale: 'page',
+            icon: <Bell className="size-5" aria-hidden="true" />,
+            title: '还没有收到通知',
+            description: '审批提醒、任务结果与系统公告会实时推送到这里。',
+          }}
+          filteredEmpty={{
+            title: '待办已全部清空',
+            description: '没有需要立即处理的未读通知。',
+            action: (
+              <Button variant="outline" size="sm" onClick={() => setFilter('all')}>
+                查看全部通知
               </Button>
-            }
+            ),
+          }}
+        >
+          <ul aria-label="通知列表" className="divide-y divide-line border-y">
+            {items.map((item) => (
+              <NotificationRow
+                key={item.id}
+                item={item}
+                marking={markRead.isPending && markRead.variables === item.id}
+                onMarkRead={() =>
+                  markRead.mutate(item.id, { onSuccess: () => toastSuccess('已标为已读') })
+                }
+              />
+            ))}
+          </ul>
+          <CursorListFooter
+            className="pt-2"
+            query={notifications}
+            errorVariant="note"
+            errorTitle="更多通知没有加载出来"
           />
-        ) : null}
-
-        {firstLoadFailed ? (
-          <ErrorState error={notifications.error} onRetry={() => void notifications.refetch()} />
-        ) : notifications.isPending ? (
-          <LoadingState rows={5} />
-        ) : empty ? (
-          unreadOnly ? (
-            <EmptyState
-              variant="clear"
-              scale="section"
-              title="待办已全部清空"
-              description="没有需要立即处理的未读通知。"
-              secondaryAction={
-                <Button variant="outline" size="sm" onClick={() => setFilter('all')}>
-                  查看全部通知
-                </Button>
-              }
-            />
-          ) : (
-            <EmptyState
-              variant="clear"
-              scale="page"
-              icon={<Bell className="size-5" aria-hidden="true" />}
-              title="还没有收到通知"
-              description="审批提醒、任务结果与系统公告会实时推送到这里。"
-            />
-          )
-        ) : (
-          <>
-            <ul aria-label="通知列表" className="divide-y divide-line border-y">
-              {items.map((item) => (
-                <NotificationRow
-                  key={item.id}
-                  item={item}
-                  marking={markRead.isPending && markRead.variables === item.id}
-                  onMarkRead={() =>
-                    markRead.mutate(item.id, {
-                      onSuccess: () => toastSuccess('已标为已读'),
-                    })
-                  }
-                />
-              ))}
-            </ul>
-            <CursorListFooter
-              className="pt-2"
-              query={notifications}
-              errorVariant="note"
-              errorTitle="更多通知没有加载出来"
-            />
-          </>
-        )}
+        </ListStateBoundary>
       </PageBody>
     </Page>
   );

@@ -2,18 +2,16 @@ import type { KnowledgeImageAsset } from '@agentport/contract/knowledge';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { Image } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { useDialogClose } from '../../lib/dialog-guard.js';
 import { formatRelative } from '../../lib/format.js';
 import { useKnowledgeImages } from '../../lib/queries.js';
 import { useDebouncedValue } from '../../lib/use-debounced-value.js';
 import { CursorListFooter } from '../cursor-list-footer.js';
-import { DialogShell } from '../dialog-shell.js';
+import { FormDialog } from '../form-fields.js';
+import { ListStateBoundary } from '../list-scaffold.js';
 import { PageToolbar } from '../page.js';
 import { SearchInput } from '../search-input.js';
-import { type EmptyFilterChip, EmptyState, ErrorState, LoadingState } from '../states.js';
 import { Button } from '../ui/button.js';
-import { Dialog } from '../ui/dialog.js';
-import { KnowledgeImage } from './knowledge-citations.js';
+import { KnowledgeImage } from './knowledge-hit-dialog.js';
 
 export function ImagesTab({
   baseId,
@@ -55,44 +53,33 @@ export function ImagesTab({
         </span>
       </PageToolbar>
 
-      {images.isPending ? <LoadingState layout="cards" rows={8} /> : null}
-      {images.isError && !images.isFetchNextPageError ? (
-        <ErrorState error={images.error} onRetry={() => void images.refetch()} />
-      ) : null}
-      {images.isSuccess && items.length === 0 ? (
-        settledQuery === '' ? (
-          <EmptyState
-            variant="stage"
-            scale="section"
-            icon={<Image aria-hidden="true" />}
-            title="还没有可浏览的图片"
-            description="上传含图片的文档并开启图片处理后，提取的图片会展示在这里。"
-          />
-        ) : (
-          <EmptyState
-            variant="filter"
-            scale="section"
-            title={`未找到与「${settledQuery}」匹配的图片`}
-            activeFilters={
-              [
-                {
-                  key: 'q',
-                  label: '关键词',
-                  value: settledQuery,
-                  onRemove: () => setQuery(''),
-                },
-              ] satisfies EmptyFilterChip[]
-            }
-            action={
-              <Button variant="outline" size="sm" onClick={() => setQuery('')}>
-                清除搜索
-              </Button>
-            }
-          />
-        )
-      ) : null}
-
-      {items.length > 0 ? (
+      <ListStateBoundary
+        isLoading={images.isPending}
+        error={images.isError && !images.isFetchNextPageError ? images.error : undefined}
+        onRetry={() => void images.refetch()}
+        loadingLayout="cards"
+        loadingRows={8}
+        isEmpty={images.isSuccess && items.length === 0}
+        isFiltered={settledQuery !== ''}
+        activeFilters={
+          settledQuery === ''
+            ? undefined
+            : [{ key: 'q', label: '关键词', value: settledQuery, onRemove: () => setQuery('') }]
+        }
+        empty={{
+          icon: <Image aria-hidden="true" />,
+          title: '还没有可浏览的图片',
+          description: '上传含图片的文档并开启图片处理后，提取的图片会展示在这里。',
+        }}
+        filteredEmpty={{
+          title: `未找到与「${settledQuery}」匹配的图片`,
+          action: (
+            <Button variant="outline" size="sm" onClick={() => setQuery('')}>
+              清除搜索
+            </Button>
+          ),
+        }}
+      >
         <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,180px),1fr))] gap-4 pt-2">
           {items.map((asset) => (
             <li key={`${asset.versionId}:${asset.name}`}>
@@ -133,7 +120,7 @@ export function ImagesTab({
             </li>
           ))}
         </ul>
-      ) : null}
+      </ListStateBoundary>
 
       <CursorListFooter
         query={images}
@@ -199,7 +186,7 @@ function LazyKnowledgeImage({
 
 function ImageDialog({
   asset,
-  onClose: onClosed,
+  onClose,
   onOpenDocument,
   finalFocus,
 }: {
@@ -208,55 +195,50 @@ function ImageDialog({
   onOpenDocument?: (documentId: string) => void;
   finalFocus: () => HTMLElement | null;
 }) {
-  const dialog = useDialogClose(onClosed);
   return (
-    <Dialog
-      open={dialog.open}
-      onOpenChangeComplete={dialog.onOpenChangeComplete}
-      onOpenChange={(next) => (next ? undefined : dialog.close())}
-    >
-      <DialogShell
-        title={asset.documentTitle}
-        className="max-w-215 sm:max-w-215"
-        finalFocus={finalFocus}
-      >
-        <div className="flex min-w-0 flex-col gap-4">
-          <KnowledgeImage
-            versionId={asset.versionId}
-            name={asset.name}
-            alt={imageAlt(asset)}
-            className="max-h-[60vh] w-full rounded-card border border-line object-contain"
-          />
-          <div className="flex min-w-0 flex-wrap items-center gap-3 text-xs text-muted-foreground">
-            {asset.page === null ? null : <span>第 {asset.page} 页</span>}
-            <span>{asset.mimeType}</span>
-            <span>{formatRelative(asset.createdAt)}</span>
-          </div>
-          {asset.caption === null ? null : <p className="text-sm text-fg">{asset.caption}</p>}
-          {asset.ocrText === null ? null : (
-            <div className="flex min-w-0 flex-col gap-1">
-              <span className="text-xs font-medium text-fg">OCR 文本</span>
-              <p className="max-h-48 overflow-y-auto break-words whitespace-pre-wrap text-sm text-muted-foreground">
-                {asset.ocrText}
-              </p>
-            </div>
-          )}
-          {onOpenDocument === undefined ? null : (
-            <div className="flex justify-end">
-              <Button
-                onClick={() =>
-                  dialog.finish(() => {
-                    onClosed();
+    <FormDialog
+      title={asset.documentTitle}
+      size="xl"
+      readOnly
+      finalFocus={finalFocus}
+      onClose={onClose}
+      footer={
+        onOpenDocument === undefined
+          ? null
+          : (controls) => (
+              <div className="flex justify-end">
+                <Button
+                  onClick={() => {
+                    controls.finish();
                     onOpenDocument(asset.documentId);
-                  })
-                }
-              >
-                查看文档
-              </Button>
-            </div>
-          )}
+                  }}
+                >
+                  查看文档
+                </Button>
+              </div>
+            )
+      }
+    >
+      <KnowledgeImage
+        versionId={asset.versionId}
+        name={asset.name}
+        alt={imageAlt(asset)}
+        className="max-h-[60vh] w-full rounded-card border border-line object-contain"
+      />
+      <div className="flex min-w-0 flex-wrap items-center gap-3 text-xs text-muted-foreground">
+        {asset.page === null ? null : <span>第 {asset.page} 页</span>}
+        <span>{asset.mimeType}</span>
+        <span>{formatRelative(asset.createdAt)}</span>
+      </div>
+      {asset.caption === null ? null : <p className="text-sm text-fg">{asset.caption}</p>}
+      {asset.ocrText === null ? null : (
+        <div className="flex min-w-0 flex-col gap-1">
+          <span className="text-xs font-medium text-fg">OCR 文本</span>
+          <p className="max-h-48 overflow-y-auto break-words whitespace-pre-wrap text-sm text-muted-foreground">
+            {asset.ocrText}
+          </p>
         </div>
-      </DialogShell>
-    </Dialog>
+      )}
+    </FormDialog>
   );
 }

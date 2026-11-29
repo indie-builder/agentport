@@ -1,78 +1,15 @@
+import { useRef } from 'react';
 import { Controller } from 'react-hook-form';
 import { z } from 'zod';
-import { DialogShell } from '../../../components/dialog-shell.js';
-import {
-  DraftGuardDialogs,
-  folderOptions,
-  useDraftGuard,
-} from '../../../components/knowledge/knowledge-shared.js';
-import { RequiredMark } from '../../../components/required-mark.js';
+import { FormDialog, FormField, SelectInput } from '../../../components/form-fields.js';
+import { folderOptions } from '../../../components/knowledge/knowledge-shared.js';
 import { SourceEditor } from '../../../components/source-editor.js';
-import { Button } from '../../../components/ui/button.js';
-import { Dialog } from '../../../components/ui/dialog.js';
-import {
-  Field,
-  FieldDescription,
-  FieldError,
-  FieldGroup,
-  FieldLabel,
-} from '../../../components/ui/field.js';
+import { FieldGroup } from '../../../components/ui/field.js';
 import { Input } from '../../../components/ui/input.js';
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../../../components/ui/select.js';
 import type { KnowledgeFolder } from '../../../lib/api.js';
-import { guardedOpenChange, useDialogClose } from '../../../lib/dialog-guard.js';
 import { useCreateKnowledgeManualDocument, useImportKnowledgeUrl } from '../../../lib/queries.js';
 import { toastError, toastSuccess } from '../../../lib/toast.js';
 import { useZodForm } from '../../../lib/use-zod-form.js';
-
-function ImportFolderField({
-  id,
-  value,
-  folders,
-  disabled,
-  onChange,
-}: {
-  id: string;
-  value: string;
-  folders: KnowledgeFolder[];
-  disabled: boolean;
-  onChange: (folderId: string) => void;
-}) {
-  const options = folderOptions(folders);
-  return (
-    <Field className="gap-1.5">
-      <FieldLabel htmlFor={id}>文件夹</FieldLabel>
-      <Select
-        value={value}
-        disabled={disabled}
-        onValueChange={(next) => {
-          if (next !== null) onChange(next);
-        }}
-        items={options}
-      >
-        <SelectTrigger id={id} className="w-full">
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectGroup>
-            {options.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {option.label}
-              </SelectItem>
-            ))}
-          </SelectGroup>
-        </SelectContent>
-      </Select>
-    </Field>
-  );
-}
 
 const manualDocumentFormSchema = z.object({
   title: z.string(),
@@ -80,35 +17,30 @@ const manualDocumentFormSchema = z.object({
   tags: z.string(),
   target: z.string(),
 });
-type ManualDocumentFormValues = z.infer<typeof manualDocumentFormSchema>;
 
 export function ManualDocumentDialog({
   baseId,
   folderId,
   folders,
-  onClose: onClosed,
+  onClose,
 }: {
   baseId: string;
   folderId: string | null;
   folders: KnowledgeFolder[];
   onClose: () => void;
 }) {
-  const dialog = useDialogClose(onClosed);
-  const onClose = dialog.close;
   const create = useCreateKnowledgeManualDocument(baseId);
-  const initialTarget = folderId ?? 'null';
-  const pending = create.isPending;
+  const finishRef = useRef<() => void>(onClose);
   const { register, control, handleSubmit, watch, formState } = useZodForm(
     manualDocumentFormSchema,
     {
-      defaultValues: { title: '', content: '', tags: '', target: initialTarget },
+      defaultValues: { title: '', content: '', tags: '', target: folderId ?? 'null' },
     },
   );
-  const { isDirty } = formState;
   const invalid = watch('title').trim() === '' || watch('content').trim() === '';
-  const dirty = isDirty;
-  const guard = useDraftGuard(dirty, pending, onClose);
-  const submit = handleSubmit((values: ManualDocumentFormValues) => {
+  const options = folderOptions(folders);
+
+  const submit = handleSubmit((values) => {
     create.mutate(
       {
         title: values.title.trim(),
@@ -122,7 +54,7 @@ export function ManualDocumentDialog({
       {
         onSuccess: () => {
           toastSuccess('已创建手写文档，正在解析');
-          guard.finish();
+          finishRef.current();
         },
         onError: toastError,
       },
@@ -130,51 +62,59 @@ export function ManualDocumentDialog({
   });
 
   return (
-    <Dialog
-      open={dialog.open}
-      onOpenChangeComplete={dialog.onOpenChangeComplete}
-      onOpenChange={guardedOpenChange(pending, guard.close)}
+    <FormDialog
+      onClose={onClose}
+      title="手写文档"
+      size="md"
+      isDirty={formState.isDirty}
+      isSubmitting={create.isPending}
+      submitDisabled={invalid}
+      submitLabel="导入"
+      submittingLabel="导入中…"
+      onSubmit={submit}
+      confirmDiscard={{ draft: '手写文档草稿会丢失。' }}
     >
-      <DialogShell title="手写文档" closeDisabled={pending}>
-        <form className="flex flex-col gap-4" onSubmit={submit}>
+      {(controls) => {
+        finishRef.current = controls.finish;
+        return (
           <FieldGroup>
-            <Field className="gap-1.5">
-              <FieldLabel htmlFor="knowledge-manual-title">
-                标题 <RequiredMark />
-              </FieldLabel>
+            <FormField label="标题" htmlFor="knowledge-manual-title" required className="gap-1.5">
               <Input
                 id="knowledge-manual-title"
                 {...register('title')}
                 maxLength={300}
-                disabled={pending}
+                disabled={create.isPending}
               />
-            </Field>
-            <Controller
-              control={control}
-              name="target"
-              render={({ field }) => (
-                <ImportFolderField
-                  id="knowledge-manual-folder"
-                  value={field.value}
-                  folders={folders}
-                  disabled={pending}
-                  onChange={field.onChange}
-                />
-              )}
-            />
-            <Field className="gap-1.5">
-              <FieldLabel htmlFor="knowledge-manual-tags">标签</FieldLabel>
+            </FormField>
+            <FormField label="文件夹" htmlFor="knowledge-manual-folder" className="gap-1.5">
+              <Controller
+                control={control}
+                name="target"
+                render={({ field }) => (
+                  <SelectInput
+                    id="knowledge-manual-folder"
+                    value={field.value}
+                    disabled={create.isPending}
+                    onValueChange={field.onChange}
+                    options={options}
+                  />
+                )}
+              />
+            </FormField>
+            <FormField label="标签" htmlFor="knowledge-manual-tags" className="gap-1.5">
               <Input
                 id="knowledge-manual-tags"
                 {...register('tags')}
-                disabled={pending}
+                disabled={create.isPending}
                 placeholder="以逗号分隔"
               />
-            </Field>
-            <Field className="gap-1.5">
-              <FieldLabel htmlFor="knowledge-manual-content">
-                正文（Markdown） <RequiredMark />
-              </FieldLabel>
+            </FormField>
+            <FormField
+              label="正文（Markdown）"
+              htmlFor="knowledge-manual-content"
+              required
+              className="gap-1.5"
+            >
               <Controller
                 control={control}
                 name="content"
@@ -185,69 +125,49 @@ export function ManualDocumentDialog({
                     value={field.value}
                     onChange={field.onChange}
                     language="markdown"
-                    disabled={pending}
+                    disabled={create.isPending}
                     className="min-h-48"
                   />
                 )}
               />
-            </Field>
+            </FormField>
           </FieldGroup>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={guard.close} disabled={pending}>
-              取消
-            </Button>
-            <Button type="submit" disabled={pending || invalid} aria-busy={pending}>
-              {pending ? '导入中…' : '导入'}
-            </Button>
-          </div>
-        </form>
-        <DraftGuardDialogs guard={guard} draft="手写文档草稿会丢失。" pending={pending} />
-      </DialogShell>
-    </Dialog>
+        );
+      }}
+    </FormDialog>
   );
 }
 
-const urlImportFormSchema = z.object({
-  url: z.string(),
-  target: z.string(),
-});
-type UrlImportFormValues = z.infer<typeof urlImportFormSchema>;
+const urlImportFormSchema = z.object({ url: z.string(), target: z.string() });
 
 export function UrlImportDialog({
   baseId,
   folderId,
   folders,
-  onClose: onClosed,
+  onClose,
 }: {
   baseId: string;
   folderId: string | null;
   folders: KnowledgeFolder[];
   onClose: () => void;
 }) {
-  const dialog = useDialogClose(onClosed);
-  const onClose = dialog.close;
   const create = useImportKnowledgeUrl(baseId);
-  const initialTarget = folderId ?? 'null';
-  const pending = create.isPending;
+  const finishRef = useRef<() => void>(onClose);
   const { register, control, handleSubmit, watch, formState } = useZodForm(urlImportFormSchema, {
-    defaultValues: { url: '', target: initialTarget },
+    defaultValues: { url: '', target: folderId ?? 'null' },
   });
-  const { isDirty } = formState;
   const urlValue = watch('url');
   const validUrl = /^https?:\/\/\S+$/i.test(urlValue.trim());
   const invalidUrl = urlValue.trim() !== '' && !validUrl;
-  const dirty = isDirty;
-  const guard = useDraftGuard(dirty, pending, onClose);
-  const submit = handleSubmit((values: UrlImportFormValues) => {
+  const options = folderOptions(folders);
+
+  const submit = handleSubmit((values) => {
     create.mutate(
-      {
-        url: values.url.trim(),
-        folderId: values.target === 'null' ? null : values.target,
-      },
+      { url: values.url.trim(), folderId: values.target === 'null' ? null : values.target },
       {
         onSuccess: () => {
           toastSuccess('已提交抓取任务');
-          guard.finish();
+          finishRef.current();
         },
         onError: toastError,
       },
@@ -255,62 +175,60 @@ export function UrlImportDialog({
   });
 
   return (
-    <Dialog
-      open={dialog.open}
-      onOpenChangeComplete={dialog.onOpenChangeComplete}
-      onOpenChange={guardedOpenChange(pending, guard.close)}
+    <FormDialog
+      onClose={onClose}
+      title="导入网址"
+      size="md"
+      isDirty={formState.isDirty}
+      isSubmitting={create.isPending}
+      submitDisabled={!validUrl}
+      submitLabel="导入"
+      submittingLabel="导入中…"
+      onSubmit={submit}
+      confirmDiscard={{ draft: '网址导入草稿会丢失。' }}
     >
-      <DialogShell title="导入网址" closeDisabled={pending}>
-        <form className="flex flex-col gap-4" onSubmit={submit}>
+      {(controls) => {
+        finishRef.current = controls.finish;
+        return (
           <FieldGroup>
-            <Field className="gap-1.5" data-invalid={invalidUrl}>
-              <FieldLabel htmlFor="knowledge-url">
-                网址 <RequiredMark />
-              </FieldLabel>
+            <FormField
+              label="网址"
+              htmlFor="knowledge-url"
+              required
+              error={invalidUrl ? '请填写以 http:// 或 https:// 开头的完整地址' : null}
+              description={invalidUrl ? undefined : '支持网页、PDF 与纯文本类文件，最大 32 MB。'}
+              errorId="knowledge-url-error"
+              descriptionId="knowledge-url-hint"
+              className="gap-1.5"
+            >
               <Input
                 id="knowledge-url"
                 type="url"
                 {...register('url')}
-                disabled={pending}
+                disabled={create.isPending}
                 placeholder="https://example.com/doc"
                 aria-invalid={invalidUrl}
                 aria-describedby={invalidUrl ? 'knowledge-url-error' : 'knowledge-url-hint'}
               />
-              {invalidUrl ? (
-                <FieldError id="knowledge-url-error">
-                  请填写以 http:// 或 https:// 开头的完整地址
-                </FieldError>
-              ) : (
-                <FieldDescription id="knowledge-url-hint">
-                  支持网页、PDF 与纯文本类文件，最大 32 MB。
-                </FieldDescription>
-              )}
-            </Field>
-            <Controller
-              control={control}
-              name="target"
-              render={({ field }) => (
-                <ImportFolderField
-                  id="knowledge-url-folder"
-                  value={field.value}
-                  folders={folders}
-                  disabled={pending}
-                  onChange={field.onChange}
-                />
-              )}
-            />
+            </FormField>
+            <FormField label="文件夹" htmlFor="knowledge-url-folder" className="gap-1.5">
+              <Controller
+                control={control}
+                name="target"
+                render={({ field }) => (
+                  <SelectInput
+                    id="knowledge-url-folder"
+                    value={field.value}
+                    disabled={create.isPending}
+                    onValueChange={field.onChange}
+                    options={options}
+                  />
+                )}
+              />
+            </FormField>
           </FieldGroup>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={guard.close} disabled={pending}>
-              取消
-            </Button>
-            <Button type="submit" disabled={pending || !validUrl} aria-busy={pending}>
-              {pending ? '导入中…' : '导入'}
-            </Button>
-          </div>
-        </form>
-        <DraftGuardDialogs guard={guard} draft="网址导入草稿会丢失。" pending={pending} />
-      </DialogShell>
-    </Dialog>
+        );
+      }}
+    </FormDialog>
   );
 }

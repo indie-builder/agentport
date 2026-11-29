@@ -1,263 +1,43 @@
-import { type KnowledgeBase, knowledgeBaseInputSchema } from '@agentport/shared';
+import type { KnowledgeBase } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
-import { Link, useNavigate, useSearch } from '@tanstack/react-router';
-import { createMenuController, type MenuController } from '@ui-sdk/react/menu';
-import {
-  ChevronRight,
-  CirclePause,
-  CirclePlay,
-  Copy,
-  Download,
-  EllipsisVertical,
-  Pencil,
-  Pin,
-  PinOff,
-  Plus,
-  Settings,
-  Trash2,
-  Upload,
-} from 'lucide-react';
+import { useNavigate, useSearch } from '@tanstack/react-router';
+import { createMenuController } from '@ui-sdk/react/menu';
+import { Plus } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { z } from 'zod';
-import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { CursorListFooter } from '../../components/cursor-list-footer.js';
-import { DialogShell } from '../../components/dialog-shell.js';
 import { FilterSelect } from '../../components/filter-select.js';
-import { BaseInfoDialog } from '../../components/knowledge/knowledge-base-info.js';
-import { DuplicateBaseDialog } from '../../components/knowledge/knowledge-duplicate-dialog.js';
-import {
-  KnowledgeProfilesDialog,
-  KnowledgeSettingsDialog,
-} from '../../components/knowledge/knowledge-settings.js';
-import { DraftGuardDialogs, useDraftGuard } from '../../components/knowledge/knowledge-shared.js';
-import { ProfileForm } from '../../components/knowledge/profile-form.js';
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '../../components/motion-collapsible.js';
-import { PageNote } from '../../components/page.js';
-import { RecordRows } from '../../components/record-rows.js';
-import { RequiredMark } from '../../components/required-mark.js';
+import { ListStateBoundary } from '../../components/list-scaffold.js';
 import { ResourcePage } from '../../components/resource-page.js';
-import {
-  type EmptyFilterChip,
-  EmptyState,
-  ErrorState,
-  LoadingState,
-} from '../../components/states.js';
-import { StatusBadge } from '../../components/status-badge.js';
-import { Button, buttonVariants } from '../../components/ui/button.js';
-import { Card, CardAction, CardContent, CardHeader, CardTitle } from '../../components/ui/card.js';
-import { Checkbox } from '../../components/ui/checkbox.js';
-import { Dialog } from '../../components/ui/dialog.js';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '../../components/ui/dropdown-menu.js';
-import {
-  Field,
-  FieldDescription,
-  FieldError,
-  FieldGroup,
-  FieldLabel,
-} from '../../components/ui/field.js';
-import { createFileInputController, FileInput } from '../../components/ui/file-input.js';
-import { Input } from '../../components/ui/input.js';
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../../components/ui/select.js';
-import { Textarea } from '../../components/ui/textarea.js';
+import type { EmptyFilterChip } from '../../components/states.js';
+import { Button } from '../../components/ui/button.js';
+import { createFileInputController } from '../../components/ui/file-input.js';
 import { type ListView, ViewToggle } from '../../components/view-toggle.js';
 import { can } from '../../lib/access.js';
 import { errorMessage } from '../../lib/api.js';
 import { downloadBlob } from '../../lib/browser-files.js';
-import { cn } from '../../lib/cn.js';
-import { guardedOpenChange, useDialogClose } from '../../lib/dialog-guard.js';
-import { withFieldMessages } from '../../lib/form.js';
-import { formatDateTime, formatRelative } from '../../lib/format.js';
 import {
   meQuery,
   useAgents,
-  useCreateKnowledgeBase,
   useDeleteKnowledgeBase,
   useDrainPages,
   useExportKnowledgeBase,
   useImportKnowledgeBase,
   useKnowledgeBasePins,
   useKnowledgeBases,
-  useKnowledgeModelProfileSelections,
   useSetKnowledgeBasePin,
   useUpdateKnowledgeBase,
 } from '../../lib/queries.js';
 import { matchesQuery } from '../../lib/search.js';
-import { slugFromName } from '../../lib/slug.js';
 import { compareBySort } from '../../lib/sort.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
-import { useZodForm } from '../../lib/use-zod-form.js';
-
-const baseInputShape = knowledgeBaseInputSchema.shape;
-
-const baseFormSchema = z.object({
-  slug: withFieldMessages(
-    z.string().trim(),
-    baseInputShape.slug,
-    { tooBig: '最多 64 个字符，请精简后再保存' },
-    { allowEmpty: true },
-  ),
-  name: withFieldMessages(z.string().trim(), baseInputShape.name, {
-    tooSmall: '不能为空，请填写后再保存',
-    tooBig: '最多 120 个字符',
-  }),
-  description: withFieldMessages(z.string(), baseInputShape.description.unwrap(), {
-    tooBig: '最多 500 个字符',
-  }),
-  embeddingProfileId: z.string().min(1, '请选择 embedding profile'),
-  rerankProfileId: z.string(),
-  asrProfileId: z.string(),
-  chunkTokens: z.string(),
-  chunkOverlap: z.string(),
-  wikiAutoUpdate: z.boolean(),
-});
-
-type BaseForm = z.infer<typeof baseFormSchema>;
+import { KnowledgeImportNotes, KnowledgePageDialogs } from './knowledge-dialogs.js';
+import { KnowledgeHeaderActions, KnowledgeRow, KnowledgeRowMenu } from './knowledge-row.js';
 
 const statusFilterOptions = [
   { value: 'all', label: '全部状态' },
   { value: 'active', label: '启用' },
   { value: 'disabled', label: '停用' },
 ];
-
-function KnowledgeRow({
-  base,
-  pinned,
-  menuController,
-  onMenuTrigger,
-  layout = 'row',
-}: {
-  base: KnowledgeBase;
-  pinned: boolean;
-  menuController: MenuController<KnowledgeBase>;
-  onMenuTrigger: (trigger: HTMLElement) => void;
-  layout?: 'row' | 'card';
-}) {
-  const menu = (
-    <DropdownMenuTrigger
-      controller={menuController}
-      payload={base}
-      render={
-        <Button
-          variant="ghost"
-          size="icon"
-          aria-label={`操作 ${base.name}`}
-          onFocus={(event) => onMenuTrigger(event.currentTarget)}
-          onPointerDown={(event) => onMenuTrigger(event.currentTarget)}
-          onClick={(event) => onMenuTrigger(event.currentTarget)}
-        >
-          <EllipsisVertical />
-        </Button>
-      }
-    />
-  );
-  if (layout === 'card') {
-    return (
-      <li className="min-w-0">
-        <Card size="sm" className="relative h-full">
-          <Link
-            to="/knowledge/$baseId"
-            params={{ baseId: base.id }}
-            aria-label={`查看知识库 ${base.name}`}
-            className="absolute inset-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-          />
-          <CardHeader>
-            <CardTitle className="min-w-0">
-              <span className="flex min-w-0 items-center gap-2">
-                {pinned ? (
-                  <span className="flex shrink-0 items-center" title="已置顶">
-                    <Pin className="size-3.5 text-muted-foreground" aria-hidden="true" />
-                  </span>
-                ) : null}
-                <h2 className="min-w-0 truncate text-sm font-medium text-fg" title={base.name}>
-                  {base.name}
-                </h2>
-              </span>
-            </CardTitle>
-            <CardAction className="relative z-10 flex items-center gap-1">
-              <StatusBadge tone={base.status === 'active' ? 'success' : 'outline'}>
-                {base.status === 'active' ? '启用' : '停用'}
-              </StatusBadge>
-              {menu}
-            </CardAction>
-          </CardHeader>
-          <CardContent className="flex flex-col gap-3">
-            {base.description ? (
-              <p className="line-clamp-2 break-words text-sm text-muted-foreground">
-                {base.description}
-              </p>
-            ) : null}
-            <RecordRows
-              rows={[
-                {
-                  label: '更新时间',
-                  value: formatRelative(base.updatedAt),
-                  title: formatDateTime(base.updatedAt),
-                },
-              ]}
-            />
-          </CardContent>
-        </Card>
-      </li>
-    );
-  }
-  return (
-    <li className="relative min-w-0 transition-colors duration-150 ease-out-soft hover:bg-hover">
-      <Link
-        to="/knowledge/$baseId"
-        params={{ baseId: base.id }}
-        aria-label={`查看知识库 ${base.name}`}
-        className="absolute inset-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
-      />
-      <div className="flex min-h-14 items-center gap-4 py-2.5">
-        <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex min-w-0 items-center gap-2">
-            {pinned ? (
-              <span className="flex shrink-0 items-center" title="已置顶">
-                <Pin className="size-3.5 text-muted-foreground" aria-hidden="true" />
-              </span>
-            ) : null}
-            <h2 className="min-w-0 truncate text-base font-medium text-fg" title={base.name}>
-              {base.name}
-            </h2>
-            <StatusBadge
-              className="shrink-0"
-              tone={base.status === 'active' ? 'success' : 'outline'}
-            >
-              {base.status === 'active' ? '启用' : '停用'}
-            </StatusBadge>
-          </div>
-          {base.description ? (
-            <p className="truncate text-sm text-muted-foreground">{base.description}</p>
-          ) : null}
-        </div>
-        <span
-          className="shrink-0 text-xs tabular-nums text-muted-foreground"
-          title={formatDateTime(base.updatedAt)}
-        >
-          {formatRelative(base.updatedAt)}
-        </span>
-        <div className="relative z-10 shrink-0">{menu}</div>
-      </div>
-    </li>
-  );
-}
 
 export function KnowledgePage() {
   const me = useQuery(meQuery);
@@ -273,12 +53,11 @@ export function KnowledgePage() {
   const sort = search.sort ?? 'newest';
   const status = search.status;
   const view: ListView = search.view ?? 'cards';
-  const setView = (next: ListView): void => {
+  const setView = (next: ListView) =>
     void navigate({
       to: '/knowledge',
       search: { ...search, view: next === 'cards' ? undefined : next },
     });
-  };
   const bases = useKnowledgeBases();
   const baseItems = bases.data ?? [];
   const pins = useKnowledgeBasePins();
@@ -325,20 +104,17 @@ export function KnowledgePage() {
   }, [duplicating, duplicatedBaseId, navigate]);
 
   const boundAgents = deleting
-    ? (agents.data?.filter((agent) => (agent.serverIds ?? []).includes(deleting.serverId)) ?? [])
+    ? (agents.data?.filter((a) => (a.serverIds ?? []).includes(deleting.serverId)) ?? [])
     : [];
 
-  const download = (base: KnowledgeBase): void => {
-    exporter.mutate(base.id, {
-      onSuccess: async (blob) => {
-        downloadBlob(blob, `${base.slug}.zip`);
-        toastSuccess(`已导出「${base.name}」`);
-      },
-      onError: toastError,
-    });
-  };
+  const withFocus =
+    <T,>(fn: (arg: T) => void) =>
+    (arg: T) => {
+      setActionFocus(rowTriggerRef.current);
+      fn(arg);
+    };
 
-  const onImportFile = (file: File): void => {
+  const onImportFile = (file: File) => {
     setFailedImport(null);
     setImported(null);
     importer.mutate(file, {
@@ -352,35 +128,21 @@ export function KnowledgePage() {
           `知识库已导入：${result.counts.documents} 个文档、${result.counts.wikiPages} 个 Wiki 页面`,
         );
       },
-      onError: (error) => setFailedImport({ file, message: errorMessage(error) }),
+      onError: (err) => setFailedImport({ file, message: errorMessage(err) }),
     });
   };
 
-  const compareBases = (a: KnowledgeBase, b: KnowledgeBase): number => compareBySort(a, b, sort);
   const visible = baseItems
-    .filter((base) => status === undefined || base.status === status)
-    .filter((base) => {
+    .filter((b) => status === undefined || b.status === status)
+    .filter((b) => {
       const term = query.trim().toLocaleLowerCase();
-      return term === '' || matchesQuery([base.name, base.slug, base.description], term);
+      return term === '' || matchesQuery([b.name, b.slug, b.description], term);
     })
     .sort((a, b) => {
       const pinnedA = pinnedIds.has(a.id);
       if (pinnedA !== pinnedIds.has(b.id)) return pinnedA ? -1 : 1;
-      return compareBases(a, b);
+      return compareBySort(a, b, sort);
     });
-  const renderRows = (layout: 'row' | 'card') =>
-    visible.map((base) => (
-      <KnowledgeRow
-        key={base.id}
-        base={base}
-        layout={layout}
-        pinned={pinnedIds.has(base.id)}
-        menuController={rowMenu}
-        onMenuTrigger={(trigger) => {
-          rowTriggerRef.current = trigger;
-        }}
-      />
-    ));
 
   const setSearch = (
     patch: {
@@ -389,7 +151,7 @@ export function KnowledgePage() {
       status?: 'active' | 'disabled' | undefined;
     },
     replace = false,
-  ): void => {
+  ) => {
     const next = { ...search, ...patch };
     void navigate({
       to: '/knowledge',
@@ -403,12 +165,30 @@ export function KnowledgePage() {
     });
   };
 
-  const initialPending = bases.isPending && baseItems.length === 0;
-  const initialError = bases.isError && baseItems.length === 0;
   const emptyNoFilter = !bases.isPending && !bases.isError && baseItems.length === 0;
-  const refreshError = (bases.isError || isFetchNextPageError) && baseItems.length > 0;
   const filtering = query.trim() !== '' || status !== undefined;
-  const filteredEmpty = baseItems.length > 0 && visible.length === 0 && filtering;
+  const activeFilters: EmptyFilterChip[] = [
+    ...(query.trim()
+      ? [
+          {
+            key: 'q',
+            label: '关键词',
+            value: query.trim(),
+            onRemove: () => setSearch({ q: undefined }, true),
+          },
+        ]
+      : []),
+    ...(status
+      ? [
+          {
+            key: 'status',
+            label: '状态',
+            value: status === 'active' ? '启用' : '停用',
+            onRemove: () => setSearch({ status: undefined }),
+          },
+        ]
+      : []),
+  ];
 
   return (
     <ResourcePage
@@ -448,147 +228,85 @@ export function KnowledgePage() {
         ) : null
       }
       actions={
-        <>
-          <FileInput
-            controller={importController}
-            aria-label="导入知识包"
-            accept="application/zip,.zip"
-            disabled={importer.isPending}
-            className="contents"
-            onValueChange={(files, details) => {
-              details.cancel();
-              const file = files[0];
-              if (file) onImportFile(file);
-            }}
-          />
-          {canCreate && (bases.isPending || bases.isError || baseItems.length > 0) ? (
-            <Button ref={createButtonRef} onClick={() => setCreating(true)}>
-              <Plus data-icon="inline-start" aria-hidden="true" /> 新建知识库
-            </Button>
-          ) : null}
-          {canImport || canManageModels ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                render={
-                  <Button ref={moreTriggerRef} variant="ghost" size="icon" aria-label="更多操作">
-                    <EllipsisVertical aria-hidden="true" />
-                  </Button>
-                }
-              />
-              <DropdownMenuContent align="end" sideOffset={4} className="w-44">
-                <DropdownMenuGroup>
-                  {canImport ? (
-                    <DropdownMenuItem
-                      disabled={importer.isPending}
-                      aria-busy={importer.isPending}
-                      onSelect={() => importController.open()}
-                    >
-                      <Upload aria-hidden="true" />
-                      {importer.isPending ? '导入中…' : '导入知识包'}
-                    </DropdownMenuItem>
-                  ) : null}
-                  {canManageModels ? (
-                    <DropdownMenuItem
-                      onSelect={() => {
-                        setActionFocus(moreTriggerRef.current);
-                        setProfilesOpen(true);
-                      }}
-                    >
-                      <Settings aria-hidden="true" /> 模型配置
-                    </DropdownMenuItem>
-                  ) : null}
-                </DropdownMenuGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : null}
-        </>
+        <KnowledgeHeaderActions
+          canCreate={canCreate}
+          canImport={canImport}
+          canManageModels={canManageModels}
+          showCreate={bases.isPending || bases.isError || baseItems.length > 0}
+          importPending={importer.isPending}
+          importController={importController}
+          createButtonRef={createButtonRef}
+          moreTriggerRef={moreTriggerRef}
+          onCreate={() => setCreating(true)}
+          onImportFile={onImportFile}
+          onOpenProfiles={() => {
+            setActionFocus(moreTriggerRef.current);
+            setProfilesOpen(true);
+          }}
+        />
       }
       {...(visible.length > 0
         ? { toolbarActions: <ViewToggle value={view} onChange={setView} /> }
         : {})}
     >
-      {failedImport ? (
-        <PageNote
-          tone="danger"
-          title="知识包没有导入"
-          description={failedImport.message}
-          action={
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={importer.isPending}
-              aria-busy={importer.isPending}
-              onClick={() => onImportFile(failedImport.file)}
-            >
-              重试
+      <KnowledgeImportNotes
+        failedImport={failedImport}
+        imported={imported}
+        importPending={importer.isPending}
+        onRetryImport={onImportFile}
+        onDismissImported={() => setImported(null)}
+      />
+      <ListStateBoundary
+        isLoading={bases.isPending && baseItems.length === 0}
+        error={bases.isError && baseItems.length === 0 ? bases.error : undefined}
+        refreshError={
+          (bases.isError || isFetchNextPageError) && baseItems.length > 0
+            ? (bases.error ?? new Error('还有更多知识库没有加载出来'))
+            : undefined
+        }
+        refreshErrorTitle="列表没有刷新成功"
+        onRetry={() => void bases.refetch()}
+        loadingRows={4}
+        isEmpty={visible.length === 0}
+        isFiltered={filtering && baseItems.length > 0}
+        activeFilters={activeFilters}
+        onClearFilters={() => setSearch({ q: undefined, status: undefined })}
+        filteredEmpty={{ title: '没有匹配的知识库' }}
+        empty={{
+          scale: 'page',
+          specimen: 'knowledge',
+          title: '构建你的专属知识库',
+          description: '上传文档、同步外部数据源或沉淀 FAQ，让专家回答有据可依。',
+          action: canCreate ? (
+            <Button ref={createButtonRef} onClick={() => setCreating(true)}>
+              <Plus data-icon="inline-start" aria-hidden="true" /> 新建知识库
             </Button>
-          }
-        />
-      ) : null}
-      {imported ? (
-        <PageNote
-          title="知识包已导入"
-          description={`${imported.documents} 个文档、${imported.wikiPages} 个 Wiki 页面`}
-          action={
-            <div className="flex gap-2">
-              <Link
-                to="/knowledge/$baseId"
-                params={{ baseId: imported.baseId }}
-                className={buttonVariants({ variant: 'outline', size: 'sm' })}
-              >
-                打开知识库
-              </Link>
-              <Button variant="ghost" size="sm" onClick={() => setImported(null)}>
-                关闭
-              </Button>
-            </div>
-          }
-        />
-      ) : null}
-      {initialPending ? <LoadingState rows={4} /> : null}
-      {initialError ? (
-        <ErrorState error={bases.error} onRetry={() => void bases.refetch()} />
-      ) : null}
-      {refreshError ? (
-        <PageNote
-          title="列表没有刷新成功"
-          description={errorMessage(bases.error ?? new Error('还有更多知识库没有加载出来'))}
-          tone="danger"
-          action={
-            <Button variant="outline" size="sm" onClick={() => void bases.refetch()}>
-              重试
-            </Button>
-          }
-        />
-      ) : null}
-      {emptyNoFilter ? (
-        <EmptyState
-          variant="stage"
-          scale="page"
-          specimen="knowledge"
-          title="构建你的专属知识库"
-          description="上传文档、同步外部数据源或沉淀 FAQ，让专家回答有据可依。"
-          action={
-            canCreate ? (
-              <Button ref={createButtonRef} onClick={() => setCreating(true)}>
-                <Plus data-icon="inline-start" aria-hidden="true" /> 新建知识库
-              </Button>
-            ) : undefined
-          }
-          footer={canCreate ? undefined : '当前账户没有创建知识库的权限。'}
-        />
-      ) : null}
-      {visible.length > 0 && view !== 'cards' ? (
-        <ul className="divide-y divide-line border-y">{renderRows('row')}</ul>
-      ) : null}
-      {visible.length > 0 && view === 'cards' ? (
+          ) : undefined,
+          footer: canCreate ? undefined : '当前账户没有创建知识库的权限。',
+        }}
+      >
         <ul
-          aria-label="知识库列表"
-          className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,288px),1fr))] gap-4 pt-2"
+          aria-label={view === 'cards' ? '知识库列表' : undefined}
+          className={
+            view === 'cards'
+              ? 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,288px),1fr))] gap-4 pt-2'
+              : 'divide-y divide-line border-y'
+          }
         >
-          {renderRows('card')}
+          {visible.map((base) => (
+            <KnowledgeRow
+              key={base.id}
+              base={base}
+              layout={view === 'cards' ? 'card' : 'row'}
+              pinned={pinnedIds.has(base.id)}
+              menuController={rowMenu}
+              onMenuTrigger={(trigger) => {
+                rowTriggerRef.current = trigger;
+              }}
+            />
+          ))}
         </ul>
-      ) : null}
+      </ListStateBoundary>
       <CursorListFooter
         query={bases}
         autoDrain
@@ -596,615 +314,75 @@ export function KnowledgePage() {
         retryLabel="重试"
         className="justify-start"
       />
-      {filteredEmpty ? (
-        <EmptyState
-          variant="filter"
-          scale="section"
-          title="没有匹配的知识库"
-          activeFilters={
-            [
-              ...(query.trim()
-                ? [
-                    {
-                      key: 'q',
-                      label: '关键词',
-                      value: query.trim(),
-                      onRemove: () => setSearch({ q: undefined }, true),
-                    },
-                  ]
-                : []),
-              ...(status
-                ? [
-                    {
-                      key: 'status',
-                      label: '状态',
-                      value: status === 'active' ? '启用' : '停用',
-                      onRemove: () => setSearch({ status: undefined }),
-                    },
-                  ]
-                : []),
-            ] satisfies EmptyFilterChip[]
-          }
-          action={
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setSearch({ q: undefined, status: undefined })}
-            >
-              清除全部筛选
-            </Button>
-          }
-        />
-      ) : null}
-      {creating ? (
-        <CreateBaseDialog
-          canManageModels={canManageModels}
-          finalFocus={() => (createButtonRef.current?.isConnected ? createButtonRef.current : null)}
-          onClose={() => setCreating(false)}
-          onCreated={(base) => {
-            setImported(null);
-            setCreating(false);
-            setCreatedBaseId(base.id);
-          }}
-        />
-      ) : null}
-      {editing ? (
-        <BaseInfoDialog
-          base={editing}
-          finalFocus={() => (actionFocus?.isConnected ? actionFocus : null)}
-          onClose={() => setEditing(null)}
-        />
-      ) : null}
-      {duplicating ? (
-        <DuplicateBaseDialog
-          base={duplicating}
-          finalFocus={() => (actionFocus?.isConnected ? actionFocus : null)}
-          onClose={() => setDuplicating(null)}
-          onDuplicated={(baseId) => {
-            setDuplicating(null);
-            setDuplicatedBaseId(baseId);
-          }}
-        />
-      ) : null}
-      {configuring ? (
-        <KnowledgeSettingsDialog
-          base={configuring}
-          finalFocus={() => (actionFocus?.isConnected ? actionFocus : null)}
-          onClose={() => setConfiguring(null)}
-        />
-      ) : null}
-      {profilesOpen ? (
-        <KnowledgeProfilesDialog
-          finalFocus={() =>
-            actionFocus?.isConnected
-              ? actionFocus
-              : createButtonRef.current?.isConnected
-                ? createButtonRef.current
-                : null
-          }
-          onClose={() => setProfilesOpen(false)}
-        />
-      ) : null}
-      {deleting ? (
-        <ConfirmDialog
-          open
-          title="删除知识库"
-          description={
-            boundAgents.length > 0
-              ? `将删除「${deleting.name}」的全部文档、Wiki 与索引，并解除与 ${boundAgents
-                  .map((agent) => agent.name)
-                  .join('、')} 的绑定。此操作不可撤销。`
-              : `将删除「${deleting.name}」的全部文档、Wiki 与索引。此操作不可撤销。`
-          }
-          confirmLabel="删除"
-          confirmDisabled={remove.isPending}
-          finalFocus={() => (actionFocus?.isConnected ? actionFocus : null)}
-          onClose={() => setDeleting(null)}
-          onConfirm={async () => {
-            await remove.mutateAsync(deleting.id);
-            toastSuccess('知识库已删除');
-          }}
-        />
-      ) : null}
-      <DropdownMenu controller={rowMenu}>
-        <DropdownMenuContent align="end" sideOffset={4} className="w-40">
-          {(state) => {
-            const base = state.payload as KnowledgeBase | undefined;
-            if (!base) return null;
-            const pinned = pinnedIds.has(base.id);
-            const pinPending = setPin.isPending && setPin.variables?.baseId === base.id;
-            return (
-              <DropdownMenuGroup>
-                <DropdownMenuItem
-                  disabled={pinPending}
-                  onSelect={() =>
-                    setPin.mutate({ baseId: base.id, pinned: !pinned }, { onError: toastError })
-                  }
-                >
-                  {pinned ? <PinOff /> : <Pin />}
-                  {pinned ? '取消置顶' : '置顶'}
-                </DropdownMenuItem>
-                {canUpdate ? (
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      setActionFocus(rowTriggerRef.current);
-                      setEditing(base);
-                    }}
-                  >
-                    <Pencil /> 编辑信息
-                  </DropdownMenuItem>
-                ) : null}
-                {canCreate ? (
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      setActionFocus(rowTriggerRef.current);
-                      setDuplicating(base);
-                    }}
-                  >
-                    <Copy /> 复制知识库
-                  </DropdownMenuItem>
-                ) : null}
-                {canUpdate ? (
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      setActionFocus(rowTriggerRef.current);
-                      setConfiguring(base);
-                    }}
-                  >
-                    <Settings /> 设置
-                  </DropdownMenuItem>
-                ) : null}
-                {canUpdate ? (
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      setActionFocus(rowTriggerRef.current);
-                      update.mutate(
-                        {
-                          baseId: base.id,
-                          patch: { status: base.status === 'active' ? 'disabled' : 'active' },
-                        },
-                        {
-                          onSuccess: () =>
-                            toastSuccess(
-                              base.status === 'active' ? '知识库已停用' : '知识库已启用',
-                            ),
-                          onError: toastError,
-                        },
-                      );
-                    }}
-                  >
-                    {base.status === 'active' ? <CirclePause /> : <CirclePlay />}
-                    {base.status === 'active' ? '停用' : '启用'}
-                  </DropdownMenuItem>
-                ) : null}
-                {canExport ? (
-                  <DropdownMenuItem
-                    onSelect={() => {
-                      setActionFocus(rowTriggerRef.current);
-                      download(base);
-                    }}
-                  >
-                    <Download /> 导出知识包
-                  </DropdownMenuItem>
-                ) : null}
-                {canDelete ? (
-                  <DropdownMenuItem
-                    variant="destructive"
-                    onSelect={() => {
-                      setActionFocus(rowTriggerRef.current);
-                      setDeleting(base);
-                    }}
-                  >
-                    <Trash2 /> 删除
-                  </DropdownMenuItem>
-                ) : null}
-              </DropdownMenuGroup>
-            );
-          }}
-        </DropdownMenuContent>
-      </DropdownMenu>
-    </ResourcePage>
-  );
-}
-
-function CreateBaseDialog({
-  canManageModels,
-  onClose: onClosed,
-  finalFocus,
-  onCreated,
-}: {
-  canManageModels: boolean;
-  onClose: () => void;
-  finalFocus: () => HTMLElement | null;
-  onCreated: (base: { id: string; name: string }) => void;
-}) {
-  const dialog = useDialogClose(onClosed);
-  const onClose = dialog.close;
-  const create = useCreateKnowledgeBase();
-  const profiles = useKnowledgeModelProfileSelections();
-  const embedding = (profiles.data ?? []).filter(
-    (profile) => profile.kind === 'embedding' && profile.enabled,
-  );
-  const rerank = (profiles.data ?? []).filter(
-    (profile) => profile.kind === 'rerank' && profile.enabled,
-  );
-  const asr = (profiles.data ?? []).filter((profile) => profile.kind === 'asr' && profile.enabled);
-  const form = useZodForm(baseFormSchema, {
-    defaultValues: {
-      slug: '',
-      name: '',
-      description: '',
-      embeddingProfileId: '',
-      rerankProfileId: 'none',
-      asrProfileId: 'none',
-      chunkTokens: '800',
-      chunkOverlap: '120',
-      wikiAutoUpdate: false,
-    } satisfies BaseForm,
-  });
-  const errors = form.formState.errors;
-  const [profileDirty, setProfileDirty] = useState(false);
-  const [profilePending, setProfilePending] = useState(false);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
-  const pending = create.isPending || profilePending;
-  const dirty = form.formState.isDirty || profileDirty;
-  const guard = useDraftGuard(dirty, pending, onClose);
-  const missingProfiles = profiles.isSuccess && embedding.length === 0;
-  const onlyEmbedding = embedding.length === 1 ? embedding[0] : undefined;
-
-  useEffect(() => {
-    if (!onlyEmbedding || form.getValues('embeddingProfileId') !== '') return;
-    form.setValue('embeddingProfileId', onlyEmbedding.id, { shouldValidate: true });
-  }, [onlyEmbedding, form]);
-
-  useEffect(() => {
-    if (!errors.slug && !errors.embeddingProfileId && !errors.chunkTokens && !errors.chunkOverlap)
-      return;
-    setAdvancedOpen(true);
-  }, [errors.slug, errors.embeddingProfileId, errors.chunkTokens, errors.chunkOverlap]);
-
-  useEffect(() => {
-    if (missingProfiles || profiles.isError) setAdvancedOpen(true);
-  }, [missingProfiles, profiles.isError]);
-
-  useEffect(() => {
-    if (!advancedOpen) return;
-    const first = errors.slug
-      ? 'knowledge-slug'
-      : errors.embeddingProfileId
-        ? 'knowledge-embedding'
-        : errors.chunkTokens
-          ? 'knowledge-chunk-tokens'
-          : errors.chunkOverlap
-            ? 'knowledge-chunk-overlap'
-            : null;
-    if (first) document.getElementById(first)?.focus();
-  }, [
-    advancedOpen,
-    errors.slug,
-    errors.embeddingProfileId,
-    errors.chunkTokens,
-    errors.chunkOverlap,
-  ]);
-
-  const submit = form.handleSubmit((values) => {
-    const chunkTokens = Number(values.chunkTokens);
-    const chunkOverlap = Number(values.chunkOverlap);
-    if (!Number.isInteger(chunkTokens) || chunkTokens < 200 || chunkTokens > 4000) {
-      form.setError('chunkTokens', { message: '需为 200–4000 的整数' });
-      return;
-    }
-    if (!Number.isInteger(chunkOverlap) || chunkOverlap < 0 || chunkOverlap > 1000) {
-      form.setError('chunkOverlap', { message: '需为 0–1000 的整数' });
-      return;
-    }
-    const generatedSlug = slugFromName(values.name);
-    const slug = values.slug || generatedSlug || `kb-${crypto.randomUUID().slice(0, 8)}`;
-    create.mutate(
-      {
-        slug,
-        name: values.name,
-        description: values.description,
-        embeddingProfileId: values.embeddingProfileId,
-        rerankProfileId: values.rerankProfileId === 'none' ? null : values.rerankProfileId,
-        asrProfileId: values.asrProfileId === 'none' ? null : values.asrProfileId,
-        settings: { chunkTokens, chunkOverlap, wikiAutoUpdate: values.wikiAutoUpdate },
-      },
-      {
-        onSuccess: (base) => {
-          toastSuccess(`已创建「${base.name}」`);
-          guard.finish();
-          dialog.finish(() => onCreated({ id: base.id, name: base.name }));
-        },
-        onError: toastError,
-      },
-    );
-  });
-
-  return (
-    <Dialog
-      open={dialog.open}
-      onOpenChangeComplete={dialog.onOpenChangeComplete}
-      onOpenChange={guardedOpenChange(pending, guard.close)}
-    >
-      <DialogShell
-        title="新建知识库"
-        closeDisabled={pending}
-        finalFocus={finalFocus}
-        footer={
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={guard.close} disabled={pending}>
-              取消
-            </Button>
-            <Button
-              type="submit"
-              form="knowledge-create-form"
-              disabled={pending || missingProfiles}
-              aria-busy={pending}
-            >
-              {pending ? '创建中…' : '创建'}
-            </Button>
-          </div>
+      <KnowledgePageDialogs
+        canManageModels={canManageModels}
+        creating={creating}
+        editing={editing}
+        duplicating={duplicating}
+        configuring={configuring}
+        profilesOpen={profilesOpen}
+        deleting={deleting}
+        boundAgents={boundAgents}
+        deletePending={remove.isPending}
+        createFinalFocus={() =>
+          createButtonRef.current?.isConnected ? createButtonRef.current : null
         }
-      >
-        <form
-          id="knowledge-create-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            return submit();
-          }}
-          className="flex flex-col gap-4"
-          noValidate
-        >
-          <FieldGroup className="gap-3">
-            <Field className="gap-1.5" data-invalid={Boolean(errors.name)}>
-              <FieldLabel htmlFor="knowledge-name">
-                名称 <RequiredMark />
-              </FieldLabel>
-              <Input
-                {...form.register('name')}
-                id="knowledge-name"
-                disabled={pending}
-                aria-required="true"
-                aria-invalid={Boolean(errors.name)}
-              />
-              <FieldError id="knowledge-name-error">{errors.name?.message}</FieldError>
-            </Field>
-            <Field className="gap-1.5" data-invalid={Boolean(errors.description)}>
-              <FieldLabel htmlFor="knowledge-description">描述</FieldLabel>
-              <Textarea
-                {...form.register('description')}
-                id="knowledge-description"
-                disabled={pending}
-                rows={2}
-                aria-invalid={Boolean(errors.description)}
-              />
-              <FieldError id="knowledge-description-error">
-                {errors.description?.message}
-              </FieldError>
-            </Field>
-          </FieldGroup>
-          <Collapsible
-            open={advancedOpen}
-            onOpenChange={setAdvancedOpen}
-            className="rounded-item border border-line"
-          >
-            <CollapsibleTrigger
-              type="button"
-              className="flex w-full cursor-pointer items-center gap-1.5 rounded-item px-3 py-2.5 text-sm text-muted-foreground transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              <ChevronRight
-                className={cn(
-                  'size-3.5 shrink-0 transition-transform duration-150 ease-out-soft',
-                  advancedOpen && 'rotate-90',
-                )}
-                aria-hidden="true"
-              />
-              高级设置
-            </CollapsibleTrigger>
-            <CollapsibleContent keepMounted animated>
-              <div className="flex flex-col gap-3 border-t border-line p-3">
-                <Field className="gap-1.5" data-invalid={Boolean(errors.slug)}>
-                  <FieldLabel htmlFor="knowledge-slug">Slug</FieldLabel>
-                  <Input
-                    {...form.register('slug')}
-                    id="knowledge-slug"
-                    disabled={pending}
-                    aria-invalid={Boolean(errors.slug)}
-                    className="font-mono"
-                  />
-                  <FieldDescription id="knowledge-slug-hint">留空时按名称生成</FieldDescription>
-                  <FieldError id="knowledge-slug-error">{errors.slug?.message}</FieldError>
-                </Field>
-                {profiles.isError ? (
-                  <div className="flex items-center gap-2">
-                    <FieldError>模型 profile 没有加载出来</FieldError>
-                    <Button variant="link" size="xs" onClick={() => void profiles.refetch()}>
-                      重试
-                    </Button>
-                  </div>
-                ) : null}
-                {missingProfiles ? (
-                  canManageModels ? (
-                    <FieldDescription>
-                      当前无启用的 embedding profile；先创建一个再回填到上方。
-                    </FieldDescription>
-                  ) : (
-                    <FieldDescription>
-                      当前无可用的 embedding
-                      模型。创建知识库前，需要由有「管理模型端点」权限的成员先添加一个。
-                    </FieldDescription>
-                  )
-                ) : null}
-                {missingProfiles && canManageModels ? (
-                  <ProfileForm
-                    lockedKind="embedding"
-                    nested
-                    idPrefix="profile"
-                    submitLabel="创建 embedding profile"
-                    pendingLabel="创建中…"
-                    submitVariant="outline"
-                    onSaved={(profile) => {
-                      setProfilePending(false);
-                      setProfileDirty(false);
-                      form.setValue('embeddingProfileId', profile.id, { shouldValidate: true });
-                    }}
-                    onDirtyChange={setProfileDirty}
-                    onPendingChange={setProfilePending}
-                  />
-                ) : null}
-                {embedding.length > 1 ? (
-                  <Field className="gap-1.5" data-invalid={Boolean(errors.embeddingProfileId)}>
-                    <FieldLabel htmlFor="knowledge-embedding">
-                      Embedding <RequiredMark />
-                    </FieldLabel>
-                    <Select
-                      value={form.watch('embeddingProfileId')}
-                      disabled={pending}
-                      onValueChange={(next) => {
-                        if (next !== null)
-                          form.setValue('embeddingProfileId', next, {
-                            shouldDirty: true,
-                            shouldValidate: true,
-                          });
-                      }}
-                      items={embedding.map((profile) => ({
-                        value: profile.id,
-                        label: profile.name,
-                      }))}
-                    >
-                      <SelectTrigger
-                        id="knowledge-embedding"
-                        className="w-full"
-                        aria-invalid={Boolean(errors.embeddingProfileId)}
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>
-                          {embedding.map((profile) => (
-                            <SelectItem key={profile.id} value={profile.id}>
-                              {profile.name}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                    <FieldError id="knowledge-embedding-error">
-                      {errors.embeddingProfileId?.message}
-                    </FieldError>
-                  </Field>
-                ) : onlyEmbedding ? (
-                  <Field className="gap-1.5">
-                    <span className="text-sm font-medium">Embedding</span>
-                    <div className="flex h-8 items-center rounded-lg border border-line bg-muted px-2.5 text-sm text-muted-foreground">
-                      {onlyEmbedding.name}
-                    </div>
-                  </Field>
-                ) : null}
-                <FieldGroup className="grid gap-3 sm:grid-cols-2">
-                  <Field className="gap-1.5">
-                    <FieldLabel htmlFor="knowledge-rerank">重排</FieldLabel>
-                    <Select
-                      value={form.watch('rerankProfileId')}
-                      disabled={pending}
-                      onValueChange={(next) => {
-                        if (next !== null)
-                          form.setValue('rerankProfileId', next, { shouldDirty: true });
-                      }}
-                      items={[
-                        { value: 'none', label: '不启用' },
-                        ...rerank.map((profile) => ({ value: profile.id, label: profile.name })),
-                      ]}
-                    >
-                      <SelectTrigger id="knowledge-rerank" className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>
-                          <SelectItem value="none">不启用</SelectItem>
-                          {rerank.map((profile) => (
-                            <SelectItem key={profile.id} value={profile.id}>
-                              {profile.name}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                  </Field>
-                  <Field className="gap-1.5">
-                    <FieldLabel htmlFor="knowledge-asr">音频转录</FieldLabel>
-                    <Select
-                      value={form.watch('asrProfileId')}
-                      disabled={pending}
-                      onValueChange={(next) => {
-                        if (next !== null)
-                          form.setValue('asrProfileId', next, { shouldDirty: true });
-                      }}
-                      items={[
-                        { value: 'none', label: '不启用' },
-                        ...asr.map((profile) => ({ value: profile.id, label: profile.name })),
-                      ]}
-                    >
-                      <SelectTrigger id="knowledge-asr" className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>
-                          <SelectItem value="none">不启用</SelectItem>
-                          {asr.map((profile) => (
-                            <SelectItem key={profile.id} value={profile.id}>
-                              {profile.name}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                  </Field>
-                  <Field className="gap-1.5" data-invalid={Boolean(errors.chunkTokens)}>
-                    <FieldLabel htmlFor="knowledge-chunk-tokens">分块长度（字符）</FieldLabel>
-                    <Input
-                      {...form.register('chunkTokens')}
-                      id="knowledge-chunk-tokens"
-                      inputMode="numeric"
-                      disabled={pending}
-                      aria-invalid={Boolean(errors.chunkTokens)}
-                    />
-                    <FieldError id="knowledge-chunk-tokens-error">
-                      {errors.chunkTokens?.message}
-                    </FieldError>
-                  </Field>
-                  <Field className="gap-1.5" data-invalid={Boolean(errors.chunkOverlap)}>
-                    <FieldLabel htmlFor="knowledge-chunk-overlap">分块重叠（字符）</FieldLabel>
-                    <Input
-                      {...form.register('chunkOverlap')}
-                      id="knowledge-chunk-overlap"
-                      inputMode="numeric"
-                      disabled={pending}
-                      aria-invalid={Boolean(errors.chunkOverlap)}
-                    />
-                    <FieldError id="knowledge-chunk-overlap-error">
-                      {errors.chunkOverlap?.message}
-                    </FieldError>
-                  </Field>
-                  <Field orientation="horizontal" className="items-center gap-2 sm:col-span-2">
-                    <Checkbox
-                      id="knowledge-wiki-auto"
-                      checked={form.watch('wikiAutoUpdate')}
-                      disabled={pending}
-                      onCheckedChange={(checked) =>
-                        form.setValue('wikiAutoUpdate', checked, { shouldDirty: true })
-                      }
-                    />
-                    <FieldLabel htmlFor="knowledge-wiki-auto">文档更新后自动刷新 Wiki</FieldLabel>
-                  </Field>
-                </FieldGroup>
-              </div>
-            </CollapsibleContent>
-          </Collapsible>
-        </form>
-        <DraftGuardDialogs guard={guard} draft="新建知识库草稿会丢失。" pending={pending} />
-      </DialogShell>
-    </Dialog>
+        actionFinalFocus={() => (actionFocus?.isConnected ? actionFocus : null)}
+        onCloseCreating={() => setCreating(false)}
+        onCreated={(base) => {
+          setImported(null);
+          setCreatedBaseId(base.id);
+        }}
+        onCloseEditing={() => setEditing(null)}
+        onCloseDuplicating={() => setDuplicating(null)}
+        onDuplicated={(baseId) => setDuplicatedBaseId(baseId)}
+        onCloseConfiguring={() => setConfiguring(null)}
+        onCloseProfiles={() => setProfilesOpen(false)}
+        onCloseDeleting={() => setDeleting(null)}
+        onConfirmDelete={async () => {
+          if (!deleting) return;
+          await remove.mutateAsync(deleting.id);
+          toastSuccess('知识库已删除');
+        }}
+      />
+      <KnowledgeRowMenu
+        controller={rowMenu}
+        pinnedIds={pinnedIds}
+        pinPendingId={setPin.isPending ? setPin.variables?.baseId : undefined}
+        canUpdate={canUpdate}
+        canCreate={canCreate}
+        canExport={canExport}
+        canDelete={canDelete}
+        onTogglePin={(base, pinned) =>
+          setPin.mutate({ baseId: base.id, pinned: !pinned }, { onError: toastError })
+        }
+        onEdit={withFocus(setEditing)}
+        onDuplicate={withFocus(setDuplicating)}
+        onConfigure={withFocus(setConfiguring)}
+        onDelete={withFocus(setDeleting)}
+        onToggleStatus={withFocus((base) =>
+          update.mutate(
+            {
+              baseId: base.id,
+              patch: { status: base.status === 'active' ? 'disabled' : 'active' },
+            },
+            {
+              onSuccess: () =>
+                toastSuccess(base.status === 'active' ? '知识库已停用' : '知识库已启用'),
+              onError: toastError,
+            },
+          ),
+        )}
+        onExport={withFocus((base) =>
+          exporter.mutate(base.id, {
+            onSuccess: (blob) => {
+              downloadBlob(blob, `${base.slug}.zip`);
+              toastSuccess(`已导出「${base.name}」`);
+            },
+            onError: toastError,
+          }),
+        )}
+      />
+    </ResourcePage>
   );
 }

@@ -1,6 +1,7 @@
 import { ChevronRight, Clock } from 'lucide-react';
 import { CursorListFooter } from '../../../components/cursor-list-footer.js';
-import { jobStatusLabel, jobStatusTone } from '../../../components/knowledge/knowledge-shared.js';
+import { jobStatusMap } from '../../../components/knowledge/knowledge-shared.js';
+import { MappedStatusBadge } from '../../../components/list-scaffold.js';
 import { EmptyState } from '../../../components/states.js';
 import { StatusBadge } from '../../../components/status-badge.js';
 import { Button } from '../../../components/ui/button.js';
@@ -165,9 +166,7 @@ export function SourceRuns({
                 <div className="flex min-h-6 flex-wrap items-center gap-2">
                   <TimelineTitle size="xs" weight="normal">
                     <span className="flex flex-wrap items-center gap-2">
-                      <StatusBadge tone={jobStatusTone[run.status]}>
-                        {jobStatusLabel[run.status]}
-                      </StatusBadge>
+                      <MappedStatusBadge value={run.status} map={jobStatusMap} />
                       <span className="text-muted-foreground">
                         新增 {run.stats.created} · 更新 {run.stats.updated} · 失败{' '}
                         {run.stats.failed}

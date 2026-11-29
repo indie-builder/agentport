@@ -66,8 +66,8 @@ function diffAgent(
 }
 
 function definitionRows(definition: AgentDefinition): Array<[string, string]> {
-  const names = (items: ReadonlyArray<{ name: string }>): string =>
-    items.length === 0 ? '空' : items.map((item) => item.name).join('、');
+  const names = (items: ReadonlyArray<{ name: string }>) =>
+    items.length === 0 ? '空' : items.map((i) => i.name).join('、');
   const { hooks, memoryPolicy, resources } = definition;
   const bindings = [
     resources.servers.length > 0 ? `Servers：${names(resources.servers)}` : null,
@@ -80,21 +80,23 @@ function definitionRows(definition: AgentDefinition): Array<[string, string]> {
     ['规则', `${definition.rules.length} 条`],
     [
       '输出风格',
-      `${definition.outputStyles.length} 个${
-        definition.outputStyles.some((style) => style.isSelected) ? '（已选中）' : ''
-      }`,
+      `${definition.outputStyles.length} 个${definition.outputStyles.some((s) => s.isSelected) ? '（已选中）' : ''}`,
     ],
     ['工作流', `${definition.workflows.length} 个`],
     ['Hooks', `${hooks.enabled ? '已启用' : '未启用'} · ${hooks.files.length} 个文件`],
     [
       '记忆策略',
-      `${memoryPolicy.enabled ? '启用' : '停用'} · ${
-        memoryPolicy.writeMode === 'proposal_only' ? '仅提案' : '模型自动写入'
-      } · 主题上限 ${memoryPolicy.topicLimit}`,
+      `${memoryPolicy.enabled ? '启用' : '停用'} · ${memoryPolicy.writeMode === 'proposal_only' ? '仅提案' : '模型自动写入'} · 主题上限 ${memoryPolicy.topicLimit}`,
     ],
     ['资源绑定', bindings.length === 0 ? '未绑定资源' : bindings.join('；')],
   ];
 }
+
+const DEFINITION_NOTES = {
+  legacy:
+    '该版本记录于完整定义上线之前，回滚只能恢复基本字段与绑定；规则、输出风格、工作流、Hooks 与记忆策略不会随该版本恢复。',
+  forbidden: '没有查看该版本完整定义的权限，只能按字段差异查看；回滚仍会按该版本的完整定义恢复。',
+} as const;
 
 export function VersionHistory({
   agentId,
@@ -161,7 +163,7 @@ export function VersionHistory({
       {versions.isError ? (
         <ErrorState error={versions.error} onRetry={() => void versions.refetch()} />
       ) : null}
-      {versions.data && versions.data.length === 0 ? (
+      {versions.data?.length === 0 ? (
         <EmptyState
           variant="idle"
           scale="panel"
@@ -198,9 +200,7 @@ export function VersionHistory({
               ? '正在读取该版本的差异…'
               : pendingDiff.length === 0
                 ? `该版本与当前配置的基本字段一致；${restoreScope}，并生成一个新版本设为线上。`
-                : `将把 ${pendingDiff.length} 个字段改为该版本的值：${pendingDiff
-                    .map((entry) => entry.label)
-                    .join('、')}。当前配置会被覆盖；${restoreScope}，并生成一个新版本设为线上。`)
+                : `将把 ${pendingDiff.length} 个字段改为该版本的值：${pendingDiff.map((e) => e.label).join('、')}。当前配置会被覆盖；${restoreScope}，并生成一个新版本设为线上。`)
         }
         confirmLabel="回滚"
         confirmDisabled={rollbackDisabled}
@@ -244,6 +244,7 @@ function VersionRow({
   const [open, setOpen] = useState(false);
   const detail = useAgentVersion(agentId, item.version, open);
   const diff = detail.data ? diffAgent(current, detail.data.snapshot) : null;
+  const noteState = detail.data?.definitionState;
 
   return (
     <li className="py-2.5">
@@ -292,7 +293,7 @@ function VersionRow({
             {detail.isError ? (
               <ErrorState error={detail.error} onRetry={() => void detail.refetch()} />
             ) : null}
-            {diff && diff.length === 0 ? (
+            {diff?.length === 0 ? (
               <p className="text-2xs text-muted-foreground">与当前配置一致。</p>
             ) : null}
             {diff && diff.length > 0 ? (
@@ -327,16 +328,8 @@ function VersionRow({
                 </ul>
               </div>
             ) : null}
-            {detail.data?.definitionState === 'legacy' ? (
-              <p className="mt-2 text-2xs text-muted-foreground">
-                该版本记录于完整定义上线之前，回滚只能恢复基本字段与绑定；规则、输出风格、工作流、Hooks
-                与记忆策略不会随该版本恢复。
-              </p>
-            ) : null}
-            {detail.data?.definitionState === 'forbidden' ? (
-              <p className="mt-2 text-2xs text-muted-foreground">
-                没有查看该版本完整定义的权限，只能按字段差异查看；回滚仍会按该版本的完整定义恢复。
-              </p>
+            {noteState === 'legacy' || noteState === 'forbidden' ? (
+              <p className="mt-2 text-2xs text-muted-foreground">{DEFINITION_NOTES[noteState]}</p>
             ) : null}
           </div>
         </CollapsibleContent>

@@ -1,15 +1,14 @@
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { Download, EllipsisVertical, Plus, Shuffle, Upload } from 'lucide-react';
 import { type RefObject, useEffect, useRef, useState } from 'react';
+import {
+  ListStateBoundary,
+  MappedStatusBadge,
+  type StatusMapEntry,
+} from '../../components/list-scaffold.js';
 import { PageToolbar } from '../../components/page.js';
 import { SearchInput } from '../../components/search-input.js';
-import {
-  type EmptyFilterChip,
-  EmptyState,
-  ErrorState,
-  LoadingState,
-} from '../../components/states.js';
-import { StatusBadge } from '../../components/status-badge.js';
+import { type EmptyFilterChip, ErrorState } from '../../components/states.js';
 import { Badge } from '../../components/ui/badge.js';
 import { Button } from '../../components/ui/button.js';
 import {
@@ -27,6 +26,7 @@ import {
 } from '../../components/ui/segmented-control.js';
 import { ApiError, type EvalCase } from '../../lib/api.js';
 import { cn } from '../../lib/cn.js';
+import type { useEvalCases } from '../../lib/queries.js';
 import { CaseInspector } from './case-inspector.js';
 
 type CaseFilter = 'all' | 'llm' | 'contains' | 'tools';
@@ -38,17 +38,15 @@ const filterOptions: readonly { value: CaseFilter; label: string }[] = [
   { value: 'tools', label: '含工具约束' },
 ];
 
+const judgeModeMap: Record<EvalCase['judgeMode'], StatusMapEntry> = {
+  llm: { label: 'LLM 评判', tone: 'default' },
+  contains: { label: '包含匹配', tone: 'default' },
+};
+
 export function EvalCasesTab({
-  casesPending,
-  casesError,
-  casesErrorValue,
-  casesIsFetchNextPageError,
-  casesEmpty,
-  casesHasNextPage,
-  casesFetchingNextPage,
-  onRetryCases,
-  onFetchNextCases,
+  cases,
   caseItems,
+  casesEmpty,
   selectedCaseId,
   onSelectCase,
   query,
@@ -67,16 +65,9 @@ export function EvalCasesTab({
   onEditCase,
   onDeleteCase,
 }: {
-  casesPending: boolean;
-  casesError: boolean;
-  casesErrorValue: unknown;
-  casesIsFetchNextPageError: boolean;
-  casesEmpty: boolean;
-  casesHasNextPage: boolean;
-  casesFetchingNextPage: boolean;
-  onRetryCases: () => void;
-  onFetchNextCases: () => void;
+  cases: ReturnType<typeof useEvalCases>;
   caseItems: EvalCase[];
+  casesEmpty: boolean;
   selectedCaseId: string | null;
   onSelectCase: (caseId: string) => void;
   query: string;
@@ -283,50 +274,42 @@ export function EvalCasesTab({
         </div>
       </PageToolbar>
 
-      {casesPending ? <LoadingState rows={3} /> : null}
-      {casesError && !casesIsFetchNextPageError ? (
-        <ErrorState error={casesErrorValue} onRetry={onRetryCases} />
-      ) : null}
-      {casesEmpty ? (
-        <EmptyState
-          variant="stage"
-          scale="section"
-          specimen="eval"
-          title="添加第一条评估用例"
-          description="用固定输入与预期标准持续回归验证专家表现。"
-          action={
-            canManageEval ? (
-              <Button
-                variant="outline"
-                size="sm"
-                ref={createButtonRef}
-                onClick={(event) => onOpenCreateCase(event.currentTarget)}
-              >
-                <Plus data-icon="inline-start" aria-hidden="true" />
-                新建用例
-              </Button>
-            ) : undefined
-          }
-          footer={canManageEval ? undefined : '当前账户没有维护该专家用例的权限。'}
-        />
-      ) : null}
-
-      {caseItems.length > 0 && filteredCases.length === 0 ? (
-        <EmptyState
-          variant="filter"
-          scale="section"
-          title="没有匹配的用例"
-          description="尝试调整搜索词或筛选条件。"
-          activeFilters={activeFilters}
-          action={
+      <ListStateBoundary
+        isLoading={cases.isPending}
+        error={cases.isError && !cases.isFetchNextPageError ? cases.error : undefined}
+        onRetry={() => void cases.refetch()}
+        loadingRows={3}
+        isEmpty={filteredCases.length === 0}
+        isFiltered={!casesEmpty && caseItems.length > 0}
+        activeFilters={activeFilters}
+        onClearFilters={clearAllFilters}
+        filteredEmpty={{
+          title: '没有匹配的用例',
+          description: '尝试调整搜索词或筛选条件。',
+          action: (
             <Button variant="outline" size="sm" onClick={clearAllFilters}>
               重置筛选
             </Button>
-          }
-        />
-      ) : null}
-
-      {filteredCases.length > 0 ? (
+          ),
+        }}
+        empty={{
+          specimen: 'eval',
+          title: '添加第一条评估用例',
+          description: '用固定输入与预期标准持续回归验证专家表现。',
+          action: canManageEval ? (
+            <Button
+              variant="outline"
+              size="sm"
+              ref={createButtonRef}
+              onClick={(event) => onOpenCreateCase(event.currentTarget)}
+            >
+              <Plus data-icon="inline-start" aria-hidden="true" />
+              新建用例
+            </Button>
+          ) : undefined,
+          footer: canManageEval ? undefined : '当前账户没有维护该专家用例的权限。',
+        }}
+      >
         <div className="grid min-w-0 items-start gap-5 xl:grid-cols-[minmax(0,1fr)_420px]">
           <div className="flex min-w-0 flex-col gap-3">
             <ul className="divide-y overflow-hidden rounded-xl border bg-surface">
@@ -348,9 +331,7 @@ export function EvalCasesTab({
                         <span className="min-w-0 flex-1 text-sm font-medium text-fg [overflow-wrap:anywhere]">
                           {testCase.name}
                         </span>
-                        <StatusBadge tone="default">
-                          {testCase.judgeMode === 'llm' ? 'LLM 评判' : '包含匹配'}
-                        </StatusBadge>
+                        <MappedStatusBadge value={testCase.judgeMode} map={judgeModeMap} />
                         {expectedCount > 0 ? (
                           <Badge variant="secondary">预期 {expectedCount} 工具</Badge>
                         ) : null}
@@ -367,28 +348,28 @@ export function EvalCasesTab({
               })}
             </ul>
 
-            {casesIsFetchNextPageError ? (
+            {cases.isFetchNextPageError ? (
               <ErrorState
-                error={casesErrorValue}
+                error={cases.error}
                 onRetry={() =>
-                  casesErrorValue instanceof ApiError &&
-                  casesErrorValue.code === 'INVALID_INPUT' &&
-                  casesErrorValue.path === '/cursor'
-                    ? onRetryCases()
-                    : onFetchNextCases()
+                  cases.error instanceof ApiError &&
+                  cases.error.code === 'INVALID_INPUT' &&
+                  cases.error.path === '/cursor'
+                    ? void cases.refetch()
+                    : void cases.fetchNextPage()
                 }
                 title="下一页加载失败，保留已加载的用例"
               />
-            ) : casesHasNextPage ? (
+            ) : cases.hasNextPage ? (
               <div className="flex justify-center">
                 <Button
                   variant="outline"
                   size="sm"
-                  disabled={casesFetchingNextPage}
-                  aria-busy={casesFetchingNextPage}
-                  onClick={onFetchNextCases}
+                  disabled={cases.isFetchingNextPage}
+                  aria-busy={cases.isFetchingNextPage}
+                  onClick={() => void cases.fetchNextPage()}
                 >
-                  {casesFetchingNextPage ? '加载中…' : '加载更多'}
+                  {cases.isFetchingNextPage ? '加载中…' : '加载更多'}
                 </Button>
               </div>
             ) : null}
@@ -401,7 +382,7 @@ export function EvalCasesTab({
             onDelete={onDeleteCase}
           />
         </div>
-      ) : null}
+      </ListStateBoundary>
     </div>
   );
 }

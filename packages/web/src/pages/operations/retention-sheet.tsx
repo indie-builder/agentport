@@ -2,6 +2,7 @@ import { type RetentionSettings, retentionUpdateSchema } from '@agentport/shared
 import { type ComponentProps, useEffect, useRef, useState } from 'react';
 import { Controller } from 'react-hook-form';
 import { DraftGuardDialogs, useDraftGuard } from '../../components/draft-guard.js';
+import { NumberField } from '../../components/form-fields.js';
 import { InspectorSheet } from '../../components/inspector-sheet.js';
 import { ErrorState, LoadingState } from '../../components/states.js';
 import { Button } from '../../components/ui/button.js';
@@ -13,11 +14,6 @@ import {
   FieldGroup,
   FieldLabel,
 } from '../../components/ui/field.js';
-import {
-  NumberInput,
-  NumberInputControl,
-  NumberInputGroup,
-} from '../../components/ui/number-input.js';
 import { useDialogClose } from '../../lib/dialog-guard.js';
 import { formatDateTime } from '../../lib/format.js';
 import { useRetention, useUpdateRetention } from '../../lib/queries.js';
@@ -25,7 +21,6 @@ import { toastError, toastSuccess } from '../../lib/toast.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
 
 const retentionFormSchema = retentionUpdateSchema.required();
-
 type RetentionFormValues = Pick<RetentionSettings, 'runDays' | 'messageDays' | 'agentVersions'>;
 
 const RETENTION_FIELDS = [
@@ -194,33 +189,19 @@ function RetentionSheetInner({
                     <Controller
                       control={control}
                       name={field.name}
-                      render={({ field: controllerField }) => (
-                        <NumberInput
-                          name={controllerField.name}
-                          value={
-                            Number.isFinite(controllerField.value) ? controllerField.value : null
-                          }
-                          onValueChange={(next, details) => {
-                            if (details?.reason === 'input-commit') {
-                              details.cancel();
-                              return;
-                            }
-                            controllerField.onChange(next ?? Number.NaN);
-                          }}
-                          step={1}
+                      render={({ field: cf }) => (
+                        <NumberField
+                          id={field.id}
+                          name={cf.name}
+                          value={Number.isFinite(cf.value) ? cf.value : null}
+                          onValueChange={(next) => cf.onChange(next ?? Number.NaN)}
+                          onBlur={cf.onBlur}
+                          controlRef={cf.ref}
+                          inputMode="numeric"
                           disabled={disabled}
-                          className="w-24"
-                        >
-                          <NumberInputGroup>
-                            <NumberInputControl
-                              ref={controllerField.ref}
-                              id={field.id}
-                              inputMode="numeric"
-                              onBlur={controllerField.onBlur}
-                              aria-invalid={Boolean(error)}
-                            />
-                          </NumberInputGroup>
-                        </NumberInput>
+                          aria-invalid={Boolean(error)}
+                          className="w-32 shrink-0"
+                        />
                       )}
                     />
                   </Field>

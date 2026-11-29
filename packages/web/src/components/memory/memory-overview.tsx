@@ -4,12 +4,12 @@ import { FileText, Gauge, History, UserRound } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { formatBytes, formatDateTime } from '../../lib/format.js';
 import { agentMemoryAssemblyQuery, agentMemoryOverviewQuery } from '../../lib/queries.js';
+import { MappedStatusBadge } from '../list-scaffold.js';
 import { MetricCard, MetricGrid } from '../metric-card.js';
 import { EmptyState, ErrorState, LoadingState } from '../states.js';
-import { StatusBadge } from '../status-badge.js';
 import { Button } from '../ui/button.js';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../ui/table.js';
-import { HEALTH_LABEL, HEALTH_TONE } from './health-status.js';
+import { HEALTH_STATUS_MAP } from './health-status.js';
 
 const TRIGGER_LABEL: Record<AgentMemoryAssembly['blocks'][number]['trigger'], string> = {
   'every-run': '每轮加载',
@@ -41,9 +41,11 @@ function HealthSection({
       <ul className="divide-y border-y">
         {items.map((item) => (
           <li key={item.code} className="flex items-start gap-3 py-2.5">
-            <StatusBadge tone={HEALTH_TONE[item.level]} className="mt-0.5 shrink-0">
-              {HEALTH_LABEL[item.level]}
-            </StatusBadge>
+            <MappedStatusBadge
+              value={item.level}
+              map={HEALTH_STATUS_MAP}
+              className="mt-0.5 shrink-0"
+            />
             <div className="min-w-0 flex-1">
               <div className="text-sm text-fg">{item.title}</div>
               <div className="mt-0.5 break-words text-xs text-muted-foreground">{item.detail}</div>

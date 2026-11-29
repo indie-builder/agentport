@@ -243,9 +243,3 @@ export const auditStatusLabel: Record<AuditStatus, string> = {
   error: '错误',
   denied: '拒绝',
 };
-
-export const auditStatusVariant = {
-  ok: 'success',
-  error: 'danger',
-  denied: 'warn',
-} as const satisfies Record<AuditStatus, 'success' | 'danger' | 'warn'>;
