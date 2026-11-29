@@ -66,6 +66,8 @@ function agentWith(serverIds: string[]): Agent {
   return {
     ...agentInputSchema.parse({ slug: 'expert', name: 'Expert' }),
     id: 'expert',
+    createdBy: 'u_admin',
+    ownerBusinessId: 'u_admin',
     isDefault: false,
     parentId: null,
     serverIds,
@@ -182,17 +184,23 @@ async function mountCapability(agent: Agent): Promise<void> {
     history: createMemoryHistory({ initialEntries: ['/agents/expert?tab=config'] }),
   });
 
-  client = new QueryClient({
+  const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, retryOnMount: false }, mutations: { retry: false } },
   });
+  client = queryClient;
   host = document.createElement('div');
   document.body.append(host);
-  root = createRoot(host);
+  const mountedRoot = createRoot(host);
+  root = mountedRoot;
 
   await act(async () => {
     await router.load();
-    root?.render(
-      createElement(QueryClientProvider, { client }, createElement(RouterProvider, { router })),
+    mountedRoot.render(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(RouterProvider, { router }),
+      ),
     );
   });
   await flush();

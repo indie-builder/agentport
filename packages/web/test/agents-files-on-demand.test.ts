@@ -57,11 +57,13 @@ vi.mock('../src/lib/queries.js', async (importOriginal) => {
 const agent: Agent = {
   ...agentInputSchema.parse({ slug: 'expert', name: 'Expert' }),
   id: 'expert',
+  createdBy: 'user_1',
+  ownerBusinessId: 'user_1',
   isDefault: false,
   parentId: null,
   createdAt: '2026-01-01T00:00:00Z',
   updatedAt: '2026-01-01T00:00:00Z',
-} as Agent;
+};
 
 const files: WorkspaceFiles = {
   mcpJson: '{}',
@@ -70,6 +72,8 @@ const files: WorkspaceFiles = {
   settingsJson: '{}',
   skills: [],
   subAgents: [],
+  workflows: [],
+  hookFiles: [],
   rules: [],
   outputStyles: [],
   selectedOutputStyle: null,
@@ -180,7 +184,7 @@ beforeEach(() => {
   });
   vi.spyOn(api, 'agentRules').mockResolvedValue([]);
   vi.spyOn(api, 'agentOutputStyles').mockResolvedValue([]);
-  vi.spyOn(api, 'runs').mockResolvedValue({ items: [] });
+  vi.spyOn(api, 'runs').mockResolvedValue({ items: [], nextCursor: null });
   client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(['me'], allAccessMe);
   host = document.createElement('div');

@@ -1,4 +1,10 @@
-import type { Agent, MemoryChange, MemoryReview, PermissionId } from '@agentport/shared';
+import {
+  type Agent,
+  agentInputSchema,
+  type MemoryChange,
+  type MemoryReview,
+  type PermissionId,
+} from '@agentport/shared';
 import { QueryClient, QueryClientProvider, QueryObserver } from '@tanstack/react-query';
 import {
   createBrowserHistory,
@@ -26,26 +32,18 @@ vi.mock('../src/lib/toast.js', () => ({
 }));
 
 const agentA: Agent = {
+  ...agentInputSchema.parse({
+    slug: 'agent-a',
+    name: '专家甲',
+    role: '通用助手',
+    model: 'claude-sonnet-5-5',
+    maxTurns: 20,
+    maxBudgetUsd: 2,
+    timeoutMs: 600_000,
+  }),
   id: 'agent-a',
-  slug: 'agent-a',
-  name: '专家甲',
-  role: '通用助手',
-  description: '',
-  model: 'claude-sonnet-5-5',
-  systemPrompt: '',
-  serverIds: [],
-  skillIds: [],
-  pluginBindings: [],
-  subAgentIds: [],
-  runtimeEnvironmentId: null,
-  allowedTools: [],
-  disallowedTools: [],
-  permissionMode: 'default',
-  uiFormat: 'markdown',
-  maxTurns: 20,
-  maxBudgetUsd: 2,
-  timeoutMs: 600_000,
-  enabled: true,
+  createdBy: 'test-user',
+  ownerBusinessId: 'test-user',
   isDefault: false,
   parentId: null,
   createdAt: '2026-01-01T00:00:00.000Z',
@@ -292,18 +290,18 @@ async function openCreateOnTargetStep() {
 
 beforeEach(() => {
   vi.spyOn(api, 'me').mockResolvedValue(allAccessMe);
-  vi.spyOn(api, 'agentReference').mockResolvedValue({ items: [agentA, agentB], truncated: false });
-  vi.spyOn(api, 'personalMemory').mockResolvedValue({
-    content: '',
-    revision: 0,
-    updatedAt: null,
+  vi.spyOn(api, 'agentReference').mockResolvedValue({
+    items: [agentA, agentB].map((agent) => ({ ...agent, isFavorite: false })),
+    truncated: false,
   });
+  vi.spyOn(api, 'personalMemory').mockResolvedValue({ content: '', revision: 0, updatedAt: null });
   vi.spyOn(api, 'personalMemoryVersions').mockResolvedValue({ items: [], nextCursor: null });
   vi.spyOn(api, 'personalConversations').mockResolvedValue({
     items: [
       {
         id: 'conv-1',
         agentId: 'agent-a',
+        agentName: '专家甲',
         title: '会话一',
         createdAt: '2026-10-01T00:00:00.000Z',
         updatedAt: '2026-10-01T00:00:00.000Z',
@@ -527,7 +525,7 @@ describe('记忆提案', () => {
       .getQueryCache()
       .getAll()
       .find((item) => item.queryKey[0] === 'memory-reviews');
-    const interval = query?.options.refetchInterval;
+    const interval = query?.observers[0]?.options.refetchInterval;
     expect(typeof interval).toBe('function');
     if (typeof interval !== 'function') return;
     const evaluate = interval as (input: {

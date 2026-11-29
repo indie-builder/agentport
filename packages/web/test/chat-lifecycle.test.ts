@@ -35,6 +35,9 @@ const history: ConversationDetail = {
       content: 'prompt',
       runId: 'run-a',
       createdAt: '',
+      uiFormat: 'markdown',
+      uiProgram: null,
+      uiState: null,
     },
     {
       id: '2',
@@ -43,6 +46,9 @@ const history: ConversationDetail = {
       content: 'partial',
       runId: 'run-a',
       createdAt: '',
+      uiFormat: 'markdown',
+      uiProgram: null,
+      uiState: null,
     },
   ],
 };
@@ -178,6 +184,9 @@ describe('history restoration', () => {
           content: 'old prompt',
           runId: 'old-run',
           createdAt: '',
+          uiFormat: 'markdown',
+          uiProgram: null,
+          uiState: null,
         },
         {
           id: 'old-a',
@@ -186,6 +195,9 @@ describe('history restoration', () => {
           content: 'old reply',
           runId: 'old-run',
           createdAt: '',
+          uiFormat: 'markdown',
+          uiProgram: null,
+          uiState: null,
         },
         ...history.messages,
       ],
@@ -198,7 +210,7 @@ describe('history restoration', () => {
     );
     expect(useChatStore.getState().items).toEqual([
       { id: 'old-u:0', kind: 'user', text: 'old prompt', messageId: 'old-u', runId: 'old-run' },
-      { id: 'old-a:0', kind: 'text', text: 'old reply', runId: 'old-run' },
+      { id: 'old-a:0', kind: 'text', text: 'old reply', runId: 'old-run', uiFormat: 'markdown' },
       { id: '1:0', kind: 'user', text: 'prompt', messageId: '1', runId: 'run-a' },
       { kind: 'text', text: 'complete reply' },
     ]);
@@ -216,6 +228,7 @@ describe('history restoration', () => {
       kind: 'text',
       text: 'partial',
       runId: 'run-a',
+      uiFormat: 'markdown',
     });
     expect(api.runApprovals).toHaveBeenCalledWith('run-a');
   });
@@ -455,6 +468,8 @@ describe('approval final refresh', () => {
       approvedAt: null,
       deniedAt: null,
       createdAt: '',
+      expiresAt: null,
+      waiting: false,
     };
     vi.mocked(api.runApprovals).mockResolvedValue({ items: [approval] });
     let active = true;
@@ -485,6 +500,8 @@ describe('approval final refresh', () => {
       approvedAt: null,
       deniedAt: null,
       createdAt: '',
+      expiresAt: null,
+      waiting: false,
     };
     vi.mocked(api.runApprovals).mockResolvedValue({ items: [approval] });
     await act(async () => {
@@ -547,13 +564,15 @@ describe('approval final refresh', () => {
       approvedAt: null,
       deniedAt: null,
       createdAt: '',
+      expiresAt: null,
+      waiting: false,
     };
     vi.spyOn(api, 'sendChat').mockResolvedValue({
       runId: 'run-a',
       conversationId: 'conversation-a',
     });
     vi.mocked(api.conversations).mockResolvedValue({
-      items: [{ ...history.conversation, updatedAt: 'now' }],
+      items: [{ ...history.conversation, agentName: 'A', updatedAt: 'now', lastMessage: null }],
       nextCursor: null,
     });
     await act(async () => {

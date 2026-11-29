@@ -157,7 +157,7 @@ describe('Select', () => {
     await choose('2 人');
     await waitFor(() => onSaveState.mock.calls.length > 0);
     const snapshot = onSaveState.mock.calls.at(-1)?.[0]?.state as Record<string, unknown>;
-    expect(snapshot?.booking?.people?.value).toBe('2');
+    expect(snapshot).toMatchObject({ booking: { people: { value: '2' } } });
 
     const onAction = vi.fn();
     await remount(SELECT_FORM, snapshot, { onAction });
@@ -238,7 +238,7 @@ describe('TextArea', () => {
     await type('多行\n文本');
     await waitFor(() => onSaveState.mock.calls.length > 0);
     const typedSnapshot = onSaveState.mock.calls.at(-1)?.[0]?.state as Record<string, unknown>;
-    expect(typedSnapshot?.booking?.notes?.value).toBe('多行\n文本');
+    expect(typedSnapshot).toMatchObject({ booking: { notes: { value: '多行\n文本' } } });
 
     await remount(TEXT_FORM, typedSnapshot, props);
     expect(textarea().value).toBe('多行\n文本');

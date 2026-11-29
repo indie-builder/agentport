@@ -19,6 +19,10 @@ import { ChatPage } from '../src/pages/chat/index.js';
 const expert = (slug: string, name: string, id: string) => ({
   ...agentInputSchema.parse({ slug, name }),
   id,
+  createdBy: 'admin',
+  ownerBusinessId: 'admin',
+  isDefault: false,
+  isFavorite: false,
   parentId: null,
   createdAt: '',
   updatedAt: '',
@@ -109,7 +113,7 @@ beforeEach(() => {
   vi.spyOn(api, 'agentReference').mockResolvedValue({ items: [agentA, agentB], truncated: false });
   vi.spyOn(api, 'conversations').mockResolvedValue({ items: [], nextCursor: null });
   vi.spyOn(api, 'conversation').mockImplementation(async (conversationId) => ({
-    conversation: { id: conversationId, agentId: 'agent-b', title: '目标会话' },
+    conversation: { id: conversationId, agentId: 'agent-b', title: '目标会话', createdAt: '' },
     runMetrics: [],
     nextCursor: null,
     messages: [
@@ -120,6 +124,9 @@ beforeEach(() => {
         content: '目标会话的历史',
         runId: null,
         createdAt: '',
+        uiFormat: 'markdown',
+        uiProgram: null,
+        uiState: null,
       },
     ],
   }));

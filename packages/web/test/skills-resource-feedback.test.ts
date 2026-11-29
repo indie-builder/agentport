@@ -86,7 +86,7 @@ async function mount(url = '/skills', me: AuthMe = allAccessMe) {
   client.setQueryData(['me'], me);
   window.history.replaceState(null, '', url);
   history = createBrowserHistory();
-  router = routerFor(history, (shell) => [
+  const mountedRouter = routerFor(history, (shell) => [
     createRoute({
       getParentRoute: () => shell,
       path: '/skills',
@@ -94,13 +94,18 @@ async function mount(url = '/skills', me: AuthMe = allAccessMe) {
       component: SkillsPage,
     }),
   ]);
+  router = mountedRouter;
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
   await act(async () => {
-    await router?.load();
+    await mountedRouter.load();
     root?.render(
-      createElement(QueryClientProvider, { client }, createElement(RouterProvider, { router })),
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(RouterProvider, { router: mountedRouter }),
+      ),
     );
   });
   await flush();

@@ -1,3 +1,4 @@
+import type { OpenUiAction } from '@agentport/shared';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -64,7 +65,7 @@ describe('AssistantText', () => {
     text: string,
     openUi: boolean,
     streaming: boolean,
-    onAction: (message: string, formState?: Record<string, unknown>) => void = () => undefined,
+    onAction: (action: OpenUiAction) => void = () => undefined,
     uiProgram?: string,
     previousUiProgram?: string,
   ) => {

@@ -152,6 +152,10 @@ function job(status: KnowledgeJob['status'], id: string): KnowledgeJob {
     createdAt: now,
     startedAt: now,
     endedAt: status === 'running' ? null : now,
+    documentId: null,
+    sourceId: null,
+    documentTitle: null,
+    sourceName: null,
   };
 }
 
@@ -180,10 +184,8 @@ let client: QueryClient | undefined;
 let host: HTMLDivElement | undefined;
 let root: Root | undefined;
 
-async function cleanup() {
-  const mountedRoot = root,
-    mountedClient = client,
-    mountedHost = host;
+afterEach(async () => {
+  const [mountedRoot, mountedClient, mountedHost] = [root, client, host];
   root = client = host = undefined;
   await runCleanup([
     () => mountedRoot && act(async () => mountedRoot.unmount()),
@@ -194,14 +196,10 @@ async function cleanup() {
     () => vi.unstubAllGlobals(),
     () => msw.assertClean(),
   ]);
-}
-
-afterEach(() => cleanup());
+});
 
 async function flush() {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  });
+  await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
   await msw.waitForRequests();
 }
 
@@ -238,9 +236,10 @@ async function mount(path: string, search: Record<string, string> = {}) {
     }),
     component: KnowledgeDetailPage,
   });
-  client = new QueryClient({
+  const qc = new QueryClient({
     defaultOptions: { queries: { retry: false, retryOnMount: false }, mutations: { retry: false } },
   });
+  client = qc;
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
@@ -255,11 +254,11 @@ async function mount(path: string, search: Record<string, string> = {}) {
   await act(async () => {
     await router.load();
     root?.render(
-      createElement(QueryClientProvider, { client }, createElement(RouterProvider, { router })),
+      createElement(QueryClientProvider, { client: qc }, createElement(RouterProvider, { router })),
     );
   });
   await flush();
-  return { router, client };
+  return { router, client: qc };
 }
 
 function dialog(title: string): HTMLElement {

@@ -35,8 +35,10 @@ function json(data: unknown, status = 200): Response {
 async function mount(element: ReturnType<typeof createElement>) {
   host = document.createElement('div');
   document.body.append(host);
-  root = createRoot(host);
-  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const mountedRoot = createRoot(host);
+  root = mountedRoot;
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client = queryClient;
   const routeTree = createRootRoute({ component: () => element });
   const router = createRouter({
     routeTree,
@@ -44,8 +46,12 @@ async function mount(element: ReturnType<typeof createElement>) {
   });
   await act(async () => {
     await router.load();
-    root?.render(
-      createElement(QueryClientProvider, { client }, createElement(RouterProvider, { router })),
+    mountedRoot.render(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(RouterProvider, { router }),
+      ),
     );
   });
   await flush();

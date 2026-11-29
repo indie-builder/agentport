@@ -1,4 +1,4 @@
-import type { Plugin } from '@agentport/shared';
+import type { PluginWithAgentCount } from '@agentport/shared';
 import { QueryClientProvider } from '@tanstack/react-query';
 import {
   createMemoryHistory,
@@ -15,7 +15,7 @@ import { api } from '../src/lib/api.js';
 import { queryClient } from '../src/lib/queries.js';
 import { Route as PluginRouteImport } from '../src/routes/_shell/plugins.$pluginId.js';
 
-const plugin: Plugin = {
+const plugin: PluginWithAgentCount = {
   id: 'plugin-1',
   slug: 'demo',
   runtimeName: 'demo',
@@ -25,6 +25,7 @@ const plugin: Plugin = {
   sourceId: 'demo@market',
   capabilities: { skills: [], agents: [], hasHooks: false, mcpServers: [] },
   files: [{ path: 'README.md', content: '# 演示插件\n\nBODY-TOKEN', executable: false }],
+  agentCount: 0,
   createdAt: '2026-01-01T00:00:00.000Z',
   updatedAt: '2026-01-01T00:00:00.000Z',
 };

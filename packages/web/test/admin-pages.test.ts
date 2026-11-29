@@ -54,19 +54,21 @@ async function mountPage(
 ): Promise<void> {
   const rootRoute = createRootRoute({ component: Outlet });
   const shell = createRoute({ getParentRoute: () => rootRoute, id: '_shell', component: Outlet });
-  const target =
-    path === '/login'
-      ? createRoute({ getParentRoute: () => rootRoute, path: '/login', component })
-      : createRoute({
-          getParentRoute: () => shell,
-          path: path as never,
-          ...(validateSearch === undefined ? {} : { validateSearch }),
-          component,
-        });
   const routeTree =
     path === '/login'
-      ? rootRoute.addChildren([target])
-      : rootRoute.addChildren([shell.addChildren([target])]);
+      ? rootRoute.addChildren([
+          createRoute({ getParentRoute: () => rootRoute, path: '/login', component }),
+        ])
+      : rootRoute.addChildren([
+          shell.addChildren([
+            createRoute({
+              getParentRoute: () => shell,
+              path,
+              ...(validateSearch === undefined ? {} : { validateSearch }),
+              component,
+            }),
+          ]),
+        ]);
   history = createMemoryHistory({ initialEntries: [initialEntry] });
   const router = createRouter({ routeTree, history });
   await act(async () => {
@@ -302,6 +304,7 @@ describe('smoke check announcements', () => {
         ? region
         : null;
     });
+    if (!liveRegion) throw new Error('Missing smoke check live region');
 
     expect(liveRegion.textContent).toContain('通过');
     expect(liveRegion.textContent).toContain('失败');

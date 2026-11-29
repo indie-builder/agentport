@@ -1,10 +1,11 @@
+import type { Skill, SkillFile } from '@agentport/shared';
 import { EditorView } from '@codemirror/view';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { createBrowserHistory, createRoute, RouterProvider } from '@tanstack/react-router';
 import { act, createElement, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api, type SkillFile } from '../src/lib/api.js';
+import { api } from '../src/lib/api.js';
 import { SkillDialog } from '../src/pages/skills.js';
 import { captureBlockedNavigations, routerFor, settled } from './navigation-blocker.js';
 
@@ -14,7 +15,7 @@ vi.mock('../src/lib/toast.js', () => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }));
 
-const skill = {
+const skill: Skill = {
   id: 'skill',
   slug: 'demo',
   name: 'Demo',
@@ -23,6 +24,11 @@ const skill = {
   sourceId: null,
   createdAt: '2026-01-01',
   updatedAt: 'v1',
+  status: 'published',
+  submittedAt: null,
+  reviewedAt: null,
+  reviewedBy: null,
+  reviewNote: null,
 };
 
 function Harness() {

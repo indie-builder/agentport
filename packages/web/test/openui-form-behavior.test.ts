@@ -29,6 +29,7 @@ const rules = z
 
 const ChipItem = defineComponent({
   name: 'ChipItem',
+  description: '',
   props: z.object({
     value: z.string(),
     label: z.string(),
@@ -39,6 +40,7 @@ const ChipItem = defineComponent({
 
 const OptionCard = defineComponent({
   name: 'OptionCard',
+  description: '',
   props: z.object({
     value: z.string(),
     title: z.string(),
@@ -50,6 +52,7 @@ const OptionCard = defineComponent({
 
 const Chips = defineComponent({
   name: 'Chips',
+  description: '',
   props: z.object({
     name: z.string(),
     type: z.enum(['single', 'multiple']),
@@ -57,11 +60,22 @@ const Chips = defineComponent({
     rules,
     defaultValue: z.union([z.string(), z.array(z.string())]).optional(),
   }),
-  component: ChipsRenderer,
+  component: ({ props, renderNode }) =>
+    ChipsRenderer({
+      props: {
+        name: props.name,
+        type: props.type,
+        items: props.items,
+        ...(props.rules !== undefined ? { rules: props.rules } : {}),
+        ...(props.defaultValue !== undefined ? { defaultValue: props.defaultValue } : {}),
+      },
+      renderNode,
+    }),
 });
 
 const OptionCards = defineComponent({
   name: 'OptionCards',
+  description: '',
   props: z.object({
     name: z.string(),
     type: z.enum(['single', 'multiple']),
@@ -69,11 +83,22 @@ const OptionCards = defineComponent({
     rules,
     defaultValue: z.union([z.string(), z.array(z.string())]).optional(),
   }),
-  component: OptionCardsRenderer,
+  component: ({ props, renderNode }) =>
+    OptionCardsRenderer({
+      props: {
+        name: props.name,
+        type: props.type,
+        items: props.items,
+        ...(props.rules !== undefined ? { rules: props.rules } : {}),
+        ...(props.defaultValue !== undefined ? { defaultValue: props.defaultValue } : {}),
+      },
+      renderNode,
+    }),
 });
 
 const Input = defineComponent({
   name: 'Input',
+  description: '',
   props: z.object({
     name: z.string(),
     placeholder: z.string().optional(),
@@ -81,21 +106,41 @@ const Input = defineComponent({
     rules,
     value: z.string().optional(),
   }),
-  component: InputRenderer,
+  component: ({ props, renderNode }) =>
+    InputRenderer({
+      props: {
+        name: props.name,
+        ...(props.placeholder !== undefined ? { placeholder: props.placeholder } : {}),
+        ...(props.type !== undefined ? { type: props.type } : {}),
+        ...(props.rules !== undefined ? { rules: props.rules } : {}),
+        ...(props.value !== undefined ? { value: props.value } : {}),
+      },
+      renderNode,
+    }),
 });
 
 const FormControl = defineComponent({
   name: 'FormControl',
+  description: '',
   props: z.object({
     label: z.string(),
     input: z.union([Input.ref, Chips.ref, OptionCards.ref]),
     hint: z.string().optional(),
   }),
-  component: FormControlRenderer,
+  component: ({ props, renderNode }) =>
+    FormControlRenderer({
+      props: {
+        label: props.label,
+        input: props.input,
+        ...(props.hint !== undefined ? { hint: props.hint } : {}),
+      },
+      renderNode,
+    }),
 });
 
 const Button = defineComponent({
   name: 'Button',
+  description: '',
   props: z.object({
     label: z.string(),
     action: action().optional(),
@@ -103,20 +148,39 @@ const Button = defineComponent({
     type: z.enum(['normal', 'destructive']).optional(),
     size: z.enum(['extra-small', 'small', 'medium', 'large']).optional(),
   }),
-  component: ButtonRenderer,
+  component: ({ props, renderNode }) =>
+    ButtonRenderer({
+      props: {
+        label: props.label,
+        ...(props.action !== undefined ? { action: props.action } : {}),
+        ...(props.variant !== undefined ? { variant: props.variant } : {}),
+        ...(props.type !== undefined ? { type: props.type } : {}),
+        ...(props.size !== undefined ? { size: props.size } : {}),
+      },
+      renderNode,
+    }),
 });
 
 const Buttons = defineComponent({
   name: 'Buttons',
+  description: '',
   props: z.object({
     buttons: z.array(Button.ref),
     direction: z.enum(['row', 'column']).optional(),
   }),
-  component: ButtonsRenderer,
+  component: ({ props, renderNode }) =>
+    ButtonsRenderer({
+      props: {
+        buttons: props.buttons,
+        ...(props.direction !== undefined ? { direction: props.direction } : {}),
+      },
+      renderNode,
+    }),
 });
 
 const Form = defineComponent({
   name: 'Form',
+  description: '',
   props: z.object({
     name: z.string(),
     buttons: Buttons.ref,

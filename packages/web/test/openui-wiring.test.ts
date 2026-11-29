@@ -1,4 +1,5 @@
-import { act, createElement } from 'react';
+import type { OpenUiToolResult } from '@agentport/shared';
+import { act, type ComponentProps, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AssistantText } from '../src/components/chat/openui-message.js';
@@ -49,7 +50,9 @@ async function waitFor(probe: () => boolean, tries = 100): Promise<void> {
   expect(probe()).toBe(true);
 }
 
-async function render(props: Record<string, unknown>): Promise<void> {
+async function render(
+  props: Omit<ComponentProps<typeof AssistantText>, 'openUi'> & { openUi?: boolean },
+): Promise<void> {
   await act(async () => {
     root.render(createElement(AssistantText, { openUi: true, ...props }));
   });
@@ -272,7 +275,7 @@ describe('per-segment tool source', () => {
 describe('approval entry', () => {
   it('shows the approval with its validity, approves, then retries the query', async () => {
     const onToolCall = vi
-      .fn<(input: OpenUiToolCallInput) => Promise<unknown>>()
+      .fn<(input: OpenUiToolCallInput) => Promise<OpenUiToolResult>>()
       .mockResolvedValueOnce({ status: 'approval_required', approvalId: 'approval_1' })
       .mockResolvedValueOnce({ status: 'ok', data: { label: '已批准的数据' } });
     const onApprove = vi.fn(async () => undefined);

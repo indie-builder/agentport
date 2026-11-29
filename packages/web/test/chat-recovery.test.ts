@@ -53,6 +53,9 @@ const history: ConversationDetail = {
       content: 'prompt',
       runId: 'run-a',
       createdAt: '',
+      uiFormat: 'markdown',
+      uiProgram: null,
+      uiState: null,
     },
     {
       id: '2',
@@ -61,6 +64,9 @@ const history: ConversationDetail = {
       content: [{ type: 'text', text: 'authoritative reply' }],
       runId: 'run-a',
       createdAt: '',
+      uiFormat: 'markdown',
+      uiProgram: null,
+      uiState: null,
     },
   ],
 };
@@ -90,6 +96,9 @@ function userMessage(id: string): ConversationDetail['messages'][number] {
     content: 'prompt',
     runId: 'run-a',
     createdAt: id,
+    uiFormat: 'markdown',
+    uiProgram: null,
+    uiState: null,
   };
 }
 
@@ -101,6 +110,9 @@ function assistantMessage(id: string, text: string): ConversationDetail['message
     content: [{ type: 'text', text }],
     runId: 'run-a',
     createdAt: id,
+    uiFormat: 'markdown',
+    uiProgram: null,
+    uiState: null,
   };
 }
 
@@ -138,7 +150,13 @@ describe('authoritative disconnected recovery', () => {
       await stream.reconcileRun({ ...terminal, status });
       expect(useChatStore.getState().items).toEqual([
         { id: '1:0', kind: 'user', text: 'prompt', messageId: '1', runId: 'run-a' },
-        { id: '2:0', kind: 'text', text: 'authoritative reply', runId: 'run-a' },
+        {
+          id: '2:0',
+          kind: 'text',
+          text: 'authoritative reply',
+          runId: 'run-a',
+          uiFormat: 'markdown',
+        },
       ]);
       expect(useChatStore.getState().phase).toEqual({ kind: 'idle' });
       expect(useChatStore.getState().lastRun?.status).toBe(status);
@@ -203,6 +221,7 @@ describe('authoritative disconnected recovery', () => {
       kind: 'text',
       text: 'authoritative reply',
       runId: 'run-a',
+      uiFormat: 'markdown',
     });
   });
 

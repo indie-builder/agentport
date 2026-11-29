@@ -124,7 +124,7 @@ beforeEach(() => {
   vi.spyOn(api, 'runQuestions').mockResolvedValue({ items: [] });
   vi.spyOn(api, 'runFeedback').mockResolvedValue({ items: [] });
   vi.spyOn(api, 'outputs').mockResolvedValue({ items: [], nextCursor: null });
-  vi.spyOn(api, 'runs').mockResolvedValue({ items: [listItem] });
+  vi.spyOn(api, 'runs').mockResolvedValue({ items: [listItem], nextCursor: null });
   client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity, refetchOnMount: false } },
   });

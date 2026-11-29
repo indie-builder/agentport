@@ -1,6 +1,6 @@
 import type { ConversationMessage } from '@agentport/shared';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, createElement } from 'react';
+import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import { MessagePane } from '../src/components/chat/chat-thread/message-pane.js';
@@ -33,7 +33,7 @@ vi.mock('@tanstack/react-router', async (importOriginal) => {
   const { createElement: element } = await import('react');
   return {
     ...actual,
-    Link: (props: { children?: unknown }) => element('a', null, props.children),
+    Link: (props: { children?: ReactNode }) => element('a', null, props.children),
   };
 });
 
@@ -45,6 +45,9 @@ function message(id: string, role: 'user' | 'assistant', text: string): Conversa
     content: role === 'user' ? { type: 'text', text } : [{ type: 'text', text }],
     runId: null,
     createdAt: id,
+    uiFormat: 'markdown',
+    uiProgram: null,
+    uiState: null,
   };
 }
 

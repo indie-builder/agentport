@@ -38,11 +38,30 @@ const adminMe = {
 const agent = {
   ...agentInputSchema.parse({ slug: 'expert', name: 'Expert' }),
   id: 'agent-a',
+  createdBy: 'admin',
+  ownerBusinessId: 'admin',
   isDefault: false,
+  isFavorite: false,
   parentId: null,
   createdAt: '',
   updatedAt: '',
 };
+const msg = (
+  id: string,
+  role: string,
+  content: unknown,
+  runId: string | null = null,
+): ConversationDetail['messages'][number] => ({
+  id,
+  conversationId: 'conversation-a',
+  role,
+  content,
+  runId,
+  createdAt: '',
+  uiFormat: 'markdown',
+  uiProgram: null,
+  uiState: null,
+});
 const terminal: RunDetail = {
   run: {
     id: 'run-2',
@@ -70,16 +89,7 @@ const history: ConversationDetail = {
   conversation: { id: 'conversation-a', agentId: 'agent-a', title: 'Outputs', createdAt: '' },
   runMetrics: [],
   nextCursor: null,
-  messages: [
-    {
-      id: 'message-a',
-      conversationId: 'conversation-a',
-      role: 'user',
-      content: 'write a report',
-      runId: 'run-2',
-      createdAt: '',
-    },
-  ],
+  messages: [msg('message-a', 'user', 'write a report', 'run-2')],
 };
 
 function output(overrides: Partial<OutputFile> & Pick<OutputFile, 'runId' | 'path'>): OutputFile {
@@ -1514,38 +1524,10 @@ function multiTurnHistory(): ConversationDetail {
       error: null,
     })),
     messages: [
-      {
-        id: 'user-run-1',
-        conversationId: 'conversation-a',
-        role: 'user',
-        content: 'first prompt',
-        runId: 'run-1',
-        createdAt: '',
-      },
-      {
-        id: 'reply-run-1',
-        conversationId: 'conversation-a',
-        role: 'assistant',
-        content: [{ type: 'text', text: 'first reply' }],
-        runId: 'run-1',
-        createdAt: '',
-      },
-      {
-        id: 'user-run-2',
-        conversationId: 'conversation-a',
-        role: 'user',
-        content: 'second prompt',
-        runId: 'run-2',
-        createdAt: '',
-      },
-      {
-        id: 'reply-run-2',
-        conversationId: 'conversation-a',
-        role: 'assistant',
-        content: [{ type: 'text', text: 'second reply' }],
-        runId: 'run-2',
-        createdAt: '',
-      },
+      msg('user-run-1', 'user', 'first prompt', 'run-1'),
+      msg('reply-run-1', 'assistant', [{ type: 'text', text: 'first reply' }], 'run-1'),
+      msg('user-run-2', 'user', 'second prompt', 'run-2'),
+      msg('reply-run-2', 'assistant', [{ type: 'text', text: 'second reply' }], 'run-2'),
     ],
   };
 }
@@ -1721,22 +1703,8 @@ describe('published outputs on message turns', () => {
       nextCursor: null,
       runMetrics: [],
       messages: [
-        {
-          id: 'branch-user-1',
-          conversationId: 'conversation-a',
-          role: 'user',
-          content: 'first prompt',
-          runId: null,
-          createdAt: '',
-        },
-        {
-          id: 'branch-reply-1',
-          conversationId: 'conversation-a',
-          role: 'assistant',
-          content: [{ type: 'text', text: 'first reply' }],
-          runId: null,
-          createdAt: '',
-        },
+        msg('branch-user-1', 'user', 'first prompt'),
+        msg('branch-reply-1', 'assistant', [{ type: 'text', text: 'first reply' }]),
       ],
     });
     vi.mocked(api.outputs).mockResolvedValue({
@@ -1769,30 +1737,14 @@ describe('published outputs on message turns', () => {
       nextCursor: null,
       runMetrics: [],
       messages: [
-        {
-          id: 'branch-user',
-          conversationId: 'conversation-a',
-          role: 'user',
-          content: 'write a report',
-          runId: null,
-          createdAt: '',
-        },
-        {
-          id: 'branch-use',
-          conversationId: 'conversation-a',
-          role: 'tool',
-          content: { type: 'tool_use', id: 'toolu-1', name: 'Write', input: {} },
-          runId: null,
-          createdAt: '',
-        },
-        {
-          id: 'branch-result',
-          conversationId: 'conversation-a',
-          role: 'tool',
-          content: { type: 'tool_result', toolUseId: 'toolu-1', name: 'Write', content: 'written' },
-          runId: null,
-          createdAt: '',
-        },
+        msg('branch-user', 'user', 'write a report'),
+        msg('branch-use', 'tool', { type: 'tool_use', id: 'toolu-1', name: 'Write', input: {} }),
+        msg('branch-result', 'tool', {
+          type: 'tool_result',
+          toolUseId: 'toolu-1',
+          name: 'Write',
+          content: 'written',
+        }),
       ],
     });
     vi.mocked(api.outputs).mockResolvedValue({
@@ -1831,38 +1783,24 @@ describe('published outputs on message turns', () => {
 
   it('keeps run id priority and shows a result-anchored output once', async () => {
     const messages = [
-      {
-        id: 'use-run-1',
-        conversationId: 'conversation-a',
-        role: 'tool',
-        content: { type: 'tool_use', id: 'toolu-1', name: 'Write', input: {} },
-        runId: 'run-1',
-        createdAt: '',
-      },
-      {
-        id: 'result-run-1',
-        conversationId: 'conversation-a',
-        role: 'tool',
-        content: { type: 'tool_result', toolUseId: 'toolu-1', name: 'Write', content: 'written' },
-        runId: 'run-1',
-        createdAt: '',
-      },
+      msg(
+        'use-run-1',
+        'tool',
+        { type: 'tool_use', id: 'toolu-1', name: 'Write', input: {} },
+        'run-1',
+      ),
+      msg(
+        'result-run-1',
+        'tool',
+        { type: 'tool_result', toolUseId: 'toolu-1', name: 'Write', content: 'written' },
+        'run-1',
+      ),
     ];
     vi.mocked(api.conversation).mockResolvedValue({
       conversation: { ...history.conversation, createdAt: '' },
       nextCursor: null,
       runMetrics: [],
-      messages: [
-        {
-          id: 'user-run-1',
-          conversationId: 'conversation-a',
-          role: 'user',
-          content: 'write a report',
-          runId: 'run-1',
-          createdAt: '',
-        },
-        ...messages,
-      ],
+      messages: [msg('user-run-1', 'user', 'write a report', 'run-1'), ...messages],
     });
     vi.mocked(api.outputs).mockResolvedValue({
       items: [
@@ -1984,30 +1922,9 @@ describe('published outputs on message turns', () => {
         ...(historyWithUnansweredRun.runMetrics ?? []).filter((metric) => metric.runId !== 'run-1'),
       ],
       messages: [
-        {
-          id: 'user-run-1',
-          conversationId: 'conversation-a',
-          role: 'user',
-          content: 'first prompt',
-          runId: 'run-1',
-          createdAt: '',
-        },
-        {
-          id: 'user-run-2',
-          conversationId: 'conversation-a',
-          role: 'user',
-          content: 'second prompt',
-          runId: 'run-2',
-          createdAt: '',
-        },
-        {
-          id: 'reply-run-2',
-          conversationId: 'conversation-a',
-          role: 'assistant',
-          content: [{ type: 'text', text: 'second reply' }],
-          runId: 'run-2',
-          createdAt: '',
-        },
+        msg('user-run-1', 'user', 'first prompt', 'run-1'),
+        msg('user-run-2', 'user', 'second prompt', 'run-2'),
+        msg('reply-run-2', 'assistant', [{ type: 'text', text: 'second reply' }], 'run-2'),
       ],
     });
     vi.mocked(api.outputs).mockResolvedValue({
@@ -2205,6 +2122,7 @@ describe('output refresh and conversation isolation', () => {
         {
           id: 'conversation-b',
           agentId: agent.id,
+          agentName: agent.name,
           title: 'Other conversation',
           createdAt: '',
           updatedAt: '',

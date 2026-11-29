@@ -103,14 +103,18 @@ async function mount() {
     }),
     http.post('/api/knowledge/model-profiles', () => HttpResponse.json(managed)),
   );
-  client = new QueryClient({
+  const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
+  client = queryClient;
   host = document.createElement('div');
   document.body.append(host);
-  root = createRoot(host);
+  const mountedRoot = createRoot(host);
+  root = mountedRoot;
   await act(async () => {
-    root?.render(createElement(QueryClientProvider, { client }, createElement(Probe)));
+    mountedRoot.render(
+      createElement(QueryClientProvider, { client: queryClient }, createElement(Probe)),
+    );
   });
   await flush();
 }

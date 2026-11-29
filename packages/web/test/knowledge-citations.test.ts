@@ -72,9 +72,13 @@ let client: QueryClient | undefined;
 function mount(element: ReturnType<typeof createElement>) {
   host = document.createElement('div');
   document.body.append(host);
-  root = createRoot(host);
-  client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  act(() => root?.render(createElement(QueryClientProvider, { client }, element)));
+  const mountedRoot = createRoot(host);
+  root = mountedRoot;
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client = queryClient;
+  act(() =>
+    mountedRoot.render(createElement(QueryClientProvider, { client: queryClient }, element)),
+  );
 }
 
 function flush() {

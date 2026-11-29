@@ -2,7 +2,6 @@ import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { JSDOM } from 'jsdom';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { compile } from 'tailwindcss';
@@ -42,7 +41,7 @@ const classes = new Map<string, string[]>();
 function classList(markup: string, probe: string): string[] {
   const match = [...markup.matchAll(/class="([^"]*)"/g)]
     .map((entry) => entry[1])
-    .find((value) => value.split(/\s+/).includes(probe));
+    .find((value) => value?.split(/\s+/).includes(probe));
   if (!match) throw new Error(`missing ${probe}`);
   // renderToStaticMarkup 会把选择器里的 > 转义成 &gt;，还原后再当真实 class 用。
   return match
@@ -66,12 +65,12 @@ function probe(name: string, element: Parameters<typeof renderToStaticMarkup>[0]
 const IDENT_END = /[\s>+~,.#:[\]()]/;
 
 function maxSpecificity(a: Specificity, b: Specificity): Specificity {
-  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i] ? a : b;
+  for (const i of [0, 1, 2] as const) if (a[i] !== b[i]) return a[i] > b[i] ? a : b;
   return a;
 }
 
 function compareSpecificity(a: Specificity, b: Specificity): number {
-  for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] - b[i];
+  for (const i of [0, 1, 2] as const) if (a[i] !== b[i]) return a[i] - b[i];
   return 0;
 }
 
@@ -105,13 +104,16 @@ function partSpecificity(selector: string): Specificity {
   let types = 0;
   let i = 0;
   const skipIdentifier = () => {
-    while (i < selector.length && !IDENT_END.test(selector[i])) {
-      if (selector[i] === '\\') i += 2;
+    while (i < selector.length) {
+      const ch = selector[i];
+      if (ch === undefined || IDENT_END.test(ch)) break;
+      if (ch === '\\') i += 2;
       else i++;
     }
   };
   while (i < selector.length) {
     const char = selector[i];
+    if (char === undefined) break;
     if (char === '\\') {
       i += 2;
       continue;
@@ -150,7 +152,11 @@ function partSpecificity(selector: string): Specificity {
         continue;
       }
       let end = i + 1;
-      while (end < selector.length && /[\w-]/.test(selector[end])) end++;
+      while (end < selector.length) {
+        const ch = selector[end];
+        if (ch === undefined || !/[\w-]/.test(ch)) break;
+        end++;
+      }
       const name = selector.slice(i + 1, end);
       if (selector[end] === '(') {
         let depth = 1;
@@ -207,10 +213,12 @@ function parseRules(css: string): Rule[] {
   const rules: Rule[] = [];
   let order = 0;
   for (const match of css.matchAll(/([^{}]+)\{([^{}]*)\}/g)) {
-    const selector = match[1].trim();
+    const [, rawSelector, rawBody] = match;
+    if (rawSelector === undefined || rawBody === undefined) continue;
+    const selector = rawSelector.trim();
     if (!selector.startsWith('.') && !selector.startsWith(':is(')) continue;
     const declarations = new Map<string, string>();
-    for (const entry of match[2].split(';')) {
+    for (const entry of rawBody.split(';')) {
       const colon = entry.indexOf(':');
       if (colon > 0) declarations.set(entry.slice(0, colon).trim(), entry.slice(colon + 1).trim());
     }
@@ -227,18 +235,17 @@ function matches(
   card: boolean,
 ) {
   const selector = rule.selector.replace(/(?<!\\):focus-visible/g, '[data-focus-visible]');
-  const document = dom.window.document;
-  const element = document.createElement('div');
+  const element = scratchDocument.createElement('div');
   element.className = classNames.join(' ');
   for (const [name, value] of Object.entries(attrs)) element.setAttribute(name, value);
   if (focus) element.setAttribute('data-focus-visible', '');
 
-  const container = document.createElement('div');
+  const container = scratchDocument.createElement('div');
   if (card) {
-    const label = document.createElement('label');
+    const label = scratchDocument.createElement('label');
     label.className = 'group/field-label';
     label.setAttribute('data-slot', 'field-label');
-    const field = document.createElement('div');
+    const field = scratchDocument.createElement('div');
     field.setAttribute('data-slot', 'field');
     field.append(element);
     label.append(field);
@@ -246,7 +253,7 @@ function matches(
   } else {
     container.append(element);
   }
-  document.body.append(container);
+  scratchDocument.body.append(container);
   try {
     return element.matches(selector);
   } catch {
@@ -318,7 +325,7 @@ function outlineVisible(
 
 const checked = { 'aria-checked': 'true', 'data-checked': '' };
 const invalid = { 'aria-invalid': 'true' };
-const dom = new JSDOM('<!doctype html><div></div>');
+const scratchDocument = document.implementation.createHTMLDocument('');
 let rules: Rule[] = [];
 
 beforeAll(async () => {
@@ -385,7 +392,7 @@ beforeAll(async () => {
     base: dirname(require.resolve('tailwindcss/index.css')),
     loadStylesheet: async (id: string) => {
       const file = require.resolve(id === 'tailwindcss' ? 'tailwindcss/index.css' : id);
-      return { base: dirname(file), content: await readFile(file, 'utf8') };
+      return { path: file, base: dirname(file), content: await readFile(file, 'utf8') };
     },
   });
   rules = parseRules(compiler.build(candidates));

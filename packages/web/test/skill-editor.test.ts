@@ -1,4 +1,4 @@
-import type { SkillFile } from '@agentport/shared';
+import type { Skill, SkillFile } from '@agentport/shared';
 import { language } from '@codemirror/language';
 import { EditorView } from '@codemirror/view';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -39,7 +39,7 @@ vi.mock('@tanstack/react-router', () => ({
   useBlocker: () => ({ status: 'idle' }),
 }));
 
-const skill = {
+const skill: Skill = {
   id: 'skill',
   slug: 'demo',
   name: 'Demo',
@@ -48,6 +48,11 @@ const skill = {
   sourceId: null,
   createdAt: '2026-01-01',
   updatedAt: 'v1',
+  status: 'published',
+  submittedAt: null,
+  reviewedAt: null,
+  reviewedBy: null,
+  reviewNote: null,
 };
 
 let client: QueryClient;
@@ -233,7 +238,7 @@ describe('skill support file editor', () => {
     await replaceContent('skill-file-content', 'echo hi');
     await click(button('添加文件'));
 
-    await waitFor(() => api.writeSkillFile.mock.calls.length > 0);
+    await waitFor(() => vi.mocked(api.writeSkillFile).mock.calls.length > 0);
     expect(api.writeSkillFile).toHaveBeenCalledWith('skill', 'scripts/run.sh', 'echo hi');
   });
 
@@ -285,7 +290,7 @@ describe('skill support file editor', () => {
 
     await replaceContent('skill-file-content', 'new body');
     await click(button('保存文件'));
-    await waitFor(() => api.writeSkillFile.mock.calls.length > 0);
+    await waitFor(() => vi.mocked(api.writeSkillFile).mock.calls.length > 0);
     expect(api.writeSkillFile).toHaveBeenCalledWith('skill', path, 'new body');
   });
 
@@ -313,7 +318,7 @@ describe('skill support file editor', () => {
     expect(document.body.textContent).toContain('scripts/run.sh');
 
     await click(button('删除文件'));
-    await waitFor(() => api.deleteSkillFile.mock.calls.length > 0);
+    await waitFor(() => vi.mocked(api.deleteSkillFile).mock.calls.length > 0);
     expect(api.deleteSkillFile).toHaveBeenCalledWith('skill', 'scripts/run.sh');
   });
 
@@ -351,7 +356,7 @@ describe('skill support file editor', () => {
     vi.mocked(api.skillFiles).mockReturnValueOnce(refresh.promise);
 
     await click(button('保存文件'));
-    await waitFor(() => api.writeSkillFile.mock.calls.length > 0);
+    await waitFor(() => vi.mocked(api.writeSkillFile).mock.calls.length > 0);
     expect((document.getElementById('skill-file-path') as HTMLInputElement).disabled).toBe(true);
     expect(button('处理中…').disabled).toBe(true);
     expect(vi.mocked(toastSuccess)).not.toHaveBeenCalled();
@@ -490,7 +495,7 @@ describe('skill support file path validation', () => {
     await replaceContent('skill-file-content', 'nested body');
     await click(button('添加文件'));
 
-    await waitFor(() => api.writeSkillFile.mock.calls.length > 0);
+    await waitFor(() => vi.mocked(api.writeSkillFile).mock.calls.length > 0);
     expect(api.writeSkillFile).toHaveBeenCalledWith(
       'skill',
       'references/nested/SKILL.md',

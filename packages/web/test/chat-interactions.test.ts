@@ -30,10 +30,12 @@ const adminMe = {
 const sampleAgent: AgentSummary = {
   ...agentInputSchema.parse({ slug: 'expert', name: 'Expert' }),
   id: 'agent-a',
+  createdBy: 'admin',
+  ownerBusinessId: 'admin',
   isDefault: false,
+  isFavorite: false,
   parentId: null,
   createdAt: '',
-  updatedAt: '',
 };
 
 function approval(serverName: string | null, id = serverName ?? 'unknown'): ApprovalRequest {

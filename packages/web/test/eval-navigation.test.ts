@@ -44,6 +44,7 @@ const testCase: EvalCase = {
   judgeMode: 'contains',
   expectedTools: null,
   forbiddenTools: null,
+  createdBy: 'u_admin',
   createdAt: '2026-10-22T00:00:00Z',
 };
 
@@ -97,9 +98,8 @@ async function mount(editing = false, options: MountOptions = {}) {
   });
   const evalRuns = vi.spyOn(api, 'evalRuns');
   if (typeof options.runs === 'function') {
-    evalRuns.mockImplementation(
-      (query) => options.runs?.(query ?? {}) ?? Promise.resolve({ items: [], nextCursor: null }),
-    );
+    const runsFn = options.runs;
+    evalRuns.mockImplementation((query) => runsFn(query ?? {}));
   } else {
     evalRuns.mockResolvedValue(options.runs ?? { items: [], nextCursor: null });
   }
@@ -252,7 +252,7 @@ describe('evaluation draft navigation', () => {
       expect(unloadPrevented()).toBe(true);
       let navigation: Promise<unknown> | undefined;
       await act(async () => {
-        navigation = router.navigate({ to: '/away' });
+        navigation = router.navigate({ href: '/away' });
       });
       expect(document.body.textContent).toContain('放弃未保存的更改？');
       expect(router.state.location.pathname).toBe('/eval');
@@ -262,7 +262,7 @@ describe('evaluation draft navigation', () => {
         'Unsaved draft',
       );
       await act(async () => {
-        navigation = router.navigate({ to: '/away' });
+        navigation = router.navigate({ href: '/away' });
       });
       await click('放弃并离开');
       await act(async () => {
@@ -276,7 +276,7 @@ describe('evaluation draft navigation', () => {
   it('allows a clean creation dialog to leave without confirmation', async () => {
     const router = await mount();
     await act(async () => {
-      await router.navigate({ to: '/away' });
+      await router.navigate({ href: '/away' });
     });
     expect(container.textContent).toBe('Destination');
   });
@@ -297,7 +297,7 @@ describe('evaluation draft navigation', () => {
     expect(button('保存中…').disabled).toBe(true);
     expect(unloadPrevented()).toBe(true);
     await act(async () => {
-      void router.navigate({ to: '/away' });
+      void router.navigate({ href: '/away' });
     });
     expect(document.body.textContent).toContain('正在保存，请等待请求完成。');
     expect(button('放弃并离开').disabled).toBe(true);
@@ -316,7 +316,7 @@ describe('evaluation draft navigation', () => {
       let finish!: (value: EvalCase) => void;
       const save = vi.spyOn(api, editing ? 'updateEvalCase' : 'createEvalCase').mockImplementation(
         () =>
-          new Promise((resolve) => {
+          new Promise<EvalCase>((resolve) => {
             finish = resolve;
           }),
       );
@@ -514,7 +514,7 @@ describe('evaluation run URL state', () => {
     await actWaitFor(() => expect(container.textContent).toContain('History result'));
 
     await act(async () => {
-      await router.navigate({ to: '/away' });
+      await router.navigate({ href: '/away' });
     });
     expect(container.textContent).toBe('Destination');
 

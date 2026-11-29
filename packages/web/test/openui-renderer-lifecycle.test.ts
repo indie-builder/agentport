@@ -1,4 +1,5 @@
-import { act, createElement } from 'react';
+import type { OpenUiToolResult } from '@agentport/shared';
+import { act, type ComponentProps, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -39,7 +40,7 @@ async function settle(rounds = 12): Promise<void> {
   }
 }
 
-async function render(props: Record<string, unknown>): Promise<void> {
+async function render(props: ComponentProps<typeof OpenUiBlock>): Promise<void> {
   await act(async () => {
     root.render(createElement(OpenUiBlock, props));
   });
@@ -90,7 +91,7 @@ function savedValue(input: OpenUiStateSaveInput): unknown {
 describe('approval outside the query error slot', () => {
   it('approves a mutation that only asks for approval, without auto replaying it', async () => {
     const onToolCall = vi
-      .fn<(input: OpenUiToolCallInput) => Promise<unknown>>()
+      .fn<(input: OpenUiToolCallInput) => Promise<OpenUiToolResult>>()
       .mockResolvedValueOnce({ status: 'approval_required', approvalId: 'approval_m' })
       .mockResolvedValueOnce({ status: 'ok', data: { saved: true } });
     const onApprove = vi
@@ -138,7 +139,7 @@ describe('approval outside the query error slot', () => {
 
   it('asks again when the server resets an approval under the same id', async () => {
     const onToolCall = vi
-      .fn<(input: OpenUiToolCallInput) => Promise<unknown>>()
+      .fn<(input: OpenUiToolCallInput) => Promise<OpenUiToolResult>>()
       .mockResolvedValueOnce({ status: 'approval_required', approvalId: 'approval_reuse' })
       .mockResolvedValueOnce({ status: 'ok', data: { saved: true } })
       .mockResolvedValueOnce({ status: 'approval_required', approvalId: 'approval_reuse' });
@@ -194,7 +195,7 @@ describe('approval outside the query error slot', () => {
 
   it('shows a mutation failure reported through onError', async () => {
     const onToolCall = vi
-      .fn<(input: OpenUiToolCallInput) => Promise<unknown>>()
+      .fn<(input: OpenUiToolCallInput) => Promise<OpenUiToolResult>>()
       .mockResolvedValue({ status: 'error', error: '写入被拒绝' });
 
     await render({
@@ -222,7 +223,9 @@ describe('approval outside the query error slot', () => {
 
 describe('late message id', () => {
   it('keeps the pending value across debounce and hidden, then flushes when the id arrives', async () => {
-    const onSaveState = vi.fn(async () => undefined);
+    const onSaveState = vi.fn<(input: OpenUiStateSaveInput) => Promise<unknown>>(
+      async () => undefined,
+    );
     await render({
       program: FORM_PROGRAM,
       streaming: false,
@@ -252,13 +255,17 @@ describe('late message id', () => {
     });
 
     expect(onSaveState).toHaveBeenCalledTimes(1);
-    expect(onSaveState.mock.calls[0]?.[0]).toMatchObject({ messageId: 'message_late' });
-    expect(savedValue(onSaveState.mock.calls[0]?.[0] as OpenUiStateSaveInput)).toBe('实时输入');
+    const saved = onSaveState.mock.calls[0]?.[0];
+    expect(saved).toMatchObject({ messageId: 'message_late' });
+    if (!saved) throw new Error('expected save call');
+    expect(savedValue(saved)).toBe('实时输入');
     expect(host.querySelector('[role="alert"]')).toBeNull();
   });
 
   it('does not send a value recorded for one message to another message', async () => {
-    const onSaveState = vi.fn(async () => undefined);
+    const onSaveState = vi.fn<(input: OpenUiStateSaveInput) => Promise<unknown>>(
+      async () => undefined,
+    );
     const props = {
       program: FORM_PROGRAM,
       streaming: false,
@@ -273,7 +280,7 @@ describe('late message id', () => {
     await render({ ...props, messageId: 'message_b' });
     await waitDebounce();
 
-    const seen = onSaveState.mock.calls.map(([input]) => input as OpenUiStateSaveInput);
+    const seen = onSaveState.mock.calls.map(([input]) => input);
     expect(seen.filter((input) => input.messageId === 'message_b')).toEqual([]);
     expect(host.querySelector('[role="alert"]')).toBeNull();
   });

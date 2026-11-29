@@ -115,6 +115,8 @@ const fullAgent = {
   uiFormat: 'markdown',
   maxTurns: 20,
   maxBudgetUsd: 2,
+  monthlyBudgetUsd: null,
+  budgetAlertRatio: 0.8,
   timeoutMs: 600_000,
   parentId: null,
   runtimeEnvironmentId: null,
@@ -231,15 +233,15 @@ async function openAgentConfig(): Promise<void> {
 async function mount(
   path: string,
   component: () => React.ReactNode,
-  searchSchema?: unknown,
+  searchSchema?: typeof rolesSearchSchema,
 ): Promise<void> {
-  const pathname = path.split('?')[0] as string;
+  const pathname = path.split('?')[0] ?? path;
   const rootRoute = createRootRoute({ component: Outlet });
   const shell = createRoute({ getParentRoute: () => rootRoute, id: '_shell', component: Outlet });
   const page = createRoute({
     getParentRoute: () => shell,
-    path: pathname.replace(/\$[^/]+/g, (_match) => '$agentId') as never,
-    ...(searchSchema === undefined ? {} : { validateSearch: searchSchema as never }),
+    path: pathname.replace(/\$[^/]+/g, (_match) => '$agentId'),
+    ...(searchSchema === undefined ? {} : { validateSearch: searchSchema }),
     component,
   });
   const away = createRoute({

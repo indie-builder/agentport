@@ -40,11 +40,31 @@ const adminMe = {
 const agent = {
   ...agentInputSchema.parse({ slug: 'expert', name: 'Expert' }),
   id: 'agent-a',
+  createdBy: 'admin',
+  ownerBusinessId: 'admin',
   isDefault: false,
+  isFavorite: false,
   parentId: null,
   createdAt: '',
   updatedAt: '',
 };
+const msg = (
+  id: string,
+  role: string,
+  content: unknown,
+  runId: string | null = null,
+  conversationId = 'conversation-a',
+): ConversationDetail['messages'][number] => ({
+  id,
+  conversationId,
+  role,
+  content,
+  runId,
+  createdAt: '',
+  uiFormat: 'markdown',
+  uiProgram: null,
+  uiState: null,
+});
 const terminal: RunDetail = {
   run: {
     id: 'run-old',
@@ -115,7 +135,7 @@ async function mount(
     }),
     component: ChatPage,
   });
-  const away = createRoute({ getParentRoute: () => route, path: '/away', component: () => null });
+  const away = createRoute({ getParentRoute: () => route, path: '/skills', component: () => null });
   const run = createRoute({
     getParentRoute: () => route,
     path: '/runs/$runId',
@@ -206,16 +226,7 @@ beforeEach(() => {
     conversation: { ...terminal.conversation, createdAt: '' },
     runMetrics: [],
     nextCursor: null,
-    messages: [
-      {
-        id: 'message-a',
-        conversationId: 'conversation-a',
-        role: 'user',
-        content: 'old prompt',
-        runId: 'run-old',
-        createdAt: '',
-      },
-    ],
+    messages: [msg('message-a', 'user', 'old prompt', 'run-old')],
   });
   vi.spyOn(api, 'run').mockResolvedValue(terminal);
   vi.spyOn(api, 'runApprovals').mockResolvedValue({ items: [] });
@@ -279,7 +290,7 @@ describe('confirmed chat UX defects', () => {
         lastRunId: 'run-old',
         historyOpen: true,
       });
-      await router.navigate({ to: '/away' });
+      await router.navigate({ to: '/skills' });
     });
     expect(useChatStore.getState()).toMatchObject({
       input: 'unfinished draft',
@@ -477,13 +488,13 @@ describe('confirmed chat UX defects', () => {
           turns: 1,
           inputTokens: 60,
           outputTokens: 40,
-          costUsd: 0.01,
+          costUsd: '0.01',
           error: null,
           sessionId: null,
           sandboxId: null,
           runtimeEnvironment: null,
         },
-        conversation: { ...terminal.conversation, createdAt: '' },
+        conversation: terminal.conversation,
         steps: [],
       });
       await mount('/chat?agent=agent-a&conversation=conversation-a');
@@ -544,16 +555,7 @@ describe('confirmed chat UX defects', () => {
         conversation: { ...terminal.conversation, createdAt: '' },
         runMetrics: [],
         nextCursor: 'cursor-older',
-        messages: [
-          {
-            id: 'message-a',
-            conversationId: 'conversation-a',
-            role: 'user',
-            content: 'old prompt',
-            runId: 'run-old',
-            createdAt: '',
-          },
-        ],
+        messages: [msg('message-a', 'user', 'old prompt', 'run-old')],
       })
       .mockRejectedValueOnce(new Error('older page unavailable'));
     await mount('/chat?agent=agent-a&conversation=conversation-a');
@@ -657,19 +659,10 @@ describe('confirmed chat UX defects', () => {
 
 describe('live terminal outcomes across a follow-up send', () => {
   const conversation: ConversationDetail = {
-    conversation: { id: 'conversation-a', agentId: 'agent-a', title: 'History' },
+    conversation: { id: 'conversation-a', agentId: 'agent-a', title: 'History', createdAt: '' },
     nextCursor: null,
     runMetrics: [],
-    messages: [
-      {
-        id: 'message-a',
-        conversationId: 'conversation-a',
-        role: 'user',
-        content: 'old prompt',
-        runId: 'run-old',
-        createdAt: '',
-      },
-    ],
+    messages: [msg('message-a', 'user', 'old prompt', 'run-old')],
   };
 
   async function send(text: string) {
@@ -940,14 +933,7 @@ describe('chat shell layout', () => {
       addListener() {},
       removeListener() {},
     }));
-    const other = {
-      ...agentInputSchema.parse({ slug: 'other', name: 'Other Expert' }),
-      id: 'agent-b',
-      isDefault: false,
-      parentId: null,
-      createdAt: '',
-      updatedAt: '',
-    };
+    const other = { ...agent, id: 'agent-b', slug: 'other', name: 'Other Expert' };
     client.setQueryData(['agents'], { items: [agent, other], truncated: false });
     vi.mocked(api.agentReference).mockResolvedValue({ items: [agent, other], truncated: false });
     vi.mocked(api.conversations).mockResolvedValue({ items: [], nextCursor: null });
@@ -973,14 +959,7 @@ describe('chat shell layout', () => {
   });
 
   it('searches experts by slug in the header picker', async () => {
-    const slugOnly = {
-      ...agentInputSchema.parse({ slug: 'hidden-slug-x', name: 'Plain Name' }),
-      id: 'agent-slug',
-      isDefault: false,
-      parentId: null,
-      createdAt: '',
-      updatedAt: '',
-    };
+    const slugOnly = { ...agent, id: 'agent-slug', slug: 'hidden-slug-x', name: 'Plain Name' };
     client.setQueryData(['agents'], { items: [agent, slugOnly], truncated: false });
     vi.mocked(api.agentReference).mockResolvedValue({ items: [agent, slugOnly], truncated: false });
     await mount();
@@ -1154,14 +1133,7 @@ describe('chat shell layout', () => {
       addListener() {},
       removeListener() {},
     }));
-    const other = {
-      ...agentInputSchema.parse({ slug: 'other', name: 'Other Expert' }),
-      id: 'agent-b',
-      isDefault: false,
-      parentId: null,
-      createdAt: '',
-      updatedAt: '',
-    };
+    const other = { ...agent, id: 'agent-b', slug: 'other', name: 'Other Expert' };
     client.setQueryData(['agents'], { items: [agent, other], truncated: false });
     vi.mocked(api.agentReference).mockResolvedValue({ items: [agent, other], truncated: false });
     vi.mocked(api.conversations).mockImplementation(async (query: { agentId?: string } = {}) => ({
@@ -1171,6 +1143,7 @@ describe('chat shell layout', () => {
               {
                 id: 'conversation-a',
                 agentId: 'agent-a',
+                agentName: 'Expert',
                 title: 'History',
                 createdAt: '',
                 updatedAt: '',
@@ -1181,6 +1154,7 @@ describe('chat shell layout', () => {
               {
                 id: 'conversation-b',
                 agentId: 'agent-b',
+                agentName: 'Other Expert',
                 title: 'Other history',
                 createdAt: '',
                 updatedAt: '',
@@ -1215,7 +1189,7 @@ describe('chat shell layout', () => {
       search.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await flush();
-    const option = [...document.querySelectorAll('[role="option"]')].find((item) =>
+    const option = [...document.querySelectorAll<HTMLElement>('[role="option"]')].find((item) =>
       item.textContent?.includes('Other Expert'),
     );
     if (!option) throw new Error('Missing expert option');
@@ -1373,28 +1347,14 @@ describe('chat shell layout', () => {
 });
 
 describe('chat focus handoff and history detail reachability', () => {
-  function threeTurnHistory() {
+  function threeTurnHistory(): ConversationDetail {
     const turns = ['run-1', 'run-2', 'run-3'];
     return {
       conversation: { ...terminal.conversation, createdAt: '' },
       nextCursor: null,
       messages: turns.flatMap((runId, index) => [
-        {
-          id: `user-${runId}`,
-          conversationId: 'conversation-a',
-          role: 'user',
-          content: `prompt ${index + 1}`,
-          runId,
-          createdAt: '',
-        },
-        {
-          id: `reply-${runId}`,
-          conversationId: 'conversation-a',
-          role: 'assistant',
-          content: [{ type: 'text', text: `reply ${index + 1}` }],
-          runId,
-          createdAt: '',
-        },
+        msg(`user-${runId}`, 'user', `prompt ${index + 1}`, runId),
+        msg(`reply-${runId}`, 'assistant', [{ type: 'text', text: `reply ${index + 1}` }], runId),
       ]),
       runMetrics: turns.map((runId) => ({
         runId,
@@ -1686,16 +1646,7 @@ describe('conversation header menu', () => {
       conversation: { id, agentId: 'agent-a', title: `History ${id}`, createdAt: '' },
       runMetrics: [],
       nextCursor: null,
-      messages: [
-        {
-          id: `message-${id}`,
-          conversationId: id,
-          role: 'user',
-          content: 'old prompt',
-          runId: null,
-          createdAt: '',
-        },
-      ],
+      messages: [msg(`message-${id}`, 'user', 'old prompt', null, id)],
     }));
     browserHistory = createBrowserHistory();
     browserHistory.push('/chat?agent=agent-a&conversation=conversation-a');
@@ -1742,7 +1693,7 @@ describe('conversation header menu', () => {
 
     let leaving: Promise<void> | undefined;
     await act(async () => {
-      leaving = router.navigate({ to: '/away' }) as Promise<void>;
+      leaving = router.navigate({ to: '/skills' }) as Promise<void>;
     });
     await flush();
     expect(discardDialog()).toBeDefined();
@@ -1750,7 +1701,7 @@ describe('conversation header menu', () => {
     await act(async () => {
       await leaving;
     });
-    expect(router.state.location.pathname).toBe('/away');
+    expect(router.state.location.pathname).toBe('/skills');
   });
 
   it('keeps the save pending guarded and settles the blocked leave after success', async () => {
@@ -1774,7 +1725,7 @@ describe('conversation header menu', () => {
 
     let leaving: Promise<void> | undefined;
     await act(async () => {
-      leaving = router.navigate({ to: '/away' }) as Promise<void>;
+      leaving = router.navigate({ to: '/skills' }) as Promise<void>;
     });
     await flush();
     expect(discardDialog()?.textContent).toContain('正在保存，请等待请求完成。');
@@ -1785,7 +1736,7 @@ describe('conversation header menu', () => {
     await act(async () => {
       await leaving;
     });
-    expect(router.state.location.pathname).toBe('/away');
+    expect(router.state.location.pathname).toBe('/skills');
   });
 
   it('guards leaving while deletion is pending and never blocks its own navigation', async () => {
@@ -1812,7 +1763,7 @@ describe('conversation header menu', () => {
 
     let leaving: Promise<void> | undefined;
     await act(async () => {
-      leaving = router.navigate({ to: '/away' }) as Promise<void>;
+      leaving = router.navigate({ to: '/skills' }) as Promise<void>;
     });
     await flush();
     const pendingLeave = [
@@ -1851,9 +1802,9 @@ describe('conversation header menu', () => {
     expect(unload.defaultPrevented).toBe(false);
 
     await act(async () => {
-      await router.navigate({ to: '/away' });
+      await router.navigate({ to: '/skills' });
     });
-    expect(router.state.location.pathname).toBe('/away');
+    expect(router.state.location.pathname).toBe('/skills');
   });
 });
 

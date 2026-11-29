@@ -1,5 +1,5 @@
 import { renderWorkspace } from '@agentport/core/workspace';
-import { type Agent, PERMISSIONS } from '@agentport/shared';
+import { type Agent, agentInputSchema, PERMISSIONS } from '@agentport/shared';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -95,29 +95,33 @@ vi.mock('@tanstack/react-router', () => ({
 }));
 
 const parent: Agent = {
+  ...agentInputSchema.parse({
+    slug: 'parent',
+    name: 'Parent',
+    description: '',
+    model: 'test',
+    role: '通用助手',
+    systemPrompt: 'Initial prompt',
+    serverIds: [],
+    skillIds: ['skill-1'],
+    pluginBindings: [],
+    subAgentIds: ['child'],
+    allowedTools: [],
+    disallowedTools: [],
+    permissionMode: 'dontAsk',
+    maxTurns: 20,
+    maxBudgetUsd: 2,
+    timeoutMs: 600_000,
+    enabled: true,
+  }),
   id: 'parent',
-  slug: 'parent',
-  name: 'Parent',
-  description: '',
-  model: 'test',
-  role: '通用助手',
-  systemPrompt: 'Initial prompt',
-  serverIds: [],
-  skillIds: ['skill-1'],
-  pluginBindings: [],
-  subAgentIds: ['child'],
-  allowedTools: [],
-  disallowedTools: [],
-  permissionMode: 'dontAsk',
-  maxTurns: 20,
-  maxBudgetUsd: 2,
-  timeoutMs: 600_000,
-  enabled: true,
+  createdBy: 'user_1',
+  ownerBusinessId: 'user_1',
   isDefault: false,
   parentId: null,
   createdAt: '2026-01-01',
   updatedAt: '2026-01-01',
-} as Agent;
+};
 
 let host: HTMLDivElement;
 let root: Root;

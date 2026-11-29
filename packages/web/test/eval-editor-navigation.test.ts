@@ -23,6 +23,7 @@ const testCase: EvalCase = {
   judgeMode: 'contains',
   expectedTools: null,
   forbiddenTools: null,
+  createdBy: 'u_admin',
   createdAt: '2026-10-28T00:00:00Z',
 };
 
@@ -168,7 +169,7 @@ describe('eval case editor blocked navigation', () => {
     expect(history.location.pathname).toBe('/eval');
 
     await act(async () => {
-      await router.navigate({ to: '/eval/other' });
+      await router.navigate({ href: '/eval/other' });
     });
     expect(document.body.textContent).toContain('其他页面');
   });
