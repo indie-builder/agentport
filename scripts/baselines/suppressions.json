@@ -9,7 +9,6 @@
     "packages/web/src/components/states.tsx": 1,
     "packages/web/src/components/ui/breadcrumb.tsx": 2,
     "packages/web/src/openui/components/forms.tsx": 2,
-    "packages/web/src/pages/servers/tool-catalog-dialog.tsx": 1,
     "packages/worker/src/knowledge/source-paths.ts": 1
   },
   "doubleCasts": {}

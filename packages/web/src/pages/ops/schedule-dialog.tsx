@@ -1,9 +1,16 @@
 import type { AgentSummary, Schedule } from '@agentport/shared';
-import { useRef } from 'react';
+import { useRef, useState } from 'react';
 import { Controller } from 'react-hook-form';
 import { AgentPicker } from '../../components/agent/agent-picker.js';
-import { ConfirmDialog } from '../../components/confirm-dialog.js';
-import { FormDialog, FormField } from '../../components/form-fields.js';
+import {
+  FormDialog,
+  FormField,
+  RhfInput,
+  RhfSelect,
+  RhfSwitch,
+  SelectInput,
+} from '../../components/form-fields.js';
+import { ActionConfirm } from '../../components/list-scaffold.js';
 import { ErrorState } from '../../components/states.js';
 import { Button } from '../../components/ui/button.js';
 import {
@@ -12,13 +19,28 @@ import {
   FieldError,
   FieldGroup,
   FieldLabel,
+  FieldLegend,
+  FieldSet,
 } from '../../components/ui/field.js';
 import { Input } from '../../components/ui/input.js';
 import { Textarea } from '../../components/ui/textarea.js';
-import { errorMessage } from '../../lib/api.js';
+import { createTimeInputController, TimeInput } from '../../components/ui/time-input.js';
+import { ToggleGroup, ToggleGroupItem } from '../../components/ui/toggle-group.js';
+import { cn } from '../../lib/cn.js';
 import { useAgentsTruncated } from '../../lib/queries.js';
-import { buildScheduleAgentOptions, useScheduleEditor } from './cron.js';
-import { ariaErr, SchedulePlanFields } from './schedule-plan-fields.js';
+import {
+  buildScheduleAgentOptions,
+  buildTimeZoneChoices,
+  frequencyOptions,
+  missedPolicyOptions,
+  useScheduleEditor,
+  weekdayOptions,
+} from './cron.js';
+
+const ariaErr = (hasError: unknown, id: string) => ({
+  'aria-invalid': Boolean(hasError),
+  ...(hasError ? { 'aria-describedby': id } : {}),
+});
 
 export function ScheduleDialog({
   schedule,
@@ -35,8 +57,9 @@ export function ScheduleDialog({
 }) {
   const agentsTruncated = useAgentsTruncated().data ?? false;
   const finishRef = useRef<() => void>(() => onClosed());
+  const [timeController] = useState(createTimeInputController);
   const ed = useScheduleEditor(schedule, () => finishRef.current());
-  const { register, control, watch, formState, setValue } = ed.form;
+  const { register, control, watch, formState } = ed.form;
   const { errors, isDirty } = formState;
   const watched = watch();
   const pending = ed.pending;
@@ -76,10 +99,7 @@ export function ScheduleDialog({
                       variant="outline"
                       size="sm"
                       disabled={pending}
-                      onClick={() => {
-                        ed.setConfirmReload(true);
-                        ed.setReloadError(null);
-                      }}
+                      onClick={() => ed.reloadConfirm.ask(true)}
                     >
                       重新加载
                     </Button>
@@ -187,40 +207,181 @@ export function ScheduleDialog({
                   </div>
                 </FieldGroup>
 
-                <SchedulePlanFields
-                  control={control}
-                  register={register}
-                  setValue={setValue}
-                  errors={errors}
-                  watched={watched}
-                  pending={pending}
-                  onChangeFrequency={ed.changeFrequency}
-                  onTouchWeekdays={() => {
-                    ed.firstWeekly.current = false;
-                  }}
-                />
+                <FieldSet variant="aside" className="w-full gap-5 @min-[800px]:self-start">
+                  <FieldLegend className="mb-0 flex h-8 items-center">执行计划</FieldLegend>
+                  <FieldGroup className="gap-5">
+                    <div
+                      className={cn(
+                        'grid gap-3',
+                        watched.frequency === 'custom' ? 'grid-cols-1' : 'grid-cols-2',
+                      )}
+                    >
+                      <FormField
+                        label="频率"
+                        htmlFor="schedule-frequency"
+                        disabled={pending}
+                        className="min-w-0 gap-1.5"
+                      >
+                        <Controller
+                          control={control}
+                          name="frequency"
+                          render={({ field }) => (
+                            <SelectInput
+                              id="schedule-frequency"
+                              disabled={pending}
+                              value={field.value}
+                              options={frequencyOptions}
+                              triggerRef={field.ref}
+                              onBlur={field.onBlur}
+                              onValueChange={(next) => {
+                                if (next === 'daily' || next === 'weekly' || next === 'custom')
+                                  ed.changeFrequency(next);
+                              }}
+                            />
+                          )}
+                        />
+                      </FormField>
+                      {watched.frequency !== 'custom' ? (
+                        <FormField
+                          label="时间"
+                          htmlFor="schedule-time"
+                          required
+                          disabled={pending}
+                          error={errors.time?.message}
+                          className="min-w-0 gap-1.5"
+                          errorId="schedule-time-error"
+                        >
+                          <Controller
+                            control={control}
+                            name="time"
+                            render={({ field }) => (
+                              <TimeInput
+                                controller={timeController}
+                                ref={(node) =>
+                                  field.ref(node ? { focus: () => timeController.focus() } : null)
+                                }
+                                id="schedule-time"
+                                hourCycle={24}
+                                value={field.value || null}
+                                onValueChange={(next) => field.onChange(next ?? '')}
+                                onBlur={(e) => {
+                                  if (
+                                    !(
+                                      e.relatedTarget instanceof Node &&
+                                      e.currentTarget.contains(e.relatedTarget)
+                                    )
+                                  ) {
+                                    field.onBlur();
+                                  }
+                                }}
+                                disabled={pending}
+                                required
+                                {...ariaErr(errors.time, 'schedule-time-error')}
+                              />
+                            )}
+                          />
+                        </FormField>
+                      ) : null}
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
+                      <RhfSelect
+                        control={control}
+                        name="timezone"
+                        id="schedule-timezone"
+                        label="时区"
+                        options={buildTimeZoneChoices(watched.timezone)}
+                        disabled={pending}
+                        className="min-w-0 gap-1.5"
+                      />
+                      <RhfSelect
+                        control={control}
+                        name="missedPolicy"
+                        id="schedule-missed-policy"
+                        label="错过触发"
+                        options={missedPolicyOptions}
+                        disabled={pending}
+                        className="min-w-0 gap-1.5"
+                      />
+                    </div>
+                    {watched.frequency === 'weekly' ? (
+                      <FormField
+                        label="星期"
+                        required
+                        disabled={pending}
+                        error={errors.weekdays?.message}
+                        className="gap-1.5"
+                        errorId="schedule-weekdays-error"
+                      >
+                        <Controller
+                          control={control}
+                          name="weekdays"
+                          render={({ field }) => (
+                            <ToggleGroup
+                              ref={field.ref}
+                              multiple
+                              size="icon"
+                              spacing={2}
+                              tabIndex={-1}
+                              value={field.value}
+                              onValueChange={(next) => {
+                                ed.firstWeekly.current = false;
+                                field.onChange(next);
+                              }}
+                              onBlur={field.onBlur}
+                              disabled={pending}
+                              aria-label="星期"
+                              {...ariaErr(errors.weekdays, 'schedule-weekdays-error')}
+                              className="flex-wrap"
+                            >
+                              {weekdayOptions.map((day) => (
+                                <ToggleGroupItem
+                                  key={day.value}
+                                  value={day.value}
+                                  aria-label={day.name}
+                                >
+                                  {day.label}
+                                </ToggleGroupItem>
+                              ))}
+                            </ToggleGroup>
+                          )}
+                        />
+                      </FormField>
+                    ) : null}
+                    {watched.frequency === 'custom' ? (
+                      <RhfInput
+                        control={control}
+                        name="cron"
+                        id="schedule-cron"
+                        label="cron"
+                        required
+                        placeholder="0 9 * * *"
+                        inputClassName="font-mono"
+                        description="五段：分 时 日 月 周，按任务时区解析；切换频率会替换此表达式。"
+                        className="min-w-0 gap-1.5"
+                        disabled={pending}
+                      />
+                    ) : null}
+                    <RhfSwitch
+                      control={control}
+                      name="enabled"
+                      id="schedule-enabled"
+                      label="启用"
+                      disabled={pending}
+                    />
+                  </FieldGroup>
+                </FieldSet>
               </div>
             </>
           );
         }}
       </FormDialog>
-      <ConfirmDialog
-        open={ed.confirmReload}
-        onClose={() => {
-          if (!pending) {
-            ed.setConfirmReload(false);
-            ed.setReloadError(null);
-          }
-        }}
+      <ActionConfirm
+        state={ed.reloadConfirm}
         title="放弃草稿并加载最新版本？"
         description="当前未保存的更改会丢失。加载失败时会保留当前草稿。"
         confirmLabel="放弃并加载"
-        confirmDisabled={pending}
-        onConfirm={ed.reload}
-        onError={(err) => ed.setReloadError(errorMessage(err))}
-      >
-        {ed.reloadError ? <FieldError>{ed.reloadError}</FieldError> : null}
-      </ConfirmDialog>
+        tone="default"
+      />
     </>
   );
 }

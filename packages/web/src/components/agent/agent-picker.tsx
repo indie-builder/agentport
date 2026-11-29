@@ -50,9 +50,9 @@ export function AgentPicker({
   const [query, setQuery] = useState('');
   const shouldRestoreFocus = useRef(false);
   const items = agentOptions.map((option) => ({ value: option, label: option.label }));
-  const selectedLabel = agentOptions.find((option) => option.value === agentId)?.label;
+  const selectedLabel = agentOptions.find((o) => o.value === agentId)?.label;
   const isField = triggerVariant === 'field';
-  const sharedTriggerProps = {
+  const triggerProps = {
     ...(triggerRef === undefined ? {} : { ref: triggerRef }),
     ...(onBlur === undefined ? {} : { onBlur }),
     ...(disabled === undefined ? {} : { disabled }),
@@ -67,10 +67,8 @@ export function AgentPicker({
     <Combobox
       disabled={disabled ?? false}
       items={items}
-      value={agentOptions.find((option) => option.value === agentId) ?? null}
-      onValueChange={(next) => {
-        if (next) onSwitchAgent(next.value);
-      }}
+      value={agentOptions.find((o) => o.value === agentId) ?? null}
+      onValueChange={(next) => next && onSwitchAgent(next.value)}
       query={query}
       onQueryChange={setQuery}
       onOpenChange={(open, details) => {
@@ -81,11 +79,11 @@ export function AgentPicker({
       onOpenChangeComplete={(open) => {
         if (!open && shouldRestoreFocus.current) button?.focus();
       }}
-      itemToLabel={(option) => option.label}
-      itemToValue={(option) => option.value}
+      itemToLabel={(o) => o.label}
+      itemToValue={(o) => o.value}
       isItemEqualToValue={(a, b) => a.value === b.value}
-      filter={({ value: option }, q) =>
-        `${option.label} ${option.agent?.role ?? ''} ${option.agent?.slug ?? ''}`
+      filter={({ value: o }, q) =>
+        `${o.label} ${o.agent?.role ?? ''} ${o.agent?.slug ?? ''}`
           .toLowerCase()
           .includes(q.trim().toLowerCase())
       }
@@ -100,14 +98,14 @@ export function AgentPicker({
           : {})}
         render={
           isField ? (
-            <button type="button" {...sharedTriggerProps} />
+            <button type="button" {...triggerProps} />
           ) : (
             <Button
               variant="ghost"
               size="nav"
               title="切换专家"
               className={cn('w-full min-w-0 justify-start', triggerClassName)}
-              {...sharedTriggerProps}
+              {...triggerProps}
             />
           )
         }

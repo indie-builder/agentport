@@ -20,7 +20,7 @@ import uiDesigner from '../../assets/agents/ui-designer.jpg';
 import { cn } from '../../lib/cn.js';
 import { Avatar, AvatarFallback, AvatarImage } from '../ui/avatar.js';
 
-const avatars = [
+const AVATARS = [
   frontendEngineer,
   backendEngineer,
   qaEngineer,
@@ -34,7 +34,7 @@ const avatars = [
   opsEngineer,
 ];
 
-const roleAvatars: ReadonlyArray<readonly [RegExp, string]> = [
+const ROLE_AVATARS: ReadonlyArray<readonly [RegExp, string]> = [
   [/前端|frontend|react|ui\s*工程/i, frontendEngineer],
   [/后端|backend|server\s*端|api\s*开发/i, backendEngineer],
   [/测试|qa|quality/i, qaEngineer],
@@ -56,13 +56,7 @@ export const createShowcaseAvatars: readonly string[] = [
   createBackend,
 ];
 
-function hash(value: string): number {
-  let h = 0;
-  for (let i = 0; i < value.length; i += 1) h = (h * 31 + value.charCodeAt(i)) >>> 0;
-  return h;
-}
-
-const occupationAvatars: Record<(typeof AGENT_ROLES)[number], string> = {
+const OCCUPATION_AVATARS: Record<(typeof AGENT_ROLES)[number], string> = {
   通用助手: supportBot,
   前端工程师: frontendEngineer,
   后端工程师: backendEngineer,
@@ -81,15 +75,15 @@ const occupationAvatars: Record<(typeof AGENT_ROLES)[number], string> = {
 export type AgentDisplay = Pick<AgentSummary, 'name' | 'description' | 'role' | 'slug'>;
 
 function agentAvatar(agent: AgentDisplay): string {
-  const occupation =
-    agent.role && Object.hasOwn(occupationAvatars, agent.role)
-      ? occupationAvatars[agent.role as (typeof AGENT_ROLES)[number]]
-      : undefined;
-  if (occupation) return occupation;
+  if (agent.role && Object.hasOwn(OCCUPATION_AVATARS, agent.role)) {
+    return OCCUPATION_AVATARS[agent.role as (typeof AGENT_ROLES)[number]];
+  }
   const slug = agent.slug ?? '';
   const identity = `${agent.name} ${slug} ${agent.description}`;
-  for (const [pattern, src] of roleAvatars) if (pattern.test(identity)) return src;
-  return avatars[hash(slug) % avatars.length] ?? frontendEngineer;
+  for (const [pattern, src] of ROLE_AVATARS) if (pattern.test(identity)) return src;
+  let h = 0;
+  for (let i = 0; i < slug.length; i += 1) h = (h * 31 + slug.charCodeAt(i)) >>> 0;
+  return AVATARS[h % AVATARS.length] ?? frontendEngineer;
 }
 
 export function AgentAvatar({

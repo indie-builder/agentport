@@ -28,9 +28,19 @@ import {
   InputGroupButton,
   InputGroupTextarea,
 } from '../../ui/input-group.js';
-import { middleTruncate } from './shared.js';
 
 const ATTACHMENT_ACCEPT = '.txt,.md,.csv,.tsv,.json,.jsonl,.png,.jpg,.jpeg,.gif,.webp,.pdf';
+
+export function middleTruncate(name: string, max = 24): string {
+  if (name.length <= max) return name;
+  const dot = name.lastIndexOf('.');
+  const suffix = dot > 0 && dot < name.length - 1 ? name.slice(dot) : '';
+  const stem = suffix ? name.slice(0, -suffix.length) : name;
+  const available = Math.max(1, max - suffix.length - 1);
+  const head = Math.ceil(available / 2);
+  const tail = Math.floor(available / 2);
+  return `${stem.slice(0, head)}…${tail ? stem.slice(-tail) : ''}${suffix}`;
+}
 
 function attachmentLimitFor(filename: string): number | null {
   const mime = attachmentMimeForFilename(filename);
@@ -77,13 +87,13 @@ export function Composer({
   const me = useQuery(meQuery);
   const canSend = canSendProp ?? can(me.data, 'conversations.create');
   const canCancelRun = can(me.data, 'runs.cancel');
-  const storeInput = useChatStore((state) => state.input);
-  const setInput = useChatStore((state) => state.setInput);
-  const phase = useChatStore((state) => state.phase);
-  const outputRef = useChatStore((state) => state.outputRef);
-  const setOutputRef = useChatStore((state) => state.setOutputRef);
-  const pendingAttachments = useChatStore((state) => state.pendingAttachments);
-  const setPendingAttachments = useChatStore((state) => state.setPendingAttachments);
+  const storeInput = useChatStore((s) => s.input);
+  const setInput = useChatStore((s) => s.setInput);
+  const phase = useChatStore((s) => s.phase);
+  const outputRef = useChatStore((s) => s.outputRef);
+  const setOutputRef = useChatStore((s) => s.setOutputRef);
+  const pendingAttachments = useChatStore((s) => s.pendingAttachments);
+  const setPendingAttachments = useChatStore((s) => s.setPendingAttachments);
   const input = value ?? storeInput;
   const enabledValue = enabled ?? agent !== null;
   const runId = isActivePhase(phase) ? phase.runId : null;
@@ -100,8 +110,8 @@ export function Composer({
   return (
     <form
       className={cn('mx-auto w-full max-w-220 shrink-0 px-6 pb-6', welcome ? 'pt-0' : 'pt-3')}
-      onSubmit={(event) => {
-        event.preventDefault();
+      onSubmit={(e) => {
+        e.preventDefault();
         submit();
       }}
     >
@@ -151,9 +161,7 @@ export function Composer({
                         title="移除资料"
                         disabled={locked}
                         onClick={() =>
-                          setPendingAttachments(
-                            pendingAttachments.filter((_, position) => position !== index),
-                          )
+                          setPendingAttachments(pendingAttachments.filter((_, i) => i !== index))
                         }
                       >
                         <X />
@@ -175,19 +183,19 @@ export function Composer({
             disabled={!enabledValue || !historyReady}
             value={input}
             className={welcome ? 'min-h-20' : 'min-h-14'}
-            onChange={(event) => {
-              const next = event.target.value;
-              if (onValueChange) onValueChange(next, event.target.selectionStart);
+            onChange={(e) => {
+              const next = e.target.value;
+              if (onValueChange) onValueChange(next, e.target.selectionStart);
               else setInput(next);
             }}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-              if (onKeyDown?.(event)) {
-                event.preventDefault();
+            onKeyDown={(e) => {
+              if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
+              if (onKeyDown?.(e)) {
+                e.preventDefault();
                 return;
               }
-              if (event.key === 'Enter' && !event.shiftKey) {
-                event.preventDefault();
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
                 submit();
               }
             }}
@@ -241,33 +249,23 @@ export function Composer({
 }
 
 function AttachmentPicker({ disabled }: { disabled: boolean }) {
-  const pendingAttachments = useChatStore((state) => state.pendingAttachments);
-  const setPendingAttachments = useChatStore((state) => state.setPendingAttachments);
+  const pendingAttachments = useChatStore((s) => s.pendingAttachments);
+  const setPendingAttachments = useChatStore((s) => s.setPendingAttachments);
   const [error, setError] = useState<string | null>(null);
 
-  const pick = (selected: File[]): void => {
+  const pick = (selected: File[]) => {
     if (selected.length === 0) return;
-    if (pendingAttachments.length + selected.length > ATTACHMENT_LIMITS.count) {
-      setError(`最多添加 ${ATTACHMENT_LIMITS.count} 个资料`);
-      return;
-    }
+    if (pendingAttachments.length + selected.length > ATTACHMENT_LIMITS.count)
+      return setError(`最多添加 ${ATTACHMENT_LIMITS.count} 个资料`);
     let total = pendingAttachments.reduce((sum, file) => sum + file.size, 0);
     for (const file of selected) {
       const limit = attachmentLimitFor(file.name);
-      if (limit === null) {
-        setError(`不支持「${file.name}」的文件类型`);
-        return;
-      }
-      if (file.size > limit) {
-        setError(`「${file.name}」超过 ${formatBytes(limit)}`);
-        return;
-      }
+      if (limit === null) return setError(`不支持「${file.name}」的文件类型`);
+      if (file.size > limit) return setError(`「${file.name}」超过 ${formatBytes(limit)}`);
       total += file.size;
     }
-    if (total > ATTACHMENT_LIMITS.totalBytes) {
-      setError(`资料合计不能超过 ${formatBytes(ATTACHMENT_LIMITS.totalBytes)}`);
-      return;
-    }
+    if (total > ATTACHMENT_LIMITS.totalBytes)
+      return setError(`资料合计不能超过 ${formatBytes(ATTACHMENT_LIMITS.totalBytes)}`);
     setPendingAttachments([...pendingAttachments, ...selected]);
     setError(null);
   };
@@ -283,10 +281,9 @@ function AttachmentPicker({ disabled }: { disabled: boolean }) {
           details.cancel();
           pick(files);
         }}
-        onReject={(rejected) => {
-          const first = rejected[0];
-          if (first) setError(`不支持「${first.file.name}」的文件类型`);
-        }}
+        onReject={(rejected) =>
+          rejected[0] && setError(`不支持「${rejected[0].file.name}」的文件类型`)
+        }
       >
         <FileInputTrigger
           variant="ghost"

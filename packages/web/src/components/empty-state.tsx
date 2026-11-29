@@ -32,55 +32,9 @@ import { cn } from '../lib/cn.js';
 import { Button } from './ui/button.js';
 
 type EmptyStateVariant = 'stage' | 'filter' | 'clear' | 'permission' | 'idle';
-
 type EmptyStateScale = 'page' | 'section' | 'panel' | 'inline';
 
-type EmptySpecimenName =
-  | 'agents'
-  | 'channels'
-  | 'schedules'
-  | 'skills'
-  | 'connectors'
-  | 'plugins'
-  | 'knowledge'
-  | 'documents'
-  | 'data-domains'
-  | 'runs'
-  | 'models'
-  | 'eval'
-  | 'memory'
-  | 'outputs'
-  | 'shares'
-  | 'security'
-  | 'governance'
-  | 'accounts'
-  | 'integrations'
-  | 'environments'
-  | 'trend';
-
-export interface EmptyFilterChip {
-  key: string;
-  label: string;
-  value: string;
-  onRemove?: (() => void) | undefined;
-}
-
-interface EmptyStateProps {
-  variant?: EmptyStateVariant | undefined;
-  scale?: EmptyStateScale | undefined;
-  specimen?: EmptySpecimenName | undefined;
-  icon?: ReactNode;
-  illustration?: ReactNode;
-  title: string;
-  description?: ReactNode;
-  activeFilters?: readonly EmptyFilterChip[] | undefined;
-  action?: ReactNode;
-  secondaryAction?: ReactNode;
-  footer?: ReactNode;
-  className?: string | undefined;
-}
-
-const SPECIMEN_ICON: Record<EmptySpecimenName, LucideIcon> = {
+const SPECIMEN_ICON = {
   agents: Bot,
   channels: Hash,
   schedules: CalendarClock,
@@ -102,28 +56,31 @@ const SPECIMEN_ICON: Record<EmptySpecimenName, LucideIcon> = {
   integrations: KeyRound,
   environments: Container,
   trend: TrendingUp,
-};
+} as const satisfies Record<string, LucideIcon>;
 
-function defaultScaleFor(variant: EmptyStateVariant): EmptyStateScale {
-  if (variant === 'stage' || variant === 'permission') return 'page';
-  if (variant === 'filter' || variant === 'clear') return 'section';
-  return 'panel';
+export interface EmptyFilterChip {
+  key: string;
+  label: string;
+  value: string;
+  onRemove?: (() => void) | undefined;
 }
 
-function defaultVariantIcon(variant: EmptyStateVariant): ReactNode {
-  if (variant === 'filter') return <SearchX aria-hidden="true" />;
-  if (variant === 'clear') return <Check aria-hidden="true" />;
-  if (variant === 'permission') return <Lock aria-hidden="true" />;
-  return null;
-}
+const SCALE_CLASSES = {
+  page: 'min-h-[360px] flex-1 px-6 py-12',
+  section: 'min-h-[220px] px-6 py-12',
+  panel: 'px-5 py-10',
+} as const;
+const VARIANT_ICON = { filter: SearchX, clear: Check, permission: Lock } as const;
 
-interface ActiveFilterChipsProps {
+export function ActiveFilterChips({
+  filters,
+  onClearAll,
+  className,
+}: {
   filters: readonly EmptyFilterChip[];
   onClearAll?: (() => void) | undefined;
   className?: string | undefined;
-}
-
-export function ActiveFilterChips({ filters, onClearAll, className }: ActiveFilterChipsProps) {
+}) {
   if (filters.length === 0) return null;
   return (
     <div className={cn('flex flex-wrap items-center gap-1.5', className)}>
@@ -134,7 +91,7 @@ export function ActiveFilterChips({ filters, onClearAll, className }: ActiveFilt
         >
           <span className="text-muted-foreground">{chip.label}:</span>
           <span className="max-w-[180px] truncate">{chip.value}</span>
-          {chip.onRemove ? (
+          {chip.onRemove && (
             <ButtonPrimitive
               onClick={chip.onRemove}
               aria-label={`移除筛选：${chip.label} ${chip.value}`}
@@ -142,20 +99,16 @@ export function ActiveFilterChips({ filters, onClearAll, className }: ActiveFilt
             >
               <X className="size-3" aria-hidden="true" />
             </ButtonPrimitive>
-          ) : null}
+          )}
         </span>
       ))}
-      {onClearAll ? (
+      {onClearAll && (
         <Button variant="ghost" size="sm" onClick={onClearAll}>
           清除筛选
         </Button>
-      ) : null}
+      )}
     </div>
   );
-}
-
-function FilterChipList({ filters }: { filters: readonly EmptyFilterChip[] }) {
-  return <ActiveFilterChips filters={filters} className="mt-3 max-w-[440px] justify-center" />;
 }
 
 export function EmptyState({
@@ -171,23 +124,44 @@ export function EmptyState({
   secondaryAction,
   footer,
   className,
-}: EmptyStateProps) {
-  const resolvedScale = scale ?? defaultScaleFor(variant);
-  const hasActions = Boolean(action || secondaryAction);
-  const SpecimenIcon = specimen ? SPECIMEN_ICON[specimen] : null;
-  const resolvedIcon =
-    icon ?? (SpecimenIcon ? <SpecimenIcon aria-hidden="true" /> : defaultVariantIcon(variant));
+}: {
+  variant?: EmptyStateVariant | undefined;
+  scale?: EmptyStateScale | undefined;
+  specimen?: keyof typeof SPECIMEN_ICON | undefined;
+  icon?: ReactNode;
+  illustration?: ReactNode;
+  title: string;
+  description?: ReactNode;
+  activeFilters?: readonly EmptyFilterChip[] | undefined;
+  action?: ReactNode;
+  secondaryAction?: ReactNode;
+  footer?: ReactNode;
+  className?: string | undefined;
+}) {
+  const resolvedScale =
+    scale ??
+    (variant === 'stage' || variant === 'permission'
+      ? 'page'
+      : variant === 'filter' || variant === 'clear'
+        ? 'section'
+        : 'panel');
+  const inline = resolvedScale === 'inline';
+  const IconComp = specimen
+    ? SPECIMEN_ICON[specimen]
+    : VARIANT_ICON[variant as keyof typeof VARIANT_ICON];
+  const resolvedIcon = icon ?? (IconComp ? <IconComp aria-hidden="true" /> : null);
 
-  if (resolvedScale === 'inline') {
-    return (
-      <div
-        className={cn(
-          'flex flex-col items-center justify-center gap-1.5 px-4 py-6 text-center',
-          className,
-        )}
-      >
+  return (
+    <div
+      className={cn(
+        'flex flex-col items-center justify-center text-center',
+        inline ? 'gap-1.5 px-4 py-6' : SCALE_CLASSES[resolvedScale],
+        className,
+      )}
+    >
+      {inline ? (
         <div className="flex items-center justify-center gap-2 text-sm font-medium text-fg">
-          {resolvedIcon ? (
+          {resolvedIcon && (
             <span
               aria-hidden="true"
               className={cn(
@@ -197,63 +171,55 @@ export function EmptyState({
             >
               {resolvedIcon}
             </span>
-          ) : null}
+          )}
           <span>{title}</span>
         </div>
-        {description ? (
-          <div className="max-w-[360px] text-xs text-muted-foreground">{description}</div>
-        ) : null}
-        {activeFilters ? <FilterChipList filters={activeFilters} /> : null}
-        {hasActions ? (
-          <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
-            {action}
-            {secondaryAction}
-          </div>
-        ) : null}
-        {footer ? <div className="mt-2 text-xs text-muted-foreground">{footer}</div> : null}
-      </div>
-    );
-  }
-
-  return (
-    <div
-      className={cn(
-        'flex flex-col items-center justify-center text-center',
-        resolvedScale === 'page'
-          ? 'min-h-[360px] flex-1 px-6 py-12'
-          : resolvedScale === 'section'
-            ? 'min-h-[220px] px-6 py-12'
-            : 'px-5 py-10',
-        className,
+      ) : (
+        <>
+          {illustration ? (
+            <div className="mb-4">{illustration}</div>
+          ) : resolvedIcon ? (
+            <div
+              aria-hidden="true"
+              className={cn(
+                'mb-3 flex size-9 items-center justify-center rounded-popover [&_svg]:size-4',
+                variant === 'clear'
+                  ? 'bg-success-soft text-success'
+                  : 'border border-line bg-surface text-muted-foreground shadow-xs',
+              )}
+            >
+              {resolvedIcon}
+            </div>
+          ) : null}
+          <div className="text-base font-medium text-fg">{title}</div>
+        </>
       )}
-    >
-      {illustration ? (
-        <div className="mb-4">{illustration}</div>
-      ) : resolvedIcon ? (
+      {description && (
         <div
-          aria-hidden="true"
+          className={cn('max-w-[360px] text-muted-foreground', inline ? 'text-xs' : 'mt-1 text-sm')}
+        >
+          {description}
+        </div>
+      )}
+      {activeFilters && (
+        <ActiveFilterChips filters={activeFilters} className="mt-3 max-w-[440px] justify-center" />
+      )}
+      {(action || secondaryAction) && (
+        <div
           className={cn(
-            'mb-3 flex size-9 items-center justify-center rounded-popover [&_svg]:size-4',
-            variant === 'clear'
-              ? 'bg-success-soft text-success'
-              : 'border border-line bg-surface text-muted-foreground shadow-xs',
+            'flex flex-wrap items-center justify-center gap-2',
+            inline ? 'mt-2' : 'mt-4',
           )}
         >
-          {resolvedIcon}
-        </div>
-      ) : null}
-      <div className="text-base font-medium text-fg">{title}</div>
-      {description ? (
-        <div className="mt-1 max-w-[360px] text-sm text-muted-foreground">{description}</div>
-      ) : null}
-      {activeFilters ? <FilterChipList filters={activeFilters} /> : null}
-      {hasActions ? (
-        <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
           {action}
           {secondaryAction}
         </div>
-      ) : null}
-      {footer ? <div className="mt-3 text-xs text-muted-foreground">{footer}</div> : null}
+      )}
+      {footer && (
+        <div className={cn('text-xs text-muted-foreground', inline ? 'mt-2' : 'mt-3')}>
+          {footer}
+        </div>
+      )}
     </div>
   );
 }

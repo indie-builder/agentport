@@ -3,8 +3,10 @@ import { useQueries, useQuery } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { can } from '../../lib/access.js';
+import type { AgentSummary } from '../../lib/api.js';
 import { useDialogClose } from '../../lib/dialog-guard.js';
 import { useFormBlocker } from '../../lib/form.js';
+import { formatCost, runStatusLabel, runStatusVariant, shortId } from '../../lib/format.js';
 import {
   agentsQuery,
   memoryVersionsQuery,
@@ -12,27 +14,164 @@ import {
   useMemoryReview,
   useMemoryReviews,
 } from '../../lib/queries.js';
+import { buildFilterChips } from '../../lib/search.js';
 import { CursorListFooter } from '../cursor-list-footer.js';
 import { DialogShell } from '../dialog-shell.js';
 import { FilterPopover } from '../filter-popover.js';
 import { FilterSelect } from '../filter-select.js';
-import { ListStateBoundary } from '../list-scaffold.js';
+import { EntityCard, ListStateBoundary } from '../list-scaffold.js';
 import { PageBody, PageHeader, PageToolbar, PageTopbar } from '../page.js';
-import { type EmptyFilterChip, ErrorState, LoadingState } from '../states.js';
+import { RecordRows } from '../record-rows.js';
+import { ErrorState, LoadingState } from '../states.js';
+import { StatusBadge } from '../status-badge.js';
 import { Button } from '../ui/button.js';
 import { Dialog } from '../ui/dialog.js';
 import { type ListView, ViewToggle } from '../view-toggle.js';
 import { CreateMemoryReviewDialog } from './review/create-memory-review-dialog.js';
 import { MemoryReviewDetail } from './review/memory-review-detail.js';
-import { MemoryReviewList } from './review/memory-review-list.js';
 import {
+  decisionDisplay,
   type MemoryReviewView,
   reviewViewOf,
   reviewViewOptions,
   reviewViewPriority,
+  targetDisplay,
 } from './review/review-shared.js';
 
 export type { MemoryReviewView } from './review/review-shared.js';
+
+function reviewAccessLabel(review: MemoryReview, agents: AgentSummary[] | undefined) {
+  const target = targetDisplay(review.target, agents);
+  const accessibleTarget = target.detail ? `${target.label}（${target.detail}）` : target.label;
+  const summary =
+    review.proposal?.summary ??
+    review.sources
+      .map((source) => source.title)
+      .filter(Boolean)
+      .join('、');
+  return {
+    target,
+    ariaLabel: `查看${accessibleTarget}提案：${summary || '提案'}（${shortId(review.runId)}）`,
+  };
+}
+
+function MemoryReviewList({
+  items,
+  agents,
+  view,
+  rolledBack,
+  onOpenDetail,
+}: {
+  items: MemoryReview[];
+  agents: AgentSummary[] | undefined;
+  view: ListView;
+  rolledBack: (review: MemoryReview) => boolean;
+  onOpenDetail: (review: MemoryReview, trigger: HTMLElement) => void;
+}) {
+  if (view === 'cards') {
+    return (
+      <ul
+        aria-label="记忆提案列表"
+        className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 p-0 pt-2"
+      >
+        {items.map((review) => {
+          const { target, ariaLabel } = reviewAccessLabel(review, agents);
+          const status = decisionDisplay(review, rolledBack(review));
+          return (
+            <li key={review.runId} className="min-w-0">
+              <EntityCard
+                title={target.detail ?? target.label}
+                titleAttr={target.detail ?? target.label}
+                subtitle={target.detail ? target.label : undefined}
+                action={
+                  status ? <StatusBadge tone={status.tone}>{status.label}</StatusBadge> : null
+                }
+                footer={
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    aria-label={ariaLabel}
+                    onClick={(event) => onOpenDetail(review, event.currentTarget)}
+                  >
+                    查看
+                  </Button>
+                }
+              >
+                {review.proposal ? (
+                  <p className="line-clamp-2 max-w-[75ch] text-sm text-muted-foreground">
+                    {review.proposal.summary}
+                  </p>
+                ) : null}
+                <RecordRows
+                  rows={[
+                    {
+                      label: '运行状态',
+                      value: (
+                        <StatusBadge tone={runStatusVariant[review.status]}>
+                          {runStatusLabel[review.status]}
+                        </StatusBadge>
+                      ),
+                    },
+                    ...(review.costUsd
+                      ? [{ label: '成本', value: formatCost(review.costUsd), mono: true }]
+                      : []),
+                  ]}
+                />
+              </EntityCard>
+            </li>
+          );
+        })}
+      </ul>
+    );
+  }
+
+  return (
+    <ul className="divide-y border-y">
+      {items.map((review) => {
+        const { target, ariaLabel } = reviewAccessLabel(review, agents);
+        const status = decisionDisplay(review, rolledBack(review));
+        return (
+          <li key={review.runId} className="flex min-h-14 items-center gap-3 py-2">
+            <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="min-w-0 break-words text-base font-medium text-fg">
+                  {target.detail ?? target.label}
+                </span>
+                {target.detail ? (
+                  <span className="shrink-0 text-xs text-muted-foreground">{target.label}</span>
+                ) : null}
+                {status ? <StatusBadge tone={status.tone}>{status.label}</StatusBadge> : null}
+              </div>
+              {review.proposal ? (
+                <p className="line-clamp-2 max-w-[75ch] text-sm text-muted-foreground">
+                  {review.proposal.summary}
+                </p>
+              ) : null}
+            </div>
+            <div className="flex shrink-0 items-center gap-3">
+              <StatusBadge tone={runStatusVariant[review.status]}>
+                {runStatusLabel[review.status]}
+              </StatusBadge>
+              {review.costUsd ? (
+                <span className="font-mono text-xs text-muted-foreground">
+                  {formatCost(review.costUsd)}
+                </span>
+              ) : null}
+              <Button
+                variant="outline"
+                size="sm"
+                aria-label={ariaLabel}
+                onClick={(event) => onOpenDetail(review, event.currentTarget)}
+              >
+                查看
+              </Button>
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
 
 export function MemoryReviews({
   title = '记忆提案',
@@ -140,28 +279,20 @@ export function MemoryReviews({
     onCreateRequestedChange(true);
   };
 
-  const activeFilters: EmptyFilterChip[] = [
-    ...(agentId
-      ? [
-          {
-            key: 'agent',
-            label: '专家',
-            value: agents.data?.items.find((a) => a.id === agentId)?.name ?? agentId,
-            onRemove: () => onAgentChange(null),
-          },
-        ]
-      : []),
-    ...(stage
-      ? [
-          {
-            key: 'stage',
-            label: '状态',
-            value: reviewViewOptions.find((o) => o.value === stage)?.label ?? stage,
-            onRemove: () => onStageChange(null),
-          },
-        ]
-      : []),
-  ];
+  const activeFilters = buildFilterChips([
+    agentId && {
+      key: 'agent',
+      label: '专家',
+      value: agents.data?.items.find((a) => a.id === agentId)?.name ?? agentId,
+      onRemove: () => onAgentChange(null),
+    },
+    stage && {
+      key: 'stage',
+      label: '状态',
+      value: reviewViewOptions.find((o) => o.value === stage)?.label ?? stage,
+      onRemove: () => onStageChange(null),
+    },
+  ]);
 
   return (
     <>

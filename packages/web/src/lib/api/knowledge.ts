@@ -14,9 +14,13 @@ import {
   byBody,
   byId,
   byIdBody,
+  byIdField,
   byIdSig,
   byKey,
   byKeyBody,
+  byKeyCursor,
+  byKeyField,
+  byKeyQuery,
   byKeySig,
   byOptQuery,
   clientOptions,
@@ -36,7 +40,6 @@ export type {
   KnowledgeWikiGraph,
 } from '@agentport/shared';
 
-const k = rpc.knowledge;
 const {
   bases,
   documents: docs,
@@ -49,7 +52,7 @@ const {
   tags,
   versions,
   modelProfiles: profiles,
-} = k;
+} = rpc.knowledge;
 type Bases = ApiClient['knowledge']['bases'];
 type Docs = ApiClient['knowledge']['documents'];
 type Faqs = ApiClient['knowledge']['faqs'];
@@ -71,9 +74,6 @@ export type KnowledgeSource = ApiOutput<Bases['sources']>['items'][number];
 export type KnowledgeWikiVersion = ApiOutput<
   ApiClient['knowledge']['wiki']['versions']
 >['items'][number];
-export type KnowledgeVersionImage = ApiOutput<
-  ApiClient['knowledge']['versions']['details']
->['images'][number];
 export type KnowledgeWikiPageDetail = ApiOutput<ApiClient['knowledge']['wiki']['get']>;
 export type KnowledgeModelProfile = ApiOutput<ApiClient['knowledge']['modelProfiles']['create']>;
 
@@ -89,12 +89,6 @@ type KnowledgeFaqBatchInput =
       items: Array<{ documentId: string }>;
     };
 
-interface KnowledgePackageImportResult {
-  baseId: string;
-  serverId: string;
-  counts: Record<'folders' | 'tags' | 'documents' | 'versions' | 'chunks' | 'wikiPages', number>;
-}
-
 const boolMap = <K extends string>(
   src: Partial<Record<K, boolean | undefined>>,
   keys: readonly K[],
@@ -108,8 +102,7 @@ export default {
   knowledgeBases: byOptQuery(bases.list),
   knowledgeBase: byId(bases.get),
   knowledgeBasePins: (signal?: AbortSignal) => bases.pins({}, clientOptions(signal)),
-  setKnowledgeBasePin: (id: string, pinned: boolean) =>
-    bases.setPin({ params: { id }, body: { pinned } }),
+  setKnowledgeBasePin: byIdField('pinned', bases.setPin),
   knowledgeBaseSummary: byIdSig(bases.summary),
   knowledgeBaseActivity: (id: string, cursor?: string) =>
     bases.activity({
@@ -126,21 +119,11 @@ export default {
   updateKnowledgeFolder: byKeyBody('folderId', folders.update),
   deleteKnowledgeFolder: voidKey('folderId', folders.remove),
   knowledgeTags: byId(bases.tags),
-  createKnowledgeTag: (id: string, name: string) =>
-    bases.createTag({ params: { id }, body: { name } }),
-  renameKnowledgeTag: (tagId: string, name: string) =>
-    tags.update({ params: { tagId }, body: { name } }),
+  createKnowledgeTag: byIdField('name', bases.createTag),
+  renameKnowledgeTag: byKeyField('tagId', 'name', tags.update),
   deleteKnowledgeTag: voidKey('tagId', tags.remove),
-  knowledgeDocuments: (
-    id: string,
-    query: Parameters<Bases['documents']>[0]['query'] = {},
-    signal?: AbortSignal,
-  ) => bases.documents({ params: { id }, query }, clientOptions(signal)),
-  knowledgeImages: (
-    id: string,
-    query: Parameters<Bases['images']>[0]['query'] = {},
-    signal?: AbortSignal,
-  ) => bases.images({ params: { id }, query }, clientOptions(signal)),
+  knowledgeDocuments: byKeyQuery('id', bases.documents),
+  knowledgeImages: byKeyQuery('id', bases.images),
   knowledgeDocument: byKeySig('documentId', docs.get),
   generateKnowledgeDocumentSummary: byKey('documentId', docs.summary),
   generateKnowledgeDocumentTags: byKey('documentId', docs.tagsGenerate),
@@ -149,19 +132,14 @@ export default {
   importKnowledgeUrl: byIdBody(bases.createUrl),
   updateKnowledgeDocument: byKeyBody('documentId', docs.update),
   deleteKnowledgeDocument: voidKey('documentId', docs.remove),
-  reprocessKnowledgeDocument: (documentId: string, confirmOverwriteManualChunks = false) =>
-    docs.reprocess({ params: { documentId }, body: { confirmOverwriteManualChunks } }),
+  reprocessKnowledgeDocument: byKeyField(
+    'documentId',
+    'confirmOverwriteManualChunks',
+    docs.reprocess,
+  ),
   batchKnowledgeDocuments: byIdBody(bases.batch),
-  knowledgeDocumentVersions: (documentId: string, cursor?: string, signal?: AbortSignal) =>
-    docs.versions(
-      { params: { documentId }, query: cursor === undefined ? {} : { cursor } },
-      clientOptions(signal),
-    ),
-  knowledgeDocumentDiff: (
-    documentId: string,
-    query: { fromVersionId: string; toVersionId: string },
-    signal?: AbortSignal,
-  ) => docs.diff({ params: { documentId }, query }, clientOptions(signal)),
+  knowledgeDocumentVersions: byKeyCursor('documentId', docs.versions),
+  knowledgeDocumentDiff: byKeyQuery('documentId', docs.diff),
   rollbackKnowledgeDocument: byKeyBody('documentId', docs.rollback),
   knowledgeDocumentManual: byKeySig('documentId', docs.manual),
   saveKnowledgeDocumentManual: byKeyBody('documentId', docs.saveManual),
@@ -184,8 +162,7 @@ export default {
     ),
   updateKnowledgeChunk: byKeyBody('chunkId', chunks.update),
   createKnowledgeChunk: byKeyBody('documentId', docs.createChunk),
-  deleteKnowledgeChunk: (chunkId: string, expectedVersionId: string) =>
-    chunks.remove({ params: { chunkId }, body: { expectedVersionId } }),
+  deleteKnowledgeChunk: byKeyField('chunkId', 'expectedVersionId', chunks.remove),
   knowledgeMarkdown: (versionId: string, signal?: AbortSignal) =>
     nativeRequest<string>(`/knowledge/versions/${versionId}/markdown`, {
       signal,
@@ -228,8 +205,7 @@ export default {
   knowledgeJob: byKey('jobId', jobs.get),
   retryKnowledgeJob: byKey('jobId', jobs.retry),
   cancelKnowledgeJob: byKey('jobId', jobs.cancel),
-  knowledgeSources: (id: string, cursor?: string) =>
-    bases.sources({ params: { id }, query: cursor === undefined ? {} : { cursor } }),
+  knowledgeSources: byKeyCursor('id', bases.sources),
   createKnowledgeSource: byIdBody(bases.createSource),
   updateKnowledgeSource: byKeyBody('sourceId', sources.update),
   deleteKnowledgeSource: async (sourceId: string, documents: 'keep' | 'delete' = 'keep') => {
@@ -262,8 +238,7 @@ export default {
   createKnowledgeFaq: byIdBody(bases.createFaq),
   updateKnowledgeFaq: byKeyBody('documentId', faqs.update),
   publishKnowledgeFaq: byKeyBody('documentId', faqs.publish),
-  setKnowledgeFaqStatus: (documentId: string, enabled: boolean) =>
-    faqs.status({ params: { documentId }, body: { enabled } }),
+  setKnowledgeFaqStatus: byKeyField('documentId', 'enabled', faqs.status),
   deleteKnowledgeFaq: voidKey('documentId', faqs.remove),
   importKnowledgeFaqs: async (id: string, body: KnowledgeFaqImportInput) =>
     (await bases.importFaqs({ params: { id }, body })).body,
@@ -281,20 +256,12 @@ export default {
   ) =>
     nativeRequest<Blob>(
       `/knowledge/bases/${baseId}/faqs/export?format=${format}&version=${version}`,
-      {
-        responseType: 'blob',
-      },
+      { responseType: 'blob' },
     ),
-  testKnowledgeFaqs: (
-    id: string,
-    body: Parameters<Bases['testFaqs']>[0]['body'],
-    signal?: AbortSignal,
-  ) => bases.testFaqs({ params: { id }, body }, clientOptions(signal)),
-  knowledgeWikiPages: (id: string, cursor?: string) =>
-    bases.wikiPages({ params: { id }, query: cursor === undefined ? {} : { cursor } }),
+  testKnowledgeFaqs: byIdBody(bases.testFaqs),
+  knowledgeWikiPages: byKeyCursor('id', bases.wikiPages),
   knowledgeWikiPage: (pageId: string) => wiki.get({ params: { pageId }, query: {} }),
-  knowledgeWikiVersions: (pageId: string, cursor?: string) =>
-    wiki.versions({ params: { pageId }, query: cursor === undefined ? {} : { cursor } }),
+  knowledgeWikiVersions: byKeyCursor('pageId', wiki.versions),
   createKnowledgeWikiPage: byIdBody(bases.createWikiPage),
   updateKnowledgeWikiPage: byKeyBody('pageId', wiki.update),
   knowledgeWikiLinks: (pageId: string): Promise<KnowledgeWikiLinksResult> =>
@@ -304,10 +271,8 @@ export default {
     wiki.diff({ params: { pageId }, query: { fromVersionId, toVersionId } }),
   generateKnowledgeWikiPage: (pageId: string, body: { instruction?: string } = {}) =>
     wiki.generate({ params: { pageId }, body }),
-  rollbackKnowledgeWikiPage: (pageId: string, versionId: string) =>
-    wiki.rollback({ params: { pageId }, body: { versionId } }),
-  publishKnowledgeWikiVersion: (pageId: string, versionId: string) =>
-    wiki.publish({ params: { pageId }, body: { versionId } }),
+  rollbackKnowledgeWikiPage: byKeyField('pageId', 'versionId', wiki.rollback),
+  publishKnowledgeWikiVersion: byKeyField('pageId', 'versionId', wiki.publish),
   exportKnowledgeBase: (baseId: string) =>
     nativeRequest<Blob>(`/knowledge/bases/${baseId}/export`, { responseType: 'blob' }),
   downloadKnowledgeDocuments: (baseId: string, documentIds: string[]) =>
@@ -317,10 +282,14 @@ export default {
       responseType: 'blob',
     }),
   importKnowledgeBase: (archive: Blob) =>
-    nativeRequest<KnowledgePackageImportResult>('/knowledge/bases/import', {
-      method: 'POST',
-      body: archive,
-    }),
+    nativeRequest<{
+      baseId: string;
+      serverId: string;
+      counts: Record<
+        'folders' | 'tags' | 'documents' | 'versions' | 'chunks' | 'wikiPages',
+        number
+      >;
+    }>('/knowledge/bases/import', { method: 'POST', body: archive }),
   knowledgeModelProfiles: async (): Promise<KnowledgeModelProfile[]> =>
     (await profiles.list({ query: {} })).flatMap((p) => ('endpointUrl' in p ? [p] : [])),
   knowledgeModelProfileSelections: async (): Promise<KnowledgeModelProfileSelection[]> =>

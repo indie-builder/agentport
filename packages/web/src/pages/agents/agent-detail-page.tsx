@@ -3,8 +3,8 @@ import { Link, useLocation, useNavigate, useParams, useSearch } from '@tanstack/
 import { Archive, ArchiveRestore, ArrowLeft, Bot, EllipsisVertical, Trash2 } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { AgentAvatar } from '../../components/agent/agent-avatar.js';
-import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { DialogShell } from '../../components/dialog-shell.js';
+import { ActionConfirm, useActionConfirm } from '../../components/list-scaffold.js';
 import { Page, PageBody, PageHeader, PageTopbar } from '../../components/page.js';
 import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
 import { StatusBadge } from '../../components/status-badge.js';
@@ -31,19 +31,17 @@ import {
 import { toastError, toastSuccess } from '../../lib/toast.js';
 import { AgentEditor } from './agent-editor.js';
 import { AgentMembersDialog, TransferAgentDialog } from './agent-member-dialogs.js';
-import { RestrictedAgentTabs } from './restricted-agent-tabs.js';
+import { RestrictedAgentTabs } from './agent-tabs.js';
 import { activeAgentTab } from './shared.js';
 
-function EarlyStatePage({ children }: { children: ReactNode }) {
-  return (
-    <Page>
-      <PageTopbar>
-        <PageHeader title="专家" />
-      </PageTopbar>
-      <PageBody>{children}</PageBody>
-    </Page>
-  );
-}
+const earlyPage = (children: ReactNode) => (
+  <Page>
+    <PageTopbar>
+      <PageHeader title="专家" />
+    </PageTopbar>
+    <PageBody>{children}</PageBody>
+  </Page>
+);
 
 export function AgentDetailPage() {
   const params = useParams({ from: '/_shell/agents/$agentId' });
@@ -61,7 +59,6 @@ export function AgentDetailPage() {
   const location = useLocation();
   const search = useSearch({ from: '/_shell/agents/$agentId' });
   const [editorPending, setEditorPending] = useState(false);
-  const [deleting, setDeleting] = useState(false);
   const settleBlockedNavigation = useRef<(() => void) | null>(null);
   const [membersOpen, setMembersOpen] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
@@ -75,6 +72,9 @@ export function AgentDetailPage() {
     toggleEnable.isPending;
   const backTo = search.backTo ?? '/agents';
   const backToList = () => void navigate({ href: backTo });
+  const deleteConfirm = useActionConfirm<{ id: string; name: string }>(async ({ id }) => {
+    await remove.mutateAsync(id);
+  });
 
   const full = canReadConfig ? (detail.data ?? null) : null;
   const current = full ?? summary.data;
@@ -87,49 +87,35 @@ export function AgentDetailPage() {
     void navigate({ href: backTo });
   }, [remove.isSuccess, navigate, backTo]);
 
-  if (remove.isSuccess)
-    return (
-      <EarlyStatePage>
-        <LoadingState rows={6} />
-      </EarlyStatePage>
-    );
+  if (remove.isSuccess) return earlyPage(<LoadingState rows={6} />);
 
   if (!current || access.isPending) {
-    if (loading)
-      return (
-        <EarlyStatePage>
-          <LoadingState rows={6} />
-        </EarlyStatePage>
-      );
+    if (loading) return earlyPage(<LoadingState rows={6} />);
     if (failed) {
-      return (
-        <EarlyStatePage>
-          <ErrorState
-            error={summary.error ?? access.error ?? detail.error}
-            onRetry={() => {
-              void summary.refetch();
-              void access.refetch();
-              if (canReadConfig) void detail.refetch();
-            }}
-          />
-        </EarlyStatePage>
+      return earlyPage(
+        <ErrorState
+          error={summary.error ?? access.error ?? detail.error}
+          onRetry={() => {
+            void summary.refetch();
+            void access.refetch();
+            if (canReadConfig) void detail.refetch();
+          }}
+        />,
       );
     }
-    return (
-      <EarlyStatePage>
-        <EmptyState
-          variant="permission"
-          scale="page"
-          icon={<Bot className="size-5" aria-hidden="true" />}
-          title="无法访问这位专家"
-          description="它可能已被删除，或当前账户没有访问权限。"
-          action={
-            <Button variant="outline" onClick={backToList}>
-              <ArrowLeft data-icon="inline-start" /> 返回找专家
-            </Button>
-          }
-        />
-      </EarlyStatePage>
+    return earlyPage(
+      <EmptyState
+        variant="permission"
+        scale="page"
+        icon={<Bot className="size-5" aria-hidden="true" />}
+        title="无法访问这位专家"
+        description="它可能已被删除，或当前账户没有访问权限。"
+        action={
+          <Button variant="outline" onClick={backToList}>
+            <ArrowLeft data-icon="inline-start" /> 返回找专家
+          </Button>
+        }
+      />,
     );
   }
 
@@ -151,21 +137,28 @@ export function AgentDetailPage() {
   }
 
   const agentId = params.agentId;
-  const canUse = hasAnyGrant(permissions, 'agents.use');
-  const canEnable = hasAnyGrant(permissions, 'agents.enable');
-  const canManageMembers = hasAnyGrant(permissions, 'agents.members.manage');
-  const canTransfer = hasAnyGrant(permissions, 'agents.transfer');
-  const canDelete = hasAnyGrant(permissions, 'agents.delete');
-  const isArchived =
-    summary.data?.archivedAt != null ||
-    summary.data?.deletedAt != null ||
-    full?.archivedAt != null ||
-    full?.deletedAt != null;
+  const allow = (id: Parameters<typeof hasAnyGrant>[1]) => hasAnyGrant(permissions, id);
+  const [canUse, canEnable, canManageMembers, canTransfer, canDelete] = [
+    allow('agents.use'),
+    allow('agents.enable'),
+    allow('agents.members.manage'),
+    allow('agents.transfer'),
+    allow('agents.delete'),
+  ];
+  const isArchived = [
+    summary.data?.archivedAt,
+    summary.data?.deletedAt,
+    full?.archivedAt,
+    full?.deletedAt,
+  ].some((v) => v != null);
   const canViewRuns = can(me.data, 'runs.read');
-  const roleLabel = current.role?.trim() || '通用助手';
-  const configTabActive =
-    full !== null && canReadConfig && activeAgentTab(search.tab, permissions) === 'config';
-  const deleteInHeader = canDelete && !configTabActive;
+  const deleteInHeader =
+    canDelete &&
+    !(full !== null && canReadConfig && activeAgentTab(search.tab, permissions) === 'config');
+  const refreshSummary = () => {
+    void summary.refetch();
+    void access.refetch();
+  };
 
   return (
     <Page>
@@ -176,7 +169,9 @@ export function AgentDetailPage() {
           eyebrow={
             <span className="flex flex-wrap items-center gap-1.5">
               <StatusBadge className="h-auto max-w-full">
-                <span className="whitespace-normal break-words">{roleLabel}</span>
+                <span className="whitespace-normal break-words">
+                  {current.role?.trim() || '通用助手'}
+                </span>
               </StatusBadge>
               {full?.hasDraft ? <StatusBadge tone="warn">有未发布改动</StatusBadge> : null}
             </span>
@@ -196,8 +191,7 @@ export function AgentDetailPage() {
                       {
                         onSuccess: () => {
                           toastSuccess(current.enabled ? '专家已停用' : '专家已启用');
-                          void summary.refetch();
-                          void access.refetch();
+                          refreshSummary();
                         },
                         onError: toastError,
                       },
@@ -287,8 +281,7 @@ export function AgentDetailPage() {
                             restore.mutate(agentId, {
                               onSuccess: () => {
                                 toastSuccess('已恢复专家');
-                                void summary.refetch();
-                                void access.refetch();
+                                refreshSummary();
                               },
                               onError: toastError,
                             })
@@ -298,7 +291,10 @@ export function AgentDetailPage() {
                         </DropdownMenuItem>
                       ) : null}
                       {deleteInHeader ? (
-                        <DropdownMenuItem variant="destructive" onSelect={() => setDeleting(true)}>
+                        <DropdownMenuItem
+                          variant="destructive"
+                          onSelect={() => deleteConfirm.ask({ id: agentId, name: current.name })}
+                        >
                           <Trash2 /> 删除专家
                         </DropdownMenuItem>
                       ) : null}
@@ -324,7 +320,7 @@ export function AgentDetailPage() {
           canViewRuns={canViewRuns}
           deletePending={remove.isPending}
           onPendingChange={setEditorPending}
-          onDeleteRequest={() => setDeleting(true)}
+          onDeleteRequest={() => deleteConfirm.ask({ id: agentId, name: current.name })}
         />
       ) : (
         <RestrictedAgentTabs
@@ -339,16 +335,10 @@ export function AgentDetailPage() {
         />
       )}
 
-      <ConfirmDialog
-        open={deleting}
-        onClose={() => setDeleting(false)}
-        title={`删除专家「${current.name}」`}
+      <ActionConfirm
+        state={deleteConfirm}
+        title={(item) => `删除专家「${item.name}」`}
         description="专家会移入「已删除」并停止被发现，会话、消息与绑定关系都会保留，可随时恢复。"
-        confirmDisabled={pending}
-        onConfirm={async () => {
-          if (pending) return;
-          await remove.mutateAsync(agentId);
-        }}
       />
       {membersOpen ? (
         <AgentMembersDialog
@@ -368,9 +358,9 @@ export function AgentDetailPage() {
       <Dialog open={warnings.length > 0} onOpenChange={(open) => !open && setWarnings([])}>
         <DialogShell title="导入提示" description="专家已导入，请检查以下配置。">
           <ul className="flex flex-col gap-2 text-sm">
-            {warnings.map((warning) => (
-              <li key={warning} className="whitespace-pre-wrap break-all">
-                {warning}
+            {warnings.map((w) => (
+              <li key={w} className="whitespace-pre-wrap break-all">
+                {w}
               </li>
             ))}
           </ul>

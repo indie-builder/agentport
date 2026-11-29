@@ -1,20 +1,42 @@
-import type { OpenUiAction, OutputFile, PublicRunQuestion } from '@agentport/shared';
-import { GitBranch, LoaderCircle, RotateCcw } from 'lucide-react';
-import type { ReactNode } from 'react';
+import {
+  type OpenUiAction,
+  type OpenUiToolResult,
+  type OutputFile,
+  type PublicRunQuestion,
+  segmentOpenUi,
+} from '@agentport/shared';
+import { FileText, GitBranch, Image, LoaderCircle, RotateCcw } from 'lucide-react';
+import { memo, type ReactNode, useLayoutEffect, useRef, useState } from 'react';
 import type { ApprovalRequest } from '../../../lib/api.js';
 import { type ChatItem, latestTopLevelTodos } from '../../../lib/chat-state.js';
 import type { RunMetrics } from '../../../lib/chat-store.js';
 import { cn } from '../../../lib/cn.js';
-import { formatDateTime } from '../../../lib/format.js';
+import { formatBytes, formatDateTime } from '../../../lib/format.js';
+import type {
+  OpenUiApprovalInput,
+  OpenUiStateSaveInput,
+  OpenUiToolCallInput,
+} from '../../../openui/renderer.js';
+import { CollapsibleText, LARGE_CONTENT_CHARS } from '../../code-block.js';
 import { CopyButton } from '../../copy-button.js';
 import { RunOutputs } from '../../run/run-outputs.js';
+import {
+  Attachment,
+  AttachmentContent,
+  AttachmentDescription,
+  AttachmentGroup,
+  AttachmentMedia,
+  AttachmentTitle,
+  AttachmentTrigger,
+} from '../../ui/attachment.js';
+import { Bubble, BubbleContent } from '../../ui/bubble.js';
 import { Button } from '../../ui/button.js';
+import { Marker, MarkerContent, MarkerIcon } from '../../ui/marker.js';
 import { Message, MessageContent, MessageGroup } from '../../ui/message.js';
 import type { OutputSelection } from '../conversation-outputs.js';
-import { ApprovalCard } from './approval.js';
-import { MessagePart, type OpenUiSnapshot } from './message-part.js';
-import { RunMetricsLine } from './run-metrics.js';
-import { TodoProgress } from './todo-progress.js';
+import { AssistantText } from '../openui-message.js';
+import { middleTruncate } from './composer.js';
+import { ApprovalCard, RunMetricsLine, TodoProgress } from './run-widgets.js';
 import {
   type buildStructure,
   foldableToolRoots,
@@ -23,6 +45,17 @@ import {
   type ToolItem,
   TurnTrace,
 } from './trace.js';
+
+interface OpenUiSnapshot {
+  conversationId?: string;
+  messageId?: string;
+  uiProgram?: string;
+  previousUiProgram?: string;
+  uiState?: unknown;
+  onToolCall?: (input: OpenUiToolCallInput) => Promise<OpenUiToolResult>;
+  onSaveState?: (input: OpenUiStateSaveInput) => Promise<unknown>;
+  onApprove?: (input: OpenUiApprovalInput) => Promise<unknown>;
+}
 
 export interface TurnItem {
   id: string;
@@ -69,6 +102,181 @@ export interface TurnSharedProps {
   renderItemFooter?: ((item: ChatItem) => ReactNode) | undefined;
 }
 
+const NOTICE_STYLE = {
+  ok: { tone: 'success', dot: 'bg-success' },
+  error: { tone: 'danger', dot: 'bg-danger' },
+  warning: { tone: 'warning', dot: 'bg-warning' },
+  muted: { tone: 'muted', dot: 'bg-subtle' },
+} as const;
+
+function FoldingMessageBody({ text }: { text: string }) {
+  const bodyRef = useRef<HTMLParagraphElement>(null);
+  const [overflowing, setOverflowing] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+
+  useLayoutEffect(() => {
+    const body = bodyRef.current;
+    if (!body) return;
+    const measure = () => setOverflowing(body.scrollHeight > 300);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(body);
+    return () => observer.disconnect();
+  }, []);
+
+  return (
+    <>
+      <p
+        ref={bodyRef}
+        className={cn(
+          'whitespace-pre-wrap break-words',
+          overflowing && !expanded && 'max-h-75 overflow-hidden mask-fade-v',
+        )}
+      >
+        {text}
+      </p>
+      {overflowing ? (
+        <Button
+          type="button"
+          variant="link"
+          size="sm"
+          aria-expanded={expanded}
+          aria-label={expanded ? '收起消息' : '展开完整消息'}
+          onClick={() => setExpanded((v) => !v)}
+          className="self-start"
+        >
+          {expanded ? '收起' : '展开'}
+        </Button>
+      ) : null}
+    </>
+  );
+}
+
+const MessagePart = memo(function MessagePart({
+  item,
+  openUi,
+  streaming,
+  onAction,
+  openUiSnapshot,
+}: {
+  item: Exclude<ChatItem, { kind: 'tool' }>;
+  openUi: boolean;
+  streaming: boolean;
+  openUiSnapshot?: OpenUiSnapshot;
+  onAction?: ((action: OpenUiAction) => void) | undefined;
+}) {
+  if (item.kind === 'user') {
+    return (
+      <div className="flex min-w-0 flex-col gap-2">
+        {item.text ? (
+          <Bubble
+            align={item.self === false ? 'start' : 'end'}
+            variant="secondary"
+            className="max-w-[85%]"
+          >
+            <BubbleContent size="lg">
+              <FoldingMessageBody text={item.text} />
+            </BubbleContent>
+          </Bubble>
+        ) : null}
+        {item.attachments && item.attachments.length > 0 ? (
+          <AttachmentGroup role="list" aria-label="附件">
+            {item.attachments.map((att, index) => (
+              <Attachment
+                key={att.id ?? `${att.filename}-${index}`}
+                role="listitem"
+                size="sm"
+                state="done"
+              >
+                <AttachmentMedia variant={att.mimeType.startsWith('image/') ? 'image' : 'icon'}>
+                  {att.mimeType.startsWith('image/') ? (
+                    <Image aria-hidden="true" />
+                  ) : (
+                    <FileText aria-hidden="true" />
+                  )}
+                </AttachmentMedia>
+                <AttachmentContent>
+                  <AttachmentTitle title={att.filename}>
+                    {middleTruncate(att.filename)}
+                  </AttachmentTitle>
+                  <AttachmentDescription>{formatBytes(att.size)}</AttachmentDescription>
+                </AttachmentContent>
+                {att.downloadUrl ? (
+                  <AttachmentTrigger
+                    render={
+                      <a
+                        href={att.downloadUrl}
+                        aria-label={`下载 ${att.filename}（${formatBytes(att.size)}）`}
+                      />
+                    }
+                  />
+                ) : null}
+              </Attachment>
+            ))}
+          </AttachmentGroup>
+        ) : null}
+      </div>
+    );
+  }
+
+  if (item.kind === 'notice') {
+    const style = NOTICE_STYLE[item.tone ?? 'muted'];
+    return (
+      <Marker variant="default" tone={style.tone}>
+        <MarkerIcon className="flex items-center justify-center">
+          <span className={cn('size-1 rounded-full', style.dot)} aria-hidden="true" />
+        </MarkerIcon>
+        <MarkerContent>{item.text}</MarkerContent>
+      </Marker>
+    );
+  }
+
+  const subAgentText = item.parentToolUseId !== undefined;
+  const messageOpenUi = subAgentText ? false : item.uiFormat ? item.uiFormat === 'openui' : openUi;
+  const uiProgram = item.uiProgram ?? openUiSnapshot?.uiProgram;
+  const uiState = item.uiState ?? openUiSnapshot?.uiState;
+  const isLargePlain =
+    item.text.length > LARGE_CONTENT_CHARS &&
+    !(
+      messageOpenUi &&
+      (Boolean(uiProgram) || segmentOpenUi(item.text, streaming).some((s) => s.kind === 'openui'))
+    );
+  const messageId = item.messageId ?? item.id?.split(':')[0];
+
+  return (
+    <div className="min-w-0">
+      {isLargePlain ? (
+        <CollapsibleText
+          text={item.text}
+          className="whitespace-pre-wrap break-words text-base text-fg"
+        />
+      ) : (
+        <AssistantText
+          text={item.text}
+          openUi={messageOpenUi}
+          streaming={streaming}
+          onAction={onAction}
+          {...(openUiSnapshot?.conversationId
+            ? { conversationId: openUiSnapshot.conversationId }
+            : {})}
+          {...(messageId !== undefined ? { messageId } : {})}
+          {...(uiProgram !== undefined ? { uiProgram } : {})}
+          {...(openUiSnapshot?.previousUiProgram !== undefined
+            ? { previousUiProgram: openUiSnapshot.previousUiProgram }
+            : {})}
+          {...(uiState !== undefined ? { uiState } : {})}
+          {...(openUiSnapshot?.onToolCall ? { onToolCall: openUiSnapshot.onToolCall } : {})}
+          {...(openUiSnapshot?.onSaveState ? { onSaveState: openUiSnapshot.onSaveState } : {})}
+          {...(openUiSnapshot?.onApprove ? { onApprove: openUiSnapshot.onApprove } : {})}
+        />
+      )}
+      {item.truncated ? (
+        <p className="text-sm text-muted-foreground">该段内容超过单块上限，只显示了前一部分。</p>
+      ) : null}
+    </div>
+  );
+});
+
 function itemMessageId(item: ChatItem): string | undefined {
   if (item.kind === 'notice') return undefined;
   if (item.kind !== 'tool' && item.messageId !== undefined) return item.messageId;
@@ -100,71 +308,41 @@ function anchoredOutputs(
   return files.sort((a, b) => a.path.localeCompare(b.path));
 }
 
-export function MessageTurn({
-  turn,
-  turnIndex,
-  latest,
-  nextIsUser,
-  structure,
-  approvalHosts,
-  placedApprovals,
-  previousUiProgram,
-  openUiSegmentsState,
-  approvals,
-  approvalItems,
-  questionsByToolUseId,
-  liveRunId = null,
-  lastRun,
-  historyMetrics,
-  runFooter,
-  currentRunId,
-  runOutputs,
-  onSelectOutput,
-  onBranchMessage,
-  branchingMessageId,
-  onRegenerate,
-  regenerating,
-  running,
-  openUi,
-  streaming,
-  onAction,
-  openUiSnapshot,
-  renderItemHeader,
-  renderItemFooter,
-}: TurnSharedProps & {
-  turn: TurnItem;
-  turnIndex: number;
-  latest: boolean;
-  nextIsUser: boolean;
-  structure: ReturnType<typeof buildStructure>;
-  approvalHosts: ReadonlyMap<string, ApprovalRequest>;
-  placedApprovals: ReadonlySet<string>;
-  previousUiProgram: string | undefined;
-  openUiSegmentsState: (text: string) => 'none' | 'complete' | 'patch';
-}) {
+export function MessageTurn(
+  p: TurnSharedProps & {
+    turn: TurnItem;
+    turnIndex: number;
+    latest: boolean;
+    nextIsUser: boolean;
+    structure: ReturnType<typeof buildStructure>;
+    approvalHosts: ReadonlyMap<string, ApprovalRequest>;
+    placedApprovals: ReadonlySet<string>;
+    previousUiProgram: string | undefined;
+    openUiSegmentsState: (text: string) => 'none' | 'complete' | 'patch';
+  },
+) {
+  const { turn, latest, structure, approvals } = p;
   const firstUser = turn.items.find((item) => item.kind === 'user');
   const messageId = turn.user && firstUser?.kind === 'user' ? firstUser.messageId : undefined;
   const turnSelf = firstUser?.kind === 'user' ? firstUser.self !== false : true;
-  const assistantText = turn.items
-    .flatMap((item) => (item.kind === 'text' ? [item.text] : []))
-    .join('\n\n');
+  const assistantText = turn.items.flatMap((i) => (i.kind === 'text' ? [i.text] : [])).join('\n\n');
   const copyReply = assistantText.trim() ? (
     <span className="inline-flex shrink-0 opacity-0 transition-opacity duration-150 ease-out-soft group-hover/turn:opacity-100 group-focus-within/turn:opacity-100 has-focus-visible:opacity-100 motion-reduce:transition-none">
       <CopyButton value={assistantText} label="复制回复" variant="ghost" />
     </span>
   ) : null;
   const regenerateAction =
-    onRegenerate && latest ? (
+    p.onRegenerate && latest ? (
       <Button
         variant="ghost"
         size="icon-sm"
         aria-label="重新生成回复"
         title="重新生成回复"
-        disabled={running || Boolean(regenerating)}
-        onClick={onRegenerate}
+        disabled={p.running || Boolean(p.regenerating)}
+        onClick={p.onRegenerate}
         className="shrink-0"
       >
-        {regenerating ? (
+        {p.regenerating ? (
           <LoaderCircle className="animate-spin" aria-hidden="true" />
         ) : (
           <RotateCcw aria-hidden="true" />
@@ -175,20 +353,21 @@ export function MessageTurn({
   const turnRunId = turn.items
     .map((item) => (item.kind === 'notice' ? undefined : item.runId))
     .find((id) => id !== undefined);
-  const noReply = turn.user && nextIsUser;
-  const userOnlyRunId = turn.user && (noReply || latest) ? turnRunId : undefined;
+  const noReply = turn.user && p.nextIsUser;
   const outputRunId = turn.user
-    ? userOnlyRunId
-    : (turnRunId ?? (latest ? (currentRunId ?? undefined) : undefined));
+    ? noReply || latest
+      ? turnRunId
+      : undefined
+    : (turnRunId ?? (latest ? (p.currentRunId ?? undefined) : undefined));
   const runFiles = outputRunId
-    ? (runOutputs?.byRun.get(outputRunId) ?? [])
+    ? (p.runOutputs?.byRun.get(outputRunId) ?? [])
     : !turn.user || noReply || latest
-      ? anchoredOutputs(turn.items, runOutputs?.byAnchor)
+      ? anchoredOutputs(turn.items, p.runOutputs?.byAnchor)
       : [];
   const historyRun =
     latest || (turn.user && !noReply) || turnRunId === undefined
       ? undefined
-      : historyMetrics.get(turnRunId);
+      : p.historyMetrics.get(turnRunId);
   const persistentRun =
     historyRun !== undefined &&
     (historyRun.status === 'failed' ||
@@ -197,14 +376,23 @@ export function MessageTurn({
   const turnTodos = turn.user ? undefined : latestTopLevelTodos(turn.items);
   const foldableRoots: ToolItem[] = turn.user
     ? []
-    : foldableToolRoots(turn.items, structure, approvalHosts, questionsByToolUseId);
+    : foldableToolRoots(turn.items, structure, p.approvalHosts, p.questionsByToolUseId);
   const foldableIds = new Set(foldableRoots.map((tool) => tool.toolUseId));
   const seenItemKeys = new Map<string, number>();
   let tracePlaced = false;
-  let runningPreviousUiProgram = latest && streaming ? previousUiProgram : undefined;
+  let runningPreviousUiProgram = latest && p.streaming ? p.previousUiProgram : undefined;
+  const toolRuntime = {
+    approvalHosts: p.approvalHosts,
+    pending: approvals?.pending ?? null,
+    denying: approvals?.denying ?? null,
+    onApprove: approvals?.onApprove,
+    onDeny: approvals?.onDeny,
+    questionsByToolUseId: p.questionsByToolUseId,
+    liveRunId: p.liveRunId ?? null,
+  };
 
   return (
-    <div className={cn('group/turn message-fade-up', turnIndex > 0 && 'pt-2')}>
+    <div className={cn('group/turn message-fade-up', p.turnIndex > 0 && 'pt-2')}>
       <Message align={turn.user ? (turnSelf ? 'end' : 'start') : 'start'} size="base">
         <MessageContent gap="lg" className="min-w-0 max-w-full [overflow-wrap:anywhere]">
           <span className="sr-only">{turn.user ? (turnSelf ? '我' : '成员') : '助手'}</span>
@@ -220,14 +408,8 @@ export function MessageTurn({
                       key={`trace-${turn.id}`}
                       roots={foldableRoots}
                       kids={structure.kids}
-                      approvalHosts={approvalHosts}
-                      pending={approvals?.pending ?? null}
-                      denying={approvals?.denying ?? null}
-                      onApprove={approvals?.onApprove}
-                      onDeny={approvals?.onDeny}
-                      questionsByToolUseId={questionsByToolUseId}
-                      liveRunId={liveRunId}
-                      live={latest && running}
+                      live={latest && p.running}
+                      {...toolRuntime}
                     />
                   );
                 }
@@ -236,35 +418,29 @@ export function MessageTurn({
                     key={item.toolUseId}
                     tool={item}
                     kids={structure.kids.get(item.toolUseId) ?? NO_KIDS}
-                    approvalHosts={approvalHosts}
-                    pending={approvals?.pending ?? null}
-                    denying={approvals?.denying ?? null}
-                    onApprove={approvals?.onApprove}
-                    onDeny={approvals?.onDeny}
-                    questionsByToolUseId={questionsByToolUseId}
-                    liveRunId={liveRunId}
+                    {...toolRuntime}
                   />
                 );
               }
-              const header = renderItemHeader?.(item);
-              const footer = renderItemFooter?.(item);
+              const header = p.renderItemHeader?.(item);
+              const footer = p.renderItemFooter?.(item);
               const textUiState =
-                latest && streaming && item.kind === 'text' && item.parentToolUseId === undefined
-                  ? openUiSegmentsState(item.text)
+                latest && p.streaming && item.kind === 'text' && item.parentToolUseId === undefined
+                  ? p.openUiSegmentsState(item.text)
                   : 'none';
               const unresolvedPatch =
                 item.kind === 'text' && item.uiProgram === undefined && textUiState === 'patch';
               const itemStreaming =
                 latest &&
-                streaming &&
+                p.streaming &&
                 (!(item.kind === 'text' && item.closed === true) || unresolvedPatch);
               const turnOpenUiSnapshot =
                 itemStreaming && runningPreviousUiProgram !== undefined
-                  ? { ...openUiSnapshot, previousUiProgram: runningPreviousUiProgram }
-                  : openUiSnapshot;
+                  ? { ...p.openUiSnapshot, previousUiProgram: runningPreviousUiProgram }
+                  : p.openUiSnapshot;
               if (
                 latest &&
-                streaming &&
+                p.streaming &&
                 item.kind === 'text' &&
                 item.parentToolUseId === undefined
               ) {
@@ -286,26 +462,17 @@ export function MessageTurn({
               const itemKey = `${baseKey}#${seq}`;
               const part = (
                 <MessagePart
+                  key={!header && !footer ? itemKey : undefined}
                   item={item}
-                  openUi={openUi}
+                  openUi={p.openUi}
                   streaming={itemStreaming}
-                  onAction={onAction}
+                  onAction={p.onAction}
                   {...(turnOpenUiSnapshot ? { openUiSnapshot: turnOpenUiSnapshot } : {})}
                 />
               );
-              if (!header && !footer) {
-                return (
-                  <MessagePart
-                    key={itemKey}
-                    item={item}
-                    openUi={openUi}
-                    streaming={itemStreaming}
-                    onAction={onAction}
-                    {...(turnOpenUiSnapshot ? { openUiSnapshot: turnOpenUiSnapshot } : {})}
-                  />
-                );
-              }
-              return (
+              return !header && !footer ? (
+                part
+              ) : (
                 <div key={itemKey} className="flex min-w-0 flex-col gap-1.5">
                   {header}
                   {part}
@@ -317,15 +484,15 @@ export function MessageTurn({
           {turnTodos ? <TodoProgress todos={turnTodos} /> : null}
           {!turn.user && latest ? (
             <>
-              {runFooter || lastRun || copyReply || regenerateAction ? (
+              {p.runFooter || p.lastRun || copyReply || regenerateAction ? (
                 <div className="flex min-w-0 items-start gap-1.5">
                   <div className="min-w-0 flex-1">
-                    {runFooter}
-                    {lastRun ? (
+                    {p.runFooter}
+                    {p.lastRun ? (
                       <RunMetricsLine
-                        run={lastRun}
-                        {...(lastRun.endedAt
-                          ? { title: `完成于 ${formatDateTime(lastRun.endedAt)}` }
+                        run={p.lastRun}
+                        {...(p.lastRun.endedAt
+                          ? { title: `完成于 ${formatDateTime(p.lastRun.endedAt)}` }
                           : {})}
                       />
                     ) : null}
@@ -335,8 +502,8 @@ export function MessageTurn({
                 </div>
               ) : null}
               {approvals
-                ? approvalItems
-                    .filter((item) => !placedApprovals.has(item.id))
+                ? p.approvalItems
+                    .filter((item) => !p.placedApprovals.has(item.id))
                     .map((item) => (
                       <ApprovalCard
                         key={item.id}
@@ -374,29 +541,29 @@ export function MessageTurn({
       ) : !latest && copyReply ? (
         <div className="mt-1 flex items-center">{copyReply}</div>
       ) : null}
-      {onSelectOutput && runFiles.length > 0 ? (
+      {p.onSelectOutput && runFiles.length > 0 ? (
         <div className="mt-1 flex min-w-0 flex-wrap items-center gap-2">
-          <RunOutputs files={runFiles} onSelect={onSelectOutput} />
-          {latest && runOutputs?.hasNextPage ? (
+          <RunOutputs files={runFiles} onSelect={p.onSelectOutput} />
+          {latest && p.runOutputs?.hasNextPage ? (
             <Button
               variant="muted"
               size="none"
-              disabled={runOutputs.loadingMore}
-              onClick={runOutputs.onLoadMore}
+              disabled={p.runOutputs.loadingMore}
+              onClick={p.runOutputs.onLoadMore}
             >
               <span className="inline-flex h-7 items-center px-1.5">
-                {runOutputs.loadingMore ? '正在加载…' : '加载更多成果'}
+                {p.runOutputs.loadingMore ? '正在加载…' : '加载更多成果'}
               </span>
             </Button>
           ) : null}
         </div>
       ) : null}
-      {onBranchMessage && messageId ? (
+      {p.onBranchMessage && messageId ? (
         <div className="mt-1 flex justify-end">
           <span
             className={cn(
               'inline-flex opacity-0 transition-opacity duration-150 ease-out-soft group-hover/turn:opacity-100 group-focus-within/turn:opacity-100 has-focus-visible:opacity-100 motion-reduce:transition-none',
-              branchingMessageId === messageId && 'opacity-100',
+              p.branchingMessageId === messageId && 'opacity-100',
             )}
           >
             <Button
@@ -404,10 +571,10 @@ export function MessageTurn({
               size="icon-sm"
               aria-label="从这条消息分支"
               title="从这条消息分支"
-              disabled={branchingMessageId !== null || running}
-              onClick={() => onBranchMessage(messageId)}
+              disabled={p.branchingMessageId !== null || p.running}
+              onClick={() => p.onBranchMessage?.(messageId)}
             >
-              {branchingMessageId === messageId ? (
+              {p.branchingMessageId === messageId ? (
                 <LoaderCircle className="animate-spin" aria-hidden="true" />
               ) : (
                 <GitBranch aria-hidden="true" />

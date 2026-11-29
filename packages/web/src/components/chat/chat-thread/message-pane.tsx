@@ -22,21 +22,20 @@ import { assignApprovals, buildStructure, isTool, stableTools, type ToolItem } f
 const HAS_ROOT = /^\s*root\s*=/m;
 
 function openUiSegmentsState(text: string): 'none' | 'complete' | 'patch' {
-  const openUiSegments = segmentOpenUi(text).filter((segment) => segment.kind === 'openui');
-  if (openUiSegments.length === 0) return 'none';
-  return openUiSegments.every((segment) => HAS_ROOT.test(segment.text)) ? 'complete' : 'patch';
+  const segs = segmentOpenUi(text).filter((s) => s.kind === 'openui');
+  if (segs.length === 0) return 'none';
+  return segs.every((s) => HAS_ROOT.test(s.text)) ? 'complete' : 'patch';
 }
 
 function messageTurns(items: ChatItem[], hasFooter: boolean): TurnItem[] {
   const turns: TurnItem[] = [];
   for (const [index, item] of items.entries()) {
-    const previous = turns.at(-1);
-    if (item.kind !== 'user' && previous && !previous.user) previous.items.push(item);
+    const prev = turns.at(-1);
+    if (item.kind !== 'user' && prev && !prev.user) prev.items.push(item);
     else turns.push({ id: item.id ?? `turn-${index}`, user: item.kind === 'user', items: [item] });
   }
-  if (hasFooter && turns.at(-1)?.user) {
+  if (hasFooter && turns.at(-1)?.user)
     turns.push({ id: `turn-${items.length}`, user: false, items: [] });
-  }
   return turns;
 }
 
@@ -50,9 +49,9 @@ type UserChatItem = Extract<ChatItem, { kind: 'user' }>;
 
 function sameUserItem(previous: UserChatItem | null, next: UserChatItem): boolean {
   if (previous === next) return true;
-  const previousId = previous?.id ?? previous?.messageId;
-  const nextId = next.id ?? next.messageId;
-  return previousId !== undefined && nextId !== undefined && previousId === nextId;
+  const a = previous?.id ?? previous?.messageId;
+  const b = next.id ?? next.messageId;
+  return a !== undefined && b !== undefined && a === b;
 }
 
 function ScrollToLatest({ userItem }: { userItem: UserChatItem | null }) {
@@ -114,9 +113,8 @@ export function MessagePane({
       if (!turn || turn.user) continue;
       for (let i = turn.items.length - 1; i >= 0; i -= 1) {
         const item = turn.items[i];
-        if (item?.kind === 'text' && item.parentToolUseId === undefined && item.uiProgram) {
+        if (item?.kind === 'text' && item.parentToolUseId === undefined && item.uiProgram)
           return item.uiProgram;
-        }
       }
     }
     return undefined;
@@ -129,11 +127,10 @@ export function MessagePane({
       turnProps.approvals ? turnProps.approvalItems : [],
     );
   }, [latestTurn, turnProps.approvalItems, turnProps.approvals]);
-  const placedIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const approval of approvalHosts.values()) ids.add(approval.id);
-    return ids;
-  }, [approvalHosts]);
+  const placedIds = useMemo(
+    () => new Set(Array.from(approvalHosts.values(), (a) => a.id)),
+    [approvalHosts],
+  );
 
   const tailItem = items.at(-1);
   const appendedUser = tailItem?.kind === 'user' ? tailItem : null;

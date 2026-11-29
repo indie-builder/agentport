@@ -14,7 +14,7 @@ import {
   PageTopbar,
 } from '../../components/page.js';
 import { SearchInput } from '../../components/search-input.js';
-import { type EmptyFilterChip, EmptyState } from '../../components/states.js';
+import { EmptyState } from '../../components/states.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../components/ui/tabs.js';
 import { can } from '../../lib/access.js';
@@ -24,6 +24,7 @@ import {
   usePersonalWorkConversations,
   usePersonalWorkOutputs,
 } from '../../lib/queries.js';
+import { buildFilterChips, patchSearch } from '../../lib/search.js';
 import { useOptimisticValue } from '../../lib/use-optimistic-value.js';
 
 type WorkTab = 'conversations' | 'outputs';
@@ -55,6 +56,9 @@ export function PersonalWorkPage() {
     canReadConversations && tab === 'conversations',
   );
   const outputs = usePersonalWorkOutputs(canReadConversations && tab === 'outputs');
+
+  const updateSearch = (patch: Partial<typeof search>, replace = false) =>
+    void navigate({ to: '/personal/work', search: (cur) => patchSearch(cur, patch), replace });
 
   const normalizedQuery = query.trim().toLowerCase();
   const filteredConversations = (conversations.data ?? []).filter((c) => {
@@ -96,39 +100,24 @@ export function PersonalWorkPage() {
     );
   }
 
-  const queryFilter: EmptyFilterChip[] = query.trim()
-    ? [
-        {
-          key: 'q',
-          label: '关键词',
-          value: query.trim(),
-          onRemove: () =>
-            void navigate({
-              to: '/personal/work',
-              search: (current) => ({ ...current, q: undefined }),
-              replace: true,
-            }),
-        },
-      ]
-    : [];
+  const queryFilter = buildFilterChips([
+    query.trim() && {
+      key: 'q',
+      label: '关键词',
+      value: query.trim(),
+      onRemove: () => updateSearch({ q: undefined }, true),
+    },
+  ]);
 
-  const convFilters: EmptyFilterChip[] = [
+  const convFilters = buildFilterChips([
     ...queryFilter,
-    ...(source !== 'all'
-      ? [
-          {
-            key: 'source',
-            label: '来源',
-            value: CONVERSATION_SOURCE_OPTIONS.find((o) => o.value === source)?.label ?? source,
-            onRemove: () =>
-              void navigate({
-                to: '/personal/work',
-                search: (current) => ({ ...current, source: undefined }),
-              }),
-          },
-        ]
-      : []),
-  ];
+    source !== 'all' && {
+      key: 'source',
+      label: '来源',
+      value: CONVERSATION_SOURCE_OPTIONS.find((o) => o.value === source)?.label ?? source,
+      onRemove: () => updateSearch({ source: undefined }),
+    },
+  ]);
 
   return (
     <Page>
@@ -162,25 +151,15 @@ export function PersonalWorkPage() {
               label={tab === 'conversations' ? '搜索会话' : '搜索成果'}
               placeholder={tab === 'conversations' ? '搜索标题或专家…' : '搜索文件名或来源会话…'}
               value={query}
-              onChange={(next) =>
-                void navigate({
-                  to: '/personal/work',
-                  search: (current) => ({ ...current, q: next || undefined }),
-                  replace: true,
-                })
-              }
+              onChange={(next) => updateSearch({ q: next || undefined }, true)}
               className="w-56 min-w-0"
             />
             {tab === 'conversations' ? (
               <FilterSelect
                 value={source}
                 onValueChange={(next) =>
-                  void navigate({
-                    to: '/personal/work',
-                    search: (current) => ({
-                      ...current,
-                      source: next === 'all' ? undefined : (next as 'manual' | 'scheduled'),
-                    }),
+                  updateSearch({
+                    source: next === 'all' ? undefined : (next as 'manual' | 'scheduled'),
                   })
                 }
                 options={CONVERSATION_SOURCE_OPTIONS}

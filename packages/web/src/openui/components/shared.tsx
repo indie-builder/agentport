@@ -25,6 +25,15 @@ export interface RenderProps<P> {
   statementId?: string;
 }
 
+export const finiteNum = (v: unknown): number | null => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v === 'string' && v.trim() !== '') {
+    const n = Number(v);
+    return Number.isFinite(n) ? n : null;
+  }
+  return null;
+};
+
 export function childProps<T = Record<string, unknown>>(node: unknown): T | undefined {
   if (typeof node !== 'object' || node === null) return undefined;
   const candidate = node as { type?: unknown; props?: unknown };
@@ -40,10 +49,8 @@ export function childItems<T = Record<string, unknown>>(
     .filter((item): item is T => item !== undefined && (!keep || keep(item)));
 }
 
-export function asArray<T>(value: T | T[] | null | undefined): T[] {
-  if (value == null) return [];
-  return Array.isArray(value) ? value : [value];
-}
+export const asArray = <T,>(value: T | T[] | null | undefined): T[] =>
+  value == null ? [] : Array.isArray(value) ? value : [value];
 
 export function keyedBy<T>(
   items: readonly T[],
@@ -59,18 +66,14 @@ export function keyedBy<T>(
   });
 }
 
-export function isActionPlan(action: unknown): action is { steps: Array<Record<string, unknown>> } {
-  return (
-    typeof action === 'object' &&
-    action !== null &&
-    Array.isArray((action as { steps?: unknown }).steps)
-  );
-}
+export const isActionPlan = (
+  action: unknown,
+): action is { steps: Array<Record<string, unknown>> } =>
+  typeof action === 'object' &&
+  action !== null &&
+  Array.isArray((action as { steps?: unknown }).steps);
 
-/**
- * 与官方 cardActionUtils 相同的语义：把点中的卡片信息附加到动作上下文。
- * react-lang 只把 ToAssistant 步骤的 context 透传给宿主，所以只改这一类步骤。
- */
+/** 与官方 cardActionUtils 同语义：把点中的卡片信息附加到 ToAssistant 动作上下文。 */
 function withItemContext(action: unknown, context: Record<string, unknown>): unknown {
   const filled = Object.fromEntries(Object.entries(context).filter(([, v]) => v !== undefined));
   if (action == null) return { type: BuiltinActionType.ContinueConversation, params: filled };
@@ -150,12 +153,14 @@ export function ValueText({
   );
 }
 
-export function metricTone(subtext: string | undefined): 'neutral' | 'positive' | 'negative' {
-  if (!subtext) return 'neutral';
-  if (subtext.startsWith('+')) return 'positive';
-  if (subtext.startsWith('-')) return 'negative';
-  return 'neutral';
-}
+export const metricTone = (subtext: string | undefined): 'neutral' | 'positive' | 'negative' =>
+  !subtext
+    ? 'neutral'
+    : subtext.startsWith('+')
+      ? 'positive'
+      : subtext.startsWith('-')
+        ? 'negative'
+        : 'neutral';
 
 export function OpenUICarousel({
   ariaLabel,
@@ -238,15 +243,9 @@ export function BlockCardGrid({
   };
   const rendered = items.map((item, index) => renderItem(item, index, { clickable, activate }));
   const responsive = layoutProps.responsive !== false;
-  const gapValue =
-    layoutProps.gap === undefined
-      ? undefined
-      : typeof layoutProps.gap === 'number'
-        ? `${layoutProps.gap}px`
-        : layoutProps.gap;
+  const gapValue = typeof layoutProps.gap === 'number' ? `${layoutProps.gap}px` : layoutProps.gap;
 
   if (layoutProps.layout === 'carousel') {
-    const carouselGap = gapValue ?? 'calc(var(--spacing) * 3)';
     const itemClassName = cn(
       size === 'overview'
         ? 'basis-60 @max-[30rem]:basis-50'
@@ -264,7 +263,7 @@ export function BlockCardGrid({
     return (
       <OpenUICarousel
         ariaLabel="卡片轮播"
-        carouselGap={carouselGap}
+        carouselGap={gapValue ?? 'calc(var(--spacing) * 3)'}
         items={slideItems}
         itemClassName={itemClassName}
       />
@@ -335,9 +334,8 @@ export function BlockCard({
         if (
           event.target instanceof Element &&
           event.target.closest('button, a, input, textarea, select') !== null
-        ) {
+        )
           return;
-        }
         onActivate?.();
       }}
     >

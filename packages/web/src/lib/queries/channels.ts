@@ -8,8 +8,18 @@ import { useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import { api, type ChannelRunQuestions } from '../api.js';
 import { mergeChannelMessages } from '../channel-state.js';
-import { flatQ, mut, optimistic, scopedMut, useCursor, useIdQ, useMut, useQ } from './client.js';
-import { applyRunQuestion, mergeRunQuestions, useRefetchWhenRunEnds } from './run-questions.js';
+import { applyRunQuestion, mergeRunQuestions, useRefetchWhenRunEnds } from './chat.js';
+import {
+  argQ,
+  flatQ,
+  mut,
+  optimistic,
+  scopedMut,
+  useCursor,
+  useIdQ,
+  useMut,
+  useQ,
+} from './client.js';
 
 export const channelKeys = {
   all: ['channels'] as const,
@@ -32,18 +42,18 @@ export const channelKeys = {
 const k = channelKeys;
 export const CHANNEL_MESSAGES_PAGE_SIZE = 200;
 const pair = (id: string) => [k.detail(id), k.all];
+const settlePair = (id: string) => ({ settle: pair(id) });
 
-export const useChannels = () => flatQ(k.all, api.channels, { staleTime: 0 })();
-export const useChannel = (id: string) =>
-  useQ(k.detail(id), ({ signal }) => api.channel(id, signal), { staleTime: 0 });
-export const useChannelRuns = (id: string) =>
-  useQ(k.runs(id), async ({ signal }) => (await api.channelRuns(id, signal)).items, {
-    refetchInterval: 15_000,
-  });
-export const useChannelApprovals = (id: string) =>
-  useQ(k.approvals(id), async ({ signal }) => (await api.channelApprovals(id, signal)).items, {
-    refetchInterval: 15_000,
-  });
+export const useChannels = flatQ(k.all, api.channels, { staleTime: 0 });
+export const useChannel = argQ(k.detail, api.channel, { staleTime: 0 });
+export const useChannelRuns = argQ(k.runs, async (id, s) => (await api.channelRuns(id, s)).items, {
+  refetchInterval: 15_000,
+});
+export const useChannelApprovals = argQ(
+  k.approvals,
+  async (id, s) => (await api.channelApprovals(id, s)).items,
+  { refetchInterval: 15_000 },
+);
 
 export function useChannelMessages(id: string) {
   const client = useQueryClient();
@@ -64,25 +74,22 @@ export function useChannelMessages(id: string) {
 
 export const useCreateChannel = mut(api.createChannel, [k.all]);
 export const useUpdateChannel = scopedMut(api.updateChannel, pair);
-export const useAddChannelMember = (id: string) =>
-  useMut((i: { businessId: string; role: ChannelRole }) => api.addChannelMember(id, i), pair(id));
+export const useAddChannelMember = scopedMut(api.addChannelMember, pair);
 export const useUpdateChannelMember = (id: string) =>
   useMut(
     (v: { businessId: string; role: ChannelRole }) =>
       api.updateChannelMember(id, v.businessId, v.role),
     pair(id),
   );
-export const useRemoveChannelMember = scopedMut(api.removeChannelMember, undefined, (id) => ({
-  settle: pair(id),
-}));
-export const useRemoveChannelAgent = scopedMut(api.removeChannelAgent, undefined, (id) => ({
-  settle: pair(id),
-}));
-export const useDisconnectChannelAgent = scopedMut(api.disconnectChannelAgent, undefined, (id) => ({
-  settle: pair(id),
-}));
+export const useRemoveChannelMember = scopedMut(api.removeChannelMember, undefined, settlePair);
+export const useRemoveChannelAgent = scopedMut(api.removeChannelAgent, undefined, settlePair);
+export const useDisconnectChannelAgent = scopedMut(
+  api.disconnectChannelAgent,
+  undefined,
+  settlePair,
+);
 export const useCloseChannel = (id: string) =>
-  useMut(() => api.closeChannel(id), undefined, { settle: pair(id) });
+  useMut(() => api.closeChannel(id), undefined, settlePair(id));
 export const useBindChannelAgent = scopedMut(api.bindChannelAgent, pair);
 
 export const useUpdateChannelAgent = (id: string) =>
@@ -176,9 +183,7 @@ export const useChannelRunOutputContent = (cId: string, rId: string, path: strin
     k.runOutputContent(cId, rId, path),
     path,
     (p, s) => api.channelRunOutputContent(cId, rId, p, s),
-    {
-      staleTime: 5 * 60_000,
-    },
+    { staleTime: 5 * 60_000 },
   );
 
 export const useChannelRunOutputBlob = (

@@ -8,9 +8,10 @@ import { EmptyState, ErrorState, LoadingState } from '../../components/states.js
 import { Button } from '../../components/ui/button.js';
 import { SegmentedToggle } from '../../components/view-toggle.js';
 import { formatTokens } from '../../lib/format.js';
-import { type useInstallMarketSkill, useMarketSkills, type useSkills } from '../../lib/queries.js';
+import { useInstallMarketSkill, useMarketSkills, type useSkills } from '../../lib/queries.js';
+import { patchSearch } from '../../lib/search.js';
 
-const scopeOptions = [
+export const skillScopeOptions = [
   { value: 'internal', label: '内部' },
   { value: 'market', label: '市场' },
 ] as const;
@@ -23,15 +24,14 @@ const marketViewOptions = [
 
 export function MarketSkillsTab({
   skills,
-  install,
   canInstall,
 }: {
   skills: ReturnType<typeof useSkills>;
-  install: ReturnType<typeof useInstallMarketSkill>;
   canInstall: boolean;
 }) {
   const navigate = useNavigate();
   const search = useSearch({ from: '/_shell/skills' });
+  const install = useInstallMarketSkill();
   const view: MarketView = search.marketView ?? 'all-time';
   const query = search.q ?? '';
   const term = query.trim();
@@ -42,14 +42,18 @@ export function MarketSkillsTab({
     (skills.data ?? []).map((skill) => skill.sourceId).filter((id): id is string => id !== null),
   );
   const clearSearch = () =>
-    void navigate({ to: '/skills', search: { ...search, q: undefined }, replace: true });
+    void navigate({ to: '/skills', search: patchSearch(search, { q: undefined }), replace: true });
 
   return (
     <ResourcePage
       section="skills"
       query={query}
       onQueryChange={(next) =>
-        void navigate({ to: '/skills', search: { ...search, q: next || undefined }, replace: true })
+        void navigate({
+          to: '/skills',
+          search: patchSearch(search, { q: next || undefined }),
+          replace: true,
+        })
       }
       count={tooShort ? undefined : (market.data?.length ?? 0)}
       status={
@@ -59,12 +63,9 @@ export function MarketSkillsTab({
         <SegmentedToggle
           label="技能来源"
           value="market"
-          options={scopeOptions}
+          options={skillScopeOptions}
           onChange={() =>
-            void navigate({
-              to: '/skills',
-              search: { ...(search.sort ? { sort: search.sort } : {}) },
-            })
+            void navigate({ to: '/skills', search: search.sort ? { sort: search.sort } : {} })
           }
         />
       }
@@ -77,7 +78,9 @@ export function MarketSkillsTab({
             onChange={(next) =>
               void navigate({
                 to: '/skills',
-                search: { ...search, marketView: next === 'all-time' ? undefined : next },
+                search: patchSearch(search, {
+                  marketView: next === 'all-time' ? undefined : next,
+                }),
               })
             }
           />

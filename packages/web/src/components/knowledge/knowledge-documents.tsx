@@ -1,23 +1,30 @@
-import { useState } from 'react';
-import { Controller } from 'react-hook-form';
+import { useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import type {
   KnowledgeBatchInput,
   KnowledgeBatchResult,
   KnowledgeDocumentVersion,
   KnowledgeFolder,
+  KnowledgeManualDraft,
 } from '../../lib/api.js';
-import { useBatchKnowledgeDocuments } from '../../lib/queries.js';
+import { errorMessage } from '../../lib/api.js';
+import { knowledgeJobErrorText } from '../../lib/knowledge-errors.js';
+import * as Q from '../../lib/queries.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
-import { FormDialog, FormField, SelectInput } from '../form-fields.js';
+import { FormDialog, FormField, RhfInput, RhfSelect, SelectInput } from '../form-fields.js';
 import { MappedStatusBadge, type StatusMapEntry } from '../list-scaffold.js';
+import { SourceEditor } from '../source-editor.js';
+import { ErrorState, LoadingState } from '../states.js';
 import { Button } from '../ui/button.js';
 import { FieldGroup } from '../ui/field.js';
-import { Input } from '../ui/input.js';
-import { folderOptions, versionLabel } from './knowledge-shared.js';
-
-export { ManualDraftDialog } from './knowledge-manual-draft-dialog.js';
+import {
+  folderOptions,
+  KbFormDialog,
+  splitCsv,
+  useDialogControl,
+  versionLabel,
+} from './knowledge-shared.js';
 
 const batchActionLabel = {
   move: '移动',
@@ -26,67 +33,21 @@ const batchActionLabel = {
   delete: '删除',
   reprocess: '重新解析',
 } as const;
-
 type BatchAction = keyof typeof batchActionLabel;
-
 const batchResultStatusMap: Record<KnowledgeBatchResult['status'], StatusMapEntry> = {
   succeeded: { label: '成功', tone: 'success' },
   failed: { label: '失败', tone: 'danger' },
 };
-
-function BatchResults({
-  results,
-  titles,
-}: {
-  results: KnowledgeBatchResult[];
-  titles: Record<string, string>;
-}) {
-  const succeeded = results.filter((result) => result.status === 'succeeded').length;
-  return (
-    <div className="flex flex-col gap-3">
-      <p className="text-xs text-muted-foreground">
-        成功 {succeeded} 项 · 失败 {results.length - succeeded} 项
-      </p>
-      <ul className="flex max-h-72 flex-col overflow-y-auto">
-        {results.map((result) => (
-          <li
-            key={result.documentId}
-            className="flex flex-col gap-1 border-b border-line py-2 text-xs last:border-b-0"
-          >
-            <div className="flex flex-wrap items-center gap-2">
-              <MappedStatusBadge value={result.status} map={batchResultStatusMap} />
-              <span className="min-w-0 truncate text-fg">
-                {titles[result.documentId] ?? result.documentId}
-              </span>
-              {result.newDocumentId ? (
-                <span className="font-mono text-2xs text-muted-foreground">
-                  新文档 {result.newDocumentId}
-                </span>
-              ) : null}
-              {result.jobId ? (
-                <span className="font-mono text-2xs text-muted-foreground">
-                  任务 {result.jobId}
-                </span>
-              ) : null}
-            </div>
-            {result.code || result.message ? (
-              <span className="text-sm text-danger">
-                {[result.code, result.message].filter(Boolean).join(': ')}
-              </span>
-            ) : null}
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
-}
-
 const batchActionFormSchema = z.object({
   targetFolder: z.string(),
   tagMode: z.enum(['add', 'remove', 'replace']),
   tags: z.string(),
 });
-type BatchActionFormValues = z.infer<typeof batchActionFormSchema>;
+const tagModeOptions = [
+  { value: 'add', label: '添加' },
+  { value: 'remove', label: '移除' },
+  { value: 'replace', label: '替换为' },
+];
 
 export function BatchActionDialog({
   baseId,
@@ -103,47 +64,47 @@ export function BatchActionDialog({
   folders: KnowledgeFolder[];
   onClose: () => void;
 }) {
-  const batch = useBatchKnowledgeDocuments(baseId);
+  const batch = Q.useBatchKnowledgeDocuments(baseId);
   const [selection] = useState(() => ({ ids: [...documentIds], titles: { ...titles } }));
-  const { register, control, watch, getValues } = useZodForm<BatchActionFormValues>(
-    batchActionFormSchema,
-    { defaultValues: { targetFolder: 'null', tagMode: 'add', tags: '' } },
-  );
-  const tagsValue = watch('tags');
+  const { control, watch, getValues } = useZodForm(batchActionFormSchema, {
+    defaultValues: { targetFolder: 'null', tagMode: 'add' as const, tags: '' },
+  });
   const [results, setResults] = useState<KnowledgeBatchResult[] | null>(null);
-  const options = folderOptions(folders);
-  const tagList = tagsValue
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean);
-  const invalid = action === 'tag' && tagList.length === 0;
+  const invalid = action === 'tag' && splitCsv(watch('tags')).length === 0;
+  const fp = { control, disabled: batch.isPending, className: 'gap-1.5' };
 
-  const submit = (): void => {
-    const values = getValues();
-    const list = values.tags
-      .split(',')
-      .map((item) => item.trim())
-      .filter(Boolean);
+  const submit = () => {
+    const v = getValues();
     const input: KnowledgeBatchInput = {
       documentIds: selection.ids,
       action,
       ...(action === 'move' || action === 'copy'
-        ? { folderId: values.targetFolder === 'null' ? null : values.targetFolder }
+        ? { folderId: v.targetFolder === 'null' ? null : v.targetFolder }
         : {}),
-      ...(action === 'tag' ? { tags: list, tagMode: values.tagMode } : {}),
+      ...(action === 'tag' ? { tags: splitCsv(v.tags), tagMode: v.tagMode } : {}),
       ...(action === 'reprocess' ? { confirmOverwriteManualChunks: true } : {}),
     };
     batch.mutate(input, {
       onSuccess: (data) => {
         setResults(data.results);
-        const failed = data.results.filter((result) => result.status === 'failed').length;
+        const failed = data.results.filter((r) => r.status === 'failed').length;
         if (failed === 0)
           toastSuccess(`已${batchActionLabel[action]} ${data.results.length} 个文档`);
         else toastError(new Error(`${failed} 个文档没有完成，请查看逐项结果`));
       },
-      onError: (error) => toastError(error),
+      onError: toastError,
     });
   };
+
+  const succeeded = results?.filter((r) => r.status === 'succeeded').length ?? 0;
+  const confirmAttr =
+    action === 'delete'
+      ? { 'data-agent-confirm': `批量删除选中的 ${selection.ids.length} 个文档及其分块` }
+      : action === 'reprocess'
+        ? {
+            'data-agent-confirm': `重新处理选中的 ${selection.ids.length} 个文档并覆盖人工编辑的分块`,
+          }
+        : {};
 
   return (
     <FormDialog
@@ -168,13 +129,7 @@ export function BatchActionDialog({
               onClick={submit}
               disabled={batch.isPending || invalid || selection.ids.length === 0}
               aria-busy={batch.isPending}
-              {...(action === 'delete'
-                ? { 'data-agent-confirm': `批量删除选中的 ${selection.ids.length} 个文档及其分块` }
-                : action === 'reprocess'
-                  ? {
-                      'data-agent-confirm': `重新处理选中的 ${selection.ids.length} 个文档并覆盖人工编辑的分块`,
-                    }
-                  : {})}
+              {...confirmAttr}
             >
               {batch.isPending ? '处理中…' : batchActionLabel[action]}
             </Button>
@@ -191,21 +146,13 @@ export function BatchActionDialog({
       {results === null ? (
         <>
           {action === 'move' || action === 'copy' ? (
-            <FormField label="目标文件夹" htmlFor="knowledge-batch-folder" className="gap-1.5">
-              <Controller
-                name="targetFolder"
-                control={control}
-                render={({ field }) => (
-                  <SelectInput
-                    id="knowledge-batch-folder"
-                    value={field.value}
-                    disabled={batch.isPending}
-                    options={options}
-                    onValueChange={field.onChange}
-                  />
-                )}
-              />
-            </FormField>
+            <RhfSelect
+              {...fp}
+              name="targetFolder"
+              id="knowledge-batch-folder"
+              label="目标文件夹"
+              options={folderOptions(folders)}
+            />
           ) : null}
           {action === 'copy' ? (
             <p className="text-xs text-muted-foreground">
@@ -214,45 +161,24 @@ export function BatchActionDialog({
           ) : null}
           {action === 'tag' ? (
             <FieldGroup className="grid gap-3 sm:grid-cols-2">
-              <FormField label="方式" htmlFor="knowledge-batch-tag-mode" className="gap-1.5">
-                <Controller
-                  name="tagMode"
-                  control={control}
-                  render={({ field }) => (
-                    <SelectInput
-                      id="knowledge-batch-tag-mode"
-                      value={field.value}
-                      disabled={batch.isPending}
-                      options={[
-                        { value: 'add', label: '添加' },
-                        { value: 'remove', label: '移除' },
-                        { value: 'replace', label: '替换为' },
-                      ]}
-                      onValueChange={(next) => {
-                        if (next === 'add' || next === 'remove' || next === 'replace') {
-                          field.onChange(next);
-                        }
-                      }}
-                    />
-                  )}
-                />
-              </FormField>
-              <FormField
+              <RhfSelect
+                {...fp}
+                name="tagMode"
+                id="knowledge-batch-tag-mode"
+                label="方式"
+                options={tagModeOptions}
+              />
+              <RhfInput
+                {...fp}
+                name="tags"
+                id="knowledge-batch-tags"
                 label="标签"
-                htmlFor="knowledge-batch-tags"
-                error={invalid ? '至少填写一个标签' : undefined}
-                className="gap-1.5"
-              >
-                <Input
-                  id="knowledge-batch-tags"
-                  {...register('tags')}
-                  disabled={batch.isPending}
-                  aria-invalid={invalid}
-                  aria-describedby={invalid ? 'knowledge-batch-tags-error' : undefined}
-                  placeholder="以逗号分隔"
-                />
-              </FormField>
+                placeholder="以逗号分隔"
+              />
             </FieldGroup>
+          ) : null}
+          {action === 'tag' && invalid ? (
+            <p className="text-xs text-danger">至少填写一个标签</p>
           ) : null}
           {action === 'delete' ? (
             <p className="text-xs text-fg">
@@ -266,7 +192,39 @@ export function BatchActionDialog({
           ) : null}
         </>
       ) : (
-        <BatchResults results={results} titles={selection.titles} />
+        <div className="flex flex-col gap-3">
+          <p className="text-xs text-muted-foreground">
+            成功 {succeeded} 项 · 失败 {results.length - succeeded} 项
+          </p>
+          <ul className="flex max-h-72 flex-col overflow-y-auto">
+            {results.map((r) => (
+              <li
+                key={r.documentId}
+                className="flex flex-col gap-1 border-b border-line py-2 text-xs last:border-b-0"
+              >
+                <div className="flex flex-wrap items-center gap-2">
+                  <MappedStatusBadge value={r.status} map={batchResultStatusMap} />
+                  <span className="min-w-0 truncate text-fg">
+                    {selection.titles[r.documentId] ?? r.documentId}
+                  </span>
+                  {r.newDocumentId ? (
+                    <span className="font-mono text-2xs text-muted-foreground">
+                      新文档 {r.newDocumentId}
+                    </span>
+                  ) : null}
+                  {r.jobId ? (
+                    <span className="font-mono text-2xs text-muted-foreground">任务 {r.jobId}</span>
+                  ) : null}
+                </div>
+                {r.code || r.message ? (
+                  <span className="text-sm text-danger">
+                    {[r.code, r.message].filter(Boolean).join(': ')}
+                  </span>
+                ) : null}
+              </li>
+            ))}
+          </ul>
+        </div>
       )}
     </FormDialog>
   );
@@ -288,10 +246,161 @@ export function DocumentVersionPicker({
       triggerClassName="w-44"
       value={selectedVersionId ?? versions[0]?.id ?? ''}
       onValueChange={onSelect}
-      options={versions.map((version) => ({
-        value: version.id,
-        label: `${versionLabel(version)}${version.isCurrent ? ' · 当前' : ''}`,
+      options={versions.map((v) => ({
+        value: v.id,
+        label: `${versionLabel(v)}${v.isCurrent ? ' · 当前' : ''}`,
       }))}
     />
+  );
+}
+
+export function ManualDraftDialog({
+  baseId,
+  documentId,
+  title,
+  onClose,
+}: {
+  baseId: string;
+  documentId: string;
+  title: string;
+  onClose: () => void;
+}) {
+  const manual = Q.useKnowledgeDocumentManual(documentId);
+  const save = Q.useSaveKnowledgeDocumentManual(baseId);
+  const [content, setContent] = useState('');
+  const [initial, setInitial] = useState<KnowledgeManualDraft | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [jobId, setJobId] = useState<string | null>(null);
+  const settledRef = useRef<string | null>(null);
+  const { finishRef } = useDialogControl(onClose);
+  const fresh = manual.isSuccess && manual.isFetchedAfterMount;
+  const trackedId = jobId ?? (fresh ? (manual.data?.pendingJobId ?? null) : null);
+  const job = Q.useKnowledgeDocumentJob(baseId, documentId, trackedId);
+  const phase = save.isPending
+    ? 'saving'
+    : !fresh
+      ? manual.isError
+        ? 'manual-error'
+        : 'checking'
+      : trackedId === null
+        ? initial === null
+          ? 'loading'
+          : 'editing'
+        : job.isError
+          ? 'job-error'
+          : job.data === undefined
+            ? 'checking'
+            : Q.isTerminalKnowledgeJob(job.data.status)
+              ? 'editing'
+              : job.data.status === 'running'
+                ? 'running'
+                : 'queued';
+  const canSave = phase === 'editing' && trackedId === null;
+  const draft = manual.data;
+
+  useEffect(() => {
+    if (!fresh || draft === undefined || initial !== null) return;
+    setContent(draft.content);
+    setInitial(draft);
+    setSaved(draft.content);
+  }, [draft, initial, fresh]);
+
+  useEffect(() => {
+    if (
+      jobId === null ||
+      trackedId !== jobId ||
+      settledRef.current === jobId ||
+      !Q.isTerminalKnowledgeJob(job.data?.status)
+    )
+      return;
+    settledRef.current = jobId;
+    setJobId(null);
+    if (job.data?.status === 'succeeded') {
+      toastSuccess('草稿已解析，可在版本列表发布');
+      finishRef.current();
+    } else {
+      const reason = knowledgeJobErrorText(job.data?.error);
+      setError(reason ? `草稿已保存，解析失败：${reason}` : '草稿已保存，但解析未完成，请重试');
+    }
+  }, [trackedId, job.data, jobId, finishRef]);
+
+  const submitLabel =
+    phase === 'running'
+      ? '解析中…'
+      : phase === 'queued'
+        ? '排队中…'
+        : phase === 'checking'
+          ? '查询中…'
+          : '保存草稿';
+
+  return (
+    <KbFormDialog
+      title={`编辑正文 · ${title}`}
+      isDirty={saved !== null && content !== saved}
+      isSubmitting={phase === 'saving'}
+      submitLabel={submitLabel}
+      submittingLabel="保存中…"
+      submitDisabled={!canSave || content.trim() === ''}
+      draft="正文草稿会丢失。"
+      finishRef={finishRef}
+      onClose={onClose}
+      onSubmit={
+        draft
+          ? () => {
+              if (!canSave || initial === null || content.trim() === '') return;
+              setError(null);
+              save.mutate(
+                { documentId, content, expectedVersionId: initial.versionId },
+                {
+                  onSuccess: (d) => {
+                    setJobId(d.jobId);
+                    setSaved(content);
+                  },
+                  onError: (r) => setError(errorMessage(r)),
+                },
+              );
+            }
+          : undefined
+      }
+      {...(draft ? {} : { footer: null })}
+    >
+      {manual.isPending ? <LoadingState rows={4} /> : null}
+      {manual.isError ? (
+        <ErrorState error={manual.error} onRetry={() => void manual.refetch()} />
+      ) : null}
+      {draft ? (
+        <>
+          <p className="text-xs text-muted-foreground">
+            {draft.status === 'draft' ? '未发布草稿' : '已发布版本'}
+          </p>
+          <FormField
+            label="正文（Markdown）"
+            htmlFor="knowledge-manual-draft"
+            error={error}
+            className="gap-1.5"
+          >
+            <SourceEditor
+              id="knowledge-manual-draft"
+              aria-label="正文（Markdown）"
+              aria-invalid={error !== null}
+              aria-describedby={error !== null ? 'knowledge-manual-draft-error' : undefined}
+              value={content}
+              onChange={setContent}
+              language="markdown"
+              disabled={!canSave}
+              className="min-h-56"
+            />
+          </FormField>
+        </>
+      ) : null}
+      {phase === 'job-error' ? (
+        <ErrorState
+          error={job.error}
+          onRetry={() => void job.refetch()}
+          title="草稿已保存，解析状态查询失败"
+        />
+      ) : null}
+    </KbFormDialog>
   );
 }

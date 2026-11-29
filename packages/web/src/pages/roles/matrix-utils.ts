@@ -63,6 +63,7 @@ export type MatrixRow =
 
 export const EMPTY_PERMISSIONS: PermissionDefinition[] = [];
 export const EMPTY_SCOPES: AccessScope[] = [];
+export const CHANGE_LABELS = { added: '新增', removed: '撤销', scopes: '范围调整' } as const;
 
 const permissionIndex = new Map<string, number>(PERMISSION_IDS.map((id, index) => [id, index]));
 
@@ -84,96 +85,16 @@ export function treeRows(groups: readonly PermissionTreeGroup[]): MatrixRow[] {
   }));
 }
 
-function sortedScopes(scopes: readonly AccessScope[]): AccessScope[] {
-  return SCOPE_ORDER.filter((scope) => scopes.includes(scope));
-}
+const sortedScopes = (scopes: readonly AccessScope[]) =>
+  SCOPE_ORDER.filter((scope) => scopes.includes(scope));
 
-function matrixValues(matrix: RoleMatrix): FormValues {
-  return {
-    expectedRevision: matrix.revision,
-    roles: matrix.roles.map((role) => ({
-      roleId: role.id,
-      name: role.name,
-      systemKey: role.systemKey,
-      scopes: PERMISSION_IDS.map((id) =>
-        sortedScopes(role.grants.filter((grant) => grant.permissionId === id).map((g) => g.scope)),
-      ),
-    })),
-  };
-}
-
-function buildMatrixPayload(
-  values: FormValues,
-  permissions: readonly PermissionDefinition[],
-  adminGrants: Role['grants'],
-) {
-  return roleMatrixInputSchema.safeParse({
-    expectedRevision: values.expectedRevision,
-    roles: values.roles.map((role) => ({
-      ...(role.roleId === null ? {} : { id: role.roleId }),
-      name: role.name,
-      grants:
-        role.systemKey === 'admin'
-          ? adminGrants
-          : permissions.flatMap((leaf): PermissionGrant[] =>
-              (role.scopes[indexOfPermission(leaf.id)] ?? EMPTY_SCOPES)
-                .filter((scope) => leaf.scopes.includes(scope))
-                .map((scope) => ({ permissionId: leaf.id, scope })),
-            ),
-    })),
-  });
-}
-
-function leafToggleUpdates(
-  roleIndex: number,
-  leaf: PermissionDefinition,
-  getCurrent: (path: ScopePath) => AccessScope[],
-): { action: string; updates: [ScopePath, AccessScope[]][] } {
-  const path: ScopePath = `roles.${roleIndex}.scopes.${indexOfPermission(leaf.id)}`;
-  const current = getCurrent(path);
-  const next = current.length > 0 || leaf.scopes[0] === undefined ? [] : [leaf.scopes[0]];
-  return { action: current.length > 0 ? '撤销' : '授权', updates: [[path, next]] };
-}
-
-function groupToggleUpdates(
-  roleIndex: number,
-  leafIds: readonly string[],
-  permissions: readonly PermissionDefinition[],
-  getCurrent: (path: ScopePath) => AccessScope[],
-): { action: string; updates: [ScopePath, AccessScope[]][] } {
-  const checked = leafIds.every(
-    (id) => getCurrent(`roles.${roleIndex}.scopes.${indexOfPermission(id)}`).length > 0,
-  );
-  const updates: [ScopePath, AccessScope[]][] = [];
-  for (const id of leafIds) {
-    const path: ScopePath = `roles.${roleIndex}.scopes.${indexOfPermission(id)}`;
-    const scopes = getCurrent(path);
-    const fallback = permissions.find((leaf) => leaf.id === id)?.scopes[0];
-    if (checked) updates.push([path, []]);
-    else if (scopes.length === 0 && fallback !== undefined) updates.push([path, [fallback]]);
-  }
-  return { action: checked ? '撤销' : '授权', updates };
-}
-
-export function roleKey(role: RoleField): string {
-  return role.roleId ?? role.id;
-}
-
-function roleDisplayName(name: string): string {
-  return name.trim() || '未命名角色';
-}
-
-export type ChangeKind = 'added' | 'removed' | 'scopes';
-export const CHANGE_LABELS: Record<ChangeKind, string> = {
-  added: '新增',
-  removed: '撤销',
-  scopes: '范围调整',
-};
+const roleDisplayName = (name: string) => name.trim() || '未命名角色';
+export const roleKey = (role: RoleField) => role.roleId ?? role.id;
 
 export function changeKind(
   before: readonly (AccessScope | undefined)[],
   after: readonly (AccessScope | undefined)[],
-): ChangeKind | null {
+): keyof typeof CHANGE_LABELS | null {
   if (before.length === after.length && before.every((scope) => after.includes(scope))) return null;
   if (before.length === 0) return 'added';
   if (after.length === 0) return 'removed';
@@ -192,12 +113,10 @@ export function countChangedLeaves(
   let count = 0;
   for (const role of roles) {
     for (const leaf of permissions) {
-      const permission = indexOfPermission(leaf.id);
+      const p = indexOfPermission(leaf.id);
       if (
-        changeKind(
-          baselineScopes(baseline, role.roleId, permission),
-          role.scopes[permission] ?? EMPTY_SCOPES,
-        ) !== null
+        changeKind(baselineScopes(baseline, role.roleId, p), role.scopes[p] ?? EMPTY_SCOPES) !==
+        null
       )
         count += 1;
     }
@@ -217,10 +136,6 @@ export function findGroup(
   return undefined;
 }
 
-function savedRoleName(roleId: string | null, baseline: Baseline): string | undefined {
-  return roleId === null ? undefined : baseline.get(roleId)?.name;
-}
-
 export function useRoleName(
   control: Control<FormValues>,
   index: number,
@@ -232,7 +147,7 @@ export function useRoleName(
   const { errors } = useFormState({ control, name: path, exact: true });
   const message = errors.roles?.[index]?.name?.message;
   const error = message === '请输入角色名称' ? '角色名称不能为空。' : message;
-  const saved = savedRoleName(roleId, baseline);
+  const saved = roleId === null ? undefined : baseline.get(roleId)?.name;
   return { name, error, displayName: roleDisplayName(error && saved !== undefined ? saved : name) };
 }
 
@@ -244,7 +159,7 @@ export function useRoleDisplayName(
   baseline: Baseline,
 ): string {
   const name = useWatch({ control, name: `roles.${index}.name` as const, exact: true });
-  const saved = savedRoleName(roleId, baseline);
+  const saved = roleId === null ? undefined : baseline.get(roleId)?.name;
   return roleDisplayName(name.trim() === '' && saved !== undefined ? saved : name);
 }
 
@@ -284,7 +199,17 @@ export function useRoleMatrixEditor({
       adminGrants.current = data.roles.find((role) => role.systemKey === 'admin')?.grants ?? [];
       loadedRevision.current = data.revision;
       recentAction.current = null;
-      reset(matrixValues(data));
+      reset({
+        expectedRevision: data.revision,
+        roles: data.roles.map((role) => ({
+          roleId: role.id,
+          name: role.name,
+          systemKey: role.systemKey,
+          scopes: PERMISSION_IDS.map((id) =>
+            sortedScopes(role.grants.filter((g) => g.permissionId === id).map((g) => g.scope)),
+          ),
+        })),
+      });
       onConflict(null);
     },
     [reset, onConflict],
@@ -305,8 +230,10 @@ export function useRoleMatrixEditor({
 
   const toggleLeaf = useCallback(
     (roleIndex: number, leaf: PermissionDefinition) => {
-      const res = leafToggleUpdates(roleIndex, leaf, (p) => getValues(p));
-      commitScopeEdit(roleIndex, leaf.label, res.action, res.updates);
+      const path: ScopePath = `roles.${roleIndex}.scopes.${indexOfPermission(leaf.id)}`;
+      const current = getValues(path);
+      const next = current.length > 0 || leaf.scopes[0] === undefined ? [] : [leaf.scopes[0]];
+      commitScopeEdit(roleIndex, leaf.label, current.length > 0 ? '撤销' : '授权', [[path, next]]);
     },
     [commitScopeEdit, getValues],
   );
@@ -314,10 +241,19 @@ export function useRoleMatrixEditor({
   const toggleGroup = useCallback(
     (roleIndex: number, group: PermissionTreeGroup) => {
       if (searching) return;
-      const res = groupToggleUpdates(roleIndex, groupLeafIds(group), permissions, (p) =>
-        getValues(p),
+      const leafIds = groupLeafIds(group);
+      const checked = leafIds.every(
+        (id) => getValues(`roles.${roleIndex}.scopes.${indexOfPermission(id)}`).length > 0,
       );
-      commitScopeEdit(roleIndex, group.label, res.action, res.updates);
+      const updates: [ScopePath, AccessScope[]][] = [];
+      for (const id of leafIds) {
+        const path: ScopePath = `roles.${roleIndex}.scopes.${indexOfPermission(id)}`;
+        const fallback = permissions.find((leaf) => leaf.id === id)?.scopes[0];
+        if (checked) updates.push([path, []]);
+        else if (getValues(path).length === 0 && fallback !== undefined)
+          updates.push([path, [fallback]]);
+      }
+      commitScopeEdit(roleIndex, group.label, checked ? '撤销' : '授权', updates);
     },
     [commitScopeEdit, getValues, permissions, searching],
   );
@@ -344,7 +280,21 @@ export function useRoleMatrixEditor({
   const submit = form.handleSubmit(async (values) => {
     if (saveMatrix.isPending) return;
     onError(null);
-    const input = buildMatrixPayload(values, permissions, adminGrants.current);
+    const input = roleMatrixInputSchema.safeParse({
+      expectedRevision: values.expectedRevision,
+      roles: values.roles.map((role) => ({
+        ...(role.roleId === null ? {} : { id: role.roleId }),
+        name: role.name,
+        grants:
+          role.systemKey === 'admin'
+            ? adminGrants.current
+            : permissions.flatMap((leaf): PermissionGrant[] =>
+                (role.scopes[indexOfPermission(leaf.id)] ?? EMPTY_SCOPES)
+                  .filter((scope) => leaf.scopes.includes(scope))
+                  .map((scope) => ({ permissionId: leaf.id, scope })),
+              ),
+      })),
+    });
     if (!input.success) {
       onError(input.error.issues.map((issue) => issue.message).join('；'));
       return;

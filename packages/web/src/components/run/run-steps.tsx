@@ -31,14 +31,7 @@ export function questionForStep(
 
 function ToolStepTabs({ input, output }: { input: unknown | null; output: unknown | null }) {
   const [tab, setTab] = useState<'input' | 'output'>(() => (output !== null ? 'output' : 'input'));
-  const activeCopy =
-    tab === 'input'
-      ? input !== null
-        ? { value: prettyJson(input), label: '复制参数' }
-        : null
-      : output !== null
-        ? { value: prettyJson(output), label: '复制结果' }
-        : null;
+  const active = tab === 'input' ? input : output;
 
   return (
     <Tabs<'input' | 'output'> value={tab} onValueChange={setTab} className="gap-3">
@@ -47,7 +40,12 @@ function ToolStepTabs({ input, output }: { input: unknown | null; output: unknow
           <TabsTrigger value="input">参数</TabsTrigger>
           <TabsTrigger value="output">结果</TabsTrigger>
         </TabsList>
-        {activeCopy ? <CopyButton value={activeCopy.value} label={activeCopy.label} /> : null}
+        {active !== null ? (
+          <CopyButton
+            value={prettyJson(active)}
+            label={tab === 'input' ? '复制参数' : '复制结果'}
+          />
+        ) : null}
       </div>
       <TabsContent value="input">
         {input !== null ? (
@@ -90,9 +88,6 @@ export function StepInspector({
       />
     );
   }
-  const input = step.kind === 'tool' ? (step.content ?? null) : null;
-  const output = step.kind === 'tool' ? (step.result ?? null) : null;
-  const nested = step.kind === 'tool' && step.parentToolUseId !== null;
   const toolTabKey =
     step.kind === 'tool' ? `${index}:${step.at}:${step.toolUseId ?? step.name ?? ''}` : '';
 
@@ -104,7 +99,7 @@ export function StepInspector({
         <span className="font-mono text-2xs tabular-nums text-muted-foreground">
           事件时间 {formatDateTime(step.at)}
         </span>
-        {nested ? (
+        {step.kind === 'tool' && step.parentToolUseId !== null ? (
           <span className="rounded-tag bg-chip px-1.5 py-0.5 text-2xs text-muted-foreground">
             子智能体内部调用
           </span>
@@ -129,7 +124,7 @@ export function StepInspector({
           className="whitespace-pre-wrap [overflow-wrap:anywhere] text-md text-fg"
         />
       ) : (
-        <ToolStepTabs key={toolTabKey} input={input} output={output} />
+        <ToolStepTabs key={toolTabKey} input={step.content ?? null} output={step.result ?? null} />
       )}
     </div>
   );

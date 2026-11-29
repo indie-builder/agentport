@@ -13,6 +13,13 @@ import {
 } from '@tanstack/react-query';
 import { useEffect } from 'react';
 
+export const AGENTS_QUERY_KEY = ['agents'] as const;
+export const AGENT_OPTIONS_QUERY_KEY = ['agent-options'] as const;
+export const ME_QUERY_KEY = ['me'] as const;
+export const OVERVIEW_QUERY_KEY = ['overview'] as const;
+export const SERVERS_QUERY_KEY = ['servers'] as const;
+export const SKILLS_QUERY_KEY = ['skills'] as const;
+
 export const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 5_000 } },
 });
@@ -85,6 +92,14 @@ export const flatQ =
   (enabled = true) =>
     useFlatCursor(queryKey, queryFn, { ...opts, enabled: enabled && (opts?.enabled ?? true) });
 
+export const scopedFlatQ =
+  <S, TPage extends CursorPage<unknown>>(
+    keyFn: (scope: S) => QueryKey,
+    fn: (scope: S, cursor: string | undefined, signal: AbortSignal) => Promise<TPage>,
+  ) =>
+  (scope: S, enabled = true) =>
+    useFlatCursor(keyFn(scope), (c, s) => fn(scope, c, s), { enabled });
+
 export const paged =
   <Q extends object, R>(
     fn: (query: Q & { limit: number; cursor?: string }, signal: AbortSignal) => Promise<R>,
@@ -141,6 +156,30 @@ export const qry =
   ) =>
   (enabled = true) =>
     useQ(queryKey, queryFn, { ...opts, enabled: enabled && (opts?.enabled ?? true) });
+
+export const argQ =
+  <A, TData, TSelected = TData>(
+    keyFn: (arg: A) => QueryKey,
+    fn: (arg: A, signal: AbortSignal) => Promise<TData>,
+    opts?: QOpts<TData, TSelected>,
+  ) =>
+  (arg: A, enabled = true) =>
+    useQ(keyFn(arg), ({ signal }) => fn(arg, signal), {
+      ...opts,
+      enabled: enabled && (opts?.enabled ?? true),
+    });
+
+export const pairQ =
+  <A, B, TData, TSelected = TData>(
+    keyFn: (a: A, b: B) => QueryKey,
+    fn: (a: A, b: B, signal: AbortSignal) => Promise<TData>,
+    opts?: QOpts<TData, TSelected>,
+  ) =>
+  (a: A, b: B, enabled = true) =>
+    useQ(keyFn(a, b), ({ signal }) => fn(a, b, signal), {
+      ...opts,
+      enabled: enabled && (opts?.enabled ?? true),
+    });
 
 type KeysOrFn<A extends unknown[]> =
   | readonly QueryKey[]
@@ -220,10 +259,42 @@ export const scopedMut =
   <TScope, TVars, TData, TContext = unknown>(
     fn: (scope: TScope, vars: TVars) => Promise<TData>,
     inv?: (scope: TScope) => KeysOrFn<[TData, TVars, QueryClient]>,
-    opts?: (scope: TScope) => MutOpts<TData, TVars, TContext>,
+    opts?: (scope: SScope<TScope>) => MutOpts<TData, TVars, TContext>,
   ) =>
   (scope: TScope) =>
     useMut((vars: TVars) => fn(scope, vars), inv?.(scope), opts?.(scope));
+
+type SScope<T> = T;
+
+export const invMut =
+  <S, TData, TVars = void, TContext = unknown>(
+    fn: (vars: TVars) => Promise<TData>,
+    inv: (scope: S) => KeysOrFn<[TData, TVars, QueryClient]>,
+    opts?: (scope: S) => MutOpts<TData, TVars, TContext>,
+  ) =>
+  (scope: S) =>
+    useMut(fn, inv(scope), opts?.(scope));
+
+export const scopedPairMut =
+  <S, A extends string, B extends string, T1, T2, TData>(
+    k1: A,
+    k2: B,
+    fn: (a: T1, b: T2) => Promise<TData>,
+    inv: (scope: S) => KeysOrFn<[TData, Record<A, T1> & Record<B, T2>, QueryClient]>,
+  ) =>
+  (scope: S) =>
+    useMut((v: Record<A, T1> & Record<B, T2>) => fn(v[k1], v[k2]), inv(scope));
+
+export const updateMut = <TInput, TData, TContext = unknown>(
+  fn: (id: string, input: TInput, expectedUpdatedAt?: string) => Promise<TData>,
+  inv?: KeysOrFn<[TData, { id: string; input: TInput; expectedUpdatedAt?: string }, QueryClient]>,
+  opts?: MutOpts<TData, { id: string; input: TInput; expectedUpdatedAt?: string }, TContext>,
+) =>
+  mut<TData, { id: string; input: TInput; expectedUpdatedAt?: string }, TContext>(
+    (v) => fn(v.id, v.input, v.expectedUpdatedAt),
+    inv,
+    opts,
+  );
 
 export const optimistic = <TCache, TVars, TData = unknown>(
   key: QueryKey | ((vars: TVars) => QueryKey),

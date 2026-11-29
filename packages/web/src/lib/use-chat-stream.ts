@@ -2,7 +2,11 @@ import { chatEventSchema } from '@agentport/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ChatAccepted, RunDetail } from './api.js';
-import { reconcileRunDetail, recoverPersistedRun } from './chat/stream-recovery.js';
+import {
+  reconcileRunDetail,
+  recoverPersistedRun,
+  restoreRegenerateSnapshot,
+} from './chat/stream-recovery.js';
 import {
   createChatSession,
   dispatchPhase,
@@ -10,14 +14,13 @@ import {
   openEventStream,
   patchFinishedRunItems,
   recordRunOutcome,
-  restoreRegenerateSnapshot,
   sumRunTokens,
 } from './chat/stream-runtime.js';
-import { useChatActions } from './chat/use-chat-actions.js';
 import {
   type ChatHistoryQuery,
+  useChatActions,
   useChatHistoryHydration,
-} from './chat/use-chat-history-hydration.js';
+} from './chat/use-chat-actions.js';
 import { applyEvent, type HistorySnapshot } from './chat-state.js';
 import { isActivePhase, useChatStore } from './chat-store.js';
 import {

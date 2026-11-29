@@ -1,37 +1,65 @@
 import type { KnowledgeBase } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
-import { useNavigate, useSearch } from '@tanstack/react-router';
+import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { createMenuController } from '@ui-sdk/react/menu';
-import { Plus } from 'lucide-react';
+import {
+  CirclePause,
+  CirclePlay,
+  Copy,
+  Download,
+  EllipsisVertical,
+  Pencil,
+  Pin,
+  PinOff,
+  Plus,
+  Settings,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { CursorListFooter } from '../../components/cursor-list-footer.js';
+import type { DataColumn } from '../../components/data-table.js';
 import { FilterSelect } from '../../components/filter-select.js';
-import { ListStateBoundary } from '../../components/list-scaffold.js';
+import {
+  BaseInfoDialog,
+  CreateBaseDialog,
+  DuplicateBaseDialog,
+} from '../../components/knowledge/knowledge-base-dialogs.js';
+import { KnowledgeProfilesDialog } from '../../components/knowledge/knowledge-profiles-dialog.js';
+import { KnowledgeSettingsDialog } from '../../components/knowledge/knowledge-settings.js';
+import {
+  baseStatusMap,
+  ControlledMenu,
+  connectedEl,
+  focusProps,
+} from '../../components/knowledge/knowledge-shared.js';
+import {
+  ActionConfirm,
+  DataView as ListDataView,
+  MappedStatusBadge,
+  useActionConfirm,
+} from '../../components/list-scaffold.js';
+import { PageNote } from '../../components/page.js';
 import { ResourcePage } from '../../components/resource-page.js';
-import type { EmptyFilterChip } from '../../components/states.js';
-import { Button } from '../../components/ui/button.js';
-import { createFileInputController } from '../../components/ui/file-input.js';
+import { Button, buttonVariants } from '../../components/ui/button.js';
+import { Card, CardAction, CardContent, CardHeader, CardTitle } from '../../components/ui/card.js';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '../../components/ui/dropdown-menu.js';
+import { createFileInputController, FileInput } from '../../components/ui/file-input.js';
 import { type ListView, ViewToggle } from '../../components/view-toggle.js';
 import { can } from '../../lib/access.js';
 import { errorMessage } from '../../lib/api.js';
 import { downloadBlob } from '../../lib/browser-files.js';
-import {
-  meQuery,
-  useAgents,
-  useDeleteKnowledgeBase,
-  useDrainPages,
-  useExportKnowledgeBase,
-  useImportKnowledgeBase,
-  useKnowledgeBasePins,
-  useKnowledgeBases,
-  useSetKnowledgeBasePin,
-  useUpdateKnowledgeBase,
-} from '../../lib/queries.js';
-import { matchesQuery } from '../../lib/search.js';
+import { formatDateTime, formatRelative } from '../../lib/format.js';
+import * as Q from '../../lib/queries.js';
+import { buildFilterChips, matchesQuery, patchSearch } from '../../lib/search.js';
 import { compareBySort } from '../../lib/sort.js';
+import { col } from '../../lib/table-columns.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
-import { KnowledgeImportNotes, KnowledgePageDialogs } from './knowledge-dialogs.js';
-import { KnowledgeHeaderActions, KnowledgeRow, KnowledgeRowMenu } from './knowledge-row.js';
 
 const statusFilterOptions = [
   { value: 'all', label: '全部状态' },
@@ -40,7 +68,7 @@ const statusFilterOptions = [
 ];
 
 export function KnowledgePage() {
-  const me = useQuery(meQuery);
+  const me = useQuery(Q.meQuery);
   const canCreate = can(me.data, 'knowledge.create');
   const canUpdate = can(me.data, 'knowledge.update');
   const canDelete = can(me.data, 'knowledge.delete');
@@ -53,30 +81,24 @@ export function KnowledgePage() {
   const sort = search.sort ?? 'newest';
   const status = search.status;
   const view: ListView = search.view ?? 'cards';
-  const setView = (next: ListView) =>
-    void navigate({
-      to: '/knowledge',
-      search: { ...search, view: next === 'cards' ? undefined : next },
-    });
-  const bases = useKnowledgeBases();
+  const bases = Q.useKnowledgeBases();
   const baseItems = bases.data ?? [];
-  const pins = useKnowledgeBasePins();
+  const pins = Q.useKnowledgeBasePins();
   const pinnedIds = new Set(pins.data?.baseIds ?? []);
-  const setPin = useSetKnowledgeBasePin();
+  const setPin = Q.useSetKnowledgeBasePin();
   const { hasNextPage, isFetchNextPageError } = bases;
-  useDrainPages(bases);
-  const agents = useAgents();
-  const update = useUpdateKnowledgeBase();
-  const remove = useDeleteKnowledgeBase();
-  const exporter = useExportKnowledgeBase();
-  const importer = useImportKnowledgeBase();
+  Q.useDrainPages(bases);
+  const agents = Q.useAgents();
+  const update = Q.useUpdateKnowledgeBase();
+  const remove = Q.useDeleteKnowledgeBase();
+  const exporter = Q.useExportKnowledgeBase();
+  const importer = Q.useImportKnowledgeBase();
   const [importController] = useState(createFileInputController);
   const [creating, setCreating] = useState(false);
   const [editing, setEditing] = useState<KnowledgeBase | null>(null);
   const [duplicating, setDuplicating] = useState<KnowledgeBase | null>(null);
   const [configuring, setConfiguring] = useState<KnowledgeBase | null>(null);
   const [profilesOpen, setProfilesOpen] = useState(false);
-  const [deleting, setDeleting] = useState<KnowledgeBase | null>(null);
   const [actionFocus, setActionFocus] = useState<HTMLElement | null>(null);
   const [failedImport, setFailedImport] = useState<{ file: File; message: string } | null>(null);
   const [imported, setImported] = useState<{
@@ -91,21 +113,23 @@ export function KnowledgePage() {
   const rowTriggerRef = useRef<HTMLElement | null>(null);
   const [rowMenu] = useState(() => createMenuController<KnowledgeBase>());
 
+  const deleteConfirm = useActionConfirm<KnowledgeBase>(async (target) => {
+    await remove.mutateAsync(target.id);
+    toastSuccess('知识库已删除');
+  });
+
   useEffect(() => {
-    if (creating || createdBaseId === null) return;
+    const nextId =
+      !creating && createdBaseId
+        ? createdBaseId
+        : !duplicating && duplicatedBaseId
+          ? duplicatedBaseId
+          : null;
+    if (!nextId) return;
     setCreatedBaseId(null);
-    void navigate({ to: '/knowledge/$baseId', params: { baseId: createdBaseId } });
-  }, [creating, createdBaseId, navigate]);
-
-  useEffect(() => {
-    if (duplicating || duplicatedBaseId === null) return;
     setDuplicatedBaseId(null);
-    void navigate({ to: '/knowledge/$baseId', params: { baseId: duplicatedBaseId } });
-  }, [duplicating, duplicatedBaseId, navigate]);
-
-  const boundAgents = deleting
-    ? (agents.data?.filter((a) => (a.serverIds ?? []).includes(deleting.serverId)) ?? [])
-    : [];
+    void navigate({ to: '/knowledge/$baseId', params: { baseId: nextId } });
+  }, [creating, createdBaseId, duplicating, duplicatedBaseId, navigate]);
 
   const withFocus =
     <T,>(fn: (arg: T) => void) =>
@@ -118,14 +142,14 @@ export function KnowledgePage() {
     setFailedImport(null);
     setImported(null);
     importer.mutate(file, {
-      onSuccess: (result) => {
+      onSuccess: (r) => {
         setImported({
-          baseId: result.baseId,
-          documents: result.counts.documents,
-          wikiPages: result.counts.wikiPages,
+          baseId: r.baseId,
+          documents: r.counts.documents,
+          wikiPages: r.counts.wikiPages,
         });
         toastSuccess(
-          `知识库已导入：${result.counts.documents} 个文档、${result.counts.wikiPages} 个 Wiki 页面`,
+          `知识库已导入：${r.counts.documents} 个文档、${r.counts.wikiPages} 个 Wiki 页面`,
         );
       },
       onError: (err) => setFailedImport({ file, message: errorMessage(err) }),
@@ -139,9 +163,8 @@ export function KnowledgePage() {
       return term === '' || matchesQuery([b.name, b.slug, b.description], term);
     })
     .sort((a, b) => {
-      const pinnedA = pinnedIds.has(a.id);
-      if (pinnedA !== pinnedIds.has(b.id)) return pinnedA ? -1 : 1;
-      return compareBySort(a, b, sort);
+      const pa = pinnedIds.has(a.id);
+      return pa !== pinnedIds.has(b.id) ? (pa ? -1 : 1) : compareBySort(a, b, sort);
     });
 
   const setSearch = (
@@ -149,70 +172,120 @@ export function KnowledgePage() {
       q?: string | undefined;
       sort?: 'newest' | 'name' | undefined;
       status?: 'active' | 'disabled' | undefined;
+      view?: ListView | undefined;
     },
     replace = false,
-  ) => {
-    const next = { ...search, ...patch };
+  ) =>
     void navigate({
       to: '/knowledge',
-      search: {
-        ...(next.q ? { q: next.q } : {}),
-        ...(next.sort === undefined || next.sort === 'newest' ? {} : { sort: next.sort }),
-        ...(next.status === undefined ? {} : { status: next.status }),
-        ...(search.view === undefined || search.view === 'cards' ? {} : { view: search.view }),
-      },
+      search: patchSearch(search, {
+        ...patch,
+        ...(patch.sort === 'newest' ? { sort: undefined } : {}),
+        ...(patch.view === 'cards' ? { view: undefined } : {}),
+      }),
       replace,
     });
-  };
 
-  const emptyNoFilter = !bases.isPending && !bases.isError && baseItems.length === 0;
-  const filtering = query.trim() !== '' || status !== undefined;
-  const activeFilters: EmptyFilterChip[] = [
-    ...(query.trim()
-      ? [
-          {
-            key: 'q',
-            label: '关键词',
-            value: query.trim(),
-            onRemove: () => setSearch({ q: undefined }, true),
-          },
-        ]
-      : []),
-    ...(status
-      ? [
-          {
-            key: 'status',
-            label: '状态',
-            value: status === 'active' ? '启用' : '停用',
-            onRemove: () => setSearch({ status: undefined }),
-          },
-        ]
-      : []),
+  const menuTrigger = (base: KnowledgeBase, size: 'icon' | 'icon-sm' = 'icon') => (
+    <DropdownMenuTrigger
+      controller={rowMenu}
+      payload={base}
+      render={
+        <Button
+          variant="ghost"
+          size={size}
+          aria-label={`操作 ${base.name}`}
+          {...focusProps(rowTriggerRef)}
+        >
+          <EllipsisVertical />
+        </Button>
+      }
+    />
+  );
+
+  const columns: DataColumn<KnowledgeBase>[] = [
+    {
+      id: 'name',
+      header: '名称',
+      width: 'minmax(240px,1fr)',
+      sortValue: (b: KnowledgeBase) => b.name,
+      cell: (b: KnowledgeBase) => (
+        <div className="flex min-w-0 flex-col">
+          <Link
+            to="/knowledge/$baseId"
+            params={{ baseId: b.id }}
+            aria-label={`查看知识库 ${b.name}`}
+            className="flex min-w-0 items-center gap-2 font-medium text-fg hover:underline"
+          >
+            {pinnedIds.has(b.id) ? (
+              <Pin className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            ) : null}
+            <span className="truncate" title={b.name}>
+              {b.name}
+            </span>
+          </Link>
+          {b.description ? (
+            <span className="truncate text-xs text-muted-foreground">{b.description}</span>
+          ) : null}
+        </div>
+      ),
+    },
+    col.status('status', '状态', (b) => b.status, baseStatusMap, { width: '96px' }),
+    col.date('updatedAt', '更新时间', (b) => b.updatedAt, { mode: 'relative', width: '128px' }),
+    col.actions((b) => menuTrigger(b, 'icon-sm'), { width: '64px' }),
   ];
+
+  const actionFinalFocus = () => connectedEl(actionFocus);
+  const createFinalFocus = () => connectedEl(createButtonRef.current);
+  const listStatus = bases.isPending
+    ? 'pending'
+    : bases.isError || isFetchNextPageError
+      ? 'error'
+      : hasNextPage
+        ? 'pending'
+        : 'success';
+  const activeFilters = buildFilterChips([
+    query.trim() !== '' && {
+      key: 'q',
+      label: '关键词',
+      value: query.trim(),
+      onRemove: () => setSearch({ q: undefined }, true),
+    },
+    status && {
+      key: 'status',
+      label: '状态',
+      value: status === 'active' ? '启用' : '停用',
+      onRemove: () => setSearch({ status: undefined }),
+    },
+  ]);
+  const emptyCfg = {
+    scale: 'page' as const,
+    specimen: 'knowledge' as const,
+    title: '构建你的专属知识库',
+    description: '上传文档、同步外部数据源或沉淀 FAQ，让专家回答有据可依。',
+    action: canCreate ? (
+      <Button ref={createButtonRef} onClick={() => setCreating(true)}>
+        <Plus data-icon="inline-start" aria-hidden="true" /> 新建知识库
+      </Button>
+    ) : undefined,
+    footer: canCreate ? undefined : '当前账户没有创建知识库的权限。',
+  };
 
   return (
     <ResourcePage
       section="knowledge"
-      hideToolbar={emptyNoFilter}
+      hideToolbar={!bases.isPending && !bases.isError && baseItems.length === 0}
       query={query}
       onQueryChange={(next) => setSearch({ q: next }, true)}
       sort={sort}
       onSortChange={(next) => setSearch({ sort: next })}
       count={visible.length}
-      status={
-        bases.isPending
-          ? 'pending'
-          : bases.isError || isFetchNextPageError
-            ? 'error'
-            : hasNextPage
-              ? 'pending'
-              : 'success'
-      }
+      status={listStatus}
       menuFilters={
         <FilterSelect
           value={status ?? 'all'}
-          onValueChange={(next) =>
-            setSearch({ status: next === 'active' || next === 'disabled' ? next : undefined })
+          onValueChange={(n) =>
+            setSearch({ status: n === 'active' || n === 'disabled' ? n : undefined })
           }
           options={statusFilterOptions}
           label="按启用状态筛选"
@@ -228,35 +301,110 @@ export function KnowledgePage() {
         ) : null
       }
       actions={
-        <KnowledgeHeaderActions
-          canCreate={canCreate}
-          canImport={canImport}
-          canManageModels={canManageModels}
-          showCreate={bases.isPending || bases.isError || baseItems.length > 0}
-          importPending={importer.isPending}
-          importController={importController}
-          createButtonRef={createButtonRef}
-          moreTriggerRef={moreTriggerRef}
-          onCreate={() => setCreating(true)}
-          onImportFile={onImportFile}
-          onOpenProfiles={() => {
-            setActionFocus(moreTriggerRef.current);
-            setProfilesOpen(true);
-          }}
-        />
+        <>
+          <FileInput
+            controller={importController}
+            aria-label="导入知识包"
+            accept="application/zip,.zip"
+            disabled={importer.isPending}
+            className="contents"
+            onValueChange={(files, details) => {
+              details.cancel();
+              if (files[0]) onImportFile(files[0]);
+            }}
+          />
+          {canCreate && (bases.isPending || bases.isError || baseItems.length > 0) ? (
+            <Button ref={createButtonRef} onClick={() => setCreating(true)}>
+              <Plus data-icon="inline-start" aria-hidden="true" /> 新建知识库
+            </Button>
+          ) : null}
+          {canImport || canManageModels ? (
+            <DropdownMenu>
+              <DropdownMenuTrigger
+                render={
+                  <Button ref={moreTriggerRef} variant="ghost" size="icon" aria-label="更多操作">
+                    <EllipsisVertical aria-hidden="true" />
+                  </Button>
+                }
+              />
+              <DropdownMenuContent align="end" sideOffset={4} className="w-44">
+                <DropdownMenuGroup>
+                  {canImport ? (
+                    <DropdownMenuItem
+                      disabled={importer.isPending}
+                      aria-busy={importer.isPending}
+                      onSelect={() => importController.open()}
+                    >
+                      <Upload aria-hidden="true" /> {importer.isPending ? '导入中…' : '导入知识包'}
+                    </DropdownMenuItem>
+                  ) : null}
+                  {canManageModels ? (
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        setActionFocus(moreTriggerRef.current);
+                        setProfilesOpen(true);
+                      }}
+                    >
+                      <Settings aria-hidden="true" /> 模型配置
+                    </DropdownMenuItem>
+                  ) : null}
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          ) : null}
+        </>
       }
       {...(visible.length > 0
-        ? { toolbarActions: <ViewToggle value={view} onChange={setView} /> }
+        ? {
+            toolbarActions: (
+              <ViewToggle value={view} onChange={(next) => setSearch({ view: next })} />
+            ),
+          }
         : {})}
     >
-      <KnowledgeImportNotes
-        failedImport={failedImport}
-        imported={imported}
-        importPending={importer.isPending}
-        onRetryImport={onImportFile}
-        onDismissImported={() => setImported(null)}
-      />
-      <ListStateBoundary
+      {failedImport ? (
+        <PageNote
+          tone="danger"
+          title="知识包没有导入"
+          description={failedImport.message}
+          action={
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={importer.isPending}
+              aria-busy={importer.isPending}
+              onClick={() => onImportFile(failedImport.file)}
+            >
+              重试
+            </Button>
+          }
+        />
+      ) : null}
+      {imported ? (
+        <PageNote
+          title="知识包已导入"
+          description={`${imported.documents} 个文档、${imported.wikiPages} 个 Wiki 页面`}
+          action={
+            <div className="flex gap-2">
+              <Link
+                to="/knowledge/$baseId"
+                params={{ baseId: imported.baseId }}
+                className={buttonVariants({ variant: 'outline', size: 'sm' })}
+              >
+                打开知识库
+              </Link>
+              <Button variant="ghost" size="sm" onClick={() => setImported(null)}>
+                关闭
+              </Button>
+            </div>
+          }
+        />
+      ) : null}
+      <ListDataView
+        view={view}
+        items={visible}
+        itemKey={(b) => b.id}
+        label="知识库列表"
         isLoading={bases.isPending && baseItems.length === 0}
         error={bases.isError && baseItems.length === 0 ? bases.error : undefined}
         refreshError={
@@ -268,120 +416,193 @@ export function KnowledgePage() {
         onRetry={() => void bases.refetch()}
         loadingRows={4}
         isEmpty={visible.length === 0}
-        isFiltered={filtering && baseItems.length > 0}
+        isFiltered={(query.trim() !== '' || status !== undefined) && baseItems.length > 0}
         activeFilters={activeFilters}
         onClearFilters={() => setSearch({ q: undefined, status: undefined })}
         filteredEmpty={{ title: '没有匹配的知识库' }}
-        empty={{
-          scale: 'page',
-          specimen: 'knowledge',
-          title: '构建你的专属知识库',
-          description: '上传文档、同步外部数据源或沉淀 FAQ，让专家回答有据可依。',
-          action: canCreate ? (
-            <Button ref={createButtonRef} onClick={() => setCreating(true)}>
-              <Plus data-icon="inline-start" aria-hidden="true" /> 新建知识库
-            </Button>
-          ) : undefined,
-          footer: canCreate ? undefined : '当前账户没有创建知识库的权限。',
+        empty={emptyCfg}
+        gridClassName="grid-cols-[repeat(auto-fill,minmax(min(100%,288px),1fr))]"
+        columns={columns}
+        hideRowCount
+        pagination={{
+          query: bases,
+          autoDrain: true,
+          drainingLabel: `还有更多知识库未加载（已加载 ${baseItems.length} 个）`,
+          retryLabel: '重试',
+          className: 'justify-start',
         }}
-      >
-        <ul
-          aria-label={view === 'cards' ? '知识库列表' : undefined}
-          className={
-            view === 'cards'
-              ? 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,288px),1fr))] gap-4 pt-2'
-              : 'divide-y divide-line border-y'
-          }
-        >
-          {visible.map((base) => (
-            <KnowledgeRow
-              key={base.id}
-              base={base}
-              layout={view === 'cards' ? 'card' : 'row'}
-              pinned={pinnedIds.has(base.id)}
-              menuController={rowMenu}
-              onMenuTrigger={(trigger) => {
-                rowTriggerRef.current = trigger;
-              }}
+        renderCard={(base) => (
+          <Card size="sm" className="relative h-full">
+            <Link
+              to="/knowledge/$baseId"
+              params={{ baseId: base.id }}
+              aria-label={`查看知识库 ${base.name}`}
+              className="absolute inset-0 outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
             />
-          ))}
-        </ul>
-      </ListStateBoundary>
-      <CursorListFooter
-        query={bases}
-        autoDrain
-        drainingLabel={`还有更多知识库未加载（已加载 ${baseItems.length} 个）`}
-        retryLabel="重试"
-        className="justify-start"
+            <CardHeader>
+              <CardTitle className="min-w-0">
+                <span className="flex min-w-0 items-center gap-2">
+                  {pinnedIds.has(base.id) ? (
+                    <span className="flex shrink-0 items-center" title="已置顶">
+                      <Pin className="size-3.5 text-muted-foreground" aria-hidden="true" />
+                    </span>
+                  ) : null}
+                  <h2 className="min-w-0 truncate text-sm font-medium text-fg" title={base.name}>
+                    {base.name}
+                  </h2>
+                </span>
+              </CardTitle>
+              <CardAction className="relative z-10 flex items-center gap-1">
+                <MappedStatusBadge value={base.status} map={baseStatusMap} />
+                {menuTrigger(base)}
+              </CardAction>
+            </CardHeader>
+            <CardContent className="flex flex-col gap-3">
+              {base.description ? (
+                <p className="line-clamp-2 break-words text-sm text-muted-foreground">
+                  {base.description}
+                </p>
+              ) : null}
+              <div className="flex items-baseline justify-between gap-2 text-xs">
+                <span className="text-muted-foreground">更新时间</span>
+                <span className="tabular-nums text-fg" title={formatDateTime(base.updatedAt)}>
+                  {formatRelative(base.updatedAt)}
+                </span>
+              </div>
+            </CardContent>
+          </Card>
+        )}
       />
-      <KnowledgePageDialogs
-        canManageModels={canManageModels}
-        creating={creating}
-        editing={editing}
-        duplicating={duplicating}
-        configuring={configuring}
-        profilesOpen={profilesOpen}
-        deleting={deleting}
-        boundAgents={boundAgents}
-        deletePending={remove.isPending}
-        createFinalFocus={() =>
-          createButtonRef.current?.isConnected ? createButtonRef.current : null
-        }
-        actionFinalFocus={() => (actionFocus?.isConnected ? actionFocus : null)}
-        onCloseCreating={() => setCreating(false)}
-        onCreated={(base) => {
-          setImported(null);
-          setCreatedBaseId(base.id);
-        }}
-        onCloseEditing={() => setEditing(null)}
-        onCloseDuplicating={() => setDuplicating(null)}
-        onDuplicated={(baseId) => setDuplicatedBaseId(baseId)}
-        onCloseConfiguring={() => setConfiguring(null)}
-        onCloseProfiles={() => setProfilesOpen(false)}
-        onCloseDeleting={() => setDeleting(null)}
-        onConfirmDelete={async () => {
-          if (!deleting) return;
-          await remove.mutateAsync(deleting.id);
-          toastSuccess('知识库已删除');
+      {creating ? (
+        <CreateBaseDialog
+          canManageModels={canManageModels}
+          finalFocus={createFinalFocus}
+          onClose={() => setCreating(false)}
+          onCreated={(base) => {
+            setImported(null);
+            setCreatedBaseId(base.id);
+          }}
+        />
+      ) : null}
+      {editing ? (
+        <BaseInfoDialog
+          base={editing}
+          finalFocus={actionFinalFocus}
+          onClose={() => setEditing(null)}
+        />
+      ) : null}
+      {duplicating ? (
+        <DuplicateBaseDialog
+          base={duplicating}
+          finalFocus={actionFinalFocus}
+          onClose={() => setDuplicating(null)}
+          onDuplicated={setDuplicatedBaseId}
+        />
+      ) : null}
+      {configuring ? (
+        <KnowledgeSettingsDialog
+          base={configuring}
+          finalFocus={actionFinalFocus}
+          onClose={() => setConfiguring(null)}
+        />
+      ) : null}
+      {profilesOpen ? (
+        <KnowledgeProfilesDialog
+          finalFocus={() => actionFinalFocus() ?? createFinalFocus()}
+          onClose={() => setProfilesOpen(false)}
+        />
+      ) : null}
+      <ActionConfirm
+        state={deleteConfirm}
+        title="删除知识库"
+        description={(target) => {
+          const bound =
+            agents.data?.filter((a) => (a.serverIds ?? []).includes(target.serverId)) ?? [];
+          return bound.length > 0
+            ? `将删除「${target.name}」的全部文档、Wiki 与索引，并解除与 ${bound.map((a) => a.name).join('、')} 的绑定。此操作不可撤销。`
+            : `将删除「${target.name}」的全部文档、Wiki 与索引。此操作不可撤销。`;
         }}
       />
-      <KnowledgeRowMenu
+      <ControlledMenu
         controller={rowMenu}
-        pinnedIds={pinnedIds}
-        pinPendingId={setPin.isPending ? setPin.variables?.baseId : undefined}
-        canUpdate={canUpdate}
-        canCreate={canCreate}
-        canExport={canExport}
-        canDelete={canDelete}
-        onTogglePin={(base, pinned) =>
-          setPin.mutate({ baseId: base.id, pinned: !pinned }, { onError: toastError })
-        }
-        onEdit={withFocus(setEditing)}
-        onDuplicate={withFocus(setDuplicating)}
-        onConfigure={withFocus(setConfiguring)}
-        onDelete={withFocus(setDeleting)}
-        onToggleStatus={withFocus((base) =>
-          update.mutate(
+        items={(b) => {
+          const pinned = pinnedIds.has(b.id);
+          return [
             {
-              baseId: base.id,
-              patch: { status: base.status === 'active' ? 'disabled' : 'active' },
+              key: 'pin',
+              icon: pinned ? <PinOff /> : <Pin />,
+              label: pinned ? '取消置顶' : '置顶',
+              disabled: setPin.isPending && setPin.variables?.baseId === b.id,
+              onSelect: () =>
+                setPin.mutate({ baseId: b.id, pinned: !pinned }, { onError: toastError }),
             },
             {
-              onSuccess: () =>
-                toastSuccess(base.status === 'active' ? '知识库已停用' : '知识库已启用'),
-              onError: toastError,
+              key: 'edit',
+              show: canUpdate,
+              icon: <Pencil />,
+              label: '编辑信息',
+              onSelect: () => withFocus(setEditing)(b),
             },
-          ),
-        )}
-        onExport={withFocus((base) =>
-          exporter.mutate(base.id, {
-            onSuccess: (blob) => {
-              downloadBlob(blob, `${base.slug}.zip`);
-              toastSuccess(`已导出「${base.name}」`);
+            {
+              key: 'dup',
+              show: canCreate,
+              icon: <Copy />,
+              label: '复制知识库',
+              onSelect: () => withFocus(setDuplicating)(b),
             },
-            onError: toastError,
-          }),
-        )}
+            {
+              key: 'cfg',
+              show: canUpdate,
+              icon: <Settings />,
+              label: '设置',
+              onSelect: () => withFocus(setConfiguring)(b),
+            },
+            {
+              key: 'toggle',
+              show: canUpdate,
+              icon: b.status === 'active' ? <CirclePause /> : <CirclePlay />,
+              label: b.status === 'active' ? '停用' : '启用',
+              onSelect: () =>
+                withFocus((t: KnowledgeBase) =>
+                  update.mutate(
+                    {
+                      baseId: t.id,
+                      patch: { status: t.status === 'active' ? 'disabled' : 'active' },
+                    },
+                    {
+                      onSuccess: () =>
+                        toastSuccess(t.status === 'active' ? '知识库已停用' : '知识库已启用'),
+                      onError: toastError,
+                    },
+                  ),
+                )(b),
+            },
+            {
+              key: 'export',
+              show: canExport,
+              icon: <Download />,
+              label: '导出知识包',
+              onSelect: () =>
+                withFocus((t: KnowledgeBase) =>
+                  exporter.mutate(t.id, {
+                    onSuccess: (blob) => {
+                      downloadBlob(blob, `${t.slug}.zip`);
+                      toastSuccess(`已导出「${t.name}」`);
+                    },
+                    onError: toastError,
+                  }),
+                )(b),
+            },
+            {
+              key: 'del',
+              show: canDelete,
+              variant: 'destructive',
+              icon: <Trash2 />,
+              label: '删除',
+              onSelect: () => withFocus(deleteConfirm.ask)(b),
+            },
+          ];
+        }}
       />
     </ResourcePage>
   );

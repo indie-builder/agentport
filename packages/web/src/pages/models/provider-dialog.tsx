@@ -1,16 +1,19 @@
 import { type ModelProvider, modelProviderCreateSchema } from '@agentport/shared';
 import { useRef, useState } from 'react';
-import { Controller } from 'react-hook-form';
 import { z } from 'zod';
-import { FormDialog, FormField, NumberField } from '../../components/form-fields.js';
+import {
+  FormDialog,
+  FormField,
+  RhfInput,
+  RhfNumber,
+  RhfSwitch,
+} from '../../components/form-fields.js';
 import { FieldGroup } from '../../components/ui/field.js';
-import { Input } from '../../components/ui/input.js';
 import {
   PasswordInput,
   PasswordInputControl,
   PasswordInputToggle,
 } from '../../components/ui/password-input.js';
-import { Switch } from '../../components/ui/switch.js';
 import { errorMessage } from '../../lib/api.js';
 import { useCreateModelProvider, useUpdateModelProvider } from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
@@ -123,44 +126,26 @@ export function ProviderDialog({
         finishRef.current = controls.finish;
         return (
           <FieldGroup className="gap-5">
-            <FormField
+            <RhfInput
+              control={control}
+              name="name"
+              id="provider-name"
               label="名称"
-              htmlFor="provider-name"
               required
+              autoComplete="off"
               disabled={pending}
-              error={errors.name?.message}
-              errorId="provider-name-error"
-            >
-              <Input
-                id="provider-name"
-                autoComplete="off"
-                disabled={pending}
-                aria-invalid={Boolean(errors.name)}
-                aria-describedby={errors.name ? 'provider-name-error' : undefined}
-                {...register('name')}
-              />
-            </FormField>
-
-            <FormField
+            />
+            <RhfInput
+              control={control}
+              name="baseUrl"
+              id="provider-base-url"
               label="Base URL"
-              htmlFor="provider-base-url"
+              type="url"
               required
+              autoComplete="off"
+              placeholder="https://api.example.com"
               disabled={pending}
-              error={errors.baseUrl?.message}
-              errorId="provider-base-url-error"
-            >
-              <Input
-                id="provider-base-url"
-                type="url"
-                autoComplete="off"
-                placeholder="https://api.example.com"
-                disabled={pending}
-                aria-invalid={Boolean(errors.baseUrl)}
-                aria-describedby={errors.baseUrl ? 'provider-base-url-error' : undefined}
-                {...register('baseUrl')}
-              />
-            </FormField>
-
+            />
             <FormField
               label="凭证"
               htmlFor="provider-credential"
@@ -185,144 +170,59 @@ export function ProviderDialog({
                 <PasswordInputToggle />
               </PasswordInput>
             </FormField>
-
-            <FormField
+            <RhfInput
+              control={control}
+              name="models"
+              id="provider-models"
               label="模型"
-              htmlFor="provider-models"
               required
-              disabled={pending}
+              autoComplete="off"
+              placeholder="claude-sonnet-4-5, claude-haiku-4-5"
               description="用逗号分隔多个模型 ID。"
-              descriptionId="provider-models-hint"
-              error={errors.models?.message}
-              errorId="provider-models-error"
-            >
-              <Input
-                id="provider-models"
-                autoComplete="off"
-                placeholder="claude-sonnet-4-5, claude-haiku-4-5"
-                disabled={pending}
-                aria-invalid={Boolean(errors.models)}
-                aria-describedby={errors.models ? 'provider-models-error' : 'provider-models-hint'}
-                {...register('models')}
-              />
-            </FormField>
-
+              disabled={pending}
+            />
             <div className="grid gap-5 sm:grid-cols-2">
-              <FormField
+              <RhfNumber
+                control={control}
+                name="priority"
+                id="provider-priority"
                 label="优先级"
-                htmlFor="provider-priority"
+                step={1}
+                inputMode="numeric"
+                emptyValue={Number.NaN}
                 disabled={pending}
-                error={errors.priority?.message}
-                errorId="provider-priority-error"
-              >
-                <Controller
-                  control={control}
-                  name="priority"
-                  render={({ field }) => (
-                    <NumberField
-                      id="provider-priority"
-                      name={field.name}
-                      value={
-                        typeof field.value === 'number' && Number.isFinite(field.value)
-                          ? field.value
-                          : null
-                      }
-                      onValueChange={(next) => field.onChange(next ?? Number.NaN)}
-                      step={1}
-                      disabled={pending}
-                      inputMode="numeric"
-                      controlRef={field.ref}
-                      onBlur={field.onBlur}
-                      aria-invalid={Boolean(errors.priority)}
-                    />
-                  )}
-                />
-              </FormField>
-              <FormField
+              />
+              <RhfNumber
+                control={control}
+                name="monthlyBudgetUsd"
+                id="provider-budget"
                 label="月预算（USD）"
-                htmlFor="provider-budget"
-                disabled={pending}
+                step={0.01}
+                inputMode="decimal"
                 description="留空表示不设预算。"
-                descriptionId="provider-budget-hint"
-                error={errors.monthlyBudgetUsd?.message}
-                errorId="provider-budget-error"
-              >
-                <Controller
-                  control={control}
-                  name="monthlyBudgetUsd"
-                  render={({ field }) => (
-                    <NumberField
-                      id="provider-budget"
-                      name={field.name}
-                      value={field.value ?? null}
-                      onValueChange={field.onChange}
-                      step={0.01}
-                      disabled={pending}
-                      inputMode="decimal"
-                      controlRef={field.ref}
-                      onBlur={field.onBlur}
-                      aria-invalid={Boolean(errors.monthlyBudgetUsd)}
-                    />
-                  )}
-                />
-              </FormField>
+                disabled={pending}
+              />
             </div>
-
             <div className="grid gap-5 sm:grid-cols-2">
-              <FormField
+              <RhfNumber
+                control={control}
+                name="alertRatio"
+                id="provider-alert-ratio"
                 label="告警比例"
-                htmlFor="provider-alert-ratio"
-                disabled={pending}
+                step={0.01}
+                inputMode="decimal"
+                emptyValue={Number.NaN}
                 description="达到预算的该比例时告警，例如 0.8 表示 80%。"
-                descriptionId="provider-alert-ratio-hint"
-                error={errors.alertRatio?.message}
-                errorId="provider-alert-ratio-error"
-              >
-                <Controller
-                  control={control}
-                  name="alertRatio"
-                  render={({ field }) => (
-                    <NumberField
-                      id="provider-alert-ratio"
-                      name={field.name}
-                      value={
-                        typeof field.value === 'number' && Number.isFinite(field.value)
-                          ? field.value
-                          : null
-                      }
-                      onValueChange={(next) => field.onChange(next ?? Number.NaN)}
-                      step={0.01}
-                      disabled={pending}
-                      inputMode="decimal"
-                      controlRef={field.ref}
-                      onBlur={field.onBlur}
-                      aria-invalid={Boolean(errors.alertRatio)}
-                    />
-                  )}
-                />
-              </FormField>
-              <FormField
-                label="启用"
-                htmlFor="provider-enabled"
-                orientation="horizontal"
                 disabled={pending}
-                className="items-center gap-3 self-end pb-1"
-              >
-                <Controller
-                  control={control}
-                  name="enabled"
-                  render={({ field }) => (
-                    <Switch
-                      id="provider-enabled"
-                      ref={field.ref}
-                      checked={field.value ?? true}
-                      disabled={pending}
-                      onCheckedChange={field.onChange}
-                      onBlur={field.onBlur}
-                    />
-                  )}
-                />
-              </FormField>
+              />
+              <RhfSwitch
+                control={control}
+                name="enabled"
+                id="provider-enabled"
+                label="启用"
+                disabled={pending}
+                className="self-end pb-1"
+              />
             </div>
           </FieldGroup>
         );

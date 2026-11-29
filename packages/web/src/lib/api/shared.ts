@@ -23,10 +23,15 @@ export const byBody =
   (body: B) =>
     fn({ body });
 
+export const byBodyField =
+  <K extends string, V, O>(key: K, fn: Proc<{ body: Record<K, V> }, O>) =>
+  (val: V) =>
+    fn({ body: { [key]: val } as Record<K, V> });
+
 export const byIdBody =
   <B, O>(fn: Proc<{ params: { id: string }; body: B }, O>) =>
-  (id: string, body: B) =>
-    fn({ params: { id }, body });
+  (id: string, body: B, signal?: AbortSignal) =>
+    fn({ params: { id }, body }, clientOptions(signal));
 
 export const byKey =
   <K extends string, O>(key: K, fn: Proc<{ params: Record<K, string> }, O>) =>
@@ -42,6 +47,41 @@ export const byKeyBody =
   <K extends string, B, O>(key: K, fn: Proc<{ params: Record<K, string>; body: B }, O>) =>
   (val: string, body: B) =>
     fn({ params: { [key]: val } as Record<K, string>, body });
+
+export const byKeyField =
+  <PK extends string, BK extends string, V, O>(
+    pk: PK,
+    bk: BK,
+    fn: Proc<{ params: Record<PK, string>; body: Record<BK, V> }, O>,
+  ) =>
+  (p: string, v: V) =>
+    fn({ params: { [pk]: p } as Record<PK, string>, body: { [bk]: v } as Record<BK, V> });
+
+export const byIdField = <K extends string, V, O>(
+  key: K,
+  fn: Proc<{ params: { id: string }; body: Record<K, V> }, O>,
+) => byKeyField('id', key, fn);
+
+export const byPair =
+  <P1 extends string, P2 extends string, O, V2 = string>(
+    p1: P1,
+    p2: P2,
+    fn: Proc<{ params: Record<P1, string> & Record<P2, V2> }, O>,
+  ) =>
+  (a: string, b: V2, signal?: AbortSignal) =>
+    fn(
+      { params: { [p1]: a, [p2]: b } as Record<P1, string> & Record<P2, V2> },
+      clientOptions(signal),
+    );
+
+export const byPairBody =
+  <P1 extends string, P2 extends string, B, O>(
+    p1: P1,
+    p2: P2,
+    fn: Proc<{ params: Record<P1, string> & Record<P2, string>; body: B }, O>,
+  ) =>
+  (a: string, b: string, body: B) =>
+    fn({ params: { [p1]: a, [p2]: b } as Record<P1, string> & Record<P2, string>, body });
 
 export const voidKey =
   <K extends string>(key: K, fn: Proc<{ params: Record<K, string> }, unknown>) =>
@@ -59,10 +99,32 @@ export const byOptQuery =
   (query = {} as Q, signal?: AbortSignal) =>
     fn({ query }, clientOptions(signal));
 
+export const byKeyQuery =
+  <PK extends string, Q extends object, O>(
+    pk: PK,
+    fn: Proc<{ params: Record<PK, string>; query: Q }, O>,
+  ) =>
+  (val: string, query = {} as Q, signal?: AbortSignal) =>
+    fn({ params: { [pk]: val } as Record<PK, string>, query }, clientOptions(signal));
+
 export const byCursor =
   <O>(fn: Proc<{ query: { cursor?: string } }, O>) =>
   (cursor?: string, signal?: AbortSignal) =>
     fn({ query: cursor === undefined ? {} : { cursor } }, clientOptions(signal));
+
+export const byKeyCursor =
+  <PK extends string, O>(
+    pk: PK,
+    fn: Proc<{ params: Record<PK, string>; query: { cursor?: string } }, O>,
+  ) =>
+  (val: string, cursor?: string, signal?: AbortSignal) =>
+    fn(
+      {
+        params: { [pk]: val } as Record<PK, string>,
+        query: cursor === undefined ? {} : { cursor },
+      },
+      clientOptions(signal),
+    );
 
 export const withUpdatedAt = <T extends object>(input: T, expectedUpdatedAt?: string) => ({
   ...input,

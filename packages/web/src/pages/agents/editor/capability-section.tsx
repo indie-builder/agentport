@@ -11,55 +11,28 @@ import { EmptyState, ErrorState } from '../../../components/states.js';
 import { buttonVariants } from '../../../components/ui/button.js';
 import { Checkbox } from '../../../components/ui/checkbox.js';
 import { api } from '../../../lib/api.js';
-import { DraftPreview } from '../draft-preview.js';
 import { type AgentDraft, mergeKnowledgeIds } from '../shared.js';
-import { EditorSection } from './identity-behavior-sections.js';
-import type { AgentCatalogs } from './use-agent-catalogs.js';
+import { type AgentCatalogs, DraftPreview } from './catalog-preview.js';
+import { EditorSection } from './form-sections.js';
 
-function ResourceLinkEmpty({
-  icon,
-  title,
-  to,
-  linkLabel,
-}: {
-  icon: ReactNode;
-  title: string;
-  to: '/servers' | '/knowledge' | '/skills' | '/plugins' | '/agents';
-  linkLabel: string;
-}) {
-  return (
-    <EmptyState
-      variant="idle"
-      scale="inline"
-      icon={<span aria-hidden="true">{icon}</span>}
-      title={title}
-      action={
-        <Link to={to} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
-          {linkLabel}
-        </Link>
-      }
-    />
-  );
-}
-
-interface ResourceGroupSpec {
-  key: string;
-  icon: ReactNode;
-  title: string;
-  summary: string;
-  subAgentNote?: string | undefined;
-  state: { isPending: boolean; isError: boolean; error: unknown; refetch: () => unknown };
-  chipsLabel: string;
-  inputLabel: string;
-  placeholder: string;
-  searchEmptyText: string;
-  options: ResourceMultiPickerOption[];
-  value: string[];
-  onValueChange: (next: string[]) => void;
-  emptyState: ReactNode;
-  beforePicker?: ReactNode;
-  afterPicker?: ReactNode;
-}
+const linkEmpty = (
+  icon: ReactNode,
+  title: string,
+  to: '/servers' | '/knowledge' | '/skills' | '/plugins' | '/agents',
+  label: string,
+) => (
+  <EmptyState
+    variant="idle"
+    scale="inline"
+    icon={<span aria-hidden="true">{icon}</span>}
+    title={title}
+    action={
+      <Link to={to} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+        {label}
+      </Link>
+    }
+  />
+);
 
 export function CapabilitySection({
   agent,
@@ -84,9 +57,7 @@ export function CapabilitySection({
   const isSubAgent = agent.parentId !== null;
 
   const setPluginSelection = (pickedIds: string[]) => {
-    const previous = new Map(
-      pluginBindingsField.value.map((binding) => [binding.pluginId, binding]),
-    );
+    const previous = new Map(pluginBindingsField.value.map((b) => [b.pluginId, b]));
     onSetBindings(
       pickedIds.map(
         (pluginId) => previous.get(pluginId) ?? { pluginId, allowHooks: false, allowMcp: false },
@@ -100,13 +71,28 @@ export function CapabilitySection({
     value: boolean,
   ) => {
     onSetBindings(
-      pluginBindingsField.value.map((binding) =>
-        binding.pluginId === pluginId ? { ...binding, [key]: value } : binding,
-      ),
+      pluginBindingsField.value.map((b) => (b.pluginId === pluginId ? { ...b, [key]: value } : b)),
     );
   };
 
-  const groups: ResourceGroupSpec[] = [
+  const groups: Array<{
+    key: string;
+    icon: ReactNode;
+    title: string;
+    summary: string;
+    subAgentNote?: string | undefined;
+    state: { isPending: boolean; isError: boolean; error: unknown; refetch: () => unknown };
+    chipsLabel: string;
+    inputLabel: string;
+    placeholder: string;
+    searchEmptyText: string;
+    options: ResourceMultiPickerOption[];
+    value: string[];
+    onValueChange: (next: string[]) => void;
+    emptyState: ReactNode;
+    beforePicker?: ReactNode;
+    afterPicker?: ReactNode;
+  }> = [
     {
       key: 'servers',
       icon: <Plug />,
@@ -130,14 +116,7 @@ export function CapabilitySection({
           ...serverIdsField.value.filter((id) => !serverOptionIds.has(id)),
           ...picked,
         ]),
-      emptyState: (
-        <ResourceLinkEmpty
-          icon={<Plug />}
-          title="尚无可绑定的连接器"
-          to="/servers"
-          linkLabel="去连接器创建"
-        />
-      ),
+      emptyState: linkEmpty(<Plug />, '尚无可绑定的连接器', '/servers', '去连接器创建'),
       beforePicker: catalogs.toolQueries.map((query, index) =>
         query.isError ? (
           <ErrorState
@@ -170,14 +149,7 @@ export function CapabilitySection({
         serverIdsField.onChange(
           mergeKnowledgeIds(serverIdsField.value, catalogs.knowledgeIds, ids),
         ),
-      emptyState: (
-        <ResourceLinkEmpty
-          icon={<LibraryBig />}
-          title="尚无可绑定的知识库"
-          to="/knowledge"
-          linkLabel="去知识库创建"
-        />
-      ),
+      emptyState: linkEmpty(<LibraryBig />, '尚无可绑定的知识库', '/knowledge', '去知识库创建'),
     },
     {
       key: 'skills',
@@ -189,22 +161,15 @@ export function CapabilitySection({
       inputLabel: '技能',
       placeholder: '搜索并选择技能…',
       searchEmptyText: '没有匹配的技能',
-      options: catalogs.skillCatalog.map((skill) => ({
-        id: skill.id,
-        label: skill.name,
-        subtitle: skill.description || undefined,
-        keywords: skill.description ? [skill.description] : undefined,
+      options: catalogs.skillCatalog.map((s) => ({
+        id: s.id,
+        label: s.name,
+        subtitle: s.description || undefined,
+        keywords: s.description ? [s.description] : undefined,
       })),
       value: skillIdsField.value,
       onValueChange: skillIdsField.onChange,
-      emptyState: (
-        <ResourceLinkEmpty
-          icon={<Sparkles />}
-          title="尚无可绑定的技能"
-          to="/skills"
-          linkLabel="去技能页创建或安装"
-        />
-      ),
+      emptyState: linkEmpty(<Sparkles />, '尚无可绑定的技能', '/skills', '去技能页创建或安装'),
     },
     {
       key: 'plugins',
@@ -228,21 +193,14 @@ export function CapabilitySection({
       })),
       value: pluginBindingsField.value.map((b) => b.pluginId),
       onValueChange: setPluginSelection,
-      emptyState: (
-        <ResourceLinkEmpty
-          icon={<Puzzle />}
-          title="尚无可绑定的插件"
-          to="/plugins"
-          linkLabel="导入插件"
-        />
-      ),
+      emptyState: linkEmpty(<Puzzle />, '尚无可绑定的插件', '/plugins', '导入插件'),
       afterPicker: (
         <>
           {pluginBindingsField.value.length > 0 ? (
             <ul className="mt-2 flex flex-col gap-1.5">
               {pluginBindingsField.value.map((binding) => {
                 const plugin = catalogs.pluginCatalog.find((item) => item.id === binding.pluginId);
-                const capabilities = catalogs.canPlugins
+                const caps = catalogs.canPlugins
                   ? catalogs.pluginCapabilities.get(binding.pluginId)
                   : undefined;
                 if (!plugin) return null;
@@ -252,7 +210,7 @@ export function CapabilitySection({
                     className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground"
                   >
                     <span className="font-medium text-fg">{plugin.name}</span>
-                    {capabilities?.hasHooks ? (
+                    {caps?.hasHooks ? (
                       <span className="flex items-center gap-1.5">
                         <Checkbox
                           id={`plugin-${binding.pluginId}-hooks`}
@@ -265,7 +223,7 @@ export function CapabilitySection({
                         <label htmlFor={`plugin-${binding.pluginId}-hooks`}>允许 hooks</label>
                       </span>
                     ) : null}
-                    {capabilities && capabilities.mcpServers.length > 0 ? (
+                    {caps && caps.mcpServers.length > 0 ? (
                       <span className="flex items-center gap-1.5">
                         <Checkbox
                           id={`plugin-${binding.pluginId}-mcp`}
@@ -314,12 +272,7 @@ export function CapabilitySection({
       onValueChange: subAgentIdsField.onChange,
       emptyState:
         catalogs.agents.data?.length === 0 ? (
-          <ResourceLinkEmpty
-            icon={<Bot />}
-            title="尚无可委派的专家"
-            to="/agents"
-            linkLabel="新建专家"
-          />
+          linkEmpty(<Bot />, '尚无可委派的专家', '/agents', '新建专家')
         ) : (
           <EmptyState
             variant="idle"

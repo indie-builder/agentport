@@ -1,18 +1,52 @@
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
-import { createMenuController } from '@ui-sdk/react/menu';
-import { Plus } from 'lucide-react';
+import { createMenuController, type MenuController } from '@ui-sdk/react/menu';
+import {
+  CirclePause,
+  CirclePlay,
+  EllipsisVertical,
+  KeyRound,
+  Pencil,
+  Plus,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { DataTable } from '../../components/data-table.js';
+import type { DataColumn } from '../../components/data-table.js';
 import { FilterSelect } from '../../components/filter-select.js';
-import { ListStateBoundary } from '../../components/list-scaffold.js';
-import { Page, PageBody, PageHeader, PageToolbar, PageTopbar } from '../../components/page.js';
+import {
+  ActionConfirm,
+  EntityCard,
+  DataView as ListDataView,
+  MappedStatusBadge,
+  useActionConfirm,
+} from '../../components/list-scaffold.js';
+import {
+  Page,
+  PageBody,
+  PageHeader,
+  PageSection,
+  PageToolbar,
+  PageTopbar,
+} from '../../components/page.js';
 import { SearchInput } from '../../components/search-input.js';
-import { ActiveFilterChips, type EmptyFilterChip } from '../../components/states.js';
+import { ActiveFilterChips } from '../../components/states.js';
+import { StatusBadge } from '../../components/status-badge.js';
+import { Avatar, AvatarFallback } from '../../components/ui/avatar.js';
 import { Button } from '../../components/ui/button.js';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '../../components/ui/dropdown-menu.js';
 import { ViewToggle } from '../../components/view-toggle.js';
 import { can } from '../../lib/access.js';
 import type { Account } from '../../lib/api.js';
+import { cn } from '../../lib/cn.js';
+import { formatDateTime, formatRelative } from '../../lib/format.js';
 import {
   meQuery,
   useAccounts,
@@ -20,19 +54,20 @@ import {
   useRoleMatrix,
   useSetAccountStatus,
 } from '../../lib/queries.js';
+import { buildFilterChips, patchSearch } from '../../lib/search.js';
+import { col } from '../../lib/table-columns.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
 import { useDebouncedValue } from '../../lib/use-debounced-value.js';
+import { AccountInspectorSheet } from './account-inspector-sheet.js';
 import {
   ACCOUNT_STATUS_MAP,
-  AccountConfirmDialogs,
-  AccountRowDropdown,
   type AccountStatusFilter,
+  accountInitial,
+  CreateAccountDialog,
   type InspectorTab,
+  RoleBadges,
   type RoleDirectory,
-} from './account-dialogs.js';
-import { AccountInspectorSheet } from './account-inspector-sheet.js';
-import { AccountCardsGrid, buildAccountColumns } from './account-views.js';
-import { CreateAccountDialog } from './create-account-dialog.js';
+} from './dialogs.js';
 
 const PAGE_SIZE = 50;
 const statusFilterOptions: ReadonlyArray<{ value: AccountStatusFilter; label: string }> = [
@@ -40,6 +75,61 @@ const statusFilterOptions: ReadonlyArray<{ value: AccountStatusFilter; label: st
   { value: 'active', label: '启用' },
   { value: 'disabled', label: '停用' },
 ];
+
+function AccountRowActions({
+  account,
+  canManage,
+  canManageRoles,
+  menu,
+  onMenuTrigger,
+  className,
+  onInspect,
+}: {
+  account: Account;
+  canManage: boolean;
+  canManageRoles: boolean;
+  menu: MenuController<Account>;
+  onMenuTrigger: (trigger: HTMLElement) => void;
+  className?: string | undefined;
+  onInspect: (account: Account, trigger: HTMLElement) => void;
+}) {
+  return (
+    <div className={cn('flex items-center gap-1', className)}>
+      <Button
+        variant="ghost"
+        size="sm"
+        aria-label={`查看 ${account.name} 详情`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onInspect(account, e.currentTarget);
+        }}
+      >
+        详情
+      </Button>
+      {canManage || canManageRoles ? (
+        <DropdownMenuTrigger
+          controller={menu}
+          payload={account}
+          render={
+            <Button
+              variant="ghost"
+              size="icon-sm"
+              aria-label={`操作 ${account.name}`}
+              onFocus={(e) => onMenuTrigger(e.currentTarget)}
+              onPointerDown={(e) => onMenuTrigger(e.currentTarget)}
+              onClick={(e) => {
+                e.stopPropagation();
+                onMenuTrigger(e.currentTarget);
+              }}
+            >
+              <EllipsisVertical aria-hidden="true" />
+            </Button>
+          }
+        />
+      ) : null}
+    </div>
+  );
+}
 
 export function AccountsPage() {
   const me = useQuery(meQuery);
@@ -78,25 +168,34 @@ export function AccountsPage() {
     snapshot: Account;
     initialTab: InspectorTab;
   } | null>(null);
-  const [deleting, setDeleting] = useState<Account | null>(null);
-  const [statusTarget, setStatusTarget] = useState<Account | null>(null);
-  const [confirmError, setConfirmError] = useState<string | null>(null);
-  const closeInspectedAfterDeleteRef = useRef<string | null>(null);
   const remove = useDeleteAccount();
   const setStatus = useSetAccountStatus();
   const [rowMenu] = useState(() => createMenuController<Account>());
   const createTriggerRef = useRef<HTMLButtonElement | null>(null);
   const menuTriggerRef = useRef<HTMLElement | null>(null);
   const inspectorTriggerRef = useRef<HTMLElement | null>(null);
-  const confirmTriggerRef = useRef<HTMLElement | null>(null);
+
+  const disableConfirm = useActionConfirm<Account>(async (acc) => {
+    await setStatus.mutateAsync({ businessId: acc.businessId, status: 'disabled' });
+    toastSuccess(`已停用 ${acc.name}`);
+  });
+  const deleteConfirm = useActionConfirm<Account>(async (acc) => {
+    await remove.mutateAsync(acc.businessId);
+    toastSuccess('已删除登录认证，业务授权仍保留');
+    if (inspected?.businessId === acc.businessId) setInspected(null);
+  });
 
   const total = accounts.data?.total ?? 0;
   const items = accounts.data?.items ?? [];
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   const updateSearch = useCallback(
-    (patch: Partial<typeof search>) =>
-      void navigate({ to: '/accounts', search: (cur) => ({ ...cur, ...patch }), replace: true }),
+    (patch: Parameters<typeof patchSearch<typeof search>>[1]) =>
+      void navigate({
+        to: '/accounts',
+        search: (cur) => patchSearch(cur, patch),
+        replace: true,
+      }),
     [navigate],
   );
 
@@ -121,38 +220,26 @@ export function AccountsPage() {
   const hasFilter = Boolean(settled) || statusFilter !== 'all' || roleFilter !== 'all';
   const clearFilters = () =>
     updateSearch({ q: undefined, status: undefined, role: undefined, page: 1 });
-  const activeFilters: EmptyFilterChip[] = [
-    ...(trimmedQuery
-      ? [
-          {
-            key: 'q',
-            label: '关键词',
-            value: trimmedQuery,
-            onRemove: () => updateSearch({ q: undefined, page: 1 }),
-          },
-        ]
-      : []),
-    ...(statusFilter !== 'all'
-      ? [
-          {
-            key: 'status',
-            label: '状态',
-            value: ACCOUNT_STATUS_MAP[statusFilter].label,
-            onRemove: () => updateSearch({ status: undefined, page: 1 }),
-          },
-        ]
-      : []),
-    ...(roleFilter !== 'all'
-      ? [
-          {
-            key: 'role',
-            label: '角色',
-            value: roleNameMap.get(roleFilter) ?? roleFilter,
-            onRemove: () => updateSearch({ role: undefined, page: 1 }),
-          },
-        ]
-      : []),
-  ];
+  const activeFilters = buildFilterChips([
+    Boolean(trimmedQuery) && {
+      key: 'q',
+      label: '关键词',
+      value: trimmedQuery,
+      onRemove: () => updateSearch({ q: undefined, page: 1 }),
+    },
+    statusFilter !== 'all' && {
+      key: 'status',
+      label: '状态',
+      value: ACCOUNT_STATUS_MAP[statusFilter].label,
+      onRemove: () => updateSearch({ status: undefined, page: 1 }),
+    },
+    roleFilter !== 'all' && {
+      key: 'role',
+      label: '角色',
+      value: roleNameMap.get(roleFilter) ?? roleFilter,
+      onRemove: () => updateSearch({ role: undefined, page: 1 }),
+    },
+  ]);
 
   const isStageEmpty = Boolean(accounts.data) && !searchPending && items.length === 0 && !hasFilter;
   const isFilteredEmpty =
@@ -167,10 +254,9 @@ export function AccountsPage() {
   );
 
   const toggleStatus = useCallback(
-    (account: Account, trigger?: HTMLElement | null) => {
+    (account: Account) => {
       if (account.status === 'active') {
-        confirmTriggerRef.current = trigger ?? menuTriggerRef.current;
-        setStatusTarget(account);
+        disableConfirm.ask(account);
         return;
       }
       setStatus.mutate(
@@ -178,39 +264,82 @@ export function AccountsPage() {
         { onSuccess: () => toastSuccess(`已启用 ${account.name}`), onError: toastError },
       );
     },
-    [setStatus],
+    [disableConfirm, setStatus],
   );
-
-  const requestDelete = useCallback((account: Account, trigger?: HTMLElement | null) => {
-    confirmTriggerRef.current = trigger ?? menuTriggerRef.current;
-    setDeleting(account);
-  }, []);
 
   const liveInspectedAccount = inspected
     ? (items.find((i) => i.businessId === inspected.businessId) ?? inspected.snapshot)
     : null;
 
-  const columns = useMemo(
-    () =>
-      buildAccountColumns({
-        selfBusinessId,
-        canManage,
-        canManageRoles,
-        rowMenu,
-        onInspect: (acc, el) => openInspector(acc, 'profile', el),
-        onMenuTrigger: (el) => {
-          menuTriggerRef.current = el;
-        },
+  const columns = useMemo<DataColumn<Account>[]>(
+    () => [
+      {
+        id: 'account',
+        header: '账户',
+        locked: true,
+        width: 'minmax(164px,1.5fr)',
+        sortValue: (row) => row.name,
+        cell: (row) => (
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Avatar aria-hidden="true" className="size-7 shrink-0">
+              <AvatarFallback>{accountInitial(row.name, row.username)}</AvatarFallback>
+            </Avatar>
+            <div className="flex min-w-0 flex-col">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <span
+                  className="min-w-0 [overflow-wrap:anywhere] font-medium text-fg"
+                  title={row.name}
+                >
+                  {row.name}
+                </span>
+                {selfBusinessId === row.businessId ? (
+                  <StatusBadge tone="brand" className="shrink-0">
+                    当前账户
+                  </StatusBadge>
+                ) : null}
+              </div>
+              <span
+                className="min-w-0 [overflow-wrap:anywhere] font-mono text-xs text-muted-foreground"
+                title={`@${row.username}`}
+              >
+                @{row.username}
+              </span>
+            </div>
+          </div>
+        ),
+      },
+      col.mono('businessId', '业务 ID', (row) => row.businessId, {
+        hiddenByDefault: true,
+        width: 'minmax(120px,1fr)',
       }),
+      {
+        id: 'roles',
+        header: '角色',
+        width: 'minmax(112px,1fr)',
+        sortValue: (row) => row.roles.map((r) => r.name).join('、') || null,
+        cell: (row) => <RoleBadges roles={row.roles} limit={2} inTable />,
+      },
+      col.status('status', '状态', (row) => row.status, ACCOUNT_STATUS_MAP, { width: '72px' }),
+      col.date('createdAt', '创建时间', (row) => row.createdAt, { mode: 'date', width: '100px' }),
+      col.actions(
+        (row) => (
+          <AccountRowActions
+            account={row}
+            canManage={canManage}
+            canManageRoles={canManageRoles}
+            menu={rowMenu}
+            onMenuTrigger={(el) => {
+              menuTriggerRef.current = el;
+            }}
+            className="justify-end"
+            onInspect={(acc, el) => openInspector(acc, 'profile', el)}
+          />
+        ),
+        { width: '96px' },
+      ),
+    ],
     [canManage, canManageRoles, openInspector, rowMenu, selfBusinessId],
   );
-
-  const confirmFinalFocus = () =>
-    confirmTriggerRef.current?.isConnected
-      ? confirmTriggerRef.current
-      : inspectorTriggerRef.current?.isConnected
-        ? inspectorTriggerRef.current
-        : null;
 
   return (
     <Page>
@@ -271,55 +400,92 @@ export function AccountsPage() {
       </PageTopbar>
 
       <PageBody>
-        <ListStateBoundary
-          isLoading={accounts.isPending}
-          error={accounts.error}
-          onRetry={() => void accounts.refetch()}
-          loadingRows={4}
-          loadingLayout={view === 'cards' ? 'cards' : 'rows'}
-          isEmpty={isStageEmpty || isFilteredEmpty}
-          isFiltered={isFilteredEmpty}
-          activeFilters={activeFilters}
-          onClearFilters={clearFilters}
-          filteredEmpty={{ title: '没有匹配的账户' }}
-          empty={{
-            scale: 'page',
-            specimen: 'accounts',
-            title: '创建工作区账户',
-            description: '添加成员并分配角色，按权限控制对专家与资源的访问。',
-            action: canManage ? (
-              <Button ref={createTriggerRef} onClick={() => setCreating(true)}>
-                <Plus data-icon="inline-start" aria-hidden="true" /> 新建账户
-              </Button>
-            ) : undefined,
-          }}
-        >
-          {view === 'table' ? (
-            <DataTable
-              rows={items}
-              columns={columns}
-              rowKey={(a) => a.businessId}
-              rowLabel={(a) => a.name}
-              label="账户列表"
-              storageKey="pace.accounts.columns"
-              hideRowCount
-              onRowClick={(a, el) => openInspector(a, 'profile', el)}
-            />
-          ) : (
-            <AccountCardsGrid
-              items={items}
-              selfBusinessId={selfBusinessId}
-              canManage={canManage}
-              canManageRoles={canManageRoles}
-              rowMenu={rowMenu}
-              onInspect={(acc, el) => openInspector(acc, 'profile', el)}
-              onMenuTrigger={(el) => {
-                menuTriggerRef.current = el;
-              }}
-            />
-          )}
+        <PageSection divided={false}>
+          <ListDataView
+            view={view}
+            items={items}
+            itemKey={(a) => a.businessId}
+            label="账户列表"
+            isLoading={accounts.isPending}
+            error={accounts.error}
+            onRetry={() => void accounts.refetch()}
+            loadingRows={4}
+            isEmpty={isStageEmpty || isFilteredEmpty}
+            isFiltered={isFilteredEmpty}
+            activeFilters={activeFilters}
+            onClearFilters={clearFilters}
+            filteredEmpty={{ title: '没有匹配的账户' }}
+            empty={{
+              scale: 'page',
+              specimen: 'accounts',
+              title: '创建工作区账户',
+              description: '添加成员并分配角色，按权限控制对专家与资源的访问。',
+              action: canManage ? (
+                <Button ref={createTriggerRef} onClick={() => setCreating(true)}>
+                  <Plus data-icon="inline-start" aria-hidden="true" /> 新建账户
+                </Button>
+              ) : undefined,
+            }}
+            columns={columns}
+            rowLabel={(a) => a.name}
+            storageKey="pace.accounts.columns"
+            hideRowCount
+            onRowClick={(a, el) => openInspector(a, 'profile', el)}
+            gridClassName="grid-cols-[repeat(auto-fill,minmax(min(100%,280px),1fr))]"
+            renderCard={(account) => (
+              <EntityCard
+                hover="shadow"
+                title={
+                  <span className="inline-flex min-w-0 items-center gap-2">
+                    <Avatar aria-hidden="true" className="size-7 shrink-0">
+                      <AvatarFallback>
+                        {accountInitial(account.name, account.username)}
+                      </AvatarFallback>
+                    </Avatar>
+                    <span className="truncate">{account.name}</span>
+                    {selfBusinessId === account.businessId ? (
+                      <StatusBadge tone="brand" className="shrink-0">
+                        当前账户
+                      </StatusBadge>
+                    ) : null}
+                  </span>
+                }
+                titleAttr={account.name}
+                subtitle={`@${account.username}`}
+                badge={<MappedStatusBadge value={account.status} map={ACCOUNT_STATUS_MAP} />}
+                footer={
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <span
+                      className="min-w-0 truncate font-mono text-xs text-muted-foreground"
+                      title={account.businessId}
+                    >
+                      {account.businessId}
+                    </span>
+                    <AccountRowActions
+                      account={account}
+                      canManage={canManage}
+                      canManageRoles={canManageRoles}
+                      menu={rowMenu}
+                      onMenuTrigger={(el) => {
+                        menuTriggerRef.current = el;
+                      }}
+                      onInspect={(acc, el) => openInspector(acc, 'profile', el)}
+                    />
+                  </div>
+                }
+              >
+                <RoleBadges roles={account.roles} limit={3} />
+                <span
+                  className="text-xs text-muted-foreground"
+                  title={formatDateTime(account.createdAt)}
+                >
+                  创建于 {formatRelative(account.createdAt)}
+                </span>
+              </EntityCard>
+            )}
+          />
           {pages > 1 ? (
-            <div className="flex items-center justify-end gap-2 text-sm">
+            <div className="flex items-center justify-end gap-2 pt-3 text-sm">
               <Button
                 variant="outline"
                 size="sm"
@@ -341,7 +507,7 @@ export function AccountsPage() {
               </Button>
             </div>
           ) : null}
-        </ListStateBoundary>
+        </PageSection>
       </PageBody>
 
       {creating ? (
@@ -366,42 +532,78 @@ export function AccountsPage() {
           finalFocus={() =>
             inspectorTriggerRef.current?.isConnected ? inspectorTriggerRef.current : null
           }
-          onRequestToggleStatus={toggleStatus}
-          onRequestDelete={requestDelete}
+          onRequestToggleStatus={(acc) => toggleStatus(acc)}
+          onRequestDelete={(acc) => deleteConfirm.ask(acc)}
           onClosed={() => setInspected(null)}
         />
       ) : null}
-      <AccountConfirmDialogs
-        statusTarget={statusTarget}
-        deleting={deleting}
-        confirmError={confirmError}
-        setConfirmError={setConfirmError}
-        finalFocus={confirmFinalFocus}
-        onCloseStatus={() => setStatusTarget(null)}
-        onConfirmDisable={async (acc) => {
-          await setStatus.mutateAsync({ businessId: acc.businessId, status: 'disabled' });
-          toastSuccess(`已停用 ${acc.name}`);
-        }}
-        onCloseDelete={() => {
-          const deletedId = closeInspectedAfterDeleteRef.current;
-          closeInspectedAfterDeleteRef.current = null;
-          if (deletedId !== null && inspected?.businessId === deletedId) setInspected(null);
-          setDeleting(null);
-        }}
-        onConfirmDelete={async (acc) => {
-          await remove.mutateAsync(acc.businessId);
-          toastSuccess('已删除登录认证，业务授权仍保留');
-          closeInspectedAfterDeleteRef.current = acc.businessId;
-        }}
+      <ActionConfirm
+        state={disableConfirm}
+        title={(acc) => `停用账户「${acc.name}」`}
+        description="停用会立即撤销全部会话；业务数据、角色与授权保留。重新启用后需要重新登录。"
+        confirmLabel="停用"
       />
-      <AccountRowDropdown
-        controller={rowMenu}
-        canManage={canManage}
-        canManageRoles={canManageRoles}
-        onInspect={(acc, tab) => openInspector(acc, tab, menuTriggerRef.current)}
-        onToggleStatus={(acc) => toggleStatus(acc, menuTriggerRef.current)}
-        onDelete={(acc) => requestDelete(acc, menuTriggerRef.current)}
+      <ActionConfirm
+        state={deleteConfirm}
+        title={(acc) => `删除「${acc.name}」的登录认证`}
+        description="只删除登录资料，业务内容、角色、专家归属与个人记忆都会保留；之后可用同一业务 ID 恢复原身份和授权。"
       />
+      <DropdownMenu controller={rowMenu}>
+        <DropdownMenuContent align="end" sideOffset={4} className="w-40">
+          {(state) => {
+            const account = state.payload as Account | undefined;
+            if (!account) return null;
+            return (
+              <>
+                <DropdownMenuGroup>
+                  {canManage ? (
+                    <DropdownMenuItem
+                      onSelect={() => openInspector(account, 'profile', menuTriggerRef.current)}
+                    >
+                      <Pencil aria-hidden="true" /> 编辑资料
+                    </DropdownMenuItem>
+                  ) : null}
+                  {canManageRoles ? (
+                    <DropdownMenuItem
+                      onSelect={() => openInspector(account, 'roles', menuTriggerRef.current)}
+                    >
+                      <ShieldCheck aria-hidden="true" /> 分配角色
+                    </DropdownMenuItem>
+                  ) : null}
+                  {canManage ? (
+                    <>
+                      <DropdownMenuItem
+                        onSelect={() => openInspector(account, 'security', menuTriggerRef.current)}
+                      >
+                        <KeyRound aria-hidden="true" /> 重置密码
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => toggleStatus(account)}>
+                        {account.status === 'active' ? (
+                          <CirclePause aria-hidden="true" />
+                        ) : (
+                          <CirclePlay aria-hidden="true" />
+                        )}
+                        {account.status === 'active' ? '停用' : '启用'}
+                      </DropdownMenuItem>
+                    </>
+                  ) : null}
+                </DropdownMenuGroup>
+                {canManage ? (
+                  <>
+                    <DropdownMenuSeparator />
+                    <DropdownMenuItem
+                      variant="destructive"
+                      onSelect={() => deleteConfirm.ask(account)}
+                    >
+                      <Trash2 aria-hidden="true" /> 删除认证
+                    </DropdownMenuItem>
+                  </>
+                ) : null}
+              </>
+            );
+          }}
+        </DropdownMenuContent>
+      </DropdownMenu>
     </Page>
   );
 }

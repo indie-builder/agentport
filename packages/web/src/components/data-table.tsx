@@ -70,8 +70,8 @@ const dataTableRows = definePrimitive({
   name: 'data-table-rows',
   agent: { shown: () => false },
   state: () => ({ focused: null as string | null }),
-  api: (context) => {
-    const roving = createRovingFocus(context, {
+  api: (ctx) => {
+    const roving = createRovingFocus(ctx, {
       slot: 'row-trigger',
       key: 'focused',
       orientation: () => 'vertical',
@@ -86,11 +86,11 @@ const dataTableRows = definePrimitive({
     'row-trigger': slot<{ value: string; index: number }>({
       props: { value: 'string', index: 'number' },
       selects: selects({ focused: ({ key }) => [key, null] }),
-      attrs: (state, part) => ({ type: 'button', tabindex: part.api.roving.tabIndex(state, part) }),
-      on: { keydown: (event, { el, api }) => el && api.roving.keydown(event, el) },
-      bind: (el, part) => {
-        const u1 = part.api.roving.bind(el, part);
-        const u2 = part.api.recovery.bind(el, part);
+      attrs: (s, p) => ({ type: 'button', tabindex: p.api.roving.tabIndex(s, p) }),
+      on: { keydown: (e, { el, api }) => el && api.roving.keydown(e, el) },
+      bind: (el, p) => {
+        const u1 = p.api.roving.bind(el, p);
+        const u2 = p.api.recovery.bind(el, p);
         return () => {
           u1();
           u2();
@@ -111,26 +111,31 @@ function readPrefs(
   columns: { id: string; locked?: boolean; hiddenByDefault?: boolean }[],
 ): { visibility: ColumnVisibilityState; order: ColumnOrderState } {
   const locked = new Set(columns.filter((c) => c.locked).map((c) => c.id));
-  let hidden = columns.filter((c) => c.hiddenByDefault && !c.locked).map((c) => c.id);
-  let order = columns.map((c) => c.id);
   const parsed = storageKey ? readJsonStorage<unknown>(storageKey, null) : null;
-  if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-    const p = parsed as { hidden?: unknown; order?: unknown };
-    if (Array.isArray(p.hidden)) hidden = asIds(p.hidden);
-    if (Array.isArray(p.order)) order = asIds(p.order);
-  }
+  const p =
+    parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as { hidden?: unknown; order?: unknown })
+      : null;
+  const hidden = Array.isArray(p?.hidden)
+    ? asIds(p.hidden)
+    : columns.filter((c) => c.hiddenByDefault && !c.locked).map((c) => c.id);
+  const order = Array.isArray(p?.order) ? asIds(p.order) : columns.map((c) => c.id);
   return {
     visibility: Object.fromEntries(hidden.filter((id) => !locked.has(id)).map((id) => [id, false])),
     order,
   };
 }
 
-function compareValues(av: string | number | null, bv: string | number | null): number {
-  if (av === null || bv === null) return av === bv ? 0 : av === null ? 1 : -1;
-  return typeof av === 'number' && typeof bv === 'number'
-    ? av - bv
-    : String(av).localeCompare(String(bv));
-}
+const compareValues = (a: string | number | null, b: string | number | null) =>
+  a === null || b === null
+    ? a === b
+      ? 0
+      : a === null
+        ? 1
+        : -1
+    : typeof a === 'number' && typeof b === 'number'
+      ? a - b
+      : String(a).localeCompare(String(b));
 
 const SORT_ICON = {
   asc: <ArrowUp className="size-3" aria-hidden="true" />,
@@ -155,95 +160,13 @@ function onRowSurfaceClick(e: MouseEvent<HTMLTableRowElement>) {
   e.currentTarget.querySelector<HTMLButtonElement>('button[data-row]')?.click();
 }
 
-function ColumnPicker({
-  orderedColumns,
-  hidden,
-  onToggle,
-  onOrder,
-}: {
-  orderedColumns: { id: string; header: string; locked?: boolean }[];
-  hidden: Set<string>;
-  onToggle: (id: string) => void;
-  onOrder: (order: string[]) => void;
-}) {
-  const unlocked = orderedColumns.filter((c) => !c.locked);
-  const byId = new Map(unlocked.map((c) => [c.id, c]));
-  const applyOrder = (next: string[]) => {
-    let i = 0;
-    onOrder(orderedColumns.map((c) => (c.locked ? c.id : (next[i++] ?? c.id))));
-  };
-  const move = (from: number, to: number) => {
-    const ids = unlocked.map((c) => c.id);
-    if (from < 0 || to < 0 || from >= ids.length || to >= ids.length) return;
-    ids.splice(to, 0, ...ids.splice(from, 1));
-    applyOrder(ids);
-  };
-  return (
-    <SortableList
-      value={unlocked.map((c) => c.id)}
-      labels={Object.fromEntries(unlocked.map((c) => [c.id, c.header]))}
-      onValueChange={applyOrder}
-      aria-label="列顺序"
-      variant="bare"
-      className="m-0 min-w-0"
-    >
-      {({ order }) =>
-        order.map((id) => {
-          const col = byId.get(id);
-          if (!col) return null;
-          const idx = unlocked.indexOf(col);
-          return (
-            <SortableListItem
-              key={id}
-              value={id}
-              density="compact"
-              moving="dim"
-              className="flex items-center"
-            >
-              <SortableListHandle
-                value={id}
-                aria-label={`拖动调整「${col.header}」顺序`}
-                className={buttonVariants({
-                  variant: 'ghost',
-                  size: 'icon-sm',
-                  className: HANDLE_CLS,
-                })}
-              >
-                <GripVertical aria-hidden="true" />
-              </SortableListHandle>
-              <label className={PICKER_LABEL_CLS}>
-                <Checkbox checked={!hidden.has(id)} onCheckedChange={() => onToggle(id)} />
-                {col.header}
-              </label>
-              {[
-                { label: `上移「${col.header}」`, Icon: ArrowUp, to: idx - 1, ok: idx > 0 },
-                {
-                  label: `下移「${col.header}」`,
-                  Icon: ArrowDown,
-                  to: idx + 1,
-                  ok: idx < unlocked.length - 1,
-                },
-              ].map(({ label, Icon, to, ok }) => (
-                <Button
-                  key={label}
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={label}
-                  data-reorder-control=""
-                  disabled={!ok}
-                  {...(ok ? { onClick: () => move(idx, to) } : {})}
-                >
-                  <Icon aria-hidden="true" />
-                </Button>
-              ))}
-            </SortableListItem>
-          );
-        })
-      }
-    </SortableList>
-  );
-}
+const fullSpanRow = (key: string, colSpan: number, content: ReactNode, className = 'block p-0') => (
+  <TableRow key={key} role="row" hover="none" className="block">
+    <TableCell role="cell" colSpan={colSpan} className={className}>
+      {content}
+    </TableCell>
+  </TableRow>
+);
 
 export function DataTable<T extends RowData>({
   rows,
@@ -327,7 +250,7 @@ export function DataTable<T extends RowData>({
   useEffect(() => {
     if (!storageKey) return;
     const hidden = Object.entries(prefs.visibility)
-      .filter(([, visible]) => !visible)
+      .filter(([, v]) => !v)
       .map(([id]) => id);
     writeStorage(storageKey, JSON.stringify({ hidden, order: prefs.order }));
   }, [storageKey, prefs]);
@@ -352,10 +275,89 @@ export function DataTable<T extends RowData>({
     ) +
     visible.length * 12 +
     76;
+  const triggerCls = buttonVariants({ variant: 'ghost', size: 'icon-sm' });
+  const handleCls = buttonVariants({ variant: 'ghost', size: 'icon-sm', className: HANDLE_CLS });
+  const colSpan = visible.length + 1;
+
+  const renderColumnPicker = () => {
+    const unlocked = orderedColumns.filter((c) => !c.locked);
+    const byId = new Map(unlocked.map((c) => [c.id, c]));
+    const applyOrder = (next: string[]) => {
+      let i = 0;
+      table.setColumnOrder(orderedColumns.map((c) => (c.locked ? c.id : (next[i++] ?? c.id))));
+    };
+    const move = (from: number, to: number) => {
+      const ids = unlocked.map((c) => c.id);
+      if (from < 0 || to < 0 || from >= ids.length || to >= ids.length) return;
+      ids.splice(to, 0, ...ids.splice(from, 1));
+      applyOrder(ids);
+    };
+    return (
+      <SortableList
+        value={unlocked.map((c) => c.id)}
+        labels={Object.fromEntries(unlocked.map((c) => [c.id, c.header]))}
+        onValueChange={applyOrder}
+        aria-label="列顺序"
+        variant="bare"
+        className="m-0 min-w-0"
+      >
+        {({ order }) =>
+          order.map((id) => {
+            const col = byId.get(id);
+            if (!col) return null;
+            const idx = unlocked.indexOf(col);
+            return (
+              <SortableListItem
+                key={id}
+                value={id}
+                density="compact"
+                moving="dim"
+                className="flex items-center"
+              >
+                <SortableListHandle
+                  value={id}
+                  aria-label={`拖动调整「${col.header}」顺序`}
+                  className={handleCls}
+                >
+                  <GripVertical aria-hidden="true" />
+                </SortableListHandle>
+                <label className={PICKER_LABEL_CLS}>
+                  <Checkbox
+                    checked={!hiddenSet.has(id)}
+                    onCheckedChange={() => table.getColumn(id)?.toggleVisibility()}
+                  />
+                  {col.header}
+                </label>
+                {(
+                  [
+                    [`上移「${col.header}」`, ArrowUp, idx - 1, idx > 0],
+                    [`下移「${col.header}」`, ArrowDown, idx + 1, idx < unlocked.length - 1],
+                  ] as const
+                ).map(([btnLabel, Icon, to, ok]) => (
+                  <Button
+                    key={btnLabel}
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={btnLabel}
+                    data-reorder-control=""
+                    disabled={!ok}
+                    {...(ok ? { onClick: () => move(idx, to) } : {})}
+                  >
+                    <Icon aria-hidden="true" />
+                  </Button>
+                ))}
+              </SortableListItem>
+            );
+          })
+        }
+      </SortableList>
+    );
+  };
 
   return (
     <div className={cn('flex min-w-0 max-w-full flex-col', className)}>
-      {hideRowCount ? null : (
+      {!hideRowCount && (
         <div className="pb-2 text-xs text-muted-foreground">
           {loading ? '加载中…' : rows.length > 0 ? `${rows.length} 行` : null}
         </div>
@@ -449,12 +451,7 @@ export function DataTable<T extends RowData>({
                   padding="sm"
                   className="w-64"
                 >
-                  <ColumnPicker
-                    orderedColumns={orderedColumns}
-                    hidden={hiddenSet}
-                    onToggle={(id) => table.getColumn(id)?.toggleVisibility()}
-                    onOrder={(order) => table.setColumnOrder(order)}
-                  />
+                  {renderColumnPicker()}
                 </PopoverContent>
               </Popover>
             </TableHead>
@@ -462,137 +459,130 @@ export function DataTable<T extends RowData>({
         </TableHeader>
         <DataTableRows>
           <TableBody role="rowgroup" className="block">
-            {loading && rows.length === 0 ? (
-              Array.from({ length: 5 }, (_, i) => `skeleton-${i}`).map((key) => (
-                <TableRow key={key} role="row" hover="none" className="block">
-                  <TableCell role="cell" colSpan={visible.length + 1} className="block p-0">
-                    <Skeleton className="h-14" />
-                  </TableCell>
-                </TableRow>
-              ))
-            ) : rows.length === 0 ? (
-              <TableRow role="row" hover="none" className="block">
-                <TableCell
-                  role="cell"
-                  colSpan={visible.length + 1}
-                  className="block p-0 whitespace-normal"
-                >
-                  {empty === undefined || typeof empty === 'string' ? (
-                    <EmptyState variant="idle" scale="inline" title={empty ?? '暂无数据'} />
-                  ) : (
-                    empty
-                  )}
-                </TableCell>
-              </TableRow>
-            ) : (
-              table.getRowModel().rows.map((row, rowIndex) => {
-                const key = row.id;
-                const expandedContent = renderExpanded?.(row.original) ?? null;
-                const isOpen = expanded === key && expandedContent !== null;
-                const interactive =
-                  (rowInteractive?.(row.original) ?? true) &&
-                  (expandedContent !== null || Boolean(onRowClick));
-                const panelId = `${tableId}-row-panel-${key}`;
-                return (
-                  <Fragment key={key}>
-                    <TableRow
-                      role="row"
-                      variant="grid"
-                      active={isOpen}
-                      onClick={interactive ? onRowSurfaceClick : undefined}
-                      className={cn(
-                        'grid min-h-14 w-full grid-cols-(--table-cols) items-start text-left',
-                        interactive ? 'cursor-pointer' : 'cursor-default',
-                      )}
-                      style={{ '--table-cols': gridCols } as CSSProperties}
-                    >
-                      {row.getVisibleCells().map((cell, index) => {
-                        const source = sourceById.get(cell.column.id);
-                        return (
-                          <TableCell
-                            key={cell.id}
-                            role="cell"
-                            className={cn(
-                              CELL_CLS,
-                              source?.numeric &&
-                                'text-right font-mono tabular-nums text-muted-foreground',
-                              source?.align === 'end' && 'text-right',
-                            )}
-                          >
-                            <div
-                              className={cn(
-                                index === 0 && interactive && 'flex items-center gap-1',
-                              )}
-                            >
-                              {index === 0 && interactive && (
-                                <DataTableRowTrigger
-                                  value={key}
-                                  index={rowIndex}
-                                  data-row=""
-                                  data-variant="ghost"
-                                  data-size="icon-sm"
-                                  className={buttonVariants({ variant: 'ghost', size: 'icon-sm' })}
-                                  aria-label={`${expandedContent !== null ? (isOpen ? '收起' : '展开') : '打开'} ${rowLabel?.(row.original) ?? key}`}
-                                  aria-expanded={expandedContent !== null ? isOpen : undefined}
-                                  aria-controls={expandedContent !== null ? panelId : undefined}
-                                  onClick={(event) => {
-                                    if (expandedContent !== null) setExpanded(isOpen ? null : key);
-                                    onRowClick?.(row.original, event.currentTarget);
-                                  }}
-                                >
-                                  {expandedContent !== null ? (
-                                    isOpen ? (
-                                      <ChevronDown aria-hidden="true" />
-                                    ) : (
-                                      <ChevronRight aria-hidden="true" />
-                                    )
-                                  ) : (
-                                    <ArrowUpRight aria-hidden="true" />
-                                  )}
-                                </DataTableRowTrigger>
-                              )}
-                              <div className="min-w-0">
-                                {source?.cell
-                                  ? source.cell(row.original)
-                                  : String(
-                                      (row.original as Record<string, unknown>)[cell.column.id] ??
-                                        '',
-                                    )}
-                              </div>
-                            </div>
-                          </TableCell>
-                        );
-                      })}
-                      <TableCell role="cell" className="min-w-0 p-0" />
-                    </TableRow>
-                    {expandedContent !== null && (
-                      <TableRow
-                        role="row"
-                        hover="none"
-                        bordered={isOpen}
-                        aria-hidden={isOpen ? undefined : true}
-                        className="block"
-                      >
-                        <TableCell
-                          id={panelId}
-                          role="cell"
-                          colSpan={visible.length + 1}
-                          className="block p-0 whitespace-normal"
+            {loading && rows.length === 0
+              ? Array.from({ length: 5 }, (_, i) =>
+                  fullSpanRow(`skeleton-${i}`, colSpan, <Skeleton className="h-14" />),
+                )
+              : rows.length === 0
+                ? fullSpanRow(
+                    'empty',
+                    colSpan,
+                    empty === undefined || typeof empty === 'string' ? (
+                      <EmptyState variant="idle" scale="inline" title={empty ?? '暂无数据'} />
+                    ) : (
+                      empty
+                    ),
+                    'block p-0 whitespace-normal',
+                  )
+                : table.getRowModel().rows.map((row, rowIndex) => {
+                    const key = row.id;
+                    const expandedContent = renderExpanded?.(row.original) ?? null;
+                    const isOpen = expanded === key && expandedContent !== null;
+                    const interactive =
+                      (rowInteractive?.(row.original) ?? true) &&
+                      (expandedContent !== null || Boolean(onRowClick));
+                    const panelId = `${tableId}-row-panel-${key}`;
+                    const Icon =
+                      expandedContent !== null
+                        ? isOpen
+                          ? ChevronDown
+                          : ChevronRight
+                        : ArrowUpRight;
+                    return (
+                      <Fragment key={key}>
+                        <TableRow
+                          role="row"
+                          variant="grid"
+                          active={isOpen}
+                          onClick={interactive ? onRowSurfaceClick : undefined}
+                          className={cn(
+                            'grid min-h-14 w-full grid-cols-(--table-cols) items-start text-left',
+                            interactive ? 'cursor-pointer' : 'cursor-default',
+                          )}
+                          style={{ '--table-cols': gridCols } as CSSProperties}
                         >
-                          <Collapsible open={isOpen}>
-                            <CollapsibleContent animated>
-                              <div className={hasRowInteraction ? 'py-4 pl-10 pr-3' : 'px-3 py-4'}>
-                                {expandedContent}
-                              </div>
-                            </CollapsibleContent>
-                          </Collapsible>
-                        </TableCell>
-                      </TableRow>
-                    )}
-                  </Fragment>
-                );
-              })
-            )}
+                          {row.getVisibleCells().map((cell, index) => {
+                            const source = sourceById.get(cell.column.id);
+                            return (
+                              <TableCell
+                                key={cell.id}
+                                role="cell"
+                                className={cn(
+                                  CELL_CLS,
+                                  source?.numeric &&
+                                    'text-right font-mono tabular-nums text-muted-foreground',
+                                  source?.align === 'end' && 'text-right',
+                                )}
+                              >
+                                <div
+                                  className={cn(
+                                    index === 0 && interactive && 'flex items-center gap-1',
+                                  )}
+                                >
+                                  {index === 0 && interactive && (
+                                    <DataTableRowTrigger
+                                      value={key}
+                                      index={rowIndex}
+                                      data-row=""
+                                      data-variant="ghost"
+                                      data-size="icon-sm"
+                                      className={triggerCls}
+                                      aria-label={`${expandedContent !== null ? (isOpen ? '收起' : '展开') : '打开'} ${rowLabel?.(row.original) ?? key}`}
+                                      aria-expanded={expandedContent !== null ? isOpen : undefined}
+                                      aria-controls={expandedContent !== null ? panelId : undefined}
+                                      onClick={(event) => {
+                                        if (expandedContent !== null)
+                                          setExpanded(isOpen ? null : key);
+                                        onRowClick?.(row.original, event.currentTarget);
+                                      }}
+                                    >
+                                      <Icon aria-hidden="true" />
+                                    </DataTableRowTrigger>
+                                  )}
+                                  <div className="min-w-0">
+                                    {source?.cell
+                                      ? source.cell(row.original)
+                                      : String(
+                                          (row.original as Record<string, unknown>)[
+                                            cell.column.id
+                                          ] ?? '',
+                                        )}
+                                  </div>
+                                </div>
+                              </TableCell>
+                            );
+                          })}
+                          <TableCell role="cell" className="min-w-0 p-0" />
+                        </TableRow>
+                        {expandedContent !== null && (
+                          <TableRow
+                            role="row"
+                            hover="none"
+                            bordered={isOpen}
+                            aria-hidden={isOpen ? undefined : true}
+                            className="block"
+                          >
+                            <TableCell
+                              id={panelId}
+                              role="cell"
+                              colSpan={colSpan}
+                              className="block p-0 whitespace-normal"
+                            >
+                              <Collapsible open={isOpen}>
+                                <CollapsibleContent animated>
+                                  <div
+                                    className={hasRowInteraction ? 'py-4 pl-10 pr-3' : 'px-3 py-4'}
+                                  >
+                                    {expandedContent}
+                                  </div>
+                                </CollapsibleContent>
+                              </Collapsible>
+                            </TableCell>
+                          </TableRow>
+                        )}
+                      </Fragment>
+                    );
+                  })}
           </TableBody>
         </DataTableRows>
       </Table>

@@ -5,6 +5,7 @@ import { ArrowRight, ShieldAlert } from 'lucide-react';
 import { useState } from 'react';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { Page, PageBody, PageHeader, PageTopbar } from '../../components/page.js';
+import { RecordRows } from '../../components/record-rows.js';
 import { EmptyState } from '../../components/states.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
@@ -26,18 +27,16 @@ import { meQuery, usePersonalSessions, useUpdatePersonalProfile } from '../../li
 import { toastSuccess } from '../../lib/toast.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
 
-const FIELD_VALUE = 'flex w-full min-w-0 max-w-112 flex-1 flex-col gap-1.5';
-
 export function PersonalProfilePage() {
   const me = useQuery(meQuery);
   const user = authenticated(me.data);
   const update = useUpdatePersonalProfile();
   const sessions = usePersonalSessions();
   const [formError, setFormError] = useState<string | null>(null);
-  const form = useZodForm(updatePersonalProfileInputSchema, {
-    defaultValues: { name: user?.user.name ?? '' },
-  });
-  const { register, handleSubmit, reset, formState } = form;
+  const { register, handleSubmit, reset, formState } = useZodForm(
+    updatePersonalProfileInputSchema,
+    { defaultValues: { name: user?.user.name ?? '' } },
+  );
   const dirty = formState.isDirty;
   const nameErrorIds = [
     formState.errors.name ? 'personal-name-field-error' : null,
@@ -95,7 +94,6 @@ export function PersonalProfilePage() {
               </div>
 
               <Separator />
-
               <h2 className="text-base font-medium text-fg">基本资料</h2>
 
               <form
@@ -117,7 +115,7 @@ export function PersonalProfilePage() {
                     <FieldContent className="w-24 flex-none pt-2">
                       <FieldLabel htmlFor="personal-name">显示姓名</FieldLabel>
                     </FieldContent>
-                    <div className={FIELD_VALUE}>
+                    <div className="flex w-full min-w-0 max-w-112 flex-1 flex-col gap-1.5">
                       <Input
                         id="personal-name"
                         autoComplete="name"
@@ -165,14 +163,12 @@ export function PersonalProfilePage() {
             <Card className="min-w-0">
               <CardContent className="flex flex-col gap-3">
                 <h2 className="text-base font-medium text-fg">账号</h2>
-                <dl className="grid grid-cols-[64px_minmax(0,1fr)] items-center gap-x-4 gap-y-2 text-sm">
-                  <dt className="text-muted-foreground">角色</dt>
-                  <dd className="min-w-0 break-words text-fg">{roleLabel}</dd>
-                  <dt className="text-muted-foreground">业务 ID</dt>
-                  <dd className="min-w-0 break-all font-mono text-xs text-fg">
-                    {user.user.businessId}
-                  </dd>
-                </dl>
+                <RecordRows
+                  rows={[
+                    { label: '角色', value: roleLabel },
+                    { label: '业务 ID', value: user.user.businessId, mono: true },
+                  ]}
+                />
                 <p className="text-xs text-muted-foreground">业务 ID 由管理员分配，不可修改。</p>
               </CardContent>
             </Card>

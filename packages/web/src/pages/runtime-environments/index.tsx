@@ -2,33 +2,32 @@ import {
   DEFAULT_RUNTIME_DOCKERFILE,
   DEFAULT_RUNTIME_ENVIRONMENT_NAME,
   type RuntimeEnvironment,
-  type RuntimeEnvironmentInput,
 } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import { Plus } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
-import { CursorListFooter } from '../../components/cursor-list-footer.js';
-import { type DataColumn, DataTable } from '../../components/data-table.js';
-import { FormDialog, FormField } from '../../components/form-fields.js';
-import { ListStateBoundary } from '../../components/list-scaffold.js';
+import { FormDialog, RhfInput, RhfTextarea } from '../../components/form-fields.js';
+import { EntityCard, DataView as ListDataView } from '../../components/list-scaffold.js';
 import { Page, PageBody, PageHeader, PageToolbar, PageTopbar } from '../../components/page.js';
 import { RecordRows } from '../../components/record-rows.js';
 import { SearchInput } from '../../components/search-input.js';
 import { Badge } from '../../components/ui/badge.js';
 import { Button } from '../../components/ui/button.js';
-import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card.js';
-import { FieldGroup } from '../../components/ui/field.js';
-import { Input } from '../../components/ui/input.js';
-import { Textarea } from '../../components/ui/textarea.js';
 import { ViewToggle } from '../../components/view-toggle.js';
 import { can } from '../../lib/access.js';
 import { formatRelative, shortId } from '../../lib/format.js';
 import { meQuery, useCreateRuntimeEnvironment, useRuntimeEnvironments } from '../../lib/queries.js';
+import { buildFilterChips, patchSearch, type SearchPatch } from '../../lib/search.js';
 import { col } from '../../lib/table-columns.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
+
+const environmentFormSchema = z.object({
+  name: z.string().trim().min(1, '不能为空，请填写后再创建'),
+  dockerfile: z.string(),
+});
 
 export function RuntimeEnvironmentsPage() {
   const environments = useRuntimeEnvironments();
@@ -39,61 +38,34 @@ export function RuntimeEnvironmentsPage() {
   const createTriggerRef = useRef<HTMLButtonElement>(null);
   const query = search.q ?? '';
   const fullyLoaded = environments.data !== undefined && !environments.hasNextPage;
+  const me = useQuery(meQuery);
+  const canCreate = can(me.data, 'runtime_environments.create');
+  const view = search.view ?? 'cards';
+
+  const setSearch = (patch: SearchPatch<{ q?: string; view?: 'cards' | 'table' }>) =>
+    void navigate({
+      to: '/runtime-environments',
+      search: (c) => patchSearch(c, patch),
+      replace: true,
+    });
 
   const shown = useMemo(() => {
     const needle = query.trim().toLocaleLowerCase();
     return (environments.data ?? [])
-      .filter((environment) => environment.name.toLocaleLowerCase().includes(needle))
-      .sort((left, right) => left.name.localeCompare(right.name, 'zh-CN'));
+      .filter((env) => env.name.toLocaleLowerCase().includes(needle))
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
   }, [environments.data, query]);
 
-  const columns = useMemo<DataColumn<RuntimeEnvironment>[]>(
-    () => [
-      {
-        id: 'name',
-        header: '名称',
-        locked: true,
-        width: 'minmax(220px,2fr)',
-        sortValue: (environment) => environment.name,
-        cell: (environment) => (
-          <div className="flex min-w-0 items-center gap-2">
-            <Link
-              to="/runtime-environments/$environmentId"
-              params={{ environmentId: environment.id }}
-              search={{ backTo: location.href }}
-              className="min-w-0 truncate font-medium text-fg hover:underline"
-            >
-              {environment.name}
-            </Link>
-            {environment.isDefault && environment.name !== DEFAULT_RUNTIME_ENVIRONMENT_NAME ? (
-              <Badge variant="secondary">默认</Badge>
-            ) : null}
-          </div>
-        ),
-      },
-      col.mono('onlineVersion', '线上版本', (e) => e.onlineVersionId, {
-        fallback: '未发布',
-        format: shortId,
-        width: 'minmax(140px,1fr)',
-      }),
-      col.date('updatedAt', '更新时间', (e) => e.updatedAt, {
-        mode: 'relative',
-        width: 'minmax(120px,1fr)',
-      }),
-    ],
-    [location.href],
-  );
+  const toDetail = (id: string) => ({
+    to: '/runtime-environments/$environmentId' as const,
+    params: { environmentId: id },
+    search: { backTo: location.href },
+  });
 
-  const me = useQuery(meQuery);
-  const canCreate = can(me.data, 'runtime_environments.create');
-  const view = search.view ?? 'cards';
-  const clearSearch = (): void => {
-    void navigate({
-      to: '/runtime-environments',
-      search: (current) => ({ ...current, q: undefined }),
-      replace: true,
-    });
-  };
+  const isCustomDefault = (env: RuntimeEnvironment) =>
+    env.isDefault && env.name !== DEFAULT_RUNTIME_ENVIRONMENT_NAME;
+
+  const clearSearch = () => setSearch({ q: undefined });
 
   return (
     <Page>
@@ -114,13 +86,7 @@ export function RuntimeEnvironmentsPage() {
             label="搜索运行环境"
             placeholder="搜索运行环境"
             value={query}
-            onChange={(next) => {
-              void navigate({
-                to: '/runtime-environments',
-                search: (current) => ({ ...current, q: next || undefined }),
-                replace: true,
-              });
-            }}
+            onChange={(next) => setSearch({ q: next || undefined })}
           />
           <div className="ml-auto flex flex-wrap items-center gap-3">
             <span role="status" className="text-xs text-muted-foreground">
@@ -128,38 +94,33 @@ export function RuntimeEnvironmentsPage() {
                 ? '加载中…'
                 : environments.isError
                   ? '数量不可用'
-                  : fullyLoaded
-                    ? `共 ${shown.length} 个运行环境`
-                    : `已加载 ${shown.length} 个运行环境`}
+                  : `${fullyLoaded ? '共' : '已加载'} ${shown.length} 个运行环境`}
             </span>
-            <ViewToggle
-              value={view}
-              onChange={(next) =>
-                void navigate({
-                  to: '/runtime-environments',
-                  search: (current) => ({ ...current, view: next }),
-                  replace: true,
-                })
-              }
-            />
+            <ViewToggle value={view} onChange={(next) => setSearch({ view: next })} />
           </div>
         </PageToolbar>
       </PageTopbar>
 
       <PageBody>
-        <ListStateBoundary
+        <ListDataView
+          view={view}
+          items={shown}
+          itemKey={(env) => env.id}
+          rowLabel={(env) => env.name}
+          label="运行环境列表"
+          storageKey="pace.runtime-environments.columns"
+          hideRowCount
           isLoading={environments.isPending}
           error={environments.error}
           onRetry={() => void environments.refetch()}
           loadingRows={4}
-          loadingLayout={view === 'cards' ? 'cards' : 'rows'}
           isEmpty={fullyLoaded && shown.length === 0}
           isFiltered={(environments.data?.length ?? 0) > 0}
-          activeFilters={
+          activeFilters={buildFilterChips([
             query.trim()
-              ? [{ key: 'q', label: '关键词', value: query.trim(), onRemove: clearSearch }]
-              : undefined
-          }
+              ? { key: 'q', label: '关键词', value: query.trim(), onRemove: clearSearch }
+              : null,
+          ])}
           onClearFilters={clearSearch}
           filteredEmpty={{ title: '没有匹配的运行环境' }}
           empty={{
@@ -175,71 +136,63 @@ export function RuntimeEnvironmentsPage() {
               </Button>
             ) : undefined,
           }}
-        >
-          {view === 'table' ? (
-            <DataTable
-              rows={shown}
-              columns={columns}
-              rowKey={(environment) => environment.id}
-              rowLabel={(environment) => environment.name}
-              label="运行环境列表"
-              storageKey="pace.runtime-environments.columns"
-              hideRowCount
-              onRowClick={(environment) => {
-                void navigate({
-                  to: '/runtime-environments/$environmentId',
-                  params: { environmentId: environment.id },
-                  search: { backTo: location.href },
-                });
-              }}
-            />
-          ) : (
-            <ul
-              aria-label="运行环境列表"
-              className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 pt-2"
+          columns={[
+            {
+              id: 'name',
+              header: '名称',
+              locked: true,
+              width: 'minmax(220px,2fr)',
+              sortValue: (env) => env.name,
+              cell: (env) => (
+                <div className="flex min-w-0 items-center gap-2">
+                  <Link
+                    {...toDetail(env.id)}
+                    className="min-w-0 truncate font-medium text-fg hover:underline"
+                  >
+                    {env.name}
+                  </Link>
+                  {isCustomDefault(env) ? <Badge variant="secondary">默认</Badge> : null}
+                </div>
+              ),
+            },
+            col.mono<RuntimeEnvironment>('onlineVersion', '线上版本', (e) => e.onlineVersionId, {
+              fallback: '未发布',
+              format: shortId,
+              width: 'minmax(140px,1fr)',
+            }),
+            col.date<RuntimeEnvironment>('updatedAt', '更新时间', (e) => e.updatedAt, {
+              mode: 'relative',
+              width: 'minmax(120px,1fr)',
+            }),
+          ]}
+          onRowClick={(env) => void navigate(toDetail(env.id))}
+          pagination={{ query: environments, errorTitle: '列表没有加载完' }}
+          renderCard={(env) => (
+            <EntityCard
+              titleAttr={env.name}
+              title={
+                <Link
+                  {...toDetail(env.id)}
+                  className="min-w-0 truncate font-medium text-fg hover:underline"
+                >
+                  {env.name}
+                </Link>
+              }
+              badge={isCustomDefault(env) ? <Badge variant="secondary">默认</Badge> : undefined}
             >
-              {shown.map((environment) => (
-                <li key={environment.id} className="min-w-0">
-                  <Card size="sm" className="h-full">
-                    <CardHeader>
-                      <CardTitle className="flex min-w-0 items-center gap-2">
-                        <Link
-                          to="/runtime-environments/$environmentId"
-                          params={{ environmentId: environment.id }}
-                          search={{ backTo: location.href }}
-                          className="min-w-0 truncate font-medium text-fg hover:underline"
-                          title={environment.name}
-                        >
-                          {environment.name}
-                        </Link>
-                        {environment.isDefault &&
-                        environment.name !== DEFAULT_RUNTIME_ENVIRONMENT_NAME ? (
-                          <Badge variant="secondary">默认</Badge>
-                        ) : null}
-                      </CardTitle>
-                    </CardHeader>
-                    <CardContent className="flex flex-1 flex-col gap-2">
-                      <RecordRows
-                        rows={[
-                          {
-                            label: '线上版本',
-                            value: environment.onlineVersionId
-                              ? shortId(environment.onlineVersionId)
-                              : '未发布',
-                            mono: Boolean(environment.onlineVersionId),
-                          },
-                          { label: '更新时间', value: formatRelative(environment.updatedAt) },
-                        ]}
-                      />
-                    </CardContent>
-                  </Card>
-                </li>
-              ))}
-            </ul>
+              <RecordRows
+                rows={[
+                  {
+                    label: '线上版本',
+                    value: env.onlineVersionId ? shortId(env.onlineVersionId) : '未发布',
+                    mono: Boolean(env.onlineVersionId),
+                  },
+                  { label: '更新时间', value: formatRelative(env.updatedAt) },
+                ]}
+              />
+            </EntityCard>
           )}
-        </ListStateBoundary>
-
-        <CursorListFooter query={environments} errorTitle="列表没有加载完" />
+        />
       </PageBody>
 
       {creating ? (
@@ -248,14 +201,9 @@ export function RuntimeEnvironmentsPage() {
             createTriggerRef.current?.isConnected ? createTriggerRef.current : null
           }
           onClose={() => setCreating(false)}
-          onCreated={(environment) => {
+          onCreated={(env) => {
             setCreating(false);
-            void navigate({
-              to: '/runtime-environments/$environmentId',
-              params: { environmentId: environment.id },
-              search: { backTo: location.href },
-              ignoreBlocker: true,
-            });
+            void navigate({ ...toDetail(env.id), ignoreBlocker: true });
           }}
         />
       ) : null}
@@ -263,34 +211,23 @@ export function RuntimeEnvironmentsPage() {
   );
 }
 
-const environmentFormSchema = z.object({
-  name: z.string().trim().min(1, '不能为空，请填写后再创建'),
-  dockerfile: z.string(),
-});
-
-function CreateEnvironmentDialog({
-  onClose,
-  onCreated,
-  getReturnFocus,
-}: {
+function CreateEnvironmentDialog(p: {
   onClose: () => void;
   onCreated: (environment: RuntimeEnvironment) => void;
   getReturnFocus: () => HTMLElement | null;
 }) {
   const create = useCreateRuntimeEnvironment();
   const pending = create.isPending;
-  const { register, handleSubmit, reset, watch, formState } = useZodForm(environmentFormSchema, {
+  const { control, handleSubmit, reset, watch, formState } = useZodForm(environmentFormSchema, {
     defaultValues: { name: '', dockerfile: DEFAULT_RUNTIME_DOCKERFILE },
   });
-  const { errors, isDirty } = formState;
 
   const submit = handleSubmit(async (values) => {
-    const input: RuntimeEnvironmentInput = { name: values.name, dockerfile: values.dockerfile };
     try {
-      const environment = await create.mutateAsync(input);
+      const env = await create.mutateAsync({ name: values.name, dockerfile: values.dockerfile });
       reset(values);
-      toastSuccess(`已创建「${environment.name}」`);
-      onCreated(environment);
+      toastSuccess(`已创建「${env.name}」`);
+      p.onCreated(env);
     } catch (error) {
       toastError(error);
     }
@@ -299,10 +236,10 @@ function CreateEnvironmentDialog({
   return (
     <FormDialog
       open
-      onClose={onClose}
+      onClose={p.onClose}
       title="新建运行环境"
-      finalFocus={getReturnFocus}
-      isDirty={isDirty}
+      finalFocus={p.getReturnFocus}
+      isDirty={formState.isDirty}
       isSubmitting={pending}
       submitLabel="创建"
       submittingLabel="创建中…"
@@ -310,36 +247,24 @@ function CreateEnvironmentDialog({
       onSubmit={submit}
       confirmDiscard={{ closeDraft: '填写的内容会丢失。', draft: '填写的内容会丢失。' }}
     >
-      <FieldGroup>
-        <FormField
-          label="名称"
-          htmlFor="runtime-environment-name"
-          required
-          disabled={pending}
-          error={errors.name?.message}
-          errorId="runtime-environment-name-error"
-        >
-          <Input
-            id="runtime-environment-name"
-            {...register('name')}
-            maxLength={64}
-            autoComplete="off"
-            disabled={pending}
-            aria-required="true"
-            aria-invalid={Boolean(errors.name)}
-          />
-        </FormField>
-        <FormField label="Dockerfile" htmlFor="runtime-environment-dockerfile" disabled={pending}>
-          <Textarea
-            id="runtime-environment-dockerfile"
-            {...register('dockerfile')}
-            rows={14}
-            spellCheck={false}
-            disabled={pending}
-            className="font-mono text-xs leading-5"
-          />
-        </FormField>
-      </FieldGroup>
+      <RhfInput
+        control={control}
+        name="name"
+        id="runtime-environment-name"
+        label="名称"
+        required
+        disabled={pending}
+        autoComplete="off"
+      />
+      <RhfTextarea
+        control={control}
+        name="dockerfile"
+        id="runtime-environment-dockerfile"
+        label="Dockerfile"
+        rows={14}
+        disabled={pending}
+        inputClassName="font-mono text-xs leading-5"
+      />
     </FormDialog>
   );
 }

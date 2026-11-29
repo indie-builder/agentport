@@ -1,4 +1,5 @@
 import { type ComponentProps, type FormEvent, type ReactNode, type Ref, useId } from 'react';
+import { type Control, type FieldPath, type FieldValues, useController } from 'react-hook-form';
 import { cn } from '../lib/cn.js';
 import { guardedOpenChange, useDialogClose } from '../lib/dialog-guard.js';
 import { ConfirmDialog } from './confirm-dialog.js';
@@ -6,8 +7,10 @@ import { DialogShell } from './dialog-shell.js';
 import { DraftGuardDialogs, useDraftGuard } from './draft-guard.js';
 import { RequiredMark } from './required-mark.js';
 import { Button } from './ui/button.js';
+import { Checkbox } from './ui/checkbox.js';
 import { Dialog } from './ui/dialog.js';
-import { Field, FieldDescription, FieldError, FieldLabel } from './ui/field.js';
+import { Field, FieldContent, FieldDescription, FieldError, FieldLabel } from './ui/field.js';
+import { Input } from './ui/input.js';
 import {
   NumberInput,
   NumberInputControl,
@@ -23,6 +26,8 @@ import {
   SelectTrigger,
   SelectValue,
 } from './ui/select.js';
+import { Switch } from './ui/switch.js';
+import { Textarea } from './ui/textarea.js';
 
 function defined<T extends Record<string, unknown>>(
   obj: T,
@@ -65,8 +70,7 @@ export function FormField({
     <Field
       data-invalid={error ? true : undefined}
       data-disabled={disabled ? true : undefined}
-      {...defined({ orientation })}
-      {...defined({ className })}
+      {...defined({ orientation, className })}
     >
       <FieldLabel {...defined({ htmlFor })}>
         {label}
@@ -81,7 +85,7 @@ export function FormField({
   );
 }
 
-export interface SelectOption {
+interface SelectOption {
   value: string;
   label: string;
   disabled?: boolean | undefined;
@@ -423,4 +427,224 @@ export function FormDialog({
       </DialogShell>
     </Dialog>
   );
+}
+
+export interface RhfBaseProps<T extends FieldValues, C = unknown, V = T> {
+  control: Control<T, C, V>;
+  name: FieldPath<T>;
+  label: ReactNode;
+  required?: boolean | undefined;
+  description?: ReactNode | undefined;
+  disabled?: boolean | undefined;
+  orientation?: FormFieldProps['orientation'] | undefined;
+  id?: string | undefined;
+  className?: string | undefined;
+}
+
+function useRhfField<T extends FieldValues, C, V>(base: RhfBaseProps<T, C, V>) {
+  const autoId = useId();
+  const fieldId = base.id ?? autoId;
+  const { field, fieldState } = useController({ control: base.control, name: base.name });
+  const error = fieldState.error?.message;
+  const disabled = Boolean(base.disabled || field.disabled);
+  const describedBy =
+    [base.description ? `${fieldId}-hint` : null, error ? `${fieldId}-error` : null]
+      .filter(Boolean)
+      .join(' ') || undefined;
+  return {
+    field,
+    error,
+    disabled,
+    bind: {
+      id: fieldId,
+      onBlur: field.onBlur,
+      disabled,
+      'aria-invalid': Boolean(error),
+      ...defined({ 'aria-describedby': describedBy }),
+    },
+    fieldProps: {
+      label: base.label,
+      htmlFor: fieldId,
+      required: Boolean(base.required),
+      disabled,
+      error,
+      ...defined({
+        description: base.description,
+        orientation: base.orientation,
+        className: base.className,
+      }),
+    },
+  };
+}
+
+type RhfTextProps<T extends FieldValues, C, V> = RhfBaseProps<T, C, V> & {
+  placeholder?: string | undefined;
+  readOnly?: boolean | undefined;
+  inputClassName?: string | undefined;
+};
+
+function RhfTextLike<T extends FieldValues, C, V>(
+  props: RhfTextProps<T, C, V> & {
+    kind: 'input' | 'textarea';
+    rows?: number | undefined;
+    type?: ComponentProps<typeof Input>['type'] | undefined;
+    autoComplete?: string | undefined;
+  },
+) {
+  const { field, bind, fieldProps } = useRhfField(props);
+  const val = typeof field.value === 'string' || typeof field.value === 'number' ? field.value : '';
+  const shared = {
+    ref: field.ref,
+    name: field.name,
+    onChange: field.onChange,
+    ...bind,
+    ...defined({
+      placeholder: props.placeholder,
+      readOnly: props.readOnly,
+      'aria-required': props.required || undefined,
+      className: props.inputClassName,
+    }),
+  };
+  return (
+    <FormField {...fieldProps}>
+      {props.kind === 'input' ? (
+        <Input
+          value={val}
+          {...shared}
+          {...defined({ type: props.type, autoComplete: props.autoComplete })}
+        />
+      ) : (
+        <Textarea
+          value={typeof val === 'string' ? val : ''}
+          {...shared}
+          {...defined({ rows: props.rows })}
+        />
+      )}
+    </FormField>
+  );
+}
+
+export function RhfInput<T extends FieldValues, C = unknown, V = T>(
+  props: RhfTextProps<T, C, V> & {
+    type?: ComponentProps<typeof Input>['type'] | undefined;
+    autoComplete?: string | undefined;
+  },
+) {
+  return <RhfTextLike kind="input" {...props} />;
+}
+
+export function RhfTextarea<T extends FieldValues, C = unknown, V = T>(
+  props: RhfTextProps<T, C, V> & { rows?: number | undefined },
+) {
+  return <RhfTextLike kind="textarea" {...props} />;
+}
+
+export function RhfSelect<T extends FieldValues, C = unknown, V = T>(
+  props: RhfBaseProps<T, C, V> &
+    Pick<SelectInputProps, 'options' | 'placeholder' | 'emptyLabel' | 'triggerClassName'>,
+) {
+  const { field, bind, fieldProps } = useRhfField(props);
+  return (
+    <FormField {...fieldProps}>
+      <SelectInput
+        value={typeof field.value === 'string' ? field.value : undefined}
+        onValueChange={field.onChange}
+        triggerRef={field.ref}
+        options={props.options}
+        {...bind}
+        {...defined({
+          placeholder: props.placeholder,
+          emptyLabel: props.emptyLabel,
+          triggerClassName: props.triggerClassName,
+        })}
+      />
+    </FormField>
+  );
+}
+
+export function RhfNumber<T extends FieldValues, C = unknown, V = T>(
+  props: RhfBaseProps<T, C, V> &
+    Pick<
+      NumberFieldProps,
+      'min' | 'max' | 'step' | 'placeholder' | 'inputMode' | 'mono' | 'readOnly'
+    > & { inputClassName?: string | undefined; emptyValue?: number | null | undefined },
+) {
+  const { field, bind, fieldProps } = useRhfField(props);
+  return (
+    <FormField {...fieldProps}>
+      <NumberField
+        controlRef={field.ref}
+        name={field.name}
+        value={typeof field.value === 'number' && Number.isFinite(field.value) ? field.value : null}
+        onValueChange={(next) => field.onChange(next === null ? (props.emptyValue ?? null) : next)}
+        required={Boolean(props.required)}
+        {...bind}
+        {...defined({
+          min: props.min,
+          max: props.max,
+          step: props.step,
+          placeholder: props.placeholder,
+          inputMode: props.inputMode,
+          mono: props.mono,
+          readOnly: props.readOnly,
+          className: props.inputClassName,
+        })}
+      />
+    </FormField>
+  );
+}
+
+function RhfToggle<T extends FieldValues, C, V>(
+  props: RhfBaseProps<T, C, V> & {
+    kind: 'switch' | 'checkbox';
+    size?: 'sm' | 'default' | undefined;
+    labelVariant?: 'default' | 'plain' | undefined;
+  },
+) {
+  const { field, error, disabled, bind } = useRhfField(props);
+  const isSwitch = props.kind === 'switch';
+  const toggleProps = {
+    ref: field.ref,
+    checked: Boolean(field.value),
+    onCheckedChange: field.onChange,
+    ...bind,
+  };
+  const ctrl = isSwitch ? (
+    <Switch {...toggleProps} size={props.size ?? 'default'} />
+  ) : (
+    <Checkbox {...toggleProps} />
+  );
+  return (
+    <Field
+      orientation={props.orientation ?? 'horizontal'}
+      data-invalid={error ? true : undefined}
+      data-disabled={disabled ? true : undefined}
+      className={cn(isSwitch ? 'items-center gap-3' : 'items-start gap-2', props.className)}
+    >
+      {isSwitch ? null : ctrl}
+      <FieldContent>
+        <FieldLabel htmlFor={bind.id} variant={props.labelVariant ?? 'default'}>
+          {props.label}
+          {props.required ? <RequiredMark /> : null}
+        </FieldLabel>
+        {props.description ? (
+          <FieldDescription id={`${bind.id}-hint`}>{props.description}</FieldDescription>
+        ) : null}
+        {error ? <FieldError id={`${bind.id}-error`}>{error}</FieldError> : null}
+      </FieldContent>
+      {isSwitch ? ctrl : null}
+    </Field>
+  );
+}
+
+export function RhfSwitch<T extends FieldValues, C = unknown, V = T>(
+  props: RhfBaseProps<T, C, V> & { size?: 'sm' | 'default' | undefined },
+) {
+  return <RhfToggle kind="switch" {...props} />;
+}
+
+export function RhfCheckbox<T extends FieldValues, C = unknown, V = T>(
+  props: RhfBaseProps<T, C, V> & { labelVariant?: 'default' | 'plain' | undefined },
+) {
+  return <RhfToggle kind="checkbox" labelVariant={props.labelVariant ?? 'plain'} {...props} />;
 }

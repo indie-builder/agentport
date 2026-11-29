@@ -21,9 +21,9 @@ import {
   targetDisplay,
 } from './review-shared.js';
 
-function ReviewCode({ code }: { code: string }) {
-  return <CodeBlock code={code} maxHeight="none" copyable={false} className={REVIEW_CODE_CLASS} />;
-}
+const ReviewCode = ({ code }: { code: string }) => (
+  <CodeBlock code={code} maxHeight="none" copyable={false} className={REVIEW_CODE_CLASS} />
+);
 
 function DiffPair({
   ariaLabel,
@@ -209,20 +209,18 @@ export function MemoryReviewDetail({
         <section aria-label="证据" className="flex flex-col gap-2">
           <h3 className="text-base font-medium text-fg">证据</h3>
           <ul className="flex flex-col gap-2">
-            {review.proposal.evidence.map((evidence) => (
+            {review.proposal.evidence.map((ev) => (
               <li
-                key={`${evidence.messageId}:${evidence.kind}:${evidence.quote}`}
+                key={`${ev.messageId}:${ev.kind}:${ev.quote}`}
                 className="border-l border-line pl-3"
               >
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="rounded-tag bg-sunken px-1.5 py-0.5 text-xs text-muted-foreground">
-                    {evidenceKindLabel[evidence.kind]}
+                    {evidenceKindLabel[ev.kind]}
                   </span>
-                  <span className="font-mono text-xs text-muted-foreground">
-                    {evidence.messageId}
-                  </span>
+                  <span className="font-mono text-xs text-muted-foreground">{ev.messageId}</span>
                 </div>
-                <p className="whitespace-pre-wrap text-sm text-fg">{evidence.quote}</p>
+                <p className="whitespace-pre-wrap text-sm text-fg">{ev.quote}</p>
               </li>
             ))}
           </ul>
@@ -233,15 +231,15 @@ export function MemoryReviewDetail({
         <section aria-label="来源" className="flex flex-col gap-2">
           <h3 className="text-base font-medium text-fg">来源</h3>
           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1 text-sm text-muted-foreground">
-            {review.sources.map((source) =>
+            {review.sources.map((s) =>
               canReadConversations ? (
                 <Link
-                  key={source.conversationId}
+                  key={s.conversationId}
                   to="/chat"
-                  search={{ conversation: source.conversationId }}
+                  search={{ conversation: s.conversationId }}
                   aria-disabled={pending || undefined}
-                  onClick={(event) => {
-                    if (pending) event.preventDefault();
+                  onClick={(e) => {
+                    if (pending) e.preventDefault();
                   }}
                   className={
                     pending
@@ -249,11 +247,11 @@ export function MemoryReviewDetail({
                       : 'text-link underline underline-offset-4'
                   }
                 >
-                  {source.title || source.conversationId}（{source.messageCount} 条消息）
+                  {s.title || s.conversationId}（{s.messageCount} 条消息）
                 </Link>
               ) : (
-                <span key={source.conversationId}>
-                  {source.title || source.conversationId}（{source.messageCount} 条消息）
+                <span key={s.conversationId}>
+                  {s.title || s.conversationId}（{s.messageCount} 条消息）
                 </span>
               ),
             )}
@@ -330,14 +328,14 @@ export function MemoryReviewDetail({
             aria-busy={rollback.isPending}
             data-agent-confirm={`回滚已采用的${targetLabel}变更，恢复为修改前内容`}
             onClick={() =>
-              runAction(() => {
-                if (review.appliedChangeId) {
+              runAction(
+                () =>
+                  review.appliedChangeId &&
                   rollback.mutate(review.appliedChangeId, {
                     onSuccess: () => toastSuccess('已回滚这次变更'),
                     onError: (e) => onActionError(errorMessage(e)),
-                  });
-                }
-              })
+                  }),
+              )
             }
           >
             <RotateCcw data-icon="inline-start" aria-hidden="true" />

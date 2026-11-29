@@ -1,16 +1,21 @@
-import { passwordSchema } from '@agentport/shared';
+import { type PersonalSession, passwordSchema } from '@agentport/shared';
 import { useNavigate, useSearch } from '@tanstack/react-router';
-import { KeyRound, RefreshCw } from 'lucide-react';
-import { useState } from 'react';
+import { ChevronRight, KeyRound, RefreshCw } from 'lucide-react';
+import { type ReactNode, useState } from 'react';
 import { z } from 'zod';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
+import { ActionConfirm, useActionConfirm } from '../../components/list-scaffold.js';
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from '../../components/motion-collapsible.js';
 import { Page, PageBody, PageHeader, PageSection, PageTopbar } from '../../components/page.js';
+import { RecordRows } from '../../components/record-rows.js';
+import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
+import { StatusBadge } from '../../components/status-badge.js';
 import { Button } from '../../components/ui/button.js';
+import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '../../components/ui/card.js';
 import {
   Field,
   FieldContent,
@@ -23,18 +28,19 @@ import {
   PasswordInputControl,
   PasswordInputToggle,
 } from '../../components/ui/password-input.js';
-import { ViewToggle } from '../../components/view-toggle.js';
-import { errorMessage } from '../../lib/api.js';
+import { type ListView, ViewToggle } from '../../components/view-toggle.js';
+import { ApiError, errorMessage } from '../../lib/api.js';
 import { useFormBlocker } from '../../lib/form.js';
+import { formatDateTime } from '../../lib/format.js';
 import {
   clearSessionQueries,
   logoutAccount,
   useChangePassword,
   usePersonalSessions,
+  useRevokePersonalSession,
 } from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
-import { SessionSection } from './session-section.js';
 
 const passwordFormSchema = z
   .object({
@@ -76,21 +82,72 @@ const PASSWORD_FIELDS = [
   },
 ] as const;
 
+const isFreshnessError = (error: unknown) => error instanceof ApiError && error.status === 403;
+
+const byActivity = (a: PersonalSession, b: PersonalSession) =>
+  a.current !== b.current
+    ? a.current
+      ? -1
+      : 1
+    : Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+
+const sessionDetails = (s: PersonalSession) => [
+  { label: '用户代理', value: s.userAgent || '未记录用户代理' },
+  { label: '登录', value: formatDateTime(s.createdAt) },
+  { label: '到期', value: formatDateTime(s.expiresAt) },
+];
+
+function SessionTrigger({ className }: { className?: string }) {
+  return (
+    <CollapsibleTrigger render={<Button variant="muted" size="sm" className={className} />}>
+      <ChevronRight
+        data-icon="inline-start"
+        className="transition-transform duration-150 ease-out-soft group-aria-expanded:rotate-90"
+        aria-hidden="true"
+      />
+      会话详情
+    </CollapsibleTrigger>
+  );
+}
+
+function RevokeBtn({
+  session,
+  disabled,
+  onRevoke,
+}: {
+  session: PersonalSession;
+  disabled: boolean;
+  onRevoke: (s: PersonalSession) => void;
+}) {
+  if (session.current) return null;
+  return (
+    <Button
+      variant="destructive"
+      size="sm"
+      disabled={disabled}
+      aria-label={`撤销 ${formatDateTime(session.updatedAt)} 的会话`}
+      onClick={() => onRevoke(session)}
+    >
+      撤销
+    </Button>
+  );
+}
+
 export function PersonalSecurityPage() {
   const search = useSearch({ from: '/_shell/personal/security' });
   const navigate = useNavigate({ from: '/personal/security' });
-  const view = search.view ?? 'cards';
+  const view: ListView = search.view ?? 'cards';
   const sessions = usePersonalSessions();
   const change = useChangePassword();
+  const revoke = useRevokePersonalSession();
   const [passwordOpen, setPasswordOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
-  const form = useZodForm(passwordFormSchema, {
+  const { register, handleSubmit, reset, formState } = useZodForm(passwordFormSchema, {
     defaultValues: { currentPassword: '', newPassword: '', confirmPassword: '' },
   });
-  const { register, handleSubmit, reset, formState } = form;
   const blocker = useFormBlocker(formState.isDirty, change.isPending, { ignoreSamePath: true });
 
-  const relogin = async (): Promise<void> => {
+  const relogin = async () => {
     await logoutAccount();
     await navigate({
       to: '/login',
@@ -98,6 +155,11 @@ export function PersonalSecurityPage() {
       ignoreBlocker: true,
     });
   };
+
+  const revokeConfirm = useActionConfirm<PersonalSession>(async (session) => {
+    await revoke.mutateAsync(session.id);
+    toastSuccess('会话已撤销');
+  });
 
   const submit = handleSubmit(async (values) => {
     setFormError(null);
@@ -120,6 +182,119 @@ export function PersonalSecurityPage() {
     }
   });
 
+  const freshness = isFreshnessError(sessions.error) || isFreshnessError(revoke.error);
+  let sessionBody: ReactNode;
+  if (sessions.isPending) {
+    sessionBody = <LoadingState rows={3} layout={view === 'cards' ? 'cards' : 'rows'} />;
+  } else if (freshness) {
+    sessionBody = (
+      <EmptyState
+        variant="permission"
+        scale="section"
+        icon={<KeyRound className="size-5" aria-hidden="true" />}
+        title="需要重新验证身份"
+        description="当前登录状态已超过安全操作时限，重新登录后即可管理全部会话。"
+        action={<Button onClick={() => void relogin()}>重新登录</Button>}
+      />
+    );
+  } else if (sessions.isError || sessions.data === undefined) {
+    sessionBody = <ErrorState error={sessions.error} onRetry={() => void sessions.refetch()} />;
+  } else {
+    const ordered = [...sessions.data.items].sort(byActivity);
+    const groups = [
+      { title: '当前会话', items: ordered.filter((s) => s.current) },
+      { title: '其他会话', items: ordered.filter((s) => !s.current) },
+    ].filter((g) => g.items.length > 0);
+
+    sessionBody = (
+      <div className="flex min-w-0 flex-col gap-6">
+        {groups.map((group) => (
+          <PageSection key={group.title} title={group.title} divided={false} className="gap-3">
+            <ul
+              className={
+                view === 'cards'
+                  ? 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 pt-2'
+                  : 'divide-y border-y'
+              }
+            >
+              {group.items.map((session) =>
+                view === 'cards' ? (
+                  <li key={session.id} className="min-w-0">
+                    <Card size="sm" className="h-full">
+                      <Collapsible className="flex min-h-0 flex-1 flex-col gap-(--card-spacing)">
+                        <CardHeader>
+                          <CardTitle className="flex min-w-0 items-center gap-2">
+                            <span className="shrink-0 text-xs font-normal text-muted-foreground">
+                              最近活动
+                            </span>
+                            <span className="min-w-0 truncate" title={session.updatedAt}>
+                              {formatDateTime(session.updatedAt)}
+                            </span>
+                            {session.current ? (
+                              <StatusBadge tone="brand">当前设备</StatusBadge>
+                            ) : null}
+                          </CardTitle>
+                        </CardHeader>
+                        <CardContent className="flex flex-1 flex-col gap-2">
+                          <div className="flex items-baseline justify-between gap-3">
+                            <span className="shrink-0 text-xs text-muted-foreground">IP</span>
+                            <span className="min-w-0 break-all text-right font-mono text-sm text-fg">
+                              {session.ipAddress || '未记录 IP'}
+                            </span>
+                          </div>
+                          <SessionTrigger className="group -ml-2 self-start" />
+                          <CollapsibleContent animated>
+                            <RecordRows rows={sessionDetails(session)} />
+                          </CollapsibleContent>
+                        </CardContent>
+                        {session.current ? null : (
+                          <CardFooter className="justify-end">
+                            <RevokeBtn
+                              session={session}
+                              disabled={revoke.isPending}
+                              onRevoke={revokeConfirm.ask}
+                            />
+                          </CardFooter>
+                        )}
+                      </Collapsible>
+                    </Card>
+                  </li>
+                ) : (
+                  <li key={session.id}>
+                    <Collapsible>
+                      <div className="flex min-h-16 flex-wrap items-center gap-x-4 gap-y-2 py-3">
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
+                          <span className="text-base text-fg">
+                            最近活动 {formatDateTime(session.updatedAt)}
+                          </span>
+                          <span className="text-sm text-muted-foreground">
+                            {session.ipAddress || '未记录 IP'}
+                          </span>
+                          {session.current ? (
+                            <StatusBadge tone="brand">当前设备</StatusBadge>
+                          ) : null}
+                        </div>
+                        <SessionTrigger className="group shrink-0" />
+                        <RevokeBtn
+                          session={session}
+                          disabled={revoke.isPending}
+                          onRevoke={revokeConfirm.ask}
+                        />
+                      </div>
+                      <CollapsibleContent animated>
+                        <RecordRows className="pb-3" rows={sessionDetails(session)} />
+                      </CollapsibleContent>
+                    </Collapsible>
+                  </li>
+                ),
+              )}
+            </ul>
+          </PageSection>
+        ))}
+      </div>
+    );
+  }
+
   return (
     <Page>
       <Collapsible
@@ -139,7 +314,7 @@ export function PersonalSecurityPage() {
                   onChange={(next) =>
                     void navigate({
                       to: '/personal/security',
-                      search: (current) => ({ ...current, view: next }),
+                      search: (cur) => ({ ...cur, view: next }),
                     })
                   }
                 />
@@ -232,15 +407,26 @@ export function PersonalSecurityPage() {
               </form>
             </PageSection>
           </CollapsibleContent>
-
-          <SessionSection
-            sessions={sessions}
-            view={view}
-            onRelogin={relogin}
-            divided={passwordOpen}
-          />
+          <PageSection divided={passwordOpen}>{sessionBody}</PageSection>
         </PageBody>
       </Collapsible>
+
+      <ActionConfirm
+        state={revokeConfirm}
+        title="撤销这次登录会话？"
+        confirmLabel="撤销会话"
+        description={(s) =>
+          `撤销后，最近活动为 ${formatDateTime(s.updatedAt)}、IP ${s.ipAddress || '未记录'} 的登录会立即失效。`
+        }
+      >
+        {freshness ? (
+          <div>
+            <Button variant="outline" size="sm" onClick={() => void relogin()}>
+              重新登录
+            </Button>
+          </div>
+        ) : null}
+      </ActionConfirm>
 
       <ConfirmDialog
         open={blocker.status === 'blocked'}
