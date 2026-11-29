@@ -1,7 +1,6 @@
 import { fail, isAppError } from '@agentport/core';
 import { decodeZipEntries, type ZipFileEntry, type ZipReadLimits } from './package-zip.js';
 
-const PARSE_ERR = 'xlsx 无法解析';
 const BAD_CELL = { problem: '只支持字符串或布尔常量单元格' } as const;
 const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
 type Xml = Record<string, unknown>;
@@ -48,9 +47,8 @@ const attr = (n: Xml | null, name: string, ns = false): string | undefined => {
       typeof v === 'string',
   )?.[1] as string | undefined;
 };
-function parseFail(): never {
-  fail('INVALID_INPUT', PARSE_ERR);
-}
+const parseFail: () => never = () => fail('INVALID_INPUT', 'xlsx 无法解析');
+
 function parseXml(entry: ZipFileEntry): Xml {
   let raw: string;
   try {
@@ -66,6 +64,7 @@ function parseXml(entry: ZipFileEntry): Xml {
     parseFail();
   }
 }
+
 function cellAddr(ref: string): { row: number; col: number } | null {
   const m = /^([A-Za-z]+)(\d+)$/.exec(ref);
   if (!m?.[1] || !m[2]) return null;
@@ -76,6 +75,7 @@ function cellAddr(ref: string): { row: number; col: number } | null {
     ? { row, col }
     : null;
 }
+
 function readCell(
   cell: Xml | undefined,
   merged: boolean,
@@ -231,15 +231,14 @@ export async function readXlsxSheets(
       }
     }
     const hasNonEmptyCell = [...rowsByNumber.values()].some((cells) =>
-      [...cells.values()].some(
-        (c) =>
+      [...cells.values()].some((c) => {
+        const n = rec(child(c, 'is'));
+        return (
           child(c, 'f') !== undefined ||
           txt(child(c, 'v')) !== '' ||
-          (() => {
-            const n = rec(child(c, 'is'));
-            return Boolean(n && (child(n, 'r') !== undefined || txt(child(n, 't')) !== ''));
-          })(),
-      ),
+          Boolean(n && (child(n, 'r') !== undefined || txt(child(n, 't')) !== ''))
+        );
+      }),
     );
     return {
       name: ref.name,

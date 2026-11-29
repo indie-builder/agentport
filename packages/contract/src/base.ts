@@ -22,7 +22,6 @@ export const contractProcedure = oc
   .$meta<Partial<RouteMeta>>({})
   .$route({ inputStructure: 'detailed' })
   .errors(contractErrors);
-
 export type AccessSpec = RouteAccess | PermissionId;
 export const authed: RouteAccess = { kind: 'authenticated' };
 export const pub = (reason: string): RouteAccess => ({ kind: 'public', reason });
@@ -31,40 +30,37 @@ export const serviceAccess = (
   reason: string,
 ): RouteAccess => ({ kind: 'service', boundary, reason });
 
-export const reqId = z.string().min(1);
-export const emptyInput = z.object({});
-export const okOutput = z.object({ ok: z.literal(true) });
-export const trimStr = (max: number) => z.string().trim().min(1).max(max);
-export const itemsOf = <T extends z.ZodType>(item: T) => z.object({ items: z.array(item) });
+export const o = z.object;
+export const zs = z.string();
+export const zn = z.number();
+export const zi = zn.int();
+export const zb = z.boolean();
+export const zns = zs.nullable();
+export const zos = zs.optional();
+export const zsa = z.array(zs);
+export const zr = z.record(zs, z.unknown());
+
+export {
+  bf,
+  boolQuery,
+  intf as zif,
+  keysMask,
+  nf as znf,
+  nsf,
+  osf,
+  patchSchema as patchOf,
+  sf,
+} from '@agentport/shared';
+
+export const reqId = zs.min(1);
+export const emptyInput = o({});
+export const okOutput = o({ ok: z.literal(true) });
+export const trimStr = (max: number) => zs.trim().min(1).max(max);
+export const itemsOf = <T extends z.ZodType>(item: T) => o({ items: z.array(item) });
 export const paged = s.cursorPageSchema;
 export const pageQ = s.pageQuerySchema;
 export const statusBody = <const N extends number, T extends z.ZodType>(status: N, body: T) =>
-  z.object({ status: z.literal(status), body });
-export const boolQuery = (fallback: 'true' | 'false') =>
-  z
-    .enum(['true', 'false'])
-    .default(fallback)
-    .transform((v) => v === 'true');
-
-type UnwrapDefault<T extends z.core.SomeType> = T extends z.ZodDefault<infer Inner> ? Inner : T;
-type OptField<T extends z.core.SomeType> =
-  UnwrapDefault<T> extends z.ZodOptional<infer _>
-    ? UnwrapDefault<T>
-    : z.ZodOptional<UnwrapDefault<T>>;
-
-export function patchOf<Shape extends z.ZodRawShape>(schema: z.ZodObject<Shape>) {
-  return z.object(
-    Object.fromEntries(
-      Object.entries(schema.shape).map(([k, f]) => {
-        const u = f instanceof z.ZodDefault ? f.unwrap() : f;
-        return [k, u instanceof z.ZodOptional ? u : z.optional(u)];
-      }),
-    ) as { [K in keyof Shape]: OptField<Shape[K]> },
-  );
-}
-
-const resolveAccess = (a: AccessSpec): RouteAccess =>
-  typeof a === 'string' ? { kind: 'permission', permissionId: a } : a;
+  o({ status: z.literal(status), body });
 
 export type DomainErrorMap<C extends readonly ErrorCode[]> = ReturnType<typeof domainErrors<C>>;
 type InputKey = 'params' | 'query' | 'body' | 'headers';
@@ -89,7 +85,6 @@ type ErrorsOf<E extends ErrorMap, T> = MergedErrorMap<
   (T extends { errors: infer C extends readonly ErrorCode[] } ? DomainErrorMap<C> : Empty) &
     (T extends { errorMap: infer Em extends ErrorMap } ? Em : Empty)
 >;
-
 export type OpOpts = {
   readonly params?: z.ZodType;
   readonly query?: z.ZodType;
@@ -102,7 +97,6 @@ export type OpOpts = {
   readonly errors?: readonly ErrorCode[];
   readonly errorMap?: ErrorMap;
 };
-
 type SubPath<P extends string> = P extends '' ? HTTPPath : '' | HTTPPath;
 type Empty = Record<never, never>;
 type Proc<E extends ErrorMap, D, O extends AnySchema, T> = ContractProcedure<
@@ -112,47 +106,23 @@ type Proc<E extends ErrorMap, D, O extends AnySchema, T> = ContractProcedure<
   Partial<RouteMeta>
 >;
 type MethodKey = 'get' | 'post' | 'created' | 'accepted' | 'put' | 'patch' | 'del';
-
-export type MethodOp<E extends ErrorMap, P extends string, D> = <
-  O extends AnySchema,
-  const T extends OpOpts = Empty,
->(
-  path: SubPath<P>,
-  access: AccessSpec,
-  output: O,
-  opts?: T,
-) => Proc<E, D, O, T>;
-export type VoidOp<E extends ErrorMap, P extends string, D> = <const T extends OpOpts = Empty>(
-  path: SubPath<P>,
-  access: AccessSpec,
-  opts?: T,
-) => Proc<E, D, z.ZodVoid, T>;
-export type ScopedOp<E extends ErrorMap, P extends string, D> = <
-  O extends AnySchema,
-  const T extends OpOpts = Empty,
->(
-  path: SubPath<P>,
-  output: O,
-  opts?: T,
-) => Proc<E, D, O, T>;
-export type ScopedVoidOp<E extends ErrorMap, P extends string, D> = <
-  const T extends OpOpts = Empty,
->(
-  path: SubPath<P>,
-  opts?: T,
-) => Proc<E, D, z.ZodVoid, T>;
-
-export type AccessOps<E extends ErrorMap, P extends string, D> = Record<
-  MethodKey,
-  ScopedOp<E, P, D>
-> & { delVoid: ScopedVoidOp<E, P, D> };
+export type Methods<E extends ErrorMap, P extends string, D, Prefix extends unknown[] = []> = {
+  [K in MethodKey]: <O extends AnySchema, const T extends OpOpts = Empty>(
+    path: SubPath<P>,
+    ...args: [...Prefix, output: O, opts?: T]
+  ) => Proc<E, D, O, T>;
+} & {
+  delVoid: <const T extends OpOpts = Empty>(
+    path: SubPath<P>,
+    ...args: [...Prefix, opts?: T]
+  ) => Proc<E, D, z.ZodVoid, T>;
+};
 export type ScopeOps<
   E extends ErrorMap,
   P extends string,
   D extends z.ZodType | undefined,
-> = Record<MethodKey, MethodOp<E, P, D>> & {
-  delVoid: VoidOp<E, P, D>;
-  access: (fixed: AccessSpec) => AccessOps<E, P, D>;
+> = Methods<E, P, D, [AccessSpec]> & {
+  access: (fixed: AccessSpec) => Methods<E, P, D>;
   with: <
     NP extends string = '',
     ND extends z.ZodType | undefined = D,
@@ -168,15 +138,15 @@ export type ScopeOps<
   >;
 };
 
-const METHODS: [MethodKey, HTTPMethod, number?][] = [
-  ['get', 'GET'],
-  ['post', 'POST'],
-  ['created', 'POST', 201],
-  ['accepted', 'POST', 202],
-  ['put', 'PUT'],
-  ['patch', 'PATCH'],
-  ['del', 'DELETE'],
-];
+const METHODS: Record<MethodKey, [HTTPMethod, number?]> = {
+  get: ['GET'],
+  post: ['POST'],
+  created: ['POST', 201],
+  accepted: ['POST', 202],
+  put: ['PUT'],
+  patch: ['PATCH'],
+  del: ['DELETE'],
+};
 
 export function scope<
   BI extends AnySchema = Schema<unknown, unknown>,
@@ -208,40 +178,38 @@ export function scope<
     opts?: OpOpts,
   ) => {
     const params = opts?.params ?? defaultParams;
+    const inputShape = {
+      ...(params && { params }),
+      ...(opts?.query && { query: opts.query }),
+      ...(opts?.body && { body: opts.body }),
+      ...(opts?.headers && { headers: opts.headers }),
+    };
     const inputSchema =
-      opts?.input ??
-      (params || opts?.query || opts?.body || opts?.headers
-        ? z.object({
-            ...(params ? { params } : {}),
-            ...(opts?.query ? { query: opts.query } : {}),
-            ...(opts?.body ? { body: opts.body } : {}),
-            ...(opts?.headers ? { headers: opts.headers } : {}),
-          })
-        : def.inputSchema);
+      opts?.input ?? (Object.keys(inputShape).length > 0 ? o(inputShape) : def.inputSchema);
     return new ContractProcedure({
       meta: mergeMeta(def.meta, {
-        access: resolveAccess(access),
-        ...(opts?.rateLimit !== undefined ? { rateLimit: opts.rateLimit } : {}),
+        access: typeof access === 'string' ? { kind: 'permission', permissionId: access } : access,
+        ...(opts?.rateLimit !== undefined && { rateLimit: opts.rateLimit }),
       }),
       route: mergeRoute(def.route, {
         method,
         path,
-        ...(opts?.status !== undefined ? { successStatus: opts.status } : {}),
-        ...(opts?.outputStructure !== undefined ? { outputStructure: opts.outputStructure } : {}),
+        ...(opts?.status !== undefined && { successStatus: opts.status }),
+        ...(opts?.outputStructure !== undefined && { outputStructure: opts.outputStructure }),
       }),
       errorMap: {
         ...def.errorMap,
         ...(opts?.errors?.length ? domainErrors(...opts.errors) : undefined),
         ...opts?.errorMap,
       },
-      ...(inputSchema !== undefined ? { inputSchema } : {}),
+      ...(inputSchema !== undefined && { inputSchema }),
       outputSchema: output,
     });
   };
 
   const makeSet = (fixed?: AccessSpec) => ({
     ...Object.fromEntries(
-      METHODS.map(([k, m, st]) => [
+      (Object.entries(METHODS) as [MethodKey, [HTTPMethod, number?]][]).map(([k, [m, st]]) => [
         k,
         (
           path: SubPath<P>,
@@ -268,8 +236,8 @@ export function scope<
   });
 
   return {
-    ...(makeSet() as Omit<ScopeOps<E, P, D>, 'access' | 'with'>),
-    access: (fixed) => makeSet(fixed) as AccessOps<E, P, D>,
+    ...(makeSet() as Methods<E, P, D, [AccessSpec]>),
+    access: (fixed) => makeSet(fixed) as Methods<E, P, D>,
     with: (next) =>
       scope({
         base: (next.errors?.length ? base.errors(domainErrors(...next.errors)) : base) as never,

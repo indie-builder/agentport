@@ -4,7 +4,7 @@ import { requireUser } from '../../http/access.js';
 import { attachmentResponse } from '../../http/attachment.js';
 import { type HttpEnv, requestContext } from '../../http/context.js';
 import { access } from '../../http/middleware.js';
-import { readPersonalMemory } from './personal.js';
+import { readPersonalMemory } from './changes.js';
 
 export function registerMemoryHttp(app: Hono<HttpEnv>): void {
   app.get(

@@ -6,13 +6,14 @@ export function createAsyncQueue<T>() {
   const items: T[] = [];
   const waiters: Array<(value: T | null) => void> = [];
   let ended = false;
-  const finish = (): void => {
-    if (ended) return;
-    ended = true;
-    for (const waiter of waiters.splice(0)) waiter(null);
+  const finish = () => {
+    if (!ended) {
+      ended = true;
+      for (const waiter of waiters.splice(0)) waiter(null);
+    }
   };
   return {
-    push(value: T): boolean {
+    push(value: T) {
       if (ended) return false;
       const waiter = waiters.shift();
       if (waiter === undefined) items.push(value);
@@ -37,9 +38,7 @@ export function streamChunks(stream: ReadableStream<Uint8Array>) {
   const reader = stream.getReader();
   let released = false;
   return {
-    cancel: () => {
-      if (!released) void reader.cancel().catch(() => undefined);
-    },
+    cancel: () => !released && void reader.cancel().catch(() => undefined),
     chunks: {
       async *[Symbol.asyncIterator]() {
         try {
@@ -64,11 +63,12 @@ export function createNdjsonStream(
   const source = 'getReader' in input ? streamChunks(input) : { chunks: input, cancel: undefined };
   const queue = createAsyncQueue<string>();
   let closed = false;
-  const close = (): void => {
-    if (closed) return;
-    closed = true;
-    source.cancel?.();
-    queue.close();
+  const close = () => {
+    if (!closed) {
+      closed = true;
+      source.cancel?.();
+      queue.close();
+    }
   };
   const parser = createNdjsonReader({
     maxBytes: options.maxBytes ?? SUPERVISOR_INPUT_MAX_BYTES,
@@ -94,13 +94,12 @@ export function createNdjsonStream(
       queue.finish();
     }
   })();
-
   return { next: queue.next, close };
 }
 
 export function createStdinLines() {
   process.stdin.unref?.();
-  let stop = (): void => {};
+  let stop = () => {};
   const stream = createNdjsonStream(Bun.stdin.stream(), {
     onOverflow: (maxBytes) => {
       process.stderr.write(`[stdin] input line exceeds ${maxBytes} bytes\n`);
@@ -111,7 +110,5 @@ export function createStdinLines() {
   return stream;
 }
 
-export function isEntryPoint(metaUrl: string): boolean {
-  const entry = process.argv[1];
-  return entry !== undefined && resolve(entry) === Bun.fileURLToPath(metaUrl);
-}
+export const isEntryPoint = (metaUrl: string) =>
+  process.argv[1] !== undefined && resolve(process.argv[1]) === Bun.fileURLToPath(metaUrl);

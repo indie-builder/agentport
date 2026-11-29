@@ -9,28 +9,21 @@ import type {
 import { assertZipContentType } from '../lib/package-zip.js';
 import { authorizeObject, authorizeResourceAccess } from './access.js';
 import { attachmentResponse } from './attachment.js';
-import type { RequestContext } from './context.js';
+import type { HttpContext, RequestContext } from './context.js';
 import { OBJECT_MISSING_MESSAGE, PAYLOAD_TOO_LARGE_MESSAGE } from './errors.js';
 import { requireCursorPage } from './pagination.js';
 
-type SerializeDateValue<V> = V extends Date ? string : V;
-
 export type SerializedDates<T> = {
-  [K in keyof T]: SerializeDateValue<T[K]>;
+  [K in keyof T]: T[K] extends infer V ? (V extends Date ? string : V) : never;
 };
 
 export function serializeDates<T extends object>(row: T): SerializedDates<T> {
   const out: Record<string, unknown> = {};
-  for (const [key, value] of Object.entries(row)) {
-    out[key] = value instanceof Date ? value.toISOString() : value;
-  }
+  for (const [k, v] of Object.entries(row)) out[k] = v instanceof Date ? v.toISOString() : v;
   return out as SerializedDates<T>;
 }
 
-export function mapCursorPage<T, R>(
-  page: CursorPage<T> | null,
-  map: (item: T) => R,
-): { items: R[]; nextCursor: string | null } {
+export function mapCursorPage<T, R>(page: CursorPage<T> | null, map: (item: T) => R) {
   const valid = requireCursorPage(page);
   return { items: valid.items.map(map), nextCursor: valid.nextCursor };
 }
@@ -127,15 +120,21 @@ export async function loadAuthorizedResource<T>(
   return row;
 }
 
-export function zipDownloadResponse(bytes: Uint8Array, filename: string): Response {
-  return attachmentResponse(bytes, filename, 'application/zip');
-}
+export const zipDownloadResponse = (bytes: Uint8Array, filename: string): Response =>
+  attachmentResponse(bytes, filename, 'application/zip');
 
 export async function readZipUpload(request: Request, maxBytes: number): Promise<Buffer> {
   assertZipContentType(request);
   const bytes = Buffer.from(await request.arrayBuffer());
-  if (bytes.byteLength > maxBytes) {
-    fail('PAYLOAD_TOO_LARGE', PAYLOAD_TOO_LARGE_MESSAGE);
-  }
+  if (bytes.byteLength > maxBytes) fail('PAYLOAD_TOO_LARGE', PAYLOAD_TOO_LARGE_MESSAGE);
   return bytes;
+}
+
+export function beginSse(
+  c: HttpContext,
+  timeout: (request: Request, seconds: number) => void,
+): void {
+  timeout(c.req.raw, 0);
+  c.header('Cache-Control', 'no-cache, no-transform');
+  c.header('X-Accel-Buffering', 'no');
 }

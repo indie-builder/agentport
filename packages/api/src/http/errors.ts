@@ -25,9 +25,8 @@ export const CHANNEL_NOT_FOUND_MESSAGE = '频道不存在';
 export const CHANNEL_MEMBER_MISSING_MESSAGE = '频道不存在或你不是频道成员';
 export const RUN_NOT_IN_CHANNEL_MESSAGE = '运行不存在或不属于该频道';
 
-function isErrorCode(code: string): code is ErrorCode {
-  return Object.hasOwn(ERROR_META, code);
-}
+const issuePath = (path: readonly PropertyKey[]) =>
+  `/${path.map((p) => String(p).replaceAll('~', '~0').replaceAll('/', '~1')).join('/')}`;
 
 export function rethrowConflict(
   err: unknown,
@@ -54,7 +53,9 @@ export function toAppError(error: unknown): AppError {
         cause: error,
       });
     }
-    if (isErrorCode(error.code)) return new AppError(error.code, error.message, { cause: error });
+    if (Object.hasOwn(ERROR_META, error.code)) {
+      return new AppError(error.code as ErrorCode, error.message, { cause: error });
+    }
     const code = errorCodeForStatus(error.status);
     const first = error.cause instanceof ValidationError ? error.cause.issues[0] : undefined;
     return new AppError(
@@ -63,19 +64,13 @@ export function toAppError(error: unknown): AppError {
       {
         ...(first?.path === undefined
           ? {}
-          : {
-              path: issuePath(
-                first.path.map((part) => (typeof part === 'object' ? part.key : part)),
-              ),
-            }),
+          : { path: issuePath(first.path.map((p) => (typeof p === 'object' ? p.key : p))) }),
         cause: error,
       },
     );
   }
   if (error instanceof HTTPException) {
-    return new AppError(errorCodeForStatus(error.status), error.message, {
-      cause: error,
-    });
+    return new AppError(errorCodeForStatus(error.status), error.message, { cause: error });
   }
   if (
     error instanceof Error &&
@@ -92,39 +87,12 @@ export function toAppError(error: unknown): AppError {
   return new AppError('INTERNAL_ERROR', 'Internal server error', { cause: error });
 }
 
-function issuePath(path: readonly PropertyKey[]): string {
-  return `/${path.map((part) => String(part).replaceAll('~', '~0').replaceAll('/', '~1')).join('/')}`;
-}
-
 const PROBLEM_CORE_FIELDS = new Set<string>(Object.keys(problemSchema.shape));
 
-export function publicErrorMessage(error: AppError): string {
-  return error.status >= 500 && error.status !== 502 && error.status !== 503
+export const publicErrorMessage = (error: AppError) =>
+  error.status >= 500 && error.status !== 502 && error.status !== 503
     ? 'Internal server error'
     : error.message;
-}
-
-function problem(requestId: string, error: AppError, extra?: Partial<Problem>): Problem {
-  const extraFields =
-    error.extra === undefined
-      ? undefined
-      : Object.fromEntries(
-          Object.entries(error.extra).filter(([key]) => !PROBLEM_CORE_FIELDS.has(key)),
-        );
-  return {
-    ...extraFields,
-    code: error.code,
-    message: publicErrorMessage(error),
-    status: error.status,
-    requestId,
-    retryable: error.retryable,
-    ...(error.path === undefined ? {} : { path: error.path }),
-    ...(error.resource === undefined ? {} : { resource: error.resource }),
-    ...(error.resourceId === undefined ? {} : { resourceId: error.resourceId }),
-    hint: error.hint ?? ERROR_META[error.code].hint,
-    ...extra,
-  };
-}
 
 export function errorProblem(requestId: string, error: unknown): Problem {
   const normalized = toAppError(error);
@@ -134,20 +102,32 @@ export function errorProblem(requestId: string, error: unknown): Problem {
       : error instanceof ORPCError && error.status === 400 && error.cause instanceof ValidationError
         ? error.cause.issues
         : undefined;
-  return problem(
-    requestId,
-    normalized,
-    issues === undefined
+  const extraFields =
+    normalized.extra === undefined
       ? undefined
+      : Object.fromEntries(
+          Object.entries(normalized.extra).filter(([k]) => !PROBLEM_CORE_FIELDS.has(k)),
+        );
+  return {
+    ...extraFields,
+    code: normalized.code,
+    message: publicErrorMessage(normalized),
+    status: normalized.status,
+    requestId,
+    retryable: normalized.retryable,
+    ...(normalized.path === undefined ? {} : { path: normalized.path }),
+    ...(normalized.resource === undefined ? {} : { resource: normalized.resource }),
+    ...(normalized.resourceId === undefined ? {} : { resourceId: normalized.resourceId }),
+    hint: normalized.hint ?? ERROR_META[normalized.code].hint,
+    ...(issues === undefined
+      ? {}
       : {
           errors: issues.map((issue) => ({
-            path: issuePath(
-              (issue.path ?? []).map((part) => (typeof part === 'object' ? part.key : part)),
-            ),
+            path: issuePath((issue.path ?? []).map((p) => (typeof p === 'object' ? p.key : p))),
             message: issue.message,
           })),
-        },
-  );
+        }),
+  };
 }
 
 export { isPgCode };

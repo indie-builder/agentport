@@ -2,23 +2,23 @@ import * as s from '@agentport/shared';
 import { z } from 'zod';
 import { reqId, scope } from './base.js';
 
-const runParams = z.object({ runId: reqId });
+const o = z.object;
 export const memoryReviewListQuerySchema = s.pageQuerySchema.extend({
   conversationId: reqId.optional(),
   agentId: reqId.optional(),
 });
 export const memoryReviewListSchema = s.cursorPageSchema(s.memoryReviewSchema);
-export const memoryReviewCreateQuerySchema = z.object({ scope: z.literal('own').optional() });
-export const memoryReviewCreateResponseSchema = z.object({ runId: z.string() });
-export const memoryReviewDecisionSchema = z.object({ decision: z.literal('rejected') });
+export const memoryReviewCreateQuerySchema = o({ scope: z.literal('own').optional() });
+export const memoryReviewCreateResponseSchema = o({ runId: z.string() });
+export const memoryReviewDecisionSchema = o({ decision: z.literal('rejected') });
 
 const reviews = scope({ prefix: '/memory-reviews' });
-const review = reviews.with({ prefix: '/{runId}', params: runParams });
+const review = reviews.with({ prefix: '/{runId}', params: o({ runId: reqId }) });
 
 export const memoryReviewsContract = {
   create: reviews.accepted('', 'personal_memory.review', memoryReviewCreateResponseSchema, {
     errors: ['AGENT_DISABLED', 'BUDGET_EXCEEDED', 'CONFLICT'],
-    headers: z.object({ 'idempotency-key': z.uuid() }),
+    headers: o({ 'idempotency-key': z.uuid() }),
     query: memoryReviewCreateQuerySchema,
     body: s.createMemoryReviewInputSchema,
   }),

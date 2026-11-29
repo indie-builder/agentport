@@ -1,33 +1,34 @@
 import { sha256Hex } from '@agentport/core';
 import { isRecord } from '@agentport/core/record';
 import { z } from 'zod';
-import { guardSourceItem, paginateHasMore, requireNonEmpty } from './source-connector-kit.js';
-import { fetchDownload } from './source-download.js';
 import {
+  createOriginClient,
   declaredMime,
+  errItem,
   extensionForMime,
-  MIME_ALIASES,
-  mimeForExtension,
-} from './source-formats.js';
-import {
-  fetchJson,
-  SourceItemError as ItemError,
-  redactUrls,
-  SourceAuthError,
-  type SourceUrlOptions,
-  sourceNetworkOptions,
-} from './source-http.js';
-import { sanitizeSegment, uniquePath } from './source-paths.js';
-import type { SourceConfig, SourceFailure, SourceItem, SourceSnapshot } from './source-types.js';
-import {
   extensionName,
   failureOf,
+  fetchDownload,
+  fetchEnvelopeJson,
+  guardSourceItem,
+  MIME_ALIASES,
+  mimeForExtension,
+  optString,
+  paginateHasMore,
   parseInitialCursor,
-  signalOption,
+  redactUrls,
+  requireNonEmpty,
+  SourceAuthError,
+  type SourceConfig,
+  type SourceFailure,
+  type SourceItem,
+  type SourceSnapshot,
   snapshotOf,
+  sourceNetworkOptions,
   textOf,
   titleWithExtension,
-} from './source-utils.js';
+} from './source-connector-kit.js';
+import { sanitizeSegment, uniquePath } from './source-paths.js';
 
 const BASE = 'https://ima.qq.com';
 const WIKI_PATH = '/openapi/wiki/v1';
@@ -42,23 +43,22 @@ const settingsSchema = z.object({
 });
 const envelopeSchema = z.object({
   code: z.number().int(),
-  msg: z.string().optional(),
+  msg: optString,
   data: z.unknown().optional(),
 });
 const listSchema = z.object({
   knowledge_list: z.array(z.unknown()),
   is_end: z.boolean(),
-  next_cursor: z.string().optional(),
+  next_cursor: optString,
 });
 const mediaInfoSchema = z.object({
   media_type: z.number().int(),
   url_info: z
-    .object({ url: z.string().optional(), headers: z.record(z.string(), z.string()).optional() })
+    .object({ url: optString, headers: z.record(z.string(), z.string()).optional() })
     .optional(),
-  notebook_ext_info: z.object({ notebook_id: z.string().optional() }).optional(),
+  notebook_ext_info: z.object({ notebook_id: optString }).optional(),
 });
-const noteContentSchema = z.object({ content: z.string().optional() });
-
+const noteContentSchema = z.object({ content: optString });
 const MEDIA_SPECS: Record<number, { extension: string; allowed: readonly string[] }> = {
   1: { extension: 'pdf', allowed: ['pdf'] },
   2: { extension: 'html', allowed: ['html'] },
@@ -73,72 +73,53 @@ const MEDIA_SPECS: Record<number, { extension: string; allowed: readonly string[
   21: { extension: 'epub', allowed: ['epub'] },
 };
 
-type Auth = {
-  knowledgeBaseId: string;
-  headers: Record<string, string>;
-  network: Pick<SourceUrlOptions, 'allowLoopback' | 'trustedHosts' | 'nodeEnv'>;
-};
+type Auth = { knowledgeBaseId: string; api: ReturnType<typeof createOriginClient> };
+type Folder = { id: string; name: string };
 
-function authenticate(config: SourceConfig): Auth {
+function authenticate(config: SourceConfig, signal: AbortSignal | undefined): Auth {
   const settings = settingsSchema.parse(config.settings);
   const apiKey = requireNonEmpty(config.credentials.apiKey, 'ima credentials.apiKey is required');
   return {
     knowledgeBaseId: settings.knowledgeBaseId,
-    headers: {
-      'ima-openapi-clientid': settings.clientId,
-      'ima-openapi-apikey': apiKey,
-      'content-type': 'application/json; charset=utf-8',
-    },
-    network: sourceNetworkOptions(config),
+    api: createOriginClient(
+      BASE,
+      {
+        'ima-openapi-clientid': settings.clientId,
+        'ima-openapi-apikey': apiKey,
+        'content-type': 'application/json; charset=utf-8',
+      },
+      sourceNetworkOptions(config),
+      signal,
+    ),
   };
 }
 
-async function callIma<T>(
+const callIma = <T>(
   auth: Auth,
   path: string,
   body: Record<string, unknown>,
   schema: z.ZodType<T>,
-  signal: AbortSignal | undefined,
   label: string,
-): Promise<T> {
-  const envelope = await fetchJson(
+): Promise<T> =>
+  fetchEnvelopeJson(
     `${BASE}${path}`,
     envelopeSchema,
-    {
-      method: 'POST' as const,
-      headers: auth.headers,
-      authOrigin: new URL(BASE).origin,
-      ...auth.network,
-      ...signalOption(signal),
-      body: JSON.stringify(body),
-    },
+    schema,
+    auth.api.opts({ method: 'POST', body: JSON.stringify(body) }),
     label,
+    (envelope) => {
+      if (envelope.code === 0) return;
+      const message = redactUrls(
+        `ima ${label} error: code=${envelope.code}${envelope.msg ? ` msg=${envelope.msg}` : ''}`,
+      );
+      // 官方 110030 表示无权限：长期 API 明确失权按现有语义停用来源。
+      throw envelope.code === 110030 ? new SourceAuthError(message) : new Error(message);
+    },
+    () => errItem(`ima ${label} response does not match the expected schema`, 'invalid_response'),
   );
-  if (envelope.code !== 0) {
-    const message = redactUrls(
-      `ima ${label} error: code=${envelope.code}${envelope.msg ? ` msg=${envelope.msg}` : ''}`,
-    );
-    // 官方 110030 表示无权限：长期 API 明确失权按现有语义停用来源。
-    throw envelope.code === 110030 ? new SourceAuthError(message) : new Error(message);
-  }
-  const parsed = schema.safeParse(envelope.data ?? {});
-  if (!parsed.success) {
-    throw new ItemError(
-      `ima ${label} response does not match the expected schema`,
-      'invalid_response',
-      false,
-    );
-  }
-  return parsed.data;
-}
 
-function listKnowledge(
-  auth: Auth,
-  folderId: string,
-  cursor: string,
-  signal: AbortSignal | undefined,
-) {
-  return callIma(
+const listKnowledge = (auth: Auth, folderId: string, cursor: string) =>
+  callIma(
     auth,
     `${WIKI_PATH}/get_knowledge_list`,
     {
@@ -148,19 +129,15 @@ function listKnowledge(
       limit: PAGE_SIZE,
     },
     listSchema,
-    signal,
     'get_knowledge_list',
   );
-}
 
 function assertListPage(response: z.infer<typeof listSchema>): void {
   const next = response.next_cursor?.trim() ?? '';
-  if (response.knowledge_list.length === 0 && !response.is_end) {
+  if (response.knowledge_list.length === 0 && !response.is_end)
     throw new Error('ima get_knowledge_list returned an empty page before the end');
-  }
-  if (!response.is_end && !next) {
+  if (!response.is_end && !next)
     throw new Error('ima get_knowledge_list set is_end=false without a next_cursor');
-  }
 }
 
 function resolveMediaFormat(mediaType: number, contentType: string | null, title: string) {
@@ -183,19 +160,16 @@ function resolveMediaFormat(mediaType: number, contentType: string | null, title
   return { extension, mimeType };
 }
 
-type Folder = { id: string; name: string };
-
 function folderFromRaw(raw: Record<string, unknown>): Folder | undefined {
   const folderId = textOf(raw.folder_id).trim();
   if (folderId) {
     const name = textOf(raw.name).trim();
-    if (!name) throw new ItemError('ima folder item had no name', 'invalid_response', false);
+    if (!name) throw errItem('ima folder item had no name', 'invalid_response');
     return { id: folderId, name };
   }
   if (raw.media_type === FOLDER_MEDIA_TYPE) {
     const mediaId = textOf(raw.media_id).trim();
-    if (!mediaId) throw new ItemError('ima folder item had no media_id', 'invalid_response', false);
-    // 上游实测形状把目录名放在 title；缺标题时用目录 ID 仅作路径占位，不生成文档。
+    if (!mediaId) throw errItem('ima folder item had no media_id', 'invalid_response');
     return { id: mediaId, name: textOf(raw.title).trim() || mediaId };
   }
   return undefined;
@@ -218,63 +192,49 @@ async function readMedia(
       `${WIKI_PATH}/get_media_info`,
       { media_id: candidate.mediaId },
       mediaInfoSchema,
-      signal,
       'get_media_info',
     );
-    if (info.media_type === FOLDER_MEDIA_TYPE) {
+    if (info.media_type === FOLDER_MEDIA_TYPE)
       return { id: candidate.mediaId, name: candidate.title };
-    }
     const name = sanitizeSegment(candidate.title, candidate.mediaId);
+    let title: string;
+    let bytes: Buffer;
+    let mimeType: string;
     if (info.media_type === NOTEBOOK_MEDIA_TYPE) {
       const noteId = info.notebook_ext_info?.notebook_id?.trim() ?? '';
-      if (!noteId) throw new ItemError('ima note had no notebook_id', 'invalid_response', false);
+      if (!noteId) throw errItem('ima note had no notebook_id', 'invalid_response');
       const note = await callIma(
         auth,
         `${NOTE_PATH}/get_doc_content`,
         { note_id: noteId, target_content_format: 0 },
         noteContentSchema,
-        signal,
         'get_doc_content',
       );
       const content = note.content ?? '';
-      if (content.trim() === '')
-        throw new ItemError('ima note body was empty', 'empty_content', false);
-      const title = titleWithExtension(name, 'txt');
-      items.push({
-        externalId,
-        title,
-        path: uniquePath([...folderPath, title].join('/'), usedPaths, candidate.mediaId),
-        sourceUrl: '',
-        content: '',
-        bytes: Buffer.from(content, 'utf8'),
-        mimeType: 'text/plain',
-      });
-      return undefined;
-    }
-
-    if (!MEDIA_SPECS[info.media_type]) {
-      throw new ItemError(
-        `unsupported ima media type ${info.media_type}`,
-        'unsupported_type',
-        false,
-      );
-    }
-    const url = info.url_info?.url?.trim() ?? '';
-    if (!url) {
+      if (content.trim() === '') throw errItem('ima note body was empty', 'empty_content');
+      title = titleWithExtension(name, 'txt');
+      bytes = Buffer.from(content, 'utf8');
+      mimeType = 'text/plain';
+    } else {
+      if (!MEDIA_SPECS[info.media_type])
+        throw errItem(`unsupported ima media type ${info.media_type}`, 'unsupported_type');
+      const url = info.url_info?.url?.trim() ?? '';
       // 官方允许 code=0 但无 url_info；没有公开原文能力，不能生成标题空文。
-      throw new ItemError('ima media has no downloadable URL', 'content_unavailable', false);
+      if (!url) throw errItem('ima media has no downloadable URL', 'content_unavailable');
+      const downloaded = await fetchDownload(
+        config,
+        url,
+        info.url_info?.headers ?? {},
+        signal,
+        'ima media',
+      );
+      if (downloaded.bytes.length === 0)
+        throw errItem('ima media download was empty', 'empty_content');
+      const fmt = resolveMediaFormat(info.media_type, downloaded.contentType, name);
+      title = titleWithExtension(name, fmt.extension);
+      bytes = downloaded.bytes;
+      mimeType = fmt.mimeType;
     }
-    const { bytes, contentType } = await fetchDownload(
-      config,
-      url,
-      info.url_info?.headers ?? {},
-      signal,
-      'ima media',
-    );
-    if (bytes.length === 0)
-      throw new ItemError('ima media download was empty', 'empty_content', false);
-    const { extension, mimeType } = resolveMediaFormat(info.media_type, contentType, name);
-    const title = titleWithExtension(name, extension);
     items.push({
       externalId,
       title,
@@ -290,8 +250,9 @@ async function readMedia(
 
 function unknownFailureId(auth: Auth, raw: unknown): string {
   const mediaId = textOf(isRecord(raw) ? raw.media_id : undefined).trim();
-  if (mediaId) return `ima:media:${auth.knowledgeBaseId}:${mediaId}`;
-  return `ima:unknown:${auth.knowledgeBaseId}:${sha256Hex(JSON.stringify(raw)).slice(0, 16)}`;
+  return mediaId
+    ? `ima:media:${auth.knowledgeBaseId}:${mediaId}`
+    : `ima:unknown:${auth.knowledgeBaseId}:${sha256Hex(JSON.stringify(raw)).slice(0, 16)}`;
 }
 
 export async function readIma(
@@ -300,7 +261,7 @@ export async function readIma(
   signal: AbortSignal | undefined,
 ): Promise<SourceSnapshot> {
   const previous = parseInitialCursor(cursor);
-  const auth = authenticate(config);
+  const auth = authenticate(config, signal);
   const items: SourceItem[] = [];
   const failures: SourceFailure[] = [];
   const usedPaths = new Set<string>();
@@ -320,7 +281,7 @@ export async function readIma(
       label: 'ima get_knowledge_list',
       cursorName: 'next_cursor',
       fetchPage: async (pageCursor) => {
-        const response = await listKnowledge(auth, folder.id, pageCursor, signal);
+        const response = await listKnowledge(auth, folder.id, pageCursor);
         assertListPage(response);
         for (const raw of response.knowledge_list) {
           if (!isRecord(raw)) {
@@ -328,7 +289,7 @@ export async function readIma(
               failureOf(
                 unknownFailureId(auth, raw),
                 'unknown item',
-                new ItemError('ima knowledge item was not an object', 'invalid_response', false),
+                errItem('ima knowledge item was not an object', 'invalid_response'),
               ),
             );
             continue;
@@ -350,7 +311,7 @@ export async function readIma(
               failureOf(
                 unknownFailureId(auth, raw),
                 'unknown item',
-                new ItemError('ima knowledge item had no media_id', 'invalid_response', false),
+                errItem('ima knowledge item had no media_id', 'invalid_response'),
               ),
             );
             continue;
@@ -375,7 +336,6 @@ export async function readIma(
       },
     });
   }
-
   return snapshotOf(items, failures, previous);
 }
 
@@ -383,5 +343,5 @@ export async function probeIma(
   config: SourceConfig,
   signal: AbortSignal | undefined,
 ): Promise<void> {
-  assertListPage(await listKnowledge(authenticate(config), '', '', signal));
+  assertListPage(await listKnowledge(authenticate(config, signal), '', ''));
 }

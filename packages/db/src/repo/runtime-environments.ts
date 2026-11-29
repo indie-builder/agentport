@@ -3,92 +3,54 @@ import {
   ACTIVE_RUN_STATUSES,
   DEFAULT_RUNTIME_DOCKERFILE,
   DEFAULT_RUNTIME_ENVIRONMENT_NAME,
-  type ResolvedRuntimeEnvironment,
   type ResourceAccessFilter,
   RUNTIME_ENVIRONMENT_BUILD_LOG_LIMIT,
-  type RuntimeEnvironment,
   type RuntimeEnvironmentInput,
   type RuntimeEnvironmentPatch,
-  type RuntimeEnvironmentVersion,
-  type RuntimeEnvironmentVersionSummary,
 } from '@agentport/shared';
 import { and, asc, desc, eq, inArray, isNotNull, ne, notExists, or, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { Database, DbHandle } from '../client.js';
 import { newId } from '../id.js';
-import { agents, runtimeEnvironments, runtimeEnvironmentVersions } from '../schema.js';
+import * as s from '../schema.js';
 import { resourceScopeWhere } from './access.js';
-import { existsWhere, firstOrNull, firstOrThrow, getById, getOneWhere, insertOne } from './crud.js';
+import * as c from './crud.js';
 import { lockDefaultRuntimeEnvironment } from './locks.js';
-import { type CursorPage, keysetQueryPage } from './pagination.js';
+import { keysetQueryPage } from './pagination.js';
 import { isPgCode } from './pg-errors.js';
-import { definedPatch } from './query-helpers.js';
-import {
-  appendBuildLog,
-  claimQueuedBuild,
-  publishOnlineVersion,
-  publishOnlineVersionIfMatches,
-  transitionBuildStatus,
-} from './versioned-build.js';
 
-export type RuntimeEnvironmentRow = typeof runtimeEnvironments.$inferSelect;
-export type RuntimeEnvironmentVersionRow = typeof runtimeEnvironmentVersions.$inferSelect;
+export type RuntimeEnvironmentRow = typeof s.runtimeEnvironments.$inferSelect;
+type VersionRow = typeof s.runtimeEnvironmentVersions.$inferSelect;
 
-export function toRuntimeEnvironment(row: RuntimeEnvironmentRow): RuntimeEnvironment {
-  return {
-    id: row.id,
-    name: row.name,
-    dockerfile: row.dockerfile,
-    isDefault: row.isDefault,
-    onlineVersionId: row.onlineVersionId,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  };
+export interface StaleOnlineRuntimeEnvironment {
+  environmentId: string;
+  environmentName: string;
+  onlineVersionId: string;
+  onlineBaseImageId: string;
 }
 
-function toRuntimeEnvironmentVersion(row: RuntimeEnvironmentVersionRow): RuntimeEnvironmentVersion {
-  return {
-    id: row.id,
-    environmentId: row.environmentId,
-    dockerfile: row.dockerfile,
-    baseImageId: row.baseImageId,
-    status: row.status,
-    imageTag: row.imageTag,
-    imageId: row.imageId,
-    buildLog: row.buildLog,
-    logTruncated: row.logTruncated,
-    error: row.error,
-    startedAt: row.startedAt?.toISOString() ?? null,
-    finishedAt: row.finishedAt?.toISOString() ?? null,
-    createdAt: row.createdAt.toISOString(),
-  };
-}
+export const toRuntimeEnvironment = (r: RuntimeEnvironmentRow) => ({
+  id: r.id,
+  name: r.name,
+  dockerfile: r.dockerfile,
+  isDefault: r.isDefault,
+  onlineVersionId: r.onlineVersionId,
+  createdAt: r.createdAt.toISOString(),
+  updatedAt: r.updatedAt.toISOString(),
+});
 
-function toRuntimeEnvironmentVersionSummary(
-  row: RuntimeEnvironmentVersionRow,
-): RuntimeEnvironmentVersionSummary {
-  const {
-    dockerfile: _dockerfile,
-    buildLog: _buildLog,
-    ...summary
-  } = toRuntimeEnvironmentVersion(row);
-  return summary;
-}
+const toVersion = (r: VersionRow) => ({
+  ...r,
+  startedAt: r.startedAt?.toISOString() ?? null,
+  finishedAt: r.finishedAt?.toISOString() ?? null,
+  createdAt: r.createdAt.toISOString(),
+});
 
-function mapEnv(row: RuntimeEnvironmentRow | null): RuntimeEnvironment | null {
-  return row === null ? null : toRuntimeEnvironment(row);
-}
-
-function mapVersion(row: RuntimeEnvironmentVersionRow | null): RuntimeEnvironmentVersion | null {
-  return row === null ? null : toRuntimeEnvironmentVersion(row);
-}
-
-function rethrowNameConflict(err: unknown): never {
-  if (isPgCode(err, '23505')) {
-    throw new AppError('CONFLICT', '运行环境名称已被占用，请换一个');
-  }
-  throw err;
-}
+const mapEnv = (row: RuntimeEnvironmentRow | null) =>
+  row === null ? null : toRuntimeEnvironment(row);
+const mapVersion = (row: VersionRow | null) => (row === null ? null : toVersion(row));
+const rethrowName: (err: unknown) => never = (err) =>
+  c.rethrowUnique(err, '运行环境名称已被占用，请换一个');
 
 export async function listRuntimeEnvironmentPage(
   db: Database,
@@ -97,78 +59,52 @@ export async function listRuntimeEnvironmentPage(
     cursor?: string | undefined;
     limit: number;
   },
-): Promise<CursorPage<RuntimeEnvironment> | null> {
+) {
   const page = await keysetQueryPage(db, {
-    table: runtimeEnvironments,
+    table: s.runtimeEnvironments,
     cursor: options.cursor,
     limit: options.limit,
     direction: 'asc',
     sortKeys: [
-      { expr: runtimeEnvironments.isDefault, direction: 'desc' },
-      { expr: runtimeEnvironments.createdAt, direction: 'asc' },
+      { expr: s.runtimeEnvironments.isDefault, direction: 'desc' },
+      { expr: s.runtimeEnvironments.createdAt, direction: 'asc' },
     ],
     where: [
-      options.access === undefined
-        ? undefined
-        : resourceScopeWhere(
-            options.access,
-            runtimeEnvironments.id,
-            runtimeEnvironments.ownerBusinessId,
-          ),
+      options.access &&
+        resourceScopeWhere(
+          options.access,
+          s.runtimeEnvironments.id,
+          s.runtimeEnvironments.ownerBusinessId,
+        ),
     ],
   });
-  return page === null
-    ? null
-    : { items: page.items.map(toRuntimeEnvironment), nextCursor: page.nextCursor };
+  return page && { items: page.items.map(toRuntimeEnvironment), nextCursor: page.nextCursor };
 }
 
-export function getRuntimeEnvironmentRow(
-  db: DbHandle,
-  id: string,
-): Promise<RuntimeEnvironmentRow | null> {
-  return getById(db, runtimeEnvironments, id);
-}
-
-export async function getRuntimeEnvironment(
-  db: Database,
-  id: string,
-): Promise<RuntimeEnvironment | null> {
-  return mapEnv(await getRuntimeEnvironmentRow(db, id));
-}
-
-export async function getRuntimeEnvironmentByName(
-  db: Database,
-  name: string,
-): Promise<RuntimeEnvironment | null> {
-  return mapEnv(await getOneWhere(db, runtimeEnvironments, eq(runtimeEnvironments.name, name)));
-}
-
-export async function getDefaultRuntimeEnvironment(
-  db: Database,
-): Promise<RuntimeEnvironment | null> {
-  return mapEnv(
-    await getOneWhere(db, runtimeEnvironments, eq(runtimeEnvironments.isDefault, true)),
-  );
-}
+export const getRuntimeEnvironmentRow = (db: DbHandle, id: string) =>
+  c.getById(db, s.runtimeEnvironments, id);
+export const getRuntimeEnvironment = async (db: Database, id: string) =>
+  mapEnv(await getRuntimeEnvironmentRow(db, id));
+export const getRuntimeEnvironmentByName = async (db: Database, name: string) =>
+  mapEnv(await c.getOneWhere(db, s.runtimeEnvironments, eq(s.runtimeEnvironments.name, name)));
+export const getDefaultRuntimeEnvironment = async (db: Database) =>
+  mapEnv(await c.getOneWhere(db, s.runtimeEnvironments, eq(s.runtimeEnvironments.isDefault, true)));
 
 export async function createRuntimeEnvironment(
   db: Database,
   input: RuntimeEnvironmentInput,
   ownerBusinessId: string,
-): Promise<RuntimeEnvironment> {
+) {
   try {
-    const rows = await db
-      .insert(runtimeEnvironments)
-      .values({
-        id: newId('runtimeEnvironment'),
+    return toRuntimeEnvironment(
+      await c.insertNew(db, s.runtimeEnvironments, 'runtimeEnvironment', {
         name: input.name,
         dockerfile: input.dockerfile,
         ownerBusinessId,
-      })
-      .returning();
-    return toRuntimeEnvironment(insertOne(rows, 'runtime environment'));
+      }),
+    );
   } catch (err) {
-    rethrowNameConflict(err);
+    rethrowName(err);
   }
 }
 
@@ -176,118 +112,90 @@ export async function updateRuntimeEnvironment(
   db: Database,
   id: string,
   patch: RuntimeEnvironmentPatch,
-): Promise<RuntimeEnvironment | null> {
+) {
   try {
-    const rows = await db
-      .update(runtimeEnvironments)
-      .set({ ...definedPatch(patch), updatedAt: new Date() })
-      .where(eq(runtimeEnvironments.id, id))
-      .returning();
-    return mapEnv(firstOrNull(rows));
+    return mapEnv(await c.updateById(db, s.runtimeEnvironments, id, c.touchPatch(patch)));
   } catch (err) {
-    rethrowNameConflict(err);
+    rethrowName(err);
   }
 }
 
-async function hasFixedEnvironmentReferences(db: DbHandle, id: string): Promise<boolean> {
+async function hasFixedEnvironmentReferences(db: DbHandle, id: string) {
   const result = await db.execute<{ blocked: boolean }>(sql`
     select exists (
-      select 1
-      from agents p
-      join agent_versions v on v.agent_id = p.id and v.version = p.published_version
+      select 1 from agents p join agent_versions v on v.agent_id = p.id and v.version = p.published_version
       where v.definition->'resources'->'runtimeEnvironment'->>'id' = ${id}
       union all
-      select 1
-      from agent_runs r
-      left join agent_versions av
-        on av.agent_id = r.agent_id and av.version = r.agent_version
+      select 1 from agent_runs r left join agent_versions av on av.agent_id = r.agent_id and av.version = r.agent_version
       where r.status in (${sql.join(
-        ACTIVE_RUN_STATUSES.map((status) => sql`${status}`),
+        ACTIVE_RUN_STATUSES.map((st) => sql`${st}`),
         sql`, `,
       )})
-        and (
-          r.runtime_environment_id = ${id}
-          or coalesce(r.definition_snapshot, av.definition)->'resources'->'runtimeEnvironment'->>'id' = ${id}
-        )
+        and (r.runtime_environment_id = ${id} or coalesce(r.definition_snapshot, av.definition)->'resources'->'runtimeEnvironment'->>'id' = ${id})
       union all
-      select 1
-      from eval_runs e
-      where e.status = 'running'
-        and e.definition_snapshot->'resources'->'runtimeEnvironment'->>'id' = ${id}
+      select 1 from eval_runs e where e.status = 'running' and e.definition_snapshot->'resources'->'runtimeEnvironment'->>'id' = ${id}
     ) as "blocked"
   `);
   return result[0]?.blocked === true;
 }
 
-export async function deleteRuntimeEnvironment(db: Database, id: string): Promise<boolean> {
+export async function deleteRuntimeEnvironment(db: Database, id: string) {
   try {
     return await db.transaction(async (tx) => {
-      const [row] = await tx
-        .select()
-        .from(runtimeEnvironments)
-        .where(eq(runtimeEnvironments.id, id))
-        .limit(1)
-        .for('update');
+      const row = await c.lockById(tx, s.runtimeEnvironments, id);
       if (!row) return false;
-      if (row.isDefault) {
-        throw new AppError('CONFLICT', '默认运行环境不能删除');
-      }
-      if (await existsWhere(tx, agents, eq(agents.runtimeEnvironmentId, id))) {
+      if (row.isDefault) throw new AppError('CONFLICT', '默认运行环境不能删除');
+      if (await c.existsWhere(tx, s.agents, eq(s.agents.runtimeEnvironmentId, id)))
         throw new AppError('CONFLICT', '运行环境仍被智能体绑定，请先解除绑定');
-      }
-      if (await hasFixedEnvironmentReferences(tx, id)) {
+      if (await hasFixedEnvironmentReferences(tx, id))
         throw new AppError(
           'CONFLICT',
           '运行环境仍被已发布定义或运行中的任务引用，请先切换并重新发布相关专家',
         );
-      }
       if (
-        await existsWhere(
+        await c.existsWhere(
           tx,
-          runtimeEnvironmentVersions,
+          s.runtimeEnvironmentVersions,
           and(
-            eq(runtimeEnvironmentVersions.environmentId, id),
-            inArray(runtimeEnvironmentVersions.status, ['queued', 'building']),
+            eq(s.runtimeEnvironmentVersions.environmentId, id),
+            inArray(s.runtimeEnvironmentVersions.status, ['queued', 'building']),
           ),
         )
       ) {
         throw new AppError('CONFLICT', '运行环境仍有排队或构建中的版本，请等待构建结束');
       }
-      await tx
-        .update(runtimeEnvironments)
-        .set({ onlineVersionId: null })
-        .where(eq(runtimeEnvironments.id, id));
-      await tx
-        .delete(runtimeEnvironmentVersions)
-        .where(eq(runtimeEnvironmentVersions.environmentId, id));
-      await tx.delete(runtimeEnvironments).where(eq(runtimeEnvironments.id, id));
+      await c.updateById(tx, s.runtimeEnvironments, id, { onlineVersionId: null });
+      await c.deleteWhere(
+        tx,
+        s.runtimeEnvironmentVersions,
+        eq(s.runtimeEnvironmentVersions.environmentId, id),
+      );
+      await c.deleteById(tx, s.runtimeEnvironments, id);
       return true;
     });
   } catch (err) {
-    if (isPgCode(err, '23503')) {
+    if (isPgCode(err, '23503'))
       throw new AppError('CONFLICT', '运行环境正被智能体绑定，请先解除绑定');
-    }
     throw err;
   }
 }
 
-export async function ensureDefaultRuntimeEnvironment(
+export const ensureDefaultRuntimeEnvironment = (
   db: Database,
   input: { imageTag: string; imageId: string },
-): Promise<RuntimeEnvironment> {
-  return db.transaction(async (tx) => {
+) =>
+  db.transaction(async (tx) => {
     await lockDefaultRuntimeEnvironment(tx);
-    const existing = await getOneWhere(
+    const existing = await c.getOneWhere(
       tx,
-      runtimeEnvironments,
-      eq(runtimeEnvironments.isDefault, true),
+      s.runtimeEnvironments,
+      eq(s.runtimeEnvironments.isDefault, true),
     );
     if (existing) return toRuntimeEnvironment(existing);
-
     const environmentId = newId('runtimeEnvironment');
     const versionId = newId('runtimeEnvironmentVersion');
     const now = new Date();
-    await tx.insert(runtimeEnvironments).values({
+    await tx.insert(s.runtimeEnvironments).values({
       id: environmentId,
       name: DEFAULT_RUNTIME_ENVIRONMENT_NAME,
       dockerfile: DEFAULT_RUNTIME_DOCKERFILE,
@@ -295,7 +203,7 @@ export async function ensureDefaultRuntimeEnvironment(
       createdAt: now,
       updatedAt: now,
     });
-    await tx.insert(runtimeEnvironmentVersions).values({
+    await tx.insert(s.runtimeEnvironmentVersions).values({
       id: versionId,
       environmentId,
       dockerfile: DEFAULT_RUNTIME_DOCKERFILE,
@@ -308,231 +216,177 @@ export async function ensureDefaultRuntimeEnvironment(
       finishedAt: now,
       createdAt: now,
     });
-    const rows = await tx
-      .update(runtimeEnvironments)
-      .set({ onlineVersionId: versionId })
-      .where(eq(runtimeEnvironments.id, environmentId))
-      .returning();
-    return toRuntimeEnvironment(firstOrThrow(rows, 'default runtime environment update'));
+    const updated = await c.updateById(tx, s.runtimeEnvironments, environmentId, {
+      onlineVersionId: versionId,
+    });
+    if (!updated) throw new Error('default runtime environment update returned no row');
+    return toRuntimeEnvironment(updated);
+  });
+
+export async function listRuntimeEnvironmentVersions(db: Database, environmentId: string) {
+  const rows = await c.listWhere(
+    db,
+    s.runtimeEnvironmentVersions,
+    eq(s.runtimeEnvironmentVersions.environmentId, environmentId),
+    desc(s.runtimeEnvironmentVersions.createdAt),
+    desc(s.runtimeEnvironmentVersions.id),
+  );
+  return rows.map((row) => {
+    const { dockerfile: _d, buildLog: _b, ...summary } = toVersion(row);
+    return summary;
   });
 }
 
-export async function listRuntimeEnvironmentVersions(
-  db: Database,
-  environmentId: string,
-): Promise<RuntimeEnvironmentVersionSummary[]> {
-  const rows = await db
-    .select()
-    .from(runtimeEnvironmentVersions)
-    .where(eq(runtimeEnvironmentVersions.environmentId, environmentId))
-    .orderBy(desc(runtimeEnvironmentVersions.createdAt), desc(runtimeEnvironmentVersions.id));
-  return rows.map(toRuntimeEnvironmentVersionSummary);
-}
-
-export async function getRuntimeEnvironmentVersion(
+export const getRuntimeEnvironmentVersion = async (
   db: Database,
   environmentId: string,
   versionId: string,
-): Promise<RuntimeEnvironmentVersion | null> {
-  return mapVersion(
-    await getOneWhere(
+) =>
+  mapVersion(
+    await c.getOneWhere(
       db,
-      runtimeEnvironmentVersions,
+      s.runtimeEnvironmentVersions,
       and(
-        eq(runtimeEnvironmentVersions.id, versionId),
-        eq(runtimeEnvironmentVersions.environmentId, environmentId),
+        eq(s.runtimeEnvironmentVersions.id, versionId),
+        eq(s.runtimeEnvironmentVersions.environmentId, environmentId),
       ),
     ),
   );
-}
 
-export interface PendingRuntimeEnvironmentBuild {
-  id: string;
-  status: 'queued' | 'building';
-  createdAt: Date;
-  startedAt: Date | null;
-}
-
-export async function listPendingRuntimeEnvironmentBuilds(
-  db: Database,
-): Promise<PendingRuntimeEnvironmentBuild[]> {
+export async function listPendingRuntimeEnvironmentBuilds(db: Database) {
+  const { id, status, createdAt, startedAt } = s.runtimeEnvironmentVersions;
   const rows = await db
-    .select({
-      id: runtimeEnvironmentVersions.id,
-      status: runtimeEnvironmentVersions.status,
-      createdAt: runtimeEnvironmentVersions.createdAt,
-      startedAt: runtimeEnvironmentVersions.startedAt,
-    })
-    .from(runtimeEnvironmentVersions)
-    .where(inArray(runtimeEnvironmentVersions.status, ['queued', 'building']))
-    .orderBy(asc(runtimeEnvironmentVersions.createdAt), asc(runtimeEnvironmentVersions.id));
-  return rows.flatMap((row): PendingRuntimeEnvironmentBuild[] =>
-    row.status === 'queued' || row.status === 'building'
-      ? [{ id: row.id, status: row.status, createdAt: row.createdAt, startedAt: row.startedAt }]
-      : [],
+    .select({ id, status, createdAt, startedAt })
+    .from(s.runtimeEnvironmentVersions)
+    .where(inArray(status, ['queued', 'building']))
+    .orderBy(asc(createdAt), asc(id));
+  return rows.flatMap((row) =>
+    row.status === 'queued' || row.status === 'building' ? [{ ...row, status: row.status }] : [],
   );
 }
 
-export async function enqueueRuntimeEnvironmentBuild(
+export const enqueueRuntimeEnvironmentBuild = (
   db: Database,
   environmentId: string,
   baseImageId: string,
-): Promise<RuntimeEnvironmentVersion | null> {
-  return db.transaction(async (tx) => {
-    const [environment] = await tx
-      .select()
-      .from(runtimeEnvironments)
-      .where(eq(runtimeEnvironments.id, environmentId))
-      .limit(1)
-      .for('share');
-    if (!environment) return null;
-    const rows = await tx
-      .insert(runtimeEnvironmentVersions)
-      .values({
-        id: newId('runtimeEnvironmentVersion'),
-        environmentId,
-        dockerfile: environment.dockerfile,
-        baseImageId,
-      })
-      .returning();
-    return mapVersion(firstOrNull(rows));
+) =>
+  db.transaction(async (tx) => {
+    const env = await c.lockById(tx, s.runtimeEnvironments, environmentId, 'share');
+    return env
+      ? toVersion(
+          await c.insertNew(tx, s.runtimeEnvironmentVersions, 'runtimeEnvironmentVersion', {
+            environmentId,
+            dockerfile: env.dockerfile,
+            baseImageId,
+          }),
+        )
+      : null;
   });
-}
 
-export async function claimRuntimeEnvironmentBuild(
-  db: Database,
-  versionId: string,
-): Promise<RuntimeEnvironmentVersion | null> {
-  return mapVersion(
-    await claimQueuedBuild(db, runtimeEnvironmentVersions, versionId, {
+export const claimRuntimeEnvironmentBuild = async (db: Database, versionId: string) =>
+  mapVersion(
+    await c.claimQueuedBuild(db, s.runtimeEnvironmentVersions, versionId, {
       status: 'building',
       startedAt: new Date(),
       finishedAt: null,
       error: null,
     }),
   );
-}
 
-export function appendRuntimeEnvironmentBuildLog(
-  db: Database,
-  versionId: string,
-  chunk: string,
-): Promise<void> {
-  return appendBuildLog(db, {
-    table: runtimeEnvironmentVersions,
+export const appendRuntimeEnvironmentBuildLog = (db: Database, versionId: string, chunk: string) =>
+  c.appendBuildLog(db, {
+    table: s.runtimeEnvironmentVersions,
     versionId,
-    tailColumn: runtimeEnvironmentVersions.buildLog,
-    truncatedColumn: runtimeEnvironmentVersions.logTruncated,
+    tailColumn: s.runtimeEnvironmentVersions.buildLog,
+    truncatedColumn: s.runtimeEnvironmentVersions.logTruncated,
     chunk,
     limitBytes: RUNTIME_ENVIRONMENT_BUILD_LOG_LIMIT,
     set: ({ tail, truncated }) => ({ buildLog: tail, logTruncated: truncated }),
   });
-}
 
-export async function completeRuntimeEnvironmentBuild(
+export const completeRuntimeEnvironmentBuild = async (
   db: Database,
   versionId: string,
   image: { imageTag: string; imageId: string; baseImageId: string },
-): Promise<RuntimeEnvironmentVersion | null> {
-  return mapVersion(
-    await transitionBuildStatus(db, runtimeEnvironmentVersions, {
+) =>
+  mapVersion(
+    await c.transitionBuildStatus(db, s.runtimeEnvironmentVersions, {
       versionId,
       fromStatus: 'building',
-      set: {
-        status: 'ready',
-        imageTag: image.imageTag,
-        imageId: image.imageId,
-        baseImageId: image.baseImageId,
-        error: null,
-        finishedAt: new Date(),
-      },
+      set: { status: 'ready', ...image, error: null, finishedAt: new Date() },
     }),
   );
-}
 
-export async function failRuntimeEnvironmentBuild(
-  db: Database,
-  versionId: string,
-  error: string,
-): Promise<RuntimeEnvironmentVersion | null> {
-  return mapVersion(
-    await transitionBuildStatus(db, runtimeEnvironmentVersions, {
+export const failRuntimeEnvironmentBuild = async (db: Database, versionId: string, error: string) =>
+  mapVersion(
+    await c.transitionBuildStatus(db, s.runtimeEnvironmentVersions, {
       versionId,
       fromStatus: ['queued', 'building'],
       set: { status: 'failed', error, finishedAt: new Date() },
     }),
   );
-}
 
-export async function publishRuntimeEnvironmentVersion(
+export const publishRuntimeEnvironmentVersion = async (
   db: Database,
   environmentId: string,
   versionId: string,
-): Promise<RuntimeEnvironment | null> {
-  return mapEnv(
-    await publishOnlineVersion(db, {
-      parentTable: runtimeEnvironments,
-      versionTable: runtimeEnvironmentVersions,
+) =>
+  mapEnv(
+    await c.publishOnlineVersion(db, {
+      parentTable: s.runtimeEnvironments,
+      versionTable: s.runtimeEnvironmentVersions,
       parentId: environmentId,
       versionId,
-      versionParentColumn: runtimeEnvironmentVersions.environmentId,
+      versionParentColumn: s.runtimeEnvironmentVersions.environmentId,
       notFoundMessage: '该版本不属于当前运行环境',
     }),
   );
-}
 
 export async function resolveOnlineRuntimeEnvironment(
   db: Database,
   environmentId: string | null,
   versionId?: string | null,
-): Promise<ResolvedRuntimeEnvironment | null> {
+) {
   if (versionId === null) return null;
   const [row] = await db
     .select({
-      environmentId: runtimeEnvironments.id,
-      environmentName: runtimeEnvironments.name,
-      versionId: runtimeEnvironmentVersions.id,
-      imageId: runtimeEnvironmentVersions.imageId,
+      environmentId: s.runtimeEnvironments.id,
+      environmentName: s.runtimeEnvironments.name,
+      versionId: s.runtimeEnvironmentVersions.id,
+      imageId: s.runtimeEnvironmentVersions.imageId,
     })
-    .from(runtimeEnvironments)
+    .from(s.runtimeEnvironments)
     .innerJoin(
-      runtimeEnvironmentVersions,
+      s.runtimeEnvironmentVersions,
       and(
-        versionId === undefined
-          ? eq(runtimeEnvironmentVersions.id, runtimeEnvironments.onlineVersionId)
-          : eq(runtimeEnvironmentVersions.id, versionId),
-        eq(runtimeEnvironmentVersions.environmentId, runtimeEnvironments.id),
+        eq(
+          s.runtimeEnvironmentVersions.id,
+          versionId === undefined ? s.runtimeEnvironments.onlineVersionId : versionId,
+        ),
+        eq(s.runtimeEnvironmentVersions.environmentId, s.runtimeEnvironments.id),
       ),
     )
     .where(
       and(
         environmentId === null
-          ? eq(runtimeEnvironments.isDefault, true)
-          : eq(runtimeEnvironments.id, environmentId),
-        eq(runtimeEnvironmentVersions.status, 'ready'),
-        isNotNull(runtimeEnvironmentVersions.imageId),
-        ne(runtimeEnvironmentVersions.imageId, ''),
+          ? eq(s.runtimeEnvironments.isDefault, true)
+          : eq(s.runtimeEnvironments.id, environmentId),
+        eq(s.runtimeEnvironmentVersions.status, 'ready'),
+        isNotNull(s.runtimeEnvironmentVersions.imageId),
+        ne(s.runtimeEnvironmentVersions.imageId, ''),
       ),
     )
     .limit(1);
-  if (!row || row.imageId === null) return null;
-  return { ...row, imageId: row.imageId };
+  return !row || row.imageId === null ? null : { ...row, imageId: row.imageId };
 }
 
-export interface StaleOnlineRuntimeEnvironment {
-  environmentId: string;
-  environmentName: string;
-  onlineVersionId: string;
-  onlineBaseImageId: string;
-}
-
-export async function listStaleOnlineRuntimeEnvironments(
+export function listStaleOnlineRuntimeEnvironments(
   db: Database,
   currentBaseImageId: string,
   sandboxImage: string,
 ): Promise<StaleOnlineRuntimeEnvironment[]> {
-  const online = alias(runtimeEnvironmentVersions, 'online_version');
-  const attempted = alias(runtimeEnvironmentVersions, 'attempted_version');
+  const online = alias(s.runtimeEnvironmentVersions, 'online_version');
+  const attempted = alias(s.runtimeEnvironmentVersions, 'attempted_version');
   const baseCandidates =
     currentBaseImageId === sandboxImage ? [currentBaseImageId] : [currentBaseImageId, sandboxImage];
   const blockingAttempt = db
@@ -540,7 +394,7 @@ export async function listStaleOnlineRuntimeEnvironments(
     .from(attempted)
     .where(
       and(
-        eq(attempted.environmentId, runtimeEnvironments.id),
+        eq(attempted.environmentId, s.runtimeEnvironments.id),
         or(
           and(
             inArray(attempted.baseImageId, baseCandidates),
@@ -549,24 +403,24 @@ export async function listStaleOnlineRuntimeEnvironments(
           and(
             eq(attempted.baseImageId, currentBaseImageId),
             eq(attempted.status, 'failed'),
-            eq(attempted.dockerfile, runtimeEnvironments.dockerfile),
+            eq(attempted.dockerfile, s.runtimeEnvironments.dockerfile),
           ),
         ),
       ),
     );
   return db
     .select({
-      environmentId: runtimeEnvironments.id,
-      environmentName: runtimeEnvironments.name,
+      environmentId: s.runtimeEnvironments.id,
+      environmentName: s.runtimeEnvironments.name,
       onlineVersionId: online.id,
       onlineBaseImageId: online.baseImageId,
     })
-    .from(runtimeEnvironments)
+    .from(s.runtimeEnvironments)
     .innerJoin(
       online,
       and(
-        eq(online.id, runtimeEnvironments.onlineVersionId),
-        eq(online.environmentId, runtimeEnvironments.id),
+        eq(online.id, s.runtimeEnvironments.onlineVersionId),
+        eq(online.environmentId, s.runtimeEnvironments.id),
       ),
     )
     .where(
@@ -576,21 +430,20 @@ export async function listStaleOnlineRuntimeEnvironments(
         notExists(blockingAttempt),
       ),
     )
-    .orderBy(asc(runtimeEnvironments.createdAt), asc(runtimeEnvironments.id));
+    .orderBy(asc(s.runtimeEnvironments.createdAt), asc(s.runtimeEnvironments.id));
 }
 
-export function publishRuntimeEnvironmentVersionIfOnlineMatches(
+export const publishRuntimeEnvironmentVersionIfOnlineMatches = (
   db: Database,
   environmentId: string,
   versionId: string,
   expectedOnlineVersionId: string,
-): Promise<boolean> {
-  return publishOnlineVersionIfMatches(db, {
-    parentTable: runtimeEnvironments,
-    versionTable: runtimeEnvironmentVersions,
+) =>
+  c.publishOnlineVersionIfMatches(db, {
+    parentTable: s.runtimeEnvironments,
+    versionTable: s.runtimeEnvironmentVersions,
     parentId: environmentId,
     versionId,
-    versionParentColumn: runtimeEnvironmentVersions.environmentId,
+    versionParentColumn: s.runtimeEnvironmentVersions.environmentId,
     expectedOnlineVersionId,
   });
-}

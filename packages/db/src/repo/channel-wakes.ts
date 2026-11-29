@@ -1,3 +1,4 @@
+import { messageText } from '@agentport/core';
 import { ACTIVE_RUN_STATUSES, type MessageAttachment } from '@agentport/shared';
 import { and, asc, eq, inArray, or, sql } from 'drizzle-orm';
 import type { Database, DbHandle } from '../client.js';
@@ -9,16 +10,14 @@ import {
   channelWakes,
   messages,
 } from '../schema.js';
-import { messageText } from './chat/messages.js';
-import { firstOrNull } from './crud.js';
-import { eqIf, whereAll } from './query-helpers.js';
+import { eqIf, firstOrNull, whereAll } from './crud.js';
 
 export type ChannelWakeRow = typeof channelWakes.$inferSelect;
 
 export async function createChannelWakes(
   tx: DbHandle,
   input: { channelId: string; channelMessageId: string; agentIds: string[] },
-): Promise<void> {
+) {
   if (input.agentIds.length === 0) return;
   await tx
     .insert(channelWakes)
@@ -33,12 +32,12 @@ export async function createChannelWakes(
     .onConflictDoNothing();
 }
 
-export async function claimChannelWakes(
+export function claimChannelWakes(
   db: Database,
   input: { limit: number; minAgeMs: number; leaseMs: number; channelMessageId?: string },
 ): Promise<ChannelWakeRow[]> {
   return db.transaction(async (tx) => {
-    const now = Date.now();
+    const now = new Date();
     const rows = await tx
       .select()
       .from(channelWakes)
@@ -66,14 +65,14 @@ export async function claimChannelWakes(
       .update(channelWakes)
       .set({
         status: 'dispatching',
-        claimedAt: new Date(now),
+        claimedAt: now,
         attempts: sql`${channelWakes.attempts} + 1`,
-        updatedAt: new Date(now),
+        updatedAt: now,
       })
       .where(
         inArray(
           channelWakes.id,
-          rows.map((row) => row.id),
+          rows.map((r) => r.id),
         ),
       )
       .returning();
@@ -85,7 +84,7 @@ async function updateClaimedWake(
   id: string,
   claimedAt: Date,
   patch: Partial<typeof channelWakes.$inferInsert>,
-): Promise<boolean> {
+) {
   const [updated] = await db
     .update(channelWakes)
     .set({ ...patch, updatedAt: new Date() })
@@ -100,20 +99,16 @@ async function updateClaimedWake(
   return updated !== undefined;
 }
 
-export const markChannelWakeEnqueued = (
-  db: DbHandle,
-  input: { id: string; claimedAt: Date },
-): Promise<boolean> => updateClaimedWake(db, input.id, input.claimedAt, { status: 'enqueued' });
+export const markChannelWakeEnqueued = (db: DbHandle, input: { id: string; claimedAt: Date }) =>
+  updateClaimedWake(db, input.id, input.claimedAt, { status: 'enqueued' });
 
-export const markChannelWakeSkipped = (
-  db: Database,
-  input: { id: string; claimedAt: Date },
-): Promise<boolean> => updateClaimedWake(db, input.id, input.claimedAt, { status: 'skipped' });
+export const markChannelWakeSkipped = (db: Database, input: { id: string; claimedAt: Date }) =>
+  updateClaimedWake(db, input.id, input.claimedAt, { status: 'skipped' });
 
 export const markChannelWakeFailed = (
   db: Database,
   input: { id: string; claimedAt: Date; lastError?: string },
-): Promise<boolean> =>
+) =>
   updateClaimedWake(db, input.id, input.claimedAt, {
     status: 'failed',
     lastError: input.lastError ?? null,
@@ -122,7 +117,7 @@ export const markChannelWakeFailed = (
 export const markChannelWakeRetry = (
   db: Database,
   input: { id: string; claimedAt: Date; lastError: string; nextAttemptAt: Date },
-): Promise<boolean> =>
+) =>
   updateClaimedWake(db, input.id, input.claimedAt, {
     status: 'pending',
     claimedAt: null,
@@ -133,7 +128,7 @@ export const markChannelWakeRetry = (
 export async function findChannelRunByTrigger(
   db: Database,
   input: { channelId: string; channelMessageId: string; agentId: string },
-): Promise<{ id: string; status: string; conversationId: string; prompt: string } | null> {
+) {
   const [run] = await db
     .select({
       id: agentRuns.id,
@@ -207,7 +202,7 @@ export async function getChannelWakeMessage(
 export async function findActiveChannelRunForAgent(
   db: Database,
   input: { channelId: string; agentId: string },
-): Promise<{ id: string; conversationId: string; status: string } | null> {
+) {
   return firstOrNull(
     await db
       .select({

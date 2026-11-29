@@ -1,31 +1,17 @@
 import type { ErrorCode } from '@agentport/shared';
 import pino, { type Logger } from 'pino';
 
+const REDACT_KEYS =
+  'token apiKey secret accessToken refreshToken idToken runToken password authorization cookie'.split(
+    ' ',
+  );
 export const LOG_REDACT_PATHS: readonly string[] = [
   'req.headers.authorization',
   'req.headers.cookie',
-  'token',
-  'apiKey',
-  'secret',
-  'accessToken',
-  'refreshToken',
-  'idToken',
-  'runToken',
-  'password',
-  'authorization',
-  'cookie',
-  '*.apiKey',
-  '*.token',
-  '*.secret',
-  '*.accessToken',
-  '*.refreshToken',
-  '*.idToken',
-  '*.runToken',
-  '*.password',
-  '*.authorization',
-  '*.cookie',
   '*.headers.authorization',
   '*.headers.cookie',
+  ...REDACT_KEYS,
+  ...REDACT_KEYS.map((k) => `*.${k}`),
 ];
 
 export type ServiceLoggerInput = {
@@ -35,9 +21,8 @@ export type ServiceLoggerInput = {
   level: string;
   pretty?: boolean | undefined;
 };
-
-export function createServiceLogger(input: ServiceLoggerInput): Logger {
-  return pino({
+export const createServiceLogger = (input: ServiceLoggerInput): Logger =>
+  pino({
     level: input.level,
     base: { service: input.service, env: input.env, version: input.version },
     redact: { paths: [...LOG_REDACT_PATHS], censor: '[REDACTED]' },
@@ -45,7 +30,6 @@ export function createServiceLogger(input: ServiceLoggerInput): Logger {
       ? { transport: { target: 'pino-pretty', options: { translateTime: 'SYS:HH:MM:ss' } } }
       : {}),
   });
-}
 
 export type LogEventMap = {
   'request completed': { route: string; statusCode: number; responseTime: number };
@@ -80,7 +64,6 @@ export type RunLogFields = {
   agentId?: string | undefined;
   conversationId?: string | undefined;
 };
-
 export function runScopedLogger(base: Logger, fields: RunLogFields): Logger {
   const bindings: Record<string, string> = { runId: fields.runId };
   if (fields.requestId !== undefined) bindings.requestId = fields.requestId;
@@ -88,7 +71,5 @@ export function runScopedLogger(base: Logger, fields: RunLogFields): Logger {
   if (fields.conversationId !== undefined) bindings.conversationId = fields.conversationId;
   return base.child(bindings);
 }
-
-export function requestScopedLogger(base: Logger, requestId: string): Logger {
-  return base.child({ requestId });
-}
+export const requestScopedLogger = (base: Logger, requestId: string): Logger =>
+  base.child({ requestId });

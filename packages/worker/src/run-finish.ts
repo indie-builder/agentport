@@ -167,16 +167,13 @@ export async function notifyRunTerminal(
   ]);
   const budgets = [
     ...agentBudgets
-      .filter((budget) => budget.enabled)
-      .map((budget) => ({
-        limit: Number(budget.limitValue),
-        ratio: Number(budget.alertRatio),
-      })),
+      .filter((b) => b.enabled)
+      .map((b) => ({ limit: Number(b.limitValue), ratio: Number(b.alertRatio) })),
     ...(agent !== null && agent.monthlyBudgetUsd !== null && agentBudgets.length === 0
       ? [{ limit: Number(agent.monthlyBudgetUsd), ratio: Number(agent.budgetAlertRatio) }]
       : []),
   ];
-  if (budgets.length > 0) {
+  if (budgets.length > 0 && agent !== null) {
     const [total] = await input.db
       .select({ spent: sql<number>`coalesce(sum(${schema.agentRuns.costUsd}), 0)::float` })
       .from(schema.agentRuns)
@@ -196,7 +193,7 @@ export async function notifyRunTerminal(
             : spent >= budget.limit * budget.ratio
               ? 'alert'
               : null;
-        if (tier === null || agent === null) return;
+        if (tier === null) return;
         const sourceId = `budget:${row.agentId}:${now.toISOString().slice(0, 7)}:${tier}`;
         await input.db.transaction(async (tx) => {
           await repo.notifications.createNotification(tx, {
@@ -274,29 +271,29 @@ export async function finalizeRun(input: {
   await clearRunCancel(input.runId, input.logger).catch((err: unknown) => {
     input.logger.warn({ err, runId: input.runId }, 'clear run cancel failed');
   });
-  if (row.channelId !== null && input.event.status !== 'succeeded') {
-    let notice: typeof schema.channelMessages.$inferSelect | null = null;
-    try {
-      notice = await repo.channels.postSystemMessage(input.db, {
-        channelId: row.channelId,
-        agentId: row.agentId,
-        runId: row.id,
-        allowArchived: true,
-        body: CHANNEL_FINISH_NOTICE[input.event.status],
-      });
-    } catch (err) {
-      input.logger.warn({ err, runId: row.id }, 'channel finish notice failed');
-    }
-    if (notice !== null) {
-      await publishChannelEventSafely(
-        row.channelId,
-        channelMessageCreatedEvent(row.channelId, repo.channels.toChannelMessage(notice)),
-        input.logger,
-        { runId: row.id },
-      );
-    }
-  }
   if (row.channelId !== null) {
+    if (input.event.status !== 'succeeded') {
+      const notice = await repo.channels
+        .postSystemMessage(input.db, {
+          channelId: row.channelId,
+          agentId: row.agentId,
+          runId: row.id,
+          allowArchived: true,
+          body: CHANNEL_FINISH_NOTICE[input.event.status],
+        })
+        .catch((err: unknown) => {
+          input.logger.warn({ err, runId: row.id }, 'channel finish notice failed');
+          return null;
+        });
+      if (notice !== null) {
+        await publishChannelEventSafely(
+          row.channelId,
+          channelMessageCreatedEvent(row.channelId, repo.channels.toChannelMessage(notice)),
+          input.logger,
+          { runId: row.id },
+        );
+      }
+    }
     await publishChannelEventSafely(
       row.channelId,
       channelRunFinishedEvent({

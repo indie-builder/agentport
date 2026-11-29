@@ -48,17 +48,17 @@ export async function enforceContentPolicy<T>(input: {
   const restScanned = rest.map(evaluate);
   const extras = (input.extraTexts ?? []).map(evaluate);
   const strongest = [...restScanned, ...extras].reduce(
-    (best, result) => (ACTION_RANK[result.action] > ACTION_RANK[best.action] ? result : best),
+    (best, r) => (ACTION_RANK[r.action] > ACTION_RANK[best.action] ? r : best),
     firstScanned,
   );
-  const unmappableRedaction =
+  const unmappable =
     strongest.action === 'redact' ? extras.find(({ action }) => action === 'redact') : undefined;
-  const decision = unmappableRedaction ?? strongest;
-  const action = unmappableRedaction === undefined ? decision.action : 'require_approval';
+  const decision = unmappable ?? strongest;
+  const action = unmappable === undefined ? decision.action : 'require_approval';
   const texts: [string, ...string[]] = [firstScanned.text, ...restScanned.map(({ text }) => text)];
   const filterChannelContext = (text: string) => {
-    const result = evaluate(text);
-    return result.action === 'block' || result.action === 'require_approval' ? null : result.text;
+    const r = evaluate(text);
+    return r.action === 'block' || r.action === 'require_approval' ? null : r.text;
   };
   if (decision.policy === null || action === 'allow') {
     return {
@@ -89,12 +89,11 @@ export async function enforceContentPolicy<T>(input: {
             )
           : null;
       const model = run?.model ?? version?.definition?.agent.model ?? agent?.model ?? null;
-      providerId = await repo.modelProviders.selectProviderForModel(input.db, model);
-      if (providerId === null) {
-        providerId = await repo.modelProviders.selectProviderForModel(input.db, model, {
+      providerId =
+        (await repo.modelProviders.selectProviderForModel(input.db, model)) ??
+        (await repo.modelProviders.selectProviderForModel(input.db, model, {
           allowExhausted: true,
-        });
-      }
+        }));
     }
     const provider =
       providerId === null ? null : await repo.modelProviders.getModelProvider(input.db, providerId);
@@ -102,35 +101,34 @@ export async function enforceContentPolicy<T>(input: {
       provider ?? envProviderDestination(input.anthropicBaseUrl),
     );
   }
-  const createEvent = async (db: DbHandle, eventAction = action) => {
-    const event = await security.createPolicyEvent(db, {
-      policyId: policy.id,
-      policyName: policy.name,
-      policyVersion: policy.version,
-      direction: policy.direction,
-      action: eventAction,
-      sourceKind: input.sourceKind,
-      sourceId: input.sourceId,
-      runId: input.runId ?? null,
-      channelId: input.channelId ?? null,
-      actor: input.actor,
-      matchDigest: matchDigest ?? '',
-      snippet: eventAction === 'block' ? '[REDACTED]' : decision.snippet,
-      destination,
-    });
-    return event.id;
-  };
-  const writeAuditIn = (tx: Transaction, action: string, target: string) =>
+  const createEvent = async (db: DbHandle, eventAction = action) =>
+    (
+      await security.createPolicyEvent(db, {
+        policyId: policy.id,
+        policyName: policy.name,
+        policyVersion: policy.version,
+        direction: policy.direction,
+        action: eventAction,
+        sourceKind: input.sourceKind,
+        sourceId: input.sourceId,
+        runId: input.runId ?? null,
+        channelId: input.channelId ?? null,
+        actor: input.actor,
+        matchDigest: matchDigest ?? '',
+        snippet: eventAction === 'block' ? '[REDACTED]' : decision.snippet,
+        destination,
+      })
+    ).id;
+  const writeAuditIn = (tx: Transaction, act: string, target: string) =>
     repo.audit.writeAuditInTx(tx, {
       actor: input.actor,
       ...(input.origin === 'mcp' ? { actorKind: 'service' as const } : {}),
-      action,
+      action: act,
       target,
       input: { policyId: policy.id, direction: policy.direction },
       status: 'ok',
       requestId: input.requestId,
     });
-
   const recordViolation = (db: DbHandle, eventId: string) =>
     security.createViolationCase(db, {
       policyId: policy.id,
@@ -183,15 +181,13 @@ export async function enforceContentPolicy<T>(input: {
     });
     if (approval.status === 'approved') return { approval, eventId: await createEvent(tx) };
     if (!created || approval.status !== 'pending') return { approval, eventId: null };
-
     const eventId = await createEvent(tx);
     await recordViolation(tx, eventId);
     await writeAuditIn(tx, 'policy.approval_requested', eventId);
     return { approval, eventId };
   });
-  if (approval.status === 'approved') {
+  if (approval.status === 'approved')
     return { payload, approvalId: approval.id, eventId, filterChannelContext };
-  }
   if (eventId === null) return failContentApprovalRequired(approval.id, '审批后重试同一消息');
 
   const recipients = await repo.governance.listAlertRecipientBusinessIds(input.db);

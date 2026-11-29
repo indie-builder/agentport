@@ -7,25 +7,26 @@ import { requireUser } from '../../http/access.js';
 import type { RequestContext } from '../../http/context.js';
 import { cursorOption, requireCursorPage } from '../../http/pagination.js';
 import { mapCursorPage, serializeDates } from '../../http/route-helpers.js';
-import { SHARE_MISSING_MESSAGE } from '../../lib/outputs.js';
-import { auditShareRevoked, toOutputShare } from '../output-shares/shared.js';
-import { collectPersonalOutputs } from '../search/outputs.js';
+import { collectPersonalOutputs, SHARE_MISSING_MESSAGE } from '../../lib/outputs.js';
+import { auditShareRevoked, toOutputShare } from '../output-shares/http.js';
 
 const os = implement(personalContract).$context<RequestContext>();
 
+function noStore<T>(context: RequestContext, value: T): T {
+  context.responseHeaders.set('cache-control', 'no-store');
+  return value;
+}
+
 export const personalRouter = os.router({
   outputShares: os.outputShares.handler(async ({ input, context }) => {
-    const { cursor, limit } = input.query;
     const page = requireCursorPage(
       await repo.outputShares.listActiveOwnedBy(context.db, {
         businessId: requireUser(context).businessId,
-        ...cursorOption(cursor),
-        limit,
+        ...cursorOption(input.query.cursor),
+        limit: input.query.limit,
       }),
     );
-
-    context.responseHeaders.set('cache-control', 'no-store');
-    return {
+    return noStore(context, {
       items: await Promise.all(
         page.items.map(async (row) => ({
           ...(await toOutputShare({ ...row, revokedAt: null }, context)),
@@ -35,105 +36,90 @@ export const personalRouter = os.router({
         })),
       ),
       nextCursor: page.nextCursor,
-    };
+    });
   }),
-
   revokeOutputShare: os.revokeOutputShare.handler(async ({ input, context }) => {
     const businessId = requireUser(context).businessId;
     const owned = await repo.outputShares.findOwnedById(context.db, businessId, input.params.id);
     if (owned === null) fail('NOT_FOUND', SHARE_MISSING_MESSAGE);
-
     if (owned.revokedAt === null) {
       const row = await repo.outputShares.revokeOwned(context.db, businessId, input.params.id);
-      if (row !== null) {
-        await auditShareRevoked(context, row);
-      }
+      if (row !== null) await auditShareRevoked(context, row);
     }
     return undefined;
   }),
-
   usage: os.usage.handler(async ({ input, context }) => {
     const now = new Date();
-    const { days } = input.query;
-    const since = utcWindowStart(days, now);
+    const since = utcWindowStart(input.query.days, now);
     const summary = await repo.runs.personalUsageSummary(context.db, {
       businessId: requireUser(context).businessId,
       since,
       until: now,
     });
-    context.responseHeaders.set('cache-control', 'no-store');
-    return {
-      days,
+    return noStore(context, {
+      days: input.query.days,
       since: since.toISOString(),
       until: now.toISOString(),
       ...summary,
-    };
+    });
   }),
-
-  runs: os.runs.handler(async ({ input, context }) => {
+  runs: os.runs.handler(async ({ input: { query: q }, context }) => {
     const now = new Date();
-    const { days, agentId, status, trigger, cursor, limit } = input.query;
-    const page = mapCursorPage(
-      await repo.runs.listPersonalRuns(context.db, {
-        businessId: requireUser(context).businessId,
-        since: utcWindowStart(days, now),
-        until: now,
-        ...(agentId === undefined ? {} : { agentId }),
-        ...(status === undefined ? {} : { status }),
-        ...(trigger === undefined ? {} : { trigger }),
-        ...cursorOption(cursor),
-        limit,
-      }),
-      serializeDates,
+    return noStore(
+      context,
+      mapCursorPage(
+        await repo.runs.listPersonalRuns(context.db, {
+          businessId: requireUser(context).businessId,
+          since: utcWindowStart(q.days, now),
+          until: now,
+          ...(q.agentId === undefined ? {} : { agentId: q.agentId }),
+          ...(q.status === undefined ? {} : { status: q.status }),
+          ...(q.trigger === undefined ? {} : { trigger: q.trigger }),
+          ...cursorOption(q.cursor),
+          limit: q.limit,
+        }),
+        serializeDates,
+      ),
     );
-    context.responseHeaders.set('cache-control', 'no-store');
-    return page;
   }),
-
-  exportRuns: os.exportRuns.handler(async ({ input, context }) => {
+  exportRuns: os.exportRuns.handler(async ({ input: { query: q }, context }) => {
     const now = new Date();
-    const { days, agentId, status, trigger } = input.query;
     const { items, truncated } = await repo.runs.listPersonalRunsForExport(context.db, {
       businessId: requireUser(context).businessId,
-      since: utcWindowStart(days, now),
+      since: utcWindowStart(q.days, now),
       until: now,
-      ...(agentId === undefined ? {} : { agentId }),
-      ...(status === undefined ? {} : { status }),
-      ...(trigger === undefined ? {} : { trigger }),
+      ...(q.agentId === undefined ? {} : { agentId: q.agentId }),
+      ...(q.status === undefined ? {} : { status: q.status }),
+      ...(q.trigger === undefined ? {} : { trigger: q.trigger }),
     });
-    context.responseHeaders.set('cache-control', 'no-store');
-    return {
+    return noStore(context, {
       format: 'agentport/personal-usage@1',
       exportedAt: now.toISOString(),
       items: items.map(serializeDates),
       truncated,
-    };
-  }),
-
-  outputs: os.outputs.handler(async ({ input, context }) => {
-    const result = await collectPersonalOutputs(context, {
-      q: input.query.q,
-      limit: input.query.limit,
     });
-    context.responseHeaders.set('cache-control', 'no-store');
-    return result;
   }),
-
-  conversations: os.conversations.handler(async ({ input, context }) => {
-    const { agentId, limit, cursor } = input.query;
-    const page = mapCursorPage(
-      await repo.chat.listConversations(context.db, {
-        ...(agentId === undefined ? {} : { agentId }),
-        ...cursorOption(cursor),
-        limit,
-        access: { businessId: requireUser(context).businessId, scopes: ['own_data'] },
-      }),
-      (row) => ({
-        ...serializeDates(row),
-        lastMessage: row.lastMessage === null ? null : serializeDates(row.lastMessage),
-      }),
-    );
-    context.responseHeaders.set('cache-control', 'no-store');
-    return page;
-  }),
+  outputs: os.outputs.handler(async ({ input, context }) =>
+    noStore(
+      context,
+      await collectPersonalOutputs(context, { q: input.query.q, limit: input.query.limit }),
+    ),
+  ),
+  conversations: os.conversations.handler(async ({ input: { query: q }, context }) =>
+    noStore(
+      context,
+      mapCursorPage(
+        await repo.chat.listConversations(context.db, {
+          ...(q.agentId === undefined ? {} : { agentId: q.agentId }),
+          ...cursorOption(q.cursor),
+          limit: q.limit,
+          access: { businessId: requireUser(context).businessId, scopes: ['own_data'] },
+        }),
+        (row) => ({
+          ...serializeDates(row),
+          lastMessage: row.lastMessage === null ? null : serializeDates(row.lastMessage),
+        }),
+      ),
+    ),
+  ),
 });

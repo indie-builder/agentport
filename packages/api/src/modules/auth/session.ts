@@ -3,8 +3,7 @@ import { repo } from '@agentport/db';
 import type { Principal } from '@agentport/shared';
 import { generateCookie } from 'hono/cookie';
 import { z } from 'zod';
-import type { AuthService } from '../../http/auth.js';
-import type { RequestContext } from '../../http/context.js';
+import type { AuthService, RequestContext } from '../../http/context.js';
 import { ACCOUNT_DISABLED_MESSAGE, NOT_LOGGED_IN_MESSAGE } from '../../http/errors.js';
 
 const sessionViewSchema = z.object({

@@ -1,47 +1,48 @@
 export * as access from './access.js';
 export * as accounts from './accounts.js';
+export { agentVersions, hooks, outputStyles, rules, workflows } from './agent-configs.js';
 export * as agentDefinitions from './agent-definitions.js';
-export * as agentLifecycle from './agent-lifecycle.js';
+export { bootstrap } from './agent-definitions.js';
 export * as agentPackageImport from './agent-package-import.js';
-export * as agentVersions from './agent-versions.js';
 export * as agents from './agents.js';
 export * as audit from './audit.js';
-export * as bootstrap from './bootstrap.js';
-export * as channelApprovals from './channel-approvals.js';
+export {
+  pluginsRepo as plugins,
+  skillFilesRepo as skillFiles,
+  skillsRepo as skills,
+} from './capabilities.js';
 export * as channelControl from './channel-control.js';
+export { channelApprovals } from './channel-control.js';
 export * as channelWakes from './channel-wakes.js';
 export * as channels from './channels.js';
 export * as chat from './chat.js';
+export { agentLifecycle } from './crud.js';
 export * as dataDomains from './data-domains.js';
 export * as evalRepo from './eval.js';
 export * as governance from './governance.js';
-export * as hooks from './hooks.js';
 export * as integrations from './integrations.js';
 export * as knowledge from './knowledge.js';
-export * as locks from './locks.js';
-export * as maintenance from './maintenance.js';
+export { locks, maintenance } from './locks.js';
 export * as memoryChanges from './memory-changes.js';
 export * as memoryReviews from './memory-reviews.js';
 export * as modelProviders from './model-providers.js';
-export * as notifications from './notifications.js';
-export * as observability from './observability.js';
+export { observability } from './model-providers.js';
 export * as openui from './openui.js';
 export * as ops from './ops.js';
 export * as outputShares from './output-shares.js';
-export * as outputStyles from './output-styles.js';
-export * as plugins from './plugins.js';
-export * as questions from './questions.js';
-export * as rules from './rules.js';
-export * as runFeedback from './run-feedback.js';
-export * as runInstructions from './run-instructions.js';
-export * as runPredicates from './run-predicates.js';
+export {
+  notificationsRepo as notifications,
+  searchRepo as search,
+  userPreferencesRepo as userPreferences,
+} from './platform-misc.js';
+export {
+  questions,
+  runFeedbackRepo as runFeedback,
+  runInstructionsRepo as runInstructions,
+  runPredicates,
+} from './run-interactions.js';
 export * as runs from './runs.js';
 export * as runtimeEnvironments from './runtime-environments.js';
-export * as search from './search.js';
 export * as security from './security.js';
 export * as servers from './servers.js';
-export * as skillFiles from './skill-files.js';
-export * as skills from './skills.js';
 export * as toolApprovalPolicies from './tool-approval-policies.js';
-export * as userPreferences from './user-preferences.js';
-export * as workflows from './workflows.js';

@@ -1,12 +1,11 @@
 import { authNativeContract, loginBodySchema } from '@agentport/contract/auth';
 import { AppError, sha256Hex } from '@agentport/core';
-import { repo } from '@agentport/db';
 import type { Hono } from 'hono';
+import { auditOk } from '../../http/access.js';
 import { requestBodyLimit } from '../../http/body-limit.js';
 import type { HttpEnv } from '../../http/context.js';
 import { ACCOUNT_DISABLED_MESSAGE } from '../../http/errors.js';
-import { access } from '../../http/middleware.js';
-import { requireTrustedOrigin } from '../../http/origin.js';
+import { access, requireTrustedOrigin } from '../../http/middleware.js';
 import {
   forwardSetCookie,
   issuedCookie,
@@ -18,9 +17,8 @@ import {
 export function registerAuthRoutes(app: Hono<HttpEnv>, bootstrap: () => Promise<void>): void {
   const loginAccess = authNativeContract.login['~orpc'].meta.access;
   const logoutAccess = authNativeContract.logout['~orpc'].meta.access;
-  if (loginAccess === undefined || logoutAccess === undefined) {
+  if (loginAccess === undefined || logoutAccess === undefined)
     throw new Error('native auth contract is missing access metadata');
-  }
 
   app.post('/api/auth/login', requestBodyLimit(1_048_576), access(loginAccess), async (c) => {
     const context = c.get('context');
@@ -65,16 +63,17 @@ export function registerAuthRoutes(app: Hono<HttpEnv>, bootstrap: () => Promise<
       result = await signIn();
       if (result.ok) session = await sessionFromCookie(context.auth, issuedCookie(result.headers));
     }
+    const auditDenied = () =>
+      auditOk(
+        context,
+        'auth.login.failed',
+        undefined,
+        { username },
+        { actor: 'anonymous', actorKind: 'anonymous', status: 'denied' },
+      );
     if (!result.ok) {
       context.log.warn({ usernameHash: sha256Hex(username) }, 'login failed');
-      await repo.audit.writeAudit(context.db, context.log, {
-        actor: 'anonymous',
-        actorKind: 'anonymous',
-        action: 'auth.login.failed',
-        input: { username },
-        status: 'denied',
-        requestId: context.requestId,
-      });
+      await auditDenied();
       if (result.status >= 400 && result.status < 500)
         throw new AppError('UNAUTHORIZED', 'invalid credentials');
       throw new Error(`better-auth sign-in failed with status ${result.status}`);
@@ -82,22 +81,12 @@ export function registerAuthRoutes(app: Hono<HttpEnv>, bootstrap: () => Promise<
     if (session === null) throw new Error('better-auth sign-in did not persist a session');
     if (session.user.disabled) {
       await revokeUserSessions(context, session.user.id);
-      await repo.audit.writeAudit(context.db, context.log, {
-        actor: 'anonymous',
-        actorKind: 'anonymous',
-        action: 'auth.login.failed',
-        input: { username },
-        status: 'denied',
-        requestId: context.requestId,
-      });
+      await auditDenied();
       throw new AppError('UNAUTHORIZED', ACCOUNT_DISABLED_MESSAGE);
     }
     forwardSetCookie(result.headers, context);
-    await repo.audit.writeAudit(context.db, context.log, {
+    await auditOk(context, 'auth.login.succeeded', undefined, undefined, {
       actor: session.user.businessId,
-      action: 'auth.login.succeeded',
-      status: 'ok',
-      requestId: context.requestId,
     });
     return c.json({ ok: true });
   });
@@ -112,12 +101,9 @@ export function registerAuthRoutes(app: Hono<HttpEnv>, bootstrap: () => Promise<
     if (await context.auth.api.getSession({ headers }))
       throw new Error('better-auth session revocation failed');
     forwardSetCookie(result.headers, context);
-    await repo.audit.writeAudit(context.db, context.log, {
+    await auditOk(context, 'auth.logout', undefined, undefined, {
       actor: session?.user.businessId ?? 'anonymous',
       actorKind: session === null ? 'anonymous' : 'user',
-      action: 'auth.logout',
-      status: 'ok',
-      requestId: context.requestId,
     });
     return c.json({ ok: true });
   });

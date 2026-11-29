@@ -26,19 +26,13 @@ export const memoryContract = {
     '/memory/{name}/versions',
     'agents.memory.read',
     memoryVersionListSchema,
-    {
-      params: agentMemoryVersionParams,
-      query: s.pageQuerySchema,
-    },
+    { params: agentMemoryVersionParams, query: s.pageQuerySchema },
   ),
   agentRuleVersions: agent.get(
     '/rules/{slug}/versions',
     'agents.rules.read',
     memoryVersionListSchema,
-    {
-      params: agentRuleVersionParams,
-      query: s.pageQuerySchema,
-    },
+    { params: agentRuleVersionParams, query: s.pageQuerySchema },
   ),
   agentMemoryOverview: agent.get(
     '/memory/overview',
@@ -54,10 +48,7 @@ export const memoryContract = {
     '/memory/policy',
     'agents.memory.write',
     agentMemoryPolicyResponseSchema,
-    {
-      errors: ['CONFLICT'],
-      body: agentMemoryPolicyBodySchema,
-    },
+    { errors: ['CONFLICT'], body: agentMemoryPolicyBodySchema },
   ),
   rollback: post('/memory/changes/{id}/rollback', 'personal_memory.write', s.memoryChangeSchema, {
     errors: ['CONFLICT', 'CONFLICT_STALE'],

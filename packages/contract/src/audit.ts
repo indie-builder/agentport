@@ -2,50 +2,47 @@ import * as s from '@agentport/shared';
 import { z } from 'zod';
 import { scope } from './base.js';
 
+const o = z.object;
+const zs = z.string();
+const zi = z.number().int();
 export const auditQuerySchema = s.adminPageQuerySchema.extend({
-  action: z.string().trim().max(100).optional(),
+  action: zs.trim().max(100).optional(),
   status: s.auditStatusSchema.optional(),
-  target: z.string().trim().max(200).optional(),
-  actor: z.string().trim().max(200).optional(),
+  target: zs.trim().max(200).optional(),
+  actor: zs.trim().max(200).optional(),
   actorKind: s.auditActorKindSchema.optional(),
   since: z.iso.datetime().optional(),
   before: z.iso.datetime().optional(),
 });
-
-export const auditItemSchema = z.object({
-  id: z.string(),
-  actor: z.string(),
+export const auditItemSchema = o({
+  id: zs,
+  actor: zs,
   actorKind: s.auditActorKindSchema,
-  subjectBusinessId: z.string().nullable(),
-  action: z.string(),
-  target: z.string().nullable(),
-  status: z.string().pipe(s.auditStatusSchema),
+  subjectBusinessId: zs.nullable(),
+  action: zs,
+  target: zs.nullable(),
+  status: zs.pipe(s.auditStatusSchema),
   durationMs: z.number().nullable(),
-  requestId: z.string().nullable(),
-  inputDigest: z.string().nullable(),
-  detail: z.record(z.string(), z.string().nullable()).nullable(),
-  detailType: z.string().nullable(),
+  requestId: zs.nullable(),
+  inputDigest: zs.nullable(),
+  detail: z.record(zs, zs.nullable()).nullable(),
+  detailType: zs.nullable(),
   createdAt: z.iso.datetime(),
 });
-
+const verifyOut = o({
+  ok: z.boolean(),
+  checked: zi,
+  brokenSeq: zs.nullable(),
+  nextAfterSeq: zi.nullable(),
+  complete: z.boolean(),
+});
+const verifyQ = o({
+  afterSeq: z.coerce.number().int().nonnegative().optional(),
+  limit: z.coerce.number().int().positive().max(5000).optional(),
+});
 const audit = scope({ prefix: '/audit' }).access('audit.read');
 
 export const auditContract = {
   list: audit.get('', s.cursorPageSchema(auditItemSchema), { query: auditQuerySchema }),
-  verify: audit.get(
-    '/verify',
-    z.object({
-      ok: z.boolean(),
-      checked: z.number().int(),
-      brokenSeq: z.string().nullable(),
-      nextAfterSeq: z.number().int().nullable(),
-      complete: z.boolean(),
-    }),
-    {
-      query: z.object({
-        afterSeq: z.coerce.number().int().nonnegative().optional(),
-        limit: z.coerce.number().int().positive().max(5000).optional(),
-      }),
-    },
-  ),
+  verify: audit.get('/verify', verifyOut, { query: verifyQ }),
 };

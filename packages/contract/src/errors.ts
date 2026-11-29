@@ -5,24 +5,32 @@ const errorFor = <const T extends ErrorCode>(code: T) => ({
   status: ERROR_META[code].status,
   data: problemSchema.extend({ code: z.literal(code) }),
 });
-
 type ContractError = ReturnType<typeof errorFor>;
 
-export const contractErrors = {
-  INVALID_INPUT: errorFor('INVALID_INPUT'),
-  UNAUTHORIZED: errorFor('UNAUTHORIZED'),
-  FORBIDDEN: errorFor('FORBIDDEN'),
-  NOT_FOUND: errorFor('NOT_FOUND'),
-  PAYLOAD_TOO_LARGE: errorFor('PAYLOAD_TOO_LARGE'),
-  UNSUPPORTED_MEDIA_TYPE: errorFor('UNSUPPORTED_MEDIA_TYPE'),
-  RATE_LIMITED: errorFor('RATE_LIMITED'),
-  INTERNAL_ERROR: errorFor('INTERNAL_ERROR'),
-  RESPONSE_INVALID: errorFor('RESPONSE_INVALID'),
-  SERVICE_UNAVAILABLE: errorFor('SERVICE_UNAVAILABLE'),
-  UPSTREAM_FAILED: errorFor('UPSTREAM_FAILED'),
-} satisfies Record<string, ContractError>;
+export const domainErrors = <T extends readonly ErrorCode[]>(...codes: T) =>
+  Object.fromEntries(codes.map((code) => [code, errorFor(code)])) as {
+    [K in T[number]]: ContractError;
+  };
 
-type ContractErrorCode = keyof typeof contractErrors;
+const codesA = [
+  'INVALID_INPUT',
+  'UNAUTHORIZED',
+  'FORBIDDEN',
+  'NOT_FOUND',
+  'PAYLOAD_TOO_LARGE',
+] as const;
+const codesB = [
+  'UNSUPPORTED_MEDIA_TYPE',
+  'RATE_LIMITED',
+  'INTERNAL_ERROR',
+  'RESPONSE_INVALID',
+] as const;
+const contractCodes = [...codesA, ...codesB, 'SERVICE_UNAVAILABLE', 'UPSTREAM_FAILED'] as const;
+export const contractErrors = domainErrors(...contractCodes) satisfies Record<
+  string,
+  ContractError
+>;
+
 export type DomainErrorCode =
   | 'INVALID_URL'
   | 'INVALID_REFERENCE'
@@ -39,33 +47,12 @@ export type DomainErrorCode =
   | 'VERSION_NOT_CURRENT'
   | 'CONFLICT'
   | 'CONFLICT_STALE';
-type MissingErrorCodes = Exclude<ErrorCode, ContractErrorCode | DomainErrorCode>;
-type AssertNoMissingErrorCodes<T extends never> = T;
-type _ErrorsCoverage = AssertNoMissingErrorCodes<MissingErrorCodes>;
+type _ErrorsCoverage =
+  Exclude<ErrorCode, keyof typeof contractErrors | DomainErrorCode> extends never ? true : never;
 
-export function domainErrors<T extends readonly ErrorCode[]>(...codes: T) {
-  return Object.fromEntries(codes.map((code) => [code, errorFor(code)])) as {
-    [K in T[number]]: ContractError;
-  };
-}
-
-const defaultErrorCodes = [
-  'INVALID_INPUT',
-  'UNAUTHORIZED',
-  'FORBIDDEN',
-  'NOT_FOUND',
-  'CONFLICT',
-  'PAYLOAD_TOO_LARGE',
-  'UNSUPPORTED_MEDIA_TYPE',
-  'RATE_LIMITED',
-  'INTERNAL_ERROR',
-  'UPSTREAM_FAILED',
-  'SERVICE_UNAVAILABLE',
-] as const satisfies readonly ErrorCode[];
 const statusCodes = new Map<number, ErrorCode>(
-  defaultErrorCodes.map((code) => [ERROR_META[code].status, code]),
+  [...contractCodes, 'CONFLICT' as const].map((code) => [ERROR_META[code].status, code]),
 );
 
-export function errorCodeForStatus(status: number): ErrorCode {
-  return statusCodes.get(status) ?? 'INTERNAL_ERROR';
-}
+export const errorCodeForStatus = (status: number): ErrorCode =>
+  statusCodes.get(status) ?? 'INTERNAL_ERROR';

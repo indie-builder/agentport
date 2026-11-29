@@ -28,9 +28,7 @@ function safeName(name: string): string {
   return name;
 }
 
-function invalidLink(): never {
-  fail('INVALID_INPUT', '记忆目录与文件不允许符号链接');
-}
+const invalidLink = (): never => fail('INVALID_INPUT', '记忆目录与文件不允许符号链接');
 
 async function directoryPath(handle: FileHandle): Promise<string> {
   if (process.platform === 'linux') return `/proc/self/fd/${handle.fd}`;
@@ -62,8 +60,9 @@ async function checkedDir(
       }
       const info = await lstat(current);
       if (info.isSymbolicLink()) invalidLink();
-      if (!info.isDirectory())
+      if (!info.isDirectory()) {
         throw Object.assign(new Error('Memory parent is not a directory'), { code: 'ENOTDIR' });
+      }
       const next = await open(
         current,
         constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
@@ -94,23 +93,19 @@ async function withSubdir<T>(
   }
 }
 
-async function withMemoryDir<T>(
+const withMemoryDir = <T>(
   root: string,
   slug: string,
   create: boolean,
   operation: (dir: string) => Promise<T>,
-): Promise<T> {
-  return withSubdir(root, slug, 'agent-memory', create, operation);
-}
+) => withSubdir(root, slug, 'agent-memory', create, operation);
 
-export function withMemoryJournalDir<T>(
+export const withMemoryJournalDir = <T>(
   root: string,
   slug: string,
   create: boolean,
   operation: (dir: string) => Promise<T>,
-): Promise<T> {
-  return withSubdir(root, slug, '.memory-journal', create, operation);
-}
+) => withSubdir(root, slug, '.memory-journal', create, operation);
 
 async function regularFile(target: string) {
   try {
@@ -257,8 +252,11 @@ export async function writeMemoryFile(
   name: string,
   content: string,
 ): Promise<MemoryFileContent> {
-  const updatedAt = await writeMemoryFileData(workspacesDir, slug, name, content);
-  return { name, content, updatedAt };
+  return {
+    name,
+    content,
+    updatedAt: await writeMemoryFileData(workspacesDir, slug, name, content),
+  };
 }
 
 export async function restoreMemoryFile(

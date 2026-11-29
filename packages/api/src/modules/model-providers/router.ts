@@ -11,14 +11,13 @@ import {
   providerErrorKindForStatus,
 } from '@agentport/shared';
 import { implement } from '@orpc/server';
-import { domainAudit } from '../../http/audit.js';
+import { domainAudit } from '../../http/access.js';
 import type { RequestContext } from '../../http/context.js';
 import { serializeDates } from '../../http/route-helpers.js';
 import { toIso } from '../../lib/iso.js';
 
 const providers = repo.modelProviders;
 const os = implement(modelProvidersContract).$context<RequestContext>();
-
 const audit = domainAudit('model_provider');
 const PROVIDER_NOT_FOUND_MESSAGE = '模型供应商不存在';
 
@@ -44,10 +43,9 @@ function healthOf(row: repo.modelProviders.ModelProviderRow): ModelProvider['hea
       : row.lastSuccessAt !== null
         ? 'healthy'
         : 'unknown';
-  const checkedAt = row.lastErrorAt ?? row.lastSuccessAt;
   return {
     state,
-    checkedAt: toIso(checkedAt),
+    checkedAt: toIso(row.lastErrorAt ?? row.lastSuccessAt),
     latencyMs: null,
     message: state === 'unhealthy' ? row.lastError : null,
   };
@@ -72,19 +70,18 @@ async function assertProviderBaseUrl(context: RequestContext, baseUrl: string) {
     allowlist: context.config.MODEL_PROVIDER_PRIVATE_HOST_ALLOWLIST,
   });
   const url = new URL(baseUrl);
-  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+  if (url.protocol !== 'http:' && url.protocol !== 'https:')
     fail('INVALID_URL', HTTP_URL_ONLY_MESSAGE);
-  }
-  if (url.username.length > 0 || url.password.length > 0) {
+  if (url.username.length > 0 || url.password.length > 0)
     fail('INVALID_URL', '模型端点不能包含用户名或密码');
-  }
   return url;
 }
 
 async function requireProvider(context: RequestContext, id: string) {
-  const row = await providers.getModelProvider(context.db, id);
-  if (row === null) fail('NOT_FOUND', PROVIDER_NOT_FOUND_MESSAGE);
-  return row;
+  return (
+    (await providers.getModelProvider(context.db, id)) ??
+    fail('NOT_FOUND', PROVIDER_NOT_FOUND_MESSAGE)
+  );
 }
 
 function modelsFromPayload(payload: unknown): string[] {
@@ -92,49 +89,30 @@ function modelsFromPayload(payload: unknown): string[] {
   const entries =
     'data' in payload ? payload.data : 'models' in payload ? payload.models : undefined;
   if (!Array.isArray(entries)) return [];
-  return entries.flatMap((entry) => {
-    if (typeof entry === 'string') return [entry];
-    if (typeof entry !== 'object' || entry === null || !('id' in entry)) return [];
-    return typeof entry.id === 'string' ? [entry.id] : [];
-  });
+  return entries.flatMap((e) =>
+    typeof e === 'string'
+      ? [e]
+      : typeof e === 'object' && e !== null && 'id' in e && typeof e.id === 'string'
+        ? [e.id]
+        : [],
+  );
 }
 
 export const modelProvidersRouter = os.router({
-  list: os.list.handler(async ({ context }) => {
-    const rows = await providers.listModelProviders(context.db);
-    return rows.map(toModelProvider);
-  }),
-  usage: os.usage.handler(async ({ context }) => {
-    const rows = await providers.listModelProviders(context.db);
-    return rows.map(toUsage);
-  }),
-  create: os.create.handler(async ({ input, context }) => {
-    const body = input.body;
+  list: os.list.handler(async ({ context }) =>
+    (await providers.listModelProviders(context.db)).map(toModelProvider),
+  ),
+  usage: os.usage.handler(async ({ context }) =>
+    (await providers.listModelProviders(context.db)).map(toUsage),
+  ),
+  create: os.create.handler(async ({ input: { body }, context }) => {
     await assertProviderBaseUrl(context, body.baseUrl);
+    const { credential, ...meta } = body;
     const row = await providers.createModelProvider(context.db, {
-      name: body.name,
-      protocol: body.protocol,
-      baseUrl: body.baseUrl,
-      credentialEncrypted: await encryptSecrets(
-        { credential: body.credential },
-        context.config.APP_SECRET_KEY,
-      ),
-      models: body.models,
-      priority: body.priority,
-      enabled: body.enabled,
-      monthlyBudgetUsd: body.monthlyBudgetUsd,
-      alertRatio: body.alertRatio,
+      ...meta,
+      credentialEncrypted: await encryptSecrets({ credential }, context.config.APP_SECRET_KEY),
     });
-    await audit(context, 'created', row.id, {
-      name: body.name,
-      protocol: body.protocol,
-      baseUrl: body.baseUrl,
-      models: body.models,
-      priority: body.priority,
-      enabled: body.enabled,
-      monthlyBudgetUsd: body.monthlyBudgetUsd,
-      alertRatio: body.alertRatio,
-    });
+    await audit(context, 'created', row.id, meta);
     return toModelProvider({
       ...row,
       usage: { requests: 0, costUsd: 0, inputTokens: 0, outputTokens: 0 },
@@ -143,9 +121,7 @@ export const modelProvidersRouter = os.router({
   update: os.update.handler(async ({ input, context }) => {
     await requireProvider(context, input.params.id);
     const { credential, ...patch } = input.body;
-    if (patch.baseUrl !== undefined) {
-      await assertProviderBaseUrl(context, patch.baseUrl);
-    }
+    if (patch.baseUrl !== undefined) await assertProviderBaseUrl(context, patch.baseUrl);
     const row = await providers.updateModelProvider(context.db, input.params.id, {
       ...(patch.name === undefined ? {} : { name: patch.name }),
       ...(patch.protocol === undefined ? {} : { protocol: patch.protocol }),
@@ -167,7 +143,7 @@ export const modelProvidersRouter = os.router({
     if (row === null) fail('NOT_FOUND', PROVIDER_NOT_FOUND_MESSAGE);
     await audit(context, 'updated', row.id, patch);
     const [withUsage] = (await providers.listModelProviders(context.db)).filter(
-      (provider) => provider.id === row.id,
+      (p) => p.id === row.id,
     );
     return toModelProvider(
       withUsage ?? { ...row, usage: { requests: 0, costUsd: 0, inputTokens: 0, outputTokens: 0 } },
@@ -176,9 +152,7 @@ export const modelProvidersRouter = os.router({
   remove: os.remove.handler(async ({ input, context }) => {
     const result = await providers.deleteModelProvider(context.db, input.params.id);
     if (result === 'not_found') fail('NOT_FOUND', PROVIDER_NOT_FOUND_MESSAGE);
-    if (result === 'in_use') {
-      fail('CONFLICT', '供应商已有历史请求、运行或审批引用，请改为停用');
-    }
+    if (result === 'in_use') fail('CONFLICT', '供应商已有历史请求、运行或审批引用，请改为停用');
     await audit(context, 'deleted', input.params.id);
   }),
   test: os.test.handler(async ({ input, context }) => {
@@ -192,6 +166,20 @@ export const modelProvidersRouter = os.router({
     target.search = '';
     target.hash = '';
     const started = performance.now();
+    const recordTest = async (
+      req: Omit<Parameters<typeof providers.recordProviderRequest>[1], 'providerId' | 'durationMs'>,
+      auditInput: Record<string, unknown>,
+      out: { ok: boolean; message: string; models: string[] },
+    ) => {
+      const latencyMs = Math.round(performance.now() - started);
+      await providers.recordProviderRequest(context.db, {
+        providerId: row.id,
+        durationMs: latencyMs,
+        ...req,
+      });
+      await audit(context, 'tested', row.id, auditInput);
+      return { ...out, latencyMs };
+    };
     try {
       const response = await fetch(target, {
         method: 'GET',
@@ -204,57 +192,31 @@ export const modelProvidersRouter = os.router({
         signal: AbortSignal.timeout(5000),
         redirect: 'manual',
       });
-      const latencyMs = Math.round(performance.now() - started);
       const payload: unknown = await response.json().catch(() => null);
-      if (!response.ok) {
-        const errorKind = providerErrorKindForStatus(response.status);
-        await providers.recordProviderRequest(context.db, {
-          providerId: row.id,
-          statusCode: response.status,
-          errorKind,
-          durationMs: latencyMs,
-          error: `HTTP ${response.status}`,
-        });
-        await audit(context, 'tested', row.id, { ok: false, statusCode: response.status });
-        return {
-          ok: false,
-          latencyMs,
-          message: `上游返回 HTTP ${response.status}`,
-          models: [],
-        };
-      }
-      await providers.recordProviderRequest(context.db, {
-        providerId: row.id,
-        statusCode: response.status,
-        durationMs: latencyMs,
-      });
-      await audit(context, 'tested', row.id, { ok: true, statusCode: response.status });
-      return {
-        ok: true,
-        latencyMs,
-        message: '连接成功',
-        models: modelsFromPayload(payload),
-      };
+      return response.ok
+        ? recordTest(
+            { statusCode: response.status },
+            { ok: true, statusCode: response.status },
+            { ok: true, message: '连接成功', models: modelsFromPayload(payload) },
+          )
+        : recordTest(
+            {
+              statusCode: response.status,
+              errorKind: providerErrorKindForStatus(response.status),
+              error: `HTTP ${response.status}`,
+            },
+            { ok: false, statusCode: response.status },
+            { ok: false, message: `上游返回 HTTP ${response.status}`, models: [] },
+          );
     } catch (err) {
-      const latencyMs = Math.round(performance.now() - started);
       const timedOut =
         err instanceof Error && (err.name === 'TimeoutError' || err.name === 'AbortError');
-      await providers.recordProviderRequest(context.db, {
-        providerId: row.id,
-        errorKind: timedOut ? 'timeout' : 'network',
-        durationMs: latencyMs,
-        error: timedOut ? PROVIDER_TIMEOUT_MESSAGE : PROVIDER_NETWORK_MESSAGE,
-      });
-      await audit(context, 'tested', row.id, {
-        ok: false,
-        errorKind: timedOut ? 'timeout' : 'network',
-      });
-      return {
-        ok: false,
-        latencyMs,
-        message: timedOut ? '连接超时（5 秒）' : '无法连接模型端点',
-        models: [],
-      };
+      const errorKind = timedOut ? 'timeout' : 'network';
+      return recordTest(
+        { errorKind, error: timedOut ? PROVIDER_TIMEOUT_MESSAGE : PROVIDER_NETWORK_MESSAGE },
+        { ok: false, errorKind },
+        { ok: false, message: timedOut ? '连接超时（5 秒）' : '无法连接模型端点', models: [] },
+      );
     }
   }),
 });

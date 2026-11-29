@@ -495,13 +495,10 @@ data/workspaces/<agent-slug>/
 | 位置 | 作用 |
 |---|---|
 | `packages/shared/src/openui/` | 唯一组件契约：纯 zod 定义 + 提示词规则 + 跨端协议（动作、状态信封、工具描述），不 import 任何 OpenUI 包 |
-| `packages/core/src/openui-prompt.ts` | 从官方 CLI 生成的 `generated/openui.spec.json` 生成提示词，按工具目录缓存；不导入浏览器组件 |
-| `packages/core/src/openui-response.ts` | 流结束后用官方解析器与 `mergeStatements` 合并对应段，保存完整混合响应；缺基线/非法程序保留原文并提供诊断 |
+| `packages/core/src/openui.ts` | 从官方 CLI 生成的 `generated/openui.spec.json` 生成提示词并按工具目录缓存；流结束后用官方解析器与 `mergeStatements` 合并对应段、保存完整混合响应，缺基线/非法程序保留原文并提供诊断 |
 | `packages/db/src/repo/openui.ts` | OpenUI 工具目录（提示词与执行桥同源）、消息状态原子更新、会话级审批 |
-| `packages/api/src/modules/chat/openui-state.ts` | `PUT /api/conversations/:conversationId/messages/:messageId/openui-state`：按 blockKey 合并表单/绑定快照 |
-| `packages/api/src/modules/chat/openui-actions.ts` | 动作回传协议：`continue_conversation` 存成 `[{type:'text'},{type:'openui_action',…}]`，`open_url` 不入库 |
-| `packages/api/src/modules/chat/openui-tools.ts` | `POST /api/chat/:conversationId/openui/tools/:toolName`：Query/Mutation 执行桥；`POST /api/chat/:conversationId/openui/approvals/:approvalId/approve`：会话级批准 |
-| `packages/worker/src/runs/openui-action.ts` | 将已校验动作上下文/表单值完整追加给模型；大小应在 API 边界拒绝，不能在 worker 静默省略 |
+| `packages/api/src/modules/chat/openui.ts` | `PUT /api/conversations/:conversationId/messages/:messageId/openui-state`（按 blockKey 合并表单/绑定快照）、动作回传协议（`continue_conversation` 存成 `[{type:'text'},{type:'openui_action',…}]`，`open_url` 不入库）、`POST /api/chat/:conversationId/openui/tools/:toolName`（Query/Mutation 执行桥）与 `POST /api/chat/:conversationId/openui/approvals/:approvalId/approve`（会话级批准） |
+| `packages/worker/src/runs/build-task.ts` | 将已校验动作上下文/表单值完整追加给模型；大小应在 API 边界拒绝，不能在 worker 静默省略 |
 | `packages/web/src/openui/library.tsx` | 真实 Zod/reactive 定义配上 shadcn 组件实现，官方 CLI 和浏览器共享同一个 library |
 | `packages/web/src/openui/renderer.tsx`、`components/chat/openui-message.tsx` | 按围栏分段、状态恢复、原生工具错误/重试及完整动作回传 |
 
@@ -612,7 +609,7 @@ data/workspaces/<agent-slug>/
 | `GET /api/me/conversations` | `conversations.read` + `own_data` | 记忆提案来源选择只列本人会话 |
 | `POST /api/memory-reviews?scope=own` | 其余记忆提案权限保持不变 | 个人页创建记忆提案时额外校验每个来源会话属于本人 |
 
-- 共享契约集中在 `packages/shared/src/personal.ts`；本人列表查询在 SQL 层固定本人范围，管理员个人页也不返回全局数据。既有 `personal_memory.read/write`、`conversations.share`、`overview.read`、`runs.read` 等权限叶不新增、不扩权。
+- 共享契约集中在 `packages/shared/src/schemas.ts`；本人列表查询在 SQL 层固定本人范围，管理员个人页也不返回全局数据。既有 `personal_memory.read/write`、`conversations.share`、`overview.read`、`runs.read` 等权限叶不新增、不扩权。
 - 会话管理受 Better Auth 默认鲜度限制：登录态过旧返回 403 并提示重新登录，不自动登出。分享列表只表示链接未撤销，不保证文件字节仍存在；公开访问仍按既有文件存在与哈希校验。
 - 无 DB schema/迁移、无新依赖；沿用 `user_preferences`、`memory_changes`、`output_shares`、`agent_runs` 等现有结构。
 - 实现与验证：定向测试、web 全量、typecheck/build 与真实页面检查记录见任务记录；真实页面使用隔离库构造样本，未调用模型或 worker，最终终审状态以该记录为准。
@@ -697,7 +694,7 @@ PATCH 范围或来源状态走 `replaceSourceScope`：同一事务缩小范围�
 - 凭证（飞书 appSecret、GitLab/GitHub token、模型 apiKey）沿用 `encryptSecrets` 加密入库，API 只回 `hasSecret`。
 - GitHub 连接器目前只在本地 fixture 验证；真实 GitHub 授权、限流与私有仓库内容尚未验收。
 
-知识库按 `knowledge.*` 功能叶声明动作授权，并经 `authorizeResourceAccess` 以 `kind: 'knowledge_base'` 连同 `ownerBusinessId` 与访问级别做对象级校验（`packages/api/src/modules/knowledge/access.ts` 的 `authorizeBase/Document/Version/Chunk/Folder/Tag/Source/WikiPage/Job` 统一走这条路径），因此知识库与其他资源一样受对象范围（全部/本人/被指定）约束；专家在编辑器里选中某个知识库、写入 `agent_servers` 后才获得该连接。仍不引入组织多租户。
+知识库按 `knowledge.*` 功能叶声明动作授权，并经 `authorizeResourceAccess` 以 `kind: 'knowledge_base'` 连同 `ownerBusinessId` 与访问级别做对象级校验（`packages/api/src/modules/knowledge/shared.ts` 的 `authorizeBase/Document/Version/Chunk/Folder/Tag/Source/WikiPage/Job` 统一走这条路径），因此知识库与其他资源一样受对象范围（全部/本人/被指定）约束；专家在编辑器里选中某个知识库、写入 `agent_servers` 后才获得该连接。仍不引入组织多租户。
 
 ### 6.4 任务、调度与恢复
 

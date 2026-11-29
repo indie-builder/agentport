@@ -1,61 +1,33 @@
-import { and, desc, eq, exists, isNull, type SQL, sql } from 'drizzle-orm';
+import { and, desc, eq, exists, isNull, sql } from 'drizzle-orm';
 import type { Database, DbHandle } from '../client.js';
-import { newId } from '../id.js';
 import { conversations, outputShares } from '../schema.js';
-import { firstOrNull, getOneWhere, insertOne } from './crud.js';
+import { firstOrNull, getOneWhere, insertNew, updateOne } from './crud.js';
 import { keysetPage } from './pagination.js';
 
 export type OutputShareRow = typeof outputShares.$inferSelect;
-
-export interface CreateOutputShareInput {
-  conversationId: string;
-  runId: string;
-  path: string;
-  sha256: string;
-  tokenHash: string;
-  tokenEncrypted: string;
-}
-
-export interface PersonalOutputShareRow {
-  id: string;
-  conversationId: string;
-  runId: string;
-  path: string;
-  sha256: string;
-  tokenEncrypted: string;
-  createdAt: Date;
-  conversationTitle: string;
-  agentId: string;
-}
-
-export interface PersonalOutputSharePage {
-  items: PersonalOutputShareRow[];
-  nextCursor: string | null;
-}
-
 const active = isNull(outputShares.revokedAt);
-const ownedBy = (businessId: string): SQL => eq(conversations.createdBy, businessId);
 
-export async function create(db: DbHandle, input: CreateOutputShareInput): Promise<OutputShareRow> {
-  return insertOne(
-    await db
-      .insert(outputShares)
-      .values({ id: newId('outputShare'), ...input })
-      .returning(),
-    'output share',
-  );
-}
+export const create = (
+  db: DbHandle,
+  input: {
+    conversationId: string;
+    runId: string;
+    path: string;
+    sha256: string;
+    tokenHash: string;
+    tokenEncrypted: string;
+  },
+) => insertNew(db, outputShares, 'outputShare', input);
 
-export function findActiveById(db: Database, id: string): Promise<OutputShareRow | null> {
-  return getOneWhere(db, outputShares, and(eq(outputShares.id, id), active));
-}
+export const findActiveById = (db: Database, id: string) =>
+  getOneWhere(db, outputShares, and(eq(outputShares.id, id), active));
 
 export async function findByTriple(
   db: DbHandle,
   conversationId: string,
   runId: string,
   path: string,
-): Promise<OutputShareRow | null> {
+) {
   return firstOrNull(
     await db
       .select()
@@ -73,13 +45,8 @@ export async function findByTriple(
   );
 }
 
-export async function listByTriple(
-  db: Database,
-  conversationId: string,
-  runId: string,
-  path: string,
-): Promise<OutputShareRow[]> {
-  return db
+export const listByTriple = (db: Database, conversationId: string, runId: string, path: string) =>
+  db
     .select()
     .from(outputShares)
     .where(
@@ -90,26 +57,24 @@ export async function listByTriple(
       ),
     )
     .orderBy(desc(outputShares.createdAt), desc(outputShares.id));
-}
 
-export async function revoke(db: Database, id: string): Promise<OutputShareRow | null> {
-  return firstOrNull(
-    await db
-      .update(outputShares)
-      .set({ revokedAt: new Date() })
-      .where(and(eq(outputShares.id, id), active))
-      .returning(),
-  );
-}
+export const revoke = (db: Database, id: string) =>
+  updateOne(db, outputShares, and(eq(outputShares.id, id), active), { revokedAt: new Date() });
 
-export async function listActiveOwnedBy(
+export function listActiveOwnedBy(
   db: Database,
   options: { businessId: string; cursor?: string; limit: number },
-): Promise<PersonalOutputSharePage | null> {
+) {
   const owner = db
     .select({ id: conversations.id })
     .from(conversations)
-    .where(and(eq(conversations.id, outputShares.conversationId), ownedBy(options.businessId)));
+    .where(
+      and(
+        eq(conversations.id, outputShares.conversationId),
+        eq(conversations.createdBy, options.businessId),
+      ),
+    );
+  const { id, conversationId, runId, path, sha256, tokenEncrypted, createdAt } = outputShares;
   return keysetPage(db, {
     table: outputShares,
     cursor: options.cursor,
@@ -118,13 +83,13 @@ export async function listActiveOwnedBy(
     load: ({ where, limit }) =>
       db
         .select({
-          id: outputShares.id,
-          conversationId: outputShares.conversationId,
-          runId: outputShares.runId,
-          path: outputShares.path,
-          sha256: outputShares.sha256,
-          tokenEncrypted: outputShares.tokenEncrypted,
-          createdAt: outputShares.createdAt,
+          id,
+          conversationId,
+          runId,
+          path,
+          sha256,
+          tokenEncrypted,
+          createdAt,
           conversationTitle: conversations.title,
           agentId: conversations.agentId,
         })
@@ -136,53 +101,26 @@ export async function listActiveOwnedBy(
   });
 }
 
-export async function findOwnedById(
-  db: Database,
-  businessId: string,
-  id: string,
-): Promise<{
-  id: string;
-  conversationId: string;
-  runId: string;
-  path: string;
-  revokedAt: Date | null;
-} | null> {
+export async function findOwnedById(db: Database, businessId: string, id: string) {
+  const { conversationId, runId, path, revokedAt } = outputShares;
   return firstOrNull(
     await db
-      .select({
-        id: outputShares.id,
-        conversationId: outputShares.conversationId,
-        runId: outputShares.runId,
-        path: outputShares.path,
-        revokedAt: outputShares.revokedAt,
-      })
+      .select({ id: outputShares.id, conversationId, runId, path, revokedAt })
       .from(outputShares)
       .innerJoin(conversations, eq(conversations.id, outputShares.conversationId))
-      .where(and(eq(outputShares.id, id), ownedBy(businessId)))
+      .where(and(eq(outputShares.id, id), eq(conversations.createdBy, businessId)))
       .limit(1),
   );
 }
 
-export async function revokeOwned(
-  db: Database,
-  businessId: string,
-  id: string,
-): Promise<OutputShareRow | null> {
-  return firstOrNull(
-    await db
-      .update(outputShares)
-      .set({ revokedAt: new Date() })
-      .where(
-        and(
-          eq(outputShares.id, id),
-          active,
-          sql`exists (
-            select 1 from ${conversations}
-            where ${conversations.id} = ${outputShares.conversationId}
-              and ${conversations.createdBy} = ${businessId}
-          )`,
-        ),
-      )
-      .returning(),
+export const revokeOwned = (db: Database, businessId: string, id: string) =>
+  updateOne(
+    db,
+    outputShares,
+    and(
+      eq(outputShares.id, id),
+      active,
+      sql`exists (select 1 from ${conversations} where ${conversations.id} = ${outputShares.conversationId} and ${conversations.createdBy} = ${businessId})`,
+    ),
+    { revokedAt: new Date() },
   );
-}

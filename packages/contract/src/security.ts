@@ -5,6 +5,10 @@ import { scope } from './base.js';
 const sec = scope({ prefix: '/security' });
 const read = sec.access('security.read');
 const manage = sec.access('security.manage');
+const eventQ = s.pageQuerySchema.extend({
+  sourceKind: s.policySourceKindSchema.optional(),
+  action: s.contentPolicyActionSchema.optional(),
+});
 
 export const securityContract = {
   policies: {
@@ -18,14 +22,7 @@ export const securityContract = {
     }),
     remove: manage.delVoid('/policies/{id}', { params: s.idParams }),
   },
-  events: {
-    list: read.get('/events', s.cursorPageSchema(s.policyEventSchema), {
-      query: s.pageQuerySchema.extend({
-        sourceKind: s.policySourceKindSchema.optional(),
-        action: s.contentPolicyActionSchema.optional(),
-      }),
-    }),
-  },
+  events: { list: read.get('/events', s.cursorPageSchema(s.policyEventSchema), { query: eventQ }) },
   approvals: {
     list: read.get('/approvals', s.cursorPageSchema(s.policyApprovalSchema), {
       query: s.pageQuerySchema.extend({ status: s.policyApprovalStatusSchema.default('pending') }),

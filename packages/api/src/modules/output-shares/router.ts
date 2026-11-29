@@ -3,8 +3,8 @@ import { encryptSecrets, fail, isAppError, sha256Hex } from '@agentport/core';
 import { repo } from '@agentport/db';
 import type { OutputFile, PublicOutputShare } from '@agentport/shared';
 import { implement } from '@orpc/server';
-import { authorizeObject } from '../../http/access.js';
-import { actorOf, type RequestContext } from '../../http/context.js';
+import { auditOk, authorizeObject } from '../../http/access.js';
+import type { RequestContext } from '../../http/context.js';
 import { loadAuthorizedResource } from '../../http/route-helpers.js';
 import {
   OUTPUT_MISSING_MESSAGE,
@@ -12,23 +12,21 @@ import {
   readWorkspaceOutput,
   SHARE_MISSING_MESSAGE,
 } from '../../lib/outputs.js';
-import { CONVERSATION_MISSING } from '../chat/access.js';
-import { auditShareRevoked, resolveSharedFile, toOutputShare } from './shared.js';
+import { CONVERSATION_MISSING } from '../chat/use-cases.js';
+import { auditShareRevoked, resolveSharedFile, toOutputShare } from './http.js';
 
 const os = implement(outputSharesContract).$context<RequestContext>();
 
-function publicFile(file: OutputFile, sha256: string): PublicOutputShare['file'] {
-  return {
-    name: file.path.split('/').at(-1) ?? 'download',
-    size: file.size,
-    mediaType: file.mediaType,
-    sha256,
-    createdAt: file.createdAt,
-  };
-}
+const publicFile = (file: OutputFile, sha256: string): PublicOutputShare['file'] => ({
+  name: file.path.split('/').at(-1) ?? 'download',
+  size: file.size,
+  mediaType: file.mediaType,
+  sha256,
+  createdAt: file.createdAt,
+});
 
-function requireShareableConversation(context: RequestContext, id: string) {
-  return loadAuthorizedResource({
+const requireShareableConversation = (context: RequestContext, id: string) =>
+  loadAuthorizedResource({
     context,
     load: () => repo.chat.getConversation(context.db, id),
     permissionId: 'conversations.share',
@@ -36,12 +34,10 @@ function requireShareableConversation(context: RequestContext, id: string) {
     message: CONVERSATION_MISSING,
     object: (c) => ({ objectId: c.id, createdBy: c.createdBy, privateContent: true }),
   });
-}
 
 async function requireSharedFile(context: RequestContext, id: string) {
   context.responseHeaders.set('cache-control', 'no-store');
-  const shared = await resolveSharedFile(context, id);
-  return shared ?? fail('NOT_FOUND', SHARE_MISSING_MESSAGE);
+  return (await resolveSharedFile(context, id)) ?? fail('NOT_FOUND', SHARE_MISSING_MESSAGE);
 }
 
 export const outputSharesRouter = os.router({
@@ -68,10 +64,8 @@ export const outputSharesRouter = os.router({
       }
       throw err;
     }
-
-    if (sha256Hex(data) !== file.sha256) {
+    if (sha256Hex(data) !== file.sha256)
       fail('CONFLICT', '成果文件内容与快照记录不一致，请重新发布后再分享');
-    }
 
     const existing = await repo.outputShares.findByTriple(
       context.db,
@@ -79,9 +73,8 @@ export const outputSharesRouter = os.router({
       input.body.runId,
       input.body.path,
     );
-    if (existing !== null && existing.sha256 === file.sha256) {
+    if (existing !== null && existing.sha256 === file.sha256)
       return toOutputShare(existing, context);
-    }
 
     const token = crypto
       .getRandomValues(new Uint8Array(32))
@@ -94,17 +87,13 @@ export const outputSharesRouter = os.router({
       tokenHash: sha256Hex(token),
       tokenEncrypted: await encryptSecrets({ token }, context.config.APP_SECRET_KEY),
     });
-    await repo.audit.writeAudit(context.db, context.log, {
-      actor: actorOf(context),
-      action: 'share.created',
-      target: row.id,
-      input: { conversationId: conversation.id, runId: row.runId, path: row.path },
-      status: 'ok',
-      requestId: context.requestId,
+    await auditOk(context, 'share.created', row.id, {
+      conversationId: conversation.id,
+      runId: row.runId,
+      path: row.path,
     });
     return toOutputShare(row, context);
   }),
-
   list: os.list.handler(async ({ input, context }) => {
     const conversation = await requireShareableConversation(context, input.params.id);
     const rows = await repo.outputShares.listByTriple(
@@ -115,7 +104,6 @@ export const outputSharesRouter = os.router({
     );
     return { items: await Promise.all(rows.map((row) => toOutputShare(row, context))) };
   }),
-
   revoke: os.revoke.handler(async ({ input, context }) => {
     const active = await repo.outputShares.findActiveById(context.db, input.params.id);
     if (active !== null) {
@@ -132,12 +120,10 @@ export const outputSharesRouter = os.router({
     if (row !== null) await auditShareRevoked(context, row);
     return undefined;
   }),
-
   publicMetadata: os.publicMetadata.handler(async ({ input, context }) => {
     const shared = await requireSharedFile(context, input.params.id);
     return { file: publicFile(shared.file, shared.row.sha256) };
   }),
-
   publicContent: os.publicContent.handler(async ({ input, context }) => {
     const shared = await requireSharedFile(context, input.params.id);
     const preview = previewText(shared.data, shared.file.mediaType);

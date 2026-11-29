@@ -1,20 +1,21 @@
 import { RunFailure } from '@agentport/core';
-import { errorText, type ResolvedRuntimeEnvironment } from '@agentport/shared';
+import {
+  type ChatEvent,
+  type ExecutionSettlement,
+  errorText,
+  type ResolvedRuntimeEnvironment,
+  type SandboxTaskInput,
+} from '@agentport/shared';
 import type { Logger } from 'pino';
 import type { Sandbox, SandboxProvider } from './provider.js';
 import {
-  awaitRecoveryAndCheckAbort,
-  clearIdle,
-  leaseFor,
-  reclaimForCreate,
-  type SessionLeaseHost,
-  scheduleIdle,
-  waitReady,
-} from './session-lease.js';
-import {
+  type ActiveExecution,
   abortError,
   attachSupervisorIo,
+  CANCEL_GRACE_MS,
   cleanupFailure,
+  deferred,
+  entryLog,
   memoryMountFor,
   mountsFor,
   type RuntimeEnvironmentResolver,
@@ -23,11 +24,11 @@ import {
   type SessionSandboxesOptions,
   type SessionSandboxLease,
   type SessionSandboxSpec,
-  sessionPhase,
   settleExecution,
   specMatches,
   toError,
   unconfirmed,
+  writeSupervisorFrame,
 } from './supervisor-protocol.js';
 
 export {
@@ -37,6 +38,37 @@ export {
   type SessionSandboxLease,
   type SessionSandboxSpec,
 };
+
+const IDLE_DESTROY_RETRY_MS = 30_000;
+
+function clearIdle(entry: SessionEntry): void {
+  if (entry.idleTimer === null) return;
+  clearTimeout(entry.idleTimer);
+  entry.idleTimer = null;
+}
+
+function waitReady(entry: SessionEntry, signal: AbortSignal): Promise<void> {
+  if (entry.ready) return Promise.resolve();
+  if (signal.aborted) return Promise.reject(abortError());
+  return new Promise<void>((resolve, reject) => {
+    const onAbort = () => {
+      if (entry.readyWaiter === waiter) entry.readyWaiter = null;
+      reject(abortError());
+    };
+    const waiter = {
+      resolve: () => {
+        signal.removeEventListener('abort', onAbort);
+        resolve();
+      },
+      reject: (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    entry.readyWaiter = waiter;
+  });
+}
 
 export class SessionSandboxes {
   private readonly provider: SandboxProvider;
@@ -56,20 +88,6 @@ export class SessionSandboxes {
     this.maxActive = options.maxActive;
     this.logger = options.logger;
     this.resolveRuntimeEnvironment = options.resolveRuntimeEnvironment;
-  }
-
-  private leaseHost(): SessionLeaseHost {
-    return {
-      logger: this.logger,
-      closedSignal: this.closed.signal,
-      idleTimeoutMs: this.idleTimeoutMs,
-      maxActive: this.maxActive,
-      entries: this.entries,
-      nextUseSeq: () => ++this.useSeq,
-      isCurrentEntry: (entry) => this.entries.get(entry.conversationId) === entry,
-      removeEntry: (entry) => this.removeEntry(entry),
-      destroyEntry: (entry) => this.destroyEntry(entry),
-    };
   }
 
   acquire(
@@ -96,11 +114,11 @@ export class SessionSandboxes {
   async cleanup(conversationId: string, sandboxId: string, expectedRunId: string): Promise<void> {
     const entry = this.entries.get(conversationId);
     if (entry !== undefined && entry.sandbox?.id === sandboxId) {
-      const heldByOtherRun =
+      if (
         entry.currentRunId !== null &&
         entry.currentRunId !== expectedRunId &&
-        (entry.leaseHeld || entry.acquirePending || entry.active !== null);
-      if (heldByOtherRun) {
+        (entry.leaseHeld || entry.acquirePending || entry.active !== null)
+      ) {
         throw new Error(
           `session sandbox ${sandboxId} is held by run ${entry.currentRunId}, not ${expectedRunId}`,
         );
@@ -116,11 +134,9 @@ export class SessionSandboxes {
     const attempted = new Set<string>();
     const failures: unknown[] = [];
     const entry = this.entries.get(conversationId);
-
     if (entry !== undefined) {
-      if (entry.active !== null || entry.acquirePending) {
+      if (entry.active !== null || entry.acquirePending)
         throw new Error(`session sandbox busy: ${conversationId}`);
-      }
       if (entry.destroying !== null) {
         if (entry.sandbox?.id !== undefined) attempted.add(entry.sandbox.id);
         await entry.destroying.catch((err) => failures.push(err));
@@ -131,15 +147,186 @@ export class SessionSandboxes {
         await this.destroyEntry(entry).catch((err) => failures.push(err));
       }
     }
-
     for (const id of ids) {
       if (attempted.has(id)) continue;
       attempted.add(id);
       await this.provider.destroyById(id).catch((err) => failures.push(err));
     }
-    if (failures.length > 0) {
+    if (failures.length > 0)
       throw new AggregateError(failures, `session sandbox close failed: ${conversationId}`);
+  }
+
+  private scheduleTimer(entry: SessionEntry, delayMs: number, check: () => boolean): void {
+    const timer = setTimeout(() => {
+      entry.idleTimer = null;
+      if (!check()) return;
+      void this.destroyEntry(entry).catch(() => {
+        if (
+          !this.closed.signal.aborted &&
+          this.entries.get(entry.conversationId) === entry &&
+          entry.alive
+        ) {
+          this.scheduleTimer(
+            entry,
+            IDLE_DESTROY_RETRY_MS,
+            () => !this.closed.signal.aborted && this.entries.get(entry.conversationId) === entry,
+          );
+        }
+      });
+    }, delayMs);
+    timer.unref();
+    entry.idleTimer = timer;
+  }
+
+  private scheduleIdle(entry: SessionEntry): void {
+    if (entry.idleTimer !== null || entry.leaseHeld || this.closed.signal.aborted) return;
+    entry.lastUsedSeq = ++this.useSeq;
+    this.scheduleTimer(
+      entry,
+      this.idleTimeoutMs,
+      () => !entry.leaseHeld && !this.closed.signal.aborted,
+    );
+  }
+
+  private async awaitRecoveryAndCheckAbort(
+    entry: SessionEntry,
+    runId: string,
+    signal: AbortSignal,
+    reason: string,
+    operation: () => Promise<void>,
+    setLeaseHeld: boolean,
+  ): Promise<void> {
+    if (setLeaseHeld) entry.leaseHeld = true;
+    entry.acquirePending = true;
+    entry.currentRunId = runId;
+    const sandboxId = entry.sandbox?.id;
+    try {
+      await operation();
+    } catch (err) {
+      throw sandboxId === undefined ? err : cleanupFailure(sandboxId, reason, err);
+    } finally {
+      entry.acquirePending = false;
     }
+    if (this.closed.signal.aborted || signal.aborted) {
+      this.removeEntry(entry);
+      throw abortError();
+    }
+  }
+
+  private leaseFor(entry: SessionEntry): SessionSandboxLease {
+    const state: { released: boolean; releasing: Promise<void> | null } = {
+      released: false,
+      releasing: null,
+    };
+    const runtimeEnvironment = entry.runtimeEnvironment;
+    if (runtimeEnvironment === null)
+      throw new Error(`session sandbox has no runtime environment: ${entry.conversationId}`);
+    return {
+      sandboxId: entry.sandbox?.id ?? '',
+      runtimeEnvironment,
+      start: (input) => this.startExecution(entry, state, input),
+      release: (input) => {
+        state.released = true;
+        state.releasing ??= this.releaseLease(entry, input.reuse);
+        return state.releasing;
+      },
+    };
+  }
+
+  private async startExecution(
+    entry: SessionEntry,
+    leaseState: { released: boolean },
+    input: {
+      runId: string;
+      task: SandboxTaskInput;
+      env: Record<string, string>;
+      onEvent(e: ChatEvent): void;
+      onStderr(t: string): void;
+    },
+  ): Promise<SandboxExecution> {
+    if (leaseState.released) throw new Error('session sandbox lease already released');
+    if (this.closed.signal.aborted) throw abortError();
+    if (entry.active !== null) throw new Error(`session sandbox busy: ${entry.conversationId}`);
+    if (!entry.alive) throw new Error(`session supervisor is not running: ${entry.conversationId}`);
+    if (
+      entry.sandbox === null ||
+      entry.sandbox.child.exitCode !== null ||
+      entry.sandbox.child.signalCode !== null
+    ) {
+      throw new Error(`session supervisor is not writable: ${entry.conversationId}`);
+    }
+    const execution: ActiveExecution = {
+      runId: input.runId,
+      started: deferred<void>(),
+      startedAcked: false,
+      done: deferred<ExecutionSettlement>(),
+      settlement: null,
+      cancelling: null,
+      onEvent: input.onEvent,
+      onStderr: input.onStderr,
+    };
+    entry.active = execution;
+    writeSupervisorFrame(
+      entry,
+      { type: 'start', runId: input.runId, task: input.task, env: input.env },
+      this.logger,
+    );
+    await execution.started.promise;
+    return {
+      done: execution.done.promise,
+      send: (command) =>
+        entry.active === execution
+          ? writeSupervisorFrame(
+              entry,
+              { type: 'input', runId: execution.runId, command },
+              this.logger,
+            )
+          : false,
+      cancel: () => {
+        execution.cancelling ??= (async () => {
+          if (execution.settlement !== null) return execution.settlement;
+          if (entry.active !== execution) return execution.done.promise;
+          writeSupervisorFrame(entry, { type: 'cancel', runId: execution.runId }, this.logger);
+          if (execution.settlement !== null) return execution.settlement;
+          const timer = setTimeout(
+            () =>
+              settleExecution(
+                entry,
+                execution,
+                unconfirmed(`cancel was not confirmed within ${CANCEL_GRACE_MS}ms`),
+              ),
+            CANCEL_GRACE_MS,
+          );
+          timer.unref();
+          const settlement = await execution.done.promise;
+          clearTimeout(timer);
+          return settlement;
+        })();
+        return execution.cancelling;
+      },
+    };
+  }
+
+  private async releaseLease(entry: SessionEntry, reuse: boolean): Promise<void> {
+    if (entry.destroying !== null) return void (await entry.destroying);
+    const hadActive = entry.active !== null;
+    if (entry.active !== null)
+      settleExecution(entry, entry.active, unconfirmed('lease released before the run settled'));
+    if (this.entries.get(entry.conversationId) !== entry) return;
+    if (
+      !hadActive &&
+      reuse &&
+      !this.closed.signal.aborted &&
+      entry.broken === null &&
+      entry.alive &&
+      entry.sandbox !== null
+    ) {
+      entry.leaseHeld = false;
+      entry.currentRunId = null;
+      this.scheduleIdle(entry);
+      return;
+    }
+    await this.destroyEntry(entry);
   }
 
   private async doAcquire(
@@ -150,43 +337,26 @@ export class SessionSandboxes {
     if (this.closed.signal.aborted || signal.aborted) throw abortError();
     const existing = this.entries.get(spec.conversationId);
     if (existing === undefined) return this.createEntry(spec, signal, runId);
-
     if (existing.agentId !== spec.agentId) {
       throw new Error(
         `conversation ${spec.conversationId} belongs to agent ${existing.agentId}, not ${spec.agentId}`,
       );
     }
-    if (existing.active !== null || existing.acquirePending) {
+    if (existing.active !== null || existing.acquirePending)
       throw new Error(`session sandbox busy: ${spec.conversationId}`);
-    }
-    const host = this.leaseHost();
-    if (existing.broken !== null) {
-      await awaitRecoveryAndCheckAbort(
-        host,
+    if (existing.broken !== null || existing.destroying !== null) {
+      const destroying = existing.destroying;
+      await this.awaitRecoveryAndCheckAbort(
         existing,
         runId,
         signal,
-        'broken retry',
-        () => this.destroyEntry(existing),
-        true,
-      );
-      return this.createEntry(spec, signal, runId, existing);
-    }
-    if (existing.destroying !== null) {
-      const pendingDestroy = existing.destroying;
-      await awaitRecoveryAndCheckAbort(
-        host,
-        existing,
-        runId,
-        signal,
-        'in-flight destroy',
-        () => pendingDestroy,
-        false,
+        destroying ? 'in-flight destroy' : 'broken retry',
+        destroying ? () => destroying : () => this.destroyEntry(existing),
+        destroying === null,
       );
       return this.createEntry(spec, signal, runId, existing);
     }
     if (existing.leaseHeld) throw new Error(`session sandbox busy: ${spec.conversationId}`);
-
     clearIdle(existing);
     existing.leaseHeld = true;
     existing.acquirePending = true;
@@ -196,12 +366,11 @@ export class SessionSandboxes {
         if (this.closed.signal.aborted || signal.aborted) {
           existing.leaseHeld = false;
           existing.currentRunId = null;
-          scheduleIdle(host, existing);
+          this.scheduleIdle(existing);
           throw abortError();
         }
-        return leaseFor(host, existing);
+        return this.leaseFor(existing);
       }
-
       if (existing.sandbox !== null) {
         const sandboxId = existing.sandbox.id;
         await this.destroyEntry(existing).catch((err) => {
@@ -227,9 +396,8 @@ export class SessionSandboxes {
     replacing?: SessionEntry,
   ): Promise<SessionSandboxLease> {
     const current = this.entries.get(spec.conversationId);
-    if (current !== undefined && current !== replacing) {
+    if (current !== undefined && current !== replacing)
       throw new Error(`session sandbox busy: ${spec.conversationId}`);
-    }
     const entry: SessionEntry = {
       conversationId: spec.conversationId,
       agentId: spec.agentId,
@@ -250,7 +418,6 @@ export class SessionSandboxes {
     };
     this.entries.set(spec.conversationId, entry);
     const createSignal = AbortSignal.any([signal, this.closed.signal]);
-
     let runtimeEnvironment: ResolvedRuntimeEnvironment;
     try {
       runtimeEnvironment = await this.resolveRuntimeEnvironment(
@@ -264,8 +431,37 @@ export class SessionSandboxes {
     }
     entry.runtimeEnvironment = runtimeEnvironment;
 
-    const host = this.leaseHost();
-    await reclaimForCreate(host, entry);
+    const live = [...this.entries.values()].filter(
+      (item) => item !== entry && item.sandbox !== null,
+    );
+    if (live.length >= this.maxActive) {
+      const victim = live
+        .filter(
+          (i) =>
+            i.sandbox !== null &&
+            i.alive &&
+            !i.leaseHeld &&
+            !i.acquirePending &&
+            i.active === null &&
+            i.destroying === null &&
+            i.broken === null &&
+            !this.closed.signal.aborted,
+        )
+        .sort((a, b) => a.lastUsedSeq - b.lastUsedSeq)[0];
+      if (victim === undefined) {
+        this.logger.warn(
+          entryLog(entry, { active: live.length + 1, maxActive: this.maxActive }),
+          'session sandbox active limit exceeded, creating anyway',
+        );
+      } else {
+        await this.destroyEntry(victim).catch((err) =>
+          this.logger.warn(
+            entryLog(victim, { err, sandboxId: victim.sandbox?.id }),
+            'session sandbox reclaim failed',
+          ),
+        );
+      }
+    }
     if (createSignal.aborted) {
       this.removeEntry(entry);
       throw abortError();
@@ -288,27 +484,27 @@ export class SessionSandboxes {
       this.removeEntry(entry);
       throw err;
     }
-
     entry.sandbox = sandbox;
     attachSupervisorIo(entry, this.logger, (e, msg, code) => this.handleExit(e, msg, code));
-
     if (createSignal.aborted) {
       await this.destroyEntry(entry).catch((err) => {
         throw cleanupFailure(sandbox.id, 'acquire abort', err);
       });
       throw abortError();
     }
-
     try {
       await waitReady(entry, createSignal);
     } catch (err) {
       await this.destroyEntry(entry).catch((cleanupErr) => {
-        const reason = err instanceof RunFailure ? err.message : errorText(err);
-        throw cleanupFailure(sandbox.id, `ready failure (${reason})`, cleanupErr);
+        throw cleanupFailure(
+          sandbox.id,
+          `ready failure (${err instanceof RunFailure ? err.message : errorText(err)})`,
+          cleanupErr,
+        );
       });
       throw err;
     }
-    return leaseFor(host, entry);
+    return this.leaseFor(entry);
   }
 
   private destroyEntry(entry: SessionEntry): Promise<void> {
@@ -318,24 +514,19 @@ export class SessionSandboxes {
     const destroying = this.performDestroy(entry);
     entry.destroying = destroying;
     void destroying.then(
-      () => {
-        entry.destroying = null;
-      },
-      () => {
-        entry.destroying = null;
-      },
+      () => (entry.destroying = null),
+      () => (entry.destroying = null),
     );
     return destroying;
   }
 
   private async performDestroy(entry: SessionEntry): Promise<void> {
-    if (entry.active !== null) {
+    if (entry.active !== null)
       settleExecution(
         entry,
         entry.active,
         unconfirmed('session sandbox was destroyed before the run settled'),
       );
-    }
     const sandbox = entry.sandbox;
     if (sandbox !== null) {
       try {
@@ -344,12 +535,7 @@ export class SessionSandboxes {
         const error = toError(err);
         entry.broken = error;
         this.logger.error(
-          {
-            err,
-            conversationId: entry.conversationId,
-            phase: sessionPhase(entry),
-            sandboxId: sandbox.id,
-          },
+          entryLog(entry, { err, sandboxId: sandbox.id }),
           'session sandbox cleanup failed',
         );
         throw error;
@@ -361,9 +547,7 @@ export class SessionSandboxes {
   }
 
   private removeEntry(entry: SessionEntry): void {
-    if (this.entries.get(entry.conversationId) === entry) {
-      this.entries.delete(entry.conversationId);
-    }
+    if (this.entries.get(entry.conversationId) === entry) this.entries.delete(entry.conversationId);
   }
 
   private handleExit(entry: SessionEntry, message: string, exitCode: number | null = null): void {
@@ -382,47 +566,35 @@ export class SessionSandboxes {
       );
     }
     if (entry.active !== null) settleExecution(entry, entry.active, unconfirmed(message));
-    this.logger.warn({ conversationId: entry.conversationId, phase: sessionPhase(entry) }, message);
+    this.logger.warn(entryLog(entry), message);
     if (!entry.leaseHeld) {
-      void this.destroyEntry(entry).catch((err: unknown) => {
+      void this.destroyEntry(entry).catch((err: unknown) =>
         this.logger.warn(
-          {
-            err,
-            conversationId: entry.conversationId,
-            phase: sessionPhase(entry),
-            sandboxId: entry.sandbox?.id,
-          },
+          entryLog(entry, { err, sandboxId: entry.sandbox?.id }),
           'session sandbox exit cleanup failed',
-        );
-      });
+        ),
+      );
     }
   }
 
   private async finishClose(): Promise<void> {
     for (const entry of this.entries.values()) clearIdle(entry);
     await Promise.allSettled([...this.pending]);
-
     const entries = [...this.entries.values()];
-    const ids = entries.map((entry) => entry.sandbox?.id ?? entry.conversationId);
+    const ids = entries.map((e) => e.sandbox?.id ?? e.conversationId);
     const results = await Promise.allSettled(
       entries.map(async (entry) => {
-        if (entry.active !== null) {
+        if (entry.active !== null)
           settleExecution(entry, entry.active, unconfirmed('worker is shutting down'));
-        }
         await this.destroyEntry(entry);
       }),
     );
-    const failures = results.flatMap((result, index) =>
-      result.status === 'rejected'
-        ? [
-            new Error(`session sandbox cleanup failed: ${ids[index] ?? 'unknown'}`, {
-              cause: result.reason,
-            }),
-          ]
+    const failures = results.flatMap((r, i) =>
+      r.status === 'rejected'
+        ? [new Error(`session sandbox cleanup failed: ${ids[i] ?? 'unknown'}`, { cause: r.reason })]
         : [],
     );
-    if (failures.length > 0) {
+    if (failures.length > 0)
       throw new AggregateError(failures, `session sandbox cleanup failed: ${ids.join(', ')}`);
-    }
   }
 }

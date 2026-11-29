@@ -12,6 +12,10 @@ const readRoot = root.access('data_domains.read');
 const read = item.access('data_domains.read');
 const update = item.access('data_domains.update');
 const build = item.access('data_domains.build');
+const verP = s.idParams.extend({ versionId: reqId });
+const appP = s.idParams.extend({ approvalId: reqId });
+const bizP = s.idParams.extend({ businessId: s.businessIdSchema });
+const propP = s.idParams.extend({ proposalId: reqId });
 
 export const dataDomainsContract = {
   list: readRoot.get('', s.dataDomainListSchema, { query: s.dataDomainListQuerySchema }),
@@ -23,9 +27,7 @@ export const dataDomainsContract = {
     '/test-connection',
     'data_domains.create',
     s.dataDomainConnectionTestResultSchema,
-    {
-      body: s.dataDomainConnectionTestInputSchema,
-    },
+    { body: s.dataDomainConnectionTestInputSchema },
   ),
   detail: read.get('', s.dataDomainSchema),
   update: update.patch('', s.dataDomainSchema, {
@@ -35,7 +37,7 @@ export const dataDomainsContract = {
   remove: item.delVoid('', 'data_domains.delete', { errors: ['CONFLICT'] }),
   versions: read.get('/versions', z.array(s.dataDomainVersionSchema)),
   versionDetail: read.get('/versions/{versionId}', s.dataDomainVersionDetailSchema, {
-    params: s.idParams.extend({ versionId: reqId }),
+    params: verP,
   }),
   createVersion: build.accepted('/versions', s.dataDomainVersionSchema, {
     body: s.dataDomainVersionInputSchema,
@@ -54,29 +56,27 @@ export const dataDomainsContract = {
   }),
   decideApproval: update.post('/approvals/{approvalId}/decision', s.dataDomainQueryApprovalSchema, {
     errors: ['CONFLICT'],
-    params: s.idParams.extend({ approvalId: reqId }),
+    params: appP,
     body: s.dataDomainApprovalDecisionSchema,
   }),
   upsertIdentity: update.put('/identities/{businessId}', s.dataDomainIdentitySchema, {
-    params: s.idParams.extend({ businessId: s.businessIdSchema }),
+    params: bizP,
     body: s.dataDomainIdentityInputSchema,
   }),
-  removeIdentity: update.delVoid('/identities/{businessId}', {
-    params: s.idParams.extend({ businessId: s.businessIdSchema }),
-  }),
+  removeIdentity: update.delVoid('/identities/{businessId}', { params: bizP }),
   enrich: build.accepted('/enrich', s.dataDomainEnrichmentProposalSchema, {
     body: s.dataDomainEnrichInputSchema,
   }),
   proposals: read.get('/proposals', z.array(s.dataDomainEnrichmentProposalSchema)),
   proposalDetail: read.get('/proposals/{proposalId}', s.dataDomainEnrichmentProposalDetailSchema, {
-    params: s.idParams.extend({ proposalId: reqId }),
+    params: propP,
   }),
   decideProposal: build.post(
     '/proposals/{proposalId}/decision',
     s.dataDomainProposalDecisionResultSchema,
     {
       errors: ['CONFLICT'],
-      params: s.idParams.extend({ proposalId: reqId }),
+      params: propP,
       body: s.dataDomainProposalDecisionSchema,
     },
   ),

@@ -1,80 +1,54 @@
-import {
-  type AgentInput,
-  type McpJsonArtifactEntry,
-  type MemoryPolicy,
-  type OpenUiToolDescriptor,
-  type PreviewMcpJsonArtifactEntry,
-  resolveMemoryPolicy,
-} from '@agentport/shared';
-import type {
-  WorkspaceAgent,
-  WorkspaceInput,
-  WorkspacePlugin,
-  WorkspaceSkill,
-} from './workspace.js';
+import type * as s from '@agentport/shared';
+import * as sh from '@agentport/shared';
+import type { WorkspaceAgent, WorkspaceInput, WorkspaceSkill } from './workspace.js';
 
 export const WORKSPACE_FILE_MODE = 0o600;
 export const WORKSPACE_DIR_MODE = 0o700;
 
-export interface WorkspaceAgentRow {
-  slug: string;
-  name: string;
+export type WorkspaceAgentRow = Omit<WorkspaceAgent, 'systemPrompt' | 'effort'> & {
   description: string;
-  model: string;
   systemPromptMd: string;
-  maxTurns: number;
-  permissionMode: AgentInput['permissionMode'];
-  uiFormat: AgentInput['uiFormat'];
-  effort: NonNullable<AgentInput['effort']> | null;
+  permissionMode: s.AgentInput['permissionMode'];
+  uiFormat: s.AgentInput['uiFormat'];
+  effort: NonNullable<s.AgentInput['effort']> | null;
   allowedTools: string[];
   disallowedTools: string[];
   enabled: boolean;
-  skills?: WorkspaceSkill[];
-  serverNames?: string[];
-}
+};
 
 export function toWorkspaceAgent(row: WorkspaceAgentRow): WorkspaceAgent {
   const { systemPromptMd, enabled: _enabled, serverNames, skills, ...rest } = row;
   return {
     ...rest,
     systemPrompt: systemPromptMd,
-    ...(serverNames ? { serverNames } : {}),
-    ...(skills ? { skills } : {}),
+    ...(serverNames && { serverNames }),
+    ...(skills && { skills }),
   };
 }
 
 export function resolveWorkspaceMemoryPolicy(
   value: unknown,
   context: { mode: 'preview' } | { mode: 'run'; channelId: string | null },
-): MemoryPolicy {
-  const policy = resolveMemoryPolicy(value);
+): s.MemoryPolicy {
+  const policy = sh.resolveMemoryPolicy(value);
   return context.mode === 'run' && context.channelId !== null
     ? { ...policy, writeMode: 'proposal_only' }
     : policy;
 }
 
 export function toWorkspaceInput<
-  TEntry extends McpJsonArtifactEntry | PreviewMcpJsonArtifactEntry = McpJsonArtifactEntry,
->(params: {
-  agent: WorkspaceAgentRow;
-  servers: Array<{ name: string; entry: TEntry }>;
-  skills: WorkspaceSkill[];
-  subAgents: WorkspaceAgentRow[];
-  workflows?: Array<{ slug: string; content: string }>;
-  rules?: Array<{ slug: string; content: string; globs: string }>;
-  outputStyles?: Array<{
-    slug: string;
-    description: string;
-    keepCodingInstructions: boolean;
-    body: string;
-  }>;
-  selectedOutputStyle?: string | null;
-  hooks?: Record<string, unknown> | null;
-  hookFiles?: Array<{ path: string; content: string; executable: boolean }>;
-  openuiTools?: OpenUiToolDescriptor[];
-  plugins?: WorkspacePlugin[];
-  memoryPolicy?: MemoryPolicy;
-}): WorkspaceInput<TEntry> {
+  TEntry extends s.McpJsonArtifactEntry | s.PreviewMcpJsonArtifactEntry = s.McpJsonArtifactEntry,
+>(
+  params: Omit<
+    WorkspaceInput<TEntry>,
+    'agent' | 'subAgents' | 'rules' | 'toolsAllow' | 'toolsDeny'
+  > & {
+    agent: WorkspaceAgentRow;
+    skills: WorkspaceSkill[];
+    subAgents: WorkspaceAgentRow[];
+    rules?: Array<{ slug: string; content: string; globs: string }>;
+  },
+): WorkspaceInput<TEntry> {
   const { agent, memoryPolicy } = params;
   return {
     agent: toWorkspaceAgent(agent),
@@ -91,11 +65,11 @@ export function toWorkspaceInput<
     ...(agent.allowedTools.length > 0 ? { toolsAllow: agent.allowedTools } : {}),
     ...(agent.disallowedTools.length > 0 ? { toolsDeny: agent.disallowedTools } : {}),
     ...(params.openuiTools?.length ? { openuiTools: params.openuiTools } : {}),
-    ...(memoryPolicy ? { memoryPolicy } : {}),
+    ...(memoryPolicy && { memoryPolicy }),
   };
 }
 
-export function toOutputStyleSelection(
+export const toOutputStyleSelection = (
   rows: Array<{
     slug: string;
     description: string;
@@ -103,9 +77,7 @@ export function toOutputStyleSelection(
     body: string;
     isSelected: boolean;
   }>,
-) {
-  return {
-    outputStyles: rows.map(({ isSelected: _selected, ...style }) => style),
-    selectedOutputStyle: rows.find((r) => r.isSelected)?.slug ?? null,
-  };
-}
+) => ({
+  outputStyles: rows.map(({ isSelected: _selected, ...style }) => style),
+  selectedOutputStyle: rows.find((r) => r.isSelected)?.slug ?? null,
+});

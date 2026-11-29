@@ -1,123 +1,91 @@
 import { decodeCursor, encodeCursor } from '@agentport/shared';
-import { and, eq, getTableColumns, inArray, isNull, type SQL, sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, inArray, isNotNull, isNull, type SQL, sql } from 'drizzle-orm';
 import type { Database, DbHandle } from '../../client.js';
-import { newId } from '../../id.js';
-import { knowledgeDocuments, knowledgeDocumentTags, knowledgeTags } from '../../schema.js';
-import {
-  deleteById,
-  existsWhere,
-  firstOrNull,
-  getById,
-  getOneWhere,
-  indexBy,
-  insertOne,
-} from '../crud.js';
+import * as s from '../../schema.js';
+import { writeAuditInTx } from '../audit.js';
+import * as c from '../crud.js';
 import { ilikeContains } from '../like.js';
 import { cursorValueSql, keysetQueryPage } from '../pagination.js';
-import { definedPatch, eqIf, when } from '../query-helpers.js';
 import {
   clampDocumentTitle,
+  disableDocumentsBySourceTx,
   type KnowledgeDocumentRow,
-  type Page,
+  type KnowledgeVersionRow,
+  markWikiStaleByDocumentsTx,
   type PageOptions,
   pageLimit,
   readableDocumentSql,
-} from './shared.js';
+} from './bases.js';
+import { insertChunks, type NewChunk, upsertTags } from './chunks.js';
 
-export interface CreateDocumentInput {
-  baseId: string;
-  folderId: string | null;
-  title: string;
-  sourceType: KnowledgeDocumentRow['sourceType'];
-  sourceId: string | null;
-  sourceUrl: string | null;
-  sourcePath: string | null;
-  mimeType: string;
-  sizeBytes: number;
-  contentKind?: KnowledgeDocumentRow['contentKind'];
-  disabledReason?: KnowledgeDocumentRow['disabledReason'];
-  sourceConnectionId?: string | null;
-  metadata?: Record<string, unknown>;
-}
+type DocInsert = typeof s.knowledgeDocuments.$inferInsert;
 
-export async function createDocument(
+export const createDocument = (
   db: DbHandle,
-  input: CreateDocumentInput,
-): Promise<KnowledgeDocumentRow> {
-  return insertOne(
-    await db
-      .insert(knowledgeDocuments)
-      .values({ id: newId('knowledgeDocument'), ...input, title: clampDocumentTitle(input.title) })
-      .returning(),
-    'knowledge document',
-  );
-}
+  input: Pick<
+    DocInsert,
+    | 'baseId'
+    | 'folderId'
+    | 'title'
+    | 'sourceType'
+    | 'sourceId'
+    | 'sourceUrl'
+    | 'sourcePath'
+    | 'mimeType'
+    | 'sizeBytes'
+    | 'contentKind'
+    | 'disabledReason'
+    | 'sourceConnectionId'
+    | 'metadata'
+  >,
+) =>
+  c.insertNew(db, s.knowledgeDocuments, 'knowledgeDocument', {
+    ...input,
+    title: clampDocumentTitle(input.title),
+  });
 
-export function getDocument(db: Database, id: string): Promise<KnowledgeDocumentRow | null> {
-  return getById(db, knowledgeDocuments, id);
-}
+export const getDocument = (db: Database, id: string) => c.getById(db, s.knowledgeDocuments, id);
 
-export function findSourceDocument(
+export const findSourceDocument = (
   db: Database,
   baseId: string,
   sourceType: KnowledgeDocumentRow['sourceType'],
   sourceId: string,
-): Promise<KnowledgeDocumentRow | null> {
-  return getOneWhere(
+) =>
+  c.getOneWhere(
     db,
-    knowledgeDocuments,
+    s.knowledgeDocuments,
     and(
-      eq(knowledgeDocuments.baseId, baseId),
-      eq(knowledgeDocuments.sourceType, sourceType),
-      eq(knowledgeDocuments.sourceId, sourceId),
+      eq(s.knowledgeDocuments.baseId, baseId),
+      eq(s.knowledgeDocuments.sourceType, sourceType),
+      eq(s.knowledgeDocuments.sourceId, sourceId),
     ),
   );
+
+export async function getDocumentsByIds(db: Database, ids: string[]) {
+  return ids.length === 0
+    ? new Map<string, KnowledgeDocumentRow>()
+    : c.indexBy(
+        await c.listWhere(db, s.knowledgeDocuments, inArray(s.knowledgeDocuments.id, ids)),
+        (row) => row.id,
+      );
 }
 
-export async function getDocumentsByIds(
-  db: Database,
-  ids: string[],
-): Promise<Map<string, KnowledgeDocumentRow>> {
-  if (ids.length === 0) return new Map();
-  return indexBy(
-    await db.select().from(knowledgeDocuments).where(inArray(knowledgeDocuments.id, ids)),
-    (row) => row.id,
-  );
-}
-
-export function isDocumentReadable(db: Database, id: string): Promise<boolean> {
-  return existsWhere(
+export const isDocumentReadable = (db: Database, id: string) =>
+  c.existsWhere(
     db,
-    knowledgeDocuments,
-    and(eq(knowledgeDocuments.id, id), readableDocumentSql('knowledge_documents')),
+    s.knowledgeDocuments,
+    and(eq(s.knowledgeDocuments.id, id), readableDocumentSql('knowledge_documents')),
   );
-}
 
-export async function sourceScopeAllowsDocumentById(
-  db: Database,
-  documentId: string,
-): Promise<boolean> {
+export async function sourceScopeAllowsDocumentById(db: Database, documentId: string) {
   const result = await db.execute<{ ok: boolean }>(sql`
-    select ${readableDocumentSql('probe')} as ok
-    from (
-      select d.id, 'ready'::text as status, d.current_version_id, null::text as disabled_reason,
-             d.source_connection_id, d.base_id, d.source_path
+    select ${readableDocumentSql('probe')} as ok from (
+      select d.id, 'ready'::text as status, d.current_version_id, null::text as disabled_reason, d.source_connection_id, d.base_id, d.source_path
       from knowledge_documents d where d.id = ${documentId}
     ) probe
   `);
   return result[0]?.ok === true;
-}
-
-export interface ListDocumentsFilter extends PageOptions {
-  baseId: string;
-  folderId?: string | null;
-  tag?: string;
-  status?: KnowledgeDocumentRow['status'];
-  sourceConnectionId?: string;
-  contentKind?: KnowledgeDocumentRow['contentKind'];
-  q?: string;
-  sort?: 'updated' | 'created' | 'title';
-  order?: 'asc' | 'desc';
 }
 
 function docScopeFilters(
@@ -131,14 +99,14 @@ function docScopeFilters(
 ): (SQL | undefined)[] {
   const { folderId, q } = filter;
   return [
-    eq(knowledgeDocuments.baseId, filter.baseId),
+    eq(s.knowledgeDocuments.baseId, filter.baseId),
     folderId === undefined
       ? undefined
       : folderId === null
-        ? isNull(knowledgeDocuments.folderId)
-        : eq(knowledgeDocuments.folderId, folderId),
-    eqIf(knowledgeDocuments.status, filter.status),
-    q ? ilikeContains(knowledgeDocuments.title, q) : undefined,
+        ? isNull(s.knowledgeDocuments.folderId)
+        : eq(s.knowledgeDocuments.folderId, folderId),
+    c.eqIf(s.knowledgeDocuments.status, filter.status),
+    q ? ilikeContains(s.knowledgeDocuments.title, q) : undefined,
     ...extra,
   ];
 }
@@ -148,7 +116,7 @@ function resolveDocumentCursor(
   sort: string,
   direction: string,
   defaultOrder: boolean,
-): string | null | undefined {
+) {
   if (raw == null) return undefined;
   const anchor = decodeCursor(raw, 3);
   if (anchor === null) return defaultOrder ? raw : null;
@@ -157,51 +125,57 @@ function resolveDocumentCursor(
 
 export async function listDocuments(
   db: Database,
-  filter: ListDocumentsFilter,
-): Promise<Page<KnowledgeDocumentRow> | null> {
+  filter: PageOptions & {
+    baseId: string;
+    folderId?: string | null;
+    tag?: string;
+    status?: KnowledgeDocumentRow['status'];
+    sourceConnectionId?: string;
+    contentKind?: KnowledgeDocumentRow['contentKind'];
+    q?: string;
+    sort?: 'updated' | 'created' | 'title';
+    order?: 'asc' | 'desc';
+  },
+) {
   const sort = filter.sort ?? 'created';
   const direction = filter.order ?? (sort === 'title' ? 'asc' : 'desc');
   const defaultOrder = sort === 'created' && direction === 'desc';
   const cursorId = resolveDocumentCursor(filter.cursor, sort, direction, defaultOrder);
   if (cursorId === null) return null;
-
   const where = docScopeFilters(
     filter,
-    eqIf(knowledgeDocuments.sourceConnectionId, filter.sourceConnectionId),
-    eqIf(knowledgeDocuments.contentKind, filter.contentKind),
-    when(
+    c.eqIf(s.knowledgeDocuments.sourceConnectionId, filter.sourceConnectionId),
+    c.eqIf(s.knowledgeDocuments.contentKind, filter.contentKind),
+    c.when(
       filter.tag,
-      () => sql`exists (
-        select 1 from ${knowledgeDocumentTags} dt
-        join ${knowledgeTags} t on t.id = dt.tag_id
-        where dt.document_id = ${knowledgeDocuments.id} and t.name = ${filter.tag}
-      )`,
+      () =>
+        sql`exists (select 1 from ${s.knowledgeDocumentTags} dt join ${s.knowledgeTags} t on t.id = dt.tag_id where dt.document_id = ${s.knowledgeDocuments.id} and t.name = ${filter.tag})`,
     ),
   );
   const limit = pageLimit(filter);
   const page =
     sort === 'created'
       ? await keysetQueryPage(db, {
-          table: knowledgeDocuments,
+          table: s.knowledgeDocuments,
           cursor: cursorId,
           limit,
-          column: knowledgeDocuments.createdAt,
+          column: s.knowledgeDocuments.createdAt,
           direction,
           where,
         })
       : await keysetQueryPage(db, {
-          table: knowledgeDocuments,
+          table: s.knowledgeDocuments,
           columns: {
-            ...getTableColumns(knowledgeDocuments),
+            ...getTableColumns(s.knowledgeDocuments),
             cursorValue:
               sort === 'title'
-                ? knowledgeDocuments.title
-                : cursorValueSql(knowledgeDocuments.updatedAt),
+                ? s.knowledgeDocuments.title
+                : cursorValueSql(s.knowledgeDocuments.updatedAt),
           },
           stripCursorValue: true,
           cursor: cursorId,
           limit,
-          column: sort === 'title' ? knowledgeDocuments.title : knowledgeDocuments.updatedAt,
+          column: sort === 'title' ? s.knowledgeDocuments.title : s.knowledgeDocuments.updatedAt,
           direction,
           cursorKind: sort === 'title' ? 'text' : 'timestamp',
           where,
@@ -216,92 +190,248 @@ export async function listDocuments(
   };
 }
 
-export interface ListFaqDocumentsFilter extends PageOptions {
-  baseId: string;
-  folderId?: string | null;
-  status?: KnowledgeDocumentRow['status'];
-  q?: string;
-  isRecommended?: boolean;
-}
-
-export function listFaqDocuments(
+export const listFaqDocuments = (
   db: Database,
-  filter: ListFaqDocumentsFilter,
-): Promise<Page<KnowledgeDocumentRow> | null> {
-  return keysetQueryPage(db, {
-    table: knowledgeDocuments,
+  filter: PageOptions & {
+    baseId: string;
+    folderId?: string | null;
+    status?: KnowledgeDocumentRow['status'];
+    q?: string;
+    isRecommended?: boolean;
+  },
+) =>
+  keysetQueryPage(db, {
+    table: s.knowledgeDocuments,
     columns: {
-      ...getTableColumns(knowledgeDocuments),
-      cursorValue: cursorValueSql(knowledgeDocuments.updatedAt),
+      ...getTableColumns(s.knowledgeDocuments),
+      cursorValue: cursorValueSql(s.knowledgeDocuments.updatedAt),
     },
     stripCursorValue: true,
     cursor: filter.cursor,
     limit: pageLimit(filter),
-    column: knowledgeDocuments.updatedAt,
+    column: s.knowledgeDocuments.updatedAt,
     direction: 'desc',
     cursorKind: 'timestamp',
     where: docScopeFilters(
       filter,
-      eq(knowledgeDocuments.contentKind, 'faq'),
-      when(
+      eq(s.knowledgeDocuments.contentKind, 'faq'),
+      c.when(
         filter.isRecommended !== undefined,
-        () => sql`coalesce((
-          select v.faq ->> 'isRecommended' from knowledge_document_versions v
-          where v.document_id = ${knowledgeDocuments.id} and v.faq is not null
-          order by v.version desc limit 1
-        ), 'true') = ${String(filter.isRecommended)}`,
+        () =>
+          sql`coalesce((select v.faq ->> 'isRecommended' from knowledge_document_versions v where v.document_id = ${s.knowledgeDocuments.id} and v.faq is not null order by v.version desc limit 1), 'true') = ${String(filter.isRecommended)}`,
       ),
     ),
   });
-}
 
-export interface DocumentPatch {
-  title?: string | undefined;
-  folderId?: string | null | undefined;
-  status?: KnowledgeDocumentRow['status'] | undefined;
-  disabledReason?: KnowledgeDocumentRow['disabledReason'] | undefined;
-  sourceConnectionId?: string | null | undefined;
-  metadata?: Record<string, unknown> | undefined;
-  contentHash?: string | null | undefined;
-  lastSyncedAt?: Date | null | undefined;
-  currentVersionId?: string | null | undefined;
-}
-
-export async function updateDocument(
+export const updateDocument = (
   db: DbHandle,
   id: string,
-  patch: DocumentPatch,
-): Promise<KnowledgeDocumentRow | null> {
-  return firstOrNull(
-    await db
-      .update(knowledgeDocuments)
-      .set({
-        ...definedPatch({ ...patch }),
-        ...(patch.title === undefined ? {} : { title: clampDocumentTitle(patch.title) }),
-        updatedAt: new Date(),
-      })
-      .where(eq(knowledgeDocuments.id, id))
-      .returning(),
-  );
-}
+  patch: Partial<
+    Pick<
+      DocInsert,
+      | 'title'
+      | 'folderId'
+      | 'status'
+      | 'disabledReason'
+      | 'sourceConnectionId'
+      | 'metadata'
+      | 'contentHash'
+      | 'lastSyncedAt'
+      | 'currentVersionId'
+    >
+  >,
+) =>
+  c.updateById(db, s.knowledgeDocuments, id, {
+    ...c.definedPatch({ ...patch }),
+    ...(patch.title === undefined ? {} : { title: clampDocumentTitle(patch.title) }),
+    updatedAt: new Date(),
+  });
 
-export function deleteDocument(db: Database, id: string): Promise<boolean> {
-  return deleteById(db, knowledgeDocuments, id);
-}
+export const deleteDocument = (db: Database, id: string) =>
+  c.deleteById(db, s.knowledgeDocuments, id);
 
-export function getReadableDocument(
-  db: Database,
-  baseId: string,
-  documentId: string,
-): Promise<KnowledgeDocumentRow | null> {
-  return getOneWhere(
+export const getReadableDocument = (db: Database, baseId: string, documentId: string) =>
+  c.getOneWhere(
     db,
-    knowledgeDocuments,
+    s.knowledgeDocuments,
     and(
-      eq(knowledgeDocuments.id, documentId),
-      eq(knowledgeDocuments.baseId, baseId),
-      sql`${knowledgeDocuments.contentKind} <> 'wiki'`,
+      eq(s.knowledgeDocuments.id, documentId),
+      eq(s.knowledgeDocuments.baseId, baseId),
+      sql`${s.knowledgeDocuments.contentKind} <> 'wiki'`,
       readableDocumentSql('knowledge_documents'),
     ),
   );
+
+export const setDocumentSummary = (
+  db: DbHandle,
+  id: string,
+  patch: Pick<KnowledgeDocumentRow, 'summaryStatus' | 'summaryVersionId'> &
+    Partial<Pick<KnowledgeDocumentRow, 'summary' | 'summaryGeneratedAt' | 'summaryError'>>,
+  expectedVersionId?: string,
+) =>
+  c.updateOne(
+    db,
+    s.knowledgeDocuments,
+    c.whereAll(
+      eq(s.knowledgeDocuments.id, id),
+      c.eqIf(s.knowledgeDocuments.currentVersionId, expectedVersionId),
+    ),
+    { ...c.definedPatch({ ...patch }), updatedAt: new Date() },
+  );
+
+export const beginDocumentSummary = (
+  db: DbHandle,
+  documentId: string,
+  versionId: string,
+  status: 'pending' | 'generating',
+  expectedVersionId?: string,
+) =>
+  c.updateOne(
+    db,
+    s.knowledgeDocuments,
+    c.whereAll(
+      eq(s.knowledgeDocuments.id, documentId),
+      c.eqIf(s.knowledgeDocuments.currentVersionId, expectedVersionId),
+    ),
+    {
+      summaryStatus: status,
+      summaryVersionId: versionId,
+      summary: null,
+      summaryGeneratedAt: null,
+      summaryError: null,
+      updatedAt: new Date(),
+    },
+  );
+
+export async function failDocumentSummary(
+  db: DbHandle,
+  documentId: string,
+  message: string,
+  expectedVersionId?: string,
+) {
+  await db
+    .update(s.knowledgeDocuments)
+    .set({
+      summaryStatus: 'failed',
+      summaryVersionId: sql`coalesce(${s.knowledgeDocuments.summaryVersionId}, ${s.knowledgeDocuments.currentVersionId})`,
+      summary: null,
+      summaryGeneratedAt: null,
+      summaryError: message,
+      updatedAt: new Date(),
+    })
+    .where(
+      c.whereAll(
+        eq(s.knowledgeDocuments.id, documentId),
+        inArray(s.knowledgeDocuments.summaryStatus, ['pending', 'generating']),
+        c.eqIf(s.knowledgeDocuments.summaryVersionId, expectedVersionId),
+      ),
+    );
 }
+
+export async function settleProcessingDocument(db: Database, documentId: string) {
+  const baseWhere = [
+    eq(s.knowledgeDocuments.id, documentId),
+    eq(s.knowledgeDocuments.status, 'processing'),
+    isNull(s.knowledgeDocuments.disabledReason),
+  ];
+  await db
+    .update(s.knowledgeDocuments)
+    .set({ status: 'failed', updatedAt: new Date() })
+    .where(and(...baseWhere, isNull(s.knowledgeDocuments.currentVersionId)));
+  await db
+    .update(s.knowledgeDocuments)
+    .set({ status: 'ready', updatedAt: new Date() })
+    .where(and(...baseWhere, isNotNull(s.knowledgeDocuments.currentVersionId)));
+}
+
+export const disableDocumentsBySource = (db: Database, sourceId: string) =>
+  db.transaction(async (tx) => {
+    const rows = await disableDocumentsBySourceTx(tx, sourceId);
+    await markWikiStaleByDocumentsTx(
+      tx,
+      rows.map((row) => row.id),
+    );
+    return rows;
+  });
+
+export const copyDocumentSnapshot = (
+  db: Database,
+  input: {
+    newDocumentId: string;
+    newVersionId: string;
+    sourceDocumentId: string;
+    baseId: string;
+    folderId: string | null;
+    title: string;
+    mimeType: string;
+    sizeBytes: number;
+    status: KnowledgeDocumentRow['status'];
+    contentKind: KnowledgeDocumentRow['contentKind'];
+    disabledReason: KnowledgeDocumentRow['disabledReason'];
+    markdownSha256: string;
+    sourceVersion: Pick<
+      KnowledgeVersionRow,
+      | 'blobSha256'
+      | 'originalFilename'
+      | 'mimeType'
+      | 'sizeBytes'
+      | 'parseStatus'
+      | 'pageMap'
+      | 'images'
+      | 'embeddingProfileId'
+      | 'metadata'
+      | 'faq'
+    >;
+    chunks: NewChunk[];
+    tags: string[];
+    audit: { actor: string; requestId?: string | undefined };
+  },
+) =>
+  db.transaction(async (tx) => {
+    await tx.insert(s.knowledgeDocuments).values({
+      id: input.newDocumentId,
+      baseId: input.baseId,
+      folderId: input.folderId,
+      title: input.title,
+      sourceType: 'manual',
+      mimeType: input.mimeType,
+      sizeBytes: input.sizeBytes,
+      status: input.status,
+      contentKind: input.contentKind,
+      disabledReason: input.disabledReason,
+      currentVersionId: input.newVersionId,
+      contentHash: input.sourceVersion.blobSha256,
+      metadata: { originalFilename: input.sourceVersion.originalFilename },
+    });
+    await tx.insert(s.knowledgeDocumentVersions).values({
+      ...input.sourceVersion,
+      id: input.newVersionId,
+      documentId: input.newDocumentId,
+      version: 1,
+      markdownSha256: input.markdownSha256,
+      sourceRevision: null,
+      origin: 'manual',
+      parentVersionId: null,
+    });
+    await insertChunks(tx, {
+      baseId: input.baseId,
+      documentId: input.newDocumentId,
+      versionId: input.newVersionId,
+      folderId: input.folderId,
+      chunks: input.chunks,
+    });
+    if (input.tags.length > 0) {
+      const rows = await upsertTags(tx, input.baseId, input.tags);
+      await tx
+        .insert(s.knowledgeDocumentTags)
+        .values(rows.map((tag) => ({ documentId: input.newDocumentId, tagId: tag.id })));
+    }
+    await writeAuditInTx(tx, {
+      actor: input.audit.actor,
+      action: 'knowledge.document.copied',
+      target: input.newDocumentId,
+      input: { baseId: input.baseId, sourceDocumentId: input.sourceDocumentId },
+      status: 'ok',
+      ...c.definedPatch({ requestId: input.audit.requestId }),
+    });
+  });

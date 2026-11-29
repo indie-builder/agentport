@@ -1,4 +1,5 @@
 import { isAbsolute, resolve } from 'node:path';
+import { createServiceLogger } from '@agentport/core/logger';
 import {
   commonEnvSchema,
   DEFAULT_SANDBOX_API_URL,
@@ -10,20 +11,13 @@ import {
 import { z } from 'zod';
 
 const repoRoot = Bun.fileURLToPath(new URL('../../../', import.meta.url));
-
-function fromRepoRoot(path: string): string {
-  return isAbsolute(path) ? path : resolve(repoRoot, path);
-}
-
+const fromRepoRoot = (path: string) => (isAbsolute(path) ? path : resolve(repoRoot, path));
 const { NODE_ENV, LOG_LEVEL, REDIS_URL } = commonEnvSchema.shape;
-
 const optionalModelEnv = z
   .string()
   .optional()
-  .transform((value) => {
-    const trimmed = value?.trim();
-    return trimmed ? trimmed : undefined;
-  });
+  .transform((value) => value?.trim() || undefined);
+const intPos = () => z.coerce.number().int().positive();
 
 const envSchema = z
   .object({
@@ -33,10 +27,6 @@ const envSchema = z
     DB_POOL_MAX: serviceEnvShape.DB_POOL_MAX,
     REDIS_URL,
     WORKSPACES_DIR: serviceEnvShape.WORKSPACES_DIR,
-    /**
-     * 宿主视角的 WORKSPACES_DIR。容器部署时 WORKSPACES_DIR 是命名卷挂载点（如 /workspaces），
-     * 而 docker -v 的源路径由宿主 daemon 解析，必须换成该卷的宿主目录。默认与 WORKSPACES_DIR 相同。
-     */
     HOST_WORKSPACES_DIR: z.string().min(1).optional(),
     SANDBOX_IMAGE: serviceEnvShape.SANDBOX_IMAGE,
     SANDBOX_EGRESS: z.enum(['open', 'none', 'proxy']).default('open'),
@@ -49,27 +39,16 @@ const envSchema = z
       .regex(/^[1-9]\d*[bkmg]?$/i, 'expected a docker memory value such as 1g')
       .default('1g'),
     SANDBOX_CPUS: z.coerce.number().positive().default(1),
-    SANDBOX_PIDS: z.coerce.number().int().positive().default(128),
-    SANDBOX_IDLE_TIMEOUT_MS: z.coerce.number().int().positive().default(300_000),
-    SANDBOX_MAX_ACTIVE: z.coerce.number().int().positive().default(6),
-    AGENT_MAX_CONCURRENT: z.coerce.number().int().positive().default(2),
-    RETAIN_RUN_DAYS: z.coerce.number().int().positive().default(RETENTION_DEFAULTS.runDays),
-    RETAIN_MESSAGE_DAYS: z.coerce.number().int().positive().default(RETENTION_DEFAULTS.messageDays),
-    RETAIN_AGENT_VERSIONS: z.coerce
-      .number()
-      .int()
-      .positive()
-      .default(RETENTION_DEFAULTS.agentVersions),
-    AGENT_TIMEOUT_MS: z.coerce.number().int().positive().default(600_000),
-    SCHEDULE_RECONCILE_MS: z.coerce
-      .number()
-      .int()
-      .positive()
-      .default(5 * 60_000),
-    SANDBOX_MAX_FIELD_BYTES: z.coerce
-      .number()
-      .int()
-      .positive()
+    SANDBOX_PIDS: intPos().default(128),
+    SANDBOX_IDLE_TIMEOUT_MS: intPos().default(300_000),
+    SANDBOX_MAX_ACTIVE: intPos().default(6),
+    AGENT_MAX_CONCURRENT: intPos().default(2),
+    RETAIN_RUN_DAYS: intPos().default(RETENTION_DEFAULTS.runDays),
+    RETAIN_MESSAGE_DAYS: intPos().default(RETENTION_DEFAULTS.messageDays),
+    RETAIN_AGENT_VERSIONS: intPos().default(RETENTION_DEFAULTS.agentVersions),
+    AGENT_TIMEOUT_MS: intPos().default(600_000),
+    SCHEDULE_RECONCILE_MS: intPos().default(5 * 60_000),
+    SANDBOX_MAX_FIELD_BYTES: intPos()
       .max(
         DEFAULT_SANDBOX_MAX_FIELD_BYTES,
         'SANDBOX_MAX_FIELD_BYTES 不能超过 1MiB：JSON 转义后要落在宿主 8MiB 单行上限内',
@@ -80,13 +59,8 @@ const envSchema = z
     ANTHROPIC_API_KEY: z.string().optional(),
     ANTHROPIC_AUTH_TOKEN: z.string().optional(),
     ANTHROPIC_BASE_URL: serviceEnvShape.ANTHROPIC_BASE_URL,
-    /**
-     * 模型代理监听端口。compose 需要把它发布到宿主，沙盒才能经 host.docker.internal 访问；
-     * 宿主机直跑 worker 时随意。
-     */
-    MODEL_PROXY_PORT: z.coerce.number().int().positive().default(3426),
+    MODEL_PROXY_PORT: intPos().default(3426),
     MODEL_PROVIDER_PRIVATE_HOST_ALLOWLIST: serviceEnvShape.MODEL_PROVIDER_PRIVATE_HOST_ALLOWLIST,
-    /** Docling HTTP base URL；不给对应任务直接失败，避免解析静默降级。compose 的 `${DOCLING_URL:-}` 会传空串，按未配置处理。 */
     DOCLING_URL: z.preprocess(
       (value) => (value === '' ? undefined : value),
       z.string().url().optional(),
@@ -124,4 +98,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       : { HOST_WORKSPACES_DIR: fromRepoRoot(config.HOST_WORKSPACES_DIR) }),
     KNOWLEDGE_DIR: fromRepoRoot(config.KNOWLEDGE_DIR),
   };
+}
+
+const { version }: { version: string } = await Bun.file(
+  new URL('../../../package.json', import.meta.url),
+).json();
+
+export function createWorkerLogger(config: Pick<Config, 'NODE_ENV' | 'LOG_LEVEL'>) {
+  return createServiceLogger({
+    service: 'worker',
+    env: config.NODE_ENV,
+    version,
+    level: config.LOG_LEVEL,
+  });
 }

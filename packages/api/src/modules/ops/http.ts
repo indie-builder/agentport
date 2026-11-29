@@ -5,7 +5,7 @@ import { type Context, Hono } from 'hono';
 import { serveStatic } from 'hono/bun';
 import type { AppContext, HttpEnv } from '../../http/context.js';
 import { access } from '../../http/middleware.js';
-import { getQueues } from '../../queue/catalog.js';
+import { getQueues } from '../../queue/schedule.js';
 
 const BASE_PATH = '/api/ops/queues';
 

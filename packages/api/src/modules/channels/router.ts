@@ -5,25 +5,37 @@ import {
   CHANNEL_MAX_WAKE_AGENTS,
   type ChannelDetail,
   type ChannelListItem,
+  outputContentSchema,
+  publicRunQuestion,
 } from '@agentport/shared';
 import { implement } from '@orpc/server';
-import { authorizeObject, requireUser } from '../../http/access.js';
+import { auditOk, authorizeObject, requireUser } from '../../http/access.js';
 import type { RequestContext } from '../../http/context.js';
-import { CHANNEL_MEMBER_MISSING_MESSAGE, CHANNEL_NOT_FOUND_MESSAGE } from '../../http/errors.js';
-import { cursorOption } from '../../http/pagination.js';
-import { mapCursorPage, serializeDates } from '../../http/route-helpers.js';
-import { requireRunQueueCapacity } from '../runs/capacity.js';
-import { auditChannelRead, channelSubject } from './access.js';
-import { channelsApprovalsRouter } from './approvals.js';
-import { cancelRunBatch, channelsControlRouter } from './control.js';
-import { channelsHandoffRouter } from './handoff.js';
 import {
-  auditChannel,
+  CHANNEL_MEMBER_MISSING_MESSAGE,
+  CHANNEL_NOT_FOUND_MESSAGE,
+  RUN_NOT_IN_CHANNEL_MESSAGE,
+} from '../../http/errors.js';
+import { cursorOption, invalidCursor } from '../../http/pagination.js';
+import { mapCursorPage, serializeDates } from '../../http/route-helpers.js';
+import { listWorkspaceOutputs, previewText } from '../../lib/outputs.js';
+import { requireRunQueueCapacity } from '../runs/capacity.js';
+import { answerRunQuestion, toRunDetail } from '../runs/stream.js';
+import {
+  auditChannelRead,
+  cancelChannelRun,
+  cancelRunBatch,
+  channelSubject,
+  decideChannelApproval,
+  executeChannelHandoff,
+  finalizeRunBatchCancel,
+  memberChannelRun,
   postChannelMessageSafe,
   publishAndWakeChannelMessage,
+  readChannelRunOutput,
+  runConversation,
   unwrapChannelResult,
-} from './result.js';
-import { channelsRunsRouter } from './runs.js';
+} from './runtime.js';
 
 const AGENT_BINDING_FORBIDDEN = '当前频道角色无权管理智能体绑定';
 const AGENT_BINDING_MISSING = '智能体绑定不存在';
@@ -31,7 +43,6 @@ const AGENT_USE_MISSING = '智能体不存在，可能已被删除';
 const MEMBER_FORBIDDEN = '当前频道角色无权管理成员';
 const MEMBER_MISSING = '成员不存在';
 const VIEWER_SPEAK_FORBIDDEN = 'viewer 不能发言';
-
 const channelRepo = repo.channels;
 
 const toListItem = (row: repo.channels.ChannelListItemRow): ChannelListItem => ({
@@ -39,16 +50,19 @@ const toListItem = (row: repo.channels.ChannelListItemRow): ChannelListItem => (
   lastMessage: row.lastMessage === null ? null : serializeDates(row.lastMessage),
 });
 
-const toDetail = (detail: repo.channels.ChannelDetail): ChannelDetail => ({
-  ...serializeDates(detail.channel),
-  members: detail.members.map(serializeDates),
-  agentBindings: detail.agentBindings.map(serializeDates),
+const toDetail = (d: repo.channels.ChannelDetail): ChannelDetail => ({
+  ...serializeDates(d.channel),
+  members: d.members.map(serializeDates),
+  agentBindings: d.agentBindings.map(serializeDates),
 });
 
 async function requireAgentManageAccess(context: RequestContext, channelId: string) {
   unwrapChannelResult(
     await channelRepo.getChannelManageAccess(context.db, channelSubject(context), channelId),
-    { not_found: CHANNEL_NOT_FOUND_MESSAGE, forbidden: AGENT_BINDING_FORBIDDEN },
+    {
+      not_found: CHANNEL_NOT_FOUND_MESSAGE,
+      forbidden: AGENT_BINDING_FORBIDDEN,
+    },
   );
 }
 
@@ -59,14 +73,13 @@ async function cancelRemovedRuns(
   warnMessage: string,
 ) {
   const cancel = await cancelRunBatch(context, channelId, runs);
-  if (cancel.failedRunIds.length > 0) {
+  if (cancel.failedRunIds.length > 0)
     context.log.warn({ channelId, failedRunIds: cancel.failedRunIds }, warnMessage);
-  }
   return cancel.cancelled;
 }
 
 const os = implement(channelsContract).$context<RequestContext>();
-const channelsMainRouter = {
+export const channelsRouter = os.router({
   list: os.list.handler(async ({ input, context }) => {
     const page = mapCursorPage(
       await channelRepo.listChannels(context.db, channelSubject(context), {
@@ -85,10 +98,9 @@ const channelsMainRouter = {
       description: input.body.description ?? null,
       createdBy: requireUser(context).businessId,
     });
-    await auditChannel(context, {
-      action: 'channel.created',
-      target: channel.id,
-      input: { name: channel.name, description: channel.description },
+    await auditOk(context, 'channel.created', channel.id, {
+      name: channel.name,
+      description: channel.description,
     });
     return serializeDates(channel);
   }),
@@ -112,11 +124,7 @@ const channelsMainRouter = {
       ),
       { not_found: CHANNEL_NOT_FOUND_MESSAGE, forbidden: '当前频道角色无权管理该频道' },
     );
-    await auditChannel(context, {
-      action: 'channel.updated',
-      target: channel.id,
-      input: input.body,
-    });
+    await auditOk(context, 'channel.updated', channel.id, input.body);
     return serializeDates(channel);
   }),
   addMember: os.addMember.handler(async ({ input, context }) => {
@@ -134,12 +142,13 @@ const channelsMainRouter = {
         conflict: '该账户已是频道成员',
       },
     );
-    await auditChannel(context, {
-      action: 'channel.member.added',
-      target: input.params.id,
-      subjectBusinessId: member.businessId,
-      input: { role: input.body.role },
-    });
+    await auditOk(
+      context,
+      'channel.member.added',
+      input.params.id,
+      { role: input.body.role },
+      { subjectBusinessId: member.businessId },
+    );
     return serializeDates(member);
   }),
   updateMember: os.updateMember.handler(async ({ input, context }) => {
@@ -158,12 +167,13 @@ const channelsMainRouter = {
         conflict: '最后一个 owner 不能降级',
       },
     );
-    await auditChannel(context, {
-      action: 'channel.member.role_updated',
-      target: input.params.id,
-      subjectBusinessId: member.businessId,
-      input: { role: input.body.role },
-    });
+    await auditOk(
+      context,
+      'channel.member.role_updated',
+      input.params.id,
+      { role: input.body.role },
+      { subjectBusinessId: member.businessId },
+    );
     return serializeDates(member);
   }),
   removeMember: os.removeMember.handler(async ({ input, context }) => {
@@ -187,12 +197,13 @@ const channelsMainRouter = {
       runs,
       'channel member removal left runs uncancelled',
     );
-    await auditChannel(context, {
-      action: 'channel.member.removed',
-      target: input.params.id,
-      subjectBusinessId: input.params.businessId,
-      input: { cancelledRuns },
-    });
+    await auditOk(
+      context,
+      'channel.member.removed',
+      input.params.id,
+      { cancelledRuns },
+      { subjectBusinessId: input.params.businessId },
+    );
     return undefined;
   }),
   addAgent: os.addAgent.handler(async ({ input, context }) => {
@@ -210,11 +221,7 @@ const channelsMainRouter = {
         conflict: '该智能体已绑定此频道',
       },
     );
-    await auditChannel(context, {
-      action: 'channel.agent.bound',
-      target: input.params.id,
-      input: { agentId, autoWakeOnAll },
-    });
+    await auditOk(context, 'channel.agent.bound', input.params.id, { agentId, autoWakeOnAll });
     return serializeDates(binding);
   }),
   updateAgent: os.updateAgent.handler(async ({ input, context }) => {
@@ -225,7 +232,9 @@ const channelsMainRouter = {
         channelSubject(context),
         input.params.id,
         input.params.agentId,
-        { autoWakeOnAll: input.body.autoWakeOnAll },
+        {
+          autoWakeOnAll: input.body.autoWakeOnAll,
+        },
       ),
       {
         not_found: (r) =>
@@ -233,10 +242,9 @@ const channelsMainRouter = {
         forbidden: AGENT_BINDING_FORBIDDEN,
       },
     );
-    await auditChannel(context, {
-      action: 'channel.agent.updated',
-      target: input.params.id,
-      input: { agentId: input.params.agentId, autoWakeOnAll: input.body.autoWakeOnAll },
+    await auditOk(context, 'channel.agent.updated', input.params.id, {
+      agentId: input.params.agentId,
+      autoWakeOnAll: input.body.autoWakeOnAll,
     });
     return serializeDates(binding);
   }),
@@ -260,10 +268,9 @@ const channelsMainRouter = {
       runs,
       'channel agent removal left runs uncancelled',
     );
-    await auditChannel(context, {
-      action: 'channel.agent.removed',
-      target: input.params.id,
-      input: { agentId: input.params.agentId, cancelledRuns },
+    await auditOk(context, 'channel.agent.removed', input.params.id, {
+      agentId: input.params.agentId,
+      cancelledRuns,
     });
     return undefined;
   }),
@@ -323,18 +330,19 @@ const channelsMainRouter = {
         too_many_wakes: `一次最多唤醒 ${CHANNEL_MAX_WAKE_AGENTS} 个智能体`,
       },
     });
-    await auditChannel(context, {
-      action: 'channel.message.posted',
-      target: message.id,
-      input: {
+    await auditOk(
+      context,
+      'channel.message.posted',
+      message.id,
+      {
         channelId: id,
         mentions,
         mentionAll,
         attachmentCount: attachments.length,
-        attachmentNames: attachments.map((attachment) => attachment.filename),
+        attachmentNames: attachments.map((a) => a.filename),
       },
-      dedupeKey: `aud_chmsg_${idSuffix(message.id)}`,
-    });
+      { dedupeKey: `aud_chmsg_${idSuffix(message.id)}` },
+    );
     await publishAndWakeChannelMessage(context, id, message);
     return { status: duplicate ? (200 as const) : (201 as const), body: message };
   }),
@@ -348,12 +356,150 @@ const channelsMainRouter = {
     if (result.kind === 'not_found') return fail('NOT_FOUND', CHANNEL_MEMBER_MISSING_MESSAGE);
     return { lastReadSeq: result.lastReadSeq };
   }),
-};
-
-export const channelsRouter = {
-  ...channelsMainRouter,
-  ...channelsControlRouter,
-  ...channelsApprovalsRouter,
-  ...channelsHandoffRouter,
-  ...channelsRunsRouter,
-};
+  activeRuns: os.activeRuns.handler(async ({ input, context }) => {
+    const { runs } = unwrapChannelResult(
+      await repo.channelControl.listActiveRuns(
+        context.db,
+        requireUser(context).businessId,
+        input.params.id,
+      ),
+      { not_found: CHANNEL_MEMBER_MISSING_MESSAGE },
+    );
+    return {
+      items: runs.map((run) => ({
+        runId: run.id,
+        agentId: run.agentId,
+        status: run.status,
+        initiatedBy: run.initiatedBy,
+        startedAt: run.startedAt?.toISOString() ?? null,
+      })),
+    };
+  }),
+  stopRun: os.stopRun.handler(async ({ input, context }) => {
+    const { id, runId } = input.params;
+    const { run } = unwrapChannelResult(
+      await repo.channelControl.stopRun(context.db, requireUser(context).businessId, id, runId),
+      {
+        not_found: (r) =>
+          r.target === 'run' ? RUN_NOT_IN_CHANNEL_MESSAGE : CHANNEL_MEMBER_MISSING_MESSAGE,
+        forbidden: (r) =>
+          r.reason === 'run_owner'
+            ? '只有触发该运行的成员或频道管理员可以停止'
+            : 'viewer 不能停止运行',
+      },
+    );
+    if (await cancelChannelRun(context, id, run, true))
+      await auditOk(context, 'agent.run.cancelled', run.id);
+    return { ok: true };
+  }),
+  disconnectAgent: os.disconnectAgent.handler(async ({ input, context }) => {
+    const { id, agentId } = input.params;
+    const { runs } = unwrapChannelResult(
+      await repo.channelControl.disconnectAgent(
+        context.db,
+        requireUser(context).businessId,
+        id,
+        agentId,
+      ),
+      {
+        not_found: (r) =>
+          r.target === 'agent' ? '智能体未加入该频道' : CHANNEL_MEMBER_MISSING_MESSAGE,
+        forbidden: '仅频道 owner 或 admin 可以断开智能体',
+      },
+    );
+    await finalizeRunBatchCancel(context, id, runs, {
+      action: 'channel.agent.disconnected',
+      target: agentId,
+      input: { channelId: id },
+      warnLabel: 'channel disconnect left runs uncancelled',
+      failureMessage: '智能体已断开，但部分运行未能停止，请重试',
+    });
+    return undefined;
+  }),
+  close: os.close.handler(async ({ input, context }) => {
+    const { id } = input.params;
+    const { runs, archivedAt } = unwrapChannelResult(
+      await repo.channelControl.closeChannel(context.db, requireUser(context).businessId, id),
+      { not_found: CHANNEL_MEMBER_MISSING_MESSAGE, forbidden: '仅频道 owner 可以关闭频道' },
+    );
+    await finalizeRunBatchCancel(context, id, runs, {
+      action: 'channel.closed',
+      target: id,
+      warnLabel: 'channel close left runs uncancelled',
+      failureMessage: '频道已关闭，但部分运行未能停止，请重试',
+    });
+    return { id, archivedAt: archivedAt.toISOString() };
+  }),
+  approvals: os.approvals.handler(async ({ input, context }) => {
+    const { items } = unwrapChannelResult(
+      await repo.channelApprovals.listChannelApprovals(context.db, {
+        channelId: input.params.id,
+        businessId: requireUser(context).businessId,
+      }),
+      { not_found: CHANNEL_MEMBER_MISSING_MESSAGE },
+    );
+    return { items: items.map(serializeDates) };
+  }),
+  approve: os.approve.handler(({ input, context }) =>
+    decideChannelApproval(context, input.params.id, input.params.approvalId, 'approve'),
+  ),
+  deny: os.deny.handler(({ input, context }) =>
+    decideChannelApproval(context, input.params.id, input.params.approvalId, 'deny'),
+  ),
+  handoff: os.handoff.handler(({ input, context }) =>
+    executeChannelHandoff(context, input.params.id, input.body),
+  ),
+  runDetail: os.runDetail.handler(async ({ input, context }) => {
+    await memberChannelRun(context, input.params.id, input.params.runId);
+    return toRunDetail(await runConversation(context, input.params.runId));
+  }),
+  runQuestions: os.runQuestions.handler(async ({ input, context }) => {
+    await memberChannelRun(context, input.params.id, input.params.runId);
+    return {
+      items: (await repo.questions.listQuestions(context.db, input.params.runId)).map(
+        publicRunQuestion,
+      ),
+    };
+  }),
+  respondToRunQuestion: os.respondToRunQuestion.handler(async ({ input, context }) => {
+    const { id, runId, requestId } = input.params;
+    const businessId = requireUser(context).businessId;
+    const access = await memberChannelRun(context, id, runId);
+    if (
+      access.role === 'viewer' ||
+      (access.role === 'member' && access.run.initiatedBy !== businessId)
+    ) {
+      return fail('FORBIDDEN', '当前频道角色无权回答该提问');
+    }
+    return answerRunQuestion(context, runId, requestId, input.body);
+  }),
+  runOutputs: os.runOutputs.handler(async ({ input, context }) => {
+    const { id, runId } = input.params;
+    await memberChannelRun(context, id, runId);
+    const detail = await runConversation(context, runId);
+    const slug = await repo.agents.findAgentSlug(context.db, detail.conversation.agentId);
+    const { limit, cursor } = input.query;
+    if (slug === null) {
+      if (cursor !== undefined) invalidCursor();
+      return { items: [], nextCursor: null };
+    }
+    return listWorkspaceOutputs(context, {
+      slug,
+      conversationId: detail.conversation.id,
+      limit,
+      ...(cursor === undefined ? {} : { before: cursor }),
+      runId,
+    });
+  }),
+  runOutputContent: os.runOutputContent.handler(async ({ input, context }) => {
+    const { file, data } = await readChannelRunOutput(
+      context,
+      input.params.id,
+      input.params.runId,
+      input.query.path,
+    );
+    const preview = previewText(data, file.mediaType);
+    if (!preview.ok) fail(preview.code, preview.message);
+    return outputContentSchema.parse({ file, content: preview.content });
+  }),
+});

@@ -8,7 +8,7 @@ import {
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
 import { isEntryPoint } from './ndjson-stream.js';
-import { readTask } from './stdin-task.js';
+import { readTask } from './stdin-lines.js';
 
 async function probe(task: { command: string; args: string[]; env: Record<string, string> }) {
   const client = new Client({ name: 'agentport-probe', version: '0.1.0' });
@@ -18,8 +18,6 @@ async function probe(task: { command: string; args: string[]; env: Record<string
     env: task.env,
     stderr: 'pipe',
   });
-  // SDK 把 stderr 类型声明成 node:stream 的基类，运行时是 PassThrough；
-  // 只按需要的能力收窄，不做整段 cast。
   const stderr = transport.stderr;
   if (stderr && 'setEncoding' in stderr) {
     (stderr as Readable).setEncoding('utf8');

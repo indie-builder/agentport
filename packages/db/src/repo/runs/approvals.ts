@@ -6,17 +6,10 @@ import { agentRuns, approvalRequests, servers } from '../../schema.js';
 import { getAgentRelation, getUserAccess } from '../access.js';
 import { getAuthUserForPrincipal } from '../accounts.js';
 import { getRunChannelAccess } from '../channels.js';
-import { getOneWhere, insertOne } from '../crud.js';
-import { markBySource } from '../notifications.js';
-import { defined, whereAll } from '../query-helpers.js';
+import { defined, getOneWhere, insertRow, pickOne, whereAll } from '../crud.js';
+import { markBySource } from '../platform-misc.js';
 
-export type ApprovalRequestRow = Pick<
-  typeof approvalRequests.$inferSelect,
-  'id' | 'serverId' | 'toolName' | 'createdAt' | 'approvedAt' | 'deniedAt' | 'expiresAt'
-> & { runId: string; serverName: string | null };
-
-type RunToolApproval = { runId: string; serverId: string; toolName: string; decisionHash: string };
-type ToolKey = Omit<RunToolApproval, 'decisionHash'>;
+type ToolKey = { runId: string; serverId: string; toolName: string };
 export type RecheckApproval = (tx: Transaction, input: ToolKey) => Promise<string | null>;
 
 const toolMatch = (input: ToolKey) =>
@@ -25,18 +18,19 @@ const toolMatch = (input: ToolKey) =>
     eq(approvalRequests.serverId, input.serverId),
     eq(approvalRequests.toolName, input.toolName),
   );
-
 const runToolApprovalScope = (input: ToolKey) =>
   and(toolMatch(input), isNull(approvalRequests.supersededAt));
+const undecided = () => [isNull(approvalRequests.approvedAt), isNull(approvalRequests.deniedAt)];
 
 export async function getRunApprovalSubject(db: DbHandle, runId: string) {
   const { agentId, subjectKind, initiatedBy, serviceId, channelId, conversationId, trigger } =
     agentRuns;
-  const [run] = await db
-    .select({ agentId, subjectKind, initiatedBy, serviceId, channelId, conversationId, trigger })
-    .from(agentRuns)
-    .where(eq(agentRuns.id, runId))
-    .limit(1);
+  const run = await pickOne(
+    db,
+    agentRuns,
+    { agentId, subjectKind, initiatedBy, serviceId, channelId, conversationId, trigger },
+    eq(agentRuns.id, runId),
+  );
   if (!run || (run.trigger === 'channel' && run.channelId === null)) return null;
   if (run.subjectKind === 'service') {
     return run.serviceId === 'system' || run.serviceId === 'mcp'
@@ -76,19 +70,13 @@ export async function getRunApprovalSubject(db: DbHandle, runId: string) {
   const roles = access.roles.map((role) => `platform:${role.id}`);
   if (relation.ownerBusinessId === userId) roles.push('agent:owner');
   if (relation.canMaintain) roles.push('agent:maintainer');
-  if (
-    relation.canUse ||
-    relation.canMaintain ||
-    relation.organizationVisible ||
-    relation.isDefault
-  ) {
+  if (relation.canUse || relation.canMaintain || relation.organizationVisible || relation.isDefault)
     roles.push('agent:user');
-  }
   if (run.channelId !== null && lane?.role != null) roles.push(`channel:${lane.role}`);
   return { agentId: run.agentId, subjectKind: run.subjectKind, roles };
 }
 
-export const getCurrentApproval = (db: DbHandle, input: RunToolApproval) =>
+export const getCurrentApproval = (db: DbHandle, input: ToolKey & { decisionHash: string }) =>
   getOneWhere(
     db,
     approvalRequests,
@@ -118,11 +106,13 @@ export async function supersedeMismatchedApprovals(
     )
     .returning({ id: approvalRequests.id, channelId: approvalRequests.channelId });
   await Promise.all(
-    rows.map((r) => {
-      const src =
-        r.channelId === null ? `approval:${input.runId}:${r.id}` : `channel-approval:${r.id}`;
-      return markBySource(db, 'approval', src);
-    }),
+    rows.map((r) =>
+      markBySource(
+        db,
+        'approval',
+        r.channelId === null ? `approval:${input.runId}:${r.id}` : `channel-approval:${r.id}`,
+      ),
+    ),
   );
 }
 
@@ -138,7 +128,8 @@ export async function lockRunForApproval(tx: Transaction, runId: string) {
 
 export async function requestApproval(
   tx: Transaction,
-  input: RunToolApproval & {
+  input: ToolKey & {
+    decisionHash: string;
     expiresAt?: Date | null;
     argumentsSummary?: Record<string, unknown> | null;
   },
@@ -151,23 +142,21 @@ export async function requestApproval(
       existing.deniedAt !== null ||
       existing.expiresAt === null ||
       existing.expiresAt.getTime() > Date.now()
-    )
+    ) {
       return existing;
+    }
     await tx
       .update(approvalRequests)
       .set({ supersededAt: sql`clock_timestamp()` })
       .where(eq(approvalRequests.id, existing.id));
   }
-  return insertOne(
-    await tx
-      .insert(approvalRequests)
-      .values({ id: newId('approval'), ...input, channelId: run?.channelId ?? null })
-      .returning(),
+  return insertRow(
+    tx,
+    approvalRequests,
+    { id: newId('approval'), ...input, channelId: run?.channelId ?? null },
     'approval request',
   );
 }
-
-const undecided = () => [isNull(approvalRequests.approvedAt), isNull(approvalRequests.deniedAt)];
 
 export function expireStaleApprovals(db: DbHandle, now: Date) {
   const { id, runId, serverId, toolName, conversationId, channelId } = approvalRequests;
@@ -223,14 +212,12 @@ export async function applyApprovalDecision(
   },
   recheck: RecheckApproval,
 ) {
-  if (input.decisionHash === null || input.supersededAt !== null) {
+  if (input.decisionHash === null || input.supersededAt !== null)
     return { kind: 'decision_changed' as const };
-  }
   const current = await recheck(tx, input);
   if (current !== input.decisionHash) return { kind: 'decision_changed' as const };
-  if (input.decision === 'approve' && input.approvedAt != null) {
+  if (input.decision === 'approve' && input.approvedAt != null)
     return { kind: 'already_approved' as const };
-  }
   const [decided] = await tx
     .update(approvalRequests)
     .set(
@@ -255,37 +242,31 @@ export async function applyApprovalDecision(
   return decided ? { kind: 'ok' as const, approval: decided } : { kind: 'conflict' as const };
 }
 
-export async function decideToolApproval(
+export const decideToolApproval = (
   db: Database,
   input: { runId: string; approvalId: string; businessId: string; decision: 'approve' | 'deny' },
   recheck: RecheckApproval,
-) {
-  return db.transaction(async (tx) => {
+) =>
+  db.transaction(async (tx) => {
     const run = await lockRunForApproval(tx, input.runId);
     const approval = await getOneWhere(
       tx,
       approvalRequests,
       and(eq(approvalRequests.id, input.approvalId), eq(approvalRequests.runId, input.runId)),
     );
-    if (!run || run.channelId !== null || !approval) return { kind: 'not_found' } as const;
-    if (run.status !== 'running') return { kind: 'conflict' } as const;
+    if (!run || run.channelId !== null || !approval) return { kind: 'not_found' as const };
+    if (run.status !== 'running') return { kind: 'conflict' as const };
     const result = await applyApprovalDecision(
       tx,
-      {
-        ...approval,
-        ...input,
-        approvalId: input.approvalId,
-        scopeWhere: eq(approvalRequests.runId, input.runId),
-      },
+      { ...approval, ...input, scopeWhere: eq(approvalRequests.runId, input.runId) },
       recheck,
     );
-    if (result.kind === 'ok') {
+    if (result.kind === 'ok')
       return {
         kind: 'ok' as const,
         approval: result.approval,
         waiting: result.approval.expiresAt !== null,
       };
-    }
     if (result.kind === 'already_approved') {
       return {
         kind: 'ok' as const,
@@ -295,4 +276,3 @@ export async function decideToolApproval(
     }
     return { kind: 'conflict' as const };
   });
-}

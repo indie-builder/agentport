@@ -9,40 +9,146 @@ import {
 } from '@agentport/shared';
 import { Deferred, Effect, Exit, type Scope } from 'effect';
 import type { Logger } from 'pino';
-import { acquireSessionSandbox } from './runner-acquire.js';
 import {
   appendStderr,
-  createRunnerEventRecorder,
-  PERSIST_OVERFLOW_MESSAGE,
-  STDERR_KEEP_CHARS,
-  type StderrTap,
-  stderrExcerpt,
-} from './runner-events.js';
-import {
-  clearRunCancel,
-  closeRunnerClient,
-  configureRunnerClient,
-  publishChannelEventSafely,
-  publishRun,
-  subscribeCancel,
-} from './runner-redis.js';
-import {
   createInstructionRuntime,
   createQuestionRuntime,
+  createRunnerEventRecorder,
+  PERSIST_OVERFLOW_MESSAGE,
+  publishRun,
   type QuestionHandle,
   type SandboxInstructionCallbacks,
   type SandboxQuestionCallbacks,
-} from './runner-sidecars.js';
-import type { SandboxExecution, SessionSandboxLease } from './sandbox/sessions.js';
+  STDERR_KEEP_CHARS,
+  type StderrTap,
+  stderrExcerpt,
+  subscribeCancel,
+} from './runner-runtime.js';
+import { SandboxCleanupError } from './sandbox/provider.js';
+import type {
+  SandboxExecution,
+  SessionSandboxes,
+  SessionSandboxLease,
+  SessionSandboxSpec,
+} from './sandbox/sessions.js';
 
 export {
-  acquireSessionSandbox,
   clearRunCancel,
   closeRunnerClient,
   configureRunnerClient,
   publishChannelEventSafely,
   publishRun,
-};
+} from './runner-runtime.js';
+
+const ACQUIRE_BUDGET_MS = 30_000;
+
+async function acquireLease(input: {
+  manager: Pick<SessionSandboxes, 'acquire'>;
+  spec: SessionSandboxSpec;
+  runId: string;
+  aborter: AbortController;
+  cancelled: () => boolean;
+  remainingMs: number;
+}): Promise<SessionSandboxLease> {
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    input.aborter.abort();
+  }, input.remainingMs);
+  try {
+    let lease: SessionSandboxLease;
+    try {
+      lease = await input.manager.acquire(input.spec, input.aborter.signal, input.runId);
+    } catch (err) {
+      const cancelled = input.cancelled();
+      if (err instanceof RunFailure && !timedOut && !cancelled) throw err;
+      throw new RunFailure(
+        !timedOut && cancelled ? 'cancelled' : 'infra',
+        timedOut
+          ? `sandbox acquire timed out after ${ACQUIRE_BUDGET_MS}ms`
+          : cancelled
+            ? 'cancelled during sandbox acquire'
+            : errorText(err),
+        err,
+      );
+    }
+    if (!timedOut && !input.cancelled()) return lease;
+    const reason = timedOut ? 'infra' : 'cancelled';
+    const message = timedOut
+      ? `sandbox acquire timed out after ${ACQUIRE_BUDGET_MS}ms`
+      : 'cancelled during sandbox acquire';
+    try {
+      await lease.release({ reuse: false });
+    } catch (cleanupError) {
+      throw new RunFailure(
+        reason,
+        message,
+        cleanupError instanceof SandboxCleanupError
+          ? cleanupError
+          : new SandboxCleanupError(lease.sandboxId, message, cleanupError),
+      );
+    }
+    throw new RunFailure(reason, message);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function acquireSessionSandbox(input: {
+  runId: string;
+  manager: Pick<SessionSandboxes, 'acquire'>;
+  spec: SessionSandboxSpec;
+  signal: AbortSignal;
+  logger: Logger;
+}): Promise<SessionSandboxLease> {
+  return Effect.runPromise(
+    Effect.scoped(
+      Effect.gen(function* () {
+        const cancelled = yield* Deferred.make<void>();
+        const aborter = new AbortController();
+        const onCancel = () => {
+          Deferred.doneUnsafe(cancelled, Exit.succeed(undefined));
+          aborter.abort();
+        };
+        const deadline = Date.now() + ACQUIRE_BUDGET_MS;
+        const prepared = yield* Effect.result(
+          Effect.raceAllFirst([
+            Effect.gen(function* () {
+              yield* subscribeCancel(input.runId, input.logger, onCancel, input.signal);
+              return Deferred.isDoneUnsafe(cancelled) || input.signal.aborted
+                ? ({ kind: 'cancelled' } as const)
+                : ({ kind: 'prepared' } as const);
+            }),
+            Deferred.await(cancelled).pipe(Effect.map(() => ({ kind: 'cancelled' }) as const)),
+            Effect.sleep(ACQUIRE_BUDGET_MS).pipe(Effect.map(() => ({ kind: 'timeout' }) as const)),
+          ]),
+        );
+        if (prepared._tag === 'Failure') return yield* Effect.fail(prepared.failure);
+        if (prepared.success.kind === 'cancelled')
+          return yield* Effect.fail(
+            new RunFailure('cancelled', 'cancelled during sandbox acquire'),
+          );
+        if (prepared.success.kind === 'timeout')
+          return yield* Effect.fail(
+            new RunFailure('infra', `sandbox acquire timed out after ${ACQUIRE_BUDGET_MS}ms`),
+          );
+        return yield* Effect.tryPromise({
+          try: () =>
+            acquireLease({
+              manager: input.manager,
+              spec: input.spec,
+              runId: input.runId,
+              aborter,
+              cancelled: () => Deferred.isDoneUnsafe(cancelled) || input.signal.aborted,
+              remainingMs: Math.max(0, deadline - Date.now()),
+            }),
+          catch: (err) =>
+            err instanceof RunFailure ? err : new RunFailure('infra', errorText(err), err),
+        });
+      }),
+    ),
+  );
+}
 
 interface SandboxRunInput {
   runId: string;
@@ -72,14 +178,11 @@ export interface SandboxRunOutcome {
   events: ChatEvent[];
 }
 
-export function isRetryable(outcome: SandboxRunOutcome): boolean {
-  return (
-    outcome.settlement.state === 'stopped' &&
-    outcome.cleanupError === undefined &&
-    outcome.failure !== undefined &&
-    isRetryableFailure(outcome.failure)
-  );
-}
+export const isRetryable = (outcome: SandboxRunOutcome) =>
+  outcome.settlement.state === 'stopped' &&
+  outcome.cleanupError === undefined &&
+  outcome.failure !== undefined &&
+  isRetryableFailure(outcome.failure);
 
 export async function runInSandbox(input: SandboxRunInput): Promise<SandboxRunOutcome> {
   const questions: QuestionHandle = {};
@@ -108,12 +211,11 @@ export async function runInSandbox(input: SandboxRunInput): Promise<SandboxRunOu
       };
     }
     const failure = questions.error?.();
-    if (failure !== undefined) {
+    if (failure !== undefined)
       outcome = {
         ...outcome,
         error: `${outcome.error ?? outcome.status}；问题记录失败：${failure}`,
       };
-    }
   }
   if (
     outcome.status === 'failed' ||
@@ -154,7 +256,6 @@ function runInSandboxEffect(
   return Effect.gen(function* () {
     const { logger, runId } = input;
     const stderrTap: StderrTap = { text: '', dropped: 0 };
-
     const instructionRuntime = createInstructionRuntime({
       runId,
       callbacks: input.instructions,
@@ -166,11 +267,10 @@ function runInSandboxEffect(
     const recorder = createRunnerEventRecorder({
       runId,
       logger,
-      publish: (event) => {
-        void publishRun(runId, event, logger).catch((err: unknown) => {
-          logger.warn({ err, runId }, 'publish failed');
-        });
-      },
+      publish: (event) =>
+        void publishRun(runId, event, logger).catch((err: unknown) =>
+          logger.warn({ err, runId }, 'publish failed'),
+        ),
       handleQuestion: (event) => questionRuntime.handle(event),
       onFinished: () => instructionRuntime.stop(),
     });
@@ -201,9 +301,8 @@ function runInSandboxEffect(
             () => Deferred.doneUnsafe(cancelled, Exit.succeed(undefined)),
             input.signal,
           );
-          if (Deferred.isDoneUnsafe(cancelled) || input.signal?.aborted) {
+          if (Deferred.isDoneUnsafe(cancelled) || input.signal?.aborted)
             return { kind: 'cancelled' as const };
-          }
           return yield* Effect.tryPromise({
             try: () => {
               startRequested = true;
@@ -309,19 +408,16 @@ function runInSandboxEffect(
     });
 
     if (result.kind === 'cancelled') return failOutcome('cancelled', 'cancelled');
-    if (result.kind === 'timeout') {
+    if (result.kind === 'timeout')
       return failOutcome('timeout', 'timeout', `sandbox timed out after ${input.timeoutMs}ms`);
-    }
-    if (result.kind === 'question_failed') {
+    if (result.kind === 'question_failed')
       return failOutcome('failed', 'infra', `问题状态读取失败：${result.message}`);
-    }
-    if (settlement.state === 'stopped' && (settlement.code !== 0 || settlement.signal !== null)) {
+    if (settlement.state === 'stopped' && (settlement.code !== 0 || settlement.signal !== null))
       return failOutcome(
         'failed',
         'sandbox',
         `sandbox runner exited abnormally (code ${settlement.code}, signal ${settlement.signal})`,
       );
-    }
     const { reported } = recorder;
     if (reported.status === undefined) {
       const detail =
@@ -333,12 +429,11 @@ function runInSandboxEffect(
     }
     if (reported.status !== 'succeeded') {
       const suffix = stderrExcerpt(stderrTap, STDERR_KEEP_CHARS);
-      if (suffix) {
+      if (suffix)
         logger.warn(
           { runId, sandbox: input.lease.sandboxId, status: reported.status, stderr: suffix },
           'sandbox stderr on failed run',
         );
-      }
     }
     const persistFailure =
       recorder.persistOverflowed() && reported.status === 'succeeded'

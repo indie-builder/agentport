@@ -1,214 +1,234 @@
 import { z } from 'zod';
-import { agentResourceVersionsSchema } from './agent-definition.js';
+import { accountNameSchema, permissionGrantSchema, roleSummarySchema } from './access.js';
+import { agentResourceVersionsSchema } from './agent.js';
+import { publicRunQuestionSchema } from './chat.js';
+import { resolvedRuntimeEnvironmentSchema } from './mcp.js';
 import { runTriggerSchema } from './ops.js';
-import { cursorPageSchema, pageQuerySchema } from './pagination.js';
-import { publicRunQuestionSchema } from './questions.js';
-import { runErrorKindSchema, runStatusSchema } from './run-state.js';
-import { resolvedRuntimeEnvironmentSchema } from './runtime-environment.js';
-import { isoTimestamp, nonNegInt, nullStr, optStr, reqStr, trimmedStr } from './schema-helpers.js';
+import { outputShareSchema } from './outputs.js';
+import * as h from './schema-helpers.js';
 
-export const runListItemSchema = z.object({
-  id: z.string(),
-  agentId: z.string(),
-  agentName: nullStr,
+const { cursorPageSchema, pageQuerySchema, runErrorKindSchema, runStatusSchema } = h;
+
+const { obj: o, strictObj: so, str: s, bool: b, num: n, reqStr: rs, nullStr: ns, optStr: os } = h;
+const { arr: a, en, lit, nullNum: nm, sf, nsf, osf, nf, nmf, nnf, tsf } = h;
+
+export const runListItemSchema = o({
+  ...sf('id agentId'),
+  ...nsf('agentName startedAt endedAt costUsd error'),
+  ...nmf('latencyMs turns inputTokens outputTokens'),
   status: runStatusSchema,
-  startedAt: nullStr,
-  endedAt: nullStr,
-  latencyMs: z.number().nullable(),
-  costUsd: nullStr,
-  turns: z.number().nullable(),
-  inputTokens: z.number().nullable(),
-  outputTokens: z.number().nullable(),
-  error: nullStr,
   trigger: runTriggerSchema.optional(),
-  scheduleId: nullStr.optional(),
-  agentVersion: z.number().nullable().optional(),
+  scheduleId: ns.optional(),
+  agentVersion: nm.optional(),
 });
 export type RunListItem = z.infer<typeof runListItemSchema>;
 
-const runStepTextBase = { at: z.string(), text: z.string(), messageId: optStr };
-
+const runStepTextBase = { at: s, text: s, messageId: os };
 export const runStepSchema = z.discriminatedUnion('kind', [
-  z.object({ kind: z.literal('user'), ...runStepTextBase }),
-  z.object({ kind: z.literal('assistant'), ...runStepTextBase }),
-  z.object({
-    kind: z.literal('tool'),
-    at: z.string(),
-    name: nullStr,
-    toolUseId: nullStr,
+  o({ kind: lit('user'), ...runStepTextBase }),
+  o({ kind: lit('assistant'), ...runStepTextBase }),
+  o({
+    kind: lit('tool'),
+    at: s,
+    ...nsf('name toolUseId parentToolUseId'),
     content: z.unknown(),
     result: z.unknown().optional(),
-    parentToolUseId: nullStr,
     question: publicRunQuestionSchema.optional(),
   }),
 ]);
 export type RunStep = z.infer<typeof runStepSchema>;
-
-export const runDetailSchema = z.object({
+export const runDetailSchema = o({
   run: runListItemSchema.extend({
-    conversationId: z.string(),
-    initiatedBy: nullStr,
-    sessionId: nullStr,
-    sandboxId: nullStr,
+    conversationId: s,
+    ...nsf('initiatedBy sessionId sandboxId'),
     runtimeEnvironment: resolvedRuntimeEnvironmentSchema.nullable(),
     errorKind: runErrorKindSchema.nullable().optional(),
   }),
-  steps: z.array(runStepSchema),
-  conversation: z.object({ id: z.string(), agentId: z.string(), title: z.string() }),
+  steps: a(runStepSchema),
+  conversation: o(sf('id agentId title')),
 });
 export type RunDetail = z.infer<typeof runDetailSchema>;
-
-export const recentRunSchema = runListItemSchema.pick({
-  id: true,
-  agentId: true,
-  agentName: true,
-  status: true,
-  startedAt: true,
-  endedAt: true,
-  costUsd: true,
-  turns: true,
-  latencyMs: true,
-  error: true,
-});
+export const recentRunSchema = runListItemSchema.pick(
+  h.keysMask('id agentId agentName status startedAt endedAt costUsd turns latencyMs error'),
+);
 export type RecentRun = z.infer<typeof recentRunSchema>;
 
-export const overviewSchema = z.object({
-  window: z.object({ days: z.number(), since: z.string() }),
-  counts: z.object({
-    servers: z.number(),
-    agents: z.number(),
-    runs: z.number(),
-    running: z.number(),
-    failed: z.number(),
-    tokens: z.number(),
-    costUsd: z.number(),
-    avgLatencyMs: z.number().nullable(),
-  }),
-  agents: z.array(
-    z.object({
-      agentId: z.string(),
-      name: z.string(),
-      slug: z.string(),
-      createdAt: z.string().nullable(),
-      enabled: z.boolean(),
-      lastRunStartTime: z.string().nullable(),
-      runCount: z.number(),
-      totalCost: z.number(),
-      errorRate: z.number(),
-      latencyP50: z.number().nullable(),
-      latencyP99: z.number().nullable(),
-      totalTokens: z.number(),
+export const overviewSchema = o({
+  window: o({ days: n, since: s }),
+  counts: o({ ...nf('servers agents runs running failed tokens costUsd'), avgLatencyMs: nm }),
+  agents: a(
+    o({
+      ...sf('agentId name slug'),
+      ...nsf('createdAt lastRunStartTime'),
+      enabled: b,
+      ...nf('runCount totalCost errorRate totalTokens'),
+      ...nmf('latencyP50 latencyP99'),
     }),
   ),
-  recent: z.array(recentRunSchema),
+  recent: a(recentRunSchema),
 });
 export type Overview = z.infer<typeof overviewSchema>;
 export type OverviewAgentRow = z.infer<typeof overviewSchema>['agents'][number];
-
-export const overviewTimeseriesSchema = z.array(
-  z.object({
-    date: z.string(),
-    runs: z.number(),
-    failed: z.number(),
-    costUsd: z.number(),
-    tokens: z.number(),
-  }),
-);
+export const overviewTimeseriesSchema = a(o({ date: s, ...nf('runs failed costUsd tokens') }));
 export type OverviewTimeseriesPoint = z.infer<typeof overviewTimeseriesSchema>[number];
 
-export const evalJudgeModeSchema = z.enum(['contains', 'llm']);
+export const evalJudgeModeSchema = en(['contains', 'llm']);
 export type EvalJudgeMode = z.infer<typeof evalJudgeModeSchema>;
-
-export const evalRunStatusSchema = z.enum(['running', 'succeeded', 'failed', 'cancelled']);
+export const evalRunStatusSchema = en(['running', 'succeeded', 'failed', 'cancelled']);
 export type EvalRunStatus = z.infer<typeof evalRunStatusSchema>;
-
-export const evalToolNamesSchema = z.array(reqStr.max(200)).max(50);
-
-export const evalCaseFieldsSchema = z.object({
-  name: trimmedStr(128),
-  prompt: reqStr.max(20_000),
-  expectation: z.string().max(5_000).default(''),
+export const evalToolNamesSchema = a(rs.max(200)).max(50);
+export const evalCaseFieldsSchema = o({
+  name: h.trimmedStr(128),
+  prompt: rs.max(20_000),
+  expectation: s.max(5_000).default(''),
   judgeMode: evalJudgeModeSchema.default('contains'),
-  expectedTools: evalToolNamesSchema.optional(),
-  forbiddenTools: evalToolNamesSchema.optional(),
+  ...h.optf('expectedTools forbiddenTools', evalToolNamesSchema),
 });
-
-export const evalDatasetSchema = z.object({
-  format: z.literal('agentport/eval@1'),
-  exportedAt: isoTimestamp,
-  cases: z.array(evalCaseFieldsSchema).max(500),
+export const evalDatasetSchema = o({
+  format: lit('agentport/eval@1'),
+  exportedAt: h.isoTimestamp,
+  cases: a(evalCaseFieldsSchema).max(500),
 });
 export type EvalDataset = z.infer<typeof evalDatasetSchema>;
-
-export const evalDatasetImportResultSchema = z.object({
-  imported: nonNegInt,
-  skipped: nonNegInt,
-  warnings: z.array(z.string()),
-});
+export const evalDatasetImportResultSchema = o({ ...nnf('imported skipped'), warnings: h.strList });
 export type EvalDatasetImportResult = z.infer<typeof evalDatasetImportResultSchema>;
 
-export const evalRunSchema = z.object({
-  id: z.string(),
-  agentId: z.string(),
+export const evalRunSchema = o({
+  ...sf('id agentId createdAt'),
   status: evalRunStatusSchema,
-  agentVersion: z.number().nullable().optional(),
+  agentVersion: nm.optional(),
   resourceVersions: agentResourceVersionsSchema.nullable().optional(),
-  total: z.number(),
-  passed: z.number(),
-  error: nullStr,
-  createdAt: z.string(),
-  finishedAt: nullStr,
+  ...nf('total passed'),
+  ...nsf('error finishedAt'),
 });
 export type EvalRun = z.infer<typeof evalRunSchema>;
-
 export const evalRunPageSchema = cursorPageSchema(evalRunSchema);
 export type EvalRunPage = z.infer<typeof evalRunPageSchema>;
-
-export const evalRunListQuerySchema = pageQuerySchema.extend({ agentId: reqStr.optional() });
-
-export const evalResultSchema = z.object({
-  caseId: nullStr,
-  name: z.string(),
-  prompt: z.string(),
-  expectation: z.string(),
-  passed: z.boolean(),
-  output: z.string(),
-  judgeReason: nullStr,
-  runId: nullStr,
+export const evalRunListQuerySchema = pageQuerySchema.extend({ agentId: rs.optional() });
+export const evalResultSchema = o({
+  ...sf('name prompt expectation output'),
+  ...nsf('caseId judgeReason runId'),
+  passed: b,
 });
-
-export const evalRunExportSchema = z.object({
-  format: z.literal('agentport/eval-run@1'),
-  exportedAt: isoTimestamp,
-  configurationPinned: z.literal(false),
+export const evalRunExportSchema = o({
+  format: lit('agentport/eval-run@1'),
+  exportedAt: h.isoTimestamp,
+  configurationPinned: lit(false),
   evalRun: evalRunSchema,
-  results: z.array(evalResultSchema).max(500),
+  results: a(evalResultSchema).max(500),
 });
 export type EvalRunExport = z.infer<typeof evalRunExportSchema>;
-
-export const evalComparisonRowSchema = z.object({
-  key: z.string(),
-  status: z.enum([
-    'improved',
-    'regressed',
-    'unchanged',
-    'changed_inputs',
-    'base_only',
-    'head_only',
-    'unverified',
-  ]),
+const cmpA = ['improved', 'regressed', 'unchanged', 'changed_inputs'] as const;
+const cmpB = ['base_only', 'head_only', 'unverified'] as const;
+export const evalComparisonRowSchema = o({
+  key: s,
+  status: en([...cmpA, ...cmpB]),
   base: evalResultSchema.nullable(),
   head: evalResultSchema.nullable(),
 });
-
-export const evalComparisonSchema = z.object({
+export const evalComparisonSchema = o({
   baseRun: evalRunSchema,
   headRun: evalRunSchema,
-  rows: z.array(evalComparisonRowSchema),
+  rows: a(evalComparisonRowSchema),
 });
 export type EvalComparison = z.infer<typeof evalComparisonSchema>;
+export const evalRunDetailSchema = o({ evalRun: evalRunSchema, results: a(evalResultSchema) });
 
-export const evalRunDetailSchema = z.object({
-  evalRun: evalRunSchema,
-  results: z.array(evalResultSchema),
+export const updatePersonalProfileInputSchema = so({ name: accountNameSchema }).refine(
+  (v) => v.name.trim().length > 0,
+  { message: '姓名不能只包含空白字符', path: ['name'] },
+);
+export const personalProfileSchema = o(sf('businessId username name'));
+export type PersonalProfile = z.infer<typeof personalProfileSchema>;
+export const authMeSchema = z.discriminatedUnion('authenticated', [
+  o({ authenticated: lit(false) }),
+  o({
+    authenticated: lit(true),
+    user: personalProfileSchema,
+    roles: a(roleSummarySchema),
+    grants: a(permissionGrantSchema),
+  }),
+]);
+export type AuthMe = z.infer<typeof authMeSchema>;
+export const personalSessionSchema = o({
+  id: s,
+  ...tsf('createdAt updatedAt expiresAt'),
+  ...nsf('ipAddress userAgent'),
+  current: b,
 });
+export type PersonalSession = z.infer<typeof personalSessionSchema>;
+export const personalSessionListSchema = o({ items: a(personalSessionSchema) });
+export type PersonalSessionList = z.infer<typeof personalSessionListSchema>;
+
+export const personalOutputShareSchema = outputShareSchema.extend(
+  sf('conversationId conversationTitle agentId'),
+);
+export type PersonalOutputShare = z.infer<typeof personalOutputShareSchema>;
+export const personalOutputShareListSchema = cursorPageSchema(personalOutputShareSchema);
+export type PersonalOutputShareList = z.infer<typeof personalOutputShareListSchema>;
+export const personalUsageSummarySchema = o({
+  days: h.int.min(1).max(90),
+  ...tsf('since until'),
+  ...nnf(
+    'runCount succeeded failed cancelled timeout queued running inputTokens outputTokens costRecordedRuns costMissingRuns',
+  ),
+  costUsd: ns,
+});
+export type PersonalUsageSummary = z.infer<typeof personalUsageSummarySchema>;
+export const personalRunSchema = runListItemSchema.extend({
+  trigger: runTriggerSchema,
+  createdAt: h.isoTimestamp,
+  conversationId: ns,
+});
+export type PersonalRun = z.infer<typeof personalRunSchema>;
+export const personalRunListSchema = cursorPageSchema(personalRunSchema);
+export type PersonalRunList = z.infer<typeof personalRunListSchema>;
+export const personalShareListQuerySchema = pageQuerySchema.strict();
+const usageDaysField = h.intLimit(1, 90, 30);
+export const personalUsageQuerySchema = so({ days: usageDaysField });
+export const personalRunListQuerySchema = pageQuerySchema
+  .extend({
+    days: usageDaysField,
+    agentId: rs.optional(),
+    status: runStatusSchema.optional(),
+    trigger: runTriggerSchema.optional(),
+  })
+  .strict();
+export type PersonalRunListQuery = z.infer<typeof personalRunListQuerySchema>;
+export const personalRunExportQuerySchema = personalRunListQuerySchema
+  .omit({ cursor: true, limit: true })
+  .strict();
+export type PersonalRunExportQuery = z.infer<typeof personalRunExportQuerySchema>;
+export const personalRunExportSchema = o({
+  format: lit('agentport/personal-usage@1'),
+  exportedAt: h.isoTimestamp,
+  items: a(personalRunSchema),
+  truncated: b,
+});
+export type PersonalRunExport = z.infer<typeof personalRunExportSchema>;
+export const personalOutputListQuerySchema = so({
+  q: s.trim().max(128).optional(),
+  limit: pageQuerySchema.shape.limit,
+});
+export const personalOutputItemSchema = o({
+  ...sf('conversationId conversationTitle agentId agentName runId path mimeType createdAt'),
+  size: n,
+});
+export type PersonalOutputItem = z.infer<typeof personalOutputItemSchema>;
+export const personalOutputListSchema = o({ items: a(personalOutputItemSchema), truncated: b });
+export type PersonalOutputList = z.infer<typeof personalOutputListSchema>;
+
+const skA = ['agent', 'conversation', 'knowledge', 'server'] as const;
+const skB = ['skill', 'plugin', 'output'] as const;
+export const searchKindSchema = en([...skA, ...skB]);
+export const searchItemSchema = o({
+  kind: searchKindSchema,
+  ...sf('id title'),
+  subtitle: s.default(''),
+  ...osf('updatedAt conversationId agentId runId path'),
+});
+export type SearchItem = z.infer<typeof searchItemSchema>;
+export const searchQuerySchema = o({ q: h.trimmedStr(128), limit: h.intLimit(1, 20, 5) });
+export type SearchQuery = z.infer<typeof searchQuerySchema>;
+export const searchResponseSchema = o({ items: a(searchItemSchema) });
+export type SearchResponse = z.infer<typeof searchResponseSchema>;

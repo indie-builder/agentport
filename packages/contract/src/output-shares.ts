@@ -4,8 +4,6 @@ import { itemsOf, scope, serviceAccess } from './base.js';
 
 const ownerParams = z.object({ id: s.outputOwnerIdSchema });
 const shareParams = z.object({ id: z.string().min(1).max(200) });
-const tripleQuery = z.object({ runId: s.outputOwnerIdSchema, path: s.outputPathSchema });
-
 export const outputShareListSchema = itemsOf(s.outputShareSchema);
 export const publicOutputContentSchema = z.object({
   file: s.publicOutputShareSchema.shape.file,
@@ -25,7 +23,7 @@ export const outputSharesContract = {
   }),
   list: share.get('/conversations/{id}/output-shares', outputShareListSchema, {
     params: ownerParams,
-    query: tripleQuery,
+    query: z.object({ runId: s.outputOwnerIdSchema, path: s.outputPathSchema }),
   }),
   revoke: share.delVoid('/output-shares/{id}', { params: shareParams }),
   publicMetadata: pubShare.get('', s.publicOutputShareSchema),

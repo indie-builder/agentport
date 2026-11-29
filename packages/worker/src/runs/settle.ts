@@ -1,8 +1,11 @@
-import { captureOutputDraft, RunFailure } from '@agentport/core';
+import { lstat, opendir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { captureOutputDraft, fail, RunFailure, setOutputDraftBlocked } from '@agentport/core';
 import { type Database, idSuffix, repo } from '@agentport/db';
 import {
   channelMessageCreatedEvent,
   errorText,
+  hasErrorCode,
   isActiveRunStatus,
   wireFailureKind,
 } from '@agentport/shared';
@@ -24,17 +27,112 @@ import {
   publishChannelEventSafely,
   type SandboxRunOutcome,
 } from '../runner-client.js';
-import { requeueRunningRun } from './claim.js';
-import { readForkUuidMap } from './fork-uuids.js';
-import {
-  lastMessageIdOfRun,
-  publishRunOutputsIfSettled,
-  recordOutputSandboxSettlement,
-} from './outputs.js';
+import { lastMessageIdOfRun, publishRunOutputsIfSettled } from './build-task.js';
+import { requeueRunningRun } from './run-access.js';
 
-function appendOutcomeError(outcome: SandboxRunOutcome, message: string): SandboxRunOutcome {
-  return { ...outcome, error: `${outcome.error ?? outcome.status}；${message}` };
+const FORK_TRANSCRIPT_MAX_BYTES = 64 * 1024 * 1024;
+const FORK_TRANSCRIPT_MAX_ENTRIES = 100_000;
+const FORK_TRANSCRIPT_MAX_PROJECT_DIRS = 1_000;
+
+const lstatOrNull = (path: string) =>
+  lstat(path).catch((error: unknown) => {
+    if (hasErrorCode(error, 'ENOENT')) return null;
+    throw error;
+  });
+
+async function findSessionFile(sessionsRoot: string, sessionId: string): Promise<string | null> {
+  const projects = join(sessionsRoot, 'projects');
+  const projectsInfo = await lstatOrNull(projects);
+  if (projectsInfo === null) return null;
+  if (projectsInfo.isSymbolicLink() || !projectsInfo.isDirectory())
+    fail('INVALID_INPUT', 'fork 转写目录不是普通目录');
+  const reader = await opendir(projects);
+  try {
+    let seen = 0;
+    for await (const entry of reader) {
+      if (++seen > FORK_TRANSCRIPT_MAX_PROJECT_DIRS)
+        fail('INVALID_INPUT', 'fork 转写项目目录超过上限');
+      if (!entry.isDirectory()) continue;
+      const projectDir = join(projects, entry.name);
+      const projectInfo = await lstatOrNull(projectDir);
+      if (projectInfo === null || projectInfo.isSymbolicLink() || !projectInfo.isDirectory())
+        fail('INVALID_INPUT', 'fork 转写目录不是普通目录');
+      const candidate = join(projectDir, `${sessionId}.jsonl`);
+      const fileInfo = await lstatOrNull(candidate);
+      if (
+        fileInfo !== null &&
+        !fileInfo.isSymbolicLink() &&
+        fileInfo.isFile() &&
+        fileInfo.nlink === 1
+      )
+        return candidate;
+    }
+  } finally {
+    await reader.close().catch((error: unknown) => {
+      if (!hasErrorCode(error, 'ERR_DIR_CLOSED')) throw error;
+    });
+  }
+  return null;
 }
+
+async function readForkUuidMap(
+  sessionsRoot: string,
+  newSessionId: string,
+  wanted: ReadonlySet<string>,
+): Promise<Array<{ from: string; to: string }>> {
+  const file = await findSessionFile(sessionsRoot, newSessionId);
+  if (file === null) return [];
+  const info = await lstat(file).catch(() => null);
+  if (info === null || info.isSymbolicLink() || !info.isFile() || info.nlink !== 1)
+    fail('INVALID_INPUT', 'fork 转写文件不是普通文件');
+  if (info.size > FORK_TRANSCRIPT_MAX_BYTES) fail('INVALID_INPUT', 'fork 转写文件超过上限');
+  const map: Array<{ from: string; to: string }> = [];
+  const handleLine = (line: string) => {
+    let entry: unknown;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (typeof entry !== 'object' || entry === null) return;
+    const { uuid, forkedFrom } = entry as { uuid?: unknown; forkedFrom?: unknown };
+    if (typeof uuid !== 'string' || typeof forkedFrom !== 'object' || forkedFrom === null) return;
+    const from = (forkedFrom as { messageUuid?: unknown }).messageUuid;
+    if (typeof from === 'string' && wanted.has(from) && from !== uuid) map.push({ from, to: uuid });
+    if (map.length > FORK_TRANSCRIPT_MAX_ENTRIES)
+      fail('INVALID_INPUT', 'fork 转写映射条数超过上限');
+  };
+  const reader = Bun.file(file).stream().getReader();
+  const decoder = new TextDecoder();
+  let bytesRead = 0;
+  let pending = '';
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      bytesRead += value.byteLength;
+      if (bytesRead > FORK_TRANSCRIPT_MAX_BYTES) fail('INVALID_INPUT', 'fork 转写文件超过上限');
+      pending += decoder.decode(value, { stream: true });
+      let index = pending.indexOf('\n');
+      while (index !== -1) {
+        handleLine(pending.slice(0, index).replace(/\r$/, ''));
+        pending = pending.slice(index + 1);
+        index = pending.indexOf('\n');
+      }
+    }
+    pending += decoder.decode();
+    if (pending !== '') handleLine(pending.replace(/\r$/, ''));
+  } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+  return map;
+}
+
+const appendOutcomeError = (outcome: SandboxRunOutcome, message: string): SandboxRunOutcome => ({
+  ...outcome,
+  error: `${outcome.error ?? outcome.status}；${message}`,
+});
 
 export async function settleRunExecution(input: {
   db: Database;
@@ -77,15 +175,14 @@ export async function settleRunExecution(input: {
           sourceDir: input.stableOutputsDir,
         });
       }
-      await recordOutputSandboxSettlement(
+      await setOutputDraftBlocked(
         {
-          workspacesDir: input.workspacesDir,
-          hostWorkspacesDir: input.hostWorkspacesDir,
+          root: input.workspacesDir,
           slug: input.agentSlug,
           conversationId: input.conversationId,
           runId,
         },
-        outcome,
+        outcome.settlement.state === 'stopped' ? null : outcome.settlement.error,
       );
     } catch (err) {
       outputSettlementError = errorText(err);
@@ -99,10 +196,10 @@ export async function settleRunExecution(input: {
     outcome.status === 'succeeded' ||
     (outcome.inputTokens ?? 0) > 0 ||
     (outcome.outputTokens ?? 0) > 0 ||
-    outcome.events.some((event) => event.type === 'tool_start' || event.type === 'tool_result');
+    outcome.events.some((e) => e.type === 'tool_start' || e.type === 'tool_result');
   const sdkSessionId =
     willRetry || (input.channelId !== null && !modelExecuted) ? undefined : outcome.sessionId;
-  const forked = outcome.events.find((event) => event.type === 'session_forked');
+  const forked = outcome.events.find((e) => e.type === 'session_forked');
 
   let persistedMessages: PersistedMessage[] = [];
   let projectedChannelMessage: PersistedChannelMessage | undefined;
@@ -224,18 +321,16 @@ export async function settleRunExecution(input: {
     throw new Error(`retryable sandbox failure: ${outcome.error ?? 'unknown'}`);
   }
 
-  const finishedEvent = (currentOutcome: SandboxRunOutcome): RunFinishedEvent => ({
+  const finishedEvent = (o: SandboxRunOutcome): RunFinishedEvent => ({
     type: 'run_finished',
-    status: currentOutcome.status,
+    status: o.status,
     ...(persistedMessages.length === 0 ? {} : { messageIds: persistedMessages }),
-    ...(currentOutcome.costUsd === undefined ? {} : { costUsd: currentOutcome.costUsd }),
-    ...(currentOutcome.turns === undefined ? {} : { turns: currentOutcome.turns }),
-    ...(currentOutcome.inputTokens == null ? {} : { inputTokens: currentOutcome.inputTokens }),
-    ...(currentOutcome.outputTokens == null ? {} : { outputTokens: currentOutcome.outputTokens }),
-    ...(currentOutcome.error === undefined ? {} : { error: currentOutcome.error }),
-    ...(currentOutcome.failure
-      ? { failureKind: wireFailureKind(currentOutcome.failure.reason) }
-      : {}),
+    ...(o.costUsd === undefined ? {} : { costUsd: o.costUsd }),
+    ...(o.turns === undefined ? {} : { turns: o.turns }),
+    ...(o.inputTokens == null ? {} : { inputTokens: o.inputTokens }),
+    ...(o.outputTokens == null ? {} : { outputTokens: o.outputTokens }),
+    ...(o.error === undefined ? {} : { error: o.error }),
+    ...(o.failure ? { failureKind: wireFailureKind(o.failure.reason) } : {}),
   });
   const finishValues = {
     ...(outcome.sandboxId ? { sandboxId: outcome.sandboxId } : {}),
@@ -305,12 +400,9 @@ export async function settleRunExecution(input: {
       audit: buildAudit(outcome.status),
     });
   }
-
   runLog.info(
     { status: outcome.status, costUsd: outcome.costUsd, latencyMs: input.runLatencyMs },
     'agent run finished',
   );
-  if (retryable && won) {
-    throw new Error(`retryable sandbox failure: ${outcome.error ?? 'unknown'}`);
-  }
+  if (retryable && won) throw new Error(`retryable sandbox failure: ${outcome.error ?? 'unknown'}`);
 }

@@ -54,11 +54,7 @@ async function recordPolicyDecision(
       ...(input.auditActorKind === undefined ? {} : { actorKind: input.auditActorKind }),
       action: input.action === 'block' ? 'policy.blocked' : 'policy.redacted',
       target: event.id,
-      input: {
-        policyId: input.policy.id,
-        direction: input.direction,
-        ...input.extraAuditInput,
-      },
+      input: { policyId: input.policy.id, direction: input.direction, ...input.extraAuditInput },
       status: 'ok',
     });
   });
@@ -81,7 +77,6 @@ export async function checkRunPromptPolicy(
     direction: 'inbound',
   });
   if (policy === null || action === 'allow') return text;
-
   const effectiveAction = action === 'require_approval' ? 'block' : action;
   await recordPolicyDecision(db, {
     policy,
@@ -104,13 +99,7 @@ export async function checkRunPromptPolicy(
 export async function checkOutboundPolicy(
   db: Database,
   _logger: Logger,
-  input: {
-    agentId: string;
-    runId: string;
-    text: string;
-    sourceId: string;
-    originalText?: string;
-  },
+  input: { agentId: string; runId: string; text: string; sourceId: string; originalText?: string },
 ) {
   const { agentId, runId, sourceId, text } = input;
   const policies = (await repo.security.listEnabledContentPolicies(db, agentId)).filter(
@@ -158,18 +147,15 @@ export async function checkOutboundPolicy(
           direction: 'outbound',
         });
         if (decision.action === 'allow') return token;
-        if (decision.action === 'redact' && (quoted === undefined || isKey || isModelValue)) {
+        if (decision.action === 'redact' && (quoted === undefined || isKey || isModelValue))
           decision.action = 'block';
-        }
         if (!strongest || rank[decision.action] > rank[strongest.action]) strongest = decision;
         return decision.action === 'redact' ? JSON.stringify(decision.text) : token;
       },
     );
   }
-  if (strongest === undefined || strongest.policy === null || strongest.action === 'allow') {
+  if (strongest === undefined || strongest.policy === null || strongest.action === 'allow')
     return { blocked: false, text };
-  }
-
   const action = strongest.action === 'require_approval' ? 'block' : strongest.action;
   const blocked = action === 'block';
   await recordPolicyDecision(db, {

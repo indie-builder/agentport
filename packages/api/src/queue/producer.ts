@@ -15,8 +15,6 @@ const queues = new Map<string, Queue>();
 const subscriptions = new Map<RedisClient, () => void>();
 const PAGE = 2;
 const PAGE_STR = String(PAGE);
-const SHUTDOWN_ERR = { type: 'error', message: S.SERVER_SHUTDOWN_MESSAGE } as const;
-const INTERRUPT_ERR = { type: 'error', message: S.STREAM_INTERRUPTED_MESSAGE } as const;
 
 type StreamEntry = [string, string[]];
 type StreamCb<T> = (event: T) => void | Promise<void>;
@@ -96,7 +94,7 @@ export async function publishChannelEventSafely(
   channelId: string,
   event: S.ChannelEvent,
   fields: Record<string, unknown> = {},
-): Promise<void> {
+) {
   try {
     const redis = getChannelClient();
     if (!redis.connected) await redis.connect();
@@ -127,6 +125,7 @@ export const subscribeChannel = (id: string, cb: StreamCb<S.ChannelEvent>, sig?:
     sig,
     getChannelClient(),
   );
+
 async function subscribeStream<T extends S.ChatEvent | S.ChannelEvent>(
   key: string,
   connName: string,
@@ -139,9 +138,7 @@ async function subscribeStream<T extends S.ChatEvent | S.ChannelEvent>(
   let [closed, lastId] = [false, '0-0'];
   const open = () =>
     Object.assign(new RedisClient(requireUrl()), {
-      onclose: (e: unknown) => {
-        if (!closed) logErr('redis')(e);
-      },
+      onclose: (e: unknown) => !closed && logErr('redis')(e),
     });
   let redis = open();
   const release = () => {
@@ -154,7 +151,9 @@ async function subscribeStream<T extends S.ChatEvent | S.ChannelEvent>(
   };
   signal?.addEventListener('abort', release, { once: true });
   const shutdown = () => {
-    void Promise.resolve(cb(SHUTDOWN_ERR as T)).catch(logErr('redis'));
+    void Promise.resolve(cb({ type: 'error', message: S.SERVER_SHUTDOWN_MESSAGE } as T)).catch(
+      logErr('redis'),
+    );
     release();
   };
   subscriptions.set(redis, shutdown);
@@ -176,8 +175,13 @@ async function subscribeStream<T extends S.ChatEvent | S.ChannelEvent>(
     await connectStream();
     for (let cursor = '0-0'; !closed; ) {
       if (replayClient && !replayClient.connected) await replayClient.connect();
-      const xrange = [key, cursor, '+', 'COUNT', PAGE_STR];
-      const page: StreamEntry[] = await reader.send('XRANGE', xrange);
+      const page: StreamEntry[] = await reader.send('XRANGE', [
+        key,
+        cursor,
+        '+',
+        'COUNT',
+        PAGE_STR,
+      ]);
       await consume(page);
       const newest = page.at(-1)?.[0];
       if (closed || page.length < PAGE || newest === undefined) break;
@@ -194,8 +198,15 @@ async function subscribeStream<T extends S.ChatEvent | S.ChannelEvent>(
         let reply: Record<string, StreamEntry[]> | null;
         try {
           if (!redis.connected) await connectStream();
-          const xread = ['COUNT', PAGE_STR, 'BLOCK', '0', 'STREAMS', key, lastId];
-          reply = await redis.send('XREAD', xread);
+          reply = await redis.send('XREAD', [
+            'COUNT',
+            PAGE_STR,
+            'BLOCK',
+            '0',
+            'STREAMS',
+            key,
+            lastId,
+          ]);
         } catch (err) {
           if (closed) return;
           if (err instanceof Error && 'code' in err && err.code === 'ERR_REDIS_SERVER_ERROR')
@@ -214,7 +225,7 @@ async function subscribeStream<T extends S.ChatEvent | S.ChannelEvent>(
       if (closed) return;
       logErr('redis')(err);
       try {
-        await cb(INTERRUPT_ERR as T);
+        await cb({ type: 'error', message: S.STREAM_INTERRUPTED_MESSAGE } as T);
       } finally {
         release();
       }
@@ -236,4 +247,39 @@ export async function closeProducer(): Promise<void> {
   await queueConnection?.quit();
   queueConnection = undefined;
   subscriptions.clear();
+}
+
+const JOB_STATES = ['waiting', 'active', 'completed', 'failed', 'delayed'] as const;
+interface QueueLike {
+  getJobCounts: (...states: (typeof JOB_STATES)[number][]) => Promise<Record<string, number>>;
+  getWaiting: (start: number, end: number) => Promise<{ timestamp: number }[]>;
+}
+export async function jobCounts(
+  queue: QueueLike,
+  options: { waitingTimeoutMs?: number } = {},
+): Promise<S.QueueCounts> {
+  let timer: NodeJS.Timeout | undefined;
+  const [counts, waiting] = await Promise.all([
+    queue.getJobCounts(...JOB_STATES),
+    (options.waitingTimeoutMs === undefined
+      ? queue.getWaiting(0, 0)
+      : Promise.race([
+          queue.getWaiting(0, 0),
+          new Promise<{ timestamp: number }[]>((resolve) => {
+            timer = setTimeout(() => resolve([]), options.waitingTimeoutMs).unref();
+          }),
+        ])
+    )
+      .catch(() => [] as { timestamp: number }[])
+      .finally(() => clearTimeout(timer)),
+  ]);
+  return {
+    waiting: counts.waiting ?? 0,
+    active: counts.active ?? 0,
+    completed: counts.completed ?? 0,
+    failed: counts.failed ?? 0,
+    delayed: counts.delayed ?? 0,
+    oldestWaitingMs:
+      waiting[0] === undefined ? null : Math.max(0, Date.now() - waiting[0].timestamp),
+  };
 }

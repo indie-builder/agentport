@@ -1,39 +1,73 @@
+import { fail, readConversationAttachment } from '@agentport/core';
 import { repo } from '@agentport/db';
-import type { PermissionId } from '@agentport/shared';
-import { ATTACHMENT_LIMITS } from '@agentport/shared';
+import {
+  ATTACHMENT_LIMITS,
+  outputContentSchema,
+  outputOwnerIdSchema,
+  outputPathSchema,
+  type PermissionId,
+} from '@agentport/shared';
 import type { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
 import { authorize } from '../../http/access.js';
+import { attachmentResponse } from '../../http/attachment.js';
 import { requestBodyLimit } from '../../http/body-limit.js';
-import type { HttpEnv, NativeHttpDependencies, RequestContext } from '../../http/context.js';
+import type {
+  HttpContext,
+  HttpEnv,
+  NativeHttpDependencies,
+  RequestContext,
+} from '../../http/context.js';
 import { parseRequest, requestContext } from '../../http/context.js';
+import { isAppError } from '../../http/errors.js';
 import { access } from '../../http/middleware.js';
-import { beginSse } from '../../http/sse.js';
-import { authorizeRun } from '../runs/access.js';
-import { writeChatEvent } from '../runs/events.js';
-import { relayRunEvents } from '../runs/stream.js';
-import { registerChatAttachmentsHttp } from './attachments.js';
-import { registerChatOutputsHttp } from './outputs.js';
+import { beginSse } from '../../http/route-helpers.js';
+import {
+  OUTPUT_MISSING_MESSAGE,
+  previewText,
+  readWorkspaceOutput,
+  safeMediaType,
+} from '../../lib/outputs.js';
+import { authorizeRun, relayRunEvents, writeChatEvent } from '../runs/stream.js';
+import { ATTACHMENT_MISSING_MESSAGE, loadReadableConversation } from './use-cases.js';
 
-function hasPlatformScope(context: RequestContext, permissionId: PermissionId): boolean {
-  const principal = context.principal;
-  return (
-    principal?.kind === 'user' &&
-    principal.grants.some(
-      (grant) => grant.permissionId === permissionId && grant.scope === 'platform',
-    )
-  );
+const hasPlatformScope = (context: RequestContext, permissionId: PermissionId) =>
+  context.principal?.kind === 'user' &&
+  context.principal.grants.some((g) => g.permissionId === permissionId && g.scope === 'platform');
+
+const outputSchema = z.object({
+  params: z.object({ id: outputOwnerIdSchema, runId: outputOwnerIdSchema }),
+  query: z.object({ path: outputPathSchema }),
+});
+
+async function readRequestedOutput(c: HttpContext) {
+  const context = requestContext(c);
+  const { params, query } = parseRequest(c, outputSchema);
+  const conversation = await loadReadableConversation(context, params.id);
+  const slug = await repo.agents.findAgentSlug(context.db, conversation.agentId);
+  if (slug === null) fail('NOT_FOUND', OUTPUT_MISSING_MESSAGE);
+  return readWorkspaceOutput(context, {
+    slug,
+    conversationId: conversation.id,
+    runId: params.runId,
+    path: query.path,
+  });
 }
 
-function registerChatEventsHttp(app: Hono<HttpEnv>, deps: NativeHttpDependencies): void {
+export function registerChatHttp(app: Hono<HttpEnv>, deps: NativeHttpDependencies): void {
+  const readConv = access({ kind: 'permission', permissionId: 'conversations.read' });
+  app.on('POST', '/api/chat', requestBodyLimit(ATTACHMENT_LIMITS.bodyBytes));
+
   app.get(
     '/api/chat/:runId/events',
     access({ kind: 'permission', permissionId: 'runs.read' }),
     async (c) => {
       const context = requestContext(c);
-      const input = parseRequest(c, z.object({ params: z.object({ runId: z.string().min(1) }) }));
-      const { runId } = input.params;
+      const { runId } = parseRequest(
+        c,
+        z.object({ params: z.object({ runId: z.string().min(1) }) }),
+      ).params;
       const run = await authorizeRun(context, runId, 'runs.read');
       beginSse(c, deps.timeout);
       return streamSSE(c, async (stream) => {
@@ -86,11 +120,47 @@ function registerChatEventsHttp(app: Hono<HttpEnv>, deps: NativeHttpDependencies
       });
     },
   );
-}
 
-export function registerChatHttp(app: Hono<HttpEnv>, deps: NativeHttpDependencies): void {
-  app.on('POST', '/api/chat', requestBodyLimit(ATTACHMENT_LIMITS.bodyBytes));
-  registerChatEventsHttp(app, deps);
-  registerChatOutputsHttp(app);
-  registerChatAttachmentsHttp(app);
+  app.get('/api/conversations/:id/outputs/:runId/content', readConv, async (c) => {
+    const { file, data } = await readRequestedOutput(c);
+    const preview = previewText(data, file.mediaType);
+    if (!preview.ok) fail(preview.code, preview.message);
+    return c.json(outputContentSchema.parse({ file, content: preview.content }));
+  });
+
+  app.get('/api/conversations/:id/outputs/:runId/download', readConv, async (c) => {
+    const { file, data } = await readRequestedOutput(c);
+    return attachmentResponse(new Uint8Array(data), file.path, safeMediaType(file.mediaType));
+  });
+
+  app.get('/api/conversations/:id/attachments/:attachmentId/download', readConv, async (c) => {
+    const context = requestContext(c);
+    const { params } = parseRequest(
+      c,
+      z.object({ params: z.object({ id: z.string().min(1), attachmentId: z.string().min(1) }) }),
+    );
+    const conversation = await loadReadableConversation(context, params.id);
+    const attachment = await repo.chat.findConversationAttachment(
+      context.db,
+      conversation.id,
+      params.attachmentId,
+    );
+    const slug = attachment
+      ? await repo.agents.findAgentSlug(context.db, conversation.agentId)
+      : null;
+    if (!attachment || slug === null) return fail('NOT_FOUND', ATTACHMENT_MISSING_MESSAGE);
+    try {
+      const file = await readConversationAttachment({
+        root: context.config.WORKSPACES_DIR,
+        slug,
+        conversationId: conversation.id,
+        attachment,
+      });
+      return attachmentResponse(new Uint8Array(file.data), file.filename, file.mimeType);
+    } catch (err) {
+      if (isAppError(err) && err.code === 'NOT_FOUND')
+        return fail('NOT_FOUND', ATTACHMENT_MISSING_MESSAGE);
+      throw err;
+    }
+  });
 }

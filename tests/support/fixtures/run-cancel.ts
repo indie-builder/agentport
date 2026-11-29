@@ -1,5 +1,5 @@
+import { RUN_CANCEL_PAYLOAD, runCancelKey } from '@agentport/shared';
 import { agentRuns, agents, conversations, newId } from '../../../packages/db/src/index.js';
-import { RUN_CANCEL_PAYLOAD, runCancelKey } from '../../../packages/shared/src/run-stream.js';
 import { db, redis, client as sql } from './database.js';
 
 type Fixture = { agentId: string; conversationId: string; runId: string };

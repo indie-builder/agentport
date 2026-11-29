@@ -5,27 +5,20 @@ import {
   type BudgetScopeKind,
   utcMonthStart,
 } from '@agentport/shared';
-import { and, count, eq, getTableColumns, gte, lt, or, sql } from 'drizzle-orm';
+import { and, eq, getTableColumns, gte, lt, or, sql } from 'drizzle-orm';
 import type { Database, DbHandle, Transaction } from '../../client.js';
 import { newId } from '../../id.js';
-import {
-  agentRuns,
-  agents,
-  authUsers,
-  budgetLimits,
-  dataDomainQueryLogs,
-  departmentMembers,
-  departments,
-  knowledgeDocuments,
-} from '../../schema.js';
+import * as s from '../../schema.js';
 import { getIdentity } from '../accounts.js';
-import { deleteById } from '../crud.js';
+import { countWhere, deleteById, pickOne, pickVal } from '../crud.js';
 import { enqueueWebhookEvent } from '../integrations.js';
-import { createNotification } from '../notifications.js';
 import { type CursorPage, cursorValueSql, keysetQueryPage } from '../pagination.js';
-import { getDepartmentIdForBusinessId } from './departments.js';
-import { listAlertRecipientBusinessIds } from './reporting.js';
-import { resourceTables } from './resources.js';
+import { createNotification } from '../platform-misc.js';
+import {
+  getDepartmentIdForBusinessId,
+  listAlertRecipientBusinessIds,
+  resourceTables,
+} from './org.js';
 
 const SCOPE_LABELS: Record<BudgetScopeKind, string> = {
   user: '用户',
@@ -47,47 +40,41 @@ function monthWindow(now = new Date()) {
 async function budgetScopeName(db: DbHandle, kind: BudgetScopeKind, id: string) {
   if (kind === 'user') return (await getIdentity(db, id))?.name ?? null;
   const table =
-    kind === 'department' ? departments : kind === 'agent' ? agents : resourceTables[kind];
-  const [row] = await db.select({ name: table.name }).from(table).where(eq(table.id, id)).limit(1);
-  return row?.name ?? null;
+    kind === 'department' ? s.departments : kind === 'agent' ? s.agents : resourceTables[kind];
+  return pickVal(db, table, table.name, eq(table.id, id));
 }
 
 async function usedBudget(db: DbHandle, kind: BudgetScopeKind, id: string) {
-  if (kind === 'knowledge_base') {
-    const [row] = await db
-      .select({ used: count() })
-      .from(knowledgeDocuments)
-      .where(eq(knowledgeDocuments.baseId, id));
-    return row?.used ?? 0;
-  }
+  if (kind === 'knowledge_base')
+    return countWhere(db, s.knowledgeDocuments, eq(s.knowledgeDocuments.baseId, id));
   const { since, until } = monthWindow();
   if (kind === 'data_domain') {
-    const [row] = await db
-      .select({ used: count() })
-      .from(dataDomainQueryLogs)
-      .where(
-        and(
-          eq(dataDomainQueryLogs.dataDomainId, id),
-          gte(dataDomainQueryLogs.createdAt, since),
-          lt(dataDomainQueryLogs.createdAt, until),
-        ),
-      );
-    return row?.used ?? 0;
+    return countWhere(
+      db,
+      s.dataDomainQueryLogs,
+      and(
+        eq(s.dataDomainQueryLogs.dataDomainId, id),
+        gte(s.dataDomainQueryLogs.createdAt, since),
+        lt(s.dataDomainQueryLogs.createdAt, until),
+      ),
+    );
   }
   const scope =
     kind === 'agent'
-      ? eq(agentRuns.agentId, id)
+      ? eq(s.agentRuns.agentId, id)
       : kind === 'user'
-        ? eq(agentRuns.initiatedBy, id)
-        : eq(agentRuns.departmentId, id);
-  const [row] = await db
-    .select({ used: sql<number>`coalesce(sum(${agentRuns.costUsd}),0)::float` })
-    .from(agentRuns)
-    .where(and(scope, gte(agentRuns.startedAt, since), lt(agentRuns.startedAt, until)));
-  return row?.used ?? 0;
+        ? eq(s.agentRuns.initiatedBy, id)
+        : eq(s.agentRuns.departmentId, id);
+  const used = await pickVal(
+    db,
+    s.agentRuns,
+    sql<number>`coalesce(sum(${s.agentRuns.costUsd}),0)::float` as never,
+    and(scope, gte(s.agentRuns.startedAt, since), lt(s.agentRuns.startedAt, until)),
+  );
+  return used ?? 0;
 }
 
-async function budgetStatus(db: DbHandle, row: typeof budgetLimits.$inferSelect) {
+async function budgetStatus(db: DbHandle, row: typeof s.budgetLimits.$inferSelect) {
   const [scopeName, used] = await Promise.all([
     budgetScopeName(db, row.scopeKind, row.scopeId),
     usedBudget(db, row.scopeKind, row.scopeId),
@@ -107,24 +94,25 @@ export async function listBudgetStatuses(
   input: { cursor?: string | undefined; limit: number },
 ): Promise<CursorPage<Awaited<ReturnType<typeof budgetStatus>>> | null> {
   const page = await keysetQueryPage(db, {
-    table: budgetLimits,
+    table: s.budgetLimits,
     cursor: input.cursor,
     limit: input.limit,
-    column: budgetLimits.updatedAt,
+    column: s.budgetLimits.updatedAt,
     direction: 'desc',
     cursorKind: 'timestamp',
     stripCursorValue: true,
     where: [],
     columns: {
-      ...getTableColumns(budgetLimits),
-      cursorValue: cursorValueSql(budgetLimits.updatedAt),
+      ...getTableColumns(s.budgetLimits),
+      cursorValue: cursorValueSql(s.budgetLimits.updatedAt),
     },
   });
-  if (!page) return null;
-  return {
-    items: await Promise.all(page.items.map((row) => budgetStatus(db, row))),
-    nextCursor: page.nextCursor,
-  };
+  return (
+    page && {
+      items: await Promise.all(page.items.map((row) => budgetStatus(db, row))),
+      nextCursor: page.nextCursor,
+    }
+  );
 }
 
 export async function upsertBudget(db: Database, input: BudgetInput) {
@@ -141,8 +129,9 @@ export async function upsertBudget(db: Database, input: BudgetInput) {
     !Number.isFinite(input.alertRatio) ||
     input.alertRatio < 0 ||
     input.alertRatio > 1
-  )
+  ) {
     fail('INVALID_INPUT', '预算限额或告警比例无效');
+  }
   const scopeName = await budgetScopeName(db, input.scopeKind, input.scopeId);
   if (scopeName === null) fail('INVALID_INPUT', '预算范围不存在');
   const values = {
@@ -154,10 +143,10 @@ export async function upsertBudget(db: Database, input: BudgetInput) {
     enabled: input.enabled,
   };
   const [row] = await db
-    .insert(budgetLimits)
+    .insert(s.budgetLimits)
     .values({ id: newId('budgetLimit'), ...values })
     .onConflictDoUpdate({
-      target: [budgetLimits.scopeKind, budgetLimits.scopeId, budgetLimits.metric],
+      target: [s.budgetLimits.scopeKind, s.budgetLimits.scopeId, s.budgetLimits.metric],
       set: { ...values, updatedAt: new Date() },
     })
     .returning();
@@ -173,7 +162,7 @@ export async function upsertBudget(db: Database, input: BudgetInput) {
 }
 
 export async function deleteBudget(db: Database, id: string) {
-  if (!(await deleteById(db, budgetLimits, id))) fail('NOT_FOUND', '预算不存在');
+  if (!(await deleteById(db, s.budgetLimits, id))) fail('NOT_FOUND', '预算不存在');
 }
 
 export async function assertRunBudget(
@@ -183,19 +172,21 @@ export async function assertRunBudget(
   const departmentId =
     input.initiatedBy === null ? null : await getDepartmentIdForBusinessId(tx, input.initiatedBy);
   const scopes = [
-    and(eq(budgetLimits.scopeKind, 'agent'), eq(budgetLimits.scopeId, input.agentId)),
+    and(eq(s.budgetLimits.scopeKind, 'agent'), eq(s.budgetLimits.scopeId, input.agentId)),
     ...(input.initiatedBy === null
       ? []
-      : [and(eq(budgetLimits.scopeKind, 'user'), eq(budgetLimits.scopeId, input.initiatedBy))]),
+      : [and(eq(s.budgetLimits.scopeKind, 'user'), eq(s.budgetLimits.scopeId, input.initiatedBy))]),
     ...(departmentId === null
       ? []
-      : [and(eq(budgetLimits.scopeKind, 'department'), eq(budgetLimits.scopeId, departmentId))]),
+      : [
+          and(eq(s.budgetLimits.scopeKind, 'department'), eq(s.budgetLimits.scopeId, departmentId)),
+        ]),
   ];
   const rows = await tx
     .select()
-    .from(budgetLimits)
-    .where(and(or(...scopes), eq(budgetLimits.metric, 'cost_usd_month')))
-    .orderBy(budgetLimits.id)
+    .from(s.budgetLimits)
+    .where(and(or(...scopes), eq(s.budgetLimits.metric, 'cost_usd_month')))
+    .orderBy(s.budgetLimits.id)
     .for('update');
   await Promise.all(
     rows
@@ -203,33 +194,32 @@ export async function assertRunBudget(
       .map(async (row) => {
         const used = await usedBudget(tx, row.scopeKind, row.scopeId);
         const limit = Number(row.limitValue);
-        if (used >= limit) {
+        if (used >= limit)
           fail(
             'BUDGET_EXCEEDED',
             `${SCOPE_LABELS[row.scopeKind]}本月预算已用尽（已用 $${used.toFixed(2)} / 上限 $${limit.toFixed(2)}）`,
           );
-        }
       }),
   );
   if (!rows.some((row) => row.scopeKind === 'agent')) {
-    const [agent] = await tx
-      .select({ limit: agents.monthlyBudgetUsd })
-      .from(agents)
-      .where(eq(agents.id, input.agentId))
-      .limit(1);
+    const rawLimit = await pickVal(
+      tx,
+      s.agents,
+      s.agents.monthlyBudgetUsd,
+      eq(s.agents.id, input.agentId),
+    );
     const limit = input.definition
       ? input.definition.agent.monthlyBudgetUsd
-      : agent?.limit === null || agent?.limit === undefined
+      : rawLimit == null
         ? null
-        : Number(agent.limit);
+        : Number(rawLimit);
     if (limit !== null) {
       const used = await usedBudget(tx, 'agent', input.agentId);
-      if (used >= limit) {
+      if (used >= limit)
         fail(
           'BUDGET_EXCEEDED',
           `专家本月预算已用尽（已用 $${used.toFixed(2)} / 上限 $${limit.toFixed(2)}）`,
         );
-      }
     }
   }
 }
@@ -241,21 +231,20 @@ async function assertQuota(
   additional = 1,
 ) {
   const metric = kind === 'knowledge_base' ? 'documents' : 'queries_month';
-  const [row] = await db
-    .select({ limit: budgetLimits.limitValue })
-    .from(budgetLimits)
-    .where(
-      and(
-        eq(budgetLimits.scopeKind, kind),
-        eq(budgetLimits.scopeId, id),
-        eq(budgetLimits.metric, metric),
-        eq(budgetLimits.enabled, true),
-      ),
-    )
-    .limit(1);
-  if (row) {
+  const rawLimit = await pickVal(
+    db,
+    s.budgetLimits,
+    s.budgetLimits.limitValue,
+    and(
+      eq(s.budgetLimits.scopeKind, kind),
+      eq(s.budgetLimits.scopeId, id),
+      eq(s.budgetLimits.metric, metric),
+      eq(s.budgetLimits.enabled, true),
+    ),
+  );
+  if (rawLimit !== null) {
     const used = await usedBudget(db, kind, id);
-    const limit = Number(row.limit);
+    const limit = Number(rawLimit);
     if (used + additional > limit) {
       fail(
         'BUDGET_EXCEEDED',
@@ -267,26 +256,26 @@ async function assertQuota(
   }
 }
 
-export function assertKnowledgeDocumentQuota(db: DbHandle, baseId: string, additionalDocs = 1) {
-  return assertQuota(db, 'knowledge_base', baseId, additionalDocs);
-}
-
-export function assertDataDomainQueryQuota(db: DbHandle, dataDomainId: string) {
-  return assertQuota(db, 'data_domain', dataDomainId);
-}
+export const assertKnowledgeDocumentQuota = (db: DbHandle, baseId: string, additionalDocs = 1) =>
+  assertQuota(db, 'knowledge_base', baseId, additionalDocs);
+export const assertDataDomainQueryQuota = (db: DbHandle, dataDomainId: string) =>
+  assertQuota(db, 'data_domain', dataDomainId);
 
 async function notifyBudget(db: Database, kind: BudgetScopeKind, id: string) {
-  const [row] = await db
-    .select()
-    .from(budgetLimits)
-    .where(
-      and(
-        eq(budgetLimits.scopeKind, kind),
-        eq(budgetLimits.scopeId, id),
-        eq(budgetLimits.enabled, true),
-      ),
-    )
-    .limit(1);
+  const row = await pickOne(
+    db,
+    s.budgetLimits,
+    {
+      metric: s.budgetLimits.metric,
+      limitValue: s.budgetLimits.limitValue,
+      alertRatio: s.budgetLimits.alertRatio,
+    },
+    and(
+      eq(s.budgetLimits.scopeKind, kind),
+      eq(s.budgetLimits.scopeId, id),
+      eq(s.budgetLimits.enabled, true),
+    ),
+  );
   if (!row) return;
   const used = await usedBudget(db, kind, id);
   const limit = Number(row.limitValue);
@@ -298,29 +287,29 @@ async function notifyBudget(db: Database, kind: BudgetScopeKind, id: string) {
     listAlertRecipientBusinessIds(db),
     kind === 'department'
       ? db
-          .select({ businessId: departmentMembers.businessId })
-          .from(departmentMembers)
-          .innerJoin(authUsers, eq(authUsers.businessId, departmentMembers.businessId))
+          .select({ businessId: s.departmentMembers.businessId })
+          .from(s.departmentMembers)
+          .innerJoin(s.authUsers, eq(s.authUsers.businessId, s.departmentMembers.businessId))
           .where(
             and(
-              eq(departmentMembers.departmentId, id),
-              eq(departmentMembers.isManager, true),
-              eq(authUsers.disabled, false),
+              eq(s.departmentMembers.departmentId, id),
+              eq(s.departmentMembers.isManager, true),
+              eq(s.authUsers.disabled, false),
             ),
           )
       : Promise.resolve([]),
     kind === 'knowledge_base' || kind === 'data_domain'
       ? db
-          .select({ businessId: authUsers.businessId })
+          .select({ businessId: s.authUsers.businessId })
           .from(resourceTables[kind])
-          .innerJoin(authUsers, eq(authUsers.businessId, resourceTables[kind].ownerBusinessId))
-          .where(and(eq(resourceTables[kind].id, id), eq(authUsers.disabled, false)))
+          .innerJoin(s.authUsers, eq(s.authUsers.businessId, resourceTables[kind].ownerBusinessId))
+          .where(and(eq(resourceTables[kind].id, id), eq(s.authUsers.disabled, false)))
       : Promise.resolve([]),
   ]);
   const recipients = new Set([
     ...admins,
-    ...managers.map((manager) => manager.businessId),
-    ...owners.map((owner) => owner.businessId),
+    ...managers.map((m) => m.businessId),
+    ...owners.map((o) => o.businessId),
     ...(kind === 'user' ? [id] : []),
   ]);
   const sourceId = `budget:${kind}:${id}:${row.metric}:${monthWindow().key}:${tier}`;
@@ -354,20 +343,16 @@ async function notifyBudget(db: Database, kind: BudgetScopeKind, id: string) {
   );
 }
 
-export function notifyKnowledgeDocumentQuota(db: Database, baseId: string) {
-  return notifyBudget(db, 'knowledge_base', baseId);
-}
-
-export function notifyDataDomainQueryQuota(db: Database, dataDomainId: string) {
-  return notifyBudget(db, 'data_domain', dataDomainId);
-}
-
-export async function notifyRunBudgets(
+export const notifyKnowledgeDocumentQuota = (db: Database, baseId: string) =>
+  notifyBudget(db, 'knowledge_base', baseId);
+export const notifyDataDomainQueryQuota = (db: Database, dataDomainId: string) =>
+  notifyBudget(db, 'data_domain', dataDomainId);
+export const notifyRunBudgets = async (
   db: Database,
   input: { initiatedBy: string | null; departmentId: string | null },
-) {
+) => {
   await Promise.all([
     ...(input.initiatedBy === null ? [] : [notifyBudget(db, 'user', input.initiatedBy)]),
     ...(input.departmentId === null ? [] : [notifyBudget(db, 'department', input.departmentId)]),
   ]);
-}
+};

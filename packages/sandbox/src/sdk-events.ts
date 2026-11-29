@@ -4,11 +4,9 @@ import type { SDKMessage, SDKResultMessage } from '@anthropic-ai/claude-agent-sd
 
 function tokenUsage(
   modelUsage: Record<string, { inputTokens?: number; outputTokens?: number }> | undefined,
-): { inputTokens?: number; outputTokens?: number } {
+) {
   if (!modelUsage) return {};
-  let inputTokens = 0;
-  let outputTokens = 0;
-  let seen = false;
+  let [inputTokens, outputTokens, seen] = [0, 0, false];
   for (const u of Object.values(modelUsage)) {
     if (typeof u.inputTokens === 'number') {
       inputTokens += u.inputTokens;
@@ -22,7 +20,7 @@ function tokenUsage(
   return seen ? { inputTokens, outputTokens } : {};
 }
 
-const toolResultText = (content: unknown): string =>
+const toolResultText = (content: unknown) =>
   typeof content === 'string'
     ? content
     : Array.isArray(content)
@@ -39,8 +37,12 @@ const toolResultText = (content: unknown): string =>
           )
           .join('\n')
       : '';
-
 const parentTag = (id: string | null) => (id === null ? {} : { parentToolUseId: id });
+const totalInputTokens = (u: {
+  input_tokens: number;
+  cache_read_input_tokens?: number | null;
+  cache_creation_input_tokens?: number | null;
+}) => u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
 
 export function createSdkTranslator(input: {
   channelRun: boolean;
@@ -51,24 +53,22 @@ export function createSdkTranslator(input: {
   isAborted: () => boolean;
   onResult: () => void;
 }) {
-  let emittedTerminal = false;
-  let stopped = false;
+  let [emittedTerminal, stopped, finalCancelled] = [false, false, false];
   let initSessionId: string | undefined;
   let finalResult: SDKResultMessage | undefined;
-  let finalCancelled = false;
   const assistantUsage = new Map<string, { inputTokens: number; outputTokens: number }>();
   const openBlocks = new Map<string, { index: number; kind: string }>();
   const todoToolIds = new Set<string>();
 
-  const emit = (event: ChatEvent): void => {
+  const emit = (event: ChatEvent) => {
     if (event.type === 'run_finished') emittedTerminal = true;
     input.write(event);
   };
-  const warn = (logMsg: string, message: string): void => {
+  const warn = (logMsg: string, message: string) => {
     input.log(logMsg);
     emit({ type: 'run_warning', message });
   };
-  const fail = (kind: WireFailureKind, message: string): void => {
+  const fail = (kind: WireFailureKind, message: string) => {
     if (emittedTerminal) return;
     input.log(`run failed (${kind}): ${message}`);
     emit({
@@ -92,7 +92,7 @@ export function createSdkTranslator(input: {
       truncated: true,
     };
   };
-  const capMarked = (value: string): string => {
+  const capMarked = (value: string) => {
     const { text, truncated } = cap(value);
     return truncated ? `${text}\n…[truncated]` : text;
   };
@@ -125,19 +125,17 @@ export function createSdkTranslator(input: {
       if (msg.subtype !== 'init') return;
       initSessionId = msg.session_id;
       const failed = msg.mcp_servers?.filter((s) => s.status !== 'connected') ?? [];
-      if (failed.length > 0) {
+      if (failed.length > 0)
         warn(
           `mcp not connected: ${failed.map((s) => `${s.name}=${s.status}`).join(', ')}`,
           `这些 MCP Server 没有连上，本次运行缺少它们的工具：${failed.map((s) => s.name).join('、')}`,
         );
-      }
       const pluginErrors = msg.plugin_errors ?? [];
-      if (pluginErrors.length > 0) {
+      if (pluginErrors.length > 0)
         warn(
           `plugin errors: ${pluginErrors.map((e) => `${e.plugin}:${e.type}`).join(', ')}`,
           `这些插件没有完全加载：${pluginErrors.map((e) => `${e.plugin}（${e.message}）`).join('、')}`,
         );
-      }
       if (
         input.pluginPaths.length > 0 &&
         !input.pluginPaths.some((p) => msg.plugins.some((l) => l.path === p))
@@ -150,18 +148,16 @@ export function createSdkTranslator(input: {
       const u = msg.message.usage;
       if (input.channelRun && msg.error === undefined && u !== undefined) {
         const prev = assistantUsage.get(msg.message.id);
-        const tokens =
-          u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
         assistantUsage.set(msg.message.id, {
-          inputTokens: Math.max(prev?.inputTokens ?? 0, tokens),
+          inputTokens: Math.max(prev?.inputTokens ?? 0, totalInputTokens(u)),
           outputTokens: Math.max(prev?.outputTokens ?? 0, u.output_tokens),
         });
       }
       const parent = parentTag(msg.parent_tool_use_id);
       const open = openBlocks.get(msg.parent_tool_use_id ?? '');
-      for (const block of msg.message.content) {
-        if (block.type === 'text' && block.text.length > 0) {
-          const { text, truncated } = cap(block.text);
+      for (const b of msg.message.content) {
+        if (b.type === 'text' && b.text.length > 0) {
+          const { text, truncated } = cap(b.text);
           emit({
             type: 'assistant_text',
             text,
@@ -170,20 +166,13 @@ export function createSdkTranslator(input: {
             ...(truncated && { truncated }),
             ...parent,
           });
-        } else if (block.type === 'tool_use') {
-          if (block.name === 'TodoWrite' && msg.parent_tool_use_id === null)
-            todoToolIds.add(block.id);
-          emit({
-            type: 'tool_start',
-            toolUseId: block.id,
-            name: block.name,
-            sdkUuid: msg.uuid,
-            ...parent,
-          });
+        } else if (b.type === 'tool_use') {
+          if (b.name === 'TodoWrite' && msg.parent_tool_use_id === null) todoToolIds.add(b.id);
+          emit({ type: 'tool_start', toolUseId: b.id, name: b.name, sdkUuid: msg.uuid, ...parent });
           emit({
             type: 'tool_input',
-            toolUseId: block.id,
-            json: capMarked(JSON.stringify(block.input)),
+            toolUseId: b.id,
+            json: capMarked(JSON.stringify(b.input)),
             ...parent,
           });
         }
@@ -214,9 +203,8 @@ export function createSdkTranslator(input: {
       const { event } = msg;
       const parent = parentTag(msg.parent_tool_use_id);
       const key = msg.parent_tool_use_id ?? '';
-      if (event.type === 'message_start' || event.type === 'message_stop') {
-        openBlocks.delete(key);
-      } else if (event.type === 'content_block_start') {
+      if (event.type === 'message_start' || event.type === 'message_stop') openBlocks.delete(key);
+      else if (event.type === 'content_block_start') {
         const kind = event.content_block.type;
         if (kind !== 'text' && kind !== 'tool_use') return;
         openBlocks.set(key, { index: event.index, kind });
@@ -250,24 +238,18 @@ export function createSdkTranslator(input: {
   return {
     emit,
     fail,
-    handle(message: SDKMessage): boolean {
-      const handler = SDK_MESSAGE_HANDLERS[message.type] as ((msg: SDKMessage) => void) | undefined;
-      handler?.(message);
+    handle(message: SDKMessage) {
+      (SDK_MESSAGE_HANDLERS[message.type] as ((msg: SDKMessage) => void) | undefined)?.(message);
       return !stopped;
     },
-    flushFinal(): void {
+    flushFinal() {
       const msg = finalResult;
       if (msg === undefined || emittedTerminal) return;
       const snap = input.channelRun ? tokenUsage(Object.fromEntries(assistantUsage)) : {};
       const u = msg.usage;
       const usage = input.channelRun
         ? {
-            inputTokens: Math.max(
-              u.input_tokens +
-                (u.cache_read_input_tokens ?? 0) +
-                (u.cache_creation_input_tokens ?? 0),
-              snap.inputTokens ?? 0,
-            ),
+            inputTokens: Math.max(totalInputTokens(u), snap.inputTokens ?? 0),
             outputTokens: Math.max(u.output_tokens, snap.outputTokens ?? 0),
           }
         : tokenUsage(msg.modelUsage);
