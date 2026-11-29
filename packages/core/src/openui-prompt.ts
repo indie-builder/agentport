@@ -40,14 +40,15 @@ const TOOL_EXAMPLES = [
   `Example 6 — Live data with Query, filter binding, and Mutation refresh:\n\n${TOOL_EXAMPLE_PROGRAM}`,
 ];
 
-/** lang-core 的 ToolSpec 要求 outputSchema；平台侧可以没有，用 object 占位以保留入参签名。 */
+/** lang-core@1.2.0 .d.mts marks outputSchema required while runtime checks `if (t.outputSchema)`. */
 function toToolSpec(tool: OpenUiToolDescriptor): ToolSpec {
-  return {
+  const spec: Omit<ToolSpec, 'outputSchema'> & { outputSchema?: Record<string, unknown> } = {
     name: tool.name,
     description: tool.description,
     inputSchema: tool.inputSchema,
-    outputSchema: tool.outputSchema ?? { type: 'object' },
+    ...(tool.outputSchema === undefined ? {} : { outputSchema: tool.outputSchema }),
   };
+  return spec as ToolSpec;
 }
 
 export function openuiSystemPrompt(tools: OpenUiToolDescriptor[] = []): string {
@@ -61,7 +62,15 @@ export function openuiSystemPrompt(tools: OpenUiToolDescriptor[] = []): string {
   const cached = cache.peek(key);
   if (cached !== undefined) return cached;
 
-  const { tools: _ignored, examples, ...options } = openUiPromptOptions();
+  const { tools: _ignored, examples, additionalRules, ...options } = openUiPromptOptions();
+  const hasTools = tools.length > 0;
+  const filteredRules = additionalRules.filter((rule) => {
+    if (rule.includes('Every response is a single Card')) return false;
+    if (hasTools && rule.includes('When asked about data, generate realistic/plausible data')) {
+      return false;
+    }
+    return true;
+  });
   const library: LibrarySpec = {
     root: spec.root,
     components: spec.components,
@@ -74,8 +83,9 @@ export function openuiSystemPrompt(tools: OpenUiToolDescriptor[] = []): string {
       bindings: true,
       builtinFunctions: true,
       preamble: INLINE_PREAMBLE,
-      examples,
-      ...(tools.length === 0 ? {} : { tools: tools.map(toToolSpec), toolExamples: TOOL_EXAMPLES }),
+      examples: hasTools ? [] : examples,
+      additionalRules: filteredRules,
+      ...(hasTools ? { tools: tools.map(toToolSpec), toolExamples: TOOL_EXAMPLES } : {}),
     },
   };
   const prompt = generateSystemPrompt(input);

@@ -1,8 +1,34 @@
 import { errorText, segmentOpenUi } from '@agentport/shared';
-import { createParser, mergeStatements, type ParseResult } from '@openuidev/lang-core';
+import {
+  createParser,
+  type EvaluationContext,
+  evaluate,
+  mergeStatements,
+  type ParseResult,
+} from '@openuidev/lang-core';
 import librarySpec from './generated/openui.spec.json' with { type: 'json' };
 
 const parser = createParser(librarySpec.schema, librarySpec.root);
+
+export function declaredOpenUiTools(program: string): ReadonlySet<string> {
+  const trimmed = program.trim();
+  if (trimmed === '') return new Set();
+  const parsed = parser.parse(trimmed);
+  const ctx: EvaluationContext = {
+    getState: (name) => parsed.stateDeclarations[name] ?? null,
+    resolveRef: () => null,
+  };
+  const tools = new Set<string>();
+  for (const statement of [...parsed.queryStatements, ...parsed.mutationStatements]) {
+    if (statement.toolAST === null) continue;
+    const value =
+      statement.toolAST.k === 'Str' ? statement.toolAST.v : evaluate(statement.toolAST, ctx);
+    if (typeof value === 'string' && value !== '') {
+      tools.add(value);
+    }
+  }
+  return tools;
+}
 
 function parsesUsable(program: string): boolean {
   if (program.trim() === '') return false;

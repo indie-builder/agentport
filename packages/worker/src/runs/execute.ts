@@ -298,8 +298,7 @@ export async function runAgentJob(
     }
   }
   if (subject === null) return;
-  const agentId = run.agentId;
-  const conversationId = run.conversationId;
+  const { agentId, conversationId } = run;
   const runLog = runScopedLogger(logger, {
     runId,
     requestId: jobRequestId,
@@ -542,7 +541,8 @@ export async function runAgentJob(
         })
         .where(eq(schema.agentRuns.id, runId));
 
-      runUiFormat = effectiveAgent.uiFormat === 'openui' ? 'openui' : 'markdown';
+      runUiFormat =
+        run.channelId === null && effectiveAgent.uiFormat === 'openui' ? 'openui' : 'markdown';
 
       const timeoutMs = effectiveAgent.timeoutMs;
       const sdkState = await repo.chat.getConversationSdkState(db, conversationId);
@@ -725,7 +725,7 @@ export async function runAgentJob(
         hasSubAgents,
         hasWorkflows,
       } = await writeWorkspace({
-        agent: { ...effectiveAgent, serverNames: parentServerNames },
+        agent: { ...effectiveAgent, uiFormat: runUiFormat, serverNames: parentServerNames },
         runId,
         servers: await Promise.all(
           serverRows.map(async (server) => ({
@@ -741,7 +741,7 @@ export async function runAgentJob(
         workflows,
         hooks: effectiveAgent.hooksEnabled ? effectiveAgent.hooksConfig : null,
         hookFiles,
-        ...(effectiveAgent.uiFormat === 'openui' && definition !== null
+        ...(runUiFormat === 'openui' && definition !== null
           ? {
               openuiTools: repo.openui.listOpenUiToolsFromSnapshot(
                 effectiveAgent,

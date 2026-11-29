@@ -65,8 +65,9 @@ export function createWorkspaceAssembly(deps: { db: Db; workspacesDir: string; l
       plugins,
       memoryPolicy,
     } = input;
+    const uiFormat = uiFormatSchema.parse(agent.uiFormat);
     const openuiTools =
-      agent.uiFormat === 'openui'
+      uiFormat === 'openui'
         ? (input.openuiTools ?? (await repo.openui.listOpenUiTools(deps.db, agent.id)))
         : [];
     const files = renderWorkspace(
@@ -74,7 +75,7 @@ export function createWorkspaceAssembly(deps: { db: Db; workspacesDir: string; l
         agent: {
           ...agent,
           permissionMode: permissionModeSchema.parse(agent.permissionMode),
-          uiFormat: uiFormatSchema.parse(agent.uiFormat),
+          uiFormat,
           effort: effortSchema.nullable().parse(agent.effort),
         },
         servers,

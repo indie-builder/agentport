@@ -2,15 +2,17 @@ import { chatContract } from '@agentport/contract/chat';
 import {
   AppError,
   CONTENT_BLOCKED_MESSAGE,
+  declaredOpenUiTools,
   decryptSecrets,
   evaluateToolApproval,
+  extractToolResult,
   fail,
   notFound,
 } from '@agentport/core';
 import { assertSafeUrl } from '@agentport/core/net-guard';
 import { repo } from '@agentport/db';
 import type { AgentDefinitionServer, OpenUiToolResult } from '@agentport/shared';
-import { openUiToolResultSchema, toolApprovalMethodSchema } from '@agentport/shared';
+import { openUiToolResultSchema, segmentOpenUi, toolApprovalMethodSchema } from '@agentport/shared';
 import {
   type CallToolResult,
   Client,
@@ -25,7 +27,6 @@ import { checkOutboundToolArgs } from '../security/outbound-policy.js';
 import { buildGeneratedServer } from '../servers/generated.js';
 import { getServerWithSecrets, listTools, str } from '../servers/repo.js';
 import { loadOpenuiConversation, MESSAGE_NOT_IN_CONVERSATION_MESSAGE } from './access.js';
-import { hasOpenUiBlock } from './openui-actions.js';
 
 const CLIENT_TIMEOUT_MS = 35000;
 async function validateArgs(
@@ -130,28 +131,6 @@ async function callTool(
     await client.close().catch(() => undefined);
   }
 }
-function extractToolResult(result: CallToolResult): unknown {
-  if (result.isError === true) {
-    const text = result.content
-      ?.filter((item) => item.type === 'text')
-      .map((item) => item.text)
-      .join('\n');
-    throw new AppError('UPSTREAM_FAILED', text || '上游返回错误');
-  }
-  if (result.structuredContent != null) return result.structuredContent;
-  const parts = result.content
-    ?.filter((item) => item.type === 'text')
-    .map((item) => item.text ?? '');
-  if (parts !== undefined && parts.length > 0) {
-    const text = parts.join('');
-    try {
-      return JSON.parse(text);
-    } catch {
-      return text;
-    }
-  }
-  return null;
-}
 async function approvalRolesFor(context: RequestContext, agentId: string): Promise<string[]> {
   const principal = context.principal;
   if (principal === null) return [];
@@ -203,9 +182,22 @@ export const chatToolsRouter = {
       return fail('FORBIDDEN', '子智能体的输出没有可执行的界面动作；请刷新后重试');
     }
     const text = message.uiProgram ?? (typeof content?.text === 'string' ? content.text : '');
-    const segmentExists = hasOpenUiBlock(text, blockKey);
-    if (!segmentExists) {
+    const segment = segmentOpenUi(text).find(
+      (entry) => entry.kind === 'openui' && entry.blockKey === blockKey,
+    );
+    if (!segment) {
       return fail('INVALID_INPUT', `该消息没有 ${blockKey} 这个界面段；请刷新后重试`);
+    }
+    if (!declaredOpenUiTools(segment.text).has(toolName)) {
+      await repo.audit.writeAudit(context.db, context.log, {
+        actor: actorOf(context),
+        action: 'openui.tool.denied',
+        target: conversationId,
+        input: { toolName, blockKey },
+        status: 'denied',
+        requestId: context.requestId,
+      });
+      return fail('FORBIDDEN', '该界面段未声明此工具调用；请刷新后重试');
     }
     const snapshot = await repo.openui.getRunDefinitionSnapshotForMessage(
       context.db,
@@ -325,9 +317,14 @@ export const chatToolsRouter = {
         : snapshot.resources.servers.find((entry) => entry.id === tool.serverId);
     const startedAt = Date.now();
     try {
-      const data = extractToolResult(
-        await callTool(context, tool, args, conversation.agentId, snapshotServer),
-      );
+      const toolResult = await callTool(context, tool, args, conversation.agentId, snapshotServer);
+      const data = extractToolResult({
+        content: toolResult.content,
+        ...(toolResult.structuredContent === undefined
+          ? {}
+          : { structuredContent: toolResult.structuredContent }),
+        ...(toolResult.isError === undefined ? {} : { isError: toolResult.isError }),
+      });
       await repo.audit.writeAudit(context.db, context.log, {
         actor: actorOf(context),
         action: 'openui.tool.called',
@@ -339,7 +336,10 @@ export const chatToolsRouter = {
       });
       return { status: 200 as const, body: openUiToolResultSchema.parse({ status: 'ok', data }) };
     } catch (err) {
-      const message = err instanceof AppError ? err.message : '工具调用失败';
+      const message =
+        err instanceof AppError || (err instanceof Error && err.name === 'McpToolError')
+          ? err.message
+          : '工具调用失败';
       await repo.audit.writeAudit(context.db, context.log, {
         actor: actorOf(context),
         action: 'openui.tool.called',
