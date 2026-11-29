@@ -54,7 +54,7 @@ const formatGitError = (prefix: string, result: { stderr: string }): string => {
 
 const detectChangedFiles = async (
   explicitBase: string | undefined,
-): Promise<{ changedFiles: string[]; deletedOrRenamedFiles: string[] }> => {
+): Promise<{ base: string; changedFiles: string[]; deletedOrRenamedFiles: string[] }> => {
   let base = explicitBase;
   if (base) {
     const verified = await runGit(['rev-parse', '--verify', `${base}^{commit}`]);
@@ -99,6 +99,7 @@ const detectChangedFiles = async (
   for (const file of parsed.deletedOrRenamedFiles) deletedSet.add(file);
 
   return {
+    base,
     changedFiles: [...changedSet],
     deletedOrRenamedFiles: [...deletedSet],
   };
@@ -255,11 +256,15 @@ const run = async (): Promise<void> => {
   }
 
   const started = performance.now();
-  let gitChanges: { changedFiles: string[]; deletedOrRenamedFiles: string[] };
+  let gitChanges: {
+    base: string | undefined;
+    changedFiles: string[];
+    deletedOrRenamedFiles: string[];
+  };
   try {
     gitChanges = options.changed
       ? await detectChangedFiles(options.base)
-      : { changedFiles: [], deletedOrRenamedFiles: [] };
+      : { base: undefined, changedFiles: [], deletedOrRenamedFiles: [] };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     if (options.json) {
@@ -275,6 +280,7 @@ const run = async (): Promise<void> => {
     options,
     changedFiles: gitChanges.changedFiles,
     deletedOrRenamedFiles: gitChanges.deletedOrRenamedFiles,
+    resolvedBase: gitChanges.base,
   });
 
   const verbose = options.verbose && !options.json;

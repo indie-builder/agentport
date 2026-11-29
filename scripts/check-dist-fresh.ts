@@ -125,7 +125,7 @@ export const findStaleDistPackages = (
 
 const formatStaleError = (stale: readonly StalePackage[]): string => {
   const list = stale.map((item) => `${item.pkg} (${item.reason}: ${item.detail})`).join(', ');
-  return `[dist-fresh] workspace 构建产物缺失或早于源码: ${list}. 请先运行 bun run typecheck（或加 --auto-build / AGENTPORT_AUTO_BUILD=1）后再跑测试。`;
+  return `[dist-fresh] workspace 构建产物缺失或早于源码: ${list}. 请先运行 bun run typecheck:backend（或加 --auto-build / AGENTPORT_AUTO_BUILD=1）后再跑测试。`;
 };
 
 export const ensureDistFresh = (options: {
@@ -145,7 +145,7 @@ export const ensureDistFresh = (options: {
   }
 
   if (options.autoBuild || env.AGENTPORT_AUTO_BUILD === '1') {
-    const buildResult = Bun.spawnSync([process.execPath, 'run', 'typecheck'], {
+    const buildResult = Bun.spawnSync([process.execPath, 'run', 'typecheck:backend'], {
       cwd: options.root,
       stdin: 'inherit',
       stdout: 'inherit',
@@ -153,7 +153,7 @@ export const ensureDistFresh = (options: {
     });
     if (!buildResult.success) {
       throw new Error(
-        `[dist-fresh] 自动构建失败 (exit ${buildResult.exitCode ?? 1})，请先手动执行 bun run typecheck。`,
+        `[dist-fresh] 自动构建失败 (exit ${buildResult.exitCode ?? 1})，请先手动执行 bun run typecheck:backend。`,
       );
     }
     const remainingStale = findStaleDistPackages(options.root, options.packages);

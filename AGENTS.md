@@ -102,7 +102,7 @@
 
 ## 交付
 
-- 提交、推送、PR、合并授权、本地 CI（`bun run ci` / `ci:e2e`，无 GitHub CI，合并不等 CI）与收尾见 [docs/DEV-WORKFLOW.md](docs/DEV-WORKFLOW.md) §2-6、§2-7、§5。
+- 交付门禁默认跑 `bun run ci:changed`（~15-35s，日常默认验收），每次代码交付守住 `bun run ci:fast`（~7s，防腐底线）；全量 `bun run ci`（~150s，按需加 `ci:e2e`）仅用于公共底座改动、依赖升级、发版与定期巡检；无 GitHub CI，合并不等 CI。提交、推送、PR、合并授权、分级评审与收尾见 [docs/DEV-WORKFLOW.md](docs/DEV-WORKFLOW.md) §2-5、§2-6、§2-7、§5。
 - 每个能力附可执行验证命令与真实输出；UI 改动按 [packages/web/AGENTS.md](packages/web/AGENTS.md#ui-验收硬性) 做真实渲染与多视口长图验收；并发/安全改动附测试或实测记录。
 - 代码与文档冲突时以代码为准并修文档，最终回复列出冲突点；待决策项记入 `docs/DECISIONS-PENDING.md`。
 

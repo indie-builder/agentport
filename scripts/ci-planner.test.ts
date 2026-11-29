@@ -181,6 +181,7 @@ describe('planCi', () => {
     expect(stages.get('typecheck:web')?.dependsOn).toEqual(['typecheck:backend']);
     expect(stages.get('build:web')?.args).toEqual(['run', '--filter', '@agentport/web', 'build']);
     expect(stages.get('build:web')?.dependsOn).toEqual(['typecheck:backend']);
+    expect(stages.get('test')?.args).toEqual(['run', 'test:sharded']);
     expect(stages.get('test')?.dependsOn).toEqual(['typecheck:backend']);
     expect(stages.get('test:web')?.args).toEqual(['run', 'test:web', '--', '--maxWorkers=4']);
     expect(stages.get('test:web')?.dependsOn).toEqual(['typecheck:backend']);
@@ -353,14 +354,127 @@ describe('planCi', () => {
     expect(stages.get('typecheck:web')?.enabled).toBe(false);
   });
 
-  test('triggers full run when root config file changes', () => {
-    const plan = planCi({
+  test('triggers full run when global root config file changes', () => {
+    for (const file of [
+      'package.json',
+      'bun.lock',
+      'tsconfig.json',
+      'tsconfig.base.json',
+      'bunfig.toml',
+    ]) {
+      const plan = planCi({
+        options: parseCiArgs(['--changed']),
+        changedFiles: [file],
+        resolvedBase: 'origin/main',
+      });
+      const stages = byName(plan);
+      expect(plan.fullRun).toBe(true);
+      expect(plan.affectedPackages).toHaveLength(8);
+      expect(stages.get('lint:contract:test')?.enabled).toBe(true);
+      expect(stages.get('test')?.args).toEqual(['run', 'test:sharded']);
+      expect(stages.get('test:web')?.args).toEqual(['run', 'test:web', '--', '--maxWorkers=4']);
+    }
+  });
+
+  test('routes non-global root config files precisely without triggering fullRun', () => {
+    const biomePlan = planCi({
       options: parseCiArgs(['--changed']),
-      changedFiles: ['tsconfig.json'],
+      changedFiles: ['biome.json'],
     });
-    expect(plan.fullRun).toBe(true);
-    expect(plan.affectedPackages).toHaveLength(8);
-    expect(byName(plan).get('lint:contract:test')?.enabled).toBe(true);
+    const biomeStages = byName(biomePlan);
+    expect(biomePlan.fullRun).toBe(false);
+    expect(biomePlan.affectedPackages).toEqual([]);
+    expect(biomeStages.get('lint:biome')?.enabled).toBe(true);
+    expect(biomeStages.get('lint:deadcode')?.enabled).toBe(false);
+    expect(biomeStages.get('typecheck:backend')?.enabled).toBe(false);
+    expect(biomeStages.get('test')?.enabled).toBe(false);
+    expect(biomeStages.get('test:web')?.enabled).toBe(false);
+
+    const scriptsTsconfigPlan = planCi({
+      options: parseCiArgs(['--changed']),
+      changedFiles: ['tsconfig.scripts.json'],
+    });
+    const scriptsTsconfigStages = byName(scriptsTsconfigPlan);
+    expect(scriptsTsconfigPlan.fullRun).toBe(false);
+    expect(scriptsTsconfigStages.get('typecheck:scripts')?.enabled).toBe(true);
+    expect(scriptsTsconfigStages.get('lint:biome')?.enabled).toBe(true);
+    expect(scriptsTsconfigStages.get('typecheck:backend')?.enabled).toBe(false);
+    expect(scriptsTsconfigStages.get('typecheck:e2e')?.enabled).toBe(false);
+    expect(scriptsTsconfigStages.get('typecheck:tests')?.enabled).toBe(false);
+    expect(scriptsTsconfigStages.get('test')?.enabled).toBe(false);
+
+    const e2eTsconfigPlan = planCi({
+      options: parseCiArgs(['--changed']),
+      changedFiles: ['tsconfig.e2e.json'],
+    });
+    const e2eTsconfigStages = byName(e2eTsconfigPlan);
+    expect(e2eTsconfigPlan.fullRun).toBe(false);
+    expect(e2eTsconfigStages.get('typecheck:e2e')?.enabled).toBe(true);
+    expect(e2eTsconfigStages.get('lint:biome')?.enabled).toBe(true);
+    expect(e2eTsconfigStages.get('typecheck:backend')?.enabled).toBe(false);
+    expect(e2eTsconfigStages.get('typecheck:scripts')?.enabled).toBe(false);
+    expect(e2eTsconfigStages.get('typecheck:tests')?.enabled).toBe(false);
+
+    const testsTsconfigPlan = planCi({
+      options: parseCiArgs(['--changed']),
+      changedFiles: ['tsconfig.tests.json'],
+    });
+    const testsTsconfigStages = byName(testsTsconfigPlan);
+    expect(testsTsconfigPlan.fullRun).toBe(false);
+    expect(testsTsconfigStages.get('typecheck:tests')?.enabled).toBe(true);
+    expect(testsTsconfigStages.get('typecheck:backend')?.enabled).toBe(true);
+    expect(testsTsconfigStages.get('lint:biome')?.enabled).toBe(true);
+    expect(testsTsconfigStages.get('test')?.enabled).toBe(false);
+    expect(testsTsconfigStages.get('test:web')?.enabled).toBe(false);
+
+    const vitestPlan = planCi({
+      options: parseCiArgs(['--changed']),
+      changedFiles: ['vitest.config.ts'],
+      resolvedBase: 'origin/main',
+    });
+    const vitestStages = byName(vitestPlan);
+    expect(vitestPlan.fullRun).toBe(false);
+    expect(vitestStages.get('test:web')?.enabled).toBe(true);
+    expect(vitestStages.get('test:web')?.args).toEqual(['run', 'test:web', '--', '--maxWorkers=4']);
+    expect(vitestStages.get('typecheck:web')?.enabled).toBe(true);
+    expect(vitestStages.get('typecheck:backend')?.enabled).toBe(true);
+    expect(vitestStages.get('lint:biome')?.enabled).toBe(true);
+    expect(vitestStages.get('lint:deadcode')?.enabled).toBe(true);
+    expect(vitestStages.get('test')?.enabled).toBe(false);
+
+    const vitestFastPlan = planCi({
+      options: parseCiArgs(['--changed', '--fast']),
+      changedFiles: ['vitest.config.ts'],
+    });
+    const vitestFastStages = byName(vitestFastPlan);
+    expect(vitestFastStages.get('test:web')?.enabled).toBe(false);
+    expect(vitestFastStages.get('test:web')?.skipReason).toBe('--fast');
+    expect(vitestFastStages.get('typecheck:web')?.enabled).toBe(true);
+    expect(vitestFastStages.get('typecheck:backend')?.enabled).toBe(true);
+
+    const dockerPlan = planCi({
+      options: parseCiArgs(['--changed']),
+      changedFiles: ['Dockerfile'],
+    });
+    const dockerStages = byName(dockerPlan);
+    expect(dockerPlan.fullRun).toBe(false);
+    expect(dockerStages.get('lint:contract')?.enabled).toBe(true);
+    expect(dockerStages.get('typecheck:backend')?.enabled).toBe(true);
+    expect(dockerStages.get('test')?.enabled).toBe(true);
+    expect(dockerStages.get('test')?.args).toEqual(['run', 'test:sharded', '--only-docker']);
+    expect(dockerStages.get('lint:biome')?.enabled).toBe(false);
+    expect(dockerStages.get('test:web')?.enabled).toBe(false);
+
+    const dockerFastPlan = planCi({
+      options: parseCiArgs(['--changed', '--fast']),
+      changedFiles: ['Dockerfile'],
+    });
+    const dockerFastStages = byName(dockerFastPlan);
+    expect(dockerFastStages.get('lint:contract')?.enabled).toBe(true);
+    expect(dockerFastStages.get('typecheck:backend')?.enabled).toBe(false);
+    expect(dockerFastStages.get('typecheck:backend')?.skipReason).toBe('unchanged');
+    expect(dockerFastStages.get('test')?.enabled).toBe(false);
+    expect(dockerFastStages.get('test')?.skipReason).toBe('--fast');
   });
 
   test('activates openui:check and typecheck stages for shared/script openui triggers without build:web dependency', () => {
@@ -461,15 +575,24 @@ describe('planCi', () => {
     expect(byName(plan).get('formal')?.enabled).toBe(true);
   });
 
-  test('activates typecheck:scripts and test for tests/support changes', () => {
+  test('activates typecheck:scripts, typecheck:backend (non-fast) and test for tests/support changes', () => {
     const plan = planCi({
       options: parseCiArgs(['--changed']),
       changedFiles: ['tests/support/execution-stack.ts'],
     });
     const stages = byName(plan);
+    expect(stages.get('typecheck:backend')?.enabled).toBe(true);
     expect(stages.get('typecheck:scripts')?.enabled).toBe(true);
     expect(stages.get('typecheck:e2e')?.enabled).toBe(true);
     expect(stages.get('test')?.enabled).toBe(true);
+
+    const fastPlan = planCi({
+      options: parseCiArgs(['--changed', '--fast']),
+      changedFiles: ['tests/support/execution-stack.ts'],
+    });
+    const fastStages = byName(fastPlan);
+    expect(fastStages.get('typecheck:backend')?.enabled).toBe(false);
+    expect(fastStages.get('test')?.skipReason).toBe('--fast');
   });
 
   test('includes typecheck:backend, typecheck:web, and typecheck:e2e in e2e dependsOn and always uses @agentport/web build filter', () => {
@@ -498,9 +621,13 @@ describe('planCi', () => {
       options: parseCiArgs(['--changed']),
       changedFiles: ['knip.json'],
     });
-    expect(knipPlan.fullRun).toBe(true);
-    expect(knipPlan.affectedPackages).toHaveLength(8);
-    expect(byName(knipPlan).get('lint:deadcode')?.enabled).toBe(true);
+    const knipStages = byName(knipPlan);
+    expect(knipPlan.fullRun).toBe(false);
+    expect(knipPlan.affectedPackages).toEqual([]);
+    expect(knipStages.get('lint:deadcode')?.enabled).toBe(true);
+    expect(knipStages.get('lint:biome')?.enabled).toBe(true);
+    expect(knipStages.get('test')?.enabled).toBe(false);
+    expect(knipStages.get('test:web')?.enabled).toBe(false);
 
     const deletePlan = planCi({
       options: parseCiArgs(['--changed']),
@@ -555,6 +682,7 @@ describe('planCi', () => {
       changedFiles: ['scripts/test-env.ts'],
     });
     expect(byName(testEnvPlan).get('scripts:test')?.enabled).toBe(true);
+    expect(byName(testEnvPlan).get('typecheck:backend')?.enabled).toBe(true);
     expect(byName(testEnvPlan).get('test')?.enabled).toBe(true);
 
     for (const file of ['scripts/test-backend.ts', 'scripts/test-backend-sharded.ts']) {
@@ -562,7 +690,35 @@ describe('planCi', () => {
         options: parseCiArgs(['--changed']),
         changedFiles: [file],
       });
+      expect(byName(backendEntryPlan).get('typecheck:backend')?.enabled).toBe(true);
       expect(byName(backendEntryPlan).get('test')?.enabled).toBe(true);
+      expect(byName(backendEntryPlan).get('test')?.args).toEqual([
+        'run',
+        'test:sharded',
+        '--exclude-docker',
+        '--exclude-backup',
+      ]);
+    }
+
+    for (const file of [
+      'packages/worker/test/setup-env.ts',
+      'packages/worker/test/global-setup.ts',
+      'packages/worker/test/isolated-db.ts',
+    ]) {
+      const workerInfraPlan = planCi({
+        options: parseCiArgs(['--changed']),
+        changedFiles: [file],
+      });
+      const workerInfraStages = byName(workerInfraPlan);
+      expect(workerInfraStages.get('typecheck:backend')?.enabled).toBe(true);
+      expect(workerInfraStages.get('typecheck:tests')?.enabled).toBe(true);
+      expect(workerInfraStages.get('test')?.enabled).toBe(true);
+      expect(workerInfraStages.get('test')?.args).toEqual([
+        'run',
+        'test:sharded',
+        '--exclude-docker',
+        '--exclude-backup',
+      ]);
     }
 
     for (const file of [
@@ -647,5 +803,319 @@ describe('planCi', () => {
     const stages = byName(plan);
     expect(stages.get('lint:contract')?.enabled).toBe(true);
     expect(stages.get('lint:contract:test')?.enabled).toBe(true);
+  });
+
+  test('routes --changed backend tests to affected packages and excludes docker/backup by default', () => {
+    const apiPlan = planCi({
+      options: parseCiArgs(['--changed']),
+      changedFiles: ['packages/api/src/modules/agents/router.ts'],
+    });
+    const apiStages = byName(apiPlan);
+    expect(apiStages.get('test')?.enabled).toBe(true);
+    expect(apiStages.get('test')?.args).toEqual([
+      'run',
+      'test:sharded',
+      '--packages=api',
+      '--exclude-docker',
+      '--exclude-backup',
+    ]);
+    expect(apiStages.get('test:web')?.enabled).toBe(false);
+
+    const corePlan = planCi({
+      options: parseCiArgs(['--changed']),
+      changedFiles: ['packages/core/src/logger.ts'],
+      resolvedBase: 'origin/main',
+    });
+    const coreStages = byName(corePlan);
+    expect(coreStages.get('test')?.enabled).toBe(true);
+    expect(coreStages.get('test')?.args).toEqual([
+      'run',
+      'test:sharded',
+      '--packages=core,db,worker,api',
+      '--exclude-docker',
+      '--exclude-backup',
+    ]);
+    expect(coreStages.get('test:web')?.enabled).toBe(true);
+    expect(coreStages.get('test:web')?.args).toEqual(['run', 'test:web', '--', '--maxWorkers=4']);
+
+    const supportPlan = planCi({
+      options: parseCiArgs(['--changed']),
+      changedFiles: ['tests/support/execution-stack.ts'],
+    });
+    expect(byName(supportPlan).get('test')?.args).toEqual([
+      'run',
+      'test:sharded',
+      '--exclude-docker',
+      '--exclude-backup',
+    ]);
+
+    const supportWithDockerPlan = planCi({
+      options: parseCiArgs(['--changed']),
+      changedFiles: ['tests/support/execution-stack.ts', 'Dockerfile'],
+    });
+    expect(byName(supportWithDockerPlan).get('test')?.args).toEqual([
+      'run',
+      'test:sharded',
+      '--exclude-backup',
+    ]);
+
+    const apiAndOpenuiPlan = planCi({
+      options: parseCiArgs(['--changed']),
+      changedFiles: ['packages/api/src/app.ts', 'packages/web/src/openui/library.tsx'],
+    });
+    expect(byName(apiAndOpenuiPlan).get('openui:check')?.args).toEqual(['run', 'openui:check']);
+  });
+
+  test('routes Docker and Backup test triggers precisely in --changed mode', () => {
+    const sandboxPlan = planCi({
+      options: parseCiArgs(['--changed']),
+      changedFiles: ['packages/sandbox/src/runner.ts'],
+    });
+    expect(byName(sandboxPlan).get('test')?.args).toEqual([
+      'run',
+      'test:sharded',
+      '--packages=sandbox',
+      '--only-docker',
+      '--exclude-backup',
+    ]);
+
+    const workerSandboxPlan = planCi({
+      options: parseCiArgs(['--changed']),
+      changedFiles: ['packages/worker/src/sandbox/sessions.ts'],
+    });
+    expect(byName(workerSandboxPlan).get('test')?.args).toEqual([
+      'run',
+      'test:sharded',
+      '--packages=worker',
+      '--exclude-backup',
+    ]);
+
+    const dockerfileAndApiPlan = planCi({
+      options: parseCiArgs(['--changed']),
+      changedFiles: ['Dockerfile', 'packages/api/src/app.ts'],
+    });
+    expect(byName(dockerfileAndApiPlan).get('test')?.args).toEqual([
+      'run',
+      'test:sharded',
+      '--packages=api',
+      '--only-docker',
+      '--exclude-backup',
+    ]);
+
+    for (const file of [
+      'packages/worker/src/runtime-environments/build.ts',
+      'packages/worker/test/session-cleanup-docker.test.ts',
+      'packages/worker/test/session-sandbox-docker-lifecycle.test.ts',
+      'packages/worker/test/session-sandbox-sdk-bash-parent.test.ts',
+      'packages/worker/test/fixtures/session-sandbox-docker-harness.ts',
+      'packages/worker/test/fixtures/session-task.mjs',
+    ]) {
+      const workerDockerPlan = planCi({
+        options: parseCiArgs(['--changed']),
+        changedFiles: [file],
+      });
+      expect(byName(workerDockerPlan).get('test')?.args).toEqual([
+        'run',
+        'test:sharded',
+        '--packages=worker',
+        '--exclude-backup',
+      ]);
+    }
+
+    for (const file of [
+      'packages/api/src/modules/chat/use-cases.ts',
+      'packages/api/src/queue/session-cleanup.ts',
+    ]) {
+      const apiDockerPlan = planCi({
+        options: parseCiArgs(['--changed']),
+        changedFiles: [file],
+      });
+      expect(byName(apiDockerPlan).get('test')?.args).toEqual([
+        'run',
+        'test:sharded',
+        '--packages=api',
+        '--only-docker',
+        '--exclude-backup',
+      ]);
+    }
+
+    for (const file of [
+      'packages/shared/src/sandbox-session.ts',
+      'packages/shared/src/runtime-environment.ts',
+    ]) {
+      const sharedDockerPlan = planCi({
+        options: parseCiArgs(['--changed']),
+        changedFiles: [file],
+      });
+      expect(byName(sharedDockerPlan).get('test')?.args).toEqual([
+        'run',
+        'test:sharded',
+        '--packages=shared,contract,core,db,sandbox,worker,api',
+        '--exclude-backup',
+      ]);
+    }
+
+    const dockerProviderUnitPlan = planCi({
+      options: parseCiArgs(['--changed']),
+      changedFiles: ['packages/worker/test/docker-provider.test.ts'],
+    });
+    expect(byName(dockerProviderUnitPlan).get('test')?.args).toEqual([
+      'run',
+      'test:sharded',
+      '--packages=worker',
+      '--exclude-docker',
+      '--exclude-backup',
+    ]);
+
+    const backupScriptPlan = planCi({
+      options: parseCiArgs(['--changed']),
+      changedFiles: ['scripts/backup.sh'],
+    });
+    const backupScriptStages = byName(backupScriptPlan);
+    expect(backupScriptStages.get('typecheck:backend')?.enabled).toBe(true);
+    expect(backupScriptStages.get('test')?.enabled).toBe(true);
+    expect(backupScriptStages.get('test')?.args).toEqual(['run', 'test:sharded', '--only-backup']);
+
+    const backupScriptFastPlan = planCi({
+      options: parseCiArgs(['--changed', '--fast']),
+      changedFiles: ['scripts/backup.sh'],
+    });
+    expect(byName(backupScriptFastPlan).get('typecheck:backend')?.enabled).toBe(false);
+    expect(byName(backupScriptFastPlan).get('test')?.enabled).toBe(false);
+    expect(byName(backupScriptFastPlan).get('test')?.skipReason).toBe('--fast');
+
+    const restoreAndApiPlan = planCi({
+      options: parseCiArgs(['--changed']),
+      changedFiles: ['scripts/restore.sh', 'packages/api/src/app.ts'],
+    });
+    expect(byName(restoreAndApiPlan).get('test')?.args).toEqual([
+      'run',
+      'test:sharded',
+      '--packages=api',
+      '--exclude-docker',
+      '--only-backup',
+    ]);
+
+    for (const file of [
+      'packages/worker/test/backup-script-backup.test.ts',
+      'packages/worker/test/fixtures/backup-script-harness.ts',
+    ]) {
+      const workerBackupPlan = planCi({
+        options: parseCiArgs(['--changed']),
+        changedFiles: [file],
+      });
+      expect(byName(workerBackupPlan).get('test')?.args).toEqual([
+        'run',
+        'test:sharded',
+        '--packages=worker',
+        '--exclude-docker',
+      ]);
+    }
+
+    const dockerAndBackupPlan = planCi({
+      options: parseCiArgs(['--changed']),
+      changedFiles: ['Dockerfile', 'scripts/backup.sh'],
+    });
+    expect(byName(dockerAndBackupPlan).get('test')?.args).toEqual([
+      'run',
+      'test:sharded',
+      '--only-docker',
+      '--only-backup',
+    ]);
+
+    for (const file of ['.dockerignore', 'scripts/up.sh']) {
+      const sandboxContractPlan = planCi({
+        options: parseCiArgs(['--changed']),
+        changedFiles: [file],
+      });
+      const stages = byName(sandboxContractPlan);
+      expect(stages.get('typecheck:backend')?.enabled).toBe(true);
+      expect(stages.get('typecheck:e2e')?.enabled).toBe(false);
+      expect(stages.get('test')?.enabled).toBe(true);
+      expect(stages.get('test')?.args).toEqual([
+        'run',
+        'test:sharded',
+        '--packages=sandbox',
+        '--exclude-docker',
+        '--exclude-backup',
+      ]);
+
+      const sandboxContractFast = planCi({
+        options: parseCiArgs(['--changed', '--fast']),
+        changedFiles: [file],
+      });
+      expect(byName(sandboxContractFast).get('typecheck:backend')?.enabled).toBe(false);
+      expect(byName(sandboxContractFast).get('typecheck:e2e')?.enabled).toBe(false);
+      expect(byName(sandboxContractFast).get('test')?.skipReason).toBe('--fast');
+    }
+
+    const composePlan = planCi({
+      options: parseCiArgs(['--changed']),
+      changedFiles: ['docker-compose.yml'],
+    });
+    const composeStages = byName(composePlan);
+    expect(composeStages.get('typecheck:backend')?.enabled).toBe(true);
+    expect(composeStages.get('typecheck:e2e')?.enabled).toBe(false);
+    expect(composeStages.get('test')?.enabled).toBe(true);
+    expect(composeStages.get('test')?.args).toEqual([
+      'run',
+      'test:sharded',
+      '--packages=sandbox',
+      '--exclude-docker',
+      '--only-backup',
+    ]);
+  });
+
+  test('routes test:web with Vitest --changed only for direct web-only changes with resolvedBase', () => {
+    const directWebPlan = planCi({
+      options: parseCiArgs(['--changed']),
+      changedFiles: ['packages/web/src/App.tsx'],
+      resolvedBase: 'origin/main',
+    });
+    expect(byName(directWebPlan).get('test:web')?.args).toEqual([
+      'run',
+      'test:web',
+      '--',
+      '--maxWorkers=4',
+      '--changed=origin/main',
+      '--passWithNoTests',
+    ]);
+
+    const noResolvedBasePlan = planCi({
+      options: parseCiArgs(['--changed']),
+      changedFiles: ['packages/web/src/App.tsx'],
+    });
+    expect(byName(noResolvedBasePlan).get('test:web')?.args).toEqual([
+      'run',
+      'test:web',
+      '--',
+      '--maxWorkers=4',
+    ]);
+
+    for (const file of [
+      'vitest.config.ts',
+      'packages/web/vitest.config.ts',
+      'packages/web/test/setup.ts',
+      'packages/web/package.json',
+      'packages/web/tsconfig.test.json',
+      'packages/web/src/styles.css',
+      'packages/web/test/openui-coverage-registry.json',
+      'packages/shared/src/id.ts',
+      'packages/contract/src/chat.ts',
+      'packages/core/src/logger.ts',
+    ]) {
+      const fullWebPlan = planCi({
+        options: parseCiArgs(['--changed']),
+        changedFiles: [file],
+        resolvedBase: 'origin/main',
+      });
+      expect(byName(fullWebPlan).get('test:web')?.enabled).toBe(true);
+      expect(byName(fullWebPlan).get('test:web')?.args).toEqual([
+        'run',
+        'test:web',
+        '--',
+        '--maxWorkers=4',
+      ]);
+    }
   });
 });

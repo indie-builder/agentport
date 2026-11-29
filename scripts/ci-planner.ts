@@ -1,3 +1,5 @@
+import { isBackupTestFile, isDockerTestFile } from './test-backend-sharded.js';
+
 const WORKSPACE_PACKAGES = [
   'shared',
   'contract',
@@ -63,6 +65,7 @@ export type CiPlanInput = {
   options: CiOptions;
   changedFiles: string[];
   deletedOrRenamedFiles?: string[];
+  resolvedBase?: string | undefined;
 };
 
 export type CiPlan = {
@@ -105,19 +108,12 @@ const DIRECT_DEPENDENTS: Record<WorkspacePackage, readonly WorkspacePackage[]> =
   web: [],
 };
 
-const ROOT_CONFIG_FILES = new Set([
+const FULL_RUN_CONFIG_FILES = new Set([
   'package.json',
   'bun.lock',
-  'biome.json',
-  'knip.json',
   'tsconfig.json',
   'tsconfig.base.json',
-  'tsconfig.scripts.json',
-  'tsconfig.e2e.json',
-  'tsconfig.tests.json',
-  'Dockerfile',
   'bunfig.toml',
-  'vitest.config.ts',
 ]);
 
 const WORKSPACE_PACKAGE_SET = new Set<string>(WORKSPACE_PACKAGES);
@@ -315,10 +311,81 @@ const isScriptsTestTriggerFile = (file: string): boolean =>
   file.startsWith('scripts/test-env') ||
   file.startsWith('scripts/baselines/');
 
+const isDockerTestTriggerFile = (file: string): boolean =>
+  file === 'Dockerfile' ||
+  file.startsWith('packages/sandbox/') ||
+  file.startsWith('packages/worker/src/sandbox/') ||
+  file.startsWith('packages/worker/src/runtime-environments/') ||
+  file.startsWith('packages/shared/src/sandbox') ||
+  file.startsWith('packages/shared/src/runtime-environment') ||
+  file === 'packages/api/src/modules/chat/use-cases.ts' ||
+  file === 'packages/api/src/queue/session-cleanup.ts' ||
+  isDockerTestFile(file) ||
+  file.startsWith('packages/worker/test/fixtures/session-sandbox-') ||
+  file === 'packages/worker/test/fixtures/session-task.mjs';
+
+const isBackupTestTriggerFile = (file: string): boolean =>
+  file === 'docker-compose.yml' ||
+  file.startsWith('scripts/backup') ||
+  file.startsWith('scripts/restore') ||
+  isBackupTestFile(file) ||
+  file === 'packages/worker/test/fixtures/backup-script-harness.ts';
+
+const SANDBOX_CONTRACT_TRIGGER_FILES = new Set([
+  'docker-compose.yml',
+  '.dockerignore',
+  'scripts/up.sh',
+]);
+
+const buildBackendTestArgs = ({
+  fullRun,
+  affectedBackendPackages,
+  workerAffected,
+  testSupportChanged,
+  backendTestEntryChanged,
+  dockerTestActive,
+  backupTestActive,
+}: {
+  fullRun: boolean;
+  affectedBackendPackages: readonly WorkspacePackage[];
+  workerAffected: boolean;
+  testSupportChanged: boolean;
+  backendTestEntryChanged: boolean;
+  dockerTestActive: boolean;
+  backupTestActive: boolean;
+}): string[] => {
+  if (fullRun) return ['run', 'test:sharded'];
+  if (testSupportChanged || backendTestEntryChanged) {
+    return [
+      'run',
+      'test:sharded',
+      ...(dockerTestActive ? [] : ['--exclude-docker']),
+      ...(backupTestActive ? [] : ['--exclude-backup']),
+    ];
+  }
+  if (affectedBackendPackages.length > 0) {
+    const args = ['run', 'test:sharded', `--packages=${affectedBackendPackages.join(',')}`];
+    if (!dockerTestActive) args.push('--exclude-docker');
+    else if (!workerAffected) args.push('--only-docker');
+    if (!backupTestActive) args.push('--exclude-backup');
+    else if (!workerAffected) args.push('--only-backup');
+    return args;
+  }
+  return [
+    'run',
+    'test:sharded',
+    ...(dockerTestActive ? ['--only-docker'] : []),
+    ...(backupTestActive ? ['--only-backup'] : []),
+  ];
+};
+
 const BACKEND_TEST_ENTRYPOINT_FILES = new Set([
   'scripts/test-backend.ts',
   'scripts/test-backend-sharded.ts',
   'scripts/test-env.ts',
+  'packages/worker/test/setup-env.ts',
+  'packages/worker/test/global-setup.ts',
+  'packages/worker/test/isolated-db.ts',
 ]);
 
 const isJsOrTsFile = (file: string): boolean => /\.(?:[cm]?[jt]sx?)$/.test(file);
@@ -342,7 +409,7 @@ export const planCi = (input: CiPlanInput): CiPlan => {
 
   const mode = resolveMode(options);
   const noChanges = options.changed && changedFiles.length === 0;
-  const hasRootConfigChange = changedFiles.some((file) => ROOT_CONFIG_FILES.has(file));
+  const hasRootConfigChange = changedFiles.some((file) => FULL_RUN_CONFIG_FILES.has(file));
   const fullRun = !options.changed || hasRootConfigChange;
   const affectedPackages = noChanges
     ? []
@@ -352,7 +419,8 @@ export const planCi = (input: CiPlanInput): CiPlan => {
 
   const affectedSet = new Set<WorkspacePackage>(affectedPackages);
   const anyPackageAffected = affectedPackages.length > 0;
-  const anyBackendAffected = BACKEND_PACKAGES.some((pkg) => affectedSet.has(pkg));
+  const affectedBackendPackages = BACKEND_PACKAGES.filter((pkg) => affectedSet.has(pkg));
+  const anyBackendAffected = affectedBackendPackages.length > 0;
   const webAffected = affectedSet.has('web');
 
   const stageFromFlag = (
@@ -384,6 +452,10 @@ export const planCi = (input: CiPlanInput): CiPlan => {
     };
   };
 
+  const vitestConfigChanged = changedFiles.includes('vitest.config.ts');
+  const tsconfigScriptsChanged = changedFiles.includes('tsconfig.scripts.json');
+  const tsconfigE2eChanged = changedFiles.includes('tsconfig.e2e.json');
+  const tsconfigTestsChanged = changedFiles.includes('tsconfig.tests.json');
   const openuiCheckActive = fullRun || changedFiles.some(isOpenuiCheckTriggerFile);
   const openuiAuditActive =
     openuiCheckActive ||
@@ -391,15 +463,77 @@ export const planCi = (input: CiPlanInput): CiPlan => {
     changedFiles.includes('scripts/audit-openui-coverage.mjs') ||
     deletedOrRenamedFiles.some((file) => file.startsWith('packages/web/test/'));
   const dbMigrationActive = fullRun || changedFiles.some(isDbMigrationTriggerFile);
-  const typecheckBackendActive =
-    fullRun || anyPackageAffected || dbMigrationActive || (openuiCheckActive && !options.fast);
-  const typecheckWebActive = fullRun || webAffected || (openuiCheckActive && !options.fast);
+  const dockerTestActive = changedFiles.some(isDockerTestTriggerFile);
+  const backupTestActive = changedFiles.some(isBackupTestTriggerFile);
   const testSupportChanged = changedFiles.some((file) => file.startsWith('tests/support/'));
   const backendTestEntryChanged = changedFiles.some((file) =>
     BACKEND_TEST_ENTRYPOINT_FILES.has(file),
   );
-  const testActive = fullRun || anyBackendAffected || testSupportChanged || backendTestEntryChanged;
-  const testEnabled = testActive && !options.fast;
+  const sandboxContractChanged = changedFiles.some((file) =>
+    SANDBOX_CONTRACT_TRIGGER_FILES.has(file),
+  );
+  const testBackendPackages = BACKEND_PACKAGES.filter(
+    (pkg) => affectedSet.has(pkg) || (pkg === 'sandbox' && sandboxContractChanged),
+  );
+  const typecheckBackendActive =
+    fullRun ||
+    anyPackageAffected ||
+    dbMigrationActive ||
+    tsconfigTestsChanged ||
+    vitestConfigChanged ||
+    ((openuiCheckActive ||
+      dockerTestActive ||
+      backupTestActive ||
+      sandboxContractChanged ||
+      testSupportChanged ||
+      backendTestEntryChanged) &&
+      !options.fast);
+  const typecheckWebActive =
+    fullRun || webAffected || vitestConfigChanged || (openuiCheckActive && !options.fast);
+  const testActive =
+    fullRun ||
+    testBackendPackages.length > 0 ||
+    testSupportChanged ||
+    backendTestEntryChanged ||
+    dockerTestActive ||
+    backupTestActive;
+  const coreTestsInTestStage =
+    testActive &&
+    !options.fast &&
+    (fullRun || testSupportChanged || backendTestEntryChanged || affectedSet.has('core'));
+  const testArgs = buildBackendTestArgs({
+    fullRun,
+    affectedBackendPackages: testBackendPackages,
+    workerAffected: affectedSet.has('worker'),
+    testSupportChanged,
+    backendTestEntryChanged,
+    dockerTestActive,
+    backupTestActive,
+  });
+  const webFullTestTrigger =
+    fullRun ||
+    vitestConfigChanged ||
+    changedFiles.includes('packages/web/vitest.config.ts') ||
+    changedFiles.includes('packages/web/test/setup.ts') ||
+    changedFiles.some(
+      (file) =>
+        file.startsWith('packages/web/') && (file.endsWith('.css') || file.endsWith('.json')),
+    ) ||
+    affectedSet.has('shared') ||
+    affectedSet.has('contract') ||
+    affectedSet.has('core');
+  const webTestActive = fullRun || webAffected || vitestConfigChanged;
+  const webTestArgs =
+    options.changed && !webFullTestTrigger && input.resolvedBase
+      ? [
+          'run',
+          'test:web',
+          '--',
+          '--maxWorkers=4',
+          `--changed=${input.resolvedBase}`,
+          '--passWithNoTests',
+        ]
+      : ['run', 'test:web', '--', '--maxWorkers=4'];
 
   const stages: PlannedStage[] = [
     stageFromFlag(
@@ -487,19 +621,23 @@ export const planCi = (input: CiPlanInput): CiPlan => {
       fullRun ||
         anyPackageAffected ||
         testSupportChanged ||
+        tsconfigScriptsChanged ||
         changedFiles.some((file) => file.startsWith('scripts/')),
       { dependsOn: ['typecheck:backend'] },
     ),
     stageFromFlag(
       'typecheck:e2e',
       ['run', 'typecheck:e2e'],
-      fullRun || anyBackendAffected || changedFiles.some((file) => file.startsWith('tests/')),
+      fullRun ||
+        anyBackendAffected ||
+        tsconfigE2eChanged ||
+        changedFiles.some((file) => file.startsWith('tests/')),
       { dependsOn: ['typecheck:backend'] },
     ),
     stageFromFlag(
       'typecheck:tests',
       ['run', 'typecheck:tests'],
-      fullRun || TEST_CHECKED_PACKAGES.some((pkg) => affectedSet.has(pkg)),
+      fullRun || tsconfigTestsChanged || TEST_CHECKED_PACKAGES.some((pkg) => affectedSet.has(pkg)),
       { dependsOn: ['typecheck:backend'] },
     ),
     stageFromFlag(
@@ -516,7 +654,7 @@ export const planCi = (input: CiPlanInput): CiPlan => {
     ),
     stageFromFlag(
       'openui:check',
-      testEnabled ? ['run', 'openui:check', '--', '--no-tests'] : ['run', 'openui:check'],
+      coreTestsInTestStage ? ['run', 'openui:check', '--', '--no-tests'] : ['run', 'openui:check'],
       openuiCheckActive,
       {
         fastSkipped: true,
@@ -525,11 +663,11 @@ export const planCi = (input: CiPlanInput): CiPlan => {
       },
     ),
     stageFromFlag('openui:audit', ['run', 'openui:audit'], openuiAuditActive),
-    stageFromFlag('test', ['run', 'test:sharded'], testActive, {
+    stageFromFlag('test', testArgs, testActive, {
       fastSkipped: true,
       dependsOn: ['typecheck:backend'],
     }),
-    stageFromFlag('test:web', ['run', 'test:web', '--', '--maxWorkers=4'], fullRun || webAffected, {
+    stageFromFlag('test:web', webTestArgs, webTestActive, {
       fastSkipped: true,
       dependsOn: ['typecheck:backend'],
     }),
