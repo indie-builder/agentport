@@ -2,7 +2,7 @@ import { createDb } from '@agentport/db';
 import { loadTestEnv } from './test-env.js';
 
 const DEFAULT_MAX_AGE_MINUTES = 120;
-const EPHEMERAL_REDIS_NAME_RE = /^backend_test_redis_[0-9a-f]{16}$/;
+const EPHEMERAL_REDIS_NAME_RE = /^(?:backend_test|pace_visual)_redis_[0-9a-f]{16}$/;
 const EPHEMERAL_CONTAINER_LABEL = 'agentport.test.ephemeral=1';
 const TEST_DB_NAME_RE = /^(?:backend_test|e2e_channel|visual|pace_visual)_[a-z0-9_]+$/;
 const TEMPLATE_DB_NAME_RE = /^backend_test_tpl_[0-9a-f]+$/;

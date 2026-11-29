@@ -6,10 +6,10 @@ import http from 'node:http';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SQL } from 'bun';
+import { loadTestEnv } from './test-env.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const ENV_FILE = join(ROOT, '.env');
-if (existsSync(ENV_FILE)) process.loadEnvFile(ENV_FILE);
+loadTestEnv(ROOT);
 
 const BASE_URL = (process.env.BASE_URL ?? 'http://localhost:3000').replace(/\/+$/, '');
 const ADMIN_USER = process.env.ADMIN_USER ?? 'admin';

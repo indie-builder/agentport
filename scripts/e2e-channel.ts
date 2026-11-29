@@ -29,6 +29,7 @@ import {
   parseRuntimeResource,
   runtimeBuildTag,
 } from '../tests/support/execution-stack.js';
+import { loadTestEnv } from './test-env.js';
 
 const REPO = Bun.fileURLToPath(new URL('..', import.meta.url));
 let IMAGE = process.env.SANDBOX_IMAGE ?? 'agentport/sandbox:dev';
@@ -1390,8 +1391,7 @@ async function printFailureDiagnostics(): Promise<void> {
 }
 
 async function main(): Promise<void> {
-  const envFile = join(REPO, '.env');
-  if (existsSync(envFile)) process.loadEnvFile(envFile);
+  loadTestEnv(REPO);
   const adminDatabaseUrl = process.env.DATABASE_URL;
   assert(adminDatabaseUrl, '找到 .env 的 DATABASE_URL（只作为建临时库的管理连接）');
 
