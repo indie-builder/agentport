@@ -1,4 +1,13 @@
-import { dirname } from 'node:path';
+import { existsSync, rmSync } from 'node:fs';
+import { availableParallelism } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import {
+  BACKEND_ALL_PACKAGES,
+  type CiCache,
+  createCiCache,
+  findInvalidBackendDistPackages,
+  isCacheableStage,
+} from './ci-cache.js';
 import {
   type PlannedStage,
   parseCiArgs,
@@ -8,7 +17,8 @@ import {
   type StageName,
 } from './ci-planner.js';
 
-process.chdir(dirname(import.meta.dir));
+const ROOT = dirname(import.meta.dir);
+process.chdir(ROOT);
 
 type Status = 'PASS' | 'FAIL' | 'SKIP';
 
@@ -17,6 +27,7 @@ type StageResult = {
   status: Status;
   seconds: number;
   command: string;
+  cached?: true;
   reason?: string;
   fixHint?: string;
   output?: string;
@@ -31,6 +42,7 @@ Options:
   --verbose          Stream stage output live instead of buffering
   --e2e              Include e2e:suite stage
   --security         Include audit:high dependency security audit stage
+  --no-cache         Bypass stage cache reads and run all enabled stages live
   -h, --help         Show this help message`;
 
 const runGit = async (args: string[]): Promise<{ ok: boolean; stdout: string; stderr: string }> => {
@@ -104,7 +116,10 @@ const detectChangedFiles = async (
   };
 };
 
-const DEFAULT_SIDECAR_CONCURRENCY = 3;
+const DEFAULT_SIDECAR_CONCURRENCY = Math.max(
+  4,
+  Math.min(6, Math.floor(availableParallelism() / 2)),
+);
 
 const UNTHROTTLED_STAGES = new Set<StageName>(['typecheck:backend', 'test', 'e2e']);
 
@@ -169,11 +184,34 @@ const combineOutput = (stdout: string, stderr: string): string => {
   return parts.join('\n');
 };
 
+const resolveSpawnTarget = (planned: PlannedStage): { cmd: string[]; cwd: string } => {
+  const exec = planned.exec;
+  if (!exec) {
+    return { cmd: [process.execPath, ...planned.args], cwd: ROOT };
+  }
+  if (exec.kind === 'bun') {
+    return {
+      cmd: [process.execPath, ...exec.args],
+      cwd: exec.cwd ? resolve(ROOT, exec.cwd) : ROOT,
+    };
+  }
+  const binPath = resolve(ROOT, exec.bin);
+  if (!existsSync(binPath)) {
+    return { cmd: [process.execPath, ...planned.args], cwd: ROOT };
+  }
+  return {
+    cmd: [binPath, ...exec.args],
+    cwd: exec.cwd ? resolve(ROOT, exec.cwd) : ROOT,
+  };
+};
+
 const executeStage = async (
   planned: PlannedStage,
   verbose: boolean,
   typecheckRan: boolean,
   acquireSidecar: <T>(priority: number, fn: () => Promise<T>) => Promise<T>,
+  cache: CiCache | null,
+  cacheReadEnabled: boolean,
 ): Promise<StageResult> => {
   const command = `bun ${planned.args.join(' ')}`;
   if (!planned.enabled) {
@@ -187,14 +225,38 @@ const executeStage = async (
     };
   }
 
+  const probe = cache ? await cache.checkStage(planned, cacheReadEnabled) : null;
+  if (probe?.hit) {
+    return {
+      stage: planned.stage,
+      status: 'PASS',
+      seconds: probe.seconds,
+      command,
+      cached: true,
+    };
+  }
+
   const runSpawn = async (): Promise<StageResult> => {
     const started = performance.now();
+    if (planned.stage === 'typecheck:backend') {
+      // tsgo treats `.tsbuildinfo` newer than `src` as up-to-date even if `dist/` was deleted.
+      const backendDistMismatch =
+        probe !== null && !probe.hit && probe.backendDistMismatch === true;
+      const pkgsToReset = backendDistMismatch
+        ? BACKEND_ALL_PACKAGES
+        : findInvalidBackendDistPackages(ROOT);
+      for (const pkg of pkgsToReset) {
+        rmSync(join(ROOT, 'packages', pkg, 'tsconfig.tsbuildinfo'), { force: true });
+      }
+    }
     const env =
-      typecheckRan && planned.stage === 'test'
+      typecheckRan && (planned.stage === 'test' || planned.stage === 'openui:check')
         ? { ...process.env, AGENTPORT_DIST_FRESH_CHECKED: '1' }
         : process.env;
+    const target = resolveSpawnTarget(planned);
     try {
-      const proc = Bun.spawn([process.execPath, ...planned.args], {
+      const proc = Bun.spawn(target.cmd, {
+        cwd: target.cwd,
         env,
         stdin: verbose ? 'inherit' : 'ignore',
         stdout: verbose ? 'inherit' : 'pipe',
@@ -230,9 +292,14 @@ const executeStage = async (
     }
   };
 
-  return UNTHROTTLED_STAGES.has(planned.stage)
-    ? runSpawn()
-    : acquireSidecar(stagePriority(planned.stage), runSpawn);
+  const result = UNTHROTTLED_STAGES.has(planned.stage)
+    ? await runSpawn()
+    : await acquireSidecar(stagePriority(planned.stage), runSpawn);
+
+  if (result.status === 'PASS' && cache && probe && !probe.hit && probe.prepared) {
+    await cache.recordPass(probe.prepared);
+  }
+  return result;
 };
 
 const run = async (): Promise<void> => {
@@ -278,6 +345,11 @@ const run = async (): Promise<void> => {
   });
 
   const verbose = options.verbose && !options.json;
+  const cacheReadEnabled = !options.noCache && process.env.CI_NO_CACHE !== '1';
+  const hasCacheableStage = plan.stages.some(
+    (stage) => stage.enabled && isCacheableStage(stage.stage),
+  );
+  const cache = hasCacheableStage ? await createCiCache(ROOT) : null;
 
   const stagePromises = new Map<StageName, Promise<StageResult>>();
   const plannedByName = new Map<StageName, PlannedStage>(
@@ -297,7 +369,14 @@ const run = async (): Promise<void> => {
 
     const promise = (async (): Promise<StageResult> => {
       if (!planned.enabled) {
-        return executeStage(planned, verbose, typecheckRan, acquireSidecar);
+        return executeStage(
+          planned,
+          verbose,
+          typecheckRan,
+          acquireSidecar,
+          cache,
+          cacheReadEnabled,
+        );
       }
 
       const depResults = await Promise.all(
@@ -323,7 +402,7 @@ const run = async (): Promise<void> => {
         };
       }
 
-      return executeStage(planned, verbose, typecheckRan, acquireSidecar);
+      return executeStage(planned, verbose, typecheckRan, acquireSidecar, cache, cacheReadEnabled);
     })();
 
     stagePromises.set(stageName, promise);
@@ -338,8 +417,10 @@ const run = async (): Promise<void> => {
     schedule(stage.stage);
   }
   const results = await Promise.all(plan.stages.map((stage) => schedule(stage.stage)));
+  if (cache) await cache.flush();
   const totalSeconds = (performance.now() - started) / 1000;
   const ok = results.every((result) => result.status !== 'FAIL');
+  const cacheHits = results.filter((result) => result.cached === true).length;
 
   if (options.json) {
     console.log(
@@ -348,6 +429,7 @@ const run = async (): Promise<void> => {
         mode: plan.mode,
         changedFiles: plan.changedFiles,
         affectedPackages: plan.affectedPackages,
+        cacheHits,
         totalSeconds: Number(totalSeconds.toFixed(3)),
         stages: results,
       }),
@@ -375,9 +457,14 @@ const run = async (): Promise<void> => {
   const width = Math.max(14, ...results.map((result) => result.stage.length)) + 2;
   console.log('\nCI summary');
   for (const result of results) {
-    const reason = result.status === 'SKIP' && result.reason ? ` (${result.reason})` : '';
+    const suffix =
+      result.status === 'SKIP' && result.reason
+        ? ` (${result.reason})`
+        : result.cached
+          ? ' (cached)'
+          : '';
     console.log(
-      `${result.stage.padEnd(width)} ${result.status.padEnd(5)} ${result.seconds.toFixed(1)}s${reason}`,
+      `${result.stage.padEnd(width)} ${result.status.padEnd(5)} ${result.seconds.toFixed(1)}s${suffix}`,
     );
   }
   console.log(`${'total'.padEnd(width)} ${''.padEnd(5)} ${totalSeconds.toFixed(1)}s`);

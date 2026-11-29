@@ -43,7 +43,7 @@ bun run verify:formal
 
 - **有界并发参数**（定义在 `formal/agent-run-lifecycle/*.cfg`）：
   - `Producers = {"P1", "P2"}`：2 个并发生产者（`P1` 为初始入队，`P2` 为并发重放/重试入队）。
-  - `Workers = {"W1", "W2"}`：2 个并发 Worker。
+  - `Workers = {W1, W2}`：2 个并发 Worker（启用 `SYMMETRY Symmetry` 即 `Permutations(Workers)` 对称约简）。
   - `MaxAttempts = 2`：对应 `packages/shared/src/run-stream.ts` 中 `runEnqueueOptions` 的 `attempts: 2`。
 - **已建模内容**：
   - 数据库核心状态（`queued` / `running` / `succeeded` / `failed` / `cancelled`）、`errorKind`、`startedAt`、`pendingFinish`、`sandboxId`。

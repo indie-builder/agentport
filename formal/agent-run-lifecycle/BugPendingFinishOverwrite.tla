@@ -1,5 +1,5 @@
 ---- MODULE BugPendingFinishOverwrite ----
-EXTENDS Naturals, FiniteSets
+EXTENDS Naturals, FiniteSets, TLC
 
 CONSTANTS Producers, Workers, MaxAttempts
 
@@ -791,6 +791,8 @@ Next ==
   \/ ReconcileQueuedProbe
   \/ ReconcileQueuedFinalize
   \/ Done
+
+Symmetry == Permutations(Workers)
 
 Spec == Init /\ [][Next]_vars
 

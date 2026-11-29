@@ -63,7 +63,10 @@ const walkLatestMtime = (
   return { count, maxMtimeMs, newestPath };
 };
 
-const findStaleDistPackages = (root: string, packages: readonly string[]): StalePackage[] => {
+export const findStaleDistPackages = (
+  root: string,
+  packages: readonly string[],
+): StalePackage[] => {
   const stale: StalePackage[] = [];
 
   for (const pkg of packages) {

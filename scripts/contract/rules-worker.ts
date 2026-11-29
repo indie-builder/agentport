@@ -1,4 +1,4 @@
-import traverse, { type Binding, type NodePath } from '@babel/traverse';
+import type { Binding, NodePath } from '@babel/traverse';
 import { type AstNode, destructuredPropertyPath, staticMemberName } from './ast-utils.js';
 import type { ContractContext, RuleModule } from './context.js';
 
@@ -132,6 +132,16 @@ export const workerRulesModule: RuleModule = {
       const needScheduler = scheduler && (checkSetInterval || checkSingleFlight);
       if (!needComposition && !needScheduler) continue;
 
+      const stripped = ctx.readStripped(file);
+      const runComposition =
+        needComposition &&
+        ((/\bcreateDb\b/.test(stripped) &&
+          /\bcreateDb\b/.test(stripped.replace(/\btype(?:of)?\s+createDb\b/g, ''))) ||
+          (/\bnew\b/.test(stripped) && /\bDockerSandboxProvider\b/.test(stripped)));
+      const runSetInterval = needScheduler && checkSetInterval && /\bsetInterval\b/.test(stripped);
+      const runSingleFlight = needScheduler && checkSingleFlight && /\binFlight\b/.test(stripped);
+      if (!runComposition && !runSetInterval && !runSingleFlight) continue;
+
       const inFlightAssignments = new Map<
         Binding | string,
         Map<string, { hasNull: boolean; nonNullLine: number | undefined }>
@@ -153,9 +163,9 @@ export const workerRulesModule: RuleModule = {
         inFlightAssignments.set(root, byPath);
       };
 
-      traverse(ctx.readModule(file).ast, {
+      ctx.readModule(file).program.traverse({
         'VariableDeclarator|AssignmentExpression'(path) {
-          if (!needScheduler || !checkSingleFlight) return;
+          if (!runSingleFlight) return;
           if (path.isVariableDeclarator()) {
             const id = path.node.id;
             if (id.type !== 'Identifier' || id.name !== 'inFlight') return;
@@ -190,13 +200,13 @@ export const workerRulesModule: RuleModule = {
         'CallExpression|OptionalCallExpression'(path) {
           const { callee, loc } = path.node;
           const line = loc?.start.line ?? 0;
-          if (needComposition && matchesCompositionTarget(ctx, path.get('callee'), 'createDb')) {
+          if (runComposition && matchesCompositionTarget(ctx, path.get('callee'), 'createDb')) {
             ctx.report(
               'worker-single-composition-root',
               `${displayPath}:${line}: 禁止在组合根（index.ts / maintenance.ts）之外调用 createDb()（通过依赖注入传入 db）`,
             );
           }
-          if (needScheduler && checkSetInterval) {
+          if (runSetInterval) {
             const identifier = callee.type === 'Identifier' ? callee.name : undefined;
             if (
               (identifier === 'setInterval' && !path.scope.getBinding(identifier)) ||
@@ -216,7 +226,7 @@ export const workerRulesModule: RuleModule = {
         },
         NewExpression(path) {
           if (
-            needComposition &&
+            runComposition &&
             matchesCompositionTarget(ctx, path.get('callee'), 'DockerSandboxProvider')
           ) {
             ctx.report(
@@ -227,7 +237,7 @@ export const workerRulesModule: RuleModule = {
         },
       });
 
-      if (needScheduler && checkSingleFlight) {
+      if (runSingleFlight) {
         for (const byPath of inFlightAssignments.values()) {
           for (const { hasNull, nonNullLine } of byPath.values()) {
             if (!hasNull || nonNullLine === undefined) continue;

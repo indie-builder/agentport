@@ -31,6 +31,20 @@ import type { Sandbox, SandboxCreateOptions, SandboxProvider } from '../../src/s
 import { SessionSandboxes } from '../../src/sandbox/sessions.js';
 import { createIsolatedDatabase, type IsolatedDatabase } from '../isolated-db.js';
 
+async function probeDatabase(url: string | undefined): Promise<boolean> {
+  if (!url) return false;
+  let client: ReturnType<typeof createDb>['client'] | undefined;
+  try {
+    ({ client } = createDb(url, { max: 1 }));
+    await client.unsafe('select 1');
+    return true;
+  } catch {
+    return false;
+  } finally {
+    await client?.close().catch(() => undefined);
+  }
+}
+
 async function probeBunRedis(url: string | undefined): Promise<boolean> {
   if (!url) return false;
   const c = new RedisClient(url, { connectionTimeout: 1_000, maxRetries: 1, autoReconnect: false });
@@ -463,8 +477,21 @@ async function createWorkerLifecycleHarness(isolated: IsolatedDatabase, redisUrl
 }
 
 export async function createReadyLifecycleHarness(redisUrl: string) {
-  const isolated = await createIsolatedDatabase('worker_run_lifecycle');
-  if (isolated === null || !(await probeBunRedis(redisUrl))) {
+  const envDbUrl = process.env.DATABASE_URL?.trim();
+  if (process.env.AGENTPORT_ISOLATED_DB === '1' && envDbUrl) {
+    const [dbOk, redisOk] = await Promise.all([probeDatabase(envDbUrl), probeBunRedis(redisUrl)]);
+    if (!dbOk || !redisOk) return null;
+    const name = new URL(envDbUrl).pathname.replace(/^\//, '') || 'isolated';
+    return createWorkerLifecycleHarness(
+      { name, url: envDbUrl, close: async () => undefined },
+      redisUrl,
+    );
+  }
+  const [isolated, redisOk] = await Promise.all([
+    createIsolatedDatabase('worker_run_lifecycle'),
+    probeBunRedis(redisUrl),
+  ]);
+  if (isolated === null || !redisOk) {
     await isolated?.close();
     return null;
   }

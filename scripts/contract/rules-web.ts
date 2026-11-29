@@ -1,6 +1,5 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import traverse from '@babel/traverse';
 import { isInTypePosition } from './ast-utils.js';
 import type { ContractContext, RuleModule } from './context.js';
 
@@ -106,7 +105,7 @@ function checkWebFiles(ctx: ContractContext): void {
 
     if (checkIcon && !file.endsWith('App.tsx')) {
       const src = ctx.read(file);
-      const m = src.match(iconRe);
+      const m = src.includes('lucide-react') ? src.match(iconRe) : null;
       if (m?.[1]) {
         const names = m[1]
           .split(',')
@@ -134,17 +133,19 @@ function checkWebFiles(ctx: ContractContext): void {
 
     if (checkHex && !file.includes('/components/ui/')) {
       const src = ctx.read(file);
-      for (const m of src.matchAll(hexRe)) {
-        if (m.index !== undefined) {
-          ctx.report(
-            'web-hardcoded-hex',
-            `${displayPath}:${ctx.lineAt(src, m.index)}: 硬编码色值 ${m[0]}（用 @theme token）`,
-          );
+      if (src.includes('#')) {
+        for (const m of src.matchAll(hexRe)) {
+          if (m.index !== undefined) {
+            ctx.report(
+              'web-hardcoded-hex',
+              `${displayPath}:${ctx.lineAt(src, m.index)}: 硬编码色值 ${m[0]}（用 @theme token）`,
+            );
+          }
         }
       }
     }
 
-    if (checkButtonVariants) {
+    if (checkButtonVariants && ctx.read(file).includes('buttonVariants')) {
       const code = ctx.readStripped(file);
       for (const line of findButtonVariantsConcatViolations(ctx, code)) {
         ctx.report(
@@ -156,18 +157,20 @@ function checkWebFiles(ctx: ContractContext): void {
 
     if (checkStorage && displayPath !== 'packages/web/src/lib/storage.ts') {
       const src = ctx.read(file);
-      for (const m of src.matchAll(storageRe)) {
-        if (m.index !== undefined) {
-          ctx.report(
-            'web-localstorage',
-            `${displayPath}:${ctx.lineAt(src, m.index)}: 直接访问 localStorage（改用 packages/web/src/lib/storage.ts 的 readStorage / writeStorage）`,
-          );
+      if (src.includes('localStorage')) {
+        for (const m of src.matchAll(storageRe)) {
+          if (m.index !== undefined) {
+            ctx.report(
+              'web-localstorage',
+              `${displayPath}:${ctx.lineAt(src, m.index)}: 直接访问 localStorage（改用 packages/web/src/lib/storage.ts 的 readStorage / writeStorage）`,
+            );
+          }
         }
       }
     }
 
-    if (checkDark) {
-      traverse(ctx.readModule(file).ast, {
+    if (checkDark && /dark:\S/i.test(ctx.readStripped(file))) {
+      ctx.readModule(file).program.traverse({
         StringLiteral(path) {
           if (isInTypePosition(path)) return;
           if (webDarkVariantRe.test(path.node.value)) {

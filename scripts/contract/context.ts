@@ -187,6 +187,324 @@ function isEnvObjectProperty(prop: AstNode): boolean {
   return stringLiteral(prop.key) === 'env';
 }
 
+const IMPORT_FALLBACK_RE =
+  /\brequire\s*(?:\?\.\s*)?\(|(?<![.\w$])import\s*\(|=\s*require\s*\(|\bimport\s+(?:type\s+)?[a-zA-Z_$][\w$]*\s*=/;
+const TAIL_IMPORT_RE =
+  /(?<![.\w$])import(?:\s*['"{*]|\s+(?!\d)[\w$])|\bexport\s*(?:type\b\s*)?(?:\*(?:\s*as\s+(?:[a-zA-Z_$][\w$]*|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")\s+|\s*)from|\{(?:[^}'"]|'(?:\\.|[^'\\])*'|"(?:\\.|[^"\\])*")*\}\s*from)\s*['"]/g;
+const REGEX_PREFIX_KEYWORDS = new Set(
+  'return throw case default else do in instanceof typeof void delete await yield of new'.split(
+    ' ',
+  ),
+);
+const COND_PARENS_KEYWORDS = new Set(['if', 'while', 'for', 'with']);
+
+const isIdentStart = (c: number): boolean =>
+  (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36 || c >= 128;
+const isIdentPart = (c: number): boolean => isIdentStart(c) || (c >= 48 && c <= 57);
+
+function countNewlines(src: string, from: number, to: number): number {
+  let count = 0;
+  let idx = src.indexOf('\n', from);
+  while (idx !== -1 && idx < to) {
+    count += 1;
+    idx = src.indexOf('\n', idx + 1);
+  }
+  return count;
+}
+
+const stripCommentsFast = (src: string): string =>
+  src.includes('//') || src.includes('/*') ? stripComments(src) : src;
+
+function areAllNamedSpecsTypeOnly(body: string): boolean {
+  let count = 0;
+  for (const raw of body.split(',')) {
+    const item = raw.trim();
+    if (!item) continue;
+    count += 1;
+    if (!/^type\s+(?!as\s+\S)\S/.test(item)) return false;
+  }
+  return count > 0;
+}
+
+const ST_SIDE_IMPORT = /import\s*(['"])([^'"\\\n\r]+)\1/y;
+const ST_IMPORT =
+  /import\s*(?:(type)\b\s*)?(?:[a-zA-Z_$][\w$]*(?:\s*,\s*(?:\*\s*as\s+[a-zA-Z_$][\w$]*\s+|\{([^}]*)\}\s*)|\s+)|(?:\*\s*as\s+[a-zA-Z_$][\w$]*\s+|\{([^}]*)\}\s*))from\s*(['"])([^'"\\\n\r]+)\4/y;
+const ST_EXPORT_ALL =
+  /export\s*(?:(type)\b\s*)?\*(?:\s*as\s+[a-zA-Z_$][\w$]*\s+|\s*)from\s*(['"])([^'"\\\n\r]+)\2/y;
+const ST_EXPORT_NAMED =
+  /export\s*(?:(type)\b\s*)?\{([^}]*)\}(?:\s*from\s*(['"])([^'"\\\n\r]+)\3)?/y;
+const ST_DECLARE_MOD = /\s+module\s*(['"])[^'"\\\n\r]+\1\s*\{/y;
+const ST_DOT = /\s*\./y;
+const ST_FROM = /\s*from\b/y;
+const ST_EXP_HEAD = /\s*(?:\*|\{|type\b\s*(?:\*|\{))/y;
+
+function matchSticky(re: RegExp, src: string, pos: number): RegExpExecArray | null {
+  re.lastIndex = pos;
+  return re.exec(src);
+}
+
+function skipQuotedStrict(src: string, start: number, quote: number): number {
+  for (let i = start + 1; i < src.length; i += 1) {
+    const qc = src.charCodeAt(i);
+    if (qc === quote) return i + 1;
+    if (qc === 92) i += src.charCodeAt(i + 1) === 13 && src.charCodeAt(i + 2) === 10 ? 2 : 1;
+    else if (qc === 10 || qc === 13) return -1;
+  }
+  return -1;
+}
+
+function skipRegexLiteral(src: string, start: number): number | null {
+  let inClass = false;
+  for (let j = start + 1; j < src.length; j += 1) {
+    const c = src.charCodeAt(j);
+    if (c === 92) j += 1;
+    else if (c === 10 || c === 13) return null;
+    else if (inClass) inClass = c !== 93;
+    else if (c === 91) inClass = true;
+    else if (c === 47) {
+      for (j += 1; j < src.length && isIdentPart(src.charCodeAt(j)); j += 1) {}
+      return j;
+    }
+  }
+  return null;
+}
+
+export function scanJs(
+  src: string,
+  start: number,
+  opts: {
+    isTsx?: boolean;
+    onPrologue?: (word: string, start: number, line: number, pos: number) => number | undefined;
+    onChar?: (i: number, ch: string) => 'stop' | number | undefined;
+    onCallHit?: (i: number, ch: string, wasDot: boolean) => 'stop' | number | undefined;
+  },
+): number {
+  const len = src.length;
+  const { isTsx, onPrologue, onChar, onCallHit } = opts;
+  let i = start;
+  let l = 1;
+  let brace = 0;
+  let paren = 0;
+  let bracket = 0;
+  const tplBraces: number[] = [];
+  const parenCond: boolean[] = [];
+  let canRegex = true;
+  let prevWasDot = false;
+  let lastWord = '';
+
+  const scanTpl = (pos: number): boolean => {
+    for (let j = pos; j < len; ) {
+      const c = src.charCodeAt(j);
+      if (c === 92) {
+        if (onPrologue && src.charCodeAt(j + 1) === 10) l += 1;
+        j += 2;
+      } else if (c === 10) {
+        if (onPrologue) l += 1;
+        j += 1;
+      } else if (c === 96) {
+        i = j + 1;
+        canRegex = false;
+        return true;
+      } else if (c === 36 && src.charCodeAt(j + 1) === 123) {
+        tplBraces.push(brace);
+        brace += 1;
+        i = j + 2;
+        canRegex = true;
+        return true;
+      } else j += 1;
+    }
+    return false;
+  };
+
+  while (i < len) {
+    const ch = src.charCodeAt(i);
+    if (ch === 10 || ch === 32 || ch === 9 || ch === 13) {
+      if (onPrologue && ch === 10) l += 1;
+      i += 1;
+      continue;
+    }
+    if (ch === 46) {
+      const res = onCallHit?.(i, '.', prevWasDot);
+      if (res === 'stop') return -1;
+      if (res !== undefined) {
+        i = res;
+        prevWasDot = false;
+        lastWord = '';
+        canRegex = true;
+        continue;
+      }
+      i += 1;
+      prevWasDot = true;
+      canRegex = false;
+      lastWord = '';
+      continue;
+    }
+    const wasDot = prevWasDot;
+    const prevWord = lastWord;
+    prevWasDot = false;
+    lastWord = '';
+    const d0 = brace === 0 && paren === 0 && bracket === 0;
+    if (isTsx && onPrologue && d0 && '{([<`'.includes(src[i] ?? '')) {
+      const res = onPrologue('', i, l, i);
+      if (res === -2) return i;
+      if (res === -1) return -1;
+    }
+    if (ch === 39 || ch === 34) {
+      const end = skipQuotedStrict(src, i, ch);
+      if (end < 0) return -1;
+      if (onPrologue) l += countNewlines(src, i, end);
+      i = end;
+      canRegex = false;
+    } else if (ch === 96) {
+      if (!scanTpl(i + 1)) return -1;
+    } else if (ch === 47) {
+      const next = src.charCodeAt(i + 1);
+      if (next === 47 || next === 42) return -1;
+      const prev = src.charCodeAt(i - 1);
+      if (canRegex && (!isTsx || (prev !== 60 && prev !== 62 && next !== 62))) {
+        const nextPos = skipRegexLiteral(src, i);
+        if (nextPos === null) return -1;
+        i = nextPos;
+        canRegex = false;
+      } else {
+        i += 1;
+        canRegex = true;
+      }
+    } else if (ch === 40 || ch === 123 || ch === 91) {
+      if (ch === 40) {
+        parenCond.push(!wasDot && COND_PARENS_KEYWORDS.has(prevWord));
+        paren += 1;
+      } else if (ch === 123) brace += 1;
+      else bracket += 1;
+      i += 1;
+      canRegex = true;
+    } else if (ch === 41 || ch === 125 || ch === 93) {
+      if (onChar && d0 && onChar(i, src[i] ?? '') === 'stop') return i;
+      if (ch === 41) {
+        if (--paren < 0) return -1;
+        canRegex = parenCond.pop() ?? false;
+      } else if (ch === 125) {
+        if (--brace < 0) return -1;
+        if (tplBraces.at(-1) === brace) {
+          tplBraces.pop();
+          if (!scanTpl(i + 1)) return -1;
+          continue;
+        }
+        canRegex = true;
+      } else {
+        if (--bracket < 0) return -1;
+        canRegex = false;
+      }
+      i += 1;
+    } else if (isIdentStart(ch)) {
+      const hit = onCallHit?.(i, src[i] ?? '', wasDot);
+      if (hit === 'stop') return -1;
+      if (hit !== undefined) {
+        i = hit;
+        canRegex = true;
+        continue;
+      }
+      const ws = i;
+      const wl = l;
+      for (i += 1; i < len && isIdentPart(src.charCodeAt(i)); i += 1) {}
+      const word = src.slice(ws, i);
+      if (onPrologue && d0 && !wasDot) {
+        const res = onPrologue(word, ws, wl, i);
+        if (res === -2) return i;
+        if (res === -1) return -1;
+        if (res !== undefined) {
+          l += countNewlines(src, i, res);
+          i = res;
+          canRegex = true;
+          continue;
+        }
+      }
+      canRegex = REGEX_PREFIX_KEYWORDS.has(word);
+      lastWord = wasDot ? '' : word;
+    } else if (ch >= 48 && ch <= 57) {
+      while (++i < len && (isIdentPart(src.charCodeAt(i)) || src.charCodeAt(i) === 46)) {}
+      canRegex = false;
+    } else if (ch === 43 || ch === 45) {
+      canRegex = src.charCodeAt(i + 1) !== ch;
+      i += canRegex ? 1 : 2;
+    } else {
+      if (onChar && d0) {
+        const res = onChar(i, src[i] ?? '');
+        if (res === 'stop') return i;
+        if (res !== undefined) {
+          i = res;
+          canRegex = true;
+          continue;
+        }
+      }
+      i += 1;
+      canRegex = true;
+    }
+  }
+  return brace !== 0 || paren !== 0 || bracket !== 0 || tplBraces.length > 0 ? -1 : len;
+}
+
+function scanStaticImports(src: string, isTsx: boolean): ModuleImport[] | null {
+  const imports: ModuleImport[] = [];
+  let tailChecked = false;
+  const emit = (specifier: string, line: number, isTypeOnly: boolean, end: number) => {
+    imports.push({ specifier, line, isTypeOnly, isDynamic: false });
+    return end;
+  };
+  const tryTopStmt = (word: string, start: number, sLine: number, pos: number) => {
+    if (word === 'import') {
+      const s = matchSticky(ST_SIDE_IMPORT, src, start);
+      if (s?.[2] !== undefined) return emit(s[2], sLine, false, ST_SIDE_IMPORT.lastIndex);
+      const m = matchSticky(ST_IMPORT, src, start);
+      if (m?.[5] !== undefined) {
+        const named = m[3] ?? m[2] ?? '';
+        if (named.includes('{') || named.includes("'") || named.includes('"')) return -1;
+        const typeOnly = m[1] === 'type' || (m[3] !== undefined && areAllNamedSpecsTypeOnly(m[3]));
+        return emit(m[5], sLine, typeOnly, ST_IMPORT.lastIndex);
+      }
+      return matchSticky(ST_DOT, src, pos) ? undefined : -1;
+    }
+    if (word === 'export') {
+      const ea = matchSticky(ST_EXPORT_ALL, src, start);
+      if (ea?.[3] !== undefined)
+        return emit(ea[3], sLine, ea[1] === 'type', ST_EXPORT_ALL.lastIndex);
+      const en = matchSticky(ST_EXPORT_NAMED, src, start);
+      if (en) {
+        const body = en[2] ?? '';
+        if (body.includes('{') || body.includes("'") || body.includes('"')) return -1;
+        if (en[4] !== undefined) {
+          const typeOnly = en[1] === 'type' || areAllNamedSpecsTypeOnly(body);
+          return emit(en[4], sLine, typeOnly, ST_EXPORT_NAMED.lastIndex);
+        }
+        return matchSticky(ST_FROM, src, ST_EXPORT_NAMED.lastIndex)
+          ? -1
+          : ST_EXPORT_NAMED.lastIndex;
+      }
+      return matchSticky(ST_EXP_HEAD, src, pos) ? -1 : undefined;
+    }
+    if (!matchSticky(ST_DECLARE_MOD, src, pos)) return undefined;
+    const bodyEnd = skipBalancedBraces(src, ST_DECLARE_MOD.lastIndex);
+    if (bodyEnd > src.length || src.charCodeAt(bodyEnd - 1) !== 125) return -1;
+    if (/\b(?:import|export)\b/.test(src.slice(ST_DECLARE_MOD.lastIndex, bodyEnd - 1))) return -1;
+    return bodyEnd;
+  };
+  const end = scanJs(src, 0, {
+    isTsx,
+    onPrologue(word, wordStart, wordLine, pos) {
+      if (word === 'import' || word === 'export' || word === 'declare') {
+        const res = tryTopStmt(word, wordStart, wordLine, pos);
+        if (res !== undefined) return res;
+      }
+      if (tailChecked) return undefined;
+      tailChecked = true;
+      TAIL_IMPORT_RE.lastIndex = pos;
+      if (!TAIL_IMPORT_RE.test(src)) return -2;
+      return isTsx ? -1 : undefined;
+    },
+  });
+  return end < 0 ? null : imports;
+}
+
 export function createContractContext(
   root: string,
   activeRules: ReadonlySet<string> | null,
@@ -219,19 +537,22 @@ export function createContractContext(
   const readStripped = (file: string): string => {
     const cached = strippedSources.get(file);
     if (cached !== undefined) return cached;
-    const stripped = stripComments(read(file));
+    const stripped = stripCommentsFast(read(file));
     strippedSources.set(file, stripped);
     return stripped;
   };
 
-  const readModule = (file: string): ParsedModule => {
-    const cached = modules.get(file);
-    if (cached) return cached;
-    const ast = parse(read(file), {
+  const parseFile = (file: string) =>
+    parse(read(file), {
       sourceFilename: file,
       sourceType: 'module',
       plugins: file.endsWith('.tsx') ? ['typescript', 'jsx'] : ['typescript'],
     });
+
+  const readModule = (file: string): ParsedModule => {
+    const cached = modules.get(file);
+    if (cached) return cached;
+    const ast = parseFile(file);
     let parsed: ParsedModule | undefined;
     traverse(ast, {
       Program(path) {
@@ -244,65 +565,64 @@ export function createContractContext(
     return parsed;
   };
 
-  const extractModuleImports = (file: string): ModuleImport[] => {
+  const extractModuleImportsAst = (file: string): ModuleImport[] => {
     const imports: ModuleImport[] = [];
     const push = (
       specifier: string | undefined,
-      line: number,
+      loc: { start: { line: number } } | null | undefined,
       isTypeOnly: boolean,
-      isDynamic: boolean,
-    ): void => {
-      if (specifier !== undefined) imports.push({ specifier, line, isTypeOnly, isDynamic });
+      isDynamic = false,
+    ) => {
+      if (specifier !== undefined) {
+        imports.push({ specifier, line: loc?.start.line ?? 0, isTypeOnly, isDynamic });
+      }
     };
-    traverse(readModule(file).ast, {
-      ImportDeclaration(path) {
-        const { importKind, specifiers, source, loc } = path.node;
-        const isTypeOnly =
-          importKind === 'type' ||
-          (specifiers.length > 0 &&
-            specifiers.every(
-              (spec) => spec.type === 'ImportSpecifier' && spec.importKind === 'type',
-            ));
-        push(source.value, loc?.start.line ?? 0, isTypeOnly, false);
+    const needRequireScope = /\brequire\b/.test(readStripped(file));
+    const ast = needRequireScope ? readModule(file).ast : parseFile(file);
+    const hasType = (
+      kind: string | null | undefined,
+      specs: { type: string; importKind?: string | null; exportKind?: string | null }[],
+      targetType: 'ImportSpecifier' | 'ExportSpecifier',
+    ): boolean =>
+      kind === 'type' ||
+      (specs.length > 0 &&
+        specs.every((s) => s.type === targetType && (s.importKind ?? s.exportKind) === 'type'));
+    traverse(ast, {
+      noScope: !needRequireScope,
+      ImportDeclaration({ node: { importKind, specifiers, source, loc } }) {
+        push(source.value, loc, hasType(importKind, specifiers, 'ImportSpecifier'));
       },
-      ExportNamedDeclaration(path) {
-        const { exportKind, specifiers, source, loc } = path.node;
-        if (!source) return;
-        const isTypeOnly =
-          exportKind === 'type' ||
-          (specifiers.length > 0 &&
-            specifiers.every(
-              (spec) => spec.type === 'ExportSpecifier' && spec.exportKind === 'type',
-            ));
-        push(source.value, loc?.start.line ?? 0, isTypeOnly, false);
+      ExportNamedDeclaration({ node: { exportKind, specifiers, source, loc } }) {
+        if (source) push(source.value, loc, hasType(exportKind, specifiers, 'ExportSpecifier'));
       },
-      ExportAllDeclaration(path) {
-        const { exportKind, source, loc } = path.node;
-        push(source.value, loc?.start.line ?? 0, exportKind === 'type', false);
+      ExportAllDeclaration({ node: { exportKind, source, loc } }) {
+        push(source.value, loc, exportKind === 'type');
       },
-      TSImportEqualsDeclaration(path) {
-        const { importKind, moduleReference, loc } = path.node;
-        if (moduleReference.type === 'TSExternalModuleReference') {
-          push(
-            moduleReference.expression.value,
-            loc?.start.line ?? 0,
-            importKind === 'type',
-            false,
-          );
-        }
+      TSImportEqualsDeclaration({ node: { importKind, moduleReference, loc } }) {
+        if (moduleReference.type === 'TSExternalModuleReference')
+          push(moduleReference.expression.value, loc, importKind === 'type');
       },
-      ImportExpression(path) {
-        push(stringLiteral(path.node.source), path.node.loc?.start.line ?? 0, false, true);
+      ImportExpression({ node: { source, loc } }) {
+        push(stringLiteral(source), loc, false, true);
       },
-      TSImportType(path) {
-        push(stringLiteral(path.node.source), path.node.loc?.start.line ?? 0, true, false);
+      TSImportType({ node: { source, loc } }) {
+        push(stringLiteral(source), loc, true);
       },
       'CallExpression|OptionalCallExpression'(path) {
-        if (!isUnboundGlobalOrMember(path.get('callee'), 'require')) return;
-        push(stringLiteral(path.node.arguments[0]), path.node.loc?.start.line ?? 0, false, true);
+        if (!needRequireScope || !isUnboundGlobalOrMember(path.get('callee'), 'require')) return;
+        push(stringLiteral(path.node.arguments[0]), path.node.loc, false, true);
       },
     });
     return imports;
+  };
+
+  const extractModuleImports = (file: string): ModuleImport[] => {
+    const stripped = readStripped(file);
+    if (!IMPORT_FALLBACK_RE.test(stripped)) {
+      const fast = scanStaticImports(stripped, file.endsWith('.tsx'));
+      if (fast !== null) return fast;
+    }
+    return extractModuleImportsAst(file);
   };
 
   const getModuleImports = (file: string): ModuleImport[] => {
@@ -335,7 +655,14 @@ export function createContractContext(
     for (const file of files) {
       const displayPath = rel(file);
       if (excludeRelPath && displayPath === excludeRelPath) continue;
-      traverse(readModule(file).ast, {
+      const stripped = readStripped(file);
+      if (
+        !/\benv\b/.test(stripped) ||
+        !/\b(?:process|Bun)\b|['"`](?:node:)?(?:process|bun)['"`]/.test(stripped)
+      ) {
+        continue;
+      }
+      readModule(file).program.traverse({
         'MemberExpression|OptionalMemberExpression'(path) {
           if (!isMember(path.node, 'env') || isInTypePosition(path)) return;
           const source = resolveEnvRootSource(path.get('object'));
@@ -419,19 +746,12 @@ export function createContractContext(
   };
 
   const packagesDir = join(root, 'packages');
-  const webFiles = walkDir(join(root, 'packages/web/src'), /\.(ts|tsx)$/);
-  const apiFiles = walkDir(join(root, 'packages/api/src'), /\.(ts|tsx)$/);
-  const workerFiles = walkDir(join(root, 'packages/worker/src'), /\.(ts|tsx)$/);
-  const coreFiles = walkDir(join(root, 'packages/core/src'), /\.ts$/);
-  const sharedFiles = walkDir(join(root, 'packages/shared/src'), /\.ts$/);
-  const contractFiles = walkDir(join(root, 'packages/contract/src'), /\.ts$/);
-  const dbFiles = walkDir(join(root, 'packages/db/src'), /\.ts$/);
-  const dbSchemaFiles = walkDir(join(root, 'packages/db/src/schema'), /\.ts$/);
-  const sandboxFiles = walkDir(join(root, 'packages/sandbox/src'), /\.(ts|tsx)$/);
+  const pkgSrc = (sub: string, ext = /\.(ts|tsx)$/): string[] =>
+    walkDir(join(packagesDir, sub), ext);
   const allSrcFiles = existsSync(packagesDir)
     ? readdirSync(packagesDir)
         .sort()
-        .flatMap((name) => walkDir(join(packagesDir, name, 'src'), /\.(ts|tsx)$/))
+        .flatMap((name) => pkgSrc(join(name, 'src')))
     : [];
 
   return {
@@ -448,7 +768,7 @@ export function createContractContext(
     getModuleImports,
     extractModuleImports,
     lineAt,
-    stripComments,
+    stripComments: stripCommentsFast,
     stripCssComments,
     scanTemplateLiteral,
     skipBalancedBraces,
@@ -466,15 +786,15 @@ export function createContractContext(
     resolveModule,
     findCycles,
     packagesDir,
-    webFiles,
-    apiFiles,
-    workerFiles,
-    coreFiles,
-    sharedFiles,
-    contractFiles,
-    dbFiles,
-    dbSchemaFiles,
-    sandboxFiles,
+    webFiles: pkgSrc('web/src'),
+    apiFiles: pkgSrc('api/src'),
+    workerFiles: pkgSrc('worker/src'),
+    coreFiles: pkgSrc('core/src', /\.ts$/),
+    sharedFiles: pkgSrc('shared/src', /\.ts$/),
+    contractFiles: pkgSrc('contract/src', /\.ts$/),
+    dbFiles: pkgSrc('db/src', /\.ts$/),
+    dbSchemaFiles: pkgSrc('db/src/schema', /\.ts$/),
+    sandboxFiles: pkgSrc('sandbox/src'),
     allSrcFiles,
   };
 }

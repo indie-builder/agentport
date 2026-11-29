@@ -66,9 +66,9 @@
 
 6. **验证与交付**
    按 **三档 AX 验证契约**（完整阶段定义见 §5）选择验收命令，不用单文件或局部通过冒充全套：
-   - **Tier 0 · 防腐底线（`bun run ci:fast`，约 7s）**：全量静态、架构、类型、死代码、棘轮、设计令牌、DB 漂移与文档护栏，**每次代码交付必跑**。
-   - **Tier 1 · 日常默认验收（`bun run ci:changed`，约 10-25s）**：包含 Tier 0 全部护栏，并按改动包与依赖图运行受影响后端功能测试（Docker/SDK 与 backup 测试仅在触及沙盒、`Dockerfile` 或备份脚本时启用）；**日常功能开发与缺陷修复默认以此验收交付，无需每次等待全量 `bun run ci`**。
-   - **Tier 2 · 全量兜底（`bun run ci`，约 30s，其中 `test` 约 11s，按需加 `--security` / `--e2e`）**：在改动公共底座（`shared`/`core`/`db`/`sandbox`、根构建或依赖配置）、依赖升级、发版前或定期巡检时运行，不阻塞常规单任务。
+   - **Tier 0 · 防腐底线（`bun run ci:fast`，暖缓存 ~0.06s / 冷 ~1.9s）**：全量静态、架构、类型、死代码、棘轮、设计令牌、DB 漂移与文档护栏，**每次代码交付必跑**。
+   - **Tier 1 · 日常默认验收（`bun run ci:changed`，约 0.1-4s）**：包含 Tier 0 全部护栏，并按改动包与依赖图运行受影响后端功能测试；**日常功能开发与缺陷修复默认以此验收交付，无需每次等待全量 `bun run ci`**。
+   - **Tier 2 · 全量兜底（`bun run ci`，暖缓存 ~3.3s / 冷 ~11s，其中 `test` 约 3.2s，支持 `--no-cache` 绕过缓存，按需加 `--security` / `--e2e`）**：在改动公共底座（`shared`/`core`/`db`/`sandbox`、根构建或依赖配置）、依赖升级、发版前或定期巡检时运行，不阻塞常规单任务。
    同一任务内相关代码未再变化时，可复用该阶段已产生的真实证据；代码有变动、出现失败或新疑点则重跑对应范围。失败、跳过与证据覆盖范围如实报告。可移植产物（专家包、目录包）必须把成功产物真实导回并核对正文；正文大小限额按正文 UTF-8 字节计算，不以压缩后大小或解压库返回长度代替；ZIP 的 `max(original, compressed)` 安全统计另行保留。
    用户已批准的开发任务默认包括提交、推送、PR 与合并，无需逐步再问；只读分析或审查不因此授权代码或发布。用户明确限定只实现不提交、仅草稿 PR、暂停等更窄范围时，以该范围优先。
    合并统一用 `gh pr merge <n> --squash`，不加 `--delete-branch`：main 固定在主 checkout，gh 切回 main 删本地分支会报 worktree 占用，此时远端通常已合并。需要删远端分支时单独 `git push origin --delete <branch>`，且只在已获准删除分支时执行；默认按 §2-7 保留本地与远程分支。合并后用 `gh pr view <n> --json state,mergeCommit` 核对 `MERGED`，不把 `--delete-branch` 的本地报错当成合并失败。
@@ -130,15 +130,15 @@
 
 - **不加 blocking 钩子**：不装 pre-commit 跑 typecheck/build/test。
 - **三档 AX 验证契约**：
-  - **Tier 0 · 防腐底线（`bun run ci:fast`，~7s）**：全量静态、架构、类型、死代码、棘轮、设计令牌、DB 漂移与文档护栏（`--fast` 跳过 `build:web`、`openui:check`、`formal`、`test`、`e2e`）。**每次代码交付必跑**。
-  - **Tier 1 · 日常默认验收（`bun run ci:changed`，~10-25s）**：包含 Tier 0 全部护栏，并按 git diff 与包依赖图裁剪受影响阶段，运行按包裁剪的后端功能测试分片（Docker/SDK 与 backup 测试仅在触及沙盒、`Dockerfile` 或备份脚本路径时启用）。**日常功能开发与缺陷修复默认以此验收交付，无需每次等待全量 `bun run ci`**。
-  - **Tier 2 · 全量兜底（`bun run ci`，~30s，其中 `test` ~11s，按需加 `--security` / `--e2e`）**：全仓护栏与全量功能测试（7 个后端功能测试文件、42 个用例）。在改动公共底座（`shared`/`core`/`db`/`sandbox`、根构建或依赖配置）、依赖升级、发版前或定期巡检时运行，不阻塞常规单任务。
+  - **Tier 0 · 防腐底线（`bun run ci:fast`，暖缓存 ~0.06s / 冷 ~1.9s）**：全量静态、架构、类型、死代码、棘轮、设计令牌、DB 漂移与文档护栏（`--fast` 跳过 `build:web`、`openui:check`、`formal`、`test`、`e2e`）。**每次代码交付必跑**。
+  - **Tier 1 · 日常默认验收（`bun run ci:changed`，约 0.1-4s）**：包含 Tier 0 全部护栏，并按 git diff 与包依赖图裁剪受影响阶段，按受影响包运行后端功能测试分片。**日常功能开发与缺陷修复默认以此验收交付，无需每次等待全量 `bun run ci`**。
+  - **Tier 2 · 全量兜底（`bun run ci`，暖缓存 ~3.3s / 冷 ~11s，其中 `test` 约 3.2s，支持 `--no-cache` 绕过缓存，按需加 `--security` / `--e2e`）**：全仓护栏与全量功能测试（7 个后端功能测试文件、42 个用例）。在改动公共底座（`shared`/`core`/`db`/`sandbox`、根构建或依赖配置）、依赖升级、发版前或定期巡检时运行，不阻塞常规单任务。
 - **本地 CI 编排机制（`scripts/ci.ts`）**：
-  - 全量 `bun run ci` 先并行跑各项 `lint:*`（含 `lint:biome`、`lint:focus`、`lint:design`、`lint:contract`、`lint:docs` 文档链接/路径/索引与 `AGENTS.md` 字节上限校验、`lint:deadcode`、`lint:ratchet`、`lint:lines`）、`formal` 与后端 `typecheck:backend`（`tsc -b tsconfig.json` 检查并增量构建后端 7 包 `dist`）。
-  - `typecheck:backend` 通过后并行跑 `typecheck:web`（`tsc -b packages/web`，启用 web 增量 `tsbuildinfo`）、`typecheck:scripts`、`typecheck:e2e`、`typecheck:tests`、`lint:db`（离线校验 Drizzle schema 与迁移文件一致性，在 `--fast` 下同样保留）、web 构建（`--filter @agentport/web build`）、`openui:check`（同轮 `test` 已覆盖 `core` 测试时自动附带 `--no-tests` 去重，单独执行 `bun run openui:check` 时运行 `packages/core/test/workspace-and-security.test.ts`）与 `test:sharded`；上述已启用上游检查（含 `typecheck:web`）全部通过后才运行 `e2e`（`e2e:suite`，仅在开启 `--e2e` 时调度）。
-  - `--changed [base]` 路由与裁剪（`scripts/ci-planner.ts`）：按细粒度根配置路由识别改动影响面（而非根配置一变就强制全量）；后端分片（`scripts/test-backend-sharded.ts`）按受影响包裁剪测试集合，高成本的 Docker/SDK 与 backup 测试仅在改动触及沙盒、`Dockerfile` 或备份脚本路径时触发。
-  - worktree 计时回落与产物预检：worktree 缺少本地 `tmp/ci-test-timings.json` 时，`scripts/test-backend-sharded.ts` 回落读取主 checkout 的计时文件做 LPT 分片，避免首跑退化为未均衡轮询；`test:sharded` 独立直跑前先经 `scripts/check-dist-fresh.ts` 做毫秒级 `dist` 过期预检，带 `--auto-build` 时仅用 `typecheck:backend` 增量补齐后端产物。
-  - 其他选项：支持 `bun run ci:e2e`（`--e2e`，追加 `e2e:suite`）、`bun run ci:security`（`--security`，在默认离线 CI 之外显式追加 `audit:high` 高危依赖安全审计），以及 `--json` / `--verbose`。不使用 GitHub CI（`ci.yml` 已删除），push 与 PR 不触发远端检查；发布工作流 `release.yml` 独立保留。
+  - **DAG 并行、直连执行与自适应并发**：先并行跑各项 `lint:*`（含 `lint:biome`、`lint:focus`、`lint:design`、`lint:contract`、`lint:docs` 文档链接/路径/索引与 `AGENTS.md` 字节上限校验、`lint:deadcode`、`lint:ratchet`、`lint:lines`）、`formal` 与后端 `typecheck:backend`（`tsc -b tsconfig.json` 检查并增量构建后端 7 包 `dist`）。`typecheck:backend` 通过后并行跑 `typecheck:web`（`tsc -b packages/web`，启用 web 增量 `tsbuildinfo`）、`typecheck:scripts`、`typecheck:e2e`、`typecheck:tests`（后三者启用独立 `.cache/tsc/*.tsbuildinfo` 增量检查）、`lint:db`（离线校验 Drizzle schema 与迁移文件一致性，在 `--fast` 下同样保留）、web 构建（`vite build`）、`openui:check`（同轮 `test` 已覆盖 `core` 测试时自动附带 `--no-tests` 去重，单独执行 `bun run openui:check` 时运行 `packages/core/test/workspace-and-security.test.ts`）与 `test:sharded`；上述已启用上游检查（含 `typecheck:web`）全部通过后才运行 `e2e`（`e2e:suite`，仅在开启 `--e2e` 时调度）。各阶段优先直连脚本与本地二进制（消除重复 `bun run` 壳进程），sidecar 阶段按自适应优先级信号量（默认 `clamp(floor(cores / 2), 4, 6)`，可用 `CI_SIDECAR_CONCURRENCY` 覆盖）限流。
+  - **内容寻址阶段缓存（`scripts/ci-cache.ts`）**：落盘于 `.cache/ci/v1/`，覆盖 17 个确定性 `lint:*` / `typecheck:*` / `formal` / `openui:check` / `build:web` 阶段，并校验后端与 web `dist` 产物完整性；`test`、`e2e`、`audit:high` 始终活跑；`--no-cache` 或 `CI_NO_CACHE=1` 强制绕过缓存读取并全量重跑。
+  - **`--changed [base]` 路由与后端分片（`scripts/ci-planner.ts`、`scripts/test-backend-sharded.ts`）**：按细粒度根配置路由与包依赖图识别改动影响面（而非根配置一变就强制全量），并按受影响包裁剪后端测试集合。`test:sharded` 将纯本地单测（`core`/`sandbox`/`shared`）零容器直跑，集成测试全轮共享 1 个独享临时 Redis 容器（按库号隔离）并并行创建隔离 PG 库（已移除 #876 删测后失效的 Docker/backup 分片过滤）；worktree 缺少本地 `tmp/ci-test-timings.json` 时回落读取主 checkout 计时文件做 LPT 分片，独立直跑前经 `scripts/check-dist-fresh.ts` 做毫秒级 `dist` 过期预检（`--auto-build` 时增量补齐后端产物）。
+  - **Formal 验证（`scripts/verify-formal.ts`）**：`AgentRunLifecycle` 启用 `Workers` 对称约简并隔离各 TLC 进程 `java.io.tmpdir`。
+  - **其他选项**：支持 `bun run ci:e2e`（`--e2e`，追加 `e2e:suite`）、`bun run ci:security`（`--security`，在默认离线 CI 之外显式追加 `audit:high` 高危依赖安全审计），以及 `--json` / `--verbose`。不使用 GitHub CI（`ci.yml` 已删除），push 与 PR 不触发远端检查；发布工作流 `release.yml` 独立保留。
 - **合并不等待 CI**：用户要求提交或合并时直接执行，不自动开启 PR 监控、冷却等待或远端检查门禁。只有用户明确要求时才监控 CI。
 - **局部与专项检查按三档契约执行**：日常功能开发与缺陷修复默认跑 `bun run ci:changed`，每次代码交付守住 `bun run ci:fast`，公共底座、依赖升级、发版与定期巡检跑 `bun run ci`；保留独立测试、类型检查与构建命令用于局部快速反馈。`lint:docs`、`lint:focus`、`lint:design`、`lint:contract`（规则实现在 `scripts/contract/`，支持 `-- --list-rules` 与 `-- --rule <id>` 过滤单条规则）、`lint:db`、`lint:lines`、`lint:deadcode`、`lint:ratchet`、`bun run lint`、`bun run audit:high`、`openui:check` 这类秒级或按需脚本可在开发或 review 阶段按需单跑；收紧行数或抑制注释基线用 `bun run ratchet:tighten`。
 - **判断类标准按 §2-5 分级评审**：低风险局部改动在 `bun run ci:fast` 与受影响测试全绿后交轻量聚焦评审子代理；跨包契约、DB schema 或迁移、鉴权与安全、并发或状态机、核心架构重构或大 diff 交独立高能力只读评审子代理终审；规则不写进常驻上下文。
