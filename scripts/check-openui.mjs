@@ -43,46 +43,60 @@ function satisfiesRange(version, range) {
   return atLeast(version, match[1]) && belowMax(version, match[2]);
 }
 
-const tsc = resolve(root, 'node_modules/typescript/bin/tsc');
-let dry = '';
-try {
-  const tscRun = Bun.spawnSync(['node', tsc, '-b', 'packages/shared', 'packages/core', '--dry'], {
-    cwd: root,
-    stdin: 'ignore',
-    stdout: 'pipe',
-    stderr: 'pipe',
-  });
-  if (!tscRun.success) {
-    const detail = [tscRun.stdout?.toString('utf8'), tscRun.stderr?.toString('utf8')]
-      .map((text) => text?.trim())
-      .filter(Boolean)
-      .join('\n');
-    console.error(`FAIL  shared/core 构建检查执行失败：${detail || formatRunStatus(tscRun)}`);
+const runSpawn = async (cmd) => {
+  const proc = Bun.spawn(cmd, { cwd: root, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+  const [exitCode, stdout, stderr] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  return {
+    success: exitCode === 0 && proc.signalCode == null,
+    exitCode,
+    signalCode: proc.signalCode,
+    stdout,
+    stderr,
+  };
+};
+
+if (process.env.AGENTPORT_DIST_FRESH_CHECKED === '1') {
+  check('shared/core 构建产物是当前源码', '已由本轮 typecheck:backend 校验', true);
+} else {
+  const tsc = resolve(root, 'node_modules/typescript/bin/tsc');
+  let dry = '';
+  try {
+    const tscRun = await runSpawn(['node', tsc, '-b', 'packages/shared', 'packages/core', '--dry']);
+    if (!tscRun.success) {
+      const detail = [tscRun.stdout, tscRun.stderr]
+        .map((text) => text?.trim())
+        .filter(Boolean)
+        .join('\n');
+      console.error(`FAIL  shared/core 构建检查执行失败：${detail || formatRunStatus(tscRun)}`);
+      console.error('先运行 bun run build，再重跑 bun run openui:check。');
+      process.exit(1);
+    }
+    dry = tscRun.stdout;
+  } catch (error) {
+    console.error(
+      `FAIL  shared/core 构建检查执行失败：${error instanceof Error ? error.message : String(error)}`,
+    );
     console.error('先运行 bun run build，再重跑 bun run openui:check。');
     process.exit(1);
   }
-  dry = tscRun.stdout.toString('utf8');
-} catch (error) {
-  console.error(
-    `FAIL  shared/core 构建检查执行失败：${error instanceof Error ? error.message : String(error)}`,
-  );
-  console.error('先运行 bun run build，再重跑 bun run openui:check。');
-  process.exit(1);
+  if (dry.includes('would build')) {
+    console.error('FAIL  shared/core 构建产物过期；后续校验会读旧 dist。');
+    console.error('先运行 bun run build，再重跑 bun run openui:check。');
+    process.exit(1);
+  }
+  check('shared/core 构建产物是当前源码', '最新', true);
 }
-if (dry.includes('would build')) {
-  console.error('FAIL  shared/core 构建产物过期；后续校验会读旧 dist。');
-  console.error('先运行 bun run build，再重跑 bun run openui:check。');
-  process.exit(1);
-}
-check('shared/core 构建产物是当前源码', '最新', true);
 
 const committed = readJson(committedSpecPath);
-let regenerated = null;
 const scratch = mkdtempSync(join(tmpdir(), 'openui-check-'));
-try {
-  const genRun = Bun.spawnSync(
-    [
-      'node',
+const generateSpec = async () => {
+  try {
+    const genRun = await runSpawn([
+      process.execPath,
       cli,
       'generate',
       entry,
@@ -90,24 +104,66 @@ try {
       '--out',
       join(scratch, 'spec.json'),
       '--no-telemetry',
-    ],
-    { cwd: root, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
-  );
-  if (!genRun.success) {
-    const detail = genRun.stderr?.toString('utf8').trim() || genRun.stdout?.toString('utf8').trim();
-    check('现场重生成 spec', `官方 CLI 生成失败：${detail || formatRunStatus(genRun)}`, false);
-  } else {
-    regenerated = readJson(join(scratch, 'spec.json'));
+    ]);
+    if (!genRun.success) {
+      const detail = genRun.stderr.trim() || genRun.stdout.trim();
+      return {
+        ok: false,
+        detail: `官方 CLI 生成失败：${detail || formatRunStatus(genRun)}`,
+        data: null,
+      };
+    }
+    return { ok: true, detail: '', data: readJson(join(scratch, 'spec.json')) };
+  } catch (error) {
+    return {
+      ok: false,
+      detail: `官方 CLI 生成失败：${error instanceof Error ? error.message : String(error)}`,
+      data: null,
+    };
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
   }
-} catch (error) {
-  check(
-    '现场重生成 spec',
-    `官方 CLI 生成失败：${error instanceof Error ? error.message : String(error)}`,
-    false,
-  );
-} finally {
-  rmSync(scratch, { recursive: true, force: true });
+};
+
+const behaviorTests = ['packages/core/test/workspace-and-security.test.ts'];
+const runBehaviorTests = async () => {
+  if (skipTests) return null;
+  const backendRunner = resolve(root, 'scripts/test-backend.ts');
+  try {
+    const testRun = await runSpawn([process.execPath, backendRunner, ...behaviorTests]);
+    if (testRun.success) {
+      return { ok: true, detail: `${behaviorTests.length} 个文件` };
+    }
+    const failed = testRun.stdout
+      .split('\n')
+      .filter((line) => line.includes('FAIL') || line.includes('AssertionError'))
+      .slice(0, 6)
+      .join(' | ');
+    return {
+      ok: false,
+      detail: `未通过：${failed || testRun.stderr.trim() || formatRunStatus(testRun)}`,
+    };
+  } catch (error) {
+    return {
+      ok: false,
+      detail: `未通过：${error instanceof Error ? error.message : String(error)}`,
+    };
+  }
+};
+
+const officialUrl = Bun.pathToFileURL(
+  resolve(root, 'node_modules/@openuidev/react-ui/dist/genui-lib/index.mjs'),
+).href;
+const [genResult, official, testResult] = await Promise.all([
+  generateSpec(),
+  import(officialUrl),
+  runBehaviorTests(),
+]);
+
+if (!genResult.ok) {
+  check('现场重生成 spec', genResult.detail, false);
 }
+const regenerated = genResult.data;
 if (regenerated) {
   const drift = [];
   if (!same(Object.keys(regenerated.components), Object.keys(committed.components))) {
@@ -128,9 +184,6 @@ if (regenerated) {
   );
 }
 
-const official = await import(
-  Bun.pathToFileURL(resolve(root, 'node_modules/@openuidev/react-ui/dist/genui-lib/index.mjs')).href
-);
 const officialLibrary = official.openuiChatLibrary;
 const officialSpec = officialLibrary.toSpec();
 
@@ -190,37 +243,7 @@ check(
 if (skipTests) {
   check('Zod/reactive 行为契约测试', '已跳过（--no-tests）', true);
 } else {
-  const behaviorTests = ['packages/core/test/workspace-and-security.test.ts'];
-  const backendRunner = resolve(root, 'scripts/test-backend.ts');
-  try {
-    const testRun = Bun.spawnSync([process.execPath, backendRunner, ...behaviorTests], {
-      cwd: root,
-      stdin: 'ignore',
-      stdout: 'pipe',
-      stderr: 'pipe',
-    });
-    if (testRun.success) {
-      check('Zod/reactive 行为契约测试', `${behaviorTests.length} 个文件`, true);
-    } else {
-      const stdout = testRun.stdout?.toString('utf8') ?? '';
-      const failed = stdout
-        .split('\n')
-        .filter((line) => line.includes('FAIL') || line.includes('AssertionError'))
-        .slice(0, 6)
-        .join(' | ');
-      check(
-        'Zod/reactive 行为契约测试',
-        `未通过：${failed || testRun.stderr?.toString('utf8').trim() || formatRunStatus(testRun)}`,
-        false,
-      );
-    }
-  } catch (error) {
-    check(
-      'Zod/reactive 行为契约测试',
-      `未通过：${error instanceof Error ? error.message : String(error)}`,
-      false,
-    );
-  }
+  check('Zod/reactive 行为契约测试', testResult.detail, testResult.ok);
 }
 
 const reactUi = installedPackage('@openuidev/react-ui');

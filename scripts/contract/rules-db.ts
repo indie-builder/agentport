@@ -46,6 +46,7 @@ export const dbRulesModule: RuleModule = {
         const displayPath = ctx.rel(file);
         if (displayPath === 'packages/db/src/repo/like.ts') continue;
         const src = ctx.read(file);
+        if (!/like/i.test(src)) continue;
         if (ctx.hasRule('db-like-call')) {
           for (const m of src.matchAll(likeCallRe)) {
             if (m.index !== undefined) {

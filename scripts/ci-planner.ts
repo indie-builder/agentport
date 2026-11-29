@@ -1,5 +1,3 @@
-import { isBackupTestFile, isDockerTestFile } from './test-backend-sharded.js';
-
 const WORKSPACE_PACKAGES = [
   'shared',
   'contract',
@@ -45,12 +43,27 @@ type CiOptions = {
   verbose: boolean;
   e2e: boolean;
   security: boolean;
+  noCache: boolean;
   help: boolean;
 };
+
+export type DirectExecSpec =
+  | {
+      kind: 'bun';
+      args: string[];
+      cwd?: string;
+    }
+  | {
+      kind: 'bin';
+      bin: string;
+      args: string[];
+      cwd?: string;
+    };
 
 export type PlannedStage = {
   stage: StageName;
   args: string[];
+  exec?: DirectExecSpec;
   enabled: boolean;
   skipReason: string | undefined;
   fixHint: string | undefined;
@@ -119,6 +132,7 @@ export const parseCiArgs = (argv: readonly string[]): CiOptions => {
     verbose: false,
     e2e: false,
     security: false,
+    noCache: false,
     help: false,
   };
 
@@ -135,6 +149,8 @@ export const parseCiArgs = (argv: readonly string[]): CiOptions => {
       options.e2e = true;
     } else if (arg === '--security') {
       options.security = true;
+    } else if (arg === '--no-cache') {
+      options.noCache = true;
     } else if (arg === '--help' || arg === '-h') {
       options.help = true;
     } else if (arg === '--changed') {
@@ -287,72 +303,30 @@ const isDbMigrationTriggerFile = (file: string): boolean =>
   file.startsWith('packages/shared/src/') ||
   file === 'scripts/check-db-migrations.ts';
 
-const isDockerTestTriggerFile = (file: string): boolean =>
-  file === 'Dockerfile' ||
-  file.startsWith('packages/sandbox/') ||
-  file.startsWith('packages/worker/src/sandbox/') ||
-  file.startsWith('packages/worker/src/runtime-environments/') ||
-  file.startsWith('packages/shared/src/sandbox') ||
-  file.startsWith('packages/shared/src/runtime-environment') ||
-  file === 'packages/api/src/modules/chat/use-cases.ts' ||
-  file === 'packages/api/src/queue/session-cleanup.ts' ||
-  isDockerTestFile(file) ||
-  file.startsWith('packages/worker/test/fixtures/session-sandbox-') ||
-  file === 'packages/worker/test/fixtures/session-task.mjs';
-
-const isBackupTestTriggerFile = (file: string): boolean =>
-  file === 'docker-compose.yml' ||
-  file.startsWith('scripts/backup') ||
-  file.startsWith('scripts/restore') ||
-  isBackupTestFile(file) ||
-  file === 'packages/worker/test/fixtures/backup-script-harness.ts';
-
 const SANDBOX_CONTRACT_TRIGGER_FILES = new Set([
   'docker-compose.yml',
   '.dockerignore',
   'scripts/up.sh',
 ]);
 
-const buildBackendTestArgs = ({
+const buildBackendTestFlags = ({
   fullRun,
   affectedBackendPackages,
-  workerAffected,
   testSupportChanged,
   backendTestEntryChanged,
-  dockerTestActive,
-  backupTestActive,
 }: {
   fullRun: boolean;
   affectedBackendPackages: readonly WorkspacePackage[];
-  workerAffected: boolean;
   testSupportChanged: boolean;
   backendTestEntryChanged: boolean;
-  dockerTestActive: boolean;
-  backupTestActive: boolean;
 }): string[] => {
-  if (fullRun) return ['run', 'test:sharded'];
-  if (testSupportChanged || backendTestEntryChanged) {
-    return [
-      'run',
-      'test:sharded',
-      ...(dockerTestActive ? [] : ['--exclude-docker']),
-      ...(backupTestActive ? [] : ['--exclude-backup']),
-    ];
+  if (fullRun || testSupportChanged || backendTestEntryChanged) {
+    return [];
   }
   if (affectedBackendPackages.length > 0) {
-    const args = ['run', 'test:sharded', `--packages=${affectedBackendPackages.join(',')}`];
-    if (!dockerTestActive) args.push('--exclude-docker');
-    else if (!workerAffected) args.push('--only-docker');
-    if (!backupTestActive) args.push('--exclude-backup');
-    else if (!workerAffected) args.push('--only-backup');
-    return args;
+    return [`--packages=${affectedBackendPackages.join(',')}`];
   }
-  return [
-    'run',
-    'test:sharded',
-    ...(dockerTestActive ? ['--only-docker'] : []),
-    ...(backupTestActive ? ['--only-backup'] : []),
-  ];
+  return [];
 };
 
 const BACKEND_TEST_ENTRYPOINT_FILES = new Set([
@@ -404,6 +378,7 @@ export const planCi = (input: CiPlanInput): CiPlan => {
     args: string[],
     active: boolean,
     opts: {
+      exec?: DirectExecSpec;
       fastSkipped?: boolean;
       fixHint?: string;
       dependsOn?: StageName[];
@@ -421,6 +396,7 @@ export const planCi = (input: CiPlanInput): CiPlan => {
     return {
       stage,
       args,
+      ...(opts.exec ? { exec: opts.exec } : {}),
       enabled,
       skipReason,
       fixHint: opts.fixHint,
@@ -433,8 +409,6 @@ export const planCi = (input: CiPlanInput): CiPlan => {
   const tsconfigTestsChanged = changedFiles.includes('tsconfig.tests.json');
   const openuiCheckActive = fullRun || changedFiles.some(isOpenuiCheckTriggerFile);
   const dbMigrationActive = fullRun || changedFiles.some(isDbMigrationTriggerFile);
-  const dockerTestActive = changedFiles.some(isDockerTestTriggerFile);
-  const backupTestActive = changedFiles.some(isBackupTestTriggerFile);
   const testSupportChanged = changedFiles.some((file) => file.startsWith('tests/support/'));
   const backendTestEntryChanged = changedFiles.some((file) =>
     BACKEND_TEST_ENTRYPOINT_FILES.has(file),
@@ -451,32 +425,22 @@ export const planCi = (input: CiPlanInput): CiPlan => {
     dbMigrationActive ||
     tsconfigTestsChanged ||
     ((openuiCheckActive ||
-      dockerTestActive ||
-      backupTestActive ||
       sandboxContractChanged ||
       testSupportChanged ||
       backendTestEntryChanged) &&
       !options.fast);
   const typecheckWebActive = fullRun || webAffected || (openuiCheckActive && !options.fast);
   const testActive =
-    fullRun ||
-    testBackendPackages.length > 0 ||
-    testSupportChanged ||
-    backendTestEntryChanged ||
-    dockerTestActive ||
-    backupTestActive;
+    fullRun || testBackendPackages.length > 0 || testSupportChanged || backendTestEntryChanged;
   const coreTestsInTestStage =
     testActive &&
     !options.fast &&
     (fullRun || testSupportChanged || backendTestEntryChanged || affectedSet.has('core'));
-  const testArgs = buildBackendTestArgs({
+  const testFlags = buildBackendTestFlags({
     fullRun,
     affectedBackendPackages: testBackendPackages,
-    workerAffected: affectedSet.has('worker'),
     testSupportChanged,
     backendTestEntryChanged,
-    dockerTestActive,
-    backupTestActive,
   });
 
   const stages: PlannedStage[] = [
@@ -484,17 +448,29 @@ export const planCi = (input: CiPlanInput): CiPlan => {
       'lint:biome',
       ['run', 'lint'],
       fullRun || changedFiles.some((file) => /\.(?:[cm]?[jt]sx?|jsonc?)$/.test(file)),
-      { fixHint: 'bun run lint:fix' },
+      {
+        exec: { kind: 'bin', bin: 'node_modules/.bin/biome', args: ['check', '.'] },
+        fixHint: 'bun run lint:fix',
+      },
     ),
     stageFromFlag(
       'lint:focus',
       ['run', 'lint:focus'],
       fullRun || webAffected || changedFiles.includes('scripts/check-focus-contract.mjs'),
+      { exec: { kind: 'bun', args: ['scripts/check-focus-contract.mjs'] } },
     ),
     stageFromFlag(
       'lint:design',
       ['run', 'lint:design'],
       fullRun || webAffected || changedFiles.includes('packages/web/.oxlintrc.json'),
+      {
+        exec: {
+          kind: 'bin',
+          bin: 'packages/web/node_modules/.bin/oxlint',
+          args: ['--max-warnings', '0', 'src'],
+          cwd: 'packages/web',
+        },
+      },
     ),
     stageFromFlag(
       'lint:contract',
@@ -504,8 +480,10 @@ export const planCi = (input: CiPlanInput): CiPlan => {
         changedFiles.includes('Dockerfile') ||
         changedFiles.includes('scripts/check-project-contract.mjs') ||
         changedFiles.some((file) => file.startsWith('scripts/contract/')),
+      { exec: { kind: 'bun', args: ['scripts/check-project-contract.mjs'] } },
     ),
     stageFromFlag('lint:db', ['run', 'lint:db'], dbMigrationActive, {
+      exec: { kind: 'bun', args: ['scripts/check-db-migrations.ts'] },
       fixHint: 'bun run db:generate',
       dependsOn: ['typecheck:backend'],
     }),
@@ -517,6 +495,7 @@ export const planCi = (input: CiPlanInput): CiPlan => {
           (file) => isJsOrTsFile(file) || isPackageJsonFile(file) || file === 'knip.json',
         ) ||
         deletedOrRenamedFiles.some((file) => /^(?:packages|scripts|tests)\//.test(file)),
+      { exec: { kind: 'bin', bin: 'node_modules/.bin/knip', args: ['--no-progress'] } },
     ),
     stageFromFlag(
       'lint:ratchet',
@@ -528,7 +507,10 @@ export const planCi = (input: CiPlanInput): CiPlan => {
             file === 'scripts/check-ratchets.mjs' ||
             file === 'scripts/baselines/suppressions.json',
         ),
-      { fixHint: 'bun run ratchet:tighten' },
+      {
+        exec: { kind: 'bun', args: ['scripts/check-ratchets.mjs'] },
+        fixHint: 'bun run ratchet:tighten',
+      },
     ),
     stageFromFlag(
       'lint:lines',
@@ -537,7 +519,10 @@ export const planCi = (input: CiPlanInput): CiPlan => {
         changedFiles.some((file) => /\.(?:[jt]sx?|mjs|json)$/.test(file)) ||
         changedFiles.includes('scripts/check-file-lines.mjs') ||
         changedFiles.includes('scripts/baselines/file-lines.json'),
-      { fixHint: 'bun run ratchet:tighten' },
+      {
+        exec: { kind: 'bun', args: ['scripts/check-file-lines.mjs'] },
+        fixHint: 'bun run ratchet:tighten',
+      },
     ),
     stageFromFlag(
       'lint:docs',
@@ -546,9 +531,13 @@ export const planCi = (input: CiPlanInput): CiPlan => {
         changedFiles.some((file) => file.toLowerCase().endsWith('.md')) ||
         changedFiles.includes('scripts/check-docs.mjs') ||
         deletedOrRenamedFiles.some((file) => /^(?:packages|scripts|tests)\//.test(file)),
+      { exec: { kind: 'bun', args: ['scripts/check-docs.mjs'] } },
     ),
-    stageFromFlag('typecheck:backend', ['run', 'typecheck:backend'], typecheckBackendActive),
+    stageFromFlag('typecheck:backend', ['run', 'typecheck:backend'], typecheckBackendActive, {
+      exec: { kind: 'bin', bin: 'node_modules/.bin/tsc', args: ['-b', 'tsconfig.json'] },
+    }),
     stageFromFlag('typecheck:web', ['run', 'typecheck:web'], typecheckWebActive, {
+      exec: { kind: 'bin', bin: 'node_modules/.bin/tsc', args: ['-b', 'packages/web'] },
       dependsOn: ['typecheck:backend'],
     }),
     stageFromFlag(
@@ -559,7 +548,14 @@ export const planCi = (input: CiPlanInput): CiPlan => {
         testSupportChanged ||
         tsconfigScriptsChanged ||
         changedFiles.some((file) => file.startsWith('scripts/')),
-      { dependsOn: ['typecheck:backend'] },
+      {
+        exec: {
+          kind: 'bin',
+          bin: 'node_modules/.bin/tsc',
+          args: ['-p', 'tsconfig.scripts.json'],
+        },
+        dependsOn: ['typecheck:backend'],
+      },
     ),
     stageFromFlag(
       'typecheck:e2e',
@@ -568,37 +564,62 @@ export const planCi = (input: CiPlanInput): CiPlan => {
         anyBackendAffected ||
         tsconfigE2eChanged ||
         changedFiles.some((file) => file.startsWith('tests/')),
-      { dependsOn: ['typecheck:backend'] },
+      {
+        exec: { kind: 'bin', bin: 'node_modules/.bin/tsc', args: ['-p', 'tsconfig.e2e.json'] },
+        dependsOn: ['typecheck:backend'],
+      },
     ),
     stageFromFlag(
       'typecheck:tests',
       ['run', 'typecheck:tests'],
       fullRun || tsconfigTestsChanged || TEST_CHECKED_PACKAGES.some((pkg) => affectedSet.has(pkg)),
-      { dependsOn: ['typecheck:backend'] },
+      {
+        exec: { kind: 'bin', bin: 'node_modules/.bin/tsc', args: ['-p', 'tsconfig.tests.json'] },
+        dependsOn: ['typecheck:backend'],
+      },
     ),
     stageFromFlag(
       'formal',
       ['run', 'verify:formal'],
       fullRun || changedFiles.some(isFormalTriggerFile),
-      { fastSkipped: true },
+      {
+        exec: { kind: 'bun', args: ['scripts/verify-formal.ts'] },
+        fastSkipped: true,
+      },
     ),
     stageFromFlag(
       'build:web',
       ['run', '--filter', '@agentport/web', 'build'],
       fullRun || webAffected,
-      { fastSkipped: true, dependsOn: ['typecheck:backend'] },
+      {
+        exec: {
+          kind: 'bin',
+          bin: 'packages/web/node_modules/.bin/vite',
+          args: ['build'],
+          cwd: 'packages/web',
+        },
+        fastSkipped: true,
+        dependsOn: ['typecheck:backend'],
+      },
     ),
     stageFromFlag(
       'openui:check',
       coreTestsInTestStage ? ['run', 'openui:check', '--', '--no-tests'] : ['run', 'openui:check'],
       openuiCheckActive,
       {
+        exec: {
+          kind: 'bun',
+          args: coreTestsInTestStage
+            ? ['scripts/check-openui.mjs', '--no-tests']
+            : ['scripts/check-openui.mjs'],
+        },
         fastSkipped: true,
         fixHint: 'bun run openui:spec',
         dependsOn: ['typecheck:backend'],
       },
     ),
-    stageFromFlag('test', testArgs, testActive, {
+    stageFromFlag('test', ['run', 'test:sharded', ...testFlags], testActive, {
+      exec: { kind: 'bun', args: ['scripts/test-backend-sharded.ts', ...testFlags] },
       fastSkipped: true,
       dependsOn: ['typecheck:backend'],
     }),
@@ -623,6 +644,10 @@ export const planCi = (input: CiPlanInput): CiPlan => {
   if (options.security) {
     stages.push(
       stageFromFlag('audit:high', ['run', 'audit:high'], true, {
+        exec: {
+          kind: 'bun',
+          args: ['audit', '--audit-level=high', '--registry', 'https://registry.npmjs.org'],
+        },
         fixHint: 'bun audit --registry https://registry.npmjs.org',
       }),
     );

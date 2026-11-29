@@ -3,6 +3,8 @@
   "compilerOptions": {
     "noEmit": true,
     "composite": false,
+    "incremental": true,
+    "tsBuildInfoFile": "./.cache/tsc/tests.tsbuildinfo",
     "declaration": false,
     "declarationMap": false,
     "sourceMap": false,

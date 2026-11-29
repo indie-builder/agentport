@@ -1,12 +1,12 @@
 import { spawn } from 'node:child_process';
 import { connect } from 'node:net';
-import { type BackendInfra, createIsolatedDatabase } from './isolated-db.js';
+import type { BackendInfra } from './isolated-db.js';
 
 const REDIS_IMAGE =
   'redis:8.10.3-alpine@sha256:21090af93f8324db2f0f0f4f38a7c60369d47d917e000c3423d89d2ae2883537';
 const REDIS_DB = 9;
 const CONTAINER_PREFIX = 'backend_test_redis';
-const UNAVAILABLE: BackendInfra = {
+export const UNAVAILABLE: BackendInfra = {
   DATABASE_URL: 'postgres://unreachable@127.0.0.1:1/backend_infra_unavailable',
   REDIS_URL: 'redis://127.0.0.1:1/9',
 };
@@ -56,18 +56,23 @@ function dockerUnavailable(result: DockerResult): boolean {
   );
 }
 
-async function removeContainer(name: string): Promise<void> {
+async function removeContainer(name: string, ignoreMissing = false): Promise<void> {
   const removed = await docker(['rm', '-f', name]);
   if (removed.code !== 0) {
+    if (ignoreMissing && /no such container/i.test(removed.stderr)) return;
     throw new Error(
       `backend tests: failed to remove Redis container ${name}: ${dockerError(removed)}`,
     );
   }
 }
 
-async function discardContainer(name: string, original: Error): Promise<never> {
+async function discardContainer(
+  name: string,
+  original: Error,
+  ignoreMissing = false,
+): Promise<never> {
   try {
-    await removeContainer(name);
+    await removeContainer(name, ignoreMissing);
   } catch (cleanupError) {
     throw new AggregateError([original, cleanupError], original.message);
   }
@@ -86,7 +91,7 @@ function waitForPort(port: number): Promise<boolean> {
       socket.once('error', () => {
         socket.destroy();
         if (Date.now() > deadline) resolve(false);
-        else setTimeout(attempt, 100);
+        else setTimeout(attempt, 20);
       });
     };
     attempt();
@@ -95,9 +100,9 @@ function waitForPort(port: number): Promise<boolean> {
 
 export async function startRedisContainer(): Promise<IsolatedRedis | null> {
   const name = `${CONTAINER_PREFIX}_${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}`;
-  // create 与 start 分开：run 非零退出时容器可能已创建，唯一名字保证失败也只清本轮容器。
-  const created = await docker([
-    'create',
+  const started = await docker([
+    'run',
+    '-d',
     '--name',
     name,
     '--label',
@@ -112,21 +117,17 @@ export async function startRedisContainer(): Promise<IsolatedRedis | null> {
     '--appendonly',
     'no',
   ]);
-  if (created.code !== 0) {
-    if (dockerUnavailable(created)) {
+  if (started.code !== 0) {
+    if (dockerUnavailable(started)) {
       console.warn(
-        `backend tests: Docker/Redis unavailable, Redis-backed suites will skip: ${dockerError(created)}`,
+        `backend tests: Docker/Redis unavailable, Redis-backed suites will skip: ${dockerError(started)}`,
       );
       return null;
     }
-    throw new Error(`backend tests: cannot create Redis container: ${dockerError(created)}`);
-  }
-
-  const started = await docker(['start', name]);
-  if (started.code !== 0) {
     return discardContainer(
       name,
-      new Error(`backend tests: Redis container ${name} failed to start: ${dockerError(started)}`),
+      new Error(`backend tests: cannot start Redis container ${name}: ${dockerError(started)}`),
+      true,
     );
   }
 
@@ -161,6 +162,7 @@ export default async function setup(): Promise<{
   env: BackendInfra;
   close(): Promise<void>;
 }> {
+  const { createIsolatedDatabase } = await import('./isolated-db.js');
   const [dbResult, redisResult] = await Promise.allSettled([
     createIsolatedDatabase('backend_test'),
     startRedisContainer(),

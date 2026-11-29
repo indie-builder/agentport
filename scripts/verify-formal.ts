@@ -8,7 +8,8 @@ const CACHE_DIR = join(ROOT, '.cache');
 const JAR_PATH = join(CACHE_DIR, 'tla2tools-1.7.4.jar');
 const JAR_URL = 'https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar';
 const JAR_SHA256 = '936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88';
-const HEAVY_WORKERS = Math.min(4, Math.max(2, Math.floor(availableParallelism() / 3)));
+const HEAVY_WORKERS = Math.min(8, Math.max(4, availableParallelism() - 2));
+const SHORT_CONCURRENCY = 4;
 
 type CheckSpec = {
   name: string;
@@ -165,16 +166,27 @@ function summarizeTlc(output: string): string {
 
 async function runTlc(javaBin: string, jarPath: string, check: CheckSpec) {
   const metaDir = mkdtempSync(join(tmpdir(), 'agentport-tlc-'));
+  const javaTmpDir = join(metaDir, 'tmp');
+  mkdirSync(javaTmpDir);
+  const isHeavy = check.workers !== undefined && check.workers > 1;
+  const jvmArgs = [
+    `-Djava.io.tmpdir=${javaTmpDir}`,
+    ...(isHeavy
+      ? ['-XX:+UseParallelGC']
+      : ['-XX:TieredStopAtLevel=1', '-Xms64m', '-Xmx256m', '-XX:+UseSerialGC']),
+  ];
+  const tlcArgs = isHeavy
+    ? ['-nowarning', '-cleanup', '-workers', String(check.workers), '-fpbits', '3']
+    : ['-nowarning', '-cleanup', '-workers', String(check.workers ?? 1)];
   try {
     const proc = Bun.spawn(
       [
         javaBin,
-        '-XX:+UseParallelGC',
+        ...jvmArgs,
         '-cp',
         jarPath,
         'tlc2.TLC',
-        '-workers',
-        String(check.workers ?? 1),
+        ...tlcArgs,
         '-metadir',
         metaDir,
         '-config',
@@ -219,13 +231,26 @@ const started = performance.now();
 const javaBin = await resolveJava17();
 const jarPath = await ensureTlaJar();
 
-const outcomes = await mapLimit(CHECKS, 2, async (check) => ({
-  check,
-  ...(await runTlc(javaBin, jarPath, check)),
-}));
+const outcomesByCheck = new Map<CheckSpec, { exitCode: number; output: string }>();
+const heavyChecks = CHECKS.filter((check) => check.workers !== undefined && check.workers > 1);
+const shortChecks = CHECKS.filter((check) => check.workers === undefined || check.workers <= 1);
+
+await Promise.all([
+  ...heavyChecks.map(async (check) => {
+    outcomesByCheck.set(check, await runTlc(javaBin, jarPath, check));
+  }),
+  mapLimit(shortChecks, SHORT_CONCURRENCY, async (check) => {
+    outcomesByCheck.set(check, await runTlc(javaBin, jarPath, check));
+  }),
+]);
 
 let failed = false;
-for (const { check, exitCode, output } of outcomes) {
+for (const check of CHECKS) {
+  const outcome = outcomesByCheck.get(check);
+  if (!outcome) {
+    throw new Error(`Missing TLC outcome for ${check.name}`);
+  }
+  const { exitCode, output } = outcome;
   const summary = summarizeTlc(output);
   if (check.kind === 'pass') {
     if (exitCode !== 0) {

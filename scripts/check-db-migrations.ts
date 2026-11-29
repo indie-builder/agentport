@@ -116,32 +116,41 @@ const validateJournal = (migrationsDir: string): { errors: string[]; count: numb
   return { errors, count: entries.length };
 };
 
-const formatProcessOutput = (stdout: Uint8Array, stderr: Uint8Array): string =>
-  [Buffer.from(stderr).toString('utf8').trim(), Buffer.from(stdout).toString('utf8').trim()]
-    .filter(Boolean)
-    .join('\n');
+const formatProcessOutput = (stdout: string, stderr: string): string =>
+  [stderr.trim(), stdout.trim()].filter(Boolean).join('\n');
+
+const runSpawn = async (
+  cmd: string[],
+  cwd: string,
+): Promise<{ success: boolean; exitCode: number | null; stdout: string; stderr: string }> => {
+  const proc = Bun.spawn(cmd, { cwd, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+  const [exitCode, stdout, stderr] = await Promise.all([
+    proc.exited,
+    new Response(proc.stdout).text(),
+    new Response(proc.stderr).text(),
+  ]);
+  return {
+    success: exitCode === 0 && proc.signalCode == null,
+    exitCode,
+    stdout,
+    stderr,
+  };
+};
 
 const resolveDrizzleKitBin = (root: string): string => {
   const pkgBin = join(root, 'packages', 'db', 'node_modules', '.bin', 'drizzle-kit');
   return existsSync(pkgBin) ? pkgBin : join(root, 'node_modules', '.bin', 'drizzle-kit');
 };
 
-const runDrizzleCheck = (root: string): string | null => {
+const runDrizzleCheck = async (root: string): Promise<string | null> => {
   const pkgDbDir = join(root, 'packages', 'db');
   const drizzleKitBin = resolveDrizzleKitBin(root);
   if (!existsSync(drizzleKitBin)) {
     return `[db-migrations] 找不到 drizzle-kit 可执行文件: ${drizzleKitBin}`;
   }
 
-  const result = Bun.spawnSync([drizzleKitBin, 'check'], {
-    cwd: pkgDbDir,
-    stdin: 'ignore',
-    stdout: 'pipe',
-    stderr: 'pipe',
-  });
-
-  const stderr = Buffer.from(result.stderr).toString('utf8').trim();
-  if (!result.success || stderr.length > 0) {
+  const result = await runSpawn([drizzleKitBin, 'check'], pkgDbDir);
+  if (!result.success || result.stderr.trim().length > 0) {
     const detail = formatProcessOutput(result.stdout, result.stderr);
     return `[db-migrations] drizzle-kit check 失败：${detail || `exit ${result.exitCode ?? 1}`}`;
   }
@@ -149,12 +158,12 @@ const runDrizzleCheck = (root: string): string | null => {
   return null;
 };
 
-const runDrizzleDriftCheck = (
+const runDrizzleDriftCheck = async (
   root: string,
   migrationsDir: string,
   expectedEntryCount: number,
   tmpDir: string,
-): string | null => {
+): Promise<string | null> => {
   const sharedDist = join(root, 'packages', 'shared', 'dist', 'index.js');
   const coreDist = join(root, 'packages', 'core', 'dist', 'index.js');
   if (!existsSync(sharedDist) || !existsSync(coreDist)) {
@@ -175,7 +184,7 @@ const runDrizzleDriftCheck = (
     cpSync(migrationsDir, tmpMigrationsDir, { recursive: true });
     const outRel = relative(pkgDbDir, tmpMigrationsDir).replaceAll('\\', '/');
 
-    const result = Bun.spawnSync(
+    const result = await runSpawn(
       [
         drizzleKitBin,
         'generate',
@@ -188,19 +197,12 @@ const runDrizzleDriftCheck = (
         '--name',
         '__ci_drift_probe__',
       ],
-      {
-        cwd: pkgDbDir,
-        stdin: 'ignore',
-        stdout: 'pipe',
-        stderr: 'pipe',
-      },
+      pkgDbDir,
     );
 
-    const stdout = Buffer.from(result.stdout).toString('utf8');
-    const stderr = Buffer.from(result.stderr).toString('utf8');
-
+    const { stdout, stderr } = result;
     if (!result.success) {
-      const detail = formatProcessOutput(result.stdout, result.stderr);
+      const detail = formatProcessOutput(stdout, stderr);
       return `[db-migrations] drizzle-kit generate 离线漂移检测失败（可能存在待确认的列/表重命名或 schema 错误），请运行 bun run db:generate 核对：\n${detail || `exit ${result.exitCode ?? 1}`}`;
     }
 
@@ -283,7 +285,7 @@ const parseArgs = (argv: string[]): { root: string; staticOnly: boolean; tmpDir:
   return { root, staticOnly, tmpDir: customTmpDir ?? join(root, 'tmp') };
 };
 
-const main = () => {
+const main = async () => {
   const { root, staticOnly, tmpDir } = parseArgs(process.argv.slice(2));
   const migrationsDir = join(root, 'packages', 'db', 'migrations');
 
@@ -298,15 +300,13 @@ const main = () => {
     return;
   }
 
-  const checkError = runDrizzleCheck(root);
-  if (checkError) {
-    console.error(checkError);
-    process.exit(1);
-  }
-
-  const driftError = runDrizzleDriftCheck(root, migrationsDir, journalResult.count, tmpDir);
-  if (driftError) {
-    console.error(driftError);
+  const [checkError, driftError] = await Promise.all([
+    runDrizzleCheck(root),
+    runDrizzleDriftCheck(root, migrationsDir, journalResult.count, tmpDir),
+  ]);
+  const failure = checkError ?? driftError;
+  if (failure) {
+    console.error(failure);
     process.exit(1);
   }
 
@@ -316,11 +316,9 @@ const main = () => {
 };
 
 if (import.meta.main) {
-  try {
-    main();
-  } catch (err) {
+  main().catch((err: unknown) => {
     const message = err instanceof Error ? err.message : String(err);
     console.error(message.startsWith('[db-migrations]') ? message : `[db-migrations] ${message}`);
     process.exit(1);
-  }
+  });
 }
