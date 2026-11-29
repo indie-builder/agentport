@@ -2,6 +2,68 @@ import { type ContentPolicyDecision, evaluateContentPolicy } from '@agentport/co
 import { type Database, repo } from '@agentport/db';
 import type { Logger } from 'pino';
 
+async function recordPolicyDecision(
+  db: Database,
+  input: {
+    policy: NonNullable<ContentPolicyDecision['policy']>;
+    direction: 'inbound' | 'outbound';
+    action: 'block' | 'redact';
+    sourceKind: 'run_prompt' | 'model_request';
+    sourceId: string;
+    runId?: string;
+    actor?: string;
+    auditActor: string;
+    auditActorKind?: 'agent';
+    matchDigest: string | null;
+    snippet: string;
+    subjectKind: 'agent' | 'user';
+    subjectId: string;
+    destination?: string;
+    extraAuditInput?: Record<string, unknown>;
+  },
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    const event = await repo.security.createPolicyEvent(tx, {
+      policyId: input.policy.id,
+      policyName: input.policy.name,
+      policyVersion: input.policy.version,
+      direction: input.direction,
+      action: input.action,
+      sourceKind: input.sourceKind,
+      sourceId: input.sourceId,
+      ...(input.runId === undefined ? {} : { runId: input.runId }),
+      ...(input.actor === undefined ? {} : { actor: input.actor }),
+      matchDigest: input.matchDigest ?? '',
+      snippet: input.snippet,
+      ...(input.destination === undefined ? {} : { destination: input.destination }),
+    });
+    if (input.action === 'block') {
+      await repo.security.createViolationCase(tx, {
+        policyId: input.policy.id,
+        policyName: input.policy.name,
+        eventId: event.id,
+        ...(input.runId === undefined ? {} : { runId: input.runId }),
+        subjectKind: input.subjectKind,
+        subjectId: input.subjectId,
+        severity: 'high',
+        summary: input.snippet,
+      });
+    }
+    await repo.audit.writeAuditInTx(tx, {
+      actor: input.auditActor,
+      ...(input.auditActorKind === undefined ? {} : { actorKind: input.auditActorKind }),
+      action: input.action === 'block' ? 'policy.blocked' : 'policy.redacted',
+      target: event.id,
+      input: {
+        policyId: input.policy.id,
+        direction: input.direction,
+        ...input.extraAuditInput,
+      },
+      status: 'ok',
+    });
+  });
+}
+
 export async function checkRunPromptPolicy(
   db: Database,
   input: {
@@ -21,39 +83,20 @@ export async function checkRunPromptPolicy(
   if (policy === null || action === 'allow') return text;
 
   const effectiveAction = action === 'require_approval' ? 'block' : action;
-  await db.transaction(async (tx) => {
-    const event = await repo.security.createPolicyEvent(tx, {
-      policyId: policy.id,
-      policyName: policy.name,
-      policyVersion: policy.version,
-      direction: policy.direction,
-      action: effectiveAction,
-      sourceKind: 'run_prompt',
-      sourceId: input.sourceId,
-      ...(input.subject.kind === 'user' ? { actor: input.subject.id } : {}),
-      matchDigest: matchDigest ?? '',
-      snippet,
-      destination: input.sourceId,
-    });
-    if (effectiveAction === 'block') {
-      await repo.security.createViolationCase(tx, {
-        policyId: policy.id,
-        policyName: policy.name,
-        eventId: event.id,
-        subjectKind: input.subject.kind,
-        subjectId: input.subject.id,
-        severity: 'high',
-        summary: snippet,
-      });
-    }
-    await repo.audit.writeAuditInTx(tx, {
-      actor: input.subject.id,
-      ...(input.subject.kind === 'agent' ? { actorKind: 'agent' as const } : {}),
-      action: effectiveAction === 'block' ? 'policy.blocked' : 'policy.redacted',
-      target: event.id,
-      input: { policyId: policy.id, direction: policy.direction },
-      status: 'ok',
-    });
+  await recordPolicyDecision(db, {
+    policy,
+    direction: policy.direction,
+    action: effectiveAction,
+    sourceKind: 'run_prompt',
+    sourceId: input.sourceId,
+    ...(input.subject.kind === 'user' ? { actor: input.subject.id } : {}),
+    auditActor: input.subject.id,
+    ...(input.subject.kind === 'agent' ? { auditActorKind: 'agent' as const } : {}),
+    matchDigest,
+    snippet,
+    subjectKind: input.subject.kind,
+    subjectId: input.subject.id,
+    destination: input.sourceId,
   });
   return effectiveAction === 'redact' ? text : null;
 }
@@ -127,43 +170,23 @@ export async function checkOutboundPolicy(
     return { blocked: false, text };
   }
 
-  const { policy, matchDigest } = strongest;
   const action = strongest.action === 'require_approval' ? 'block' : strongest.action;
   const blocked = action === 'block';
-  await db.transaction(async (tx) => {
-    const event = await repo.security.createPolicyEvent(tx, {
-      policyId: policy.id,
-      policyName: policy.name,
-      policyVersion: policy.version,
-      direction: 'outbound',
-      action,
-      sourceKind: 'model_request',
-      sourceId,
-      runId,
-      actor: agentId,
-      matchDigest: matchDigest ?? '',
-      snippet: '[REDACTED]',
-    });
-    if (blocked) {
-      await repo.security.createViolationCase(tx, {
-        policyId: policy.id,
-        policyName: policy.name,
-        eventId: event.id,
-        runId,
-        subjectKind: 'agent',
-        subjectId: agentId,
-        severity: 'high',
-        summary: '[REDACTED]',
-      });
-    }
-    await repo.audit.writeAuditInTx(tx, {
-      actor: agentId,
-      actorKind: 'agent',
-      action: blocked ? 'policy.blocked' : 'policy.redacted',
-      target: event.id,
-      input: { policyId: policy.id, direction: 'outbound', runId },
-      status: 'ok',
-    });
+  await recordPolicyDecision(db, {
+    policy: strongest.policy,
+    direction: 'outbound',
+    action,
+    sourceKind: 'model_request',
+    sourceId,
+    runId,
+    actor: agentId,
+    auditActor: agentId,
+    auditActorKind: 'agent',
+    matchDigest: strongest.matchDigest,
+    snippet: '[REDACTED]',
+    subjectKind: 'agent',
+    subjectId: agentId,
+    extraAuditInput: { runId },
   });
   return { blocked, text: blocked ? '' : body };
 }

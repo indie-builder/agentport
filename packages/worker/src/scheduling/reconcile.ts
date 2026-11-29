@@ -1,12 +1,11 @@
 import { DbError } from '@agentport/core';
 import { type createDb, schema } from '@agentport/db';
 import { type AgentRunJob, EVAL_RUNS_QUEUE, errorText, RUNS_QUEUE } from '@agentport/shared';
-import { createBunRedisClient, Queue } from 'bullmq';
-import { RedisClient } from 'bun';
+import type { Queue } from 'bullmq';
 import { and, eq, isNotNull, lt, or, sql } from 'drizzle-orm';
 import { Effect, Result, Schedule } from 'effect';
 import type { Logger } from 'pino';
-import { startIntervalTicker } from '../interval-ticker.js';
+import { startQueueReconciler } from '../interval-ticker.js';
 import { queueState } from '../queue-state.js';
 import { finalizeRun, type RunFinishedEvent } from '../run-finish.js';
 
@@ -338,13 +337,15 @@ export function startReconciler(input: {
   redisUrl: string;
   cleanup: ReconcileCleanup;
 }): () => Promise<void> {
-  const connection = createBunRedisClient(new RedisClient(input.redisUrl));
-  const queue = new Queue<AgentRunJob>(RUNS_QUEUE, { connection });
-  queue.on('error', () => input.logger.warn('run queue connection failed'));
-  const evalQueue = new Queue(EVAL_RUNS_QUEUE, { connection });
-  evalQueue.on('error', () => input.logger.warn('eval queue connection failed'));
-  const stopTicker = startIntervalTicker(
-    () =>
+  return startQueueReconciler<{ queue: Queue<AgentRunJob>; evalQueue: Queue }>({
+    redisUrl: input.redisUrl,
+    logger: input.logger,
+    intervalMs: RECONCILE_EVERY_MS,
+    queues: {
+      queue: { name: RUNS_QUEUE, errorMessage: 'run queue connection failed' },
+      evalQueue: { name: EVAL_RUNS_QUEUE, errorMessage: 'eval queue connection failed' },
+    },
+    run: ({ queue, evalQueue }) =>
       Promise.allSettled([
         reconcileOrphanedRuns(input.db, input.logger, input.agentTimeoutMs, queue, input.cleanup),
         reconcileOrphanedEvalRuns(input.db, input.logger, evalQueue),
@@ -353,11 +354,5 @@ export function startReconciler(input: {
           input.logger.error('reconcile failed');
         }
       }),
-    RECONCILE_EVERY_MS,
-  );
-  return async () => {
-    await stopTicker();
-    await Promise.all([queue.close(), evalQueue.close()]);
-    await connection.quit();
-  };
+  });
 }

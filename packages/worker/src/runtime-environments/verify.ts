@@ -1,6 +1,6 @@
 import { errorText } from '@agentport/shared';
 import { dockerHardeningArgs } from '../sandbox/docker-cli.js';
-import { runDocker, type SpawnFn, spawnDocker } from './command.js';
+import { detail, runDocker, type SpawnFn, spawnDocker } from './command.js';
 
 const VERIFY_SCRIPT = `
 const { spawnSync } = require('node:child_process');
@@ -101,21 +101,6 @@ type RuntimeEnvironmentImageVerifyResult =
 
 const ERROR_DETAIL_LIMIT = 1_000;
 
-function lastLine(text: string): string {
-  const line =
-    text
-      .split('\n')
-      .map((value) => value.trim())
-      .filter((value) => value !== '')
-      .at(-1) ?? '';
-  return line.length > ERROR_DETAIL_LIMIT ? `…${line.slice(-ERROR_DETAIL_LIMIT)}` : line;
-}
-
-function detail(stderr: string): string {
-  const line = lastLine(stderr);
-  return line === '' ? '' : `: ${line}`;
-}
-
 /**
  * 拒绝镜像声明的任何容器卷：`VOLUME /app/dist` 会让只读根文件系统下的 /app/dist
  * 变成可写匿名卷，绕过「/app 不可写」的隔离前提。平台的可写目录由 provider 挂载。
@@ -137,7 +122,7 @@ async function verifyNoVolumes(
     return {
       ok: false,
       aborted: false,
-      error: `无法检查镜像卷声明${detail(inspected.stderr)}`,
+      error: `无法检查镜像卷声明${detail(inspected.stderr, ERROR_DETAIL_LIMIT)}`,
     };
   }
   // 没有声明卷时 Docker 输出 null；任何 JSON 对象都代表至少一个卷。
@@ -185,7 +170,7 @@ export async function verifyRuntimeEnvironmentImage(
       return {
         ok: false,
         aborted: false,
-        error: `产物验证失败${detail(verified.stderr) || detail(verified.stdout)}`,
+        error: `产物验证失败${detail(verified.stderr, ERROR_DETAIL_LIMIT) || detail(verified.stdout, ERROR_DETAIL_LIMIT)}`,
       };
     }
     return { ok: true };

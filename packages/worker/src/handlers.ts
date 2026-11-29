@@ -1,9 +1,19 @@
-import { decryptSecrets, RunFailure, renderPlugin, type WorkspacePlugin } from '@agentport/core';
+import { rm } from 'node:fs/promises';
+import {
+  decryptSecrets,
+  hashMcpToken,
+  isAppError,
+  RunFailure,
+  renderPlugin,
+  type WorkspacePlugin,
+} from '@agentport/core';
+import { logEvent } from '@agentport/core/logger';
 import { type Database, idSuffix, plugins as pluginsTable, repo, type schema } from '@agentport/db';
 import {
   type Agent,
   type AgentDefinition,
   type AgentDefinitionServer,
+  agentRunJobSchema,
   CONFIG_CONTAINER_DIR,
   generatedMcpEntry,
   knowledgeMcpEntry,
@@ -11,16 +21,20 @@ import {
   previewMcpEntry,
   serverInputSchema,
 } from '@agentport/shared';
+import type { Job } from 'bullmq';
 import { inArray } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import type { Config } from './config.js';
+import { checkOutboundPolicy } from './content-policy.js';
 import { handleEvalJobFailed } from './eval-job.js';
 import { evalFailureDiagnostics } from './eval-runner.js';
-import type { ModelProxy } from './model-proxy.js';
+import { resolveProviderUpstreams } from './model-providers.js';
+import { type ModelProxy, startModelProxy } from './model-proxy.js';
 import { finalizeRun } from './run-finish.js';
 import type { RunAccessDenial } from './runs/run-access.js';
 import { SandboxCleanupError } from './sandbox/provider.js';
-import { toDockerHostUrl } from './upstream.js';
+import { runWorkspaceDir } from './session-workspace.js';
+import { modelProxyUpstream, toDockerHostUrl } from './upstream.js';
 
 export async function toEntry(
   server: AgentDefinitionServer,
@@ -177,4 +191,104 @@ export function createEvalFailedHandler({
       );
     });
   };
+}
+
+export function createRunFailedHandler(input: {
+  db: Database;
+  logger: Logger;
+  workspacesDir: string;
+}) {
+  return async (job: Job | undefined, err: unknown): Promise<void> => {
+    const parsed = job ? agentRunJobSchema.safeParse(job.data) : null;
+    // BullMQ increments attemptsMade before emitting failed.
+    const finalAttempt = job !== undefined && job.attemptsMade >= (job.opts.attempts ?? 1);
+    if (parsed?.success && job !== undefined && finalAttempt) {
+      logEvent(
+        input.logger,
+        'run failed',
+        {
+          runId: parsed.data.runId,
+          attemptsMade: job.attemptsMade,
+          ...(isAppError(err) ? { code: err.code } : {}),
+        },
+        'error',
+        {
+          err,
+          ...(parsed.data.requestId === undefined ? {} : { requestId: parsed.data.requestId }),
+        },
+      );
+    } else {
+      input.logger.error(
+        parsed?.success
+          ? {
+              runId: parsed.data.runId,
+              ...(parsed.data.requestId === undefined ? {} : { requestId: parsed.data.requestId }),
+              err,
+            }
+          : { jobId: job?.id, err },
+        'job failed',
+      );
+    }
+    if (!finalAttempt || !parsed?.success) return;
+    const { runId, agentId } = parsed.data;
+    try {
+      const slug = await repo.agents.findAgentSlug(input.db, agentId);
+      if (slug !== null) {
+        await rm(runWorkspaceDir(input.workspacesDir, slug, runId), {
+          recursive: true,
+          force: true,
+        });
+      }
+    } catch (cleanupError) {
+      input.logger.warn({ err: cleanupError, runId }, 'workspace cleanup failed');
+    }
+  };
+}
+
+export async function startWorkerModelProxy(
+  db: Database,
+  config: Config,
+  logger: Logger,
+): Promise<ModelProxy> {
+  const envUpstream = config.ANTHROPIC_BASE_URL || undefined;
+  const proxy = await startModelProxy({
+    logger,
+    port: config.MODEL_PROXY_PORT,
+    upstreamBaseUrl: modelProxyUpstream(envUpstream),
+    ...(config.ANTHROPIC_API_KEY ? { apiKey: config.ANTHROPIC_API_KEY } : {}),
+    ...(config.ANTHROPIC_AUTH_TOKEN ? { authToken: config.ANTHROPIC_AUTH_TOKEN } : {}),
+    resolveRun: (token) => repo.runs.findRunByModelToken(db, hashMcpToken(token)),
+    checkOutbound: async ({ runId, agentId, body }) => {
+      const effectiveAgentId =
+        agentId ?? (await repo.chat.getRun(db, runId).then((run) => run?.agentId));
+      if (effectiveAgentId === undefined || effectiveAgentId === null) {
+        return { blocked: true, body: Buffer.alloc(0) };
+      }
+      const text = body.toString('utf8');
+      const checked = await checkOutboundPolicy(db, logger, {
+        agentId: effectiveAgentId,
+        runId,
+        text,
+        sourceId: runId,
+      });
+      return {
+        blocked: checked.blocked,
+        body: checked.text === text ? body : Buffer.from(checked.text),
+      };
+    },
+    resolveProviders: (run, model) =>
+      resolveProviderUpstreams(
+        db,
+        config,
+        model,
+        run.runId,
+        modelProxyUpstream(envUpstream, false),
+        run.conversationId,
+      ),
+    recordProviderServed: ({ runId, providerId }) =>
+      repo.modelProviders.markRunServedProvider(db, runId, providerId),
+    recordProviderResult: (result) => repo.modelProviders.recordProviderRequest(db, result),
+  });
+  if (!proxy) throw new Error('model proxy failed to start');
+  return proxy;
 }

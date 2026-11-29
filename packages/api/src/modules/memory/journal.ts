@@ -124,7 +124,7 @@ export function journalMatchesTarget(
   return entry.target.agentId === target.agentId && entry.target.name === target.name;
 }
 
-export async function writeMemoryJournal(
+async function writeMemoryJournal(
   workspacesDir: string,
   slug: string,
   entry: MemoryJournalEntry,

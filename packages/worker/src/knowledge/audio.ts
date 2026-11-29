@@ -4,9 +4,7 @@ import { KnowledgeParseError, type ParsedBlock, type ParsedDocument } from './pa
 
 type ParsedAudioDocument = ParsedDocument & { audio: KnowledgeAudioMetadata };
 
-function cancelled(): KnowledgeParseError {
-  return new KnowledgeParseError('aborted', '音频转录已取消');
-}
+const cancelled = () => new KnowledgeParseError('aborted', '音频转录已取消');
 
 export async function parseKnowledgeAudio(input: {
   bytes: Uint8Array;
@@ -35,68 +33,60 @@ export async function parseKnowledgeAudio(input: {
     .map((segment, index) => ({ ...segment, index, text: segment.text.trim() }))
     .filter((segment) => segment.text !== '');
 
-  if (segments.length > 0) {
-    const blocks: ParsedBlock[] = [];
-    const audioSegments: KnowledgeAudioMetadata['segments'] = [];
-    let markdown = '';
-    let offset = 0;
-    for (const segment of segments) {
-      if (markdown !== '') {
-        markdown += '\n\n';
-        offset += 2;
-      }
-      const startOffset = offset;
-      markdown += segment.text;
-      offset += segment.text.length;
-      const endOffset = offset;
-      blocks.push({
-        content: segment.text,
-        heading: '',
-        locator: {
-          startOffset,
-          endOffset,
-          timeFromMs: segment.timeFromMs,
-          timeToMs: segment.timeToMs,
-          ref: `asr:segment:${segment.index}`,
-        },
-      });
-      audioSegments.push({
-        startOffset,
-        endOffset,
-        timeFromMs: segment.timeFromMs,
-        timeToMs: segment.timeToMs,
-      });
-    }
+  const audioBase = {
+    protocol: 'openai_transcriptions' as const,
+    profileName: input.asrProfileName,
+    model: input.asr.model,
+    durationMs: transcript.durationMs,
+  };
+
+  if (segments.length === 0) {
+    const text = transcript.text.trim();
+    if (text === '') throw new KnowledgeParseError('invalid_input', '音频没有可索引的语音文本');
     return {
-      markdown,
+      markdown: text,
       images: [],
       pageMap: [],
-      blocks,
-      audio: {
-        protocol: 'openai_transcriptions',
-        profileName: input.asrProfileName,
-        model: input.asr.model,
-        durationMs: transcript.durationMs,
-        segments: audioSegments,
-      },
+      blocks: [{ content: text, heading: '', locator: { startOffset: 0, endOffset: text.length } }],
+      audio: { ...audioBase, segments: [] },
     };
   }
 
-  const text = transcript.text.trim();
-  if (text === '') {
-    throw new KnowledgeParseError('invalid_input', '音频没有可索引的语音文本');
+  const blocks: ParsedBlock[] = [];
+  const audioSegments: KnowledgeAudioMetadata['segments'] = [];
+  let markdown = '';
+  let offset = 0;
+  for (const segment of segments) {
+    if (markdown !== '') {
+      markdown += '\n\n';
+      offset += 2;
+    }
+    const startOffset = offset;
+    markdown += segment.text;
+    offset += segment.text.length;
+    blocks.push({
+      content: segment.text,
+      heading: '',
+      locator: {
+        startOffset,
+        endOffset: offset,
+        timeFromMs: segment.timeFromMs,
+        timeToMs: segment.timeToMs,
+        ref: `asr:segment:${segment.index}`,
+      },
+    });
+    audioSegments.push({
+      startOffset,
+      endOffset: offset,
+      timeFromMs: segment.timeFromMs,
+      timeToMs: segment.timeToMs,
+    });
   }
   return {
-    markdown: text,
+    markdown,
     images: [],
     pageMap: [],
-    blocks: [{ content: text, heading: '', locator: { startOffset: 0, endOffset: text.length } }],
-    audio: {
-      protocol: 'openai_transcriptions',
-      profileName: input.asrProfileName,
-      model: input.asr.model,
-      durationMs: transcript.durationMs,
-      segments: [],
-    },
+    blocks,
+    audio: { ...audioBase, segments: audioSegments },
   };
 }

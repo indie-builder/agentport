@@ -4,10 +4,9 @@ import {
   RUNTIME_ENVIRONMENT_BUILDS_QUEUE,
   runtimeBuildEnqueueOptions,
 } from '@agentport/shared';
-import { createBunRedisClient, Queue } from 'bullmq';
-import { RedisClient } from 'bun';
+import type { Queue } from 'bullmq';
 import type { Logger } from 'pino';
-import { startIntervalTicker } from '../interval-ticker.js';
+import { startQueueReconciler } from '../interval-ticker.js';
 import { queueState } from '../queue-state.js';
 import {
   RUNTIME_ENVIRONMENT_BUILD_JOB,
@@ -111,26 +110,22 @@ export function startRuntimeEnvironmentBuildReconciler(input: {
   redisUrl: string;
   prefix?: string;
 }): () => Promise<void> {
-  const connection = createBunRedisClient(new RedisClient(input.redisUrl));
-  const queue = new Queue<{ versionId: string }>(RUNTIME_ENVIRONMENT_BUILDS_QUEUE, {
-    connection,
+  return startQueueReconciler<{ buildQueue: Queue<{ versionId: string }> }>({
+    redisUrl: input.redisUrl,
+    logger: input.logger,
+    intervalMs: RECONCILE_MS,
     ...(input.prefix === undefined ? {} : { prefix: input.prefix }),
-  });
-  queue.on('error', () => input.logger.warn('runtime environment build queue connection failed'));
-
-  const stopTicker = startIntervalTicker(
-    () =>
-      reconcileRuntimeEnvironmentBuilds(input.store, input.logger, queue)
+    queues: {
+      buildQueue: {
+        name: RUNTIME_ENVIRONMENT_BUILDS_QUEUE,
+        errorMessage: 'runtime environment build queue connection failed',
+      },
+    },
+    run: ({ buildQueue }) =>
+      reconcileRuntimeEnvironmentBuilds(input.store, input.logger, buildQueue)
         .then(() => undefined)
         .catch((err: unknown) => {
           input.logger.error({ err }, 'runtime environment build reconcile failed');
         }),
-    RECONCILE_MS,
-  );
-
-  return async () => {
-    await stopTicker();
-    await queue.close();
-    await connection.quit();
-  };
+  });
 }

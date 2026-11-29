@@ -1,7 +1,13 @@
-import { createNdjsonReader, errorText, SUPERVISOR_INPUT_MAX_BYTES } from '@agentport/shared';
+import {
+  createNdjsonReader,
+  errorText,
+  redactSecrets,
+  SUPERVISOR_INPUT_MAX_BYTES,
+} from '@agentport/shared';
+import { readChunks } from './docker-cli.js';
 import type { Sandbox, SandboxCreateOptions } from './provider.js';
 
-export const SANDBOX_TASK_OUTPUT_MAX_BYTES = SUPERVISOR_INPUT_MAX_BYTES;
+const SANDBOX_TASK_OUTPUT_MAX_BYTES = SUPERVISOR_INPUT_MAX_BYTES;
 
 interface SandboxTaskLogger {
   warn(obj: Record<string, unknown>, msg: string): void;
@@ -45,6 +51,71 @@ type DoneState<TOutput> = { kind: 'result'; value: TOutput } | SandboxTaskExit;
 interface SandboxTaskHandlers<TOutput, TResult> {
   complete(outcome: SandboxTaskOutcome<TOutput>): TResult;
   fail(error: unknown, closing: boolean): TResult;
+}
+
+export function oneShotHandlers<
+  TOutput extends { ok: boolean; error?: string | undefined },
+  TResult,
+>(opts: {
+  logger: SandboxTaskLogger;
+  logContext: Record<string, unknown>;
+  elapsed: () => Record<string, unknown>;
+  timeoutMs: number;
+  closingMessage: string;
+  timeoutMessage: string;
+  reportedFailureLog: string;
+  failedLog: string;
+  cancelledLog: string;
+  crashedLog: string;
+  onSuccess: (output: TOutput, stderrTail?: string) => TResult;
+  onFailure: (error: string, stderrTail?: string) => TResult;
+}): SandboxTaskHandlers<TOutput, TResult> {
+  const startupTimeoutMsg = `沙盒启动超时（${opts.timeoutMs}ms），请检查 Docker 服务与镜像后重试`;
+  return {
+    complete: (outcome) => {
+      if (!outcome.started) {
+        return opts.onFailure(
+          outcome.exit.kind === 'closing' ? opts.closingMessage : startupTimeoutMsg,
+        );
+      }
+      const tail = redactSecrets(outcome.stderr.trim()).split('\n').at(-1)?.slice(0, 300) ?? '';
+      if (!('exit' in outcome)) {
+        if (!outcome.result.ok) {
+          opts.logger.warn(
+            { ...opts.logContext, ...opts.elapsed(), stderr: redactSecrets(outcome.stderr) },
+            opts.reportedFailureLog,
+          );
+          return opts.onFailure(
+            redactSecrets(outcome.result.error ?? 'command failed'),
+            tail || undefined,
+          );
+        }
+        return opts.onSuccess(outcome.result, tail || undefined);
+      }
+      const { exit } = outcome;
+      const reason =
+        exit.kind === 'closing'
+          ? opts.closingMessage
+          : exit.kind === 'timeout' || exit.kind === 'startup_timeout'
+            ? opts.timeoutMessage
+            : exit.kind === 'output_too_large'
+              ? `沙盒输出超过 ${SANDBOX_TASK_OUTPUT_MAX_BYTES} 字节上限`
+              : `沙盒没有返回结果（${exit.detail}）`;
+      opts.logger.warn(
+        { ...opts.logContext, ...opts.elapsed(), stderr: redactSecrets(outcome.stderr) },
+        opts.failedLog,
+      );
+      return opts.onFailure(tail ? `${reason}: ${tail}` : reason, tail || undefined);
+    },
+    fail: (err, closing) => {
+      if (closing) {
+        opts.logger.warn(opts.logContext, opts.cancelledLog);
+        return opts.onFailure(opts.closingMessage);
+      }
+      opts.logger.warn({ err, ...opts.logContext }, opts.crashedLog);
+      return opts.onFailure(`无法启动沙盒：${redactSecrets(errorText(err))}`);
+    },
+  };
 }
 
 export async function runSandboxTask<TOutput, TResult>(
@@ -142,23 +213,10 @@ export async function runSandboxTask<TOutput, TResult>(
         finish({ kind: 'output_too_large' });
       },
     });
-    const decoder = new TextDecoder();
-    const stdoutDone = (async () => {
-      for await (const chunk of child.stdout) reader.push(decoder.decode(chunk, { stream: true }));
-      const rest = decoder.decode();
-      if (rest !== '') reader.push(rest);
-    })().catch((err) => {
+    const stdoutDone = readChunks(child.stdout, (text) => reader.push(text)).catch((err) => {
       finish({ kind: 'exited', detail: errorText(err) });
     });
-    const stderrDecoder = new TextDecoder();
-    const stderrDone = (async () => {
-      for await (const chunk of child.stderr) {
-        const text = stderrDecoder.decode(chunk, { stream: true });
-        if (text !== '') collectStderr(text);
-      }
-      const rest = stderrDecoder.decode();
-      if (rest !== '') collectStderr(rest);
-    })().catch(() => undefined);
+    const stderrDone = readChunks(child.stderr, collectStderr).catch(() => undefined);
     void Promise.all([stdoutDone, stderrDone, child.exited]).then(([, , exitCode]) => {
       const code = child.signalCode === null ? exitCode : null;
       finish({
@@ -174,18 +232,9 @@ export async function runSandboxTask<TOutput, TResult>(
       createAbort.abort();
     }
     if (outcome.kind === 'result') {
-      return handlers.complete({
-        started: true,
-        result: outcome.value,
-        stderr,
-      });
+      return handlers.complete({ started: true, result: outcome.value, stderr });
     }
-    return handlers.complete({
-      started: true,
-      result: undefined,
-      exit: outcome,
-      stderr,
-    });
+    return handlers.complete({ started: true, result: undefined, exit: outcome, stderr });
   } catch (err) {
     return handlers.fail(err, lastExit?.kind === 'closing' || opts.closing?.aborted === true);
   } finally {

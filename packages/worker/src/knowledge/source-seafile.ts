@@ -1,5 +1,10 @@
 import { sha256Hex } from '@agentport/core';
 import { z } from 'zod';
+import {
+  downloadValidatedBinary,
+  guardSourceItem,
+  requireNonEmpty,
+} from './source-connector-kit.js';
 import { extensionWithDot, mimeOf } from './source-formats.js';
 import {
   type FetchOptions,
@@ -15,13 +20,12 @@ import {
 } from './source-http.js';
 import { assertCanonicalSegments, trimSlash } from './source-paths.js';
 import type { SourceConfig, SourceFailure, SourceItem, SourceSnapshot } from './source-types.js';
-import { failureOf, parseInitialCursor, snapshotOf } from './source-utils.js';
+import { failureOf, parseInitialCursor, signalOption, snapshotOf } from './source-utils.js';
 
 const settingsSchema = z.object({
   repoId: z.string().trim().min(1),
   paths: z.array(z.string()).default([]),
 });
-
 const entrySchema = z.object({
   type: z.string(),
   name: z.string(),
@@ -30,7 +34,6 @@ const entrySchema = z.object({
   id: z.string().optional(),
   oid: z.string().optional(),
 });
-
 const listingSchema = z.array(entrySchema);
 const downloadLinkSchema = z.string();
 
@@ -41,9 +44,8 @@ type Auth = {
   apiBase: string;
   origin: string;
   token: string;
-  network: Network;
+  network: Pick<SourceUrlOptions, 'allowLoopback' | 'trustedHosts' | 'nodeEnv'>;
 };
-type Network = Pick<SourceUrlOptions, 'allowLoopback' | 'trustedHosts' | 'nodeEnv'>;
 
 function normalizeRelativePath(value: string): string {
   const trimmed = value.replace(/^\/+|\/+$/g, '');
@@ -53,33 +55,21 @@ function normalizeRelativePath(value: string): string {
   return segments.join('/');
 }
 
-function safeName(name: string): boolean {
-  return (
-    name !== '' &&
-    name !== '.' &&
-    name !== '..' &&
-    !name.includes('/') &&
-    !name.includes('\\') &&
-    !name.includes('\0') &&
-    !/%2f|%5c/i.test(name)
-  );
-}
+const safeName = (name: string) =>
+  name !== '' &&
+  name !== '.' &&
+  name !== '..' &&
+  !name.includes('/') &&
+  !name.includes('\\') &&
+  !name.includes('\0') &&
+  !/%2f|%5c/i.test(name);
 
-function absolutePath(relative: string): string {
-  return relative === '' ? '/' : `/${relative}`;
-}
-
-function pathHash(relative: string): string {
-  return sha256Hex(absolutePath(relative));
-}
-
-function fileExternalId(repoId: string, relative: string): string {
-  return `seafile:file:${repoId}:${pathHash(relative)}`;
-}
-
-function directoryExternalId(repoId: string, relative: string): string {
-  return `seafile:dir:${repoId}:${pathHash(relative)}`;
-}
+const absolutePath = (relative: string) => (relative === '' ? '/' : `/${relative}`);
+const pathHash = (relative: string) => sha256Hex(absolutePath(relative));
+const fileExternalId = (repoId: string, relative: string) =>
+  `seafile:file:${repoId}:${pathHash(relative)}`;
+const directoryExternalId = (repoId: string, relative: string) =>
+  `seafile:dir:${repoId}:${pathHash(relative)}`;
 
 function revisionOf(entry: Entry): string | undefined {
   const parts = [entry.id ?? entry.oid ?? '', entry.mtime, entry.size].map((value) =>
@@ -90,9 +80,8 @@ function revisionOf(entry: Entry): string | undefined {
 
 async function authenticate(config: SourceConfig): Promise<Auth> {
   const settings = settingsSchema.parse(config.settings);
-  const repoId = settings.repoId;
-  if (!/^[0-9A-Za-z-]+$/.test(repoId)) {
-    throw new Error(`seafile repo ID is invalid: ${repoId}`);
+  if (!/^[0-9A-Za-z-]+$/.test(settings.repoId)) {
+    throw new Error(`seafile repo ID is invalid: ${settings.repoId}`);
   }
   const paths = settings.paths.map(normalizeRelativePath);
   const network = sourceNetworkOptions(config);
@@ -100,18 +89,13 @@ async function authenticate(config: SourceConfig): Promise<Auth> {
   if (site.search || site.hash) {
     throw new Error('seafile base URL must not contain a query or fragment');
   }
-  const token = config.credentials.apiToken?.trim() ?? '';
-  if (token === '') throw new Error('seafile credentials.apiToken is required');
+  const token = requireNonEmpty(
+    config.credentials.apiToken,
+    'seafile credentials.apiToken is required',
+  );
   const root = `${site.origin}${trimSlash(site.pathname)}`;
   const apiBase = /\/api2$/.test(root) ? root : `${root}/api2`;
-  return {
-    repoId,
-    paths,
-    apiBase,
-    origin: site.origin,
-    token,
-    network,
-  };
+  return { repoId: settings.repoId, paths, apiBase, origin: site.origin, token, network };
 }
 
 function authOptions(
@@ -124,50 +108,22 @@ function authOptions(
     authOrigin: auth.origin,
     authFailure: itemFailure ? 'item' : 'source',
     ...auth.network,
-    ...(signal === undefined ? {} : { signal }),
+    ...signalOption(signal),
   };
 }
 
-/** The returned fileserver URL is used without the long-lived API token. */
-function downloadOptions(auth: Auth, signal: AbortSignal | undefined): FetchOptions {
-  return {
-    authFailure: 'item',
-    ...auth.network,
-    ...(signal === undefined ? {} : { signal }),
-  };
-}
-
-function directoryUrl(auth: Auth, relative: string): string {
-  return `${auth.apiBase}/repos/${encodeURIComponent(auth.repoId)}/dir/?p=${encodeURIComponent(absolutePath(relative))}`;
-}
-
-async function listDirectory(
+function listDirectory(
   auth: Auth,
   relative: string,
   signal: AbortSignal | undefined,
   itemFailure = false,
 ): Promise<Entry[]> {
   return fetchJson(
-    directoryUrl(auth, relative),
+    `${auth.apiBase}/repos/${encodeURIComponent(auth.repoId)}/dir/?p=${encodeURIComponent(absolutePath(relative))}`,
     listingSchema,
     authOptions(auth, signal, itemFailure),
     'seafile directory',
   );
-}
-
-async function fetchDownloadLink(
-  auth: Auth,
-  relative: string,
-  signal: AbortSignal | undefined,
-): Promise<{ url: string; objectId: string | null }> {
-  const linkUrl = `${auth.apiBase}/repos/${encodeURIComponent(auth.repoId)}/file/?p=${encodeURIComponent(absolutePath(relative))}&reuse=1`;
-  const response = await fetchChecked(linkUrl, authOptions(auth, signal));
-  // Seafile 11 sets the authoritative file object ID on the link response, not on
-  // the fileserver download, so the download header cannot be the only evidence.
-  const objectId = response.headers.get('oid');
-  const text = new TextDecoder().decode(await readBytesCapped(response, 'seafile download link'));
-  const url = parseJsonResponse(text, downloadLinkSchema, 'seafile download link');
-  return { url, objectId };
 }
 
 async function downloadFile(
@@ -176,32 +132,52 @@ async function downloadFile(
   entry: Entry,
   signal: AbortSignal | undefined,
 ): Promise<Buffer> {
-  const link = await fetchDownloadLink(auth, relative, signal);
+  const linkUrl = `${auth.apiBase}/repos/${encodeURIComponent(auth.repoId)}/file/?p=${encodeURIComponent(absolutePath(relative))}&reuse=1`;
+  const linkResponse = await fetchChecked(linkUrl, authOptions(auth, signal));
+  // Seafile 11 sets the authoritative file object ID on the link response, not on the fileserver download.
+  const objectId = linkResponse.headers.get('oid');
+  const text = new TextDecoder().decode(
+    await readBytesCapped(linkResponse, 'seafile download link'),
+  );
+  const url = parseJsonResponse(text, downloadLinkSchema, 'seafile download link');
   const listedOid = entry.id ?? entry.oid;
-  if (listedOid !== undefined && link.objectId === null) {
+  if (listedOid !== undefined && objectId === null) {
     throw new ItemError(
       'seafile download link did not return an object ID',
       'invalid_response',
       false,
     );
   }
-  if (listedOid !== undefined && link.objectId !== null && link.objectId !== listedOid) {
+  if (listedOid !== undefined && objectId !== null && objectId !== listedOid) {
     throw new ItemError(
       'seafile download link object ID differs from the listing',
       'fetch_failed',
       true,
     );
   }
-  const response = await fetchChecked(link.url, downloadOptions(auth, signal));
-  const downloadOid = response.headers.get('x-seafile-object-id');
-  const bytes = await readBytesCapped(response, 'seafile file');
-  if (listedOid !== undefined && downloadOid !== null && downloadOid !== listedOid) {
-    throw new ItemError(
-      'seafile downloaded object ID differs from the listing',
-      'fetch_failed',
-      true,
-    );
-  }
+  const { bytes } = await downloadValidatedBinary({
+    url,
+    fetchOptions: { authFailure: 'item', ...auth.network, ...signalOption(signal) },
+    label: 'seafile file',
+    emptyError: new ItemError('seafile file downloaded 0 bytes', 'fetch_failed', true),
+    expectedSize: entry.size,
+    sizeMismatchError: (actual, expected) =>
+      new ItemError(
+        `seafile file size mismatch: listed ${expected}, downloaded ${actual}`,
+        'fetch_failed',
+        true,
+      ),
+    inspectResponse: (response) => {
+      const downloadOid = response.headers.get('x-seafile-object-id');
+      if (listedOid !== undefined && downloadOid !== null && downloadOid !== listedOid) {
+        throw new ItemError(
+          'seafile downloaded object ID differs from the listing',
+          'fetch_failed',
+          true,
+        );
+      }
+    },
+  });
   return bytes;
 }
 
@@ -232,18 +208,8 @@ async function emitFile(
     return;
   }
   seen.add(externalId);
-  try {
+  await guardSourceItem(failures, externalId, entry.name, signal, async () => {
     const bytes = await downloadFile(auth, relative, entry, signal);
-    if (bytes.length === 0) {
-      throw new ItemError('seafile file downloaded 0 bytes', 'fetch_failed', true);
-    }
-    if (entry.size !== undefined && bytes.length !== entry.size) {
-      throw new ItemError(
-        `seafile file size mismatch: listed ${entry.size}, downloaded ${bytes.length}`,
-        'fetch_failed',
-        true,
-      );
-    }
     const revision = revisionOf(entry);
     items.push({
       externalId,
@@ -255,10 +221,7 @@ async function emitFile(
       mimeType: mime,
       ...(revision === undefined ? {} : { revision }),
     });
-  } catch (err) {
-    rethrowAuth(err);
-    failures.push(failureOf(externalId, entry.name, err));
-  }
+  });
 }
 
 async function walk(
@@ -323,17 +286,13 @@ async function walk(
     } else {
       failures.push(
         failureOf(
-          pathSeed(auth.repoId, child),
+          `seafile:entry:${auth.repoId}:${pathHash(child)}`,
           entry.name,
           new ItemError(`unknown seafile entry type ${entry.type}`, 'invalid_response', false),
         ),
       );
     }
   }
-}
-
-function pathSeed(repoId: string, relative: string): string {
-  return `seafile:entry:${repoId}:${pathHash(relative)}`;
 }
 
 export async function readSeafile(
@@ -349,11 +308,9 @@ export async function readSeafile(
   const failures: SourceFailure[] = [];
   const seen = new Set<string>();
   const visited = new Set<string>();
-  const roots = auth.paths.length === 0 ? [''] : [...new Set(auth.paths)];
-  for (const root of roots) {
+  for (const root of auth.paths.length === 0 ? [''] : [...new Set(auth.paths)]) {
     await walk(auth, root, items, failures, seen, visited, signal, true);
   }
-
   return snapshotOf(items, failures, previous);
 }
 

@@ -1,5 +1,5 @@
 import { chmod, cp, lstat, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
-import { join, relative } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import {
   conversationInputsDir,
   personalMemoryDir,
@@ -10,13 +10,16 @@ import {
   WORKSPACE_DIR_MODE,
   WORKSPACE_FILE_MODE,
 } from '@agentport/core';
-import { idPrefixes } from '@agentport/db';
+import { type Database, idPrefixes, schema } from '@agentport/db';
+import { ACTIVE_RUN_STATUSES } from '@agentport/shared';
+import { inArray } from 'drizzle-orm';
+import type { Logger } from 'pino';
 
 export function runWorkspaceDir(workspacesDir: string, slug: string, runId: string): string {
   return join(workspacesDir, slug, runId);
 }
 
-export function isRunWorkspaceName(name: string): boolean {
+function isRunWorkspaceName(name: string): boolean {
   return name.startsWith(`${idPrefixes.run}_`);
 }
 
@@ -172,4 +175,36 @@ export async function refreshSessionDirectory(
     return;
   }
   await replace(sourceClaude, targetClaude, 'agent-memory');
+}
+
+export async function sweepStaleWorkspaces(
+  db: Database,
+  workspacesDir: string,
+  logger: Logger,
+): Promise<number> {
+  const liveRuns = await db
+    .select({ id: schema.agentRuns.id })
+    .from(schema.agentRuns)
+    .where(inArray(schema.agentRuns.status, [...ACTIVE_RUN_STATUSES]));
+  const liveIds = new Set(liveRuns.map((run) => run.id));
+  let removed = 0;
+  const agents = await readdir(workspacesDir, { withFileTypes: true }).catch(
+    (err: NodeJS.ErrnoException) => {
+      if (err.code === 'ENOENT') return [];
+      throw err;
+    },
+  );
+  for (const agent of agents) {
+    if (!agent.isDirectory()) continue;
+    for (const run of await readdir(resolve(workspacesDir, agent.name), { withFileTypes: true })) {
+      if (!run.isDirectory() || !isRunWorkspaceName(run.name) || liveIds.has(run.name)) continue;
+      await rm(runWorkspaceDir(workspacesDir, agent.name, run.name), {
+        recursive: true,
+        force: true,
+      });
+      removed += 1;
+    }
+  }
+  logger.info({ removed }, 'stale workspaces removed');
+  return removed;
 }

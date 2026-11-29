@@ -1,3 +1,4 @@
+import type { createServiceLogger } from '@agentport/core/logger';
 import { type createDb, repo, schema } from '@agentport/db';
 import {
   isActiveJobState,
@@ -10,15 +11,19 @@ import {
 import { createBunRedisClient, Queue } from 'bullmq';
 import { RedisClient } from 'bun';
 import { and, eq, gte, inArray, isNull, or } from 'drizzle-orm';
-import type { Logger } from 'pino';
 import { startIntervalTicker } from '../interval-ticker.js';
 import { queueState } from '../queue-state.js';
+
+type Logger = ReturnType<typeof createServiceLogger>;
 
 const RECONCILE_MS = 5 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
 const RUNNING_GRACE_MS = 5 * 60_000;
 
 const KNOWLEDGE_LOST_ERROR = 'knowledge worker lost track of this job';
+
+type Db = ReturnType<typeof createDb>['db'];
+type JobRow = typeof schema.knowledgeJobs.$inferSelect;
 
 interface KnowledgeQueueLike {
   getJob: (id: string) => Promise<{ getState: () => Promise<string> } | undefined>;
@@ -31,8 +36,52 @@ interface KnowledgeQueueLike {
   ) => Promise<unknown>;
 }
 
+async function failLostRunningJob(
+  db: Db,
+  logger: Logger,
+  row: JobRow,
+  error: string,
+): Promise<boolean> {
+  try {
+    const finished = await repo.knowledge.finishJob(db, row.id, {
+      fromStatus: 'running',
+      status: 'failed',
+      error,
+    });
+    if (!finished) return false;
+    if (row.type === 'summary' && row.documentId !== null) {
+      const payload = knowledgeJobPayloadSchema.safeParse(row.payload);
+      await repo.knowledge
+        .failDocumentSummary(
+          db,
+          row.documentId,
+          error,
+          payload.success && payload.data.type === 'summary' ? payload.data.versionId : undefined,
+        )
+        .catch((err: unknown) =>
+          logger.warn(
+            { err, documentId: row.documentId },
+            'knowledge document summary settle failed',
+          ),
+        );
+    }
+    if (row.documentId !== null) {
+      await repo.knowledge
+        .settleProcessingDocument(db, row.documentId)
+        .catch((err: unknown) =>
+          logger.warn({ err, documentId: row.documentId }, 'knowledge document settle failed'),
+        );
+    }
+    logger.warn({ jobId: row.id, error }, 'knowledge job reconciled as failed');
+    return true;
+  } catch (err) {
+    logger.warn({ err, jobId: row.id }, 'knowledge job reconcile finish failed');
+    return false;
+  }
+}
+
 async function reconcileKnowledgeJobs(
-  db: ReturnType<typeof createDb>['db'],
+  db: Db,
   logger: Logger,
   queue: KnowledgeQueueLike,
   now: number = Date.now(),
@@ -59,51 +108,13 @@ async function reconcileKnowledgeJobs(
         row.startedAt !== null &&
         now - row.startedAt.getTime() > 2 * KNOWLEDGE_JOB_TIMEOUT_MS[row.type];
       if (!timedOut && state !== null && isActiveJobState(state)) {
-        if (state === 'active') continue;
-        if (await repo.knowledge.requeueKnowledgeJob(db, row.id)) requeued += 1;
+        if (state !== 'active' && (await repo.knowledge.requeueKnowledgeJob(db, row.id))) {
+          requeued += 1;
+        }
         continue;
       }
-      const error = timedOut ? '任务超时' : KNOWLEDGE_LOST_ERROR;
-      try {
-        const finished = await repo.knowledge.finishJob(db, row.id, {
-          fromStatus: 'running',
-          status: 'failed',
-          error,
-        });
-        if (finished) {
-          failed += 1;
-          if (row.type === 'summary' && row.documentId !== null) {
-            const payload = knowledgeJobPayloadSchema.safeParse(row.payload);
-            await repo.knowledge
-              .failDocumentSummary(
-                db,
-                row.documentId,
-                error,
-                payload.success && payload.data.type === 'summary'
-                  ? payload.data.versionId
-                  : undefined,
-              )
-              .catch((err: unknown) => {
-                logger.warn(
-                  { err, documentId: row.documentId },
-                  'knowledge document summary settle failed',
-                );
-              });
-          }
-          if (row.documentId !== null) {
-            await repo.knowledge
-              .settleProcessingDocument(db, row.documentId)
-              .catch((err: unknown) => {
-                logger.warn(
-                  { err, documentId: row.documentId },
-                  'knowledge document settle failed',
-                );
-              });
-          }
-          logger.warn({ jobId: row.id, error }, 'knowledge job reconciled as failed');
-        }
-      } catch (err) {
-        logger.warn({ err, jobId: row.id }, 'knowledge job reconcile finish failed');
+      if (await failLostRunningJob(db, logger, row, timedOut ? '任务超时' : KNOWLEDGE_LOST_ERROR)) {
+        failed += 1;
       }
       continue;
     }
@@ -118,12 +129,11 @@ async function reconcileKnowledgeJobs(
       logger.warn({ err, jobId: row.id }, 'knowledge job re-enqueue failed');
     }
   }
-
   return { failed, requeued };
 }
 
 async function ensureDailyCleanup(
-  db: ReturnType<typeof createDb>['db'],
+  db: Db,
   logger: Logger,
   queue: KnowledgeQueueLike,
   now: number = Date.now(),
@@ -160,7 +170,7 @@ async function ensureDailyCleanup(
 }
 
 export async function startKnowledgeReconciler(input: {
-  db: ReturnType<typeof createDb>['db'];
+  db: Db;
   logger: Logger;
   redisUrl: string;
   prefix?: string;
@@ -178,9 +188,7 @@ export async function startKnowledgeReconciler(input: {
       reconcileKnowledgeJobs(input.db, input.logger, queue)
         .then(() => ensureDailyCleanup(input.db, input.logger, queue))
         .then(() => undefined)
-        .catch((err: unknown) => {
-          input.logger.error({ err }, 'knowledge reconcile failed');
-        }),
+        .catch((err: unknown) => input.logger.error({ err }, 'knowledge reconcile failed')),
     RECONCILE_MS,
   );
 

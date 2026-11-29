@@ -1,6 +1,7 @@
 import { sha256Hex } from '@agentport/core';
 import { isRecord } from '@agentport/core/record';
 import { z } from 'zod';
+import { guardSourceItem, paginateHasMore, requireNonEmpty } from './source-connector-kit.js';
 import { fetchDownload } from './source-download.js';
 import {
   declaredMime,
@@ -12,7 +13,6 @@ import {
   fetchJson,
   SourceItemError as ItemError,
   redactUrls,
-  rethrowAuth,
   SourceAuthError,
   type SourceUrlOptions,
   sourceNetworkOptions,
@@ -22,8 +22,6 @@ import type { SourceConfig, SourceFailure, SourceItem, SourceSnapshot } from './
 import {
   extensionName,
   failureOf,
-  isAbort,
-  paginateCursor,
   parseInitialCursor,
   signalOption,
   snapshotOf,
@@ -35,98 +33,55 @@ const BASE = 'https://ima.qq.com';
 const WIKI_PATH = '/openapi/wiki/v1';
 const NOTE_PATH = '/openapi/note/v1';
 const PAGE_SIZE = 50;
+const NOTEBOOK_MEDIA_TYPE = 11;
+const FOLDER_MEDIA_TYPE = 99;
 
 const settingsSchema = z.object({
   clientId: z.string().trim().min(1),
   knowledgeBaseId: z.string().trim().min(1),
 });
-
 const envelopeSchema = z.object({
   code: z.number().int(),
   msg: z.string().optional(),
   data: z.unknown().optional(),
 });
-
 const listSchema = z.object({
   knowledge_list: z.array(z.unknown()),
   is_end: z.boolean(),
   next_cursor: z.string().optional(),
 });
-
 const mediaInfoSchema = z.object({
   media_type: z.number().int(),
   url_info: z
-    .object({
-      url: z.string().optional(),
-      headers: z.record(z.string(), z.string()).optional(),
-    })
+    .object({ url: z.string().optional(), headers: z.record(z.string(), z.string()).optional() })
     .optional(),
-  notebook_ext_info: z
-    .object({
-      notebook_id: z.string().optional(),
-    })
-    .optional(),
+  notebook_ext_info: z.object({ notebook_id: z.string().optional() }).optional(),
 });
+const noteContentSchema = z.object({ content: z.string().optional() });
 
-const noteContentSchema = z.object({
-  content: z.string().optional(),
-});
-
-const MEDIA: Record<number, { extension: string }> = {
-  1: { extension: 'pdf' },
-  2: { extension: 'html' },
-  3: { extension: 'docx' },
-  4: { extension: 'pptx' },
-  5: { extension: 'xlsx' },
-  6: { extension: 'html' },
-  7: { extension: 'md' },
-  9: { extension: 'png' },
-  13: { extension: 'txt' },
-  20: { extension: 'html' },
-  21: { extension: 'epub' },
+const MEDIA_SPECS: Record<number, { extension: string; allowed: readonly string[] }> = {
+  1: { extension: 'pdf', allowed: ['pdf'] },
+  2: { extension: 'html', allowed: ['html'] },
+  3: { extension: 'docx', allowed: ['doc', 'docx'] },
+  4: { extension: 'pptx', allowed: ['ppt', 'pptx'] },
+  5: { extension: 'xlsx', allowed: ['xls', 'xlsx', 'csv'] },
+  6: { extension: 'html', allowed: ['html'] },
+  7: { extension: 'md', allowed: ['md'] },
+  9: { extension: 'png', allowed: ['png', 'jpg', 'gif', 'webp'] },
+  13: { extension: 'txt', allowed: ['txt'] },
+  20: { extension: 'html', allowed: ['html'] },
+  21: { extension: 'epub', allowed: ['epub'] },
 };
-
-const EXTENSIONS_BY_MEDIA_TYPE: Record<number, readonly string[]> = {
-  1: ['pdf'],
-  2: ['html'],
-  3: ['doc', 'docx'],
-  4: ['ppt', 'pptx'],
-  5: ['xls', 'xlsx', 'csv'],
-  6: ['html'],
-  7: ['md'],
-  9: ['png', 'jpg', 'gif', 'webp'],
-  13: ['txt'],
-  20: ['html'],
-  21: ['epub'],
-};
-
-const NOTEBOOK_MEDIA_TYPE = 11;
-const FOLDER_MEDIA_TYPE = 99;
-
-type Network = Pick<SourceUrlOptions, 'allowLoopback' | 'trustedHosts' | 'nodeEnv'>;
 
 type Auth = {
   knowledgeBaseId: string;
   headers: Record<string, string>;
-  network: Network;
+  network: Pick<SourceUrlOptions, 'allowLoopback' | 'trustedHosts' | 'nodeEnv'>;
 };
-
-type ListResult = z.infer<typeof listSchema>;
-
-function options(auth: Auth, signal: AbortSignal | undefined) {
-  return {
-    method: 'POST' as const,
-    headers: auth.headers,
-    authOrigin: new URL(BASE).origin,
-    ...auth.network,
-    ...signalOption(signal),
-  };
-}
 
 function authenticate(config: SourceConfig): Auth {
   const settings = settingsSchema.parse(config.settings);
-  const apiKey = config.credentials.apiKey?.trim();
-  if (!apiKey) throw new Error('ima credentials.apiKey is required');
+  const apiKey = requireNonEmpty(config.credentials.apiKey, 'ima credentials.apiKey is required');
   return {
     knowledgeBaseId: settings.knowledgeBaseId,
     headers: {
@@ -149,7 +104,14 @@ async function callIma<T>(
   const envelope = await fetchJson(
     `${BASE}${path}`,
     envelopeSchema,
-    { ...options(auth, signal), body: JSON.stringify(body) },
+    {
+      method: 'POST' as const,
+      headers: auth.headers,
+      authOrigin: new URL(BASE).origin,
+      ...auth.network,
+      ...signalOption(signal),
+      body: JSON.stringify(body),
+    },
     label,
   );
   if (envelope.code !== 0) {
@@ -175,7 +137,7 @@ function listKnowledge(
   folderId: string,
   cursor: string,
   signal: AbortSignal | undefined,
-): Promise<ListResult> {
+) {
   return callIma(
     auth,
     `${WIKI_PATH}/get_knowledge_list`,
@@ -191,7 +153,7 @@ function listKnowledge(
   );
 }
 
-function assertListPage(response: ListResult): void {
+function assertListPage(response: z.infer<typeof listSchema>): void {
   const next = response.next_cursor?.trim() ?? '';
   if (response.knowledge_list.length === 0 && !response.is_end) {
     throw new Error('ima get_knowledge_list returned an empty page before the end');
@@ -201,88 +163,48 @@ function assertListPage(response: ListResult): void {
   }
 }
 
-function extensionFromContentType(contentType: string | null): string {
-  const mime = contentType?.split(';')[0]?.trim().toLowerCase() ?? '';
-  return extensionForMime(MIME_ALIASES[mime] ?? mime) ?? '';
-}
-
-function mediaExtension(mediaType: number, contentType: string | null, title: string): string {
-  const allowed = EXTENSIONS_BY_MEDIA_TYPE[mediaType];
-  const fromContentType = extensionFromContentType(contentType);
-  // 可信 MIME 优先；MediaType 5 同时涵盖 xls/xlsx/csv，MediaType 3/4 也含旧 Office 格式。
-  if (fromContentType && allowed?.includes(fromContentType)) {
-    return fromContentType;
-  }
+function resolveMediaFormat(mediaType: number, contentType: string | null, title: string) {
+  const spec = MEDIA_SPECS[mediaType];
+  const rawMime = contentType?.split(';')[0]?.trim().toLowerCase() ?? '';
+  const fromContentType = extensionForMime(MIME_ALIASES[rawMime] ?? rawMime) ?? '';
   const fromTitle = extensionName(title);
-  if (fromTitle && allowed?.includes(fromTitle)) {
-    return fromTitle;
-  }
-  return MEDIA[mediaType]?.extension ?? '';
-}
-
-function mediaMime(mediaType: number, extension: string, contentType: string | null): string {
-  const byExtension = mimeForExtension(`.${extension}`);
-  if (byExtension) return byExtension;
-  const fallbackExtension = MEDIA[mediaType]?.extension;
-  return (
+  // 可信 MIME 优先；MediaType 5 同时涵盖 xls/xlsx/csv，MediaType 3/4 也含旧 Office 格式。
+  const extension =
+    fromContentType && spec?.allowed.includes(fromContentType)
+      ? fromContentType
+      : fromTitle && spec?.allowed.includes(fromTitle)
+        ? fromTitle
+        : (spec?.extension ?? '');
+  const mimeType =
+    mimeForExtension(`.${extension}`) ??
     declaredMime(contentType) ??
-    (fallbackExtension ? mimeForExtension(`.${fallbackExtension}`) : undefined) ??
-    'application/octet-stream'
-  );
-}
-
-async function getMediaInfo(
-  auth: Auth,
-  mediaId: string,
-  signal: AbortSignal | undefined,
-): Promise<z.infer<typeof mediaInfoSchema>> {
-  return callIma(
-    auth,
-    `${WIKI_PATH}/get_media_info`,
-    { media_id: mediaId },
-    mediaInfoSchema,
-    signal,
-    'get_media_info',
-  );
+    (spec ? mimeForExtension(`.${spec.extension}`) : undefined) ??
+    'application/octet-stream';
+  return { extension, mimeType };
 }
 
 type Folder = { id: string; name: string };
 
-type MediaCandidate = {
-  mediaId: string;
-  title: string;
-};
-
-function officialFolder(raw: Record<string, unknown>): Folder | undefined {
+function folderFromRaw(raw: Record<string, unknown>): Folder | undefined {
   const folderId = textOf(raw.folder_id).trim();
-  if (!folderId) return undefined;
-  const name = textOf(raw.name).trim();
-  if (!name) {
-    throw new ItemError('ima folder item had no name', 'invalid_response', false);
+  if (folderId) {
+    const name = textOf(raw.name).trim();
+    if (!name) throw new ItemError('ima folder item had no name', 'invalid_response', false);
+    return { id: folderId, name };
   }
-  return { id: folderId, name };
-}
-
-function upstreamFolder(raw: Record<string, unknown>): Folder | undefined {
-  if (raw.media_type !== FOLDER_MEDIA_TYPE) return undefined;
-  const mediaId = textOf(raw.media_id).trim();
-  if (!mediaId) {
-    throw new ItemError('ima folder item had no media_id', 'invalid_response', false);
+  if (raw.media_type === FOLDER_MEDIA_TYPE) {
+    const mediaId = textOf(raw.media_id).trim();
+    if (!mediaId) throw new ItemError('ima folder item had no media_id', 'invalid_response', false);
+    // 上游实测形状把目录名放在 title；缺标题时用目录 ID 仅作路径占位，不生成文档。
+    return { id: mediaId, name: textOf(raw.title).trim() || mediaId };
   }
-  // 上游实测形状把目录名放在 title；缺标题时用目录 ID 仅作路径占位，不生成文档。
-  return { id: mediaId, name: textOf(raw.title).trim() || mediaId };
-}
-
-function mediaCandidate(raw: Record<string, unknown>): MediaCandidate | undefined {
-  const mediaId = textOf(raw.media_id).trim();
-  if (!mediaId) return undefined;
-  return { mediaId, title: textOf(raw.title).trim() || mediaId };
+  return undefined;
 }
 
 async function readMedia(
   config: SourceConfig,
   auth: Auth,
-  candidate: MediaCandidate,
+  candidate: { mediaId: string; title: string },
   folderPath: string[],
   usedPaths: Set<string>,
   items: SourceItem[],
@@ -290,16 +212,22 @@ async function readMedia(
   signal: AbortSignal | undefined,
 ): Promise<Folder | undefined> {
   const externalId = `ima:media:${auth.knowledgeBaseId}:${candidate.mediaId}`;
-  try {
-    const info = await getMediaInfo(auth, candidate.mediaId, signal);
+  return guardSourceItem(failures, externalId, candidate.title, signal, async () => {
+    const info = await callIma(
+      auth,
+      `${WIKI_PATH}/get_media_info`,
+      { media_id: candidate.mediaId },
+      mediaInfoSchema,
+      signal,
+      'get_media_info',
+    );
     if (info.media_type === FOLDER_MEDIA_TYPE) {
       return { id: candidate.mediaId, name: candidate.title };
     }
+    const name = sanitizeSegment(candidate.title, candidate.mediaId);
     if (info.media_type === NOTEBOOK_MEDIA_TYPE) {
       const noteId = info.notebook_ext_info?.notebook_id?.trim() ?? '';
-      if (!noteId) {
-        throw new ItemError('ima note had no notebook_id', 'invalid_response', false);
-      }
+      if (!noteId) throw new ItemError('ima note had no notebook_id', 'invalid_response', false);
       const note = await callIma(
         auth,
         `${NOTE_PATH}/get_doc_content`,
@@ -309,10 +237,8 @@ async function readMedia(
         'get_doc_content',
       );
       const content = note.content ?? '';
-      if (content.trim() === '') {
+      if (content.trim() === '')
         throw new ItemError('ima note body was empty', 'empty_content', false);
-      }
-      const name = sanitizeSegment(candidate.title, candidate.mediaId);
       const title = titleWithExtension(name, 'txt');
       items.push({
         externalId,
@@ -326,8 +252,7 @@ async function readMedia(
       return undefined;
     }
 
-    const spec = MEDIA[info.media_type];
-    if (!spec) {
+    if (!MEDIA_SPECS[info.media_type]) {
       throw new ItemError(
         `unsupported ima media type ${info.media_type}`,
         'unsupported_type',
@@ -346,11 +271,9 @@ async function readMedia(
       signal,
       'ima media',
     );
-    if (bytes.length === 0) {
+    if (bytes.length === 0)
       throw new ItemError('ima media download was empty', 'empty_content', false);
-    }
-    const name = sanitizeSegment(candidate.title, candidate.mediaId);
-    const extension = mediaExtension(info.media_type, contentType, name);
+    const { extension, mimeType } = resolveMediaFormat(info.media_type, contentType, name);
     const title = titleWithExtension(name, extension);
     items.push({
       externalId,
@@ -359,22 +282,16 @@ async function readMedia(
       sourceUrl: '',
       content: '',
       bytes,
-      mimeType: mediaMime(info.media_type, extension, contentType),
+      mimeType,
     });
     return undefined;
-  } catch (err) {
-    rethrowAuth(err);
-    if (isAbort(err, signal)) throw err;
-    failures.push(failureOf(externalId, candidate.title, err));
-    return undefined;
-  }
+  });
 }
 
 function unknownFailureId(auth: Auth, raw: unknown): string {
   const mediaId = textOf(isRecord(raw) ? raw.media_id : undefined).trim();
   if (mediaId) return `ima:media:${auth.knowledgeBaseId}:${mediaId}`;
-  const digest = sha256Hex(JSON.stringify(raw)).slice(0, 16);
-  return `ima:unknown:${auth.knowledgeBaseId}:${digest}`;
+  return `ima:unknown:${auth.knowledgeBaseId}:${sha256Hex(JSON.stringify(raw)).slice(0, 16)}`;
 }
 
 export async function readIma(
@@ -389,15 +306,19 @@ export async function readIma(
   const usedPaths = new Set<string>();
   // 根目录的 folder_id 等于 KB ID；把它当作已访问，避免列表回指根时再枚举一次。
   const visitedFolders = new Set<string>([auth.knowledgeBaseId]);
-
   const queue: Array<{ id: string; path: string[] }> = [{ id: '', path: [] }];
+  const enqueueFolder = (folder: Folder, parentPath: string[]) => {
+    if (visitedFolders.has(folder.id)) return;
+    visitedFolders.add(folder.id);
+    queue.push({ id: folder.id, path: [...parentPath, sanitizeSegment(folder.name, folder.id)] });
+  };
+
   while (queue.length > 0) {
     const folder = queue.shift();
     if (!folder) break;
-    await paginateCursor<never>({
+    await paginateHasMore<unknown>({
       label: 'ima get_knowledge_list',
       cursorName: 'next_cursor',
-      initialCursor: '',
       fetchPage: async (pageCursor) => {
         const response = await listKnowledge(auth, folder.id, pageCursor, signal);
         assertListPage(response);
@@ -412,27 +333,19 @@ export async function readIma(
             );
             continue;
           }
-
           let child: Folder | undefined;
           try {
-            child = officialFolder(raw) ?? upstreamFolder(raw);
+            child = folderFromRaw(raw);
           } catch (err) {
             failures.push(failureOf(unknownFailureId(auth, raw), textOf(raw.title), err));
             continue;
           }
           if (child) {
-            if (!visitedFolders.has(child.id)) {
-              visitedFolders.add(child.id);
-              queue.push({
-                id: child.id,
-                path: [...folder.path, sanitizeSegment(child.name, child.id)],
-              });
-            }
+            enqueueFolder(child, folder.path);
             continue;
           }
-
-          const candidate = mediaCandidate(raw);
-          if (!candidate) {
+          const mediaId = textOf(raw.media_id).trim();
+          if (!mediaId) {
             failures.push(
               failureOf(
                 unknownFailureId(auth, raw),
@@ -445,25 +358,20 @@ export async function readIma(
           const resolved = await readMedia(
             config,
             auth,
-            candidate,
+            { mediaId, title: textOf(raw.title).trim() || mediaId },
             folder.path,
             usedPaths,
             items,
             failures,
             signal,
           );
-          if (resolved && !visitedFolders.has(resolved.id)) {
-            visitedFolders.add(resolved.id);
-            queue.push({
-              id: resolved.id,
-              path: [...folder.path, sanitizeSegment(resolved.name, resolved.id)],
-            });
-          }
+          if (resolved) enqueueFolder(resolved, folder.path);
         }
-
-        if (response.is_end) return { items: [], hasMore: false };
-        const next = response.next_cursor?.trim() ?? '';
-        return { items: [], ...(next ? { next } : {}), hasMore: true };
+        return {
+          items: response.knowledge_list,
+          hasMore: !response.is_end,
+          next: response.next_cursor?.trim(),
+        };
       },
     });
   }
@@ -475,6 +383,5 @@ export async function probeIma(
   config: SourceConfig,
   signal: AbortSignal | undefined,
 ): Promise<void> {
-  const auth = authenticate(config);
-  assertListPage(await listKnowledge(auth, '', '', signal));
+  assertListPage(await listKnowledge(authenticate(config), '', '', signal));
 }

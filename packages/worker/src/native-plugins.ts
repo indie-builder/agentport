@@ -15,12 +15,11 @@ import {
 } from '@agentport/shared';
 import type { Logger } from 'pino';
 import { startRedisWorker } from './queue-worker.js';
-import { runSandboxTask, SANDBOX_TASK_OUTPUT_MAX_BYTES } from './sandbox/one-shot.js';
+import { oneShotHandlers, runSandboxTask } from './sandbox/one-shot.js';
 import type { SandboxCreateOptions, SandboxProvider } from './sandbox/provider.js';
 import type { RuntimeEnvironmentResolver } from './sandbox/sessions.js';
 
 const STDERR_TAIL_BYTES = 2 * 1024;
-
 const ACTION_WORKSPACE = 'native-plugin-actions';
 const CACHE_DIR = 'plugin-cache';
 
@@ -59,7 +58,7 @@ async function runNativePluginAction(
 ): Promise<NativePluginOutput> {
   const timeoutMs = deps.timeoutMs ?? NATIVE_PLUGIN_TIMEOUT_MS;
   const startedAt = Date.now();
-  const elapsed = (): string => `${Date.now() - startedAt}ms`;
+  const elapsed = (): { duration: string } => ({ duration: `${Date.now() - startedAt}ms` });
 
   try {
     await ensureCacheDir(deps);
@@ -76,10 +75,9 @@ async function runNativePluginAction(
     return { ok: false, error: `无法解析运行环境：${redactSecrets(errorText(err))}` };
   }
 
-  const workspaceDir = join(deps.hostWorkspacesDir, ACTION_WORKSPACE);
   const createOptions: SandboxCreateOptions = {
     image: runtimeEnvironmentImageId,
-    workspaceDir,
+    workspaceDir: join(deps.hostWorkspacesDir, ACTION_WORKSPACE),
     env: { HOME: '/tmp', TMPDIR: '/tmp' },
     name: `agentport-native-plugin-${crypto.getRandomValues(new Uint8Array(4)).toHex()}`,
     entrypoint: 'bun',
@@ -107,60 +105,20 @@ async function runNativePluginAction(
       cleanupLog: 'native plugin sandbox cleanup failed',
       lateCleanupLog: 'native plugin sandbox cleanup failed after timeout',
     },
-    {
-      complete: (outcome) => {
-        if (!outcome.started) {
-          return {
-            ok: false,
-            error:
-              outcome.exit.kind === 'closing'
-                ? 'worker 正在关停，安装已取消'
-                : `沙盒启动超时（${timeoutMs}ms），请检查 Docker 服务与镜像后重试`,
-          };
-        }
-        const tail = redactSecrets(outcome.stderr.trim()).split('\n').at(-1)?.slice(0, 300) ?? '';
-        if (outcome.result !== undefined) {
-          if (!outcome.result.ok) {
-            deps.logger.warn(
-              {
-                action: action.action,
-                duration: elapsed(),
-                stderr: redactSecrets(outcome.stderr),
-              },
-              'native plugin action reported failure',
-            );
-            return { ok: false, error: redactSecrets(outcome.result.error) };
-          }
-          return outcome.result;
-        }
-
-        const reason =
-          outcome.exit.kind === 'closing'
-            ? 'worker 正在关停，安装已取消'
-            : outcome.exit.kind === 'timeout' || outcome.exit.kind === 'startup_timeout'
-              ? `沙盒动作超时（${timeoutMs}ms）`
-              : outcome.exit.kind === 'output_too_large'
-                ? `沙盒输出超过 ${SANDBOX_TASK_OUTPUT_MAX_BYTES} 字节上限`
-                : `沙盒没有返回结果（${outcome.exit.detail}）`;
-        deps.logger.warn(
-          {
-            action: action.action,
-            duration: elapsed(),
-            stderr: redactSecrets(outcome.stderr),
-          },
-          'native plugin sandbox failed',
-        );
-        return { ok: false, error: tail ? `${reason}: ${tail}` : reason };
-      },
-      fail: (err, closing) => {
-        if (closing) {
-          deps.logger.warn({ action: action.action }, 'native plugin action cancelled by shutdown');
-          return { ok: false, error: 'worker 正在关停，安装已取消' };
-        }
-        deps.logger.warn({ err, action: action.action }, 'native plugin sandbox crashed');
-        return { ok: false, error: `无法启动沙盒：${redactSecrets(errorText(err))}` };
-      },
-    },
+    oneShotHandlers<NativePluginOutput, NativePluginOutput>({
+      logger: deps.logger,
+      logContext: { action: action.action },
+      elapsed,
+      timeoutMs,
+      closingMessage: 'worker 正在关停，安装已取消',
+      timeoutMessage: `沙盒动作超时（${timeoutMs}ms）`,
+      reportedFailureLog: 'native plugin action reported failure',
+      failedLog: 'native plugin sandbox failed',
+      cancelledLog: 'native plugin action cancelled by shutdown',
+      crashedLog: 'native plugin sandbox crashed',
+      onFailure: (error) => ({ ok: false, error }),
+      onSuccess: (output) => output,
+    }),
   );
 }
 

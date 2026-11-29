@@ -14,12 +14,10 @@ import {
 } from '@agentport/shared';
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import { startIntervalTicker } from '../interval-ticker.js';
 import { startRedisWorker } from '../queue-worker.js';
+import { startStaleRowReconciler } from './reconcile.js';
 
 const BUILD_TIMEOUT_MS = 5 * 60_000;
-const STALE_BUILDING_MS = 15 * 60_000;
-const RECONCILE_MS = 5 * 60_000;
 const SECRET_KEY_HINTS = [
   'password',
   'secret',
@@ -248,17 +246,13 @@ async function runDataDomainBuild(
   }
 }
 
-interface DataDomainBuildWorkerConfig {
+export async function startDataDomainBuildWorker(config: {
   db: Database;
   logger: Logger;
   redisUrl: string;
   wrenRuntimeUrl: string;
   secretKey: string;
-}
-
-export async function startDataDomainBuildWorker(
-  config: DataDomainBuildWorkerConfig,
-): Promise<{ close: () => Promise<void> }> {
+}): Promise<{ close: () => Promise<void> }> {
   return startRedisWorker<DataDomainBuildJob>({
     queue: DATA_DOMAIN_BUILDS_QUEUE,
     redisUrl: config.redisUrl,
@@ -285,30 +279,20 @@ export function startDataDomainBuildReconciler(input: {
   db: Database;
   logger: Logger;
 }): () => Promise<void> {
-  return startIntervalTicker(
-    () =>
-      reconcileStaleDataDomainBuilds(input.db, input.logger).catch(() => {
-        input.logger.error('data domain build reconcile failed');
-      }),
-    RECONCILE_MS,
-  );
-}
-
-async function reconcileStaleDataDomainBuilds(db: Database, logger: Logger): Promise<void> {
-  const olderThan = new Date(Date.now() - STALE_BUILDING_MS);
-  const stale = await repo.dataDomains.listStaleBuildingDataDomainVersions(db, olderThan);
-  for (const version of stale) {
-    const failed = await repo.dataDomains.failStaleDataDomainVersionBuild(
-      db,
-      version.id,
-      olderThan,
-      '构建中断或超时',
-    );
-    if (failed !== null) {
-      logger.warn(
-        { dataDomainId: failed.dataDomainId, versionId: failed.id },
-        'stale data domain build reconciled as failed',
+  return startStaleRowReconciler({
+    logger: input.logger,
+    errorLog: 'data domain build reconcile failed',
+    reconcileLog: 'stale data domain build reconciled as failed',
+    listStale: (olderThan) =>
+      repo.dataDomains.listStaleBuildingDataDomainVersions(input.db, olderThan),
+    failStale: async (version, olderThan) => {
+      const failed = await repo.dataDomains.failStaleDataDomainVersionBuild(
+        input.db,
+        version.id,
+        olderThan,
+        '构建中断或超时',
       );
-    }
-  }
+      return failed === null ? null : { dataDomainId: failed.dataDomainId, versionId: failed.id };
+    },
+  });
 }

@@ -11,13 +11,127 @@ type RangeInput = {
   paths: string[];
 };
 
+const PATH_KEYED_TYPES = new Set(['gitlab', 'github', 'seafile']);
+const MAX_SOURCE_ID_LENGTH = 500;
+
 function rangeKey(type: string, range: RangeInput): string {
   const parts = [type, range.kind, range.externalId, range.ref ?? ''];
-  if (type === 'gitlab' || type === 'github' || type === 'seafile') {
-    parts.push(range.paths.join(','));
-  }
+  if (PATH_KEYED_TYPES.has(type)) parts.push(range.paths.join(','));
   return parts.join('|');
 }
+
+const str = (value: unknown, fallback = ''): string =>
+  typeof value === 'string' ? value : fallback;
+
+type ConfigBuilder = (
+  config: Record<string, unknown>,
+  range: RangeInput,
+) => Omit<SourceConfig, 'credentials' | 'trustedHosts' | 'allowLoopback' | 'nodeEnv'>;
+
+function feishuBuilder(region: 'feishu' | 'lark', kind: 'wiki' | 'drive'): ConfigBuilder {
+  return (config, range) => {
+    const settings: Record<string, unknown> = {
+      appId: config.appId,
+      ...(region === 'lark' ? { region: 'lark', exportFiles: true } : {}),
+    };
+    if (kind === 'wiki') {
+      settings[range.kind === 'wiki_node' ? 'nodeToken' : 'spaceId'] = range.externalId;
+    } else {
+      settings.folderToken = range.externalId;
+    }
+    return {
+      type: 'feishu',
+      url:
+        region === 'lark'
+          ? 'https://open.larksuite.com'
+          : str(config.baseUrl, 'https://open.feishu.cn'),
+      settings,
+    };
+  };
+}
+
+const SOURCE_CONFIG_BUILDERS: Record<string, ConfigBuilder | undefined> = {
+  feed: (config, range) => ({
+    type: 'rss',
+    url: range.externalId || str(config.url),
+    settings: {},
+  }),
+  gitlab: (config, range) => ({
+    type: 'gitlab',
+    url: str(config.baseUrl),
+    settings: {
+      project: range.externalId || config.projectId,
+      ref: range.ref ?? config.ref,
+      paths: range.paths,
+    },
+  }),
+  github: (config, range) => {
+    const ref = range.ref?.trim();
+    return {
+      type: 'github',
+      url: str(config.baseUrl),
+      settings: {
+        project: range.externalId || config.projectId,
+        ...(ref ? { ref } : {}),
+        paths: range.paths,
+      },
+    };
+  },
+  feishu_wiki: feishuBuilder('feishu', 'wiki'),
+  feishu_drive: feishuBuilder('feishu', 'drive'),
+  lark_wiki: feishuBuilder('lark', 'wiki'),
+  lark_drive: feishuBuilder('lark', 'drive'),
+  notion: (_config, range) => ({
+    type: 'notion',
+    url: 'https://api.notion.com',
+    settings: { rangeKind: range.kind, resourceId: range.externalId },
+  }),
+  confluence: (config, range) => {
+    const siteUrl = str(config.baseUrl);
+    return {
+      type: 'confluence',
+      url: siteUrl,
+      settings: {
+        authMode: config.authMode,
+        ...(config.email === undefined ? {} : { email: config.email }),
+        ...(config.cloudId === undefined ? {} : { cloudId: config.cloudId }),
+        rangeKind: range.kind,
+        resourceId: range.externalId,
+        siteUrl,
+      },
+    };
+  },
+  yuque: (_config, range) => ({
+    type: 'yuque',
+    url: 'https://www.yuque.com',
+    settings: { repoId: range.externalId },
+  }),
+  dingtalk: (config, range) => ({
+    type: 'dingtalk',
+    url: 'https://api.dingtalk.com',
+    settings: {
+      clientId: config.clientId,
+      operatorUnionId: config.operatorUnionId,
+      rangeKind: range.kind,
+      resourceId: range.externalId,
+    },
+  }),
+  ima: (config, range) => ({
+    type: 'ima',
+    url: 'https://ima.qq.com',
+    settings: { clientId: config.clientId, knowledgeBaseId: range.externalId },
+  }),
+  seafile: (config, range) => ({
+    type: 'seafile',
+    url: str(config.baseUrl),
+    settings: { repoId: range.externalId, paths: range.paths },
+  }),
+  nextcloud: (config, range) => ({
+    type: 'nextcloud',
+    url: str(config.baseUrl),
+    settings: { username: config.username, path: range.externalId },
+  }),
+};
 
 function toSourceConfig(
   type: string,
@@ -26,159 +140,24 @@ function toSourceConfig(
   range: RangeInput,
   network: ConnectorNetwork = {},
 ): SourceConfig {
-  const credentials = secrets;
-  const base = {
-    credentials,
+  const builder = SOURCE_CONFIG_BUILDERS[type];
+  if (!builder) throw new Error(`不支持的来源类型 ${type}`);
+  return {
+    ...builder(config, range),
+    credentials: secrets,
     ...sourceNetworkOptions(network),
   };
-  switch (type) {
-    case 'feed': {
-      const url = range.externalId || (typeof config.url === 'string' ? config.url : '');
-      return { ...base, type: 'rss', url, settings: {} };
-    }
-    case 'gitlab': {
-      return {
-        ...base,
-        type: 'gitlab',
-        url: typeof config.baseUrl === 'string' ? config.baseUrl : '',
-        settings: {
-          project: range.externalId || config.projectId,
-          ref: range.ref ?? config.ref,
-          paths: range.paths,
-        },
-      };
-    }
-    case 'github': {
-      const ref = range.ref?.trim();
-      return {
-        ...base,
-        type: 'github',
-        url: typeof config.baseUrl === 'string' ? config.baseUrl : '',
-        settings: {
-          project: range.externalId || config.projectId,
-          ...(ref ? { ref } : {}),
-          paths: range.paths,
-        },
-      };
-    }
-    case 'feishu_wiki':
-    case 'feishu_drive': {
-      const settings: Record<string, unknown> = { appId: config.appId };
-      if (type === 'feishu_wiki') {
-        if (range.kind === 'wiki_node') settings.nodeToken = range.externalId;
-        else settings.spaceId = range.externalId;
-      } else {
-        settings.folderToken = range.externalId;
-      }
-      return {
-        ...base,
-        type: 'feishu',
-        url: typeof config.baseUrl === 'string' ? config.baseUrl : 'https://open.feishu.cn',
-        settings,
-      };
-    }
-    case 'lark_wiki':
-    case 'lark_drive': {
-      const settings: Record<string, unknown> = {
-        appId: config.appId,
-        region: 'lark',
-        exportFiles: true,
-      };
-      if (type === 'lark_wiki') {
-        if (range.kind === 'wiki_node') settings.nodeToken = range.externalId;
-        else settings.spaceId = range.externalId;
-      } else {
-        settings.folderToken = range.externalId;
-      }
-      return {
-        ...base,
-        type: 'feishu',
-        url: 'https://open.larksuite.com',
-        settings,
-      };
-    }
-    case 'notion':
-      return {
-        ...base,
-        type: 'notion',
-        url: 'https://api.notion.com',
-        settings: { rangeKind: range.kind, resourceId: range.externalId },
-      };
-    case 'confluence': {
-      const siteUrl = typeof config.baseUrl === 'string' ? config.baseUrl : '';
-      return {
-        ...base,
-        type: 'confluence',
-        url: siteUrl,
-        settings: {
-          authMode: config.authMode,
-          ...(config.email === undefined ? {} : { email: config.email }),
-          ...(config.cloudId === undefined ? {} : { cloudId: config.cloudId }),
-          rangeKind: range.kind,
-          resourceId: range.externalId,
-          siteUrl,
-        },
-      };
-    }
-    case 'yuque':
-      return {
-        ...base,
-        type: 'yuque',
-        url: 'https://www.yuque.com',
-        settings: { repoId: range.externalId },
-      };
-    case 'dingtalk':
-      return {
-        ...base,
-        type: 'dingtalk',
-        url: 'https://api.dingtalk.com',
-        settings: {
-          clientId: config.clientId,
-          operatorUnionId: config.operatorUnionId,
-          rangeKind: range.kind,
-          resourceId: range.externalId,
-        },
-      };
-    case 'ima':
-      return {
-        ...base,
-        type: 'ima',
-        url: 'https://ima.qq.com',
-        settings: { clientId: config.clientId, knowledgeBaseId: range.externalId },
-      };
-    case 'seafile':
-      return {
-        ...base,
-        type: 'seafile',
-        url: typeof config.baseUrl === 'string' ? config.baseUrl : '',
-        settings: { repoId: range.externalId, paths: range.paths },
-      };
-    case 'nextcloud':
-      return {
-        ...base,
-        type: 'nextcloud',
-        url: typeof config.baseUrl === 'string' ? config.baseUrl : '',
-        settings: { username: config.username, path: range.externalId },
-      };
-    default:
-      throw new Error(`不支持的来源类型 ${type}`);
-  }
 }
 
-const MAX_SOURCE_ID_LENGTH = 500;
-
-function itemSourceId(connectionId: string, externalId: string): string {
-  return `${connectionId}:${externalId}`;
-}
+const itemSourceId = (connectionId: string, externalId: string) => `${connectionId}:${externalId}`;
 
 function toItem(
   item: LeafSourceItem,
   connectionId: string,
   rangeId: string | undefined,
 ): SourceItem {
-  const sourceId = itemSourceId(connectionId, item.externalId);
   return {
-    sourceId,
+    sourceId: itemSourceId(connectionId, item.externalId),
     sourceUrl: item.sourceUrl || null,
     sourcePath: item.path || null,
     title: item.title,
@@ -192,13 +171,7 @@ function toItem(
 }
 
 function toFailure(
-  failure: {
-    externalId: string;
-    title: string;
-    code: string;
-    message: string;
-    retryable: boolean;
-  },
+  failure: { externalId: string; title: string; code: string; message: string; retryable: boolean },
   connectionId: string,
   rangeId: string | undefined,
 ): SourceItem {
@@ -211,11 +184,7 @@ function toFailure(
     revision: failure.externalId,
     content: { markdown: '' },
     ...(rangeId ? { rangeId } : {}),
-    failure: {
-      code: failure.code,
-      message: failure.message,
-      retryable: failure.retryable,
-    },
+    failure: { code: failure.code, message: failure.message, retryable: failure.retryable },
   };
 }
 
@@ -259,8 +228,9 @@ function createConnector(type: string): KnowledgeConnector {
           }
           yield toItem(item, input.connectionId, range.id);
         }
-        for (const failure of snapshot.failures ?? [])
+        for (const failure of snapshot.failures ?? []) {
           yield toFailure(failure, input.connectionId, range.id);
+        }
         complete &&= rangeComplete;
         await input.onCheckpoint({ ...cursors }, { complete: false });
       }

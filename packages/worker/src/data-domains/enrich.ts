@@ -1,5 +1,3 @@
-import { mkdtemp } from 'node:fs/promises';
-import { join } from 'node:path';
 import { validateWrenProjectFiles } from '@agentport/core';
 import type { Database } from '@agentport/db';
 import { repo } from '@agentport/db';
@@ -11,22 +9,13 @@ import {
   errorText,
   redactSecrets,
 } from '@agentport/shared';
-import { type Options, query, type SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+import type { Options, SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 import type { Logger } from 'pino';
-import { z } from 'zod';
-import { startIntervalTicker } from '../interval-ticker.js';
-import {
-  hermeticQueryOptions,
-  ONE_SHOT_NO_RESULT_MESSAGE,
-  ONE_SHOT_NO_STRUCTURED_OUTPUT_MESSAGE,
-  runOneShotSdkQuery,
-} from '../one-shot-sdk.js';
+import { runTimedStructuredOneShot } from '../one-shot-sdk.js';
 import { startRedisWorker } from '../queue-worker.js';
-import { resolveTmpDir } from '../tmp.js';
+import { startStaleRowReconciler } from './reconcile.js';
 
 const ENRICH_TIMEOUT_MS = 5 * 60_000;
-const STALE_GENERATING_MS = 15 * 60_000;
-const RECONCILE_MS = 5 * 60_000;
 
 type EnrichQueryFn = (params: {
   prompt: string;
@@ -69,9 +58,8 @@ async function runDataDomainEnrichment(
 ): Promise<void> {
   const { dataDomainId, proposalId } = job;
   const proposal = await repo.dataDomains.claimDataDomainEnrichmentProposal(deps.db, proposalId);
-  if (!proposal || proposal.dataDomainId !== dataDomainId) {
-    return;
-  }
+  if (!proposal || proposal.dataDomainId !== dataDomainId) return;
+
   const failProposal = async (error: string): Promise<void> => {
     await repo.dataDomains.failDataDomainEnrichmentProposal(deps.db, proposalId, error);
     deps.logger.warn({ dataDomainId, proposalId }, 'data domain enrichment failed');
@@ -89,81 +77,41 @@ async function runDataDomainEnrichment(
   }
 
   try {
-    const cwd = await mkdtemp(join(resolveTmpDir(), 'pace-data-domain-enrich-'));
-    const timeout = new AbortController();
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      timeout.abort();
-    }, ENRICH_TIMEOUT_MS);
-    let structured: unknown;
-
-    let outcome: Awaited<ReturnType<typeof runOneShotSdkQuery>>;
-    try {
-      outcome = await runOneShotSdkQuery({
-        signal: AbortSignal.any([deps.signal, timeout.signal]),
-        cwd,
-        create: (controller) =>
-          (deps.queryFn ?? query)({
-            prompt: buildPrompt(proposal.instruction, source.projectFiles),
-            options: hermeticQueryOptions({
-              model,
-              cwd,
-              anthropicBaseUrl: deps.anthropicBaseUrl,
-              abortController: controller,
-              maxTurns: 6,
-              maxBudgetUsd: 0.5,
-              outputFormat: {
-                type: 'json_schema',
-                schema: z.toJSONSchema(dataDomainEnrichmentOutputSchema, { target: 'draft-7' }),
-              },
-            }),
-          }),
-        onSuccessFrame: (message) => {
-          structured = message.structured_output;
-        },
-      });
-    } catch (err) {
-      await failProposal(redactSecrets(errorText(err)));
-      return;
-    } finally {
-      clearTimeout(timer);
-    }
-
-    if (outcome.status === 'aborted') {
-      await failProposal(timedOut ? '生成超时' : '生成已中断');
-      return;
-    }
-    if (outcome.status === 'no_result') {
-      await failProposal(ONE_SHOT_NO_RESULT_MESSAGE);
-      return;
-    }
-    if (outcome.status === 'failure') {
-      await failProposal(redactSecrets(outcome.message));
-      return;
-    }
-    if (structured === undefined || structured === null) {
-      await failProposal(ONE_SHOT_NO_STRUCTURED_OUTPUT_MESSAGE);
-      return;
-    }
-    const parsed = dataDomainEnrichmentOutputSchema.safeParse(structured);
-    if (!parsed.success) {
-      await failProposal(`模型返回的提案不符合结构: ${parsed.error.message}`);
+    const result = await runTimedStructuredOneShot({
+      prompt: buildPrompt(proposal.instruction, source.projectFiles),
+      model,
+      anthropicBaseUrl: deps.anthropicBaseUrl,
+      maxTurns: 6,
+      maxBudgetUsd: 0.5,
+      schema: dataDomainEnrichmentOutputSchema,
+      tempPrefix: 'pace-data-domain-enrich-',
+      timeoutMs: ENRICH_TIMEOUT_MS,
+      signal: deps.signal,
+      ...(deps.queryFn === undefined ? {} : { queryFn: deps.queryFn }),
+    });
+    if (!result.ok) {
+      const error =
+        result.reason === 'timeout'
+          ? '生成超时'
+          : result.reason === 'aborted'
+            ? '生成已中断'
+            : redactSecrets(result.message);
+      await failProposal(error);
       return;
     }
 
     const candidate: Record<string, string> = {
       ...source.projectFiles,
-      ...parsed.data.updatedFiles,
+      ...result.data.updatedFiles,
     };
-    for (const path of parsed.data.removedPaths) delete candidate[path];
+    for (const path of result.data.removedPaths) delete candidate[path];
     const valid = validateWrenProjectFiles(candidate);
     if (!valid.ok) {
       await failProposal(valid.error);
       return;
     }
     await repo.dataDomains.completeDataDomainEnrichmentProposal(deps.db, proposalId, {
-      summary: parsed.data.summary,
+      summary: result.data.summary,
       projectFiles: candidate,
     });
   } catch (err) {
@@ -175,41 +123,25 @@ export function startDataDomainEnrichmentReconciler(input: {
   db: Database;
   logger: Logger;
 }): () => Promise<void> {
-  return startIntervalTicker(
-    () =>
-      reconcileStaleDataDomainEnrichmentProposals(input.db, input.logger).catch(() => {
-        input.logger.error('data domain enrichment reconcile failed');
-      }),
-    RECONCILE_MS,
-  );
-}
-
-async function reconcileStaleDataDomainEnrichmentProposals(
-  db: Database,
-  logger: Logger,
-): Promise<void> {
-  const olderThan = new Date(Date.now() - STALE_GENERATING_MS);
-  const stale = await repo.dataDomains.listStaleGeneratingDataDomainEnrichmentProposals(
-    db,
-    olderThan,
-  );
-  for (const proposal of stale) {
-    const failed = await repo.dataDomains.failStaleDataDomainEnrichmentProposal(
-      db,
-      proposal.id,
-      olderThan,
-      '生成中断或超时',
-    );
-    if (failed !== null) {
-      logger.warn(
-        { dataDomainId: failed.dataDomainId, proposalId: failed.id },
-        'stale data domain enrichment reconciled as failed',
+  return startStaleRowReconciler({
+    logger: input.logger,
+    errorLog: 'data domain enrichment reconcile failed',
+    reconcileLog: 'stale data domain enrichment reconciled as failed',
+    listStale: (olderThan) =>
+      repo.dataDomains.listStaleGeneratingDataDomainEnrichmentProposals(input.db, olderThan),
+    failStale: async (proposal, olderThan) => {
+      const failed = await repo.dataDomains.failStaleDataDomainEnrichmentProposal(
+        input.db,
+        proposal.id,
+        olderThan,
+        '生成中断或超时',
       );
-    }
-  }
+      return failed === null ? null : { dataDomainId: failed.dataDomainId, proposalId: failed.id };
+    },
+  });
 }
 
-interface DataDomainEnrichmentWorkerConfig {
+export async function startDataDomainEnrichmentWorker(config: {
   db: Database;
   logger: Logger;
   redisUrl: string;
@@ -217,11 +149,7 @@ interface DataDomainEnrichmentWorkerConfig {
   anthropicBaseUrl: string | undefined;
   signal?: AbortSignal;
   queryFn?: EnrichQueryFn;
-}
-
-export async function startDataDomainEnrichmentWorker(
-  config: DataDomainEnrichmentWorkerConfig,
-): Promise<{ close: () => Promise<void> }> {
+}): Promise<{ close: () => Promise<void> }> {
   return startRedisWorker<DataDomainEnrichmentJob>({
     queue: DATA_DOMAIN_ENRICHMENTS_QUEUE,
     redisUrl: config.redisUrl,

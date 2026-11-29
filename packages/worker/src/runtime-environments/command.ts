@@ -14,6 +14,21 @@ export function keepTail(text: string): string {
     : text;
 }
 
+export function lastLine(text: string, maxLen?: number): string {
+  const line =
+    text
+      .split('\n')
+      .map((value) => value.trim())
+      .filter((value) => value !== '')
+      .at(-1) ?? '';
+  return maxLen !== undefined && line.length > maxLen ? `…${line.slice(-maxLen)}` : line;
+}
+
+export function detail(stderr: string, maxLen?: number): string {
+  const line = lastLine(stderr, maxLen);
+  return line === '' ? '' : `: ${line}`;
+}
+
 export function runDocker(
   spawnFn: SpawnFn,
   args: string[],

@@ -40,7 +40,21 @@ export {
   knowledgeWikiVersionSchema,
 };
 
-export const knowledgeContract = {
+export type KnowledgeContract = {
+  bases: typeof basesContract;
+  folders: typeof foldersContract;
+  tags: typeof tagsContract;
+  documents: typeof documentsContract;
+  chunks: typeof chunksContract;
+  versions: typeof versionsContract;
+  sources: typeof sourcesContract;
+  wiki: typeof wikiContract;
+  faqs: typeof faqsContract;
+  jobs: typeof jobsContract;
+  modelProfiles: typeof modelProfilesContract;
+};
+
+export const knowledgeContract: KnowledgeContract = {
   bases: basesContract,
   folders: foldersContract,
   tags: tagsContract,
@@ -53,5 +67,3 @@ export const knowledgeContract = {
   jobs: jobsContract,
   modelProfiles: modelProfilesContract,
 };
-
-export type KnowledgeContract = typeof knowledgeContract;

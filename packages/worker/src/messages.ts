@@ -1,136 +1,8 @@
 import { resolveOpenUiResponseDetailed } from '@agentport/core';
 import { type Database, type DbHandle, newId, repo, schema } from '@agentport/db';
-import {
-  type ChatEvent,
-  type ChatMessageRole,
-  hasOpenUiSegment,
-  type PublicRunQuestion,
-  redactJson,
-  redactSecrets,
-  streamBlockIdOf,
-} from '@agentport/shared';
+import { type ChatEvent, hasOpenUiSegment } from '@agentport/shared';
 import { and, desc, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm';
-
-function parseToolInput(raw: string | undefined): unknown {
-  if (raw === undefined) return {};
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return { raw };
-  }
-}
-
-interface MessageRow {
-  role: ChatMessageRole;
-  content: unknown;
-  sdkMessageUuid?: string;
-  streamBlockId?: string;
-}
-
-function buildMessageRows(events: ChatEvent[]): MessageRow[] {
-  const rows: MessageRow[] = [];
-  const toolNames = new Map<string, string>();
-  const toolInputs = new Map<string, string>();
-  const toolParents = new Map<string, string>();
-  const toolUuids = new Map<string, string>();
-  const questions = new Map<string, PublicRunQuestion>();
-  for (const event of events) {
-    if (event.type === 'question_updated') {
-      questions.set(event.question.toolUseId, event.question);
-    }
-  }
-  const answeredToolIds = new Set<string>();
-
-  for (const event of events) {
-    if (event.type === 'assistant_text' && event.text.trim().length > 0) {
-      const streamBlockId = streamBlockIdOf(event);
-      rows.push({
-        role: 'assistant',
-        content: {
-          type: 'text',
-          text: redactSecrets(event.text),
-          ...(event.blockIndex === undefined ? {} : { blockIndex: event.blockIndex }),
-          ...(event.parentToolUseId === undefined
-            ? {}
-            : { parentToolUseId: event.parentToolUseId }),
-          ...(event.truncated === true ? { truncated: true } : {}),
-        },
-        ...(event.sdkUuid === undefined ? {} : { sdkMessageUuid: event.sdkUuid }),
-        ...(streamBlockId === undefined ? {} : { streamBlockId }),
-      });
-    } else if (event.type === 'tool_start') {
-      toolNames.set(event.toolUseId, event.name);
-      if (event.sdkUuid !== undefined) toolUuids.set(event.toolUseId, event.sdkUuid);
-      if (event.parentToolUseId !== undefined) {
-        toolParents.set(event.toolUseId, event.parentToolUseId);
-      }
-    } else if (event.type === 'tool_input') {
-      toolInputs.set(event.toolUseId, redactJson(event.json));
-    } else if (event.type === 'tool_result') {
-      answeredToolIds.add(event.toolUseId);
-      const question = questions.get(event.toolUseId);
-      const parentToolUseId = event.parentToolUseId ?? toolParents.get(event.toolUseId);
-      const parent = parentToolUseId === undefined ? {} : { parentToolUseId };
-      const sdkMessageUuid = event.sdkUuid ?? toolUuids.get(event.toolUseId);
-      const sdk = sdkMessageUuid === undefined ? {} : { sdkMessageUuid };
-      rows.push({
-        role: 'tool',
-        content: {
-          type: 'tool_use',
-          id: event.toolUseId,
-          name: toolNames.get(event.toolUseId) ?? null,
-          input: parseToolInput(toolInputs.get(event.toolUseId)),
-          ...parent,
-          ...(question === undefined ? {} : { question }),
-        },
-        ...sdk,
-      });
-      rows.push({
-        role: 'tool',
-        content: {
-          type: 'tool_result',
-          toolUseId: event.toolUseId,
-          name: toolNames.get(event.toolUseId) ?? null,
-          content: redactSecrets(event.content),
-          ...(event.todos === undefined
-            ? {}
-            : {
-                todos: event.todos.map((todo) => ({
-                  content: redactSecrets(todo.content),
-                  activeForm: redactSecrets(todo.activeForm),
-                  status: todo.status,
-                })),
-              }),
-          ...parent,
-          ...(question === undefined ? {} : { question }),
-        },
-        ...sdk,
-      });
-    }
-  }
-
-  const startedToolIds = new Set<string>([...toolNames.keys(), ...questions.keys()]);
-  for (const toolUseId of startedToolIds) {
-    if (answeredToolIds.has(toolUseId)) continue;
-    const question = questions.get(toolUseId);
-    const parentToolUseId = toolParents.get(toolUseId);
-    const sdkMessageUuid = toolUuids.get(toolUseId);
-    rows.push({
-      role: 'tool',
-      content: {
-        type: 'tool_use',
-        id: toolUseId,
-        name: toolNames.get(toolUseId) ?? (question === undefined ? null : 'AskUserQuestion'),
-        input: parseToolInput(toolInputs.get(toolUseId)),
-        ...(parentToolUseId === undefined ? {} : { parentToolUseId }),
-        ...(question === undefined ? {} : { question }),
-      },
-      ...(sdkMessageUuid === undefined ? {} : { sdkMessageUuid }),
-    });
-  }
-
-  return rows;
-}
+import { buildMessageRows, type MessageRow } from './message-rows.js';
 
 export const MESSAGES_NOT_SAVED_ERROR = '消息未保存，产出未发布';
 export const MESSAGES_NOT_SAVED_MARKER = `；${MESSAGES_NOT_SAVED_ERROR}：`;
@@ -162,7 +34,7 @@ function channelReplyOf(
 }
 
 async function previousUiProgram(
-  tx: Parameters<Parameters<Database['transaction']>[0]>[0],
+  tx: DbHandle,
   conversationId: string,
   excludedRunIds: string[],
 ): Promise<string> {
@@ -199,15 +71,12 @@ function canonicalPrograms(rows: MessageRow[], baseline: string, uiFormat: 'mark
       content.parentToolUseId === undefined &&
       content.truncated !== true &&
       typeof content.text === 'string';
-    const hasUi = eligible && hasOpenUiSegment(content.text as string);
-    if (!eligible || !hasUi) {
+    if (!eligible || !hasOpenUiSegment(content.text as string)) {
       programs.set(index, null);
       return;
     }
     const resolved = resolveOpenUiResponseDetailed(previous, content.text as string);
-    if (resolved.diagnostics.length > 0) {
-      diagnostics.push(...resolved.diagnostics);
-    }
+    if (resolved.diagnostics.length > 0) diagnostics.push(...resolved.diagnostics);
     if (resolved.text.trim() === '') {
       programs.set(index, null);
       return;

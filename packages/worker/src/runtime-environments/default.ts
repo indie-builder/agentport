@@ -1,3 +1,4 @@
+import { type Database, repo } from '@agentport/db';
 import type { Logger } from 'pino';
 
 interface DefaultEnvironmentStore {
@@ -5,7 +6,7 @@ interface DefaultEnvironmentStore {
   register: (image: { imageTag: string; imageId: string }) => Promise<unknown>;
 }
 
-export interface DefaultEnvironmentDeps {
+interface DefaultEnvironmentDeps {
   store: DefaultEnvironmentStore;
   ensureDefaultAgentPublished: () => Promise<void>;
   ensureImage: (image: string, signal: AbortSignal) => Promise<void>;
@@ -17,7 +18,7 @@ export interface DefaultEnvironmentDeps {
 
 const DEFAULT_ENVIRONMENT_RETRY_MS = 60_000;
 
-export async function ensureDefaultEnvironment(
+async function ensureDefaultEnvironment(
   deps: DefaultEnvironmentDeps,
 ): Promise<'exists' | 'registered'> {
   if ((await deps.store.getDefault()) !== null) {
@@ -35,7 +36,7 @@ export async function ensureDefaultEnvironment(
   return 'registered';
 }
 
-export function startDefaultEnvironmentRetry(
+function startDefaultEnvironmentRetry(
   deps: DefaultEnvironmentDeps,
   retryMs: number = DEFAULT_ENVIRONMENT_RETRY_MS,
 ): () => Promise<void> {
@@ -64,4 +65,38 @@ export function startDefaultEnvironmentRetry(
     if (timer !== undefined) clearTimeout(timer);
     await inFlight;
   };
+}
+
+export async function initDefaultEnvironment(input: {
+  db: Database;
+  ensureImage: (image: string, signal: AbortSignal) => Promise<void>;
+  resolveImageId: (image: string) => Promise<string | null>;
+  sandboxImage: string;
+  signal: AbortSignal;
+  logger: Logger;
+}): Promise<(() => Promise<void>) | undefined> {
+  const deps: DefaultEnvironmentDeps = {
+    store: {
+      getDefault: () => repo.runtimeEnvironments.getDefaultRuntimeEnvironment(input.db),
+      register: async (image) => {
+        await repo.runtimeEnvironments.ensureDefaultRuntimeEnvironment(input.db, image);
+      },
+    },
+    ensureDefaultAgentPublished: () => repo.agents.publishDefaultAgentIfNeeded(input.db),
+    ensureImage: input.ensureImage,
+    resolveImageId: input.resolveImageId,
+    sandboxImage: input.sandboxImage,
+    signal: input.signal,
+    logger: input.logger,
+  };
+  try {
+    await ensureDefaultEnvironment(deps);
+    return undefined;
+  } catch (err) {
+    input.logger.error(
+      { err, image: input.sandboxImage },
+      'default runtime environment registration failed; sandbox creation will fail until it succeeds; retrying',
+    );
+    return startDefaultEnvironmentRetry(deps);
+  }
 }
