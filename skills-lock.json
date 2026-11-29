@@ -132,9 +132,10 @@
     },
     "openui": {
       "source": "thesysdev/skills",
+      "commit": "794707b31cd349084bf887cc6f25be7f05fbdbbc",
       "sourceType": "github",
       "skillPath": "skills/openui/SKILL.md",
-      "computedHash": ""
+      "computedHash": "81e1e5e3675587415f3a147d5ab0c9d602e7b1bfcfdd7ac77dd08aad0232cc2c"
     },
     "pick-ui-library": {
       "source": "emilkowalski/skills",

@@ -11,7 +11,7 @@ OpenUI turns model output into user interfaces. The model writes **OpenUI Lang**
 - The model streams OpenUI Lang back.
 - The browser renders it with the same library.
 
-> **Project convention (applies to this file and the linked references):** This project already has its frontend on shadcn/ui, ui-sdk (@ui-sdk/react), and Tailwind 4 tokens defined in `styles.css`, with visuals governed by `docs/DESIGN-SYSTEM.md`; reuse them instead of OpenUI's own visual components or styles. Claude Agent SDK is the only agent runtime. Do not run Gateway/OpenAI/LangGraph migrations, scaffold a new app, or introduce external storage or deployment by default; neither is done during installation of this skill. Apply only what the current user task actually requires.
+> **Project convention (applies to this file and the linked references):** This project already has its frontend on shadcn/ui, ui-sdk (@ui-sdk/react), and Tailwind 4 `@theme` tokens defined in `packages/web/src/styles.css`, with visuals governed by `packages/web/DESIGN.md` and layout/engineering rules by `docs/DESIGN-SYSTEM.md`; reuse them instead of OpenUI's own visual components or styles. Claude Agent SDK is the only agent runtime. Do not run Gateway/OpenAI/LangGraph migrations, scaffold a new app, or introduce external storage or deployment by default; neither is done during installation of this skill. Apply only what the current user task actually requires.
 
 ## Before acting
 
@@ -29,9 +29,11 @@ OpenUI turns model output into user interfaces. The model writes **OpenUI Lang**
 | Add generative UI to an app they already have | [references/existing-app.md](references/existing-app.md) |
 | Connect a backend to OpenUI Gateway | [references/gateway.md](references/gateway.md) |
 | Keep an app that already uses the Responses API | [references/gateway-responses.md](references/gateway-responses.md) |
+| Add web search or image search tools to an agent | [references/search.md](references/search.md) |
 | Define or change the components the model can use | [references/component-library.md](references/component-library.md) |
 | Customize the Agent Interface chat UI: layout, slots, storage, adapters | [references/agent-interface.md](references/agent-interface.md) |
 | Show tool output as artifacts in Agent Interface | [references/artifacts.md](references/artifacts.md) |
+| Build live dashboards that an agent creates and edits, and that load fresh data every time they open | [references/dashboards.md](references/dashboards.md) |
 | Change colors, fonts, or light/dark mode | [references/theming.md](references/theming.md) |
 | Fix broken or blank renders, or monitor errors in production | [references/reliability.md](references/reliability.md) |
 | Ship the app to a URL | [references/deploy.md](references/deploy.md) |
@@ -85,7 +87,7 @@ OpenUI ships JavaScript packages. For a Python backend, read the matching JavaSc
 | `@openuidev/react-lang` | React `defineComponent`, `createLibrary`, `<Renderer />` |
 | `@openuidev/react-ui` | Built-in libraries (`openuiLibrary`, `openuiChatLibrary`), `AgentInterface`, `ThemeProvider`, styles. Re-exports `@openuidev/react-headless`. |
 | `@openuidev/react-headless` | Chat state, adapters, and storage without OpenUI's visual components |
-| `@openuidev/server` | Server helpers: Autofix and saving turns to Gateway conversations |
+| `@openuidev/server` | Server helpers: dashboards (`OpenUIClient`, `openui.artifacts`), Autofix, and saving turns to Gateway conversations |
 | `@openuidev/vue-lang`, `@openuidev/svelte-lang`, `@openuidev/angular-lang` | Renderers for Vue 3, Svelte 5, and Angular |
 | `@openuidev/langchain` | LangChain / LangGraph Agent Server over AG-UI (not an in-process LangGraph agent) |
 | `@openuidev/assistant-ui` | Rendering OpenUI tool calls in assistant-ui |
@@ -104,3 +106,7 @@ npx @openuidev/cli@latest feedback --category bug "<approved text>"
 ```
 
 `--category` is `bug`, `feature`, `docs`, or `other`.
+
+## Scaffolding & Updating this guide
+
+A copy of this guide can be added to a project's AGENTS.md file using the command `npx @openuidev/cli@latest setup-agent`. The guide can be updated to its latest version using the same command.
