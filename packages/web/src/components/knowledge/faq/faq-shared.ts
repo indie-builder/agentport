@@ -5,6 +5,7 @@ import {
 } from '@agentport/shared';
 import { z } from 'zod';
 import type { KnowledgeFaqSummary } from '../../../lib/api.js';
+import type { StatusMapEntry } from '../../list-scaffold.js';
 
 const faqValidationSchema = knowledgeFaqSchema.pick({ question: true, answers: true });
 
@@ -95,18 +96,13 @@ export function faqStatus(
   return item.currentVersionId ? 'published' : 'draft';
 }
 
-export const faqStatusLabel = {
-  published: '已发布',
-  draft: '未发布草稿',
-  disabled: '已停用',
-  processing: '解析中',
-  failed: '失败',
-} as const;
-
-export const faqStatusTone = {
-  published: 'success',
-  draft: 'warn',
-  disabled: 'outline',
-  processing: 'warn',
-  failed: 'danger',
-} as const;
+export const faqStatusMap: Record<
+  'published' | 'draft' | 'disabled' | 'processing' | 'failed',
+  StatusMapEntry
+> = {
+  published: { label: '已发布', tone: 'success' },
+  draft: { label: '未发布草稿', tone: 'warn' },
+  disabled: { label: '已停用', tone: 'outline' },
+  processing: { label: '解析中', tone: 'warn' },
+  failed: { label: '失败', tone: 'danger' },
+};

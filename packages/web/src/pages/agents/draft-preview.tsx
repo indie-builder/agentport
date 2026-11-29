@@ -6,7 +6,6 @@ import {
   type Server,
 } from '@agentport/shared';
 import { ChevronRight } from 'lucide-react';
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { useState } from 'react';
 import { type Control, useWatch } from 'react-hook-form';
 import { CodeBlock } from '../../components/code-block.js';
@@ -33,19 +32,6 @@ type PreviewSubAgent = {
   disallowedTools: string[];
   skills?: PreviewSkill[];
 };
-type DraftPreviewInput = Pick<
-  AgentInput,
-  | 'slug'
-  | 'name'
-  | 'description'
-  | 'model'
-  | 'systemPrompt'
-  | 'maxTurns'
-  | 'permissionMode'
-  | 'effort'
-  | 'allowedTools'
-  | 'disallowedTools'
->;
 
 const previewFieldNames = [
   'slug',
@@ -76,7 +62,6 @@ export function DraftPreview({
   subAgents: PreviewSubAgent[];
 }) {
   const [open, setOpen] = useState(false);
-  const reduce = useReducedMotion();
 
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="rounded-item border">
@@ -90,29 +75,18 @@ export function DraftPreview({
         />
         {title}
       </CollapsibleTrigger>
-      <CollapsibleContent keepMounted>
-        <AnimatePresence initial={false}>
-          {open ? (
-            <motion.div
-              key="body"
-              initial={{ height: 0 }}
-              animate={{ height: 'auto' }}
-              exit={{ height: 0 }}
-              transition={reduce ? { duration: 0 } : { duration: 0.15, ease: 'easeOut' }}
-              className="overflow-hidden"
-            >
-              <div className="border-t p-2">
-                <DraftPreviewBody
-                  view={view}
-                  control={control}
-                  servers={servers}
-                  skills={skills}
-                  subAgents={subAgents}
-                />
-              </div>
-            </motion.div>
-          ) : null}
-        </AnimatePresence>
+      <CollapsibleContent keepMounted animated>
+        {open ? (
+          <div className="border-t p-2">
+            <DraftPreviewBody
+              view={view}
+              control={control}
+              servers={servers}
+              skills={skills}
+              subAgents={subAgents}
+            />
+          </div>
+        ) : null}
       </CollapsibleContent>
     </Collapsible>
   );
@@ -142,9 +116,13 @@ function DraftPreviewBody({
     effort,
     allowedTools,
     disallowedTools,
-  ] = useWatch({ control, name: previewFieldNames });
-  const draft = draftFiles(
-    {
+  ] = useWatch({
+    control,
+    name: previewFieldNames,
+  });
+  const allowed = toolLines(allowedTools);
+  const draft: WorkspaceFiles = renderWorkspace({
+    agent: {
       slug,
       name,
       description,
@@ -152,24 +130,17 @@ function DraftPreviewBody({
       systemPrompt,
       maxTurns,
       permissionMode,
-      effort,
-      allowedTools: toolLines(allowedTools),
+      effort: effort ?? null,
+      allowedTools: allowed,
       disallowedTools,
     },
-    servers,
+    servers: servers.map((server) => ({ name: server.name, entry: previewEntry(server) })),
     skills,
     subAgents,
-  );
-  return (
-    <CodeBlock
-      code={view === 'claude' ? draft.claudeMd : previewFileDraft(draft, slug)}
-      maxHeight="22rem"
-    />
-  );
-}
-
-function previewFileDraft(draft: WorkspaceFiles, slug: string): string {
-  return [
+    ...(allowed.length > 0 ? { toolsAllow: allowed } : {}),
+    ...(disallowedTools.length > 0 ? { toolsDeny: disallowedTools } : {}),
+  });
+  const filesPreview = [
     '// .mcp.json',
     draft.mcpJson,
     `// .claude/agents/${slug || '<slug>'}.md（主智能体，仅预览）`,
@@ -181,36 +152,8 @@ function previewFileDraft(draft: WorkspaceFiles, slug: string): string {
         ]
       : []),
   ].join('\n');
-}
 
-function draftFiles(
-  draft: DraftPreviewInput,
-  servers: Server[],
-  skills: PreviewSkill[],
-  subAgents: PreviewSubAgent[],
-): WorkspaceFiles {
-  return renderWorkspace({
-    agent: {
-      slug: draft.slug,
-      name: draft.name,
-      description: draft.description,
-      model: draft.model,
-      systemPrompt: draft.systemPrompt,
-      maxTurns: draft.maxTurns,
-      permissionMode: draft.permissionMode,
-      effort: draft.effort ?? null,
-      allowedTools: draft.allowedTools,
-      disallowedTools: draft.disallowedTools,
-    },
-    servers: servers.map((server) => ({
-      name: server.name,
-      entry: previewEntry(server),
-    })),
-    skills,
-    subAgents,
-    ...(draft.allowedTools.length > 0 ? { toolsAllow: draft.allowedTools } : {}),
-    ...(draft.disallowedTools.length > 0 ? { toolsDeny: draft.disallowedTools } : {}),
-  });
+  return <CodeBlock code={view === 'claude' ? draft.claudeMd : filesPreview} maxHeight="22rem" />;
 }
 
 function previewEntry(server: Server): McpJsonArtifactEntry {
@@ -226,14 +169,14 @@ function previewEntry(server: Server): McpJsonArtifactEntry {
     return {
       command: server.command,
       args: server.args,
-      env: Object.fromEntries(Object.keys(server.env).map((key) => [key, '<已配置>'])),
+      env: Object.fromEntries(Object.keys(server.env).map((k) => [k, '<已配置>'])),
     };
   }
   if (server.kind === 'http') {
     return {
       type: 'http',
       url: server.url,
-      headers: Object.fromEntries(Object.keys(server.headers).map((key) => [key, '<已配置>'])),
+      headers: Object.fromEntries(Object.keys(server.headers).map((k) => [k, '<已配置>'])),
     };
   }
   return {

@@ -1,25 +1,16 @@
-import type {
-  RuntimeEnvironmentVersionStatus,
-  RuntimeEnvironmentVersionSummary,
-} from '@agentport/shared';
+import type { RuntimeEnvironmentVersionStatus } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { EllipsisVertical, Hammer, RotateCcw, Trash2 } from 'lucide-react';
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { EllipsisVertical, Hammer, Trash2 } from 'lucide-react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { Controller } from 'react-hook-form';
 import { z } from 'zod';
 import { BackLink } from '../../components/back-link.js';
-import { CodeBlock } from '../../components/code-block.js';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
-import { CopyButton } from '../../components/copy-button.js';
-import { type DataColumn, DataTable } from '../../components/data-table.js';
-import { FilterSelect } from '../../components/filter-select.js';
-import { InspectorSheet } from '../../components/inspector-sheet.js';
+import { FormField } from '../../components/form-fields.js';
+import { ListStateBoundary } from '../../components/list-scaffold.js';
 import { Page, PageBody, PageHeader, PageTopbar } from '../../components/page.js';
-import { RecordRows } from '../../components/record-rows.js';
 import { SourceEditor } from '../../components/source-editor.js';
-import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
-import { BuildStatusLabel } from '../../components/status-badge.js';
 import { Badge } from '../../components/ui/badge.js';
 import { Button } from '../../components/ui/button.js';
 import {
@@ -29,43 +20,24 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../../components/ui/dropdown-menu.js';
-import { Field, FieldError, FieldLabel } from '../../components/ui/field.js';
 import { Input } from '../../components/ui/input.js';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../components/ui/tabs.js';
-import { SegmentedToggle } from '../../components/view-toggle.js';
 import { can } from '../../lib/access.js';
-import { useDialogClose } from '../../lib/dialog-guard.js';
 import { useFormBlocker } from '../../lib/form.js';
-import { formatRelative, shortId } from '../../lib/format.js';
+import { shortId } from '../../lib/format.js';
 import {
   meQuery,
   useBuildRuntimeEnvironment,
   useDeleteRuntimeEnvironment,
-  usePublishRuntimeEnvironment,
   useRuntimeEnvironment,
-  useRuntimeEnvironmentVersion,
   useRuntimeEnvironmentVersions,
   useUpdateRuntimeEnvironment,
 } from '../../lib/queries.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
+import { EnvironmentVersionsTab } from './environment-versions-tab.js';
 
-type BuildStatus = RuntimeEnvironmentVersionStatus;
 type DetailTab = 'versions' | 'dockerfile';
-type InspectorView = 'log' | 'dockerfile';
-
-const statusOptions = [
-  { value: 'all', label: '全部状态' },
-  { value: 'queued', label: '排队中' },
-  { value: 'building', label: '构建中' },
-  { value: 'ready', label: '就绪' },
-  { value: 'failed', label: '失败' },
-];
-
-const inspectorViewOptions: readonly { value: InspectorView; label: string }[] = [
-  { value: 'log', label: '构建日志' },
-  { value: 'dockerfile', label: 'Dockerfile 快照' },
-];
 
 const runtimeEnvironmentFormSchema = z.object({
   name: z.string().superRefine((value, ctx) => {
@@ -76,9 +48,7 @@ const runtimeEnvironmentFormSchema = z.object({
 type RuntimeEnvironmentFormValues = z.infer<typeof runtimeEnvironmentFormSchema>;
 
 export function RuntimeEnvironmentDetailPage() {
-  const { environmentId } = useParams({
-    from: '/_shell/runtime-environments/$environmentId',
-  });
+  const { environmentId } = useParams({ from: '/_shell/runtime-environments/$environmentId' });
   const search = useSearch({ from: '/_shell/runtime-environments/$environmentId' });
   const navigate = useNavigate();
   const me = useQuery(meQuery);
@@ -90,20 +60,15 @@ export function RuntimeEnvironmentDetailPage() {
   const activeTab: DetailTab = search.tab ?? 'versions';
   const environment = useRuntimeEnvironment(environmentId);
   const versions = useRuntimeEnvironmentVersions(environmentId);
-  const selectedVersion = useRuntimeEnvironmentVersion(environmentId, search.version ?? '');
   const update = useUpdateRuntimeEnvironment();
   const build = useBuildRuntimeEnvironment();
-  const publish = usePublishRuntimeEnvironment();
   const remove = useDeleteRuntimeEnvironment();
   const form = useZodForm(runtimeEnvironmentFormSchema, {
     defaultValues: { name: '', dockerfile: '' },
   });
   const { control, register, reset, handleSubmit, formState } = form;
-  const nameError = formState.errors.name?.message;
   const [confirmingDelete, setConfirmingDelete] = useState(false);
   const [leaving, setLeaving] = useState(false);
-  const [inspectorView, setInspectorView] = useState<InspectorView>('log');
-  const logTriggerRef = useRef<HTMLElement | null>(null);
   const deleteTriggerRef = useRef<HTMLButtonElement>(null);
   const baselineIdRef = useRef<string | null>(null);
   const readIsDirty = useEffectEvent(() => form.formState.isDirty);
@@ -117,7 +82,7 @@ export function RuntimeEnvironmentDetailPage() {
   }, [environment.data, reset]);
 
   const updateSearch = (patch: {
-    status?: BuildStatus | undefined;
+    status?: RuntimeEnvironmentVersionStatus | undefined;
     version?: string | undefined;
     tab?: DetailTab | undefined;
   }): void => {
@@ -130,32 +95,6 @@ export function RuntimeEnvironmentDetailPage() {
     });
   };
 
-  const openVersionInspector = (versionId: string, trigger: HTMLElement): void => {
-    setInspectorView('log');
-    logTriggerRef.current = trigger;
-    updateSearch({ version: versionId });
-  };
-
-  const publishVersion = (version: RuntimeEnvironmentVersionSummary): void => {
-    if (!environment.data) return;
-    publish.mutate(
-      { id: environment.data.id, versionId: version.id },
-      {
-        onSuccess: () => toastSuccess('线上版本已更新，只影响之后创建的容器'),
-        onError: (error) => toastError(error),
-      },
-    );
-  };
-
-  const openVersionInspectorRef = useRef(openVersionInspector);
-  openVersionInspectorRef.current = openVersionInspector;
-  const publishVersionRef = useRef(publishVersion);
-  publishVersionRef.current = publishVersion;
-
-  const versionDialog = useDialogClose(
-    () => updateSearch({ version: undefined }),
-    search.version !== undefined,
-  );
   const dirty = !leaving && formState.isDirty;
   const pending = update.isPending || remove.isPending;
   const blocker = useFormBlocker(dirty, pending, { ignoreSamePath: true });
@@ -164,116 +103,6 @@ export function RuntimeEnvironmentDetailPage() {
     blockerRef.current = blocker;
   }, [blocker]);
 
-  const shownVersions = useMemo(() => {
-    const list = [...(versions.data ?? [])].sort(
-      (left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt),
-    );
-    return search.status ? list.filter((version) => version.status === search.status) : list;
-  }, [versions.data, search.status]);
-
-  const onlineVersionId = environment.data?.onlineVersionId ?? null;
-  const versionColumns = useMemo<DataColumn<RuntimeEnvironmentVersionSummary>[]>(
-    () => [
-      {
-        id: 'version',
-        header: '版本',
-        locked: true,
-        width: 'minmax(150px,1.2fr)',
-        sortValue: (version) => version.id,
-        cell: (version) => (
-          <div className="flex items-center gap-2">
-            <code className="font-mono text-xs text-fg">{shortId(version.id)}</code>
-            {version.id === onlineVersionId ? <Badge variant="secondary">线上</Badge> : null}
-          </div>
-        ),
-      },
-      {
-        id: 'status',
-        header: '状态',
-        width: 'minmax(100px,0.8fr)',
-        sortValue: (version) => version.status,
-        cell: (version) => <BuildStatusLabel status={version.status} />,
-      },
-      {
-        id: 'image',
-        header: '镜像',
-        width: 'minmax(130px,1fr)',
-        sortValue: (version) => version.imageId,
-        cell: (version) =>
-          version.imageId ? (
-            <code className="font-mono text-xs text-muted-foreground" title={version.imageId}>
-              {shortId(version.imageId)}
-            </code>
-          ) : (
-            <span className="text-muted-foreground">—</span>
-          ),
-      },
-      {
-        id: 'startedAt',
-        header: '开始',
-        width: 'minmax(120px,0.9fr)',
-        sortValue: (version) => Date.parse(version.startedAt ?? version.createdAt),
-        cell: (version) => (
-          <span className="text-muted-foreground">
-            {formatRelative(version.startedAt ?? version.createdAt)}
-          </span>
-        ),
-      },
-      {
-        id: 'actions',
-        header: '操作',
-        locked: true,
-        align: 'end',
-        width: 'minmax(160px,1fr)',
-        cell: (version) => {
-          const online = version.id === onlineVersionId;
-          return (
-            <div className="flex justify-end gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                aria-label={`查看版本 ${shortId(version.id)} 的构建日志`}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  openVersionInspectorRef.current(version.id, event.currentTarget);
-                }}
-              >
-                日志
-              </Button>
-              {canPublish && version.status === 'ready' && !online ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={publish.isPending}
-                  onClick={(event) => {
-                    event.stopPropagation();
-                    publishVersionRef.current(version);
-                  }}
-                >
-                  <RotateCcw data-icon="inline-start" /> 设为线上
-                </Button>
-              ) : null}
-            </div>
-          );
-        },
-      },
-    ],
-    [canPublish, onlineVersionId, publish.isPending],
-  );
-
-  if (environment.isPending) {
-    return (
-      <Page>
-        <PageTopbar>
-          <PageHeader title="运行环境" />
-        </PageTopbar>
-        <PageBody>
-          <LoadingState rows={4} />
-        </PageBody>
-      </Page>
-    );
-  }
-
   if (environment.data === undefined) {
     return (
       <Page>
@@ -281,7 +110,15 @@ export function RuntimeEnvironmentDetailPage() {
           <PageHeader title="运行环境" />
         </PageTopbar>
         <PageBody>
-          <ErrorState error={environment.error} onRetry={() => void environment.refetch()} />
+          <ListStateBoundary
+            isLoading={environment.isPending}
+            error={environment.error}
+            onRetry={() => void environment.refetch()}
+            loadingRows={4}
+            isEmpty={false}
+          >
+            {null}
+          </ListStateBoundary>
         </PageBody>
       </Page>
     );
@@ -311,7 +148,7 @@ export function RuntimeEnvironmentDetailPage() {
     }
     build.mutate(current.id, {
       onSuccess: () => toastSuccess('已提交构建'),
-      onError: (error) => toastError(error),
+      onError: toastError,
     });
   };
 
@@ -322,11 +159,6 @@ export function RuntimeEnvironmentDetailPage() {
     toastSuccess('已删除运行环境');
     void navigate({ href: backTo, ignoreBlocker: true });
   };
-
-  const canPublishSelected =
-    canPublish &&
-    selectedVersion.data?.status === 'ready' &&
-    selectedVersion.data.id !== current.onlineVersionId;
 
   return (
     <Page>
@@ -424,96 +256,19 @@ export function RuntimeEnvironmentDetailPage() {
         </PageTopbar>
 
         <PageBody>
-          {environment.isError ? (
-            <ErrorState error={environment.error} onRetry={() => void environment.refetch()} />
-          ) : null}
-
           <TabsContent value="versions" className="flex min-w-0 flex-col gap-4">
             {activeTab === 'versions' ? (
-              <>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <FilterSelect
-                    value={search.status ?? 'all'}
-                    onValueChange={(next) =>
-                      updateSearch({
-                        status: next === 'all' ? undefined : (next as BuildStatus),
-                      })
-                    }
-                    options={statusOptions}
-                    label="按构建状态筛选"
-                    className="w-36"
-                  />
-                </div>
-
-                {versions.isPending ? <LoadingState rows={3} /> : null}
-                {versions.isError ? (
-                  <ErrorState error={versions.error} onRetry={() => void versions.refetch()} />
-                ) : null}
-                {versions.data && versions.data.length === 0 ? (
-                  <EmptyState
-                    variant="stage"
-                    scale="section"
-                    icon={<Hammer className="size-5" aria-hidden="true" />}
-                    title="构建第一个镜像版本"
-                    description="保存 Dockerfile 配置后触发构建，就绪版本可设为线上环境。"
-                    action={
-                      canBuild ? (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={startBuild}
-                          disabled={build.isPending}
-                        >
-                          构建新版本
-                        </Button>
-                      ) : undefined
-                    }
-                  />
-                ) : null}
-                {versions.data && versions.data.length > 0 && shownVersions.length === 0 ? (
-                  <EmptyState
-                    variant="filter"
-                    scale="section"
-                    title="该状态下没有构建版本"
-                    activeFilters={
-                      search.status
-                        ? [
-                            {
-                              key: 'status',
-                              label: '状态',
-                              value:
-                                statusOptions.find((option) => option.value === search.status)
-                                  ?.label ?? search.status,
-                              onRemove: () => updateSearch({ status: undefined }),
-                            },
-                          ]
-                        : undefined
-                    }
-                    action={
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => updateSearch({ status: undefined })}
-                      >
-                        清除筛选
-                      </Button>
-                    }
-                  />
-                ) : null}
-
-                {shownVersions.length > 0 ? (
-                  <DataTable
-                    rows={shownVersions}
-                    columns={versionColumns}
-                    rowKey={(version) => version.id}
-                    rowLabel={(version) => `版本 ${shortId(version.id)}`}
-                    label="构建版本列表"
-                    storageKey="pace.runtime-environment.versions-columns"
-                    hideRowCount
-                    onRowClick={(version, trigger) => openVersionInspector(version.id, trigger)}
-                  />
-                ) : null}
-              </>
+              <EnvironmentVersionsTab
+                environmentId={current.id}
+                onlineVersionId={current.onlineVersionId}
+                statusFilter={search.status}
+                selectedVersionId={search.version}
+                canBuild={canBuild}
+                canPublish={canPublish}
+                buildPending={build.isPending}
+                onStartBuild={startBuild}
+                onUpdateSearch={updateSearch}
+              />
             ) : null}
           </TabsContent>
 
@@ -521,31 +276,30 @@ export function RuntimeEnvironmentDetailPage() {
             {activeTab === 'dockerfile' ? (
               <form className="flex min-h-0 flex-1 flex-col gap-4" onSubmit={save}>
                 <div className="flex flex-wrap items-start justify-between gap-3">
-                  <Field
+                  <FormField
+                    label="名称"
+                    htmlFor="runtime-environment-name"
                     orientation="horizontal"
+                    disabled={update.isPending}
+                    error={formState.errors.name?.message}
+                    errorId="runtime-environment-name-error"
                     className="w-auto items-start gap-3"
-                    data-disabled={update.isPending}
-                    data-invalid={Boolean(nameError)}
                   >
-                    <FieldLabel htmlFor="runtime-environment-name" className="h-8 shrink-0">
-                      名称
-                    </FieldLabel>
-                    <div className="flex flex-col gap-1">
-                      <Input
-                        {...register('name')}
-                        id="runtime-environment-name"
-                        maxLength={64}
-                        autoComplete="off"
-                        readOnly={!canUpdate}
-                        disabled={update.isPending}
-                        aria-required="true"
-                        aria-invalid={Boolean(nameError)}
-                        aria-describedby={nameError ? 'runtime-environment-name-error' : undefined}
-                        className="w-64"
-                      />
-                      <FieldError id="runtime-environment-name-error">{nameError}</FieldError>
-                    </div>
-                  </Field>
+                    <Input
+                      {...register('name')}
+                      id="runtime-environment-name"
+                      maxLength={64}
+                      autoComplete="off"
+                      readOnly={!canUpdate}
+                      disabled={update.isPending}
+                      aria-required="true"
+                      aria-invalid={Boolean(formState.errors.name)}
+                      aria-describedby={
+                        formState.errors.name ? 'runtime-environment-name-error' : undefined
+                      }
+                      className="w-64"
+                    />
+                  </FormField>
                   {canUpdate ? (
                     <div className="flex items-center gap-3">
                       {dirty ? (
@@ -557,8 +311,12 @@ export function RuntimeEnvironmentDetailPage() {
                     </div>
                   ) : null}
                 </div>
-                <Field className="flex min-h-0 flex-1 flex-col" data-disabled={update.isPending}>
-                  <FieldLabel htmlFor="runtime-environment-dockerfile">Dockerfile</FieldLabel>
+                <FormField
+                  label="Dockerfile"
+                  htmlFor="runtime-environment-dockerfile"
+                  disabled={update.isPending}
+                  className="flex min-h-0 flex-1 flex-col"
+                >
                   <Controller
                     control={control}
                     name="dockerfile"
@@ -576,153 +334,12 @@ export function RuntimeEnvironmentDetailPage() {
                       />
                     )}
                   />
-                </Field>
+                </FormField>
               </form>
             ) : null}
           </TabsContent>
         </PageBody>
       </Tabs>
-
-      {search.version ? (
-        <InspectorSheet
-          open={versionDialog.open}
-          onOpenChange={(next) => {
-            if (!next) versionDialog.close();
-          }}
-          onOpenChangeComplete={versionDialog.onOpenChangeComplete}
-          size="lg"
-          title={`版本 ${shortId(search.version)}`}
-          eyebrow={
-            selectedVersion.data ? <BuildStatusLabel status={selectedVersion.data.status} /> : null
-          }
-          finalFocus={() => (logTriggerRef.current?.isConnected ? logTriggerRef.current : null)}
-          footer={
-            canPublishSelected ? (
-              <div className="flex justify-end">
-                <Button
-                  disabled={publish.isPending}
-                  onClick={() => {
-                    if (selectedVersion.data) publishVersion(selectedVersion.data);
-                  }}
-                >
-                  <RotateCcw data-icon="inline-start" /> 设为线上
-                </Button>
-              </div>
-            ) : undefined
-          }
-        >
-          {selectedVersion.isPending ? <LoadingState rows={3} /> : null}
-          {selectedVersion.isError ? (
-            <ErrorState
-              error={selectedVersion.error}
-              onRetry={() => void selectedVersion.refetch()}
-            />
-          ) : null}
-          {selectedVersion.data ? (
-            <div className="flex flex-col gap-4">
-              <RecordRows
-                rows={[
-                  {
-                    label: '版本 ID',
-                    value: (
-                      <span className="inline-flex max-w-full items-center justify-end gap-1">
-                        <span
-                          className="truncate font-mono text-xs"
-                          title={selectedVersion.data.id}
-                        >
-                          {selectedVersion.data.id}
-                        </span>
-                        <CopyButton value={selectedVersion.data.id} label="复制版本 ID" />
-                      </span>
-                    ),
-                  },
-                  {
-                    label: '镜像',
-                    value: selectedVersion.data.imageId ? (
-                      <span className="inline-flex max-w-full items-center justify-end gap-1">
-                        <span
-                          className="truncate font-mono text-xs"
-                          title={selectedVersion.data.imageId}
-                        >
-                          {selectedVersion.data.imageId}
-                        </span>
-                        <CopyButton value={selectedVersion.data.imageId} label="复制镜像 ID" />
-                      </span>
-                    ) : (
-                      <span className="text-muted-foreground">—</span>
-                    ),
-                  },
-                  {
-                    label: '开始时间',
-                    value: formatRelative(
-                      selectedVersion.data.startedAt ?? selectedVersion.data.createdAt,
-                    ),
-                  },
-                  {
-                    label: '完成时间',
-                    value: selectedVersion.data.finishedAt
-                      ? formatRelative(selectedVersion.data.finishedAt)
-                      : '—',
-                  },
-                ]}
-              />
-
-              {selectedVersion.data.error ? (
-                <div
-                  role="alert"
-                  className="flex flex-col gap-1 rounded-item border border-danger/20 bg-danger-soft px-3 py-2.5 text-sm"
-                >
-                  <p className="font-medium text-danger [overflow-wrap:anywhere]">
-                    {selectedVersion.data.error}
-                  </p>
-                  <p className="text-xs text-muted-foreground">
-                    检查 Dockerfile 并保存更改，再点「构建新版本」重试。
-                  </p>
-                </div>
-              ) : null}
-
-              <div className="flex flex-col gap-3">
-                <div>
-                  <SegmentedToggle
-                    label="切换版本详情内容"
-                    value={inspectorView}
-                    options={inspectorViewOptions}
-                    onChange={setInspectorView}
-                  />
-                </div>
-                {inspectorView === 'log' ? (
-                  <div className="flex flex-col gap-2">
-                    {selectedVersion.data.buildLog ? (
-                      <CodeBlock
-                        code={selectedVersion.data.buildLog}
-                        maxHeight="55dvh"
-                        copyLabel="复制日志"
-                      />
-                    ) : (
-                      <div className="rounded-item border border-line bg-sunken px-3 py-6 text-center text-xs text-muted-foreground">
-                        {selectedVersion.data.status === 'queued' ||
-                        selectedVersion.data.status === 'building'
-                          ? '构建还没有输出日志'
-                          : '没有日志'}
-                      </div>
-                    )}
-                    {selectedVersion.data.logTruncated ? (
-                      <p className="text-xs text-muted-foreground">日志已截断，仅保留最近部分。</p>
-                    ) : null}
-                  </div>
-                ) : (
-                  <CodeBlock
-                    code={selectedVersion.data.dockerfile}
-                    lineNumbers
-                    maxHeight="55dvh"
-                    copyLabel="复制 Dockerfile"
-                  />
-                )}
-              </div>
-            </div>
-          ) : null}
-        </InspectorSheet>
-      ) : null}
 
       {confirmingDelete ? (
         <ConfirmDialog

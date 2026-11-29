@@ -2,8 +2,7 @@ import type { Server } from '@agentport/shared';
 import { Link } from '@tanstack/react-router';
 import { useState } from 'react';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
-import { RequiredMark } from '../../components/required-mark.js';
-import { Field, FieldDescription, FieldLabel } from '../../components/ui/field.js';
+import { FormField } from '../../components/form-fields.js';
 import { Input } from '../../components/ui/input.js';
 import { useDeleteServer, useServerImpact } from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
@@ -92,11 +91,18 @@ export function DeleteServerDialog({
         ) : null}
 
         {risky && !loading && !unknown ? (
-          <Field className="gap-1.5">
-            <FieldLabel htmlFor="delete-server-confirm">
-              输入 <span className="font-mono">{server.name}</span> 以确认
-              <RequiredMark />
-            </FieldLabel>
+          <FormField
+            label={
+              <>
+                输入 <span className="font-mono">{server.name}</span> 以确认
+              </>
+            }
+            htmlFor="delete-server-confirm"
+            required
+            description="名称必须完全一致；误删后绑定的智能体不会自动恢复。"
+            descriptionId="delete-server-confirm-hint"
+            className="gap-1.5"
+          >
             <Input
               id="delete-server-confirm"
               value={typed}
@@ -105,10 +111,7 @@ export function DeleteServerDialog({
               aria-describedby="delete-server-confirm-hint"
               onChange={(event) => setTyped(event.target.value)}
             />
-            <FieldDescription id="delete-server-confirm-hint">
-              名称必须完全一致；误删后绑定的智能体不会自动恢复。
-            </FieldDescription>
-          </Field>
+          </FormField>
         ) : null}
       </div>
     </ConfirmDialog>

@@ -6,6 +6,7 @@ import { agentMemoryOverviewQuery, useUpdateAgentMemoryPolicy } from '../../lib/
 import { toastError, toastSuccess } from '../../lib/toast.js';
 import { useEditStateNotify } from '../../lib/use-edit-state-notify.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
+import { NumberField } from '../form-fields.js';
 import { ErrorState, LoadingState } from '../states.js';
 import { Button } from '../ui/button.js';
 import {
@@ -16,13 +17,6 @@ import {
   FieldGroup,
   FieldLabel,
 } from '../ui/field.js';
-import {
-  NumberInput,
-  NumberInputControl,
-  NumberInputDecrement,
-  NumberInputGroup,
-  NumberInputIncrement,
-} from '../ui/number-input.js';
 import { RadioGroup, RadioGroupItem } from '../ui/radio-group.js';
 import { Switch } from '../ui/switch.js';
 
@@ -47,6 +41,27 @@ const WRITE_MODES: Array<{
     description: '运行期不可写，只能通过记忆提案写入并记账。',
   },
 ];
+
+const SWITCH_FIELDS = [
+  {
+    name: 'enabled',
+    id: 'memory-policy-enabled',
+    label: '启用专家记忆',
+    hint: '仅管主会话记忆，子智能体记忆独立。关闭后运行期不加载、不写入专家记忆，手工浏览与编辑仍然可用。',
+  },
+  {
+    name: 'injectPersonalMemory',
+    id: 'memory-policy-personal',
+    label: '注入个人记忆',
+    hint: '仅私有会话生效，频道与服务主体固定不注入。',
+  },
+  {
+    name: 'injectRules',
+    id: 'memory-policy-rules',
+    label: '加载项目规则',
+    hint: '关闭后 .claude/rules 不渲染。',
+  },
+] as const;
 
 function PolicyForm({
   agentId,
@@ -93,28 +108,33 @@ function PolicyForm({
   return (
     <form className="flex flex-col gap-5" noValidate onSubmit={submit}>
       <FieldGroup className="gap-5">
-        <Field orientation="horizontal" className="items-start gap-3" data-disabled={disabled}>
-          <FieldContent>
-            <FieldLabel htmlFor="memory-policy-enabled">启用专家记忆</FieldLabel>
-            <FieldDescription id="memory-policy-enabled-hint">
-              仅管主会话记忆，子智能体记忆独立。关闭后运行期不加载、不写入专家记忆，手工浏览与编辑仍然可用。
-            </FieldDescription>
-          </FieldContent>
-          <Controller
-            control={control}
-            name="enabled"
-            render={({ field }) => (
-              <Switch
-                id="memory-policy-enabled"
-                {...(field.value === undefined ? {} : { checked: field.value })}
-                disabled={disabled}
-                aria-label="启用专家记忆"
-                aria-describedby="memory-policy-enabled-hint"
-                onCheckedChange={field.onChange}
-              />
-            )}
-          />
-        </Field>
+        {SWITCH_FIELDS.slice(0, 1).map((item) => (
+          <Field
+            key={item.name}
+            orientation="horizontal"
+            className="items-start gap-3"
+            data-disabled={disabled}
+          >
+            <FieldContent>
+              <FieldLabel htmlFor={item.id}>{item.label}</FieldLabel>
+              <FieldDescription id={`${item.id}-hint`}>{item.hint}</FieldDescription>
+            </FieldContent>
+            <Controller
+              control={control}
+              name={item.name}
+              render={({ field }) => (
+                <Switch
+                  id={item.id}
+                  {...(field.value === undefined ? {} : { checked: field.value })}
+                  disabled={disabled}
+                  aria-label={item.label}
+                  aria-describedby={`${item.id}-hint`}
+                  onCheckedChange={field.onChange}
+                />
+              )}
+            />
+          </Field>
+        ))}
 
         <Field className="gap-2" data-disabled={disabled}>
           <FieldLabel id="memory-policy-write-mode">运行期写入方式</FieldLabel>
@@ -127,7 +147,7 @@ function PolicyForm({
                 {...(field.value === undefined ? {} : { value: field.value })}
                 disabled={disabled}
                 className="sm:grid-cols-2"
-                onValueChange={(next) => field.onChange(next)}
+                onValueChange={field.onChange}
               >
                 {WRITE_MODES.map((option) => (
                   <FieldLabel key={option.value} variant="option">
@@ -153,51 +173,33 @@ function PolicyForm({
           />
         </Field>
 
-        <Field orientation="horizontal" className="items-start gap-3" data-disabled={disabled}>
-          <FieldContent>
-            <FieldLabel htmlFor="memory-policy-personal">注入个人记忆</FieldLabel>
-            <FieldDescription id="memory-policy-personal-hint">
-              仅私有会话生效，频道与服务主体固定不注入。
-            </FieldDescription>
-          </FieldContent>
-          <Controller
-            control={control}
-            name="injectPersonalMemory"
-            render={({ field }) => (
-              <Switch
-                id="memory-policy-personal"
-                {...(field.value === undefined ? {} : { checked: field.value })}
-                disabled={disabled}
-                aria-label="注入个人记忆"
-                aria-describedby="memory-policy-personal-hint"
-                onCheckedChange={field.onChange}
-              />
-            )}
-          />
-        </Field>
-
-        <Field orientation="horizontal" className="items-start gap-3" data-disabled={disabled}>
-          <FieldContent>
-            <FieldLabel htmlFor="memory-policy-rules">加载项目规则</FieldLabel>
-            <FieldDescription id="memory-policy-rules-hint">
-              关闭后 .claude/rules 不渲染。
-            </FieldDescription>
-          </FieldContent>
-          <Controller
-            control={control}
-            name="injectRules"
-            render={({ field }) => (
-              <Switch
-                id="memory-policy-rules"
-                {...(field.value === undefined ? {} : { checked: field.value })}
-                disabled={disabled}
-                aria-label="加载项目规则"
-                aria-describedby="memory-policy-rules-hint"
-                onCheckedChange={field.onChange}
-              />
-            )}
-          />
-        </Field>
+        {SWITCH_FIELDS.slice(1).map((item) => (
+          <Field
+            key={item.name}
+            orientation="horizontal"
+            className="items-start gap-3"
+            data-disabled={disabled}
+          >
+            <FieldContent>
+              <FieldLabel htmlFor={item.id}>{item.label}</FieldLabel>
+              <FieldDescription id={`${item.id}-hint`}>{item.hint}</FieldDescription>
+            </FieldContent>
+            <Controller
+              control={control}
+              name={item.name}
+              render={({ field }) => (
+                <Switch
+                  id={item.id}
+                  {...(field.value === undefined ? {} : { checked: field.value })}
+                  disabled={disabled}
+                  aria-label={item.label}
+                  aria-describedby={`${item.id}-hint`}
+                  onCheckedChange={field.onChange}
+                />
+              )}
+            />
+          </Field>
+        ))}
 
         <Field
           orientation="horizontal"
@@ -218,30 +220,20 @@ function PolicyForm({
             control={control}
             name="topicLimit"
             render={({ field }) => (
-              <NumberInput
-                value={Number.isFinite(field.value) ? field.value : null}
-                step={1}
+              <NumberField
+                id="memory-policy-topic-limit"
+                value={
+                  typeof field.value === 'number' && Number.isFinite(field.value)
+                    ? field.value
+                    : null
+                }
+                onValueChange={(next) => field.onChange(next ?? Number.NaN)}
+                onBlur={field.onBlur}
+                controlRef={field.ref}
+                inputMode="numeric"
                 disabled={disabled}
                 className="w-32 shrink-0"
-                onValueChange={(next, details) => {
-                  if (details.reason === 'input-commit') {
-                    details.cancel();
-                    return;
-                  }
-                  field.onChange(next ?? Number.NaN);
-                }}
-              >
-                <NumberInputGroup>
-                  <NumberInputDecrement />
-                  <NumberInputControl
-                    ref={field.ref}
-                    id="memory-policy-topic-limit"
-                    inputMode="numeric"
-                    onBlur={field.onBlur}
-                  />
-                  <NumberInputIncrement />
-                </NumberInputGroup>
-              </NumberInput>
+              />
             )}
           />
         </Field>

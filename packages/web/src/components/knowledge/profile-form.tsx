@@ -14,32 +14,23 @@ import {
 } from '../../lib/queries.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
-import { RequiredMark } from '../required-mark.js';
+import { FormField, SelectInput } from '../form-fields.js';
 import { Button } from '../ui/button.js';
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '../ui/field.js';
+import { Field, FieldDescription, FieldGroup, FieldLabel } from '../ui/field.js';
 import { Input } from '../ui/input.js';
 import { PasswordInput, PasswordInputControl, PasswordInputToggle } from '../ui/password-input.js';
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../ui/select.js';
 import { Switch } from '../ui/switch.js';
+
+const requiredTrimmed = (msg: string) =>
+  z.string().superRefine((v, ctx) => {
+    if (v.trim() === '') ctx.addIssue({ code: 'custom', message: msg });
+  });
 
 const profileFormSchema = z.object({
   kind: knowledgeModelProfileKindSchema,
-  name: z.string().superRefine((value, ctx) => {
-    if (value.trim() === '') ctx.addIssue({ code: 'custom', message: '请填写 profile 名称' });
-  }),
-  endpointUrl: z.string().superRefine((value, ctx) => {
-    if (value.trim() === '') ctx.addIssue({ code: 'custom', message: '请填写 Endpoint URL' });
-  }),
-  model: z.string().superRefine((value, ctx) => {
-    if (value.trim() === '') ctx.addIssue({ code: 'custom', message: '请填写模型 ID' });
-  }),
+  name: requiredTrimmed('请填写 profile 名称'),
+  endpointUrl: requiredTrimmed('请填写 Endpoint URL'),
+  model: requiredTrimmed('请填写模型 ID'),
   apiKey: z.string(),
   protocol: knowledgeEmbeddingProtocolSchema,
   imageInput: z.boolean(),
@@ -93,17 +84,10 @@ export function ProfileForm({
   const update = useUpdateKnowledgeModelProfile();
   const { register, control, handleSubmit, watch, reset, formState } = useZodForm(
     profileFormSchema,
-    {
-      defaultValues: defaultProfileValues(profile, lockedKind),
-    },
+    { defaultValues: defaultProfileValues(profile, lockedKind) },
   );
   const { errors, dirtyFields, isSubmitting } = formState;
-  const {
-    name: apiKeyName,
-    ref: apiKeyRef,
-    onChange: onApiKeyChange,
-    onBlur: onApiKeyBlur,
-  } = register('apiKey');
+  const apiKeyReg = register('apiKey');
   const [kind, protocol, model] = watch(['kind', 'protocol', 'model']);
   const effectiveKind = lockedKind ?? kind;
   const busy = isSubmitting;
@@ -111,13 +95,13 @@ export function ProfileForm({
     effectiveKind === 'embedding' &&
     supportsKnowledgeImageVectors({ protocol, model, supportsImageInput: true });
   const dirty =
-    Object.entries(dirtyFields).some(([key, value]) => key !== 'enabled' && Boolean(value)) ||
+    Object.entries(dirtyFields).some(([k, v]) => k !== 'enabled' && Boolean(v)) ||
     (effectiveKind === 'asr' && Boolean(dirtyFields.enabled));
   useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
   useEffect(() => onPendingChange?.(isSubmitting), [isSubmitting, onPendingChange]);
   useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
 
-  const save = handleSubmit(async (values: ProfileFormValues) => {
+  const save = handleSubmit(async (values) => {
     const resolvedKind = lockedKind ?? values.kind;
     const imgCapable =
       resolvedKind === 'embedding' &&
@@ -131,10 +115,7 @@ export function ProfileForm({
       endpointUrl: values.endpointUrl.trim(),
       model: values.model.trim(),
       ...(resolvedKind === 'embedding'
-        ? {
-            embeddingProtocol: values.protocol,
-            imageInputEnabled: imgCapable && values.imageInput,
-          }
+        ? { embeddingProtocol: values.protocol, imageInputEnabled: imgCapable && values.imageInput }
         : {}),
       ...(resolvedKind === 'asr' ? { enabled: values.enabled } : {}),
       ...(values.apiKey === '' ? {} : { apiKey: values.apiKey }),
@@ -162,9 +143,9 @@ export function ProfileForm({
   });
 
   const submitOnEnter = nested
-    ? (event: KeyboardEvent<HTMLInputElement>) => {
-        if (event.key === 'Enter') {
-          event.preventDefault();
+    ? (e: KeyboardEvent<HTMLInputElement>) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
           void save();
         }
       }
@@ -174,13 +155,13 @@ export function ProfileForm({
     <>
       <FieldGroup className="grid gap-3 sm:grid-cols-2">
         {profile === null && lockedKind === undefined ? (
-          <Field className="gap-1.5">
-            <FieldLabel htmlFor={`${idPrefix}-kind`}>类型</FieldLabel>
+          <FormField label="类型" htmlFor={`${idPrefix}-kind`} className="gap-1.5">
             <Controller
               control={control}
               name="kind"
               render={({ field }) => (
-                <Select
+                <SelectInput
+                  id={`${idPrefix}-kind`}
                   value={field.value}
                   disabled={busy}
                   onValueChange={(next) => {
@@ -188,31 +169,23 @@ export function ProfileForm({
                       field.onChange(next);
                     }
                   }}
-                  items={[
+                  options={[
                     { value: 'embedding', label: 'Embedding' },
                     { value: 'rerank', label: '重排' },
                     { value: 'asr', label: 'ASR 转录' },
                   ]}
-                >
-                  <SelectTrigger id={`${idPrefix}-kind`} className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      <SelectItem value="embedding">Embedding</SelectItem>
-                      <SelectItem value="rerank">重排</SelectItem>
-                      <SelectItem value="asr">ASR 转录</SelectItem>
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
+                />
               )}
             />
-          </Field>
+          </FormField>
         ) : null}
-        <Field className="gap-1.5" data-invalid={Boolean(errors.name)}>
-          <FieldLabel htmlFor={`${idPrefix}-name`}>
-            名称 <RequiredMark />
-          </FieldLabel>
+        <FormField
+          label="名称"
+          htmlFor={`${idPrefix}-name`}
+          required
+          error={errors.name?.message}
+          className="gap-1.5"
+        >
           <Input
             id={`${idPrefix}-name`}
             {...register('name')}
@@ -220,12 +193,14 @@ export function ProfileForm({
             onKeyDown={submitOnEnter}
             aria-invalid={Boolean(errors.name)}
           />
-          <FieldError id={`${idPrefix}-name-error`}>{errors.name?.message}</FieldError>
-        </Field>
-        <Field className="gap-1.5 sm:col-span-2" data-invalid={Boolean(errors.endpointUrl)}>
-          <FieldLabel htmlFor={`${idPrefix}-endpoint`}>
-            Endpoint URL <RequiredMark />
-          </FieldLabel>
+        </FormField>
+        <FormField
+          label="Endpoint URL"
+          htmlFor={`${idPrefix}-endpoint`}
+          required
+          error={errors.endpointUrl?.message}
+          className="gap-1.5 sm:col-span-2"
+        >
           <Input
             id={`${idPrefix}-endpoint`}
             {...register('endpointUrl')}
@@ -234,12 +209,14 @@ export function ProfileForm({
             onKeyDown={submitOnEnter}
             aria-invalid={Boolean(errors.endpointUrl)}
           />
-          <FieldError id={`${idPrefix}-endpoint-error`}>{errors.endpointUrl?.message}</FieldError>
-        </Field>
-        <Field className="gap-1.5" data-invalid={Boolean(errors.model)}>
-          <FieldLabel htmlFor={`${idPrefix}-model`}>
-            模型 <RequiredMark />
-          </FieldLabel>
+        </FormField>
+        <FormField
+          label="模型"
+          htmlFor={`${idPrefix}-model`}
+          required
+          error={errors.model?.message}
+          className="gap-1.5"
+        >
           <Input
             id={`${idPrefix}-model`}
             {...register('model')}
@@ -248,54 +225,42 @@ export function ProfileForm({
             onKeyDown={submitOnEnter}
             aria-invalid={Boolean(errors.model)}
           />
-          <FieldError id={`${idPrefix}-model-error`}>{errors.model?.message}</FieldError>
-        </Field>
-        <Field className="gap-1.5">
-          <FieldLabel htmlFor={`${idPrefix}-key`}>API Key</FieldLabel>
-          <PasswordInput name={apiKeyName} autoComplete="off" disabled={busy}>
+        </FormField>
+        <FormField label="API Key" htmlFor={`${idPrefix}-key`} className="gap-1.5">
+          <PasswordInput name={apiKeyReg.name} autoComplete="off" disabled={busy}>
             <PasswordInputControl
               id={`${idPrefix}-key`}
-              ref={apiKeyRef}
-              onChange={onApiKeyChange}
-              onBlur={onApiKeyBlur}
+              ref={apiKeyReg.ref}
+              onChange={apiKeyReg.onChange}
+              onBlur={apiKeyReg.onBlur}
               onKeyDown={submitOnEnter}
               placeholder={profile?.hasSecret ? '留空保持原密钥' : '可选'}
             />
             <PasswordInputToggle />
           </PasswordInput>
-        </Field>
+        </FormField>
         {effectiveKind === 'embedding' ? (
-          <Field className="gap-1.5">
-            <FieldLabel htmlFor={`${idPrefix}-protocol`}>Embedding 协议</FieldLabel>
+          <FormField label="Embedding 协议" htmlFor={`${idPrefix}-protocol`} className="gap-1.5">
             <Controller
               control={control}
               name="protocol"
               render={({ field }) => (
-                <Select
+                <SelectInput
+                  id={`${idPrefix}-protocol`}
                   value={field.value}
                   disabled={busy}
                   onValueChange={(next) => {
                     const parsed = knowledgeEmbeddingProtocolSchema.safeParse(next);
                     if (parsed.success) field.onChange(parsed.data);
                   }}
-                  items={[
+                  options={[
                     { value: 'openai', label: 'OpenAI' },
                     { value: 'cohere_v2', label: 'Cohere v2' },
                   ]}
-                >
-                  <SelectTrigger id={`${idPrefix}-protocol`} className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      <SelectItem value="openai">OpenAI</SelectItem>
-                      <SelectItem value="cohere_v2">Cohere v2</SelectItem>
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
+                />
               )}
             />
-          </Field>
+          </FormField>
         ) : null}
       </FieldGroup>
       {effectiveKind === 'asr' ? (

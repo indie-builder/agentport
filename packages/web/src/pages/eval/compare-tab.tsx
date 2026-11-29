@@ -1,5 +1,6 @@
 import { ArrowRight, GitCompare } from 'lucide-react';
 import { FilterSelect } from '../../components/filter-select.js';
+import { ListStateBoundary } from '../../components/list-scaffold.js';
 import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { Button } from '../../components/ui/button.js';
@@ -199,44 +200,30 @@ export function EvalCompareTab({
         </div>
       ) : null}
 
-      {comparison.isPending ? <LoadingState rows={3} /> : null}
-
-      {comparison.isError ? (
-        <div className="flex flex-col gap-3">
-          <ErrorState error={comparison.error} onRetry={() => void comparison.refetch()} />
-          <div className="flex justify-end">
-            <Button variant="outline" size="sm" onClick={onBackToRuns}>
-              返回评估运行
-            </Button>
-          </div>
-        </div>
-      ) : null}
-
-      {comparison.isSuccess && rows.length === 0 ? (
-        <EmptyState
-          variant="idle"
-          scale="inline"
-          icon={<GitCompare aria-hidden="true" />}
-          title="两次运行都没有结果记录"
-          description="无法比较。"
-        />
-      ) : null}
-
-      {comparison.isSuccess && rows.length > 0 && visibleRows.length === 0 ? (
-        <EmptyState
-          variant="clear"
-          scale="inline"
-          title="当前筛选下无变化项"
-          description="可切换至「全部」查看两次运行的所有用例。"
-          action={
+      <ListStateBoundary
+        isLoading={comparison.isPending}
+        error={comparison.error}
+        onRetry={() => void comparison.refetch()}
+        loadingRows={3}
+        isEmpty={visibleRows.length === 0}
+        isFiltered={rows.length > 0}
+        filteredEmpty={{
+          title: '当前筛选下无变化项',
+          description: '可切换至「全部」查看两次运行的所有用例。',
+          scale: 'inline',
+          action: (
             <Button variant="outline" size="sm" onClick={() => onChangeSearch({ diff: 'all' })}>
               查看全部
             </Button>
-          }
-        />
-      ) : null}
-
-      {comparison.isSuccess && visibleRows.length > 0 ? (
+          ),
+        }}
+        empty={{
+          scale: 'inline',
+          icon: <GitCompare aria-hidden="true" />,
+          title: '两次运行都没有结果记录',
+          description: '无法比较。',
+        }}
+      >
         <ul aria-label="对比结果列表" className="flex flex-col gap-3 pt-2">
           {visibleRows.map((row) => (
             <li key={`${effectiveBaseId}:${effectiveHeadId}:${row.key}`}>
@@ -271,6 +258,14 @@ export function EvalCompareTab({
             </li>
           ))}
         </ul>
+      </ListStateBoundary>
+
+      {comparison.isError ? (
+        <div className="flex justify-end">
+          <Button variant="outline" size="sm" onClick={onBackToRuns}>
+            返回评估运行
+          </Button>
+        </div>
       ) : null}
     </div>
   );

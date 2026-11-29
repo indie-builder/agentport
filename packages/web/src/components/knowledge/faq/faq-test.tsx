@@ -1,20 +1,14 @@
 import { Search } from 'lucide-react';
 import { useState } from 'react';
 import { useKnowledgeFaqTest } from '../../../lib/queries.js';
+import { FormField, NumberField } from '../../form-fields.js';
+import { ListStateBoundary } from '../../list-scaffold.js';
 import { PageSection } from '../../page.js';
 import { SearchInput } from '../../search-input.js';
-import { ErrorState, LoadingState } from '../../states.js';
 import { Button } from '../../ui/button.js';
-import { Field, FieldLabel } from '../../ui/field.js';
-import {
-  NumberInput,
-  NumberInputControl,
-  NumberInputDecrement,
-  NumberInputGroup,
-  NumberInputIncrement,
-} from '../../ui/number-input.js';
 import { Switch } from '../../ui/switch.js';
-import { FaqRetrievalControls, KnowledgeSearchResults } from '../knowledge-search.js';
+import { FaqRetrievalControls } from '../knowledge-search.js';
+import { KnowledgeSearchResults } from '../knowledge-search-results.js';
 
 export function FaqTest({ baseId }: { baseId: string }) {
   const [draft, setDraft] = useState('');
@@ -56,28 +50,16 @@ export function FaqTest({ baseId }: { baseId: string }) {
         <span className="flex items-center gap-2 text-sm text-muted-foreground">
           <Switch checked={rerank} onCheckedChange={setRerank} aria-label="启用重排" /> 重排
         </span>
-        <Field className="w-32 gap-1">
-          <FieldLabel htmlFor="faq-test-threshold">向量门槛</FieldLabel>
-          <NumberInput
+        <FormField label="向量门槛" htmlFor="faq-test-threshold" className="w-32 gap-1">
+          <NumberField
+            id="faq-test-threshold"
             min={-1}
             max={1}
             step={0.05}
             value={minVectorScore}
-            onValueChange={(next, details) => {
-              if (details.reason === 'input-commit') {
-                details.cancel();
-                return;
-              }
-              setMinVectorScore(next ?? 0.3);
-            }}
-          >
-            <NumberInputGroup>
-              <NumberInputDecrement />
-              <NumberInputControl id="faq-test-threshold" />
-              <NumberInputIncrement />
-            </NumberInputGroup>
-          </NumberInput>
-        </Field>
+            onValueChange={(next) => setMinVectorScore(next ?? 0.3)}
+          />
+        </FormField>
         <FaqRetrievalControls
           idPrefix="faq-test"
           value={faqOptions}
@@ -87,13 +69,19 @@ export function FaqTest({ baseId }: { baseId: string }) {
           <Search data-icon="inline-start" aria-hidden="true" /> 测试
         </Button>
       </form>
-      {term === '' ? null : result.isPending ? <LoadingState rows={2} /> : null}
-      {term !== '' && result.isError ? (
-        <ErrorState error={result.error} onRetry={() => void result.refetch()} />
-      ) : null}
-      {result.data ? (
-        <KnowledgeSearchResults result={result.data} emptyTitle="没有命中 FAQ" />
-      ) : null}
+      {term === '' ? null : (
+        <ListStateBoundary
+          isLoading={result.isPending}
+          error={result.error}
+          onRetry={() => void result.refetch()}
+          loadingRows={2}
+          isEmpty={false}
+        >
+          {result.data ? (
+            <KnowledgeSearchResults result={result.data} emptyTitle="没有命中 FAQ" />
+          ) : null}
+        </ListStateBoundary>
+      )}
     </PageSection>
   );
 }

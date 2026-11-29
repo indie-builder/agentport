@@ -1,63 +1,36 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { Database, EllipsisVertical, Pencil, RotateCcw, Trash2, Upload, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { EllipsisVertical, Pencil, Trash2 } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
 import { BackLink } from '../../components/back-link.js';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
-import { DialogShell } from '../../components/dialog-shell.js';
+import { ListStateBoundary } from '../../components/list-scaffold.js';
 import { Page, PageBody, PageHeader, PageSection, PageTopbar } from '../../components/page.js';
-import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
-import { BuildStatusLabel } from '../../components/status-badge.js';
 import { Badge } from '../../components/ui/badge.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
-import { Dialog } from '../../components/ui/dialog.js';
 import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../../components/ui/dropdown-menu.js';
-import { Field, FieldDescription, FieldError, FieldLabel } from '../../components/ui/field.js';
-import { FileInput, FileInputTrigger, relativePath } from '../../components/ui/file-input.js';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '../../components/ui/table.js';
-import { Textarea } from '../../components/ui/textarea.js';
 import { can } from '../../lib/access.js';
-import type { DataDomainVersion } from '../../lib/api.js';
-import { errorMessage } from '../../lib/api.js';
-import { useDialogClose } from '../../lib/dialog-guard.js';
-import { useFormBlocker } from '../../lib/form.js';
-import { formatBytes, formatRelative, shortId } from '../../lib/format.js';
+import { shortId } from '../../lib/format.js';
 import {
-  dataDomainBuildShouldPoll,
   meQuery,
-  useCreateDataDomainVersion,
   useDataDomain,
-  useDataDomainVersion,
   useDataDomainVersions,
   useDeleteDataDomain,
   useDrainPages,
-  useGenerateDataDomainMdl,
-  usePublishDataDomain,
   useServers,
 } from '../../lib/queries.js';
-import { toastError, toastSuccess } from '../../lib/toast.js';
+import { toastSuccess } from '../../lib/toast.js';
 import { DataDomainApprovals } from './data-domain-approvals.js';
 import { DataDomainEnrichment } from './data-domain-enrichment.js';
 import { DataDomainFormDialog } from './data-domain-form-dialog.js';
 import { DataDomainIdentities } from './data-domain-identities.js';
 import { DataDomainQueryLogs } from './data-domain-query-logs.js';
-
-const buildFileAccept = '.json,.yaml,.yml,.txt,.md,.csv,.toml,.sql';
-const importFileMaxBytes = 512 * 1024;
-const importTotalMaxBytes = 800 * 1024;
-const importBodyMaxBytes = 1024 * 1024 - 4 * 1024;
+import { DataDomainVersionsSection } from './data-domain-versions.js';
 
 export function DataDomainDetailPage() {
   const { dataDomainId } = useParams({ from: '/_shell/data-domains/$dataDomainId' });
@@ -66,11 +39,7 @@ export function DataDomainDetailPage() {
   const me = useQuery(meQuery);
   const domain = useDataDomain(dataDomainId);
   const versions = useDataDomainVersions(dataDomainId);
-  const selectedVersion = useDataDomainVersion(dataDomainId, search.version ?? '');
-  const publish = usePublishDataDomain();
   const remove = useDeleteDataDomain();
-  const createVersion = useCreateDataDomainVersion();
-  const generateMdl = useGenerateDataDomainMdl();
   const canUpdate = can(me.data, 'data_domains.update');
   const canDelete = can(me.data, 'data_domains.delete');
   const canBuild = can(me.data, 'data_domains.build');
@@ -82,43 +51,15 @@ export function DataDomainDetailPage() {
   const backTo = search.backTo ?? '/data-domains';
   const [editing, setEditing] = useState(false);
   const [confirmingDelete, setConfirmingDelete] = useState(false);
-  const [publishing, setPublishing] = useState<DataDomainVersion | null>(null);
-  const [projectFiles, setProjectFiles] = useState<Record<string, string>>({});
-  const [importError, setImportError] = useState<string | null>(null);
-  const [reading, setReading] = useState(false);
+  const [versionsBusy, setVersionsBusy] = useState(false);
   const [loadedDomainId, setLoadedDomainId] = useState(dataDomainId);
   if (loadedDomainId !== dataDomainId) {
     setLoadedDomainId(dataDomainId);
-    setProjectFiles({});
-    setImportError(null);
-    setReading(false);
     setEditing(false);
   }
   const editTriggerRef = useRef<HTMLButtonElement>(null);
   const deleteTriggerRef = useRef<HTMLButtonElement>(null);
-  const logTriggerRef = useRef<HTMLElement | null>(null);
-  const publishTriggerRef = useRef<HTMLElement | null>(null);
-  const importDirty = Object.keys(projectFiles).length > 0;
-  const importPending = reading || createVersion.isPending;
-  const importBlocker = useFormBlocker(importDirty, importPending, { ignoreSamePath: true });
-  const blockerRef = useRef(importBlocker);
-  useEffect(() => {
-    blockerRef.current = importBlocker;
-  }, [importBlocker]);
 
-  const updateSearch = (patch: { version?: string | undefined }): void => {
-    void navigate({
-      to: '/data-domains/$dataDomainId',
-      params: { dataDomainId },
-      search: { ...search, ...patch },
-      replace: true,
-    });
-  };
-
-  const versionDialog = useDialogClose(
-    () => updateSearch({ version: undefined }),
-    search.version !== undefined,
-  );
   const shownVersions = useMemo(
     () =>
       [...(versions.data ?? [])].sort(
@@ -131,19 +72,6 @@ export function DataDomainDetailPage() {
     [shownVersions],
   );
 
-  if (domain.isPending) {
-    return (
-      <Page>
-        <PageTopbar>
-          <PageHeader title="数据域" />
-        </PageTopbar>
-        <PageBody>
-          <LoadingState rows={4} />
-        </PageBody>
-      </Page>
-    );
-  }
-
   if (domain.data === undefined) {
     return (
       <Page>
@@ -151,7 +79,15 @@ export function DataDomainDetailPage() {
           <PageHeader title="数据域" />
         </PageTopbar>
         <PageBody>
-          <ErrorState error={domain.error} onRetry={() => void domain.refetch()} />
+          <ListStateBoundary
+            isLoading={domain.isPending}
+            error={domain.error}
+            onRetry={() => void domain.refetch()}
+            loadingRows={4}
+            isEmpty={false}
+          >
+            {null}
+          </ListStateBoundary>
         </PageBody>
       </Page>
     );
@@ -162,105 +98,13 @@ export function DataDomainDetailPage() {
     (server) => server.kind === 'data_domain' && server.config.dataDomainId === current.id,
   );
   const connectorName = connector?.name ?? `dd-${current.slug}`;
-
-  const addFiles = async (files: File[]): Promise<void> => {
-    if (files.length === 0) return;
-    const withPaths = files.map((file) => ({
-      file,
-      path: relativePath(file),
-    }));
-    const roots = new Set(withPaths.map(({ path }) => path.split('/')[0] ?? ''));
-    const stripRoot = roots.size === 1 && withPaths.every(({ path }) => path.includes('/'));
-    const entries = withPaths.map(({ file, path }) => ({
-      file,
-      path: stripRoot ? path.slice(path.indexOf('/') + 1) : path,
-    }));
-    const blocked = entries.find(({ path }) => {
-      const name = path.split('/').at(-1);
-      return name === '.env' || name === 'profiles.yml';
-    });
-    if (blocked) {
-      setImportError(`不能导入 ${blocked.path}：凭据文件请留在本地`);
-      return;
-    }
-    const paths = entries.map((entry) => entry.path);
-    const duplicate = paths.find(
-      (path, index) => paths.indexOf(path) !== index || Object.hasOwn(projectFiles, path),
-    );
-    if (duplicate) {
-      setImportError(`文件重名：${duplicate}，请重命名后再导入`);
-      return;
-    }
-    const oversized = entries.find(({ file }) => file.size > importFileMaxBytes);
-    if (oversized) {
-      setImportError(`${oversized.path} 超过单文件 ${formatBytes(importFileMaxBytes)} 上限`);
-      return;
-    }
-    const existingBytes = Object.values(projectFiles).reduce(
-      (total, content) => total + new TextEncoder().encode(content).length,
-      0,
-    );
-    const addedBytes = entries.reduce((total, { file }) => total + file.size, 0);
-    if (existingBytes + addedBytes > importTotalMaxBytes) {
-      setImportError(
-        `待构建文件合计超过 ${formatBytes(importTotalMaxBytes)} 上限，请减少文件后重试`,
-      );
-      return;
-    }
-    setReading(true);
-    setImportError(null);
-    try {
-      const contents = await Promise.all(
-        entries.map(async ({ file, path }) => [path, await file.text()] as const),
-      );
-      setProjectFiles((values) => ({ ...values, ...Object.fromEntries(contents) }));
-    } catch {
-      setImportError('读取文件失败，请重试');
-    } finally {
-      setReading(false);
-    }
-  };
-
-  const removeFile = (name: string): void => {
-    setImportError(null);
-    setProjectFiles((values) =>
-      Object.fromEntries(Object.entries(values).filter(([key]) => key !== name)),
-    );
-  };
-
-  const submitBuild = async (): Promise<void> => {
-    if (Object.keys(projectFiles).length === 0) return;
-    if (new TextEncoder().encode(JSON.stringify({ projectFiles })).length > importBodyMaxBytes) {
-      setImportError(`提交内容超过 ${formatBytes(importBodyMaxBytes)} 上限，请减少文件后重试`);
-      return;
-    }
-    setImportError(null);
-    try {
-      await createVersion.mutateAsync({ id: current.id, projectFiles });
-      setProjectFiles({});
-      blockerRef.current.reset?.();
-      toastSuccess('已提交构建');
-    } catch (error) {
-      setImportError(errorMessage(error));
-    }
-  };
-
-  const generateDraft = (): void => {
-    generateMdl.mutate(current.id, {
-      onSuccess: () => toastSuccess('已提交结构反射，正在生成草稿版本'),
-      onError: (error) => toastError(error),
-    });
-  };
+  const interacting = versionsBusy || remove.isPending;
 
   const deleteDomain = async (): Promise<void> => {
     await remove.mutateAsync(current.id);
-    blockerRef.current.reset?.();
     toastSuccess('已删除数据域');
     void navigate({ href: backTo, ignoreBlocker: true });
   };
-
-  const building = reading || createVersion.isPending;
-  const interacting = building || generateMdl.isPending || publish.isPending || remove.isPending;
 
   return (
     <Page>
@@ -321,10 +165,6 @@ export function DataDomainDetailPage() {
       </PageTopbar>
 
       <PageBody>
-        {domain.isError ? (
-          <ErrorState error={domain.error} onRetry={() => void domain.refetch()} />
-        ) : null}
-
         <PageSection title="配置" divided={false}>
           <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
             <dt className="text-muted-foreground">标识</dt>
@@ -365,180 +205,29 @@ export function DataDomainDetailPage() {
         </PageSection>
 
         <DataDomainIdentities dataDomainId={current.id} canUpdate={canUpdate} />
-
         <DataDomainApprovals dataDomainId={current.id} canUpdate={canUpdate} />
-
         <DataDomainQueryLogs dataDomainId={current.id} />
 
-        <PageSection title="版本">
-          {versions.isPending ? <LoadingState rows={3} /> : null}
-          {versions.isError ? (
-            <ErrorState error={versions.error} onRetry={() => void versions.refetch()} />
-          ) : null}
-          {versions.data && versions.data.length === 0 ? (
-            <EmptyState
-              variant="stage"
-              scale="section"
-              icon={<Upload aria-hidden="true" />}
-              title="发布首个构建版本"
-              description="在下方导入 Wren 项目文件或从数据库生成 MDL 草稿以创建版本。"
-            />
-          ) : null}
-          {shownVersions.length > 0 ? (
-            <Table aria-label="构建版本列表">
-              <TableHeader>
-                <TableRow>
-                  <TableHead>版本</TableHead>
-                  <TableHead>状态</TableHead>
-                  <TableHead>更新时间</TableHead>
-                  <TableHead className="text-right">操作</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {shownVersions.map((version) => {
-                  const online = version.id === current.onlineVersionId;
-                  return (
-                    <TableRow key={version.id}>
-                      <TableCell>
-                        <div className="flex items-center gap-2">
-                          <code className="font-mono text-xs text-muted-foreground">
-                            {shortId(version.id)}
-                          </code>
-                          {online ? <Badge variant="secondary">在线</Badge> : null}
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <BuildStatusLabel status={version.status} />
-                      </TableCell>
-                      <TableCell className="text-muted-foreground">
-                        {formatRelative(version.updatedAt)}
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex justify-end gap-2">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            aria-label={`查看版本 ${shortId(version.id)} 的构建日志`}
-                            onClick={(event) => {
-                              logTriggerRef.current = event.currentTarget;
-                              updateSearch({ version: version.id });
-                            }}
-                          >
-                            日志
-                          </Button>
-                          {canPublish && version.status === 'ready' && !online ? (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={interacting}
-                              title="切换为在线版本（用于发布/回退）"
-                              aria-label="切换为在线版本（用于发布/回退）"
-                              onClick={(event) => {
-                                publishTriggerRef.current = event.currentTarget;
-                                setPublishing(version);
-                              }}
-                            >
-                              <RotateCcw data-icon="inline-start" /> 切换为在线版本
-                            </Button>
-                          ) : null}
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          ) : null}
-        </PageSection>
-
-        {canBuild ? (
-          <PageSection title="导入 Wren 项目文件并构建">
-            <Field data-disabled={interacting} data-invalid={Boolean(importError)}>
-              <div className="flex flex-wrap items-center gap-2">
-                <FileInput
-                  multiple
-                  accept={buildFileAccept}
-                  disabled={interacting}
-                  className="contents"
-                  onValueChange={(files, details) => {
-                    details.cancel();
-                    void addFiles(files);
-                  }}
-                >
-                  <FileInputTrigger id={`${current.id}-project-files`} variant="outline">
-                    <Upload data-icon="inline-start" /> 选择文件
-                  </FileInputTrigger>
-                </FileInput>
-                <FileInput
-                  directory
-                  disabled={interacting}
-                  className="contents"
-                  onValueChange={(files, details) => {
-                    details.cancel();
-                    void addFiles(files);
-                  }}
-                >
-                  <FileInputTrigger id={`${current.id}-project-directory`} variant="outline">
-                    选择文件夹
-                  </FileInputTrigger>
-                </FileInput>
-                <Button
-                  type="button"
-                  disabled={
-                    interacting || Object.keys(projectFiles).length === 0 || importError !== null
-                  }
-                  aria-busy={createVersion.isPending}
-                  onClick={() => void submitBuild()}
-                >
-                  {createVersion.isPending ? '提交中…' : '构建新版本'}
-                </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={interacting}
-                  aria-busy={generateMdl.isPending}
-                  onClick={generateDraft}
-                >
-                  <Database data-icon="inline-start" />{' '}
-                  {generateMdl.isPending ? '提交中…' : '从数据库生成 MDL 草稿'}
-                </Button>
-              </div>
-              <FieldDescription>
-                多选文件或选择整个项目文件夹；目录层级会保留。单个文件不超过{' '}
-                {formatBytes(importFileMaxBytes)}，合计不超过 {formatBytes(importTotalMaxBytes)}
-                ，提交后由构建队列处理。
-              </FieldDescription>
-            </Field>
-            {Object.keys(projectFiles).length > 0 ? (
-              <ul aria-label="待构建文件" className="border-t">
-                {Object.entries(projectFiles).map(([name, content]) => (
-                  <li
-                    key={name}
-                    className="flex items-center gap-3 border-b py-1.5 text-sm last:border-b-0"
-                  >
-                    <span className="min-w-0 flex-1 truncate font-mono text-xs" title={name}>
-                      {name}
-                    </span>
-                    <span className="shrink-0 text-xs text-muted-foreground">
-                      {formatBytes(new TextEncoder().encode(content).length)}
-                    </span>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`移除 ${name}`}
-                      disabled={interacting}
-                      onClick={() => removeFile(name)}
-                    >
-                      <X />
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            ) : null}
-            <FieldError>{importError}</FieldError>
-          </PageSection>
-        ) : null}
+        <DataDomainVersionsSection
+          domain={current}
+          versions={shownVersions}
+          versionsPending={versions.isPending}
+          versionsError={versions.error}
+          onRetryVersions={() => void versions.refetch()}
+          selectedVersionId={search.version}
+          onSelectVersion={(version) =>
+            void navigate({
+              to: '/data-domains/$dataDomainId',
+              params: { dataDomainId },
+              search: { ...search, version },
+              replace: true,
+            })
+          }
+          canBuild={canBuild}
+          canPublish={canPublish}
+          parentBusy={remove.isPending}
+          onBusyChange={setVersionsBusy}
+        />
 
         <PageSection title="语义补全">
           <DataDomainEnrichment
@@ -562,67 +251,6 @@ export function DataDomainDetailPage() {
         />
       ) : null}
 
-      {search.version ? (
-        <Dialog
-          open={versionDialog.open}
-          onOpenChange={(next) => {
-            if (!next) versionDialog.close();
-          }}
-          onOpenChangeComplete={versionDialog.onOpenChangeComplete}
-        >
-          <DialogShell
-            title={`版本详情 · ${shortId(search.version)}`}
-            closeDisabled={false}
-            finalFocus={() => (logTriggerRef.current?.isConnected ? logTriggerRef.current : null)}
-            className="max-w-3xl sm:max-w-3xl"
-          >
-            {selectedVersion.isPending ? <LoadingState rows={3} /> : null}
-            {selectedVersion.isError ? (
-              <ErrorState
-                error={selectedVersion.error}
-                onRetry={() => void selectedVersion.refetch()}
-              />
-            ) : null}
-            {selectedVersion.data ? (
-              <div className="flex flex-col gap-4">
-                <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-xs">
-                  <dt className="text-muted-foreground">状态</dt>
-                  <dd>
-                    <BuildStatusLabel status={selectedVersion.data.status} />
-                  </dd>
-                  <dt className="text-muted-foreground">版本 ID</dt>
-                  <dd className="min-w-0 font-mono text-fg [overflow-wrap:anywhere]">
-                    {selectedVersion.data.id}
-                  </dd>
-                  <dt className="text-muted-foreground">更新时间</dt>
-                  <dd className="text-fg">{formatRelative(selectedVersion.data.updatedAt)}</dd>
-                </dl>
-                <Field>
-                  <FieldLabel htmlFor="data-domain-version-log">构建日志</FieldLabel>
-                  <Textarea
-                    id="data-domain-version-log"
-                    readOnly
-                    rows={16}
-                    spellCheck={false}
-                    value={selectedVersion.data.logTail}
-                    placeholder={
-                      dataDomainBuildShouldPoll([selectedVersion.data])
-                        ? '构建还没有输出日志'
-                        : selectedVersion.data.status === 'failed'
-                          ? '构建失败，没有输出日志'
-                          : '没有日志'
-                    }
-                    className="min-h-72 font-mono text-xs leading-5"
-                  />
-                  {selectedVersion.data.logTruncated ? (
-                    <p className="text-sm text-muted-foreground">日志已截断，仅保留最近部分。</p>
-                  ) : null}
-                </Field>
-              </div>
-            ) : null}
-          </DialogShell>
-        </Dialog>
-      ) : null}
       {confirmingDelete ? (
         <ConfirmDialog
           open
@@ -635,32 +263,6 @@ export function DataDomainDetailPage() {
           }
         />
       ) : null}
-      {publishing ? (
-        <ConfirmDialog
-          open
-          title="切换在线版本"
-          description={`将在线版本切换为 ${shortId(publishing.id)}。可用于发布新版本或回退到旧版本，切换后新查询立即使用该版本。`}
-          confirmLabel="切换"
-          tone="default"
-          onClose={() => setPublishing(null)}
-          onConfirm={async () => {
-            await publish.mutateAsync({ id: current.id, versionId: publishing.id });
-            toastSuccess('已切换在线版本');
-          }}
-          finalFocus={() =>
-            publishTriggerRef.current?.isConnected ? publishTriggerRef.current : null
-          }
-        />
-      ) : null}
-      <ConfirmDialog
-        open={importBlocker.status === 'blocked'}
-        onClose={() => importBlocker.reset?.()}
-        title="放弃待构建文件？"
-        description={importPending ? '正在读取或提交文件，请等待完成。' : '离开后已选文件会丢失。'}
-        confirmLabel="放弃并离开"
-        confirmDisabled={importPending}
-        onConfirm={async () => importBlocker.proceed()}
-      />
     </Page>
   );
 }

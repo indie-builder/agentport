@@ -3,16 +3,9 @@ import { useNavigate, useSearch } from '@tanstack/react-router';
 import { Plus } from 'lucide-react';
 import { useRef, useState } from 'react';
 import type { z } from 'zod';
+import { SelectInput } from '../components/form-fields.js';
 import { Page, PageBody, PageHeader, PageToolbar, PageTopbar } from '../components/page.js';
 import { Button } from '../components/ui/button.js';
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../components/ui/select.js';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs.js';
 import { SegmentedToggle } from '../components/view-toggle.js';
 import { can } from '../lib/access.js';
@@ -90,39 +83,21 @@ export function GovernancePage() {
             </TabsList>
             {tab === 'cost' ? (
               <div className="ml-auto flex flex-wrap items-center gap-2">
-                <Select
+                <SelectInput
+                  aria-label="统计窗口"
+                  triggerClassName="w-28"
                   value={optimisticDays}
-                  items={COST_WINDOWS.map((value) => ({
-                    value: String(value),
-                    label: `${value} 天`,
-                  }))}
-                  onValueChange={(next, details) => {
-                    if (next === null) {
-                      details.cancel();
-                      return;
-                    }
+                  options={COST_WINDOWS.map((v) => ({ value: String(v), label: `${v} 天` }))}
+                  onValueChange={(next) =>
                     commitDays(next, () =>
                       navigate({
                         to: '/governance',
                         search: { ...search, days: Number(next) as 7 | 30 | 90 },
                         replace: true,
                       }),
-                    );
-                  }}
-                >
-                  <SelectTrigger className="w-28" aria-label="统计窗口">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectGroup>
-                      {COST_WINDOWS.map((value) => (
-                        <SelectItem key={value} value={String(value)}>
-                          {value} 天
-                        </SelectItem>
-                      ))}
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
+                    )
+                  }
+                />
                 <SegmentedToggle
                   label="成本分组"
                   value={groupBy}

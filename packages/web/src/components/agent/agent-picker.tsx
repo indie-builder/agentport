@@ -51,6 +51,18 @@ export function AgentPicker({
   const shouldRestoreFocus = useRef(false);
   const items = agentOptions.map((option) => ({ value: option, label: option.label }));
   const selectedLabel = agentOptions.find((option) => option.value === agentId)?.label;
+  const isField = triggerVariant === 'field';
+  const sharedTriggerProps = {
+    ...(triggerRef === undefined ? {} : { ref: triggerRef }),
+    ...(onBlur === undefined ? {} : { onBlur }),
+    ...(disabled === undefined ? {} : { disabled }),
+    id: triggerId,
+    'aria-label':
+      triggerAriaLabel ?? (isField ? placeholder : agent ? `选择专家：${agent.name}` : placeholder),
+    'aria-invalid': ariaInvalid,
+    'aria-describedby': ariaDescribedby,
+  };
+
   return (
     <Combobox
       disabled={disabled ?? false}
@@ -72,69 +84,48 @@ export function AgentPicker({
       itemToLabel={(option) => option.label}
       itemToValue={(option) => option.value}
       isItemEqualToValue={(a, b) => a.value === b.value}
-      filter={({ value: option }, query) => {
-        const needle = query.trim().toLowerCase();
-        return `${option.label} ${option.agent?.role ?? ''} ${option.agent?.slug ?? ''}`
+      filter={({ value: option }, q) =>
+        `${option.label} ${option.agent?.role ?? ''} ${option.agent?.slug ?? ''}`
           .toLowerCase()
-          .includes(needle);
-      }}
+          .includes(q.trim().toLowerCase())
+      }
     >
-      {triggerVariant === 'field' ? (
-        <ComboboxTrigger
-          ref={setButton}
-          variant="field"
-          {...(triggerClassName === undefined ? {} : { className: triggerClassName })}
-          render={
-            <button
-              type="button"
-              {...(triggerRef === undefined ? {} : { ref: triggerRef })}
-              {...(onBlur === undefined ? {} : { onBlur })}
-              {...(disabled === undefined ? {} : { disabled })}
-              id={triggerId}
-              aria-label={triggerAriaLabel ?? placeholder}
-              aria-invalid={ariaInvalid}
-              aria-describedby={ariaDescribedby}
-            />
-          }
-        >
-          {agent ? (
-            <AgentAvatar agent={agent} className="size-5" />
+      <ComboboxTrigger
+        ref={setButton}
+        {...(isField
+          ? {
+              variant: 'field' as const,
+              ...(triggerClassName ? { className: triggerClassName } : {}),
+            }
+          : {})}
+        render={
+          isField ? (
+            <button type="button" {...sharedTriggerProps} />
           ) : (
-            <Bot className="size-4 text-muted-foreground" aria-hidden="true" />
-          )}
-          <span className="min-w-0 flex-1 truncate text-left">
-            {agent?.name ?? selectedLabel ?? placeholder}
-          </span>
-        </ComboboxTrigger>
-      ) : (
-        <ComboboxTrigger
-          ref={setButton}
-          render={
             <Button
               variant="ghost"
               size="nav"
-              {...(triggerRef === undefined ? {} : { ref: triggerRef })}
-              {...(onBlur === undefined ? {} : { onBlur })}
-              {...(disabled === undefined ? {} : { disabled })}
-              id={triggerId}
-              aria-label={triggerAriaLabel ?? (agent ? `选择专家：${agent.name}` : placeholder)}
-              aria-invalid={ariaInvalid}
-              aria-describedby={ariaDescribedby}
               title="切换专家"
               className={cn('w-full min-w-0 justify-start', triggerClassName)}
+              {...sharedTriggerProps}
             />
-          }
-        >
-          {agent ? (
-            <AgentAvatar agent={agent} className="size-5" />
-          ) : (
-            <Bot className="size-4 text-muted-foreground" aria-hidden="true" />
+          )
+        }
+      >
+        {agent ? (
+          <AgentAvatar agent={agent} className="size-5" />
+        ) : (
+          <Bot className="size-4 text-muted-foreground" aria-hidden="true" />
+        )}
+        <span
+          className={cn(
+            'min-w-0 flex-1 truncate text-left',
+            !isField && 'text-sm font-normal text-fg',
           )}
-          <span className="min-w-0 flex-1 truncate text-left text-sm font-normal text-fg">
-            {agent?.name ?? selectedLabel ?? placeholder}
-          </span>
-        </ComboboxTrigger>
-      )}
+        >
+          {agent?.name ?? selectedLabel ?? placeholder}
+        </span>
+      </ComboboxTrigger>
       <ComboboxContent anchor={button} className="min-w-64">
         <ComboboxInput
           autoFocus

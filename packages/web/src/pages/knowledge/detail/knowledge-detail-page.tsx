@@ -10,10 +10,11 @@ import { ImagesTab } from '../../../components/knowledge/knowledge-images.js';
 import { KnowledgeOverview } from '../../../components/knowledge/knowledge-overview.js';
 import { SearchTab } from '../../../components/knowledge/knowledge-search.js';
 import { KnowledgeSettingsDialog } from '../../../components/knowledge/knowledge-settings.js';
+import { baseStatusMap } from '../../../components/knowledge/knowledge-shared.js';
 import { WikiTab } from '../../../components/knowledge/knowledge-wiki.js';
+import { MappedStatusBadge } from '../../../components/list-scaffold.js';
 import { Page, PageBody, PageHeader, PageTopbar } from '../../../components/page.js';
 import { ErrorState, LoadingState } from '../../../components/states.js';
-import { StatusBadge } from '../../../components/status-badge.js';
 import { Button, buttonVariants } from '../../../components/ui/button.js';
 import {
   DropdownMenu,
@@ -120,9 +121,7 @@ export function KnowledgeDetailPage() {
             }
             eyebrow={
               base.data ? (
-                <StatusBadge tone={base.data.status === 'active' ? 'success' : 'outline'}>
-                  {base.data.status === 'active' ? '启用' : '已停用'}
-                </StatusBadge>
+                <MappedStatusBadge value={base.data.status} map={baseStatusMap} />
               ) : undefined
             }
             actions={

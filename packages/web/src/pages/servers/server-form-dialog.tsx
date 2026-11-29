@@ -1,172 +1,33 @@
-import {
-  type ConnectorCatalogItem,
-  type Server,
-  type ServerInput,
-  serverInputSchema,
-} from '@agentport/shared';
-import { useEffect, useRef, useState } from 'react';
-import { z } from 'zod';
+import { type ConnectorCatalogItem, type Server, serverInputSchema } from '@agentport/shared';
+import { useState } from 'react';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
-import { DialogShell } from '../../components/dialog-shell.js';
-import { RequiredMark } from '../../components/required-mark.js';
+import { FormDialog, FormField } from '../../components/form-fields.js';
 import { Button } from '../../components/ui/button.js';
-import { Dialog } from '../../components/ui/dialog.js';
-import {
-  Field,
-  FieldDescription,
-  FieldError,
-  FieldLabel,
-  FieldLegend,
-  FieldSet,
-} from '../../components/ui/field.js';
+import { FieldError, FieldLegend, FieldSet } from '../../components/ui/field.js';
 import { Input } from '../../components/ui/input.js';
 import { Textarea } from '../../components/ui/textarea.js';
 import { ToggleGroup, ToggleGroupItem } from '../../components/ui/toggle-group.js';
 import { ApiError, api, errorMessage } from '../../lib/api.js';
-import { useDialogClose } from '../../lib/dialog-guard.js';
-import { applyProblemToForm, fieldErrors, useFormBlocker } from '../../lib/form.js';
+import { applyProblemToForm } from '../../lib/form.js';
 import { useCreateServer, useUpdateServer } from '../../lib/queries.js';
 import { parsePairs } from '../../lib/resource-form.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
-import { type Kind, kindMeta } from './shared.js';
+import {
+  buildServerInput,
+  catalogToForm,
+  emptyServerForm,
+  serverFormSchema,
+  serverToForm,
+} from './server-form-schema.js';
+import { kindMeta } from './shared.js';
 
 const creatableKinds = ['stdio', 'http', 'generated'] as const;
-
-function formatPairs(pairs: Record<string, string>): string {
-  return Object.entries(pairs)
-    .map(([key, value]) => `${key}=${value}`)
-    .join('\n');
-}
-
-interface ServerFormValues {
-  kind: Kind | null;
-  name: string;
-  description: string;
-  command: string;
-  args: string;
-  url: string;
-  baseUrl: string;
-  pairs: string;
-}
-
-const emptyForm: ServerFormValues = {
-  kind: null,
-  name: '',
-  description: '',
-  command: '',
-  args: '',
-  url: '',
-  baseUrl: '',
-  pairs: '',
-};
-
-function buildServerInput(values: ServerFormValues, pairs: Record<string, string>): ServerInput {
-  const common = { name: values.name, description: values.description };
-  if (values.kind === 'stdio') {
-    return {
-      ...common,
-      kind: 'stdio',
-      command: values.command,
-      args: values.args
-        .split('\n')
-        .map((line) => line.trim())
-        .filter(Boolean),
-      env: pairs,
-    };
-  }
-  if (values.kind === 'http') {
-    return { ...common, kind: 'http', url: values.url, headers: pairs };
-  }
-  return { ...common, kind: 'generated', baseUrl: values.baseUrl, headers: pairs };
-}
-
-const serverFormSchema = z
-  .object({
-    kind: z.enum(['stdio', 'http', 'generated']).nullable(),
-    name: z.string(),
-    description: z.string(),
-    command: z.string(),
-    args: z.string(),
-    url: z.string(),
-    baseUrl: z.string(),
-    pairs: z.string(),
-  })
-  .superRefine((values, ctx) => {
-    if (!values.kind) return;
-    let pairs: Record<string, string>;
-    try {
-      pairs = parsePairs(values.pairs, values.kind === 'stdio' ? 'env' : 'headers');
-    } catch (error) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['pairs'],
-        message: error instanceof Error ? error.message : '请检查 KEY=value 格式',
-      });
-      return;
-    }
-    const parsed = serverInputSchema.safeParse(buildServerInput(values, pairs));
-    if (parsed.success) return;
-    for (const issue of parsed.error.issues) {
-      ctx.addIssue({
-        code: 'custom',
-        path: issue.path as (string | number)[],
-        message: Object.values(fieldErrors([issue]))[0] ?? issue.message,
-      });
-    }
-  });
-
-function serverToForm(server: Server): ServerFormValues {
-  if (server.kind === 'knowledge' || server.kind === 'data_domain') return emptyForm;
-  const common = { kind: server.kind, name: server.name, description: server.description };
-  switch (server.kind) {
-    case 'stdio':
-      return {
-        ...common,
-        command: server.command,
-        args: server.args.join('\n'),
-        url: '',
-        baseUrl: '',
-        pairs: formatPairs(server.env),
-      };
-    case 'http':
-      return {
-        ...common,
-        command: '',
-        args: '',
-        url: server.url,
-        baseUrl: '',
-        pairs: formatPairs(server.headers),
-      };
-    case 'generated':
-      return {
-        ...common,
-        command: '',
-        args: '',
-        url: '',
-        baseUrl: server.baseUrl,
-        pairs: formatPairs(server.headers),
-      };
-  }
-}
-
-function catalogToForm(item: ConnectorCatalogItem): ServerFormValues {
-  const common = { kind: item.kind, name: item.slug, description: item.description };
-  if (item.kind === 'stdio') {
-    return {
-      ...emptyForm,
-      ...common,
-      command: item.command ?? '',
-      args: (item.args ?? []).join('\n'),
-    };
-  }
-  return { ...emptyForm, ...common, url: item.url ?? '' };
-}
 
 export function ServerFormDialog({
   server,
   initial = null,
-  onClose: onClosed,
+  onClose,
   onSaved,
   getReturnFocus,
   readOnly = false,
@@ -178,41 +39,25 @@ export function ServerFormDialog({
   getReturnFocus: () => HTMLElement | null;
   readOnly?: boolean | undefined;
 }) {
-  const dialog = useDialogClose(onClosed);
-  const onClose = dialog.close;
   const creating = server === null;
   const viewOnly = readOnly && !creating;
   const prefill = creating && initial ? catalogToForm(initial) : null;
   const create = useCreateServer();
   const update = useUpdateServer();
   const form = useZodForm(serverFormSchema, {
-    defaultValues: server ? serverToForm(server) : (prefill ?? emptyForm),
+    defaultValues: server ? serverToForm(server) : (prefill ?? emptyServerForm),
   });
   const { register, handleSubmit, reset, setValue, clearErrors, watch, formState } = form;
   const { errors, isDirty } = formState;
   const kind = watch('kind');
   const watched = watch();
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const [baseline, setBaseline] = useState(server);
   const [conflict, setConflict] = useState(false);
   const [confirmReload, setConfirmReload] = useState(false);
   const [reloading, setReloading] = useState(false);
   const [reloadError, setReloadError] = useState<string | null>(null);
-  const dirty = isDirty;
-
   const pending = create.isPending || update.isPending || reloading;
-  const blocker = useFormBlocker(dirty, pending);
-  const blockerRef = useRef(blocker);
-  useEffect(() => {
-    blockerRef.current = blocker;
-  }, [blocker]);
-  const settle = (): void => {
-    blockerRef.current.reset?.();
-  };
-  const finish = (): void => {
-    settle();
-    onClose();
-  };
+
   const reload = async (): Promise<void> => {
     if (!baseline || pending) return;
     setReloading(true);
@@ -228,14 +73,6 @@ export function ServerFormDialog({
       setReloading(false);
     }
   };
-  const close = (): void => {
-    if (pending) return;
-    if (dirty) {
-      setConfirmDiscard(true);
-      return;
-    }
-    finish();
-  };
 
   const submit = handleSubmit((values) => {
     if (!values.kind || pending || viewOnly) return;
@@ -247,9 +84,9 @@ export function ServerFormDialog({
         { id: baseline.id, input: parsed.data, expectedUpdatedAt: baseline.updatedAt },
         {
           onSuccess: (saved) => {
-            settle();
+            reset(values);
             toastSuccess('Server 已更新');
-            dialog.finish(() => onSaved(saved, false));
+            onSaved(saved, false);
           },
           onError: (error) => {
             applyProblemToForm(form, error);
@@ -265,9 +102,9 @@ export function ServerFormDialog({
     } else {
       create.mutate(parsed.data, {
         onSuccess: (saved) => {
-          settle();
+          reset(values);
           toastSuccess('Server 已创建');
-          dialog.finish(() => onSaved(saved, true));
+          onSaved(saved, true);
         },
         onError: (error) => {
           applyProblemToForm(form, error);
@@ -277,328 +114,258 @@ export function ServerFormDialog({
     }
   });
 
+  const isStdio = kind === 'stdio';
   const urlLabel = kind === 'http' ? 'URL' : 'Base URL';
   const urlError = errors.url?.message ?? errors.baseUrl?.message;
+  const pairsId = isStdio ? 'server-env' : 'server-headers';
+  const pairsHintId = `${pairsId}-hint`;
+  const pairsErrorId = `${pairsId}-error`;
+  const secretHint = viewOnly
+    ? '密钥只以 •••• 显示。'
+    : '保存后密钥只以 •••• 返回；保持 •••• 不动即沿用原值。';
 
   return (
-    <Dialog
-      open={dialog.open}
-      onOpenChangeComplete={dialog.onOpenChangeComplete}
-      onOpenChange={(next, details) => {
-        if (next) return;
-        if (pending || dirty) details.cancel();
-        close();
+    <FormDialog
+      open
+      onClose={onClose}
+      title={
+        creating ? '新建连接器' : viewOnly ? `查看「${server.name}」` : `编辑「${server.name}」`
+      }
+      {...(!creating
+        ? { description: viewOnly ? '只读查看，不能修改或保存。' : '来源类型不可修改。' }
+        : {})}
+      formId="server-form"
+      finalFocus={getReturnFocus}
+      isDirty={isDirty}
+      isSubmitting={pending}
+      readOnly={viewOnly}
+      submitLabel={creating ? '创建' : '保存更改'}
+      submitDisabled={kind === null || (!creating && !isDirty)}
+      onSubmit={submit}
+      confirmDiscard={{
+        closeDraft: '这个 Server 的修改会丢失，密钥需要重新填写。',
+        draft: '连接器配置的修改会丢失。',
       }}
     >
-      <DialogShell
-        title={
-          creating ? '新建连接器' : viewOnly ? `查看「${server.name}」` : `编辑「${server.name}」`
-        }
-        {...(!creating
-          ? { description: viewOnly ? '只读查看，不能修改或保存。' : '来源类型不可修改。' }
-          : {})}
-        finalFocus={getReturnFocus}
-        closeDisabled={pending}
-        footer={
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" onClick={close} disabled={pending}>
-              {viewOnly ? '关闭' : '取消'}
-            </Button>
-            {viewOnly ? null : (
-              <Button
-                type="submit"
-                form="server-form"
-                disabled={pending || kind === null || (!creating && !isDirty)}
-                aria-busy={pending}
-              >
-                {pending ? '保存中…' : creating ? '创建' : '保存更改'}
-              </Button>
-            )}
-          </div>
-        }
-      >
-        {conflict ? (
-          <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
-            <p>配置已被修改，当前草稿已保留。加载最新配置会放弃此草稿。</p>
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={pending}
-              onClick={() => {
-                setConfirmReload(true);
-                setReloadError(null);
-              }}
-            >
-              加载最新配置
-            </Button>
-          </div>
-        ) : null}
-        <ConfirmDialog
-          open={confirmReload}
-          onClose={() => {
-            if (!pending) {
-              setConfirmReload(false);
+      {conflict ? (
+        <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
+          <p>配置已被修改，当前草稿已保留。加载最新配置会放弃此草稿。</p>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={pending}
+            onClick={() => {
+              setConfirmReload(true);
               setReloadError(null);
-            }
-          }}
-          title="放弃草稿并加载最新配置？"
-          description="当前未保存的更改会丢失。加载失败时会保留当前草稿。"
-          confirmLabel="放弃并加载"
-          confirmDisabled={pending}
-          onConfirm={reload}
-          onError={(error) => setReloadError(errorMessage(error))}
-        >
-          {reloadError ? <FieldError>{reloadError}</FieldError> : null}
-        </ConfirmDialog>
-        <form
-          id="server-form"
-          className="flex flex-col gap-4"
-          noValidate
-          onSubmit={(event) => {
-            event.preventDefault();
-            submit();
-          }}
-        >
-          {creating ? (
-            <FieldSet className="gap-2.5" disabled={pending} data-disabled={pending}>
-              <FieldLegend variant="label" tone="muted" className="mb-2.5">
-                来源类型
-              </FieldLegend>
-              <ToggleGroup
-                disabled={pending}
-                aria-label="来源类型"
-                variant="outline"
-                value={kind ? [kind] : []}
-                onValueChange={(values) => {
-                  const next = values[0];
-                  if (next === 'stdio' || next === 'http' || next === 'generated') {
-                    setValue('kind', next, { shouldDirty: true });
-                    clearErrors();
-                  }
-                }}
-                className="grid w-full grid-cols-1 sm:grid-cols-3"
-              >
-                {creatableKinds.map((value) => (
-                  <ToggleGroupItem key={value} value={value} size="tile">
-                    <span>{kindMeta[value].label}</span>
-                    <span className="text-sm font-normal text-muted-foreground">
-                      {kindMeta[value].newHint}
-                    </span>
-                  </ToggleGroupItem>
-                ))}
-              </ToggleGroup>
-            </FieldSet>
-          ) : null}
+            }}
+          >
+            加载最新配置
+          </Button>
+        </div>
+      ) : null}
+      <ConfirmDialog
+        open={confirmReload}
+        onClose={() => {
+          if (!pending) {
+            setConfirmReload(false);
+            setReloadError(null);
+          }
+        }}
+        title="放弃草稿并加载最新配置？"
+        description="当前未保存的更改会丢失。加载失败时会保留当前草稿。"
+        confirmLabel="放弃并加载"
+        confirmDisabled={pending}
+        onConfirm={reload}
+        onError={(error) => setReloadError(errorMessage(error))}
+      >
+        {reloadError ? <FieldError>{reloadError}</FieldError> : null}
+      </ConfirmDialog>
+      {creating ? (
+        <FieldSet className="gap-2.5" disabled={pending} data-disabled={pending}>
+          <FieldLegend variant="label" tone="muted" className="mb-2.5">
+            来源类型
+          </FieldLegend>
+          <ToggleGroup
+            disabled={pending}
+            aria-label="来源类型"
+            variant="outline"
+            value={kind ? [kind] : []}
+            onValueChange={(values) => {
+              const next = values[0];
+              if (next === 'stdio' || next === 'http' || next === 'generated') {
+                setValue('kind', next, { shouldDirty: true });
+                clearErrors();
+              }
+            }}
+            className="grid w-full grid-cols-1 sm:grid-cols-3"
+          >
+            {creatableKinds.map((value) => (
+              <ToggleGroupItem key={value} value={value} size="tile">
+                <span>{kindMeta[value].label}</span>
+                <span className="text-sm font-normal text-muted-foreground">
+                  {kindMeta[value].newHint}
+                </span>
+              </ToggleGroupItem>
+            ))}
+          </ToggleGroup>
+        </FieldSet>
+      ) : null}
 
-          {kind === null ? null : (
+      {kind === null ? null : (
+        <>
+          <FormField
+            label="名称"
+            htmlFor="server-name"
+            required
+            disabled={pending}
+            error={errors.name?.message}
+            description={errors.name ? undefined : '小写字母、数字、- 和 _。'}
+            descriptionId="server-name-hint"
+            errorId="server-name-error"
+            className="gap-1.5"
+          >
+            <Input
+              {...register('name')}
+              value={watched.name}
+              disabled={pending}
+              readOnly={viewOnly}
+              id="server-name"
+              placeholder="filesystem"
+              aria-required
+              aria-invalid={Boolean(errors.name)}
+              aria-describedby={errors.name ? 'server-name-error' : 'server-name-hint'}
+            />
+          </FormField>
+
+          <FormField
+            label="描述"
+            htmlFor="server-desc"
+            disabled={pending}
+            error={errors.description?.message}
+            errorId="server-desc-error"
+            className="gap-1.5"
+          >
+            <Input
+              {...register('description')}
+              value={watched.description}
+              disabled={pending}
+              readOnly={viewOnly}
+              id="server-desc"
+              aria-invalid={Boolean(errors.description)}
+              aria-describedby={errors.description ? 'server-desc-error' : undefined}
+              placeholder="一句话说明它提供什么能力"
+            />
+          </FormField>
+
+          {isStdio ? (
             <>
-              <Field
-                data-disabled={pending}
+              <FormField
+                label="命令"
+                htmlFor="server-command"
+                required
+                disabled={pending}
+                error={errors.command?.message}
+                errorId="server-command-error"
                 className="gap-1.5"
-                data-invalid={Boolean(errors.name)}
               >
-                <FieldLabel htmlFor="server-name">
-                  名称
-                  <RequiredMark />
-                </FieldLabel>
                 <Input
-                  {...register('name')}
-                  value={watched.name}
+                  {...register('command')}
+                  value={watched.command}
                   disabled={pending}
                   readOnly={viewOnly}
-                  id="server-name"
-                  placeholder="filesystem"
+                  id="server-command"
+                  placeholder="npx"
+                  className="font-mono"
                   aria-required
-                  aria-invalid={Boolean(errors.name)}
-                  aria-describedby={errors.name ? 'server-name-error' : 'server-name-hint'}
+                  aria-invalid={Boolean(errors.command)}
+                  aria-describedby={errors.command ? 'server-command-error' : undefined}
                 />
-                {errors.name ? (
-                  <FieldError id="server-name-error">{errors.name.message}</FieldError>
-                ) : (
-                  <FieldDescription id="server-name-hint">
-                    小写字母、数字、- 和 _。
-                  </FieldDescription>
-                )}
-              </Field>
-
-              <Field
-                data-disabled={pending}
+              </FormField>
+              <FormField
+                label="参数（每行一个）"
+                htmlFor="server-args"
+                disabled={pending}
                 className="gap-1.5"
-                data-invalid={Boolean(errors.description)}
               >
-                <FieldLabel htmlFor="server-desc">描述</FieldLabel>
-                <Input
-                  {...register('description')}
-                  value={watched.description}
+                <Textarea
+                  {...register('args')}
+                  value={watched.args}
                   disabled={pending}
                   readOnly={viewOnly}
-                  id="server-desc"
-                  aria-invalid={Boolean(errors.description)}
-                  aria-describedby={errors.description ? 'server-desc-error' : undefined}
-                  placeholder="一句话说明它提供什么能力"
+                  id="server-args"
+                  rows={2}
+                  className="font-mono text-xs"
+                  placeholder={'-y\n@modelcontextprotocol/server-filesystem\n/tmp'}
                 />
-                <FieldError id="server-desc-error">{errors.description?.message}</FieldError>
-              </Field>
-
-              {kind === 'stdio' ? (
-                <>
-                  <Field
-                    data-disabled={pending}
-                    className="gap-1.5"
-                    data-invalid={Boolean(errors.command)}
-                  >
-                    <FieldLabel htmlFor="server-command">
-                      命令
-                      <RequiredMark />
-                    </FieldLabel>
-                    <Input
-                      {...register('command')}
-                      value={watched.command}
-                      disabled={pending}
-                      readOnly={viewOnly}
-                      id="server-command"
-                      placeholder="npx"
-                      className="font-mono"
-                      aria-required
-                      aria-invalid={Boolean(errors.command)}
-                      aria-describedby={errors.command ? 'server-command-error' : undefined}
-                    />
-                    <FieldError id="server-command-error">{errors.command?.message}</FieldError>
-                  </Field>
-                  <Field data-disabled={pending} className="gap-1.5">
-                    <FieldLabel htmlFor="server-args">参数（每行一个）</FieldLabel>
-                    <Textarea
-                      {...register('args')}
-                      value={watched.args}
-                      disabled={pending}
-                      readOnly={viewOnly}
-                      id="server-args"
-                      rows={2}
-                      className="font-mono text-xs"
-                      placeholder={'-y\n@modelcontextprotocol/server-filesystem\n/tmp'}
-                    />
-                  </Field>
-                  <Field
-                    data-disabled={pending}
-                    className="gap-1.5"
-                    data-invalid={Boolean(errors.pairs)}
-                  >
-                    <FieldLabel htmlFor="server-env">环境变量（每行 KEY=value）</FieldLabel>
-                    <Textarea
-                      {...register('pairs')}
-                      value={watched.pairs}
-                      disabled={pending}
-                      readOnly={viewOnly}
-                      id="server-env"
-                      data-agent-secret
-                      aria-invalid={Boolean(errors.pairs)}
-                      aria-describedby={errors.pairs ? 'server-env-error' : 'server-env-hint'}
-                      rows={2}
-                      className="font-mono text-xs"
-                      placeholder="TOKEN=…"
-                    />
-                    <FieldError id="server-env-error">{errors.pairs?.message}</FieldError>
-                    <FieldDescription id="server-env-hint">
-                      {viewOnly
-                        ? '密钥只以 •••• 显示。'
-                        : '保存后密钥只以 •••• 返回；保持 •••• 不动即沿用原值。'}
-                    </FieldDescription>
-                  </Field>
-                </>
-              ) : (
-                <>
-                  <Field
-                    data-disabled={pending}
-                    className="gap-1.5"
-                    data-invalid={Boolean(urlError)}
-                  >
-                    <FieldLabel htmlFor="server-url">
-                      {urlLabel}
-                      <RequiredMark />
-                    </FieldLabel>
-                    <Input
-                      {...register(kind === 'http' ? 'url' : 'baseUrl')}
-                      value={kind === 'http' ? watched.url : watched.baseUrl}
-                      disabled={pending}
-                      readOnly={viewOnly}
-                      id="server-url"
-                      placeholder={
-                        kind === 'http' ? 'https://example.com/mcp' : 'https://api.example.com/v1'
-                      }
-                      className="font-mono text-xs"
-                      aria-required
-                      aria-invalid={Boolean(urlError)}
-                      aria-describedby={urlError ? 'server-url-error' : 'server-url-hint'}
-                    />
-                    {urlError ? (
-                      <FieldError id="server-url-error">{urlError}</FieldError>
-                    ) : (
-                      <FieldDescription id="server-url-hint">
-                        {kind === 'http'
-                          ? 'MCP 端点地址，平台直接与它通信。'
-                          : '上游 API 的根地址；工具路径会拼在它后面。'}
-                      </FieldDescription>
-                    )}
-                  </Field>
-                  <Field
-                    data-disabled={pending}
-                    className="gap-1.5"
-                    data-invalid={Boolean(errors.pairs)}
-                  >
-                    <FieldLabel htmlFor="server-headers">Headers（每行 KEY=value）</FieldLabel>
-                    <Textarea
-                      {...register('pairs')}
-                      value={watched.pairs}
-                      disabled={pending}
-                      readOnly={viewOnly}
-                      id="server-headers"
-                      data-agent-secret
-                      aria-invalid={Boolean(errors.pairs)}
-                      aria-describedby={
-                        errors.pairs ? 'server-headers-error' : 'server-headers-hint'
-                      }
-                      rows={2}
-                      className="font-mono text-xs"
-                      placeholder="Authorization=Bearer …"
-                    />
-                    <FieldError id="server-headers-error">{errors.pairs?.message}</FieldError>
-                    <FieldDescription id="server-headers-hint">
-                      {viewOnly
-                        ? '密钥只以 •••• 显示。'
-                        : '保存后密钥只以 •••• 返回；保持 •••• 不动即沿用原值。'}
-                    </FieldDescription>
-                  </Field>
-                  {kind === 'generated' && !viewOnly ? (
-                    <p className="rounded-item bg-chip p-3 text-sm text-muted-foreground">
-                      保存后会直接打开工具编辑，把上游 HTTP API 的端点声明成 MCP 工具。
-                    </p>
-                  ) : null}
-                </>
-              )}
+              </FormField>
             </>
+          ) : (
+            <FormField
+              label={urlLabel}
+              htmlFor="server-url"
+              required
+              disabled={pending}
+              error={urlError}
+              description={
+                urlError
+                  ? undefined
+                  : kind === 'http'
+                    ? 'MCP 端点地址，平台直接与它通信。'
+                    : '上游 API 的根地址；工具路径会拼在它后面。'
+              }
+              descriptionId="server-url-hint"
+              errorId="server-url-error"
+              className="gap-1.5"
+            >
+              <Input
+                {...register(kind === 'http' ? 'url' : 'baseUrl')}
+                value={kind === 'http' ? watched.url : watched.baseUrl}
+                disabled={pending}
+                readOnly={viewOnly}
+                id="server-url"
+                placeholder={
+                  kind === 'http' ? 'https://example.com/mcp' : 'https://api.example.com/v1'
+                }
+                className="font-mono text-xs"
+                aria-required
+                aria-invalid={Boolean(urlError)}
+                aria-describedby={urlError ? 'server-url-error' : 'server-url-hint'}
+              />
+            </FormField>
           )}
-        </form>
-        <ConfirmDialog
-          open={confirmDiscard}
-          onClose={() => setConfirmDiscard(false)}
-          title="放弃未保存的更改？"
-          description="关闭后这个 Server 的修改会丢失，密钥需要重新填写。"
-          confirmLabel="放弃并关闭"
-          confirmDisabled={pending}
-          onConfirm={async () => {
-            if (!pending) finish();
-          }}
-        />
-        <ConfirmDialog
-          open={blocker.status === 'blocked'}
-          onClose={() => blocker.reset?.()}
-          title="放弃未保存的更改？"
-          description={pending ? '正在保存，请等待请求完成。' : '离开后连接器配置的修改会丢失。'}
-          confirmLabel="放弃并离开"
-          confirmDisabled={pending}
-          onConfirm={async () => blocker.proceed()}
-        />
-      </DialogShell>
-    </Dialog>
+
+          <FormField
+            label={isStdio ? '环境变量（每行 KEY=value）' : 'Headers（每行 KEY=value）'}
+            htmlFor={pairsId}
+            disabled={pending}
+            error={errors.pairs?.message}
+            description={secretHint}
+            descriptionId={pairsHintId}
+            errorId={pairsErrorId}
+            className="gap-1.5"
+          >
+            <Textarea
+              {...register('pairs')}
+              value={watched.pairs}
+              disabled={pending}
+              readOnly={viewOnly}
+              id={pairsId}
+              data-agent-secret
+              aria-invalid={Boolean(errors.pairs)}
+              aria-describedby={errors.pairs ? pairsErrorId : pairsHintId}
+              rows={2}
+              className="font-mono text-xs"
+              placeholder={isStdio ? 'TOKEN=…' : 'Authorization=Bearer …'}
+            />
+          </FormField>
+
+          {kind === 'generated' && !viewOnly ? (
+            <p className="rounded-item bg-chip p-3 text-sm text-muted-foreground">
+              保存后会直接打开工具编辑，把上游 HTTP API 的端点声明成 MCP 工具。
+            </p>
+          ) : null}
+        </>
+      )}
+    </FormDialog>
   );
 }

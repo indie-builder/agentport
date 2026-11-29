@@ -1,41 +1,16 @@
 import {
   PLUGIN_ZIP_MAX_BYTES as maxPluginBytes,
-  nativePluginInstallInputSchema,
   type PluginWithAgentCount,
-  pluginInputSchema,
-  slugSchema,
 } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
-import { Link, useNavigate, useSearch } from '@tanstack/react-router';
+import { useNavigate, useSearch } from '@tanstack/react-router';
 import { createMenuController } from '@ui-sdk/react/menu';
-import {
-  Download,
-  EllipsisVertical,
-  PackagePlus,
-  Pencil,
-  Puzzle,
-  RefreshCw,
-  Trash2,
-  Upload,
-} from 'lucide-react';
+import { Download, EllipsisVertical, PackagePlus, Pencil, Trash2, Upload } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
-import { z } from 'zod';
-import { ConfirmDialog } from '../../components/confirm-dialog.js';
-import { DialogShell } from '../../components/dialog-shell.js';
-import { DraftGuardDialogs, useDraftGuard } from '../../components/draft-guard.js';
-import { RecordRows } from '../../components/record-rows.js';
-import { RequiredMark } from '../../components/required-mark.js';
+import { ListStateBoundary } from '../../components/list-scaffold.js';
 import { ResourcePage } from '../../components/resource-page.js';
-import {
-  type EmptyFilterChip,
-  EmptyState,
-  ErrorState,
-  LoadingState,
-} from '../../components/states.js';
-import { Badge } from '../../components/ui/badge.js';
+import type { EmptyFilterChip } from '../../components/states.js';
 import { Button } from '../../components/ui/button.js';
-import { Card, CardAction, CardContent, CardHeader, CardTitle } from '../../components/ui/card.js';
-import { Dialog } from '../../components/ui/dialog.js';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -43,54 +18,20 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../../components/ui/dropdown-menu.js';
-import { Field, FieldError, FieldGroup, FieldLabel } from '../../components/ui/field.js';
 import {
   createFileInputController,
   FileInput,
   FileInputTrigger,
 } from '../../components/ui/file-input.js';
-import { Input } from '../../components/ui/input.js';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../components/ui/tabs.js';
 import { type ListView, ViewToggle } from '../../components/view-toggle.js';
 import { can } from '../../lib/access.js';
-import { guardedOpenChange, useDialogClose } from '../../lib/dialog-guard.js';
-import {
-  meQuery,
-  useDeletePlugin,
-  useImportNativePlugin,
-  useImportPlugin,
-  useInstallNativePlugin,
-  useNativePlugins,
-  usePlugins,
-  useUpdatePlugin,
-} from '../../lib/queries.js';
+import { meQuery, useImportPlugin, usePlugins } from '../../lib/queries.js';
 import { matchesQuery } from '../../lib/search.js';
 import { compareBySort } from '../../lib/sort.js';
 import { toast, toastError, toastSuccess } from '../../lib/toast.js';
-import { useZodForm } from '../../lib/use-zod-form.js';
-
-const pluginSourceLabel = (plugin: PluginWithAgentCount): string =>
-  plugin.sourceId ? plugin.sourceId.slice(plugin.sourceId.indexOf('@') + 1) : '本地 ZIP';
-
-const pluginCapabilitySummary = (plugin: PluginWithAgentCount): string => {
-  const parts: string[] = [];
-  if (plugin.capabilities.skills.length > 0)
-    parts.push(`${plugin.capabilities.skills.length} 技能`);
-  if (plugin.capabilities.agents.length > 0) {
-    parts.push(`${plugin.capabilities.agents.length} 子智能体`);
-  }
-  if (plugin.capabilities.mcpServers.length > 0) {
-    parts.push(`${plugin.capabilities.mcpServers.length} MCP`);
-  }
-  if (plugin.capabilities.hasHooks) parts.push('hooks');
-  return parts.length > 0 ? parts.join(' · ') : '—';
-};
-
-const pluginFormSchema = pluginInputSchema.pick({ slug: true, name: true, description: true });
-
-const installFormSchema = nativePluginInstallInputSchema.extend({
-  slug: slugSchema.or(z.literal('')),
-});
+import { InstallPluginDialog } from './install-plugin-dialog.js';
+import { DeletePluginDialog, PluginDialog } from './plugin-dialog.js';
+import { PluginListViews } from './plugin-list-views.js';
 
 export function PluginsPage() {
   const me = useQuery(meQuery);
@@ -105,12 +46,6 @@ export function PluginsPage() {
   const query = search.q ?? '';
   const sort = search.sort ?? 'newest';
   const view: ListView = search.view ?? 'cards';
-  const setView = (next: ListView): void => {
-    void navigate({
-      to: '/plugins',
-      search: { ...search, view: next === 'cards' ? undefined : next },
-    });
-  };
   const [editing, setEditing] = useState<PluginWithAgentCount | null>(null);
   const [deleting, setDeleting] = useState<PluginWithAgentCount | null>(null);
   const [installing, setInstalling] = useState(false);
@@ -158,6 +93,18 @@ export function PluginsPage() {
       toastError(error);
     }
   };
+
+  const activeFilters: EmptyFilterChip[] | undefined = query.trim()
+    ? [
+        {
+          key: 'q',
+          label: '关键词',
+          value: query.trim(),
+          onRemove: () =>
+            void navigate({ to: '/plugins', search: { ...search, q: undefined }, replace: true }),
+        },
+      ]
+    : undefined;
 
   return (
     <ResourcePage
@@ -239,214 +186,69 @@ export function PluginsPage() {
         </>
       }
       {...(visiblePlugins.length > 0
-        ? { toolbarActions: <ViewToggle value={view} onChange={setView} /> }
+        ? {
+            toolbarActions: (
+              <ViewToggle
+                value={view}
+                onChange={(next) =>
+                  void navigate({
+                    to: '/plugins',
+                    search: { ...search, view: next === 'cards' ? undefined : next },
+                  })
+                }
+              />
+            ),
+          }
         : {})}
     >
-      {plugins.isPending ? <LoadingState rows={4} /> : null}
-      {plugins.isError ? (
-        <ErrorState error={plugins.error} onRetry={() => void plugins.refetch()} />
-      ) : null}
-      {plugins.data && plugins.data.length > 0 && visiblePlugins.length === 0 ? (
-        <EmptyState
-          variant="filter"
-          scale="section"
-          title="没有匹配的插件"
-          activeFilters={
-            query.trim()
-              ? ([
-                  {
-                    key: 'q',
-                    label: '关键词',
-                    value: query.trim(),
-                    onRemove: () =>
-                      void navigate({
-                        to: '/plugins',
-                        search: { ...search, q: undefined },
-                        replace: true,
-                      }),
-                  },
-                ] satisfies EmptyFilterChip[])
-              : undefined
-          }
-          action={
+      <ListStateBoundary
+        isLoading={plugins.isPending}
+        error={plugins.error}
+        onRetry={() => void plugins.refetch()}
+        loadingRows={4}
+        isEmpty={visiblePlugins.length === 0}
+        isFiltered={(plugins.data?.length ?? 0) > 0}
+        activeFilters={activeFilters}
+        onClearFilters={() =>
+          void navigate({ to: '/plugins', search: { ...search, q: undefined } })
+        }
+        filteredEmpty={{ title: '没有匹配的插件' }}
+        empty={{
+          scale: 'page',
+          specimen: 'plugins',
+          title: '导入或安装扩展插件',
+          description: '插件可一次性打包技能、子智能体、钩子与 MCP 配置。',
+          action: canInstall ? (
             <Button
-              variant="outline"
-              size="sm"
-              onClick={() =>
-                void navigate({
-                  to: '/plugins',
-                  search: { ...search, q: undefined },
-                })
-              }
+              aria-haspopup="dialog"
+              onClick={(event) => {
+                actionTriggerRef.current = event.currentTarget;
+                setInstalling(true);
+              }}
             >
-              清除全部筛选
+              <PackagePlus data-icon="inline-start" aria-hidden="true" /> 安装插件
             </Button>
-          }
-        />
-      ) : null}
-      {plugins.data && plugins.data.length === 0 ? (
-        <EmptyState
-          variant="stage"
-          scale="page"
-          specimen="plugins"
-          title="导入或安装扩展插件"
-          description="插件可一次性打包技能、子智能体、钩子与 MCP 配置。"
-          action={
-            canInstall ? (
-              <Button
-                aria-haspopup="dialog"
-                onClick={(event) => {
-                  actionTriggerRef.current = event.currentTarget;
-                  setInstalling(true);
-                }}
-              >
-                <PackagePlus data-icon="inline-start" aria-hidden="true" /> 安装插件
-              </Button>
-            ) : canImport ? (
-              <FileInputTrigger controller={importController}>
-                <Upload data-icon="inline-start" aria-hidden="true" /> 导入 ZIP
-              </FileInputTrigger>
-            ) : undefined
-          }
-          secondaryAction={
+          ) : canImport ? (
+            <FileInputTrigger controller={importController}>
+              <Upload data-icon="inline-start" aria-hidden="true" /> 导入 ZIP
+            </FileInputTrigger>
+          ) : undefined,
+          secondaryAction:
             canInstall && canImport ? (
               <FileInputTrigger controller={importController} variant="outline">
                 <Upload data-icon="inline-start" aria-hidden="true" /> 导入 ZIP
               </FileInputTrigger>
-            ) : undefined
-          }
-          footer={canImport || canInstall ? undefined : '当前账号没有导入或安装插件的权限。'}
+            ) : undefined,
+          footer: canImport || canInstall ? undefined : '当前账号没有导入或安装插件的权限。',
+        }}
+      >
+        <PluginListViews
+          plugins={visiblePlugins}
+          view={view}
+          rowMenu={rowMenu}
+          actionTriggerRef={actionTriggerRef}
         />
-      ) : null}
-
-      {visiblePlugins.length > 0 && view !== 'cards' ? (
-        <ul className="divide-y divide-line border-y">
-          {visiblePlugins.map((plugin) => (
-            <li
-              key={plugin.id}
-              className="flex min-h-14 items-center gap-4 py-2 transition-colors duration-150 ease-out-soft hover:bg-hover"
-            >
-              <div className="flex min-w-0 flex-1 flex-col">
-                <Link
-                  to="/plugins/$pluginId"
-                  params={{ pluginId: plugin.id }}
-                  title={plugin.name}
-                  className="block min-w-0 truncate rounded-sm text-base font-medium text-fg hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                >
-                  {plugin.name}
-                </Link>
-                {plugin.description ? (
-                  <p className="truncate text-sm text-muted-foreground">{plugin.description}</p>
-                ) : null}
-              </div>
-              <span
-                className="w-32 shrink-0 truncate text-sm text-muted-foreground"
-                title={pluginSourceLabel(plugin)}
-              >
-                {pluginSourceLabel(plugin)}
-              </span>
-              <span className="w-20 shrink-0 truncate font-mono text-sm text-muted-foreground">
-                {plugin.version || '—'}
-              </span>
-              <span className="w-44 shrink-0 truncate text-sm text-muted-foreground">
-                {pluginCapabilitySummary(plugin)}
-              </span>
-              <span className="w-24 shrink-0 text-right text-sm text-muted-foreground">
-                {plugin.agentCount} 个专家
-              </span>
-              <div className="flex w-8 shrink-0 justify-end">
-                <DropdownMenuTrigger
-                  controller={rowMenu}
-                  payload={plugin}
-                  render={
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label={`操作 ${plugin.name}`}
-                      onFocus={(event) => {
-                        actionTriggerRef.current = event.currentTarget;
-                      }}
-                      onPointerDown={(event) => {
-                        actionTriggerRef.current = event.currentTarget;
-                      }}
-                      onClick={(event) => {
-                        actionTriggerRef.current = event.currentTarget;
-                      }}
-                    >
-                      <EllipsisVertical />
-                    </Button>
-                  }
-                />
-              </div>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-
-      {visiblePlugins.length > 0 && view === 'cards' ? (
-        <ul
-          aria-label="插件列表"
-          className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,304px),1fr))] gap-4 pt-2"
-        >
-          {visiblePlugins.map((plugin) => (
-            <li key={plugin.id} className="min-w-0">
-              <Card size="sm" className="h-full">
-                <CardHeader>
-                  <CardTitle className="min-w-0">
-                    <Link
-                      to="/plugins/$pluginId"
-                      params={{ pluginId: plugin.id }}
-                      title={plugin.name}
-                      className="block min-w-0 truncate text-sm font-medium text-fg hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      {plugin.name}
-                    </Link>
-                  </CardTitle>
-                  <CardAction>
-                    <DropdownMenuTrigger
-                      controller={rowMenu}
-                      payload={plugin}
-                      render={
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label={`操作 ${plugin.name}`}
-                          onFocus={(event) => {
-                            actionTriggerRef.current = event.currentTarget;
-                          }}
-                          onPointerDown={(event) => {
-                            actionTriggerRef.current = event.currentTarget;
-                          }}
-                          onClick={(event) => {
-                            actionTriggerRef.current = event.currentTarget;
-                          }}
-                        >
-                          <EllipsisVertical />
-                        </Button>
-                      }
-                    />
-                  </CardAction>
-                </CardHeader>
-                <CardContent className="flex flex-col gap-3">
-                  {plugin.description ? (
-                    <p className="line-clamp-2 break-words text-sm text-muted-foreground">
-                      {plugin.description}
-                    </p>
-                  ) : null}
-                  <RecordRows
-                    rows={[
-                      { label: '来源', value: pluginSourceLabel(plugin) },
-                      { label: '版本', value: plugin.version || '—', mono: true },
-                      { label: '能力', value: pluginCapabilitySummary(plugin) },
-                      { label: '专家', value: `${plugin.agentCount} 个专家` },
-                    ]}
-                  />
-                </CardContent>
-              </Card>
-            </li>
-          ))}
-        </ul>
-      ) : null}
+      </ListStateBoundary>
 
       {plugins.hasNextPage ? (
         <div className="flex justify-center pt-2">
@@ -462,23 +264,18 @@ export function PluginsPage() {
         </div>
       ) : null}
 
-      {editing ? (
-        <PluginDialog plugin={editing} finalFocus={panelFocus} onClose={() => setEditing(null)} />
-      ) : null}
-      {installing ? (
-        <InstallPluginDialog
-          canImport={canImport}
-          finalFocus={panelFocus}
-          onClose={() => setInstalling(false)}
-        />
-      ) : null}
-      {deleting ? (
-        <DeletePluginDialog
-          plugin={deleting}
-          finalFocus={panelFocus}
-          onClose={() => setDeleting(null)}
-        />
-      ) : null}
+      <PluginDialog plugin={editing} finalFocus={panelFocus} onClose={() => setEditing(null)} />
+      <InstallPluginDialog
+        open={installing}
+        canImport={canImport}
+        finalFocus={panelFocus}
+        onClose={() => setInstalling(false)}
+      />
+      <DeletePluginDialog
+        plugin={deleting}
+        finalFocus={panelFocus}
+        onClose={() => setDeleting(null)}
+      />
       <DropdownMenu controller={rowMenu}>
         <DropdownMenuContent align="end" sideOffset={4} className="w-44">
           {(state) => {
@@ -507,385 +304,5 @@ export function PluginsPage() {
         </DropdownMenuContent>
       </DropdownMenu>
     </ResourcePage>
-  );
-}
-
-function InstallPluginDialog({
-  onClose: onClosed,
-  finalFocus,
-  canImport,
-}: {
-  onClose: () => void;
-  finalFocus: () => HTMLElement | null;
-  canImport: boolean;
-}) {
-  const dialog = useDialogClose(onClosed);
-  const onClose = dialog.close;
-  const install = useInstallNativePlugin();
-  const importNative = useImportNativePlugin();
-  const [tab, setTab] = useState<'market' | 'installed'>('market');
-  const [results, setResults] = useState<Array<{ id: string; name: string }>>([]);
-  const remember = (plugin: { id: string; name: string }): void => {
-    setResults((previous) =>
-      previous.some((item) => item.id === plugin.id)
-        ? previous
-        : [...previous, { id: plugin.id, name: plugin.name }],
-    );
-  };
-  const native = useNativePlugins(tab === 'installed');
-  const pending = install.isPending || importNative.isPending;
-  const form = useZodForm(installFormSchema, {
-    defaultValues: { marketplace: '', plugin: '', slug: '' },
-  });
-  const errors = form.formState.errors;
-
-  const submit = form.handleSubmit((values) => {
-    if (pending) return;
-    install.mutate(
-      {
-        marketplace: values.marketplace,
-        plugin: values.plugin,
-        ...(values.slug === '' ? {} : { slug: values.slug }),
-      },
-      {
-        onSuccess: ({ plugin, warnings, reused }) => {
-          toastSuccess(reused ? '已在插件库' : '已安装');
-          for (const warning of warnings) toast.warning(warning);
-          remember(plugin);
-        },
-        onError: toastError,
-      },
-    );
-  });
-
-  const addToLibrary = (pluginId: string): void => {
-    if (pending) return;
-    importNative.mutate(
-      { pluginId },
-      {
-        onSuccess: ({ plugin, warnings, reused }) => {
-          toastSuccess(reused ? '已在插件库' : '已加入插件库');
-          for (const warning of warnings) toast.warning(warning);
-          remember(plugin);
-        },
-        onError: toastError,
-      },
-    );
-  };
-
-  return (
-    <Dialog
-      open={dialog.open}
-      onOpenChangeComplete={dialog.onOpenChangeComplete}
-      onOpenChange={guardedOpenChange(pending, onClose)}
-    >
-      <DialogShell
-        title="安装插件"
-        closeDisabled={pending}
-        finalFocus={finalFocus}
-        footer={
-          tab === 'market' ? (
-            <div className="flex justify-end gap-2">
-              <Button type="button" variant="outline" onClick={onClose} disabled={pending}>
-                取消
-              </Button>
-              <Button
-                type="submit"
-                form="plugin-install-form"
-                disabled={pending}
-                aria-busy={pending}
-              >
-                {pending ? '安装中…' : '安装'}
-              </Button>
-            </div>
-          ) : null
-        }
-      >
-        {results.length > 0 ? (
-          <div role="status" className="flex flex-col gap-1 border-y py-2 text-sm">
-            <span className="text-xs text-muted-foreground">已加入插件库，可继续打开详情：</span>
-            {results.map((item) => (
-              <Link
-                key={item.id}
-                to="/plugins/$pluginId"
-                params={{ pluginId: item.id }}
-                className="w-fit rounded-sm text-fg underline-offset-4 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-              >
-                打开「{item.name}」
-              </Link>
-            ))}
-          </div>
-        ) : null}
-        <Tabs value={tab} onValueChange={(next) => setTab(next as 'market' | 'installed')}>
-          <TabsList variant="line" aria-label="安装方式">
-            <TabsTrigger value="market" disabled={pending}>
-              从市场安装
-            </TabsTrigger>
-            <TabsTrigger value="installed" disabled={pending}>
-              已安装
-            </TabsTrigger>
-          </TabsList>
-          <TabsContent value="market">
-            <form
-              id="plugin-install-form"
-              noValidate
-              className="flex flex-col gap-4"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void submit();
-              }}
-            >
-              <FieldGroup>
-                <Field data-invalid={errors.marketplace ? true : undefined} data-disabled={pending}>
-                  <FieldLabel htmlFor="plugin-marketplace">
-                    市场来源 <RequiredMark />
-                  </FieldLabel>
-                  <Input
-                    id="plugin-marketplace"
-                    {...form.register('marketplace')}
-                    disabled={pending}
-                    required
-                    aria-required="true"
-                    aria-invalid={errors.marketplace ? true : undefined}
-                    placeholder="owner/repo 或 https://…"
-                  />
-                  <FieldError id="plugin-marketplace-error">
-                    {errors.marketplace?.message}
-                  </FieldError>
-                </Field>
-                <Field data-invalid={errors.plugin ? true : undefined} data-disabled={pending}>
-                  <FieldLabel htmlFor="plugin-name-input">
-                    插件名 <RequiredMark />
-                  </FieldLabel>
-                  <Input
-                    id="plugin-name-input"
-                    {...form.register('plugin')}
-                    disabled={pending}
-                    required
-                    aria-required="true"
-                    aria-invalid={errors.plugin ? true : undefined}
-                    placeholder="plugin-name"
-                  />
-                  <FieldError id="plugin-name-input-error">{errors.plugin?.message}</FieldError>
-                </Field>
-                <Field data-invalid={errors.slug ? true : undefined} data-disabled={pending}>
-                  <FieldLabel htmlFor="plugin-slug-input">标识</FieldLabel>
-                  <Input
-                    id="plugin-slug-input"
-                    {...form.register('slug')}
-                    disabled={pending}
-                    aria-invalid={errors.slug ? true : undefined}
-                    placeholder="可选，默认用插件清单里的名字"
-                  />
-                  <FieldError id="plugin-slug-input-error">{errors.slug?.message}</FieldError>
-                </Field>
-              </FieldGroup>
-            </form>
-          </TabsContent>
-          <TabsContent value="installed">
-            <div className="flex flex-col gap-3">
-              <div className="flex justify-end">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void native.refetch()}
-                  disabled={native.isFetching || pending}
-                >
-                  <RefreshCw
-                    data-icon="inline-start"
-                    className={native.isFetching ? 'animate-spin' : undefined}
-                    aria-hidden="true"
-                  />
-                  {native.isFetching ? '刷新中…' : '刷新'}
-                </Button>
-              </div>
-              {native.isPending ? <LoadingState rows={2} /> : null}
-              {native.isError ? (
-                <ErrorState error={native.error} onRetry={() => void native.refetch()} />
-              ) : null}
-              {native.data?.installed.length === 0 ? (
-                <EmptyState
-                  variant="idle"
-                  scale="inline"
-                  icon={<Puzzle aria-hidden="true" />}
-                  title="还没有已安装的插件"
-                  action={
-                    <Button variant="outline" size="sm" onClick={() => setTab('market')}>
-                      去市场浏览
-                    </Button>
-                  }
-                />
-              ) : null}
-              {native.data && native.data.installed.length > 0 ? (
-                <ul aria-label="已安装的插件" className="divide-y divide-line border-y">
-                  {native.data.installed.map((item) => {
-                    const importing =
-                      importNative.isPending && importNative.variables?.pluginId === item.pluginId;
-                    return (
-                      <li
-                        key={item.pluginId}
-                        className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 text-sm"
-                      >
-                        <span className="min-w-0 truncate font-mono" title={item.pluginId}>
-                          {item.pluginId}
-                        </span>
-                        {item.version ? (
-                          <span className="text-xs text-muted-foreground">{item.version}</span>
-                        ) : null}
-                        <div className="ml-auto">
-                          {item.imported ? (
-                            <Badge variant="secondary">已加入</Badge>
-                          ) : canImport ? (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={pending}
-                              aria-busy={importing}
-                              onClick={() => addToLibrary(item.pluginId)}
-                            >
-                              {importing ? '加入中…' : '加入插件库'}
-                            </Button>
-                          ) : null}
-                        </div>
-                      </li>
-                    );
-                  })}
-                </ul>
-              ) : null}
-            </div>
-          </TabsContent>
-        </Tabs>
-      </DialogShell>
-    </Dialog>
-  );
-}
-
-function PluginDialog({
-  plugin,
-  onClose: onClosed,
-  finalFocus,
-}: {
-  plugin: PluginWithAgentCount;
-  onClose: () => void;
-  finalFocus: () => HTMLElement | null;
-}) {
-  const dialog = useDialogClose(onClosed);
-  const onClose = dialog.close;
-  const update = useUpdatePlugin();
-  const pending = update.isPending;
-  const form = useZodForm(pluginFormSchema, {
-    defaultValues: {
-      slug: plugin.slug,
-      name: plugin.name,
-      description: plugin.description,
-    },
-  });
-  const errors = form.formState.errors;
-  const dirty = form.formState.isDirty;
-  const guard = useDraftGuard(dirty, pending, onClose);
-
-  const submit = form.handleSubmit((values) => {
-    if (pending) return;
-    update.mutate(
-      {
-        id: plugin.id,
-        input: { name: values.name, description: values.description },
-        expectedUpdatedAt: plugin.updatedAt,
-      },
-      {
-        onSuccess: () => {
-          toastSuccess('插件已保存');
-          guard.finish();
-        },
-        onError: toastError,
-      },
-    );
-  });
-
-  return (
-    <Dialog
-      open={dialog.open}
-      onOpenChangeComplete={dialog.onOpenChangeComplete}
-      onOpenChange={guardedOpenChange(pending, guard.close)}
-    >
-      <DialogShell
-        title="编辑插件"
-        closeDisabled={pending}
-        finalFocus={finalFocus}
-        footer={
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" onClick={guard.close} disabled={pending}>
-              取消
-            </Button>
-            <Button type="submit" form="plugin-edit-form" aria-busy={pending} disabled={pending}>
-              {pending ? '保存中…' : '保存'}
-            </Button>
-          </div>
-        }
-      >
-        <form
-          id="plugin-edit-form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void submit();
-          }}
-        >
-          <FieldGroup>
-            <Field data-disabled={pending}>
-              <FieldLabel htmlFor="plugin-slug">标识</FieldLabel>
-              <Input id="plugin-slug" value={plugin.slug} disabled className="font-mono" />
-            </Field>
-            <Field data-invalid={errors.name ? true : undefined}>
-              <FieldLabel htmlFor="plugin-name">名称</FieldLabel>
-              <Input
-                id="plugin-name"
-                {...form.register('name')}
-                disabled={pending}
-                aria-invalid={errors.name ? true : undefined}
-              />
-              <FieldError id="plugin-name-error">{errors.name?.message}</FieldError>
-            </Field>
-            <Field data-invalid={errors.description ? true : undefined}>
-              <FieldLabel htmlFor="plugin-description">描述</FieldLabel>
-              <Input
-                id="plugin-description"
-                {...form.register('description')}
-                disabled={pending}
-                aria-invalid={errors.description ? true : undefined}
-              />
-              <FieldError id="plugin-description-error">{errors.description?.message}</FieldError>
-            </Field>
-          </FieldGroup>
-        </form>
-        <DraftGuardDialogs guard={guard} draft="插件名称与描述的修改会丢失。" pending={pending} />
-      </DialogShell>
-    </Dialog>
-  );
-}
-
-function DeletePluginDialog({
-  plugin,
-  onClose,
-  finalFocus,
-}: {
-  plugin: PluginWithAgentCount;
-  onClose: () => void;
-  finalFocus: () => HTMLElement | null;
-}) {
-  const remove = useDeletePlugin();
-  return (
-    <ConfirmDialog
-      open
-      title="删除插件"
-      description={`「${plugin.name}」及其所有文件将被删除，绑定的 ${plugin.agentCount} 个专家会失去它。`}
-      confirmLabel="删除"
-      finalFocus={finalFocus}
-      onClose={onClose}
-      onConfirm={() =>
-        remove.mutateAsync(plugin.id).then(() => {
-          toastSuccess('插件已删除');
-        })
-      }
-    />
   );
 }

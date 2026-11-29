@@ -30,23 +30,7 @@ import {
 } from '../../ui/input-group.js';
 import { middleTruncate } from './shared.js';
 
-const ATTACHMENT_ACCEPT = [
-  'txt',
-  'md',
-  'csv',
-  'tsv',
-  'json',
-  'jsonl',
-  'png',
-  'jpg',
-  'jpeg',
-  'gif',
-  'webp',
-  'pdf',
-]
-  .filter((extension) => attachmentMimeForFilename(`file.${extension}`) !== null)
-  .map((extension) => `.${extension}`)
-  .join(',');
+const ATTACHMENT_ACCEPT = '.txt,.md,.csv,.tsv,.json,.jsonl,.png,.jpg,.jpeg,.gif,.webp,.pdf';
 
 function attachmentLimitFor(filename: string): number | null {
   const mime = attachmentMimeForFilename(filename);
@@ -107,15 +91,12 @@ export function Composer({
   const attachments = canAttach ? pendingAttachments : [];
   const hasContent = Boolean(input.trim()) || attachments.length > 0;
   const attachmentsLocked = !enabledValue || !historyReady || locked;
-  const change = (next: string, caret: number | null): void => {
-    if (onValueChange) onValueChange(next, caret);
-    else setInput(next);
-  };
 
   const submit = (): void => {
     if (!historyReady || locked || !canSend) return;
     void send();
   };
+
   return (
     <form
       className={cn('mx-auto w-full max-w-220 shrink-0 px-6 pb-6', welcome ? 'pt-0' : 'pt-3')}
@@ -194,7 +175,11 @@ export function Composer({
             disabled={!enabledValue || !historyReady}
             value={input}
             className={welcome ? 'min-h-20' : 'min-h-14'}
-            onChange={(event) => change(event.target.value, event.target.selectionStart)}
+            onChange={(event) => {
+              const next = event.target.value;
+              if (onValueChange) onValueChange(next, event.target.selectionStart);
+              else setInput(next);
+            }}
             onKeyDown={(event) => {
               if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
               if (onKeyDown?.(event)) {

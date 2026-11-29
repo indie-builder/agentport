@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { DialogShell } from '../../components/dialog-shell.js';
+import { FormDialog } from '../../components/form-fields.js';
 import { SearchInput } from '../../components/search-input.js';
 import { ErrorState, LoadingState } from '../../components/states.js';
 import { Button } from '../../components/ui/button.js';
@@ -17,6 +18,26 @@ import {
 import { toast, toastError, toastSuccess } from '../../lib/toast.js';
 import { useDebouncedValue } from '../../lib/use-debounced-value.js';
 
+function IdentitySummary({
+  name,
+  businessId,
+  accountActive,
+}: {
+  name: string;
+  businessId: string;
+  accountActive: boolean;
+}) {
+  return (
+    <div className="min-w-0 flex-1">
+      <div className="truncate">{name || businessId}</div>
+      <div className="truncate font-mono text-xs text-muted-foreground">
+        {businessId}
+        {accountActive ? '' : ' · 离线'}
+      </div>
+    </div>
+  );
+}
+
 export function AgentMembersDialog({
   agentId,
   agentName,
@@ -27,7 +48,6 @@ export function AgentMembersDialog({
   onClose: () => void;
 }) {
   const dialog = useDialogClose(onClosed);
-  const onClose = dialog.close;
   const members = useAgentMembers(agentId);
   const [query, setQuery] = useState('');
   const settled = useDebouncedValue(query.trim(), 300);
@@ -40,7 +60,7 @@ export function AgentMembersDialog({
     <Dialog
       open={dialog.open}
       onOpenChangeComplete={dialog.onOpenChangeComplete}
-      onOpenChange={(next) => (next ? undefined : onClose())}
+      onOpenChange={(next) => (next ? undefined : dialog.close())}
     >
       <DialogShell
         title={`管理「${agentName}」的成员`}
@@ -58,107 +78,89 @@ export function AgentMembersDialog({
             {members.isError ? (
               <ErrorState error={members.error} onRetry={() => void members.refetch()} />
             ) : null}
-            {members.data && members.data.members.length === 0 ? (
+            {members.data?.members.length === 0 ? (
               <p className="text-sm text-muted-foreground">还没有成员。</p>
             ) : null}
             {members.data && members.data.members.length > 0 ? (
               <ul aria-label="已有成员列表" className="m-0 list-none p-0">
-                {members.data.members.map((member) => (
-                  <li
-                    key={member.businessId}
-                    className="flex flex-wrap items-center gap-x-4 gap-y-2 border-y py-2 text-sm"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate">{member.name || member.businessId}</div>
-                      <div className="truncate font-mono text-xs text-muted-foreground">
-                        {member.businessId}
-                        {member.accountActive ? '' : ' · 离线'}
-                      </div>
-                    </div>
-                    <label
-                      htmlFor={`agent-member-${member.businessId}-use`}
-                      className="flex items-center gap-1.5"
+                {members.data.members.map((member) => {
+                  const memberLabel = member.name || member.businessId;
+                  return (
+                    <li
+                      key={member.businessId}
+                      className="flex flex-wrap items-center gap-x-4 gap-y-2 border-y py-2 text-sm"
                     >
-                      <Checkbox
-                        id={`agent-member-${member.businessId}-use`}
-                        checked={member.canUse}
-                        disabled={setMember.isPending}
-                        onCheckedChange={(checked) =>
-                          setMember.mutate(
-                            {
-                              agentId,
-                              businessId: member.businessId,
-                              canUse: Boolean(checked),
-                              canMaintain: member.canMaintain,
-                            },
-                            { onError: toastError },
-                          )
-                        }
+                      <IdentitySummary
+                        name={member.name}
+                        businessId={member.businessId}
+                        accountActive={member.accountActive}
                       />
-                      可使用
-                    </label>
-                    <label
-                      htmlFor={`agent-member-${member.businessId}-maintain`}
-                      className="flex items-center gap-1.5"
-                    >
-                      <Checkbox
-                        id={`agent-member-${member.businessId}-maintain`}
-                        checked={member.canMaintain}
-                        disabled={setMember.isPending}
-                        onCheckedChange={(checked) =>
-                          setMember.mutate(
-                            {
-                              agentId,
-                              businessId: member.businessId,
-                              canUse: member.canUse,
-                              canMaintain: Boolean(checked),
-                            },
-                            { onError: toastError },
-                          )
-                        }
-                      />
-                      可维护
-                    </label>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      disabled={removeMember.isPending}
-                      aria-label={`移除成员 ${member.name || member.businessId}`}
-                      data-agent-confirm={`从「${agentName}」移除成员 ${member.name || member.businessId}`}
-                      onClick={() =>
-                        removeMember.mutate(
-                          { agentId, businessId: member.businessId },
-                          {
-                            onSuccess: () => {
-                              toast.success(`已移除成员 ${member.name || member.businessId}`, {
-                                duration: 6000,
-                                action: {
-                                  label: '撤销',
-                                  onAction: async () => {
-                                    try {
-                                      await setMember.mutateAsync({
-                                        agentId,
-                                        businessId: member.businessId,
-                                        canUse: member.canUse,
-                                        canMaintain: member.canMaintain,
-                                      });
-                                    } catch (error) {
-                                      toastError(error);
-                                      throw error;
-                                    }
+                      {(['canUse', 'canMaintain'] as const).map((field) => {
+                        const isUse = field === 'canUse';
+                        const id = `agent-member-${member.businessId}-${isUse ? 'use' : 'maintain'}`;
+                        return (
+                          <label key={field} htmlFor={id} className="flex items-center gap-1.5">
+                            <Checkbox
+                              id={id}
+                              checked={member[field]}
+                              disabled={setMember.isPending}
+                              onCheckedChange={(checked) =>
+                                setMember.mutate(
+                                  {
+                                    agentId,
+                                    businessId: member.businessId,
+                                    canUse: isUse ? Boolean(checked) : member.canUse,
+                                    canMaintain: isUse ? member.canMaintain : Boolean(checked),
                                   },
-                                },
-                              });
+                                  { onError: toastError },
+                                )
+                              }
+                            />
+                            {isUse ? '可使用' : '可维护'}
+                          </label>
+                        );
+                      })}
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        disabled={removeMember.isPending}
+                        aria-label={`移除成员 ${memberLabel}`}
+                        data-agent-confirm={`从「${agentName}」移除成员 ${memberLabel}`}
+                        onClick={() =>
+                          removeMember.mutate(
+                            { agentId, businessId: member.businessId },
+                            {
+                              onSuccess: () => {
+                                toast.success(`已移除成员 ${memberLabel}`, {
+                                  duration: 6000,
+                                  action: {
+                                    label: '撤销',
+                                    onAction: async () => {
+                                      try {
+                                        await setMember.mutateAsync({
+                                          agentId,
+                                          businessId: member.businessId,
+                                          canUse: member.canUse,
+                                          canMaintain: member.canMaintain,
+                                        });
+                                      } catch (error) {
+                                        toastError(error);
+                                        throw error;
+                                      }
+                                    },
+                                  },
+                                });
+                              },
+                              onError: toastError,
                             },
-                            onError: toastError,
-                          },
-                        )
-                      }
-                    >
-                      <span className="text-danger">移除</span>
-                    </Button>
-                  </li>
-                ))}
+                          )
+                        }
+                      >
+                        <span className="text-danger">移除</span>
+                      </Button>
+                    </li>
+                  );
+                })}
               </ul>
             ) : null}
           </div>
@@ -184,13 +186,11 @@ export function AgentMembersDialog({
                       key={candidate.businessId}
                       className="flex flex-wrap items-center gap-2 border-y py-2 text-sm"
                     >
-                      <div className="min-w-0 flex-1">
-                        <div className="truncate">{candidateLabel}</div>
-                        <div className="truncate font-mono text-xs text-muted-foreground">
-                          {candidate.businessId}
-                          {candidate.accountActive ? '' : ' · 离线'}
-                        </div>
-                      </div>
+                      <IdentitySummary
+                        name={candidate.name}
+                        businessId={candidate.businessId}
+                        accountActive={candidate.accountActive}
+                      />
                       <Button
                         variant="outline"
                         size="sm"
@@ -231,15 +231,13 @@ export function TransferAgentDialog({
   agentId,
   agentName,
   currentOwner,
-  onClose: onClosed,
+  onClose,
 }: {
   agentId: string;
   agentName: string;
   currentOwner: string;
   onClose: () => void;
 }) {
-  const dialog = useDialogClose(onClosed);
-  const onClose = dialog.close;
   const transfer = useTransferAgent();
   const [query, setQuery] = useState('');
   const settled = useDebouncedValue(query.trim(), 300);
@@ -247,87 +245,82 @@ export function TransferAgentDialog({
   const [target, setTarget] = useState<string | null>(null);
 
   return (
-    <Dialog
-      open={dialog.open}
-      onOpenChangeComplete={dialog.onOpenChangeComplete}
-      onOpenChange={(next) => (next ? undefined : onClose())}
-    >
-      <DialogShell
-        title={`转交「${agentName}」`}
-        description="新负责人必须是活跃账户并具备创建专家的权限；原负责人不会自动保留成员权限。"
-        className="max-w-lg sm:max-w-lg"
-        closeDisabled={transfer.isPending}
-      >
-        <div className="flex flex-col gap-4">
-          <div className="flex flex-col gap-1 text-sm">
-            <span className="text-muted-foreground">当前负责人</span>
-            <span className="font-mono text-xs">{currentOwner || '—'}</span>
-          </div>
-          <SearchInput
-            label="搜索新负责人"
-            placeholder="搜索业务 ID 或姓名…"
-            value={query}
-            onChange={setQuery}
-          />
-          {identities.isPending && settled.length > 0 ? <LoadingState rows={2} /> : null}
-          {identities.isError ? (
-            <ErrorState error={identities.error} onRetry={() => void identities.refetch()} />
-          ) : null}
-          {(identities.data?.items ?? []).length > 0 ? (
-            <RadioGroup
-              aria-label="选择新负责人"
-              value={target}
-              onValueChange={(next) => setTarget(next)}
-              gap="none"
-            >
-              {(identities.data?.items ?? []).map((candidate) => (
-                <label
-                  key={candidate.businessId}
-                  htmlFor={`agent-transfer-target-${candidate.businessId}`}
-                  className="flex cursor-pointer items-center gap-2 border-y py-2 text-sm"
-                >
-                  <RadioGroupItem
-                    id={`agent-transfer-target-${candidate.businessId}`}
-                    value={candidate.businessId}
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate">{candidate.name || candidate.businessId}</span>
-                    <span className="block truncate font-mono text-xs text-muted-foreground">
-                      {candidate.businessId}
-                      {candidate.accountActive ? '' : ' · 离线'}
-                    </span>
-                  </span>
-                </label>
-              ))}
-            </RadioGroup>
-          ) : null}
-          <div className="flex items-center justify-end gap-2">
-            <Button type="button" variant="outline" disabled={transfer.isPending} onClick={onClose}>
-              取消
-            </Button>
-            <Button
-              disabled={target === null || target === currentOwner || transfer.isPending}
-              aria-busy={transfer.isPending}
-              data-agent-confirm={`将「${agentName}」的所有权转交给选定负责人，原负责人不会自动保留成员权限`}
-              onClick={() => {
-                if (!target) return;
-                transfer.mutate(
-                  { agentId, ownerBusinessId: target },
-                  {
-                    onSuccess: () => {
-                      toastSuccess('负责人已转交');
-                      onClose();
-                    },
-                    onError: toastError,
+    <FormDialog
+      size="md"
+      title={`转交「${agentName}」`}
+      description="新负责人必须是活跃账户并具备创建专家的权限；原负责人不会自动保留成员权限。"
+      isSubmitting={transfer.isPending}
+      onClose={onClose}
+      footer={(controls) => (
+        <div className="flex items-center justify-end gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            disabled={transfer.isPending}
+            onClick={controls.close}
+          >
+            取消
+          </Button>
+          <Button
+            disabled={target === null || target === currentOwner || transfer.isPending}
+            aria-busy={transfer.isPending}
+            data-agent-confirm={`将「${agentName}」的所有权转交给选定负责人，原负责人不会自动保留成员权限`}
+            onClick={() => {
+              if (!target) return;
+              transfer.mutate(
+                { agentId, ownerBusinessId: target },
+                {
+                  onSuccess: () => {
+                    toastSuccess('负责人已转交');
+                    controls.finish();
                   },
-                );
-              }}
-            >
-              {transfer.isPending ? '正在转交…' : '转交'}
-            </Button>
-          </div>
+                  onError: toastError,
+                },
+              );
+            }}
+          >
+            {transfer.isPending ? '正在转交…' : '转交'}
+          </Button>
         </div>
-      </DialogShell>
-    </Dialog>
+      )}
+    >
+      <div className="flex flex-col gap-1 text-sm">
+        <span className="text-muted-foreground">当前负责人</span>
+        <span className="font-mono text-xs">{currentOwner || '—'}</span>
+      </div>
+      <SearchInput
+        label="搜索新负责人"
+        placeholder="搜索业务 ID 或姓名…"
+        value={query}
+        onChange={setQuery}
+      />
+      {identities.isPending && settled.length > 0 ? <LoadingState rows={2} /> : null}
+      {identities.isError ? (
+        <ErrorState error={identities.error} onRetry={() => void identities.refetch()} />
+      ) : null}
+      {(identities.data?.items ?? []).length > 0 ? (
+        <RadioGroup aria-label="选择新负责人" value={target} onValueChange={setTarget} gap="none">
+          {(identities.data?.items ?? []).map((candidate) => (
+            <label
+              key={candidate.businessId}
+              htmlFor={`agent-transfer-target-${candidate.businessId}`}
+              className="flex cursor-pointer items-center gap-2 border-y py-2 text-sm"
+            >
+              <RadioGroupItem
+                id={`agent-transfer-target-${candidate.businessId}`}
+                value={candidate.businessId}
+              />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate">{candidate.name || candidate.businessId}</span>
+                <span className="block truncate font-mono text-xs text-muted-foreground">
+                  {candidate.businessId}
+                  {candidate.accountActive ? '' : ' · 离线'}
+                </span>
+              </span>
+            </label>
+          ))}
+        </RadioGroup>
+      ) : null}
+    </FormDialog>
   );
 }

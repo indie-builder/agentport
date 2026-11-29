@@ -8,13 +8,13 @@ import {
   useKnowledgeBaseSummary,
   useKnowledgeModelProfileSelections,
 } from '../../lib/queries.js';
+import { MappedStatusBadge } from '../list-scaffold.js';
 import { PageSection } from '../page.js';
 import { EmptyState, ErrorState, LoadingState } from '../states.js';
-import { StatusBadge } from '../status-badge.js';
 import { Button } from '../ui/button.js';
 import { DuplicateBaseDialog } from './knowledge-duplicate-dialog.js';
 import { ExpertUsage } from './knowledge-expert-usage.js';
-import { jobStatusLabel, jobStatusTone, jobTypeLabel } from './knowledge-shared.js';
+import { jobStatusMap, jobTypeLabel } from './knowledge-shared.js';
 
 function ConfigItem({
   label,
@@ -245,9 +245,7 @@ export function KnowledgeOverview({
             {lastJob ? (
               <div className="flex flex-wrap items-center gap-3">
                 <span className="text-sm text-fg">{jobTypeName(lastJob.type)}</span>
-                <StatusBadge tone={jobStatusTone[lastJob.status]}>
-                  {jobStatusLabel[lastJob.status]}
-                </StatusBadge>
+                <MappedStatusBadge value={lastJob.status} map={jobStatusMap} />
                 <span
                   className="text-xs tabular-nums text-muted-foreground"
                   title={formatDateTime(lastJob.updatedAt)}

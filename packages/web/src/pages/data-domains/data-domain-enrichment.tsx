@@ -11,23 +11,18 @@ import {
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useController } from 'react-hook-form';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
-import { DialogShell } from '../../components/dialog-shell.js';
-import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
+import { FormDialog, FormField, SelectInput } from '../../components/form-fields.js';
+import {
+  ListStateBoundary,
+  MappedStatusBadge,
+  type StatusMapEntry,
+  type StatusTone,
+} from '../../components/list-scaffold.js';
+import { EmptyState } from '../../components/states.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { Button } from '../../components/ui/button.js';
-import { Dialog } from '../../components/ui/dialog.js';
-import { Field, FieldDescription, FieldError, FieldLabel } from '../../components/ui/field.js';
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../../components/ui/select.js';
 import { Textarea } from '../../components/ui/textarea.js';
 import type { DataDomainEnrichmentProposal, DataDomainVersion } from '../../lib/api.js';
-import { guardedOpenChange, useDialogClose } from '../../lib/dialog-guard.js';
 import { useFormBlocker } from '../../lib/form.js';
 import { formatRelative, shortId } from '../../lib/format.js';
 import {
@@ -40,11 +35,10 @@ import { toastError, toastSuccess } from '../../lib/toast.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
 
 type ProposalStatus = DataDomainEnrichmentProposal['status'];
-type Tone = 'default' | 'success' | 'warn' | 'brand' | 'danger' | 'outline';
 
 const proposalStatusMeta: Record<
   ProposalStatus,
-  { label: string; tone: Tone; icon: typeof CircleCheck; spin?: boolean }
+  { label: string; tone: StatusTone; icon: typeof CircleCheck; spin?: boolean }
 > = {
   generating: { label: '生成中', tone: 'brand', icon: LoaderCircle, spin: true },
   ready: { label: '待审核', tone: 'default', icon: CircleCheck },
@@ -53,7 +47,7 @@ const proposalStatusMeta: Record<
   failed: { label: '失败', tone: 'danger', icon: CircleAlert },
 };
 
-const changeStatusMeta: Record<'added' | 'modified' | 'removed', { label: string; tone: Tone }> = {
+const changeStatusMap: Record<'added' | 'modified' | 'removed', StatusMapEntry> = {
   added: { label: '新增', tone: 'success' },
   modified: { label: '修改', tone: 'default' },
   removed: { label: '删除', tone: 'danger' },
@@ -68,11 +62,6 @@ function ProposalStatusBadge({ status }: { status: ProposalStatus }) {
       {meta.label}
     </StatusBadge>
   );
-}
-
-function ChangedFileStatusBadge({ status }: { status: 'added' | 'modified' | 'removed' }) {
-  const meta = changeStatusMeta[status];
-  return <StatusBadge tone={meta.tone}>{meta.label}</StatusBadge>;
 }
 
 export function DataDomainEnrichment({
@@ -90,7 +79,6 @@ export function DataDomainEnrichment({
   const [viewing, setViewing] = useState<string | null>(null);
   const viewTriggerRef = useRef<HTMLElement | null>(null);
   const detail = useDataDomainEnrichmentProposal(dataDomainId, viewing ?? '', viewing !== null);
-  const dialog = useDialogClose(() => setViewing(null), viewing !== null);
   const orderedVersions = useMemo(
     () =>
       [...readyVersions].sort(
@@ -99,10 +87,7 @@ export function DataDomainEnrichment({
     [readyVersions],
   );
   const form = useZodForm(dataDomainEnrichInputSchema, {
-    defaultValues: {
-      sourceVersionId: orderedVersions[0]?.id ?? '',
-      instruction: '',
-    },
+    defaultValues: { sourceVersionId: orderedVersions[0]?.id ?? '', instruction: '' },
   });
   const { control, register, handleSubmit, reset, watch, formState } = form;
   const { errors } = formState;
@@ -139,7 +124,7 @@ export function DataDomainEnrichment({
       { id: dataDomainId, proposalId: viewing, decision },
       {
         onSuccess: (result) => {
-          dialog.close();
+          setViewing(null);
           toastSuccess(
             decision === 'approve'
               ? result.version
@@ -148,62 +133,51 @@ export function DataDomainEnrichment({
               : '已拒绝',
           );
         },
-        onError: (error) => toastError(error),
+        onError: toastError,
       },
     );
   };
 
-  const detailStatus = detail.data?.status;
-  const showDecision = detailStatus === 'ready' && canBuild;
+  const versionOptions = orderedVersions.map((version) => ({
+    value: version.id,
+    label: `${shortId(version.id)} · ${formatRelative(version.createdAt)}`,
+  }));
+  const showDecision = detail.data?.status === 'ready' && canBuild;
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
       {canBuild ? (
         <form className="flex min-w-0 flex-col gap-4" onSubmit={submit}>
-          <Field data-disabled={pending} data-invalid={Boolean(errors.sourceVersionId)}>
-            <FieldLabel htmlFor="data-domain-enrich-source">源版本</FieldLabel>
-            <Select
-              value={sourceVersionId === '' ? null : sourceVersionId}
-              items={orderedVersions.map((version) => ({
-                value: version.id,
-                label: `${shortId(version.id)} · ${formatRelative(version.createdAt)}`,
-              }))}
+          <FormField
+            label="源版本"
+            htmlFor="data-domain-enrich-source"
+            disabled={pending}
+            description={noReadyVersions ? '需先有就绪版本才能生成提案。' : undefined}
+            error={errors.sourceVersionId?.message}
+            errorId="data-domain-enrich-source-error"
+          >
+            <SelectInput
+              id="data-domain-enrich-source"
+              value={sourceVersionId}
+              onValueChange={sourceVersionField.onChange}
+              options={versionOptions}
+              placeholder="选择就绪版本"
               disabled={pending || noReadyVersions}
-              onValueChange={(value) => {
-                if (value !== null) sourceVersionField.onChange(value);
-              }}
-            >
-              <SelectTrigger
-                id="data-domain-enrich-source"
-                ref={sourceVersionField.ref}
-                onBlur={sourceVersionField.onBlur}
-                className="w-full min-w-0"
-                aria-invalid={Boolean(errors.sourceVersionId)}
-                aria-describedby={
-                  errors.sourceVersionId ? 'data-domain-enrich-source-error' : undefined
-                }
-              >
-                <SelectValue placeholder="选择就绪版本" />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  {orderedVersions.map((version) => (
-                    <SelectItem key={version.id} value={version.id}>
-                      {shortId(version.id)} · {formatRelative(version.createdAt)}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-            {noReadyVersions ? (
-              <FieldDescription>需先有就绪版本才能生成提案。</FieldDescription>
-            ) : null}
-            <FieldError id="data-domain-enrich-source-error">
-              {errors.sourceVersionId?.message}
-            </FieldError>
-          </Field>
-          <Field data-disabled={pending} data-invalid={Boolean(errors.instruction)}>
-            <FieldLabel htmlFor="data-domain-enrich-instruction">生成指令</FieldLabel>
+              triggerRef={sourceVersionField.ref}
+              onBlur={sourceVersionField.onBlur}
+              aria-invalid={Boolean(errors.sourceVersionId)}
+              aria-describedby={
+                errors.sourceVersionId ? 'data-domain-enrich-source-error' : undefined
+              }
+            />
+          </FormField>
+          <FormField
+            label="生成指令"
+            htmlFor="data-domain-enrich-instruction"
+            disabled={pending}
+            error={errors.instruction?.message}
+            errorId="data-domain-enrich-instruction-error"
+          >
             <Textarea
               id="data-domain-enrich-instruction"
               rows={3}
@@ -216,10 +190,7 @@ export function DataDomainEnrichment({
               }
               {...register('instruction')}
             />
-            <FieldError id="data-domain-enrich-instruction-error">
-              {errors.instruction?.message}
-            </FieldError>
-          </Field>
+          </FormField>
           <div className="flex items-center gap-2">
             <Button
               type="submit"
@@ -233,22 +204,20 @@ export function DataDomainEnrichment({
         </form>
       ) : null}
 
-      {proposals.isPending ? <LoadingState rows={3} /> : null}
-      {proposals.isError ? (
-        <ErrorState error={proposals.error} onRetry={() => void proposals.refetch()} />
-      ) : null}
-      {proposals.data?.length === 0 ? (
-        <EmptyState
-          variant="stage"
-          scale="section"
-          icon={<Sparkles aria-hidden="true" />}
-          title="还没有语义补全提案"
-          description="选择就绪版本并输入生成指令后，系统会生成可审核的语义变更提案。"
-        />
-      ) : null}
-      {proposals.data && proposals.data.length > 0 ? (
+      <ListStateBoundary
+        isLoading={proposals.isPending}
+        error={proposals.error}
+        onRetry={() => void proposals.refetch()}
+        loadingRows={3}
+        isEmpty={(proposals.data?.length ?? 0) === 0}
+        empty={{
+          icon: <Sparkles aria-hidden="true" />,
+          title: '还没有语义补全提案',
+          description: '选择就绪版本并输入生成指令后，系统会生成可审核的语义变更提案。',
+        }}
+      >
         <ul aria-label="语义补全提案" className="border-t">
-          {proposals.data.map((proposal) => (
+          {(proposals.data ?? []).map((proposal) => (
             <li
               key={proposal.id}
               className="flex flex-wrap items-start gap-x-4 gap-y-2 border-b py-2.5 last:border-b-0"
@@ -283,49 +252,47 @@ export function DataDomainEnrichment({
             </li>
           ))}
         </ul>
-      ) : null}
+      </ListStateBoundary>
 
       {viewing ? (
-        <Dialog
-          open={dialog.open}
-          onOpenChange={guardedOpenChange(decide.isPending, dialog.close)}
-          onOpenChangeComplete={dialog.onOpenChangeComplete}
+        <FormDialog
+          open
+          onClose={() => setViewing(null)}
+          title={`提案差异 · ${shortId(viewing)}`}
+          isSubmitting={decide.isPending}
+          finalFocus={() => (viewTriggerRef.current?.isConnected ? viewTriggerRef.current : null)}
+          className="max-w-3xl sm:max-w-3xl"
+          footer={
+            showDecision ? (
+              <div className="flex justify-end gap-2">
+                <Button
+                  variant="outline"
+                  disabled={decide.isPending}
+                  aria-busy={decide.isPending && decide.variables?.decision === 'reject'}
+                  onClick={() => decideProposal('reject')}
+                >
+                  {decide.isPending && decide.variables?.decision === 'reject' ? '处理中…' : '拒绝'}
+                </Button>
+                <Button
+                  disabled={decide.isPending}
+                  aria-busy={decide.isPending && decide.variables?.decision === 'approve'}
+                  onClick={() => decideProposal('approve')}
+                >
+                  {decide.isPending && decide.variables?.decision === 'approve'
+                    ? '处理中…'
+                    : '批准'}
+                </Button>
+              </div>
+            ) : null
+          }
         >
-          <DialogShell
-            title={`提案差异 · ${shortId(viewing)}`}
-            closeDisabled={decide.isPending}
-            finalFocus={() => (viewTriggerRef.current?.isConnected ? viewTriggerRef.current : null)}
-            className="max-w-3xl sm:max-w-3xl"
-            footer={
-              showDecision ? (
-                <div className="flex justify-end gap-2">
-                  <Button
-                    variant="outline"
-                    disabled={decide.isPending}
-                    aria-busy={decide.isPending && decide.variables?.decision === 'reject'}
-                    onClick={() => decideProposal('reject')}
-                  >
-                    {decide.isPending && decide.variables?.decision === 'reject'
-                      ? '处理中…'
-                      : '拒绝'}
-                  </Button>
-                  <Button
-                    disabled={decide.isPending}
-                    aria-busy={decide.isPending && decide.variables?.decision === 'approve'}
-                    onClick={() => decideProposal('approve')}
-                  >
-                    {decide.isPending && decide.variables?.decision === 'approve'
-                      ? '处理中…'
-                      : '批准'}
-                  </Button>
-                </div>
-              ) : undefined
-            }
+          <ListStateBoundary
+            isLoading={detail.isPending}
+            error={detail.error}
+            onRetry={() => void detail.refetch()}
+            loadingRows={3}
+            isEmpty={!detail.data}
           >
-            {detail.isPending ? <LoadingState rows={3} /> : null}
-            {detail.isError ? (
-              <ErrorState error={detail.error} onRetry={() => void detail.refetch()} />
-            ) : null}
             {detail.data ? (
               <div className="flex min-w-0 flex-col gap-4">
                 <div className="flex flex-col gap-1 text-xs text-muted-foreground">
@@ -350,7 +317,7 @@ export function DataDomainEnrichment({
                             <code className="min-w-0 break-all font-mono text-xs text-fg">
                               {change.path}
                             </code>
-                            <ChangedFileStatusBadge status={change.status} />
+                            <MappedStatusBadge value={change.status} map={changeStatusMap} />
                           </div>
                           {change.status !== 'removed' && content !== undefined ? (
                             <pre className="max-h-72 max-w-full overflow-y-auto overscroll-contain rounded-lg bg-chip p-3 font-mono text-xs leading-5 break-words whitespace-pre-wrap text-fg">
@@ -364,8 +331,8 @@ export function DataDomainEnrichment({
                 )}
               </div>
             ) : null}
-          </DialogShell>
-        </Dialog>
+          </ListStateBoundary>
+        </FormDialog>
       ) : null}
 
       <ConfirmDialog

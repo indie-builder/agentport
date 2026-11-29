@@ -12,8 +12,7 @@ import { Page } from '../../components/page.js';
 import { ErrorState } from '../../components/states.js';
 import { Button } from '../../components/ui/button.js';
 import { type ApprovalRequest, api } from '../../lib/api.js';
-import type { ChatItem } from '../../lib/chat-state.js';
-import { type ChatPhase, isActivePhase, type RunMetrics } from '../../lib/chat-store.js';
+import { isActivePhase, type RunMetrics, useChatStore } from '../../lib/chat-store.js';
 import {
   type useConversation,
   useConversationOutputs,
@@ -21,11 +20,6 @@ import {
 } from '../../lib/queries.js';
 import { toast } from '../../lib/toast.js';
 import type { useChatStream } from '../../lib/use-chat-stream.js';
-import type {
-  OpenUiApprovalInput,
-  OpenUiStateSaveInput,
-  OpenUiToolCallInput,
-} from '../../openui/renderer.js';
 import { WelcomeState, welcomeSuggestionsFor } from './welcome-state.js';
 
 export function ChatColumn({
@@ -40,10 +34,6 @@ export function ChatColumn({
   runApprovals,
   onRetryStream,
   reconcileRun,
-  items,
-  phase,
-  lastRun,
-  lastRunId,
   approving,
   denying,
   cancelling,
@@ -55,7 +45,6 @@ export function ChatColumn({
   onApprove,
   onDeny,
   onCancel,
-  onPickSuggestion,
   onBranchMessage,
   onSelectOutput,
   branchingMessageId,
@@ -79,10 +68,6 @@ export function ChatColumn({
   runApprovals: ReturnType<typeof useRunApprovals>;
   onRetryStream: () => void;
   reconcileRun: ReturnType<typeof useChatStream>['reconcileRun'];
-  items: ChatItem[];
-  phase: ChatPhase;
-  lastRun: RunMetrics | null;
-  lastRunId: string | null;
   approving: string | null;
   denying: string | null;
   cancelling: boolean;
@@ -94,7 +79,6 @@ export function ChatColumn({
   onApprove: (item: ApprovalRequest) => void;
   onDeny: (item: ApprovalRequest) => void;
   onCancel: () => void;
-  onPickSuggestion: (text: string) => void;
   onBranchMessage: (conversationId: string, messageId: string) => void;
   onSelectOutput: (selection: OutputSelection) => void;
   branchingMessageId: string | null;
@@ -107,6 +91,12 @@ export function ChatColumn({
   send: ReturnType<typeof useChatStream>['send'];
   composerRef: RefObject<HTMLTextAreaElement | null>;
 }) {
+  const items = useChatStore((state) => state.items);
+  const phase = useChatStore((state) => state.phase);
+  const lastRun = useChatStore((state) => state.lastRun);
+  const lastRunId = useChatStore((state) => state.lastRunId);
+  const setInput = useChatStore((state) => state.setInput);
+
   const sendRef = useRef(send);
   sendRef.current = send;
   const phaseKindRef = useRef(phase.kind);
@@ -118,47 +108,36 @@ export function ChatColumn({
     }
     void sendRef.current(action.message, action);
   }, []);
-  const openUiToolCall = useCallback(
-    (input: OpenUiToolCallInput) =>
-      api.callOpenUiTool(input.conversationId, input.toolName, {
-        args: input.args,
-        messageId: input.messageId,
-        blockKey: input.blockKey,
-      }),
-    [],
-  );
-  const openUiSaveState = useCallback(
-    (input: OpenUiStateSaveInput) =>
-      api.saveOpenUiState(input.conversationId, input.messageId, {
-        blockKey: input.blockKey,
-        state: input.state,
-      }),
-    [],
-  );
-  const openUiApprove = useCallback(
-    (input: OpenUiApprovalInput) => api.approveOpenUiTool(input.conversationId, input.approvalId),
-    [],
-  );
-  const openUiSnapshot = useMemo(
+
+  const resolvedSnapshot = useMemo(
     () => ({
       ...(conversationId === null ? {} : { conversationId }),
-      onToolCall: openUiToolCall,
-      onSaveState: openUiSaveState,
-      onApprove: openUiApprove,
+      onToolCall: (input: {
+        conversationId: string;
+        toolName: string;
+        args: Record<string, unknown>;
+        messageId: string;
+        blockKey: string;
+      }) =>
+        api.callOpenUiTool(input.conversationId, input.toolName, {
+          args: input.args,
+          messageId: input.messageId,
+          blockKey: input.blockKey,
+        }),
+      onSaveState: (input: {
+        conversationId: string;
+        messageId: string;
+        blockKey: string;
+        state: Record<string, unknown>;
+      }) =>
+        api.saveOpenUiState(input.conversationId, input.messageId, {
+          blockKey: input.blockKey,
+          state: input.state,
+        }),
+      onApprove: (input: { conversationId: string; approvalId: string }) =>
+        api.approveOpenUiTool(input.conversationId, input.approvalId),
     }),
-    [conversationId, openUiToolCall, openUiSaveState, openUiApprove],
-  );
-  const composer = (
-    <Composer
-      agent={agent}
-      enabled={agentId === null || agent !== null}
-      send={send}
-      textareaRef={composerRef}
-      welcome={showWelcome}
-      historyReady={historyReady}
-      cancelling={cancelling}
-      onCancel={onCancel}
-    />
+    [conversationId],
   );
 
   const pendingApprovals = useMemo(
@@ -169,10 +148,6 @@ export function ChatColumn({
     () => ({ pending: approving, denying, onApprove, onDeny }),
     [approving, denying, onApprove, onDeny],
   );
-  const runFooter =
-    phase.kind !== 'idle' ? (
-      <RunFooter phase={phase} items={items} onRetry={onRetryStream} />
-    ) : null;
   const historyMetrics = useMemo(() => {
     const map = new Map<string, RunMetrics>();
     for (const run of detail.data?.runMetrics ?? []) {
@@ -190,28 +165,24 @@ export function ChatColumn({
     }
     return map;
   }, [detail.data]);
+
   const outputs = useConversationOutputs(conversationId);
-  const outputsByRun = useMemo(() => {
-    const map = new Map<string, OutputFile[]>();
+  const { outputsByRun, outputsByAnchor } = useMemo(() => {
+    const byRun = new Map<string, OutputFile[]>();
+    const byAnchor = new Map<string, OutputFile[]>();
     for (const file of outputs.data?.items ?? []) {
-      const files = map.get(file.runId);
-      if (files) files.push(file);
-      else map.set(file.runId, [file]);
-    }
-    for (const files of map.values()) files.sort((a, b) => a.path.localeCompare(b.path));
-    return map;
-  }, [outputs.data]);
-  const outputsByAnchor = useMemo(() => {
-    const map = new Map<string, OutputFile[]>();
-    for (const file of outputs.data?.items ?? []) {
+      const runList = byRun.get(file.runId);
+      if (runList) runList.push(file);
+      else byRun.set(file.runId, [file]);
       for (const anchor of new Set([file.userMessageId, file.afterMessageId])) {
-        const files = map.get(anchor);
-        if (files) files.push(file);
-        else map.set(anchor, [file]);
+        const anchorList = byAnchor.get(anchor);
+        if (anchorList) anchorList.push(file);
+        else byAnchor.set(anchor, [file]);
       }
     }
-    for (const files of map.values()) files.sort((a, b) => a.path.localeCompare(b.path));
-    return map;
+    for (const files of byRun.values()) files.sort((a, b) => a.path.localeCompare(b.path));
+    for (const files of byAnchor.values()) files.sort((a, b) => a.path.localeCompare(b.path));
+    return { outputsByRun: byRun, outputsByAnchor: byAnchor };
   }, [outputs.data]);
 
   return (
@@ -233,7 +204,11 @@ export function ChatColumn({
           liveRunId={liveRunId}
           lastRun={lastRun}
           historyMetrics={historyMetrics}
-          runFooter={runFooter}
+          runFooter={
+            phase.kind !== 'idle' ? (
+              <RunFooter phase={phase} items={items} onRetry={onRetryStream} />
+            ) : null
+          }
           currentRunId={isActivePhase(phase) ? phase.runId : lastRunId}
           runOutputs={{
             byRun: outputsByRun,
@@ -253,7 +228,7 @@ export function ChatColumn({
           openUi={agent?.uiFormat === 'openui'}
           streaming={phase.kind !== 'idle'}
           onAction={openUiAction}
-          openUiSnapshot={openUiSnapshot}
+          openUiSnapshot={resolvedSnapshot}
           welcome={
             showWelcome && (agentId === null || agent !== null) ? (
               <WelcomeState agent={agent} />
@@ -293,7 +268,10 @@ export function ChatColumn({
                 variant="outline"
                 size="sm"
                 type="button"
-                onClick={() => onPickSuggestion(prompt)}
+                onClick={() => {
+                  setInput(prompt);
+                  composerRef.current?.focus();
+                }}
               >
                 <Icon data-icon="inline-start" />
                 {label}
@@ -301,7 +279,16 @@ export function ChatColumn({
             ))}
           </div>
         ) : null}
-        {composer}
+        <Composer
+          agent={agent}
+          enabled={agentId === null || agent !== null}
+          send={send}
+          textareaRef={composerRef}
+          welcome={showWelcome}
+          historyReady={historyReady}
+          cancelling={cancelling}
+          onCancel={onCancel}
+        />
       </div>
     </Page>
   );

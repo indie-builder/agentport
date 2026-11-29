@@ -7,30 +7,26 @@ import {
 import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import { Plus } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
-import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { CursorListFooter } from '../../components/cursor-list-footer.js';
 import { type DataColumn, DataTable } from '../../components/data-table.js';
-import { DialogShell } from '../../components/dialog-shell.js';
+import { FormDialog, FormField } from '../../components/form-fields.js';
+import { ListStateBoundary } from '../../components/list-scaffold.js';
 import { Page, PageBody, PageHeader, PageToolbar, PageTopbar } from '../../components/page.js';
 import { RecordRows } from '../../components/record-rows.js';
-import { RequiredMark } from '../../components/required-mark.js';
 import { SearchInput } from '../../components/search-input.js';
-import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
 import { Badge } from '../../components/ui/badge.js';
 import { Button } from '../../components/ui/button.js';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card.js';
-import { Dialog } from '../../components/ui/dialog.js';
-import { Field, FieldError, FieldGroup, FieldLabel } from '../../components/ui/field.js';
+import { FieldGroup } from '../../components/ui/field.js';
 import { Input } from '../../components/ui/input.js';
 import { Textarea } from '../../components/ui/textarea.js';
 import { ViewToggle } from '../../components/view-toggle.js';
 import { can } from '../../lib/access.js';
-import { guardedOpenChange, useDialogClose } from '../../lib/dialog-guard.js';
-import { useFormBlocker } from '../../lib/form.js';
 import { formatRelative, shortId } from '../../lib/format.js';
 import { meQuery, useCreateRuntimeEnvironment, useRuntimeEnvironments } from '../../lib/queries.js';
+import { col } from '../../lib/table-columns.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
 
@@ -75,41 +71,26 @@ export function RuntimeEnvironmentsPage() {
           </div>
         ),
       },
-      {
-        id: 'onlineVersion',
-        header: '线上版本',
+      col.mono('onlineVersion', '线上版本', (e) => e.onlineVersionId, {
+        fallback: '未发布',
+        format: shortId,
         width: 'minmax(140px,1fr)',
-        sortValue: (environment) => environment.onlineVersionId,
-        cell: (environment) =>
-          environment.onlineVersionId ? (
-            <code className="font-mono text-xs text-muted-foreground">
-              {shortId(environment.onlineVersionId)}
-            </code>
-          ) : (
-            <span className="text-muted-foreground">未发布</span>
-          ),
-      },
-      {
-        id: 'updatedAt',
-        header: '更新时间',
+      }),
+      col.date('updatedAt', '更新时间', (e) => e.updatedAt, {
+        mode: 'relative',
         width: 'minmax(120px,1fr)',
-        sortValue: (environment) => Date.parse(environment.updatedAt),
-        cell: (environment) => (
-          <span className="text-muted-foreground">{formatRelative(environment.updatedAt)}</span>
-        ),
-      },
+      }),
     ],
     [location.href],
   );
 
   const me = useQuery(meQuery);
   const canCreate = can(me.data, 'runtime_environments.create');
-  const openCreate = (): void => setCreating(true);
   const view = search.view ?? 'cards';
-  const setView = (next: 'table' | 'cards'): void => {
+  const clearSearch = (): void => {
     void navigate({
       to: '/runtime-environments',
-      search: (current) => ({ ...current, view: next }),
+      search: (current) => ({ ...current, q: undefined }),
       replace: true,
     });
   };
@@ -121,7 +102,7 @@ export function RuntimeEnvironmentsPage() {
           title="运行环境"
           actions={
             canCreate && !(environments.data && environments.data.length === 0) ? (
-              <Button ref={createTriggerRef} onClick={openCreate}>
+              <Button ref={createTriggerRef} onClick={() => setCreating(true)}>
                 <Plus data-icon="inline-start" /> 新建环境
               </Button>
             ) : null
@@ -151,146 +132,112 @@ export function RuntimeEnvironmentsPage() {
                     ? `共 ${shown.length} 个运行环境`
                     : `已加载 ${shown.length} 个运行环境`}
             </span>
-            <ViewToggle value={view} onChange={setView} />
+            <ViewToggle
+              value={view}
+              onChange={(next) =>
+                void navigate({
+                  to: '/runtime-environments',
+                  search: (current) => ({ ...current, view: next }),
+                  replace: true,
+                })
+              }
+            />
           </div>
         </PageToolbar>
       </PageTopbar>
 
       <PageBody>
-        {environments.isPending ? (
-          <LoadingState rows={4} layout={view === 'cards' ? 'cards' : 'rows'} />
-        ) : null}
-        {environments.isError ? (
-          <ErrorState error={environments.error} onRetry={() => void environments.refetch()} />
-        ) : null}
-
-        {fullyLoaded && environments.data && environments.data.length === 0 ? (
-          <EmptyState
-            variant="stage"
-            scale="page"
-            specimen="environments"
-            title="定义沙盒运行环境"
-            description={
-              canCreate
-                ? '自定义依赖与系统工具，为专家代码执行提供隔离镜像。'
-                : '当前账户没有创建运行环境的权限。'
-            }
-            action={
-              canCreate ? (
-                <Button ref={createTriggerRef} onClick={openCreate}>
-                  <Plus data-icon="inline-start" aria-hidden="true" /> 新建环境
-                </Button>
-              ) : undefined
-            }
-          />
-        ) : null}
-
-        {query.trim().length > 0 &&
-        environments.data &&
-        environments.data.length > 0 &&
-        shown.length === 0 ? (
-          <EmptyState
-            variant="filter"
-            scale="section"
-            title="没有匹配的运行环境"
-            activeFilters={[
-              {
-                key: 'q',
-                label: '关键词',
-                value: query.trim(),
-                onRemove: () => {
-                  void navigate({
-                    to: '/runtime-environments',
-                    search: (current) => ({ ...current, q: undefined }),
-                    replace: true,
-                  });
-                },
-              },
-            ]}
-            action={
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  void navigate({
-                    to: '/runtime-environments',
-                    search: (current) => ({ ...current, q: undefined }),
-                    replace: true,
-                  });
-                }}
-              >
-                清除全部筛选
+        <ListStateBoundary
+          isLoading={environments.isPending}
+          error={environments.error}
+          onRetry={() => void environments.refetch()}
+          loadingRows={4}
+          loadingLayout={view === 'cards' ? 'cards' : 'rows'}
+          isEmpty={fullyLoaded && shown.length === 0}
+          isFiltered={(environments.data?.length ?? 0) > 0}
+          activeFilters={
+            query.trim()
+              ? [{ key: 'q', label: '关键词', value: query.trim(), onRemove: clearSearch }]
+              : undefined
+          }
+          onClearFilters={clearSearch}
+          filteredEmpty={{ title: '没有匹配的运行环境' }}
+          empty={{
+            scale: 'page',
+            specimen: 'environments',
+            title: '定义沙盒运行环境',
+            description: canCreate
+              ? '自定义依赖与系统工具，为专家代码执行提供隔离镜像。'
+              : '当前账户没有创建运行环境的权限。',
+            action: canCreate ? (
+              <Button ref={createTriggerRef} onClick={() => setCreating(true)}>
+                <Plus data-icon="inline-start" aria-hidden="true" /> 新建环境
               </Button>
-            }
-          />
-        ) : null}
-
-        {shown.length > 0 && view === 'table' ? (
-          <DataTable
-            rows={shown}
-            columns={columns}
-            rowKey={(environment) => environment.id}
-            rowLabel={(environment) => environment.name}
-            label="运行环境列表"
-            storageKey="pace.runtime-environments.columns"
-            hideRowCount
-            onRowClick={(environment) => {
-              void navigate({
-                to: '/runtime-environments/$environmentId',
-                params: { environmentId: environment.id },
-                search: { backTo: location.href },
-              });
-            }}
-          />
-        ) : null}
-
-        {shown.length > 0 && view === 'cards' ? (
-          <ul
-            aria-label="运行环境列表"
-            className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 pt-2"
-          >
-            {shown.map((environment) => (
-              <li key={environment.id} className="min-w-0">
-                <Card size="sm" className="h-full">
-                  <CardHeader>
-                    <CardTitle className="flex min-w-0 items-center gap-2">
-                      <Link
-                        to="/runtime-environments/$environmentId"
-                        params={{ environmentId: environment.id }}
-                        search={{ backTo: location.href }}
-                        className="min-w-0 truncate font-medium text-fg hover:underline"
-                        title={environment.name}
-                      >
-                        {environment.name}
-                      </Link>
-                      {environment.isDefault &&
-                      environment.name !== DEFAULT_RUNTIME_ENVIRONMENT_NAME ? (
-                        <Badge variant="secondary">默认</Badge>
-                      ) : null}
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent className="flex flex-1 flex-col gap-2">
-                    <RecordRows
-                      rows={[
-                        {
-                          label: '线上版本',
-                          value: environment.onlineVersionId
-                            ? shortId(environment.onlineVersionId)
-                            : '未发布',
-                          mono: Boolean(environment.onlineVersionId),
-                        },
-                        {
-                          label: '更新时间',
-                          value: formatRelative(environment.updatedAt),
-                        },
-                      ]}
-                    />
-                  </CardContent>
-                </Card>
-              </li>
-            ))}
-          </ul>
-        ) : null}
+            ) : undefined,
+          }}
+        >
+          {view === 'table' ? (
+            <DataTable
+              rows={shown}
+              columns={columns}
+              rowKey={(environment) => environment.id}
+              rowLabel={(environment) => environment.name}
+              label="运行环境列表"
+              storageKey="pace.runtime-environments.columns"
+              hideRowCount
+              onRowClick={(environment) => {
+                void navigate({
+                  to: '/runtime-environments/$environmentId',
+                  params: { environmentId: environment.id },
+                  search: { backTo: location.href },
+                });
+              }}
+            />
+          ) : (
+            <ul
+              aria-label="运行环境列表"
+              className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 pt-2"
+            >
+              {shown.map((environment) => (
+                <li key={environment.id} className="min-w-0">
+                  <Card size="sm" className="h-full">
+                    <CardHeader>
+                      <CardTitle className="flex min-w-0 items-center gap-2">
+                        <Link
+                          to="/runtime-environments/$environmentId"
+                          params={{ environmentId: environment.id }}
+                          search={{ backTo: location.href }}
+                          className="min-w-0 truncate font-medium text-fg hover:underline"
+                          title={environment.name}
+                        >
+                          {environment.name}
+                        </Link>
+                        {environment.isDefault &&
+                        environment.name !== DEFAULT_RUNTIME_ENVIRONMENT_NAME ? (
+                          <Badge variant="secondary">默认</Badge>
+                        ) : null}
+                      </CardTitle>
+                    </CardHeader>
+                    <CardContent className="flex flex-1 flex-col gap-2">
+                      <RecordRows
+                        rows={[
+                          {
+                            label: '线上版本',
+                            value: environment.onlineVersionId
+                              ? shortId(environment.onlineVersionId)
+                              : '未发布',
+                            mono: Boolean(environment.onlineVersionId),
+                          },
+                          { label: '更新时间', value: formatRelative(environment.updatedAt) },
+                        ]}
+                      />
+                    </CardContent>
+                  </Card>
+                </li>
+              ))}
+            </ul>
+          )}
+        </ListStateBoundary>
 
         <CursorListFooter query={environments} errorTitle="列表没有加载完" />
       </PageBody>
@@ -322,7 +269,7 @@ const environmentFormSchema = z.object({
 });
 
 function CreateEnvironmentDialog({
-  onClose: onClosed,
+  onClose,
   onCreated,
   getReturnFocus,
 }: {
@@ -330,118 +277,69 @@ function CreateEnvironmentDialog({
   onCreated: (environment: RuntimeEnvironment) => void;
   getReturnFocus: () => HTMLElement | null;
 }) {
-  const dialog = useDialogClose(onClosed);
-  const onClose = dialog.close;
   const create = useCreateRuntimeEnvironment();
   const pending = create.isPending;
-  const { register, handleSubmit, watch, formState } = useZodForm(environmentFormSchema, {
+  const { register, handleSubmit, reset, watch, formState } = useZodForm(environmentFormSchema, {
     defaultValues: { name: '', dockerfile: DEFAULT_RUNTIME_DOCKERFILE },
   });
   const { errors, isDirty } = formState;
-  const [confirmDiscard, setConfirmDiscard] = useState(false);
-  const [created, setCreated] = useState(false);
-  const dirty = !created && isDirty;
-  const blocker = useFormBlocker(dirty, !created && pending, { ignoreSamePath: true });
-  const blockerRef = useRef(blocker);
-  useEffect(() => {
-    blockerRef.current = blocker;
-  }, [blocker]);
-  const finish = (): void => {
-    blockerRef.current.reset?.();
-    onClose();
-  };
-  const close = (): void => {
-    if (pending) return;
-    if (dirty) setConfirmDiscard(true);
-    else finish();
-  };
 
   const submit = handleSubmit(async (values) => {
     const input: RuntimeEnvironmentInput = { name: values.name, dockerfile: values.dockerfile };
     try {
       const environment = await create.mutateAsync(input);
-      setCreated(true);
-      blockerRef.current.reset?.();
+      reset(values);
       toastSuccess(`已创建「${environment.name}」`);
-      dialog.finish(() => onCreated(environment));
+      onCreated(environment);
     } catch (error) {
       toastError(error);
     }
   });
 
   return (
-    <Dialog
-      open={dialog.open}
-      onOpenChangeComplete={dialog.onOpenChangeComplete}
-      onOpenChange={guardedOpenChange(pending, close)}
+    <FormDialog
+      open
+      onClose={onClose}
+      title="新建运行环境"
+      finalFocus={getReturnFocus}
+      isDirty={isDirty}
+      isSubmitting={pending}
+      submitLabel="创建"
+      submittingLabel="创建中…"
+      submitDisabled={!watch('name').trim()}
+      onSubmit={submit}
+      confirmDiscard={{ closeDraft: '填写的内容会丢失。', draft: '填写的内容会丢失。' }}
     >
-      <DialogShell title="新建运行环境" finalFocus={getReturnFocus} closeDisabled={pending}>
-        <form
-          className="flex flex-col gap-5"
-          onSubmit={(event) => {
-            event.preventDefault();
-            void submit();
-          }}
+      <FieldGroup>
+        <FormField
+          label="名称"
+          htmlFor="runtime-environment-name"
+          required
+          disabled={pending}
+          error={errors.name?.message}
+          errorId="runtime-environment-name-error"
         >
-          <FieldGroup>
-            <Field data-invalid={Boolean(errors.name)}>
-              <FieldLabel htmlFor="runtime-environment-name">
-                名称
-                <RequiredMark />
-              </FieldLabel>
-              <Input
-                id="runtime-environment-name"
-                {...register('name')}
-                maxLength={64}
-                autoComplete="off"
-                disabled={pending}
-                aria-required="true"
-                aria-invalid={Boolean(errors.name)}
-              />
-              <FieldError id="runtime-environment-name-error">{errors.name?.message}</FieldError>
-            </Field>
-            <Field>
-              <FieldLabel htmlFor="runtime-environment-dockerfile">Dockerfile</FieldLabel>
-              <Textarea
-                id="runtime-environment-dockerfile"
-                {...register('dockerfile')}
-                rows={14}
-                spellCheck={false}
-                disabled={pending}
-                className="font-mono text-xs leading-5"
-              />
-            </Field>
-          </FieldGroup>
-          <div className="flex justify-end gap-2">
-            <Button type="button" variant="outline" disabled={pending} onClick={close}>
-              取消
-            </Button>
-            <Button type="submit" disabled={pending || !watch('name').trim()}>
-              {pending ? '创建中…' : '创建'}
-            </Button>
-          </div>
-        </form>
-        <ConfirmDialog
-          open={confirmDiscard}
-          onClose={() => setConfirmDiscard(false)}
-          title="放弃未保存的更改？"
-          description="关闭后填写的内容会丢失。"
-          confirmLabel="放弃并关闭"
-          confirmDisabled={pending}
-          onConfirm={async () => {
-            if (!pending) finish();
-          }}
-        />
-        <ConfirmDialog
-          open={blocker.status === 'blocked'}
-          onClose={() => blocker.reset?.()}
-          title="放弃未保存的更改？"
-          description={pending ? '正在创建，请等待请求完成。' : '离开后填写的内容会丢失。'}
-          confirmLabel="放弃并离开"
-          confirmDisabled={pending}
-          onConfirm={async () => blocker.proceed()}
-        />
-      </DialogShell>
-    </Dialog>
+          <Input
+            id="runtime-environment-name"
+            {...register('name')}
+            maxLength={64}
+            autoComplete="off"
+            disabled={pending}
+            aria-required="true"
+            aria-invalid={Boolean(errors.name)}
+          />
+        </FormField>
+        <FormField label="Dockerfile" htmlFor="runtime-environment-dockerfile" disabled={pending}>
+          <Textarea
+            id="runtime-environment-dockerfile"
+            {...register('dockerfile')}
+            rows={14}
+            spellCheck={false}
+            disabled={pending}
+            className="font-mono text-xs leading-5"
+          />
+        </FormField>
+      </FieldGroup>
+    </FormDialog>
   );
 }

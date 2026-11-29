@@ -2,8 +2,9 @@ import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-route
 import { ChevronDown, Download, Play } from 'lucide-react';
 import { useState } from 'react';
 import { CodeBlock } from '../../components/code-block.js';
+import { ListStateBoundary } from '../../components/list-scaffold.js';
 import { PageNote } from '../../components/page.js';
-import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
+import { ErrorState, LoadingState } from '../../components/states.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { Button } from '../../components/ui/button.js';
 import {
@@ -112,8 +113,7 @@ export function EvalRunResults({
   const location = useLocation();
   const search = useSearch({ from: '/_shell/eval' });
   const navigate = useNavigate();
-  const [exporting, setExporting] = useState(false);
-  const [exportingCsv, setExportingCsv] = useState(false);
+  const [exportFormat, setExportFormat] = useState<'json' | 'csv' | null>(null);
   const onlyFailed = search.failedOnly === '1';
 
   if (detail.isPending) return <LoadingState rows={2} />;
@@ -151,35 +151,27 @@ export function EvalRunResults({
     });
   };
 
-  const download = async (): Promise<void> => {
-    setExporting(true);
+  const exportAs = async (format: 'json' | 'csv'): Promise<void> => {
+    setExportFormat(format);
     try {
-      const data = await api.exportEvalRun(id);
-      downloadJson(data, 'eval-result.json');
+      if (format === 'json') {
+        downloadJson(await api.exportEvalRun(id), 'eval-result.json');
+      } else {
+        const rows = visibleResults.map((result) => [
+          result.name,
+          result.passed ? '通过' : '未通过',
+          result.prompt,
+          result.expectation || '',
+          result.output || '',
+          result.runId ?? '',
+        ]);
+        const csv = toCsv(['用例名', '结果', 'Prompt', '期望', '输出', '运行ID'], rows);
+        downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `eval-result-${id}.csv`);
+      }
     } catch (error) {
       toastError(error);
     } finally {
-      setExporting(false);
-    }
-  };
-
-  const exportCsv = () => {
-    setExportingCsv(true);
-    try {
-      const rows = visibleResults.map((result) => [
-        result.name,
-        result.passed ? '通过' : '未通过',
-        result.prompt,
-        result.expectation || '',
-        result.output || '',
-        result.runId ?? '',
-      ]);
-      const csv = toCsv(['用例名', '结果', 'Prompt', '期望', '输出', '运行ID'], rows);
-      downloadBlob(new Blob([csv], { type: 'text/csv;charset=utf-8' }), `eval-result-${id}.csv`);
-    } catch (error) {
-      toastError(error);
-    } finally {
-      setExportingCsv(false);
+      setExportFormat(null);
     }
   };
 
@@ -210,24 +202,24 @@ export function EvalRunResults({
             <Button
               variant="outline"
               size="sm"
-              disabled={exportingCsv || results.length === 0}
-              aria-busy={exportingCsv}
-              onClick={exportCsv}
+              disabled={exportFormat === 'csv'}
+              aria-busy={exportFormat === 'csv'}
+              onClick={() => void exportAs('csv')}
             >
               <Download data-icon="inline-start" aria-hidden="true" />
-              {exportingCsv ? '导出中…' : '导出 CSV'}
+              {exportFormat === 'csv' ? '导出中…' : '导出 CSV'}
             </Button>
           ) : null}
           <Button
             variant="outline"
             size="sm"
-            disabled={running || exporting}
-            aria-busy={exporting}
+            disabled={running || exportFormat === 'json'}
+            aria-busy={exportFormat === 'json'}
             title={running ? '运行结束后可导出' : undefined}
-            onClick={() => void download()}
+            onClick={() => void exportAs('json')}
           >
             <Download data-icon="inline-start" aria-hidden="true" />
-            {exporting ? '导出中…' : '导出结果'}
+            {exportFormat === 'json' ? '导出中…' : '导出结果'}
           </Button>
         </div>
       </div>
@@ -280,42 +272,41 @@ export function EvalRunResults({
           }
         />
       ) : null}
-      {results.length === 0 ? (
-        evalRun.status !== 'failed' ? (
-          <EmptyState
-            variant="idle"
-            scale="inline"
-            icon={<Play aria-hidden="true" />}
-            title={
-              running
-                ? '正在逐个执行用例…'
-                : evalRun.status === 'cancelled'
-                  ? '后续用例已停止，没有结果记录'
-                  : '评估已完成，没有结果记录'
-            }
-          />
-        ) : null
-      ) : onlyFailed && visibleResults.length === 0 ? (
-        <EmptyState
-          variant="clear"
-          scale="inline"
-          title="本次评估全部用例均已通过"
-          action={
-            <Button variant="outline" size="sm" onClick={toggleFailed}>
-              显示全部
-            </Button>
-          }
-        />
-      ) : (
-        <ul>
-          {visibleResults.map((result) => (
-            <EvalResultRow
-              key={result.caseId ?? `${result.name}\u0000${result.prompt}`}
-              result={result}
-              backTo={location.href}
-            />
-          ))}
-        </ul>
+
+      {results.length === 0 && evalRun.status === 'failed' ? null : (
+        <ListStateBoundary
+          isLoading={false}
+          isEmpty={visibleResults.length === 0}
+          isFiltered={onlyFailed && results.length > 0}
+          filteredEmpty={{
+            title: '本次评估全部用例均已通过',
+            scale: 'inline',
+            action: (
+              <Button variant="outline" size="sm" onClick={toggleFailed}>
+                显示全部
+              </Button>
+            ),
+          }}
+          empty={{
+            scale: 'inline',
+            icon: <Play aria-hidden="true" />,
+            title: running
+              ? '正在逐个执行用例…'
+              : evalRun.status === 'cancelled'
+                ? '后续用例已停止，没有结果记录'
+                : '评估已完成，没有结果记录',
+          }}
+        >
+          <ul>
+            {visibleResults.map((result) => (
+              <EvalResultRow
+                key={result.caseId ?? `${result.name}\u0000${result.prompt}`}
+                result={result}
+                backTo={location.href}
+              />
+            ))}
+          </ul>
+        </ListStateBoundary>
       )}
     </div>
   );

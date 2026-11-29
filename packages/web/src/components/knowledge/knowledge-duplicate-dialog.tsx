@@ -1,18 +1,14 @@
 import type { KnowledgeBase } from '@agentport/shared';
 import { slugSchema } from '@agentport/shared';
+import { useRef } from 'react';
 import { z } from 'zod';
-import { guardedOpenChange, useDialogClose } from '../../lib/dialog-guard.js';
 import { useDuplicateKnowledgeBase } from '../../lib/queries.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
-import { DialogShell } from '../dialog-shell.js';
-import { RequiredMark } from '../required-mark.js';
-import { Button } from '../ui/button.js';
-import { Dialog } from '../ui/dialog.js';
-import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '../ui/field.js';
+import { FormDialog, FormField } from '../form-fields.js';
+import { FieldGroup } from '../ui/field.js';
 import { Input } from '../ui/input.js';
 import { Textarea } from '../ui/textarea.js';
-import { DraftGuardDialogs, useDraftGuard } from './knowledge-shared.js';
 
 const DESCRIPTION_MAX = 500;
 const NAME_MAX = 120;
@@ -40,7 +36,7 @@ type DuplicateForm = z.infer<typeof duplicateSchema>;
 
 export function DuplicateBaseDialog({
   base,
-  onClose: onClosed,
+  onClose,
   finalFocus,
   onDuplicated,
 }: {
@@ -49,9 +45,8 @@ export function DuplicateBaseDialog({
   finalFocus: () => HTMLElement | null;
   onDuplicated: (baseId: string) => void;
 }) {
-  const dialog = useDialogClose(onClosed);
-  const onClose = dialog.close;
   const duplicate = useDuplicateKnowledgeBase();
+  const finishRef = useRef<() => void>(onClose);
   const form = useZodForm(duplicateSchema, {
     defaultValues: {
       name: `${base.name.slice(0, NAME_MAX - NAME_COPY_SUFFIX.length)}${NAME_COPY_SUFFIX}`,
@@ -62,7 +57,6 @@ export function DuplicateBaseDialog({
   const errors = form.formState.errors;
   const description = form.watch('description');
   const pending = duplicate.isPending;
-  const guard = useDraftGuard(form.formState.isDirty, pending, onClose);
 
   const submit = form.handleSubmit((values) => {
     duplicate.mutate(
@@ -77,8 +71,8 @@ export function DuplicateBaseDialog({
       {
         onSuccess: (created) => {
           toastSuccess(`已复制为「${created.name}」`);
-          guard.finish();
-          dialog.finish(() => onDuplicated(created.id));
+          finishRef.current();
+          onDuplicated(created.id);
         },
         onError: toastError,
       },
@@ -86,45 +80,28 @@ export function DuplicateBaseDialog({
   });
 
   return (
-    <Dialog
-      open={dialog.open}
-      onOpenChangeComplete={dialog.onOpenChangeComplete}
-      onOpenChange={guardedOpenChange(pending, guard.close)}
+    <FormDialog
+      title="复制知识库"
+      finalFocus={finalFocus}
+      isDirty={form.formState.isDirty}
+      isSubmitting={pending}
+      submitLabel="复制"
+      submittingLabel="复制中…"
+      confirmDiscard={{ draft: '复制草稿会丢失。' }}
+      onSubmit={() => submit()}
+      onClose={onClose}
     >
-      <DialogShell
-        title="复制知识库"
-        closeDisabled={pending}
-        finalFocus={finalFocus}
-        footer={
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={guard.close} disabled={pending}>
-              取消
-            </Button>
-            <Button
-              type="submit"
-              form="knowledge-duplicate-form"
-              disabled={pending}
-              aria-busy={pending}
-            >
-              {pending ? '复制中…' : '复制'}
-            </Button>
-          </div>
-        }
-      >
-        <form
-          id="knowledge-duplicate-form"
-          className="flex flex-col gap-4"
-          noValidate
-          onSubmit={(event) => {
-            event.preventDefault();
-            return submit();
-          }}
-        >
+      {(controls) => {
+        finishRef.current = controls.finish;
+        return (
           <FieldGroup className="gap-3">
-            <Field className="gap-1.5" data-invalid={Boolean(errors.name)}>
-              <FieldLabel htmlFor="knowledge-duplicate-name">
-                名称 <RequiredMark />
-              </FieldLabel>
+            <FormField
+              label="名称"
+              htmlFor="knowledge-duplicate-name"
+              required
+              error={errors.name?.message}
+              className="gap-1.5"
+            >
               <Input
                 {...form.register('name')}
                 id="knowledge-duplicate-name"
@@ -134,10 +111,14 @@ export function DuplicateBaseDialog({
                 aria-invalid={Boolean(errors.name)}
                 aria-describedby={errors.name ? 'knowledge-duplicate-name-error' : undefined}
               />
-              <FieldError id="knowledge-duplicate-name-error">{errors.name?.message}</FieldError>
-            </Field>
-            <Field className="gap-1.5" data-invalid={Boolean(errors.slug)}>
-              <FieldLabel htmlFor="knowledge-duplicate-slug">Slug</FieldLabel>
+            </FormField>
+            <FormField
+              label="Slug"
+              htmlFor="knowledge-duplicate-slug"
+              description="留空自动生成（-copy、-2…）"
+              error={errors.slug?.message}
+              className="gap-1.5"
+            >
               <Input
                 {...form.register('slug')}
                 id="knowledge-duplicate-slug"
@@ -152,13 +133,19 @@ export function DuplicateBaseDialog({
                     : 'knowledge-duplicate-slug-hint'
                 }
               />
-              <FieldDescription id="knowledge-duplicate-slug-hint">
-                留空自动生成（-copy、-2…）
-              </FieldDescription>
-              <FieldError id="knowledge-duplicate-slug-error">{errors.slug?.message}</FieldError>
-            </Field>
-            <Field className="gap-1.5" data-invalid={Boolean(errors.description)}>
-              <FieldLabel htmlFor="knowledge-duplicate-description">描述</FieldLabel>
+            </FormField>
+            <FormField
+              label="描述"
+              htmlFor="knowledge-duplicate-description"
+              description={
+                <span className="block text-right tabular-nums">
+                  {description.length}/{DESCRIPTION_MAX}
+                </span>
+              }
+              descriptionId="knowledge-duplicate-count"
+              error={errors.description?.message}
+              className="gap-1.5"
+            >
               <Textarea
                 {...form.register('description')}
                 id="knowledge-duplicate-description"
@@ -172,22 +159,10 @@ export function DuplicateBaseDialog({
                     : 'knowledge-duplicate-count'
                 }
               />
-              <FieldDescription
-                id="knowledge-duplicate-count"
-                size="xs"
-                numeric
-                className="text-right"
-              >
-                {description.length}/{DESCRIPTION_MAX}
-              </FieldDescription>
-              <FieldError id="knowledge-duplicate-description-error">
-                {errors.description?.message}
-              </FieldError>
-            </Field>
+            </FormField>
           </FieldGroup>
-        </form>
-        <DraftGuardDialogs guard={guard} draft="复制草稿会丢失。" pending={pending} />
-      </DialogShell>
-    </Dialog>
+        );
+      }}
+    </FormDialog>
   );
 }
