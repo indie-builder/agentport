@@ -24,7 +24,7 @@ const STDERR_TAIL_BYTES = 2 * 1024;
 const ACTION_WORKSPACE = 'native-plugin-actions';
 const CACHE_DIR = 'plugin-cache';
 
-export interface NativePluginsDeps {
+interface NativePluginsDeps {
   provider: Pick<SandboxProvider, 'create' | 'destroy'>;
   resolveRuntimeEnvironment: RuntimeEnvironmentResolver;
   workspacesDir: string;
@@ -53,7 +53,7 @@ function parseResultLine(line: string): NativePluginOutput | null {
   return parseJsonAs(line, nativePluginOutputSchema);
 }
 
-export async function runNativePluginAction(
+async function runNativePluginAction(
   deps: NativePluginsDeps,
   action: NativePluginAction,
 ): Promise<NativePluginOutput> {

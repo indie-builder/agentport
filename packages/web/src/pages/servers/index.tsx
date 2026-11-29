@@ -833,6 +833,3 @@ export function ServersPage() {
     </ResourcePage>
   );
 }
-
-export { ToolForm } from './tool-form.js';
-export { ServerFormDialog };

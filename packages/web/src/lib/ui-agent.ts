@@ -21,7 +21,7 @@ export function setUiAgentConfirmHandler(handler: UiAgentConfirmHandler | null):
   };
 }
 
-export function createUiAgent(confirm?: UiAgentConfirmHandler): UiAgentBridge {
+function createUiAgent(confirm?: UiAgentConfirmHandler): UiAgentBridge {
   return createAgent({
     allow: async (step, { signal }) => {
       if (!step.confirm) {

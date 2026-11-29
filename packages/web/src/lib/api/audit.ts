@@ -3,7 +3,7 @@ import { rpc } from '../orpc.js';
 import type { ApiOutput } from './shared.js';
 import { clientOptions, nativeRequest } from './shared.js';
 
-export type AuditList = ApiOutput<ApiClient['audit']['list']>;
+type AuditList = ApiOutput<ApiClient['audit']['list']>;
 
 export type AuditEntry = AuditList['items'][number];
 

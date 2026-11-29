@@ -11,7 +11,7 @@ interface SkillDraft {
   body: string;
 }
 
-export function slugify(value: string, fallback: string): string {
+function slugify(value: string, fallback: string): string {
   const cleaned = value
     .toLowerCase()
     .replace(/[^a-z0-9-_]+/g, '-')

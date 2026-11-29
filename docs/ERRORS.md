@@ -198,9 +198,7 @@ fail('CONFLICT', 'agent version conflict, retry later', { retryable: true });
 
 ## 验证
 
-- `packages/api/test/errors.test.ts`：404/401 的 Problem 形状、code→状态映射、`retryable` 语义、
-  跨包 `instanceof`。
-- 各模块测试仍断言 `code`（如 `CONFLICT_STALE`、`INVALID_URL`），迁移前后行为一致。
+- `packages/api/test/auth-rbac-accounts.test.ts`、`packages/api/test/agents-and-resources.test.ts`、`packages/api/test/chat-runs-outputs.test.ts`、`packages/api/test/knowledge-and-collab.test.ts` 覆盖真实 HTTP 路由的 400/401/403/404/409 `Problem` 响应形状、`code` 语义与鉴权拒绝行为。
 
 ## 已知边界
 

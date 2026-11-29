@@ -914,7 +914,7 @@ function MarketSkillsPage({
   );
 }
 
-export function SkillDialog({
+function SkillDialog({
   skill,
   readOnly = false,
   canReadFiles = true,

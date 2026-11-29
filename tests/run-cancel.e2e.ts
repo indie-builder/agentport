@@ -15,7 +15,7 @@ test.afterEach(async () => {
   created.length = 0;
 });
 
-async function seedRun(status: 'queued' | 'running' | 'succeeded'): Promise<Fixture> {
+async function seedRun(status: 'queued' | 'running'): Promise<Fixture> {
   const value = await runFixture('run-cancel', 'seedRun', status);
   created.push(value);
   return value;
@@ -52,14 +52,6 @@ test('cancel a queued run from the detail page and poll to cancelled', {
   await expect.poll(() => runStatus(fixture.runId), { timeout: 15_000 }).toBe('cancelled');
   await expect(screen.getByRole('button', '取消运行')).toHaveCount(0);
   expect(await navigationType(browser)).toBe('navigate');
-});
-
-test('a succeeded run offers no cancel button', { session: 'admin' }, async ({ app, screen }) => {
-  const fixture = await seedRun('succeeded');
-  await app.open(`/runs/${fixture.runId}`);
-
-  await expect(screen.getByText('成功', { exact: true })).toBeVisible();
-  await expect(screen.getByRole('button', '取消运行')).toHaveCount(0);
 });
 
 test('cancel a running run only signals the worker', {

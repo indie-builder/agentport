@@ -23,7 +23,7 @@
 
 ## 优先级（冲突时自上而下裁决）
 
-0. **官方最佳实践优先。** 各技术栈（shadcn/ui、ui-sdk、Tailwind、TanStack、Drizzle、Bun、Hono、oRPC、Bun test、Vitest 等）以官方文档为准，高于口头偏好、个人判断与历史习惯；涉及 Claude Agent SDK / Claude Code 同步核对已安装的 `sdk.d.ts`。
+0. **官方最佳实践优先。** 各技术栈（shadcn/ui、ui-sdk、Tailwind、TanStack、Drizzle、Bun、Hono、oRPC、Bun test 等）以官方文档为准，高于口头偏好、个人判断与历史习惯；涉及 Claude Agent SDK / Claude Code 同步核对已安装的 `sdk.d.ts`。
 1. **并行优先。** 可拆工作一律并行；仅真实依赖允许串行，并说明依赖。
 2. **UI 基准优先。** 布局几何与信息表达以 [docs/DESIGN-SYSTEM.md](docs/DESIGN-SYSTEM.md) 为准，视觉令牌与组件外观（含共享卡片深度）以 [packages/web/DESIGN.md](packages/web/DESIGN.md) 为准，前端细则见 [packages/web/AGENTS.md](packages/web/AGENTS.md)；技术选型、库默认样式或动效偏好不得改动视觉基准。
 3. **技术栈优先。** 走已选库与官方原生能力，不手写等价实现；包职责见各模块规则与 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
@@ -94,7 +94,7 @@
 ## 测试
 
 - 门禁策略见 [docs/DEV-WORKFLOW.md](docs/DEV-WORKFLOW.md) §5（不装钩子、不阻塞）；TDD 仅作参考不强制。
-- 后端：`bun run test`（`bun:test`，隔离随机 PG 与临时 Redis，见 [docs/OPERATIONS.md](docs/OPERATIONS.md)）；前端：`bun run test:web`（Vitest）；E2E：`e2e`（`e2e` + `@e2e-dev/web`），共享登录走 `test.setup` + session。
+- 后端：`bun run test` / `bun run test:sharded`（`bun:test`，7 个功能测试文件、42 个用例，隔离随机 PG 与临时 Redis，见 [docs/OPERATIONS.md](docs/OPERATIONS.md)）；E2E：`e2e`（`e2e` + `@e2e-dev/web`，8 个核心功能文件、15 个用例，另保留 `tests/dev-data/*.e2e.ts`），共享登录走 `test.setup` + session。前端以 `typecheck`、`build`、`visual:shots` 与 E2E 验收（已移除 Vitest/jsdom 单测）。
 
 ## 技能与插件维护
 
@@ -102,7 +102,7 @@
 
 ## 交付
 
-- 交付门禁默认跑 `bun run ci:changed`（~15-35s，日常默认验收），每次代码交付守住 `bun run ci:fast`（~7s，防腐底线）；全量 `bun run ci`（~150s，按需加 `ci:e2e`）仅用于公共底座改动、依赖升级、发版与定期巡检；无 GitHub CI，合并不等 CI。提交、推送、PR、合并授权、分级评审与收尾见 [docs/DEV-WORKFLOW.md](docs/DEV-WORKFLOW.md) §2-5、§2-6、§2-7、§5。
+- 交付门禁默认跑 `bun run ci:changed`（~10-25s，日常默认验收），每次代码交付守住 `bun run ci:fast`（~7s，防腐底线）；全量 `bun run ci`（~30s，其中 `test` ~11s，按需加 `ci:e2e`）用于公共底座改动、依赖升级、发版与定期巡检；无 GitHub CI，合并不等 CI。提交、推送、PR、合并授权、分级评审与收尾见 [docs/DEV-WORKFLOW.md](docs/DEV-WORKFLOW.md) §2-5、§2-6、§2-7、§5。
 - 每个能力附可执行验证命令与真实输出；UI 改动按 [packages/web/AGENTS.md](packages/web/AGENTS.md#ui-验收硬性) 做真实渲染与多视口长图验收；并发/安全改动附测试或实测记录。
 - 代码与文档冲突时以代码为准并修文档，最终回复列出冲突点；待决策项记入 `docs/DECISIONS-PENDING.md`。
 

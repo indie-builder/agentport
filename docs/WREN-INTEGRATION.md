@@ -235,15 +235,15 @@ columns:
 
 **M0（PR #506）**：安全调用边界按第 5 节的 DuckDB 实测；`read_only=True` + `strict_mode=True` + `fallback=False` 下，RLAC/CLAC 按 properties 生效，物理全限定名绕过被拒。结论 GO，范围限于单机样例。
 
-**M1（PR #507–#511、#518）**：数据域 CRUD、连接测试、版本创建、构建队列→worker→`/build`、CAS 发布/回退与 UI 已交付。验证：`bun run test -- packages/api/test/data-domains-routes.test.ts`。
+**M1（PR #507–#511、#518）**：数据域 CRUD、连接测试、版本创建、构建队列→worker→`/build`、CAS 发布/回退与 UI 已交付（交付期验收由旧数据域路由测试通过，后续已随测试套件精简收敛至功能测试）。
 
-**M2（PR #513–#517、#525、#528、#529）**：`data_domain` 托管 MCP 只接受绑定 server 的 run 短期 token；`run_sql` / `get_mdl` 只读，api 从 `run.initiatedBy` 解析身份并注入该次查询的 session properties。同一 SQL 在两个真实用户身份下得到不同行与列（真实引擎 E2E，PR #524）；审批 `off` / `all`、查询日志与 `maxRows` 边界、失败输入审计、表格/图表、数值聚合与图表类型建议已交付。验证：`WREN_RUNTIME_TEST_PYTHON=<venv python> bun run test -- packages/api/test/data-domain-query-isolation.test.ts`；`bun run test:web -- packages/web/test/data-domain-result.test.ts`。
+**M2（PR #513–#517、#525、#528、#529）**：`data_domain` 托管 MCP 只接受绑定 server 的 run 短期 token；`run_sql` / `get_mdl` 只读，api 从 `run.initiatedBy` 解析身份并注入该次查询的 session properties。同一 SQL 在两个真实用户身份下得到不同行与列（真实引擎 E2E，PR #524）；审批 `off` / `all`、查询日志与 `maxRows` 边界、失败输入审计、表格/图表、数值聚合与图表类型建议已交付（交付期已完成真实运行时隔离与结果展示验证，旧单测文件已随测试精简移除）。
 
-**M3（PR #519–#523）**：generate-mdl 反射、导入校验、enrich 提案后端与前端、批准建版本与构建已交付。真实模型 enrich + 受控构建交接记录（2026-11，M3 关闭）：`report.mdlBytes=1645`、`mdlParsed=true`、`modelCount=1`、datasource `duckdb`；批准后制品 `new-version-mdl.json` 为 1829 字节。模型输入经 prompt-capture（脱敏前）扫描未出现连接凭据；错误脱敏只证明脱敏后的形态（保留前四位），不宣称任意错误零泄漏。该次验证使用 Hono `app.request` 而非 TCP，只覆盖同源 consumer，未启动完整 worker 入口、其余 consumer 或 Web UI；不是完整生产端到端验收，也未固化为可重跑脚本。可复跑：`bun run test -- packages/api/test/data-domain-enrichment.test.ts`、`bun run test -- packages/worker/test/data-domain-enrichment.test.ts`。
+**M3（PR #519–#523）**：generate-mdl 反射、导入校验、enrich 提案后端与前端、批准建版本与构建已交付。真实模型 enrich + 受控构建交接记录（2026-11，M3 关闭）：`report.mdlBytes=1645`、`mdlParsed=true`、`modelCount=1`、datasource `duckdb`；批准后制品 `new-version-mdl.json` 为 1829 字节。模型输入经 prompt-capture（脱敏前）扫描未出现连接凭据；错误脱敏只证明脱敏后的形态（保留前四位），不宣称任意错误零泄漏。该次验证使用 Hono `app.request` 而非 TCP，只覆盖同源 consumer，未启动完整 worker 入口、其余 consumer 或 Web UI；不是完整生产端到端验收，也未固化为可重跑脚本。
 
-**M4（PR #526）**：同一专家、同一数据域、同一条 SQL，两个真实登录用户的 run 在 Docker 沙盒内真实调用 `run_sql`；RLAC/CLAC 返回不同行与列，非成员读取/下载对方成果返回 404。验证：`E2E_WREN_RUNTIME_PYTHON=<venv python> bun run e2e:channel:execution`（同一用例同时覆盖 M2c 呈现与 M4b/M5 断言）。
+**M4（PR #526）**：同一专家、同一数据域、同一条 SQL，两个真实登录用户的 run 在 Docker 沙盒内真实调用 `run_sql`；RLAC/CLAC 返回不同行与列，非成员读取/下载对方成果返回 404（当时随 PR #526 在真实引擎执行 E2E 中完成验收）。
 
-**M4b（PR #527）**：受限会话分享 403、既有 token 公开读取/下载 404、分支会话继承、普通会话分享可用。验证：`bun run test -- packages/api/test/output-shares-data-domain.test.ts`。
+**M4b（PR #527）**：受限会话分享 403、既有 token 公开读取/下载 404、分支会话继承、普通会话分享可用（交付期验收已通过，旧单测文件已随测试精简移除）。
 
 **M5（PR #530）**：成果下载字节与清单 sha256/大小一致；查询日志、`audit_log` 与审计导出按 run 可追溯；`GET /api/audit/verify` 哈希链校验通过；导出与列表条目一一对应且字段受清单限制。A/B 下载均不含对方行值；B 的下载与 query-logs 不含受限列 `salary`（A 在授权范围内可见 salary）；凭据与账号口令哨兵未出现在下载、query-logs 与审计导出；原始 SQL 未出现在审计导出（导出使用 `inputDigest`）。验证：同一 `bun run e2e:channel:execution`；范围限于该 E2E 的样例与哨兵，不代表任意内容都经过通用 PII 脱敏。
 

@@ -20,7 +20,7 @@ import { OVERVIEW_QUERY_KEY } from './overview.js';
 
 export const SERVERS_QUERY_KEY = ['servers'] as const;
 
-export const serverKeys = {
+const serverKeys = {
   all: SERVERS_QUERY_KEY,
   tools: (id: string) => ['tools', id] as const,
   impact: (id: string) => ['server-impact', id] as const,

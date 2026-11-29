@@ -31,8 +31,6 @@ const RUNTIME_DEPENDENCY_FIELDS = ['dependencies', 'optionalDependencies'] as co
 
 const UNSUPPORTED_MCP_PLACEHOLDERS = /\$\{user_config\./;
 
-export type PluginImportFile = PluginFileInput;
-
 export interface ParsedPlugin {
   input: z.infer<typeof pluginInputSchema>;
   warnings: string[];

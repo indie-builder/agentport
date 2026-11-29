@@ -358,7 +358,7 @@ async function runStackMode(databaseUrl: string, redisUrl: string, baseUrl: stri
 
   logStep(
     EXECUTION_MODE
-      ? '运行浏览器 E2E：eval-execution 与 runtime-build'
+      ? '运行浏览器 E2E（e2e.execution.config.ts）'
       : SUITE_MODE
         ? '运行默认 E2E 套件（e2e.config.ts）'
         : '运行浏览器 E2E：tests/channels.e2e.ts',

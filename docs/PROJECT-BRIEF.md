@@ -234,14 +234,13 @@ MCP 生态只有三个角色，**用户只需要配置其中两个**：
 
 | 用途 | 选型 | 备注 |
 |---|---|---|
-| 后端单元/集成测试 | `bun:test`（`bun run test` → `scripts/test-backend.ts`，`--isolate`） | Bun 内置 |
-| 前端单元测试 | Vitest（`bun run test:web`，jsdom） | — |
-| 前端请求模拟 | msw | — |
+| 后端功能测试 | `bun:test`（`bun run test` / `bun run test:sharded` → `scripts/test-backend.ts`，`--isolate`，7 文件、42 用例） | Bun 内置 |
+| 前端验证 | `typecheck`、`build`、`visual:shots` 与 E2E（已移除 Vitest/jsdom 单测） | — |
 | 覆盖率 | 未配置 | — |
-| E2E | e2e（`e2e` + `@e2e-dev/web`） | — |
+| E2E | e2e（`e2e` + `@e2e-dev/web`，8 核心功能文件、15 用例；另保留 `tests/dev-data/*.e2e.ts`） | — |
 | 集成测试 | 本地/CI service containers（未用 testcontainers）；每轮随机 PostgreSQL 库 + 临时 Redis 容器 | — |
 | 容器化 | Dockerfile（多阶段）+ docker-compose.yml | — |
-| CI | 本地 `bun run ci`（lint/typecheck/build/test/test:web，`ci:e2e` 追加 e2e）；GitHub CI 已删除 | — |
+| CI | 本地 `bun run ci`（~30s，lint/typecheck/build/formal/openui:check/test，`ci:e2e` 追加 `e2e:suite`）；GitHub CI 已删除 | — |
 
 > 精确版本以 `package.json`、`bun.lock` 与镜像配置为准；刷新用 `bun outdated --filter '*'`，升级流程见 [DEV-WORKFLOW §6](DEV-WORKFLOW.md#6-依赖升级)。
 

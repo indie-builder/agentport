@@ -18,9 +18,9 @@ const RECONCILE_MS = 5 * 60_000;
 const DAY_MS = 24 * 60 * 60_000;
 const RUNNING_GRACE_MS = 5 * 60_000;
 
-export const KNOWLEDGE_LOST_ERROR = 'knowledge worker lost track of this job';
+const KNOWLEDGE_LOST_ERROR = 'knowledge worker lost track of this job';
 
-export interface KnowledgeQueueLike {
+interface KnowledgeQueueLike {
   getJob: (id: string) => Promise<{ getState: () => Promise<string> } | undefined>;
   /** 同 jobId 已存在 failed/completed 时 add 会被去重，必须先移除旧条目。 */
   remove: (id: string) => Promise<unknown>;
@@ -31,7 +31,7 @@ export interface KnowledgeQueueLike {
   ) => Promise<unknown>;
 }
 
-export async function reconcileKnowledgeJobs(
+async function reconcileKnowledgeJobs(
   db: ReturnType<typeof createDb>['db'],
   logger: Logger,
   queue: KnowledgeQueueLike,
@@ -122,7 +122,7 @@ export async function reconcileKnowledgeJobs(
   return { failed, requeued };
 }
 
-export async function ensureDailyCleanup(
+async function ensureDailyCleanup(
   db: ReturnType<typeof createDb>['db'],
   logger: Logger,
   queue: KnowledgeQueueLike,

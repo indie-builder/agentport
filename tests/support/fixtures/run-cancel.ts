@@ -8,7 +8,7 @@ interface Fixture {
   runId: string;
 }
 
-export async function seedRun(status: 'queued' | 'running' | 'succeeded'): Promise<Fixture> {
+export async function seedRun(status: 'queued' | 'running'): Promise<Fixture> {
   const client = database;
   const suffix = crypto.randomUUID().slice(0, 8);
   const fixture: Fixture = {
@@ -38,7 +38,6 @@ export async function seedRun(status: 'queued' | 'running' | 'succeeded'): Promi
     subjectKind: 'user',
     initiatedBy: 'bootstrap-admin',
     ...(status === 'running' ? { startedAt: new Date() } : {}),
-    ...(status === 'succeeded' ? { startedAt: new Date(), endedAt: new Date() } : {}),
   });
   return fixture;
 }

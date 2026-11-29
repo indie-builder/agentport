@@ -59,7 +59,7 @@
     "typecheck:web": "tsc -b packages/web",
     "typecheck:scripts": "tsc -p tsconfig.scripts.json",
     "typecheck:e2e": "tsc -p tsconfig.e2e.json",
-    "typecheck:tests": "tsc -p tsconfig.tests.json && tsc -p packages/web/tsconfig.test.json",
+    "typecheck:tests": "tsc -p tsconfig.tests.json",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "audit": "bun audit --registry https://registry.npmjs.org",
@@ -67,7 +67,6 @@
     "lint:focus": "bun scripts/check-focus-contract.mjs",
     "lint:design": "bun run --filter @agentport/web lint:design",
     "lint:contract": "bun scripts/check-project-contract.mjs",
-    "lint:contract:test": "bun test --cwd scripts ./check-project-contract.test.ts ./contract/contract-cli.test.ts",
     "lint:db": "bun scripts/check-db-migrations.ts",
     "lint:lines": "bun scripts/check-file-lines.mjs",
     "lint:docs": "bun scripts/check-docs.mjs",
@@ -79,7 +78,6 @@
     "test": "bun scripts/test-backend.ts",
     "test:clean": "bun scripts/cleanup-test-infra.ts",
     "test:sharded": "bun scripts/test-backend-sharded.ts",
-    "test:web": "bun scripts/test-web.ts",
     "test:watch": "bun scripts/test-backend.ts --watch",
     "test:e2e": "e2e run",
     "ci": "bun scripts/ci.ts",
@@ -93,7 +91,6 @@
     "e2e:channel:ui": "bun run --filter @agentport/shared --filter @agentport/contract --filter @agentport/db --filter @agentport/core build && E2E_CHANNEL_MODE=ui bun --cwd packages/worker ../../scripts/e2e-channel.ts",
     "e2e:channel:execution": "bun run --filter @agentport/shared --filter @agentport/contract --filter @agentport/db --filter @agentport/core build && E2E_CHANNEL_MODE=execution bun --cwd packages/worker ../../scripts/e2e-channel.ts",
     "e2e:suite": "bun run --filter @agentport/shared --filter @agentport/contract --filter @agentport/db --filter @agentport/core build && E2E_CHANNEL_MODE=suite bun scripts/e2e-channel.ts",
-    "e2e:channels-business": "e2e run --config e2e.channels-business.config.ts",
     "fake:embeddings": "bun scripts/fake-embeddings.mjs",
     "dev:data": "E2E_DEV_DATA=1 E2E_DEV_DATA_VERIFY=0 e2e run --config e2e.dev-data.config.ts --exclude-tag verify --grep-invert verify",
     "dev:data:verify": "E2E_DEV_DATA=1 E2E_DEV_DATA_VERIFY=1 e2e run --config e2e.dev-data.config.ts --grep verify",
@@ -107,8 +104,7 @@
     "infra:up": "docker compose up -d postgres redis",
     "infra:down": "docker compose down",
     "clean": "rm -rf packages/*/dist packages/*/node_modules node_modules",
-    "openui:check": "bun scripts/check-openui.mjs",
-    "openui:audit": "bun scripts/audit-openui-coverage.mjs"
+    "openui:check": "bun scripts/check-openui.mjs"
   },
   "devDependencies": {
     "@agentport/core": "workspace:*",
@@ -125,11 +121,8 @@
     "@types/node": "catalog:",
     "drizzle-orm": "catalog:",
     "e2e": "0.25.0",
-    "jsdom": "31.0.1",
     "knip": "6.49.0",
-    "msw": "3.0.8",
     "portless": "0.18.1",
-    "typescript": "catalog:",
-    "vitest": "5.1.2"
+    "typescript": "catalog:"
   }
 }

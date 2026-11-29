@@ -19,10 +19,10 @@ const RECONCILE_MS = 5 * 60_000;
 const BUILDING_GRACE_MS = 5 * 60_000;
 const QUEUED_STALE_MS = 2 * RUNTIME_ENVIRONMENT_BUILD_TIMEOUT_MS;
 
-export const RUNTIME_ENVIRONMENT_BUILD_LOST_ERROR =
+const RUNTIME_ENVIRONMENT_BUILD_LOST_ERROR =
   'runtime environment build worker lost track of this build';
 
-export interface RuntimeEnvironmentBuildPending {
+interface RuntimeEnvironmentBuildPending {
   id: string;
   status: 'queued' | 'building';
   createdAt: Date;
@@ -33,7 +33,7 @@ export interface RuntimeEnvironmentBuildReconcileStore extends RuntimeEnvironmen
   listPendingBuilds(): Promise<RuntimeEnvironmentBuildPending[]>;
 }
 
-export interface RuntimeEnvironmentBuildQueueLike {
+interface RuntimeEnvironmentBuildQueueLike {
   getJob: (id: string) => Promise<{ getState: () => Promise<string> } | undefined>;
   /** 同 jobId 已存在 failed/completed 时 add 会被去重，必须先移除旧条目。 */
   remove: (id: string) => Promise<unknown>;
@@ -44,7 +44,7 @@ export interface RuntimeEnvironmentBuildQueueLike {
   ) => Promise<unknown>;
 }
 
-export async function reconcileRuntimeEnvironmentBuilds(
+async function reconcileRuntimeEnvironmentBuilds(
   store: RuntimeEnvironmentBuildReconcileStore,
   logger: Logger,
   queue: RuntimeEnvironmentBuildQueueLike,

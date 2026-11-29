@@ -19,7 +19,7 @@ const ENQUEUE_ATTEMPTS = 3;
 
 type Db = ReturnType<typeof createDb>['db'];
 
-export interface KnowledgeJobsQueueLike {
+interface KnowledgeJobsQueueLike {
   add: (
     name: 'knowledge',
     data: KnowledgeJobQueuePayload,
@@ -33,7 +33,7 @@ function schedulerId(sourceId: string): string {
   return `${SCHEDULER_ID_PREFIX}${sourceId}`;
 }
 
-export async function processKnowledgeSyncTrigger(
+async function processKnowledgeSyncTrigger(
   input: { db: Db; logger: Logger; queue: KnowledgeJobsQueueLike },
   data: unknown,
 ): Promise<KnowledgeSyncTriggerOutcome> {
@@ -77,7 +77,7 @@ export async function processKnowledgeSyncTrigger(
   return 'failed';
 }
 
-export interface KnowledgeSchedulerQueue {
+interface KnowledgeSchedulerQueue {
   getJobSchedulers(): Promise<Array<{ key: string; pattern?: string | null | undefined }>>;
   upsertJobScheduler(
     id: string,
@@ -96,7 +96,7 @@ export interface KnowledgeSchedulerQueue {
   removeJobScheduler(id: string): Promise<unknown>;
 }
 
-export async function syncKnowledgeSchedulers(input: {
+async function syncKnowledgeSchedulers(input: {
   db: Db;
   logger: Logger;
   queue: KnowledgeSchedulerQueue;

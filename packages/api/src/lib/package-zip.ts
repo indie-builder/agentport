@@ -473,7 +473,7 @@ export async function decodeZipEntries(
   return files;
 }
 
-export async function decodePackageEntries(
+async function decodePackageEntries(
   data: Buffer,
 ): Promise<Map<string, { content: string; executable: boolean }>> {
   const files = new Map<string, { content: string; executable: boolean }>();

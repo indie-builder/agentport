@@ -125,7 +125,7 @@ function failure(
   return { ok: false, aborted, error, buildLog: log.text(), logTruncated: log.truncated() };
 }
 
-export async function executeRuntimeEnvironmentBuild(
+async function executeRuntimeEnvironmentBuild(
   input: RuntimeEnvironmentBuildInput,
 ): Promise<RuntimeEnvironmentBuildResult> {
   const log = createLog();
@@ -239,7 +239,7 @@ export async function executeRuntimeEnvironmentBuild(
   }
 }
 
-export interface RuntimeEnvironmentBuildClaim {
+interface RuntimeEnvironmentBuildClaim {
   environmentId: string;
   versionId: string;
   dockerfile: string;
@@ -325,7 +325,7 @@ function createBuildLogStream(
   };
 }
 
-export function createRuntimeEnvironmentBuildHandler(
+function createRuntimeEnvironmentBuildHandler(
   deps: RuntimeEnvironmentBuildDeps,
 ): (job: Job<RuntimeEnvironmentBuildJob>) => Promise<void> {
   return async (job) => {

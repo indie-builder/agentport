@@ -10,7 +10,6 @@ const EXCLUDED_FILES = [
   'packages/web/src/routeTree.gen.ts',
   'packages/web/src/lib/cn-tables.ts',
   'scripts/check-ratchets.mjs',
-  'scripts/check-ratchets.test.ts',
 ];
 const EXTENSIONS = ['.ts', '.tsx', '.js', '.mjs'];
 const WALK_IGNORE = new Set(['node_modules', '.git', 'dist', '.claude', '.agents']);

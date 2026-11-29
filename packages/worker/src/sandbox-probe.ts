@@ -24,7 +24,7 @@ import { runSandboxTask, SANDBOX_TASK_OUTPUT_MAX_BYTES } from './sandbox/one-sho
 import type { Sandbox, SandboxCreateOptions } from './sandbox/provider.js';
 import type { RuntimeEnvironmentResolver } from './sandbox/sessions.js';
 
-export interface ProbeSandboxOptions extends SandboxCreateOptions {
+interface ProbeSandboxOptions extends SandboxCreateOptions {
   entrypoint: string;
   command: string[];
 }
@@ -34,7 +34,7 @@ interface ProbeProvider {
   destroy(sandbox: Sandbox): Promise<void>;
 }
 
-export interface SandboxProbeDeps {
+interface SandboxProbeDeps {
   db: Database;
   logger: Logger;
   provider: ProbeProvider;
@@ -53,7 +53,7 @@ function parseResultLine(line: string): SandboxProbeOutput | null {
   return parseJsonAs(line, sandboxProbeOutputSchema);
 }
 
-export async function runSandboxProbe(
+async function runSandboxProbe(
   deps: SandboxProbeDeps,
   serverId: string,
   timeoutMs: number = SANDBOX_PROBE_STARTUP_TIMEOUT_MS,

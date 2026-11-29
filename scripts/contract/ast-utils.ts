@@ -9,7 +9,7 @@ export type ParsedModule = {
   program: NodePath<ProgramNode>;
 };
 
-export type ImportedBindingInfo = {
+type ImportedBindingInfo = {
   source: string;
   name: string;
 };
@@ -19,7 +19,7 @@ export type PackageRef = {
   path: string[];
 };
 
-export type ResolvedExport = {
+type ResolvedExport = {
   file: string;
   binding?: Binding;
   path: NodePath;

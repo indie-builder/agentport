@@ -15,16 +15,16 @@ const RULE_MODULES: readonly RuleModule[] = [
   manifestsRulesModule,
 ];
 
-export const CONTRACT_RULE_IDS: readonly string[] = RULE_MODULES.flatMap((mod) => mod.rules).sort();
+const CONTRACT_RULE_IDS: readonly string[] = RULE_MODULES.flatMap((mod) => mod.rules).sort();
 
 const CONTRACT_RULE_SET = new Set<string>(CONTRACT_RULE_IDS);
 
-export type ContractCheckOptions = {
+type ContractCheckOptions = {
   root?: string;
   rules?: readonly string[];
 };
 
-export function runContractCheck(options: ContractCheckOptions = {}): string[] {
+function runContractCheck(options: ContractCheckOptions = {}): string[] {
   const root = options.root ?? process.cwd();
   const requested = options.rules;
   if (requested) {

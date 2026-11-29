@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
-import { appendFileSync, readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readFileSync } from 'node:fs';
 
 function stringField(input: unknown, key: string): string {
   assert(typeof input === 'object' && input !== null, '隔离契约必须是对象');
@@ -101,11 +100,4 @@ export function parseRuntimeResource(input: unknown) {
     versionId: stringField(input, 'versionId'),
     imageTag: stringField(input, 'imageTag'),
   };
-}
-
-export function registerRuntimeBuild(resource: ReturnType<typeof parseRuntimeResource>): void {
-  const path = process.env.E2E_EXECUTION_CONTRACT;
-  if (!path) throw new Error('拒绝登记：隔离入口契约不存在');
-  appendFileSync(join(dirname(path), 'runtime-resources.jsonl'), `${JSON.stringify(resource)}\n`);
-  console.log(JSON.stringify({ runtimeResource: resource }));
 }

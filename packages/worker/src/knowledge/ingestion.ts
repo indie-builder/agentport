@@ -51,7 +51,7 @@ const OVERVIEW_TITLE = '知识库概览';
 const OVERVIEW_INSTRUCTION =
   '这是知识库的索引页：概括知识库主题与主要文档，给出推荐阅读顺序；只为实际检索到的当前内容建立引用。';
 
-export interface WikiUpdateInput {
+interface WikiUpdateInput {
   baseId: string;
   jobIds: string[];
 }
@@ -86,7 +86,7 @@ export interface SourceItem {
   failure?: { code: string; message: string; retryable: boolean };
 }
 
-export interface SourceCheckpoint {
+interface SourceCheckpoint {
   complete: boolean;
 }
 
@@ -1296,7 +1296,7 @@ async function rebuildFaqDocument(
   return version.id;
 }
 
-export async function runReindex(
+async function runReindex(
   deps: KnowledgeDeps,
   job: KnowledgeJobRow,
   signal: AbortSignal,
@@ -1590,7 +1590,7 @@ async function disableStaleDocuments(
 
 const SYNCABLE = new Set(['active']);
 
-export interface SyncRunResult {
+interface SyncRunResult {
   cursorAfter: Record<string, unknown>;
   stats: {
     listed: number;
@@ -1601,7 +1601,7 @@ export interface SyncRunResult {
   };
 }
 
-export async function runSync(
+async function runSync(
   deps: KnowledgeDeps,
   job: KnowledgeJobRow,
   signal: AbortSignal,
@@ -1775,7 +1775,7 @@ export async function runSync(
   return { cursorAfter, stats };
 }
 
-export async function runSourceProbe(
+async function runSourceProbe(
   deps: KnowledgeDeps,
   job: KnowledgeJobRow,
   signal: AbortSignal,
@@ -1824,7 +1824,7 @@ export async function runSourceProbe(
   return { ok: checks.every((check) => check.ok), checks };
 }
 
-export async function runCleanup(
+async function runCleanup(
   deps: KnowledgeDeps,
   _job: KnowledgeJobRow,
   signal: AbortSignal,

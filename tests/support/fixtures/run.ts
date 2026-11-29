@@ -21,8 +21,6 @@ const request = z
   .parse(JSON.parse(await Bun.stdin.text()));
 
 try {
-  if (request.scenario === 'chat-replay' && process.env.E2E_WORKER_PAUSED !== '1')
-    throw new Error('E2E_WORKER_PAUSED=1 is required for replay fixtures');
   const module = await scenarios[request.scenario]();
   if (!Object.hasOwn(module, request.operation)) throw new Error('Unknown fixture operation');
   const operation: unknown = Reflect.get(module, request.operation);

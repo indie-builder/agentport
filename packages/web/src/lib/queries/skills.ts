@@ -16,7 +16,7 @@ import { useCursorList } from './client.js';
 
 export const SKILLS_QUERY_KEY = ['skills'] as const;
 
-export const skillKeys = {
+const skillKeys = {
   all: SKILLS_QUERY_KEY,
   list: (status: string | undefined) => [...SKILLS_QUERY_KEY, status ?? 'all'] as const,
   files: (skillId: string) => ['skill-files', skillId] as const,

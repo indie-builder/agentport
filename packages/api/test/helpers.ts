@@ -12,7 +12,6 @@ import {
   problemSchema,
   type Role,
   RUNS_QUEUE,
-  runEventsConnectionName,
   type Server,
 } from '@agentport/shared';
 import { RedisClient } from 'bun';
@@ -231,7 +230,7 @@ export async function loginAs(app: TestApp, username: string, password: string):
 }
 
 /** 默认角色 id：按 systemKey 从当前矩阵读取，测试不硬编码角色 ID。 */
-export async function roleIds(
+async function roleIds(
   app: TestApp,
   adminCookie: string,
   systemKeys: ReadonlyArray<NonNullable<Role['systemKey']>>,
@@ -439,68 +438,6 @@ export function expectProblem(res: TestResponse, code: ErrorCode, resource?: str
     ...(resource === undefined ? {} : { resource }),
   });
   return body;
-}
-
-/** 轮询到条件成立；SSE 订阅/退订是异步的，不能立即断言。 */
-export async function waitFor(
-  check: () => boolean | Promise<boolean>,
-  timeoutMs = 5_000,
-): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await check()) return true;
-    await Bun.sleep(25);
-  }
-  return false;
-}
-
-/** 用独立连接数某个 run 的阻塞事件跟随者；连接名由 producer 设置。 */
-export async function eventFollowerCount(redis: RedisClient, runId: string): Promise<number> {
-  const name = `name=${runEventsConnectionName(runId)}`;
-  const list = await redis.client('LIST');
-  return list.split('\n').filter((line: string) => line.includes(`${name} `) || line.endsWith(name))
-    .length;
-}
-
-/**
- * 记忆相关测试文件共用的一把会话级 advisory 锁。
- * 记忆账本按写入人（businessId）清理、个人记忆也按 businessId 存放，两者都以登录主体为键，
- * 无法按文件唯一；并行时一个文件的 beforeEach/afterAll 清理会删掉另一个文件正在断言的行。
- * 因此凡是要读写管理员个人记忆或管理员署名的记忆账本的文件，都必须在整个 describe 期间持锁。
- */
-const MEMORY_TEST_LOCK = 'agentport.memory-tests';
-
-export async function acquireMemoryLock(client: TestApp['client']): Promise<() => Promise<void>> {
-  const reserved = await client.reserve();
-  let originalTimeout: string | undefined;
-  try {
-    const rows = await reserved.unsafe<{ value: string }[]>(
-      "select current_setting('statement_timeout') as value",
-    );
-    originalTimeout = rows[0]?.value;
-    if (originalTimeout === undefined) throw new Error('cannot read statement_timeout');
-    await reserved.unsafe('set statement_timeout = 0');
-    await reserved.unsafe('select pg_advisory_lock(hashtext($1))', [MEMORY_TEST_LOCK]);
-  } catch (err) {
-    if (originalTimeout !== undefined) {
-      await reserved
-        .unsafe('select set_config($1, $2, false)', ['statement_timeout', originalTimeout])
-        .catch(() => undefined);
-    }
-    reserved.release();
-    throw err;
-  }
-  return async () => {
-    try {
-      await reserved.unsafe('select set_config($1, $2, false)', [
-        'statement_timeout',
-        originalTimeout,
-      ]);
-      await reserved.unsafe('select pg_advisory_unlock(hashtext($1))', [MEMORY_TEST_LOCK]);
-    } finally {
-      reserved.release();
-    }
-  };
 }
 
 /** 只删本次测试创建的目标；级联会带走 tools / agent_servers / conversations。 */

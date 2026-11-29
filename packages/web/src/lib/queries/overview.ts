@@ -4,20 +4,20 @@ import { api, type Overview, type OverviewTimeseriesPoint } from '../api.js';
 
 export const OVERVIEW_QUERY_KEY = ['overview'] as const;
 
-export const overviewQuery = queryOptions<Overview>({
+const overviewQuery = queryOptions<Overview>({
   queryKey: OVERVIEW_QUERY_KEY,
   queryFn: api.overview,
   staleTime: 15_000,
 });
 
-export const overviewTimeseriesQuery = (days = 7) =>
+const overviewTimeseriesQuery = (days = 7) =>
   queryOptions<OverviewTimeseriesPoint[]>({
     queryKey: [...OVERVIEW_QUERY_KEY, 'timeseries', days],
     queryFn: () => api.overviewTimeseries(days),
     staleTime: 15_000,
   });
 
-export const attentionQuery = queryOptions<Attention>({
+const attentionQuery = queryOptions<Attention>({
   queryKey: ['attention'],
   queryFn: api.attention,
   refetchInterval: 15_000,

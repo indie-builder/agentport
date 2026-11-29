@@ -3,9 +3,7 @@ import { join, relative } from 'node:path';
 
 export const BACKEND_DIST_PACKAGES = ['shared', 'contract', 'core', 'db', 'sandbox'] as const;
 
-export const WEB_DIST_PACKAGES = ['shared', 'contract', 'core'] as const;
-
-export type StalePackage = {
+type StalePackage = {
   pkg: string;
   reason: 'missing' | 'stale';
   detail: string;
@@ -65,10 +63,7 @@ const walkLatestMtime = (
   return { count, maxMtimeMs, newestPath };
 };
 
-export const findStaleDistPackages = (
-  root: string,
-  packages: readonly string[],
-): StalePackage[] => {
+const findStaleDistPackages = (root: string, packages: readonly string[]): StalePackage[] => {
   const stale: StalePackage[] = [];
 
   for (const pkg of packages) {

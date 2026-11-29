@@ -31,12 +31,12 @@ import { resolveTmpDir } from './tmp.js';
 const evalRepo = repo.evalRepo;
 const chatRepo = repo.chat;
 
-export type JudgeQueryFn = (params: {
+type JudgeQueryFn = (params: {
   prompt: string;
   options: Options;
 }) => AsyncGenerator<SDKMessage, void>;
 
-export interface GradeDeps {
+interface GradeDeps {
   model: string | undefined;
   knowledgeDir: string;
   anthropicBaseUrl: string | undefined;
@@ -94,7 +94,7 @@ function parseJudgeVerdict(text: string): { pass: boolean; reason: string } | nu
   }
 }
 
-export async function gradeCase(
+async function gradeCase(
   deps: GradeDeps,
   input: GradeInput,
 ): Promise<{ passed: boolean; reason: string | null }> {
@@ -151,7 +151,7 @@ interface TrajectoryInput {
   forbiddenTools?: string[] | null;
 }
 
-export function gradeTrajectory(
+function gradeTrajectory(
   input: TrajectoryInput,
   actualTools: Iterable<string>,
 ): { passed: boolean; reason: string | null } {
@@ -173,7 +173,7 @@ export interface EvalJudgeConfig {
   anthropicBaseUrl?: string | undefined;
 }
 
-export const EVAL_FAILURE_PUBLIC_MESSAGE =
+const EVAL_FAILURE_PUBLIC_MESSAGE =
   'eval run failed due to a database or infrastructure error; start a new evaluation';
 
 export function publicEvalFailureMessage(error: unknown): string {
@@ -238,10 +238,7 @@ export async function closeEvalRunQueue(): Promise<void> {
   runQueueEvents = undefined;
 }
 
-export function messagesForRun<T extends { runId: string | null }>(
-  messages: T[],
-  runId: string,
-): T[] {
+function messagesForRun<T extends { runId: string | null }>(messages: T[], runId: string): T[] {
   return messages.filter((message) => message.runId === runId);
 }
 

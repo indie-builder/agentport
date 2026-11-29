@@ -28,7 +28,7 @@ const ENRICH_TIMEOUT_MS = 5 * 60_000;
 const STALE_GENERATING_MS = 15 * 60_000;
 const RECONCILE_MS = 5 * 60_000;
 
-export type EnrichQueryFn = (params: {
+type EnrichQueryFn = (params: {
   prompt: string;
   options: Options;
 }) => AsyncGenerator<SDKMessage, void>;
@@ -63,7 +63,7 @@ interface DataDomainEnrichmentDeps {
   anthropicBaseUrl: string | undefined;
 }
 
-export async function runDataDomainEnrichment(
+async function runDataDomainEnrichment(
   deps: DataDomainEnrichmentDeps,
   job: DataDomainEnrichmentJob,
 ): Promise<void> {

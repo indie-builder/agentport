@@ -18,7 +18,7 @@ export const isDockerTestFile = (relPath: string): boolean =>
 export const isBackupTestFile = (relPath: string): boolean =>
   BACKUP_TEST_PATTERN.test(normalizeRelPath(relPath));
 
-export type ShardedFilterOptions = {
+type ShardedFilterOptions = {
   packages?: readonly string[] | undefined;
   excludeDocker?: boolean | undefined;
   excludeBackup?: boolean | undefined;
@@ -26,7 +26,7 @@ export type ShardedFilterOptions = {
   onlyBackup?: boolean | undefined;
 };
 
-export type ShardedCliOptions = {
+type ShardedCliOptions = {
   autoBuild: boolean;
   packages: string[];
   excludeDocker: boolean;
@@ -47,7 +47,7 @@ const parsePackagesCsv = (raw: string): string[] => {
     }
     if (token === 'web') {
       throw new Error(
-        'Invalid backend package in --packages: "web" (only backend packages or "tests" allowed; use bun run test:web)',
+        'Invalid backend package in --packages: "web" (only backend packages or "tests" allowed)',
       );
     }
   }
@@ -66,7 +66,7 @@ const parsePositiveInt = (raw: string, flag: string): number => {
   return parsed;
 };
 
-export const parseShardedArgs = (argv: readonly string[]): ShardedCliOptions => {
+const parseShardedArgs = (argv: readonly string[]): ShardedCliOptions => {
   let autoBuild = false;
   const packageSet = new Set<string>();
   let excludeDocker = false;
@@ -137,10 +137,7 @@ export const parseShardedArgs = (argv: readonly string[]): ShardedCliOptions => 
  *   and when `packages` is also set, unions package matches (minus excluded tiers) with requested `only*` tiers.
  * - Combining `excludeDocker` with `onlyDocker` (or `excludeBackup` with `onlyBackup`) throws.
  */
-export const filterTestFiles = (
-  files: readonly string[],
-  options: ShardedFilterOptions,
-): string[] => {
+const filterTestFiles = (files: readonly string[], options: ShardedFilterOptions): string[] => {
   if (options.excludeDocker && options.onlyDocker) {
     throw new Error('Cannot combine excludeDocker and onlyDocker');
   }
@@ -178,9 +175,9 @@ export const filterTestFiles = (
   });
 };
 
-export type TimingsSource = 'local' | 'main' | 'none';
+type TimingsSource = 'local' | 'main' | 'none';
 
-export type LoadedTimings = {
+type LoadedTimings = {
   timings: Record<string, number>;
   source: TimingsSource;
 };
@@ -204,7 +201,7 @@ const readTimingsFile = (filePath: string): Record<string, number> => {
   return valid;
 };
 
-export const loadTimings = (root: string): LoadedTimings => {
+const loadTimings = (root: string): LoadedTimings => {
   const localPath = join(root, 'tmp', 'ci-test-timings.json');
   if (existsSync(localPath)) {
     const timings = readTimingsFile(localPath);
@@ -255,9 +252,9 @@ const walk = (dir: string, baseDir: string): string[] =>
     return entry.isFile() && filterPattern.test(rel) ? [rel] : [];
   });
 
-export const collectTestFiles = (rootDir: string): string[] => walk(rootDir, rootDir).sort();
+const collectTestFiles = (rootDir: string): string[] => walk(rootDir, rootDir).sort();
 
-export type Shard = { files: string[]; load: number };
+type Shard = { files: string[]; load: number };
 
 const computeDefaultWeight = (timings: Record<string, number>): number => {
   const positive = Object.values(timings)
@@ -272,7 +269,7 @@ const computeDefaultWeight = (timings: Record<string, number>): number => {
   return Math.max(500, Math.round(median));
 };
 
-export const partitionShards = (
+const partitionShards = (
   files: readonly string[],
   timings: Record<string, number>,
   shardCount: number,
