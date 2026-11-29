@@ -178,20 +178,32 @@ describe('useKnowledgeJobs', () => {
   });
 
   it('FAQ 导入任务在 404 后停止轮询', async () => {
-    state.jobDetailStatus = 404;
-    let latest: ReturnType<typeof useKnowledgeFaqImportJobs> | undefined;
-    function Probe() {
-      latest = useKnowledgeFaqImportJobs('kb_1', ['kjob_gone']);
-      return null;
-    }
-    await mount(createElement(Probe));
-    await vi.waitFor(() => expect(latest?.results[0]?.isError).toBe(true));
-    const batchCalls = () =>
-      state.calls.filter((call) => call.path === '/api/knowledge/jobs').length;
-    expect(batchCalls()).toBe(1);
+    vi.useFakeTimers();
+    try {
+      state.jobDetailStatus = 404;
+      let latest: ReturnType<typeof useKnowledgeFaqImportJobs> | undefined;
+      function Probe() {
+        latest = useKnowledgeFaqImportJobs('kb_1', ['kjob_gone']);
+        return null;
+      }
+      await mount(createElement(Probe));
+      for (let tick = 0; tick < 20 && !latest?.results[0]?.isError; tick += 1) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+      }
+      expect(latest?.results[0]?.isError).toBe(true);
+      const batchCalls = () =>
+        state.calls.filter((call) => call.path === '/api/knowledge/jobs').length;
+      expect(batchCalls()).toBe(1);
 
-    await new Promise((resolve) => setTimeout(resolve, 2_300));
-    expect(batchCalls()).toBe(1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2_300);
+      });
+      expect(batchCalls()).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('任务重试成功刷新任务与文档查询', async () => {

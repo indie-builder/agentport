@@ -203,8 +203,11 @@ export const infraReady: Promise<boolean> = probeInfra(testConfig());
 
 export const queueIdle: Promise<boolean> = probeQueueIdle(testConfig().REDIS_URL);
 
-export async function startApp(overrides: Partial<Record<string, string>> = {}): Promise<TestApp> {
-  return buildApp(testConfig(overrides));
+export async function startApp(
+  overrides: Partial<Record<string, string>> = {},
+  options?: Parameters<typeof buildApp>[1],
+): Promise<TestApp> {
+  return buildApp(testConfig(overrides), options);
 }
 
 export async function loginCookie(app: TestApp): Promise<string> {

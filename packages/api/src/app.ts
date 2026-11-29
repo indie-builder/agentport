@@ -1,5 +1,6 @@
 import { createServiceLogger, logEvent, requestScopedLogger } from '@agentport/core/logger';
 import { createDb } from '@agentport/db';
+import { SESSION_CLEANUP_TIMEOUT_MS } from '@agentport/shared';
 import { Hono } from 'hono';
 import { requestId } from 'hono/request-id';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
@@ -22,8 +23,12 @@ const { version }: { version: string } = await Bun.file(
 
 export async function buildApp(
   config: Config,
-  options: { timeout?: (request: Request, seconds: number) => void } = {},
+  options: {
+    timeout?: ((request: Request, seconds: number) => void) | undefined;
+    sessionCleanupTimeoutMs?: number | undefined;
+  } = {},
 ): Promise<AppRuntime> {
+  const sessionCleanupTimeoutMs = options.sessionCleanupTimeoutMs ?? SESSION_CLEANUP_TIMEOUT_MS;
   const log = createServiceLogger({
     service: 'api',
     env: config.NODE_ENV,
@@ -149,6 +154,7 @@ export async function buildApp(
       timeout: (request, seconds) => options.timeout?.(request, seconds),
     },
     bootstrap,
+    { sessionCleanupTimeoutMs },
   );
   try {
     await ensureDefaultAssistant(db);

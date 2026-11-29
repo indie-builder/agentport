@@ -79,13 +79,28 @@ let history: ReturnType<typeof createBrowserHistory>;
 
 async function flush(): Promise<void> {
   await act(async () => {
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    if (vi.isFakeTimers()) {
+      await vi.advanceTimersByTimeAsync(0);
+    } else {
+      await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    }
   });
 }
 
 async function waitFor(assert: () => void): Promise<void> {
+  if (vi.isFakeTimers()) {
+    for (let tick = 0; tick < 20; tick += 1) {
+      await flush();
+      try {
+        assert();
+        return;
+      } catch {}
+    }
+    assert();
+    return;
+  }
   await act(async () => {
-    await vi.waitFor(assert);
+    await vi.waitFor(assert, { interval: 5 });
   });
 }
 
@@ -284,31 +299,36 @@ describe('audit CSV export', () => {
   });
 
   it('disables CSV export until the edited filter has settled', async () => {
-    vi.spyOn(api, 'audit').mockResolvedValue(page([]));
-    vi.spyOn(api, 'exportAudit').mockResolvedValue({
-      format: 'agentport/audit@1',
-      exportedAt: '2026-01-02T00:00:00.000Z',
-      items: [],
-    });
-    await mount();
-    await typeAction('auth.');
-    await openMoreMenu();
-    const pendingItems = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].filter(
-      (node) => node.textContent?.trim() === '等待筛选…',
-    );
-    expect(pendingItems).toHaveLength(2);
-    const csvItem = pendingItems[1] as HTMLElement;
-    expect(csvItem.getAttribute('aria-disabled')).toBe('true');
-    await act(async () => csvItem.click());
-    expect(api.exportAudit).not.toHaveBeenCalled();
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(api, 'audit').mockResolvedValue(page([]));
+      vi.spyOn(api, 'exportAudit').mockResolvedValue({
+        format: 'agentport/audit@1',
+        exportedAt: '2026-01-02T00:00:00.000Z',
+        items: [],
+      });
+      await mount();
+      await typeAction('auth.');
+      await openMoreMenu();
+      const pendingItems = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].filter(
+        (node) => node.textContent?.trim() === '等待筛选…',
+      );
+      expect(pendingItems).toHaveLength(2);
+      const csvItem = pendingItems[1] as HTMLElement;
+      expect(csvItem.getAttribute('aria-disabled')).toBe('true');
+      await act(async () => csvItem.click());
+      expect(api.exportAudit).not.toHaveBeenCalled();
 
-    await act(async () => {
-      await new Promise<void>((resolve) => setTimeout(resolve, 400));
-    });
-    const readyCsv = menuItem('导出 CSV');
-    expect(readyCsv.getAttribute('aria-disabled')).toBeNull();
-    await act(async () => readyCsv.click());
-    expect(api.exportAudit).toHaveBeenCalledWith({ action: 'auth.' });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(400);
+      });
+      const readyCsv = menuItem('导出 CSV');
+      expect(readyCsv.getAttribute('aria-disabled')).toBeNull();
+      await act(async () => readyCsv.click());
+      expect(api.exportAudit).toHaveBeenCalledWith({ action: 'auth.' });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -501,30 +521,38 @@ describe('audit row details', () => {
   });
 
   it('keeps the open row bound to its id when filtering returns different data', async () => {
-    vi.spyOn(api, 'audit').mockImplementation(async (query) =>
-      query?.action
-        ? page([
-            entry('audit_aaa', { actor: 'bob', inputDigest: 'feed'.repeat(8) }),
-            entry('audit_zzz', { actor: 'carol', inputDigest: null }),
-          ])
-        : page([
-            entry('audit_aaa', { actor: 'admin', inputDigest: DIGEST }),
-            entry('audit_zzz', { actor: 'dave', inputDigest: null }),
-          ]),
-    );
-    await mount();
-    await waitFor(() => expect(rowButton('admin')).not.toBeUndefined());
-    await openRow('admin');
-    expect(detailValue(requireInspector(), '操作者')).toBe('admin');
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(api, 'audit').mockImplementation(async (query) =>
+        query?.action
+          ? page([
+              entry('audit_aaa', { actor: 'bob', inputDigest: 'feed'.repeat(8) }),
+              entry('audit_zzz', { actor: 'carol', inputDigest: null }),
+            ])
+          : page([
+              entry('audit_aaa', { actor: 'admin', inputDigest: DIGEST }),
+              entry('audit_zzz', { actor: 'dave', inputDigest: null }),
+            ]),
+      );
+      await mount();
+      await waitFor(() => expect(rowButton('admin')).not.toBeUndefined());
+      await openRow('admin');
+      expect(detailValue(requireInspector(), '操作者')).toBe('admin');
 
-    await typeAction('auth.');
-    await act(async () => {
-      await new Promise<void>((resolve) => setTimeout(resolve, 400));
-    });
-    expect(api.audit).toHaveBeenLastCalledWith({ action: 'auth.', limit: 100 }, expect.anything());
-    await waitFor(() => expect(detailValue(requireInspector(), '操作者')).toBe('bob'));
-    expect(detailValue(requireInspector(), '事件 ID')).toBe('audit_aaa');
-    expect(detailValue(requireInspector(), '输入摘要')).toBe('feed'.repeat(8));
+      await typeAction('auth.');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(400);
+      });
+      expect(api.audit).toHaveBeenLastCalledWith(
+        { action: 'auth.', limit: 100 },
+        expect.anything(),
+      );
+      await waitFor(() => expect(detailValue(requireInspector(), '操作者')).toBe('bob'));
+      expect(detailValue(requireInspector(), '事件 ID')).toBe('audit_aaa');
+      expect(detailValue(requireInspector(), '输入摘要')).toBe('feed'.repeat(8));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('opens a newly appended page row with its own details', async () => {

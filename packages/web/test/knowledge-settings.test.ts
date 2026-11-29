@@ -207,10 +207,12 @@ async function cleanup() {
 afterEach(() => cleanup());
 
 async function flush() {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  });
-  await msw.waitForRequests();
+  for (let tick = 0; tick < 4; tick += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await msw.waitForRequests();
+  }
 }
 
 async function mount(element: ReactElement) {

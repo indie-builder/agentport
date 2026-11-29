@@ -96,10 +96,12 @@ async function cleanup() {
 afterEach(() => cleanup());
 
 async function flush() {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  });
-  await msw.waitForRequests();
+  for (let tick = 0; tick < 4; tick += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await msw.waitForRequests();
+  }
 }
 
 async function mount(sources: unknown[] = []) {
@@ -180,7 +182,10 @@ function dialog(title: string): HTMLElement {
 }
 
 async function click(element: HTMLElement) {
-  await act(async () => element.click());
+  await act(async () => {
+    element.click();
+    for (let tick = 0; tick < 16; tick += 1) await Promise.resolve();
+  });
   await flush();
 }
 
@@ -508,7 +513,16 @@ describe('knowledge source forms', () => {
     expect(document.getElementById('source-range-0-paths-error')?.textContent).toContain(
       '每个 Seafile 范围都需要目录根',
     );
-    await vi.waitFor(() => expect(document.activeElement).toBe(input));
+    const focusDeadline = Date.now() + 5000;
+    while (document.activeElement !== input && Date.now() < focusDeadline) {
+      await act(
+        () =>
+          new Promise<void>((resolve) => {
+            requestAnimationFrame(() => resolve());
+          }),
+      );
+    }
+    expect(document.activeElement).toBe(input);
   });
 
   it('shows an existing Seafile whole-library root as / and saves it unchanged', async () => {

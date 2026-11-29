@@ -7,7 +7,14 @@ export type DatabaseClient = SQL;
 export type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 export type DbHandle = Database | Transaction;
 
+const DEFAULT_STATEMENT_TIMEOUT = '15s';
 const POOL_WAIT_TIMEOUT_MS = 5_000;
+
+export interface CreateDbOptions {
+  max?: number | undefined;
+  statementTimeout?: string | undefined;
+  poolWaitTimeoutMs?: number | undefined;
+}
 
 type QueryValues = unknown[] | Record<string, unknown> | undefined;
 
@@ -32,24 +39,28 @@ function withIsoDateParams<T extends SQL>(client: T): T {
   return client;
 }
 
-export function createDb(connectionString: string, options?: { max?: number | undefined }) {
+export function createDb(connectionString: string, options?: CreateDbOptions) {
   const max = options?.max ?? 10;
+  const statementTimeout = options?.statementTimeout ?? DEFAULT_STATEMENT_TIMEOUT;
+  const poolWaitTimeoutMs = options?.poolWaitTimeoutMs ?? POOL_WAIT_TIMEOUT_MS;
   const client = new SQL(connectionString, {
     max,
     connectionTimeout: 5,
     prepare: false,
-    connection: { statement_timeout: '15s', client_connection_check_interval: '1s' },
+    connection: { statement_timeout: statementTimeout, client_connection_check_interval: '1s' },
   });
   const acquire = client.reserve.bind(client);
-  client.reserve = (options) => {
-    const timeout = AbortSignal.timeout(POOL_WAIT_TIMEOUT_MS);
-    const signal = options?.signal ? AbortSignal.any([options.signal, timeout]) : timeout;
+  client.reserve = (reserveOptions) => {
+    const timeout = AbortSignal.timeout(poolWaitTimeoutMs);
+    const signal = reserveOptions?.signal
+      ? AbortSignal.any([reserveOptions.signal, timeout])
+      : timeout;
     return acquire({ signal }).then(
       (reserved) => withIsoDateParams(reserved),
       (err: unknown) => {
-        if (timeout.aborted && !options?.signal?.aborted) {
+        if (timeout.aborted && !reserveOptions?.signal?.aborted) {
           throw new DOMException(
-            `数据库连接池等待超时 (timeout): ${POOL_WAIT_TIMEOUT_MS}ms`,
+            `数据库连接池等待超时 (timeout): ${poolWaitTimeoutMs}ms`,
             'TimeoutError',
           );
         }

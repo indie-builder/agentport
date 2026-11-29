@@ -198,15 +198,17 @@ afterEach(async () => {
   ]);
 });
 
-async function flush() {
-  await act(() => new Promise((resolve) => setTimeout(resolve, 50)));
-  await msw.waitForRequests();
+async function flush(ms = 0, ticks = 4) {
+  for (let tick = 0; tick < ticks; tick += 1) {
+    await act(() => new Promise((resolve) => setTimeout(resolve, ms)));
+    await msw.waitForRequests();
+  }
 }
 
 async function waitFor(probe: () => boolean, tries = 120): Promise<void> {
-  for (let attempt = 0; attempt < tries; attempt += 1) {
-    if (probe()) return;
-    await flush();
+  const deadline = Date.now() + tries * 50;
+  for (let pass = 0; !probe() && (pass === 0 || Date.now() < deadline); pass += 1) {
+    await flush(pass === 0 ? 0 : 5, pass === 0 ? 4 : 1);
   }
   expect(probe()).toBe(true);
 }
@@ -984,9 +986,7 @@ describe('FAQ import batch recovery', () => {
     await waitFor(() => maybeButton('发布批次 2 条 FAQ', importer)?.disabled === false);
 
     detailFails = true;
-    await act(async () => {
-      await mounted.client.invalidateQueries({ queryKey: ['knowledge', 'faq-drafts'] });
-    });
+    await act(() => mounted.client.invalidateQueries({ queryKey: ['knowledge', 'faq-drafts'] }));
     await flush();
     expect(importer.textContent).not.toContain('索引已完成，可整批发布');
     expect(importer.textContent).toContain('批次成员读取不完整');
@@ -1256,9 +1256,7 @@ describe('FAQ committed import publish readiness', () => {
 
     const readsBeforeMissing = detailReads;
     dropDraft = true;
-    await act(async () => {
-      await mounted.client.invalidateQueries({ queryKey: ['knowledge', 'faq-drafts'] });
-    });
+    await act(() => mounted.client.invalidateQueries({ queryKey: ['knowledge', 'faq-drafts'] }));
     await flush();
     expect(importer.textContent).toContain('草稿版本读取失败');
     expect(button('发布本批 1 条 FAQ', importer).disabled).toBe(true);

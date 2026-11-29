@@ -133,7 +133,8 @@ describe('git status and diff parsers', () => {
     });
     const stages = new Map(plan.stages.map((stage) => [stage.stage, stage]));
     expect(plan.affectedPackages).toEqual(['core', 'db', 'worker', 'api', 'web']);
-    expect(stages.get('typecheck')?.enabled).toBe(true);
+    expect(stages.get('typecheck:backend')?.enabled).toBe(true);
+    expect(stages.get('typecheck:web')?.enabled).toBe(true);
     expect(stages.get('typecheck:scripts')?.enabled).toBe(true);
     expect(stages.get('lint:docs')?.enabled).toBe(true);
   });
@@ -174,8 +175,17 @@ describe('planCi', () => {
     expect(plan.mode).toBe('full');
     expect(plan.fullRun).toBe(true);
     expect(stages.get('lint:contract:test')?.enabled).toBe(true);
+    expect(stages.get('typecheck:backend')?.args).toEqual(['run', 'typecheck:backend']);
+    expect(stages.get('typecheck:backend')?.dependsOn).toEqual([]);
+    expect(stages.get('typecheck:web')?.args).toEqual(['run', 'typecheck:web']);
+    expect(stages.get('typecheck:web')?.dependsOn).toEqual(['typecheck:backend']);
     expect(stages.get('build:web')?.args).toEqual(['run', '--filter', '@agentport/web', 'build']);
+    expect(stages.get('build:web')?.dependsOn).toEqual(['typecheck:backend']);
+    expect(stages.get('test')?.dependsOn).toEqual(['typecheck:backend']);
+    expect(stages.get('test:web')?.args).toEqual(['run', 'test:web', '--', '--maxWorkers=4']);
+    expect(stages.get('test:web')?.dependsOn).toEqual(['typecheck:backend']);
     expect(stages.get('openui:check')?.args).toEqual(['run', 'openui:check', '--', '--no-tests']);
+    expect(stages.get('openui:check')?.dependsOn).toEqual(['typecheck:backend']);
     expect(stages.get('openui:audit')?.enabled).toBe(true);
     expect(stages.get('openui:audit')?.args).toEqual(['run', 'openui:audit']);
     expect(stages.get('openui:audit')?.dependsOn).toEqual([]);
@@ -190,7 +200,9 @@ describe('planCi', () => {
     });
     const stages = byName(plan);
     expect(plan.mode).toBe('fast');
-    expect(stages.get('typecheck')?.enabled).toBe(true);
+    expect(stages.get('typecheck:backend')?.enabled).toBe(true);
+    expect(stages.get('typecheck:web')?.enabled).toBe(true);
+    expect(stages.get('typecheck:web')?.dependsOn).toEqual(['typecheck:backend']);
     expect(stages.get('typecheck:scripts')?.enabled).toBe(true);
     expect(stages.get('typecheck:e2e')?.enabled).toBe(true);
     expect(stages.get('typecheck:tests')?.enabled).toBe(true);
@@ -226,16 +238,19 @@ describe('planCi', () => {
     );
   });
 
-  test('activates typecheck:e2e with typecheck dependency when backend package changes', () => {
+  test('activates typecheck:e2e with typecheck:backend dependency and skips typecheck:web when backend package changes', () => {
     const plan = planCi({
       options: parseCiArgs(['--changed']),
       changedFiles: ['packages/db/src/index.ts'],
     });
     const stages = byName(plan);
+    expect(stages.get('typecheck:backend')?.enabled).toBe(true);
+    expect(stages.get('typecheck:web')?.enabled).toBe(false);
+    expect(stages.get('typecheck:web')?.skipReason).toBe('unchanged');
     expect(stages.get('typecheck:e2e')?.enabled).toBe(true);
-    expect(stages.get('typecheck:e2e')?.dependsOn).toEqual(['typecheck']);
+    expect(stages.get('typecheck:e2e')?.dependsOn).toEqual(['typecheck:backend']);
     expect(stages.get('typecheck:tests')?.enabled).toBe(true);
-    expect(stages.get('typecheck:tests')?.dependsOn).toEqual(['typecheck']);
+    expect(stages.get('typecheck:tests')?.dependsOn).toEqual(['typecheck:backend']);
   });
 
   test('activates typecheck:tests when packages/db test files change', () => {
@@ -245,7 +260,7 @@ describe('planCi', () => {
     });
     const stages = byName(plan);
     expect(stages.get('typecheck:tests')?.enabled).toBe(true);
-    expect(stages.get('typecheck:tests')?.dependsOn).toEqual(['typecheck']);
+    expect(stages.get('typecheck:tests')?.dependsOn).toEqual(['typecheck:backend']);
   });
 
   test('activates typecheck:tests when packages/api source or test files change', () => {
@@ -256,7 +271,7 @@ describe('planCi', () => {
       });
       const stages = byName(plan);
       expect(stages.get('typecheck:tests')?.enabled).toBe(true);
-      expect(stages.get('typecheck:tests')?.dependsOn).toEqual(['typecheck']);
+      expect(stages.get('typecheck:tests')?.dependsOn).toEqual(['typecheck:backend']);
     }
   });
 
@@ -271,7 +286,7 @@ describe('planCi', () => {
       });
       const stages = byName(plan);
       expect(stages.get('typecheck:tests')?.enabled).toBe(true);
-      expect(stages.get('typecheck:tests')?.dependsOn).toEqual(['typecheck']);
+      expect(stages.get('typecheck:tests')?.dependsOn).toEqual(['typecheck:backend']);
     }
   });
 
@@ -283,7 +298,7 @@ describe('planCi', () => {
       });
       const stages = byName(plan);
       expect(stages.get('typecheck:tests')?.enabled).toBe(true);
-      expect(stages.get('typecheck:tests')?.dependsOn).toEqual(['typecheck']);
+      expect(stages.get('typecheck:tests')?.dependsOn).toEqual(['typecheck:backend']);
     }
   });
 
@@ -300,9 +315,11 @@ describe('planCi', () => {
     expect(stages.get('lint:contract')?.enabled).toBe(true);
     expect(stages.get('lint:contract:test')?.enabled).toBe(false);
     expect(stages.get('lint:docs')?.enabled).toBe(false);
-    expect(stages.get('typecheck')?.enabled).toBe(true);
+    expect(stages.get('typecheck:backend')?.enabled).toBe(true);
+    expect(stages.get('typecheck:web')?.enabled).toBe(true);
+    expect(stages.get('typecheck:web')?.dependsOn).toEqual(['typecheck:backend']);
     expect(stages.get('typecheck:tests')?.enabled).toBe(true);
-    expect(stages.get('typecheck:tests')?.dependsOn).toEqual(['typecheck']);
+    expect(stages.get('typecheck:tests')?.dependsOn).toEqual(['typecheck:backend']);
     expect(stages.get('build:web')?.enabled).toBe(true);
     expect(stages.get('test:web')?.enabled).toBe(true);
     expect(stages.get('test')?.enabled).toBe(false);
@@ -332,7 +349,8 @@ describe('planCi', () => {
     const stages = byName(plan);
     expect(stages.get('lint:docs')?.enabled).toBe(true);
     expect(stages.get('typecheck:scripts')?.enabled).toBe(true);
-    expect(stages.get('typecheck')?.enabled).toBe(false);
+    expect(stages.get('typecheck:backend')?.enabled).toBe(false);
+    expect(stages.get('typecheck:web')?.enabled).toBe(false);
   });
 
   test('triggers full run when root config file changes', () => {
@@ -345,7 +363,7 @@ describe('planCi', () => {
     expect(byName(plan).get('lint:contract:test')?.enabled).toBe(true);
   });
 
-  test('activates openui:check and typecheck for shared/script openui triggers without build:web dependency', () => {
+  test('activates openui:check and typecheck stages for shared/script openui triggers without build:web dependency', () => {
     const sharedPlan = planCi({
       options: parseCiArgs(['--changed']),
       changedFiles: ['packages/shared/src/openui/definitions.ts'],
@@ -357,15 +375,17 @@ describe('planCi', () => {
       changedFiles: ['scripts/check-openui.mjs'],
     });
     const scriptStages = byName(scriptPlan);
-    expect(scriptStages.get('typecheck')?.enabled).toBe(true);
+    expect(scriptStages.get('typecheck:backend')?.enabled).toBe(true);
+    expect(scriptStages.get('typecheck:web')?.enabled).toBe(true);
     expect(scriptStages.get('openui:check')?.enabled).toBe(true);
-    expect(scriptStages.get('openui:check')?.dependsOn).toEqual(['typecheck']);
+    expect(scriptStages.get('openui:check')?.dependsOn).toEqual(['typecheck:backend']);
 
     const fastScriptPlan = planCi({
       options: parseCiArgs(['--changed', '--fast']),
       changedFiles: ['scripts/check-openui.mjs'],
     });
-    expect(byName(fastScriptPlan).get('typecheck')?.enabled).toBe(false);
+    expect(byName(fastScriptPlan).get('typecheck:backend')?.enabled).toBe(false);
+    expect(byName(fastScriptPlan).get('typecheck:web')?.enabled).toBe(false);
     expect(byName(fastScriptPlan).get('openui:check')?.skipReason).toBe('--fast');
     expect(byName(fastScriptPlan).get('openui:audit')?.enabled).toBe(true);
   });
@@ -381,8 +401,10 @@ describe('planCi', () => {
     expect(auditScriptStages.get('openui:audit')?.dependsOn).toEqual([]);
     expect(auditScriptStages.get('openui:check')?.enabled).toBe(false);
     expect(auditScriptStages.get('openui:check')?.skipReason).toBe('unchanged');
-    expect(auditScriptStages.get('typecheck')?.enabled).toBe(false);
-    expect(auditScriptStages.get('typecheck')?.skipReason).toBe('unchanged');
+    expect(auditScriptStages.get('typecheck:backend')?.enabled).toBe(false);
+    expect(auditScriptStages.get('typecheck:backend')?.skipReason).toBe('unchanged');
+    expect(auditScriptStages.get('typecheck:web')?.enabled).toBe(false);
+    expect(auditScriptStages.get('typecheck:web')?.skipReason).toBe('unchanged');
 
     const fastAuditScriptPlan = planCi({
       options: parseCiArgs(['--changed', '--fast']),
@@ -450,16 +472,18 @@ describe('planCi', () => {
     expect(stages.get('test')?.enabled).toBe(true);
   });
 
-  test('includes typecheck:e2e in e2e dependsOn and always uses @agentport/web build filter', () => {
+  test('includes typecheck:backend, typecheck:web, and typecheck:e2e in e2e dependsOn and always uses @agentport/web build filter', () => {
     const plan = planCi({
       options: parseCiArgs(['--changed', '--e2e']),
       changedFiles: ['scripts/ci.ts'],
     });
     const stages = byName(plan);
-    expect(stages.get('typecheck')?.enabled).toBe(false);
+    expect(stages.get('typecheck:backend')?.enabled).toBe(false);
+    expect(stages.get('typecheck:web')?.enabled).toBe(false);
     expect(stages.get('build:web')?.args).toEqual(['run', '--filter', '@agentport/web', 'build']);
     expect(stages.get('e2e')?.dependsOn).toEqual([
-      'typecheck',
+      'typecheck:backend',
+      'typecheck:web',
       'typecheck:e2e',
       'build:web',
       'openui:check',
@@ -504,6 +528,7 @@ describe('planCi', () => {
       '--cwd',
       'scripts',
       './ci-planner.test.ts',
+      './test-backend-sharded.test.ts',
       './check-ratchets.test.ts',
       './check-dist-fresh.test.ts',
       './check-db-migrations.test.ts',
@@ -539,6 +564,17 @@ describe('planCi', () => {
       });
       expect(byName(backendEntryPlan).get('test')?.enabled).toBe(true);
     }
+
+    for (const file of [
+      'scripts/test-backend-sharded.ts',
+      'scripts/test-backend-sharded.test.ts',
+    ]) {
+      const shardedTestPlan = planCi({
+        options: parseCiArgs(['--changed']),
+        changedFiles: [file],
+      });
+      expect(byName(shardedTestPlan).get('scripts:test')?.enabled).toBe(true);
+    }
   });
 
   test('includes audit:high only when --security is passed and keeps it enabled in --fast', () => {
@@ -563,7 +599,7 @@ describe('planCi', () => {
     });
   });
 
-  test('activates lint:db with typecheck prerequisite across schema, migration and script triggers', () => {
+  test('activates lint:db with typecheck:backend prerequisite across schema, migration and script triggers', () => {
     for (const file of [
       'packages/db/src/schema/agents.ts',
       'packages/db/migrations/0109_bounded_document_titles.sql',
@@ -574,14 +610,14 @@ describe('planCi', () => {
         changedFiles: [file],
       });
       const stages = byName(plan);
-      expect(stages.get('typecheck')?.enabled).toBe(true);
+      expect(stages.get('typecheck:backend')?.enabled).toBe(true);
       expect(stages.get('lint:db')).toEqual({
         stage: 'lint:db',
         args: ['run', 'lint:db'],
         enabled: true,
         skipReason: undefined,
         fixHint: 'bun run db:generate',
-        dependsOn: ['typecheck'],
+        dependsOn: ['typecheck:backend'],
       });
     }
 

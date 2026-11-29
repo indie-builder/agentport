@@ -159,9 +159,9 @@ let router: ReturnType<typeof createRouter>;
 let viewportWidth: number;
 
 async function flush() {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 20));
-  });
+  for (let tick = 0; tick < 3; tick += 1) {
+    await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
+  }
 }
 
 async function mount(initialEntry = '/chat?agent=agent-a&conversation=conversation-a') {

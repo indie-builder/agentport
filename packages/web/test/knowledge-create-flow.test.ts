@@ -107,16 +107,25 @@ async function cleanup() {
 afterEach(() => cleanup());
 
 async function flush() {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  });
-  await waitForRequests();
+  for (let tick = 0; tick < 4; tick += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await waitForRequests();
+  }
 }
 
 async function waitFor(probe: () => boolean, tries = 60): Promise<void> {
-  for (let attempt = 0; attempt < tries; attempt += 1) {
+  if (probe()) return;
+  await flush();
+  if (probe()) return;
+  const deadline = Date.now() + tries * 50;
+  while (Date.now() < deadline) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    });
+    await waitForRequests();
     if (probe()) return;
-    await flush();
   }
   expect(probe()).toBe(true);
 }

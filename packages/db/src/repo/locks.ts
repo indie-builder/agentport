@@ -94,8 +94,9 @@ function connectionError(reason: unknown): Error {
 }
 
 export interface AdvisoryLockOptions {
-  holdTimeoutMs?: number;
-  timeoutMessage?: string;
+  holdTimeoutMs?: number | undefined;
+  timeoutMessage?: string | undefined;
+  controlTimeoutMs?: number | undefined;
 }
 
 export async function withAdvisoryLock<T>(
@@ -111,6 +112,14 @@ export async function withAdvisoryLock<T>(
   const timeoutMessage =
     (typeof holdTimeoutOrOptions === 'object' ? holdTimeoutOrOptions.timeoutMessage : undefined) ??
     '删除操作超过持锁时间上限，操作未完成';
+  const controlTimeoutMs =
+    (typeof holdTimeoutOrOptions === 'object'
+      ? holdTimeoutOrOptions.controlTimeoutMs
+      : undefined) ?? CONTROL_QUERY_TIMEOUT_MS;
+  const controlTimeout =
+    typeof holdTimeoutOrOptions === 'object' && holdTimeoutOrOptions.controlTimeoutMs !== undefined
+      ? `${holdTimeoutOrOptions.controlTimeoutMs}ms`
+      : CONTROL_QUERY_TIMEOUT;
   const client = await databaseClient.reserve().catch((err: unknown) => {
     throw serviceError('无法取得数据库锁，操作未执行', err);
   });
@@ -151,11 +160,11 @@ export async function withAdvisoryLock<T>(
       const timer = setTimeout(() => {
         reject(
           destroyControl(
-            '数据库锁控制查询超过客户端 5s 截止，连接已销毁',
+            `数据库锁控制查询超过客户端 ${controlTimeout} 截止，连接已销毁`,
             new Error('control query client deadline exceeded'),
           ),
         );
-      }, CONTROL_QUERY_TIMEOUT_MS);
+      }, controlTimeoutMs);
       timer.unref?.();
       client.unsafe<R[]>(text, values).then(
         (result) => {
@@ -198,8 +207,8 @@ export async function withAdvisoryLock<T>(
   try {
     statementTimeout = await readSetting('statement_timeout');
     lockTimeout = await readSetting('lock_timeout');
-    await setSetting('statement_timeout', CONTROL_QUERY_TIMEOUT);
-    await setSetting('lock_timeout', CONTROL_QUERY_TIMEOUT);
+    await setSetting('statement_timeout', controlTimeout);
+    await setSetting('lock_timeout', controlTimeout);
     await control('select pg_advisory_lock(hashtext($1))', [key]);
     lockHeld = true;
     startHoldDeadline();
@@ -224,7 +233,7 @@ export async function withAdvisoryLock<T>(
         throw serviceError('数据库连接已失效，取消解锁并销毁连接', broken);
       }
       if (!lockHeld) throw serviceError('无法取得数据库锁，操作未执行');
-      await bounded(setSetting('statement_timeout', CONTROL_QUERY_TIMEOUT));
+      await bounded(setSetting('statement_timeout', controlTimeout));
       const unlock = await bounded(
         control<{ unlocked: boolean }>('select pg_advisory_unlock(hashtext($1)) as unlocked', [
           key,

@@ -1,5 +1,5 @@
 import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
 const ROOT = resolve(import.meta.dir, '..');
@@ -8,11 +8,15 @@ const CACHE_DIR = join(ROOT, '.cache');
 const JAR_PATH = join(CACHE_DIR, 'tla2tools-1.7.4.jar');
 const JAR_URL = 'https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar';
 const JAR_SHA256 = '936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88';
+const HEAVY_WORKERS = Math.min(4, Math.max(2, Math.floor(availableParallelism() / 3)));
 
-type CheckSpec = { name: string; dir: string; tla: string; cfg: string } & (
-  | { kind: 'pass' }
-  | { kind: 'expect-fail' | 'finding'; invariant: string }
-);
+type CheckSpec = {
+  name: string;
+  dir: string;
+  tla: string;
+  cfg: string;
+  workers?: number;
+} & ({ kind: 'pass' } | { kind: 'expect-fail' | 'finding'; invariant: string });
 
 const CHECKS: CheckSpec[] = [
   {
@@ -21,6 +25,7 @@ const CHECKS: CheckSpec[] = [
     dir: 'agent-run-lifecycle',
     tla: 'AgentRunLifecycle.tla',
     cfg: 'AgentRunLifecycle.cfg',
+    workers: HEAVY_WORKERS,
   },
   {
     kind: 'expect-fail',
@@ -169,7 +174,7 @@ async function runTlc(javaBin: string, jarPath: string, check: CheckSpec) {
         jarPath,
         'tlc2.TLC',
         '-workers',
-        '2',
+        String(check.workers ?? 1),
         '-metadir',
         metaDir,
         '-config',
@@ -214,7 +219,7 @@ const started = performance.now();
 const javaBin = await resolveJava17();
 const jarPath = await ensureTlaJar();
 
-const outcomes = await mapLimit(CHECKS, 3, async (check) => ({
+const outcomes = await mapLimit(CHECKS, 2, async (check) => ({
   check,
   ...(await runTlc(javaBin, jarPath, check)),
 }));

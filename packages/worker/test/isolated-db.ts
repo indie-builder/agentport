@@ -192,7 +192,7 @@ export async function createIsolatedDatabase(
 }
 
 async function dropDatabase(adminUrl: string, name: string): Promise<void> {
-  const admin = createDb(adminUrl, { max: 1 });
+  const admin = createDb(adminUrl, { max: 1, statementTimeout: '0' });
   try {
     await admin.client.unsafe(`drop database if exists "${name}" with (force)`);
   } finally {

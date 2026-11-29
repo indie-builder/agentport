@@ -67,20 +67,19 @@ function deferred<T>() {
   });
   return { promise, resolve, reject };
 }
-async function flush() {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  });
+async function flush(ms = 0, ticks = 3) {
+  for (let i = 0; i < ticks; i += 1) await act(() => new Promise((r) => setTimeout(r, ms)));
 }
 async function waitFor<T>(probe: () => T, tries = 40): Promise<T> {
-  for (let i = 0; i < tries; i += 1) {
+  const deadline = Date.now() + tries * 10;
+  for (let pass = 0; ; pass += 1) {
     try {
       const value = probe();
       if (value) return value;
     } catch {}
-    await flush();
+    if (pass > 0 && Date.now() >= deadline) return probe();
+    await flush(pass === 0 ? 0 : 5, pass === 0 ? 3 : 1);
   }
-  return probe();
 }
 function button(text: string, scope: ParentNode = document): HTMLButtonElement {
   const element = [...scope.querySelectorAll<HTMLButtonElement>('button')].find(

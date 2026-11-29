@@ -27,17 +27,20 @@ function withDb<A>(run: () => Promise<A>): Effect.Effect<A, DbError> {
   }).pipe(Effect.retry(DB_RETRY));
 }
 
+const DEFAULT_QUEUE_PROBE_TIMEOUT_MS = 20_000;
+
 function probeJobGone(
   queue: Pick<Queue, 'getJob'>,
   id: string,
   onError: Effect.Effect<void>,
+  timeoutMs: number = DEFAULT_QUEUE_PROBE_TIMEOUT_MS,
 ): Effect.Effect<boolean> {
   return Effect.gen(function* () {
     const probe = yield* Effect.result(
       Effect.tryPromise({
         try: () => queueState(queue, id),
         catch: () => new Error('queue probe failed'),
-      }).pipe(Effect.timeout(20_000)),
+      }).pipe(Effect.timeout(timeoutMs)),
     );
     if (Result.isFailure(probe)) {
       yield* onError;
@@ -178,6 +181,7 @@ function reconcileRunning(
   candidate: RunningCandidate,
   queue: Pick<Queue, 'getJob'>,
   cleanup: ReconcileCleanup,
+  queueProbeTimeoutMs: number,
 ): Effect.Effect<boolean, DbError> {
   return Effect.gen(function* () {
     const gone = yield* probeJobGone(
@@ -186,6 +190,7 @@ function reconcileRunning(
       Effect.sync(() => {
         logger.warn({ runId: candidate.id }, 'run queue probe failed, keeping running run');
       }),
+      queueProbeTimeoutMs,
     );
     if (!gone) return false;
 
@@ -248,6 +253,7 @@ function reconcileQueued(
   candidate: RunRef,
   cutoff: Date,
   queue: Pick<Queue, 'getJob'>,
+  queueProbeTimeoutMs: number,
 ): Effect.Effect<boolean, DbError> {
   return Effect.gen(function* () {
     const gone = yield* probeJobGone(
@@ -256,6 +262,7 @@ function reconcileQueued(
       Effect.sync(() => {
         logger.warn({ runId: candidate.id }, 'run queue probe failed, keeping queued run');
       }),
+      queueProbeTimeoutMs,
     );
     if (!gone) return false;
     return yield* Effect.promise(() =>
@@ -279,7 +286,9 @@ export async function reconcileOrphanedRuns(
   agentTimeoutMs: number,
   queue: Pick<Queue, 'getJob'>,
   cleanup: ReconcileCleanup,
+  options?: { queueProbeTimeoutMs?: number | undefined },
 ): Promise<number> {
+  const queueProbeTimeoutMs = options?.queueProbeTimeoutMs ?? DEFAULT_QUEUE_PROBE_TIMEOUT_MS;
   const cutoff = new Date(Date.now() - agentTimeoutMs - GRACE_MS);
   const staleQueued = and(
     eq(schema.agentRuns.status, 'queued'),
@@ -301,14 +310,15 @@ export async function reconcileOrphanedRuns(
       [
         Effect.forEach(
           running,
-          (candidate) => reconcileRunning(db, logger, candidate, queue, cleanup),
+          (candidate) =>
+            reconcileRunning(db, logger, candidate, queue, cleanup, queueProbeTimeoutMs),
           {
             concurrency: 4,
           },
         ),
         Effect.forEach(
           queued,
-          (candidate) => reconcileQueued(db, logger, candidate, cutoff, queue),
+          (candidate) => reconcileQueued(db, logger, candidate, cutoff, queue, queueProbeTimeoutMs),
           { concurrency: 4 },
         ),
       ],

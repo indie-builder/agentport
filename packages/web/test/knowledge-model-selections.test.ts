@@ -61,10 +61,12 @@ async function cleanup() {
 afterEach(() => cleanup());
 
 async function flush() {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  });
-  await waitForRequests();
+  for (let tick = 0; tick < 4; tick += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    await waitForRequests();
+  }
 }
 
 function Probe() {

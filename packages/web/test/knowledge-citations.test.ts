@@ -81,10 +81,12 @@ function mount(element: ReturnType<typeof createElement>) {
   );
 }
 
-function flush() {
-  return act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  });
+async function flush() {
+  for (let tick = 0; tick < 4; tick += 1) {
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+  }
 }
 
 beforeEach(() => {

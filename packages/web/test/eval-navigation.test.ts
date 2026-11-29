@@ -186,8 +186,21 @@ async function click(label: string) {
 }
 
 async function actWaitFor(assert: () => void) {
+  if (vi.isFakeTimers()) {
+    for (let tick = 0; tick < 20; tick += 1) {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(25);
+      });
+      try {
+        assert();
+        return;
+      } catch {}
+    }
+    assert();
+    return;
+  }
   await act(async () => {
-    await vi.waitFor(assert);
+    await vi.waitFor(assert, { interval: 5 });
   });
 }
 
@@ -693,40 +706,45 @@ describe('evaluation cases URL filter and search', () => {
   });
 
   it('respects IME composition, syncs search to URL with replace, and clears on reset', async () => {
-    const router = await mount(false, {
-      url: '/eval?agent=agent-a&tab=cases',
-      openDialog: false,
-      cases,
-    });
+    vi.useFakeTimers();
+    try {
+      const router = await mount(false, {
+        url: '/eval?agent=agent-a&tab=cases',
+        openDialog: false,
+        cases,
+      });
 
-    await actWaitFor(() => expect(container.textContent).toContain('Alpha LLM'));
-    const input = document.querySelector<HTMLInputElement>('input[aria-label="搜索用例"]');
-    if (!input) throw new Error('Missing case search input');
+      await actWaitFor(() => expect(container.textContent).toContain('Alpha LLM'));
+      const input = document.querySelector<HTMLInputElement>('input[aria-label="搜索用例"]');
+      if (!input) throw new Error('Missing case search input');
 
-    await act(async () => {
-      input.dispatchEvent(new Event('compositionstart', { bubbles: true }));
-    });
-    await typeSearch('Beta');
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 260));
-    });
-    expect(router.state.location.search.q).toBeUndefined();
+      await act(async () => {
+        input.dispatchEvent(new Event('compositionstart', { bubbles: true }));
+      });
+      await typeSearch('Beta');
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(260);
+      });
+      expect(router.state.location.search.q).toBeUndefined();
 
-    await act(async () => {
-      input.dispatchEvent(new Event('compositionend', { bubbles: true }));
-    });
-    await actWaitFor(() => expect(router.state.location.search.q).toBe('Beta'));
-    expect(container.textContent).toContain('Beta Tools');
-    expect(container.textContent).not.toContain('Alpha LLM');
+      await act(async () => {
+        input.dispatchEvent(new Event('compositionend', { bubbles: true }));
+      });
+      await actWaitFor(() => expect(router.state.location.search.q).toBe('Beta'));
+      expect(container.textContent).toContain('Beta Tools');
+      expect(container.textContent).not.toContain('Alpha LLM');
 
-    await click('包含匹配');
-    await actWaitFor(() => expect(router.state.location.search.filter).toBe('contains'));
-    await actWaitFor(() => expect(container.textContent).toContain('没有匹配的用例'));
+      await click('包含匹配');
+      await actWaitFor(() => expect(router.state.location.search.filter).toBe('contains'));
+      await actWaitFor(() => expect(container.textContent).toContain('没有匹配的用例'));
 
-    await click('重置筛选');
-    await actWaitFor(() => expect(router.state.location.search.q).toBeUndefined());
-    expect(router.state.location.search.filter).toBeUndefined();
-    expect(container.textContent).toContain('Alpha LLM');
-    expect(container.textContent).toContain('Gamma Contains');
+      await click('重置筛选');
+      await actWaitFor(() => expect(router.state.location.search.q).toBeUndefined());
+      expect(router.state.location.search.filter).toBeUndefined();
+      expect(container.textContent).toContain('Alpha LLM');
+      expect(container.textContent).toContain('Gamma Contains');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -134,7 +134,24 @@ class FakeSandboxProvider implements SandboxProvider {
             sandboxState.onStarted?.();
           }, 10);
         }
-        if (frame.type === 'cancel') sandboxState.cancelFrames += 1;
+        if (frame.type === 'cancel') {
+          sandboxState.cancelFrames += 1;
+          if (frame.runId !== undefined) {
+            const runId = frame.runId;
+            setTimeout(() => {
+              child.stdout.write(
+                `${JSON.stringify({
+                  type: 'settled',
+                  runId,
+                  code: null,
+                  signal: null,
+                  stopped: false,
+                  error: 'still running after cancel',
+                })}\n`,
+              );
+            }, 10);
+          }
+        }
         newline = buffer.indexOf('\n');
       }
     });

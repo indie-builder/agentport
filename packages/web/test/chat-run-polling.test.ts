@@ -101,7 +101,11 @@ let root: Root;
 
 async function flush(ms = 20) {
   await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, ms));
+    if (vi.isFakeTimers()) {
+      await vi.advanceTimersByTimeAsync(ms);
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, ms));
+    }
   });
 }
 
@@ -188,59 +192,74 @@ afterEach(async () => {
 
 describe('healthy stream detail polling', () => {
   it('stops full run detail reads while the stream stays healthy', async () => {
-    await mount();
-    expect(runReads()).toBe(1);
+    vi.useFakeTimers();
+    try {
+      await mount();
+      expect(runReads()).toBe(1);
 
-    source().onopen?.();
-    await flush();
-    expect(useChatStore.getState().phase).toMatchObject({ kind: 'streaming' });
+      source().onopen?.();
+      await flush();
+      expect(useChatStore.getState().phase).toMatchObject({ kind: 'streaming' });
 
-    const before = runReads();
-    await flush(6_200);
-    expect(runReads()).toBe(before);
+      const before = runReads();
+      await flush(6_200);
+      expect(runReads()).toBe(before);
 
-    source().emit({ type: 'text_delta', text: 'streamed answer' });
-    source().emit({ type: 'run_finished', status: 'succeeded' });
-    await flush();
-    const texts = useChatStore
-      .getState()
-      .items.filter((item) => item.kind === 'text')
-      .map((item) => item.text);
-    expect(texts).toContain('streamed answer');
+      source().emit({ type: 'text_delta', text: 'streamed answer' });
+      source().emit({ type: 'run_finished', status: 'succeeded' });
+      await flush();
+      const texts = useChatStore
+        .getState()
+        .items.filter((item) => item.kind === 'text')
+        .map((item) => item.text);
+      expect(texts).toContain('streamed answer');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('keeps the fallback read until the stream opens, then stops it', async () => {
-    await mount();
-    expect(runReads()).toBe(1);
+    vi.useFakeTimers();
+    try {
+      await mount();
+      expect(runReads()).toBe(1);
 
-    await flush(2_200);
-    expect(runReads()).toBeGreaterThan(1);
+      await flush(2_200);
+      expect(runReads()).toBeGreaterThan(1);
 
-    source().onopen?.();
-    await flush();
-    const before = runReads();
-    await flush(2_400);
-    expect(runReads()).toBe(before);
+      source().onopen?.();
+      await flush();
+      const before = runReads();
+      await flush(2_400);
+      expect(runReads()).toBe(before);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('drops health on a protocol error before onerror fires and resumes polling', async () => {
-    await mount();
-    source().onopen?.();
-    await flush();
-    expect(useChatStore.getState().phase).toMatchObject({ kind: 'streaming' });
+    vi.useFakeTimers();
+    try {
+      await mount();
+      source().onopen?.();
+      await flush();
+      expect(useChatStore.getState().phase).toMatchObject({ kind: 'streaming' });
 
-    source().emit({ type: 'error', message: 'run failed' });
-    expect(useChatStore.getState().phase).toMatchObject({ kind: 'detached' });
+      source().emit({ type: 'error', message: 'run failed' });
+      expect(useChatStore.getState().phase).toMatchObject({ kind: 'detached' });
 
-    vi.mocked(api.run).mockResolvedValue({
-      ...running,
-      run: { ...running.run, status: 'succeeded', latencyMs: 1 },
-    });
-    const before = runReads();
-    await flush(2_400);
-    expect(runReads()).toBeGreaterThan(before);
-    expect(useChatStore.getState().phase).toEqual({ kind: 'idle' });
-    expect(useChatStore.getState().lastRun?.status).toBe('succeeded');
+      vi.mocked(api.run).mockResolvedValue({
+        ...running,
+        run: { ...running.run, status: 'succeeded', latencyMs: 1 },
+      });
+      const before = runReads();
+      await flush(2_400);
+      expect(runReads()).toBeGreaterThan(before);
+      expect(useChatStore.getState().phase).toEqual({ kind: 'idle' });
+      expect(useChatStore.getState().lastRun?.status).toBe('succeeded');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

@@ -3,12 +3,22 @@ import { createDb } from '../src/client.js';
 
 const url = (): string => process.env.DATABASE_URL ?? '';
 
-it('cancels slow SQL instead of holding a pool slot indefinitely', async () => {
+it('configures default statement_timeout to 15s', async () => {
   const { client } = createDb(url());
+  try {
+    const rows = await client.unsafe<{ statement_timeout: string }[]>('show statement_timeout');
+    expect(rows[0]?.statement_timeout).toBe('15s');
+  } finally {
+    await client.close();
+  }
+});
+
+it('cancels slow SQL instead of holding a pool slot indefinitely', async () => {
+  const { client } = createDb(url(), { statementTimeout: '300ms' });
   try {
     let error: unknown;
     try {
-      await client.unsafe('select pg_sleep(16)');
+      await client.unsafe('select pg_sleep(2)');
     } catch (caught) {
       error = caught;
     }
@@ -16,9 +26,10 @@ it('cancels slow SQL instead of holding a pool slot indefinitely', async () => {
   } finally {
     await client.close();
   }
-}, 20_000);
+});
+
 it('times out waiting for an exhausted connection pool', async () => {
-  const { client } = createDb(url(), { max: 1 });
+  const { client } = createDb(url(), { max: 1, poolWaitTimeoutMs: 250 });
   const held = await client.reserve();
   try {
     let error: unknown;
@@ -33,4 +44,4 @@ it('times out waiting for an exhausted connection pool', async () => {
     held.release();
     await client.close();
   }
-}, 10_000);
+});

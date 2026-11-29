@@ -87,9 +87,11 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
-  await act(async () => root.unmount());
+  await act(async () => {
+    root.unmount();
+    await settle();
+  });
   host.remove();
-  await new Promise((resolve) => setTimeout(resolve, 120));
 });
 
 async function render(element: ReactElement) {

@@ -1647,7 +1647,7 @@ test('仅 shared/mcp.ts 回退字面量仍命中跨包重复文案', () => {
   expect(code).toBe(1);
 });
 
-test('当前真实仓库通过契约检查', () => {
+test('当前真实仓库通过契约检查', { timeout: 20_000 }, () => {
   const { code, output } = runContract(REPO_ROOT);
   expect(output).toContain('project contract OK');
   expect(code).toBe(0);

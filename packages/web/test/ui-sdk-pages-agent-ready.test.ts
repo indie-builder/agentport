@@ -258,7 +258,7 @@ async function waitForPageReady(predicate: () => boolean, description: string) {
       return;
     }
     await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 15));
+      await new Promise((resolve) => setTimeout(resolve, 0));
     });
   }
   throw new Error(`Timed out waiting for page ready: ${description}`);
