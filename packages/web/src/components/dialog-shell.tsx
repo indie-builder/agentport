@@ -10,15 +10,6 @@ import {
   DialogTitle,
 } from './ui/dialog.js';
 
-type DialogShellProps = Pick<ComponentProps<typeof DialogContent>, 'className'> & {
-  children?: ReactNode;
-  finalFocus?: ComponentProps<typeof DialogContent>['finalFocus'];
-  title: string;
-  description?: string;
-  closeDisabled?: boolean;
-  footer?: ReactNode;
-};
-
 export function DialogShell({
   title,
   description,
@@ -27,9 +18,17 @@ export function DialogShell({
   finalFocus,
   closeDisabled = false,
   footer,
-}: DialogShellProps) {
+}: Pick<ComponentProps<typeof DialogContent>, 'className'> & {
+  children?: ReactNode;
+  finalFocus?: ComponentProps<typeof DialogContent>['finalFocus'];
+  title: string;
+  description?: string;
+  closeDisabled?: boolean;
+  footer?: ReactNode;
+}) {
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [bodyScrolls, setBodyScrolls] = useState(false);
+
   useLayoutEffect(() => {
     const el = bodyRef.current;
     if (!el) return;

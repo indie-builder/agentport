@@ -1,5 +1,4 @@
-import type { OutputContent, OutputFile } from '@agentport/shared';
-import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef } from 'react';
 import {
   ApiError,
@@ -9,8 +8,8 @@ import {
   type OutputShareList,
 } from '../api.js';
 import type { SharePreviewKind } from '../output-preview.js';
-import { useCursorList } from './client.js';
-import { OVERVIEW_QUERY_KEY } from './overview.js';
+import { mut, pairMut, useCursor, useFlatCursor, useIdQ, useQ } from './client.js';
+import { OVERVIEW_QUERY_KEY } from './platform.js';
 import { runKeys } from './runs.js';
 
 export const chatKeys = {
@@ -24,14 +23,8 @@ export const chatKeys = {
     ['conversation-output-file', id, runId, path] as const,
   outputBlob: (id: string | null, runId: string | null, path: string | null) =>
     ['conversation-output-blob', id, runId, path] as const,
-  search: (options: ConversationSearchOptions) =>
-    [
-      'conversation-search',
-      options.q ?? '',
-      options.agentId ?? null,
-      options.limit ?? 20,
-      options.cursor ?? null,
-    ] as const,
+  search: (o: ConversationSearchOptions) =>
+    ['conversation-search', o.q ?? '', o.agentId ?? null, o.limit ?? 20, o.cursor ?? null] as const,
   outputShares: (conversationId: string | null, runId: string | null, path: string | null) =>
     ['output-shares', conversationId, runId, path] as const,
   outputSharesAll: ['output-shares'] as const,
@@ -44,35 +37,28 @@ export const chatKeys = {
   ) => ['public-output-share-preview', shareId, token, kind] as const,
 };
 
-export function useConversations(agentId: string | null) {
-  return useCursorList({
-    queryKey: chatKeys.conversations(agentId),
-    queryFn: (cursor, signal) =>
+const k = chatKeys;
+const hasTriple = (a: string | null, b: string | null, c: string | null) =>
+  a !== null && b !== null && c !== null;
+
+export const useConversations = (agentId: string | null) =>
+  useFlatCursor(
+    k.conversations(agentId),
+    (c, s) =>
       api.conversations(
-        {
-          ...(agentId === null ? {} : { agentId }),
-          ...(cursor === undefined ? {} : { cursor }),
-        },
-        signal,
+        { ...(agentId === null ? {} : { agentId }), ...(c === undefined ? {} : { cursor: c }) },
+        s,
       ),
-    enabled: agentId !== null,
-    staleTime: 0,
-    select: (data) => data.pages.flatMap((page) => page.items),
-  });
-}
+    { enabled: agentId !== null, staleTime: 0 },
+  );
 
-const CONVERSATION_PAGE_SIZE = 50;
-
-export function useConversation(conversationId: string | null) {
-  return useInfiniteQuery({
-    queryKey: chatKeys.conversation(conversationId),
+export const useConversation = (conversationId: string | null) =>
+  useInfiniteQuery({
+    queryKey: k.conversation(conversationId),
     queryFn: ({ pageParam, signal }) =>
       api.conversation(
         conversationId ?? '',
-        {
-          limit: CONVERSATION_PAGE_SIZE,
-          ...(pageParam === null ? {} : { cursor: pageParam }),
-        },
+        { limit: 50, ...(pageParam === null ? {} : { cursor: pageParam }) },
         signal,
       ),
     initialPageParam: null as string | null,
@@ -91,210 +77,173 @@ export function useConversation(conversationId: string | null) {
       };
     },
   });
-}
 
-export function useConversationOutputs(conversationId: string | null, runId: string | null = null) {
-  return useCursorList({
-    queryKey:
-      runId === null
-        ? chatKeys.outputs(conversationId)
-        : chatKeys.runOutputs(conversationId, runId),
-    queryFn: (cursor, signal) =>
+export const useConversationOutputs = (
+  conversationId: string | null,
+  runId: string | null = null,
+) =>
+  useCursor(
+    runId === null ? k.outputs(conversationId) : k.runOutputs(conversationId, runId),
+    (c, s) =>
       api.outputs(
         conversationId ?? '',
         {
           limit: 50,
           ...(runId === null ? {} : { runId }),
-          ...(cursor === undefined ? {} : { cursor }),
+          ...(c === undefined ? {} : { cursor: c }),
         },
-        signal,
+        s,
       ),
-    enabled: conversationId !== null,
-    staleTime: 0,
-    select: (data) => ({
-      items: data.pages.flatMap((page) => page.items),
-      nextCursor: data.pages.at(-1)?.nextCursor ?? null,
-    }),
-  });
-}
+    {
+      enabled: conversationId !== null,
+      staleTime: 0,
+      select: (data) => ({
+        items: data.pages.flatMap((page) => page.items),
+        nextCursor: data.pages.at(-1)?.nextCursor ?? null,
+      }),
+    },
+  );
 
-export function useOutputContent(
-  conversationId: string | null,
-  runId: string | null,
+const useOutputQ = <T>(
+  key: readonly unknown[],
+  cId: string | null,
+  rId: string | null,
   path: string | null,
-) {
-  return useQuery<OutputContent>({
-    queryKey: chatKeys.outputContent(conversationId, runId, path),
-    queryFn: ({ signal }) =>
-      api.outputContent(conversationId ?? '', runId ?? '', path ?? '', signal),
-    enabled: conversationId !== null && runId !== null && path !== null,
-    staleTime: 5 * 60_000,
+  fn: (s: AbortSignal) => Promise<T>,
+  enabled = true,
+  staleTime = 5 * 60_000,
+) =>
+  useQ(key, ({ signal }) => fn(signal), {
+    enabled: hasTriple(cId, rId, path) && enabled,
+    staleTime,
   });
-}
 
-export function useOutputFile(
-  conversationId: string | null,
-  runId: string | null,
-  path: string | null,
-  enabled: boolean,
-) {
-  return useQuery<{ file: OutputFile }>({
-    queryKey: chatKeys.outputFile(conversationId, runId, path),
-    queryFn: ({ signal }) => api.outputFile(conversationId ?? '', runId ?? '', path ?? '', signal),
-    enabled: conversationId !== null && runId !== null && path !== null && enabled,
-    staleTime: 5 * 60_000,
-  });
-}
-
-export function useOutputBlob(
-  conversationId: string | null,
-  runId: string | null,
+export const useOutputContent = (cId: string | null, rId: string | null, path: string | null) =>
+  useOutputQ(k.outputContent(cId, rId, path), cId, rId, path, (s) =>
+    api.outputContent(cId ?? '', rId ?? '', path ?? '', s),
+  );
+export const useOutputFile = (
+  cId: string | null,
+  rId: string | null,
   path: string | null,
   enabled: boolean,
-) {
-  return useQuery<Blob>({
-    queryKey: chatKeys.outputBlob(conversationId, runId, path),
-    queryFn: ({ signal }) => api.outputBlob(conversationId ?? '', runId ?? '', path ?? '', signal),
-    enabled: conversationId !== null && runId !== null && path !== null && enabled,
-    staleTime: 5 * 60_000,
-  });
-}
-
-export function useOutputShares(
-  conversationId: string | null,
-  runId: string | null,
+) =>
+  useOutputQ(
+    k.outputFile(cId, rId, path),
+    cId,
+    rId,
+    path,
+    (s) => api.outputFile(cId ?? '', rId ?? '', path ?? '', s),
+    enabled,
+  );
+export const useOutputBlob = (
+  cId: string | null,
+  rId: string | null,
   path: string | null,
-) {
-  return useQuery<OutputShareList>({
-    queryKey: chatKeys.outputShares(conversationId, runId, path),
-    queryFn: ({ signal }) =>
-      api.outputShares(conversationId ?? '', { runId: runId ?? '', path: path ?? '' }, signal),
-    enabled: conversationId !== null && runId !== null && path !== null,
-    staleTime: 0,
-  });
-}
+  enabled: boolean,
+) =>
+  useOutputQ(
+    k.outputBlob(cId, rId, path),
+    cId,
+    rId,
+    path,
+    (s) => api.outputBlob(cId ?? '', rId ?? '', path ?? '', s),
+    enabled,
+  );
+export const useOutputShares = (cId: string | null, rId: string | null, path: string | null) =>
+  useOutputQ(
+    k.outputShares(cId, rId, path),
+    cId,
+    rId,
+    path,
+    (s) => api.outputShares(cId ?? '', { runId: rId ?? '', path: path ?? '' }, s),
+    true,
+    0,
+  );
 
-export function useCreateOutputShare() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: { conversationId: string; runId: string; path: string }) =>
-      api.createOutputShare(input.conversationId, { runId: input.runId, path: input.path }),
-    onSuccess: (share, input) => {
-      const key = chatKeys.outputShares(input.conversationId, input.runId, input.path);
-      client.setQueryData<OutputShareList>(key, (old) => ({
-        items: [share, ...(old?.items ?? []).filter((item) => item.id !== share.id)],
-      }));
-      void client.invalidateQueries({ queryKey: key });
-    },
-  });
-}
-
-export function useRevokeOutputShare() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (id: string) => api.revokeOutputShare(id),
-    onSuccess: () => void client.invalidateQueries({ queryKey: chatKeys.outputSharesAll }),
-  });
-}
-
-export function useBranchConversation() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: ({ id, fromMessageId }: { id: string; fromMessageId?: string }) =>
-      api.branchConversation(id, fromMessageId),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: chatKeys.conversations() });
-    },
-  });
-}
-
-export function useRenameConversation() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: { id: string; title: string }) =>
-      api.renameConversation(input.id, input.title),
-    onSuccess: (_conversation, input) => {
-      void client.invalidateQueries({ queryKey: chatKeys.conversations() });
-      void client.invalidateQueries({ queryKey: chatKeys.conversation(input.id) });
-    },
-  });
-}
-
-export function useDeleteConversation() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (id: string) => api.deleteConversation(id),
-    onSuccess: (_data, id) => {
-      void client.invalidateQueries({ queryKey: chatKeys.conversations() });
-      void client.invalidateQueries({ queryKey: chatKeys.conversation(id) });
-      void client.invalidateQueries({ queryKey: runKeys.all });
-      void client.invalidateQueries({ queryKey: OVERVIEW_QUERY_KEY });
-    },
-  });
-}
+export const useCreateOutputShare = mut(
+  (i: { conversationId: string; runId: string; path: string }) =>
+    api.createOutputShare(i.conversationId, { runId: i.runId, path: i.path }),
+  (share, i, client) => {
+    const key = k.outputShares(i.conversationId, i.runId, i.path);
+    client.setQueryData<OutputShareList>(key, (o) => ({
+      items: [share, ...(o?.items ?? []).filter((item) => item.id !== share.id)],
+    }));
+    return [key];
+  },
+);
+export const useRevokeOutputShare = mut(api.revokeOutputShare, [k.outputSharesAll]);
+export const useBranchConversation = mut(
+  ({ id, fromMessageId }: { id: string; fromMessageId?: string }) =>
+    api.branchConversation(id, fromMessageId),
+  [k.conversations()],
+);
+export const useRenameConversation = pairMut('id', 'title', api.renameConversation, (_c, i) => [
+  k.conversations(),
+  k.conversation(i.id),
+]);
+export const useDeleteConversation = mut(api.deleteConversation, (_d, id) => [
+  k.conversations(),
+  k.conversation(id),
+  runKeys.all,
+  OVERVIEW_QUERY_KEY,
+]);
 
 export function useConversationSearch(q: string, enabled: boolean, limit = 20) {
   const client = useQueryClient();
-  const queryKey = useMemo(() => chatKeys.search({ ...(q ? { q } : {}), limit }), [q, limit]);
-  const previousKey = useRef(queryKey);
+  const queryKey = useMemo(() => k.search({ ...(q ? { q } : {}), limit }), [q, limit]);
+  const prev = useRef(queryKey);
   useEffect(() => {
-    const previous = previousKey.current;
-    if (previous === queryKey) return;
-    previousKey.current = queryKey;
-    void client.cancelQueries({ queryKey: previous });
+    if (prev.current === queryKey) return;
+    const old = prev.current;
+    prev.current = queryKey;
+    void client.cancelQueries({ queryKey: old });
   }, [client, queryKey]);
 
-  return useCursorList({
+  return useCursor(
     queryKey,
-    queryFn: (cursor, signal) =>
+    (c, s) =>
       api.searchConversations(
-        {
-          ...(q ? { q } : {}),
-          limit,
-          ...(cursor === undefined ? {} : { cursor }),
-        },
-        signal,
+        { ...(q ? { q } : {}), limit, ...(c === undefined ? {} : { cursor: c }) },
+        s,
       ),
-    enabled,
-    staleTime: 0,
-  });
+    { enabled, staleTime: 0 },
+  );
 }
 
 export function usePublicOutputShare(shareId: string, token: string | null) {
-  const query = useQuery({
-    queryKey: chatKeys.publicOutputShare(shareId, token),
-    queryFn: () => api.publicOutputShare(shareId, token ?? ''),
-    enabled: token !== null,
-    retry: false,
-    staleTime: 0,
-    gcTime: 0,
-  });
-  const isInvalid =
-    token === null ||
-    (query.isError && query.error instanceof ApiError && query.error.status === 404);
-  return { ...query, isInvalid };
+  const query = useIdQ(
+    k.publicOutputShare(shareId, token),
+    token,
+    (t) => api.publicOutputShare(shareId, t),
+    {
+      retry: false,
+      staleTime: 0,
+      gcTime: 0,
+    },
+  );
+  return {
+    ...query,
+    isInvalid:
+      token === null ||
+      (query.isError && query.error instanceof ApiError && query.error.status === 404),
+  };
 }
 
 type PublicOutputSharePreviewData =
   | { kind: 'blob'; blob: Blob }
   | { kind: 'text'; content: string };
 
-export function usePublicOutputSharePreview(
+export const usePublicOutputSharePreview = (
   shareId: string,
   token: string,
   kind: Exclude<SharePreviewKind, 'none'>,
-) {
-  return useQuery<PublicOutputSharePreviewData>({
-    queryKey: chatKeys.publicOutputSharePreview(shareId, token, kind),
-    queryFn: async () => {
-      if (kind === 'image' || kind === 'pdf') {
-        return { kind: 'blob', blob: await api.publicOutputShareDownload(shareId, token) };
-      }
-      const data = await api.publicOutputShareContent(shareId, token);
-      return { kind: 'text', content: data.content };
-    },
-    retry: false,
-    staleTime: 0,
-    gcTime: 0,
-  });
-}
+) =>
+  useQ<PublicOutputSharePreviewData>(
+    k.publicOutputSharePreview(shareId, token, kind),
+    async () =>
+      kind === 'image' || kind === 'pdf'
+        ? { kind: 'blob', blob: await api.publicOutputShareDownload(shareId, token) }
+        : { kind: 'text', content: (await api.publicOutputShareContent(shareId, token)).content },
+    { retry: false, staleTime: 0, gcTime: 0 },
+  );

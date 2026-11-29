@@ -1,163 +1,76 @@
-import { useMutation, useQueries, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQueries } from '@tanstack/react-query';
 import { api, type KnowledgeFaqDetail, type KnowledgeSearchResponse } from '../api.js';
-import { useCursorList } from './client.js';
+import { idQ, mut, scopedMut, useCursor, useMut, useQ } from './client.js';
 import {
   isMissingJob,
   isTerminalKnowledgeJob,
   KNOWLEDGE_PAGE_SIZE,
-  knowledgeKeys,
+  knowledgeKeys as k,
 } from './knowledge-shared.js';
 
-export function useKnowledgeFaqs(
-  baseId: string,
+const faqItemKeys = (b: string, d: string) => [k.faqs(b), k.faq(d), k.documents(b)];
+
+export const useKnowledgeFaqs = (
+  b: string,
   filter: NonNullable<Parameters<typeof api.knowledgeFaqs>[1]>,
-) {
-  return useCursorList({
-    queryKey: [...knowledgeKeys.faqs(baseId), filter],
-    queryFn: (cursor, signal) =>
-      api.knowledgeFaqs(
-        baseId,
-        {
-          ...filter,
-          limit: KNOWLEDGE_PAGE_SIZE,
-          ...(cursor === undefined ? {} : { cursor }),
-        },
-        signal,
-      ),
-  });
-}
-
-export function useKnowledgeFaq(documentId: string | null) {
-  return useQuery({
-    queryKey: knowledgeKeys.faq(documentId ?? ''),
-    queryFn: ({ signal }) => api.knowledgeFaq(documentId ?? '', signal),
-    enabled: documentId !== null,
-    staleTime: 0,
-  });
-}
-
-function useKnowledgeFaqInvalidate(baseId: string) {
-  const client = useQueryClient();
-  return (documentId: string): void => {
-    void client.invalidateQueries({ queryKey: knowledgeKeys.faqs(baseId) });
-    void client.invalidateQueries({ queryKey: knowledgeKeys.faq(documentId) });
-    void client.invalidateQueries({ queryKey: knowledgeKeys.documents(baseId) });
-  };
-}
-
-export function useCreateKnowledgeFaq(baseId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: Parameters<typeof api.createKnowledgeFaq>[1]) =>
-      api.createKnowledgeFaq(baseId, input),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: knowledgeKeys.faqs(baseId) });
-      void client.invalidateQueries({ queryKey: knowledgeKeys.jobs(baseId) });
-    },
-  });
-}
-
-export function useUpdateKnowledgeFaq(baseId: string) {
-  const client = useQueryClient();
-  const invalidate = useKnowledgeFaqInvalidate(baseId);
-  return useMutation({
-    mutationFn: (vars: { documentId: string } & Parameters<typeof api.updateKnowledgeFaq>[1]) =>
-      api.updateKnowledgeFaq(vars.documentId, vars),
-    onSuccess: (_data, vars) => {
-      invalidate(vars.documentId);
-      void client.invalidateQueries({ queryKey: knowledgeKeys.jobs(baseId) });
-    },
-  });
-}
-
-export function usePublishKnowledgeFaq(baseId: string) {
-  const invalidate = useKnowledgeFaqInvalidate(baseId);
-  return useMutation({
-    mutationFn: (vars: {
-      documentId: string;
-      versionId: string;
-      expectedVersionId: string | null;
-    }) =>
-      api.publishKnowledgeFaq(vars.documentId, {
-        versionId: vars.versionId,
-        expectedVersionId: vars.expectedVersionId,
+) =>
+  useCursor([...k.faqs(b), filter], (c, s) =>
+    api.knowledgeFaqs(
+      b,
+      { ...filter, limit: KNOWLEDGE_PAGE_SIZE, ...(c === undefined ? {} : { cursor: c }) },
+      s,
+    ),
+  );
+export const useKnowledgeFaq = (id: string | null) =>
+  idQ(k.faq, api.knowledgeFaq, { staleTime: 0 })(id);
+export const useCreateKnowledgeFaq = scopedMut(api.createKnowledgeFaq, (b) => [
+  k.faqs(b),
+  k.jobs(b),
+]);
+export const useUpdateKnowledgeFaq = (b: string) =>
+  useMut(
+    (v: { documentId: string } & Parameters<typeof api.updateKnowledgeFaq>[1]) =>
+      api.updateKnowledgeFaq(v.documentId, v),
+    (_d, v) => [...faqItemKeys(b, v.documentId), k.jobs(b)],
+  );
+export const usePublishKnowledgeFaq = (b: string) =>
+  useMut(
+    (v: { documentId: string; versionId: string; expectedVersionId: string | null }) =>
+      api.publishKnowledgeFaq(v.documentId, {
+        versionId: v.versionId,
+        expectedVersionId: v.expectedVersionId,
       }),
-    onSuccess: (_data, vars) => invalidate(vars.documentId),
-  });
-}
-
-export function useSetKnowledgeFaqStatus(baseId: string) {
-  const invalidate = useKnowledgeFaqInvalidate(baseId);
-  return useMutation({
-    mutationFn: (vars: { documentId: string; enabled: boolean }) =>
-      api.setKnowledgeFaqStatus(vars.documentId, vars.enabled),
-    onSuccess: (_data, vars) => invalidate(vars.documentId),
-  });
-}
-
-export function useDeleteKnowledgeFaq(baseId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (documentId: string) => api.deleteKnowledgeFaq(documentId),
-    onSuccess: () => void client.invalidateQueries({ queryKey: knowledgeKeys.faqs(baseId) }),
-  });
-}
-
-export function useImportKnowledgeFaqs(baseId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: Parameters<typeof api.importKnowledgeFaqs>[1]) =>
-      api.importKnowledgeFaqs(baseId, input),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: knowledgeKeys.faqs(baseId) });
-      void client.invalidateQueries({ queryKey: knowledgeKeys.jobs(baseId) });
-    },
-  });
-}
-
-export function usePublishKnowledgeFaqBatch(baseId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: Parameters<typeof api.batchKnowledgeFaqs>[1]) =>
-      api.batchKnowledgeFaqs(baseId, input),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: knowledgeKeys.faqs(baseId) });
-      void client.invalidateQueries({ queryKey: knowledgeKeys.jobs(baseId) });
-      void client.invalidateQueries({ queryKey: knowledgeKeys.faqAll });
-      void client.invalidateQueries({ queryKey: knowledgeKeys.faqDrafts });
-      void client.invalidateQueries({ queryKey: knowledgeKeys.documents(baseId) });
-    },
-  });
-}
-
-export function useBatchKnowledgeFaqs(baseId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: Parameters<typeof api.batchKnowledgeFaqs>[1]) =>
-      api.batchKnowledgeFaqs(baseId, input),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: knowledgeKeys.faqs(baseId) });
-      void client.invalidateQueries({ queryKey: knowledgeKeys.documents(baseId) });
-    },
-  });
-}
+    (_d, v) => faqItemKeys(b, v.documentId),
+  );
+export const useSetKnowledgeFaqStatus = (b: string) =>
+  useMut(
+    (v: { documentId: string; enabled: boolean }) =>
+      api.setKnowledgeFaqStatus(v.documentId, v.enabled),
+    (_d, v) => faqItemKeys(b, v.documentId),
+  );
+export const useDeleteKnowledgeFaq = (b: string) => useMut(api.deleteKnowledgeFaq, [k.faqs(b)]);
+export const useImportKnowledgeFaqs = scopedMut(api.importKnowledgeFaqs, (b) => [
+  k.faqs(b),
+  k.jobs(b),
+]);
+export const usePublishKnowledgeFaqBatch = scopedMut(api.batchKnowledgeFaqs, (b) => [
+  k.faqs(b),
+  k.jobs(b),
+  k.faqAll,
+  k.faqDrafts,
+  k.documents(b),
+]);
+export const useBatchKnowledgeFaqs = scopedMut(api.batchKnowledgeFaqs, (b) => [
+  k.faqs(b),
+  k.documents(b),
+]);
 
 type KnowledgeFaqVersion = NonNullable<KnowledgeFaqDetail['draftVersion']>;
 
-const FAQ_BATCH_SIZE = 100;
-
-function chunk<T>(items: T[], size = FAQ_BATCH_SIZE): T[][] {
+function chunk<T>(items: T[], size = 100): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
   return out;
-}
-
-interface FaqDraftSummary {
-  byDocumentId: Map<string, KnowledgeFaqVersion | null>;
-  missing: Set<string>;
-  complete: boolean;
-  errorCount: number;
-  retrying: boolean;
 }
 
 export function summarizeFaqDrafts(
@@ -168,7 +81,7 @@ export function summarizeFaqDrafts(
     isFetching: boolean;
   }>,
   chunkIds: string[][],
-): FaqDraftSummary {
+) {
   const byDocumentId = new Map<string, KnowledgeFaqVersion | null>();
   const missing = new Set<string>();
   results.forEach((result, index) => {
@@ -194,20 +107,13 @@ export function useKnowledgeFaqDrafts(documentIds: string[], enabled: boolean) {
   const chunkIds = chunk(documentIds);
   const results = useQueries({
     queries: chunkIds.map((ids) => ({
-      queryKey: knowledgeKeys.faqDraftList(ids),
+      queryKey: k.faqDraftList(ids),
       queryFn: () => api.knowledgeFaqDrafts(ids),
       enabled: enabled && ids.length > 0,
       staleTime: 0,
     })),
   });
   return { chunkIds, results };
-}
-
-interface FaqJobSummary {
-  statuses: Map<string, string | undefined>;
-  missing: Set<string>;
-  error: boolean;
-  retrying: boolean;
 }
 
 export function summarizeFaqJobs(
@@ -218,7 +124,7 @@ export function summarizeFaqJobs(
     isFetching: boolean;
   }>,
   chunkIds: string[][],
-): FaqJobSummary {
+) {
   const byId = new Map<string, string>();
   const missing = new Set<string>();
   let error = false;
@@ -247,15 +153,12 @@ export function useKnowledgeFaqImportJobs(baseId: string, jobIds: string[]) {
   const chunkIds = chunk(jobIds);
   const results = useQueries({
     queries: chunkIds.map((ids) => ({
-      queryKey: knowledgeKeys.batchJobs(baseId, ids),
+      queryKey: k.batchJobs(baseId, ids),
       queryFn: () => api.knowledgeJobs(baseId, { ids, limit: ids.length }),
       enabled: ids.length > 0,
       retry: (failureCount: number, error: unknown) => !isMissingJob(error) && failureCount < 1,
       refetchInterval: (query: {
-        state: {
-          data?: { items: Array<{ status: string }> } | undefined;
-          error?: unknown;
-        };
+        state: { data?: { items: Array<{ status: string }> } | undefined; error?: unknown };
       }) => {
         if (isMissingJob(query.state.error)) return false;
         const items = query.state.data?.items;
@@ -267,58 +170,47 @@ export function useKnowledgeFaqImportJobs(baseId: string, jobIds: string[]) {
   return { chunkIds, results };
 }
 
-export function useExportKnowledgeFaqs() {
-  return useMutation({
-    mutationFn: (vars: {
-      baseId: string;
-      format: 'json' | 'csv';
-      version: 'published' | 'draft';
-    }) => api.exportKnowledgeFaqs(vars.baseId, vars.format, vars.version),
-  });
-}
+export const useExportKnowledgeFaqs = mut(
+  (v: { baseId: string; format: 'json' | 'csv'; version: 'published' | 'draft' }) =>
+    api.exportKnowledgeFaqs(v.baseId, v.format, v.version),
+);
 
-export function useKnowledgeFaqTest(
-  baseId: string,
-  options: {
-    q: string;
-    limit?: number | undefined;
-    rerank?: boolean | undefined;
-    minVectorScore?: number | undefined;
-    onlyRecommended?: boolean | undefined;
-    faqPriority?: boolean | undefined;
-    faqDirectAnswerThreshold?: number | undefined;
-  },
-) {
-  const term = options.q.trim();
-  return useQuery<KnowledgeSearchResponse>({
-    queryKey: [
-      ...knowledgeKeys.faqs(baseId),
+type FaqTestBody = Parameters<typeof api.testKnowledgeFaqs>[1];
+type FaqTestInput = { q: string } & {
+  [P in keyof Omit<FaqTestBody, 'q'>]?: FaqTestBody[P] | undefined;
+};
+
+export function useKnowledgeFaqTest(baseId: string, o: FaqTestInput) {
+  const q = o.q.trim();
+  const onlyRecommended = o.onlyRecommended ?? false;
+  const faqPriority = o.faqPriority ?? false;
+  const faqDirectAnswerThreshold = o.faqDirectAnswerThreshold ?? 0.9;
+  return useQ<KnowledgeSearchResponse>(
+    [
+      ...k.faqs(baseId),
       'test',
-      term,
-      options.limit ?? 10,
-      options.rerank ?? true,
-      options.minVectorScore ?? 0.3,
-      options.onlyRecommended ?? false,
-      options.faqPriority ?? false,
-      options.faqDirectAnswerThreshold ?? 0.9,
+      q,
+      o.limit ?? 10,
+      o.rerank ?? true,
+      o.minVectorScore ?? 0.3,
+      onlyRecommended,
+      faqPriority,
+      faqDirectAnswerThreshold,
     ],
-    queryFn: ({ signal }) =>
+    ({ signal }) =>
       api.testKnowledgeFaqs(
         baseId,
         {
-          q: term,
-          ...(options.limit === undefined ? {} : { limit: options.limit }),
-          ...(options.rerank === undefined ? {} : { rerank: options.rerank }),
-          ...(options.minVectorScore === undefined
-            ? {}
-            : { minVectorScore: options.minVectorScore }),
-          onlyRecommended: options.onlyRecommended ?? false,
-          faqPriority: options.faqPriority ?? false,
-          faqDirectAnswerThreshold: options.faqDirectAnswerThreshold ?? 0.9,
+          q,
+          ...(o.limit === undefined ? {} : { limit: o.limit }),
+          ...(o.rerank === undefined ? {} : { rerank: o.rerank }),
+          ...(o.minVectorScore === undefined ? {} : { minVectorScore: o.minVectorScore }),
+          onlyRecommended,
+          faqPriority,
+          faqDirectAnswerThreshold,
         },
         signal,
       ),
-    enabled: term.length > 0,
-    staleTime: 10_000,
-  });
+    { enabled: q.length > 0, staleTime: 10_000 },
+  );
 }

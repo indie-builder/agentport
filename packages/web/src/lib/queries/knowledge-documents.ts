@@ -1,659 +1,307 @@
-import { type QueryClient, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { type QueryClient, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
+import { api, type KnowledgeDocumentVersion } from '../api.js';
 import {
-  api,
-  type KnowledgeBaseInput,
-  type KnowledgeBatchInput,
-  type KnowledgeDocumentVersion,
-} from '../api.js';
-import { useCursorList, useDrainPages } from './client.js';
+  flatQ,
+  idQ,
+  mut,
+  pairMut,
+  qry,
+  scopedMut,
+  useCursor,
+  useDrainPages,
+  useFlatCursor,
+  useIdQ,
+  useMut,
+  useQ,
+} from './client.js';
 import {
   findPagedVersion,
+  isMissingJob,
   isTerminalKnowledgeJob,
   KNOWLEDGE_PAGE_SIZE,
+  knowledgeKeys as k,
   knowledgeJobQuery,
-  knowledgeKeys,
   knowledgeShouldPoll,
 } from './knowledge-shared.js';
 
-export function useKnowledgeBases(enabled = true) {
-  return useCursorList({
-    queryKey: knowledgeKeys.bases,
-    queryFn: (cursor, signal) => api.knowledgeBases(cursor === undefined ? {} : { cursor }, signal),
-    enabled,
-    select: (data) => data.pages.flatMap((page) => page.items),
+const structKeys = (b: string) => [k.folders(b), k.tags(b), k.documents(b)];
+const importKeys = (b: string) => [k.documents(b), k.jobs(b), k.bases];
+const docVerKeys = (b: string, d: string) => [
+  k.documentVersions(d),
+  k.documents(b),
+  k.manual(d),
+  k.document(d),
+];
+const chunkKeys = (b: string, d: string, withJobs = false) => [
+  k.chunksOfDocument(d),
+  k.documentVersions(d),
+  k.documents(b),
+  ...(withJobs ? [k.jobs(b)] : []),
+];
+const genDocMut = <TData>(b: string, fn: (documentId: string) => Promise<TData>) =>
+  useMut(fn, undefined, {
+    onSuccess: (_d, docId, _c, client: QueryClient) =>
+      Promise.all(
+        [k.document(docId), k.documents(b), k.jobs(b)].map((queryKey) =>
+          client.invalidateQueries({ queryKey }),
+        ),
+      ),
   });
-}
 
-export function useKnowledgeBasePins() {
-  return useQuery({
-    queryKey: knowledgeKeys.pins,
-    queryFn: ({ signal }) => api.knowledgeBasePins(signal),
-    retry: false,
-  });
-}
-
-export function useSetKnowledgeBasePin() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { baseId: string; pinned: boolean }) =>
-      api.setKnowledgeBasePin(vars.baseId, vars.pinned),
-    onSuccess: () => void client.invalidateQueries({ queryKey: knowledgeKeys.pins }),
-  });
-}
-
-export function useKnowledgeBase(id: string) {
-  return useQuery({
-    queryKey: knowledgeKeys.base(id),
-    queryFn: () => api.knowledgeBase(id),
+export const useKnowledgeBases = flatQ(k.bases, (c, s) =>
+  api.knowledgeBases(c === undefined ? {} : { cursor: c }, s),
+);
+export const useKnowledgeBasePins = qry(k.pins, ({ signal }) => api.knowledgeBasePins(signal), {
+  retry: false,
+});
+export const useSetKnowledgeBasePin = pairMut('baseId', 'pinned', api.setKnowledgeBasePin, [
+  k.pins,
+]);
+export const useKnowledgeBase = (id: string) =>
+  useQ(k.base(id), () => api.knowledgeBase(id), { staleTime: 0 });
+export const useKnowledgeBaseSummary = (id: string) =>
+  useQ(k.summary(id), ({ signal }) => api.knowledgeBaseSummary(id, signal), {
     staleTime: 0,
+    refetchInterval: (q) =>
+      knowledgeShouldPoll(q.state.data?.lastJob ? [q.state.data.lastJob] : []) ? 3_000 : false,
   });
-}
+export const useKnowledgeBaseActivity = (id: string) =>
+  useQ(k.activity(id), () => api.knowledgeBaseActivity(id).then((p) => p.items), { staleTime: 0 });
+export const useCreateKnowledgeBase = mut(api.createKnowledgeBase, [k.bases]);
+export const usePreviewKnowledgeChunks = scopedMut(api.previewKnowledgeChunks);
+export const useDuplicateKnowledgeBase = pairMut('baseId', 'body', api.duplicateKnowledgeBase, [
+  k.bases,
+]);
+export const useUpdateKnowledgeBase = pairMut(
+  'baseId',
+  'patch',
+  api.updateKnowledgeBase,
+  (_d, v) => [k.bases, k.base(v.baseId)],
+);
+export const useDeleteKnowledgeBase = mut(api.deleteKnowledgeBase, [k.bases]);
+export const useKnowledgeFolders = (b: string) => useQ(k.folders(b), () => api.knowledgeFolders(b));
+export const useCreateKnowledgeFolder = scopedMut(api.createKnowledgeFolder, structKeys);
+export const useUpdateKnowledgeFolder = (b: string) =>
+  pairMut('folderId', 'patch', api.updateKnowledgeFolder, structKeys(b))();
+export const useDeleteKnowledgeFolder = (b: string) =>
+  useMut(api.deleteKnowledgeFolder, structKeys(b));
+export const useKnowledgeTags = (b: string) => useQ(k.tags(b), () => api.knowledgeTags(b));
+export const useCreateKnowledgeTag = scopedMut(api.createKnowledgeTag, structKeys);
+export const useRenameKnowledgeTag = (b: string) =>
+  pairMut('tagId', 'name', api.renameKnowledgeTag, structKeys(b))();
+export const useDeleteKnowledgeTag = (b: string) => useMut(api.deleteKnowledgeTag, structKeys(b));
 
-export function useKnowledgeBaseSummary(id: string) {
-  return useQuery({
-    queryKey: knowledgeKeys.summary(id),
-    queryFn: ({ signal }) => api.knowledgeBaseSummary(id, signal),
-    staleTime: 0,
-    refetchInterval: (query) =>
-      knowledgeShouldPoll(query.state.data?.lastJob ? [query.state.data.lastJob] : [])
-        ? 3_000
-        : false,
-  });
-}
-
-export function useKnowledgeBaseActivity(id: string) {
-  return useQuery({
-    queryKey: knowledgeKeys.activity(id),
-    queryFn: () => api.knowledgeBaseActivity(id).then((page) => page.items),
-    staleTime: 0,
-  });
-}
-
-export function useCreateKnowledgeBase() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: KnowledgeBaseInput) => api.createKnowledgeBase(input),
-    onSuccess: () => void client.invalidateQueries({ queryKey: knowledgeKeys.bases }),
-  });
-}
-
-export function usePreviewKnowledgeChunks(baseId: string) {
-  return useMutation({
-    mutationFn: (input: { sample: string; chunkTokens?: number; chunkOverlap?: number }) =>
-      api.previewKnowledgeChunks(baseId, input),
-  });
-}
-
-export function useDuplicateKnowledgeBase() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: {
-      baseId: string;
-      body: { name?: string; slug?: string; description?: string };
-    }) => api.duplicateKnowledgeBase(vars.baseId, vars.body),
-    onSuccess: () => void client.invalidateQueries({ queryKey: knowledgeKeys.bases }),
-  });
-}
-
-export function useUpdateKnowledgeBase() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { baseId: string; patch: Parameters<typeof api.updateKnowledgeBase>[1] }) =>
-      api.updateKnowledgeBase(vars.baseId, vars.patch),
-    onSuccess: (_data, vars) => {
-      void client.invalidateQueries({ queryKey: knowledgeKeys.bases });
-      void client.invalidateQueries({ queryKey: knowledgeKeys.base(vars.baseId) });
-    },
-  });
-}
-
-export function useDeleteKnowledgeBase() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (baseId: string) => api.deleteKnowledgeBase(baseId),
-    onSuccess: () => void client.invalidateQueries({ queryKey: knowledgeKeys.bases }),
-  });
-}
-
-export function useKnowledgeFolders(baseId: string) {
-  return useQuery({
-    queryKey: knowledgeKeys.folders(baseId),
-    queryFn: () => api.knowledgeFolders(baseId),
-  });
-}
-
-function useKnowledgeStructureInvalidate(baseId: string) {
-  const client = useQueryClient();
-  return (): void => {
-    void client.invalidateQueries({ queryKey: knowledgeKeys.folders(baseId) });
-    void client.invalidateQueries({ queryKey: knowledgeKeys.tags(baseId) });
-    void client.invalidateQueries({ queryKey: knowledgeKeys.documents(baseId) });
-  };
-}
-
-export function useCreateKnowledgeFolder(baseId: string) {
-  const invalidate = useKnowledgeStructureInvalidate(baseId);
-  return useMutation({
-    mutationFn: (input: { parentId: string | null; name: string }) =>
-      api.createKnowledgeFolder(baseId, input),
-    onSuccess: invalidate,
-  });
-}
-
-export function useUpdateKnowledgeFolder(baseId: string) {
-  const invalidate = useKnowledgeStructureInvalidate(baseId);
-  return useMutation({
-    mutationFn: (vars: { folderId: string; patch: { name?: string } }) =>
-      api.updateKnowledgeFolder(vars.folderId, vars.patch),
-    onSuccess: invalidate,
-  });
-}
-
-export function useDeleteKnowledgeFolder(baseId: string) {
-  const invalidate = useKnowledgeStructureInvalidate(baseId);
-  return useMutation({
-    mutationFn: (folderId: string) => api.deleteKnowledgeFolder(folderId),
-    onSuccess: invalidate,
-  });
-}
-
-export function useKnowledgeTags(baseId: string) {
-  return useQuery({
-    queryKey: knowledgeKeys.tags(baseId),
-    queryFn: () => api.knowledgeTags(baseId),
-  });
-}
-
-export function useCreateKnowledgeTag(baseId: string) {
-  const invalidate = useKnowledgeStructureInvalidate(baseId);
-  return useMutation({
-    mutationFn: (name: string) => api.createKnowledgeTag(baseId, name),
-    onSuccess: invalidate,
-  });
-}
-
-export function useRenameKnowledgeTag(baseId: string) {
-  const invalidate = useKnowledgeStructureInvalidate(baseId);
-  return useMutation({
-    mutationFn: (vars: { tagId: string; name: string }) =>
-      api.renameKnowledgeTag(vars.tagId, vars.name),
-    onSuccess: invalidate,
-  });
-}
-
-export function useDeleteKnowledgeTag(baseId: string) {
-  const invalidate = useKnowledgeStructureInvalidate(baseId);
-  return useMutation({
-    mutationFn: (tagId: string) => api.deleteKnowledgeTag(tagId),
-    onSuccess: invalidate,
-  });
-}
-
-export function useKnowledgeDocuments(
-  baseId: string,
+export const useKnowledgeDocuments = (
+  b: string,
   filter: NonNullable<Parameters<typeof api.knowledgeDocuments>[1]>,
-) {
-  return useCursorList({
-    queryKey: [...knowledgeKeys.documents(baseId), filter],
-    queryFn: (cursor, signal) =>
+) =>
+  useCursor(
+    [...k.documents(b), filter],
+    (c, s) =>
       api.knowledgeDocuments(
-        baseId,
-        {
-          ...filter,
-          limit: KNOWLEDGE_PAGE_SIZE,
-          ...(cursor === undefined ? {} : { cursor }),
-        },
-        signal,
+        b,
+        { ...filter, limit: KNOWLEDGE_PAGE_SIZE, ...(c === undefined ? {} : { cursor: c }) },
+        s,
       ),
-    refetchInterval: (query) =>
-      knowledgeShouldPoll(query.state.data?.pages.flatMap((page) => page.items)) ? 3_000 : false,
-  });
-}
+    {
+      refetchInterval: (q) =>
+        knowledgeShouldPoll(q.state.data?.pages.flatMap((p) => p.items)) ? 3_000 : false,
+    },
+  );
 
-export function useKnowledgeImages(baseId: string, filter: { q: string }) {
-  return useCursorList({
-    queryKey: knowledgeKeys.images(baseId, filter.q),
-    queryFn: (cursor, signal) =>
-      api.knowledgeImages(
-        baseId,
-        {
-          ...(filter.q === '' ? {} : { q: filter.q }),
-          limit: KNOWLEDGE_PAGE_SIZE,
-          ...(cursor === undefined ? {} : { cursor }),
-        },
-        signal,
-      ),
-  });
-}
+export const useKnowledgeImages = (b: string, filter: { q: string }) =>
+  useCursor(k.images(b, filter.q), (c, s) =>
+    api.knowledgeImages(
+      b,
+      {
+        ...(filter.q === '' ? {} : { q: filter.q }),
+        limit: KNOWLEDGE_PAGE_SIZE,
+        ...(c === undefined ? {} : { cursor: c }),
+      },
+      s,
+    ),
+  );
 
-export function useKnowledgeDocument(documentId: string | null, enabled = true) {
-  return useQuery({
-    queryKey: knowledgeKeys.document(documentId),
-    queryFn: ({ signal }) => api.knowledgeDocument(documentId ?? '', signal),
-    enabled: documentId !== null && enabled,
+export const useKnowledgeDocument = (id: string | null, enabled = true) =>
+  useIdQ(k.document(id), id, api.knowledgeDocument, {
+    enabled,
     staleTime: 0,
-    refetchInterval: (query) =>
-      knowledgeShouldPoll(query.state.data ? [query.state.data] : []) ? 3_000 : false,
+    refetchInterval: (q) =>
+      knowledgeShouldPoll(q.state.data ? [q.state.data] : []) ? 3_000 : false,
   });
-}
 
-export function useUploadKnowledgeDocument(baseId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: Parameters<typeof api.uploadKnowledgeDocument>[1]) =>
-      api.uploadKnowledgeDocument(baseId, input),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: knowledgeKeys.documents(baseId) });
-      void client.invalidateQueries({ queryKey: knowledgeKeys.folders(baseId) });
-      void client.invalidateQueries({ queryKey: knowledgeKeys.jobs(baseId) });
-      void client.invalidateQueries({ queryKey: knowledgeKeys.bases });
+export const useUploadKnowledgeDocument = scopedMut(api.uploadKnowledgeDocument, (b) => [
+  k.documents(b),
+  k.folders(b),
+  k.jobs(b),
+  k.bases,
+]);
+export const useCreateKnowledgeManualDocument = scopedMut(
+  api.createKnowledgeManualDocument,
+  importKeys,
+);
+export const useImportKnowledgeUrl = scopedMut(api.importKnowledgeUrl, importKeys);
+export const useExportKnowledgeBase = mut(api.exportKnowledgeBase);
+export const useImportKnowledgeBase = mut(api.importKnowledgeBase, [k.bases]);
+export const useUpdateKnowledgeDocument = (b: string) =>
+  pairMut('documentId', 'patch', api.updateKnowledgeDocument, [k.documents(b)])();
+export const useDeleteKnowledgeDocument = (b: string) =>
+  useMut(api.deleteKnowledgeDocument, [k.documents(b), k.wikiPages(b)]);
+export const useKnowledgeDocumentChunks = (documentId: string, versionId: string | null) =>
+  useCursor(
+    k.chunks(documentId, versionId ?? ''),
+    (c, s) => api.knowledgeChunks(documentId, versionId ?? undefined, s, c),
+    {
+      enabled: versionId !== null,
     },
-  });
-}
+  );
+export const useKnowledgeVersionDetails = idQ(k.versionDetails, api.knowledgeVersionDetails, {
+  staleTime: 60_000,
+});
+export const useKnowledgeMarkdown = idQ(k.markdown, api.knowledgeMarkdown, { staleTime: 60_000 });
 
-function useKnowledgeDocumentImport(baseId: string) {
-  const client = useQueryClient();
-  return (): void => {
-    void client.invalidateQueries({ queryKey: knowledgeKeys.documents(baseId) });
-    void client.invalidateQueries({ queryKey: knowledgeKeys.jobs(baseId) });
-    void client.invalidateQueries({ queryKey: knowledgeKeys.bases });
-  };
-}
-
-export function useCreateKnowledgeManualDocument(baseId: string) {
-  const invalidate = useKnowledgeDocumentImport(baseId);
-  return useMutation({
-    mutationFn: (input: Parameters<typeof api.createKnowledgeManualDocument>[1]) =>
-      api.createKnowledgeManualDocument(baseId, input),
-    onSuccess: invalidate,
-  });
-}
-
-export function useImportKnowledgeUrl(baseId: string) {
-  const invalidate = useKnowledgeDocumentImport(baseId);
-  return useMutation({
-    mutationFn: (input: Parameters<typeof api.importKnowledgeUrl>[1]) =>
-      api.importKnowledgeUrl(baseId, input),
-    onSuccess: invalidate,
-  });
-}
-
-export function useExportKnowledgeBase() {
-  return useMutation({
-    mutationFn: (baseId: string) => api.exportKnowledgeBase(baseId),
-  });
-}
-
-export function useImportKnowledgeBase() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (archive: Blob) => api.importKnowledgeBase(archive),
-    onSuccess: () => void client.invalidateQueries({ queryKey: knowledgeKeys.bases }),
-  });
-}
-
-export function useUpdateKnowledgeDocument(baseId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: {
-      documentId: string;
-      patch: Parameters<typeof api.updateKnowledgeDocument>[1];
-    }) => api.updateKnowledgeDocument(vars.documentId, vars.patch),
-    onSuccess: () => void client.invalidateQueries({ queryKey: knowledgeKeys.documents(baseId) }),
-  });
-}
-
-export function useDeleteKnowledgeDocument(baseId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (documentId: string) => api.deleteKnowledgeDocument(documentId),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: knowledgeKeys.documents(baseId) });
-      void client.invalidateQueries({ queryKey: knowledgeKeys.wikiPages(baseId) });
-    },
-  });
-}
-
-export function useKnowledgeDocumentChunks(documentId: string, versionId: string | null) {
-  return useCursorList({
-    queryKey: knowledgeKeys.chunks(documentId, versionId ?? ''),
-    queryFn: (cursor, signal) =>
-      api.knowledgeChunks(documentId, versionId ?? undefined, signal, cursor),
-    enabled: versionId !== null,
-  });
-}
-
-export function useKnowledgeVersionDetails(versionId: string | null) {
-  return useQuery({
-    queryKey: knowledgeKeys.versionDetails(versionId ?? ''),
-    queryFn: ({ signal }) => api.knowledgeVersionDetails(versionId ?? '', signal),
-    enabled: versionId !== null,
-    staleTime: 60_000,
-  });
-}
-
-export function useKnowledgeMarkdown(versionId: string | null) {
-  return useQuery({
-    queryKey: knowledgeKeys.markdown(versionId ?? ''),
-    queryFn: ({ signal }) => api.knowledgeMarkdown(versionId ?? '', signal),
-    enabled: versionId !== null,
-    staleTime: 60_000,
-  });
-}
-
-function invalidateChunkData(client: QueryClient, baseId: string, documentId: string) {
-  void client.invalidateQueries({ queryKey: knowledgeKeys.chunksOfDocument(documentId) });
-  void client.invalidateQueries({ queryKey: knowledgeKeys.documentVersions(documentId) });
-  void client.invalidateQueries({ queryKey: knowledgeKeys.documents(baseId) });
-}
-
-function invalidateGeneratedDocument(client: QueryClient, baseId: string, documentId: string) {
-  return Promise.all([
-    client.invalidateQueries({ queryKey: knowledgeKeys.document(documentId) }),
-    client.invalidateQueries({ queryKey: knowledgeKeys.documents(baseId) }),
-    client.invalidateQueries({ queryKey: knowledgeKeys.jobs(baseId) }),
-  ]);
-}
-
-export function useUpdateKnowledgeChunk(
-  baseId: string,
-  documentId: string,
-  versionId: string | null,
-) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: {
+export const useUpdateKnowledgeChunk = (b: string, d: string, vId: string | null) =>
+  useMut(
+    (v: {
       chunkId: string;
-      patch: {
-        content?: string;
-        heading?: string | null;
-        enabled?: boolean;
-      };
-    }) =>
-      api.updateKnowledgeChunk(vars.chunkId, {
-        ...vars.patch,
-        expectedVersionId: versionId ?? '',
-      }),
-    onSuccess: () => {
-      invalidateChunkData(client, baseId, documentId);
-      void client.invalidateQueries({ queryKey: knowledgeKeys.jobs(baseId) });
-    },
-  });
-}
-
-export function useCreateKnowledgeChunk(
-  baseId: string,
-  documentId: string,
-  versionId: string | null,
-) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: { content: string; heading?: string | null }) =>
-      api.createKnowledgeChunk(documentId, {
-        ...input,
-        expectedVersionId: versionId ?? '',
-      }),
-    onSuccess: () => {
-      invalidateChunkData(client, baseId, documentId);
-      void client.invalidateQueries({ queryKey: knowledgeKeys.jobs(baseId) });
-    },
-  });
-}
-
-export function useDeleteKnowledgeChunk(
-  baseId: string,
-  documentId: string,
-  versionId: string | null,
-) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (chunkId: string) => api.deleteKnowledgeChunk(chunkId, versionId ?? ''),
-    onSuccess: () => invalidateChunkData(client, baseId, documentId),
-  });
-}
-
-export function useReprocessKnowledgeDocument(baseId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (documentId: string) => api.reprocessKnowledgeDocument(documentId, true),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: knowledgeKeys.documents(baseId) });
-      void client.invalidateQueries({ queryKey: knowledgeKeys.jobs(baseId) });
-    },
-  });
-}
-
-export function useGenerateKnowledgeDocumentSummary(baseId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (documentId: string) => api.generateKnowledgeDocumentSummary(documentId),
-    onSuccess: async (_data, documentId) => {
-      await invalidateGeneratedDocument(client, baseId, documentId);
-    },
-  });
-}
-
-export function useGenerateKnowledgeDocumentTags(baseId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (documentId: string) => api.generateKnowledgeDocumentTags(documentId),
-    onSuccess: async (_data, documentId) => {
-      await invalidateGeneratedDocument(client, baseId, documentId);
-    },
-  });
-}
-
-export function useKnowledgeDocumentDiff(
+      patch: { content?: string; heading?: string | null; enabled?: boolean };
+    }) => api.updateKnowledgeChunk(v.chunkId, { ...v.patch, expectedVersionId: vId ?? '' }),
+    chunkKeys(b, d, true),
+  );
+export const useCreateKnowledgeChunk = (b: string, d: string, vId: string | null) =>
+  useMut(
+    (i: { content: string; heading?: string | null }) =>
+      api.createKnowledgeChunk(d, { ...i, expectedVersionId: vId ?? '' }),
+    chunkKeys(b, d, true),
+  );
+export const useDeleteKnowledgeChunk = (b: string, d: string, vId: string | null) =>
+  useMut((chunkId: string) => api.deleteKnowledgeChunk(chunkId, vId ?? ''), chunkKeys(b, d));
+export const useReprocessKnowledgeDocument = (b: string) =>
+  useMut((d: string) => api.reprocessKnowledgeDocument(d, true), [k.documents(b), k.jobs(b)]);
+export const useGenerateKnowledgeDocumentSummary = (b: string) =>
+  genDocMut(b, api.generateKnowledgeDocumentSummary);
+export const useGenerateKnowledgeDocumentTags = (b: string) =>
+  genDocMut(b, api.generateKnowledgeDocumentTags);
+export const useKnowledgeDocumentDiff = (
   documentId: string,
   params: { fromVersionId: string; toVersionId: string },
   enabled = true,
-) {
-  return useQuery({
-    queryKey: knowledgeKeys.documentDiff(documentId, params.fromVersionId, params.toVersionId),
-    queryFn: ({ signal }) => api.knowledgeDocumentDiff(documentId, params, signal),
-    enabled,
-    staleTime: 60_000,
-  });
-}
-
-export function useDownloadKnowledgeDocuments(baseId: string) {
-  return useMutation({
-    mutationFn: (documentIds: string[]) => api.downloadKnowledgeDocuments(baseId, documentIds),
-  });
-}
+) =>
+  useQ(
+    k.documentDiff(documentId, params.fromVersionId, params.toVersionId),
+    ({ signal }) => api.knowledgeDocumentDiff(documentId, params, signal),
+    { enabled, staleTime: 60_000 },
+  );
+export const useDownloadKnowledgeDocuments = scopedMut(api.downloadKnowledgeDocuments);
 
 export function useKnowledgeDocumentVersions(documentId: string | null) {
-  const query = useCursorList({
-    queryKey: knowledgeKeys.documentVersions(documentId ?? ''),
-    queryFn: (cursor, signal) => api.knowledgeDocumentVersions(documentId ?? '', cursor, signal),
-    enabled: documentId !== null,
-  });
+  const query = useCursor(
+    k.documentVersions(documentId ?? ''),
+    (c, s) => api.knowledgeDocumentVersions(documentId ?? '', c, s),
+    { enabled: documentId !== null },
+  );
   useDrainPages(query);
-  return {
-    ...query,
-    versions: query.data?.pages.flatMap((page) => page.items) ?? [],
-  };
+  return { ...query, versions: query.data?.pages.flatMap((page) => page.items) ?? [] };
 }
 
-function useDocumentVersionInvalidate(baseId: string) {
-  const client = useQueryClient();
-  return (documentId: string): void => {
-    void client.invalidateQueries({ queryKey: knowledgeKeys.documentVersions(documentId) });
-    void client.invalidateQueries({ queryKey: knowledgeKeys.documents(baseId) });
-    void client.invalidateQueries({ queryKey: knowledgeKeys.manual(documentId) });
-    void client.invalidateQueries({ queryKey: knowledgeKeys.document(documentId) });
-  };
-}
+const docVerMut = (
+  b: string,
+  fn: (
+    id: string,
+    body: { versionId: string; expectedVersionId: string | null },
+  ) => Promise<unknown>,
+  withChunks = false,
+) =>
+  useMut(
+    (v: { documentId: string; versionId: string; expectedVersionId: string | null }) =>
+      fn(v.documentId, { versionId: v.versionId, expectedVersionId: v.expectedVersionId }),
+    (_d, v) => [
+      ...docVerKeys(b, v.documentId),
+      ...(withChunks ? [k.chunksOfDocument(v.documentId)] : []),
+    ],
+  );
 
-export function useRollbackKnowledgeDocument(baseId: string) {
-  const client = useQueryClient();
-  const invalidate = useDocumentVersionInvalidate(baseId);
-  return useMutation({
-    mutationFn: (vars: {
-      documentId: string;
-      versionId: string;
-      expectedVersionId: string | null;
-    }) =>
-      api.rollbackKnowledgeDocument(vars.documentId, {
-        versionId: vars.versionId,
-        expectedVersionId: vars.expectedVersionId,
+export const useRollbackKnowledgeDocument = (b: string) =>
+  docVerMut(b, api.rollbackKnowledgeDocument, true);
+export const useKnowledgeDocumentManual = idQ(k.manual, api.knowledgeDocumentManual, {
+  staleTime: 0,
+});
+export const useSaveKnowledgeDocumentManual = (b: string) =>
+  useMut(
+    (v: { documentId: string } & Parameters<typeof api.saveKnowledgeDocumentManual>[1]) =>
+      api.saveKnowledgeDocumentManual(v.documentId, {
+        content: v.content,
+        expectedVersionId: v.expectedVersionId,
       }),
-    onSuccess: (_data, vars) => {
-      invalidate(vars.documentId);
-      void client.invalidateQueries({ queryKey: knowledgeKeys.chunksOfDocument(vars.documentId) });
-    },
-  });
-}
+    (_d, v) => [...docVerKeys(b, v.documentId), k.jobs(b)],
+  );
+export const usePublishKnowledgeDocumentVersion = (b: string) =>
+  docVerMut(b, api.publishKnowledgeDocumentVersion);
+export const useBatchKnowledgeDocuments = scopedMut(api.batchKnowledgeDocuments, (b) => [
+  k.documents(b),
+  k.folders(b),
+  k.tags(b),
+  k.jobs(b),
+  k.faqs(b),
+]);
 
-export function useKnowledgeDocumentManual(documentId: string | null) {
-  return useQuery({
-    queryKey: knowledgeKeys.manual(documentId ?? ''),
-    queryFn: ({ signal }) => api.knowledgeDocumentManual(documentId ?? '', signal),
-    enabled: documentId !== null,
-    staleTime: 0,
-  });
-}
-
-export function useSaveKnowledgeDocumentManual(baseId: string) {
-  const client = useQueryClient();
-  const invalidate = useDocumentVersionInvalidate(baseId);
-  return useMutation({
-    mutationFn: (
-      vars: { documentId: string } & Parameters<typeof api.saveKnowledgeDocumentManual>[1],
-    ) =>
-      api.saveKnowledgeDocumentManual(vars.documentId, {
-        content: vars.content,
-        expectedVersionId: vars.expectedVersionId,
-      }),
-    onSuccess: (_data, vars) => {
-      invalidate(vars.documentId);
-      void client.invalidateQueries({ queryKey: knowledgeKeys.jobs(baseId) });
-    },
-  });
-}
-
-export function usePublishKnowledgeDocumentVersion(baseId: string) {
-  const invalidate = useDocumentVersionInvalidate(baseId);
-  return useMutation({
-    mutationFn: (vars: {
-      documentId: string;
-      versionId: string;
-      expectedVersionId: string | null;
-    }) =>
-      api.publishKnowledgeDocumentVersion(vars.documentId, {
-        versionId: vars.versionId,
-        expectedVersionId: vars.expectedVersionId,
-      }),
-    onSuccess: (_data, vars) => invalidate(vars.documentId),
-  });
-}
-
-export function useBatchKnowledgeDocuments(baseId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: KnowledgeBatchInput) => api.batchKnowledgeDocuments(baseId, input),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: knowledgeKeys.documents(baseId) });
-      void client.invalidateQueries({ queryKey: knowledgeKeys.folders(baseId) });
-      void client.invalidateQueries({ queryKey: knowledgeKeys.tags(baseId) });
-      void client.invalidateQueries({ queryKey: knowledgeKeys.jobs(baseId) });
-      void client.invalidateQueries({ queryKey: knowledgeKeys.faqs(baseId) });
-    },
-  });
-}
-
-export function useKnowledgeJobs(baseId: string, filters: { documentId?: string } = {}) {
-  return useCursorList({
-    queryKey: [...knowledgeKeys.jobs(baseId), filters],
-    queryFn: (cursor, signal) =>
+export const useKnowledgeJobs = (b: string, filters: { documentId?: string } = {}) =>
+  useFlatCursor(
+    [...k.jobs(b), filters],
+    (c, s) =>
       api.knowledgeJobs(
-        baseId,
+        b,
         {
           ...(filters.documentId ? { documentId: filters.documentId } : {}),
-          ...(cursor === undefined ? {} : { cursor }),
+          ...(c === undefined ? {} : { cursor: c }),
         },
-        signal,
+        s,
       ),
-    select: (data) => data.pages.flatMap((page) => page.items),
-    refetchInterval: (query) =>
-      knowledgeShouldPoll(query.state.data?.pages.flatMap((page) => page.items)) ? 2_000 : false,
-  });
-}
-
-export function useRetryKnowledgeJob(baseId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (jobId: string) => api.retryKnowledgeJob(jobId),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: knowledgeKeys.jobs(baseId) });
-      void client.invalidateQueries({ queryKey: knowledgeKeys.documents(baseId) });
+    {
+      refetchInterval: (q) =>
+        knowledgeShouldPoll(q.state.data?.pages.flatMap((p) => p.items)) ? 2_000 : false,
     },
+  );
+
+export const useRetryKnowledgeJob = (b: string) =>
+  useMut(api.retryKnowledgeJob, [k.jobs(b), k.documents(b)]);
+export const useCancelKnowledgeJob = (b: string) =>
+  useMut(api.cancelKnowledgeJob, [k.jobs(b), k.documents(b)]);
+export const useKnowledgeJobDetail = (jobId: string | null) =>
+  useQ(knowledgeJobQuery(jobId).queryKey, () => api.knowledgeJob(jobId ?? ''), {
+    enabled: jobId !== null,
+    retry: (failureCount, error) => !isMissingJob(error) && failureCount < 1,
+    refetchInterval: (q) =>
+      isTerminalKnowledgeJob(q.state.data?.status) || isMissingJob(q.state.error) ? false : 2_000,
   });
-}
 
-export function useCancelKnowledgeJob(baseId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (jobId: string) => api.cancelKnowledgeJob(jobId),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: knowledgeKeys.jobs(baseId) });
-      void client.invalidateQueries({ queryKey: knowledgeKeys.documents(baseId) });
-    },
-  });
-}
-
-export function useKnowledgeJobDetail(jobId: string | null) {
-  return useQuery(knowledgeJobQuery(jobId));
-}
-
-export function useKnowledgeDocumentJob(baseId: string, documentId: string, jobId: string | null) {
+export function useKnowledgeDocumentJob(b: string, d: string, jobId: string | null) {
   const job = useKnowledgeJobDetail(jobId);
   const client = useQueryClient();
   const settled = useRef<string | null>(null);
   useEffect(() => {
     if (!jobId || !isTerminalKnowledgeJob(job.data?.status) || settled.current === jobId) return;
     settled.current = jobId;
-    void client.invalidateQueries({ queryKey: knowledgeKeys.documentVersions(documentId) });
-    void client.invalidateQueries({ queryKey: knowledgeKeys.manual(documentId) });
-    void client.invalidateQueries({ queryKey: knowledgeKeys.document(documentId) });
-    void client.invalidateQueries({ queryKey: knowledgeKeys.documents(baseId) });
-    void client.invalidateQueries({ queryKey: knowledgeKeys.jobs(baseId) });
-  }, [jobId, job.data?.status, client, documentId, baseId]);
+    for (const queryKey of [...docVerKeys(b, d), k.jobs(b)])
+      void client.invalidateQueries({ queryKey });
+  }, [jobId, job.data?.status, client, d, b]);
   return job;
 }
 
-export function useRebuildKnowledgeBase(baseId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: Parameters<typeof api.rebuildKnowledgeBase>[1] = {}) =>
-      api.rebuildKnowledgeBase(baseId, input),
-    onSuccess: () => void client.invalidateQueries({ queryKey: knowledgeKeys.all }),
-  });
-}
-
-export function useKnowledgeOriginalBlob(versionId: string, enabled = true) {
-  return useQuery({
-    queryKey: knowledgeKeys.original(versionId),
-    queryFn: ({ signal }) => api.knowledgeOriginalBlob(versionId, signal),
+export const useRebuildKnowledgeBase = (b: string) =>
+  useMut(
+    (i: Parameters<typeof api.rebuildKnowledgeBase>[1] = {}) => api.rebuildKnowledgeBase(b, i),
+    [k.all],
+  );
+export const useKnowledgeOriginalBlob = (versionId: string, enabled = true) =>
+  useQ(k.original(versionId), ({ signal }) => api.knowledgeOriginalBlob(versionId, signal), {
     enabled,
     staleTime: 60_000,
   });
-}
-
-export function useKnowledgeFaqCitationVersion(
-  documentId: string,
-  versionId: string,
-  enabled: boolean,
-) {
-  return useQuery({
-    queryKey: knowledgeKeys.faqCitationVersion(documentId, versionId),
-    queryFn: ({ signal }): Promise<KnowledgeDocumentVersion | null> =>
-      findPagedVersion(
-        (cursor) => api.knowledgeDocumentVersions(documentId, cursor, signal),
-        versionId,
-      ),
-    enabled,
-    staleTime: 60_000,
-  });
-}
+export const useKnowledgeFaqCitationVersion = (d: string, versionId: string, enabled: boolean) =>
+  useQ<KnowledgeDocumentVersion | null>(
+    k.faqCitationVersion(d, versionId),
+    ({ signal }) => findPagedVersion((c) => api.knowledgeDocumentVersions(d, c, signal), versionId),
+    { enabled, staleTime: 60_000 },
+  );

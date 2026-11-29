@@ -1,19 +1,11 @@
-import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
-  DataDomain,
-  DataDomainEnrichInput,
-  DataDomainEnrichmentProposal,
-  DataDomainEnrichmentProposalDetail,
-  DataDomainIdentity,
-  DataDomainQueryApproval,
   DataDomainQueryApprovalListQuery,
   DataDomainQueryApprovalPage,
   DataDomainQueryLogListQuery,
   DataDomainVersion,
-  DataDomainVersionDetail,
 } from '../api.js';
 import { api } from '../api.js';
-import { useCursorList } from './client.js';
+import { flatQ, mut, pairMut, useCursor, useQ } from './client.js';
 
 export const dataDomainKeys = {
   all: ['data-domains'] as const,
@@ -32,20 +24,7 @@ export const dataDomainKeys = {
   approvalsAll: (id: string) => ['data-domains', id, 'approvals'] as const,
 };
 
-export function useDataDomains() {
-  return useCursorList({
-    queryKey: dataDomainKeys.list,
-    queryFn: (cursor) => api.dataDomainPage(cursor),
-    select: (data) => data.pages.flatMap((page) => page.items),
-  });
-}
-
-function dataDomainQuery(id: string) {
-  return queryOptions<DataDomain>({
-    queryKey: dataDomainKeys.detail(id),
-    queryFn: () => api.dataDomain(id),
-  });
-}
+const k = dataDomainKeys;
 
 export function dataDomainBuildShouldPoll(
   versions: Array<Pick<DataDomainVersion, 'status'>> | undefined,
@@ -56,209 +35,89 @@ export function dataDomainBuildShouldPoll(
   );
 }
 
-function dataDomainVersionsQuery(id: string) {
-  return queryOptions<DataDomainVersion[]>({
-    queryKey: dataDomainKeys.versions(id),
-    queryFn: () => api.dataDomainVersions(id),
-    refetchInterval: (query) => (dataDomainBuildShouldPoll(query.state.data) ? 2_000 : false),
-  });
-}
-
-function dataDomainVersionQuery(id: string, versionId: string) {
-  return queryOptions<DataDomainVersionDetail>({
-    queryKey: dataDomainKeys.version(id, versionId),
-    queryFn: () => api.dataDomainVersion(id, versionId),
-    enabled: Boolean(versionId),
-    refetchInterval: (query) =>
-      dataDomainBuildShouldPoll(query.state.data ? [query.state.data] : undefined) ? 2_000 : false,
-  });
-}
-
-function dataDomainEnrichmentProposalsQuery(id: string) {
-  return queryOptions<DataDomainEnrichmentProposal[]>({
-    queryKey: dataDomainKeys.enrichmentProposals(id),
-    queryFn: () => api.dataDomainEnrichmentProposals(id),
-    refetchInterval: (query) =>
-      query.state.data?.some((proposal) => proposal.status === 'generating') ? 2_000 : false,
-  });
-}
-
-function dataDomainEnrichmentProposalQuery(id: string, proposalId: string, enabled = true) {
-  return queryOptions<DataDomainEnrichmentProposalDetail>({
-    queryKey: dataDomainKeys.enrichmentProposal(id, proposalId),
-    queryFn: () => api.dataDomainEnrichmentProposal(id, proposalId),
-    enabled: Boolean(proposalId) && enabled,
-  });
-}
-
-export function useDataDomain(id: string) {
-  return useQuery(dataDomainQuery(id));
-}
-
-export function useDataDomainVersions(id: string) {
-  return useQuery(dataDomainVersionsQuery(id));
-}
-
-export function useDataDomainVersion(id: string, versionId: string) {
-  return useQuery(dataDomainVersionQuery(id, versionId));
-}
-
-export function useCreateDataDomain() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: api.createDataDomain,
-    onSuccess: () => void client.invalidateQueries({ queryKey: dataDomainKeys.all }),
-  });
-}
-
-export function useUpdateDataDomain() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { id: string; patch: Parameters<typeof api.updateDataDomain>[1] }) =>
-      api.updateDataDomain(vars.id, vars.patch),
-    onSuccess: () => void client.invalidateQueries({ queryKey: dataDomainKeys.all }),
-  });
-}
-
-export function useDeleteDataDomain() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: api.deleteDataDomain,
-    onSuccess: () => void client.invalidateQueries({ queryKey: dataDomainKeys.all }),
-  });
-}
-
-export function useCreateDataDomainVersion() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { id: string; projectFiles: Record<string, string> }) =>
-      api.createDataDomainVersion(vars.id, vars.projectFiles),
-    onSuccess: () => void client.invalidateQueries({ queryKey: dataDomainKeys.all }),
-  });
-}
-
-export function useGenerateDataDomainMdl() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: api.generateDataDomainMdl,
-    onSuccess: () => void client.invalidateQueries({ queryKey: dataDomainKeys.all }),
-  });
-}
-
-export function usePublishDataDomain() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { id: string; versionId: string }) =>
-      api.publishDataDomain(vars.id, vars.versionId),
-    onSuccess: () => void client.invalidateQueries({ queryKey: dataDomainKeys.all }),
-  });
-}
-
-export function useTestDataDomainConnection() {
-  return useMutation({
-    mutationFn: (vars: { datasource: string; connection: Record<string, string> }) =>
-      api.testDataDomainConnection(vars.datasource, vars.connection),
-  });
-}
-
-export function useDataDomainEnrichmentProposals(id: string) {
-  return useQuery(dataDomainEnrichmentProposalsQuery(id));
-}
-
-export function useDataDomainEnrichmentProposal(id: string, proposalId: string, enabled: boolean) {
-  return useQuery(dataDomainEnrichmentProposalQuery(id, proposalId, enabled));
-}
-
-export function useEnrichDataDomain() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { id: string; input: DataDomainEnrichInput }) =>
-      api.enrichDataDomain(vars.id, vars.input),
-    onSuccess: () => void client.invalidateQueries({ queryKey: dataDomainKeys.all }),
-  });
-}
-
-export function useDecideDataDomainEnrichmentProposal() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { id: string; proposalId: string; decision: 'approve' | 'reject' }) =>
-      api.decideDataDomainEnrichmentProposal(vars.id, vars.proposalId, vars.decision),
-    onSuccess: () => void client.invalidateQueries({ queryKey: dataDomainKeys.all }),
-  });
-}
-
-export function useDataDomainIdentities(id: string) {
-  return useQuery<DataDomainIdentity[]>({
-    queryKey: dataDomainKeys.identities(id),
-    queryFn: () => api.dataDomainIdentities(id),
-  });
-}
-
-export function useUpsertDataDomainIdentity() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { id: string; businessId: string; properties: Record<string, string> }) =>
-      api.upsertDataDomainIdentity(vars.id, vars.businessId, vars.properties),
-    onSuccess: (_, vars) =>
-      void client.invalidateQueries({ queryKey: dataDomainKeys.identities(vars.id) }),
-  });
-}
-
-export function useRemoveDataDomainIdentity() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { id: string; businessId: string }) =>
-      api.removeDataDomainIdentity(vars.id, vars.businessId),
-    onSuccess: (_, vars) =>
-      void client.invalidateQueries({ queryKey: dataDomainKeys.identities(vars.id) }),
-  });
-}
-
-export function useDataDomainQueryLogs(id: string, query: DataDomainQueryLogListQuery) {
-  return useCursorList({
-    queryKey: dataDomainKeys.queryLogs(id, query),
-    queryFn: (cursor) =>
-      api.dataDomainQueryLogs(id, {
-        ...query,
-        ...(cursor === undefined ? {} : { cursor }),
-      }),
-  });
-}
-
-function dataDomainApprovalsShouldPoll(
+const dataDomainApprovalsShouldPoll = (
   query: DataDomainQueryApprovalListQuery,
   pages: DataDomainQueryApprovalPage[] | undefined,
-): boolean {
-  return (
-    query.status === 'pending' ||
-    (pages?.some((page) => page.items.some((item) => item.status === 'pending')) ?? false)
+) =>
+  query.status === 'pending' ||
+  (pages?.some((page) => page.items.some((item) => item.status === 'pending')) ?? false);
+
+export const useDataDomains = () => flatQ(k.list, (c) => api.dataDomainPage(c))();
+export const useDataDomain = (id: string) => useQ(k.detail(id), () => api.dataDomain(id));
+export const useDataDomainVersions = (id: string) =>
+  useQ(k.versions(id), () => api.dataDomainVersions(id), {
+    refetchInterval: (q) => (dataDomainBuildShouldPoll(q.state.data) ? 2_000 : false),
+  });
+export const useDataDomainVersion = (id: string, versionId: string) =>
+  useQ(k.version(id, versionId), () => api.dataDomainVersion(id, versionId), {
+    enabled: Boolean(versionId),
+    refetchInterval: (q) =>
+      dataDomainBuildShouldPoll(q.state.data ? [q.state.data] : undefined) ? 2_000 : false,
+  });
+export const useDataDomainEnrichmentProposals = (id: string) =>
+  useQ(k.enrichmentProposals(id), () => api.dataDomainEnrichmentProposals(id), {
+    refetchInterval: (q) => (q.state.data?.some((p) => p.status === 'generating') ? 2_000 : false),
+  });
+export const useDataDomainEnrichmentProposal = (id: string, proposalId: string, enabled: boolean) =>
+  useQ(
+    k.enrichmentProposal(id, proposalId),
+    () => api.dataDomainEnrichmentProposal(id, proposalId),
+    {
+      enabled: Boolean(proposalId) && enabled,
+    },
   );
-}
+export const useDataDomainIdentities = (id: string) =>
+  useQ(k.identities(id), () => api.dataDomainIdentities(id));
+export const useDataDomainQueryLogs = (id: string, query: DataDomainQueryLogListQuery) =>
+  useCursor(k.queryLogs(id, query), (c) =>
+    api.dataDomainQueryLogs(id, { ...query, ...(c === undefined ? {} : { cursor: c }) }),
+  );
+export const useDataDomainQueryApprovals = (id: string, query: DataDomainQueryApprovalListQuery) =>
+  useCursor(
+    k.approvals(id, query),
+    (c) =>
+      api.dataDomainQueryApprovals(id, { ...query, ...(c === undefined ? {} : { cursor: c }) }),
+    {
+      refetchInterval: ({ state }) =>
+        dataDomainApprovalsShouldPoll(query, state.data?.pages) ? 8_000 : false,
+    },
+  );
 
-export function useDataDomainQueryApprovals(id: string, query: DataDomainQueryApprovalListQuery) {
-  return useCursorList({
-    queryKey: dataDomainKeys.approvals(id, query),
-    queryFn: (cursor) =>
-      api.dataDomainQueryApprovals(id, {
-        ...query,
-        ...(cursor === undefined ? {} : { cursor }),
-      }),
-    refetchInterval: ({ state }) =>
-      dataDomainApprovalsShouldPoll(query, state.data?.pages) ? 8_000 : false,
-  });
-}
-
-export function useDecideDataDomainApproval() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: {
-      id: string;
-      approvalId: string;
-      decision: 'approve' | 'reject';
-      note: string;
-    }): Promise<DataDomainQueryApproval> =>
-      api.decideDataDomainApproval(vars.id, vars.approvalId, vars.decision, vars.note),
-    onSuccess: (_, vars) =>
-      void client.invalidateQueries({ queryKey: dataDomainKeys.approvalsAll(vars.id) }),
-  });
-}
+export const useCreateDataDomain = mut(api.createDataDomain, [k.all]);
+export const useUpdateDataDomain = pairMut('id', 'patch', api.updateDataDomain, [k.all]);
+export const useDeleteDataDomain = mut(api.deleteDataDomain, [k.all]);
+export const useCreateDataDomainVersion = pairMut(
+  'id',
+  'projectFiles',
+  api.createDataDomainVersion,
+  [k.all],
+);
+export const useGenerateDataDomainMdl = mut(api.generateDataDomainMdl, [k.all]);
+export const usePublishDataDomain = pairMut('id', 'versionId', api.publishDataDomain, [k.all]);
+export const useTestDataDomainConnection = pairMut(
+  'datasource',
+  'connection',
+  api.testDataDomainConnection,
+);
+export const useEnrichDataDomain = pairMut('id', 'input', api.enrichDataDomain, [k.all]);
+export const useDecideDataDomainEnrichmentProposal = mut(
+  (v: { id: string; proposalId: string; decision: 'approve' | 'reject' }) =>
+    api.decideDataDomainEnrichmentProposal(v.id, v.proposalId, v.decision),
+  [k.all],
+);
+export const useUpsertDataDomainIdentity = mut(
+  (v: { id: string; businessId: string; properties: Record<string, string> }) =>
+    api.upsertDataDomainIdentity(v.id, v.businessId, v.properties),
+  (_, v) => [k.identities(v.id)],
+);
+export const useRemoveDataDomainIdentity = pairMut(
+  'id',
+  'businessId',
+  api.removeDataDomainIdentity,
+  (_, v) => [k.identities(v.id)],
+);
+export const useDecideDataDomainApproval = mut(
+  (v: { id: string; approvalId: string; decision: 'approve' | 'reject'; note: string }) =>
+    api.decideDataDomainApproval(v.id, v.approvalId, v.decision, v.note),
+  (_, v) => [k.approvalsAll(v.id)],
+);

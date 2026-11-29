@@ -1,5 +1,6 @@
 import { apiContract } from '@agentport/contract';
 import { errorCodeForStatus } from '@agentport/contract/errors';
+import { isRecord } from '@agentport/core/record';
 import { problemSchema } from '@agentport/shared';
 import { createORPCClient, ORPCError } from '@orpc/client';
 import type { ContractRouterClient } from '@orpc/contract';
@@ -18,6 +19,17 @@ interface ApiErrorOptions {
   resourceId?: string | undefined;
   errors?: { path: string; message: string }[] | undefined;
 }
+
+const STATUS_COPY: Record<number, string> = {
+  0: '连不上 API 服务，请确认它已启动并检查网络后重试。',
+  401: '登录已失效，请重新登录后再试。',
+  403: '当前账号没有这个操作的权限，请联系管理员开通。',
+};
+
+const CODE_COPY: Record<string, string> = {
+  CONFLICT_STALE: '数据已被其他操作修改，请刷新后重试。',
+  RATE_LIMITED: '操作太频繁了，请稍等片刻再试。',
+};
 
 function codeForStatus(status: number): string {
   if (status === 0) return 'NETWORK_ERROR';
@@ -56,22 +68,17 @@ export class ApiError extends ORPCError<string, { requestId?: string; retryable:
 }
 
 function errorCopy(error: unknown): string {
-  if (!(error instanceof Error) || !error.message) {
-    return '请求没有完成，请检查网络后重试。';
-  }
+  if (!(error instanceof Error) || !error.message) return '请求没有完成，请检查网络后重试。';
   if (error instanceof ApiError) {
-    if (error.status === 0) return '连不上 API 服务，请确认它已启动并检查网络后重试。';
-    if (error.status === 401) return '登录已失效，请重新登录后再试。';
-    if (error.status === 403) return '当前账号没有这个操作的权限，请联系管理员开通。';
-    if (error.code === 'CONFLICT_STALE') return '数据已被其他操作修改，请刷新后重试。';
-    if (error.code === 'RATE_LIMITED') return '操作太频繁了，请稍等片刻再试。';
-    if (error.status < 500 && error.message) return error.message;
-    if (error.status >= 500) return '服务端暂时无法完成请求，请稍后重试；持续出现时查看服务日志。';
+    return (
+      STATUS_COPY[error.status] ??
+      CODE_COPY[error.code] ??
+      (error.status >= 500
+        ? '服务端暂时无法完成请求，请稍后重试；持续出现时查看服务日志。'
+        : error.message)
+    );
   }
-  if (/^HTTP \d{3}$/.test(error.message)) {
-    return '请求没有完成，请稍后重试。';
-  }
-  return error.message;
+  return /^HTTP \d{3}$/.test(error.message) ? '请求没有完成，请稍后重试。' : error.message;
 }
 
 export function describeError(error: unknown): {
@@ -79,19 +86,16 @@ export function describeError(error: unknown): {
   requestId?: string;
   hint?: string;
 } {
-  const result: { message: string; requestId?: string; hint?: string } = {
+  return {
     message: errorCopy(error),
+    ...(error instanceof ApiError && error.requestId !== undefined
+      ? { requestId: error.requestId }
+      : {}),
+    ...(error instanceof ApiError && error.hint !== undefined ? { hint: error.hint } : {}),
   };
-  if (error instanceof ApiError) {
-    if (error.requestId !== undefined) result.requestId = error.requestId;
-    if (error.hint !== undefined) result.hint = error.hint;
-  }
-  return result;
 }
 
-export function errorMessage(error: unknown): string {
-  return describeError(error).message;
-}
+export const errorMessage = (error: unknown): string => describeError(error).message;
 
 function problemToApiError(body: unknown, status?: number): ApiError | null {
   const parsed = problemSchema.safeParse(body);
@@ -109,7 +113,7 @@ export async function fetchResponse(
   } catch (error) {
     const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined);
     if (signal?.aborted || (error as { name?: string } | null)?.name === 'AbortError') throw error;
-    throw new ApiError(0, '连不上 API 服务，请确认它已启动并检查网络后重试。');
+    throw new ApiError(0, STATUS_COPY[0] ?? '');
   }
 }
 
@@ -124,9 +128,9 @@ export async function authenticatedFetch(
     !new URL(url, globalThis.location.origin).pathname.startsWith('/api/auth/') &&
     globalThis.location.pathname !== '/login'
   ) {
-    const returnTo = `${globalThis.location.pathname}${globalThis.location.search ?? ''}${globalThis.location.hash ?? ''}`;
-    globalThis.location.assign(loginPath(returnTo, 'expired'));
-    throw new ApiError(401, '登录已失效，请重新登录后再试。');
+    const { pathname, search = '', hash = '' } = globalThis.location;
+    globalThis.location.assign(loginPath(`${pathname}${search}${hash}`, 'expired'));
+    throw new ApiError(401, STATUS_COPY[401] ?? '');
   }
   return response;
 }
@@ -140,10 +144,7 @@ export async function responseApiError(response: Response): Promise<ApiError> {
     problemToApiError(body, response.status) ??
     new ApiError(
       response.status,
-      typeof body === 'object' &&
-        body !== null &&
-        'message' in body &&
-        typeof body.message === 'string'
+      isRecord(body) && typeof body.message === 'string'
         ? body.message
         : response.statusText || `HTTP ${response.status}`,
     )
@@ -151,30 +152,13 @@ export async function responseApiError(response: Response): Promise<ApiError> {
 }
 
 function toApiError(error: unknown): unknown {
-  if (error instanceof ApiError) return error;
-  if (error instanceof ORPCError) {
-    const data: unknown = error.data;
-    const requestId =
-      typeof data === 'object' &&
-      data !== null &&
-      'requestId' in data &&
-      typeof data.requestId === 'string'
-        ? data.requestId
-        : undefined;
-    const retryable =
-      typeof data === 'object' &&
-      data !== null &&
-      'retryable' in data &&
-      typeof data.retryable === 'boolean'
-        ? data.retryable
-        : undefined;
-    return new ApiError(error.status, error.message, {
-      code: error.code,
-      ...(requestId === undefined ? {} : { requestId }),
-      ...(retryable === undefined ? {} : { retryable }),
-    });
-  }
-  return error;
+  if (error instanceof ApiError || !(error instanceof ORPCError)) return error;
+  const data = isRecord(error.data) ? error.data : undefined;
+  return new ApiError(error.status, error.message, {
+    code: error.code,
+    ...(typeof data?.requestId === 'string' ? { requestId: data.requestId } : {}),
+    ...(typeof data?.retryable === 'boolean' ? { retryable: data.retryable } : {}),
+  });
 }
 
 const link = new OpenAPILink(apiContract, {

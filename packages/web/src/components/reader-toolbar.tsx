@@ -39,7 +39,7 @@ export function ReaderToolbar({
         )}
       </div>
       <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1">
-        {mode === undefined || onModeChange === undefined ? null : (
+        {mode !== undefined && onModeChange !== undefined ? (
           <ToggleGroup
             aria-label="查看方式"
             multiple={false}
@@ -57,7 +57,7 @@ export function ReaderToolbar({
               </ToggleGroupItem>
             ))}
           </ToggleGroup>
-        )}
+        ) : null}
         {copy === undefined ? null : <CopyButton value={copy.value} label={copy.label} />}
         {download === undefined ? null : (
           <a

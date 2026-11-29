@@ -1,17 +1,14 @@
 import type { HealthMetrics } from '@agentport/shared';
 
 export type { HealthMetrics };
-
 export interface HealthLive {
   status: string;
 }
-
 export interface HealthReady {
   status: 'ok' | 'degraded';
   db: 'ok' | 'error';
   redis: 'ok' | 'error';
 }
-
 export interface HealthProbe<T> {
   reachable: boolean;
   httpStatus: number | null;
@@ -22,8 +19,12 @@ export interface HealthProbe<T> {
 async function probeHealth<T>(path: string): Promise<HealthProbe<T>> {
   try {
     const res = await fetch(path, { credentials: 'include' });
-    const body = (await res.json().catch(() => null)) as T | null;
-    return { reachable: true, httpStatus: res.status, body, error: null };
+    return {
+      reachable: true,
+      httpStatus: res.status,
+      body: (await res.json().catch(() => null)) as T | null,
+      error: null,
+    };
   } catch {
     return {
       reachable: false,
@@ -35,10 +36,10 @@ async function probeHealth<T>(path: string): Promise<HealthProbe<T>> {
 }
 
 export default {
-  healthMetrics: async (): Promise<HealthMetrics | null> => {
+  healthMetrics: async () => {
     const probe = await probeHealth<HealthMetrics>('/health/metrics');
     return probe.reachable && probe.httpStatus === 200 ? probe.body : null;
   },
-  healthLive: (): Promise<HealthProbe<HealthLive>> => probeHealth('/health/live'),
-  healthReady: (): Promise<HealthProbe<HealthReady>> => probeHealth('/health/ready'),
+  healthLive: () => probeHealth<HealthLive>('/health/live'),
+  healthReady: () => probeHealth<HealthReady>('/health/ready'),
 };

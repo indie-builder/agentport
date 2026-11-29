@@ -3,11 +3,19 @@ import { errorMessage } from '../lib/api.js';
 import { Button } from './ui/button.js';
 import { Skeleton } from './ui/skeleton.js';
 
-export {
-  ActiveFilterChips,
-  type EmptyFilterChip,
-  EmptyState,
-} from './empty-state.js';
+export { ActiveFilterChips, type EmptyFilterChip, EmptyState } from './empty-state.js';
+
+const LOADING_LAYOUT = {
+  rows: { list: 'flex flex-col gap-2', item: 'h-11 w-full' },
+  cards: {
+    list: 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 pt-2',
+    item: 'h-52 w-full rounded-card',
+  },
+  list: {
+    list: 'grid grid-cols-1 gap-x-6 gap-y-0.5 @4xl:grid-cols-2',
+    item: 'h-14.5 w-full rounded-item',
+  },
+} as const;
 
 export function LoadingState({
   rows = 3,
@@ -16,40 +24,23 @@ export function LoadingState({
   rows?: number;
   layout?: 'rows' | 'cards' | 'list';
 }) {
-  if (layout === 'list') {
-    return (
-      <div role="status" aria-busy="true" aria-label="加载中" className="@container">
-        <div className="grid grid-cols-1 gap-x-6 gap-y-0.5 @4xl:grid-cols-2">
-          {Array.from({ length: rows }, (_, i) => (
-            <Skeleton
-              // biome-ignore lint/suspicious/noArrayIndexKey: 骨架屏是静态占位
-              key={i}
-              className="h-14.5 w-full rounded-item"
-            />
-          ))}
-        </div>
-      </div>
-    );
-  }
-
+  const spec = LOADING_LAYOUT[layout];
+  const grid = (
+    <div className={spec.list}>
+      {Array.from({ length: rows }, (_, i) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: 骨架屏是静态占位
+        <Skeleton key={i} className={spec.item} />
+      ))}
+    </div>
+  );
   return (
     <div
-      className={
-        layout === 'cards'
-          ? 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 pt-2'
-          : 'flex flex-col gap-2'
-      }
+      role="status"
       aria-busy="true"
       aria-label="加载中"
-      role="status"
+      className={layout === 'list' ? '@container' : undefined}
     >
-      {Array.from({ length: rows }, (_, i) => (
-        <Skeleton
-          // biome-ignore lint/suspicious/noArrayIndexKey: 骨架屏是静态占位
-          key={i}
-          className={layout === 'cards' ? 'h-52 w-full rounded-card' : 'h-11 w-full'}
-        />
-      ))}
+      {grid}
     </div>
   );
 }

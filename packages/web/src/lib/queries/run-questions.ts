@@ -1,5 +1,5 @@
 import type { PublicRunQuestion } from '@agentport/shared';
-import { type QueryKey, useQueryClient } from '@tanstack/react-query';
+import { type QueryClient, type QueryKey, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef } from 'react';
 
 export function useRefetchWhenRunEnds(identity: string, active: boolean, queryKey: QueryKey): void {
@@ -13,12 +13,8 @@ export function useRefetchWhenRunEnds(identity: string, active: boolean, queryKe
   }, [identity, active, client, queryKey]);
 }
 
-function mergeRunQuestion(
-  previous: PublicRunQuestion,
-  incoming: PublicRunQuestion,
-): PublicRunQuestion {
-  return previous.status !== 'pending' && incoming.status === 'pending' ? previous : incoming;
-}
+const mergeRunQuestion = (previous: PublicRunQuestion, incoming: PublicRunQuestion) =>
+  previous.status !== 'pending' && incoming.status === 'pending' ? previous : incoming;
 
 export function withRunQuestion(
   items: PublicRunQuestion[] | undefined,
@@ -45,4 +41,15 @@ export function mergeRunQuestions(
     }
   }
   return merged;
+}
+
+export async function applyRunQuestion(
+  client: QueryClient,
+  queryKey: QueryKey,
+  question: PublicRunQuestion,
+): Promise<void> {
+  await client.cancelQueries({ queryKey });
+  client.setQueryData<{ items: PublicRunQuestion[] }>(queryKey, (prev) => ({
+    items: withRunQuestion(prev?.items, question),
+  }));
 }

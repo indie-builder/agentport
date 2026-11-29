@@ -24,11 +24,9 @@ export function mentionQueryAt(
 ): { start: number; query: string } | null {
   const before = text.slice(0, caret);
   const start = before.lastIndexOf('@');
-  if (start < 0) return null;
-  if (start > 0 && !/\s/.test(before[start - 1] ?? '')) return null;
+  if (start < 0 || (start > 0 && !/\s/.test(before[start - 1] ?? ''))) return null;
   const query = before.slice(start + 1);
-  if (/\s/.test(query)) return null;
-  return { start, query };
+  return /\s/.test(query) ? null : { start, query };
 }
 
 export function applyMention(
@@ -51,20 +49,14 @@ export function pruneMentions(
 ): string[] {
   const mentioned = new Set<string>();
   for (let i = 0; i < text.length; i++) {
-    if (text[i] !== '@') continue;
-    if (i > 0 && !/\s/.test(text[i - 1] ?? '')) continue;
+    if (text[i] !== '@' || (i > 0 && !/\s/.test(text[i - 1] ?? ''))) continue;
     const rest = text.slice(i + 1);
-    let longest = 0;
-    for (const item of selected) {
-      if (item.name.length > longest && rest.startsWith(item.name)) {
-        const after = rest[item.name.length] ?? '';
-        if (after === '' || !/[\p{L}\p{N}_]/u.test(after)) longest = item.name.length;
-      }
-    }
-    if (longest === 0) continue;
-    for (const item of selected) {
-      if (item.name.length === longest && rest.startsWith(item.name)) mentioned.add(item.agentId);
-    }
+    const matches = selected.filter((item) => {
+      const after = rest[item.name.length] ?? '';
+      return rest.startsWith(item.name) && (after === '' || !/[\p{L}\p{N}_]/u.test(after));
+    });
+    const longest = matches.reduce((max, item) => Math.max(max, item.name.length), 0);
+    for (const item of matches) if (item.name.length === longest) mentioned.add(item.agentId);
   }
   return selected.filter((item) => mentioned.has(item.agentId)).map((item) => item.agentId);
 }
