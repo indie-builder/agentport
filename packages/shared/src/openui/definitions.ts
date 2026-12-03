@@ -139,7 +139,10 @@ export function createOpenUiDefinitions<C>(
     }),
   );
 
-  const Series = def('Series', z.object({ category: z.string(), values: z.array(z.number()) }));
+  const Series = def(
+    'Series',
+    z.object({ category: z.string(), values: z.array(z.number().nullable()) }),
+  );
   const chart2D = <V extends string>(variants: readonly [V, ...V[]]) =>
     z.object({
       labels: z.array(z.string()),

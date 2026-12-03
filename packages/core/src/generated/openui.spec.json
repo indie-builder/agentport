@@ -75,7 +75,7 @@
     },
     "Series": {
       "signature": "Series(category: string, values: number[])",
-      "description": "One data series"
+      "description": "One data series; use null for a missing value"
     },
     "PieChart": {
       "signature": "PieChart(labels: string[], values: number[], variant?: \"pie\" | \"donut\", appearance?: \"circular\" | \"semiCircular\")",
@@ -1286,7 +1286,10 @@
           "values": {
             "type": "array",
             "items": {
-              "type": "number"
+              "type": [
+                "number",
+                "null"
+              ]
             }
           }
         },
@@ -1295,7 +1298,7 @@
           "values"
         ],
         "additionalProperties": false,
-        "description": "One data series"
+        "description": "One data series; use null for a missing value"
       },
       "RadarChart": {
         "type": "object",

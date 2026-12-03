@@ -115,7 +115,7 @@ export const OPENUI_DESCRIPTIONS: Record<OpenUiComponentName, string> = {
   AreaChart: 'Filled area under lines; use for cumulative totals or volume trends over time',
   RadarChart: 'Spider/web chart; use for comparing multiple variables across one or more entities',
   HorizontalBarChart: 'Horizontal bars; prefer when category labels are long or for ranked lists',
-  Series: 'One data series',
+  Series: 'One data series; use null for a missing value',
   PieChart: 'Circular slices; use plucked arrays: PieChart(data.categories, data.values)',
   RadialChart: 'Radial bars; use plucked arrays: RadialChart(data.categories, data.values)',
   SingleStackedBarChart:
