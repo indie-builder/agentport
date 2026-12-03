@@ -152,7 +152,7 @@ MCP 生态只有三个角色，**用户只需要配置其中两个**：
 | 构建 | Vite | — |
 | 框架 | React | — |
 | 样式 | Tailwind CSS（`@tailwindcss/vite`，无需 config 文件） | — |
-| 组件 | shadcn/ui（`components.json` 已配，`style: base-nova`；源码在 `components/ui`） | — |
+| 组件 | shadcn/ui（`components.json` 已配，`style: ui-sdk-nova`；源码在 `components/ui`） | — |
 | 交互原语 | ui-sdk（`@ui-sdk/react`） | 项目不直接依赖 Base UI / Radix |
 | 消息滚动容器 | `@shadcn/react`（`message-scroller`） | 仅 `components/ui/message-scroller.tsx` 使用 |
 | 路由 | TanStack Router（`@tanstack/router-plugin` 生成路由） | — |
