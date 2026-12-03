@@ -422,7 +422,7 @@
 
 | 需求 | 唯一实现 | 约束 |
 |---|---|---|
-| 控件、表单、浮层 | shadcn/ui（`base-nova`）+ ui-sdk（`@ui-sdk/react`） | 先复用或安装官方组件，共享视觉由 `@theme` 语义令牌控制；表单基础控件 label/textarea 直接用 `@ui-sdk/react/label`、`@ui-sdk/react/textarea` |
+| 控件、表单、浮层 | shadcn/ui（`ui-sdk-nova`）+ ui-sdk（`@ui-sdk/react`） | 先复用或安装官方组件，共享视觉由 `@theme` 语义令牌控制；表单基础控件 label/textarea 直接用 `@ui-sdk/react/label`、`@ui-sdk/react/textarea` |
 | 图标 | lucide | `LucideProvider` 在 `App.tsx` 统一设 `strokeWidth={1.75}`、`size={16}`，组件里不要再逐个传 |
 | 动效 | Motion（`motion/react`）+ ui-sdk 状态过渡 | 局部交互与状态反馈用 CSS transition（常用 150ms，60–200ms 阶梯、`--ease-out-soft`；浮层用 `data-starting-style` / `data-ending-style`）。需要布局开合时用 Motion：`duration` 沿用 §11 与现有实现的固定值（折叠/浮层 0.15、侧栏 0.16、品牌切图 0.3），缓动 `--ease-out-soft` 或 `easeOut`，并读 `useReducedMotion`；消息入场 0.4s 只使用现成工具类，不扩散到布局开合 |
 | 可拖拽分栏 | ui-sdk `@ui-sdk/react/resizable` | `Resizable` / `ResizablePanel` / `ResizableHandle`；跨访问记忆用 `autoSaveId`，需要排除程序化收起时自存宽度；尺寸数字是百分比，像素写 `"240px"`；分隔条就是 1px `border-line`，不加把手 |
