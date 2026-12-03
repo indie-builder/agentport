@@ -89,12 +89,12 @@ test('smoke: generated server, tool, connection test, agent files', { session: '
     await prompt.fill('Unsaved expert draft');
     await screen.getByRole('button', '返回列表', { exact: true }).tap();
     await expect(screen.getByRole('heading', '放弃未保存的更改？')).toBeVisible();
-    const discard = screen.getByRole('dialog', '放弃未保存的更改？');
+    const discard = screen.getByRole('alertdialog', '放弃未保存的更改？');
     await discard.getByRole('button', '取消', { exact: true }).tap();
     await discard.waitFor({ state: 'detached' });
     await expect(prompt).toHaveValue('Unsaved expert draft');
     await screen.getByRole('button', '返回列表', { exact: true }).tap();
-    await discard.getByRole('button', '放弃并离开').tap();
+    await discard.getByRole('button', '确认放弃并离开').tap();
     await expect(screen.getByRole('link', { name: agentName, exact: true })).toBeVisible();
   } catch (error) {
     errors.push(error);

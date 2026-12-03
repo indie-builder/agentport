@@ -23,7 +23,7 @@
     "mdast-util-from-markdown": "catalog:",
     "p-limit": "catalog:",
     "pino": "catalog:",
-    "sharp": "0.35.5",
+    "sharp": "0.35.6",
     "turndown": "7.2.5",
     "zod": "catalog:"
   },
