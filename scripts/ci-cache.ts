@@ -135,6 +135,7 @@ const STAGE_PREDICATES: Partial<Record<StageName, (file: string, planned: Planne
     f === 'scripts/check-project-contract.mjs' ||
     f.startsWith('scripts/contract/') ||
     f === 'Dockerfile' ||
+    f === 'docker-compose.yml' ||
     f === 'package.json' ||
     /^packages\/[^/]+\/package\.json$/.test(f) ||
     /^packages\/[^/]+\/src\/.*\.(?:tsx?|css)$/.test(f),

@@ -4,10 +4,10 @@
 
 ## 1. 认证、授权与 HTTP 防护
 
-- **会话**：Better Auth + PostgreSQL `session` 表，`httpOnly` / `SameSite=Lax` 不透明 Cookie `agentport_token`（生产带 `Secure`，有效期 24h，logout 立即吊销）；不使用应用 JWT 或 Redis 会话，`JWT_SECRET` 仅为历史命名签名密钥。启动要求 `APP_SECRET_KEY`/`JWT_SECRET` ≥32 字符、`ADMIN_PASSWORD` ≥12 字符且非弱口令（开发可用 `ALLOW_WEAK_ADMIN_PASSWORD=true`）。
-- **RBAC 与对象范围**：稳定 `businessId` 承载归属、授权与私有隔离；每条 oRPC 过程声明 `access` 元数据，业务入口同时校验动作权限与对象范围，范围不符统一返回 404 不泄露存在性；管理员跨用户读取私有内容须留审计。
-- **限流与安全头**：`CORS_ORIGINS` 显式 allowlist（支持 `TRUST_PROXY=1`）；Redis 按 IP 限流（`/api/*` 全局 600/min，登录 10/min、对话 20/min、`/mcp` 60/min + 进程内并发 4、连接测试 20/min、评估 10/min；`RATE_LIMIT_DISABLED=1` 仅限测试）；`packages/api/src/http/security.ts` 全局挂 `secureHeaders` CSP（`/api/docs` 单独放行 Scalar）。
-- **数据与代码基线**：全量 Drizzle 参数绑定防 SQL 注入；`spawn('docker', args)` argv 防命令注入；`safe-fs.ts` + slug 正则防路径穿越；全仓无 `dangerouslySetInnerHTML`/`eval`；Agent/Server PATCH 乐观锁防覆盖（409 `CONFLICT_STALE`）；日志与落库统一经 `LOG_REDACT_PATHS` 与 `redactSecrets` 脱敏。
+- **会话**：Better Auth + PostgreSQL `session` 表，`httpOnly` / `SameSite=Lax` 不透明 Cookie `agentport_token`（生产带 `Secure`，logout 立即吊销）；不使用应用 JWT 或 Redis 会话，`JWT_SECRET` 仅为历史命名签名密钥。密钥与口令门槛见 `packages/api/src/config.ts`（开发可用 `ALLOW_WEAK_ADMIN_PASSWORD=true`）。
+- **RBAC 与对象范围**：稳定 `businessId` 承载归属、授权与私有隔离；业务入口同时校验动作权限与对象范围，范围不符统一返回 404 不泄露存在性；管理员跨用户读取私有内容须留审计。
+- **限流与安全头**：`CORS_ORIGINS` 显式 allowlist（支持 `TRUST_PROXY=1`）；Redis 按 IP 限流与 `secureHeaders` CSP 阈值集中在 `packages/api/src/http/security.ts`（`/api/docs` 单独放行 Scalar；`RATE_LIMIT_DISABLED=1` 仅限测试）。
+- **数据与代码基线**：全量 Drizzle 参数绑定防 SQL 注入；`spawn('docker', args)` argv 防命令注入；`safe-fs.ts` + slug 正则防路径穿越；Agent/Server PATCH 乐观锁防覆盖（409 `CONFLICT_STALE`）；日志与落库统一经 `LOG_REDACT_PATHS` 与 `redactSecrets` 脱敏。
 
 ## 2. SSRF 防护与部署白名单
 
@@ -21,10 +21,9 @@
 
 ## 3. 沙盒与凭证信任边界（M12 / D-16 / D-17 / D-76）
 
-- **容器隔离**：只读根文件系统、`/workspace:ro`、`--cap-drop ALL`、`no-new-privileges`、非 root（uid 1000）、内存/CPU/PID 上限；单字段截断 1 MiB、supervisor 单行 8 MiB、单 run 2000 事件/32 MiB 上限。`SANDBOX_EGRESS` 默认 `open`（bridge 直连，不隔离出站）；`proxy` 必须配 `HTTPS_PROXY`/`HTTP_PROXY` 否则 worker 启动 fail-closed；`none` 完全断网。
+- **容器隔离**：只读根文件系统、`/workspace:ro`、`--cap-drop ALL`、`no-new-privileges`、非 root（uid 1000）及内存/CPU/PID/输出截断上限（配额定义见 `packages/worker/src/config.ts` 与 `packages/shared/src/base.ts`）。`SANDBOX_EGRESS` 默认 `open`（bridge 直连，不隔离出站）；`proxy` 必须配 `HTTPS_PROXY`/`HTTP_PROXY` 否则 worker 启动 fail-closed；`none` 完全断网。
 - **平台签发短期凭据（已隔离）**：
   - **模型凭证代理（M12a / D-17）**：worker 在 `MODEL_PROXY_PORT`（Compose 仅发宿主 `127.0.0.1`）转发白名单路径（`/v1/messages`、`/v1/models` 等）；沙盒只拿按 run 短期 token。代理要求 DB hash 匹配、`status='running'` 且存在于内存 `activeRuns`；run 结束立即从内存撤销并尝试清 DB hash。
-  - **generated / knowledge / data_domain MCP（M12b）**：按 run 签发 32 字节短期 token（DB 存 sha256 与过期时间），结束时尝试清空；`.mcp.json` 目录 0700 / 文件 0600，runner 停稳后 best-effort 删除（删除失败则禁止复用并销毁容器）。
+  - **generated / knowledge / data_domain MCP（M12b）**：按 run 签发短期 token（DB 存 sha256 与过期时间），结束时尝试清空；`.mcp.json` 目录 0700 / 文件 0600，runner 停稳后 best-effort 删除（删除失败则禁止复用并销毁容器）。
 - **上游原生 MCP 长期凭据边界（D-76）**：用户为原生 stdio/HTTP MCP 配置的 env/headers 经 AES-256-GCM 加密入库、API 脱敏返回，运行时解密写入当轮 `.mcp.json`（0600）。同容器内相同 uid 的 Bash、技能/插件与 stdio 子进程可读取这些长期凭据；PreToolUse hook 只约束原生文件工具与 MCP 调用，不提供进程级 secret 隔离。只应向原生 MCP 绑定受信任代码与最小权限凭据。
 - **Docker socket 边界（M14 / D-16）**：Compose 中 worker 挂载 `/var/run/docker.sock`（等价宿主 root），仅适用于单机自用；若对外、多租户或运行不受信定义，须按 `socket proxy → 独立沙盒节点 → microVM` 升级（已预留 `SandboxProvider` 接口）。
-- **Compose 端口**：Postgres/Redis 仅绑 `127.0.0.1`，Redis 强制 `--requirepass`。

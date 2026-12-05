@@ -22,7 +22,7 @@ PG/Redis/应用服务、不把业务栈作为默认验收对象。
 
 - 仓库根有 `.env`（`ADMIN_USER`、`ADMIN_PASSWORD`，隔离模式还需 `DATABASE_URL`，用于派生临时库连接）。
 - PostgreSQL 已运行（`bun run infra:up` 或 `docker compose ps` 能看到 `postgres`）。
-- 本机已有脚本钉住的 `redis:8.10.3-alpine` 镜像：脚本用 `--pull=never`，不会自动拉取。
+- 本机已有 `scripts/visual-shots.mjs` 钉住的 Redis 镜像：脚本用 `--pull=never`，不会自动拉取。
 - 首次或依赖改动后先构建 api 所需包：
   `bun run --filter @agentport/shared --filter @agentport/db --filter @agentport/core build`
 - 隔离模式默认占用 3000 / 5173 端口，要求空闲；可用环境变量 `VISUAL_API_PORT` / `VISUAL_WEB_PORT` 覆盖这两个端口（脚本不支持随机端口）。被占用时不得停其他会话或用户的服务，可复用已获授权的测试栈（`--base-url`）、换端口或另行隔离启动；脚本不会杀别人的进程。
@@ -36,20 +36,7 @@ bun scripts/visual-shots.mjs --route '/agents?q=x' --no-open
 bun scripts/visual-shots.mjs --route /agents --base-url http://localhost:5173
 ```
 
-`bun run visual:shots` 等价于 `bun scripts/visual-shots.mjs`。关键参数（完整见
-`bun scripts/visual-shots.mjs --help`）：
-
-| 参数 | 说明 |
-|---|---|
-| `--route <path>` | 可重复；支持 query。必填 |
-| `--viewports <WxH,...>` | 默认 `1440x900,1200x900` |
-| `--out <dir>` | 默认 `.visual/<yyyymmdd-hhmmss>` |
-| `--seed none\|minimal\|dev-data` | 默认 `minimal`（空库时造 2 个 agent + 1 个频道） |
-| `--base-url <url>` | 复用已获授权的测试栈，不创建或销毁 PG/Redis/应用服务；种子与截图仍写入该栈，不把业务栈作为默认验收对象 |
-| `--wait-ms <n>` | 每页稳定等待，默认 1200 |
-| `--open` / `--no-open` | 截图后是否打开，默认打开 |
-| `--full` | 截整页长图，不被视口高度截断 |
-| `--keep` | 保留环境与服务（调试用），不自动清理，并打印手动停止/删除命令 |
+`bun run visual:shots` 等价于 `bun scripts/visual-shots.mjs`，完整参数与默认值见 `bun scripts/visual-shots.mjs --help`。
 
 ## 流程
 

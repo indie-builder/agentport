@@ -2,10 +2,6 @@
 
 <!-- impeccable:product-schema 1 -->
 
-## Platform & Stack
-
-Desktop web SPA (`React 19 + Vite 8 + Tailwind CSS 4 + shadcn/ui + @ui-sdk/react`) + Bun TypeScript monorepo (`Hono + oRPC + Zod 4 + Drizzle + BullMQ + Claude Agent SDK + PostgreSQL 18 + Redis 8`).
-
 ## Product Purpose & Positioning
 
 PACE 让用户像找同事一样找到合适的专家，通过对话把真实工作交出去并取得可验证的交付物。实现上**配置即文件、运行即沙盒**——智能体由 Claude Code 可直接读取的官方 `.claude/` 目录定义，运行时挂载 HTTP API 为标准 MCP 端点，只保留 Claude Agent SDK 一个执行底座。

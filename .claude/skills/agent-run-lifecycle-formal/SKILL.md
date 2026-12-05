@@ -15,12 +15,7 @@ description: "Agent Run 生命周期并发、重放、pendingFinish 与对账状
 bun run verify:formal
 ```
 
-- 执行脚本为 `scripts/verify-formal.ts`（已接入本地 CI `scripts/ci.ts`）。
-- 依赖本机已安装 Java 17+；首次运行会自动校验并按需下载带 SHA-256 校验的 `tla2tools-1.7.4.jar` 到 `.cache/`。
-- 输出语义：
-  - `PASS`：门禁模型 `AgentRunLifecycle.cfg` 全部 6 条不变量通过。
-  - `BUG-RED`：3 个历史 Bug 变体按预期触发指定不变量失败（证明门禁规则仍能抓出对应退化）。
-  - `FINDING`：2 条当前开放真实竞态发现仍然可复现；若某条 Finding 已被生产代码修复并导致该项通过，脚本会报错提示将其移回 `AgentRunLifecycle.cfg` 并删除对应的 `Finding*.cfg`。
+- 执行脚本为 `scripts/verify-formal.ts`（已接入本地 CI `scripts/ci.ts`），依赖本机已安装 Java 17+；JAR 下载、SHA-256 校验与检查项判定（`PASS` / 历史 Bug 变体 / 开放 Finding）由该脚本统一执行。
 
 ## 结果解读与状态图查看
 
@@ -33,18 +28,15 @@ bun run verify:formal
 - **覆盖的源码文件与函数**：
   - `packages/api/src/modules/runs/enqueue.ts`：`enqueueRunJob`、`failQueuedRunEnqueue`
   - `packages/api/src/modules/runs/cancel-run.ts`：`cancelAgentRun`
-  - `packages/db/src/repo/chat/run-context.ts`：`cancelRun`
-  - `packages/db/src/repo/runs.ts`：`failUnstartedRun`（联动 `packages/db/src/repo/run-predicates.ts` 的 `isNeverStartedFailure` / `neverStartedFailureFilter`，以及 `packages/db/src/repo/chat/messages.ts` 的 `requeueInfraFailedRun` 等谓词与原子迁移）
+  - `packages/db/src/repo/chat.ts`：`cancelRun`
+  - `packages/db/src/repo/runs.ts`：`failUnstartedRun`（联动 `packages/db/src/repo/runs.ts` 的 `isNeverStartedFailure` / `neverStartedFailureFilter`，以及 `packages/db/src/repo/chat.ts` 的 `requeueInfraFailedRun` 等谓词与原子迁移）
   - `packages/worker/src/runs/execute.ts`：`runAgentJob` 认领事务、`publishRun` 失败回退 `queued`、可重试失败回队列、`handOffPendingFinish`、`finalizeRun`
-  - `packages/worker/src/runs/run-finish.ts`：`claimRunTerminal`、`finalizeRun`、`handOffPendingFinish`
+  - `packages/worker/src/run-finish.ts`：`claimRunTerminal`、`finalizeRun`、`handOffPendingFinish`
   - `packages/worker/src/scheduling/reconcile.ts`：`probeJobGone`、`reconcileRunning`、`reconcileQueued`
 
 ## 边界与假设
 
-- **有界并发参数**（定义在 `formal/agent-run-lifecycle/*.cfg`）：
-  - `Producers = {"P1", "P2"}`：2 个并发生产者（`P1` 为初始入队，`P2` 为并发重放/重试入队）。
-  - `Workers = {W1, W2}`：2 个并发 Worker（启用 `SYMMETRY Symmetry` 即 `Permutations(Workers)` 对称约简）。
-  - `MaxAttempts = 2`：对应 `packages/shared/src/run-stream.ts` 中 `runEnqueueOptions` 的 `attempts: 2`。
+- **有界并发参数**：定义在 `formal/agent-run-lifecycle/*.cfg`（含 `Producers`、`Workers`、`MaxAttempts` 等常量）。
 - **已建模内容**：
   - 数据库核心状态（`queued` / `running` / `succeeded` / `failed` / `cancelled`）、`errorKind`、`startedAt`、`pendingFinish`、`sandboxId`。
   - BullMQ job 状态（`none` / `waiting` / `active` / `completed` / `failed`）、尝试次数与最多 1 次锁过期重投递（`BullMQStall`）。

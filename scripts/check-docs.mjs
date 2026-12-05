@@ -1,14 +1,20 @@
-import { existsSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 
 const root = resolve(import.meta.dir, '..');
 const pkgAgents = [...new Bun.Glob('packages/*/AGENTS.md').scanSync({ cwd: root })].sort();
-const docSources = [
-  'AGENTS.md',
-  'README.md',
-  ...[...new Bun.Glob('docs/*.md').scanSync({ cwd: root })].sort(),
-  ...pkgAgents,
-];
+const docsFiles = [...new Bun.Glob('docs/*.md').scanSync({ cwd: root })].sort();
+const skillsRoot = resolve(root, '.claude/skills');
+const projectSkills = existsSync(skillsRoot)
+  ? readdirSync(skillsRoot)
+      .filter((name) => {
+        const dir = resolve(skillsRoot, name);
+        return !lstatSync(dir).isSymbolicLink() && statSync(dir).isDirectory() && existsSync(resolve(dir, 'SKILL.md'));
+      })
+      .sort()
+      .map((name) => `.claude/skills/${name}/SKILL.md`)
+  : [];
+const docSources = ['AGENTS.md', 'README.md', ...docsFiles, ...pkgAgents, ...projectSkills];
 const historical = /^docs\/(?:PITFALLS|CAPABILITY-GAP)\.md$/;
 const sources = docSources.filter((s) => !historical.test(s));
 
@@ -64,6 +70,7 @@ for (const [src, limit] of agentsLimits) {
     failures.push(`[docs-check] ${src}: ${bytes} bytes 超过上限 ${limit} bytes -> 请将详细参考下沉到 docs/`);
 }
 
+const readmeLinkedTargets = new Set();
 for (const source of sources) {
   const file = resolve(root, source);
   const found = [];
@@ -102,10 +109,17 @@ for (const source of sources) {
       fail(`目标不存在 ${relative(root, target) || '.'}`);
       continue;
     }
+    if (source === 'docs/README.md') readmeLinkedTargets.add(target);
     if (frag) {
       anchors += 1;
       if (!statSync(target).isFile() || !(await anchorsOf(target)).includes(frag)) fail(`锚点不存在 #${frag}`);
     }
+  }
+}
+
+for (const doc of docsFiles) {
+  if (doc !== 'docs/README.md' && !readmeLinkedTargets.has(resolve(root, doc))) {
+    failures.push(`[docs-check] docs/README.md: 未链接 ${doc} -> docs/ 下所有文档须从 docs/README.md 可达`);
   }
 }
 

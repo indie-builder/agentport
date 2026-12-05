@@ -3,7 +3,14 @@ import { join } from 'node:path';
 
 import type { ContractContext, RuleModule } from './context.js';
 
-const MANIFEST_RULES = ['node-version-lock', 'catalog-shared-deps', 'dockerfile-workspace-sync'] as const;
+const MANIFEST_RULES = [
+  'node-version-lock',
+  'catalog-shared-deps',
+  'dockerfile-workspace-sync',
+  'manifest-trusted-deps',
+  'compose-loopback-and-auth',
+] as const;
+const allowedTrustedDeps = new Set(['esbuild', 'msgpackr-extract']);
 const node24Re = /^(?:[\^~]?24(?:\.(?:\d+(?:\.(?:\d+|x|X|\*))?|x|X|\*))?|>=24(?:\.\d+){0,2}\s+<25(?:\.0){0,2})$/;
 const dockerNodeRe = /^\s*FROM\s+(?:--\S+\s+)*(?:[^\s/]+\/)*node(?::|@|\s|$)/i;
 const dockerNode24Re = /^\s*FROM\s+(?:--\S+\s+)*(?:[^\s/]+\/)*node:24(?:\.\d+)*(?:-|\s|@|$)/i;
@@ -14,6 +21,7 @@ type Manifest = {
   engines?: { node?: unknown };
   workspaces?: { catalog?: Record<string, unknown> };
   overrides?: Record<string, unknown>;
+  trustedDependencies?: unknown;
 } & Partial<Record<(typeof depFields)[number], Record<string, unknown>>>;
 
 const isValidNode24 = (v: unknown, allowCatalog = false) =>
@@ -32,10 +40,23 @@ function checkDirectTypesNode(ctx: ContractContext, manifestPath: string, manife
 }
 
 function checkManifestsAndCatalog(ctx: ContractContext): void {
-  if (!ctx.hasAnyRule(['node-version-lock', 'catalog-shared-deps'])) return;
+  const checkNode = ctx.hasRule('node-version-lock');
+  const checkCatalog = ctx.hasRule('catalog-shared-deps');
+  const checkTrusted = ctx.hasRule('manifest-trusted-deps');
+  if (!checkNode && !checkCatalog && !checkTrusted) return;
   const rootPath = join(ctx.root, 'package.json');
   const rootPkg = existsSync(rootPath) ? (JSON.parse(ctx.read(rootPath)) as Manifest) : null;
   if (rootPkg) {
+    if (checkTrusted && Array.isArray(rootPkg.trustedDependencies)) {
+      for (const dep of rootPkg.trustedDependencies) {
+        if (typeof dep !== 'string' || !allowedTrustedDeps.has(dep)) {
+          ctx.report(
+            'manifest-trusted-deps',
+            `package.json: trustedDependencies 包含未批准包 ${JSON.stringify(dep)}（仅允许 esbuild、msgpackr-extract，新增须经安全复核并更新 scripts/contract/rules-manifests.ts 中的 allowedTrustedDeps 白名单）`,
+          );
+        }
+      }
+    }
     if (!isValidNode24(rootPkg.engines?.node)) {
       ctx.report(
         'node-version-lock',
@@ -170,10 +191,52 @@ function checkDockerfile(ctx: ContractContext): void {
   }
 }
 
+function checkDockerCompose(ctx: ContractContext): void {
+  if (!ctx.hasRule('compose-loopback-and-auth')) return;
+  const composePath = join(ctx.root, 'docker-compose.yml');
+  if (!existsSync(composePath)) return;
+  const doc = Bun.YAML.parse(ctx.read(composePath)) as {
+    services?: Record<string, { ports?: unknown; command?: unknown }>;
+  } | null;
+  const services = doc?.services;
+  if (!services || typeof services !== 'object') return;
+  for (const [name, svc] of Object.entries(services)) {
+    if (!svc || typeof svc !== 'object') continue;
+    if (name !== 'api' && Array.isArray(svc.ports)) {
+      for (const entry of svc.ports) {
+        const isLoopback =
+          typeof entry === 'string'
+            ? entry.startsWith('127.0.0.1:')
+            : Boolean(entry && typeof entry === 'object' && (entry as { host_ip?: unknown }).host_ip === '127.0.0.1');
+        if (!isLoopback) {
+          ctx.report(
+            'compose-loopback-and-auth',
+            `docker-compose.yml: 服务 ${name} 的端口映射 ${JSON.stringify(entry)} 必须绑定 127.0.0.1: 回环地址`,
+          );
+        }
+      }
+    }
+    if (name === 'redis') {
+      const cmdText = Array.isArray(svc.command)
+        ? svc.command.map((p) => String(p)).join(' ')
+        : typeof svc.command === 'string'
+          ? svc.command
+          : '';
+      if (!cmdText.includes('--requirepass')) {
+        ctx.report(
+          'compose-loopback-and-auth',
+          'docker-compose.yml: redis 服务 command 必须包含 --requirepass 鉴权参数',
+        );
+      }
+    }
+  }
+}
+
 export const manifestsRulesModule: RuleModule = {
   rules: MANIFEST_RULES,
   run(ctx) {
     checkManifestsAndCatalog(ctx);
     checkDockerfile(ctx);
+    checkDockerCompose(ctx);
   },
 };

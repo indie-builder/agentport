@@ -4,30 +4,30 @@
 
 | 症状或任务类别 | 相关条目（`##` 节名） |
 |---|---|
-| UI、视觉与 ui-sdk | UI：全站减重压平共享卡片深度；UI：对齐间距与性能不量真实渲染；UI：ui-sdk `inert` / `hidden="until-found"` / `@layer` 与隐藏字段；UI：ui-sdk `resizable`、`aria-disabled`、`createReorder` 与虚拟焦点；UI：表单 `reset`、`useBlocker` 卸载与 CodeMirror 无障碍名；UI：`buttonVariants` 拼接、`streamdown` id 前缀与视觉验收；UI：消息延迟布局与路由 `document.title` |
-| worktree、流程与构建 | 流程：worktree 起点、`.env` 残留与不要把资料写进 `.claude/worktrees/`；流程：shell 守卫、未加引号 glob 与 `gh pr merge --delete-branch`；构建：并行 `tsc -b`、陈旧 `dist`、LSP 陈旧诊断与根目录 `bun -e`；技能：`skills update` 报告最新不等于本地与上游一致 |
-| 数据库与迁移 | 数据库：迁移账本漂移、重命名列与新增枚举 CHECK；数据库：Drizzle `sql` 数组、子查询列限定与 `DESC NULLS LAST` 索引；数据库：复合外键、partial index `$1` 与 `ON DELETE RESTRICT`；数据库：事务内预读漏并发新增与先删父专家外键冲突 |
-| 沙盒、镜像与运行 | 沙盒：陈旧镜像、缺少真 bash 与恢复旧镜像 ID；运行：模型网关 loopback 改写、Bun 空闲超时与 Node 子进程 `close`；运行：环境变量 `RATE_LIMIT_DISABLED`、本地 CA 与运行环境基座冻结；运行：默认助手、渲染回退 live 表与追加指令 `delivered_at` |
+| UI、视觉与 ui-sdk | UI：全站减重压平共享卡片深度；UI：对齐间距与性能不量真实渲染；UI：ui-sdk `inert` 与隐藏表单字段；UI：ui-sdk `resizable`、`aria-disabled`、`createReorder` 与虚拟焦点；UI：表单 `reset`、`useBlocker` 卸载与 CodeMirror 无障碍名；UI：`streamdown` 锚点 `clobberPrefix` 前缀；UI：消息延迟布局与路由 `document.title` |
+| worktree、流程与构建 | 流程：worktree 起点、`.env` 残留与不要把资料写进 `.claude/worktrees/`；流程：shell 守卫、未加引号 glob 与 `gh pr merge --delete-branch`；构建：并行 `tsc -b`、LSP 陈旧诊断与根目录 `bun -e`；技能：`skills update` 报告最新不等于本地与上游一致 |
+| 数据库与迁移 | 数据库：迁移账本漂移与重命名列误删；数据库：Drizzle `sql` 数组、子查询列限定与 `DESC NULLS LAST` 索引；数据库：复合外键、partial index `$1` 与 `ON DELETE RESTRICT`；数据库：事务内预读漏并发新增与先删父专家外键冲突 |
+| 沙盒、镜像与运行 | 沙盒：陈旧镜像、缺少真 bash 与恢复旧镜像 ID；运行：模型网关 loopback 改写与子进程 `close`；运行：环境变量 `RATE_LIMIT_DISABLED`、本地 CA 与运行环境基座冻结；运行：默认助手、渲染回退 live 表与追加指令 `delivered_at` |
 | 并发、队列与 Redis | Redis：共享实例切库清库、主动 `close` 与写入窗口丢流头；并发：入队 503 迟到投递、幂等重放 `jobId` 与行锁竞争；并发：SSE `subscribeRun` 定时器、频道游标与 `markRead` 回退 |
 | 安全、Wren 与知识库 | 安全：记忆挂载权限、`PreToolUse` 路径与原生 MCP 边界；安全：SSRF fake-IP、分享 fragment 锚点与内容策略正则；Wren：`read_only=False` 物理表绕过 RLAC/CLAC；知识库：COW 清理、Wiki 排序、ZIP 归档与 Docling/ASR 解析 |
-| 记忆、OpenUI 与测试 | 记忆：`UserPromptSubmit` 10k 上限与 `MEMORY.md` 200 行/25KB；OpenUI：补丁合并丢不可达节点与 JSON Schema 反编译失真；测试：隔离库/Redis 守则、跨文件共享身份与 ESM/CJS 互操作 |
+| 记忆、OpenUI 与测试 | 记忆：`UserPromptSubmit` 10k 上限与 `MEMORY.md` 200 行/25KB；OpenUI：补丁合并丢不可达节点与 JSON Schema 反编译失真；测试：跨文件共享身份、`tmpdir` 软链与 ESM/CJS 互操作 |
 
 完整条目可用 `grep -n '^## ' docs/PITFALLS.md` 查看。
 
 ## UI：全站减重压平共享卡片深度
 
-- **现象 / 原因**：统一减轻平面外观时误把业务卡片常驻投影与 hover 压平，或按「整卡可点」裁剪共享 hover。
-- **规避**：中性工作面下业务卡统一按 `packages/web/DESIGN.md` 保留 `--shadow-panel` 与三态 hover（`static`/`shadow`/`lift`），`lift` 仅限整卡可点卡片；修改共享卡片后全量扫描调用方。
+- **现象 / 原因**：按「整卡可点」裁剪共享卡片 hover 或误用 `lift` 会赋予非可点卡片错误交互预期，漏扫调用方易致全局偏移。
+- **规避**：`lift` 仅限整卡可点链接卡；修改共享卡片后全量扫描调用方。
 
 ## UI：对齐间距与性能不量真实渲染
 
 - **现象 / 原因**：仅凭 Tailwind 类名或截图宣称对齐/性能达标，实屏出现坐标偏差、横向溢出或帧率回退。
 - **规避**：几何、溢出、单 `h1` 与焦点以真实浏览器 `getBoundingClientRect()` / 计算样式 / AX 树及 `bun run visual:shots --full` 长图为唯一判据。
 
-## UI：ui-sdk `inert` / `hidden="until-found"` / `@layer` 与隐藏字段
+## UI：ui-sdk `inert` 与隐藏表单字段
 
-- **现象 / 原因**：① ui-sdk beta.8+ 退场保留 owner 写的 `inert`，render 中按 `state.open` 写 `inert` 会导致重开仍不可聚焦；② 作者样式覆写 `content-visibility` 会破坏 `hidden="until-found"`；③ `@layer ui-sdk` 声明顺序决定覆盖优先级；④ Combobox/Select 渲染隐藏 `<textarea data-slot="combobox-form-input">`。
-- **规避**：勿在 `motion-collapsible` 手写 `inert`（交给 `hidden="until-found"`）；`@layer ui-sdk` 置于 Tailwind 前；定位输入框用可访问名称而非裸 `querySelector('textarea')`。
+- **现象 / 原因**：ui-sdk beta.8+ 退场保留 owner 写的 `inert`，render 中按 `state.open` 写 `inert` 会导致重开仍不可聚焦；Combobox/Select 渲染隐藏 `<textarea data-slot="combobox-form-input">`。
+- **规避**：勿在 `motion-collapsible` 手写 `inert`（交给 `hidden="until-found"`）；定位输入框用可访问名称而非裸 `querySelector('textarea')`。
 
 ## UI：ui-sdk `resizable`、`aria-disabled`、`createReorder` 与虚拟焦点
 
@@ -37,12 +37,12 @@
 ## UI：表单 `reset`、`useBlocker` 卸载与 CodeMirror 无障碍名
 
 - **现象 / 原因**：RHF `defaultValues`/`reset` 漏键会把 `undefined` 受控字段判为脏；子组件卸载不自动结算外层 pending/blocker；CodeMirror 外层 `id` 不等于编辑区可访问名称。
-- **规避**：`defaultValues`/`reset` 包含全部受控键；由拥有生命周期的父层用 `mutateAsync` + `finally` 结算 pending 与 `useFormBlocker`；`exactOptionalPropertyTypes` 可选属性在调用方条件展开。
+- **规避**：`defaultValues`/`reset` 包含全部受控键；由拥有生命周期的父层用 `mutateAsync` + `finally` 结算 pending 与 `useFormBlocker`。
 
-## UI：`buttonVariants` 拼接、`streamdown` id 前缀与视觉验收
+## UI：`streamdown` 锚点 `clobberPrefix` 前缀
 
-- **现象 / 原因**：直接字符串拼接 `buttonVariants()` 会丢 Tailwind 冲突合并；`streamdown` 2.8+ 默认给锚点加 `user-content-` 前缀破坏脚注回链；`visual-shots` 最小种子无频道消息，且登录未就绪会截成登录页。
-- **规避**：`buttonVariants` 必经 `cn()`；静态正文 sanitize 显式 `clobberPrefix: ''`；`recharts` `strokeWidth` 非图标违例；截图后必核对真实页面非登录页。
+- **现象 / 原因**：`streamdown` 2.8+ 默认给锚点加 `user-content-` 前缀破坏脚注回链。
+- **规避**：`packages/web/src/components/markdown.tsx` 静态正文 sanitize 显式配置 `clobberPrefix: ''`。
 
 ## UI：消息延迟布局与路由 `document.title`
 
@@ -59,20 +59,20 @@
 - **现象 / 原因**：zsh 中未加引号的 `*.ts` 无匹配会整条命令报错；worktree 守卫拒绝复杂复合命令与密钥拼接；主 checkout 占用 `main` 时 `gh pr merge --delete-branch` 本地删分支必报错。
 - **规避**：glob 一律加引号；树内用单条普通命令、git 写 `/usr/bin/git`；合并用 `gh pr merge <n> --squash`（不加 `--delete-branch`）并用 `gh pr view` 确认 `MERGED`。
 
-## 构建：并行 `tsc -b`、陈旧 `dist`、LSP 陈旧诊断与根目录 `bun -e`
+## 构建：并行 `tsc -b`、LSP 陈旧诊断与根目录 `bun -e`
 
-- **现象 / 原因**：并行对多包跑 `tsc -b` 会竞争共享 `tsbuildinfo`；workspace 导出指向 `dist`，只改源码不重跑 `tsc -b` 时测试/容器仍跑旧代码；TS 7 原生实现下编辑器 LSP 诊断易陈旧；根 `node_modules` 无 `react`。
-- **规避**：用根 `bun run typecheck` / `bun run build`（单一 DAG）；以 `bun run typecheck` 替代 LSP 诊断；前端探测用 `bun --cwd packages/web -e`。
+- **现象 / 原因**：并行对多包跑 `tsc -b` 会竞争共享 `tsbuildinfo`；TS 7 原生实现下编辑器 LSP 诊断易陈旧；根 `node_modules` 无 `react`。
+- **规避**：用根 `bun run typecheck` / `bun run build`（单一 DAG）替代并行 `tsc -b` 与 LSP 诊断；前端探测用 `bun --cwd packages/web -e`。
 
 ## 技能：`skills update` 报告最新不等于本地与上游一致
 
 - **现象 / 原因**：CLI 只对比 `skills-lock.json` hash，不检测本地目录文件漂移或丢失适配。
 - **规避**：更新/重装后按 `docs/SKILLS.md` 逐项核对目录、补回 `Project convention`，并实测 `bunx --bun shadcn@latest info --json -c packages/web`。
 
-## 数据库：迁移账本漂移、重命名列与新增枚举 CHECK
+## 数据库：迁移账本漂移与重命名列误删
 
-- **现象 / 原因**：手改 `__drizzle_migrations` 账本或删改已应用迁移会导致登录/查询 500；`drizzle-kit` 对新枚举值未更新 `CHECK` 或重命名列误选 drop+add 会丢数据。
-- **规避**：改 schema 后走 `bun run db:generate` 并核对 SQL + `bun run lint:db`；枚举 `CHECK` 从 `@agentport/shared` `.options` 派生；旧库漂移需用户确认重建，不手改账本。
+- **现象 / 原因**：手改 `__drizzle_migrations` 账本或删改已应用迁移会导致登录/查询 500；`drizzle-kit` 交互提示对重命名列误选 drop+add 会丢数据。
+- **规避**：改 schema 后核对生成 SQL 的 rename vs drop+add；旧库漂移需用户确认重建，不手改账本。
 
 ## 数据库：Drizzle `sql` 数组、子查询列限定与 `DESC NULLS LAST` 索引
 
@@ -94,10 +94,10 @@
 - **现象 / 原因**：`sandboxTaskSchema` 为 strict，陈旧 `agentport/sandbox:dev` 会拒绝新字段；busybox `sh` 不满足 Claude CLI Bash 工具需求；旧镜像缺 `bun` 无法运行当前 `session-supervisor`。
 - **规避**：涉及沙盒协议改动必从仓库根重建 `docker build --target sandbox -t agentport/sandbox:dev .` 并核对 `bun`/`bash`/`session-supervisor`；目录权限 0700/0600 需 uid 1000 一致（Compose）。
 
-## 运行：模型网关 loopback 改写、Bun 空闲超时与 Node 子进程 `close`
+## 运行：模型网关 loopback 改写与子进程 `close`
 
-- **现象 / 原因**：worker 在宿主直跑时不能把 `127.0.0.1` 改写为 `host.docker.internal`（仅容器内 worker 改写）；`Bun.serve` 默认空闲超时会切断长请求/SSE；Node 子进程等 `close` 会被继承 stdio 的后代阻塞。
-- **规避**：仅容器内改写网关 loopback；SSE/长连接设 `idleTimeout: 0`；子进程退出按 `exit` + 进程组清理配合超时收敛。
+- **现象 / 原因**：worker 在宿主直跑时不能把 `127.0.0.1` 改写为 `host.docker.internal`（仅容器内 worker 改写）；子进程等 `close` 会被继承 stdio 的后代阻塞。
+- **规避**：仅容器内改写网关 loopback；子进程退出按 `exit` + 进程组清理配合超时收敛。
 
 ## 运行：环境变量 `RATE_LIMIT_DISABLED`、本地 CA 与运行环境基座冻结
 
@@ -152,9 +152,9 @@
 ## OpenUI：补丁合并丢不可达节点与 JSON Schema 反编译失真
 
 - **现象 / 原因**：`mergeStatements` 会剪除从 root 不可达的语句（半个流式补丁勿提前覆盖完整 UI）；从 JSON Schema 反编译 Zod 会丢失 `default`/`min`/`refine`/`reactive()` 语义。
-- **规避**：流式补丁期间保留上轮完整 UI；`packages/shared/src/openui/definitions.ts` 保持手写 Zod，升级后必跑 `bun run openui:spec && bun run openui:check`。
+- **规避**：流式补丁期间保留上轮完整 UI；`packages/shared/src/openui/definitions.ts` 保持手写 Zod。
 
-## 测试：隔离库/Redis 守则、跨文件共享身份与 ESM/CJS 互操作
+## 测试：跨文件共享身份、`tmpdir` 软链与 ESM/CJS 互操作
 
-- **现象 / 原因**：测试回落共享库/Redis 或跨文件共享测试账号/队列会在并行下随机 401/撞车；macOS `os.tmpdir()` 为 `/var` 软链会导致 `safe-fs` 拒绝；回滚语义夹具仍改变 PG 堆表物理状态污染压测；测试转译器可能掩盖原生 ESM 导入 CJS 缺具名导出。
-- **规避**：后端测试一律走 `scripts/test-backend.ts` 隔离随机 PG + 独享临时 Redis；测试工作区先 `realpathSync`；压测用只读计时库 + 独立克隆库跑夹具；产物必以实际构建运行验收。
+- **现象 / 原因**：跨文件共享测试账号/队列会在并行下随机 401/撞车；macOS `os.tmpdir()` 为 `/var` 软链会导致 `safe-fs` 拒绝；回滚语义夹具仍改变 PG 堆表物理状态污染压测；测试转译器可能掩盖原生 ESM 导入 CJS 缺具名导出。
+- **规避**：跨测试文件各自隔离身份；测试工作区先 `realpathSync`；压测用只读计时库 + 独立克隆库跑夹具；产物必以实际构建运行验收。

@@ -16,6 +16,8 @@
   "rules": {
     "eqeqeq": ["error", "smart"],
     "no-control-regex": "error",
+    "no-eval": "error",
+    "no-new-func": "error",
     "no-unused-vars": [
       "error",
       {

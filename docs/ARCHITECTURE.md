@@ -4,38 +4,25 @@
 
 ## 1. 分层
 
-8 包严格单向 DAG（`bun run lint:contract` 机械强检），进程间仅通过 PostgreSQL、Redis、HTTP 通信：
+8 包严格单向 DAG（边界与无环约束由 `scripts/contract/rules-boundaries.ts` 强检，各包细节见对应 `packages/*/AGENTS.md`），进程间仅通过 PostgreSQL、Redis、HTTP 通信：
 
-```text
-shared ◀── contract ───────────────────────┐
-  ▲                                        │
- core                                      │
-  ▲                                        ▼
-  db ◀── api / worker      web ──▶ shared, contract, core/{workspace,plugin-display,record}
-                           sandbox ── 容器内 runner/supervisor（镜像内自包含依赖与 dist）
-```
-
-| 包 | 职责 | 边界 |
-|---|---|---|
-| `shared` | 跨端 Zod 契约、`Problem`、分页、事件/任务/supervisor 协议、挂载常量 | 仅依赖 `zod` |
-| `contract` | oRPC 过程 method、path、input/output 与 `access`/`rateLimit` 元数据 | 无实现、DB、队列或 I/O |
-| `core` | `renderWorkspace()`、`encryptSecrets()`、MCP 解析、知识模型 HTTP、`safe-fs.ts` / `outputs.ts` / `attachments.ts` / `logger.ts` / `runtime.ts` / `openui.ts` | 不碰 DB/进程；web 禁 import 根入口 |
-| `db` | Drizzle schema（`src/schema/`）、repo（`src/repo/`）、`newId()`、迁移；`createDb()` 走 `drizzle-orm/bun-sql` | 不含 HTTP/编排，禁读 `process.env` |
-| `api` | `Bun.serve` + Hono + oRPC、Better Auth、MCP 端点、SSE、入队 | 不启沙盒、不消费队列、禁直接 Drizzle DML |
-| `worker` | 11 个 BullMQ 队列消费、每轮工作区渲染、会话沙盒生命周期、模型凭证代理、维护与对账 | 不承业务 REST |
-| `sandbox` | 容器内 `session-supervisor` 常驻 + 每轮新 `runner`（Claude Agent SDK）、`probe`、`native-plugins` | 不连 DB/Redis |
-| `web` | React 19 + Vite SPA，生产由 api 经 `WEB_DIST=/app/web` 静态托管 | 禁 import `db`/`api`/`worker`/`core` 根 |
+| 包 | 职责 |
+|---|---|
+| `shared` | 跨端 Zod 契约、`Problem`、分页、事件/任务/supervisor 协议、挂载常量 |
+| `contract` | oRPC 过程 method、path、input/output 与 `access`/`rateLimit` 元数据（纯声明） |
+| `core` | `renderWorkspace()`、`encryptSecrets()`、MCP 解析、知识模型 HTTP、`safe-fs.ts` / `outputs.ts` / `attachments.ts` / `logger.ts` / `runtime.ts` / `openui.ts` |
+| `db` | Drizzle schema（`src/schema/`）、repo（`src/repo/`）、`newId()`、迁移；`createDb()` 走 `drizzle-orm/bun-sql` |
+| `api` | `Bun.serve` + Hono + oRPC、Better Auth、MCP 端点、SSE、入队 |
+| `worker` | BullMQ 队列消费、每轮工作区渲染、会话沙盒生命周期、模型凭证代理、维护与对账 |
+| `sandbox` | 容器内 `session-supervisor` 常驻 + 每轮新 `runner`（Claude Agent SDK）、`probe`、`native-plugins` |
+| `web` | React 19 + Vite SPA，生产由 api 经 `WEB_DIST=/app/web` 静态托管 |
 
 - 依赖源码位于 `packages/<pkg>/node_modules/<name>`（`bun pm ls` 查解析结果）。
 - **关停顺序**：api 收到 SIGTERM 停接新请求 → 关队列 producer 与 SSE → `runtime.close()`（compose `stop_grace_period: 30s`）；worker 调用会话沙盒管理器 `close()`（stdin EOF 让 supervisor 收尾、`--rm` 删容器），不删持久目录，未完 run 交 reconciler 收敛。
 
 ### 1.1 前端页面地图
 
-`packages/web/src/pages/` 入口（先查文件大小再读）：
-
-- 核心域目录：[agents/](../packages/web/src/pages/agents/)（列表、配置、版本、文件）、[chat/](../packages/web/src/pages/chat/)（三栏工作区、SSE、成果）、[knowledge/](../packages/web/src/pages/knowledge/)（含 [detail/](../packages/web/src/pages/knowledge/detail/) 9 页签）、[servers/](../packages/web/src/pages/servers/)（连接器与工具）、[eval/](../packages/web/src/pages/eval/)（用例、跑批、对比）、[channels/](../packages/web/src/pages/channels/)、[data-domains/](../packages/web/src/pages/data-domains/)、[operations/](../packages/web/src/pages/operations/)、[personal/](../packages/web/src/pages/personal/)、[plugins/](../packages/web/src/pages/plugins/)、[runs/](../packages/web/src/pages/runs/)、[runtime-environments/](../packages/web/src/pages/runtime-environments/)、[governance/](../packages/web/src/pages/governance/)、[security/](../packages/web/src/pages/security/)。
-- 单文件页：[accounts.tsx](../packages/web/src/pages/accounts.tsx)、[audit.tsx](../packages/web/src/pages/audit.tsx)、[governance.tsx](../packages/web/src/pages/governance.tsx)、[integrations.tsx](../packages/web/src/pages/integrations.tsx)、[login.tsx](../packages/web/src/pages/login.tsx)、[models.tsx](../packages/web/src/pages/models.tsx)、[not-found.tsx](../packages/web/src/pages/not-found.tsx)、[notifications.tsx](../packages/web/src/pages/notifications.tsx)、[ops.tsx](../packages/web/src/pages/ops.tsx)、[overview.tsx](../packages/web/src/pages/overview.tsx)、[public-share.tsx](../packages/web/src/pages/public-share.tsx)、[roles.tsx](../packages/web/src/pages/roles.tsx)、[search.tsx](../packages/web/src/pages/search.tsx)、[security.tsx](../packages/web/src/pages/security.tsx)、[skills.tsx](../packages/web/src/pages/skills.tsx)。
-- 业务组件按域放 `packages/web/src/components/<域>/`，无样式原语在 `components/ui/`，路由由 Vite 插件自动生成 `src/routeTree.gen.ts`。
+页面入口位于 `packages/web/src/pages/`（路由由 Vite 插件自动生成 `src/routeTree.gen.ts`），业务组件按域放 `packages/web/src/components/`，无样式原语在 `packages/web/src/components/ui/`。
 
 ### 1.2 状态与副作用库的职责边界
 
@@ -45,13 +32,13 @@ shared ◀── contract ──────────────────
 ### 1.3 API 组织与 HTTP 契约
 
 - 按 HTTP 业务域组织于 `packages/api/src/modules/<domain>/`：`router.ts`（oRPC 薄适配：授权、对象范围、状态转换与错误）、`use-cases.ts`（仅多步编排）、`http.ts`（原生 `Request`/`Response`：auth、MCP、SSE、文件/ZIP）、`access.ts`（对象授权）。无 DDD 分层或仓储接口。
-- 契约位于 `packages/contract/src/<domain>.ts`（路径不带 `/api`，由 `packages/api/src/routes/index.ts` 统一挂载），同时导出 OpenAPI 3.1.1（`/api/openapi.json`）与 `/api/docs`。校验、错误与分页细则见 [VALIDATION.md](VALIDATION.md)。
+- 契约位于 `packages/contract/src/<domain>.ts`，同时导出 OpenAPI 3.1.1（`/api/openapi.json`）与 `/api/docs`。校验、错误与分页细则见 [VALIDATION.md](VALIDATION.md)。
 - 治理与权限：`departments`、`department_members`、`resource_grants`、`budget_limits` 承载部门、对象授权与月度预算（按已结算成本准入检查，不预占在途费用）；交接清单单事务转交负责人与定时任务身份；删除账户同事务吊销其 API token 并停用 webhook。
 
 ## 2. 运行时拓扑与命名运行环境
 
 - **镜像**：根 `Dockerfile` 的 `runtime` target 供 `api`（默认）与 `worker`（覆盖 `command`）共用；`sandbox` target 产出沙盒基座镜像。
-- **Redis 四大用途**：11 个 BullMQ 队列（`agent-runs`、`eval-runs`、`knowledge-jobs`、`knowledge-sync-triggers`、`schedule-triggers`、`runtime-environment-builds`、`sandbox-probes`、`native-plugins`、`maintenance`、`data-domain-builds`、`data-domain-enrichments`）、运行事件流（`packages/shared/src/run-stream.ts`，1h / 1000 条）、取消通知、IP 限流。队列连接用官方 `createBunRedisClient`，业务 Redis 用 Bun `RedisClient`。
+- **Redis 四大用途**：BullMQ 队列与运行事件流（队列常量与流保留契约见 `packages/shared/src/run-stream.ts`）、取消通知、IP 限流。队列连接用官方 `createBunRedisClient`，业务 Redis 用 Bun `RedisClient`。
 - **会话容器复用**：每会话至多一个常驻 supervisor 容器，空闲 `SANDBOX_IDLE_TIMEOUT_MS`（默认 5m）或达 `SANDBOX_MAX_ACTIVE`（默认 6）时回收；仅正常完成或取消且确认停稳（`settled`）时保留。
 - **命名运行环境**：`runtime_environments` + 不可变 `runtime_environment_versions`（`packages/db/src/schema/platform.ts`）。`runtime-environment-builds` 队列并发 1、无自动重试，构建上下文仅含冻结 Dockerfile，校验拒绝 `VOLUME` 并实测 runner/supervisor/probe/native-plugins/SDK CLI/Bash/uid 1000/只读根；发布与回退只移动 `online_version_id` 指针，已发布专家固定版本 ID。
 
@@ -97,7 +84,7 @@ shared ◀── contract ──────────────────
 
 ### 生成式 UI（OpenUI）接入与升级
 
-智能体 `uiFormat=openui` 时在 `CLAUDE.md` 生成区追加组件签名提示词，模型输出 `` ```openui-lang `` 围栏，浏览器经 `@openuidev/react-lang` `<Renderer>` 用 shadcn/ui-sdk 渲染（业务运行时不引入 `@openuidev/react-ui`）。
+智能体 `uiFormat=openui` 时在 `CLAUDE.md` 生成区追加组件签名提示词，模型输出 `` ```openui-lang `` 围栏，浏览器经 `@openuidev/react-lang` `<Renderer>` 用 shadcn/ui-sdk 渲染。
 
 - **源码落点**：`packages/shared/src/openui/`（唯一手写 Zod/reactive 定义 `definitions.ts` + 自动抽取的 `meta.ts`）→ `packages/web/src/openui/library.tsx`（注入渲染器）→ `bun run openui:spec` 生成提交进仓的 `packages/core/src/generated/openui.spec.json` → `packages/core/src/openui.ts`（提示词生成与流结束段合并）→ `packages/db/src/repo/chat.ts`（工具目录与会话审批）→ `packages/api/src/modules/chat/openui.ts`（状态合并、动作回传、工具执行桥与 8h 会话级审批）。
 - **升级 SOP**：先 `bun run openui:check` → 升级根/core/web 对应包（`lang-core` 与 `react-lang` 须同版本，`react-ui` 仅开发期对照）→ 对照上游 `schema.ts` 更新 `definitions.ts`（勿从 JSON Schema 反编译，勿手改 `openui.spec.json`）→ `bun run openui:spec` → `bun run openui:check` + web `typecheck`/`build`/实屏验收。

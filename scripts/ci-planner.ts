@@ -342,6 +342,7 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
       fullRun ||
         anyPkg ||
         changedFiles.includes('Dockerfile') ||
+        changedFiles.includes('docker-compose.yml') ||
         changedFiles.includes('scripts/check-project-contract.mjs') ||
         changedFiles.some((f) => f.startsWith('scripts/contract/')),
       { exec: bunExec('scripts/check-project-contract.mjs') },
