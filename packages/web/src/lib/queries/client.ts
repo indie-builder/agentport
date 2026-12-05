@@ -8,15 +8,13 @@ import {
 import { useEffect } from 'react';
 
 export const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 5_000 },
-  },
+  defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 5_000 } },
 });
 
 export function useCursorList<
   TPage extends CursorPage<unknown>,
   TData = InfiniteData<TPage, string | undefined>,
->(options: {
+>(o: {
   queryKey: readonly unknown[];
   queryFn: (cursor: string | undefined, signal: AbortSignal) => Promise<TPage>;
   enabled?: boolean | undefined;
@@ -25,34 +23,34 @@ export function useCursorList<
     | number
     | false
     | ((
-        query: Query<TPage, Error, InfiniteData<TPage, string | undefined>>,
+        q: Query<TPage, Error, InfiniteData<TPage, string | undefined>>,
       ) => number | false | undefined)
     | undefined;
   refetchIntervalInBackground?: boolean | undefined;
   select?: ((data: InfiniteData<TPage, string | undefined>) => TData) | undefined;
 }) {
   return useInfiniteQuery({
-    queryKey: options.queryKey,
-    queryFn: ({ pageParam, signal }) => options.queryFn(pageParam, signal),
+    queryKey: o.queryKey,
+    queryFn: ({ pageParam, signal }) => o.queryFn(pageParam, signal),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last?.nextCursor ?? undefined,
-    ...(options.enabled === undefined ? {} : { enabled: options.enabled }),
-    ...(options.staleTime === undefined ? {} : { staleTime: options.staleTime }),
-    ...(options.refetchInterval === undefined ? {} : { refetchInterval: options.refetchInterval }),
-    ...(options.refetchIntervalInBackground === undefined
+    ...(o.enabled === undefined ? {} : { enabled: o.enabled }),
+    ...(o.staleTime === undefined ? {} : { staleTime: o.staleTime }),
+    ...(o.refetchInterval === undefined ? {} : { refetchInterval: o.refetchInterval }),
+    ...(o.refetchIntervalInBackground === undefined
       ? {}
-      : { refetchIntervalInBackground: options.refetchIntervalInBackground }),
-    ...(options.select === undefined ? {} : { select: options.select }),
+      : { refetchIntervalInBackground: o.refetchIntervalInBackground }),
+    ...(o.select === undefined ? {} : { select: o.select }),
   });
 }
 
-export function useDrainPages(query: {
+export function useDrainPages(q: {
   hasNextPage: boolean;
   isFetchingNextPage: boolean;
   isFetchNextPageError: boolean;
   fetchNextPage: () => Promise<unknown>;
 }): void {
-  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = query;
+  const { hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage } = q;
   useEffect(() => {
     if (hasNextPage && !isFetchingNextPage && !isFetchNextPageError) void fetchNextPage();
   }, [hasNextPage, isFetchingNextPage, isFetchNextPageError, fetchNextPage]);
