@@ -1,496 +1,443 @@
 import type { KnowledgeDocument } from '@agentport/shared';
-import { Pencil, Tags, Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import { Controller } from 'react-hook-form';
 import { z } from 'zod';
-import { ConfirmDialog } from '../../../components/confirm-dialog.js';
-import { DialogShell } from '../../../components/dialog-shell.js';
+import { FormDialog, FormField, SelectField } from '../../../components/form-dialog.js';
 import {
-  DraftGuardDialogs,
   documentStatusLabel,
   folderOptions,
-  treeFolders,
-  useDraftGuard,
+  LField,
+  ModalDialog,
+  SimpleSelect,
+  splitCsv,
 } from '../../../components/knowledge/knowledge-shared.js';
-import { RequiredMark } from '../../../components/required-mark.js';
-import { EmptyState, ErrorState, LoadingState } from '../../../components/states.js';
+import { SourceEditor } from '../../../components/source-editor.js';
+import { StatusBadge } from '../../../components/status-badge.js';
 import { Button } from '../../../components/ui/button.js';
-import { Dialog } from '../../../components/ui/dialog.js';
 import { Field, FieldError, FieldGroup, FieldLabel } from '../../../components/ui/field.js';
 import { Input } from '../../../components/ui/input.js';
+import type {
+  KnowledgeBatchInput,
+  KnowledgeBatchResult,
+  KnowledgeFolder,
+} from '../../../lib/api.js';
 import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../../../components/ui/select.js';
-import type { KnowledgeFolder, KnowledgeTag } from '../../../lib/api.js';
-import { guardedOpenChange, useDialogClose } from '../../../lib/dialog-guard.js';
-import {
-  useCreateKnowledgeFolder,
-  useCreateKnowledgeTag,
-  useDeleteKnowledgeTag,
-  useKnowledgeTags,
-  useRenameKnowledgeTag,
+  useBatchKnowledgeDocuments,
+  useCreateKnowledgeManualDocument,
+  useImportKnowledgeUrl,
   useUpdateKnowledgeDocument,
-  useUpdateKnowledgeFolder,
 } from '../../../lib/queries.js';
 import { toastError, toastSuccess } from '../../../lib/toast.js';
-import { useZodForm } from '../../../lib/use-zod-form.js';
 
-export function FolderDialog({
-  baseId,
-  state,
-  onClose: onClosed,
-  onCreated,
-  finalFocus,
-}: {
-  baseId: string;
-  state: { mode: 'create'; parentId: string | null } | { mode: 'rename'; folder: KnowledgeFolder };
-  onClose: () => void;
-  onCreated: (folder: KnowledgeFolder) => void;
-  finalFocus: () => HTMLElement | null;
-}) {
-  const dialog = useDialogClose(onClosed);
-  const onClose = dialog.close;
-  const create = useCreateKnowledgeFolder(baseId);
-  const update = useUpdateKnowledgeFolder(baseId);
-  const initialName = state.mode === 'rename' ? state.folder.name : '';
-  const [name, setName] = useState(initialName);
-  const pending = create.isPending || update.isPending;
-  const trimmed = name.trim();
-  const unchanged = state.mode === 'rename' && trimmed === state.folder.name;
-  const title = state.mode === 'rename' ? '重命名文件夹' : '新建文件夹';
-  const guard = useDraftGuard(name !== initialName, pending, onClose);
+export type BatchAction = 'move' | 'copy' | 'tag' | 'delete' | 'reprocess';
+const batchLabel: Record<BatchAction, string> = {
+  move: '移动',
+  copy: '复制',
+  tag: '标签',
+  delete: '删除',
+  reprocess: '重新解析',
+};
 
-  const submit = (): void => {
-    if (state.mode === 'rename') {
-      update.mutate(
-        { folderId: state.folder.id, patch: { name: trimmed } },
-        {
-          onSuccess: () => {
-            toastSuccess('文件夹已重命名');
-            guard.finish();
-          },
-          onError: toastError,
-        },
-      );
-      return;
-    }
-    create.mutate(
-      { parentId: state.parentId, name: trimmed },
-      {
-        onSuccess: (folder) => {
-          toastSuccess('文件夹已创建');
-          guard.finish();
-          dialog.finish(() => {
-            onClosed();
-            onCreated(folder);
-          });
-        },
-        onError: toastError,
-      },
-    );
-  };
-
-  return (
-    <Dialog
-      open={dialog.open}
-      onOpenChangeComplete={dialog.onOpenChangeComplete}
-      onOpenChange={guardedOpenChange(pending, guard.close)}
-    >
-      <DialogShell title={title} closeDisabled={pending} finalFocus={finalFocus}>
-        <form
-          className="flex flex-col gap-4"
-          onSubmit={(event) => {
-            event.preventDefault();
-            submit();
-          }}
-        >
-          <Field className="gap-1.5">
-            <FieldLabel htmlFor="knowledge-folder-name">
-              名称 <RequiredMark />
-            </FieldLabel>
-            <Input
-              id="knowledge-folder-name"
-              value={name}
-              maxLength={120}
-              disabled={pending}
-              onChange={(event) => setName(event.target.value)}
-            />
-          </Field>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={guard.close} disabled={pending}>
-              取消
-            </Button>
-            <Button
-              type="submit"
-              disabled={pending || trimmed === '' || unchanged}
-              aria-busy={pending}
-            >
-              {pending ? '保存中…' : state.mode === 'rename' ? '保存' : '创建'}
-            </Button>
-          </div>
-        </form>
-        <DraftGuardDialogs guard={guard} draft="文件夹名称草稿会丢失。" pending={pending} />
-      </DialogShell>
-    </Dialog>
-  );
-}
-
-export function TagDialog({ baseId, onClose: onClosed }: { baseId: string; onClose: () => void }) {
-  const dialog = useDialogClose(onClosed);
-  const onClose = dialog.close;
-  const tags = useKnowledgeTags(baseId);
-  const create = useCreateKnowledgeTag(baseId);
-  const rename = useRenameKnowledgeTag(baseId);
-  const remove = useDeleteKnowledgeTag(baseId);
-  const [name, setName] = useState('');
-  const [editing, setEditing] = useState<{ id: string; name: string } | null>(null);
-  const [deleting, setDeleting] = useState<KnowledgeTag | null>(null);
-  const trimmed = name.trim();
-  const pending = create.isPending || rename.isPending || remove.isPending;
-  const guard = useDraftGuard(trimmed !== '', pending, onClose);
-
-  function submitRename() {
-    if (!editing) return;
-    const next = editing.name.trim();
-    const current = tags.data?.find((tag) => tag.id === editing.id)?.name;
-    if (next === '' || next === current) return;
-    rename.mutate(
-      { tagId: editing.id, name: next },
-      {
-        onSuccess: () => {
-          setEditing(null);
-          toastSuccess('标签已重命名');
-        },
-        onError: toastError,
-      },
-    );
-  }
-
-  return (
-    <>
-      <Dialog
-        open={dialog.open}
-        onOpenChangeComplete={dialog.onOpenChangeComplete}
-        onOpenChange={guardedOpenChange(pending, guard.close)}
-      >
-        <DialogShell title="管理标签" closeDisabled={pending}>
-          <form
-            className="flex items-end gap-2"
-            onSubmit={(event) => {
-              event.preventDefault();
-              create.mutate(trimmed, {
-                onSuccess: () => {
-                  setName('');
-                  toastSuccess('标签已添加');
-                },
-                onError: toastError,
-              });
-            }}
-          >
-            <Field className="flex-1 gap-1.5">
-              <FieldLabel htmlFor="knowledge-tag-name">标签名称</FieldLabel>
-              <Input
-                id="knowledge-tag-name"
-                value={name}
-                maxLength={64}
-                disabled={pending}
-                onChange={(event) => setName(event.target.value)}
-              />
-            </Field>
-            <Button type="submit" disabled={pending || trimmed === ''} aria-busy={create.isPending}>
-              添加
-            </Button>
-          </form>
-          {tags.isPending ? <LoadingState rows={2} /> : null}
-          {tags.isError ? (
-            <ErrorState error={tags.error} onRetry={() => void tags.refetch()} />
-          ) : null}
-          {tags.data && tags.data.length === 0 ? (
-            <EmptyState
-              variant="idle"
-              scale="inline"
-              icon={<Tags aria-hidden="true" />}
-              title="暂无标签"
-            />
-          ) : null}
-          {tags.data && tags.data.length > 0 ? (
-            <ul className="mt-3 flex flex-col">
-              {tags.data.map((tag) => (
-                <li
-                  key={tag.id}
-                  className="flex items-center gap-2 border-b py-2 text-sm last:border-b-0"
-                >
-                  {editing?.id === tag.id ? (
-                    <form
-                      className="flex min-w-0 flex-1 items-center gap-2"
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        submitRename();
-                      }}
-                    >
-                      <FieldLabel htmlFor="knowledge-tag-rename" className="sr-only">
-                        标签名称
-                      </FieldLabel>
-                      <Input
-                        id="knowledge-tag-rename"
-                        className="min-w-0 flex-1"
-                        value={editing.name}
-                        maxLength={64}
-                        disabled={rename.isPending}
-                        autoFocus
-                        onChange={(event) => setEditing({ id: tag.id, name: event.target.value })}
-                        onKeyDown={(event) => {
-                          if (event.key !== 'Escape') return;
-                          event.preventDefault();
-                          setEditing(null);
-                        }}
-                      />
-                      <Button
-                        type="button"
-                        variant="outline"
-                        disabled={rename.isPending}
-                        onClick={() => setEditing(null)}
-                      >
-                        取消
-                      </Button>
-                      <Button
-                        type="submit"
-                        disabled={
-                          rename.isPending ||
-                          editing.name.trim() === '' ||
-                          editing.name.trim() === tag.name
-                        }
-                        aria-busy={rename.isPending}
-                      >
-                        保存
-                      </Button>
-                    </form>
-                  ) : (
-                    <>
-                      <span className="min-w-0 flex-1 truncate">{tag.name}</span>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`重命名标签 ${tag.name}`}
-                        disabled={pending}
-                        onClick={() => setEditing({ id: tag.id, name: tag.name })}
-                      >
-                        <Pencil />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`删除标签 ${tag.name}`}
-                        disabled={pending}
-                        onClick={() => setDeleting(tag)}
-                      >
-                        <Trash2 />
-                      </Button>
-                    </>
-                  )}
-                </li>
-              ))}
-            </ul>
-          ) : null}
-          <DraftGuardDialogs guard={guard} draft="标签草稿会丢失。" pending={pending} />
-        </DialogShell>
-      </Dialog>
-      {deleting ? (
-        <ConfirmDialog
-          open
-          title="删除标签"
-          description={`将删除标签「${deleting.name}」，并从所有文档上移除；文档本身不会删除。`}
-          onClose={() => setDeleting(null)}
-          onConfirm={async () => {
-            await remove.mutateAsync(deleting.id);
-            toastSuccess('标签已删除');
-          }}
-        />
-      ) : null}
-    </>
-  );
-}
-
-const documentPropertiesSchema = z.object({
+const docPropsSchema = z.object({
   title: z.string().trim().min(1, '请填写文档标题').max(300, '最多 300 个字符'),
   folderId: z.string(),
   tags: z.string(),
   status: z.enum(['ready', 'disabled']),
 });
-type DocumentPropertiesValues = z.infer<typeof documentPropertiesSchema>;
-
 export function DocumentDialog({
   baseId,
-  document,
+  document: doc,
   folders,
-  onClose: onClosed,
+  onClose,
 }: {
   baseId: string;
   document: KnowledgeDocument;
   folders: KnowledgeFolder[];
   onClose: () => void;
 }) {
-  const dialog = useDialogClose(onClosed);
-  const onClose = dialog.close;
   const update = useUpdateKnowledgeDocument(baseId);
-  const [initial] = useState(() => ({
-    title: document.title,
-    folderId: document.folderId ?? 'null',
-    tags: document.tags.join(', '),
-    status: document.status === 'disabled' ? ('disabled' as const) : ('ready' as const),
-  }));
-  const { register, control, handleSubmit, formState } = useZodForm(documentPropertiesSchema, {
-    defaultValues: initial,
-  });
-  const { isDirty, errors } = formState;
-  const pending = update.isPending;
-  const statusEditable = document.status === 'ready' || document.status === 'disabled';
-  const guard = useDraftGuard(isDirty, pending, onClose);
-  const submit = handleSubmit((values: DocumentPropertiesValues) => {
-    update.mutate(
-      {
-        documentId: document.id,
-        patch: {
-          title: values.title,
-          folderId: values.folderId === 'null' ? null : values.folderId,
-          tags: values.tags
-            .split(',')
-            .map((item) => item.trim())
-            .filter(Boolean),
-          ...(statusEditable ? { status: values.status } : {}),
-        },
-      },
-      {
-        onSuccess: () => {
-          toastSuccess('文档已更新');
-          guard.finish();
-        },
-        onError: toastError,
-      },
-    );
-  });
+  const editable = doc.status === 'ready' || doc.status === 'disabled';
+  return (
+    <FormDialog
+      title="编辑文档"
+      onClose={onClose}
+      schema={docPropsSchema}
+      draft="文档属性草稿会丢失。"
+      defaultValues={{
+        title: doc.title,
+        folderId: doc.folderId ?? 'null',
+        tags: doc.tags.join(', '),
+        status: doc.status === 'disabled' ? 'disabled' : 'ready',
+      }}
+      onSubmit={async (v) => {
+        await update.mutateAsync({
+          documentId: doc.id,
+          patch: {
+            title: v.title,
+            folderId: v.folderId === 'null' ? null : v.folderId,
+            tags: splitCsv(v.tags),
+            ...(editable ? { status: v.status } : {}),
+          },
+        });
+        toastSuccess('文档已更新');
+      }}
+    >
+      {(form, { pending }) => (
+        <>
+          <FormField control={form.control} name="title" label="标题" required disabled={pending} />
+          <FieldGroup className="grid gap-3 sm:grid-cols-2">
+            <SelectField
+              control={form.control}
+              name="folderId"
+              label="文件夹"
+              options={folderOptions(folders)}
+              disabled={pending}
+            />
+            {editable ? (
+              <SelectField
+                control={form.control}
+                name="status"
+                label="状态"
+                disabled={pending}
+                options={[
+                  { value: 'ready', label: '可检索' },
+                  { value: 'disabled', label: '已停用' },
+                ]}
+              />
+            ) : (
+              <Field className="gap-1.5">
+                <FieldLabel htmlFor="doc-st">状态</FieldLabel>
+                <Input id="doc-st" value={documentStatusLabel[doc.status]} disabled />
+              </Field>
+            )}
+          </FieldGroup>
+          <FormField
+            control={form.control}
+            name="tags"
+            label="标签"
+            placeholder="以逗号分隔"
+            disabled={pending}
+          />
+        </>
+      )}
+    </FormDialog>
+  );
+}
+
+const manualSchema = z.object({
+  title: z.string().trim().min(1, '请填写标题').max(300, '最多 300 个字符'),
+  content: z.string().refine((v) => v.trim() !== '', '请填写正文'),
+  tags: z.string(),
+  target: z.string(),
+});
+export function ManualDocumentDialog({
+  baseId,
+  folderId,
+  folders,
+  onClose,
+}: {
+  baseId: string;
+  folderId: string | null;
+  folders: KnowledgeFolder[];
+  onClose: () => void;
+}) {
+  const create = useCreateKnowledgeManualDocument(baseId);
+  return (
+    <FormDialog
+      title="手写文档"
+      onClose={onClose}
+      schema={manualSchema}
+      draft="手写文档草稿会丢失。"
+      submitLabel="导入"
+      pendingLabel="导入中…"
+      defaultValues={{ title: '', content: '', tags: '', target: folderId ?? 'null' }}
+      onSubmit={async (v) => {
+        await create.mutateAsync({
+          title: v.title,
+          content: v.content,
+          folderId: v.target === 'null' ? null : v.target,
+          tags: splitCsv(v.tags),
+        });
+        toastSuccess('已创建手写文档，正在解析');
+      }}
+    >
+      {(form, { pending }) => (
+        <>
+          <FormField control={form.control} name="title" label="标题" required disabled={pending} />
+          <SelectField
+            control={form.control}
+            name="target"
+            label="文件夹"
+            options={folderOptions(folders)}
+            disabled={pending}
+          />
+          <FormField
+            control={form.control}
+            name="tags"
+            label="标签"
+            placeholder="以逗号分隔"
+            disabled={pending}
+          />
+          <FormField
+            control={form.control}
+            name="content"
+            label="正文（Markdown）"
+            required
+            disabled={pending}
+          >
+            {(f, m) => (
+              <SourceEditor
+                id={m.id}
+                aria-label="正文（Markdown）"
+                aria-invalid={m.invalid}
+                aria-describedby={m.describedBy}
+                value={f.value}
+                onChange={f.onChange}
+                language="markdown"
+                disabled={pending}
+                className="min-h-48"
+              />
+            )}
+          </FormField>
+        </>
+      )}
+    </FormDialog>
+  );
+}
+
+const urlSchema = z.object({
+  url: z
+    .string()
+    .trim()
+    .regex(/^https?:\/\/\S+$/i, '请填写以 http:// 或 https:// 开头的完整地址'),
+  target: z.string(),
+});
+export function UrlImportDialog({
+  baseId,
+  folderId,
+  folders,
+  onClose,
+}: {
+  baseId: string;
+  folderId: string | null;
+  folders: KnowledgeFolder[];
+  onClose: () => void;
+}) {
+  const create = useImportKnowledgeUrl(baseId);
+  return (
+    <FormDialog
+      title="导入网址"
+      onClose={onClose}
+      schema={urlSchema}
+      draft="网址导入草稿会丢失。"
+      submitLabel="导入"
+      pendingLabel="导入中…"
+      defaultValues={{ url: '', target: folderId ?? 'null' }}
+      onSubmit={async (v) => {
+        await create.mutateAsync({ url: v.url, folderId: v.target === 'null' ? null : v.target });
+        toastSuccess('已提交抓取任务');
+      }}
+    >
+      {(form, { pending }) => (
+        <>
+          <FormField
+            control={form.control}
+            name="url"
+            label="网址"
+            type="url"
+            required
+            disabled={pending}
+            placeholder="https://example.com/doc"
+            description="支持网页、PDF 与纯文本类文件，最大 32 MB。"
+          />
+          <SelectField
+            control={form.control}
+            name="target"
+            label="文件夹"
+            options={folderOptions(folders)}
+            disabled={pending}
+          />
+        </>
+      )}
+    </FormDialog>
+  );
+}
+
+export function BatchActionDialog({
+  baseId,
+  action,
+  documentIds,
+  titles,
+  folders,
+  onClose,
+}: {
+  baseId: string;
+  action: BatchAction;
+  documentIds: string[];
+  titles: Record<string, string>;
+  folders: KnowledgeFolder[];
+  onClose: () => void;
+}) {
+  const batch = useBatchKnowledgeDocuments(baseId);
+  const [sel] = useState(() => ({ ids: [...documentIds], titles: { ...titles } }));
+  const [folder, setFolder] = useState('null');
+  const [tagMode, setTagMode] = useState<'add' | 'remove' | 'replace'>('add');
+  const [tagsText, setTagsText] = useState('');
+  const [results, setResults] = useState<KnowledgeBatchResult[] | null>(null);
+  const tagList = splitCsv(tagsText);
+  const invalid = action === 'tag' && !tagList.length;
 
   return (
-    <Dialog
-      open={dialog.open}
-      onOpenChangeComplete={dialog.onOpenChangeComplete}
-      onOpenChange={guardedOpenChange(pending, guard.close)}
+    <ModalDialog
+      title={`批量${batchLabel[action]}`}
+      description={`将处理选中的 ${sel.ids.length} 个文档。`}
+      pending={batch.isPending}
+      draft=""
+      onClose={onClose}
     >
-      <DialogShell title="编辑文档" closeDisabled={pending}>
-        <form className="flex flex-col gap-4" noValidate onSubmit={submit}>
-          <FieldGroup>
-            <Field className="gap-1.5" data-invalid={Boolean(errors.title)}>
-              <FieldLabel htmlFor="document-title">
-                标题 <RequiredMark />
-              </FieldLabel>
-              <Input
-                id="document-title"
-                {...register('title')}
-                maxLength={300}
-                disabled={pending}
-                aria-required="true"
-                aria-invalid={Boolean(errors.title)}
-                aria-describedby={errors.title ? 'document-title-error' : undefined}
-              />
-              <FieldError id="document-title-error">{errors.title?.message}</FieldError>
-            </Field>
-            <FieldGroup className="grid gap-3 sm:grid-cols-2">
-              <Field className="gap-1.5">
-                <FieldLabel htmlFor="document-folder">文件夹</FieldLabel>
-                <Controller
-                  control={control}
-                  name="folderId"
-                  render={({ field }) => (
-                    <Select
-                      value={field.value}
-                      disabled={pending}
-                      onValueChange={(next) => {
-                        if (next !== null) field.onChange(next);
-                      }}
-                      items={folderOptions(folders)}
-                    >
-                      <SelectTrigger id="document-folder" className="w-full">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectGroup>
-                          <SelectItem value="null">未分类</SelectItem>
-                          {treeFolders(folders).map((folder) => (
-                            <SelectItem key={folder.id} value={folder.id}>
-                              {`${'　'.repeat(folder.depth)}${folder.label}`}
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                  )}
+      {({ close, finish }) =>
+        results === null ? (
+          <div className="flex flex-col gap-4">
+            {(action === 'move' || action === 'copy') && (
+              <LField id="kb-batch-folder" label="目标文件夹">
+                <SimpleSelect
+                  id="kb-batch-folder"
+                  value={folder}
+                  options={folderOptions(folders)}
+                  disabled={batch.isPending}
+                  onValueChange={setFolder}
                 />
-              </Field>
-              <Field className="gap-1.5">
-                <FieldLabel htmlFor="document-status">状态</FieldLabel>
-                {statusEditable ? (
-                  <Controller
-                    control={control}
-                    name="status"
-                    render={({ field }) => (
-                      <Select
-                        value={field.value}
-                        disabled={pending}
-                        onValueChange={(next) => {
-                          if (next === 'ready' || next === 'disabled') field.onChange(next);
-                        }}
-                        items={[
-                          { value: 'ready', label: '可检索' },
-                          { value: 'disabled', label: '已停用' },
-                        ]}
-                      >
-                        <SelectTrigger id="document-status" className="w-full">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectGroup>
-                            <SelectItem value="ready">可检索</SelectItem>
-                            <SelectItem value="disabled">已停用</SelectItem>
-                          </SelectGroup>
-                        </SelectContent>
-                      </Select>
-                    )}
+              </LField>
+            )}
+            {action === 'copy' && (
+              <p className="text-xs text-muted-foreground">
+                复制会创建独立文档并保留内容与标签，不继承来源授权或同步身份。
+              </p>
+            )}
+            {action === 'tag' && (
+              <FieldGroup className="grid gap-3 sm:grid-cols-2">
+                <LField id="kb-batch-mode" label="方式">
+                  <SimpleSelect
+                    id="kb-batch-mode"
+                    value={tagMode}
+                    disabled={batch.isPending}
+                    onValueChange={(v) =>
+                      (v === 'add' || v === 'remove' || v === 'replace') && setTagMode(v)
+                    }
+                    options={[
+                      { value: 'add', label: '添加' },
+                      { value: 'remove', label: '移除' },
+                      { value: 'replace', label: '替换为' },
+                    ]}
                   />
-                ) : (
+                </LField>
+                <LField id="kb-batch-tags" label="标签">
                   <Input
-                    id="document-status"
-                    value={documentStatusLabel[document.status]}
-                    disabled
+                    id="kb-batch-tags"
+                    value={tagsText}
+                    disabled={batch.isPending}
+                    aria-invalid={invalid}
+                    placeholder="以逗号分隔"
+                    onChange={(e) => setTagsText(e.target.value)}
                   />
-                )}
-              </Field>
-            </FieldGroup>
-            <Field className="gap-1.5">
-              <FieldLabel htmlFor="document-tags">标签</FieldLabel>
-              <Input
-                id="document-tags"
-                {...register('tags')}
-                disabled={pending}
-                placeholder="以逗号分隔"
-              />
-            </Field>
-          </FieldGroup>
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={guard.close} disabled={pending}>
-              取消
-            </Button>
-            <Button type="submit" disabled={pending} aria-busy={pending}>
-              {pending ? '保存中…' : '保存'}
-            </Button>
+                </LField>
+              </FieldGroup>
+            )}
+            {action === 'delete' && (
+              <p className="text-xs text-fg">
+                将删除选中文档及其分块；引用它们的 Wiki 页面会标记为待刷新。此操作不可撤销。
+              </p>
+            )}
+            {action === 'reprocess' && (
+              <p className="text-xs text-fg">
+                将重新解析选中文档并生成新版本；人工编辑过的分块会被丢弃。
+              </p>
+            )}
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={close} disabled={batch.isPending}>
+                取消
+              </Button>
+              <Button
+                variant={action === 'delete' ? 'destructive' : 'default'}
+                disabled={batch.isPending || invalid || !sel.ids.length}
+                aria-busy={batch.isPending}
+                {...(action === 'delete'
+                  ? { 'data-agent-confirm': `批量删除选中的 ${sel.ids.length} 个文档及其分块` }
+                  : action === 'reprocess'
+                    ? {
+                        'data-agent-confirm': `重新处理选中的 ${sel.ids.length} 个文档并覆盖人工编辑的分块`,
+                      }
+                    : {})}
+                onClick={() => {
+                  const input: KnowledgeBatchInput = {
+                    documentIds: sel.ids,
+                    action,
+                    ...(action === 'move' || action === 'copy'
+                      ? { folderId: folder === 'null' ? null : folder }
+                      : {}),
+                    ...(action === 'tag' ? { tags: tagList, tagMode } : {}),
+                    ...(action === 'reprocess' ? { confirmOverwriteManualChunks: true } : {}),
+                  };
+                  batch.mutate(input, {
+                    onSuccess: (d) => {
+                      setResults(d.results);
+                      const failed = d.results.filter((r) => r.status === 'failed').length;
+                      if (!failed)
+                        toastSuccess(`已${batchLabel[action]} ${d.results.length} 个文档`);
+                      else toastError(new Error(`${failed} 个文档没有完成，请查看逐项结果`));
+                    },
+                    onError: toastError,
+                  });
+                }}
+              >
+                {batch.isPending ? '处理中…' : batchLabel[action]}
+              </Button>
+            </div>
+            {invalid && <FieldError>至少填写一个标签</FieldError>}
           </div>
-        </form>
-        <DraftGuardDialogs guard={guard} draft="文档属性草稿会丢失。" pending={pending} />
-      </DialogShell>
-    </Dialog>
+        ) : (
+          <div className="flex flex-col gap-3">
+            <p className="text-xs text-muted-foreground">
+              成功 {results.filter((r) => r.status === 'succeeded').length} 项 · 失败{' '}
+              {results.filter((r) => r.status !== 'succeeded').length} 项
+            </p>
+            <ul className="flex max-h-72 flex-col overflow-y-auto">
+              {results.map((r) => (
+                <li
+                  key={r.documentId}
+                  className="flex flex-col gap-1 border-b border-line py-2 text-xs last:border-b-0"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <StatusBadge tone={r.status === 'succeeded' ? 'success' : 'danger'}>
+                      {r.status === 'succeeded' ? '成功' : '失败'}
+                    </StatusBadge>
+                    <span className="min-w-0 truncate text-fg">
+                      {sel.titles[r.documentId] ?? r.documentId}
+                    </span>
+                    {r.newDocumentId && (
+                      <span className="font-mono text-2xs text-muted-foreground">
+                        新文档 {r.newDocumentId}
+                      </span>
+                    )}
+                    {r.jobId && (
+                      <span className="font-mono text-2xs text-muted-foreground">
+                        任务 {r.jobId}
+                      </span>
+                    )}
+                  </div>
+                  {(r.code || r.message) && (
+                    <span className="text-sm text-danger">
+                      {[r.code, r.message].filter(Boolean).join(': ')}
+                    </span>
+                  )}
+                </li>
+              ))}
+            </ul>
+            <div className="flex justify-end">
+              <Button onClick={() => finish()}>完成</Button>
+            </div>
+          </div>
+        )
+      }
+    </ModalDialog>
   );
 }
