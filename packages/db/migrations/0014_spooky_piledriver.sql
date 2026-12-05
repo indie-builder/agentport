@@ -1,1 +1,0 @@
-ALTER TABLE "agent_runs" ADD COLUMN "error_kind" text;

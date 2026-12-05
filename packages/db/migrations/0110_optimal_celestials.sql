@@ -1,2 +1,0 @@
-DROP INDEX "approval_requests_openui_idx";--> statement-breakpoint
-CREATE UNIQUE INDEX "approval_requests_openui_idx" ON "approval_requests" USING btree ("conversation_id","server_id","tool_name","decision_hash") WHERE "approval_requests"."run_id" is null;
