@@ -6,40 +6,20 @@ export interface DataDomainQueryResult {
   rowCount: number;
   truncated: boolean;
 }
-
-type ColumnType = 'number' | 'text';
-
-interface ChartColumn {
-  index: number;
-  name: string;
-}
-
-interface ChartPlan {
-  dimensions: ChartColumn[];
-  measures: ChartColumn[];
-  canChart: boolean;
-}
-
 export type ChartType = 'bar' | 'line' | 'scatter';
-
 export type ChartAggregation = 'none' | 'sum' | 'avg' | 'count' | 'min' | 'max';
 
-interface ChartPoint {
-  label: string;
-  value: number | null;
-}
-
-interface ScatterPoint {
-  x: number;
-  y: number;
-}
-
 const RUN_SQL_TOOL = /^mcp__.+__run_sql$/;
+const DATE_LIKE =
+  /^(\d{4})[-/](0[1-9]|1[0-2])([-/](0[1-9]|[12]\d|3[01]))?([T ]([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?(\.\d+)?(Z|[+-]([01]\d|2[0-3]):?[0-5]\d)?)?$/;
+const TIME_LIKE = /^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/;
 
-function isIdentifierColumn(name: string): boolean {
-  const normalized = name.trim().toLowerCase();
-  return normalized === 'id' || normalized.endsWith('_id');
-}
+const numVal = (v: unknown): number | null =>
+  typeof v === 'number' && Number.isFinite(v) ? v : null;
+const isIdCol = (n: string) => {
+  const s = n.trim().toLowerCase();
+  return s === 'id' || s.endsWith('_id');
+};
 
 export function dataDomainResultFromTool(
   name: string,
@@ -54,38 +34,34 @@ export function dataDomainResultFromTool(
   }
   if (!isRecord(raw)) return null;
   const { columns, rows, rowCount, truncated } = raw;
-  if (!Array.isArray(columns) || !columns.every((column) => typeof column === 'string'))
+  if (
+    !Array.isArray(columns) ||
+    !columns.every((c) => typeof c === 'string') ||
+    !Array.isArray(rows) ||
+    typeof rowCount !== 'number' ||
+    !Number.isInteger(rowCount) ||
+    rowCount < 0 ||
+    typeof truncated !== 'boolean' ||
+    rowCount !== rows.length ||
+    !rows.every((r) => Array.isArray(r) && r.length === columns.length)
+  )
     return null;
-  if (!Array.isArray(rows)) return null;
-  if (typeof rowCount !== 'number' || !Number.isInteger(rowCount) || rowCount < 0) return null;
-  if (typeof truncated !== 'boolean') return null;
-  if (rowCount !== rows.length) return null;
-  if (!rows.every((row) => Array.isArray(row) && row.length === (columns as unknown[]).length)) {
-    return null;
-  }
-  return {
-    columns: columns as string[],
-    rows: rows as unknown[][],
-    rowCount,
-    truncated,
-  };
+  return { columns: columns as string[], rows: rows as unknown[][], rowCount, truncated };
 }
 
-export function inferColumnTypes(columns: string[], rows: unknown[][]): ColumnType[] {
-  return columns.map((name, index) => {
-    if (isIdentifierColumn(name)) return 'text';
-    let sawNumber = false;
-    for (const row of rows) {
-      const value = row[index];
-      if (value === null || value === undefined) continue;
-      if (typeof value !== 'number' || !Number.isFinite(value)) return 'text';
-      sawNumber = true;
+export const inferColumnTypes = (columns: string[], rows: unknown[][]): ('number' | 'text')[] =>
+  columns.map((name, i) => {
+    if (isIdCol(name)) return 'text';
+    let saw = false;
+    for (const r of rows) {
+      if (r[i] == null) continue;
+      if (numVal(r[i]) === null) return 'text';
+      saw = true;
     }
-    return sawNumber ? 'number' : 'text';
+    return saw ? 'number' : 'text';
   });
-}
 
-export function chartPlan(columns: string[], rows: unknown[][]): ChartPlan {
+export function chartPlan(columns: string[], rows: unknown[][]) {
   const types = inferColumnTypes(columns, rows);
   const dimensions = columns.flatMap((name, index) =>
     types[index] === 'text' ? [{ index, name }] : [],
@@ -100,136 +76,88 @@ export function chartPlan(columns: string[], rows: unknown[][]): ChartPlan {
   };
 }
 
-const DATE_LIKE =
-  /^(\d{4})[-/](0[1-9]|1[0-2])([-/](0[1-9]|[12]\d|3[01]))?([T ]([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?(\.\d+)?(Z|[+-]([01]\d|2[0-3]):?[0-5]\d)?)?$/;
-
-const TIME_LIKE = /^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/;
-
 function dateValue(text: string): number | null {
-  const time = TIME_LIKE.exec(text);
-  if (time !== null) {
-    return Number(time[1]) * 3600 + Number(time[2]) * 60 + Number(time[3] ?? 0);
-  }
-  const match = DATE_LIKE.exec(text);
-  if (match === null) return null;
-  const year = Number(match[1]);
-  const month = Number(match[2]);
-  const day = match[4] === undefined ? null : Number(match[4]);
-  if (day !== null && day > new Date(Date.UTC(year, month, 0)).getUTCDate()) return null;
-  const timestamp = Date.parse(text);
-  return Number.isFinite(timestamp) ? timestamp : null;
+  const t = TIME_LIKE.exec(text);
+  if (t) return Number(t[1]) * 3600 + Number(t[2]) * 60 + Number(t[3] ?? 0);
+  const m = DATE_LIKE.exec(text);
+  if (!m) return null;
+  if (m[4] && Number(m[4]) > new Date(Date.UTC(Number(m[1]), Number(m[2]), 0)).getUTCDate())
+    return null;
+  const ts = Date.parse(text);
+  return Number.isFinite(ts) ? ts : null;
 }
 
-export function formatCell(value: unknown): string {
-  if (value === null || value === undefined) return '—';
-  return typeof value === 'object' ? (JSON.stringify(value) ?? '') : String(value);
-}
-
-function numericValue(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null;
-}
-
-function groupKey(value: unknown): string {
-  if (value === null || value === undefined) return 'null';
-  if (typeof value === 'number') return `number:${value}`;
-  if (typeof value === 'string') return `string:${value}`;
-  return `json:${JSON.stringify(value)}`;
-}
-
-function isMonotonic(values: number[]): boolean {
-  let ascending = true;
-  let descending = true;
-  for (let index = 1; index < values.length; index += 1) {
-    const previous = values[index - 1] as number;
-    const current = values[index] as number;
-    if (current < previous) ascending = false;
-    if (current > previous) descending = false;
-    if (!ascending && !descending) return false;
-  }
-  return true;
-}
-
-function isOrderedTimeSeries(values: unknown[]): boolean {
-  const dates: number[] = [];
-  for (const value of values) {
-    if (value === null || value === undefined || value === '') continue;
-    if (typeof value !== 'string') return false;
-    const parsed = dateValue(value.trim());
-    if (parsed === null || !Number.isFinite(parsed)) return false;
-    dates.push(parsed);
-  }
-  return dates.length >= 2 && new Set(dates).size >= 2 && isMonotonic(dates);
-}
+export const formatCell = (v: unknown): string =>
+  v == null ? '—' : typeof v === 'object' ? (JSON.stringify(v) ?? '') : String(v);
 
 export function suggestChartType(
   columns: string[],
   rows: unknown[][],
-  dimensionIndex: number,
-  measureIndex: number,
+  dimIdx: number,
+  measIdx: number,
 ): ChartType {
   const types = inferColumnTypes(columns, rows);
-  if (
-    dimensionIndex !== measureIndex &&
-    types[dimensionIndex] === 'number' &&
-    types[measureIndex] === 'number'
-  ) {
+  if (dimIdx !== measIdx && types[dimIdx] === 'number' && types[measIdx] === 'number')
     return 'scatter';
+  const dates: number[] = [];
+  for (const r of rows) {
+    const v = r[dimIdx];
+    if (v == null || v === '') continue;
+    if (typeof v !== 'string') return 'bar';
+    const ts = dateValue(v.trim());
+    if (ts === null) return 'bar';
+    dates.push(ts);
   }
-  return isOrderedTimeSeries(rows.map((row) => row[dimensionIndex])) ? 'line' : 'bar';
+  if (dates.length < 2 || new Set(dates).size < 2) return 'bar';
+  let asc = true;
+  let desc = true;
+  for (let i = 1; i < dates.length; i++) {
+    if ((dates[i] as number) < (dates[i - 1] as number)) asc = false;
+    if ((dates[i] as number) > (dates[i - 1] as number)) desc = false;
+  }
+  return asc || desc ? 'line' : 'bar';
 }
 
-function aggregateValues(
-  values: number[],
-  aggregation: Exclude<ChartAggregation, 'none'>,
-): number | null {
-  if (aggregation === 'count') return values.length;
-  if (values.length === 0) return null;
-  switch (aggregation) {
-    case 'sum':
-      return values.reduce((total, value) => total + value, 0);
-    case 'avg':
-      return values.reduce((total, value) => total + value, 0) / values.length;
-    case 'min':
-      return Math.min(...values);
-    case 'max':
-      return Math.max(...values);
-  }
-}
+const aggVal = (vals: number[], agg: Exclude<ChartAggregation, 'none'>): number | null => {
+  if (agg === 'count') return vals.length;
+  if (!vals.length) return null;
+  if (agg === 'sum') return vals.reduce((a, b) => a + b, 0);
+  if (agg === 'avg') return vals.reduce((a, b) => a + b, 0) / vals.length;
+  return agg === 'min' ? Math.min(...vals) : Math.max(...vals);
+};
 
 export function aggregateChartData(
   rows: unknown[][],
-  dimensionIndex: number,
-  measureIndex: number,
-  aggregation: ChartAggregation,
-): ChartPoint[] {
-  if (aggregation === 'none') {
-    return rows.map((row) => ({
-      label: formatCell(row[dimensionIndex]),
-      value: numericValue(row[measureIndex]),
-    }));
-  }
+  dimIdx: number,
+  measIdx: number,
+  agg: ChartAggregation,
+): { label: string; value: number | null }[] {
+  if (agg === 'none')
+    return rows.map((r) => ({ label: formatCell(r[dimIdx]), value: numVal(r[measIdx]) }));
   const groups = new Map<string, { label: string; values: number[] }>();
-  for (const row of rows) {
-    const key = groupKey(row[dimensionIndex]);
-    const group = groups.get(key) ?? { label: formatCell(row[dimensionIndex]), values: [] };
-    const value = numericValue(row[measureIndex]);
-    if (value !== null) group.values.push(value);
-    groups.set(key, group);
+  for (const r of rows) {
+    const d = r[dimIdx];
+    const k =
+      d == null
+        ? 'null'
+        : typeof d === 'object'
+          ? `json:${JSON.stringify(d)}`
+          : `${typeof d}:${String(d)}`;
+    const g = groups.get(k) ?? { label: formatCell(d), values: [] };
+    const v = numVal(r[measIdx]);
+    if (v !== null) g.values.push(v);
+    groups.set(k, g);
   }
-  return [...groups.values()].map(({ label, values }) => ({
-    label,
-    value: aggregateValues(values, aggregation),
-  }));
+  return [...groups.values()].map(({ label, values }) => ({ label, value: aggVal(values, agg) }));
 }
 
-export function scatterChartData(
+export const scatterChartData = (
   rows: unknown[][],
-  xIndex: number,
-  yIndex: number,
-): ScatterPoint[] {
-  return rows.flatMap((row) => {
-    const x = numericValue(row[xIndex]);
-    const y = numericValue(row[yIndex]);
+  xi: number,
+  yi: number,
+): { x: number; y: number }[] =>
+  rows.flatMap((r) => {
+    const x = numVal(r[xi]);
+    const y = numVal(r[yi]);
     return x === null || y === null ? [] : [{ x, y }];
   });
-}

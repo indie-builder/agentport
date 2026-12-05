@@ -1,445 +1,380 @@
-import type {
-  Agent,
-  AgentBudgetStatus,
-  AgentInput,
-  AgentOptions,
-  AgentPatch,
-  CursorPage,
-} from '@agentport/shared';
-import {
-  type InfiniteData,
-  type QueryClient,
-  queryOptions,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from '@tanstack/react-query';
-import {
-  type AgentAccess,
-  type AgentFiles,
-  type AgentListParams,
-  type AgentMemberList,
-  type AgentSummary,
-  type AgentVersionDetail,
-  type AgentVersionSummary,
-  type AgentWriteResult,
-  api,
-} from '../api.js';
+import type * as S from '@agentport/shared';
+import { type QueryClient, queryOptions, useQuery } from '@tanstack/react-query';
+import type { AgentListParams, AgentMemberList, AgentSummary, AgentWriteResult } from '../api.js';
+import { type ApiClient, rpc } from '../orpc.js';
+import * as F from './_factory.js';
 import { useCursorList } from './client.js';
-import { OVERVIEW_QUERY_KEY } from './overview.js';
-import { runKeys } from './runs.js';
 
-export const AGENTS_QUERY_KEY = ['agents'] as const;
-export const AGENT_OPTIONS_QUERY_KEY = ['agent-options'] as const;
-
-export const agentKeys = {
+export const AGENTS_QUERY_KEY = F.AGENTS_QUERY_KEY;
+const agentKeys = {
   all: AGENTS_QUERY_KEY,
   browse: [...AGENTS_QUERY_KEY, 'list'] as const,
-  options: AGENT_OPTIONS_QUERY_KEY,
+  options: F.AGENT_OPTIONS_QUERY_KEY,
   tags: ['agent-tags'] as const,
-  detail: (id: string) => ['agent-detail', id] as const,
-  stats: (agentId: string, days: number) => ['agent-stats', agentId, days] as const,
-  budget: (agentId: string) => ['agent-budget', agentId] as const,
-  access: (id: string | null) => ['agent-access', id] as const,
-  members: (id: string | null) => ['agent-members', id] as const,
-  files: (agentId: string | null) => ['agent-files', agentId] as const,
+  detail: F.k('agent-detail'),
+  stats: (id: string, days: number) => ['agent-stats', id, days] as const,
+  budget: F.k('agent-budget'),
+  access: F.kn('agent-access'),
+  members: F.kn('agent-members'),
+  files: F.kn('agent-files'),
   filesAll: ['agent-files'] as const,
-  versions: (agentId: string | null) => ['agent-versions', agentId] as const,
-  version: (agentId: string, version: number) => ['agent-version', agentId, version] as const,
-  rules: (id: string) => ['agent-rules', id] as const,
+  versions: F.kn('agent-versions'),
+  version: (id: string, v: number) => ['agent-version', id, v] as const,
+  rules: F.k('agent-rules'),
   rulesAll: ['agent-rules'] as const,
-  outputStyles: (id: string) => ['agent-output-styles', id] as const,
-  workflows: (id: string) => ['agent-workflows', id] as const,
-  hooks: (id: string) => ['agent-hooks', id] as const,
+  outputStyles: F.k('agent-output-styles'),
+  workflows: F.k('agent-workflows'),
+  hooks: F.k('agent-hooks'),
 };
 
-type AgentPages = InfiniteData<CursorPage<AgentSummary>, string | undefined>;
-type AgentReference = Awaited<ReturnType<typeof api.agentReference>>;
+type AgentRef = Awaited<ReturnType<ApiClient['agents']['reference']>>;
+const a = rpc.agents;
+const m = rpc.memory;
+const mr = rpc.memoryReviews;
 
 export const agentsQuery = queryOptions({
   queryKey: agentKeys.all,
-  queryFn: ({ signal }) => api.agentReference(signal),
+  queryFn: ({ signal }) => a.reference({}, F.sig(signal)),
 });
-
-const agentTagsQuery = queryOptions<{ items: string[] }>({
-  queryKey: agentKeys.tags,
-  queryFn: () => api.agentTags(),
-});
-
 export const agentDetailQuery = (id: string, enabled = true) =>
-  queryOptions<Agent>({
+  queryOptions({
     queryKey: agentKeys.detail(id),
-    queryFn: ({ signal }) => api.agent(id, signal),
+    queryFn: ({ signal }) => a.get({ params: { id } }, F.sig(signal)),
     enabled,
     staleTime: 0,
   });
-
-export const agentStatsQuery = (agentId: string, days: number) =>
+export const agentStatsQuery = (id: string, days: number) =>
   queryOptions({
-    queryKey: agentKeys.stats(agentId, days),
-    queryFn: () => api.agentStats(agentId, days),
+    queryKey: agentKeys.stats(id, days),
+    queryFn: () => rpc.ops.agentStats({ params: { id }, query: { days } }),
     staleTime: 60_000,
   });
 
-const agentBudgetQuery = (agentId: string, enabled = true) =>
-  queryOptions<AgentBudgetStatus>({
-    queryKey: agentKeys.budget(agentId),
-    queryFn: () => api.agentBudget(agentId),
-    enabled,
-    staleTime: 30_000,
-  });
-
-const agentAccessQuery = (id: string | null) =>
-  queryOptions<AgentAccess>({
-    queryKey: agentKeys.access(id),
-    queryFn: () => api.agentAccess(id ?? ''),
-    enabled: id !== null,
-    staleTime: 0,
-  });
-
-const agentMembersQuery = (id: string | null) =>
-  queryOptions<AgentMemberList>({
-    queryKey: agentKeys.members(id),
-    queryFn: () => api.agentMembers(id ?? ''),
-    enabled: id !== null,
-    staleTime: 0,
-  });
-
-const agentOptionsQuery = queryOptions<AgentOptions>({
-  queryKey: agentKeys.options,
-  queryFn: api.agentOptions,
-  staleTime: 60_000,
-});
-
-export function useAgentOptions(enabled = true) {
-  return useQuery({ ...agentOptionsQuery, enabled });
-}
-
-export function useAgents() {
-  return useQuery({ ...agentsQuery, select: (page) => page.items });
-}
-
-export function useAgentsTruncated() {
-  return useQuery({ ...agentsQuery, select: (page) => page.truncated });
-}
-
-export function useAgentsBrowse(filters: Omit<AgentListParams, 'cursor' | 'limit'>) {
-  return useCursorList({
+export const useAgentOptions = F.sQ(agentKeys.options, () => a.options({}), { staleTime: 60_000 });
+export const useAgents = () => useQuery({ ...agentsQuery, select: (p) => p.items });
+export const useAgentsTruncated = () => useQuery({ ...agentsQuery, select: (p) => p.truncated });
+export const useAgentsBrowse = (filters: Omit<AgentListParams, 'cursor' | 'limit'>) =>
+  useCursorList({
     queryKey: [...agentKeys.browse, filters],
-    queryFn: (cursor, signal) => api.agents({ ...filters, cursor }, signal),
-    select: ({ pages }) => pages.flatMap(({ items }) => items.filter((agent) => !agent.isDefault)),
+    queryFn: (c, s) => a.list({ query: { ...filters, ...(c ? { cursor: c } : {}) } }, F.sig(s)),
+    select: ({ pages }) => pages.flatMap(({ items }) => items.filter((x) => !x.isDefault)),
   });
-}
+export const useExperts = () =>
+  useQuery({ ...agentsQuery, select: (p) => p.items.filter((x) => !x.isDefault) });
+export const useAgentTags = F.sQ(agentKeys.tags, () => a.tags({}));
+export const useSetAgentFavorite = F.mut(
+  (v: { id: string; favorite: boolean }) =>
+    a.favorite({ params: { id: v.id }, body: { favorite: v.favorite } }),
+  (c, _, v) => {
+    const up = (x: AgentSummary) => (x.id === v.id ? { ...x, isFavorite: v.favorite } : x);
+    c.setQueryData<AgentRef>(agentKeys.all, (o) => o && { ...o, items: o.items.map(up) });
+    c.setQueriesData<F.CursorPages<AgentSummary>>({ queryKey: agentKeys.browse }, (o) =>
+      F.mapPages(o, (it) => it.map(up)),
+    );
+  },
+  { settled: [agentKeys.all, agentKeys.tags] },
+);
 
-export function useExperts() {
-  return useQuery({
-    ...agentsQuery,
-    select: (page) => page.items.filter((agent) => !agent.isDefault),
+const invLife = (c: QueryClient, _: unknown, id: string) =>
+  F.inv(
+    c,
+    agentKeys.all,
+    agentKeys.tags,
+    F.OVERVIEW_QUERY_KEY,
+    agentKeys.detail(id),
+    agentKeys.access(id),
+  );
+const applyWrite = (c: QueryClient, r: AgentWriteResult) => {
+  if (r.kind === 'detail') c.setQueryData(agentKeys.detail(r.agent.id), r.agent);
+  F.inv(c, agentKeys.all, agentKeys.detail(r.agent.id), agentKeys.versions(r.agent.id));
+};
+
+export const useArchiveAgent = F.idM(a.archive, invLife);
+export const useRestoreAgent = F.idM(a.restore, invLife);
+export const useAgentSummary = (id: string | null) =>
+  useQuery({ ...agentsQuery, select: (p) => p.items.find((x) => x.id === id) ?? null });
+export const useAgentDetail = (id: string | null, enabled = true) =>
+  useQuery(agentDetailQuery(id ?? '', enabled && id !== null));
+export const useAgentBudget = F.nPQ('id', (id) => agentKeys.budget(id ?? ''), a.budget, {
+  staleTime: 30_000,
+});
+export const useAgentAccess = F.nPQ('id', agentKeys.access, a.access, { staleTime: 0 });
+export const useAgentMembers = F.nPQ('id', agentKeys.members, a.members, { staleTime: 0 });
+export const useSetAgentMember = () =>
+  F.useOptMut<
+    Awaited<ReturnType<typeof a.setMember>>,
+    { agentId: string; businessId: string; canUse: boolean; canMaintain: boolean },
+    AgentMemberList
+  >(
+    ({ agentId, businessId, canUse, canMaintain }) =>
+      a.setMember({ params: { id: agentId, businessId }, body: { canUse, canMaintain } }),
+    (v) => agentKeys.members(v.agentId),
+    (old, v) =>
+      old && {
+        ...old,
+        members: old.members.map((x) =>
+          x.businessId === v.businessId
+            ? { ...x, canUse: v.canUse, canMaintain: v.canMaintain }
+            : x,
+        ),
+      },
+    { invErr: true, onSuccess: (c, _, v) => F.inv(c, agentKeys.members(v.agentId), agentKeys.all) },
+  );
+export const useDeleteAgentMember = F.mut(
+  (v: { agentId: string; businessId: string }) =>
+    a.deleteMember({ params: { id: v.agentId, businessId: v.businessId } }),
+  (c, _, v) => F.inv(c, agentKeys.members(v.agentId), agentKeys.all),
+);
+export const useTransferAgent = F.mut(
+  (v: { agentId: string; ownerBusinessId: string }) =>
+    a.transfer({ params: { id: v.agentId }, body: { ownerBusinessId: v.ownerBusinessId } }),
+  (c, agent) => {
+    c.setQueryData(agentKeys.detail(agent.id), agent);
+    F.inv(c, agentKeys.all, agentKeys.access(agent.id));
+  },
+);
+export const useAgentFiles = (id: string | null, enabled = true) =>
+  F.useQ(agentKeys.files(id), () => a.files({ params: { id: id ?? '' }, query: {} }), {
+    enabled: id !== null && enabled,
+    staleTime: 0,
   });
-}
-
-export function useAgentTags() {
-  return useQuery(agentTagsQuery);
-}
-
-export function useSetAgentFavorite() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { id: string; favorite: boolean }) =>
-      api.setAgentFavorite(vars.id, vars.favorite),
-    onSuccess: (_result, vars) => {
-      const update = (agent: AgentSummary) =>
-        agent.id === vars.id ? { ...agent, isFavorite: vars.favorite } : agent;
-      client.setQueryData(
-        agentsQuery.queryKey,
-        (old) => old && { ...old, items: old.items.map(update) },
-      );
-      client.setQueriesData<AgentPages>(
-        { queryKey: agentKeys.browse },
-        (old) =>
-          old && {
-            ...old,
-            pages: old.pages.map((page) => ({ ...page, items: page.items.map(update) })),
-          },
-      );
-    },
-    onSettled: () => {
-      void client.invalidateQueries({ queryKey: agentKeys.all });
-      void client.invalidateQueries({ queryKey: agentKeys.tags });
-    },
-  });
-}
-
-function invalidateAgentLifecycle(client: QueryClient, id: string): void {
-  void client.invalidateQueries({ queryKey: agentKeys.all });
-  void client.invalidateQueries({ queryKey: agentKeys.tags });
-  void client.invalidateQueries({ queryKey: OVERVIEW_QUERY_KEY });
-  void client.invalidateQueries({ queryKey: agentKeys.detail(id) });
-  void client.invalidateQueries({ queryKey: agentKeys.access(id) });
-}
-
-function applyAgentWriteResult(client: QueryClient, result: AgentWriteResult): void {
-  if (result.kind === 'detail')
-    client.setQueryData(agentKeys.detail(result.agent.id), result.agent);
-  void client.invalidateQueries({ queryKey: agentKeys.all });
-  void client.invalidateQueries({ queryKey: agentKeys.detail(result.agent.id) });
-  void client.invalidateQueries({ queryKey: agentKeys.versions(result.agent.id) });
-}
-
-export function useArchiveAgent() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (id: string) => api.archiveAgent(id),
-    onSuccess: (_agent, id) => invalidateAgentLifecycle(client, id),
-  });
-}
-
-export function useRestoreAgent() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (id: string) => api.restoreAgent(id),
-    onSuccess: (_agent, id) => invalidateAgentLifecycle(client, id),
-  });
-}
-
-export function useAgentSummary(id: string | null) {
-  return useQuery({
-    ...agentsQuery,
-    select: (page) => page.items.find((agent) => agent.id === id) ?? null,
-  });
-}
-
-export function useAgentDetail(id: string | null, enabled = true) {
-  return useQuery({ ...agentDetailQuery(id ?? '', enabled && id !== null) });
-}
-
-export function useAgentBudget(id: string | null, enabled = true) {
-  return useQuery(agentBudgetQuery(id ?? '', enabled && id !== null));
-}
-
-export function useAgentAccess(id: string | null) {
-  return useQuery(agentAccessQuery(id));
-}
-
-export function useAgentMembers(id: string | null) {
-  return useQuery(agentMembersQuery(id));
-}
-
-export function useSetAgentMember() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: {
-      agentId: string;
-      businessId: string;
-      canUse: boolean;
-      canMaintain: boolean;
-    }) =>
-      api.setAgentMember(vars.agentId, vars.businessId, {
-        canUse: vars.canUse,
-        canMaintain: vars.canMaintain,
+export const useAgentVersions = F.nPQ('id', agentKeys.versions, a.versions, { staleTime: 0 });
+export const useAgentVersion = (id: string, version: number, enabled: boolean) =>
+  F.useQ(agentKeys.version(id, version), () => a.version({ params: { id, version } }), { enabled });
+export const useRollbackAgent = F.pFieldM('id', 'version', a.rollback, (c, r, { id }) => {
+  if (r.kind === 'detail') c.setQueryData(agentKeys.detail(id), r.agent);
+  F.inv(
+    c,
+    agentKeys.all,
+    agentKeys.versions(id),
+    agentKeys.filesAll,
+    agentKeys.detail(id),
+    agentKeys.budget(id),
+  );
+});
+export const usePublishAgent = F.mut(
+  (v: { id: string; note?: string }) =>
+    a.publish({ params: { id: v.id }, body: v.note ? { note: v.note } : {} }),
+  applyWrite,
+);
+export const useOfflineAgent = F.idM(a.offline, applyWrite);
+export const useTrialAgent = F.pFieldM('id', 'prompt', a.trial, [F.RUNS_QUERY_KEY]);
+export const useCreateAgent = F.bodyM(a.create, [
+  agentKeys.all,
+  agentKeys.tags,
+  F.OVERVIEW_QUERY_KEY,
+]);
+export const useDuplicateAgent = F.mut(
+  (v: { id: string; slug: string; name: string }) =>
+    a.duplicate({ params: { id: v.id }, body: { slug: v.slug, name: v.name } }),
+  (c, agent) => {
+    F.inv(c, agentKeys.all, F.OVERVIEW_QUERY_KEY);
+    c.setQueryData<AgentRef>(
+      agentKeys.all,
+      (p) => p && { ...p, items: [...p.items, { ...agent, isFavorite: false }] },
+    );
+  },
+);
+export const useUpdateAgent = () =>
+  F.useOptMut<
+    AgentWriteResult,
+    { id: string; input: S.AgentPatch; expectedUpdatedAt?: string },
+    AgentRef
+  >(
+    ({ id, input, expectedUpdatedAt }) =>
+      a.update({
+        params: { id },
+        body: { ...input, ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}) },
       }),
-    onMutate: async (vars) => {
-      await client.cancelQueries({ queryKey: agentKeys.members(vars.agentId) });
-      const prev = client.getQueryData<AgentMemberList>(agentKeys.members(vars.agentId));
-      if (prev) {
-        client.setQueryData<AgentMemberList>(agentKeys.members(vars.agentId), (old) =>
-          old
-            ? {
-                ...old,
-                members: old.members.map((m) =>
-                  m.businessId === vars.businessId
-                    ? { ...m, canUse: vars.canUse, canMaintain: vars.canMaintain }
-                    : m,
-                ),
-              }
-            : old,
-        );
-      }
-      return { prev };
+    agentKeys.all,
+    (old, { id, input }) =>
+      old && {
+        ...old,
+        items: old.items.map((x) => {
+          if (x.id !== id) return x;
+          const next = { ...x, ...input };
+          return { ...next, effort: next.effort ?? undefined };
+        }),
+      },
+    {
+      onSettled: (c, v) =>
+        F.inv(
+          c,
+          agentKeys.all,
+          agentKeys.tags,
+          agentKeys.filesAll,
+          agentKeys.detail(v.id),
+          agentKeys.budget(v.id),
+        ),
     },
-    onError: (_error, vars, ctx) => {
-      if (ctx?.prev !== undefined) {
-        client.setQueryData<AgentMemberList>(agentKeys.members(vars.agentId), ctx.prev);
-      }
-      void client.invalidateQueries({ queryKey: agentKeys.members(vars.agentId) });
-    },
-    onSuccess: (_member, vars) => {
-      void client.invalidateQueries({ queryKey: agentKeys.members(vars.agentId) });
-      void client.invalidateQueries({ queryKey: agentKeys.all });
-    },
-  });
-}
+  );
+export const useDeleteAgent = F.idM(
+  a.delete,
+  (c, _, id) => {
+    c.setQueryData<AgentRef>(
+      agentKeys.all,
+      (o) => o && { ...o, items: o.items.filter((x) => x.id !== id) },
+    );
+    c.removeQueries({ queryKey: agentKeys.detail(id), exact: true });
+    c.removeQueries({ queryKey: agentKeys.access(id), exact: true });
+    F.inv(c, F.OVERVIEW_QUERY_KEY);
+  },
+  { settled: [agentKeys.all] },
+);
 
-export function useDeleteAgentMember() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { agentId: string; businessId: string }) =>
-      api.deleteAgentMember(vars.agentId, vars.businessId),
-    onSuccess: (_ok, vars) => {
-      void client.invalidateQueries({ queryKey: agentKeys.members(vars.agentId) });
-      void client.invalidateQueries({ queryKey: agentKeys.all });
-    },
-  });
-}
+// --- Workflows, Rules, Output Styles & Hooks ---
+export const agentRulesQuery = F.qOpt(agentKeys.rules, a.rules);
+export const agentOutputStylesQuery = F.qOpt(agentKeys.outputStyles, a.outputStyles);
+export const agentWorkflowsQuery = F.qOpt(agentKeys.workflows, rpc.workflows.list);
+export const agentHooksQuery = F.qOpt(agentKeys.hooks, a.hooks);
+const invWf = (c: QueryClient, _: unknown, v: { agentId: string }) =>
+  F.inv(c, agentKeys.workflows(v.agentId), agentKeys.files(v.agentId));
+const invHk = (c: QueryClient, _: unknown, v: { agentId: string }) =>
+  F.inv(c, agentKeys.hooks(v.agentId), agentKeys.files(v.agentId));
+export const useCreateAgentWorkflow = F.mut(
+  (v: { agentId: string; slug: string; content: string }) =>
+    rpc.workflows.create({ params: { id: v.agentId }, body: { slug: v.slug, content: v.content } }),
+  invWf,
+);
+export const useUpdateAgentWorkflow = F.mut(
+  (v: { agentId: string; workflowId: string; content: string; expectedUpdatedAt?: string }) =>
+    rpc.workflows.update({
+      params: { id: v.agentId, workflowId: v.workflowId },
+      body: {
+        content: v.content,
+        ...(v.expectedUpdatedAt ? { expectedUpdatedAt: v.expectedUpdatedAt } : {}),
+      },
+    }),
+  invWf,
+);
+export const useDeleteAgentWorkflow = F.mut(
+  (v: { agentId: string; workflowId: string }) =>
+    rpc.workflows.delete({ params: { id: v.agentId, workflowId: v.workflowId } }),
+  invWf,
+);
+export const useWriteAgentHooksSettings = F.mut(
+  ({
+    agentId,
+    ...body
+  }: {
+    agentId: string;
+    enabled: boolean;
+    config: Record<string, unknown> | null;
+  }) => a.writeHooksSettings({ params: { id: agentId }, body }),
+  invHk,
+);
+export const useWriteAgentHookFile = F.mut(
+  ({ agentId, ...body }: { agentId: string; path: string; content: string; executable: boolean }) =>
+    a.writeHookFile({ params: { id: agentId }, body }),
+  invHk,
+);
+export const useDeleteAgentHookFile = F.mut(
+  (v: { agentId: string; path: string }) =>
+    a.deleteHookFile({ params: { id: v.agentId }, query: { path: v.path } }),
+  invHk,
+);
 
-export function useTransferAgent() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { agentId: string; ownerBusinessId: string }) =>
-      api.transferAgent(vars.agentId, vars.ownerBusinessId),
-    onSuccess: (agent) => {
-      client.setQueryData(agentKeys.detail(agent.id), agent);
-      void client.invalidateQueries({ queryKey: agentKeys.all });
-      void client.invalidateQueries({ queryKey: agentKeys.access(agent.id) });
-    },
-  });
-}
+// --- Memory & Memory Reviews ---
+const AM = {
+  list: (...ids: [] | [string]) => ['agent-memory', ...ids] as const,
+  file: (...p: [] | [string] | [string, string]) => ['agent-memory-file', ...p] as const,
+  overview: (id: string) => ['agent-memory', id, 'overview'] as const,
+  assembly: (id: string) => ['agent-memory', id, 'assembly'] as const,
+};
+const MK = {
+  personal: ['personal-memory'] as const,
+  versions: (t: S.MemoryReviewTarget) => ['memory-versions', t] as const,
+  versionsAll: ['memory-versions'] as const,
+  reviews: F.kn('memory-reviews'),
+  reviewsAll: ['memory-reviews'] as const,
+  review: F.k('memory-review'),
+  reviewAll: ['memory-review'] as const,
+};
+const reviewActive = (r: S.MemoryReview) => r.status === 'queued' || r.status === 'running';
+const memContent = [MK.personal, MK.versionsAll, AM.list(), AM.file(), agentKeys.rulesAll] as const;
+const memReviews = [MK.reviewsAll, MK.reviewAll] as const;
 
-export function useAgentFiles(agentId: string | null, enabled = true) {
-  return useQuery<AgentFiles>({
-    queryKey: agentKeys.files(agentId),
-    queryFn: () => api.agentFiles(agentId ?? ''),
-    enabled: agentId !== null && enabled,
-    staleTime: 0,
+export const agentMemoryQuery = F.qOpt(AM.list, a.memory);
+export const agentMemoryOverviewQuery = F.qOpt(AM.overview, m.agentMemoryOverview);
+export const agentMemoryAssemblyQuery = F.qOpt(AM.assembly, m.agentMemoryAssembly);
+export const useUpdateAgentMemoryPolicy = F.mut(
+  (v: { agentId: string; policy: S.MemoryPolicy }) =>
+    m.updateAgentMemoryPolicy({ params: { id: v.agentId }, body: { policy: v.policy } }),
+  (c, _, v) => F.inv(c, AM.overview(v.agentId), AM.assembly(v.agentId)),
+);
+export const agentMemoryFileQuery = (id: string, name: string) =>
+  queryOptions({
+    queryKey: AM.file(id, name),
+    queryFn: () => a.memoryFile({ params: { id, name } }),
   });
-}
-
-export function useAgentVersions(agentId: string | null, enabled = true) {
-  return useQuery<AgentVersionSummary[]>({
-    queryKey: agentKeys.versions(agentId),
-    queryFn: () => api.agentVersions(agentId ?? ''),
-    enabled: agentId !== null && enabled,
-    staleTime: 0,
-  });
-}
-
-export function useAgentVersion(agentId: string, version: number, enabled: boolean) {
-  return useQuery<AgentVersionDetail>({
-    queryKey: agentKeys.version(agentId, version),
-    queryFn: () => api.agentVersion(agentId, version),
+export const memoryVersionsQuery = (t: S.MemoryReviewTarget, enabled = true) =>
+  queryOptions({
+    queryKey: MK.versions(t),
+    queryFn: ({ signal }) =>
+      t.kind === 'personal'
+        ? m.personalVersions({ query: {} }, F.sig(signal))
+        : t.kind === 'agent_memory'
+          ? m.agentFileVersions(
+              { params: { id: t.agentId, name: t.name }, query: {} },
+              F.sig(signal),
+            )
+          : m.agentRuleVersions(
+              { params: { id: t.agentId, slug: t.slug }, query: {} },
+              F.sig(signal),
+            ),
     enabled,
+    staleTime: 0,
   });
-}
-
-export function useRollbackAgent() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { id: string; version: number }) => api.rollbackAgent(vars.id, vars.version),
-    onSuccess: (result, { id }) => {
-      if (result.kind === 'detail') client.setQueryData(agentKeys.detail(id), result.agent);
-      void client.invalidateQueries({ queryKey: agentKeys.all });
-      void client.invalidateQueries({ queryKey: agentKeys.versions(id) });
-      void client.invalidateQueries({ queryKey: agentKeys.filesAll });
-      void client.invalidateQueries({ queryKey: agentKeys.detail(id) });
-      void client.invalidateQueries({ queryKey: agentKeys.budget(id) });
-    },
+export const usePersonalMemory = F.sQ(MK.personal, () => m.readPersonal(), { staleTime: 0 });
+export const usePersonalMemoryVersions = () => useQuery(memoryVersionsQuery({ kind: 'personal' }));
+export const useSavePersonalMemory = F.bodyM(m.writePersonal, (c, saved) => {
+  c.setQueryData(MK.personal, saved);
+  F.inv(c, MK.personal, MK.versionsAll);
+});
+export const useRollbackMemoryChange = F.idM(m.rollback, [...memContent, ...memReviews]);
+export const useMemoryReviews = (agentId: string | null) =>
+  useCursorList({
+    queryKey: MK.reviews(agentId),
+    queryFn: (c, s) => mr.list({ query: F.pg(50, c, agentId ? { agentId } : {}) }, F.sig(s)),
+    staleTime: 0,
+    refetchInterval: (q) =>
+      q.state.data?.pages.some((p) => p.items.some(reviewActive)) ? 3_000 : false,
   });
-}
-
-export function usePublishAgent() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { id: string; note?: string }) => api.publishAgent(vars.id, vars.note),
-    onSuccess: (result) => applyAgentWriteResult(client, result),
-  });
-}
-
-export function useOfflineAgent() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (id: string) => api.offlineAgent(id),
-    onSuccess: (result) => applyAgentWriteResult(client, result),
-  });
-}
-
-export function useTrialAgent() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { id: string; prompt: string }) => api.trialAgent(vars.id, vars.prompt),
-    onSuccess: () => void client.invalidateQueries({ queryKey: runKeys.all }),
-  });
-}
-
-export function useCreateAgent() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: AgentInput) => api.createAgent(input),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: agentKeys.all });
-      void client.invalidateQueries({ queryKey: agentKeys.tags });
-      void client.invalidateQueries({ queryKey: OVERVIEW_QUERY_KEY });
-    },
-  });
-}
-
-export function useDuplicateAgent() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { id: string; slug: string; name: string }) =>
-      api.duplicateAgent(vars.id, { slug: vars.slug, name: vars.name }),
-    onSuccess: (agent) => {
-      void client.invalidateQueries({ queryKey: agentKeys.all });
-      void client.invalidateQueries({ queryKey: OVERVIEW_QUERY_KEY });
-      client.setQueryData(agentKeys.all, (prev: AgentReference | undefined) =>
-        prev ? { ...prev, items: [...prev.items, agent] } : prev,
-      );
-    },
-  });
-}
-
-export function useUpdateAgent() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { id: string; input: AgentPatch; expectedUpdatedAt?: string }) =>
-      api.updateAgent(vars.id, vars.input, vars.expectedUpdatedAt),
-    onMutate: async ({ id, input }) => {
-      await client.cancelQueries({ queryKey: agentKeys.all });
-      const previous = client.getQueryData<AgentReference>(agentKeys.all);
-      client.setQueryData<AgentReference>(
-        agentKeys.all,
-        (old) =>
-          old && {
-            ...old,
-            items: old.items.map((agent) => {
-              if (agent.id !== id) return agent;
-              const next = { ...agent, ...input };
-              return {
-                ...next,
-                effort: next.effort ?? undefined,
-              };
-            }),
-          },
-      );
-      return { previous };
-    },
-    onError: (_error, _vars, context) => {
-      if (context?.previous) client.setQueryData(agentKeys.all, context.previous);
-    },
-    onSettled: (_data, _error, vars) => {
-      void client.invalidateQueries({ queryKey: agentKeys.all });
-      void client.invalidateQueries({ queryKey: agentKeys.tags });
-      void client.invalidateQueries({ queryKey: agentKeys.filesAll });
-      void client.invalidateQueries({ queryKey: agentKeys.detail(vars.id) });
-      void client.invalidateQueries({ queryKey: agentKeys.budget(vars.id) });
-    },
-  });
-}
-
-export function useDeleteAgent() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (id: string) => api.deleteAgent(id),
-    onSuccess: (_data, id) => {
-      client.setQueryData<AgentReference>(
-        agentKeys.all,
-        (old) => old && { ...old, items: old.items.filter((agent) => agent.id !== id) },
-      );
-      client.removeQueries({ queryKey: agentKeys.detail(id), exact: true });
-      client.removeQueries({ queryKey: agentKeys.access(id), exact: true });
-      void client.invalidateQueries({ queryKey: OVERVIEW_QUERY_KEY });
-    },
-    onSettled: () => {
-      void client.invalidateQueries({ queryKey: agentKeys.all });
-    },
-  });
-}
+export const useMemoryReview = F.nPQ('runId', (id) => MK.review(id ?? ''), mr.detail, {
+  staleTime: 0,
+  refetchInterval: (q) => (q.state.data && reviewActive(q.state.data) ? 3_000 : false),
+});
+export const useCreateMemoryReview = F.mut(
+  (v: { input: S.CreateMemoryReviewInput; idempotencyKey: string }) =>
+    mr.create({
+      headers: { 'idempotency-key': v.idempotencyKey },
+      query: { scope: 'own' },
+      body: v.input,
+    }),
+  memReviews,
+);
+export const useApplyMemoryReview = F.pM('runId', mr.apply, [...memReviews, ...memContent]);
+export const useRejectMemoryReview = F.mut(
+  (runId: string) => mr.decide({ params: { runId }, body: { decision: 'rejected' } }),
+  [...memReviews, ...memContent],
+);
+export const useCancelMemoryReview = F.pM('runId', rpc.chat.cancelRun, memReviews);
+export const useWriteAgentMemoryFile = F.sIdBodyM('name', a.writeMemory, (id) => (c, file) => {
+  c.setQueryData(AM.file(id, file.name), file);
+  F.inv(c, AM.list(id), AM.file(id), MK.versionsAll, MK.reviewsAll);
+});
+export const useDeleteAgentMemoryFile = F.sIdPM('name', a.deleteMemory, (id) => (c, _, name) => {
+  c.removeQueries({ queryKey: AM.file(id, name) });
+  F.inv(c, AM.list(id), AM.file(id), MK.versionsAll, MK.reviewsAll);
+});
+export const useWriteAgentRule = F.sIdBodyM('slug', a.writeRule, (id) => [agentKeys.rules(id)]);
+export const useDeleteAgentRule = F.sIdPM('slug', a.deleteRule, (id) => [agentKeys.rules(id)]);
+export const useWriteAgentOutputStyle = F.sIdBodyM('slug', a.writeOutputStyle, (id) => [
+  agentKeys.outputStyles(id),
+]);
+export const useUnselectAgentOutputStyle = F.sIdPM('slug', a.unselectOutputStyle, (id) => [
+  agentKeys.outputStyles(id),
+]);
+export const useDeleteAgentOutputStyle = F.sIdPM('slug', a.deleteOutputStyle, (id) => [
+  agentKeys.outputStyles(id),
+]);

@@ -1,8 +1,6 @@
 export function downloadBlob(blob: Blob, filename: string): void {
   const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
+  const link = Object.assign(document.createElement('a'), { href: url, download: filename });
   document.body.append(link);
   try {
     link.click();
@@ -12,22 +10,16 @@ export function downloadBlob(blob: Blob, filename: string): void {
   }
 }
 
-export function downloadJson(value: unknown, filename: string): void {
+export const downloadJson = (value: unknown, filename: string): void =>
   downloadBlob(new Blob([JSON.stringify(value, null, 2)], { type: 'application/json' }), filename);
-}
 
-export function readFileBase64(file: File): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = reader.result;
-      if (typeof result !== 'string') {
-        reject(new Error(`无法读取「${file.name}」`));
-        return;
-      }
-      resolve(result.slice(result.indexOf(',') + 1));
-    };
-    reader.onerror = () => reject(reader.error ?? new Error(`无法读取「${file.name}」`));
-    reader.readAsDataURL(file);
+export const readFileBase64 = (file: File): Promise<string> =>
+  new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () =>
+      typeof r.result === 'string'
+        ? resolve(r.result.slice(r.result.indexOf(',') + 1))
+        : reject(new Error(`无法读取「${file.name}」`));
+    r.onerror = () => reject(r.error ?? new Error(`无法读取「${file.name}」`));
+    r.readAsDataURL(file);
   });
-}

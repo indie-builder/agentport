@@ -1,7 +1,5 @@
 import type { HealthMetrics } from './api.js';
 
-const QUEUE_WAITING_LIMIT = 10;
-
 interface QueueHealth {
   condition: 'unavailable' | 'backlog' | 'waiting-without-active' | 'failed' | 'ok';
   message: string;
@@ -17,18 +15,18 @@ export function judgeQueue(queue: HealthMetrics['queue']): QueueHealth {
     };
   }
   const { waiting, active, failed } = queue;
-  const failedNote = failed > 0 ? `，另有 ${failed} 个历史失败记录` : '';
-  if (waiting > QUEUE_WAITING_LIMIT) {
+  const note = failed > 0 ? `，另有 ${failed} 个历史失败记录` : '';
+  if (waiting > 10) {
     return {
       condition: 'backlog',
-      message: `队列积压：${waiting} 个等待，${active} 个运行中${failedNote}`,
+      message: `队列积压：${waiting} 个等待，${active} 个运行中${note}`,
       hint: 'worker 可能未运行、并发（AGENT_MAX_CONCURRENT）太低，或单个任务卡住。',
     };
   }
   if (waiting > 0 && active === 0) {
     return {
       condition: 'waiting-without-active',
-      message: `有 ${waiting} 个任务等待，当前没有运行中的任务${failedNote}`,
+      message: `有 ${waiting} 个任务等待，当前没有运行中的任务${note}`,
       hint: '若持续出现，检查 worker 是否存活。',
     };
   }

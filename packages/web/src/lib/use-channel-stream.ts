@@ -26,36 +26,28 @@ const OUTCOME_TEXT: Record<TerminalRunStatus, string> = {
   cancelled: '运行已停止。',
   timeout: '运行超时，未产生回复。',
 };
-
-function runErrorMessage(event: Extract<ChatEvent, { type: 'run_finished' }>): string {
-  if (event.status === 'failed' && event.error) return event.error;
-  return OUTCOME_TEXT[event.status];
-}
+const runErr = (e: Extract<ChatEvent, { type: 'run_finished' }>) =>
+  e.status === 'failed' && e.error ? e.error : OUTCOME_TEXT[e.status];
 
 export function useChannelStream(channelId: string) {
   const client = useQueryClient();
   const messages = useChannelMessages(channelId);
   const runs = useChannelRuns(channelId);
   const [streams, setStreams] = useState<Record<string, ChannelRunStream>>({});
-  const cursorRef = useRef<{ channelId: string; after: number }>({ channelId: '', after: -1 });
+  const cursorRef = useRef({ channelId: '', after: -1 });
   const runSources = useRef(new Map<string, EventSource>());
+
+  const closeRuns = () => {
+    for (const s of runSources.current.values()) s.close();
+    runSources.current.clear();
+  };
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: channelId 只作为重置触发器。
   useEffect(() => {
     setStreams({});
-    for (const source of runSources.current.values()) source.close();
-    runSources.current.clear();
+    closeRuns();
     cursorRef.current = { channelId: '', after: -1 };
   }, [channelId]);
-
-  const dropStream = (runId: string): void => {
-    setStreams((previous) => {
-      if (previous[runId] === undefined) return previous;
-      const next = { ...previous };
-      delete next[runId];
-      return next;
-    });
-  };
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: 只在首屏成功后开流；后续消息由 SSE 自己写入缓存，重跑会反复重连。
   useEffect(() => {
@@ -63,48 +55,44 @@ export function useChannelStream(channelId: string) {
     if (cursorRef.current.channelId !== channelId) {
       cursorRef.current = {
         channelId,
-        after: messages.data?.findLast((message) => !message.id.startsWith('local-'))?.seq ?? 0,
+        after: messages.data?.findLast((m) => !m.id.startsWith('local-'))?.seq ?? 0,
       };
     }
     const source = new EventSource(
       `/api/channels/${encodeURIComponent(channelId)}/events?after=${cursorRef.current.after}`,
     );
-    const refreshLifecycle = (): void => {
+    const refresh = () => {
       void client.invalidateQueries({ queryKey: channelKeys.runs(channelId) });
       void client.invalidateQueries({ queryKey: channelKeys.approvals(channelId) });
     };
-    source.onopen = refreshLifecycle;
-    source.onmessage = (message) => {
-      const event = parseJsonAs(message.data, channelEventSchema);
-      if (event === null) return;
-      if (event.type === 'message.created') {
-        cursorRef.current.after = Math.max(cursorRef.current.after, event.seq);
-        client.setQueryData<ChannelMessage[]>(channelKeys.messages(channelId), (previous) =>
-          mergeChannelMessages(previous ?? [], [event.message]),
+    source.onopen = refresh;
+    source.onmessage = (msg) => {
+      const ev = parseJsonAs(msg.data, channelEventSchema);
+      if (!ev) return;
+      if (ev.type === 'message.created') {
+        cursorRef.current.after = Math.max(cursorRef.current.after, ev.seq);
+        client.setQueryData<ChannelMessage[]>(channelKeys.messages(channelId), (p) =>
+          mergeChannelMessages(p ?? [], [ev.message]),
         );
-        if (event.message.runId) {
-          dropStream(event.message.runId);
+        if (ev.message.runId) {
+          const rid = ev.message.runId;
+          setStreams((p) => {
+            if (!(rid in p)) return p;
+            const { [rid]: _, ...rest } = p;
+            return rest;
+          });
         }
         void client.invalidateQueries({ queryKey: channelKeys.all });
-        return;
-      }
-      if (event.type === 'run.finished') {
-        setStreams((previous) => {
-          const current = previous[event.runId];
-          if (current === undefined) return previous;
-          return {
-            ...previous,
-            [event.runId]: { ...current, status: 'done' },
-          };
-        });
-        refreshLifecycle();
-        return;
-      }
-      if (event.type === 'run.started' || event.type === 'approval.requested') {
-        refreshLifecycle();
-        return;
-      }
-      if (event.type === 'error' && event.code === 'FORBIDDEN') {
+      } else if (ev.type === 'run.finished') {
+        setStreams((p) =>
+          p[ev.runId]
+            ? { ...p, [ev.runId]: { ...(p[ev.runId] as ChannelRunStream), status: 'done' } }
+            : p,
+        );
+        refresh();
+      } else if (ev.type === 'run.started' || ev.type === 'approval.requested') {
+        refresh();
+      } else if (ev.type === 'error' && ev.code === 'FORBIDDEN') {
         source.close();
       }
     };
@@ -113,27 +101,30 @@ export function useChannelStream(channelId: string) {
 
   useEffect(() => {
     const active = runs.data ?? [];
-    const live = new Set(active.map((run) => run.runId));
-    setStreams((previous) => {
+    const live = new Set(active.map((r) => r.runId));
+    setStreams((p) => {
       let next: Record<string, ChannelRunStream> | null = null;
-      for (const [runId, item] of Object.entries(previous)) {
-        if (item.status !== 'running' || live.has(runId)) continue;
-        next ??= { ...previous };
-        next[runId] = { ...item, status: 'done' };
+      for (const [id, item] of Object.entries(p)) {
+        if (item.status === 'running' && !live.has(id)) {
+          next ??= { ...p };
+          next[id] = { ...item, status: 'done' };
+        }
       }
-      return next ?? previous;
+      return next ?? p;
     });
-    for (const [runId, source] of runSources.current) {
-      if (live.has(runId)) continue;
-      source.close();
-      runSources.current.delete(runId);
+    for (const [id, s] of runSources.current) {
+      if (!live.has(id)) {
+        s.close();
+        runSources.current.delete(id);
+      }
     }
     for (const run of active) {
       if (runSources.current.has(run.runId)) continue;
-      setStreams((previous) =>
-        previous[run.runId] === undefined
-          ? {
-              ...previous,
+      setStreams((p) =>
+        p[run.runId]
+          ? p
+          : {
+              ...p,
               [run.runId]: {
                 runId: run.runId,
                 agentId: run.agentId,
@@ -141,56 +132,39 @@ export function useChannelStream(channelId: string) {
                 status: 'running',
                 items: [],
               },
-            }
-          : previous,
+            },
       );
       const source = new EventSource(
         `/api/channels/${encodeURIComponent(channelId)}/runs/${encodeURIComponent(run.runId)}/events`,
       );
       runSources.current.set(run.runId, source);
-      source.onmessage = (message) => {
-        const event = parseJsonAs(message.data, chatEventSchema);
-        if (event === null) return;
+      source.onmessage = (msg) => {
+        const ev = parseJsonAs(msg.data, chatEventSchema);
+        if (!ev) return;
         if (
-          event.type === 'question_requested' ||
-          event.type === 'question_updated' ||
-          event.type === 'question_closed'
+          ev.type === 'question_requested' ||
+          ev.type === 'question_updated' ||
+          ev.type === 'question_closed'
         ) {
           void client.invalidateQueries({
             queryKey: channelKeys.runQuestions(channelId, run.runId),
           });
           return;
         }
-        if (event.type === 'run_started') {
-          setStreams((previous) => {
-            const current = previous[run.runId];
-            if (current === undefined) return previous;
-            return {
-              ...previous,
-              [run.runId]: { ...current, status: 'running', items: [] },
-            };
-          });
-          return;
-        }
-        setStreams((previous) => {
-          const current = previous[run.runId];
-          if (current === undefined) return previous;
-          let items = applyEvent(current.items, event);
-          if (event.type === 'run_finished') {
-            const text = runErrorMessage(event);
+        setStreams((p) => {
+          const cur = p[run.runId];
+          if (!cur) return p;
+          if (ev.type === 'run_started')
+            return { ...p, [run.runId]: { ...cur, status: 'running', items: [] } };
+          let items = applyEvent(cur.items, ev);
+          if (ev.type === 'run_finished') {
+            const text = runErr(ev);
             if (text) items = [...items, { kind: 'notice', tone: 'muted', text }];
-            return {
-              ...previous,
-              [run.runId]: {
-                ...current,
-                items,
-                status: 'done',
-              },
-            };
+            return { ...p, [run.runId]: { ...cur, items, status: 'done' } };
           }
-          return { ...previous, [run.runId]: { ...current, items } };
+          return { ...p, [run.runId]: { ...cur, items } };
         });
-        if (event.type === 'run_finished') {
+        if (ev.type === 'run_finished') {
           source.close();
           runSources.current.delete(run.runId);
           void client.invalidateQueries({ queryKey: channelKeys.runs(channelId) });
@@ -202,18 +176,17 @@ export function useChannelStream(channelId: string) {
 
   useEffect(
     () => () => {
-      for (const source of runSources.current.values()) source.close();
+      for (const s of runSources.current.values()) s.close();
       runSources.current.clear();
     },
     [],
   );
 
-  const lastSeq = messages.data?.findLast((message) => !message.id.startsWith('local-'))?.seq ?? 0;
   return {
     messages: messages.data ?? [],
     messagesQuery: messages,
     activeRuns: runs.data ?? [],
     streams,
-    lastSeq,
+    lastSeq: messages.data?.findLast((m) => !m.id.startsWith('local-'))?.seq ?? 0,
   };
 }

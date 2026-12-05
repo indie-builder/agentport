@@ -1,9 +1,7 @@
 import { createAgent, registerTools } from '@ui-sdk/react/agent';
 
 export type UiAgentConfirmHandler = (message: string, signal: AbortSignal) => Promise<boolean>;
-
-export type UiAgentBridge = ReturnType<typeof createAgent>;
-
+type UiAgentBridge = ReturnType<typeof createAgent>;
 declare global {
   interface Window {
     agent?: UiAgentBridge;
@@ -11,37 +9,21 @@ declare global {
 }
 
 let confirmHandler: UiAgentConfirmHandler | null = null;
-
 export function setUiAgentConfirmHandler(handler: UiAgentConfirmHandler | null): () => void {
   confirmHandler = handler;
   return () => {
-    if (confirmHandler === handler) {
-      confirmHandler = null;
-    }
+    if (confirmHandler === handler) confirmHandler = null;
   };
 }
 
-function createUiAgent(confirm?: UiAgentConfirmHandler): UiAgentBridge {
-  return createAgent({
-    allow: async (step, { signal }) => {
-      if (!step.confirm) {
-        return true;
-      }
-      if (signal.aborted) {
-        return false;
-      }
-      const handler = confirm ?? confirmHandler;
-      if (!handler) {
-        return false;
-      }
-      return handler(step.confirm, signal);
-    },
-  });
-}
-
-export const uiAgent = createUiAgent();
-if (import.meta.env.DEV && typeof window !== 'undefined') {
-  window.agent = uiAgent;
-}
+export const uiAgent = createAgent({
+  allow: async (step, { signal }) =>
+    !step.confirm
+      ? true
+      : !signal.aborted && confirmHandler
+        ? confirmHandler(step.confirm, signal)
+        : false,
+});
+if (import.meta.env.DEV && typeof window !== 'undefined') window.agent = uiAgent;
 
 export { registerTools };

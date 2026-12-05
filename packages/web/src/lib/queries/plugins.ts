@@ -1,101 +1,59 @@
-import type {
-  ConnectorCatalogItem,
-  NativePluginImportInput,
-  NativePluginInstallInput,
-  PluginInput,
-  PluginWithAgentCount,
-} from '@agentport/shared';
-import { queryOptions, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { api, type NativePlugins } from '../api.js';
-import { AGENTS_QUERY_KEY } from './agents.js';
-import { useCursorList } from './client.js';
+import type * as S from '@agentport/shared';
+import { queryOptions, useQuery } from '@tanstack/react-query';
+import { nativeRequest } from '../api.js';
+import { rpc } from '../orpc.js';
+import * as F from './_factory.js';
 
-export const pluginKeys = {
+const pluginKeys = {
   all: ['plugins'] as const,
   detail: (id: string) => ['plugins', id] as const,
   native: ['plugins-native'] as const,
 };
-
-const nativePluginsQuery = queryOptions<NativePlugins>({
-  queryKey: pluginKeys.native,
-  queryFn: api.nativePlugins,
-});
+const p = rpc.plugins;
+const both = [pluginKeys.native, pluginKeys.all] as const;
 
 export const pluginQuery = (id: string) =>
-  queryOptions<PluginWithAgentCount>({
+  queryOptions<S.PluginWithAgentCount>({
     queryKey: pluginKeys.detail(id),
-    queryFn: () => api.plugin(id),
+    queryFn: () => p.get({ params: { id } }),
   });
-
-export const connectorCatalogQuery = queryOptions<ConnectorCatalogItem[]>({
+export const connectorCatalogQuery = queryOptions({
   queryKey: ['connector-catalog'],
-  queryFn: api.connectorCatalog,
+  queryFn: () => rpc.servers.catalog(),
   staleTime: 5 * 60_000,
 });
-
-export function usePlugins(options: { enabled?: boolean | undefined } = {}) {
-  return useCursorList({
-    queryKey: pluginKeys.all,
-    queryFn: (cursor) => api.plugins(cursor === undefined ? {} : { cursor }),
-    enabled: options.enabled ?? true,
-    select: (data) => data.pages.flatMap((page) => page.items),
+export const usePlugins = (o: { enabled?: boolean | undefined } = {}) =>
+  F.useFlat(pluginKeys.all, (c) => p.list({ query: c ? { cursor: c } : {} }), {
+    enabled: o.enabled ?? true,
   });
-}
-
-export function usePlugin(id: string) {
-  return useQuery(pluginQuery(id));
-}
-
-export function useNativePlugins(enabled = true) {
-  return useQuery({ ...nativePluginsQuery, enabled });
-}
-
-export function useUpdatePlugin() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { id: string; input: Partial<PluginInput>; expectedUpdatedAt?: string }) =>
-      api.updatePlugin(vars.id, vars.input, vars.expectedUpdatedAt),
-    onSuccess: () => void client.invalidateQueries({ queryKey: pluginKeys.all }),
-  });
-}
-
-export function useImportPlugin() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { file: Blob; slug: string }) => api.importPlugin(vars.file, vars.slug),
-    onSuccess: () => void client.invalidateQueries({ queryKey: pluginKeys.all }),
-  });
-}
-
-export function useInstallNativePlugin() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: NativePluginInstallInput) => api.installNativePlugin(input),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: pluginKeys.native });
-      void client.invalidateQueries({ queryKey: pluginKeys.all });
-    },
-  });
-}
-
-export function useImportNativePlugin() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: NativePluginImportInput) => api.importNativePlugin(input),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: pluginKeys.native });
-      void client.invalidateQueries({ queryKey: pluginKeys.all });
-    },
-  });
-}
-
-export function useDeletePlugin() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (id: string) => api.deletePlugin(id),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: pluginKeys.all });
-      void client.invalidateQueries({ queryKey: AGENTS_QUERY_KEY });
-    },
-  });
-}
+export const usePlugin = (id: string) => useQuery(pluginQuery(id));
+export const useNativePlugins = (enabled = true) =>
+  F.useQ(pluginKeys.native, () => p.native({}), { enabled });
+export const useUpdatePlugin = F.mut(
+  (v: { id: string; input: Partial<S.PluginInput>; expectedUpdatedAt?: string }) =>
+    p.update({
+      params: { id: v.id },
+      body: {
+        ...v.input,
+        ...(v.expectedUpdatedAt ? { expectedUpdatedAt: v.expectedUpdatedAt } : {}),
+      },
+    }),
+  [pluginKeys.all],
+);
+export const useImportPlugin = F.mut(
+  (v: { file: Blob; slug: string }) =>
+    nativeRequest<{ plugin: S.Plugin; warnings: string[] }>(
+      `/plugins/import?slug=${encodeURIComponent(v.slug)}`,
+      { method: 'POST', body: v.file },
+    ),
+  [pluginKeys.all],
+);
+export const useInstallNativePlugin = F.mut(
+  async (body: S.NativePluginInstallInput) => (await p.install({ body })).body,
+  both,
+);
+export const useImportNativePlugin = F.mut(
+  async (body: S.NativePluginImportInput) => (await p.importNative({ body })).body,
+  both,
+);
+export const useDeletePlugin = F.idM(p.delete, [pluginKeys.all, F.AGENTS_QUERY_KEY]);
