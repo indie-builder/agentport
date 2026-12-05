@@ -9,8 +9,8 @@ import { rethrowConflict } from '../../http/errors.js';
 import { requireCursorPage } from '../../http/pagination.js';
 import { toApi } from './api.js';
 
-const repo = skillRepo.skills;
-const filesRepo = skillRepo.skillFiles;
+const repo = skillRepo.servers;
+const filesRepo = skillRepo.servers;
 const skillSlugConflictMessage = '该 slug 已被其他技能占用，请换一个';
 type SkillWrite = Parameters<typeof repo.createSkill>[1];
 async function requireSkill(

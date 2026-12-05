@@ -113,7 +113,7 @@ export async function validateSubAgents(
       return `「${row.name}」自己还有子智能体；只支持一层委派，请先解除它的子智能体`;
     }
   }
-  const bindings = await allRepo.plugins.listAgentPluginBindingInputs(
+  const bindings = await allRepo.servers.listAgentPluginBindingInputs(
     db,
     rows.map((row) => row.id),
   );
@@ -122,7 +122,7 @@ export async function validateSubAgents(
       return `「${row.name}」绑定了插件；插件只在会话级加载，请先解除它的插件绑定`;
     }
   }
-  const workflowAgentIds = await allRepo.workflows.listAgentIdsWithWorkflows(
+  const workflowAgentIds = await allRepo.agents.listAgentIdsWithWorkflows(
     db,
     rows.map((row) => row.id),
   );
@@ -138,9 +138,9 @@ export async function validateRuntimeEnvironment(
   id: string | null,
 ): Promise<string | undefined> {
   if (id === null) return undefined;
-  const env = await allRepo.runtimeEnvironments.getRuntimeEnvironment(db, id);
+  const env = await allRepo.platform.getRuntimeEnvironment(db, id);
   if (!env) return '选中的运行环境不存在，可能已被删除；请刷新后重新选择';
-  if ((await allRepo.runtimeEnvironments.resolveOnlineRuntimeEnvironment(db, id)) === null) {
+  if ((await allRepo.platform.resolveOnlineRuntimeEnvironment(db, id)) === null) {
     return `「${env.name}」还没有可用的线上版本；请先完成构建并发布后再绑定`;
   }
   return undefined;
@@ -180,8 +180,8 @@ export async function agentDetail(db: Database, row: allRepo.agents.AgentRow): P
     repo.getAgentServerIds(db, row.id),
     repo.getAgentSkillIds(db, row.id),
     repo.getAgentSubAgentIds(db, row.id),
-    allRepo.plugins.listAgentPluginBindingInputs(db, [row.id]),
-    allRepo.agentVersions.latestAgentVersion(db, row.id),
+    allRepo.servers.listAgentPluginBindingInputs(db, [row.id]),
+    allRepo.agents.latestAgentVersion(db, row.id),
   ]);
   return {
     ...repo.toAgent(row, serverIds, skillIds, subAgentIds, pluginBindings.get(row.id) ?? []),
@@ -270,7 +270,7 @@ export async function transferAgent(
   row: allRepo.agents.AgentRow,
   ownerBusinessId: string,
 ) {
-  const target = await allRepo.accounts.getIdentity(deps.db, ownerBusinessId);
+  const target = await allRepo.access.getIdentity(deps.db, ownerBusinessId);
   if (!target?.accountActive) {
     return fail('INVALID_INPUT', '新负责人必须是已登记且未停用的账户');
   }
@@ -307,7 +307,7 @@ export async function restoreAgentVersion(
 ) {
   const snapshot = target.snapshot;
   try {
-    const row = await allRepo.agentVersions.retryOnVersionConflict(() =>
+    const row = await allRepo.agents.retryOnVersionConflict(() =>
       deps.db.transaction(async (tx) => {
         const updated = await allRepo.agents.updateAgentTx(
           tx,
@@ -325,7 +325,7 @@ export async function restoreAgentVersion(
           ).pluginBindings,
         );
         if (!updated) return null;
-        return allRepo.agentDefinitions.markLatestPublishedTx(tx, current.id);
+        return allRepo.agents.markLatestPublishedTx(tx, current.id);
       }),
     );
     if (!row) return notFound('agent');

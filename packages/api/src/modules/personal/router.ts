@@ -17,7 +17,7 @@ export const personalRouter = os.router({
   outputShares: os.outputShares.handler(async ({ input, context }) => {
     const { cursor, limit } = input.query;
     const page = requireCursorPage(
-      await repo.outputShares.listActiveOwnedBy(context.db, {
+      await repo.chat.listActiveOutputSharesOwnedBy(context.db, {
         businessId: requireUser(context).businessId,
         ...cursorOption(cursor),
         limit,
@@ -40,11 +40,11 @@ export const personalRouter = os.router({
 
   revokeOutputShare: os.revokeOutputShare.handler(async ({ input, context }) => {
     const businessId = requireUser(context).businessId;
-    const owned = await repo.outputShares.findOwnedById(context.db, businessId, input.params.id);
+    const owned = await repo.chat.findOwnedOutputShareById(context.db, businessId, input.params.id);
     if (owned === null) fail('NOT_FOUND', SHARE_MISSING_MESSAGE);
 
     if (owned.revokedAt === null) {
-      const row = await repo.outputShares.revokeOwned(context.db, businessId, input.params.id);
+      const row = await repo.chat.revokeOwnedOutputShare(context.db, businessId, input.params.id);
       if (row !== null) {
         await auditShareRevoked(context, row);
       }

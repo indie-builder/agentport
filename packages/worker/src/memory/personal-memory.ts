@@ -24,7 +24,7 @@ export async function projectPersonalMemory(
     client,
     repo.locks.memoryTargetLockKey({ kind: 'personal' }, businessId),
     async () => {
-      const row = await repo.userPreferences.get(db, businessId);
+      const row = await repo.access.getUserPreference(db, businessId);
       await writePersonalMemoryProjection(workspacesDir, businessId, row?.content ?? '');
     },
   );

@@ -134,7 +134,7 @@ export function registerAgentsHttp(app: Hono<HttpEnv>): void {
       ] as const) {
         await authorizeObject(context, permissionId, { agentId: row.id }, NOT_FOUND_MESSAGES.agent);
       }
-      if (row.hooksEnabled || (await repo.hooks.listHookFiles(context.db, row.id)).length > 0) {
+      if (row.hooksEnabled || (await repo.agents.listHookFiles(context.db, row.id)).length > 0) {
         await authorizeObject(
           context,
           'agents.hooks.read',

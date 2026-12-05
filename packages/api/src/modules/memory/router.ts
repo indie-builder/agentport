@@ -59,7 +59,7 @@ export const memoryRouter = os.router({
     await requireAgentSlug(context.db, input.params.id);
     const limit = input.query.limit;
     const page = requireCursorPage(
-      await repo.memoryChanges.listFilteredPage(context.db, {
+      await repo.memory.listFilteredChangesPage(context.db, {
         agentId: input.params.id,
         kind: 'agent_memory',
         name: input.params.name,
@@ -69,7 +69,7 @@ export const memoryRouter = os.router({
       }),
     );
     return {
-      items: page.items.map(repo.memoryChanges.toMemoryChange),
+      items: page.items.map(repo.memory.toMemoryChange),
       nextCursor: page.nextCursor,
     };
   }),
@@ -83,7 +83,7 @@ export const memoryRouter = os.router({
     await requireAgentSlug(context.db, input.params.id);
     const limit = input.query.limit;
     const page = requireCursorPage(
-      await repo.memoryChanges.listFilteredPage(context.db, {
+      await repo.memory.listFilteredChangesPage(context.db, {
         agentId: input.params.id,
         kind: 'agent_rule',
         slug: input.params.slug,
@@ -92,7 +92,7 @@ export const memoryRouter = os.router({
       }),
     );
     return {
-      items: page.items.map(repo.memoryChanges.toMemoryChange),
+      items: page.items.map(repo.memory.toMemoryChange),
       nextCursor: page.nextCursor,
     };
   }),
@@ -143,7 +143,7 @@ export const memoryRouter = os.router({
         `现有 ${topics} 个主题超过上限 ${input.body.policy.topicLimit}，请先合并或删除`,
       );
     }
-    const updated = await repo.agentVersions.retryOnVersionConflict(() =>
+    const updated = await repo.agents.retryOnVersionConflict(() =>
       context.db.transaction(async (tx) => {
         const ok = await repo.agents.updateAgentMemoryPolicy(
           tx,
@@ -151,7 +151,7 @@ export const memoryRouter = os.router({
           input.body.policy,
         );
         if (!ok) return false;
-        await repo.agentDefinitions.recordDraftVersionTx(tx, input.params.id, null);
+        await repo.agents.recordDraftVersionTx(tx, input.params.id, null);
         return true;
       }),
     );
@@ -221,6 +221,6 @@ export const memoryRouter = os.router({
       reversesChangeId: change.id,
     });
     if (!reverse) fail('CONFLICT', MEMORY_ROLLBACK_STALE_MESSAGE);
-    return repo.memoryChanges.toMemoryChange(reverse);
+    return repo.memory.toMemoryChange(reverse);
   }),
 });

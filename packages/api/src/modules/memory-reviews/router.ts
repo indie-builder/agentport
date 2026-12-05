@@ -101,7 +101,7 @@ async function sourceSummaries(
 }
 
 function toReview(
-  detail: repo.memoryReviews.MemoryReviewDetail,
+  detail: repo.memory.MemoryReviewDetail,
   sources: MemoryReview['sources'],
 ): MemoryReview {
   return {
@@ -121,7 +121,7 @@ function toReview(
 }
 
 async function readReview(db: Database, businessId: string, runId: string): Promise<MemoryReview> {
-  const detail = await repo.memoryReviews.findForUser(db, businessId, runId);
+  const detail = await repo.memory.findReviewForUser(db, businessId, runId);
   if (!detail) fail('NOT_FOUND', MEMORY_REVIEW_NOT_FOUND_MESSAGE);
   return toReview(detail, await sourceSummaries(db, detail.sources));
 }
@@ -133,7 +133,7 @@ async function resolveModelAgent(db: Database, agentId: string, businessId: stri
   const version =
     agent.publishedVersion === null
       ? null
-      : await repo.agentVersions.getAgentVersion(db, agentId, agent.publishedVersion);
+      : await repo.agents.getAgentVersion(db, agentId, agent.publishedVersion);
   await db.transaction((tx) =>
     repo.governance.assertRunBudget(tx, {
       agentId,
@@ -357,7 +357,7 @@ async function replayReviewRun(
   run: repo.chat.AgentRun,
   input: { scope: 'own' | undefined; sources: MemoryReviewSource[]; target: MemoryReviewTarget },
 ): Promise<void> {
-  const replayable = run.status === 'queued' || repo.runPredicates.isNeverStartedFailure(run);
+  const replayable = run.status === 'queued' || repo.runs.isNeverStartedFailure(run);
   if (!replayable) return;
   await authorizeReviewInput(context, input);
   if (run.status === 'queued') {
@@ -374,14 +374,14 @@ async function replayReviewRun(
     await enqueueReviewRun(context, latest);
     return;
   }
-  if (repo.runPredicates.isNeverStartedFailure(latest)) {
+  if (repo.runs.isNeverStartedFailure(latest)) {
     fail('SERVICE_UNAVAILABLE', REVIEW_ENQUEUE_FAILED_MESSAGE);
   }
 }
 
 async function replayReview(
   context: RequestContext,
-  review: repo.memoryReviews.MemoryReviewRow,
+  review: repo.memory.MemoryReviewRow,
   hash: string,
   body: { modelAgentId: string; target: MemoryReviewTarget; sources: MemoryReviewSource[] },
   scope: 'own' | undefined,
@@ -416,7 +416,7 @@ export const memoryReviewsRouter = os.router({
       }
     }
 
-    const existing = await repo.memoryReviews.findByRequest(context.db, businessId, key);
+    const existing = await repo.memory.findReviewByRequest(context.db, businessId, key);
     if (existing) return replayReview(context, existing, hash, input.body, input.query.scope);
 
     const modelAgent = await resolveModelAgent(context.db, input.body.modelAgentId, businessId);
@@ -478,9 +478,9 @@ export const memoryReviewsRouter = os.router({
           };
     });
 
-    let review: Awaited<ReturnType<typeof repo.memoryReviews.createWithRun>>;
+    let review: Awaited<ReturnType<typeof repo.memory.createReviewWithRun>>;
     try {
-      review = await repo.memoryReviews.createWithRun(context.db, {
+      review = await repo.memory.createReviewWithRun(context.db, {
         businessId,
         modelAgentId: input.body.modelAgentId,
         requestKey: key,
@@ -493,7 +493,7 @@ export const memoryReviewsRouter = os.router({
       });
     } catch (error) {
       if (!isPgCode(error, '23505')) throw error;
-      const raced = await repo.memoryReviews.findByRequest(context.db, businessId, key);
+      const raced = await repo.memory.findReviewByRequest(context.db, businessId, key);
       if (!raced) throw error;
       return replayReview(context, raced, hash, input.body, input.query.scope);
     }
@@ -515,7 +515,7 @@ export const memoryReviewsRouter = os.router({
     const limit = input.query.limit;
     const { cursor, conversationId, agentId } = input.query;
     const page = requireCursorPage(
-      await repo.memoryReviews.listForUser(context.db, requireUser(context).businessId, {
+      await repo.memory.listReviewsForUser(context.db, requireUser(context).businessId, {
         limit,
         ...(conversationId === undefined ? {} : { conversationId }),
         ...(agentId === undefined ? {} : { agentId }),
@@ -536,7 +536,7 @@ export const memoryReviewsRouter = os.router({
 
   apply: os.apply.handler(async ({ input, context }) => {
     const businessId = requireUser(context).businessId;
-    const initial = await repo.memoryReviews.find(context.db, input.params.runId);
+    const initial = await repo.memory.findReview(context.db, input.params.runId);
     if (!initial || initial.businessId !== businessId) {
       fail('NOT_FOUND', MEMORY_REVIEW_NOT_FOUND_MESSAGE);
     }
@@ -546,12 +546,12 @@ export const memoryReviewsRouter = os.router({
     await authorizeReviewTarget(context, target, 'personal_memory.write');
 
     return withMemoryTargetLock(context.client, target, initial.businessId, async () => {
-      const review = await repo.memoryReviews.find(context.db, input.params.runId);
+      const review = await repo.memory.findReview(context.db, input.params.runId);
       if (!review) fail('NOT_FOUND', MEMORY_REVIEW_NOT_FOUND_MESSAGE);
 
       if (review.decision === 'applied') {
         const existing = review.appliedChangeId
-          ? await repo.memoryChanges.find(context.db, review.appliedChangeId)
+          ? await repo.memory.findChange(context.db, review.appliedChangeId)
           : null;
         if (!existing) fail('CONFLICT', '该审核已采纳，但变更记录不存在');
         await discardReviewWriteJournal(
@@ -560,7 +560,7 @@ export const memoryReviewsRouter = os.router({
           review,
           context.log,
         );
-        return repo.memoryChanges.toMemoryChange(existing);
+        return repo.memory.toMemoryChange(existing);
       }
       if (review.decision === 'rejected') {
         fail('CONFLICT', MEMORY_REVIEW_REJECTED_MESSAGE);
@@ -589,13 +589,13 @@ export const memoryReviewsRouter = os.router({
         logger: context.log,
       });
       if (!change) throw new Error('memory apply produced no change');
-      return repo.memoryChanges.toMemoryChange(change);
+      return repo.memory.toMemoryChange(change);
     });
   }),
 
   decide: os.decide.handler(async ({ input, context }) => {
     const businessId = requireUser(context).businessId;
-    const initial = await repo.memoryReviews.find(context.db, input.params.runId);
+    const initial = await repo.memory.findReview(context.db, input.params.runId);
     if (!initial || initial.businessId !== businessId) {
       fail('NOT_FOUND', MEMORY_REVIEW_NOT_FOUND_MESSAGE);
     }
@@ -611,7 +611,7 @@ export const memoryReviewsRouter = os.router({
           businessId,
         });
       }
-      const outcome = await repo.memoryReviews.rejectIfRunNotActive(context.db, initial.runId);
+      const outcome = await repo.memory.rejectReviewIfRunNotActive(context.db, initial.runId);
       if (outcome === 'missing') fail('NOT_FOUND', MEMORY_REVIEW_NOT_FOUND_MESSAGE);
       if (outcome === 'applied') fail('CONFLICT', '已采纳的审核不能改为拒绝');
       if (outcome === 'run_active') {

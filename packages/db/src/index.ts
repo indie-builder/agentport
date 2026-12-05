@@ -1,7 +1,6 @@
 export * from './client.js';
 export * from './id.js';
+export type { CursorPage } from './repo/crud.js';
+export { isCanonicalTimestamp, isPgCode } from './repo/crud.js';
 export * as repo from './repo/index.js';
-export type { CursorPage } from './repo/pagination.js';
-export { isCanonicalTimestamp } from './repo/pagination.js';
-export { isPgCode } from './repo/pg-errors.js';
 export * from './schema.js';

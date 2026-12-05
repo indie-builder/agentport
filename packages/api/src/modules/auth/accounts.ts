@@ -17,7 +17,7 @@ const os = implement(authContract).$context<RequestContext>();
 
 export const accountRouter = {
   list: os.accounts.list.handler(({ input, context }) =>
-    repo.accounts.listAccounts(context.db, {
+    repo.access.listAccounts(context.db, {
       limit: input.query.limit,
       offset: input.query.offset,
       ...(input.query.q === undefined ? {} : { q: input.query.q }),
@@ -27,7 +27,7 @@ export const accountRouter = {
   ),
   create: os.accounts.create.handler(async ({ input: { body }, context }) => {
     try {
-      return await repo.accounts.createAccount(context.db, {
+      return await repo.access.createAccount(context.db, {
         businessId: body.businessId,
         username: body.username,
         name: body.name,
@@ -40,7 +40,7 @@ export const accountRouter = {
     }
   }),
   status: os.accounts.status.handler(async ({ input, context }) => {
-    const account = await repo.accounts.setAccountStatus(
+    const account = await repo.access.setAccountStatus(
       context.db,
       input.params.businessId,
       input.body.status,
@@ -49,7 +49,7 @@ export const accountRouter = {
     return account;
   }),
   update: os.accounts.update.handler(async ({ input, context }) => {
-    const account = await repo.accounts.updateAccount(context.db, input.params.businessId, {
+    const account = await repo.access.updateAccount(context.db, input.params.businessId, {
       ...(input.body.username === undefined ? {} : { username: input.body.username }),
       ...(input.body.name === undefined ? {} : { name: input.body.name }),
     });
@@ -57,7 +57,7 @@ export const accountRouter = {
     return account;
   }),
   password: os.accounts.password.handler(async ({ input, context }) => {
-    const ok = await repo.accounts.resetPassword(
+    const ok = await repo.access.resetPassword(
       context.db,
       input.params.businessId,
       await hashPassword(input.body.password),
@@ -66,12 +66,12 @@ export const accountRouter = {
     return { ok: true };
   }),
   delete: os.accounts.delete.handler(async ({ input, context }) => {
-    if (!(await repo.accounts.deleteAccount(context.db, input.params.businessId)))
+    if (!(await repo.access.deleteAccount(context.db, input.params.businessId)))
       throw new AppError('NOT_FOUND', ACCOUNT_NOT_FOUND_MESSAGE);
     return { ok: true };
   }),
   roles: os.accounts.roles.handler(async ({ input, context }) => {
-    if (!(await repo.accounts.hasBusinessHistory(context.db, input.params.businessId)))
+    if (!(await repo.access.hasBusinessHistory(context.db, input.params.businessId)))
       throw new AppError('NOT_FOUND', '账户或历史业务身份不存在');
     await repo.access.setUserRoles(context.db, input.params.businessId, input.body.roleIds);
     return { ok: true };

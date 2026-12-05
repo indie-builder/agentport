@@ -1,7 +1,7 @@
 import type { repo } from '@agentport/db';
 import type { AuditActorKind, AuditStatus } from '@agentport/shared';
 
-export function toItem(row: repo.audit.AuditEntry) {
+export function toItem(row: repo.ops.AuditEntry) {
   return {
     id: row.id,
     actor: row.actor,
@@ -31,7 +31,7 @@ type AuditQueryParams = {
   cursor?: string | undefined;
 };
 
-export function auditOptions(query: AuditQueryParams): repo.audit.AuditQuery {
+export function auditOptions(query: AuditQueryParams): repo.ops.AuditQuery {
   const { action, status, target, actor, actorKind, since, limit, before, cursor } = query;
   return {
     ...(action ? { action } : {}),

@@ -37,7 +37,7 @@ export async function loadUserAgentAccess(
     permissions: ReadonlyArray<PermissionGrant['permissionId']>;
   },
 ): Promise<{ denial: RunAccessDenial | null; grants: PermissionGrant[] }> {
-  const identity = await repo.accounts.getIdentity(db, input.businessId);
+  const identity = await repo.access.getIdentity(db, input.businessId);
   if (!identity?.accountActive) {
     return {
       denial: { reason: 'account_inactive', message: '账户已停用或不存在，运行未启动' },
@@ -97,7 +97,7 @@ export async function checkQueuedAgentActive(
   if (!agent) {
     return { reason: 'invalid_subject', message: '专家不存在，运行未启动' };
   }
-  if (repo.agentLifecycle.isAgentInactive(agent)) {
+  if (repo.agents.isAgentInactive(agent)) {
     return { reason: 'permission_denied', message: '该专家已归档或删除，运行未启动' };
   }
   return null;
@@ -118,7 +118,7 @@ export async function checkQueuedRunAccess(
     evalRunId: string | null;
   },
 ): Promise<RunAccessDenial | null> {
-  const identity = await repo.accounts.getIdentity(db, run.businessId);
+  const identity = await repo.access.getIdentity(db, run.businessId);
   if (!identity?.accountActive) {
     return { reason: 'account_inactive', message: '账户已停用或不存在，运行未启动' };
   }

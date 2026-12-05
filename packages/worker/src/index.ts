@@ -90,7 +90,7 @@ await repo.ops.ensureRetentionDefaults(db, {
 const runConnection = createBunRedisClient(new RedisClient(config.REDIS_URL));
 const evalConnection = createBunRedisClient(new RedisClient(config.REDIS_URL));
 const resolveRuntimeEnvironment = createRuntimeEnvironmentResolver((environmentId, versionId) =>
-  repo.runtimeEnvironments.resolveOnlineRuntimeEnvironment(db, environmentId, versionId),
+  repo.platform.resolveOnlineRuntimeEnvironment(db, environmentId, versionId),
 );
 const sandboxClosing = new AbortController();
 const provider = new DockerSandboxProvider({
@@ -157,8 +157,8 @@ const modelProxy = await startModelProxy({
       run.conversationId,
     ),
   recordProviderServed: ({ runId, providerId }) =>
-    repo.modelProviders.markRunServedProvider(db, runId, providerId),
-  recordProviderResult: (result) => repo.modelProviders.recordProviderRequest(db, result),
+    repo.platform.markRunServedProvider(db, runId, providerId),
+  recordProviderResult: (result) => repo.platform.recordProviderRequest(db, result),
 });
 if (!modelProxy) throw new Error('model proxy failed to start');
 const sandboxEnv = createSandboxEnvFactory(config, modelProxy);
@@ -196,9 +196,9 @@ await sweepStaleWorkspaces();
 
 const defaultEnvironmentDeps = {
   store: {
-    getDefault: () => repo.runtimeEnvironments.getDefaultRuntimeEnvironment(db),
+    getDefault: () => repo.platform.getDefaultRuntimeEnvironment(db),
     register: async (image: { imageTag: string; imageId: string }) => {
-      await repo.runtimeEnvironments.ensureDefaultRuntimeEnvironment(db, image);
+      await repo.platform.ensureDefaultRuntimeEnvironment(db, image);
     },
   },
   ensureDefaultAgentPublished: () => repo.agents.publishDefaultAgentIfNeeded(db),
@@ -364,7 +364,7 @@ const nativePlugins = await registerNativePlugins({
 
 const runtimeEnvironmentBuildStore = {
   claimBuild: async (versionId: string) => {
-    const version = await repo.runtimeEnvironments.claimRuntimeEnvironmentBuild(db, versionId);
+    const version = await repo.platform.claimRuntimeEnvironmentBuild(db, versionId);
     return version === null
       ? null
       : {
@@ -375,22 +375,22 @@ const runtimeEnvironmentBuildStore = {
         };
   },
   appendBuildLog: (versionId: string, chunk: string) =>
-    repo.runtimeEnvironments.appendRuntimeEnvironmentBuildLog(db, versionId, chunk),
+    repo.platform.appendRuntimeEnvironmentBuildLog(db, versionId, chunk),
   completeBuild: async (
     versionId: string,
     image: { imageTag: string; imageId: string; baseImageId: string },
   ) => {
-    await repo.runtimeEnvironments.completeRuntimeEnvironmentBuild(db, versionId, image);
+    await repo.platform.completeRuntimeEnvironmentBuild(db, versionId, image);
   },
   failBuild: async (versionId: string, error: string) => {
-    await repo.runtimeEnvironments.failRuntimeEnvironmentBuild(db, versionId, error);
+    await repo.platform.failRuntimeEnvironmentBuild(db, versionId, error);
   },
   publishIfOnlineMatches: (
     environmentId: string,
     versionId: string,
     expectedOnlineVersionId: string,
   ) =>
-    repo.runtimeEnvironments.publishRuntimeEnvironmentVersionIfOnlineMatches(
+    repo.platform.publishRuntimeEnvironmentVersionIfOnlineMatches(
       db,
       environmentId,
       versionId,
@@ -422,7 +422,7 @@ const stopDataDomainEnrichmentReconciler = startDataDomainEnrichmentReconciler({
 const stopRuntimeEnvironmentBuildReconciler = startRuntimeEnvironmentBuildReconciler({
   store: {
     ...runtimeEnvironmentBuildStore,
-    listPendingBuilds: () => repo.runtimeEnvironments.listPendingRuntimeEnvironmentBuilds(db),
+    listPendingBuilds: () => repo.platform.listPendingRuntimeEnvironmentBuilds(db),
   },
   logger,
   redisUrl: config.REDIS_URL,
@@ -440,15 +440,11 @@ const runtimeEnvironmentBaseSyncDone = (async () => {
       sandboxImage: config.SANDBOX_IMAGE,
       resolveImageId: resolveLocalImageId,
       listStale: (currentBaseImageId, sandboxImage) =>
-        repo.runtimeEnvironments.listStaleOnlineRuntimeEnvironments(
-          db,
-          currentBaseImageId,
-          sandboxImage,
-        ),
+        repo.platform.listStaleOnlineRuntimeEnvironments(db, currentBaseImageId, sandboxImage),
       enqueueBuild: (environmentId, baseImageId) =>
-        repo.runtimeEnvironments.enqueueRuntimeEnvironmentBuild(db, environmentId, baseImageId),
+        repo.platform.enqueueRuntimeEnvironmentBuild(db, environmentId, baseImageId),
       failBuild: (versionId, error) =>
-        repo.runtimeEnvironments.failRuntimeEnvironmentBuild(db, versionId, error),
+        repo.platform.failRuntimeEnvironmentBuild(db, versionId, error),
       queue,
       logger,
       signal: sandboxClosing.signal,

@@ -7,7 +7,7 @@ import { actorOf, type RequestContext } from '../../http/context.js';
 import { rethrowConflict } from '../../http/errors.js';
 import { authorizedAgent } from '../agents/access.js';
 
-const repo = allRepo.workflows;
+const repo = allRepo.agents;
 type WorkflowRow = NonNullable<Awaited<ReturnType<typeof repo.getWorkflow>>>;
 
 function toApi(row: WorkflowRow): AgentWorkflow {
@@ -45,10 +45,10 @@ export const workflowsRouter = os.router({
     assertRootAgent(agent);
     const input = toWorkflowWrite(routeInput.body.slug, routeInput.body.content);
     try {
-      const row = await allRepo.agentVersions.retryOnVersionConflict(() =>
+      const row = await allRepo.agents.retryOnVersionConflict(() =>
         context.db.transaction(async (tx) => {
           const created = await repo.createWorkflow(tx, agent.id, input);
-          await allRepo.agentDefinitions.recordDraftVersionTx(tx, agent.id, null);
+          await allRepo.agents.recordDraftVersionTx(tx, agent.id, null);
           return created;
         }),
       );
@@ -69,7 +69,7 @@ export const workflowsRouter = os.router({
     const agent = await authorizedAgent(context, routeInput.params.id, 'agents.workflows.write');
     assertRootAgent(agent);
     const meta = parseWorkflowMeta(routeInput.body.content);
-    const row = await allRepo.agentVersions.retryOnVersionConflict(() =>
+    const row = await allRepo.agents.retryOnVersionConflict(() =>
       context.db.transaction(async (tx) => {
         const updated = await repo.updateWorkflow(
           tx,
@@ -81,7 +81,7 @@ export const workflowsRouter = os.router({
             : new Date(routeInput.body.expectedUpdatedAt),
         );
         if (!updated) return null;
-        await allRepo.agentDefinitions.recordDraftVersionTx(tx, agent.id, null);
+        await allRepo.agents.recordDraftVersionTx(tx, agent.id, null);
         return updated;
       }),
     );
@@ -99,11 +99,11 @@ export const workflowsRouter = os.router({
   delete: os.delete.handler(async ({ context, input: routeInput }) => {
     const agent = await authorizedAgent(context, routeInput.params.id, 'agents.workflows.write');
     assertRootAgent(agent);
-    const ok = await allRepo.agentVersions.retryOnVersionConflict(() =>
+    const ok = await allRepo.agents.retryOnVersionConflict(() =>
       context.db.transaction(async (tx) => {
         const deleted = await repo.deleteWorkflow(tx, agent.id, routeInput.params.workflowId);
         if (!deleted) return false;
-        await allRepo.agentDefinitions.recordDraftVersionTx(tx, agent.id, null);
+        await allRepo.agents.recordDraftVersionTx(tx, agent.id, null);
         return true;
       }),
     );

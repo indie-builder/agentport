@@ -6,7 +6,7 @@ import {
   pluginInputSchema,
 } from '@agentport/shared';
 
-const repo = pluginRepo.plugins;
+const repo = pluginRepo.servers;
 export function toPluginWrite(
   input: Omit<PluginInput, 'files'>,
   sourceId?: string,

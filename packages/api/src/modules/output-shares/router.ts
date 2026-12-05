@@ -71,7 +71,7 @@ export const outputSharesRouter = os.router({
       fail('CONFLICT', '成果文件内容与快照记录不一致，请重新发布后再分享');
     }
 
-    const existing = await repo.outputShares.findByTriple(
+    const existing = await repo.chat.findOutputShareByTriple(
       context.db,
       conversation.id,
       input.body.runId,
@@ -84,7 +84,7 @@ export const outputSharesRouter = os.router({
     const token = crypto
       .getRandomValues(new Uint8Array(32))
       .toBase64({ alphabet: 'base64url', omitPadding: true });
-    const row = await repo.outputShares.create(context.db, {
+    const row = await repo.chat.createOutputShare(context.db, {
       conversationId: conversation.id,
       runId: input.body.runId,
       path: input.body.path,
@@ -105,7 +105,7 @@ export const outputSharesRouter = os.router({
 
   list: os.list.handler(async ({ input, context }) => {
     const conversation = await requireShareableConversation(context, input.params.id);
-    const rows = await repo.outputShares.listByTriple(
+    const rows = await repo.chat.listOutputSharesByTriple(
       context.db,
       conversation.id,
       input.query.runId,
@@ -117,7 +117,7 @@ export const outputSharesRouter = os.router({
   }),
 
   revoke: os.revoke.handler(async ({ input, context }) => {
-    const active = await repo.outputShares.findActiveById(context.db, input.params.id);
+    const active = await repo.chat.findActiveOutputShareById(context.db, input.params.id);
     if (active !== null) {
       const conversation = await repo.chat.getConversation(context.db, active.conversationId);
       if (!conversation) fail('NOT_FOUND', SHARE_MISSING_MESSAGE);
@@ -132,7 +132,7 @@ export const outputSharesRouter = os.router({
         SHARE_MISSING_MESSAGE,
       );
     }
-    const row = await repo.outputShares.revoke(context.db, input.params.id);
+    const row = await repo.chat.revokeOutputShare(context.db, input.params.id);
     if (row !== null) {
       await auditShareRevoked(context, row);
     }

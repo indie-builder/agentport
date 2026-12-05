@@ -15,14 +15,14 @@ import { domainAudit } from '../../http/audit.js';
 import type { RequestContext } from '../../http/context.js';
 import { toIso } from '../../lib/iso.js';
 
-const providers = repo.modelProviders;
+const providers = repo.platform;
 const os = implement(modelProvidersContract).$context<RequestContext>();
 
 const audit = domainAudit('model_provider');
 const PROVIDER_NOT_FOUND_MESSAGE = '模型供应商不存在';
 
 function toUsage(
-  row: repo.modelProviders.ModelProviderRow & { usage: repo.modelProviders.ProviderUsage },
+  row: repo.platform.ModelProviderRow & { usage: repo.platform.ProviderUsage },
 ): ModelProviderUsage {
   const budgetUsd = row.monthlyBudgetUsd === null ? null : Number(row.monthlyBudgetUsd);
   return {
@@ -36,7 +36,7 @@ function toUsage(
   };
 }
 
-function healthOf(row: repo.modelProviders.ModelProviderRow): ModelProvider['health'] {
+function healthOf(row: repo.platform.ModelProviderRow): ModelProvider['health'] {
   const state =
     row.lastErrorAt !== null && (row.lastSuccessAt === null || row.lastErrorAt > row.lastSuccessAt)
       ? 'unhealthy'
@@ -53,7 +53,7 @@ function healthOf(row: repo.modelProviders.ModelProviderRow): ModelProvider['hea
 }
 
 function toModelProvider(
-  row: repo.modelProviders.ModelProviderRow & { usage: repo.modelProviders.ProviderUsage },
+  row: repo.platform.ModelProviderRow & { usage: repo.platform.ProviderUsage },
 ): ModelProvider {
   return {
     id: row.id,

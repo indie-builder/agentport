@@ -16,7 +16,7 @@ import { cursorOption, requireCursorPage } from '../../http/pagination.js';
 import { toIso } from '../../lib/iso.js';
 
 const security = repo.security;
-const toolPolicies = repo.toolApprovalPolicies;
+
 const os = implement(securityContract).$context<RequestContext>();
 
 const audit = domainAudit('security');
@@ -101,7 +101,7 @@ function toViolation(row: repo.security.ViolationCaseRow): ViolationCase {
   };
 }
 
-type ToolPolicyRow = repo.toolApprovalPolicies.ToolApprovalPolicyRow;
+type ToolPolicyRow = repo.security.ToolApprovalPolicyRow;
 
 function toToolPolicy(row: ToolPolicyRow): ToolApprovalPolicy {
   return {
@@ -288,12 +288,12 @@ export const securityRouter = os.router({
   },
   toolPolicies: {
     list: os.toolPolicies.list.handler(async ({ context }) =>
-      (await toolPolicies.listToolApprovalPolicies(context.db)).map(toToolPolicy),
+      (await repo.security.listToolApprovalPolicies(context.db)).map(toToolPolicy),
     ),
     create: os.toolPolicies.create.handler(async ({ input, context }) => {
       const actor = requireUser(context).businessId;
       await validateToolPolicySelectors(context, input.body);
-      const row = await toolPolicies.create(context.db, input.body, actor);
+      const row = await repo.security.createToolApprovalPolicy(context.db, input.body, actor);
       await repo.audit.writeAudit(context.db, context.log, {
         actor: actorOf(context),
         action: 'security.tool_policy.created',
@@ -307,7 +307,7 @@ export const securityRouter = os.router({
     update: os.toolPolicies.update.handler(async ({ input, context }) => {
       const actor = requireUser(context).businessId;
       const patch = input.body;
-      const result = await toolPolicies.update(
+      const result = await repo.security.updateToolApprovalPolicy(
         context.db,
         input.params.id,
         patch,
@@ -337,7 +337,7 @@ export const securityRouter = os.router({
       return toToolPolicy(result.updated);
     }),
     remove: os.toolPolicies.remove.handler(async ({ input, context }) => {
-      const row = await toolPolicies.delete(context.db, input.params.id);
+      const row = await repo.security.deleteToolApprovalPolicy(context.db, input.params.id);
       if (row === null) fail('NOT_FOUND', '审批策略不存在');
       await repo.audit.writeAudit(context.db, context.log, {
         actor: actorOf(context),

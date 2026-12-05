@@ -2,11 +2,11 @@ import { type DbHandle, repo } from '@agentport/db';
 
 export async function recordMemoryChange(
   db: DbHandle,
-  insert: Parameters<typeof repo.memoryChanges.insert>[1],
-): Promise<repo.memoryChanges.MemoryChangeRow> {
-  const change = await repo.memoryChanges.insert(db, insert);
+  insert: Parameters<typeof repo.memory.insertChange>[1],
+): Promise<repo.memory.MemoryChangeRow> {
+  const change = await repo.memory.insertChange(db, insert);
   if (change.sourceReviewRunId) {
-    const decided = await repo.memoryReviews.updateDecisionIfPending(
+    const decided = await repo.memory.updateReviewDecisionIfPending(
       db,
       change.sourceReviewRunId,
       'applied',

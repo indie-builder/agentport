@@ -1,9 +1,4 @@
-import type {
-  KnowledgeBaseSettings,
-  KnowledgeBaseStatus,
-  KnowledgeEmbeddingProtocol,
-  KnowledgeModelProfileKind,
-} from '@agentport/shared';
+import type { KnowledgeBaseSettings } from '@agentport/shared';
 import {
   KNOWLEDGE_EMBEDDING_DIMENSIONS,
   knowledgeBaseStatusSchema,
@@ -20,52 +15,49 @@ import {
   jsonb,
   pgTable,
   text,
-  timestamp,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
-import { servers } from './servers.js';
+import {
+  createdAtCol,
+  enumCol,
+  fk,
+  fkNull,
+  idPk,
+  inCheck,
+  ownerCols,
+  timestamps,
+  tsNow,
+} from './helpers.js';
+import { servers } from './platform.js';
 
 export const knowledgeModelProfiles = pgTable(
   'knowledge_model_profiles',
   {
-    id: text('id').primaryKey(),
-    kind: text('kind', {
-      enum: knowledgeModelProfileKindSchema.options as [
-        KnowledgeModelProfileKind,
-        ...KnowledgeModelProfileKind[],
-      ],
-    }).notNull(),
+    id: idPk(),
+    kind: enumCol('kind', knowledgeModelProfileKindSchema.options).notNull(),
     name: text('name').notNull(),
     endpointUrl: text('endpoint_url').notNull(),
     model: text('model').notNull(),
     dimensions: integer('dimensions'),
-    embeddingProtocol: text('embedding_protocol', {
-      enum: knowledgeEmbeddingProtocolSchema.options as [
-        KnowledgeEmbeddingProtocol,
-        ...KnowledgeEmbeddingProtocol[],
-      ],
-    })
+    embeddingProtocol: enumCol('embedding_protocol', knowledgeEmbeddingProtocolSchema.options)
       .notNull()
       .default('openai'),
     imageInputEnabled: boolean('image_input_enabled').notNull().default(false),
     secretsEncrypted: text('secrets_encrypted'),
     enabled: boolean('enabled').notNull().default(true),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    ...timestamps(),
   },
   (t) => [
     uniqueIndex('knowledge_model_profiles_kind_name_idx').on(t.kind, t.name),
-    check(
-      'knowledge_model_profiles_kind_check',
-      sql`${t.kind} in (${sql.raw(knowledgeModelProfileKindSchema.options.map((option) => `'${option}'`).join(', '))})`,
-    ),
+    inCheck('knowledge_model_profiles_kind_check', t.kind, knowledgeModelProfileKindSchema.options),
     check(
       'knowledge_model_profiles_dimensions_check',
       sql`(${t.kind} = 'embedding' and ${t.dimensions} = ${sql.raw(String(KNOWLEDGE_EMBEDDING_DIMENSIONS))}) or (${t.kind} in ('rerank', 'asr') and ${t.dimensions} is null)`,
     ),
-    check(
+    inCheck(
       'knowledge_model_profiles_embedding_protocol_check',
-      sql`${t.embeddingProtocol} in (${sql.raw(knowledgeEmbeddingProtocolSchema.options.map((option) => `'${option}'`).join(', '))})`,
+      t.embeddingProtocol,
+      knowledgeEmbeddingProtocolSchema.options,
     ),
     check(
       'knowledge_model_profiles_image_input_check',
@@ -81,40 +73,24 @@ export const knowledgeModelProfiles = pgTable(
 export const knowledgeBases = pgTable(
   'knowledge_bases',
   {
-    id: text('id').primaryKey(),
+    id: idPk(),
     slug: text('slug').notNull(),
     name: text('name').notNull(),
     description: text('description').notNull().default(''),
-    status: text('status', {
-      enum: knowledgeBaseStatusSchema.options as [KnowledgeBaseStatus, ...KnowledgeBaseStatus[]],
-    })
-      .notNull()
-      .default('active'),
-    serverId: text('server_id')
-      .notNull()
-      .references(() => servers.id, { onDelete: 'cascade' }),
-    embeddingProfileId: text('embedding_profile_id')
-      .notNull()
-      .references(() => knowledgeModelProfiles.id, { onDelete: 'restrict' }),
-    rerankProfileId: text('rerank_profile_id').references(() => knowledgeModelProfiles.id, {
-      onDelete: 'set null',
-    }),
-    asrProfileId: text('asr_profile_id').references(() => knowledgeModelProfiles.id, {
-      onDelete: 'restrict',
-    }),
+    status: enumCol('status', knowledgeBaseStatusSchema.options).notNull().default('active'),
+    serverId: fk('server_id', () => servers.id),
+    embeddingProfileId: fk('embedding_profile_id', () => knowledgeModelProfiles.id, 'restrict'),
+    rerankProfileId: fkNull('rerank_profile_id', () => knowledgeModelProfiles.id),
+    asrProfileId: fkNull('asr_profile_id', () => knowledgeModelProfiles.id, 'restrict'),
     settings: jsonb('settings').$type<KnowledgeBaseSettings>().notNull(),
-    ownerBusinessId: text('owner_business_id'),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    ...ownerCols(),
+    ...timestamps(),
   },
   (t) => [
     uniqueIndex('knowledge_bases_slug_idx').on(t.slug),
     uniqueIndex('knowledge_bases_server_idx').on(t.serverId),
     index('knowledge_bases_asr_profile_idx').on(t.asrProfileId),
-    check(
-      'knowledge_bases_status_check',
-      sql`${t.status} in (${sql.raw(knowledgeBaseStatusSchema.options.map((option) => `'${option}'`).join(', '))})`,
-    ),
+    inCheck('knowledge_bases_status_check', t.status, knowledgeBaseStatusSchema.options),
   ],
 );
 
@@ -122,10 +98,8 @@ export const knowledgeBasePins = pgTable(
   'knowledge_base_pins',
   {
     businessId: text('business_id').notNull(),
-    baseId: text('base_id')
-      .notNull()
-      .references(() => knowledgeBases.id, { onDelete: 'cascade' }),
-    pinnedAt: timestamp('pinned_at', { withTimezone: true }).notNull().defaultNow(),
+    baseId: fk('base_id', () => knowledgeBases.id),
+    pinnedAt: tsNow('pinned_at'),
   },
   (t) => [
     uniqueIndex('knowledge_base_pins_pk').on(t.businessId, t.baseId),
@@ -136,16 +110,12 @@ export const knowledgeBasePins = pgTable(
 export const knowledgeFolders = pgTable(
   'knowledge_folders',
   {
-    id: text('id').primaryKey(),
-    baseId: text('base_id')
-      .notNull()
-      .references(() => knowledgeBases.id, { onDelete: 'cascade' }),
-    parentId: text('parent_id').references((): AnyPgColumn => knowledgeFolders.id, {
-      onDelete: 'cascade',
-    }),
+    id: idPk(),
+    baseId: fk('base_id', () => knowledgeBases.id),
+    parentId: fkNull('parent_id', (): AnyPgColumn => knowledgeFolders.id, 'cascade'),
     name: text('name').notNull(),
     path: text('path').notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    ...createdAtCol(),
   },
   (t) => [
     uniqueIndex('knowledge_folders_base_path_idx').on(t.baseId, t.path),
@@ -156,12 +126,10 @@ export const knowledgeFolders = pgTable(
 export const knowledgeTags = pgTable(
   'knowledge_tags',
   {
-    id: text('id').primaryKey(),
-    baseId: text('base_id')
-      .notNull()
-      .references(() => knowledgeBases.id, { onDelete: 'cascade' }),
+    id: idPk(),
+    baseId: fk('base_id', () => knowledgeBases.id),
     name: text('name').notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    ...createdAtCol(),
   },
   (t) => [uniqueIndex('knowledge_tags_base_name_idx').on(t.baseId, t.name)],
 );

@@ -341,7 +341,7 @@ export async function executeMemoryReview(
     try {
       if (controller.signal.aborted) throw new MemoryReviewCancelled();
 
-      const review = await repo.memoryReviews.find(db, input.runId);
+      const review = await repo.memory.findReview(db, input.runId);
       if (!review) throw new Error('记忆审核记录不存在');
       const sources = await Promise.all(
         review.sources.map(async ({ conversationId }) => {
@@ -498,7 +498,7 @@ export async function executeMemoryReview(
       validateEvidence(parsed.data, messagesById);
       validateProposalSize(review.target, review.before, parsed.data);
 
-      const stored = await repo.memoryReviews.updateProposal(db, input.runId, parsed.data);
+      const stored = await repo.memory.updateReviewProposal(db, input.runId, parsed.data);
       if (!stored) throw new Error('记忆审核记录不存在，提案未保存');
     } catch (err) {
       const message = errorText(err);

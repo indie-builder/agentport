@@ -95,7 +95,7 @@ export const evalRouter = os.router({
       }
       const feedbackId = input.body.feedbackId;
       if (feedbackId !== undefined) {
-        const feedback = await repo.runFeedback.getRunFeedback(context.db, feedbackId);
+        const feedback = await repo.runs.getRunFeedback(context.db, feedbackId);
         if (!feedback || feedback.runId !== run.id) fail('INVALID_INPUT', '反馈不属于该运行');
         if (feedback.decision !== 'rejected') fail('INVALID_INPUT', '只有退回的样本可以转评测用例');
         if (feedback.evalCaseId !== null) fail('CONFLICT', '该反馈已转为评测用例');
@@ -115,7 +115,7 @@ export const evalRouter = os.router({
           createdBy: businessId,
         });
         if (feedbackId !== undefined) {
-          const linked = await repo.runFeedback.setRunFeedbackEvalCase(tx, feedbackId, created.id);
+          const linked = await repo.runs.setRunFeedbackEvalCase(tx, feedbackId, created.id);
           if (linked === null) fail('CONFLICT', '该反馈已转为评测用例');
         }
         return created;

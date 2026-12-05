@@ -8,8 +8,8 @@ import { CHANNEL_MEMBER_MISSING_MESSAGE } from '../../http/errors.js';
 import { toIso } from '../../lib/iso.js';
 import { recheckRunApproval } from '../runs/approval-policy.js';
 
-const approvalsRepo = repo.channelApprovals;
-function toItem(item: repo.channelApprovals.ChannelApprovalItem) {
+const approvalsRepo = repo.channels;
+function toItem(item: repo.channels.ChannelApprovalItem) {
   return {
     id: item.id,
     channelId: item.channelId,

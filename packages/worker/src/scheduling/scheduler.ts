@@ -169,7 +169,7 @@ export async function processScheduleTrigger(
   }
 
   const existing = data.runId === undefined ? null : await repo.chat.getRun(input.db, data.runId);
-  const retryingFailed = repo.runPredicates.isNeverStartedFailure(existing);
+  const retryingFailed = repo.runs.isNeverStartedFailure(existing);
   if (existing !== null && existing.status !== 'queued' && !retryingFailed) return 'duplicate';
 
   const missed = Date.now() - triggerAt > TRIGGER_MISSED_GRACE_MS;
@@ -231,12 +231,7 @@ export async function processScheduleTrigger(
           const requeued = await tx
             .update(schema.agentRuns)
             .set({ status: 'queued', endedAt: null, error: null, errorKind: null })
-            .where(
-              and(
-                eq(schema.agentRuns.id, existing.id),
-                repo.runPredicates.neverStartedFailureFilter(),
-              ),
-            )
+            .where(and(eq(schema.agentRuns.id, existing.id), repo.runs.neverStartedFailureFilter()))
             .returning({ id: schema.agentRuns.id });
           if (requeued.length !== 1) return false;
         }

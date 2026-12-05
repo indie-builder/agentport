@@ -47,7 +47,7 @@ export function createInvoker(app: AppContext): AgentInvoker {
         const agent = rows[0];
         if (!agent) notFound('agent', `agent ${slug} not found`);
         if (!agent.enabled) fail('AGENT_DISABLED', `agent ${slug} is disabled`);
-        if (repo.agentLifecycle.isAgentInactive(agent)) {
+        if (repo.agents.isAgentInactive(agent)) {
           fail('AGENT_DISABLED', `agent ${slug} is archived or deleted`);
         }
         await requireRunQueueCapacity('run queue is full');

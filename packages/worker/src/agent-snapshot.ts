@@ -13,7 +13,7 @@ export async function resolveAgentVersionSnapshot(
 ): Promise<AgentDefinition | null> {
   if (run.definitionSnapshot !== null) return run.definitionSnapshot;
   if (run.agentVersion === null) return null;
-  const version = await repo.agentVersions.getAgentVersion(db, run.agentId, run.agentVersion);
+  const version = await repo.agents.getAgentVersion(db, run.agentId, run.agentVersion);
   if (!version) {
     if (options.requireVersion) {
       throw new Error(`agent ${run.agentId} version ${run.agentVersion} not found`);

@@ -80,7 +80,7 @@ export async function revokeUserSessions(
   context: RequestContext,
   authUserId: string,
 ): Promise<void> {
-  await repo.accounts.revokeAuthUserSessions(context.db, authUserId);
+  await repo.access.revokeAuthUserSessions(context.db, authUserId);
 }
 
 export async function authenticate(context: RequestContext): Promise<void> {

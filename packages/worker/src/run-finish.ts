@@ -51,7 +51,7 @@ async function enqueueRunWebhook(
   row: Pick<RunTerminalRow, 'id' | 'agentId' | 'conversationId' | 'initiatedBy'>,
 ): Promise<void> {
   if (row.initiatedBy === null) return;
-  await repo.integrations.enqueueWebhookEvent(input.db, {
+  await repo.security.enqueueWebhookEvent(input.db, {
     ...buildRunWebhookEvent(input, row),
     ownerBusinessId: row.initiatedBy,
   });
@@ -210,7 +210,7 @@ export async function notifyRunTerminal(
             link: `/agents/${row.agentId}`,
             sourceId,
           });
-          await repo.integrations.enqueueWebhookEvent(tx, {
+          await repo.security.enqueueWebhookEvent(tx, {
             eventType: 'budget.alert',
             sourceId,
             ownerBusinessId: agent.ownerBusinessId,
@@ -258,7 +258,7 @@ export async function finalizeRun(input: {
   if (row === undefined) return false;
   if (row.channelId !== null) {
     try {
-      await repo.runInstructions.requeueUndeliveredInstructionWakes(input.db, {
+      await repo.runs.requeueUndeliveredInstructionWakes(input.db, {
         runId: row.id,
         agentId: row.agentId,
       });

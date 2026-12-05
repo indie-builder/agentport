@@ -263,10 +263,7 @@ export const serversRouter = os.router({
       );
     }
     if (runtimeEnvironmentId != null && server.kind === 'stdio') {
-      const env = await dbRepo.runtimeEnvironments.getRuntimeEnvironmentRow(
-        context.db,
-        runtimeEnvironmentId,
-      );
+      const env = await dbRepo.platform.getRuntimeEnvironmentRow(context.db, runtimeEnvironmentId);
       if (!env) return fail('NOT_FOUND', NOT_FOUND_MESSAGES.runtimeEnvironment);
       await authorizeResourceAccess(
         context,
@@ -324,7 +321,7 @@ export const serversRouter = os.router({
       result.runtimeEnvironment ?? null,
     );
     if (result.ok && server.kind === 'http') {
-      await dbRepo.openui.cacheServerToolCatalog(context.db, server.id, result.tools);
+      await dbRepo.chat.cacheServerToolCatalog(context.db, server.id, result.tools);
     }
     return serverTestResultSchema.parse(result);
   }),

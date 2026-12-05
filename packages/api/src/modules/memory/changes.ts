@@ -193,9 +193,9 @@ async function writeProjection(
   after: MemoryContentSnapshot,
 ): Promise<void> {
   if (after.content === null) {
-    await repo.rules.deleteRule(db, target.agentId, target.slug);
+    await repo.agents.deleteRule(db, target.agentId, target.slug);
   } else {
-    await repo.rules.upsertRule(db, target.agentId, {
+    await repo.agents.upsertRule(db, target.agentId, {
       slug: target.slug,
       content: after.content,
       globs: after.globs ?? '',
@@ -209,7 +209,7 @@ async function insertChange(
   agentId: string | null,
   before: MemoryContentSnapshot,
   changeId?: string,
-): Promise<repo.memoryChanges.MemoryChangeRow> {
+): Promise<repo.memory.MemoryChangeRow> {
   return recordMemoryChange(db, {
     ...(changeId === undefined ? {} : { id: changeId }),
     businessId: input.businessId,
@@ -319,9 +319,9 @@ async function finalizeJournalEntry(
   workspacesDir: string,
   slug: string,
   entry: MemoryJournalEntry,
-): Promise<repo.memoryChanges.MemoryChangeRow> {
+): Promise<repo.memory.MemoryChangeRow> {
   if (entry.operation === 'review') {
-    const review = await repo.memoryReviews.find(db, entry.operationId);
+    const review = await repo.memory.findReview(db, entry.operationId);
     if (!review) fail('NOT_FOUND', MEMORY_REVIEW_NOT_FOUND_MESSAGE);
     const target = memoryReviewTargetSchema.safeParse(review.target);
     const before = memoryContentSnapshotSchema.safeParse(review.before);
@@ -339,7 +339,7 @@ async function finalizeJournalEntry(
     if (review.decision === 'rejected') fail('CONFLICT', MEMORY_REVIEW_REJECTED_MESSAGE);
     if (review.decision === 'applied') {
       const existing = review.appliedChangeId
-        ? await repo.memoryChanges.find(db, review.appliedChangeId)
+        ? await repo.memory.findChange(db, review.appliedChangeId)
         : null;
       if (!existing) throw new Error('applied memory review has no change row');
       return existing;
@@ -365,9 +365,9 @@ async function finalizeJournalEntry(
   }
 
   if (entry.operation === 'rollback') {
-    const existing = await repo.memoryChanges.findByReverses(db, entry.operationId);
+    const existing = await repo.memory.findChangeByReverses(db, entry.operationId);
     if (existing) return existing;
-    const change = await repo.memoryChanges.find(db, entry.operationId);
+    const change = await repo.memory.findChange(db, entry.operationId);
     if (!change) fail('NOT_FOUND', MEMORY_VERSION_NOT_FOUND_MESSAGE);
     const target = memoryReviewTargetSchema.safeParse(change.target);
     if (!target.success) fail('INVALID_INPUT', '记忆版本的目标非法，无法恢复');
@@ -396,7 +396,7 @@ async function finalizeJournalEntry(
     );
   }
 
-  const existing = await repo.memoryChanges.find(db, entry.operationId);
+  const existing = await repo.memory.findChange(db, entry.operationId);
   if (existing) return existing;
   const target: AgentMemoryTarget = entry.target;
   const targetFile = entry.files.find((file) => file.name === target.name);
@@ -421,7 +421,7 @@ async function finalizeJournalEntry(
   };
   assertJournalMatchesSnapshot(entry, target, before, 'before');
   assertJournalMatchesSnapshot(entry, target, after, 'after');
-  return repo.memoryChanges.insert(db, {
+  return repo.memory.insertChange(db, {
     id: entry.operationId,
     businessId: entry.businessId,
     agentId: target.agentId,
@@ -432,7 +432,7 @@ async function finalizeJournalEntry(
 }
 
 interface SettledJournal {
-  change: repo.memoryChanges.MemoryChangeRow | null;
+  change: repo.memory.MemoryChangeRow | null;
 }
 
 async function settledJournal(
@@ -440,18 +440,18 @@ async function settledJournal(
   entry: MemoryJournalEntry,
 ): Promise<SettledJournal | null> {
   if (entry.operation === 'manual') {
-    const change = await repo.memoryChanges.find(db, entry.operationId);
+    const change = await repo.memory.findChange(db, entry.operationId);
     return change ? { change } : null;
   }
   if (entry.operation === 'rollback') {
-    const change = await repo.memoryChanges.findByReverses(db, entry.operationId);
+    const change = await repo.memory.findChangeByReverses(db, entry.operationId);
     return change ? { change } : null;
   }
-  const review = await repo.memoryReviews.find(db, entry.operationId);
+  const review = await repo.memory.findReview(db, entry.operationId);
   if (!review || review.decision === 'pending') return null;
   if (review.decision === 'rejected') return { change: null };
   if (!review.appliedChangeId) return null;
-  const change = await repo.memoryChanges.find(db, review.appliedChangeId);
+  const change = await repo.memory.findChange(db, review.appliedChangeId);
   return change ? { change } : null;
 }
 
@@ -462,8 +462,8 @@ async function resolveJournalsForWrite(
   operation: 'review' | 'rollback' | 'manual',
   ownOperationId: string | undefined,
   logger?: MemoryWriteLogger,
-): Promise<repo.memoryChanges.MemoryChangeRow | null> {
-  let resolved: repo.memoryChanges.MemoryChangeRow | null = null;
+): Promise<repo.memory.MemoryChangeRow | null> {
+  let resolved: repo.memory.MemoryChangeRow | null = null;
   for (const entry of await listMemoryJournals(workspacesDir, slug)) {
     const own =
       ownOperationId !== undefined &&
@@ -536,8 +536,8 @@ async function recordManualSameContent(
   input: WriteMemoryTargetInput,
   target: AgentMemoryTarget,
   current: MemoryContentSnapshot,
-): Promise<repo.memoryChanges.MemoryChangeRow | null> {
-  const [latest] = await repo.memoryChanges.listFiltered(db, {
+): Promise<repo.memory.MemoryChangeRow | null> {
+  const [latest] = await repo.memory.listFilteredChanges(db, {
     agentId: target.agentId,
     kind: 'agent_memory',
     name: target.name,
@@ -555,7 +555,7 @@ async function recordManualSameContent(
       ? latestIndexContent === current.content
       : sameSnapshot(latest.after, current));
   if (same) return null;
-  return repo.memoryChanges.insert(db, {
+  return repo.memory.insertChange(db, {
     businessId: input.businessId,
     agentId: target.agentId,
     target,
@@ -603,7 +603,7 @@ async function writeAgentMemoryTarget(
   current: MemoryContentSnapshot,
   changed: string[],
   after: MemoryContentSnapshot,
-): Promise<repo.memoryChanges.MemoryChangeRow> {
+): Promise<repo.memory.MemoryChangeRow> {
   const slug = await requireAgentSlug(db, target.agentId);
   assertCandidateLimits(target, after, changed);
   const operation = input.sourceReviewRunId
@@ -682,7 +682,7 @@ async function writeAgentMemoryTarget(
 export async function writeMemoryTargetLocked(
   db: Database,
   input: WriteMemoryTargetInput,
-): Promise<repo.memoryChanges.MemoryChangeRow | null> {
+): Promise<repo.memory.MemoryChangeRow | null> {
   const target = input.target;
 
   if (target.kind === 'personal') {
@@ -701,7 +701,7 @@ export async function writeMemoryTargetLocked(
       ...(input.logger ? { logger: input.logger } : {}),
     });
     if (saved === null) fail('CONFLICT', PERSONAL_MEMORY_STALE_MESSAGE);
-    const change = await repo.memoryChanges.find(db, saved.changeId);
+    const change = await repo.memory.findChange(db, saved.changeId);
     if (!change) throw new Error('personal memory change disappeared after save');
     return change;
   }
@@ -774,10 +774,10 @@ export async function writeMemoryTargetLocked(
     const before = input.before;
     return db.transaction((tx) => insertChange(tx, { ...input, after }, target.agentId, before));
   }
-  return repo.agentVersions.retryOnVersionConflict(() =>
+  return repo.agents.retryOnVersionConflict(() =>
     db.transaction(async (tx) => {
       await writeProjection(tx, target, after);
-      await repo.agentDefinitions.recordDraftVersionTx(tx, target.agentId, null);
+      await repo.agents.recordDraftVersionTx(tx, target.agentId, null);
       return insertChange(tx, { ...input, after }, target.agentId, current);
     }),
   );
@@ -786,7 +786,7 @@ export async function writeMemoryTargetLocked(
 export async function writeMemoryTarget(
   db: Database,
   input: WriteMemoryTargetInput & { client: SQL },
-): Promise<repo.memoryChanges.MemoryChangeRow | null> {
+): Promise<repo.memory.MemoryChangeRow | null> {
   return withMemoryTargetLock(input.client, input.target, input.businessId, () =>
     writeMemoryTargetLocked(db, input),
   );

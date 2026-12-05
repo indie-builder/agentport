@@ -10,7 +10,7 @@ const MAX_ATTEMPTS = 5;
 const REQUEST_TIMEOUT_MS = 10_000;
 const MAX_BACKOFF_MS = 300_000;
 
-type DeliveryClaim = Awaited<ReturnType<typeof repo.integrations.claimWebhookDeliveries>>[number];
+type DeliveryClaim = Awaited<ReturnType<typeof repo.security.claimWebhookDeliveries>>[number];
 
 interface DeliveryDeps {
   db: Database;
@@ -30,11 +30,11 @@ function retryDelayMs(attempts: number): number {
 
 async function deliverOne(deps: DeliveryDeps, row: DeliveryClaim): Promise<void> {
   if (!row.enabled) {
-    await repo.integrations.failWebhookDelivery(deps.db, row.id, 'endpoint disabled', null);
+    await repo.security.failWebhookDelivery(deps.db, row.id, 'endpoint disabled', null);
     return;
   }
   if (row.url === null) {
-    await repo.integrations.failWebhookDelivery(deps.db, row.id, 'endpoint url missing', null);
+    await repo.security.failWebhookDelivery(deps.db, row.id, 'endpoint url missing', null);
     return;
   }
   try {
@@ -45,7 +45,7 @@ async function deliverOne(deps: DeliveryDeps, row: DeliveryClaim): Promise<void>
     });
   } catch (err) {
     const retryable = isAppError(err) && err.retryable;
-    await repo.integrations.failWebhookDelivery(
+    await repo.security.failWebhookDelivery(
       deps.db,
       row.id,
       retryable ? 'endpoint url resolution failed' : 'endpoint url rejected',
@@ -62,7 +62,7 @@ async function deliverOne(deps: DeliveryDeps, row: DeliveryClaim): Promise<void>
     secret = '';
   }
   if (secret === '') {
-    await repo.integrations.failWebhookDelivery(deps.db, row.id, 'secret unavailable', null);
+    await repo.security.failWebhookDelivery(deps.db, row.id, 'secret unavailable', null);
     return;
   }
   const timestamp = Date.now();
@@ -82,7 +82,7 @@ async function deliverOne(deps: DeliveryDeps, row: DeliveryClaim): Promise<void>
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     if (response.ok) {
-      await repo.integrations.completeWebhookDelivery(deps.db, row.id);
+      await repo.security.completeWebhookDelivery(deps.db, row.id);
       return;
     }
     error = `HTTP ${response.status}`;
@@ -93,7 +93,7 @@ async function deliverOne(deps: DeliveryDeps, row: DeliveryClaim): Promise<void>
     { deliveryId: row.id, eventType: row.eventType, error },
     'webhook delivery failed',
   );
-  await repo.integrations.failWebhookDelivery(
+  await repo.security.failWebhookDelivery(
     deps.db,
     row.id,
     error,
@@ -102,7 +102,7 @@ async function deliverOne(deps: DeliveryDeps, row: DeliveryClaim): Promise<void>
 }
 
 async function deliverBatch(deps: DeliveryDeps): Promise<void> {
-  const rows = await repo.integrations.claimWebhookDeliveries(deps.db, BATCH_SIZE);
+  const rows = await repo.security.claimWebhookDeliveries(deps.db, BATCH_SIZE);
   await Promise.all(
     rows.map((row) =>
       deliverOne(deps, row).catch((err: unknown) => {

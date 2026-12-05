@@ -41,10 +41,10 @@ const queryResponseSchema = z.discriminatedUnion('ok', [
 export function buildDataDomainServer(input: DataDomainServerInput): McpHttpHandler {
   const loadOnline = async (signal: AbortSignal) => {
     signal.throwIfAborted();
-    const domain = await repo.dataDomains.getDataDomain(input.db, input.dataDomainId);
+    const domain = await repo.platform.getDataDomain(input.db, input.dataDomainId);
     signal.throwIfAborted();
     if (!domain?.onlineVersionId) return null;
-    const version = await repo.dataDomains.getDataDomainVersion(input.db, domain.onlineVersionId);
+    const version = await repo.platform.getDataDomainVersion(input.db, domain.onlineVersionId);
     signal.throwIfAborted();
     if (
       !version ||
@@ -99,7 +99,7 @@ export function buildDataDomainServer(input: DataDomainServerInput): McpHttpHand
     actorBusinessId: string | null;
   }) => {
     await auditQuery(entry.sql, entry.versionId, entry.rowCount, entry.succeeded, entry.durationMs);
-    const written = await repo.dataDomains
+    const written = await repo.platform
       .writeDataDomainQueryLog(input.db, {
         dataDomainId: input.dataDomainId,
         versionId: entry.versionId,
@@ -184,13 +184,10 @@ export function buildDataDomainServer(input: DataDomainServerInput): McpHttpHand
         const actorBusinessId = await repo.runs
           .getRunInitiator(input.db, input.runId)
           .catch(() => null);
-        const domainForApproval = await repo.dataDomains.getDataDomain(
-          input.db,
-          input.dataDomainId,
-        );
+        const domainForApproval = await repo.platform.getDataDomain(input.db, input.dataDomainId);
         if (domainForApproval?.queryApprovalMode === 'all') {
           const sqlHash = new Bun.CryptoHasher('sha256').update(args.sql.trim()).digest('hex');
-          const latest = await repo.dataDomains.getLatestDataDomainQueryApproval(input.db, {
+          const latest = await repo.platform.getLatestDataDomainQueryApproval(input.db, {
             dataDomainId: input.dataDomainId,
             runId: input.runId,
             sqlHash,
@@ -213,7 +210,7 @@ export function buildDataDomainServer(input: DataDomainServerInput): McpHttpHand
                 `查询已被审批拒绝${latest.decisionNote ? `：${latest.decisionNote}` : ''}`,
               );
             } else {
-              const created = await repo.dataDomains.requestDataDomainQueryApproval(input.db, {
+              const created = await repo.platform.requestDataDomainQueryApproval(input.db, {
                 dataDomainId: input.dataDomainId,
                 serverId: input.serverId,
                 runId: input.runId,
@@ -271,7 +268,7 @@ export function buildDataDomainServer(input: DataDomainServerInput): McpHttpHand
               }
               signal.throwIfAborted();
               const properties = actorBusinessId
-                ? ((await repo.dataDomains.resolveDataDomainSessionProperties(
+                ? ((await repo.platform.resolveDataDomainSessionProperties(
                     input.db,
                     input.dataDomainId,
                     actorBusinessId,

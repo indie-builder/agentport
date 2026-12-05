@@ -1,363 +1,274 @@
 import { fail } from '@agentport/core';
-import type {
-  ContentPolicyAction,
-  ContentPolicyCreate,
-  ContentPolicyUpdate,
-  PolicyApprovalStatus,
-  PolicySourceKind,
-  ViolationCaseStatus,
-  ViolationCaseUpdate,
+import {
+  type ContentPolicyAction,
+  type ContentPolicyCreate,
+  type ContentPolicyUpdate,
+  type IntegrationScope,
+  type PolicyApprovalStatus,
+  type PolicySourceKind,
+  runWebhookSourceId,
+  type ToolApprovalMethod,
+  type ToolApprovalPolicyCreate,
+  type ToolApprovalPolicyUpdate,
+  type ViolationCaseStatus,
+  type ViolationCaseUpdate,
+  type WebhookEventType,
 } from '@agentport/shared';
-import { and, count, desc, eq, gt, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lte, or, sql } from 'drizzle-orm';
 import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
+import * as S from '../schema.js';
+import { lockAdminMutation } from './access.js';
+import * as C from './crud.js';
 import {
-  agentRuns,
-  contentPolicies,
-  conversations,
-  policyApprovals,
-  policyEvents,
-  violationCases,
-} from '../schema.js';
-import { listAlertRecipientBusinessIds } from './governance/reporting.js';
-import { lockPolicyApproval } from './locks.js';
-import { createNotification } from './notifications.js';
-import { keysetPage } from './pagination.js';
+  createNotification,
+  keysetPage,
+  listAlertRecipientBusinessIds,
+  lockPolicyApproval,
+} from './crud.js';
 
-export type ContentPolicyRow = typeof contentPolicies.$inferSelect;
-export type PolicyEventRow = typeof policyEvents.$inferSelect;
-export type PolicyApprovalRow = typeof policyApprovals.$inferSelect;
-export type ViolationCaseRow = typeof violationCases.$inferSelect;
+const {
+  agentRuns: ar,
+  agents: ag,
+  apiTokens: tok,
+  authUsers: usr,
+  contentPolicies: cp,
+  conversations: cv,
+  policyApprovals: pa,
+  policyEvents: pe,
+  toolApprovalPolicies: tap,
+  violationCases: vc,
+  webhookDeliveries: wd,
+  webhookEndpoints: we,
+} = S;
 
-export type PolicyEventInput = Omit<typeof policyEvents.$inferInsert, 'id' | 'createdAt'>;
-export type PolicyApprovalInput = Omit<
-  typeof policyApprovals.$inferInsert,
-  'id' | 'status' | 'requestedAt' | 'decidedBy' | 'decidedAt' | 'note' | 'consumedAt'
->;
-export type ViolationCaseInput = Omit<
-  typeof violationCases.$inferInsert,
-  'id' | 'status' | 'createdAt' | 'updatedAt'
->;
+export type ContentPolicyRow = typeof cp.$inferSelect;
+export type PolicyEventRow = typeof pe.$inferSelect;
+export type PolicyApprovalRow = typeof pa.$inferSelect;
+export type ViolationCaseRow = typeof vc.$inferSelect;
+export type ToolApprovalPolicyRow = typeof tap.$inferSelect;
+export const POLICY_APPROVAL_STALE_MESSAGE = '审批已失效，请重新发起';
 
-export async function listContentPolicies(db: DbHandle) {
-  return db.select().from(contentPolicies).orderBy(contentPolicies.priority, contentPolicies.id);
-}
+export const listContentPolicies = (db: DbHandle) =>
+  C.listRows(db, cp, { orderBy: [cp.priority, cp.id] });
 
-function validatePolicyFields({
-  direction,
-  action,
-  matchType,
-  pattern,
-}: Pick<ContentPolicyCreate, 'direction' | 'action' | 'matchType' | 'pattern'>) {
-  if (direction === 'outbound' && action === 'require_approval') {
+function validatePolicy(
+  p: Pick<ContentPolicyCreate, 'direction' | 'action' | 'matchType' | 'pattern'>,
+) {
+  if (p.direction === 'outbound' && p.action === 'require_approval')
     fail('INVALID_INPUT', '出站策略只支持拦截或脱敏', { path: '/body/action' });
-  }
-  if (matchType !== 'regex') return;
+  if (p.matchType !== 'regex') return;
   try {
-    new RegExp(pattern);
+    new RegExp(p.pattern);
   } catch {
     fail('INVALID_INPUT', '正则表达式无效', { path: '/body/pattern' });
   }
 }
 
-export async function createContentPolicy(
-  db: Database,
-  input: ContentPolicyCreate,
-  createdBy: string,
-) {
-  validatePolicyFields(input);
-  const [row] = await db
-    .insert(contentPolicies)
-    .values({ id: newId('contentPolicy'), ...input, createdBy })
-    .returning();
-  if (!row) throw new Error('content policy insert returned no row');
-  return row;
+export function createContentPolicy(db: Database, input: ContentPolicyCreate, createdBy: string) {
+  validatePolicy(input);
+  return C.insertOne(db, cp, { id: newId('contentPolicy'), ...input, createdBy });
 }
 
-export async function updateContentPolicy(db: Database, id: string, patch: ContentPolicyUpdate) {
-  return db.transaction(async (tx) => {
-    const [current] = await tx
-      .select({
-        direction: contentPolicies.direction,
-        action: contentPolicies.action,
-        matchType: contentPolicies.matchType,
-        pattern: contentPolicies.pattern,
-      })
-      .from(contentPolicies)
-      .where(eq(contentPolicies.id, id))
-      .for('update');
-    if (current === undefined) return null;
-    validatePolicyFields({
-      direction: patch.direction ?? current.direction,
-      action: patch.action ?? current.action,
-      matchType: patch.matchType ?? current.matchType,
-      pattern: patch.pattern ?? current.pattern,
+export const updateContentPolicy = (db: Database, id: string, patch: ContentPolicyUpdate) =>
+  db.transaction(async (tx) => {
+    const cur = await C.forUpd(tx, cp, eq(cp.id, id));
+    if (!cur) return null;
+    validatePolicy({
+      direction: patch.direction ?? cur.direction,
+      action: patch.action ?? cur.action,
+      matchType: patch.matchType ?? cur.matchType,
+      pattern: patch.pattern ?? cur.pattern,
     });
-    const [row] = await tx
-      .update(contentPolicies)
-      .set({ ...patch, version: sql`${contentPolicies.version} + 1`, updatedAt: new Date() })
-      .where(eq(contentPolicies.id, id))
-      .returning();
-    return row ?? null;
+    return C.updateById(tx, cp, id, {
+      ...patch,
+      version: sql`${cp.version} + 1`,
+      updatedAt: new Date(),
+    });
   });
-}
 
-export async function deleteContentPolicy(db: Database, id: string) {
-  const rows = await db
-    .delete(contentPolicies)
-    .where(eq(contentPolicies.id, id))
-    .returning({ id: contentPolicies.id });
-  return rows.length > 0;
-}
+export const deleteContentPolicy = (db: Database, id: string) => C.deleteById(db, cp, id);
 
-export async function listEnabledContentPolicies(db: DbHandle, agentId: string | null) {
-  return db
-    .select()
-    .from(contentPolicies)
-    .where(
-      and(
-        eq(contentPolicies.enabled, true),
-        agentId === null
-          ? isNull(contentPolicies.agentId)
-          : or(isNull(contentPolicies.agentId), eq(contentPolicies.agentId, agentId)),
-      ),
-    )
-    .orderBy(desc(contentPolicies.direction), contentPolicies.priority, contentPolicies.id);
-}
+export const listEnabledContentPolicies = (db: DbHandle, agentId: string | null) =>
+  C.listRows(db, cp, {
+    where: [eq(cp.enabled, true), C.nullOrEq(cp.agentId, agentId)],
+    orderBy: [desc(cp.direction), cp.priority, cp.id],
+  });
 
-export async function createPolicyEvent(db: DbHandle, input: PolicyEventInput) {
-  const [row] = await db
-    .insert(policyEvents)
-    .values({ id: newId('policyEvent'), ...input })
-    .returning();
-  if (!row) throw new Error('policy event insert returned no row');
-  return row;
-}
+export const createPolicyEvent = (
+  db: DbHandle,
+  input: Omit<typeof pe.$inferInsert, 'id' | 'createdAt'>,
+) => C.insertOne(db, pe, { id: newId('policyEvent'), ...input });
 
-export async function linkPolicyEventToRun(db: DbHandle, id: string, runId: string) {
-  await db.update(policyEvents).set({ runId }).where(eq(policyEvents.id, id));
-}
+export const linkPolicyEventToRun = async (db: DbHandle, id: string, runId: string) => {
+  await db.update(pe).set({ runId }).where(eq(pe.id, id));
+};
 
-export async function listPolicyEvents(
+export const listPolicyEvents = (
   db: Database,
-  input: {
+  i: {
     limit: number;
     cursor?: string;
     sourceKind?: PolicySourceKind;
     action?: ContentPolicyAction;
   },
-) {
-  const filters = [
-    ...(input.sourceKind === undefined ? [] : [eq(policyEvents.sourceKind, input.sourceKind)]),
-    ...(input.action === undefined ? [] : [eq(policyEvents.action, input.action)]),
-  ];
-  return keysetPage(db, {
-    table: policyEvents,
-    cursor: input.cursor,
-    limit: input.limit,
-    where: filters,
-    load: ({ where, limit }) =>
-      db
-        .select()
-        .from(policyEvents)
-        .where(where)
-        .orderBy(desc(policyEvents.createdAt), desc(policyEvents.id))
-        .limit(limit),
+) =>
+  C.listKeyset(db, pe, {
+    cursor: i.cursor,
+    limit: i.limit,
+    where: [C.optEq(pe.sourceKind, i.sourceKind), C.optEq(pe.action, i.action)],
   });
-}
+
+const approvalStatusWhere = (s: PolicyApprovalStatus) =>
+  s === 'expired'
+    ? or(eq(pa.status, 'expired'), and(eq(pa.status, 'pending'), lte(pa.expiresAt, sql`now()`)))
+    : and(eq(pa.status, s), s === 'pending' ? gt(pa.expiresAt, sql`now()`) : undefined);
 
 export async function listPolicyApprovals(
   db: Database,
-  input: { status: PolicyApprovalStatus; limit: number; cursor?: string },
+  i: { status: PolicyApprovalStatus; limit: number; cursor?: string },
 ) {
-  const filters = [approvalStatusFilter(input.status)];
-  const page = await keysetPage(db, {
-    table: policyApprovals,
-    cursor: input.cursor,
-    limit: input.limit,
-    column: policyApprovals.requestedAt,
-    where: filters,
-    load: ({ where, limit }) =>
-      db
-        .select()
-        .from(policyApprovals)
-        .where(where)
-        .orderBy(desc(policyApprovals.requestedAt), desc(policyApprovals.id))
-        .limit(limit),
+  const page = await C.listKeyset(db, pa, {
+    cursor: i.cursor,
+    limit: i.limit,
+    column: pa.requestedAt,
+    where: [approvalStatusWhere(i.status)],
   });
-  if (page === null || input.status !== 'expired') return page;
-  return {
-    items: page.items.map((row) => ({ ...row, status: 'expired' as const })),
-    nextCursor: page.nextCursor,
-  };
+  return page && i.status === 'expired'
+    ? {
+        items: page.items.map((r) => ({ ...r, status: 'expired' as const })),
+        nextCursor: page.nextCursor,
+      }
+    : page;
 }
 
-export async function getPolicyApproval(db: DbHandle, id: string) {
-  const [row] = await db.select().from(policyApprovals).where(eq(policyApprovals.id, id)).limit(1);
-  return row ?? null;
-}
+export const getPolicyApproval = (db: DbHandle, id: string) => C.getById(db, pa, id);
 
 export async function linkPolicyApprovalToRun(tx: Transaction, approvalId: string, runId: string) {
   const [run] = await tx
-    .select({ conversationId: agentRuns.conversationId })
-    .from(agentRuns)
-    .where(eq(agentRuns.id, runId));
-  const previous = run && (await getApprovedPolicyApprovalForConversation(tx, run.conversationId));
-  const [approval] = await tx
-    .update(policyApprovals)
+    .select({ conversationId: ar.conversationId })
+    .from(ar)
+    .where(eq(ar.id, runId));
+  const prev = run && (await getApprovedPolicyApprovalForConversation(tx, run.conversationId));
+  const [appr] = await tx
+    .update(pa)
     .set({ runId })
-    .where(eq(policyApprovals.id, approvalId))
-    .returning({ destination: policyApprovals.destination });
-  if (!run || !approval?.destination) return;
-
-  if (previous?.destination != null && previous.destination !== approval.destination) {
+    .where(eq(pa.id, approvalId))
+    .returning({ destination: pa.destination });
+  if (!run || !appr?.destination) return;
+  if (prev?.destination != null && prev.destination !== appr.destination)
     fail('CONTENT_APPROVAL_REQUIRED', '审批目标与当前会话不一致，请重新发起');
-  }
-  const [locked] = await tx
-    .update(conversations)
-    .set({ providerDestination: approval.destination })
-    .where(
-      and(
-        eq(conversations.id, run.conversationId),
-        or(
-          isNull(conversations.providerDestination),
-          eq(conversations.providerDestination, approval.destination),
-        ),
-      ),
-    )
-    .returning({ id: conversations.id });
-  if (locked === undefined)
-    fail('CONTENT_APPROVAL_REQUIRED', '审批目标与当前会话不一致，请重新发起');
+  const ok = await C.updateExists(
+    tx,
+    cv,
+    { providerDestination: appr.destination },
+    eq(cv.id, run.conversationId),
+    or(isNull(cv.providerDestination), eq(cv.providerDestination, appr.destination)),
+  );
+  if (!ok) fail('CONTENT_APPROVAL_REQUIRED', '审批目标与当前会话不一致，请重新发起');
 }
 
-export async function getApprovedPolicyApprovalForRun(db: DbHandle, runId: string) {
-  const [row] = await db
-    .select()
-    .from(policyApprovals)
-    .where(
-      and(
-        eq(policyApprovals.runId, runId),
-        eq(policyApprovals.status, 'approved'),
-        isNotNull(policyApprovals.consumedAt),
-      ),
-    )
-    .orderBy(desc(policyApprovals.consumedAt), desc(policyApprovals.id))
-    .limit(1);
-  return row ?? null;
-}
+export const getApprovedPolicyApprovalForRun = async (db: DbHandle, runId: string) =>
+  C.first(
+    await C.listRows(db, pa, {
+      where: [eq(pa.runId, runId), eq(pa.status, 'approved'), isNotNull(pa.consumedAt)],
+      orderBy: [desc(pa.consumedAt), desc(pa.id)],
+      limit: 1,
+    }),
+  );
 
 export async function getApprovedPolicyApprovalForConversation(
   db: DbHandle,
   conversationId: string,
 ) {
-  const [conversation] = await db
-    .select({ destination: conversations.providerDestination })
-    .from(conversations)
-    .where(eq(conversations.id, conversationId))
+  const [c] = await db
+    .select({ destination: cv.providerDestination })
+    .from(cv)
+    .where(eq(cv.id, conversationId))
     .limit(1);
-  if (conversation?.destination != null) return conversation;
-
-  const [row] = await db
-    .select({ destination: policyApprovals.destination })
-    .from(policyApprovals)
-    .innerJoin(agentRuns, eq(agentRuns.id, policyApprovals.runId))
-    .where(
-      and(
-        eq(agentRuns.conversationId, conversationId),
-        eq(policyApprovals.status, 'approved'),
-        isNotNull(policyApprovals.consumedAt),
-      ),
-    )
-    .orderBy(desc(policyApprovals.consumedAt), desc(policyApprovals.id))
-    .limit(1);
-  return row ?? null;
+  if (c?.destination != null) return c;
+  return C.first(
+    await db
+      .select({ destination: pa.destination })
+      .from(pa)
+      .innerJoin(ar, eq(ar.id, pa.runId))
+      .where(
+        and(
+          eq(ar.conversationId, conversationId),
+          eq(pa.status, 'approved'),
+          isNotNull(pa.consumedAt),
+        ),
+      )
+      .orderBy(desc(pa.consumedAt), desc(pa.id))
+      .limit(1),
+  );
 }
 
 export async function findOrCreatePolicyApproval(
   tx: Transaction,
-  input: PolicyApprovalInput & { policyId: string; destination: string },
+  i: Omit<
+    typeof pa.$inferInsert,
+    'id' | 'status' | 'requestedAt' | 'decidedBy' | 'decidedAt' | 'note' | 'consumedAt'
+  > & {
+    policyId: string;
+    destination: string;
+  },
 ) {
-  await lockPolicyApproval(tx, input.requestedBy, input.payloadHash, input.destination);
-  const [row] = await tx
-    .select()
-    .from(policyApprovals)
-    .where(
-      and(
-        or(eq(policyApprovals.status, 'approved'), eq(policyApprovals.status, 'pending')),
-        isNull(policyApprovals.consumedAt),
-        gt(policyApprovals.expiresAt, new Date()),
-        eq(policyApprovals.requestedBy, input.requestedBy),
-        eq(policyApprovals.payloadHash, input.payloadHash),
-        eq(policyApprovals.destination, input.destination),
-        eq(policyApprovals.policyId, input.policyId),
-        eq(policyApprovals.policyVersion, input.policyVersion),
-      ),
-    )
-    .orderBy(sql`${policyApprovals.decidedAt} desc nulls last`, desc(policyApprovals.requestedAt))
-    .limit(1);
-  if (row !== undefined) return { approval: row, created: false };
-  const [approval] = await tx
-    .insert(policyApprovals)
-    .values({ id: newId('policyApproval'), ...input })
-    .returning();
-  if (!approval) throw new Error('policy approval insert returned no row');
-  return { approval, created: true };
+  await lockPolicyApproval(tx, i.requestedBy, i.payloadHash, i.destination);
+  const [row] = await C.listRows(tx, pa, {
+    where: [
+      or(eq(pa.status, 'approved'), eq(pa.status, 'pending')),
+      isNull(pa.consumedAt),
+      gt(pa.expiresAt, new Date()),
+      eq(pa.requestedBy, i.requestedBy),
+      eq(pa.payloadHash, i.payloadHash),
+      eq(pa.destination, i.destination),
+      eq(pa.policyId, i.policyId),
+      eq(pa.policyVersion, i.policyVersion),
+    ],
+    orderBy: [sql`${pa.decidedAt} desc nulls last`, desc(pa.requestedAt)],
+    limit: 1,
+  });
+  return row
+    ? { approval: row, created: false }
+    : { approval: await C.insertOne(tx, pa, { id: newId('policyApproval'), ...i }), created: true };
 }
 
-export const POLICY_APPROVAL_STALE_MESSAGE = '审批已失效，请重新发起';
+export const consumePolicyApproval = (db: DbHandle, id: string, dest?: string) =>
+  C.updateById(
+    db,
+    pa,
+    id,
+    { consumedAt: new Date() },
+    eq(pa.status, 'approved'),
+    isNull(pa.consumedAt),
+    gt(pa.expiresAt, new Date()),
+    C.optEq(pa.destination, dest),
+  );
 
-export async function consumePolicyApproval(
+export const decidePolicyApproval = (
   db: DbHandle,
-  id: string,
-  expectedDestination?: string,
-) {
-  const [row] = await db
-    .update(policyApprovals)
-    .set({ consumedAt: new Date() })
-    .where(
-      and(
-        eq(policyApprovals.id, id),
-        eq(policyApprovals.status, 'approved'),
-        isNull(policyApprovals.consumedAt),
-        gt(policyApprovals.expiresAt, new Date()),
-        expectedDestination === undefined
-          ? undefined
-          : eq(policyApprovals.destination, expectedDestination),
-      ),
-    )
-    .returning();
-  return row ?? null;
-}
-
-export async function decidePolicyApproval(
-  db: DbHandle,
-  input: { id: string; decision: 'approve' | 'reject'; decidedBy: string; note?: string },
-) {
-  const [row] = await db
-    .update(policyApprovals)
-    .set({
-      status: input.decision === 'approve' ? 'approved' : 'rejected',
-      decidedBy: input.decidedBy,
+  i: { id: string; decision: 'approve' | 'reject'; decidedBy: string; note?: string },
+) =>
+  C.updateById(
+    db,
+    pa,
+    i.id,
+    {
+      status: i.decision === 'approve' ? 'approved' : 'rejected',
+      decidedBy: i.decidedBy,
       decidedAt: new Date(),
-      note: input.note ?? null,
-    })
-    .where(
-      and(
-        eq(policyApprovals.id, input.id),
-        eq(policyApprovals.status, 'pending'),
-        gt(policyApprovals.expiresAt, new Date()),
-      ),
-    )
-    .returning();
-  return row ?? null;
-}
+      note: i.note ?? null,
+    },
+    eq(pa.status, 'pending'),
+    gt(pa.expiresAt, new Date()),
+  );
 
-export async function createViolationCase(db: DbHandle, input: ViolationCaseInput) {
-  const [row] = await db
-    .insert(violationCases)
-    .values({ id: newId('violationCase'), ...input })
-    .returning();
-  if (!row) throw new Error('violation case insert returned no row');
+export async function createViolationCase(
+  db: DbHandle,
+  input: Omit<typeof vc.$inferInsert, 'id' | 'status' | 'createdAt' | 'updatedAt'>,
+) {
+  const row = await C.insertOne(db, vc, { id: newId('violationCase'), ...input });
   const recipients = await listAlertRecipientBusinessIds(db);
   await Promise.all(
     recipients.map((businessId) =>
@@ -374,73 +285,381 @@ export async function createViolationCase(db: DbHandle, input: ViolationCaseInpu
   return row;
 }
 
-export async function listViolationCases(
+export const listViolationCases = (
   db: Database,
-  input: { status?: ViolationCaseStatus; limit: number; cursor?: string },
+  i: { status?: ViolationCaseStatus; limit: number; cursor?: string },
+) =>
+  C.listKeyset(db, vc, { cursor: i.cursor, limit: i.limit, where: [C.optEq(vc.status, i.status)] });
+
+export const countViolationCasesByStatus = (db: DbHandle, s: ViolationCaseStatus) =>
+  C.countWhere(db, vc, eq(vc.status, s));
+export const countPolicyApprovalsByStatus = (db: DbHandle, s: PolicyApprovalStatus) =>
+  C.countWhere(db, pa, approvalStatusWhere(s));
+export const updateViolationCase = (db: Database, id: string, patch: ViolationCaseUpdate) =>
+  C.updateById(db, vc, id, C.patchFields(patch, { updatedAt: new Date() }));
+
+// ── Tool approval policies ────────────────────────────────────────────────────
+
+export const listToolApprovalPolicies = (db: Database) =>
+  C.listRows(db, tap, { orderBy: [asc(tap.createdAt), asc(tap.id)] });
+
+export const listEnabledToolPoliciesForTool = (
+  db: DbHandle,
+  i: {
+    serverId: string;
+    agentId: string | null;
+    toolId: string;
+    method: ToolApprovalMethod;
+    pathTemplate: string;
+  },
+) =>
+  C.listRows(db, tap, {
+    where: [
+      eq(tap.enabled, true),
+      C.nullOrEq(tap.serverId, i.serverId),
+      C.nullOrEq(tap.agentId, i.agentId),
+      C.nullOrEq(tap.toolId, i.toolId),
+      C.nullOrEq(tap.httpMethod, i.method),
+      C.nullOrEq(tap.pathTemplate, i.pathTemplate),
+    ],
+    orderBy: [asc(tap.id)],
+  });
+
+export const listEnabledToolPoliciesForServer = (
+  db: DbHandle,
+  i: { serverId: string; agentId: string | null },
+) =>
+  C.listRows(db, tap, {
+    where: [
+      eq(tap.enabled, true),
+      C.nullOrEq(tap.serverId, i.serverId),
+      C.nullOrEq(tap.agentId, i.agentId),
+      isNull(tap.toolId),
+      isNull(tap.httpMethod),
+      isNull(tap.pathTemplate),
+    ],
+    orderBy: [asc(tap.id)],
+  });
+
+export const createToolApprovalPolicy = (
+  db: Database,
+  input: ToolApprovalPolicyCreate,
+  actor: string,
+) =>
+  C.insertOne(db, tap, {
+    id: newId('toolApprovalPolicy'),
+    ...input,
+    createdBy: actor,
+    updatedBy: actor,
+  });
+
+export const updateToolApprovalPolicy = (
+  db: Database,
+  id: string,
+  patch: ToolApprovalPolicyUpdate,
+  actor: string,
+  validate?: (cur: ToolApprovalPolicyRow) => Promise<void>,
+) =>
+  db.transaction(async (tx) => {
+    const previous = await C.forUpd(tx, tap, eq(tap.id, id));
+    if (!previous) return null;
+    await validate?.(previous);
+    const updated = await C.updateById(tx, tap, id, {
+      ...patch,
+      updatedBy: actor,
+      version: sql`${tap.version} + 1`,
+      updatedAt: new Date(),
+    });
+    return updated && { previous, updated };
+  });
+
+export const deleteToolApprovalPolicy = (db: Database, id: string) =>
+  C.deleteOne(db, tap, eq(tap.id, id));
+export const toolApprovalPolicies = {
+  create: createToolApprovalPolicy,
+  delete: deleteToolApprovalPolicy,
+};
+
+// ── API tokens & Webhooks ─────────────────────────────────────────────────────
+
+async function lockActiveOwner(
+  tx: Transaction,
+  o: { authUserId: string; ownerBusinessId: string },
 ) {
-  const filters = input.status === undefined ? [] : [eq(violationCases.status, input.status)];
-  return keysetPage(db, {
-    table: violationCases,
-    cursor: input.cursor,
-    limit: input.limit,
-    where: filters,
+  await lockAdminMutation(tx);
+  if (
+    !(await C.existsWhere(
+      tx,
+      usr,
+      eq(usr.id, o.authUserId),
+      eq(usr.businessId, o.ownerBusinessId),
+      eq(usr.disabled, false),
+    ))
+  )
+    fail('UNAUTHORIZED', '账户已删除或停用');
+}
+
+const tokCols = C.pickCols(
+  tok,
+  'id',
+  'name',
+  'tokenPrefix',
+  'scopes',
+  'expiresAt',
+  'revokedAt',
+  'lastUsedAt',
+  'createdAt',
+);
+const weCols = {
+  ...C.pickCols(
+    we,
+    'id',
+    'name',
+    'direction',
+    'agentId',
+    'url',
+    'events',
+    'enabled',
+    'createdAt',
+    'updatedAt',
+  ),
+  agentName: ag.name,
+};
+
+export const listApiTokens = (
+  db: DbHandle,
+  i: { businessId: string; cursor?: string; limit: number },
+) =>
+  keysetPage(db, {
+    table: tok,
+    cursor: i.cursor,
+    limit: i.limit,
+    where: [eq(tok.ownerBusinessId, i.businessId)],
     load: ({ where, limit }) =>
       db
-        .select()
-        .from(violationCases)
+        .select(tokCols)
+        .from(tok)
         .where(where)
-        .orderBy(desc(violationCases.createdAt), desc(violationCases.id))
+        .orderBy(desc(tok.createdAt), desc(tok.id))
         .limit(limit),
   });
-}
 
-export async function countViolationCasesByStatus(
-  db: DbHandle,
-  status: ViolationCaseStatus,
-): Promise<number> {
-  const [row] = await db
-    .select({ total: count() })
-    .from(violationCases)
-    .where(eq(violationCases.status, status));
-  return row?.total ?? 0;
-}
-
-function approvalStatusFilter(status: PolicyApprovalStatus) {
-  if (status === 'expired') {
-    return or(
-      eq(policyApprovals.status, 'expired'),
-      and(eq(policyApprovals.status, 'pending'), lte(policyApprovals.expiresAt, sql`now()`)),
+export const createApiToken = (
+  db: Database,
+  i: {
+    authUserId: string;
+    ownerBusinessId: string;
+    name: string;
+    tokenHash: string;
+    tokenPrefix: string;
+    scopes: IntegrationScope[];
+    expiresAt?: Date | null;
+  },
+) =>
+  db.transaction(async (tx) => {
+    const { authUserId, ...v } = i;
+    await lockActiveOwner(tx, { authUserId, ownerBusinessId: v.ownerBusinessId });
+    return C.mustFirst(
+      await tx
+        .insert(tok)
+        .values({ id: newId('apiToken'), ...v, expiresAt: v.expiresAt ?? null })
+        .returning(tokCols),
     );
-  }
-  return and(
-    eq(policyApprovals.status, status),
-    status === 'pending' ? gt(policyApprovals.expiresAt, sql`now()`) : undefined,
+  });
+
+export const revokeApiToken = (db: Database, businessId: string, id: string) =>
+  C.updateExists(
+    db,
+    tok,
+    { revokedAt: new Date(), updatedAt: new Date() },
+    eq(tok.id, id),
+    eq(tok.ownerBusinessId, businessId),
+    isNull(tok.revokedAt),
   );
-}
 
-export async function countPolicyApprovalsByStatus(
+export const getApiTokenByHash = async (db: DbHandle, hash: string) =>
+  C.first(
+    await db
+      .select(C.pickCols(tok, 'id', 'ownerBusinessId', 'scopes', 'expiresAt', 'revokedAt'))
+      .from(tok)
+      .where(eq(tok.tokenHash, hash))
+      .limit(1),
+  );
+
+export const touchApiToken = async (db: Database, id: string) => {
+  await db.update(tok).set({ lastUsedAt: new Date() }).where(eq(tok.id, id));
+};
+
+export const listWebhookEndpoints = (
   db: DbHandle,
-  status: PolicyApprovalStatus,
-): Promise<number> {
-  const [row] = await db
-    .select({ total: count() })
-    .from(policyApprovals)
-    .where(approvalStatusFilter(status));
-  return row?.total ?? 0;
+  i: { businessId: string; cursor?: string; limit: number },
+) =>
+  keysetPage(db, {
+    table: we,
+    cursor: i.cursor,
+    limit: i.limit,
+    where: [eq(we.ownerBusinessId, i.businessId)],
+    load: ({ where, limit }) =>
+      db
+        .select(weCols)
+        .from(we)
+        .leftJoin(ag, eq(ag.id, we.agentId))
+        .where(where)
+        .orderBy(desc(we.createdAt), desc(we.id))
+        .limit(limit),
+  });
+
+export const createWebhookEndpoint = (
+  db: Database,
+  i: {
+    authUserId: string;
+    ownerBusinessId: string;
+    name: string;
+    direction: 'inbound' | 'outbound';
+    agentId?: string | null;
+    url?: string | null;
+    events?: WebhookEventType[];
+    secretEncrypted: string;
+  },
+) =>
+  db.transaction(async (tx) => {
+    await lockActiveOwner(tx, i);
+    const ins = C.mustFirst(
+      await tx
+        .insert(we)
+        .values({
+          id: newId('webhookEndpoint'),
+          name: i.name,
+          direction: i.direction,
+          agentId: i.agentId ?? null,
+          url: i.url ?? null,
+          events: i.events ?? [],
+          secretEncrypted: i.secretEncrypted,
+          ownerBusinessId: i.ownerBusinessId,
+        })
+        .returning({ id: we.id }),
+    );
+    return C.mustFirst(
+      await tx
+        .select(weCols)
+        .from(we)
+        .leftJoin(ag, eq(ag.id, we.agentId))
+        .where(eq(we.id, ins.id))
+        .limit(1),
+    );
+  });
+
+export const deleteWebhookEndpoint = (db: Database, businessId: string, id: string) =>
+  C.deleteWhere(db, we, eq(we.id, id), eq(we.ownerBusinessId, businessId));
+
+export async function getInboundWebhookEndpoint(db: DbHandle, id: string) {
+  const r = await C.getOne(db, we, eq(we.id, id), eq(we.direction, 'inbound'));
+  return r && r.agentId !== null ? { ...r, agentId: r.agentId } : null;
 }
 
-export async function updateViolationCase(db: Database, id: string, patch: ViolationCaseUpdate) {
-  const [row] = await db
-    .update(violationCases)
-    .set({
-      ...(patch.status === undefined ? {} : { status: patch.status }),
-      ...(patch.assigneeBusinessId === undefined
-        ? {}
-        : { assigneeBusinessId: patch.assigneeBusinessId }),
-      ...(patch.resolution === undefined ? {} : { resolution: patch.resolution }),
-      updatedAt: new Date(),
-    })
-    .where(eq(violationCases.id, id))
-    .returning();
-  return row ?? null;
-}
+export const enqueueWebhookEvent = (
+  db: DbHandle,
+  i: { eventType: WebhookEventType; sourceId: string; ownerBusinessId: string; payload: string },
+) =>
+  db.transaction(async (tx) => {
+    const eps = await tx
+      .select({ id: we.id })
+      .from(we)
+      .where(
+        and(
+          eq(we.enabled, true),
+          eq(we.direction, 'outbound'),
+          eq(we.ownerBusinessId, i.ownerBusinessId),
+          sql`${we.events} @> array[${i.eventType}]::text[]`,
+        ),
+      )
+      .for('key share');
+    if (eps.length === 0) return [];
+    const rows = await tx
+      .insert(wd)
+      .values(
+        eps.map((e) => ({
+          id: newId('webhookDelivery'),
+          endpointId: e.id,
+          eventType: i.eventType,
+          sourceId: i.sourceId,
+          payload: i.payload,
+        })),
+      )
+      .onConflictDoNothing()
+      .returning({ id: wd.id });
+    return rows.map((r) => r.id);
+  });
+
+export const cancelPendingRunFailedWebhooks = async (db: DbHandle, runId: string) => {
+  await db
+    .delete(wd)
+    .where(
+      and(
+        inArray(wd.status, ['pending']),
+        eq(wd.eventType, 'run.failed'),
+        eq(wd.sourceId, runWebhookSourceId(runId, 'failed')),
+      ),
+    );
+};
+
+export const claimWebhookDeliveries = (db: Database, limit: number) =>
+  db.transaction(async (tx) => {
+    const rows = await tx
+      .select({
+        ...C.pickCols(wd, 'id', 'endpointId', 'eventType', 'sourceId', 'payload', 'attempts'),
+        endpointName: we.name,
+        url: we.url,
+        secretEncrypted: we.secretEncrypted,
+        enabled: we.enabled,
+      })
+      .from(wd)
+      .innerJoin(we, eq(we.id, wd.endpointId))
+      .where(
+        or(
+          and(eq(wd.status, 'pending'), sql`${wd.nextAttemptAt} <= now()`),
+          and(eq(wd.status, 'delivering'), sql`${wd.updatedAt} < now() - interval '2 minutes'`),
+        ),
+      )
+      .orderBy(asc(wd.nextAttemptAt), asc(wd.id))
+      .limit(limit)
+      .for('update', { of: wd, skipLocked: true });
+    if (rows.length === 0) return [];
+    const claimed = await tx
+      .update(wd)
+      .set({ status: 'delivering', attempts: sql`${wd.attempts} + 1`, updatedAt: new Date() })
+      .where(
+        inArray(
+          wd.id,
+          rows.map((r) => r.id),
+        ),
+      )
+      .returning({ id: wd.id, attempts: wd.attempts });
+    const byId = new Map(claimed.map((r) => [r.id, r.attempts]));
+    return rows.map((r) => ({ ...r, attempts: byId.get(r.id) ?? r.attempts + 1 }));
+  });
+
+export const completeWebhookDelivery = (db: Database, id: string) =>
+  C.updateExists(
+    db,
+    wd,
+    { status: 'succeeded', deliveredAt: new Date(), lastError: null, updatedAt: new Date() },
+    eq(wd.id, id),
+    eq(wd.status, 'delivering'),
+  );
+
+export const failWebhookDelivery = (
+  db: Database,
+  id: string,
+  error: string,
+  nextAttemptAt: Date | null,
+) =>
+  C.updateExists(
+    db,
+    wd,
+    nextAttemptAt === null
+      ? { status: 'failed', lastError: error, updatedAt: new Date() }
+      : { status: 'pending', lastError: error, nextAttemptAt, updatedAt: new Date() },
+    eq(wd.id, id),
+    eq(wd.status, 'delivering'),
+  );

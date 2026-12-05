@@ -22,8 +22,8 @@ import { writeChatEvent } from '../runs/events.js';
 import { relayRunEvents } from '../runs/stream.js';
 import { publishChannelMessageSafely } from './publish.js';
 
-const channelControl = repo.channelControl;
-type ControlRun = repo.channelControl.ControlRun;
+const channelControl = repo.channels;
+type ControlRun = repo.channels.ControlRun;
 function toActiveRun(run: ControlRun) {
   return {
     runId: run.id,
