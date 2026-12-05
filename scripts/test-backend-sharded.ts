@@ -10,161 +10,9 @@ import type { IsolatedDatabase } from '../packages/worker/test/isolated-db.js';
 import { BACKEND_DIST_PACKAGES, ensureDistFresh } from './check-dist-fresh.js';
 import { loadTestEnv, resolveMainCheckoutRoot } from './test-env.js';
 
-const filterPattern = /(?:^|\/)(?:[^/]+\.(?:test|spec)\.[cm]?[jt]sx?|[^/]+_test\.[cm]?[jt]sx?)$/;
-const PURE_UNIT_TEST_PATTERN = /^packages\/(?:core|sandbox|shared)\/test(?:\/|$)/;
-const PACKAGE_TOKEN_PATTERN = /^[a-zA-Z0-9._-]+$/;
-const REDIS_DBS_PER_CONTAINER = 15;
-
-const normalizeRelPath = (relPath: string): string =>
-  relPath.replace(/\\/g, '/').replace(/^\.\//, '');
-
-export const isPureUnitTestPath = (relPath: string): boolean =>
-  PURE_UNIT_TEST_PATTERN.test(normalizeRelPath(relPath));
-
-type ShardedCliOptions = {
-  autoBuild: boolean;
-  packages: string[];
-  shards: number | undefined;
-};
-
-const parsePackagesCsv = (raw: string): string[] => {
-  const tokens = raw.split(',').map((item) => item.trim());
-  if (raw.trim().length === 0 || tokens.some((item) => item.length === 0)) {
-    throw new Error(`Invalid --packages value: "${raw}"`);
-  }
-  for (const token of tokens) {
-    if (token === '.' || token === '..' || !PACKAGE_TOKEN_PATTERN.test(token)) {
-      throw new Error(`Invalid package name in --packages: "${token}"`);
-    }
-    if (token === 'web') {
-      throw new Error(
-        'Invalid backend package in --packages: "web" (only backend packages or "tests" allowed)',
-      );
-    }
-  }
-  return tokens;
-};
-
-const parsePositiveInt = (raw: string, flag: string): number => {
-  const trimmed = raw.trim();
-  if (!/^\d+$/.test(trimmed)) {
-    throw new Error(`Invalid ${flag} value: "${raw}" (expected positive integer)`);
-  }
-  const parsed = Number(trimmed);
-  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
-    throw new Error(`Invalid ${flag} value: "${raw}" (expected positive integer)`);
-  }
-  return parsed;
-};
-
-const parseShardedArgs = (argv: readonly string[]): ShardedCliOptions => {
-  let autoBuild = false;
-  const packageSet = new Set<string>();
-  let shards: number | undefined;
-
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === undefined) continue;
-    if (arg === '--auto-build') {
-      autoBuild = true;
-    } else if (arg === '--packages') {
-      const next = argv[++i];
-      if (next === undefined || next.startsWith('-')) {
-        throw new Error('Missing value for --packages');
-      }
-      for (const pkg of parsePackagesCsv(next)) packageSet.add(pkg);
-    } else if (arg.startsWith('--packages=')) {
-      for (const pkg of parsePackagesCsv(arg.slice('--packages='.length))) packageSet.add(pkg);
-    } else if (arg === '--shards') {
-      const next = argv[++i];
-      if (next === undefined || next.startsWith('-')) {
-        throw new Error('Missing value for --shards');
-      }
-      shards = parsePositiveInt(next, '--shards');
-    } else if (arg.startsWith('--shards=')) {
-      shards = parsePositiveInt(arg.slice('--shards='.length), '--shards');
-    } else {
-      throw new Error(`Unknown argument: ${arg}`);
-    }
-  }
-
-  return {
-    autoBuild,
-    packages: [...packageSet],
-    shards,
-  };
-};
-
-const filterTestFiles = (files: readonly string[], packages: readonly string[]): string[] => {
-  if (packages.length === 0) return [...files];
-  return files.filter((file) => {
-    const normalized = normalizeRelPath(file);
-    return packages.some((pkg) =>
-      pkg === 'tests' ? normalized.startsWith('tests/') : normalized.startsWith(`packages/${pkg}/`),
-    );
-  });
-};
-
-type TimingsSource = 'local' | 'main' | 'none';
-
-type LoadedTimings = {
-  timings: Record<string, number>;
-  source: TimingsSource;
-};
-
-const readTimingsFile = (filePath: string): Record<string, number> => {
-  let raw: unknown;
-  try {
-    raw = JSON.parse(readFileSync(filePath, 'utf8'));
-  } catch {
-    return {};
-  }
-  if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
-    return {};
-  }
-  const valid: Record<string, number> = {};
-  for (const [key, value] of Object.entries(raw)) {
-    if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
-      valid[key] = value;
-    }
-  }
-  return valid;
-};
-
-const filterTimingsByExisting = (
-  timings: Record<string, number>,
-  existingSet: ReadonlySet<string>,
-): Record<string, number> =>
-  Object.fromEntries(Object.entries(timings).filter(([file]) => existingSet.has(file)));
-
-const loadTimings = (root: string, existingSet: ReadonlySet<string>): LoadedTimings => {
-  const localPath = join(root, 'tmp', 'ci-test-timings.json');
-  if (existsSync(localPath)) {
-    const timings = filterTimingsByExisting(readTimingsFile(localPath), existingSet);
-    return {
-      timings,
-      source: Object.keys(timings).length > 0 ? 'local' : 'none',
-    };
-  }
-
-  const mainRoot = resolveMainCheckoutRoot(root);
-  if (!mainRoot) {
-    return { timings: {}, source: 'none' };
-  }
-
-  const mainPath = join(mainRoot, 'tmp', 'ci-test-timings.json');
-  if (!existsSync(mainPath)) {
-    return { timings: {}, source: 'none' };
-  }
-
-  const timings = filterTimingsByExisting(readTimingsFile(mainPath), existingSet);
-  return {
-    timings,
-    source: Object.keys(timings).length > 0 ? 'main' : 'none',
-  };
-};
-
-const ignoredSegments = new Set([
+const TEST_FILE_RE = /(?:^|\/)(?:[^/]+\.(?:test|spec)\.[cm]?[jt]sx?|[^/]+_test\.[cm]?[jt]sx?)$/;
+const PURE_UNIT_RE = /^packages\/(?:core|sandbox|shared)\/test(?:\/|$)/;
+const IGNORED_SEGS = new Set([
   'node_modules',
   '.git',
   '.claude',
@@ -175,160 +23,182 @@ const ignoredSegments = new Set([
   'data',
   'tmp',
 ]);
-const ignoredPrefixes = ['packages/web', 'tests/fixtures'];
+const REDIS_DBS_PER_CONTAINER = 15;
+const norm = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '');
 
-const ignored = (path: string) =>
-  path.split('/').some((segment) => ignoredSegments.has(segment)) ||
-  ignoredPrefixes.some((prefix) => path === prefix || path.startsWith(`${prefix}/`));
+export const isPureUnitTestPath = (relPath: string): boolean => PURE_UNIT_RE.test(norm(relPath));
 
-const walk = (dir: string, baseDir: string): string[] =>
-  readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    const abs = join(dir, entry.name);
-    const rel = relative(baseDir, abs).replace(/\\/g, '/');
-    if (entry.isDirectory()) return ignored(rel) ? [] : walk(abs, baseDir);
-    return entry.isFile() && filterPattern.test(rel) ? [rel] : [];
-  });
+function parseArgs(argv: readonly string[]) {
+  let autoBuild = false;
+  const pkgs = new Set<string>();
+  let shards: number | undefined;
+  const addPkgs = (raw: string) => {
+    const items = raw.split(',').map((s) => s.trim());
+    if (!raw.trim() || items.some((s) => !s)) throw new Error(`Invalid --packages value: "${raw}"`);
+    for (const t of items) {
+      if (t === '.' || t === '..' || !/^[a-zA-Z0-9._-]+$/.test(t))
+        throw new Error(`Invalid package name in --packages: "${t}"`);
+      if (t === 'web') throw new Error('Invalid backend package in --packages: "web"');
+      pkgs.add(t);
+    }
+  };
+  const posInt = (raw: string) => {
+    const n = Number(raw.trim());
+    if (!/^\d+$/.test(raw.trim()) || !Number.isSafeInteger(n) || n <= 0)
+      throw new Error(`Invalid --shards value: "${raw}"`);
+    return n;
+  };
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (!a) continue;
+    if (a === '--auto-build') autoBuild = true;
+    else if (a === '--packages' || a.startsWith('--packages=')) {
+      const v = a === '--packages' ? argv[++i] : a.slice('--packages='.length);
+      if (!v || (a === '--packages' && v.startsWith('-')))
+        throw new Error('Missing value for --packages');
+      addPkgs(v);
+    } else if (a === '--shards' || a.startsWith('--shards=')) {
+      const v = a === '--shards' ? argv[++i] : a.slice('--shards='.length);
+      if (!v || (a === '--shards' && v.startsWith('-')))
+        throw new Error('Missing value for --shards');
+      shards = posInt(v);
+    } else throw new Error(`Unknown argument: ${a}`);
+  }
+  return { autoBuild, packages: [...pkgs], shards };
+}
 
-const collectTestFiles = (rootDir: string): string[] => walk(rootDir, rootDir).sort();
+function readTimings(path: string, existing: ReadonlySet<string>): Record<string, number> {
+  if (!existsSync(path)) return {};
+  try {
+    const raw = JSON.parse(readFileSync(path, 'utf8'));
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+    return Object.fromEntries(
+      Object.entries(raw).filter(
+        ([k, v]) => existing.has(k) && typeof v === 'number' && Number.isFinite(v) && v >= 0,
+      ),
+    ) as Record<string, number>;
+  } catch {
+    return {};
+  }
+}
 
-type Shard = { files: string[]; load: number };
+function loadTimings(root: string, existing: ReadonlySet<string>) {
+  const local = readTimings(join(root, 'tmp', 'ci-test-timings.json'), existing);
+  if (Object.keys(local).length) return { timings: local, label: 'LPT' };
+  const mainRoot = resolveMainCheckoutRoot(root);
+  const fromMain = mainRoot
+    ? readTimings(join(mainRoot, 'tmp', 'ci-test-timings.json'), existing)
+    : {};
+  return { timings: fromMain, label: Object.keys(fromMain).length ? 'LPT(main)' : 'round-robin' };
+}
 
-type ShardPlan =
-  | { kind: 'pure-unit'; files: string[] }
-  | { kind: 'integration'; files: string[]; load: number };
+function collectTestFiles(root: string): string[] {
+  const walk = (dir: string): string[] =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+      const abs = join(dir, e.name);
+      const rel = relative(root, abs).replace(/\\/g, '/');
+      if (e.isDirectory()) {
+        return rel.split('/').some((s) => IGNORED_SEGS.has(s)) ||
+          rel === 'packages/web' ||
+          rel.startsWith('packages/web/') ||
+          rel === 'tests/fixtures' ||
+          rel.startsWith('tests/fixtures/')
+          ? []
+          : walk(abs);
+      }
+      return e.isFile() && TEST_FILE_RE.test(rel) ? [rel] : [];
+    });
+  return walk(root).sort();
+}
 
-type ShardSpec = {
-  index: number;
-  files: string[];
-  parallel: number;
-  env: Record<string, string | undefined>;
-};
-
-const computeDefaultWeight = (timings: Record<string, number>): number => {
-  const positive = Object.values(timings)
-    .filter((value) => typeof value === 'number' && Number.isFinite(value) && value > 0)
+function partitionShards(files: readonly string[], timings: Record<string, number>, count: number) {
+  const shards = Array.from({ length: Math.max(1, Math.trunc(count)) }, () => ({
+    files: [] as string[],
+    load: 0,
+  }));
+  const pos = Object.values(timings)
+    .filter((v) => v > 0)
     .sort((a, b) => a - b);
-  if (positive.length === 0) return 1_000;
-  const mid = Math.floor(positive.length / 2);
-  const median =
-    positive.length % 2 === 1
-      ? (positive[mid] ?? 1_000)
-      : ((positive[mid - 1] ?? 1_000) + (positive[mid] ?? 1_000)) / 2;
-  return Math.max(500, Math.round(median));
-};
-
-const partitionShards = (
-  files: readonly string[],
-  timings: Record<string, number>,
-  shardCount: number,
-): Shard[] => {
-  const count = Math.max(1, Math.trunc(shardCount));
-  const shards: Shard[] = Array.from({ length: count }, () => ({ files: [], load: 0 }));
-  const hasTimings = Object.keys(timings).length > 0;
-
-  if (!hasTimings) {
-    files.forEach((file, index) => {
-      shards[index % count]?.files.push(file);
+  if (!pos.length) {
+    files.forEach((f, i) => {
+      shards[i % shards.length]?.files.push(f);
     });
     return shards;
   }
-
-  const defaultWeight = computeDefaultWeight(timings);
-  const weightOf = (file: string): number => {
-    const raw = Object.hasOwn(timings, file) ? timings[file] : undefined;
-    return typeof raw === 'number' && Number.isFinite(raw) && raw > 0 ? raw : defaultWeight;
-  };
-
-  const sorted = [...files].sort((a, b) => weightOf(b) - weightOf(a) || a.localeCompare(b));
-  for (const file of sorted) {
-    const weight = weightOf(file);
-    const shard = shards.reduce((min, current) =>
-      current.load < min.load ||
-      (current.load === min.load && current.files.length < min.files.length)
-        ? current
+  const mid = Math.floor(pos.length / 2);
+  const defW = Math.max(
+    500,
+    Math.round(
+      pos.length % 2 ? (pos[mid] ?? 1000) : ((pos[mid - 1] ?? 1000) + (pos[mid] ?? 1000)) / 2,
+    ),
+  );
+  const wOf = (f: string) => (timings[f] && timings[f] > 0 ? timings[f] : defW);
+  for (const f of [...files].sort((a, b) => wOf(b) - wOf(a) || a.localeCompare(b))) {
+    const s = shards.reduce((min, cur) =>
+      cur.load < min.load || (cur.load === min.load && cur.files.length < min.files.length)
+        ? cur
         : min,
     );
-    shard.files.push(file);
-    shard.load += weight;
+    s.files.push(f);
+    s.load += wOf(f);
   }
-
   return shards;
-};
+}
 
-const withRedisDb = (redisUrl: string, dbIndex: number): string => {
-  const url = new URL(redisUrl);
-  url.pathname = `/${dbIndex}`;
-  return url.toString();
-};
-
-type ShardResult = {
-  index: number;
-  files: string[];
-  code: number;
-  seconds: number;
-  outfile: string;
-};
-
-type Suite = { file: string; tests: number; failures: number; skipped: number; ms: number };
-
-const attributes = (tag: string) =>
-  Object.fromEntries([...tag.matchAll(/(\w+)="([^"]*)"/g)].map((match) => [match[1], match[2]]));
-
-const readSuites = (outfile: string): Suite[] => {
+function readSuites(outfile: string) {
   if (!existsSync(outfile)) return [];
-  const xml = readFileSync(outfile, 'utf8');
-  return [...xml.matchAll(/<testsuite\b([^>]*)>/g)].flatMap((match) => {
-    const attrs = attributes(match[1] ?? '');
+  return [...readFileSync(outfile, 'utf8').matchAll(/<testsuite\b([^>]*)>/g)].flatMap((m) => {
+    const attrs = Object.fromEntries(
+      [...(m[1] ?? '').matchAll(/(\w+)="([^"]*)"/g)].map((a) => [a[1], a[2]]),
+    );
     const file = (attrs.file ?? attrs.name ?? '').replace(/^\.\//, '');
-    if (!file || attrs.line) return [];
-    return [
-      {
-        file,
-        tests: Number(attrs.tests ?? 0),
-        failures: Number(attrs.failures ?? 0),
-        skipped: Number(attrs.skipped ?? 0),
-        ms: Math.round(Number(attrs.time ?? 0) * 1000),
-      },
-    ];
+    return !file || attrs.line
+      ? []
+      : [
+          {
+            file,
+            tests: Number(attrs.tests ?? 0),
+            failures: Number(attrs.failures ?? 0),
+            skipped: Number(attrs.skipped ?? 0),
+            ms: Math.round(Number(attrs.time ?? 0) * 1000),
+          },
+        ];
   });
-};
+}
 
-async function main(): Promise<void> {
+async function main() {
   const root = Bun.fileURLToPath(new URL('..', import.meta.url));
-
-  let options: ShardedCliOptions;
+  let opts: ReturnType<typeof parseArgs>;
   try {
-    options = parseShardedArgs(process.argv.slice(2));
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+    opts = parseArgs(process.argv.slice(2));
+  } catch (e) {
+    console.error(e instanceof Error ? e.message : String(e));
     process.exit(1);
   }
-
-  for (const pkg of options.packages) {
+  for (const pkg of opts.packages) {
     if (pkg !== 'tests' && !existsSync(join(root, 'packages', pkg))) {
-      console.error(
-        `test shards: unknown package "${pkg}" (expected workspace package under packages/ or "tests")`,
-      );
+      console.error(`test shards: unknown package "${pkg}"`);
       process.exit(1);
     }
   }
-
   try {
-    ensureDistFresh({ root, packages: BACKEND_DIST_PACKAGES, autoBuild: options.autoBuild });
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+    ensureDistFresh({ root, packages: BACKEND_DIST_PACKAGES, autoBuild: opts.autoBuild });
+  } catch (e) {
+    console.error(e instanceof Error ? e.message : String(e));
     process.exit(1);
   }
 
   const tmpDir = join(root, 'tmp');
-  const timingsPath = join(tmpDir, 'ci-test-timings.json');
-
-  const hasActiveFilter = options.packages.length > 0;
-
   const allFiles = collectTestFiles(root);
-  const files = filterTestFiles(allFiles, options.packages);
-  if (files.length === 0) {
-    if (hasActiveFilter) {
+  const files = opts.packages.length
+    ? allFiles.filter((f) =>
+        opts.packages.some((p) =>
+          p === 'tests' ? f.startsWith('tests/') : f.startsWith(`packages/${p}/`),
+        ),
+      )
+    : allFiles;
+  if (!files.length) {
+    if (opts.packages.length) {
       console.log('test shards: 0 matching backend test files; skipping');
       return;
     }
@@ -336,34 +206,22 @@ async function main(): Promise<void> {
     process.exit(1);
   }
 
-  const pureUnitFiles = files.filter(isPureUnitTestPath);
-  const integrationFiles = files.filter((file) => !isPureUnitTestPath(file));
-
-  const defaultShards = 6;
-  const envRequested = Number(process.env.CI_TEST_SHARDS ?? defaultShards);
-  const envShards =
-    Number.isInteger(envRequested) && envRequested > 0 ? envRequested : defaultShards;
-  const shardCount = options.shards ?? envShards;
-
+  const pureFiles = files.filter(isPureUnitTestPath);
+  const intFiles = files.filter((f) => !isPureUnitTestPath(f));
+  const envReq = Number(process.env.CI_TEST_SHARDS ?? 6);
+  const shardCount = opts.shards ?? (Number.isInteger(envReq) && envReq > 0 ? envReq : 6);
   const existingSet = new Set(allFiles);
-  const { timings, source: timingsSource } = loadTimings(root, existingSet);
+  const { timings, label: timingsLabel } = loadTimings(root, existingSet);
 
-  const plans: ShardPlan[] = [];
-  if (pureUnitFiles.length > 0) {
-    plans.push({ kind: 'pure-unit', files: pureUnitFiles });
-  }
-  if (integrationFiles.length > 0) {
-    const integrationBudget = pureUnitFiles.length > 0 ? Math.max(1, shardCount - 1) : shardCount;
-    const integrationShardCount = Math.min(integrationBudget, integrationFiles.length);
-    for (const shard of partitionShards(integrationFiles, timings, integrationShardCount)) {
-      if (shard.files.length > 0) {
-        plans.push({ kind: 'integration', ...shard });
-      }
+  const plans: { kind: 'pure-unit' | 'integration'; files: string[] }[] = [];
+  if (pureFiles.length) plans.push({ kind: 'pure-unit', files: pureFiles });
+  if (intFiles.length) {
+    const budget = pureFiles.length ? Math.max(1, shardCount - 1) : shardCount;
+    for (const s of partitionShards(intFiles, timings, Math.min(budget, intFiles.length))) {
+      if (s.files.length) plans.push({ kind: 'integration', files: s.files });
     }
   }
-
-  const effectiveShards = plans.length;
-  const assigned = plans.flatMap((plan) => plan.files);
+  const assigned = plans.flatMap((p) => p.files);
   if (new Set(assigned).size !== files.length || assigned.length !== files.length) {
     console.error(
       `test shards: partition mismatch (${assigned.length} assigned for ${files.length} files)`,
@@ -372,36 +230,40 @@ async function main(): Promise<void> {
   }
 
   mkdirSync(tmpDir, { recursive: true });
-
   const children = new Set<ReturnType<typeof Bun.spawn>>();
   let interrupted: 'SIGINT' | 'SIGTERM' | undefined;
-  const stop = (signal: 'SIGINT' | 'SIGTERM') => {
-    interrupted ??= signal;
-    for (const child of children) child.kill(signal);
+  const stop = (sig: 'SIGINT' | 'SIGTERM') => {
+    interrupted ??= sig;
+    for (const c of children) c.kill(sig);
   };
-  const onSigint = () => stop('SIGINT');
-  const onSigterm = () => stop('SIGTERM');
-  process.on('SIGINT', onSigint);
-  process.on('SIGTERM', onSigterm);
+  const onInt = () => stop('SIGINT');
+  const onTerm = () => stop('SIGTERM');
+  process.on('SIGINT', onInt);
+  process.on('SIGTERM', onTerm);
 
-  const runShard = async (spec: ShardSpec): Promise<ShardResult> => {
-    const outfile = join(tmpDir, `junit-shard-${spec.index}.xml`);
+  const runShard = async (
+    index: number,
+    shardFiles: string[],
+    parallel: number,
+    env: Record<string, string | undefined>,
+  ) => {
+    const outfile = join(tmpDir, `junit-shard-${index}.xml`);
     rmSync(outfile, { force: true });
-    const started = performance.now();
+    const t0 = performance.now();
     const child = Bun.spawn(
       [
         process.execPath,
         'test',
         '--isolate',
-        `--parallel=${spec.parallel}`,
+        `--parallel=${parallel}`,
         '--timeout=20000',
         '--reporter=junit',
         `--reporter-outfile=${outfile}`,
-        ...spec.files,
+        ...shardFiles,
       ],
       {
         cwd: root,
-        env: spec.env,
+        env,
         stdin: 'inherit',
         stdout: 'inherit',
         stderr: 'inherit',
@@ -410,279 +272,191 @@ async function main(): Promise<void> {
     children.add(child);
     const code = await child.exited;
     children.delete(child);
-    return {
-      index: spec.index,
-      files: spec.files,
-      code,
-      seconds: (performance.now() - started) / 1000,
-      outfile,
-    };
+    return { index, files: shardFiles, code, seconds: (performance.now() - t0) / 1000, outfile };
   };
 
-  const pureUnitSpec = (index: number, filesToRun: string[]): ShardSpec => ({
-    index,
-    files: filesToRun,
-    parallel: 2,
-    env: {
-      ...process.env,
-      ...UNAVAILABLE,
-      AGENTPORT_BACKEND_TEST: '1',
-      AGENTPORT_ISOLATED_DB: '0',
-    },
-  });
-
-  const integrationCount = plans.filter((plan) => plan.kind === 'integration').length;
-  const createdDatabases: IsolatedDatabase[] = [];
+  const createdDbs: IsolatedDatabase[] = [];
   const createdRedis: IsolatedRedis[] = [];
-
-  let results: ShardResult[] = [];
-  let wall = 0;
+  const intCount = plans.filter((p) => p.kind === 'integration').length;
+  let results: Awaited<ReturnType<typeof runShard>>[] = [];
   let setupError: unknown;
   let teardownError: unknown;
-  let pureUnitPromise: Promise<ShardResult> | undefined;
-  const runStarted = performance.now();
+  let purePromise: Promise<Awaited<ReturnType<typeof runShard>>> | undefined;
+  const t0 = performance.now();
 
   try {
-    const pureUnitIndex = plans.findIndex((plan) => plan.kind === 'pure-unit');
-    const pureUnitPlan = pureUnitIndex >= 0 ? plans[pureUnitIndex] : undefined;
-    if (pureUnitPlan && !interrupted) {
-      pureUnitPromise = runShard(pureUnitSpec(pureUnitIndex, pureUnitPlan.files));
+    const pureIdx = plans.findIndex((p) => p.kind === 'pure-unit');
+    if (pureIdx >= 0 && plans[pureIdx] && !interrupted) {
+      purePromise = runShard(pureIdx, plans[pureIdx].files, 2, {
+        ...process.env,
+        ...UNAVAILABLE,
+        AGENTPORT_BACKEND_TEST: '1',
+        AGENTPORT_ISOLATED_DB: '0',
+      });
     }
-
-    const integrationSpecs: ShardSpec[] = [];
-
-    if (integrationCount > 0) {
+    const intPromises: Promise<Awaited<ReturnType<typeof runShard>>>[] = [];
+    if (intCount > 0) {
       loadTestEnv(root);
       const { createIsolatedDatabase } = await import('../packages/worker/test/isolated-db.js');
-
-      const containerCount = Math.ceil(integrationCount / REDIS_DBS_PER_CONTAINER);
-      const [dbSettled, redisSettled] = await Promise.all([
+      const [dbRes, rdRes] = await Promise.all([
         Promise.allSettled(
-          Array.from({ length: integrationCount }, () => createIsolatedDatabase('backend_test')),
+          Array.from({ length: intCount }, () => createIsolatedDatabase('backend_test')),
         ),
-        Promise.allSettled(Array.from({ length: containerCount }, () => startRedisContainer())),
+        Promise.allSettled(
+          Array.from({ length: Math.ceil(intCount / REDIS_DBS_PER_CONTAINER) }, () =>
+            startRedisContainer(),
+          ),
+        ),
       ]);
-
-      const dbSlots: Array<IsolatedDatabase | null> = [];
-      const redisSlots: Array<IsolatedRedis | null> = [];
-      const setupErrors: unknown[] = [];
-
-      for (const item of dbSettled) {
-        if (item.status === 'fulfilled') {
-          dbSlots.push(item.value);
-          if (item.value !== null) createdDatabases.push(item.value);
-        } else {
-          setupErrors.push(item.reason);
-        }
-      }
-      for (const item of redisSettled) {
-        if (item.status === 'fulfilled') {
-          redisSlots.push(item.value);
-          if (item.value !== null) createdRedis.push(item.value);
-        } else {
-          setupErrors.push(item.reason);
-        }
-      }
-
-      if (setupErrors.length > 0) {
-        throw setupErrors.length === 1
-          ? setupErrors[0]
-          : new AggregateError(setupErrors, 'backend tests: setup failed');
-      }
-
-      if (!interrupted) {
-        const pgUnavailable = dbSlots.some((db) => db === null);
-        const redisUnavailable = redisSlots.some((redis) => redis === null);
-        if (pgUnavailable) {
-          console.warn('backend tests: PostgreSQL unavailable, database-backed suites will skip');
-        }
-        const missing = [
-          ...(pgUnavailable ? ['PostgreSQL'] : []),
-          ...(redisUnavailable ? ['Redis'] : []),
-        ];
-        if (missing.length > 0) {
-          throw new Error(
-            `backend tests: missing infrastructure (${missing.join(', ')}); dependent suites were skipped, not passed`,
-          );
-        }
-
-        console.info(
-          `backend tests: ${createdDatabases.length} PostgreSQL database(s), ${createdRedis.length} Redis container(s)`,
-        );
-
-        let integrationIdx = 0;
-        for (const [index, plan] of plans.entries()) {
-          if (plan.kind !== 'integration') continue;
-          const db = dbSlots[integrationIdx];
-          const redis = redisSlots[Math.floor(integrationIdx / REDIS_DBS_PER_CONTAINER)];
-          const dbIndex = (integrationIdx % REDIS_DBS_PER_CONTAINER) + 1;
-          integrationIdx += 1;
-          if (!db || !redis) {
-            throw new Error('backend tests: missing allocated shard infrastructure');
+      const errs: unknown[] = [];
+      const collect = <T>(settled: PromiseSettledResult<T | null>[], bag: T[]) =>
+        settled.map((r) => {
+          if (r.status === 'fulfilled') {
+            if (r.value) bag.push(r.value);
+            return r.value;
           }
-          integrationSpecs.push({
-            index,
-            files: plan.files,
-            parallel: 1,
-            env: {
+          errs.push(r.reason);
+          return null;
+        });
+      const dbSlots = collect(dbRes, createdDbs);
+      const rdSlots = collect(rdRes, createdRedis);
+      if (errs.length)
+        throw errs.length === 1 ? errs[0] : new AggregateError(errs, 'backend tests: setup failed');
+      if (!interrupted) {
+        const missing = [
+          ...(dbSlots.some((d) => !d) ? ['PostgreSQL'] : []),
+          ...(rdSlots.some((r) => !r) ? ['Redis'] : []),
+        ];
+        if (missing.length)
+          throw new Error(`backend tests: missing infrastructure (${missing.join(', ')})`);
+        console.info(
+          `backend tests: ${createdDbs.length} PostgreSQL database(s), ${createdRedis.length} Redis container(s)`,
+        );
+        let idx = 0;
+        for (const [planIdx, plan] of plans.entries()) {
+          if (plan.kind !== 'integration') continue;
+          const db = dbSlots[idx];
+          const rd = rdSlots[Math.floor(idx / REDIS_DBS_PER_CONTAINER)];
+          const dbIndex = (idx % REDIS_DBS_PER_CONTAINER) + 1;
+          idx += 1;
+          if (!db || !rd) throw new Error('backend tests: missing allocated shard infrastructure');
+          const rdUrl = new URL(rd.url);
+          rdUrl.pathname = `/${dbIndex}`;
+          intPromises.push(
+            runShard(planIdx, plan.files, 1, {
               ...process.env,
               AGENTPORT_BACKEND_TEST: '1',
               AGENTPORT_ISOLATED_DB: plan.files.length === 1 ? '1' : '0',
               DATABASE_URL: db.url,
-              REDIS_URL: withRedisDb(redis.url, dbIndex),
+              REDIS_URL: rdUrl.toString(),
               DB_POOL_MAX: process.env.DB_POOL_MAX ?? '4',
-            },
-          });
+            }),
+          );
         }
       }
     }
-
     if (!interrupted) {
-      const integrationPromise = Promise.all(integrationSpecs.map((spec) => runShard(spec)));
-      const [pureUnitResult, integrationResults] = await Promise.all([
-        pureUnitPromise,
-        integrationPromise,
-      ]);
-      results = [...(pureUnitResult ? [pureUnitResult] : []), ...integrationResults].sort(
-        (a, b) => a.index - b.index,
-      );
+      const [pureRes, intRes] = await Promise.all([purePromise, Promise.all(intPromises)]);
+      results = [...(pureRes ? [pureRes] : []), ...intRes].sort((a, b) => a.index - b.index);
     }
-  } catch (error) {
-    setupError = error;
+  } catch (e) {
+    setupError = e;
   } finally {
-    const teardownResults = await Promise.allSettled([
-      ...(pureUnitPromise ? [pureUnitPromise] : []),
-      ...createdDatabases.map((db) => db.close()),
-      ...createdRedis.map((redis) => stopRedisContainer(redis)),
+    const td = await Promise.allSettled([
+      ...(purePromise ? [purePromise] : []),
+      ...createdDbs.map((d) => d.close()),
+      ...createdRedis.map((r) => stopRedisContainer(r)),
     ]);
-    const teardownFailures = teardownResults.flatMap((result) =>
-      result.status === 'rejected' ? [result.reason] : [],
-    );
-    if (teardownFailures.length > 0) {
+    const tdErrs = td.flatMap((r) => (r.status === 'rejected' ? [r.reason] : []));
+    if (tdErrs.length)
       teardownError =
-        teardownFailures.length === 1
-          ? teardownFailures[0]
-          : new AggregateError(teardownFailures, 'backend tests: teardown failed');
-    }
-    wall = (performance.now() - runStarted) / 1000;
-    process.off('SIGINT', onSigint);
-    process.off('SIGTERM', onSigterm);
+        tdErrs.length === 1
+          ? tdErrs[0]
+          : new AggregateError(tdErrs, 'backend tests: teardown failed');
+    process.off('SIGINT', onInt);
+    process.off('SIGTERM', onTerm);
   }
 
-  if (setupError !== undefined) {
-    console.error(setupError);
-    if (teardownError !== undefined) {
-      console.error('backend tests: teardown also failed:', teardownError);
-    }
+  const wall = (performance.now() - t0) / 1000;
+  if (setupError !== undefined || interrupted) {
+    if (setupError !== undefined) console.error(setupError);
+    if (teardownError !== undefined)
+      console.error('backend tests: teardown failed:', teardownError);
     process.exitCode = interrupted === 'SIGINT' ? 130 : interrupted === 'SIGTERM' ? 143 : 1;
     return;
   }
 
-  if (interrupted) {
-    if (teardownError !== undefined) {
-      console.error('backend tests: teardown failed:', teardownError);
-    }
-    process.exitCode = interrupted === 'SIGINT' ? 130 : 143;
-    return;
-  }
-
   let failed = teardownError !== undefined;
-  if (teardownError !== undefined) {
-    console.error('backend tests: teardown failed:', teardownError);
-  }
-
+  if (teardownError !== undefined) console.error('backend tests: teardown failed:', teardownError);
   const totals = { tests: 0, failures: 0, skipped: 0 };
   const measured: Record<string, number> = {};
   const covered = new Set<string>();
-
-  const timingsLabel =
-    timingsSource === 'local' ? 'LPT' : timingsSource === 'main' ? 'LPT(main)' : 'round-robin';
-  console.log(`\nbackend test shards (K=${effectiveShards}, timings=${timingsLabel})`);
-  for (const result of results) {
-    const suites = readSuites(result.outfile);
-    const shardTotals = suites.reduce(
-      (sum, suite) => ({
-        tests: sum.tests + suite.tests,
-        failures: sum.failures + suite.failures,
-        skipped: sum.skipped + suite.skipped,
+  console.log(`\nbackend test shards (K=${plans.length}, timings=${timingsLabel})`);
+  for (const res of results) {
+    const suites = readSuites(res.outfile);
+    const st = suites.reduce(
+      (a, s) => ({
+        tests: a.tests + s.tests,
+        failures: a.failures + s.failures,
+        skipped: a.skipped + s.skipped,
       }),
       { tests: 0, failures: 0, skipped: 0 },
     );
-    const assignedSet = new Set(result.files);
-    const reported = new Set(suites.map((suite) => suite.file));
-    const missing = result.files.filter((file) => !reported.has(file));
-    const foreign = [...reported].filter((file) => !assignedSet.has(file));
-    const duplicated = suites.length !== reported.size;
-    suites.forEach((suite) => {
-      covered.add(suite.file);
-      measured[suite.file] = suite.ms;
-    });
-    totals.tests += shardTotals.tests;
-    totals.failures += shardTotals.failures;
-    totals.skipped += shardTotals.skipped;
-    const passed = shardTotals.tests - shardTotals.failures - shardTotals.skipped;
-    const status =
-      result.code === 0 && missing.length === 0 && foreign.length === 0 && !duplicated
-        ? 'PASS'
-        : 'FAIL';
+    const assignedSet = new Set(res.files);
+    const reported = new Set(suites.map((s) => s.file));
+    const missing = res.files.filter((f) => !reported.has(f));
+    const foreign = [...reported].filter((f) => !assignedSet.has(f));
+    const dup = suites.length !== reported.size;
+    for (const s of suites) {
+      covered.add(s.file);
+      measured[s.file] = s.ms;
+    }
+    totals.tests += st.tests;
+    totals.failures += st.failures;
+    totals.skipped += st.skipped;
+    const status = res.code === 0 && !missing.length && !foreign.length && !dup ? 'PASS' : 'FAIL';
     if (status === 'FAIL') failed = true;
     console.log(
-      `shard ${result.index}  files=${String(result.files.length).padStart(3)}  ${status}  ` +
-        `${result.seconds.toFixed(1).padStart(6)}s  ${passed} pass / ${shardTotals.skipped} skip / ${shardTotals.failures} fail`,
+      `shard ${res.index}  files=${String(res.files.length).padStart(3)}  ${status}  ${res.seconds.toFixed(1).padStart(6)}s  ${st.tests - st.failures - st.skipped} pass / ${st.skipped} skip / ${st.failures} fail`,
     );
-    if (missing.length > 0) {
-      console.error(`shard ${result.index}: ${missing.length} files produced no junit suite:`);
-      for (const file of missing.slice(0, 20)) console.error(`  ${file}`);
-    }
-    if (foreign.length > 0) {
-      console.error(`shard ${result.index}: ${foreign.length} junit suites not assigned here:`);
-      for (const file of foreign.slice(0, 20)) console.error(`  ${file}`);
-    }
-    if (duplicated) {
-      console.error(
-        `shard ${result.index}: ${suites.length} junit suites for ${reported.size} distinct files`,
-      );
-    }
+    if (missing.length)
+      console.error(`shard ${res.index}: missing junit: ${missing.slice(0, 20).join(', ')}`);
+    if (foreign.length)
+      console.error(`shard ${res.index}: foreign junit: ${foreign.slice(0, 20).join(', ')}`);
+    if (dup) console.error(`shard ${res.index}: duplicate junit suites`);
   }
-
-  const uncovered = files.filter((file) => !covered.has(file));
-  const extra = [...covered].filter((file) => !files.includes(file));
-  if (uncovered.length > 0) {
+  const uncovered = files.filter((f) => !covered.has(f));
+  const extra = [...covered].filter((f) => !files.includes(f));
+  if (uncovered.length || extra.length) {
     failed = true;
-    console.error(`coverage: ${uncovered.length}/${files.length} files reported no junit suite`);
-    for (const file of uncovered.slice(0, 20)) console.error(`  ${file}`);
+    console.error(`coverage mismatch: uncovered=${uncovered.length} extra=${extra.length}`);
   }
-  if (extra.length > 0) {
-    failed = true;
-    console.error(`coverage: ${extra.length} junit suites outside the enumerated set`);
-    for (const file of extra.slice(0, 20)) console.error(`  ${file}`);
-  }
-
   const passed = totals.tests - totals.failures - totals.skipped;
-  const expected = process.env.CI_TEST_EXPECTED?.match(/^(\d+)\/(\d+)\/(\d+)$/);
-  if (expected) {
-    const [pass, skip, fail] = expected.slice(1).map(Number);
-    if (pass !== passed || skip !== totals.skipped || fail !== totals.failures) {
+  const exp = process.env.CI_TEST_EXPECTED?.match(/^(\d+)\/(\d+)\/(\d+)$/);
+  if (exp) {
+    const [p, sk, fl] = exp.slice(1).map(Number);
+    if (p !== passed || sk !== totals.skipped || fl !== totals.failures) {
       failed = true;
       console.error(
-        `totals: expected ${pass} pass / ${skip} skip / ${fail} fail, got ${passed} pass / ${totals.skipped} skip / ${totals.failures} fail`,
+        `totals: expected ${p}/${sk}/${fl}, got ${passed}/${totals.skipped}/${totals.failures}`,
       );
     }
   }
-
   console.log(
-    `coverage  ${covered.size}/${files.length} files ran, no duplicates  ` +
-      `(partition ${new Set(assigned).size}=${files.length})`,
+    `coverage  ${covered.size}/${files.length} files ran, no duplicates  (partition ${new Set(assigned).size}=${files.length})\ntotals    ${passed} pass / ${totals.skipped} skip / ${totals.failures} fail\nwall      ${wall.toFixed(1)}s`,
   );
-  console.log(`totals    ${passed} pass / ${totals.skipped} skip / ${totals.failures} fail`);
-  console.log(`wall      ${wall.toFixed(1)}s`);
-
-  const prunedTimings = filterTimingsByExisting({ ...timings, ...measured }, existingSet);
-  writeFileSync(timingsPath, JSON.stringify(prunedTimings, null, 2));
-  if (!failed) for (const result of results) rmSync(result.outfile, { force: true });
+  writeFileSync(
+    join(tmpDir, 'ci-test-timings.json'),
+    JSON.stringify(
+      Object.fromEntries(
+        Object.entries({ ...timings, ...measured }).filter(([f]) => existingSet.has(f)),
+      ),
+      null,
+      2,
+    ),
+  );
+  if (!failed) for (const r of results) rmSync(r.outfile, { force: true });
   process.exitCode = failed ? 1 : 0;
 }
 
-if (import.meta.main) {
-  await main();
-}
+if (import.meta.main) await main();

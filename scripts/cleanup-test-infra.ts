@@ -1,372 +1,235 @@
 import { createDb } from '@agentport/db';
 import { loadTestEnv } from './test-env.js';
 
-const DEFAULT_MAX_AGE_MINUTES = 120;
-const EPHEMERAL_REDIS_NAME_RE = /^(?:backend_test|pace_visual)_redis_[0-9a-f]{16}$/;
-const EPHEMERAL_CONTAINER_LABEL = 'agentport.test.ephemeral=1';
-const TEST_DB_NAME_RE = /^(?:backend_test|e2e_channel|visual|pace_visual)_[a-z0-9_]+$/;
-const TEMPLATE_DB_NAME_RE = /^backend_test_tpl_[0-9a-f]+$/;
+const DEFAULT_MAX_AGE = 120;
+const REDIS_NAME_RE = /^(?:backend_test|pace_visual)_redis_[0-9a-f]{16}$/;
+const EPHEMERAL_LABEL = 'agentport.test.ephemeral=1';
+const TEST_DB_RE = /^(?:backend_test|e2e_channel|visual|pace_visual)_[a-z0-9_]+$/;
+const TEMPLATE_DB_RE = /^backend_test_tpl_[0-9a-f]+$/;
+const USAGE = `用法: bun scripts/cleanup-test-infra.ts [--dry-run] [--all] [--max-age-minutes <n>] [-h|--help]`;
 
-type CliOptions = {
-  dryRun: boolean;
-  all: boolean;
-  maxAgeMinutes: number;
-  help: boolean;
-};
-
-type CleanupStats = {
+type Opts = { dryRun: boolean; all: boolean; maxAgeMinutes: number; help: boolean };
+type Stats = {
   matched: number;
   removed: number;
   skipped: number;
   failed: number;
   preservedTemplates: number;
 };
+const firstLine = (s: string) => s.trim().split('\n')[0] ?? '';
+const fmtAge = (ms: number, now: number) => `${Math.max(0, Math.round((now - ms) / 60_000))}m`;
+const parseMs = (v: unknown) => {
+  const n =
+    v instanceof Date
+      ? v.getTime()
+      : typeof v === 'string' && v.trim()
+        ? Date.parse(v)
+        : Number.NaN;
+  return Number.isNaN(n) ? null : n;
+};
 
-const USAGE = `用法: bun scripts/cleanup-test-infra.ts [选项]
-
-安全清理过期孤儿测试容器（临时 Redis）与孤儿 PostgreSQL 测试库。
-
-选项:
-  --dry-run                仅预览待清理资源，不执行删除
-  --all                    忽略过期时间限制，强制清理全部匹配测试资源（含模板库与活跃连接）
-  --max-age-minutes <n>    清理早于 <n> 分钟的资源（默认 ${DEFAULT_MAX_AGE_MINUTES}）
-  -h, --help               显示帮助信息
-`;
-
-function parseMaxAgeMinutes(raw: string): number {
-  if (raw.trim().length === 0) {
-    throw new Error(`无效的 --max-age-minutes 参数: ${JSON.stringify(raw)}（需要 >= 0 的数字）`);
-  }
-  const parsed = Number(raw);
-  if (!Number.isFinite(parsed) || parsed < 0) {
-    throw new Error(`无效的 --max-age-minutes 参数: ${raw}（需要 >= 0 的数字）`);
-  }
-  return parsed;
-}
-
-function parseArgs(argv: readonly string[]): CliOptions {
-  const options: CliOptions = {
-    dryRun: false,
-    all: false,
-    maxAgeMinutes: DEFAULT_MAX_AGE_MINUTES,
-    help: false,
+function parseArgs(argv: readonly string[]): Opts {
+  const o: Opts = { dryRun: false, all: false, maxAgeMinutes: DEFAULT_MAX_AGE, help: false };
+  const parseAge = (raw: string) => {
+    const n = Number(raw);
+    if (!raw.trim() || !Number.isFinite(n) || n < 0)
+      throw new Error(`无效的 --max-age-minutes 参数: ${raw}`);
+    return n;
   };
-
   for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === undefined) continue;
-    if (arg === '--dry-run') {
-      options.dryRun = true;
-    } else if (arg === '--all') {
-      options.all = true;
-    } else if (arg === '--help' || arg === '-h') {
-      options.help = true;
-    } else if (arg === '--max-age-minutes') {
-      const next = argv[i + 1];
-      if (next === undefined) {
-        throw new Error('缺少 --max-age-minutes 数值参数');
-      }
-      options.maxAgeMinutes = parseMaxAgeMinutes(next);
-      i += 1;
-    } else if (arg.startsWith('--max-age-minutes=')) {
-      options.maxAgeMinutes = parseMaxAgeMinutes(arg.slice('--max-age-minutes='.length));
-    } else {
-      throw new Error(`未知参数: ${arg}`);
-    }
+    const a = argv[i];
+    if (!a) continue;
+    if (a === '--dry-run') o.dryRun = true;
+    else if (a === '--all') o.all = true;
+    else if (a === '-h' || a === '--help') o.help = true;
+    else if (a === '--max-age-minutes' || a.startsWith('--max-age-minutes=')) {
+      const v = a === '--max-age-minutes' ? argv[++i] : a.slice('--max-age-minutes='.length);
+      if (v === undefined) throw new Error('缺少 --max-age-minutes 数值参数');
+      o.maxAgeMinutes = parseAge(v);
+    } else throw new Error(`未知参数: ${a}`);
   }
-
-  return options;
+  return o;
 }
 
-function runDocker(args: string[]): { ok: boolean; stdout: string; stderr: string } {
+function runDocker(args: string[]) {
   try {
-    const result = Bun.spawnSync(['docker', ...args], { stdout: 'pipe', stderr: 'pipe' });
+    const r = Bun.spawnSync(['docker', ...args], { stdout: 'pipe', stderr: 'pipe' });
     return {
-      ok: result.exitCode === 0,
-      stdout: new TextDecoder().decode(result.stdout),
-      stderr: new TextDecoder().decode(result.stderr),
+      ok: r.exitCode === 0,
+      stdout: new TextDecoder().decode(r.stdout),
+      stderr: new TextDecoder().decode(r.stderr),
     };
-  } catch (error) {
-    return {
-      ok: false,
-      stdout: '',
-      stderr: error instanceof Error ? error.message : String(error),
-    };
+  } catch (e) {
+    return { ok: false, stdout: '', stderr: e instanceof Error ? e.message : String(e) };
   }
 }
 
-function firstLine(text: string): string {
-  return text.trim().split('\n')[0] ?? '';
-}
-
-function hasEphemeralLabel(labelsRaw: string): boolean {
-  if (!labelsRaw) return false;
-  return labelsRaw.split(',').some((entry) => entry.trim() === EPHEMERAL_CONTAINER_LABEL);
-}
-
-function formatAgeMinutes(timestampMs: number, nowMs: number): string {
-  const minutes = Math.max(0, Math.round((nowMs - timestampMs) / 60_000));
-  return `${minutes}m`;
-}
-
-function parseTimestampMs(value: unknown): number | null {
-  if (value instanceof Date) {
-    const ms = value.getTime();
-    return Number.isNaN(ms) ? null : ms;
-  }
-  if (typeof value === 'string' && value.trim().length > 0) {
-    const ms = Date.parse(value);
-    return Number.isNaN(ms) ? null : ms;
-  }
-  return null;
-}
-
-function cleanupDockerContainers(options: CliOptions, nowMs: number): CleanupStats {
-  const stats: CleanupStats = {
-    matched: 0,
-    removed: 0,
-    skipped: 0,
-    failed: 0,
-    preservedTemplates: 0,
-  };
-
+function cleanupDocker(opts: Opts, nowMs: number): Stats {
+  const stats: Stats = { matched: 0, removed: 0, skipped: 0, failed: 0, preservedTemplates: 0 };
   const listed = runDocker(['ps', '-a', '--format', '{{.Names}}\t{{.CreatedAt}}\t{{.Labels}}']);
   if (!listed.ok) {
-    console.info(
-      `[docker] 跳过容器清理（Docker 不可用）: ${firstLine(listed.stderr) || 'unknown error'}`,
-    );
+    console.info(`[docker] 跳过容器清理（Docker 不可用）: ${firstLine(listed.stderr)}`);
     return stats;
   }
+  const cands = listed.stdout
+    .split('\n')
+    .filter((l) => l.trim())
+    .flatMap((l) => {
+      const [name = '', , labels = ''] = l.split('\t');
+      return name &&
+        (REDIS_NAME_RE.test(name) || labels.split(',').some((x) => x.trim() === EPHEMERAL_LABEL))
+        ? [name]
+        : [];
+    });
+  stats.matched = cands.length;
+  if (!cands.length) return stats;
 
-  const candidates: string[] = [];
-  for (const line of listed.stdout.split('\n')) {
-    if (!line.trim()) continue;
-    const [name = '', , labels = ''] = line.split('\t');
-    if (!name) continue;
-    if (EPHEMERAL_REDIS_NAME_RE.test(name) || hasEphemeralLabel(labels)) {
-      candidates.push(name);
-    }
-  }
-
-  stats.matched = candidates.length;
-  if (candidates.length === 0) return stats;
-
-  const createdByName = new Map<string, number>();
-  if (!options.all) {
-    const inspected = runDocker(['inspect', '--format', '{{.Name}}\t{{.Created}}', ...candidates]);
-    if (inspected.ok) {
-      for (const line of inspected.stdout.split('\n')) {
-        if (!line.trim()) continue;
-        const [rawName = '', createdIso = ''] = line.split('\t');
-        const name = rawName.replace(/^\//, '');
-        const createdMs = parseTimestampMs(createdIso);
-        if (name && createdMs !== null) {
-          createdByName.set(name, createdMs);
-        }
+  const created = new Map<string, number>();
+  if (!opts.all) {
+    const ins = runDocker(['inspect', '--format', '{{.Name}}\t{{.Created}}', ...cands]);
+    if (ins.ok) {
+      for (const l of ins.stdout.split('\n').filter((x) => x.trim())) {
+        const [raw = '', iso = ''] = l.split('\t');
+        const ms = parseMs(iso);
+        if (raw && ms !== null) created.set(raw.replace(/^\//, ''), ms);
       }
     }
   }
-
-  const cutoffMs = nowMs - options.maxAgeMinutes * 60_000;
-  for (const name of candidates) {
-    const createdMs = createdByName.get(name) ?? null;
-    if (!options.all) {
-      if (createdMs === null) {
-        stats.skipped += 1;
-        console.info(`[docker] 跳过 ${name}（无法解析创建时间，需使用 --all 强制清理）`);
-        continue;
-      }
-      if (createdMs > cutoffMs) {
-        stats.skipped += 1;
-        console.info(
-          `[docker] 跳过 ${name}（未过期，已存在 ${formatAgeMinutes(createdMs, nowMs)}）`,
-        );
-        continue;
-      }
-    }
-
-    const ageLabel = createdMs !== null ? `，已存在 ${formatAgeMinutes(createdMs, nowMs)}` : '';
-    if (options.dryRun) {
-      stats.removed += 1;
-      console.info(`[docker][dry-run] 将删除容器 ${name}${ageLabel}`);
+  const cutoff = nowMs - opts.maxAgeMinutes * 60_000;
+  for (const name of cands) {
+    const ms = created.get(name) ?? null;
+    if (!opts.all && (ms === null || ms > cutoff)) {
+      stats.skipped += 1;
+      console.info(
+        `[docker] 跳过 ${name}（${ms === null ? '无法解析创建时间' : `未过期，已存在 ${fmtAge(ms, nowMs)}`}）`,
+      );
       continue;
     }
-
-    const removed = runDocker(['rm', '-f', name]);
-    if (removed.ok) {
+    const age = ms !== null ? `，已存在 ${fmtAge(ms, nowMs)}` : '';
+    if (opts.dryRun) {
       stats.removed += 1;
-      console.info(`[docker] 已删除容器 ${name}${ageLabel}`);
+      console.info(`[docker][dry-run] 将删除容器 ${name}${age}`);
+      continue;
+    }
+    const rm = runDocker(['rm', '-f', name]);
+    if (rm.ok) {
+      stats.removed += 1;
+      console.info(`[docker] 已删除容器 ${name}${age}`);
     } else {
       stats.failed += 1;
-      console.error(`[docker] 删除容器 ${name} 失败: ${firstLine(removed.stderr)}`);
+      console.error(`[docker] 删除容器 ${name} 失败: ${firstLine(rm.stderr)}`);
     }
   }
-
   return stats;
 }
 
-type PgDatabaseRow = {
-  name: string;
-  active_conns: number;
-  modified_at: Date | string | null;
-};
-
-async function cleanupPostgresDatabases(options: CliOptions, nowMs: number): Promise<CleanupStats> {
-  const stats: CleanupStats = {
-    matched: 0,
-    removed: 0,
-    skipped: 0,
-    failed: 0,
-    preservedTemplates: 0,
-  };
-
-  const adminUrl = process.env.DATABASE_URL?.trim();
-  if (!adminUrl) {
+async function cleanupPostgres(opts: Opts, nowMs: number): Promise<Stats> {
+  const stats: Stats = { matched: 0, removed: 0, skipped: 0, failed: 0, preservedTemplates: 0 };
+  const url = process.env.DATABASE_URL?.trim();
+  if (!url) {
     console.info('[postgres] 跳过数据库清理（未配置 DATABASE_URL）');
     return stats;
   }
-
-  const admin = createDb(adminUrl, { max: 1 });
+  const admin = createDb(url, { max: 1 });
   try {
     try {
       await admin.client.unsafe('select 1');
-    } catch (error) {
-      const detail = error instanceof Error ? firstLine(error.message) : String(error);
-      console.info(`[postgres] 跳过数据库清理（PostgreSQL 不可达）: ${detail}`);
+    } catch (e) {
+      console.info(
+        `[postgres] 跳过数据库清理（PostgreSQL 不可达）: ${firstLine(e instanceof Error ? e.message : String(e))}`,
+      );
       return stats;
     }
 
-    let rows: PgDatabaseRow[];
-    let hasModificationTime = true;
+    let hasMod = true;
+    let rows: { name: string; active_conns: number; modified_at: Date | string | null }[];
     try {
-      rows = await admin.client.unsafe<PgDatabaseRow[]>(`
-        select
-          d.datname as name,
-          (select count(*)::int from pg_stat_activity a where a.datname = d.datname) as active_conns,
-          (pg_stat_file('base/' || d.oid || '/PG_VERSION', true)).modification as modified_at
-        from pg_database d
-        where not d.datistemplate
-        order by d.datname
-      `);
+      rows = await admin.client.unsafe(
+        `select d.datname as name, (select count(*)::int from pg_stat_activity a where a.datname = d.datname) as active_conns, (pg_stat_file('base/' || d.oid || '/PG_VERSION', true)).modification as modified_at from pg_database d where not d.datistemplate order by d.datname`,
+      );
     } catch {
-      hasModificationTime = false;
-      rows = await admin.client.unsafe<PgDatabaseRow[]>(`
-        select
-          d.datname as name,
-          (select count(*)::int from pg_stat_activity a where a.datname = d.datname) as active_conns,
-          null as modified_at
-        from pg_database d
-        where not d.datistemplate
-        order by d.datname
-      `);
+      hasMod = false;
+      rows = await admin.client.unsafe(
+        `select d.datname as name, (select count(*)::int from pg_stat_activity a where a.datname = d.datname) as active_conns, null as modified_at from pg_database d where not d.datistemplate order by d.datname`,
+      );
       console.info(
-        '[postgres] 提示: 当前账号无 pg_stat_file 权限，默认模式将跳过无法确认时间的数据库（如需强制清理请传 --all）',
+        '[postgres] 提示: 无 pg_stat_file 权限，默认跳过无法确认时间的库（强制清理请传 --all）',
       );
     }
-
-    const candidates = rows.filter((row) => TEST_DB_NAME_RE.test(row.name));
-    stats.matched = candidates.length;
-    if (candidates.length === 0) return stats;
-
-    const cutoffMs = nowMs - options.maxAgeMinutes * 60_000;
-    for (const row of candidates) {
-      const activeConns = Number(row.active_conns) || 0;
-      const modifiedMs = parseTimestampMs(row.modified_at);
-      const isTemplate = TEMPLATE_DB_NAME_RE.test(row.name);
-
-      if (!options.all) {
-        if (isTemplate) {
+    const cands = rows.filter((r) => TEST_DB_RE.test(r.name));
+    stats.matched = cands.length;
+    const cutoff = nowMs - opts.maxAgeMinutes * 60_000;
+    for (const r of cands) {
+      const ms = parseMs(r.modified_at);
+      if (!opts.all) {
+        if (TEMPLATE_DB_RE.test(r.name)) {
           stats.skipped += 1;
           stats.preservedTemplates += 1;
-          console.info(`[postgres] 保留模板库 ${row.name}（传 --all 可一并清理）`);
+          console.info(`[postgres] 保留模板库 ${r.name}`);
           continue;
         }
-        if (activeConns > 0) {
+        if ((Number(r.active_conns) || 0) > 0) {
           stats.skipped += 1;
-          console.info(`[postgres] 跳过 ${row.name}（仍有 ${activeConns} 个活跃连接）`);
+          console.info(`[postgres] 跳过 ${r.name}（仍有活跃连接）`);
           continue;
         }
-        if (!hasModificationTime || modifiedMs === null) {
-          stats.skipped += 1;
-          console.info(`[postgres] 跳过 ${row.name}（无法获取创建时间，需使用 --all 强制清理）`);
-          continue;
-        }
-        if (modifiedMs > cutoffMs) {
+        if (!hasMod || ms === null || ms > cutoff) {
           stats.skipped += 1;
           console.info(
-            `[postgres] 跳过 ${row.name}（未过期，已存在 ${formatAgeMinutes(modifiedMs, nowMs)}）`,
+            `[postgres] 跳过 ${r.name}（${ms === null ? '无法获取创建时间' : `未过期，已存在 ${fmtAge(ms, nowMs)}`}）`,
           );
           continue;
         }
       }
-
-      const ageLabel = modifiedMs !== null ? `，已存在 ${formatAgeMinutes(modifiedMs, nowMs)}` : '';
-      if (options.dryRun) {
+      const age = ms !== null ? `，已存在 ${fmtAge(ms, nowMs)}` : '';
+      if (opts.dryRun) {
         stats.removed += 1;
-        console.info(`[postgres][dry-run] 将删除数据库 ${row.name}${ageLabel}`);
+        console.info(`[postgres][dry-run] 将删除数据库 ${r.name}${age}`);
         continue;
       }
-
       try {
-        await admin.client.unsafe(`drop database if exists "${row.name}" with (force)`);
+        await admin.client.unsafe(`drop database if exists "${r.name}" with (force)`);
         stats.removed += 1;
-        console.info(`[postgres] 已删除数据库 ${row.name}${ageLabel}`);
-      } catch (error) {
+        console.info(`[postgres] 已删除数据库 ${r.name}${age}`);
+      } catch (e) {
         stats.failed += 1;
-        const detail = error instanceof Error ? firstLine(error.message) : String(error);
-        console.error(`[postgres] 删除数据库 ${row.name} 失败: ${detail}`);
+        console.error(
+          `[postgres] 删除数据库 ${r.name} 失败: ${firstLine(e instanceof Error ? e.message : String(e))}`,
+        );
       }
     }
   } finally {
     await admin.client.close();
   }
-
   return stats;
 }
 
-async function main(): Promise<void> {
-  let options: CliOptions;
-  try {
-    options = parseArgs(process.argv.slice(2));
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
-    console.error(USAGE);
-    process.exitCode = 1;
-    return;
-  }
-
-  if (options.help) {
-    console.info(USAGE);
-    return;
-  }
-
-  const root = Bun.fileURLToPath(new URL('..', import.meta.url));
-  const loadedEnv = loadTestEnv(root);
-  const nowMs = Date.now();
-  const modeLabel = options.dryRun ? '预览模式 (--dry-run)' : '执行模式';
-  const scopeLabel = options.all
-    ? '全部测试资源 (--all)'
-    : `早于 ${options.maxAgeMinutes} 分钟的过期资源`;
-  console.info(
-    `[cleanup-test-infra] ${modeLabel} | 范围: ${scopeLabel}${loadedEnv ? ` | env: ${loadedEnv}` : ''}`,
-  );
-
-  const dockerStats = cleanupDockerContainers(options, nowMs);
-  const pgStats = await cleanupPostgresDatabases(options, nowMs);
-
-  const action = options.dryRun ? '待清理' : '已清理';
-  console.info(
-    `[cleanup-test-infra] 汇总: 容器匹配 ${dockerStats.matched}（${action} ${dockerStats.removed}，跳过 ${dockerStats.skipped}，失败 ${dockerStats.failed}）| 数据库匹配 ${pgStats.matched}（${action} ${pgStats.removed}，跳过 ${pgStats.skipped}，失败 ${pgStats.failed}）`,
-  );
-  if (pgStats.preservedTemplates > 0 && !options.all) {
-    console.info(
-      `[cleanup-test-infra] 提示: 已保留 ${pgStats.preservedTemplates} 个模板缓存库 (backend_test_tpl_*) 以加速后续测试；如需一并清理请追加 --all。`,
-    );
-  }
-
-  if (dockerStats.failed > 0 || pgStats.failed > 0) {
-    process.exitCode = 1;
-  }
+let opts: Opts;
+try {
+  opts = parseArgs(process.argv.slice(2));
+} catch (e) {
+  console.error(e instanceof Error ? e.message : String(e));
+  console.error(USAGE);
+  process.exit(1);
+}
+if (opts.help) {
+  console.info(USAGE);
+  process.exit(0);
 }
 
-await main();
+const loadedEnv = loadTestEnv(Bun.fileURLToPath(new URL('..', import.meta.url)));
+const nowMs = Date.now();
+console.info(
+  `[cleanup-test-infra] ${opts.dryRun ? '预览模式 (--dry-run)' : '执行模式'} | 范围: ${opts.all ? '全部测试资源 (--all)' : `早于 ${opts.maxAgeMinutes} 分钟`}${loadedEnv ? ` | env: ${loadedEnv}` : ''}`,
+);
+const d = cleanupDocker(opts, nowMs);
+const p = await cleanupPostgres(opts, nowMs);
+const act = opts.dryRun ? '待清理' : '已清理';
+console.info(
+  `[cleanup-test-infra] 汇总: 容器匹配 ${d.matched}（${act} ${d.removed}，跳过 ${d.skipped}，失败 ${d.failed}）| 数据库匹配 ${p.matched}（${act} ${p.removed}，跳过 ${p.skipped}，失败 ${p.failed}）`,
+);
+if (p.preservedTemplates > 0 && !opts.all)
+  console.info(
+    `[cleanup-test-infra] 已保留 ${p.preservedTemplates} 个模板缓存库 (backend_test_tpl_*)；如需一并清理请追加 --all。`,
+  );
+if (d.failed > 0 || p.failed > 0) process.exitCode = 1;

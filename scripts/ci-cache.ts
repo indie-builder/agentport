@@ -1,36 +1,14 @@
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
 import { findStaleDistPackages } from './check-dist-fresh.js';
-import type { PlannedStage, StageName } from './ci-planner.js';
+import { BACKEND_PACKAGES, type PlannedStage, type StageName } from './ci-planner.js';
 
 const CACHE_VERSION = 1;
 const CACHE_SUBDIR = join('.cache', 'ci', `v${CACHE_VERSION}`);
-const MTIME_RACE_WINDOW_MS = 1500;
+const MTIME_RACE_MS = 1500;
 
-type FileHashEntry = {
-  size: number;
-  mtimeMs: number;
-  ctimeMs: number;
-  sha256: string;
-};
-
-type FileHashIndex = {
-  version: number;
-  files: Record<string, FileHashEntry>;
-};
-
-type StageCacheRecord = {
-  version: number;
-  stage: StageName;
-  hash: string;
-  outputDigest?: string;
-};
-
-export type PreparedStageCache = {
-  stage: StageName;
-  hash: string;
-};
-
+type FileHashEntry = { size: number; mtimeMs: number; ctimeMs: number; sha256: string };
+export type PreparedStageCache = { stage: StageName; hash: string };
 export type CiCache = {
   checkStage: (
     planned: PlannedStage,
@@ -43,7 +21,7 @@ export type CiCache = {
   flush: () => Promise<void>;
 };
 
-const CACHEABLE_STAGES = new Set<StageName>([
+const CACHEABLE = new Set<StageName>([
   'lint:biome',
   'lint:focus',
   'lint:design',
@@ -62,198 +40,17 @@ const CACHEABLE_STAGES = new Set<StageName>([
   'openui:check',
   'build:web',
 ]);
-
-export const BACKEND_ALL_PACKAGES = [
-  'shared',
-  'contract',
-  'core',
-  'db',
-  'sandbox',
-  'worker',
-  'api',
-] as const;
-
-const BACKEND_PACKAGE_SET = new Set<string>(BACKEND_ALL_PACKAGES);
-const WEB_DEP_PACKAGE_SET = new Set<string>(['shared', 'contract', 'core']);
-const TEST_CHECKED_PACKAGE_SET = new Set<string>(['core', 'sandbox', 'api', 'worker']);
-
-const TYPECHECK_DIST_DEPS: Partial<Record<StageName, readonly string[]>> = {
+const MANIFEST_STAGES = new Set<StageName>(['lint:contract', 'lint:deadcode', 'lint:docs']);
+const BACKEND_SET = new Set<string>(BACKEND_PACKAGES);
+const WEB_DEP_SET = new Set(['shared', 'contract', 'core']);
+const TEST_PKG_SET = new Set(['core', 'sandbox', 'api', 'worker']);
+const TC_DIST_DEPS: Partial<Record<StageName, readonly string[]>> = {
   'typecheck:web': ['shared', 'contract', 'core'],
   'typecheck:scripts': ['shared', 'core', 'db'],
   'typecheck:e2e': ['shared', 'core'],
   'typecheck:tests': ['shared', 'contract', 'core', 'db'],
 };
-
-export const isCacheableStage = (stage: StageName): boolean => CACHEABLE_STAGES.has(stage);
-
-const isPlainObject = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === 'object' && !Array.isArray(value);
-
-const isValidHashEntry = (value: unknown): value is FileHashEntry =>
-  isPlainObject(value) &&
-  typeof value.size === 'number' &&
-  typeof value.mtimeMs === 'number' &&
-  typeof value.ctimeMs === 'number' &&
-  typeof value.sha256 === 'string';
-
-const compareByteOrder = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-
-const hasSegment = (relPath: string, segment: string): boolean =>
-  relPath === segment ||
-  relPath.startsWith(`${segment}/`) ||
-  relPath.includes(`/${segment}/`) ||
-  relPath.endsWith(`/${segment}`);
-
-const endsWithAny = (relPath: string, suffixes: readonly string[]): boolean =>
-  suffixes.some((suffix) => relPath.endsWith(suffix));
-
-const isPackageSrcAsset = (relPath: string): boolean =>
-  /^packages\/[^/]+\/src\/.*\.(?:tsx?|css)$/.test(relPath);
-
-const isPackageManifest = (relPath: string): boolean =>
-  /^packages\/[^/]+\/package\.json$/.test(relPath);
-
-const TS_CONFIG_INPUT_RE = /\.(?:[cm]?[jt]sx?|json)$/;
-
-const isPackageCodeOrManifest = (
-  relPath: string,
-  allowedPackages?: ReadonlySet<string>,
-): boolean => {
-  const match = /^packages\/([^/]+)\/(.+)$/.exec(relPath);
-  if (!match) return false;
-  const pkg = match[1];
-  const rest = match[2];
-  if (!pkg || !rest) return false;
-  if (allowedPackages && !allowedPackages.has(pkg)) return false;
-  if (rest === 'package.json' || rest === 'tsconfig.json') return true;
-  return rest.startsWith('src/') && TS_CONFIG_INPUT_RE.test(rest);
-};
-
-const isPackageTestAsset = (relPath: string, allowedPackages?: ReadonlySet<string>): boolean => {
-  const match = /^packages\/([^/]+)\/test\/(.+)$/.exec(relPath);
-  if (!match) return false;
-  const pkg = match[1];
-  if (!pkg) return false;
-  if (allowedPackages && !allowedPackages.has(pkg)) return false;
-  return TS_CONFIG_INPUT_RE.test(relPath);
-};
-
-const isRootBuildConfig = (file: string): boolean =>
-  file === 'tsconfig.base.json' || file === 'package.json' || file === 'bun.lock';
-
-const isE2eSourceOrConfig = (file: string): boolean =>
-  (file.startsWith('tests/') && TS_CONFIG_INPUT_RE.test(file)) ||
-  /^e2e(?:\.[^/]+)?\.config\.ts$/.test(file);
-
-const isExistingFile = (filePath: string): boolean =>
-  existsSync(filePath) && statSync(filePath).isFile();
-
-export const findInvalidBackendDistPackages = (root: string): string[] => {
-  const invalid = new Set(
-    findStaleDistPackages(root, BACKEND_ALL_PACKAGES).map((item) => item.pkg),
-  );
-  if (!isExistingFile(join(root, 'packages', 'api', 'dist', 'index.js'))) {
-    invalid.add('api');
-  }
-  if (!isExistingFile(join(root, 'packages', 'worker', 'dist', 'index.js'))) {
-    invalid.add('worker');
-  }
-  return [...invalid];
-};
-
-const isBiomeInput = (file: string): boolean => {
-  if (
-    file === 'biome.json' ||
-    file === 'package.json' ||
-    file === 'bun.lock' ||
-    file === '.gitignore'
-  ) {
-    return true;
-  }
-  if (
-    hasSegment(file, '.agents') ||
-    hasSegment(file, '.claude') ||
-    hasSegment(file, 'dist') ||
-    file.startsWith('migrations/meta/') ||
-    file.includes('/migrations/meta/') ||
-    file.endsWith('/routeTree.gen.ts') ||
-    file === 'routeTree.gen.ts' ||
-    file.endsWith('/cn-tables.ts') ||
-    file === 'cn-tables.ts' ||
-    (file.startsWith('docs/') && file.endsWith('.json')) ||
-    file.startsWith('packages/core/src/generated/')
-  ) {
-    return false;
-  }
-  return (
-    endsWithAny(file, ['.ts', '.tsx', '.json']) ||
-    (file.startsWith('scripts/') && file.endsWith('.mjs'))
-  );
-};
-
-const isRatchetInput = (file: string): boolean => {
-  if (file === 'scripts/check-ratchets.mjs' || file === 'scripts/baselines/suppressions.json') {
-    return true;
-  }
-  if (
-    file.startsWith('packages/db/migrations/') ||
-    file.startsWith('packages/core/src/generated/') ||
-    file.startsWith('scripts/baselines/') ||
-    file === 'packages/web/src/routeTree.gen.ts' ||
-    file === 'packages/web/src/lib/cn-tables.ts'
-  ) {
-    return false;
-  }
-  return endsWithAny(file, ['.ts', '.tsx', '.js', '.mjs']);
-};
-
-const isLinesInput = (file: string): boolean => {
-  if (file === 'scripts/check-file-lines.mjs' || file === 'scripts/baselines/file-lines.json') {
-    return true;
-  }
-  if (
-    file.startsWith('packages/db/migrations/meta/') ||
-    file.startsWith('packages/core/src/generated/') ||
-    file.startsWith('scripts/baselines/') ||
-    file === 'packages/web/src/routeTree.gen.ts' ||
-    file === 'packages/web/src/lib/cn-tables.ts'
-  ) {
-    return false;
-  }
-  return endsWithAny(file, ['.ts', '.tsx', '.js', '.mjs', '.json']);
-};
-
-const isDeadcodeInput = (file: string): boolean =>
-  file === 'knip.json' ||
-  file === 'package.json' ||
-  file === 'bun.lock' ||
-  isPackageManifest(file) ||
-  /^packages\/[^/]+\/tsconfig\.json$/.test(file) ||
-  /^tsconfig(?:\.[^/]+)?\.json$/.test(file) ||
-  /^e2e(?:\.[^/]+)?\.config\.ts$/.test(file) ||
-  file === 'packages/web/vite.config.ts' ||
-  /^packages\/[^/]+\/(?:src|test)\//.test(file) ||
-  file.startsWith('packages/db/scripts/') ||
-  file.startsWith('scripts/') ||
-  file.startsWith('tests/') ||
-  (file.startsWith('formal/') && file.endsWith('.mjs'));
-
-const isOpenuiBaseInput = (file: string): boolean =>
-  file === 'scripts/check-openui.mjs' ||
-  file === 'packages/web/tsconfig.json' ||
-  file === 'packages/web/package.json' ||
-  file === 'packages/core/package.json' ||
-  file === 'packages/shared/package.json' ||
-  file === 'package.json' ||
-  file === 'bun.lock' ||
-  file.startsWith('packages/web/src/openui/') ||
-  file.startsWith('packages/web/src/components/') ||
-  file.startsWith('packages/web/src/lib/') ||
-  file.startsWith('packages/core/src/generated/') ||
-  file.startsWith('packages/core/src/openui') ||
-  file.startsWith('packages/shared/src/');
-
-const OPENUI_TEST_EXTRA_FILES = new Set([
+const OPENUI_TEST_EXTRA = new Set([
   'packages/core/test/workspace-and-security.test.ts',
   'scripts/test-backend.ts',
   'scripts/test-backend-sharded.ts',
@@ -265,434 +62,402 @@ const OPENUI_TEST_EXTRA_FILES = new Set([
   'bunfig.toml',
 ]);
 
-const STAGE_PREDICATES: Record<
-  StageName,
-  ((file: string, planned: PlannedStage) => boolean) | undefined
-> = {
-  'lint:biome': (file) => isBiomeInput(file),
-  'lint:focus': (file) =>
-    file === 'scripts/check-focus-contract.mjs' ||
-    (file.startsWith('packages/web/src/') && file.endsWith('.tsx')),
-  'lint:design': (file) =>
-    file === 'packages/web/.oxlintrc.json' ||
-    file === 'packages/web/package.json' ||
-    file === 'packages/web/components.json' ||
-    file === 'packages/web/tsconfig.json' ||
-    file === 'bun.lock' ||
-    (file.startsWith('packages/web/src/') && /\.(?:tsx?|css)$/.test(file)),
-  'lint:contract': (file) =>
-    file === 'scripts/check-project-contract.mjs' ||
-    file.startsWith('scripts/contract/') ||
-    file === 'Dockerfile' ||
-    file === 'package.json' ||
-    isPackageManifest(file) ||
-    isPackageSrcAsset(file),
-  'lint:db': (file) =>
-    file === 'scripts/check-db-migrations.ts' ||
-    file === 'packages/db/src/schema.ts' ||
-    file.startsWith('packages/db/src/schema/') ||
-    file.startsWith('packages/db/migrations/') ||
-    file === 'packages/db/drizzle.config.ts' ||
-    file === 'packages/db/package.json' ||
-    file.startsWith('packages/shared/src/') ||
-    file === 'packages/shared/package.json' ||
-    file === 'packages/core/package.json' ||
-    file === 'bun.lock',
-  'lint:deadcode': (file) => isDeadcodeInput(file),
-  'lint:ratchet': (file) => isRatchetInput(file),
-  'lint:lines': (file) => isLinesInput(file),
-  'lint:docs': (file) => file === 'scripts/check-docs.mjs' || file.toLowerCase().endsWith('.md'),
-  formal: (file) => file === 'scripts/verify-formal.ts' || file.startsWith('formal/'),
-  'openui:check': (file, planned) =>
-    isOpenuiBaseInput(file) ||
-    (!planned.args.includes('--no-tests') &&
-      (file.startsWith('packages/core/src/') || OPENUI_TEST_EXTRA_FILES.has(file))),
-  'build:web': (file) =>
-    (file.startsWith('packages/web/') &&
-      !file.startsWith('packages/web/dist/') &&
-      !file.endsWith('.tsbuildinfo')) ||
-    file.startsWith('packages/shared/src/') ||
-    file === 'packages/shared/package.json' ||
-    file.startsWith('packages/contract/src/') ||
-    file === 'packages/contract/package.json' ||
-    file.startsWith('packages/core/src/') ||
-    file === 'packages/core/package.json' ||
-    file === 'package.json' ||
-    file === 'bun.lock',
-  'typecheck:backend': (file) =>
-    isRootBuildConfig(file) ||
-    file === 'tsconfig.json' ||
-    isPackageCodeOrManifest(file, BACKEND_PACKAGE_SET),
-  'typecheck:web': (file) =>
-    isRootBuildConfig(file) ||
-    file === 'packages/web/tsconfig.json' ||
-    file === 'packages/web/package.json' ||
-    file === 'packages/web/vite.config.ts' ||
-    file.startsWith('packages/web/src/') ||
-    isPackageCodeOrManifest(file, WEB_DEP_PACKAGE_SET),
-  'typecheck:scripts': (file) =>
-    isRootBuildConfig(file) ||
-    file === 'tsconfig.scripts.json' ||
-    (file.startsWith('scripts/') && TS_CONFIG_INPUT_RE.test(file)) ||
-    isPackageCodeOrManifest(file) ||
-    isPackageTestAsset(file) ||
-    (file.startsWith('tests/') && TS_CONFIG_INPUT_RE.test(file)),
-  'typecheck:e2e': (file) =>
-    isRootBuildConfig(file) ||
-    file === 'tsconfig.e2e.json' ||
-    isE2eSourceOrConfig(file) ||
-    isPackageCodeOrManifest(file),
-  'typecheck:tests': (file) =>
-    isRootBuildConfig(file) ||
-    file === 'tsconfig.tests.json' ||
-    isPackageTestAsset(file, TEST_CHECKED_PACKAGE_SET) ||
-    isPackageCodeOrManifest(file),
-  test: undefined,
-  e2e: undefined,
-  'audit:high': undefined,
+export const isCacheableStage = (s: StageName): boolean => CACHEABLE.has(s);
+const isObj = (v: unknown): v is Record<string, unknown> =>
+  v !== null && typeof v === 'object' && !Array.isArray(v);
+const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const hasSeg = (p: string, s: string) =>
+  p === s || p.startsWith(`${s}/`) || p.includes(`/${s}/`) || p.endsWith(`/${s}`);
+const endsAny = (p: string, sfx: readonly string[]) => sfx.some((s) => p.endsWith(s));
+const isFile = (p: string) => existsSync(p) && statSync(p).isFile();
+const TS_JSON_RE = /\.(?:[cm]?[jt]sx?|json)$/;
+const isRootCfg = (f: string) =>
+  f === 'tsconfig.base.json' || f === 'package.json' || f === 'bun.lock';
+
+const isPkgCode = (f: string, allowed?: ReadonlySet<string>) => {
+  const m = /^packages\/([^/]+)\/(.+)$/.exec(f);
+  if (!m?.[1] || !m[2] || (allowed && !allowed.has(m[1]))) return false;
+  return (
+    m[2] === 'package.json' ||
+    m[2] === 'tsconfig.json' ||
+    (m[2].startsWith('src/') && TS_JSON_RE.test(m[2]))
+  );
+};
+const isPkgTest = (f: string, allowed?: ReadonlySet<string>) => {
+  const m = /^packages\/([^/]+)\/test\/(.+)$/.exec(f);
+  return Boolean(m?.[1] && (!allowed || allowed.has(m[1])) && TS_JSON_RE.test(f));
 };
 
-const MANIFEST_DEPENDENT_STAGES = new Set<StageName>([
-  'lint:contract',
-  'lint:deadcode',
-  'lint:docs',
-]);
-
-let atomicWriteSeq = 0;
-
-const writeJsonAtomic = async (filePath: string, data: unknown): Promise<void> => {
-  mkdirSync(dirname(filePath), { recursive: true });
-  atomicWriteSeq += 1;
-  const tmpPath = `${filePath}.tmp.${process.pid}.${atomicWriteSeq}`;
-  let renamed = false;
-  try {
-    await Bun.write(tmpPath, JSON.stringify(data));
-    renameSync(tmpPath, filePath);
-    renamed = true;
-  } finally {
-    if (!renamed) {
-      rmSync(tmpPath, { force: true });
-    }
+export function findInvalidBackendDistPackages(root: string): string[] {
+  const invalid = new Set(findStaleDistPackages(root, BACKEND_PACKAGES).map((i) => i.pkg));
+  for (const pkg of ['api', 'worker']) {
+    if (!isFile(join(root, 'packages', pkg, 'dist', 'index.js'))) invalid.add(pkg);
   }
+  return [...invalid];
+}
+
+const isGenExcluded = (f: string) =>
+  f.startsWith('packages/core/src/generated/') ||
+  f.startsWith('scripts/baselines/') ||
+  f === 'packages/web/src/routeTree.gen.ts' ||
+  f === 'packages/web/src/lib/cn-tables.ts';
+
+const STAGE_PREDICATES: Partial<
+  Record<StageName, (file: string, planned: PlannedStage) => boolean>
+> = {
+  'lint:biome': (f) =>
+    ['biome.json', 'package.json', 'bun.lock', '.gitignore'].includes(f) ||
+    (!hasSeg(f, '.agents') &&
+      !hasSeg(f, '.claude') &&
+      !hasSeg(f, 'dist') &&
+      !f.startsWith('migrations/meta/') &&
+      !f.includes('/migrations/meta/') &&
+      !f.endsWith('routeTree.gen.ts') &&
+      !f.endsWith('cn-tables.ts') &&
+      !(f.startsWith('docs/') && f.endsWith('.json')) &&
+      !f.startsWith('packages/core/src/generated/') &&
+      (endsAny(f, ['.ts', '.tsx', '.json']) || (f.startsWith('scripts/') && f.endsWith('.mjs')))),
+  'lint:focus': (f) =>
+    f === 'scripts/check-focus-contract.mjs' ||
+    (f.startsWith('packages/web/src/') && f.endsWith('.tsx')),
+  'lint:design': (f) =>
+    [
+      'packages/web/.oxlintrc.json',
+      'packages/web/package.json',
+      'packages/web/components.json',
+      'packages/web/tsconfig.json',
+      'bun.lock',
+    ].includes(f) ||
+    (f.startsWith('packages/web/src/') && /\.(?:tsx?|css)$/.test(f)),
+  'lint:contract': (f) =>
+    f === 'scripts/check-project-contract.mjs' ||
+    f.startsWith('scripts/contract/') ||
+    f === 'Dockerfile' ||
+    f === 'package.json' ||
+    /^packages\/[^/]+\/package\.json$/.test(f) ||
+    /^packages\/[^/]+\/src\/.*\.(?:tsx?|css)$/.test(f),
+  'lint:db': (f) =>
+    [
+      'scripts/check-db-migrations.ts',
+      'packages/db/src/schema.ts',
+      'packages/db/drizzle.config.ts',
+      'packages/db/package.json',
+      'packages/shared/package.json',
+      'packages/core/package.json',
+      'bun.lock',
+    ].includes(f) ||
+    f.startsWith('packages/db/src/schema/') ||
+    f.startsWith('packages/db/migrations/') ||
+    f.startsWith('packages/shared/src/'),
+  'lint:deadcode': (f) =>
+    ['knip.json', 'package.json', 'bun.lock', 'packages/web/vite.config.ts'].includes(f) ||
+    /^packages\/[^/]+\/(?:package|tsconfig)\.json$/.test(f) ||
+    /^tsconfig(?:\.[^/]+)?\.json$/.test(f) ||
+    /^e2e(?:\.[^/]+)?\.config\.ts$/.test(f) ||
+    /^packages\/[^/]+\/(?:src|test)\//.test(f) ||
+    f.startsWith('packages/db/scripts/') ||
+    f.startsWith('scripts/') ||
+    f.startsWith('tests/'),
+  'lint:ratchet': (f) =>
+    f === 'scripts/check-ratchets.mjs' ||
+    f === 'scripts/baselines/suppressions.json' ||
+    (!f.startsWith('packages/db/migrations/') &&
+      !isGenExcluded(f) &&
+      endsAny(f, ['.ts', '.tsx', '.js', '.mjs'])),
+  'lint:lines': (f) =>
+    f === 'scripts/check-file-lines.mjs' ||
+    f === 'scripts/baselines/file-lines.json' ||
+    (!f.startsWith('packages/db/migrations/meta/') &&
+      !isGenExcluded(f) &&
+      endsAny(f, ['.ts', '.tsx', '.js', '.mjs', '.json'])),
+  'lint:docs': (f) => f === 'scripts/check-docs.mjs' || f.toLowerCase().endsWith('.md'),
+  formal: (f) => f === 'scripts/verify-formal.ts' || f.startsWith('formal/'),
+  'openui:check': (f, p) =>
+    [
+      'scripts/check-openui.mjs',
+      'packages/web/tsconfig.json',
+      'packages/web/package.json',
+      'packages/core/package.json',
+      'packages/shared/package.json',
+      'package.json',
+      'bun.lock',
+    ].includes(f) ||
+    f.startsWith('packages/web/src/openui/') ||
+    f.startsWith('packages/web/src/components/') ||
+    f.startsWith('packages/web/src/lib/') ||
+    f.startsWith('packages/core/src/generated/') ||
+    f.startsWith('packages/core/src/openui') ||
+    f.startsWith('packages/shared/src/') ||
+    (!p.args.includes('--no-tests') &&
+      (f.startsWith('packages/core/src/') || OPENUI_TEST_EXTRA.has(f))),
+  'build:web': (f) =>
+    (f.startsWith('packages/web/') &&
+      !f.startsWith('packages/web/dist/') &&
+      !f.endsWith('.tsbuildinfo')) ||
+    isPkgCode(f, WEB_DEP_SET) ||
+    f === 'package.json' ||
+    f === 'bun.lock',
+  'typecheck:backend': (f) => isRootCfg(f) || f === 'tsconfig.json' || isPkgCode(f, BACKEND_SET),
+  'typecheck:web': (f) =>
+    isRootCfg(f) ||
+    [
+      'packages/web/tsconfig.json',
+      'packages/web/package.json',
+      'packages/web/vite.config.ts',
+    ].includes(f) ||
+    f.startsWith('packages/web/src/') ||
+    isPkgCode(f, WEB_DEP_SET),
+  'typecheck:scripts': (f) =>
+    isRootCfg(f) ||
+    f === 'tsconfig.scripts.json' ||
+    (f.startsWith('scripts/') && TS_JSON_RE.test(f)) ||
+    isPkgCode(f) ||
+    isPkgTest(f) ||
+    (f.startsWith('tests/') && TS_JSON_RE.test(f)),
+  'typecheck:e2e': (f) =>
+    isRootCfg(f) ||
+    f === 'tsconfig.e2e.json' ||
+    (f.startsWith('tests/') && TS_JSON_RE.test(f)) ||
+    /^e2e(?:\.[^/]+)?\.config\.ts$/.test(f) ||
+    isPkgCode(f),
+  'typecheck:tests': (f) =>
+    isRootCfg(f) || f === 'tsconfig.tests.json' || isPkgTest(f, TEST_PKG_SET) || isPkgCode(f),
 };
 
-const readJsonSafe = async (filePath: string): Promise<unknown> => {
-  if (!existsSync(filePath)) return null;
+let seq = 0;
+async function writeJsonAtomic(filePath: string, data: unknown) {
+  mkdirSync(dirname(filePath), { recursive: true });
+  const tmp = `${filePath}.tmp.${process.pid}.${++seq}`;
   try {
-    return await Bun.file(filePath).json();
+    await Bun.write(tmp, JSON.stringify(data));
+    renameSync(tmp, filePath);
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
+}
+
+async function readJsonSafe(p: string) {
+  if (!existsSync(p)) return null;
+  try {
+    return await Bun.file(p).json();
   } catch {
     return null;
   }
-};
+}
 
-const stageFilePath = (cacheDir: string, stage: StageName): string =>
-  join(cacheDir, 'stages', `${stage.replace(/[^a-zA-Z0-9_-]/g, '_')}.json`);
+const stageFile = (dir: string, stage: StageName) =>
+  join(dir, 'stages', `${stage.replace(/[^a-zA-Z0-9_-]/g, '_')}.json`);
 
-const listRepoFiles = async (root: string): Promise<string[]> => {
-  const proc = Bun.spawn(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
-    cwd: root,
-    stdin: 'ignore',
-    stdout: 'pipe',
-    stderr: 'pipe',
-  });
-  const [code, stdout, stderr] = await Promise.all([
-    proc.exited,
-    new Response(proc.stdout).text(),
-    new Response(proc.stderr).text(),
-  ]);
-  if (code !== 0) {
-    const detail = stderr.trim();
-    throw new Error(detail ? `git ls-files failed: ${detail}` : `git ls-files exited ${code}`);
-  }
-  const unique = new Set<string>();
-  for (const raw of stdout.split('\0')) {
-    if (raw.length === 0) continue;
-    unique.add(raw.replaceAll('\\', '/'));
-  }
-  return [...unique].sort(compareByteOrder);
-};
-
-const collectDirFileSizes = (dir: string): { rel: string; size: number }[] => {
+function collectDirSizes(dir: string) {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) return [];
-  const entries: { rel: string; size: number }[] = [];
-  const stack = [dir];
-  while (stack.length > 0) {
-    const current = stack.pop();
-    if (!current) continue;
-    for (const dirent of readdirSync(current, { withFileTypes: true })) {
-      const full = join(current, dirent.name);
-      if (dirent.isDirectory()) {
-        stack.push(full);
-      } else if (dirent.isFile()) {
+  const entries: { path: string; size: number }[] = [];
+  for (const stack = [dir]; stack.length > 0; ) {
+    const cur = stack.pop();
+    if (!cur) continue;
+    for (const d of readdirSync(cur, { withFileTypes: true })) {
+      const full = join(cur, d.name);
+      if (d.isDirectory()) stack.push(full);
+      else if (d.isFile())
         entries.push({
-          rel: relative(dir, full).replaceAll('\\', '/'),
+          path: relative(dir, full).replaceAll('\\', '/'),
           size: statSync(full).size,
         });
-      }
     }
   }
-  return entries.sort((a, b) => compareByteOrder(a.rel, b.rel));
-};
+  return entries.sort((a, b) => cmp(a.path, b.path));
+}
 
-const hashSortedFileSizes = (
-  entries: readonly { path: string; size: number }[],
-  prefixBytes?: ArrayBuffer,
-): string => {
-  const hasher = new Bun.CryptoHasher('sha256');
-  if (prefixBytes) hasher.update(prefixBytes);
-  for (const entry of entries) {
-    hasher.update('\0');
-    hasher.update(entry.path);
-    hasher.update(':');
-    hasher.update(String(entry.size));
-  }
-  return hasher.digest('hex');
-};
+function hashSizes(entries: readonly { path: string; size: number }[], prefix?: ArrayBuffer) {
+  const h = new Bun.CryptoHasher('sha256');
+  if (prefix) h.update(prefix);
+  for (const e of entries) h.update(`\0${e.path}:${e.size}`);
+  return h.digest('hex');
+}
 
-const computeWebDistFingerprint = async (root: string): Promise<string | null> => {
-  const distDir = join(root, 'packages', 'web', 'dist');
-  const indexHtml = join(distDir, 'index.html');
-  if (!isExistingFile(indexHtml)) return null;
+async function webDistFingerprint(root: string) {
+  const dir = join(root, 'packages', 'web', 'dist');
+  const idx = join(dir, 'index.html');
+  return isFile(idx) ? hashSizes(collectDirSizes(dir), await Bun.file(idx).arrayBuffer()) : null;
+}
 
-  const entries = collectDirFileSizes(distDir).map((entry) => ({
-    path: entry.rel,
-    size: entry.size,
-  }));
-  return hashSortedFileSizes(entries, await Bun.file(indexHtml).arrayBuffer());
-};
-
-const hashBackendDistFiles = (root: string): string | null => {
+function hashBackendDist(root: string) {
   const entries: { path: string; size: number }[] = [];
-  for (const pkg of BACKEND_ALL_PACKAGES) {
-    const pkgEntries = collectDirFileSizes(join(root, 'packages', pkg, 'dist'));
-    if (pkgEntries.length === 0) return null;
-    for (const entry of pkgEntries) {
-      entries.push({ path: `${pkg}/${entry.rel}`, size: entry.size });
-    }
+  for (const pkg of BACKEND_PACKAGES) {
+    const pe = collectDirSizes(join(root, 'packages', pkg, 'dist'));
+    if (!pe.length) return null;
+    for (const e of pe) entries.push({ path: `${pkg}/${e.path}`, size: e.size });
   }
-  entries.sort((a, b) => compareByteOrder(a.path, b.path));
-  return hashSortedFileSizes(entries);
-};
+  return hashSizes(entries.sort((a, b) => cmp(a.path, b.path)));
+}
 
-export const computeBackendDistFingerprint = (root: string): string | null => {
-  if (findInvalidBackendDistPackages(root).length > 0) return null;
-  return hashBackendDistFiles(root);
-};
+const backendDistFingerprint = (root: string) =>
+  findInvalidBackendDistPackages(root).length ? null : hashBackendDist(root);
 
-export const createCiCache = async (root: string): Promise<CiCache> => {
+export async function createCiCache(root: string): Promise<CiCache> {
   const cacheDir = join(root, CACHE_SUBDIR);
   const indexPath = join(cacheDir, 'file-hashes.json');
   const nowMs = Date.now();
 
-  const [repoPaths, rawIndex] = await Promise.all([listRepoFiles(root), readJsonSafe(indexPath)]);
+  const lsProc = Bun.spawn(
+    ['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
+    { cwd: root, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
+  );
+  const [lsCode, lsOut, lsErr, rawIndex] = await Promise.all([
+    lsProc.exited,
+    new Response(lsProc.stdout).text(),
+    new Response(lsProc.stderr).text(),
+    readJsonSafe(indexPath),
+  ]);
+  if (lsCode !== 0) throw new Error(lsErr.trim() || `git ls-files exited ${lsCode}`);
 
   const statsByPath = new Map<string, { size: number; mtimeMs: number; ctimeMs: number }>();
   const existingFiles: string[] = [];
-  for (const relPath of repoPaths) {
-    const absPath = join(root, relPath);
-    if (!existsSync(absPath)) continue;
-    const st = statSync(absPath);
+  for (const rel of [
+    ...new Set(
+      lsOut
+        .split('\0')
+        .filter(Boolean)
+        .map((p) => p.replaceAll('\\', '/')),
+    ),
+  ].sort(cmp)) {
+    const abs = join(root, rel);
+    if (!existsSync(abs)) continue;
+    const st = statSync(abs);
     if (!st.isFile()) continue;
-    statsByPath.set(relPath, { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs });
-    existingFiles.push(relPath);
+    statsByPath.set(rel, { size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs });
+    existingFiles.push(rel);
   }
+  const mh = new Bun.CryptoHasher('sha256');
+  for (const f of existingFiles) mh.update(`${f}\0`);
+  const repoManifestHash = mh.digest('hex');
 
-  const manifestHasher = new Bun.CryptoHasher('sha256');
-  for (const relPath of existingFiles) {
-    manifestHasher.update(relPath);
-    manifestHasher.update('\0');
-  }
-  const repoManifestHash = manifestHasher.digest('hex');
-
-  const persistedFiles: Record<string, FileHashEntry> = {};
+  const persisted: Record<string, FileHashEntry> = {};
   let indexDirty = false;
-  if (
-    isPlainObject(rawIndex) &&
-    rawIndex.version === CACHE_VERSION &&
-    isPlainObject(rawIndex.files)
-  ) {
-    for (const [relPath, entry] of Object.entries(rawIndex.files)) {
-      if (statsByPath.has(relPath) && isValidHashEntry(entry)) {
-        persistedFiles[relPath] = entry;
-      } else {
-        indexDirty = true;
-      }
-    }
-  } else if (rawIndex !== null) {
-    indexDirty = true;
-  }
-
-  const inFlightDigests = new Map<string, Promise<string>>();
-
-  const getFileDigest = (relPath: string): Promise<string> => {
-    const inFlight = inFlightDigests.get(relPath);
-    if (inFlight) return inFlight;
-
-    const promise = (async (): Promise<string> => {
-      const st = statsByPath.get(relPath);
-      if (!st) return 'missing';
-
-      const isRacy = st.mtimeMs >= nowMs - MTIME_RACE_WINDOW_MS;
-      const cached = persistedFiles[relPath];
+  if (isObj(rawIndex) && rawIndex.version === CACHE_VERSION && isObj(rawIndex.files)) {
+    for (const [k, v] of Object.entries(rawIndex.files)) {
       if (
-        !isRacy &&
-        cached &&
-        cached.size === st.size &&
-        cached.mtimeMs === st.mtimeMs &&
-        cached.ctimeMs === st.ctimeMs
+        statsByPath.has(k) &&
+        isObj(v) &&
+        typeof v.size === 'number' &&
+        typeof v.mtimeMs === 'number' &&
+        typeof v.ctimeMs === 'number' &&
+        typeof v.sha256 === 'string'
       ) {
-        return cached.sha256;
-      }
+        persisted[k] = v as FileHashEntry;
+      } else indexDirty = true;
+    }
+  } else if (rawIndex !== null) indexDirty = true;
 
-      const bytes = await Bun.file(join(root, relPath)).arrayBuffer();
-      const sha256 = new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
-      if (isRacy) {
-        if (Object.hasOwn(persistedFiles, relPath)) {
-          delete persistedFiles[relPath];
+  const inFlight = new Map<string, Promise<string>>();
+  const getDigest = (rel: string): Promise<string> => {
+    const cur = inFlight.get(rel);
+    if (cur) return cur;
+    const p = (async () => {
+      const st = statsByPath.get(rel);
+      if (!st) return 'missing';
+      const racy = st.mtimeMs >= nowMs - MTIME_RACE_MS;
+      const c = persisted[rel];
+      if (!racy && c && c.size === st.size && c.mtimeMs === st.mtimeMs && c.ctimeMs === st.ctimeMs)
+        return c.sha256;
+      const sha256 = new Bun.CryptoHasher('sha256')
+        .update(await Bun.file(join(root, rel)).arrayBuffer())
+        .digest('hex');
+      if (racy) {
+        if (Object.hasOwn(persisted, rel)) {
+          delete persisted[rel];
           indexDirty = true;
         }
       } else {
-        persistedFiles[relPath] = {
-          size: st.size,
-          mtimeMs: st.mtimeMs,
-          ctimeMs: st.ctimeMs,
-          sha256,
-        };
+        persisted[rel] = { ...st, sha256 };
         indexDirty = true;
       }
       return sha256;
     })();
-
-    inFlightDigests.set(relPath, promise);
-    return promise;
+    inFlight.set(rel, p);
+    return p;
   };
 
-  const computeStageHash = async (planned: PlannedStage): Promise<string | null> => {
-    const predicate = STAGE_PREDICATES[planned.stage];
-    if (!predicate) return null;
-
-    const selected = existingFiles.filter((file) => predicate(file, planned));
-    const digests = await Promise.all(selected.map((file) => getFileDigest(file)));
-
-    const hasher = new Bun.CryptoHasher('sha256');
-    hasher.update(`v${CACHE_VERSION}\0${planned.stage}\0${Bun.version}\0`);
-    for (const arg of planned.args) {
-      hasher.update(arg);
-      hasher.update('\0');
-    }
-    if (MANIFEST_DEPENDENT_STAGES.has(planned.stage)) {
-      hasher.update('manifest:');
-      hasher.update(repoManifestHash);
-      hasher.update('\0');
-    }
+  async function computeStageHash(planned: PlannedStage) {
+    const pred = STAGE_PREDICATES[planned.stage];
+    if (!pred) return null;
+    const selected = existingFiles.filter((f) => pred(f, planned));
+    const digests = await Promise.all(selected.map(getDigest));
+    const h = new Bun.CryptoHasher('sha256');
+    h.update(`v${CACHE_VERSION}\0${planned.stage}\0${Bun.version}\0${planned.args.join('\0')}\0`);
+    if (MANIFEST_STAGES.has(planned.stage)) h.update(`manifest:${repoManifestHash}\0`);
     if (planned.stage === 'formal') {
-      hasher.update(`java:${process.env.JAVA ?? ''}\0`);
-      hasher.update(`java_home:${process.env.JAVA_HOME ?? ''}\0`);
-      hasher.update(`which:${Bun.which('java') ?? ''}\0`);
-      const jarPath = join(root, '.cache', 'tla2tools-1.7.4.jar');
-      const jarState = existsSync(jarPath)
+      const jar = join(root, '.cache', 'tla2tools-1.7.4.jar');
+      const jst = existsSync(jar)
         ? (() => {
-            const st = statSync(jarPath);
-            return `${st.size}:${st.mtimeMs}`;
+            const s = statSync(jar);
+            return `${s.size}:${s.mtimeMs}`;
           })()
         : 'missing';
-      hasher.update(`jar:${jarState}\0`);
+      h.update(
+        `java:${process.env.JAVA ?? ''}\0java_home:${process.env.JAVA_HOME ?? ''}\0which:${Bun.which('java') ?? ''}\0jar:${jst}\0`,
+      );
     }
-
-    for (let i = 0; i < selected.length; i += 1) {
-      const file = selected[i];
-      const digest = digests[i];
-      if (!file || !digest) continue;
-      hasher.update(file);
-      hasher.update('\0');
-      hasher.update(digest);
-      hasher.update('\0');
-    }
-    return hasher.digest('hex');
-  };
+    for (let i = 0; i < selected.length; i += 1) h.update(`${selected[i]}\0${digests[i]}\0`);
+    return h.digest('hex');
+  }
 
   return {
-    checkStage: async (planned, readEnabled) => {
-      if (!CACHEABLE_STAGES.has(planned.stage)) {
-        return { hit: false, prepared: null };
-      }
-      const started = performance.now();
+    async checkStage(planned, readEnabled) {
+      if (!CACHEABLE.has(planned.stage)) return { hit: false, prepared: null };
+      const t0 = performance.now();
       const hash = await computeStageHash(planned);
-      if (!hash) {
-        return { hit: false, prepared: null };
-      }
+      if (!hash) return { hit: false, prepared: null };
       const prepared: PreparedStageCache = { stage: planned.stage, hash };
-      const isBackendTypecheck = planned.stage === 'typecheck:backend';
-      if (!readEnabled && !isBackendTypecheck) {
-        return { hit: false, prepared };
-      }
+      const isBeTc = planned.stage === 'typecheck:backend';
+      if (!readEnabled && !isBeTc) return { hit: false, prepared };
 
-      const rawRecord = await readJsonSafe(stageFilePath(cacheDir, planned.stage));
-      const validRecord =
-        isPlainObject(rawRecord) &&
-        rawRecord.version === CACHE_VERSION &&
-        rawRecord.stage === planned.stage;
-      const storedOutputDigest =
-        validRecord && typeof rawRecord.outputDigest === 'string' ? rawRecord.outputDigest : null;
-      const hasBackendDistMismatch = (): boolean =>
-        storedOutputDigest === null || hashBackendDistFiles(root) !== storedOutputDigest;
+      const rec = await readJsonSafe(stageFile(cacheDir, planned.stage));
+      const valid = isObj(rec) && rec.version === CACHE_VERSION && rec.stage === planned.stage;
+      const storedOut = valid && typeof rec.outputDigest === 'string' ? rec.outputDigest : null;
+      const beMismatch = () => storedOut === null || hashBackendDist(root) !== storedOut;
 
-      if (!readEnabled) {
-        return hasBackendDistMismatch()
+      if (!readEnabled)
+        return beMismatch()
           ? { hit: false, prepared, backendDistMismatch: true }
           : { hit: false, prepared };
-      }
-
-      if (!validRecord || rawRecord.hash !== hash) {
-        return isBackendTypecheck && hasBackendDistMismatch()
+      if (!valid || rec.hash !== hash)
+        return isBeTc && beMismatch()
           ? { hit: false, prepared, backendDistMismatch: true }
           : { hit: false, prepared };
-      }
 
       if (planned.stage === 'build:web') {
-        const distFingerprint = await computeWebDistFingerprint(root);
-        if (!distFingerprint || storedOutputDigest !== distFingerprint) {
-          return { hit: false, prepared };
-        }
-      } else if (isBackendTypecheck) {
-        const distFingerprint = computeBackendDistFingerprint(root);
-        if (!distFingerprint || storedOutputDigest !== distFingerprint) {
+        if ((await webDistFingerprint(root)) !== storedOut) return { hit: false, prepared };
+      } else if (isBeTc) {
+        if (backendDistFingerprint(root) !== storedOut)
           return { hit: false, prepared, backendDistMismatch: true };
-        }
       } else {
-        const distDeps = TYPECHECK_DIST_DEPS[planned.stage];
-        if (distDeps && findStaleDistPackages(root, distDeps).length > 0) {
-          return { hit: false, prepared };
-        }
+        const deps = TC_DIST_DEPS[planned.stage];
+        if (deps && findStaleDistPackages(root, deps).length > 0) return { hit: false, prepared };
       }
-
-      return { hit: true, seconds: (performance.now() - started) / 1000 };
+      return { hit: true, seconds: (performance.now() - t0) / 1000 };
     },
-
-    recordPass: async (prepared) => {
+    async recordPass(prepared) {
       if (!prepared) return;
-      const record: StageCacheRecord = {
+      const rec: { version: number; stage: StageName; hash: string; outputDigest?: string } = {
         version: CACHE_VERSION,
-        stage: prepared.stage,
-        hash: prepared.hash,
+        ...prepared,
       };
       if (prepared.stage === 'build:web') {
-        const distFingerprint = await computeWebDistFingerprint(root);
-        if (!distFingerprint) return;
-        record.outputDigest = distFingerprint;
+        const fp = await webDistFingerprint(root);
+        if (!fp) return;
+        rec.outputDigest = fp;
       } else if (prepared.stage === 'typecheck:backend') {
-        const distFingerprint = computeBackendDistFingerprint(root);
-        if (!distFingerprint) return;
-        record.outputDigest = distFingerprint;
+        const fp = backendDistFingerprint(root);
+        if (!fp) return;
+        rec.outputDigest = fp;
       }
-      await writeJsonAtomic(stageFilePath(cacheDir, prepared.stage), record);
+      await writeJsonAtomic(stageFile(cacheDir, prepared.stage), rec);
     },
-
-    flush: async () => {
+    async flush() {
       if (!indexDirty) return;
-      const payload: FileHashIndex = { version: CACHE_VERSION, files: persistedFiles };
-      await writeJsonAtomic(indexPath, payload);
+      await writeJsonAtomic(indexPath, { version: CACHE_VERSION, files: persisted });
       indexDirty = false;
     },
   };
-};
+}

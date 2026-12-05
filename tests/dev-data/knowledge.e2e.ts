@@ -1,308 +1,194 @@
 import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { type Browser, test } from '@e2e-dev/web';
 import { type App, expect, type Screen } from 'e2e';
-import { api, DATASET_ID, datasetPath, writeManifest } from '../support/business-dataset.js';
-
-const BUILD_FLAG_REASON = '专用数据构建用例：仅 E2E_DEV_DATA=1 时运行，普通回归不执行';
-const VERIFY_FLAG_REASON =
-  '专用数据只读验收：仅 E2E_DEV_DATA_VERIFY=1 时运行；不触发 embedding/模型/同步';
+import {
+  api,
+  apiAllPages,
+  DATASET_ID,
+  datasetPath,
+  enc,
+  exactlyOne,
+  must,
+  poll,
+  readManifest,
+  writeManifest,
+} from '../support/business-dataset.js';
 
 const BASE_NAME = '【青禾演示】';
 const SUBJECT = '青禾商贸｜采购与售后协作';
-const BASE_DESCRIPTION = `DEV-DATA ${DATASET_ID} · ${SUBJECT} v1；由 tests/dev-data/knowledge.e2e.ts 生成，请勿手工改名`;
-const PO_NUMBER = 'QH-PO-2026-001';
+const BASE_DESC = `DEV-DATA ${DATASET_ID} · ${SUBJECT} v1；由 tests/dev-data/knowledge.e2e.ts 生成，请勿手工改名`;
+const PO = 'QH-PO-2026-001';
 const SUPPLIER = '云杉包装';
 const PRODUCT = '竹纤维随行杯';
 const FEED_URL = 'https://hnrss.org/newest?count=3';
-const BUILD_COMMAND = 'bun run dev:data';
-const LOCAL_EMBEDDING_PROFILE_NAME = 'e2e-local-embeddings';
-
-const DOC_POLL_TIMEOUT_MS = 12 * 60_000;
-const JOB_POLL_TIMEOUT_MS = 15 * 60_000;
-const STATE_POLL_TIMEOUT_MS = 60_000;
-const POLL_INTERVAL_MS = 2_000;
-const BUILD_TIMEOUT_MS = 45 * 60_000;
-const VERIFY_TIMEOUT_MS = 5 * 60_000;
-
+const SOURCE_NAME = `${BASE_NAME}行业动态 RSS`;
 const FIXTURE_DIR = fileURLToPath(new URL('../fixtures/dev-data/knowledge/', import.meta.url));
-
-type DocKey = 'manualPo' | 'manualAfterSales' | 'uploadAcceptance' | 'uploadBamboo' | 'failedImage';
-type FolderKey = 'purchase' | 'afterSales';
-type ExpectedDocStatus = 'ready' | 'disabled' | 'failed';
-type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
-
-const FOLDER_NAMES: Record<FolderKey, string> = {
-  purchase: `${BASE_NAME}采购资料`,
-  afterSales: `${BASE_NAME}售后资料`,
-};
-const TAGS = [PO_NUMBER, SUPPLIER, PRODUCT] as const;
-
-interface DocSpec {
-  key: DocKey;
-  scenario: string;
-  title: string;
-  folder: FolderKey | null;
-  tags: string[];
-  expectedStatus: ExpectedDocStatus;
-  fixture: string;
-  uploadName: string | null;
-  requiredText: string[];
-}
-
-const DOC_SPECS: DocSpec[] = [
-  {
-    key: 'manualPo',
-    scenario: '手写采购单审批说明（实际摄取 ready）',
-    title: `${BASE_NAME}采购单 ${PO_NUMBER} 审批说明`,
-    folder: 'purchase',
-    tags: [PO_NUMBER, SUPPLIER],
-    expectedStatus: 'ready',
-    fixture: 'manual-po-2026-001.md',
-    uploadName: null,
-    requiredText: [PO_NUMBER, SUPPLIER, PRODUCT],
-  },
-  {
-    key: 'manualAfterSales',
-    scenario: '手写售后规则（摄取 ready 后停用）',
-    title: `${BASE_NAME}售后退换货规则`,
-    folder: 'afterSales',
-    tags: [PO_NUMBER],
-    expectedStatus: 'disabled',
-    fixture: 'manual-after-sales.md',
-    uploadName: null,
-    requiredText: [PO_NUMBER, SUPPLIER, PRODUCT],
-  },
-  {
-    key: 'uploadAcceptance',
-    scenario: '上传 Markdown 验收记录（实际摄取 ready）',
-    title: `${BASE_NAME}${SUPPLIER}验收记录`,
-    folder: 'purchase',
-    tags: [SUPPLIER, PO_NUMBER],
-    expectedStatus: 'ready',
-    fixture: 'upload-yunshan-acceptance.md',
-    uploadName: `${BASE_NAME}${SUPPLIER}验收记录.md`,
-    requiredText: [PO_NUMBER, SUPPLIER, '缓冲材料厚度'],
-  },
-  {
-    key: 'uploadBamboo',
-    scenario: '上传 CSV 采购明细（实际摄取 ready，表格分块）',
-    title: `${BASE_NAME}${PRODUCT}采购明细`,
-    folder: 'purchase',
-    tags: [PRODUCT, PO_NUMBER],
-    expectedStatus: 'ready',
-    fixture: 'upload-bamboo-cup.csv',
-    uploadName: `${BASE_NAME}${PRODUCT}采购明细.csv`,
-    requiredText: [PO_NUMBER, PRODUCT, SUPPLIER, '---'],
-  },
-  {
-    key: 'failedImage',
-    scenario: '上传损坏 PNG（入口接受，worker 真实摄取失败）',
-    title: `${BASE_NAME}破损图片摄取失败样例`,
-    folder: null,
-    tags: [],
-    expectedStatus: 'failed',
-    fixture: 'broken-image.base64',
-    uploadName: `${BASE_NAME}破损图片摄取失败样例.png`,
-    requiredText: [],
-  },
-];
-
+const TERM_JOB = new Set(['succeeded', 'failed', 'cancelled']);
+const TERM_DOC = new Set(['ready', 'failed', 'disabled']);
+const FOLDERS = { purchase: `${BASE_NAME}采购资料`, afterSales: `${BASE_NAME}售后资料` } as const;
+const TAGS = [PO, SUPPLIER, PRODUCT] as const;
 const WIKI_MANUAL = {
   slug: 'qinghe-po-2026-001-guide',
-  title: `${BASE_NAME}采购单 ${PO_NUMBER} 协作说明`,
+  title: `${BASE_NAME}采购单 ${PO} 协作说明`,
   fixture: 'wiki-manual.md',
 };
-const WIKI_GENERATED = {
+const WIKI_GEN = {
   slug: 'qinghe-po-2026-001-draft',
-  title: `${BASE_NAME}${PO_NUMBER} 采购知识草稿`,
-  instruction: `请依据${SUPPLIER}验收记录与${PRODUCT}采购明细，为采购单 ${PO_NUMBER} 生成一份带引用的协作说明。`,
+  title: `${BASE_NAME}${PO} 采购知识草稿`,
+  instruction: `请依据${SUPPLIER}验收记录与${PRODUCT}采购明细，为采购单 ${PO} 生成一份带引用的协作说明。`,
 };
-const SOURCE_NAME = `${BASE_NAME}行业动态 RSS`;
 
-interface KnowledgeBase {
+type DocKey = 'manualPo' | 'manualAfterSales' | 'uploadAcceptance' | 'uploadBamboo' | 'failedImage';
+type FolderKey = keyof typeof FOLDERS;
+type ExpStatus = 'ready' | 'disabled' | 'failed';
+type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
+
+type DocRow = readonly [
+  DocKey,
+  string,
+  string,
+  FolderKey | null,
+  string[],
+  ExpStatus,
+  string,
+  string | null,
+  string[],
+];
+const DOC_ROWS: readonly DocRow[] = [
+  [
+    'manualPo',
+    '手写采购单审批说明（实际摄取 ready）',
+    `${BASE_NAME}采购单 ${PO} 审批说明`,
+    'purchase',
+    [PO, SUPPLIER],
+    'ready',
+    'manual-po-2026-001.md',
+    null,
+    [PO, SUPPLIER, PRODUCT],
+  ],
+  [
+    'manualAfterSales',
+    '手写售后规则（摄取 ready 后停用）',
+    `${BASE_NAME}售后退换货规则`,
+    'afterSales',
+    [PO],
+    'disabled',
+    'manual-after-sales.md',
+    null,
+    [PO, SUPPLIER, PRODUCT],
+  ],
+  [
+    'uploadAcceptance',
+    '上传 Markdown 验收记录（实际摄取 ready）',
+    `${BASE_NAME}${SUPPLIER}验收记录`,
+    'purchase',
+    [SUPPLIER, PO],
+    'ready',
+    'upload-yunshan-acceptance.md',
+    `${BASE_NAME}${SUPPLIER}验收记录.md`,
+    [PO, SUPPLIER, '缓冲材料厚度'],
+  ],
+  [
+    'uploadBamboo',
+    '上传 CSV 采购明细（实际摄取 ready，表格分块）',
+    `${BASE_NAME}${PRODUCT}采购明细`,
+    'purchase',
+    [PRODUCT, PO],
+    'ready',
+    'upload-bamboo-cup.csv',
+    `${BASE_NAME}${PRODUCT}采购明细.csv`,
+    [PO, PRODUCT, SUPPLIER, '---'],
+  ],
+  [
+    'failedImage',
+    '上传损坏 PNG（入口接受，worker 真实摄取失败）',
+    `${BASE_NAME}破损图片摄取失败样例`,
+    null,
+    [],
+    'failed',
+    'broken-image.base64',
+    `${BASE_NAME}破损图片摄取失败样例.png`,
+    [],
+  ],
+];
+const DOC_SPECS = DOC_ROWS.map(
+  ([key, scenario, title, folder, tags, expectedStatus, fixture, uploadName, requiredText]) => ({
+    key,
+    scenario,
+    title,
+    folder,
+    tags,
+    expectedStatus,
+    fixture,
+    uploadName,
+    requiredText,
+  }),
+);
+type DocSpec = (typeof DOC_SPECS)[number];
+
+type KB = {
   id: string;
   slug: string;
   name: string;
   description: string;
-  status: 'active' | 'disabled';
+  status: string;
   embeddingProfileId: string;
   rerankProfileId: string | null;
   settings: { chunkTokens: number; chunkOverlap: number; wikiAutoUpdate: boolean };
-}
-
-interface Folder {
+};
+type Folder = { id: string; parentId: string | null; name: string; path: string };
+type KDoc = {
   id: string;
-  baseId: string;
-  parentId: string | null;
-  name: string;
-  path: string;
-}
-
-interface Tag {
-  id: string;
-  baseId: string;
-  name: string;
-}
-
-interface KnowledgeDocument {
-  id: string;
-  baseId: string;
   folderId: string | null;
   title: string;
   sourceType: string;
   mimeType: string;
-  status: 'pending' | 'processing' | 'ready' | 'failed' | 'disabled';
+  status: string;
   currentVersionId: string | null;
   tags: string[];
-}
-
-interface Chunk {
+};
+type Chunk = { id: string; kind: string; content: string; enabled: boolean };
+type WikiPage = {
   id: string;
-  documentId: string;
-  versionId: string;
-  ordinal: number;
-  kind: 'text' | 'table' | 'image';
-  content: string;
-  enabled: boolean;
-}
-
-interface DocumentVersion {
-  id: string;
-  metadata: Record<string, unknown>;
-  isCurrent: boolean;
-}
-
-interface WikiPage {
-  id: string;
-  baseId: string;
   slug: string;
   title: string;
-  status: 'draft' | 'published' | 'stale' | 'failed';
+  status: string;
   currentVersionId: string | null;
-}
-
-interface WikiVersion {
+};
+type WikiVer = {
   id: string;
-  pageId: string;
-  version: number;
   markdown: string;
   sourceChunkIds: string[];
   model: string;
   generatedBy: 'manual' | 'sdk';
-}
-
-interface WikiPageDetail extends WikiPage {
-  versions: WikiVersion[];
-}
-
-interface SourceRange {
+};
+type WikiDetail = WikiPage & { versions: WikiVer[] };
+type KSource = {
   id: string;
-  kind: string;
-  externalId: string;
-  enabled: boolean;
-}
-
-interface KnowledgeSource {
-  id: string;
-  baseId: string;
   type: string;
   name: string;
-  status: 'active' | 'paused' | 'disabled' | 'auth_error';
+  status: string;
   syncCron: string | null;
-  ranges: SourceRange[];
-}
-
-interface Job {
+  ranges: { id: string; kind: string; externalId: string; enabled: boolean }[];
+};
+type Job = {
   id: string;
-  type: 'ingest' | 'reindex' | 'sync' | 'wiki_generate';
+  type: string;
   status: JobStatus;
-  step: string | null;
   attempts: number;
   error: string | null;
-  documentId: string | null;
-  sourceId: string | null;
-}
-
-interface SyncStats {
-  listed: number;
-  created: number;
-  updated: number;
-  disabled: number;
-  failed: number;
-}
-
-interface SyncRun {
+};
+type SyncRun = {
   id: string;
-  sourceId: string;
   status: JobStatus;
-  stats: SyncStats;
+  stats: { listed: number; created: number; updated: number; disabled: number; failed: number };
   error: string | null;
-}
-
-interface ModelProfile {
-  id: string;
-  name: string;
-  kind: 'embedding' | 'rerank';
-  enabled: boolean;
-}
-
-interface Page<T> {
-  items: T[];
-  nextCursor: string | null;
-}
-
-interface DocumentRecord {
-  id: string;
-  title: string;
-  scenario: string;
-  expectedStatus: ExpectedDocStatus;
-  status: KnowledgeDocument['status'];
-  currentVersionId: string | null;
-  folderId: string | null;
-  tags: string[];
-  sourceType: string;
-  mimeType: string;
-}
-
-interface FolderRecord {
-  key: FolderKey;
-  id: string;
-  name: string;
-  path: string;
-}
-
-interface TagRecord {
-  name: string;
-  id: string;
-}
-
-interface ManualWikiRecord {
-  pageId: string;
-  slug: string;
-  title: string;
-  status: WikiPage['status'];
-  currentVersionId: string | null;
-  versionId: string | null;
-  generatedBy: string | null;
-}
-
-interface GeneratedWikiRecord {
-  pageId: string;
-  slug: string;
-  title: string;
-  status: WikiPage['status'];
-  versionId: string | null;
-  sourceChunkIds: string[];
-  model: string | null;
-  jobId: string | null;
-  jobStatus: WikiGenerateTask['status'] | null;
-}
-
-interface WikiGenerateTask {
+};
+type ModelProfile = { id: string; name: string; kind: 'embedding' | 'rerank'; enabled: boolean };
+type WikiGenTask = {
   pageId: string;
   pageTitle: string;
   instruction: string;
@@ -313,9 +199,8 @@ interface WikiGenerateTask {
   versionId: string | null;
   sourceChunkIds: string[];
   error: string | null;
-}
-
-interface FeedSyncTask {
+};
+type FeedSyncTask = {
   sourceId: string;
   status: 'requested' | JobStatus | 'unknown';
   jobId: string | null;
@@ -324,30 +209,11 @@ interface FeedSyncTask {
   finishedAt: string | null;
   error: string | null;
   runStatus: JobStatus | null;
-  stats: SyncStats | null;
+  stats: SyncRun['stats'] | null;
   importedDocumentIds: string[];
-  importedDocuments: Array<{ id: string; title: string; status: string }>;
-}
-
-interface SourceRecord {
-  id: string;
-  name: string;
-  type: 'feed';
-  status: KnowledgeSource['status'];
-  syncCron: string | null;
-  rangeIds: string[];
-  ranges: Array<{ id: string; kind: string; externalId: string; enabled: boolean }>;
-  sync: FeedSyncTask | null;
-}
-
-interface GapRecord {
-  key: string;
-  reason: string;
-  evidence: string[];
-  recordedAt: string;
-}
-
-interface KnowledgeManifest {
+  importedDocuments: { id: string; title: string; status: string }[];
+};
+type KnowledgeManifest = {
   schemaVersion: 1;
   dataset: string;
   section: 'knowledge';
@@ -355,16 +221,11 @@ interface KnowledgeManifest {
   displayName: string;
   subject: string;
   descriptionMarker: string;
-  source: {
-    origin: string;
-    via: 'e2e-ui+api';
-    buildCommand: string;
-    updatedAt: string;
-  };
+  source: { origin: string; via: 'e2e-ui+api'; buildCommand: string; updatedAt: string };
   plan: {
-    folders: Array<{ key: FolderKey; name: string }>;
+    folders: { key: FolderKey; name: string }[];
     tags: string[];
-    documents: Array<{ key: DocKey; title: string; expectedStatus: ExpectedDocStatus }>;
+    documents: { key: DocKey; title: string; expectedStatus: ExpStatus }[];
     wiki: {
       manualSlug: string;
       manualTitle: string;
@@ -373,19 +234,26 @@ interface KnowledgeManifest {
     };
     feedUrl: string;
   };
-  base: null | {
-    id: string;
-    slug: string;
-    name: string;
-    description: string;
-    status: KnowledgeBase['status'];
-    embeddingProfileId: string;
-    rerankProfileId: string | null;
-    settings: KnowledgeBase['settings'];
-  };
-  folders: FolderRecord[];
-  tags: TagRecord[];
-  documents: Partial<Record<DocKey, DocumentRecord>>;
+  base: KB | null;
+  folders: { key: FolderKey; id: string; name: string; path: string }[];
+  tags: { name: string; id: string }[];
+  documents: Partial<
+    Record<
+      DocKey,
+      {
+        id: string;
+        title: string;
+        scenario: string;
+        expectedStatus: ExpStatus;
+        status: string;
+        currentVersionId: string | null;
+        folderId: string | null;
+        tags: string[];
+        sourceType: string;
+        mimeType: string;
+      }
+    >
+  >;
   failedIngestion: null | {
     documentId: string;
     title: string;
@@ -395,14 +263,38 @@ interface KnowledgeManifest {
     error: string;
   };
   wiki: {
-    manual: ManualWikiRecord | null;
-    generated: GeneratedWikiRecord | null;
+    manual: null | {
+      pageId: string;
+      slug: string;
+      title: string;
+      status: string;
+      currentVersionId: string | null;
+      versionId: string | null;
+      generatedBy: string | null;
+    };
+    generated: null | {
+      pageId: string;
+      slug: string;
+      title: string;
+      status: string;
+      versionId: string | null;
+      sourceChunkIds: string[];
+      model: string | null;
+      jobId: string | null;
+      jobStatus: WikiGenTask['status'] | null;
+    };
   };
-  feedSource: SourceRecord | null;
-  costTasks: {
-    wikiGenerate: WikiGenerateTask | null;
-    feedSync: FeedSyncTask | null;
+  feedSource: null | {
+    id: string;
+    name: string;
+    type: 'feed';
+    status: string;
+    syncCron: string | null;
+    rangeIds: string[];
+    ranges: KSource['ranges'];
+    sync: FeedSyncTask | null;
   };
+  costTasks: { wikiGenerate: WikiGenTask | null; feedSync: FeedSyncTask | null };
   relations: {
     baseId: string | null;
     folderIds: string[];
@@ -411,887 +303,487 @@ interface KnowledgeManifest {
     wiki: { manualPageId: string | null; generatedPageId: string | null };
     sourceRangeIds: string[];
   };
-  gaps: GapRecord[];
+  gaps: { key: string; reason: string; evidence: string[]; recordedAt: string }[];
   status: 'in_progress' | 'ready' | 'partial' | 'blocked';
+};
+
+const now = () => new Date().toISOString();
+function conflict(m: string): never {
+  throw new Error(`[${DATASET_ID}] 知识数据集冲突：${m}。构建不会覆盖已有对象或改用随机名称。`);
 }
-
-const TERMINAL_JOB_STATUSES = new Set<JobStatus>(['succeeded', 'failed', 'cancelled']);
-const TERMINAL_DOC_STATUSES = new Set<KnowledgeDocument['status']>(['ready', 'failed', 'disabled']);
-
-function nowIso(): string {
-  return new Date().toISOString();
+function gapFail(m: string): never {
+  throw new Error(`[${DATASET_ID}] 知识数据集缺口：${m}。未伪造摄取、生成或同步结果。`);
 }
-
-function conflict(message: string): never {
-  throw new Error(
-    `[${DATASET_ID}] 知识数据集冲突：${message}。构建不会覆盖已有对象或改用随机名称。`,
-  );
+function verifyFail(m: string): never {
+  throw new Error(`[${DATASET_ID}] 知识数据集验收失败：${m}`);
 }
-
-function gapFailure(message: string): never {
-  throw new Error(`[${DATASET_ID}] 知识数据集缺口：${message}。未伪造摄取、生成或同步结果。`);
-}
-
-function verification(message: string): never {
-  throw new Error(`[${DATASET_ID}] 知识数据集验收失败：${message}`);
-}
-
-function required<T>(value: T | null | undefined, message: string): T {
-  if (value === null || value === undefined) verification(message);
-  return value;
-}
-
-function exactlyOne<T>(items: T[], label: string): T {
-  if (items.length === 0) verification(`缺少${label}`);
-  if (items.length > 1) verification(`${label}存在 ${items.length} 个，无法唯一确定`);
-  const [only] = items;
-  if (only === undefined) verification(`缺少${label}`);
-  return only;
-}
-
-function fixturePath(name: string): string {
-  return join(FIXTURE_DIR, name);
-}
-
-function enc(value: string): string {
-  return encodeURIComponent(value);
-}
-
-async function readFixture(name: string): Promise<string> {
-  return readFile(fixturePath(name), 'utf8');
-}
-
-function newManifest(origin: string): KnowledgeManifest {
-  return {
-    schemaVersion: 1,
-    dataset: DATASET_ID,
-    section: 'knowledge',
-    namespace: DATASET_ID,
-    displayName: BASE_NAME,
-    subject: SUBJECT,
-    descriptionMarker: BASE_DESCRIPTION,
-    source: {
-      origin,
-      via: 'e2e-ui+api',
-      buildCommand: BUILD_COMMAND,
-      updatedAt: nowIso(),
-    },
-    plan: {
-      folders: [
-        { key: 'purchase', name: FOLDER_NAMES.purchase },
-        { key: 'afterSales', name: FOLDER_NAMES.afterSales },
-      ],
-      tags: [...TAGS],
-      documents: DOC_SPECS.map((spec) => ({
-        key: spec.key,
-        title: spec.title,
-        expectedStatus: spec.expectedStatus,
-      })),
-      wiki: {
-        manualSlug: WIKI_MANUAL.slug,
-        manualTitle: WIKI_MANUAL.title,
-        generatedSlug: WIKI_GENERATED.slug,
-        generatedTitle: WIKI_GENERATED.title,
-      },
-      feedUrl: FEED_URL,
-    },
-    base: null,
-    folders: [],
-    tags: [],
-    documents: {},
-    failedIngestion: null,
-    wiki: { manual: null, generated: null },
-    feedSource: null,
-    costTasks: { wikiGenerate: null, feedSync: null },
-    relations: {
-      baseId: null,
-      folderIds: [],
-      documentFolderIds: {},
-      documentTags: {},
-      wiki: { manualPageId: null, generatedPageId: null },
-      sourceRangeIds: [],
-    },
-    gaps: [],
-    status: 'in_progress',
-  };
-}
-
-async function loadManifest(): Promise<KnowledgeManifest | null> {
+const chk = (ok: boolean, m: string) => {
+  if (!ok) verifyFail(m);
+};
+const list = <T>(b: Browser, p: string, q: Record<string, string> = {}) => {
+  const sp = new URLSearchParams({ ...q, limit: '200' });
+  return apiAllPages<T>(b, `${p}?${sp}`);
+};
+const readFix = (n: string) => readFile(join(FIXTURE_DIR, n), 'utf8');
+const findOne = <T>(xs: T[], label: string) => {
+  if (xs.length > 1) conflict(`${label}对应 ${xs.length} 个`);
+  return xs[0] ?? null;
+};
+const parseOrigin = (raw: string, fail: (m: string) => never) => {
   try {
-    return JSON.parse(await readFile(datasetPath('knowledge'), 'utf8')) as KnowledgeManifest;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
-    throw error;
+    return new URL(raw).origin;
+  } catch {
+    fail(`manifest origin 不是合法 URL：${raw}`);
   }
-}
-
-function syncRelations(manifest: KnowledgeManifest): void {
+};
+const setGap = (m: KnowledgeManifest, key: string, reason: string, evidence: string[]) => {
+  const entry = { key, reason, evidence, recordedAt: now() };
+  const i = m.gaps.findIndex((g) => g.key === key);
+  if (i >= 0) m.gaps[i] = entry;
+  else m.gaps.push(entry);
+};
+const clearGap = (m: KnowledgeManifest, key: string) => {
+  m.gaps = m.gaps.filter((g) => g.key !== key);
+};
+const save = (m: KnowledgeManifest) => {
+  m.source.updatedAt = now();
   const documentFolderIds: Record<string, string | null> = {};
   const documentTags: Record<string, string[]> = {};
-  for (const spec of DOC_SPECS) {
-    const record = manifest.documents[spec.key];
-    documentFolderIds[spec.key] = record?.folderId ?? null;
-    documentTags[spec.key] = record?.tags ?? [];
+  for (const s of DOC_SPECS) {
+    documentFolderIds[s.key] = m.documents[s.key]?.folderId ?? null;
+    documentTags[s.key] = m.documents[s.key]?.tags ?? [];
   }
-  manifest.costTasks.feedSync = manifest.feedSource?.sync ?? null;
-  manifest.relations = {
-    baseId: manifest.base?.id ?? null,
-    folderIds: manifest.folders.map((folder) => folder.id),
+  m.costTasks.feedSync = m.feedSource?.sync ?? null;
+  m.relations = {
+    baseId: m.base?.id ?? null,
+    folderIds: m.folders.map((f) => f.id),
     documentFolderIds,
     documentTags,
     wiki: {
-      manualPageId: manifest.wiki.manual?.pageId ?? null,
-      generatedPageId: manifest.wiki.generated?.pageId ?? null,
+      manualPageId: m.wiki.manual?.pageId ?? null,
+      generatedPageId: m.wiki.generated?.pageId ?? null,
     },
-    sourceRangeIds: manifest.feedSource?.rangeIds ?? [],
+    sourceRangeIds: m.feedSource?.rangeIds ?? [],
   };
-}
+  writeManifest('knowledge', m);
+};
+const newManifest = (origin: string): KnowledgeManifest => ({
+  schemaVersion: 1,
+  dataset: DATASET_ID,
+  section: 'knowledge',
+  namespace: DATASET_ID,
+  displayName: BASE_NAME,
+  subject: SUBJECT,
+  descriptionMarker: BASE_DESC,
+  source: { origin, via: 'e2e-ui+api', buildCommand: 'bun run dev:data', updatedAt: now() },
+  plan: {
+    folders: (Object.entries(FOLDERS) as [FolderKey, string][]).map(([key, name]) => ({
+      key,
+      name,
+    })),
+    tags: [...TAGS],
+    documents: DOC_SPECS.map(({ key, title, expectedStatus }) => ({ key, title, expectedStatus })),
+    wiki: {
+      manualSlug: WIKI_MANUAL.slug,
+      manualTitle: WIKI_MANUAL.title,
+      generatedSlug: WIKI_GEN.slug,
+      generatedTitle: WIKI_GEN.title,
+    },
+    feedUrl: FEED_URL,
+  },
+  base: null,
+  folders: [],
+  tags: [],
+  documents: {},
+  failedIngestion: null,
+  wiki: { manual: null, generated: null },
+  feedSource: null,
+  costTasks: { wikiGenerate: null, feedSync: null },
+  relations: {
+    baseId: null,
+    folderIds: [],
+    documentFolderIds: {},
+    documentTags: {},
+    wiki: { manualPageId: null, generatedPageId: null },
+    sourceRangeIds: [],
+  },
+  gaps: [],
+  status: 'in_progress',
+});
 
-async function saveManifest(manifest: KnowledgeManifest): Promise<void> {
-  manifest.source.updatedAt = nowIso();
-  syncRelations(manifest);
-  writeManifest('knowledge', manifest);
-}
-
-function assertManifestIdentity(manifest: KnowledgeManifest): void {
-  if (manifest.schemaVersion !== 1)
-    verification(`manifest schemaVersion 为 ${manifest.schemaVersion}`);
-  if (manifest.dataset !== DATASET_ID) verification(`manifest dataset 为 ${manifest.dataset}`);
-  if (manifest.section !== 'knowledge') verification(`manifest section 为 ${manifest.section}`);
-  if (manifest.namespace !== DATASET_ID)
-    verification(`manifest namespace 为 ${manifest.namespace}`);
-  if (manifest.displayName !== BASE_NAME)
-    verification(`manifest displayName 为 ${manifest.displayName}`);
-  if (manifest.subject !== SUBJECT) verification(`manifest subject 为 ${manifest.subject}`);
-  if (manifest.descriptionMarker !== BASE_DESCRIPTION) {
-    verification('manifest descriptionMarker 与固定数据集标记不一致');
-  }
-  if (manifest.plan.feedUrl !== FEED_URL) verification('manifest feedUrl 与固定来源地址不一致');
-}
-
-function recordGap(
-  manifest: KnowledgeManifest,
-  key: string,
-  reason: string,
-  evidence: string[],
-): void {
-  const next: GapRecord = { key, reason, evidence, recordedAt: nowIso() };
-  const index = manifest.gaps.findIndex((entry) => entry.key === key);
-  if (index >= 0) manifest.gaps[index] = next;
-  else manifest.gaps.push(next);
-}
-
-function clearGap(manifest: KnowledgeManifest, key: string): void {
-  manifest.gaps = manifest.gaps.filter((entry) => entry.key !== key);
-}
-
-function findGap(manifest: KnowledgeManifest, key: string): GapRecord | undefined {
-  return manifest.gaps.find((entry) => entry.key === key);
-}
-
-async function poll<T>(
-  label: string,
-  read: () => Promise<T>,
-  done: (value: T) => boolean,
-  timeoutMs: number,
-): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const value = await read();
-    if (done(value)) return value;
-    if (Date.now() >= deadline) {
-      throw new Error(`[${DATASET_ID}] 等待超时：${label}`);
-    }
-    await sleep(POLL_INTERVAL_MS);
-  }
-}
-
-async function listAll<T>(
-  browser: Browser,
-  path: string,
-  params: Record<string, string> = {},
-): Promise<T[]> {
-  const items: T[] = [];
-  let cursor: string | null = null;
-  do {
-    const search = new URLSearchParams({ ...params, limit: '200' });
-    if (cursor !== null) search.set('cursor', cursor);
-    const page = await api<Page<T>>(browser, `${path}?${search.toString()}`);
-    items.push(...page.items);
-    cursor = page.nextCursor;
-  } while (cursor !== null);
-  return items;
-}
-
-async function findBase(browser: Browser): Promise<KnowledgeBase | null> {
-  const bases = await listAll<KnowledgeBase>(browser, '/api/knowledge/bases');
-  const matches = bases.filter((base) => base.slug === DATASET_ID);
-  if (matches.length > 1) conflict(`slug ${DATASET_ID} 对应 ${matches.length} 个知识库`);
-  return matches[0] ?? null;
-}
-
-async function fetchDocument(browser: Browser, documentId: string): Promise<KnowledgeDocument> {
-  return api<KnowledgeDocument>(browser, `/api/knowledge/documents/${enc(documentId)}`);
-}
-
-async function findDocumentByTitle(
-  browser: Browser,
-  baseId: string,
-  title: string,
-): Promise<KnowledgeDocument | null> {
-  const documents = await listAll<KnowledgeDocument>(
-    browser,
-    `/api/knowledge/bases/${enc(baseId)}/documents`,
+const docRec = (s: DocSpec, d: KDoc) => ({
+  id: d.id,
+  title: d.title,
+  scenario: s.scenario,
+  expectedStatus: s.expectedStatus,
+  status: d.status,
+  currentVersionId: d.currentVersionId,
+  folderId: d.folderId,
+  tags: d.tags,
+  sourceType: d.sourceType,
+  mimeType: d.mimeType,
+});
+const srcRec = (s: KSource, sync: FeedSyncTask | null) => ({
+  id: s.id,
+  name: s.name,
+  type: 'feed' as const,
+  status: s.status,
+  syncCron: s.syncCron,
+  rangeIds: s.ranges.map((r) => r.id),
+  ranges: s.ranges.map(({ id, kind, externalId, enabled }) => ({ id, kind, externalId, enabled })),
+  sync,
+});
+const waitJob = (b: Browser, id: string) =>
+  poll(
+    () => api<Job>(b, `/api/knowledge/jobs/${enc(id)}`),
+    (j) => TERM_JOB.has(j.status),
+    `知识任务 ${id}`,
+    15 * 60_000,
+    2_000,
   );
-  const matches = documents.filter((document) => document.title === title);
-  if (matches.length > 1) conflict(`文档标题「${title}」对应 ${matches.length} 个文档`);
-  return matches[0] ?? null;
-}
-
-async function fetchChunks(browser: Browser, documentId: string): Promise<Chunk[]> {
-  return listAll<Chunk>(browser, `/api/knowledge/documents/${enc(documentId)}/chunks`);
-}
-
-async function findWikiPage(
-  browser: Browser,
-  baseId: string,
-  slug: string,
-): Promise<WikiPage | null> {
-  const pages = await listAll<WikiPage>(browser, `/api/knowledge/bases/${enc(baseId)}/wiki-pages`);
-  const matches = pages.filter((page) => page.slug === slug);
-  if (matches.length > 1) conflict(`Wiki slug ${slug} 对应 ${matches.length} 个页面`);
-  return matches[0] ?? null;
-}
-
-async function fetchWikiPage(browser: Browser, pageId: string): Promise<WikiPageDetail> {
-  return api<WikiPageDetail>(browser, `/api/knowledge/wiki-pages/${enc(pageId)}?limit=200`);
-}
-
-async function fetchJob(browser: Browser, jobId: string): Promise<Job> {
-  return api<Job>(browser, `/api/knowledge/jobs/${enc(jobId)}`);
-}
-
-async function waitJob(browser: Browser, jobId: string): Promise<Job> {
-  return poll(
-    `知识任务 ${jobId}`,
-    () => fetchJob(browser, jobId),
-    (job) => TERMINAL_JOB_STATUSES.has(job.status),
-    JOB_POLL_TIMEOUT_MS,
+const findBase = async (b: Browser) =>
+  findOne(
+    (await list<KB>(b, '/api/knowledge/bases')).filter((x) => x.slug === DATASET_ID),
+    `slug ${DATASET_ID}`,
   );
-}
-
-async function fetchSyncRun(
-  browser: Browser,
-  sourceId: string,
-  syncRunId: string,
-): Promise<SyncRun> {
-  const response = await api<Page<SyncRun>>(
-    browser,
-    `/api/knowledge/sources/${enc(sourceId)}/runs?limit=200`,
+const findDoc = async (b: Browser, baseId: string, title: string) =>
+  findOne(
+    (await list<KDoc>(b, `/api/knowledge/bases/${enc(baseId)}/documents`)).filter(
+      (d) => d.title === title,
+    ),
+    `文档「${title}」`,
   );
-  return required(
-    response.items.find((run) => run.id === syncRunId),
-    `来源 ${sourceId} 找不到同步运行 ${syncRunId}`,
+const findWiki = async (b: Browser, baseId: string, slug: string) =>
+  findOne(
+    (await list<WikiPage>(b, `/api/knowledge/bases/${enc(baseId)}/wiki-pages`)).filter(
+      (p) => p.slug === slug,
+    ),
+    `Wiki ${slug}`,
   );
-}
+const getWiki = (b: Browser, id: string) =>
+  api<WikiDetail>(b, `/api/knowledge/wiki-pages/${enc(id)}?limit=200`);
+const getSyncRun = async (b: Browser, srcId: string, runId: string) => {
+  const p = await api<{ items: SyncRun[] }>(
+    b,
+    `/api/knowledge/sources/${enc(srcId)}/runs?limit=200`,
+  );
+  return must(
+    p.items.find((r) => r.id === runId),
+    `来源 ${srcId} 找不到同步运行 ${runId}`,
+  );
+};
 
-async function pickEmbeddingProfile(browser: Browser): Promise<ModelProfile | null> {
-  const profiles = await api<ModelProfile[]>(browser, '/api/knowledge/model-profiles');
-  return profiles.find((profile) => profile.kind === 'embedding' && profile.enabled) ?? null;
-}
-
-async function ensureLocalEmbeddingProfile(browser: Browser): Promise<ModelProfile | null> {
+async function ensureLocalEmbedding(b: Browser): Promise<ModelProfile | null> {
   const endpointUrl = process.env.E2E_EMBEDDING_URL?.trim();
   if (!endpointUrl) return null;
-  const model = process.env.E2E_EMBEDDING_MODEL?.trim() || 'local-deterministic';
   const target = {
     endpointUrl,
-    model,
+    model: process.env.E2E_EMBEDDING_MODEL?.trim() || 'local-deterministic',
     embeddingProtocol: 'openai',
     imageInputEnabled: false,
     enabled: true,
   } as const;
-  const profiles = await api<ModelProfile[]>(browser, '/api/knowledge/model-profiles');
-  const existing = profiles.find(
-    (profile) => profile.kind === 'embedding' && profile.name === LOCAL_EMBEDDING_PROFILE_NAME,
-  );
-  if (existing !== undefined) {
-    return api<ModelProfile>(browser, `/api/knowledge/model-profiles/${enc(existing.id)}`, {
-      method: 'PATCH',
-      body: target,
-    });
-  }
-  return api<ModelProfile>(browser, '/api/knowledge/model-profiles', {
-    method: 'POST',
-    body: { kind: 'embedding', name: LOCAL_EMBEDDING_PROFILE_NAME, ...target },
-  });
+  const profiles = await api<ModelProfile[]>(b, '/api/knowledge/model-profiles');
+  const hit = profiles.find((p) => p.kind === 'embedding' && p.name === 'e2e-local-embeddings');
+  return hit
+    ? api<ModelProfile>(b, `/api/knowledge/model-profiles/${enc(hit.id)}`, {
+        method: 'PATCH',
+        body: target,
+      })
+    : api<ModelProfile>(b, '/api/knowledge/model-profiles', {
+        method: 'POST',
+        body: { kind: 'embedding', name: 'e2e-local-embeddings', ...target },
+      });
 }
 
-function documentRecord(spec: DocSpec, document: KnowledgeDocument): DocumentRecord {
-  return {
-    id: document.id,
-    title: document.title,
-    scenario: spec.scenario,
-    expectedStatus: spec.expectedStatus,
-    status: document.status,
-    currentVersionId: document.currentVersionId,
-    folderId: document.folderId,
-    tags: document.tags,
-    sourceType: document.sourceType,
-    mimeType: document.mimeType,
-  };
-}
-
-function sourceRecord(source: KnowledgeSource, sync: FeedSyncTask | null): SourceRecord {
-  return {
-    id: source.id,
-    name: source.name,
-    type: 'feed',
-    status: source.status,
-    syncCron: source.syncCron,
-    rangeIds: source.ranges.map((range) => range.id),
-    ranges: source.ranges.map((range) => ({
-      id: range.id,
-      kind: range.kind,
-      externalId: range.externalId,
-      enabled: range.enabled,
-    })),
-    sync,
-  };
-}
-
-async function createBaseViaUi(input: {
-  app: App;
-  screen: Screen;
-  browser: Browser;
-  profile: ModelProfile;
-}): Promise<void> {
-  const { app, screen, browser, profile } = input;
-  await app.open('/knowledge');
-  await screen.getByRole('button', { name: '新建知识库' }).first().tap();
-  await browser.locator('#knowledge-name').fill(BASE_NAME);
-  await browser.locator('#knowledge-description').fill(BASE_DESCRIPTION);
-
-  const slug = browser.locator('#knowledge-slug');
-  if (!(await slug.isVisible())) {
-    await screen.getByRole('button', { name: '高级设置', exact: true }).tap();
-  }
-  await slug.fill(DATASET_ID);
-
-  if ((await browser.locator('#knowledge-embedding').count()) > 0) {
-    await screen.getByRole('combobox', { name: /^Embedding/ }).tap();
-    await screen.getByRole('option', profile.name, { exact: true }).tap();
-  }
-
-  await screen.getByRole('dialog').getByRole('button', { name: '创建', exact: true }).tap();
-  await expect(browser).toHaveURL(/\/knowledge\/kb_/);
-}
-
-async function createManualDocumentViaUi(input: {
-  app: App;
-  screen: Screen;
-  browser: Browser;
-  baseId: string;
-  spec: DocSpec;
-  content: string;
-}): Promise<void> {
-  const { app, screen, browser, baseId, spec, content } = input;
-  await app.open(`/knowledge/${baseId}`);
-  await screen.getByRole('button', { name: '导入', exact: true }).tap();
-  await screen.getByRole('menuitem', '手写文档').tap();
-  await browser.locator('#knowledge-manual-title').fill(spec.title);
-  if (spec.tags.length > 0) {
-    await browser.locator('#knowledge-manual-tags').fill(spec.tags.join(', '));
-  }
-  await browser.locator('[contenteditable="true"][aria-label="正文（Markdown）"]').fill(content);
-  await screen.getByRole('dialog').getByRole('button', { name: '导入', exact: true }).tap();
-  await screen.getByRole('dialog').waitFor({ state: 'hidden' });
-}
-
-async function uploadDocumentsViaUi(input: {
-  app: App;
-  browser: Browser;
-  baseId: string;
-  specs: DocSpec[];
-}): Promise<string> {
-  const { app, browser, baseId, specs } = input;
-  await app.open(`/knowledge/${baseId}`);
-  const inputElement = browser.locator('input[aria-label="选择要上传的文件"]');
-  await inputElement.waitFor({ state: 'attached' });
-  const temp = await mkdtemp(join(tmpdir(), `${DATASET_ID}-knowledge-upload-`));
-  try {
-    const paths: string[] = [];
-    for (const spec of specs) {
-      const uploadName = spec.uploadName;
-      if (uploadName === null) throw new Error(`文档 ${spec.key} 缺少上传文件名`);
-      const target = join(temp, uploadName);
-      if (spec.fixture.endsWith('.base64')) {
-        const encoded = (await readFixture(spec.fixture)).trim();
-        await writeFile(target, Buffer.from(encoded, 'base64'));
-      } else {
-        await copyFile(fixturePath(spec.fixture), target);
-      }
-      paths.push(target);
-    }
-    await inputElement.setInputFiles(paths);
-  } catch (error) {
-    await rm(temp, { recursive: true, force: true });
-    throw error;
-  }
-  return temp;
-}
-
-async function createWikiPageViaUi(input: {
-  app: App;
-  screen: Screen;
-  browser: Browser;
-  baseId: string;
-  page: { slug: string; title: string };
-}): Promise<void> {
-  const { app, screen, browser, baseId, page } = input;
-  await app.open(`/knowledge/${baseId}?panel=wiki`);
-  await screen.getByRole('button', { name: '新建 Wiki 页面' }).tap();
-  await browser.locator('#wiki-title').fill(page.title);
-  await browser.locator('#wiki-slug').fill(page.slug);
-  await screen.getByRole('dialog').getByRole('button', { name: '创建', exact: true }).tap();
-  await screen.getByRole('dialog').waitFor({ state: 'hidden' });
-}
-
-async function publishWikiViaUi(input: {
-  app: App;
-  screen: Screen;
-  browser: Browser;
-  baseId: string;
-  pageId: string;
-  markdown: string;
-}): Promise<void> {
-  const { app, screen, browser, baseId, pageId, markdown } = input;
-  await app.open(`/knowledge/${baseId}?panel=wiki&page=${enc(pageId)}`);
-  await screen.getByRole('button', { name: '编辑正文', exact: true }).waitFor();
-  await screen.getByRole('button', { name: '编辑正文', exact: true }).tap();
-  await browser.locator('#knowledge-wiki-markdown').fill(markdown);
-  await screen.getByRole('dialog').getByRole('button', { name: '保存草稿', exact: true }).tap();
-  await screen.getByRole('dialog').waitFor({ state: 'hidden' });
-  await screen.getByRole('button', { name: '发布此版本' }).first().waitFor();
-  await screen.getByRole('button', { name: '发布此版本' }).first().tap();
-  await screen.getByRole('dialog').getByRole('button', { name: '发布', exact: true }).tap();
-  await screen.getByRole('dialog').waitFor({ state: 'hidden' });
-}
-
-async function ensureFolders(
-  manifest: KnowledgeManifest,
-  browser: Browser,
-  baseId: string,
-): Promise<Record<FolderKey, string>> {
-  const folders = await api<Folder[]>(browser, `/api/knowledge/bases/${enc(baseId)}/folders`);
-  const ids = {} as Record<FolderKey, string>;
-  const records: FolderRecord[] = [];
-  for (const [key, name] of Object.entries(FOLDER_NAMES) as Array<[FolderKey, string]>) {
-    const matches = folders.filter((folder) => folder.name === name);
-    if (matches.length > 1) conflict(`文件夹名称「${name}」对应 ${matches.length} 个文件夹`);
-    const recorded = manifest.folders.find((entry) => entry.key === key);
-    let folder = matches[0];
-    if (folder === undefined && recorded !== undefined) {
-      conflict(`manifest 记录的文件夹 ${recorded.id}（${name}）已不存在`);
-    }
-    if (folder === undefined) {
-      folder = await api<Folder>(browser, `/api/knowledge/bases/${enc(baseId)}/folders`, {
+async function ensureFoldersAndTags(m: KnowledgeManifest, b: Browser, baseId: string) {
+  const folders = await api<Folder[]>(b, `/api/knowledge/bases/${enc(baseId)}/folders`);
+  const fIds = {} as Record<FolderKey, string>;
+  const prevFolders = m.folders;
+  m.folders = [];
+  for (const [key, name] of Object.entries(FOLDERS) as [FolderKey, string][]) {
+    let f = findOne(
+      folders.filter((x) => x.name === name),
+      `文件夹「${name}」`,
+    );
+    const rec = prevFolders.find((x) => x.key === key);
+    if (!f && rec) conflict(`manifest 文件夹 ${rec.id} 已不存在`);
+    if (!f) {
+      f = await api<Folder>(b, `/api/knowledge/bases/${enc(baseId)}/folders`, {
         method: 'POST',
         body: { parentId: null, name },
       });
-    } else if (folder.parentId !== null || folder.path !== `/${name}`) {
-      conflict(`文件夹「${name}」已存在但位置为 ${folder.path}，不是数据集固定根目录`);
-    } else if (recorded !== undefined && recorded.id !== folder.id) {
-      conflict(`文件夹「${name}」的 ID ${folder.id} 与 manifest ${recorded.id} 不一致`);
-    }
-    ids[key] = folder.id;
-    records.push({ key, id: folder.id, name: folder.name, path: folder.path });
+    } else if (f.parentId !== null || f.path !== `/${name}`) {
+      conflict(`文件夹「${name}」位置为 ${f.path}`);
+    } else if (rec && rec.id !== f.id) conflict(`文件夹「${name}」ID 与 manifest 不一致`);
+    fIds[key] = f.id;
+    m.folders.push({ key, id: f.id, name: f.name, path: f.path });
   }
-  manifest.folders = records;
-  return ids;
-}
-
-async function ensureTags(
-  manifest: KnowledgeManifest,
-  browser: Browser,
-  baseId: string,
-): Promise<Record<string, string>> {
-  const tags = await api<Tag[]>(browser, `/api/knowledge/bases/${enc(baseId)}/tags`);
-  const ids: Record<string, string> = {};
-  const records: TagRecord[] = [];
+  const tags = await api<{ id: string; name: string }[]>(
+    b,
+    `/api/knowledge/bases/${enc(baseId)}/tags`,
+  );
+  const prevTags = m.tags;
+  m.tags = [];
   for (const name of TAGS) {
-    const matches = tags.filter((tag) => tag.name === name);
-    if (matches.length > 1) conflict(`标签「${name}」对应 ${matches.length} 个标签`);
-    const recorded = manifest.tags.find((entry) => entry.name === name);
-    let tag = matches[0];
-    if (tag === undefined && recorded !== undefined) {
-      conflict(`manifest 记录的标签 ${recorded.id}（${name}）已不存在`);
-    }
-    if (tag === undefined) {
-      tag = await api<Tag>(browser, `/api/knowledge/bases/${enc(baseId)}/tags`, {
+    let t = findOne(
+      tags.filter((x) => x.name === name),
+      `标签「${name}」`,
+    );
+    const rec = prevTags.find((x) => x.name === name);
+    if (!t && rec) conflict(`manifest 标签 ${rec.id} 已不存在`);
+    if (!t) {
+      t = await api<{ id: string; name: string }>(b, `/api/knowledge/bases/${enc(baseId)}/tags`, {
         method: 'POST',
         body: { name },
       });
-    } else if (recorded !== undefined && recorded.id !== tag.id) {
-      conflict(`标签「${name}」的 ID ${tag.id} 与 manifest ${recorded.id} 不一致`);
-    }
-    ids[name] = tag.id;
-    records.push({ name, id: tag.id });
+    } else if (rec && rec.id !== t.id) conflict(`标签「${name}」ID 与 manifest 不一致`);
+    m.tags.push({ name, id: t.id });
   }
-  manifest.tags = records;
-  return ids;
+  save(m);
+  return fIds;
 }
 
-async function ensureDocumentMetadata(input: {
-  browser: Browser;
-  spec: DocSpec;
-  document: KnowledgeDocument;
-  folderIds: Record<FolderKey, string>;
-}): Promise<KnowledgeDocument> {
-  const { browser, spec, document, folderIds } = input;
-  const patch: { folderId?: string; tags?: string[] } = {};
-  if (spec.folder !== null) {
-    const expectedFolderId = folderIds[spec.folder];
-    if (document.folderId === null) patch.folderId = expectedFolderId;
-    else if (document.folderId !== expectedFolderId) {
-      conflict(`文档「${spec.title}」已被移动到其他文件夹（${document.folderId}）`);
-    }
-  }
-  if (spec.tags.length > 0) {
-    const missing = spec.tags.filter((tag) => !document.tags.includes(tag));
-    if (missing.length > 0) {
-      if (document.tags.length === 0) patch.tags = spec.tags;
-      else {
-        conflict(`文档「${spec.title}」的标签已被修改，缺少 ${missing.join('、')}`);
-      }
-    }
-  }
-  if (Object.keys(patch).length === 0) return document;
-  return api<KnowledgeDocument>(browser, `/api/knowledge/documents/${enc(document.id)}`, {
-    method: 'PATCH',
-    body: patch,
-  });
-}
-
-async function latestIngestJob(
-  browser: Browser,
+async function ensureDocuments(
+  app: App,
+  screen: Screen,
+  b: Browser,
+  m: KnowledgeManifest,
   baseId: string,
-  documentId: string,
-): Promise<Job | null> {
-  const jobs = await listAll<Job>(browser, '/api/knowledge/jobs', {
-    baseId,
-    documentId,
-  });
-  return jobs.find((job) => job.type === 'ingest') ?? null;
-}
-
-async function waitIngestOutcome(
-  browser: Browser,
-  baseId: string,
-  documentId: string,
-  publishDraft = false,
-): Promise<{ job: Job; document: KnowledgeDocument }> {
-  const job = await poll<Job | null>(
-    `文档 ${documentId} 摄取任务`,
-    () => latestIngestJob(browser, baseId, documentId),
-    (value) => value !== null && TERMINAL_JOB_STATUSES.has(value.status),
-    DOC_POLL_TIMEOUT_MS,
-  );
-  if (job === null) throw new Error(`[${DATASET_ID}] 文档 ${documentId} 没有摄取任务`);
-  let current = await fetchDocument(browser, documentId);
-  if (publishDraft && job.status === 'succeeded' && current.status === 'pending') {
-    const versions = await listAll<DocumentVersion>(
-      browser,
-      `/api/knowledge/documents/${enc(documentId)}/versions`,
+  fIds: Record<FolderKey, string>,
+) {
+  const existing = await list<KDoc>(b, `/api/knowledge/bases/${enc(baseId)}/documents`);
+  for (const s of DOC_SPECS) {
+    const found = findOne(
+      existing.filter((d) => d.title === s.title),
+      `文档「${s.title}」`,
     );
-    const draft = versions.find(
-      (version) => version.metadata.publication === 'draft' && !version.isCurrent,
-    );
-    if (draft === undefined) gapFailure(`手写文档 ${documentId} 摄取完成但没有可发布的草稿`);
-    current = await api<KnowledgeDocument>(
-      browser,
-      `/api/knowledge/documents/${enc(documentId)}/publish`,
-      { method: 'POST', body: { versionId: draft.id, expectedVersionId: null } },
-    );
-  }
-  const document = TERMINAL_DOC_STATUSES.has(current.status)
-    ? current
-    : await poll(
-        `文档 ${documentId} 摄取状态`,
-        () => fetchDocument(browser, documentId),
-        (value) => TERMINAL_DOC_STATUSES.has(value.status),
-        STATE_POLL_TIMEOUT_MS,
-      );
-  return { job, document };
-}
-
-async function ensureDocuments(input: {
-  app: App;
-  screen: Screen;
-  browser: Browser;
-  manifest: KnowledgeManifest;
-  baseId: string;
-  folderIds: Record<FolderKey, string>;
-}): Promise<void> {
-  const { app, screen, browser, manifest, baseId, folderIds } = input;
-  const existing = await listAll<KnowledgeDocument>(
-    browser,
-    `/api/knowledge/bases/${enc(baseId)}/documents`,
-  );
-
-  for (const spec of DOC_SPECS) {
-    const matches = existing.filter((document) => document.title === spec.title);
-    if (matches.length > 1) conflict(`文档标题「${spec.title}」对应 ${matches.length} 个文档`);
-    const found = matches[0];
-    const recorded = manifest.documents[spec.key];
-    if (found === undefined && recorded !== undefined) {
-      conflict(`manifest 记录的文档「${spec.title}」(${recorded.id}) 已不存在`);
-    }
-    if (found !== undefined && recorded !== undefined && recorded.id !== found.id) {
-      conflict(`文档「${spec.title}」的 ID ${found.id} 与 manifest ${recorded.id} 不一致`);
-    }
-    if (found !== undefined) {
-      manifest.documents[spec.key] = documentRecord(spec, found);
-      await saveManifest(manifest);
+    const rec = m.documents[s.key];
+    if (!found && rec) conflict(`manifest 文档「${s.title}」(${rec.id}) 已不存在`);
+    if (found && rec && rec.id !== found.id) conflict(`文档「${s.title}」ID 与 manifest 不一致`);
+    if (found) {
+      m.documents[s.key] = docRec(s, found);
+      save(m);
       continue;
     }
-    if (spec.uploadName === null) {
-      await createManualDocumentViaUi({
-        app,
-        screen,
-        browser,
-        baseId,
-        spec,
-        content: await readFixture(spec.fixture),
-      });
+    if (s.uploadName === null) {
+      await app.open(`/knowledge/${baseId}`);
+      await screen.getByRole('button', { name: '导入', exact: true }).tap();
+      await screen.getByRole('menuitem', '手写文档').tap();
+      await b.locator('#knowledge-manual-title').fill(s.title);
+      if (s.tags.length > 0) await b.locator('#knowledge-manual-tags').fill(s.tags.join(', '));
+      await b
+        .locator('[contenteditable="true"][aria-label="正文（Markdown）"]')
+        .fill(await readFix(s.fixture));
+      await screen.getByRole('dialog').getByRole('button', { name: '导入', exact: true }).tap();
+      await screen.getByRole('dialog').waitFor({ state: 'hidden' });
     }
   }
 
   const missingUploads = DOC_SPECS.filter(
-    (spec) =>
-      spec.uploadName !== null && !existing.some((document) => document.title === spec.title),
+    (s) => s.uploadName !== null && !existing.some((d) => d.title === s.title),
   );
-  let uploadTemp: string | null = null;
+  let tempDir: string | null = null;
   try {
     if (missingUploads.length > 0) {
-      uploadTemp = await uploadDocumentsViaUi({
-        app,
-        browser,
-        baseId,
-        specs: missingUploads,
-      });
+      await app.open(`/knowledge/${baseId}`);
+      const input = b.locator('input[aria-label="选择要上传的文件"]');
+      await input.waitFor({ state: 'attached' });
+      tempDir = await mkdtemp(join(tmpdir(), `${DATASET_ID}-knowledge-upload-`));
+      const paths: string[] = [];
+      for (const s of missingUploads) {
+        const target = join(tempDir, must(s.uploadName, `文档 ${s.key} 缺少上传文件名`));
+        if (s.fixture.endsWith('.base64')) {
+          await writeFile(target, Buffer.from((await readFix(s.fixture)).trim(), 'base64'));
+        } else {
+          await copyFile(join(FIXTURE_DIR, s.fixture), target);
+        }
+        paths.push(target);
+      }
+      await input.setInputFiles(paths);
     }
 
-    for (const spec of DOC_SPECS) {
-      const document = await poll(
-        `文档「${spec.title}」出现`,
-        () => findDocumentByTitle(browser, baseId, spec.title),
-        (value) => value !== null,
-        DOC_POLL_TIMEOUT_MS,
+    for (const s of DOC_SPECS) {
+      const doc = must(
+        await poll(
+          () => findDoc(b, baseId, s.title),
+          (v) => v !== null,
+          `文档「${s.title}」出现`,
+          12 * 60_000,
+          2_000,
+        ),
+        `文档「${s.title}」没有创建成功`,
       );
-      if (document === null) conflict(`文档「${spec.title}」没有创建成功`);
-      const outcome = await waitIngestOutcome(
-        browser,
-        baseId,
-        document.id,
-        spec.uploadName === null,
+      const job = must(
+        await poll(
+          async () =>
+            (await list<Job>(b, '/api/knowledge/jobs', { baseId, documentId: doc.id })).find(
+              (j) => j.type === 'ingest',
+            ) ?? null,
+          (j) => j !== null && TERM_JOB.has(j.status),
+          `文档 ${doc.id} 摄取任务`,
+          12 * 60_000,
+          2_000,
+        ),
+        `文档 ${doc.id} 没有摄取任务`,
       );
-      let terminal = outcome.document;
-
-      if (spec.expectedStatus === 'failed') {
-        if (outcome.job.status !== 'failed') {
-          gapFailure(
-            `文档「${spec.title}」的摄取任务状态为 ${outcome.job.status}，预期 failed；任务错误：${outcome.job.error ?? '(无)'}`,
+      let cur = await api<KDoc>(b, `/api/knowledge/documents/${enc(doc.id)}`);
+      if (s.uploadName === null && job.status === 'succeeded' && cur.status === 'pending') {
+        const vers = await list<{
+          id: string;
+          metadata: Record<string, unknown>;
+          isCurrent: boolean;
+        }>(b, `/api/knowledge/documents/${enc(doc.id)}/versions`);
+        const draft = vers.find((v) => v.metadata.publication === 'draft' && !v.isCurrent);
+        if (!draft) gapFail(`手写文档 ${doc.id} 摄取完成但没有可发布的草稿`);
+        cur = await api<KDoc>(b, `/api/knowledge/documents/${enc(doc.id)}/publish`, {
+          method: 'POST',
+          body: { versionId: draft.id, expectedVersionId: null },
+        });
+      }
+      let terminal = TERM_DOC.has(cur.status)
+        ? cur
+        : await poll(
+            () => api<KDoc>(b, `/api/knowledge/documents/${enc(doc.id)}`),
+            (v) => TERM_DOC.has(v.status),
+            `文档 ${doc.id} 摄取状态`,
+            60_000,
+            2_000,
           );
-        }
-        if (terminal.status !== 'failed') {
-          gapFailure(`文档「${spec.title}」状态为 ${terminal.status}，预期 failed`);
+
+      if (s.expectedStatus === 'failed') {
+        if (job.status !== 'failed' || terminal.status !== 'failed') {
+          gapFail(`文档「${s.title}」job=${job.status} status=${terminal.status}，预期 failed`);
         }
       } else {
-        if (outcome.job.status !== 'succeeded') {
-          gapFailure(
-            `文档「${spec.title}」的摄取任务状态为 ${outcome.job.status}，预期 succeeded；任务错误：${outcome.job.error ?? '(无)'}`,
-          );
+        if (job.status !== 'succeeded') {
+          gapFail(`文档「${s.title}」job=${job.status}（${job.error ?? '无'}），预期 succeeded`);
         }
-        if (spec.expectedStatus === 'disabled') {
+        if (s.expectedStatus === 'disabled') {
           if (terminal.status === 'ready') {
-            const previous = manifest.documents[spec.key]?.status;
-            if (previous === 'disabled') {
-              conflict(`文档「${spec.title}」被重新启用，构建不会再次停用`);
+            if (m.documents[s.key]?.status === 'disabled') {
+              conflict(`文档「${s.title}」被重新启用，构建不会再次停用`);
             }
-            terminal = await api<KnowledgeDocument>(
-              browser,
-              `/api/knowledge/documents/${enc(terminal.id)}`,
-              { method: 'PATCH', body: { status: 'disabled' } },
-            );
+            terminal = await api<KDoc>(b, `/api/knowledge/documents/${enc(terminal.id)}`, {
+              method: 'PATCH',
+              body: { status: 'disabled' },
+            });
           } else if (terminal.status !== 'disabled') {
-            gapFailure(`文档「${spec.title}」状态为 ${terminal.status}，预期 disabled`);
+            gapFail(`文档「${s.title}」status=${terminal.status}，预期 disabled`);
           }
         } else if (terminal.status !== 'ready') {
-          gapFailure(`文档「${spec.title}」状态为 ${terminal.status}，预期 ready`);
+          gapFail(`文档「${s.title}」status=${terminal.status}，预期 ready`);
         }
       }
 
-      terminal = await ensureDocumentMetadata({
-        browser,
-        spec,
-        document: terminal,
-        folderIds,
-      });
-      manifest.documents[spec.key] = documentRecord(spec, terminal);
-      await saveManifest(manifest);
+      const patch: { folderId?: string; tags?: string[] } = {};
+      if (s.folder !== null) {
+        const expFolder = fIds[s.folder];
+        if (terminal.folderId === null) patch.folderId = expFolder;
+        else if (terminal.folderId !== expFolder)
+          conflict(`文档「${s.title}」已被移动到其他文件夹`);
+      }
+      if (s.tags.length > 0) {
+        const missing = s.tags.filter((t) => !terminal.tags.includes(t));
+        if (missing.length > 0) {
+          if (terminal.tags.length === 0) patch.tags = s.tags;
+          else conflict(`文档「${s.title}」标签缺少 ${missing.join('、')}`);
+        }
+      }
+      if (Object.keys(patch).length > 0) {
+        terminal = await api<KDoc>(b, `/api/knowledge/documents/${enc(terminal.id)}`, {
+          method: 'PATCH',
+          body: patch,
+        });
+      }
+      m.documents[s.key] = docRec(s, terminal);
+      save(m);
     }
   } finally {
-    if (uploadTemp !== null) await rm(uploadTemp, { recursive: true, force: true });
+    if (tempDir) await rm(tempDir, { recursive: true, force: true });
   }
 }
 
-async function ensureFailedIngestion(
-  manifest: KnowledgeManifest,
-  browser: Browser,
+async function ensureManualWiki(
+  app: App,
+  screen: Screen,
+  b: Browser,
+  m: KnowledgeManifest,
   baseId: string,
-): Promise<void> {
-  const spec = DOC_SPECS.find((entry) => entry.key === 'failedImage');
-  if (spec === undefined) throw new Error('缺少 failedImage 规格');
-  const document = required(
-    await findDocumentByTitle(browser, baseId, spec.title),
-    `缺少失败样本「${spec.title}」`,
-  );
-  if (document.status !== 'failed') {
-    verification(`失败样本文档「${spec.title}」状态为 ${document.status}`);
-  }
-  if (document.currentVersionId !== null) {
-    verification(`失败样本文档「${spec.title}」不应有当前版本`);
-  }
-  const jobs = await listAll<Job>(browser, '/api/knowledge/jobs', {
-    baseId,
-    documentId: document.id,
-  });
-  const ingestJobs = jobs.filter((job) => job.type === 'ingest');
-  if (ingestJobs.some((job) => job.status === 'succeeded')) {
-    verification(`失败样本文档「${spec.title}」存在成功的摄取任务`);
-  }
-  const failed = required(
-    ingestJobs.find((job) => job.status === 'failed'),
-    `失败样本文档「${spec.title}」没有真实 failed ingest 任务（入口拒绝不算摄取失败）`,
-  );
-  if (failed.error === null || failed.error.trim() === '') {
-    verification(`失败样本文档「${spec.title}」的 failed 任务缺少错误信息`);
-  }
-  manifest.failedIngestion = {
-    documentId: document.id,
-    title: document.title,
-    jobId: failed.id,
-    jobStatus: failed.status,
-    attempts: failed.attempts,
-    error: failed.error,
-  };
-  await saveManifest(manifest);
-}
-
-async function ensureManualWiki(input: {
-  app: App;
-  screen: Screen;
-  browser: Browser;
-  manifest: KnowledgeManifest;
-  baseId: string;
-}): Promise<void> {
-  const { app, screen, browser, manifest, baseId } = input;
-  const markdown = await readFixture(WIKI_MANUAL.fixture);
-  let page = await findWikiPage(browser, baseId, WIKI_MANUAL.slug);
-  const recorded = manifest.wiki.manual;
-  if (page === null && recorded !== null) {
-    conflict(`manifest 记录的人工 Wiki 页面 ${recorded.pageId} 已不存在`);
-  }
-  if (page !== null && recorded !== null && recorded.pageId !== page.id) {
-    conflict(`人工 Wiki 页面 ID ${page.id} 与 manifest ${recorded.pageId} 不一致`);
-  }
-  if (page === null) {
-    await createWikiPageViaUi({ app, screen, browser, baseId, page: WIKI_MANUAL });
-    page = required(
+) {
+  let page = await findWiki(b, baseId, WIKI_MANUAL.slug);
+  const rec = m.wiki.manual;
+  if (!page && rec) conflict(`manifest 人工 Wiki ${rec.pageId} 已不存在`);
+  if (page && rec && rec.pageId !== page.id) conflict(`人工 Wiki ID 与 manifest 不一致`);
+  if (!page) {
+    await app.open(`/knowledge/${baseId}?panel=wiki`);
+    await screen.getByRole('button', { name: '新建 Wiki 页面' }).tap();
+    await b.locator('#wiki-title').fill(WIKI_MANUAL.title);
+    await b.locator('#wiki-slug').fill(WIKI_MANUAL.slug);
+    await screen.getByRole('dialog').getByRole('button', { name: '创建', exact: true }).tap();
+    await screen.getByRole('dialog').waitFor({ state: 'hidden' });
+    page = must(
       await poll(
-        `Wiki 页面 ${WIKI_MANUAL.slug} 出现`,
-        () => findWikiPage(browser, baseId, WIKI_MANUAL.slug),
-        (value) => value !== null,
-        STATE_POLL_TIMEOUT_MS,
+        () => findWiki(b, baseId, WIKI_MANUAL.slug),
+        (v) => v !== null,
+        `Wiki ${WIKI_MANUAL.slug} 出现`,
+        60_000,
+        2_000,
       ),
-      `Wiki 页面 ${WIKI_MANUAL.slug} 没有创建成功`,
+      `Wiki ${WIKI_MANUAL.slug} 未创建`,
     );
   }
-  if (page.title !== WIKI_MANUAL.title) {
-    conflict(`Wiki 页面 ${WIKI_MANUAL.slug} 标题为「${page.title}」`);
-  }
-  manifest.wiki.manual = {
-    pageId: page.id,
-    slug: page.slug,
-    title: page.title,
-    status: page.status,
-    currentVersionId: page.currentVersionId,
-    versionId: page.currentVersionId,
-    generatedBy: null,
-  };
-  await saveManifest(manifest);
-
-  let detail = await fetchWikiPage(browser, page.id);
-  let current = detail.versions.find((version) => version.id === detail.currentVersionId);
-  if (current === undefined) {
-    await publishWikiViaUi({
-      app,
-      screen,
-      browser,
-      baseId,
-      pageId: page.id,
-      markdown,
-    });
+  if (page.title !== WIKI_MANUAL.title) conflict(`Wiki ${WIKI_MANUAL.slug} 标题不符`);
+  let detail = await getWiki(b, page.id);
+  let cur = detail.versions.find((v) => v.id === detail.currentVersionId);
+  if (!cur) {
+    await app.open(`/knowledge/${baseId}?panel=wiki&page=${enc(page.id)}`);
+    await screen.getByRole('button', { name: '编辑正文', exact: true }).tap();
+    await b.locator('#knowledge-wiki-markdown').fill(await readFix(WIKI_MANUAL.fixture));
+    await screen.getByRole('dialog').getByRole('button', { name: '保存草稿', exact: true }).tap();
+    await screen.getByRole('dialog').waitFor({ state: 'hidden' });
+    await screen.getByRole('button', { name: '发布此版本' }).first().tap();
+    await screen.getByRole('dialog').getByRole('button', { name: '发布', exact: true }).tap();
+    await screen.getByRole('dialog').waitFor({ state: 'hidden' });
     detail = await poll(
-      `Wiki 页面 ${page.id} 人工发布`,
-      () => fetchWikiPage(browser, page.id),
-      (value) => {
-        const version = value.versions.find((entry) => entry.id === value.currentVersionId);
-        return version?.generatedBy === 'manual' && version.markdown.includes(PO_NUMBER);
+      () => getWiki(b, page.id),
+      (d) => {
+        const v = d.versions.find((e) => e.id === d.currentVersionId);
+        return v?.generatedBy === 'manual' && v.markdown.includes(PO);
       },
-      STATE_POLL_TIMEOUT_MS,
+      `Wiki ${page.id} 发布`,
+      60_000,
+      2_000,
     );
-    current = detail.versions.find((version) => version.id === detail.currentVersionId);
+    cur = detail.versions.find((v) => v.id === detail.currentVersionId);
   }
-  if (current === undefined || current.generatedBy !== 'manual') {
-    conflict(`Wiki 页面 ${page.id} 的当前版本不是人工发布`);
+  if (cur?.generatedBy !== 'manual') conflict(`Wiki ${page.id} 当前版本不是人工发布`);
+  if (!cur?.markdown.includes(PO) || !cur.markdown.includes(SUPPLIER)) {
+    conflict(`Wiki ${page.id} 人工正文已被修改`);
   }
-  if (!current.markdown.includes(PO_NUMBER) || !current.markdown.includes(SUPPLIER)) {
-    conflict(`Wiki 页面 ${page.id} 的人工正文已被修改，不是数据集固定内容`);
-  }
-  manifest.wiki.manual = {
+  m.wiki.manual = {
     pageId: detail.id,
     slug: detail.slug,
     title: detail.title,
     status: detail.status,
     currentVersionId: detail.currentVersionId,
-    versionId: current.id,
-    generatedBy: current.generatedBy,
+    versionId: cur.id,
+    generatedBy: cur.generatedBy,
   };
-  await saveManifest(manifest);
+  save(m);
 }
 
-async function ensureGeneratedWiki(input: {
-  browser: Browser;
-  manifest: KnowledgeManifest;
-  baseId: string;
-}): Promise<void> {
-  const { browser, manifest, baseId } = input;
-  let page = await findWikiPage(browser, baseId, WIKI_GENERATED.slug);
-  const recorded = manifest.wiki.generated;
-  if (page === null && recorded !== null) {
-    conflict(`manifest 记录的生成 Wiki 页面 ${recorded.pageId} 已不存在`);
-  }
-  if (page !== null && recorded !== null && recorded.pageId !== page.id) {
-    conflict(`生成 Wiki 页面 ID ${page.id} 与 manifest ${recorded.pageId} 不一致`);
-  }
-  if (page === null) {
-    page = await api<WikiPage>(browser, `/api/knowledge/bases/${enc(baseId)}/wiki-pages`, {
+async function ensureGeneratedWiki(b: Browser, m: KnowledgeManifest, baseId: string) {
+  let page = await findWiki(b, baseId, WIKI_GEN.slug);
+  const rec = m.wiki.generated;
+  if (!page && rec) conflict(`manifest 生成 Wiki ${rec.pageId} 已不存在`);
+  if (page && rec && rec.pageId !== page.id) conflict(`生成 Wiki ID 与 manifest 不一致`);
+  if (!page) {
+    page = await api<WikiPage>(b, `/api/knowledge/bases/${enc(baseId)}/wiki-pages`, {
       method: 'POST',
-      body: { slug: WIKI_GENERATED.slug, title: WIKI_GENERATED.title },
+      body: { slug: WIKI_GEN.slug, title: WIKI_GEN.title },
     });
-    manifest.wiki.generated = {
+    m.wiki.generated = {
       pageId: page.id,
       slug: page.slug,
       title: page.title,
@@ -1302,180 +794,118 @@ async function ensureGeneratedWiki(input: {
       jobId: null,
       jobStatus: null,
     };
-    await saveManifest(manifest);
+    save(m);
   }
-  if (page.title !== WIKI_GENERATED.title) {
-    conflict(`Wiki 页面 ${WIKI_GENERATED.slug} 标题为「${page.title}」`);
-  }
+  if (page.title !== WIKI_GEN.title) conflict(`Wiki ${WIKI_GEN.slug} 标题不符`);
 
-  const detail = await fetchWikiPage(browser, page.id);
-  const generated = detail.versions.find(
-    (version) => version.generatedBy === 'sdk' && version.sourceChunkIds.length > 0,
-  );
-  if (generated !== undefined) {
-    manifest.wiki.generated = {
+  const detail = await getWiki(b, page.id);
+  const cited = detail.versions.find((v) => v.generatedBy === 'sdk' && v.sourceChunkIds.length > 0);
+  if (cited) {
+    m.wiki.generated = {
       pageId: detail.id,
       slug: detail.slug,
       title: detail.title,
       status: detail.status,
-      versionId: generated.id,
-      sourceChunkIds: generated.sourceChunkIds,
-      model: generated.model,
-      jobId: manifest.costTasks.wikiGenerate?.jobId ?? null,
-      jobStatus: manifest.costTasks.wikiGenerate?.status ?? null,
+      versionId: cited.id,
+      sourceChunkIds: cited.sourceChunkIds,
+      model: cited.model,
+      jobId: m.costTasks.wikiGenerate?.jobId ?? null,
+      jobStatus: m.costTasks.wikiGenerate?.status ?? null,
     };
-    clearGap(manifest, 'wiki-generate');
-    await saveManifest(manifest);
+    clearGap(m, 'wiki-generate');
+    save(m);
+    return;
+  }
+  const empty = detail.versions.find((v) => v.generatedBy === 'sdk');
+  if (empty) {
+    setGap(m, 'wiki-generate', '已存在真实生成版本但没有引用 chunk；不自动重试', [
+      page.id,
+      empty.id,
+    ]);
+    save(m);
     return;
   }
 
-  const emptyDraft = detail.versions.find((version) => version.generatedBy === 'sdk');
-  if (emptyDraft !== undefined) {
-    recordGap(
-      manifest,
-      'wiki-generate',
-      '已存在真实生成版本但没有引用 chunk，无法证明带引用；不自动重试',
-      [page.id, emptyDraft.id],
+  let task = m.costTasks.wikiGenerate;
+  if (task && task.jobId === null) {
+    setGap(m, 'wiki-generate', '上次已记录生成请求但未拿到任务 ID，不自动重试', [task.pageId]);
+    save(m);
+    return;
+  }
+  if (!task) {
+    task = {
+      pageId: page.id,
+      pageTitle: page.title,
+      instruction: WIKI_GEN.instruction,
+      status: 'requested',
+      jobId: null,
+      requestedAt: now(),
+      finishedAt: null,
+      versionId: null,
+      sourceChunkIds: [],
+      error: null,
+    };
+    m.costTasks.wikiGenerate = task;
+    save(m);
+    const started = await api<{ jobId: string }>(
+      b,
+      `/api/knowledge/wiki-pages/${enc(page.id)}/generate`,
+      { method: 'POST', body: { instruction: WIKI_GEN.instruction } },
     );
-    await saveManifest(manifest);
-    return;
+    task.jobId = started.jobId;
+    task.status = 'queued';
+    save(m);
   }
-
-  const task = manifest.costTasks.wikiGenerate;
-  if (task !== null) {
-    if (task.jobId === null) {
-      recordGap(manifest, 'wiki-generate', '上次已记录生成请求但未拿到任务 ID，按不自动重试处理', [
-        task.pageId,
-      ]);
-      await saveManifest(manifest);
-      return;
-    }
-    const job = await waitJob(browser, task.jobId);
-    const after = await fetchWikiPage(browser, page.id);
-    const version = after.versions.find(
-      (entry) => entry.generatedBy === 'sdk' && entry.sourceChunkIds.length > 0,
-    );
-    task.status = job.status;
-    task.finishedAt = nowIso();
-    task.error = job.error;
-    task.versionId = version?.id ?? null;
-    task.sourceChunkIds = version?.sourceChunkIds ?? [];
-    if (version === undefined) {
-      recordGap(
-        manifest,
-        'wiki-generate',
-        `生成任务 ${job.id} 状态为 ${job.status}，没有产生带引用的草稿；不自动重试`,
-        [page.id, job.id],
-      );
-    } else {
-      manifest.wiki.generated = {
-        pageId: after.id,
-        slug: after.slug,
-        title: after.title,
-        status: after.status,
-        versionId: version.id,
-        sourceChunkIds: version.sourceChunkIds,
-        model: version.model,
-        jobId: job.id,
-        jobStatus: job.status,
-      };
-      clearGap(manifest, 'wiki-generate');
-    }
-    await saveManifest(manifest);
-    return;
-  }
-
-  const requested: WikiGenerateTask = {
-    pageId: page.id,
-    pageTitle: page.title,
-    instruction: WIKI_GENERATED.instruction,
-    status: 'requested',
-    jobId: null,
-    requestedAt: nowIso(),
-    finishedAt: null,
-    versionId: null,
-    sourceChunkIds: [],
-    error: null,
-  };
-  manifest.costTasks.wikiGenerate = requested;
-  await saveManifest(manifest);
-
-  const started = await api<{ jobId: string }>(
-    browser,
-    `/api/knowledge/wiki-pages/${enc(page.id)}/generate`,
-    { method: 'POST', body: { instruction: WIKI_GENERATED.instruction } },
-  );
-  requested.jobId = started.jobId;
-  requested.status = 'queued';
-  await saveManifest(manifest);
-
-  const job = await waitJob(browser, started.jobId);
-  const after = await fetchWikiPage(browser, page.id);
-  const version = after.versions.find(
-    (entry) => entry.generatedBy === 'sdk' && entry.sourceChunkIds.length > 0,
-  );
-  requested.status = job.status;
-  requested.finishedAt = nowIso();
-  requested.error = job.error;
-  requested.versionId = version?.id ?? null;
-  requested.sourceChunkIds = version?.sourceChunkIds ?? [];
-  if (version === undefined) {
-    recordGap(
-      manifest,
+  const job = await waitJob(b, must(task.jobId, 'wikiGenerate 缺少 jobId'));
+  const after = await getWiki(b, page.id);
+  const ver = after.versions.find((v) => v.generatedBy === 'sdk' && v.sourceChunkIds.length > 0);
+  Object.assign(task, {
+    status: job.status,
+    finishedAt: now(),
+    error: job.error,
+    versionId: ver?.id ?? null,
+    sourceChunkIds: ver?.sourceChunkIds ?? [],
+  });
+  if (!ver) {
+    setGap(
+      m,
       'wiki-generate',
-      `生成任务 ${job.id} 状态为 ${job.status}，没有产生带引用的草稿；不自动重试`,
+      `生成任务 ${job.id} 状态为 ${job.status}，无带引用草稿；不自动重试`,
       [page.id, job.id],
     );
   } else {
-    manifest.wiki.generated = {
+    m.wiki.generated = {
       pageId: after.id,
       slug: after.slug,
       title: after.title,
       status: after.status,
-      versionId: version.id,
-      sourceChunkIds: version.sourceChunkIds,
-      model: version.model,
+      versionId: ver.id,
+      sourceChunkIds: ver.sourceChunkIds,
+      model: ver.model,
       jobId: job.id,
       jobStatus: job.status,
     };
-    clearGap(manifest, 'wiki-generate');
+    clearGap(m, 'wiki-generate');
   }
-  await saveManifest(manifest);
+  save(m);
 }
 
-async function ensureFeedSource(input: {
-  browser: Browser;
-  manifest: KnowledgeManifest;
-  baseId: string;
-}): Promise<void> {
-  const { browser, manifest, baseId } = input;
-  const sources = await listAll<KnowledgeSource>(
-    browser,
-    `/api/knowledge/bases/${enc(baseId)}/sources`,
+async function ensureFeedSource(b: Browser, m: KnowledgeManifest, baseId: string) {
+  let src = findOne(
+    (await list<KSource>(b, `/api/knowledge/bases/${enc(baseId)}/sources`)).filter(
+      (s) => s.name === SOURCE_NAME,
+    ),
+    `来源「${SOURCE_NAME}」`,
   );
-  const matches = sources.filter((source) => source.name === SOURCE_NAME);
-  if (matches.length > 1) conflict(`来源名称「${SOURCE_NAME}」对应 ${matches.length} 个来源`);
-  const existingTask = manifest.costTasks.feedSync;
-  const recordedStatus = manifest.feedSource?.status;
-  let source = matches[0];
-  if (source === undefined && manifest.feedSource !== null) {
-    conflict(`manifest 记录的来源 ${manifest.feedSource.id} 已不存在`);
+  let task = m.costTasks.feedSync;
+  if (!src && m.feedSource) conflict(`manifest 来源 ${m.feedSource.id} 已不存在`);
+  if (m.feedSource?.status === 'paused' && src?.status === 'active') {
+    conflict(`来源「${SOURCE_NAME}」在构建暂停后被重新启用`);
   }
-  if (recordedStatus === 'paused' && source?.status === 'active') {
-    conflict(`来源「${SOURCE_NAME}」在构建暂停后被重新启用，构建不会再次暂停`);
-  }
-  if (
-    source !== undefined &&
-    manifest.feedSource !== null &&
-    manifest.feedSource.id !== source.id
-  ) {
-    conflict(`同名来源 ${source.id} 与 manifest 记录的 ${manifest.feedSource.id} 不一致`);
-  }
-  if (source !== undefined && existingTask !== null && existingTask.sourceId !== source.id) {
-    conflict(`同步任务属于来源 ${existingTask.sourceId}，不是当前来源 ${source.id}`);
-  }
-  if (source === undefined) {
-    source = await api<KnowledgeSource>(browser, `/api/knowledge/bases/${enc(baseId)}/sources`, {
+  if (src && m.feedSource && m.feedSource.id !== src.id) conflict(`来源 ID 与 manifest 不一致`);
+  if (src && task && task.sourceId !== src.id) conflict(`同步任务属于其他来源`);
+  if (!src) {
+    src = await api<KSource>(b, `/api/knowledge/bases/${enc(baseId)}/sources`, {
       method: 'POST',
       body: {
         type: 'feed',
@@ -1487,43 +917,33 @@ async function ensureFeedSource(input: {
       },
     });
   }
-  if (source.type !== 'feed') conflict(`来源「${SOURCE_NAME}」类型为 ${source.type}`);
-  if (source.ranges.length !== 1) {
-    conflict(`来源「${SOURCE_NAME}」范围数量为 ${source.ranges.length}，预期 1`);
-  }
-  const range = source.ranges[0];
+  const r = src.ranges[0];
   if (
-    range === undefined ||
-    range.kind !== 'feed' ||
-    range.externalId !== FEED_URL ||
-    !range.enabled
+    src.type !== 'feed' ||
+    src.ranges.length !== 1 ||
+    !r ||
+    r.kind !== 'feed' ||
+    r.externalId !== FEED_URL ||
+    !r.enabled ||
+    src.syncCron !== null ||
+    (src.status !== 'active' && src.status !== 'paused')
   ) {
-    conflict(`来源「${SOURCE_NAME}」的范围不是启用中的 ${FEED_URL}`);
+    conflict(`来源「${SOURCE_NAME}」配置或状态异常`);
   }
-  if (source.syncCron !== null) {
-    conflict(`来源「${SOURCE_NAME}」syncCron 为 ${source.syncCron}，预期空`);
-  }
-  if (source.status !== 'active' && source.status !== 'paused') {
-    conflict(`来源「${SOURCE_NAME}」状态为 ${source.status}，不能安全复用`);
-  }
+  m.feedSource = srcRec(src, task);
+  save(m);
 
-  manifest.feedSource = sourceRecord(source, existingTask);
-  await saveManifest(manifest);
-
-  let task = existingTask;
-  if (task === null) {
-    if (source.status !== 'active') {
-      recordGap(manifest, 'feed-sync', '来源已处于 paused，构建不会重新启用，因此没有同步记录', [
-        source.id,
-      ]);
-      await saveManifest(manifest);
+  if (!task) {
+    if (src.status !== 'active') {
+      setGap(m, 'feed-sync', '来源已处于 paused，构建不会重新启用', [src.id]);
+      save(m);
     } else {
       task = {
-        sourceId: source.id,
+        sourceId: src.id,
         status: 'requested',
         jobId: null,
         syncRunId: null,
-        requestedAt: nowIso(),
+        requestedAt: now(),
         finishedAt: null,
         error: null,
         runStatus: null,
@@ -1531,463 +951,372 @@ async function ensureFeedSource(input: {
         importedDocumentIds: [],
         importedDocuments: [],
       };
-      manifest.costTasks.feedSync = task;
-      manifest.feedSource = sourceRecord(source, task);
-      await saveManifest(manifest);
-
+      m.costTasks.feedSync = task;
+      m.feedSource = srcRec(src, task);
+      save(m);
       const started = await api<{ jobId: string; syncRunId: string }>(
-        browser,
-        `/api/knowledge/sources/${enc(source.id)}/sync`,
+        b,
+        `/api/knowledge/sources/${enc(src.id)}/sync`,
         { method: 'POST' },
       );
-      task.jobId = started.jobId;
-      task.syncRunId = started.syncRunId;
-      task.status = 'queued';
-      manifest.feedSource = sourceRecord(source, task);
-      await saveManifest(manifest);
+      Object.assign(task, { jobId: started.jobId, syncRunId: started.syncRunId, status: 'queued' });
+      m.feedSource = srcRec(src, task);
+      save(m);
     }
   }
-
-  if (task !== null && task.jobId !== null) {
-    const job = await waitJob(browser, task.jobId);
+  if (task?.jobId) {
+    const job = await waitJob(b, task.jobId);
     task.status = job.status;
     task.error = job.error;
-    task.finishedAt = nowIso();
-    if (task.syncRunId !== null) {
-      const run = await fetchSyncRun(browser, source.id, task.syncRunId);
+    task.finishedAt = now();
+    if (task.syncRunId) {
+      const run = await getSyncRun(b, src.id, task.syncRunId);
       task.runStatus = run.status;
       task.stats = run.stats;
       task.error = task.error ?? run.error;
     }
     if (job.status === 'succeeded') {
-      const documents = await listAll<KnowledgeDocument>(
-        browser,
-        `/api/knowledge/bases/${enc(baseId)}/documents`,
+      const docs = await list<KDoc>(b, `/api/knowledge/bases/${enc(baseId)}/documents`);
+      const imp = docs.filter(
+        (d) => d.sourceType === 'feed' && !DOC_SPECS.some((s) => s.title === d.title),
       );
-      const imported = documents.filter(
-        (document) =>
-          document.sourceType === 'feed' &&
-          !DOC_SPECS.some((spec) => spec.title === document.title),
-      );
-      task.importedDocumentIds = imported.map((document) => document.id);
-      task.importedDocuments = imported.map((document) => ({
-        id: document.id,
-        title: document.title,
-        status: document.status,
-      }));
-      clearGap(manifest, 'feed-sync');
+      task.importedDocumentIds = imp.map((d) => d.id);
+      task.importedDocuments = imp.map(({ id, title, status }) => ({ id, title, status }));
+      clearGap(m, 'feed-sync');
     } else {
-      recordGap(manifest, 'feed-sync', `同步任务 ${job.id} 状态为 ${job.status}；不自动重试`, [
-        source.id,
+      setGap(m, 'feed-sync', `同步任务 ${job.id} 状态为 ${job.status}；不自动重试`, [
+        src.id,
         job.id,
         task.syncRunId ?? '',
       ]);
     }
-    manifest.feedSource = sourceRecord(source, task);
-    await saveManifest(manifest);
+    m.feedSource = srcRec(src, task);
+    save(m);
   }
-
-  if (source.status === 'active') {
-    source = await api<KnowledgeSource>(browser, `/api/knowledge/sources/${enc(source.id)}`, {
+  if (src.status === 'active') {
+    src = await api<KSource>(b, `/api/knowledge/sources/${enc(src.id)}`, {
       method: 'PATCH',
       body: { status: 'paused' },
     });
-    manifest.feedSource = sourceRecord(source, task);
-    await saveManifest(manifest);
+    m.feedSource = srcRec(src, task);
+    save(m);
   }
-  if (source.status !== 'paused') {
-    conflict(`来源「${SOURCE_NAME}」最终状态为 ${source.status}，预期 paused`);
-  }
+  if (src.status !== 'paused') conflict(`来源最终状态为 ${src.status}，预期 paused`);
 }
 
-async function assertDataset(
-  manifest: KnowledgeManifest,
-  browser: Browser,
-  origin: string,
-): Promise<void> {
-  assertManifestIdentity(manifest);
-  let manifestOrigin: string;
-  try {
-    manifestOrigin = new URL(manifest.source.origin).origin;
-  } catch {
-    verification(`manifest origin 不是合法 URL：${manifest.source.origin}`);
-  }
-  if (manifestOrigin !== origin) {
-    verification(
-      `manifest 来源 ${manifestOrigin} 与当前应用 ${origin} 不一致；请在当前环境重新构建`,
-    );
-  }
-
-  const bases = await listAll<KnowledgeBase>(browser, '/api/knowledge/bases');
-  const base = exactlyOne(
-    bases.filter((entry) => entry.slug === DATASET_ID),
-    `知识库 slug ${DATASET_ID}`,
+async function assertDataset(m: KnowledgeManifest, b: Browser, origin: string) {
+  chk(
+    m.schemaVersion === 1 &&
+      m.dataset === DATASET_ID &&
+      m.section === 'knowledge' &&
+      m.namespace === DATASET_ID &&
+      m.displayName === BASE_NAME &&
+      m.subject === SUBJECT &&
+      m.descriptionMarker === BASE_DESC &&
+      m.plan.feedUrl === FEED_URL,
+    'manifest 标识不一致',
   );
-  if (manifest.base === null) verification('manifest 缺少知识库 ID');
-  if (manifest.base.id !== base.id) verification('manifest 知识库 ID 与 API 不一致');
-  if (base.name !== BASE_NAME) verification(`知识库名称为「${base.name}」`);
-  if (base.description !== BASE_DESCRIPTION) verification('知识库描述标记与固定值不一致');
-  if (base.status !== 'active') verification(`知识库状态为 ${base.status}`);
-  if (base.settings.wikiAutoUpdate) verification('知识库 wikiAutoUpdate 不是关闭状态');
-  if (base.embeddingProfileId.trim() === '') verification('知识库没有绑定 embedding profile');
-  if (base.rerankProfileId !== null && base.rerankProfileId.trim() === '') {
-    verification('知识库 rerank profile 为空字符串');
-  }
-  const profiles = await api<ModelProfile[]>(browser, '/api/knowledge/model-profiles');
-  const embedding = profiles.find((profile) => profile.id === base.embeddingProfileId);
-  if (embedding === undefined || embedding.kind !== 'embedding' || !embedding.enabled) {
-    verification(`知识库绑定的 embedding profile ${base.embeddingProfileId} 不可用`);
-  }
+  chk(parseOrigin(m.source.origin, verifyFail) === origin, `manifest origin 与 ${origin} 不一致`);
 
-  const folders = await api<Folder[]>(browser, `/api/knowledge/bases/${enc(base.id)}/folders`);
-  const folderIds: Record<FolderKey, string> = {} as Record<FolderKey, string>;
-  for (const [key, name] of Object.entries(FOLDER_NAMES) as Array<[FolderKey, string]>) {
-    const folder = exactlyOne(
-      folders.filter((entry) => entry.name === name),
+  const base = exactlyOne(
+    (await list<KB>(b, '/api/knowledge/bases')).filter((x) => x.slug === DATASET_ID),
+    `知识库 ${DATASET_ID}`,
+  );
+  chk(
+    m.base?.id === base.id &&
+      base.name === BASE_NAME &&
+      base.description === BASE_DESC &&
+      base.status === 'active' &&
+      !base.settings.wikiAutoUpdate &&
+      base.embeddingProfileId.trim() !== '' &&
+      (base.rerankProfileId === null || base.rerankProfileId.trim() !== ''),
+    '知识库属性或 manifest ID 不一致',
+  );
+  const profiles = await api<ModelProfile[]>(b, '/api/knowledge/model-profiles');
+  const emb = profiles.find((p) => p.id === base.embeddingProfileId);
+  chk(Boolean(emb && emb.kind === 'embedding' && emb.enabled), 'embedding profile 不可用');
+
+  const folders = await api<Folder[]>(b, `/api/knowledge/bases/${enc(base.id)}/folders`);
+  const fIds = {} as Record<FolderKey, string>;
+  for (const [k, name] of Object.entries(FOLDERS) as [FolderKey, string][]) {
+    const f = exactlyOne(
+      folders.filter((x) => x.name === name),
       `文件夹「${name}」`,
     );
-    if (folder.parentId !== null || folder.path !== `/${name}`) {
-      verification(`文件夹「${name}」位置为 ${folder.path}`);
-    }
-    const recorded = manifest.folders.find((entry) => entry.name === name);
-    if (recorded?.id !== folder.id) verification(`manifest 文件夹「${name}」ID 与 API 不一致`);
-    folderIds[key] = folder.id;
+    chk(
+      f.parentId === null &&
+        f.path === `/${name}` &&
+        m.folders.find((x) => x.name === name)?.id === f.id,
+      `文件夹「${name}」位置或 manifest 不一致`,
+    );
+    fIds[k] = f.id;
   }
-
-  const tags = await api<Tag[]>(browser, `/api/knowledge/bases/${enc(base.id)}/tags`);
+  const tags = await api<{ id: string; name: string }[]>(
+    b,
+    `/api/knowledge/bases/${enc(base.id)}/tags`,
+  );
   for (const name of TAGS) {
-    const tag = exactlyOne(
-      tags.filter((entry) => entry.name === name),
+    const t = exactlyOne(
+      tags.filter((x) => x.name === name),
       `标签「${name}」`,
     );
-    const recorded = manifest.tags.find((entry) => entry.name === name);
-    if (recorded?.id !== tag.id) verification(`manifest 标签「${name}」ID 与 API 不一致`);
+    chk(m.tags.find((x) => x.name === name)?.id === t.id, `标签「${name}」ID 不一致`);
   }
 
-  const documents = await listAll<KnowledgeDocument>(
-    browser,
-    `/api/knowledge/bases/${enc(base.id)}/documents`,
-  );
+  const docs = await list<KDoc>(b, `/api/knowledge/bases/${enc(base.id)}/documents`);
   const readyChunks = new Map<string, Chunk>();
-  for (const spec of DOC_SPECS) {
-    const document = exactlyOne(
-      documents.filter((entry) => entry.title === spec.title),
-      `文档「${spec.title}」`,
+  for (const s of DOC_SPECS) {
+    const d = exactlyOne(
+      docs.filter((x) => x.title === s.title),
+      `文档「${s.title}」`,
     );
-    if (document.status !== spec.expectedStatus) {
-      verification(`文档「${spec.title}」状态为 ${document.status}，预期 ${spec.expectedStatus}`);
-    }
-    const recorded = manifest.documents[spec.key];
-    if (recorded === undefined) verification(`manifest 缺少文档「${spec.title}」`);
-    if (recorded.id !== document.id) {
-      verification(`manifest 文档「${spec.title}」ID 与 API 不一致`);
-    }
-    if (spec.folder !== null) {
-      if (document.folderId !== folderIds[spec.folder]) {
-        verification(`文档「${spec.title}」不在固定文件夹`);
-      }
-    }
-    for (const tag of spec.tags) {
-      if (!document.tags.includes(tag)) {
-        verification(`文档「${spec.title}」缺少标签「${tag}」`);
-      }
-    }
-    if (spec.expectedStatus === 'failed') continue;
-
-    if (document.currentVersionId === null) {
-      verification(`文档「${spec.title}」没有当前版本`);
-    }
-    const chunks = await fetchChunks(browser, document.id);
-    if (chunks.length === 0) verification(`文档「${spec.title}」没有分块`);
-    const text = chunks.map((chunk) => chunk.content).join('\n');
-    for (const token of spec.requiredText) {
-      if (!text.includes(token)) {
-        verification(`文档「${spec.title}」分块缺少固定内容「${token}」`);
-      }
-    }
-    if (spec.key === 'uploadBamboo' && !chunks.some((chunk) => chunk.kind === 'table')) {
-      verification(`文档「${spec.title}」没有表格分块`);
-    }
-  }
-
-  for (const document of documents) {
-    if (document.status !== 'ready') continue;
-    for (const chunk of await fetchChunks(browser, document.id)) {
-      if (chunk.enabled) readyChunks.set(chunk.id, chunk);
-    }
-  }
-
-  const failedSpec = DOC_SPECS.find((spec) => spec.key === 'failedImage');
-  if (failedSpec === undefined) throw new Error('缺少 failedImage 规格');
-  const failedDocument = exactlyOne(
-    documents.filter((entry) => entry.title === failedSpec.title),
-    `失败样本「${failedSpec.title}」`,
-  );
-  if (failedDocument.status !== 'failed') {
-    verification(`失败样本「${failedSpec.title}」状态为 ${failedDocument.status}`);
-  }
-  if (failedDocument.currentVersionId !== null) {
-    verification(`失败样本「${failedSpec.title}」不应有当前版本`);
-  }
-  const failedJobs = await listAll<Job>(browser, '/api/knowledge/jobs', {
-    baseId: base.id,
-    documentId: failedDocument.id,
-  });
-  const failedIngest = failedJobs.filter((job) => job.type === 'ingest');
-  if (failedIngest.some((job) => job.status === 'succeeded')) {
-    verification(`失败样本「${failedSpec.title}」存在成功摄取任务`);
-  }
-  const failedJob = exactlyOne(
-    failedIngest.filter((job) => job.status === 'failed'),
-    `失败样本「${failedSpec.title}」的 failed ingest 任务`,
-  );
-  if (failedJob.error === null || failedJob.error.trim() === '') {
-    verification(`失败样本「${failedSpec.title}」的 failed 任务缺少错误信息`);
-  }
-  if (manifest.failedIngestion === null) verification('manifest 缺少失败摄取样本记录');
-  if (manifest.failedIngestion.documentId !== failedDocument.id) {
-    verification('manifest 失败样本 ID 与 API 不一致');
-  }
-  if (manifest.failedIngestion.jobId !== failedJob.id) {
-    verification('manifest 失败样本任务 ID 与 API 不一致');
-  }
-
-  const manualPage = exactlyOne(
-    (await listAll<WikiPage>(browser, `/api/knowledge/bases/${enc(base.id)}/wiki-pages`)).filter(
-      (page) => page.slug === WIKI_MANUAL.slug,
-    ),
-    `Wiki 页面 ${WIKI_MANUAL.slug}`,
-  );
-  if (manualPage.title !== WIKI_MANUAL.title) {
-    verification(`Wiki 页面 ${WIKI_MANUAL.slug} 标题为「${manualPage.title}」`);
-  }
-  if (manualPage.status !== 'published') {
-    verification(`Wiki 页面 ${WIKI_MANUAL.slug} 状态为 ${manualPage.status}`);
-  }
-  const manualDetail = await fetchWikiPage(browser, manualPage.id);
-  if (manualDetail.currentVersionId === null) {
-    verification(`Wiki 页面 ${WIKI_MANUAL.slug} 没有当前发布版本`);
-  }
-  const manualVersion = required(
-    manualDetail.versions.find((version) => version.id === manualDetail.currentVersionId),
-    `Wiki 页面 ${WIKI_MANUAL.slug} 的当前版本不可读`,
-  );
-  if (manualVersion.generatedBy !== 'manual') {
-    verification(`Wiki 页面 ${WIKI_MANUAL.slug} 当前版本不是人工发布`);
-  }
-  if (!manualVersion.markdown.includes(PO_NUMBER) || !manualVersion.markdown.includes(SUPPLIER)) {
-    verification(`Wiki 页面 ${WIKI_MANUAL.slug} 的正文缺少固定业务内容`);
-  }
-  if (manifest.wiki.manual === null) verification('manifest 缺少人工 Wiki 页面记录');
-  if (manifest.wiki.manual.pageId !== manualPage.id) {
-    verification('manifest 人工 Wiki 页面 ID 与 API 不一致');
-  }
-  if (manifest.wiki.manual.versionId !== manualVersion.id) {
-    verification('manifest 人工 Wiki 版本 ID 与 API 不一致');
-  }
-
-  const generatedPage = exactlyOne(
-    (await listAll<WikiPage>(browser, `/api/knowledge/bases/${enc(base.id)}/wiki-pages`)).filter(
-      (page) => page.slug === WIKI_GENERATED.slug,
-    ),
-    `Wiki 页面 ${WIKI_GENERATED.slug}`,
-  );
-  if (generatedPage.title !== WIKI_GENERATED.title) {
-    verification(`Wiki 页面 ${WIKI_GENERATED.slug} 标题为「${generatedPage.title}」`);
-  }
-  const generatedDetail = await fetchWikiPage(browser, generatedPage.id);
-  const generatedVersion = generatedDetail.versions.find(
-    (version) => version.generatedBy === 'sdk' && version.sourceChunkIds.length > 0,
-  );
-  if (generatedVersion === undefined) {
-    const recordedGap = findGap(manifest, 'wiki-generate');
-    verification(
-      `缺少真实生成且带引用的 Wiki 草稿${
-        recordedGap === undefined ? '' : `（已记录 gap：${recordedGap.reason}）`
-      }`,
+    chk(
+      d.status === s.expectedStatus &&
+        m.documents[s.key]?.id === d.id &&
+        (s.folder === null || d.folderId === fIds[s.folder]) &&
+        s.tags.every((t) => d.tags.includes(t)),
+      `文档「${s.title}」状态/文件夹/标签或 manifest 不一致`,
     );
+    if (s.expectedStatus === 'failed') continue;
+    chk(d.currentVersionId !== null, `文档「${s.title}」无当前版本`);
+    const chunks = await list<Chunk>(b, `/api/knowledge/documents/${enc(d.id)}/chunks`);
+    chk(chunks.length > 0, `文档「${s.title}」无分块`);
+    const text = chunks.map((c) => c.content).join('\n');
+    for (const tok of s.requiredText) chk(text.includes(tok), `文档「${s.title}」缺「${tok}」`);
+    if (s.key === 'uploadBamboo')
+      chk(
+        chunks.some((c) => c.kind === 'table'),
+        `文档「${s.title}」缺表格分块`,
+      );
   }
-  if (generatedVersion.markdown.trim() === '') {
-    verification('生成 Wiki 草稿正文为空');
-  }
-  for (const chunkId of generatedVersion.sourceChunkIds) {
-    if (!readyChunks.has(chunkId)) {
-      verification(`生成 Wiki 引用 ${chunkId} 不属于任何 ready 文档的当前分块`);
+  for (const d of docs.filter((x) => x.status === 'ready')) {
+    for (const c of await list<Chunk>(b, `/api/knowledge/documents/${enc(d.id)}/chunks`)) {
+      if (c.enabled) readyChunks.set(c.id, c);
     }
   }
-  if (manifest.wiki.generated === null) verification('manifest 缺少生成 Wiki 记录');
-  if (manifest.wiki.generated.pageId !== generatedPage.id) {
-    verification('manifest 生成 Wiki 页面 ID 与 API 不一致');
-  }
-  if (manifest.wiki.generated.versionId !== generatedVersion.id) {
-    verification('manifest 生成 Wiki 版本 ID 与 API 不一致');
-  }
 
-  const sources = await listAll<KnowledgeSource>(
-    browser,
-    `/api/knowledge/bases/${enc(base.id)}/sources`,
+  const failSpec = must(
+    DOC_SPECS.find((s) => s.key === 'failedImage'),
+    '缺 failedImage',
   );
-  const source = exactlyOne(
-    sources.filter((entry) => entry.name === SOURCE_NAME),
+  const failDoc = exactlyOne(
+    docs.filter((x) => x.title === failSpec.title),
+    '失败样本',
+  );
+  const failIngest = (
+    await list<Job>(b, '/api/knowledge/jobs', { baseId: base.id, documentId: failDoc.id })
+  ).filter((j) => j.type === 'ingest');
+  chk(
+    failDoc.status === 'failed' &&
+      failDoc.currentVersionId === null &&
+      !failIngest.some((j) => j.status === 'succeeded'),
+    '失败样本状态或任务异常',
+  );
+  const failJob = exactlyOne(
+    failIngest.filter((j) => j.status === 'failed'),
+    'failed ingest 任务',
+  );
+  chk(
+    Boolean(failJob.error?.trim()) &&
+      m.failedIngestion?.documentId === failDoc.id &&
+      m.failedIngestion.jobId === failJob.id,
+    '失败样本错误或 manifest 不一致',
+  );
+
+  const wikiPages = await list<WikiPage>(b, `/api/knowledge/bases/${enc(base.id)}/wiki-pages`);
+  const manPage = exactlyOne(
+    wikiPages.filter((p) => p.slug === WIKI_MANUAL.slug),
+    `Wiki ${WIKI_MANUAL.slug}`,
+  );
+  const manDetail = await getWiki(b, manPage.id);
+  const manVer = manDetail.versions.find((v) => v.id === manDetail.currentVersionId);
+  chk(
+    manPage.title === WIKI_MANUAL.title &&
+      manPage.status === 'published' &&
+      manVer?.generatedBy === 'manual' &&
+      manVer.markdown.includes(PO) &&
+      manVer.markdown.includes(SUPPLIER) &&
+      m.wiki.manual?.pageId === manPage.id &&
+      m.wiki.manual.versionId === manVer.id,
+    `人工 Wiki ${WIKI_MANUAL.slug} 校验失败`,
+  );
+
+  const genPage = exactlyOne(
+    wikiPages.filter((p) => p.slug === WIKI_GEN.slug),
+    `Wiki ${WIKI_GEN.slug}`,
+  );
+  const genDetail = await getWiki(b, genPage.id);
+  const genVer = genDetail.versions.find(
+    (v) => v.generatedBy === 'sdk' && v.sourceChunkIds.length > 0,
+  );
+  const genGap = m.gaps.find((g) => g.key === 'wiki-generate');
+  if (!genVer) {
+    verifyFail(`缺少带引用生成 Wiki 草稿${genGap ? `（gap: ${genGap.reason}）` : ''}`);
+  }
+  chk(
+    genPage.title === WIKI_GEN.title &&
+      genVer.markdown.trim() !== '' &&
+      genVer.sourceChunkIds.every((id) => readyChunks.has(id)) &&
+      m.wiki.generated?.pageId === genPage.id &&
+      m.wiki.generated.versionId === genVer.id,
+    `生成 Wiki ${WIKI_GEN.slug} 校验失败`,
+  );
+
+  const src = exactlyOne(
+    (await list<KSource>(b, `/api/knowledge/bases/${enc(base.id)}/sources`)).filter(
+      (s) => s.name === SOURCE_NAME,
+    ),
     `来源「${SOURCE_NAME}」`,
   );
-  if (source.type !== 'feed') verification(`来源「${SOURCE_NAME}」类型为 ${source.type}`);
-  if (source.status !== 'paused') verification(`来源「${SOURCE_NAME}」状态为 ${source.status}`);
-  if (source.syncCron !== null) verification(`来源「${SOURCE_NAME}」syncCron 不是空`);
-  if (source.ranges.length !== 1) {
-    verification(`来源「${SOURCE_NAME}」范围数量为 ${source.ranges.length}`);
-  }
-  const range = source.ranges[0];
-  if (range === undefined) verification(`来源「${SOURCE_NAME}」没有范围`);
-  if (range.kind !== 'feed' || range.externalId !== FEED_URL || !range.enabled) {
-    verification(`来源「${SOURCE_NAME}」范围不是启用中的 ${FEED_URL}`);
-  }
-  if (manifest.feedSource === null) verification('manifest 缺少来源记录');
-  if (manifest.feedSource.id !== source.id) verification('manifest 来源 ID 与 API 不一致');
-  if (manifest.feedSource.rangeIds.length !== 1 || manifest.feedSource.rangeIds[0] !== range.id) {
-    verification('manifest 来源范围 ID 与 API 不一致');
-  }
-
-  const sync = manifest.feedSource.sync;
-  if (sync === null || sync.jobId === null) {
-    if (findGap(manifest, 'feed-sync') === undefined) {
-      verification('来源没有同步记录，也没有声明 feed-sync gap');
-    }
+  const r = src.ranges[0];
+  chk(
+    src.type === 'feed' &&
+      src.status === 'paused' &&
+      src.syncCron === null &&
+      src.ranges.length === 1 &&
+      r?.kind === 'feed' &&
+      r.externalId === FEED_URL &&
+      r.enabled &&
+      m.feedSource?.id === src.id &&
+      m.feedSource.rangeIds.length === 1 &&
+      m.feedSource.rangeIds[0] === r.id,
+    'RSS 来源校验失败',
+  );
+  const sync = m.feedSource?.sync;
+  const syncGap = m.gaps.find((g) => g.key === 'feed-sync');
+  if (!sync?.jobId) {
+    chk(Boolean(syncGap), '来源无同步记录且未声明 feed-sync gap');
   } else {
-    const job = await fetchJob(browser, sync.jobId);
-    if (!TERMINAL_JOB_STATUSES.has(job.status)) {
-      verification(`来源同步任务 ${job.id} 仍未到终态（${job.status}）`);
+    const job = await api<Job>(b, `/api/knowledge/jobs/${enc(sync.jobId)}`);
+    chk(TERM_JOB.has(job.status), `同步任务 ${job.id} 未终态`);
+    if (sync.syncRunId) {
+      chk(TERM_JOB.has((await getSyncRun(b, src.id, sync.syncRunId)).status), '同步运行未终态');
     }
-    if (sync.syncRunId !== null) {
-      const run = await fetchSyncRun(browser, source.id, sync.syncRunId);
-      if (!TERMINAL_JOB_STATUSES.has(run.status)) {
-        verification(`来源同步运行 ${run.id} 仍未到终态（${run.status}）`);
-      }
-    }
-    if (job.status !== 'succeeded' && findGap(manifest, 'feed-sync') === undefined) {
-      verification(`来源同步任务 ${job.id} 状态为 ${job.status}，但没有声明 feed-sync gap`);
-    }
+    if (job.status !== 'succeeded') chk(Boolean(syncGap), `同步任务失败但未声明 gap`);
   }
-
-  for (const gap of manifest.gaps) {
-    if (gap.reason.trim() === '') verification(`gap「${gap.key}」缺少原因`);
-  }
+  for (const g of m.gaps) chk(g.reason.trim() !== '', `gap「${g.key}」缺少原因`);
 }
 
 test('dev data: 青禾知识库（摄取、失败样本、Wiki 发布/生成、RSS 来源）', {
   session: 'admin',
-  timeout: BUILD_TIMEOUT_MS,
+  timeout: 45 * 60_000,
 }, async ({ app, screen, browser }) => {
-  test.skip(process.env.E2E_DEV_DATA !== '1', BUILD_FLAG_REASON);
-
-  await browser.onDialog(async (dialog) => {
-    if (dialog.type === 'beforeunload') {
-      await dialog.accept();
-      return;
-    }
-    throw new Error(`unexpected ${dialog.type} dialog: ${dialog.message}`);
+  test.skip(process.env.E2E_DEV_DATA !== '1', '仅 E2E_DEV_DATA=1 时运行');
+  await browser.onDialog(async (d) => {
+    if (d.type === 'beforeunload') await d.accept();
+    else throw new Error(`unexpected ${d.type} dialog: ${d.message}`);
   });
-
   await app.open('/knowledge');
   const origin = new URL(app.baseUrl ?? (await browser.url())).origin;
-  let manifest = await loadManifest();
-  if (manifest !== null) {
-    let recordedOrigin: string;
-    try {
-      recordedOrigin = new URL(manifest.source.origin).origin;
-    } catch {
-      conflict(`manifest origin 不是合法 URL：${manifest.source.origin}`);
-    }
-    if (recordedOrigin !== origin) {
-      conflict(`manifest 属于 ${recordedOrigin}，当前应用是 ${origin}`);
-    }
+  let m = await readManifest<KnowledgeManifest | null>('knowledge', null);
+  if (m && parseOrigin(m.source.origin, conflict) !== origin) {
+    conflict(`manifest 属于 ${m.source.origin}，当前应用是 ${origin}`);
   }
-  if (manifest === null) manifest = newManifest(origin);
-  assertManifestIdentity(manifest);
-  manifest.source.origin = origin;
-  manifest.status = 'in_progress';
-  await saveManifest(manifest);
+  m ??= newManifest(origin);
+  m.source.origin = origin;
+  m.status = 'in_progress';
+  save(m);
 
-  let profile = await pickEmbeddingProfile(browser);
+  const profiles = await api<ModelProfile[]>(browser, '/api/knowledge/model-profiles');
+  let profile = profiles.find((p) => p.kind === 'embedding' && p.enabled) ?? null;
   let base = await findBase(browser);
-
-  if (profile === null && base === null) profile = await ensureLocalEmbeddingProfile(browser);
-
-  if (profile === null && base === null) {
-    recordGap(
-      manifest,
-      'embedding-profile',
-      '没有启用的 embedding profile，无法创建知识库；未伪造 ready',
-      [],
-    );
-    manifest.status = 'blocked';
-    await saveManifest(manifest);
-    gapFailure('没有启用的 embedding profile');
+  if (!profile && !base) profile = await ensureLocalEmbedding(browser);
+  if (!profile && !base) {
+    setGap(m, 'embedding-profile', '没有启用的 embedding profile，无法创建知识库', []);
+    m.status = 'blocked';
+    save(m);
+    gapFail('没有启用的 embedding profile');
   }
-
-  if (manifest.base !== null && base === null) {
-    conflict(`manifest 记录的知识库 ${manifest.base.id} 已不存在`);
-  }
-  if (base === null) {
-    if (profile === null) gapFailure('没有启用的 embedding profile');
-    await createBaseViaUi({ app, screen, browser, profile });
-    base = required(
+  if (m.base && !base) conflict(`manifest 知识库 ${m.base.id} 已不存在`);
+  if (!base) {
+    if (!profile) gapFail('没有启用的 embedding profile');
+    await app.open('/knowledge');
+    await screen.getByRole('button', { name: '新建知识库' }).first().tap();
+    await browser.locator('#knowledge-name').fill(BASE_NAME);
+    await browser.locator('#knowledge-description').fill(BASE_DESC);
+    const slug = browser.locator('#knowledge-slug');
+    if (!(await slug.isVisible())) {
+      await screen.getByRole('button', { name: '高级设置', exact: true }).tap();
+    }
+    await slug.fill(DATASET_ID);
+    if ((await browser.locator('#knowledge-embedding').count()) > 0) {
+      await screen.getByRole('combobox', { name: /^Embedding/ }).tap();
+      await screen.getByRole('option', profile.name, { exact: true }).tap();
+    }
+    await screen.getByRole('dialog').getByRole('button', { name: '创建', exact: true }).tap();
+    await expect(browser).toHaveURL(/\/knowledge\/kb_/);
+    base = must(
       await poll(
-        `知识库 ${DATASET_ID} 出现`,
         () => findBase(browser),
-        (value) => value !== null,
-        STATE_POLL_TIMEOUT_MS,
+        (v) => v !== null,
+        `知识库 ${DATASET_ID} 出现`,
+        60_000,
+        2_000,
       ),
-      `知识库 ${DATASET_ID} 没有创建成功`,
+      `知识库 ${DATASET_ID} 未创建`,
     );
-  } else if (manifest.base !== null && manifest.base.id !== base.id) {
-    conflict(`manifest 知识库 ${manifest.base.id} 与同名知识库 ${base.id} 不一致`);
+  } else if (m.base && m.base.id !== base.id) conflict('manifest 知识库 ID 与 API 不一致');
+  if (
+    base.name !== BASE_NAME ||
+    base.description !== BASE_DESC ||
+    base.status !== 'active' ||
+    base.settings.wikiAutoUpdate
+  ) {
+    conflict('知识库名称/描述/状态/wikiAutoUpdate 异常');
   }
-  if (base.name !== BASE_NAME) conflict(`知识库名称为「${base.name}」`);
-  if (base.description !== BASE_DESCRIPTION) conflict('知识库描述标记已被修改');
-  if (base.status !== 'active') conflict(`知识库状态为 ${base.status}`);
-  if (base.settings.wikiAutoUpdate) conflict('知识库 wikiAutoUpdate 已被开启');
-  manifest.base = {
-    id: base.id,
-    slug: base.slug,
-    name: base.name,
-    description: base.description,
-    status: base.status,
-    embeddingProfileId: base.embeddingProfileId,
-    rerankProfileId: base.rerankProfileId,
-    settings: base.settings,
+  m.base = base;
+  clearGap(m, 'embedding-profile');
+  save(m);
+
+  const fIds = await ensureFoldersAndTags(m, browser, base.id);
+  await ensureDocuments(app, screen, browser, m, base.id, fIds);
+
+  const failSpec = must(
+    DOC_SPECS.find((s) => s.key === 'failedImage'),
+    '缺 failedImage',
+  );
+  const failDoc = must(await findDoc(browser, base.id, failSpec.title), '缺少失败样本');
+  const failJobs = (
+    await list<Job>(browser, '/api/knowledge/jobs', { baseId: base.id, documentId: failDoc.id })
+  ).filter((j) => j.type === 'ingest');
+  chk(
+    failDoc.status === 'failed' &&
+      failDoc.currentVersionId === null &&
+      !failJobs.some((j) => j.status === 'succeeded'),
+    '失败样本状态异常',
+  );
+  const failJob = must(
+    failJobs.find((j) => j.status === 'failed'),
+    '失败样本无 failed ingest 任务',
+  );
+  chk(Boolean(failJob.error?.trim()), '失败样本任务缺少错误信息');
+  m.failedIngestion = {
+    documentId: failDoc.id,
+    title: failDoc.title,
+    jobId: failJob.id,
+    jobStatus: failJob.status,
+    attempts: failJob.attempts,
+    error: failJob.error ?? '',
   };
-  clearGap(manifest, 'embedding-profile');
-  await saveManifest(manifest);
+  save(m);
 
-  const folderIds = await ensureFolders(manifest, browser, base.id);
-  await saveManifest(manifest);
-  await ensureTags(manifest, browser, base.id);
-  await saveManifest(manifest);
+  await ensureManualWiki(app, screen, browser, m, base.id);
+  await ensureGeneratedWiki(browser, m, base.id);
+  await ensureFeedSource(browser, m, base.id);
 
-  await ensureDocuments({ app, screen, browser, manifest, baseId: base.id, folderIds });
-  await ensureFailedIngestion(manifest, browser, base.id);
-  await ensureManualWiki({ app, screen, browser, manifest, baseId: base.id });
-  await ensureGeneratedWiki({ browser, manifest, baseId: base.id });
-  await ensureFeedSource({ browser, manifest, baseId: base.id });
-
-  manifest.status = manifest.gaps.length === 0 ? 'ready' : 'partial';
-  await saveManifest(manifest);
-  await assertDataset(manifest, browser, origin);
+  m.status = m.gaps.length === 0 ? 'ready' : 'partial';
+  save(m);
+  await assertDataset(m, browser, origin);
 });
 
 test('dev data verify: 青禾知识库只读验收', {
   session: 'admin',
-  timeout: VERIFY_TIMEOUT_MS,
+  timeout: 5 * 60_000,
   tags: ['verify'],
 }, async ({ app, browser }) => {
-  test.skip(process.env.E2E_DEV_DATA_VERIFY !== '1', VERIFY_FLAG_REASON);
-
-  const manifest = await loadManifest();
-  if (manifest === null) {
-    verification(`缺少 knowledge manifest ${datasetPath('knowledge')}；请先执行 ${BUILD_COMMAND}`);
-  }
+  test.skip(process.env.E2E_DEV_DATA_VERIFY !== '1', '仅 E2E_DEV_DATA_VERIFY=1 时运行');
+  const m = await readManifest<KnowledgeManifest | null>('knowledge', null);
+  if (!m) verifyFail(`缺少 knowledge manifest ${datasetPath('knowledge')}`);
   await app.open('/knowledge');
-  const origin = new URL(app.baseUrl ?? (await browser.url())).origin;
-  await assertDataset(manifest, browser, origin);
+  await assertDataset(m, browser, new URL(app.baseUrl ?? (await browser.url())).origin);
 });
