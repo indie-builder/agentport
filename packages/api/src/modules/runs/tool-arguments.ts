@@ -32,8 +32,7 @@ function sumVal(v: unknown, d: number, b: Budget): unknown {
   if (!Array.isArray(v)) return sumRec(v as Record<string, unknown>, d, b);
   if (d > MAX_DEPTH) return takeJson(b, OMITTED, 2) ? [OMITTED] : [];
   const out: unknown[] = [];
-  for (let i = 0; i < Math.min(v.length, MAX_ITEMS) && take(b, 2); i += 1)
-    out.push(sumVal(v[i], d + 1, b));
+  for (let i = 0; i < Math.min(v.length, MAX_ITEMS) && take(b, 2); i += 1) out.push(sumVal(v[i], d + 1, b));
   if (out.length < v.length) {
     const m = more(b, v.length - out.length);
     if (takeJson(b, m, 2)) out.push(m);

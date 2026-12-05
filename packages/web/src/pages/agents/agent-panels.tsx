@@ -16,11 +16,7 @@ import { WorkflowsPanel } from '../../components/agent/workflow-panel.js';
 import { CodeBlock } from '../../components/code-block.js';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { OutputStylesPanel, RulesPanel } from '../../components/memory/memory-panel.js';
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '../../components/motion-collapsible.js';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../components/motion-collapsible.js';
 import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
 import {
   Select,
@@ -38,13 +34,7 @@ import type { AgentInstruction } from '../../lib/detail-tabs.js';
 import { useAgentFiles } from '../../lib/queries.js';
 import { useEditStateNotify } from '../../lib/use-edit-state-notify.js';
 import { useOptimisticValue } from '../../lib/use-optimistic-value.js';
-import {
-  type AgentDraft,
-  availableInstructions,
-  baseFileEntries,
-  listWorkspaceFiles,
-  toolLines,
-} from './shared.js';
+import { type AgentDraft, availableInstructions, baseFileEntries, listWorkspaceFiles, toolLines } from './shared.js';
 
 const WRITE_PERMS: Record<AgentInstruction, PermissionId> = {
   rules: 'agents.rules.write',
@@ -106,9 +96,7 @@ export function AgentInstructions({
                 value={i.id}
                 aria-disabled={pending}
                 title={pending ? '正在保存，稍后可切换' : undefined}
-                className={
-                  pending ? 'cursor-not-allowed aria-disabled:pointer-events-auto' : undefined
-                }
+                className={pending ? 'cursor-not-allowed aria-disabled:pointer-events-auto' : undefined}
               >
                 {i.label}
               </TabsTrigger>
@@ -169,9 +157,7 @@ export function WorkspaceFilesBrowser({
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="max-w-[70ch] text-sm text-muted-foreground">
-          这里展示只读投影，编辑请到配置、专家记忆或指令。
-        </p>
+        <p className="max-w-[70ch] text-sm text-muted-foreground">这里展示只读投影，编辑请到配置、专家记忆或指令。</p>
         {headerAction}
       </div>
       <div className="grid items-start gap-5 md:grid-cols-[220px_minmax(0,1fr)]">
@@ -197,11 +183,7 @@ export function WorkspaceFilesBrowser({
                         )}
                       >
                         <span className="inline-flex min-w-0 items-center gap-1.5">
-                          {e.id === '.mcp.json' ? (
-                            <FileCode aria-hidden="true" />
-                          ) : (
-                            <FileText aria-hidden="true" />
-                          )}
+                          {e.id === '.mcp.json' ? <FileCode aria-hidden="true" /> : <FileText aria-hidden="true" />}
                           <span className="truncate" title={e.path}>
                             {e.path}
                             {e.group === '输出风格' &&
@@ -243,10 +225,7 @@ export function WorkspaceFilesBrowser({
             </SelectContent>
           </Select>
         </div>
-        <div
-          id={id}
-          className="min-w-0 scroll-mt-4 cds-card-surface rounded-card bg-surface px-6 py-5"
-        >
+        <div id={id} className="min-w-0 scroll-mt-4 cds-card-surface rounded-card bg-surface px-6 py-5">
           <div className="flex flex-col gap-3">
             {entry?.id === '.mcp.json' && (
               <p className="rounded-item bg-chip px-3 py-2 text-sm text-muted-foreground">
@@ -259,18 +238,11 @@ export function WorkspaceFilesBrowser({
               </p>
             )}
             {files.isPending && <LoadingState rows={6} />}
-            {files.isError && (
-              <ErrorState error={files.error} onRetry={() => void files.refetch()} />
-            )}
+            {files.isError && <ErrorState error={files.error} onRetry={() => void files.refetch()} />}
             {!disabled &&
               entry &&
               (entry.content ? (
-                <CodeBlock
-                  key={entry.id}
-                  code={entry.content}
-                  lineNumbers
-                  maxHeight="calc(100vh - 22rem)"
-                />
+                <CodeBlock key={entry.id} code={entry.content} lineNumbers maxHeight="calc(100vh - 22rem)" />
               ) : (
                 <EmptyState
                   variant="idle"
@@ -280,8 +252,7 @@ export function WorkspaceFilesBrowser({
                 />
               ))}
             <p className="py-2 text-sm text-muted-foreground">
-              除根文件外，路径相对 <code className="font-mono">.claude/</code>；agent md
-              仅供预览，不落盘。
+              除根文件外，路径相对 <code className="font-mono">.claude/</code>；agent md 仅供预览，不落盘。
             </p>
           </div>
         </div>
@@ -352,10 +323,7 @@ const formatFiles = (draft: WorkspaceFiles, slug: string) =>
     `// .claude/agents/${slug || '<slug>'}.md（主智能体，仅预览）`,
     draft.agentMd,
     ...(draft.subAgents.length > 0
-      ? [
-          '// 子智能体文件（各用自己的配置）',
-          ...draft.subAgents.map((s) => `// .claude/agents/${s.slug}.md`),
-        ]
+      ? ['// 子智能体文件（各用自己的配置）', ...draft.subAgents.map((s) => `// .claude/agents/${s.slug}.md`)]
       : []),
   ].join('\n');
 
@@ -416,18 +384,8 @@ function DraftPreviewBody({
   skills: PreviewSkill[];
   subAgents: PreviewSubAgent[];
 }) {
-  const [
-    slug,
-    name,
-    description,
-    model,
-    systemPrompt,
-    maxTurns,
-    permissionMode,
-    effort,
-    allowedRaw,
-    disallowedTools,
-  ] = useWatch({ control, name: PREVIEW_FIELDS });
+  const [slug, name, description, model, systemPrompt, maxTurns, permissionMode, effort, allowedRaw, disallowedTools] =
+    useWatch({ control, name: PREVIEW_FIELDS });
   const allowedTools = toolLines(allowedRaw);
   const draft = renderWorkspace({
     agent: {
@@ -448,10 +406,5 @@ function DraftPreviewBody({
     ...(allowedTools.length > 0 ? { toolsAllow: allowedTools } : {}),
     ...(disallowedTools.length > 0 ? { toolsDeny: disallowedTools } : {}),
   });
-  return (
-    <CodeBlock
-      code={view === 'claude' ? draft.claudeMd : formatFiles(draft, slug)}
-      maxHeight="22rem"
-    />
-  );
+  return <CodeBlock code={view === 'claude' ? draft.claudeMd : formatFiles(draft, slug)} maxHeight="22rem" />;
 }

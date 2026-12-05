@@ -4,13 +4,7 @@ import * as React from 'react';
 import { Markdown } from '../../components/markdown.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { Button } from '../../components/ui/button.js';
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from '../../components/ui/dialog.js';
+import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../../components/ui/dialog.js';
 import { Skeleton } from '../../components/ui/skeleton.js';
 import { cn } from '../../lib/cn.js';
 import {
@@ -64,10 +58,7 @@ function replaceCitations(seg: string, sources: readonly CardSource[]): string {
     if (!url) return `[${digits}]`;
     const label = s.title || s.sourceName;
     if (!label) return match;
-    const href = new URL(url).href
-      .replaceAll('(', '%28')
-      .replaceAll(')', '%29')
-      .replaceAll('"', '%22');
+    const href = new URL(url).href.replaceAll('(', '%28').replaceAll(')', '%29').replaceAll('"', '%22');
     const title = label.replaceAll('\\', '\\\\').replaceAll('"', '\\"').replace(/\s+/g, ' ').trim();
     return title ? `[\\[${digits}\\]](${href} "${title}")` : `[\\[${digits}\\]](${href})`;
   });
@@ -90,8 +81,7 @@ function formatTextWithCitations(text: string, sources: readonly CardSource[]): 
     prose = '';
   };
   while (i < text.length) {
-    const fence =
-      i === 0 || text[i - 1] === '\n' ? /^ {0,3}(`{3,}|~{3,})/.exec(text.slice(i))?.[1] : undefined;
+    const fence = i === 0 || text[i - 1] === '\n' ? /^ {0,3}(`{3,}|~{3,})/.exec(text.slice(i))?.[1] : undefined;
     if (fence) {
       flush();
       const nl = text.indexOf('\n', i);
@@ -187,14 +177,7 @@ function SafeImage({
     return (
       <div className={s.fb}>
         {alt ? (
-          <span
-            className={cn(
-              'block text-center text-muted-foreground [overflow-wrap:anywhere]',
-              s.alt,
-            )}
-          >
-            {alt}
-          </span>
+          <span className={cn('block text-center text-muted-foreground [overflow-wrap:anywhere]', s.alt)}>{alt}</span>
         ) : null}
       </div>
     );
@@ -243,8 +226,7 @@ function TextContent({ props }: RenderProps<{ text: string; size?: string }>) {
     <div
       className={cn(
         'min-w-0',
-        CONTENT_SIZES[(props.size ?? 'default') as keyof typeof CONTENT_SIZES] ??
-          CONTENT_SIZES.default,
+        CONTENT_SIZES[(props.size ?? 'default') as keyof typeof CONTENT_SIZES] ?? CONTENT_SIZES.default,
       )}
     >
       <Markdown text={text} streaming={streaming} presentation="inherit" />
@@ -262,9 +244,7 @@ function Callout({
 }>) {
   const streaming = useIsStreaming();
   const field = useStateField('visible', props.visible);
-  const visible = field.isReactive
-    ? field.value === true || field.value === 'true'
-    : props.visible !== false;
+  const visible = field.isReactive ? field.value === true || field.value === 'true' : props.visible !== false;
   const setRef = React.useRef(field.setValue);
   setRef.current = field.setValue;
   React.useEffect(() => {
@@ -275,33 +255,23 @@ function Callout({
   if (!visible) return null;
   return (
     <div className="flex min-w-0 flex-col gap-1 border-l border-line pl-3">
-      <span className={cn('text-base font-medium', CALLOUT_TONES[props.variant ?? 'neutral'])}>
-        {props.title}
-      </span>
+      <span className={cn('text-base font-medium', CALLOUT_TONES[props.variant ?? 'neutral'])}>{props.title}</span>
       <div className="min-w-0 text-base text-fg">
-        <Markdown
-          text={String(props.description ?? '')}
-          streaming={streaming}
-          presentation="inherit"
-        />
+        <Markdown text={String(props.description ?? '')} streaming={streaming} presentation="inherit" />
       </div>
     </div>
   );
 }
 
-function ImageGallery({
-  props,
-}: RenderProps<{ images: Array<{ src: string; alt?: string; details?: string }> }>) {
+function ImageGallery({ props }: RenderProps<{ images: Array<{ src: string; alt?: string; details?: string }> }>) {
   const images = (props.images ?? []).filter((img) => img?.src);
   const [expanded, setExpanded] = React.useState(false);
   const [previewIdx, setPreviewIdx] = React.useState<number | null>(null);
   if (!images.length) return null;
   const visible = expanded ? images : images.slice(0, 5);
-  const activeIdx =
-    previewIdx !== null && previewIdx >= 0 && previewIdx < images.length ? previewIdx : null;
+  const activeIdx = previewIdx !== null && previewIdx >= 0 && previewIdx < images.length ? previewIdx : null;
   const active = activeIdx !== null ? images[activeIdx] : undefined;
-  const step = (d: number) =>
-    activeIdx !== null && setPreviewIdx((activeIdx + d + images.length) % images.length);
+  const step = (d: number) => activeIdx !== null && setPreviewIdx((activeIdx + d + images.length) % images.length);
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
@@ -318,9 +288,7 @@ function ImageGallery({
             >
               <SafeImage key={img.src} src={img.src} alt={img.alt ?? ''} variant="thumb" />
             </Button>
-            {img.details ? (
-              <figcaption className="mt-1 text-xs text-muted-foreground">{img.details}</figcaption>
-            ) : null}
+            {img.details ? <figcaption className="mt-1 text-xs text-muted-foreground">{img.details}</figcaption> : null}
           </figure>
         ))}
       </div>
@@ -341,19 +309,12 @@ function ImageGallery({
           {active && activeIdx !== null ? (
             <>
               <DialogHeader>
-                <DialogTitle>
-                  {active.alt || `图片 ${activeIdx + 1} / ${images.length}`}
-                </DialogTitle>
+                <DialogTitle>{active.alt || `图片 ${activeIdx + 1} / ${images.length}`}</DialogTitle>
                 <DialogDescription>
                   {active.details || `第 ${activeIdx + 1} 张，共 ${images.length} 张`}
                 </DialogDescription>
               </DialogHeader>
-              <SafeImage
-                key={active.src}
-                src={active.src}
-                alt={active.alt ?? ''}
-                variant="preview"
-              />
+              <SafeImage key={active.src} src={active.src} alt={active.alt ?? ''} variant="preview" />
               {images.length > 1 ? (
                 <div className="flex items-center justify-between gap-2">
                   <Button type="button" variant="outline" size="sm" onClick={() => step(-1)}>
@@ -379,15 +340,9 @@ function ImageGallery({
 
 export const CONTENT_RENDERERS: Record<string, AnyRenderer> = {
   TextContent,
-  MarkDownRenderer: ({
-    props,
-  }: RenderProps<{ textMarkdown: string; variant?: keyof typeof MD_VARIANTS }>) => (
+  MarkDownRenderer: ({ props }: RenderProps<{ textMarkdown: string; variant?: keyof typeof MD_VARIANTS }>) => (
     <div className={cn('min-w-0 text-base text-fg', MD_VARIANTS[props.variant ?? 'clear'])}>
-      <Markdown
-        text={String(props.textMarkdown ?? '')}
-        streaming={useIsStreaming()}
-        presentation="inherit"
-      />
+      <Markdown text={String(props.textMarkdown ?? '')} streaming={useIsStreaming()} presentation="inherit" />
     </div>
   ),
   Callout,
@@ -410,9 +365,7 @@ export const CONTENT_RENDERERS: Record<string, AnyRenderer> = {
   ),
   CodeBlock: ({ props }: RenderProps<{ language: string; codeString: string }>) => {
     const code = String(props.codeString ?? '');
-    const fence = '`'.repeat(
-      Math.max(3, Math.max(0, ...Array.from(code.matchAll(/`+/g), (m) => m[0].length)) + 1),
-    );
+    const fence = '`'.repeat(Math.max(3, Math.max(0, ...Array.from(code.matchAll(/`+/g), (m) => m[0].length)) + 1));
     return (
       <Markdown
         text={`${fence}${String(props.language ?? '').replace(/[^\w+#.-]/g, '')}\n${code}\n${fence}`}
@@ -421,13 +374,9 @@ export const CONTENT_RENDERERS: Record<string, AnyRenderer> = {
     );
   },
   Image: ({ props }: RenderProps<{ alt: string; src?: string }>) =>
-    props.src ? (
-      <SafeImage key={props.src} src={props.src} alt={props.alt ?? ''} variant="reserved" />
-    ) : null,
+    props.src ? <SafeImage key={props.src} src={props.src} alt={props.alt ?? ''} variant="reserved" /> : null,
   ImageBlock: ({ props }: RenderProps<{ src: string; alt?: string }>) =>
-    props.src ? (
-      <SafeImage key={props.src} src={props.src} alt={props.alt ?? ''} variant="block" />
-    ) : null,
+    props.src ? <SafeImage key={props.src} src={props.src} alt={props.alt ?? ''} variant="block" /> : null,
   ImageGallery,
   ImageText: ({
     props,
@@ -450,20 +399,10 @@ export const CONTENT_RENDERERS: Record<string, AnyRenderer> = {
             className="size-(--media-size) shrink-0 overflow-hidden rounded-icon bg-sunken"
             style={{ '--media-size': `${props.imageSize ?? 40}px` } as React.CSSProperties}
           >
-            <img
-              src={url}
-              alt={props.alt ?? props.title ?? ''}
-              loading="lazy"
-              className="h-full w-full object-cover"
-            />
+            <img src={url} alt={props.alt ?? props.title ?? ''} loading="lazy" className="h-full w-full object-cover" />
           </div>
         ) : null}
-        <ValueText
-          value={props.title}
-          subtext={props.subtitle}
-          bold={props.bold}
-          size={vertical ? 'sm' : 'xs'}
-        />
+        <ValueText value={props.title} subtext={props.subtitle} bold={props.bold} size={vertical ? 'sm' : 'xs'} />
       </div>
     );
   },
@@ -478,12 +417,7 @@ export const CONTENT_RENDERERS: Record<string, AnyRenderer> = {
   }>) =>
     props.src ? (
       <div className="flex min-w-0 flex-col gap-2">
-        <SafeImage
-          key={props.src}
-          src={props.src}
-          alt={props.alt ?? props.title ?? ''}
-          variant="reserved"
-        />
+        <SafeImage key={props.src} src={props.src} alt={props.alt ?? props.title ?? ''} variant="reserved" />
         <ValueText value={props.title} subtext={props.subtitle} bold={props.bold} size="sm" />
       </div>
     ) : null,

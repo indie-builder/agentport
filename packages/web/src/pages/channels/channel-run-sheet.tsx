@@ -38,26 +38,16 @@ import { toastError, toastSuccess } from '../../lib/toast.js';
 const DL_CLS = buttonVariants({ variant: 'outline', size: 'sm' });
 const MEDIA_CLS = 'w-full rounded-card border border-line';
 const MONO_XS = 'shrink-0 font-mono text-2xs tabular-nums text-muted-foreground';
-const FILE_ROW =
-  'flex min-w-0 flex-wrap items-center gap-2 border-b border-line py-2 last:border-b-0';
+const FILE_ROW = 'flex min-w-0 flex-wrap items-center gap-2 border-b border-line py-2 last:border-b-0';
 const ERR_BOX = 'flex items-start gap-3 border-y border-line bg-danger-soft px-4 py-3';
-const PRE_CLS =
-  'mt-1 whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-xs leading-5 text-muted-foreground';
+const PRE_CLS = 'mt-1 whitespace-pre-wrap [overflow-wrap:anywhere] font-mono text-xs leading-5 text-muted-foreground';
 const STEP_HDR = 'flex min-w-0 flex-1 flex-wrap items-baseline gap-x-2 gap-y-1';
-const CARD_CLS =
-  'cds-card-surface flex min-w-0 flex-wrap items-center gap-2 rounded-card bg-surface px-3 py-2 text-sm';
-const ARGS_DL =
-  'grid min-w-0 basis-full grid-cols-[96px_minmax(0,1fr)] items-baseline gap-x-4 gap-y-2 text-sm';
+const CARD_CLS = 'cds-card-surface flex min-w-0 flex-wrap items-center gap-2 rounded-card bg-surface px-3 py-2 text-sm';
+const ARGS_DL = 'grid min-w-0 basis-full grid-cols-[96px_minmax(0,1fr)] items-baseline gap-x-4 gap-y-2 text-sm';
 const Q_NOTE = '由运行发起者或频道管理员回答。';
 
 const fmtArg = (v: unknown) =>
-  typeof v === 'string'
-    ? v === ''
-      ? '""'
-      : v
-    : v === null || typeof v !== 'object'
-      ? String(v)
-      : JSON.stringify(v);
+  typeof v === 'string' ? (v === '' ? '""' : v) : v === null || typeof v !== 'object' ? String(v) : JSON.stringify(v);
 
 export const StaleNote = (p: { title?: string; error?: unknown; onRetry: () => void }) => (
   <PageNote
@@ -85,13 +75,7 @@ const dlLink = (cid: string, rid: string, path: string, label: string, ariaLabel
 );
 
 const idle = (icon: ReactNode, title: string, description?: string, action?: ReactNode) => (
-  <EmptyState
-    variant="idle"
-    scale="panel"
-    icon={icon}
-    title={title}
-    {...defined({ description, action })}
-  />
+  <EmptyState variant="idle" scale="panel" icon={icon} title={title} {...defined({ description, action })} />
 );
 
 const errState = (q: { error: unknown; refetch: () => Promise<unknown> }, title?: string) => (
@@ -118,12 +102,7 @@ export function ChannelRunControls(p: {
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex min-w-0 flex-wrap items-center gap-2">
-        <Button
-          variant="outline"
-          size="sm"
-          aria-label={`查看运行 ${F.shortId(p.rid)}`}
-          onClick={() => p.onOpen(p.rid)}
-        >
+        <Button variant="outline" size="sm" aria-label={`查看运行 ${F.shortId(p.rid)}`} onClick={() => p.onOpen(p.rid)}>
           <SquareArrowOutUpRight aria-hidden="true" />
           查看运行
         </Button>
@@ -191,9 +170,7 @@ export function ChannelRunControls(p: {
                 )}
                 {args.length > 0 && (
                   <>
-                    <p className="w-full text-xs text-muted-foreground">
-                      本轮调用参数；批准后该工具的全部调用均放行
-                    </p>
+                    <p className="w-full text-xs text-muted-foreground">本轮调用参数；批准后该工具的全部调用均放行</p>
                     <dl aria-label="工具调用参数" className={ARGS_DL}>
                       {args.map(([k, v]) => (
                         <div key={k} className="contents">
@@ -228,13 +205,7 @@ function ActiveRunQuestions(p: { cid: string; rid: string; canAnswer: boolean })
   return pending.length === 0 ? null : (
     <div className="flex min-w-0 flex-col gap-2">
       {pending.map((x) => (
-        <RunQuestionCard
-          key={x.requestId}
-          question={x}
-          live={p.canAnswer}
-          respond={respond}
-          readOnlyNote={Q_NOTE}
-        />
+        <RunQuestionCard key={x.requestId} question={x} live={p.canAnswer} respond={respond} readOnlyNote={Q_NOTE} />
       ))}
     </div>
   );
@@ -260,12 +231,7 @@ export function ChannelRunSheet(p: {
   );
 }
 
-function RunSheetBody(p: {
-  channelId: string;
-  runId: string;
-  canAnswer: boolean;
-  canWrite: boolean;
-}) {
+function RunSheetBody(p: { channelId: string; runId: string; canAnswer: boolean; canWrite: boolean }) {
   const { channelId: cid, runId: rid } = p;
   const detail = Q.useChannelRunDetail(cid, rid);
   const me = useQuery(Q.meQuery);
@@ -278,8 +244,7 @@ function RunSheetBody(p: {
   const [sel, setSel] = useState<string | null>(null);
   const prev = useRef(active);
   useEffect(() => {
-    if (prev.current && !active)
-      void client.invalidateQueries({ queryKey: Q.channelKeys.runOutputs(cid, rid) });
+    if (prev.current && !active) void client.invalidateQueries({ queryKey: Q.channelKeys.runOutputs(cid, rid) });
     prev.current = active;
   }, [active, cid, rid, client]);
 
@@ -304,8 +269,7 @@ function RunSheetBody(p: {
       mono: true,
     },
   ];
-  const msgId =
-    steps.flatMap((s) => (s.kind === 'assistant' ? [s.messageId ?? null] : [])).at(-1) ?? null;
+  const msgId = steps.flatMap((s) => (s.kind === 'assistant' ? [s.messageId ?? null] : [])).at(-1) ?? null;
 
   return (
     <>
@@ -325,13 +289,7 @@ function RunSheetBody(p: {
       {(qs.data?.items.length ?? 0) > 0 && (
         <InspectorSection title="提问">
           {(qs.data?.items ?? []).map((q) => (
-            <RunQuestionCard
-              key={q.requestId}
-              question={q}
-              live={live}
-              respond={respond}
-              readOnlyNote={Q_NOTE}
-            />
+            <RunQuestionCard key={q.requestId} question={q} live={live} respond={respond} readOnlyNote={Q_NOTE} />
           ))}
         </InspectorSection>
       )}
@@ -341,8 +299,7 @@ function RunSheetBody(p: {
         ) : (
           <Acc.Accordion aria-label="执行步骤">
             {steps.map((s, i) => {
-              const id =
-                s.kind === 'tool' ? (s.toolUseId ?? s.name ?? 'tool') : (s.messageId ?? s.kind);
+              const id = s.kind === 'tool' ? (s.toolUseId ?? s.name ?? 'tool') : (s.messageId ?? s.kind);
               const base = `${s.at}:${s.kind}:${id}`;
               const n = (seen.get(base) ?? 0) + 1;
               seen.set(base, n);
@@ -353,9 +310,7 @@ function RunSheetBody(p: {
                   <Acc.AccordionTrigger gap="sm" className="min-w-0">
                     <span className={STEP_HDR}>
                       <span className={`w-5 text-right ${MONO_XS}`}>{i + 1}</span>
-                      <span className="min-w-0 flex-1 truncate font-mono text-xs text-fg">
-                        {stepName(s)}
-                      </span>
+                      <span className="min-w-0 flex-1 truncate font-mono text-xs text-fg">{stepName(s)}</span>
                       <span className={MONO_XS} title={`事件时间：${at}`}>
                         {at}
                       </span>
@@ -436,11 +391,7 @@ function OutputPreview(p: { cid: string; rid: string; file: { path: string; medi
   const { path, mediaType } = p.file;
   const kind = outputPreviewKind(mediaType);
   const isBlob = kind === 'image' || kind === 'pdf';
-  const textQ = Q.useChannelRunOutputContent(
-    p.cid,
-    p.rid,
-    kind === 'markdown' || kind === 'text' ? path : null,
-  );
+  const textQ = Q.useChannelRunOutputContent(p.cid, p.rid, kind === 'markdown' || kind === 'text' ? path : null);
   const blobQ = Q.useChannelRunOutputBlob(p.cid, p.rid, isBlob ? path : null, isBlob);
   if (kind === 'binary') {
     return idle(
@@ -456,11 +407,7 @@ function OutputPreview(p: { cid: string; rid: string; file: { path: string; medi
   if (isBlob) {
     if (!blobQ.data) return null;
     return kind === 'image' ? (
-      <BlobImage
-        blob={blobQ.data}
-        alt={path}
-        className={`max-h-[50vh] object-contain ${MEDIA_CLS}`}
-      />
+      <BlobImage blob={blobQ.data} alt={path} className={`max-h-[50vh] object-contain ${MEDIA_CLS}`} />
     ) : (
       <BlobPdf blob={blobQ.data} title={path} className={`h-[50vh] ${MEDIA_CLS}`} />
     );

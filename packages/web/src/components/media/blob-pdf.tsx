@@ -2,8 +2,7 @@ import { useEffect, useState } from 'react';
 import { cn } from '../../lib/cn.js';
 import { LoadingState } from '../states.js';
 
-const NOTICE_CLS =
-  'rounded-card border border-dashed border-line-strong/70 px-3 py-4 text-sm text-muted-foreground';
+const NOTICE_CLS = 'rounded-card border border-dashed border-line-strong/70 px-3 py-4 text-sm text-muted-foreground';
 const MSG = {
   unsupported: '当前浏览器不支持 PDF 预览，请下载原件查看。',
   invalid: '文件不是可预览的 PDF，请下载原件查看。',
@@ -28,8 +27,7 @@ export function BlobPdf(p: { blob: Blob; title: string; className?: string; page
       .then(
         (buf) => {
           if (dead) return;
-          if (new TextDecoder().decode(buf) !== '%PDF-')
-            return setSt({ blob: p.blob, status: 'invalid' });
+          if (new TextDecoder().decode(buf) !== '%PDF-') return setSt({ blob: p.blob, status: 'invalid' });
           url = URL.createObjectURL(p.blob.slice(0, p.blob.size, 'application/pdf'));
           setSt({ blob: p.blob, status: 'ready', url });
         },
@@ -60,7 +58,6 @@ export function BlobPdf(p: { blob: Blob; title: string; className?: string; page
         <LoadingState rows={3} />
       </div>
     );
-  const pg =
-    p.page !== undefined && Number.isInteger(p.page) && p.page > 0 ? `#page=${p.page}` : '';
+  const pg = p.page !== undefined && Number.isInteger(p.page) && p.page > 0 ? `#page=${p.page}` : '';
   return <iframe title={p.title} src={`${cur.url}${pg}`} className={cn(p.className)} />;
 }

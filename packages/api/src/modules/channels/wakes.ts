@@ -15,8 +15,7 @@ const [SWEEP_MS, MIN_AGE_MS, LEASE_MS, BATCH, MAX_ATT, STOP_MS] = [30e3, 5e3, 12
 const WAKE_FAIL = '智能体启动失败，请重新 @ 该智能体。';
 const AGENT_GONE = '该智能体已不在频道内，本条消息未执行。';
 const ERR_NOTICE: Partial<Record<S.ErrorCode, string>> = {
-  CONTENT_APPROVAL_REQUIRED:
-    '消息需要外发审批，未发送给智能体。审批通过后请重新发送相同内容并 @ 智能体。',
+  CONTENT_APPROVAL_REQUIRED: '消息需要外发审批，未发送给智能体。审批通过后请重新发送相同内容并 @ 智能体。',
   CONFLICT: '当前智能体正在处理上一轮消息，本条已保存；请等它结束后再 @ 继续。',
   AGENT_DISABLED: '该智能体已停用、归档或删除，本条消息未执行。',
   AGENT_BUDGET_EXCEEDED: '该智能体本月预算已用尽，本条消息未执行。',
@@ -51,8 +50,7 @@ const retry = async (x: WakeCtx, w: WakeRow, err: unknown): Promise<'retried'> =
 const failW = async (x: WakeCtx, w: WakeRow, rid: string | null, err: string) => {
   const msg = 'channel wake queued run cleanup failed';
   if (rid) await cleanupQueuedRunEnqueue(x.db, x.log, rid, msg, { wakeId: w.id });
-  if (await ch.markChannelWakeFailed(x.db, { ...ref(w), lastError: err }))
-    await notice(x, w, WAKE_FAIL);
+  if (await ch.markChannelWakeFailed(x.db, { ...ref(w), lastError: err })) await notice(x, w, WAKE_FAIL);
   return 'failed' as const;
 };
 type EnqRun = { id: string; conversationId: string; prompt: string };
@@ -99,9 +97,7 @@ async function dispatchWake(x: WakeCtx, w: WakeRow): Promise<keyof WakeRes> {
     const o = { root, channelId, messageId: channelMessageId, attachment };
     return (await C.readChannelAttachment(o)).data.toString('utf8');
   };
-  const attTexts = await Promise.all(
-    m.attachments.filter((a) => S.isTextAttachment(a.mimeType)).map(readAtt),
-  );
+  const attTexts = await Promise.all(m.attachments.filter((a) => S.isTextAttachment(a.mimeType)).map(readAtt));
   const actor = m.authorBusinessId;
   let adm: Awaited<ReturnType<typeof repo.chat.admitChatRun>>;
   let prompt: string;
@@ -157,12 +153,10 @@ async function dispatchWakes(i: DispatchIn) {
   const res: WakeRes = { enqueued: 0, skipped: 0, retried: 0, failed: 0 };
   const [limit, minAgeMs, leaseMs] = [i.limit ?? BATCH, i.minAgeMs ?? 0, LEASE_MS];
   const cm = i.channelMessageId ? { channelMessageId: i.channelMessageId } : {};
-  const claimed = await ch
-    .claimChannelWakes(i.db, { limit, minAgeMs, leaseMs, ...cm })
-    .catch((e) => {
-      i.log.error({ err: e }, 'channel wake claim failed');
-      return [];
-    });
+  const claimed = await ch.claimChannelWakes(i.db, { limit, minAgeMs, leaseMs, ...cm }).catch((e) => {
+    i.log.error({ err: e }, 'channel wake claim failed');
+    return [];
+  });
   for (const w of claimed) {
     try {
       res[await dispatchWake(i, w)] += 1;
@@ -171,8 +165,7 @@ async function dispatchWakes(i: DispatchIn) {
       const ok = () => {
         res.retried += 1;
       };
-      const bad = (e: unknown) =>
-        i.log.error({ err: e, wakeId: w.id }, 'channel wake retry mark failed');
+      const bad = (e: unknown) => i.log.error({ err: e, wakeId: w.id }, 'channel wake retry mark failed');
       await retry(i, w, err).then(ok, bad);
     }
   }

@@ -16,13 +16,7 @@ import {
 import * as Bun from 'bun';
 import { AGENT_DIR_SLUG_INVALID_MESSAGE, fail } from './errors.js';
 import { sha256Hex } from './runtime.js';
-import {
-  assertRegularFile,
-  type ConvId,
-  lstatOrNull,
-  trustedPath,
-  validateAttachmentMagic,
-} from './safe-fs.js';
+import { assertRegularFile, type ConvId, lstatOrNull, trustedPath, validateAttachmentMagic } from './safe-fs.js';
 
 type ChannelId = { root: string; channelId: string; messageId: string };
 type DecodedAttachment = {
@@ -51,10 +45,8 @@ const convSegs = (i: ConvId) => {
 };
 
 const chanSegs = (i: ChannelId) => {
-  if (!segmentIdPattern.test(i.channelId))
-    fail('INVALID_INPUT', '频道 id 不能用作目录名', { path: '/channelId' });
-  if (!segmentIdPattern.test(i.messageId))
-    fail('INVALID_INPUT', '消息 id 不能用作目录名', { path: '/messageId' });
+  if (!segmentIdPattern.test(i.channelId)) fail('INVALID_INPUT', '频道 id 不能用作目录名', { path: '/channelId' });
+  if (!segmentIdPattern.test(i.messageId)) fail('INVALID_INPUT', '消息 id 不能用作目录名', { path: '/messageId' });
   return ['_channel-inputs', i.channelId, i.messageId];
 };
 
@@ -75,11 +67,9 @@ export function decodeAttachmentInput(input: ChatAttachmentInput): DecodedAttach
   const filename = truncName(safe);
   const mimeType = attachmentMimeForFilename(safe);
   if (!mimeType) {
-    fail(
-      'INVALID_INPUT',
-      `${filename} 的文件类型不支持；请改用知识库，或上传 txt/md/csv/tsv/json/jsonl、图片或 PDF`,
-      { path: '/filename' },
-    );
+    fail('INVALID_INPUT', `${filename} 的文件类型不支持；请改用知识库，或上传 txt/md/csv/tsv/json/jsonl、图片或 PDF`, {
+      path: '/filename',
+    });
   }
   const b64 = input.dataBase64;
   const data = /^[A-Za-z0-9+/]*={0,2}$/.test(b64) ? Buffer.from(b64, 'base64') : null;
@@ -88,22 +78,13 @@ export function decodeAttachmentInput(input: ChatAttachmentInput): DecodedAttach
       path: '/dataBase64',
     });
   }
-  if (data.length === 0)
-    fail('INVALID_INPUT', `${filename} 内容为空，请重新选择文件`, { path: '/dataBase64' });
+  if (data.length === 0) fail('INVALID_INPUT', `${filename} 内容为空，请重新选择文件`, { path: '/dataBase64' });
   const limit = attachmentByteLimit(mimeType);
   if (data.length > limit) {
-    const label = mimeType.startsWith('image/')
-      ? '图片'
-      : mimeType === 'application/pdf'
-        ? 'PDF'
-        : '文本文件';
-    fail(
-      'INVALID_INPUT',
-      `${filename} 超过${label} ${limit / MiB} MiB 上限，请压缩后重试或改用知识库`,
-      {
-        path: '/dataBase64',
-      },
-    );
+    const label = mimeType.startsWith('image/') ? '图片' : mimeType === 'application/pdf' ? 'PDF' : '文本文件';
+    fail('INVALID_INPUT', `${filename} 超过${label} ${limit / MiB} MiB 上限，请压缩后重试或改用知识库`, {
+      path: '/dataBase64',
+    });
   }
   const problem = validateAttachmentMagic(mimeType, data);
   if (problem) fail('INVALID_INPUT', `${filename} ${problem}`, { path: '/dataBase64' });
@@ -129,9 +110,7 @@ async function existingDir(root: string, segs: readonly string[]): Promise<strin
     phys = join(phys, s);
     const info = await lstatOrNull(phys);
     if (!info || info.isSymbolicLink() || !info.isDirectory()) return null;
-    const actual = await realpath(phys).catch((e: unknown) =>
-      hasErrorCode(e, 'ENOENT') ? null : Promise.reject(e),
-    );
+    const actual = await realpath(phys).catch((e: unknown) => (hasErrorCode(e, 'ENOENT') ? null : Promise.reject(e)));
     if (!actual || (actual !== physRoot && !actual.startsWith(`${physRoot}${sep}`))) return null;
   }
   return join(logical, ...segs);
@@ -167,12 +146,7 @@ async function writeFiles(dir: string, files: ReadonlyArray<{ name: string; data
   }
 }
 
-async function writeSet(
-  root: string,
-  segs: readonly string[],
-  label: string,
-  list: readonly DecodedAttachment[],
-) {
+async function writeSet(root: string, segs: readonly string[], label: string, list: readonly DecodedAttachment[]) {
   if (list.length === 0) return [];
   if (list.length > ATTACHMENT_LIMITS.count) {
     fail('INVALID_INPUT', `每条消息最多 ${ATTACHMENT_LIMITS.count} 个附件`, {
@@ -180,11 +154,9 @@ async function writeSet(
     });
   }
   if (list.reduce((s, a) => s + a.size, 0) > ATTACHMENT_LIMITS.totalBytes) {
-    fail(
-      'INVALID_INPUT',
-      `附件合计超过 ${ATTACHMENT_LIMITS.totalBytes / MiB} MiB 上限，请减少文件或压缩后重试`,
-      { path: '/attachments' },
-    );
+    fail('INVALID_INPUT', `附件合计超过 ${ATTACHMENT_LIMITS.totalBytes / MiB} MiB 上限，请减少文件或压缩后重试`, {
+      path: '/attachments',
+    });
   }
   const dir = await prepareDir(root, segs, label);
   await writeFiles(
@@ -215,15 +187,9 @@ async function readAt(root: string, segs: readonly string[], attachment: Message
 }
 
 export const writeConversationAttachments = (
-  i: ConvId &
-    ({ inputs: readonly ChatAttachmentInput[] } | { attachments: readonly DecodedAttachment[] }),
+  i: ConvId & ({ inputs: readonly ChatAttachmentInput[] } | { attachments: readonly DecodedAttachment[] }),
 ): Promise<MessageAttachment[]> =>
-  writeSet(
-    i.root,
-    convSegs(i),
-    'conversationId',
-    'inputs' in i ? i.inputs.map(decodeAttachmentInput) : i.attachments,
-  );
+  writeSet(i.root, convSegs(i), 'conversationId', 'inputs' in i ? i.inputs.map(decodeAttachmentInput) : i.attachments);
 
 export const readConversationAttachment = (i: ConvId & { attachment: MessageAttachment }) =>
   readAt(i.root, convSegs(i), i.attachment);
@@ -237,8 +203,7 @@ export async function copyConversationInputs(i: {
 }): Promise<void> {
   const ids = [...new Set(i.attachmentIds)];
   if (ids.length === 0) return;
-  for (const id of ids)
-    if (!UUID_RE.test(id)) fail('INVALID_INPUT', '附件 id 非法', { path: '/attachmentIds' });
+  for (const id of ids) if (!UUID_RE.test(id)) fail('INVALID_INPUT', '附件 id 非法', { path: '/attachmentIds' });
   if (i.sourceConversationId === i.targetConversationId) return;
   const srcDir = await trustedPath(
     i.root,
@@ -261,12 +226,7 @@ export async function copyConversationInputs(i: {
     const name = byId.get(id);
     if (!name) fail('NOT_FOUND', `源会话缺少附件 ${id}，无法创建分支`, { path: '/attachmentIds' });
     const full = join(srcDir, name);
-    await assertRegularFile(
-      full,
-      'attachment',
-      'attachmentIds',
-      `源会话缺少附件 ${id}，无法创建分支`,
-    );
+    await assertRegularFile(full, 'attachment', 'attachmentIds', `源会话缺少附件 ${id}，无法创建分支`);
     files.push({ name, data: await Bun.file(full).bytes() });
   }
   const dir = await prepareDir(
@@ -283,9 +243,8 @@ export async function removeConversationInputs(i: ConvId): Promise<void> {
   if (dir) await rm(dir, { recursive: true, force: true });
 }
 
-export const writeChannelAttachments = (
-  i: ChannelId & { inputs: readonly ChatAttachmentInput[] },
-) => writeSet(i.root, chanSegs(i), 'messageId', i.inputs.map(decodeAttachmentInput));
+export const writeChannelAttachments = (i: ChannelId & { inputs: readonly ChatAttachmentInput[] }) =>
+  writeSet(i.root, chanSegs(i), 'messageId', i.inputs.map(decodeAttachmentInput));
 
 export const readChannelAttachment = (i: ChannelId & { attachment: MessageAttachment }) =>
   readAt(i.root, chanSegs(i), i.attachment);

@@ -17,11 +17,7 @@ export function registerOutputSharesHttp(app: Hono<HttpEnv>): void {
     async (c) => {
       const shared = await resolveSharedFile(requestContext(c), c.req.param('id'));
       if (!shared) fail('NOT_FOUND', SHARE_MISSING_MESSAGE);
-      return attachmentResponse(
-        new Uint8Array(shared.data),
-        shared.file.path,
-        safeMediaType(shared.file.mediaType),
-      );
+      return attachmentResponse(new Uint8Array(shared.data), shared.file.path, safeMediaType(shared.file.mediaType));
     },
   );
 }

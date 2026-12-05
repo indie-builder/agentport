@@ -12,8 +12,7 @@ export function parsePairs(text: string, kind: 'env' | 'headers'): Record<string
     const key = line.slice(0, idx).trim();
     const canon = kind === 'headers' ? key.toLowerCase() : key;
     const prev = seen.get(canon);
-    if (prev !== undefined)
-      throw new Error(`第 ${n + 1} 行的 ${key} 与第 ${prev} 行重复，请合并为一行`);
+    if (prev !== undefined) throw new Error(`第 ${n + 1} 行的 ${key} 与第 ${prev} 行重复，请合并为一行`);
     seen.set(canon, n + 1);
     entries.push([key, line.slice(idx + 1).trim()]);
   }
@@ -32,11 +31,9 @@ export function validateToolInput(
   }
   const parsed = apiToolInputSchema.safeParse({ ...form, inputSchema: schema });
   if (!parsed.success) return { errors: fieldErrors(parsed.error.issues) };
-  if (!form.pathTemplate.trim())
-    return { errors: { pathTemplate: '路径不能为空，请填写例如 /users/{id}' } };
+  if (!form.pathTemplate.trim()) return { errors: { pathTemplate: '路径不能为空，请填写例如 /users/{id}' } };
   const props = parsed.data.inputSchema.properties;
-  const keys =
-    props && typeof props === 'object' && !Array.isArray(props) ? Object.keys(props) : [];
+  const keys = props && typeof props === 'object' && !Array.isArray(props) ? Object.keys(props) : [];
   const missing = [...form.pathTemplate.matchAll(/\{([^{}/]+)\}/g)]
     .map((m) => m[1] ?? '')
     .filter((name) => name && !keys.includes(name));

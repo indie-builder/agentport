@@ -43,9 +43,7 @@ export function ChartContainer({
 }) {
   const uid = React.useId();
   const chartId = `chart-${id ?? uid.replace(/:/g, '')}`;
-  const entries = Object.entries(config).filter(
-    ([k, c]) => SAFE_KEY.test(k) && (c.theme ?? c.color),
-  );
+  const entries = Object.entries(config).filter(([k, c]) => SAFE_KEY.test(k) && (c.theme ?? c.color));
   const css = entries.length
     ? Object.entries(THEMES)
         .map(
@@ -63,9 +61,7 @@ export function ChartContainer({
     <ChartContext.Provider value={{ config }}>
       <div data-slot="chart" data-chart={chartId} className={cn(CHART_CLS, className)} {...props}>
         {css && <style dangerouslySetInnerHTML={{ __html: css }} />}
-        <R.ResponsiveContainer initialDimension={initialDimension}>
-          {children}
-        </R.ResponsiveContainer>
+        <R.ResponsiveContainer initialDimension={initialDimension}>{children}</R.ResponsiveContainer>
       </div>
     </ChartContext.Provider>
   );
@@ -119,10 +115,7 @@ export function ChartTooltipContent({
       !labelKey && typeof label === 'string'
         ? (config[label]?.label ?? label)
         : getCfg(config, item, `${labelKey ?? item?.dataKey ?? item?.name ?? 'value'}`)?.label;
-    if (labelFormatter)
-      return (
-        <div className={cn('font-medium', labelClassName)}>{labelFormatter(val, payload)}</div>
-      );
+    if (labelFormatter) return <div className={cn('font-medium', labelClassName)}>{labelFormatter(val, payload)}</div>;
     return val ? <div className={cn('font-medium', labelClassName)}>{val}</div> : null;
   }, [label, labelFormatter, payload, hideLabel, labelClassName, config, labelKey]);
 
@@ -161,39 +154,26 @@ export function ChartTooltipContent({
                     ) : (
                       !hideIndicator && (
                         <div
-                          className={cn(
-                            'shrink-0 rounded-[2px] border-(--color-border) bg-(--color-bg)',
-                            {
-                              'h-2.5 w-2.5': indicator === 'dot',
-                              'w-1': indicator === 'line',
-                              'w-0 border-[1.5px] border-dashed bg-transparent':
-                                indicator === 'dashed',
-                              'my-0.5': nest && indicator === 'dashed',
-                            },
-                          )}
+                          className={cn('shrink-0 rounded-[2px] border-(--color-border) bg-(--color-bg)', {
+                            'h-2.5 w-2.5': indicator === 'dot',
+                            'w-1': indicator === 'line',
+                            'w-0 border-[1.5px] border-dashed bg-transparent': indicator === 'dashed',
+                            'my-0.5': nest && indicator === 'dashed',
+                          })}
                           style={{ '--color-bg': c, '--color-border': c } as React.CSSProperties}
                         />
                       )
                     )}
-                    <div
-                      className={cn(
-                        'flex flex-1 justify-between',
-                        nest ? 'items-end' : 'items-center',
-                      )}
-                    >
+                    <div className={cn('flex flex-1 justify-between', nest ? 'items-end' : 'items-center')}>
                       <div className="grid gap-1.5">
                         {nest && tooltipLabel}
                         <span className="text-muted-foreground">
-                          {nameFormatter
-                            ? nameFormatter(`${item.name ?? ''}`)
-                            : (cfg?.label ?? item.name)}
+                          {nameFormatter ? nameFormatter(`${item.name ?? ''}`) : (cfg?.label ?? item.name)}
                         </span>
                       </div>
                       {item.value != null && (
                         <span className="font-mono font-medium text-foreground tabular-nums">
-                          {typeof item.value === 'number'
-                            ? item.value.toLocaleString()
-                            : String(item.value)}
+                          {typeof item.value === 'number' ? item.value.toLocaleString() : String(item.value)}
                         </span>
                       )}
                     </div>
@@ -220,13 +200,7 @@ export function ChartLegendContent({
   const { config } = useChart();
   if (!payload?.length) return null;
   return (
-    <div
-      className={cn(
-        'flex items-center justify-center gap-4',
-        verticalAlign === 'top' ? 'pb-3' : 'pt-3',
-        className,
-      )}
-    >
+    <div className={cn('flex items-center justify-center gap-4', verticalAlign === 'top' ? 'pb-3' : 'pt-3', className)}>
       {payload
         .filter((i) => i.type !== 'none')
         .map((item, idx) => {
@@ -239,10 +213,7 @@ export function ChartLegendContent({
               {cfg?.icon && !hideIcon ? (
                 <cfg.icon />
               ) : (
-                <div
-                  className="h-2 w-2 shrink-0 rounded-[2px]"
-                  style={{ backgroundColor: item.color }}
-                />
+                <div className="h-2 w-2 shrink-0 rounded-[2px]" style={{ backgroundColor: item.color }} />
               )}
               {cfg?.label}
             </div>

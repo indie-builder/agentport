@@ -17,12 +17,7 @@ import { type ComponentProps, memo, type ReactNode, useEffect, useState } from '
 import { can } from '../../../lib/access.js';
 import type { ApprovalRequest } from '../../../lib/api.js';
 import type { ChatItem } from '../../../lib/chat-state.js';
-import type {
-  ActiveChatPhase,
-  LiveChatPhase,
-  RunMetrics,
-  RunOutcome,
-} from '../../../lib/chat-store.js';
+import type { ActiveChatPhase, LiveChatPhase, RunMetrics, RunOutcome } from '../../../lib/chat-store.js';
 import { cn } from '../../../lib/cn.js';
 import * as F from '../../../lib/format.js';
 import { meQuery, useRun } from '../../../lib/queries.js';
@@ -111,9 +106,7 @@ export function AttachmentList(p: {
             )}
             {item.downloadUrl && (
               <A.AttachmentTrigger
-                render={
-                  <a href={item.downloadUrl} aria-label={`下载 ${item.name}（${sizeText}）`} />
-                }
+                render={<a href={item.downloadUrl} aria-label={`下载 ${item.name}（${sizeText}）`} />}
               />
             )}
           </A.Attachment>
@@ -175,12 +168,8 @@ export const ApprovalCard = memo(function ApprovalCard(p: {
       <div className="min-w-0 flex-1 basis-48 text-sm text-fg [overflow-wrap:anywhere]">
         工具 <code className="font-mono text-xs">{item.toolName}</code>
         <span className="text-muted-foreground"> @ {item.serverName ?? item.serverId}</span>{' '}
-        {item.waiting
-          ? '调用仍在等待，批准后可继续本次调用，无需重发'
-          : '审批已失效，请让智能体重新发起。'}{' '}
-        {isPending && (
-          <span className="text-muted-foreground">批准仅对本次运行的当前判定有效。</span>
-        )}
+        {item.waiting ? '调用仍在等待，批准后可继续本次调用，无需重发' : '审批已失效，请让智能体重新发起。'}{' '}
+        {isPending && <span className="text-muted-foreground">批准仅对本次运行的当前判定有效。</span>}
       </div>
       {isPending && (
         <div className="flex flex-wrap items-center gap-1.5">
@@ -322,15 +311,7 @@ export function RunReconciliation({
   return q.isError ? <ErrorState error={q.error} onRetry={() => void q.refetch()} /> : null;
 }
 
-export function RunFooter({
-  phase,
-  items,
-  onRetry,
-}: {
-  phase: LiveChatPhase;
-  items: ChatItem[];
-  onRetry: () => void;
-}) {
+export function RunFooter({ phase, items, onRetry }: { phase: LiveChatPhase; items: ChatItem[]; onRetry: () => void }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     setNow(Date.now());

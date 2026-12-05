@@ -6,9 +6,7 @@ import { terminalRunEvent, writeChatEvent } from './events.js';
 
 const RECHECK_MS = 2000;
 type TRun = Parameters<typeof terminalRunEvent>[0];
-type LoadRes<T extends TRun> =
-  | { kind: 'run'; run: T }
-  | { kind: 'unavailable'; reason: 'missing' | 'forbidden' };
+type LoadRes<T extends TRun> = { kind: 'run'; run: T } | { kind: 'unavailable'; reason: 'missing' | 'forbidden' };
 export interface RelayRunEventsOptions<TR extends TRun> {
   stream: SSEStreamingApi;
   signal: AbortSignal;
@@ -71,9 +69,7 @@ export async function relayRunEvents<TR extends TRun>(o: RelayRunEventsOptions<T
   };
   const unavail = (r: 'missing' | 'forbidden') => {
     const warn = (err: unknown) => log.warn({ err, runId }, `${d.prefix} unavailable write failed`);
-    return writeChatEvent(stream, { type: 'run_unavailable', message: d.unavailableMsg(r) }).catch(
-      warn,
-    );
+    return writeChatEvent(stream, { type: 'run_unavailable', message: d.unavailableMsg(r) }).catch(warn);
   };
   const emitTerm = (ev: ChatEvent) =>
     stopWith(() => writeSafe({ type: 'replay_truncated', reason: 'terminal_missing' }, ev));

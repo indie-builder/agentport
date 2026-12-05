@@ -80,8 +80,7 @@ export function parsePluginFiles(p: ParseIn) {
     if (isRec(parsed))
       for (const f of ['dependencies', 'optionalDependencies'] as const) {
         const val = parsed[f];
-        if (isRec(val) && Object.keys(val).length > 0)
-          bad(`插件 package.json 声明了 ${f}，运行依赖暂不支持`, pkg.path);
+        if (isRec(val) && Object.keys(val).length > 0) bad(`插件 package.json 声明了 ${f}，运行依赖暂不支持`, pkg.path);
       }
   }
   const mfPath = '.claude-plugin/plugin.json';
@@ -96,8 +95,7 @@ export function parsePluginFiles(p: ParseIn) {
     manifest = parsed;
   }
   const mName = typeof manifest.name === 'string' ? manifest.name : undefined;
-  if (manifest.name !== undefined && mName === undefined)
-    bad('plugin.json 的 name 必须是字符串', mfPath);
+  if (manifest.name !== undefined && mName === undefined) bad('plugin.json 的 name 必须是字符串', mfPath);
   const runtimeName = p.runtimeName ?? mName ?? slug;
   const slugified = runtimeName
     .toLowerCase()
@@ -128,8 +126,7 @@ export function parsePluginFiles(p: ParseIn) {
   }
   const hasHooks = files.some((f) => f.path === 'hooks/hooks.json') || manifest.hooks !== undefined;
   const capabilities = { skills: [...skills], agents, hasHooks, mcpServers: [...mcpNames] };
-  const description =
-    p.name ?? (typeof manifest.description === 'string' ? manifest.description : '');
+  const description = p.name ?? (typeof manifest.description === 'string' ? manifest.description : '');
   const version = typeof manifest.version === 'string' ? manifest.version : '';
   const name = mName ?? p.name ?? slug;
   const res = S.pluginInputSchema.safeParse({

@@ -44,15 +44,10 @@ export interface SessionSandboxLease {
 
 const CANCEL_GRACE_MS = S.SUPERVISOR_CANCEL_GRACE_MS + 2_000;
 const IDLE_RETRY_MS = 30_000;
-const abortErr = () =>
-  Object.assign(new Error('session sandbox acquire aborted'), { name: 'AbortError' });
+const abortErr = () => Object.assign(new Error('session sandbox acquire aborted'), { name: 'AbortError' });
 const unconfirmed = (error: string): S.ExecutionSettlement => ({ state: 'unconfirmed', error });
 const cleanupFail = (id: string, why: string, cause: unknown) =>
-  new SandboxCleanupError(
-    id,
-    `session sandbox ${id} cleanup failed after ${why}: ${S.errorText(cause)}`,
-    cause,
-  );
+  new SandboxCleanupError(id, `session sandbox ${id} cleanup failed after ${why}: ${S.errorText(cause)}`, cause);
 
 const makeExec = (i: Parameters<SessionSandboxLease['start']>[0]) => ({
   runId: i.runId,
@@ -119,9 +114,7 @@ const mountsFor = (s: SessionSandboxSpec) => [
       ]
     : []),
   { hostPath: s.sessionsDir, containerPath: S.CONFIG_CONTAINER_DIR },
-  ...(s.personalDir
-    ? [{ hostPath: s.personalDir, containerPath: S.USER_CONTAINER_DIR, readonly: true }]
-    : []),
+  ...(s.personalDir ? [{ hostPath: s.personalDir, containerPath: S.USER_CONTAINER_DIR, readonly: true }] : []),
   ...(s.subAgentMemoryDirs ?? []).map((d) => ({
     hostPath: d.memoryDir,
     containerPath: `${S.SUBAGENT_MEMORY_CONTAINER_DIR}/${d.slug}`,
@@ -138,9 +131,7 @@ const specMatches = (a: SessionSandboxSpec, b: SessionSandboxSpec) => {
     ma.length === mb.length &&
     ma.every(
       (m, i) =>
-        m.hostPath === mb[i]?.hostPath &&
-        m.containerPath === mb[i].containerPath &&
-        m.readonly === mb[i].readonly,
+        m.hostPath === mb[i]?.hostPath && m.containerPath === mb[i].containerPath && m.readonly === mb[i].readonly,
     )
   );
 };
@@ -173,11 +164,7 @@ export class SessionSandboxes {
     if (this.entries.get(e.conversationId) === e) this.entries.delete(e.conversationId);
   }
 
-  acquire(
-    spec: SessionSandboxSpec,
-    signal: AbortSignal,
-    runId: string,
-  ): Promise<SessionSandboxLease> {
+  acquire(spec: SessionSandboxSpec, signal: AbortSignal, runId: string): Promise<SessionSandboxLease> {
     const p = this.doAcquire(spec, signal, runId);
     this.pending.add(p);
     const done = () => {
@@ -198,14 +185,8 @@ export class SessionSandboxes {
   async cleanup(conversationId: string, sandboxId: string, expectedRunId: string): Promise<void> {
     const e = this.entries.get(conversationId);
     if (e && e.sandbox?.id === sandboxId) {
-      if (
-        e.currentRunId &&
-        e.currentRunId !== expectedRunId &&
-        (e.leaseHeld || e.acquirePending || e.active)
-      ) {
-        throw new Error(
-          `session sandbox ${sandboxId} is held by run ${e.currentRunId}, not ${expectedRunId}`,
-        );
+      if (e.currentRunId && e.currentRunId !== expectedRunId && (e.leaseHeld || e.acquirePending || e.active)) {
+        throw new Error(`session sandbox ${sandboxId} is held by run ${e.currentRunId}, not ${expectedRunId}`);
       }
       return this.destroyEntry(e);
     }
@@ -213,11 +194,7 @@ export class SessionSandboxes {
   }
 
   async closeIdle(conversationId: string, sandboxIds: readonly string[]): Promise<void> {
-    const [ids, attempted, failures] = [
-      [...new Set(sandboxIds)],
-      new Set<string>(),
-      [] as unknown[],
-    ];
+    const [ids, attempted, failures] = [[...new Set(sandboxIds)], new Set<string>(), [] as unknown[]];
     const e = this.entries.get(conversationId);
     if (e) {
       if (e.active || e.acquirePending || (e.leaseHeld && !e.broken && !e.destroying)) {
@@ -236,22 +213,15 @@ export class SessionSandboxes {
       attempted.add(id);
       await this.opts.provider.destroyById(id).catch((err) => failures.push(err));
     }
-    if (failures.length)
-      throw new AggregateError(failures, `session sandbox close failed: ${conversationId}`);
+    if (failures.length) throw new AggregateError(failures, `session sandbox close failed: ${conversationId}`);
   }
 
-  private async doAcquire(
-    spec: SessionSandboxSpec,
-    signal: AbortSignal,
-    runId: string,
-  ): Promise<SessionSandboxLease> {
+  private async doAcquire(spec: SessionSandboxSpec, signal: AbortSignal, runId: string): Promise<SessionSandboxLease> {
     if (this.closed.signal.aborted || signal.aborted) throw abortErr();
     const e = this.entries.get(spec.conversationId);
     if (!e) return this.createEntry(spec, signal, runId);
     if (e.agentId !== spec.agentId) {
-      throw new Error(
-        `conversation ${spec.conversationId} belongs to agent ${e.agentId}, not ${spec.agentId}`,
-      );
+      throw new Error(`conversation ${spec.conversationId} belongs to agent ${e.agentId}, not ${spec.agentId}`);
     }
     if (e.active || e.acquirePending || (e.leaseHeld && !e.broken && !e.destroying)) {
       throw new Error(`session sandbox busy: ${spec.conversationId}`);
@@ -295,12 +265,7 @@ export class SessionSandboxes {
     return tearDown('replacement', async () => (e.sandbox ? this.destroyEntry(e) : this.drop(e)));
   }
 
-  private async createEntry(
-    spec: SessionSandboxSpec,
-    signal: AbortSignal,
-    runId: string,
-    replacing?: SessionEntry,
-  ) {
+  private async createEntry(spec: SessionSandboxSpec, signal: AbortSignal, runId: string, replacing?: SessionEntry) {
     const cur = this.entries.get(spec.conversationId);
     if (cur && cur !== replacing) throw new Error(`session sandbox busy: ${spec.conversationId}`);
     const e = makeEntry(spec, runId);
@@ -342,10 +307,7 @@ export class SessionSandboxes {
     try {
       await this.waitReady(e, sig);
     } catch (err) {
-      await abortOrFail(
-        `ready failure (${err instanceof RunFailure ? err.message : S.errorText(err)})`,
-        err,
-      );
+      await abortOrFail(`ready failure (${err instanceof RunFailure ? err.message : S.errorText(err)})`, err);
     }
     return this.leaseFor(e);
   }
@@ -375,8 +337,7 @@ export class SessionSandboxes {
 
   private leaseFor(e: SessionEntry): SessionSandboxLease {
     const st = { released: false, releasing: null as Promise<void> | null };
-    if (!e.runtimeEnvironment)
-      throw new Error(`session sandbox has no runtime environment: ${e.conversationId}`);
+    if (!e.runtimeEnvironment) throw new Error(`session sandbox has no runtime environment: ${e.conversationId}`);
     return {
       sandboxId: e.sandbox?.id ?? '',
       runtimeEnvironment: e.runtimeEnvironment,
@@ -389,11 +350,7 @@ export class SessionSandboxes {
     };
   }
 
-  private async start(
-    e: SessionEntry,
-    st: { released: boolean },
-    input: Parameters<SessionSandboxLease['start']>[0],
-  ) {
+  private async start(e: SessionEntry, st: { released: boolean }, input: Parameters<SessionSandboxLease['start']>[0]) {
     if (st.released) throw new Error('session sandbox lease already released');
     if (this.closed.signal.aborted) throw abortErr();
     if (e.active) throw new Error(`session sandbox busy: ${e.conversationId}`);
@@ -450,11 +407,7 @@ export class SessionSandboxes {
     } else if (this.entries.get(e.conversationId) !== e || !e.alive) return;
     const timer = setTimeout(() => {
       e.idleTimer = null;
-      if (
-        this.closed.signal.aborted ||
-        (isIdle ? e.leaseHeld : this.entries.get(e.conversationId) !== e)
-      )
-        return;
+      if (this.closed.signal.aborted || (isIdle ? e.leaseHeld : this.entries.get(e.conversationId) !== e)) return;
       void this.destroyEntry(e).catch(() => this.scheduleDestroy(e, IDLE_RETRY_MS, false));
     }, ms);
     timer.unref();
@@ -502,8 +455,7 @@ export class SessionSandboxes {
   }
 
   private async performDestroy(e: SessionEntry) {
-    if (e.active)
-      this.settle(e, e.active, unconfirmed('session sandbox was destroyed before the run settled'));
+    if (e.active) this.settle(e, e.active, unconfirmed('session sandbox was destroyed before the run settled'));
     if (e.sandbox) {
       try {
         await this.opts.provider.destroy(e.sandbox);
@@ -652,8 +604,7 @@ export class SessionSandboxes {
     }
     const w = child.stdin.write(`${JSON.stringify(frame)}\n`);
     if (!w) return false;
-    if (w instanceof Promise)
-      void w.catch((err) => this.warn(e, 'session supervisor stdin error', { err }));
+    if (w instanceof Promise) void w.catch((err) => this.warn(e, 'session supervisor stdin error', { err }));
     return true;
   }
 
@@ -673,7 +624,6 @@ export class SessionSandboxes {
         ? [new Error(`session sandbox cleanup failed: ${ids[i] ?? 'unknown'}`, { cause: r.reason })]
         : [],
     );
-    if (fails.length)
-      throw new AggregateError(fails, `session sandbox cleanup failed: ${ids.join(', ')}`);
+    if (fails.length) throw new AggregateError(fails, `session sandbox cleanup failed: ${ids.join(', ')}`);
   }
 }

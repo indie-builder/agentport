@@ -33,9 +33,7 @@ function Input({
   return (
     <InputPrimitive
       {...(value === undefined ? {} : { value: value === null ? '' : String(value) })}
-      {...(defaultValue === undefined
-        ? {}
-        : { defaultValue: defaultValue === null ? '' : String(defaultValue) })}
+      {...(defaultValue === undefined ? {} : { defaultValue: defaultValue === null ? '' : String(defaultValue) })}
       className={mergeClassName(inputVariants({ variant }), className)}
       {...props}
     />

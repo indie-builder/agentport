@@ -9,9 +9,7 @@ type ResolvedExport = { file: string; binding?: Binding; path: NodePath };
 export const nameOf = (node: AstNode): string =>
   node.type === 'Identifier' ? node.name : node.type === 'StringLiteral' ? node.value : '';
 
-export function importedBinding(
-  binding: Binding | undefined,
-): { source: string; name: string } | undefined {
+export function importedBinding(binding: Binding | undefined): { source: string; name: string } | undefined {
   const p = binding?.path;
   if (!p?.isImportSpecifier() || p.node.importKind === 'type') return undefined;
   const decl = p.parent;
@@ -34,28 +32,24 @@ export function unwrapExpression(node: AstNode | null | undefined): AstNode | nu
 
 export function unwrapNodePath(path: NodePath<AstNode | null>): NodePath<AstNode | null> {
   let cur = path;
-  while (cur.node && WRAPPER_TYPES.has(cur.node.type))
-    cur = cur.get('expression') as NodePath<AstNode | null>;
+  while (cur.node && WRAPPER_TYPES.has(cur.node.type)) cur = cur.get('expression') as NodePath<AstNode | null>;
   return cur;
 }
 
 export function stringLiteral(node: AstNode | null | undefined): string | undefined {
   const u = unwrapExpression(node);
   if (u?.type === 'StringLiteral') return u.value;
-  if (u?.type === 'TemplateLiteral' && u.expressions.length === 0)
-    return u.quasis[0]?.value.cooked ?? undefined;
+  if (u?.type === 'TemplateLiteral' && u.expressions.length === 0) return u.quasis[0]?.value.cooked ?? undefined;
   return undefined;
 }
 
 export function staticMemberName(node: AstNode | null | undefined): string | undefined {
-  if (!node || (node.type !== 'MemberExpression' && node.type !== 'OptionalMemberExpression'))
-    return undefined;
+  if (!node || (node.type !== 'MemberExpression' && node.type !== 'OptionalMemberExpression')) return undefined;
   if (!node.computed) return node.property.type === 'Identifier' ? node.property.name : undefined;
   return stringLiteral(node.property);
 }
 
-export const isMember = (node: AstNode | null | undefined, name: string): boolean =>
-  staticMemberName(node) === name;
+export const isMember = (node: AstNode | null | undefined, name: string): boolean => staticMemberName(node) === name;
 
 export function isUnboundGlobalOrMember(path: NodePath<AstNode | null>, name: string): boolean {
   const u = unwrapNodePath(path);
@@ -63,9 +57,7 @@ export function isUnboundGlobalOrMember(path: NodePath<AstNode | null>, name: st
   if (u.isIdentifier() && u.node.name === name) return !u.scope.getBinding(name);
   if ((u.isMemberExpression() || u.isOptionalMemberExpression()) && isMember(u.node, name)) {
     const obj = unwrapNodePath(u.get('object'));
-    return Boolean(
-      obj.isIdentifier() && obj.node.name === 'globalThis' && !obj.scope.getBinding('globalThis'),
-    );
+    return Boolean(obj.isIdentifier() && obj.node.name === 'globalThis' && !obj.scope.getBinding('globalThis'));
   }
   return false;
 }
@@ -73,10 +65,7 @@ export function isUnboundGlobalOrMember(path: NodePath<AstNode | null>, name: st
 export const isInTypePosition = (path: NodePath): boolean =>
   Boolean(path.findParent((p) => p.isTSType() || p.isTSTypeQuery()));
 
-export function destructuredPropertyPath(
-  pattern: AstNode | null | undefined,
-  ident: AstNode,
-): string[] | null {
+export function destructuredPropertyPath(pattern: AstNode | null | undefined, ident: AstNode): string[] | null {
   if (pattern === ident) return [];
   if (pattern?.type === 'AssignmentPattern') return destructuredPropertyPath(pattern.left, ident);
   if (pattern?.type !== 'ObjectPattern') return null;
@@ -84,17 +73,13 @@ export function destructuredPropertyPath(
     if (prop.type !== 'ObjectProperty') continue;
     const sub = destructuredPropertyPath(prop.value, ident);
     if (!sub) continue;
-    const key =
-      !prop.computed && prop.key.type === 'Identifier' ? prop.key.name : stringLiteral(prop.key);
+    const key = !prop.computed && prop.key.type === 'Identifier' ? prop.key.name : stringLiteral(prop.key);
     return key === undefined ? null : [key, ...sub];
   }
   return null;
 }
 
-export function resolvePackageRef(
-  path: NodePath<AstNode | null>,
-  seen = new Set<Binding>(),
-): PackageRef | null {
+export function resolvePackageRef(path: NodePath<AstNode | null>, seen = new Set<Binding>()): PackageRef | null {
   const u = unwrapNodePath(path);
   if (!u.node) return null;
   if (u.isAwaitExpression()) return resolvePackageRef(u.get('argument'), seen);
@@ -102,10 +87,7 @@ export function resolvePackageRef(
     const spec = stringLiteral(u.node.source);
     return spec ? { source: spec, path: [] } : null;
   }
-  if (
-    (u.isCallExpression() || u.isOptionalCallExpression()) &&
-    isUnboundGlobalOrMember(u.get('callee'), 'require')
-  ) {
+  if ((u.isCallExpression() || u.isOptionalCallExpression()) && isUnboundGlobalOrMember(u.get('callee'), 'require')) {
     const spec = stringLiteral(u.node.arguments[0]);
     return spec ? { source: spec, path: [] } : null;
   }
@@ -163,40 +145,20 @@ export function resolveExports(
     const specPath = sp.isExportNamedDeclaration()
       ? sp
           .get('specifiers')
-          .find(
-            (e) =>
-              (!e.isExportSpecifier() || e.node.exportKind !== 'type') &&
-              nameOf(e.node.exported) === name,
-          )
+          .find((e) => (!e.isExportSpecifier() || e.node.exportKind !== 'type') && nameOf(e.node.exported) === name)
       : undefined;
     if (!specPath) continue;
     if (!specPath.isExportSpecifier()) return [{ file, path: specPath }];
     const local = nameOf(specPath.node.local);
-    if (st.source)
-      return resolveExports(
-        readModule,
-        resolveModule,
-        resolveModule(file, st.source.value),
-        local,
-        next,
-      );
+    if (st.source) return resolveExports(readModule, resolveModule, resolveModule(file, st.source.value), local, next);
     const lb = program.scope.getOwnBinding(local);
     const imp = importedBinding(lb);
-    if (imp)
-      return resolveExports(
-        readModule,
-        resolveModule,
-        resolveModule(file, imp.source),
-        imp.name,
-        next,
-      );
+    if (imp) return resolveExports(readModule, resolveModule, resolveModule(file, imp.source), imp.name, next);
     return lb ? [{ file, binding: lb, path: lb.path }] : [];
   }
   const seen = new Set<string>();
   const out: (ResolvedExport | null)[] = [];
-  for (const e of stars.flatMap((s) =>
-    resolveExports(readModule, resolveModule, resolveModule(file, s), name, next),
-  )) {
+  for (const e of stars.flatMap((s) => resolveExports(readModule, resolveModule, resolveModule(file, s), name, next))) {
     const id = e ? `${e.file}:${e.path.node.start ?? -1}:${e.path.node.end ?? -1}` : 'null';
     if (!seen.has(id)) {
       seen.add(id);

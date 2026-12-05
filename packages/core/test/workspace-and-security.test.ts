@@ -1,23 +1,8 @@
 import { describe, expect, it, mock } from 'bun:test';
-import {
-  link,
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  realpath,
-  rm,
-  stat,
-  symlink,
-  writeFile,
-} from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import {
-  createOpenUiDefinitions,
-  PERSONAL_MEMORY_FILENAME,
-  segmentOpenUi,
-} from '@agentport/shared';
+import { createOpenUiDefinitions, PERSONAL_MEMORY_FILENAME, segmentOpenUi } from '@agentport/shared';
 import * as LC from '@openuidev/lang-core';
 import { openuiChatLibrary } from '@openuidev/react-ui/genui-lib';
 import spec from '../src/generated/openui.spec.json' with { type: 'json' };
@@ -47,9 +32,7 @@ async function waitUntil(check: () => void, ms = 1_000) {
 describe('core workspace, security and OpenUI contracts', () => {
   it('renders the official .claude workspace and round-trips all official files', () => {
     const hooks = {
-      PreToolUse: [
-        { matcher: 'Bash', hooks: [{ type: 'command', command: 'bash .claude/hooks/guard.sh' }] },
-      ],
+      PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'bash .claude/hooks/guard.sh' }] }],
     };
     const rootSkill = {
       slug: 'triage',
@@ -142,13 +125,9 @@ describe('core workspace, security and OpenUI contracts', () => {
       content: '保持简洁。',
       globs: 'src/**/*.{ts,tsx}, scripts/*.mjs',
     });
-    expect(Core.parseOutputStyleMd(rendered.outputStyles[0]?.content ?? '', 'brief', '/s')).toEqual(
-      style,
-    );
+    expect(Core.parseOutputStyleMd(rendered.outputStyles[0]?.content ?? '', 'brief', '/s')).toEqual(style);
     expect(JSON.parse(rendered.settingsJson)).toMatchObject({ outputStyle: 'brief', hooks });
-    expect(rendered.hookFiles).toEqual([
-      { path: 'guard.sh', content: '#!/bin/sh\nexit 0\n', executable: true },
-    ]);
+    expect(rendered.hookFiles).toEqual([{ path: 'guard.sh', content: '#!/bin/sh\nexit 0\n', executable: true }]);
     expect(() =>
       Core.renderWorkspace({
         agent: { slug: 'a', name: 'A', model: 'm', systemPrompt: 'p', maxTurns: 3 },
@@ -162,10 +141,7 @@ describe('core workspace, security and OpenUI contracts', () => {
     const key = Buffer.alloc(32, 7).toString('base64url');
     const wrong = Buffer.alloc(32, 9).toString('base64url');
     const plain = { OPENAI_API_KEY: 'sk-live-secret-9999', DB_PASSWORD: 'p@ss:中文!' };
-    const [a, b] = await Promise.all([
-      Core.encryptSecrets(plain, key),
-      Core.encryptSecrets(plain, key),
-    ]);
+    const [a, b] = await Promise.all([Core.encryptSecrets(plain, key), Core.encryptSecrets(plain, key)]);
     expect(a).not.toBe(b);
     for (const s of ['OPENAI_API_KEY', 'sk-live-secret-9999', 'DB_PASSWORD', 'p@ss']) {
       expect(a).not.toContain(s);
@@ -230,13 +206,7 @@ describe('core workspace, security and OpenUI contracts', () => {
       await symlink(outside, join(d3, 'leak.md'));
       await expect(pub('run_3', 3)).rejects.toBeInstanceOf(Core.AppError);
 
-      const snap = join(
-        root,
-        id.slug,
-        'conversation-outputs',
-        id.conversationId,
-        'runs/run_1/files',
-      );
+      const snap = join(root, id.slug, 'conversation-outputs', id.conversationId, 'runs/run_1/files');
       const outDir = join(root, 'outside-dir');
       await mkdir(outDir);
       await writeFile(join(outDir, 'table.csv'), 'stolen');
@@ -270,18 +240,16 @@ describe('core workspace, security and OpenUI contracts', () => {
       ] as const) {
         await mkdir(Core.personalMemoryDir(root, u), { recursive: true });
         await fn(outFile, Core.personalMemoryPath(root, u));
-        await expect(Core.writePersonalMemoryProjection(root, u, 'hack')).rejects.toThrow(
-          /without links/,
-        );
+        await expect(Core.writePersonalMemoryProjection(root, u, 'hack')).rejects.toThrow(/without links/);
         expect(await readFile(outFile, 'utf8')).toBe('untouched');
       }
 
       const outDir = join(root, 'outside-dir');
       await mkdir(outDir);
       await symlink(outDir, Core.personalMemoryDir(root, 'user.linked-dir'));
-      await expect(
-        Core.writePersonalMemoryProjection(root, 'user.linked-dir', 'hack'),
-      ).rejects.toThrow(/real directory/);
+      await expect(Core.writePersonalMemoryProjection(root, 'user.linked-dir', 'hack')).rejects.toThrow(
+        /real directory/,
+      );
       expect(await readdir(outDir)).toEqual([]);
     });
   });
@@ -307,27 +275,17 @@ describe('core workspace, security and OpenUI contracts', () => {
       pattern: 'a.b[c](d)+?^{}$|\\',
     };
     const rows = [
-      [
-        'Authorization: Bearer abcdefgh and Bearer short7',
-        base,
-        'Authorization: Bearer *** and Bearer short7',
-      ],
+      ['Authorization: Bearer abcdefgh and Bearer short7', base, 'Authorization: Bearer *** and Bearer short7'],
       [
         'keys sk-1234567890 ghp_1234567890123456 and short sk-123456789 ghp_123456789012345',
         base,
         'keys [REDACTED] [REDACTED] and short sk-123456789 ghp_123456789012345',
       ],
       ['Authorization: Bearer sk-1234567890', base, 'Authorization: [REDACTED]'],
-      [
-        'match a.b[c](d)+?^{}$|\\ literally, not axb[c](d)',
-        kw,
-        'match [REDACTED] literally, not axb[c](d)',
-      ],
+      ['match a.b[c](d)+?^{}$|\\ literally, not axb[c](d)', kw, 'match [REDACTED] literally, not axb[c](d)'],
     ] as const;
     for (const [text, policy, expected] of rows) {
-      expect(
-        Core.evaluateContentPolicy({ text, policies: [policy], direction: 'outbound' }),
-      ).toMatchObject({
+      expect(Core.evaluateContentPolicy({ text, policies: [policy], direction: 'outbound' })).toMatchObject({
         action: 'redact',
         text: expected,
       });
@@ -357,14 +315,10 @@ describe('core workspace, security and OpenUI contracts', () => {
     expect(Object.keys(spec.components)).toEqual(Object.keys(official.components));
     expect(spec.componentGroups).toEqual(official.componentGroups ?? []);
     expect(spec.schema as unknown as LC.LibraryJSONSchema).toEqual(shared.toJSONSchema());
-    expect(spec.schema as unknown as LC.LibraryJSONSchema).toEqual(
-      openuiChatLibrary.toJSONSchema(),
-    );
+    expect(spec.schema as unknown as LC.LibraryJSONSchema).toEqual(openuiChatLibrary.toJSONSchema());
 
     const parser = LC.createParser(shared.toJSONSchema(), 'Card');
-    const inParsed = parser.parse(
-      'root = Card([i])\ni = Input("name", "ph", "text", null, $name)\n$name = "Ada"',
-    );
+    const inParsed = parser.parse('root = Card([i])\ni = Input("name", "ph", "text", null, $name)\n$name = "Ada"');
     expect(inParsed.meta.errors).toEqual([]);
     expect(JSON.stringify(inParsed.root?.props.children)).toContain('"k":"StateRef"');
 
@@ -423,29 +377,11 @@ describe('core workspace, security and OpenUI contracts', () => {
       diagnostics: [],
       usable: true,
     });
-    const rows: Array<
-      [string, string, boolean, string | null, string[], string[], Array<[string, string]>]
-    > = [
+    const rows: Array<[string, string, boolean, string | null, string[], string[], Array<[string, string]>]> = [
       [multi, f('title = TextContent("Panel A v2")'), true, null, ['Panel A v2', blockB], [], []],
       [single, f('???'), true, single, [], [], [['s0', 'invalid-program']]],
-      [
-        single,
-        f('title = TextContent(missingVar)'),
-        true,
-        single,
-        [],
-        [],
-        [['s0', 'invalid-program']],
-      ],
-      [
-        '',
-        f('title = TextContent("Orphan patch")'),
-        false,
-        null,
-        [],
-        [],
-        [['s0', 'missing-baseline']],
-      ],
+      [single, f('title = TextContent(missingVar)'), true, single, [], [], [['s0', 'invalid-program']]],
+      ['', f('title = TextContent("Orphan patch")'), false, null, [], [], [['s0', 'missing-baseline']]],
       [
         `${single}\n\n${f('root = Card([missingRef])')}`,
         `${f('title = TextContent("Panel A v3")')}\n\n${f('extra = TextContent("Patch")')}`,
@@ -459,9 +395,7 @@ describe('core workspace, security and OpenUI contracts', () => {
     for (const [prev, resp, usable, exact, has, lacks, diags] of rows) {
       const r = Core.resolveOpenUiResponseDetailed(prev, resp);
       expect(r.usable).toBe(usable);
-      expect(r.diagnostics).toEqual(
-        diags.map(([blockKey, code]) => expect.objectContaining({ blockKey, code })),
-      );
+      expect(r.diagnostics).toEqual(diags.map(([blockKey, code]) => expect.objectContaining({ blockKey, code })));
       if (exact !== null) expect(r.text).toBe(exact);
       for (const s of has) expect(r.text).toContain(s);
       for (const s of lacks) expect(r.text).not.toContain(s);
@@ -502,18 +436,14 @@ describe('core workspace, security and OpenUI contracts', () => {
   it('segments CommonMark outer fences, opener-line code, and unclosed EOF fences', () => {
     const outer =
       '````markdown\n```ts\nconst x = 1;\n```\n```openui-lang\nroot = Card([t])\nt = TextContent("nested")\n```\n````';
-    const tilde =
-      '~~~markdown\n```openui-lang\nroot = Card([t])\nt = TextContent("nested")\n```\n~~~';
+    const tilde = '~~~markdown\n```openui-lang\nroot = Card([t])\nt = TextContent("nested")\n```\n~~~';
     const rows: Array<[string, ReturnType<typeof segmentOpenUi>]> = [
       [outer, [{ kind: 'markdown', text: outer }]],
       [
         '```openui-lang root = Card([t])\nt = TextContent("hi")\n```',
         [{ kind: 'openui', text: 'root = Card([t])\nt = TextContent("hi")', blockKey: 's0' }],
       ],
-      [
-        '```openui-lang root = Card([t])\n```',
-        [{ kind: 'openui', text: 'root = Card([t])', blockKey: 's0' }],
-      ],
+      ['```openui-lang root = Card([t])\n```', [{ kind: 'openui', text: 'root = Card([t])', blockKey: 's0' }]],
       [
         'Intro\n```openui-lang\nroot = Card([t])\nt = TextContent("eof")',
         [

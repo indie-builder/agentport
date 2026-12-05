@@ -27,8 +27,7 @@ const fileSchema = z.object({
   executable: z.boolean(),
 });
 const EMPTY_FILE = { path: '', content: '', executable: true };
-const fmtCfg = (c: Record<string, unknown> | null) =>
-  c === null ? '' : `${JSON.stringify(c, null, 2)}\n`;
+const fmtCfg = (c: Record<string, unknown> | null) => (c === null ? '' : `${JSON.stringify(c, null, 2)}\n`);
 
 function parseCfg(text: string): { config: Record<string, unknown> | null } | { error: string } {
   const s = text.trim();
@@ -75,8 +74,7 @@ export function HooksPanel({
     setBaseline({ enabled: hooks.data.enabled, config: text });
   }, [hooks.data, baseline]);
 
-  const settingsDirty =
-    baseline !== null && (enabled !== baseline.enabled || configDraft !== baseline.config);
+  const settingsDirty = baseline !== null && (enabled !== baseline.enabled || configDraft !== baseline.config);
   const pending = saveSettings.isPending || filePending;
   const locked = pending || !canWrite;
   useEditStateNotify(settingsDirty || fileDirty, pending, onDirtyChange, onPendingChange);
@@ -118,20 +116,13 @@ export function HooksPanel({
         className="flex items-start gap-2 rounded-item border border-warning/40 bg-warning/10 px-3 py-2 text-sm text-fg"
       >
         <ShieldAlert className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden="true" />
-        <p>
-          Hooks 会在沙箱内自动执行 shell 命令。只启用并配置你信任的脚本；关闭开关后不渲染、不执行。
-        </p>
+        <p>Hooks 会在沙箱内自动执行 shell 命令。只启用并配置你信任的脚本；关闭开关后不渲染、不执行。</p>
       </div>
 
       <FieldGroup>
         <Field className="gap-1.5" data-disabled={locked}>
           <div className="flex items-center gap-2">
-            <Switch
-              id="hooks-enabled"
-              checked={enabled}
-              disabled={locked}
-              onCheckedChange={setEnabled}
-            />
+            <Switch id="hooks-enabled" checked={enabled} disabled={locked} onCheckedChange={setEnabled} />
             <FieldLabel htmlFor="hooks-enabled">启用文件型 hooks</FieldLabel>
           </div>
           <FieldDescription>

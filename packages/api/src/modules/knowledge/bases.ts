@@ -10,8 +10,7 @@ import { publishKnowledgeCancel } from '../../queue/producer.js';
 import * as M from './common.js';
 
 const K = repo.knowledge;
-const TINY_PNG =
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+const TINY_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 function bad(m: string): never {
   C.fail('INVALID_INPUT', m);
 }
@@ -20,9 +19,7 @@ function conf(m: string): never {
 }
 
 const toBase = ({ ownerBusinessId: _o, ...r }: M.BaseRow) => M.withDates(r);
-const toProfile = <
-  T extends { secretsEncrypted: string | null; createdAt: Date; updatedAt: Date },
->({
+const toProfile = <T extends { secretsEncrypted: string | null; createdAt: Date; updatedAt: Date }>({
   secretsEncrypted,
   ...pub
 }: T) => M.withDates({ ...pub, hasSecret: secretsEncrypted !== null });
@@ -71,8 +68,7 @@ async function validateProfiles(
     ids.asrProfileId ? K.getModelProfileWithSecret(d.db, ids.asrProfileId) : null,
   ]);
   if (!cur || ids.embeddingProfileId !== cur.embeddingProfileId) {
-    if (emb?.kind !== 'embedding' || !emb.enabled)
-      bad('embedding profile 不存在、类型不符或已禁用');
+    if (emb?.kind !== 'embedding' || !emb.enabled) bad('embedding profile 不存在、类型不符或已禁用');
   } else if (!emb) bad('embedding profile 不存在，可能已被删除');
   if (
     (!cur || ids.rerankProfileId !== cur.rerankProfileId) &&
@@ -81,8 +77,7 @@ async function validateProfiles(
   )
     bad('rerank profile 不存在、类型不符或已禁用');
   if (!cur || ids.asrProfileId !== cur.asrProfileId) {
-    if (ids.asrProfileId && (asr?.kind !== 'asr' || !asr.enabled))
-      bad(C.ASR_PROFILE_INVALID_MESSAGE);
+    if (ids.asrProfileId && (asr?.kind !== 'asr' || !asr.enabled)) bad(C.ASR_PROFILE_INVALID_MESSAGE);
   } else if (ids.asrProfileId && !asr) bad('ASR profile 不存在，可能已被删除');
   if (
     settings.imageProcessing.enabled &&
@@ -155,8 +150,7 @@ export const baseHandlers = {
   pins: M.os.bases.pins.handler(async ({ context }) => {
     const d = M.depsOf(context);
     return {
-      baseIds:
-        d.actor === '' || d.actor === 'anonymous' ? [] : await K.listPinnedBaseIds(d.db, d.actor),
+      baseIds: d.actor === '' || d.actor === 'anonymous' ? [] : await K.listPinnedBaseIds(d.db, d.actor),
     };
   }),
   setPin: M.os.bases.setPin.handler(async ({ input, context }) => {
@@ -174,12 +168,8 @@ export const baseHandlers = {
       toBase,
     ),
   ),
-  create: M.os.bases.create.handler(({ input, context }) =>
-    createBase(M.depsOf(context), input.body),
-  ),
-  get: M.os.bases.get.handler(async ({ input, context }) =>
-    toBase(await M.authBase(context, input.params.id)),
-  ),
+  create: M.os.bases.create.handler(({ input, context }) => createBase(M.depsOf(context), input.body)),
+  get: M.os.bases.get.handler(async ({ input, context }) => toBase(await M.authBase(context, input.params.id))),
   summary: M.os.bases.summary.handler(async ({ input, context }) => {
     await M.authBase(context, input.params.id);
     const s = await K.getBaseSummary(context.db, input.params.id);
@@ -188,10 +178,7 @@ export const baseHandlers = {
   }),
   activity: M.os.bases.activity.handler(async ({ input, context }) => {
     const base = await M.authBase(context, input.params.id);
-    return M.pageOf(
-      await K.listBaseActivity(context.db, base.id, pageOptions(input.query)),
-      M.withCreated,
-    );
+    return M.pageOf(await K.listBaseActivity(context.db, base.id, pageOptions(input.query)), M.withCreated);
   }),
   chunkPreview: M.os.bases.chunkPreview.handler(async ({ input, context }) => {
     const row = await M.authBase(context, input.params.id);
@@ -200,15 +187,12 @@ export const baseHandlers = {
       input.body.chunkOverlap ?? row.settings.chunkOverlap,
     ];
     if (overlap >= size) bad(M.CHUNK_OVERLAP_INVALID_MESSAGE);
-    const blocks = C.markdownBlocks(
-      input.body.sample,
-      (line, startOffset = 0, endOffset = startOffset) => ({
-        page: 'unknown',
-        line,
-        startOffset,
-        endOffset,
-      }),
-    );
+    const blocks = C.markdownBlocks(input.body.sample, (line, startOffset = 0, endOffset = startOffset) => ({
+      page: 'unknown',
+      line,
+      startOffset,
+      endOffset,
+    }));
     const chunks = C.chunkBlocks(blocks, input.body.sample, {
       chunkSize: size,
       chunkOverlap: overlap,
@@ -251,25 +235,16 @@ export const baseHandlers = {
       d,
       {
         embeddingProfileId: rest.embeddingProfileId ?? cur.embeddingProfileId,
-        rerankProfileId:
-          rest.rerankProfileId === undefined ? cur.rerankProfileId : rest.rerankProfileId,
+        rerankProfileId: rest.rerankProfileId === undefined ? cur.rerankProfileId : rest.rerankProfileId,
         asrProfileId: rest.asrProfileId === undefined ? cur.asrProfileId : rest.asrProfileId,
       },
       settings,
       cur,
     );
     const fields: string[] = (
-      [
-        'name',
-        'description',
-        'status',
-        'embeddingProfileId',
-        'rerankProfileId',
-        'asrProfileId',
-      ] as const
+      ['name', 'description', 'status', 'embeddingProfileId', 'rerankProfileId', 'asrProfileId'] as const
     ).filter((k) => rest[k] !== undefined && rest[k] !== cur[k]);
-    if (sp !== undefined && JSON.stringify(cur.settings) !== JSON.stringify(settings))
-      fields.push('settings');
+    if (sp !== undefined && JSON.stringify(cur.settings) !== JSON.stringify(settings)) fields.push('settings');
     const row = await K.updateBase(d.db, cur.id, {
       ...rest,
       ...(sp !== undefined && { settings }),
@@ -415,9 +390,7 @@ export const jobHandlers = {
       toJob,
     );
   }),
-  get: M.os.jobs.get.handler(async ({ input, context }) =>
-    toJob(await M.authJob(context, input.params.jobId)),
-  ),
+  get: M.os.jobs.get.handler(async ({ input, context }) => toJob(await M.authJob(context, input.params.jobId))),
   retry: M.os.jobs.retry.handler(async ({ input, context }) => {
     const row = await M.authJob(context, input.params.jobId, 'knowledge.execute');
     if (row.type === 'summary' || row.type === 'tag_generate') {
@@ -425,20 +398,13 @@ export const jobHandlers = {
       if (row.documentId === null) conf('任务缺少目标文档，无法重试');
       await M.authDoc(context, row.documentId, 'knowledge.content.manage');
     }
-    if (row.status !== 'failed' && row.status !== 'cancelled')
-      conf('只有失败或已取消的任务可以重试');
+    if (row.status !== 'failed' && row.status !== 'cancelled') conf('只有失败或已取消的任务可以重试');
     const d = M.depsOf(context);
     const payload = S.knowledgeJobPayloadSchema.parse(row.payload);
-    if (payload.type === 'sync')
-      return { jobId: (await M.enqueueSourceSync(d, payload.sourceId)).job.id };
+    if (payload.type === 'sync') return { jobId: (await M.enqueueSourceSync(d, payload.sourceId)).job.id };
 
-    let faqDraftBinding: { versionId: string; jobKey: 'indexingJobId' | 'faqImportJobId' } | null =
-      null;
-    if (
-      payload.type === 'ingest' &&
-      payload.publish === 'draft' &&
-      payload.versionId !== undefined
-    ) {
+    let faqDraftBinding: { versionId: string; jobKey: 'indexingJobId' | 'faqImportJobId' } | null = null;
+    if (payload.type === 'ingest' && payload.publish === 'draft' && payload.versionId !== undefined) {
       const doc = await K.getDocument(d.db, payload.documentId);
       const ver = doc ? await K.getVersion(d.db, payload.versionId) : null;
       if (
@@ -448,16 +414,12 @@ export const jobHandlers = {
         ver?.documentId === doc.id &&
         ver.metadata.publication === 'draft'
       ) {
-        if (ver.metadata.faqImport === undefined)
-          faqDraftBinding = { versionId: ver.id, jobKey: 'indexingJobId' };
+        if (ver.metadata.faqImport === undefined) faqDraftBinding = { versionId: ver.id, jobKey: 'indexingJobId' };
         else if (S.knowledgeFaqImportMetadataSchema.safeParse(ver.metadata.faqImport).success)
           faqDraftBinding = { versionId: ver.id, jobKey: 'faqImportJobId' };
       }
     }
-    if (
-      faqDraftBinding ||
-      ((payload.type === 'ingest' || payload.type === 'reindex') && row.documentId !== null)
-    ) {
+    if (faqDraftBinding || ((payload.type === 'ingest' || payload.type === 'reindex') && row.documentId !== null)) {
       if (row.documentId === null) M.notFound('文档');
       const job = await K.createDocumentRetryJob(d.db, {
         baseId: row.baseId,
@@ -512,19 +474,14 @@ export const jobHandlers = {
 export const modelProfileHandlers = {
   remove: M.os.modelProfiles.remove.handler(async ({ input, context }) => {
     try {
-      if (!(await K.deleteModelProfile(context.db, input.params.profileId)))
-        M.notFound('模型 profile');
+      if (!(await K.deleteModelProfile(context.db, input.params.profileId))) M.notFound('模型 profile');
     } catch (err) {
-      if (isPgCode(err, '23001') || isPgCode(err, '23503'))
-        conf('该 profile 仍被知识库使用，请先切换或删除知识库');
+      if (isPgCode(err, '23001') || isPgCode(err, '23503')) conf('该 profile 仍被知识库使用，请先切换或删除知识库');
       throw err;
     }
   }),
   list: M.os.modelProfiles.list.handler(async ({ input, context }) => {
-    await requirePermission(
-      context,
-      input.query.view === 'selection' ? 'knowledge.read' : 'knowledge.models.manage',
-    );
+    await requirePermission(context, input.query.view === 'selection' ? 'knowledge.read' : 'knowledge.models.manage');
     const rows = await K.listModelProfiles(context.db);
     if (input.query.view !== 'selection') return rows.map(M.withDates);
     return rows.map((r) => ({
@@ -560,11 +517,7 @@ export const modelProfileHandlers = {
     if (rest.endpointUrl !== undefined) await assertUrl(d, rest.endpointUrl);
     const cur = await K.getModelProfileWithSecret(d.db, input.params.profileId);
     if (!cur) M.notFound('模型 profile');
-    if (
-      cur.kind === 'asr' &&
-      rest.embeddingProtocol !== undefined &&
-      rest.embeddingProtocol !== 'openai'
-    )
+    if (cur.kind === 'asr' && rest.embeddingProtocol !== undefined && rest.embeddingProtocol !== 'openai')
       bad('ASR profile 固定使用 openai 转录协议');
     assertImgCap({
       kind: cur.kind,
@@ -585,15 +538,12 @@ export const modelProfileHandlers = {
         ) as referenced
       `);
       if (ref?.referenced)
-        conf(
-          '该 profile 已被知识库引用，不能原地更换模型、协议或图片能力；请新建 profile 后切换并重建',
-        );
+        conf('该 profile 已被知识库引用，不能原地更换模型、协议或图片能力；请新建 profile 后切换并重建');
     }
     const row = await K.updateModelProfile(d.db, input.params.profileId, {
       ...rest,
       ...(apiKey !== undefined && {
-        secretsEncrypted:
-          apiKey === null ? null : await C.encryptSecrets({ apiKey }, d.config.APP_SECRET_KEY),
+        secretsEncrypted: apiKey === null ? null : await C.encryptSecrets({ apiKey }, d.config.APP_SECRET_KEY),
       }),
     });
     if (!row) M.notFound('模型 profile');
@@ -619,14 +569,11 @@ export const modelProfileHandlers = {
           ...(apiKey && { apiKey }),
         };
         await C.embedTexts(emb, ['ping'], undefined, 'search_query');
-        if (row.imageInputEnabled)
-          await C.embedImages(emb, [{ mimeType: 'image/png', dataBase64: TINY_PNG }]);
+        if (row.imageInputEnabled) await C.embedImages(emb, [{ mimeType: 'image/png', dataBase64: TINY_PNG }]);
       } else
-        await C.rerankDocuments(
-          { endpointUrl: row.endpointUrl, model: row.model, ...(apiKey && { apiKey }) },
-          'ping',
-          ['pong'],
-        );
+        await C.rerankDocuments({ endpointUrl: row.endpointUrl, model: row.model, ...(apiKey && { apiKey }) }, 'ping', [
+          'pong',
+        ]);
       return { ok: true as const };
     } catch (err) {
       if (err instanceof C.KnowledgeModelError) return { ok: false as const, kind: err.kind };

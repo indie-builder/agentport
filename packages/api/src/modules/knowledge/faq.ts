@@ -17,8 +17,7 @@ const V = schema.knowledgeDocumentVersions;
 const FAQ_IMPORT_BODY_LIMIT = 3 * 1024 * 1024;
 const FAQ_BASE_DISABLED = '知识库已禁用，启用后再编辑 FAQ';
 
-const faqMd = (f: S.KnowledgeFaq) =>
-  [`# ${f.question}`, ...f.answers.filter((a) => a.trim())].join('\n\n');
+const faqMd = (f: S.KnowledgeFaq) => [`# ${f.question}`, ...f.answers.filter((a) => a.trim())].join('\n\n');
 const toFaqDoc = (
   {
     id,
@@ -133,11 +132,7 @@ async function loadVersions(
   for (const v of vers) {
     byId.set(v.id, v);
     if (!latestByDoc.has(v.documentId)) latestByDoc.set(v.documentId, v);
-    if (
-      v.metadata.publication === 'draft' &&
-      v.id !== curMap.get(v.documentId) &&
-      !draftByDoc.has(v.documentId)
-    )
+    if (v.metadata.publication === 'draft' && v.id !== curMap.get(v.documentId) && !draftByDoc.has(v.documentId))
       draftByDoc.set(v.documentId, v);
   }
   return { byId, draftByDoc, latestByDoc };
@@ -168,29 +163,17 @@ async function loadExisting(d: M.KnowledgeDeps, baseId: string): Promise<F.FaqEx
   });
 }
 
-async function assertNoConflict(
-  d: M.KnowledgeDeps,
-  baseId: string,
-  faq: S.KnowledgeFaq,
-  ignoreId?: string,
-) {
+async function assertNoConflict(d: M.KnowledgeDeps, baseId: string, faq: S.KnowledgeFaq, ignoreId?: string) {
   const incoming = new Set([faq.question, ...faq.similarQuestions].map(F.normalizeFaqQuestion));
   for (const e of await loadExisting(d, baseId))
     if (
       e.documentId !== ignoreId &&
-      [e.faq.question, ...e.faq.similarQuestions].some((q) =>
-        incoming.has(F.normalizeFaqQuestion(q)),
-      )
+      [e.faq.question, ...e.faq.similarQuestions].some((q) => incoming.has(F.normalizeFaqQuestion(q)))
     )
       C.fail('CONFLICT', 'FAQ 正向问已存在，请修改问题或答案');
 }
 
-async function buildArtifact(
-  d: M.KnowledgeDeps,
-  docId: string,
-  faq: S.KnowledgeFaq,
-  title: string,
-) {
+async function buildArtifact(d: M.KnowledgeDeps, docId: string, faq: S.KnowledgeFaq, title: string) {
   const id = newId('knowledgeVersion');
   const [md, json] = [faqMd(faq), JSON.stringify(faq, null, 2)];
   const mdPath = C.knowledgeVersionMarkdownPath(d.config.KNOWLEDGE_DIR, docId, id);
@@ -263,27 +246,15 @@ async function writeFaqVer(
   return job.id;
 }
 
-async function publishVer(
-  d: M.KnowledgeDeps,
-  doc: M.DocumentRow,
-  verId: string,
-  expId: string | null,
-) {
+async function publishVer(d: M.KnowledgeDeps, doc: M.DocumentRow, verId: string, expId: string | null) {
   if (doc.currentVersionId !== expId) C.fail('CONFLICT_STALE', 'FAQ 版本已变化，请刷新后重试');
   const ver = await K.getVersion(d.db, verId);
-  if (!ver || ver.documentId !== doc.id || ver.faq === null)
-    C.fail('NOT_FOUND', '版本不存在或不属于该 FAQ');
+  if (!ver || ver.documentId !== doc.id || ver.faq === null) C.fail('NOT_FOUND', '版本不存在或不属于该 FAQ');
   const J = schema.knowledgeJobs;
   const [ij] = await d.db
     .select({ status: J.status })
     .from(J)
-    .where(
-      and(
-        eq(J.documentId, doc.id),
-        eq(J.type, 'ingest'),
-        sql`${J.payload} ->> 'versionId' = ${verId}`,
-      ),
-    )
+    .where(and(eq(J.documentId, doc.id), eq(J.type, 'ingest'), sql`${J.payload} ->> 'versionId' = ${verId}`))
     .orderBy(desc(J.createdAt), desc(J.id))
     .limit(1);
   if (ij?.status !== 'succeeded') C.fail('CONFLICT', 'FAQ 草稿索引尚未完成，完成后再发布');
@@ -669,8 +640,7 @@ export async function exportFaqs(
     return v?.faq ? [{ ...v.faq, enabled: faqEnabled(doc, v) }] : [];
   });
   const content = F.serializeFaqExport(q.format, items);
-  if (Buffer.byteLength(content, 'utf8') > F.FAQ_MAX_BYTES)
-    C.fail('CONFLICT', 'FAQ 导出内容超过 2MiB，请缩小范围');
+  if (Buffer.byteLength(content, 'utf8') > F.FAQ_MAX_BYTES) C.fail('CONFLICT', 'FAQ 导出内容超过 2MiB，请缩小范围');
   return {
     content,
     contentType: q.format === 'csv' ? 'text/csv; charset=utf-8' : 'application/json',

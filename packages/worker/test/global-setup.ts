@@ -1,8 +1,7 @@
 import { connect } from 'node:net';
 import type { BackendInfra } from './isolated-db.js';
 
-const REDIS_IMAGE =
-  'redis:8.10.3-alpine@sha256:21090af93f8324db2f0f0f4f38a7c60369d47d917e000c3423d89d2ae2883537';
+const REDIS_IMAGE = 'redis:8.10.3-alpine@sha256:21090af93f8324db2f0f0f4f38a7c60369d47d917e000c3423d89d2ae2883537';
 export const UNAVAILABLE: BackendInfra = {
   DATABASE_URL: 'postgres://unreachable@127.0.0.1:1/backend_infra_unavailable',
   REDIS_URL: 'redis://127.0.0.1:1/9',
@@ -88,36 +87,22 @@ export async function startRedisContainer(): Promise<IsolatedRedis | null> {
   if (started.code !== 0) {
     const unavail =
       started.code === -1 ||
-      /cannot connect to the docker daemon|is the docker daemon running|error during connect/i.test(
-        started.stderr,
-      );
+      /cannot connect to the docker daemon|is the docker daemon running|error during connect/i.test(started.stderr);
     if (unavail) {
-      console.warn(
-        `backend tests: Docker/Redis unavailable, Redis-backed suites will skip: ${errOf(started)}`,
-      );
+      console.warn(`backend tests: Docker/Redis unavailable, Redis-backed suites will skip: ${errOf(started)}`);
       return null;
     }
-    return discard(
-      name,
-      new Error(`backend tests: cannot start Redis container ${name}: ${errOf(started)}`),
-      true,
-    );
+    return discard(name, new Error(`backend tests: cannot start Redis container ${name}: ${errOf(started)}`), true);
   }
   const portRes = await docker(['port', name, '6379/tcp']);
   const portLine = firstLine(portRes.stdout);
   const port = Number(portLine.slice(portLine.lastIndexOf(':') + 1));
   if (portRes.code !== 0 || !Number.isInteger(port) || port <= 0) {
     const detail = portRes.code === 0 ? `unexpected port output "${portLine}"` : errOf(portRes);
-    return discard(
-      name,
-      new Error(`backend tests: cannot resolve the Redis port for container ${name}: ${detail}`),
-    );
+    return discard(name, new Error(`backend tests: cannot resolve the Redis port for container ${name}: ${detail}`));
   }
   if (!(await waitForPort(port))) {
-    return discard(
-      name,
-      new Error(`backend tests: Redis container ${name} did not accept connections on ${port}`),
-    );
+    return discard(name, new Error(`backend tests: Redis container ${name} did not accept connections on ${port}`));
   }
   return { name, url: `redis://127.0.0.1:${port}/9`, stopped: false };
 }
@@ -130,10 +115,7 @@ export async function stopRedisContainer(redis: IsolatedRedis | null) {
 
 export default async function setup(): Promise<{ env: BackendInfra; close(): Promise<void> }> {
   const { createIsolatedDatabase } = await import('./isolated-db.js');
-  const [dbRes, redisRes] = await Promise.allSettled([
-    createIsolatedDatabase('backend_test'),
-    startRedisContainer(),
-  ]);
+  const [dbRes, redisRes] = await Promise.allSettled([createIsolatedDatabase('backend_test'), startRedisContainer()]);
   const [database, redis] = [
     dbRes.status === 'fulfilled' ? dbRes.value : null,
     redisRes.status === 'fulfilled' ? redisRes.value : null,
@@ -147,9 +129,7 @@ export default async function setup(): Promise<{ env: BackendInfra; close(): Pro
     if (all.length === 1) throw all[0];
     throw new AggregateError(
       all,
-      cleanErrs.length
-        ? 'backend tests: setup failed and cleanup also failed'
-        : 'backend tests: setup failed',
+      cleanErrs.length ? 'backend tests: setup failed and cleanup also failed' : 'backend tests: setup failed',
     );
   }
   console[database ? 'info' : 'warn'](
@@ -166,10 +146,7 @@ export default async function setup(): Promise<{ env: BackendInfra; close(): Pro
     },
     async close() {
       const fails = (
-        await Promise.allSettled([
-          stopRedisContainer(redis),
-          database?.close() ?? Promise.resolve(),
-        ])
+        await Promise.allSettled([stopRedisContainer(redis), database?.close() ?? Promise.resolve()])
       ).flatMap((r) => (r.status === 'rejected' ? [r.reason] : []));
       if (missing.length) {
         const err = new Error(

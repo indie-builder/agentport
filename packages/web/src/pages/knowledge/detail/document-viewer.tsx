@@ -1,22 +1,9 @@
 import { type KnowledgeDocument, knowledgeAudioMetadataSchema } from '@agentport/shared';
-import {
-  FileText,
-  GitCompare,
-  Image,
-  Layers,
-  PanelLeftDashed,
-  Pencil,
-  Plus,
-  Tags,
-  Trash2,
-} from 'lucide-react';
+import { FileText, GitCompare, Image, Layers, PanelLeftDashed, Pencil, Plus, Tags, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { CodeBlock } from '../../../components/code-block.js';
 import { ConfirmDialog } from '../../../components/confirm-dialog.js';
-import {
-  KnowledgeImage,
-  stripImageReferences,
-} from '../../../components/knowledge/knowledge-citations.js';
+import { KnowledgeImage, stripImageReferences } from '../../../components/knowledge/knowledge-citations.js';
 import {
   documentStatusLabel,
   documentStatusTone,
@@ -55,12 +42,7 @@ import {
   useUpdateKnowledgeChunk,
 } from '../../../lib/queries.js';
 import { toastError, toastSuccess } from '../../../lib/toast.js';
-import {
-  ChunkDialog,
-  DocumentDiffDialog,
-  ManualDraftDialog,
-  versionOptions,
-} from './document-viewer-dialogs.js';
+import { ChunkDialog, DocumentDiffDialog, ManualDraftDialog, versionOptions } from './document-viewer-dialogs.js';
 
 const imgRole = (c: KnowledgeChunk) =>
   c.metadata?.imageRole === 'ocr'
@@ -72,9 +54,7 @@ const imgRole = (c: KnowledgeChunk) =>
         : null;
 const chunkLoc = (c: KnowledgeChunk) =>
   locatorLabel(c.locator) ??
-  (c.pageFrom !== null
-    ? `第 ${c.pageFrom}${c.pageTo && c.pageTo !== c.pageFrom ? `–${c.pageTo}` : ''} 页`
-    : null);
+  (c.pageFrom !== null ? `第 ${c.pageFrom}${c.pageTo && c.pageTo !== c.pageFrom ? `–${c.pageTo}` : ''} 页` : null);
 
 export function DocumentViewer({
   document: doc,
@@ -113,8 +93,7 @@ export function DocumentViewer({
   const genTags = useGenerateKnowledgeDocumentTags(doc.baseId);
   const [tagJobId, setTagJobId] = useState<string | null>(null);
   const tagJob = useKnowledgeDocumentJob(doc.baseId, doc.id, tagJobId);
-  const tagBusy =
-    genTags.isPending || (tagJobId !== null && !isTerminalKnowledgeJob(tagJob.data?.status));
+  const tagBusy = genTags.isPending || (tagJobId !== null && !isTerminalKnowledgeJob(tagJob.data?.status));
   const toggle = useUpdateKnowledgeChunk(doc.baseId, doc.id, verId);
   const remove = useDeleteKnowledgeChunk(doc.baseId, doc.id, verId);
 
@@ -135,10 +114,7 @@ export function DocumentViewer({
   const manual = doc.contentKind === 'document' && doc.sourceType === 'manual';
   const audio = isAudioMimeType(doc.mimeType);
   const audioMeta = selVer ? knowledgeAudioMetadataSchema.safeParse(selVer.metadata.audio) : null;
-  const audioNoTime =
-    audio &&
-    selVer !== undefined &&
-    (audioMeta?.success !== true || !audioMeta.data.segments.length);
+  const audioNoTime = audio && selVer !== undefined && (audioMeta?.success !== true || !audioMeta.data.segments.length);
   const sumBusy = doc.summaryStatus === 'pending' || doc.summaryStatus === 'generating';
 
   useEffect(() => {
@@ -168,9 +144,7 @@ export function DocumentViewer({
               aria-label="知识文档"
               className="flex min-w-0 flex-col gap-0.5 md:sticky md:top-0 md:max-h-[calc(85dvh-9rem)] md:overflow-y-auto"
             >
-              {!documents.length && (
-                <EmptyState variant="filter" scale="inline" title="当前筛选没有文档" />
-              )}
+              {!documents.length && <EmptyState variant="filter" scale="inline" title="当前筛选没有文档" />}
               {documents.map((it) => (
                 <TreeItemButton
                   key={it.id}
@@ -209,9 +183,7 @@ export function DocumentViewer({
                   }
                   meta={
                     <>
-                      <StatusBadge tone={documentStatusTone[doc.status]}>
-                        {documentStatusLabel[doc.status]}
-                      </StatusBadge>
+                      <StatusBadge tone={documentStatusTone[doc.status]}>{documentStatusLabel[doc.status]}</StatusBadge>
                       {selVer && <span>{versionLabel(selVer)}</span>}
                       {audioNoTime && <span>无时码</span>}
                       <span>{doc.mimeType}</span>
@@ -252,11 +224,7 @@ export function DocumentViewer({
                         </Button>
                       )}
                       {manual && canManage && (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() => setSub({ kind: 'manual' })}
-                        >
+                        <Button variant="outline" size="sm" onClick={() => setSub({ kind: 'manual' })}>
                           编辑正文
                         </Button>
                       )}
@@ -315,21 +283,13 @@ export function DocumentViewer({
               {doc.tags.length > 0 ? (
                 <div className="flex flex-wrap items-center gap-1.5">
                   {doc.tags.map((t) => (
-                    <span
-                      key={t}
-                      className="rounded-full bg-hover px-2 py-0.5 text-xs text-muted-foreground"
-                    >
+                    <span key={t} className="rounded-full bg-hover px-2 py-0.5 text-xs text-muted-foreground">
                       {t}
                     </span>
                   ))}
                 </div>
               ) : (
-                <EmptyState
-                  variant="idle"
-                  scale="inline"
-                  icon={<Tags aria-hidden="true" />}
-                  title="暂无标签"
-                />
+                <EmptyState variant="idle" scale="inline" icon={<Tags aria-hidden="true" />} title="暂无标签" />
               )}
               {canManage && doc.status !== 'disabled' && (
                 <Button
@@ -447,17 +407,10 @@ export function DocumentViewer({
             )}
             <PageSection title="分块">
               {verId && !isCurrent && (
-                <p className="text-sm text-muted-foreground">
-                  历史版本只读；切回当前版本后可编辑分块。
-                </p>
+                <p className="text-sm text-muted-foreground">历史版本只读；切回当前版本后可编辑分块。</p>
               )}
               {verId && isCurrent && canManage && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="self-start"
-                  onClick={() => setSub({ kind: 'chunk' })}
-                >
+                <Button variant="outline" size="sm" className="self-start" onClick={() => setSub({ kind: 'chunk' })}>
                   <Plus data-icon="inline-start" aria-hidden="true" /> 新增分块
                 </Button>
               )}
@@ -478,25 +431,18 @@ export function DocumentViewer({
                     const loc = chunkLoc(c);
                     const lbl = imgRole(c) ?? c.kind;
                     return (
-                      <li
-                        key={c.id}
-                        className="flex min-w-0 items-start gap-3 border-b py-3 last:border-b-0"
-                      >
+                      <li key={c.id} className="flex min-w-0 items-start gap-3 border-b py-3 last:border-b-0">
                         <span className="w-6 shrink-0 pt-0.5 text-right font-mono text-2xs text-muted-foreground">
                           {i + 1}
                         </span>
                         <div className="flex min-w-0 flex-1 flex-col gap-1">
                           <div className="flex min-w-0 flex-wrap items-center gap-2">
                             {c.heading && (
-                              <span className="min-w-0 truncate text-xs font-medium text-fg">
-                                {c.heading}
-                              </span>
+                              <span className="min-w-0 truncate text-xs font-medium text-fg">{c.heading}</span>
                             )}
                             {c.editedByUser && <StatusBadge tone="warn">人工编辑</StatusBadge>}
                             {!c.enabled && <StatusBadge tone="outline">已停用</StatusBadge>}
-                            <span className="text-2xs text-muted-foreground">
-                              {loc ? `${lbl} · ${loc}` : lbl}
-                            </span>
+                            <span className="text-2xs text-muted-foreground">{loc ? `${lbl} · ${loc}` : lbl}</span>
                           </div>
                           <p className="line-clamp-3 text-sm text-muted-foreground">{c.content}</p>
                         </div>
@@ -570,12 +516,7 @@ export function DocumentViewer({
         />
       )}
       {sub?.kind === 'manual' && (
-        <ManualDraftDialog
-          baseId={doc.baseId}
-          documentId={doc.id}
-          title={doc.title}
-          onClose={() => setSub(null)}
-        />
+        <ManualDraftDialog baseId={doc.baseId} documentId={doc.id} title={doc.title} onClose={() => setSub(null)} />
       )}
       {sub?.kind === 'diff' && (
         <DocumentDiffDialog
@@ -589,9 +530,7 @@ export function DocumentViewer({
       <ConfirmDialog
         open={sub?.kind === 'rollback'}
         title="设为当前版本"
-        description={
-          selVer ? `将 v${selVer.version} 设为当前版本；线上读取会切到该版，历史版本继续保留。` : ''
-        }
+        description={selVer ? `将 v${selVer.version} 设为当前版本；线上读取会切到该版，历史版本继续保留。` : ''}
         confirmLabel="切换"
         confirmDisabled={rollback.isPending}
         onClose={() => setSub(null)}

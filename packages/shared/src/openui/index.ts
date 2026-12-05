@@ -7,9 +7,7 @@ export const isSafeOpenUrl = (url: string): boolean => {
   const p = Z.parseUrl(url);
   return p !== null && (p.protocol === 'http:' || p.protocol === 'https:');
 };
-export const openUiActionPartSchema = Z.T(
-  'type:l:openui_action,context:uo,formState:ro,formName:so',
-);
+export const openUiActionPartSchema = Z.T('type:l:openui_action,context:uo,formState:ro,formName:so');
 export const openUiStateEnvelopeSchema = Z.T('version:ln:1,blocks:r');
 export const OPENUI_STATE_MAX_BYTES = 64 * 1024;
 export const OPENUI_STATE_TOTAL_MAX_BYTES = 256 * 1024;
@@ -25,9 +23,7 @@ export const openUiToolResultSchema = Z.du('status', [
   Z.T('status:l:approval_required,approvalId'),
 ]);
 export type OpenUiToolResult = Z.Inf<typeof openUiToolResultSchema>;
-export const openUiPromptOptions = (
-  input: { tools?: OpenUiToolDescriptor[]; extraRules?: string[] } = {},
-) => ({
+export const openUiPromptOptions = (input: { tools?: OpenUiToolDescriptor[]; extraRules?: string[] } = {}) => ({
   inlineMode: true as const,
   editMode: true as const,
   examples: [...OPENUI_PROMPT_OPTIONS.examples],
@@ -101,5 +97,4 @@ export function segmentOpenUi(text: string, _streaming = false): OpenUiSegment[]
   flush(text.length);
   return segs;
 }
-export const hasOpenUiSegment = (text: string): boolean =>
-  segmentOpenUi(text).some((seg) => seg.kind === 'openui');
+export const hasOpenUiSegment = (text: string): boolean => segmentOpenUi(text).some((seg) => seg.kind === 'openui');

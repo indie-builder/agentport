@@ -74,13 +74,7 @@ export function parseOpenApiDocument(text: string): ParsedOpenApi {
     return undefined;
   };
 
-  const deref = (
-    ref: string,
-    label: string,
-    seen: Set<string>,
-    deep: boolean,
-    cycleMsg: string,
-  ) => {
+  const deref = (ref: string, label: string, seen: Set<string>, deep: boolean, cycleMsg: string) => {
     if (!ref.startsWith('#/')) return warn(`${label}引用了外部 $ref（${ref}），已跳过`);
     if (seen.has(ref) || deep) return warn(`${label}的 $ref ${cycleMsg}（${ref}），已跳过`);
     const target = resolvePointer(root, ref);
@@ -118,10 +112,7 @@ export function parseOpenApiDocument(text: string): ParsedOpenApi {
       return out;
     }
     const out: Record<string, unknown> = {};
-    if (
-      typeof node.type === 'string' ||
-      (Array.isArray(node.type) && node.type.every((i) => typeof i === 'string'))
-    ) {
+    if (typeof node.type === 'string' || (Array.isArray(node.type) && node.type.every((i) => typeof i === 'string'))) {
       out.type = node.type;
     }
     if (typeof node.format === 'string') out.format = node.format;
@@ -157,15 +148,9 @@ export function parseOpenApiDocument(text: string): ParsedOpenApi {
       const c = convertSchema(node.not, `${label}.not`, refs, depth + 1);
       if (c) out.not = c;
     }
-    if (typeof node.additionalProperties === 'boolean')
-      out.additionalProperties = node.additionalProperties;
+    if (typeof node.additionalProperties === 'boolean') out.additionalProperties = node.additionalProperties;
     else if (isRecord(node.additionalProperties)) {
-      const c = convertSchema(
-        node.additionalProperties,
-        `${label}.additionalProperties`,
-        refs,
-        depth + 1,
-      );
+      const c = convertSchema(node.additionalProperties, `${label}.additionalProperties`, refs, depth + 1);
       if (c) out.additionalProperties = c;
     }
     return out;
@@ -184,14 +169,11 @@ export function parseOpenApiDocument(text: string): ParsedOpenApi {
     if (!schema) return undefined;
     const rootRef = isRecord(node) && typeof node.$ref === 'string' ? node.$ref : undefined;
     const sources: Record<string, unknown>[] = [];
-    const queue = [
-      { node: schema as unknown, depth: 0, refs: rootRef ? new Set([rootRef]) : new Set<string>() },
-    ];
+    const queue = [{ node: schema as unknown, depth: 0, refs: rootRef ? new Set([rootRef]) : new Set<string>() }];
     for (let expanded = 0; queue.length > 0; ) {
       const cur = queue.shift();
       if (!cur) break;
-      const ref =
-        isRecord(cur.node) && typeof cur.node.$ref === 'string' ? cur.node.$ref : undefined;
+      const ref = isRecord(cur.node) && typeof cur.node.$ref === 'string' ? cur.node.$ref : undefined;
       if (cur.depth > MAX_DEPTH || (ref && cur.refs.has(ref)) || expanded >= 256) {
         warn(`${label}存在循环或层级过深的 allOf，已跳过其余分支`);
         break;
@@ -244,15 +226,8 @@ export function parseOpenApiDocument(text: string): ParsedOpenApi {
         ? '200'
         : undefined;
     const res = status ? resolveNode(resMap[status], `${label}的响应`) : undefined;
-    const media =
-      openapi3 && res && isRecord(res.content) ? res.content['application/json'] : undefined;
-    const src = !res
-      ? undefined
-      : openapi3
-        ? isRecord(media)
-          ? media.schema
-          : undefined
-        : res.schema;
+    const media = openapi3 && res && isRecord(res.content) ? res.content['application/json'] : undefined;
+    const src = !res ? undefined : openapi3 ? (isRecord(media) ? media.schema : undefined) : res.schema;
     if (src === undefined) return undefined;
     const converted = convertSchema(src, `${label}的响应`);
     return converted && isObjectRoot(converted) ? converted : undefined;
@@ -304,8 +279,7 @@ export function parseOpenApiDocument(text: string): ParsedOpenApi {
       const label = `工具「${name}」`;
       const merged = new Map<string, Record<string, unknown>>();
       for (const p of [...itemParams, ...readParams(op.parameters, label)]) {
-        if (typeof p.in === 'string' && typeof p.name === 'string')
-          merged.set(`${p.in}:${p.name}`, p);
+        if (typeof p.in === 'string' && typeof p.name === 'string') merged.set(`${p.in}:${p.name}`, p);
       }
       const pathProps: Record<string, unknown> = {};
       const payloadProps: Record<string, unknown> = {};
@@ -324,8 +298,7 @@ export function parseOpenApiDocument(text: string): ParsedOpenApi {
             payloadProps[pn] = paramSchema(p, `${label}.${pn}`);
             if (p.required === true) required.push(pn);
           } else warn(`${label}的 query 参数「${pn}」在 body 模式下无法表达，已忽略`);
-        } else if (p.in === 'header' || p.in === 'cookie')
-          warn(`${label}的 ${p.in} 参数「${pn}」未建模，已忽略`);
+        } else if (p.in === 'header' || p.in === 'cookie') warn(`${label}的 ${p.in} 参数「${pn}」未建模，已忽略`);
         else if (p.in === 'body') bodyParam = p;
         else warn(`${label}的 ${p.in} 参数「${pn}」未支持，已忽略`);
       }
@@ -366,9 +339,7 @@ export function parseOpenApiDocument(text: string): ParsedOpenApi {
 
       const dup = Object.keys(payloadProps).find((k) => Object.hasOwn(pathProps, k));
       if (dup) {
-        warn(
-          `工具「${name}」的参数「${dup}」同时出现在路径与请求体/查询中，当前模型无法表达，已跳过`,
-        );
+        warn(`工具「${name}」的参数「${dup}」同时出现在路径与请求体/查询中，当前模型无法表达，已跳过`);
         continue;
       }
       if (tools.length >= 200) {

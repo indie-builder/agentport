@@ -127,9 +127,7 @@ export const agents = pgTable(
     systemPromptMd: text('system_prompt_md').notNull().default(''),
     allowedTools: jsonArr('allowed_tools'),
     disallowedTools: jsonArr('disallowed_tools'),
-    permissionMode: enumCol('permission_mode', permissionModeSchema.options)
-      .notNull()
-      .default('default'),
+    permissionMode: enumCol('permission_mode', permissionModeSchema.options).notNull().default('default'),
     uiFormat: enumCol('ui_format', uiFormatSchema.options).notNull().default('markdown'),
     effort: text('effort').$type<NonNullable<AgentInput['effort']>>(),
     enabled: boolean('enabled').notNull().default(true),
@@ -142,23 +140,14 @@ export const agents = pgTable(
     maxTurns: integer('max_turns').notNull().default(20),
     maxBudgetUsd: numeric('max_budget_usd', { precision: 10, scale: 4 }).notNull().default('2'),
     monthlyBudgetUsd: numeric('monthly_budget_usd', { precision: 10, scale: 4 }),
-    budgetAlertRatio: numeric('budget_alert_ratio', { precision: 4, scale: 3 })
-      .notNull()
-      .default('0.800'),
+    budgetAlertRatio: numeric('budget_alert_ratio', { precision: 4, scale: 3 }).notNull().default('0.800'),
     timeoutMs: integer('timeout_ms').notNull().default(600_000),
     createdBy: text('created_by').notNull(),
     ownerBusinessId: text('owner_business_id').notNull(),
     isDefault: boolean('is_default').notNull().default(false),
     parentId: fkNull('parent_id', (): AnyPgColumn => agents.id, 'restrict'),
-    runtimeEnvironmentId: fkNull(
-      'runtime_environment_id',
-      (): AnyPgColumn => runtimeEnvironments.id,
-      'restrict',
-    ),
-    memoryPolicy: jsonb('memory_policy')
-      .$type<MemoryPolicy>()
-      .notNull()
-      .default(DEFAULT_MEMORY_POLICY),
+    runtimeEnvironmentId: fkNull('runtime_environment_id', (): AnyPgColumn => runtimeEnvironments.id, 'restrict'),
+    memoryPolicy: jsonb('memory_policy').$type<MemoryPolicy>().notNull().default(DEFAULT_MEMORY_POLICY),
     hooksEnabled: boolean('hooks_enabled').notNull().default(false),
     hooksConfig: jsonb('hooks_config').$type<Record<string, unknown>>(),
     ...timestamps(),
@@ -168,9 +157,7 @@ export const agents = pgTable(
     uniqueIndex('agents_single_default_idx').on(t.isDefault).where(sql`${t.isDefault} = true`),
     index('agents_owner_idx').on(t.ownerBusinessId),
     index('agents_parent_idx').on(t.parentId),
-    index('agents_runtime_environment_idx')
-      .on(t.runtimeEnvironmentId)
-      .where(isNotNull(t.runtimeEnvironmentId)),
+    index('agents_runtime_environment_idx').on(t.runtimeEnvironmentId).where(isNotNull(t.runtimeEnvironmentId)),
     index('agents_visibility_idx').on(t.visibility),
     index('agents_archived_idx').on(t.archivedAt).where(isNotNull(t.archivedAt)),
     inCheck('agents_visibility_check', t.visibility, agentVisibilitySchema.options),
@@ -194,19 +181,13 @@ export const agentFavorites = pgTable(
     agentId: fk('agent_id', () => agents.id),
     ...createdAtCol(),
   },
-  (t) => [
-    primaryKey({ columns: [t.businessId, t.agentId] }),
-    index('agent_favorites_business_idx').on(t.businessId),
-  ],
+  (t) => [primaryKey({ columns: [t.businessId, t.agentId] }), index('agent_favorites_business_idx').on(t.businessId)],
 );
 
 export const agentSkills = pgTable(
   'agent_skills',
   { agentId: fk('agent_id', () => agents.id), skillId: fk('skill_id', () => skills.id) },
-  (t) => [
-    uniqueIndex('agent_skills_pk').on(t.agentId, t.skillId),
-    index('agent_skills_skill_idx').on(t.skillId),
-  ],
+  (t) => [uniqueIndex('agent_skills_pk').on(t.agentId, t.skillId), index('agent_skills_skill_idx').on(t.skillId)],
 );
 
 export const agentPlugins = pgTable(
@@ -217,10 +198,7 @@ export const agentPlugins = pgTable(
     allowHooks: boolean('allow_hooks').notNull().default(false),
     allowMcp: boolean('allow_mcp').notNull().default(false),
   },
-  (t) => [
-    uniqueIndex('agent_plugins_pk').on(t.agentId, t.pluginId),
-    index('agent_plugins_plugin_idx').on(t.pluginId),
-  ],
+  (t) => [uniqueIndex('agent_plugins_pk').on(t.agentId, t.pluginId), index('agent_plugins_plugin_idx').on(t.pluginId)],
 );
 
 export const agentRules = pgTable(
@@ -293,10 +271,7 @@ export const agentHookFiles = pgTable(
 export const agentServers = pgTable(
   'agent_servers',
   { agentId: fk('agent_id', () => agents.id), serverId: fk('server_id', () => servers.id) },
-  (t) => [
-    uniqueIndex('agent_servers_pk').on(t.agentId, t.serverId),
-    index('agent_servers_server_idx').on(t.serverId),
-  ],
+  (t) => [uniqueIndex('agent_servers_pk').on(t.agentId, t.serverId), index('agent_servers_server_idx').on(t.serverId)],
 );
 
 export const agentVersions = pgTable(

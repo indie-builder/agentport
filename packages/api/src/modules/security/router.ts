@@ -34,14 +34,12 @@ const savePol = async (c: Ctx, act: string, r: repo.security.ContentPolicyRow) =
 };
 type Sel = Record<'serverId' | 'toolId' | 'agentId' | 'role', string | null>;
 async function checkSel(c: Ctx, s: Sel) {
-  const bad: (m: string, f: string) => never = (m, f) =>
-    fail('INVALID_INPUT', m, { path: `/body/${f}` });
+  const bad: (m: string, f: string) => never = (m, f) => fail('INVALID_INPUT', m, { path: `/body/${f}` });
   if (s.serverId && (await repo.servers.getServer(c.db, s.serverId))?.kind !== 'generated')
     bad('审批策略只能绑定生成的连接器', 'serverId');
   if (s.toolId !== null) {
     if (s.serverId === null) bad('指定工具时必须同时指定连接器', 'toolId');
-    if ((await repo.servers.getApiTool(c.db, s.toolId))?.serverId !== s.serverId)
-      bad('工具不属于该连接器', 'toolId');
+    if ((await repo.servers.getApiTool(c.db, s.toolId))?.serverId !== s.serverId) bad('工具不属于该连接器', 'toolId');
   }
   if (s.agentId && !(await repo.agents.getAgent(c.db, s.agentId))) bad('专家不存在', 'agentId');
   if (s.role?.startsWith('platform:') && !(await repo.access.roleExists(c.db, s.role.slice(9))))
@@ -50,9 +48,7 @@ async function checkSel(c: Ctx, s: Sel) {
 
 export const securityRouter = os.router({
   policies: {
-    list: os.policies.list.handler(async ({ context: c }) =>
-      (await sec.listContentPolicies(c.db)).map(toPol),
-    ),
+    list: os.policies.list.handler(async ({ context: c }) => (await sec.listContentPolicies(c.db)).map(toPol)),
     create: os.policies.create.handler(async ({ input: i, context: c }) =>
       savePol(c, 'policy.created', await sec.createContentPolicy(c.db, i.body, uid(c))),
     ),

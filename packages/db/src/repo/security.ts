@@ -20,12 +20,7 @@ import { newId } from '../id.js';
 import * as S from '../schema.js';
 import { lockAdminMutation } from './access.js';
 import * as C from './crud.js';
-import {
-  createNotification,
-  keysetPage,
-  listAlertRecipientBusinessIds,
-  lockPolicyApproval,
-} from './crud.js';
+import { createNotification, keysetPage, listAlertRecipientBusinessIds, lockPolicyApproval } from './crud.js';
 
 const {
   agentRuns: ar,
@@ -49,12 +44,9 @@ export type ViolationCaseRow = typeof vc.$inferSelect;
 export type ToolApprovalPolicyRow = typeof tap.$inferSelect;
 export const POLICY_APPROVAL_STALE_MESSAGE = '审批已失效，请重新发起';
 
-export const listContentPolicies = (db: DbHandle) =>
-  C.listRows(db, cp, { orderBy: [cp.priority, cp.id] });
+export const listContentPolicies = (db: DbHandle) => C.listRows(db, cp, { orderBy: [cp.priority, cp.id] });
 
-function validatePolicy(
-  p: Pick<ContentPolicyCreate, 'direction' | 'action' | 'matchType' | 'pattern'>,
-) {
+function validatePolicy(p: Pick<ContentPolicyCreate, 'direction' | 'action' | 'matchType' | 'pattern'>) {
   if (p.direction === 'outbound' && p.action === 'require_approval')
     fail('INVALID_INPUT', '出站策略只支持拦截或脱敏', { path: '/body/action' });
   if (p.matchType !== 'regex') return;
@@ -95,10 +87,8 @@ export const listEnabledContentPolicies = (db: DbHandle, agentId: string | null)
     orderBy: [desc(cp.direction), cp.priority, cp.id],
   });
 
-export const createPolicyEvent = (
-  db: DbHandle,
-  input: Omit<typeof pe.$inferInsert, 'id' | 'createdAt'>,
-) => C.insertOne(db, pe, { id: newId('policyEvent'), ...input });
+export const createPolicyEvent = (db: DbHandle, input: Omit<typeof pe.$inferInsert, 'id' | 'createdAt'>) =>
+  C.insertOne(db, pe, { id: newId('policyEvent'), ...input });
 
 export const linkPolicyEventToRun = async (db: DbHandle, id: string, runId: string) => {
   await db.update(pe).set({ runId }).where(eq(pe.id, id));
@@ -145,10 +135,7 @@ export async function listPolicyApprovals(
 export const getPolicyApproval = (db: DbHandle, id: string) => C.getById(db, pa, id);
 
 export async function linkPolicyApprovalToRun(tx: Transaction, approvalId: string, runId: string) {
-  const [run] = await tx
-    .select({ conversationId: ar.conversationId })
-    .from(ar)
-    .where(eq(ar.id, runId));
+  const [run] = await tx.select({ conversationId: ar.conversationId }).from(ar).where(eq(ar.id, runId));
   const prev = run && (await getApprovedPolicyApprovalForConversation(tx, run.conversationId));
   const [appr] = await tx
     .update(pa)
@@ -177,10 +164,7 @@ export const getApprovedPolicyApprovalForRun = async (db: DbHandle, runId: strin
     }),
   );
 
-export async function getApprovedPolicyApprovalForConversation(
-  db: DbHandle,
-  conversationId: string,
-) {
+export async function getApprovedPolicyApprovalForConversation(db: DbHandle, conversationId: string) {
   const [c] = await db
     .select({ destination: cv.providerDestination })
     .from(cv)
@@ -192,13 +176,7 @@ export async function getApprovedPolicyApprovalForConversation(
       .select({ destination: pa.destination })
       .from(pa)
       .innerJoin(ar, eq(ar.id, pa.runId))
-      .where(
-        and(
-          eq(ar.conversationId, conversationId),
-          eq(pa.status, 'approved'),
-          isNotNull(pa.consumedAt),
-        ),
-      )
+      .where(and(eq(ar.conversationId, conversationId), eq(pa.status, 'approved'), isNotNull(pa.consumedAt)))
       .orderBy(desc(pa.consumedAt), desc(pa.id))
       .limit(1),
   );
@@ -285,10 +263,7 @@ export async function createViolationCase(
   return row;
 }
 
-export const listViolationCases = (
-  db: Database,
-  i: { status?: ViolationCaseStatus; limit: number; cursor?: string },
-) =>
+export const listViolationCases = (db: Database, i: { status?: ViolationCaseStatus; limit: number; cursor?: string }) =>
   C.listKeyset(db, vc, { cursor: i.cursor, limit: i.limit, where: [C.optEq(vc.status, i.status)] });
 
 export const countViolationCasesByStatus = (db: DbHandle, s: ViolationCaseStatus) =>
@@ -325,10 +300,7 @@ export const listEnabledToolPoliciesForTool = (
     orderBy: [asc(tap.id)],
   });
 
-export const listEnabledToolPoliciesForServer = (
-  db: DbHandle,
-  i: { serverId: string; agentId: string | null },
-) =>
+export const listEnabledToolPoliciesForServer = (db: DbHandle, i: { serverId: string; agentId: string | null }) =>
   C.listRows(db, tap, {
     where: [
       eq(tap.enabled, true),
@@ -341,11 +313,7 @@ export const listEnabledToolPoliciesForServer = (
     orderBy: [asc(tap.id)],
   });
 
-export const createToolApprovalPolicy = (
-  db: Database,
-  input: ToolApprovalPolicyCreate,
-  actor: string,
-) =>
+export const createToolApprovalPolicy = (db: Database, input: ToolApprovalPolicyCreate, actor: string) =>
   C.insertOne(db, tap, {
     id: newId('toolApprovalPolicy'),
     ...input,
@@ -373,8 +341,7 @@ export const updateToolApprovalPolicy = (
     return updated && { previous, updated };
   });
 
-export const deleteToolApprovalPolicy = (db: Database, id: string) =>
-  C.deleteOne(db, tap, eq(tap.id, id));
+export const deleteToolApprovalPolicy = (db: Database, id: string) => C.deleteOne(db, tap, eq(tap.id, id));
 export const toolApprovalPolicies = {
   create: createToolApprovalPolicy,
   delete: deleteToolApprovalPolicy,
@@ -382,10 +349,7 @@ export const toolApprovalPolicies = {
 
 // ── API tokens & Webhooks ─────────────────────────────────────────────────────
 
-async function lockActiveOwner(
-  tx: Transaction,
-  o: { authUserId: string; ownerBusinessId: string },
-) {
+async function lockActiveOwner(tx: Transaction, o: { authUserId: string; ownerBusinessId: string }) {
   await lockAdminMutation(tx);
   if (
     !(await C.existsWhere(
@@ -411,37 +375,18 @@ const tokCols = C.pickCols(
   'createdAt',
 );
 const weCols = {
-  ...C.pickCols(
-    we,
-    'id',
-    'name',
-    'direction',
-    'agentId',
-    'url',
-    'events',
-    'enabled',
-    'createdAt',
-    'updatedAt',
-  ),
+  ...C.pickCols(we, 'id', 'name', 'direction', 'agentId', 'url', 'events', 'enabled', 'createdAt', 'updatedAt'),
   agentName: ag.name,
 };
 
-export const listApiTokens = (
-  db: DbHandle,
-  i: { businessId: string; cursor?: string; limit: number },
-) =>
+export const listApiTokens = (db: DbHandle, i: { businessId: string; cursor?: string; limit: number }) =>
   keysetPage(db, {
     table: tok,
     cursor: i.cursor,
     limit: i.limit,
     where: [eq(tok.ownerBusinessId, i.businessId)],
     load: ({ where, limit }) =>
-      db
-        .select(tokCols)
-        .from(tok)
-        .where(where)
-        .orderBy(desc(tok.createdAt), desc(tok.id))
-        .limit(limit),
+      db.select(tokCols).from(tok).where(where).orderBy(desc(tok.createdAt), desc(tok.id)).limit(limit),
   });
 
 export const createApiToken = (
@@ -490,10 +435,7 @@ export const touchApiToken = async (db: Database, id: string) => {
   await db.update(tok).set({ lastUsedAt: new Date() }).where(eq(tok.id, id));
 };
 
-export const listWebhookEndpoints = (
-  db: DbHandle,
-  i: { businessId: string; cursor?: string; limit: number },
-) =>
+export const listWebhookEndpoints = (db: DbHandle, i: { businessId: string; cursor?: string; limit: number }) =>
   keysetPage(db, {
     table: we,
     cursor: i.cursor,
@@ -540,12 +482,7 @@ export const createWebhookEndpoint = (
         .returning({ id: we.id }),
     );
     return C.mustFirst(
-      await tx
-        .select(weCols)
-        .from(we)
-        .leftJoin(ag, eq(ag.id, we.agentId))
-        .where(eq(we.id, ins.id))
-        .limit(1),
+      await tx.select(weCols).from(we).leftJoin(ag, eq(ag.id, we.agentId)).where(eq(we.id, ins.id)).limit(1),
     );
   });
 
@@ -648,12 +585,7 @@ export const completeWebhookDelivery = (db: Database, id: string) =>
     eq(wd.status, 'delivering'),
   );
 
-export const failWebhookDelivery = (
-  db: Database,
-  id: string,
-  error: string,
-  nextAttemptAt: Date | null,
-) =>
+export const failWebhookDelivery = (db: Database, id: string, error: string, nextAttemptAt: Date | null) =>
   C.updateExists(
     db,
     wd,

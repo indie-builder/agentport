@@ -38,11 +38,7 @@ import { keysetBound, keysetPage } from './crud.js';
 import { assertRunBudget, getDepartmentIdForBusinessId } from './governance.js';
 import { likePrefix } from './like.js';
 import { providerUsageByPeriod } from './platform.js';
-import {
-  consumePolicyApproval,
-  linkPolicyApprovalToRun,
-  POLICY_APPROVAL_STALE_MESSAGE,
-} from './security.js';
+import { consumePolicyApproval, linkPolicyApprovalToRun, POLICY_APPROVAL_STALE_MESSAGE } from './security.js';
 
 const {
   agentRuns: ar,
@@ -89,13 +85,10 @@ export async function withAdvisoryLock<T>(
 ): Promise<T> {
   const holdTimeoutMs = typeof opts === 'number' ? opts : opts?.holdTimeoutMs;
   const timeoutMessage =
-    (typeof opts === 'object' ? opts.timeoutMessage : undefined) ??
-    '删除操作超过持锁时间上限，操作未完成';
+    (typeof opts === 'object' ? opts.timeoutMessage : undefined) ?? '删除操作超过持锁时间上限，操作未完成';
   const controlTimeoutMs = (typeof opts === 'object' ? opts.controlTimeoutMs : undefined) ?? 5_000;
   const controlTimeout =
-    typeof opts === 'object' && opts.controlTimeoutMs !== undefined
-      ? `${opts.controlTimeoutMs}ms`
-      : '5s';
+    typeof opts === 'object' && opts.controlTimeoutMs !== undefined ? `${opts.controlTimeoutMs}ms` : '5s';
   const client = await databaseClient.reserve().catch((err: unknown) => {
     throw svcErr('无法取得数据库锁，操作未执行', err);
   });
@@ -122,10 +115,7 @@ export async function withAdvisoryLock<T>(
     releaseOnce(true);
     return svcErr(message, cause);
   };
-  const control = <R extends Record<string, unknown> = Record<string, unknown>>(
-    text: string,
-    values?: string[],
-  ) => {
+  const control = <R extends Record<string, unknown> = Record<string, unknown>>(text: string, values?: string[]) => {
     if (released) return Promise.reject(svcErr('数据库连接已销毁，操作未执行'));
     return new Promise<R[]>((resolve, reject) => {
       const timer = setTimeout(
@@ -152,12 +142,9 @@ export async function withAdvisoryLock<T>(
     });
   };
   const readSetting = async (name: string) =>
-    (await control<{ value: string }>('select current_setting($1) as value', [name]))[0]?.value ??
-    '0';
-  const setSetting = (name: string, value: string) =>
-    control('select set_config($1, $2, false)', [name, value]);
-  const bounded = <V>(p: Promise<V>) =>
-    holdDeadline === undefined ? p : Promise.race([p, holdDeadline]);
+    (await control<{ value: string }>('select current_setting($1) as value', [name]))[0]?.value ?? '0';
+  const setSetting = (name: string, value: string) => control('select set_config($1, $2, false)', [name, value]);
+  const bounded = <V>(p: Promise<V>) => (holdDeadline === undefined ? p : Promise.race([p, holdDeadline]));
 
   let result: T | undefined;
   let primaryError: unknown;
@@ -186,10 +173,7 @@ export async function withAdvisoryLock<T>(
     result = await bounded(callback);
     if (broken !== undefined) throw svcErr('数据库连接在操作期间断开，操作未完成', broken);
   } catch (err) {
-    primaryError =
-      !callbackStarted && !(err instanceof AppError)
-        ? svcErr('无法取得数据库锁，操作未执行', err)
-        : err;
+    primaryError = !callbackStarted && !(err instanceof AppError) ? svcErr('无法取得数据库锁，操作未执行', err) : err;
   }
 
   if (!released) {
@@ -198,15 +182,12 @@ export async function withAdvisoryLock<T>(
       if (!lockHeld) throw svcErr('无法取得数据库锁，操作未执行');
       await bounded(setSetting('statement_timeout', controlTimeout));
       const unlock = await bounded(
-        control<{ unlocked: boolean }>('select pg_advisory_unlock(hashtext($1)) as unlocked', [
-          key,
-        ]),
+        control<{ unlocked: boolean }>('select pg_advisory_unlock(hashtext($1)) as unlocked', [key]),
       );
       if (unlock[0]?.unlocked !== true) throw svcErr('数据库会话锁未按预期释放');
       await bounded(setSetting('statement_timeout', statementTimeout ?? '0'));
       await bounded(setSetting('lock_timeout', lockTimeout ?? '0'));
-      if (broken !== undefined)
-        throw svcErr('数据库连接在解锁后失效，操作结果按服务失败处理', broken);
+      if (broken !== undefined) throw svcErr('数据库连接在解锁后失效，操作结果按服务失败处理', broken);
     } catch (err) {
       cleanupError = err;
     }
@@ -234,9 +215,7 @@ export async function withAdvisoryLock<T>(
     throw thrown;
   }
   if (cleanupError !== undefined)
-    throw cleanupError instanceof AppError
-      ? cleanupError
-      : svcErr('数据库连接清理失败，操作可能未完成', cleanupError);
+    throw cleanupError instanceof AppError ? cleanupError : svcErr('数据库连接清理失败，操作可能未完成', cleanupError);
   return result as T;
 }
 
@@ -349,9 +328,7 @@ export async function writeAuditInTx(tx: Transaction, event: AuditEvent) {
     .limit(1);
   const chained = { ...row, prevHash: last?.hash ?? null };
   const values = { ...chained, hash: chainHash(chained) };
-  await (event.dedupeKey
-    ? tx.insert(al).values(values).onConflictDoNothing()
-    : tx.insert(al).values(values));
+  await (event.dedupeKey ? tx.insert(al).values(values).onConflictDoNothing() : tx.insert(al).values(values));
 }
 
 export async function writeAudit(
@@ -371,10 +348,7 @@ const auditCols = {
   detailType: sql<string | null>`jsonb_typeof(${al.detail})`,
 };
 
-export async function verifyAuditChain(
-  db: Database,
-  opts: { afterSeq?: number; limit?: number } = {},
-) {
+export async function verifyAuditChain(db: Database, opts: { afterSeq?: number; limit?: number } = {}) {
   const limit = Math.min(Math.max(opts.limit ?? 1000, 1), 5000);
   const afterSeq = opts.afterSeq != null && opts.afterSeq > 0 ? opts.afterSeq : 0;
   let expectedPrev: string | null = null;
@@ -448,12 +422,7 @@ export const listAuditPage = (db: Database, query: AuditQuery = {}) =>
     limit: Math.min(Math.max(query.limit ?? 100, 1), 1001),
     where: auditFilters(query),
     load: ({ where, limit }) =>
-      db
-        .select(auditCols)
-        .from(al)
-        .where(where)
-        .orderBy(desc(al.createdAt), desc(al.id))
-        .limit(limit),
+      db.select(auditCols).from(al).where(where).orderBy(desc(al.createdAt), desc(al.id)).limit(limit),
   });
 
 export async function listAudit(
@@ -461,10 +430,7 @@ export async function listAudit(
   query?: AuditQuery & { beforeId?: never; afterSeq?: never },
 ): Promise<AuditEntry[]>;
 export async function listAudit(db: Database, query: AuditQuery): Promise<AuditEntry[] | null>;
-export async function listAudit(
-  db: Database,
-  query: AuditQuery = {},
-): Promise<AuditEntry[] | null> {
+export async function listAudit(db: Database, query: AuditQuery = {}): Promise<AuditEntry[] | null> {
   if (query.beforeId !== undefined) return (await listAuditPage(db, query))?.items ?? null;
   const filters = auditFilters(query);
   if (query.afterSeq !== undefined && query.afterSeq > 0) {
@@ -481,11 +447,7 @@ export async function listAudit(
     .select(auditCols)
     .from(al)
     .where(and(...filters))
-    .orderBy(
-      ...(query.order === 'asc'
-        ? [asc(al.chainSeq), asc(al.id)]
-        : [desc(al.createdAt), desc(al.id)]),
-    )
+    .orderBy(...(query.order === 'asc' ? [asc(al.chainSeq), asc(al.id)] : [desc(al.createdAt), desc(al.id)]))
     .limit(Math.min(Math.max(query.limit ?? 100, 1), 1001));
 }
 
@@ -520,11 +482,7 @@ export const listNotifications = (
     where: [eq(ntf.businessId, i.businessId), i.unreadOnly ? isNull(ntf.readAt) : undefined],
   });
 
-export async function countNotificationsByKindSince(
-  db: DbHandle,
-  kind: NotificationKind,
-  since: Date,
-) {
+export async function countNotificationsByKindSince(db: DbHandle, kind: NotificationKind, since: Date) {
   const [r] = await db
     .select({ total: sql<number>`count(distinct ${ntf.sourceId})::int` })
     .from(ntf)
@@ -545,23 +503,10 @@ export const markRead = (db: Database, businessId: string, id: string) =>
   );
 
 export const markBySource = (db: DbHandle, kind: NotificationKind, sourceId: string) =>
-  C.updateCount(
-    db,
-    ntf,
-    { readAt: sql`now()` },
-    eq(ntf.kind, kind),
-    eq(ntf.sourceId, sourceId),
-    isNull(ntf.readAt),
-  );
+  C.updateCount(db, ntf, { readAt: sql`now()` }, eq(ntf.kind, kind), eq(ntf.sourceId, sourceId), isNull(ntf.readAt));
 
 export const markAllRead = (db: Database, businessId: string) =>
-  C.updateCount(
-    db,
-    ntf,
-    { readAt: sql`now()` },
-    eq(ntf.businessId, businessId),
-    isNull(ntf.readAt),
-  );
+  C.updateCount(db, ntf, { readAt: sql`now()` }, eq(ntf.businessId, businessId), isNull(ntf.readAt));
 
 export const notifications = {
   createNotification,
@@ -632,12 +577,8 @@ export async function agentStats(db: Database, agentId: string, since: Date) {
         succeeded: sql<number>`count(*) filter (where ${ar.status} = 'succeeded')::int`,
         totalCost: sql<number>`coalesce(sum(${ar.costUsd}), 0)::float`,
         totalTokens: sql<number>`coalesce(sum(coalesce(${ar.inputTokens},0)::bigint + coalesce(${ar.outputTokens},0)::bigint), 0)::float8`,
-        latencyP50: sql<
-          number | null
-        >`percentile_cont(0.5) within group (order by ${ar.latencyMs})`,
-        latencyP99: sql<
-          number | null
-        >`percentile_cont(0.99) within group (order by ${ar.latencyMs})`,
+        latencyP50: sql<number | null>`percentile_cont(0.5) within group (order by ${ar.latencyMs})`,
+        latencyP99: sql<number | null>`percentile_cont(0.99) within group (order by ${ar.latencyMs})`,
         lastRunStartTime: sql<Date | null>`max(${ar.startedAt})`,
       })
       .from(ar)
@@ -752,17 +693,12 @@ const retCols = {
 export const getRetentionSettings = async (db: DbHandle) =>
   C.first(await db.select(retCols).from(ps).where(eq(ps.id, 'singleton')).limit(1));
 
-export async function upsertRetentionSettings(
-  db: Database,
-  patch: RetentionUpdate,
-  updatedBy: string,
-) {
+export async function upsertRetentionSettings(db: Database, patch: RetentionUpdate, updatedBy: string) {
   const cur = await getRetentionSettings(db);
   const vals = {
     retentionRunDays: patch.runDays ?? cur?.runDays ?? RETENTION_DEFAULTS.runDays,
     retentionMessageDays: patch.messageDays ?? cur?.messageDays ?? RETENTION_DEFAULTS.messageDays,
-    retentionAgentVersions:
-      patch.agentVersions ?? cur?.agentVersions ?? RETENTION_DEFAULTS.agentVersions,
+    retentionAgentVersions: patch.agentVersions ?? cur?.agentVersions ?? RETENTION_DEFAULTS.agentVersions,
     updatedBy,
   };
   return C.mustFirst(
@@ -793,24 +729,13 @@ export async function ensureRetentionDefaults(
 
 type ScheduleWrite = Pick<
   ScheduleRow,
-  | 'agentId'
-  | 'name'
-  | 'cron'
-  | 'timezone'
-  | 'missedPolicy'
-  | 'prompt'
-  | 'enabled'
-  | 'createdBy'
-  | 'executeAsBusinessId'
+  'agentId' | 'name' | 'cron' | 'timezone' | 'missedPolicy' | 'prompt' | 'enabled' | 'createdBy' | 'executeAsBusinessId'
 >;
 
 export const createSchedule = (db: DbHandle, input: ScheduleWrite) =>
   C.insertOne(db, asch, { id: newId('schedule'), ...input });
 
-export const listSchedules = (
-  db: Database,
-  i: { access: AccessFilter; cursor?: string; limit: number },
-) =>
+export const listSchedules = (db: Database, i: { access: AccessFilter; cursor?: string; limit: number }) =>
   keysetPage(db, {
     table: asch,
     cursor: i.cursor,
@@ -849,26 +774,11 @@ export const updateSchedule = (
       },
       { updatedAt: C.touchUpdatedAt(asch.updatedAt) },
     ),
-    expectedUpdatedAt !== undefined
-      ? C.notStale(asch.updatedAt, new Date(expectedUpdatedAt))
-      : undefined,
+    expectedUpdatedAt !== undefined ? C.notStale(asch.updatedAt, new Date(expectedUpdatedAt)) : undefined,
   );
 
 export const listSchedulesForSync = (db: Database) =>
-  db
-    .select(
-      C.pickCols(
-        asch,
-        'id',
-        'cron',
-        'enabled',
-        'timezone',
-        'missedPolicy',
-        'lastRunAt',
-        'createdAt',
-      ),
-    )
-    .from(asch);
+  db.select(C.pickCols(asch, 'id', 'cron', 'enabled', 'timezone', 'missedPolicy', 'lastRunAt', 'createdAt')).from(asch);
 
 const schedRunCols = C.pickCols(
   ar,
@@ -933,11 +843,7 @@ function admitScheduleRun(
     const [owner] = await tx
       .select({ agentId: asch.agentId })
       .from(asch)
-      .where(
-        i.mode === 'retry'
-          ? and(eq(asch.id, i.scheduleId), eq(asch.enabled, true))
-          : eq(asch.id, i.scheduleId),
-      )
+      .where(i.mode === 'retry' ? and(eq(asch.id, i.scheduleId), eq(asch.enabled, true)) : eq(asch.id, i.scheduleId))
       .limit(1);
     if (!owner) return 'duplicate' as const;
     const [pre] = await tx
@@ -988,8 +894,7 @@ function admitScheduleRun(
         ? preDef
         : agent.publishedVersion === null
           ? null
-          : ((await getAgentVersion(tx, owner.agentId, agent.publishedVersion))?.definition ??
-            null);
+          : ((await getAgentVersion(tx, owner.agentId, agent.publishedVersion))?.definition ?? null);
     try {
       await assertRunBudget(tx, {
         agentId: schedule.agentId,
@@ -1022,11 +927,7 @@ function admitScheduleRun(
       ...(i.mode === 'retry' ? { retryOfRunId: i.previousRunId } : {}),
     };
     if (i.mode === 'retry') {
-      const inserted = await tx
-        .insert(ar)
-        .values(runVals)
-        .onConflictDoNothing()
-        .returning({ id: ar.id });
+      const inserted = await tx.insert(ar).values(runVals).onConflictDoNothing().returning({ id: ar.id });
       if (inserted.length === 0) {
         await tx.delete(cv).where(eq(cv.id, i.conversationId));
         return 'duplicate' as const;
@@ -1068,8 +969,7 @@ const TERMINAL_SQL = sql.join(
 );
 
 function positive(v: number, name: string) {
-  if (!Number.isInteger(v) || v < 1)
-    fail('INVALID_INPUT', `${name} must be a positive integer, got ${v}`);
+  if (!Number.isInteger(v) || v < 1) fail('INVALID_INPUT', `${name} must be a positive integer, got ${v}`);
   return v;
 }
 
@@ -1089,11 +989,7 @@ export async function pruneAgentVersions(db: Database, keepPerAgent: number) {
   return (res as typeof res & { count: number }).count;
 }
 
-export async function pruneRuns(
-  db: Database,
-  olderThanDays: number,
-  opts: { retainedMessageIds?: string[] } = {},
-) {
+export async function pruneRuns(db: Database, olderThanDays: number, opts: { retainedMessageIds?: string[] } = {}) {
   const days = positive(olderThanDays, 'olderThanDays');
   const retained = sql`${msg.id} = any(${sql.param(db.$client.array(opts.retainedMessageIds ?? [], 'TEXT'))}::text[])`;
   const hasAtt = sql`coalesce(case when jsonb_typeof(${msg.content}->'attachments') = 'array' then jsonb_array_length(${msg.content}->'attachments') else 0 end, 0) > 0`;
@@ -1137,7 +1033,5 @@ export async function pruneOrphanMessages(
 export const pruneChannelMessages = (db: Database, olderThanDays: number) =>
   db
     .delete(chm)
-    .where(
-      sql`${chm.createdAt} < now() - make_interval(days => ${positive(olderThanDays, 'olderThanDays')})`,
-    )
+    .where(sql`${chm.createdAt} < now() - make_interval(days => ${positive(olderThanDays, 'olderThanDays')})`)
     .returning({ id: chm.id, channelId: chm.channelId });

@@ -7,15 +7,10 @@ export function mergeChannelMessages(
 ): ChannelMessage[] {
   const byKey = new Map<string, ChannelMessage>();
   for (const m of [...existing, ...incoming]) byKey.set(m.clientMessageId ?? m.id, m);
-  return [...byKey.values()].sort(
-    (a, b) => a.seq - b.seq || a.createdAt.localeCompare(b.createdAt),
-  );
+  return [...byKey.values()].sort((a, b) => a.seq - b.seq || a.createdAt.localeCompare(b.createdAt));
 }
 
-export function mentionQueryAt(
-  text: string,
-  caret: number,
-): { start: number; query: string } | null {
+export function mentionQueryAt(text: string, caret: number): { start: number; query: string } | null {
   const before = text.slice(0, caret);
   const start = before.lastIndexOf('@');
   if (start < 0 || (start > 0 && !/\s/.test(before[start - 1] ?? ''))) return null;
@@ -23,11 +18,7 @@ export function mentionQueryAt(
   return /\s/.test(query) ? null : { start, query };
 }
 
-export function applyMention(
-  text: string,
-  caret: number,
-  name: string,
-): { text: string; caret: number } {
+export function applyMention(text: string, caret: number, name: string): { text: string; caret: number } {
   const tok = mentionQueryAt(text, caret);
   if (!tok) return { text, caret };
   const ins = `@${name} `;
@@ -37,10 +28,7 @@ export function applyMention(
   };
 }
 
-export function pruneMentions(
-  text: string,
-  selected: readonly { agentId: string; name: string }[],
-): string[] {
+export function pruneMentions(text: string, selected: readonly { agentId: string; name: string }[]): string[] {
   const mentioned = new Set<string>();
   for (let i = 0; i < text.length; i++) {
     if (text[i] !== '@' || (i > 0 && !/\s/.test(text[i - 1] ?? ''))) continue;
@@ -53,8 +41,7 @@ export function pruneMentions(
       }
     }
     if (longest)
-      for (const s of selected)
-        if (s.name.length === longest && rest.startsWith(s.name)) mentioned.add(s.agentId);
+      for (const s of selected) if (s.name.length === longest && rest.startsWith(s.name)) mentioned.add(s.agentId);
   }
   return selected.filter((s) => mentioned.has(s.agentId)).map((s) => s.agentId);
 }

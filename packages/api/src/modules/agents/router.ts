@@ -10,23 +10,13 @@ import {
 } from '@agentport/shared';
 import type { Router } from '@orpc/server';
 import { and, eq } from 'drizzle-orm';
-import {
-  accessFilter,
-  agentAccess,
-  authorize,
-  authorizeObject,
-  requireUser,
-} from '../../http/access.js';
+import { accessFilter, agentAccess, authorize, authorizeObject, requireUser } from '../../http/access.js';
 import type { RequestContext } from '../../http/context.js';
 import { OBJECT_MISSING_MESSAGE, rethrowConflict } from '../../http/errors.js';
 import { requireFound, routerFor } from '../../http/orpc.js';
 import { invalidCursor, requireCursorPage } from '../../http/pagination.js';
 import { isoDates, pickIso } from '../../lib/iso.js';
-import {
-  readMemoryTarget,
-  withMemoryTargetLock,
-  writeMemoryTargetLocked,
-} from '../memory/changes.js';
+import { readMemoryTarget, withMemoryTargetLock, writeMemoryTargetLocked } from '../memory/changes.js';
 import { listMemoryFiles, readMemoryFile } from '../memory/memory-files.js';
 import { authorizeAgent, authorizedAgent } from './access.js';
 import {
@@ -127,11 +117,7 @@ async function authSubAgents(ctx: RequestContext, ids: string[]) {
   }
 }
 
-async function validateDef(
-  ctx: RequestContext,
-  cur: allRepo.agents.AgentRow,
-  def: AgentDefinition,
-) {
+async function validateDef(ctx: RequestContext, cur: allRepo.agents.AgentRow, def: AgentDefinition) {
   const { agent } = def;
   const err =
     (await validateRuntimeEnvironment(ctx.db, agent.runtimeEnvironmentId)) ??
@@ -169,8 +155,7 @@ const os = routerFor(agentsContract);
 export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.router({
   list: os.list.handler(async ({ context: ctx, input: { query } }) => {
     const anchor = query.cursor === undefined ? undefined : decodeCursor(query.cursor, 2);
-    if (query.cursor !== undefined && (!anchor?.[1] || anchor.some((p) => p.includes('\0'))))
-      return invalidCursor();
+    if (query.cursor !== undefined && (!anchor?.[1] || anchor.some((p) => p.includes('\0')))) return invalidCursor();
     const page = requireCursorPage(
       await repo.listAgents(ctx.db, {
         ...query,
@@ -191,12 +176,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
   favorite: os.favorite.handler(async ({ context: ctx, input }) => {
     const cur = await authorizedAgent(ctx, input.params.id, 'agents.use');
     return {
-      favorite: await repo.setAgentFavorite(
-        ctx.db,
-        requireUser(ctx).businessId,
-        cur.id,
-        input.body.favorite,
-      ),
+      favorite: await repo.setAgentFavorite(ctx.db, requireUser(ctx).businessId, cur.id, input.body.favorite),
     };
   }),
   archive: os.archive.handler(async ({ context: ctx, input }) => {
@@ -258,10 +238,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
       runtimeEnvironmentId: src.runtimeEnvironmentId,
     });
     try {
-      const row = requireFound(
-        await repo.duplicateAgent(ctx.db, src.id, input.body, businessId),
-        'agent',
-      );
+      const row = requireFound(await repo.duplicateAgent(ctx.db, src.id, input.body, businessId), 'agent');
       await auditAgent(ctx, 'duplicated', row.id, { sourceId: src.id });
       return row;
     } catch (e) {
@@ -335,16 +312,12 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
     const acc = await agentAccess(ctx, cur.id);
     if (!acc.permissionIds.includes('agents.read')) return notFound('agent');
     const upCfg = CONFIG_FIELDS.some((k) => body[k] !== undefined);
-    const upBind =
-      (body.serverIds ?? body.skillIds ?? body.pluginBindings ?? body.subAgentIds) !== undefined;
+    const upBind = (body.serverIds ?? body.skillIds ?? body.pluginBindings ?? body.subAgentIds) !== undefined;
     if (!upCfg && !upBind && body.enabled === undefined) return invalid('请至少提供一个可修改字段');
     if (upCfg) await authorizeAgent(ctx, cur, 'agents.config.update');
     if (upBind) await authorizeAgent(ctx, cur, 'agents.bindings.manage');
     if (body.enabled !== undefined) await authorizeAgent(ctx, cur, 'agents.enable');
-    if (
-      (body.serverIds ?? body.skillIds ?? body.pluginBindings ?? body.runtimeEnvironmentId) !==
-      undefined
-    ) {
+    if ((body.serverIds ?? body.skillIds ?? body.pluginBindings ?? body.runtimeEnvironmentId) !== undefined) {
       await authorizeBoundResources(ctx, {
         serverIds: body.serverIds,
         skillIds: body.skillIds,
@@ -359,8 +332,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
     if (body.slug !== undefined && body.slug !== cur.slug)
       return invalid('slug 是工作区目录名，创建后不能修改；需要新名称请另建智能体');
     if (body.subAgentIds !== undefined) {
-      if (cur.parentId !== null && body.subAgentIds.length > 0)
-        return invalid(SUB_AGENT_NESTED_ERROR);
+      if (cur.parentId !== null && body.subAgentIds.length > 0) return invalid(SUB_AGENT_NESTED_ERROR);
       const e = await validateSubAgents(ctx.db, cur.id, body.subAgentIds);
       if (e) return invalid(e);
       await authSubAgents(ctx, body.subAgentIds);
@@ -395,10 +367,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
     const def = requireFound(await repo.loadLiveDefinition(ctx.db, cur.id), 'agent');
     await validateDef(ctx, cur, def);
     const full = await canReadCfg(ctx, cur.id);
-    const row = requireFound(
-      await repo.publishCurrent(ctx.db, cur.id, input.body.note ?? null),
-      'agent',
-    );
+    const row = requireFound(await repo.publishCurrent(ctx.db, cur.id, input.body.note ?? null), 'agent');
     await auditAgent(ctx, 'published', row.id, { note: input.body.note ?? null });
     return detailOrSummary(ctx, row, full);
   }),
@@ -410,11 +379,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
     return detailOrSummary(ctx, row, full);
   }),
   trial: os.trial.handler(async ({ context: ctx, input }) => {
-    const cur = await authorizedAgent(ctx, input.params.id, [
-      'agents.config.update',
-      'agents.read',
-      'agents.use',
-    ]);
+    const cur = await authorizedAgent(ctx, input.params.id, ['agents.config.update', 'agents.read', 'agents.use']);
     const def = requireFound(await repo.loadLiveDefinition(ctx.db, cur.id), 'agent');
     await validateDef(ctx, cur, def);
     return startAgentTrial(ctx, cur, def, input.body.prompt);
@@ -433,10 +398,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
         { agentId: cur.id, createdBy: cur.createdBy },
         OBJECT_MISSING_MESSAGE,
       );
-    const ids = [
-      cur.id,
-      ...(await repo.listSubAgents(ctx.db, cur.id)).filter((r) => r.enabled).map((r) => r.id),
-    ];
+    const ids = [cur.id, ...(await repo.listSubAgents(ctx.db, cur.id)).filter((r) => r.enabled).map((r) => r.id)];
     const [sMap, skMap, pBinds] = await Promise.all([
       repo.getBoundServersByAgentIds(ctx.db, ids),
       repo.getBoundSkillsByAgentIds(ctx.db, ids),
@@ -453,10 +415,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
     return files;
   }),
   versions: os.versions.handler(async ({ context: ctx, input }) =>
-    repo.listAgentVersions(
-      ctx.db,
-      (await authorizedAgent(ctx, input.params.id, 'agents.versions.read')).id,
-    ),
+    repo.listAgentVersions(ctx.db, (await authorizedAgent(ctx, input.params.id, 'agents.versions.read')).id),
   ),
   version: os.version.handler(async ({ context: ctx, input }) =>
     getAgentVersionDetail(
@@ -467,10 +426,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
     ),
   ),
   rollback: os.rollback.handler(async ({ context: ctx, input }) => {
-    const cur = await authorizedAgent(ctx, input.params.id, [
-      'agents.versions.restore',
-      'agents.publish',
-    ]);
+    const cur = await authorizedAgent(ctx, input.params.id, ['agents.versions.restore', 'agents.publish']);
     const full = await canReadCfg(ctx, cur.id);
     const target = await repo.getAgentVersion(ctx.db, cur.id, input.body.version);
     if (!target) return fail('NOT_FOUND', VERSION_MISSING);
@@ -543,8 +499,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
     const row = await authorizedAgent(ctx, input.params.id, 'agents.memory.write');
     const target = { kind: 'agent_memory', agentId: row.id, name: input.params.name } as const;
     const ok = await withMemoryTargetLock(ctx.client, target, uid, async () => {
-      if ((await readMemoryTarget(ctx.db, ctx.config.WORKSPACES_DIR, target, uid)).content === null)
-        return false;
+      if ((await readMemoryTarget(ctx.db, ctx.config.WORKSPACES_DIR, target, uid)).content === null) return false;
       await writeMemoryTargetLocked(ctx.db, {
         workspacesDir: ctx.config.WORKSPACES_DIR,
         businessId: uid,
@@ -558,14 +513,9 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
     await auditAgent(ctx, 'memory.delete', row.id, { name: input.params.name });
   }),
   rules: os.rules.handler(async ({ context: ctx, input }) =>
-    (
-      await repo.listRules(
-        ctx.db,
-        (
-          await authorizedAgent(ctx, input.params.id, 'agents.rules.read')
-        ).id,
-      )
-    ).map((r) => isoDates(r)),
+    (await repo.listRules(ctx.db, (await authorizedAgent(ctx, input.params.id, 'agents.rules.read')).id)).map((r) =>
+      isoDates(r),
+    ),
   ),
   writeRule: os.writeRule.handler(async ({ context: ctx, input }) => {
     const uid = requireUser(ctx).businessId;
@@ -582,12 +532,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
       const [rule] = await ctx.db
         .select()
         .from(schema.agentRules)
-        .where(
-          and(
-            eq(schema.agentRules.agentId, agent.id),
-            eq(schema.agentRules.slug, input.params.slug),
-          ),
-        )
+        .where(and(eq(schema.agentRules.agentId, agent.id), eq(schema.agentRules.slug, input.params.slug)))
         .limit(1);
       if (!rule) throw new Error('rule disappeared after write');
       return rule;
@@ -603,12 +548,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
       const [rule] = await ctx.db
         .select({ id: schema.agentRules.id })
         .from(schema.agentRules)
-        .where(
-          and(
-            eq(schema.agentRules.agentId, agent.id),
-            eq(schema.agentRules.slug, input.params.slug),
-          ),
-        )
+        .where(and(eq(schema.agentRules.agentId, agent.id), eq(schema.agentRules.slug, input.params.slug)))
         .limit(1);
       if (!rule) return false;
       await writeMemoryTargetLocked(ctx.db, {
@@ -624,14 +564,9 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
     await auditAgent(ctx, 'rule.deleted', agent.id, { slug: input.params.slug });
   }),
   outputStyles: os.outputStyles.handler(async ({ context: ctx, input }) =>
-    (
-      await repo.listOutputStyles(
-        ctx.db,
-        (
-          await authorizedAgent(ctx, input.params.id, 'agents.styles.read')
-        ).id,
-      )
-    ).map((r) => isoDates(r)),
+    (await repo.listOutputStyles(ctx.db, (await authorizedAgent(ctx, input.params.id, 'agents.styles.read')).id)).map(
+      (r) => isoDates(r),
+    ),
   ),
   writeOutputStyle: os.writeOutputStyle.handler(async ({ context: ctx, input }) => {
     const agent = await authorizedAgent(ctx, input.params.id, 'agents.styles.write');
@@ -695,10 +630,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
   writeHookFile: os.writeHookFile.handler(async ({ context: ctx, input }) => {
     const agent = await authorizedAgent(ctx, input.params.id, 'agents.hooks.write');
     const existing = await repo.listHookFiles(ctx.db, agent.id);
-    if (
-      existing.length >= AGENT_HOOK_FILE_LIMIT &&
-      !existing.some((f) => f.path === input.body.path)
-    )
+    if (existing.length >= AGENT_HOOK_FILE_LIMIT && !existing.some((f) => f.path === input.body.path))
       fail('INVALID_INPUT', `hook 脚本最多 ${AGENT_HOOK_FILE_LIMIT} 个，请先删除不用的脚本`);
     const row = await draftTx(ctx, agent.id, (tx) => repo.upsertHookFile(tx, agent.id, input.body));
     await auditAgent(ctx, 'hook.file.updated', agent.id, { path: row.path });
@@ -744,11 +676,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
     await auditAgent(ctx, 'member.deleted', row.id, input.params.businessId);
   }),
   transfer: os.transfer.handler(async ({ context: ctx, input }) =>
-    transferAgent(
-      ctx,
-      await authorizedAgent(ctx, input.params.id, 'agents.transfer'),
-      input.body.ownerBusinessId,
-    ),
+    transferAgent(ctx, await authorizedAgent(ctx, input.params.id, 'agents.transfer'), input.body.ownerBusinessId),
   ),
   identities: os.identities.handler(async ({ context: ctx, input: { query } }) => {
     await authorizedAgent(ctx, query.agentId, 'agents.members.manage');

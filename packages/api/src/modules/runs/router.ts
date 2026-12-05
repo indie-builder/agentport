@@ -57,8 +57,7 @@ export const runsRouter = os.router({
   submitFeedback: os.submitFeedback.handler(async ({ input: i, context: c }) => {
     const b = i.body;
     const { run } = await authorizeRunFeedback(c, i.params.id, 'runs.feedback');
-    if (run.status === 'queued' || run.status === 'running')
-      fail('CONFLICT', '运行尚未结束，暂不能验收');
+    if (run.status === 'queued' || run.status === 'running') fail('CONFLICT', '运行尚未结束，暂不能验收');
     const [messageId, outputPath] = [b.messageId ?? null, b.outputPath ?? null];
     if (messageId !== null && !(await runs.getRunMessage(c.db, run.id, messageId)))
       fail('INVALID_INPUT', '验收消息不属于该运行');
@@ -71,8 +70,7 @@ export const runsRouter = os.router({
         const o = { slug, conversationId: run.conversationId, runId: run.id, path: outputPath };
         outputSha256 = (await readWorkspaceOutput(c, o)).file.sha256;
       } catch (e) {
-        if (isAppError(e) && (e.code === 'NOT_FOUND' || e.code === 'INVALID_INPUT'))
-          fail('INVALID_INPUT', badMsg);
+        if (isAppError(e) && (e.code === 'NOT_FOUND' || e.code === 'INVALID_INPUT')) fail('INVALID_INPUT', badMsg);
         throw e;
       }
     }

@@ -9,18 +9,7 @@ import {
 import { sql } from 'drizzle-orm';
 import { boolean, check, index, integer, pgTable, text, uniqueIndex } from 'drizzle-orm/pg-core';
 import { agents } from './agents.js';
-import {
-  createdAtCol,
-  enumCol,
-  fk,
-  fkNull,
-  idPk,
-  inCheck,
-  sqlList,
-  timestamps,
-  ts,
-  tsNow,
-} from './helpers.js';
+import { createdAtCol, enumCol, fk, fkNull, idPk, inCheck, sqlList, timestamps, ts, tsNow } from './helpers.js';
 import { apiTools, servers } from './platform.js';
 
 export const apiTokens = pgTable(
@@ -96,10 +85,7 @@ export const webhookDeliveries = pgTable(
     uniqueIndex('webhook_deliveries_event_idx').on(t.endpointId, t.eventType, t.sourceId),
     index('webhook_deliveries_status_next_idx').on(t.status, t.nextAttemptAt),
     inCheck('webhook_deliveries_event_type_check', t.eventType, webhookEventTypeSchema.options),
-    check(
-      'webhook_deliveries_status_check',
-      sql`${t.status} in ('pending', 'delivering', 'succeeded', 'failed')`,
-    ),
+    check('webhook_deliveries_status_check', sql`${t.status} in ('pending', 'delivering', 'succeeded', 'failed')`),
   ],
 );
 
@@ -116,11 +102,7 @@ export const externalRequestKeys = pgTable(
   },
   (t) => [
     uniqueIndex('external_request_keys_key_idx').on(t.sourceKind, t.sourceId, t.idempotencyKey),
-    inCheck(
-      'external_request_keys_source_kind_check',
-      t.sourceKind,
-      integrationSourceKindSchema.options,
-    ),
+    inCheck('external_request_keys_source_kind_check', t.sourceKind, integrationSourceKindSchema.options),
   ],
 );
 
@@ -144,11 +126,7 @@ export const toolApprovalPolicies = pgTable(
   },
   (t) => [
     index('tool_approval_policies_lookup_idx').on(t.enabled, t.serverId, t.agentId),
-    inCheck(
-      'tool_approval_policies_approval_mode_check',
-      t.approvalMode,
-      apiToolApprovalModeSchema.options,
-    ),
+    inCheck('tool_approval_policies_approval_mode_check', t.approvalMode, apiToolApprovalModeSchema.options),
     check(
       'tool_approval_policies_role_check',
       sql`${t.role} is null or ${t.role} ~ '^(platform:[A-Za-z0-9_]+|agent:(owner|maintainer|user)|channel:(owner|admin|member|viewer)|service:(system|mcp))$'`,

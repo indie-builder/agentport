@@ -44,16 +44,9 @@ function IdentitySearchBox({
   const items = identities.data?.items ?? [];
   return (
     <>
-      <SearchInput
-        label={label}
-        placeholder="搜索业务 ID 或姓名…"
-        value={query}
-        onChange={setQuery}
-      />
+      <SearchInput label={label} placeholder="搜索业务 ID 或姓名…" value={query} onChange={setQuery} />
       {identities.isPending && settled.length > 0 && <LoadingState rows={2} />}
-      {identities.isError && (
-        <ErrorState error={identities.error} onRetry={() => void identities.refetch()} />
-      )}
+      {identities.isError && <ErrorState error={identities.error} onRetry={() => void identities.refetch()} />}
       {items.length > 0 && renderItems(items)}
     </>
   );
@@ -93,12 +86,8 @@ export function AgentMembersDialog({
           <div className="flex flex-col gap-2">
             <h3 className="text-sm font-medium">成员</h3>
             {members.isPending && <LoadingState rows={2} />}
-            {members.isError && (
-              <ErrorState error={members.error} onRetry={() => void members.refetch()} />
-            )}
-            {members.data?.members.length === 0 && (
-              <p className="text-sm text-muted-foreground">还没有成员。</p>
-            )}
+            {members.isError && <ErrorState error={members.error} onRetry={() => void members.refetch()} />}
+            {members.data?.members.length === 0 && <p className="text-sm text-muted-foreground">还没有成员。</p>}
             {members.data && members.data.members.length > 0 && (
               <ul aria-label="已有成员列表" className="m-0 list-none p-0">
                 {members.data.members.map((m) => {
@@ -188,10 +177,7 @@ export function AgentMembersDialog({
                     const label = c.name || c.businessId;
                     const isMember = existing.has(c.businessId);
                     return (
-                      <li
-                        key={c.businessId}
-                        className="flex flex-wrap items-center gap-2 border-y py-2 text-sm"
-                      >
+                      <li key={c.businessId} className="flex flex-wrap items-center gap-2 border-y py-2 text-sm">
                         <IdentityMeta item={c} />
                         <Button
                           variant="outline"
@@ -264,22 +250,14 @@ export function TransferAgentDialog({
             agentId={agentId}
             label="搜索新负责人"
             renderItems={(items) => (
-              <RadioGroup
-                aria-label="选择新负责人"
-                value={target}
-                onValueChange={setTarget}
-                gap="none"
-              >
+              <RadioGroup aria-label="选择新负责人" value={target} onValueChange={setTarget} gap="none">
                 {items.map((c) => (
                   <label
                     key={c.businessId}
                     htmlFor={`agent-transfer-target-${c.businessId}`}
                     className="flex cursor-pointer items-center gap-2 border-y py-2 text-sm"
                   >
-                    <RadioGroupItem
-                      id={`agent-transfer-target-${c.businessId}`}
-                      value={c.businessId}
-                    />
+                    <RadioGroupItem id={`agent-transfer-target-${c.businessId}`} value={c.businessId} />
                     <IdentityMeta item={c} />
                   </label>
                 ))}
@@ -287,12 +265,7 @@ export function TransferAgentDialog({
             )}
           />
           <div className="flex items-center justify-end gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              disabled={transfer.isPending}
-              onClick={dialog.close}
-            >
+            <Button type="button" variant="outline" disabled={transfer.isPending} onClick={dialog.close}>
               取消
             </Button>
             <Button

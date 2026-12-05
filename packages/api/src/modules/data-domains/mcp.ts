@@ -1,10 +1,6 @@
 import { decryptSecrets, isAppError } from '@agentport/core';
 import { type Database, repo } from '@agentport/db';
-import type {
-  CallToolResult,
-  McpHttpHandler,
-  StandardSchemaWithJSON,
-} from '@modelcontextprotocol/server';
+import type { CallToolResult, McpHttpHandler, StandardSchemaWithJSON } from '@modelcontextprotocol/server';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import { Effect } from 'effect';
 import type { Logger } from 'pino';
@@ -48,10 +44,9 @@ export function buildDataDomainServer(inp: DataDomainServerInput): McpHttpHandle
     errMsg: string,
     fn: (sig: AbortSignal) => Promise<CallToolResult>,
   ) =>
-    Effect.runPromiseExit(
-      Effect.tryPromise({ try: fn, catch: () => errCode }).pipe(Effect.timeout(30_000)),
-      { signal: inp.signal ? AbortSignal.any([inp.signal, reqSig]) : reqSig },
-    ).then((exit) => (exit._tag === 'Success' ? exit.value : toolError(errCode, errMsg)));
+    Effect.runPromiseExit(Effect.tryPromise({ try: fn, catch: () => errCode }).pipe(Effect.timeout(30_000)), {
+      signal: inp.signal ? AbortSignal.any([inp.signal, reqSig]) : reqSig,
+    }).then((exit) => (exit._tag === 'Success' ? exit.value : toolError(errCode, errMsg)));
 
   const loadOnline = async (sig: AbortSignal) => {
     sig.throwIfAborted();
@@ -60,12 +55,7 @@ export function buildDataDomainServer(inp: DataDomainServerInput): McpHttpHandle
     if (!domain?.onlineVersionId) return null;
     const version = await repo.platform.getDataDomainVersion(db, domain.onlineVersionId);
     sig.throwIfAborted();
-    if (
-      !version ||
-      version.dataDomainId !== domId ||
-      version.status !== 'ready' ||
-      !version.mdlManifest?.trim()
-    )
+    if (!version || version.dataDomainId !== domId || version.status !== 'ready' || !version.mdlManifest?.trim())
       return null;
     return { domain, version, mdlManifest: version.mdlManifest };
   };
@@ -114,17 +104,12 @@ export function buildDataDomainServer(inp: DataDomainServerInput): McpHttpHandle
     if (ok)
       await repo.governance
         .notifyDataDomainQueryQuota(db, domId)
-        .catch(() =>
-          log.warn({ dataDomainId: domId, runId }, 'data domain query quota notification failed'),
-        );
+        .catch(() => log.warn({ dataDomainId: domId, runId }, 'data domain query quota notification failed'));
   };
 
   return createMcpHandler(() => {
     const server = new McpServer({ name: `data-domain-${domId}`, version: '1.0.0' });
-    const auditedInput: StandardSchemaWithJSON<
-      z.input<typeof runSqlSchema>,
-      z.output<typeof runSqlSchema>
-    > = {
+    const auditedInput: StandardSchemaWithJSON<z.input<typeof runSqlSchema>, z.output<typeof runSqlSchema>> = {
       '~standard': {
         version: 1,
         vendor: 'zod',
@@ -158,8 +143,7 @@ export function buildDataDomainServer(inp: DataDomainServerInput): McpHttpHandle
         try {
           await repo.governance.assertDataDomainQueryQuota(db, domId);
         } catch (err) {
-          if (isAppError(err) && err.code === 'BUDGET_EXCEEDED')
-            return toolError('BUDGET_EXCEEDED', err.message);
+          if (isAppError(err) && err.code === 'BUDGET_EXCEEDED') return toolError('BUDGET_EXCEEDED', err.message);
           throw err;
         }
         const started = Date.now();
@@ -183,8 +167,7 @@ export function buildDataDomainServer(inp: DataDomainServerInput): McpHttpHandle
           });
           if (latest?.status !== 'approved') {
             let res: CallToolResult;
-            if (latest?.status === 'pending')
-              res = pending(latest.id, '查询待审批，请审批通过后重试相同 SQL');
+            if (latest?.status === 'pending') res = pending(latest.id, '查询待审批，请审批通过后重试相同 SQL');
             else if (latest?.status === 'rejected')
               res = toolError(
                 'QUERY_REJECTED',
@@ -240,10 +223,7 @@ export function buildDataDomainServer(inp: DataDomainServerInput): McpHttpHandle
               ? ((await repo.platform.resolveDataDomainSessionProperties(db, domId, actor)) ?? {})
               : {};
             sig.throwIfAborted();
-            const connection = await decryptSecrets(
-              online.domain.connectionEncrypted,
-              inp.secretKey,
-            );
+            const connection = await decryptSecrets(online.domain.connectionEncrypted, inp.secretKey);
             const response = await fetch(`${inp.wrenRuntimeUrl.replace(/\/+$/, '')}/query`, {
               method: 'POST',
               headers: { 'content-type': 'application/json' },
@@ -260,8 +240,7 @@ export function buildDataDomainServer(inp: DataDomainServerInput): McpHttpHandle
             if (!response.ok) return toolError('QUERY_FAILED', '数据查询服务请求失败');
             const res = queryResSchema.parse(await response.json());
             sig.throwIfAborted();
-            if (!res.ok)
-              return toolError('QUERY_FAILED', '查询失败，请检查 SQL 或联系数据域管理员');
+            if (!res.ok) return toolError('QUERY_FAILED', '查询失败，请检查 SQL 或联系数据域管理员');
             const { columns, rows, truncated } = res;
             if (
               res.rowCount !== rows.length ||
@@ -311,17 +290,12 @@ export function buildDataDomainServer(inp: DataDomainServerInput): McpHttpHandle
         annotations: { readOnlyHint: true, destructiveHint: false },
       },
       (_args, ctx) =>
-        runTimed(
-          ctx.mcpReq.signal,
-          'MDL_UNAVAILABLE',
-          '数据模型读取失败、超时或已取消，请稍后重试',
-          async (sig) => {
-            const online = await loadOnline(sig);
-            return online
-              ? { content: [{ type: 'text', text: online.mdlManifest }] }
-              : toolError('no_online_version', '数据域没有可用的线上版本');
-          },
-        ),
+        runTimed(ctx.mcpReq.signal, 'MDL_UNAVAILABLE', '数据模型读取失败、超时或已取消，请稍后重试', async (sig) => {
+          const online = await loadOnline(sig);
+          return online
+            ? { content: [{ type: 'text', text: online.mdlManifest }] }
+            : toolError('no_online_version', '数据域没有可用的线上版本');
+        }),
     );
     return server;
   });

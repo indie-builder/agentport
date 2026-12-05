@@ -2,23 +2,14 @@ import type { Agent, AgentDefinition } from '@agentport/shared';
 import { ChevronRight, History, Play, RotateCcw } from 'lucide-react';
 import { useState } from 'react';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '../../components/motion-collapsible.js';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../components/motion-collapsible.js';
 import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { Button } from '../../components/ui/button.js';
 import type { AgentVersionSummary } from '../../lib/api.js';
 import { cn } from '../../lib/cn.js';
 import { formatDateTime } from '../../lib/format.js';
-import {
-  useAgentVersion,
-  useAgentVersions,
-  useRollbackAgent,
-  useStartEvalRun,
-} from '../../lib/queries.js';
+import { useAgentVersion, useAgentVersions, useRollbackAgent, useStartEvalRun } from '../../lib/queries.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
 
 const DIFF_FIELDS: ReadonlyArray<readonly [keyof Agent, string]> = [
@@ -59,17 +50,14 @@ const displayVal = (v: unknown): string =>
         : String(v);
 
 const diffAgent = (cur: Agent, snap: Agent) =>
-  DIFF_FIELDS.filter(([k]) => JSON.stringify(cur[k]) !== JSON.stringify(snap[k])).map(
-    ([k, label]) => ({
-      label,
-      from: displayVal(cur[k]),
-      to: displayVal(snap[k]),
-    }),
-  );
+  DIFF_FIELDS.filter(([k]) => JSON.stringify(cur[k]) !== JSON.stringify(snap[k])).map(([k, label]) => ({
+    label,
+    from: displayVal(cur[k]),
+    to: displayVal(snap[k]),
+  }));
 
 function definitionRows(def: AgentDefinition): Array<[string, string]> {
-  const names = (xs: ReadonlyArray<{ name: string }>) =>
-    xs.length === 0 ? '空' : xs.map((x) => x.name).join('、');
+  const names = (xs: ReadonlyArray<{ name: string }>) => (xs.length === 0 ? '空' : xs.map((x) => x.name).join('、'));
   const { hooks, memoryPolicy: mp, resources: r } = def;
   const bindings = [
     r.servers.length > 0 && `Servers：${names(r.servers)}`,
@@ -80,10 +68,7 @@ function definitionRows(def: AgentDefinition): Array<[string, string]> {
   ].filter(Boolean);
   return [
     ['规则', `${def.rules.length} 条`],
-    [
-      '输出风格',
-      `${def.outputStyles.length} 个${def.outputStyles.some((s) => s.isSelected) ? '（已选中）' : ''}`,
-    ],
+    ['输出风格', `${def.outputStyles.length} 个${def.outputStyles.some((s) => s.isSelected) ? '（已选中）' : ''}`],
     ['工作流', `${def.workflows.length} 个`],
     ['Hooks', `${hooks.enabled ? '已启用' : '未启用'} · ${hooks.files.length} 个文件`],
     [
@@ -154,9 +139,7 @@ export function VersionHistory({
         </div>
       )}
       {versions.isPending && <LoadingState rows={4} />}
-      {versions.isError && (
-        <ErrorState error={versions.error} onRetry={() => void versions.refetch()} />
-      )}
+      {versions.isError && <ErrorState error={versions.error} onRetry={() => void versions.refetch()} />}
       {versions.data?.length === 0 && (
         <EmptyState
           variant="idle"
@@ -211,9 +194,7 @@ export function VersionHistory({
           }
         }}
       >
-        {detail.isError && (
-          <ErrorState error={detail.error} onRetry={() => void detail.refetch()} />
-        )}
+        {detail.isError && <ErrorState error={detail.error} onRetry={() => void detail.refetch()} />}
       </ConfirmDialog>
     </div>
   );
@@ -244,12 +225,8 @@ function VersionRow({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
-              <span className="font-mono text-sm font-medium tabular-nums text-fg">
-                v{item.version}
-              </span>
-              {item.version === current.publishedVersion && (
-                <StatusBadge tone="success">线上</StatusBadge>
-              )}
+              <span className="font-mono text-sm font-medium tabular-nums text-fg">v{item.version}</span>
+              {item.version === current.publishedVersion && <StatusBadge tone="success">线上</StatusBadge>}
               {item.note && (
                 <span className="truncate rounded-tag bg-chip px-1.5 py-0.5 text-2xs text-muted-foreground">
                   {item.note}
@@ -264,10 +241,7 @@ function VersionRow({
             <CollapsibleTrigger
               render={
                 <Button variant="ghost" size="sm">
-                  <ChevronRight
-                    className={cn('transition-transform', open && 'rotate-90')}
-                    aria-hidden="true"
-                  />
+                  <ChevronRight className={cn('transition-transform', open && 'rotate-90')} aria-hidden="true" />
                   {open ? '收起差异' : '查看差异'}
                 </Button>
               }
@@ -282,19 +256,12 @@ function VersionRow({
         <CollapsibleContent animated>
           <div className="mt-2">
             {detail.isPending && <LoadingState rows={2} />}
-            {detail.isError && (
-              <ErrorState error={detail.error} onRetry={() => void detail.refetch()} />
-            )}
-            {diff?.length === 0 && (
-              <p className="text-2xs text-muted-foreground">与当前配置一致。</p>
-            )}
+            {detail.isError && <ErrorState error={detail.error} onRetry={() => void detail.refetch()} />}
+            {diff?.length === 0 && <p className="text-2xs text-muted-foreground">与当前配置一致。</p>}
             {diff && diff.length > 0 && (
               <ul className="divide-y divide-line border-y">
                 {diff.map((e) => (
-                  <li
-                    key={e.label}
-                    className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-2 py-1.5 text-2xs"
-                  >
+                  <li key={e.label} className="grid grid-cols-[6.5rem_minmax(0,1fr)] gap-2 py-1.5 text-2xs">
                     <span className="text-muted-foreground">{e.label}</span>
                     <span className="whitespace-pre-wrap break-all text-fg">
                       <span className="text-muted-foreground">{e.from}</span>

@@ -98,11 +98,7 @@ const COLS: DataColumn<AuditEntry>[] = [
     id: 'status',
     header: '状态',
     width: '88px',
-    cell: (r) => (
-      <StatusBadge tone={fmt.auditStatusVariant[r.status]}>
-        {fmt.auditStatusLabel[r.status]}
-      </StatusBadge>
-    ),
+    cell: (r) => <StatusBadge tone={fmt.auditStatusVariant[r.status]}>{fmt.auditStatusLabel[r.status]}</StatusBadge>,
   },
   {
     id: 'durationMs',
@@ -159,11 +155,7 @@ export function AuditPage() {
     ['actor', '操作者', actor.trim() || false],
     ['actorKind', '主体类型', actorKind !== 'all' && KINDS[actorKind]],
     ['status', '状态', status !== 'all' && fmt.auditStatusLabel[status]],
-    [
-      'range',
-      '时间范围',
-      range !== 'all' && (fmt.timeRangeOptions.find((o) => o.value === range)?.label ?? range),
-    ],
+    ['range', '时间范围', range !== 'all' && (fmt.timeRangeOptions.find((o) => o.value === range)?.label ?? range)],
   ];
   const chips: EmptyFilterChip[] = chipSpecs.flatMap(([key, label, value]) =>
     value ? [{ key, label, value, onRemove: () => patch({ [key]: undefined }) }] : [],
@@ -212,10 +204,7 @@ export function AuditPage() {
               ...(afterSeq === undefined ? {} : { afterSeq }),
             });
             n += r.checked;
-            if (!r.ok)
-              throw new Error(
-                `审计链校验失败：seq ${r.brokenSeq ?? '未知'} 处断链（已校验 ${n} 条）`,
-              );
+            if (!r.ok) throw new Error(`审计链校验失败：seq ${r.brokenSeq ?? '未知'} 处断链（已校验 ${n} 条）`);
             if (r.complete || r.nextAfterSeq === null) return n;
             afterSeq = r.nextAfterSeq;
           }
@@ -262,8 +251,7 @@ export function AuditPage() {
       value: actorKind,
       options: KIND_OPTS,
       label: '按主体类型过滤',
-      set: (v: string) =>
-        patch({ actorKind: v === 'all' ? undefined : (v as AuditEntry['actorKind']) }, false),
+      set: (v: string) => patch({ actorKind: v === 'all' ? undefined : (v as AuditEntry['actorKind']) }, false),
     },
     {
       value: status,
@@ -275,8 +263,7 @@ export function AuditPage() {
       value: range,
       options: fmt.timeRangeOptions,
       label: '按时间范围过滤',
-      set: (v: string) =>
-        patch({ range: v === 'all' ? undefined : (v as '7' | '30' | '90') }, false),
+      set: (v: string) => patch({ range: v === 'all' ? undefined : (v as '7' | '30' | '90') }, false),
     },
   ];
 
@@ -316,9 +303,7 @@ export function AuditPage() {
       }
       rows={rows}
       rowKey={(r) => r.id}
-      rowLabel={(r) =>
-        `${r.action}${r.target ? ` ${r.target}` : ''} · ${fmt.formatDateTime(r.createdAt)}`
-      }
+      rowLabel={(r) => `${r.action}${r.target ? ` ${r.target}` : ''} · ${fmt.formatDateTime(r.createdAt)}`}
       columns={COLS}
       tableLabel="审计事件"
       storageKey="pace.audit.columns"
@@ -353,20 +338,14 @@ export function AuditPage() {
       }
       filterChips={chips}
       onClearFilters={clear}
-      status={
-        audit.isPending || pending ? 'pending' : audit.isError && !audit.data ? 'error' : 'success'
-      }
+      status={audit.isPending || pending ? 'pending' : audit.isError && !audit.data ? 'error' : 'success'}
       error={audit.error}
       onRetry={() => void audit.refetch()}
       countLabel="条记录"
       countPartial={audit.hasNextPage}
       beforeContent={
         audit.isRefetchError ? (
-          <ErrorState
-            error={audit.error}
-            onRetry={() => void audit.refetch()}
-            title="刷新失败，保留已加载的审计记录"
-          />
+          <ErrorState error={audit.error} onRetry={() => void audit.refetch()} title="刷新失败，保留已加载的审计记录" />
         ) : undefined
       }
       empty={{
@@ -398,9 +377,7 @@ export function AuditPage() {
         triggerRef: inspector.triggerRef,
         title: (r) => r.action,
         eyebrow: (r) => (
-          <StatusBadge tone={fmt.auditStatusVariant[r.status]}>
-            {fmt.auditStatusLabel[r.status]}
-          </StatusBadge>
+          <StatusBadge tone={fmt.auditStatusVariant[r.status]}>{fmt.auditStatusLabel[r.status]}</StatusBadge>
         ),
         description: (r) => fmt.formatDateTime(r.createdAt),
         sections: (r) => {

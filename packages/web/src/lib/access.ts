@@ -13,14 +13,11 @@ export const SCOPE_LABELS = Object.fromEntries(ACCESS_SCOPES.map((s) => [s.id, s
   string
 >;
 export const SCOPE_ORDER: readonly AccessScope[] = ACCESS_SCOPES.map((s) => s.id);
-export const authenticated = (me: AuthMe | undefined): AuthenticatedMe | null =>
-  me?.authenticated ? me : null;
+export const authenticated = (me: AuthMe | undefined): AuthenticatedMe | null => (me?.authenticated ? me : null);
 export const can = (me: AuthMe | undefined, id: PermissionId): boolean =>
   authenticated(me)?.grants.some((g) => g.permissionId === id) ?? false;
-export const canAny = (me: AuthMe | undefined, ids: readonly PermissionId[]): boolean =>
-  ids.some((id) => can(me, id));
-export const hasAnyGrant = (grantIds: readonly PermissionId[], id: PermissionId): boolean =>
-  grantIds.includes(id);
+export const canAny = (me: AuthMe | undefined, ids: readonly PermissionId[]): boolean => ids.some((id) => can(me, id));
+export const hasAnyGrant = (grantIds: readonly PermissionId[], id: PermissionId): boolean => grantIds.includes(id);
 
 export type MenuItem = {
   to: string;
@@ -37,12 +34,7 @@ type NavRouteMeta = MenuItem & {
   accountProfile?: boolean;
 };
 
-const p = (
-  to: string,
-  label: string,
-  icon: typeof I.Cable,
-  ...permissionIds: PermissionId[]
-): MenuItem => ({
+const p = (to: string, label: string, icon: typeof I.Cable, ...permissionIds: PermissionId[]): MenuItem => ({
   to,
   label,
   icon,
@@ -62,12 +54,7 @@ const pages = {
   operations: p('/operations', '概况', I.LayoutDashboard, 'operations.read'),
   runs: p('/runs', '运行', I.Activity, 'runs.read'),
   dataDomains: p('/data-domains', '数据域', I.Database, 'data_domains.read'),
-  runtimeEnvironments: p(
-    '/runtime-environments',
-    '运行环境',
-    I.Container,
-    'runtime_environments.read',
-  ),
+  runtimeEnvironments: p('/runtime-environments', '运行环境', I.Container, 'runtime_environments.read'),
   audit: p('/audit', '审计', I.ScrollText, 'audit.read'),
   accounts: p('/accounts', '账户', I.KeyRound, 'accounts.read'),
   roles: p('/roles', '角色', I.Users, 'roles.read'),
@@ -86,12 +73,7 @@ const pages = {
   usage: p('/personal/usage', '使用记录', I.Activity, 'overview.read', 'runs.read'),
 };
 
-export const WORK_MENU: readonly MenuItem[] = [
-  pages.agents,
-  pages.chat,
-  pages.channels,
-  pages.schedules,
-];
+export const WORK_MENU: readonly MenuItem[] = [pages.agents, pages.chat, pages.channels, pages.schedules];
 export const PERSONAL_NAV_GROUPS: readonly { label: string; items: readonly MenuItem[] }[] = [
   { label: '与专家协作', items: [pages.memory, pages.reviews] },
   { label: '工作记录', items: [pages.work, pages.shares, pages.usage] },
@@ -127,13 +109,7 @@ export const PLATFORM_MENU: readonly MenuItem[] = [
   pages.integrations,
 ];
 
-const HOME_ORDER = [
-  ...WORK_MENU,
-  ...RESOURCE_MENU,
-  pages.eval,
-  ...OPERATIONS_MENU,
-  ...PLATFORM_MENU,
-];
+const HOME_ORDER = [...WORK_MENU, ...RESOURCE_MENU, pages.eval, ...OPERATIONS_MENU, ...PLATFORM_MENU];
 export const homePath = (me: AuthMe | undefined): string | null =>
   HOME_ORDER.find((item) => canAny(me, item.permissionIds))?.to ?? null;
 
@@ -222,16 +198,11 @@ export const groupLeafIds = (g: PermissionTreeGroup): PermissionId[] => [
   ...g.children.flatMap(groupLeafIds),
 ];
 
-export function filterPermissionTree(
-  groups: readonly PermissionTreeGroup[],
-  query: string,
-): PermissionTreeGroup[] {
+export function filterPermissionTree(groups: readonly PermissionTreeGroup[], query: string): PermissionTreeGroup[] {
   const q = query.trim().toLowerCase();
   if (!q) return [...groups];
   const walk = (g: PermissionTreeGroup): PermissionTreeGroup | null => {
-    const leaves = g.leaves.filter(
-      (l) => l.id.toLowerCase().includes(q) || l.label.toLowerCase().includes(q),
-    );
+    const leaves = g.leaves.filter((l) => l.id.toLowerCase().includes(q) || l.label.toLowerCase().includes(q));
     const children = g.children.map(walk).filter((c): c is PermissionTreeGroup => c !== null);
     return leaves.length || children.length ? { ...g, leaves, children } : null;
   };

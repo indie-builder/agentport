@@ -94,16 +94,11 @@ export function ServersPage() {
   const [importCtrl] = useState(createFileInputController);
   const [rowMenu] = useState(() => createMenuController<S.Server>());
   const focusBack = () =>
-    triggerRef.current?.isConnected
-      ? triggerRef.current
-      : (createBtnRef.current ?? moreRef.current);
+    triggerRef.current?.isConnected ? triggerRef.current : (createBtnRef.current ?? moreRef.current);
 
   const all = servers.data ?? [];
   const fullyLoaded = servers.data !== undefined && !servers.hasNextPage;
-  const catalogNames = useMemo(
-    () => new Map((catalog.data ?? []).map((i) => [i.slug, i.name])),
-    [catalog.data],
-  );
+  const catalogNames = useMemo(() => new Map((catalog.data ?? []).map((i) => [i.slug, i.name])), [catalog.data]);
   const displayName = (s: S.Server) => catalogNames.get(s.name) ?? s.name;
 
   const filtered = useMemo(() => {
@@ -120,10 +115,7 @@ export function ServersPage() {
       )
       .sort((a, b) =>
         sort === 'name'
-          ? (catalogNames.get(a.name) ?? a.name).localeCompare(
-              catalogNames.get(b.name) ?? b.name,
-              'zh-CN',
-            )
+          ? (catalogNames.get(a.name) ?? a.name).localeCompare(catalogNames.get(b.name) ?? b.name, 'zh-CN')
           : Date.parse(b.createdAt) - Date.parse(a.createdAt),
       );
   }, [all, catalogNames, kind, query, sort]);
@@ -155,11 +147,7 @@ export function ServersPage() {
         onSuccess: (result) => {
           setTested((p) => new Map(p).set(s.id, { at: new Date().toISOString(), result }));
           if (!result.ok)
-            toastError(
-              new Error(
-                `没有连上 ${s.name}：${result.error ?? '服务没有返回原因，请检查地址与网络后重试'}`,
-              ),
-            );
+            toastError(new Error(`没有连上 ${s.name}：${result.error ?? '服务没有返回原因，请检查地址与网络后重试'}`));
         },
         onError: (e) => {
           setTested((p) =>
@@ -181,8 +169,7 @@ export function ServersPage() {
   };
 
   const importFile = async (file: File) => {
-    if (file.size > 1_048_576)
-      return toastError(new Error('导入文件不能超过 1 MB，请精简后重试。'));
+    if (file.size > 1_048_576) return toastError(new Error('导入文件不能超过 1 MB，请精简后重试。'));
     try {
       const res = await importMcp.mutateAsync(await file.text());
       toastSuccess(`已导入 ${res.servers.length} 个连接器`);
@@ -193,16 +180,12 @@ export function ServersPage() {
   };
 
   const renderStatus = (s: S.Server, alignEnd = false) => {
-    if (s.kind === 'data_domain')
-      return <span className="text-sm text-muted-foreground">平台托管</span>;
+    if (s.kind === 'data_domain') return <span className="text-sm text-muted-foreground">平台托管</span>;
     const last = tested.get(s.id) ?? null;
     if (test.isPending && test.variables?.id === s.id) {
       return (
         <span
-          className={cn(
-            'inline-flex items-center gap-1.5 text-sm text-muted-foreground',
-            alignEnd && 'justify-end',
-          )}
+          className={cn('inline-flex items-center gap-1.5 text-sm text-muted-foreground', alignEnd && 'justify-end')}
         >
           <I.LoaderCircle className="size-3.5 shrink-0 animate-spin" /> 测试中…
         </span>
@@ -216,18 +199,10 @@ export function ServersPage() {
     const Icon = ok ? I.CircleCheck : I.CircleAlert;
     return (
       <div className={cn('flex min-w-0 flex-col gap-0.5', alignEnd && 'items-end')}>
-        <span
-          className={cn(
-            'inline-flex items-center gap-1.5 text-sm',
-            ok ? 'text-success' : 'text-danger',
-          )}
-        >
+        <span className={cn('inline-flex items-center gap-1.5 text-sm', ok ? 'text-success' : 'text-danger')}>
           <Icon className="size-3.5 shrink-0" /> {ok ? '试连成功' : '未能连接'}
         </span>
-        <span
-          className="font-mono text-xs tabular-nums text-muted-foreground"
-          title={formatDateTime(at)}
-        >
+        <span className="font-mono text-xs tabular-nums text-muted-foreground" title={formatDateTime(at)}>
           {formatRelative(at)}
         </span>
         {env && (
@@ -252,11 +227,7 @@ export function ServersPage() {
         <PopoverTrigger
           onClick={(e) => e.stopPropagation()}
           render={
-            <Button
-              variant="ghost"
-              size="none"
-              aria-label={`查看使用该连接器的 ${names.length} 个专家`}
-            >
+            <Button variant="ghost" size="none" aria-label={`查看使用该连接器的 ${names.length} 个专家`}>
               <span className="px-1.5 font-normal tabular-nums">{names.length}</span>
             </Button>
           }
@@ -301,10 +272,7 @@ export function ServersPage() {
     return (
       <div className="flex min-w-0 flex-col gap-0.5">
         {s.kind === 'data_domain' ? (
-          <span
-            className={cn('font-medium text-fg', cardMode ? 'truncate' : 'text-base break-words')}
-            title={label}
-          >
+          <span className={cn('font-medium text-fg', cardMode ? 'truncate' : 'text-base break-words')} title={label}>
             {label}
           </span>
         ) : (
@@ -312,30 +280,21 @@ export function ServersPage() {
             variant="ghost"
             size="none"
             aria-label={`查看连接器 ${label}`}
-            className={cn(
-              'w-full min-w-0 justify-start text-left',
-              !cardMode && 'whitespace-normal',
-            )}
+            className={cn('w-full min-w-0 justify-start text-left', !cardMode && 'whitespace-normal')}
             onClick={(e) => {
               e.stopPropagation();
               triggerRef.current = e.currentTarget;
               setModal({ k: 'form', server: s });
             }}
           >
-            <span
-              className={cardMode ? 'block min-w-0 truncate' : 'break-words text-base'}
-              title={label}
-            >
+            <span className={cardMode ? 'block min-w-0 truncate' : 'break-words text-base'} title={label}>
               {label}
             </span>
           </Button>
         )}
         {label !== s.name && (
           <code
-            className={cn(
-              'font-mono text-xs text-muted-foreground',
-              cardMode ? 'truncate' : 'break-all',
-            )}
+            className={cn('font-mono text-xs text-muted-foreground', cardMode ? 'truncate' : 'break-all')}
             title={s.name}
           >
             {s.name}
@@ -474,12 +433,7 @@ export function ServersPage() {
   const extra = (
     <>
       <DM.DropdownMenu controller={rowMenu}>
-        <DM.DropdownMenuContent
-          align="end"
-          sideOffset={4}
-          className="w-40"
-          onClick={(e) => e.stopPropagation()}
-        >
+        <DM.DropdownMenuContent align="end" sideOffset={4} className="w-40" onClick={(e) => e.stopPropagation()}>
           {(state) => {
             const s = state.payload as S.Server | undefined;
             if (!s) return null;
@@ -488,10 +442,7 @@ export function ServersPage() {
               <>
                 <DM.DropdownMenuGroup>
                   {canTest && (
-                    <DM.DropdownMenuItem
-                      disabled={test.isPending}
-                      onSelect={() => startTest(s, triggerRef.current)}
-                    >
+                    <DM.DropdownMenuItem disabled={test.isPending} onSelect={() => startTest(s, triggerRef.current)}>
                       <I.Plug /> {testing ? '测试中…' : '测试连接'}
                     </DM.DropdownMenuItem>
                   )}
@@ -513,10 +464,7 @@ export function ServersPage() {
                   <>
                     <DM.DropdownMenuSeparator />
                     <DM.DropdownMenuGroup>
-                      <DM.DropdownMenuItem
-                        variant="destructive"
-                        onSelect={() => setModal({ k: 'del', server: s })}
-                      >
+                      <DM.DropdownMenuItem variant="destructive" onSelect={() => setModal({ k: 'del', server: s })}>
                         <I.Trash2 /> 删除
                       </DM.DropdownMenuItem>
                     </DM.DropdownMenuGroup>
@@ -588,18 +536,10 @@ export function ServersPage() {
         />
       )}
       {modal?.k === 'conn' && (
-        <ConnectionDialog
-          server={modal.server}
-          getReturnFocus={focusBack}
-          onClose={() => setModal(null)}
-        />
+        <ConnectionDialog server={modal.server} getReturnFocus={focusBack} onClose={() => setModal(null)} />
       )}
       {modal?.k === 'del' && (
-        <DeleteServerDialog
-          server={modal.server}
-          getReturnFocus={focusBack}
-          onClose={() => setModal(null)}
-        />
+        <DeleteServerDialog server={modal.server} getReturnFocus={focusBack} onClose={() => setModal(null)} />
       )}
     </>
   );
@@ -612,9 +552,7 @@ export function ServersPage() {
       sort={sort}
       onSortChange={(next) => setFilter({ sort: next === 'newest' ? undefined : next })}
       view={view}
-      onViewChange={
-        filtered.length > 0 ? (v) => setFilter({ view: v === 'cards' ? undefined : v }) : undefined
-      }
+      onViewChange={filtered.length > 0 ? (v) => setFilter({ view: v === 'cards' ? undefined : v }) : undefined}
       menuFilters={
         <FilterSelect
           value={kind}
@@ -641,9 +579,7 @@ export function ServersPage() {
       onRetry={() => void servers.refetch()}
       count={fullyLoaded ? filtered.length : undefined}
       beforeContent={
-        agents.isError ? (
-          <ST.ErrorState error={agents.error} onRetry={() => void agents.refetch()} />
-        ) : undefined
+        agents.isError ? <ST.ErrorState error={agents.error} onRetry={() => void agents.refetch()} /> : undefined
       }
       headerActions={headerActions}
       empty={{
@@ -673,11 +609,7 @@ export function ServersPage() {
               scale: 'section',
               title: '没有匹配的连接器',
               action: (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setFilter({ q: undefined, kind: undefined })}
-                >
+                <Button variant="outline" size="sm" onClick={() => setFilter({ q: undefined, kind: undefined })}>
                   清除全部筛选
                 </Button>
               ),

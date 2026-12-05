@@ -1,10 +1,6 @@
 import { test } from '@e2e-dev/web';
 import type { AgentSummary } from '../../packages/shared/src/agent.js';
-import type {
-  ChannelDetail,
-  ChannelListItem,
-  ChannelMessage,
-} from '../../packages/shared/src/channels.js';
+import type { ChannelDetail, ChannelListItem, ChannelMessage } from '../../packages/shared/src/channels.js';
 import {
   api,
   apiAllPages,
@@ -22,10 +18,7 @@ const CHANNEL_DESC = `DEV-DATA ${DATASET_ID} · 采购与售后协作 v1；由 t
 const AGENT_SLUGS = [`${DATASET_ID}-main`, `${DATASET_ID}-supplier-analyst`];
 const MESSAGES: readonly [string, string][] = [
   ['welcome', `DEV-DATA ${DATASET_ID} · 采购与售后协作频道已建立，本周交付与售后进展在这里同步。`],
-  [
-    'purchase',
-    `DEV-DATA ${DATASET_ID} · 采购单 QH-PO-2026-001 已完成验收，交期与抽检比例按合同执行。`,
-  ],
+  ['purchase', `DEV-DATA ${DATASET_ID} · 采购单 QH-PO-2026-001 已完成验收，交期与抽检比例按合同执行。`],
   ['aftersales', `DEV-DATA ${DATASET_ID} · 售后反馈已归档，等待供应商确认换货方案。`],
 ];
 
@@ -113,9 +106,7 @@ test('channels dataset build: fixed channel, dataset members, expert bindings, i
       browser,
       `/api/accounts?q=${enc(DATASET_ID)}&limit=100&offset=0`,
     )
-  ).items.filter(
-    (a) => a.status === 'active' && a.businessId.startsWith(DATASET_ID) && a.businessId !== actorId,
-  );
+  ).items.filter((a) => a.status === 'active' && a.businessId.startsWith(DATASET_ID) && a.businessId !== actorId);
   if (!accounts.length) throw new Error(`缺少 ${DATASET_ID} 可复用账户，先运行 assets 分片`);
   for (const a of accounts.slice(0, 2)) {
     if (!detail.members.some((m) => m.businessId === a.businessId)) {
@@ -127,15 +118,12 @@ test('channels dataset build: fixed channel, dataset members, expert bindings, i
   }
 
   const summaries = await apiAllPages<AgentSummary>(browser, '/api/agents');
-  const agents = AGENT_SLUGS.flatMap((slug) =>
-    summaries.filter((a) => a.enabled && a.slug === slug),
-  ).slice(0, 2);
+  const agents = AGENT_SLUGS.flatMap((slug) => summaries.filter((a) => a.enabled && a.slug === slug)).slice(0, 2);
   if (!agents.length) throw new Error(`缺少 ${DATASET_ID} 可绑定专家，先运行 business 分片`);
   for (const a of agents) {
     const b = detail.agentBindings.find((x) => x.agentId === a.id);
     if (b) {
-      if (b.status !== 'active' || b.autoWakeOnAll)
-        throw new Error(`专家 ${a.name} 的频道绑定已偏离数据集定义`);
+      if (b.status !== 'active' || b.autoWakeOnAll) throw new Error(`专家 ${a.name} 的频道绑定已偏离数据集定义`);
     } else {
       await api(browser, `/api/channels/${channelId}/agents`, {
         method: 'POST',
@@ -179,10 +167,7 @@ test('channels dataset verify: read-only checks for channel, members, bindings, 
   session: 'admin',
   timeout: 3 * 60_000,
 }, async ({ app, browser }) => {
-  test.skip(
-    process.env.E2E_DEV_DATA_VERIFY !== '1',
-    '专用数据验收：设置 E2E_DEV_DATA_VERIFY=1 才运行',
-  );
+  test.skip(process.env.E2E_DEV_DATA_VERIFY !== '1', '专用数据验收：设置 E2E_DEV_DATA_VERIFY=1 才运行');
   const m = must(
     await readManifest<ChannelsManifest | null>('channels', null),
     `缺少 ${datasetPath('channels')}；先运行构建`,
@@ -195,15 +180,9 @@ test('channels dataset verify: read-only checks for channel, members, bindings, 
   };
 
   chk(m.datasetId === DATASET_ID, `manifest datasetId 不是 ${DATASET_ID}`);
-  chk(
-    m.origin && app.baseUrl && new URL(app.baseUrl).origin === m.origin,
-    `manifest origin 不一致：${m.origin}`,
-  );
+  chk(m.origin && app.baseUrl && new URL(app.baseUrl).origin === m.origin, `manifest origin 不一致：${m.origin}`);
   await app.open('/channels');
-  const me = await api<{ authenticated: boolean; user?: { businessId: string } }>(
-    browser,
-    '/api/auth/me',
-  );
+  const me = await api<{ authenticated: boolean; user?: { businessId: string } }>(browser, '/api/auth/me');
   chk(me.authenticated && me.user?.businessId === actorId, '管理员会话主体与 manifest 不一致');
 
   const list = await apiAllPages<ChannelListItem>(browser, '/api/channels');
@@ -231,10 +210,7 @@ test('channels dataset verify: read-only checks for channel, members, bindings, 
 
   const msgs: ChannelMessage[] = [];
   for (let after = 0; ; ) {
-    const page = await api<ChannelMessage[]>(
-      browser,
-      `/api/channels/${ch.id}/messages?after=${after}&limit=200`,
-    );
+    const page = await api<ChannelMessage[]>(browser, `/api/channels/${ch.id}/messages?after=${after}&limit=200`);
     msgs.push(...page);
     const lastSeq = page.at(-1)?.seq;
     if (page.length < 200 || lastSeq === undefined) break;
@@ -249,28 +225,18 @@ test('channels dataset verify: read-only checks for channel, members, bindings, 
     const cid = `${DATASET_ID}:channels:${key}`;
     const act = msgs.find((x) => x.clientMessageId === cid);
     const rec = m.messages.find((x) => x.clientMessageId === cid);
-    chk(
-      act?.kind === 'human' && act.body === body && act.authorBusinessId === actorId,
-      `固定消息 ${key} 缺失或不一致`,
-    );
+    chk(act?.kind === 'human' && act.body === body && act.authorBusinessId === actorId, `固定消息 ${key} 缺失或不一致`);
     chk(rec && act?.id === rec.id && act.seq === rec.seq, `manifest 消息 ${key} 与时间线不一致`);
   }
   const last = msgs.at(-1);
   chk(last !== undefined, '频道没有消息');
   if (item && last) {
     chk(
-      item.lastMessage?.id === last.id &&
-        item.lastMessage.seq === last.seq &&
-        item.lastMessage.kind === last.kind,
+      item.lastMessage?.id === last.id && item.lastMessage.seq === last.seq && item.lastMessage.kind === last.kind,
       '列表末条消息与时间线不一致',
     );
-    const expectedUnread = msgs.filter(
-      (x) => x.seq > item.lastReadSeq && x.authorBusinessId !== actorId,
-    ).length;
-    chk(
-      item.unreadCount === expectedUnread,
-      `未读数 ${item.unreadCount} 与计算值 ${expectedUnread} 不一致`,
-    );
+    const expectedUnread = msgs.filter((x) => x.seq > item.lastReadSeq && x.authorBusinessId !== actorId).length;
+    chk(item.unreadCount === expectedUnread, `未读数 ${item.unreadCount} 与计算值 ${expectedUnread} 不一致`);
     chk(
       item.memberCount === detail.members.length && item.agentCount === detail.agentBindings.length,
       '列表计数与详情不一致',
@@ -284,6 +250,5 @@ test('channels dataset verify: read-only checks for channel, members, bindings, 
     ),
     '没有其他成员存在未读消息',
   );
-  if (problems.length)
-    throw new Error(`频道数据验收失败：\n- ${[...new Set(problems)].join('\n- ')}`);
+  if (problems.length) throw new Error(`频道数据验收失败：\n- ${[...new Set(problems)].join('\n- ')}`);
 });

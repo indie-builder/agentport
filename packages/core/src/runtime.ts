@@ -1,10 +1,5 @@
 import { join } from 'node:path';
-import {
-  type PublicRunQuestion,
-  type RunErrorKind,
-  type RunStep,
-  STREAM_TTL_SECONDS,
-} from '@agentport/shared';
+import { type PublicRunQuestion, type RunErrorKind, type RunStep, STREAM_TTL_SECONDS } from '@agentport/shared';
 import * as Bun from 'bun';
 import { Effect } from 'effect';
 import { isRecord } from './record.js';
@@ -12,8 +7,7 @@ import { isRecord } from './record.js';
 export const sha256Hex = (data: Uint8Array | string): string =>
   new Bun.CryptoHasher('sha256').update(data).digest('hex');
 
-export const hashMcpToken = (token: string): string =>
-  new Bun.CryptoHasher('sha256').update(token).digest('base64url');
+export const hashMcpToken = (token: string): string => new Bun.CryptoHasher('sha256').update(token).digest('base64url');
 
 export function canonicalJson(value: unknown): string {
   const norm = (v: unknown): unknown =>
@@ -36,9 +30,7 @@ export function segmentForSearch(text: string): string {
   return words.join(' ');
 }
 
-export function installProcessGuards(logger: {
-  error: (obj: unknown, msg?: string) => void;
-}): void {
+export function installProcessGuards(logger: { error: (obj: unknown, msg?: string) => void }): void {
   let exiting = false;
   const fatal = (kind: string, err: unknown): void => {
     logger.error({ err, kind }, 'fatal process error, exiting');
@@ -71,10 +63,8 @@ export const envProviderDestination = (baseUrl?: string) => ({
 });
 export const providerRouteDestination = (provider: { id: string; baseUrl: string }): string =>
   `provider:${provider.id}:${sha256Hex(provider.baseUrl).slice(0, 16)}`;
-export const providerRouteMatches = (
-  destination: string,
-  provider: { id: string; baseUrl: string },
-): boolean => destination === providerRouteDestination(provider);
+export const providerRouteMatches = (destination: string, provider: { id: string; baseUrl: string }): boolean =>
+  destination === providerRouteDestination(provider);
 
 export class DbError {
   readonly _tag = 'DbError';
@@ -185,13 +175,7 @@ const SECRETS_TAG_LEN = 16;
 const SECRETS_INFO = new TextEncoder().encode('agentport:secrets:v1');
 
 async function deriveSecretsKey(keyB64url: string): Promise<CryptoKey> {
-  const base = await crypto.subtle.importKey(
-    'raw',
-    new TextEncoder().encode(keyB64url),
-    'HKDF',
-    false,
-    ['deriveKey'],
-  );
+  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(keyB64url), 'HKDF', false, ['deriveKey']);
   return crypto.subtle.deriveKey(
     { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: SECRETS_INFO },
     base,
@@ -201,10 +185,7 @@ async function deriveSecretsKey(keyB64url: string): Promise<CryptoKey> {
   );
 }
 
-export async function encryptSecrets(
-  obj: Record<string, string>,
-  keyB64url: string,
-): Promise<string> {
+export async function encryptSecrets(obj: Record<string, string>, keyB64url: string): Promise<string> {
   const key = await deriveSecretsKey(keyB64url);
   const iv = crypto.getRandomValues(new Uint8Array(SECRETS_IV_LEN));
   const encrypted = new Uint8Array(
@@ -222,10 +203,7 @@ export async function encryptSecrets(
   return Buffer.from(out).toString('base64url');
 }
 
-export async function decryptSecrets(
-  payload: string,
-  keyB64url: string,
-): Promise<Record<string, string>> {
+export async function decryptSecrets(payload: string, keyB64url: string): Promise<Record<string, string>> {
   const buf = Buffer.from(payload, 'base64url');
   if (buf.length <= SECRETS_IV_LEN + SECRETS_TAG_LEN) throw new Error('secrets payload too short');
   const key = await deriveSecretsKey(keyB64url);
@@ -252,16 +230,10 @@ export const sdkSessionsRoot = (workspacesDir: string, slug: string): string =>
   join(workspacesDir, slug, 'sdk-sessions');
 export const sessionSandboxesRoot = (workspacesDir: string, slug: string): string =>
   join(workspacesDir, slug, 'session-sandboxes');
-export const sdkSessionDir = (
-  workspacesDir: string,
-  slug: string,
-  conversationId: string,
-): string => join(sdkSessionsRoot(workspacesDir, slug), conversationId);
-export const sessionSandboxDir = (
-  workspacesDir: string,
-  slug: string,
-  conversationId: string,
-): string => join(sessionSandboxesRoot(workspacesDir, slug), conversationId);
+export const sdkSessionDir = (workspacesDir: string, slug: string, conversationId: string): string =>
+  join(sdkSessionsRoot(workspacesDir, slug), conversationId);
+export const sessionSandboxDir = (workspacesDir: string, slug: string, conversationId: string): string =>
+  join(sessionSandboxesRoot(workspacesDir, slug), conversationId);
 
 export function messageText(content: unknown): string | null {
   if (Array.isArray(content)) {
@@ -295,12 +267,7 @@ export function mergeToolSteps(steps: RunStep[]): RunStep[] {
   return merged;
 }
 
-export function toStep(message: {
-  id?: string;
-  role: string;
-  content: unknown;
-  createdAt: Date;
-}): RunStep | null {
+export function toStep(message: { id?: string; role: string; content: unknown; createdAt: Date }): RunStep | null {
   const content = isRecord(message.content) ? message.content : null;
   const at = message.createdAt.toISOString();
   const text = messageText(message.content);
@@ -309,13 +276,8 @@ export function toStep(message: {
   if (message.role === 'assistant' && content?.type === 'text' && text !== null) {
     return { kind: 'assistant', at, text, ...messageId };
   }
-  if (
-    message.role === 'tool' &&
-    (content?.type === 'tool_use' || content?.type === 'tool_result')
-  ) {
-    const question = isRecord(content.question)
-      ? (content.question as PublicRunQuestion)
-      : undefined;
+  if (message.role === 'tool' && (content?.type === 'tool_use' || content?.type === 'tool_result')) {
+    const question = isRecord(content.question) ? (content.question as PublicRunQuestion) : undefined;
     const isUse = content.type === 'tool_use';
     return {
       kind: 'tool',

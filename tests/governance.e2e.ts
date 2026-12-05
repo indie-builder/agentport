@@ -22,8 +22,7 @@ type Alerts = {
   updatedAt: string;
 };
 
-const login = (b: Browser, a: { username: string; password: string }) =>
-  apiOk(b, 'POST', '/api/auth/login', a, 200);
+const login = (b: Browser, a: { username: string; password: string }) => apiOk(b, 'POST', '/api/auth/login', a, 200);
 
 async function createAccount(b: Browser, tag: string, roleIds: string[]): Promise<Account> {
   const t = uid();
@@ -45,10 +44,7 @@ const bestEffort = async (label: string, fn: () => Promise<unknown>) => {
   }
 };
 
-test('governance 对象授权、预算拦截与离职交接', { session: 'admin', timeout: 300_000 }, async ({
-  app,
-  browser,
-}) => {
+test('governance 对象授权、预算拦截与离职交接', { session: 'admin', timeout: 300_000 }, async ({ app, browser }) => {
   await app.open('/');
   const suffix = uid();
   const accounts: Account[] = [];
@@ -112,16 +108,12 @@ test('governance 对象授权、预算拦截与离职交接', { session: 'admin'
     );
     skillId = skill.id;
     expect(
-      (await apiOk<{ id: string }[]>(browser, 'GET', '/api/skills', undefined, 200)).some(
-        (r) => r.id === skill.id,
-      ),
+      (await apiOk<{ id: string }[]>(browser, 'GET', '/api/skills', undefined, 200)).some((r) => r.id === skill.id),
     ).toBe(true);
 
     await login(browser, bob);
     expect(
-      (await apiOk<{ id: string }[]>(browser, 'GET', '/api/skills', undefined, 200)).some(
-        (r) => r.id === skill.id,
-      ),
+      (await apiOk<{ id: string }[]>(browser, 'GET', '/api/skills', undefined, 200)).some((r) => r.id === skill.id),
     ).toBe(false);
     await apiOk(browser, 'GET', `/api/skills/${skill.id}`, undefined, 404);
 
@@ -173,15 +165,7 @@ test('governance 对象授权、预算拦截与离职交接', { session: 'admin'
     budgetIds.push(aliceBudget.id);
     await login(browser, alice);
     expect(
-      (
-        await apiOk<{ code?: string }>(
-          browser,
-          'POST',
-          '/api/chat',
-          { message: '治理 E2E 用户预算拦截' },
-          409,
-        )
-      )?.code,
+      (await apiOk<{ code?: string }>(browser, 'POST', '/api/chat', { message: '治理 E2E 用户预算拦截' }, 409))?.code,
     ).toBe('BUDGET_EXCEEDED');
 
     await login(browser, ADMIN);
@@ -217,15 +201,7 @@ test('governance 对象授权、预算拦截与离职交接', { session: 'admin'
     budgetIds.push(deptBudget.id);
     await login(browser, bob);
     expect(
-      (
-        await apiOk<{ code?: string }>(
-          browser,
-          'POST',
-          '/api/chat',
-          { message: '治理 E2E 部门预算拦截' },
-          409,
-        )
-      )?.code,
+      (await apiOk<{ code?: string }>(browser, 'POST', '/api/chat', { message: '治理 E2E 部门预算拦截' }, 409))?.code,
     ).toBe('BUDGET_EXCEEDED');
 
     await login(browser, ADMIN);
@@ -271,17 +247,13 @@ test('governance 对象授权、预算拦截与离职交接', { session: 'admin'
   } finally {
     await bestEffort('管理员登录', () => login(browser, ADMIN));
     for (const id of budgetIds)
-      await bestEffort(`删预算 ${id}`, () =>
-        apiOk(browser, 'DELETE', `/api/governance/budgets/${id}`, undefined, 204),
-      );
+      await bestEffort(`删预算 ${id}`, () => apiOk(browser, 'DELETE', `/api/governance/budgets/${id}`, undefined, 204));
     if (deptId)
       await bestEffort(`删部门 ${deptId}`, () =>
         apiOk(browser, 'DELETE', `/api/governance/departments/${deptId}`, undefined, 204),
       );
     if (skillId)
-      await bestEffort(`删技能 ${skillId}`, () =>
-        apiOk(browser, 'DELETE', `/api/skills/${skillId}`, undefined, 204),
-      );
+      await bestEffort(`删技能 ${skillId}`, () => apiOk(browser, 'DELETE', `/api/skills/${skillId}`, undefined, 204));
     for (const a of accounts)
       await bestEffort(`删账户 ${a.businessId}`, () =>
         apiOk(browser, 'DELETE', `/api/accounts/${a.businessId}`, undefined, 200),
@@ -297,9 +269,7 @@ test('governance 对象授权、预算拦截与离职交接', { session: 'admin'
           '/api/roles',
           {
             expectedRevision: cur.revision,
-            roles: cur.roles
-              .filter((r) => r.id !== target.id)
-              .map(({ id, name, grants }) => ({ id, name, grants })),
+            roles: cur.roles.filter((r) => r.id !== target.id).map(({ id, name, grants }) => ({ id, name, grants })),
           },
           200,
         );
@@ -334,10 +304,9 @@ test('governance 告警回读、成本汇总与页面冒烟', { session: 'admin'
     { ...reread, runFailures: { ...reread.runFailures, threshold: before.runFailures.threshold } },
     200,
   );
-  expect(
-    (await apiOk<Alerts>(browser, 'GET', '/api/governance/alerts', undefined, 200)).runFailures
-      .threshold,
-  ).toBe(before.runFailures.threshold);
+  expect((await apiOk<Alerts>(browser, 'GET', '/api/governance/alerts', undefined, 200)).runFailures.threshold).toBe(
+    before.runFailures.threshold,
+  );
 
   for (const groupBy of ['user', 'department', 'model'] as const) {
     const s = await apiOk<{ groupBy: string; groups: unknown[] }>(

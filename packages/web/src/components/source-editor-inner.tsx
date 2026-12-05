@@ -9,8 +9,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { SourceEditorProps } from './source-editor-props.js';
 
 type InnerProps = Omit<SourceEditorProps, 'className'>;
-const langExt = (l: InnerProps['language']): Extension =>
-  l === 'json' ? json() : l === 'markdown' ? markdown() : [];
+const langExt = (l: InnerProps['language']): Extension => (l === 'json' ? json() : l === 'markdown' ? markdown() : []);
 
 const editorTheme = EditorView.theme({
   '&': { color: 'var(--color-fg)', backgroundColor: 'transparent' },

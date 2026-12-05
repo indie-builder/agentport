@@ -61,8 +61,7 @@ export function logEvent<K extends keyof LogEventMap>(
   level: 'info' | 'warn' | 'error' = 'info',
   extraFields?: Record<string, unknown>,
 ): void {
-  const merged: Record<string, unknown> =
-    extraFields === undefined ? fields : { ...extraFields, ...fields };
+  const merged: Record<string, unknown> = extraFields === undefined ? fields : { ...extraFields, ...fields };
   log[level](merged, event as string);
 }
 
@@ -82,5 +81,4 @@ export function runScopedLogger(base: Logger, fields: RunLogFields): Logger {
   });
 }
 
-export const requestScopedLogger = (base: Logger, requestId: string): Logger =>
-  base.child({ requestId });
+export const requestScopedLogger = (base: Logger, requestId: string): Logger => base.child({ requestId });

@@ -16,39 +16,24 @@ export type ElementPartProps<Tag extends keyof JSX.IntrinsicElements, State> = O
   children?: PartProps<Tag, State>['children'] | undefined;
 };
 
-export const mergeClassName = <S,>(
-  base: string,
-  className: string | ((state: S) => string | undefined) | undefined,
-) =>
+export const mergeClassName = <S,>(base: string, className: string | ((state: S) => string | undefined) | undefined) =>
   typeof className === 'function' ? (state: S) => cn(base, className(state)) : cn(base, className);
 
-export function defined<T extends Record<string, unknown>>(
-  obj: T,
-): { [K in keyof T]?: Exclude<T[K], undefined> } {
+export function defined<T extends Record<string, unknown>>(obj: T): { [K in keyof T]?: Exclude<T[K], undefined> } {
   const out: Record<string, unknown> = {};
   for (const k in obj) if (obj[k] !== undefined) out[k] = obj[k];
   return out as { [K in keyof T]?: Exclude<T[K], undefined> };
 }
 
-export function styled<C extends ElementType>(
-  Comp: C,
-  base: string,
-  defaults?: Record<string, unknown>,
-) {
+export function styled<C extends ElementType>(Comp: C, base: string, defaults?: Record<string, unknown>) {
   type Props = ComponentProps<C>;
-  return ({
-    className,
-    ...props
-  }: Props extends { className?: unknown } ? OptClass<Props> : Props) => {
+  return ({ className, ...props }: Props extends { className?: unknown } ? OptClass<Props> : Props) => {
     const Tag = Comp as ElementType;
     return (
       <Tag
         {...defaults}
         {...props}
-        className={mergeClassName(
-          base,
-          className as string | ((s: never) => string | undefined) | undefined,
-        )}
+        className={mergeClassName(base, className as string | ((s: never) => string | undefined) | undefined)}
       />
     );
   };
@@ -57,10 +42,7 @@ export function styled<C extends ElementType>(
 type VDef = Record<string, string> | string | readonly [string, string];
 type VMap = Record<string, VDef>;
 type VProps<V extends VMap> = {
-  [K in keyof V]?:
-    | (V[K] extends string | readonly [string, string] ? boolean : keyof V[K])
-    | null
-    | undefined;
+  [K in keyof V]?: (V[K] extends string | readonly [string, string] ? boolean : keyof V[K]) | null | undefined;
 };
 
 export function vstyled<C extends ElementType, V extends VMap>(
@@ -81,8 +63,7 @@ export function vstyled<C extends ElementType, V extends VMap>(
     const rest: Record<string, unknown> = { ...opts?.props };
     const extra = [base];
     const dataAttrs: Record<string, unknown> = {};
-    for (const k in raw)
-      if (k !== 'className' && !(k in variants)) rest[k] = raw[k as keyof typeof raw];
+    for (const k in raw) if (k !== 'className' && !(k in variants)) rest[k] = raw[k as keyof typeof raw];
     for (const k in variants) {
       const def = variants[k];
       const rawVal = (raw as Record<string, unknown>)[k];
@@ -108,22 +89,14 @@ export function vstyled<C extends ElementType, V extends VMap>(
         {...rest}
         className={mergeClassName(
           cn(...extra),
-          (raw as { className?: unknown }).className as
-            | string
-            | ((s: never) => string | undefined)
-            | undefined,
+          (raw as { className?: unknown }).className as string | ((s: never) => string | undefined) | undefined,
         )}
       />
     );
   };
 }
 
-export function iconPart<C extends ElementType>(
-  Comp: C,
-  base: string,
-  icon: ReactNode,
-  label: string,
-) {
+export function iconPart<C extends ElementType>(Comp: C, base: string, icon: ReactNode, label: string) {
   type Props = ComponentProps<C>;
   return ({
     className,
@@ -135,10 +108,7 @@ export function iconPart<C extends ElementType>(
     return (
       <Tag
         aria-label={ariaLabel}
-        className={mergeClassName(
-          base,
-          className as string | ((s: never) => string | undefined) | undefined,
-        )}
+        className={mergeClassName(base, className as string | ((s: never) => string | undefined) | undefined)}
         {...props}
       >
         {children ?? icon}
@@ -153,12 +123,7 @@ export function renderPart<Tag extends keyof JSX.IntrinsicElements, Slot extends
   base: string,
 ) {
   return ({ className, render, ...props }: ElementPartProps<Tag, { slot: Slot }>) =>
-    renderElement(
-      tag,
-      { 'data-slot': slot, ...props, className: mergeClassName(base, className) },
-      render,
-      { slot },
-    );
+    renderElement(tag, { 'data-slot': slot, ...props, className: mergeClassName(base, className) }, render, { slot });
 }
 
 export const SEGMENT_INPUT_CLS =

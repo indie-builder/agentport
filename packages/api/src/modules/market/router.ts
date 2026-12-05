@@ -18,8 +18,7 @@ export const marketRouter = os.router({
       input: {
         query: { view, q },
       },
-    }) =>
-      q === undefined ? fetchLeaderboard(view ?? 'all-time') : q.length < 2 ? [] : searchMarket(q),
+    }) => (q === undefined ? fetchLeaderboard(view ?? 'all-time') : q.length < 2 ? [] : searchMarket(q)),
   ),
   install: os.install.handler(async ({ context: c, input: { body } }) => {
     const ownerBusinessId = requireUser(c).businessId;

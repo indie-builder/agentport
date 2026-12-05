@@ -32,18 +32,8 @@ export function BreadcrumbPage({ className, ...props }: React.ComponentProps<'sp
   );
 }
 
-export const BreadcrumbSeparator = ({
-  children,
-  className,
-  ...props
-}: React.ComponentProps<'li'>) => (
-  <li
-    data-slot="breadcrumb-separator"
-    role="presentation"
-    aria-hidden="true"
-    className={cn(className)}
-    {...props}
-  >
+export const BreadcrumbSeparator = ({ children, className, ...props }: React.ComponentProps<'li'>) => (
+  <li data-slot="breadcrumb-separator" role="presentation" aria-hidden="true" className={cn(className)} {...props}>
     {children ?? <ChevronRightIcon />}
   </li>
 );

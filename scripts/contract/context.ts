@@ -24,14 +24,10 @@ export type ModuleImport = {
 };
 export type RuleModule = { rules: readonly string[]; run: (ctx: ContractContext) => void };
 
-export const matchesPackage = (spec: string, pkg: string): boolean =>
-  spec === pkg || spec.startsWith(`${pkg}/`);
+export const matchesPackage = (spec: string, pkg: string): boolean => spec === pkg || spec.startsWith(`${pkg}/`);
 const lineAt = (src: string, index: number): number => src.slice(0, index).split('\n').length;
 const stripCssComments = (src: string): string =>
-  src.replace(
-    /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\/\*[\s\S]*?\*\//g,
-    (m, q) => q ?? m.replace(/[^\n]/g, ' '),
-  );
+  src.replace(/("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')|\/\*[\s\S]*?\*\//g, (m, q) => q ?? m.replace(/[^\n]/g, ' '));
 
 function walkDir(dir: string, ext: RegExp): string[] {
   if (!existsSync(dir)) return [];
@@ -47,10 +43,7 @@ function walkDir(dir: string, ext: RegExp): string[] {
 const envSourceOfModule = (spec: string): 'process' | 'Bun' | null =>
   spec === 'node:process' || spec === 'process' ? 'process' : spec === 'bun' ? 'Bun' : null;
 
-function resolveEnvRootSource(
-  path: NodePath<AstNode | null>,
-  seen = new Set<Binding>(),
-): 'process' | 'Bun' | null {
+function resolveEnvRootSource(path: NodePath<AstNode | null>, seen = new Set<Binding>()): 'process' | 'Bun' | null {
   const u = unwrapNodePath(path);
   if (!u.node) return null;
   if (u.isIdentifier()) {
@@ -84,21 +77,14 @@ function resolveEnvRootSource(
     const target = isMember(u.node, 'process') ? 'process' : isMember(u.node, 'Bun') ? 'Bun' : null;
     if (!target) return null;
     const obj = unwrapNodePath(u.get('object'));
-    return obj.isIdentifier() &&
-      obj.node.name === 'globalThis' &&
-      !obj.scope.getBinding('globalThis')
-      ? target
-      : null;
+    return obj.isIdentifier() && obj.node.name === 'globalThis' && !obj.scope.getBinding('globalThis') ? target : null;
   }
   if (u.isAwaitExpression()) return resolveEnvRootSource(u.get('argument'), seen);
   if (u.isImportExpression()) {
     const spec = stringLiteral(u.node.source);
     return spec ? envSourceOfModule(spec) : null;
   }
-  if (
-    (u.isCallExpression() || u.isOptionalCallExpression()) &&
-    isUnboundGlobalOrMember(u.get('callee'), 'require')
-  ) {
+  if ((u.isCallExpression() || u.isOptionalCallExpression()) && isUnboundGlobalOrMember(u.get('callee'), 'require')) {
     const spec = stringLiteral(u.node.arguments[0]);
     return spec ? envSourceOfModule(spec) : null;
   }
@@ -114,8 +100,7 @@ export function createContractContext(root: string, activeRules: ReadonlySet<str
   const fileImports = new Map<string, ModuleImport[]>();
 
   const hasRule = (rule: string): boolean => !activeRules || activeRules.has(rule);
-  const hasAnyRule = (rules: readonly string[]): boolean =>
-    !activeRules || rules.some((r) => activeRules.has(r));
+  const hasAnyRule = (rules: readonly string[]): boolean => !activeRules || rules.some((r) => activeRules.has(r));
   const report = (rule: string, message: string): void => {
     if (!activeRules || activeRules.has(rule)) problems.push(`[${rule}] ${message}`);
   };
@@ -196,8 +181,7 @@ export function createContractContext(root: string, activeRules: ReadonlySet<str
       isTypeOnly: boolean,
       isDynamic = false,
     ) => {
-      if (specifier !== undefined)
-        imports.push({ specifier, line: loc?.start.line ?? 0, isTypeOnly, isDynamic });
+      if (specifier !== undefined) imports.push({ specifier, line: loc?.start.line ?? 0, isTypeOnly, isDynamic });
     };
     const needRequireScope = /\brequire\b/.test(readStripped(file));
     const ast = needRequireScope ? readModule(file).ast : parseFile(file);
@@ -207,8 +191,7 @@ export function createContractContext(root: string, activeRules: ReadonlySet<str
       t: string,
     ) =>
       kind === 'type' ||
-      (specs.length > 0 &&
-        specs.every((s) => s.type === t && (s.importKind ?? s.exportKind) === 'type'));
+      (specs.length > 0 && specs.every((s) => s.type === t && (s.importKind ?? s.exportKind) === 'type'));
     traverse(ast, {
       noScope: !needRequireScope,
       ImportDeclaration({ node: { importKind, specifiers, source, loc } }) {
@@ -261,10 +244,7 @@ export function createContractContext(root: string, activeRules: ReadonlySet<str
       const displayPath = rel(file);
       if (excludeRelPath && displayPath === excludeRelPath) continue;
       const stripped = readStripped(file);
-      if (
-        !/\benv\b/.test(stripped) ||
-        !/\b(?:process|Bun)\b|['"`](?:node:)?(?:process|bun)['"`]/.test(stripped)
-      )
+      if (!/\benv\b/.test(stripped) || !/\b(?:process|Bun)\b|['"`](?:node:)?(?:process|bun)['"`]/.test(stripped))
         continue;
       readModule(file).program.traverse({
         'MemberExpression|OptionalMemberExpression'(path) {
@@ -281,8 +261,7 @@ export function createContractContext(root: string, activeRules: ReadonlySet<str
           for (const p of pattern.properties) {
             if (
               p.type === 'ObjectProperty' &&
-              ((!p.computed && p.key.type === 'Identifier' && p.key.name === 'env') ||
-                stringLiteral(p.key) === 'env')
+              ((!p.computed && p.key.type === 'Identifier' && p.key.name === 'env') || stringLiteral(p.key) === 'env')
             ) {
               onViolation(displayPath, p.loc?.start.line ?? 0, src);
             }
@@ -310,11 +289,7 @@ export function createContractContext(root: string, activeRules: ReadonlySet<str
           const src = source && exportKind !== 'type' ? envSourceOfModule(source.value) : null;
           if (!src) return;
           for (const s of specifiers) {
-            if (
-              s.type === 'ExportSpecifier' &&
-              s.exportKind !== 'type' &&
-              nameOf(s.local) === 'env'
-            ) {
+            if (s.type === 'ExportSpecifier' && s.exportKind !== 'type' && nameOf(s.local) === 'env') {
               onViolation(displayPath, s.loc?.start.line ?? 0, src);
             }
           }
@@ -342,9 +317,7 @@ export function createContractContext(root: string, activeRules: ReadonlySet<str
     if (spec.startsWith('@/') && rel(file).startsWith('packages/web/src/')) {
       return resolveSourceTarget(join(root, 'packages/web/src', spec.slice(2)));
     }
-    return spec.startsWith('./') || spec.startsWith('../')
-      ? resolveSourceTarget(join(dirname(file), spec))
-      : undefined;
+    return spec.startsWith('./') || spec.startsWith('../') ? resolveSourceTarget(join(dirname(file), spec)) : undefined;
   };
 
   const packagesDir = join(root, 'packages');

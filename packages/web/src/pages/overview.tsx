@@ -38,17 +38,14 @@ type NumKey = 'runCount' | 'totalCost' | 'errorRate' | 'latencyP50' | 'latencyP9
 const HEALTH_KEYS = new Set(['health-live', 'health-ready', 'health-metrics']);
 const NAME_CLS = 'flex min-w-0 flex-wrap items-center gap-2 font-medium text-fg';
 const LINK_CLS = 'text-muted-foreground underline-offset-2 hover:text-fg hover:underline';
-const RunTrendChart = lazy(() =>
-  import('./overview-trend-chart.js').then((m) => ({ default: m.RunTrendChart })),
-);
+const RunTrendChart = lazy(() => import('./overview-trend-chart.js').then((m) => ({ default: m.RunTrendChart })));
 const TREND_COLS: readonly [string, (p: OverviewTimeseriesPoint) => ReactNode][] = [
   ['运行', (p) => p.runs],
   ['失败', (p) => p.failed],
   ['成本', (p) => F.formatCost(p.costUsd)],
   ['Tokens', (p) => F.formatTokens(p.tokens)],
 ];
-const CSV_HDR =
-  '专家,标识,运行数,错误率,成本(USD),Token,P50延迟(ms),P99延迟(ms),最近运行,启用'.split(',');
+const CSV_HDR = '专家,标识,运行数,错误率,成本(USD),Token,P50延迟(ms),P99延迟(ms),最近运行,启用'.split(',');
 
 function toUsageCsv(agents: Row[]) {
   const rows: (string | number)[][] = agents.map((a) => [
@@ -65,18 +62,7 @@ function toUsageCsv(agents: Row[]) {
   ]);
   const sum = (k: 'runCount' | 'totalCost' | 'totalTokens') => agents.reduce((s, a) => s + a[k], 0);
   if (agents.length)
-    rows.push([
-      '合计',
-      '',
-      sum('runCount'),
-      '',
-      +sum('totalCost').toFixed(4),
-      sum('totalTokens'),
-      '',
-      '',
-      '',
-      '',
-    ]);
+    rows.push(['合计', '', sum('runCount'), '', +sum('totalCost').toFixed(4), sum('totalTokens'), '', '', '', '']);
   return toCsv(CSV_HDR, rows);
 }
 
@@ -86,25 +72,12 @@ const navBtn = (
   variant?: 'default' | 'outline' | 'ghost',
   size?: 'default' | 'sm',
 ) => (
-  <Link
-    to={to}
-    data-variant={variant}
-    data-size={size}
-    className={buttonVariants(defined({ variant, size }))}
-  >
+  <Link to={to} data-variant={variant} data-size={size} className={buttonVariants(defined({ variant, size }))}>
     {label}
   </Link>
 );
 
-const RetryNote = ({
-  title,
-  err,
-  onRetry,
-}: {
-  title: string;
-  err: unknown;
-  onRetry: () => void;
-}) => (
+const RetryNote = ({ title, err, onRetry }: { title: string; err: unknown; onRetry: () => void }) => (
   <P.PageNote
     tone="danger"
     title={title}
@@ -151,9 +124,7 @@ const buildAgentColumns = (canAg: boolean): DataColumn<Row>[] => [
       const body = (
         <>
           <span className="min-w-0 [overflow-wrap:anywhere]">{r.name}</span>
-          <StatusBadge tone={r.enabled ? 'success' : 'default'}>
-            {r.enabled ? '已启用' : '已停用'}
-          </StatusBadge>
+          <StatusBadge tone={r.enabled ? 'success' : 'default'}>{r.enabled ? '已启用' : '已停用'}</StatusBadge>
         </>
       );
       return canAg ? (
@@ -287,10 +258,7 @@ function RunTrendCard({ days, enabled = true }: { days: number; enabled?: boolea
                     <T.TableBody>
                       {pts.map((p) => (
                         <T.TableRow key={p.date} hover="none">
-                          <T.TableHead
-                            scope="row"
-                            className="h-auto text-xs font-normal text-muted-foreground"
-                          >
+                          <T.TableHead scope="row" className="h-auto text-xs font-normal text-muted-foreground">
                             {p.date}
                           </T.TableHead>
                           {TREND_COLS.map(([h, fn]) => (
@@ -356,15 +324,7 @@ export function OverviewPage() {
   const loading = canOv && ov.isPending && !err;
   const c = data?.counts;
   const empty = Boolean(
-    canOv &&
-      !loading &&
-      !err &&
-      c &&
-      !c.servers &&
-      !c.agents &&
-      !c.runs &&
-      !c.running &&
-      !data.agents.length,
+    canOv && !loading && !err && c && !c.servers && !c.agents && !c.runs && !c.running && !data.agents.length,
   );
   const days = data?.window.days ?? 7;
   const patch = (p: Partial<typeof search>) =>
@@ -399,9 +359,7 @@ export function OverviewPage() {
       <>
         <FilterSelect
           value={String(win)}
-          onValueChange={(v) =>
-            patch({ windowMinutes: Number(v) as Obs.ObservabilityWindowMinutes })
-          }
+          onValueChange={(v) => patch({ windowMinutes: Number(v) as Obs.ObservabilityWindowMinutes })}
           options={Obs.OBSERVABILITY_WINDOW_OPTIONS}
           label="看板统计窗口"
           className="w-28"
@@ -425,11 +383,7 @@ export function OverviewPage() {
           <I.ListChecks data-icon="inline-start" aria-hidden="true" /> 运行冒烟检查
         </Button>
         <Button variant="outline" onClick={refreshHealth} disabled={fetching}>
-          <I.RefreshCw
-            data-icon="inline-start"
-            className={fetching ? 'animate-spin' : undefined}
-            aria-hidden="true"
-          />
+          <I.RefreshCw data-icon="inline-start" className={fetching ? 'animate-spin' : undefined} aria-hidden="true" />
           {fetching ? '刷新中…' : '刷新'}
         </Button>
       </>
@@ -467,12 +421,7 @@ export function OverviewPage() {
     if (!data || !c) return null;
     const metrics: [string, ReactNode, string | null, I.LucideIcon][] = [
       ['运行次数', c.runs, c.failed > 0 ? `${c.failed} 次失败` : null, I.Activity],
-      [
-        '运行成本',
-        F.formatCost(c.costUsd),
-        c.tokens ? `${F.formatTokens(c.tokens)} tokens` : null,
-        I.Sparkles,
-      ],
+      ['运行成本', F.formatCost(c.costUsd), c.tokens ? `${F.formatTokens(c.tokens)} tokens` : null, I.Sparkles],
       ['专家', c.agents, null, I.Bot],
       ['连接器', c.servers, null, I.Server],
     ];
@@ -536,8 +485,7 @@ export function OverviewPage() {
       <Tb.Tabs
         value={section}
         onValueChange={(next) => {
-          if (next !== section && SECTIONS.some(([v]) => v === next))
-            patch({ section: next as Section });
+          if (next !== section && SECTIONS.some(([v]) => v === next)) patch({ section: next as Section });
         }}
         className="min-h-0 flex-1 gap-4"
       >

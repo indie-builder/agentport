@@ -5,12 +5,7 @@ import { type Database, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 import type { Logger } from 'pino';
 import { startRedisWorker } from '../queue-worker.js';
-import {
-  readChunks,
-  type Sandbox,
-  type SandboxCreateOptions,
-  type SandboxProvider,
-} from './docker.js';
+import { readChunks, type Sandbox, type SandboxCreateOptions, type SandboxProvider } from './docker.js';
 import type { RuntimeEnvironmentResolver } from './sessions.js';
 
 type ExitKind =
@@ -74,10 +69,7 @@ async function runOneShotSandbox<TOut, TRes>(opts: {
           void opts.provider
             .destroy(late)
             .catch((err) =>
-              logger.warn(
-                { err, ...logCtx, sandboxId: late.id },
-                `${label} cleanup failed after timeout`,
-              ),
+              logger.warn({ err, ...logCtx, sandboxId: late.id }, `${label} cleanup failed after timeout`),
             );
         }
       },
@@ -152,9 +144,7 @@ async function runOneShotSandbox<TOut, TRes>(opts: {
     if (sandbox && !destroyed) {
       destroyed = true;
       sandbox.child.kill('SIGKILL');
-      await opts.provider
-        .destroy(sandbox)
-        .catch((err) => logger.warn({ err, ...logCtx }, `${label} cleanup failed`));
+      await opts.provider.destroy(sandbox).catch((err) => logger.warn({ err, ...logCtx }, `${label} cleanup failed`));
     }
   }
 }
@@ -197,9 +187,7 @@ export function registerSandboxProbe(
       const row = await repo.servers.getServer(input.db, serverId);
       if (!row) return fail(NOT_FOUND_MESSAGES.server);
       if (row.kind !== 'stdio') return fail('只支持 stdio 类型的连接测试');
-      const secrets = row.secretsEncrypted
-        ? await decryptSecrets(row.secretsEncrypted, input.secretKey)
-        : {};
+      const secrets = row.secretsEncrypted ? await decryptSecrets(row.secretsEncrypted, input.secretKey) : {};
       const task = S.sandboxProbeTaskSchema.safeParse({
         kind: 'stdio',
         command: row.config.command,
@@ -210,10 +198,7 @@ export function registerSandboxProbe(
       try {
         env = await input.resolveRuntimeEnvironment(runtimeEnvironmentId);
       } catch (err) {
-        input.logger.warn(
-          { err, serverId, runtimeEnvironmentId },
-          'sandbox probe environment failed',
-        );
+        input.logger.warn({ err, serverId, runtimeEnvironmentId }, 'sandbox probe environment failed');
         return fail(`无法解析运行环境：${S.redactSecrets(S.errorText(err))}`);
       }
       await mkdir(join(input.workspacesDir, 'sandbox-probes'), { recursive: true, mode: 0o700 });

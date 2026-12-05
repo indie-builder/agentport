@@ -11,11 +11,7 @@ import {
   DatePickerTrigger,
 } from '../../components/ui/date-picker.js';
 import { Input } from '../../components/ui/input.js';
-import {
-  NumberInput,
-  NumberInputControl,
-  NumberInputGroup,
-} from '../../components/ui/number-input.js';
+import { NumberInput, NumberInputControl, NumberInputGroup } from '../../components/ui/number-input.js';
 import {
   Select,
   SelectContent,
@@ -25,24 +21,9 @@ import {
   SelectValue,
 } from '../../components/ui/select.js';
 import { Skeleton } from '../../components/ui/skeleton.js';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '../../components/ui/table.js';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table.js';
 import { cn } from '../../lib/cn.js';
-import {
-  type AnyRenderer,
-  asArray,
-  childProps,
-  type RenderProps,
-  SimpleTable,
-  safeUrl,
-  uniqueKeys,
-} from './shared.js';
+import { type AnyRenderer, asArray, childProps, type RenderProps, SimpleTable, safeUrl, uniqueKeys } from './shared.js';
 
 type ColType = 'string' | 'number' | 'action';
 type EditableColumn = {
@@ -73,12 +54,7 @@ function TableRenderer({ props, renderNode }: RenderProps<{ columns: unknown[] }
     const n = Math.max(cols.length, 3);
     const cks = Array.from({ length: n }, (_, i) => `col-${i}`);
     return (
-      <div
-        role="status"
-        aria-busy="true"
-        aria-label="表格数据加载中"
-        className="flex min-w-0 flex-col gap-2"
-      >
+      <div role="status" aria-busy="true" aria-label="表格数据加载中" className="flex min-w-0 flex-col gap-2">
         {['r0', 'r1', 'r2'].map((rk) => (
           <div
             key={rk}
@@ -107,10 +83,7 @@ function TableRenderer({ props, renderNode }: RenderProps<{ columns: unknown[] }
     }),
   }));
   return (
-    <div
-      aria-busy={loading || undefined}
-      className={cn('min-w-0', loading && 'opacity-70 transition-opacity')}
-    >
+    <div aria-busy={loading || undefined} className={cn('min-w-0', loading && 'opacity-70 transition-opacity')}>
       <SimpleTable headers={headers} rows={tableRows} headCls="text-xs" />
     </div>
   );
@@ -266,15 +239,11 @@ function EditableTableBody({ props }: { props: EditableTableProps }) {
   );
   const rawName = typeof props.name === 'string' ? props.name.trim() : '';
   const tableName = rawName || `editable-table-${fallbackId}`;
-  const colKeys = uniqueKeys(
-    cols,
-    (c, i) => (typeof c.key === 'string' && c.key.trim()) || `col-${i}`,
-    '__',
-  );
+  const colKeys = uniqueKeys(cols, (c, i) => (typeof c.key === 'string' && c.key.trim()) || `col-${i}`, '__');
   const stored = getFieldValue(tableName, tableName) as EditableRow[] | undefined;
-  const source = (
-    Array.isArray(stored) ? stored : Array.isArray(props.data) ? props.data : []
-  ).filter((r): r is EditableRow => r != null && typeof r === 'object');
+  const source = (Array.isArray(stored) ? stored : Array.isArray(props.data) ? props.data : []).filter(
+    (r): r is EditableRow => r != null && typeof r === 'object',
+  );
   const [draft, setDraft] = React.useState<EditableDraft | null>(null);
   if (cols.length === 0) return null;
 
@@ -289,18 +258,13 @@ function EditableTableBody({ props }: { props: EditableTableProps }) {
   const resolve = (ri: number, key: string, ci: number) =>
     active.rows[ri]?.values[active.keys.includes(key) ? active.keys.indexOf(key) : ci] ?? '';
   const dirtyCount = draft
-    ? draft.rows.reduce(
-        (t, r, ri) => t + r.values.filter((v, i) => v !== (draft.baseline[ri]?.[i] ?? '')).length,
-        0,
-      )
+    ? draft.rows.reduce((t, r, ri) => t + r.values.filter((v, i) => v !== (draft.baseline[ri]?.[i] ?? '')).length, 0)
     : 0;
   const update = (rowId: string, key: string, value: string) =>
     setDraft((prev) => {
       const cur = prev ?? fromSource();
       const rows = cur.rows.map((r) =>
-        r.id === rowId
-          ? { ...r, values: r.values.map((c, i) => (cur.keys[i] === key ? value : c)) }
-          : r,
+        r.id === rowId ? { ...r, values: r.values.map((c, i) => (cur.keys[i] === key ? value : c)) } : r,
       );
       return rows.some((r, ri) => r.values.some((c, i) => c !== (cur.baseline[ri]?.[i] ?? '')))
         ? { ...cur, rows }
@@ -395,35 +359,26 @@ function MetricIndicator({
 }: RenderProps<{ value: string; subtext?: string; previousValue?: string; trend?: Trend }>) {
   const t = props.trend;
   const show =
-    t &&
-    typeof t.value === 'number' &&
-    Number.isFinite(t.value) &&
-    (t.direction === 'up' || t.direction === 'down');
+    t && typeof t.value === 'number' && Number.isFinite(t.value) && (t.direction === 'up' || t.direction === 'down');
   return (
     <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
       <span className="font-mono text-lg font-semibold tabular-nums text-fg">{props.value}</span>
       {props.previousValue ? (
-        <span className="font-mono text-sm tabular-nums text-muted-foreground line-through">
-          {props.previousValue}
-        </span>
+        <span className="font-mono text-sm tabular-nums text-muted-foreground line-through">{props.previousValue}</span>
       ) : null}
       {show ? (
         <span className="font-mono text-xs tabular-nums text-muted-foreground">
           {t.direction === 'up' ? '↑' : '↓'} {Math.abs(t.value)}%
         </span>
       ) : null}
-      {props.subtext ? (
-        <span className="min-w-0 text-sm text-muted-foreground">{props.subtext}</span>
-      ) : null}
+      {props.subtext ? <span className="min-w-0 text-sm text-muted-foreground">{props.subtext}</span> : null}
     </div>
   );
 }
 
 export const DATA_RENDERERS: Record<string, AnyRenderer> = {
   Table: TableRenderer,
-  EditableTable: ({ props }: RenderProps<EditableTableProps>) => (
-    <EditableTableBody key={props.name} props={props} />
-  ),
+  EditableTable: ({ props }: RenderProps<EditableTableProps>) => <EditableTableBody key={props.name} props={props} />,
   MetricIndicatorInline: MetricIndicator,
   MetricIndicatorWithStrikethrough: MetricIndicator,
 };

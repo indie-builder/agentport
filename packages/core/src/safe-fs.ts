@@ -1,16 +1,5 @@
 import type { Stats } from 'node:fs';
-import {
-  chmod,
-  lstat,
-  mkdir,
-  open,
-  readFile,
-  realpath,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from 'node:fs/promises';
+import { chmod, lstat, mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { type AttachmentMimeType, hasErrorCode, PERSONAL_MEMORY_FILENAME } from '@agentport/shared';
 import * as Bun from 'bun';
@@ -56,10 +45,7 @@ const statOrNull = (p: string): Promise<Stats | null> =>
   stat(p).catch((e: unknown) => (hasErrorCode(e, 'ENOENT') ? null : Promise.reject(e)));
 export const rmQuiet = (p: string) => rm(p, { recursive: true, force: true });
 
-async function segmentsProblem(
-  physRoot: string,
-  segs: readonly string[],
-): Promise<'link' | 'outside' | null> {
+async function segmentsProblem(physRoot: string, segs: readonly string[]): Promise<'link' | 'outside' | null> {
   let phys = physRoot;
   for (const s of segs) {
     phys = join(phys, s);
@@ -72,11 +58,7 @@ async function segmentsProblem(
   return null;
 }
 
-export async function physicalRootOf(
-  root: string,
-  domain: FsDomain,
-  label: string,
-): Promise<string> {
+export async function physicalRootOf(root: string, domain: FsDomain, label: string): Promise<string> {
   return realpath(resolve(root)).catch((e: unknown) =>
     hasErrorCode(e, 'ENOENT')
       ? fail('NOT_FOUND', DOMAIN_ERRS[domain].missingRoot, { path: `/${label}` })
@@ -95,13 +77,9 @@ export async function trustedPath(
   const phys = physRoot ?? (await physicalRootOf(root, domain, label));
   const problem = await segmentsProblem(phys, segs);
   if (problem) {
-    fail(
-      'INVALID_INPUT',
-      problem === 'link' ? DOMAIN_ERRS[domain].link : DOMAIN_ERRS[domain].outside,
-      {
-        path: `/${label}`,
-      },
-    );
+    fail('INVALID_INPUT', problem === 'link' ? DOMAIN_ERRS[domain].link : DOMAIN_ERRS[domain].outside, {
+      path: `/${label}`,
+    });
   }
   return join(physRoot ?? logical, ...segs);
 }
@@ -115,8 +93,7 @@ export async function assertRegularFile(
   const e = DOMAIN_ERRS[domain];
   const info = await lstatOrNull(full);
   if (!info) fail('NOT_FOUND', missingMsg ?? e.missing, { path: `/${path}` });
-  if (info.isSymbolicLink() || !info.isFile())
-    fail('INVALID_INPUT', e.notReg, { path: `/${path}` });
+  if (info.isSymbolicLink() || !info.isFile()) fail('INVALID_INPUT', e.notReg, { path: `/${path}` });
   if (info.nlink !== 1) fail('INVALID_INPUT', e.hardlink, { path: `/${path}` });
   return info;
 }
@@ -187,10 +164,7 @@ export async function withStagingDir(
   if (prev) await rmQuiet(prev);
 }
 
-export async function writeFileTree(
-  baseDir: string,
-  files: ReadonlyArray<{ path: string; data: Buffer }>,
-) {
+export async function writeFileTree(baseDir: string, files: ReadonlyArray<{ path: string; data: Buffer }>) {
   for (const f of files) {
     const dest = join(baseDir, ...f.path.split('/'));
     await mkdir(dirname(dest), { recursive: true });
@@ -201,8 +175,7 @@ export async function writeFileTree(
 async function ensureRealDir(dir: string, mode: number, prefix: string): Promise<void> {
   await mkdir(dir, { recursive: true, mode });
   const info = await lstat(dir);
-  if (!info.isDirectory() || info.isSymbolicLink())
-    throw new Error(`${prefix} must be a real directory: ${dir}`);
+  if (!info.isDirectory() || info.isSymbolicLink()) throw new Error(`${prefix} must be a real directory: ${dir}`);
   await chmod(dir, mode);
 }
 
@@ -213,8 +186,7 @@ async function atomicWriteFile(
 ): Promise<void> {
   const temp = opts?.tempPath ?? `${target}.tmp-${crypto.randomUUID()}`;
   try {
-    if (opts?.exclusive)
-      await writeFile(temp, data, { flag: 'wx', ...(opts.mode ? { mode: opts.mode } : {}) });
+    if (opts?.exclusive) await writeFile(temp, data, { flag: 'wx', ...(opts.mode ? { mode: opts.mode } : {}) });
     else await Bun.write(temp, data);
     if (opts?.mode !== undefined) await chmod(temp, opts.mode);
     await rename(temp, target);
@@ -233,21 +205,15 @@ export function validateAttachmentMagic(mime: AttachmentMimeType, data: Buffer):
   const hex = (sig: number[]) => data.length >= sig.length && sig.every((b, i) => data[i] === b);
   const str = (a: number, b: number) => data.subarray(a, b).toString('latin1');
   if (mime === 'image/png')
-    return hex([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-      ? null
-      : '不是有效的 PNG 图片，请确认文件未损坏';
-  if (mime === 'image/jpeg')
-    return hex([0xff, 0xd8, 0xff]) ? null : '不是有效的 JPEG 图片，请确认文件未损坏';
+    return hex([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) ? null : '不是有效的 PNG 图片，请确认文件未损坏';
+  if (mime === 'image/jpeg') return hex([0xff, 0xd8, 0xff]) ? null : '不是有效的 JPEG 图片，请确认文件未损坏';
   if (mime === 'image/gif')
-    return str(0, 6) === 'GIF87a' || str(0, 6) === 'GIF89a'
-      ? null
-      : '不是有效的 GIF 图片，请确认文件未损坏';
+    return str(0, 6) === 'GIF87a' || str(0, 6) === 'GIF89a' ? null : '不是有效的 GIF 图片，请确认文件未损坏';
   if (mime === 'image/webp')
     return data.length >= 12 && str(0, 4) === 'RIFF' && str(8, 12) === 'WEBP'
       ? null
       : '不是有效的 WebP 图片，请确认文件未损坏';
-  if (mime === 'application/pdf')
-    return str(0, 5) === '%PDF-' ? null : '不是有效的 PDF 文件，请确认文件未损坏';
+  if (mime === 'application/pdf') return str(0, 5) === '%PDF-' ? null : '不是有效的 PDF 文件，请确认文件未损坏';
   try {
     new TextDecoder('utf-8', { fatal: true }).decode(data);
   } catch {
@@ -261,11 +227,7 @@ export const personalMemoryDir = (root: string, businessId: string): string =>
 export const personalMemoryPath = (root: string, businessId: string): string =>
   join(personalMemoryDir(root, businessId), PERSONAL_MEMORY_FILENAME);
 
-export async function writePersonalMemoryProjection(
-  root: string,
-  businessId: string,
-  content: string,
-): Promise<void> {
+export async function writePersonalMemoryProjection(root: string, businessId: string, content: string): Promise<void> {
   const dir = personalMemoryDir(root, businessId);
   await ensureRealDir(join(dir, '..'), WORKSPACE_DIR_MODE, 'Personal memory root');
   await ensureRealDir(dir, WORKSPACE_DIR_MODE, 'Personal memory path');
@@ -274,20 +236,15 @@ export async function writePersonalMemoryProjection(
   if (existing && (existing.isSymbolicLink() || !existing.isFile() || existing.nlink !== 1)) {
     throw new Error(`Personal memory file must be a regular file without links: ${file}`);
   }
-  const tempPath = join(
-    dir,
-    `.${PERSONAL_MEMORY_FILENAME}.${crypto.getRandomValues(new Uint8Array(8)).toHex()}.tmp`,
-  );
+  const tempPath = join(dir, `.${PERSONAL_MEMORY_FILENAME}.${crypto.getRandomValues(new Uint8Array(8)).toHex()}.tmp`);
   await atomicWriteFile(file, content, { mode: WORKSPACE_FILE_MODE, tempPath, exclusive: true });
 }
 
 export const knowledgeBlobsRoot = (d: string) => join(d, 'blobs');
-export const knowledgeBlobPath = (d: string, sha: string) =>
-  join(knowledgeBlobsRoot(d), sha.slice(0, 2), sha);
+export const knowledgeBlobPath = (d: string, sha: string) => join(knowledgeBlobsRoot(d), sha.slice(0, 2), sha);
 export const knowledgeDocsRoot = (d: string) => join(d, 'docs');
 export const knowledgeDocumentDir = (d: string, doc: string) => join(knowledgeDocsRoot(d), doc);
-export const knowledgeVersionDir = (d: string, doc: string, ver: string) =>
-  join(knowledgeDocumentDir(d, doc), ver);
+export const knowledgeVersionDir = (d: string, doc: string, ver: string) => join(knowledgeDocumentDir(d, doc), ver);
 export const knowledgeVersionMarkdownPath = (d: string, doc: string, ver: string) =>
   join(knowledgeVersionDir(d, doc, ver), 'markdown.md');
 export const knowledgeVersionImagesDir = (d: string, doc: string, ver: string) =>
@@ -295,19 +252,11 @@ export const knowledgeVersionImagesDir = (d: string, doc: string, ver: string) =
 export const knowledgeVersionImagePath = (d: string, doc: string, ver: string, name: string) =>
   join(knowledgeVersionImagesDir(d, doc, ver), name);
 
-export async function writeKnowledgeBlob(
-  dir: string,
-  sha: string,
-  data: Uint8Array,
-): Promise<void> {
+export async function writeKnowledgeBlob(dir: string, sha: string, data: Uint8Array): Promise<void> {
   const target = knowledgeBlobPath(dir, sha);
   await mkdir(dirname(target), { recursive: true });
   await atomicWriteFile(target, data);
 }
-export async function ensureKnowledgeBlob(
-  dir: string,
-  sha: string,
-  data: Uint8Array,
-): Promise<void> {
+export async function ensureKnowledgeBlob(dir: string, sha: string, data: Uint8Array): Promise<void> {
   if (!(await statOrNull(knowledgeBlobPath(dir, sha)))) await writeKnowledgeBlob(dir, sha, data);
 }

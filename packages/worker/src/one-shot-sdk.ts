@@ -1,22 +1,10 @@
 import { rm } from 'node:fs/promises';
-import type {
-  Options,
-  SDKMessage,
-  SDKResultMessage,
-  SDKResultSuccess,
-} from '@anthropic-ai/claude-agent-sdk';
+import type { Options, SDKMessage, SDKResultMessage, SDKResultSuccess } from '@anthropic-ai/claude-agent-sdk';
 import { sdkEnv } from './config.js';
 
 type HermeticQueryOverrides = Pick<
   Options,
-  | 'model'
-  | 'env'
-  | 'mcpServers'
-  | 'allowedTools'
-  | 'maxTurns'
-  | 'maxBudgetUsd'
-  | 'abortController'
-  | 'outputFormat'
+  'model' | 'env' | 'mcpServers' | 'allowedTools' | 'maxTurns' | 'maxBudgetUsd' | 'abortController' | 'outputFormat'
 >;
 
 export const hermeticQueryOptions = ({
@@ -75,8 +63,7 @@ export async function runOneShotSdkQuery(opts: {
       if (msg.type !== 'result') continue;
       sawResult = true;
       opts.onResultFrame?.(msg);
-      if (msg.subtype !== 'success')
-        failure = [msg.subtype, ...msg.errors].filter(Boolean).join(': ');
+      if (msg.subtype !== 'success') failure = [msg.subtype, ...msg.errors].filter(Boolean).join(': ');
       else if (msg.is_error) failure = `success: ${msg.result}`;
       else opts.onSuccessFrame?.(msg);
     }

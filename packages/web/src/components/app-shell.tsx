@@ -1,16 +1,7 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router';
 import { useShortcut } from '@ui-sdk/react/shortcuts';
-import {
-  ArrowLeft,
-  Bell,
-  ChevronDown,
-  LogOut,
-  Menu,
-  PanelLeftClose,
-  Wrench,
-  X,
-} from 'lucide-react';
+import { ArrowLeft, Bell, ChevronDown, LogOut, Menu, PanelLeftClose, Wrench, X } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -77,10 +68,7 @@ function SidebarLink({
 }) {
   const activeRoute = useRouterState({ select: (s) => s.matches.at(-1)?.routeId });
   const activeNav = ROUTE_META[activeRoute ?? '']?.to;
-  const active =
-    navGroup === 'resources'
-      ? activeNav !== undefined && resTargets.has(activeNav)
-      : activeNav === to;
+  const active = navGroup === 'resources' ? activeNav !== undefined && resTargets.has(activeNav) : activeNav === to;
   return (
     <Tooltip disabled={!iconOnly} delay={400}>
       <TooltipTrigger
@@ -94,9 +82,7 @@ function SidebarLink({
             className={cn(
               'relative flex h-8 items-center text-sm transition-colors duration-150 ease-out-soft',
               iconOnly ? 'w-8 justify-center rounded-tag' : 'gap-2.5 rounded-item px-2',
-              active
-                ? 'bg-sidebar-selected text-selected-foreground'
-                : 'text-fg hover:bg-sidebar-hover',
+              active ? 'bg-sidebar-selected text-selected-foreground' : 'text-fg hover:bg-sidebar-hover',
             )}
           >
             <span className="flex size-4 shrink-0 items-center justify-center">
@@ -178,27 +164,18 @@ export function AppShell() {
   const meta = matchedRoute ? ROUTE_META[matchedRoute] : undefined;
   const pageTitle = meta?.label ?? '页面不存在';
   const baseTitle = `${pageTitle} · PACE`;
-  const isDetailRoute = Boolean(
-    meta && matchedRoute !== '/_shell/$' && matchedRoute?.includes('$'),
-  );
+  const isDetailRoute = Boolean(meta && matchedRoute !== '/_shell/$' && matchedRoute?.includes('$'));
   const user = authenticated(me.data);
   const home = homePath(me.data);
-  const byPerm = <T extends MenuItem>(list: readonly T[]) =>
-    list.filter((i) => canAny(me.data, i.permissionIds));
-  const firstOps = [...OPERATIONS_MENU, ...PLATFORM_MENU].find((i) =>
-    canAny(me.data, i.permissionIds),
-  );
-  const isOps = Boolean(
-    meta && (opsTargets.has(meta.to) || PLATFORM_MENU.some((i) => i.to === meta.to)),
-  );
+  const byPerm = <T extends MenuItem>(list: readonly T[]) => list.filter((i) => canAny(me.data, i.permissionIds));
+  const firstOps = [...OPERATIONS_MENU, ...PLATFORM_MENU].find((i) => canAny(me.data, i.permissionIds));
+  const isOps = Boolean(meta && (opsTargets.has(meta.to) || PLATFORM_MENU.some((i) => i.to === meta.to)));
   const isPersonal = meta?.personal === true;
   const visiblePersonalGroups = PERSONAL_NAV_GROUPS.map((g) => ({
     ...g,
     items: g.items.filter((i) => i.permissionIds.length === 0 || canAny(me.data, i.permissionIds)),
   })).filter((g) => g.items.length > 0);
-  const resTarget = user
-    ? (RESOURCE_MENU.find((i) => canAny(user, i.permissionIds))?.to ?? null)
-    : null;
+  const resTarget = user ? (RESOURCE_MENU.find((i) => canAny(user, i.permissionIds))?.to ?? null) : null;
   const buildItems: NavItem[] = byPerm(BUILD_MENU).map((i) =>
     i.navGroup === 'resources' && resTarget ? { ...i, to: resTarget } : i,
   );
@@ -226,8 +203,7 @@ export function AppShell() {
       : firstOps
         ? { to: firstOps.to, label: '运维', icon: Wrench }
         : null;
-  const allowed =
-    meta !== undefined && (meta.permissionIds.length === 0 || canAny(me.data, meta.permissionIds));
+  const allowed = meta !== undefined && (meta.permissionIds.length === 0 || canAny(me.data, meta.permissionIds));
   const [sidebarMode, setSidebarMode] = useState<'expanded' | 'rail'>(() =>
     readStorage(COLLAPSE_KEY) === 'rail' ? 'rail' : 'expanded',
   );
@@ -288,12 +264,7 @@ export function AppShell() {
 
   if (me.isPending) {
     return (
-      <div
-        className="flex min-h-screen bg-canvas"
-        aria-busy="true"
-        role="status"
-        aria-label="加载中"
-      >
+      <div className="flex min-h-screen bg-canvas" aria-busy="true" role="status" aria-label="加载中">
         <PageHeader title={pageTitle} className="sr-only" />
         <div
           className={cn(
@@ -340,8 +311,7 @@ export function AppShell() {
   const avatarTone = pickAvatarTone(user.user.username);
   const toggleSidebar = () => {
     const mode = sidebarMode === 'expanded' ? 'rail' : 'expanded';
-    restoreToggleFocus.current =
-      mode !== 'rail' && document.activeElement === sidebarToggle.current;
+    restoreToggleFocus.current = mode !== 'rail' && document.activeElement === sidebarToggle.current;
     setPreviewing(false);
     setSidebarMode(mode);
     writeStorage(COLLAPSE_KEY, mode);
@@ -350,11 +320,7 @@ export function AppShell() {
   const sidebar = (drawer: boolean) => {
     const iconOnly = !drawer && sidebarMode === 'rail' && !preview;
     const interactiveRail = !drawer && sidebarMode === 'rail';
-    const initial = (
-      Array.from(user.user.name.trim())[0] ??
-      Array.from(user.user.username)[0] ??
-      ''
-    ).toUpperCase();
+    const initial = (Array.from(user.user.name.trim())[0] ?? Array.from(user.user.username)[0] ?? '').toUpperCase();
     const displayName = user.user.name || user.user.username;
     const roleNames = user.roles.map((r) => r.name).join('、');
     const unreadCount = unread.data?.unreadCount ?? 0;
@@ -414,10 +380,7 @@ export function AppShell() {
         onFocus={
           interactiveRail
             ? (e) => {
-                if (
-                  e.currentTarget.contains(e.target) &&
-                  !e.currentTarget.contains(e.relatedTarget)
-                )
+                if (e.currentTarget.contains(e.target) && !e.currentTarget.contains(e.relatedTarget))
                   setPreviewing(true);
               }
             : undefined
@@ -425,19 +388,13 @@ export function AppShell() {
         onBlur={
           interactiveRail
             ? (e) => {
-                if (!pointerInSidebar.current && !e.currentTarget.contains(e.relatedTarget))
-                  setPreviewing(false);
+                if (!pointerInSidebar.current && !e.currentTarget.contains(e.relatedTarget)) setPreviewing(false);
               }
             : undefined
         }
       >
         {drawer ? (
-          <Link
-            to="/"
-            aria-label="返回首页"
-            onClick={onNav}
-            className="flex h-8 items-center rounded-icon"
-          >
+          <Link to="/" aria-label="返回首页" onClick={onNav} className="flex h-8 items-center rounded-icon">
             <Brand className="h-8 self-center" />
           </Link>
         ) : (
@@ -517,9 +474,7 @@ export function AppShell() {
                   onClick={onNav}
                   className={cn(
                     'flex h-8 items-center text-sm transition-colors duration-150 ease-out-soft',
-                    iconOnly
-                      ? 'relative w-8 justify-center rounded-tag p-0'
-                      : 'gap-2.5 rounded-item px-2',
+                    iconOnly ? 'relative w-8 justify-center rounded-tag p-0' : 'gap-2.5 rounded-item px-2',
                     meta?.notifications
                       ? 'bg-sidebar-selected text-selected-foreground'
                       : 'text-fg hover:bg-sidebar-hover',
@@ -532,9 +487,7 @@ export function AppShell() {
                       aria-hidden="true"
                       className={cn(
                         'flex items-center justify-center rounded-full bg-fg text-xs font-medium leading-none text-surface tabular-nums',
-                        iconOnly
-                          ? 'absolute -top-0.5 -right-0.5 h-4 min-w-4 px-1'
-                          : 'ml-auto h-5 min-w-5 px-1.5',
+                        iconOnly ? 'absolute -top-0.5 -right-0.5 h-4 min-w-4 px-1' : 'ml-auto h-5 min-w-5 px-1.5',
                       )}
                     >
                       {badge}
@@ -559,9 +512,7 @@ export function AppShell() {
               <span
                 className={cn(
                   'flex h-8 items-center text-sm font-normal text-fg transition-colors duration-150 ease-out-soft group-hover/button:bg-sidebar-hover',
-                  iconOnly
-                    ? 'w-8 justify-center rounded-tag p-0'
-                    : 'w-full gap-2.5 rounded-item px-2',
+                  iconOnly ? 'w-8 justify-center rounded-tag p-0' : 'w-full gap-2.5 rounded-item px-2',
                 )}
               >
                 <LogOut aria-hidden="true" />
@@ -613,21 +564,12 @@ export function AppShell() {
                       >
                         {avatar}
                         {label}
-                        {!iconOnly && (
-                          <ChevronDown className="size-3 shrink-0 text-muted-foreground" />
-                        )}
+                        {!iconOnly && <ChevronDown className="size-3 shrink-0 text-muted-foreground" />}
                       </span>
                     </Button>
                   }
                 />
-                <PopoverContent
-                  side="top"
-                  align="start"
-                  sideOffset={8}
-                  padding="none"
-                  gap="none"
-                  className="w-72"
-                >
+                <PopoverContent side="top" align="start" sideOffset={8} padding="none" gap="none" className="w-72">
                   <div className="flex min-w-0 items-center gap-3 p-3">
                     <span
                       aria-hidden="true"
@@ -649,9 +591,7 @@ export function AppShell() {
                   <div className="flex flex-col gap-0.5 p-2">
                     {visiblePersonalGroups.map((g) => (
                       <div key={g.label} className="flex flex-col gap-0.5">
-                        <div className="px-3 pb-1 pt-1.5 text-xs text-muted-foreground">
-                          {g.label}
-                        </div>
+                        <div className="px-3 pb-1 pt-1.5 text-xs text-muted-foreground">{g.label}</div>
                         {g.items.map((item) => (
                           <Link
                             key={item.to}
@@ -662,10 +602,7 @@ export function AppShell() {
                             }}
                             className="flex h-9 items-center gap-2.5 rounded-item px-3 text-sm text-fg transition-colors duration-150 ease-out-soft hover:bg-hover"
                           >
-                            <item.icon
-                              aria-hidden="true"
-                              className="shrink-0 text-muted-foreground"
-                            />
+                            <item.icon aria-hidden="true" className="shrink-0 text-muted-foreground" />
                             <span className="min-w-0 truncate">{item.label}</span>
                           </Link>
                         ))}

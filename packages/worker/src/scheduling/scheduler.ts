@@ -70,10 +70,7 @@ async function enqueueRun(
         body: `定时任务「${sched.name}」未能启动运行，请打开定时任务查看`,
       })
       .catch((err: unknown) =>
-        logger.warn(
-          { err, scheduleId: sched.id, runId: job.runId },
-          'schedule notification failed',
-        ),
+        logger.warn({ err, scheduleId: sched.id, runId: job.runId }, 'schedule notification failed'),
       );
   }
   return false;
@@ -102,8 +99,7 @@ export async function processScheduleTrigger(
   const sched = await repo.ops.getSchedule(db, data.scheduleId);
   if (!sched?.enabled) return skip(data.scheduleId, { reason: sched ? 'disabled' : 'missing' });
   const agent = await repo.agents.getAgent(db, sched.agentId);
-  if (!agent?.enabled)
-    return skip(data.scheduleId, { reason: 'agent_disabled', agentId: sched.agentId });
+  if (!agent?.enabled) return skip(data.scheduleId, { reason: 'agent_disabled', agentId: sched.agentId });
   const denial = await checkUserAgentAccess(db, {
     businessId: sched.executeAsBusinessId,
     agentId: sched.agentId,
@@ -125,8 +121,7 @@ export async function processScheduleTrigger(
     if (sched.lastRunAt !== null && triggerAt < sched.lastRunAt.getTime()) return 'duplicate';
     if (sched.missedPolicy === 'skip' && missed) return skip(data.scheduleId, { reason: 'missed' });
     const waiting = await runsQueue.getWaitingCount();
-    if (waiting > S.RUN_QUEUE_MAX_WAITING)
-      return skip(data.scheduleId, { reason: 'backlog', waiting });
+    if (waiting > S.RUN_QUEUE_MAX_WAITING) return skip(data.scheduleId, { reason: 'backlog', waiting });
   }
 
   let origPrompt = sched.prompt;
@@ -162,9 +157,7 @@ export async function processScheduleTrigger(
             .returning({ id: AR.id });
           if (requeued.length !== 1) return false;
         }
-        return prompt !== origPrompt
-          ? repo.chat.updateRunUserMessageText(tx, existing.id, prompt)
-          : true;
+        return prompt !== origPrompt ? repo.chat.updateRunUserMessageText(tx, existing.id, prompt) : true;
       });
       if (!ready) return 'duplicate';
     }
@@ -203,15 +196,7 @@ export async function processScheduleTrigger(
     return skip(data.scheduleId, { reason: claim, agentId: sched.agentId });
   }
 
-  if (
-    !(await enqueueRun(
-      db,
-      logger,
-      runsQueue,
-      { runId, agentId: sched.agentId, conversationId, prompt },
-      sched,
-    ))
-  ) {
+  if (!(await enqueueRun(db, logger, runsQueue, { runId, agentId: sched.agentId, conversationId, prompt }, sched))) {
     return 'failed';
   }
   await audit(db, logger, 'schedule.fired', data.scheduleId, { runId, agentId: sched.agentId });
@@ -240,9 +225,7 @@ export function startScheduleScheduler(input: {
     (job) => processScheduleTrigger({ db: input.db, logger: input.logger, runsQueue }, job),
     { ...opts, concurrency: 1 },
   );
-  worker.on('failed', (job, err) =>
-    input.logger.error({ jobId: job?.id, err }, 'schedule trigger failed'),
-  );
+  worker.on('failed', (job, err) => input.logger.error({ jobId: job?.id, err }, 'schedule trigger failed'));
 
   const syncTask = startSingleFlight(() =>
     (async () => {
@@ -252,19 +235,14 @@ export function startScheduleScheduler(input: {
       for (const [id, row] of desired) {
         const args = S.scheduleTriggerArgs(id, row.cron, row.timezone);
         const entry = existing.get(id);
-        if (entry?.pattern !== row.cron || entry.tz !== row.timezone)
-          await qh.queue.upsertJobScheduler(...args);
+        if (entry?.pattern !== row.cron || entry.tz !== row.timezone) await qh.queue.upsertJobScheduler(...args);
         if (row.missedPolicy !== 'run_once') continue;
         try {
           const anchor = row.lastRunAt ?? row.createdAt;
           const next = getNextMillis(anchor.getTime(), { pattern: row.cron, tz: row.timezone });
           if (next !== undefined && next <= Date.now()) {
             const jobId = `catch-up:${id}:${anchor.getTime()}`;
-            await qh.queue.add(
-              args[2].name,
-              { scheduleId: id, triggerAt: next },
-              { ...args[2].opts, jobId },
-            );
+            await qh.queue.add(args[2].name, { scheduleId: id, triggerAt: next }, { ...args[2].opts, jobId });
           }
         } catch (err) {
           input.logger.warn({ err, scheduleId: id }, 'schedule catch-up failed');

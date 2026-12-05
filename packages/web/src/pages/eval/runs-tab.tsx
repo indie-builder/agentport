@@ -10,29 +10,14 @@ import { EmptyState, ErrorState, LoadingState } from '../../components/states.js
 import { StatusBadge } from '../../components/status-badge.js';
 import { Button } from '../../components/ui/button.js';
 import { Card, CardContent } from '../../components/ui/card.js';
-import {
-  type ChartConfig,
-  ChartContainer,
-  ChartTooltip,
-  ChartTooltipContent,
-} from '../../components/ui/chart.js';
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '../../components/ui/collapsible.js';
+import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from '../../components/ui/chart.js';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../components/ui/collapsible.js';
 import { Meter, MeterIndicator, MeterTrack } from '../../components/ui/meter.js';
 import { ApiError, api, type EvalCase, type EvalResult, type EvalRun } from '../../lib/api.js';
 import { downloadBlob, downloadJson } from '../../lib/browser-files.js';
 import { cn } from '../../lib/cn.js';
 import { toCsv } from '../../lib/csv.js';
-import {
-  evalStatusLabel,
-  evalStatusVariant,
-  formatDateTime,
-  formatRelative,
-  shortId,
-} from '../../lib/format.js';
+import { evalStatusLabel, evalStatusVariant, formatDateTime, formatRelative, shortId } from '../../lib/format.js';
 import { type useEvalCases, useEvalRun, type useEvalRuns } from '../../lib/queries.js';
 import { toastError } from '../../lib/toast.js';
 
@@ -116,17 +101,10 @@ function EvalResultRow({ result: r, backTo }: { result: EvalResult; backTo: stri
       <CollapsibleTrigger className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors duration-150 ease-out-soft hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
         <ChevronDown
           aria-hidden="true"
-          className={cn(
-            'shrink-0 text-muted-foreground transition-transform duration-150',
-            !open && '-rotate-90',
-          )}
+          className={cn('shrink-0 text-muted-foreground transition-transform duration-150', !open && '-rotate-90')}
         />
-        <StatusBadge tone={r.passed ? 'success' : 'danger'}>
-          {r.passed ? '通过' : '未通过'}
-        </StatusBadge>
-        <span className="min-w-0 flex-1 text-sm font-medium text-fg [overflow-wrap:anywhere]">
-          {r.name}
-        </span>
+        <StatusBadge tone={r.passed ? 'success' : 'danger'}>{r.passed ? '通过' : '未通过'}</StatusBadge>
+        <span className="min-w-0 flex-1 text-sm font-medium text-fg [overflow-wrap:anywhere]">{r.name}</span>
         {!open && !r.passed && r.judgeReason && (
           <span className="max-w-xs truncate text-xs text-danger">{r.judgeReason}</span>
         )}
@@ -134,11 +112,7 @@ function EvalResultRow({ result: r, backTo }: { result: EvalResult; backTo: stri
       <CollapsibleContent>
         <div className="mt-2.5 flex flex-col gap-3 rounded-lg bg-sunken p-3 text-sm">
           {r.judgeReason && (
-            <LabeledText
-              label="评判理由"
-              text={r.judgeReason}
-              className={r.passed ? 'text-fg' : 'text-danger'}
-            />
+            <LabeledText label="评判理由" text={r.judgeReason} className={r.passed ? 'text-fg' : 'text-danger'} />
           )}
           <div className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
             <LabeledText label="Prompt" text={r.prompt} />
@@ -158,12 +132,7 @@ function EvalResultRow({ result: r, backTo }: { result: EvalResult; backTo: stri
                 </Link>
               )}
             </div>
-            <CodeBlock
-              code={r.output || '（空）'}
-              maxHeight="12rem"
-              className="mt-1"
-              copyLabel="复制输出"
-            />
+            <CodeBlock code={r.output || '（空）'} maxHeight="12rem" className="mt-1" copyLabel="复制输出" />
           </div>
         </div>
       </CollapsibleContent>
@@ -236,11 +205,7 @@ function EvalRunResults({ id, onClear }: { id: string; onClear?: () => void }) {
   return (
     <div className="flex min-w-0 flex-col gap-3">
       {detail.isError && (
-        <ErrorState
-          error={detail.error}
-          title="刷新失败，内容仍是上次结果"
-          onRetry={() => void detail.refetch()}
-        />
+        <ErrorState error={detail.error} title="刷新失败，内容仍是上次结果" onRetry={() => void detail.refetch()} />
       )}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-2">
@@ -311,9 +276,7 @@ function EvalRunResults({ id, onClear }: { id: string; onClear?: () => void }) {
         <PageNote
           tone="danger"
           title={results.length ? '评估失败' : '评估失败，未生成结果'}
-          description={
-            <span className="[overflow-wrap:anywhere]">{evalRun.error} 请检查后重新运行评估。</span>
-          }
+          description={<span className="[overflow-wrap:anywhere]">{evalRun.error} 请检查后重新运行评估。</span>}
         />
       )}
       {evalRun.status === 'cancelled' && (
@@ -355,11 +318,7 @@ function EvalRunResults({ id, onClear }: { id: string; onClear?: () => void }) {
       ) : (
         <ul>
           {visible.map((r) => (
-            <EvalResultRow
-              key={r.caseId ?? `${r.name}\u0000${r.prompt}`}
-              result={r}
-              backTo={location.href}
-            />
+            <EvalResultRow key={r.caseId ?? `${r.name}\u0000${r.prompt}`} result={r} backTo={location.href} />
           ))}
         </ul>
       )}
@@ -367,13 +326,7 @@ function EvalRunResults({ id, onClear }: { id: string; onClear?: () => void }) {
   );
 }
 
-export function EvalRunsTab({
-  ctx,
-  selectedRunId,
-}: {
-  ctx: EvalCtx;
-  selectedRunId: string | null;
-}) {
+export function EvalRunsTab({ ctx, selectedRunId }: { ctx: EvalCtx; selectedRunId: string | null }) {
   const { runs, cases, runItems, caseItems } = ctx;
   if (runs.isPending) return <LoadingState rows={3} />;
   if (runs.isError && !runs.isFetchNextPageError)
@@ -469,10 +422,7 @@ export function EvalRunsTab({
                 <span className="text-xs text-muted-foreground">{s.label}</span>
                 <div className="flex items-baseline gap-2">
                   <span
-                    className={cn(
-                      'font-mono text-2xl font-medium tabular-nums',
-                      s.danger ? 'text-danger' : 'text-fg',
-                    )}
+                    className={cn('font-mono text-2xl font-medium tabular-nums', s.danger ? 'text-danger' : 'text-fg')}
                   >
                     {s.value}
                   </span>
@@ -491,11 +441,7 @@ export function EvalRunsTab({
                   size="xs"
                   disabled={terminal.length < 2}
                   title={terminal.length < 2 ? '至少需要两次已结束的运行' : undefined}
-                  onClick={() =>
-                    latest &&
-                    prev &&
-                    ctx.setSearch({ tab: 'compare', base: prev.id, head: latest.id })
-                  }
+                  onClick={() => latest && prev && ctx.setSearch({ tab: 'compare', base: prev.id, head: latest.id })}
                   className="-mr-2.5"
                 >
                   <GitCompare data-icon="inline-start" aria-hidden="true" />
@@ -522,10 +468,7 @@ export function EvalRunsTab({
                         width={32}
                         tickFormatter={(v: number) => `${v}%`}
                       />
-                      <ChartTooltip
-                        cursor={false}
-                        content={<ChartTooltipContent indicator="line" />}
-                      />
+                      <ChartTooltip cursor={false} content={<ChartTooltipContent indicator="line" />} />
                       <Line
                         dataKey="ratePct"
                         type="monotone"
@@ -553,9 +496,7 @@ export function EvalRunsTab({
             <EvalRunResults
               key={activeId}
               id={activeId}
-              {...(selectedRunId
-                ? { onClear: () => ctx.setSearch({ run: undefined, failedOnly: undefined }) }
-                : {})}
+              {...(selectedRunId ? { onClear: () => ctx.setSearch({ run: undefined, failedOnly: undefined }) } : {})}
             />
           )}
         </div>
@@ -571,8 +512,7 @@ export function EvalRunsTab({
             <ul className="flex flex-col gap-1">
               {runItems.map((r) => {
                 const sel = r.id === activeId;
-                const ratio =
-                  r.total > 0 ? Math.min(100, Math.round((r.passed / r.total) * 100)) : 0;
+                const ratio = r.total > 0 ? Math.min(100, Math.round((r.passed / r.total) * 100)) : 0;
                 return (
                   <li key={r.id}>
                     <ButtonPrimitive
@@ -581,10 +521,7 @@ export function EvalRunsTab({
                       aria-label={`${formatDateTime(r.createdAt)} · ${shortId(r.id)}`}
                       aria-current={sel ? 'true' : undefined}
                       onClick={() => ctx.setSearch({ run: r.id, failedOnly: undefined })}
-                      className={cn(
-                        ROW_BTN,
-                        sel ? 'bg-selected text-selected-foreground' : 'hover:bg-hover',
-                      )}
+                      className={cn(ROW_BTN, sel ? 'bg-selected text-selected-foreground' : 'hover:bg-hover')}
                     >
                       <div className="flex items-center gap-2">
                         <code className="font-mono text-xs text-muted-foreground" title={r.id}>
@@ -596,10 +533,7 @@ export function EvalRunsTab({
                           )}
                           {evalStatusLabel[r.status]}
                         </StatusBadge>
-                        <span
-                          className="ml-auto text-xs text-muted-foreground"
-                          title={formatDateTime(r.createdAt)}
-                        >
+                        <span className="ml-auto text-xs text-muted-foreground" title={formatDateTime(r.createdAt)}>
                           {formatRelative(r.createdAt)}
                         </span>
                       </div>
@@ -613,13 +547,7 @@ export function EvalRunsTab({
                         >
                           <MeterTrack>
                             <MeterIndicator
-                              tone={
-                                r.status === 'failed'
-                                  ? 'danger'
-                                  : r.status === 'running'
-                                    ? 'default'
-                                    : 'success'
-                              }
+                              tone={r.status === 'failed' ? 'danger' : r.status === 'running' ? 'default' : 'success'}
                             />
                           </MeterTrack>
                         </Meter>

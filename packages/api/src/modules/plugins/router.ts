@@ -40,11 +40,7 @@ function sameFiles(cur: S.PluginFileInput[], next: S.PluginFileInput[]) {
   const by = new Map(cur.map((f) => [f.path, f]));
   return next.every((f) => {
     const s = by.get(f.path);
-    return (
-      s !== undefined &&
-      s.content === f.content &&
-      (s.executable ?? false) === (f.executable ?? false)
-    );
+    return s !== undefined && s.content === f.content && (s.executable ?? false) === (f.executable ?? false);
   });
 }
 async function runNative(c: Ctx, payload: S.NativePluginAction) {
@@ -98,8 +94,7 @@ async function adopt(
   };
   if (ex) {
     await authP(c, ex, 'plugins.read', 'read');
-    const same =
-      ex.version === parsed.input.version && sameFiles(await filesOf(c.db, ex.id), files);
+    const same = ex.version === parsed.input.version && sameFiles(await filesOf(c.db, ex.id), files);
     if (same) return wrap(await reused(c.db, ex));
     await authP(c, ex, 'plugins.update', 'manage');
     const upd = await srv.replacePluginWithFiles(c.db, ex.id, toPluginWrite(inp, pluginId), files);
@@ -162,8 +157,7 @@ export const pluginsRouter = os.router({
       const d = description !== undefined ? { description } : {};
       const v = version !== undefined ? { version } : {};
       const dt = exp === undefined ? undefined : new Date(exp);
-      const r =
-        (await srv.updatePluginMeta(c.db, p.id, { ...n, ...d, ...v }, dt)) ?? fail('NOT_FOUND', NF);
+      const r = (await srv.updatePluginMeta(c.db, p.id, { ...n, ...d, ...v }, dt)) ?? fail('NOT_FOUND', NF);
       await audit(c, 'updated', r.id, patch);
       return toPluginApi(r, await filesOf(c.db, r.id));
     } catch (err) {

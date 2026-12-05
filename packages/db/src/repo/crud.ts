@@ -17,13 +17,7 @@ import {
   type SQLWrapper,
   sql,
 } from 'drizzle-orm';
-import type {
-  AnyPgColumn,
-  AnyPgTable,
-  IndexColumn,
-  PgInsertValue,
-  PgUpdateSetSource,
-} from 'drizzle-orm/pg-core';
+import type { AnyPgColumn, AnyPgTable, IndexColumn, PgInsertValue, PgUpdateSetSource } from 'drizzle-orm/pg-core';
 import type { DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
 import * as S from '../schema.js';
@@ -50,14 +44,7 @@ const TS_CURSOR = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})\.(\d{6})Z$/;
 export function isCanonicalTimestamp(value: string): boolean {
   const m = TS_CURSOR.exec(value);
   if (m === null) return false;
-  const [y, mo, d, h, mi, s] = m.slice(1, 7).map(Number) as [
-    number,
-    number,
-    number,
-    number,
-    number,
-    number,
-  ];
+  const [y, mo, d, h, mi, s] = m.slice(1, 7).map(Number) as [number, number, number, number, number, number];
   if (y === 0) return false;
   const dt = new Date(0);
   dt.setUTCFullYear(y, mo - 1, d);
@@ -104,12 +91,7 @@ function decodeValueCursor(raw: string, kind: CursorKind): { v: string; id: stri
   return { v, id };
 }
 
-export function keysetBound(
-  table: KeysetTable,
-  cursorId: string,
-  column: AnyPgColumn,
-  direction: 'asc' | 'desc',
-): SQL;
+export function keysetBound(table: KeysetTable, cursorId: string, column: AnyPgColumn, direction: 'asc' | 'desc'): SQL;
 export function keysetBound(
   table: AnyPgTable,
   cursorId: string,
@@ -184,9 +166,7 @@ export async function keysetPage<T extends { id: string }>(
       filters.push(sql`(${col}, ${id}) ${op} (${val}, ${decoded.id})`);
     }
   }
-  const cursorOf = valueCursor
-    ? (r: T) => encodeJsonCursor({ v: valueCursor(r), id: r.id })
-    : undefined;
+  const cursorOf = valueCursor ? (r: T) => encodeJsonCursor({ v: valueCursor(r), id: r.id }) : undefined;
   return paginate(await load({ where: and(...filters), limit: limit + 1 }), limit, cursorOf);
 }
 
@@ -205,8 +185,7 @@ export function whereAnd(...conds: (SQL | undefined)[]): SQL | undefined {
   return active.length > 0 ? and(...active) : undefined;
 }
 
-export const optEq = <T>(col: AnyPgColumn, val: T | undefined) =>
-  val !== undefined ? eq(col, val) : undefined;
+export const optEq = <T>(col: AnyPgColumn, val: T | undefined) => (val !== undefined ? eq(col, val) : undefined);
 
 export const nullOrEq = <T>(col: AnyPgColumn, val: T | null) =>
   val === null ? isNull(col) : or(isNull(col), eq(col, val));
@@ -276,12 +255,8 @@ export async function forShare<T extends AnyPgTable>(
   );
 }
 
-export const getById = <T extends KeysetTable>(
-  db: DbHandle,
-  table: T,
-  id: string,
-  ...where: (SQL | undefined)[]
-) => getOne(db, table, eq(table.id, id), ...where);
+export const getById = <T extends KeysetTable>(db: DbHandle, table: T, id: string, ...where: (SQL | undefined)[]) =>
+  getOne(db, table, eq(table.id, id), ...where);
 
 export async function val<C extends AnyPgColumn>(
   db: DbHandle,
@@ -332,9 +307,7 @@ export async function listRows<T extends AnyPgTable>(
     .from(table as AnyPgTable)
     .where(whereAnd(...(opts?.where ?? [])));
   const ordered = opts?.orderBy?.length ? base.orderBy(...opts.orderBy) : base;
-  return (
-    opts?.limit !== undefined ? await ordered.limit(opts.limit) : await ordered
-  ) as RowOf<T>[];
+  return (opts?.limit !== undefined ? await ordered.limit(opts.limit) : await ordered) as RowOf<T>[];
 }
 
 export function listKeyset<T extends IdTable>(
@@ -351,7 +324,8 @@ export function listKeyset<T extends IdTable>(
   },
 ): Promise<CursorPage<RowOf<T>> | null> {
   const dir = opts.direction ?? 'desc';
-  const col = opts.column ?? (table as unknown as { createdAt: AnyPgColumn }).createdAt;
+  const col = opts.column ?? ('createdAt' in table ? (table.createdAt as AnyPgColumn) : undefined);
+  if (!col) throw new Error('listKeyset requires opts.column or table.createdAt');
   const order = dir === 'asc' ? [asc(col), asc(table.id)] : [desc(col), desc(table.id)];
   return keysetPage<RowOf<T>>(db, {
     table,
@@ -392,10 +366,7 @@ export async function insertIgnore<T extends AnyPgTable>(
   target?: IndexColumn | IndexColumn[],
 ): Promise<RowOf<T> | null> {
   const q = db.insert(table).values(values);
-  const rows = await (target
-    ? q.onConflictDoNothing({ target })
-    : q.onConflictDoNothing()
-  ).returning();
+  const rows = await (target ? q.onConflictDoNothing({ target }) : q.onConflictDoNothing()).returning();
   return (rows[0] as RowOf<T> | undefined) ?? null;
 }
 
@@ -407,11 +378,7 @@ export async function upsertOne<T extends AnyPgTable>(
   set: PgUpdateSetSource<T>,
 ): Promise<RowOf<T>> {
   return mustFirst(
-    (await db
-      .insert(table)
-      .values(values)
-      .onConflictDoUpdate({ target, set })
-      .returning()) as RowOf<T>[],
+    (await db.insert(table).values(values).onConflictDoUpdate({ target, set }).returning()) as RowOf<T>[],
   );
 }
 
@@ -522,24 +489,13 @@ export async function deleteCount<T extends AnyPgTable>(
   ).length;
 }
 
-export const deleteWhere = async <T extends AnyPgTable>(
-  db: DbHandle,
-  table: T,
-  ...where: (SQL | undefined)[]
-) => (await deleteCount(db, table, ...where)) > 0;
+export const deleteWhere = async <T extends AnyPgTable>(db: DbHandle, table: T, ...where: (SQL | undefined)[]) =>
+  (await deleteCount(db, table, ...where)) > 0;
 
-export const deleteById = <T extends KeysetTable>(
-  db: DbHandle,
-  table: T,
-  id: string,
-  ...where: (SQL | undefined)[]
-) => deleteWhere(db, table, eq(table.id, id), ...where);
+export const deleteById = <T extends KeysetTable>(db: DbHandle, table: T, id: string, ...where: (SQL | undefined)[]) =>
+  deleteWhere(db, table, eq(table.id, id), ...where);
 
-export async function countWhere(
-  db: DbHandle,
-  table: AnyPgTable,
-  ...where: (SQL | undefined)[]
-): Promise<number> {
+export async function countWhere(db: DbHandle, table: AnyPgTable, ...where: (SQL | undefined)[]): Promise<number> {
   const [row] = await db
     .select({ total: count() })
     .from(table)
@@ -547,11 +503,7 @@ export async function countWhere(
   return Number(row?.total ?? 0);
 }
 
-export async function existsWhere(
-  db: DbHandle,
-  table: AnyPgTable,
-  ...where: (SQL | undefined)[]
-): Promise<boolean> {
+export async function existsWhere(db: DbHandle, table: AnyPgTable, ...where: (SQL | undefined)[]): Promise<boolean> {
   return (
     (
       await db
@@ -579,10 +531,7 @@ export async function groupByCol<T extends AnyPgTable, K extends keyof RowOf<T>>
   return Map.groupBy(rows, (row) => String(row[key]));
 }
 
-export async function rethrowUnique<T>(
-  fn: () => Promise<T>,
-  onUnique: (err: unknown) => never,
-): Promise<T> {
+export async function rethrowUnique<T>(fn: () => Promise<T>, onUnique: (err: unknown) => never): Promise<T> {
   try {
     return await fn();
   } catch (err) {
@@ -600,17 +549,12 @@ function hasPgCause(err: unknown, match: (cause: object) => boolean): boolean {
   return false;
 }
 
-export const isPgCode = (err: unknown, code: string) =>
-  hasPgCause(err, (c) => 'errno' in c && c.errno === code);
+export const isPgCode = (err: unknown, code: string) => hasPgCause(err, (c) => 'errno' in c && c.errno === code);
 
 export const isPgConstraint = (err: unknown, codes: string[], constraint: string) =>
   hasPgCause(
     err,
-    (c) =>
-      'errno' in c &&
-      'constraint' in c &&
-      codes.some((k) => c.errno === k) &&
-      c.constraint === constraint,
+    (c) => 'errno' in c && 'constraint' in c && codes.some((k) => c.errno === k) && c.constraint === constraint,
   );
 
 export const touchUpdatedAt = (column: AnyColumn) =>
@@ -654,28 +598,17 @@ const lockXact = async (tx: Transaction, key: string) => {
 export const lockAgentBindings = (tx: Transaction) => lockXact(tx, AGENT_BINDINGS_LOCK_KEY);
 export const lockAuditChain = (tx: Transaction) => lockXact(tx, 'agentport.audit-chain');
 export const lockBootstrap = (tx: Transaction) => lockXact(tx, 'agentport:bootstrap');
-export const lockDefaultRuntimeEnvironment = (tx: Transaction) =>
-  lockXact(tx, 'agentport.runtime-environment-default');
+export const lockDefaultRuntimeEnvironment = (tx: Transaction) => lockXact(tx, 'agentport.runtime-environment-default');
 export const lockKnowledgeSyncSource = (tx: Transaction, sourceId: string) =>
   lockXact(tx, `agentport.knowledge-sync:${sourceId}`);
-export const lockPolicyApproval = (
-  tx: Transaction,
-  requestedBy: string,
-  payloadHash: string,
-  destination: string,
-) =>
-  lockXact(
-    tx,
-    `agentport.policy-approval:${JSON.stringify([requestedBy, payloadHash, destination])}`,
-  );
+export const lockPolicyApproval = (tx: Transaction, requestedBy: string, payloadHash: string, destination: string) =>
+  lockXact(tx, `agentport.policy-approval:${JSON.stringify([requestedBy, payloadHash, destination])}`);
 
 export async function lockRunResources(tx: Transaction, agentId: string, subAgentIds?: string[]) {
   await lockAgentBindings(tx);
   const children = await pluck(tx, S.agents, S.agents.id, {
     where: [
-      subAgentIds === undefined
-        ? eq(S.agents.parentId, agentId)
-        : inArray(S.agents.id, subAgentIds),
+      subAgentIds === undefined ? eq(S.agents.parentId, agentId) : inArray(S.agents.id, subAgentIds),
       eq(S.agents.enabled, true),
     ],
     orderBy: [asc(S.agents.id)],
@@ -712,10 +645,7 @@ export const getRunChannelAccess = async (
       .innerJoin(S.channels, eq(S.channels.id, i.channelId))
       .leftJoin(
         S.channelMembers,
-        and(
-          eq(S.channelMembers.channelId, i.channelId),
-          eq(S.channelMembers.businessId, i.businessId),
-        ),
+        and(eq(S.channelMembers.channelId, i.channelId), eq(S.channelMembers.businessId, i.businessId)),
       )
       .where(
         and(
@@ -737,11 +667,7 @@ export const markChannelWakeEnqueued = (db: DbHandle, i: { id: string; claimedAt
     eq(S.channelWakes.claimedAt, i.claimedAt),
   );
 
-export function resourceScopeWhere(
-  access: ResourceAccessFilter,
-  idCol: SQLWrapper,
-  ownerCol: SQLWrapper,
-) {
+export function resourceScopeWhere(access: ResourceAccessFilter, idCol: SQLWrapper, ownerCol: SQLWrapper) {
   if (access.platform) return undefined;
   const v: SQL[] = [];
   if (access.own) v.push(sql`${ownerCol} = ${access.businessId}`);

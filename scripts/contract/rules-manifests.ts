@@ -2,22 +2,12 @@ import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import type { ContractContext, RuleModule } from './context.js';
 
-const MANIFEST_RULES = [
-  'node-version-lock',
-  'catalog-shared-deps',
-  'dockerfile-workspace-sync',
-] as const;
-const node24Re =
-  /^(?:[\^~]?24(?:\.(?:\d+(?:\.(?:\d+|x|X|\*))?|x|X|\*))?|>=24(?:\.\d+){0,2}\s+<25(?:\.0){0,2})$/;
+const MANIFEST_RULES = ['node-version-lock', 'catalog-shared-deps', 'dockerfile-workspace-sync'] as const;
+const node24Re = /^(?:[\^~]?24(?:\.(?:\d+(?:\.(?:\d+|x|X|\*))?|x|X|\*))?|>=24(?:\.\d+){0,2}\s+<25(?:\.0){0,2})$/;
 const dockerNodeRe = /^\s*FROM\s+(?:--\S+\s+)*(?:[^\s/]+\/)*node(?::|@|\s|$)/i;
 const dockerNode24Re = /^\s*FROM\s+(?:--\S+\s+)*(?:[^\s/]+\/)*node:24(?:\.\d+)*(?:-|\s|@|$)/i;
 const lockReason = 'Node.js 与 @types/node 永久锁定 24.x，禁止升级到 26+';
-const depFields = [
-  'dependencies',
-  'devDependencies',
-  'optionalDependencies',
-  'peerDependencies',
-] as const;
+const depFields = ['dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies'] as const;
 
 type Manifest = {
   engines?: { node?: unknown };
@@ -28,11 +18,7 @@ type Manifest = {
 const isValidNode24 = (v: unknown, allowCatalog = false) =>
   typeof v === 'string' && ((allowCatalog && v === 'catalog:') || node24Re.test(v));
 
-function checkDirectTypesNode(
-  ctx: ContractContext,
-  manifestPath: string,
-  manifest: Manifest,
-): void {
+function checkDirectTypesNode(ctx: ContractContext, manifestPath: string, manifest: Manifest): void {
   for (const field of depFields) {
     const v = manifest[field]?.['@types/node'];
     if (v !== undefined && !isValidNode24(v, true)) {
@@ -72,10 +58,7 @@ function checkManifestsAndCatalog(ctx: ContractContext): void {
     checkDirectTypesNode(ctx, rootPath, rootPkg);
   }
 
-  const sharedUses = new Map<
-    string,
-    { pkgDir: string; pkgPath: string; field: string; version: unknown }[]
-  >();
+  const sharedUses = new Map<string, { pkgDir: string; pkgPath: string; field: string; version: unknown }[]>();
   for (const name of existsSync(ctx.packagesDir) ? readdirSync(ctx.packagesDir).sort() : []) {
     const pkgPath = join(ctx.packagesDir, name, 'package.json');
     if (!existsSync(pkgPath)) continue;
@@ -132,10 +115,7 @@ function checkDockerfile(ctx: ContractContext): void {
   for (const [idx, line] of ctx.read(dfPath).split('\n').entries()) {
     const lineNo = idx + 1;
     if (checkNode && dockerNodeRe.test(line) && !dockerNode24Re.test(line)) {
-      ctx.report(
-        'node-version-lock',
-        `Dockerfile:${lineNo}: ${line.trim()}（${lockReason}，须使用 node:24 镜像）`,
-      );
+      ctx.report('node-version-lock', `Dockerfile:${lineNo}: ${line.trim()}（${lockReason}，须使用 node:24 镜像）`);
     }
     if (!checkSync) continue;
     const cm = /^\s*COPY\s+(.+)$/i.exec(line);
@@ -179,18 +159,12 @@ function checkDockerfile(ctx: ContractContext): void {
     if (hasPkgCopy) {
       for (const pkg of wsPkgs) {
         if (!copiedManifests.has(pkg))
-          ctx.report(
-            'dockerfile-workspace-sync',
-            `Dockerfile: 缺少子包 packages/${pkg}/package.json 的 COPY 声明`,
-          );
+          ctx.report('dockerfile-workspace-sync', `Dockerfile: 缺少子包 packages/${pkg}/package.json 的 COPY 声明`);
       }
     }
     for (const ref of refs) {
       if (!wsPkgs.has(ref.pkg))
-        ctx.report(
-          'dockerfile-workspace-sync',
-          `Dockerfile:${ref.line}: 引用了不存在的子包 packages/${ref.pkg}`,
-        );
+        ctx.report('dockerfile-workspace-sync', `Dockerfile:${ref.line}: 引用了不存在的子包 packages/${ref.pkg}`);
     }
   }
 }

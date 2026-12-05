@@ -10,9 +10,7 @@ const posInt = (v: unknown, l: string) => {
   return Number.isSafeInteger(n) && n > 0 ? n : K.badSchema(l);
 };
 const optStatus = (v: unknown, l: string) =>
-  v === undefined || typeof v === 'string' || (typeof v === 'number' && Number.isInteger(v))
-    ? v
-    : K.badSchema(l);
+  v === undefined || typeof v === 'string' || (typeof v === 'number' && Number.isInteger(v)) ? v : K.badSchema(l);
 
 const parseDoc = (raw: unknown, l: string) => {
   const o = K.asObj(raw, l);
@@ -57,12 +55,7 @@ async function initYuque(config: K.SourceConfig, signal?: AbortSignal) {
   };
 }
 
-export async function readYuque({
-  config,
-  cursor,
-  signal,
-  col,
-}: K.ReadCtx): Promise<K.SourceSnapshot> {
+export async function readYuque({ config, cursor, signal, col }: K.ReadCtx): Promise<K.SourceSnapshot> {
   const prev = K.parseCursor(cursor);
   const ctx = await initYuque(config, signal);
   const ids = new Set<number>();
@@ -117,8 +110,7 @@ export async function readYuque({
         (await ctx.http.obj(`/api/v2/repos/${ctx.repoId}/docs/${s.id}`, 'yuque doc')).data,
         'yuque doc',
       );
-      if (d.id !== s.id)
-        throw new Error(`yuque detail id ${d.id} did not match listed doc ${s.id}`);
+      if (d.id !== s.id) throw new Error(`yuque detail id ${d.id} did not match listed doc ${s.id}`);
       if (d.type !== 'Doc') {
         col.failRaw(extId, title, 'skipped', `unsupported yuque doc type ${d.type}`);
         return;
@@ -130,13 +122,9 @@ export async function readYuque({
       const clean = sanitizeSegment(d.title.trim() || title, String(s.id));
       const path = col.uniquePath(`${clean}.md`, String(s.id));
       const slug = d.slug ?? s.slug;
-      const url =
-        d.bookNs && slug ? `${ctx.base}/${K.encodeSegments(d.bookNs)}/${K.enc(slug)}` : '';
+      const url = d.bookNs && slug ? `${ctx.base}/${K.encodeSegments(d.bookNs)}/${K.enc(slug)}` : '';
       const rev = d.updatedAt ?? s.updatedAt;
-      const [body, html] = [
-        d.body?.trim() ? d.body : undefined,
-        d.bodyHtml?.trim() ? d.bodyHtml : undefined,
-      ];
+      const [body, html] = [d.body?.trim() ? d.body : undefined, d.bodyHtml?.trim() ? d.bodyHtml : undefined];
       const meta = { url, ...(rev ? { rev } : {}) };
       if (d.format === 'markdown' || d.format === 'lake') {
         if (body) col.md(extId, clean, path, body, meta);

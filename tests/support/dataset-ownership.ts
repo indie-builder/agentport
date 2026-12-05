@@ -8,8 +8,7 @@ export function resolveOwnership<T>(i: {
   nameOf: (e: T) => string;
 }): { kind: 'reuse'; entity: T } | { kind: 'create' } | { kind: 'conflict'; message: string } {
   if (i.hasRecord) {
-    if (!i.owned)
-      return { kind: 'conflict', message: `${i.label} 已归属 ${i.dataset}，但当前不存在` };
+    if (!i.owned) return { kind: 'conflict', message: `${i.label} 已归属 ${i.dataset}，但当前不存在` };
     if (i.nameOf(i.owned) !== i.expectedName) {
       return {
         kind: 'conflict',
@@ -18,7 +17,6 @@ export function resolveOwnership<T>(i: {
     }
     return { kind: 'reuse', entity: i.owned };
   }
-  if (i.named)
-    return { kind: 'conflict', message: `${i.label} 已存在但不在 ${i.dataset} manifest 中` };
+  if (i.named) return { kind: 'conflict', message: `${i.label} 已存在但不在 ${i.dataset} manifest 中` };
   return { kind: 'create' };
 }

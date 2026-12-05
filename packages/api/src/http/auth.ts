@@ -21,11 +21,7 @@ export interface AuthService {
         query?: { disableRefresh?: boolean };
         returnHeaders: true;
       }): Promise<{ response: unknown; headers: Headers }>;
-      (input: {
-        headers: Headers;
-        query?: { disableRefresh?: boolean };
-        returnHeaders?: false;
-      }): Promise<unknown>;
+      (input: { headers: Headers; query?: { disableRefresh?: boolean }; returnHeaders?: false }): Promise<unknown>;
     };
     signInUsername(input: {
       body: { username: string; password: string };
@@ -37,11 +33,7 @@ export interface AuthService {
       body: { currentPassword: string; newPassword: string; revokeOtherSessions: boolean };
       headers: Headers;
     }): Promise<unknown>;
-    updateUser(input: {
-      body: { name: string };
-      headers: Headers;
-      returnHeaders: true;
-    }): Promise<{ headers: Headers }>;
+    updateUser(input: { body: { name: string }; headers: Headers; returnHeaders: true }): Promise<{ headers: Headers }>;
     listSessions(input: { headers: Headers }): Promise<
       Array<{
         id: string;

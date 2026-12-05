@@ -16,10 +16,7 @@ export function useRefetchWhenRunEnds(identity: string, active: boolean, queryKe
 const pick = (prev: PublicRunQuestion, next: PublicRunQuestion) =>
   prev.status !== 'pending' && next.status === 'pending' ? prev : next;
 
-export function withRunQuestion(
-  items: PublicRunQuestion[] | undefined,
-  q: PublicRunQuestion,
-): PublicRunQuestion[] {
+export function withRunQuestion(items: PublicRunQuestion[] | undefined, q: PublicRunQuestion): PublicRunQuestion[] {
   if (!items) return [q];
   const i = items.findIndex((x) => x.requestId === q.requestId);
   const cur = i < 0 ? undefined : items[i];

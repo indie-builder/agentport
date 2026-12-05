@@ -44,8 +44,7 @@ type PendingSave = { state: Record<string, unknown>; source: Source; failed?: tr
 const APPROVAL_REQUIRED = '需要批准：';
 const HAS_ROOT = /^\s*root\s*=/m;
 const previewParser = RL.createParser(openUiLibrary.toJSONSchema(), openUiLibrary.root);
-const isComplete = (s: Source): s is BlockRef =>
-  Boolean(s.conversationId && s.messageId && s.blockKey !== undefined);
+const isComplete = (s: Source): s is BlockRef => Boolean(s.conversationId && s.messageId && s.blockKey !== undefined);
 const srcOf = (p: OpenUiBlockProps): Source => ({
   conversationId: p.conversationId,
   messageId: p.messageId,
@@ -70,9 +69,7 @@ export function OpenUiBlock(props: OpenUiBlockProps) {
   const latest = React.useRef(props);
   latest.current = props;
 
-  const [approvals, setApprovals] = React.useState<Array<{ approvalId: string; toolName: string }>>(
-    [],
-  );
+  const [approvals, setApprovals] = React.useState<Array<{ approvalId: string; toolName: string }>>([]);
   const [approved, setApproved] = React.useState<ReadonlySet<string>>(new Set());
   const [saveError, setSaveError] = React.useState<{
     error: unknown;
@@ -141,8 +138,7 @@ export function OpenUiBlock(props: OpenUiBlockProps) {
         lastSynced.current = JSON.stringify(p.state);
         if (mounted.current) setSaveError(null);
       } catch (error) {
-        if (!pendingRef.current)
-          pendingRef.current = { state: p.state, source: target, failed: true };
+        if (!pendingRef.current) pendingRef.current = { state: p.state, source: target, failed: true };
         if (mounted.current) setSaveError({ error, state: p.state });
       } finally {
         inFlight.current = null;
@@ -197,33 +193,26 @@ export function OpenUiBlock(props: OpenUiBlockProps) {
     timer.current = setTimeout(() => void flush(), 400);
   };
 
-  const callTool = React.useCallback(
-    async (params: { name: string; arguments?: Record<string, unknown> }) => {
-      const src = srcOf(latest.current);
-      const handler = latest.current.onToolCall;
-      if (!isComplete(src) || !handler)
-        throw new Error('这一轮界面还没保存，暂时无法查询数据；请等本轮结束后重试');
-      const res = await handler({ ...src, toolName: params.name, args: params.arguments ?? {} });
-      if (res.status === 'ok') return { content: [], structuredContent: res.data };
-      if (res.status === 'approval_required') {
-        setApproved((p) =>
-          p.has(res.approvalId) ? new Set([...p].filter((id) => id !== res.approvalId)) : p,
-        );
-        setApprovals((p) =>
-          p.some((x) => x.approvalId === res.approvalId)
-            ? p
-            : [...p, { approvalId: res.approvalId, toolName: params.name }],
-        );
-        throw new Error(`${APPROVAL_REQUIRED}${params.name}`);
-      }
-      return { isError: true, content: [{ type: 'text', text: res.error }] };
-    },
-    [],
-  );
+  const callTool = React.useCallback(async (params: { name: string; arguments?: Record<string, unknown> }) => {
+    const src = srcOf(latest.current);
+    const handler = latest.current.onToolCall;
+    if (!isComplete(src) || !handler) throw new Error('这一轮界面还没保存，暂时无法查询数据；请等本轮结束后重试');
+    const res = await handler({ ...src, toolName: params.name, args: params.arguments ?? {} });
+    if (res.status === 'ok') return { content: [], structuredContent: res.data };
+    if (res.status === 'approval_required') {
+      setApproved((p) => (p.has(res.approvalId) ? new Set([...p].filter((id) => id !== res.approvalId)) : p));
+      setApprovals((p) =>
+        p.some((x) => x.approvalId === res.approvalId)
+          ? p
+          : [...p, { approvalId: res.approvalId, toolName: params.name }],
+      );
+      throw new Error(`${APPROVAL_REQUIRED}${params.name}`);
+    }
+    return { isError: true, content: [{ type: 'text', text: res.error }] };
+  }, []);
 
   const toolProvider = React.useMemo<RL.McpClientLike | null>(
-    () =>
-      onToolCall && conversationId && messageId && blockKey !== undefined ? { callTool } : null,
+    () => (onToolCall && conversationId && messageId && blockKey !== undefined ? { callTool } : null),
     [onToolCall, conversationId, messageId, blockKey, callTool],
   );
 
@@ -301,13 +290,7 @@ export function OpenUiBlock(props: OpenUiBlockProps) {
         onStateUpdate={handleState}
         onParseResult={(result: RL.ParseResult | null) => {
           declared.current = result?.stateDeclarations ?? {};
-          if (
-            streaming ||
-            !latest.current.onInvalid ||
-            result?.root != null ||
-            reported.current === program
-          )
-            return;
+          if (streaming || !latest.current.onInvalid || result?.root != null || reported.current === program) return;
           reported.current = program;
           latest.current.onInvalid(program);
         }}
@@ -401,13 +384,7 @@ function QueryFailure() {
       tone="warning"
       errors={errors}
       action={
-        <Button
-          variant="outline"
-          size="sm"
-          className="shrink-0"
-          disabled={isLoading || !errors.length}
-          onClick={retry}
-        >
+        <Button variant="outline" size="sm" className="shrink-0" disabled={isLoading || !errors.length} onClick={retry}>
           <RefreshCw className="size-3.5" aria-hidden="true" />
           重试
         </Button>
@@ -448,9 +425,7 @@ function ApprovalEntry({
                 {done
                   ? '已批准；本次调用不会自动重放，请重试查询或重新点击原操作。'
                   : '需要批准后才能调用。批准后请重试查询或重新点击原操作；本次调用不会自动重放。'}{' '}
-                <span className="text-muted-foreground">
-                  批准在本会话内有效，8 小时后需重新批准。
-                </span>
+                <span className="text-muted-foreground">批准在本会话内有效，8 小时后需重新批准。</span>
               </div>
               {done ? null : (
                 <Button

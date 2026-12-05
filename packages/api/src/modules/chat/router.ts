@@ -78,9 +78,7 @@ async function copyBranchFiles(
 const chatMainRouter = {
   startRun: os.startRun.handler(async ({ input: { body }, context: c }) => {
     const res = await U.startRun(requireUser(c), body, runDeps(c));
-    return res === null
-      ? { status: 204 as const, body: undefined }
-      : { status: 202 as const, body: res };
+    return res === null ? { status: 204 as const, body: undefined } : { status: 202 as const, body: res };
   }),
   regenerate: os.regenerate.handler(async ({ input: i, context: c }) => {
     const body = await U.regenerateLastRun(requireUser(c), i.params.conversationId, runDeps(c));
@@ -143,9 +141,7 @@ const chatMainRouter = {
     const [access, limit] = [accessFilter(c, 'conversations.read'), q.limit];
     const f = { ...(q.agentId && { agentId: q.agentId }), ...cursorOption(q.cursor) };
     const page = await chat.listConversations(c.db, { ...f, limit, access });
-    return mapPage(page, (r) =>
-      isoDates(r, { lastMessage: r.lastMessage && isoDates(r.lastMessage) }),
-    );
+    return mapPage(page, (r) => isoDates(r, { lastMessage: r.lastMessage && isoDates(r.lastMessage) }));
   }),
   listOutputs: os.listOutputs.handler(async ({ input: i, context: c }) =>
     A.listConvOutputs(c, await A.loadReadableConversation(c, i.params.id), i.query),
@@ -166,18 +162,13 @@ export function createChatRouter(options?: { sessionCleanupTimeoutMs?: number | 
       const deletion = { id: i.params.id, access: accessFilter(c, 'conversations.delete') };
       const base = { client: c.client, redisUrl: c.config.REDIS_URL, deletion };
       const opt = tmo !== undefined ? { sessionCleanupTimeoutMs: tmo } : {};
-      const del = requireFound(
-        await U.deleteConversationWithSandboxes({ ...base, ...opt }),
-        'conversation',
-      );
+      const del = requireFound(await U.deleteConversationWithSandboxes({ ...base, ...opt }), 'conversation');
       const [root, slug, id] = [c.config.WORKSPACES_DIR, del.agentSlug, del.id];
       const warn = (msg: string) => (err: unknown) => c.log.warn({ err, conversationId: id }, msg);
       const dir = { root, slug, conversationId: id };
       const drop = [
         rm(C.sdkSessionDir(root, slug, id), RM_OPT).catch(warn('sdk session cleanup failed')),
-        rm(C.sessionSandboxDir(root, slug, id), RM_OPT).catch(
-          warn('session sandbox cleanup failed'),
-        ),
+        rm(C.sessionSandboxDir(root, slug, id), RM_OPT).catch(warn('session sandbox cleanup failed')),
         C.removeConversationOutputs(dir).catch(warn('output cleanup failed')),
         C.removeConversationInputs(dir).catch(warn('input cleanup failed')),
       ];

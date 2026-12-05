@@ -33,9 +33,7 @@ test('smoke: generated server, tool, connection test, agent files', { session: '
     const schema = screen.getByLabel('inputSchema (JSON)');
     await schema.focus();
     await schema.press('ControlOrMeta+a');
-    await schema.pressSequentially(
-      '{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}',
-    );
+    await schema.pressSequentially('{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}');
     await screen.getByRole('button', '添加').tap();
     await expect(screen.getByText('工具已添加')).toBeVisible();
 
@@ -108,8 +106,7 @@ test('smoke: generated server, tool, connection test, agent files', { session: '
       if (!id) continue;
       try {
         const r = await browserFetch(browser, 'DELETE', `/api/${res}/${id}`);
-        if (r.status !== 204 && r.status !== 404)
-          errors.push(new Error(`清理 ${res}/${id} 失败 ${r.status}`));
+        if (r.status !== 204 && r.status !== 404) errors.push(new Error(`清理 ${res}/${id} 失败 ${r.status}`));
       } catch (e) {
         errors.push(e);
       }
@@ -156,8 +153,7 @@ test('smoke: chat runs to a successful terminal state', { session: 'admin' }, as
       );
       return items[0] && !['queued', 'running'].includes(items[0].status) ? items[0] : null;
     });
-    if (latest.status !== 'succeeded')
-      throw new Error(`聊天运行未成功：${latest.status} ${latest.error ?? ''}`);
+    if (latest.status !== 'succeeded') throw new Error(`聊天运行未成功：${latest.status} ${latest.error ?? ''}`);
   } catch (e) {
     failure = e;
   }

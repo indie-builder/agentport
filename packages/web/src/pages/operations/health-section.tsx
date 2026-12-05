@@ -1,13 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import {
-  CircleAlert,
-  CircleCheck,
-  CircleDashed,
-  CircleX,
-  HeartPulse,
-  ListChecks,
-  LoaderCircle,
-} from 'lucide-react';
+import { CircleAlert, CircleCheck, CircleDashed, CircleX, HeartPulse, ListChecks, LoaderCircle } from 'lucide-react';
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from 'react';
 import { DetailInspector } from '../../components/detail-inspector.js';
 import { type RecordRow, RecordRows } from '../../components/record-rows.js';
@@ -45,9 +37,7 @@ const Pill = ({ state }: { state: State }) => {
 const Reason = ({ tone = 'danger', text }: { tone?: 'warn' | 'danger'; text: string }) => {
   const Icon = tone === 'warn' ? CircleAlert : CircleX;
   return (
-    <div
-      className={`flex items-start gap-1.5 text-sm ${tone === 'warn' ? 'text-warning' : 'text-danger'}`}
-    >
+    <div className={`flex items-start gap-1.5 text-sm ${tone === 'warn' ? 'text-warning' : 'text-danger'}`}>
       <Icon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
       <span className="min-w-0 break-words [overflow-wrap:anywhere]">{text}</span>
     </div>
@@ -55,33 +45,17 @@ const Reason = ({ tone = 'danger', text }: { tone?: 'warn' | 'danger'; text: str
 };
 
 const unknown = (desc?: string) =>
-  idleEmpty(
-    <CircleDashed className="size-4" aria-hidden="true" />,
-    '暂未采集到指标',
-    desc,
-    undefined,
-    'inline',
-  );
+  idleEmpty(<CircleDashed className="size-4" aria-hidden="true" />, '暂未采集到指标', desc, undefined, 'inline');
 const readyOk = (p: HealthProbe<HealthReady>) =>
-  p.reachable &&
-  p.httpStatus === 200 &&
-  p.body?.status === 'ok' &&
-  p.body.db === 'ok' &&
-  p.body.redis === 'ok';
+  p.reachable && p.httpStatus === 200 && p.body?.status === 'ok' && p.body.db === 'ok' && p.body.redis === 'ok';
 
-const readyErr = (r: {
-  isPending: boolean;
-  isError: boolean;
-  data: HealthProbe<HealthReady> | undefined;
-}) => {
+const readyErr = (r: { isPending: boolean; isError: boolean; data: HealthProbe<HealthReady> | undefined }) => {
   if (r.isPending) return null;
   const p = r.data;
   if (r.isError || !p) return '就绪检查请求失败。';
   if (!p.reachable) return p.error ?? '就绪检查端点不可达。';
   if (readyOk(p)) return null;
-  const bad = [p.body?.db === 'error' && '数据库', p.body?.redis === 'error' && 'Redis'].filter(
-    Boolean,
-  );
+  const bad = [p.body?.db === 'error' && '数据库', p.body?.redis === 'error' && 'Redis'].filter(Boolean);
   return `就绪检查返回 HTTP ${p.httpStatus ?? '未知'}${bad.length ? `：${bad.join('、')} 不可用。` : '，响应体无法解析。'}`;
 };
 
@@ -177,11 +151,7 @@ function SmokeSheet(p: {
       footer={
         <div className="flex justify-end">
           <Button variant="outline" disabled={busy} onClick={() => void run()}>
-            <Icon
-              data-icon="inline-start"
-              className={busy ? 'animate-spin' : undefined}
-              aria-hidden="true"
-            />
+            <Icon data-icon="inline-start" className={busy ? 'animate-spin' : undefined} aria-hidden="true" />
             重新运行
           </Button>
         </div>
@@ -204,13 +174,8 @@ function SmokeSheet(p: {
           ) : (
             <ul>
               {steps.map((s) => (
-                <li
-                  key={s.label}
-                  className="flex flex-wrap items-start gap-3 border-b py-3 text-sm last:border-b-0"
-                >
-                  <StatusBadge tone={s.ok ? 'success' : 'danger'}>
-                    {s.ok ? '通过' : '失败'}
-                  </StatusBadge>
+                <li key={s.label} className="flex flex-wrap items-start gap-3 border-b py-3 text-sm last:border-b-0">
+                  <StatusBadge tone={s.ok ? 'success' : 'danger'}>{s.ok ? '通过' : '失败'}</StatusBadge>
                   <div className="flex min-w-0 flex-1 flex-col gap-1">
                     <span className="min-w-0 break-all font-mono text-xs text-fg">{s.label}</span>
                     <span
@@ -260,15 +225,7 @@ export function HealthSection(p: HealthSectionProps = {}) {
   const qh = judgeQueue(queue);
   const qMsg = `${qh.message}${qh.hint ? ` ${qh.hint}` : ''}`;
   const ms = (bad: boolean, ok = true): State =>
-    metrics.isPending
-      ? 'pending'
-      : !d
-        ? 'unknown'
-        : bad
-          ? 'error'
-          : ok && !metrics.isError
-            ? 'ok'
-            : 'warn';
+    metrics.isPending ? 'pending' : !d ? 'unknown' : bad ? 'error' : ok && !metrics.isError ? 'ok' : 'warn';
   const liveSt: State = live.isPending
     ? 'pending'
     : live.isError || !live.data.reachable || live.data.httpStatus !== 200
@@ -283,13 +240,7 @@ export function HealthSection(p: HealthSectionProps = {}) {
       : null;
   const probes: [string, string, State, string | null, string][] = [
     ['存活检查', '/health/live', liveSt, lErr, 'sm:pr-5'],
-    [
-      '就绪检查',
-      '/health/ready',
-      ready.isPending ? 'pending' : rErr ? 'error' : 'ok',
-      rErr,
-      'sm:pl-5',
-    ],
+    ['就绪检查', '/health/ready', ready.isPending ? 'pending' : rErr ? 'error' : 'ok', rErr, 'sm:pl-5'],
   ];
   const cards: [string, State, RecordRow[] | null, ReactNode, ReactNode][] = [
     [
@@ -327,17 +278,13 @@ export function HealthSection(p: HealthSectionProps = {}) {
           ['连接上限', db.maxConnections === null ? '未提供' : String(db.maxConnections)],
         ),
       d && unknown('指标端点未返回数据库数据。'),
-      db && !db.connected && (
-        <Reason text="数据库探测失败：检查 DATABASE_URL 与 PostgreSQL 服务。" />
-      ),
+      db && !db.connected && <Reason text="数据库探测失败：检查 DATABASE_URL 与 PostgreSQL 服务。" />,
     ],
     [
       'Redis',
       ms(!redis),
       redis && mkRows(['Ping', `${redis.pingMs} ms`], ['状态', 'PONG']),
-      d && (
-        <Reason text="Ping 失败：检查 REDIS_URL 与 redis 容器；队列、会话和限流都会同时受影响。" />
-      ),
+      d && <Reason text="Ping 失败：检查 REDIS_URL 与 redis 容器；队列、会话和限流都会同时受影响。" />,
       null,
     ],
   ];
@@ -351,15 +298,9 @@ export function HealthSection(p: HealthSectionProps = {}) {
                 <div className="flex min-w-0 flex-1 flex-col gap-1">
                   <div className="flex flex-wrap items-baseline gap-2">
                     <span className="text-sm font-medium text-fg">{title}</span>
-                    <code className="break-all font-mono text-xs text-muted-foreground">
-                      {path}
-                    </code>
+                    <code className="break-all font-mono text-xs text-muted-foreground">{path}</code>
                   </div>
-                  {err && (
-                    <p className="break-words text-xs text-danger [overflow-wrap:anywhere]">
-                      {err}
-                    </p>
-                  )}
+                  {err && <p className="break-words text-xs text-danger [overflow-wrap:anywhere]">{err}</p>}
                 </div>
                 <Pill state={state} />
               </div>
@@ -370,9 +311,7 @@ export function HealthSection(p: HealthSectionProps = {}) {
       {metrics.isError && (
         <RetryNote
           title={d ? '指标刷新失败' : '指标读取失败'}
-          desc={
-            d ? '以下保留上次成功读取的指标。' : '指标端点不可达或返回非 200，各区块显示为未知。'
-          }
+          desc={d ? '以下保留上次成功读取的指标。' : '指标端点不可达或返回非 200，各区块显示为未知。'}
           onRetry={metrics.refetch}
           disabled={metrics.isFetching}
         />

@@ -145,9 +145,7 @@ export function Composer(p: ComposerProps) {
             value={input}
             className={p.welcome ? 'min-h-20' : 'min-h-14'}
             onChange={(e) =>
-              p.onValueChange
-                ? p.onValueChange(e.target.value, e.target.selectionStart)
-                : s.setInput(e.target.value)
+              p.onValueChange ? p.onValueChange(e.target.value, e.target.selectionStart) : s.setInput(e.target.value)
             }
             onKeyDown={(e) => {
               if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
@@ -215,9 +213,7 @@ export function Composer(p: ComposerProps) {
                 disabled={!enabled || locked || !hasContent || !ready || !canSend}
                 aria-label="发送消息"
                 aria-describedby={canSend ? undefined : 'composer-send-denied'}
-                title={
-                  !canSend ? '当前账户没有新建会话的权限' : locked ? '本轮结束后可发送' : undefined
-                }
+                title={!canSend ? '当前账户没有新建会话的权限' : locked ? '本轮结束后可发送' : undefined}
                 className="ml-auto"
               >
                 <ArrowUp />

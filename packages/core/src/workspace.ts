@@ -107,9 +107,7 @@ const escapeGeneratedBoundaryLines = (content: string) =>
     .split('\n')
     .map((line) => {
       const t = line.trim();
-      return t === GENERATED_SUFFIX_START || t === GENERATED_SUFFIX_END
-        ? line.replace(t, `\\${t}`)
-        : line;
+      return t === GENERATED_SUFFIX_START || t === GENERATED_SUFFIX_END ? line.replace(t, `\\${t}`) : line;
     })
     .join('\n');
 
@@ -192,8 +190,7 @@ function renderClaudeMd<TEntry extends McpJsonArtifactEntry | PreviewMcpJsonArti
 ): string {
   const { agent, skills = [], subAgents = [], toolsDeny = [] } = input;
   const bound = agent.serverNames;
-  const servers =
-    bound === undefined ? input.servers : input.servers.filter((s) => bound.includes(s.name));
+  const servers = bound === undefined ? input.servers : input.servers.filter((s) => bound.includes(s.name));
   const bashCap = toolsDeny.includes('Bash')
     ? null
     : toolsDeny.some((t) => t.startsWith('Bash('))
@@ -244,9 +241,7 @@ function renderClaudeMd<TEntry extends McpJsonArtifactEntry | PreviewMcpJsonArti
           `## 可用子智能体\n\n用 \`Agent\` 工具把任务委派给以下子智能体。它们不能再向下委派。\n\n| slug | 适用场景 | 最大轮次 |\n|---|---|---|\n${subAgents.map((s) => `| \`${s.slug}\` | ${inlineText(s.description || s.name)} | ${s.maxTurns} |`).join('\n')}\n\n委派前先读上面的「等待规则」。`,
         ]
       : []),
-    ...(agent.uiFormat === 'openui'
-      ? [`## 生成式 UI\n\n${openuiSystemPrompt(input.openuiTools)}`]
-      : []),
+    ...(agent.uiFormat === 'openui' ? [`## 生成式 UI\n\n${openuiSystemPrompt(input.openuiTools)}`] : []),
   ];
 
   const generatedBody = `${sections.join('\n\n')}\n`;
@@ -262,10 +257,7 @@ function renderAgentMd<TEntry extends McpJsonArtifactEntry | PreviewMcpJsonArtif
   const ownNames = bound ?? servers.map((s) => s.name);
   const ownServers = servers.filter((s) => ownNames.includes(s.name));
   const tools = [
-    ...new Set([
-      'Bash',
-      ...(input.toolsAllow?.length ? input.toolsAllow : ownServers.map((s) => `mcp__${s.name}__*`)),
-    ]),
+    ...new Set(['Bash', ...(input.toolsAllow?.length ? input.toolsAllow : ownServers.map((s) => `mcp__${s.name}__*`))]),
   ];
   const hasSubAgents = (input.subAgents?.length ?? 0) > 0;
   const foreign = bound === undefined ? [] : servers.filter((s) => !ownNames.includes(s.name));
@@ -280,22 +272,16 @@ function renderAgentMd<TEntry extends McpJsonArtifactEntry | PreviewMcpJsonArtif
       ...(input.toolsDeny ?? []),
     ]),
   ];
-  const description =
-    agent.description?.trim() || summarize(agent.systemPrompt, `${agent.name} 智能体`);
+  const description = agent.description?.trim() || summarize(agent.systemPrompt, `${agent.name} 智能体`);
   const entries: Array<[string, string[]]> = [
     ['name', [yamlStr(agent.slug)]],
     ['description', [yamlStr(description)]],
     ['model', [yamlStr(agent.model)]],
-    [
-      'tools',
-      standalone ? [] : [yamlList(hasSubAgents ? [...new Set([...tools, 'Agent'])] : tools)],
-    ],
+    ['tools', standalone ? [] : [yamlList(hasSubAgents ? [...new Set([...tools, 'Agent'])] : tools)]],
     ['memory', standalone ? ['project'] : []],
     [
       'mcpServers',
-      standalone && bound !== undefined && ownServers.length > 0
-        ? ownServers.map((s) => `  - ${yamlStr(s.name)}`)
-        : [],
+      standalone && bound !== undefined && ownServers.length > 0 ? ownServers.map((s) => `  - ${yamlStr(s.name)}`) : [],
     ],
     ['disallowedTools', [yamlList(disallowed)]],
     ['maxTurns', [`${agent.maxTurns}`]],
@@ -339,9 +325,7 @@ export function renderSkillMd(skill: WorkspaceSkill): string {
     `name: ${yamlStr(skill.slug)}`,
     `description: ${yamlStr(skill.description)}`,
     ...(skill.license === undefined ? [] : [`license: ${yamlStr(skill.license)}`]),
-    ...(skill.compatibility === undefined
-      ? []
-      : [`compatibility: ${yamlStr(skill.compatibility)}`]),
+    ...(skill.compatibility === undefined ? [] : [`compatibility: ${yamlStr(skill.compatibility)}`]),
     ...(skill.metadata === undefined ? [] : [`metadata: ${JSON.stringify(skill.metadata)}`]),
   ].join('\n');
   return `---\n${fm}\n---\n\n# ${skill.name}\n\n${skill.body.trim()}\n`;
@@ -359,10 +343,7 @@ export function renderWorkspace<
   assertDisplayName(input.agent.name);
   const mcpServers = Object.fromEntries(input.servers.map((s) => [s.name, s.entry]));
   const allSkills = new Map<string, WorkspaceSkill>();
-  for (const s of [
-    ...(input.skills ?? []),
-    ...(input.subAgents ?? []).flatMap((a) => a.skills ?? []),
-  ]) {
+  for (const s of [...(input.skills ?? []), ...(input.subAgents ?? []).flatMap((a) => a.skills ?? [])]) {
     if (!allSkills.has(s.slug)) allSkills.set(s.slug, s);
   }
   const hooks = input.hooks ?? null;

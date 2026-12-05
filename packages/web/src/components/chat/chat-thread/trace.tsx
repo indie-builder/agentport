@@ -36,29 +36,18 @@ export type ToolCtx = {
   liveRunId: string | null;
 };
 
-const toolRunning = (i: ToolItem) =>
-  i.result === undefined && i.startedAt !== undefined && i.endedAt === undefined;
+const toolRunning = (i: ToolItem) => i.result === undefined && i.startedAt !== undefined && i.endedAt === undefined;
 
 function needsAttention(item: ToolItem, kids: ToolItem[], ctx: ToolCtx): boolean {
-  if (
-    ctx.approvalHosts.has(item.toolUseId) ||
-    (ctx.questions?.get(item.toolUseId) ?? item.question)
-  )
-    return true;
+  if (ctx.approvalHosts.has(item.toolUseId) || (ctx.questions?.get(item.toolUseId) ?? item.question)) return true;
   if (item.result === undefined ? !toolRunning(item) : toolFailed(item.result)) return true;
   return kids.some((k) => needsAttention(k, NO_KIDS, ctx));
 }
 
-export const foldableToolRoots = (
-  items: ChatItem[],
-  s: ReturnType<typeof buildStructure>,
-  ctx: ToolCtx,
-) =>
+export const foldableToolRoots = (items: ChatItem[], s: ReturnType<typeof buildStructure>, ctx: ToolCtx) =>
   items.filter(
     (i): i is ToolItem =>
-      i.kind === 'tool' &&
-      !s.root.has(i.toolUseId) &&
-      !needsAttention(i, s.kids.get(i.toolUseId) ?? NO_KIDS, ctx),
+      i.kind === 'tool' && !s.root.has(i.toolUseId) && !needsAttention(i, s.kids.get(i.toolUseId) ?? NO_KIDS, ctx),
   );
 
 export const TurnTrace = memo(function TurnTrace({
@@ -72,9 +61,7 @@ export const TurnTrace = memo(function TurnTrace({
   ctx: ToolCtx;
   live: boolean;
 }) {
-  const anyRunning = roots.some(
-    (r) => toolRunning(r) || (kids.get(r.toolUseId) ?? NO_KIDS).some(toolRunning),
-  );
+  const anyRunning = roots.some((r) => toolRunning(r) || (kids.get(r.toolUseId) ?? NO_KIDS).some(toolRunning));
   const [open, setOpen] = useState(live || anyRunning);
   useEffect(() => setOpen(live || anyRunning), [live, anyRunning]);
   return (
@@ -100,12 +87,7 @@ export const TurnTrace = memo(function TurnTrace({
         <T.TraceCollapsibleContent>
           <div className="flex flex-col gap-1">
             {roots.map((r) => (
-              <ToolGroup
-                key={r.toolUseId}
-                tool={r}
-                kids={kids.get(r.toolUseId) ?? NO_KIDS}
-                ctx={ctx}
-              />
+              <ToolGroup key={r.toolUseId} tool={r} kids={kids.get(r.toolUseId) ?? NO_KIDS} ctx={ctx} />
             ))}
           </div>
         </T.TraceCollapsibleContent>
@@ -130,10 +112,7 @@ export const ToolGroup = memo(function ToolGroup({
         const approval = ctx.approvalHosts.get(item.toolUseId);
         const q = ctx.questions?.get(item.toolUseId) ?? item.question;
         return (
-          <div
-            key={i === 0 ? item.toolUseId : `${item.toolUseId}-child`}
-            className="flex flex-col gap-1.5"
-          >
+          <div key={i === 0 ? item.toolUseId : `${item.toolUseId}-child`} className="flex flex-col gap-1.5">
             {q ? (
               <RunQuestionCard
                 key={q.requestId}
@@ -222,29 +201,14 @@ const ToolRow = memo(function ToolRow({
   const dd = dataDomainResultFromTool(item.name, item.result);
   const [open, setOpen] = useState(running);
   useEffect(() => setOpen(running), [running]);
-  const dur =
-    item.startedAt !== undefined && item.endedAt !== undefined
-      ? item.endedAt - item.startedAt
-      : undefined;
+  const dur = item.startedAt !== undefined && item.endedAt !== undefined ? item.endedAt - item.startedAt : undefined;
 
   return (
-    <T.TraceCollapsible
-      open={open}
-      onOpenChange={setOpen}
-      className={cn('min-w-0', nested && 'ml-4')}
-    >
+    <T.TraceCollapsible open={open} onOpenChange={setOpen} className={cn('min-w-0', nested && 'ml-4')}>
       <T.TraceCollapsibleTrigger>
-        <T.TraceLine
-          status={running ? 'running' : missing ? 'pending' : failed ? 'error' : undefined}
-        >
+        <T.TraceLine status={running ? 'running' : missing ? 'pending' : failed ? 'error' : undefined}>
           <T.TraceIcon>
-            {running ? (
-              <LoaderCircle className="animate-spin" />
-            ) : missing || failed ? (
-              <CircleAlert />
-            ) : (
-              <Wrench />
-            )}
+            {running ? <LoaderCircle className="animate-spin" /> : missing || failed ? <CircleAlert /> : <Wrench />}
           </T.TraceIcon>
           <T.TraceTitle variant="mono">{item.name}</T.TraceTitle>
           <T.TraceDescription>
@@ -257,17 +221,13 @@ const ToolRow = memo(function ToolRow({
       </T.TraceCollapsibleTrigger>
       <T.TraceCollapsibleContent>
         <div className="flex flex-col gap-2">
-          {childCount > 0 && (
-            <p className="text-xs text-muted-foreground">子智能体 · {childCount} 次调用</p>
-          )}
+          {childCount > 0 && <p className="text-xs text-muted-foreground">子智能体 · {childCount} 次调用</p>}
           <div className="min-w-0">
             <div className={SEC_LBL}>参数</div>
             {item.input !== undefined ? (
               <JsonBlock value={item.input} maxHeight="16rem" />
             ) : (
-              <p className="text-2xs text-muted-foreground">
-                {running ? '等待参数…' : '未收到参数'}
-              </p>
+              <p className="text-2xs text-muted-foreground">{running ? '等待参数…' : '未收到参数'}</p>
             )}
           </div>
           <div className="min-w-0">
@@ -286,9 +246,7 @@ const ToolRow = memo(function ToolRow({
                 </Suspense>
               )
             ) : (
-              <p className="text-2xs text-muted-foreground">
-                {running ? '等待结果…' : '未收到结果'}
-              </p>
+              <p className="text-2xs text-muted-foreground">{running ? '等待结果…' : '未收到结果'}</p>
             )}
           </div>
         </div>

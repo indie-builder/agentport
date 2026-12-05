@@ -19,12 +19,7 @@ type Stats = {
 const firstLine = (s: string) => s.trim().split('\n')[0] ?? '';
 const fmtAge = (ms: number, now: number) => `${Math.max(0, Math.round((now - ms) / 60_000))}m`;
 const parseMs = (v: unknown) => {
-  const n =
-    v instanceof Date
-      ? v.getTime()
-      : typeof v === 'string' && v.trim()
-        ? Date.parse(v)
-        : Number.NaN;
+  const n = v instanceof Date ? v.getTime() : typeof v === 'string' && v.trim() ? Date.parse(v) : Number.NaN;
   return Number.isNaN(n) ? null : n;
 };
 
@@ -32,8 +27,7 @@ function parseArgs(argv: readonly string[]): Opts {
   const o: Opts = { dryRun: false, all: false, maxAgeMinutes: DEFAULT_MAX_AGE, help: false };
   const parseAge = (raw: string) => {
     const n = Number(raw);
-    if (!raw.trim() || !Number.isFinite(n) || n < 0)
-      throw new Error(`无效的 --max-age-minutes 参数: ${raw}`);
+    if (!raw.trim() || !Number.isFinite(n) || n < 0) throw new Error(`无效的 --max-age-minutes 参数: ${raw}`);
     return n;
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -76,8 +70,7 @@ function cleanupDocker(opts: Opts, nowMs: number): Stats {
     .filter((l) => l.trim())
     .flatMap((l) => {
       const [name = '', , labels = ''] = l.split('\t');
-      return name &&
-        (REDIS_NAME_RE.test(name) || labels.split(',').some((x) => x.trim() === EPHEMERAL_LABEL))
+      return name && (REDIS_NAME_RE.test(name) || labels.split(',').some((x) => x.trim() === EPHEMERAL_LABEL))
         ? [name]
         : [];
     });
@@ -152,9 +145,7 @@ async function cleanupPostgres(opts: Opts, nowMs: number): Promise<Stats> {
       rows = await admin.client.unsafe(
         `select d.datname as name, (select count(*)::int from pg_stat_activity a where a.datname = d.datname) as active_conns, null as modified_at from pg_database d where not d.datistemplate order by d.datname`,
       );
-      console.info(
-        '[postgres] 提示: 无 pg_stat_file 权限，默认跳过无法确认时间的库（强制清理请传 --all）',
-      );
+      console.info('[postgres] 提示: 无 pg_stat_file 权限，默认跳过无法确认时间的库（强制清理请传 --all）');
     }
     const cands = rows.filter((r) => TEST_DB_RE.test(r.name));
     stats.matched = cands.length;
@@ -193,9 +184,7 @@ async function cleanupPostgres(opts: Opts, nowMs: number): Promise<Stats> {
         console.info(`[postgres] 已删除数据库 ${r.name}${age}`);
       } catch (e) {
         stats.failed += 1;
-        console.error(
-          `[postgres] 删除数据库 ${r.name} 失败: ${firstLine(e instanceof Error ? e.message : String(e))}`,
-        );
+        console.error(`[postgres] 删除数据库 ${r.name} 失败: ${firstLine(e instanceof Error ? e.message : String(e))}`);
       }
     }
   } finally {

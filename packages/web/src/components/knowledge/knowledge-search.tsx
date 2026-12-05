@@ -145,9 +145,7 @@ function MultiFilter<T extends string>({
                   checked={on}
                   onCheckedChange={() => {
                     if (allByDefault && on && active.length === 1) return;
-                    const next = on
-                      ? active.filter((v) => v !== opt.value)
-                      : [...active, opt.value];
+                    const next = on ? active.filter((v) => v !== opt.value) : [...active, opt.value];
                     onChange(
                       allByDefault
                         ? next.length === options.length
@@ -165,12 +163,7 @@ function MultiFilter<T extends string>({
           })
         )}
         {!allByDefault && active.length > 0 && (
-          <Button
-            variant="link"
-            size="xs"
-            className="self-start"
-            onClick={() => onChange(undefined)}
-          >
+          <Button variant="link" size="xs" className="self-start" onClick={() => onChange(undefined)}>
             清除
           </Button>
         )}
@@ -179,15 +172,7 @@ function MultiFilter<T extends string>({
   );
 }
 
-function HitRow({
-  hit,
-  index,
-  onOpen,
-}: {
-  hit: KnowledgeSearchHit;
-  index: number;
-  onOpen: () => void;
-}) {
+function HitRow({ hit, index, onOpen }: { hit: KnowledgeSearchHit; index: number; onOpen: () => void }) {
   const loc = locatorLabel(hit.locator) ?? citationPageLabel(citationFromHit(hit));
   const where = [loc, hit.heading].filter(Boolean).join(' · ');
   const excerpt = hit.quote.length > 40 ? `${hit.quote.slice(0, 40)}…` : hit.quote;
@@ -200,9 +185,7 @@ function HitRow({
         <span className="min-w-0 truncate text-sm font-medium text-fg" title={hit.title}>
           {hit.title}
         </span>
-        {hit.heading && (
-          <span className="truncate text-xs text-muted-foreground">{hit.heading}</span>
-        )}
+        {hit.heading && <span className="truncate text-xs text-muted-foreground">{hit.heading}</span>}
         <span className="ml-auto shrink-0 text-xs text-muted-foreground">
           {loc ? `${loc} · ` : ''}
           {scoreKindLabel(hit.scoreKind)} {hit.score.toFixed(4)}
@@ -215,9 +198,7 @@ function HitRow({
             {hit.faq.questionKind === 'similar' ? '相似问' : '标准问'}：{hit.faq.matchedQuestion}
           </span>
           <span className="text-xs text-muted-foreground">
-            {hit.faq.answerStrategy === 'random'
-              ? '随机答案 · 本次 1 条'
-              : `全部答案 · ${hit.faq.answers.length} 条`}
+            {hit.faq.answerStrategy === 'random' ? '随机答案 · 本次 1 条' : `全部答案 · ${hit.faq.answers.length} 条`}
             {hit.faq.isRecommended ? ' · 推荐' : ''}
           </span>
           <ol className="flex list-decimal flex-col gap-1 pl-5 text-fg">
@@ -228,11 +209,7 @@ function HitRow({
         </div>
       )}
       {hit.parentContent && (
-        <Disclosure
-          label="父块上下文"
-          className="text-sm text-muted-foreground"
-          triggerClassName="text-sm"
-        >
+        <Disclosure label="父块上下文" className="text-sm text-muted-foreground" triggerClassName="text-sm">
           <p className="mt-1">{hit.parentContent}</p>
         </Disclosure>
       )}
@@ -270,16 +247,12 @@ export function KnowledgeSearchResults({
 }) {
   const [cited, setCited] = useState<KnowledgeCitation | null>(null);
   const d = result.diagnostics;
-  const rerankLabel =
-    d?.rerank === 'applied' ? '已应用' : d?.rerank === 'unavailable' ? '不可用' : '关闭';
+  const rerankLabel = d?.rerank === 'applied' ? '已应用' : d?.rerank === 'unavailable' ? '不可用' : '关闭';
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
       {result.degraded && (
-        <PageNote
-          title="向量检索不可用"
-          description="当前结果只来自关键词匹配；请检查 embedding 模型配置。"
-        />
+        <PageNote title="向量检索不可用" description="当前结果只来自关键词匹配；请检查 embedding 模型配置。" />
       )}
       {(result.warnings?.length ?? 0) > 0 && (
         <ul className="flex flex-col gap-1">
@@ -360,9 +333,7 @@ export function KnowledgeSearchResults({
                 >
                   {d.candidates.map((c) => (
                     <TableRow key={c.chunkId} hover="none">
-                      <TableCell className="max-w-0 truncate px-0 py-1 pr-2 font-mono">
-                        {c.chunkId}
-                      </TableCell>
+                      <TableCell className="max-w-0 truncate px-0 py-1 pr-2 font-mono">{c.chunkId}</TableCell>
                       {(
                         [
                           ['kw', c.scores.keyword?.toFixed(3) ?? '—', true],
@@ -461,9 +432,7 @@ export function SearchTab({
         />
         <MultiFilter
           label="按类型筛选"
-          triggerLabel={
-            state.kinds ? state.kinds.map((k) => contentKindLabel[k]).join(' / ') : '全部类型'
-          }
+          triggerLabel={state.kinds ? state.kinds.map((k) => contentKindLabel[k]).join(' / ') : '全部类型'}
           options={ALL_KINDS.map((k) => ({ value: k, label: contentKindLabel[k] }))}
           selected={state.kinds}
           onChange={(kinds) => onChange({ kinds })}
@@ -485,11 +454,7 @@ export function SearchTab({
           className="w-32"
           onChange={(n) => onChange({ minVectorScore: n ?? undefined })}
         />
-        <FaqRetrievalControls
-          idPrefix="knowledge-search"
-          value={state}
-          onChange={(p) => onChange(p)}
-        />
+        <FaqRetrievalControls idPrefix="knowledge-search" value={state} onChange={(p) => onChange(p)} />
         <span className="flex items-center gap-2 text-xs text-muted-foreground">
           <Checkbox
             checked={state.diagnostics === true}
@@ -557,13 +522,7 @@ const evalSchema = z.object({
   rerank: z.boolean(),
 });
 
-export function KnowledgeEvaluations({
-  baseId,
-  canExecute,
-}: {
-  baseId: string;
-  canExecute: boolean;
-}) {
+export function KnowledgeEvaluations({ baseId, canExecute }: { baseId: string; canExecute: boolean }) {
   const evaluation = useEvaluateKnowledgeRetrieval(baseId);
   const [formError, setFormError] = useState<string | null>(null);
   const form = useZodForm(evalSchema, {
@@ -609,12 +568,7 @@ export function KnowledgeEvaluations({
             disabled={pending}
             description="每行一个 document:ID、faq:ID 或 wiki:ID。"
           />
-          <TextareaField
-            control={form.control}
-            name="chunks"
-            label="期望分块 ID（可选）"
-            disabled={pending}
-          />
+          <TextareaField control={form.control} name="chunks" label="期望分块 ID（可选）" disabled={pending} />
           <div className="flex flex-col items-start gap-4">
             <Controller
               control={form.control}
@@ -681,11 +635,7 @@ export function KnowledgeEvaluations({
                 ['mrr', r.reciprocalRank.toFixed(3), true],
                 ['cr', pct(r.chunkRecallAtK), true],
                 ['ms', `${r.elapsedMs} ms`, true],
-                [
-                  'w',
-                  `${r.degraded ? '检索降级 ' : ''}${r.warnings.map((w) => w.message).join('；') || '—'}`,
-                  false,
-                ],
+                ['w', `${r.degraded ? '检索降级 ' : ''}${r.warnings.map((w) => w.message).join('；') || '—'}`, false],
               ] as const,
             })),
             {
@@ -703,10 +653,7 @@ export function KnowledgeEvaluations({
           ].map((row) => (
             <TableRow key={row.key} hover="none">
               {row.cells.map(([k, v, num]) => (
-                <TableCell
-                  key={k}
-                  className={num ? 'text-right font-mono tabular-nums' : undefined}
-                >
+                <TableCell key={k} className={num ? 'text-right font-mono tabular-nums' : undefined}>
                   {v}
                 </TableCell>
               ))}

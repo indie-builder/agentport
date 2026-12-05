@@ -20,11 +20,7 @@ import * as M from './common.js';
 import { KNOWLEDGE_UPLOAD_BODY_LIMIT } from './documents.js';
 import { exportFaqs } from './faq.js';
 import { FAQ_MAX_BYTES } from './faq-io.js';
-import {
-  exportKnowledgePackage,
-  importKnowledgePackage,
-  KNOWLEDGE_PACKAGE_MAX_BYTES,
-} from './package.js';
+import { exportKnowledgePackage, importKnowledgePackage, KNOWLEDGE_PACKAGE_MAX_BYTES } from './package.js';
 
 const BATCH_MAX = 64 * 1024 * 1024;
 const WIN_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
@@ -43,11 +39,7 @@ function uniqueZipName(filename: string, usedLower: Set<string>): string {
     .join('')
     .trim();
   let name =
-    !cleaned || cleaned === '.' || cleaned === '..'
-      ? 'document'
-      : cleaned === '__proto__'
-        ? '___proto__'
-        : cleaned;
+    !cleaned || cleaned === '.' || cleaned === '..' ? 'document' : cleaned === '__proto__' ? '___proto__' : cleaned;
   const dot = name.lastIndexOf('.');
   let stem = dot > 0 ? name.slice(0, dot) : name;
   const ext = dot > 0 ? name.slice(dot) : '';
@@ -68,16 +60,8 @@ async function readBlob(dir: string, sha: string) {
 }
 
 export function registerKnowledgeHttp(app: Hono<HttpEnv>): void {
-  app.on(
-    'PUT',
-    '/api/knowledge/bases/:id/documents/upload',
-    requestBodyLimit(KNOWLEDGE_UPLOAD_BODY_LIMIT),
-  );
-  app.on(
-    'POST',
-    '/api/knowledge/bases/:id/faqs/import',
-    requestBodyLimit(FAQ_MAX_BYTES * 8 + 1024),
-  );
+  app.on('PUT', '/api/knowledge/bases/:id/documents/upload', requestBodyLimit(KNOWLEDGE_UPLOAD_BODY_LIMIT));
+  app.on('POST', '/api/knowledge/bases/:id/faqs/import', requestBodyLimit(FAQ_MAX_BYTES * 8 + 1024));
   app.on('POST', '/api/knowledge/bases/import', requestBodyLimit(KNOWLEDGE_PACKAGE_MAX_BYTES));
   app.on('POST', '/api/knowledge/bases/:id/documents/download', requestBodyLimit(64 * 1024));
 
@@ -92,9 +76,7 @@ export function registerKnowledgeHttp(app: Hono<HttpEnv>): void {
       knowledgeVersionImagePath(ctx.config.KNOWLEDGE_DIR, v.documentId, v.id, img.name),
     ).catch(() => null);
     if (!data) fail('NOT_FOUND', '图片文件缺失，请重新解析该版本');
-    const mime = /^image\/[a-z0-9][a-z0-9.+-]*$/i.test(img.mimeType)
-      ? img.mimeType
-      : 'application/octet-stream';
+    const mime = /^image\/[a-z0-9][a-z0-9.+-]*$/i.test(img.mimeType) ? img.mimeType : 'application/octet-stream';
     const res = attachmentResponse(new Uint8Array(data), name, mime);
     res.headers.set('cache-control', 'private');
     return res;
@@ -103,11 +85,7 @@ export function registerKnowledgeHttp(app: Hono<HttpEnv>): void {
   app.get('/api/knowledge/versions/:versionId/content', perm('knowledge.read'), async (c) => {
     const ctx = requestContext(c);
     const { version: v } = await M.authVer(ctx, c.req.param('versionId'));
-    return attachmentResponse(
-      await readBlob(ctx.config.KNOWLEDGE_DIR, v.blobSha256),
-      v.originalFilename,
-      v.mimeType,
-    );
+    return attachmentResponse(await readBlob(ctx.config.KNOWLEDGE_DIR, v.blobSha256), v.originalFilename, v.mimeType);
   });
 
   app.get('/api/knowledge/versions/:versionId/markdown', perm('knowledge.read'), async (c) => {
@@ -165,24 +143,14 @@ export function registerKnowledgeHttp(app: Hono<HttpEnv>): void {
       if (total > BATCH_MAX) fail('PAYLOAD_TOO_LARGE', '所选文档原件合计超过 64MiB 上限');
       entries[uniqueZipName(item.originalFilename, usedLower)] = data;
     }
-    return attachmentResponse(
-      zipSync(entries, { level: 6 }),
-      `${base.slug}-documents.zip`,
-      'application/zip',
-    );
+    return attachmentResponse(zipSync(entries, { level: 6 }), `${base.slug}-documents.zip`, 'application/zip');
   });
 
   app.post('/api/knowledge/bases/import', perm('knowledge.import'), async (c) => {
     const d = M.depsOf(requestContext(c));
     const archive = Buffer.from(await c.req.arrayBuffer());
-    if (archive.length > KNOWLEDGE_PACKAGE_MAX_BYTES)
-      fail('PAYLOAD_TOO_LARGE', PAYLOAD_TOO_LARGE_MESSAGE);
-    const result = await importKnowledgePackage(
-      d.db,
-      d.config.KNOWLEDGE_DIR,
-      archive,
-      d.businessId,
-    );
+    if (archive.length > KNOWLEDGE_PACKAGE_MAX_BYTES) fail('PAYLOAD_TOO_LARGE', PAYLOAD_TOO_LARGE_MESSAGE);
+    const result = await importKnowledgePackage(d.db, d.config.KNOWLEDGE_DIR, archive, d.businessId);
     await repo.governance.notifyKnowledgeDocumentQuota(d.db, result.baseId);
     await M.auditKnowledge(d, 'knowledge.base.imported', result.baseId, result.counts);
     return c.json(result, 201);

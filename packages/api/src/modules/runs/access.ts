@@ -6,13 +6,7 @@ import type { RequestContext as Ctx } from '../../http/context.js';
 import { cursorOption } from '../../http/pagination.js';
 
 export const RUN_MISSING = '运行记录不存在，可能已被清理；请刷新运行列表';
-type RunPerm =
-  | 'runs.read'
-  | 'runs.approve'
-  | 'runs.cancel'
-  | 'runs.export'
-  | 'runs.feedback'
-  | 'runs.questions.answer';
+type RunPerm = 'runs.read' | 'runs.approve' | 'runs.cancel' | 'runs.export' | 'runs.feedback' | 'runs.questions.answer';
 const authPriv = (c: Ctx, r: { id: string; initiatedBy: string | null }, p: RunPerm) => {
   const res = { objectId: r.id, createdBy: r.initiatedBy, privateContent: true };
   return authorizeObject(c, p, res, RUN_MISSING, 'run');
@@ -23,11 +17,7 @@ export async function authorizeRun(c: Ctx, runId: string, perm: RunPerm) {
   await authPriv(c, run, perm);
   return run;
 }
-export async function authorizeRunFeedback(
-  c: Ctx,
-  runId: string,
-  perm: 'runs.read' | 'runs.feedback',
-) {
+export async function authorizeRunFeedback(c: Ctx, runId: string, perm: 'runs.read' | 'runs.feedback') {
   const run = await repo.chat.getRun(c.db, runId);
   if (!run) notFound('run', RUN_MISSING);
   if (run.channelId === null) {

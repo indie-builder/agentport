@@ -24,16 +24,7 @@ import {
   Columns3,
   GripVertical,
 } from 'lucide-react';
-import {
-  type CSSProperties,
-  Fragment,
-  type ReactNode,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import { type CSSProperties, Fragment, type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { cn } from '../lib/cn.js';
 import { readJsonStorage, writeStorage } from '../lib/storage.js';
 import { EmptyState } from './empty-state.js';
@@ -106,8 +97,7 @@ const dataTableRows = definePrimitive({
 const { Root: DataTableRows, RowTrigger: DataTableRowTrigger } = createParts(dataTableRows, {
   'row-trigger': 'button',
 });
-const asIds = (v: unknown): string[] =>
-  Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+const asIds = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 
 function readPrefs(
   storageKey: string | undefined,
@@ -141,11 +131,7 @@ const cmp = (a: string | number | null, b: string | number | null) =>
           ? a - b
           : String(a).localeCompare(String(b));
 
-function reorderColumns(
-  columns: { id: string; locked?: boolean }[],
-  from: number,
-  to: number,
-): string[] {
+function reorderColumns(columns: { id: string; locked?: boolean }[], from: number, to: number): string[] {
   const ids = columns.filter((c) => !c.locked).map((c) => c.id);
   if (from < 0 || to < 0 || from >= ids.length || to >= ids.length) return columns.map((c) => c.id);
   const next = [...ids];
@@ -224,8 +210,7 @@ export function DataTable<T extends RowData>({
       sorting: initialSorting,
     },
     state: { columnVisibility: prefs.visibility, columnOrder: prefs.order },
-    onColumnVisibilityChange: (u) =>
-      setPrefs((p) => ({ ...p, visibility: functionalUpdate(u, p.visibility) })),
+    onColumnVisibilityChange: (u) => setPrefs((p) => ({ ...p, visibility: functionalUpdate(u, p.visibility) })),
     onColumnOrderChange: (u) => setPrefs((p) => ({ ...p, order: functionalUpdate(u, p.order) })),
   });
 
@@ -246,15 +231,9 @@ export function DataTable<T extends RowData>({
       .filter(([, v]) => !v)
       .map(([id]) => id),
   );
-  const template = [
-    ...visible.map((c) => sourceById.get(c.id)?.width ?? 'minmax(120px,1fr)'),
-    '32px',
-  ].join(' ');
+  const template = [...visible.map((c) => sourceById.get(c.id)?.width ?? 'minmax(120px,1fr)'), '32px'].join(' ');
   const minWidth =
-    visible.reduce(
-      (s, c) => s + Number(sourceById.get(c.id)?.width?.match(/^(?:minmax\()?(\d+)px/)?.[1] ?? 140),
-      0,
-    ) +
+    visible.reduce((s, c) => s + Number(sourceById.get(c.id)?.width?.match(/^(?:minmax\()?(\d+)px/)?.[1] ?? 140), 0) +
     visible.length * 12 +
     76;
   const colStyle = { '--table-cols': template } as CSSProperties;
@@ -288,9 +267,7 @@ export function DataTable<T extends RowData>({
                   key={col.id}
                   role="columnheader"
                   scope="col"
-                  aria-sort={
-                    dir === 'asc' ? 'ascending' : dir === 'desc' ? 'descending' : undefined
-                  }
+                  aria-sort={dir === 'asc' ? 'ascending' : dir === 'desc' ? 'descending' : undefined}
                   className={cn(
                     'h-auto min-w-0 p-0 text-xs font-normal whitespace-normal text-muted-foreground',
                     (src?.numeric || src?.align === 'end') && 'text-right',
@@ -328,11 +305,7 @@ export function DataTable<T extends RowData>({
                 </TableHead>
               );
             })}
-            <TableHead
-              role="columnheader"
-              scope="col"
-              className="h-auto min-w-0 justify-self-end self-center p-0"
-            >
+            <TableHead role="columnheader" scope="col" className="h-auto min-w-0 justify-self-end self-center p-0">
               <Popover
                 open={pickerOpen}
                 onOpenChange={(open, details) => {
@@ -354,21 +327,13 @@ export function DataTable<T extends RowData>({
                     </Button>
                   }
                 />
-                <PopoverContent
-                  ref={pickerRef}
-                  align="end"
-                  aria-label="列设置"
-                  padding="sm"
-                  className="w-64"
-                >
+                <PopoverContent ref={pickerRef} align="end" aria-label="列设置" padding="sm" className="w-64">
                   <SortableList
                     value={draggable.map((c) => c.id)}
                     labels={Object.fromEntries(draggable.map((c) => [c.id, c.header]))}
                     onValueChange={(order) => {
                       let i = 0;
-                      table.setColumnOrder(
-                        ordered.map((c) => (c.locked ? c.id : (order[i++] ?? c.id))),
-                      );
+                      table.setColumnOrder(ordered.map((c) => (c.locked ? c.id : (order[i++] ?? c.id))));
                     }}
                     aria-label="列顺序"
                     variant="bare"
@@ -413,9 +378,7 @@ export function DataTable<T extends RowData>({
                               aria-label={`上移「${col.header}」`}
                               data-reorder-control=""
                               disabled={idx <= 0}
-                              onClick={() =>
-                                table.setColumnOrder(reorderColumns(ordered, idx, idx - 1))
-                              }
+                              onClick={() => table.setColumnOrder(reorderColumns(ordered, idx, idx - 1))}
                             >
                               <ArrowUp aria-hidden="true" />
                             </Button>
@@ -426,9 +389,7 @@ export function DataTable<T extends RowData>({
                               aria-label={`下移「${col.header}」`}
                               data-reorder-control=""
                               disabled={idx >= draggable.length - 1}
-                              onClick={() =>
-                                table.setColumnOrder(reorderColumns(ordered, idx, idx + 1))
-                              }
+                              onClick={() => table.setColumnOrder(reorderColumns(ordered, idx, idx + 1))}
                             >
                               <ArrowDown aria-hidden="true" />
                             </Button>
@@ -454,11 +415,7 @@ export function DataTable<T extends RowData>({
               ))
             ) : rows.length === 0 ? (
               <TableRow role="row" hover="none" className="block">
-                <TableCell
-                  role="cell"
-                  colSpan={visible.length + 1}
-                  className="block p-0 whitespace-normal"
-                >
+                <TableCell role="cell" colSpan={visible.length + 1} className="block p-0 whitespace-normal">
                   {empty === undefined || typeof empty === 'string' ? (
                     <EmptyState variant="idle" scale="inline" title={empty ?? '暂无数据'} />
                   ) : (
@@ -471,8 +428,7 @@ export function DataTable<T extends RowData>({
                 const key = row.id;
                 const exp = renderExpanded?.(row.original) ?? null;
                 const isOpen = expanded === key && exp !== null;
-                const interactive =
-                  (rowInteractive?.(row.original) ?? true) && (exp !== null || Boolean(onRowClick));
+                const interactive = (rowInteractive?.(row.original) ?? true) && (exp !== null || Boolean(onRowClick));
                 const panelId = `${tableId}-row-panel-${key}`;
                 return (
                   <Fragment key={key}>
@@ -489,9 +445,7 @@ export function DataTable<T extends RowData>({
                                 'a, button, input, select, textarea, label, [role="button"], [role="checkbox"], [contenteditable], [tabindex]',
                               );
                               if (ctrl && e.currentTarget.contains(ctrl)) return;
-                              e.currentTarget
-                                .querySelector<HTMLButtonElement>('button[data-row]')
-                                ?.click();
+                              e.currentTarget.querySelector<HTMLButtonElement>('button[data-row]')?.click();
                             }
                           : undefined
                       }
@@ -509,14 +463,11 @@ export function DataTable<T extends RowData>({
                             role="cell"
                             className={cn(
                               'min-w-0 px-0 py-2 whitespace-normal wrap-anywhere [&_.truncate]:overflow-visible [&_.truncate]:whitespace-normal [&_.truncate]:text-clip',
-                              src?.numeric &&
-                                'text-right font-mono tabular-nums text-muted-foreground',
+                              src?.numeric && 'text-right font-mono tabular-nums text-muted-foreground',
                               src?.align === 'end' && 'text-right',
                             )}
                           >
-                            <div
-                              className={cn(idx === 0 && interactive && 'flex items-center gap-1')}
-                            >
+                            <div className={cn(idx === 0 && interactive && 'flex items-center gap-1')}>
                               {idx === 0 && interactive && (
                                 <DataTableRowTrigger
                                   value={key}
@@ -547,10 +498,7 @@ export function DataTable<T extends RowData>({
                               <div className="min-w-0">
                                 {src?.cell
                                   ? src.cell(row.original)
-                                  : String(
-                                      (row.original as Record<string, unknown>)[cell.column.id] ??
-                                        '',
-                                    )}
+                                  : String((row.original as Record<string, unknown>)[cell.column.id] ?? '')}
                               </div>
                             </div>
                           </TableCell>
@@ -574,9 +522,7 @@ export function DataTable<T extends RowData>({
                         >
                           <Collapsible open={isOpen}>
                             <CollapsibleContent animated>
-                              <div className={hasRowInteraction ? 'py-4 pl-10 pr-3' : 'px-3 py-4'}>
-                                {exp}
-                              </div>
+                              <div className={hasRowInteraction ? 'py-4 pl-10 pr-3' : 'px-3 py-4'}>{exp}</div>
                             </CollapsibleContent>
                           </Collapsible>
                         </TableCell>

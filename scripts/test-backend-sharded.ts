@@ -12,17 +12,7 @@ import { loadTestEnv, resolveMainCheckoutRoot } from './test-env.js';
 
 const TEST_FILE_RE = /(?:^|\/)(?:[^/]+\.(?:test|spec)\.[cm]?[jt]sx?|[^/]+_test\.[cm]?[jt]sx?)$/;
 const PURE_UNIT_RE = /^packages\/(?:core|sandbox|shared)\/test(?:\/|$)/;
-const IGNORED_SEGS = new Set([
-  'node_modules',
-  '.git',
-  '.claude',
-  '.agents',
-  'dist',
-  'docs',
-  'scripts',
-  'data',
-  'tmp',
-]);
+const IGNORED_SEGS = new Set(['node_modules', '.git', '.claude', '.agents', 'dist', 'docs', 'scripts', 'data', 'tmp']);
 const REDIS_DBS_PER_CONTAINER = 15;
 const norm = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '');
 
@@ -54,13 +44,11 @@ function parseArgs(argv: readonly string[]) {
     if (a === '--auto-build') autoBuild = true;
     else if (a === '--packages' || a.startsWith('--packages=')) {
       const v = a === '--packages' ? argv[++i] : a.slice('--packages='.length);
-      if (!v || (a === '--packages' && v.startsWith('-')))
-        throw new Error('Missing value for --packages');
+      if (!v || (a === '--packages' && v.startsWith('-'))) throw new Error('Missing value for --packages');
       addPkgs(v);
     } else if (a === '--shards' || a.startsWith('--shards=')) {
       const v = a === '--shards' ? argv[++i] : a.slice('--shards='.length);
-      if (!v || (a === '--shards' && v.startsWith('-')))
-        throw new Error('Missing value for --shards');
+      if (!v || (a === '--shards' && v.startsWith('-'))) throw new Error('Missing value for --shards');
       shards = posInt(v);
     } else throw new Error(`Unknown argument: ${a}`);
   }
@@ -73,9 +61,7 @@ function readTimings(path: string, existing: ReadonlySet<string>): Record<string
     const raw = JSON.parse(readFileSync(path, 'utf8'));
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
     return Object.fromEntries(
-      Object.entries(raw).filter(
-        ([k, v]) => existing.has(k) && typeof v === 'number' && Number.isFinite(v) && v >= 0,
-      ),
+      Object.entries(raw).filter(([k, v]) => existing.has(k) && typeof v === 'number' && Number.isFinite(v) && v >= 0),
     ) as Record<string, number>;
   } catch {
     return {};
@@ -86,9 +72,7 @@ function loadTimings(root: string, existing: ReadonlySet<string>) {
   const local = readTimings(join(root, 'tmp', 'ci-test-timings.json'), existing);
   if (Object.keys(local).length) return { timings: local, label: 'LPT' };
   const mainRoot = resolveMainCheckoutRoot(root);
-  const fromMain = mainRoot
-    ? readTimings(join(mainRoot, 'tmp', 'ci-test-timings.json'), existing)
-    : {};
+  const fromMain = mainRoot ? readTimings(join(mainRoot, 'tmp', 'ci-test-timings.json'), existing) : {};
   return { timings: fromMain, label: Object.keys(fromMain).length ? 'LPT(main)' : 'round-robin' };
 }
 
@@ -128,16 +112,12 @@ function partitionShards(files: readonly string[], timings: Record<string, numbe
   const mid = Math.floor(pos.length / 2);
   const defW = Math.max(
     500,
-    Math.round(
-      pos.length % 2 ? (pos[mid] ?? 1000) : ((pos[mid - 1] ?? 1000) + (pos[mid] ?? 1000)) / 2,
-    ),
+    Math.round(pos.length % 2 ? (pos[mid] ?? 1000) : ((pos[mid - 1] ?? 1000) + (pos[mid] ?? 1000)) / 2),
   );
   const wOf = (f: string) => (timings[f] && timings[f] > 0 ? timings[f] : defW);
   for (const f of [...files].sort((a, b) => wOf(b) - wOf(a) || a.localeCompare(b))) {
     const s = shards.reduce((min, cur) =>
-      cur.load < min.load || (cur.load === min.load && cur.files.length < min.files.length)
-        ? cur
-        : min,
+      cur.load < min.load || (cur.load === min.load && cur.files.length < min.files.length) ? cur : min,
     );
     s.files.push(f);
     s.load += wOf(f);
@@ -148,9 +128,7 @@ function partitionShards(files: readonly string[], timings: Record<string, numbe
 function readSuites(outfile: string) {
   if (!existsSync(outfile)) return [];
   return [...readFileSync(outfile, 'utf8').matchAll(/<testsuite\b([^>]*)>/g)].flatMap((m) => {
-    const attrs = Object.fromEntries(
-      [...(m[1] ?? '').matchAll(/(\w+)="([^"]*)"/g)].map((a) => [a[1], a[2]]),
-    );
+    const attrs = Object.fromEntries([...(m[1] ?? '').matchAll(/(\w+)="([^"]*)"/g)].map((a) => [a[1], a[2]]));
     const file = (attrs.file ?? attrs.name ?? '').replace(/^\.\//, '');
     return !file || attrs.line
       ? []
@@ -192,9 +170,7 @@ async function main() {
   const allFiles = collectTestFiles(root);
   const files = opts.packages.length
     ? allFiles.filter((f) =>
-        opts.packages.some((p) =>
-          p === 'tests' ? f.startsWith('tests/') : f.startsWith(`packages/${p}/`),
-        ),
+        opts.packages.some((p) => (p === 'tests' ? f.startsWith('tests/') : f.startsWith(`packages/${p}/`))),
       )
     : allFiles;
   if (!files.length) {
@@ -223,9 +199,7 @@ async function main() {
   }
   const assigned = plans.flatMap((p) => p.files);
   if (new Set(assigned).size !== files.length || assigned.length !== files.length) {
-    console.error(
-      `test shards: partition mismatch (${assigned.length} assigned for ${files.length} files)`,
-    );
+    console.error(`test shards: partition mismatch (${assigned.length} assigned for ${files.length} files)`);
     process.exit(1);
   }
 
@@ -299,13 +273,9 @@ async function main() {
       loadTestEnv(root);
       const { createIsolatedDatabase } = await import('../packages/worker/test/isolated-db.js');
       const [dbRes, rdRes] = await Promise.all([
+        Promise.allSettled(Array.from({ length: intCount }, () => createIsolatedDatabase('backend_test'))),
         Promise.allSettled(
-          Array.from({ length: intCount }, () => createIsolatedDatabase('backend_test')),
-        ),
-        Promise.allSettled(
-          Array.from({ length: Math.ceil(intCount / REDIS_DBS_PER_CONTAINER) }, () =>
-            startRedisContainer(),
-          ),
+          Array.from({ length: Math.ceil(intCount / REDIS_DBS_PER_CONTAINER) }, () => startRedisContainer()),
         ),
       ]);
       const errs: unknown[] = [];
@@ -320,15 +290,13 @@ async function main() {
         });
       const dbSlots = collect(dbRes, createdDbs);
       const rdSlots = collect(rdRes, createdRedis);
-      if (errs.length)
-        throw errs.length === 1 ? errs[0] : new AggregateError(errs, 'backend tests: setup failed');
+      if (errs.length) throw errs.length === 1 ? errs[0] : new AggregateError(errs, 'backend tests: setup failed');
       if (!interrupted) {
         const missing = [
           ...(dbSlots.some((d) => !d) ? ['PostgreSQL'] : []),
           ...(rdSlots.some((r) => !r) ? ['Redis'] : []),
         ];
-        if (missing.length)
-          throw new Error(`backend tests: missing infrastructure (${missing.join(', ')})`);
+        if (missing.length) throw new Error(`backend tests: missing infrastructure (${missing.join(', ')})`);
         console.info(
           `backend tests: ${createdDbs.length} PostgreSQL database(s), ${createdRedis.length} Redis container(s)`,
         );
@@ -369,10 +337,7 @@ async function main() {
     ]);
     const tdErrs = td.flatMap((r) => (r.status === 'rejected' ? [r.reason] : []));
     if (tdErrs.length)
-      teardownError =
-        tdErrs.length === 1
-          ? tdErrs[0]
-          : new AggregateError(tdErrs, 'backend tests: teardown failed');
+      teardownError = tdErrs.length === 1 ? tdErrs[0] : new AggregateError(tdErrs, 'backend tests: teardown failed');
     process.off('SIGINT', onInt);
     process.off('SIGTERM', onTerm);
   }
@@ -380,8 +345,7 @@ async function main() {
   const wall = (performance.now() - t0) / 1000;
   if (setupError !== undefined || interrupted) {
     if (setupError !== undefined) console.error(setupError);
-    if (teardownError !== undefined)
-      console.error('backend tests: teardown failed:', teardownError);
+    if (teardownError !== undefined) console.error('backend tests: teardown failed:', teardownError);
     process.exitCode = interrupted === 'SIGINT' ? 130 : interrupted === 'SIGTERM' ? 143 : 1;
     return;
   }
@@ -419,10 +383,8 @@ async function main() {
     console.log(
       `shard ${res.index}  files=${String(res.files.length).padStart(3)}  ${status}  ${res.seconds.toFixed(1).padStart(6)}s  ${st.tests - st.failures - st.skipped} pass / ${st.skipped} skip / ${st.failures} fail`,
     );
-    if (missing.length)
-      console.error(`shard ${res.index}: missing junit: ${missing.slice(0, 20).join(', ')}`);
-    if (foreign.length)
-      console.error(`shard ${res.index}: foreign junit: ${foreign.slice(0, 20).join(', ')}`);
+    if (missing.length) console.error(`shard ${res.index}: missing junit: ${missing.slice(0, 20).join(', ')}`);
+    if (foreign.length) console.error(`shard ${res.index}: foreign junit: ${foreign.slice(0, 20).join(', ')}`);
     if (dup) console.error(`shard ${res.index}: duplicate junit suites`);
   }
   const uncovered = files.filter((f) => !covered.has(f));
@@ -437,9 +399,7 @@ async function main() {
     const [p, sk, fl] = exp.slice(1).map(Number);
     if (p !== passed || sk !== totals.skipped || fl !== totals.failures) {
       failed = true;
-      console.error(
-        `totals: expected ${p}/${sk}/${fl}, got ${passed}/${totals.skipped}/${totals.failures}`,
-      );
+      console.error(`totals: expected ${p}/${sk}/${fl}, got ${passed}/${totals.skipped}/${totals.failures}`);
     }
   }
   console.log(
@@ -448,9 +408,7 @@ async function main() {
   writeFileSync(
     join(tmpDir, 'ci-test-timings.json'),
     JSON.stringify(
-      Object.fromEntries(
-        Object.entries({ ...timings, ...measured }).filter(([f]) => existingSet.has(f)),
-      ),
+      Object.fromEntries(Object.entries({ ...timings, ...measured }).filter(([f]) => existingSet.has(f))),
       null,
       2,
     ),

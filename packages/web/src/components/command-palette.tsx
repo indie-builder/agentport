@@ -65,11 +65,7 @@ export function CommandPalette({ me }: { me: AuthMe | undefined }) {
   const groups = SOURCES.map((g) => ({
     label: g.label,
     items: g.items.filter((i) => {
-      if (
-        !me?.authenticated ||
-        (i.permissionIds.length > 0 && !canAny(me, i.permissionIds)) ||
-        seen.has(i.to)
-      )
+      if (!me?.authenticated || (i.permissionIds.length > 0 && !canAny(me, i.permissionIds)) || seen.has(i.to))
         return false;
       seen.add(i.to);
       return true;
@@ -115,11 +111,7 @@ export function CommandPalette({ me }: { me: AuthMe | undefined }) {
               onKeyDown={(e) => {
                 if (e.key !== 'Escape') return;
                 e.preventDefault();
-                if (
-                  !composing.current &&
-                  !e.nativeEvent.isComposing &&
-                  e.nativeEvent.keyCode !== 229
-                )
+                if (!composing.current && !e.nativeEvent.isComposing && e.nativeEvent.keyCode !== 229)
                   changeOpen(false);
               }}
               render={<Input variant="bare" className="h-11 flex-1" />}
@@ -201,9 +193,7 @@ export function CommandPalette({ me }: { me: AuthMe | undefined }) {
                       <span className="flex min-w-0 flex-col">
                         <span className="truncate">{item.title}</span>
                         {item.subtitle && (
-                          <span className="truncate text-xs text-muted-foreground">
-                            {item.subtitle}
-                          </span>
+                          <span className="truncate text-xs text-muted-foreground">{item.subtitle}</span>
                         )}
                       </span>
                     </C.CommandItem>
@@ -231,12 +221,7 @@ export function CommandPalette({ me }: { me: AuthMe | undefined }) {
                   {g.label}
                 </C.CommandGroupLabel>
                 {g.items.map((item) => (
-                  <C.CommandItem
-                    key={item.to}
-                    value={item.to}
-                    label={item.label}
-                    className={ITEM_CLS}
-                  >
+                  <C.CommandItem key={item.to} value={item.to} label={item.label} className={ITEM_CLS}>
                     <C.CommandItemIcon className={ICON_CLS}>
                       <item.icon aria-hidden="true" />
                     </C.CommandItemIcon>

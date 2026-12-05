@@ -143,9 +143,7 @@ const BASE_COLS: DataColumn<SkillRow>[] = [
 ];
 const skillCardRows = (s: SkillRow) => [
   { label: '专家', value: agentsCell(s) },
-  ...(s.sourceId
-    ? [{ label: '来源', value: shortSrc(s.sourceId), mono: true, title: s.sourceId }]
-    : []),
+  ...(s.sourceId ? [{ label: '来源', value: shortSrc(s.sourceId), mono: true, title: s.sourceId }] : []),
   ...(s.status === 'rejected' && s.reviewNote
     ? [
         {
@@ -188,16 +186,8 @@ export function SkillsPage() {
   const allow = (p: SH.PermissionId) => can(me, p);
   const navigate = useNavigate();
   const search = useSearch({ from: '/_shell/skills' });
-  const [scope, query, sort] = [
-    search.scope ?? 'internal',
-    search.q ?? '',
-    search.sort ?? 'newest',
-  ];
-  const [usage, skillStatus, view] = [
-    search.usage ?? 'all',
-    search.status,
-    (search.view ?? 'cards') as ListView,
-  ];
+  const [scope, query, sort] = [search.scope ?? 'internal', search.q ?? '', search.sort ?? 'newest'];
+  const [usage, skillStatus, view] = [search.usage ?? 'all', search.status, (search.view ?? 'cards') as ListView];
   const skills = Q.useSkills({ status: skillStatus });
   const [dialog, setDialog] = useState<'create' | Skill | null>(null);
   const [deleting, setDeleting] = useState<SkillRow | null>(null);
@@ -213,8 +203,7 @@ export function SkillsPage() {
   const removeSkill = Q.useDeleteSkill();
   const install = Q.useInstallMarketSkill();
 
-  const panelFocus = () =>
-    triggerRef.current?.isConnected ? triggerRef.current : createBtnRef.current;
+  const panelFocus = () => (triggerRef.current?.isConnected ? triggerRef.current : createBtnRef.current);
   const patch = (p: Partial<typeof search>, replace = false) =>
     void navigate({ to: '/skills', search: { ...search, ...p }, replace });
   const clearFilters = () => patch({ q: undefined, usage: undefined, status: undefined });
@@ -256,21 +245,14 @@ export function SkillsPage() {
   }, [skills.data, query, sort, usage]);
 
   if (scope === 'market' || (!allow('skills.read') && allow('market.read'))) {
-    return (
-      <MarketSkillsPage skills={skills} install={install} canInstall={allow('market.install')} />
-    );
+    return <MarketSkillsPage skills={skills} install={install} canInstall={allow('market.install')} />;
   }
 
   const chips: EmptyFilterChip[] = [
     ...mkChip('q', '关键词', query.trim(), () => patch({ q: undefined }, true)),
-    ...mkChip('status', '状态', skillStatus && STATUS_META[skillStatus][0], () =>
-      patch({ status: undefined }),
-    ),
-    ...mkChip(
-      'usage',
-      '使用情况',
-      usage !== 'all' && (usage === 'bound' ? '已绑定' : '未绑定'),
-      () => patch({ usage: undefined }),
+    ...mkChip('status', '状态', skillStatus && STATUS_META[skillStatus][0], () => patch({ status: undefined })),
+    ...mkChip('usage', '使用情况', usage !== 'all' && (usage === 'bound' ? '已绑定' : '未绑定'), () =>
+      patch({ usage: undefined }),
     ),
   ];
   const menuBtn = (s: SkillRow) => (
@@ -291,11 +273,7 @@ export function SkillsPage() {
       }
     />
   );
-  const [canCreate, canMarket, busyImp] = [
-    allow('skills.create'),
-    allow('market.read'),
-    importSkill.isPending,
-  ];
+  const [canCreate, canMarket, busyImp] = [allow('skills.create'), allow('market.read'), importSkill.isPending];
   const marketBtn = (
     <Button variant="outline" onClick={openMarket}>
       浏览技能市场
@@ -318,14 +296,9 @@ export function SkillsPage() {
     return (
       <DM.DropdownMenuGroup>
         {menuItem(allow('skills.update'), '编辑', I.Pencil, { onSelect: () => setDialog(s) })}
-        {menuItem(
-          allow('skills.files.read') && s.status === 'published',
-          '导出 SKILL.md',
-          I.Download,
-          {
-            href: `/api/skills/${s.id}/file`,
-          },
-        )}
+        {menuItem(allow('skills.files.read') && s.status === 'published', '导出 SKILL.md', I.Download, {
+          href: `/api/skills/${s.id}/file`,
+        })}
         {menuItem(canSub, '提交审核', I.Send, {
           disabled: submitSkill.isPending,
           onSelect: () => runAction(submitSkill, s.id, (n) => `已提交「${n}」审核`),
@@ -343,13 +316,7 @@ export function SkillsPage() {
     );
   };
   const moreBtn = (
-    <Button
-      variant="ghost"
-      size="icon"
-      aria-label="更多操作"
-      disabled={busyImp}
-      aria-busy={busyImp}
-    >
+    <Button variant="ghost" size="icon" aria-label="更多操作" disabled={busyImp} aria-busy={busyImp}>
       <I.EllipsisVertical aria-hidden="true" />
     </Button>
   );
@@ -373,40 +340,24 @@ export function SkillsPage() {
       rows={visible}
       rowKey={(s) => s.id}
       rowLabel={(s) => s.name}
-      columns={[
-        ...BASE_COLS,
-        col('actions', '操作', '56px', menuBtn, { locked: true, align: 'end' }),
-      ]}
+      columns={[...BASE_COLS, col('actions', '操作', '56px', menuBtn, { locked: true, align: 'end' })]}
       tableLabel="技能列表"
       onRowClick={openSkill}
       view={view}
-      onViewChange={
-        visible.length ? (v) => patch({ view: v === 'cards' ? undefined : v }) : undefined
-      }
-      leadingFilters={
-        <SegmentedToggle
-          label="技能来源"
-          value="internal"
-          options={SCOPE_OPTS}
-          onChange={openMarket}
-        />
-      }
+      onViewChange={visible.length ? (v) => patch({ view: v === 'cards' ? undefined : v }) : undefined}
+      leadingFilters={<SegmentedToggle label="技能来源" value="internal" options={SCOPE_OPTS} onChange={openMarket} />}
       menuFilters={
         <>
           <FilterSelect
             value={skillStatus ?? 'all'}
-            onValueChange={(v) =>
-              patch({ status: v === 'all' ? undefined : (v as Skill['status']) })
-            }
+            onValueChange={(v) => patch({ status: v === 'all' ? undefined : (v as Skill['status']) })}
             options={STATUS_OPTS}
             label="按审核状态筛选"
             className="w-full"
           />
           <FilterSelect
             value={usage}
-            onValueChange={(v) =>
-              patch({ usage: v === 'all' ? undefined : (v as 'bound' | 'unbound') })
-            }
+            onValueChange={(v) => patch({ usage: v === 'all' ? undefined : (v as 'bound' | 'unbound') })}
             options={USAGE_OPTS}
             label="按使用情况筛选"
             className="w-full"
@@ -432,11 +383,7 @@ export function SkillsPage() {
               <DM.DropdownMenuTrigger render={moreBtn} />
               <DM.DropdownMenuContent align="end" sideOffset={4} className="w-44">
                 <DM.DropdownMenuGroup>
-                  <DM.DropdownMenuItem
-                    disabled={busyImp}
-                    aria-busy={busyImp}
-                    onSelect={() => importCtrl.open()}
-                  >
+                  <DM.DropdownMenuItem disabled={busyImp} aria-busy={busyImp} onSelect={() => importCtrl.open()}>
                     <I.Upload aria-hidden="true" />
                     {busyImp ? '导入中…' : '导入 SKILL.md'}
                   </DM.DropdownMenuItem>
@@ -566,11 +513,8 @@ function MarketSkillsPage({
   const term = query.trim();
   const tooShort = term.length === 1;
   const market = Q.useMarketSkills(view, query);
-  const installedIds = new Set(
-    (skills.data ?? []).map((s) => s.sourceId).filter((id): id is string => id !== null),
-  );
-  const nav = (next: typeof search, replace = false) =>
-    void navigate({ to: '/skills', search: next, replace });
+  const installedIds = new Set((skills.data ?? []).map((s) => s.sourceId).filter((id): id is string => id !== null));
+  const nav = (next: typeof search, replace = false) => void navigate({ to: '/skills', search: next, replace });
   const clearSearch = () => nav({ ...search, q: undefined }, true);
   const status =
     skills.isPending || (!tooShort && (market.isPending || market.isDebouncing))
@@ -785,20 +729,8 @@ function SkillDialog({
                 description={skill ? '创建后不可修改。' : undefined}
               />
             </FieldGroup>
-            <FormField
-              {...fp}
-              name="description"
-              label="描述"
-              required
-              placeholder="一句话说明这个技能解决什么问题"
-            />
-            <FormField
-              control={rhf.control}
-              name="body"
-              label="步骤"
-              description="支持 Markdown。"
-              disabled={pending}
-            >
+            <FormField {...fp} name="description" label="描述" required placeholder="一句话说明这个技能解决什么问题" />
+            <FormField control={rhf.control} name="body" label="步骤" description="支持 Markdown。" disabled={pending}>
               {(f, m) => (
                 <SourceEditor
                   id={m.id}
@@ -877,8 +809,7 @@ function SkillFilesEditor({
     setSavingFile(true);
     try {
       await writeFile.mutateAsync(values);
-      if ((await files.refetch()).isError)
-        return toastError(new Error('支持文件已保存，但列表刷新失败，请重试。'));
+      if ((await files.refetch()).isError) return toastError(new Error('支持文件已保存，但列表刷新失败，请重试。'));
       rhf.reset(editingPath ? values : EMPTY_FILE);
       toastSuccess(editingPath ? '支持文件已保存' : '已添加支持文件');
     } catch (err) {

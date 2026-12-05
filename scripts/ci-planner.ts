@@ -1,12 +1,4 @@
-export const BACKEND_PACKAGES = [
-  'shared',
-  'contract',
-  'core',
-  'db',
-  'sandbox',
-  'worker',
-  'api',
-] as const;
+export const BACKEND_PACKAGES = ['shared', 'contract', 'core', 'db', 'sandbox', 'worker', 'api'] as const;
 const WORKSPACE_PACKAGES = [...BACKEND_PACKAGES, 'web'] as const;
 type WorkspacePackage = (typeof WORKSPACE_PACKAGES)[number];
 type CiMode = 'full' | 'fast' | 'changed' | 'changed:fast';
@@ -70,13 +62,7 @@ const DIRECT_DEPENDENTS: Record<WorkspacePackage, readonly WorkspacePackage[]> =
   api: [],
   web: [],
 };
-const FULL_RUN_CONFIGS = new Set([
-  'package.json',
-  'bun.lock',
-  'tsconfig.json',
-  'tsconfig.base.json',
-  'bunfig.toml',
-]);
+const FULL_RUN_CONFIGS = new Set(['package.json', 'bun.lock', 'tsconfig.json', 'tsconfig.base.json', 'bunfig.toml']);
 const SANDBOX_TRIGGERS = new Set(['docker-compose.yml', '.dockerignore', 'scripts/up.sh']);
 const BACKEND_TEST_ENTRIES = new Set([
   'scripts/test-backend.ts',
@@ -234,28 +220,14 @@ const isDbTrigger = (f: string) =>
   f.startsWith('packages/shared/src/') ||
   f === 'scripts/check-db-migrations.ts';
 
-export function planCi(input: {
-  options: CiOptions;
-  changedFiles: string[];
-  deletedOrRenamedFiles?: string[];
-}) {
+export function planCi(input: { options: CiOptions; changedFiles: string[]; deletedOrRenamedFiles?: string[] }) {
   const { options } = input;
   const changedFiles = [...new Set(input.changedFiles.map(norm))].sort();
   const deleted = [...new Set((input.deletedOrRenamedFiles ?? []).map(norm))].sort();
-  const mode: CiMode = options.changed
-    ? options.fast
-      ? 'changed:fast'
-      : 'changed'
-    : options.fast
-      ? 'fast'
-      : 'full';
+  const mode: CiMode = options.changed ? (options.fast ? 'changed:fast' : 'changed') : options.fast ? 'fast' : 'full';
   const noChanges = options.changed && changedFiles.length === 0;
   const fullRun = !options.changed || changedFiles.some((f) => FULL_RUN_CONFIGS.has(f));
-  const affectedPackages = noChanges
-    ? []
-    : fullRun
-      ? [...WORKSPACE_PACKAGES]
-      : computeAffectedPackages(changedFiles);
+  const affectedPackages = noChanges ? [] : fullRun ? [...WORKSPACE_PACKAGES] : computeAffectedPackages(changedFiles);
   const affSet = new Set<WorkspacePackage>(affectedPackages);
   const anyPkg = affectedPackages.length > 0;
   const webAff = affSet.has('web');
@@ -275,12 +247,9 @@ export function planCi(input: {
     ((openuiActive || sandboxChg || testSupChg || backendEntryChg) && !options.fast);
   const tcWeb = fullRun || webAff || (openuiActive && !options.fast);
   const testActive = fullRun || testPkgs.length > 0 || testSupChg || backendEntryChg;
-  const coreInTest =
-    testActive && !options.fast && (fullRun || testSupChg || backendEntryChg || affSet.has('core'));
+  const coreInTest = testActive && !options.fast && (fullRun || testSupChg || backendEntryChg || affSet.has('core'));
   const testFlags =
-    fullRun || testSupChg || backendEntryChg || !testPkgs.length
-      ? []
-      : [`--packages=${testPkgs.join(',')}`];
+    fullRun || testSupChg || backendEntryChg || !testPkgs.length ? [] : [`--packages=${testPkgs.join(',')}`];
 
   const mk = (
     stage: StageName,
@@ -300,13 +269,7 @@ export function planCi(input: {
       args,
       ...(opts.exec ? { exec: opts.exec } : {}),
       enabled,
-      skipReason: enabled
-        ? undefined
-        : noChanges
-          ? 'no changes'
-          : fastBlocked
-            ? '--fast'
-            : 'unchanged',
+      skipReason: enabled ? undefined : noChanges ? 'no changes' : fastBlocked ? '--fast' : 'unchanged',
       fixHint: opts.fixHint,
       dependsOn: opts.dependsOn ?? [],
     };
@@ -319,15 +282,10 @@ export function planCi(input: {
   });
 
   const stages: PlannedStage[] = [
-    mk(
-      'lint:biome',
-      ['run', 'lint'],
-      fullRun || changedFiles.some((f) => /\.(?:[cm]?[jt]sx?|jsonc?)$/.test(f)),
-      {
-        exec: { kind: 'bin', bin: 'node_modules/.bin/biome', args: ['check', '.'] },
-        fixHint: 'bun run lint:fix',
-      },
-    ),
+    mk('lint:biome', ['run', 'lint'], fullRun || changedFiles.some((f) => /\.(?:[cm]?[jt]sx?|jsonc?)$/.test(f)), {
+      exec: { kind: 'bin', bin: 'node_modules/.bin/biome', args: ['check', '.'] },
+      fixHint: 'bun run lint:fix',
+    }),
     mk(
       'lint:focus',
       ['run', 'lint:focus'],
@@ -367,8 +325,7 @@ export function planCi(input: {
       ['run', 'lint:deadcode'],
       fullRun ||
         changedFiles.some(
-          (f) =>
-            isJsOrTs(f) || f === 'package.json' || f.endsWith('/package.json') || f === 'knip.json',
+          (f) => isJsOrTs(f) || f === 'package.json' || f.endsWith('/package.json') || f === 'knip.json',
         ) ||
         deleted.some((f) => /^(?:packages|scripts|tests)\//.test(f)),
       { exec: { kind: 'bin', bin: 'node_modules/.bin/knip', args: ['--no-progress'] } },
@@ -378,10 +335,7 @@ export function planCi(input: {
       ['run', 'lint:ratchet'],
       fullRun ||
         changedFiles.some(
-          (f) =>
-            isJsOrTs(f) ||
-            f === 'scripts/check-ratchets.mjs' ||
-            f === 'scripts/baselines/suppressions.json',
+          (f) => isJsOrTs(f) || f === 'scripts/check-ratchets.mjs' || f === 'scripts/baselines/suppressions.json',
         ),
       { exec: bunExec('scripts/check-ratchets.mjs'), fixHint: 'bun run ratchet:tighten' },
     ),
@@ -432,9 +386,7 @@ export function planCi(input: {
     mk(
       'typecheck:tests',
       ['run', 'typecheck:tests'],
-      fullRun ||
-        changedFiles.includes('tsconfig.tests.json') ||
-        TEST_CHECKED_PACKAGES.some((p) => affSet.has(p)),
+      fullRun || changedFiles.includes('tsconfig.tests.json') || TEST_CHECKED_PACKAGES.some((p) => affSet.has(p)),
       { exec: tscExec('-p', 'tsconfig.tests.json'), dependsOn: ['typecheck:backend'] },
     ),
     mk('formal', ['run', 'verify:formal'], fullRun || changedFiles.some(isFormalTrigger), {
@@ -473,14 +425,7 @@ export function planCi(input: {
     stages.push(
       mk('e2e', ['run', 'e2e:suite'], true, {
         fastSkipped: true,
-        dependsOn: [
-          'typecheck:backend',
-          'typecheck:web',
-          'typecheck:e2e',
-          'build:web',
-          'openui:check',
-          'test',
-        ],
+        dependsOn: ['typecheck:backend', 'typecheck:web', 'typecheck:e2e', 'build:web', 'openui:check', 'test'],
       }),
     );
   }

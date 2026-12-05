@@ -23,11 +23,7 @@ export function listWorkspaceOutputs(
 }
 
 function isTextPreview(mediaType: string): boolean {
-  return (
-    mediaType.startsWith('text/') ||
-    mediaType === 'application/json' ||
-    mediaType === 'image/svg+xml'
-  );
+  return mediaType.startsWith('text/') || mediaType === 'application/json' || mediaType === 'image/svg+xml';
 }
 
 function decodeUtf8(data: Buffer): string | null {

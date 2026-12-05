@@ -62,11 +62,7 @@ type Recent = { roleName: string; label: string; action: string };
 type MatrixRow =
   | { kind: 'group'; id: string; group: A.PermissionTreeGroup; children: MatrixRow[] }
   | { kind: 'leaf'; id: string; leaf: S.PermissionDefinition };
-type Modal =
-  | null
-  | { kind: 'reload' }
-  | { kind: 'delete'; key: string }
-  | { kind: 'save'; count: number };
+type Modal = null | { kind: 'reload' } | { kind: 'delete'; key: string } | { kind: 'save'; count: number };
 type Actions = {
   open: (k: string, el: HTMLElement | null) => void;
   leaf: (i: number, l: S.PermissionDefinition) => void;
@@ -110,8 +106,7 @@ const EXPAND_BTNS = [
   ['全部展开', true],
   ['全部收起', false],
 ] as const;
-const CONFLICT_MSG =
-  '角色矩阵已在其他窗口更新。当前草稿已保留，保存时会再次校验版本；重新加载会放弃草稿。';
+const CONFLICT_MSG = '角色矩阵已在其他窗口更新。当前草稿已保留，保存时会再次校验版本；重新加载会放弃草稿。';
 
 const treeRows = (gs: readonly A.PermissionTreeGroup[]): MatrixRow[] =>
   gs.map((group) => ({
@@ -127,12 +122,7 @@ const sortScopes = (sc: readonly S.AccessScope[]) => A.SCOPE_ORDER.filter((s) =>
 const roleKey = (r: RoleField) => r.roleId ?? r.id;
 const displayOf = (n: string) => n.trim() || '未命名角色';
 const savedName = (id: string | null, b: Baseline) => (id === null ? undefined : b.get(id)?.name);
-const diffKind = (
-  b: Baseline,
-  roleId: string | null,
-  pi: number,
-  after: readonly (S.AccessScope | undefined)[],
-) => {
+const diffKind = (b: Baseline, roleId: string | null, pi: number, after: readonly (S.AccessScope | undefined)[]) => {
   const before = (roleId === null ? undefined : b.get(roleId)?.scopes?.[pi]) ?? NO_SCOPES;
   if (before.length === after.length && before.every((s) => after.includes(s))) return null;
   return before.length === 0 ? 'added' : after.length === 0 ? 'removed' : 'scopes';
@@ -143,27 +133,15 @@ const matrixValues = (m: RoleMatrix): FormValues => ({
     roleId: r.id,
     name: r.name,
     systemKey: r.systemKey,
-    scopes: S.PERMISSION_IDS.map((id) =>
-      sortScopes(r.grants.filter((g) => g.permissionId === id).map((g) => g.scope)),
-    ),
+    scopes: S.PERMISSION_IDS.map((id) => sortScopes(r.grants.filter((g) => g.permissionId === id).map((g) => g.scope))),
   })),
 });
-const countChanged = (
-  roles: readonly FormRole[],
-  b: Baseline,
-  perms: readonly S.PermissionDefinition[],
-) =>
+const countChanged = (roles: readonly FormRole[], b: Baseline, perms: readonly S.PermissionDefinition[]) =>
   roles.reduce(
-    (n, r) =>
-      n +
-      perms.filter((l) => diffKind(b, r.roleId, idxOf(l.id), r.scopes[idxOf(l.id)] ?? NO_SCOPES))
-        .length,
+    (n, r) => n + perms.filter((l) => diffKind(b, r.roleId, idxOf(l.id), r.scopes[idxOf(l.id)] ?? NO_SCOPES)).length,
     0,
   );
-const findGroup = (
-  gs: readonly A.PermissionTreeGroup[],
-  key: string,
-): A.PermissionTreeGroup | undefined => {
+const findGroup = (gs: readonly A.PermissionTreeGroup[], key: string): A.PermissionTreeGroup | undefined => {
   for (const g of gs) {
     if (g.key === key) return g;
     const hit = findGroup(g.children, key);
@@ -209,10 +187,7 @@ export function RolesPage() {
   const { isDirty: dirty, isSubmitting, defaultValues } = RHF.useFormState({ control });
   const pending = save.isPending || isSubmitting;
   const baseline = React.useMemo<Baseline>(
-    () =>
-      new Map(
-        (defaultValues?.roles ?? []).flatMap((r) => (r?.roleId == null ? [] : [[r.roleId, r]])),
-      ),
+    () => new Map((defaultValues?.roles ?? []).flatMap((r) => (r?.roleId == null ? [] : [[r.roleId, r]]))),
     [defaultValues],
   );
   const adminGrants = React.useRef<Role['grants']>([]);
@@ -255,12 +230,7 @@ export function RolesPage() {
   };
   const patchSearch = (p: { role?: string | undefined; q?: string | undefined }, replace = true) =>
     void navigate({ to: '/roles', search: (prev) => ({ ...prev, ...p }), replace });
-  const applyScopes = (
-    ri: number,
-    label: string,
-    action: string,
-    updates: [number, S.AccessScope[]][],
-  ) => {
+  const applyScopes = (ri: number, label: string, action: string, updates: [number, S.AccessScope[]][]) => {
     recentAction.current = { roleName: displayOf(getValues(`roles.${ri}.name`)), label, action };
     for (const [pi, sc] of updates) setValue(`roles.${ri}.scopes.${pi}`, sc, { shouldDirty: true });
     setConflict(null);
@@ -275,9 +245,7 @@ export function RolesPage() {
     leaf(ri, leaf) {
       const pi = idxOf(leaf.id);
       const on = getValues(`roles.${ri}.scopes.${pi}`).length > 0;
-      applyScopes(ri, leaf.label, on ? '撤销' : '授权', [
-        [pi, on || !leaf.scopes[0] ? [] : [leaf.scopes[0]]],
-      ]);
+      applyScopes(ri, leaf.label, on ? '撤销' : '授权', [[pi, on || !leaf.scopes[0] ? [] : [leaf.scopes[0]]]]);
     },
     group(ri, group) {
       if (searching) return;
@@ -286,11 +254,7 @@ export function RolesPage() {
       const updates = ids.flatMap((id): [number, S.AccessScope[]][] => {
         const pi = idxOf(id);
         const fb = perms.find((l) => l.id === id)?.scopes[0];
-        return on
-          ? [[pi, []]]
-          : getValues(`roles.${ri}.scopes.${pi}`).length === 0 && fb
-            ? [[pi, [fb]]]
-            : [];
+        return on ? [[pi, []]] : getValues(`roles.${ri}.scopes.${pi}`).length === 0 && fb ? [[pi, [fb]]] : [];
       });
       applyScopes(ri, group.label, on ? '撤销' : '授权', updates);
     },
@@ -364,9 +328,7 @@ export function RolesPage() {
   });
 
   const isLoading = matrix.isPending || catalog.isPending;
-  const loadErr =
-    !isLoading &&
-    ((matrix.isError && !matrix.data) || catalog.isError || loadedRev.current === null);
+  const loadErr = !isLoading && ((matrix.isError && !matrix.data) || catalog.isError || loadedRev.current === null);
   if (isLoading || loadErr) {
     const retry = () => {
       void matrix.refetch();
@@ -381,10 +343,7 @@ export function RolesPage() {
           {isLoading ? (
             <St.LoadingState rows={5} />
           ) : (
-            <St.ErrorState
-              error={matrix.error ?? catalog.error ?? new Error('角色矩阵不可用')}
-              onRetry={retry}
-            />
+            <St.ErrorState error={matrix.error ?? catalog.error ?? new Error('角色矩阵不可用')} onRetry={retry} />
           )}
         </P.PageBody>
       </P.Page>
@@ -433,8 +392,7 @@ export function RolesPage() {
         ? {
             title: '删除这个角色？',
             description: '保存后该角色及其实例分配会一并移除。系统管理员角色不能删除。',
-            finalFocus: () =>
-              settingsTrigger.current?.isConnected ? settingsTrigger.current : newRoleBtn.current,
+            finalFocus: () => (settingsTrigger.current?.isConnected ? settingsTrigger.current : newRoleBtn.current),
             onConfirm: async () => {
               const idx = fields.findIndex((r) => roleKey(r) === m.key);
               if (idx !== -1) remove(idx);
@@ -454,10 +412,8 @@ export function RolesPage() {
                 ? `保存后立即对拥有这些角色的所有成员生效；本次共 ${m.count} 项权限变更。`
                 : '保存后立即对拥有这些角色的所有成员生效。',
           };
-  const openSave = () =>
-    setModal({ kind: 'save', count: countChanged(getValues('roles'), baseline, perms) });
-  const active =
-    settingsRole && modal?.kind !== 'delete' ? { role: settingsRole, index: settingsIndex } : null;
+  const openSave = () => setModal({ kind: 'save', count: countChanged(getValues('roles'), baseline, perms) });
+  const active = settingsRole && modal?.kind !== 'delete' ? { role: settingsRole, index: settingsIndex } : null;
 
   return (
     <Ctx.Provider value={ctx}>
@@ -517,9 +473,7 @@ export function RolesPage() {
           )}
           {error && <FieldError>{error}</FieldError>}
           {!canManage && (
-            <p className="text-sm text-muted-foreground">
-              当前角色只有查看权限；修改角色矩阵需要 roles.manage。
-            </p>
+            <p className="text-sm text-muted-foreground">当前角色只有查看权限；修改角色矩阵需要 roles.manage。</p>
           )}
           {searching && visibleTree.length === 0 ? (
             <St.EmptyState
@@ -562,11 +516,7 @@ function SaveButton({ dirty, onSubmit }: { dirty: boolean; onSubmit: () => void 
   const { control, pending } = useCtx();
   const { errors } = RHF.useFormState({ control });
   return (
-    <Button
-      disabled={!dirty || pending || Boolean(errors.roles)}
-      aria-busy={pending}
-      onClick={onSubmit}
-    >
+    <Button disabled={!dirty || pending || Boolean(errors.roles)} aria-busy={pending} onClick={onSubmit}>
       <I.Save data-icon="inline-start" /> {pending ? '正在保存…' : '保存更改'}
     </Button>
   );
@@ -712,10 +662,7 @@ const cell = (
     className={tip ? 'relative bg-selected text-center' : 'bg-surface text-center'}
   >
     {tip && (
-      <span
-        aria-hidden="true"
-        className="pointer-events-none absolute top-1 right-1 size-1.5 rounded-full bg-fg"
-      />
+      <span aria-hidden="true" className="pointer-events-none absolute top-1 right-1 size-1.5 rounded-full bg-fg" />
     )}
     <div className="flex justify-center">
       <Checkbox
@@ -770,19 +717,13 @@ const GroupCell = React.memo(function GroupCell({
   const { control, baseline, tree, canManage, pending, searching, act } = useCtx();
   const full = findGroup(tree, group.key) ?? group;
   const ids = React.useMemo(() => A.groupLeafIds(full), [full]);
-  const names = React.useMemo(
-    () => ids.map((id): ScopePath => `roles.${i}.scopes.${idxOf(id)}`),
-    [ids, i],
-  );
+  const names = React.useMemo(() => ids.map((id): ScopePath => `roles.${i}.scopes.${idxOf(id)}`), [ids, i]);
   const scopes = RHF.useWatch({ control, name: names, exact: true });
   const name = useRoleDisplayName(i, role.roleId);
   const vis = A.groupLeafIds(group);
   const granted = vis.filter((id) => (scopes[ids.indexOf(id)]?.length ?? 0) > 0).length;
-  const delta = ids.filter((id, pos) =>
-    diffKind(baseline, role.roleId, idxOf(id), scopes[pos] ?? NO_SCOPES),
-  ).length;
-  const tip =
-    aggregate && delta > 0 ? `${name}：${group.label} 未保存：本组 ${delta} 项权限变化` : undefined;
+  const delta = ids.filter((id, pos) => diffKind(baseline, role.roleId, idxOf(id), scopes[pos] ?? NO_SCOPES)).length;
+  const tip = aggregate && delta > 0 ? `${name}：${group.label} 未保存：本组 ${delta} 项权限变化` : undefined;
   return cell(
     `${name}：${group.label}`,
     vis.length > 0 && granted === vis.length,
@@ -823,9 +764,7 @@ function RoleSettings({
         const saved = savedName(c.role.roleId, baseline);
         return `角色设置：${displayOf(raw.trim() === '' && saved !== undefined ? saved : raw)}`;
       }}
-      eyebrow={(c) =>
-        c.role.systemKey === 'admin' ? <Badge variant="secondary">系统内置</Badge> : undefined
-      }
+      eyebrow={(c) => (c.role.systemKey === 'admin' ? <Badge variant="secondary">系统内置</Badge> : undefined)}
       description={(c) => (c.role.systemKey === 'admin' ? '系统管理员权限不可修改' : undefined)}
       footer={
         <div className="flex items-center justify-between gap-3">
@@ -841,15 +780,7 @@ function RoleSettings({
   );
 }
 
-function RoleSettingsBody({
-  role,
-  i,
-  onDelete,
-}: {
-  role: RoleField;
-  i: number;
-  onDelete: (key: string) => void;
-}) {
+function RoleSettingsBody({ role, i, onDelete }: { role: RoleField; i: number; onDelete: (key: string) => void }) {
   const { control, perms, canManage, pending, act } = useCtx();
   const { field } = RHF.useController({ control, name: `roles.${i}.name` });
   const { name, displayName, error } = useRoleName(i, role.roleId);
@@ -858,9 +789,7 @@ function RoleSettingsBody({
   const needle = scopeQuery.trim().toLowerCase();
   const { granted, filtered, domains } = React.useMemo(() => {
     const g = perms.filter((l) => (scopes[idxOf(l.id)]?.length ?? 0) > 0);
-    const f = needle
-      ? g.filter((l) => `${l.label} ${l.id} ${l.treePath.join(' ')}`.toLowerCase().includes(needle))
-      : g;
+    const f = needle ? g.filter((l) => `${l.label} ${l.id} ${l.treePath.join(' ')}`.toLowerCase().includes(needle)) : g;
     return {
       granted: g,
       filtered: f,
@@ -945,12 +874,7 @@ function RoleSettingsBody({
       </section>
       <InspectorSection title="授权范围" badge={badge}>
         {(granted.length > 6 || scopeQuery.length > 0) && (
-          <SearchInput
-            label="筛选授权范围"
-            placeholder="筛选已授权功能…"
-            value={scopeQuery}
-            onChange={setScopeQuery}
-          />
+          <SearchInput label="筛选授权范围" placeholder="筛选已授权功能…" value={scopeQuery} onChange={setScopeQuery} />
         )}
         {emptySpec ? (
           <St.EmptyState scale="inline" {...emptySpec} />
@@ -960,22 +884,15 @@ function RoleSettingsBody({
               <div key={domain} className="flex flex-col">
                 <div className="flex items-center justify-between gap-2 border-b border-line pb-1.5">
                   <h4 className="text-xs font-medium text-muted-foreground">{domain}</h4>
-                  <span className="text-xs tabular-nums text-muted-foreground">
-                    {leaves.length}
-                  </span>
+                  <span className="text-xs tabular-nums text-muted-foreground">{leaves.length}</span>
                 </div>
                 <div className="flex flex-col divide-y divide-line">
                   {leaves.map((leaf) => (
-                    <div
-                      key={leaf.id}
-                      className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-2.5"
-                    >
+                    <div key={leaf.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2 py-2.5">
                       <div className="min-w-0">
                         <div className="text-sm text-fg">{leaf.label}</div>
                         {leaf.treePath.length > 2 && (
-                          <div className="text-xs text-muted-foreground">
-                            {leaf.treePath.slice(1).join(' / ')}
-                          </div>
+                          <div className="text-xs text-muted-foreground">{leaf.treePath.slice(1).join(' / ')}</div>
                         )}
                       </div>
                       <ToggleGroup
@@ -984,18 +901,12 @@ function RoleSettingsBody({
                         variant="outline"
                         className="flex-wrap"
                         aria-label={`${displayName}：${leaf.label} 授权范围`}
-                        value={(scopes[idxOf(leaf.id)] ?? NO_SCOPES).filter((s) =>
-                          leaf.scopes.includes(s),
-                        )}
+                        value={(scopes[idxOf(leaf.id)] ?? NO_SCOPES).filter((s) => leaf.scopes.includes(s))}
                         disabled={disabled || role.systemKey === 'admin'}
                         onValueChange={(n) => act.current.scopes(i, leaf, n as S.AccessScope[])}
                       >
                         {A.SCOPE_ORDER.filter((s) => leaf.scopes.includes(s)).map((s) => (
-                          <ToggleGroupItem
-                            key={s}
-                            value={s}
-                            aria-label={`${A.SCOPE_LABELS[s]}范围`}
-                          >
+                          <ToggleGroupItem key={s} value={s} aria-label={`${A.SCOPE_LABELS[s]}范围`}>
                             {A.SCOPE_LABELS[s]}
                           </ToggleGroupItem>
                         ))}

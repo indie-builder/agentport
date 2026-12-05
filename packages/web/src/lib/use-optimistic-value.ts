@@ -1,14 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 const isPromiseLike = (v: unknown): v is PromiseLike<unknown> =>
-  (typeof v === 'object' || typeof v === 'function') &&
-  v !== null &&
-  'then' in v &&
-  typeof v.then === 'function';
+  (typeof v === 'object' || typeof v === 'function') && v !== null && 'then' in v && typeof v.then === 'function';
 
-export function useOptimisticValue<T>(
-  value: T,
-): [T, (next: T, action?: () => unknown) => void, () => void] {
+export function useOptimisticValue<T>(value: T): [T, (next: T, action?: () => unknown) => void, () => void] {
   const [pending, setPending] = useState<{ source: T; current: T } | null>(null);
   const tokenRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -50,9 +45,5 @@ export function useOptimisticValue<T>(
     [clearTimer, value],
   );
 
-  return [
-    pending !== null && Object.is(pending.source, value) ? pending.current : value,
-    commit,
-    reset,
-  ];
+  return [pending !== null && Object.is(pending.source, value) ? pending.current : value, commit, reset];
 }

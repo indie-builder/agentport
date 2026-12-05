@@ -95,7 +95,5 @@ export function CursorListFooter({
       </div>
     );
   }
-  return showEndLabel ? (
-    <div className="text-center text-xs text-muted-foreground">已到末尾</div>
-  ) : null;
+  return showEndLabel ? <div className="text-center text-xs text-muted-foreground">已到末尾</div> : null;
 }

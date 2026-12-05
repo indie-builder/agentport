@@ -5,11 +5,7 @@ import type { Logger } from 'pino';
 import { getQueue } from '../../queue/producer.js';
 
 export function failRunEnqueue(cause?: unknown): never {
-  return fail(
-    'SERVICE_UNAVAILABLE',
-    '运行入队失败，请稍后重试',
-    cause === undefined ? {} : { cause },
-  );
+  return fail('SERVICE_UNAVAILABLE', '运行入队失败，请稍后重试', cause === undefined ? {} : { cause });
 }
 const FAIL_O = {
   error: '消息入队失败，请重新发送。',
@@ -69,8 +65,7 @@ export async function enqueueRunJob(
   job: { runId: string; agentId: string; conversationId: string; prompt: string },
 ) {
   const [q, id] = [getQueue(), job.runId];
-  const markFail = () =>
-    cleanupQueuedRunEnqueue(d.db, d.log, id, 'chat enqueue failure cleanup failed');
+  const markFail = () => cleanupQueuedRunEnqueue(d.db, d.log, id, 'chat enqueue failure cleanup failed');
   const abort = async (): Promise<never> => {
     await markFail();
     return failRunEnqueue();

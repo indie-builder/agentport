@@ -83,8 +83,7 @@ async function cachedFetch<K extends string>(
 async function parseLeaderboard(html: string): Promise<MarketSkill[]> {
   const seen = new Set<string>();
   const rows: MarketSkill[] = [];
-  let cur: { owner: string; repo: string; skill: string; name: string; installs: string } | null =
-    null;
+  let cur: { owner: string; repo: string; skill: string; name: string; installs: string } | null = null;
   const settle = () => {
     if (!cur) return;
     const { owner, repo, skill } = cur;
@@ -99,8 +98,7 @@ async function parseLeaderboard(html: string): Promise<MarketSkill[]> {
   await new HTMLRewriter()
     .on('a', {
       element(el) {
-        const [, owner, repo, skill] =
-          /^\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(el.getAttribute('href') ?? '') ?? [];
+        const [, owner, repo, skill] = /^\/([^/]+)\/([^/]+)\/([^/]+)$/.exec(el.getAttribute('href') ?? '') ?? [];
         if (!owner || !repo || !skill) return;
         cur = { owner, repo, skill, name: '', installs: '' };
         el.onEndTag(settle);
@@ -176,12 +174,9 @@ export async function installFromMarket(input: MarketInstallInput): Promise<{
   const res = await fetch(url, {
     headers: { accept: 'application/json', 'user-agent': UA },
     signal: AbortSignal.timeout(30_000),
-  }).catch((err) =>
-    fail('UPSTREAM_FAILED', '暂时无法下载市场技能，请稍后重试', { cause: err, retryable: true }),
-  );
+  }).catch((err) => fail('UPSTREAM_FAILED', '暂时无法下载市场技能，请稍后重试', { cause: err, retryable: true }));
   if (res.status === 404) fail('NOT_FOUND', '该技能在 skills.sh 上没有可用快照，暂不支持安装');
-  if (!res.ok)
-    fail('UPSTREAM_FAILED', `技能快照下载失败（${res.status}），请稍后重试`, { retryable: true });
+  if (!res.ok) fail('UPSTREAM_FAILED', `技能快照下载失败（${res.status}），请稍后重试`, { retryable: true });
   let body: { files?: unknown };
   try {
     body = JSON.parse(await readText(res, '技能快照超过大小限制，无法安装')) as { files?: unknown };
@@ -198,8 +193,7 @@ export async function installFromMarket(input: MarketInstallInput): Promise<{
   let chars = 0;
   for (const raw of body.files) {
     const e = raw as { path?: unknown; contents?: unknown } | null;
-    if (typeof e?.path !== 'string' || typeof e.contents !== 'string')
-      warnings.push('跳过快照中格式不正确的条目');
+    if (typeof e?.path !== 'string' || typeof e.contents !== 'string') warnings.push('跳过快照中格式不正确的条目');
     else if (e.contents.length > 200_000) warnings.push(`跳过超过 200000 字符的文件 ${e.path}`);
     else if (e.contents.includes('\0')) warnings.push(`跳过非文本文件 ${e.path}`);
     else if (e.path === 'SKILL.md') skillMd = e.contents;
@@ -208,8 +202,7 @@ export async function installFromMarket(input: MarketInstallInput): Promise<{
     else {
       files.push({ path: e.path, content: e.contents });
       chars += e.contents.length;
-      if (files.length > 500 || chars > 10 * 1024 * 1024)
-        fail('INVALID_INPUT', '技能资源文件过多或过大，无法安装');
+      if (files.length > 500 || chars > 10 * 1024 * 1024) fail('INVALID_INPUT', '技能资源文件过多或过大，无法安装');
     }
   }
   if (skillMd === null) fail('INVALID_INPUT', '市场技能缺少 SKILL.md，无法安装');

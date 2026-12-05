@@ -40,11 +40,7 @@ function collectTargets(args: readonly string[]): string[] {
     else if (a.startsWith('-')) {
       if (!a.includes('=')) {
         const next = args[i + 1];
-        if (
-          (a === '--bail' && next && /^\d+$/.test(next)) ||
-          (VALUE_FLAGS.has(a) && next !== undefined)
-        )
-          i += 1;
+        if ((a === '--bail' && next && /^\d+$/.test(next)) || (VALUE_FLAGS.has(a) && next !== undefined)) i += 1;
       }
     } else targets.push(a);
   }
@@ -66,13 +62,11 @@ try {
 
 const targets = collectTargets(args);
 const allPure =
-  targets.length > 0 &&
-  targets.every((t) => isPureUnitTestPath(relative(root, resolve(root, t)).replace(/\\/g, '/')));
+  targets.length > 0 && targets.every((t) => isPureUnitTestPath(relative(root, resolve(root, t)).replace(/\\/g, '/')));
 const hasWatch = args.includes('--watch') || args.includes('--watch=true');
 const hasParallel = args.some((a) => a === '--parallel' || a.startsWith('--parallel='));
 const singlePath = targets.length === 1 && targets[0] ? resolve(root, targets[0]) : null;
-const isSingleFile =
-  !hasWatch && singlePath !== null && existsSync(singlePath) && statSync(singlePath).isFile();
+const isSingleFile = !hasWatch && singlePath !== null && existsSync(singlePath) && statSync(singlePath).isFile();
 const parallelArgs = hasParallel ? [] : [`--parallel=${isSingleFile ? 1 : 2}`];
 
 let child: ReturnType<typeof Bun.spawn> | undefined;
@@ -85,16 +79,13 @@ process.on('SIGINT', onSig);
 process.on('SIGTERM', onSig);
 
 const spawnTest = (env: Record<string, string | undefined>) => {
-  child = Bun.spawn(
-    [process.execPath, 'test', '--isolate', ...parallelArgs, '--timeout=20000', ...args],
-    {
-      cwd: root,
-      env,
-      stdin: 'inherit',
-      stdout: 'inherit',
-      stderr: 'inherit',
-    },
-  );
+  child = Bun.spawn([process.execPath, 'test', '--isolate', ...parallelArgs, '--timeout=20000', ...args], {
+    cwd: root,
+    env,
+    stdin: 'inherit',
+    stdout: 'inherit',
+    stderr: 'inherit',
+  });
   return child.exited;
 };
 
@@ -114,8 +105,7 @@ try {
     const infra = await setup();
     try {
       if (!interrupted) {
-        const isolated =
-          isSingleFile && infra.env.DATABASE_URL !== UNAVAILABLE.DATABASE_URL ? '1' : '0';
+        const isolated = isSingleFile && infra.env.DATABASE_URL !== UNAVAILABLE.DATABASE_URL ? '1' : '0';
         code = await spawnTest({
           ...process.env,
           ...infra.env,

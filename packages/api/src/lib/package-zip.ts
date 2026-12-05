@@ -23,19 +23,10 @@ export const isSafeSingleSegment = (n: string, max = 255) =>
 export function invalid(msg: string, path?: string): never {
   fail('INVALID_INPUT', msg, path === undefined ? undefined : { path });
 }
-export function assertLimit(
-  n: number,
-  max: number,
-  msg: string,
-  code: 'INVALID_INPUT' | 'CONFLICT' = 'INVALID_INPUT',
-) {
+export function assertLimit(n: number, max: number, msg: string, code: 'INVALID_INPUT' | 'CONFLICT' = 'INVALID_INPUT') {
   if (n > max) fail(code, msg);
 }
-export function assertUnique<T>(
-  items: Iterable<T>,
-  keyOf: (x: T) => string,
-  onDup: (x: T, k: string) => never,
-) {
+export function assertUnique<T>(items: Iterable<T>, keyOf: (x: T) => string, onDup: (x: T, k: string) => never) {
   const seen = new Set<string>();
   for (const x of items) {
     const k = keyOf(x);
@@ -68,8 +59,7 @@ export function parseSchemaOrFail<S extends z.ZodType>(
   return p.data;
 }
 export function assertPackagePath(path: string): void {
-  if (!path.length || path.length > MAX_PATH)
-    invalid(`包内路径长度必须在 1-${MAX_PATH} 之间`, path);
+  if (!path.length || path.length > MAX_PATH) invalid(`包内路径长度必须在 1-${MAX_PATH} 之间`, path);
   if (path.includes('\\')) invalid('包内路径不能包含反斜杠', path);
   if (path.startsWith('/') || /^[A-Za-z]:/.test(path)) invalid('包内路径必须是相对路径', path);
   if (hasControlChar(path)) invalid('包内路径不能包含控制字符', path);
@@ -120,8 +110,7 @@ function assertLocal(d: Buffer, e: Header, cOff: number) {
   const nEnd = nStart + u16(d, off + 26);
   const dStart = nEnd + u16(d, off + 28);
   if (nEnd > cOff || dStart > cOff) invalid(`${p}本地文件头损坏`, name);
-  if (!e.nameBytes.equals(d.subarray(nStart, nEnd)))
-    invalid(`${p}本地文件名与中央目录不一致`, name);
+  if (!e.nameBytes.equals(d.subarray(nStart, nEnd))) invalid(`${p}本地文件名与中央目录不一致`, name);
   if (u16(d, off + 6) !== e.flags) invalid(`${p}本地文件头标志与中央目录不一致`, name);
   if (u16(d, off + 8) !== e.comp) invalid(`${p}本地文件头压缩方式与中央目录不一致`, name);
   const desc = (e.flags & 0x8) !== 0;
@@ -140,10 +129,7 @@ async function inflateRawCapped(data: Uint8Array, max: number): Promise<Uint8Arr
     data.buffer instanceof ArrayBuffer
       ? new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
       : new Uint8Array(data);
-  const reader = new Blob([bytes])
-    .stream()
-    .pipeThrough(new DecompressionStream('deflate-raw'))
-    .getReader();
+  const reader = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
   let total = 0;
   try {
     for (;;) {
@@ -190,12 +176,7 @@ async function readCentral(d: Buffer, limits: ZipReadLimits = AGENT_LIMITS) {
     if (fb === -1) invalid('不是有效的 ZIP 包（缺少中央目录）');
     eocd = fb;
   }
-  const [onDisk, count, size, off] = [
-    u16(d, eocd + 8),
-    u16(d, eocd + 10),
-    u32(d, eocd + 12),
-    u32(d, eocd + 16),
-  ];
+  const [onDisk, count, size, off] = [u16(d, eocd + 8), u16(d, eocd + 10), u32(d, eocd + 12), u32(d, eocd + 16)];
   if (
     count === 0xffff ||
     onDisk === 0xffff ||
@@ -270,8 +251,7 @@ async function readCentral(d: Buffer, limits: ZipReadLimits = AGENT_LIMITS) {
     if (limits.maxEntryBytes !== undefined && decl > limits.maxEntryBytes)
       invalid(`ZIP 条目「${e.name}」超过 ${limits.maxEntryBytes} 字节`, e.name);
     total += decl;
-    if (total > limits.maxUncompressedBytes)
-      invalid(`ZIP 解压后总大小超过 ${limits.maxUncompressedBytes} 字节`);
+    if (total > limits.maxUncompressedBytes) invalid(`ZIP 解压后总大小超过 ${limits.maxUncompressedBytes} 字节`);
   }
 
   const ranges: Array<{ s: number; e: number; n: string }> = [];
@@ -295,8 +275,7 @@ async function readCentral(d: Buffer, limits: ZipReadLimits = AGENT_LIMITS) {
   ranges.sort((a, b) => a.s - b.s);
   for (let i = 1; i < ranges.length; i += 1) {
     const [prev, curr] = [ranges[i - 1], ranges[i]];
-    if (prev && curr && curr.s < prev.e)
-      invalid(`ZIP 条目「${curr.n}」与「${prev.n}」的数据区域重叠`, curr.n);
+    if (prev && curr && curr.s < prev.e) invalid(`ZIP 条目「${curr.n}」与「${prev.n}」的数据区域重叠`, curr.n);
   }
   return files;
 }
@@ -317,9 +296,7 @@ export function encodePackageEntries(
 }
 
 export const encodePackage = (files: Record<string, string>) =>
-  encodePackageEntries(
-    Object.entries(files).map(([path, content]) => ({ path, content, executable: false })),
-  );
+  encodePackageEntries(Object.entries(files).map(([path, content]) => ({ path, content, executable: false })));
 
 export async function decodeZipEntries(
   data: Buffer,
@@ -343,8 +320,7 @@ export async function decodeZipEntries(
     }
     if (bytes.length !== e.oSize) invalid(`ZIP 条目「${e.name}」实际大小与中央目录不符`, e.name);
     total += bytes.length;
-    if (total > limits.maxUncompressedBytes)
-      invalid(`ZIP 解压后总大小超过 ${limits.maxUncompressedBytes} 字节`);
+    if (total > limits.maxUncompressedBytes) invalid(`ZIP 解压后总大小超过 ${limits.maxUncompressedBytes} 字节`);
     files.set(e.name, { data: Buffer.from(bytes), executable: e.exec });
   }
   return files;
@@ -407,10 +383,7 @@ export async function packBinaryZipVerified(
       fail('CONFLICT', `${opts.label}条目「${p}」超过 ${opts.limits.maxEntryBytes} 字节，无法导出`);
     total += sz;
     if (total > opts.limits.maxUncompressedBytes)
-      fail(
-        'CONFLICT',
-        `${opts.label}解压后总大小超过 ${opts.limits.maxUncompressedBytes} 字节，${opts.splitHint}`,
-      );
+      fail('CONFLICT', `${opts.label}解压后总大小超过 ${opts.limits.maxUncompressedBytes} 字节，${opts.splitHint}`);
   }
   return packZipVerified(Buffer.from(zipSync(entries, { level: 6 })), {
     maxBytes: opts.maxBytes,

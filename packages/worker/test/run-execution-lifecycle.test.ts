@@ -45,10 +45,7 @@ describe.skipIf(harness === null)('worker run execution lifecycle', () => {
 
     expect(await h.runRow(denied.runId)).toMatchObject({ status: 'failed', errorKind: 'agent' });
     expect(h.sbx.started).toHaveLength(0);
-    const auditWhere = and(
-      eq(T.auditLog.target, denied.runId),
-      eq(T.auditLog.action, 'agent.run.denied'),
-    );
+    const auditWhere = and(eq(T.auditLog.target, denied.runId), eq(T.auditLog.action, 'agent.run.denied'));
     expect(await h.db.select().from(T.auditLog).where(auditWhere)).toHaveLength(1);
 
     await h.db.update(T.authUsers).set({ disabled: false }).where(eq(T.authUsers.id, user.userId));
@@ -121,9 +118,7 @@ describe.skipIf(harness === null)('worker run execution lifecycle', () => {
     expect(mountOf(m1, S.OUTPUTS_CONTAINER_DIR)?.readonly).not.toBe(true);
 
     const ws = opt1?.workspaceDir ?? '';
-    expect(await readFile(join(ws, '.claude', 'skills', oldSlug, 'SKILL.md'), 'utf8')).toContain(
-      'old body',
-    );
+    expect(await readFile(join(ws, '.claude', 'skills', oldSlug, 'SKILL.md'), 'utf8')).toContain('old body');
     await expect(lstat(join(ws, '.mcp.json'))).rejects.toThrow(/ENOENT/);
 
     await h.db
@@ -146,9 +141,7 @@ describe.skipIf(harness === null)('worker run execution lifecycle', () => {
     expect(mountOf(m2, S.MEMORY_CONTAINER_DIR)?.readonly).toBe(true);
     expect(mountOf(m2, subMount)?.readonly).toBe(true);
     await expect(lstat(join(ws, '.claude', 'skills', oldSlug))).rejects.toThrow(/ENOENT/);
-    expect(await readFile(join(ws, '.claude', 'skills', newSlug, 'SKILL.md'), 'utf8')).toContain(
-      'new body',
-    );
+    expect(await readFile(join(ws, '.claude', 'skills', newSlug, 'SKILL.md'), 'utf8')).toContain('new body');
 
     await setMode('native_auto');
     const lane = await h.seedChannelLane(user.businessId, parent.agentId);
@@ -163,12 +156,7 @@ describe.skipIf(harness === null)('worker run execution lifecycle', () => {
     expect(mountOf(m3, S.MEMORY_CONTAINER_DIR)?.readonly).toBe(true);
     expect(mountOf(m3, subMount)?.readonly).toBe(true);
     expect(mountOf(m3, S.USER_CONTAINER_DIR)).toBeUndefined();
-    expect(
-      memoryMountFor(
-        { ...S.DEFAULT_MEMORY_POLICY, enabled: false, writeMode: 'native_auto' },
-        '/m',
-      ),
-    ).toEqual({});
+    expect(memoryMountFor({ ...S.DEFAULT_MEMORY_POLICY, enabled: false, writeMode: 'native_auto' }, '/m')).toEqual({});
   });
 
   it('3. 持久化助手消息与工具调用（含脱敏与终态围栏）、发布交付物快照并写入带 TTL 的 Redis 流', async () => {
@@ -217,9 +205,7 @@ describe.skipIf(harness === null)('worker run execution lifecycle', () => {
       toolUseId: 'toolu_1',
       todos: [{ content: '交付报告', status: 'completed' }],
     });
-    expect((await repo.chat.getConversationSdkState(h.db, fx.conversationId))?.sdkSessionId).toBe(
-      'sdk-stream-session',
-    );
+    expect((await repo.chat.getConversationSdkState(h.db, fx.conversationId))?.sdkSessionId).toBe('sdk-stream-session');
     const reWrite = await persistRunMessages(h.db, {
       agentId: fx.agentId,
       conversationId: fx.conversationId,
@@ -229,17 +215,15 @@ describe.skipIf(harness === null)('worker run execution lifecycle', () => {
     expect(reWrite.written).toBe(false);
 
     const outBase = join(h.workdir, fx.slug, 'conversation-outputs', fx.conversationId);
-    const manifest = JSON.parse(
-      await readFile(join(outBase, 'runs', fx.runId, 'manifest.json'), 'utf8'),
-    ) as {
+    const manifest = JSON.parse(await readFile(join(outBase, 'runs', fx.runId, 'manifest.json'), 'utf8')) as {
       status: string;
       files: Array<{ path: string }>;
     };
     expect(manifest.status).toBe('succeeded');
     expect(manifest.files.map((f) => f.path)).toEqual(['report/summary.md']);
-    expect(
-      await readFile(join(outBase, 'runs', fx.runId, 'files', 'report', 'summary.md'), 'utf8'),
-    ).toBe('# 最终报告\n');
+    expect(await readFile(join(outBase, 'runs', fx.runId, 'files', 'report', 'summary.md'), 'utf8')).toBe(
+      '# 最终报告\n',
+    );
     await expect(lstat(join(outBase, 'drafts', fx.runId))).rejects.toThrow(/ENOENT/);
 
     const stream = await h.readStream(fx.runId);
@@ -304,15 +288,13 @@ describe.skipIf(harness === null)('worker run execution lifecycle', () => {
     } finally {
       await proxy.close();
     }
-    expect(S.redactSecrets('Authorization: Bearer abcdefghijklmnop1234')).toBe(
-      'Authorization: Bearer abcd***',
-    );
+    expect(S.redactSecrets('Authorization: Bearer abcdefghijklmnop1234')).toBe('Authorization: Bearer abcd***');
     expect(S.redactSecrets('DATABASE_PASSWORD=hunter2 key=sk-projAbCdEf0123456789xyz')).toBe(
       'DATABASE_PASSWORD=hunt*** key=sk-p***',
     );
-    expect(
-      S.redactChatEvent({ type: 'run_finished', status: 'failed', error: `leaked ${realKey}` }),
-    ).toMatchObject({ error: 'leaked sk-r***' });
+    expect(S.redactChatEvent({ type: 'run_finished', status: 'failed', error: `leaked ${realKey}` })).toMatchObject({
+      error: 'leaked sk-r***',
+    });
   });
 
   it('5. 异常恢复与对账：收敛卡死 run、pendingFinish 停稳交接与评估孤儿对账', async () => {
@@ -379,18 +361,14 @@ describe.skipIf(harness === null)('worker run execution lifecycle', () => {
         endedAt: null,
         pendingFinish: { status: 'cancelled', costUsd: 0.25 },
       });
-      expect(
-        (await h.readStream(pending.runId)).filter((e) => e.type === 'run_finished'),
-      ).toHaveLength(0);
+      expect((await h.readStream(pending.runId)).filter((e) => e.type === 'run_finished')).toHaveLength(0);
       expect(await reconcileOrphanedRuns(h.db, h.logger, 10_000, runsQ.queue, cleanupRun)).toBe(0);
       expect(await reconcileOrphanedRuns(h.db, h.logger, 10_000, runsQ.queue, cleanupRun)).toBe(1);
       expect(await h.runRow(pending.runId)).toMatchObject({
         status: 'cancelled',
         pendingFinish: null,
       });
-      expect(
-        (await h.readStream(pending.runId)).filter((e) => e.type === 'run_finished'),
-      ).toHaveLength(1);
+      expect((await h.readStream(pending.runId)).filter((e) => e.type === 'run_finished')).toHaveLength(1);
 
       const evalStale = new Date(Date.now() - 2 * 60 * 60_000);
       const [lostEvalId, keptEvalId] = [newId('evalRun'), newId('evalRun')];
@@ -454,9 +432,7 @@ describe.skipIf(harness === null)('worker run execution lifecycle', () => {
     const prefix = `sched-lc-${crypto.randomUUID().slice(0, 8)}`;
     const schedQ = await h.openTestQueue<S.ScheduleTriggerJob>(S.SCHEDULE_TRIGGERS_QUEUE, prefix);
     const runsQ = await h.openTestQueue<S.AgentRunJob>(`${S.RUNS_QUEUE}-lc-${crypto.randomUUID()}`);
-    await schedQ.queue.upsertJobScheduler(
-      ...S.scheduleTriggerArgs('ghost-schedule', '* * * * *', 'Asia/Shanghai'),
-    );
+    await schedQ.queue.upsertJobScheduler(...S.scheduleTriggerArgs('ghost-schedule', '* * * * *', 'Asia/Shanghai'));
     const scheduler = startScheduleScheduler({
       db: h.db,
       logger: h.logger,
@@ -494,12 +470,7 @@ describe.skipIf(harness === null)('worker run execution lifecycle', () => {
       expect(await processScheduleTrigger(procDeps, trig(plannedAt - 60_000))).toBe('duplicate');
       await h.db
         .delete(T.rolePermissions)
-        .where(
-          and(
-            eq(T.rolePermissions.roleId, user.roleId),
-            eq(T.rolePermissions.permissionId, 'schedules.manage'),
-          ),
-        );
+        .where(and(eq(T.rolePermissions.roleId, user.roleId), eq(T.rolePermissions.permissionId, 'schedules.manage')));
       expect(await processScheduleTrigger(procDeps, trig(plannedAt + 300_000))).toBe('skipped');
     } finally {
       await scheduler.close();
@@ -515,13 +486,7 @@ describe.skipIf(harness === null)('worker run execution lifecycle', () => {
     expect(chunks?.items).toHaveLength(3);
     expect(chunks?.items[0]?.embedding).toHaveLength(1024);
     expect(chunks?.items[0]?.searchText).toContain('产品');
-    const mdPath = join(
-      kb.kbDir,
-      'docs',
-      okDoc.documentId,
-      stored?.currentVersionId ?? '',
-      'markdown.md',
-    );
+    const mdPath = join(kb.kbDir, 'docs', okDoc.documentId, stored?.currentVersionId ?? '', 'markdown.md');
     expect((await stat(mdPath)).size).toBeGreaterThan(0);
 
     const badDoc = await kb.upload('corrupt', 'bad.md');
@@ -531,9 +496,7 @@ describe.skipIf(harness === null)('worker run execution lifecycle', () => {
         throw new Error('parser crashed');
       },
     };
-    await expect(runIngest(badDeps, badDoc.job, new AbortController().signal)).rejects.toThrow(
-      'parser crashed',
-    );
+    await expect(runIngest(badDeps, badDoc.job, new AbortController().signal)).rejects.toThrow('parser crashed');
     expect(await repo.knowledge.getDocument(h.db, badDoc.documentId)).toMatchObject({
       status: 'failed',
       currentVersionId: null,

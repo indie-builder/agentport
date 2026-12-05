@@ -100,10 +100,7 @@ export const personalRouter = os.router({
   ),
   exportRuns: os.exportRuns.handler(async ({ input: { query: q }, context: c }) => {
     const now = new Date();
-    const { items, truncated } = await repo.runs.listPersonalRunsForExport(
-      c.db,
-      runQuery(c, q, now),
-    );
+    const { items, truncated } = await repo.runs.listPersonalRunsForExport(c.db, runQuery(c, q, now));
     return noStore(c, {
       format: 'agentport/personal-usage@1',
       exportedAt: now.toISOString(),

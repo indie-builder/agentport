@@ -1,10 +1,4 @@
-import {
-  type Agent,
-  type AgentInput,
-  BUILTIN_TOOLS,
-  effortSchema,
-  type Server,
-} from '@agentport/shared';
+import { type Agent, type AgentInput, BUILTIN_TOOLS, effortSchema, type Server } from '@agentport/shared';
 import { Link } from '@tanstack/react-router';
 import { Download, FileText } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
@@ -60,10 +54,7 @@ const VISIBILITY_OPTS = [
   { value: 'private', label: '私有' },
   { value: 'organization', label: '组织可见' },
 ];
-const EFFORT_OPTS = [
-  { value: '', label: '默认' },
-  ...effortSchema.options.map((v) => ({ value: v, label: v })),
-];
+const EFFORT_OPTS = [{ value: '', label: '默认' }, ...effortSchema.options.map((v) => ({ value: v, label: v }))];
 const PERMISSION_OPTS = [
   { value: 'dontAsk', label: 'dontAsk — 拒绝未预批准' },
   { value: 'plan', label: 'plan — 只规划不执行' },
@@ -98,9 +89,7 @@ export type PickerSpec = {
   onChange: (next: string[]) => void;
   emptyTitle?: string | undefined;
   emptyDesc?: string | undefined;
-  emptyLink?:
-    | { to: '/servers' | '/knowledge' | '/skills' | '/plugins' | '/agents'; label: string }
-    | undefined;
+  emptyLink?: { to: '/servers' | '/knowledge' | '/skills' | '/plugins' | '/agents'; label: string } | undefined;
   extra?: ReactNode;
   after?: ReactNode;
 };
@@ -121,9 +110,7 @@ function BindingPicker({ spec: s, disabled }: { spec: PickerSpec; disabled: bool
       ) : (
         <>
           {s.state.isPending && <LoadingState rows={1} />}
-          {s.state.isError && (
-            <ErrorState error={s.state.error} onRetry={() => void s.state.refetch()} />
-          )}
+          {s.state.isError && <ErrorState error={s.state.error} onRetry={() => void s.state.refetch()} />}
           {s.extra}
           {!s.state.isPending && s.options.length === 0 && (
             <EmptyState
@@ -134,10 +121,7 @@ function BindingPicker({ spec: s, disabled }: { spec: PickerSpec; disabled: bool
               description={s.emptyDesc}
               action={
                 s.emptyLink && (
-                  <Link
-                    to={s.emptyLink.to}
-                    className={buttonVariants({ variant: 'outline', size: 'sm' })}
-                  >
+                  <Link to={s.emptyLink.to} className={buttonVariants({ variant: 'outline', size: 'sm' })}>
                     {s.emptyLink.label}
                   </Link>
                 )
@@ -147,11 +131,7 @@ function BindingPicker({ spec: s, disabled }: { spec: PickerSpec; disabled: bool
           {s.options.length > 0 && (
             <>
               <Combobox disabled={disabled} multiple value={s.value} onValueChange={s.onChange}>
-                <ComboboxChips
-                  aria-label={s.chipsLabel ?? `已选${s.noun}`}
-                  data-disabled={disabled}
-                  ref={setAnchor}
-                >
+                <ComboboxChips aria-label={s.chipsLabel ?? `已选${s.noun}`} data-disabled={disabled} ref={setAnchor}>
                   {s.value
                     .map((id) => s.options.find((o) => o.id === id))
                     .filter((o): o is PickerOption => Boolean(o))
@@ -161,10 +141,7 @@ function BindingPicker({ spec: s, disabled }: { spec: PickerSpec; disabled: bool
                         <ComboboxChipRemove aria-label={`移除 ${o.label}`} />
                       </ComboboxChip>
                     ))}
-                  <ComboboxInput
-                    aria-label={s.inputLabel ?? s.title}
-                    placeholder={`搜索并选择${s.noun}…`}
-                  />
+                  <ComboboxInput aria-label={s.inputLabel ?? s.title} placeholder={`搜索并选择${s.noun}…`} />
                 </ComboboxChips>
                 <ComboboxContent anchor={anchor}>
                   <ComboboxEmpty>{`没有匹配的${s.noun}`}</ComboboxEmpty>
@@ -186,11 +163,7 @@ function BindingPicker({ spec: s, disabled }: { spec: PickerSpec; disabled: bool
                         ) : (
                           <span className="min-w-0 flex-1">
                             <span className="block truncate">{o.label}</span>
-                            {o.hint && (
-                              <span className="block truncate text-xs text-muted-foreground">
-                                {o.hint}
-                              </span>
-                            )}
+                            {o.hint && <span className="block truncate text-xs text-muted-foreground">{o.hint}</span>}
                           </span>
                         )}
                       </ComboboxItem>
@@ -232,12 +205,7 @@ function HSelect({
         <FieldLabel htmlFor={id}>{label}</FieldLabel>
         {description && <FieldDescription id={`${id}-hint`}>{description}</FieldDescription>}
       </FieldContent>
-      <Select
-        disabled={disabled}
-        value={value}
-        items={[...options]}
-        onValueChange={(v) => v !== null && onChange(v)}
-      >
+      <Select disabled={disabled} value={value} items={[...options]} onValueChange={(v) => v !== null && onChange(v)}>
         <SelectTrigger id={id} className={cls}>
           <SelectValue />
         </SelectTrigger>
@@ -330,15 +298,7 @@ function NumberRow({
   );
 }
 
-const Section = ({
-  id,
-  title,
-  children,
-}: {
-  id: SectionId;
-  title: string;
-  children: ReactNode;
-}) => (
+const Section = ({ id, title, children }: { id: SectionId; title: string; children: ReactNode }) => (
   <section id={`agent-${id}`} aria-labelledby={`agent-${id}-heading`} className="scroll-mt-24">
     <h2 id={`agent-${id}-heading`} className="text-md font-semibold tracking-heading text-fg">
       {title}
@@ -401,20 +361,8 @@ export function AgentConfigSection({
     return (
       <Section id="identity" title="身份">
         <FieldGroup className="grid gap-5 sm:grid-cols-2">
-          <FormField
-            control={control}
-            name="name"
-            label="名称"
-            required
-            disabled={configDisabled}
-          />
-          <SelectField
-            control={control}
-            name="role"
-            label="角色"
-            options={roleItems}
-            disabled={configDisabled}
-          />
+          <FormField control={control} name="name" label="名称" required disabled={configDisabled} />
+          <SelectField control={control} name="role" label="角色" options={roleItems} disabled={configDisabled} />
           <FormField
             control={control}
             name="description"
@@ -527,8 +475,7 @@ export function AgentConfigSection({
           {savedSubAgents.length > 0 && (
             <div className="flex flex-col gap-2">
               <h3 className="flex items-center gap-1.5 text-sm font-medium text-fg">
-                <FileText className="size-4 text-muted-foreground" aria-hidden="true" />{' '}
-                已保存的子智能体文件
+                <FileText className="size-4 text-muted-foreground" aria-hidden="true" /> 已保存的子智能体文件
               </h3>
               <div className="flex flex-wrap gap-2">
                 {savedSubAgents.map((c) => (
@@ -541,9 +488,7 @@ export function AgentConfigSection({
                   </a>
                 ))}
               </div>
-              <p className="text-sm text-muted-foreground">
-                技能文件与 MCP 连接配置需来自同一工作区。
-              </p>
+              <p className="text-sm text-muted-foreground">技能文件与 MCP 连接配置需来自同一工作区。</p>
               {(subAgentIds.length !== full.subAgentIds.length ||
                 subAgentIds.some((id) => !full.subAgentIds.includes(id))) && (
                 <p className="text-sm text-muted-foreground">绑定未保存 · 下载的是已保存版本。</p>
@@ -568,9 +513,8 @@ export function AgentConfigSection({
       <Section id="permissions" title="权限">
         <div className="flex flex-col gap-2 rounded-item bg-warning-soft px-3 py-2 text-sm text-warning">
           <p>
-            内置工具在会话容器内运行；原生文件工具受细粒度边界限制，Bash
-            默认启用、可执行任意命令，但同样无法越过 Docker 挂载边界写入只读目录（如
-            /workspace）。启用内置工具会扩大攻击面。
+            内置工具在会话容器内运行；原生文件工具受细粒度边界限制，Bash 默认启用、可执行任意命令，但同样无法越过 Docker
+            挂载边界写入只读目录（如 /workspace）。启用内置工具会扩大攻击面。
           </p>
           <p>
             平台将绑定连接器的全部工具加入 SDK allowedTools
@@ -671,15 +615,7 @@ export function AgentConfigSection({
     ['maxBudgetUsd', 'agent-budget', '单次运行预算上限 (USD)', 0.01, 'decimal'],
     ...(!isSubAgent
       ? ([
-          [
-            'monthlyBudgetUsd',
-            'agent-monthly-budget',
-            '月度预算上限 (USD)',
-            0.01,
-            'decimal',
-            '留空表示不限。',
-            true,
-          ],
+          ['monthlyBudgetUsd', 'agent-monthly-budget', '月度预算上限 (USD)', 0.01, 'decimal', '留空表示不限。', true],
           [
             'budgetAlertRatio',
             'agent-budget-alert',

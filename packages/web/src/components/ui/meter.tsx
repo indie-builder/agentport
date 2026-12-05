@@ -10,10 +10,7 @@ const TONE = {
   muted: 'bg-subtle',
 } as const;
 
-export const Meter = styled(
-  P.Meter,
-  'grid w-full min-w-0 grid-cols-[1fr_auto] items-center gap-1.5',
-);
+export const Meter = styled(P.Meter, 'grid w-full min-w-0 grid-cols-[1fr_auto] items-center gap-1.5');
 export const MeterTrack = styled(
   P.MeterTrack,
   'relative col-span-full h-1.5 w-full overflow-hidden rounded-pill bg-sunken',

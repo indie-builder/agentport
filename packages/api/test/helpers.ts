@@ -3,14 +3,7 @@ import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDb, newId, repo, schema } from '@agentport/db';
-import {
-  type Agent,
-  ERROR_META,
-  type ErrorCode,
-  problemSchema,
-  type Role,
-  RUNS_QUEUE,
-} from '@agentport/shared';
+import { type Agent, ERROR_META, type ErrorCode, problemSchema, type Role, RUNS_QUEUE } from '@agentport/shared';
 import { RedisClient } from 'bun';
 import { buildApp } from '../src/app.js';
 import { loadConfig } from '../src/config.js';
@@ -113,8 +106,7 @@ const idle: Promise<boolean> = (() => {
   const url = cfgOf().REDIS_URL;
   const db = new URL(url).pathname.replace('/', '') || '0';
   const owned = `name=bull:${Buffer.from(RUNS_QUEUE).toString('base64')}`;
-  const busy = (l: string) =>
-    l.includes(` db=${db} `) && l.includes(owned) && /cmd=(blpop|brpop|bzpopmin)/i.test(l);
+  const busy = (l: string) => l.includes(` db=${db} `) && l.includes(owned) && /cmd=(blpop|brpop|bzpopmin)/i.test(l);
   return withRedis(url, async (r) => !(await r.client('LIST')).split('\n').some(busy), true);
 })();
 
@@ -174,11 +166,8 @@ export async function startSuite(overrides: Partial<Hdrs> = {}) {
   };
   const listen = () => serve(app.app.fetch.bind(app.app) as FetchFn);
   const mock = (path: string, fn: FetchFn) =>
-    serve((r) =>
-      new URL(r.url).pathname === path ? fn(r) : new Response('not found', { status: 404 }),
-    );
-  const login = async (usr: string, pw: string) =>
-    anon.with({ cookie: await loginCookie(app, usr, pw) });
+    serve((r) => (new URL(r.url).pathname === path ? fn(r) : new Response('not found', { status: 404 })));
+  const login = async (usr: string, pw: string) => anon.with({ cookie: await loginCookie(app, usr, pw) });
   const sql = <T = Rec>(q: string, p?: unknown[]) => app.client.unsafe<T[]>(q, p);
   const val = async <T = unknown>(q: string, p?: unknown[]) =>
     Object.values((await sql(q, p))[0] ?? {})[0] as T | undefined;
@@ -202,10 +191,7 @@ export async function startSuite(overrides: Partial<Hdrs> = {}) {
     const roleIds = roleKey ? all.filter((r) => r.systemKey === roleKey).map((r) => r.id) : null;
     const base = { businessId: u('biz'), username: u('user'), name, password, restore: false };
     const body = { ...base, ...(roleIds && { roleIds }) };
-    const { businessId, username } = await api.post<{ businessId: string; username: string }>(
-      'accounts',
-      body,
-    );
+    const { businessId, username } = await api.post<{ businessId: string; username: string }>('accounts', body);
     tr.biz.push(businessId);
     return { businessId, username, password, api: await login(username, password) };
   };

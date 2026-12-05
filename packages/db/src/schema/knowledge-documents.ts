@@ -48,12 +48,7 @@ import {
   timestamps,
   ts,
 } from './helpers.js';
-import {
-  knowledgeBases,
-  knowledgeFolders,
-  knowledgeModelProfiles,
-  knowledgeTags,
-} from './knowledge-bases.js';
+import { knowledgeBases, knowledgeFolders, knowledgeModelProfiles, knowledgeTags } from './knowledge-bases.js';
 
 const tsvector = customType<{ data: string }>({
   dataType: () => 'tsvector',
@@ -68,9 +63,7 @@ export const knowledgeDocuments = pgTable(
     folderId: fkNull('folder_id', () => knowledgeFolders.id),
     title: text('title').notNull(),
     sourceType: enumCol('source_type', knowledgeSourceTypeSchema.options).notNull(),
-    contentKind: enumCol('content_kind', knowledgeContentKindSchema.options)
-      .notNull()
-      .default('document'),
+    contentKind: enumCol('content_kind', knowledgeContentKindSchema.options).notNull().default('document'),
     sourceId: text('source_id'),
     sourceConnectionId: text('source_connection_id'),
     sourceUrl: text('source_url'),
@@ -81,9 +74,7 @@ export const knowledgeDocuments = pgTable(
     disabledReason: enumCol('disabled_reason', knowledgeDisabledReasonSchema.options),
     currentVersionId: text('current_version_id'),
     summary: text('summary'),
-    summaryStatus: enumCol('summary_status', knowledgeDocumentSummaryStatusSchema.options)
-      .notNull()
-      .default('none'),
+    summaryStatus: enumCol('summary_status', knowledgeDocumentSummaryStatusSchema.options).notNull().default('none'),
     summaryVersionId: text('summary_version_id'),
     summaryGeneratedAt: ts('summary_generated_at'),
     summaryError: text('summary_error'),
@@ -97,34 +88,16 @@ export const knowledgeDocuments = pgTable(
     index('knowledge_documents_base_folder_idx').on(t.baseId, t.folderId),
     index('knowledge_documents_base_kind_updated_idx').on(t.baseId, t.contentKind, t.updatedAt),
     index('knowledge_documents_source_connection_idx').on(t.sourceConnectionId),
-    uniqueIndex('knowledge_documents_source_idx')
-      .on(t.baseId, t.sourceType, t.sourceId)
-      .where(isNotNull(t.sourceId)),
-    inCheck(
-      'knowledge_documents_source_type_check',
-      t.sourceType,
-      knowledgeSourceTypeSchema.options,
-    ),
+    uniqueIndex('knowledge_documents_source_idx').on(t.baseId, t.sourceType, t.sourceId).where(isNotNull(t.sourceId)),
+    inCheck('knowledge_documents_source_type_check', t.sourceType, knowledgeSourceTypeSchema.options),
     inCheck('knowledge_documents_status_check', t.status, knowledgeDocumentStatusSchema.options),
-    inCheck(
-      'knowledge_documents_content_kind_check',
-      t.contentKind,
-      knowledgeContentKindSchema.options,
-    ),
-    nullInCheck(
-      'knowledge_documents_disabled_reason_check',
-      t.disabledReason,
-      knowledgeDisabledReasonSchema.options,
-    ),
+    inCheck('knowledge_documents_content_kind_check', t.contentKind, knowledgeContentKindSchema.options),
+    nullInCheck('knowledge_documents_disabled_reason_check', t.disabledReason, knowledgeDisabledReasonSchema.options),
     check(
       'knowledge_documents_disabled_status_check',
       sql`(${t.status} = 'disabled') = (${t.disabledReason} is not null)`,
     ),
-    inCheck(
-      'knowledge_documents_summary_status_check',
-      t.summaryStatus,
-      knowledgeDocumentSummaryStatusSchema.options,
-    ),
+    inCheck('knowledge_documents_summary_status_check', t.summaryStatus, knowledgeDocumentSummaryStatusSchema.options),
   ],
 );
 
@@ -160,16 +133,8 @@ export const knowledgeDocumentVersions = pgTable(
     uniqueIndex('knowledge_document_versions_document_version_idx').on(t.documentId, t.version),
     index('knowledge_document_versions_blob_idx').on(t.blobSha256),
     index('knowledge_document_versions_parent_idx').on(t.parentVersionId),
-    inCheck(
-      'knowledge_document_versions_parse_status_check',
-      t.parseStatus,
-      knowledgeParseStatusSchema.options,
-    ),
-    inCheck(
-      'knowledge_document_versions_origin_check',
-      t.origin,
-      knowledgeVersionOriginSchema.options,
-    ),
+    inCheck('knowledge_document_versions_parse_status_check', t.parseStatus, knowledgeParseStatusSchema.options),
+    inCheck('knowledge_document_versions_origin_check', t.origin, knowledgeVersionOriginSchema.options),
   ],
 );
 
@@ -183,16 +148,12 @@ export const knowledgeChunks = pgTable(
     folderId: fkNull('folder_id', () => knowledgeFolders.id),
     ordinal: integer('ordinal').notNull(),
     parentOrdinal: integer('parent_ordinal'),
-    indexRole: enumCol('index_role', knowledgeChunkIndexRoleSchema.options)
-      .notNull()
-      .default('leaf'),
+    indexRole: enumCol('index_role', knowledgeChunkIndexRoleSchema.options).notNull().default('leaf'),
     kind: enumCol('kind', knowledgeChunkKindSchema.options).notNull().default('text'),
     heading: text('heading'),
     content: text('content').notNull().default(''),
     searchText: text('search_text').notNull().default(''),
-    searchVector: tsvector('search_vector').generatedAlwaysAs(
-      sql`to_tsvector('simple', search_text)`,
-    ),
+    searchVector: tsvector('search_vector').generatedAlwaysAs(sql`to_tsvector('simple', search_text)`),
     embedding: vector('embedding', { dimensions: KNOWLEDGE_EMBEDDING_DIMENSIONS }),
     enabled: boolean('enabled').notNull().default(true),
     editedByUser: boolean('edited_by_user').notNull().default(false),
@@ -208,11 +169,7 @@ export const knowledgeChunks = pgTable(
     index('knowledge_chunks_search_idx').using('gin', t.searchVector),
     index('knowledge_chunks_base_document_idx').on(t.baseId, t.documentId),
     inCheck('knowledge_chunks_kind_check', t.kind, knowledgeChunkKindSchema.options),
-    inCheck(
-      'knowledge_chunks_index_role_check',
-      t.indexRole,
-      knowledgeChunkIndexRoleSchema.options,
-    ),
+    inCheck('knowledge_chunks_index_role_check', t.indexRole, knowledgeChunkIndexRoleSchema.options),
   ],
 );
 
@@ -268,12 +225,7 @@ export const knowledgeSourceRanges = pgTable(
     enabled: boolean('enabled').notNull().default(true),
   },
   (t) => [
-    uniqueIndex('knowledge_source_ranges_scope_idx').on(
-      t.sourceId,
-      t.kind,
-      t.externalId,
-      sql`coalesce(${t.ref}, '')`,
-    ),
+    uniqueIndex('knowledge_source_ranges_scope_idx').on(t.sourceId, t.kind, t.externalId, sql`coalesce(${t.ref}, '')`),
     inCheck('knowledge_source_ranges_kind_check', t.kind, knowledgeSourceRangeKindSchema.options),
   ],
 );
@@ -404,11 +356,7 @@ export const knowledgeWikiVersions = pgTable(
   },
   (t) => [
     uniqueIndex('knowledge_wiki_versions_page_version_idx').on(t.pageId, t.version),
-    inCheck(
-      'knowledge_wiki_versions_generated_by_check',
-      t.generatedBy,
-      knowledgeWikiGeneratedBySchema.options,
-    ),
+    inCheck('knowledge_wiki_versions_generated_by_check', t.generatedBy, knowledgeWikiGeneratedBySchema.options),
   ],
 );
 

@@ -19,9 +19,7 @@ export const FileInput = ({
   const base = variant === 'inline' ? 'flex flex-wrap items-center gap-2' : '';
   return (
     <P.FileInput
-      {...(base === '' && className === undefined
-        ? {}
-        : { className: mergeClassName(base, className) })}
+      {...(base === '' && className === undefined ? {} : { className: mergeClassName(base, className) })}
       {...props}
     />
   );
@@ -33,8 +31,7 @@ export const FileInputTrigger = ({
   size = 'default',
   render,
   ...props
-}: OptClass<ComponentProps<typeof P.FileInputTrigger>> &
-  Pick<ComponentProps<typeof Button>, 'variant' | 'size'>) => (
+}: OptClass<ComponentProps<typeof P.FileInputTrigger>> & Pick<ComponentProps<typeof Button>, 'variant' | 'size'>) => (
   <P.FileInputTrigger
     {...(render === undefined ? { 'data-variant': variant, 'data-size': size } : { render })}
     {...(render !== undefined && className === undefined

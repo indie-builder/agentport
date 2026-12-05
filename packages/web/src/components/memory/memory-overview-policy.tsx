@@ -1,19 +1,10 @@
-import {
-  type AgentMemoryAssembly,
-  type MemoryHealth,
-  type MemoryPolicy,
-  memoryPolicySchema,
-} from '@agentport/shared';
+import { type AgentMemoryAssembly, type MemoryHealth, type MemoryPolicy, memoryPolicySchema } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { FileText, Gauge, History, UserRound } from 'lucide-react';
 import { type ReactNode, useEffect, useRef } from 'react';
 import { Controller } from 'react-hook-form';
 import { formatBytes, formatDateTime } from '../../lib/format.js';
-import {
-  agentMemoryAssemblyQuery,
-  agentMemoryOverviewQuery,
-  useUpdateAgentMemoryPolicy,
-} from '../../lib/queries.js';
+import { agentMemoryAssemblyQuery, agentMemoryOverviewQuery, useUpdateAgentMemoryPolicy } from '../../lib/queries.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
 import { useEditStateNotify } from '../../lib/use-edit-state-notify.js';
 import { useZodForm } from '../../lib/use-zod-form.js';
@@ -23,14 +14,7 @@ import { MetricCard, MetricGrid } from '../metric-card.js';
 import { EmptyState, ErrorState, LoadingState } from '../states.js';
 import { StatusBadge } from '../status-badge.js';
 import { Button } from '../ui/button.js';
-import {
-  Field,
-  FieldContent,
-  FieldDescription,
-  FieldError,
-  FieldGroup,
-  FieldLabel,
-} from '../ui/field.js';
+import { Field, FieldContent, FieldDescription, FieldError, FieldGroup, FieldLabel } from '../ui/field.js';
 import {
   NumberInput,
   NumberInputControl,
@@ -82,9 +66,7 @@ export function MemoryOverview(p: { agentId: string; onOpenFiles: () => void }) 
   if (!ov.data) return <ErrorState error={ov.error} onRetry={() => void ov.refetch()} />;
 
   const d = ov.data;
-  const share = Math.round(
-    Math.max(d.index.lines / d.index.maxLines, d.index.bytes / d.index.maxBytes) * 100,
-  );
+  const share = Math.round(Math.max(d.index.lines / d.index.maxLines, d.index.bytes / d.index.maxBytes) * 100);
   const recent = d.recentChanges.slice(0, 3);
   const rest = d.changesTotal - recent.length;
 
@@ -144,9 +126,7 @@ export function MemoryOverview(p: { agentId: string; onOpenFiles: () => void }) 
 
       <Sec id="memory-assembly-title" title="装配预览">
         {asm.isPending && <LoadingState rows={3} />}
-        {!asm.isPending && !asm.data && (
-          <ErrorState error={asm.error} onRetry={() => void asm.refetch()} />
-        )}
+        {!asm.isPending && !asm.data && <ErrorState error={asm.error} onRetry={() => void asm.refetch()} />}
         {asm.data && (
           <>
             {asm.isError && <ErrorState error={asm.error} onRetry={() => void asm.refetch()} />}
@@ -164,9 +144,7 @@ export function MemoryOverview(p: { agentId: string; onOpenFiles: () => void }) 
                         {b.name}
                       </div>
                       {b.trigger === 'skipped' && b.reason && (
-                        <div className="mt-0.5 break-words text-xs text-muted-foreground">
-                          {b.reason}
-                        </div>
+                        <div className="mt-0.5 break-words text-xs text-muted-foreground">{b.reason}</div>
                       )}
                     </div>
                   ),
@@ -174,20 +152,14 @@ export function MemoryOverview(p: { agentId: string; onOpenFiles: () => void }) 
                 {
                   id: 'trigger',
                   header: '触发方式',
-                  cell: (b) => (
-                    <span className="text-xs text-muted-foreground">{TRIGGERS[b.trigger]}</span>
-                  ),
+                  cell: (b) => <span className="text-xs text-muted-foreground">{TRIGGERS[b.trigger]}</span>,
                 },
                 {
                   id: 'size',
                   header: '大小',
                   numeric: true,
                   cell: (b) =>
-                    b.trigger === 'skipped'
-                      ? '—'
-                      : b.kind === 'personal'
-                        ? `${b.chars} 字符`
-                        : formatBytes(b.chars),
+                    b.trigger === 'skipped' ? '—' : b.kind === 'personal' ? `${b.chars} 字符` : formatBytes(b.chars),
                 },
               ]}
             />
@@ -212,9 +184,7 @@ export function MemoryOverview(p: { agentId: string; onOpenFiles: () => void }) 
         title="最近变更"
         meta={
           d.changesTotal > 0 && (
-            <span className="text-xs tabular-nums text-muted-foreground">
-              共 {d.changesTotal} 条
-            </span>
+            <span className="text-xs tabular-nums text-muted-foreground">共 {d.changesTotal} 条</span>
           )
         }
       >
@@ -230,18 +200,12 @@ export function MemoryOverview(p: { agentId: string; onOpenFiles: () => void }) 
           <>
             <ul className="divide-y border-y">
               {recent.map((c) => (
-                <li
-                  key={`${c.createdAt}-${c.name}`}
-                  className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-2.5"
-                >
+                <li key={`${c.createdAt}-${c.name}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 py-2.5">
                   <span className="min-w-0 truncate font-mono text-xs text-fg">{c.name}</span>
                   <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
                     {formatDateTime(c.createdAt)}
                   </span>
-                  <span
-                    className="min-w-0 flex-1 truncate text-xs text-muted-foreground"
-                    title={c.summary}
-                  >
+                  <span className="min-w-0 flex-1 truncate text-xs text-muted-foreground" title={c.summary}>
                     {c.summary}
                   </span>
                 </li>
@@ -289,11 +253,7 @@ export function MemoryPolicyPanel(p: {
   if (ov.isPending) return <LoadingState rows={3} />;
   if (!policy) return <ErrorState error={ov.error} onRetry={() => void ov.refetch()} />;
 
-  const sw = (
-    name: 'enabled' | 'injectPersonalMemory' | 'injectRules',
-    label: string,
-    description: string,
-  ) => (
+  const sw = (name: 'enabled' | 'injectPersonalMemory' | 'injectRules', label: string, description: string) => (
     <SwitchField
       control={control}
       name={name}
@@ -376,9 +336,7 @@ export function MemoryPolicyPanel(p: {
                 step={1}
                 disabled={disabled}
                 className="w-32 shrink-0"
-                onValueChange={(n, d) =>
-                  d.reason === 'input-commit' ? d.cancel() : field.onChange(n ?? Number.NaN)
-                }
+                onValueChange={(n, d) => (d.reason === 'input-commit' ? d.cancel() : field.onChange(n ?? Number.NaN))}
               >
                 <NumberInputGroup>
                   <NumberInputDecrement />

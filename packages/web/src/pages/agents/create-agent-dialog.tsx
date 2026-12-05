@@ -5,11 +5,7 @@ import { type ComponentProps, type Ref, useRef, useState } from 'react';
 import digitalTwinPortrait from '../../assets/agents/digital-twin.png';
 import { DialogShell } from '../../components/dialog-shell.js';
 import { FormDialog, FormField, SelectField, TextareaField } from '../../components/form-dialog.js';
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '../../components/motion-collapsible.js';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../components/motion-collapsible.js';
 import {
   Autocomplete,
   AutocompleteContent,
@@ -82,14 +78,7 @@ export function ModelAutocomplete({
         return !needle || models.includes(query) || item.label.toLowerCase().includes(needle);
       }}
     >
-      <AutocompleteInput
-        ref={inputRef}
-        id={id}
-        onBlur={onBlur}
-        aria-invalid={invalid}
-        mono
-        className={className}
-      />
+      <AutocompleteInput ref={inputRef} id={id} onBlur={onBlur} aria-invalid={invalid} mono className={className} />
       <AutocompleteContent>
         <AutocompleteEmpty>无匹配预设，可直接保留输入</AutocompleteEmpty>
         <AutocompleteList>
@@ -141,16 +130,14 @@ export function CreateAgentDialog({
       onSubmit={async (draft) => {
         const input = inputFromDraft({
           ...draft,
-          slug:
-            draft.slug || slugFromName(draft.name) || `agent-${crypto.randomUUID().slice(0, 8)}`,
+          slug: draft.slug || slugFromName(draft.name) || `agent-${crypto.randomUUID().slice(0, 8)}`,
         });
         createdRef.current = await create.mutateAsync(input);
         toastSuccess('专家已创建');
       }}
     >
       {(form, { pending }) => {
-        const showAdvanced =
-          advancedOpen || Boolean(form.formState.errors.model || form.formState.errors.slug);
+        const showAdvanced = advancedOpen || Boolean(form.formState.errors.model || form.formState.errors.slug);
         return (
           <>
             <div className="grid gap-3 sm:grid-cols-2">
@@ -160,19 +147,12 @@ export function CreateAgentDialog({
                 label="名称"
                 required
                 disabled={pending}
-                className={cn(
-                  isTwin &&
-                    'grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 sm:col-span-2',
-                )}
+                className={cn(isTwin && 'grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 sm:col-span-2')}
               >
                 {(field, { id, invalid, describedBy }) => (
                   <>
                     {isTwin && (
-                      <img
-                        src={digitalTwinPortrait}
-                        alt=""
-                        className="row-span-3 size-16 rounded-full object-cover"
-                      />
+                      <img src={digitalTwinPortrait} alt="" className="row-span-3 size-16 rounded-full object-cover" />
                     )}
                     <Input
                       {...field}
@@ -243,20 +223,13 @@ export function CreateAgentDialog({
               placeholder="描述这位专家的职责范围、回答风格与注意事项…"
               disabled={pending}
             />
-            <Collapsible
-              open={showAdvanced}
-              onOpenChange={setAdvancedOpen}
-              className="rounded-item border"
-            >
+            <Collapsible open={showAdvanced} onOpenChange={setAdvancedOpen} className="rounded-item border">
               <CollapsibleTrigger
                 type="button"
                 className="flex w-full cursor-pointer items-center gap-1.5 rounded-item px-3 py-2.5 text-sm text-muted-foreground transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
                 <ChevronRight
-                  className={cn(
-                    'size-3.5 shrink-0 transition-transform',
-                    showAdvanced && 'rotate-90',
-                  )}
+                  className={cn('size-3.5 shrink-0 transition-transform', showAdvanced && 'rotate-90')}
                   aria-hidden="true"
                 />
                 高级设置
@@ -333,12 +306,7 @@ export function DuplicateAgentDialog({
           createdRef.current = await duplicate.mutateAsync({ id: agent.id, ...values });
           toastSuccess('已克隆专家');
         } catch (err) {
-          if (
-            err instanceof ApiError &&
-            err.status === 409 &&
-            err.code === 'CONFLICT' &&
-            !err.retryable
-          ) {
+          if (err instanceof ApiError && err.status === 409 && err.code === 'CONFLICT' && !err.retryable) {
             form.setError('slug', { type: 'server', message: '该 slug 已被占用' });
           }
           throw err;
@@ -348,14 +316,7 @@ export function DuplicateAgentDialog({
       {(form, { pending }) => (
         <>
           <FormField control={form.control} name="name" label="名称" required disabled={pending} />
-          <FormField
-            control={form.control}
-            name="slug"
-            label="标识"
-            required
-            mono
-            disabled={pending}
-          />
+          <FormField control={form.control} name="slug" label="标识" required mono disabled={pending} />
         </>
       )}
     </FormDialog>

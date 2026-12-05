@@ -9,12 +9,7 @@ import {
   knowledgeImageChunkMetadataSchema,
 } from '@agentport/shared';
 import { eq, inArray } from 'drizzle-orm';
-import {
-  type ConnectorNetwork,
-  netOpts,
-  SourceAuthError,
-  type SourceItem,
-} from './connector-kit.js';
+import { type ConnectorNetwork, netOpts, SourceAuthError, type SourceItem } from './connector-kit.js';
 import * as ing from './ingestion.js';
 
 const kr = repo.knowledge;
@@ -22,18 +17,12 @@ type SourceRow = typeof schema.knowledgeSources.$inferSelect;
 class SourceSnapshotStale extends Error {}
 class ProfileMismatch extends Error {}
 
-async function loadSourceCtx(
-  deps: ing.KnowledgeDeps,
-  sourceId: string,
-  emptyRangeMsg: string,
-  requireProbe = false,
-) {
+async function loadSourceCtx(deps: ing.KnowledgeDeps, sourceId: string, emptyRangeMsg: string, requireProbe = false) {
   const read = await kr.getSourceReadSnapshot(deps.db, sourceId);
   if (!read) throw new Error(core.KNOWLEDGE_SOURCE_NOT_FOUND_MESSAGE);
   const { source, snapshot } = read;
   const connector = deps.connectors[source.type];
-  if (!connector || (requireProbe && !connector.probe))
-    throw new Error(`不支持的来源类型 ${source.type}`);
+  if (!connector || (requireProbe && !connector.probe)) throw new Error(`不支持的来源类型 ${source.type}`);
   const ranges = snapshot.ranges.filter((r) => r.enabled);
   if (!ranges.length) throw new Error(emptyRangeMsg);
   const secrets = snapshot.secretsEncrypted ? await deps.decrypt(snapshot.secretsEncrypted) : {};
@@ -45,24 +34,16 @@ async function loadSourceCtx(
 async function reembedMissing(deps: ing.KnowledgeDeps, doc: ing.DocRow, signal: AbortSignal) {
   const vid = doc.currentVersionId;
   if (!vid) throw new Error('文档没有当前版本');
-  const [base, ver] = await Promise.all([
-    kr.getBase(deps.db, doc.baseId),
-    kr.getVersion(deps.db, vid),
-  ]);
+  const [base, ver] = await Promise.all([kr.getBase(deps.db, doc.baseId), kr.getVersion(deps.db, vid)]);
   if (!base) throw new Error('知识库不存在');
   if (!ver) throw new Error('文档当前版本不存在');
   if (ver.embeddingProfileId !== base.embeddingProfileId)
     throw new ProfileMismatch('当前版本使用的 embedding profile 与知识库不一致，请完整重建该文档');
   const client = await ing.embeddingClient(deps, base.embeddingProfileId);
-  const chunks = await ing.listAllPages((c) =>
-    kr.listChunks(deps.db, vid, { limit: 200, cursor: c }),
-  );
+  const chunks = await ing.listAllPages((c) => kr.listChunks(deps.db, vid, { limit: 200, cursor: c }));
   const imgOn = knowledgeBaseSettingsSchema.parse(base.settings).imageProcessing.enabled;
-  const imgMeta = (c: (typeof chunks)[number]) =>
-    knowledgeImageChunkMetadataSchema.safeParse(c.metadata).data ?? null;
-  const cands = chunks.filter(
-    (c) => c.embedding === null && c.indexRole !== 'parent' && (imgOn || !imgMeta(c)),
-  );
+  const imgMeta = (c: (typeof chunks)[number]) => knowledgeImageChunkMetadataSchema.safeParse(c.metadata).data ?? null;
+  const cands = chunks.filter((c) => c.embedding === null && c.indexRole !== 'parent' && (imgOn || !imgMeta(c)));
   const textLike = cands.filter((c) => imgMeta(c)?.imageRole !== 'vector');
   const vecs = await ing.embedAll(
     client,
@@ -78,8 +59,7 @@ async function reembedMissing(deps: ing.KnowledgeDeps, doc: ing.DocRow, signal: 
     return m?.imageRole === 'vector' ? [{ chunk: c, image: m.image }] : [];
   });
   if (!vecChunks.length) return;
-  if (!client.imageVectors)
-    throw new Error('当前 embedding profile 不支持图片向量，无法补齐 vector 分块');
+  if (!client.imageVectors) throw new Error('当前 embedding profile 不支持图片向量，无法补齐 vector 分块');
   const whitelist = new Map((ver.images ?? []).map((i) => [i.name, i.mimeType]));
   for (const { chunk, image } of vecChunks) {
     ing.checkAborted(signal);
@@ -88,20 +68,12 @@ async function reembedMissing(deps: ing.KnowledgeDeps, doc: ing.DocRow, signal: 
     const path = core.knowledgeVersionImagePath(deps.knowledgeDir, doc.id, vid, image.name);
     const data = await readFile(path).catch(() => null);
     if (!data) throw new Error(`图片 ${image.name} 的文件缺失`);
-    const embedding = await client.embedImage(
-      { mimeType, dataBase64: data.toString('base64') },
-      signal,
-    );
+    const embedding = await client.embedImage({ mimeType, dataBase64: data.toString('base64') }, signal);
     await kr.patchChunk(deps.db, chunk.id, { embedding });
   }
 }
 
-async function rebuildFaq(
-  deps: ing.KnowledgeDeps,
-  doc: ing.DocRow,
-  jobId: string,
-  signal: AbortSignal,
-) {
+async function rebuildFaq(deps: ing.KnowledgeDeps, doc: ing.DocRow, jobId: string, signal: AbortSignal) {
   const cur = doc.currentVersionId ? await kr.getVersion(deps.db, doc.currentVersionId) : null;
   if (!cur?.faq) throw new Error('FAQ 文档没有可重建的已发布问答数据');
   const base = await kr.getBase(deps.db, doc.baseId);
@@ -150,20 +122,14 @@ async function rebuildFaq(
   }
 }
 
-async function runReindex(
-  deps: ing.KnowledgeDeps,
-  job: ing.JobRow,
-  signal: AbortSignal,
-): Promise<void> {
+async function runReindex(deps: ing.KnowledgeDeps, job: ing.JobRow, signal: AbortSignal): Promise<void> {
   const p = ing.requirePayload(job);
   if (p.type !== 'reindex') throw new Error('job 类型不是 reindex');
   const docs = p.documentIds?.length
     ? (await Promise.all(p.documentIds.map((id) => kr.getDocument(deps.db, id)))).filter(
         (r): r is ing.DocRow => r !== null,
       )
-    : await ing.listAllPages((c) =>
-        kr.listDocuments(deps.db, { baseId: p.baseId, limit: 200, cursor: c }),
-      );
+    : await ing.listAllPages((c) => kr.listDocuments(deps.db, { baseId: p.baseId, limit: 200, cursor: c }));
 
   let failed = 0;
   for (const [i, doc] of docs.entries()) {
@@ -183,11 +149,7 @@ async function runReindex(
         skip('reindex skipped: unpublished draft requires explicit publish');
         continue;
       }
-      if (
-        doc.sourceType === 'manual' &&
-        doc.contentKind === 'document' &&
-        doc.currentVersionId === null
-      ) {
+      if (doc.sourceType === 'manual' && doc.contentKind === 'document' && doc.currentVersionId === null) {
         skip('reindex skipped: manual document requires explicit ingest');
         continue;
       }
@@ -206,16 +168,9 @@ async function runReindex(
         ? (await kr.getSourceReadSnapshot(deps.db, doc.sourceConnectionId))?.snapshot
         : undefined;
       if (doc.sourceConnectionId && !snap) throw new Error('来源不存在，未发布本次结果');
-      await ing.setStep(
-        deps,
-        job.id,
-        `reindex:${i + 1}/${docs.length}`,
-        Math.round((i / docs.length) * 100),
-      );
+      await ing.setStep(deps, job.id, `reindex:${i + 1}/${docs.length}`, Math.round((i / docs.length) * 100));
       const wikiVer =
-        doc.contentKind === 'wiki' && doc.currentVersionId
-          ? await kr.getVersion(deps.db, doc.currentVersionId)
-          : null;
+        doc.contentKind === 'wiki' && doc.currentVersionId ? await kr.getVersion(deps.db, doc.currentVersionId) : null;
       const versionMetadata = {
         ...(typeof doc.metadata.contentCompleteness === 'string'
           ? { contentCompleteness: doc.metadata.contentCompleteness }
@@ -261,13 +216,10 @@ async function upsertSourceItem(
   rangeIds: ReadonlySet<string>,
   signal: AbortSignal,
 ): Promise<boolean> {
-  const data = Buffer.isBuffer(item.content)
-    ? item.content
-    : Buffer.from(item.content.markdown, 'utf8');
+  const data = Buffer.isBuffer(item.content) ? item.content : Buffer.from(item.content.markdown, 'utf8');
   const contentHash = core.sha256Hex(data);
   const existing = await kr.findSourceDocument(deps.db, source.baseId, source.type, item.sourceId);
-  const keepFull =
-    item.completeness === 'summary' && existing?.metadata.contentCompleteness === 'full';
+  const keepFull = item.completeness === 'summary' && existing?.metadata.contentCompleteness === 'full';
   const metadata = {
     ...(existing?.metadata ?? {}),
     originalFilename: item.title,
@@ -319,10 +271,7 @@ async function upsertSourceItem(
           }
         : null;
   if (skip && existing) {
-    deps.logger.warn(
-      { sourceId: source.id, itemId: item.sourceId, documentId: existing.id },
-      skip.log,
-    );
+    deps.logger.warn({ sourceId: source.id, itemId: item.sourceId, documentId: existing.id }, skip.log);
     await kr.recordSyncItem(deps.db, {
       syncRunId,
       sourceId: source.id,
@@ -423,10 +372,7 @@ async function runSync(deps: ing.KnowledgeDeps, job: ing.JobRow, signal: AbortSi
         if (item.failure) {
           hadIssues = true;
           if (item.failure.retryable) stats.failed += 1;
-          deps.logger.warn(
-            { sourceId: source.id, itemId: item.sourceId, code: item.failure.code },
-            'sync item failed',
-          );
+          deps.logger.warn({ sourceId: source.id, itemId: item.sourceId, code: item.failure.code }, 'sync item failed');
           await recItem(item, {
             status: item.failure.retryable ? 'failed' : 'skipped',
             ...item.failure,
@@ -434,12 +380,7 @@ async function runSync(deps: ing.KnowledgeDeps, job: ing.JobRow, signal: AbortSi
           continue;
         }
         if (item.deleted === true) {
-          const ex = await kr.findSourceDocument(
-            deps.db,
-            source.baseId,
-            source.type,
-            item.sourceId,
-          );
+          const ex = await kr.findSourceDocument(deps.db, source.baseId, source.type, item.sourceId);
           if (ex && ex.status !== 'disabled') await disableDoc(ex.id);
           continue;
         }
@@ -448,8 +389,7 @@ async function runSync(deps: ing.KnowledgeDeps, job: ing.JobRow, signal: AbortSi
         const rid = item.rangeId ?? (ranges.length === 1 ? ranges[0]?.id : undefined);
         if (rid) rids.add(rid);
         rangeMap.set(item.sourceId, rids);
-        if (await upsertSourceItem(deps, source, snapshot, job.id, p.syncRunId, item, rids, signal))
-          stats.created += 1;
+        if (await upsertSourceItem(deps, source, snapshot, job.id, p.syncRunId, item, rids, signal)) stats.created += 1;
         else stats.updated += 1;
       } catch (err) {
         if (
@@ -470,8 +410,7 @@ async function runSync(deps: ing.KnowledgeDeps, job: ing.JobRow, signal: AbortSi
         });
         if (retryable) throw err;
       }
-      if (stats.listed % 50 === 0 || Date.now() - lastCp > 30_000)
-        await checkpoint(cursorAfter, { complete: false });
+      if (stats.listed % 50 === 0 || Date.now() - lastCp > 30_000) await checkpoint(cursorAfter, { complete: false });
     }
   } catch (err) {
     if (err instanceof ing.KnowledgeCancelled) throw err;
@@ -541,22 +480,16 @@ async function runSourceProbe(
 }
 
 async function runCleanup(deps: ing.KnowledgeDeps, signal: AbortSignal): Promise<void> {
-  const {
-    knowledgeDocumentVersions: tVer,
-    knowledgeDocuments: tDocs,
-    knowledgeJobs: tJobs,
-  } = schema;
+  const { knowledgeDocumentVersions: tVer, knowledgeDocuments: tDocs, knowledgeJobs: tJobs } = schema;
   const vers = await deps.db.select({ id: tVer.id, blob: tVer.blobSha256 }).from(tVer);
   const blobs = new Set(vers.map((r) => r.blob));
-  for (const r of await deps.db.selectDistinct({ blob: tDocs.contentHash }).from(tDocs))
-    if (r.blob) blobs.add(r.blob);
+  for (const r of await deps.db.selectDistinct({ blob: tDocs.contentHash }).from(tDocs)) if (r.blob) blobs.add(r.blob);
   const liveJobs = await deps.db
     .select({ payload: tJobs.payload })
     .from(tJobs)
     .where(inArray(tJobs.status, ['queued', 'running']));
   for (const { payload } of liveJobs)
-    if (isRecord(payload.input) && typeof payload.input.blobSha256 === 'string')
-      blobs.add(payload.input.blobSha256);
+    if (isRecord(payload.input) && typeof payload.input.blobSha256 === 'string') blobs.add(payload.input.blobSha256);
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
   const prune = async (root: string, keep: Set<string>, recursive: boolean) => {
     for (const parent of await readdir(root).catch(() => [])) {

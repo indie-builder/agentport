@@ -32,8 +32,7 @@ export const TimelineMarker = vstyled(
       bare: 'not-empty:bg-transparent not-empty:data-complete:bg-transparent not-empty:data-current:bg-transparent',
     },
     tone: {
-      default:
-        'empty:before:bg-line-strong data-complete:empty:before:bg-success data-current:empty:before:bg-fg',
+      default: 'empty:before:bg-line-strong data-complete:empty:before:bg-success data-current:empty:before:bg-fg',
       danger: 'empty:before:bg-danger',
     },
   },

@@ -2,20 +2,13 @@ import * as P from '@ui-sdk/react/number-input';
 import { Minus, Plus } from 'lucide-react';
 import type { ComponentProps } from 'react';
 import { buttonVariants } from '@/components/ui/button';
-import {
-  defined,
-  iconPart,
-  mergeClassName,
-  type OptClass,
-  vstyled,
-} from '@/components/ui/part-class';
+import { defined, iconPart, mergeClassName, type OptClass, vstyled } from '@/components/ui/part-class';
 
 const defaultFmt: Intl.NumberFormatOptions = { useGrouping: false, maximumFractionDigits: 12 };
 const stepCls = buttonVariants({
   variant: 'ghost',
   size: 'icon-xs',
-  className:
-    "rounded-icon text-muted-foreground hover:text-fg [&_svg:not([class*='size-'])]:size-4",
+  className: "rounded-icon text-muted-foreground hover:text-fg [&_svg:not([class*='size-'])]:size-4",
 });
 type NIBase = OptClass<ComponentProps<typeof P.NumberInput>>;
 type NIKeys = 'format' | 'value' | 'defaultValue';
@@ -46,15 +39,5 @@ export const NumberInputControl = vstyled(
   'h-full w-full min-w-0 flex-1 rounded-item border-0 bg-transparent py-1 text-sm text-fg tabular-nums outline-none not-first:ps-1 not-last:pe-1 placeholder:text-muted-foreground disabled:cursor-not-allowed',
   { mono: 'font-mono' },
 );
-export const NumberInputDecrement = iconPart(
-  P.NumberInputDecrement,
-  stepCls,
-  <Minus aria-hidden="true" />,
-  '减少',
-);
-export const NumberInputIncrement = iconPart(
-  P.NumberInputIncrement,
-  stepCls,
-  <Plus aria-hidden="true" />,
-  '增加',
-);
+export const NumberInputDecrement = iconPart(P.NumberInputDecrement, stepCls, <Minus aria-hidden="true" />, '减少');
+export const NumberInputIncrement = iconPart(P.NumberInputIncrement, stepCls, <Plus aria-hidden="true" />, '增加');

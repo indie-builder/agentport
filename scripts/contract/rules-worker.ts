@@ -8,10 +8,7 @@ const WORKER_RULES = [
   'worker-handrolled-single-flight',
 ] as const;
 
-const compositionRoots = new Set([
-  'packages/worker/src/index.ts',
-  'packages/worker/src/maintenance.ts',
-]);
+const compositionRoots = new Set(['packages/worker/src/index.ts', 'packages/worker/src/maintenance.ts']);
 const schedulerExact = new Set([
   'packages/worker/src/data-domains/build.ts',
   'packages/worker/src/data-domains/enrich.ts',
@@ -40,19 +37,12 @@ function receiverIdentity(
   };
 }
 
-function isModuleNs(
-  ctx: ContractContext,
-  path: NodePath<AstNode | null>,
-  seen = new Set<Binding>(),
-): boolean {
+function isModuleNs(ctx: ContractContext, path: NodePath<AstNode | null>, seen = new Set<Binding>()): boolean {
   const u = ctx.unwrapNodePath(path);
   if (!u.node) return false;
   if (u.isImportExpression()) return true;
   if (u.isAwaitExpression()) return isModuleNs(ctx, u.get('argument'), seen);
-  if (
-    (u.isCallExpression() || u.isOptionalCallExpression()) &&
-    ctx.isUnboundGlobalOrMember(u.get('callee'), 'require')
-  )
+  if ((u.isCallExpression() || u.isOptionalCallExpression()) && ctx.isUnboundGlobalOrMember(u.get('callee'), 'require'))
     return true;
   if (!u.isIdentifier()) return false;
   const b = u.scope.getBinding(u.node.name);
@@ -88,10 +78,7 @@ function matchesTarget(
   if (!u.isIdentifier()) return false;
   const b = u.scope.getBinding(u.node.name);
   if (!b) return u.node.name === target;
-  if (
-    ctx.importedBinding(b)?.name === target ||
-    (b.path.isImportDefaultSpecifier() && u.node.name === target)
-  )
+  if (ctx.importedBinding(b)?.name === target || (b.path.isImportDefaultSpecifier() && u.node.name === target))
     return true;
   if (b.constant && b.path.isVariableDeclarator() && b.path.node.init) {
     const init = b.path.get('init');
@@ -126,22 +113,14 @@ export const workerRulesModule: RuleModule = {
       const runSf = needSched && chkSf && /\binFlight\b/.test(stripped);
       if (!runComp && !runInt && !runSf) continue;
 
-      const inFlight = new Map<
-        Binding | string,
-        Map<string, { hasNull: boolean; nonNullLine?: number }>
-      >();
+      const inFlight = new Map<Binding | string, Map<string, { hasNull: boolean; nonNullLine?: number }>>();
       const note = (root: Binding | string, pathKey: string, rhs: AstNode, line: number) => {
         const byPath = inFlight.get(root) ?? new Map();
         const entry = byPath.get(pathKey) ?? { hasNull: false };
         const t = ctx.unwrapExpression(rhs)?.type;
         if (t === 'NullLiteral') entry.hasNull = true;
-        else if (
-          t === 'CallExpression' ||
-          t === 'OptionalCallExpression' ||
-          t === 'NewExpression'
-        ) {
-          entry.nonNullLine =
-            entry.nonNullLine === undefined ? line : Math.min(entry.nonNullLine, line);
+        else if (t === 'CallExpression' || t === 'OptionalCallExpression' || t === 'NewExpression') {
+          entry.nonNullLine = entry.nonNullLine === undefined ? line : Math.min(entry.nonNullLine, line);
         }
         byPath.set(pathKey, entry);
         inFlight.set(root, byPath);
@@ -157,11 +136,7 @@ export const workerRulesModule: RuleModule = {
             if (!b) return;
             if (path.node.init) note(b, '', path.node.init, id.loc?.start.line ?? 0);
             for (const v of b.constantViolations) {
-              if (
-                v.isAssignmentExpression() &&
-                v.node.left.type === 'Identifier' &&
-                v.node.left.name === 'inFlight'
-              ) {
+              if (v.isAssignmentExpression() && v.node.left.type === 'Identifier' && v.node.left.name === 'inFlight') {
                 note(b, '', v.node.right, v.node.left.loc?.start.line ?? 0);
               }
             }

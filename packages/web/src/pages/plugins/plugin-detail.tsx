@@ -39,8 +39,7 @@ const TREE_GRP =
 
 const isMd = (p: string) => /\.md$/i.test(p);
 const baseName = (p: string) => p.split('/').at(-1) ?? p;
-const fileTitle = (p: string) =>
-  /^skills\/([^/]+)\/SKILL\.md$/i.exec(p)?.[1] ?? baseName(p).replace(/\.md$/i, '');
+const fileTitle = (p: string) => /^skills\/([^/]+)\/SKILL\.md$/i.exec(p)?.[1] ?? baseName(p).replace(/\.md$/i, '');
 const rootReadme = (fs: PluginFileInput[]) => fs.find((f) => /^readme\.md$/i.test(f.path));
 const defaultFile = (fs: PluginFileInput[]) => {
   const s = [...fs].sort((a, b) => a.path.localeCompare(b.path));
@@ -49,15 +48,12 @@ const defaultFile = (fs: PluginFileInput[]) => {
 const parseJson = (s?: string) => {
   try {
     const v: unknown = s ? JSON.parse(s) : undefined;
-    return v && typeof v === 'object' && !Array.isArray(v)
-      ? (v as Record<string, unknown>)
-      : undefined;
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : undefined;
   } catch {
     return undefined;
   }
 };
-const keysOf = (v: unknown) =>
-  v && typeof v === 'object' && !Array.isArray(v) ? Object.keys(v) : [];
+const keysOf = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? Object.keys(v) : []);
 const readmeForPage = (f: PluginFileInput, name: string) => {
   const p = readPluginMarkdown(f.content, fileTitle(f.path));
   if (p.issue !== undefined) return f;
@@ -65,13 +61,7 @@ const readmeForPage = (f: PluginFileInput, name: string) => {
   return m?.[1]?.trim() === name ? { ...f, content: p.body.slice(m[0].length) } : f;
 };
 const idleState = (title: string, icon: ReactNode = <I.FileCode />, description?: string) => (
-  <ST.EmptyState
-    variant="idle"
-    scale="inline"
-    icon={icon}
-    title={title}
-    {...(description ? { description } : {})}
-  />
+  <ST.EmptyState variant="idle" scale="inline" icon={icon} title={title} {...(description ? { description } : {})} />
 );
 
 function buildTree(fs: PluginFileInput[]): Tr.TreeItemData[] {
@@ -133,9 +123,7 @@ function PluginDoc(p: {
   const md = readPluginMarkdown(p.file.content, fileTitle(p.file.path));
   return (
     <div className="flex min-w-0 flex-col gap-3">
-      {md.issue !== undefined && (
-        <P.PageNote title="frontmatter 无法读取，以下为完整原文" description={md.issue} />
-      )}
+      {md.issue !== undefined && <P.PageNote title="frontmatter 无法读取，以下为完整原文" description={md.issue} />}
       {md.issue !== undefined ? (
         <CodeBlock key={`${p.file.path}-raw`} code={p.file.content} lineNumbers maxHeight="65vh" />
       ) : !md.body.trim() ? (
@@ -181,10 +169,7 @@ function TreeRows(p: { items: Tr.TreeItemData[]; onSelect: (path: string) => voi
               {dir ? (
                 <Tr.TreeItemIndicator className="flex size-4 shrink-0 items-center justify-center">
                   <I.ChevronRight
-                    className={cn(
-                      'transition-transform duration-150 ease-out-soft',
-                      s.expanded && 'rotate-90',
-                    )}
+                    className={cn('transition-transform duration-150 ease-out-soft', s.expanded && 'rotate-90')}
                   />
                 </Tr.TreeItemIndicator>
               ) : (
@@ -230,11 +215,7 @@ export function PluginDetailPage() {
               title="这个插件已不存在"
               description="它可能已被卸载或删除。"
               action={
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void navigate({ to: '/plugins' })}
-                >
+                <Button variant="outline" size="sm" onClick={() => void navigate({ to: '/plugins' })}>
                   返回插件列表
                 </Button>
               }
@@ -295,12 +276,9 @@ function PluginDetailContent(p: {
     const hf = find('hooks/hooks.json');
     const hooks = [
       ...(hf ? [{ name: 'hooks.json', path: hf.path, description: '钩子配置' }] : []),
-      ...(manifest?.hooks !== undefined
-        ? [{ name: 'plugin.json', path: mf?.path, description: '内联钩子' }]
-        : []),
+      ...(manifest?.hooks !== undefined ? [{ name: 'plugin.json', path: mf?.path, description: '内联钩子' }] : []),
     ];
-    if (cap.hasHooks && !hooks.length)
-      hooks.push({ name: '钩子', path: undefined, description: '钩子配置' });
+    if (cap.hasHooks && !hooks.length) hooks.push({ name: '钩子', path: undefined, description: '钩子配置' });
     const mcpFile = find('.mcp.json');
     const mcpObj = parseJson(mcpFile?.content);
     const mcpList = keysOf(mcpObj?.mcpServers ?? mcpObj);
@@ -330,9 +308,7 @@ function PluginDetailContent(p: {
             return {
               name: n,
               path: f.path,
-              description:
-                md.description ||
-                /^[ \t]{0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$/m.exec(md.body)?.[1]?.trim(),
+              description: md.description || /^[ \t]{0,3}#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$/m.exec(md.body)?.[1]?.trim(),
             };
           }),
       },
@@ -371,9 +347,7 @@ function PluginDetailContent(p: {
     [
       '来源',
       [
-        plugin.sourceId
-          ? { label: '市场来源', value: plugin.sourceId }
-          : { label: '导入方式', value: '本地 ZIP 导入' },
+        plugin.sourceId ? { label: '市场来源', value: plugin.sourceId } : { label: '导入方式', value: '本地 ZIP 导入' },
         { label: '运行时名', value: plugin.runtimeName, mono: true },
       ],
     ],
@@ -418,9 +392,7 @@ function PluginDetailContent(p: {
                     return (
                       <li key={path ? `${name}:${path}` : name}>
                         <Row
-                          {...(path
-                            ? { type: 'button' as const, onClick: () => openFromIntro(path) }
-                            : {})}
+                          {...(path ? { type: 'button' as const, onClick: () => openFromIntro(path) } : {})}
                           className={cn(
                             'grid min-h-11 w-full min-w-0 grid-cols-[auto_minmax(0,150px)_minmax(0,1fr)_auto] items-center gap-2 px-3 py-2 text-left',
                             path &&
@@ -434,9 +406,7 @@ function PluginDetailContent(p: {
                           <span className="truncate text-muted-foreground" title={sum}>
                             {sum}
                           </span>
-                          <I.ChevronRight
-                            className={path ? 'size-4 text-muted-foreground' : 'invisible size-4'}
-                          />
+                          <I.ChevronRight className={path ? 'size-4 text-muted-foreground' : 'invisible size-4'} />
                         </Row>
                       </li>
                     );
@@ -444,11 +414,7 @@ function PluginDetailContent(p: {
                 </ul>
               </P.PageSection>
             ))
-          : idleState(
-              '未在此插件中检测到能力清单',
-              <I.PackageOpen />,
-              '未包含技能、命令、代理、钩子或 MCP 配置。',
-            )}
+          : idleState('未在此插件中检测到能力清单', <I.PackageOpen />, '未包含技能、命令、代理、钩子或 MCP 配置。')}
         {readme && (
           <P.PageSection title="说明" divided={false}>
             <PluginDoc
@@ -521,8 +487,7 @@ function PluginDetailContent(p: {
               <T.TabsTrigger value="intro">概览</T.TabsTrigger>
               {hasFiles && (
                 <T.TabsTrigger ref={filesTab} value="content">
-                  文件{' '}
-                  <span className="text-xs tabular-nums text-muted-foreground">{files.length}</span>
+                  文件 <span className="text-xs tabular-nums text-muted-foreground">{files.length}</span>
                 </T.TabsTrigger>
               )}
             </T.TabsList>
@@ -541,11 +506,7 @@ function PluginDetailContent(p: {
           ) : null}
         </P.PageTopbar>
         <P.PageBody className={`${COL} gap-0 overflow-hidden`}>
-          <T.TabsContent
-            value="intro"
-            keepMounted
-            className="@container min-h-0 flex-1 overflow-y-auto"
-          >
+          <T.TabsContent value="intro" keepMounted className="@container min-h-0 flex-1 overflow-y-auto">
             {introBody}
           </T.TabsContent>
           {hasFiles && (
@@ -557,8 +518,7 @@ function PluginDetailContent(p: {
                   mode={mode ?? 'read'}
                   onSelectFile={(path) => onNavigate({ tab: 'content', file: path })}
                   onSelectMode={(m) => {
-                    const path =
-                      files.find((i) => i.path === file)?.path ?? defaultFile(files)?.path;
+                    const path = files.find((i) => i.path === file)?.path ?? defaultFile(files)?.path;
                     if (path) onNavigate({ tab: 'content', file: path, mode: m });
                   }}
                 />
@@ -602,22 +562,13 @@ function PluginContent(p: {
     if (!open || !focusOnOpen.current) return;
     focusOnOpen.current = false;
     const frame = requestAnimationFrame(() =>
-      filesPane.current
-        ?.querySelector<HTMLElement>('[aria-current="page"],[role="treeitem"],[role="tree"]')
-        ?.focus(),
+      filesPane.current?.querySelector<HTMLElement>('[aria-current="page"],[role="treeitem"],[role="tree"]')?.focus(),
     );
     return () => cancelAnimationFrame(frame);
   }, [open]);
 
   if (!selected)
-    return (
-      <ST.EmptyState
-        variant="idle"
-        scale="panel"
-        icon={<I.FileCode />}
-        title="此插件没有可预览文件"
-      />
-    );
+    return <ST.EmptyState variant="idle" scale="panel" icon={<I.FileCode />} title="此插件没有可预览文件" />;
   const pick = (v: string) => {
     if (!wide) {
       setFilesOpen(false);
@@ -673,25 +624,11 @@ function PluginContent(p: {
           }
         />
       </div>
-      <div
-        ref={docScroll}
-        data-slot="plugin-content-scroll"
-        className="min-h-0 flex-1 overflow-y-auto ps-4 pb-4"
-      >
+      <div ref={docScroll} data-slot="plugin-content-scroll" className="min-h-0 flex-1 overflow-y-auto ps-4 pb-4">
         <div className="flex min-w-0 max-w-[75ch] flex-col gap-4">
-          {stale && (
-            <P.PageNote
-              title="找不到这个文件"
-              description={`插件里没有 ${p.file}，已显示默认文件。`}
-            />
-          )}
+          {stale && <P.PageNote title="找不到这个文件" description={`插件里没有 ${p.file}，已显示默认文件。`} />}
           <CodeBlockCopyAllowed.Provider value={false}>
-            <PluginDoc
-              file={selected}
-              mode={p.mode}
-              files={p.files}
-              onSelectFile={p.onSelectFile}
-            />
+            <PluginDoc file={selected} mode={p.mode} files={p.files} onSelectFile={p.onSelectFile} />
           </CodeBlockCopyAllowed.Provider>
         </div>
       </div>
@@ -706,9 +643,7 @@ function PluginContent(p: {
       mode="none"
       current={selected.path}
       defaultExpanded={['skills', 'agents']}
-      announcement={({ type }) =>
-        type === 'expanded' ? '已展开' : type === 'collapsed' ? '已收起' : null
-      }
+      announcement={({ type }) => (type === 'expanded' ? '已展开' : type === 'collapsed' ? '已收起' : null)}
       onAction={(v) => filePaths.has(v) && pick(v)}
     >
       <TreeRows items={items} onSelect={pick} />
@@ -718,19 +653,9 @@ function PluginContent(p: {
   return wide ? (
     <div className="flex h-full min-h-0 flex-col">
       {!open && <div id={PANEL_ID} hidden />}
-      <R.Resizable
-        orientation="horizontal"
-        autoSaveId="plugin-detail-content"
-        className="min-h-0 flex-1"
-      >
+      <R.Resizable orientation="horizontal" autoSaveId="plugin-detail-content" className="min-h-0 flex-1">
         {open && (
-          <R.ResizablePanel
-            id="files"
-            defaultSize="240px"
-            minSize="180px"
-            maxSize="360px"
-            className="min-h-0"
-          >
+          <R.ResizablePanel id="files" defaultSize="240px" minSize="180px" maxSize="360px" className="min-h-0">
             <div ref={filesPane} id={PANEL_ID} className="h-full min-h-0 overflow-y-auto pb-4 pe-4">
               {tree}
             </div>

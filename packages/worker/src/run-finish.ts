@@ -132,27 +132,16 @@ export async function notifyRunTerminal(
   }
   if (row.costUsd === null) return;
   const now = new Date();
-  const [since, until] = [
-    S.utcMonthStart(now),
-    new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1)),
-  ];
+  const [since, until] = [S.utcMonthStart(now), new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1))];
   const [agent, agentBudgets] = await Promise.all([
     repo.agents.getAgent(db, row.agentId),
     db
       .select()
       .from(BL)
-      .where(
-        and(
-          eq(BL.metric, 'cost_usd_month'),
-          eq(BL.scopeKind, 'agent'),
-          eq(BL.scopeId, row.agentId),
-        ),
-      ),
+      .where(and(eq(BL.metric, 'cost_usd_month'), eq(BL.scopeKind, 'agent'), eq(BL.scopeId, row.agentId))),
   ]);
   const budgets = [
-    ...agentBudgets
-      .filter((b) => b.enabled)
-      .map((b) => ({ limit: Number(b.limitValue), ratio: Number(b.alertRatio) })),
+    ...agentBudgets.filter((b) => b.enabled).map((b) => ({ limit: Number(b.limitValue), ratio: Number(b.alertRatio) })),
     ...(agent && agent.monthlyBudgetUsd !== null && !agentBudgets.length
       ? [{ limit: Number(agent.monthlyBudgetUsd), ratio: Number(agent.budgetAlertRatio) }]
       : []),
@@ -244,10 +233,7 @@ export async function finalizeRun(input: {
     await repo.runs
       .requeueUndeliveredInstructionWakes(input.db, { runId: row.id, agentId: row.agentId })
       .catch((err: unknown) =>
-        input.logger.warn(
-          { err, runId: row.id },
-          'requeue undelivered channel instructions failed',
-        ),
+        input.logger.warn({ err, runId: row.id }, 'requeue undelivered channel instructions failed'),
       );
   }
   await notifyRunTerminal({ db: input.db, status: input.event.status }, row).catch((err: unknown) =>
@@ -307,7 +293,6 @@ export async function handOffPendingFinish(input: {
     .set({ ...input.values, endedAt: null, pendingFinish: input.event })
     .where(and(eq(AR.id, input.runId), eq(AR.status, 'running')))
     .returning({ id: AR.id });
-  if (!row)
-    input.logger.warn({ runId: input.runId }, 'run no longer running, pending finish not saved');
+  if (!row) input.logger.warn({ runId: input.runId }, 'run no longer running, pending finish not saved');
   return Boolean(row);
 }

@@ -15,11 +15,7 @@ import { StatusBadge } from '../../../components/status-badge.js';
 import { Button } from '../../../components/ui/button.js';
 import { Field, FieldError, FieldGroup, FieldLabel } from '../../../components/ui/field.js';
 import { Input } from '../../../components/ui/input.js';
-import type {
-  KnowledgeBatchInput,
-  KnowledgeBatchResult,
-  KnowledgeFolder,
-} from '../../../lib/api.js';
+import type { KnowledgeBatchInput, KnowledgeBatchResult, KnowledgeFolder } from '../../../lib/api.js';
 import {
   useBatchKnowledgeDocuments,
   useCreateKnowledgeManualDocument,
@@ -110,13 +106,7 @@ export function DocumentDialog({
               </Field>
             )}
           </FieldGroup>
-          <FormField
-            control={form.control}
-            name="tags"
-            label="标签"
-            placeholder="以逗号分隔"
-            disabled={pending}
-          />
+          <FormField control={form.control} name="tags" label="标签" placeholder="以逗号分隔" disabled={pending} />
         </>
       )}
     </FormDialog>
@@ -170,20 +160,8 @@ export function ManualDocumentDialog({
             options={folderOptions(folders)}
             disabled={pending}
           />
-          <FormField
-            control={form.control}
-            name="tags"
-            label="标签"
-            placeholder="以逗号分隔"
-            disabled={pending}
-          />
-          <FormField
-            control={form.control}
-            name="content"
-            label="正文（Markdown）"
-            required
-            disabled={pending}
-          >
+          <FormField control={form.control} name="tags" label="标签" placeholder="以逗号分隔" disabled={pending} />
+          <FormField control={form.control} name="content" label="正文（Markdown）" required disabled={pending}>
             {(f, m) => (
               <SourceEditor
                 id={m.id}
@@ -320,9 +298,7 @@ export function BatchActionDialog({
                     id="kb-batch-mode"
                     value={tagMode}
                     disabled={batch.isPending}
-                    onValueChange={(v) =>
-                      (v === 'add' || v === 'remove' || v === 'replace') && setTagMode(v)
-                    }
+                    onValueChange={(v) => (v === 'add' || v === 'remove' || v === 'replace') && setTagMode(v)}
                     options={[
                       { value: 'add', label: '添加' },
                       { value: 'remove', label: '移除' },
@@ -348,9 +324,7 @@ export function BatchActionDialog({
               </p>
             )}
             {action === 'reprocess' && (
-              <p className="text-xs text-fg">
-                将重新解析选中文档并生成新版本；人工编辑过的分块会被丢弃。
-              </p>
+              <p className="text-xs text-fg">将重新解析选中文档并生成新版本；人工编辑过的分块会被丢弃。</p>
             )}
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={close} disabled={batch.isPending}>
@@ -371,9 +345,7 @@ export function BatchActionDialog({
                   const input: KnowledgeBatchInput = {
                     documentIds: sel.ids,
                     action,
-                    ...(action === 'move' || action === 'copy'
-                      ? { folderId: folder === 'null' ? null : folder }
-                      : {}),
+                    ...(action === 'move' || action === 'copy' ? { folderId: folder === 'null' ? null : folder } : {}),
                     ...(action === 'tag' ? { tags: tagList, tagMode } : {}),
                     ...(action === 'reprocess' ? { confirmOverwriteManualChunks: true } : {}),
                   };
@@ -381,8 +353,7 @@ export function BatchActionDialog({
                     onSuccess: (d) => {
                       setResults(d.results);
                       const failed = d.results.filter((r) => r.status === 'failed').length;
-                      if (!failed)
-                        toastSuccess(`已${batchLabel[action]} ${d.results.length} 个文档`);
+                      if (!failed) toastSuccess(`已${batchLabel[action]} ${d.results.length} 个文档`);
                       else toastError(new Error(`${failed} 个文档没有完成，请查看逐项结果`));
                     },
                     onError: toastError,
@@ -410,24 +381,14 @@ export function BatchActionDialog({
                     <StatusBadge tone={r.status === 'succeeded' ? 'success' : 'danger'}>
                       {r.status === 'succeeded' ? '成功' : '失败'}
                     </StatusBadge>
-                    <span className="min-w-0 truncate text-fg">
-                      {sel.titles[r.documentId] ?? r.documentId}
-                    </span>
+                    <span className="min-w-0 truncate text-fg">{sel.titles[r.documentId] ?? r.documentId}</span>
                     {r.newDocumentId && (
-                      <span className="font-mono text-2xs text-muted-foreground">
-                        新文档 {r.newDocumentId}
-                      </span>
+                      <span className="font-mono text-2xs text-muted-foreground">新文档 {r.newDocumentId}</span>
                     )}
-                    {r.jobId && (
-                      <span className="font-mono text-2xs text-muted-foreground">
-                        任务 {r.jobId}
-                      </span>
-                    )}
+                    {r.jobId && <span className="font-mono text-2xs text-muted-foreground">任务 {r.jobId}</span>}
                   </div>
                   {(r.code || r.message) && (
-                    <span className="text-sm text-danger">
-                      {[r.code, r.message].filter(Boolean).join(': ')}
-                    </span>
+                    <span className="text-sm text-danger">{[r.code, r.message].filter(Boolean).join(': ')}</span>
                   )}
                 </li>
               ))}

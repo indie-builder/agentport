@@ -1,13 +1,7 @@
 const ORIGIN = 'http://app.invalid';
 
 export function safeInternalPath(v: unknown): string | undefined {
-  if (
-    typeof v !== 'string' ||
-    v.length > 2048 ||
-    !v.startsWith('/') ||
-    v.startsWith('//') ||
-    /[\\\s]/.test(v)
-  )
+  if (typeof v !== 'string' || v.length > 2048 || !v.startsWith('/') || v.startsWith('//') || /[\\\s]/.test(v))
     return undefined;
   let u: URL;
   try {

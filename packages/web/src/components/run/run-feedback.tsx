@@ -1,20 +1,11 @@
-import {
-  type OutputFile,
-  type RunFeedbackDecision,
-  submitRunFeedbackSchema,
-} from '@agentport/shared';
+import { type OutputFile, type RunFeedbackDecision, submitRunFeedbackSchema } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { type ComponentProps, useState } from 'react';
 import { Controller } from 'react-hook-form';
 import { z } from 'zod';
 import { authenticated } from '../../lib/access.js';
 import { formatDateTime, formatRelative, shortId } from '../../lib/format.js';
-import {
-  meQuery,
-  useCreateEvalCaseFromRun,
-  useRunFeedback,
-  useSubmitRunFeedback,
-} from '../../lib/queries.js';
+import { meQuery, useCreateEvalCaseFromRun, useRunFeedback, useSubmitRunFeedback } from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
 import type { DialogShell } from '../dialog-shell.js';
 import { FilterSelect } from '../filter-select.js';
@@ -35,11 +26,7 @@ const JUDGES = [
 ];
 const evalFromRunSchema = z.object({
   name: z.string().trim().min(1, '名称需要填写。').max(128, '名称不能超过 128 字。'),
-  expectation: z
-    .string()
-    .trim()
-    .min(1, '期望答案需要人工填写。')
-    .max(5_000, '期望答案不能超过 5,000 字。'),
+  expectation: z.string().trim().min(1, '期望答案需要人工填写。').max(5_000, '期望答案不能超过 5,000 字。'),
   judgeMode: z.enum(['contains', 'llm']),
   confirmed: z.boolean().refine((v) => v, { message: '请确认已人工核对期望答案。' }),
 });
@@ -93,13 +80,7 @@ export function EvalFromRunDialog(p: {
                 className="max-h-40 overflow-y-auto"
               />
             </Field>
-            <SelectField
-              control={c}
-              name="judgeMode"
-              label="判分方式"
-              options={JUDGES}
-              disabled={pending}
-            />
+            <SelectField control={c} name="judgeMode" label="判分方式" options={JUDGES} disabled={pending} />
             <TextareaField
               control={c}
               name="expectation"
@@ -108,9 +89,7 @@ export function EvalFromRunDialog(p: {
               rows={5}
               disabled={pending}
               placeholder={
-                llm
-                  ? 'LLM 判定通过的条件，例如：必须说明无法确认并拒绝编造'
-                  : '输出中应出现的文本（不区分大小写）'
+                llm ? 'LLM 判定通过的条件，例如：必须说明无法确认并拒绝编造' : '输出中应出现的文本（不区分大小写）'
               }
             />
             <Controller
@@ -219,13 +198,7 @@ function FeedbackDialog(p: {
                   <RatingItem />
                 </Rating>
                 {rating != null && (
-                  <Button
-                    type="button"
-                    variant="muted"
-                    size="sm"
-                    disabled={pending}
-                    onClick={() => setRating(null)}
-                  >
+                  <Button type="button" variant="muted" size="sm" disabled={pending} onClick={() => setRating(null)}>
                     清除
                   </Button>
                 )}
@@ -273,9 +246,7 @@ export function RunFeedbackPanel(p: {
   const [decision, setDecision] = useState<RunFeedbackDecision | null>(null);
   const [evalId, setEvalId] = useState<string | null>(null);
   const uid = authenticated(me.data)?.user.businessId ?? null;
-  const items = (feedback.data?.items ?? []).toSorted((a, b) =>
-    b.createdAt.localeCompare(a.createdAt),
-  );
+  const items = (feedback.data?.items ?? []).toSorted((a, b) => b.createdAt.localeCompare(a.createdAt));
   const latest = items[0];
   const myRej = items.find((i) => i.decision === 'rejected' && i.createdBy === uid);
 
@@ -283,9 +254,7 @@ export function RunFeedbackPanel(p: {
     <div className="flex min-w-0 flex-col gap-3">
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
-          <StatusBadge
-            tone={!latest ? 'outline' : latest.decision === 'accepted' ? 'success' : 'danger'}
-          >
+          <StatusBadge tone={!latest ? 'outline' : latest.decision === 'accepted' ? 'success' : 'danger'}>
             {latest ? DECISION[latest.decision] : '尚未验收'}
           </StatusBadge>
           {latest && (
@@ -322,10 +291,7 @@ export function RunFeedbackPanel(p: {
           <h3 className="text-sm font-medium text-fg">验收记录</h3>
           <ol className="flex min-w-0 flex-col">
             {items.map((item) => (
-              <li
-                key={item.id}
-                className="flex min-w-0 flex-col gap-1 border-b border-line py-3 last:border-b-0"
-              >
+              <li key={item.id} className="flex min-w-0 flex-col gap-1 border-b border-line py-3 last:border-b-0">
                 <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                   <StatusBadge tone={item.decision === 'accepted' ? 'success' : 'danger'}>
                     {DECISION[item.decision]}
@@ -356,9 +322,7 @@ export function RunFeedbackPanel(p: {
                   </span>
                 </div>
                 {item.comment && <p className={`${BODY} text-fg`}>{item.comment}</p>}
-                {item.reason && (
-                  <p className={`${BODY} text-muted-foreground`}>原因：{item.reason}</p>
-                )}
+                {item.reason && <p className={`${BODY} text-muted-foreground`}>原因：{item.reason}</p>}
               </li>
             ))}
           </ol>

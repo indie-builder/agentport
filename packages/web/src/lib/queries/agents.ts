@@ -59,12 +59,10 @@ export const useAgentsBrowse = (filters: Omit<AgentListParams, 'cursor' | 'limit
     queryFn: (c, s) => a.list({ query: { ...filters, ...(c ? { cursor: c } : {}) } }, F.sig(s)),
     select: ({ pages }) => pages.flatMap(({ items }) => items.filter((x) => !x.isDefault)),
   });
-export const useExperts = () =>
-  useQuery({ ...agentsQuery, select: (p) => p.items.filter((x) => !x.isDefault) });
+export const useExperts = () => useQuery({ ...agentsQuery, select: (p) => p.items.filter((x) => !x.isDefault) });
 export const useAgentTags = F.sQ(agentKeys.tags, () => a.tags({}));
 export const useSetAgentFavorite = F.mut(
-  (v: { id: string; favorite: boolean }) =>
-    a.favorite({ params: { id: v.id }, body: { favorite: v.favorite } }),
+  (v: { id: string; favorite: boolean }) => a.favorite({ params: { id: v.id }, body: { favorite: v.favorite } }),
   (c, _, v) => {
     const up = (x: AgentSummary) => (x.id === v.id ? { ...x, isFavorite: v.favorite } : x);
     c.setQueryData<AgentRef>(agentKeys.all, (o) => o && { ...o, items: o.items.map(up) });
@@ -76,14 +74,7 @@ export const useSetAgentFavorite = F.mut(
 );
 
 const invLife = (c: QueryClient, _: unknown, id: string) =>
-  F.inv(
-    c,
-    agentKeys.all,
-    agentKeys.tags,
-    F.OVERVIEW_QUERY_KEY,
-    agentKeys.detail(id),
-    agentKeys.access(id),
-  );
+  F.inv(c, agentKeys.all, agentKeys.tags, F.OVERVIEW_QUERY_KEY, agentKeys.detail(id), agentKeys.access(id));
 const applyWrite = (c: QueryClient, r: AgentWriteResult) => {
   if (r.kind === 'detail') c.setQueryData(agentKeys.detail(r.agent.id), r.agent);
   F.inv(c, agentKeys.all, agentKeys.detail(r.agent.id), agentKeys.versions(r.agent.id));
@@ -113,9 +104,7 @@ export const useSetAgentMember = () =>
       old && {
         ...old,
         members: old.members.map((x) =>
-          x.businessId === v.businessId
-            ? { ...x, canUse: v.canUse, canMaintain: v.canMaintain }
-            : x,
+          x.businessId === v.businessId ? { ...x, canUse: v.canUse, canMaintain: v.canMaintain } : x,
         ),
       },
     { invErr: true, onSuccess: (c, _, v) => F.inv(c, agentKeys.members(v.agentId), agentKeys.all) },
@@ -143,44 +132,25 @@ export const useAgentVersion = (id: string, version: number, enabled: boolean) =
   F.useQ(agentKeys.version(id, version), () => a.version({ params: { id, version } }), { enabled });
 export const useRollbackAgent = F.pFieldM('id', 'version', a.rollback, (c, r, { id }) => {
   if (r.kind === 'detail') c.setQueryData(agentKeys.detail(id), r.agent);
-  F.inv(
-    c,
-    agentKeys.all,
-    agentKeys.versions(id),
-    agentKeys.filesAll,
-    agentKeys.detail(id),
-    agentKeys.budget(id),
-  );
+  F.inv(c, agentKeys.all, agentKeys.versions(id), agentKeys.filesAll, agentKeys.detail(id), agentKeys.budget(id));
 });
 export const usePublishAgent = F.mut(
-  (v: { id: string; note?: string }) =>
-    a.publish({ params: { id: v.id }, body: v.note ? { note: v.note } : {} }),
+  (v: { id: string; note?: string }) => a.publish({ params: { id: v.id }, body: v.note ? { note: v.note } : {} }),
   applyWrite,
 );
 export const useOfflineAgent = F.idM(a.offline, applyWrite);
 export const useTrialAgent = F.pFieldM('id', 'prompt', a.trial, [F.RUNS_QUERY_KEY]);
-export const useCreateAgent = F.bodyM(a.create, [
-  agentKeys.all,
-  agentKeys.tags,
-  F.OVERVIEW_QUERY_KEY,
-]);
+export const useCreateAgent = F.bodyM(a.create, [agentKeys.all, agentKeys.tags, F.OVERVIEW_QUERY_KEY]);
 export const useDuplicateAgent = F.mut(
   (v: { id: string; slug: string; name: string }) =>
     a.duplicate({ params: { id: v.id }, body: { slug: v.slug, name: v.name } }),
   (c, agent) => {
     F.inv(c, agentKeys.all, F.OVERVIEW_QUERY_KEY);
-    c.setQueryData<AgentRef>(
-      agentKeys.all,
-      (p) => p && { ...p, items: [...p.items, { ...agent, isFavorite: false }] },
-    );
+    c.setQueryData<AgentRef>(agentKeys.all, (p) => p && { ...p, items: [...p.items, { ...agent, isFavorite: false }] });
   },
 );
 export const useUpdateAgent = () =>
-  F.useOptMut<
-    AgentWriteResult,
-    { id: string; input: S.AgentPatch; expectedUpdatedAt?: string },
-    AgentRef
-  >(
+  F.useOptMut<AgentWriteResult, { id: string; input: S.AgentPatch; expectedUpdatedAt?: string }, AgentRef>(
     ({ id, input, expectedUpdatedAt }) =>
       a.update({
         params: { id },
@@ -198,23 +168,13 @@ export const useUpdateAgent = () =>
       },
     {
       onSettled: (c, v) =>
-        F.inv(
-          c,
-          agentKeys.all,
-          agentKeys.tags,
-          agentKeys.filesAll,
-          agentKeys.detail(v.id),
-          agentKeys.budget(v.id),
-        ),
+        F.inv(c, agentKeys.all, agentKeys.tags, agentKeys.filesAll, agentKeys.detail(v.id), agentKeys.budget(v.id)),
     },
   );
 export const useDeleteAgent = F.idM(
   a.delete,
   (c, _, id) => {
-    c.setQueryData<AgentRef>(
-      agentKeys.all,
-      (o) => o && { ...o, items: o.items.filter((x) => x.id !== id) },
-    );
+    c.setQueryData<AgentRef>(agentKeys.all, (o) => o && { ...o, items: o.items.filter((x) => x.id !== id) });
     c.removeQueries({ queryKey: agentKeys.detail(id), exact: true });
     c.removeQueries({ queryKey: agentKeys.access(id), exact: true });
     F.inv(c, F.OVERVIEW_QUERY_KEY);
@@ -253,14 +213,8 @@ export const useDeleteAgentWorkflow = F.mut(
   invWf,
 );
 export const useWriteAgentHooksSettings = F.mut(
-  ({
-    agentId,
-    ...body
-  }: {
-    agentId: string;
-    enabled: boolean;
-    config: Record<string, unknown> | null;
-  }) => a.writeHooksSettings({ params: { id: agentId }, body }),
+  ({ agentId, ...body }: { agentId: string; enabled: boolean; config: Record<string, unknown> | null }) =>
+    a.writeHooksSettings({ params: { id: agentId }, body }),
   invHk,
 );
 export const useWriteAgentHookFile = F.mut(
@@ -269,8 +223,7 @@ export const useWriteAgentHookFile = F.mut(
   invHk,
 );
 export const useDeleteAgentHookFile = F.mut(
-  (v: { agentId: string; path: string }) =>
-    a.deleteHookFile({ params: { id: v.agentId }, query: { path: v.path } }),
+  (v: { agentId: string; path: string }) => a.deleteHookFile({ params: { id: v.agentId }, query: { path: v.path } }),
   invHk,
 );
 
@@ -314,14 +267,8 @@ export const memoryVersionsQuery = (t: S.MemoryReviewTarget, enabled = true) =>
       t.kind === 'personal'
         ? m.personalVersions({ query: {} }, F.sig(signal))
         : t.kind === 'agent_memory'
-          ? m.agentFileVersions(
-              { params: { id: t.agentId, name: t.name }, query: {} },
-              F.sig(signal),
-            )
-          : m.agentRuleVersions(
-              { params: { id: t.agentId, slug: t.slug }, query: {} },
-              F.sig(signal),
-            ),
+          ? m.agentFileVersions({ params: { id: t.agentId, name: t.name }, query: {} }, F.sig(signal))
+          : m.agentRuleVersions({ params: { id: t.agentId, slug: t.slug }, query: {} }, F.sig(signal)),
     enabled,
     staleTime: 0,
   });
@@ -337,8 +284,7 @@ export const useMemoryReviews = (agentId: string | null) =>
     queryKey: MK.reviews(agentId),
     queryFn: (c, s) => mr.list({ query: F.pg(50, c, agentId ? { agentId } : {}) }, F.sig(s)),
     staleTime: 0,
-    refetchInterval: (q) =>
-      q.state.data?.pages.some((p) => p.items.some(reviewActive)) ? 3_000 : false,
+    refetchInterval: (q) => (q.state.data?.pages.some((p) => p.items.some(reviewActive)) ? 3_000 : false),
   });
 export const useMemoryReview = F.nPQ('runId', (id) => MK.review(id ?? ''), mr.detail, {
   staleTime: 0,
@@ -369,12 +315,6 @@ export const useDeleteAgentMemoryFile = F.sIdPM('name', a.deleteMemory, (id) => 
 });
 export const useWriteAgentRule = F.sIdBodyM('slug', a.writeRule, (id) => [agentKeys.rules(id)]);
 export const useDeleteAgentRule = F.sIdPM('slug', a.deleteRule, (id) => [agentKeys.rules(id)]);
-export const useWriteAgentOutputStyle = F.sIdBodyM('slug', a.writeOutputStyle, (id) => [
-  agentKeys.outputStyles(id),
-]);
-export const useUnselectAgentOutputStyle = F.sIdPM('slug', a.unselectOutputStyle, (id) => [
-  agentKeys.outputStyles(id),
-]);
-export const useDeleteAgentOutputStyle = F.sIdPM('slug', a.deleteOutputStyle, (id) => [
-  agentKeys.outputStyles(id),
-]);
+export const useWriteAgentOutputStyle = F.sIdBodyM('slug', a.writeOutputStyle, (id) => [agentKeys.outputStyles(id)]);
+export const useUnselectAgentOutputStyle = F.sIdPM('slug', a.unselectOutputStyle, (id) => [agentKeys.outputStyles(id)]);
+export const useDeleteAgentOutputStyle = F.sIdPM('slug', a.deleteOutputStyle, (id) => [agentKeys.outputStyles(id)]);

@@ -1,9 +1,4 @@
-import {
-  accountNameSchema,
-  isValidBusinessId,
-  passwordSchema,
-  usernameSchema,
-} from '@agentport/shared';
+import { accountNameSchema, isValidBusinessId, passwordSchema, usernameSchema } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { createMenuController, type MenuController } from '@ui-sdk/react/menu';
@@ -31,12 +26,7 @@ import { FilterSelect } from '../components/filter-select.js';
 import { FormField } from '../components/form-dialog.js';
 import { InspectorSheet } from '../components/inspector-sheet.js';
 import { RecordRows } from '../components/record-rows.js';
-import {
-  type EmptyFilterChip,
-  EmptyState,
-  ErrorState,
-  LoadingState,
-} from '../components/states.js';
+import { type EmptyFilterChip, EmptyState, ErrorState, LoadingState } from '../components/states.js';
 import { StatusBadge } from '../components/status-badge.js';
 import { Avatar, AvatarFallback } from '../components/ui/avatar.js';
 import { Badge } from '../components/ui/badge.js';
@@ -128,13 +118,7 @@ function PwdField<T extends FieldValues>(p: {
   disabled: boolean;
 }) {
   return (
-    <FormField
-      control={p.control}
-      name={p.name}
-      label={p.label}
-      required={p.required}
-      disabled={p.disabled}
-    >
+    <FormField control={p.control} name={p.name} label={p.label} required={p.required} disabled={p.disabled}>
       {(field, { id, invalid }) => (
         <Pwd.PasswordInput
           name={field.name}
@@ -143,12 +127,7 @@ function PwdField<T extends FieldValues>(p: {
           onValueChange={field.onChange}
           disabled={p.disabled}
         >
-          <Pwd.PasswordInputControl
-            id={id}
-            ref={field.ref}
-            onBlur={field.onBlur}
-            aria-invalid={invalid}
-          />
+          <Pwd.PasswordInputControl id={id} ref={field.ref} onBlur={field.onBlur} aria-invalid={invalid} />
           <Pwd.PasswordInputToggle />
         </Pwd.PasswordInput>
       )}
@@ -226,8 +205,7 @@ export function AccountsPage() {
 
   const roleOpts = useMemo(() => {
     const list = [...roleMap.entries()].map(([value, label]) => ({ value, label }));
-    if (roleFilter !== 'all' && !roleMap.has(roleFilter))
-      list.push({ value: roleFilter, label: roleFilter });
+    if (roleFilter !== 'all' && !roleMap.has(roleFilter)) list.push({ value: roleFilter, label: roleFilter });
     return [{ value: 'all', label: '全部角色' }, ...list];
   }, [roleMap, roleFilter]);
 
@@ -288,10 +266,7 @@ export function AccountsPage() {
             </Avatar>
             <div className="flex min-w-0 flex-col">
               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                <span
-                  className="min-w-0 [overflow-wrap:anywhere] font-medium text-fg"
-                  title={r.name}
-                >
+                <span className="min-w-0 [overflow-wrap:anywhere] font-medium text-fg" title={r.name}>
                   {r.name}
                 </span>
                 {selfId === r.businessId && (
@@ -300,9 +275,7 @@ export function AccountsPage() {
                   </StatusBadge>
                 )}
               </div>
-              <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
-                @{r.username}
-              </span>
+              <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">@{r.username}</span>
             </div>
           </div>
         ),
@@ -332,9 +305,7 @@ export function AccountsPage() {
         width: '72px',
         sortValue: (r) => r.status,
         cell: (r) => (
-          <StatusBadge tone={r.status === 'active' ? 'success' : 'default'}>
-            {STATUS_LABEL[r.status]}
-          </StatusBadge>
+          <StatusBadge tone={r.status === 'active' ? 'success' : 'default'}>{STATUS_LABEL[r.status]}</StatusBadge>
         ),
       },
       {
@@ -343,10 +314,7 @@ export function AccountsPage() {
         width: '100px',
         sortValue: (r) => Date.parse(r.createdAt),
         cell: (r) => (
-          <span
-            className="font-mono tabular-nums text-muted-foreground"
-            title={formatDateTime(r.createdAt)}
-          >
+          <span className="font-mono tabular-nums text-muted-foreground" title={formatDateTime(r.createdAt)}>
             {formatDate(r.createdAt)}
           </span>
         ),
@@ -405,13 +373,10 @@ export function AccountsPage() {
             </span>
           </span>
         ),
-        badge: (a) =>
-          selfId === a.businessId ? <StatusBadge tone="brand">当前账户</StatusBadge> : null,
+        badge: (a) => (selfId === a.businessId ? <StatusBadge tone="brand">当前账户</StatusBadge> : null),
         subtitle: (a) => `@${a.username}`,
         actions: (a) => (
-          <StatusBadge tone={a.status === 'active' ? 'success' : 'default'}>
-            {STATUS_LABEL[a.status]}
-          </StatusBadge>
+          <StatusBadge tone={a.status === 'active' ? 'success' : 'default'}>{STATUS_LABEL[a.status]}</StatusBadge>
         ),
         rows: (a) => [
           { label: '角色', value: <RoleBadges roles={a.roles} limit={3} /> },
@@ -423,10 +388,7 @@ export function AccountsPage() {
         ],
         footer: (a) => (
           <div className="flex w-full items-center justify-between gap-2">
-            <span
-              className="min-w-0 truncate font-mono text-xs text-muted-foreground"
-              title={a.businessId}
-            >
+            <span className="min-w-0 truncate font-mono text-xs text-muted-foreground" title={a.businessId}>
               {a.businessId}
             </span>
             <RowActions
@@ -448,9 +410,7 @@ export function AccountsPage() {
         <>
           <FilterSelect
             value={statusFilter}
-            onValueChange={(v) =>
-              patch({ status: v === 'all' ? undefined : (v as Account['status']), page: 1 })
-            }
+            onValueChange={(v) => patch({ status: v === 'all' ? undefined : (v as Account['status']), page: 1 })}
             options={STATUS_OPTS}
             label="按状态筛选"
             className="w-28"
@@ -466,9 +426,7 @@ export function AccountsPage() {
       }
       filterChips={chips}
       onClearFilters={clear}
-      status={
-        accounts.isPending || searchPending ? 'pending' : accounts.isError ? 'error' : 'success'
-      }
+      status={accounts.isPending || searchPending ? 'pending' : accounts.isError ? 'error' : 'success'}
       error={accounts.error}
       onRetry={() => void accounts.refetch()}
       count={total}
@@ -584,23 +542,17 @@ export function AccountsPage() {
                   <>
                     <DM.DropdownMenuGroup>
                       {canManage && (
-                        <DM.DropdownMenuItem
-                          onSelect={() => openInspector(a, 'profile', menuRef.current)}
-                        >
+                        <DM.DropdownMenuItem onSelect={() => openInspector(a, 'profile', menuRef.current)}>
                           <Pencil aria-hidden="true" /> 编辑资料
                         </DM.DropdownMenuItem>
                       )}
                       {canManageRoles && (
-                        <DM.DropdownMenuItem
-                          onSelect={() => openInspector(a, 'roles', menuRef.current)}
-                        >
+                        <DM.DropdownMenuItem onSelect={() => openInspector(a, 'roles', menuRef.current)}>
                           <ShieldCheck aria-hidden="true" /> 分配角色
                         </DM.DropdownMenuItem>
                       )}
                       {canManage && (
-                        <DM.DropdownMenuItem
-                          onSelect={() => openInspector(a, 'security', menuRef.current)}
-                        >
+                        <DM.DropdownMenuItem onSelect={() => openInspector(a, 'security', menuRef.current)}>
                           <KeyRound aria-hidden="true" /> 重置密码
                         </DM.DropdownMenuItem>
                       )}
@@ -618,10 +570,7 @@ export function AccountsPage() {
                     {canManage && (
                       <>
                         <DM.DropdownMenuSeparator />
-                        <DM.DropdownMenuItem
-                          variant="destructive"
-                          onSelect={() => requestDelete(a, menuRef.current)}
-                        >
+                        <DM.DropdownMenuItem variant="destructive" onSelect={() => requestDelete(a, menuRef.current)}>
                           <Trash2 aria-hidden="true" /> 删除认证
                         </DM.DropdownMenuItem>
                       </>
@@ -640,9 +589,7 @@ export function AccountsPage() {
 function RoleBadges(p: { roles: Account['roles']; limit: number; inTable?: boolean }) {
   if (p.roles.length === 0) {
     return (
-      <span className={cn('text-muted-foreground', !p.inTable && 'text-xs')}>
-        {p.inTable ? '—' : '未分配角色'}
-      </span>
+      <span className={cn('text-muted-foreground', !p.inTable && 'text-xs')}>{p.inTable ? '—' : '未分配角色'}</span>
     );
   }
   const rest = p.roles.length - p.limit;
@@ -652,16 +599,8 @@ function RoleBadges(p: { roles: Account['roles']; limit: number; inTable?: boole
       title={p.roles.map((r) => r.name).join('、')}
     >
       {p.roles.slice(0, p.limit).map((r) => (
-        <Badge
-          key={r.id}
-          variant="secondary"
-          className={p.inTable ? 'h-auto max-w-full' : 'max-w-[120px]'}
-        >
-          <span
-            className={
-              p.inTable ? 'min-w-0 whitespace-normal [overflow-wrap:anywhere]' : 'truncate'
-            }
-          >
+        <Badge key={r.id} variant="secondary" className={p.inTable ? 'h-auto max-w-full' : 'max-w-[120px]'}>
+          <span className={p.inTable ? 'min-w-0 whitespace-normal [overflow-wrap:anywhere]' : 'truncate'}>
             {r.name}
           </span>
         </Badge>
@@ -727,8 +666,7 @@ function RoleChecks(p: {
   onToggle: (id: string) => void;
   disabled?: boolean;
 }) {
-  if (p.dir.error)
-    return <ErrorState error={p.dir.error} title="角色目录没有加载出来" onRetry={p.dir.refetch} />;
+  if (p.dir.error) return <ErrorState error={p.dir.error} title="角色目录没有加载出来" onRetry={p.dir.refetch} />;
   if (p.dir.loading && !p.dir.roles) return <LoadingState rows={2} />;
   if (!p.dir.roles) return null;
   if (p.dir.roles.length === 0) {
@@ -786,9 +724,7 @@ function AccountInspectorSheet(p: {
   onClosed: () => void;
 }) {
   const { account } = p;
-  const [tab, setTab] = useState<InspectorTab>(
-    p.initialTab === 'security' && !p.canManage ? 'profile' : p.initialTab,
-  );
+  const [tab, setTab] = useState<InspectorTab>(p.initialTab === 'security' && !p.canManage ? 'profile' : p.initialTab);
   const [pendingTab, setPendingTab] = useState<InspectorTab | null>(null);
   const dialog = useDialogClose(p.onClosed);
   const update = q.useUpdateAccount();
@@ -818,8 +754,7 @@ function AccountInspectorSheet(p: {
     const prev = prevRef.current;
     if (prev === account) return;
     prevRef.current = account;
-    if (!profileForm.formState.isDirty)
-      profileForm.reset({ username: account.username, name: account.name });
+    if (!profileForm.formState.isDirty) profileForm.reset({ username: account.username, name: account.name });
     const prevKey = sortedKey(prev.roles.map((r) => r.id));
     if (prevKey !== sortedKey(account.roles.map((r) => r.id))) {
       setRoleIds((cur) => (sortedKey(cur) === prevKey ? account.roles.map((r) => r.id) : cur));
@@ -841,11 +776,7 @@ function AccountInspectorSheet(p: {
 
   const rolesUnavailable = p.roleDir.roles === undefined;
   const footerFormId =
-    tab === 'profile' && p.canManage
-      ? 'acct-prof'
-      : tab === 'roles' && p.canManageRoles
-        ? 'acct-roles'
-        : null;
+    tab === 'profile' && p.canManage ? 'acct-prof' : tab === 'roles' && p.canManageRoles ? 'acct-roles' : null;
 
   return (
     <>
@@ -920,11 +851,7 @@ function AccountInspectorSheet(p: {
                   value: (
                     <span className="inline-flex max-w-full items-center justify-end gap-1.5">
                       <span className="min-w-0 [overflow-wrap:anywhere]">{account.businessId}</span>
-                      <CopyButton
-                        value={account.businessId}
-                        label="复制业务 ID"
-                        className="-my-1 -mr-1.5 shrink-0"
-                      />
+                      <CopyButton value={account.businessId} label="复制业务 ID" className="-my-1 -mr-1.5 shrink-0" />
                     </span>
                   ),
                 },
@@ -967,18 +894,8 @@ function AccountInspectorSheet(p: {
                     <F.FieldLabel htmlFor="acct-bid">业务 ID</F.FieldLabel>
                     <Input id="acct-bid" readOnly value={account.businessId} />
                   </F.Field>
-                  <FormField
-                    control={profileForm.control}
-                    name="username"
-                    label="用户名"
-                    disabled={pending}
-                  />
-                  <FormField
-                    control={profileForm.control}
-                    name="name"
-                    label="姓名"
-                    disabled={pending}
-                  />
+                  <FormField control={profileForm.control} name="username" label="用户名" disabled={pending} />
+                  <FormField control={profileForm.control} name="name" label="姓名" disabled={pending} />
                   <F.FieldError>{errs.profile}</F.FieldError>
                 </F.FieldGroup>
               </form>
@@ -1017,9 +934,7 @@ function AccountInspectorSheet(p: {
                       dir={p.roleDir}
                       selected={roleIds}
                       disabled={pending}
-                      onToggle={(id) =>
-                        setRoleIds((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]))
-                      }
+                      onToggle={(id) => setRoleIds((c) => (c.includes(id) ? c.filter((x) => x !== id) : [...c, id]))}
                     />
                   </F.FieldSet>
                   <F.FieldError>{errs.roles}</F.FieldError>
@@ -1034,12 +949,7 @@ function AccountInspectorSheet(p: {
                 ))}
               </div>
             ) : (
-              <EmptyState
-                variant="idle"
-                scale="inline"
-                icon={<Shield aria-hidden="true" />}
-                title="暂未分配角色"
-              />
+              <EmptyState variant="idle" scale="inline" icon={<Shield aria-hidden="true" />} title="暂未分配角色" />
             )}
           </Tabs.TabsContent>
 
@@ -1048,9 +958,7 @@ function AccountInspectorSheet(p: {
               <section className="flex flex-col gap-4">
                 <div>
                   <h3 className="text-sm font-medium text-fg">重置密码</h3>
-                  <p className="text-xs text-muted-foreground">
-                    重置会立即撤销该账户的全部旧会话。
-                  </p>
+                  <p className="text-xs text-muted-foreground">重置会立即撤销该账户的全部旧会话。</p>
                 </div>
                 <form
                   aria-label="重置密码"
@@ -1072,26 +980,11 @@ function AccountInspectorSheet(p: {
                   }}
                 >
                   <F.FieldGroup className="gap-4">
-                    <PwdField
-                      control={pwdForm.control}
-                      name="password"
-                      label="新密码"
-                      disabled={pending}
-                    />
-                    <PwdField
-                      control={pwdForm.control}
-                      name="confirm"
-                      label="确认新密码"
-                      disabled={pending}
-                    />
+                    <PwdField control={pwdForm.control} name="password" label="新密码" disabled={pending} />
+                    <PwdField control={pwdForm.control} name="confirm" label="确认新密码" disabled={pending} />
                     <F.FieldError>{errs.security}</F.FieldError>
                     <div className="flex justify-end gap-2">
-                      <Button
-                        type="button"
-                        variant="outline"
-                        disabled={pending}
-                        onClick={guard.close}
-                      >
+                      <Button type="button" variant="outline" disabled={pending} onClick={guard.close}>
                         取消
                       </Button>
                       <Button
@@ -1163,8 +1056,7 @@ function AccountInspectorSheet(p: {
           if (pending || !pendingTab) return;
           setSavedTab(null);
           setErrs((e) => ({ ...e, [tab]: undefined }));
-          if (tab === 'profile')
-            profileForm.reset({ username: account.username, name: account.name });
+          if (tab === 'profile') profileForm.reset({ username: account.username, name: account.name });
           else if (tab === 'roles') setRoleIds(initialRoles);
           else pwdForm.reset({ password: '', confirm: '' });
           setTab(pendingTab);
@@ -1244,36 +1136,12 @@ function CreateAccountDialog(p: {
           }}
         >
           <F.FieldGroup className="gap-4">
-            <FormField
-              control={form.control}
-              name="businessId"
-              label="业务 ID"
-              required
-              disabled={pending}
-            />
+            <FormField control={form.control} name="businessId" label="业务 ID" required disabled={pending} />
             <div className="grid gap-4 sm:grid-cols-2">
-              <FormField
-                control={form.control}
-                name="username"
-                label="用户名"
-                required
-                disabled={pending}
-              />
-              <FormField
-                control={form.control}
-                name="name"
-                label="姓名"
-                required
-                disabled={pending}
-              />
+              <FormField control={form.control} name="username" label="用户名" required disabled={pending} />
+              <FormField control={form.control} name="name" label="姓名" required disabled={pending} />
             </div>
-            <PwdField
-              control={form.control}
-              name="password"
-              label="初始密码"
-              required
-              disabled={pending}
-            />
+            <PwdField control={form.control} name="password" label="初始密码" required disabled={pending} />
             {p.canAssignRoles && (
               <F.FieldSet className="gap-2" disabled={pending}>
                 <F.FieldLegend variant="label" className="mb-2">
@@ -1296,16 +1164,9 @@ function CreateAccountDialog(p: {
             {restoreMsg && (
               <div className="flex flex-col gap-3 rounded-card border p-3 text-sm">
                 <p className="whitespace-pre-wrap text-fg">{restoreMsg}</p>
-                <p className="text-xs text-muted-foreground">
-                  恢复只使用当前填写的业务 ID，不需要其他技术 ID。
-                </p>
+                <p className="text-xs text-muted-foreground">恢复只使用当前填写的业务 ID，不需要其他技术 ID。</p>
                 <div className="flex justify-end gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={pending}
-                    onClick={() => setRestoreMsg(null)}
-                  >
+                  <Button type="button" variant="outline" disabled={pending} onClick={() => setRestoreMsg(null)}>
                     取消恢复
                   </Button>
                   <Button

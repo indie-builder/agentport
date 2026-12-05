@@ -17,9 +17,7 @@ import { closeScheduleQueue, configureScheduleLogger } from './queue/schedule.js
 import { registerRoutes } from './routes/index.js';
 import type { AppRuntime } from './types.js';
 
-const { version }: { version: string } = await Bun.file(
-  new URL('../../../package.json', import.meta.url),
-).json();
+const { version }: { version: string } = await Bun.file(new URL('../../../package.json', import.meta.url)).json();
 
 export async function buildApp(
   config: Config,
@@ -68,9 +66,7 @@ export async function buildApp(
   app.use('*', async (c, next) => {
     const id = c.get('requestId');
     const fallback = c.env?.remoteAddress ?? 'unknown';
-    const remoteAddress = trustProxy
-      ? (c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? fallback)
-      : fallback;
+    const remoteAddress = trustProxy ? (c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? fallback) : fallback;
     const req: RequestContext = {
       ...context,
       log: requestScopedLogger(log, id),
@@ -87,8 +83,7 @@ export async function buildApp(
     req.responseHeaders.forEach((v, k) => {
       if (k !== 'set-cookie') c.header(k, v);
     });
-    for (const cookie of req.responseHeaders.getSetCookie())
-      c.header('set-cookie', cookie, { append: true });
+    for (const cookie of req.responseHeaders.getSetCookie()) c.header('set-cookie', cookie, { append: true });
     if (c.req.path.startsWith('/api/') && c.get('requestFailed') !== true) {
       const responseTime = Math.round(performance.now() - req.startedAt);
       const details = {
@@ -142,9 +137,7 @@ export async function buildApp(
   registerRoutes(app, context, { timeout: (r, s) => options.timeout?.(r, s) }, bootstrap, {
     sessionCleanupTimeoutMs,
   });
-  await ensureDefaultAssistant(db).catch((err) =>
-    log.warn({ err }, 'default assistant seed failed'),
-  );
+  await ensureDefaultAssistant(db).catch((err) => log.warn({ err }, 'default assistant seed failed'));
   await bootstrap().catch((err) => log.warn({ err }, 'admin bootstrap failed'));
   return runtime;
 }

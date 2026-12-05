@@ -1,13 +1,7 @@
 import type { OutputRef, TerminalRunStatus } from '@agentport/shared';
 import { create } from 'zustand';
 import type { ChatItem } from './chat-state.js';
-import {
-  readJsonStorage,
-  readStorage,
-  removeStorage,
-  writeJsonStorage,
-  writeStorage,
-} from './storage.js';
+import { readJsonStorage, readStorage, removeStorage, writeJsonStorage, writeStorage } from './storage.js';
 
 export type RunOutcome = TerminalRunStatus;
 export type ChatPhase =
@@ -24,8 +18,7 @@ export type ChatPhase =
     };
 export type ActiveChatPhase = Exclude<ChatPhase, { kind: 'idle' } | { kind: 'submitting' }>;
 export type LiveChatPhase = Exclude<ChatPhase, { kind: 'idle' }>;
-export const isActivePhase = (p: ChatPhase): p is ActiveChatPhase =>
-  p.kind !== 'idle' && p.kind !== 'submitting';
+export const isActivePhase = (p: ChatPhase): p is ActiveChatPhase => p.kind !== 'idle' && p.kind !== 'submitting';
 
 export type ChatPhaseEvent =
   | { type: 'submit'; startedAt: number }
@@ -54,17 +47,11 @@ export function advancePhase(p: ChatPhase, e: ChatPhaseEvent): ChatPhase {
         startedAt: e.startedAt,
       };
     case 'open':
-      return p.kind === 'connecting'
-        ? { kind: 'streaming', runId: p.runId, startedAt: p.startedAt }
-        : p;
+      return p.kind === 'connecting' ? { kind: 'streaming', runId: p.runId, startedAt: p.startedAt } : p;
     case 'error':
-      return isActivePhase(p)
-        ? { kind: 'detached', runId: p.runId, reason: 'protocol', startedAt: p.startedAt }
-        : p;
+      return isActivePhase(p) ? { kind: 'detached', runId: p.runId, reason: 'protocol', startedAt: p.startedAt } : p;
     case 'retry':
-      return isActivePhase(p)
-        ? { kind: 'connecting', runId: e.runId, attempt: e.attempt, startedAt: e.startedAt }
-        : p;
+      return isActivePhase(p) ? { kind: 'connecting', runId: e.runId, attempt: e.attempt, startedAt: e.startedAt } : p;
     case 'recoveryStart':
       return isActivePhase(p) ? { kind: 'recovering', runId: p.runId, startedAt: p.startedAt } : p;
     case 'detached':
@@ -92,9 +79,7 @@ let memoryOwner: string | null = null;
 function readDrafts(): Record<string, string> {
   const raw = readJsonStorage<unknown>(DRAFTS_KEY, {}, 'session');
   if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
-  return Object.fromEntries(
-    Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === 'string'),
-  );
+  return Object.fromEntries(Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === 'string'));
 }
 const readDraft = (cid: string | null) => readDrafts()[cid ?? ''] ?? '';
 function writeDraft(cid: string | null, input: string): void {
@@ -156,13 +141,10 @@ export const useChatStore = create<ChatWorkspaceState>()((set) => ({
       }
       return {
         conversationId,
-        ...(s.conversationId !== null && s.conversationId !== conversationId
-          ? { pendingAttachments: [] }
-          : {}),
+        ...(s.conversationId !== null && s.conversationId !== conversationId ? { pendingAttachments: [] } : {}),
       };
     }),
-  setItems: (items) =>
-    set((s) => ({ items: typeof items === 'function' ? items(s.items) : items })),
+  setItems: (items) => set((s) => ({ items: typeof items === 'function' ? items(s.items) : items })),
   setInput: (input, persist = true) =>
     set((s) => {
       if (persist) writeDraft(s.conversationId, input);

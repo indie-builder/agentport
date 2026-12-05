@@ -40,8 +40,7 @@ export const RUNS_QUERY_KEY = ['runs'] as const;
 
 export const k = (p: string) => (id: string) => [p, id] as const;
 export const kn = (p: string) => (id: string | null) => [p, id] as const;
-export const sig = (signal?: AbortSignal): { signal?: AbortSignal } =>
-  signal === undefined ? {} : { signal };
+export const sig = (signal?: AbortSignal): { signal?: AbortSignal } => (signal === undefined ? {} : { signal });
 export const pg = <T extends Record<string, unknown> = Record<string, never>>(
   limit: number,
   cursor: string | undefined,
@@ -50,10 +49,7 @@ export const pg = <T extends Record<string, unknown> = Record<string, never>>(
 export const inv = (c: QueryClient, ...keys: readonly QKey[]): void => {
   for (const queryKey of keys) void c.invalidateQueries({ queryKey });
 };
-export const mapPages = <T>(
-  data: CursorPages<T> | undefined,
-  fn: (items: T[]) => T[],
-): CursorPages<T> | undefined =>
+export const mapPages = <T>(data: CursorPages<T> | undefined, fn: (items: T[]) => T[]): CursorPages<T> | undefined =>
   data && { ...data, pages: data.pages.map((p) => ({ ...p, items: fn(p.items) })) };
 
 export const useQ = <T, S = T>(
@@ -87,11 +83,7 @@ export const usePaged = <T>(
     }),
   });
 
-export function useMut<T, V = void>(
-  fn: (v: V) => Promise<T>,
-  onDone?: Done<T, V>,
-  extra?: Extra<V>,
-) {
+export function useMut<T, V = void>(fn: (v: V) => Promise<T>, onDone?: Done<T, V>, extra?: Extra<V>) {
   const c = useQueryClient();
   const st = extra?.settled;
   return useMutation({
@@ -101,8 +93,7 @@ export function useMut<T, V = void>(
     ...(onDone === undefined
       ? {}
       : {
-          onSuccess: (d: T, v: V) =>
-            typeof onDone === 'function' ? onDone(c, d, v) : inv(c, ...onDone),
+          onSuccess: (d: T, v: V) => (typeof onDone === 'function' ? onDone(c, d, v) : inv(c, ...onDone)),
         }),
     ...(st === undefined
       ? {}
@@ -124,6 +115,7 @@ export function useOptMut<T, V, C>(
   } = {},
 ) {
   const c = useQueryClient();
+  const { onSuccess, onSettled } = o;
   return useMutation({
     mutationFn: fn,
     onMutate: async (v: V) => {
@@ -137,17 +129,16 @@ export function useOptMut<T, V, C>(
       if (ctx?.prev !== undefined) c.setQueryData<C>(ctx.queryKey, ctx.prev);
       if (o.invErr && ctx) void c.invalidateQueries({ queryKey: ctx.queryKey });
     },
-    ...(o.onSuccess === undefined
+    ...(onSuccess === undefined
       ? {}
       : {
-          onSuccess: (d: T, v: V) =>
-            typeof o.onSuccess === 'function' ? o.onSuccess(c, d, v) : inv(c, ...o.onSuccess),
+          onSuccess: (d: T, v: V) => (typeof onSuccess === 'function' ? onSuccess(c, d, v) : inv(c, ...onSuccess)),
         }),
-    ...(o.onSettled === undefined
+    ...(onSettled === undefined
       ? {}
       : {
           onSettled: (_d: T | undefined, _e: Error | null, v: V) =>
-            typeof o.onSettled === 'function' ? o.onSettled(c, v) : inv(c, ...o.onSettled),
+            typeof onSettled === 'function' ? onSettled(c, v) : inv(c, ...onSettled),
         }),
   });
 }
@@ -171,10 +162,7 @@ export const sQ =
 export const flatQ =
   <T>(
     key: QKey,
-    fn: (
-      a: { query: { cursor?: string; limit?: number } },
-      o?: { signal?: AbortSignal },
-    ) => Promise<CursorPage<T>>,
+    fn: (a: { query: { cursor?: string; limit?: number } }, o?: { signal?: AbortSignal }) => Promise<CursorPage<T>>,
     limit?: number,
     o?: COpts<CursorPage<T>>,
   ) =>
@@ -210,11 +198,10 @@ export const nPQ =
     o?: QOpts<T>,
   ) =>
   (id: string | null, enabled = true) =>
-    useQ(
-      key(id),
-      ({ signal }) => fn({ params: { [k]: id ?? '' } as Record<K, string> }, sig(signal)),
-      { ...o, enabled: id !== null && enabled },
-    );
+    useQ(key(id), ({ signal }) => fn({ params: { [k]: id ?? '' } as Record<K, string> }, sig(signal)), {
+      ...o,
+      enabled: id !== null && enabled,
+    });
 
 export const mut =
   <T, V = void>(fn: (v: V) => Promise<T>, d?: Done<T, V>, ex?: Extra<V>) =>
@@ -229,11 +216,7 @@ export const bodyM =
   () =>
     useMut((body: B) => fn({ body }), d, ex);
 export const wrapM =
-  <FK extends string, V, T>(
-    fk: FK,
-    fn: (a: { body: Record<FK, V> }) => Promise<T>,
-    d?: Done<T, V>,
-  ) =>
+  <FK extends string, V, T>(fk: FK, fn: (a: { body: Record<FK, V> }) => Promise<T>, d?: Done<T, V>) =>
   () =>
     useMut((v: V) => fn({ body: { [fk]: v } as Record<FK, V> }), d);
 export const idInM =
@@ -276,10 +259,7 @@ export const pFieldM =
       d,
     );
 export const sBodyM =
-  <T, B>(
-    fn: (a: { params: { id: string }; body: B }) => Promise<T>,
-    keys?: (id: string) => Done<T, B>,
-  ) =>
+  <T, B>(fn: (a: { params: { id: string }; body: B }) => Promise<T>, keys?: (id: string) => Done<T, B>) =>
   (id: string) =>
     useMut((body: B) => fn({ params: { id }, body }), keys?.(id));
 export const sFieldM =
@@ -298,8 +278,7 @@ export const sPatchM =
   ) =>
   (id: string) =>
     useMut(
-      (v: Record<PK, string> & { patch: B }) =>
-        fn({ params: kv(pk, (v as Record<PK, string>)[pk]), body: v.patch }),
+      (v: Record<PK, string> & { patch: B }) => fn({ params: kv(pk, (v as Record<PK, string>)[pk]), body: v.patch }),
       keys(id),
     );
 export const sPFieldM =

@@ -2,14 +2,7 @@ import type { NotificationKind } from '@agentport/shared';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { Bell, CheckCheck } from 'lucide-react';
 import { CursorListFooter } from '../components/cursor-list-footer.js';
-import {
-  Page,
-  PageBody,
-  PageHeader,
-  PageNote,
-  PageToolbar,
-  PageTopbar,
-} from '../components/page.js';
+import { Page, PageBody, PageHeader, PageNote, PageToolbar, PageTopbar } from '../components/page.js';
 import { EmptyState, ErrorState, LoadingState } from '../components/states.js';
 import { StatusBadge } from '../components/status-badge.js';
 import { Button } from '../components/ui/button.js';
@@ -17,11 +10,7 @@ import { SegmentedToggle } from '../components/view-toggle.js';
 import { safeInternalPath } from '../lib/auth-redirect.js';
 import { cn } from '../lib/cn.js';
 import { formatDateTime, formatRelative } from '../lib/format.js';
-import {
-  useMarkAllNotificationsRead,
-  useMarkNotificationRead,
-  useNotifications,
-} from '../lib/queries.js';
+import { useMarkAllNotificationsRead, useMarkNotificationRead, useNotifications } from '../lib/queries.js';
 import { toastSuccess } from '../lib/toast.js';
 
 const KIND: Record<NotificationKind, readonly [string, 'default' | 'warn' | 'danger']> = {
@@ -69,9 +58,7 @@ export function NotificationsPage() {
                     variant="outline"
                     disabled={markAll.isPending}
                     aria-busy={markAll.isPending}
-                    onClick={() =>
-                      markAll.mutate(undefined, { onSuccess: () => toastSuccess('已全部标为已读') })
-                    }
+                    onClick={() => markAll.mutate(undefined, { onSuccess: () => toastSuccess('已全部标为已读') })}
                   >
                     <CheckCheck data-icon="inline-start" aria-hidden="true" />
                     {markAll.isPending ? '处理中…' : '全部已读'}
@@ -155,10 +142,7 @@ export function NotificationsPage() {
                     )}
                     <span
                       aria-hidden="true"
-                      className={cn(
-                        'mt-1.5 size-1.5 shrink-0 rounded-full',
-                        unread ? 'bg-fg' : 'bg-transparent',
-                      )}
+                      className={cn('mt-1.5 size-1.5 shrink-0 rounded-full', unread ? 'bg-fg' : 'bg-transparent')}
                     />
                     <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                       <div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -175,9 +159,7 @@ export function NotificationsPage() {
                           {formatRelative(item.createdAt)}
                         </time>
                       </div>
-                      {item.body && (
-                        <p className="line-clamp-2 text-sm text-muted-foreground">{item.body}</p>
-                      )}
+                      {item.body && <p className="line-clamp-2 text-sm text-muted-foreground">{item.body}</p>}
                     </div>
                     {unread && (
                       <Button
@@ -187,9 +169,7 @@ export function NotificationsPage() {
                         disabled={marking}
                         aria-busy={marking}
                         aria-label={`标为已读：${item.title}`}
-                        onClick={() =>
-                          markRead.mutate(item.id, { onSuccess: () => toastSuccess('已标为已读') })
-                        }
+                        onClick={() => markRead.mutate(item.id, { onSuccess: () => toastSuccess('已标为已读') })}
                       >
                         标为已读
                       </Button>
@@ -198,12 +178,7 @@ export function NotificationsPage() {
                 );
               })}
             </ul>
-            <CursorListFooter
-              className="pt-2"
-              query={q}
-              errorVariant="note"
-              errorTitle="更多通知没有加载出来"
-            />
+            <CursorListFooter className="pt-2" query={q} errorVariant="note" errorTitle="更多通知没有加载出来" />
           </>
         )}
       </PageBody>

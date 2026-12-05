@@ -89,28 +89,13 @@ function CostSection({ days, groupBy }: { days: 7 | 30 | 90; groupBy: S.CostGrou
       (g) => g.label || g.key,
     ],
     ['runs', '运行数', (g) => F.formatTokenCount(g.runs), '100', 'N', 'runs'],
-    [
-      'costUsd',
-      '成本',
-      (g) => <span className="text-fg">{F.formatCost(g.costUsd)}</span>,
-      '112',
-      'N',
-      'costUsd',
-    ],
+    ['costUsd', '成本', (g) => <span className="text-fg">{F.formatCost(g.costUsd)}</span>, '112', 'N', 'costUsd'],
     ['inputTokens', '输入 token', (g) => F.formatTokens(g.inputTokens), '112', 'N', 'inputTokens'],
-    [
-      'outputTokens',
-      '输出 token',
-      (g) => F.formatTokens(g.outputTokens),
-      '112',
-      'N',
-      'outputTokens',
-    ],
+    ['outputTokens', '输出 token', (g) => F.formatTokens(g.outputTokens), '112', 'N', 'outputTokens'],
   ]);
 
   if (summary.isPending) return <St.LoadingState rows={4} />;
-  if (summary.isError)
-    return <St.ErrorState error={summary.error} onRetry={() => void summary.refetch()} />;
+  if (summary.isError) return <St.ErrorState error={summary.error} onRetry={() => void summary.refetch()} />;
   return (
     <div className="flex min-w-0 flex-col gap-5">
       {summary.data && (
@@ -121,12 +106,7 @@ function CostSection({ days, groupBy }: { days: 7 | 30 | 90; groupBy: S.CostGrou
             hint={`${F.formatDate(summary.data.since)} 起`}
             icon={Coins}
           />
-          <MetricCard
-            label="运行次数"
-            value={F.formatTokenCount(t.runs)}
-            hint={`近 ${days} 天`}
-            icon={Activity}
-          />
+          <MetricCard label="运行次数" value={F.formatTokenCount(t.runs)} hint={`近 ${days} 天`} icon={Activity} />
           <MetricCard
             label="Token 总量"
             value={F.formatTokens(t.inTok + t.outTok)}
@@ -136,13 +116,7 @@ function CostSection({ days, groupBy }: { days: 7 | 30 | 90; groupBy: S.CostGrou
           <MetricCard
             label="统计对象数"
             value={F.formatTokenCount(groups.length)}
-            hint={
-              groupBy === 'user'
-                ? '按人统计'
-                : groupBy === 'department'
-                  ? '按部门统计'
-                  : '按模型统计'
-            }
+            hint={groupBy === 'user' ? '按人统计' : groupBy === 'department' ? '按部门统计' : '按模型统计'}
             icon={Layers}
           />
         </MetricGrid>
@@ -224,9 +198,7 @@ function HandoverSection({ canManage }: { canManage: boolean }) {
           <AccountCombobox
             id="handover-target"
             label="接收人"
-            placeholder={
-              !data ? '先选择离职账户' : total === 0 ? '没有可转交资产' : '搜索接收人姓名或业务 ID…'
-            }
+            placeholder={!data ? '先选择离职账户' : total === 0 ? '没有可转交资产' : '搜索接收人姓名或业务 ID…'}
             value={receiver}
             activeOnly
             excludeBusinessIds={data ? [data.businessId] : []}
@@ -245,10 +217,7 @@ function HandoverSection({ canManage }: { canManage: boolean }) {
               已转交 {result.total} 项
             </span>
           )}
-          <Button
-            disabled={!canManage || !data || total === 0 || !receiver}
-            onClick={() => setConfirming(true)}
-          >
+          <Button disabled={!canManage || !data || total === 0 || !receiver} onClick={() => setConfirming(true)}>
             <ArrowRightLeft data-icon="inline-start" aria-hidden="true" /> 批量转交
           </Button>
         </div>
@@ -275,19 +244,9 @@ function HandoverSection({ canManage }: { canManage: boolean }) {
                 <span className="text-sm font-medium text-fg">{data.name}</span>
                 <span className="font-mono text-xs text-muted-foreground">{data.businessId}</span>
                 <StatusBadge
-                  tone={
-                    data.status === 'active'
-                      ? 'success'
-                      : data.status === 'deleted'
-                        ? 'danger'
-                        : 'default'
-                  }
+                  tone={data.status === 'active' ? 'success' : data.status === 'deleted' ? 'danger' : 'default'}
                 >
-                  {data.status === 'active'
-                    ? '启用'
-                    : data.status === 'deleted'
-                      ? '已删除'
-                      : '停用'}
+                  {data.status === 'active' ? '启用' : data.status === 'deleted' ? '已删除' : '停用'}
                 </StatusBadge>
               </div>
               <span className="text-sm tabular-nums text-muted-foreground">
@@ -296,12 +255,8 @@ function HandoverSection({ canManage }: { canManage: boolean }) {
             </div>
             <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-line pt-2.5 text-xs">
               {HANDOVER_GROUPS.map((g) => (
-                <span
-                  key={g.key}
-                  className={data.counts[g.key] > 0 ? 'text-fg' : 'text-muted-foreground'}
-                >
-                  {g.label}{' '}
-                  <span className="font-mono font-medium tabular-nums">{data.counts[g.key]}</span>
+                <span key={g.key} className={data.counts[g.key] > 0 ? 'text-fg' : 'text-muted-foreground'}>
+                  {g.label} <span className="font-mono font-medium tabular-nums">{data.counts[g.key]}</span>
                 </span>
               ))}
             </div>
@@ -324,29 +279,19 @@ function HandoverSection({ canManage }: { canManage: boolean }) {
               <Acc.Accordion multiple aria-label="可转交资产明细">
                 {nonEmpty.map((g) => (
                   <Acc.AccordionItem key={g.key} value={g.key}>
-                    <Acc.AccordionTrigger
-                      gap="sm"
-                      padding="md"
-                      underline={false}
-                      className="items-center"
-                    >
+                    <Acc.AccordionTrigger gap="sm" padding="md" underline={false} className="items-center">
                       <span className="text-sm font-medium text-fg">{g.label}</span>
                       <StatusBadge tone="mono">{data.items[g.key].length}</StatusBadge>
                     </Acc.AccordionTrigger>
                     <Acc.AccordionContent>
                       <ul className="divide-y divide-line border-t border-line">
                         {data.items[g.key].map((item) => (
-                          <li
-                            key={item.id}
-                            className="flex min-w-0 items-baseline justify-between gap-3 py-2 text-sm"
-                          >
+                          <li key={item.id} className="flex min-w-0 items-baseline justify-between gap-3 py-2 text-sm">
                             <span className="min-w-0 truncate text-fg" title={item.name}>
                               {item.name}
                             </span>
                             {'agentName' in item && (
-                              <span className="shrink-0 text-xs text-muted-foreground">
-                                {item.agentName}
-                              </span>
+                              <span className="shrink-0 text-xs text-muted-foreground">{item.agentName}</span>
                             )}
                           </li>
                         ))}
@@ -449,11 +394,7 @@ function AlertsForm({ settings, canManage }: { settings: S.AlertSettings; canMan
     }
   });
   const numCell = (
-    name:
-      | 'runFailures.threshold'
-      | 'runFailures.windowMinutes'
-      | 'queueFailed.threshold'
-      | 'queueWaiting.threshold',
+    name: 'runFailures.threshold' | 'runFailures.windowMinutes' | 'queueFailed.threshold' | 'queueWaiting.threshold',
     id: string,
     unit: string,
     ariaLabel: string,
@@ -516,13 +457,7 @@ function AlertsForm({ settings, canManage }: { settings: S.AlertSettings; canMan
                   />
                 )}
               />
-              {numCell(
-                `${r.key}.threshold`,
-                r.id,
-                r.unit,
-                r.lbl,
-                formState.errors[r.key]?.threshold?.message,
-              )}
+              {numCell(`${r.key}.threshold`, r.id, r.unit, r.lbl, formState.errors[r.key]?.threshold?.message)}
               {r.win ? (
                 numCell(
                   'runFailures.windowMinutes',
@@ -560,8 +495,7 @@ function AlertsForm({ settings, canManage }: { settings: S.AlertSettings; canMan
 function AlertsSection({ canManage }: { canManage: boolean }) {
   const alerts = Q.useAlertSettings();
   if (alerts.isPending) return <St.LoadingState rows={3} />;
-  if (alerts.isError)
-    return <St.ErrorState error={alerts.error} onRetry={() => void alerts.refetch()} />;
+  if (alerts.isError) return <St.ErrorState error={alerts.error} onRetry={() => void alerts.refetch()} />;
   return alerts.data ? <AlertsForm settings={alerts.data} canManage={canManage} /> : null;
 }
 

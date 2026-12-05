@@ -65,8 +65,7 @@ export async function startKnowledgeWorker(config: KnowledgeWorkerConfig) {
   const followups = new Queue<KnowledgeJobQueuePayload>(KNOWLEDGE_JOBS_QUEUE, qOpts);
   followups.on('error', (err) => config.logger.warn({ err }, 'knowledge follow-up enqueue error'));
   const enqueue = async ({ jobIds }: { jobIds: string[] }) => {
-    for (const jobId of jobIds)
-      await followups.add('knowledge', { jobId }, knowledgeEnqueueOptions(jobId));
+    for (const jobId of jobIds) await followups.add('knowledge', { jobId }, knowledgeEnqueueOptions(jobId));
   };
   const deps: KnowledgeDeps = {
     db: config.db,
@@ -125,10 +124,8 @@ export async function startKnowledgeWorker(config: KnowledgeWorkerConfig) {
       }, 1_000);
       let terminal = false;
       try {
-        if (closing || (await scanner.get(cancelKey)) !== null || ac.signal.aborted)
-          throw new KnowledgeCancelled();
-        const sdk =
-          row.type in sdkHandlers ? sdkHandlers[row.type as keyof typeof sdkHandlers] : undefined;
+        if (closing || (await scanner.get(cancelKey)) !== null || ac.signal.aborted) throw new KnowledgeCancelled();
+        const sdk = row.type in sdkHandlers ? sdkHandlers[row.type as keyof typeof sdkHandlers] : undefined;
         const sdkDeps = {
           db: config.db,
           config: sdkCfg,
@@ -138,8 +135,7 @@ export async function startKnowledgeWorker(config: KnowledgeWorkerConfig) {
         const result = sdk
           ? await sdk(row, sdkDeps).then(() => undefined)
           : await runKnowledgeJob(deps, row, ac.signal);
-        if ((await scanner.get(cancelKey)) !== null || ac.signal.aborted)
-          throw new KnowledgeCancelled();
+        if ((await scanner.get(cancelKey)) !== null || ac.signal.aborted) throw new KnowledgeCancelled();
         terminal = await finish(row.id, { status: 'succeeded', ...result });
       } catch (err) {
         if (closing) {
@@ -174,13 +170,9 @@ export async function startKnowledgeWorker(config: KnowledgeWorkerConfig) {
     },
     { ...qOpts, concurrency: 2, autorun: false },
   );
-  worker.on('failed', (job, err) =>
-    config.logger.warn({ jobId: job?.id, err }, 'knowledge job failed'),
-  );
+  worker.on('failed', (job, err) => config.logger.warn({ jobId: job?.id, err }, 'knowledge job failed'));
   await worker.waitUntilReady();
-  worker
-    .run()
-    .catch((err: unknown) => config.logger.error({ err }, 'knowledge worker loop failed'));
+  worker.run().catch((err: unknown) => config.logger.error({ err }, 'knowledge worker loop failed'));
 
   return {
     close: async () => {

@@ -38,11 +38,10 @@ export const useOverview = F.sQ(OVERVIEW_QUERY_KEY, () => rpc.overview.snapshot(
   staleTime: 15_000,
 });
 export const useOverviewTimeseries = (days = 7, enabled = true) =>
-  F.useQ(
-    [...OVERVIEW_QUERY_KEY, 'timeseries', days],
-    () => rpc.overview.timeseries({ query: { days } }),
-    { enabled, staleTime: 15_000 },
-  );
+  F.useQ([...OVERVIEW_QUERY_KEY, 'timeseries', days], () => rpc.overview.timeseries({ query: { days } }), {
+    enabled,
+    staleTime: 15_000,
+  });
 
 // --- Auth, Accounts & Roles ---
 type AccountsQuery = {
@@ -57,8 +56,7 @@ const AK = {
   list: (q: AccountsQuery) => ['accounts', q] as const,
   perms: ['permission-catalog'] as const,
   roles: ['role-matrix'] as const,
-  ids: (id: string | null, q: { q?: string; limit?: number; offset?: number }) =>
-    ['identities', id, q] as const,
+  ids: (id: string | null, q: { q?: string; limit?: number; offset?: number }) => ['identities', id, q] as const,
 };
 export const accountQuery = (q: AccountsQuery) => {
   const query: AccountsQuery = {
@@ -84,39 +82,23 @@ export const roleMatrixQuery = queryOptions({
   queryFn: ({ signal }) => rpc.auth.roles.list(undefined, F.sig(signal)),
   staleTime: 0,
 });
-export const useIdentities = (
-  id: string | null,
-  q: { q?: string; limit?: number; offset?: number } = {},
-) =>
-  F.useQ(
-    AK.ids(id, q),
-    ({ signal }) => rpc.agents.identities({ query: { ...q, agentId: id ?? '' } }, F.sig(signal)),
-    { enabled: id !== null, staleTime: 10_000 },
-  );
+export const useIdentities = (id: string | null, q: { q?: string; limit?: number; offset?: number } = {}) =>
+  F.useQ(AK.ids(id, q), ({ signal }) => rpc.agents.identities({ query: { ...q, agentId: id ?? '' } }, F.sig(signal)), {
+    enabled: id !== null,
+    staleTime: 10_000,
+  });
 export const useAccounts = (q: AccountsQuery) => useQuery(accountQuery(q));
 export const useRoleMatrix = (enabled = true) => useQuery({ ...roleMatrixQuery, enabled });
-export const useCreateAccount = F.mut(
-  (body: CreateAccountInput) => rpc.auth.accounts.create({ body }),
-  [AK.all],
-);
+export const useCreateAccount = F.mut((body: CreateAccountInput) => rpc.auth.accounts.create({ body }), [AK.all]);
 export const useUpdateAccount = F.mut(
   (v: { businessId: string; input: { username?: string; name?: string } }) =>
     rpc.auth.accounts.update({ params: { businessId: v.businessId }, body: v.input }),
   [AK.all, ME_QUERY_KEY],
 );
-export const useSetAccountStatus = F.pFieldM('businessId', 'status', rpc.auth.accounts.status, [
-  AK.all,
-]);
-export const useResetAccountPassword = F.pFieldM(
-  'businessId',
-  'password',
-  rpc.auth.accounts.password,
-);
+export const useSetAccountStatus = F.pFieldM('businessId', 'status', rpc.auth.accounts.status, [AK.all]);
+export const useResetAccountPassword = F.pFieldM('businessId', 'password', rpc.auth.accounts.password);
 export const useDeleteAccount = F.pM('businessId', rpc.auth.accounts.delete, [AK.all]);
-export const useSetAccountRoles = F.pFieldM('businessId', 'roleIds', rpc.auth.accounts.roles, [
-  AK.all,
-  ME_QUERY_KEY,
-]);
+export const useSetAccountRoles = F.pFieldM('businessId', 'roleIds', rpc.auth.accounts.roles, [AK.all, ME_QUERY_KEY]);
 export const useSaveRoleMatrix = F.bodyM(rpc.auth.roles.replace, (c, matrix) => {
   c.setQueryData(AK.roles, matrix);
   F.inv(c, ME_QUERY_KEY, F.AGENTS_QUERY_KEY);
@@ -141,27 +123,24 @@ const deptInv = [GK.depts, GK.budgets, GK.handoverAll] as const;
 export const useDepartments = F.flatQ(GK.depts, g.departments.list, 50, { staleTime: 0 });
 export const useBudgets = F.flatQ(GK.budgets, g.budgets.list, 50, { staleTime: 0 });
 export const useResourceGrants = (resourceKind: S.ResourceKind, resourceId: string) =>
-  F.useQ(
-    GK.grants(resourceKind, resourceId),
-    () => g.resourceGrants.list({ query: { resourceKind, resourceId } }),
-    { enabled: resourceId.length > 0, staleTime: 0 },
-  );
+  F.useQ(GK.grants(resourceKind, resourceId), () => g.resourceGrants.list({ query: { resourceKind, resourceId } }), {
+    enabled: resourceId.length > 0,
+    staleTime: 0,
+  });
 export const useGovernanceResources = (resourceKind: S.ResourceKind, q: string, enabled = true) => {
   const t = q.trim();
   return F.useFlat(
     GK.res(resourceKind, q),
-    (c, s) =>
-      g.resources({ query: F.pg(50, c, { resourceKind, ...(t ? { q: t } : {}) }) }, F.sig(s)),
+    (c, s) => g.resources({ query: F.pg(50, c, { resourceKind, ...(t ? { q: t } : {}) }) }, F.sig(s)),
     { enabled, staleTime: 10_000 },
   );
 };
 export const useGovernanceIdentities = (q: string, enabled = true) => {
   const t = q.trim();
-  return F.useFlat(
-    GK.ids(q),
-    (c, s) => g.identities({ query: F.pg(50, c, t ? { q: t } : {}) }, F.sig(s)),
-    { enabled, staleTime: 10_000 },
-  );
+  return F.useFlat(GK.ids(q), (c, s) => g.identities({ query: F.pg(50, c, t ? { q: t } : {}) }, F.sig(s)), {
+    enabled,
+    staleTime: 10_000,
+  });
 };
 export const useHandover = (businessId: string) =>
   F.useQ(GK.handover(businessId), () => g.handover.checklist({ params: { businessId } }), {
@@ -176,10 +155,7 @@ export const useAlertSettings = F.sQ(GK.alerts, () => g.alerts.get(), { staleTim
 export const useCreateDepartment = F.wrapM('name', g.departments.create, [GK.depts]);
 export const useUpdateDepartment = F.pFieldM('id', 'name', g.departments.update, deptInv);
 export const useDeleteDepartment = F.idM(g.departments.remove, deptInv);
-export const useSetDepartmentMembers = F.pFieldM('id', 'members', g.departments.members, [
-  GK.depts,
-  GK.handoverAll,
-]);
+export const useSetDepartmentMembers = F.pFieldM('id', 'members', g.departments.members, [GK.depts, GK.handoverAll]);
 export const useUpsertBudget = F.bodyM(g.budgets.upsert, [GK.budgets]);
 export const useDeleteBudget = F.idM(g.budgets.remove, [GK.budgets]);
 export const useUpsertResourceGrant = F.bodyM(g.resourceGrants.upsert, [GK.grantsAll]);
@@ -201,9 +177,7 @@ export const useTransferHandover = F.pFieldM('businessId', 'toBusinessId', g.han
   ['runtime-environments'],
   ['schedules'],
 ]);
-export const useUpdateAlertSettings = F.bodyM(g.alerts.update, (c, s) =>
-  c.setQueryData(GK.alerts, s),
-);
+export const useUpdateAlertSettings = F.bodyM(g.alerts.update, (c, s) => c.setQueryData(GK.alerts, s));
 
 // --- Integrations, Models, Observability & Notifications ---
 const IK = {
@@ -229,11 +203,9 @@ const observabilityKeys = {
   slo: ['observability', 'slo'] as const,
 };
 export const useObservabilitySnapshot = (w: number) =>
-  F.useQ(
-    observabilityKeys.snapshot(w),
-    () => rpc.observability.snapshot({ query: { windowMinutes: w } }),
-    { staleTime: 15_000 },
-  );
+  F.useQ(observabilityKeys.snapshot(w), () => rpc.observability.snapshot({ query: { windowMinutes: w } }), {
+    staleTime: 15_000,
+  });
 export const useSloSettings = F.sQ(observabilityKeys.slo, () => rpc.observability.slo.get(), {
   staleTime: 0,
 });
@@ -259,10 +231,7 @@ export const useNotifications = (unreadOnly: boolean) =>
   useCursorList({
     queryKey: NK.list(unreadOnly),
     queryFn: (c, s) =>
-      rpc.notifications.list(
-        { query: F.pg(20, c, { unreadOnly: unreadOnly ? 'true' : 'false' }) },
-        F.sig(s),
-      ),
+      rpc.notifications.list({ query: F.pg(20, c, { unreadOnly: unreadOnly ? 'true' : 'false' }) }, F.sig(s)),
     staleTime: 10_000,
     refetchInterval: 30_000,
     refetchIntervalInBackground: true,
@@ -271,19 +240,16 @@ export const useNotifications = (unreadOnly: boolean) =>
       unreadCount: d.pages[0]?.unreadCount ?? 0,
     }),
   });
-export const useUnreadNotificationCount = F.sQ(
-  NK.unread,
-  (o) => rpc.notifications.unreadCount({}, o),
-  { staleTime: 15_000, refetchInterval: 30_000 },
-);
+export const useUnreadNotificationCount = F.sQ(NK.unread, (o) => rpc.notifications.unreadCount({}, o), {
+  staleTime: 15_000,
+  refetchInterval: 30_000,
+});
 export const useMarkNotificationRead = F.idM(rpc.notifications.markRead, [NK.all], {
   onError: toastError,
 });
-export const useMarkAllNotificationsRead = F.mut(
-  () => rpc.notifications.markAllRead({}),
-  [NK.all],
-  { onError: toastError },
-);
+export const useMarkAllNotificationsRead = F.mut(() => rpc.notifications.markAllRead({}), [NK.all], {
+  onError: toastError,
+});
 
 // --- Ops, Health & Schedules ---
 export const opsKeys = {
@@ -334,8 +300,7 @@ export const useToggleSchedule = () =>
   F.useOptMut<S.Schedule, { id: string; enabled: boolean }, F.CursorPages<S.Schedule>>(
     ({ id, enabled }) => sc.update({ params: { id }, body: { enabled } }),
     opsKeys.schedules,
-    (o, v) =>
-      F.mapPages(o, (it) => it.map((x) => (x.id === v.id ? { ...x, enabled: v.enabled } : x))),
+    (o, v) => F.mapPages(o, (it) => it.map((x) => (x.id === v.id ? { ...x, enabled: v.enabled } : x))),
     { onSettled: [opsKeys.schedules] },
   );
 export const useCreateSchedule = F.bodyM(sc.create, undefined, { settled: [opsKeys.schedules] });
@@ -352,18 +317,14 @@ export const useRetryScheduleRun = F.sIdPM(
 const sec = rpc.security;
 const SK = {
   policies: ['security', 'policies'] as const,
-  events: (f: Pick<SecurityEventQuery, 'sourceKind' | 'action'>) =>
-    ['security', 'events', f] as const,
+  events: (f: Pick<SecurityEventQuery, 'sourceKind' | 'action'>) => ['security', 'events', f] as const,
   approvalsAll: ['security', 'approvals'] as const,
   approvals: (st: S.PolicyApprovalStatus) => ['security', 'approvals', st] as const,
   violationsAll: ['security', 'violations'] as const,
   violations: (st: S.ViolationCaseStatus | 'all') => ['security', 'violations', st] as const,
 };
 export const useSecurityPolicies = F.sQ(SK.policies, () => sec.policies.list(), { staleTime: 0 });
-export const useSecurityEvents = (f: {
-  sourceKind?: S.PolicySourceKind;
-  action?: S.ContentPolicyAction;
-}) =>
+export const useSecurityEvents = (f: { sourceKind?: S.PolicySourceKind; action?: S.ContentPolicyAction }) =>
   useCursorList({
     queryKey: SK.events(f),
     queryFn: (c) => sec.events.list({ query: F.pg(50, c, f) }),
@@ -395,14 +356,7 @@ const PK = {
   sharesAll: ['personal-output-shares'] as const,
   usage: (d: number) => ['personal-usage', d] as const,
   runs: (q: S.PersonalRunListQuery) =>
-    [
-      'personal-runs',
-      q.days,
-      q.agentId ?? null,
-      q.status ?? null,
-      q.trigger ?? null,
-      q.cursor ?? null,
-    ] as const,
+    ['personal-runs', q.days, q.agentId ?? null, q.status ?? null, q.trigger ?? null, q.cursor ?? null] as const,
   convs: F.kn('personal-conversations'),
   workConvs: ['personal-work', 'conversations'] as const,
   workOutputs: ['personal-work', 'outputs'] as const,
@@ -419,11 +373,10 @@ export const usePersonalSessions = F.sQ(PK.sessions, (o) => rpc.auth.sessions(un
 });
 export const useRevokePersonalSession = F.idM(rpc.auth.revokeSession, [PK.sessions]);
 export const usePersonalOutputShares = (cursor: string | null, enabled = true) =>
-  F.useQ(
-    PK.shares(cursor),
-    ({ signal }) => p.outputShares({ query: cursor ? { cursor } : {} }, F.sig(signal)),
-    { enabled, staleTime: 0 },
-  );
+  F.useQ(PK.shares(cursor), ({ signal }) => p.outputShares({ query: cursor ? { cursor } : {} }, F.sig(signal)), {
+    enabled,
+    staleTime: 0,
+  });
 export const useRevokePersonalOutputShare = F.idM(p.revokeOutputShare, [PK.sharesAll]);
 export const usePersonalUsage = (days: number, enabled = true) =>
   F.useQ(PK.usage(days), ({ signal }) => p.usage({ query: { days } }, F.sig(signal)), {
@@ -438,18 +391,12 @@ export const usePersonalRuns = (query: S.PersonalRunListQuery, enabled = true) =
 export const usePersonalConversations = (agentId: string | null, enabled = true) =>
   F.useFlat(
     PK.convs(agentId),
-    (c, s) =>
-      p.conversations(
-        { query: { ...(agentId ? { agentId } : {}), ...(c ? { cursor: c } : {}) } },
-        F.sig(s),
-      ),
+    (c, s) => p.conversations({ query: { ...(agentId ? { agentId } : {}), ...(c ? { cursor: c } : {}) } }, F.sig(s)),
     { enabled, staleTime: 0 },
   );
 export const usePersonalWorkConversations = F.flatQ(PK.workConvs, p.conversations, 50, {
   staleTime: 0,
 });
-export const usePersonalWorkOutputs = F.sQ(
-  PK.workOutputs,
-  (o) => p.outputs({ query: { limit: 50 } }, o),
-  { staleTime: 0 },
-);
+export const usePersonalWorkOutputs = F.sQ(PK.workOutputs, (o) => p.outputs({ query: { limit: 50 } }, o), {
+  staleTime: 0,
+});

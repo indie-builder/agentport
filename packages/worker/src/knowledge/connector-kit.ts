@@ -108,15 +108,13 @@ export const qs = (params: Record<string, string | number | undefined>) => {
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== '') p.set(k, String(v));
   return p.toString();
 };
-export const itemErr = (msg: string, code: string, retryable = false) =>
-  new SourceItemError(msg, code, retryable);
+export const itemErr = (msg: string, code: string, retryable = false) => new SourceItemError(msg, code, retryable);
 export const rethrowAuth = (err: unknown) => {
   if (err instanceof SourceAuthError) throw err;
 };
 export const isAbort = (err: unknown, signal?: AbortSignal) =>
   signal?.aborted === true || (err instanceof Error && err.name === 'AbortError');
-export const signalOpt = (signal?: AbortSignal): { signal?: AbortSignal } =>
-  signal ? { signal } : {};
+export const signalOpt = (signal?: AbortSignal): { signal?: AbortSignal } => (signal ? { signal } : {});
 export const netOpts = (c: {
   allowLoopback?: boolean | undefined;
   trustedHosts?: readonly string[] | undefined;
@@ -156,8 +154,7 @@ export const str = (v: unknown) => (typeof v === 'string' ? v : '');
 export const optStr = (v: unknown) => (typeof v === 'string' ? v : undefined);
 export const reqStr = (v: unknown, l: string) => (typeof v === 'string' ? v : badSchema(l));
 export const optNum = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
-export const reqNum = (v: unknown, l: string) =>
-  typeof v === 'number' && Number.isFinite(v) ? v : badSchema(l);
+export const reqNum = (v: unknown, l: string) => (typeof v === 'number' && Number.isFinite(v) ? v : badSchema(l));
 export const optBool = (v: unknown) => (typeof v === 'boolean' ? v : undefined);
 export const reqBool = (v: unknown, l: string) => (typeof v === 'boolean' ? v : badSchema(l));
 export const idStr = (v: unknown) =>
@@ -169,12 +166,10 @@ export const reqVal = (v: unknown, msg: string) => {
 };
 export const strRec = (v: unknown) => {
   const out: Record<string, string> = {};
-  if (isRecord(v))
-    for (const [k, val] of Object.entries(v)) if (typeof val === 'string') out[k] = val;
+  if (isRecord(v)) for (const [k, val] of Object.entries(v)) if (typeof val === 'string') out[k] = val;
   return out;
 };
-export const strArr = (v: unknown) =>
-  Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [];
+export const strArr = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 
 const pairs = (raw: string): Record<string, string> =>
   Object.fromEntries(raw.split(',').map((p) => p.split('=') as [string, string]));
@@ -226,8 +221,7 @@ export const textContentType = (v: string | null) => {
   return m.startsWith('text/') || /^application\/(json|xml)$|\+(json|xml)$/.test(m);
 };
 export const encodeSegments = (v: string) => v.split('/').map(enc).join('/');
-export const titleWithExt = (n: string, ext: string) =>
-  extName(n) === ext.toLowerCase() ? n : `${n}.${ext}`;
+export const titleWithExt = (n: string, ext: string) => (extName(n) === ext.toLowerCase() ? n : `${n}.${ext}`);
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const FORBIDDEN_HDRS = new Set([
@@ -258,17 +252,11 @@ export async function validateSourceUrl(raw: string, opts: ConnectorNetwork = {}
   }
   if (url.protocol !== 'http:' && url.protocol !== 'https:')
     throw new Error(`source URL must use http or https: ${raw}`);
-  if (url.username || url.password)
-    throw new Error('source URL must not contain credentials; put them in credentials');
+  if (url.username || url.password) throw new Error('source URL must not contain credentials; put them in credentials');
   const host = url.hostname.replace(/^\[|\]$/g, '');
-  if (
-    opts.allowLoopback &&
-    (opts.nodeEnv === 'development' || opts.nodeEnv === 'test') &&
-    isLoopbackAddress(host)
-  )
+  if (opts.allowLoopback && (opts.nodeEnv === 'development' || opts.nodeEnv === 'test') && isLoopbackAddress(host))
     return url;
-  if (opts.trustedHosts?.includes(url.port ? `${url.hostname}:${url.port}` : url.hostname))
-    return url;
+  if (opts.trustedHosts?.includes(url.port ? `${url.hostname}:${url.port}` : url.hostname)) return url;
   let addrs: string[];
   if (isIP(host)) addrs = [host];
   else {
@@ -302,8 +290,7 @@ export const redactUrls = (msg: string) =>
 export async function fetchChecked(raw: string, opts: FetchOptions): Promise<Response> {
   for (const [k, v] of Object.entries(opts.headers ?? {})) {
     if (FORBIDDEN_HDRS.has(k.toLowerCase())) throw new Error(`request header ${k} is not allowed`);
-    if (/[\r\n]/.test(k) || /[\r\n]/.test(v))
-      throw new Error('request headers must not contain CR/LF');
+    if (/[\r\n]/.test(k) || /[\r\n]/.test(v)) throw new Error('request headers must not contain CR/LF');
   }
   let cur = new URL(raw);
   const label = `${cur.origin}${cur.pathname}`;
@@ -348,13 +335,9 @@ export async function fetchChecked(raw: string, opts: FetchOptions): Promise<Res
       } else await res.body?.cancel();
       const ra = res.headers.get('retry-after');
       const rl = res.headers.get('x-ratelimit-remaining') === '0' || ra !== null;
-      const limited =
-        res.status === 403 && (rl || /secondary rate limit|abuse detection/i.test(body));
+      const limited = res.status === 403 && (rl || /secondary rate limit|abuse detection/i.test(body));
       const msg = `HTTP ${res.status} from ${cur.origin}${cur.pathname}${limited && ra ? ` (retry after ${ra}s)` : ''}`;
-      if (
-        (res.status === 401 || (res.status === 403 && !limited && !unavailable)) &&
-        opts.authFailure !== 'item'
-      )
+      if ((res.status === 401 || (res.status === 403 && !limited && !unavailable)) && opts.authFailure !== 'item')
         throw new SourceAuthError(msg);
       throw new Error(msg);
     }
@@ -365,10 +348,8 @@ export async function fetchChecked(raw: string, opts: FetchOptions): Promise<Res
 
 export const readCapped = (r: Response, l: string) => readCappedText(r, MAX_BYTES, l);
 export const readBytesCapped = (r: Response, l: string) => readCappedBytes(r, MAX_BYTES, l);
-const fetchText = async (u: string, o: FetchOptions, l: string) =>
-  readCapped(await fetchChecked(u, o), l);
-const fetchBytes = async (u: string, o: FetchOptions, l: string) =>
-  readBytesCapped(await fetchChecked(u, o), l);
+const fetchText = async (u: string, o: FetchOptions, l: string) => readCapped(await fetchChecked(u, o), l);
+const fetchBytes = async (u: string, o: FetchOptions, l: string) => readBytesCapped(await fetchChecked(u, o), l);
 export function parseJsonRaw(text: string, label: string): unknown {
   try {
     return JSON.parse(text);
@@ -376,12 +357,8 @@ export function parseJsonRaw(text: string, label: string): unknown {
     throw new Error(`${label} returned invalid JSON`);
   }
 }
-const fetchJson = async <T>(
-  u: string,
-  parse: (r: unknown) => T,
-  o: FetchOptions,
-  l: string,
-): Promise<T> => parse(parseJsonRaw(await fetchText(u, o, l), l));
+const fetchJson = async <T>(u: string, parse: (r: unknown) => T, o: FetchOptions, l: string): Promise<T> =>
+  parse(parseJsonRaw(await fetchText(u, o, l), l));
 
 export const postJson = (
   url: string,
@@ -455,23 +432,16 @@ export function createClient(
     raw: (p: string, x?: Partial<FetchOptions>) => fetchChecked(u(p), o(x)),
     text: (p: string, l: string, x?: Partial<FetchOptions>) => fetchText(u(p), o(x), l),
     bytes: (p: string, l: string, x?: Partial<FetchOptions>) => fetchBytes(u(p), o(x), l),
-    json: <T>(p: string, fn: (r: unknown) => T, l: string, x?: Partial<FetchOptions>) =>
-      fetchJson(u(p), fn, o(x), l),
-    obj: (p: string, l: string, x?: Partial<FetchOptions>) =>
-      fetchJson(u(p), (r) => asObj(r, l), o(x), l),
-    arr: (p: string, l: string, x?: Partial<FetchOptions>) =>
-      fetchJson(u(p), (r) => asArr(r, l), o(x), l),
+    json: <T>(p: string, fn: (r: unknown) => T, l: string, x?: Partial<FetchOptions>) => fetchJson(u(p), fn, o(x), l),
+    obj: (p: string, l: string, x?: Partial<FetchOptions>) => fetchJson(u(p), (r) => asObj(r, l), o(x), l),
+    arr: (p: string, l: string, x?: Partial<FetchOptions>) => fetchJson(u(p), (r) => asArr(r, l), o(x), l),
   };
 }
 
 export function parseCursor(cursor: Record<string, unknown> | undefined, type?: string) {
   if (!cursor || !Object.keys(cursor).length) return undefined;
   if (cursor.version !== 1 || typeof cursor.initial !== 'boolean')
-    throw new Error(
-      type
-        ? `invalid ${type} cursor; start from a cursor returned by readSource`
-        : 'invalid cursor',
-    );
+    throw new Error(type ? `invalid ${type} cursor; start from a cursor returned by readSource` : 'invalid cursor');
   return { version: 1 as const, initial: cursor.initial };
 }
 
@@ -480,10 +450,7 @@ export async function paginate<T, C extends string | number = string>(opts: {
   initial: C;
   cursorName?: string;
   maxPages?: number;
-  page: (
-    cursor: C,
-    collected: readonly T[],
-  ) => Promise<{ items: readonly T[]; next?: C; hasMore?: boolean }>;
+  page: (cursor: C, collected: readonly T[]) => Promise<{ items: readonly T[]; next?: C; hasMore?: boolean }>;
 }): Promise<T[]> {
   const [max, cname] = [opts.maxPages ?? 1000, opts.cursorName ?? 'cursor'];
   const items: T[] = [];
@@ -514,18 +481,12 @@ export class SourceCollector {
   ) {}
 
   uniquePath = (p: string, tok: string) => uniquePath(p, this.usedPaths, tok);
-  path = (pre: string[], name: string, tok: string) =>
-    this.uniquePath([...pre, name].join('/'), tok);
+  path = (pre: string[], name: string, tok: string) => this.uniquePath([...pre, name].join('/'), tok);
 
   private add(id: string, title: string, patch: Partial<SourceItem>): void {
     const sourceId = `${this.cid}:${id}`;
     if (!patch.failure && sourceId.length > 500) {
-      this.failRaw(
-        id,
-        title,
-        'invalid_response',
-        '来源条目标识超过 500 字符，无法生成可移植的来源 ID',
-      );
+      this.failRaw(id, title, 'invalid_response', '来源条目标识超过 500 字符，无法生成可移植的来源 ID');
       return;
     }
     const base: SourceItem = {
@@ -558,14 +519,7 @@ export class SourceCollector {
       ...(opt.comp ? { completeness: opt.comp } : {}),
     });
   }
-  bin(
-    id: string,
-    title: string,
-    p: string,
-    bytes: Uint8Array,
-    mime: string,
-    opt: { url?: string; rev?: string } = {},
-  ) {
+  bin(id: string, title: string, p: string, bytes: Uint8Array, mime: string, opt: { url?: string; rev?: string } = {}) {
     this.add(id, title, {
       sourceUrl: opt.url || null,
       sourcePath: p || null,
@@ -635,11 +589,9 @@ export function renderMarkdownTable(
   const line = (cs: string[]) => `| ${cs.join(' | ')} |`;
   const [first = [], ...rest] = rows;
   const pad = (r: string[]) => Array.from({ length: width }, (_, i) => cellFn(r[i] ?? ''));
-  return [
-    line(pad(first)),
-    line(Array.from({ length: width }, () => '---')),
-    ...rest.map((r) => line(pad(r))),
-  ].join('\n');
+  return [line(pad(first)), line(Array.from({ length: width }, () => '---')), ...rest.map((r) => line(pad(r)))].join(
+    '\n',
+  );
 }
 
 export function createTurndown(removeTags: string[]): TurndownService {

@@ -70,8 +70,7 @@ export function findStaleDistPackages(root: string, packages: readonly string[])
     }
     const tsbi = join(pkgDir, 'tsconfig.tsbuildinfo');
     const latestBuild = Math.max(dist.maxMtimeMs, existsSync(tsbi) ? statSync(tsbi).mtimeMs : 0);
-    if (latestSrc.maxMtimeMs > latestBuild + 50)
-      stale.push({ pkg, reason: 'stale', detail: latestSrc.newestPath });
+    if (latestSrc.maxMtimeMs > latestBuild + 50) stale.push({ pkg, reason: 'stale', detail: latestSrc.newestPath });
   }
   return stale;
 }

@@ -59,18 +59,12 @@ export const withCreated = <T extends { createdAt: Date }>({ createdAt, ...r }: 
   ...r,
   createdAt: createdAt.toISOString(),
 });
-export const withDates = <T extends { createdAt: Date; updatedAt: Date }>({
-  createdAt,
-  updatedAt,
-  ...r
-}: T) => ({
+export const withDates = <T extends { createdAt: Date; updatedAt: Date }>({ createdAt, updatedAt, ...r }: T) => ({
   ...r,
   createdAt: createdAt.toISOString(),
   updatedAt: updatedAt.toISOString(),
 });
-export function defined<T extends Record<string, unknown>>(
-  obj: T,
-): { [K in keyof T]?: Exclude<T[K], undefined> } {
+export function defined<T extends Record<string, unknown>>(obj: T): { [K in keyof T]?: Exclude<T[K], undefined> } {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) if (v !== undefined) out[k] = v;
   return out as { [K in keyof T]?: Exclude<T[K], undefined> };
@@ -85,11 +79,7 @@ export const auditKnowledge = (d: KnowledgeDeps, action: string, target: string,
     requestId: d.requestId,
   });
 
-const READ_PERMS = new Set<PermissionId>([
-  'knowledge.read',
-  'knowledge.execute',
-  'knowledge.export',
-]);
+const READ_PERMS = new Set<PermissionId>(['knowledge.read', 'knowledge.execute', 'knowledge.export']);
 const levelOf = (p: PermissionId): ResourceAccessLevel => (READ_PERMS.has(p) ? 'read' : 'manage');
 
 async function authBaseId(c: RequestContext, id: string, perm: PermissionId, msg: string) {
@@ -112,10 +102,7 @@ async function authBaseId(c: RequestContext, id: string, perm: PermissionId, msg
 export const authBase = (c: RequestContext, id: string, perm: PermissionId = 'knowledge.read') =>
   authBaseId(c, id, perm, nfMsg('知识库'));
 const childAuth =
-  <T extends { baseId: string }>(
-    get: (db: Database, id: string) => Promise<T | null>,
-    label: string,
-  ) =>
+  <T extends { baseId: string }>(get: (db: Database, id: string) => Promise<T | null>, label: string) =>
   async (c: RequestContext, id: string, perm: PermissionId = 'knowledge.read') => {
     const row = await get(c.db, id);
     if (!row) notFound(label);
@@ -130,11 +117,7 @@ export const authTag = childAuth(repo.knowledge.getTag, '标签');
 export const authSource = childAuth(repo.knowledge.getSource, '来源');
 export const authWiki = childAuth(repo.knowledge.getWikiPage, 'Wiki 页面');
 
-export async function authVer(
-  c: RequestContext,
-  id: string,
-  perm: PermissionId = 'knowledge.read',
-) {
+export async function authVer(c: RequestContext, id: string, perm: PermissionId = 'knowledge.read') {
   const version = await repo.knowledge.getVersion(c.db, id);
   const document = version ? await repo.knowledge.getDocument(c.db, version.documentId) : null;
   if (!version || !document) notFound('版本');
@@ -142,11 +125,7 @@ export async function authVer(
   return { version, document };
 }
 
-export async function authJob(
-  c: RequestContext,
-  id: string,
-  perm: PermissionId = 'knowledge.read',
-) {
+export async function authJob(c: RequestContext, id: string, perm: PermissionId = 'knowledge.read') {
   const job = await repo.knowledge.getJob(c.db, id);
   if (!job) notFound('任务');
   if (job.baseId === null) {
@@ -182,10 +161,7 @@ export const documentWire = (r: DocumentRow, tags: string[]) => {
 export const documentWithTags = async (d: KnowledgeDeps, row: DocumentRow) =>
   documentWire(row, (await repo.knowledge.getDocumentTagNames(d.db, [row.id])).get(row.id) ?? []);
 
-export async function enqueueAfterCommit(
-  log: Pick<Logger, 'warn'>,
-  jobs: { id: string } | { id: string }[],
-) {
+export async function enqueueAfterCommit(log: Pick<Logger, 'warn'>, jobs: { id: string } | { id: string }[]) {
   const list = Array.isArray(jobs) ? jobs : [jobs];
   if (!list.length) return;
   try {
@@ -261,18 +237,13 @@ export async function copyVersionImages(src: string, dst: string, images: Array<
     try {
       await Bun.write(join(dst, img.name), Bun.file(join(src, img.name)));
     } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT')
-        C.fail('CONFLICT', `版本图片文件缺失：${img.name}`);
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') C.fail('CONFLICT', `版本图片文件缺失：${img.name}`);
       throw err;
     }
   }
 }
 
-export async function assertFolderInBase(
-  d: KnowledgeDeps,
-  baseId: string,
-  folderId: string | null,
-) {
+export async function assertFolderInBase(d: KnowledgeDeps, baseId: string, folderId: string | null) {
   if (!folderId) return;
   const f = await repo.knowledge.getFolder(d.db, folderId);
   if (!f || f.baseId !== baseId) C.fail('INVALID_INPUT', '文件夹不存在或属于其他知识库');

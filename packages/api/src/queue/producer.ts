@@ -53,8 +53,7 @@ export function configureQueueProducer(url: string, log?: Logger): void {
 }
 
 const requireRedisUrl = () => {
-  if (redisUrl === undefined)
-    throw new Error('Queue producer used before configureQueueProducer(redisUrl)');
+  if (redisUrl === undefined) throw new Error('Queue producer used before configureQueueProducer(redisUrl)');
   return redisUrl;
 };
 const logErr = (queue: string) => (err: Error) => {
@@ -84,10 +83,8 @@ export const getEvalQueue = () => lazyQueue<EvalRunJob>(EVAL_RUNS_QUEUE);
 export const getKnowledgeQueue = () => lazyQueue<KnowledgeJobQueuePayload>(KNOWLEDGE_JOBS_QUEUE);
 export const getRuntimeEnvironmentBuildQueue = () =>
   lazyQueue<RuntimeEnvironmentBuildJob>(RUNTIME_ENVIRONMENT_BUILDS_QUEUE);
-export const getDataDomainBuildQueue = () =>
-  lazyQueue<DataDomainBuildJob>(DATA_DOMAIN_BUILDS_QUEUE);
-export const getDataDomainEnrichmentQueue = () =>
-  lazyQueue<DataDomainEnrichmentJob>(DATA_DOMAIN_ENRICHMENTS_QUEUE);
+export const getDataDomainBuildQueue = () => lazyQueue<DataDomainBuildJob>(DATA_DOMAIN_BUILDS_QUEUE);
+export const getDataDomainEnrichmentQueue = () => lazyQueue<DataDomainEnrichmentJob>(DATA_DOMAIN_ENRICHMENTS_QUEUE);
 export const getMonitoringQueue = (name: MonitoredQueueName): Queue => lazyQueue(name, true);
 
 const getClient = () => {
@@ -110,12 +107,7 @@ const getChannelClient = () => {
 };
 
 export const publishKnowledgeCancel = async (jobId: string) => {
-  await getClient().set(
-    knowledgeCancelKey(jobId),
-    KNOWLEDGE_CANCEL_PAYLOAD,
-    'EX',
-    STREAM_TTL_SECONDS,
-  );
+  await getClient().set(knowledgeCancelKey(jobId), KNOWLEDGE_CANCEL_PAYLOAD, 'EX', STREAM_TTL_SECONDS);
 };
 export const publishRun = (runId: string, event: ChatEvent) =>
   appendStreamEvent(getClient(), runStreamKey(runId), event);
@@ -151,11 +143,7 @@ type ErrEvent = { type: 'error'; message: string };
 const ERR_SHUTDOWN: ErrEvent = { type: 'error', message: SERVER_SHUTDOWN_MESSAGE };
 const ERR_INTERRUPTED: ErrEvent = { type: 'error', message: STREAM_INTERRUPTED_MESSAGE };
 
-export const subscribeRun = (
-  runId: string,
-  cb: (e: ChatEvent) => void | Promise<void>,
-  signal?: AbortSignal,
-) =>
+export const subscribeRun = (runId: string, cb: (e: ChatEvent) => void | Promise<void>, signal?: AbortSignal) =>
   subscribeStream<ChatEvent>(
     runStreamKey(runId),
     runEventsConnectionName(runId),
@@ -253,19 +241,10 @@ async function subscribeStream<T>(
             await redis.connect();
             await redis.send('CLIENT', ['SETNAME', connName]);
           }
-          reply = await redis.send('XREAD', [
-            'COUNT',
-            String(READ_PAGE_SIZE),
-            'BLOCK',
-            '0',
-            'STREAMS',
-            key,
-            lastId,
-          ]);
+          reply = await redis.send('XREAD', ['COUNT', String(READ_PAGE_SIZE), 'BLOCK', '0', 'STREAMS', key, lastId]);
         } catch (err) {
           if (closed) return;
-          if (err instanceof Error && 'code' in err && err.code === 'ERR_REDIS_SERVER_ERROR')
-            throw err;
+          if (err instanceof Error && 'code' in err && err.code === 'ERR_REDIS_SERVER_ERROR') throw err;
           logErr('redis')(err instanceof Error ? err : new Error(String(err)));
           subscriptions.delete(redis);
           redis.onclose = () => undefined;

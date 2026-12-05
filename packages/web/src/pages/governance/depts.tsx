@@ -60,12 +60,7 @@ function DepartmentMembersSheet({
   const pending = save.isPending && !saved;
   const guard = useDraftGuard(!saved && canManage && formState.isDirty, pending, dialog.close);
   const known = useRef(
-    new Map(
-      department.members.map((m) => [
-        m.businessId,
-        { name: m.name, accountActive: m.accountActive },
-      ]),
-    ),
+    new Map(department.members.map((m) => [m.businessId, { name: m.name, accountActive: m.accountActive }])),
   );
   for (const a of accounts.data ?? [])
     known.current.set(a.businessId, { name: a.name, accountActive: a.accountActive });
@@ -143,12 +138,7 @@ function DepartmentMembersSheet({
             }}
           >
             <FieldGroup className="gap-4">
-              <SearchInput
-                label="搜索账户"
-                placeholder="搜索姓名或业务 ID…"
-                value={query}
-                onChange={setQuery}
-              />
+              <SearchInput label="搜索账户" placeholder="搜索姓名或业务 ID…" value={query} onChange={setQuery} />
               {accounts.isError && (
                 <St.ErrorState
                   error={accounts.error}
@@ -163,10 +153,7 @@ function DepartmentMembersSheet({
                   allRows.map((row) => {
                     const checked = selectedIds.has(row.businessId);
                     return (
-                      <div
-                        key={row.businessId}
-                        className="flex min-w-0 flex-wrap items-center gap-3 py-2.5"
-                      >
+                      <div key={row.businessId} className="flex min-w-0 flex-wrap items-center gap-3 py-2.5">
                         <label
                           htmlFor={`member-${row.businessId}`}
                           className="flex min-w-0 flex-1 items-center gap-2 text-sm"
@@ -206,9 +193,7 @@ function DepartmentMembersSheet({
                                 setValue(
                                   'members',
                                   members.map((m) =>
-                                    m.businessId === row.businessId
-                                      ? { ...m, isManager: !m.isManager }
-                                      : m,
+                                    m.businessId === row.businessId ? { ...m, isManager: !m.isManager } : m,
                                   ),
                                   { shouldDirty: true },
                                 )
@@ -230,15 +215,10 @@ function DepartmentMembersSheet({
         ) : (
           <ul className="divide-y divide-line border-y">
             {selectedRows.map((row) => (
-              <li
-                key={row.businessId}
-                className="flex min-w-0 items-center justify-between gap-3 py-2.5 text-sm"
-              >
+              <li key={row.businessId} className="flex min-w-0 items-center justify-between gap-3 py-2.5 text-sm">
                 <div className="flex min-w-0 items-center gap-2">
                   <span className="min-w-0 truncate text-fg">{row.name}</span>
-                  <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
-                    {row.businessId}
-                  </span>
+                  <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{row.businessId}</span>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                   {row.isManager && <StatusBadge>负责人</StatusBadge>}
@@ -295,10 +275,7 @@ export function DepartmentsSection({
       (d) => {
         const names = managersOf(d);
         return (
-          <span
-            className="block truncate text-muted-foreground"
-            {...defined({ title: names || undefined })}
-          >
+          <span className="block truncate text-muted-foreground" {...defined({ title: names || undefined })}>
             {names || '—'}
           </span>
         );
@@ -402,13 +379,7 @@ export function DepartmentsSection({
           }}
         >
           {(form, { pending }) => (
-            <FD.FormField
-              control={form.control}
-              name="name"
-              label="名称"
-              required
-              disabled={pending}
-            />
+            <FD.FormField control={form.control} name="name" label="名称" required disabled={pending} />
           )}
         </FD.FormDialog>
       )}

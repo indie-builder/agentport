@@ -165,9 +165,7 @@ type BusinessManifest = {
     mainOutputStyles: string[];
     mainMemoryFiles: string[];
   };
-  initialization: Partial<
-    Record<AgentKey, { status: 'creating' | 'configuring' | 'complete'; id?: string }>
-  >;
+  initialization: Partial<Record<AgentKey, { status: 'creating' | 'configuring' | 'complete'; id?: string }>>;
   timeoutOverride: { agentId: string; original: number; dirty: boolean } | null;
   schedules: { id: string; marker: string; runId: string | null }[];
   scenarios: Partial<Record<ScenarioKey, ScenarioState>>;
@@ -207,8 +205,7 @@ const AGENT_DEFS = {
     name: '【青禾演示】供应商分析子专家',
     role: '数据分析师',
     model: 'group/sonnet',
-    prompt:
-      '你是供应商分析子专家。比较云杉包装的报价、交期与质量约定，输出简短、可核对的结论。不要编造真实公司信息。',
+    prompt: '你是供应商分析子专家。比较云杉包装的报价、交期与质量约定，输出简短、可核对的结论。不要编造真实公司信息。',
     enabled: true,
   },
   openui: {
@@ -216,8 +213,7 @@ const AGENT_DEFS = {
     name: '【青禾演示】OpenUI 售后看板',
     role: '数据分析师',
     model: 'group/sonnet',
-    prompt:
-      '你负责生成售后处理看板。使用 OpenUI Lang 输出一个包含指标卡和表格的看板，标题固定为「售后处理看板」。',
+    prompt: '你负责生成售后处理看板。使用 OpenUI Lang 输出一个包含指标卡和表格的看板，标题固定为「售后处理看板」。',
     enabled: true,
   },
   disabled: {
@@ -446,10 +442,8 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
 
   const c = apiClient(browser);
   const origin = originOf(app.baseUrl);
-  const m =
-    (await readManifest<BusinessManifest | null>('business', null)) ?? emptyManifest(origin);
-  if (m.datasetId !== DATASET_ID || m.origin !== origin)
-    throw new Error('business manifest 身份或 origin 不一致');
+  const m = (await readManifest<BusinessManifest | null>('business', null)) ?? emptyManifest(origin);
+  if (m.datasetId !== DATASET_ID || m.origin !== origin) throw new Error('business manifest 身份或 origin 不一致');
   const gaps = new Set<string>();
   const save = () => saveManifest(m);
 
@@ -459,8 +453,7 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
     user?: { businessId: string; username: string };
   }>('/api/auth/me');
   if (!me.authenticated || !me.user) throw new Error('E2E 管理员会话未生效');
-  if (m.actor.businessId && m.actor.businessId !== me.user.businessId)
-    throw new Error('manifest 主体与当前账户不一致');
+  if (m.actor.businessId && m.actor.businessId !== me.user.businessId) throw new Error('manifest 主体与当前账户不一致');
   m.actor = { businessId: me.user.businessId, username: me.user.username };
 
   // 暂停残留开启的定时任务 + 恢复 timeout
@@ -468,8 +461,7 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
   for (const rec of m.schedules) {
     const s = liveScheds.find((x) => x.id === rec.id);
     if (!s?.enabled) continue;
-    if (!s.prompt.includes(rec.marker) || s.agentId !== m.entities.agents.main?.id)
-      throw new Error('中断调度身份冲突');
+    if (!s.prompt.includes(rec.marker) || s.agentId !== m.entities.agents.main?.id) throw new Error('中断调度身份冲突');
     await c.patch(`/api/schedules/${s.id}`, { enabled: false });
     if ((await c.all<ScheduleItem>('/api/schedules')).find((x) => x.id === s.id)?.enabled)
       throw new Error('中断调度暂停未确认');
@@ -488,9 +480,7 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
   const gw = await fetchModels();
   m.models.gatewayVerified =
     gw.ok &&
-    [AGENT_DEFS.main.model, AGENT_DEFS.sub.model, AGENT_DEFS.openui.model].every((x) =>
-      gw.ids.includes(x),
-    ) &&
+    [AGENT_DEFS.main.model, AGENT_DEFS.sub.model, AGENT_DEFS.openui.model].every((x) => gw.ids.includes(x)) &&
     !gw.ids.includes(AGENT_DEFS.fault.model);
   if (!m.models.gatewayVerified) {
     gaps.add(`模型网关核对失败：${gw.ok ? gw.ids.join(',') : '无法读取 /v1/models'}`);
@@ -502,35 +492,24 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
   save();
 
   // 收集前置资产
-  const skills = (await c.all<AgentRef>('/api/skills'))
-    .filter((x) => x.slug.startsWith(DATASET_ID))
-    .slice(0, 2);
-  const plugins = (await c.all<AgentRef>('/api/plugins')).filter((x) =>
-    x.slug.startsWith(DATASET_ID),
+  const skills = (await c.all<AgentRef>('/api/skills')).filter((x) => x.slug.startsWith(DATASET_ID)).slice(0, 2);
+  const plugins = (await c.all<AgentRef>('/api/plugins')).filter((x) => x.slug.startsWith(DATASET_ID));
+  const genServers = (await c.all<{ id: string; name: string; kind: string; slug?: string }>('/api/servers')).filter(
+    (s) => s.kind === 'generated' && `${s.name} ${s.slug ?? ''}`.includes(DATASET_ID),
   );
-  const genServers = (
-    await c.all<{ id: string; name: string; kind: string; slug?: string }>('/api/servers')
-  ).filter((s) => s.kind === 'generated' && `${s.name} ${s.slug ?? ''}`.includes(DATASET_ID));
   const kb =
-    (
-      await c.all<{ id: string; slug: string; name: string; serverId: string }>(
-        '/api/knowledge/bases',
-      )
-    ).find((x) => x.slug.startsWith(DATASET_ID)) ?? null;
-  const profiles = await c.get<{ id: string; kind: string; enabled: boolean }[]>(
-    '/api/knowledge/model-profiles',
-  );
+    (await c.all<{ id: string; slug: string; name: string; serverId: string }>('/api/knowledge/bases')).find((x) =>
+      x.slug.startsWith(DATASET_ID),
+    ) ?? null;
+  const profiles = await c.get<{ id: string; kind: string; enabled: boolean }[]>('/api/knowledge/model-profiles');
   const rtEnvs = (
-    await c.all<{ id: string; name: string; onlineVersionId: string | null }>(
-      '/api/runtime-environments',
-    )
+    await c.all<{ id: string; name: string; onlineVersionId: string | null }>('/api/runtime-environments')
   ).filter((x) => x.name.includes(DATASET_ID) || x.name.includes('【青禾演示】'));
   if (skills.length < 2) gaps.add(`缺少 2 个 ${DATASET_ID} 技能`);
   if (plugins.length < 1) gaps.add(`缺少 ${DATASET_ID} 插件`);
   if (genServers.length < 1) gaps.add(`缺少 ${DATASET_ID} 生成连接器`);
   if (!kb) gaps.add(`缺少 ${DATASET_ID} 知识库`);
-  if (!profiles.some((x) => x.kind === 'embedding' && x.enabled))
-    gaps.add('知识链路缺口：无启用 embedding profile');
+  if (!profiles.some((x) => x.kind === 'embedding' && x.enabled)) gaps.add('知识链路缺口：无启用 embedding profile');
   if (rtEnvs.length < 1) gaps.add(`缺少 ${DATASET_ID} 专用运行环境`);
 
   const rtMan = JSON.parse(readFileSync(datasetPath('runtime'), 'utf8')) as {
@@ -550,11 +529,8 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
     throw new Error('runtime manifest 与专用环境线上版本不一致');
   }
   if (
-    (
-      await c.get<{ status: string }>(
-        `/api/runtime-environments/${onlineEnv.id}/versions/${rtMan.publishedVersionId}`,
-      )
-    ).status !== 'ready'
+    (await c.get<{ status: string }>(`/api/runtime-environments/${onlineEnv.id}/versions/${rtMan.publishedVersionId}`))
+      .status !== 'ready'
   ) {
     throw new Error('专用环境线上版本不是 ready');
   }
@@ -564,10 +540,8 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
   for (const s of genServers) {
     const tools = await c.get<ConnectorRef['tools']>(`/api/servers/${s.id}/tools`);
     const ref: ConnectorRef = { id: s.id, name: s.name, tools };
-    if (tools.some((t) => t.enabled && t.approvalMode === 'ask' && t.method === 'GET'))
-      apConn ??= ref;
-    if (tools.some((t) => t.enabled && t.approvalMode === 'allow' && t.method === 'GET'))
-      roConn ??= ref;
+    if (tools.some((t) => t.enabled && t.approvalMode === 'ask' && t.method === 'GET')) apConn ??= ref;
+    if (tools.some((t) => t.enabled && t.approvalMode === 'allow' && t.method === 'GET')) roConn ??= ref;
   }
   if (!roConn) gaps.add('缺少只读生成连接器工具');
   if (!apConn) gaps.add('缺少审批工具');
@@ -620,11 +594,7 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
     await screen.getByRole('button', '新建专家').first().tap();
     await browser.locator('#new-agent-name').fill(AGENT_DEFS.main.name);
     await browser.locator('#new-agent-role').click();
-    await browser
-      .locator('[role="option"]')
-      .filter({ hasText: AGENT_DEFS.main.role })
-      .first()
-      .click();
+    await browser.locator('[role="option"]').filter({ hasText: AGENT_DEFS.main.role }).first().click();
     await browser.locator('#new-agent-prompt').fill(AGENT_DEFS.main.prompt);
     await screen.getByRole('button', '高级设置', { exact: true }).tap();
     await browser.locator('#new-agent-model').fill(AGENT_DEFS.main.model);
@@ -645,8 +615,7 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
     m.initialization.main = { status: 'configuring', id: created.id };
     save();
   }
-  if (m.entities.agents.main?.id && m.entities.agents.main.id !== mainAgent.id)
-    conflict('主专家 ID 已变化');
+  if (m.entities.agents.main?.id && m.entities.agents.main.id !== mainAgent.id) conflict('主专家 ID 已变化');
   const main = mainAgent;
   m.entities.agents.main = main;
   save();
@@ -716,8 +685,7 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
   save();
 
   // 主专家绑定配置（UI）
-  const initMain =
-    m.initialization.main?.status === 'configuring' && m.initialization.main.id === main.id;
+  const initMain = m.initialization.main?.status === 'configuring' && m.initialization.main.id === main.id;
   const pre = await c.get<AgentDetail>(`/api/agents/${main.id}`);
   if (!mainMatches(pre) || pre.uiFormat !== 'markdown') conflict('主专家身份或内容已变化');
   const expBind = {
@@ -732,8 +700,7 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
     [pre.subAgentIds, expBind.subAgentIds],
     [pre.pluginBindings.map((p) => p.pluginId), expBind.pluginIds],
   ] as const) {
-    if (initMain ? act.some((id) => !exp.includes(id)) : !sameIds(act, exp))
-      conflict('主专家绑定不符');
+    if (initMain ? act.some((id) => !exp.includes(id)) : !sameIds(act, exp)) conflict('主专家绑定不符');
   }
   if (pre.runtimeEnvironmentId !== onlineEnv.id && !(initMain && pre.runtimeEnvironmentId === null))
     conflict('主专家运行环境已变化');
@@ -767,9 +734,9 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
   }
 
   // 规则 / 风格 / 记忆 / 工作流 / Hooks / 成员
-  const rule = (
-    await c.get<{ slug: string; content: string }[]>(`/api/agents/${main.id}/rules`)
-  ).find((x) => x.slug === 'procurement-guard');
+  const rule = (await c.get<{ slug: string; content: string }[]>(`/api/agents/${main.id}/rules`)).find(
+    (x) => x.slug === 'procurement-guard',
+  );
   if (!rule) {
     if (!initMain) conflict('采购规则缺失');
     await c.put(`/api/agents/${main.id}/rules/procurement-guard`, {
@@ -793,9 +760,7 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
   else if (!style.isSelected) conflict('采购简报风格不再选中');
 
   const memNames = new Set(
-    (await c.get<{ files: { name: string }[] }>(`/api/agents/${main.id}/memory`)).files.map(
-      (x) => x.name,
-    ),
+    (await c.get<{ files: { name: string }[] }>(`/api/agents/${main.id}/memory`)).files.map((x) => x.name),
   );
   for (const [name, content] of [
     ['procurement-strategy.md', MEMORY_THEME],
@@ -806,24 +771,21 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
       await c.put(`/api/agents/${main.id}/memory/${enc(name)}`, { content });
     } else {
       const cur = await c.get<{ content: string }>(`/api/agents/${main.id}/memory/${enc(name)}`);
-      const exp =
-        name === 'procurement-strategy.md' ? (m.memoryReview?.appliedContent ?? content) : content;
+      const exp = name === 'procurement-strategy.md' ? (m.memoryReview?.appliedContent ?? content) : content;
       if (cur.content !== exp) gaps.add(`专家记忆 ${name} 已被修改`);
     }
   }
 
   const exWf = (
-    await c.get<{ id: string; agentId: string; slug: string; content: string }[]>(
-      `/api/agents/${main.id}/workflows`,
-    )
+    await c.get<{ id: string; agentId: string; slug: string; content: string }[]>(`/api/agents/${main.id}/workflows`)
   ).find((x) => x.slug === WORKFLOW_SLUG);
   if (exWf && exWf.content !== WORKFLOW_CONTENT) gaps.add(`工作流 ${WORKFLOW_SLUG} 已被修改`);
   const wf =
     exWf ??
-    (await c.post<{ id: string; agentId: string; slug: string }>(
-      `/api/agents/${main.id}/workflows`,
-      { slug: WORKFLOW_SLUG, content: WORKFLOW_CONTENT },
-    ));
+    (await c.post<{ id: string; agentId: string; slug: string }>(`/api/agents/${main.id}/workflows`, {
+      slug: WORKFLOW_SLUG,
+      content: WORKFLOW_CONTENT,
+    }));
   m.entities.workflow = { id: wf.id, slug: wf.slug, agentId: wf.agentId };
   save();
 
@@ -835,27 +797,24 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
     }>(`/api/agents/${main.id}/hooks`);
   const hk = await getHooks();
   if (!(hk.enabled && isDeepStrictEqual(hk.config, HOOKS_CONFIG))) {
-    if (hk.enabled || hk.config !== null || hk.files.length > 0)
-      conflict('主专家 hooks 设置已被修改');
+    if (hk.enabled || hk.config !== null || hk.files.length > 0) conflict('主专家 hooks 设置已被修改');
     await c.put(`/api/agents/${main.id}/hooks/settings`, { enabled: true, config: HOOKS_CONFIG });
   }
   const exHf = (await getHooks()).files.find((x) => x.path === HOOK_FILE_PATH);
-  if (exHf && (exHf.content !== HOOK_FILE_CONTENT || !exHf.executable))
-    conflict('主专家 hooks 脚本已被修改');
+  if (exHf && (exHf.content !== HOOK_FILE_CONTENT || !exHf.executable)) conflict('主专家 hooks 脚本已被修改');
   const hf =
     exHf ??
-    (await c.put<{ id: string; agentId: string; path: string }>(
-      `/api/agents/${main.id}/hooks/files`,
-      { path: HOOK_FILE_PATH, content: HOOK_FILE_CONTENT, executable: true },
-    ));
+    (await c.put<{ id: string; agentId: string; path: string }>(`/api/agents/${main.id}/hooks/files`, {
+      path: HOOK_FILE_PATH,
+      content: HOOK_FILE_CONTENT,
+      executable: true,
+    }));
   m.entities.hookFile = { id: hf.id, path: hf.path, agentId: hf.agentId };
   save();
 
   if (
     !(
-      await c.get<{ items: { businessId: string }[] }>(
-        `/api/accounts?q=${enc(MEMBER_ID)}&limit=100&offset=0`,
-      )
+      await c.get<{ items: { businessId: string }[] }>(`/api/accounts?q=${enc(MEMBER_ID)}&limit=100&offset=0`)
     ).items.some((x) => x.businessId === MEMBER_ID)
   ) {
     conflict(`缺少数据集账户 ${MEMBER_ID}`);
@@ -938,8 +897,7 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
   }
 
   // 场景执行器
-  const getScen = (k: ScenarioKey) =>
-    (m.scenarios[k] ??= { status: 'pending', marker: `[${DATASET_ID}:${k}]` });
+  const getScen = (k: ScenarioKey) => (m.scenarios[k] ??= { status: 'pending', marker: `[${DATASET_ID}:${k}]` });
   const ensureScenario = async (cfg: {
     key: ScenarioKey;
     agent: AgentRef;
@@ -947,11 +905,7 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
     expected: string[];
     mode: 'ui' | 'api';
     attachment?: string;
-    interaction?:
-      | 'approve-optional'
-      | 'approve-required'
-      | 'cancel-at-approval'
-      | 'stop-after-start';
+    interaction?: 'approve-optional' | 'approve-required' | 'cancel-at-approval' | 'stop-after-start';
   }) => {
     const st = getScen(cfg.key);
     if (st.agentId && st.agentId !== cfg.agent.id) conflict(`场景 ${cfg.key} 专家已变化`);
@@ -982,8 +936,7 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
         return st;
       }
     } else {
-      if (st.status !== 'pending')
-        throw new Error(`场景 ${cfg.key} 已失败，不自动重试：${st.detail ?? ''}`);
+      if (st.status !== 'pending') throw new Error(`场景 ${cfg.key} 已失败，不自动重试：${st.detail ?? ''}`);
       st.agentId = cfg.agent.id;
       st.status = 'starting';
       save();
@@ -1007,9 +960,7 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
         await box.fill(body);
         if (cfg.attachment) {
           await browser.locator('input[aria-label="选择资料文件"]').setInputFiles(cfg.attachment);
-          await expect(
-            screen.getByText('QH-PO-2026-001-采购单.md', { exact: false }),
-          ).toBeVisible();
+          await expect(screen.getByText('QH-PO-2026-001-采购单.md', { exact: false })).toBeVisible();
         }
         const send = screen.getByRole('button', '发送消息');
         await expect(send).toBeEnabled({ timeout: 30_000 });
@@ -1060,8 +1011,7 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
           '缺审批结果',
         );
         if (cfg.interaction === 'cancel-at-approval') {
-          if (out.kind === 'terminal')
-            throw new Error(`场景 ${cfg.key} 审批前已终态 ${out.run.run.status}`);
+          if (out.kind === 'terminal') throw new Error(`场景 ${cfg.key} 审批前已终态 ${out.run.run.status}`);
           await expect(screen.getByRole('button', '停止运行')).toBeVisible({ timeout: 30_000 });
           await screen.getByRole('button', '停止运行').tap();
         } else if (out.kind === 'approval') {
@@ -1071,8 +1021,7 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
           await expect(screen.getByText('已批准', { exact: false })).toBeVisible({
             timeout: 30_000,
           });
-        } else if (cfg.interaction === 'approve-required')
-          throw new Error(`场景 ${cfg.key} 未产生审批即终态`);
+        } else if (cfg.interaction === 'approve-required') throw new Error(`场景 ${cfg.key} 未产生审批即终态`);
       }
     }
     const term = await waitRun(c, resolved.run.id, 12 * 60_000);
@@ -1162,8 +1111,7 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
     mode: 'ui',
     expected: ['cancelled'],
     interaction: 'stop-after-start',
-    message:
-      '请写一份 3000 字的采购交付分析，逐段展开供应商产能、物流排期、抽检方案和售后追溯，不要提前结束。',
+    message: '请写一份 3000 字的采购交付分析，逐段展开供应商产能、物流排期、抽检方案和售后追溯，不要提前结束。',
   });
   if (getScen('timeout').status === 'pending') {
     const before = await c.get<{ timeoutMs: number }>(`/api/agents/${main.id}`);
@@ -1233,11 +1181,7 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
   // 评估用例与批次
   const evalSpecs = [
     ['【青禾演示】评估通过-短语', '只回复这六个字：青禾采购评估通过。', '青禾采购评估通过'],
-    [
-      '【青禾演示】评估失败-哨兵',
-      '只回复这六个字：青禾采购评估通过。',
-      '青禾演示-永不出现在输出中的哨兵-9F3A',
-    ],
+    ['【青禾演示】评估失败-哨兵', '只回复这六个字：青禾采购评估通过。', '青禾演示-永不出现在输出中的哨兵-9F3A'],
   ] as const;
   const cases = await c.all<EvalCase>(`/api/eval/cases?agentId=${main.id}`);
   for (const [name, prompt, exp] of evalSpecs) {
@@ -1260,17 +1204,13 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
   if (
     exactCases.length !== 2 ||
     m.eval.caseIds.length !== 2 ||
-    !evalSpecs.every(([n, p, e]) =>
-      exactCases.some((x) => x.name === n && x.prompt === p && x.expectation === e),
-    )
+    !evalSpecs.every(([n, p, e]) => exactCases.some((x) => x.name === n && x.prompt === p && x.expectation === e))
   ) {
     conflict('评估用例集合不是两个固定用例');
   }
   let evalRunId = m.eval.runId;
   if (!evalRunId) {
-    const before = (
-      await c.get<{ items: { id: string }[] }>(`/api/eval/runs?agentId=${main.id}&limit=100`)
-    ).items;
+    const before = (await c.get<{ items: { id: string }[] }>(`/api/eval/runs?agentId=${main.id}&limit=100`)).items;
     if (before.length > 1) conflict('已有多个评估批次');
     if (before[0]) evalRunId = before[0].id;
     else {
@@ -1278,10 +1218,7 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
       await app.open(`/eval?agent=${enc(main.id)}`);
       const runBtn = screen.getByRole('button', '运行评估');
       await expect(runBtn).toBeEnabled({ timeout: 30_000 });
-      if (
-        JSON.stringify(await c.all<EvalCase>(`/api/eval/cases?agentId=${main.id}`)) !==
-        JSON.stringify(exactCases)
-      )
+      if (JSON.stringify(await c.all<EvalCase>(`/api/eval/cases?agentId=${main.id}`)) !== JSON.stringify(exactCases))
         conflict('发起前评估用例已变化');
       m.eval.status = 'starting';
       save();
@@ -1313,9 +1250,7 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
     evalDone.evalRun.passed !== 1 ||
     evalDone.evalRun.total !== 2
   ) {
-    gaps.add(
-      `评估结果不符：${evalDone.evalRun.status} ${evalDone.evalRun.passed}/${evalDone.evalRun.total}`,
-    );
+    gaps.add(`评估结果不符：${evalDone.evalRun.status} ${evalDone.evalRun.passed}/${evalDone.evalRun.total}`);
   }
 
   // 2 个定时任务 + 守护暂停
@@ -1375,14 +1310,10 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
           })
           .map((k) => `${k.name}=${k.value}`)
           .join('; ');
-        const guard = spawn(
-          process.execPath,
-          ['--use-system-ca', '--input-type=module', '-e', SCHEDULE_PAUSE_GUARD],
-          {
-            detached: true,
-            stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
-          },
-        );
+        const guard = spawn(process.execPath, ['--use-system-ca', '--input-type=module', '-e', SCHEDULE_PAUSE_GUARD], {
+          detached: true,
+          stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+        });
         await new Promise<void>((res, rej) => {
           guard.once('error', rej);
           guard.once('exit', (code) => rej(new Error(`守护提前退出 ${code}`)));
@@ -1416,11 +1347,7 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
       must(!paused.enabled || null, `定时任务 ${name} 暂停失败`);
     }
     const term = await waitRun(c, must(rec.runId, `任务 ${name} 缺运行`));
-    if (
-      term.run.trigger !== 'schedule' ||
-      term.run.agentId !== main.id ||
-      term.run.status !== 'succeeded'
-    ) {
+    if (term.run.trigger !== 'schedule' || term.run.agentId !== main.id || term.run.status !== 'succeeded') {
       gaps.add(`定时任务 ${name} 运行不符：${term.run.trigger}/${term.run.status}`);
     }
   }
@@ -1432,9 +1359,7 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
     name: 'procurement-strategy.md',
   };
   const exRevs = (
-    await c.get<{ items: { runId: string; target: unknown }[] }>(
-      `/api/memory-reviews?agentId=${enc(main.id)}&limit=50`,
-    )
+    await c.get<{ items: { runId: string; target: unknown }[] }>(`/api/memory-reviews?agentId=${enc(main.id)}&limit=50`)
   ).items;
   m.memoryReview ??= { key: crypto.randomUUID(), runId: null, appliedChangeId: null };
   const revRunId =
@@ -1445,8 +1370,7 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
         modelAgentId: sub.id,
         target: revTarget,
         sources: [{ conversationId: pConvId }],
-        instruction:
-          '把这次采购评审里可复用的结论整理成主题记忆条目：交期、抽检比例、违约金与售后追溯，保持简短。',
+        instruction: '把这次采购评审里可复用的结论整理成主题记忆条目：交期、抽检比例、违约金与售后追溯，保持简短。',
       })
     ).runId;
   m.memoryReview.runId = revRunId;
@@ -1478,12 +1402,7 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
   if (personal.content !== '' && personal.content !== PERSONAL_MEM) conflict('个人记忆已被修改');
   const pChangeId =
     personal.content === PERSONAL_MEM
-      ? ((
-          await findMemVer(
-            c,
-            (v) => v.target.kind === 'personal' && v.after.content === PERSONAL_MEM,
-          )
-        )?.id ?? null)
+      ? ((await findMemVer(c, (v) => v.target.kind === 'personal' && v.after.content === PERSONAL_MEM))?.id ?? null)
       : (
           await c.put<{ changeId: string }>('/api/me/memory', {
             content: PERSONAL_MEM,
@@ -1497,18 +1416,12 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
   const pRevId =
     m.personalMemory.reviewRunId ??
     (
-      await idempotentPost<{ runId: string }>(
-        browser,
-        '/api/memory-reviews',
-        m.personalMemory.reviewKey,
-        {
-          modelAgentId: sub.id,
-          target: { kind: 'personal' },
-          sources: [{ conversationId: pConvId }],
-          instruction:
-            '整理一条可复用的个人偏好：采购金额口径、结论优先与只使用虚构演示数据；与现有内容合并，保持简短。',
-        },
-      )
+      await idempotentPost<{ runId: string }>(browser, '/api/memory-reviews', m.personalMemory.reviewKey, {
+        modelAgentId: sub.id,
+        target: { kind: 'personal' },
+        sources: [{ conversationId: pConvId }],
+        instruction: '整理一条可复用的个人偏好：采购金额口径、结论优先与只使用虚构演示数据；与现有内容合并，保持简短。',
+      })
     ).runId;
   const pRevDet = await c.get<ReviewDetail>(`/api/memory-reviews/${pRevId}`);
   if (
@@ -1529,8 +1442,7 @@ test('business dataset build: five experts, chat/approval/stop/share, eval, sche
     3_000,
   );
   if (pRevDone.status !== 'succeeded') gaps.add(`个人记忆审核未成功：${pRevDone.status}`);
-  else if (pRevDone.decision !== 'pending')
-    gaps.add(`个人记忆审核决定不是待处理：${pRevDone.decision}`);
+  else if (pRevDone.decision !== 'pending') gaps.add(`个人记忆审核决定不是待处理：${pRevDone.decision}`);
 
   m.gaps = [...gaps];
   m.status = gaps.size === 0 ? 'complete' : 'partial';
@@ -1544,19 +1456,13 @@ test('business dataset verify: read-only checks for experts, scenarios, eval, sc
 }, async ({ app, browser }) => {
   test.skip(process.env.E2E_DEV_DATA !== '1', '仅 E2E_DEV_DATA=1 才运行');
   const c = apiClient(browser);
-  const m = must(
-    await readManifest<BusinessManifest | null>('business', null),
-    `缺少 ${datasetPath('business')}`,
-  );
+  const m = must(await readManifest<BusinessManifest | null>('business', null), `缺少 ${datasetPath('business')}`);
   const problems = [...m.gaps];
   const check = (ok: unknown, msg: string) => {
     if (!ok) problems.push(msg);
   };
 
-  check(
-    m.datasetId === DATASET_ID && originOf(app.baseUrl) === m.origin,
-    'manifest datasetId/origin 不一致',
-  );
+  check(m.datasetId === DATASET_ID && originOf(app.baseUrl) === m.origin, 'manifest datasetId/origin 不一致');
   await app.open('/agents');
   const me = await c.get<{ authenticated: boolean; user?: { businessId: string } }>('/api/auth/me');
   check(me.authenticated && me.user?.businessId === m.actor.businessId, '管理员会话或主体不一致');
@@ -1619,12 +1525,8 @@ test('business dataset verify: read-only checks for experts, scenarios, eval, sc
     main.subAgentIds.includes(sub.id) &&
       main.skillIds.length >= 2 &&
       main.pluginBindings.length >= 1 &&
-      Boolean(
-        m.entities.readOnlyConnector && main.serverIds.includes(m.entities.readOnlyConnector.id),
-      ) &&
-      Boolean(
-        m.entities.knowledge?.serverId && main.serverIds.includes(m.entities.knowledge.serverId),
-      ) &&
+      Boolean(m.entities.readOnlyConnector && main.serverIds.includes(m.entities.readOnlyConnector.id)) &&
+      Boolean(m.entities.knowledge?.serverId && main.serverIds.includes(m.entities.knowledge.serverId)) &&
       main.runtimeEnvironmentId === rt.id &&
       !m.timeoutOverride?.dirty &&
       openui.uiFormat === 'openui' &&
@@ -1636,18 +1538,14 @@ test('business dataset verify: read-only checks for experts, scenarios, eval, sc
     check(
       ag.runtimeEnvironmentId === rt.id &&
         (k !== 'sub' ||
-          Boolean(
-            m.entities.approvalConnector && ag.serverIds.includes(m.entities.approvalConnector.id),
-          )),
+          Boolean(m.entities.approvalConnector && ag.serverIds.includes(m.entities.approvalConnector.id))),
       `${k} 环境或审批绑定异常`,
     );
   }
 
   // 规则 / 风格 / 记忆 / 工作流 / Hooks / 成员 / 文件视图
   check(
-    (await c.get<{ slug: string }[]>(`/api/agents/${main.id}/rules`)).some(
-      (x) => x.slug === 'procurement-guard',
-    ),
+    (await c.get<{ slug: string }[]>(`/api/agents/${main.id}/rules`)).some((x) => x.slug === 'procurement-guard'),
     '缺采购规则',
   );
   const styles = await c.get<{ slug: string; isSelected: boolean; body: string }[]>(
@@ -1658,11 +1556,9 @@ test('business dataset verify: read-only checks for experts, scenarios, eval, sc
       styles.some((x) => x.slug === 'procurement-brief' && x.isSelected && x.body === STYLE_BODY),
     '输出风格异常',
   );
-  const memFiles = (await c.get<{ files: { name: string }[] }>(`/api/agents/${main.id}/memory`))
-    .files;
+  const memFiles = (await c.get<{ files: { name: string }[] }>(`/api/agents/${main.id}/memory`)).files;
   check(
-    memFiles.some((x) => x.name === 'MEMORY.md') &&
-      memFiles.some((x) => x.name === 'procurement-strategy.md'),
+    memFiles.some((x) => x.name === 'MEMORY.md') && memFiles.some((x) => x.name === 'procurement-strategy.md'),
     '记忆文件缺失',
   );
   const wfs = (
@@ -1736,9 +1632,7 @@ test('business dataset verify: read-only checks for experts, scenarios, eval, sc
       files.selectedOutputStyle === 'procurement-brief' &&
       files.plugins.length >= 1 &&
       files.workflows.some((x) => x.slug === WORKFLOW_SLUG && x.content === WORKFLOW_CONTENT) &&
-      files.hookFiles.some(
-        (x) => x.path === HOOK_FILE_PATH && x.content === HOOK_FILE_CONTENT && x.executable,
-      ),
+      files.hookFiles.some((x) => x.path === HOOK_FILE_PATH && x.content === HOOK_FILE_CONTENT && x.executable),
     '工作区文件预览缺失项',
   );
 
@@ -1768,9 +1662,7 @@ test('business dataset verify: read-only checks for experts, scenarios, eval, sc
       '采购运行无 Markdown 附件',
     );
     const art = (
-      await c.get<{ items: OutputFile[] }>(
-        `/api/conversations/${conv.conversation.id}/outputs?limit=50`,
-      )
+      await c.get<{ items: OutputFile[] }>(`/api/conversations/${conv.conversation.id}/outputs?limit=50`)
     ).items.find((x) => x.runId === pRun.run.id && x.path.endsWith('.md'));
     check(art, '采购运行无 Markdown 成果');
     if (art) {
@@ -1806,12 +1698,8 @@ test('business dataset verify: read-only checks for experts, scenarios, eval, sc
     );
   const apCan = await expectRun('approval-cancel', 'cancelled');
   if (apCan) {
-    const aps = (await c.get<{ items: ApprovalItem[] }>(`/api/runs/${apCan.run.id}/approvals`))
-      .items;
-    check(
-      aps.length > 0 && !aps.some((x) => x.waiting) && !aps.some((x) => x.approvedAt !== null),
-      '审批取消记录异常',
-    );
+    const aps = (await c.get<{ items: ApprovalItem[] }>(`/api/runs/${apCan.run.id}/approvals`)).items;
+    check(aps.length > 0 && !aps.some((x) => x.waiting) && !aps.some((x) => x.approvedAt !== null), '审批取消记录异常');
   }
   await expectRun('stop', 'cancelled');
   await expectRun('timeout', 'timeout');
@@ -1860,20 +1748,14 @@ test('business dataset verify: read-only checks for experts, scenarios, eval, sc
   );
   for (const r of evDet.results) {
     if (!r.runId) problems.push(`评估用例「${r.name}」缺 runId`);
-    else
-      check(
-        (await c.get<RunDetail>(`/api/runs/${r.runId}`)).run.status === 'succeeded',
-        '评估底层运行失败',
-      );
+    else check((await c.get<RunDetail>(`/api/runs/${r.runId}`)).run.status === 'succeeded', '评估底层运行失败');
   }
 
   const { conversationId: sConv, runId: sRun, path: sPath } = m.shares;
   check(Boolean(sConv && sRun && sPath), '缺成果分享定位信息');
   if (sConv && sRun && sPath) {
     const sh = (
-      await c.get<{ items: ShareItem[] }>(
-        `/api/conversations/${sConv}/output-shares?runId=${sRun}&path=${enc(sPath)}`,
-      )
+      await c.get<{ items: ShareItem[] }>(`/api/conversations/${sConv}/output-shares?runId=${sRun}&path=${enc(sPath)}`)
     ).items;
     const active = sh.filter((x) => x.revokedAt === null);
     check(active.length >= 1 && sh.some((x) => x.revokedAt !== null), '分享状态不完整');
@@ -1883,37 +1765,24 @@ test('business dataset verify: read-only checks for experts, scenarios, eval, sc
           const r = await fetch('/api/public/output-shares/${active[0].id}', { headers: { authorization: 'Bearer ' + ${JSON.stringify(tok)} } });
           return { status: r.status, body: await r.json().catch(() => null) };
         })()`)) as { status: number; body: unknown };
-      check(
-        pub.status === 200 && JSON.stringify(pub.body).includes('QH-PO-2026-001'),
-        '公开分享校验失败',
-      );
+      check(pub.status === 200 && JSON.stringify(pub.body).includes('QH-PO-2026-001'), '公开分享校验失败');
     }
   }
 
-  const rev = await c.get<ReviewDetail>(
-    `/api/memory-reviews/${must(m.memoryReview?.runId, '缺记忆审核')}`,
-  );
+  const rev = await c.get<ReviewDetail>(`/api/memory-reviews/${must(m.memoryReview?.runId, '缺记忆审核')}`);
   check(
-    rev.status === 'succeeded' &&
-      rev.decision === 'applied' &&
-      Boolean(rev.proposal) &&
-      Boolean(rev.appliedChangeId),
+    rev.status === 'succeeded' && rev.decision === 'applied' && Boolean(rev.proposal) && Boolean(rev.appliedChangeId),
     '记忆审核校验失败',
   );
   const pMem = must(m.personalMemory, '缺个人记忆');
   const myMem = await c.get<{ content: string; revision: number }>('/api/me/memory');
-  const pRev = await c.get<ReviewDetail>(
-    `/api/memory-reviews/${must(pMem.reviewRunId, '缺个人记忆审核')}`,
-  );
+  const pRev = await c.get<ReviewDetail>(`/api/memory-reviews/${must(pMem.reviewRunId, '缺个人记忆审核')}`);
   check(
     myMem.content === PERSONAL_MEM &&
       myMem.revision >= 1 &&
       (await findMemVer(
         c,
-        (v) =>
-          v.id === pMem.changeId &&
-          v.target.kind === 'personal' &&
-          v.after.content === PERSONAL_MEM,
+        (v) => v.id === pMem.changeId && v.target.kind === 'personal' && v.after.content === PERSONAL_MEM,
       )) !== null &&
       pRev.target.kind === 'personal' &&
       pRev.modelAgentId === sub.id &&
@@ -1921,12 +1790,9 @@ test('business dataset verify: read-only checks for experts, scenarios, eval, sc
       pRev.decision === 'pending' &&
       Boolean(pRev.proposal) &&
       pRev.before.content === PERSONAL_MEM &&
-      pRev.sources.some(
-        (s) => s.conversationId === m.scenarios['purchase-success']?.conversationId,
-      ),
+      pRev.sources.some((s) => s.conversationId === m.scenarios['purchase-success']?.conversationId),
     '个人记忆或审核校验失败',
   );
 
-  if (problems.length > 0)
-    throw new Error(`业务数据验收失败：\n- ${[...new Set(problems)].join('\n- ')}`);
+  if (problems.length > 0) throw new Error(`业务数据验收失败：\n- ${[...new Set(problems)].join('\n- ')}`);
 });

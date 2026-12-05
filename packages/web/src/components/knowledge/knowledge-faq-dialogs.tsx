@@ -50,9 +50,7 @@ export const metaStr = (m: Record<string, unknown> | undefined, k: string) =>
 const faqVal = knowledgeFaqSchema.pick({ question: true, answers: true });
 const faqFormSchema = z
   .object({
-    title: z
-      .string()
-      .max(KNOWLEDGE_DOCUMENT_TITLE_MAX_CHARS, `最多 ${KNOWLEDGE_DOCUMENT_TITLE_MAX_CHARS} 个字符`),
+    title: z.string().max(KNOWLEDGE_DOCUMENT_TITLE_MAX_CHARS, `最多 ${KNOWLEDGE_DOCUMENT_TITLE_MAX_CHARS} 个字符`),
     question: z.string(),
     similarQuestions: z.string(),
     negativeQuestions: z.string(),
@@ -106,12 +104,7 @@ export function FaqDialog({
   if (documentId !== undefined && detail.data === undefined) {
     return (
       <ModalDialog title="编辑 FAQ" onClose={onClose}>
-        <QueryView
-          pending={detail.isPending}
-          error={detail.error}
-          onRetry={() => void detail.refetch()}
-          rows={4}
-        />
+        <QueryView pending={detail.isPending} error={detail.error} onRetry={() => void detail.refetch()} rows={4} />
       </ModalDialog>
     );
   }
@@ -227,13 +220,7 @@ function FaqEditorDialog({
                 disabled={pending}
               />
             </FieldGroup>
-            <FormField
-              control={form.control}
-              name="question"
-              label="标准问"
-              required
-              disabled={pending}
-            />
+            <FormField control={form.control} name="question" label="标准问" required disabled={pending} />
             <FieldGroup className="grid gap-3 sm:grid-cols-2">
               <TextareaField
                 control={form.control}
@@ -327,13 +314,7 @@ function FaqEditorDialog({
                 description={form.watch('isRecommended') ? '可被推荐筛选命中' : '不参与推荐筛选'}
               />
             </FieldGroup>
-            <FormField
-              control={form.control}
-              name="tags"
-              label="标签"
-              placeholder="以逗号分隔"
-              disabled={pending}
-            />
+            <FormField control={form.control} name="tags" label="标签" placeholder="以逗号分隔" disabled={pending} />
           </>
         );
       }}
@@ -367,9 +348,7 @@ export function FaqPublishDialog({
   const missing = js.missing.size > 0;
   const st = jobId ? js.statuses.get(jobId) : undefined;
   const importDraft =
-    draft != null &&
-    draft.metadata.faqImport !== undefined &&
-    draft.metadata.publication !== 'published';
+    draft != null && draft.metadata.faqImport !== undefined && draft.metadata.publication !== 'published';
   const indexOk = (!draftJobId || st === 'succeeded') && !missing;
   const indexFailed = (st === 'failed' || st === 'cancelled') && !missing;
 
@@ -401,13 +380,9 @@ export function FaqPublishDialog({
                   : '没有待发布的草稿；当前发布版本已是最新。'}
               </p>
               {importDraft ? (
-                <p className="text-xs text-danger">
-                  该草稿属于导入批次，请在导入对话框中整批发布。
-                </p>
+                <p className="text-xs text-danger">该草稿属于导入批次，请在导入对话框中整批发布。</p>
               ) : draft && draftJobId && missing ? (
-                <p className="text-xs text-danger">
-                  本次索引任务记录已被清理，无法确认索引结果，暂不能发布。
-                </p>
+                <p className="text-xs text-danger">本次索引任务记录已被清理，无法确认索引结果，暂不能发布。</p>
               ) : draft && draftJobId && st === undefined ? (
                 <p className="text-xs text-muted-foreground">等待本次索引任务完成…</p>
               ) : indexFailed ? (
@@ -475,16 +450,9 @@ export function FaqHistoryDialog({
   const [selId, setSelId] = useState<string | null>(null);
   const selected = versions.versions.find((v) => v.id === selId) ?? null;
   const blocked =
-    selected !== null &&
-    selected.metadata.faqImport !== undefined &&
-    selected.metadata.publication !== 'published';
+    selected !== null && selected.metadata.faqImport !== undefined && selected.metadata.publication !== 'published';
   return (
-    <ModalDialog
-      title="FAQ 版本历史"
-      pending={rollback.isPending}
-      className="max-w-170 sm:max-w-170"
-      onClose={onClose}
-    >
+    <ModalDialog title="FAQ 版本历史" pending={rollback.isPending} className="max-w-170 sm:max-w-170" onClose={onClose}>
       {({ close }) => (
         <QueryView
           pending={versions.isPending}
@@ -509,9 +477,7 @@ export function FaqHistoryDialog({
                   >
                     <span className="flex flex-wrap items-center gap-2 text-xs">
                       <span className="font-medium text-fg">{versionLabel(v)}</span>
-                      {v.id === item.currentVersionId && (
-                        <StatusBadge tone="success">当前发布</StatusBadge>
-                      )}
+                      {v.id === item.currentVersionId && <StatusBadge tone="success">当前发布</StatusBadge>}
                       <span className="ml-auto text-2xs text-muted-foreground">
                         {new Date(v.createdAt).toLocaleString('zh-CN')}
                       </span>
@@ -520,10 +486,7 @@ export function FaqHistoryDialog({
                       {v.faq ? v.faq.question : '没有 FAQ 正文'}
                     </span>
                     {v.faq?.answers.map((a) => (
-                      <span
-                        key={`${v.id}-${a}`}
-                        className="line-clamp-2 text-xs text-muted-foreground"
-                      >
+                      <span key={`${v.id}-${a}`} className="line-clamp-2 text-xs text-muted-foreground">
                         {a}
                       </span>
                     ))}
@@ -534,23 +497,14 @@ export function FaqHistoryDialog({
             {canPublish && versions.versions.length > 0 && (
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs text-muted-foreground">
-                  {blocked
-                    ? '导入批次草稿需整批发布，不能逐条上线'
-                    : !selected
-                      ? '选择要回退的版本'
-                      : ''}
+                  {blocked ? '导入批次草稿需整批发布，不能逐条上线' : !selected ? '选择要回退的版本' : ''}
                 </span>
                 <div className="ml-auto flex gap-2">
                   <Button variant="outline" onClick={close} disabled={rollback.isPending}>
                     取消
                   </Button>
                   <Button
-                    disabled={
-                      !selected ||
-                      selected.id === item.currentVersionId ||
-                      blocked ||
-                      rollback.isPending
-                    }
+                    disabled={!selected || selected.id === item.currentVersionId || blocked || rollback.isPending}
                     aria-busy={rollback.isPending}
                     data-agent-confirm={
                       selected

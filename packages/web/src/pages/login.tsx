@@ -6,11 +6,7 @@ import { animateBrand, Brand } from '../components/brand.js';
 import { Button } from '../components/ui/button.js';
 import { Field, FieldError, FieldGroup, FieldLabel } from '../components/ui/field.js';
 import { Input } from '../components/ui/input.js';
-import {
-  PasswordInput,
-  PasswordInputControl,
-  PasswordInputToggle,
-} from '../components/ui/password-input.js';
+import { PasswordInput, PasswordInputControl, PasswordInputToggle } from '../components/ui/password-input.js';
 import { ApiError, api, errorMessage } from '../lib/api.js';
 import { resolveReturnTo } from '../lib/auth-redirect.js';
 import { clearSessionQueries, meQuery, queryClient } from '../lib/queries.js';
@@ -79,14 +75,11 @@ export function LoginPage() {
     },
     onError: (cause) =>
       setError(
-        cause instanceof ApiError && cause.status === 401
-          ? '用户名或密码错误，请检查后重试。'
-          : errorMessage(cause),
+        cause instanceof ApiError && cause.status === 401 ? '用户名或密码错误，请检查后重试。' : errorMessage(cause),
       ),
   });
   const pending = login.isPending;
-  const describedBy =
-    [expired && 'login-expired', error && 'login-error'].filter(Boolean).join(' ') || undefined;
+  const describedBy = [expired && 'login-expired', error && 'login-error'].filter(Boolean).join(' ') || undefined;
   const onCaps = (e: React.KeyboardEvent) => setCapsLock(e.getModifierState('CapsLock'));
 
   return (
@@ -96,11 +89,7 @@ export function LoginPage() {
           <Logo size="h-9" className="self-start" />
           <div className="flex flex-1 items-center justify-center py-8">
             <div className="w-[86%] overflow-hidden rounded-xl border border-line bg-surface shadow-panel">
-              <img
-                src="/brand/product-showcase.png"
-                alt="PACE 工作台界面预览"
-                className="block w-full"
-              />
+              <img src="/brand/product-showcase.png" alt="PACE 工作台界面预览" className="block w-full" />
             </div>
           </div>
           <p className="text-sm text-muted-foreground">PACE · 内部智能体工作台</p>
@@ -165,11 +154,7 @@ export function LoginPage() {
                       <PasswordInputToggle />
                     </PasswordInput>
                     {capsLock && (
-                      <p
-                        role="status"
-                        aria-live="polite"
-                        className="mt-1.5 text-xs text-muted-foreground"
-                      >
+                      <p role="status" aria-live="polite" className="mt-1.5 text-xs text-muted-foreground">
                         大写锁定已开启
                       </p>
                     )}
@@ -179,13 +164,7 @@ export function LoginPage() {
                 <FieldError id="login-error" className="break-words">
                   {error ?? undefined}
                 </FieldError>
-                <Button
-                  type="submit"
-                  variant="solid"
-                  className="h-11 w-full"
-                  disabled={pending}
-                  aria-busy={pending}
-                >
+                <Button type="submit" variant="solid" className="h-11 w-full" disabled={pending} aria-busy={pending}>
                   {pending ? '正在登录…' : error ? '重试' : '登录'}
                 </Button>
               </FieldGroup>

@@ -1,13 +1,7 @@
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { Plus, Trash2 } from 'lucide-react';
 import { type ComponentProps, type ReactNode, useEffect, useId, useRef, useState } from 'react';
-import {
-  Controller,
-  type DefaultValues,
-  type FieldPath,
-  type FieldValues,
-  type UseFormReturn,
-} from 'react-hook-form';
+import { Controller, type DefaultValues, type FieldPath, type FieldValues, type UseFormReturn } from 'react-hook-form';
 import type { z } from 'zod';
 import { cn } from '../lib/cn.js';
 import { applyProblemToForm } from '../lib/form.js';
@@ -19,14 +13,7 @@ import { SourceEditor } from './source-editor.js';
 import { EmptyState, ErrorState, LoadingState } from './states.js';
 import { Button } from './ui/button.js';
 import { Field, FieldError, FieldGroup, FieldLabel } from './ui/field.js';
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from './ui/select.js';
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from './ui/select.js';
 
 export type MarkdownFileItem = {
   id?: string | undefined;
@@ -36,10 +23,7 @@ export type MarkdownFileItem = {
 };
 type GuardAction<T> = { type: 'open'; item: T } | { type: 'create' } | { type: 'delete'; item: T };
 
-export type MarkdownFileCrudPanelProps<
-  TItem extends MarkdownFileItem,
-  TValues extends FieldValues,
-> = {
+export type MarkdownFileCrudPanelProps<TItem extends MarkdownFileItem, TValues extends FieldValues> = {
   items: readonly TItem[] | undefined;
   isPending: boolean;
   isError: boolean;
@@ -97,8 +81,7 @@ export function MarkdownFileCrudPanel<TItem extends MarkdownFileItem, TValues ex
     if (autoSelected.current || p.items === undefined) return;
     autoSelected.current = true;
     if (selectedKey !== null || creating) return;
-    const first =
-      (p.preferredKey ? p.items.find((it) => it.key === p.preferredKey) : undefined) ?? p.items[0];
+    const first = (p.preferredKey ? p.items.find((it) => it.key === p.preferredKey) : undefined) ?? p.items[0];
     if (!first) return;
     setSelectedKey(first.key);
     form.reset(p.toFormValues(first));
@@ -178,17 +161,11 @@ export function MarkdownFileCrudPanel<TItem extends MarkdownFileItem, TValues ex
                 onClick={() => request({ type: 'open', item })}
                 className={cn(
                   NAV_BTN,
-                  selectedKey === item.key
-                    ? 'bg-selected text-selected-foreground'
-                    : 'hover:bg-hover',
+                  selectedKey === item.key ? 'bg-selected text-selected-foreground' : 'hover:bg-hover',
                 )}
               >
                 <span className="truncate">{item.label ?? item.key}</span>
-                {item.badge && (
-                  <span className="ml-auto shrink-0 text-2xs text-muted-foreground">
-                    {item.badge}
-                  </span>
-                )}
+                {item.badge && <span className="ml-auto shrink-0 text-2xs text-muted-foreground">{item.badge}</span>}
               </ButtonPrimitive>
             </li>
           ))}
@@ -250,11 +227,7 @@ export function MarkdownFileCrudPanel<TItem extends MarkdownFileItem, TValues ex
                 control={form.control}
                 name={p.contentField}
                 render={({ field, fieldState }) => (
-                  <Field
-                    className="gap-1.5"
-                    data-disabled={disabled}
-                    data-invalid={Boolean(fieldState.error)}
-                  >
+                  <Field className="gap-1.5" data-disabled={disabled} data-invalid={Boolean(fieldState.error)}>
                     <FieldLabel htmlFor={contentId}>{p.contentLabel ?? '正文'}</FieldLabel>
                     <SourceEditor
                       id={contentId}

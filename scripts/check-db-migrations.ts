@@ -1,17 +1,7 @@
-import {
-  cpSync,
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  statSync,
-} from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 
-const isObj = (v: unknown): v is Record<string, unknown> =>
-  v !== null && typeof v === 'object' && !Array.isArray(v);
+const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const listSql = (dir: string) =>
   existsSync(dir)
     ? readdirSync(dir, { withFileTypes: true })
@@ -34,8 +24,7 @@ function readJournal(path: string): { entries?: unknown[] | undefined; error?: s
 
 function validateJournal(dir: string) {
   const jPath = join(dir, 'meta', '_journal.json');
-  if (!existsSync(jPath))
-    return { errors: [`[db-migrations] 缺少迁移索引文件: ${jPath}`], count: 0 };
+  if (!existsSync(jPath)) return { errors: [`[db-migrations] 缺少迁移索引文件: ${jPath}`], count: 0 };
   const parsed = readJournal(jPath);
   if (parsed.error) return { errors: [parsed.error], count: 0 };
   if (!parsed.entries?.length)
@@ -67,8 +56,7 @@ function validateJournal(dir: string) {
     const sqlPath = join(dir, `${raw.tag}.sql`);
     if (!existsSync(sqlPath) || !statSync(sqlPath).isFile())
       errors.push(`[db-migrations] 迁移 ${raw.tag} 缺少对应 SQL 文件: ${sqlPath}`);
-    else if (!readFileSync(sqlPath, 'utf8').trim())
-      errors.push(`[db-migrations] 迁移 SQL 文件为空: ${sqlPath}`);
+    else if (!readFileSync(sqlPath, 'utf8').trim()) errors.push(`[db-migrations] 迁移 SQL 文件为空: ${sqlPath}`);
   }
   for (const name of listSql(dir)) {
     if (!seen.has(name.slice(0, -4)))
@@ -98,12 +86,7 @@ const drizzleBin = (root: string) => {
   return existsSync(local) ? local : join(root, 'node_modules', '.bin', 'drizzle-kit');
 };
 
-async function runDrizzleChecks(
-  root: string,
-  migrationsDir: string,
-  count: number,
-  tmpDir: string,
-) {
+async function runDrizzleChecks(root: string, migrationsDir: string, count: number, tmpDir: string) {
   const bin = drizzleBin(root);
   if (!existsSync(bin)) return `[db-migrations] 找不到 drizzle-kit 可执行文件: ${bin}`;
   if (

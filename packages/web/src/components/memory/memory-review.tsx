@@ -59,8 +59,7 @@ const EVIDENCE_LABEL: Record<MemoryReviewEvidenceKind, string> = {
 const CODE_CLS =
   'min-w-0 [&_code>span]:min-w-0 [&_code>span>span]:min-w-0 [&_code>span>span]:whitespace-pre-wrap [&_code>span>span]:break-words [&_code>span>span]:[overflow-wrap:anywhere]';
 
-const hasChanges = (r: MemoryReview) =>
-  r.proposal !== null && memoryReviewHasChanges(r.target, r.before, r.proposal);
+const hasChanges = (r: MemoryReview) => r.proposal !== null && memoryReviewHasChanges(r.target, r.before, r.proposal);
 const isActive = (r: MemoryReview) => r.status === 'queued' || r.status === 'running';
 const viewOf = (r: MemoryReview): MemoryReviewView =>
   isActive(r)
@@ -85,9 +84,7 @@ function decisionInfo(
 ): { label: string; tone: 'default' | 'success' | 'warn' | 'outline' } | null {
   if (r.status !== 'succeeded') return null;
   if (r.decision === 'pending')
-    return hasChanges(r)
-      ? { label: '待采用', tone: 'warn' }
-      : { label: '无需变更', tone: 'default' };
+    return hasChanges(r) ? { label: '待采用', tone: 'warn' } : { label: '无需变更', tone: 'default' };
   if (r.decision === 'rejected') return { label: '已拒绝', tone: 'default' };
   return rb ? { label: '已回滚', tone: 'outline' } : { label: '已采用', tone: 'success' };
 }
@@ -126,20 +123,13 @@ function targetLink(r: MemoryReview) {
   );
 }
 
-function buildSections(
-  r: MemoryReview,
-  canReadConvs: boolean,
-  busy: boolean,
-): InspectorSectionSpec[] {
+function buildSections(r: MemoryReview, canReadConvs: boolean, busy: boolean): InspectorSectionSpec[] {
   const active = isActive(r);
   const ok = r.status === 'succeeded';
-  const after = r.proposal
-    ? memoryReviewAfter(r.target, r.before, r.proposal.proposedContent)
-    : r.before;
+  const after = r.proposal ? memoryReviewAfter(r.target, r.before, r.proposal.proposedContent) : r.before;
   const secs: InspectorSectionSpec[] = [];
   if (ok && !hasChanges(r)) {
-    if (r.before.content?.trim())
-      secs.push({ title: '当前内容', content: <Code code={r.before.content} /> });
+    if (r.before.content?.trim()) secs.push({ title: '当前内容', content: <Code code={r.before.content} /> });
   } else {
     secs.push({
       title: '内容对比',
@@ -177,9 +167,7 @@ function buildSections(
   if (r.proposal) {
     secs.push({
       title: '理由',
-      content: (
-        <p className="whitespace-pre-wrap text-sm leading-relaxed text-fg">{r.proposal.summary}</p>
-      ),
+      content: <p className="whitespace-pre-wrap text-sm leading-relaxed text-fg">{r.proposal.summary}</p>,
     });
   }
   if (r.proposal?.evidence.length) {
@@ -310,8 +298,8 @@ export function MemoryReviews(p: {
     ).values(),
   ];
   const reversed = new Set(
-    useQueries({ queries: appliedTargets.map((t) => memoryVersionsQuery(t, canReadT(t))) }).flatMap(
-      (q) => (q.data?.items ?? []).flatMap((c) => (c.reversesChangeId ? [c.reversesChangeId] : [])),
+    useQueries({ queries: appliedTargets.map((t) => memoryVersionsQuery(t, canReadT(t))) }).flatMap((q) =>
+      (q.data?.items ?? []).flatMap((c) => (c.reversesChangeId ? [c.reversesChangeId] : [])),
     ),
   );
   const isRb = (r: MemoryReview) => r.appliedChangeId !== null && reversed.has(r.appliedChangeId);
@@ -398,11 +386,7 @@ export function MemoryReviews(p: {
         return (
           <div className="flex min-w-0 flex-col gap-0.5">
             <span className="truncate font-medium text-fg">{t.detail ?? t.label}</span>
-            {r.proposal && (
-              <span className="line-clamp-1 text-xs text-muted-foreground">
-                {r.proposal.summary}
-              </span>
-            )}
+            {r.proposal && <span className="line-clamp-1 text-xs text-muted-foreground">{r.proposal.summary}</span>}
           </div>
         );
       },
@@ -418,9 +402,7 @@ export function MemoryReviews(p: {
     {
       id: 'status',
       header: '运行状态',
-      cell: (r) => (
-        <StatusBadge tone={runStatusVariant[r.status]}>{runStatusLabel[r.status]}</StatusBadge>
-      ),
+      cell: (r) => <StatusBadge tone={runStatusVariant[r.status]}>{runStatusLabel[r.status]}</StatusBadge>,
     },
     {
       id: 'cost',
@@ -461,20 +443,14 @@ export function MemoryReviews(p: {
         onClick: () => runAct(r.runId, () => cancel.mutateAsync(r.runId)),
       },
       {
-        show:
-          r.decision === 'applied' &&
-          Boolean(r.appliedChangeId) &&
-          !rb &&
-          canWrite &&
-          canWriteT(r.target),
+        show: r.decision === 'applied' && Boolean(r.appliedChangeId) && !rb && canWrite && canWriteT(r.target),
         key: 'rb',
         label: rollback.isPending ? '回滚中…' : '回滚',
         pending: rollback.isPending,
         confirm: `回滚已采用的${tLabel}变更，恢复为修改前内容`,
         icon: <RotateCcw data-icon="inline-start" aria-hidden="true" />,
         onClick: () =>
-          r.appliedChangeId &&
-          runAct(r.runId, () => rollback.mutateAsync(r.appliedChangeId ?? ''), '已回滚这次变更'),
+          r.appliedChangeId && runAct(r.runId, () => rollback.mutateAsync(r.appliedChangeId ?? ''), '已回滚这次变更'),
       },
       {
         show: !active && r.decision !== 'applied' && canReview && canUseAgents && canAct,
@@ -537,11 +513,7 @@ export function MemoryReviews(p: {
       onRetry={() => void reviews.refetch()}
       count={visible.length}
       countLabel="条"
-      beforeContent={
-        agents.isError ? (
-          <ErrorState error={agents.error} onRetry={() => void agents.refetch()} />
-        ) : null
-      }
+      beforeContent={agents.isError ? <ErrorState error={agents.error} onRetry={() => void agents.refetch()} /> : null}
       activeFilterCount={(canReadAgents && p.agentId ? 1 : 0) + (p.stage ? 1 : 0)}
       filterChips={filterChips}
       onClearFilters={clearFilters}
@@ -610,11 +582,7 @@ export function MemoryReviews(p: {
             : []),
           {
             label: '运行状态',
-            value: (
-              <StatusBadge tone={runStatusVariant[r.status]}>
-                {runStatusLabel[r.status]}
-              </StatusBadge>
-            ),
+            value: <StatusBadge tone={runStatusVariant[r.status]}>{runStatusLabel[r.status]}</StatusBadge>,
           },
           ...(r.costUsd ? [{ label: '成本', value: formatCost(r.costUsd), mono: true }] : []),
         ],
@@ -675,12 +643,8 @@ export function MemoryReviews(p: {
             eyebrow={({ r }) =>
               r && (
                 <>
-                  <StatusBadge tone={runStatusVariant[r.status]}>
-                    {runStatusLabel[r.status]}
-                  </StatusBadge>
-                  {r.status === 'succeeded' && !hasChanges(r) && (
-                    <StatusBadge tone="default">无需变更</StatusBadge>
-                  )}
+                  <StatusBadge tone={runStatusVariant[r.status]}>{runStatusLabel[r.status]}</StatusBadge>
+                  {r.status === 'succeeded' && !hasChanges(r) && <StatusBadge tone="default">无需变更</StatusBadge>}
                 </>
               )
             }
@@ -702,11 +666,7 @@ export function MemoryReviews(p: {
             {({ r }) => {
               if (!r) {
                 return fetched.isError ? (
-                  <ErrorState
-                    error={fetched.error}
-                    onRetry={() => void fetched.refetch()}
-                    title="没有找到这条提案"
-                  />
+                  <ErrorState error={fetched.error} onRetry={() => void fetched.refetch()} title="没有找到这条提案" />
                 ) : (
                   <LoadingState rows={3} />
                 );
@@ -725,9 +685,7 @@ export function MemoryReviews(p: {
                       <span>{rb ? '已回滚这次变更。' : '提案已采用。'}</span>
                       {!rb && targetLink(r)}
                       {r.appliedChangeId && !rb && (
-                        <span className="font-mono text-xs text-muted-foreground">
-                          {r.appliedChangeId}
-                        </span>
+                        <span className="font-mono text-xs text-muted-foreground">{r.appliedChangeId}</span>
                       )}
                     </div>
                   )}
@@ -737,14 +695,9 @@ export function MemoryReviews(p: {
                       {targetLink(r)}
                     </div>
                   )}
-                  {r.status === 'succeeded' &&
-                    r.decision === 'pending' &&
-                    hasChanges(r) &&
-                    (!canWrite || !canAct) && (
-                      <p className="text-sm text-muted-foreground">
-                        你没有写入该目标的权限，当前提案只读。
-                      </p>
-                    )}
+                  {r.status === 'succeeded' && r.decision === 'pending' && hasChanges(r) && (!canWrite || !canAct) && (
+                    <p className="text-sm text-muted-foreground">你没有写入该目标的权限，当前提案只读。</p>
+                  )}
                   {errors[r.runId] && (
                     <div role="alert" className="text-sm text-danger">
                       {errors[r.runId]}

@@ -1,10 +1,4 @@
-import {
-  AppError,
-  CONFIG_STALE_MESSAGE,
-  decryptSecrets,
-  encryptSecrets,
-  fail,
-} from '@agentport/core';
+import { AppError, CONFIG_STALE_MESSAGE, decryptSecrets, encryptSecrets, fail } from '@agentport/core';
 import { type CursorPage, type Database, repo } from '@agentport/db';
 import {
   type ApiTool,
@@ -70,8 +64,7 @@ export const toApiTool = (row: repo.servers.ApiToolRow): ApiTool =>
 
 async function splitInput(input: ServerInput, key: string, mcpToken?: string) {
   const secrets = input.kind === 'stdio' ? input.env : input.headers;
-  const secretsEncrypted =
-    Object.keys(secrets).length > 0 ? await encryptSecrets(secrets, key) : null;
+  const secretsEncrypted = Object.keys(secrets).length > 0 ? await encryptSecrets(secrets, key) : null;
   const config =
     input.kind === 'stdio'
       ? { command: input.command, args: input.args }
@@ -98,11 +91,7 @@ export async function listServerPage(
   };
 }
 
-export async function getServerWithSecrets(
-  db: Database,
-  id: string,
-  key: string,
-): Promise<Server | null> {
+export async function getServerWithSecrets(db: Database, id: string, key: string): Promise<Server | null> {
   const row = await repo.servers.getServer(db, id);
   return row ? toApiServer(row, key) : null;
 }
@@ -122,12 +111,7 @@ export async function createServer(
   return maskServer(await toApiServer(row, key));
 }
 
-export async function createServers(
-  db: Database,
-  inputs: ServerInput[],
-  key: string,
-  ownerBusinessId: string,
-) {
+export async function createServers(db: Database, inputs: ServerInput[], key: string, ownerBusinessId: string) {
   if (inputs.length === 0) return [];
   const prepared = await Promise.all(
     inputs.map(async (input) => ({
@@ -186,12 +170,9 @@ export async function updateServer(
       fail('INVALID_INPUT', 'Server 类型创建后不能修改；需要其他类型请新建一个 Server');
     const mergeSec = (next: Record<string, string> | undefined, prev: Record<string, string>) =>
       next
-        ? Object.fromEntries(
-            Object.entries(next).map(([k, v]) => [k, v === SECRET_MASK ? (prev[k] ?? '') : v]),
-          )
+        ? Object.fromEntries(Object.entries(next).map(([k, v]) => [k, v === SECRET_MASK ? (prev[k] ?? '') : v]))
         : prev;
-    if (cur.kind === 'knowledge' || cur.kind === 'data_domain')
-      fail('FORBIDDEN', '平台托管连接由所属设置管理');
+    if (cur.kind === 'knowledge' || cur.kind === 'data_domain') fail('FORBIDDEN', '平台托管连接由所属设置管理');
     const common = {
       name: patch.name ?? cur.name,
       description: patch.description ?? cur.description,
@@ -226,8 +207,7 @@ export async function updateServer(
     const secretsUnchanged =
       next.kind === 'stdio'
         ? cur.kind === 'stdio' && Bun.deepEquals(next.env, cur.env, true)
-        : (cur.kind === 'http' || cur.kind === 'generated') &&
-          Bun.deepEquals(next.headers, cur.headers, true);
+        : (cur.kind === 'http' || cur.kind === 'generated') && Bun.deepEquals(next.headers, cur.headers, true);
     const nextConfig: Record<string, unknown> = { ...row.config, ...split.config };
     if (cur.kind === 'http' && next.kind === 'http' && (next.url !== cur.url || !secretsUnchanged))
       delete nextConfig.toolCatalog;

@@ -15,11 +15,7 @@ import {
 } from '../../../components/knowledge/knowledge-shared.js';
 import { LoadingState } from '../../../components/states.js';
 import { Button } from '../../../components/ui/button.js';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-} from '../../../components/ui/dropdown-menu.js';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu.js';
 import { FieldLabel } from '../../../components/ui/field.js';
 import { Input } from '../../../components/ui/input.js';
 import type { KnowledgeFolder, KnowledgeTag } from '../../../lib/api.js';
@@ -104,8 +100,7 @@ export function FolderSidebar({
       )}
       <ul className="flex flex-col">
         {rows.map((f) => {
-          const entry =
-            f.id === 'all' || f.id === 'null' ? null : folders.find((x) => x.id === f.id);
+          const entry = f.id === 'all' || f.id === 'null' ? null : folders.find((x) => x.id === f.id);
           return (
             <li key={f.id} className="group/folder flex items-center gap-0.5">
               <TreeItemButton
@@ -236,9 +231,7 @@ function FolderDialog({
         }
       }}
     >
-      {(form, { pending }) => (
-        <FormField control={form.control} name="name" label="名称" required disabled={pending} />
-      )}
+      {(form, { pending }) => <FormField control={form.control} name="name" label="名称" required disabled={pending} />}
     </FormDialog>
   );
 }
@@ -256,13 +249,7 @@ export function TagDialog({ baseId, onClose }: { baseId: string; onClose: () => 
 
   return (
     <>
-      <ModalDialog
-        title="管理标签"
-        pending={pending}
-        dirty={trimmed !== ''}
-        draft="标签草稿会丢失。"
-        onClose={onClose}
-      >
+      <ModalDialog title="管理标签" pending={pending} dirty={trimmed !== ''} draft="标签草稿会丢失。" onClose={onClose}>
         <form
           className="flex items-end gap-2"
           onSubmit={(e) => {
@@ -304,10 +291,7 @@ export function TagDialog({ baseId, onClose }: { baseId: string; onClose: () => 
         >
           <ul className="mt-3 flex flex-col">
             {(tags.data ?? []).map((t) => (
-              <li
-                key={t.id}
-                className="flex items-center gap-2 border-b py-2 text-sm last:border-b-0"
-              >
+              <li key={t.id} className="flex items-center gap-2 border-b py-2 text-sm last:border-b-0">
                 {editing?.id === t.id ? (
                   <form
                     className="flex min-w-0 flex-1 items-center gap-2"
@@ -355,9 +339,7 @@ export function TagDialog({ baseId, onClose }: { baseId: string; onClose: () => 
                     </Button>
                     <Button
                       type="submit"
-                      disabled={
-                        rename.isPending || !editing.name.trim() || editing.name.trim() === t.name
-                      }
+                      disabled={rename.isPending || !editing.name.trim() || editing.name.trim() === t.name}
                       aria-busy={rename.isPending}
                     >
                       保存

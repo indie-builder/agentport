@@ -82,10 +82,7 @@ const RULES: Partial<Record<SrcType, SrcRule>> = {
   },
   yuque: {
     sec: ['apiToken'],
-    id: [
-      (i) => POSITIVE_ID.test(i) && Number.isSafeInteger(Number(i)),
-      (i) => `范围 ${i} 必须是正整数知识库 ID`,
-    ],
+    id: [(i) => POSITIVE_ID.test(i) && Number.isSafeInteger(Number(i)), (i) => `范围 ${i} 必须是正整数知识库 ID`],
   },
   dingtalk: { cfg: ['clientId', 'operatorUnionId'], sec: ['clientSecret'] },
   ima: { cfg: ['clientId'], sec: ['apiKey'] },
@@ -161,10 +158,8 @@ function configIssues(
         issues.push(`范围 ${r.externalId.slice(0, 40)} 的 ID 超过 ${maxId} 字符`);
       if (r.ref !== null) issues.push(`范围 ${r.externalId} 不应填写 ref`);
       if (type === 'seafile') {
-        if (new Set(r.paths).size !== r.paths.length)
-          issues.push(`范围 ${r.externalId} 的目录不能重复`);
-        for (const p of r.paths)
-          if (!safeRel(p)) issues.push(`范围 ${r.externalId} 的目录 ${p} 必须是库内相对路径`);
+        if (new Set(r.paths).size !== r.paths.length) issues.push(`范围 ${r.externalId} 的目录不能重复`);
+        for (const p of r.paths) if (!safeRel(p)) issues.push(`范围 ${r.externalId} 的目录 ${p} 必须是库内相对路径`);
       } else if (r.paths.length) issues.push(`范围 ${r.externalId} 不支持 paths`);
       if (r.enabled && !allowed.includes(r.kind))
         issues.push(`范围 ${r.externalId} 的类型必须属于 ${allowed.join('、')}（当前 ${r.kind}）`);
@@ -177,8 +172,7 @@ function configIssues(
     const u = siteUrlIssue(config.baseUrl);
     if (u) issues.push(u);
   } else if (rule?.url === 'req' && !validUrl(text('baseUrl'))) issues.push(BASE_URL_INVALID);
-  else if (rule?.url === 'opt' && text('baseUrl') && !validUrl(text('baseUrl')))
-    issues.push(BASE_URL_INVALID);
+  else if (rule?.url === 'opt' && text('baseUrl') && !validUrl(text('baseUrl'))) issues.push(BASE_URL_INVALID);
   for (const k of rule?.cfg ?? []) if (!text(k)) issues.push(`缺少 config.${k}`);
   for (const k of rule?.sec ?? []) if (!secrets?.[k]) issues.push(`缺少凭证 ${k}`);
   if (rule?.id) {
@@ -192,18 +186,8 @@ function configIssues(
         continue;
       }
       const [o, n, ...rest] = r.externalId.split('/');
-      if (
-        rest.length ||
-        !o ||
-        !n ||
-        !GITHUB_OWNER.test(o) ||
-        !GITHUB_REPO.test(n) ||
-        n === '.' ||
-        n === '..'
-      )
-        issues.push(
-          `范围 ${r.externalId} 需为 owner/repo（owner 仅字母、数字、连字符，repo 不能是 . 或 ..）`,
-        );
+      if (rest.length || !o || !n || !GITHUB_OWNER.test(o) || !GITHUB_REPO.test(n) || n === '.' || n === '..')
+        issues.push(`范围 ${r.externalId} 需为 owner/repo（owner 仅字母、数字、连字符，repo 不能是 . 或 ..）`);
     }
   } else if (type === 'confluence') {
     const mode = text('authMode');
@@ -223,11 +207,7 @@ function configIssues(
 }
 
 const encryptIfAny = async (d: M.KnowledgeDeps, s: Record<string, string> | undefined) =>
-  s === undefined
-    ? undefined
-    : Object.keys(s).length
-      ? await encryptSecrets(s, d.config.APP_SECRET_KEY)
-      : null;
+  s === undefined ? undefined : Object.keys(s).length ? await encryptSecrets(s, d.config.APP_SECRET_KEY) : null;
 const assertCron = (cron: string | null | undefined) => {
   if (cron != null && !isSchedulableCron(cron, 'UTC'))
     throw new AppError('INVALID_INPUT', INVALID_CRON_MESSAGE, { path: '/syncCron' });
@@ -236,9 +216,7 @@ const assertCron = (cron: string | null | undefined) => {
 export const baseSourceHandlers = {
   sources: M.os.bases.sources.handler(async ({ input, context }) => {
     await M.authBase(context, input.params.id);
-    const page = requireCursorPage(
-      await K.listSources(context.db, input.params.id, pageOptions(input.query)),
-    );
+    const page = requireCursorPage(await K.listSources(context.db, input.params.id, pageOptions(input.query)));
     const bySource = await K.listRangesBySourceIds(
       context.db,
       page.items.map((r) => r.id),
@@ -293,11 +271,7 @@ export const sourceHandlers = {
       if (!res.success) {
         const i = res.error.issues[0];
         const path = i?.path.join('.');
-        throw new AppError(
-          'INVALID_INPUT',
-          i?.message ?? '配置不合法',
-          path ? { path } : undefined,
-        );
+        throw new AppError('INVALID_INPUT', i?.message ?? '配置不合法', path ? { path } : undefined);
       }
       parsed = res.data;
       const issues = configIssues(source.type, parsed.config, parsed.secrets, parsed.ranges);
@@ -364,14 +338,12 @@ export const sourceHandlers = {
   }),
   runs: M.os.sources.runs.handler(async ({ input, context }) => {
     await M.authSource(context, input.params.sourceId);
-    return M.pageOf(
-      await K.listSyncRuns(context.db, input.params.sourceId, pageOptions(input.query)),
-      (r) =>
-        M.withCreated({
-          ...r,
-          startedAt: r.startedAt?.toISOString() ?? null,
-          endedAt: r.endedAt?.toISOString() ?? null,
-        }),
+    return M.pageOf(await K.listSyncRuns(context.db, input.params.sourceId, pageOptions(input.query)), (r) =>
+      M.withCreated({
+        ...r,
+        startedAt: r.startedAt?.toISOString() ?? null,
+        endedAt: r.endedAt?.toISOString() ?? null,
+      }),
     );
   }),
   runItems: M.os.sources.runItems.handler(async ({ input, context }) => {

@@ -3,7 +3,6 @@ import { cn } from '../lib/cn.js';
 import { InspectorSheet, type InspectorSheetProps } from './inspector-sheet.js';
 import { type RecordRow, RecordRows } from './record-rows.js';
 
-export type InspectorRow = RecordRow;
 export type InspectorSectionSpec = {
   title?: string | undefined;
   badge?: ReactNode | undefined;
@@ -37,9 +36,7 @@ export const InspectorSection = ({
   children?: ReactNode | undefined;
   className?: string | undefined;
 }) => (
-  <section
-    className={cn('flex min-w-0 flex-col gap-3', divided && 'border-t border-line pt-5', className)}
-  >
+  <section className={cn('flex min-w-0 flex-col gap-3', divided && 'border-t border-line pt-5', className)}>
     {(title || badge) && (
       <div className="flex items-center justify-between gap-2">
         {title && <h2 className="text-sm font-medium text-fg">{title}</h2>}
@@ -75,9 +72,7 @@ export function DetailInspector<T>(p: DetailInspectorProps<T>) {
   const snapRef = useRef<T | null>(null);
   if (p.item !== null) snapRef.current = p.item;
   const shown = p.item ?? snapRef.current;
-  const focus = p.triggerRef
-    ? () => (p.triggerRef?.current?.isConnected ? p.triggerRef.current : null)
-    : undefined;
+  const focus = p.triggerRef ? () => (p.triggerRef?.current?.isConnected ? p.triggerRef.current : null) : undefined;
   return (
     <InspectorSheet
       open={p.item !== null}

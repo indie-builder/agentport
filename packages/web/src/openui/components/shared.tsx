@@ -10,14 +10,7 @@ import {
   CarouselPrevious,
   CarouselViewport,
 } from '../../components/ui/carousel.js';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '../../components/ui/table.js';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table.js';
 import { cn } from '../../lib/cn.js';
 
 export type CardSource = { url?: string | undefined; title: string; sourceName: string };
@@ -37,10 +30,8 @@ export function childProps<T = Record<string, unknown>>(node: unknown): T | unde
   return c.type === 'element' ? ((c.props ?? {}) as T) : undefined;
 }
 
-export const asArray = <T,>(v: T | T[] | null | undefined): T[] =>
-  v == null ? [] : Array.isArray(v) ? v : [v];
-export const safeUrl = (v: unknown): string | null =>
-  typeof v === 'string' && v && isSafeOpenUrl(v) ? v : null;
+export const asArray = <T,>(v: T | T[] | null | undefined): T[] => (v == null ? [] : Array.isArray(v) ? v : [v]);
+export const safeUrl = (v: unknown): string | null => (typeof v === 'string' && v && isSafeOpenUrl(v) ? v : null);
 
 export function uniqueKeys<T>(items: readonly T[], baseOf: (x: T, i: number) => string, sep = '-') {
   const seen = new Map<string, number>();
@@ -121,9 +112,7 @@ export function ValueText({
       >
         {value}
       </span>
-      {subtext ? (
-        <span className={cn('text-sm', tone, numeric && 'font-mono tabular-nums')}>{subtext}</span>
-      ) : null}
+      {subtext ? <span className={cn('text-sm', tone, numeric && 'font-mono tabular-nums')}>{subtext}</span> : null}
     </div>
   );
 }
@@ -145,10 +134,7 @@ export function SimpleTable({
       <TableHeader>
         <TableRow>
           {headers.map((h) => (
-            <TableHead
-              key={h.key}
-              className={cn(headCls, 'text-muted-foreground', h.numeric && 'text-right')}
-            >
+            <TableHead key={h.key} className={cn(headCls, 'text-muted-foreground', h.numeric && 'text-right')}>
               {h.label}
             </TableHead>
           ))}
@@ -161,9 +147,7 @@ export function SimpleTable({
               <TableCell
                 key={h.key}
                 className={
-                  h.numeric
-                    ? 'text-right font-mono tabular-nums whitespace-nowrap'
-                    : 'break-words whitespace-normal'
+                  h.numeric ? 'text-right font-mono tabular-nums whitespace-nowrap' : 'break-words whitespace-normal'
                 }
               >
                 {r.cells[ci]}
@@ -190,12 +174,7 @@ export function CarouselShell({
   return (
     <Carousel aria-label={label} align="start" className="@container min-w-0">
       <CarouselViewport>
-        <CarouselContent
-          padding="y"
-          {...(gap ? { gap } : {})}
-          {...(style ? { style } : {})}
-          className="ml-0"
-        >
+        <CarouselContent padding="y" {...(gap ? { gap } : {})} {...(style ? { style } : {})} className="ml-0">
           {children}
         </CarouselContent>
       </CarouselViewport>
@@ -233,9 +212,7 @@ export function CardBlockGrid({
             ? 'basis-80'
             : 'basis-70';
     const items = React.Children.toArray(children);
-    const keys = uniqueKeys(items, (c) =>
-      React.isValidElement(c) && c.key != null ? String(c.key) : String(c),
-    );
+    const keys = uniqueKeys(items, (c) => (React.isValidElement(c) && c.key != null ? String(c.key) : String(c)));
     return (
       <CarouselShell
         label="卡片轮播"
@@ -262,11 +239,7 @@ export function CardBlockGrid({
     <div className="@container min-w-0 pt-2">
       <div
         className={cn('grid', gapVal !== undefined ? 'gap-(--openui-card-gap)' : 'gap-3', colsCls)}
-        style={
-          gapVal !== undefined
-            ? ({ '--openui-card-gap': gapVal } as React.CSSProperties)
-            : undefined
-        }
+        style={gapVal !== undefined ? ({ '--openui-card-gap': gapVal } as React.CSSProperties) : undefined}
       >
         {children}
       </div>
@@ -309,8 +282,7 @@ export function BlockCard({
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
       )}
       onClick={(e) => {
-        if (e.target instanceof Element && e.target.closest('button, a, input, textarea, select'))
-          return;
+        if (e.target instanceof Element && e.target.closest('button, a, input, textarea, select')) return;
         onActivate?.();
       }}
     >

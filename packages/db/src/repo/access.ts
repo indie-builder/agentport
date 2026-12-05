@@ -61,23 +61,12 @@ export const BOOTSTRAP_ID = 'initial';
 
 // ── Resource grants & SQL access scopes ───────────────────────────────────────
 
-export const getResourceGrant = async (
-  db: DbHandle,
-  kind: ResourceKind,
-  resourceId: string,
-  businessId: string,
-) =>
+export const getResourceGrant = async (db: DbHandle, kind: ResourceKind, resourceId: string, businessId: string) =>
   C.first(
     await db
       .select({ canUse: rg.canUse, canManage: rg.canManage })
       .from(rg)
-      .where(
-        and(
-          eq(rg.resourceKind, kind),
-          eq(rg.resourceId, resourceId),
-          eq(rg.businessId, businessId),
-        ),
-      )
+      .where(and(eq(rg.resourceKind, kind), eq(rg.resourceId, resourceId), eq(rg.businessId, businessId)))
       .limit(1),
   );
 
@@ -126,19 +115,11 @@ export function maintainedAgentScopeWhere(access: AccessFilter, agentIdCol: SQLW
 
 export async function lockAdminMutation(tx: Transaction) {
   await tx.insert(pb).values({ id: BOOTSTRAP_ID }).onConflictDoNothing();
-  const [row] = await tx
-    .select({ revision: pb.rolesRevision })
-    .from(pb)
-    .where(eq(pb.id, BOOTSTRAP_ID))
-    .for('update');
+  const [row] = await tx.select({ revision: pb.rolesRevision }).from(pb).where(eq(pb.id, BOOTSTRAP_ID)).for('update');
   return row?.revision ?? 0;
 }
 
-const toSummary = (r: {
-  id: string;
-  name: string;
-  systemKey: RoleSummary['systemKey'];
-}): RoleSummary => ({
+const toSummary = (r: { id: string; name: string; systemKey: RoleSummary['systemKey'] }): RoleSummary => ({
   id: r.id,
   name: r.name,
   systemKey: r.systemKey,
@@ -183,8 +164,7 @@ export async function getUserAccess(db: DbHandle, businessId: string) {
   const roleMap = new Map<string, RoleSummary>();
   const grantMap = new Map<string, PermissionGrant>();
   for (const r of rows) {
-    if (!roleMap.has(r.roleId))
-      roleMap.set(r.roleId, { id: r.roleId, name: r.name, systemKey: r.systemKey ?? null });
+    if (!roleMap.has(r.roleId)) roleMap.set(r.roleId, { id: r.roleId, name: r.name, systemKey: r.systemKey ?? null });
     if (r.permissionId !== null && r.scope !== null) {
       const g = toGrant({ permissionId: r.permissionId, scope: r.scope });
       grantMap.set(`${g.permissionId}\u0000${g.scope}`, g);
@@ -223,10 +203,7 @@ export async function getAgentRelation(db: DbHandle, agentId: string, businessId
     };
   const inactive = isAgentInactive(agent);
   const organizationVisible =
-    agent.visibility === 'organization' &&
-    agent.publishedVersion !== null &&
-    agent.enabled &&
-    !inactive;
+    agent.visibility === 'organization' && agent.publishedVersion !== null && agent.enabled && !inactive;
   const base = {
     exists: true,
     isDefault: agent.isDefault,
@@ -243,24 +220,17 @@ export async function getAgentRelation(db: DbHandle, agentId: string, businessId
   return { ...base, canUse: m?.canUse ?? false, canMaintain: m?.canMaintain ?? false };
 }
 
-export const roleExists = (db: DbHandle, roleId: string) =>
-  C.existsWhere(db, ro, eq(ro.id, roleId));
+export const roleExists = (db: DbHandle, roleId: string) => C.existsWhere(db, ro, eq(ro.id, roleId));
 
 export async function getRoleMatrix(db: DbHandle): Promise<RoleMatrix> {
-  const [b] = await db
-    .select({ revision: pb.rolesRevision })
-    .from(pb)
-    .where(eq(pb.id, BOOTSTRAP_ID))
-    .limit(1);
+  const [b] = await db.select({ revision: pb.rolesRevision }).from(pb).where(eq(pb.id, BOOTSTRAP_ID)).limit(1);
   return { revision: b?.revision ?? 0, roles: await loadRoles(db) };
 }
 
 async function replaceGrants(tx: Transaction, roleId: string, grants: readonly PermissionGrant[]) {
   await tx.delete(rp).where(eq(rp.roleId, roleId));
   if (grants.length > 0)
-    await tx
-      .insert(rp)
-      .values(grants.map((g) => ({ roleId, permissionId: g.permissionId, scope: g.scope })));
+    await tx.insert(rp).values(grants.map((g) => ({ roleId, permissionId: g.permissionId, scope: g.scope })));
 }
 
 const activeAdminJoin = (db: DbHandle) =>
@@ -272,9 +242,7 @@ const activeAdminJoin = (db: DbHandle) =>
 
 async function assertActiveAdminRemains(tx: Transaction) {
   if ((await C.countWhere(tx, au)) === 0) return;
-  const [admins] = await activeAdminJoin(tx).where(
-    and(eq(ro.systemKey, 'admin'), eq(au.disabled, false)),
-  );
+  const [admins] = await activeAdminJoin(tx).where(and(eq(ro.systemKey, 'admin'), eq(au.disabled, false)));
   if ((admins?.total ?? 0) === 0) fail('CONFLICT', '至少需要一个启用中的平台管理员');
 }
 
@@ -300,8 +268,7 @@ export async function assertRoleIdsExist(db: DbHandle, roleIds: readonly string[
 export function replaceRoleMatrix(db: DbHandle, input: RoleMatrixInput): Promise<RoleMatrix> {
   return db.transaction(async (tx) => {
     const revision = await lockAdminMutation(tx);
-    if (input.expectedRevision !== revision)
-      fail('CONFLICT', '角色矩阵已被其他修改更新，请刷新后重试');
+    if (input.expectedRevision !== revision) fail('CONFLICT', '角色矩阵已被其他修改更新，请刷新后重试');
     const existing = await loadRoles(tx);
     const byId = new Map(existing.map((r) => [r.id, r]));
     const names = new Set<string>();
@@ -311,10 +278,7 @@ export function replaceRoleMatrix(db: DbHandle, input: RoleMatrixInput): Promise
       if (r.id !== undefined && !byId.has(r.id)) fail('INVALID_INPUT', `角色 ${r.id} 不存在`);
     }
     const admin = existing.find((r) => r.systemKey === 'admin');
-    const keep = new Set([
-      ...input.roles.flatMap((r) => (r.id ? [r.id] : [])),
-      ...(admin ? [admin.id] : []),
-    ]);
+    const keep = new Set([...input.roles.flatMap((r) => (r.id ? [r.id] : [])), ...(admin ? [admin.id] : [])]);
     for (const r of existing)
       if (!keep.has(r.id) && r.systemKey !== 'admin') await tx.delete(ro).where(eq(ro.id, r.id));
 
@@ -361,15 +325,10 @@ export function setUserRoles(db: DbHandle, businessId: string, roleIds: string[]
   return db.transaction(async (tx) => {
     await lockAdminMutation(tx);
     const unique = await assertRoleIdsExist(tx, roleIds);
-    const [admin] = await tx
-      .select({ id: ro.id })
-      .from(ro)
-      .where(eq(ro.systemKey, 'admin'))
-      .limit(1);
+    const [admin] = await tx.select({ id: ro.id }).from(ro).where(eq(ro.systemKey, 'admin')).limit(1);
     if (admin && !unique.includes(admin.id)) await assertCanRemoveActiveAdmin(tx, businessId);
     await tx.delete(ur).where(eq(ur.businessId, businessId));
-    if (unique.length > 0)
-      await tx.insert(ur).values(unique.map((roleId) => ({ businessId, roleId })));
+    if (unique.length > 0) await tx.insert(ur).values(unique.map((roleId) => ({ businessId, roleId })));
   });
 }
 
@@ -417,8 +376,7 @@ export function setAgentMember(
   return db.transaction(async (tx) => {
     if (!i.canUse && !i.canMaintain) fail('INVALID_INPUT', '至少授予使用或维护权限');
     if (!(await C.existsWhere(tx, ag, eq(ag.id, agentId)))) fail('NOT_FOUND', '专家不存在');
-    if (!(await hasBusinessHistory(tx, i.businessId)))
-      fail('INVALID_INPUT', '成员必须是已登记的业务身份');
+    if (!(await hasBusinessHistory(tx, i.businessId))) fail('INVALID_INPUT', '成员必须是已登记的业务身份');
     await tx
       .insert(am)
       .values({ agentId, ...i })
@@ -490,10 +448,7 @@ export async function hasBusinessHistory(db: DbHandle, businessId: string) {
   return r?.exists === true;
 }
 
-export async function listIdentities(
-  db: DbHandle,
-  i: { q?: string; limit: number; offset: number },
-) {
+export async function listIdentities(db: DbHandle, i: { q?: string; limit: number; offset: number }) {
   const f = idSearchFilter(i.q);
   const [items, total] = await Promise.all([
     db.execute<IdentitySummary & Record<string, unknown>>(sql`
@@ -559,8 +514,7 @@ const toAccount = (r: typeof au.$inferSelect, roleList: RoleSummary[]): Account 
   createdAt: r.createdAt.toISOString(),
 });
 
-const getAccountRow = (db: DbHandle, businessId: string) =>
-  C.getOne(db, au, eq(au.businessId, businessId));
+const getAccountRow = (db: DbHandle, businessId: string) => C.getOne(db, au, eq(au.businessId, businessId));
 const accountFromRow = async (db: DbHandle, row: typeof au.$inferSelect) =>
   toAccount(row, (await rolesFor(db, [row.businessId])).get(row.businessId) ?? []);
 
@@ -579,11 +533,7 @@ export async function listAccounts(
 ) {
   const where = C.whereAnd(
     i.q
-      ? or(
-          ilikeContains(au.businessId, i.q),
-          ilikeContains(au.username, i.q),
-          ilikeContains(au.name, i.q),
-        )
+      ? or(ilikeContains(au.businessId, i.q), ilikeContains(au.username, i.q), ilikeContains(au.name, i.q))
       : undefined,
     i.status !== undefined ? eq(au.disabled, i.status === 'disabled') : undefined,
     i.roleId !== undefined
@@ -609,9 +559,7 @@ export async function listAccounts(
 export async function getIdentity(db: DbHandle, businessId: string) {
   const r = await getAccountRow(db, businessId);
   if (r) return { businessId: r.businessId, name: r.name, accountActive: !r.disabled };
-  return (await hasBusinessHistory(db, businessId))
-    ? { businessId, name: businessId, accountActive: false }
-    : null;
+  return (await hasBusinessHistory(db, businessId)) ? { businessId, name: businessId, accountActive: false } : null;
 }
 
 async function insertCredentialUser(
@@ -657,8 +605,7 @@ export function createAccount(
     if (await getAccountRow(tx, i.businessId)) fail('CONFLICT', '该业务 ID 已有账户');
     if (await C.existsWhere(tx, au, eq(au.username, i.username))) fail('CONFLICT', '用户名已存在');
     const history = await hasBusinessHistory(tx, i.businessId);
-    if (history && !i.restore)
-      fail('CONFLICT', '该业务 ID 有历史记录，确认恢复原身份后才能重建账户');
+    if (history && !i.restore) fail('CONFLICT', '该业务 ID 有历史记录，确认恢复原身份后才能重建账户');
     if (!history && i.restore) fail('CONFLICT', '该业务 ID 没有可恢复的历史记录');
     await insertCredentialUser(tx, {
       name: i.name,
@@ -669,14 +616,9 @@ export function createAccount(
     if (i.roleIds !== undefined) {
       const unique = await assertRoleIdsExist(tx, i.roleIds);
       await tx.delete(ur).where(eq(ur.businessId, i.businessId));
-      if (unique.length > 0)
-        await tx.insert(ur).values(unique.map((roleId) => ({ businessId: i.businessId, roleId })));
+      if (unique.length > 0) await tx.insert(ur).values(unique.map((roleId) => ({ businessId: i.businessId, roleId })));
     } else if (!history) {
-      const [def] = await tx
-        .select({ id: ro.id })
-        .from(ro)
-        .where(eq(ro.systemKey, 'user'))
-        .limit(1);
+      const [def] = await tx.select({ id: ro.id }).from(ro).where(eq(ro.systemKey, 'user')).limit(1);
       if (!def) fail('CONFLICT', '默认用户角色尚未初始化');
       await tx.insert(ur).values({ businessId: i.businessId, roleId: def.id });
     }
@@ -686,11 +628,7 @@ export function createAccount(
   });
 }
 
-export async function updateAccount(
-  db: DbHandle,
-  businessId: string,
-  i: { username?: string; name?: string },
-) {
+export async function updateAccount(db: DbHandle, businessId: string, i: { username?: string; name?: string }) {
   const row = await getAccountRow(db, businessId);
   if (!row) return null;
   if (
@@ -810,21 +748,13 @@ export const ensureBootstrap = (
       for (const r of DEFAULT_ROLES) {
         if (await C.existsWhere(tx, ro, eq(ro.systemKey, r.systemKey))) continue;
         const id = newId('role');
-        await tx
-          .insert(ro)
-          .values({ id, name: r.name, systemKey: r.systemKey, createdAt: now, updatedAt: now });
+        await tx.insert(ro).values({ id, name: r.name, systemKey: r.systemKey, createdAt: now, updatedAt: now });
         if (r.grants.length > 0)
           await tx
             .insert(rp)
-            .values(
-              r.grants.map((g) => ({ roleId: id, permissionId: g.permissionId, scope: g.scope })),
-            );
+            .values(r.grants.map((g) => ({ roleId: id, permissionId: g.permissionId, scope: g.scope })));
       }
-      const [admin] = await tx
-        .select({ id: ro.id })
-        .from(ro)
-        .where(eq(ro.systemKey, 'admin'))
-        .limit(1);
+      const [admin] = await tx.select({ id: ro.id }).from(ro).where(eq(ro.systemKey, 'admin')).limit(1);
       if (!admin) throw new Error('default admin role seed failed');
       await insertCredentialUser(tx, {
         name: i.adminUser,
@@ -843,8 +773,7 @@ export const ensureBootstrap = (
 
 // ── User preferences ──────────────────────────────────────────────────────────
 
-export const getUserPreference = (db: Database, businessId: string) =>
-  C.getOne(db, up, eq(up.businessId, businessId));
+export const getUserPreference = (db: Database, businessId: string) => C.getOne(db, up, eq(up.businessId, businessId));
 
 export async function upsertUserPreferenceWithRevision(
   db: DbHandle,

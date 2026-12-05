@@ -119,14 +119,10 @@ export function DataDomainDetailPage() {
       replace: true,
     });
   const shownVersions = useMemo(
-    () =>
-      [...(versions.data ?? [])].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
+    () => [...(versions.data ?? [])].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt)),
     [versions.data],
   );
-  const readyVersions = useMemo(
-    () => shownVersions.filter((v) => v.status === 'ready'),
-    [shownVersions],
-  );
+  const readyVersions = useMemo(() => shownVersions.filter((v) => v.status === 'ready'), [shownVersions]);
 
   if (domain.isPending || domain.data === undefined) {
     return (
@@ -147,10 +143,9 @@ export function DataDomainDetailPage() {
 
   const current = domain.data;
   const connectorName =
-    servers.data?.find((s) => s.kind === 'data_domain' && s.config.dataDomainId === current.id)
-      ?.name ?? `dd-${current.slug}`;
-  const interacting =
-    importPending || generateMdl.isPending || publish.isPending || remove.isPending;
+    servers.data?.find((s) => s.kind === 'data_domain' && s.config.dataDomainId === current.id)?.name ??
+    `dd-${current.slug}`;
+  const interacting = importPending || generateMdl.isPending || publish.isPending || remove.isPending;
 
   const addFiles = async (files: File[]) => {
     if (files.length === 0) return;
@@ -162,9 +157,7 @@ export function DataDomainDetailPage() {
       file,
       path: strip ? path.slice(path.indexOf('/') + 1) : path,
     }));
-    const blocked = entries.find(({ path }) =>
-      ['.env', 'profiles.yml'].includes(path.split('/').at(-1) ?? ''),
-    );
+    const blocked = entries.find(({ path }) => ['.env', 'profiles.yml'].includes(path.split('/').at(-1) ?? ''));
     if (blocked) return setImportError(`不能导入 ${blocked.path}：凭据文件请留在本地`);
     const paths = entries.map((e) => e.path);
     const dup = paths.find((pt, i) => paths.indexOf(pt) !== i || Object.hasOwn(projectFiles, pt));
@@ -177,9 +170,7 @@ export function DataDomainDetailPage() {
     setReading(true);
     setImportError(null);
     try {
-      const contents = await Promise.all(
-        entries.map(async ({ file, path }) => [path, await file.text()] as const),
-      );
+      const contents = await Promise.all(entries.map(async ({ file, path }) => [path, await file.text()] as const));
       setProjectFiles((prev) => ({ ...prev, ...Object.fromEntries(contents) }));
     } catch {
       setImportError('读取文件失败，请重试');
@@ -309,9 +300,7 @@ export function DataDomainDetailPage() {
         />
       </P.PageTopbar>
       <P.PageBody>
-        {domain.isError && (
-          <St.ErrorState error={domain.error} onRetry={() => void domain.refetch()} />
-        )}
+        {domain.isError && <St.ErrorState error={domain.error} onRetry={() => void domain.refetch()} />}
         <P.PageSection title="配置" divided={false}>
           <RecordRows
             rows={[
@@ -345,12 +334,7 @@ export function DataDomainDetailPage() {
         </P.PageSection>
 
         <IdentitiesSection id={current.id} canUpdate={canUpdate} />
-        <ApprovalsSection
-          id={current.id}
-          canUpdate={canUpdate}
-          search={search}
-          patch={patchSearch}
-        />
+        <ApprovalsSection id={current.id} canUpdate={canUpdate} search={search} patch={patchSearch} />
         <QueryLogsSection id={current.id} search={search} patch={patchSearch} />
 
         <AsyncSection
@@ -379,9 +363,7 @@ export function DataDomainDetailPage() {
                 {(['files', 'directory'] as const).map((kind) => (
                   <FileInput
                     key={kind}
-                    {...(kind === 'files'
-                      ? { multiple: true, accept: BUILD_ACCEPT }
-                      : { directory: true })}
+                    {...(kind === 'files' ? { multiple: true, accept: BUILD_ACCEPT } : { directory: true })}
                     disabled={interacting}
                     className="contents"
                     onValueChange={(fs, d) => {
@@ -420,8 +402,7 @@ export function DataDomainDetailPage() {
                     })
                   }
                 >
-                  <L.Database data-icon="inline-start" />{' '}
-                  {generateMdl.isPending ? '提交中…' : '从数据库生成 MDL 草稿'}
+                  <L.Database data-icon="inline-start" /> {generateMdl.isPending ? '提交中…' : '从数据库生成 MDL 草稿'}
                 </Button>
               </div>
               <Fd.FieldDescription>
@@ -432,16 +413,11 @@ export function DataDomainDetailPage() {
             {Object.keys(projectFiles).length > 0 && (
               <ul aria-label="待构建文件" className="border-t">
                 {Object.entries(projectFiles).map(([name, content]) => (
-                  <li
-                    key={name}
-                    className="flex items-center gap-3 border-b py-1.5 text-sm last:border-b-0"
-                  >
+                  <li key={name} className="flex items-center gap-3 border-b py-1.5 text-sm last:border-b-0">
                     <span className="min-w-0 flex-1 truncate font-mono text-xs" title={name}>
                       {name}
                     </span>
-                    <span className="shrink-0 text-xs text-muted-foreground">
-                      {fB(byteLen(content))}
-                    </span>
+                    <span className="shrink-0 text-xs text-muted-foreground">{fB(byteLen(content))}</span>
                     <Button
                       type="button"
                       variant="ghost"
@@ -450,9 +426,7 @@ export function DataDomainDetailPage() {
                       disabled={interacting}
                       onClick={() => {
                         setImportError(null);
-                        setProjectFiles((prev) =>
-                          Object.fromEntries(Object.entries(prev).filter(([k]) => k !== name)),
-                        );
+                        setProjectFiles((prev) => Object.fromEntries(Object.entries(prev).filter(([k]) => k !== name)));
                       }}
                     >
                       <L.X />
@@ -465,12 +439,7 @@ export function DataDomainDetailPage() {
           </P.PageSection>
         )}
 
-        <EnrichmentSection
-          key={current.id}
-          id={current.id}
-          readyVersions={readyVersions}
-          canBuild={canBuild}
-        />
+        <EnrichmentSection key={current.id} id={current.id} readyVersions={readyVersions} canBuild={canBuild} />
       </P.PageBody>
 
       {editing && (
@@ -516,9 +485,7 @@ export function DataDomainDetailPage() {
                     }
                     className="min-h-72 font-mono text-xs leading-5"
                   />
-                  {v.logTruncated && (
-                    <p className="text-sm text-muted-foreground">日志已截断，仅保留最近部分。</p>
-                  )}
+                  {v.logTruncated && <p className="text-sm text-muted-foreground">日志已截断，仅保留最近部分。</p>}
                 </Fd.Field>
               </div>
             )}

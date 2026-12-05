@@ -6,12 +6,7 @@ import {
   type PreviewMcpJsonArtifactEntry,
   resolveMemoryPolicy,
 } from '@agentport/shared';
-import type {
-  WorkspaceAgent,
-  WorkspaceInput,
-  WorkspacePlugin,
-  WorkspaceSkill,
-} from './workspace.js';
+import type { WorkspaceAgent, WorkspaceInput, WorkspacePlugin, WorkspaceSkill } from './workspace.js';
 
 export const WORKSPACE_FILE_MODE = 0o600;
 export const WORKSPACE_DIR_MODE = 0o700;
@@ -48,9 +43,7 @@ export function resolveWorkspaceMemoryPolicy(
   context: { mode: 'preview' } | { mode: 'run'; channelId: string | null },
 ): MemoryPolicy {
   const policy = resolveMemoryPolicy(value);
-  return context.mode === 'run' && context.channelId !== null
-    ? { ...policy, writeMode: 'proposal_only' }
-    : policy;
+  return context.mode === 'run' && context.channelId !== null ? { ...policy, writeMode: 'proposal_only' } : policy;
 }
 
 type OutputStyleEntry = {

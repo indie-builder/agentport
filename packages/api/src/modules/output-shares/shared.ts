@@ -44,9 +44,7 @@ export async function resolveSharedFile(
       runId: row.runId,
       path: row.path,
     });
-    return file.sha256 === row.sha256 && sha256Hex(data) === row.sha256
-      ? { row, file, data }
-      : null;
+    return file.sha256 === row.sha256 && sha256Hex(data) === row.sha256 ? { row, file, data } : null;
   } catch (err) {
     if (isAppError(err)) return null;
     throw err;

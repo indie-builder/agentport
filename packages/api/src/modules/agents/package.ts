@@ -59,8 +59,7 @@ function exportUrl(v: string) {
 }
 
 const ddToken = (n: string) => `DATA_DOMAIN_${n.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_TOKEN`;
-const strArgs = (a: unknown) =>
-  Array.isArray(a) ? a.filter((v): v is string => typeof v === 'string') : [];
+const strArgs = (a: unknown) => (Array.isArray(a) ? a.filter((v): v is string => typeof v === 'string') : []);
 const strVal = (v: unknown) => (typeof v === 'string' ? v : '');
 const selfMcp = (u: string, id: string) => `${u.replace(/\/$/, '')}${S.mcpEndpointPath(id)}`;
 function managedEntry(r: Pick<ServerRow, 'id' | 'name' | 'description' | 'kind'>, selfUrl: string) {
@@ -84,9 +83,7 @@ async function toExportedServer(
   selfUrl: string,
 ): Promise<S.PackageServer> {
   if (r.kind === 'knowledge' || r.kind === 'data_domain') return managedEntry(r, selfUrl).server;
-  const secretKeys = r.secretsEncrypted
-    ? Object.keys(await C.decryptSecrets(r.secretsEncrypted, key)).sort()
-    : [];
+  const secretKeys = r.secretsEncrypted ? Object.keys(await C.decryptSecrets(r.secretsEncrypted, key)).sort() : [];
   const base = { name: r.name, description: r.description, secretKeys };
   if (r.kind === 'stdio')
     return {
@@ -102,25 +99,21 @@ async function toExportedServer(
     kind: 'generated',
     baseUrl: url,
     ...(tools && {
-      tools: tools.map(
-        ({ id: _i, serverId: _s, createdAt: _c, outputSchema: _o, method, ...t }) => ({
-          ...t,
-          method: method as S.ApiToolInput['method'],
-        }),
-      ),
+      tools: tools.map(({ id: _i, serverId: _s, createdAt: _c, outputSchema: _o, method, ...t }) => ({
+        ...t,
+        method: method as S.ApiToolInput['method'],
+      })),
     }),
   };
 }
 function toPreviewEntry(r: ServerRow, selfUrl: string): S.McpJsonArtifactEntry {
   if (r.kind === 'knowledge' || r.kind === 'data_domain') return managedEntry(r, selfUrl).mcp;
-  if (r.kind === 'stdio')
-    return { command: strVal(r.config.command), args: strArgs(r.config.args), env: {} };
+  if (r.kind === 'stdio') return { command: strVal(r.config.command), args: strArgs(r.config.args), env: {} };
   const url = r.kind === 'generated' ? selfMcp(selfUrl, r.id) : exportUrl(strVal(r.config.url));
   return { type: 'http', url, headers: {} };
 }
 const pRules = (rs: RuleRow[]) => rs.map(({ slug, content, globs }) => ({ slug, content, globs }));
-const pStyles = (ss: StyleRow[]) =>
-  ss.map(({ id: _i, agentId: _a, createdAt: _c, updatedAt: _u, ...s }) => s);
+const pStyles = (ss: StyleRow[]) => ss.map(({ id: _i, agentId: _a, createdAt: _c, updatedAt: _u, ...s }) => s);
 function checkTools(tools: string[], path: string) {
   const reason = unsupportedAllowedTool(tools);
   if (reason !== undefined) bad(reason, `${path}/allowedTools`);
@@ -129,11 +122,7 @@ function checkTools(tools: string[], path: string) {
 
 function assertDefLimits(rules: RuleRow[], styles: StyleRow[], owner: string, path: string) {
   cap(rules.length, L.rules, `「${owner}」的规则超过 ${L.rules} 条，请减少后重试`);
-  cap(
-    styles.length,
-    L.outputStyles,
-    `「${owner}」的输出风格超过 ${L.outputStyles} 个，请减少后重试`,
-  );
+  cap(styles.length, L.outputStyles, `「${owner}」的输出风格超过 ${L.outputStyles} 个，请减少后重试`);
   for (const [label, list] of [
     ['规则', rules],
     ['输出风格', styles],
@@ -150,27 +139,15 @@ function assertDefLimits(rules: RuleRow[], styles: StyleRow[], owner: string, pa
   }
 }
 
-function assertSkillFiles(
-  skill: string,
-  files: Array<{ path: string; content: string }>,
-  isExport = false,
-) {
-  (isExport ? cap : lim)(
-    files.length,
-    L.skillFiles,
-    `技能「${skill}」的资源文件超过 ${L.skillFiles} 个，请减少后重试`,
-  );
+function assertSkillFiles(skill: string, files: Array<{ path: string; content: string }>, isExport = false) {
+  (isExport ? cap : lim)(files.length, L.skillFiles, `技能「${skill}」的资源文件超过 ${L.skillFiles} 个，请减少后重试`);
   for (const f of files)
     Z.parseSchemaOrFail(S.skillFileInputSchema.shape.path, f.path, (i) => ({
       message: `技能「${skill}」的资源路径「${f.path}」不合法：${i?.message ?? '路径格式不合法'}`,
       path: `.claude/skills/${skill}/${f.path}`,
     }));
   const c = S.findSkillResourcePathConflict(files.map((f) => f.path));
-  if (c)
-    bad(
-      `技能「${skill}」的资源路径「${c.path}」冲突或占用了 SKILL.md`,
-      `.claude/skills/${skill}/${c.path}`,
-    );
+  if (c) bad(`技能「${skill}」的资源路径「${c.path}」冲突或占用了 SKILL.md`, `.claude/skills/${skill}/${c.path}`);
   return files;
 }
 
@@ -180,8 +157,7 @@ async function authAll(
   rows: ReadonlyArray<{ id: string; ownerBusinessId: string | null }>,
 ) {
   if (!auth?.authorizeResource) return;
-  for (const r of rows)
-    await auth.authorizeResource({ kind, resourceId: r.id, ownerBusinessId: r.ownerBusinessId });
+  for (const r of rows) await auth.authorizeResource({ kind, resourceId: r.id, ownerBusinessId: r.ownerBusinessId });
 }
 
 export async function buildAgentPackage(
@@ -221,16 +197,8 @@ export async function buildAgentPackage(
     L.subAgents,
     `该智能体有 ${children.length} 个子智能体，超过导出上限 ${L.subAgents} 个；请先减少子智能体`,
   );
-  cap(
-    allServers.length,
-    L.resources,
-    `导出包含 ${allServers.length} 个 Server，超过上限 ${L.resources}；请先减少绑定`,
-  );
-  cap(
-    allSkills.length,
-    L.resources,
-    `导出包含 ${allSkills.length} 个技能，超过上限 ${L.resources}；请先减少绑定`,
-  );
+  cap(allServers.length, L.resources, `导出包含 ${allServers.length} 个 Server，超过上限 ${L.resources}；请先减少绑定`);
+  cap(allSkills.length, L.resources, `导出包含 ${allSkills.length} 个技能，超过上限 ${L.resources}；请先减少绑定`);
   cap(
     workflows.length,
     L.workflows,
@@ -256,12 +224,7 @@ export async function buildAgentPackage(
   const rootStyles = stylesMap.get(row.id) ?? [];
   assertDefLimits(rootRules, rootStyles, row.slug, '');
   for (const c of children)
-    assertDefLimits(
-      rulesMap.get(c.id) ?? [],
-      stylesMap.get(c.id) ?? [],
-      c.slug,
-      `${P.agentsDir}${c.slug}.md`,
-    );
+    assertDefLimits(rulesMap.get(c.id) ?? [], stylesMap.get(c.id) ?? [], c.slug, `${P.agentsDir}${c.slug}.md`);
   for (const sk of allSkills) assertSkillFiles(sk.slug, skillFiles.get(sk.id) ?? [], true);
 
   const srvEntries = allServers.map((s) => ({ name: s.name, entry: toPreviewEntry(s, selfUrl) }));
@@ -329,8 +292,7 @@ export async function buildAgentPackage(
   const env = row.runtimeEnvironmentId
     ? await repo.platform.getRuntimeEnvironmentRow(db, row.runtimeEnvironmentId)
     : null;
-  if (row.runtimeEnvironmentId && !env)
-    conf('该专家绑定的运行环境已不存在，无法导出；请重新选择运行环境');
+  if (row.runtimeEnvironmentId && !env) conf('该专家绑定的运行环境已不存在，无法导出；请重新选择运行环境');
   if (env) await authAll(auth, 'runtime_environment', [env]);
 
   const sidecar = Z.parseSchemaOrFail(
@@ -349,12 +311,7 @@ export async function buildAgentPackage(
       },
       servers: await Promise.all(
         allServers.map((s) =>
-          toExportedServer(
-            s,
-            key,
-            s.kind === 'generated' ? (toolsBySrv.get(s.id) ?? []) : undefined,
-            selfUrl,
-          ),
+          toExportedServer(s, key, s.kind === 'generated' ? (toolsBySrv.get(s.id) ?? []) : undefined, selfUrl),
         ),
       ),
       subAgents: children.map((c) => ({
@@ -381,9 +338,7 @@ export async function buildAgentPackage(
     files,
     slug: row.slug,
     warnings: bound.length
-      ? [
-          `该专家绑定了 ${bound.length} 个插件，插件代码不随专家包导出；导入后需要在本机插件库重新绑定`,
-        ]
+      ? [`该专家绑定了 ${bound.length} 个插件，插件代码不随专家包导出；导入后需要在本机插件库重新绑定`]
       : [],
     executablePaths,
   };
@@ -391,11 +346,7 @@ export async function buildAgentPackage(
 
 export async function packAgentPackage(pkg: PkgFiles): Promise<Buffer> {
   const bytes = Object.values(pkg.files).reduce((t, c) => t + Buffer.byteLength(c, 'utf8'), 0);
-  cap(
-    bytes,
-    S.AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES,
-    '专家包解压后超过 4 MiB，请减少提示词、技能或工具定义后重试',
-  );
+  cap(bytes, S.AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES, '专家包解压后超过 4 MiB，请减少提示词、技能或工具定义后重试');
   const execs = new Set(pkg.executablePaths);
   const body = Z.encodePackageEntries(
     Object.entries(pkg.files).map(([path, content]) => ({
@@ -415,34 +366,17 @@ export async function packAgentPackage(pkg: PkgFiles): Promise<Buffer> {
 const EXACT_PATHS = new Set<string>([P.claudeMd, P.mcpJson, P.settings, SC]);
 const isKnownPath = (p: string) =>
   EXACT_PATHS.has(p) ||
-  [P.agentsDir, P.rulesDir, P.outputStylesDir].some(
-    (d) => p.startsWith(d) && /^[^/]+\.md$/.test(p.slice(d.length)),
-  ) ||
+  [P.agentsDir, P.rulesDir, P.outputStylesDir].some((d) => p.startsWith(d) && /^[^/]+\.md$/.test(p.slice(d.length))) ||
   (p.startsWith(P.skillsDir) &&
     p.slice(P.skillsDir.length).split('/').length >= 2 &&
     Boolean(p.slice(P.skillsDir.length).split('/')[0])) ||
   (p.startsWith(P.workflowsDir) && /^[^/]+\.js$/.test(p.slice(P.workflowsDir.length))) ||
-  (p.startsWith(P.hooksDir) &&
-    S.agentHookFilePathSchema.safeParse(p.slice(P.hooksDir.length)).success);
+  (p.startsWith(P.hooksDir) && S.agentHookFilePathSchema.safeParse(p.slice(P.hooksDir.length)).success);
 const pick = <T extends Record<string, unknown>, K extends keyof T>(o: T, ks: readonly K[]) =>
   Object.fromEntries(ks.map((k) => [k, o[k]])) as Pick<T, K>;
 const AGENT_KEYS = ['slug', 'name', 'role', 'description', 'model', 'allowedTools'] as const;
-const AGENT_KEYS2 = [
-  'disallowedTools',
-  'permissionMode',
-  'uiFormat',
-  'maxTurns',
-  'timeoutMs',
-  'enabled',
-] as const;
-const SUB_KEYS = [
-  'slug',
-  'enabled',
-  'allowedTools',
-  'disallowedTools',
-  'permissionMode',
-  'timeoutMs',
-] as const;
+const AGENT_KEYS2 = ['disallowedTools', 'permissionMode', 'uiFormat', 'maxTurns', 'timeoutMs', 'enabled'] as const;
+const SUB_KEYS = ['slug', 'enabled', 'allowedTools', 'disallowedTools', 'permissionMode', 'timeoutMs'] as const;
 const listDir = (files: Map<string, string>, pre: string, ext: string) =>
   [...files]
     .filter(([p]) => p.startsWith(pre) && p.endsWith(ext) && !p.slice(pre.length).includes('/'))
@@ -494,8 +428,7 @@ function parseSlugDir<T extends { slug: string }>(
 ) {
   const listed = listDir(files, pre, ext);
   for (const f of listed)
-    if (!S.slugSchema.safeParse(f.slug).success)
-      bad(`${label}文件名「${f.slug}」必须是合法 slug`, f.path);
+    if (!S.slugSchema.safeParse(f.slug).success) bad(`${label}文件名「${f.slug}」必须是合法 slug`, f.path);
   const items = listed.map((f) => fn(f.content, f.slug, f.path));
   uniqSlugs(items, label, pre);
   lim(items.length, limit, `${label}超过 ${limit} ${unit}，请减少后重试`);
@@ -526,13 +459,9 @@ export function parseAgentPackage(
     const mcp = files.get(P.mcpJson);
     if (mcp !== undefined) {
       const m = Z.parseJsonStrict(mcp, MCP_JSON_INVALID_MESSAGE, P.mcpJson);
-      const srv =
-        typeof m === 'object' && m !== null ? (m as { mcpServers?: unknown }).mcpServers : null;
+      const srv = typeof m === 'object' && m !== null ? (m as { mcpServers?: unknown }).mcpServers : null;
       if (typeof srv === 'object' && srv !== null && Object.keys(srv).length)
-        bad(
-          '目录包含 MCP 配置；连接器绑定与凭据属于平台元数据，请附带 agentport.json 或先在平台创建连接器',
-          P.mcpJson,
-        );
+        bad('目录包含 MCP 配置；连接器绑定与凭据属于平台元数据，请附带 agentport.json 或先在平台创建连接器', P.mcpJson);
     }
     const rawSlug = opts.slug ?? claude.name;
     if (!S.slugSchema.safeParse(rawSlug).success)
@@ -573,15 +502,11 @@ export function parseAgentPackage(
   if (settings.outputStyle && !styleBodies.some((s) => s.slug === settings.outputStyle))
     bad(`.claude/settings.json 引用的输出风格「${settings.outputStyle}」不存在`, P.settings);
   const styles = styleBodies.map((s) => ({ ...s, isSelected: s.slug === settings.outputStyle }));
-  const workflows = parseSlugDir(
-    files,
-    P.workflowsDir,
-    '.js',
-    '工作流',
-    L.workflows,
-    '个',
-    (c, slug) => ({ slug, ...C.parseWorkflowMeta(c), content: c }),
-  );
+  const workflows = parseSlugDir(files, P.workflowsDir, '.js', '工作流', L.workflows, '个', (c, slug) => ({
+    slug,
+    ...C.parseWorkflowMeta(c),
+    content: c,
+  }));
   const skDirs = groupBy(
     [...files]
       .filter(([p]) => p.startsWith(P.skillsDir))
@@ -706,10 +631,7 @@ export async function importAgentPackage(
           : `导入包绑定的运行环境「${parsed.runtimeEnvironmentName}」在本机不存在；请先创建同名环境，或选择目标环境后重试`,
       );
     if ((await repo.platform.resolveOnlineRuntimeEnvironment(db, env.id)) === null)
-      C.fail(
-        'INVALID_REFERENCE',
-        `运行环境「${env.name}」还没有可用的线上版本；请先完成构建并发布后再导入`,
-      );
+      C.fail('INVALID_REFERENCE', `运行环境「${env.name}」还没有可用的线上版本；请先完成构建并发布后再导入`);
     rtId = env.id;
     if (auth?.authorizeResource) {
       const row = await repo.platform.getRuntimeEnvironmentRow(db, rtId);
@@ -739,9 +661,7 @@ export async function importAgentPackage(
     const rows = await db
       .select({ id: servers.id, name: servers.name, kind: servers.kind })
       .from(servers)
-      .where(
-        and(inArray(servers.name, managed), inArray(servers.kind, ['knowledge', 'data_domain'])),
-      );
+      .where(and(inArray(servers.name, managed), inArray(servers.kind, ['knowledge', 'data_domain'])));
     for (const r of rows) known.set(`${r.kind}:${r.name}`, selfMcp(opts.selfUrl, r.id));
   }
   for (const { input, knowledge, dataDomain } of srvEntries) {

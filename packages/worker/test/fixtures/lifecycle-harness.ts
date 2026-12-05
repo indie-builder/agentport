@@ -62,13 +62,7 @@ class SandboxControl implements SandboxProvider {
   private finishChild: (() => void) | null = null;
 
   reset() {
-    [this.created, this.started, this.destroyFails, this.behavior, this.releaseHeld] = [
-      [],
-      [],
-      0,
-      {},
-      null,
-    ];
+    [this.created, this.started, this.destroyFails, this.behavior, this.releaseHeld] = [[], [], 0, {}, null];
   }
 
   async create(options: SandboxCreateOptions): Promise<Sandbox> {
@@ -83,8 +77,7 @@ class SandboxControl implements SandboxProvider {
       signalCode: null as NodeJS.Signals | null,
       exited,
     });
-    const emit = (frame: Record<string, unknown>) =>
-      child.stdout.write(`${JSON.stringify(frame)}\n`);
+    const emit = (frame: Record<string, unknown>) => child.stdout.write(`${JSON.stringify(frame)}\n`);
     this.finishChild = () => {
       if (done) return;
       done = true;
@@ -93,9 +86,7 @@ class SandboxControl implements SandboxProvider {
       child.stderr.end();
       settle(0);
     };
-    const outDir = options.extraMounts?.find(
-      (m) => m.containerPath === S.OUTPUTS_CONTAINER_DIR,
-    )?.hostPath;
+    const outDir = options.extraMounts?.find((m) => m.containerPath === S.OUTPUTS_CONTAINER_DIR)?.hostPath;
     let buf = '';
     child.stdin.on('data', (chunk: Buffer) => {
       buf += String(chunk);
@@ -124,8 +115,7 @@ class SandboxControl implements SandboxProvider {
               this.releaseHeld = held.resolve;
               await held.promise;
             }
-            if (!b.unconfirmedCancel)
-              emit({ type: 'settled', runId, code: 0, signal: null, stopped: true });
+            if (!b.unconfirmedCancel) emit({ type: 'settled', runId, code: 0, signal: null, stopped: true });
           })();
         } else if (frame.type === 'cancel' && frame.runId !== undefined) {
           const { runId } = frame;
@@ -219,14 +209,10 @@ async function createWorkerLifecycleHarness(isolated: IsolatedDatabase, redisUrl
   ) {
     const uid = crypto.randomUUID().slice(0, 8);
     const [businessId, userId, roleId] = [`worker-user-${uid}`, `auth-user-${uid}`, newId('role')];
-    await db
-      .insert(T.authUsers)
-      .values({ id: userId, businessId, name: uid, email: `${businessId}@test.local` });
+    await db.insert(T.authUsers).values({ id: userId, businessId, name: uid, email: `${businessId}@test.local` });
     await db.insert(T.roles).values({ id: roleId, name: `role-${uid}` });
     if (perms.length)
-      await db
-        .insert(T.rolePermissions)
-        .values(perms.map((p) => ({ roleId, permissionId: p.id, scope: p.scope })));
+      await db.insert(T.rolePermissions).values(perms.map((p) => ({ roleId, permissionId: p.id, scope: p.scope })));
     await db.insert(T.userRoles).values({ businessId, roleId });
     return { businessId, userId, roleId };
   }
@@ -244,9 +230,7 @@ async function createWorkerLifecycleHarness(isolated: IsolatedDatabase, redisUrl
       ...extra,
     });
     if (!extra.parentId)
-      await db
-        .insert(T.agentMembers)
-        .values({ agentId, businessId, canUse: true, canMaintain: true });
+      await db.insert(T.agentMembers).values({ agentId, businessId, canUse: true, canMaintain: true });
     return { agentId, slug };
   }
 
@@ -262,12 +246,8 @@ async function createWorkerLifecycleHarness(isolated: IsolatedDatabase, redisUrl
       ? {
           agentId: input.agentId,
           slug:
-            (
-              await db
-                .select({ slug: T.agents.slug })
-                .from(T.agents)
-                .where(eq(T.agents.id, input.agentId))
-            )[0]?.slug ?? '',
+            (await db.select({ slug: T.agents.slug }).from(T.agents).where(eq(T.agents.id, input.agentId)))[0]?.slug ??
+            '',
         }
       : await seedAgent(input.businessId, {
           memoryPolicy: input.memoryPolicy ?? S.DEFAULT_MEMORY_POLICY,
@@ -311,9 +291,7 @@ async function createWorkerLifecycleHarness(isolated: IsolatedDatabase, redisUrl
 
   async function seedChannelLane(businessId: string, agentId: string) {
     const [channelId, conversationId] = [newId('channel'), newId('conversation')];
-    await db
-      .insert(T.channels)
-      .values({ id: channelId, name: `ch-${channelId.slice(4, 10)}`, createdBy: businessId });
+    await db.insert(T.channels).values({ id: channelId, name: `ch-${channelId.slice(4, 10)}`, createdBy: businessId });
     await db.insert(T.channelMembers).values({ channelId, businessId, role: 'member' });
     await db
       .insert(T.conversations)
@@ -461,19 +439,15 @@ async function createWorkerLifecycleHarness(isolated: IsolatedDatabase, redisUrl
     openTestQueue,
     readStream: (runId: string) =>
       withRedis(async (r) =>
-        (await r.xrange(S.runStreamKey(runId), '-', '+')).map(
-          ([, f]) => JSON.parse(f[1] ?? '{}') as S.ChatEvent,
-        ),
+        (await r.xrange(S.runStreamKey(runId), '-', '+')).map(([, f]) => JSON.parse(f[1] ?? '{}') as S.ChatEvent),
       ),
     cancelRun: (runId: string) =>
       withRedis(async (r) => {
         await r.set(S.runCancelKey(runId), '1', 'EX', 60);
         await r.publish(S.runCancelKey(runId), '1');
       }),
-    runRow: async (id: string) =>
-      (await db.select().from(T.agentRuns).where(eq(T.agentRuns.id, id)))[0],
-    evalRow: async (id: string) =>
-      (await db.select().from(T.evalRuns).where(eq(T.evalRuns.id, id)))[0],
+    runRow: async (id: string) => (await db.select().from(T.agentRuns).where(eq(T.agentRuns.id, id)))[0],
+    evalRow: async (id: string) => (await db.select().from(T.evalRuns).where(eq(T.evalRuns.id, id)))[0],
     async close() {
       sbx.destroyFails = 0;
       sbx.releaseHeld?.();
@@ -493,15 +467,9 @@ export async function createReadyLifecycleHarness(redisUrl: string) {
     const [dbOk, redisOk] = await Promise.all([probeDb(envDbUrl), probeRedis(redisUrl)]);
     if (!dbOk || !redisOk) return null;
     const name = new URL(envDbUrl).pathname.replace(/^\//, '') || 'isolated';
-    return createWorkerLifecycleHarness(
-      { name, url: envDbUrl, close: async () => undefined },
-      redisUrl,
-    );
+    return createWorkerLifecycleHarness({ name, url: envDbUrl, close: async () => undefined }, redisUrl);
   }
-  const [isolated, redisOk] = await Promise.all([
-    createIsolatedDatabase('worker_run_lifecycle'),
-    probeRedis(redisUrl),
-  ]);
+  const [isolated, redisOk] = await Promise.all([createIsolatedDatabase('worker_run_lifecycle'), probeRedis(redisUrl)]);
   if (!isolated || !redisOk) {
     await isolated?.close();
     return null;

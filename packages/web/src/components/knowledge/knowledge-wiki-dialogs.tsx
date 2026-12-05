@@ -5,11 +5,7 @@ import { Network } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { type Control, Controller, type FieldPath, type FieldValues } from 'react-hook-form';
 import { z } from 'zod';
-import {
-  errorMessage,
-  type KnowledgeWikiPageDetail,
-  type KnowledgeWikiGraph as WikiGraph,
-} from '../../lib/api.js';
+import { errorMessage, type KnowledgeWikiPageDetail, type KnowledgeWikiGraph as WikiGraph } from '../../lib/api.js';
 import { cn } from '../../lib/cn.js';
 import {
   knowledgeKeys,
@@ -74,9 +70,10 @@ const wikiCreateSchema = z.object({
 
 const parentOpts = (pages: WikiPageSummary[], exclude?: Set<string>) => [
   { value: 'null', label: '顶层' },
-  ...wikiTreePages(exclude ? pages.filter((p) => !exclude.has(p.id)) : pages).map(
-    ({ page: p, depth }) => ({ value: p.id, label: `${'　'.repeat(depth)}${p.title}` }),
-  ),
+  ...wikiTreePages(exclude ? pages.filter((p) => !exclude.has(p.id)) : pages).map(({ page: p, depth }) => ({
+    value: p.id,
+    label: `${'　'.repeat(depth)}${p.title}`,
+  })),
 ];
 
 function PositionField<T extends FieldValues>({
@@ -163,12 +160,7 @@ export function WikiOrganizeDialog({
             options={parentOpts(pages, desc)}
             disabled={pending}
           />
-          <PositionField
-            control={form.control}
-            name="position"
-            id="wiki-position"
-            disabled={pending}
-          />
+          <PositionField control={form.control} name="position" id="wiki-position" disabled={pending} />
         </FieldGroup>
       )}
     </FormDialog>
@@ -210,14 +202,7 @@ export function CreateWikiPageDialog({
       {(form, { pending }) => (
         <>
           <FormField control={form.control} name="title" label="标题" required disabled={pending} />
-          <FormField
-            control={form.control}
-            name="slug"
-            label="Slug"
-            required
-            mono
-            disabled={pending}
-          />
+          <FormField control={form.control} name="slug" label="Slug" required mono disabled={pending} />
           <FieldGroup className="grid gap-3 sm:grid-cols-2">
             <SelectField
               control={form.control}
@@ -226,12 +211,7 @@ export function CreateWikiPageDialog({
               options={parentOpts(pages)}
               disabled={pending}
             />
-            <PositionField
-              control={form.control}
-              name="position"
-              id="wiki-create-position"
-              disabled={pending}
-            />
+            <PositionField control={form.control} name="position" id="wiki-create-position" disabled={pending} />
           </FieldGroup>
         </>
       )}
@@ -257,10 +237,7 @@ export function WikiDiffDialog({
       {diff.isError && <ErrorText size="xs">差异没有加载出来。</ErrorText>}
       {diff.data && (
         <div className="flex min-w-0 flex-col gap-4">
-          <LineDiffColumns
-            addedLines={diff.data.addedLines}
-            removedLines={diff.data.removedLines}
-          />
+          <LineDiffColumns addedLines={diff.data.addedLines} removedLines={diff.data.removedLines} />
           <div className="flex flex-wrap gap-4 text-2xs">
             {(
               [
@@ -541,9 +518,7 @@ export function KnowledgeWikiGraph({
           variant="filter"
           scale="inline"
           title="没有匹配的页面"
-          activeFilters={[
-            { key: 'q', label: '关键词', value: filter.trim(), onRemove: () => setFilter('') },
-          ]}
+          activeFilters={[{ key: 'q', label: '关键词', value: filter.trim(), onRemove: () => setFilter('') }]}
           action={
             <Button variant="outline" size="sm" onClick={() => setFilter('')}>
               清除筛选

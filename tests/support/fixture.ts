@@ -35,17 +35,13 @@ export async function fixture<S extends keyof Scenarios, A extends keyof Scenari
       },
       (err, stdout, stderr) => {
         if (err) {
-          reject(
-            new Error(`Fixture ${scenario}/${String(operation)} failed\n${stderr}`, { cause: err }),
-          );
+          reject(new Error(`Fixture ${scenario}/${String(operation)} failed\n${stderr}`, { cause: err }));
           return;
         }
         try {
           resolve(JSON.parse(stdout).result);
         } catch (cause) {
-          reject(
-            new Error(`Fixture ${scenario}/${String(operation)} returned invalid JSON`, { cause }),
-          );
+          reject(new Error(`Fixture ${scenario}/${String(operation)} returned invalid JSON`, { cause }));
         }
       },
     );

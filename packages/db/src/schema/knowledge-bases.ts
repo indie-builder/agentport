@@ -17,17 +17,7 @@ import {
   text,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
-import {
-  createdAtCol,
-  enumCol,
-  fk,
-  fkNull,
-  idPk,
-  inCheck,
-  ownerCols,
-  timestamps,
-  tsNow,
-} from './helpers.js';
+import { createdAtCol, enumCol, fk, fkNull, idPk, inCheck, ownerCols, timestamps, tsNow } from './helpers.js';
 import { servers } from './platform.js';
 
 export const knowledgeModelProfiles = pgTable(

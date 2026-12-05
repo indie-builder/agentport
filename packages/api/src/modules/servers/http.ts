@@ -12,11 +12,7 @@ import type { AppContext, HttpEnv } from '../../http/context.js';
 import { INVALID_BEARER_TOKEN_MESSAGE, INVALID_JSON_BODY_MESSAGE } from '../../http/errors.js';
 import { access } from '../../http/middleware.js';
 import { isRunCancelRequested } from '../../queue/producer.js';
-import {
-  auditToolPolicyDenial,
-  createApprovalEvaluator,
-  getRunApprovalTool,
-} from '../runs/approval-policy.js';
+import { auditToolPolicyDenial, createApprovalEvaluator, getRunApprovalTool } from '../runs/approval-policy.js';
 import { cancelAgentRun } from '../runs/cancel-run.js';
 import { requireRunQueueCapacity } from '../runs/capacity.js';
 import { enqueueRunOrRollback } from '../runs/enqueue.js';
@@ -29,12 +25,7 @@ const MAX_CONCURRENT_INVOKES = 4;
 let activeInvokes = 0;
 
 interface AgentInvoker {
-  invoke(input: {
-    slug: string;
-    prompt: string;
-    timeoutMs?: number;
-    signal?: AbortSignal;
-  }): Promise<string>;
+  invoke(input: { slug: string; prompt: string; timeoutMs?: number; signal?: AbortSignal }): Promise<string>;
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
@@ -45,9 +36,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
     onAbort = () => reject(signal.reason);
     signal.addEventListener('abort', onAbort, { once: true });
   });
-  return Promise.race([Bun.sleep(ms), aborted]).finally(() =>
-    signal.removeEventListener('abort', onAbort),
-  );
+  return Promise.race([Bun.sleep(ms), aborted]).finally(() => signal.removeEventListener('abort', onAbort));
 }
 
 function createInvoker(app: AppContext): AgentInvoker {
@@ -55,19 +44,13 @@ function createInvoker(app: AppContext): AgentInvoker {
     async invoke({ slug, prompt, timeoutMs, signal }): Promise<string> {
       if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0))
         fail('INVALID_INPUT', 'timeoutMs must be a positive finite number');
-      if (activeInvokes >= MAX_CONCURRENT_INVOKES)
-        fail('SERVICE_UNAVAILABLE', 'too many concurrent invokes');
+      if (activeInvokes >= MAX_CONCURRENT_INVOKES) fail('SERVICE_UNAVAILABLE', 'too many concurrent invokes');
       activeInvokes++;
       try {
-        const [agent] = await app.db
-          .select()
-          .from(schema.agents)
-          .where(eq(schema.agents.slug, slug))
-          .limit(1);
+        const [agent] = await app.db.select().from(schema.agents).where(eq(schema.agents.slug, slug)).limit(1);
         if (!agent) notFound('agent', `agent ${slug} not found`);
         if (!agent.enabled) fail('AGENT_DISABLED', `agent ${slug} is disabled`);
-        if (repo.agents.isAgentInactive(agent))
-          fail('AGENT_DISABLED', `agent ${slug} is archived or deleted`);
+        if (repo.agents.isAgentInactive(agent)) fail('AGENT_DISABLED', `agent ${slug} is archived or deleted`);
         await requireRunQueueCapacity('run queue is full');
         if (signal?.aborted) fail('UPSTREAM_FAILED', 'agent run cancelled');
         const requestId = crypto.randomUUID();
@@ -111,8 +94,7 @@ function createInvoker(app: AppContext): AgentInvoker {
           }
           fail('UPSTREAM_FAILED', msg);
         };
-        const cancelled = () =>
-          abortRun({ slug, promptLength: prompt.length }, 'agent run cancelled');
+        const cancelled = () => abortRun({ slug, promptLength: prompt.length }, 'agent run cancelled');
         if (signal?.aborted) await cancelled();
         await enqueueRunOrRollback(
           app,
@@ -143,16 +125,12 @@ function createInvoker(app: AppContext): AgentInvoker {
           status = cur.status;
           if (isTerminalRunStatus(status)) {
             if (status !== 'succeeded')
-              fail(
-                'UPSTREAM_FAILED',
-                `agent run ${run.id} ended with ${status}${cur.error ? `: ${cur.error}` : ''}`,
-              );
+              fail('UPSTREAM_FAILED', `agent run ${run.id} ended with ${status}${cur.error ? `: ${cur.error}` : ''}`);
             if (signal?.aborted) await cancelled();
             break;
           }
         }
-        if (isActiveRunStatus(status))
-          await abortRun({ reason: 'deadline' }, `agent run ${run.id} timed out`);
+        if (isActiveRunStatus(status)) await abortRun({ reason: 'deadline' }, `agent run ${run.id} timed out`);
         const text = (await repo.chat.listMessages(app.db, conversationId))
           .filter((m) => m.role === 'assistant')
           .map((m) => repo.chat.messageText(m.content) ?? '')
@@ -184,10 +162,7 @@ const approvalPayload = (a: {
   expiresAt: a.expiresAt?.toISOString() ?? null,
 });
 
-export function registerServersHttp(
-  app: Hono<HttpEnv>,
-  deps: AppContext & { invoker?: AgentInvoker },
-): void {
+export function registerServersHttp(app: Hono<HttpEnv>, deps: AppContext & { invoker?: AgentInvoker }): void {
   app.on('POST', '/api/servers/import-file', requestBodyLimit(8 * 1024 * 1024));
   const invoker = deps.invoker ?? createInvoker(deps);
   const mcpRateLimit: MiddlewareHandler<HttpEnv> = async (c, next) => {
@@ -269,11 +244,7 @@ export function registerServersHttp(
             return server;
           },
           {
-            onerror: (err) =>
-              context.log.error(
-                { err, requestId: context.requestId },
-                'platform mcp endpoint error',
-              ),
+            onerror: (err) => context.log.error({ err, requestId: context.requestId }, 'platform mcp endpoint error'),
           },
         ).fetch(c.req.raw);
       },
@@ -306,9 +277,7 @@ export function registerServersHttp(
           ? fail('FORBIDDEN', '无法确认工具审批判定，调用未执行')
           : fail('CONFLICT', APPROVAL_STALE_MESSAGE);
       };
-      const tool = await getRunApprovalTool(context.db, runId, serverId, toolName).catch(
-        evaluationFailed,
-      );
+      const tool = await getRunApprovalTool(context.db, runId, serverId, toolName).catch(evaluationFailed);
       if (!tool) {
         await context.db.transaction(async (tx) => {
           await repo.runs.lockRunForApproval(tx, runId);
@@ -334,8 +303,7 @@ export function registerServersHttp(
           toolName,
           matchedRuleIds: decision.matchedRuleIds,
         });
-        if (boundApprovalId === undefined)
-          return c.json({ status: 'denied', approvalId: null, expiresAt: null });
+        if (boundApprovalId === undefined) return c.json({ status: 'denied', approvalId: null, expiresAt: null });
       }
       if (boundApprovalId !== undefined) {
         const bound = decision.approval ?? null;
@@ -343,8 +311,7 @@ export function registerServersHttp(
           fail('CONFLICT', APPROVAL_STALE_MESSAGE);
         return c.json(approvalPayload(bound));
       }
-      if (decision.effectiveMode === 'allow')
-        return c.json({ status: 'approved', approvalId: null, expiresAt: null });
+      if (decision.effectiveMode === 'allow') return c.json({ status: 'approved', approvalId: null, expiresAt: null });
       const approval =
         c.req.method === 'PUT'
           ? await requestToolApproval(
@@ -354,17 +321,11 @@ export function registerServersHttp(
               toolName,
               z
                 .record(z.string(), z.unknown())
-                .parse(
-                  await c.req.json().catch(() => fail('INVALID_INPUT', INVALID_JSON_BODY_MESSAGE)),
-                ),
+                .parse(await c.req.json().catch(() => fail('INVALID_INPUT', INVALID_JSON_BODY_MESSAGE))),
               decision,
             )
           : decision.approval;
-      return c.json(
-        approval
-          ? approvalPayload(approval)
-          : { status: 'pending', approvalId: null, expiresAt: null },
-      );
+      return c.json(approval ? approvalPayload(approval) : { status: 'pending', approvalId: null, expiresAt: null });
     },
   );
   app.all(

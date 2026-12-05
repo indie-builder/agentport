@@ -14,10 +14,7 @@ const DialogOverlay = styled(
   P.DialogBackdrop,
   'fixed inset-0 isolate z-50 bg-scrim transition-opacity duration-150 ease-out-soft data-ending-style:opacity-0 data-ending-style:duration-200 data-starting-style:opacity-0',
 );
-export const DialogTitle = styled(
-  P.DialogTitle,
-  'break-words text-base leading-normal font-medium',
-);
+export const DialogTitle = styled(P.DialogTitle, 'break-words text-base leading-normal font-medium');
 export const DialogDescription = styled(
   P.DialogDescription,
   'text-sm text-muted-foreground *:[a]:underline *:[a]:underline-offset-3 *:[a]:hover:text-foreground',
@@ -56,9 +53,7 @@ export function DialogContent<Payload = unknown>({
           <>
             {typeof children === 'function' ? children(s) : children}
             {showCloseButton && (
-              <P.DialogClose
-                render={<Button variant="ghost" className="absolute top-2 end-2" size="icon-sm" />}
-              >
+              <P.DialogClose render={<Button variant="ghost" className="absolute top-2 end-2" size="icon-sm" />}>
                 <XIcon className="size-3" />
                 <span className="sr-only">关闭</span>
               </P.DialogClose>
@@ -75,9 +70,5 @@ export const DialogHeader = ({
   bordered = false,
   ...props
 }: ComponentProps<'div'> & { bordered?: boolean | undefined }) => (
-  <div
-    data-slot="dialog-header"
-    className={cn('flex flex-col gap-2', bordered && 'border-b', className)}
-    {...props}
-  />
+  <div data-slot="dialog-header" className={cn('flex flex-col gap-2', bordered && 'border-b', className)} {...props} />
 );

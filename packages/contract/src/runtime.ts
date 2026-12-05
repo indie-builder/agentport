@@ -2,8 +2,7 @@ import * as S from '@agentport/shared';
 import { z } from 'zod';
 import * as B from './base.js';
 
-const { arr, bool, C, CS, enm, ep, id, int, ne, obj, ok, pageOf, pq, scope, scopeA, str, voidOut } =
-  B;
+const { arr, bool, C, CS, enm, ep, id, int, ne, obj, ok, pageOf, pq, scope, scopeA, str, voidOut } = B;
 
 const E_CHAT = [
   'AGENT_DISABLED',
@@ -18,10 +17,7 @@ const startBody = obj({
 });
 const startOut = z.union([B.statusBody(202, startBody), B.statusBody(204, B.undefOut)]);
 const regenOut = B.statusBody(202, obj(B.strs('runId conversationId')));
-const uiToolOut = z.union([
-  B.statusBody(202, S.openUiToolResultSchema),
-  B.statusBody(200, S.openUiToolResultSchema),
-]);
+const uiToolOut = z.union([B.statusBody(202, S.openUiToolResultSchema), B.statusBody(200, S.openUiToolResultSchema)]);
 const uiStateP = obj({ conversationId: ne, messageId: ne });
 const uiStateB = obj({ blockKey: ne.max(256), state: B.rec });
 const uiStateOut = obj({ version: z.literal(1), blockKey: str });
@@ -67,24 +63,20 @@ export const chatContract = {
   listConversations: cv('GET', 'read', pageOf(S.conversationSummarySchema), {
     q: pq.extend({ agentId: B.oId }),
   }),
-  saveOpenuiState: cv(
-    'PUT /{conversationId}/messages/{messageId}/openui-state',
-    'update',
-    uiStateOut,
-    { p: uiStateP, b: uiStateB },
-  ),
+  saveOpenuiState: cv('PUT /{conversationId}/messages/{messageId}/openui-state', 'update', uiStateOut, {
+    p: uiStateP,
+    b: uiStateB,
+  }),
   callOpenuiTool: chR('POST /{conversationId}/openui/tools/{toolName}', 'update', uiToolOut, {
     p: uiToolP,
     b: uiToolB,
     rl: 60,
     detailed: true,
   }),
-  approveOpenuiTool: ep(
-    'POST /chat/{conversationId}/openui/approvals/{approvalId}/approve',
-    'runs.approve',
-    uiAppOut,
-    { p: uiAppP, e: C },
-  ),
+  approveOpenuiTool: ep('POST /chat/{conversationId}/openui/approvals/{approvalId}/approve', 'runs.approve', uiAppOut, {
+    p: uiAppP,
+    e: C,
+  }),
   listOutputs: cv('GET /{id}/outputs', 'read', S.outputListSchema, { p: ownerP, q: outListQ }),
   output: cv('GET /{id}/outputs/{runId}', 'read', obj({ file: S.outputFileSchema }), {
     p: outP,

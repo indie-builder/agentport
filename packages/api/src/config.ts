@@ -67,8 +67,7 @@ export function isTrustedOrigin(origin: string, trustedOrigins: readonly string[
   } catch {
     return false;
   }
-  if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash)
-    return false;
+  if (parsed.username || parsed.password || parsed.pathname !== '/' || parsed.search || parsed.hash) return false;
   return trustedOrigins.some((entry) => {
     if (entry === '*' || !entry.includes('://*.')) return parsed.origin === entry;
     let pattern: URL;
@@ -77,8 +76,7 @@ export function isTrustedOrigin(origin: string, trustedOrigins: readonly string[
     } catch {
       return false;
     }
-    if (pattern.username || pattern.password || pattern.pathname !== '/' || pattern.search)
-      return false;
+    if (pattern.username || pattern.password || pattern.pathname !== '/' || pattern.search) return false;
     const base = pattern.hostname.slice(2);
     return (
       parsed.protocol === pattern.protocol &&

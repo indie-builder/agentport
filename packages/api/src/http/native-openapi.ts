@@ -163,10 +163,7 @@ const RES: Record<string, OpenAPI.ResponseObject> = {
         ),
       },
       'application/x-ndjson': {
-        schema: ref(
-          'AuditExportLine',
-          auditItem.extend({ chainSeq: int, prevHash: s.nullable(), hash: s.nullable() }),
-        ),
+        schema: ref('AuditExportLine', auditItem.extend({ chainSeq: int, prevHash: s.nullable(), hash: s.nullable() })),
       },
     },
     { ...attach, 'X-Next-After-Seq': hdr() },
@@ -176,11 +173,7 @@ const RES: Record<string, OpenAPI.ResponseObject> = {
     { 'image/*': { schema: bin }, 'application/octet-stream': { schema: bin } },
     { 'Cache-Control': hdr({ type: 'string', enum: ['private'] }) },
   ),
-  kbMd: resp(
-    'Markdown',
-    { 'text/markdown': { schema: strS } },
-    { 'X-Knowledge-Document-Status': hdr() },
-  ),
+  kbMd: resp('Markdown', { 'text/markdown': { schema: strS } }, { 'X-Knowledge-Document-Status': hdr() }),
   kbImp: jResp(
     'KnowledgePackageImport',
     z.object({

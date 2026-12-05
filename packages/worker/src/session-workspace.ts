@@ -7,12 +7,9 @@ import * as S from '@agentport/shared';
 import { inArray } from 'drizzle-orm';
 import type { Logger } from 'pino';
 
-export const runWorkspaceDir = (root: string, slug: string, runId: string) =>
-  join(root, slug, runId);
-export const toHostWorkspacePath = (
-  i: { workspacesDir: string; hostWorkspacesDir: string },
-  dir: string,
-) => join(i.hostWorkspacesDir, relative(i.workspacesDir, dir));
+export const runWorkspaceDir = (root: string, slug: string, runId: string) => join(root, slug, runId);
+export const toHostWorkspacePath = (i: { workspacesDir: string; hostWorkspacesDir: string }, dir: string) =>
+  join(i.hostWorkspacesDir, relative(i.workspacesDir, dir));
 
 const writeText = (p: string, content: string, exec = false) =>
   writeFile(p, content, {
@@ -30,8 +27,7 @@ async function writeTree(
   await mkdir(dir, { mode: core.WORKSPACE_DIR_MODE, recursive: true });
   for (const e of entries) {
     const dst = join(dir, e.path);
-    if (e.path.includes('/'))
-      await mkdir(join(dst, '..'), { mode: core.WORKSPACE_DIR_MODE, recursive: true });
+    if (e.path.includes('/')) await mkdir(join(dst, '..'), { mode: core.WORKSPACE_DIR_MODE, recursive: true });
     await writeText(dst, e.content, e.executable);
   }
 }
@@ -117,11 +113,7 @@ export async function ensureSessionWorkspace(
   return { ...paths, subAgentMemoryDirs };
 }
 
-export async function refreshSessionDirectory(
-  source: string,
-  target: string,
-  preserveMemoryMount = false,
-) {
+export async function refreshSessionDirectory(source: string, target: string, preserveMemoryMount = false) {
   const check = async (p: string) => {
     const info = await lstat(p);
     if (info.isSymbolicLink() || (!info.isDirectory() && (!info.isFile() || info.nlink !== 1))) {
@@ -132,20 +124,14 @@ export async function refreshSessionDirectory(
   await check(source);
   await assertRealDir(target, 'Session target must be a real directory');
   const replace = async (from: string, to: string, skip?: string) => {
-    for (const n of await readdir(to))
-      if (n !== skip) await rm(join(to, n), { recursive: true, force: true });
-    for (const n of await readdir(from))
-      if (n !== skip) await cp(join(from, n), join(to, n), { recursive: true });
+    for (const n of await readdir(to)) if (n !== skip) await rm(join(to, n), { recursive: true, force: true });
+    for (const n of await readdir(from)) if (n !== skip) await cp(join(from, n), join(to, n), { recursive: true });
   };
   if (!preserveMemoryMount) return replace(source, target);
 
   const [srcC, dstC] = [join(source, '.claude'), join(target, '.claude')];
-  const [srcInfo, dstInfo] = await Promise.all([
-    lstat(srcC).catch(() => null),
-    lstat(dstC).catch(() => null),
-  ]);
-  if (srcInfo && !srcInfo.isDirectory())
-    throw new Error(`Session source .claude must be a directory: ${srcC}`);
+  const [srcInfo, dstInfo] = await Promise.all([lstat(srcC).catch(() => null), lstat(dstC).catch(() => null)]);
+  if (srcInfo && !srcInfo.isDirectory()) throw new Error(`Session source .claude must be a directory: ${srcC}`);
   if (dstInfo && (!dstInfo.isDirectory() || dstInfo.isSymbolicLink())) {
     throw new Error(`Session target .claude must be a real directory: ${dstC}`);
   }
@@ -173,12 +159,10 @@ export async function sweepStaleWorkspaces(db: Database, workspacesDir: string, 
     .where(inArray(schema.agentRuns.status, [...S.ACTIVE_RUN_STATUSES]));
   const liveIds = new Set(rows.map((r) => r.id));
   const prefix = `${idPrefixes.run}_`;
-  const agents = await readdir(workspacesDir, { withFileTypes: true }).catch(
-    (e: NodeJS.ErrnoException) => {
-      if (e.code === 'ENOENT') return [];
-      throw e;
-    },
-  );
+  const agents = await readdir(workspacesDir, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => {
+    if (e.code === 'ENOENT') return [];
+    throw e;
+  });
   let removed = 0;
   for (const agent of agents) {
     if (!agent.isDirectory()) continue;
@@ -212,9 +196,7 @@ async function toMcpEntry(
   if (server.kind === 'knowledge' || server.kind === 'data_domain') {
     return S.knowledgeMcpEntry({ apiUrl, serverId: server.id, runId, runToken });
   }
-  const secrets = server.secretsEncrypted
-    ? await core.decryptSecrets(server.secretsEncrypted, secretKey)
-    : {};
+  const secrets = server.secretsEncrypted ? await core.decryptSecrets(server.secretsEncrypted, secretKey) : {};
   const input = S.serverInputSchema.parse({
     ...server.config,
     name: server.name,
@@ -333,9 +315,7 @@ export async function assembleRunWorkspace(input: {
   );
   const serverNames = new Map([...bindings].map(([id, rows]) => [id, rows.map((r) => r.name)]));
   const serverRows = core.unionById([...bindings.values()]);
-  const runToken = crypto
-    .getRandomValues(new Uint8Array(32))
-    .toBase64({ alphabet: 'base64url', omitPadding: true });
+  const runToken = crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: 'base64url', omitPadding: true });
   const exp = new Date(Date.now() + eff.timeoutMs + 5 * 60_000);
   await R.setRunMcpToken(
     db,
@@ -353,16 +333,15 @@ export async function assembleRunWorkspace(input: {
     SV.listAgentPluginBindings(db, agentId).then((rs): S.Agent['pluginBindings'] =>
       rs.map(({ plugin, allowHooks, allowMcp }) => ({ pluginId: plugin.id, allowHooks, allowMcp })),
     );
-  const [liveTools, skillFiles, rules, styleRows, workflows, pluginBindings, rawHooks] =
-    await Promise.all([
-      liveGenIds.length ? SV.listEnabledGeneratedToolNames(db, liveGenIds) : [],
-      SV.getSkillFilesBySkillIds(db, liveSkillIds),
-      memoryPolicy.injectRules ? (def?.rules ?? A.listRules(db, agentId)) : [],
-      def?.outputStyles ?? A.listOutputStyles(db, agentId),
-      eff.parentId === null ? (def?.workflows ?? A.listWorkflows(db, agentId)) : [],
-      def ? def.agent.pluginBindings : loadBindings(),
-      eff.hooksEnabled ? (def?.hooks.files ?? A.listHookFiles(db, agentId)) : [],
-    ]);
+  const [liveTools, skillFiles, rules, styleRows, workflows, pluginBindings, rawHooks] = await Promise.all([
+    liveGenIds.length ? SV.listEnabledGeneratedToolNames(db, liveGenIds) : [],
+    SV.getSkillFilesBySkillIds(db, liveSkillIds),
+    memoryPolicy.injectRules ? (def?.rules ?? A.listRules(db, agentId)) : [],
+    def?.outputStyles ?? A.listOutputStyles(db, agentId),
+    eff.parentId === null ? (def?.workflows ?? A.listWorkflows(db, agentId)) : [],
+    def ? def.agent.pluginBindings : loadBindings(),
+    eff.hooksEnabled ? (def?.hooks.files ?? A.listHookFiles(db, agentId)) : [],
+  ]);
   const genNameById = new Map(genServers.map((s) => [s.id, s.name]));
   const mcpApprovalTools = [
     ...genServers.flatMap((s) =>
@@ -392,13 +371,7 @@ export async function assembleRunWorkspace(input: {
 
   const parentServers = serverNames.get(agentId) ?? [];
   const skillsWithFiles = skillsByAgent.get(agentId) ?? [];
-  const runPlugins = await loadAgentPlugins(
-    db,
-    logger,
-    eff,
-    pluginBindings,
-    def?.resources.plugins ?? null,
-  );
+  const runPlugins = await loadAgentPlugins(db, logger, eff, pluginBindings, def?.resources.plugins ?? null);
   const servers = await Promise.all(
     serverRows.map(async (s) => ({
       name: s.name,
@@ -436,10 +409,7 @@ export async function assembleRunWorkspace(input: {
   );
   const dir = runWorkspaceDir(workspacesDir, eff.slug, runId);
   await materializeWorkspace(dir, files);
-  logger.debug(
-    { runId, dir, mode: core.WORKSPACE_FILE_MODE.toString(8) },
-    'workspace permissions applied',
-  );
+  logger.debug({ runId, dir, mode: core.WORKSPACE_FILE_MODE.toString(8) }, 'workspace permissions applied');
   return {
     dir,
     parentServers,

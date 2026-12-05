@@ -1,18 +1,12 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
-import {
-  openuiChatComponentGroups,
-  openuiChatLibrary,
-  openuiChatPromptOptions,
-} from '@openuidev/react-ui/genui-lib';
+import { openuiChatComponentGroups, openuiChatLibrary, openuiChatPromptOptions } from '@openuidev/react-ui/genui-lib';
 
 const root = resolve(dirname(Bun.fileURLToPath(import.meta.url)), '..');
 const spec = openuiChatLibrary.toSpec();
 // 顺序即注册顺序：组件表、$defs 与提示词都按它排列，不能排序。
 const names = Object.keys(spec.components);
-const descriptions = Object.fromEntries(
-  names.map((name) => [name, spec.components[name]?.description ?? '']),
-);
+const descriptions = Object.fromEntries(names.map((name) => [name, spec.components[name]?.description ?? '']));
 
 const componentGroups = openuiChatComponentGroups.map((group) => ({
   name: group.name,
@@ -20,33 +14,33 @@ const componentGroups = openuiChatComponentGroups.map((group) => ({
   ...(group.notes === undefined ? {} : { notes: [...group.notes] }),
 }));
 
-const source = `// 由官方 @openuidev/react-ui 的 chat 库生成，请勿手改。
-// 重新生成：bun run openui:meta（openui:spec 会先跑它）
-// 组件契约的权威定义在 definitions.ts（真实 Zod）；这里只存官方文案与分组。
-import type { OpenUiPromptOptions } from './protocol.js';
-
-export const OPENUI_ROOT = ${JSON.stringify(spec.root)} as const;
-
-/** 官方 chat 库的 ${names.length} 个组件，顺序与官方注册顺序一致。 */
-export const OPENUI_COMPONENT_NAMES = ${JSON.stringify(names)} as const;
-export type OpenUiComponentName = (typeof OPENUI_COMPONENT_NAMES)[number];
-
-export const OPENUI_DESCRIPTIONS: Record<OpenUiComponentName, string> = ${JSON.stringify(
+const metaJson = JSON.stringify({
+  root: spec.root,
+  names,
   descriptions,
-  null,
-  2,
-)};
-
-export const OPENUI_COMPONENT_GROUPS = ${JSON.stringify(componentGroups, null, 2)} as const;
-
-export const OPENUI_PROMPT_OPTIONS: OpenUiPromptOptions = ${JSON.stringify(
-  {
+  groups: componentGroups,
+  prompt: {
     examples: openuiChatPromptOptions.examples,
     additionalRules: openuiChatPromptOptions.additionalRules,
   },
-  null,
-  2,
-)};
+});
+
+const source = `// Official @openuidev/react-ui chat metadata (regenerate via bun run openui:meta).
+interface OpenUiMeta {
+  root: ${JSON.stringify(spec.root)};
+  names: readonly string[];
+  descriptions: Record<string, string>;
+  groups: readonly { name: string; components: readonly string[]; notes?: readonly string[] }[];
+  prompt: { examples: readonly string[]; additionalRules: readonly string[] };
+}
+const META: OpenUiMeta = JSON.parse(
+  ${JSON.stringify(metaJson)},
+);
+export const OPENUI_ROOT = META.root;
+export const OPENUI_COMPONENT_NAMES = META.names;
+export const OPENUI_DESCRIPTIONS = META.descriptions;
+export const OPENUI_COMPONENT_GROUPS = META.groups;
+export const OPENUI_PROMPT_OPTIONS = META.prompt;
 `;
 
 const target = resolve(root, 'packages/shared/src/openui/meta.ts');

@@ -71,16 +71,9 @@ export const createDocument = (
   db: DbHandle,
   i: Omit<
     typeof kd.$inferInsert,
-    | 'id'
-    | 'status'
-    | 'currentVersionId'
-    | 'contentHash'
-    | 'lastSyncedAt'
-    | 'createdAt'
-    | 'updatedAt'
+    'id' | 'status' | 'currentVersionId' | 'contentHash' | 'lastSyncedAt' | 'createdAt' | 'updatedAt'
   >,
-) =>
-  C.insertOne(db, kd, { id: newId('knowledgeDocument'), ...i, title: clampDocumentTitle(i.title) });
+) => C.insertOne(db, kd, { id: newId('knowledgeDocument'), ...i, title: clampDocumentTitle(i.title) });
 
 export const getDocument = (db: Database, id: string) => C.getById(db, kd, id);
 export const findSourceDocument = (
@@ -88,8 +81,7 @@ export const findSourceDocument = (
   baseId: string,
   sourceType: KnowledgeDocumentRow['sourceType'],
   sourceId: string,
-) =>
-  C.getOne(db, kd, eq(kd.baseId, baseId), eq(kd.sourceType, sourceType), eq(kd.sourceId, sourceId));
+) => C.getOne(db, kd, eq(kd.baseId, baseId), eq(kd.sourceType, sourceType), eq(kd.sourceId, sourceId));
 export const getDocumentsByIds = (db: Database, ids: string[]) => C.byIdMap(db, kd, ids);
 export const isDocumentReadable = (db: Database, id: string) =>
   C.existsWhere(db, kd, eq(kd.id, id), readableDocumentSql('knowledge_documents'));
@@ -105,11 +97,7 @@ export async function sourceScopeAllowsDocumentById(db: Database, id: string) {
 }
 
 const folderFilter = (folderId: string | null | undefined) =>
-  folderId === undefined
-    ? undefined
-    : folderId === null
-      ? isNull(kd.folderId)
-      : eq(kd.folderId, folderId);
+  folderId === undefined ? undefined : folderId === null ? isNull(kd.folderId) : eq(kd.folderId, folderId);
 
 export async function listDocuments(
   db: Database,
@@ -179,12 +167,7 @@ export async function listDocuments(
   if (!page) return null;
   return {
     items: page.items.map(({ cursorValue: _, ...r }) => r),
-    nextCursor:
-      page.nextCursor === null
-        ? null
-        : defOrd
-          ? page.nextCursor
-          : encodeCursor([sort, dir, page.nextCursor]),
+    nextCursor: page.nextCursor === null ? null : defOrd ? page.nextCursor : encodeCursor([sort, dir, page.nextCursor]),
   };
 }
 
@@ -224,9 +207,7 @@ export async function listFaqDocuments(
         .orderBy(desc(kd.updatedAt), desc(kd.id))
         .limit(limit),
   });
-  return page
-    ? { items: page.items.map(({ cursorValue: _, ...r }) => r), nextCursor: page.nextCursor }
-    : null;
+  return page ? { items: page.items.map(({ cursorValue: _, ...r }) => r), nextCursor: page.nextCursor } : null;
 }
 
 export const updateDocument = (
@@ -300,12 +281,7 @@ export const beginDocumentSummary = (
     expectedVersionId,
   );
 
-export async function failDocumentSummary(
-  db: DbHandle,
-  docId: string,
-  message: string,
-  expectedVersionId?: string,
-) {
+export async function failDocumentSummary(db: DbHandle, docId: string, message: string, expectedVersionId?: string) {
   await db
     .update(kd)
     .set({
@@ -464,10 +440,7 @@ type PublishGuard = {
 async function draftIndexJobAllowsVersionTx(
   tx: Transaction,
   doc: Pick<KnowledgeDocumentRow, 'id' | 'baseId'>,
-  ver: Pick<
-    KnowledgeVersionRow,
-    'blobSha256' | 'originalFilename' | 'mimeType' | 'parentVersionId' | 'metadata'
-  >,
+  ver: Pick<KnowledgeVersionRow, 'blobSha256' | 'originalFilename' | 'mimeType' | 'parentVersionId' | 'metadata'>,
 ) {
   const jobId = ver.metadata.indexingJobId;
   if (typeof jobId !== 'string' || !jobId) return false;
@@ -476,12 +449,7 @@ async function draftIndexJobAllowsVersionTx(
     .from(kj)
     .where(eq(kj.id, jobId))
     .limit(1);
-  if (
-    job?.type !== 'ingest' ||
-    job.baseId !== doc.baseId ||
-    job.documentId !== doc.id ||
-    job.status !== 'succeeded'
-  ) {
+  if (job?.type !== 'ingest' || job.baseId !== doc.baseId || job.documentId !== doc.id || job.status !== 'succeeded') {
     return false;
   }
   const p = knowledgeJobPayloadSchema.safeParse(job.payload);
@@ -498,10 +466,7 @@ async function draftIndexJobAllowsVersionTx(
   );
 }
 
-const latestUnpublishedDraft = async (
-  db: DbHandle,
-  doc: { id: string; currentVersionId: string | null },
-) =>
+const latestUnpublishedDraft = async (db: DbHandle, doc: { id: string; currentVersionId: string | null }) =>
   (
     await db
       .select(C.pickCols(kdv, 'id', 'version'))
@@ -527,11 +492,7 @@ async function supersedeDraftsTx(tx: Transaction, docId: string, keepId: string)
     .update(kdv)
     .set({ metadata: sql`${kdv.metadata} || '{"publication":"superseded"}'::jsonb` })
     .where(
-      and(
-        eq(kdv.documentId, docId),
-        sql`${kdv.metadata} ->> 'publication' = 'draft'`,
-        sql`${kdv.id} <> ${keepId}`,
-      ),
+      and(eq(kdv.documentId, docId), sql`${kdv.metadata} ->> 'publication' = 'draft'`, sql`${kdv.id} <> ${keepId}`),
     );
 }
 
@@ -571,8 +532,7 @@ async function verifyWikiIndexTx(
   if (typeof wikiPageId !== 'string' || typeof wikiVersionId !== 'string') {
     return rej('CONFLICT', 'Wiki 索引版本缺少关联页面信息');
   }
-  if (preview.metadata.wikiPageId !== wikiPageId)
-    return rej('CONFLICT', 'Wiki 索引版本与文档所属页面不一致');
+  if (preview.metadata.wikiPageId !== wikiPageId) return rej('CONFLICT', 'Wiki 索引版本与文档所属页面不一致');
   const wv = await C.getOne(tx, kwv, eq(kwv.id, wikiVersionId), eq(kwv.pageId, wikiPageId));
   if (!wv) return rej('NOT_FOUND', 'Wiki 版本不存在');
   await lockWikiSourceScope(tx, preview.baseId, wv.sourceChunkIds);
@@ -615,17 +575,12 @@ async function activateVersionTx(
     if (fail) return fail;
   }
   if (preview.sourceConnectionId) {
-    await tx
-      .select({ id: ks.id })
-      .from(ks)
-      .where(eq(ks.id, preview.sourceConnectionId))
-      .for('share');
+    await tx.select({ id: ks.id }).from(ks).where(eq(ks.id, preview.sourceConnectionId)).for('share');
   }
   if (guard?.sourceSnapshot) {
     if (preview.sourceConnectionId !== guard.sourceSnapshot.sourceId)
       return rej('CONFLICT', '文档来源连接与读取快照不一致');
-    if (!(await sourceSnapshotMatchesTx(tx, guard.sourceSnapshot)))
-      return rej('CONFLICT', '来源读取快照已失效');
+    if (!(await sourceSnapshotMatchesTx(tx, guard.sourceSnapshot))) return rej('CONFLICT', '来源读取快照已失效');
   } else if (guard && preview.sourceConnectionId) return rej('CONFLICT', '缺少来源读取快照');
   const doc = await C.forUpd(tx, kd, eq(kd.id, docId));
   if (!doc) return rej('NOT_FOUND', KNOWLEDGE_DOCUMENT_NOT_FOUND_MESSAGE);
@@ -634,8 +589,7 @@ async function activateVersionTx(
   if (guard) {
     if (
       guard.sourceSnapshot &&
-      (doc.baseId !== guard.sourceSnapshot.baseId ||
-        doc.sourceConnectionId !== guard.sourceSnapshot.sourceId)
+      (doc.baseId !== guard.sourceSnapshot.baseId || doc.sourceConnectionId !== guard.sourceSnapshot.sourceId)
     ) {
       return rej('CONFLICT', '文档来源信息与读取快照不一致');
     }
@@ -643,14 +597,10 @@ async function activateVersionTx(
     if (doc.currentVersionId !== guard.expectedCurrentVersionId)
       return rej('CONFLICT_STALE', DOCUMENT_VERSION_STALE_MESSAGE);
   }
-  if (
-    o.expectedCurrentVersionId !== undefined &&
-    doc.currentVersionId !== o.expectedCurrentVersionId
-  ) {
+  if (o.expectedCurrentVersionId !== undefined && doc.currentVersionId !== o.expectedCurrentVersionId) {
     return rej('CONFLICT_STALE', DOCUMENT_VERSION_STALE_MESSAGE);
   }
-  if (o.forbidUnpublishedDraft && (await hasUnpublishedDraft(tx, doc)))
-    return rej('CONFLICT', '存在未发布的草稿');
+  if (o.forbidUnpublishedDraft && (await hasUnpublishedDraft(tx, doc))) return rej('CONFLICT', '存在未发布的草稿');
   const [ver] = await tx
     .select(
       C.pickCols(
@@ -672,8 +622,7 @@ async function activateVersionTx(
   if (ver.metadata.publication === 'superseded') return rej('CONFLICT', '该版本已被新草稿取代');
   if (ver.metadata.publication === 'draft') {
     const ld = await latestUnpublishedDraft(tx, doc);
-    if (ld && ver.version < ld.version)
-      return rej('CONFLICT_STALE', '存在更新的草稿，请先发布或放弃后再切换');
+    if (ld && ver.version < ld.version) return rej('CONFLICT_STALE', '存在更新的草稿，请先发布或放弃后再切换');
   }
   if (ver.metadata.faqImport !== undefined && ver.metadata.publication !== 'published') {
     return rej('CONFLICT', '该 FAQ 草稿尚未正式批发布，不能逐条上线');
@@ -693,8 +642,7 @@ async function activateVersionTx(
   if (!base || base.embeddingProfileId !== ver.embeddingProfileId) {
     return rej('CONFLICT', '版本来自不同的 embedding 模型空间，请重建后再回退');
   }
-  if (!(await sourceScopeAllowsDocument(tx, doc)))
-    return rej('CONFLICT', '来源权限已失效，不能切换到该版本');
+  if (!(await sourceScopeAllowsDocument(tx, doc))) return rej('CONFLICT', '来源权限已失效，不能切换到该版本');
   if (guard) {
     if (guard.asrProfileId !== undefined && (base.asrProfileId ?? null) !== guard.asrProfileId)
       return rej('CONFLICT', 'ASR 配置已变化');
@@ -705,8 +653,7 @@ async function activateVersionTx(
       return rej('CONFLICT', '知识库状态或 embedding 配置已变化');
     }
     if (
-      JSON.stringify(knowledgeBaseSettingsSchema.parse(base.settings).imageProcessing) !==
-      guard.imageProcessingJson
+      JSON.stringify(knowledgeBaseSettingsSchema.parse(base.settings).imageProcessing) !== guard.imageProcessingJson
     ) {
       return rej('CONFLICT', '知识库图片处理配置已变化');
     }
@@ -723,8 +670,7 @@ async function activateVersionTx(
     ...(o.allowDisabledDocument && doc.status === 'disabled' ? {} : { status: 'ready' as const }),
     updatedAt: new Date(),
   });
-  if (row && o.markWikiStale && doc.currentVersionId !== verId)
-    await markWikiStaleByDocumentsTx(tx, [docId]);
+  if (row && o.markWikiStale && doc.currentVersionId !== verId) await markWikiStaleByDocumentsTx(tx, [docId]);
   return { ok: true, document: row };
 }
 
@@ -739,9 +685,7 @@ export async function setCurrentVersion(
     activateVersionTx(tx, {
       documentId,
       versionId,
-      ...(options !== undefined
-        ? { expectedCurrentVersionId: options.expectedCurrentVersionId }
-        : {}),
+      ...(options !== undefined ? { expectedCurrentVersionId: options.expectedCurrentVersionId } : {}),
       ...(options?.forbidUnpublishedDraft !== undefined
         ? { forbidUnpublishedDraft: options.forbidUnpublishedDraft }
         : {}),
@@ -855,9 +799,7 @@ export const replaceChunks = (
       !doc ||
       doc.currentVersionId === i.versionId ||
       ver?.metadata.publication !== 'draft' ||
-      (ver.metadata.faqImport === undefined
-        ? ver.metadata.indexingJobId
-        : ver.metadata.faqImportJobId) !== i.jobId
+      (ver.metadata.faqImport === undefined ? ver.metadata.indexingJobId : ver.metadata.faqImportJobId) !== i.jobId
     ) {
       throw new AppError('CONFLICT', '只能替换本任务绑定的未发布草稿分块');
     }
@@ -962,11 +904,7 @@ function decodeImageCursor(raw: string): { u: string; d: string; n: string } | n
   return { u, d, n };
 }
 
-export async function listImageAssets(
-  db: Database,
-  baseId: string,
-  f: PageOptions & { q?: string } = {},
-) {
+export async function listImageAssets(db: Database, baseId: string, f: PageOptions & { q?: string } = {}) {
   const limit = pageLimit(f);
   const cursor = f.cursor == null ? null : decodeImageCursor(f.cursor);
   if (f.cursor != null && cursor === null) return null;
@@ -1018,16 +956,12 @@ export async function listImageAssets(
       name: r.name,
       mimeType: r.mime_type,
       page:
-        r.page !== null && /^-?[0-9]+$/u.test(r.page) && Number.isSafeInteger(Number(r.page))
-          ? Number(r.page)
-          : null,
+        r.page !== null && /^-?[0-9]+$/u.test(r.page) && Number.isSafeInteger(Number(r.page)) ? Number(r.page) : null,
       caption: r.caption,
       ocrText: r.ocr_text,
       createdAt: r.updated_at instanceof Date ? r.updated_at : new Date(r.updated_at),
     })),
-    nextCursor: last
-      ? C.encodeJsonCursor({ u: last.updated_at_cursor, d: last.document_id, n: last.name })
-      : null,
+    nextCursor: last ? C.encodeJsonCursor({ u: last.updated_at_cursor, d: last.document_id, n: last.name }) : null,
   };
 }
 
@@ -1044,10 +978,7 @@ export const patchChunk = (
   db: Database,
   id: string,
   patch: C.PatchOf<
-    Pick<
-      KnowledgeChunkRow,
-      'content' | 'heading' | 'searchText' | 'embedding' | 'enabled' | 'editedByUser'
-    >
+    Pick<KnowledgeChunkRow, 'content' | 'heading' | 'searchText' | 'embedding' | 'enabled' | 'editedByUser'>
   >,
 ) => C.updateById(db, kc, id, C.patchFields(patch, { updatedAt: new Date() }));
 
@@ -1059,13 +990,7 @@ export type EditDocumentChunksInput = {
         type: 'add';
         chunk: Omit<
           NewChunk,
-          | 'ordinal'
-          | 'parentOrdinal'
-          | 'indexRole'
-          | 'locator'
-          | 'pageFrom'
-          | 'pageTo'
-          | 'editedByUser'
+          'ordinal' | 'parentOrdinal' | 'indexRole' | 'locator' | 'pageFrom' | 'pageTo' | 'editedByUser'
         >;
       }
     | {
@@ -1171,15 +1096,12 @@ export async function editDocumentChunks(db: Database, i: EditDocumentChunksInpu
     }
 
     const ordMap = new Map(seeds.map((s, idx) => [s.sourceOrdinal, idx] as const));
-    const newChunks: NewChunk[] = seeds.map(
-      ({ sourceOrdinal: _, originalParentOrdinal, ...s }, idx) => ({
-        ...s,
-        ordinal: idx,
-        parentOrdinal:
-          originalParentOrdinal === null ? null : (ordMap.get(originalParentOrdinal) ?? null),
-        enabled: s.enabled ?? true,
-      }),
-    );
+    const newChunks: NewChunk[] = seeds.map(({ sourceOrdinal: _, originalParentOrdinal, ...s }, idx) => ({
+      ...s,
+      ordinal: idx,
+      parentOrdinal: originalParentOrdinal === null ? null : (ordMap.get(originalParentOrdinal) ?? null),
+      enabled: s.enabled ?? true,
+    }));
     const change =
       i.mutation.type === 'delete'
         ? 'deleted'
@@ -1258,8 +1180,7 @@ export const saveFaqImportDrafts = (
     const base = await C.getById(tx, kb, i.baseId);
     if (!base) throw new AppError('NOT_FOUND', KNOWLEDGE_BASE_NOT_FOUND_MESSAGE);
     if (!i.drafts.length) throw new AppError('INVALID_INPUT', '导入批次没有可写入的 FAQ');
-    if (i.drafts.length > FAQ_MAX)
-      throw new AppError('PAYLOAD_TOO_LARGE', `FAQ 导入最多 ${FAQ_MAX} 条`);
+    if (i.drafts.length > FAQ_MAX) throw new AppError('PAYLOAD_TOO_LARGE', `FAQ 导入最多 ${FAQ_MAX} 条`);
     if (new Set(i.drafts.map((d) => d.documentId)).size !== i.drafts.length) {
       throw new AppError('INVALID_INPUT', '导入批次存在重复 FAQ 文档');
     }
@@ -1304,18 +1225,14 @@ export const saveFaqImportDrafts = (
     }
     let replaceTargets: KnowledgeFaqImportState[] | undefined;
     if (i.mode === 'replace') {
-      if (snap.length > FAQ_MAX)
-        throw new AppError('CONFLICT', `旧 FAQ 超过 ${FAQ_MAX} 条，无法整批替换`);
-      const expIds = new Set(
-        i.expectedState.map((s) => s.documentId).filter((id) => !addIds.has(id)),
-      );
+      if (snap.length > FAQ_MAX) throw new AppError('CONFLICT', `旧 FAQ 超过 ${FAQ_MAX} 条，无法整批替换`);
+      const expIds = new Set(i.expectedState.map((s) => s.documentId).filter((id) => !addIds.has(id)));
       if (expIds.size !== snap.length || snap.some((s) => !expIds.has(s.documentId))) {
         throw new AppError('CONFLICT_STALE', '旧 FAQ 集合已变化，请重新读取后再导入');
       }
       replaceTargets = snap;
     }
-    const items: Array<{ documentId: string; expectedVersionId: string | null; jobId: string }> =
-      [];
+    const items: Array<{ documentId: string; expectedVersionId: string | null; jobId: string }> = [];
     for (const d of i.drafts) {
       const ex = existById.get(d.documentId);
       let parentVersionId: string | null = null;
@@ -1387,8 +1304,7 @@ export const publishFaqImport = (
   db.transaction(async (tx) => {
     if (!i.items.length) throw new AppError('INVALID_INPUT', '没有可发布的 FAQ');
     const itemIds = new Set(i.items.map((x) => x.documentId));
-    if (itemIds.size !== i.items.length)
-      throw new AppError('INVALID_INPUT', '批发布存在重复 FAQ 文档');
+    if (itemIds.size !== i.items.length) throw new AppError('INVALID_INPUT', '批发布存在重复 FAQ 文档');
     const base = await C.getById(tx, kb, i.baseId);
     if (!base) throw new AppError('NOT_FOUND', KNOWLEDGE_BASE_NOT_FOUND_MESSAGE);
     if (base.status !== 'active') throw new AppError('CONFLICT', '知识库已停用，不能发布 FAQ 批次');
@@ -1429,9 +1345,7 @@ export const publishFaqImport = (
       if (ver.embeddingProfileId !== base.embeddingProfileId) {
         throw new AppError('CONFLICT', 'FAQ 草稿与知识库 embedding 模型不一致，请重新导入');
       }
-      const parsed = knowledgeFaqImportMetadataSchema.safeParse(
-        (ver.metadata as Record<string, unknown>).faqImport,
-      );
+      const parsed = knowledgeFaqImportMetadataSchema.safeParse((ver.metadata as Record<string, unknown>).faqImport);
       if (!parsed.success || parsed.data.batchId !== i.importBatchId)
         throw new AppError('CONFLICT', 'FAQ 版本不属于该导入批次');
       const meta = parsed.data;
@@ -1439,8 +1353,7 @@ export const publishFaqImport = (
         throw new AppError('CONFLICT_STALE', 'FAQ 保存时的线上版本已变化，请刷新后重试');
       if (mode === null) mode = meta.mode;
       if (mode !== meta.mode) throw new AppError('CONFLICT', '同一批次不能混用 append 与 replace');
-      if (replaceTargets === undefined && meta.replaceTargets !== undefined)
-        replaceTargets = meta.replaceTargets;
+      if (replaceTargets === undefined && meta.replaceTargets !== undefined) replaceTargets = meta.replaceTargets;
       const [job] = await tx
         .select({ status: kj.status })
         .from(kj)
@@ -1470,8 +1383,7 @@ export const publishFaqImport = (
         )
         .orderBy(desc(kdv.version))
         .limit(1);
-      if (latestBatch?.id !== ver.id)
-        throw new AppError('CONFLICT_STALE', 'FAQ 批次存在更新的草稿，请刷新后重试');
+      if (latestBatch?.id !== ver.id) throw new AppError('CONFLICT_STALE', 'FAQ 批次存在更新的草稿，请刷新后重试');
       if ((await latestUnpublishedDraft(tx, doc))?.id !== ver.id) {
         throw new AppError('CONFLICT_STALE', 'FAQ 草稿已被更新的草稿取代，请刷新后重试');
       }
@@ -1479,15 +1391,11 @@ export const publishFaqImport = (
     }
     if (mode === 'replace') {
       if (!replaceTargets) throw new AppError('CONFLICT', '替换批次缺少旧 FAQ 快照');
-      if (replaceTargets.length > FAQ_MAX)
-        throw new AppError('CONFLICT', `旧 FAQ 超过 ${FAQ_MAX} 条，无法整批替换`);
+      if (replaceTargets.length > FAQ_MAX) throw new AppError('CONFLICT', `旧 FAQ 超过 ${FAQ_MAX} 条，无法整批替换`);
       const targetIds = new Set(replaceTargets.map((s) => s.documentId));
       const addedIds = new Set([...itemIds].filter((id) => !targetIds.has(id)));
       const curOldIds = docs.filter((d) => !addedIds.has(d.id)).map((d) => d.id);
-      if (
-        curOldIds.length !== replaceTargets.length ||
-        curOldIds.some((id) => !targetIds.has(id))
-      ) {
+      if (curOldIds.length !== replaceTargets.length || curOldIds.some((id) => !targetIds.has(id))) {
         throw new AppError('CONFLICT_STALE', '旧 FAQ 集合已变化，请刷新后重试');
       }
       for (const t of replaceTargets) {
@@ -1533,8 +1441,7 @@ export const publishFaqImport = (
       if (!meta) throw new AppError('CONFLICT', 'FAQ 导入元数据缺失');
       if (!ver) throw new AppError('NOT_FOUND', 'FAQ 草稿版本不存在');
       const cur = docById.get(item.documentId);
-      const enabled =
-        cur?.status === 'disabled' && cur.disabledReason === 'manual' ? false : meta.enabled;
+      const enabled = cur?.status === 'disabled' && cur.disabledReason === 'manual' ? false : meta.enabled;
       const row = await C.updateById(tx, kd, item.documentId, {
         currentVersionId: item.versionId,
         contentHash: ver.blobSha256,
@@ -1572,14 +1479,7 @@ type ImpDoc = Omit<
       chunks: Array<
         Omit<
           KnowledgeChunkRow,
-          | 'baseId'
-          | 'documentId'
-          | 'versionId'
-          | 'folderId'
-          | 'embedding'
-          | 'searchVector'
-          | 'createdAt'
-          | 'updatedAt'
+          'baseId' | 'documentId' | 'versionId' | 'folderId' | 'embedding' | 'searchVector' | 'createdAt' | 'updatedAt'
         >
       >;
     }
@@ -1630,9 +1530,7 @@ export async function importKnowledgePackage(
     if (i.tags.length) await tx.insert(kt).values(i.tags.map((t) => ({ ...t, baseId: i.baseId })));
     for (const doc of i.documents) {
       const { tagIds, versions, currentVersionId, ...cols } = doc;
-      await tx
-        .insert(kd)
-        .values({ ...cols, baseId: i.baseId, sourceConnectionId: null, currentVersionId: null });
+      await tx.insert(kd).values({ ...cols, baseId: i.baseId, sourceConnectionId: null, currentVersionId: null });
       for (const ver of versions) {
         const { chunks, parentVersionId: _, ...vCols } = ver;
         await tx.insert(kdv).values({
@@ -1657,31 +1555,21 @@ export async function importKnowledgePackage(
       }
       for (const ver of versions) {
         if (ver.parentVersionId !== null) {
-          await tx
-            .update(kdv)
-            .set({ parentVersionId: ver.parentVersionId })
-            .where(eq(kdv.id, ver.id));
+          await tx.update(kdv).set({ parentVersionId: ver.parentVersionId }).where(eq(kdv.id, ver.id));
         }
       }
-      if (currentVersionId !== null)
-        await tx.update(kd).set({ currentVersionId }).where(eq(kd.id, doc.id));
-      if (tagIds.length)
-        await tx.insert(kdt).values(tagIds.map((tagId) => ({ documentId: doc.id, tagId })));
+      if (currentVersionId !== null) await tx.update(kd).set({ currentVersionId }).where(eq(kd.id, doc.id));
+      if (tagIds.length) await tx.insert(kdt).values(tagIds.map((tagId) => ({ documentId: doc.id, tagId })));
     }
     for (const page of i.wikiPages) {
       const { versions, sources, parentId: _, currentVersionId, ...pCols } = page;
-      await tx
-        .insert(kwp)
-        .values({ ...pCols, baseId: i.baseId, parentId: null, currentVersionId: null });
+      await tx.insert(kwp).values({ ...pCols, baseId: i.baseId, parentId: null, currentVersionId: null });
       for (const v of versions) await tx.insert(kwv).values({ ...v, pageId: page.id });
-      if (currentVersionId !== null)
-        await tx.update(kwp).set({ currentVersionId }).where(eq(kwp.id, page.id));
-      if (sources.length)
-        await tx.insert(kws).values(sources.map((s) => ({ ...s, pageId: page.id })));
+      if (currentVersionId !== null) await tx.update(kwp).set({ currentVersionId }).where(eq(kwp.id, page.id));
+      if (sources.length) await tx.insert(kws).values(sources.map((s) => ({ ...s, pageId: page.id })));
     }
     for (const page of i.wikiPages) {
-      if (page.parentId !== null)
-        await tx.update(kwp).set({ parentId: page.parentId }).where(eq(kwp.id, page.id));
+      if (page.parentId !== null) await tx.update(kwp).set({ parentId: page.parentId }).where(eq(kwp.id, page.id));
     }
   });
 }

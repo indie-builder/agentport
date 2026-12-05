@@ -73,9 +73,7 @@ export function describeError(error: unknown): {
 } {
   return {
     message: errorCopy(error),
-    ...(error instanceof ApiError && error.requestId !== undefined
-      ? { requestId: error.requestId }
-      : {}),
+    ...(error instanceof ApiError && error.requestId !== undefined ? { requestId: error.requestId } : {}),
     ...(error instanceof ApiError && error.hint !== undefined ? { hint: error.hint } : {}),
   };
 }
@@ -89,10 +87,7 @@ function problemToApiError(body: unknown, status?: number): ApiError | null {
   return new ApiError(status ?? s, message, { code, ...rest });
 }
 
-export async function fetchResponse(
-  input: RequestInfo | URL,
-  init?: RequestInit,
-): Promise<Response> {
+export async function fetchResponse(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   try {
     return await fetch(input, init);
   } catch (e) {
@@ -102,10 +97,7 @@ export async function fetchResponse(
   }
 }
 
-export async function authenticatedFetch(
-  input: RequestInfo | URL,
-  init?: RequestInit,
-): Promise<Response> {
+export async function authenticatedFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const res = await fetchResponse(input, { ...init, credentials: 'include' });
   const url = input instanceof Request ? input.url : String(input);
   if (
@@ -126,10 +118,7 @@ export async function responseApiError(res: Response): Promise<ApiError> {
     return null;
   });
   const msg =
-    typeof body === 'object' &&
-    body !== null &&
-    'message' in body &&
-    typeof body.message === 'string'
+    typeof body === 'object' && body !== null && 'message' in body && typeof body.message === 'string'
       ? body.message
       : res.statusText || `HTTP ${res.status}`;
   return problemToApiError(body, res.status) ?? new ApiError(res.status, msg);
@@ -137,8 +126,7 @@ export async function responseApiError(res: Response): Promise<ApiError> {
 
 function toApiError(e: unknown): unknown {
   if (e instanceof ApiError || !(e instanceof ORPCError)) return e;
-  const d =
-    typeof e.data === 'object' && e.data !== null ? (e.data as Record<string, unknown>) : {};
+  const d = typeof e.data === 'object' && e.data !== null ? (e.data as Record<string, unknown>) : {};
   return new ApiError(e.status, e.message, {
     code: e.code,
     ...(typeof d.requestId === 'string' ? { requestId: d.requestId } : {}),

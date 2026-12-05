@@ -95,9 +95,7 @@ async function resolveJava17(): Promise<string> {
   const cands = [
     ...(process.env.JAVA ? [process.env.JAVA] : []),
     ...(process.env.JAVA_HOME ? [join(process.env.JAVA_HOME, 'bin', 'java')] : []),
-    ...(process.env.HOME
-      ? macJvms(join(process.env.HOME, 'Library/Java/JavaVirtualMachines'))
-      : []),
+    ...(process.env.HOME ? macJvms(join(process.env.HOME, 'Library/Java/JavaVirtualMachines')) : []),
     ...macJvms('/Library/Java/JavaVirtualMachines'),
     ...(Bun.which('java') ? [Bun.which('java') as string] : []),
   ];
@@ -105,24 +103,18 @@ async function resolveJava17(): Promise<string> {
     if (!(await Bun.file(bin).exists())) continue;
     const p = Bun.spawnSync([bin, '-version'], { stdout: 'pipe', stderr: 'pipe' });
     const m =
-      p.exitCode === 0
-        ? `${p.stdout.toString()}\n${p.stderr.toString()}`.match(/version\s+"(\d+)(?:\.(\d+))?/i)
-        : null;
+      p.exitCode === 0 ? `${p.stdout.toString()}\n${p.stderr.toString()}`.match(/version\s+"(\d+)(?:\.(\d+))?/i) : null;
     const major = m ? (Number(m[1]) === 1 && m[2] ? Number(m[2]) : Number(m[1])) : null;
     if (major !== null && major >= 17) return bin;
   }
   throw new Error('Java 17+ not found. Set JAVA=/path/to/java (JDK 17+).');
 }
 
-const sha256 = (bytes: ArrayBuffer | Uint8Array) =>
-  new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
+const sha256 = (bytes: ArrayBuffer | Uint8Array) => new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
 
 async function ensureTlaJar(): Promise<string> {
   mkdirSync(dirname(JAR_PATH), { recursive: true });
-  if (
-    (await Bun.file(JAR_PATH).exists()) &&
-    sha256(await Bun.file(JAR_PATH).arrayBuffer()) === JAR_SHA256
-  )
+  if ((await Bun.file(JAR_PATH).exists()) && sha256(await Bun.file(JAR_PATH).arrayBuffer()) === JAR_SHA256)
     return JAR_PATH;
   const res = await fetch(JAR_URL);
   if (!res.ok) throw new Error(`Failed to download tla2tools.jar: ${res.status} ${res.statusText}`);
@@ -139,9 +131,7 @@ async function runTlc(javaBin: string, jarPath: string, check: CheckSpec) {
   const heavy = (check.workers ?? 1) > 1;
   const jvmArgs = [
     `-Djava.io.tmpdir=${javaTmp}`,
-    ...(heavy
-      ? ['-XX:+UseParallelGC']
-      : ['-XX:TieredStopAtLevel=1', '-Xms64m', '-Xmx256m', '-XX:+UseSerialGC']),
+    ...(heavy ? ['-XX:+UseParallelGC'] : ['-XX:TieredStopAtLevel=1', '-Xms64m', '-Xmx256m', '-XX:+UseSerialGC']),
   ];
   const tlcArgs = [
     '-nowarning',
@@ -182,11 +172,7 @@ const summarize = (out: string) => {
   const st = out.match(/(\d+)\s+states generated,\s+(\d+)\s+distinct states found/);
   const dp = out.match(/The depth of the complete state graph search is (\d+)/);
   const fin = out.match(/Finished in ([^\s]+)\s/);
-  return [
-    st ? `${st[1]} states / ${st[2]} distinct` : '',
-    dp ? `depth ${dp[1]}` : '',
-    fin?.[1] ?? '',
-  ]
+  return [st ? `${st[1]} states / ${st[2]} distinct` : '', dp ? `depth ${dp[1]}` : '', fin?.[1] ?? '']
     .filter(Boolean)
     .join(', ');
 };
@@ -232,16 +218,9 @@ for (const c of CHECKS) {
     );
   } else if (!res.output.includes(violated)) {
     failed = true;
-    console.error(
-      `FAIL ${c.name}: expected "${violated}", got exit ${res.exitCode}\n${res.output}`,
-    );
-  } else
-    console.log(
-      `${c.kind === 'finding' ? 'FINDING' : 'BUG-RED'} ${c.name} (${violated}; ${summary})`,
-    );
+    console.error(`FAIL ${c.name}: expected "${violated}", got exit ${res.exitCode}\n${res.output}`);
+  } else console.log(`${c.kind === 'finding' ? 'FINDING' : 'BUG-RED'} ${c.name} (${violated}; ${summary})`);
 }
 
-console.log(
-  `formal verification finished in ${((performance.now() - started) / 1000).toFixed(1)}s`,
-);
+console.log(`formal verification finished in ${((performance.now() - started) / 1000).toFixed(1)}s`);
 if (failed) process.exit(1);

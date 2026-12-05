@@ -11,18 +11,12 @@ import { Page, PageBody, PageHeader, PageToolbar, PageTopbar } from './page.js';
 import { type RecordRow, RecordRows } from './record-rows.js';
 import { ResourcePage } from './resource-page.js';
 import { SearchInput } from './search-input.js';
-import {
-  ActiveFilterChips,
-  type EmptyFilterChip,
-  EmptyState,
-  ErrorState,
-  LoadingState,
-} from './states.js';
+import { ActiveFilterChips, type EmptyFilterChip, EmptyState, ErrorState, LoadingState } from './states.js';
 import { Card, CardAction, CardContent, CardFooter, CardHeader, CardTitle } from './ui/card.js';
 import { defined } from './ui/part-class.js';
 import { type ListView, ViewToggle } from './view-toggle.js';
 
-export type CrudCardSpec<T> = {
+type CrudCardSpec<T> = {
   title: (row: T) => ReactNode;
   subtitle?: ((row: T) => ReactNode) | undefined;
   badge?: ((row: T) => ReactNode) | undefined;
@@ -33,7 +27,7 @@ export type CrudCardSpec<T> = {
   hover?: 'static' | 'shadow' | 'lift' | undefined;
 };
 
-export type CrudConfirmSpec = {
+type CrudConfirmSpec = {
   open: boolean;
   title: string;
   description: string;
@@ -144,8 +138,7 @@ export function CrudCollection<T extends RowData>(p: CrudCollectionProps<T>) {
                   onClick={
                     onClick
                       ? (e) => {
-                          if (!(e.target as HTMLElement).closest(INTERACTIVE_SEL))
-                            onClick(row, e.currentTarget);
+                          if (!(e.target as HTMLElement).closest(INTERACTIVE_SEL)) onClick(row, e.currentTarget);
                         }
                       : undefined
                   }
@@ -159,9 +152,7 @@ export function CrudCollection<T extends RowData>(p: CrudCollectionProps<T>) {
                         {p.card?.badge?.(row)}
                       </div>
                       {p.card?.subtitle && (
-                        <div className="mt-1 truncate text-xs text-muted-foreground">
-                          {p.card.subtitle(row)}
-                        </div>
+                        <div className="mt-1 truncate text-xs text-muted-foreground">{p.card.subtitle(row)}</div>
                       )}
                     </div>
                     {p.card?.actions && <CardAction>{p.card.actions(row)}</CardAction>}
@@ -203,8 +194,7 @@ export function CrudCollection<T extends RowData>(p: CrudCollectionProps<T>) {
           onConfirm={p.confirm.onConfirm}
           finalFocus={
             p.confirm.triggerRef
-              ? () =>
-                  p.confirm?.triggerRef?.current?.isConnected ? p.confirm.triggerRef.current : null
+              ? () => (p.confirm?.triggerRef?.current?.isConnected ? p.confirm.triggerRef.current : null)
               : undefined
           }
           {...defined({ confirmLabel: p.confirm.confirmLabel, tone: p.confirm.tone })}
@@ -244,16 +234,9 @@ export function CrudCollection<T extends RowData>(p: CrudCollectionProps<T>) {
           actions={p.headerActions}
           {...defined({ description: p.description })}
         />
-        {(p.onSearchChange ||
-          p.filters ||
-          p.menuFilters ||
-          p.leadingFilters ||
-          p.onViewChange ||
-          p.toolbarActions) && (
+        {(p.onSearchChange || p.filters || p.menuFilters || p.leadingFilters || p.onViewChange || p.toolbarActions) && (
           <PageToolbar>
-            {p.leadingFilters && (
-              <div className="flex min-w-0 flex-wrap items-center gap-2">{p.leadingFilters}</div>
-            )}
+            {p.leadingFilters && <div className="flex min-w-0 flex-wrap items-center gap-2">{p.leadingFilters}</div>}
             {p.onSearchChange && (
               <SearchInput
                 label={p.searchPlaceholder ?? `搜索${p.title ?? ''}`}

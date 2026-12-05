@@ -38,9 +38,7 @@ type DelIn = {
 const chat = repo.chat;
 const userSub = (businessId: string) => ({ kind: 'user' as const, businessId });
 const attTitle = (m: string, a: Array<{ filename: string }>) =>
-  m.trim()
-    ? m.slice(0, 80)
-    : C.displayAttachmentFilename(a[0]?.filename ?? '').slice(0, 80) || '附件';
+  m.trim() ? m.slice(0, 80) : C.displayAttachmentFilename(a[0]?.filename ?? '').slice(0, 80) || '附件';
 const authConvUpd = (d: Deps, cv: { id: string; createdBy: string | null }) => {
   const res = { objectId: cv.id, createdBy: cv.createdBy, privateContent: true };
   return d.authorize('conversations.update', res, CONVERSATION_MISSING);
@@ -61,11 +59,7 @@ export async function deleteConversationWithSandboxes(i: DelIn) {
   };
   return repo.locks.withAdvisoryLock(i.client, repo.locks.AGENT_BINDINGS_LOCK_KEY, run, 40_000);
 }
-export const deleteCreatedConversation = (
-  c: Pick<Deps, 'client' | 'config'>,
-  id: string,
-  uid: string,
-) => {
+export const deleteCreatedConversation = (c: Pick<Deps, 'client' | 'config'>, id: string, uid: string) => {
   const deletion = { id, access: { businessId: uid, scopes: ['own_data' as const] } };
   return deleteConversationWithSandboxes({
     client: c.client,
@@ -90,12 +84,8 @@ const auditReq = (d: Deps, actor: string, target: string, input: Rec) => {
   const b = { actor, action: 'agent.run.requested', target, status: 'ok' as const };
   return repo.audit.writeAudit(d.db, d.log, { ...b, input, requestId: d.requestId });
 };
-const redactParts = (
-  orig: Parts | undefined,
-  pol: ActPol | undefined,
-  text: string,
-  red: readonly string[],
-) => (orig ? ([{ ...orig[0], text }, pol ? pol.apply(red) : orig[1]] as Parts) : undefined);
+const redactParts = (orig: Parts | undefined, pol: ActPol | undefined, text: string, red: readonly string[]) =>
+  orig ? ([{ ...orig[0], text }, pol ? pol.apply(red) : orig[1]] as Parts) : undefined;
 async function verifyAgent(d: Deps, agentId: string, disabledMsg: string) {
   if (!(await chat.agentExists(d.db, agentId))) notFound('agent');
   if (!(await chat.agentEnabled(d.db, agentId))) fail('AGENT_DISABLED', disabledMsg);
@@ -105,11 +95,7 @@ async function loadReadyAgent(d: Deps, agentId: string) {
   await requireRunQueueCapacity();
   return (await repo.agents.getAgent(d.db, agentId)) ?? notFound('agent');
 }
-async function checkOutSel(
-  c: Pick<Deps, 'db' | 'config'>,
-  cid: string | undefined,
-  out: S.OutputRef,
-) {
+async function checkOutSel(c: Pick<Deps, 'db' | 'config'>, cid: string | undefined, out: S.OutputRef) {
   if (cid === undefined) fail('INVALID_INPUT', '选择已发布成果前，需要先在对应会话里继续');
   const conv = await chat.getConversation(c.db, cid);
   const slug = conv ? await repo.agents.findAgentSlug(c.db, conv.agentId) : null;
@@ -123,12 +109,7 @@ async function checkOutSel(
     throw err;
   }
 }
-async function replayExternal(
-  d: Deps,
-  u: User,
-  run: repo.chat.AgentRun,
-  req: repo.chat.ExternalRequest,
-) {
+async function replayExternal(d: Deps, u: User, run: repo.chat.AgentRun, req: repo.chat.ExternalRequest) {
   const done = (r: repo.chat.AgentRun) => ({
     runId: r.id,
     conversationId: r.conversationId,
@@ -162,8 +143,7 @@ async function replayExternal(
     const apr = await repo.security.getPolicyApproval(d.db, approvalId);
     if (apr?.status !== 'approved') failContentApprovalRequired(approvalId, '审批后重试同一请求');
   }
-  if (await chat.requeueInfraFailedRun(d.db, runId, prompt, approvalId ?? undefined))
-    return enq(run, prompt);
+  if (await chat.requeueInfraFailedRun(d.db, runId, prompt, approvalId ?? undefined)) return enq(run, prompt);
   const latest = await chat.getRun(d.db, runId);
   if (!latest || repo.runs.isNeverStartedFailure(latest)) failRunEnqueue();
   return latest.status === 'queued' ? enq(latest, prompt) : done(latest);
@@ -177,8 +157,7 @@ type StartOpts = {
 export async function startRun(u: User, body: S.ChatRequest, d: Deps, opts?: StartOpts) {
   const { openuiAction: act, attachments: atts, output: out, conversationId: cid } = body;
   const msg = body.message ?? '';
-  if (atts !== undefined && act !== undefined)
-    fail('INVALID_INPUT', '附件与生成式 UI 动作不能同时发送，请只保留一种');
+  if (atts !== undefined && act !== undefined) fail('INVALID_INPUT', '附件与生成式 UI 动作不能同时发送，请只保留一种');
   const pairing = act ? UI.sourcePairingProblem(act) : null;
   if (pairing !== null) fail('INVALID_INPUT', pairing);
   if (act?.type === 'open_url') return null;
@@ -194,14 +173,12 @@ export async function startRun(u: User, body: S.ChatRequest, d: Deps, opts?: Sta
   const uid = u.businessId;
   const reqAgentConv = async (id: string) => {
     const conv = await chat.getConversation(d.db, id);
-    if (!conv || conv.agentId !== agentId)
-      notFound('conversation', S.CONVERSATION_NOT_IN_AGENT_MESSAGE);
+    if (!conv || conv.agentId !== agentId) notFound('conversation', S.CONVERSATION_NOT_IN_AGENT_MESSAGE);
     return conv;
   };
   if (cid === undefined) {
     await d.authorize('conversations.create', { createdBy: uid });
-    if (opts?.trigger === 'event')
-      await d.authorize('conversations.update', { createdBy: uid }, CONVERSATION_MISSING);
+    if (opts?.trigger === 'event') await d.authorize('conversations.update', { createdBy: uid }, CONVERSATION_MISSING);
   } else await authConvUpd(d, await reqAgentConv(cid));
   const extReq = opts?.externalRequest;
   if (extReq !== undefined) {
@@ -215,9 +192,7 @@ export async function startRun(u: User, body: S.ChatRequest, d: Deps, opts?: Sta
   }));
   const actPol = origParts ? UI.openUiActionPolicyInputs(origParts[1]) : undefined;
   const valN = actPol?.values.length ?? 0;
-  const origin = (extReq !== undefined || opts?.trigger === 'event' ? 'external' : 'chat') as
-    | 'external'
-    | 'chat';
+  const origin = (extReq !== undefined || opts?.trigger === 'event' ? 'external' : 'chat') as 'external' | 'chat';
   const texts: [string, ...string[]] = [
     msg,
     act?.message ?? '',
@@ -293,8 +268,7 @@ export async function startRun(u: User, body: S.ChatRequest, d: Deps, opts?: Sta
         const f = resolve(dir, `${a.id}${S.attachmentExtension(a.mimeType)}`);
         return f.startsWith(`${dir}${sep}`) ? rm(f, { force: true }) : Promise.resolve();
       });
-      const warn = (e: unknown) =>
-        d.log.warn({ err: e }, 'attachment cleanup after admission failure failed');
+      const warn = (e: unknown) => d.log.warn({ err: e }, 'attachment cleanup after admission failure failed');
       await Promise.all(drop).catch(warn);
     }
     await rollback();
@@ -302,9 +276,7 @@ export async function startRun(u: User, body: S.ChatRequest, d: Deps, opts?: Sta
   }
   const { run, conversationId } = admitted;
   if (admitted.replayed === true)
-    return extReq
-      ? replayExternal(d, u, run, extReq)
-      : { runId: run.id, conversationId, replayed: true as const };
+    return extReq ? replayExternal(d, u, run, extReq) : { runId: run.id, conversationId, replayed: true as const };
   await enqueueRunJob(d, { runId: run.id, agentId, conversationId, prompt: message });
   logEvent(d.log, 'run enqueued', { runId: run.id, queue: S.RUNS_QUEUE });
   const aNames = written?.map((a) => a.filename);
@@ -335,9 +307,7 @@ export async function regenerateLastRun(u: User, conversationId: string, d: Deps
     const f = await C.readConversationAttachment({ root, slug, conversationId, attachment });
     return f.data.toString('utf8');
   };
-  const attTexts = await Promise.all(
-    atts.filter((a) => S.isTextAttachment(a.mimeType)).map(readAtt),
-  );
+  const attTexts = await Promise.all(atts.filter((a) => S.isTextAttachment(a.mimeType)).map(readAtt));
   const actPol = origParts ? UI.openUiActionPolicyInputs(origParts[1]) : undefined;
   const names = atts.map((a) => a.filename);
   const extraTexts = [...attTexts, ...names, ...(actPol ? new Set(actPol.keys) : [])];

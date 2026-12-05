@@ -68,12 +68,8 @@ function summarize(label, samples, rss, t0) {
   const rps = samples.length / ((performance.now() - t0) / 1000);
   const errorStatuses = {};
   for (const s of samples)
-    if (!s.ok)
-      errorStatuses[s.status || 'network'] = (errorStatuses[s.status || 'network'] ?? 0) + 1;
-  const db =
-    rss?.maxDbPingMs != null
-      ? ` dbPing=${ms(rss.maxDbPingMs)}ms dbMax=${rss.dbMaxConnections}`
-      : '';
+    if (!s.ok) errorStatuses[s.status || 'network'] = (errorStatuses[s.status || 'network'] ?? 0) + 1;
+  const db = rss?.maxDbPingMs != null ? ` dbPing=${ms(rss.maxDbPingMs)}ms dbMax=${rss.dbMaxConnections}` : '';
   console.log(
     `${label.padEnd(24)} ${String(samples.length).padStart(5)} ${String(errors).padStart(4)} ${ms(pct(lats, 0.5)).padStart(8)} ${ms(pct(lats, 0.95)).padStart(8)} ${ms(pct(lats, 0.99)).padStart(8)} ${rps.toFixed(0).padStart(8)} ${mb(rss?.maxRss).padStart(9)}${db}`,
   );
@@ -105,8 +101,7 @@ function createSampler(cookie, intervalMs = 100) {
     busy = true;
     try {
       const m = JSON.parse(
-        (await req('GET', '/health/metrics', { headers: { Cookie: cookie }, timeoutMs: 3_000 }))
-          .text,
+        (await req('GET', '/health/metrics', { headers: { Cookie: cookie }, timeoutMs: 3_000 })).text,
       );
       last = m;
       const rss = m.process?.memoryRssBytes ?? null;
@@ -116,8 +111,7 @@ function createSampler(cookie, intervalMs = 100) {
         samples += 1;
       }
       if (m.db) {
-        if (m.db.pingMs !== null)
-          maxDbPingMs = maxDbPingMs === null ? m.db.pingMs : Math.max(maxDbPingMs, m.db.pingMs);
+        if (m.db.pingMs !== null) maxDbPingMs = maxDbPingMs === null ? m.db.pingMs : Math.max(maxDbPingMs, m.db.pingMs);
         dbMaxConnections = m.db.maxConnections;
       }
       if (m.queue) {
@@ -261,9 +255,7 @@ async function main() {
     process.exit(1);
   }
 
-  console.log(
-    '\n测试                          样本  错误   p50(ms)  p95(ms)  p99(ms)   req/s  峰值RSS(MB)',
-  );
+  console.log('\n测试                          样本  错误   p50(ms)  p95(ms)  p99(ms)   req/s  峰值RSS(MB)');
   const summary = {};
   summary.reads = [];
   for (const p of ['/api/overview', '/api/runs', '/api/agents'])
@@ -346,9 +338,7 @@ async function main() {
       if (!TERMINAL.includes(status)) await Bun.sleep(300);
     }
     if (!TERMINAL.includes(status))
-      await req('POST', `/api/chat/${runId}/cancel`, { headers: { Cookie: cookie } }).catch(
-        () => undefined,
-      );
+      await req('POST', `/api/chat/${runId}/cancel`, { headers: { Cookie: cookie } }).catch(() => undefined);
     const ok = sRes.filter((x) => x.ok);
     summary.sse = {
       runId,
@@ -427,9 +417,7 @@ async function main() {
     for (const end = Date.now() + 180_000; accepted.length && Date.now() < end && !allTerminal; ) {
       const [list, met] = await Promise.all([
         req('GET', '/api/runs?limit=100', { headers: { Cookie: cookie } }).catch(() => null),
-        req('GET', '/health/metrics', { headers: { Cookie: cookie }, timeoutMs: 3_000 }).catch(
-          () => null,
-        ),
+        req('GET', '/health/metrics', { headers: { Cookie: cookie }, timeoutMs: 3_000 }).catch(() => null),
       ]);
       if (met?.status === 200) {
         const q = JSON.parse(met.text).queue;
@@ -440,21 +428,16 @@ async function main() {
       }
       if (list?.status === 200)
         for (const item of JSON.parse(list.text).items ?? [])
-          if (postById.has(item.id))
-            states.set(item.id, { status: item.status, startedAt: item.startedAt });
+          if (postById.has(item.id)) states.set(item.id, { status: item.status, startedAt: item.startedAt });
       allTerminal = accepted.every((p) => TERMINAL.includes(states.get(p.runId)?.status));
       if (!allTerminal) await Bun.sleep(250);
     }
     const qRss = await qSampler.stop();
     for (const p of accepted)
       if (!TERMINAL.includes(states.get(p.runId)?.status))
-        await req('POST', `/api/chat/${p.runId}/cancel`, { headers: { Cookie: cookie } }).catch(
-          () => undefined,
-        );
+        await req('POST', `/api/chat/${p.runId}/cancel`, { headers: { Cookie: cookie } }).catch(() => undefined);
     const waits = accepted.flatMap((p) =>
-      states.get(p.runId)?.startedAt
-        ? [Math.max(0, Date.parse(states.get(p.runId).startedAt) - p.postedAt)]
-        : [],
+      states.get(p.runId)?.startedAt ? [Math.max(0, Date.parse(states.get(p.runId).startedAt) - p.postedAt)] : [],
     );
     const statuses = {};
     for (const p of accepted) {

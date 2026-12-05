@@ -63,9 +63,7 @@ describe.skipIf(!ready)('knowledge, channels, evals, schedules, notifications an
     type DocJob = { documentId: string; jobId: string };
     const up = { filename: 'security.md', mimeType: 'text/markdown', dataBase64 };
     const { documentId: did, jobId } = await s.put<DocJob>(`${kb}/documents/upload`, up, 202);
-    await s.sql("update knowledge_jobs set status='succeeded', ended_at=now() where id=$1", [
-      jobId,
-    ]);
+    await s.sql("update knowledge_jobs set status='succeeded', ended_at=now() where id=$1", [jobId]);
     const [vid, cid] = [`kdv_${did.slice(4)}`, `kchk_${did.slice(4)}`];
     await s.sql(
       "insert into knowledge_document_versions (id, document_id, version, blob_sha256, markdown_sha256, original_filename, mime_type, size_bytes, parse_status, page_map, images, embedding_profile_id) values ($1, $2, 1, $3, $3, 'security.md', 'text/markdown', $4, 'parsed', '[]', '[]', $5)",
@@ -100,9 +98,7 @@ describe.skipIf(!ready)('knowledge, channels, evals, schedules, notifications an
       `insert into knowledge_chunks (id, base_id, document_id, version_id, ordinal, kind, content, search_text, metadata) values ($1, $2, $3, $4, 0, 'text', '沙盒权限申请说明', '沙盒权限申请说明', '{"answerOrdinal":0,"faqRole":"standard"}'::jsonb)`,
       [`kchk_${T.u('faq')}`, bid, fid, draftId],
     );
-    await s.sql("update knowledge_jobs set status='succeeded', ended_at=now() where id=$1", [
-      jobId,
-    ]);
+    await s.sql("update knowledge_jobs set status='succeeded', ended_at=now() where id=$1", [jobId]);
     const pub = { versionId: draftId, expectedVersionId: null };
     await T.has(s.post(`${fu}/publish`, pub, 200), { status: 'ready', currentVersionId: draftId });
     const page = await s.post<IdObj>(`${kb}/wiki-pages`, { slug: T.u('wiki'), title: '运维手册' });
@@ -199,8 +195,7 @@ describe.skipIf(!ready)('knowledge, channels, evals, schedules, notifications an
   it('7. 健康检查（/health）与 OpenAPI 契约文档（/api/openapi.json）', async () => {
     expect(await s.anon.get('/health/live')).toEqual({ status: 'ok' });
     await T.has(s.anon.get('/health/ready'), { status: 'ok', db: 'ok' });
-    for (const url of ['/health/metrics', '/api/openapi.json'])
-      await s.anon.prob('GET', url, 'UNAUTHORIZED');
+    for (const url of ['/health/metrics', '/api/openapi.json']) await s.anon.prob('GET', url, 'UNAUTHORIZED');
     await T.has(s.get('/health/metrics'), { db: { connected: true }, redis: { pingMs: T.n } });
     const paths = { '/agents': T.o, '/servers': T.o };
     const doc = { openapi: expect.stringMatching(/^3\.1\./), servers: [{ url: '/api' }], paths };

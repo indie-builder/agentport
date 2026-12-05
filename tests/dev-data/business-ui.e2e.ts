@@ -66,16 +66,7 @@ test('business UI verify: sub-agent relationship and OpenUI rendering', {
   await expect(screen.getByText('售后处理看板', { exact: true }).first()).toBeVisible({
     timeout: 30_000,
   });
-  for (const label of [
-    '采购单号',
-    'QH-PO-2026-001',
-    '待处理',
-    '处理中',
-    '已解决',
-    '12 单',
-    '7 单',
-    '36 单',
-  ]) {
+  for (const label of ['采购单号', 'QH-PO-2026-001', '待处理', '处理中', '已解决', '12 单', '7 单', '36 单']) {
     await expect(screen.getByText(label, { exact: true }).first()).toBeVisible();
   }
   expect(await browser.locator('table').count()).toBeGreaterThanOrEqual(1);
@@ -124,10 +115,7 @@ test('business UI acceptance: unbind and rebind the sub-agent through the picker
     await save((v) => v.subAgentIds.includes(sub.id));
     expect((await detail()).subAgentIds.toSorted()).toEqual(before.subAgentIds.toSorted());
     expect((await child()).parentId).toBe(main.id);
-    const files = await api<{ subAgents: { slug: string }[] }>(
-      browser,
-      `/api/agents/${main.id}/files`,
-    );
+    const files = await api<{ subAgents: { slug: string }[] }>(browser, `/api/agents/${main.id}/files`);
     expect(files.subAgents.map((x) => x.slug)).toContain(sub.slug);
     await expect(removeBtn).toBeVisible();
     await app.screenshot('sub-agent-rebound');
@@ -136,9 +124,7 @@ test('business UI acceptance: unbind and rebind the sub-agent through the picker
   } finally {
     try {
       const cur = await detail();
-      if (
-        JSON.stringify(cur.subAgentIds.toSorted()) !== JSON.stringify(before.subAgentIds.toSorted())
-      ) {
+      if (JSON.stringify(cur.subAgentIds.toSorted()) !== JSON.stringify(before.subAgentIds.toSorted())) {
         await api(browser, `/api/agents/${main.id}`, {
           method: 'PATCH',
           body: { subAgentIds: before.subAgentIds, expectedUpdatedAt: cur.updatedAt },

@@ -165,9 +165,7 @@ export function registerChannelsHttp(app: Hono<H.HttpEnv>, deps: H.NativeHttpDep
     beginSse(c, deps.timeout);
     const loadRes = async () => {
       const r = await load();
-      return r
-        ? { kind: 'run' as const, run: r.run }
-        : { kind: 'unavailable' as const, reason: 'missing' as const };
+      return r ? { kind: 'run' as const, run: r.run } : { kind: 'unavailable' as const, reason: 'missing' as const };
     };
     const okG = (r: unknown) => (r ? ('ok' as const) : ('forbidden' as const));
     const guard = () => load().then(okG, () => 'error' as const);

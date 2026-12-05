@@ -2,12 +2,7 @@ import { apiContract, type authNativeContract } from '@agentport/contract';
 import type { Router } from '@orpc/server';
 import type { Hono } from 'hono';
 import { requestBodyLimit } from '../http/body-limit.js';
-import type {
-  AppContext,
-  HttpEnv,
-  NativeHttpDependencies,
-  RequestContext,
-} from '../http/context.js';
+import type { AppContext, HttpEnv, NativeHttpDependencies, RequestContext } from '../http/context.js';
 import { nativeOpenAPIPaths } from '../http/native-openapi.js';
 import { registerOpenApi } from '../http/openapi.js';
 import { createOpenAPIHandler } from '../http/orpc.js';
@@ -116,9 +111,7 @@ export function registerRoutes(
   registerOpenApi(app, apiContract, nativeOpenAPIPaths);
   const handler = createOpenAPIHandler(apiRouter);
   const apiBodyLimit = requestBodyLimit(JSON_BODY_LIMIT);
-  app.use('/api/*', (c, next) =>
-    c.get('bodyLimitApplied') === true ? next() : apiBodyLimit(c, next),
-  );
+  app.use('/api/*', (c, next) => (c.get('bodyLimitApplied') === true ? next() : apiBodyLimit(c, next)));
   app.all('/api/*', async (c) => {
     const result = await handler.handle(c.req.raw, { prefix: '/api', context: c.get('context') });
     return result.matched ? result.response : c.notFound();

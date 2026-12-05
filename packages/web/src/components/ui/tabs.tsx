@@ -2,13 +2,8 @@ import * as P from '@ui-sdk/react/tabs';
 import type { ComponentProps, ReactElement } from 'react';
 import { mergeClassName, type OptClass, styled, vstyled } from '@/components/ui/part-class';
 
-type Details<T extends string> = Parameters<
-  NonNullable<ComponentProps<typeof P.Tabs<T>>['onValueChange']>
->[1];
-type Base<T extends string = string> = Omit<
-  OptClass<ComponentProps<typeof P.Tabs<T>>>,
-  'onValueChange'
->;
+type Details<T extends string> = Parameters<NonNullable<ComponentProps<typeof P.Tabs<T>>['onValueChange']>>[1];
+type Base<T extends string = string> = Omit<OptClass<ComponentProps<typeof P.Tabs<T>>>, 'onValueChange'>;
 type Nullable<T extends string = string> = Base<T> & {
   allowNull: true;
   onValueChange?: ((v: T | null, d: Details<T>) => void) | undefined;
@@ -30,10 +25,7 @@ export function Tabs<T extends string = string>({
   return (
     <P.Tabs<T>
       orientation={orientation}
-      className={mergeClassName(
-        'group/tabs flex gap-2 data-[orientation=horizontal]:flex-col',
-        className,
-      )}
+      className={mergeClassName('group/tabs flex gap-2 data-[orientation=horizontal]:flex-col', className)}
       {...props}
       onValueChange={
         onValueChange === undefined

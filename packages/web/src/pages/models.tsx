@@ -64,9 +64,7 @@ const On = ({ on }: { on: boolean }) => (
     {on ? '已启用' : '已停用'}
   </StatusBadge>
 );
-const Hlth = ({ s }: { s: MP['health']['state'] }) => (
-  <StatusBadge tone={HLTH[s][1]}>{HLTH[s][0]}</StatusBadge>
-);
+const Hlth = ({ s }: { s: MP['health']['state'] }) => <StatusBadge tone={HLTH[s][1]}>{HLTH[s][0]}</StatusBadge>;
 const SmBtn = ({ label, ...p }: { label?: string } & ComponentProps<typeof Button>) => (
   <Button size="sm" {...defined({ 'aria-label': label })} {...p} />
 );
@@ -80,9 +78,7 @@ function Badges({ models, limit }: { models: readonly string[]; limit?: number }
           <span className="truncate">{m}</span>
         </StatusBadge>
       ))}
-      {limit && models.length > limit && (
-        <StatusBadge tone="outline">+{models.length - limit}</StatusBadge>
-      )}
+      {limit && models.length > limit && <StatusBadge tone="outline">+{models.length - limit}</StatusBadge>}
     </div>
   );
 }
@@ -211,16 +207,11 @@ function providerSections(p: MP): InspectorSectionSpec[] {
     </span>
   );
   const errBox = p.lastError ? (
-    <div
-      role="alert"
-      className="flex items-start gap-2.5 rounded-item border border-line bg-danger-soft p-3"
-    >
+    <div role="alert" className="flex items-start gap-2.5 rounded-item border border-line bg-danger-soft p-3">
       <I.CircleAlert className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden="true" />
       <div className="min-w-0 flex-1">
         <div className="text-xs font-medium text-fg">最近错误</div>
-        <pre className="mt-1 whitespace-pre-wrap break-all font-mono text-xs text-muted-foreground">
-          {p.lastError}
-        </pre>
+        <pre className="mt-1 whitespace-pre-wrap break-all font-mono text-xs text-muted-foreground">{p.lastError}</pre>
       </div>
       <CopyButton value={p.lastError} label="复制错误信息" />
     </div>
@@ -242,9 +233,7 @@ function providerSections(p: MP): InspectorSectionSpec[] {
     },
     {
       title: '支持模型',
-      badge: (
-        <span className="font-mono text-xs text-muted-foreground">共 {p.models.length} 个</span>
-      ),
+      badge: <span className="font-mono text-xs text-muted-foreground">共 {p.models.length} 个</span>,
       content: <Badges models={p.models} />,
     },
     {
@@ -255,11 +244,7 @@ function providerSections(p: MP): InspectorSectionSpec[] {
         ...(ratio !== null ? [r('预算使用率', pct(ratio), true)] : []),
         r('告警阈值', pct(p.alertRatio), true),
         r('本月请求', p.usage.requests, true),
-        r(
-          '本月 Token',
-          `${tok(p.usage.inputTokens)} 输入 / ${tok(p.usage.outputTokens)} 输出`,
-          true,
-        ),
+        r('本月 Token', `${tok(p.usage.inputTokens)} 输入 / ${tok(p.usage.outputTokens)} 输出`, true),
       ],
     },
     {
@@ -318,9 +303,7 @@ export function ModelsPage() {
         p.models.some((m) => m.toLowerCase().includes(q))),
   );
   const chips = [
-    ...(trimmedQ
-      ? [{ key: 'q', label: '关键词', value: trimmedQ, onRemove: () => patch({ q: undefined }) }]
-      : []),
+    ...(trimmedQ ? [{ key: 'q', label: '关键词', value: trimmedQ, onRemove: () => patch({ q: undefined }) }] : []),
     ...(status !== 'all'
       ? [
           {
@@ -385,11 +368,7 @@ export function ModelsPage() {
     />
   );
   const detailBtn = (p: MP) => (
-    <SmBtn
-      variant="ghost"
-      label={`查看供应商 ${p.name} 详情`}
-      onClick={(e) => insp.open(p, e.currentTarget)}
-    >
+    <SmBtn variant="ghost" label={`查看供应商 ${p.name} 详情`} onClick={(e) => insp.open(p, e.currentTarget)}>
       详情
     </SmBtn>
   );
@@ -441,9 +420,7 @@ export function ModelsPage() {
     <CrudCollection
       title="模型供应商"
       description={
-        rows.length
-          ? `本月成本 ${cost(totalCost)}${budgets.length ? ` / 预算 ${cost(totalBudget)}` : ''}`
-          : undefined
+        rows.length ? `本月成本 ${cost(totalCost)}${budgets.length ? ` / 预算 ${cost(totalBudget)}` : ''}` : undefined
       }
       headerActions={createBtn}
       rows={filtered}
@@ -486,9 +463,7 @@ export function ModelsPage() {
       filters={
         <FilterSelect
           value={status}
-          onValueChange={(v) =>
-            patch({ status: v === 'all' ? undefined : (v as 'enabled' | 'disabled') })
-          }
+          onValueChange={(v) => patch({ status: v === 'all' ? undefined : (v as 'enabled' | 'disabled') })}
           options={STATUS_OPTS}
           label="按启用状态筛选"
           className="w-32"
@@ -560,19 +535,12 @@ export function ModelsPage() {
                         <I.Pencil aria-hidden="true" /> 编辑
                       </DM.DropdownMenuItem>
                       <DM.DropdownMenuItem disabled={toggling(p.id)} onSelect={() => toggleOn(p)}>
-                        {p.enabled ? (
-                          <I.CirclePause aria-hidden="true" />
-                        ) : (
-                          <I.CirclePlay aria-hidden="true" />
-                        )}
+                        {p.enabled ? <I.CirclePause aria-hidden="true" /> : <I.CirclePlay aria-hidden="true" />}
                         {p.enabled ? '停用' : '启用'}
                       </DM.DropdownMenuItem>
                     </DM.DropdownMenuGroup>
                     <DM.DropdownMenuSeparator />
-                    <DM.DropdownMenuItem
-                      variant="destructive"
-                      onSelect={() => openDel(p, menuRef.current)}
-                    >
+                    <DM.DropdownMenuItem variant="destructive" onSelect={() => openDel(p, menuRef.current)}>
                       <I.Trash2 aria-hidden="true" /> 删除
                     </DM.DropdownMenuItem>
                   </>
@@ -715,12 +683,7 @@ function ProviderDialog({
             >
               {(f, m) => (
                 <PW.PasswordInput name={f.name} autoComplete="new-password" disabled={pending}>
-                  <PW.PasswordInputControl
-                    ref={f.ref}
-                    onChange={f.onChange}
-                    onBlur={f.onBlur}
-                    {...a11y(m)}
-                  />
+                  <PW.PasswordInputControl ref={f.ref} onChange={f.onChange} onBlur={f.onBlur} {...a11y(m)} />
                   <PW.PasswordInputToggle />
                 </PW.PasswordInput>
               )}

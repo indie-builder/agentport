@@ -63,8 +63,7 @@ async function assertBaseUrl(c: RequestContext, baseUrl: string) {
     allowlist: c.config.MODEL_PROVIDER_PRIVATE_HOST_ALLOWLIST,
   });
   const url = new URL(baseUrl);
-  if (url.protocol !== 'http:' && url.protocol !== 'https:')
-    fail('INVALID_URL', HTTP_URL_ONLY_MESSAGE);
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') fail('INVALID_URL', HTTP_URL_ONLY_MESSAGE);
   if (url.username || url.password) fail('INVALID_URL', '模型端点不能包含用户名或密码');
   return url;
 }
@@ -88,9 +87,7 @@ function modelsFrom(payload: unknown): string[] {
 
 export const modelProvidersRouter = os.router({
   list: os.list.handler(async ({ context: c }) => (await mp.listModelProviders(c.db)).map(toApi)),
-  usage: os.usage.handler(async ({ context: c }) =>
-    (await mp.listModelProviders(c.db)).map(toUsage),
-  ),
+  usage: os.usage.handler(async ({ context: c }) => (await mp.listModelProviders(c.db)).map(toUsage)),
   create: os.create.handler(async ({ input: { body }, context: c }) => {
     const { credential, ...fields } = body;
     await assertBaseUrl(c, fields.baseUrl);

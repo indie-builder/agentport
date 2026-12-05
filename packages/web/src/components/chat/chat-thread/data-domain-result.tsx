@@ -50,8 +50,7 @@ export function DataDomainResultView({ result }: { result: DD.DataDomainQueryRes
   const plan = DD.chartPlan(result.columns, rowsAll);
   const dimCols = [...plan.dimensions, ...plan.measures];
   const defaultDim = dimCols[0];
-  const defaultMeasure =
-    plan.measures.find((c) => c.index !== defaultDim?.index) ?? plan.measures[0];
+  const defaultMeasure = plan.measures.find((c) => c.index !== defaultDim?.index) ?? plan.measures[0];
   const [dimension, setDimension] = useState(String(defaultDim?.index ?? ''));
   const [measure, setMeasure] = useState(String(defaultMeasure?.index ?? ''));
   const [aggregation, setAggregation] = useState<DD.ChartAggregation>('none');
@@ -62,32 +61,25 @@ export function DataDomainResultView({ result }: { result: DD.DataDomainQueryRes
   const dimCol = dimCols.find((c) => String(c.index) === dimension);
   const measureCol = plan.measures.find((c) => String(c.index) === measure);
   const types = DD.inferColumnTypes(result.columns, rowsAll);
-  const columns: DataColumn<{ key: string; cells: unknown[] }>[] = result.columns.map(
-    (name, i) => ({
-      id: `c${i}`,
-      header: name,
-      numeric: types[i] === 'number',
-      cell: (row) => DD.formatCell(row.cells[i]),
-    }),
-  );
+  const columns: DataColumn<{ key: string; cells: unknown[] }>[] = result.columns.map((name, i) => ({
+    id: `c${i}`,
+    header: name,
+    numeric: types[i] === 'number',
+    cell: (row) => DD.formatCell(row.cells[i]),
+  }));
   const rows = rowsAll.slice(0, MAX_ROWS).map((cells, i) => ({ key: String(i), cells }));
 
   const hasColumns = dimCol !== undefined && measureCol !== undefined;
   const chartable = hasColumns && dimCol.index !== measureCol.index;
-  const scatterValid =
-    chartable && types[dimCol.index] === 'number' && types[measureCol.index] === 'number';
+  const scatterValid = chartable && types[dimCol.index] === 'number' && types[measureCol.index] === 'number';
   const selectedType =
-    chartTypeChoice ??
-    DD.suggestChartType(result.columns, rowsAll, dimCol?.index ?? -1, measureCol?.index ?? -1);
+    chartTypeChoice ?? DD.suggestChartType(result.columns, rowsAll, dimCol?.index ?? -1, measureCol?.index ?? -1);
   const scatterFallback = selectedType === 'scatter' && !scatterValid;
   const effectiveType = scatterFallback ? 'bar' : selectedType;
   const isScatter = effectiveType === 'scatter';
-  const chartPoints = chartable
-    ? DD.aggregateChartData(rowsAll, dimCol.index, measureCol.index, aggregation)
-    : [];
+  const chartPoints = chartable ? DD.aggregateChartData(rowsAll, dimCol.index, measureCol.index, aggregation) : [];
   const seriesData = chartPoints.slice(0, MAX_ROWS).map((pt, i) => ({ position: i, ...pt }));
-  const scatterPoints =
-    scatterValid && isScatter ? DD.scatterChartData(rowsAll, dimCol.index, measureCol.index) : [];
+  const scatterPoints = scatterValid && isScatter ? DD.scatterChartData(rowsAll, dimCol.index, measureCol.index) : [];
   const scatterData = scatterPoints.slice(0, MAX_ROWS);
   const plottedCount = isScatter ? scatterPoints.length : chartPoints.length;
   const chartConfig = {
@@ -95,8 +87,7 @@ export function DataDomainResultView({ result }: { result: DD.DataDomainQueryRes
   } satisfies ChartConfig;
   const dimName = dimCol?.name ?? '';
   const measureName = measureCol?.name ?? '';
-  const truncNote =
-    plottedCount > MAX_ROWS ? `，仅显示前 ${MAX_ROWS} 个点，共 ${plottedCount} 个` : '';
+  const truncNote = plottedCount > MAX_ROWS ? `，仅显示前 ${MAX_ROWS} 个点，共 ${plottedCount} 个` : '';
   const caption = isScatter
     ? `散点图，维度 ${dimName}，度量 ${measureName}，散点不聚合${truncNote}`
     : `${TYPE[effectiveType]}，维度 ${dimName}，度量 ${measureName}，聚合方式 ${AGG[aggregation]}${truncNote}`;
@@ -217,11 +208,7 @@ export function DataDomainResultView({ result }: { result: DD.DataDomainQueryRes
                       disabled={Boolean(s.disabled)}
                       onValueChange={(v) => v !== null && s.onChange(v)}
                     >
-                      <S.SelectTrigger
-                        id={`${fieldId}-${s.key}`}
-                        aria-label={s.aria}
-                        className="w-full"
-                      >
+                      <S.SelectTrigger id={`${fieldId}-${s.key}`} aria-label={s.aria} className="w-full">
                         <S.SelectValue>{s.display}</S.SelectValue>
                       </S.SelectTrigger>
                       <S.SelectContent>
@@ -238,13 +225,9 @@ export function DataDomainResultView({ result }: { result: DD.DataDomainQueryRes
                 ))}
               </div>
               <p className="text-xs text-muted-foreground">{hint}</p>
-              {scatterFallback && (
-                <p className="text-xs text-muted-foreground">散点图需要两个不同的数值列。</p>
-              )}
+              {scatterFallback && <p className="text-xs text-muted-foreground">散点图需要两个不同的数值列。</p>}
               {!chartRendered ? (
-                (isScatter || chartable) && (
-                  <p className="text-xs text-muted-foreground">没有可绘制的数据点</p>
-                )
+                (isScatter || chartable) && <p className="text-xs text-muted-foreground">没有可绘制的数据点</p>
               ) : (
                 <>
                   <div aria-hidden="true">
@@ -254,11 +237,7 @@ export function DataDomainResultView({ result }: { result: DD.DataDomainQueryRes
                           <RC.CartesianGrid />
                           <RC.XAxis type="number" dataKey="x" {...AXIS} />
                           <RC.YAxis type="number" dataKey="y" width="auto" {...AXIS} />
-                          <RC.Scatter
-                            data={scatterData}
-                            fill="var(--color-value)"
-                            isAnimationActive={false}
-                          />
+                          <RC.Scatter data={scatterData} fill="var(--color-value)" isAnimationActive={false} />
                         </RC.ScatterChart>
                       ) : (
                         <SeriesChart accessibilityLayer={false} data={seriesData} margin={MARGIN}>
@@ -276,10 +255,7 @@ export function DataDomainResultView({ result }: { result: DD.DataDomainQueryRes
                               type="monotone"
                               stroke="var(--color-value)"
                               strokeWidth={1.5}
-                              dot={
-                                seriesData.length === 1 ||
-                                seriesData.some((pt) => pt.value === null)
-                              }
+                              dot={seriesData.length === 1 || seriesData.some((pt) => pt.value === null)}
                               connectNulls={false}
                               isAnimationActive={false}
                             />

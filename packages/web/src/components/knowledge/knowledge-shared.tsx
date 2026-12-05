@@ -2,13 +2,7 @@ import { type KnowledgeDocument, knowledgeDocumentStatusSchema } from '@agentpor
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { Toolbar, ToolbarButton } from '@ui-sdk/react/toolbar';
 import { ChevronRight, type LucideIcon } from 'lucide-react';
-import {
-  type ComponentProps,
-  type CSSProperties,
-  type ReactNode,
-  useEffect,
-  useState,
-} from 'react';
+import { type ComponentProps, type CSSProperties, type ReactNode, useEffect, useState } from 'react';
 import type {
   KnowledgeContentKind,
   KnowledgeDocumentVersion,
@@ -37,14 +31,7 @@ import {
   NumberInputIncrement,
 } from '../ui/number-input.js';
 import { defined } from '../ui/part-class.js';
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../ui/select.js';
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '../ui/select.js';
 import { Switch } from '../ui/switch.js';
 import { Table, TableBody, TableHead, TableHeader, TableRow } from '../ui/table.js';
 
@@ -127,17 +114,10 @@ const AUDIO_MIMES = new Set(['audio/mpeg', 'audio/wav', 'audio/mp4', 'audio/flac
 export const isAudioUpload = (f: { name: string; type: string }) => {
   const ext = f.name.split('.').pop()?.toLowerCase();
   const mime = f.type.toLowerCase();
-  return (
-    (ext !== undefined && AUDIO_EXTS.has(ext)) ||
-    mime.startsWith('audio/') ||
-    mime === 'application/ogg'
-  );
+  return (ext !== undefined && AUDIO_EXTS.has(ext)) || mime.startsWith('audio/') || mime === 'application/ogg';
 };
-export const isAudioMimeType = (m: string) =>
-  AUDIO_MIMES.has(m.split(';')[0]?.trim().toLowerCase() ?? '');
-export const parseKnowledgeDocumentStatusFilter = (
-  next: string,
-): 'all' | KnowledgeDocument['status'] | undefined =>
+export const isAudioMimeType = (m: string) => AUDIO_MIMES.has(m.split(';')[0]?.trim().toLowerCase() ?? '');
+export const parseKnowledgeDocumentStatusFilter = (next: string): 'all' | KnowledgeDocument['status'] | undefined =>
   next === 'all' ? 'all' : knowledgeDocumentStatusSchema.safeParse(next).data;
 export const splitCsv = (s: string) =>
   s
@@ -149,10 +129,8 @@ export const splitLines = (s: string) =>
     .split('\n')
     .map((x) => x.trim())
     .filter(Boolean);
-export const versionLabel = (v: KnowledgeDocumentVersion) =>
-  `v${v.version} · ${originLabel[v.origin] ?? v.origin}`;
-export const scoreKindLabel = (k: 'rrf' | 'rerank' | undefined) =>
-  k === 'rerank' ? '重排分数' : 'RRF 分数';
+export const versionLabel = (v: KnowledgeDocumentVersion) => `v${v.version} · ${originLabel[v.origin] ?? v.origin}`;
+export const scoreKindLabel = (k: 'rrf' | 'rerank' | undefined) => (k === 'rerank' ? '重排分数' : 'RRF 分数');
 export const toastMut = (msg: string, after?: () => void) => ({
   onSuccess: () => {
     toastSuccess(msg);
@@ -189,9 +167,7 @@ export function locatorLabel(loc: KnowledgeLocator | null | undefined): string |
   const parts: string[] = [];
   if (loc.pageFrom !== undefined)
     parts.push(
-      loc.pageTo && loc.pageTo !== loc.pageFrom
-        ? `第 ${loc.pageFrom}–${loc.pageTo} 页`
-        : `第 ${loc.pageFrom} 页`,
+      loc.pageTo && loc.pageTo !== loc.pageFrom ? `第 ${loc.pageFrom}–${loc.pageTo} 页` : `第 ${loc.pageFrom} 页`,
     );
   if (loc.timeFromMs !== undefined && loc.timeToMs !== undefined) {
     const hrs = loc.timeFromMs >= 3_600_000 || loc.timeToMs >= 3_600_000;
@@ -199,9 +175,7 @@ export function locatorLabel(loc: KnowledgeLocator | null | undefined): string |
   }
   if (loc.lineFrom !== undefined)
     parts.push(
-      loc.lineTo && loc.lineTo !== loc.lineFrom
-        ? `第 ${loc.lineFrom}–${loc.lineTo} 行`
-        : `第 ${loc.lineFrom} 行`,
+      loc.lineTo && loc.lineTo !== loc.lineFrom ? `第 ${loc.lineFrom}–${loc.lineTo} 行` : `第 ${loc.lineFrom} 行`,
     );
   if (loc.headingPath?.length) parts.push(loc.headingPath.join(' › '));
   if (loc.sheet) parts.push(`工作表 ${loc.sheet}`);
@@ -236,8 +210,7 @@ export function useSelection<T extends { id: string }>(items: readonly T[]) {
       else next.add(id);
       return next;
     });
-  const setAll = (checked: boolean) =>
-    setIds(checked ? new Set(items.map((x) => x.id)) : new Set());
+  const setAll = (checked: boolean) => setIds(checked ? new Set(items.map((x) => x.id)) : new Set());
   const clear = () => setIds(new Set());
   return { ids, selected, all, toggle, setAll, clear };
 }
@@ -263,9 +236,7 @@ export function ModalDialog({
   draft?: string | undefined;
   footer?: ReactNode | ((close: () => void) => ReactNode);
   onClose: () => void;
-  children:
-    | ReactNode
-    | ((api: { close: () => void; finish: (after?: () => void) => void }) => ReactNode);
+  children: ReactNode | ((api: { close: () => void; finish: (after?: () => void) => void }) => ReactNode);
 }) {
   const dialog = useDialogClose(onClose);
   const guard = useDraftGuard(dirty, pending, dialog.close);
@@ -394,12 +365,7 @@ export const InlineSwitch = ({
   disabled?: boolean | undefined;
 }) => (
   <span className="flex items-center gap-2 text-sm text-muted-foreground">
-    <Switch
-      checked={checked}
-      onCheckedChange={onChange}
-      aria-label={ariaLabel ?? label}
-      {...defined({ disabled })}
-    />
+    <Switch checked={checked} onCheckedChange={onChange} aria-label={ariaLabel ?? label} {...defined({ disabled })} />
     {label}
   </span>
 );
@@ -459,10 +425,7 @@ export const BatchBar = ({
   }[];
   onClear: () => void;
 }) => (
-  <Toolbar
-    aria-label={label}
-    className="flex min-w-0 flex-wrap items-center gap-2 rounded-item bg-sunken px-3 py-2"
-  >
+  <Toolbar aria-label={label} className="flex min-w-0 flex-wrap items-center gap-2 rounded-item bg-sunken px-3 py-2">
     <span className="text-xs text-fg">已选 {count} 个</span>
     {actions
       .filter((a) => a.show !== false)
@@ -480,10 +443,7 @@ export const BatchBar = ({
           </ToolbarButton>
         );
       })}
-    <ToolbarButton
-      className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'ml-auto')}
-      onClick={onClear}
-    >
+    <ToolbarButton className={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'ml-auto')} onClick={onClear}>
       取消选择
     </ToolbarButton>
   </Toolbar>
@@ -723,12 +683,7 @@ export const DialogActions = ({
       {cancelLabel}
     </Button>
     {submitLabel && (
-      <Button
-        type="submit"
-        {...defined({ form })}
-        disabled={Boolean(pending || disabled)}
-        aria-busy={Boolean(pending)}
-      >
+      <Button type="submit" {...defined({ form })} disabled={Boolean(pending || disabled)} aria-busy={Boolean(pending)}>
         {submitLabel}
       </Button>
     )}

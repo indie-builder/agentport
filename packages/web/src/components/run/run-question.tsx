@@ -45,8 +45,7 @@ export function RunQuestionCard(p: {
   const [now, setNow] = useState(() => Date.now());
   const q = p.question;
   const deadline = Date.parse(q.expiresAt);
-  const expired =
-    questionPhase({ status: q.status, expiresAt: new Date(deadline) }, new Date(now)) === 'expired';
+  const expired = questionPhase({ status: q.status, expiresAt: new Date(deadline) }, new Date(now)) === 'expired';
 
   useEffect(() => {
     if (!Number.isFinite(deadline)) return;
@@ -62,13 +61,7 @@ export function RunQuestionCard(p: {
 
   const readOnly = !p.live || q.status !== 'pending' || expired;
   const heading =
-    q.status === 'pending'
-      ? expired
-        ? '已失效'
-        : p.live
-          ? '需要你的回答'
-          : STATUS.pending
-      : STATUS[q.status];
+    q.status === 'pending' ? (expired ? '已失效' : p.live ? '需要你的回答' : STATUS.pending) : STATUS[q.status];
 
   const answers: Record<string, string> = {};
   const choices: Record<string, string[]> = {};
@@ -77,11 +70,7 @@ export function RunQuestionCard(p: {
     const d = drafts[i] ?? EMPTY;
     const picked = item.options.filter((o) => d.picked.includes(o.value)).map((o) => o.value);
     const text = d.otherOn ? d.other.trim() : '';
-    const ok = item.multiSelect
-      ? picked.length > 0 || Boolean(text)
-      : d.otherOn
-        ? Boolean(text)
-        : picked.length > 0;
+    const ok = item.multiSelect ? picked.length > 0 || Boolean(text) : d.otherOn ? Boolean(text) : picked.length > 0;
     if (!ok) complete = false;
     else {
       if (text) answers[String(i)] = text;
@@ -95,15 +84,9 @@ export function RunQuestionCard(p: {
   const busy = responder.isPending;
 
   return (
-    <div
-      data-hover="shadow"
-      className="cds-card-surface flex flex-col gap-2.5 rounded-card bg-surface px-3 py-2.5"
-    >
+    <div data-hover="shadow" className="cds-card-surface flex flex-col gap-2.5 rounded-card bg-surface px-3 py-2.5">
       <div className="flex items-center gap-1.5 text-xs font-medium text-fg">
-        <MessageCircleQuestion
-          className="size-3.5 shrink-0 text-muted-foreground"
-          aria-hidden="true"
-        />
+        <MessageCircleQuestion className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
         {heading}
       </div>
       {readOnly ? (
@@ -122,9 +105,7 @@ export function RunQuestionCard(p: {
           </dl>
           {q.status === 'pending' && (
             <p className="text-xs text-muted-foreground">
-              {expired
-                ? '已超过回答时限，无法提交。'
-                : (p.readOnlyNote ?? '请在发起该提问的会话中回答。')}
+              {expired ? '已超过回答时限，无法提交。' : (p.readOnlyNote ?? '请在发起该提问的会话中回答。')}
             </p>
           )}
         </>
@@ -134,10 +115,7 @@ export function RunQuestionCard(p: {
             {q.questions.map((item, i) => {
               const d = drafts[i] ?? EMPTY;
               const gid = `${baseId}-${i}`;
-              const allOpts = [
-                ...item.options,
-                { value: OTHER, label: '其他', description: undefined },
-              ];
+              const allOpts = [...item.options, { value: OTHER, label: '其他', description: undefined }];
               const rows = allOpts.map((o) => {
                 const id = `${gid}-${o.value}`;
                 const isOther = o.value === OTHER;
@@ -156,9 +134,7 @@ export function RunQuestionCard(p: {
                               ? { ...d, otherOn: c }
                               : {
                                   ...d,
-                                  picked: c
-                                    ? [...d.picked, o.value]
-                                    : d.picked.filter((v) => v !== o.value),
+                                  picked: c ? [...d.picked, o.value] : d.picked.filter((v) => v !== o.value),
                                 },
                           )
                         }
@@ -169,24 +145,15 @@ export function RunQuestionCard(p: {
                     <div className="flex min-w-0 flex-col">
                       <Label htmlFor={id}>{o.label}</Label>
                       {o.description && (
-                        <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">
-                          {o.description}
-                        </span>
+                        <span className="text-xs text-muted-foreground [overflow-wrap:anywhere]">{o.description}</span>
                       )}
                     </div>
                   </div>
                 );
               });
               return (
-                <fieldset
-                  key={item.question}
-                  disabled={busy}
-                  className="flex min-w-0 flex-col gap-1.5"
-                >
-                  <legend
-                    id={`${gid}-l`}
-                    className="text-sm font-medium text-fg [overflow-wrap:anywhere]"
-                  >
+                <fieldset key={item.question} disabled={busy} className="flex min-w-0 flex-col gap-1.5">
+                  <legend id={`${gid}-l`} className="text-sm font-medium text-fg [overflow-wrap:anywhere]">
                     {item.question}
                   </legend>
                   {item.multiSelect ? (
@@ -229,22 +196,14 @@ export function RunQuestionCard(p: {
             </p>
           )}
           <div className="flex justify-end gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={busy}
-              onClick={() => send({ decline: true })}
-            >
+            <Button variant="outline" size="sm" disabled={busy} onClick={() => send({ decline: true })}>
               暂不回答
             </Button>
             <Button
               size="sm"
               disabled={!complete || busy}
               aria-busy={busy}
-              onClick={() =>
-                complete &&
-                send(Object.keys(choices).length > 0 ? { answers, choices } : { answers })
-              }
+              onClick={() => complete && send(Object.keys(choices).length > 0 ? { answers, choices } : { answers })}
             >
               {busy ? '提交中…' : '提交回答'}
             </Button>

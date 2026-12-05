@@ -27,24 +27,17 @@ export function parseJsonAs<T>(text: string, schema: z.ZodType<T>): T | null {
 export const idParams = T('id:ne');
 export const expectedUpdatedAtSchema = iso.optional();
 export const slugSchema = ne.max(64).regex(/^[a-z0-9][a-z0-9-_]*$/, '仅允许小写字母、数字、- 和 _');
-export const cronSchema = tr.refine(
-  (v) => v.split(/\s+/).length === 5,
-  'cron 需要 5 段：分 时 日 月 周',
-);
-export const errorText = (err: unknown): string =>
-  err instanceof Error ? err.message : String(err);
+export const cronSchema = tr.refine((v) => v.split(/\s+/).length === 5, 'cron 需要 5 段：分 时 日 月 周');
+export const errorText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 export const hasErrorCode = (error: unknown, code: string): boolean =>
   error instanceof Error && 'code' in error && error.code === code;
 export const HTTP_URL_ONLY_MESSAGE = '仅支持 http/https 地址';
 export const URL_CREDENTIALS_MESSAGE = 'URL不能包含账号密码，请通过加密headers配置凭证';
 
-export const problemSchema = T(
-  'message,requestId,status:i,retryable:b,path:so,resource:so,resourceId:so,hint:so',
-  {
-    code: Z.errorCodeSchema,
-    errors: arr(T('path,message')).optional(),
-  },
-);
+export const problemSchema = T('message,requestId,status:i,retryable:b,path:so,resource:so,resourceId:so,hint:so', {
+  code: Z.errorCodeSchema,
+  errors: arr(T('path,message')).optional(),
+});
 export type Problem = Inf<typeof problemSchema>;
 
 export const pageQuerySchema = Z.cursorQuerySchema();
@@ -59,10 +52,8 @@ export const offsetQuerySchema = (options?: { max?: number }) =>
       .default(Z.PAGE_LIMIT_DEFAULT),
     offset: z.coerce.number().int().min(0).default(0),
   });
-export const cursorPageSchema = <T extends z.ZodType>(itemSchema: T) =>
-  obj({ items: arr(itemSchema), nextCursor: sn });
-export const offsetPageSchema = <T extends z.ZodType>(itemSchema: T) =>
-  obj({ items: arr(itemSchema), total: i });
+export const cursorPageSchema = <T extends z.ZodType>(itemSchema: T) => obj({ items: arr(itemSchema), nextCursor: sn });
+export const offsetPageSchema = <T extends z.ZodType>(itemSchema: T) => obj({ items: arr(itemSchema), total: i });
 export type CursorPage<T> = z.infer<ReturnType<typeof cursorPageSchema<z.ZodType<T>>>>;
 
 declare const TextEncoder: new () => { encode: (input: string) => Uint8Array };
@@ -74,8 +65,7 @@ const toBase64Url = (text: string): string =>
     .replace(/\+/g, '-')
     .replace(/\//g, '_')
     .replace(/=+$/, '');
-export const encodeCursor = (parts: readonly string[]): string =>
-  toBase64Url(JSON.stringify(parts));
+export const encodeCursor = (parts: readonly string[]): string => toBase64Url(JSON.stringify(parts));
 export function decodeCursor(cursor: string, expectedParts: number): string[] | null {
   try {
     const b64 = cursor.replace(/-/g, '+').replace(/_/g, '/');
@@ -83,9 +73,7 @@ export function decodeCursor(cursor: string, expectedParts: number): string[] | 
     const text = new TextDecoder().decode(Uint8Array.from(binary, (c) => c.charCodeAt(0)));
     if (toBase64Url(text) !== cursor) return null;
     const parsed: unknown = JSON.parse(text);
-    return Array.isArray(parsed) &&
-      parsed.length === expectedParts &&
-      parsed.every((p) => typeof p === 'string')
+    return Array.isArray(parsed) && parsed.length === expectedParts && parsed.every((p) => typeof p === 'string')
       ? (parsed as string[])
       : null;
   } catch {
@@ -116,10 +104,7 @@ export const serviceEnvShape = {
   ),
   DB_POOL_MAX: z.coerce.number().int().min(1).max(100).default(10),
 };
-export function parseEnv<S extends z.ZodType>(
-  schema: S,
-  env: Record<string, string | undefined>,
-): z.output<S> {
+export function parseEnv<S extends z.ZodType>(schema: S, env: Record<string, string | undefined>): z.output<S> {
   const parsed = schema.safeParse(env);
   if (!parsed.success)
     throw new Error(
@@ -144,20 +129,15 @@ export const ACTIVE_RUN_STATUSES = ['queued', 'running'] as const;
 export const TERMINAL_RUN_STATUSES = Z.terminalRunStatusSchema.options;
 export const FINISHED_RUN_STATUSES = Z.terminalRunStatusSchema.exclude(['cancelled']).options;
 export const FAILED_RUN_STATUSES = Z.terminalRunStatusSchema.extract(['failed', 'timeout']).options;
-export const isActiveRunStatus = (
-  status: string | null | undefined,
-): status is (typeof ACTIVE_RUN_STATUSES)[number] =>
+export const isActiveRunStatus = (status: string | null | undefined): status is (typeof ACTIVE_RUN_STATUSES)[number] =>
   status != null && (ACTIVE_RUN_STATUSES as readonly string[]).includes(status);
-export const isTerminalRunStatus = (
-  status: string | null | undefined,
-): status is TerminalRunStatus =>
+export const isTerminalRunStatus = (status: string | null | undefined): status is TerminalRunStatus =>
   status != null && (TERMINAL_RUN_STATUSES as readonly string[]).includes(status);
 export type RunErrorKind = Inf<typeof Z.runErrorKindSchema>;
 export type WireFailureKind = Inf<typeof Z.wireFailureKindSchema>;
 export const runTriggerSchema = E('chat,mcp,schedule,event,review,channel');
 export type RunTrigger = Inf<typeof runTriggerSchema>;
-export const runWebhookSourceId = (runId: string, status: TerminalRunStatus): string =>
-  `run:${runId}:${status}`;
+export const runWebhookSourceId = (runId: string, status: TerminalRunStatus): string => `run:${runId}:${status}`;
 export const buildRunWebhookEvent = (
   input: { status: TerminalRunStatus; error?: string | null | undefined },
   row: { id: string; agentId: string; conversationId: string },
@@ -249,8 +229,7 @@ const PROVIDER_RES = [
   /\bghp_(?=[A-Za-z0-9_-]{16})[A-Za-z0-9_-]+/g,
 ] as const;
 export const SECRET_PATTERNS = { bearer: BEARER_RE, providerKeys: PROVIDER_RES } as const;
-const ASSIGN_RE =
-  /\b([A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|KEY)[A-Za-z0-9_]*)=("[^"\n]*"|'[^'\n]*'|[^\s,;&]+)/gi;
+const ASSIGN_RE = /\b([A-Za-z0-9_]*(?:TOKEN|SECRET|PASSWORD|KEY)[A-Za-z0-9_]*)=("[^"\n]*"|'[^'\n]*'|[^\s,;&]+)/gi;
 export function redactSecrets(text: string): string {
   const s1 = text.replace(BEARER_RE, (_, p: string, tok: string) => `${p}${mask(tok)}`);
   return PROVIDER_RES.reduce((acc, re) => acc.replace(re, mask), s1)

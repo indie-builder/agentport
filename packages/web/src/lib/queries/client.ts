@@ -1,20 +1,12 @@
 import type { CursorPage } from '@agentport/shared';
-import {
-  type InfiniteData,
-  type Query,
-  QueryClient,
-  useInfiniteQuery,
-} from '@tanstack/react-query';
+import { type InfiniteData, type Query, QueryClient, useInfiniteQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
 
 export const queryClient = new QueryClient({
   defaultOptions: { queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 5_000 } },
 });
 
-export function useCursorList<
-  TPage extends CursorPage<unknown>,
-  TData = InfiniteData<TPage, string | undefined>,
->(o: {
+export function useCursorList<TPage extends CursorPage<unknown>, TData = InfiniteData<TPage, string | undefined>>(o: {
   queryKey: readonly unknown[];
   queryFn: (cursor: string | undefined, signal: AbortSignal) => Promise<TPage>;
   enabled?: boolean | undefined;
@@ -22,9 +14,7 @@ export function useCursorList<
   refetchInterval?:
     | number
     | false
-    | ((
-        q: Query<TPage, Error, InfiniteData<TPage, string | undefined>>,
-      ) => number | false | undefined)
+    | ((q: Query<TPage, Error, InfiniteData<TPage, string | undefined>>) => number | false | undefined)
     | undefined;
   refetchIntervalInBackground?: boolean | undefined;
   select?: ((data: InfiniteData<TPage, string | undefined>) => TData) | undefined;

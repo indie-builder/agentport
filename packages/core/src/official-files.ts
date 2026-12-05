@@ -56,11 +56,7 @@ function terminalGeneratedSuffix(text: string): { start: number; end: number } |
 
 const assertProjectMemory = (v: unknown, label: string, path: string) => {
   if (v !== undefined && v !== 'project') {
-    fail(
-      'INVALID_INPUT',
-      `${label}的 memory 仅支持 project；user 与 local 未纳入平台的挂载与导出契约`,
-      { path },
-    );
+    fail('INVALID_INPUT', `${label}的 memory 仅支持 project；user 与 local 未纳入平台的挂载与导出契约`, { path });
   }
 };
 const stringList = (v: unknown, label: string, field: string, path: string): string[] => {
@@ -90,18 +86,14 @@ const parseWithZod = <T>(
   if (p.success) return p.data;
   const issue = p.error.issues[0];
   const field = mapField(String(issue?.path[0] ?? 'name'));
-  invalidInput(
-    `${label}的 ${field} 无效：${issue?.message ?? '字段不合法'}`,
-    `${pathPrefix}${field}`,
-  );
+  invalidInput(`${label}的 ${field} 无效：${issue?.message ?? '字段不合法'}`, `${pathPrefix}${field}`);
 };
 
 export function parseClaudeMd(content: string): { name: string; systemPrompt: string } {
   const text = stripBom(content).replace(/\r\n/g, '\n');
   const first = text.split('\n', 1)[0] ?? '';
   const h = /^#[ \t]+(.+?)[ \t]*$/.exec(first);
-  if (!h?.[1])
-    fail('INVALID_INPUT', 'CLAUDE.md 必须以一行 `# 智能体名称` 开头', { path: '/CLAUDE.md' });
+  if (!h?.[1]) fail('INVALID_INPUT', 'CLAUDE.md 必须以一行 `# 智能体名称` 开头', { path: '/CLAUDE.md' });
   const after = text.slice(first.length + 1);
   const sfx = terminalGeneratedSuffix(after);
   return {
@@ -161,12 +153,7 @@ export function parseChildAgentMd(content: string, path: string) {
     ...(effortLevel === undefined ? {} : { effort: effortLevel }),
     skills: stringList(fields.get('skills'), '子智能体文件', 'skills', path),
     mcpServers: stringList(fields.get('mcpServers'), '子智能体文件', 'mcpServers', path),
-    disallowedTools: stringList(
-      fields.get('disallowedTools'),
-      '子智能体文件',
-      'disallowedTools',
-      path,
-    ),
+    disallowedTools: stringList(fields.get('disallowedTools'), '子智能体文件', 'disallowedTools', path),
     systemPrompt: prompt,
   };
 }
@@ -199,8 +186,7 @@ export function parseOutputStyleMd(content: string, slug: string, path: string) 
     (f) => `${path}/${f}`,
   );
   const name = fields.get('name');
-  if (name !== undefined && name !== slug)
-    invalidInput('输出风格文件的 name 必须与文件名一致', `${path}/name`);
+  if (name !== undefined && name !== slug) invalidInput('输出风格文件的 name 必须与文件名一致', `${path}/name`);
   const keep = fields.get('keep-coding-instructions');
   if (keep !== undefined && typeof keep !== 'boolean') {
     invalidInput('keep-coding-instructions 必须是布尔值', `${path}/keep-coding-instructions`);
@@ -225,17 +211,12 @@ export function parseAgentMd(content: string): { agent: AgentInput; warnings: st
   );
   assertProjectMemory(fields.get('memory'), '智能体文件', '/memory');
   const desc = fields.get('description');
-  if (typeof desc !== 'string' || !desc.trim())
-    invalidInput('智能体文件的 description 不能为空', '/description');
+  if (typeof desc !== 'string' || !desc.trim()) invalidInput('智能体文件的 description 不能为空', '/description');
   const model = fields.get('model');
   if (model !== undefined) {
-    if (typeof model !== 'string' || !model.trim())
-      invalidInput('智能体文件的 model 必须是非空字符串', '/model');
+    if (typeof model !== 'string' || !model.trim()) invalidInput('智能体文件的 model 必须是非空字符串', '/model');
     if (model === 'inherit') {
-      invalidInput(
-        '智能体文件的 model 不支持 inherit（导入的是根智能体，无父会话可继承）',
-        '/model',
-      );
+      invalidInput('智能体文件的 model 不支持 inherit（导入的是根智能体，无父会话可继承）', '/model');
     }
   }
   const body = rawBody.trim();
@@ -261,19 +242,13 @@ export function parseAgentMd(content: string): { agent: AgentInput; warnings: st
 const SKILL_MD_KEYS = new Set(['name', 'description', 'license', 'compatibility', 'metadata']);
 function plainValue(v: unknown, path: string): unknown {
   if (v instanceof Map)
-    return Object.fromEntries(
-      [...v].map(([k, x]) => [String(k), plainValue(x, `${path}.${String(k)}`)]),
-    );
+    return Object.fromEntries([...v].map(([k, x]) => [String(k), plainValue(x, `${path}.${String(k)}`)]));
   if (Array.isArray(v)) return v.map((x, i) => plainValue(x, `${path}[${i}]`));
-  if (typeof v === 'number' && !Number.isFinite(v))
-    invalidInput(`SKILL.md 的 ${path} 必须是有限数字`, '/metadata');
+  if (typeof v === 'number' && !Number.isFinite(v)) invalidInput(`SKILL.md 的 ${path} 必须是有限数字`, '/metadata');
   return v;
 }
 
-export function parseSkillMd(
-  content: string,
-  options?: { slug?: string },
-): { skill: ParsedSkill; warnings: string[] } {
+export function parseSkillMd(content: string, options?: { slug?: string }): { skill: ParsedSkill; warnings: string[] } {
   const { fields, body: rawBody } = parseMarkdownFrontmatter(content, 'SKILL.md', '/skillMd');
   checkKeys(
     fields,
@@ -327,20 +302,15 @@ export function buildSkillDraft(i: {
     .map((s) => s.text?.trim() ?? '')
     .join('\n\n')
     .trim();
-  const tools = [
-    ...new Set(i.steps.filter((s) => s.kind === 'tool' && s.name).map((s) => s.name ?? '')),
-  ];
+  const tools = [...new Set(i.steps.filter((s) => s.kind === 'tool' && s.name).map((s) => s.name ?? ''))];
   const task = (prompt.split('\n').find((l) => l.trim()) ?? prompt).trim() || `运行 ${i.runId}`;
   const name = `${i.agentName} · ${task}`.slice(0, 120);
-  const description =
-    (task.length > 140 ? `${task.slice(0, 137)}…` : task) || '从一次运行沉淀的技能';
+  const description = (task.length > 140 ? `${task.slice(0, 137)}…` : task) || '从一次运行沉淀的技能';
   const sections = [
     '## 适用场景',
     prompt || '（原始任务已不可用）',
     ...(tools.length ? ['## 使用到的工具', tools.map((t) => `- \`${t}\``).join('\n')] : []),
-    ...(assistant
-      ? ['## 参考做法', assistant.length > 4000 ? `${assistant.slice(0, 4000)}…` : assistant]
-      : []),
+    ...(assistant ? ['## 参考做法', assistant.length > 4000 ? `${assistant.slice(0, 4000)}…` : assistant] : []),
   ];
   const cleaned = `${i.agentName}-${task}`
     .toLowerCase()
@@ -354,8 +324,7 @@ export function buildSkillDraft(i: {
 }
 
 const ENTRY_FIELDS = new Set(['type', 'command', 'args', 'env', 'url', 'headers']);
-const safeNames = (keys: string[]) =>
-  keys.filter((k) => /^[\w.-]{1,64}$/.test(k)).join('、') || '（已省略）';
+const safeNames = (keys: string[]) => keys.filter((k) => /^[\w.-]{1,64}$/.test(k)).join('、') || '（已省略）';
 const MCP_ISSUE_TEXT: Partial<Record<string, string>> = {
   invalid_type: '类型或取值不合法',
   invalid_value: '类型或取值不合法',
@@ -368,13 +337,7 @@ const MCP_ISSUE_TEXT: Partial<Record<string, string>> = {
 function describeMcpIssue(issue: z.core.$ZodIssue): string {
   const field =
     issue.path
-      .flatMap((s) =>
-        typeof s === 'number'
-          ? [`[${s}]`]
-          : typeof s === 'string' && ENTRY_FIELDS.has(s)
-            ? [s]
-            : [],
-      )
+      .flatMap((s) => (typeof s === 'number' ? [`[${s}]`] : typeof s === 'string' && ENTRY_FIELDS.has(s) ? [s] : []))
       .join('.') || '条目';
   if (issue.code === 'unrecognized_keys') return `${field} 含未知字段：${safeNames(issue.keys)}`;
   if (issue.code === 'custom') return `${field}：${issue.message}`;
@@ -398,8 +361,7 @@ export function parseMcpJson(text: string): ServerInput[] {
   if (entries.length > 100) invalidInput('mcpServers 最多 100 个 Server', 'mcpJson');
   return entries.map(([name, entry]) => {
     if (!isRecord(entry)) invalidInput('Server 条目必须是对象', 'mcpJson');
-    if (!slugSchema.safeParse(name).success)
-      invalidInput('Server 名称只能是 1-64 位小写字母、数字、- 或 _', 'mcpJson');
+    if (!slugSchema.safeParse(name).success) invalidInput('Server 名称只能是 1-64 位小写字母、数字、- 或 _', 'mcpJson');
     if (
       entry.type !== undefined &&
       entry.type !== 'stdio' &&
@@ -410,10 +372,7 @@ export function parseMcpJson(text: string): ServerInput[] {
     }
     const parsed = mcpJsonEntrySchema.safeParse(entry);
     if (!parsed.success)
-      invalidInput(
-        `「${name}」配置不合法：${parsed.error.issues.map(describeMcpIssue).join('；')}`,
-        'mcpJson',
-      );
+      invalidInput(`「${name}」配置不合法：${parsed.error.issues.map(describeMcpIssue).join('；')}`, 'mcpJson');
     const input = serverInputSchema.safeParse({
       ...parsed.data,
       name,
@@ -425,20 +384,14 @@ export function parseMcpJson(text: string): ServerInput[] {
   });
 }
 
-function readMetaLiteral(
-  node: Expression | SpreadElement | null,
-  depth: number,
-): string | undefined {
+function readMetaLiteral(node: Expression | SpreadElement | null, depth: number): string | undefined {
   if (depth > 64) invalidInput('meta 字面量嵌套过深', '/workflow');
   if (node?.type === 'Literal') {
     if (typeof node.value === 'string') return node.value;
-    if (node.value === null || typeof node.value === 'number' || typeof node.value === 'boolean')
-      return undefined;
+    if (node.value === null || typeof node.value === 'number' || typeof node.value === 'boolean') return undefined;
   } else if (node?.type === 'TemplateLiteral') {
     if (node.expressions.length) invalidInput('meta 不支持模板插值', '/workflow');
-    return (
-      node.quasis[0]?.value.cooked ?? invalidInput('meta 的字符串字面量转义不合法', '/workflow')
-    );
+    return node.quasis[0]?.value.cooked ?? invalidInput('meta 的字符串字面量转义不合法', '/workflow');
   } else if (
     node?.type === 'UnaryExpression' &&
     (node.operator === '+' || node.operator === '-') &&
@@ -462,10 +415,8 @@ function readMetaFields(node: ObjectExpression, depth: number) {
     if (p.type !== 'Property' || p.kind !== 'init' || p.computed || p.method || p.shorthand) {
       invalidInput('meta 只能包含字面量字段', '/workflow');
     }
-    const name =
-      p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' ? p.key.value : null;
-    if (typeof name !== 'string')
-      invalidInput('meta 的对象键必须是标识符或字符串字面量', '/workflow');
+    const name = p.key.type === 'Identifier' ? p.key.name : p.key.type === 'Literal' ? p.key.value : null;
+    if (typeof name !== 'string') invalidInput('meta 的对象键必须是标识符或字符串字面量', '/workflow');
     if (fields.has(name)) invalidInput(`meta 的 ${name} 重复`, '/workflow');
     const val = readMetaLiteral(p.value, depth);
     if (depth === 0 && (name === 'name' || name === 'description') && val === undefined) {
@@ -493,10 +444,7 @@ export function parseWorkflowMeta(content: string): { name: string; description:
       start.some((t, i) => t.type !== hdr[i]) ||
       text.slice(start[2].start, start[2].end) !== 'meta'
     ) {
-      invalidInput(
-        '工作流脚本的第一条语句必须是 `export const meta = { name, description, ... }`',
-        '/workflow',
-      );
+      invalidInput('工作流脚本的第一条语句必须是 `export const meta = { name, description, ... }`', '/workflow');
     }
     const meta = parseExpressionAt(text, start[4].start, opts);
     if (meta.type !== 'ObjectExpression') invalidInput('meta 只能包含字面量字段', '/workflow');
@@ -541,9 +489,7 @@ function checkYaml(content: string, requireMap: boolean): boolean {
   }
 }
 
-export function validateWrenProjectFiles(
-  files: Record<string, string>,
-): { ok: true } | { ok: false; error: string } {
+export function validateWrenProjectFiles(files: Record<string, string>): { ok: true } | { ok: false; error: string } {
   const entries: Array<{ path: string; norm: string; content: string }> = [];
   const seen = new Map<string, string>();
   for (const [path, content] of Object.entries(files)) {
@@ -606,8 +552,7 @@ export function renderPlugin(p: {
   const MANIFEST = '.claude-plugin/plugin.json';
   const kept = p.files.filter(
     (f) =>
-      (p.allowHooks || (f.path !== 'hooks' && !f.path.startsWith('hooks/'))) &&
-      (p.allowMcp || f.path !== '.mcp.json'),
+      (p.allowHooks || (f.path !== 'hooks' && !f.path.startsWith('hooks/'))) && (p.allowMcp || f.path !== '.mcp.json'),
   );
   const mf = kept.find((f) => f.path === MANIFEST);
   const manifest = mf ? parseJsonObj(mf.content) : null;
@@ -622,14 +567,11 @@ export function renderPlugin(p: {
     manifest.name = p.runtimeName;
   }
   const files = kept.map((f) =>
-    f.path === MANIFEST && rewrite && manifest
-      ? { ...f, content: `${JSON.stringify(manifest, null, 2)}\n` }
-      : f,
+    f.path === MANIFEST && rewrite && manifest ? { ...f, content: `${JSON.stringify(manifest, null, 2)}\n` } : f,
   );
   const mcpNames = new Set<string>();
   if (p.allowMcp) {
-    if (manifest && isRecord(manifest.mcpServers))
-      for (const n of Object.keys(manifest.mcpServers)) mcpNames.add(n);
+    if (manifest && isRecord(manifest.mcpServers)) for (const n of Object.keys(manifest.mcpServers)) mcpNames.add(n);
     const mcp = files.find((f) => f.path === '.mcp.json')?.content;
     const obj = mcp !== undefined ? parseJsonObj(mcp) : null;
     const servers = obj ? (obj.mcpServers ?? obj) : null;

@@ -74,9 +74,7 @@ export async function startSessionCleanupChannel(opts: {
     const task = handle(parsed.data);
     inFlight.add(task);
     void task
-      .catch((err) =>
-        logger.warn({ err, requestId: parsed.data.requestId }, 'session cleanup request failed'),
-      )
+      .catch((err) => logger.warn({ err, requestId: parsed.data.requestId }, 'session cleanup request failed'))
       .finally(() => inFlight.delete(task));
   };
 
@@ -86,9 +84,7 @@ export async function startSessionCleanupChannel(opts: {
       return;
     }
     if (!closed)
-      void sub
-        .subscribe(reqCh, listener)
-        .catch((err) => logger.warn({ err }, 'session cleanup resubscribe failed'));
+      void sub.subscribe(reqCh, listener).catch((err) => logger.warn({ err }, 'session cleanup resubscribe failed'));
   };
   try {
     await sub.subscribe(reqCh, listener);
@@ -111,10 +107,7 @@ export async function startSessionCleanupChannel(opts: {
             .catch(() => undefined)
             .then(() => Promise.allSettled([...inFlight])),
           new Promise<never>((_, rej) => {
-            timer = setTimeout(
-              () => rej(new Error(`session cleanup drain exceeded ${timeoutMs}ms`)),
-              timeoutMs,
-            );
+            timer = setTimeout(() => rej(new Error(`session cleanup drain exceeded ${timeoutMs}ms`)), timeoutMs);
             timer.unref();
           }),
         ]);

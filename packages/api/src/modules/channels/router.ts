@@ -66,8 +66,7 @@ const auditFull = (c: Ctx, action: string, ev: AuditEv) => {
 };
 const auditMem = (c: Ctx, act: string, target: string, subId: string, input: unknown) =>
   auditFull(c, `channel.member.${act}`, { target, subjectBusinessId: subId, input });
-const reqManage = async (c: Ctx, id: string) =>
-  okOrFail(await ch.getChannelManageAccess(c.db, sub(c), id), BIND_FORB);
+const reqManage = async (c: Ctx, id: string) => okOrFail(await ch.getChannelManageAccess(c.db, sub(c), id), BIND_FORB);
 
 async function cancelChRun(c: Ctx, channelId: string, r: repo.channels.ControlRun, notify = false) {
   if (!S.isActiveRunStatus(r.status)) return false;
@@ -88,13 +87,7 @@ async function cancelChRun(c: Ctx, channelId: string, r: repo.channels.ControlRu
   return res !== null;
 }
 type StrictStop = [string, string, Record<string, unknown>, string];
-async function stopRuns(
-  c: Ctx,
-  id: string,
-  runs: repo.channels.ControlRun[],
-  why: string,
-  st?: StrictStop,
-) {
+async function stopRuns(c: Ctx, id: string, runs: repo.channels.ControlRun[], why: string, st?: StrictStop) {
   let cancelled = 0;
   const failedRunIds: string[] = [];
   for (const r of runs) {
@@ -105,8 +98,7 @@ async function stopRuns(
       failedRunIds.push(r.id);
     }
   }
-  if (failedRunIds.length)
-    c.log.warn({ channelId: id, failedRunIds }, `channel ${why} left runs uncancelled`);
+  if (failedRunIds.length) c.log.warn({ channelId: id, failedRunIds }, `channel ${why} left runs uncancelled`);
   if (!st) return cancelled;
   const [action, target, base, errMsg] = st;
   const errF = failedRunIds.length > 0;
@@ -129,11 +121,8 @@ async function decideApr(c: Ctx, p: { id: string; approvalId: string }, dec: 'ap
   const [fb, nf] = [`当前频道角色无权${verb}该请求`, '审批请求不存在或不属于该频道'];
   const { approval: a } = okOrFail(raw, fb, nf, cf);
   const { id: approvalId, runId, serverId, toolName } = a;
-  const warn = (err: unknown) =>
-    c.log.warn({ err, approvalId }, `${dec} notification mark-read failed`);
-  await repo.notifications
-    .markBySource(c.db, 'approval', `channel-approval:${approvalId}`)
-    .catch(warn);
+  const warn = (err: unknown) => c.log.warn({ err, approvalId }, `${dec} notification mark-read failed`);
+  await repo.notifications.markBySource(c.db, 'approval', `channel-approval:${approvalId}`).catch(warn);
   await auditRun(c, isApp ? 'approved' : 'denied', runId, { approvalId, serverId, toolName });
   return toApr(a);
 }
@@ -162,9 +151,7 @@ async function postChMsg(
 export const channelsRouter = os.router({
   list: os.list.handler(async ({ input: { query: q }, context: c }) => {
     const raw = await ch.listChannels(c.db, sub(c), { ...cursorOption(q.cursor), limit: q.limit });
-    const page = mapPage(raw, (r) =>
-      isoDates(r, { lastMessage: r.lastMessage && isoDates(r.lastMessage) }),
-    );
+    const page = mapPage(raw, (r) => isoDates(r, { lastMessage: r.lastMessage && isoDates(r.lastMessage) }));
     await Promise.all(page.items.map((x) => auditChRead(c, x)));
     return page;
   }),
@@ -190,8 +177,7 @@ export const channelsRouter = os.router({
   }),
   addMember: os.addMember.handler(async ({ input: i, context: c }) => {
     const raw = await ch.addMember(c.db, sub(c), i.params.id, i.body);
-    if (raw.kind === 'forbidden' && raw.reason === 'account_disabled')
-      fail('CONFLICT', '账户已停用');
+    if (raw.kind === 'forbidden' && raw.reason === 'account_disabled') fail('CONFLICT', '账户已停用');
     const nf = { account: C.ACCOUNT_NOT_FOUND_MESSAGE };
     const { member: m } = okOrFail(raw, own('授予'), nf, '该账户已是频道成员');
     await auditMem(c, 'added', i.params.id, m.businessId, { role: i.body.role });
@@ -258,9 +244,7 @@ export const channelsRouter = os.router({
     const inputs = b.attachments ?? [];
     const atts = await C.writeChannelAttachments({ root, channelId, messageId, inputs });
     const discard = () =>
-      atts.length
-        ? discardAtts(c, channelId, messageId, 'channel attachment cleanup failed')
-        : Promise.resolve();
+      atts.length ? discardAtts(c, channelId, messageId, 'channel attachment cleanup failed') : Promise.resolve();
     const cidOpt = b.clientMessageId !== undefined ? { clientMessageId: b.clientMessageId } : {};
     const mOpt = { ...(mentions.length && { mentions }), ...(mentionAll && { mentionAll }) };
     const payload = {
@@ -271,11 +255,7 @@ export const channelsRouter = os.router({
       ...(atts.length && { attachments: atts }),
     };
     const tooMany = `一次最多唤醒 ${S.CHANNEL_MAX_WAKE_AGENTS} 个智能体`;
-    const msgs: [string, string, string] = [
-      VIEWER_POST,
-      '只能 @ 已绑定且状态正常的智能体',
-      tooMany,
-    ];
+    const msgs: [string, string, string] = [VIEWER_POST, '只能 @ 已绑定且状态正常的智能体', tooMany];
     const { message, duplicate } = await postChMsg(c, channelId, payload, discard, msgs);
     const [attachmentCount, attachmentNames] = [atts.length, atts.map((a) => a.filename)];
     const input = { channelId, mentions, mentionAll, attachmentCount, attachmentNames };
@@ -320,11 +300,7 @@ export const channelsRouter = os.router({
   }),
   close: os.close.handler(async ({ input: { params: p }, context: c }) => {
     const raw = await ch.closeChannel(c.db, uid(c), p.id);
-    const { runs, archivedAt } = okOrFail(
-      raw,
-      '仅频道 owner 可以关闭频道',
-      E.CHANNEL_MEMBER_MISSING_MESSAGE,
-    );
+    const { runs, archivedAt } = okOrFail(raw, '仅频道 owner 可以关闭频道', E.CHANNEL_MEMBER_MISSING_MESSAGE);
     const st: StrictStop = ['channel.closed', p.id, {}, '频道已关闭，但部分运行未能停止，请重试'];
     await stopRuns(c, p.id, runs, 'close', st);
     return { id: p.id, archivedAt: archivedAt.toISOString() };
@@ -364,8 +340,7 @@ export const channelsRouter = os.router({
   handoff: os.handoff.handler(async ({ input: i, context: c }) => {
     const [userId, channelId, b] = [uid(c), i.params.id, i.body];
     const detail = await ch.getChannelDetail(c.db, { businessId: userId }, channelId);
-    const role =
-      'kind' in detail ? undefined : detail.members.find((m) => m.businessId === userId)?.role;
+    const role = 'kind' in detail ? undefined : detail.members.find((m) => m.businessId === userId)?.role;
     if ('kind' in detail || !role) fail('NOT_FOUND', E.CHANNEL_NOT_FOUND_MESSAGE);
     if (role === 'viewer') fail('FORBIDDEN', VIEWER_HO);
     if (detail.channel.archivedAt !== null) fail('CONFLICT', '频道已关闭，不能发起交接');
@@ -379,8 +354,7 @@ export const channelsRouter = os.router({
     if (!src) fail('NOT_FOUND', SRC_RUN_MISS);
     const sRun = src.run;
     if (sRun.channelId !== null) {
-      if (!(await ch.getChannelRunForMember(c.db, userId, sRun.channelId, sRun.id)))
-        fail('NOT_FOUND', SRC_RUN_MISS);
+      if (!(await ch.getChannelRunForMember(c.db, userId, sRun.channelId, sRun.id))) fail('NOT_FOUND', SRC_RUN_MISS);
     } else await loadReadableConversation(c, sRun.conversationId);
     if (S.isActiveRunStatus(sRun.status)) fail('CONFLICT', '运行结束后才能交接');
     if (sRun.agentId === target.id) fail('INVALID_INPUT', '不能交接给来源智能体自身');
@@ -397,15 +371,13 @@ export const channelsRouter = os.router({
     const picked = outputs.items.filter((f) => {
       const lim = S.ATTACHMENT_LIMITS;
       const mime = f.size && count < lim.count ? S.attachmentMimeForFilename(f.path) : null;
-      if (!mime || f.size > S.attachmentByteLimit(mime) || bytes + f.size > lim.totalBytes)
-        return false;
+      if (!mime || f.size > S.attachmentByteLimit(mime) || bytes + f.size > lim.totalBytes) return false;
       bytes += f.size;
       count += 1;
       return true;
     });
     const [messageId, root] = [newId('channelMessage'), c.config.WORKSPACES_DIR];
-    const discard = () =>
-      discardAtts(c, channelId, messageId, 'channel handoff attachment cleanup failed');
+    const discard = () => discardAtts(c, channelId, messageId, 'channel handoff attachment cleanup failed');
     const written: S.MessageAttachment[] = [];
     try {
       for (const f of picked) {
@@ -419,11 +391,9 @@ export const channelsRouter = os.router({
           if (att) written.push(att);
         } catch (err) {
           const ok =
-            E.isAppError(err) &&
-            (err.code === 'INVALID_INPUT' || (stage === 'read' && err.code === 'NOT_FOUND'));
+            E.isAppError(err) && (err.code === 'INVALID_INPUT' || (stage === 'read' && err.code === 'NOT_FOUND'));
           if (!ok) throw err;
-          const why =
-            stage === 'read' ? 'handoff output skipped' : 'handoff output attachment skipped';
+          const why = stage === 'read' ? 'handoff output skipped' : 'handoff output attachment skipped';
           c.log.warn({ err, path: f.path }, why);
         }
       }
@@ -432,9 +402,7 @@ export const channelsRouter = os.router({
       throw err;
     }
     const lastAsst = [...src.steps].reverse().find((s) => s.kind === 'assistant')?.text;
-    const refs = outputs.items.length
-      ? outputs.items.map((f) => `- ${f.path}`).join('\n')
-      : '（本次运行没有成果文件）';
+    const refs = outputs.items.length ? outputs.items.map((f) => `- ${f.path}`).join('\n') : '（本次运行没有成果文件）';
     const note = b.note ? `\n\n备注：\n${b.note}` : '';
     const body = clip(
       `【运行交接】来自智能体「${srcAg.name}」的运行 ${sRun.id}。\n\n原任务：\n${clip(firstUser, 500) || '（无记录）'}\n\n最近回复：\n${clip(lastAsst ?? '', 2000) || '（无记录）'}\n\n成果引用：\n${refs}${note}\n\n请「${target.name}」基于以上上下文继续推进。`,

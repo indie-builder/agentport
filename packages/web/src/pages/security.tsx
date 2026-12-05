@@ -208,12 +208,7 @@ function PoliciesSection({
         footer={(p) =>
           canManage ? (
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <Button
-                variant="destructive"
-                size="sm"
-                disabled={toggling}
-                onClick={() => setDeleting(p)}
-              >
+              <Button variant="destructive" size="sm" disabled={toggling} onClick={() => setDeleting(p)}>
                 删除
               </Button>
               <div className="flex items-center gap-2">
@@ -253,11 +248,7 @@ function PoliciesSection({
             ? [
                 {
                   title: '描述',
-                  content: (
-                    <p className="text-sm leading-6 text-fg [overflow-wrap:anywhere]">
-                      {p.description}
-                    </p>
-                  ),
+                  content: <p className="text-sm leading-6 text-fg [overflow-wrap:anywhere]">{p.description}</p>,
                 },
               ]
             : []),
@@ -276,10 +267,7 @@ function PoliciesSection({
             name: m?.name ?? '',
             description: m?.description ?? '',
             direction: m?.direction ?? 'inbound',
-            action:
-              m?.direction === 'outbound' && m.action === 'require_approval'
-                ? 'block'
-                : (m?.action ?? 'block'),
+            action: m?.direction === 'outbound' && m.action === 'require_approval' ? 'block' : (m?.action ?? 'block'),
             matchType: m?.matchType ?? 'keyword',
             pattern: m?.pattern ?? '',
             caseSensitive: m?.caseSensitive ?? false,
@@ -321,9 +309,7 @@ function PoliciesSection({
 }
 
 function EventsSection({ ctx }: { ctx: SecCtx }) {
-  const q = Q.useSecurityEvents(
-    defined({ action: ctx.s.eventAction, sourceKind: ctx.s.eventSource }),
-  );
+  const q = Q.useSecurityEvents(defined({ action: ctx.s.eventAction, sourceKind: ctx.s.eventSource }));
   const rows = q.data?.pages.flatMap((p) => p.items) ?? [];
   const insp = useLive(rows);
   return (
@@ -342,14 +328,7 @@ function EventsSection({ ctx }: { ctx: SecCtx }) {
         ]}
         cols={[
           ['createdAt', '时间', (e) => rel(e.createdAt), '112', 'L', 'createdAt'],
-          [
-            'policy',
-            '策略',
-            (e) => pol(e.policyName, e.policyVersion),
-            '140/1.2',
-            '',
-            'policyName',
-          ],
+          ['policy', '策略', (e) => pol(e.policyName, e.policyVersion), '140/1.2', '', 'policyName'],
           ['action', '动作', (e) => bdg(ACT[e.action]), '92'],
           ['source', '来源', (e) => SRC[e.sourceKind], '96'],
           ['snippet', '摘要', (e) => txt(e.snippet), '160/1.5'],
@@ -426,8 +405,7 @@ export function SecurityPage() {
   const canManage = can(me.data, 'security.manage');
   const tab = s.tab ?? 'policies';
   const [creating, setCreating] = useState(false);
-  const go = (p: Partial<SecSearch>) =>
-    void nav({ to: '/security', search: { ...s, ...p }, replace: true });
+  const go = (p: Partial<SecSearch>) => void nav({ to: '/security', search: { ...s, ...p }, replace: true });
   const ctx: SecCtx = { s, go, backTo: `${loc.pathname}${loc.searchStr}` };
 
   return (

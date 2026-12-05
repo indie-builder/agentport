@@ -22,14 +22,7 @@ import { Dialog } from './ui/dialog.js';
 import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from './ui/field.js';
 import { Input } from './ui/input.js';
 import { defined } from './ui/part-class.js';
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from './ui/select.js';
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from './ui/select.js';
 import { Switch } from './ui/switch.js';
 import { Textarea } from './ui/textarea.js';
 
@@ -50,10 +43,7 @@ export type FormDialogProps<TValues extends FieldValues, TOutput extends FieldVa
   cancelLabel?: string | undefined;
   submitDisabled?: boolean | undefined;
   pending?: boolean | undefined;
-  children: (
-    form: UseFormReturn<TValues, unknown, TOutput>,
-    state: { pending: boolean; dirty: boolean },
-  ) => ReactNode;
+  children: (form: UseFormReturn<TValues, unknown, TOutput>, state: { pending: boolean; dirty: boolean }) => ReactNode;
 };
 
 export function FormDialog<TValues extends FieldValues, TOutput extends FieldValues = TValues>(
@@ -70,9 +60,7 @@ export function FormDialog<TValues extends FieldValues, TOutput extends FieldVal
   const guard = useDraftGuard(dirty, pending, dialog.close);
   const finalFocus =
     p.finalFocus ??
-    (p.triggerRef
-      ? () => (p.triggerRef?.current?.isConnected ? p.triggerRef.current : null)
-      : undefined);
+    (p.triggerRef ? () => (p.triggerRef?.current?.isConnected ? p.triggerRef.current : null) : undefined);
 
   const submit = form.handleSubmit(
     async (values) => {
@@ -97,12 +85,7 @@ export function FormDialog<TValues extends FieldValues, TOutput extends FieldVal
       <Button type="button" variant="ghost" disabled={pending} onClick={guard.close}>
         {p.cancelLabel ?? '取消'}
       </Button>
-      <Button
-        type="submit"
-        form={formId}
-        disabled={pending || Boolean(p.submitDisabled)}
-        aria-busy={pending}
-      >
+      <Button type="submit" form={formId} disabled={pending || Boolean(p.submitDisabled)} aria-busy={pending}>
         {pending ? (p.pendingLabel ?? '保存中…') : (p.submitLabel ?? '保存')}
       </Button>
     </div>
@@ -141,20 +124,12 @@ export function FormDialog<TValues extends FieldValues, TOutput extends FieldVal
           </form>
         </DialogShell>
       </Dialog>
-      <DraftGuardDialogs
-        guard={guard}
-        draft={p.draft ?? '未保存的内容将会丢失。'}
-        pending={pending}
-      />
+      <DraftGuardDialogs guard={guard} draft={p.draft ?? '未保存的内容将会丢失。'} pending={pending} />
     </>
   );
 }
 
-type BaseFieldProps<
-  T extends FieldValues,
-  N extends FieldPath<T>,
-  TOutput extends FieldValues = T,
-> = {
+type BaseFieldProps<T extends FieldValues, N extends FieldPath<T>, TOutput extends FieldValues = T> = {
   control: Control<T, unknown, TOutput>;
   name: N;
   label: string;
@@ -164,11 +139,7 @@ type BaseFieldProps<
   className?: string | undefined;
 };
 
-export function FormField<
-  T extends FieldValues,
-  N extends FieldPath<T>,
-  TOutput extends FieldValues = T,
->(
+export function FormField<T extends FieldValues, N extends FieldPath<T>, TOutput extends FieldValues = T>(
   p: BaseFieldProps<T, N, TOutput> & {
     placeholder?: string | undefined;
     type?: ComponentProps<typeof Input>['type'];
@@ -189,8 +160,7 @@ export function FormField<
         const errId = `${id}-err`;
         const descId = `${id}-desc`;
         const describedBy =
-          [p.description ? descId : null, invalid ? errId : null].filter(Boolean).join(' ') ||
-          undefined;
+          [p.description ? descId : null, invalid ? errId : null].filter(Boolean).join(' ') || undefined;
         return (
           <Field data-invalid={invalid} data-disabled={p.disabled} className={p.className}>
             <FieldLabel htmlFor={id}>
@@ -219,11 +189,7 @@ export function FormField<
   );
 }
 
-export const TextareaField = <
-  T extends FieldValues,
-  N extends FieldPath<T>,
-  TOutput extends FieldValues = T,
->({
+export const TextareaField = <T extends FieldValues, N extends FieldPath<T>, TOutput extends FieldValues = T>({
   placeholder,
   rows = 3,
   mono,
@@ -249,11 +215,7 @@ export const TextareaField = <
   </FormField>
 );
 
-export const SelectField = <
-  T extends FieldValues,
-  N extends FieldPath<T>,
-  TOutput extends FieldValues = T,
->({
+export const SelectField = <T extends FieldValues, N extends FieldPath<T>, TOutput extends FieldValues = T>({
   placeholder,
   options,
   ...rest
@@ -271,12 +233,7 @@ export const SelectField = <
         items={[...options]}
         {...defined({ disabled: rest.disabled })}
       >
-        <SelectTrigger
-          id={id}
-          className="w-full"
-          aria-invalid={invalid}
-          aria-describedby={describedBy}
-        >
+        <SelectTrigger id={id} className="w-full" aria-invalid={invalid} aria-describedby={describedBy}>
           <SelectValue {...defined({ placeholder })} />
         </SelectTrigger>
         <SelectContent>
@@ -293,11 +250,9 @@ export const SelectField = <
   </FormField>
 );
 
-export function SwitchField<
-  T extends FieldValues,
-  N extends FieldPath<T>,
-  TOutput extends FieldValues = T,
->(p: Omit<BaseFieldProps<T, N, TOutput>, 'required'>) {
+export function SwitchField<T extends FieldValues, N extends FieldPath<T>, TOutput extends FieldValues = T>(
+  p: Omit<BaseFieldProps<T, N, TOutput>, 'required'>,
+) {
   const id = useId();
   return (
     <Controller

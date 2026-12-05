@@ -8,15 +8,8 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createDb } from '../packages/db/src/client.js';
-import {
-  type IsolatedRedis,
-  startRedisContainer,
-  stopRedisContainer,
-} from '../packages/worker/test/global-setup.js';
-import {
-  createIsolatedDatabase,
-  type IsolatedDatabase,
-} from '../packages/worker/test/isolated-db.js';
+import { type IsolatedRedis, startRedisContainer, stopRedisContainer } from '../packages/worker/test/global-setup.js';
+import { createIsolatedDatabase, type IsolatedDatabase } from '../packages/worker/test/isolated-db.js';
 import * as es from '../tests/support/execution-stack.js';
 import { loadTestEnv } from './test-env.js';
 
@@ -168,9 +161,7 @@ async function pollUntil<T>(
     }
     await Bun.sleep(100);
   }
-  throw new Error(
-    `等待超时（${timeoutMs}ms）：${label}${lastErr ? `；最后错误：${String(lastErr)}` : ''}`,
-  );
+  throw new Error(`等待超时（${timeoutMs}ms）：${label}${lastErr ? `；最后错误：${String(lastErr)}` : ''}`);
 }
 
 function captureOutput(child: ChildProcess) {
@@ -185,21 +176,12 @@ function captureOutput(child: ChildProcess) {
 }
 
 const childExit = (c: ChildProcess) =>
-  new Promise<void>((res) =>
-    c.exitCode !== null || c.signalCode !== null ? res() : void c.once('exit', () => res()),
-  );
+  new Promise<void>((res) => (c.exitCode !== null || c.signalCode !== null ? res() : void c.once('exit', () => res())));
 
-const waitReady = (
-  child: ChildProcess,
-  label: string,
-  ms: number,
-  tail: () => string,
-  check: () => Promise<boolean>,
-) =>
+const waitReady = (child: ChildProcess, label: string, ms: number, tail: () => string, check: () => Promise<boolean>) =>
   Promise.race([
     pollUntil(label, ms, async () => {
-      if (child.exitCode !== null)
-        throw new Error(`${label} 进程退出 (${child.exitCode})：\n${tail()}`);
+      if (child.exitCode !== null) throw new Error(`${label} 进程退出 (${child.exitCode})：\n${tail()}`);
       return check();
     }),
     childExit(child).then(() => {
@@ -210,9 +192,7 @@ const waitReady = (
 async function stopChild(c: ChildProcess | undefined, label: string, group = false) {
   if (c && c.exitCode === null && c.signalCode === null) {
     c.kill('SIGTERM');
-    if (
-      !(await Promise.race([childExit(c).then(() => true), Bun.sleep(20_000).then(() => false)]))
-    ) {
+    if (!(await Promise.race([childExit(c).then(() => true), Bun.sleep(20_000).then(() => false)]))) {
       console.error(`${label} 未在 20s 内退出，发送 SIGKILL`);
       c.kill('SIGKILL');
       await childExit(c);
@@ -250,9 +230,7 @@ const contentText = (c: unknown): string =>
     : Array.isArray(c)
       ? c
           .map((b) =>
-            asRec(b)?.type === 'text' && typeof asRec(b)?.text === 'string'
-              ? (asRec(b)?.text as string)
-              : '',
+            asRec(b)?.type === 'text' && typeof asRec(b)?.text === 'string' ? (asRec(b)?.text as string) : '',
           )
           .filter(Boolean)
           .join('\n')
@@ -276,8 +254,7 @@ function lastUserText(b: FakeBody | null): string {
     if (m.role !== 'user') continue;
     if (typeof m.content === 'string' && m.content) return m.content;
     const t = Array.isArray(m.content)
-      ? m.content.filter((x) => x?.type === 'text' && typeof x.text === 'string' && x.text).at(-1)
-          ?.text
+      ? m.content.filter((x) => x?.type === 'text' && typeof x.text === 'string' && x.text).at(-1)?.text
       : undefined;
     if (t) return t;
   }
@@ -311,9 +288,7 @@ function toolResultsOf(b: FakeBody | null) {
 
 function findUserPrompt(b: FakeBody | null, marker: string) {
   const msgs = msgsOf(b);
-  const idx = msgs.findLastIndex(
-    (m) => m.role === 'user' && contentText(m.content).includes(marker),
-  );
+  const idx = msgs.findLastIndex((m) => m.role === 'user' && contentText(m.content).includes(marker));
   return idx < 0 ? null : { prompt: contentText(msgs[idx]?.content), tail: msgs.slice(idx) };
 }
 
@@ -334,11 +309,8 @@ function nextDataDomainCall(b: FakeBody | null, conv: string): ToolCall | null {
     };
   const last = searches.at(-1);
   const found = (last ? (res.get(last.id) ?? '') : '').match(/mcp__[A-Za-z0-9_.-]+__run_sql/)?.[0];
-  const prevQ =
-    typeof asRec(last?.input)?.query === 'string' ? (asRec(last?.input)?.query as string) : '';
-  return found && prevQ !== `select:${found}`
-    ? { name: 'ToolSearch', input: { query: `select:${found}` } }
-    : null;
+  const prevQ = typeof asRec(last?.input)?.query === 'string' ? (asRec(last?.input)?.query as string) : '';
+  return found && prevQ !== `select:${found}` ? { name: 'ToolSearch', input: { query: `select:${found}` } } : null;
 }
 
 function nextApprovalCall(b: FakeBody | null): ToolCall | null {
@@ -350,8 +322,7 @@ function nextApprovalCall(b: FakeBody | null): ToolCall | null {
   if (uses.some((u) => u.name.endsWith('__approval-echo') && res.has(u.id))) return null;
   const loaded = toolsOf(b).find((t) => t.name?.endsWith('__approval-echo'));
   if (loaded?.name) return { name: loaded.name, input: {} };
-  return !uses.some((u) => u.name === 'ToolSearch') &&
-    toolsOf(b).some((t) => t.name === 'ToolSearch')
+  return !uses.some((u) => u.name === 'ToolSearch') && toolsOf(b).some((t) => t.name === 'ToolSearch')
     ? { name: 'ToolSearch', input: { query: `select:${toolName}` } }
     : null;
 }
@@ -367,10 +338,7 @@ function attachState(b: FakeBody | null) {
   return use ? { path, content: res.get(use.id) ?? '' } : { path };
 }
 
-function nextOutputWrite(
-  b: FakeBody | null,
-  fb: { text: string; content: string } | null,
-): ToolCall | null {
+function nextOutputWrite(b: FakeBody | null, fb: { text: string; content: string } | null): ToolCall | null {
   const hit = findUserPrompt(b, es.OUTPUT_WRITE_MARKER);
   if (!hit) return null;
   const uses = toolUsesOf(hit.tail);
@@ -414,8 +382,7 @@ async function startFakeAnthropic(port: number): Promise<FakeAnthropic> {
 
   const feedbackFor = (b: FakeBody | null, prompt: string) => {
     const t = prompt.trimStart();
-    if (!t.startsWith(es.FEEDBACK_BAD_MARKER) && !t.startsWith(es.FEEDBACK_GOOD_MARKER))
-      return null;
+    if (!t.startsWith(es.FEEDBACK_BAD_MARKER) && !t.startsWith(es.FEEDBACK_GOOD_MARKER)) return null;
     const hasAsst = msgsOf(b).some((m) => m.role === 'assistant');
     if (!hasAsst && !toolsOf(b).some((x) => x.name === 'Write')) return null;
     if (prompt.includes(es.FEEDBACK_GOOD_MARKER)) return fbFixed;
@@ -443,8 +410,7 @@ async function startFakeAnthropic(port: number): Promise<FakeAnthropic> {
         });
       }
       if (EXEC && pathname === '/__e2e_execution') {
-        const ok =
-          req.headers.authorization === `Bearer ${execToken}` && execContract !== undefined;
+        const ok = req.headers.authorization === `Bearer ${execToken}` && execContract !== undefined;
         return jsonRes(res, ok ? 200 : 403, ok ? execContract : null);
       }
       requests.push({ path: pathname, at: Date.now() });
@@ -480,23 +446,15 @@ async function startFakeAnthropic(port: number): Promise<FakeAnthropic> {
       const toolCall =
         (marked ? nextDataDomainCall(body, conv) : null) ??
         (conv.includes(APPROVAL_MARKER) ? nextApprovalCall(body) : null) ??
-        (att && att.content === undefined
-          ? { name: 'Read', input: { file_path: att.path } }
-          : null) ??
+        (att && att.content === undefined ? { name: 'Read', input: { file_path: att.path } } : null) ??
         nextOutputWrite(body, fb);
       const results = toolResultsOf(body);
-      const sqlDone = toolUsesOf(msgsOf(body)).some(
-        (u) => u.name.endsWith('__run_sql') && results.has(u.id),
-      );
+      const sqlDone = toolUsesOf(msgsOf(body)).some((u) => u.name.endsWith('__run_sql') && results.has(u.id));
       const missingTool = marked && !sqlDone && !toolCall && toolsOf(body).length > 0;
       const echo =
         slow || toolCall
           ? undefined
-          : [
-              ...`${contentText(body?.system)}\n${conv}`.matchAll(
-                /E2E-SYSTEM-ECHO:([A-Za-z0-9_-]+)/g,
-              ),
-            ].at(-1)?.[1];
+          : [...`${contentText(body?.system)}\n${conv}`.matchAll(/E2E-SYSTEM-ECHO:([A-Za-z0-9_-]+)/g)].at(-1)?.[1];
       const reply = fb
         ? fb.text
         : missingTool
@@ -600,8 +558,7 @@ function openEventStream(url: string, cookie: string, signal: AbortSignal) {
   const ready = Promise.withResolvers<void>();
   void (async () => {
     const r = await fetch(url, { headers: { cookie, accept: 'text/event-stream' }, signal });
-    if (!r.ok)
-      return ready.reject(new Error(`频道 SSE 建立失败：HTTP ${r.status} ${await r.text()}`));
+    if (!r.ok) return ready.reject(new Error(`频道 SSE 建立失败：HTTP ${r.status} ${await r.text()}`));
     ready.resolve();
     const reader = r.body?.getReader();
     if (!reader) return;
@@ -636,13 +593,7 @@ function openEventStream(url: string, cookie: string, signal: AbortSignal) {
   };
 }
 
-async function apiCall(
-  baseUrl: string,
-  method: string,
-  path: string,
-  cookie?: string,
-  body?: unknown,
-) {
+async function apiCall(baseUrl: string, method: string, path: string, cookie?: string, body?: unknown) {
   const r = await fetch(`${baseUrl}${path}`, {
     method,
     headers: {
@@ -700,11 +651,7 @@ async function startWrenRuntime(python: string): Promise<string> {
 function runBrowserE2e(env: Record<string, string>): Promise<number> {
   execAbort.signal.throwIfAborted();
   return new Promise((res, rej) => {
-    const cfg = EXEC
-      ? 'e2e.execution.config.ts'
-      : SUITE
-        ? 'e2e.config.ts'
-        : 'e2e.channels.config.ts';
+    const cfg = EXEC ? 'e2e.execution.config.ts' : SUITE ? 'e2e.config.ts' : 'e2e.channels.config.ts';
     const child = spawn(
       'node',
       [
@@ -759,15 +706,12 @@ async function cleanupExecImages() {
   if (resFile && existsSync(resFile)) {
     for (const line of (await readFile(resFile, 'utf8')).split('\n').filter(Boolean)) {
       const r = es.parseRuntimeResource(JSON.parse(line));
-      if (r.imageTag !== es.runtimeBuildTag(IMAGE, r.versionId))
-        fail(`拒绝清理非本轮 tag：${r.imageTag}`);
+      if (r.imageTag !== es.runtimeBuildTag(IMAGE, r.versionId)) fail(`拒绝清理非本轮 tag：${r.imageTag}`);
       execTags.add(r.imageTag);
     }
   }
   if (client) {
-    const vers = await client.unsafe<
-      { id: string; environment_id: string; image_tag: string | null }[]
-    >(
+    const vers = await client.unsafe<{ id: string; environment_id: string; image_tag: string | null }[]>(
       'select v.id, v.environment_id, v.image_tag from runtime_environment_versions v join runtime_environments e on e.id = v.environment_id where e.is_default = false',
     );
     for (const v of vers) {
@@ -783,13 +727,9 @@ async function cleanupExecImages() {
       if (ins.code === 0) {
         const rmRes = await run('docker', ['image', 'rm', tag]);
         if (rmRes.code !== 0) fail(`删除 ${tag} 失败：${rmRes.stderr}`);
-      } else if (!/No such image|No such object/i.test(ins.stderr))
-        fail(`检查 ${tag} 失败：${ins.stderr}`);
+      } else if (!/No such image|No such object/i.test(ins.stderr)) fail(`检查 ${tag} 失败：${ins.stderr}`);
       const absent = await run('docker', ['image', 'inspect', tag]);
-      assert(
-        absent.code !== 0 && /No such image|No such object/i.test(absent.stderr),
-        `精确 tag 已不存在：${tag}`,
-      );
+      assert(absent.code !== 0 && /No such image|No such object/i.test(absent.stderr), `精确 tag 已不存在：${tag}`);
     } catch (e) {
       errors.push(e);
     }
@@ -833,17 +773,14 @@ async function cleanup() {
     await db?.close().catch(() => undefined);
     await stopRedisContainer(redis).catch(() => undefined);
   }
-  if (runRoot && !keep && !imgErr)
-    await rm(runRoot, { recursive: true, force: true }).catch(() => undefined);
+  if (runRoot && !keep && !imgErr) await rm(runRoot, { recursive: true, force: true }).catch(() => undefined);
   else if (runRoot) console.error(`保留临时目录：${runRoot}`);
   if (EXEC) await rm(execOutDir, { recursive: true, force: true });
   if (imgErr) throw imgErr;
 }
 
 const sum = (v: unknown, max = 160) => {
-  const s = (typeof v === 'string' ? v : (JSON.stringify(v) ?? String(v)))
-    .replaceAll(/\s+/g, ' ')
-    .trim();
+  const s = (typeof v === 'string' ? v : (JSON.stringify(v) ?? String(v))).replaceAll(/\s+/g, ' ').trim();
   return s.length > max ? `${s.slice(0, max)}…` : s;
 };
 const redact = (t: string) =>
@@ -857,9 +794,7 @@ async function printFailureDiagnostics() {
   if (db) console.log(`临时库：${db.name}`);
   if (redis) console.log(`临时 Redis 容器：${redis.name}`);
   if (fake) {
-    console.log(
-      `\n[假模型请求] /v1/messages ${fake.messageRequests.length} 条，全部 ${fake.requests.length} 条`,
-    );
+    console.log(`\n[假模型请求] /v1/messages ${fake.messageRequests.length} 条，全部 ${fake.requests.length} 条`);
     for (const r of fake.messageRequests.slice(-50)) {
       console.log(
         `  ${new Date(r.at).toISOString()} ${r.path} prompt=${JSON.stringify(sum(r.prompt))} reply=${JSON.stringify(sum(r.reply))}`,
@@ -872,14 +807,8 @@ async function printFailureDiagnostics() {
         'agent_runs',
         'select id, status, trigger, conversation_id, agent_id, channel_id, error from agent_runs order by created_at asc',
       ],
-      [
-        'channel_messages',
-        'select seq, kind, run_id, body from channel_messages order by seq asc limit 50',
-      ],
-      [
-        'messages',
-        'select conversation_id, role, run_id, content from messages order by created_at asc limit 50',
-      ],
+      ['channel_messages', 'select seq, kind, run_id, body from channel_messages order by seq asc limit 50'],
+      ['messages', 'select conversation_id, role, run_id, content from messages order by created_at asc limit 50'],
     ] as const) {
       try {
         const rows = await client.unsafe<Rec[]>(q);
@@ -890,9 +819,7 @@ async function printFailureDiagnostics() {
       }
     }
   }
-  console.log(
-    `\n--- api 日志（尾部）---\n${redact(apiTail())}\n--- worker 日志（尾部）---\n${redact(workerTail())}`,
-  );
+  console.log(`\n--- api 日志（尾部）---\n${redact(apiTail())}\n--- worker 日志（尾部）---\n${redact(workerTail())}`);
   if (wrenUrl) console.log(`--- wren 日志（尾部）---\n${redact(wrenTail())}`);
   console.log('========== 诊断结束 ==========');
 }
@@ -935,29 +862,14 @@ async function runAssertFlow(baseUrl: string, workspacesDir: string) {
   const bindRes = await apiCall(baseUrl, 'POST', `/api/channels/${channel.id}/agents`, cookie, {
     agentId: agent.id,
   });
-  assert(
-    bindRes.status === 201 && (bindRes.json as { status: string }).status === 'active',
-    '绑定智能体 active',
-  );
+  assert(bindRes.status === 201 && (bindRes.json as { status: string }).status === 'active', '绑定智能体 active');
 
   logStep('建立频道 SSE，并等 Redis 订阅真正就绪');
   sseAbort = new AbortController();
-  const stream = openEventStream(
-    `${baseUrl}/api/channels/${channel.id}/events?after=0`,
-    cookie,
-    sseAbort.signal,
-  );
+  const stream = openEventStream(`${baseUrl}/api/channels/${channel.id}/events?after=0`, cookie, sseAbort.signal);
   await stream.ready;
   await pollUntil(`频道 ${channel.id} Redis 订阅`, 20_000, async () => {
-    const r = await run('docker', [
-      'exec',
-      rd.name,
-      'redis-cli',
-      '-n',
-      redisDbOf(rd.url),
-      'client',
-      'list',
-    ]);
+    const r = await run('docker', ['exec', rd.name, 'redis-cli', '-n', redisDbOf(rd.url), 'client', 'list']);
     return r.code === 0 && r.stdout.includes(`name=channel-events:${channel.id}`);
   });
 
@@ -979,10 +891,7 @@ async function runAssertFlow(baseUrl: string, workspacesDir: string) {
     );
     const agentEv = await stream.waitFor(
       `${label} message.created`,
-      (e) =>
-        e.type === 'message.created' &&
-        e.message?.kind === 'agent' &&
-        e.message?.runId === started.runId,
+      (e) => e.type === 'message.created' && e.message?.kind === 'agent' && e.message?.runId === started.runId,
     );
     assert(agentEv.message?.body === reply.reply, `SSE agent 消息正文一致`);
     const fin = await stream.waitFor(
@@ -1003,31 +912,18 @@ async function runAssertFlow(baseUrl: string, workspacesDir: string) {
     [t1.runId],
   );
   assert(Boolean(sb1?.sandbox_id), `记录 sandbox_id：${sb1?.sandbox_id}`);
-  const mounts = await run('docker', [
-    'inspect',
-    '--format',
-    '{{json .Mounts}}',
-    sb1?.sandbox_id ?? '',
-  ]);
+  const mounts = await run('docker', ['inspect', '--format', '{{json .Mounts}}', sb1?.sandbox_id ?? '']);
   assert(mounts.code === 0, 'docker inspect 读取挂载');
   const memMount = (JSON.parse(mounts.stdout) as { Destination: string; RW: boolean }[]).find(
     (m) => m.Destination === '/mnt/agent-memory',
   );
   assert(memMount !== undefined && memMount.RW === false, '/mnt/agent-memory 只读');
   const claudeMd = await readFile(
-    join(
-      workspacesDir,
-      agent.slug,
-      'session-sandboxes',
-      sb1?.conversation_id ?? '',
-      'workspace',
-      'CLAUDE.md',
-    ),
+    join(workspacesDir, agent.slug, 'session-sandboxes', sb1?.conversation_id ?? '', 'workspace', 'CLAUDE.md'),
     'utf8',
   );
   assert(
-    claudeMd.includes('该目录本轮只读') &&
-      !claudeMd.includes('主会话可用 `Read`、`Write`、`Edit` 访问'),
+    claudeMd.includes('该目录本轮只读') && !claudeMd.includes('主会话可用 `Read`、`Write`、`Edit` 访问'),
     'CLAUDE.md 只读文案正确',
   );
 
@@ -1070,22 +966,14 @@ async function runAssertFlow(baseUrl: string, workspacesDir: string) {
     'select id from conversations where channel_id = $1 and agent_id = $2',
     [channel.id, agent.id],
   );
-  assert(
-    convs.length === 1 && convs[0]?.id === r1.conversation_id,
-    'conversations 只有一条 lane 且一致',
-  );
+  assert(convs.length === 1 && convs[0]?.id === r1.conversation_id, 'conversations 只有一条 lane 且一致');
   const bindRow = await pg.unsafe<{ conversation_id: string | null }[]>(
     'select conversation_id from channel_agent_bindings where channel_id = $1 and agent_id = $2',
     [channel.id, agent.id],
   );
   assert(bindRow[0]?.conversation_id === r1.conversation_id, '绑定指向同一 lane');
 
-  const hist = await apiCall(
-    baseUrl,
-    'GET',
-    `/api/channels/${channel.id}/messages?limit=100`,
-    cookie,
-  );
+  const hist = await apiCall(baseUrl, 'GET', `/api/channels/${channel.id}/messages?limit=100`, cookie);
   assert(hist.status === 200, '读取频道时间线返回 200');
   const aMsgs = (
     hist.json as {
@@ -1109,9 +997,7 @@ async function runAssertFlow(baseUrl: string, workspacesDir: string) {
       aMsgs.every((m) => m.sourceMessageId !== null),
     '频道时间线 agent 回复完整正确',
   );
-  const mainReqs = fakeModel.messageRequests.filter((r) =>
-    [body1, body2].includes(chCurBody(r.prompt)),
-  );
+  const mainReqs = fakeModel.messageRequests.filter((r) => [body1, body2].includes(chCurBody(r.prompt)));
   assert(
     mainReqs.length === 2 &&
       chCurBody(mainReqs[0]?.prompt ?? '') === body1 &&
@@ -1176,9 +1062,7 @@ async function main() {
       const tagged = await run('docker', ['tag', imageId, IMAGE]);
       if (tagged.code !== 0) fail(tagged.stderr);
       execTags.add(IMAGE);
-      execTags.add(
-        `${IMAGE.slice(0, IMAGE.lastIndexOf(':'))}:runtime-base-${imageId.slice(7, 19)}`,
-      );
+      execTags.add(`${IMAGE.slice(0, IMAGE.lastIndexOf(':'))}:runtime-base-${imageId.slice(7, 19)}`);
     }
   }
 
@@ -1201,9 +1085,7 @@ async function main() {
   const knowledgeDir = join(runRoot, 'knowledge');
   await mkdir(workspacesDir, { recursive: true });
   await mkdir(knowledgeDir, { recursive: true });
-  const wrenPy = EXEC
-    ? (process.env.E2E_WREN_RUNTIME_PYTHON ?? process.env.WREN_RUNTIME_TEST_PYTHON)
-    : undefined;
+  const wrenPy = EXEC ? (process.env.E2E_WREN_RUNTIME_PYTHON ?? process.env.WREN_RUNTIME_TEST_PYTHON) : undefined;
   if (wrenPy) wrenUrl = await startWrenRuntime(wrenPy);
 
   if (MODE !== 'assert') {
@@ -1416,9 +1298,7 @@ try {
   }
 }
 if (mainError !== undefined) {
-  console.error(
-    `\n端到端验证失败：${mainError instanceof Error ? mainError.stack : String(mainError)}`,
-  );
+  console.error(`\n端到端验证失败：${mainError instanceof Error ? mainError.stack : String(mainError)}`);
   process.exitCode = 1;
 }
 if (execSignalCode !== undefined) process.exitCode = execSignalCode;

@@ -135,9 +135,7 @@ function CaseDialog(p: {
           expectation: v.expectation,
           judgeMode: v.judgeMode,
           ...(raw.expectedTools === init.expectedTools ? {} : { expectedTools: v.expectedTools }),
-          ...(raw.forbiddenTools === init.forbiddenTools
-            ? {}
-            : { forbiddenTools: v.forbiddenTools }),
+          ...(raw.forbiddenTools === init.forbiddenTools ? {} : { forbiddenTools: v.forbiddenTools }),
         };
         if (p.testCase) await update.mutateAsync({ id: p.testCase.id, input: body });
         else await create.mutateAsync({ agentId: p.agentId ?? '', ...body });
@@ -166,13 +164,7 @@ function CaseDialog(p: {
               placeholder="发送给专家的完整输入"
               disabled={pending}
             />
-            <SelectField
-              control={c}
-              name="judgeMode"
-              label="判分方式"
-              options={JUDGES}
-              disabled={pending}
-            />
+            <SelectField control={c} name="judgeMode" label="判分方式" options={JUDGES} disabled={pending} />
             <TextareaField
               control={c}
               name="expectation"
@@ -237,9 +229,7 @@ function SampleRunsDialog(p: {
         finalFocus={p.finalFocus}
       >
         {candidates.isPending && <LoadingState rows={3} />}
-        {candidates.isError && (
-          <ErrorState error={candidates.error} onRetry={() => void candidates.refetch()} />
-        )}
+        {candidates.isError && <ErrorState error={candidates.error} onRetry={() => void candidates.refetch()} />}
         {candidates.isSuccess && !visible.length && (
           <EmptyState
             variant="idle"
@@ -251,22 +241,13 @@ function SampleRunsDialog(p: {
         {visible.length > 0 && (
           <ul>
             {visible.map((c) => (
-              <li
-                key={c.runId}
-                className="flex items-start gap-3 border-b px-2.5 py-3 last:border-b-0"
-              >
+              <li key={c.runId} className="flex items-start gap-3 border-b px-2.5 py-3 last:border-b-0">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
-                    <span className="text-sm font-medium text-fg [overflow-wrap:anywhere]">
-                      {c.title}
-                    </span>
-                    <span className="text-xs text-muted-foreground">
-                      {formatDateTime(c.endedAt)}
-                    </span>
+                    <span className="text-sm font-medium text-fg [overflow-wrap:anywhere]">{c.title}</span>
+                    <span className="text-xs text-muted-foreground">{formatDateTime(c.endedAt)}</span>
                   </div>
-                  <p className="mt-1 truncate text-sm text-muted-foreground">
-                    {c.prompt.split('\n')[0]}
-                  </p>
+                  <p className="mt-1 truncate text-sm text-muted-foreground">{c.prompt.split('\n')[0]}</p>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                   <Button
@@ -311,8 +292,7 @@ export function EvalPage() {
   const missingAgent = agents.isSuccess && Boolean(agentId) && !selectedAgent;
   const baseId = search.base ?? null;
   const headId = search.head ?? null;
-  const activeTab: EvalTab =
-    search.tab ?? (baseId && headId && baseId !== headId ? 'compare' : 'runs');
+  const activeTab: EvalTab = search.tab ?? (baseId && headId && baseId !== headId ? 'compare' : 'runs');
   const [optimisticTab, commitTab] = useOptimisticValue(activeTab);
 
   const setSearch = (patch: EvalSearchPatch, replace = false) => {
@@ -350,8 +330,7 @@ export function EvalPage() {
   const [deleting, setDeleting] = useState<EvalCase | null>(null);
   const createBtnRef = useRef<HTMLButtonElement>(null);
   const triggerRef = useRef<HTMLElement | null>(null);
-  const finalFocus = () =>
-    triggerRef.current?.isConnected ? triggerRef.current : createBtnRef.current;
+  const finalFocus = () => (triggerRef.current?.isConnected ? triggerRef.current : createBtnRef.current);
 
   const runningRun = effectiveAgentId ? runItems.find((r) => r.status === 'running') : undefined;
   const terminalRuns = runItems.filter((r) => r.status !== 'running');
@@ -365,16 +344,11 @@ export function EvalPage() {
         [missingAgent, '所选专家不存在，请清除筛选或重新选择'],
         [!effectiveAgentId, '先创建一个专家'],
         [
-          target === 'published' &&
-            agentDetail.data !== undefined &&
-            agentDetail.data.publishedVersion == null,
+          target === 'published' && agentDetail.data !== undefined && agentDetail.data.publishedVersion == null,
           '该专家尚未发布，请先发布或选择当前草稿',
         ],
         [effectiveAgentId !== null && access.isPending, '正在检查评估权限，稍后再试'],
-        [
-          effectiveAgentId !== null && access.isError && access.data === undefined,
-          '评估权限加载失败，请重试',
-        ],
+        [effectiveAgentId !== null && access.isError && access.data === undefined, '评估权限加载失败，请重试'],
         [!canExecuteEval, '当前账户没有执行该专家评估的权限'],
         [cases.isPending, '用例加载中，稍后再试'],
         [cases.isError && !cases.isFetchNextPageError, '用例加载失败，请重试'],
@@ -396,8 +370,7 @@ export function EvalPage() {
 
   const importJson = async (file: File) => {
     if (!effectiveAgentId || !selectedAgent) return;
-    if (file.size > 1_048_576)
-      return toastError(new Error('评估用例文件不能超过 1 MiB，请拆分后重试。'));
+    if (file.size > 1_048_576) return toastError(new Error('评估用例文件不能超过 1 MiB，请拆分后重试。'));
     let raw: unknown;
     try {
       raw = JSON.parse(await file.text());
@@ -409,9 +382,7 @@ export function EvalPage() {
       const first = parsed.error.issues[0];
       const at = first?.path.join('.');
       return toastError(
-        new Error(
-          `文件格式不符合评估用例数据集${at ? `（${at}）` : ''}：${first?.message ?? '校验失败'}`,
-        ),
+        new Error(`文件格式不符合评估用例数据集${at ? `（${at}）` : ''}：${first?.message ?? '校验失败'}`),
       );
     }
     try {
@@ -419,9 +390,7 @@ export function EvalPage() {
         agentId: effectiveAgentId,
         dataset: parsed.data,
       });
-      toastSuccess(
-        `已向「${selectedAgent.name}」导入 ${res.imported} 条用例，跳过 ${res.skipped} 条`,
-      );
+      toastSuccess(`已向「${selectedAgent.name}」导入 ${res.imported} 条用例，跳过 ${res.skipped} 条`);
       for (const w of res.warnings) toast.info(w);
     } catch (err) {
       toastError(err);
@@ -492,9 +461,7 @@ export function EvalPage() {
           actions={
             <>
               {runningRun && (
-                <span className="text-xs text-muted-foreground">
-                  当前用例可能继续执行；停止后不再开始后续用例。
-                </span>
+                <span className="text-xs text-muted-foreground">当前用例可能继续执行；停止后不再开始后续用例。</span>
               )}
               {runningRun && canExecuteEval && (
                 <Button
@@ -503,10 +470,7 @@ export function EvalPage() {
                   aria-busy={cancel.isPending}
                   onClick={() =>
                     cancel.mutate(runningRun.id, {
-                      onSuccess: () =>
-                        toastSuccess(
-                          '已处理停止请求；运行已结束时保持原状态，当前用例可能仍在执行。',
-                        ),
+                      onSuccess: () => toastSuccess('已处理停止请求；运行已结束时保持原状态，当前用例可能仍在执行。'),
                       onError: toastError,
                     })
                   }
@@ -583,9 +547,7 @@ export function EvalPage() {
         {access.isError && (
           <ErrorState
             error={access.error}
-            title={
-              access.data === undefined ? '评估权限没有加载出来' : '权限刷新失败，保留上次结果'
-            }
+            title={access.data === undefined ? '评估权限没有加载出来' : '权限刷新失败，保留上次结果'}
             onRetry={() => void access.refetch()}
           />
         )}
@@ -599,9 +561,7 @@ export function EvalPage() {
             scale="section"
             title="所选专家不存在"
             description="链接中的专家可能已被删除，请清除筛选或重新选择专家。"
-            activeFilters={[
-              { key: 'agent', label: '专家', value: agentId, onRemove: () => setAgentId('') },
-            ]}
+            activeFilters={[{ key: 'agent', label: '专家', value: agentId, onRemove: () => setAgentId('') }]}
             action={
               <Button variant="outline" size="sm" onClick={() => setAgentId('')}>
                 清除专家筛选
@@ -642,15 +602,9 @@ export function EvalPage() {
       </PageBody>
 
       {creatingAgentId && (
-        <CaseDialog
-          agentId={creatingAgentId}
-          finalFocus={finalFocus}
-          onClose={() => setCreatingAgentId(null)}
-        />
+        <CaseDialog agentId={creatingAgentId} finalFocus={finalFocus} onClose={() => setCreatingAgentId(null)} />
       )}
-      {editing && (
-        <CaseDialog testCase={editing} finalFocus={finalFocus} onClose={() => setEditing(null)} />
-      )}
+      {editing && <CaseDialog testCase={editing} finalFocus={finalFocus} onClose={() => setEditing(null)} />}
       {samplingAgentId && (
         <SampleRunsDialog
           agentId={samplingAgentId}

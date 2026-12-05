@@ -9,11 +9,7 @@ export async function collectPersonalOutputs(
   context: RequestContext,
   options: { q: string | undefined; limit: number },
 ): Promise<PersonalOutputList> {
-  const conversations = await repo.chat.listOwnConversationsWithAgent(
-    context.db,
-    requireUser(context).businessId,
-    50,
-  );
+  const conversations = await repo.chat.listOwnConversationsWithAgent(context.db, requireUser(context).businessId, 50);
   const pages = await Promise.all(
     conversations.map(async (conversation) => ({
       conversation,
@@ -48,9 +44,7 @@ export async function collectPersonalOutputs(
       ? a.createdAt < b.createdAt
         ? 1
         : -1
-      : `${a.conversationId}:${a.runId}:${a.path}`.localeCompare(
-          `${b.conversationId}:${b.runId}:${b.path}`,
-        ),
+      : `${a.conversationId}:${a.runId}:${a.path}`.localeCompare(`${b.conversationId}:${b.runId}:${b.path}`),
   );
   return {
     items: items.slice(0, options.limit),

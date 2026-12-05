@@ -20,10 +20,8 @@ async function loadConv(c: Ctx, id: string, p: PermissionId, m = CONVERSATION_MI
   await authorizeObject(c, p, res, m, 'conversation');
   return conv;
 }
-export const loadReadableConversation = (c: Ctx, id: string) =>
-  loadConv(c, id, 'conversations.read');
-export const loadWritableConversation = (c: Ctx, id: string) =>
-  loadConv(c, id, 'conversations.update');
+export const loadReadableConversation = (c: Ctx, id: string) => loadConv(c, id, 'conversations.read');
+export const loadWritableConversation = (c: Ctx, id: string) => loadConv(c, id, 'conversations.update');
 export const loadOpenuiConversation = (c: Ctx, id: string, p: PermissionId) =>
   loadConv(c, id, p, NOT_FOUND_MESSAGES.conversation);
 
@@ -31,9 +29,7 @@ export function outputSelectionProblem(err: unknown): { code: ErrorCode; message
   if (!isAppError(err)) return null;
   if (err.code === 'NOT_FOUND')
     return { code: 'INVALID_INPUT', message: '所选成果不存在或不属于该会话；请刷新成果列表后重试' };
-  return err.code === 'INVALID_INPUT'
-    ? { code: 'INVALID_INPUT', message: OUTPUT_PATH_INVALID_MESSAGE }
-    : null;
+  return err.code === 'INVALID_INPUT' ? { code: 'INVALID_INPUT', message: OUTPUT_PATH_INVALID_MESSAGE } : null;
 }
 type ConvRef = { id: string; agentId: string };
 type OutQ = { limit: number; cursor?: string | undefined; runId?: string | undefined };

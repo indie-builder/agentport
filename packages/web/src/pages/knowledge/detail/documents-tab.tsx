@@ -38,16 +38,8 @@ import { type EmptyFilterChip, ErrorState, LoadingState } from '../../../compone
 import { StatusBadge } from '../../../components/status-badge.js';
 import { Button } from '../../../components/ui/button.js';
 import { Checkbox } from '../../../components/ui/checkbox.js';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-} from '../../../components/ui/dropdown-menu.js';
-import {
-  createFileInputController,
-  FileInput,
-  relativePath,
-} from '../../../components/ui/file-input.js';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu.js';
+import { createFileInputController, FileInput, relativePath } from '../../../components/ui/file-input.js';
 import { TableCell, TableRow } from '../../../components/ui/table.js';
 import { downloadBlob, readFileBase64 } from '../../../lib/browser-files.js';
 import { useFormBlocker } from '../../../lib/form.js';
@@ -186,19 +178,14 @@ export function DocumentsTab({
   const [leaveCancelled, setLeaveCancelled] = useState(false);
   const uploadBlocker = useFormBlocker(false, uploading !== null);
   useEffect(() => {
-    if (!uploading && uploadBlocker.status === 'blocked' && !leaveCancelled)
-      uploadBlocker.proceed();
+    if (!uploading && uploadBlocker.status === 'blocked' && !leaveCancelled) uploadBlocker.proceed();
   }, [uploading, uploadBlocker, leaveCancelled]);
 
   const cand = known ?? selectedDoc.data;
   const viewingDoc = documentId && cand?.baseId === baseId ? cand : null;
-  const viewerDocs =
-    viewingDoc && !docItems.some((d) => d.id === viewingDoc.id)
-      ? [...docItems, viewingDoc]
-      : docItems;
+  const viewerDocs = viewingDoc && !docItems.some((d) => d.id === viewingDoc.id) ? [...docItems, viewingDoc] : docItems;
   const targetFolderId = !folderId || folderId === 'null' ? null : folderId;
-  const filtersActive =
-    settledQuery !== '' || status !== 'all' || tag !== 'all' || folderId !== undefined;
+  const filtersActive = settledQuery !== '' || status !== 'all' || tag !== 'all' || folderId !== undefined;
   const clearFilters = () => {
     lastSynced.current = '';
     setQueryDraft('');
@@ -259,9 +246,7 @@ export function DocumentsTab({
     activeFilters.push({
       key: 'folder',
       label: '文件夹',
-      value:
-        folderRows.find((o) => o.id === folderId)?.label ??
-        (folderId === 'null' ? '未分类' : folderId),
+      value: folderRows.find((o) => o.id === folderId)?.label ?? (folderId === 'null' ? '未分类' : folderId),
       onRemove: () => onFolderChange(undefined),
     });
   if (status !== 'all')
@@ -278,8 +263,7 @@ export function DocumentsTab({
       value: tag,
       onRemove: () => onSearchChange({ tag: undefined }, true),
     });
-  if (settledQuery)
-    activeFilters.push({ key: 'q', label: '关键词', value: settledQuery, onRemove: clearQuery });
+  if (settledQuery) activeFilters.push({ key: 'q', label: '关键词', value: settledQuery, onRemove: clearQuery });
   const closeModal = () => setModal(null);
 
   return (
@@ -325,9 +309,7 @@ export function DocumentsTab({
             <FilterSelect
               label="按排序展示文档"
               value={sort ?? 'created'}
-              onValueChange={(n) =>
-                onSearchChange({ sort: n === 'updated' || n === 'title' ? n : undefined }, true)
-              }
+              onValueChange={(n) => onSearchChange({ sort: n === 'updated' || n === 'title' ? n : undefined }, true)}
               options={[
                 { value: 'updated', label: '最近更新' },
                 { value: 'created', label: '最近创建' },
@@ -353,10 +335,7 @@ export function DocumentsTab({
                   : `共 ${docItems.length} 个文档`}
             </span>
           </div>
-          <div
-            ref={searchBoxRef}
-            className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2"
-          >
+          <div ref={searchBoxRef} className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
             <SearchInput
               label="搜索文档"
               placeholder="搜索文档…"
@@ -396,11 +375,7 @@ export function DocumentsTab({
                     />
                   </DropdownMenuContent>
                 </DropdownMenu>
-                <Button
-                  disabled={uploading !== null}
-                  aria-busy={uploading !== null}
-                  onClick={() => uploadCtrl.open()}
-                >
+                <Button disabled={uploading !== null} aria-busy={uploading !== null} onClick={() => uploadCtrl.open()}>
                   <Upload data-icon="inline-start" aria-hidden="true" />
                   {uploading ? `上传中 ${uploading.done}/${uploading.total}` : '上传文件'}
                 </Button>
@@ -546,13 +521,7 @@ export function DocumentsTab({
                 ? [
                     {
                       key: 'sel',
-                      label: (
-                        <Checkbox
-                          checked={sel.all}
-                          onCheckedChange={sel.setAll}
-                          aria-label="选择全部文档"
-                        />
-                      ),
+                      label: <Checkbox checked={sel.all} onCheckedChange={sel.setAll} aria-label="选择全部文档" />,
                       className: 'w-10',
                     },
                   ]
@@ -566,10 +535,7 @@ export function DocumentsTab({
             {docItems.map((doc) => {
               const hasMenu =
                 caps.content ||
-                (caps.execute &&
-                  !doc.disabledReason &&
-                  doc.status !== 'disabled' &&
-                  doc.currentVersionId !== null) ||
+                (caps.execute && !doc.disabledReason && doc.status !== 'disabled' && doc.currentVersionId !== null) ||
                 (doc.status === 'failed' && !doc.currentVersionId);
               return (
                 <TableRow key={doc.id} data-selected={sel.ids.has(doc.id) || undefined}>
@@ -600,14 +566,9 @@ export function DocumentsTab({
                     )}
                   </TableCell>
                   <TableCell>
-                    <StatusBadge tone={documentStatusTone[doc.status]}>
-                      {documentStatusLabel[doc.status]}
-                    </StatusBadge>
+                    <StatusBadge tone={documentStatusTone[doc.status]}>{documentStatusLabel[doc.status]}</StatusBadge>
                   </TableCell>
-                  <TableCell
-                    className="text-xs text-muted-foreground"
-                    title={formatDateTime(doc.updatedAt)}
-                  >
+                  <TableCell className="text-xs text-muted-foreground" title={formatDateTime(doc.updatedAt)}>
                     {formatRelative(doc.updatedAt)}
                   </TableCell>
                   <TableCell>
@@ -635,12 +596,7 @@ export function DocumentsTab({
             })}
           </SimpleTable>
         </QueryView>
-        <CursorListFooter
-          query={documents}
-          label="文档"
-          errorTitle="更多文档没有加载出来"
-          className="justify-start"
-        />
+        <CursorListFooter query={documents} label="文档" errorTitle="更多文档没有加载出来" className="justify-start" />
 
         {(modal?.kind === 'reprocess' || modal?.kind === 'delete') && (
           <ConfirmDialog
@@ -666,12 +622,7 @@ export function DocumentsTab({
           />
         )}
         {modal?.kind === 'edit' && (
-          <DocumentDialog
-            baseId={baseId}
-            document={modal.doc}
-            folders={folders.data ?? []}
-            onClose={closeModal}
-          />
+          <DocumentDialog baseId={baseId} document={modal.doc} folders={folders.data ?? []} onClose={closeModal} />
         )}
         {documentId && selectedDoc.isPending && !viewingDoc && <LoadingState rows={2} />}
         {documentId && selectedDoc.isError && (

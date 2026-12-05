@@ -77,11 +77,7 @@ async function publishWithIndex(d: M.KnowledgeDeps, page: WikiPageRow, versionId
       .select()
       .from(D)
       .where(
-        and(
-          eq(D.baseId, page.baseId),
-          eq(D.contentKind, 'wiki'),
-          sql`${D.metadata} ->> 'wikiPageId' = ${page.id}`,
-        ),
+        and(eq(D.baseId, page.baseId), eq(D.contentKind, 'wiki'), sql`${D.metadata} ->> 'wikiPageId' = ${page.id}`),
       )
       .limit(1);
     const metadata = {
@@ -91,9 +87,7 @@ async function publishWithIndex(d: M.KnowledgeDeps, page: WikiPageRow, versionId
       originalFilename: filename,
     };
     let doc: Awaited<ReturnType<typeof K.createDocument>>;
-    if (existing)
-      doc =
-        (await K.updateDocument(tx, existing.id, { title: updated.title, metadata })) ?? existing;
+    if (existing) doc = (await K.updateDocument(tx, existing.id, { title: updated.title, metadata })) ?? existing;
     else {
       await repo.governance.assertKnowledgeDocumentQuota(tx, page.baseId);
       doc = await K.createDocument(tx, {
@@ -137,10 +131,7 @@ async function publishWithIndex(d: M.KnowledgeDeps, page: WikiPageRow, versionId
 export const baseWikiHandlers = {
   wikiPages: M.os.bases.wikiPages.handler(async ({ input, context }) => {
     await M.authBase(context, input.params.id);
-    return M.pageOf(
-      await K.listWikiPages(context.db, input.params.id, pageOptions(input.query)),
-      M.withDates,
-    );
+    return M.pageOf(await K.listWikiPages(context.db, input.params.id, pageOptions(input.query)), M.withDates);
   }),
   createWikiPage: M.os.bases.createWikiPage.handler(async ({ input, context }) => {
     const base = await M.authBase(context, input.params.id, 'knowledge.content.manage');
@@ -176,9 +167,7 @@ export const baseWikiHandlers = {
 export const wikiHandlers = {
   get: M.os.wiki.get.handler(async ({ input, context }) => {
     const page = await M.authWiki(context, input.params.pageId);
-    const versions = requireCursorPage(
-      await K.listWikiVersions(context.db, page.id, pageOptions(input.query)),
-    );
+    const versions = requireCursorPage(await K.listWikiVersions(context.db, page.id, pageOptions(input.query)));
     return {
       ...M.withDates(page),
       versions: versions.items.map(M.withCreated),
@@ -234,10 +223,7 @@ export const wikiHandlers = {
   }),
   versions: M.os.wiki.versions.handler(async ({ input, context }) => {
     const page = await M.authWiki(context, input.params.pageId);
-    return M.pageOf(
-      await K.listWikiVersions(context.db, page.id, pageOptions(input.query)),
-      M.withCreated,
-    );
+    return M.pageOf(await K.listWikiVersions(context.db, page.id, pageOptions(input.query)), M.withCreated);
   }),
   links: M.os.wiki.links.handler(async ({ input, context }) => {
     const page = await M.authWiki(context, input.params.pageId);
@@ -260,12 +246,7 @@ export const wikiHandlers = {
   }),
   diff: M.os.wiki.diff.handler(async ({ input, context }) => {
     const page = await M.authWiki(context, input.params.pageId);
-    const diff = await K.getWikiVersionDiff(
-      context.db,
-      page.id,
-      input.query.fromVersionId,
-      input.query.toVersionId,
-    );
+    const diff = await K.getWikiVersionDiff(context.db, page.id, input.query.fromVersionId, input.query.toVersionId);
     if (!diff) throw new AppError('NOT_FOUND', VERSION_NOT_IN_PAGE);
     return diff;
   }),

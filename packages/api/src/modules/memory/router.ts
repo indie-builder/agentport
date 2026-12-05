@@ -18,8 +18,7 @@ const IDX = S.INDEX_FILE_NAME;
 const [L_NEAR, B_NEAR, UNACC_MS] = [Math.ceil(S.AGENT_MEMORY_MAX_LINES * 0.9), 22 * 1024, 60_000];
 const uid = (c: Ctx) => requireUser(c).businessId;
 const utf8 = (s: string | null) => (s === null ? 0 : Buffer.byteLength(s, 'utf8'));
-const named = (ns: string[]) =>
-  ns.length > 3 ? `${ns.slice(0, 3).join('、')} 等 ${ns.length} 个` : ns.join('、');
+const named = (ns: string[]) => (ns.length > 3 ? `${ns.slice(0, 3).join('、')} 等 ${ns.length} 个` : ns.join('、'));
 const reqSlug = async (db: Db, id: string) => (await ag.findAgentSlug(db, id)) ?? notFound('agent');
 type PgQ = { limit: number; cursor?: string | undefined };
 const pg = (q: PgQ) => ({ limit: q.limit, ...cursorOption(q.cursor) });
@@ -70,8 +69,7 @@ function buildHealth(pol: Pol, idx: IdxSt, tp: TpSt, pc: number, unacc: number):
   if (!pol.enabled) return [mk('policy_disabled', 'ok', '专家记忆已停用', offMsg)];
   const out: H[] = [];
   const add = (c: H['code'], l: H['level'], t: string, d: string) => out.push(mk(c, l, t, d));
-  if (!idx.present)
-    add('index_missing', 'warn', '缺少记忆索引', '还没有 MEMORY.md，主题不会随运行自动加载。');
+  if (!idx.present) add('index_missing', 'warn', '缺少记忆索引', '还没有 MEMORY.md，主题不会随运行自动加载。');
   const cap = (v: number, n: number, m: number, k: 'lines' | 'bytes', lb: string, u: string) => {
     if (v < n) return null;
     const full = v >= m;
@@ -84,16 +82,14 @@ function buildHealth(pol: Pol, idx: IdxSt, tp: TpSt, pc: number, unacc: number):
   const bh = cap(idx.bytes, B_NEAR, S.AGENT_MEMORY_MAX_BYTES, 'bytes', '大小', '字节');
   const sh = lh && bh ? (bh.level === 'danger' && lh.level !== 'danger' ? bh : lh) : (lh ?? bh);
   if (sh) out.push(sh);
-  if (tp.unlinked.length)
-    add('topics_unlinked', 'danger', '主题没有进入索引', `索引未链接：${named(tp.unlinked)}`);
+  if (tp.unlinked.length) add('topics_unlinked', 'danger', '主题没有进入索引', `索引未链接：${named(tp.unlinked)}`);
   if (tp.stale.length) {
     const sMsg = `超过 ${S.MEMORY_TOPIC_STALE_DAYS} 天未更新：${named(tp.stale)}`;
     add('topics_stale', 'warn', '主题长期未更新', sMsg);
   }
   const td = `现有 ${tp.count} 个主题，上限 ${pol.topicLimit} 个。`;
   if (tp.count > pol.topicLimit) add('topics_over_limit', 'danger', '主题数量超过上限', td);
-  else if (tp.count >= Math.ceil(pol.topicLimit * 0.9))
-    add('topics_over_limit', 'warn', '主题数量接近上限', td);
+  else if (tp.count >= Math.ceil(pol.topicLimit * 0.9)) add('topics_over_limit', 'warn', '主题数量接近上限', td);
   const pm = S.PERSONAL_MEMORY_MAX_CHARS;
   if (pc >= Math.ceil(pm * 0.9)) {
     const pMsg = `当前用户个人记忆 ${pc} 个字符，上限 ${pm} 个字符。`;
@@ -103,9 +99,7 @@ function buildHealth(pol: Pol, idx: IdxSt, tp: TpSt, pc: number, unacc: number):
     const uMsg = `有 ${unacc} 个记忆文件的更新时间晚于最近一次平台写入，可能由模型直接写入。`;
     add('unaccounted_changes', 'warn', '存在未记账的记忆改动', uMsg);
   }
-  return out.length
-    ? out
-    : [mk('healthy', 'ok', '记忆状态正常', '索引、主题、规则与账本都没有需要处理的问题。')];
+  return out.length ? out : [mk('healthy', 'ok', '记忆状态正常', '索引、主题、规则与账本都没有需要处理的问题。')];
 }
 
 export const memoryRouter = os.router({
@@ -138,20 +132,13 @@ export const memoryRouter = os.router({
     const lines = ic === null ? 0 : S.countMemoryLines(ic);
     const { AGENT_MEMORY_MAX_LINES: maxLines, AGENT_MEMORY_MAX_BYTES: maxBytes } = S;
     const index = { present: ic !== null, lines, bytes: utf8(ic), maxLines, maxBytes };
-    const unlinked =
-      ic === null
-        ? []
-        : st.topics.filter((t) => !S.memoryIndexLinksFile(ic, t.name)).map((t) => t.name);
-    const stale = st.topics
-      .filter((t) => t.updatedAt !== null && Date.parse(t.updatedAt) < staleAt)
-      .map((t) => t.name);
+    const unlinked = ic === null ? [] : st.topics.filter((t) => !S.memoryIndexLinksFile(ic, t.name)).map((t) => t.name);
+    const stale = st.topics.filter((t) => t.updatedAt !== null && Date.parse(t.updatedAt) < staleAt).map((t) => t.name);
     const tBytes = st.topics.reduce((s, t) => s + t.size, 0);
     const topics = { count: st.topics.length, bytes: tBytes, unlinked, stale };
     const isUnacc = (f: S.MemoryFile) => {
       const at = accAt.get(f.name)?.getTime();
-      return (
-        at === undefined || (f.updatedAt === null ? 0 : Date.parse(f.updatedAt)) - at > UNACC_MS
-      );
+      return at === undefined || (f.updatedAt === null ? 0 : Date.parse(f.updatedAt)) - at > UNACC_MS;
     };
     const names = st.files.filter(isUnacc).map((f) => f.name);
     const sum = (txt: string | null) => {
@@ -176,11 +163,7 @@ export const memoryRouter = os.router({
   }),
   agentMemoryAssembly: os.agentMemoryAssembly.handler(async ({ input: i, context: c }) => {
     const { policy: pol, topics, ic, pc, rules } = await loadState(c, i.params.id);
-    const pSkip = !pol.injectPersonalMemory
-      ? '策略未注入个人记忆'
-      : !pc
-        ? '当前用户还没有个人记忆'
-        : null;
+    const pSkip = !pol.injectPersonalMemory ? '策略未注入个人记忆' : !pc ? '当前用户还没有个人记忆' : null;
     const iSkip = !pol.enabled ? '专家记忆已停用' : ic === null ? '还没有 MEMORY.md 索引' : null;
     const rSkip = pol.injectRules ? null : '该专家运行时不渲染项目规则';
     const tSkip = !pol.enabled ? '专家记忆已停用' : null;
@@ -200,9 +183,7 @@ export const memoryRouter = os.router({
       const o = { lines: S.countMemoryLines(r.content), globs: r.globs };
       return mkB(['rule', r.slug, `${rDir}/${r.slug}.md`, utf8(r.content), rSkip], o);
     });
-    const tBlks = topics.map((t) =>
-      mkB(['topic', t.name, `${dir}/${t.name}`, t.size, tSkip], { active: 'on-demand' }),
-    );
+    const tBlks = topics.map((t) => mkB(['topic', t.name, `${dir}/${t.name}`, t.size, tSkip], { active: 'on-demand' }));
     const pBlk = mkB(['personal', pFn, `${S.USER_CONTAINER_DIR}/${pFn}`, pc, pSkip]);
     const iBlk = mkB(['index', IDX, `${dir}/${IDX}`, utf8(ic), iSkip], { lines: icL });
     const blocks: B[] = [pBlk, iBlk, ...rBlks, ...tBlks];
@@ -247,8 +228,7 @@ export const memoryRouter = os.router({
       const perm = t.data.kind === 'agent_memory' ? 'agents.memory.write' : 'agents.rules.write';
       await authz(c, t.data.agentId, perm);
     }
-    const rev =
-      (await writeMemoryTarget(c, ch, t.data)) ?? fail('CONFLICT', S.MEMORY_ROLLBACK_STALE_MESSAGE);
+    const rev = (await writeMemoryTarget(c, ch, t.data)) ?? fail('CONFLICT', S.MEMORY_ROLLBACK_STALE_MESSAGE);
     return mem.toMemoryChange(rev);
   }),
 });

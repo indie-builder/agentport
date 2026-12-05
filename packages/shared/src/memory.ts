@@ -8,10 +8,7 @@ export const MEMORY_REVIEW_REJECTED_MESSAGE = '该审核已被拒绝，不能采
 export const MEMORY_VERSION_NOT_FOUND_MESSAGE = '记忆版本不存在，可能已被清理';
 export const PERSONAL_MEMORY_STALE_MESSAGE = '个人记忆已被其他编辑更新，请刷新后重试';
 export const MEMORY_ROLLBACK_STALE_MESSAGE = '目标内容已变化，无法回滚';
-export const memoryFileNameSchema = s.regex(
-  memoryFileNamePattern,
-  MEMORY_FILE_NAME_INVALID_MESSAGE,
-);
+export const memoryFileNameSchema = s.regex(memoryFileNamePattern, MEMORY_FILE_NAME_INVALID_MESSAGE);
 export const AGENT_MEMORY_MAX_LINES = 200;
 export const AGENT_MEMORY_MAX_BYTES = 25 * 1024;
 export const MEMORY_FILE_MAX_BYTES = 200_000;
@@ -23,12 +20,11 @@ export const PERSONAL_MEMORY_FILENAME = 'CLAUDE.md';
 export const INDEX_FILE_NAME = 'MEMORY.md';
 
 export const memoryPolicySchema = TS(
-  'enabled:b1,injectPersonalMemory:b1,injectRules:b1,writeMode:e=native_auto:native_auto|proposal_only,topicLimit:id:3..48=20',
+  'enabled:b1,writeMode:e=native_auto:native_auto|proposal_only,injectPersonalMemory:b1,injectRules:b1,topicLimit:id:3..48=20',
 );
 export type MemoryPolicy = Inf<typeof memoryPolicySchema>;
 export const DEFAULT_MEMORY_POLICY: MemoryPolicy = memoryPolicySchema.parse({});
-export const memoryWritable = (p: MemoryPolicy): boolean =>
-  p.enabled && p.writeMode === 'native_auto';
+export const memoryWritable = (p: MemoryPolicy): boolean => p.enabled && p.writeMode === 'native_auto';
 export const resolveMemoryPolicy = (value: unknown): MemoryPolicy => {
   const parsed = memoryPolicySchema.safeParse(value ?? {});
   return parsed.success ? parsed.data : { ...DEFAULT_MEMORY_POLICY };
@@ -53,9 +49,7 @@ export const createMemoryReviewInputSchema = TS('modelAgentId:ne,instruction:d:4
 export type CreateMemoryReviewInput = Inf<typeof createMemoryReviewInputSchema>;
 const evidenceKindSchema = E('user_fact,confirmed_decision,assistant_suggestion');
 export type MemoryReviewEvidenceKind = Inf<typeof evidenceKindSchema>;
-const evidenceSchema = TS(
-  'messageId:ne,quote:ne,kind:e:user_fact|confirmed_decision|assistant_suggestion',
-);
+const evidenceSchema = TS('messageId:ne,quote:ne,kind:e:user_fact|confirmed_decision|assistant_suggestion');
 export type MemoryReviewEvidence = Inf<typeof evidenceSchema>;
 export const memoryReviewProposalSchema = TS('summary:ne,proposedContent:sn', {
   evidence: arr(evidenceSchema),
@@ -72,11 +66,7 @@ export function memoryIndexContentAfter(
   content: string | null,
   indexContent: string | null,
 ): string | null {
-  if (
-    content === null ||
-    name === INDEX_FILE_NAME ||
-    memoryIndexLinksFile(indexContent ?? '', name)
-  )
+  if (content === null || name === INDEX_FILE_NAME || memoryIndexLinksFile(indexContent ?? '', name))
     return indexContent;
   const idx = indexContent ?? '';
   return `${idx}${idx === '' || idx.endsWith('\n') ? '' : '\n'}- [${name}](${name})\n`;
@@ -93,11 +83,7 @@ export function memoryReviewAfter(
     index:
       target.kind === 'agent_memory' && target.name !== INDEX_FILE_NAME
         ? {
-            content: memoryIndexContentAfter(
-              target.name,
-              proposedContent,
-              before.index?.content ?? null,
-            ),
+            content: memoryIndexContentAfter(target.name, proposedContent, before.index?.content ?? null),
           }
         : before.index,
   };
@@ -121,8 +107,7 @@ export const countMemoryLines = (c: string): number =>
   c === '' ? 0 : (c.endsWith('\n') ? c.slice(0, -1) : c).split('\n').length;
 export function validateMemoryContent(name: string, content: string): string | null {
   const bytes = utf8Bytes(content);
-  if (bytes > MEMORY_FILE_MAX_BYTES)
-    return `记忆文件不能超过 ${MEMORY_FILE_MAX_BYTES} 字节（UTF-8）`;
+  if (bytes > MEMORY_FILE_MAX_BYTES) return `记忆文件不能超过 ${MEMORY_FILE_MAX_BYTES} 字节（UTF-8）`;
   if (name !== INDEX_FILE_NAME) return null;
   if (bytes > AGENT_MEMORY_MAX_BYTES)
     return `MEMORY.md 不能超过 ${AGENT_MEMORY_MAX_BYTES} 字节（UTF-8）；请把详细内容移到主题文件`;
@@ -149,14 +134,11 @@ export const personalMemorySchema = T('content,revision:ni,updatedAt:sn');
 export type PersonalMemory = Inf<typeof personalMemorySchema>;
 export const writePersonalMemoryInputSchema = TS('content,expectedRevision:ni');
 export type WritePersonalMemoryInput = Inf<typeof writePersonalMemoryInputSchema>;
-export const memoryChangeSchema = T(
-  'id,createdAt,sourceReviewRunId:sn,reversesChangeId:sn,state:l:applied',
-  {
-    target: memoryReviewTargetSchema,
-    before: memoryContentSnapshotSchema,
-    after: memoryContentSnapshotSchema,
-  },
-);
+export const memoryChangeSchema = T('id,createdAt,sourceReviewRunId:sn,reversesChangeId:sn,state:l:applied', {
+  target: memoryReviewTargetSchema,
+  before: memoryContentSnapshotSchema,
+  after: memoryContentSnapshotSchema,
+});
 export type MemoryChange = Inf<typeof memoryChangeSchema>;
 
 const memoryHealthSchema = TS('code,title,detail,level:e:ok|warn|danger');

@@ -21,14 +21,7 @@ function stale(m: string): never {
 }
 
 const toVer = (
-  {
-    blobSha256: _b,
-    markdownSha256: _m,
-    pageMap: _p,
-    images: _i,
-    embeddingProfileId: _e,
-    ...r
-  }: M.VersionRow,
+  { blobSha256: _b, markdownSha256: _m, pageMap: _p, images: _i, embeddingProfileId: _e, ...r }: M.VersionRow,
   curId: string | null,
 ) => M.withCreated({ ...r, isCurrent: r.id === curId });
 
@@ -83,11 +76,7 @@ async function editDocChunks(
 ) {
   if (doc.contentKind !== 'document') conf('FAQ/Wiki 内部索引不能直接编辑分块，请使用各自入口');
   if (opts.chunkVerId !== undefined) {
-    if (
-      !doc.currentVersionId ||
-      opts.chunkVerId !== doc.currentVersionId ||
-      expectedVersionId !== doc.currentVersionId
-    )
+    if (!doc.currentVersionId || opts.chunkVerId !== doc.currentVersionId || expectedVersionId !== doc.currentVersionId)
       stale('只能修改当前版本的分块，请刷新后重试');
   } else {
     if (!doc.currentVersionId) conf('文档还没有可用版本');
@@ -101,10 +90,7 @@ async function editDocChunks(
   const dir = C.knowledgeVersionDir(d.config.KNOWLEDGE_DIR, doc.id, versionId);
   try {
     await mkdir(dir, { recursive: true });
-    await Bun.write(
-      C.knowledgeVersionMarkdownPath(d.config.KNOWLEDGE_DIR, doc.id, versionId),
-      markdown,
-    );
+    await Bun.write(C.knowledgeVersionMarkdownPath(d.config.KNOWLEDGE_DIR, doc.id, versionId), markdown);
     await M.copyVersionImages(
       C.knowledgeVersionImagesDir(d.config.KNOWLEDGE_DIR, doc.id, baseVer.id),
       C.knowledgeVersionImagesDir(d.config.KNOWLEDGE_DIR, doc.id, versionId),
@@ -116,15 +102,7 @@ async function editDocChunks(
   }
   let res: Awaited<ReturnType<typeof K.editDocumentChunks>>;
   try {
-    const {
-      id: _i,
-      documentId: _d,
-      version: _v,
-      origin: _o,
-      parentVersionId: _p,
-      createdAt: _c,
-      ...v
-    } = baseVer;
+    const { id: _i, documentId: _d, version: _v, origin: _o, parentVersionId: _p, createdAt: _c, ...v } = baseVer;
     res = await K.editDocumentChunks(d.db, {
       documentId: doc.id,
       expectedVersionId,
@@ -184,15 +162,13 @@ export async function updateDocument(
     if (!chunks?.items.length) conf('当前版本没有可用分块，请先重新摄取');
   }
   if (patch.folderId) await M.assertFolderInBase(d, cur.baseId, patch.folderId);
-  const curTags =
-    tags === undefined ? [] : ((await K.getDocumentTagNames(d.db, [cur.id])).get(cur.id) ?? []);
+  const curTags = tags === undefined ? [] : ((await K.getDocumentTagNames(d.db, [cur.id])).get(cur.id) ?? []);
   const norm = (a: string[]) => [...new Set(a)].sort().join('\0');
   const fields: string[] = (['title', 'folderId', 'status'] as const).filter(
     (k) => body[k] !== undefined && body[k] !== cur[k],
   );
   if (tags !== undefined && norm(tags) !== norm(curTags)) fields.push('tags');
-  if (tags !== undefined && patch.status === undefined && !fields.length)
-    return M.documentWithTags(d, cur);
+  if (tags !== undefined && patch.status === undefined && !fields.length) return M.documentWithTags(d, cur);
 
   const row = await K.updateDocument(d.db, cur.id, {
     ...patch,
@@ -200,12 +176,9 @@ export async function updateDocument(
     ...(patch.status === 'ready' && { disabledReason: null }),
   });
   if (!row) M.notFound('文档');
-  if (patch.status === 'disabled' && cur.status !== 'disabled')
-    await K.markWikiStaleByDocument(d.db, row.id);
-  if (tags !== undefined && fields.includes('tags'))
-    await K.reconcileDocumentTags(d.db, row.id, cur.baseId, tags);
-  if (fields.length)
-    await M.auditKnowledge(d, 'knowledge.document.updated', row.id, { baseId: row.baseId, fields });
+  if (patch.status === 'disabled' && cur.status !== 'disabled') await K.markWikiStaleByDocument(d.db, row.id);
+  if (tags !== undefined && fields.includes('tags')) await K.reconcileDocumentTags(d.db, row.id, cur.baseId, tags);
+  if (fields.length) await M.auditKnowledge(d, 'knowledge.document.updated', row.id, { baseId: row.baseId, fields });
   return M.documentWithTags(d, row);
 }
 
@@ -218,43 +191,24 @@ export async function deleteDocument(d: M.KnowledgeDeps, documentId: string) {
   return { wikiPagesMarkedStale };
 }
 
-export async function reprocessDocument(
-  d: M.KnowledgeDeps,
-  documentId: string,
-  confirmOverwrite: boolean,
-) {
+export async function reprocessDocument(d: M.KnowledgeDeps, documentId: string, confirmOverwrite: boolean) {
   const [D, B] = [schema.knowledgeDocuments, schema.knowledgeBases];
   const job = await d.db.transaction(async (tx) => {
-    const [init] = await tx
-      .select({ baseId: D.baseId })
-      .from(D)
-      .where(eq(D.id, documentId))
-      .limit(1);
+    const [init] = await tx.select({ baseId: D.baseId }).from(D).where(eq(D.id, documentId)).limit(1);
     if (!init) M.notFound('文档');
-    const [base] = await tx
-      .select({ id: B.id })
-      .from(B)
-      .where(eq(B.id, init.baseId))
-      .limit(1)
-      .for('key share');
+    const [base] = await tx.select({ id: B.id }).from(B).where(eq(B.id, init.baseId)).limit(1).for('key share');
     if (!base) M.notFound('文档');
     const [row] = await tx.select().from(D).where(eq(D.id, documentId)).limit(1).for('update');
     if (!row) M.notFound('文档');
     if (row.status === 'disabled' || row.disabledReason !== null)
       conf('文档已停用，不能通过重解析恢复；请先完成来源同步或显式启用');
-    if (await K.hasUnpublishedDraft(tx, row))
-      conf('文档存在未发布的草稿，请先发布或放弃草稿后再重解析');
-    if ((await K.findActiveReprocessJobId(tx, row.id)) !== null)
-      conf(S.DOCUMENT_JOB_IN_PROGRESS_MESSAGE);
+    if (await K.hasUnpublishedDraft(tx, row)) conf('文档存在未发布的草稿，请先发布或放弃草稿后再重解析');
+    if ((await K.findActiveReprocessJobId(tx, row.id)) !== null) conf(S.DOCUMENT_JOB_IN_PROGRESS_MESSAGE);
     if (row.currentVersionId) {
       const edited = await K.countEditedChunks(tx, row.currentVersionId);
-      if (edited > 0 && !confirmOverwrite)
-        conf(`存在 ${edited} 个人工编辑的分块，重解析会丢弃这些修改；请确认后重试`);
+      if (edited > 0 && !confirmOverwrite) conf(`存在 ${edited} 个人工编辑的分块，重解析会丢弃这些修改；请确认后重试`);
     }
-    const firstManual =
-      row.sourceType === 'manual' &&
-      row.contentKind === 'document' &&
-      row.currentVersionId === null;
+    const firstManual = row.sourceType === 'manual' && row.contentKind === 'document' && row.currentVersionId === null;
     if (firstManual && row.status !== 'failed') conf('文档正在首次入库，请稍后重试');
     if (firstManual) {
       const p = S.knowledgeIngestInputSnapshotSchema.safeParse({
@@ -331,13 +285,9 @@ export const baseDocHandlers = {
     const b = input.body;
     M.assertBodyBytes(b.dataBase64, KNOWLEDGE_UPLOAD_BODY_LIMIT);
     const data = Buffer.from(b.dataBase64, 'base64');
-    if (
-      !data.length ||
-      data.toString('base64').replace(/=+$/, '') !== b.dataBase64.replace(/=+$/, '')
-    )
+    if (!data.length || data.toString('base64').replace(/=+$/, '') !== b.dataBase64.replace(/=+$/, ''))
       bad('dataBase64 不是合法的 base64');
-    if (data.length > S.KNOWLEDGE_DOCUMENT_MAX_BYTES)
-      C.fail('PAYLOAD_TOO_LARGE', '文件解码后超过 32MiB 上限');
+    if (data.length > S.KNOWLEDGE_DOCUMENT_MAX_BYTES) C.fail('PAYLOAD_TOO_LARGE', '文件解码后超过 32MiB 上限');
 
     const audio = await C.inspectKnowledgeAudio({
       data,
@@ -364,10 +314,7 @@ export const baseDocHandlers = {
         parts.some((p) => !p || p === '.' || p === '..')
       )
         bad('relativePath 必须是安全的相对路径（不能是绝对路径、.. 或空段）');
-      folderId =
-        parts.length > 1
-          ? await folderForPath(d.db, base.id, b.folderId, parts.slice(0, -1))
-          : b.folderId;
+      folderId = parts.length > 1 ? await folderForPath(d.db, base.id, b.folderId, parts.slice(0, -1)) : b.folderId;
       const fn = parts.at(-1);
       if (fn === undefined) bad('relativePath 缺少文件名');
       title = b.title ?? M.fileTitle(fn);
@@ -418,16 +365,11 @@ export const documentHandlers = {
   }),
   reprocess: M.os.documents.reprocess.handler(async ({ input, context }) => {
     await M.authDoc(context, input.params.documentId, 'knowledge.execute');
-    return reprocessDocument(
-      M.depsOf(context),
-      input.params.documentId,
-      input.body.confirmOverwriteManualChunks,
-    );
+    return reprocessDocument(M.depsOf(context), input.params.documentId, input.body.confirmOverwriteManualChunks);
   }),
   summary: M.os.documents.summary.handler(async ({ input, context }) => {
     const doc = await M.authDoc(context, input.params.documentId, 'knowledge.content.manage');
-    if (doc.status === 'disabled' || doc.disabledReason !== null)
-      conf(S.SUMMARY_DOCUMENT_DISABLED_MESSAGE);
+    if (doc.status === 'disabled' || doc.disabledReason !== null) conf(S.SUMMARY_DOCUMENT_DISABLED_MESSAGE);
     const vId = doc.currentVersionId;
     if (!vId) conf(S.SUMMARY_DOCUMENT_NO_VERSION_MESSAGE);
     const job = await context.db.transaction(async (tx) => {
@@ -443,8 +385,7 @@ export const documentHandlers = {
   }),
   tagsGenerate: M.os.documents.tagsGenerate.handler(async ({ input, context }) => {
     const doc = await M.authDoc(context, input.params.documentId, 'knowledge.content.manage');
-    if (doc.status === 'disabled' || doc.disabledReason !== null)
-      conf(S.TAGGING_DOCUMENT_DISABLED_MESSAGE);
+    if (doc.status === 'disabled' || doc.disabledReason !== null) conf(S.TAGGING_DOCUMENT_DISABLED_MESSAGE);
     if (!doc.currentVersionId) conf(S.TAGGING_DOCUMENT_NO_VERSION_MESSAGE);
     if (!(await K.isDocumentReadable(context.db, doc.id))) conf('文档当前不可读，不能生成标签');
     return {
@@ -468,10 +409,7 @@ export const documentHandlers = {
       const v = await K.getVersion(context.db, vId);
       if (!v || v.documentId !== row.id) bad(M.VERSION_NOT_IN_DOCUMENT_MESSAGE);
     }
-    return M.pageOf(
-      await K.listChunkSummaries(context.db, vId, pageOptions(input.query)),
-      (r) => r,
-    );
+    return M.pageOf(await K.listChunkSummaries(context.db, vId, pageOptions(input.query)), (r) => r);
   }),
   createChunk: M.os.documents.createChunk.handler(async ({ input, context }) => {
     const row = await M.authDoc(context, input.params.documentId, 'knowledge.content.manage');
@@ -496,9 +434,8 @@ export const documentHandlers = {
   }),
   versions: M.os.documents.versions.handler(async ({ input, context }) => {
     const doc = await M.authDoc(context, input.params.documentId);
-    return M.pageOf(
-      await K.listDocumentVersions(context.db, doc.id, pageOptions(input.query)),
-      (r) => toVer(r, doc.currentVersionId),
+    return M.pageOf(await K.listDocumentVersions(context.db, doc.id, pageOptions(input.query)), (r) =>
+      toVer(r, doc.currentVersionId),
     );
   }),
   diff: M.os.documents.diff.handler(async ({ input, context }) => {
@@ -509,8 +446,7 @@ export const documentHandlers = {
     ]);
     if (doc.status === 'disabled' || doc.disabledReason !== null) M.notFound('文档');
     if (!from || !to || from.documentId !== doc.id || to.documentId !== doc.id) M.notFound('版本');
-    if (from.parseStatus === 'parse_failed' || to.parseStatus === 'parse_failed')
-      bad('该版本正文不可用，无法对比');
+    if (from.parseStatus === 'parse_failed' || to.parseStatus === 'parse_failed') bad('该版本正文不可用，无法对比');
     const [fMd, tMd] = await Promise.all([
       M.readVersionMarkdown(context.config.KNOWLEDGE_DIR, from.documentId, from.id),
       M.readVersionMarkdown(context.config.KNOWLEDGE_DIR, to.documentId, to.id),
@@ -525,8 +461,7 @@ export const documentHandlers = {
     const ver = await K.getVersion(d.db, input.body.versionId);
     if (!ver || ver.documentId !== doc.id) C.fail('NOT_FOUND', M.VERSION_NOT_IN_DOCUMENT_MESSAGE);
     const base = await M.requireBase(d, doc.baseId);
-    if (ver.embeddingProfileId !== base.embeddingProfileId)
-      conf('该版本来自不同 embedding 空间，需重建后才能切换');
+    if (ver.embeddingProfileId !== base.embeddingProfileId) conf('该版本来自不同 embedding 空间，需重建后才能切换');
     return M.documentWithTags(
       d,
       await K.activateDocumentVersion(d.db, {
@@ -543,11 +478,7 @@ export const chunkHandlers = {
     const cur = await M.authChunk(context, input.params.chunkId, 'knowledge.content.manage');
     const b = input.body;
     const imgM = S.knowledgeImageChunkMetadataSchema.safeParse(cur.metadata);
-    if (
-      imgM.success &&
-      imgM.data.imageRole === 'vector' &&
-      (b.content !== undefined || b.heading !== undefined)
-    )
+    if (imgM.success && imgM.data.imageRole === 'vector' && (b.content !== undefined || b.heading !== undefined))
       conf('图片向量分块只能启停，正文来自原图描述，不能手改');
     const doc = await K.getDocument(context.db, cur.documentId);
     if (!doc) M.notFound('文档');
@@ -558,9 +489,7 @@ export const chunkHandlers = {
       build: (chunks) => {
         if (!chunks.some((c) => c.id === cur.id)) M.notFound('分块');
         return {
-          markdown: chunks
-            .map((c) => (c.id === cur.id ? (b.content ?? c.content) : c.content))
-            .join('\n\n'),
+          markdown: chunks.map((c) => (c.id === cur.id ? (b.content ?? c.content) : c.content)).join('\n\n'),
           mutation: {
             type: 'update',
             chunkId: cur.id,

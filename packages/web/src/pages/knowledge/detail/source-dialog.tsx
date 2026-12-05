@@ -17,19 +17,9 @@ import {
   sourceStatusLabel,
 } from '../../../components/knowledge/knowledge-shared.js';
 import { Button } from '../../../components/ui/button.js';
-import {
-  Field,
-  FieldDescription,
-  FieldError,
-  FieldGroup,
-  FieldLabel,
-} from '../../../components/ui/field.js';
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from '../../../components/ui/field.js';
 import { Input } from '../../../components/ui/input.js';
-import {
-  PasswordInput,
-  PasswordInputControl,
-  PasswordInputToggle,
-} from '../../../components/ui/password-input.js';
+import { PasswordInput, PasswordInputControl, PasswordInputToggle } from '../../../components/ui/password-input.js';
 import { Switch } from '../../../components/ui/switch.js';
 import type { KnowledgeSource } from '../../../lib/api.js';
 import { cn } from '../../../lib/cn.js';
@@ -71,8 +61,7 @@ const credOf = (t: SourceType, m: AuthMode) => {
   const c = CONNECTORS[t]?.cred;
   return typeof c === 'function' ? c(m) : (c ?? null);
 };
-const isReq = (s: FieldSpec, m: AuthMode) =>
-  typeof s.required === 'function' ? s.required(m) : (s.required ?? true);
+const isReq = (s: FieldSpec, m: AuthMode) => (typeof s.required === 'function' ? s.required(m) : (s.required ?? true));
 const newRange = (kind: RangeKind): RangeDraft => ({
   clientId: crypto.randomUUID(),
   kind,
@@ -136,9 +125,7 @@ const makeSourceSchema = (editing: boolean, hasSecret: boolean) =>
     const cred = credOf(v.type, v.authMode);
     if (cred && !(editing && hasSecret) && !v.secret)
       ctx.addIssue({ code: 'custom', path: ['secret'], message: `请填写 ${cred.label}` });
-    for (const sp of (CONNECTORS[v.type]?.fields ?? []).filter(
-      (f) => !f.visible || f.visible(v.authMode),
-    )) {
+    for (const sp of (CONNECTORS[v.type]?.fields ?? []).filter((f) => !f.visible || f.visible(v.authMode))) {
       if (isReq(sp, v.authMode) && !v.fields[sp.key].trim())
         ctx.addIssue({ code: 'custom', path: ['fields', sp.key], message: `请填写 ${sp.label}` });
     }
@@ -174,16 +161,11 @@ const makeSourceSchema = (editing: boolean, hasSecret: boolean) =>
     if (rootErr) ctx.addIssue({ code: 'custom', path: ['ranges', 'root'], message: rootErr });
   });
 
-function buildConfig(
-  v: SourceForm,
-  norm: ReturnType<typeof toRangeInput>[],
-): Record<string, unknown> {
+function buildConfig(v: SourceForm, norm: ReturnType<typeof toRangeInput>[]): Record<string, unknown> {
   if (v.type === 'feed') return {};
   const cfg: Record<string, unknown> = { syncDeletions: v.syncDeletions };
   if (v.type === 'confluence') cfg.authMode = v.authMode;
-  for (const sp of (CONNECTORS[v.type]?.fields ?? []).filter(
-    (f) => !f.visible || f.visible(v.authMode),
-  )) {
+  for (const sp of (CONNECTORS[v.type]?.fields ?? []).filter((f) => !f.visible || f.visible(v.authMode))) {
     const val = v.fields[sp.key].trim();
     if (val || isReq(sp, v.authMode)) cfg[sp.key] = val;
   }
@@ -211,8 +193,7 @@ export function SourceDialog({
 
   const schema = useMemo(() => makeSourceSchema(editing, hasSecret), [editing, hasSecret]);
   const defaultValues = useMemo<SourceForm>(() => {
-    const cfg = (k: FieldKey) =>
-      typeof source?.config[k] === 'string' ? (source.config[k] as string) : '';
+    const cfg = (k: FieldKey) => (typeof source?.config[k] === 'string' ? (source.config[k] as string) : '');
     const am = source?.config.authMode;
     return {
       type: source?.type ?? 'feishu_wiki',
@@ -227,8 +208,7 @@ export function SourceDialog({
         operatorUnionId: cfg('operatorUnionId'),
         clientId: cfg('clientId'),
       },
-      authMode:
-        am === 'cloud_basic' || am === 'cloud_scoped' || am === 'dc_pat' ? am : 'cloud_basic',
+      authMode: am === 'cloud_basic' || am === 'cloud_scoped' || am === 'dc_pat' ? am : 'cloud_basic',
       cron: source?.syncCron ?? '',
       syncDeletions: source?.config.syncDeletions === true,
       status: source?.status ?? 'active',
@@ -337,40 +317,36 @@ export function SourceDialog({
           >
             {step === 'choose' ? (
               <div className="flex flex-col">
-                {(Object.entries(CONNECTORS) as Array<[SourceType, ConnectorSpec]>).map(
-                  ([t, sp]) => {
-                    const OptIcon = sp.icon;
-                    return (
-                      <ButtonPrimitive
-                        key={t}
-                        type="button"
-                        disabled={pending}
-                        onClick={() => {
-                          form.reset({
-                            ...form.getValues(),
-                            type: t,
-                            secret: '',
-                            fields: { ...emptyFields },
-                            authMode: 'cloud_basic',
-                            ranges: [newRange(sp.ranges[0] as RangeKind)],
-                          });
-                          setStep('configure');
-                        }}
-                        className="flex items-center gap-3 border-b border-line px-2 py-3 text-left transition-colors duration-150 ease-out-soft last:border-b-0 hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
-                      >
-                        <span className="flex size-9 shrink-0 items-center justify-center rounded-item border border-line text-muted-foreground">
-                          <OptIcon className="size-4" aria-hidden="true" />
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="block text-sm font-medium text-fg">{sp.label}</span>
-                          <span className="block text-xs text-muted-foreground">
-                            {sp.description}
-                          </span>
-                        </span>
-                      </ButtonPrimitive>
-                    );
-                  },
-                )}
+                {(Object.entries(CONNECTORS) as Array<[SourceType, ConnectorSpec]>).map(([t, sp]) => {
+                  const OptIcon = sp.icon;
+                  return (
+                    <ButtonPrimitive
+                      key={t}
+                      type="button"
+                      disabled={pending}
+                      onClick={() => {
+                        form.reset({
+                          ...form.getValues(),
+                          type: t,
+                          secret: '',
+                          fields: { ...emptyFields },
+                          authMode: 'cloud_basic',
+                          ranges: [newRange(sp.ranges[0] as RangeKind)],
+                        });
+                        setStep('configure');
+                      }}
+                      className="flex items-center gap-3 border-b border-line px-2 py-3 text-left transition-colors duration-150 ease-out-soft last:border-b-0 hover:bg-hover focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none disabled:pointer-events-none disabled:opacity-50"
+                    >
+                      <span className="flex size-9 shrink-0 items-center justify-center rounded-item border border-line text-muted-foreground">
+                        <OptIcon className="size-4" aria-hidden="true" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-sm font-medium text-fg">{sp.label}</span>
+                        <span className="block text-xs text-muted-foreground">{sp.description}</span>
+                      </span>
+                    </ButtonPrimitive>
+                  );
+                })}
               </div>
             ) : (
               <>
@@ -386,9 +362,7 @@ export function SourceDialog({
                       size="xs"
                       className="ml-auto"
                       disabled={pending}
-                      onClick={() =>
-                        !pending && dirty ? setConfirmSwitch(true) : setStep('choose')
-                      }
+                      onClick={() => (!pending && dirty ? setConfirmSwitch(true) : setStep('choose'))}
                     >
                       更换来源
                     </Button>
@@ -423,8 +397,7 @@ export function SourceDialog({
                               value={field.value}
                               disabled={pending}
                               onValueChange={(n) =>
-                                (n === 'active' || n === 'paused' || n === 'disabled') &&
-                                field.onChange(n)
+                                (n === 'active' || n === 'paused' || n === 'disabled') && field.onChange(n)
                               }
                               options={[
                                 ...(field.value === 'auth_error'
@@ -451,8 +424,7 @@ export function SourceDialog({
                               disabled={pending || editing}
                               options={authOpts}
                               onValueChange={(n) => {
-                                if (n !== 'cloud_basic' && n !== 'cloud_scoped' && n !== 'dc_pat')
-                                  return;
+                                if (n !== 'cloud_basic' && n !== 'cloud_scoped' && n !== 'dc_pat') return;
                                 field.onChange(n);
                                 form.setValue('secret', '', { shouldDirty: true });
                                 form.clearErrors(['secret', 'fields.email', 'fields.cloudId']);
@@ -496,17 +468,13 @@ export function SourceDialog({
                             onChange={secretReg.onChange}
                             onBlur={secretReg.onBlur}
                             aria-invalid={Boolean(errors.secret)}
-                            placeholder={
-                              editing ? (hasSecret ? '留空保持原凭证' : '填写凭证') : '填写凭据'
-                            }
+                            placeholder={editing ? (hasSecret ? '留空保持原凭证' : '填写凭证') : '填写凭据'}
                           />
                           <PasswordInputToggle />
                         </PasswordInput>
                       </LField>
                     )}
-                    {provider.note && (
-                      <FieldDescription className="sm:col-span-2">{provider.note}</FieldDescription>
-                    )}
+                    {provider.note && <FieldDescription className="sm:col-span-2">{provider.note}</FieldDescription>}
                   </FieldGroup>
                 </div>
                 <div className="flex flex-col gap-2">
@@ -608,8 +576,7 @@ function RangeRows({
   onChange: (r: RangeDraft[]) => void;
 }) {
   const kinds = provOf(type).ranges;
-  const patch = (i: number, p: Partial<RangeDraft>) =>
-    onChange(ranges.map((r, k) => (k === i ? { ...r, ...p } : r)));
+  const patch = (i: number, p: Partial<RangeDraft>) => onChange(ranges.map((r, k) => (k === i ? { ...r, ...p } : r)));
   return (
     <div className="flex flex-col gap-2">
       {ranges.map((r, i) => (
@@ -656,11 +623,7 @@ function RangeRows({
                 aria-invalid={errors[i]?.externalId !== null}
                 onChange={(e) => patch(i, { externalId: e.target.value })}
                 placeholder={
-                  r.kind === 'github_repo'
-                    ? 'owner/repo'
-                    : r.kind === 'nextcloud_path'
-                      ? '/培训资料'
-                      : undefined
+                  r.kind === 'github_repo' ? 'owner/repo' : r.kind === 'nextcloud_path' ? '/培训资料' : undefined
                 }
                 className="font-mono"
               />
@@ -715,9 +678,7 @@ function RangeRows({
                   value={r.paths.join(', ')}
                   disabled={disabled}
                   aria-invalid={errors[i]?.paths !== null}
-                  onChange={(e) =>
-                    patch(i, { paths: e.target.value.split(',').map((p) => p.trim()) })
-                  }
+                  onChange={(e) => patch(i, { paths: e.target.value.split(',').map((p) => p.trim()) })}
                   placeholder="/ 表示整个库，或用逗号分隔多个库内相对目录"
                   className="font-mono"
                 />

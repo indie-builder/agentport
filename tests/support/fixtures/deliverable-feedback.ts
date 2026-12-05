@@ -43,11 +43,8 @@ export const evalCaseForFeedback = async (feedbackId: string) =>
 
 export const countEvalCases = async (agentId: string) =>
   Number(
-    (
-      await sql<
-        { count: string }[]
-      >`select count(*)::text as count from eval_cases where agent_id = ${agentId}`
-    )[0]?.count ?? 0,
+    (await sql<{ count: string }[]>`select count(*)::text as count from eval_cases where agent_id = ${agentId}`)[0]
+      ?.count ?? 0,
   );
 
 export const latestEvalRun = async (agentId: string) =>

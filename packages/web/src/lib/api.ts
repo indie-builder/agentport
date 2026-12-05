@@ -1,12 +1,5 @@
 import type * as S from '@agentport/shared';
-import {
-  ApiError,
-  authenticatedFetch,
-  type ApiClient as C,
-  fetchResponse,
-  responseApiError,
-  rpc,
-} from './orpc.js';
+import { ApiError, authenticatedFetch, type ApiClient as C, fetchResponse, responseApiError, rpc } from './orpc.js';
 
 export type * from '@agentport/shared';
 export { ApiError, describeError, errorMessage } from './orpc.js';
@@ -37,10 +30,7 @@ export type ChannelRunQuestions = O<CH['runQuestions']>;
 export type ChannelRunOutputContent = O<CH['runOutputContent']>;
 export type ChatAccepted = Extract<O<C['chat']['startRun']>, { status: 202 }>['body'];
 export type ConversationDetail = S.ConversationDetail;
-export type ConversationSearchOptions = Omit<
-  I<C['chat']['searchConversations']>['query'],
-  'limit'
-> & {
+export type ConversationSearchOptions = Omit<I<C['chat']['searchConversations']>['query'], 'limit'> & {
   limit?: number;
 };
 export type OutputShareList = O<C['outputShares']['list']>;
@@ -60,8 +50,7 @@ export type KnowledgeFolder = O<KB['folders']>[number];
 export type KnowledgeTag = O<KB['tags']>[number];
 export type KnowledgeContentKind = S.KnowledgeTarget['kind'];
 export type KnowledgeVersionOrigin = S.KnowledgeDocumentVersion['origin'];
-export type KnowledgeSearchOptions = Partial<Omit<S.KnowledgeSearchQuery, 'q'>> &
-  Pick<S.KnowledgeSearchQuery, 'q'>;
+export type KnowledgeSearchOptions = Partial<Omit<S.KnowledgeSearchQuery, 'q'>> & Pick<S.KnowledgeSearchQuery, 'q'>;
 export type KnowledgeFaqDetail = O<C['knowledge']['faqs']['get']>;
 export type KnowledgeFaqSummary = O<KB['faqs']>['items'][number];
 export type KnowledgeBatchResult = O<KB['batch']>['results'][number];
@@ -69,11 +58,8 @@ export type KnowledgeFaqBatchResult = O<KB['faqBatch']>['body'];
 export type KnowledgeBatchInput = I<KB['batch']>['body'];
 export type KnowledgeManualDraft = O<KD['manual']>;
 export type KnowledgeSearchResponse = S.KnowledgeSearchResult;
-export type KnowledgeWikiDiff = S.KnowledgeWikiVersionDiff;
-export type KnowledgeDocumentDiff = O<KD['diff']>;
 export type KnowledgeSource = O<KB['sources']>['items'][number];
 export type KnowledgeWikiVersion = O<KW['versions']>['items'][number];
-export type KnowledgeVersionImage = O<C['knowledge']['versions']['details']>['images'][number];
 export type KnowledgeWikiPageDetail = O<KW['get']>;
 export type KnowledgeModelProfile = O<C['knowledge']['modelProfiles']['create']>;
 export type RunList = O<C['runs']['list']>;
@@ -91,8 +77,7 @@ type AgentImportResult = {
   warnings: string[];
 };
 
-const clientOptions = (signal?: AbortSignal): { signal?: AbortSignal } =>
-  signal ? { signal } : {};
+const clientOptions = (signal?: AbortSignal): { signal?: AbortSignal } => (signal ? { signal } : {});
 
 export async function nativeRequest<T>(
   path: string,
@@ -117,8 +102,7 @@ export async function nativeRequest<T>(
       ? {}
       : {
           headers: {
-            'content-type':
-              body instanceof Blob ? body.type || 'application/zip' : 'application/json',
+            'content-type': body instanceof Blob ? body.type || 'application/zip' : 'application/json',
           },
           body: body instanceof Blob ? body : JSON.stringify(body),
         }),
@@ -127,20 +111,11 @@ export async function nativeRequest<T>(
   if (res.status === 204) return undefined as T;
   onResponse?.(res);
   return (
-    responseType === 'text'
-      ? await res.text()
-      : responseType === 'blob'
-        ? await res.blob()
-        : await res.json()
+    responseType === 'text' ? await res.text() : responseType === 'blob' ? await res.blob() : await res.json()
   ) as T;
 }
 
-async function shareReq<T>(
-  id: string,
-  token: string,
-  suffix: string,
-  kind: 'json' | 'blob',
-): Promise<T> {
+async function shareReq<T>(id: string, token: string, suffix: string, kind: 'json' | 'blob'): Promise<T> {
   let res: Response;
   try {
     res = await fetchResponse(`/api/public/output-shares/${encodeURIComponent(id)}${suffix}`, {
@@ -183,8 +158,7 @@ const qs = (obj: Record<string, string | undefined>) => {
 const enc = encodeURIComponent;
 
 export const api = {
-  agent: (id: string, signal?: AbortSignal) =>
-    rpc.agents.get({ params: { id } }, clientOptions(signal)),
+  agent: (id: string, signal?: AbortSignal) => rpc.agents.get({ params: { id } }, clientOptions(signal)),
   subAgentFileUrl: (a: string, c: string) => `/api/agents/${a}/subagents/${c}/file`,
   exportAgent: (id: string, signal?: AbortSignal, onWarnings?: (w: string[]) => void) =>
     nativeRequest<Blob>(`/export/agents/${id}`, {
@@ -202,14 +176,11 @@ export const api = {
       },
     }),
   importAgent: (file: Blob, signal?: AbortSignal, envId?: string) =>
-    nativeRequest<AgentImportResult>(
-      `/import/agents${envId ? `?runtimeEnvironmentId=${enc(envId)}` : ''}`,
-      {
-        method: 'POST',
-        body: file,
-        signal,
-      },
-    ),
+    nativeRequest<AgentImportResult>(`/import/agents${envId ? `?runtimeEnvironmentId=${enc(envId)}` : ''}`, {
+      method: 'POST',
+      body: file,
+      signal,
+    }),
   importAgentFile: (agentMd: string) => rpc.agents.importFile({ body: { agentMd } }),
   exportAudit: (q: AuditQuery = {}) =>
     nativeRequest<{ format: string; exportedAt: string; items: AuditEntry[] }>(
@@ -252,8 +223,7 @@ export const api = {
     messageId: string,
     body: { blockKey: string; state: Record<string, unknown> },
   ) => rpc.chat.saveOpenuiState({ params: { conversationId, messageId }, body }),
-  exportEvalDataset: (id: string) =>
-    nativeRequest<S.EvalDataset>(`/eval/cases/export?agentId=${enc(id)}`),
+  exportEvalDataset: (id: string) => nativeRequest<S.EvalDataset>(`/eval/cases/export?agentId=${enc(id)}`),
   exportEvalRun: (id: string) => nativeRequest<S.EvalRunExport>(`/eval/runs/${enc(id)}/export`),
   healthMetrics: async () => {
     const p = await probeHealth<S.HealthMetrics>('/health/metrics');
@@ -262,17 +232,11 @@ export const api = {
   healthLive: () => probeHealth<HealthLive>('/health/live'),
   healthReady: () => probeHealth<HealthReady>('/health/ready'),
   knowledgeOriginalUrl: (v: string) => `/api/knowledge/versions/${v}/content`,
-  knowledgeVersionImageUrl: (v: string, n: string) =>
-    `/api/knowledge/versions/${enc(v)}/images/${enc(n)}`,
+  knowledgeVersionImageUrl: (v: string, n: string) => `/api/knowledge/versions/${enc(v)}/images/${enc(n)}`,
   agentMemoryDownloadUrl: (id: string) => `/api/agents/${id}/memory/download`,
   personalMemoryDownloadUrl: '/api/me/memory/download',
   personalExportRuns: (query: S.PersonalRunExportQuery) => rpc.personal.exportRuns({ query }),
-  exportRuns: (q: {
-    agentId?: string;
-    status?: S.RunStatus;
-    trigger?: S.RunTrigger;
-    since?: string;
-  }) =>
+  exportRuns: (q: { agentId?: string; status?: S.RunStatus; trigger?: S.RunTrigger; since?: string }) =>
     nativeRequest<{ format: string; exportedAt: string; items: S.RunListItem[] }>(
       `/runs/export${qs({ agentId: q.agentId, status: q.status, trigger: q.trigger, since: q.since })}`,
     ),

@@ -8,10 +8,7 @@ import { CursorListFooter } from '../../../components/cursor-list-footer.js';
 import { FaqTab } from '../../../components/knowledge/knowledge-faq.js';
 import { ImagesTab, KnowledgeOverview } from '../../../components/knowledge/knowledge-overview.js';
 import { KnowledgeEvaluations, SearchTab } from '../../../components/knowledge/knowledge-search.js';
-import {
-  BaseInfoDialog,
-  KnowledgeSettingsDialog,
-} from '../../../components/knowledge/knowledge-settings.js';
+import { BaseInfoDialog, KnowledgeSettingsDialog } from '../../../components/knowledge/knowledge-settings.js';
 import {
   focusOf,
   jobStatusLabel,
@@ -28,17 +25,8 @@ import { Page, PageBody, PageHeader, PageNote, PageTopbar } from '../../../compo
 import { ErrorState } from '../../../components/states.js';
 import { StatusBadge } from '../../../components/status-badge.js';
 import { Button, buttonVariants } from '../../../components/ui/button.js';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-} from '../../../components/ui/dropdown-menu.js';
-import {
-  Progress,
-  ProgressIndicator,
-  ProgressTrack,
-  ProgressValue,
-} from '../../../components/ui/progress.js';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu.js';
+import { Progress, ProgressIndicator, ProgressTrack, ProgressValue } from '../../../components/ui/progress.js';
 import { TableCell, TableRow } from '../../../components/ui/table.js';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../../components/ui/tabs.js';
 import { can } from '../../../lib/access.js';
@@ -226,11 +214,7 @@ export function KnowledgeDetailPage() {
             {base.data && (
               <>
                 {base.isError && (
-                  <ErrorState
-                    title="知识库信息没有刷新成功"
-                    error={base.error}
-                    onRetry={() => void base.refetch()}
-                  />
+                  <ErrorState title="知识库信息没有刷新成功" error={base.error} onRetry={() => void base.refetch()} />
                 )}
                 <TabsContent value="overview">
                   <KnowledgeOverview
@@ -281,12 +265,7 @@ export function KnowledgeDetailPage() {
                   />
                 </TabsContent>
                 <TabsContent value="search">
-                  <SearchTab
-                    baseId={baseId}
-                    canExecute={caps.execute}
-                    state={search}
-                    onChange={(p, r) => go(p, r)}
-                  />
+                  <SearchTab baseId={baseId} canExecute={caps.execute} state={search} onChange={(p, r) => go(p, r)} />
                 </TabsContent>
                 <TabsContent value="evaluations">
                   <KnowledgeEvaluations baseId={baseId} canExecute={caps.execute} />
@@ -295,12 +274,7 @@ export function KnowledgeDetailPage() {
                   <FaqTab baseId={baseId} caps={caps} />
                 </TabsContent>
                 <TabsContent value="wiki">
-                  <WikiTab
-                    baseId={baseId}
-                    caps={caps}
-                    pageId={search.page}
-                    onSelect={(page) => go({ page })}
-                  />
+                  <WikiTab baseId={baseId} caps={caps} pageId={search.page} onSelect={(page) => go({ page })} />
                 </TabsContent>
                 <TabsContent value="jobs">
                   <JobsTab
@@ -319,11 +293,7 @@ export function KnowledgeDetailPage() {
           </QueryView>
         </PageBody>
         {base.data && editingOpen && (
-          <BaseInfoDialog
-            base={base.data}
-            finalFocus={focusOf(editTrigger)}
-            onClose={() => setEditingOpen(false)}
-          />
+          <BaseInfoDialog base={base.data} finalFocus={focusOf(editTrigger)} onClose={() => setEditingOpen(false)} />
         )}
         {base.data && settingsOpen && (
           <KnowledgeSettingsDialog
@@ -337,8 +307,7 @@ export function KnowledgeDetailPage() {
   );
 }
 
-const jobTarget = (j: KnowledgeJob) =>
-  j.documentTitle ?? j.sourceName ?? j.documentId ?? j.sourceId ?? '整库';
+const jobTarget = (j: KnowledgeJob) => j.documentTitle ?? j.sourceName ?? j.documentId ?? j.sourceId ?? '整库';
 
 function JobsTab({
   baseId,
@@ -385,18 +354,17 @@ function JobsTab({
               ? `已加载 ${jobs.data?.length ?? 0} 条处理记录`
               : `共 ${jobs.data?.length ?? 0} 条处理记录`}
       </span>
-      {jobs.data?.some((j) => j.status === 'queued' || j.status === 'running') &&
-        !knowledgeShouldPoll(jobs.data) && (
-          <PageNote
-            title="已停止自动刷新"
-            description="任务已超过其类型的最长执行时间仍未结束，可能已经卡住；刷新查看状态，或取消后重试。"
-            action={
-              <Button variant="outline" size="sm" onClick={() => void jobs.refetch()}>
-                刷新
-              </Button>
-            }
-          />
-        )}
+      {jobs.data?.some((j) => j.status === 'queued' || j.status === 'running') && !knowledgeShouldPoll(jobs.data) && (
+        <PageNote
+          title="已停止自动刷新"
+          description="任务已超过其类型的最长执行时间仍未结束，可能已经卡住；刷新查看状态，或取消后重试。"
+          action={
+            <Button variant="outline" size="sm" onClick={() => void jobs.refetch()}>
+              刷新
+            </Button>
+          }
+        />
+      )}
       <QueryView
         pending={jobs.isPending}
         error={jobs.isError && !jobs.data ? jobs.error : null}
@@ -409,11 +377,8 @@ function JobsTab({
                 variant: 'filter',
                 scale: 'section',
                 title: '该文档还没有处理记录',
-                description:
-                  '它可能尚未上传成功，或任务已被清理。重新上传文档后会生成新的处理记录。',
-                activeFilters: [
-                  { key: 'document', label: '文档', value: documentId, onRemove: onClearDocument },
-                ],
+                description: '它可能尚未上传成功，或任务已被清理。重新上传文档后会生成新的处理记录。',
+                activeFilters: [{ key: 'document', label: '文档', value: documentId, onRemove: onClearDocument }],
                 action: (
                   <Button variant="outline" size="sm" onClick={onClearDocument}>
                     查看全部处理记录
@@ -462,29 +427,20 @@ function JobsTab({
                       size="none"
                       title={tid}
                       onClick={() =>
-                        j.documentId
-                          ? onOpenDocument(j.documentId)
-                          : j.sourceId && onOpenSource(j.sourceId)
+                        j.documentId ? onOpenDocument(j.documentId) : j.sourceId && onOpenSource(j.sourceId)
                       }
                     >
-                      <span className="min-w-0 whitespace-normal text-left break-words">
-                        {jobTarget(j)}
-                      </span>
+                      <span className="min-w-0 whitespace-normal text-left break-words">{jobTarget(j)}</span>
                     </Button>
                   ) : (
                     <span className="block break-words text-sm text-fg">{jobTarget(j)}</span>
                   )}
                 </TableCell>
                 <TableCell>
-                  <StatusBadge tone={jobStatusTone[j.status]}>
-                    {jobStatusLabel[j.status]}
-                  </StatusBadge>
+                  <StatusBadge tone={jobStatusTone[j.status]}>{jobStatusLabel[j.status]}</StatusBadge>
                 </TableCell>
                 <TableCell className="whitespace-normal">
-                  <span
-                    className="block break-words text-sm text-muted-foreground"
-                    title={j.error ?? j.step ?? ''}
-                  >
+                  <span className="block break-words text-sm text-muted-foreground" title={j.error ?? j.step ?? ''}>
                     {knowledgeJobErrorText(j.error) ?? j.step ?? '—'}
                   </span>
                 </TableCell>
@@ -501,10 +457,7 @@ function JobsTab({
                     <ProgressValue>{j.progress}%</ProgressValue>
                   </Progress>
                 </TableCell>
-                <TableCell
-                  className="text-xs text-muted-foreground"
-                  title={formatDateTime(j.createdAt)}
-                >
+                <TableCell className="text-xs text-muted-foreground" title={formatDateTime(j.createdAt)}>
                   {formatRelative(j.createdAt)}
                 </TableCell>
                 <TableCell className="text-xs text-muted-foreground">
@@ -537,12 +490,7 @@ function JobsTab({
           })}
         </SimpleTable>
       </QueryView>
-      <CursorListFooter
-        query={jobs}
-        label="处理记录"
-        errorTitle="更多处理记录没有加载出来"
-        className="justify-start"
-      />
+      <CursorListFooter query={jobs} label="处理记录" errorTitle="更多处理记录没有加载出来" className="justify-start" />
     </div>
   );
 }

@@ -12,12 +12,7 @@ type MentionListOptions = {
   onClose: () => void;
 };
 
-const INPUT_ATTRS = [
-  'aria-autocomplete',
-  'aria-haspopup',
-  'aria-controls',
-  'aria-activedescendant',
-];
+const INPUT_ATTRS = ['aria-autocomplete', 'aria-haspopup', 'aria-controls', 'aria-activedescendant'];
 
 export const mentionList = definePrimitive({
   name: 'mention-list',
@@ -44,9 +39,7 @@ export const mentionList = definePrimitive({
       if (!ctx.store.get().shown) throw new Error('Mention list is closed.');
       const { options, onSelect } = ctx.options();
       if (!options.some((o) => o.agentId === key)) {
-        throw new Error(
-          `Unknown mention "${key}". Options: ${options.map((o) => o.agentId).join(', ')}.`,
-        );
+        throw new Error(`Unknown mention "${key}". Options: ${options.map((o) => o.agentId).join(', ')}.`);
       }
       onSelect(key);
     };
@@ -149,15 +142,9 @@ function MentionListItem({
   );
 }
 
-export function useMentionList(
-  options: MentionListOptions,
-  input: RefObject<HTMLTextAreaElement | null>,
-) {
+export function useMentionList(options: MentionListOptions, input: RefObject<HTMLTextAreaElement | null>) {
   const handle = usePrimitive(mentionList, options);
-  useEffect(
-    () => (input.current ? handle.instance.api.bindInput(input.current) : undefined),
-    [handle.instance, input],
-  );
+  useEffect(() => (input.current ? handle.instance.api.bindInput(input.current) : undefined), [handle.instance, input]);
   return handle;
 }
 
@@ -176,8 +163,7 @@ export function MentionList({
     {},
     {
       'aria-label': '提及智能体',
-      className:
-        'mb-2 max-h-56 overflow-y-auto rounded-popover border border-line bg-surface py-1 shadow-md',
+      className: 'mb-2 max-h-56 overflow-y-auto rounded-popover border border-line bg-surface py-1 shadow-md',
       children: options.map((o) => (
         <MentionListItem
           key={o.agentId}
@@ -190,11 +176,5 @@ export function MentionList({
     },
     'div',
   );
-  return usePart(
-    handle,
-    'root',
-    {},
-    { className: 'mx-auto w-full max-w-220 shrink-0 px-6', children: list },
-    'div',
-  );
+  return usePart(handle, 'root', {}, { className: 'mx-auto w-full max-w-220 shrink-0 px-6', children: list }, 'div');
 }

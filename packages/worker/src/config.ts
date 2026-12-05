@@ -91,16 +91,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     ...c,
     WORKSPACES_DIR: fromRoot(c.WORKSPACES_DIR),
-    ...(c.HOST_WORKSPACES_DIR === undefined
-      ? {}
-      : { HOST_WORKSPACES_DIR: fromRoot(c.HOST_WORKSPACES_DIR) }),
+    ...(c.HOST_WORKSPACES_DIR === undefined ? {} : { HOST_WORKSPACES_DIR: fromRoot(c.HOST_WORKSPACES_DIR) }),
     KNOWLEDGE_DIR: fromRoot(c.KNOWLEDGE_DIR),
   };
 }
 
-const { version }: { version: string } = await Bun.file(
-  new URL('../../../package.json', import.meta.url),
-).json();
+const { version }: { version: string } = await Bun.file(new URL('../../../package.json', import.meta.url)).json();
 
 export const createWorkerLogger = (c: Pick<Config, 'LOG_LEVEL' | 'NODE_ENV'>): Logger =>
   createServiceLogger({ service: 'worker', env: c.NODE_ENV, version, level: c.LOG_LEVEL });
@@ -108,10 +104,7 @@ export const createWorkerLogger = (c: Pick<Config, 'LOG_LEVEL' | 'NODE_ENV'>): L
 export const toDockerHostUrl = (v: string) =>
   v.replace(/\/\/(127\.0\.0\.1|localhost|0\.0\.0\.0)(?=[:/]|$)/, '//host.docker.internal');
 
-export const modelProxyUpstream = (
-  base: string | undefined,
-  inContainer = existsSync('/.dockerenv'),
-) => {
+export const modelProxyUpstream = (base: string | undefined, inContainer = existsSync('/.dockerenv')) => {
   const v = base ?? ANTHROPIC_DEFAULT_BASE_URL;
   return inContainer ? toDockerHostUrl(v) : v;
 };

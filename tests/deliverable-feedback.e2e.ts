@@ -1,19 +1,8 @@
 import { join } from 'node:path';
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
-import {
-  apiOk,
-  browserFetch,
-  saveShot,
-  TERMINAL_RUN,
-  uid,
-  waitUntil,
-} from './support/browser-api.js';
-import {
-  FEEDBACK_BAD_MARKER,
-  FEEDBACK_GOOD_MARKER,
-  OUTPUT_WRITE_MARKER,
-} from './support/execution-stack.js';
+import { apiOk, browserFetch, saveShot, TERMINAL_RUN, uid, waitUntil } from './support/browser-api.js';
+import { FEEDBACK_BAD_MARKER, FEEDBACK_GOOD_MARKER, OUTPUT_WRITE_MARKER } from './support/execution-stack.js';
 import { fixture } from './support/fixture.js';
 
 const created: string[] = [];
@@ -53,9 +42,7 @@ test('rejects, accepts and converts a delivered run into an evaluation case', {
   created.push(agentId);
 
   await app.open(`/chat?agent=${agentId}`);
-  await screen
-    .getByRole('textbox', '消息')
-    .fill(`${FEEDBACK_BAD_MARKER} ${OUTPUT_WRITE_MARKER} 反馈缺陷 ${suffix}`);
+  await screen.getByRole('textbox', '消息').fill(`${FEEDBACK_BAD_MARKER} ${OUTPUT_WRITE_MARKER} 反馈缺陷 ${suffix}`);
   await screen.getByRole('button', { name: '发送消息' }).tap();
 
   const run1 = await waitUntil(
@@ -73,11 +60,7 @@ test('rejects, accepts and converts a delivered run into an evaluation case', {
     '初版成果已发布',
     60_000,
     async () => {
-      const res = await browserFetch(
-        browser,
-        'GET',
-        `/api/conversations/${run1.conversation_id}/outputs`,
-      );
+      const res = await browserFetch(browser, 'GET', `/api/conversations/${run1.conversation_id}/outputs`);
       if (res.status !== 200) return null;
       const body = JSON.parse(res.text) as {
         items: { runId: string; path: string; sha256: string; size: number }[];
@@ -89,9 +72,7 @@ test('rejects, accepts and converts a delivered run into an evaluation case', {
   expect(output1.sha256).toMatch(/^[a-f0-9]{64}$/);
   expect(output1.size).toBeGreaterThan(0);
 
-  const answer1 = (await fixture('deliverable-feedback', 'runMessages', run1.id))
-    .map((m) => m.text ?? '')
-    .join('\n');
+  const answer1 = (await fixture('deliverable-feedback', 'runMessages', run1.id)).map((m) => m.text ?? '').join('\n');
   expect(answer1).toContain('初版结果：39');
   expect(answer1).not.toContain('42');
 
@@ -105,18 +86,14 @@ test('rejects, accepts and converts a delivered run into an evaluation case', {
   await rejDlg.getByLabel('评论').fill('请修正');
   await rejDlg.getByLabel(/退回原因/).fill('结果数字不正确');
   await Bun.sleep(400);
-  expect((await saveShot(app, shots, 'deliverable-feedback-reject-dialog')).length).toBeGreaterThan(
-    0,
-  );
+  expect((await saveShot(app, shots, 'deliverable-feedback-reject-dialog')).length).toBeGreaterThan(0);
   await rejDlg.getByRole('button', { name: '退回', exact: true }).tap();
 
   const rejected = await waitUntil(
     '退回记录落库',
     30_000,
     async () =>
-      (await fixture('deliverable-feedback', 'listFeedback', run1.id)).find(
-        (r) => r.decision === 'rejected',
-      ) ?? null,
+      (await fixture('deliverable-feedback', 'listFeedback', run1.id)).find((r) => r.decision === 'rejected') ?? null,
     500,
   );
   expect(rejected).toMatchObject({
@@ -134,9 +111,7 @@ test('rejects, accepts and converts a delivered run into an evaluation case', {
   expect((await saveShot(app, shots, 'deliverable-feedback-rejected')).length).toBeGreaterThan(0);
 
   await app.open(`/chat?agent=${agentId}&conversation=${run1.conversation_id}`);
-  await screen
-    .getByRole('textbox', '消息')
-    .fill(`${FEEDBACK_GOOD_MARKER} ${OUTPUT_WRITE_MARKER} 已修正 ${suffix}`);
+  await screen.getByRole('textbox', '消息').fill(`${FEEDBACK_GOOD_MARKER} ${OUTPUT_WRITE_MARKER} 已修正 ${suffix}`);
   await screen.getByRole('button', { name: '发送消息' }).tap();
 
   const run2 = await waitUntil(
@@ -159,18 +134,14 @@ test('rejects, accepts and converts a delivered run into an evaluation case', {
   await expect(accDlg).toBeVisible({ timeout: 15_000 });
   await accDlg.getByRole('button', { name: '5 星' }).tap();
   await Bun.sleep(400);
-  expect((await saveShot(app, shots, 'deliverable-feedback-accept-dialog')).length).toBeGreaterThan(
-    0,
-  );
+  expect((await saveShot(app, shots, 'deliverable-feedback-accept-dialog')).length).toBeGreaterThan(0);
   await accDlg.getByRole('button', { name: '采纳', exact: true }).tap();
 
   const accepted = await waitUntil(
     '采纳记录落库',
     30_000,
     async () =>
-      (await fixture('deliverable-feedback', 'listFeedback', run2.id)).find(
-        (r) => r.decision === 'accepted',
-      ) ?? null,
+      (await fixture('deliverable-feedback', 'listFeedback', run2.id)).find((r) => r.decision === 'accepted') ?? null,
     500,
   );
   expect(accepted).toMatchObject({
@@ -198,9 +169,7 @@ test('rejects, accepts and converts a delivered run into an evaluation case', {
   await evalDlg.getByLabel(/^期望答案/).fill('42');
   await evalDlg.getByLabel(/我已人工核对期望答案/).tap();
   await Bun.sleep(400);
-  expect((await saveShot(app, shots, 'deliverable-feedback-eval-dialog')).length).toBeGreaterThan(
-    0,
-  );
+  expect((await saveShot(app, shots, 'deliverable-feedback-eval-dialog')).length).toBeGreaterThan(0);
   await evalDlg.getByRole('button', { name: '创建', exact: true }).tap();
 
   const evalCase = await waitUntil(
@@ -212,9 +181,7 @@ test('rejects, accepts and converts a delivered run into an evaluation case', {
   expect(evalCase.expectation).toBe('42');
   expect(evalCase.expectation).not.toContain('39');
   expect(evalCase.prompt).toContain(FEEDBACK_BAD_MARKER);
-  const linked = (await fixture('deliverable-feedback', 'listFeedback', run1.id)).find(
-    (r) => r.id === rejected.id,
-  );
+  const linked = (await fixture('deliverable-feedback', 'listFeedback', run1.id)).find((r) => r.id === rejected.id);
   if (!linked) throw new Error('退回记录消失');
   expect(linked.eval_case_id).toBe(evalCase.id);
   await expect(evalDlg).toHaveCount(0);
@@ -278,7 +245,5 @@ test('rejects, accepts and converts a delivered run into an evaluation case', {
   await expect(screen.getByText('已退回', { exact: true }).first()).toBeVisible({
     timeout: 30_000,
   });
-  expect((await saveShot(app, shots, 'deliverable-feedback-rejected-1200')).length).toBeGreaterThan(
-    0,
-  );
+  expect((await saveShot(app, shots, 'deliverable-feedback-rejected-1200')).length).toBeGreaterThan(0);
 });

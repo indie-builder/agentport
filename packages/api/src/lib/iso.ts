@@ -7,15 +7,9 @@ export function toIso(value: Date | string | null): string | null {
   return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
 }
 
-export function isoDates<T extends object, E extends object>(
-  row: T,
-  extra: E,
-): Omit<IsoDates<T>, keyof E> & E;
+export function isoDates<T extends object, E extends object>(row: T, extra: E): Omit<IsoDates<T>, keyof E> & E;
 export function isoDates<T extends object>(row: T): IsoDates<T>;
-export function isoDates(
-  row: Record<string, unknown>,
-  extra?: Record<string, unknown>,
-): Record<string, unknown> {
+export function isoDates(row: Record<string, unknown>, extra?: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(row)) out[k] = v instanceof Date ? v.toISOString() : v;
   return extra ? { ...out, ...extra } : out;
@@ -26,10 +20,7 @@ export function pickIso<T extends object, K extends keyof T, E extends object>(
   keys: readonly K[],
   extra: E,
 ): Omit<IsoDates<Pick<T, K>>, keyof E> & E;
-export function pickIso<T extends object, K extends keyof T>(
-  row: T,
-  keys: readonly K[],
-): IsoDates<Pick<T, K>>;
+export function pickIso<T extends object, K extends keyof T>(row: T, keys: readonly K[]): IsoDates<Pick<T, K>>;
 export function pickIso(
   row: Record<string, unknown>,
   keys: readonly string[],
@@ -48,10 +39,7 @@ export function omitIso<T extends object, K extends keyof T, E extends object>(
   keys: readonly K[],
   extra: E,
 ): Omit<IsoDates<Omit<T, K>>, keyof E> & E;
-export function omitIso<T extends object, K extends keyof T>(
-  row: T,
-  keys: readonly K[],
-): IsoDates<Omit<T, K>>;
+export function omitIso<T extends object, K extends keyof T>(row: T, keys: readonly K[]): IsoDates<Omit<T, K>>;
 export function omitIso(
   row: Record<string, unknown>,
   keys: readonly string[],

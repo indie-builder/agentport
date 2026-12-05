@@ -1,11 +1,6 @@
 import { z } from 'zod';
 import { E, T } from '../z.js';
-import {
-  OPENUI_COMPONENT_GROUPS,
-  OPENUI_COMPONENT_NAMES,
-  OPENUI_DESCRIPTIONS,
-  OPENUI_ROOT,
-} from './meta.js';
+import { OPENUI_COMPONENT_GROUPS, OPENUI_COMPONENT_NAMES, OPENUI_DESCRIPTIONS, OPENUI_ROOT } from './meta.js';
 
 type AnySchema = z.core.$ZodType;
 export interface OpenUiKit<C> {
@@ -40,9 +35,7 @@ const u = (items: AnySchema[]): AnySchema => {
   return z.union([first, second, ...rest]);
 };
 const en = (vals: string) => z.enum(vals.split('|') as [string, ...string[]]);
-const rules = T(
-  'required:bo,email:bo,url:bo,numeric:bo,min:no,max:no,minLength:no,maxLength:no,pattern:so',
-).optional();
+const rules = T('required:bo,email:bo,url:bo,numeric:bo,min:no,max:no,minLength:no,maxLength:no,pattern:so').optional();
 const trend = T('direction:e:up|down,value:n').optional();
 const entityRow = T('left,right,rightVariant:e=text:text|number');
 const soaOpt = z.union([s, a(s)]).optional();
@@ -108,9 +101,7 @@ export function createOpenUiDefinitions<C>(kit: OpenUiKit<C>, renderers: Record<
   const spec = (text: string) =>
     o(
       Object.fromEntries(
-        text
-          .split(',')
-          .map((p) => [p.slice(0, p.indexOf(':')), parseType(p.slice(p.indexOf(':') + 1))]),
+        text.split(',').map((p) => [p.slice(0, p.indexOf(':')), parseType(p.slice(p.indexOf(':') + 1))]),
       ),
     );
   const load = (table: string) => {
@@ -121,8 +112,7 @@ export function createOpenUiDefinitions<C>(kit: OpenUiKit<C>, renderers: Record<
   };
   const inlineTxt =
     'variant:e=text:text|number,value:s,subtext:s?,subtextVariant:e=text:text|number|metric,size:e=sm:xs|sm|md|lg';
-  const c2d = (v: string) =>
-    `labels:as,series:a:Series,variant:e?:${v},xLabel:s?,yLabel:s?,height:n?`;
+  const c2d = (v: string) => `labels:as,series:a:Series,variant:e?:${v},xLabel:s?,yLabel:s?,height:n?`;
   const cBlk = (item: string, l = 'grid|carousel') =>
     `items:a+:${item},layout:e=grid:${l},responsive:b=1,action:act,gap:gap?`;
 
@@ -246,8 +236,7 @@ export function createOpenUiDefinitions<C>(kit: OpenUiKit<C>, renderers: Record<
   );
 
   const missing = OPENUI_COMPONENT_NAMES.filter((name) => !byName.has(name));
-  if (missing.length > 0)
-    throw new Error(`OpenUI definitions missing components: ${missing.join(', ')}`);
+  if (missing.length > 0) throw new Error(`OpenUI definitions missing components: ${missing.join(', ')}`);
   return {
     root: OPENUI_ROOT,
     components: OPENUI_COMPONENT_NAMES.map((name) => {

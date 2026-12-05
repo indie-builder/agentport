@@ -17,21 +17,12 @@ import { CursorListFooter } from '../../components/cursor-list-footer.js';
 import { FilterSelect } from '../../components/filter-select.js';
 import { PageToolbar } from '../../components/page.js';
 import { SearchInput } from '../../components/search-input.js';
-import {
-  type EmptyFilterChip,
-  EmptyState,
-  ErrorState,
-  LoadingState,
-} from '../../components/states.js';
+import { type EmptyFilterChip, EmptyState, ErrorState, LoadingState } from '../../components/states.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { Badge } from '../../components/ui/badge.js';
 import { Button } from '../../components/ui/button.js';
 import { Card, CardContent, CardHeader, CardTitle } from '../../components/ui/card.js';
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '../../components/ui/collapsible.js';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../components/ui/collapsible.js';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -109,9 +100,7 @@ export function EvalCasesTab(p: {
   });
   const active = filtered.find((c) => c.id === p.selectedCaseId) ?? filtered[0] ?? null;
   const chips: EmptyFilterChip[] = [
-    ...(draft.trim()
-      ? [{ key: 'query', label: '搜索', value: draft.trim(), onRemove: () => clear(false) }]
-      : []),
+    ...(draft.trim() ? [{ key: 'query', label: '搜索', value: draft.trim(), onRemove: () => clear(false) }] : []),
     ...(p.filter !== 'all'
       ? [
           {
@@ -126,9 +115,7 @@ export function EvalCasesTab(p: {
   const cursorQuery = {
     ...cases,
     fetchNextPage: () =>
-      cases.error instanceof ApiError &&
-      cases.error.code === 'INVALID_INPUT' &&
-      cases.error.path === '/cursor'
+      cases.error instanceof ApiError && cases.error.code === 'INVALID_INPUT' && cases.error.path === '/cursor'
         ? cases.refetch()
         : cases.fetchNextPage(),
   };
@@ -200,10 +187,7 @@ export function EvalCasesTab(p: {
               <DropdownMenuContent align="end" sideOffset={4} className="w-40">
                 <DropdownMenuGroup>
                   {ctx.canManage && (
-                    <DropdownMenuItem
-                      disabled={ctx.importPending}
-                      onSelect={() => importCtrl.open()}
-                    >
+                    <DropdownMenuItem disabled={ctx.importPending} onSelect={() => importCtrl.open()}>
                       <Upload aria-hidden="true" />
                       {ctx.importPending ? '导入中…' : '导入 JSON'}
                     </DropdownMenuItem>
@@ -287,9 +271,7 @@ export function EvalCasesTab(p: {
                         <span className="min-w-0 flex-1 text-sm font-medium text-fg [overflow-wrap:anywhere]">
                           {tc.name}
                         </span>
-                        <StatusBadge tone="default">
-                          {tc.judgeMode === 'llm' ? 'LLM 评判' : '包含匹配'}
-                        </StatusBadge>
+                        <StatusBadge tone="default">{tc.judgeMode === 'llm' ? 'LLM 评判' : '包含匹配'}</StatusBadge>
                         {Boolean(tc.expectedTools?.length) && (
                           <Badge variant="secondary">预期 {tc.expectedTools?.length} 工具</Badge>
                         )}
@@ -297,9 +279,7 @@ export function EvalCasesTab(p: {
                           <Badge variant="destructive">禁止 {tc.forbiddenTools?.length} 工具</Badge>
                         )}
                       </div>
-                      <p className="line-clamp-2 whitespace-pre-wrap text-xs text-muted-foreground">
-                        {tc.prompt}
-                      </p>
+                      <p className="line-clamp-2 whitespace-pre-wrap text-xs text-muted-foreground">{tc.prompt}</p>
                     </ButtonPrimitive>
                   </li>
                 );
@@ -315,16 +295,10 @@ export function EvalCasesTab(p: {
               <>
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex min-w-0 flex-col gap-1.5">
-                    <h2 className="min-w-0 break-words text-base font-medium text-fg">
-                      {active.name}
-                    </h2>
+                    <h2 className="min-w-0 break-words text-base font-medium text-fg">{active.name}</h2>
                     <div className="flex flex-wrap items-center gap-2">
-                      <StatusBadge tone="default">
-                        {active.judgeMode === 'llm' ? 'LLM 评判' : '包含匹配'}
-                      </StatusBadge>
-                      <span className="text-xs text-muted-foreground">
-                        创建于 {formatDateTime(active.createdAt)}
-                      </span>
+                      <StatusBadge tone="default">{active.judgeMode === 'llm' ? 'LLM 评判' : '包含匹配'}</StatusBadge>
+                      <span className="text-xs text-muted-foreground">创建于 {formatDateTime(active.createdAt)}</span>
                     </div>
                   </div>
                   {ctx.canManage && (
@@ -356,9 +330,7 @@ export function EvalCasesTab(p: {
                     label={active.judgeMode === 'llm' ? '评判标准' : '期望包含'}
                     text={
                       active.expectation ||
-                      (active.judgeMode === 'llm'
-                        ? '评判标准为空：仅要求有实质文本输出'
-                        : '期望为空：只要求有文本输出')
+                      (active.judgeMode === 'llm' ? '评判标准为空：仅要求有实质文本输出' : '期望为空：只要求有文本输出')
                     }
                     box
                   />
@@ -374,11 +346,7 @@ export function EvalCasesTab(p: {
                         <div className="mt-1.5 flex flex-wrap gap-1.5">
                           {tools.map((t) => (
                             <Badge key={t} variant={variant}>
-                              {variant === 'destructive' ? (
-                                <span className="font-mono">{t}</span>
-                              ) : (
-                                t
-                              )}
+                              {variant === 'destructive' ? <span className="font-mono">{t}</span> : t}
                             </Badge>
                           ))}
                         </div>
@@ -412,21 +380,14 @@ function CompareSide({
       <div className="flex min-h-5 items-center gap-2 text-xs text-muted-foreground">
         <span className="font-medium text-fg">{title}</span>
         {showPass && r && (
-          <StatusBadge tone={r.passed ? 'success' : 'danger'}>
-            {r.passed ? '通过' : '未通过'}
-          </StatusBadge>
+          <StatusBadge tone={r.passed ? 'success' : 'danger'}>{r.passed ? '通过' : '未通过'}</StatusBadge>
         )}
       </div>
       {r ? (
         <div className="mt-2 flex flex-col gap-2">
           <div>
             <div className="text-xs text-muted-foreground">实际输出</div>
-            <CodeBlock
-              code={r.output || '（空）'}
-              maxHeight="10rem"
-              className="mt-1"
-              copyLabel={`复制${title}输出`}
-            />
+            <CodeBlock code={r.output || '（空）'} maxHeight="10rem" className="mt-1" copyLabel={`复制${title}输出`} />
           </div>
           {r.judgeReason && (
             <LabeledText
@@ -452,9 +413,7 @@ function CompareSide({
           </Collapsible>
         </div>
       ) : (
-        <p className="mt-2 text-sm text-muted-foreground">
-          这次运行没有记录结果，可能未执行或用例不在批次中。
-        </p>
+        <p className="mt-2 text-sm text-muted-foreground">这次运行没有记录结果，可能未执行或用例不在批次中。</p>
       )}
     </div>
   );
@@ -472,8 +431,7 @@ export function EvalCompareTab(p: {
   const headId = p.headId ?? p.runs[0]?.id ?? '';
   const valid = Boolean(baseId && headId && baseId !== headId);
   const comp = useEvalComparison(valid ? baseId : '', valid ? headId : '');
-  const backToRuns = () =>
-    ctx.setSearch({ tab: 'runs', base: undefined, head: undefined, diff: undefined });
+  const backToRuns = () => ctx.setSearch({ tab: 'runs', base: undefined, head: undefined, diff: undefined });
 
   if (!valid) {
     if (ctx.runs.isPending) return <LoadingState rows={3} />;
@@ -511,38 +469,23 @@ export function EvalCompareTab(p: {
   const cnt = (fn: (r: (typeof rows)[number]) => boolean) => rows.filter(fn).length;
   const regressed = cnt((r) => r.status === 'regressed');
   const changed = cnt((r) => r.status !== 'unchanged');
-  const badges: [string, number, 'danger' | 'success' | 'warn' | 'default' | 'outline', boolean][] =
+  const badges: [string, number, 'danger' | 'success' | 'warn' | 'default' | 'outline', boolean][] = [
+    ['退化', regressed, regressed ? 'danger' : 'default', true],
+    ['改善', cnt((r) => r.status === 'improved'), cnt((r) => r.status === 'improved') ? 'success' : 'default', true],
     [
-      ['退化', regressed, regressed ? 'danger' : 'default', true],
-      [
-        '改善',
-        cnt((r) => r.status === 'improved'),
-        cnt((r) => r.status === 'improved') ? 'success' : 'default',
-        true,
-      ],
-      [
-        '持续未通过',
-        cnt((r) => r.status === 'unchanged' && r.head?.passed === false),
-        cnt((r) => r.status === 'unchanged' && r.head?.passed === false) ? 'warn' : 'default',
-        true,
-      ],
-      [
-        '持续通过',
-        cnt((r) => r.status === 'unchanged' && r.head?.passed === true),
-        'default',
-        true,
-      ],
-      ['输入已变更', cnt((r) => r.status === 'changed_inputs'), 'warn', false],
-      ['仅基准', cnt((r) => r.status === 'base_only'), 'outline', false],
-      ['仅对比', cnt((r) => r.status === 'head_only'), 'outline', false],
-      ['无法核对', cnt((r) => r.status === 'unverified'), 'warn', false],
-    ];
+      '持续未通过',
+      cnt((r) => r.status === 'unchanged' && r.head?.passed === false),
+      cnt((r) => r.status === 'unchanged' && r.head?.passed === false) ? 'warn' : 'default',
+      true,
+    ],
+    ['持续通过', cnt((r) => r.status === 'unchanged' && r.head?.passed === true), 'default', true],
+    ['输入已变更', cnt((r) => r.status === 'changed_inputs'), 'warn', false],
+    ['仅基准', cnt((r) => r.status === 'base_only'), 'outline', false],
+    ['仅对比', cnt((r) => r.status === 'head_only'), 'outline', false],
+    ['无法核对', cnt((r) => r.status === 'unverified'), 'warn', false],
+  ];
   const visible = rows.filter((r) =>
-    p.diff === 'regressed'
-      ? r.status === 'regressed'
-      : p.diff === 'changed'
-        ? r.status !== 'unchanged'
-        : true,
+    p.diff === 'regressed' ? r.status === 'regressed' : p.diff === 'changed' ? r.status !== 'unchanged' : true,
   );
 
   return (
@@ -586,9 +529,7 @@ export function EvalCompareTab(p: {
               </StatusBadge>
             ) : null,
           )}
-          <span className="ml-auto">
-            只比较相同冻结输入的结果；专家配置未固定，不构成完整可复现结论。
-          </span>
+          <span className="ml-auto">只比较相同冻结输入的结果；专家配置未固定，不构成完整可复现结论。</span>
         </div>
       )}
 
@@ -638,25 +579,13 @@ export function EvalCompareTab(p: {
                       <StatusBadge tone={evalComparisonStatusVariant[row.status]}>
                         {evalComparisonStatusLabel[row.status]}
                       </StatusBadge>
-                      <span className="min-w-0 break-words text-fg">
-                        {row.base?.name ?? row.head?.name ?? '—'}
-                      </span>
+                      <span className="min-w-0 break-words text-fg">{row.base?.name ?? row.head?.name ?? '—'}</span>
                     </CardTitle>
                   </CardHeader>
                   <CardContent>
                     <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-                      <CompareSide
-                        title="基准"
-                        result={row.base}
-                        showPass={showPass}
-                        defaultOpen={defOpen}
-                      />
-                      <CompareSide
-                        title="对比"
-                        result={row.head}
-                        showPass={showPass}
-                        defaultOpen={defOpen}
-                      />
+                      <CompareSide title="基准" result={row.base} showPass={showPass} defaultOpen={defOpen} />
+                      <CompareSide title="对比" result={row.head} showPass={showPass} defaultOpen={defOpen} />
                     </div>
                   </CardContent>
                 </Card>

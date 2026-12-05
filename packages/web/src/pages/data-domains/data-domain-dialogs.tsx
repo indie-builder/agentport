@@ -1,14 +1,7 @@
 import * as S from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Plus, Trash2 } from 'lucide-react';
-import {
-  type ComponentProps,
-  type MouseEvent,
-  type ReactNode,
-  type RefObject,
-  useEffect,
-  useState,
-} from 'react';
+import { type ComponentProps, type MouseEvent, type ReactNode, type RefObject, useEffect, useState } from 'react';
 import {
   type FieldArrayPath,
   type FieldValues,
@@ -53,9 +46,7 @@ export const mono = (v: string, cls = 'text-muted-foreground') => (
     {v}
   </code>
 );
-export const sb = (tone: BadgeTone, children: ReactNode) => (
-  <StatusBadge tone={tone}>{children}</StatusBadge>
-);
+export const sb = (tone: BadgeTone, children: ReactNode) => <StatusBadge tone={tone}>{children}</StatusBadge>;
 export const col = <T,>(
   id: string,
   header: string,
@@ -64,13 +55,8 @@ export const col = <T,>(
   o?: Omit<DataColumn<T>, 'id' | 'header' | 'width' | 'cell'>,
 ): DataColumn<T> => ({ id, header, width, cell, ...o });
 export const onlineBadge = (id: string | null) =>
-  id ? (
-    <Badge variant="secondary">在线 {shortId(id)}</Badge>
-  ) : (
-    <Badge variant="outline">未发布</Badge>
-  );
-export const focusOf = (ref: RefObject<HTMLElement | null>) => () =>
-  ref.current?.isConnected ? ref.current : null;
+  id ? <Badge variant="secondary">在线 {shortId(id)}</Badge> : <Badge variant="outline">未发布</Badge>;
+export const focusOf = (ref: RefObject<HTMLElement | null>) => () => (ref.current?.isConnected ? ref.current : null);
 export const pickTrigger =
   <T,>(ref: RefObject<HTMLElement | null>, set: (v: T) => void, v: T) =>
   (e: MouseEvent<HTMLElement>) => {
@@ -116,8 +102,7 @@ function refineKv(
   skipEmpty: boolean,
 ) {
   const { issues } = scanKv(rows, keyName, dup);
-  for (const iss of issues)
-    ctx.addIssue({ code: 'custom', path: [path, iss.index, 'key'], message: iss.message });
+  for (const iss of issues) ctx.addIssue({ code: 'custom', path: [path, iss.index, 'key'], message: iss.message });
   if (!rows.some((r) => r.key.trim() || r.value)) {
     if (emptyMsg) ctx.addIssue({ code: 'custom', path: [path], message: emptyMsg });
     return;
@@ -274,8 +259,7 @@ function DomainFields(p: {
       datasource: v.datasource,
       connection: record,
     });
-    if (!parsed.success)
-      return setRes({ ok: false, error: firstMsg(parsed.error.issues, '请检查连接配置') });
+    if (!parsed.success) return setRes({ ok: false, error: firstMsg(parsed.error.issues, '请检查连接配置') });
     setRes(null);
     try {
       setRes(await test.mutateAsync(parsed.data));
@@ -310,12 +294,7 @@ function DomainFields(p: {
           secret
           extra={
             p.canTest && (
-              <SmBtn
-                type="button"
-                disabled={d}
-                aria-busy={test.isPending}
-                onClick={() => void runTest()}
-              >
+              <SmBtn type="button" disabled={d} aria-busy={test.isPending} onClick={() => void runTest()}>
                 {test.isPending ? '测试中…' : '测试连接'}
               </SmBtn>
             )
@@ -326,17 +305,9 @@ function DomainFields(p: {
             {res.ok ? '连接成功' : `连接失败：${res.error ?? '未知错误'}`}
           </p>
         )}
-        {p.editing && (
-          <Fd.FieldDescription>连接配置不回显；留空则保留现有配置。</Fd.FieldDescription>
-        )}
+        {p.editing && <Fd.FieldDescription>连接配置不回显；留空则保留现有配置。</Fd.FieldDescription>}
       </Fd.Field>
-      <SelectField
-        control={c}
-        name="queryApprovalMode"
-        label="查询审批"
-        options={APPROVAL_MODES}
-        disabled={d}
-      />
+      <SelectField control={c} name="queryApprovalMode" label="查询审批" options={APPROVAL_MODES} disabled={d} />
     </>
   );
 }
@@ -386,13 +357,7 @@ export function DataDomainFormDialog(p: {
       }}
     >
       {(form, { pending }) => (
-        <DomainFields
-          form={form}
-          editing={Boolean(dm)}
-          canTest={p.canTest}
-          pending={pending}
-          onTesting={setTesting}
-        />
+        <DomainFields form={form} editing={Boolean(dm)} canTest={p.canTest} pending={pending} onTesting={setTesting} />
       )}
     </FormDialog>
   );
@@ -445,9 +410,7 @@ function IdentityFields(p: {
           />
           {acc.isPending && <St.LoadingState rows={2} />}
           {acc.isError && <St.ErrorState error={acc.error} onRetry={() => void acc.refetch()} />}
-          {acc.data?.items.length === 0 && (
-            <St.EmptyState variant="filter" scale="inline" title="没有匹配的业务用户" />
-          )}
+          {acc.data?.items.length === 0 && <St.EmptyState variant="filter" scale="inline" title="没有匹配的业务用户" />}
           {acc.data && acc.data.items.length > 0 && (
             <Listbox
               aria-label="可选择的业务用户"
@@ -456,18 +419,12 @@ function IdentityFields(p: {
               aria-invalid={Boolean(err) || undefined}
               aria-describedby={err ? 'dd-id-biz-err' : undefined}
               onValueChange={(n) =>
-                n !== null &&
-                p.form.setValue('businessId', n, { shouldDirty: true, shouldValidate: true })
+                n !== null && p.form.setValue('businessId', n, { shouldDirty: true, shouldValidate: true })
               }
               className="max-h-48 overflow-y-auto"
             >
               {acc.data.items.map((a) => (
-                <ListboxItem
-                  key={a.businessId}
-                  value={a.businessId}
-                  label={a.name || a.businessId}
-                  size="md"
-                >
+                <ListboxItem key={a.businessId} value={a.businessId} label={a.name || a.businessId} size="md">
                   <span className="flex min-w-0 flex-1 flex-col items-start gap-0.5 text-start">
                     <span className="truncate">{a.name || a.businessId}</span>
                     <span className="truncate font-mono text-xs text-muted-foreground">
@@ -510,9 +467,7 @@ function IdentityFields(p: {
           labels={['属性名', '属性值', '属性', '添加属性']}
           disabled={d}
         />
-        <Fd.FieldDescription>
-          属性用于把业务用户映射到数据域中的身份过滤条件；属性名不能重复。
-        </Fd.FieldDescription>
+        <Fd.FieldDescription>属性用于把业务用户映射到数据域中的身份过滤条件；属性名不能重复。</Fd.FieldDescription>
       </Fd.Field>
     </>
   );
@@ -526,9 +481,7 @@ export function IdentityDialog(p: {
   onClose: () => void;
 }) {
   const upsert = Q.useUpsertDataDomainIdentity();
-  const rows = p.identity
-    ? Object.entries(p.identity.properties).map(([key, value]) => ({ key, value }))
-    : [];
+  const rows = p.identity ? Object.entries(p.identity.properties).map(([key, value]) => ({ key, value })) : [];
   return (
     <FormDialog
       onClose={p.onClose}
@@ -551,12 +504,7 @@ export function IdentityDialog(p: {
       }}
     >
       {(form, { pending }) => (
-        <IdentityFields
-          form={form}
-          identity={p.identity}
-          canReadAccounts={p.canReadAccounts}
-          pending={pending}
-        />
+        <IdentityFields form={form} identity={p.identity} canReadAccounts={p.canReadAccounts} pending={pending} />
       )}
     </FormDialog>
   );

@@ -28,9 +28,7 @@ async function recordPolicyHit(
       sourceKind: input.sourceKind,
       sourceId: input.sourceId,
       ...(input.runId === undefined ? {} : { runId: input.runId }),
-      ...(input.sourceKind === 'model_request' || subject.kind === 'user'
-        ? { actor: subject.id }
-        : {}),
+      ...(input.sourceKind === 'model_request' || subject.kind === 'user' ? { actor: subject.id } : {}),
       matchDigest: input.matchDigest ?? '',
       snippet: input.snippet,
       ...(input.destination === undefined ? {} : { destination: input.destination }),
@@ -136,8 +134,7 @@ export async function checkOutboundPolicy(
         modelValue = depth === 1 && colon !== undefined && value === 'model';
         const d = evaluateContentPolicy({ text: value, policies, agentId, direction: 'outbound' });
         if (d.action === 'allow') return token;
-        if (d.action === 'redact' && (quoted === undefined || colon !== undefined || isModelVal))
-          d.action = 'block';
+        if (d.action === 'redact' && (quoted === undefined || colon !== undefined || isModelVal)) d.action = 'block';
         if (!strongest || RANK[d.action] > RANK[strongest.action]) strongest = d;
         return d.action === 'redact' ? JSON.stringify(d.text) : token;
       },

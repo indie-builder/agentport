@@ -31,8 +31,7 @@ import { useZodForm } from '../../lib/use-zod-form.js';
 type Plugin = S.PluginWithAgentCount;
 type Modal = null | { k: 'edit' | 'del'; p: Plugin } | { k: 'install' };
 
-const srcOf = (p: Plugin) =>
-  p.sourceId ? p.sourceId.slice(p.sourceId.indexOf('@') + 1) : '本地 ZIP';
+const srcOf = (p: Plugin) => (p.sourceId ? p.sourceId.slice(p.sourceId.indexOf('@') + 1) : '本地 ZIP');
 const capsOf = ({ capabilities: c }: Plugin) =>
   [
     c.skills.length && `${c.skills.length} 技能`,
@@ -105,9 +104,7 @@ export function PluginsPage() {
     triggerRef.current = e.currentTarget;
   };
   const focusBack = () =>
-    triggerRef.current?.isConnected
-      ? triggerRef.current
-      : (installBtnRef.current ?? moreRef.current);
+    triggerRef.current?.isConnected ? triggerRef.current : (installBtnRef.current ?? moreRef.current);
 
   const all = plugins.data ?? [];
   const visible = useMemo(() => {
@@ -118,16 +115,14 @@ export function PluginsPage() {
   }, [all, query, sort]);
 
   const importZip = async (file: File) => {
-    if (file.size > S.PLUGIN_ZIP_MAX_BYTES)
-      return toastError(new Error('插件包不能超过 4 MB，请精简后重试。'));
+    if (file.size > S.PLUGIN_ZIP_MAX_BYTES) return toastError(new Error('插件包不能超过 4 MB，请精简后重试。'));
     const slug = file.name
       .replace(/\.zip$/i, '')
       .toLowerCase()
       .replace(/[^a-z0-9-_]+/g, '-')
       .replace(/^-+|-+$/g, '')
       .slice(0, 64);
-    if (!slug)
-      return toastError(new Error('无法从文件名得到插件标识，请把 ZIP 重命名为合法的插件名。'));
+    if (!slug) return toastError(new Error('无法从文件名得到插件标识，请把 ZIP 重命名为合法的插件名。'));
     try {
       const res = await importPlugin.mutateAsync({ file, slug });
       toastSuccess(`已导入「${res.plugin.name}」`);
@@ -174,9 +169,7 @@ export function PluginsPage() {
       (p) => (
         <div className="flex min-w-0 flex-col">
           {nameLink(p, `${LINK_CLS} text-base`)}
-          {p.description && (
-            <p className="truncate text-sm text-muted-foreground">{p.description}</p>
-          )}
+          {p.description && <p className="truncate text-sm text-muted-foreground">{p.description}</p>}
         </div>
       ),
       { locked: true },
@@ -279,11 +272,7 @@ export function PluginsPage() {
         </FormDialog>
       )}
       {modal?.k === 'install' && (
-        <InstallPluginDialog
-          canImport={canImport}
-          finalFocus={focusBack}
-          onClose={() => setModal(null)}
-        />
+        <InstallPluginDialog canImport={canImport} finalFocus={focusBack} onClose={() => setModal(null)} />
       )}
       <DM.DropdownMenu controller={rowMenu}>
         <DM.DropdownMenuContent align="end" sideOffset={4} className="w-44">
@@ -303,10 +292,7 @@ export function PluginsPage() {
                   </DM.DropdownMenuItem>
                 )}
                 {allow('plugins.delete') && (
-                  <DM.DropdownMenuItem
-                    variant="destructive"
-                    onSelect={() => setModal({ k: 'del', p })}
-                  >
+                  <DM.DropdownMenuItem variant="destructive" onSelect={() => setModal({ k: 'del', p })}>
                     <I.Trash2 /> 删除
                   </DM.DropdownMenuItem>
                 )}
@@ -326,9 +312,7 @@ export function PluginsPage() {
       sort={sort}
       onSortChange={(s) => setSearch({ sort: s === 'newest' ? undefined : s })}
       view={view}
-      onViewChange={
-        visible.length > 0 ? (v) => setSearch({ view: v === 'cards' ? undefined : v }) : undefined
-      }
+      onViewChange={visible.length > 0 ? (v) => setSearch({ view: v === 'cards' ? undefined : v }) : undefined}
       rows={visible}
       rowKey={(p) => p.id}
       rowLabel={(p) => p.name}
@@ -408,8 +392,7 @@ export function PluginsPage() {
               triggerRef,
               description: `「${delTarget.name}」及其所有文件将被删除，绑定的 ${delTarget.agentCount} 个专家会失去它。`,
               onClose: () => setModal(null),
-              onConfirm: () =>
-                remove.mutateAsync(delTarget.id).then(() => toastSuccess('插件已删除')),
+              onConfirm: () => remove.mutateAsync(delTarget.id).then(() => toastSuccess('插件已删除')),
             }
           : null
       }
@@ -418,11 +401,7 @@ export function PluginsPage() {
   );
 }
 
-function InstallPluginDialog(p: {
-  onClose: () => void;
-  finalFocus: () => HTMLElement | null;
-  canImport: boolean;
-}) {
+function InstallPluginDialog(p: { onClose: () => void; finalFocus: () => HTMLElement | null; canImport: boolean }) {
   const dialog = useDialogClose(p.onClose);
   const install = Q.useInstallNativePlugin();
   const importNative = Q.useImportNativePlugin();
@@ -433,10 +412,7 @@ function InstallPluginDialog(p: {
   const form = useZodForm(installSchema, {
     defaultValues: { marketplace: '', plugin: '', slug: '' },
   });
-  const onDone = (
-    res: { plugin: { id: string; name: string }; warnings: string[]; reused: boolean },
-    msg: string,
-  ) => {
+  const onDone = (res: { plugin: { id: string; name: string }; warnings: string[]; reused: boolean }, msg: string) => {
     toastSuccess(res.reused ? '已在插件库' : msg);
     for (const w of res.warnings) toast.warning(w);
     setResults((prev) => (prev.some((i) => i.id === res.plugin.id) ? prev : [...prev, res.plugin]));
@@ -466,12 +442,7 @@ function InstallPluginDialog(p: {
       onOpenChangeComplete={dialog.onOpenChangeComplete}
       onOpenChange={guardedOpenChange(pending, dialog.close)}
     >
-      <DialogShell
-        title="安装插件"
-        closeDisabled={pending}
-        finalFocus={p.finalFocus}
-        footer={footer}
-      >
+      <DialogShell title="安装插件" closeDisabled={pending} finalFocus={p.finalFocus} footer={footer}>
         {results.length > 0 && (
           <div role="status" className="flex flex-col gap-1 border-y py-2 text-sm">
             <span className="text-xs text-muted-foreground">已加入插件库，可继续打开详情：</span>
@@ -529,17 +500,12 @@ function InstallPluginDialog(p: {
                   onClick={() => void native.refetch()}
                   disabled={native.isFetching || pending}
                 >
-                  <I.RefreshCw
-                    data-icon="inline-start"
-                    className={native.isFetching ? 'animate-spin' : undefined}
-                  />
+                  <I.RefreshCw data-icon="inline-start" className={native.isFetching ? 'animate-spin' : undefined} />
                   {native.isFetching ? '刷新中…' : '刷新'}
                 </Button>
               </div>
               {native.isPending && <ST.LoadingState rows={2} />}
-              {native.isError && (
-                <ST.ErrorState error={native.error} onRetry={() => void native.refetch()} />
-              )}
+              {native.isError && <ST.ErrorState error={native.error} onRetry={() => void native.refetch()} />}
               {native.data?.installed.length === 0 && (
                 <ST.EmptyState
                   variant="idle"
@@ -556,19 +522,13 @@ function InstallPluginDialog(p: {
               {native.data && native.data.installed.length > 0 && (
                 <ul aria-label="已安装的插件" className="divide-y divide-line border-y">
                   {native.data.installed.map((item) => {
-                    const busy =
-                      importNative.isPending && importNative.variables?.pluginId === item.pluginId;
+                    const busy = importNative.isPending && importNative.variables?.pluginId === item.pluginId;
                     return (
-                      <li
-                        key={item.pluginId}
-                        className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 text-sm"
-                      >
+                      <li key={item.pluginId} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2.5 text-sm">
                         <span className="min-w-0 truncate font-mono" title={item.pluginId}>
                           {item.pluginId}
                         </span>
-                        {item.version && (
-                          <span className="text-xs text-muted-foreground">{item.version}</span>
-                        )}
+                        {item.version && <span className="text-xs text-muted-foreground">{item.version}</span>}
                         <div className="ml-auto">
                           {item.imported ? (
                             <Badge variant="secondary">已加入</Badge>

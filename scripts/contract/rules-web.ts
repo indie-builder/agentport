@@ -23,12 +23,8 @@ const webDarkVariantRe =
   /(?:^|[\s'"`])(?:(?:[a-z0-9_*\-@]+(?:\/[a-z0-9_-]+)?(?:\[[^\]]*\])?(?:\/[a-z0-9_-]+)?|\[[^\]]+\]):)*dark:[a-z0-9![(\-@*]/i;
 
 function readCssToken(ctx: ContractContext, css: string, name: string) {
-  const m = css.match(
-    new RegExp(`${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:\\s*([^;]+);`),
-  );
-  return m?.[1] !== undefined && m.index !== undefined
-    ? { value: m[1].trim(), line: ctx.lineAt(css, m.index) }
-    : null;
+  const m = css.match(new RegExp(`${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:\\s*([^;]+);`));
+  return m?.[1] !== undefined && m.index !== undefined ? { value: m[1].trim(), line: ctx.lineAt(css, m.index) } : null;
 }
 
 function checkWebFiles(ctx: ContractContext): void {
@@ -46,10 +42,7 @@ function checkWebFiles(ctx: ContractContext): void {
     const dp = ctx.rel(file);
     if (chkPrim) {
       for (const imp of ctx.getModuleImports(file)) {
-        if (
-          ctx.matchesPackage(imp.specifier, '@radix-ui') ||
-          ctx.matchesPackage(imp.specifier, '@base-ui')
-        ) {
+        if (ctx.matchesPackage(imp.specifier, '@radix-ui') || ctx.matchesPackage(imp.specifier, '@base-ui')) {
           ctx.report(
             'web-banned-primitive',
             `${dp}:${imp.line}: 引入 ${imp.specifier}（改用 @ui-sdk/react 或 packages/web/src/components/ui/）`,
@@ -83,10 +76,7 @@ function checkWebFiles(ctx: ContractContext): void {
     if (chkHex && !file.includes('/components/ui/') && src.includes('#')) {
       for (const m of src.matchAll(/#[0-9a-fA-F]{3,8}\b/g)) {
         if (m.index !== undefined)
-          ctx.report(
-            'web-hardcoded-hex',
-            `${dp}:${ctx.lineAt(src, m.index)}: 硬编码色值 ${m[0]}（用 @theme token）`,
-          );
+          ctx.report('web-hardcoded-hex', `${dp}:${ctx.lineAt(src, m.index)}: 硬编码色值 ${m[0]}（用 @theme token）`);
       }
     }
     if (chkBtn && src.includes('buttonVariants')) {
@@ -136,10 +126,7 @@ function checkWebFiles(ctx: ContractContext): void {
           }
         },
         TemplateElement(path) {
-          if (
-            !isInTypePosition(path) &&
-            webDarkVariantRe.test(path.node.value.cooked ?? path.node.value.raw)
-          ) {
+          if (!isInTypePosition(path) && webDarkVariantRe.test(path.node.value.cooked ?? path.node.value.raw)) {
             ctx.report(
               'web-no-dark-variant',
               `${dp}:${path.node.loc?.start.line ?? 0}: 禁止使用 dark: 变体类（本项目仅亮色，删除无用 dark: 类）`,
@@ -177,9 +164,7 @@ function checkStyles(ctx: ContractContext): void {
           `packages/web/src/styles.css:${ctx.lineAt(css, m.index)}: 禁止定义 .dark 主题块`,
         );
     }
-    for (const m of css.matchAll(
-      /--color-muted\s*:\s*var\(\s*--color-muted-foreground\s*\)\s*;/g,
-    )) {
+    for (const m of css.matchAll(/--color-muted\s*:\s*var\(\s*--color-muted-foreground\s*\)\s*;/g)) {
       if (m.index !== undefined)
         ctx.report(
           'styles-muted-token',
@@ -195,10 +180,7 @@ function checkStyles(ctx: ContractContext): void {
     for (const v of ['--shadow-md', '--shadow-lg']) {
       const t = readCssToken(ctx, css, v);
       if (t?.value !== 'var(--shadow-overlay)')
-        ctx.report(
-          'styles-shadow',
-          `packages/web/src/styles.css:${t?.line ?? 1}: ${v} 必须等于 var(--shadow-overlay)`,
-        );
+        ctx.report('styles-shadow', `packages/web/src/styles.css:${t?.line ?? 1}: ${v} 必须等于 var(--shadow-overlay)`);
     }
   }
   if (ctx.hasRule('collapsible-panel-visibility')) {

@@ -35,11 +35,7 @@ function Rating({
   );
 }
 
-function RatingItem({
-  className,
-  children,
-  ...props
-}: OptClass<ComponentProps<typeof RatingItemPrimitive>>) {
+function RatingItem({ className, children, ...props }: OptClass<ComponentProps<typeof RatingItemPrimitive>>) {
   return (
     <RatingItemPrimitive
       className={mergeClassName(
@@ -50,10 +46,7 @@ function RatingItem({
     >
       {children ??
         ((s: RatingItemState) => (
-          <Star
-            aria-hidden="true"
-            className={cn(s.fill >= 1 ? 'fill-current text-fg' : 'text-subtle')}
-          />
+          <Star aria-hidden="true" className={cn(s.fill >= 1 ? 'fill-current text-fg' : 'text-subtle')} />
         ))}
     </RatingItemPrimitive>
   );

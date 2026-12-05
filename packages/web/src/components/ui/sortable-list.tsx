@@ -56,10 +56,7 @@ const sortableList = definePrimitive({
       }
       return reorder.move(value, toIndex);
     };
-    const items = () =>
-      reorder
-        .order(ctx.store.get())
-        .map((v) => ({ value: v, label: ctx.options().labels[v] ?? v }));
+    const items = () => reorder.order(ctx.store.get()).map((v) => ({ value: v, label: ctx.options().labels[v] ?? v }));
     return { reorder, move, items, focusHandle };
   },
   slots: (slot) => ({
@@ -69,8 +66,7 @@ const sortableList = definePrimitive({
       on: {
         keydown: (e, { api, store }) => {
           const m = store.get().moving;
-          if (e.defaultPrevented || (e.key !== 'Escape' && e.key !== 'Tab') || !m || m.pointer)
-            return;
+          if (e.defaultPrevented || (e.key !== 'Escape' && e.key !== 'Tab') || !m || m.pointer) return;
           if (api.reorder.keydown(e, '') && e.key === 'Escape') api.focusHandle(m.key);
         },
       },
@@ -78,12 +74,7 @@ const sortableList = definePrimitive({
         prepareAnnouncements(el.ownerDocument);
         const onClick = (e: MouseEvent) => {
           const m = part.store.get().moving;
-          if (
-            m &&
-            !m.pointer &&
-            e.target instanceof Element &&
-            e.target.closest('[data-reorder-control]')
-          ) {
+          if (m && !m.pointer && e.target instanceof Element && e.target.closest('[data-reorder-control]')) {
             part.api.reorder.cancel();
           }
         };

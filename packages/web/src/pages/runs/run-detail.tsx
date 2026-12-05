@@ -47,14 +47,7 @@ import { can } from '../../lib/access.js';
 import { type ApprovalRequest, api } from '../../lib/api.js';
 import { downloadJson } from '../../lib/browser-files.js';
 import { questionFromContent } from '../../lib/chat-state.js';
-import {
-  formatBytes,
-  formatCost,
-  formatDateTime,
-  formatDuration,
-  formatTokens,
-  shortId,
-} from '../../lib/format.js';
+import { formatBytes, formatCost, formatDateTime, formatDuration, formatTokens, shortId } from '../../lib/format.js';
 import {
   chatKeys,
   meQuery,
@@ -203,12 +196,7 @@ export function RunDetailPage() {
 
   const header = (
     <PageHeader
-      leading={
-        <BackLink
-          to={search.backTo ?? '/runs'}
-          label={search.backTo ? '返回来源' : '返回运行列表'}
-        />
-      }
+      leading={<BackLink to={search.backTo ?? '/runs'} label={search.backTo ? '返回来源' : '返回运行列表'} />}
       title={`运行 ${shortId(runId)}`}
       eyebrow={run.data ? <RunStatusBadge status={run.data.run.status} /> : null}
       actions={
@@ -270,23 +258,14 @@ export function RunDetailPage() {
                 <DropdownMenuTrigger
                   render={
                     <Button variant="ghost" size="icon" aria-label="更多操作" aria-busy={moreBusy}>
-                      {moreBusy ? (
-                        <LoaderCircle className="animate-spin" aria-hidden="true" />
-                      ) : (
-                        <EllipsisVertical />
-                      )}
+                      {moreBusy ? <LoaderCircle className="animate-spin" aria-hidden="true" /> : <EllipsisVertical />}
                     </Button>
                   }
                 />
                 <DropdownMenuContent align="end" sideOffset={4} className="w-48">
                   <DropdownMenuGroup>
                     {menuItems.map(({ key, icon: Icon, busy, label, onSelect }) => (
-                      <DropdownMenuItem
-                        key={key}
-                        disabled={busy}
-                        aria-busy={busy}
-                        onSelect={() => void onSelect()}
-                      >
+                      <DropdownMenuItem key={key} disabled={busy} aria-busy={busy} onSelect={() => void onSelect()}>
                         <Icon aria-hidden="true" />
                         {label}
                       </DropdownMenuItem>
@@ -333,12 +312,10 @@ export function RunDetailPage() {
   const appItems = approvals.data?.items ?? [];
   const pendingApps = appItems.filter((i) => !i.approvedAt && !i.deniedAt);
   const deniedApps = appItems.filter((i) => i.deniedAt !== null);
-  const activeIdx =
-    search.step !== undefined && search.step < steps.length ? search.step : steps.length - 1;
+  const activeIdx = search.step !== undefined && search.step < steps.length ? search.step : steps.length - 1;
   const activeStep = steps[activeIdx];
   const userPrompt = steps.find((s) => s.kind === 'user')?.text ?? '';
-  const lastMsgId =
-    steps.flatMap((s) => (s.kind === 'assistant' ? [s.messageId ?? null] : [])).at(-1) ?? null;
+  const lastMsgId = steps.flatMap((s) => (s.kind === 'assistant' ? [s.messageId ?? null] : [])).at(-1) ?? null;
   const runFiles = (outputs.data?.items ?? []).filter((f) => f.runId === detail.id);
   const canAnswer = can(me.data, 'runs.questions.answer');
   const canApprove = can(me.data, 'runs.approve');
@@ -352,11 +329,7 @@ export function RunDetailPage() {
       return { step, index, key: `${base}:${n}` };
     })
     .filter(({ step }) =>
-      stepFilter === 'all'
-        ? true
-        : stepFilter === 'tool'
-          ? step.kind === 'tool'
-          : step.kind !== 'tool',
+      stepFilter === 'all' ? true : stepFilter === 'tool' ? step.kind === 'tool' : step.kind !== 'tool',
     );
 
   const hasAlerts =
@@ -371,22 +344,14 @@ export function RunDetailPage() {
     ['运行耗时', formatDuration(detail.latencyMs), detail.status === 'timeout'],
     ['轮次', detail.turns ?? '—'],
     ['成本', formatCost(detail.costUsd)],
-    [
-      'Tokens 输入 / 输出',
-      `${formatTokens(detail.inputTokens)} / ${formatTokens(detail.outputTokens)}`,
-    ],
+    ['Tokens 输入 / 输出', `${formatTokens(detail.inputTokens)} / ${formatTokens(detail.outputTokens)}`],
   ];
   const ctxRows: [string, string, boolean?, boolean?][] = [
     ['运行 ID', detail.id, true, true],
     ['专家（当前）', detail.agentName ?? detail.agentId],
     ['入队时版本', detail.agentVersion != null ? `v${detail.agentVersion}` : '—', true],
     ['运行环境', detail.runtimeEnvironment?.environmentName ?? '—'],
-    [
-      '环境版本',
-      detail.runtimeEnvironment?.versionId ?? '—',
-      true,
-      detail.runtimeEnvironment !== null,
-    ],
+    ['环境版本', detail.runtimeEnvironment?.versionId ?? '—', true, detail.runtimeEnvironment !== null],
     ['开始', formatDateTime(detail.startedAt), true],
     ['结束', formatDateTime(detail.endedAt), true],
     ['Sandbox', detail.sandboxId ?? '—', true, detail.sandboxId != null],
@@ -416,15 +381,12 @@ export function RunDetailPage() {
           </div>
           <TabsList variant="line" aria-label="运行详情视图">
             <TabsTrigger value="trace">
-              执行轨迹{' '}
-              <span className="text-xs tabular-nums text-muted-foreground">{steps.length}</span>
+              执行轨迹 <span className="text-xs tabular-nums text-muted-foreground">{steps.length}</span>
             </TabsTrigger>
             <TabsTrigger value="delivery">
               交付与验收
               {runFiles.length > 0 && (
-                <span className="ml-1 text-xs tabular-nums text-muted-foreground">
-                  {runFiles.length}
-                </span>
+                <span className="ml-1 text-xs tabular-nums text-muted-foreground">{runFiles.length}</span>
               )}
             </TabsTrigger>
           </TabsList>
@@ -434,18 +396,10 @@ export function RunDetailPage() {
           {hasAlerts && (
             <div className="flex min-w-0 shrink-0 flex-col gap-3">
               {run.isError && (
-                <ErrorState
-                  error={run.error}
-                  title="刷新失败，内容仍是上次结果"
-                  onRetry={() => void run.refetch()}
-                />
+                <ErrorState error={run.error} title="刷新失败，内容仍是上次结果" onRetry={() => void run.refetch()} />
               )}
-              {failed && detail.error && (
-                <RunErrorAlert status={detail.status} error={detail.error} />
-              )}
-              {approvals.isError && (
-                <ErrorState error={approvals.error} onRetry={() => void approvals.refetch()} />
-              )}
+              {failed && detail.error && <RunErrorAlert status={detail.status} error={detail.error} />}
+              {approvals.isError && <ErrorState error={approvals.error} onRetry={() => void approvals.refetch()} />}
               {questions.isError && (
                 <ErrorState
                   title="提问状态没有加载出来"
@@ -474,10 +428,7 @@ export function RunDetailPage() {
                         const target = `${item.serverName ?? item.serverId} / ${item.toolName}`;
                         const deciding = approveMut.isPending || denyMut.isPending;
                         return (
-                          <div
-                            key={item.id}
-                            className="flex min-w-0 flex-wrap items-center justify-between gap-2"
-                          >
+                          <div key={item.id} className="flex min-w-0 flex-wrap items-center justify-between gap-2">
                             <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
                               <span className="min-w-0 font-mono text-xs text-fg [overflow-wrap:anywhere]">
                                 {target}
@@ -496,8 +447,7 @@ export function RunDetailPage() {
                                     ['deny', '拒绝', '拒绝中…', denyMut, 'destructive'],
                                   ] as const
                                 ).map(([kind, label, busyLabel, mut, variant]) => {
-                                  const busy =
-                                    mut.isPending && mut.variables?.approvalId === item.id;
+                                  const busy = mut.isPending && mut.variables?.approvalId === item.id;
                                   return (
                                     <Button
                                       key={kind}
@@ -523,10 +473,7 @@ export function RunDetailPage() {
                   {deniedApps.length > 0 && (
                     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 border-t border-line pt-2">
                       {deniedApps.map((i) => (
-                        <span
-                          key={i.id}
-                          className="min-w-0 [overflow-wrap:anywhere] text-2xs text-muted-foreground"
-                        >
+                        <span key={i.id} className="min-w-0 [overflow-wrap:anywhere] text-2xs text-muted-foreground">
                           已拒绝 {i.serverName ?? i.serverId} / {i.toolName}
                         </span>
                       ))}
@@ -540,10 +487,7 @@ export function RunDetailPage() {
             </div>
           )}
 
-          <TabsContent
-            value="trace"
-            className="flex flex-col max-xl:flex-none xl:min-h-0 xl:flex-1 xl:overflow-hidden"
-          >
+          <TabsContent value="trace" className="flex flex-col max-xl:flex-none xl:min-h-0 xl:flex-1 xl:overflow-hidden">
             <div className="grid gap-5 border-t border-line pt-4 xl:min-h-0 xl:flex-1 xl:grid-cols-[320px_minmax(0,1fr)]">
               <section className="flex min-w-0 flex-col gap-3 xl:min-h-0" aria-label="步骤">
                 <div className="flex shrink-0 flex-wrap items-center justify-between gap-2">
@@ -568,11 +512,7 @@ export function RunDetailPage() {
                     scale="section"
                     icon={<ListTree className="size-5" aria-hidden="true" />}
                     title="还没有产生执行步骤"
-                    description={
-                      cancellable
-                        ? '正在等待事件流入，稍后自动刷新。'
-                        : '本次运行未记录到步骤事件。'
-                    }
+                    description={cancellable ? '正在等待事件流入，稍后自动刷新。' : '本次运行未记录到步骤事件。'}
                   />
                 ) : !filteredSteps.length ? (
                   <EmptyState variant="filter" scale="inline" title="该分类下没有步骤" />
@@ -581,20 +521,13 @@ export function RunDetailPage() {
                     variant="bare"
                     aria-label="执行步骤"
                     value={
-                      activeIdx >= 0 && filteredSteps.some((e) => e.index === activeIdx)
-                        ? String(activeIdx)
-                        : null
+                      activeIdx >= 0 && filteredSteps.some((e) => e.index === activeIdx) ? String(activeIdx) : null
                     }
                     onValueChange={(v) => v !== null && patchSearch({ step: Number(v) })}
                     className="min-h-0 flex-1 overflow-y-auto overscroll-contain max-xl:max-h-80"
                   >
                     {filteredSteps.map(({ step, index, key }) => (
-                      <ListboxItem
-                        key={key}
-                        size="lg"
-                        value={String(index)}
-                        label={`${index + 1} ${stepName(step)}`}
-                      >
+                      <ListboxItem key={key} size="lg" value={String(index)} label={`${index + 1} ${stepName(step)}`}>
                         <StepRowContent
                           num={index + 1}
                           step={step}
@@ -619,9 +552,7 @@ export function RunDetailPage() {
                   }
                   step={activeStep}
                   index={activeIdx}
-                  question={
-                    activeStep ? questionForStep(activeStep, liveQs, cancellable) : undefined
-                  }
+                  question={activeStep ? questionForStep(activeStep, liveQs, cancellable) : undefined}
                   live={cancellable && canAnswer}
                 />
               </section>
@@ -633,18 +564,9 @@ export function RunDetailPage() {
             className="max-xl:flex-none xl:min-h-0 xl:flex-1 xl:overflow-y-auto xl:overscroll-contain"
           >
             <div className="flex min-w-0 flex-col gap-6 border-t border-line pt-4">
-              <CursorListFooter
-                query={outputs}
-                autoDrain
-                errorTitle="后续成果没有加载完整"
-                className="justify-start"
-              />
+              <CursorListFooter query={outputs} autoDrain errorTitle="后续成果没有加载完整" className="justify-start" />
               {outputs.isError && !outputs.isFetchNextPageError && (
-                <ErrorState
-                  title="成果没有加载出来"
-                  error={outputs.error}
-                  onRetry={() => void outputs.refetch()}
-                />
+                <ErrorState title="成果没有加载出来" error={outputs.error} onRetry={() => void outputs.refetch()} />
               )}
               {runFiles.length > 0 && (
                 <section className="flex min-w-0 flex-col gap-2" aria-label="产出文件">
@@ -654,15 +576,9 @@ export function RunDetailPage() {
                   </div>
                   <ul className="divide-y divide-line rounded-item border border-line bg-surface">
                     {runFiles.map((f) => (
-                      <li
-                        key={f.path}
-                        className="flex min-w-0 items-center justify-between gap-3 px-3 py-2 text-xs"
-                      >
+                      <li key={f.path} className="flex min-w-0 items-center justify-between gap-3 px-3 py-2 text-xs">
                         <span className="flex min-w-0 items-center gap-2">
-                          <FileText
-                            className="size-3.5 shrink-0 text-muted-foreground"
-                            aria-hidden="true"
-                          />
+                          <FileText className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                           <span className="min-w-0 truncate font-mono text-fg" title={f.path}>
                             {f.path}
                           </span>

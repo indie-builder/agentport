@@ -12,9 +12,7 @@ export async function runProbe(): Promise<void> {
     const client = new Client({ name: 'agentport-probe', version: '0.1.0' });
     const transport = new StdioClientTransport({ ...parsed.data, stderr: 'pipe' });
     if (transport.stderr && 'setEncoding' in transport.stderr)
-      (transport.stderr as Readable)
-        .setEncoding('utf8')
-        .on('data', (c: string) => process.stderr.write(c));
+      (transport.stderr as Readable).setEncoding('utf8').on('data', (c: string) => process.stderr.write(c));
     try {
       const opts = { timeout: S.SANDBOX_PROBE_CONNECT_TIMEOUT_MS };
       await client.connect(transport, opts);

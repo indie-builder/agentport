@@ -2,12 +2,7 @@ import { renderElement } from '@ui-sdk/react/primitive';
 import type * as React from 'react';
 import { Button } from '@/components/ui/button';
 import { type ElementPartProps, mergeClassName, renderPart } from '@/components/ui/part-class';
-import {
-  ScrollArea,
-  ScrollAreaScrollbar,
-  ScrollAreaThumb,
-  ScrollAreaViewport,
-} from '@/components/ui/scroll-area';
+import { ScrollArea, ScrollAreaScrollbar, ScrollAreaThumb, ScrollAreaViewport } from '@/components/ui/scroll-area';
 import { cn } from '@/lib/cn';
 
 const ATT_SIZE = {
@@ -115,11 +110,7 @@ export const AttachmentActions = renderPart(
   'attachment-actions',
   'relative z-20 flex shrink-0 items-center group-data-[orientation=vertical]/attachment:absolute group-data-[orientation=vertical]/attachment:top-3 group-data-[orientation=vertical]/attachment:end-3 group-data-[orientation=vertical]/attachment:gap-1',
 );
-export const AttachmentAction = ({
-  variant,
-  size = 'icon-xs',
-  ...props
-}: React.ComponentProps<typeof Button>) => (
+export const AttachmentAction = ({ variant, size = 'icon-xs', ...props }: React.ComponentProps<typeof Button>) => (
   <Button variant={variant ?? 'ghost'} size={size} {...props} />
 );
 

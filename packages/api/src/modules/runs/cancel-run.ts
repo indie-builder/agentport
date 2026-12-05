@@ -2,10 +2,7 @@ import { type Database, repo } from '@agentport/db';
 import { getQueue, publishRun, requestRunCancel } from '../../queue/producer.js';
 
 export type CancelAgentRunResult = 'queued' | 'running' | null;
-export async function cancelAgentRun(
-  c: { db: Database },
-  id: string,
-): Promise<CancelAgentRunResult> {
+export async function cancelAgentRun(c: { db: Database }, id: string): Promise<CancelAgentRunResult> {
   if (await repo.runs.cancelQueuedRun(c.db, id)) {
     await publishRun(id, { type: 'run_finished', status: 'cancelled' });
     await getQueue()

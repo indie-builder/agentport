@@ -27,8 +27,7 @@ export const usePlugins = (o: { enabled?: boolean | undefined } = {}) =>
     enabled: o.enabled ?? true,
   });
 export const usePlugin = (id: string) => useQuery(pluginQuery(id));
-export const useNativePlugins = (enabled = true) =>
-  F.useQ(pluginKeys.native, () => p.native({}), { enabled });
+export const useNativePlugins = (enabled = true) => F.useQ(pluginKeys.native, () => p.native({}), { enabled });
 export const useUpdatePlugin = F.mut(
   (v: { id: string; input: Partial<S.PluginInput>; expectedUpdatedAt?: string }) =>
     p.update({
@@ -42,10 +41,10 @@ export const useUpdatePlugin = F.mut(
 );
 export const useImportPlugin = F.mut(
   (v: { file: Blob; slug: string }) =>
-    nativeRequest<{ plugin: S.Plugin; warnings: string[] }>(
-      `/plugins/import?slug=${encodeURIComponent(v.slug)}`,
-      { method: 'POST', body: v.file },
-    ),
+    nativeRequest<{ plugin: S.Plugin; warnings: string[] }>(`/plugins/import?slug=${encodeURIComponent(v.slug)}`, {
+      method: 'POST',
+      body: v.file,
+    }),
   [pluginKeys.all],
 );
 export const useInstallNativePlugin = F.mut(

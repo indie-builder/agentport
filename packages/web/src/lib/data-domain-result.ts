@@ -14,17 +14,13 @@ const DATE_LIKE =
   /^(\d{4})[-/](0[1-9]|1[0-2])([-/](0[1-9]|[12]\d|3[01]))?([T ]([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?(\.\d+)?(Z|[+-]([01]\d|2[0-3]):?[0-5]\d)?)?$/;
 const TIME_LIKE = /^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/;
 
-const numVal = (v: unknown): number | null =>
-  typeof v === 'number' && Number.isFinite(v) ? v : null;
+const numVal = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 const isIdCol = (n: string) => {
   const s = n.trim().toLowerCase();
   return s === 'id' || s.endsWith('_id');
 };
 
-export function dataDomainResultFromTool(
-  name: string,
-  result: string | undefined,
-): DataDomainQueryResult | null {
+export function dataDomainResultFromTool(name: string, result: string | undefined): DataDomainQueryResult | null {
   if (result === undefined || !RUN_SQL_TOOL.test(name)) return null;
   let raw: unknown;
   try {
@@ -63,12 +59,8 @@ export const inferColumnTypes = (columns: string[], rows: unknown[][]): ('number
 
 export function chartPlan(columns: string[], rows: unknown[][]) {
   const types = inferColumnTypes(columns, rows);
-  const dimensions = columns.flatMap((name, index) =>
-    types[index] === 'text' ? [{ index, name }] : [],
-  );
-  const measures = columns.flatMap((name, index) =>
-    types[index] === 'number' ? [{ index, name }] : [],
-  );
+  const dimensions = columns.flatMap((name, index) => (types[index] === 'text' ? [{ index, name }] : []));
+  const measures = columns.flatMap((name, index) => (types[index] === 'number' ? [{ index, name }] : []));
   return {
     dimensions,
     measures,
@@ -81,8 +73,7 @@ function dateValue(text: string): number | null {
   if (t) return Number(t[1]) * 3600 + Number(t[2]) * 60 + Number(t[3] ?? 0);
   const m = DATE_LIKE.exec(text);
   if (!m) return null;
-  if (m[4] && Number(m[4]) > new Date(Date.UTC(Number(m[1]), Number(m[2]), 0)).getUTCDate())
-    return null;
+  if (m[4] && Number(m[4]) > new Date(Date.UTC(Number(m[1]), Number(m[2]), 0)).getUTCDate()) return null;
   const ts = Date.parse(text);
   return Number.isFinite(ts) ? ts : null;
 }
@@ -90,15 +81,9 @@ function dateValue(text: string): number | null {
 export const formatCell = (v: unknown): string =>
   v == null ? '—' : typeof v === 'object' ? (JSON.stringify(v) ?? '') : String(v);
 
-export function suggestChartType(
-  columns: string[],
-  rows: unknown[][],
-  dimIdx: number,
-  measIdx: number,
-): ChartType {
+export function suggestChartType(columns: string[], rows: unknown[][], dimIdx: number, measIdx: number): ChartType {
   const types = inferColumnTypes(columns, rows);
-  if (dimIdx !== measIdx && types[dimIdx] === 'number' && types[measIdx] === 'number')
-    return 'scatter';
+  if (dimIdx !== measIdx && types[dimIdx] === 'number' && types[measIdx] === 'number') return 'scatter';
   const dates: number[] = [];
   for (const r of rows) {
     const v = r[dimIdx];
@@ -132,17 +117,11 @@ export function aggregateChartData(
   measIdx: number,
   agg: ChartAggregation,
 ): { label: string; value: number | null }[] {
-  if (agg === 'none')
-    return rows.map((r) => ({ label: formatCell(r[dimIdx]), value: numVal(r[measIdx]) }));
+  if (agg === 'none') return rows.map((r) => ({ label: formatCell(r[dimIdx]), value: numVal(r[measIdx]) }));
   const groups = new Map<string, { label: string; values: number[] }>();
   for (const r of rows) {
     const d = r[dimIdx];
-    const k =
-      d == null
-        ? 'null'
-        : typeof d === 'object'
-          ? `json:${JSON.stringify(d)}`
-          : `${typeof d}:${String(d)}`;
+    const k = d == null ? 'null' : typeof d === 'object' ? `json:${JSON.stringify(d)}` : `${typeof d}:${String(d)}`;
     const g = groups.get(k) ?? { label: formatCell(d), values: [] };
     const v = numVal(r[measIdx]);
     if (v !== null) g.values.push(v);
@@ -151,11 +130,7 @@ export function aggregateChartData(
   return [...groups.values()].map(({ label, values }) => ({ label, value: aggVal(values, agg) }));
 }
 
-export const scatterChartData = (
-  rows: unknown[][],
-  xi: number,
-  yi: number,
-): { x: number; y: number }[] =>
+export const scatterChartData = (rows: unknown[][], xi: number, yi: number): { x: number; y: number }[] =>
   rows.flatMap((r) => {
     const x = numVal(r[xi]);
     const y = numVal(r[yi]);
