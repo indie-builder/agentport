@@ -1,753 +1,264 @@
 import { z } from 'zod';
-import type { OpenUiDefinedComponent, OpenUiDefinitions, OpenUiKit } from './kit.js';
+import { E, T } from '../z.js';
 import {
   OPENUI_COMPONENT_GROUPS,
   OPENUI_COMPONENT_NAMES,
   OPENUI_DESCRIPTIONS,
   OPENUI_ROOT,
-  type OpenUiComponentName,
 } from './meta.js';
 
-/**
- * 官方 chat 库 84 个组件的真实 Zod 契约，逐字段照抄官方源码
- * （@openuidev/react-ui 0.20.1 `src/genui-lib/**`）。
- *
- * 不写成生成的 JSON Schema 再反编译：反编译会丢 `default`、`min(2)`、
- * `z.record` 的值类型、`.refine` 语义约束，以及 `reactive()` 的绑定标记。
- *
- * `shared` 只依赖 zod；两端各自注入官方原语：
- * - web：react-lang 的 defineComponent / action / reactive（含渲染器）；
- * - 服务端不调用本函数，只读官方 CLI 生成的 LibrarySpec。
- *
- * 参数按 props 的 key 顺序定位，字段顺序与组件注册顺序都是线格式，不得重排。
- */
-
 type AnySchema = z.core.$ZodType;
-
-function refUnion(options: AnySchema[]): AnySchema {
-  const [first, second, ...rest] = options;
-  if (first === undefined || second === undefined) {
-    throw new Error('OpenUI union needs at least two members');
-  }
-  return z.union([first, second, ...rest]);
+export interface OpenUiKit<C> {
+  defineComponent<T extends z.core.$ZodObject>(config: {
+    name: string;
+    description: string;
+    props: T;
+    component: C;
+  }): OpenUiDefinedComponent<C, T>;
+  action(): AnySchema & { optional(): AnySchema };
+  reactive<T extends z.ZodType>(schema: T): AnySchema;
+}
+interface OpenUiDefinedComponent<C, T extends z.core.$ZodObject = z.core.$ZodObject> {
+  name: string;
+  description: string;
+  props: T;
+  component: C;
+  ref: AnySchema;
 }
 
-const rules = z
-  .object({
-    required: z.boolean().optional(),
-    email: z.boolean().optional(),
-    url: z.boolean().optional(),
-    numeric: z.boolean().optional(),
-    min: z.number().optional(),
-    max: z.number().optional(),
-    minLength: z.number().optional(),
-    maxLength: z.number().optional(),
-    pattern: z.string().optional(),
-  })
-  .optional();
+const s = z.string(),
+  so = s.optional(),
+  n = z.number(),
+  no = n.optional(),
+  b = z.boolean(),
+  bo = b.optional();
+const a = <T extends AnySchema>(item: T) => z.array(item);
+const o = z.object;
+const u = (items: AnySchema[]): AnySchema => {
+  const [first, second, ...rest] = items;
+  if (!first || !second) throw new Error('OpenUI union needs at least two members');
+  return z.union([first, second, ...rest]);
+};
+const en = (vals: string) => z.enum(vals.split('|') as [string, ...string[]]);
+const rules = T(
+  'required:bo,email:bo,url:bo,numeric:bo,min:no,max:no,minLength:no,maxLength:no,pattern:so',
+).optional();
+const trend = T('direction:e:up|down,value:n').optional();
+const entityRow = T('left,right,rightVariant:e=text:text|number');
+const soaOpt = z.union([s, a(s)]).optional();
 
-const trend = z.object({ direction: z.enum(['up', 'down']), value: z.number() });
-
-const entityRow = z.object({
-  left: z.string(),
-  right: z.string(),
-  rightVariant: z.enum(['text', 'number']).default('text'),
-});
-
-export function createOpenUiDefinitions<C>(
-  kit: OpenUiKit<C>,
-  renderers: Record<string, C> = {},
-): OpenUiDefinitions<C> {
-  const registry: OpenUiDefinedComponent<C>[] = [];
-  const def = <T extends z.core.$ZodObject>(
-    name: OpenUiComponentName,
-    props: T,
-  ): OpenUiDefinedComponent<C, T> => {
-    const component = kit.defineComponent({
+export function createOpenUiDefinitions<C>(kit: OpenUiKit<C>, renderers: Record<string, C> = {}) {
+  const byName = new Map<string, OpenUiDefinedComponent<C>>();
+  const def = <T extends z.core.$ZodObject>(name: string, props: T) => {
+    const c = kit.defineComponent({
       name,
-      description: OPENUI_DESCRIPTIONS[name],
+      description: OPENUI_DESCRIPTIONS[name] ?? '',
       props,
       component: renderers[name] as C,
     });
-    registry.push(component);
-    return component;
+    byName.set(name, c);
+    return c;
   };
+  const ref = (name: string): AnySchema => {
+    const c = byName.get(name);
+    if (!c) throw new Error(`OpenUI component ${name} is missing`);
+    return c.ref;
+  };
+  const refs = (csv: string) => csv.split('|').map(ref);
+  // kit.reactive mutates schema identity; pass fresh instances only.
+  const parseType = (tok: string): AnySchema => {
+    if (tok === 's') return s;
+    if (tok === 's?') return so;
+    if (tok === 'n') return n;
+    if (tok === 'n?') return no;
+    if (tok === 'b') return b;
+    if (tok === 'b?') return bo;
+    if (tok === 'b=0') return b.default(false);
+    if (tok === 'b=1') return b.default(true);
+    if (tok === 'any') return z.any();
+    if (tok === 'as') return a(s);
+    if (tok === 'an') return a(n);
+    if (tok === 'an?') return a(n).optional();
+    if (tok === 'ann') return a(n.nullable());
+    if (tok === 'soa?') return soaOpt;
+    if (tok === 'gap?') return z.union([n, s]).optional();
+    if (tok === 'act') return kit.action().optional();
+    if (tok === 'rules') return rules;
+    if (tok === 'trend') return trend;
+    if (tok === 'rs') return kit.reactive(z.string().optional());
+    if (tok === 'rb') return kit.reactive(z.boolean().optional());
+    if (tok === 'ru') return kit.reactive(z.unknown().optional());
+    if (tok === 'ran') return kit.reactive(z.array(z.number()).optional());
+    if (tok === 'rm') return kit.reactive(z.record(z.string(), z.boolean()).optional());
+    const ci = tok.indexOf(':');
+    const tag = tok.slice(0, ci),
+      arg = tok.slice(ci + 1);
+    if (tag === 'e') return en(arg);
+    if (tag === 'e?') return en(arg).optional();
+    if (tag.startsWith('e=')) return en(arg).default(tag.slice(2));
+    if (tag === 'r') return ref(arg);
+    if (tag === 'r?') return z.optional(ref(arg));
+    if (tag === 'a') return a(ref(arg));
+    if (tag === 'a0') return a(ref(arg)).default([]);
+    if (tag === 'a+') return a(ref(arg)).min(2);
+    if (tag === 'u') return u(refs(arg));
+    if (tag === 'u?') return z.optional(u(refs(arg)));
+    throw new Error(`Unknown OpenUI spec token: ${tok}`);
+  };
+  const spec = (text: string) =>
+    o(
+      Object.fromEntries(
+        text
+          .split(',')
+          .map((p) => [p.slice(0, p.indexOf(':')), parseType(p.slice(p.indexOf(':') + 1))]),
+      ),
+    );
+  const load = (table: string) => {
+    for (const row of table.split(';')) {
+      const sp = row.indexOf(' ');
+      def(row.slice(0, sp), spec(row.slice(sp + 1)));
+    }
+  };
+  const inlineTxt =
+    'variant:e=text:text|number,value:s,subtext:s?,subtextVariant:e=text:text|number|metric,size:e=sm:xs|sm|md|lg';
+  const c2d = (v: string) =>
+    `labels:as,series:a:Series,variant:e?:${v},xLabel:s?,yLabel:s?,height:n?`;
+  const cBlk = (item: string, l = 'grid|carousel') =>
+    `items:a+:${item},layout:e=grid:${l},responsive:b=1,action:act,gap:gap?`;
 
-  const Icon = def(
+  def(
     'Icon',
-    z.object({
-      name: z
-        .string()
-        .describe("lucide-react icon name in kebab-case (e.g. 'circle-check', 'rocket')."),
-      category: z
-        .string()
-        .optional()
-        .describe(
-          "Optional icon category (e.g. 'finance', 'charts', 'security', 'travel', 'people', 'time') used to pick a topical fallback icon when `name` doesn't resolve.",
-        ),
-    }),
-  );
-  const Image = def('Image', z.object({ alt: z.string(), src: z.string().optional() }));
-  const ImageBlock = def('ImageBlock', z.object({ src: z.string(), alt: z.string().optional() }));
-  const ImageGallery = def(
-    'ImageGallery',
-    z.object({
-      images: z.array(
-        z.object({ src: z.string(), alt: z.string().optional(), details: z.string().optional() }),
+    o({
+      name: s.describe("lucide-react icon name in kebab-case (e.g. 'circle-check', 'rocket')."),
+      category: so.describe(
+        "Optional icon category (e.g. 'finance', 'charts', 'security', 'travel', 'people', 'time') used to pick a topical fallback icon when `name` doesn't resolve.",
       ),
     }),
   );
-  const TextContent = def(
-    'TextContent',
-    z.object({
-      text: z.string(),
-      size: z.enum(['small', 'default', 'large', 'small-heavy', 'large-heavy']).optional(),
-    }),
+  load('Image alt:s,src:s?;ImageBlock src:s,alt:s?');
+  def('ImageGallery', o({ images: a(spec('src:s,alt:s?,details:s?')) }));
+  load(
+    `TextContent text:s,size:e?:small|default|large|small-heavy|large-heavy;MarkDownRenderer textMarkdown:s,variant:e?:clear|card|sunk;CardHeader title:s?,subtitle:s?;Callout variant:e:info|warning|error|success|neutral,title:s,description:s,visible:rb;TextCallout variant:e?:neutral|info|warning|success|danger,title:s?,description:s?;CodeBlock language:s,codeString:s;Separator orientation:e?:horizontal|vertical,decorative:b?;Series category:s,values:ann;BarChart ${c2d('grouped|stacked')};LineChart ${c2d('linear|natural|step')};AreaChart ${c2d('linear|natural|step')};RadarChart labels:as,series:a:Series;HorizontalBarChart labels:as,series:a:Series,variant:e?:grouped|stacked,xLabel:s?,yLabel:s?;PieChart labels:as,values:an,variant:e?:pie|donut,appearance:e?:circular|semiCircular;RadialChart labels:as,values:an;SingleStackedBarChart labels:as,values:an;Slice category:s,value:n;Point x:n,y:n,z:n?;ScatterSeries name:s,points:a:Point;ScatterChart datasets:a:ScatterSeries,xLabel:s?,yLabel:s?;Col label:s,data:any,type:e?:string|number|action;Table columns:a:Col;TagBlock tags:as,size:e?:sm|md|lg;Tag text:s,icon:r?:Icon,size:e?:sm|md|lg,variant:e?:neutral|info|success|warning|danger;Button label:s,action:act,variant:e?:primary|secondary|tertiary,type:e?:normal|destructive,size:e?:extra-small|small|medium|large;Buttons buttons:a:Button,direction:e?:row|column;IconButton name:s,icon:r:Icon,action:act,variant:e?:primary|secondary|tertiary,size:e?:extra-small|small|medium|large,shape:e?:square|circle`,
   );
-  const MarkDownRenderer = def(
-    'MarkDownRenderer',
-    z.object({ textMarkdown: z.string(), variant: z.enum(['clear', 'card', 'sunk']).optional() }),
-  );
-  const CardHeader = def(
-    'CardHeader',
-    z.object({ title: z.string().optional(), subtitle: z.string().optional() }),
-  );
-  const Callout = def(
-    'Callout',
-    z.object({
-      variant: z.enum(['info', 'warning', 'error', 'success', 'neutral']),
-      title: z.string(),
-      description: z.string(),
-      // 官方是 reactive：模型可以写 $visible 并在 3 秒后由运行时置 false。
-      visible: kit.reactive(z.boolean().optional()),
-    }),
-  );
-  const TextCallout = def(
-    'TextCallout',
-    z.object({
-      variant: z.enum(['neutral', 'info', 'warning', 'success', 'danger']).optional(),
-      title: z.string().optional(),
-      description: z.string().optional(),
-    }),
-  );
-  const CodeBlock = def('CodeBlock', z.object({ language: z.string(), codeString: z.string() }));
-  const Separator = def(
-    'Separator',
-    z.object({
-      orientation: z.enum(['horizontal', 'vertical']).optional(),
-      decorative: z.boolean().optional(),
-    }),
-  );
-
-  const Series = def(
-    'Series',
-    z.object({ category: z.string(), values: z.array(z.number().nullable()) }),
-  );
-  const chart2D = <V extends string>(variants: readonly [V, ...V[]]) =>
-    z.object({
-      labels: z.array(z.string()),
-      series: z.array(Series.ref),
-      variant: z.enum(variants).optional(),
-      xLabel: z.string().optional(),
-      yLabel: z.string().optional(),
-      height: z.number().optional(),
-    });
-  const BarChart = def('BarChart', chart2D(['grouped', 'stacked']));
-  const LineChart = def('LineChart', chart2D(['linear', 'natural', 'step']));
-  const AreaChart = def('AreaChart', chart2D(['linear', 'natural', 'step']));
-  const RadarChart = def(
-    'RadarChart',
-    z.object({ labels: z.array(z.string()), series: z.array(Series.ref) }),
-  );
-  const HorizontalBarChart = def(
-    'HorizontalBarChart',
-    z.object({
-      labels: z.array(z.string()),
-      series: z.array(Series.ref),
-      variant: z.enum(['grouped', 'stacked']).optional(),
-      xLabel: z.string().optional(),
-      yLabel: z.string().optional(),
-    }),
-  );
-  const PieChart = def(
-    'PieChart',
-    z.object({
-      labels: z.array(z.string()),
-      values: z.array(z.number()),
-      variant: z.enum(['pie', 'donut']).optional(),
-      appearance: z.enum(['circular', 'semiCircular']).optional(),
-    }),
-  );
-  const RadialChart = def(
-    'RadialChart',
-    z.object({ labels: z.array(z.string()), values: z.array(z.number()) }),
-  );
-  const SingleStackedBarChart = def(
-    'SingleStackedBarChart',
-    z.object({ labels: z.array(z.string()), values: z.array(z.number()) }),
-  );
-  def('Slice', z.object({ category: z.string(), value: z.number() }));
-  const Point = def('Point', z.object({ x: z.number(), y: z.number(), z: z.number().optional() }));
-  const ScatterSeries = def(
-    'ScatterSeries',
-    z.object({ name: z.string(), points: z.array(Point.ref) }),
-  );
-  const ScatterChart = def(
-    'ScatterChart',
-    z.object({
-      datasets: z.array(ScatterSeries.ref),
-      xLabel: z.string().optional(),
-      yLabel: z.string().optional(),
-    }),
-  );
-
-  const Col = def(
-    'Col',
-    z.object({
-      label: z.string(),
-      data: z.any(),
-      type: z.enum(['string', 'number', 'action']).optional(),
-    }),
-  );
-  const Table = def('Table', z.object({ columns: z.array(Col.ref) }));
-  const TagBlock = def(
-    'TagBlock',
-    z.object({ tags: z.array(z.string()), size: z.enum(['sm', 'md', 'lg']).optional() }),
-  );
-  const Tag = def(
-    'Tag',
-    z.object({
-      text: z.string(),
-      icon: z.optional(Icon.ref),
-      size: z.enum(['sm', 'md', 'lg']).optional(),
-      variant: z.enum(['neutral', 'info', 'success', 'warning', 'danger']).optional(),
-    }),
-  );
-
-  const Button = def(
-    'Button',
-    z.object({
-      label: z.string(),
-      action: kit.action().optional(),
-      variant: z.enum(['primary', 'secondary', 'tertiary']).optional(),
-      type: z.enum(['normal', 'destructive']).optional(),
-      size: z.enum(['extra-small', 'small', 'medium', 'large']).optional(),
-    }),
-  );
-  const Buttons = def(
-    'Buttons',
-    z.object({ buttons: z.array(Button.ref), direction: z.enum(['row', 'column']).optional() }),
-  );
-  const IconButton = def(
-    'IconButton',
-    z.object({
-      name: z.string(),
-      icon: Icon.ref,
-      action: kit.action().optional(),
-      variant: z.enum(['primary', 'secondary', 'tertiary']).optional(),
-      size: z.enum(['extra-small', 'small', 'medium', 'large']).optional(),
-      shape: z.enum(['square', 'circle']).optional(),
-    }),
-  );
-
-  const ListItem = def(
+  def(
     'ListItem',
-    z.object({
-      title: z.string(),
-      subtitle: z.string().optional(),
-      image: z.object({ src: z.string(), alt: z.string() }).optional(),
-      actionLabel: z.string().optional(),
+    o({
+      title: s,
+      subtitle: so,
+      image: spec('src:s,alt:s').optional(),
+      actionLabel: so,
       action: kit.action().optional(),
     }),
   );
-  const ListBlock = def(
-    'ListBlock',
-    z.object({
-      items: z.array(ListItem.ref),
-      variant: z.enum(['number', 'image']).optional(),
-      size: z.enum(['default', 'small']).optional(),
-    }),
+  load(
+    'ListBlock items:a:ListItem,variant:e?:number|image,size:e?:default|small;FollowUpItem text:s;FollowUpBlock items:a:FollowUpItem;Input name:s,placeholder:s?,type:e?:text|email|password|number|url,rules:rules,value:rs;TextArea name:s,placeholder:s?,rows:n?,rules:rules,value:rs;SelectItem value:s,label:s;Select name:s,items:a:SelectItem,placeholder:s?,rules:rules,value:rs,size:e?:small|medium|large;DatePicker name:s,mode:e?:single|range,rules:rules,value:ru;Slider name:s,variant:e:continuous|discrete,min:n,max:n,step:n?,defaultValue:an?,label:s?,rules:rules,value:ran;CheckBoxItem label:s,description:s,name:s,defaultChecked:b?;CheckBoxGroup name:s,items:a:CheckBoxItem,rules:rules,value:rm;RadioItem label:s,description:s,value:s;RadioGroup name:s,items:a:RadioItem,defaultValue:s?,rules:rules,value:rs;SwitchItem label:s?,description:s?,name:s,defaultChecked:b?;SwitchGroup name:s,items:a:SwitchItem,variant:e?:clear|card|sunk,value:rm;ChipItem value:s,label:s,icon:r?:Icon,disabled:b?;Chips name:s,type:e=multiple:single|multiple,items:a0:ChipItem,rules:rules,defaultValue:soa?;OptionCard value:s,title:s,subtitle:s?,topContent:u?:Icon|Image,disabled:b?;OptionCards name:s,type:e=single:single|multiple,items:a0:OptionCard,rules:rules,defaultValue:soa?;FormControl label:s,input:u:Input|TextArea|Select|DatePicker|Slider|CheckBoxGroup|RadioGroup|Chips|OptionCards,hint:s?;Form name:s,buttons:r:Buttons,fields:a0:FormControl;StepsItem title:s,details:s;Steps items:a:StepsItem;InlineHeader heading:s,description:s?',
   );
-  const FollowUpItem = def('FollowUpItem', z.object({ text: z.string() }));
-  const FollowUpBlock = def('FollowUpBlock', z.object({ items: z.array(FollowUpItem.ref) }));
-
-  const Input = def(
-    'Input',
-    z.object({
-      name: z.string(),
-      placeholder: z.string().optional(),
-      type: z.enum(['text', 'email', 'password', 'number', 'url']).optional(),
-      rules,
-      value: kit.reactive(z.string().optional()),
-    }),
-  );
-  const TextArea = def(
-    'TextArea',
-    z.object({
-      name: z.string(),
-      placeholder: z.string().optional(),
-      rows: z.number().optional(),
-      rules,
-      value: kit.reactive(z.string().optional()),
-    }),
-  );
-  const SelectItem = def('SelectItem', z.object({ value: z.string(), label: z.string() }));
-  const Select = def(
-    'Select',
-    z.object({
-      name: z.string(),
-      items: z.array(SelectItem.ref),
-      placeholder: z.string().optional(),
-      rules,
-      value: kit.reactive(z.string().optional()),
-      size: z.enum(['small', 'medium', 'large']).optional(),
-    }),
-  );
-  const DatePicker = def(
-    'DatePicker',
-    z.object({
-      name: z.string(),
-      mode: z.enum(['single', 'range']).optional(),
-      rules,
-      value: kit.reactive(z.unknown().optional()),
-    }),
-  );
-  const Slider = def(
-    'Slider',
-    z.object({
-      name: z.string(),
-      variant: z.enum(['continuous', 'discrete']),
-      min: z.number(),
-      max: z.number(),
-      step: z.number().optional(),
-      defaultValue: z.array(z.number()).optional(),
-      label: z.string().optional(),
-      rules,
-      value: kit.reactive(z.array(z.number()).optional()),
-    }),
-  );
-  const CheckBoxItem = def(
-    'CheckBoxItem',
-    z.object({
-      label: z.string(),
-      description: z.string(),
-      name: z.string(),
-      defaultChecked: z.boolean().optional(),
-    }),
-  );
-  const CheckBoxGroup = def(
-    'CheckBoxGroup',
-    z.object({
-      name: z.string(),
-      items: z.array(CheckBoxItem.ref),
-      rules,
-      value: kit.reactive(z.record(z.string(), z.boolean()).optional()),
-    }),
-  );
-  const RadioItem = def(
-    'RadioItem',
-    z.object({ label: z.string(), description: z.string(), value: z.string() }),
-  );
-  const RadioGroup = def(
-    'RadioGroup',
-    z.object({
-      name: z.string(),
-      items: z.array(RadioItem.ref),
-      defaultValue: z.string().optional(),
-      rules,
-      value: kit.reactive(z.string().optional()),
-    }),
-  );
-  const SwitchItem = def(
-    'SwitchItem',
-    z.object({
-      label: z.string().optional(),
-      description: z.string().optional(),
-      name: z.string(),
-      defaultChecked: z.boolean().optional(),
+  def(
+    'EntityList',
+    o({
+      rows: a(entityRow).default([]),
+      size: E('small,default').default('default'),
+      header: entityRow.optional(),
+      footer: entityRow.optional(),
+    }).refine(({ size, header, footer }) => size === 'default' || (!header && !footer), {
+      message: 'EntityList size="small" does not support header or footer.',
+      path: ['size'],
     }),
   );
   def(
-    'SwitchGroup',
-    z.object({
-      name: z.string(),
-      items: z.array(SwitchItem.ref),
-      variant: z.enum(['clear', 'card', 'sunk']).optional(),
-      value: kit.reactive(z.record(z.string(), z.boolean()).optional()),
-    }),
-  );
-  const ChipItem = def(
-    'ChipItem',
-    z.object({
-      value: z.string(),
-      label: z.string(),
-      icon: z.optional(Icon.ref),
-      disabled: z.boolean().optional(),
-    }),
-  );
-  const Chips = def(
-    'Chips',
-    z.object({
-      name: z.string(),
-      type: z.enum(['single', 'multiple']).default('multiple'),
-      items: z.array(ChipItem.ref).default([]),
-      rules,
-      defaultValue: z.union([z.string(), z.array(z.string())]).optional(),
-    }),
-  );
-  const OptionCard = def(
-    'OptionCard',
-    z.object({
-      value: z.string(),
-      title: z.string(),
-      subtitle: z.string().optional(),
-      topContent: z.union([Icon.ref, Image.ref]).optional(),
-      disabled: z.boolean().optional(),
-    }),
-  );
-  const OptionCards = def(
-    'OptionCards',
-    z.object({
-      name: z.string(),
-      type: z.enum(['single', 'multiple']).default('single'),
-      items: z.array(OptionCard.ref).default([]),
-      rules,
-      defaultValue: z.union([z.string(), z.array(z.string())]).optional(),
-    }),
-  );
-  const FormControl = def(
-    'FormControl',
-    z.object({
-      label: z.string(),
-      input: z.union([
-        Input.ref,
-        TextArea.ref,
-        Select.ref,
-        DatePicker.ref,
-        Slider.ref,
-        CheckBoxGroup.ref,
-        RadioGroup.ref,
-        Chips.ref,
-        OptionCards.ref,
-      ]),
-      hint: z.string().optional(),
-    }),
-  );
-  const Form = def(
-    'Form',
-    z.object({
-      name: z.string(),
-      buttons: Buttons.ref,
-      fields: z.array(FormControl.ref).default([]),
-    }),
-  );
-
-  const StepsItem = def('StepsItem', z.object({ title: z.string(), details: z.string() }));
-  const Steps = def('Steps', z.object({ items: z.array(StepsItem.ref) }));
-  const InlineHeader = def(
-    'InlineHeader',
-    z.object({ heading: z.string(), description: z.string().optional() }),
-  );
-  const EntityList = def(
-    'EntityList',
-    z
-      .object({
-        rows: z.array(entityRow).default([]),
-        size: z.enum(['small', 'default']).default('default'),
-        header: entityRow.optional(),
-        footer: entityRow.optional(),
-      })
-      .refine(({ size, header, footer }) => size === 'default' || (!header && !footer), {
-        message: 'EntityList size="small" does not support header or footer.',
-        path: ['size'],
-      }),
-  );
-  const EditableTable = def(
     'EditableTable',
-    z.object({
-      name: z.string().default(''),
-      columns: z
-        .array(
-          z.object({
-            type: z.enum(['text', 'number', 'date-single', 'select', 'url']),
-            key: z.string().default('default'),
-            header: z.string().default(''),
-            width: z.number().optional(),
-            options: z.array(z.object({ value: z.string(), label: z.string() })).optional(),
-          }),
-        )
-        .default([]),
-      data: z
-        .array(
-          z.object({
-            id: z.string(),
-            values: z.array(z.union([z.string(), z.number()])),
-          }),
-        )
-        .default([]),
+    o({
+      name: s.default(''),
+      columns: a(
+        o({
+          type: E('text,number,date-single,select,url'),
+          key: s.default('default'),
+          header: s.default(''),
+          width: no,
+          options: a(spec('value:s,label:s')).optional(),
+        }),
+      ).default([]),
+      data: a(o({ id: s, values: a(z.union([s, n])) })).default([]),
     }),
   );
-  def('Label', z.object({ text: z.string() }));
-
-  const inlineText = () =>
-    z.object({
-      variant: z.enum(['text', 'number']).default('text'),
-      value: z.string(),
-      subtext: z.string().optional(),
-      subtextVariant: z.enum(['text', 'number', 'metric']).default('text'),
-      size: z.enum(['xs', 'sm', 'md', 'lg']).default('sm'),
-    });
-  const Text = def('Text', inlineText());
-  const BoldText = def('BoldText', inlineText());
-  const IconText = def(
-    'IconText',
-    z.object({
-      icon: Icon.ref,
-      iconVariant: z
-        .enum(['neutral', 'info', 'success', 'warning', 'danger', 'inverted', 'filled', 'soft'])
-        .default('neutral'),
-      iconSize: z.enum(['xs', 's', 'm', 'l', 'xl', 'sm', 'md', 'lg']).default('m'),
-      title: z.string(),
-      subtitle: z.string().optional(),
-      bold: z.boolean().default(false),
-      layout: z.enum(['horizontal', 'vertical']).default('horizontal'),
-    }),
+  load(
+    `Label text:s;Text ${inlineTxt};BoldText ${inlineTxt};IconText icon:r:Icon,iconVariant:e=neutral:neutral|info|success|warning|danger|inverted|filled|soft,iconSize:e=m:xs|s|m|l|xl|sm|md|lg,title:s,subtitle:s?,bold:b=0,layout:e=horizontal:horizontal|vertical;ImageText src:s,alt:s?,title:s,subtitle:s?,bold:b=0,layout:e=horizontal:horizontal|vertical,imageSize:n?;ImageTextLarge src:s,alt:s?,title:s,subtitle:s?,bold:b=0;MetricIndicatorInline value:s,subtext:s?,trend:trend;MetricIndicatorWithStrikethrough value:s,subtext:s?,previousValue:s?,trend:trend;SnippetCardItem id:s?,lhs:u:IconText|ImageText,rhs:u?:Text|BoldText;SnippetCardBlock ${cBlk('SnippetCardItem', 'grid')};OverviewCardItem id:s?,top:u:IconText|ImageText|Text,bottom:r?:MetricIndicatorInline;OverviewCardBlock ${cBlk('OverviewCardItem')}`,
   );
-  const ImageText = def(
-    'ImageText',
-    z.object({
-      src: z.string(),
-      alt: z.string().optional(),
-      title: z.string(),
-      subtitle: z.string().optional(),
-      bold: z.boolean().default(false),
-      layout: z.enum(['horizontal', 'vertical']).default('horizontal'),
-      imageSize: z.number().optional(),
-    }),
-  );
-  const ImageTextLarge = def(
-    'ImageTextLarge',
-    z.object({
-      src: z.string(),
-      alt: z.string().optional(),
-      title: z.string(),
-      subtitle: z.string().optional(),
-      bold: z.boolean().default(false),
-    }),
-  );
-  const MetricIndicatorInline = def(
-    'MetricIndicatorInline',
-    z.object({ value: z.string(), subtext: z.string().optional(), trend: trend.optional() }),
-  );
-  const MetricIndicatorWithStrikethrough = def(
-    'MetricIndicatorWithStrikethrough',
-    z.object({
-      value: z.string(),
-      subtext: z.string().optional(),
-      previousValue: z.string().optional(),
-      trend: trend.optional(),
-    }),
-  );
-
-  const cardBlock = (items: AnySchema) =>
-    z.object({
-      items,
-      layout: z.enum(['grid', 'carousel']).default('grid'),
-      responsive: z.boolean().default(true),
-      action: kit.action().optional(),
-      gap: z.union([z.number(), z.string()]).optional(),
-    });
-  const SnippetCardItem = def(
-    'SnippetCardItem',
-    z.object({
-      id: z.string().optional(),
-      lhs: z.union([IconText.ref, ImageText.ref]),
-      rhs: z.union([Text.ref, BoldText.ref]).optional(),
-    }),
-  );
-  const SnippetCardBlock = def(
-    'SnippetCardBlock',
-    z.object({
-      items: z.array(SnippetCardItem.ref).min(2),
-      layout: z.enum(['grid']).default('grid'),
-      responsive: z.boolean().default(true),
-      action: kit.action().optional(),
-      gap: z.union([z.number(), z.string()]).optional(),
-    }),
-  );
-  const OverviewCardItem = def(
-    'OverviewCardItem',
-    z.object({
-      id: z.string().optional(),
-      top: z.union([IconText.ref, ImageText.ref, Text.ref]),
-      bottom: z.optional(MetricIndicatorInline.ref),
-    }),
-  );
-  const OverviewCardBlock = def(
-    'OverviewCardBlock',
-    cardBlock(z.array(OverviewCardItem.ref).min(2)),
-  );
-  const ContextCardItem = def(
+  def(
     'ContextCardItem',
-    z.object({
-      id: z.string().optional(),
-      title: z.union([z.string(), Tag.ref]),
-      body: z.string().optional(),
-      bgColor: z.enum(['gray']).optional(),
-      bgImageSrc: z.string().optional(),
-      bgImageAlt: z.string().optional(),
+    o({
+      id: so,
+      title: z.union([s, ref('Tag')]),
+      body: so,
+      bgColor: E('gray').optional(),
+      bgImageSrc: so,
+      bgImageAlt: so,
     }),
   );
-  const ContextCardBlock = def('ContextCardBlock', cardBlock(z.array(ContextCardItem.ref).min(2)));
-  const CompositeCardItem = def(
+  def(
     'CompositeCardItem',
-    z.object({
-      id: z.string().optional(),
-      header: z
-        .union([IconText.ref, ImageText.ref, ImageTextLarge.ref, Text.ref, Image.ref])
-        .optional(),
-      body: z
-        .array(
-          z.union([
-            Text.ref,
-            BoldText.ref,
-            MetricIndicatorInline.ref,
-            IconText.ref,
-            Image.ref,
-            AreaChart.ref,
-            BarChart.ref,
-            LineChart.ref,
-            ListBlock.ref,
-            TagBlock.ref,
-            EntityList.ref,
-          ]),
-        )
-        .default([]),
-      footer: z
-        .object({
-          price: z.union([BoldText.ref, MetricIndicatorWithStrikethrough.ref]).optional(),
-          button: z.optional(Button.ref),
-        })
-        .optional(),
+    o({
+      id: so,
+      header: z.optional(u(refs('IconText|ImageText|ImageTextLarge|Text|Image'))),
+      body: a(
+        u(
+          refs(
+            'Text|BoldText|MetricIndicatorInline|IconText|Image|AreaChart|BarChart|LineChart|ListBlock|TagBlock|EntityList',
+          ),
+        ),
+      ).default([]),
+      footer: o({
+        price: z.optional(u(refs('BoldText|MetricIndicatorWithStrikethrough'))),
+        button: z.optional(ref('Button')),
+      }).optional(),
     }),
   );
-  const CompositeCardBlock = def(
-    'CompositeCardBlock',
-    cardBlock(z.array(CompositeCardItem.ref).min(2)),
+  load(
+    `ContextCardBlock ${cBlk('ContextCardItem')};CompositeCardBlock ${cBlk('CompositeCardItem')};VisualCardItem body:r:BoldText,id:s?,bgImageSrc:s?,tag:r?:Tag,bgImageAlt:s?;VisualCardBlock ${cBlk('VisualCardItem')}`,
   );
-  const VisualCardItem = def(
-    'VisualCardItem',
-    z.object({
-      body: BoldText.ref,
-      id: z.string().optional(),
-      bgImageSrc: z.string().optional(),
-      tag: z.optional(Tag.ref),
-      bgImageAlt: z.string().optional(),
-    }),
-  );
-  const VisualCardBlock = def('VisualCardBlock', cardBlock(z.array(VisualCardItem.ref).min(2)));
 
-  const nestedContent = [
-    TextContent.ref,
-    MarkDownRenderer.ref,
-    CardHeader.ref,
-    Callout.ref,
-    TextCallout.ref,
-    CodeBlock.ref,
-    Image.ref,
-    ImageBlock.ref,
-    ImageGallery.ref,
-    Separator.ref,
-    HorizontalBarChart.ref,
-    RadarChart.ref,
-    PieChart.ref,
-    RadialChart.ref,
-    SingleStackedBarChart.ref,
-    ScatterChart.ref,
-    AreaChart.ref,
-    BarChart.ref,
-    LineChart.ref,
-    Table.ref,
-    TagBlock.ref,
-    Form.ref,
-    Buttons.ref,
-    IconButton.ref,
-    Steps.ref,
-    InlineHeader.ref,
-    EntityList.ref,
-    EditableTable.ref,
-    SnippetCardBlock.ref,
-    OverviewCardBlock.ref,
-    ContextCardBlock.ref,
-    CompositeCardBlock.ref,
-    VisualCardBlock.ref,
-    ListBlock.ref,
-    FollowUpBlock.ref,
-  ];
-  const NestedContent = refUnion(nestedContent);
-
-  const AccordionItem = def(
-    'AccordionItem',
-    z.object({ value: z.string(), trigger: z.string(), content: z.array(NestedContent) }),
+  const nested = refs(
+    'TextContent|MarkDownRenderer|CardHeader|Callout|TextCallout|CodeBlock|Image|ImageBlock|ImageGallery|Separator|HorizontalBarChart|RadarChart|PieChart|RadialChart|SingleStackedBarChart|ScatterChart|AreaChart|BarChart|LineChart|Table|TagBlock|Form|Buttons|IconButton|Steps|InlineHeader|EntityList|EditableTable|SnippetCardBlock|OverviewCardBlock|ContextCardBlock|CompositeCardBlock|VisualCardBlock|ListBlock|FollowUpBlock',
   );
-  const Accordion = def('Accordion', z.object({ items: z.array(AccordionItem.ref) }));
-  const TabItem = def(
-    'TabItem',
-    z.object({
-      value: z.string(),
-      trigger: z.string(),
-      content: z.array(refUnion([...nestedContent, Accordion.ref])),
-    }),
-  );
-  const Tabs = def('Tabs', z.object({ items: z.array(TabItem.ref) }));
-  const Carousel = def(
-    'Carousel',
-    z.object({
-      children: z.array(z.array(NestedContent)),
-      variant: z.enum(['card', 'sunk']).optional(),
-    }),
-  );
-  const SectionItem = def(
-    'SectionItem',
-    z.object({
-      value: z.string(),
-      trigger: z.string(),
-      content: z.array(refUnion([...nestedContent, Tabs.ref, Accordion.ref])),
-    }),
-  );
-  const SectionBlock = def(
-    'SectionBlock',
-    z.object({ sections: z.array(SectionItem.ref), isFoldable: z.boolean().optional() }),
-  );
+  const Nested = u(nested);
+  const blockItem = (name: string, extra: string[]) =>
+    def(
+      name,
+      o({
+        value: s,
+        trigger: s,
+        content: a(extra.length ? u([...nested, ...extra.map(ref)]) : Nested),
+      }),
+    );
+  blockItem('AccordionItem', []);
+  load('Accordion items:a:AccordionItem');
+  blockItem('TabItem', ['Accordion']);
+  load('Tabs items:a:TabItem');
+  def('Carousel', o({ children: a(a(Nested)), variant: E('card,sunk').optional() }));
+  blockItem('SectionItem', ['Tabs', 'Accordion']);
+  load('SectionBlock sections:a:SectionItem,isFoldable:b?');
   def(
     'Card',
-    z.object({
-      children: z.array(refUnion([...nestedContent, SectionBlock.ref, Tabs.ref, Carousel.ref])),
-      sources: z
-        .array(z.object({ url: z.string().optional(), title: z.string(), sourceName: z.string() }))
-        .optional(),
+    o({
+      children: a(u([...nested, ...refs('SectionBlock|Tabs|Carousel')])),
+      sources: a(spec('url:s?,title:s,sourceName:s')).optional(),
     }),
   );
 
-  const byName = new Map(registry.map((component) => [component.name, component]));
-
   const missing = OPENUI_COMPONENT_NAMES.filter((name) => !byName.has(name));
-  if (missing.length > 0) {
+  if (missing.length > 0)
     throw new Error(`OpenUI definitions missing components: ${missing.join(', ')}`);
-  }
-  const components = OPENUI_COMPONENT_NAMES.map((name) => {
-    const component = byName.get(name);
-    if (component === undefined) throw new Error(`OpenUI component ${name} is missing`);
-    return component;
-  });
-
   return {
     root: OPENUI_ROOT,
-    components,
-    componentGroups: OPENUI_COMPONENT_GROUPS.map((group) => ({
-      name: group.name,
-      components: [...group.components],
-      ...('notes' in group && group.notes !== undefined ? { notes: [...group.notes] } : {}),
+    components: OPENUI_COMPONENT_NAMES.map((name) => {
+      const c = byName.get(name);
+      if (!c) throw new Error(`OpenUI component ${name} is missing`);
+      return c;
+    }),
+    componentGroups: OPENUI_COMPONENT_GROUPS.map((g) => ({
+      name: g.name,
+      components: [...g.components],
+      ...(g.notes !== undefined ? { notes: [...g.notes] } : {}),
     })),
   };
 }
