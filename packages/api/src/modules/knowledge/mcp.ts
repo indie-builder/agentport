@@ -1,32 +1,31 @@
-import { INVALID_CURSOR_MESSAGE, KNOWLEDGE_BASE_DISABLED_MESSAGE } from '@agentport/core';
-import { type Database, isCanonicalTimestamp, repo } from '@agentport/db';
-import type {
-  KnowledgeListInput,
-  KnowledgeListResult,
-  KnowledgeReadInput,
-  KnowledgeReadResult,
-  KnowledgeSearchHit,
-  KnowledgeTarget,
-} from '@agentport/shared';
+import { readFile } from 'node:fs/promises';
 import {
-  knowledgeImageChunkMetadataSchema,
-  knowledgeListInputSchema,
-  knowledgeReadImageInputSchema,
-  knowledgeReadInputSchema,
-  knowledgeSearchQuerySchema,
-} from '@agentport/shared';
+  INVALID_CURSOR_MESSAGE,
+  KNOWLEDGE_BASE_DISABLED_MESSAGE,
+  knowledgeVersionImagePath,
+} from '@agentport/core';
+import { type Database, isCanonicalTimestamp, repo } from '@agentport/db';
+import * as S from '@agentport/shared';
 import type { CallToolResult, McpHttpHandler } from '@modelcontextprotocol/server';
 import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import { sql } from 'drizzle-orm';
 import { z } from 'zod';
+import { toIso } from '../../lib/iso.js';
 import { toolError } from '../../lib/mcp.js';
-import {
-  KnowledgeReadImageError,
-  type KnowledgeServerInput,
-  readKnowledgeImage,
-} from './read-image.js';
-import { QUOTE_LIMIT, type SearchKnowledgeResult, searchKnowledge } from './retrieval.js';
+import { QUOTE_LIMIT, searchKnowledge } from './retrieval.js';
 
+interface ServerInput {
+  db: Database;
+  baseId: string;
+  serverId: string;
+  runId: string;
+  secretKey: string;
+  knowledgeDir: string;
+  signal?: AbortSignal | undefined;
+}
+
+const K = repo.knowledge;
+const VISUAL_MIMES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
 const baseIdArg = z.object({
   baseId: z
     .string()
@@ -34,426 +33,319 @@ const baseIdArg = z.object({
     .describe('Must be the bound knowledge base ID; other bases are rejected.'),
 });
 
-const knowledgeSearchToolInputSchema = knowledgeSearchQuerySchema
-  .omit({ diagnostics: true })
-  .extend(baseIdArg.shape);
-const knowledgeReadToolInputSchema = knowledgeReadInputSchema.extend(baseIdArg.shape);
-const knowledgeListToolInputSchema = knowledgeListInputSchema.extend(baseIdArg.shape);
-const knowledgeReadImageToolInputSchema = knowledgeReadImageInputSchema.extend(baseIdArg.shape);
-
-class KnowledgeReadError extends Error {
+class McpErr extends Error {
   constructor(
     readonly code: string,
     message: string,
   ) {
     super(message);
-    this.name = 'KnowledgeReadError';
   }
 }
 
-function jsonResult(value: SearchKnowledgeResult | KnowledgeReadResult | KnowledgeListResult): {
-  content: Array<{ type: 'text'; text: string }>;
-} {
-  return { content: [{ type: 'text' as const, text: JSON.stringify(value) }] };
-}
+const jsonRes = (v: unknown): CallToolResult => ({
+  content: [{ type: 'text', text: JSON.stringify(v) }],
+});
 
-function currentVersionOf(target: KnowledgeTarget, current: string | null): string {
-  if (current === null) {
-    throw new KnowledgeReadError(
-      target.kind === 'wiki' ? 'WIKI_NOT_FOUND' : 'DOCUMENT_NOT_FOUND',
-      target.kind === 'wiki' ? 'Wiki 页面没有可读的线上版本' : '文档不存在或尚未就绪',
+function curVer(t: S.KnowledgeTarget, cur: string | null) {
+  if (cur === null)
+    throw new McpErr(
+      t.kind === 'wiki' ? 'WIKI_NOT_FOUND' : 'DOCUMENT_NOT_FOUND',
+      t.kind === 'wiki' ? 'Wiki 页面没有可读的线上版本' : '文档不存在或尚未就绪',
     );
+  return cur;
+}
+
+function citationOf(
+  meta: { target: S.KnowledgeTarget; versionId: string; title: string; sourceUrl: string | null },
+  c: {
+    id: string;
+    content: string;
+    heading?: string | null;
+    pageFrom?: number | null;
+    pageTo?: number | null;
+    locator?: S.KnowledgeSearchHit['locator'];
+    metadata?: Record<string, unknown>;
+    image?: S.KnowledgeSearchHit['image'];
+  },
+): S.KnowledgeSearchHit {
+  const p =
+    c.image === undefined && c.metadata
+      ? S.knowledgeImageChunkMetadataSchema.safeParse(c.metadata)
+      : null;
+  return {
+    chunkId: c.id,
+    documentId: meta.target.id,
+    versionId: meta.versionId,
+    target: meta.target,
+    targetVersionId: meta.versionId,
+    title: meta.title,
+    heading: c.heading ?? null,
+    quote: Array.from(c.content).slice(0, QUOTE_LIMIT).join(''),
+    pageFrom: c.pageFrom ?? null,
+    pageTo: c.pageTo ?? null,
+    locator: c.locator ?? null,
+    parentContent: null,
+    sourceUrl: meta.sourceUrl,
+    score: 0,
+    scoreKind: 'rrf',
+    scores: { keyword: null, vector: null, rrf: 0, rerank: null },
+    image: c.image !== undefined ? c.image : p?.success ? p.data.image : null,
+    faq: null,
+  };
+}
+
+function paginate(text: string, offset: number, limit: number) {
+  const chars = Array.from(text);
+  const start = Math.min(offset, chars.length);
+  const end = Math.min(start + limit, chars.length);
+  return {
+    markdown: chars.slice(start, end).join(''),
+    offset: start,
+    nextOffset: end < chars.length ? end : null,
+    totalCharacters: chars.length,
+  };
+}
+
+async function readTarget(
+  input: ServerInput,
+  { target, versionId, offset, limit }: S.KnowledgeReadInput,
+): Promise<S.KnowledgeReadResult> {
+  if (target.kind === 'wiki') {
+    const r = await K.getReadableWikiPage(input.db, input.baseId, target.id);
+    if (!r) throw new McpErr('WIKI_NOT_FOUND', 'Wiki 页面不存在或不可读');
+    const cur = curVer(target, r.page.currentVersionId);
+    if (r.version.id !== cur) throw new McpErr('WIKI_NOT_FOUND', 'Wiki 线上正文不存在');
+    if (versionId !== undefined && versionId !== cur)
+      throw new McpErr('VERSION_NOT_CURRENT', '只能读取当前有效版本');
+    const meta = { target, versionId: cur, title: r.page.title, sourceUrl: null };
+    return {
+      ...meta,
+      ...paginate(r.version.markdown, offset, limit),
+      citations: [
+        citationOf(meta, { id: `wiki:${r.page.id}:${cur}`, content: r.version.markdown }),
+      ],
+    };
   }
-  return current;
-}
+  const doc = await K.getReadableDocument(input.db, input.baseId, target.id);
+  if (!doc || doc.contentKind !== (target.kind === 'faq' ? 'faq' : 'document'))
+    throw new McpErr('DOCUMENT_NOT_FOUND', '文档不存在或不可读');
+  const cur = curVer(target, doc.currentVersionId);
+  if (versionId !== undefined && versionId !== cur)
+    throw new McpErr('VERSION_NOT_CURRENT', '只能读取当前有效版本');
+  const meta = { target, versionId: cur, title: doc.title, sourceUrl: doc.sourceUrl };
 
-interface TextChunk {
-  id: string;
-  content: string;
-  heading: string | null;
-  pageFrom: number | null;
-  pageTo: number | null;
-  locator: KnowledgeSearchHit['locator'];
-  metadata: Record<string, unknown>;
-}
-
-interface ChunkRange {
-  chunk: TextChunk;
-  start: number;
-  end: number;
-}
-
-async function loadDocumentBody(
-  db: Database,
-  versionId: string,
-): Promise<{ markdown: string; ranges: ChunkRange[] }> {
-  const result = await db.execute<{
+  if (target.kind === 'faq') {
+    const faq = (await K.getVersion(input.db, cur))?.faq ?? null;
+    if (!faq) throw new McpErr('DOCUMENT_NOT_FOUND', 'FAQ 发布版正文不存在');
+    const md = `${faq.question}\n\n${faq.answers.join('\n\n')}`;
+    return {
+      ...meta,
+      ...paginate(md, offset, limit),
+      citations: [
+        citationOf(meta, { id: `faq:${doc.id}:${cur}`, content: md, heading: faq.question }),
+      ],
+    };
+  }
+  const rows = await input.db.execute<{
     id: string;
     content: string;
     heading: string | null;
     page_from: number | null;
     page_to: number | null;
-    locator: KnowledgeSearchHit['locator'];
+    locator: S.KnowledgeSearchHit['locator'];
     metadata: Record<string, unknown>;
-  }>(sql`
-    select id, content, heading, page_from, page_to, locator, metadata
-    from knowledge_chunks
-    where version_id = ${versionId}
-      and enabled
-      and coalesce(index_role, 'leaf') = 'leaf'
-    order by ordinal, id
-  `);
-  let markdown = '';
-  let codePoints = 0;
-  const ranges: ChunkRange[] = [];
-  for (const row of result) {
-    const separator = markdown.length === 0 ? '' : '\n\n';
-    const start = codePoints + Array.from(separator).length;
-    markdown += separator + row.content;
-    const length = Array.from(row.content).length;
-    ranges.push({
-      chunk: {
-        id: row.id,
-        content: row.content,
-        heading: row.heading,
-        pageFrom: row.page_from,
-        pageTo: row.page_to,
-        locator: row.locator,
-        metadata: row.metadata,
-      },
-      start,
-      end: start + length,
-    });
-    codePoints = start + length;
-  }
-  return { markdown, ranges };
-}
-
-function citationOf(
-  input: { target: KnowledgeTarget; versionId: string; title: string; sourceUrl: string | null },
-  chunk: {
-    id: string;
-    content: string;
-    heading: string | null;
-    pageFrom: number | null;
-    pageTo: number | null;
-    locator: KnowledgeSearchHit['locator'];
-    metadata?: Record<string, unknown>;
-  },
-): KnowledgeSearchHit {
-  const parsed = chunk.metadata
-    ? knowledgeImageChunkMetadataSchema.safeParse(chunk.metadata)
-    : null;
-  return {
-    chunkId: chunk.id,
-    documentId: input.target.id,
-    versionId: input.versionId,
-    target: input.target,
-    targetVersionId: input.versionId,
-    title: input.title,
-    heading: chunk.heading,
-    quote: Array.from(chunk.content).slice(0, QUOTE_LIMIT).join(''),
-    pageFrom: chunk.pageFrom,
-    pageTo: chunk.pageTo,
-    locator: chunk.locator,
-    parentContent: null,
-    sourceUrl: input.sourceUrl,
-    score: 0,
-    scoreKind: 'rrf',
-    scores: { keyword: null, vector: null, rrf: 0, rerank: null },
-    image: parsed?.success ? parsed.data.image : null,
-    faq: null,
-  };
-}
-
-/** offset 是 Unicode code point 下标，不能用 UTF-16 的 String.slice 直接切。 */
-function paginate(
-  text: string,
-  offset: number,
-  limit: number,
-): { markdown: string; offset: number; nextOffset: number | null; totalCharacters: number } {
-  const chars = Array.from(text);
-  const total = chars.length;
-  const start = Math.min(offset, total);
-  const end = Math.min(start + limit, total);
-  return {
-    markdown: chars.slice(start, end).join(''),
-    offset: start,
-    nextOffset: end < total ? end : null,
-    totalCharacters: total,
-  };
-}
-
-async function readDocumentTarget(
-  db: Database,
-  baseId: string,
-  target: KnowledgeTarget,
-  versionId: string | undefined,
-  offset: number,
-  limit: number,
-): Promise<KnowledgeReadResult> {
-  const document = await repo.knowledge.getReadableDocument(db, baseId, target.id);
-  const expectedKind = target.kind === 'faq' ? 'faq' : 'document';
-  if (!document || document.contentKind !== expectedKind) {
-    throw new KnowledgeReadError('DOCUMENT_NOT_FOUND', '文档不存在或不可读');
-  }
-  const current = currentVersionOf(target, document.currentVersionId);
-  if (versionId !== undefined && versionId !== current) {
-    throw new KnowledgeReadError('VERSION_NOT_CURRENT', '只能读取当前有效版本');
-  }
-
-  let body: { markdown: string; ranges: ChunkRange[] };
-  let citations: KnowledgeSearchHit[];
-  if (target.kind === 'faq') {
-    const version = await repo.knowledge.getVersion(db, current);
-    const faq = version?.faq ?? null;
-    if (!faq) throw new KnowledgeReadError('DOCUMENT_NOT_FOUND', 'FAQ 发布版正文不存在');
-    const markdown = `${faq.question}\n\n${faq.answers.join('\n\n')}`;
-    body = { markdown, ranges: [] };
-    citations = [
-      citationOf(
-        { target, versionId: current, title: document.title, sourceUrl: document.sourceUrl },
-        {
-          id: `faq:${document.id}:${current}`,
-          content: markdown,
-          heading: faq.question,
-          pageFrom: null,
-          pageTo: null,
-          locator: null,
-        },
-      ),
-    ];
-  } else {
-    body = await loadDocumentBody(db, current);
-    citations = [];
-  }
-
-  const page = paginate(body.markdown, offset, limit);
-  if (target.kind === 'document') {
-    const end = page.offset + Array.from(page.markdown).length;
-    citations = body.ranges
-      .filter((range) => range.start < end && range.end > page.offset)
-      .map((range) =>
-        citationOf(
-          { target, versionId: current, title: document.title, sourceUrl: document.sourceUrl },
-          range.chunk,
-        ),
-      );
-  }
-  return {
-    target,
-    versionId: current,
-    title: document.title,
-    sourceUrl: document.sourceUrl,
-    markdown: page.markdown,
-    offset: page.offset,
-    nextOffset: page.nextOffset,
-    totalCharacters: page.totalCharacters,
-    citations,
-  };
-}
-
-async function readWikiTarget(
-  db: Database,
-  baseId: string,
-  target: KnowledgeTarget,
-  versionId: string | undefined,
-  offset: number,
-  limit: number,
-): Promise<KnowledgeReadResult> {
-  const readable = await repo.knowledge.getReadableWikiPage(db, baseId, target.id);
-  if (!readable) throw new KnowledgeReadError('WIKI_NOT_FOUND', 'Wiki 页面不存在或不可读');
-  const { page, version } = readable;
-  const current = currentVersionOf(target, page.currentVersionId);
-  if (version.id !== current) {
-    throw new KnowledgeReadError('WIKI_NOT_FOUND', 'Wiki 线上正文不存在');
-  }
-  if (versionId !== undefined && versionId !== current) {
-    throw new KnowledgeReadError('VERSION_NOT_CURRENT', '只能读取当前有效版本');
-  }
-  const paged = paginate(version.markdown, offset, limit);
-  return {
-    target,
-    versionId: current,
-    title: page.title,
-    sourceUrl: null,
-    markdown: paged.markdown,
-    offset: paged.offset,
-    nextOffset: paged.nextOffset,
-    totalCharacters: paged.totalCharacters,
-    citations: [
-      citationOf(
-        { target, versionId: current, title: page.title, sourceUrl: null },
-        {
-          id: `wiki:${page.id}:${current}`,
-          content: version.markdown,
-          heading: null,
-          pageFrom: null,
-          pageTo: null,
-          locator: null,
-        },
-      ),
-    ],
-  };
-}
-
-async function readKnowledgeTarget(
-  input: KnowledgeServerInput,
-  args: KnowledgeReadInput,
-): Promise<KnowledgeReadResult> {
-  if (args.target.kind === 'wiki') {
-    return readWikiTarget(
-      input.db,
-      input.baseId,
-      args.target,
-      args.versionId,
-      args.offset,
-      args.limit,
-    );
-  }
-  return readDocumentTarget(
-    input.db,
-    input.baseId,
-    args.target,
-    args.versionId,
-    args.offset,
-    args.limit,
+  }>(
+    sql`select id, content, heading, page_from, page_to, locator, metadata from knowledge_chunks where version_id = ${cur} and enabled and coalesce(index_role, 'leaf') = 'leaf' order by ordinal, id`,
   );
+  let md = '';
+  let cp = 0;
+  const ranges = rows.map((r) => {
+    const sep = md ? '\n\n' : '';
+    const start = cp + sep.length;
+    md += sep + r.content;
+    cp = start + Array.from(r.content).length;
+    return {
+      start,
+      end: cp,
+      chunk: {
+        id: r.id,
+        content: r.content,
+        heading: r.heading,
+        pageFrom: r.page_from,
+        pageTo: r.page_to,
+        locator: r.locator,
+        metadata: r.metadata,
+      },
+    };
+  });
+  const paged = paginate(md, offset, limit);
+  const end = paged.offset + Array.from(paged.markdown).length;
+  return {
+    ...meta,
+    ...paged,
+    citations: ranges
+      .filter((r) => r.start < end && r.end > paged.offset)
+      .map((r) => citationOf(meta, r.chunk)),
+  };
 }
 
-interface ListCursor {
-  updatedAt: string;
-  id: string;
-  kind: KnowledgeTarget['kind'];
+async function readImage(input: ServerInput, args: S.KnowledgeReadImageInput) {
+  const base = await K.getBase(input.db, input.baseId);
+  if (base?.status !== 'active') throw new McpErr('BASE_DISABLED', KNOWLEDGE_BASE_DISABLED_MESSAGE);
+  if (base.settings.imageProcessing?.enabled !== true)
+    throw new McpErr('IMAGE_PROCESSING_DISABLED', '该知识库未启用图片处理');
+  const chunk = await K.getChunk(input.db, args.chunkId);
+  const meta = chunk ? S.knowledgeImageChunkMetadataSchema.safeParse(chunk.metadata) : null;
+  if (
+    !chunk ||
+    chunk.baseId !== input.baseId ||
+    !chunk.enabled ||
+    chunk.kind !== 'image' ||
+    !meta?.success
+  )
+    throw new McpErr('CHUNK_NOT_FOUND', '图片分块不存在或不可读');
+  const doc = await K.getReadableDocument(input.db, input.baseId, chunk.documentId);
+  if (!doc || doc.currentVersionId !== chunk.versionId || doc.contentKind === 'wiki')
+    throw new McpErr('DOCUMENT_NOT_READY', '文档未就绪或该分块不属于当前可读版本');
+  const ver = await K.getVersion(input.db, chunk.versionId);
+  const img = ver?.images.find((e) => e.name === meta.data.image.name);
+  if (!ver || !img) throw new McpErr('IMAGE_NOT_FOUND', '图片不在当前版本图片清单中');
+  const result: S.KnowledgeReadImageResult = {
+    hit: citationOf(
+      {
+        target: { kind: doc.contentKind === 'faq' ? 'faq' : 'document', id: doc.id },
+        versionId: ver.id,
+        title: doc.title,
+        sourceUrl: doc.sourceUrl,
+      },
+      { ...chunk, image: { name: img.name, mimeType: img.mimeType, page: img.page } },
+    ),
+    description: chunk.content,
+  };
+  if (args.format === 'description') return { result };
+  if (!VISUAL_MIMES.has(img.mimeType))
+    throw new McpErr(
+      'UNSUPPORTED_MEDIA_TYPE',
+      `图片格式 ${img.mimeType} 不能直接供视觉模型读取，请使用 format=description`,
+    );
+  const data = await readFile(
+    knowledgeVersionImagePath(input.knowledgeDir, doc.id, ver.id, img.name),
+  ).catch(() => null);
+  if (!data) throw new McpErr('IMAGE_NOT_FOUND', '图片文件缺失，请重新解析该版本');
+  if (data.length > S.KNOWLEDGE_IMAGE_MAX_BYTES)
+    throw new McpErr(
+      'PAYLOAD_TOO_LARGE',
+      '图片超过 5MiB，不能直接供视觉模型读取，请使用 format=description',
+    );
+  return { result, image: { mimeType: img.mimeType, data: data.toString('base64') } };
 }
 
-function decodeCursor(value: string | undefined): ListCursor | null {
-  if (value === undefined) return null;
-  const text = Buffer.from(value, 'base64url').toString('utf8');
-  const canonical = Buffer.from(text, 'utf8').toString('base64url') === value;
-  let parsed: unknown = null;
-  if (canonical) {
+type Cursor = { updatedAt: string; id: string; kind: S.KnowledgeTarget['kind'] };
+function decodeCursor(v: string | undefined): Cursor | null {
+  if (v === undefined) return null;
+  const text = Buffer.from(v, 'base64url').toString('utf8');
+  let p: unknown = null;
+  if (Buffer.from(text, 'utf8').toString('base64url') === v) {
     try {
-      parsed = JSON.parse(text);
+      p = JSON.parse(text);
     } catch {}
   }
-  if (typeof parsed === 'object' && parsed !== null) {
-    const cursor = parsed as Partial<ListCursor>;
+  if (typeof p === 'object' && p !== null) {
+    const c = p as Partial<Cursor>;
     if (
-      typeof cursor.updatedAt === 'string' &&
-      isCanonicalTimestamp(cursor.updatedAt) &&
-      typeof cursor.id === 'string' &&
-      cursor.id !== '' &&
-      !cursor.id.includes('\u0000') &&
-      (cursor.kind === 'document' || cursor.kind === 'faq' || cursor.kind === 'wiki')
+      typeof c.updatedAt === 'string' &&
+      isCanonicalTimestamp(c.updatedAt) &&
+      typeof c.id === 'string' &&
+      c.id &&
+      !c.id.includes('\u0000') &&
+      (c.kind === 'document' || c.kind === 'faq' || c.kind === 'wiki')
     )
-      return cursor as ListCursor;
+      return c as Cursor;
   }
-  throw new KnowledgeReadError('INVALID_INPUT', INVALID_CURSOR_MESSAGE);
-}
-/** 原始 SQL 的 timestamptz 在不同驱动下可能是 Date 或字符串，统一成 ISO。 */
-function timestampOf(value: Date | string): string {
-  return value instanceof Date ? value.toISOString() : new Date(value).toISOString();
+  throw new McpErr('INVALID_INPUT', INVALID_CURSOR_MESSAGE);
 }
 
-function cursorTimeSql(alias: string): ReturnType<typeof sql> {
-  return sql`to_char(${sql.raw(alias)}.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
-}
+const tsSql = (a: string) =>
+  sql`to_char(${sql.raw(a)}.updated_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`;
 
 async function listReadable(
   db: Database,
   baseId: string,
-  input: KnowledgeListInput,
-): Promise<KnowledgeListResult> {
-  const cursor = decodeCursor(input.cursor);
-  const limit = input.limit;
+  input: S.KnowledgeListInput,
+): Promise<S.KnowledgeListResult> {
+  const cur = decodeCursor(input.cursor);
   const parts = [];
-  const docKinds = input.kinds.filter((kind) => kind !== 'wiki');
-  if (docKinds.length > 0) {
-    parts.push(sql`select d.id, d.title, d.folder_id, d.updated_at, ${cursorTimeSql('d')} as cursor_updated_at, d.content_kind as kind,
-        d.current_version_id as version_id
-      from knowledge_documents d
-      where d.base_id = ${baseId}
-        and ${repo.knowledge.readableDocumentSql('d')}
+  const dKinds = input.kinds.filter((k) => k !== 'wiki');
+  if (dKinds.length)
+    parts.push(sql`select d.id, d.title, d.folder_id, d.updated_at, ${tsSql('d')} as cursor_updated_at, d.content_kind as kind, d.current_version_id as version_id
+      from knowledge_documents d where d.base_id = ${baseId} and ${K.readableDocumentSql('d')}
         and d.content_kind = any(array[${sql.join(
-          docKinds.map((kind) => sql`${kind}`),
+          dKinds.map((k) => sql`${k}`),
           sql`, `,
         )}]::text[])`);
-  }
-  if (input.kinds.includes('wiki')) {
-    parts.push(sql`select p.id, p.title, null::text as folder_id, p.updated_at, ${cursorTimeSql('p')} as cursor_updated_at,
-        'wiki'::text as kind, p.current_version_id as version_id
-      from knowledge_wiki_pages p
-      where ${repo.knowledge.readableWikiPageSql('p', baseId)}`);
-  }
+  if (input.kinds.includes('wiki'))
+    parts.push(sql`select p.id, p.title, null::text as folder_id, p.updated_at, ${tsSql('p')} as cursor_updated_at, 'wiki'::text as kind, p.current_version_id as version_id
+      from knowledge_wiki_pages p where ${K.readableWikiPageSql('p', baseId)}`);
   const union = sql.join(parts, sql` union all `);
-  if (cursor !== null) {
-    const [anchor] = await db.execute<{ id: string }>(sql`
-      select id from (${union}) items where id = ${cursor.id} and kind = ${cursor.kind} limit 1
-    `);
-    if (!anchor) throw new KnowledgeReadError('INVALID_INPUT', INVALID_CURSOR_MESSAGE);
+  if (cur) {
+    const [a] = await db.execute<{ id: string }>(
+      sql`select id from (${union}) items where id = ${cur.id} and kind = ${cur.kind} limit 1`,
+    );
+    if (!a) throw new McpErr('INVALID_INPUT', INVALID_CURSOR_MESSAGE);
   }
-  const after = cursor
-    ? sql`where (updated_at, id, kind) < (${cursor.updatedAt}::timestamptz, ${cursor.id}, ${cursor.kind})`
+  const after = cur
+    ? sql`where (updated_at, id, kind) < (${cur.updatedAt}::timestamptz, ${cur.id}, ${cur.kind})`
     : sql``;
-  const result = await db.execute<{
+  const res = await db.execute<{
     id: string;
     title: string;
     folder_id: string | null;
     updated_at: Date | string;
     cursor_updated_at: string;
-    kind: KnowledgeTarget['kind'];
+    kind: S.KnowledgeTarget['kind'];
     version_id: string;
-  }>(sql`
-    with items as (${union})
-    select id, title, folder_id, updated_at, cursor_updated_at, kind, version_id
-    from items
-    ${after}
-    order by updated_at desc, id desc, kind desc
-    limit ${limit + 1}
-  `);
-  const rows = result.slice(0, limit);
-  const tags = await repo.knowledge.getDocumentTagNames(
-    db,
-    rows.filter((row) => row.kind !== 'wiki').map((row) => row.id),
+  }>(
+    sql`with items as (${union}) select id, title, folder_id, updated_at, cursor_updated_at, kind, version_id from items ${after} order by updated_at desc, id desc, kind desc limit ${input.limit + 1}`,
   );
-  const items = rows.map((row) => ({
-    target: { kind: row.kind, id: row.id } satisfies KnowledgeTarget,
-    versionId: row.version_id,
-    title: row.title,
-    folderId: row.folder_id,
-    tags: row.kind === 'wiki' ? [] : (tags.get(row.id) ?? []),
-    updatedAt: timestampOf(row.updated_at),
-  }));
+  const rows = res.slice(0, input.limit);
+  const tags = await K.getDocumentTagNames(
+    db,
+    rows.filter((r) => r.kind !== 'wiki').map((r) => r.id),
+  );
   const last = rows.at(-1);
   return {
-    items,
+    items: rows.map((r) => ({
+      target: { kind: r.kind, id: r.id },
+      versionId: r.version_id,
+      title: r.title,
+      folderId: r.folder_id,
+      tags: r.kind === 'wiki' ? [] : (tags.get(r.id) ?? []),
+      updatedAt: toIso(r.updated_at) ?? '',
+    })),
     nextCursor:
-      result.length > limit && last
+      res.length > input.limit && last
         ? Buffer.from(
-            JSON.stringify({
-              updatedAt: last.cursor_updated_at,
-              id: last.id,
-              kind: last.kind,
-            } satisfies ListCursor),
+            JSON.stringify({ updatedAt: last.cursor_updated_at, id: last.id, kind: last.kind }),
           ).toString('base64url')
         : null,
   };
 }
 
-export function buildKnowledgeServer(input: KnowledgeServerInput): McpHttpHandler {
+export function buildKnowledgeServer(input: ServerInput): McpHttpHandler {
   return createMcpHandler(async () => {
     const server = new McpServer({ name: `kb-${input.baseId}`, version: '1.0.0' });
-    const base = await repo.knowledge.getBase(input.db, input.baseId);
-    const baseActive = base?.status === 'active';
-    const imageProcessingEnabled = base?.settings.imageProcessing?.enabled === true;
-
-    const guard = (requested: string | undefined): CallToolResult | null => {
-      if (!baseActive) return toolError('BASE_DISABLED', KNOWLEDGE_BASE_DISABLED_MESSAGE);
-      if (requested !== undefined && requested !== input.baseId) {
+    const base = await K.getBase(input.db, input.baseId);
+    const active = base?.status === 'active';
+    const run = async (reqBase: string | undefined, fn: () => Promise<CallToolResult>) => {
+      if (!active) return toolError('BASE_DISABLED', KNOWLEDGE_BASE_DISABLED_MESSAGE);
+      if (reqBase !== undefined && reqBase !== input.baseId)
         return toolError('BASE_MISMATCH', '只能访问当前绑定的知识库');
+      try {
+        return await fn();
+      } catch (err) {
+        if (err instanceof McpErr) return toolError(err.code, err.message);
+        throw err;
       }
-      return null;
     };
 
     server.registerTool(
@@ -461,102 +353,65 @@ export function buildKnowledgeServer(input: KnowledgeServerInput): McpHttpHandle
       {
         description:
           'Search the knowledge base bound to this connection and return cited chunks. Use it for factual questions the bound documents, FAQs or wiki pages may answer; it cannot reach any other base. Results carry hits with citations, a degraded flag and warnings when retrieval fell back, and directAnswer when an FAQ answers directly.',
-        inputSchema: knowledgeSearchToolInputSchema,
+        inputSchema: S.knowledgeSearchQuerySchema
+          .omit({ diagnostics: true })
+          .extend(baseIdArg.shape),
       },
-      async (args, ctx) => {
-        const { baseId, ...query } = args;
-        const denied = guard(baseId);
-        if (denied) return denied;
-        const result = await searchKnowledge(
-          input.db,
-          input.baseId,
-          { ...query, diagnostics: false },
-          {
-            secretKey: input.secretKey,
-            signal: input.signal ?? ctx.mcpReq.signal,
-          },
-        );
-        return jsonResult({
-          hits: result.hits,
-          degraded: result.degraded,
-          warnings: result.warnings,
-          directAnswer: result.directAnswer,
-        });
-      },
+      ({ baseId, ...q }, ctx) =>
+        run(baseId, async () => {
+          const { hits, degraded, warnings, directAnswer } = await searchKnowledge(
+            input.db,
+            input.baseId,
+            { ...q, diagnostics: false },
+            { secretKey: input.secretKey, signal: input.signal ?? ctx.mcpReq.signal },
+          );
+          return jsonRes({ hits, degraded, warnings, directAnswer });
+        }),
     );
-
     server.registerTool(
       'knowledge_read',
       {
         description:
           'Read the current readable version of one document, FAQ or published wiki page as markdown. Use it when a search hit is not enough. Long content is paged with offset (Unicode code-point index) and limit; the result carries nextOffset while more remains. Only targets readable from the bound base can be read; anything else fails with an error.',
-        inputSchema: knowledgeReadToolInputSchema,
+        inputSchema: S.knowledgeReadInputSchema.extend(baseIdArg.shape),
       },
-      async (args) => {
-        const { baseId, ...readInput } = args;
-        const denied = guard(baseId);
-        if (denied) return denied;
-        try {
-          return jsonResult(await readKnowledgeTarget(input, readInput));
-        } catch (err) {
-          if (err instanceof KnowledgeReadError) return toolError(err.code, err.message);
-          throw err;
-        }
-      },
+      ({ baseId, ...a }) => run(baseId, async () => jsonRes(await readTarget(input, a))),
     );
-
     server.registerTool(
       'knowledge_list',
       {
         description:
           'List readable documents, FAQs and published wiki pages in the knowledge base bound to this connection. Use it to discover what exists before searching, or to find IDs for knowledge_read. Filter by kinds; page with cursor and limit. A disabled base fails with BASE_DISABLED, and another base ID is rejected.',
-        inputSchema: knowledgeListToolInputSchema,
+        inputSchema: S.knowledgeListInputSchema.extend(baseIdArg.shape),
       },
-      async (args) => {
-        const { baseId, ...listInput } = args;
-        const denied = guard(baseId);
-        if (denied) return denied;
-        try {
-          return jsonResult(await listReadable(input.db, input.baseId, listInput));
-        } catch (err) {
-          if (err instanceof KnowledgeReadError) return toolError(err.code, err.message);
-          throw err;
-        }
-      },
+      ({ baseId, ...a }) =>
+        run(baseId, async () => jsonRes(await listReadable(input.db, input.baseId, a))),
     );
-
-    if (imageProcessingEnabled) {
+    if (base?.settings.imageProcessing?.enabled === true) {
       server.registerTool(
         'knowledge_read_image',
         {
           description:
             'Read one image hit returned by knowledge_search. format=description (default) returns the stored OCR/caption text as JSON; format=image returns the original image plus its JSON metadata for vision models. chunkId must come from a prior search hit. Only available when image processing is enabled on the base; invalid parameters fail with an error.',
-          inputSchema: knowledgeReadImageToolInputSchema,
+          inputSchema: S.knowledgeReadImageInputSchema.extend(baseIdArg.shape),
         },
-        async (args, ctx) => {
-          const { baseId, ...imageInput } = args;
-          const denied = guard(baseId);
-          if (denied) return denied;
-          try {
-            const { result, image } = await readKnowledgeImage(
+        ({ baseId, ...a }, ctx) =>
+          run(baseId, async () => {
+            const { result, image } = await readImage(
               { ...input, signal: input.signal ?? ctx.mcpReq.signal },
-              imageInput,
+              a,
             );
-            const content: CallToolResult['content'] = [
-              { type: 'text', text: JSON.stringify(result) },
-              ...(image
-                ? [{ type: 'image' as const, data: image.data, mimeType: image.mimeType }]
-                : []),
-            ];
-            return { content };
-          } catch (err) {
-            if (err instanceof KnowledgeReadImageError) return toolError(err.code, err.message);
-            throw err;
-          }
-        },
+            return {
+              content: [
+                { type: 'text', text: JSON.stringify(result) },
+                ...(image
+                  ? [{ type: 'image' as const, data: image.data, mimeType: image.mimeType }]
+                  : []),
+              ],
+            };
+          }),
       );
     }
-
     return server;
   });
 }
