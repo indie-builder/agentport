@@ -1,151 +1,172 @@
+import type { OverviewTimeseriesPoint } from '@agentport/shared';
 import { useIsFetching, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
-import {
-  Activity,
-  Bot,
-  Download,
-  ListChecks,
-  RefreshCw,
-  Server,
-  Settings2,
-  Sparkles,
-} from 'lucide-react';
-import { lazy, Suspense, useMemo, useRef, useState } from 'react';
+import * as I from 'lucide-react';
+import { lazy, type ReactNode, Suspense, useMemo, useRef, useState } from 'react';
 import { AttentionPanel } from '../components/attention-panel.js';
 import { type DataColumn, DataTable } from '../components/data-table.js';
 import { FilterSelect } from '../components/filter-select.js';
 import { MetricCard, MetricGrid } from '../components/metric-card.js';
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '../components/motion-collapsible.js';
-import {
-  Page,
-  PageBody,
-  PageHeader,
-  PageNote,
-  PageSection,
-  PageToolbar,
-  PageTopbar,
-} from '../components/page.js';
-import { EmptyState, ErrorState, LoadingState } from '../components/states.js';
+import * as MC from '../components/motion-collapsible.js';
+import * as P from '../components/page.js';
+import * as S from '../components/states.js';
 import { StatusBadge } from '../components/status-badge.js';
 import { Button, buttonVariants } from '../components/ui/button.js';
-import { Card, CardContent, CardHeader, CardTitle } from '../components/ui/card.js';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '../components/ui/table.js';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '../components/ui/tabs.js';
+import * as C from '../components/ui/card.js';
+import { defined } from '../components/ui/part-class.js';
+import * as T from '../components/ui/table.js';
+import * as Tb from '../components/ui/tabs.js';
 import { can } from '../lib/access.js';
 import { errorMessage, type OverviewAgentRow } from '../lib/api.js';
 import { downloadBlob } from '../lib/browser-files.js';
 import { toCsv } from '../lib/csv.js';
-import {
-  formatCost,
-  formatDateTime,
-  formatDuration,
-  formatPercent,
-  formatRelative,
-  formatTokens,
-  shortId,
-} from '../lib/format.js';
+import * as F from '../lib/format.js';
 import { judgeQueue } from '../lib/health.js';
-import {
-  healthLiveQuery,
-  healthMetricsQuery,
-  healthReadyQuery,
-  meQuery,
-  useOverview,
-  useOverviewTimeseries,
-} from '../lib/queries.js';
+import * as Q from '../lib/queries.js';
 import { HealthSection } from './operations/health-section.js';
-import {
-  OBSERVABILITY_WINDOW_OPTIONS,
-  ObservabilitySection,
-  type ObservabilityTab,
-  type ObservabilityWindowMinutes,
-} from './operations/observability-section.js';
+import * as Obs from './operations/observability-section.js';
 import { RetentionSheet } from './operations/retention-sheet.js';
 
 const SECTIONS = [
-  { value: 'overview', label: '总览' },
-  { value: 'observability', label: 'SLO 与队列' },
-  { value: 'health', label: '系统健康' },
+  ['overview', '总览'],
+  ['observability', 'SLO 与队列'],
+  ['health', '系统健康'],
 ] as const;
+type Section = (typeof SECTIONS)[number][0];
+type Row = OverviewAgentRow;
+type NumKey = 'runCount' | 'totalCost' | 'errorRate' | 'latencyP50' | 'latencyP99' | 'totalTokens';
+const HEALTH_KEYS = new Set(['health-live', 'health-ready', 'health-metrics']);
+const NAME_CLS = 'flex min-w-0 flex-wrap items-center gap-2 font-medium text-fg';
+const LINK_CLS = 'text-muted-foreground underline-offset-2 hover:text-fg hover:underline';
+const RunTrendChart = lazy(() =>
+  import('./overview-trend-chart.js').then((m) => ({ default: m.RunTrendChart })),
+);
+const TREND_COLS: readonly [string, (p: OverviewTimeseriesPoint) => ReactNode][] = [
+  ['运行', (p) => p.runs],
+  ['失败', (p) => p.failed],
+  ['成本', (p) => F.formatCost(p.costUsd)],
+  ['Tokens', (p) => F.formatTokens(p.tokens)],
+];
+const CSV_HDR =
+  '专家,标识,运行数,错误率,成本(USD),Token,P50延迟(ms),P99延迟(ms),最近运行,启用'.split(',');
 
-type OperationsSection = (typeof SECTIONS)[number]['value'];
-
-function toUsageCsv(agents: OverviewAgentRow[]) {
-  const rows = agents.map((agent) => [
-    agent.name,
-    agent.slug,
-    agent.runCount,
-    `${(agent.errorRate * 100).toFixed(1)}%`,
-    agent.totalCost,
-    agent.totalTokens,
-    agent.latencyP50 ?? '',
-    agent.latencyP99 ?? '',
-    agent.lastRunStartTime ?? '',
-    agent.enabled ? '是' : '否',
+function toUsageCsv(agents: Row[]) {
+  const rows: (string | number)[][] = agents.map((a) => [
+    a.name,
+    a.slug,
+    a.runCount,
+    `${(a.errorRate * 100).toFixed(1)}%`,
+    a.totalCost,
+    a.totalTokens,
+    a.latencyP50 ?? '',
+    a.latencyP99 ?? '',
+    a.lastRunStartTime ?? '',
+    a.enabled ? '是' : '否',
   ]);
-  if (agents.length > 0) {
-    const totalRuns = agents.reduce((sum, agent) => sum + agent.runCount, 0);
-    const totalCost = Number(agents.reduce((sum, agent) => sum + agent.totalCost, 0).toFixed(4));
-    const totalTokens = agents.reduce((sum, agent) => sum + agent.totalTokens, 0);
-    rows.push(['合计', '', totalRuns, '', totalCost, totalTokens, '', '', '', '']);
-  }
-  return toCsv(
-    [
-      '专家',
-      '标识',
-      '运行数',
-      '错误率',
-      '成本(USD)',
-      'Token',
-      'P50延迟(ms)',
-      'P99延迟(ms)',
-      '最近运行',
-      '启用',
-    ],
-    rows,
-  );
+  const sum = (k: 'runCount' | 'totalCost' | 'totalTokens') => agents.reduce((s, a) => s + a[k], 0);
+  if (agents.length)
+    rows.push([
+      '合计',
+      '',
+      sum('runCount'),
+      '',
+      +sum('totalCost').toFixed(4),
+      sum('totalTokens'),
+      '',
+      '',
+      '',
+      '',
+    ]);
+  return toCsv(CSV_HDR, rows);
 }
 
-const buildAgentColumns = (canReadAgents: boolean): DataColumn<OverviewAgentRow>[] => [
+const navBtn = (
+  to: '/agents' | '/servers' | '/chat',
+  label: string,
+  variant?: 'default' | 'outline' | 'ghost',
+  size?: 'default' | 'sm',
+) => (
+  <Link
+    to={to}
+    data-variant={variant}
+    data-size={size}
+    className={buttonVariants(defined({ variant, size }))}
+  >
+    {label}
+  </Link>
+);
+
+const RetryNote = ({
+  title,
+  err,
+  onRetry,
+}: {
+  title: string;
+  err: unknown;
+  onRetry: () => void;
+}) => (
+  <P.PageNote
+    tone="danger"
+    title={title}
+    description={errorMessage(err)}
+    action={
+      <Button variant="outline" size="sm" onClick={onRetry}>
+        重试
+      </Button>
+    }
+  />
+);
+
+const numCol = <K extends NumKey>(
+  id: K,
+  header: string,
+  width: string,
+  fmt?: (v: Row[K], r: Row) => ReactNode,
+  show = false,
+): DataColumn<Row> => ({
+  id,
+  header,
+  numeric: true,
+  width,
+  hiddenByDefault: !show,
+  sortValue: (r) => r[id],
+  cell: (r) => (fmt ? fmt(r[id], r) : r[id]),
+});
+
+const fmtErr = (v: number, r: Row) =>
+  r.runCount ? (
+    <span className={v > 0 ? 'text-danger' : undefined}>{F.formatPercent(v)}</span>
+  ) : (
+    <span className="text-muted-foreground">—</span>
+  );
+
+const buildAgentColumns = (canAg: boolean): DataColumn<Row>[] => [
   {
     id: 'name',
     header: '专家',
     locked: true,
     width: 'minmax(160px,1.4fr)',
-    sortValue: (row) => row.name,
-    cell: (row) => {
-      const content = (
+    sortValue: (r) => r.name,
+    cell: (r) => {
+      const body = (
         <>
-          <span className="min-w-0 [overflow-wrap:anywhere]">{row.name}</span>
-          <StatusBadge tone={row.enabled ? 'success' : 'default'}>
-            {row.enabled ? '已启用' : '已停用'}
+          <span className="min-w-0 [overflow-wrap:anywhere]">{r.name}</span>
+          <StatusBadge tone={r.enabled ? 'success' : 'default'}>
+            {r.enabled ? '已启用' : '已停用'}
           </StatusBadge>
         </>
       );
-      return canReadAgents ? (
+      return canAg ? (
         <Link
           to="/agents/$agentId"
-          params={{ agentId: row.agentId }}
-          className="flex min-w-0 flex-wrap items-center gap-2 font-medium text-fg hover:underline hover:underline-offset-4"
+          params={{ agentId: r.agentId }}
           onClick={(e) => e.stopPropagation()}
+          className={`${NAME_CLS} hover:underline hover:underline-offset-4`}
         >
-          {content}
+          {body}
         </Link>
       ) : (
-        <span className="flex min-w-0 flex-wrap items-center gap-2 font-medium text-fg">
-          {content}
-        </span>
+        <span className={NAME_CLS}>{body}</span>
       );
     },
   },
@@ -153,310 +174,214 @@ const buildAgentColumns = (canReadAgents: boolean): DataColumn<OverviewAgentRow>
     id: 'lastRunStartTime',
     header: '最近运行',
     width: '110px',
-    sortValue: (row) => row.lastRunStartTime,
-    cell: (row) => (
-      <span className="text-sm text-muted-foreground" title={formatDateTime(row.lastRunStartTime)}>
-        {formatRelative(row.lastRunStartTime)}
+    sortValue: (r) => r.lastRunStartTime,
+    cell: (r) => (
+      <span className="text-sm text-muted-foreground" title={F.formatDateTime(r.lastRunStartTime)}>
+        {F.formatRelative(r.lastRunStartTime)}
       </span>
     ),
   },
-  {
-    id: 'runCount',
-    header: '运行次数',
-    numeric: true,
-    width: '90px',
-    sortValue: (row) => row.runCount,
-    cell: (row) => row.runCount,
-  },
-  {
-    id: 'totalCost',
-    header: '总成本',
-    numeric: true,
-    width: '90px',
-    sortValue: (row) => row.totalCost,
-    cell: (row) => formatCost(row.totalCost),
-  },
-  {
-    id: 'errorRate',
-    header: '错误率',
-    numeric: true,
-    width: '80px',
-    hiddenByDefault: true,
-    sortValue: (row) => row.errorRate,
-    cell: (row) =>
-      row.runCount === 0 ? (
-        <span className="text-muted-foreground">—</span>
-      ) : (
-        <span className={row.errorRate > 0 ? 'text-danger' : undefined}>
-          {formatPercent(row.errorRate)}
-        </span>
-      ),
-  },
-  {
-    id: 'latencyP50',
-    header: 'P50',
-    numeric: true,
-    width: '78px',
-    hiddenByDefault: true,
-    sortValue: (row) => row.latencyP50,
-    cell: (row) => formatDuration(row.latencyP50),
-  },
-  {
-    id: 'latencyP99',
-    header: 'P99',
-    numeric: true,
-    width: '78px',
-    hiddenByDefault: true,
-    sortValue: (row) => row.latencyP99,
-    cell: (row) => formatDuration(row.latencyP99),
-  },
-  {
-    id: 'totalTokens',
-    header: 'Tokens',
-    numeric: true,
-    width: '86px',
-    hiddenByDefault: true,
-    sortValue: (row) => row.totalTokens,
-    cell: (row) => formatTokens(row.totalTokens),
-  },
+  numCol('runCount', '运行次数', '90px', undefined, true),
+  numCol('totalCost', '总成本', '90px', F.formatCost, true),
+  numCol('errorRate', '错误率', '80px', fmtErr),
+  numCol('latencyP50', 'P50', '78px', F.formatDuration),
+  numCol('latencyP99', 'P99', '78px', F.formatDuration),
+  numCol('totalTokens', 'Tokens', '86px', F.formatTokens),
   {
     id: 'createdAt',
     header: '创建时间',
     width: '100px',
     hiddenByDefault: true,
-    sortValue: (row) => row.createdAt,
-    cell: (row) => <span className="text-sm">{formatRelative(row.createdAt)}</span>,
+    sortValue: (r) => r.createdAt,
+    cell: (r) => <span className="text-sm">{F.formatRelative(r.createdAt)}</span>,
   },
   {
     id: 'agentId',
     header: '专家 ID',
     width: '120px',
     hiddenByDefault: true,
-    cell: (row) => (
-      <code className="font-mono text-xs text-muted-foreground" title={row.agentId}>
-        {shortId(row.agentId)}
+    cell: (r) => (
+      <code className="font-mono text-xs text-muted-foreground" title={r.agentId}>
+        {F.shortId(r.agentId)}
       </code>
     ),
   },
 ];
 
 function HealthLine() {
-  const { data, isPending, isError, isFetching, refetch } = useQuery(healthMetricsQuery);
-  if (!data) {
-    return (
-      <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-muted-foreground">
-        <span>{isPending ? '健康指标加载中…' : '健康指标不可用'}</span>
-        {isPending ? null : (
-          <Button variant="plain" size="none" disabled={isFetching} onClick={() => void refetch()}>
-            <span className="font-normal text-muted-foreground underline-offset-2 group-hover/button:text-fg group-hover/button:underline">
-              重试
-            </span>
-          </Button>
-        )}
-        <Link
-          to="/operations"
-          search={{ section: 'health' }}
-          className="text-muted-foreground underline-offset-2 hover:text-fg hover:underline"
-        >
-          查看健康
-        </Link>
-      </div>
-    );
-  }
-  const queue = judgeQueue(data.queue);
-  const redisIssue = data.redis === null;
-  const queueIssue = queue.condition !== 'ok' && queue.condition !== 'failed';
-  if (!queueIssue && !redisIssue && !isError) return null;
+  const { data, isPending, isError, isFetching, refetch } = useQuery(Q.healthMetricsQuery);
+  const q = data ? judgeQueue(data.queue) : null;
+  const msgs = !data
+    ? [isPending ? '健康指标加载中…' : '健康指标不可用']
+    : [
+        ...(q && q.condition !== 'ok' && q.condition !== 'failed' ? [q.message] : []),
+        ...(data.redis === null ? ['Redis 指标不可用'] : []),
+        ...(isError ? ['健康指标刷新失败，显示上次结果'] : []),
+      ];
+  if (!msgs.length) return null;
+  const canRetry = (!data && !isPending) || (data && isError);
   return (
-    <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs text-warning">
-      {queueIssue ? <span>{queue.message}</span> : null}
-      {redisIssue ? <span>Redis 指标不可用</span> : null}
-      {isError ? <span>健康指标刷新失败，显示上次结果</span> : null}
-      {isError ? (
+    <div
+      className={`flex flex-wrap items-center gap-x-5 gap-y-1 text-xs ${data ? 'text-warning' : 'text-muted-foreground'}`}
+    >
+      {msgs.map((m) => (
+        <span key={m}>{m}</span>
+      ))}
+      {canRetry && (
         <Button variant="plain" size="none" disabled={isFetching} onClick={() => void refetch()}>
           <span className="font-normal text-muted-foreground underline-offset-2 group-hover/button:text-fg group-hover/button:underline">
             重试
           </span>
         </Button>
-      ) : null}
-      <Link
-        to="/operations"
-        search={{ section: 'health' }}
-        className="text-muted-foreground underline-offset-2 hover:text-fg hover:underline"
-      >
+      )}
+      <Link to="/operations" search={{ section: 'health' }} className={LINK_CLS}>
         查看健康
       </Link>
     </div>
   );
 }
 
-const RunTrendChart = lazy(() =>
-  import('./overview-trend-chart.js').then((module) => ({ default: module.RunTrendChart })),
-);
-
 function RunTrendCard({ days, enabled = true }: { days: number; enabled?: boolean }) {
-  const { data, isPending, isError, error, refetch } = useOverviewTimeseries(days, enabled);
+  const { data, isPending, isError, error, refetch } = Q.useOverviewTimeseries(days, enabled);
   const [open, setOpen] = useState(false);
-  const points = data ?? [];
-  const hasRuns = points.some((point) => point.runs > 0);
-  const firstLoadFailed = isError && data === undefined;
-
-  return (
-    <Card hover="static" className="min-w-0">
-      <CardHeader>
-        <CardTitle>运行趋势</CardTitle>
-      </CardHeader>
-      <CardContent className="min-w-0">
-        {firstLoadFailed ? (
-          <ErrorState error={error} onRetry={() => void refetch()} />
-        ) : isPending ? (
-          <LoadingState rows={4} />
-        ) : (
-          <>
-            {isError ? (
-              <PageNote
-                tone="danger"
-                title="刷新失败，保留上次趋势"
-                description={errorMessage(error)}
-                action={
-                  <Button variant="outline" size="sm" onClick={() => void refetch()}>
-                    重试
-                  </Button>
-                }
-              />
-            ) : null}
-            {hasRuns ? (
-              <div className="flex min-w-0 flex-col gap-2">
-                <div aria-hidden="true" className="min-w-0 overflow-hidden">
-                  <Suspense fallback={<div className="h-56 w-full" />}>
-                    <RunTrendChart points={points} />
-                  </Suspense>
-                </div>
-                <Collapsible open={open} onOpenChange={setOpen}>
-                  <CollapsibleTrigger className="self-start" render={<Button variant="muted" />}>
-                    {open ? '收起趋势数据' : '查看趋势数据'}
-                  </CollapsibleTrigger>
-                  <CollapsibleContent animated className="pt-2">
-                    <section
-                      // biome-ignore lint/a11y/noNoninteractiveTabindex: 滚动容器必须进入键盘序列才能滚动
-                      tabIndex={0}
-                      aria-label="趋势数据"
-                      className="max-h-64 min-w-0 overflow-y-auto overscroll-contain"
-                    >
-                      <Table>
-                        <caption className="sr-only">最近 {days} 天运行趋势明细</caption>
-                        <TableHeader>
-                          <TableRow>
-                            <TableHead className="text-xs text-muted-foreground">日期</TableHead>
-                            <TableHead className="text-right text-xs text-muted-foreground">
-                              运行
-                            </TableHead>
-                            <TableHead className="text-right text-xs text-muted-foreground">
-                              失败
-                            </TableHead>
-                            <TableHead className="text-right text-xs text-muted-foreground">
-                              成本
-                            </TableHead>
-                            <TableHead className="text-right text-xs text-muted-foreground">
-                              Tokens
-                            </TableHead>
-                          </TableRow>
-                        </TableHeader>
-                        <TableBody>
-                          {points.map((point) => (
-                            <TableRow key={point.date} hover="none">
-                              <TableHead
-                                scope="row"
-                                className="h-auto text-xs font-normal text-muted-foreground"
-                              >
-                                {point.date}
-                              </TableHead>
-                              <TableCell className="text-right font-mono tabular-nums">
-                                {point.runs}
-                              </TableCell>
-                              <TableCell className="text-right font-mono tabular-nums">
-                                {point.failed}
-                              </TableCell>
-                              <TableCell className="text-right font-mono tabular-nums">
-                                {formatCost(point.costUsd)}
-                              </TableCell>
-                              <TableCell className="text-right font-mono tabular-nums">
-                                {formatTokens(point.tokens)}
-                              </TableCell>
-                            </TableRow>
+  const pts = data ?? [];
+  const retry = () => void refetch();
+  const body =
+    isError && !data ? (
+      <S.ErrorState error={error} onRetry={retry} />
+    ) : isPending ? (
+      <S.LoadingState rows={4} />
+    ) : (
+      <>
+        {isError && <RetryNote title="刷新失败，保留上次趋势" err={error} onRetry={retry} />}
+        {pts.some((p) => p.runs > 0) ? (
+          <div className="flex min-w-0 flex-col gap-2">
+            <div aria-hidden="true" className="min-w-0 overflow-hidden">
+              <Suspense fallback={<div className="h-56 w-full" />}>
+                <RunTrendChart points={pts} />
+              </Suspense>
+            </div>
+            <MC.Collapsible open={open} onOpenChange={setOpen}>
+              <MC.CollapsibleTrigger className="self-start" render={<Button variant="muted" />}>
+                {open ? '收起趋势数据' : '查看趋势数据'}
+              </MC.CollapsibleTrigger>
+              <MC.CollapsibleContent animated className="pt-2">
+                <section
+                  // biome-ignore lint/a11y/noNoninteractiveTabindex: 滚动容器必须进入键盘序列才能滚动
+                  tabIndex={0}
+                  aria-label="趋势数据"
+                  className="max-h-64 min-w-0 overflow-y-auto overscroll-contain"
+                >
+                  <T.Table>
+                    <caption className="sr-only">最近 {days} 天运行趋势明细</caption>
+                    <T.TableHeader>
+                      <T.TableRow>
+                        <T.TableHead className="text-xs text-muted-foreground">日期</T.TableHead>
+                        {TREND_COLS.map(([h]) => (
+                          <T.TableHead key={h} className="text-right text-xs text-muted-foreground">
+                            {h}
+                          </T.TableHead>
+                        ))}
+                      </T.TableRow>
+                    </T.TableHeader>
+                    <T.TableBody>
+                      {pts.map((p) => (
+                        <T.TableRow key={p.date} hover="none">
+                          <T.TableHead
+                            scope="row"
+                            className="h-auto text-xs font-normal text-muted-foreground"
+                          >
+                            {p.date}
+                          </T.TableHead>
+                          {TREND_COLS.map(([h, fn]) => (
+                            <T.TableCell key={h} className="text-right font-mono tabular-nums">
+                              {fn(p)}
+                            </T.TableCell>
                           ))}
-                        </TableBody>
-                      </Table>
-                    </section>
-                  </CollapsibleContent>
-                </Collapsible>
-              </div>
-            ) : (
-              <EmptyState
-                variant="idle"
-                scale="section"
-                specimen="trend"
-                title={`发起对话后生成 ${days} 日趋势`}
-                description="运行记录会自动按日汇总耗时、失败与成本。"
-              />
-            )}
-          </>
+                        </T.TableRow>
+                      ))}
+                    </T.TableBody>
+                  </T.Table>
+                </section>
+              </MC.CollapsibleContent>
+            </MC.Collapsible>
+          </div>
+        ) : (
+          <S.EmptyState
+            variant="idle"
+            scale="section"
+            specimen="trend"
+            title={`发起对话后生成 ${days} 日趋势`}
+            description="运行记录会自动按日汇总耗时、失败与成本。"
+          />
         )}
-      </CardContent>
-    </Card>
+      </>
+    );
+  return (
+    <C.Card hover="static" className="min-w-0">
+      <C.CardHeader>
+        <C.CardTitle>运行趋势</C.CardTitle>
+      </C.CardHeader>
+      <C.CardContent className="min-w-0">{body}</C.CardContent>
+    </C.Card>
   );
 }
 
 export function OverviewPage() {
   const navigate = useNavigate({ from: '/operations' });
-  const queryClient = useQueryClient();
+  const qc = useQueryClient();
   const search = useSearch({ from: '/_shell/operations' });
-  const section: OperationsSection = search.section ?? 'overview';
-  const obsTab: ObservabilityTab = search.obsTab ?? 'slo';
-  const windowMinutes: ObservabilityWindowMinutes = search.windowMinutes ?? 60;
-  const me = useQuery(meQuery);
-  const canReadOverview = can(me.data, 'overview.read');
-  const canReadServers = can(me.data, 'servers.read');
-  const canReadRuns = can(me.data, 'runs.read');
-  const canReadAgents = can(me.data, 'agents.read');
-  const canManage = can(me.data, 'operations.manage');
-  const agentColumns = useMemo(() => buildAgentColumns(canReadAgents), [canReadAgents]);
-  const overview = useOverview(section === 'overview' && canReadOverview);
-  const data = canReadOverview ? (overview.data ?? null) : null;
-
-  const [retentionOpen, setRetentionOpen] = useState(false);
-  const retentionButtonRef = useRef<HTMLButtonElement>(null);
-
+  const section: Section = search.section ?? 'overview';
+  const obsTab: Obs.ObservabilityTab = search.obsTab ?? 'slo';
+  const win: Obs.ObservabilityWindowMinutes = search.windowMinutes ?? 60;
+  const me = useQuery(Q.meQuery);
+  const canOv = can(me.data, 'overview.read');
+  const canSrv = can(me.data, 'servers.read');
+  const canRun = can(me.data, 'runs.read');
+  const canAg = can(me.data, 'agents.read');
+  const canMgr = can(me.data, 'operations.manage');
+  const cols = useMemo(() => buildAgentColumns(canAg), [canAg]);
+  const ov = Q.useOverview(section === 'overview' && canOv);
+  const data = canOv ? (ov.data ?? null) : null;
+  const [retOpen, setRetOpen] = useState(false);
   const [sloOpen, setSloOpen] = useState(false);
-  const sloButtonRef = useRef<HTMLButtonElement>(null);
-
   const [smokeOpen, setSmokeOpen] = useState(false);
-  const [smokeRunTrigger, setSmokeRunTrigger] = useState(0);
-  const smokeButtonRef = useRef<HTMLButtonElement>(null);
+  const [smokeTick, setSmokeTick] = useState(0);
+  const retRef = useRef<HTMLButtonElement>(null);
+  const sloRef = useRef<HTMLButtonElement>(null);
+  const smokeRef = useRef<HTMLButtonElement>(null);
+  const fetching = useIsFetching({ predicate: (q) => HEALTH_KEYS.has(String(q.queryKey[0])) }) > 0;
 
-  const healthFetchingCount = useIsFetching({
-    predicate: (query) => {
-      const key = query.queryKey[0];
-      return key === 'health-live' || key === 'health-ready' || key === 'health-metrics';
-    },
-  });
-  const healthFetching = healthFetchingCount > 0;
-
-  const error = canReadOverview && overview.isError ? overview.error : null;
-  const loading = canReadOverview && overview.isPending && !error;
-  const empty =
-    canReadOverview &&
-    !loading &&
-    !error &&
-    data !== null &&
-    data.counts.servers === 0 &&
-    data.counts.agents === 0 &&
-    data.counts.runs === 0 &&
-    data.counts.running === 0 &&
-    data.agents.length === 0;
-
+  const err = canOv && ov.isError ? ov.error : null;
+  const loading = canOv && ov.isPending && !err;
+  const c = data?.counts;
+  const empty = Boolean(
+    canOv &&
+      !loading &&
+      !err &&
+      c &&
+      !c.servers &&
+      !c.agents &&
+      !c.runs &&
+      !c.running &&
+      !data.agents.length,
+  );
   const days = data?.window.days ?? 7;
-  const headerDescription =
+  const patch = (p: Partial<typeof search>) =>
+    void navigate({ to: '/operations', search: (prev) => ({ ...prev, ...p }), replace: true });
+  const retryOv = () => void ov.refetch();
+  const refreshHealth = () => {
+    for (const q of [Q.healthLiveQuery, Q.healthReadyQuery, Q.healthMetricsQuery])
+      void qc.refetchQueries({ queryKey: q.queryKey });
+  };
+  const exportCsv = () => {
+    if (data?.agents.length)
+      downloadBlob(
+        new Blob([toUsageCsv(data.agents)], { type: 'text/csv;charset=utf-8' }),
+        `overview-usage-${days}d.csv`,
+      );
+  };
+  const desc =
     section === 'overview'
       ? data && !empty
         ? `最近 ${days} 天`
@@ -464,315 +389,206 @@ export function OverviewPage() {
       : section === 'health'
         ? '运行指标每 10 秒自动刷新'
         : undefined;
-  const failedCount = data?.counts.failed ?? 0;
 
-  const exportUsageCsv = (): void => {
-    if (!data || data.agents.length === 0) return;
-    downloadBlob(
-      new Blob([toUsageCsv(data.agents)], { type: 'text/csv;charset=utf-8' }),
-      `overview-usage-${days}d.csv`,
-    );
-  };
-
-  const handleWindowChange = (next: ObservabilityWindowMinutes): void => {
-    void navigate({
-      to: '/operations',
-      search: (prev) => ({ ...prev, windowMinutes: next }),
-      replace: true,
-    });
-  };
-
-  const handleObsTabChange = (next: ObservabilityTab): void => {
-    void navigate({
-      to: '/operations',
-      search: (prev) => ({ ...prev, obsTab: next }),
-      replace: true,
-    });
-  };
-
-  const openAndRunSmoke = (): void => {
-    setSmokeOpen(true);
-    setSmokeRunTrigger((count) => count + 1);
-  };
-
-  const refreshHealth = (): void => {
-    void queryClient.refetchQueries({ queryKey: healthLiveQuery.queryKey });
-    void queryClient.refetchQueries({ queryKey: healthReadyQuery.queryKey });
-    void queryClient.refetchQueries({ queryKey: healthMetricsQuery.queryKey });
-  };
-
-  const headerActions =
+  const actions =
     section === 'overview' ? (
-      <Button ref={retentionButtonRef} variant="outline" onClick={() => setRetentionOpen(true)}>
+      <Button ref={retRef} variant="outline" onClick={() => setRetOpen(true)}>
         数据保留
       </Button>
     ) : section === 'observability' ? (
       <>
         <FilterSelect
-          value={String(windowMinutes)}
-          onValueChange={(next) => handleWindowChange(Number(next) as ObservabilityWindowMinutes)}
-          options={OBSERVABILITY_WINDOW_OPTIONS}
+          value={String(win)}
+          onValueChange={(v) =>
+            patch({ windowMinutes: Number(v) as Obs.ObservabilityWindowMinutes })
+          }
+          options={Obs.OBSERVABILITY_WINDOW_OPTIONS}
           label="看板统计窗口"
           className="w-28"
         />
-        {canManage ? (
-          <Button ref={sloButtonRef} onClick={() => setSloOpen(true)}>
-            <Settings2 data-icon="inline-start" aria-hidden="true" /> SLO 设置
+        {canMgr && (
+          <Button ref={sloRef} onClick={() => setSloOpen(true)}>
+            <I.Settings2 data-icon="inline-start" aria-hidden="true" /> SLO 设置
           </Button>
-        ) : null}
+        )}
       </>
     ) : (
       <>
-        <Button ref={smokeButtonRef} variant="outline" onClick={openAndRunSmoke}>
-          <ListChecks data-icon="inline-start" aria-hidden="true" /> 运行冒烟检查
+        <Button
+          ref={smokeRef}
+          variant="outline"
+          onClick={() => {
+            setSmokeOpen(true);
+            setSmokeTick((n) => n + 1);
+          }}
+        >
+          <I.ListChecks data-icon="inline-start" aria-hidden="true" /> 运行冒烟检查
         </Button>
-        <Button variant="outline" onClick={refreshHealth} disabled={healthFetching}>
-          <RefreshCw
+        <Button variant="outline" onClick={refreshHealth} disabled={fetching}>
+          <I.RefreshCw
             data-icon="inline-start"
-            className={healthFetching ? 'animate-spin' : undefined}
+            className={fetching ? 'animate-spin' : undefined}
             aria-hidden="true"
           />
-          {healthFetching ? '刷新中…' : '刷新'}
+          {fetching ? '刷新中…' : '刷新'}
         </Button>
       </>
     );
 
+  const renderOverview = () => {
+    if (!canOv)
+      return (
+        <>
+          <HealthLine />
+          <AttentionPanel layout="card" canOpenRuns={canRun} />
+        </>
+      );
+    if (err && !data) return <S.ErrorState error={err} onRetry={retryOv} />;
+    if (loading) return <S.LoadingState rows={3} />;
+    if (empty) {
+      return (
+        <S.EmptyState
+          variant="stage"
+          scale="page"
+          specimen="runs"
+          title="还没有运行数据"
+          description="创建专家并发起对话后，这里会展示 7 日运行趋势与汇总指标。"
+          action={
+            canAg
+              ? navBtn('/agents', '前往找专家')
+              : canSrv
+                ? navBtn('/servers', '接入连接器')
+                : navBtn('/chat', '开始对话')
+          }
+          secondaryAction={canAg || canSrv ? navBtn('/chat', '开始对话', 'outline') : undefined}
+        />
+      );
+    }
+    if (!data || !c) return null;
+    const metrics: [string, ReactNode, string | null, I.LucideIcon][] = [
+      ['运行次数', c.runs, c.failed > 0 ? `${c.failed} 次失败` : null, I.Activity],
+      [
+        '运行成本',
+        F.formatCost(c.costUsd),
+        c.tokens ? `${F.formatTokens(c.tokens)} tokens` : null,
+        I.Sparkles,
+      ],
+      ['专家', c.agents, null, I.Bot],
+      ['连接器', c.servers, null, I.Server],
+    ];
+    const hasAg = data.agents.length > 0;
+    return (
+      <>
+        {err && <RetryNote title="刷新失败，已保留加载的内容" err={err} onRetry={retryOv} />}
+        <HealthLine />
+        <MetricGrid columns={4}>
+          {metrics.map(([label, value, hint, icon]) => (
+            <MetricCard key={label} label={label} value={value} hint={hint} icon={icon} />
+          ))}
+        </MetricGrid>
+        <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
+          <RunTrendCard days={days} enabled={canOv} />
+          <AttentionPanel layout="card" canOpenRuns={canRun} />
+        </div>
+        <P.PageSection
+          title="专家运行"
+          divided={false}
+          className="overflow-x-clip"
+          actions={
+            hasAg || canAg ? (
+              <>
+                {hasAg && (
+                  <Button variant="outline" size="sm" onClick={exportCsv}>
+                    <I.Download data-icon="inline-start" aria-hidden="true" /> 导出 CSV
+                  </Button>
+                )}
+                {canAg && navBtn('/agents', '管理专家', 'ghost', 'sm')}
+              </>
+            ) : null
+          }
+        >
+          {hasAg ? (
+            <DataTable
+              rows={data.agents}
+              columns={cols}
+              rowKey={(r) => r.agentId}
+              label="专家指标"
+              storageKey="pace.overview.agent-columns"
+              className="max-h-96 overflow-y-auto"
+              hideRowCount
+            />
+          ) : (
+            <S.EmptyState
+              variant="idle"
+              scale="inline"
+              icon={<I.Bot className="size-4" aria-hidden="true" />}
+              title="创建专家后统计活跃表现"
+              action={canAg ? navBtn('/agents', '去创建', 'outline', 'sm') : undefined}
+            />
+          )}
+        </P.PageSection>
+      </>
+    );
+  };
+
   return (
-    <Page>
-      <Tabs
+    <P.Page>
+      <Tb.Tabs
         value={section}
         onValueChange={(next) => {
-          if (next === section || !SECTIONS.some((item) => item.value === next)) return;
-          void navigate({
-            to: '/operations',
-            search: (prev) => ({ ...prev, section: next as OperationsSection }),
-            replace: true,
-          });
+          if (next !== section && SECTIONS.some(([v]) => v === next))
+            patch({ section: next as Section });
         }}
         className="min-h-0 flex-1 gap-4"
       >
-        <PageTopbar>
-          <PageHeader
-            title="概况"
-            {...(headerDescription ? { description: headerDescription } : {})}
-            actions={headerActions}
-          />
-          <PageToolbar>
-            <TabsList variant="line" aria-label="概况分区">
-              {SECTIONS.map((item) => (
-                <TabsTrigger key={item.value} value={item.value}>
-                  {item.label}
-                </TabsTrigger>
+        <P.PageTopbar>
+          <P.PageHeader title="概况" {...defined({ description: desc })} actions={actions} />
+          <P.PageToolbar>
+            <Tb.TabsList variant="line" aria-label="概况分区">
+              {SECTIONS.map(([v, label]) => (
+                <Tb.TabsTrigger key={v} value={v}>
+                  {label}
+                </Tb.TabsTrigger>
               ))}
-            </TabsList>
-          </PageToolbar>
-        </PageTopbar>
-
-        <PageBody className="pt-2">
-          <TabsContent value={section} className="flex min-w-0 flex-col gap-6">
-            {section === 'overview' ? (
+            </Tb.TabsList>
+          </P.PageToolbar>
+        </P.PageTopbar>
+        <P.PageBody className="pt-2">
+          <Tb.TabsContent value={section} className="flex min-w-0 flex-col gap-6">
+            {section === 'overview' && (
               <>
-                {canReadOverview ? (
-                  <>
-                    {error && !data ? (
-                      <ErrorState error={error} onRetry={() => void overview.refetch()} />
-                    ) : null}
-
-                    {error && data ? (
-                      <PageNote
-                        tone="danger"
-                        title="刷新失败，已保留加载的内容"
-                        description={errorMessage(error)}
-                        action={
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => void overview.refetch()}
-                          >
-                            重试
-                          </Button>
-                        }
-                      />
-                    ) : null}
-
-                    {loading ? <LoadingState rows={3} /> : null}
-
-                    {empty ? (
-                      <EmptyState
-                        variant="stage"
-                        scale="page"
-                        specimen="runs"
-                        title="还没有运行数据"
-                        description="创建专家并发起对话后，这里会展示 7 日运行趋势与汇总指标。"
-                        action={
-                          canReadAgents ? (
-                            <Link to="/agents" className={buttonVariants()}>
-                              前往找专家
-                            </Link>
-                          ) : canReadServers ? (
-                            <Link to="/servers" className={buttonVariants()}>
-                              接入连接器
-                            </Link>
-                          ) : (
-                            <Link to="/chat" className={buttonVariants()}>
-                              开始对话
-                            </Link>
-                          )
-                        }
-                        secondaryAction={
-                          canReadAgents || canReadServers ? (
-                            <Link to="/chat" className={buttonVariants({ variant: 'outline' })}>
-                              开始对话
-                            </Link>
-                          ) : undefined
-                        }
-                      />
-                    ) : null}
-
-                    {data && !empty ? (
-                      <>
-                        <HealthLine />
-                        <MetricGrid columns={4}>
-                          {[
-                            {
-                              label: '运行次数',
-                              value: data.counts.runs,
-                              hint: failedCount > 0 ? `${failedCount} 次失败` : null,
-                              icon: Activity,
-                            },
-                            {
-                              label: '运行成本',
-                              value: formatCost(data.counts.costUsd),
-                              hint:
-                                data.counts.tokens === 0
-                                  ? null
-                                  : `${formatTokens(data.counts.tokens)} tokens`,
-                              icon: Sparkles,
-                            },
-                            { label: '专家', value: data.counts.agents, hint: null, icon: Bot },
-                            {
-                              label: '连接器',
-                              value: data.counts.servers,
-                              hint: null,
-                              icon: Server,
-                            },
-                          ].map(({ label, value, hint, icon }) => (
-                            <MetricCard
-                              key={label}
-                              label={label}
-                              value={value}
-                              hint={hint}
-                              icon={icon}
-                            />
-                          ))}
-                        </MetricGrid>
-
-                        <div className="grid min-w-0 grid-cols-1 gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
-                          <RunTrendCard days={days} enabled={canReadOverview} />
-                          <AttentionPanel layout="card" canOpenRuns={canReadRuns} />
-                        </div>
-
-                        <PageSection
-                          title="专家运行"
-                          divided={false}
-                          className="overflow-x-clip"
-                          actions={
-                            data.agents.length > 0 || canReadAgents ? (
-                              <>
-                                {data.agents.length > 0 ? (
-                                  <Button variant="outline" size="sm" onClick={exportUsageCsv}>
-                                    <Download data-icon="inline-start" aria-hidden="true" /> 导出
-                                    CSV
-                                  </Button>
-                                ) : null}
-                                {canReadAgents ? (
-                                  <Link
-                                    to="/agents"
-                                    data-variant="ghost"
-                                    data-size="sm"
-                                    className={buttonVariants({ variant: 'ghost', size: 'sm' })}
-                                  >
-                                    管理专家
-                                  </Link>
-                                ) : null}
-                              </>
-                            ) : null
-                          }
-                        >
-                          {data.agents.length > 0 ? (
-                            <DataTable
-                              rows={data.agents}
-                              columns={agentColumns}
-                              rowKey={(row) => row.agentId}
-                              label="专家指标"
-                              storageKey="pace.overview.agent-columns"
-                              className="max-h-96 overflow-y-auto"
-                              hideRowCount
-                            />
-                          ) : (
-                            <EmptyState
-                              variant="idle"
-                              scale="inline"
-                              icon={<Bot className="size-4" aria-hidden="true" />}
-                              title="创建专家后统计活跃表现"
-                              action={
-                                canReadAgents ? (
-                                  <Link
-                                    to="/agents"
-                                    className={buttonVariants({ variant: 'outline', size: 'sm' })}
-                                  >
-                                    去创建
-                                  </Link>
-                                ) : undefined
-                              }
-                            />
-                          )}
-                        </PageSection>
-                      </>
-                    ) : null}
-                  </>
-                ) : (
-                  <>
-                    <HealthLine />
-                    <AttentionPanel layout="card" canOpenRuns={canReadRuns} />
-                  </>
-                )}
-
+                {renderOverview()}
                 <RetentionSheet
-                  open={retentionOpen}
-                  onOpenChange={setRetentionOpen}
-                  canManage={canManage}
-                  finalFocus={() =>
-                    retentionButtonRef.current?.isConnected ? retentionButtonRef.current : null
-                  }
+                  open={retOpen}
+                  onOpenChange={setRetOpen}
+                  canManage={canMgr}
+                  finalFocus={() => (retRef.current?.isConnected ? retRef.current : null)}
                 />
               </>
-            ) : null}
-
-            {section === 'observability' ? (
-              <ObservabilitySection
-                windowMinutes={windowMinutes}
+            )}
+            {section === 'observability' && (
+              <Obs.ObservabilitySection
+                windowMinutes={win}
                 obsTab={obsTab}
-                onWindowChange={handleWindowChange}
-                onObsTabChange={handleObsTabChange}
+                onWindowChange={(v) => patch({ windowMinutes: v })}
+                onObsTabChange={(v) => patch({ obsTab: v })}
                 sloOpen={sloOpen}
                 onSloOpenChange={setSloOpen}
-                canManage={canManage}
-                sloButtonRef={sloButtonRef}
+                canManage={canMgr}
+                sloButtonRef={sloRef}
               />
-            ) : null}
-
-            {section === 'health' ? (
+            )}
+            {section === 'health' && (
               <HealthSection
                 smokeOpen={smokeOpen}
                 onSmokeOpenChange={setSmokeOpen}
-                smokeRunTrigger={smokeRunTrigger}
-                smokeButtonRef={smokeButtonRef}
+                smokeRunTrigger={smokeTick}
+                smokeButtonRef={smokeRef}
               />
-            ) : null}
-          </TabsContent>
-        </PageBody>
-      </Tabs>
-    </Page>
+            )}
+          </Tb.TabsContent>
+        </P.PageBody>
+      </Tb.Tabs>
+    </P.Page>
   );
 }

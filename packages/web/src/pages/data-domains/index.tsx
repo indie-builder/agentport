@@ -2,46 +2,50 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import { Plus, Trash2 } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
-import { ConfirmDialog } from '../../components/confirm-dialog.js';
-import { RecordRows } from '../../components/record-rows.js';
-import { ResourcePage } from '../../components/resource-page.js';
-import {
-  type EmptyFilterChip,
-  EmptyState,
-  ErrorState,
-  LoadingState,
-} from '../../components/states.js';
+import { CrudCollection } from '../../components/crud-collection.js';
+import { useInspector } from '../../components/detail-inspector.js';
+import { ErrorState } from '../../components/states.js';
 import { Badge } from '../../components/ui/badge.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
-import { Card, CardContent, CardFooter, CardHeader, CardTitle } from '../../components/ui/card.js';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '../../components/ui/table.js';
-import { type ListView, ViewToggle } from '../../components/view-toggle.js';
+import type { ListView } from '../../components/view-toggle.js';
 import { can } from '../../lib/access.js';
 import type { DataDomain } from '../../lib/api.js';
-import { formatRelative, shortId } from '../../lib/format.js';
-import { meQuery, useDataDomains, useDeleteDataDomain, useDrainPages } from '../../lib/queries.js';
+import { formatRelative as fRel, shortId as sId } from '../../lib/format.js';
+import * as Q from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
-import { DataDomainFormDialog } from './data-domain-form-dialog.js';
+import {
+  col,
+  DataDomainFormDialog,
+  mono,
+  muted,
+  onlineBadge,
+  pickTrigger,
+  SmBtn,
+} from './data-domain-dialogs.js';
+
+const domainRows = (d: DataDomain, full?: boolean) => [
+  { label: '标识', value: d.slug, mono: true, title: d.slug },
+  { label: '数据源', value: d.datasource, mono: Boolean(full) },
+  full
+    ? { label: '查询审批', value: d.queryApprovalMode === 'all' ? '每次查询需审批' : '关闭' }
+    : { label: '线上版本', value: d.onlineVersionId ? `在线 ${sId(d.onlineVersionId)}` : '未发布' },
+  { label: '更新时间', value: fRel(d.updatedAt) },
+  ...(full && d.description ? [{ label: '描述', value: d.description }] : []),
+];
 
 export function DataDomainsPage() {
-  const domains = useDataDomains();
-  useDrainPages(domains);
+  const domains = Q.useDataDomains();
+  Q.useDrainPages(domains);
   const navigate = useNavigate({ from: '/data-domains/' });
   const location = useLocation();
   const search = useSearch({ from: '/_shell/data-domains/' });
-  const me = useQuery(meQuery);
-  const remove = useDeleteDataDomain();
-  const deleteTriggerRef = useRef<HTMLElement | null>(null);
+  const me = useQuery(Q.meQuery);
+  const remove = Q.useDeleteDataDomain();
+  const inspector = useInspector<DataDomain>();
   const [creating, setCreating] = useState(false);
   const [deleting, setDeleting] = useState<DataDomain | null>(null);
-  const createTriggerRef = useRef<HTMLButtonElement>(null);
+  const createRef = useRef<HTMLButtonElement>(null);
+  const deleteRef = useRef<HTMLElement | null>(null);
   const canCreate = can(me.data, 'data_domains.create');
   const canDelete = can(me.data, 'data_domains.delete');
   const query = search.q ?? '';
@@ -49,254 +53,157 @@ export function DataDomainsPage() {
   const fullyLoaded = domains.data !== undefined && !domains.hasNextPage;
 
   const shown = useMemo(() => {
-    const needle = query.trim().toLocaleLowerCase();
+    const q = query.trim().toLocaleLowerCase();
     return (domains.data ?? [])
-      .filter(
-        (domain) =>
-          domain.name.toLocaleLowerCase().includes(needle) ||
-          domain.slug.toLocaleLowerCase().includes(needle) ||
-          domain.datasource.toLocaleLowerCase().includes(needle),
-      )
-      .sort((left, right) => left.name.localeCompare(right.name, 'zh-CN'));
+      .filter((d) => `${d.name}\0${d.slug}\0${d.datasource}`.toLocaleLowerCase().includes(q))
+      .sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
   }, [domains.data, query]);
 
-  const setQuery = (next: string): void => {
-    void navigate({
-      to: '/data-domains',
-      search: (current) => ({ ...current, q: next || undefined }),
-      replace: true,
-    });
-  };
+  const setSearch = (patch: { q?: string | undefined; view?: ListView }) =>
+    void navigate({ to: '/data-domains', search: (c) => ({ ...c, ...patch }), replace: true });
+  const setQuery = (q: string) => setSearch({ q: q || undefined });
 
-  const setView = (next: ListView): void => {
-    void navigate({
-      to: '/data-domains',
-      search: (current) => ({ ...current, view: next }),
-      replace: true,
-    });
-  };
+  const renderActions = (d: DataDomain) => (
+    <div className="flex w-full justify-end gap-2">
+      <Link
+        to="/data-domains/$dataDomainId"
+        params={{ dataDomainId: d.id }}
+        search={{ backTo: location.href }}
+        aria-label={`进入详情：${d.name}`}
+        className={buttonVariants({ variant: 'outline', size: 'sm' })}
+      >
+        进入详情
+      </Link>
+      {canDelete && (
+        <SmBtn variant="destructive" onClick={pickTrigger(deleteRef, setDeleting, d)}>
+          <Trash2 data-icon="inline-start" /> 删除
+        </SmBtn>
+      )}
+    </div>
+  );
+
+  const nameCell = (d: DataDomain) => (
+    <span className="block truncate font-medium text-fg" title={d.name}>
+      {d.name}
+    </span>
+  );
+  const verCell = (d: DataDomain) =>
+    d.onlineVersionId ? (
+      <Badge variant="secondary">在线 {sId(d.onlineVersionId)}</Badge>
+    ) : (
+      muted('未发布')
+    );
+
+  const columns = [
+    col<DataDomain>('name', '名称', 'minmax(160px,1.4fr)', nameCell, {
+      locked: true,
+      sortValue: (d) => d.name,
+    }),
+    col<DataDomain>('slug', '标识', 'minmax(120px,1fr)', (d) => mono(d.slug)),
+    col<DataDomain>('datasource', '数据源', 'minmax(100px,0.8fr)', (d) => muted(d.datasource)),
+    col<DataDomain>('onlineVersion', '线上版本', 'minmax(110px,0.9fr)', verCell),
+    col<DataDomain>('updatedAt', '更新时间', '120px', (d) => muted(fRel(d.updatedAt)), {
+      sortValue: (d) => d.updatedAt,
+    }),
+    col<DataDomain>('actions', '操作', '170px', renderActions, { locked: true, align: 'end' }),
+  ];
+
+  const createBtn = canCreate ? (
+    <Button ref={createRef} onClick={() => setCreating(true)}>
+      <Plus data-icon="inline-start" aria-hidden="true" /> 新建数据域
+    </Button>
+  ) : undefined;
+  const status = domains.isPending
+    ? 'pending'
+    : domains.isError && !domains.isFetchNextPageError
+      ? 'error'
+      : 'success';
+  const chips = query.trim()
+    ? [{ key: 'q', label: '关键词', value: query.trim(), onRemove: () => setQuery('') }]
+    : undefined;
 
   return (
-    <ResourcePage
+    <CrudCollection
       section="dataDomains"
-      query={query}
-      onQueryChange={setQuery}
+      rows={shown}
+      rowKey={(d) => d.id}
+      rowLabel={(d) => d.name}
+      columns={columns}
+      tableLabel="数据域列表"
+      storageKey="pace.data-domains.columns"
+      view={view}
+      onViewChange={shown.length > 0 ? (v) => setSearch({ view: v }) : undefined}
+      onRowClick={inspector.open}
+      search={query}
+      onSearchChange={setQuery}
       count={fullyLoaded ? domains.data?.length : undefined}
-      status={domains.isPending ? 'pending' : domains.isError ? 'error' : 'success'}
-      actions={
-        canCreate && !(domains.data && domains.data.length === 0) ? (
-          <Button ref={createTriggerRef} onClick={() => setCreating(true)}>
-            <Plus data-icon="inline-start" /> 新建数据域
-          </Button>
-        ) : null
+      status={status}
+      error={domains.error}
+      onRetry={() => void domains.refetch()}
+      headerActions={domains.data?.length === 0 ? undefined : createBtn}
+      filterChips={chips}
+      onClearFilters={() => setQuery('')}
+      beforeContent={
+        domains.isFetchNextPageError ? (
+          <ErrorState
+            error={domains.error}
+            title="列表没有加载完"
+            onRetry={() => void domains.fetchNextPage()}
+          />
+        ) : undefined
       }
-      toolbarActions={shown.length > 0 ? <ViewToggle value={view} onChange={setView} /> : undefined}
-    >
-      {domains.isPending ? <LoadingState rows={4} /> : null}
-      {domains.isError && !domains.isFetchNextPageError ? (
-        <ErrorState error={domains.error} onRetry={() => void domains.refetch()} />
-      ) : null}
-      {domains.isFetchNextPageError ? (
-        <ErrorState
-          error={domains.error}
-          title="列表没有加载完"
-          onRetry={() => void domains.fetchNextPage()}
-        />
-      ) : null}
-
-      {fullyLoaded && domains.data && domains.data.length === 0 ? (
-        <EmptyState
-          variant="stage"
-          scale="page"
-          specimen="data-domains"
-          title="创建业务数据域"
-          description="定义受控的数据模型、行级身份权限与查询审批边界。"
-          action={
-            canCreate ? (
-              <Button ref={createTriggerRef} onClick={() => setCreating(true)}>
-                <Plus data-icon="inline-start" aria-hidden="true" /> 新建数据域
-              </Button>
-            ) : undefined
-          }
-          footer={canCreate ? undefined : '当前账户没有创建数据域的权限。'}
-        />
-      ) : null}
-
-      {fullyLoaded && domains.data && domains.data.length > 0 && shown.length === 0 ? (
-        <EmptyState
-          variant="filter"
-          scale="section"
-          title="没有匹配的数据域"
-          activeFilters={
-            query.trim()
-              ? ([
-                  {
-                    key: 'q',
-                    label: '关键词',
-                    value: query.trim(),
-                    onRemove: () => setQuery(''),
-                  },
-                ] satisfies EmptyFilterChip[])
-              : undefined
-          }
-          action={
-            <Button variant="outline" size="sm" onClick={() => setQuery('')}>
-              清除全部筛选
-            </Button>
-          }
-        />
-      ) : null}
-
-      {shown.length > 0 && view !== 'cards' ? (
-        <Table aria-label="数据域列表">
-          <TableHeader>
-            <TableRow>
-              <TableHead className="w-[28%]">名称</TableHead>
-              <TableHead className="w-[16%]">标识</TableHead>
-              <TableHead className="w-[16%]">数据源</TableHead>
-              <TableHead className="w-[16%]">线上版本</TableHead>
-              <TableHead className="w-[14%]">更新时间</TableHead>
-              <TableHead className="w-[10%] text-right">操作</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {shown.map((domain) => (
-              <TableRow key={domain.id}>
-                <TableCell className="min-w-0">
-                  <span className="block truncate font-medium text-fg" title={domain.name}>
-                    {domain.name}
-                  </span>
-                </TableCell>
-                <TableCell>
-                  <code className="font-mono text-xs text-muted-foreground" title={domain.slug}>
-                    {domain.slug}
-                  </code>
-                </TableCell>
-                <TableCell className="text-muted-foreground">{domain.datasource}</TableCell>
-                <TableCell>
-                  {domain.onlineVersionId ? (
-                    <Badge variant="secondary">在线 {shortId(domain.onlineVersionId)}</Badge>
-                  ) : (
-                    <span className="text-muted-foreground">未发布</span>
-                  )}
-                </TableCell>
-                <TableCell className="text-muted-foreground">
-                  {formatRelative(domain.updatedAt)}
-                </TableCell>
-                <TableCell>
-                  <div className="flex justify-end gap-2">
-                    <Link
-                      to="/data-domains/$dataDomainId"
-                      params={{ dataDomainId: domain.id }}
-                      search={{ backTo: location.href }}
-                      aria-label={`进入详情：${domain.name}`}
-                      className={buttonVariants({ variant: 'outline', size: 'sm' })}
-                    >
-                      进入详情
-                    </Link>
-                    {canDelete ? (
-                      <Button
-                        variant="destructive"
-                        size="sm"
-                        onClick={(event) => {
-                          deleteTriggerRef.current = event.currentTarget;
-                          setDeleting(domain);
-                        }}
-                      >
-                        <Trash2 data-icon="inline-start" /> 删除
-                      </Button>
-                    ) : null}
-                  </div>
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      ) : null}
-
-      {shown.length > 0 && view === 'cards' ? (
-        <ul
-          aria-label="数据域列表"
-          className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 pt-2"
-        >
-          {shown.map((domain) => (
-            <li key={domain.id} className="min-w-0">
-              <Card size="sm" className="h-full">
-                <CardHeader>
-                  <CardTitle className="min-w-0 truncate" title={domain.name}>
-                    {domain.name}
-                  </CardTitle>
-                </CardHeader>
-                <CardContent>
-                  <RecordRows
-                    rows={[
-                      { label: '标识', value: domain.slug, mono: true, title: domain.slug },
-                      { label: '数据源', value: domain.datasource },
-                      {
-                        label: '线上版本',
-                        value: domain.onlineVersionId
-                          ? `在线 ${shortId(domain.onlineVersionId)}`
-                          : '未发布',
-                      },
-                      { label: '更新时间', value: formatRelative(domain.updatedAt) },
-                    ]}
-                  />
-                </CardContent>
-                <CardFooter className="justify-end gap-2">
-                  <Link
-                    to="/data-domains/$dataDomainId"
-                    params={{ dataDomainId: domain.id }}
-                    search={{ backTo: location.href }}
-                    aria-label={`进入详情：${domain.name}`}
-                    className={buttonVariants({ variant: 'outline', size: 'sm' })}
-                  >
-                    进入详情
-                  </Link>
-                  {canDelete ? (
-                    <Button
-                      variant="destructive"
-                      size="sm"
-                      onClick={(event) => {
-                        deleteTriggerRef.current = event.currentTarget;
-                        setDeleting(domain);
-                      }}
-                    >
-                      <Trash2 data-icon="inline-start" /> 删除
-                    </Button>
-                  ) : null}
-                </CardFooter>
-              </Card>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-
-      {creating ? (
-        <DataDomainFormDialog
-          domain={null}
-          canTest
-          getReturnFocus={() =>
-            createTriggerRef.current?.isConnected ? createTriggerRef.current : null
-          }
-          onClose={() => setCreating(false)}
-          onSaved={() => setCreating(false)}
-        />
-      ) : null}
-      {deleting ? (
-        <ConfirmDialog
-          open
-          title="删除数据域"
-          description={`删除「${deleting.name}」及其全部构建版本记录，此操作不可撤销。`}
-          onClose={() => setDeleting(null)}
-          onConfirm={async () => {
-            await remove.mutateAsync(deleting.id);
-            toastSuccess('已删除数据域');
-          }}
-          finalFocus={() =>
-            deleteTriggerRef.current?.isConnected ? deleteTriggerRef.current : null
-          }
-        />
-      ) : null}
-    </ResourcePage>
+      empty={{
+        variant: 'stage',
+        scale: 'page',
+        specimen: 'data-domains',
+        title: '创建业务数据域',
+        description: '定义受控的数据模型、行级身份权限与查询审批边界。',
+        action: createBtn,
+        footer: canCreate ? undefined : '当前账户没有创建数据域的权限。',
+      }}
+      filteredEmpty={{
+        variant: 'filter',
+        scale: 'section',
+        title: '没有匹配的数据域',
+        action: <SmBtn onClick={() => setQuery('')}>清除全部筛选</SmBtn>,
+      }}
+      card={{ title: (d) => d.name, rows: domainRows, footer: renderActions }}
+      inspector={{
+        item: inspector.item,
+        onClose: inspector.close,
+        triggerRef: inspector.triggerRef,
+        title: (d) => d.name,
+        eyebrow: (d) => onlineBadge(d.onlineVersionId),
+        description: (d) => `${d.slug} · ${d.datasource}`,
+        rows: (d) => domainRows(d, true),
+        footer: renderActions,
+      }}
+      confirm={
+        deleting
+          ? {
+              open: true,
+              title: '删除数据域',
+              description: `删除「${deleting.name}」及其全部构建版本记录，此操作不可撤销。`,
+              onClose: () => setDeleting(null),
+              triggerRef: deleteRef,
+              onConfirm: async () => {
+                await remove.mutateAsync(deleting.id);
+                if (inspector.item?.id === deleting.id) inspector.close();
+                toastSuccess('已删除数据域');
+              },
+            }
+          : null
+      }
+      extra={
+        creating && (
+          <DataDomainFormDialog
+            domain={null}
+            canTest
+            triggerRef={createRef}
+            onClose={() => setCreating(false)}
+          />
+        )
+      }
+    />
   );
 }
