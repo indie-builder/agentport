@@ -4,14 +4,37 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": {
-      "types": "./dist/index.d.ts",
-      "default": "./dist/index.js"
-    },
-    "./*": {
-      "types": "./dist/*.d.ts",
-      "default": "./dist/*.js"
-    }
+    ".": "./dist/index.js",
+    "./access": "./dist/base.js",
+    "./errors": "./dist/base.js",
+    "./agents": "./dist/agents.js",
+    "./workflows": "./dist/agents.js",
+    "./skills": "./dist/agents.js",
+    "./market": "./dist/agents.js",
+    "./plugins": "./dist/agents.js",
+    "./memory": "./dist/agents.js",
+    "./memory-reviews": "./dist/agents.js",
+    "./chat": "./dist/runtime.js",
+    "./channels": "./dist/runtime.js",
+    "./runs": "./dist/runtime.js",
+    "./eval": "./dist/runtime.js",
+    "./servers": "./dist/runtime.js",
+    "./data-domains": "./dist/runtime.js",
+    "./runtime-environments": "./dist/runtime.js",
+    "./auth": "./dist/platform.js",
+    "./governance": "./dist/platform.js",
+    "./security": "./dist/platform.js",
+    "./ops": "./dist/platform.js",
+    "./observability": "./dist/platform.js",
+    "./overview": "./dist/platform.js",
+    "./audit": "./dist/platform.js",
+    "./notifications": "./dist/platform.js",
+    "./integrations": "./dist/platform.js",
+    "./model-providers": "./dist/platform.js",
+    "./output-shares": "./dist/platform.js",
+    "./personal": "./dist/platform.js",
+    "./search": "./dist/platform.js",
+    "./knowledge": "./dist/knowledge.js"
   },
   "files": [
     "dist"
