@@ -1,58 +1,34 @@
 import { outputMessageAnchors, removeChannelInputs } from '@agentport/core';
-import { createDb, repo, schema } from '@agentport/db';
-import {
-  DEFAULT_JOB_RETENTION,
-  evaluateSloStatuses,
-  MAINTENANCE_QUEUE,
-  QUEUE_REGISTRY,
-} from '@agentport/shared';
-import { createBunRedisClient, Queue, Worker } from 'bullmq';
+import { createDb, type Database, repo, schema } from '@agentport/db';
+import * as S from '@agentport/shared';
+import { createBunRedisClient, Queue } from 'bullmq';
 import { RedisClient } from 'bun';
 import { eq } from 'drizzle-orm';
 import type { Logger } from 'pino';
-import { loadConfig } from './config.js';
-import { createWorkerLogger } from './logger.js';
+import { createWorkerLogger, loadConfig } from './config.js';
+import { startRedisWorker, withQueue } from './queue-worker.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-const OPS_ALERT_INTERVAL_MS = 5 * 60 * 1000;
+const OPS_ALERT_MS = 5 * 60 * 1000;
+type Retention = { runDays: number; messageDays: number; agentVersions: number };
 
-export async function reconcileExpiredApprovals(
-  db: ReturnType<typeof createDb>['db'],
-  logger: Logger,
-  now: Date,
-): Promise<number> {
-  const rows = await repo.runs.expireStaleApprovals(db, now);
-  for (const row of rows) {
-    await repo.audit.writeAudit(db, logger, {
-      actor: 'worker',
-      actorKind: 'service',
-      action: 'agent.run.approval.expired',
-      ...(row.runId === null ? {} : { target: row.runId }),
-      input: { approvalId: row.id, serverId: row.serverId, toolName: row.toolName },
-      status: 'ok',
-    });
-    const sourceId =
-      row.channelId === null ? `approval:${row.runId}:${row.id}` : `channel-approval:${row.id}`;
-    await repo.notifications.markBySource(db, 'approval', sourceId).catch((err: unknown) => {
-      logger.warn({ err, approvalId: row.id }, 'approval notification cleanup failed');
-    });
-  }
-  return rows.length;
-}
-
-async function runOpsAlerts(input: {
-  db: ReturnType<typeof createDb>['db'];
+async function runOpsAlerts({
+  db,
+  logger,
+  redisUrl,
+}: {
+  db: Database;
   logger: Logger;
   redisUrl: string;
-}): Promise<void> {
+}) {
   const now = new Date();
   const [settings, slo] = await Promise.all([
-    repo.governance.getAlertSettings(input.db),
-    repo.governance.getSloSettings(input.db),
+    repo.governance.getAlertSettings(db),
+    repo.governance.getSloSettings(db),
   ]);
   const failedRuns = settings.runFailures.enabled
     ? await repo.governance.countRecentFailedRuns(
-        input.db,
+        db,
         new Date(now.getTime() - settings.runFailures.windowMinutes * 60_000),
       )
     : 0;
@@ -63,241 +39,188 @@ async function runOpsAlerts(input: {
     oldestWaitingMs: number | null;
   }> = [];
   if (settings.queueFailed.enabled || settings.queueWaiting.enabled || slo.enabled) {
-    const connection = createBunRedisClient(new RedisClient(input.redisUrl));
-    const queues = QUEUE_REGISTRY.map((queue) => queue.name).map(
-      (name) => new Queue(name, { connection }),
-    );
+    const conn = createBunRedisClient(new RedisClient(redisUrl));
+    const queues = S.QUEUE_REGISTRY.map((q) => new Queue(q.name, { connection: conn }));
     try {
       queueCounts = await Promise.all(
-        queues.map(async (queue) => {
-          const [counts, oldest] = await Promise.all([
-            queue.getJobCounts('failed', 'waiting').catch(() => null),
-            queue.getWaiting(0, 0).catch(() => []),
+        queues.map(async (q) => {
+          const [c, oldest] = await Promise.all([
+            q.getJobCounts('failed', 'waiting').catch(() => null),
+            q.getWaiting(0, 0).catch(() => []),
           ]);
           return {
-            name: queue.name,
-            failed: counts?.failed ?? 0,
-            waiting: counts?.waiting ?? 0,
-            oldestWaitingMs:
-              oldest[0] === undefined ? null : Math.max(0, now.getTime() - oldest[0].timestamp),
+            name: q.name,
+            failed: c?.failed ?? 0,
+            waiting: c?.waiting ?? 0,
+            oldestWaitingMs: oldest[0] ? Math.max(0, now.getTime() - oldest[0].timestamp) : null,
           };
         }),
       );
     } catch (err) {
-      input.logger.error({ err }, 'ops alert queue counts failed');
-      queueCounts = [];
+      logger.error({ err }, 'ops alert queue counts failed');
     } finally {
-      await Promise.all(queues.map((queue) => queue.close())).finally(() => connection.quit());
+      await Promise.all(queues.map((q) => q.close())).finally(() => conn.quit());
     }
   }
-  const failed = queueCounts.reduce((total, queue) => total + queue.failed, 0);
-  const waiting = queueCounts.reduce((total, queue) => total + queue.waiting, 0);
-  const alerts: Array<{
-    kind: string;
-    title: string;
-    body: string;
-    link: string;
-    sourceId: string;
-  }> = [
-    ...(settings.runFailures.enabled && failedRuns >= settings.runFailures.threshold
-      ? [
-          {
-            kind: 'run_failures',
-            title: '运行失败告警',
-            body: `最近 ${settings.runFailures.windowMinutes} 分钟有 ${failedRuns} 次运行失败，达到 ${settings.runFailures.threshold} 次阈值`,
-            link: '/operations',
-            sourceId: `ops-alert:run_failures:${Math.floor(now.getTime() / OPS_ALERT_INTERVAL_MS)}`,
-          },
-        ]
-      : []),
-    ...(settings.queueFailed.enabled && failed >= settings.queueFailed.threshold
-      ? [
-          {
-            kind: 'queue_failed',
-            title: '队列失败告警',
-            body: `队列共有 ${failed} 个失败任务，达到 ${settings.queueFailed.threshold} 个阈值。${queueCounts
-              .filter((queue) => queue.failed > 0)
-              .map((queue) => `${queue.name}: ${queue.failed}`)
-              .join('；')}`,
-            link: '/operations',
-            sourceId: `ops-alert:queue_failed:${Math.floor(now.getTime() / OPS_ALERT_INTERVAL_MS)}`,
-          },
-        ]
-      : []),
-    ...(settings.queueWaiting.enabled && waiting >= settings.queueWaiting.threshold
-      ? [
-          {
-            kind: 'queue_waiting',
-            title: '队列积压告警',
-            body: `队列共有 ${waiting} 个等待任务，达到 ${settings.queueWaiting.threshold} 个阈值。${queueCounts
-              .filter((queue) => queue.waiting > 0)
-              .map((queue) => `${queue.name}: ${queue.waiting}`)
-              .join('；')}`,
-            link: '/operations',
-            sourceId: `ops-alert:queue_waiting:${Math.floor(now.getTime() / OPS_ALERT_INTERVAL_MS)}`,
-          },
-        ]
-      : []),
-  ];
+
+  const failed = queueCounts.reduce((n, q) => n + q.failed, 0);
+  const waiting = queueCounts.reduce((n, q) => n + q.waiting, 0);
+  const bucket = Math.floor(now.getTime() / OPS_ALERT_MS);
+  const fmt = (pick: (q: (typeof queueCounts)[number]) => number) =>
+    queueCounts
+      .filter((q) => pick(q) > 0)
+      .map((q) => `${q.name}: ${pick(q)}`)
+      .join('；');
+  const alerts: Array<{ title: string; body: string; link: string; sourceId: string }> = [];
+  if (settings.runFailures.enabled && failedRuns >= settings.runFailures.threshold) {
+    alerts.push({
+      title: '运行失败告警',
+      body: `最近 ${settings.runFailures.windowMinutes} 分钟有 ${failedRuns} 次运行失败，达到 ${settings.runFailures.threshold} 次阈值`,
+      link: '/operations',
+      sourceId: `ops-alert:run_failures:${bucket}`,
+    });
+  }
+  if (settings.queueFailed.enabled && failed >= settings.queueFailed.threshold) {
+    alerts.push({
+      title: '队列失败告警',
+      body: `队列共有 ${failed} 个失败任务，达到 ${settings.queueFailed.threshold} 个阈值。${fmt((q) => q.failed)}`,
+      link: '/operations',
+      sourceId: `ops-alert:queue_failed:${bucket}`,
+    });
+  }
+  if (settings.queueWaiting.enabled && waiting >= settings.queueWaiting.threshold) {
+    alerts.push({
+      title: '队列积压告警',
+      body: `队列共有 ${waiting} 个等待任务，达到 ${settings.queueWaiting.threshold} 个阈值。${fmt((q) => q.waiting)}`,
+      link: '/operations',
+      sourceId: `ops-alert:queue_waiting:${bucket}`,
+    });
+  }
   if (slo.enabled) {
     const since = new Date(now.getTime() - slo.windowMinutes * 60_000);
-    const [runs, providerStats] = await Promise.all([
-      repo.ops.runWindowStats(input.db, since),
-      repo.ops.providerWindowStats(input.db, since),
+    const [runs, pStats] = await Promise.all([
+      repo.ops.runWindowStats(db, since),
+      repo.ops.providerWindowStats(db, since),
     ]);
-    const queueWaits = queueCounts.flatMap((queue) =>
-      queue.oldestWaitingMs === null ? [] : [queue.oldestWaitingMs],
+    const waits = queueCounts.flatMap((q) =>
+      q.oldestWaitingMs === null ? [] : [q.oldestWaitingMs],
     );
-    const providerRequests = providerStats.reduce((total, row) => total + row.requests, 0);
-    const providerErrors = providerStats.reduce((total, row) => total + row.errors, 0);
-    const statuses = evaluateSloStatuses({
+    const statuses = S.evaluateSloStatuses({
       settings: slo,
       finishedRuns: runs.finished,
       successRate: runs.finished > 0 ? runs.succeeded / runs.finished : 0,
       p95LatencyMs: runs.p95LatencyMs,
       latencySamples: runs.latencySamples,
-      queueOldestWaitMs: queueWaits.length === 0 ? null : Math.max(...queueWaits),
-      queueSamples: queueWaits.length,
-      providerRequests,
-      providerErrors,
+      queueOldestWaitMs: waits.length ? Math.max(...waits) : null,
+      queueSamples: waits.length,
+      providerRequests: pStats.reduce((n, r) => n + r.requests, 0),
+      providerErrors: pStats.reduce((n, r) => n + r.errors, 0),
     });
-    const bucket = Math.floor(now.getTime() / (slo.windowMinutes * 60_000));
-    for (const status of statuses) {
-      if (status.ok !== false) continue;
+    const sloBucket = Math.floor(now.getTime() / (slo.windowMinutes * 60_000));
+    for (const s of statuses) {
+      if (s.ok !== false) continue;
       alerts.push({
-        kind: `slo_${status.key}`,
-        title: `SLO 未达标：${status.label}`,
-        body: `目标 ${status.target}，实际 ${status.actual}（样本 ${status.sampleSize}）`,
+        title: `SLO 未达标：${s.label}`,
+        body: `目标 ${s.target}，实际 ${s.actual}（样本 ${s.sampleSize}）`,
         link: '/operations?section=observability',
-        sourceId: `slo:${status.key}:${bucket}`,
+        sourceId: `slo:${s.key}:${sloBucket}`,
       });
     }
   }
-  const providers = await repo.platform.listModelProviders(input.db);
-  for (const provider of providers) {
-    if (!provider.enabled || provider.monthlyBudgetUsd === null) continue;
-    const budget = Number(provider.monthlyBudgetUsd);
-    if (budget <= 0) continue;
-    const ratio = Number(provider.alertRatio);
-    if (provider.usage.costUsd < budget * ratio) continue;
+  for (const p of await repo.platform.listModelProviders(db)) {
+    if (!p.enabled || p.monthlyBudgetUsd === null) continue;
+    const [budget, ratio] = [Number(p.monthlyBudgetUsd), Number(p.alertRatio)];
+    if (budget <= 0 || p.usage.costUsd < budget * ratio) continue;
     alerts.push({
-      kind: 'provider_budget',
-      title: `模型供应商预算告警：${provider.name}`,
-      body: `当月成本 $${provider.usage.costUsd.toFixed(2)}，达到月预算 $${budget.toFixed(2)} 的 ${Math.round(ratio * 100)}%。`,
+      title: `模型供应商预算告警：${p.name}`,
+      body: `当月成本 $${p.usage.costUsd.toFixed(2)}，达到月预算 $${budget.toFixed(2)} 的 ${Math.round(ratio * 100)}%。`,
       link: '/models',
-      sourceId: `provider-budget:${provider.id}:${now.toISOString().slice(0, 7)}`,
+      sourceId: `provider-budget:${p.id}:${now.toISOString().slice(0, 7)}`,
     });
   }
-  await reconcileExpiredApprovals(input.db, input.logger, now).catch((err) => {
-    input.logger.warn({ err }, 'approval expiry reconcile failed');
-  });
-  if (alerts.length === 0) return;
-  const recipients = await repo.governance.listAlertRecipientBusinessIds(input.db);
+  await (async () => {
+    for (const r of await repo.runs.expireStaleApprovals(db, now)) {
+      await repo.audit.writeAudit(db, logger, {
+        actor: 'worker',
+        actorKind: 'service',
+        action: 'agent.run.approval.expired',
+        ...(r.runId === null ? {} : { target: r.runId }),
+        input: { approvalId: r.id, serverId: r.serverId, toolName: r.toolName },
+        status: 'ok',
+      });
+      const sourceId =
+        r.channelId === null ? `approval:${r.runId}:${r.id}` : `channel-approval:${r.id}`;
+      await repo.notifications
+        .markBySource(db, 'approval', sourceId)
+        .catch((err: unknown) =>
+          logger.warn({ err, approvalId: r.id }, 'approval notification cleanup failed'),
+        );
+    }
+  })().catch((err) => logger.warn({ err }, 'approval expiry reconcile failed'));
+  if (!alerts.length) return;
+  const recipients = await repo.governance.listAlertRecipientBusinessIds(db);
   await Promise.all(
-    alerts.flatMap((alert) =>
+    alerts.flatMap((a) =>
       recipients.map((businessId) =>
-        repo.notifications.createNotification(input.db, {
-          businessId,
-          kind: 'ops_alert',
-          title: alert.title,
-          body: alert.body,
-          link: alert.link,
-          sourceId: alert.sourceId,
-        }),
+        repo.notifications.createNotification(db, { businessId, kind: 'ops_alert', ...a }),
       ),
     ),
   );
-  input.logger.info(
-    { failedRuns, failed, waiting, alerts: alerts.length },
-    'operations alerts checked',
-  );
+  logger.info({ failedRuns, failed, waiting, alerts: alerts.length }, 'operations alerts checked');
 }
 
-interface Retention {
-  runDays: number;
-  messageDays: number;
-  agentVersions: number;
-}
-
-interface MaintenanceSummary extends Retention {
-  agentVersionsDeleted: number;
-  runsDeleted: number;
-  runMessagesDeleted: number;
-  orphanMessagesDeleted: number;
-  channelMessagesDeleted: number;
-  channelInputsCleaned: number;
-  providerLogsDeleted: number;
-  durationMs: number;
-}
-
-export async function runMaintenance(
-  db: ReturnType<typeof createDb>['db'],
+async function runMaintenance(
+  db: Database,
   logger: Logger,
   retain: Retention,
   workspacesDir: string,
-): Promise<MaintenanceSummary> {
+) {
   const startedAt = Date.now();
-  const settings = await repo.ops.getRetentionSettings(db);
-  const effective: Retention = {
-    runDays: settings?.runDays ?? retain.runDays,
-    messageDays: settings?.messageDays ?? retain.messageDays,
-    agentVersions: settings?.agentVersions ?? retain.agentVersions,
+  const s = await repo.ops.getRetentionSettings(db);
+  const eff: Retention = {
+    runDays: s?.runDays ?? retain.runDays,
+    messageDays: s?.messageDays ?? retain.messageDays,
+    agentVersions: s?.agentVersions ?? retain.agentVersions,
   };
-  const agentVersionsDeleted = await repo.ops.pruneAgentVersions(db, effective.agentVersions);
+  const agentVersionsDeleted = await repo.ops.pruneAgentVersions(db, eff.agentVersions);
   const providerLogsDeleted = await repo.platform.pruneProviderRequestLogs(
     db,
-    new Date(Date.now() - effective.runDays * DAY_MS),
+    new Date(Date.now() - eff.runDays * DAY_MS),
   );
-  const conversations = await db
+  const convs = await db
     .select({ slug: schema.agents.slug, conversationId: schema.conversations.id })
     .from(schema.conversations)
     .innerJoin(schema.agents, eq(schema.agents.id, schema.conversations.agentId));
-  const retainedMessageIds = new Set<string>();
-  for (const conversation of conversations) {
-    for (const id of await outputMessageAnchors({
-      root: workspacesDir,
-      slug: conversation.slug,
-      conversationId: conversation.conversationId,
-    })) {
-      retainedMessageIds.add(id);
-    }
-  }
-  const pruneOptions = { retainedMessageIds: [...retainedMessageIds] };
-  const runs = await repo.ops.pruneRuns(db, effective.runDays, pruneOptions);
-  const orphanMessagesDeleted = await repo.ops.pruneOrphanMessages(
-    db,
-    effective.messageDays,
-    pruneOptions,
-  );
-  const prunedChannelMessages = await repo.ops.pruneChannelMessages(db, effective.messageDays);
+  const retained = new Set<string>();
+  for (const c of convs)
+    for (const id of await outputMessageAnchors({ root: workspacesDir, ...c })) retained.add(id);
+  const pruneOpts = { retainedMessageIds: [...retained] };
+  const runs = await repo.ops.pruneRuns(db, eff.runDays, pruneOpts);
+  const orphanMessagesDeleted = await repo.ops.pruneOrphanMessages(db, eff.messageDays, pruneOpts);
+  const prunedChannel = await repo.ops.pruneChannelMessages(db, eff.messageDays);
   let channelInputsCleaned = 0;
-  for (const message of prunedChannelMessages) {
+  for (const m of prunedChannel) {
     try {
-      await removeChannelInputs({
-        root: workspacesDir,
-        channelId: message.channelId,
-        messageId: message.id,
-      });
+      await removeChannelInputs({ root: workspacesDir, channelId: m.channelId, messageId: m.id });
       channelInputsCleaned += 1;
     } catch (err) {
       logger.warn(
-        { err, channelId: message.channelId, messageId: message.id },
+        { err, channelId: m.channelId, messageId: m.id },
         'channel inputs cleanup failed',
       );
     }
   }
-  const summary: MaintenanceSummary = {
-    ...effective,
+  const summary = {
+    ...eff,
     agentVersionsDeleted,
     runsDeleted: runs.runs,
     runMessagesDeleted: runs.messages,
     orphanMessagesDeleted,
-    channelMessagesDeleted: prunedChannelMessages.length,
+    channelMessagesDeleted: prunedChannel.length,
     channelInputsCleaned,
     providerLogsDeleted,
     durationMs: Date.now() - startedAt,
   };
-
   await repo.audit.writeAudit(db, logger, {
     actor: 'worker',
     actorKind: 'service',
@@ -307,61 +230,50 @@ export async function runMaintenance(
     durationMs: summary.durationMs,
   });
   logger.info(summary, 'maintenance pruned');
-  return summary;
 }
 
 export async function startMaintenanceWorker(input: {
-  db: ReturnType<typeof createDb>['db'];
+  db: Database;
   logger: Logger;
   redisUrl: string;
   retain: Retention;
   workspacesDir: string;
-}): Promise<{ close(): Promise<void> }> {
-  const connection = createBunRedisClient(new RedisClient(input.redisUrl));
-  const queue = new Queue(MAINTENANCE_QUEUE, { connection });
-  await Promise.all([
-    queue.upsertJobScheduler('daily', { every: DAY_MS }, { name: 'daily' }),
-    queue.upsertJobScheduler(
-      'ops-alerts',
-      { every: OPS_ALERT_INTERVAL_MS },
-      {
-        name: 'ops-alerts',
-        opts: DEFAULT_JOB_RETENTION,
-      },
-    ),
-  ]);
-  await queue.close();
-
-  const worker = new Worker(
-    MAINTENANCE_QUEUE,
-    (job) =>
+}) {
+  await withQueue(input.redisUrl, S.MAINTENANCE_QUEUE, (queue) =>
+    Promise.all([
+      queue.upsertJobScheduler('daily', { every: DAY_MS }, { name: 'daily' }),
+      queue.upsertJobScheduler(
+        'ops-alerts',
+        { every: OPS_ALERT_MS },
+        { name: 'ops-alerts', opts: S.DEFAULT_JOB_RETENTION },
+      ),
+    ]),
+  );
+  return startRedisWorker({
+    queue: S.MAINTENANCE_QUEUE,
+    redisUrl: input.redisUrl,
+    logger: input.logger,
+    onFailed: (job, err) => input.logger.error({ jobId: job?.id, err }, 'maintenance job failed'),
+    processor: () => (job) =>
       job.name === 'ops-alerts'
         ? runOpsAlerts(input)
         : runMaintenance(input.db, input.logger, input.retain, input.workspacesDir),
-    { connection },
-  );
-  worker.on('failed', (job, err) => {
-    input.logger.error({ jobId: job?.id, err }, 'maintenance job failed');
   });
-  return {
-    close: () => worker.close().finally(() => connection.quit()),
-  };
 }
 
 if (process.argv[1] && import.meta.url === Bun.pathToFileURL(process.argv[1]).href) {
-  const config = loadConfig();
-  const logger = createWorkerLogger(config);
-  const { db, client } = createDb(config.DATABASE_URL, { max: config.DB_POOL_MAX });
+  const cfg = loadConfig();
+  const { db, client } = createDb(cfg.DATABASE_URL, { max: cfg.DB_POOL_MAX });
   try {
     await runMaintenance(
       db,
-      logger,
+      createWorkerLogger(cfg),
       {
-        runDays: config.RETAIN_RUN_DAYS,
-        messageDays: config.RETAIN_MESSAGE_DAYS,
-        agentVersions: config.RETAIN_AGENT_VERSIONS,
+        runDays: cfg.RETAIN_RUN_DAYS,
+        messageDays: cfg.RETAIN_MESSAGE_DAYS,
+        agentVersions: cfg.RETAIN_AGENT_VERSIONS,
       },
-      config.WORKSPACES_DIR,
+      cfg.WORKSPACES_DIR,
     );
   } finally {
     await client.close();

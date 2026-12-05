@@ -1,76 +1,44 @@
-import { spawn } from 'node:child_process';
 import { connect } from 'node:net';
 import type { BackendInfra } from './isolated-db.js';
 
 const REDIS_IMAGE =
   'redis:8.10.3-alpine@sha256:21090af93f8324db2f0f0f4f38a7c60369d47d917e000c3423d89d2ae2883537';
-const REDIS_DB = 9;
-const CONTAINER_PREFIX = 'backend_test_redis';
 export const UNAVAILABLE: BackendInfra = {
   DATABASE_URL: 'postgres://unreachable@127.0.0.1:1/backend_infra_unavailable',
   REDIS_URL: 'redis://127.0.0.1:1/9',
 };
-
-interface DockerResult {
-  readonly code: number;
-  readonly stdout: string;
-  readonly stderr: string;
-}
-
 export interface IsolatedRedis {
   readonly name: string;
   readonly url: string;
   stopped: boolean;
 }
+type DockerResult = { readonly code: number; readonly stdout: string; readonly stderr: string };
 
-function docker(args: string[]): Promise<DockerResult> {
-  return new Promise((resolve) => {
-    const child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'pipe'] });
-    let stdout = '';
-    let stderr = '';
-    child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
-      stdout += chunk;
-    });
-    child.stderr.setEncoding('utf8').on('data', (chunk: string) => {
-      stderr += chunk;
-    });
-    child.once('error', (error) => resolve({ code: -1, stdout, stderr: error.message }));
-    child.once('close', (code) => resolve({ code: code ?? -1, stdout, stderr }));
-  });
-}
-
-function firstLine(output: string): string {
-  return output.trim().split('\n')[0] ?? '';
-}
-
-function dockerError(result: DockerResult): string {
-  return firstLine(result.stderr) || `exit ${result.code}`;
-}
-
-function dockerUnavailable(result: DockerResult): boolean {
-  return (
-    result.code === -1 ||
-    /cannot connect to the docker daemon|is the docker daemon running|error during connect/i.test(
-      result.stderr,
-    )
-  );
-}
-
-async function removeContainer(name: string, ignoreMissing = false): Promise<void> {
-  const removed = await docker(['rm', '-f', name]);
-  if (removed.code !== 0) {
-    if (ignoreMissing && /no such container/i.test(removed.stderr)) return;
-    throw new Error(
-      `backend tests: failed to remove Redis container ${name}: ${dockerError(removed)}`,
-    );
+async function docker(args: string[]): Promise<DockerResult> {
+  try {
+    const p = Bun.spawn(['docker', ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(p.stdout).text(),
+      new Response(p.stderr).text(),
+      p.exited,
+    ]);
+    return { code, stdout, stderr };
+  } catch (err) {
+    return { code: -1, stdout: '', stderr: err instanceof Error ? err.message : String(err) };
   }
 }
 
-async function discardContainer(
-  name: string,
-  original: Error,
-  ignoreMissing = false,
-): Promise<never> {
+const firstLine = (s: string) => s.trim().split('\n')[0] ?? '';
+const errOf = (r: DockerResult) => firstLine(r.stderr) || `exit ${r.code}`;
+
+async function removeContainer(name: string, ignoreMissing = false) {
+  const res = await docker(['rm', '-f', name]);
+  if (res.code !== 0 && !(ignoreMissing && /no such container/i.test(res.stderr))) {
+    throw new Error(`backend tests: failed to remove Redis container ${name}: ${errOf(res)}`);
+  }
+}
+
+async function discard(name: string, original: Error, ignoreMissing = false): Promise<never> {
   try {
     await removeContainer(name, ignoreMissing);
   } catch (cleanupError) {
@@ -82,14 +50,14 @@ async function discardContainer(
 function waitForPort(port: number): Promise<boolean> {
   const deadline = Date.now() + 10_000;
   return new Promise((resolve) => {
-    const attempt = (): void => {
-      const socket = connect({ host: '127.0.0.1', port });
-      socket.once('connect', () => {
-        socket.destroy();
+    const attempt = () => {
+      const s = connect({ host: '127.0.0.1', port });
+      s.once('connect', () => {
+        s.destroy();
         resolve(true);
       });
-      socket.once('error', () => {
-        socket.destroy();
+      s.once('error', () => {
+        s.destroy();
         if (Date.now() > deadline) resolve(false);
         else setTimeout(attempt, 20);
       });
@@ -99,7 +67,7 @@ function waitForPort(port: number): Promise<boolean> {
 }
 
 export async function startRedisContainer(): Promise<IsolatedRedis | null> {
-  const name = `${CONTAINER_PREFIX}_${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}`;
+  const name = `backend_test_redis_${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}`;
   const started = await docker([
     'run',
     '-d',
@@ -118,118 +86,99 @@ export async function startRedisContainer(): Promise<IsolatedRedis | null> {
     'no',
   ]);
   if (started.code !== 0) {
-    if (dockerUnavailable(started)) {
+    const unavail =
+      started.code === -1 ||
+      /cannot connect to the docker daemon|is the docker daemon running|error during connect/i.test(
+        started.stderr,
+      );
+    if (unavail) {
       console.warn(
-        `backend tests: Docker/Redis unavailable, Redis-backed suites will skip: ${dockerError(started)}`,
+        `backend tests: Docker/Redis unavailable, Redis-backed suites will skip: ${errOf(started)}`,
       );
       return null;
     }
-    return discardContainer(
+    return discard(
       name,
-      new Error(`backend tests: cannot start Redis container ${name}: ${dockerError(started)}`),
+      new Error(`backend tests: cannot start Redis container ${name}: ${errOf(started)}`),
       true,
     );
   }
-
-  const portResult = await docker(['port', name, '6379/tcp']);
-  const portLine = firstLine(portResult.stdout);
+  const portRes = await docker(['port', name, '6379/tcp']);
+  const portLine = firstLine(portRes.stdout);
   const port = Number(portLine.slice(portLine.lastIndexOf(':') + 1));
-  if (portResult.code !== 0 || !Number.isInteger(port) || port <= 0) {
-    const detail =
-      portResult.code === 0 ? `unexpected port output "${portLine}"` : dockerError(portResult);
-    return discardContainer(
+  if (portRes.code !== 0 || !Number.isInteger(port) || port <= 0) {
+    const detail = portRes.code === 0 ? `unexpected port output "${portLine}"` : errOf(portRes);
+    return discard(
       name,
       new Error(`backend tests: cannot resolve the Redis port for container ${name}: ${detail}`),
     );
   }
   if (!(await waitForPort(port))) {
-    return discardContainer(
+    return discard(
       name,
       new Error(`backend tests: Redis container ${name} did not accept connections on ${port}`),
     );
   }
-
-  return { name, url: `redis://127.0.0.1:${port}/${REDIS_DB}`, stopped: false };
+  return { name, url: `redis://127.0.0.1:${port}/9`, stopped: false };
 }
 
-export async function stopRedisContainer(redis: IsolatedRedis | null): Promise<void> {
+export async function stopRedisContainer(redis: IsolatedRedis | null) {
   if (!redis || redis.stopped) return;
   await removeContainer(redis.name);
   redis.stopped = true;
 }
 
-export default async function setup(): Promise<{
-  env: BackendInfra;
-  close(): Promise<void>;
-}> {
+export default async function setup(): Promise<{ env: BackendInfra; close(): Promise<void> }> {
   const { createIsolatedDatabase } = await import('./isolated-db.js');
-  const [dbResult, redisResult] = await Promise.allSettled([
+  const [dbRes, redisRes] = await Promise.allSettled([
     createIsolatedDatabase('backend_test'),
     startRedisContainer(),
   ]);
-
-  const database = dbResult.status === 'fulfilled' ? dbResult.value : null;
-  const redis = redisResult.status === 'fulfilled' ? redisResult.value : null;
-
-  const setupErrors: unknown[] = [];
-  if (dbResult.status === 'rejected') setupErrors.push(dbResult.reason);
-  if (redisResult.status === 'rejected') setupErrors.push(redisResult.reason);
-
-  if (setupErrors.length > 0) {
-    const cleanupResults = await Promise.allSettled([
-      database ? database.close() : Promise.resolve(),
-      stopRedisContainer(redis),
-    ]);
-    const cleanupErrors = cleanupResults.flatMap((result) =>
-      result.status === 'rejected' ? [result.reason] : [],
-    );
-    const allErrors = [...setupErrors, ...cleanupErrors];
-    if (allErrors.length === 1) {
-      throw allErrors[0];
-    }
+  const [database, redis] = [
+    dbRes.status === 'fulfilled' ? dbRes.value : null,
+    redisRes.status === 'fulfilled' ? redisRes.value : null,
+  ];
+  const setupErrs = [dbRes, redisRes].flatMap((r) => (r.status === 'rejected' ? [r.reason] : []));
+  if (setupErrs.length) {
+    const cleanErrs = (
+      await Promise.allSettled([database?.close() ?? Promise.resolve(), stopRedisContainer(redis)])
+    ).flatMap((r) => (r.status === 'rejected' ? [r.reason] : []));
+    const all = [...setupErrs, ...cleanErrs];
+    if (all.length === 1) throw all[0];
     throw new AggregateError(
-      allErrors,
-      cleanupErrors.length > 0
+      all,
+      cleanErrs.length
         ? 'backend tests: setup failed and cleanup also failed'
         : 'backend tests: setup failed',
     );
   }
-
-  if (!database) {
-    console.warn('backend tests: PostgreSQL unavailable, database-backed suites will skip');
-  } else {
-    console.info(`backend tests: PostgreSQL database ${database.name}`);
-  }
+  console[database ? 'info' : 'warn'](
+    database
+      ? `backend tests: PostgreSQL database ${database.name}`
+      : 'backend tests: PostgreSQL unavailable, database-backed suites will skip',
+  );
   if (redis) console.info(`backend tests: Redis container ${redis.name}`);
-  const env = {
-    DATABASE_URL: database?.url ?? UNAVAILABLE.DATABASE_URL,
-    REDIS_URL: redis?.url ?? UNAVAILABLE.REDIS_URL,
-  };
-
   const missing = [...(database ? [] : ['PostgreSQL']), ...(redis ? [] : ['Redis'])];
-
   return {
-    env,
+    env: {
+      DATABASE_URL: database?.url ?? UNAVAILABLE.DATABASE_URL,
+      REDIS_URL: redis?.url ?? UNAVAILABLE.REDIS_URL,
+    },
     async close() {
-      const results = await Promise.allSettled([
-        stopRedisContainer(redis),
-        database ? database.close() : Promise.resolve(),
-      ]);
-      const failures = results.flatMap((result) =>
-        result.status === 'rejected' ? [result.reason] : [],
-      );
-      if (missing.length > 0) {
-        const missingError = new Error(
+      const fails = (
+        await Promise.allSettled([
+          stopRedisContainer(redis),
+          database?.close() ?? Promise.resolve(),
+        ])
+      ).flatMap((r) => (r.status === 'rejected' ? [r.reason] : []));
+      if (missing.length) {
+        const err = new Error(
           `backend tests: missing infrastructure (${missing.join(', ')}); dependent suites were skipped, not passed`,
         );
-        if (failures.length > 0) {
-          throw new AggregateError([...failures, missingError], missingError.message);
-        }
-        throw missingError;
+        if (fails.length) throw new AggregateError([...fails, err], err.message);
+        throw err;
       }
-      if (failures.length > 0) {
-        throw new AggregateError(failures, 'backend tests: teardown failed');
-      }
+      if (fails.length) throw new AggregateError(fails, 'backend tests: teardown failed');
     },
   };
 }

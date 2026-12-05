@@ -1,43 +1,16 @@
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { WorkspacePlugin, WorkspaceSkill } from '@agentport/core';
-import {
-  captureOutputDraft,
-  hashMcpToken,
-  RunFailure,
-  toOutputStyleSelection,
-  unionById,
-} from '@agentport/core';
+import * as core from '@agentport/core';
 import { runScopedLogger } from '@agentport/core/logger';
 import { resolveWorkspaceMemoryPolicy } from '@agentport/core/workspace-input';
 import { type createDb, idSuffix, repo, schema } from '@agentport/db';
-import {
-  type Agent,
-  type AgentDefinition,
-  type AgentDefinitionServer,
-  agentRunJobSchema,
-  channelMessageCreatedEvent,
-  effortSchema,
-  errorText,
-  isActiveRunStatus,
-  type McpJsonArtifactEntry,
-  type MemoryPolicy,
-  messageAttachments,
-  permissionModeSchema,
-  type SandboxTaskInput,
-  WORKSPACE_CONTAINER_DIR,
-  wireFailureKind,
-} from '@agentport/shared';
+import * as S from '@agentport/shared';
 import type { Job } from 'bullmq';
-import { and, asc, eq, or } from 'drizzle-orm';
+import { and, eq, or } from 'drizzle-orm';
 import type { Logger } from 'pino';
-import { resolveAgentVersionSnapshot } from '../agent-snapshot.js';
 import type { Config } from '../config.js';
+import * as H from '../handlers.js';
 import { executeMemoryReview } from '../memory/memory-review.js';
-import {
-  personalMemoryBusinessIdForRun,
-  projectPersonalMemory,
-} from '../memory/personal-memory.js';
 import {
   MESSAGES_NOT_SAVED_MARKER,
   type PersistedChannelMessage,
@@ -45,303 +18,630 @@ import {
   persistRunMessages,
 } from '../messages.js';
 import type { ModelProxy } from '../model-proxy.js';
+import * as Fin from '../run-finish.js';
+import * as RC from '../runner-client.js';
 import {
-  finalizeRun,
-  handOffPendingFinish,
-  publishRunFinished,
-  type RunFinishedEvent,
-} from '../run-finish.js';
-import {
-  acquireSessionSandbox,
-  isRetryable,
-  publishChannelEventSafely,
-  publishRun,
-  runInSandbox,
-  type SandboxRunOutcome,
-} from '../runner-client.js';
-import type { SessionSandboxes, SessionSandboxLease } from '../sandbox/sessions.js';
-import { memoryMountFor } from '../sandbox/sessions.js';
-import {
-  ensureSessionWorkspace,
-  refreshSessionDirectory,
-  runWorkspaceDir,
-  toHostWorkspacePath,
-} from '../session-workspace.js';
-import { promptWithAttachments } from './attachments.js';
-import { readForkUuidMap } from './fork-uuids.js';
-import { promptWithOpenUiAction } from './openui-action.js';
-import {
-  lastMessageIdOfRun,
-  prepareRunOutputs,
-  promptWithSelectedOutput,
-  publishRunOutputsIfSettled,
-  recordOutputSandboxSettlement,
-  selectedOutput,
-} from './outputs.js';
-import {
-  checkQueuedAgentActive,
-  checkQueuedRunAccess,
-  type RunAccessDenial,
-  runExecutionSubject,
-} from './run-access.js';
-import type { WorkspaceAssemblyInput } from './workspace-assembly.js';
+  memoryMountFor,
+  type SessionSandboxes,
+  type SessionSandboxLease,
+} from '../sandbox/sessions.js';
+import * as WS from '../session-workspace.js';
+import * as Out from './outputs.js';
+import { checkQueuedAgentActive, checkQueuedRunAccess, runExecutionSubject } from './run-access.js';
 
 type Db = ReturnType<typeof createDb>['db'];
-type ServerRow = AgentDefinitionServer;
-type AgentRow = typeof schema.agents.$inferSelect;
+const { agentRuns: AR, agents: AG, memoryReviews: MR, messages: MSG } = schema;
+const { runs: R, chat: C } = repo;
 
-function applyAgentDefinition(definition: AgentDefinition): AgentRow {
-  const { agent } = definition;
-  return {
-    id: agent.id,
-    slug: agent.slug,
-    parentId: agent.parentId,
-    enabled: agent.enabled,
-    createdBy: agent.createdBy,
-    ownerBusinessId: agent.ownerBusinessId,
-    isDefault: agent.isDefault,
-    visibility: agent.visibility ?? 'private',
-    tags: agent.tags ?? [],
-    publishedVersion: agent.publishedVersion ?? null,
-    publishedAt: agent.publishedAt == null ? null : new Date(agent.publishedAt),
-    archivedAt: agent.archivedAt == null ? null : new Date(agent.archivedAt),
-    deletedAt: agent.deletedAt == null ? null : new Date(agent.deletedAt),
-    createdAt: new Date(agent.createdAt),
-    updatedAt: new Date(agent.updatedAt),
-    name: agent.name,
-    role: agent.role,
-    description: agent.description,
-    model: agent.model,
-    systemPromptMd: agent.systemPrompt,
-    allowedTools: agent.allowedTools,
-    disallowedTools: agent.disallowedTools,
-    permissionMode: agent.permissionMode,
-    uiFormat: agent.uiFormat,
-    effort: agent.effort ?? null,
-    maxTurns: agent.maxTurns,
-    maxBudgetUsd: String(agent.maxBudgetUsd),
-    monthlyBudgetUsd: agent.monthlyBudgetUsd === null ? null : String(agent.monthlyBudgetUsd),
-    budgetAlertRatio: String(agent.budgetAlertRatio),
-    timeoutMs: agent.timeoutMs,
-    runtimeEnvironmentId: agent.runtimeEnvironmentId,
-    memoryPolicy: definition.memoryPolicy,
-    hooksEnabled: definition.hooks.enabled,
-    hooksConfig: definition.hooks.config,
-  };
+export interface RunAgentJobDeps {
+  db: Db;
+  client: ReturnType<typeof createDb>['client'];
+  config: Config;
+  logger: Logger;
+  workspacesDir: string;
+  hostWorkspacesDir: string;
+  sandboxClosing: AbortController;
+  sessionSandboxes: SessionSandboxes;
+  modelProxy: ModelProxy;
 }
 
-async function claimRunForExecution(
-  db: Db,
-  runId: string,
-  trigger: typeof schema.agentRuns.$inferSelect.trigger,
-): Promise<'claimed' | 'review_rejected' | 'not_claimable'> {
+const makeState = () => ({
+  lease: undefined as SessionSandboxLease | undefined,
+  leaseReleased: false,
+  reuseSession: false,
+  stableWs: undefined as string | undefined,
+  stableOut: undefined as string | undefined,
+  outPrepared: false,
+  slug: '',
+  sessionsDir: null as string | null,
+  userMsgId: null as string | null,
+  outputsHostPath: null as string | null,
+  runUiFormat: 'markdown' as 'markdown' | 'openui',
+  latencyMs: null as number | null,
+});
+type ExecState = ReturnType<typeof makeState>;
+
+function claimRun(db: Db, runId: string, trigger: typeof AR.$inferSelect.trigger) {
   return db.transaction(async (tx) => {
-    const [current] = await tx
-      .select({
-        status: schema.agentRuns.status,
-        errorKind: schema.agentRuns.errorKind,
-        startedAt: schema.agentRuns.startedAt,
-      })
-      .from(schema.agentRuns)
-      .where(eq(schema.agentRuns.id, runId))
+    const [cur] = await tx
+      .select({ status: AR.status, errorKind: AR.errorKind, startedAt: AR.startedAt })
+      .from(AR)
+      .where(eq(AR.id, runId))
       .limit(1)
       .for('update');
-    if (
-      current === undefined ||
-      (current.status !== 'queued' && !repo.runs.isNeverStartedFailure(current))
-    ) {
-      return 'not_claimable';
-    }
+    if (!cur || (cur.status !== 'queued' && !R.isNeverStartedFailure(cur)))
+      return 'not_claimable' as const;
     if (trigger === 'review') {
-      const [review] = await tx
-        .select({ decision: schema.memoryReviews.decision })
-        .from(schema.memoryReviews)
-        .where(eq(schema.memoryReviews.runId, runId))
+      const [rev] = await tx
+        .select({ decision: MR.decision })
+        .from(MR)
+        .where(eq(MR.runId, runId))
         .limit(1)
         .for('update');
-      if (review?.decision !== 'pending') return 'review_rejected';
+      if (rev?.decision !== 'pending') return 'review_rejected' as const;
     }
-    if (current.status === 'failed') {
-      await repo.security.cancelPendingRunFailedWebhooks(tx, runId);
-    }
-    const updated = await tx
-      .update(schema.agentRuns)
-      .set({
-        status: 'running',
-        startedAt: new Date(),
-        endedAt: null,
-        error: null,
-        errorKind: null,
-      })
-      .where(
-        and(
-          eq(schema.agentRuns.id, runId),
-          or(eq(schema.agentRuns.status, 'queued'), repo.runs.neverStartedFailureFilter()),
-        ),
-      )
-      .returning({ id: schema.agentRuns.id });
-    return updated.length > 0 ? 'claimed' : 'not_claimable';
+    if (cur.status === 'failed') await repo.security.cancelPendingRunFailedWebhooks(tx, runId);
+    const where = and(eq(AR.id, runId), or(eq(AR.status, 'queued'), R.neverStartedFailureFilter()));
+    const set = {
+      status: 'running' as const,
+      startedAt: new Date(),
+      endedAt: null,
+      error: null,
+      errorKind: null,
+    };
+    const updated = await tx.update(AR).set(set).where(where).returning({ id: AR.id });
+    return updated.length ? ('claimed' as const) : ('not_claimable' as const);
   });
 }
 
-export async function runAgentJob(
-  job: Job,
-  {
+async function executeRunInSandbox(
+  deps: RunAgentJobDeps,
+  run: typeof AR.$inferSelect,
+  data: S.AgentRunJob,
+  subject: S.ExecutionSubject,
+  runLog: Logger,
+  st: ExecState,
+): Promise<RC.SandboxRunOutcome> {
+  const {
     db,
     client,
     config,
     logger,
     workspacesDir,
     hostWorkspacesDir,
-    sandboxApiUrl,
     sandboxClosing,
     sessionSandboxes,
     modelProxy,
-    denyQueuedRun,
-    loadAgentPlugins,
-    writeWorkspace,
-    toEntry,
-    sandboxEnv,
-    cleanupSandboxIdOf,
-  }: {
-    db: Db;
-    client: ReturnType<typeof createDb>['client'];
-    config: Config;
-    logger: Logger;
-    workspacesDir: string;
-    hostWorkspacesDir: string;
-    sandboxApiUrl: string;
-    sandboxClosing: AbortController;
-    sessionSandboxes: SessionSandboxes;
-    modelProxy: ModelProxy;
-    loadAgentPlugins: (
-      agent: AgentRow,
-      bindings: Agent['pluginBindings'],
-      plugins: AgentDefinition['resources']['plugins'] | null,
-    ) => Promise<WorkspacePlugin[]>;
-    sandboxEnv: (apiUrl: string, runId: string) => Record<string, string>;
-    cleanupSandboxIdOf: (err: unknown) => string | undefined;
-    denyQueuedRun: (
-      db: Db,
-      logger: Logger,
-      runId: string,
-      denial: RunAccessDenial,
-    ) => Promise<void>;
-    toEntry: (
-      server: ServerRow,
-      apiUrl: string,
-      secretKey: string,
-      runId: string,
-      runToken: string,
-    ) => Promise<McpJsonArtifactEntry>;
-    writeWorkspace: (
-      input: WorkspaceAssemblyInput,
-    ) => Promise<{ dir: string; hasSubAgents: boolean; hasWorkflows: boolean }>;
-  },
-): Promise<void> {
-  const parsed = agentRunJobSchema.safeParse(job.data);
-  if (!parsed.success) {
-    throw new Error(`invalid job payload: ${parsed.error.message}`);
-  }
-  const { runId, prompt, replacesRunId, forkFromMessageUuid: jobForkFrom } = parsed.data;
-  const jobRequestId = parsed.data.requestId;
+  } = deps;
+  const { runId, prompt, replacesRunId, forkFromMessageUuid: jobForkFrom } = data;
+  const { agentId, conversationId } = run;
+  const hostPath = (d: string) => WS.toHostWorkspacePath({ workspacesDir, hostWorkspacesDir }, d);
 
-  const [run] = await db
-    .select({
-      status: schema.agentRuns.status,
-      errorKind: schema.agentRuns.errorKind,
-      startedAt: schema.agentRuns.startedAt,
-      agentVersion: schema.agentRuns.agentVersion,
-      definitionSnapshot: schema.agentRuns.definitionSnapshot,
-      trigger: schema.agentRuns.trigger,
-      evalRunId: schema.agentRuns.evalRunId,
-      agentId: schema.agentRuns.agentId,
-      conversationId: schema.agentRuns.conversationId,
-      channelId: schema.agentRuns.channelId,
-      subjectKind: schema.agentRuns.subjectKind,
-      initiatedBy: schema.agentRuns.initiatedBy,
-      serviceId: schema.agentRuns.serviceId,
+  const [agent] = await db.select().from(AG).where(eq(AG.id, agentId)).limit(1);
+  if (!agent) throw new Error(`agent ${agentId} not found`);
+  const snap = run.definitionSnapshot ?? null;
+  const def = await H.resolveAgentVersionSnapshot(
+    db,
+    { agentId, agentVersion: run.agentVersion ?? null, definitionSnapshot: snap },
+    { requireVersion: true, logger: runLog },
+  );
+  const eff = def ? H.applyAgentDef(def) : agent;
+  st.slug = eff.slug;
+  const baseMem = resolveWorkspaceMemoryPolicy(def?.memoryPolicy ?? agent.memoryPolicy, {
+    mode: 'run',
+    channelId: run.channelId,
+  });
+  const memPolicy = snap ? { ...baseMem, writeMode: 'proposal_only' as const } : baseMem;
+  const children = await H.loadChildren(db, agentId, def);
+  const effChildren = children.map((c) => c.row);
+
+  const personalBizId =
+    subject.kind === 'user' && run.channelId === null && memPolicy.injectPersonalMemory
+      ? subject.businessId
+      : undefined;
+  if (personalBizId) {
+    await repo.locks.withAdvisoryLock(
+      client,
+      repo.locks.memoryTargetLockKey({ kind: 'personal' }, personalBizId),
+      async () => {
+        const pref = await repo.access.getUserPreference(db, personalBizId);
+        await core.writePersonalMemoryProjection(workspacesDir, personalBizId, pref?.content ?? '');
+      },
+    );
+  }
+
+  const paths = await WS.ensureSessionWorkspace(
+    workspacesDir,
+    st.slug,
+    conversationId,
+    personalBizId,
+    effChildren.map((r) => r.slug),
+  );
+  if (def && !def.resources.runtimeEnvironment) throw new Error('运行定义缺少固定的运行环境');
+  const rteVer =
+    !def || agent.isDefault
+      ? {}
+      : { runtimeEnvironmentVersionId: def.resources.runtimeEnvironment?.versionId ?? null };
+  const subAgentMemoryDirs = paths.subAgentMemoryDirs.map((d) => ({
+    slug: d.slug,
+    memoryDir: hostPath(d.memoryDir),
+  }));
+  const lease = await RC.acquireSessionSandbox(
+    runId,
+    sessionSandboxes,
+    {
+      agentId,
+      conversationId,
+      runtimeEnvironmentId: def?.resources.runtimeEnvironment?.id ?? eff.runtimeEnvironmentId,
+      ...rteVer,
+      workspaceDir: hostPath(paths.workspaceDir),
+      outputsDir: hostPath(paths.outputsDir),
+      inputsDir: hostPath(paths.inputsDir),
+      ...memoryMountFor(memPolicy, hostPath(paths.memoryDir)),
+      sessionsDir: hostPath(paths.sessionsDir),
+      ...(paths.personalDir ? { personalDir: hostPath(paths.personalDir) } : {}),
+      subAgentMemoryDirs,
+    },
+    sandboxClosing.signal,
+    runLog,
+  );
+  [st.lease, st.stableWs, st.stableOut] = [lease, paths.workspaceDir, paths.outputsDir];
+
+  const rte = lease.runtimeEnvironment;
+  await db
+    .update(AR)
+    .set({
+      sandboxId: lease.sandboxId,
+      runtimeEnvironmentId: rte.environmentId,
+      runtimeEnvironmentName: rte.environmentName,
+      runtimeEnvironmentVersionId: rte.versionId,
+      runtimeEnvironmentImageId: rte.imageId,
     })
-    .from(schema.agentRuns)
-    .where(eq(schema.agentRuns.id, runId))
-    .limit(1);
-  const retryingEnqueueFailure = repo.runs.isNeverStartedFailure(run);
-  if (run === undefined || (!isActiveRunStatus(run.status) && !retryingEnqueueFailure)) {
-    logger.info({ runId, status: run?.status }, 'run no longer pending, skipping');
-    return;
+    .where(eq(AR.id, runId));
+
+  st.runUiFormat = run.channelId === null && eff.uiFormat === 'openui' ? 'openui' : 'markdown';
+  const msgWhere = and(
+    eq(MSG.runId, replacesRunId ?? runId),
+    eq(MSG.role, 'user'),
+    eq(MSG.conversationId, conversationId),
+  );
+  const [sdkState, [userMsg]] = await Promise.all([
+    C.getConversationSdkState(db, conversationId),
+    db
+      .select({ id: MSG.id, content: MSG.content, sdkMessageUuid: MSG.sdkMessageUuid })
+      .from(MSG)
+      .where(msgWhere)
+      .limit(1),
+  ]);
+  if (!sdkState) throw new Error(`conversation ${conversationId} not found`);
+  if (!userMsg) throw new Error(`user message for run ${runId} not found`);
+  st.userMsgId = userMsg.id;
+
+  const chosenOut = Out.selectedOutput(userMsg.content);
+  const basePrompt = Out.promptWithOpenUiAction(
+    data.regenerateContent?.openuiAction ?? userMsg.content,
+    prompt,
+  );
+  const taskPrompt = Out.promptWithAttachments(
+    Out.promptWithSelectedOutput(basePrompt, chosenOut),
+    S.messageAttachments(userMsg.content),
+  );
+  const userMessageUuid = userMsg.sdkMessageUuid ?? crypto.randomUUID();
+  if (!userMsg.sdkMessageUuid)
+    await db.update(MSG).set({ sdkMessageUuid: userMessageUuid }).where(eq(MSG.id, userMsg.id));
+
+  const ws = await WS.assembleRunWorkspace({
+    db,
+    workspacesDir,
+    apiUrl: config.SANDBOX_API_URL,
+    secretKey: config.APP_SECRET_KEY,
+    logger,
+    runId,
+    agent: eff,
+    def,
+    children,
+    uiFormat: st.runUiFormat,
+    memoryPolicy: memPolicy,
+  });
+  await WS.refreshSessionDirectory(ws.dir, st.stableWs, true);
+  runLog.info({ workspaceDir: ws.dir }, 'agent run started');
+  st.sessionsDir = paths.sessionsDir;
+
+  const srcOut = chosenOut ? { sourceRunId: chosenOut.runId, sourcePath: chosenOut.path } : {};
+  const preparedOut = await Out.prepareRunOutputs({
+    workspacesDir,
+    hostWorkspacesDir,
+    slug: st.slug,
+    conversationId,
+    runId,
+    ...srcOut,
+  });
+  st.outputsHostPath = preparedOut.hostPath;
+  await WS.refreshSessionDirectory(preparedOut.dir, st.stableOut);
+  st.outPrepared = true;
+
+  const startedAt = Date.now();
+  const resumeSessionId =
+    replacesRunId !== undefined && jobForkFrom === undefined ? null : sdkState.sdkSessionId;
+  const forkFrom =
+    replacesRunId !== undefined ? jobForkFrom : (sdkState.forkFromSdkMessageUuid ?? undefined);
+  const task: S.SandboxTaskInput = {
+    prompt: taskPrompt,
+    model: eff.model,
+    maxTurns: eff.maxTurns,
+    maxBudgetUsd: Number(eff.maxBudgetUsd),
+    permissionMode: S.permissionModeSchema.parse(eff.permissionMode),
+    mcpServers: ws.parentServers,
+    mcpServerIds: Object.fromEntries(ws.serverRows.map((s) => [s.name, s.id])),
+    mcpApprovalTools: ws.mcpApprovalTools,
+    skills: ws.skillsWithFiles.map((s) => s.slug),
+    hasWorkflows: ws.hasWorkflows,
+    extraAllowedTools: eff.allowedTools,
+    extraDisallowedTools: eff.disallowedTools,
+    ...(eff.effort ? { effort: S.effortSchema.parse(eff.effort) } : {}),
+    allowSubAgents: ws.hasSubAgents,
+    maxFieldBytes: config.SANDBOX_MAX_FIELD_BYTES,
+    plugins: ws.runPlugins.map((p) => ({
+      path: `${S.WORKSPACE_CONTAINER_DIR}/.claude/plugins/${p.slug}`,
+      runtimeName: p.runtimeName,
+      skills: p.skillNames,
+      mcpServers: p.mcpServerNames,
+      hasAgents: p.hasAgents,
+    })),
+    subAgents: effChildren.map((r) => ({
+      slug: r.slug,
+      servers: ws.serverNames.get(r.id) ?? [],
+      skills: (ws.skillsByAgent.get(r.id) ?? []).map((s) => s.slug),
+    })),
+    userMessageUuid,
+    memoryPolicy: memPolicy,
+    ...(run.channelId ? { tokenAccounting: 'channel' as const } : {}),
+    ...(resumeSessionId ? { resumeSessionId } : {}),
+    ...(forkFrom ? { forkFromMessageUuid: forkFrom } : {}),
+  };
+
+  const questions = {
+    request: async (
+      ev: { requestId: string; toolUseId: string; questions: S.NativeQuestion[] },
+      expiresAt: Date,
+    ) => {
+      const q = await R.createQuestion(db, { runId, ...ev, expiresAt });
+      if (run.initiatedBy) {
+        const note = {
+          businessId: run.initiatedBy,
+          kind: 'question' as const,
+          title: '运行需要你的回答',
+          body: ev.questions[0]?.question ?? '运行正在等待你的回答',
+          link: run.channelId ? `/channels/${run.channelId}` : `/runs/${runId}`,
+          sourceId: `question:${runId}:${ev.requestId}`,
+        };
+        await repo.notifications
+          .createNotification(db, note)
+          .catch((e) =>
+            runLog.warn({ err: e, runId, requestId: ev.requestId }, 'question notification failed'),
+          );
+      }
+      return q;
+    },
+    list: () => R.listQuestions(db, runId),
+    close: (reason: string, reqId?: string) => R.closeQuestions(db, runId, reason, reqId),
+    expireStale: () => R.expireStaleQuestions(db, { runId }).then(() => undefined),
+  };
+  const inst = run.channelId
+    ? {
+        instructions: {
+          list: () => R.listPendingRunInstructions(db, runId),
+          markDelivered: (id: string) => R.markRunInstructionDelivered(db, id),
+        },
+      }
+    : {};
+
+  const outcome = await RC.runInSandbox({
+    runId,
+    timeoutMs: eff.timeoutMs,
+    task,
+    lease,
+    signal: sandboxClosing.signal,
+    env: H.createSandboxEnvFactory(config, modelProxy)(config.SANDBOX_API_URL, runId),
+    logger: runLog,
+    questions,
+    ...inst,
+  });
+  st.latencyMs = Date.now() - startedAt;
+  st.leaseReleased = outcome.leaseReleased === true;
+  st.reuseSession =
+    outcome.settlement.state === 'stopped' &&
+    (outcome.status === 'succeeded' || outcome.status === 'cancelled') &&
+    !st.leaseReleased;
+  return outcome;
+}
+
+async function settleAndFinalize(
+  deps: RunAgentJobDeps,
+  job: Job,
+  run: typeof AR.$inferSelect,
+  replacesRunId: string | undefined,
+  runLog: Logger,
+  st: ExecState,
+  initial: RC.SandboxRunOutcome,
+  releaseNoReuse: (target: RC.SandboxRunOutcome, logErr?: boolean) => Promise<void>,
+) {
+  const { db, workspacesDir, hostWorkspacesDir, modelProxy } = deps;
+  const { id: runId, agentId, conversationId } = run;
+  let outcome = initial;
+
+  if (outcome.settlement.state === 'stopped' && st.stableWs) {
+    await rm(join(st.stableWs, '.mcp.json'), { force: true }).catch(async (err) => {
+      st.reuseSession = false;
+      runLog.error({ err }, 'failed to remove idle workspace mcp credentials');
+      await releaseNoReuse(outcome, true);
+    });
+  }
+  await R.clearRunTokens(db, runId).catch((err) =>
+    runLog.warn({ err }, 'failed to clear run tokens'),
+  );
+  modelProxy.revokeToken(runId);
+
+  const outId = { workspacesDir, hostWorkspacesDir, slug: st.slug, conversationId, runId };
+  let outSettleErr: string | undefined;
+  if (st.outputsHostPath !== null) {
+    try {
+      if (outcome.settlement.state === 'stopped' && st.stableOut && st.outPrepared) {
+        await core.captureOutputDraft({
+          root: workspacesDir,
+          slug: st.slug,
+          conversationId,
+          runId,
+          sourceDir: st.stableOut,
+        });
+      }
+      await Out.recordOutputSandboxSettlement(outId, outcome);
+    } catch (err) {
+      outSettleErr = S.errorText(err);
+      runLog.error({ err }, 'failed to record output sandbox settlement');
+    }
+  }
+
+  const retryable = RC.isRetryable(outcome);
+  const willRetry = retryable && job.attemptsMade + 1 < (job.opts.attempts ?? 1);
+  const modelExecuted =
+    outcome.status === 'succeeded' ||
+    (outcome.inputTokens ?? 0) > 0 ||
+    (outcome.outputTokens ?? 0) > 0 ||
+    outcome.events.some((e) => e.type === 'tool_start' || e.type === 'tool_result');
+  const sdkSessionId =
+    willRetry || (run.channelId !== null && !modelExecuted) ? undefined : outcome.sessionId;
+  const forked = outcome.events.find((e) => e.type === 'session_forked');
+  let persistedMsgs: PersistedMessage[] = [];
+  let chMsg: PersistedChannelMessage | undefined;
+  let msgsWritten = false;
+  let msgSaveErr: string | undefined;
+  const skipPersist = replacesRunId !== undefined && (willRetry || outcome.status !== 'succeeded');
+
+  if (!skipPersist) {
+    try {
+      const canFork =
+        !willRetry &&
+        (run.channelId === null || modelExecuted) &&
+        forked?.type === 'session_forked' &&
+        st.sessionsDir !== null;
+      const uuidMap =
+        canFork && st.sessionsDir
+          ? await Out.readForkUuidMap(
+              st.sessionsDir,
+              forked.sessionId,
+              new Set(await C.listConversationMessageUuids(db, conversationId)),
+            )
+          : undefined;
+      const p = await persistRunMessages(db, {
+        agentId,
+        conversationId,
+        runId,
+        events: outcome.events,
+        ...(sdkSessionId ? { sdkSessionId } : {}),
+        ...(uuidMap ? { uuidMap } : {}),
+        ...(replacesRunId ? { replacesRunId } : {}),
+        uiFormat: st.runUiFormat,
+        projectChannelReply: !willRetry,
+        logger: runLog,
+        ...(run.channelId && modelExecuted ? { modelExecuted: true } : {}),
+      });
+      [msgsWritten, persistedMsgs, chMsg] = [p.written, p.messages, p.channelMessage];
+      if (!p.written) msgSaveErr = '消息保存被拒绝，运行或会话已由外部终止';
+    } catch (err) {
+      msgSaveErr = S.errorText(err);
+      runLog.error({ err }, 'failed to persist run messages');
+    }
+  }
+
+  if (chMsg) {
+    const chAudit = {
+      actor: agentId,
+      actorKind: 'agent' as const,
+      action: 'channel.message.posted',
+      target: chMsg.id,
+      input: { channelId: chMsg.channelId, runId, seq: chMsg.seq },
+      status: 'ok' as const,
+      dedupeKey: `aud_chmsg_${idSuffix(chMsg.id)}`,
+    };
+    await repo.audit.writeAudit(db, runLog, chAudit);
+    const ev = S.channelMessageCreatedEvent(chMsg.channelId, repo.channels.toChannelMessage(chMsg));
+    await RC.publishChannelEventSafely(chMsg.channelId, ev, runLog, { runId });
+  }
+
+  const appendErr = (s: string) => {
+    if (!willRetry) outcome = { ...outcome, error: `${outcome.error ?? outcome.status}${s}` };
+  };
+  if (!msgsWritten && !skipPersist)
+    appendErr(`${MESSAGES_NOT_SAVED_MARKER}${msgSaveErr ?? '消息保存被拒绝'}`);
+  if (outSettleErr) appendErr(`；产出停稳状态保存失败，产出未发布：${outSettleErr}`);
+  if (st.outputsHostPath !== null && st.userMsgId !== null && msgsWritten && !outSettleErr) {
+    try {
+      const pub = await Out.publishRunOutputsIfSettled(outId, {
+        status: outcome.status,
+        userMessageId: st.userMsgId,
+        afterMessageId: () => Out.lastMessageIdOfRun(db, runId),
+        messagesWritten: msgsWritten,
+        retrying: willRetry,
+        ...(outcome.cleanupError ? { cleanupError: outcome.cleanupError } : {}),
+      });
+      if (pub.problem) {
+        runLog.warn({ problem: pub.problem }, 'run outputs not published');
+        appendErr(`；${pub.problem}`);
+      }
+    } catch (err) {
+      runLog.error({ err }, 'failed to publish run outputs');
+      appendErr(`；产出发布失败：${S.errorText(err)}`);
+    }
+  }
+
+  if (willRetry) {
+    const requeued = await db.transaction(async (tx) => {
+      const rows = await tx
+        .update(AR)
+        .set({ status: 'queued', startedAt: null })
+        .where(and(eq(AR.id, runId), eq(AR.status, 'running')))
+        .returning({ id: AR.id });
+      if (rows.length) await R.resetInstructionDeliveryForRun(tx, runId);
+      return rows;
+    });
+    if (requeued.length) {
+      runLog.warn({ attempt: job.attemptsMade + 1 }, 'retrying sandbox failure');
+      throw new Error(`retryable sandbox failure: ${outcome.error ?? 'unknown'}`);
+    }
+  }
+
+  const finishedEvent = (): Fin.RunFinishedEvent => ({
+    type: 'run_finished',
+    status: outcome.status,
+    ...(persistedMsgs.length ? { messageIds: persistedMsgs } : {}),
+    ...(outcome.costUsd === undefined ? {} : { costUsd: outcome.costUsd }),
+    ...(outcome.turns === undefined ? {} : { turns: outcome.turns }),
+    ...(outcome.inputTokens == null ? {} : { inputTokens: outcome.inputTokens }),
+    ...(outcome.outputTokens == null ? {} : { outputTokens: outcome.outputTokens }),
+    ...(outcome.error === undefined ? {} : { error: outcome.error }),
+    ...(outcome.failure ? { failureKind: S.wireFailureKind(outcome.failure.reason) } : {}),
+  });
+  const values = {
+    ...(outcome.sandboxId ? { sandboxId: outcome.sandboxId } : {}),
+    latencyMs: st.latencyMs,
+    costUsd: outcome.costUsd === undefined ? null : String(outcome.costUsd),
+    turns: outcome.turns ?? null,
+    sessionId: outcome.sessionId ?? null,
+    inputTokens: outcome.inputTokens ?? null,
+    outputTokens: outcome.outputTokens ?? null,
+    error: outcome.error ?? null,
+    errorKind: outcome.failure?.reason ?? null,
+  };
+  if (outcome.settlement.state === 'unconfirmed') {
+    await Fin.handOffPendingFinish({ db, logger: runLog, runId, event: finishedEvent(), values });
+    return void runLog.warn(
+      { sandboxId: outcome.sandboxId },
+      'run stop unconfirmed; terminal state deferred to reconcile',
+    );
+  }
+
+  const audit = () => ({
+    action: 'agent.run.finished',
+    status: (outcome.status === 'succeeded' ? 'ok' : 'error') as 'ok' | 'error',
+    dedupeKey: `aud_${idSuffix(runId)}`,
+    ...(st.latencyMs === null ? {} : { durationMs: st.latencyMs }),
+  });
+  const won = await Fin.finalizeRun({
+    db,
+    logger: runLog,
+    runId,
+    event: finishedEvent(),
+    values,
+    audit: audit(),
+  });
+  if (!won) {
+    const cur = await C.getRun(db, runId);
+    if (!cur || S.isActiveRunStatus(cur.status)) {
+      return void runLog.warn({ status: cur?.status }, 'run disappeared or is no longer terminal');
+    }
+    outcome = {
+      settlement: outcome.settlement,
+      status: cur.status,
+      sandboxId: cur.sandboxId ?? '',
+      events: outcome.events,
+      ...(cur.costUsd === null ? {} : { costUsd: Number(cur.costUsd) }),
+      ...(cur.turns === null ? {} : { turns: cur.turns }),
+      ...(cur.error === null ? {} : { error: cur.error }),
+      ...(cur.errorKind === null
+        ? {}
+        : { failure: new core.RunFailure(cur.errorKind, cur.error ?? cur.status) }),
+    };
+    await Fin.publishRunFinished({
+      db,
+      logger: runLog,
+      runId,
+      event: finishedEvent(),
+      audit: audit(),
+    });
+  }
+  runLog.info(
+    { status: outcome.status, costUsd: outcome.costUsd, latencyMs: st.latencyMs },
+    'agent run finished',
+  );
+  if (retryable && won) throw new Error(`retryable sandbox failure: ${outcome.error ?? 'unknown'}`);
+}
+
+export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void> {
+  const { db, config, logger, workspacesDir, sandboxClosing, modelProxy } = deps;
+  const parsed = S.agentRunJobSchema.safeParse(job.data);
+  if (!parsed.success) throw new Error(`invalid job payload: ${parsed.error.message}`);
+  const { runId, replacesRunId, requestId } = parsed.data;
+
+  const [run] = await db.select().from(AR).where(eq(AR.id, runId)).limit(1);
+  const retryingEnqueue = R.isNeverStartedFailure(run);
+  if (!run || (!S.isActiveRunStatus(run.status) && !retryingEnqueue)) {
+    return void logger.info({ runId, status: run?.status }, 'run no longer pending, skipping');
   }
   const subject = runExecutionSubject(run);
-  if (run.status === 'queued' || retryingEnqueueFailure) {
-    if (subject === null) {
-      await denyQueuedRun(db, logger, runId, {
-        reason: 'invalid_subject',
-        message: '运行缺少有效执行主体，未启动',
-      });
-      return;
-    }
-    const denial =
-      subject.kind === 'user'
-        ? await checkQueuedRunAccess(db, {
-            runId,
-            trigger: run.trigger,
-            evalRunId: run.evalRunId,
-            agentId: run.agentId,
-            conversationId: run.conversationId,
-            businessId: subject.businessId,
-            channelId: run.channelId,
-          })
+  if (run.status === 'queued' || retryingEnqueue) {
+    const denial = !subject
+      ? ({ reason: 'invalid_subject', message: '运行缺少有效执行主体，未启动' } as const)
+      : subject.kind === 'user'
+        ? await checkQueuedRunAccess(db, { ...run, runId, businessId: subject.businessId })
         : await checkQueuedAgentActive(db, run.agentId);
-    if (denial !== null) {
-      logger.warn({ runId, reason: denial.reason }, 'run denied before sandbox start');
-      await denyQueuedRun(db, logger, runId, denial);
-      return;
+    if (denial) {
+      if (subject) logger.warn({ runId, reason: denial.reason }, 'run denied before sandbox start');
+      return H.denyQueuedRun(db, logger, runId, denial);
     }
   }
-  if (subject === null) return;
+  if (!subject) return;
+
   const { agentId, conversationId } = run;
-  const runLog = runScopedLogger(logger, {
-    runId,
-    requestId: jobRequestId,
-    agentId,
-    conversationId,
-  });
-  const claim = await claimRunForExecution(db, runId, run.trigger);
+  const runLog = runScopedLogger(logger, { runId, requestId, agentId, conversationId });
+  const claim = await claimRun(db, runId, run.trigger);
   if (claim === 'review_rejected') {
-    if (run.status === 'queued') {
-      await denyQueuedRun(db, logger, runId, {
+    if (run.status === 'queued')
+      await H.denyQueuedRun(db, logger, runId, {
         reason: 'permission_denied',
         message: '审核已拒绝，未执行',
       });
-    }
     return;
   }
-  if (claim === 'not_claimable') {
-    runLog.info('run externally terminated before claim, skipping');
-    return;
-  }
+  if (claim === 'not_claimable')
+    return void runLog.info('run externally terminated before claim, skipping');
   if (run.trigger === 'review') {
-    await executeMemoryReview(
+    return executeMemoryReview(
       db,
-      {
-        runId,
-        redisUrl: config.REDIS_URL,
-        signal: sandboxClosing.signal,
-      },
+      { runId, redisUrl: config.REDIS_URL, signal: sandboxClosing.signal },
       { config, logger: runLog, modelProxy },
     );
-    return;
   }
+
   try {
-    await publishRun(runId, { type: 'run_started', runId, conversationId }, runLog);
+    await RC.publishRun(runId, { type: 'run_started', runId, conversationId }, runLog);
   } catch (err) {
-    try {
-      await db
-        .update(schema.agentRuns)
-        .set({ status: 'queued', startedAt: null })
-        .where(and(eq(schema.agentRuns.id, runId), eq(schema.agentRuns.status, 'running')));
-    } catch (revertError) {
-      runLog.error({ err: revertError }, 'failed to requeue after publish failure');
-    }
+    const where = and(eq(AR.id, runId), eq(AR.status, 'running'));
+    await db
+      .update(AR)
+      .set({ status: 'queued', startedAt: null })
+      .where(where)
+      .catch((e) => runLog.error({ err: e }, 'failed to requeue after publish failure'));
     throw err;
   }
   await repo.audit.writeAudit(db, runLog, {
@@ -353,861 +653,57 @@ export async function runAgentJob(
     dedupeKey: `aud_started_${idSuffix(runId)}`,
   });
   if (run.channelId !== null) {
-    await publishChannelEventSafely(
-      run.channelId,
-      { type: 'run.started', channelId: run.channelId, runId, agentId },
-      runLog,
-      { runId },
-    );
+    const ev = { type: 'run.started' as const, channelId: run.channelId, runId, agentId };
+    await RC.publishChannelEventSafely(run.channelId, ev, runLog, { runId });
   }
 
-  let lease: SessionSandboxLease | undefined;
-  let leaseReleased = false;
-  let reuseSession = false;
-  let stableWorkspaceDir: string | undefined;
-  let stableOutputsDir: string | undefined;
-  let stableOutputsPrepared = false;
-  let agentSlugForRun = '';
-  try {
-    let outcome: SandboxRunOutcome;
-    let runStartedAt = 0;
-    let runLatencyMs: number | null = null;
-    let sessionsDirForRun: string | null = null;
-    let userMessageIdForRun: string | null = null;
-    let outputsHostPath: string | null = null;
-    let runUiFormat: 'markdown' | 'openui' = 'markdown';
+  const st = makeState();
+  const releaseNoReuse = async (target: RC.SandboxRunOutcome, logErr = false) => {
+    if (!st.lease || st.leaseReleased) return;
+    st.leaseReleased = true;
     try {
-      const [agent] = await db
-        .select()
-        .from(schema.agents)
-        .where(eq(schema.agents.id, agentId))
-        .limit(1);
-      if (!agent) throw new Error(`agent ${agentId} not found`);
-      const definitionSnapshot = run.definitionSnapshot ?? null;
-      const definition = await resolveAgentVersionSnapshot(
-        db,
-        {
-          agentId,
-          agentVersion: run.agentVersion ?? null,
-          definitionSnapshot,
-        },
-        { requireVersion: true, logger: runLog },
-      );
-      const effectiveAgent = definition === null ? agent : applyAgentDefinition(definition);
-      agentSlugForRun = effectiveAgent.slug;
-      const resolvedMemoryPolicy = resolveWorkspaceMemoryPolicy(
-        definition?.memoryPolicy ?? agent.memoryPolicy,
-        {
-          mode: 'run',
-          channelId: run.channelId,
-        },
-      );
-      const runMemoryPolicy: MemoryPolicy =
-        definitionSnapshot === null
-          ? resolvedMemoryPolicy
-          : { ...resolvedMemoryPolicy, writeMode: 'proposal_only' };
-      const childReferences =
-        definition === null
-          ? await db
-              .select({
-                id: schema.agents.id,
-                publishedVersion: schema.agents.publishedVersion,
-              })
-              .from(schema.agents)
-              .where(eq(schema.agents.parentId, agentId))
-              .orderBy(asc(schema.agents.id))
-          : definition.resources.subAgents;
-      const liveChildById =
-        definition === null
-          ? null
-          : new Map(
-              (
-                await repo.agents.getAgentsByIds(
-                  db,
-                  childReferences.map(({ id }) => id),
-                )
-              ).map((row) => [row.id, row] as const),
-            );
-      const children = await Promise.all(
-        childReferences
-          .filter(({ id }) => liveChildById === null || liveChildById.get(id)?.enabled === true)
-          .map(async ({ id, publishedVersion }) => {
-            const version =
-              publishedVersion === null
-                ? null
-                : await repo.agents.getAgentVersion(db, id, publishedVersion);
-            if (publishedVersion !== null && version === null) {
-              throw new Error(`agent ${id} version ${publishedVersion} not found`);
-            }
-            const childDefinition = version?.definition ?? null;
-            if (childDefinition !== null) {
-              return {
-                row: { ...applyAgentDefinition(childDefinition), enabled: true },
-                definition: childDefinition,
-              };
-            }
-            const row = liveChildById?.get(id) ?? (await repo.agents.getAgent(db, id));
-            if (!row) throw new Error(`agent ${id} not found`);
-            return { row, definition: null };
-          }),
-      );
-      const enabledChildren =
-        liveChildById === null ? children.filter(({ row }) => row.enabled) : children;
-      const childDefinitions = new Map(
-        enabledChildren.map(({ row, definition }) => [row.id, definition]),
-      );
-      const effectiveChildren = enabledChildren.map(({ row }) => row);
-      const subAgentSlugs = effectiveChildren.map((row) => row.slug).sort();
-      const personalBusinessId = personalMemoryBusinessIdForRun({
-        subject,
-        channelId: run.channelId,
-        policy: runMemoryPolicy,
-      });
-      if (personalBusinessId !== undefined) {
-        await projectPersonalMemory(db, client, workspacesDir, personalBusinessId);
-      }
-      const sessionPaths = await ensureSessionWorkspace({
-        workspacesDir,
-        slug: effectiveAgent.slug,
-        conversationId,
-        ...(personalBusinessId === undefined ? {} : { businessId: personalBusinessId }),
-        subAgentSlugs,
-      });
-      if (definition !== null && definition.resources.runtimeEnvironment === null) {
-        throw new Error('运行定义缺少固定的运行环境');
-      }
-      lease = await acquireSessionSandbox({
-        runId,
-        manager: sessionSandboxes,
-        logger: runLog,
-        signal: sandboxClosing.signal,
-        spec: {
-          agentId,
-          conversationId,
-          runtimeEnvironmentId:
-            definition?.resources.runtimeEnvironment?.id ?? effectiveAgent.runtimeEnvironmentId,
-          ...(definition === null || agent.isDefault
-            ? {}
-            : {
-                runtimeEnvironmentVersionId:
-                  definition.resources.runtimeEnvironment?.versionId ?? null,
-              }),
-          workspaceDir: toHostWorkspacePath(
-            { workspacesDir, hostWorkspacesDir },
-            sessionPaths.workspaceDir,
-          ),
-          outputsDir: toHostWorkspacePath(
-            { workspacesDir, hostWorkspacesDir },
-            sessionPaths.outputsDir,
-          ),
-          inputsDir: toHostWorkspacePath(
-            { workspacesDir, hostWorkspacesDir },
-            sessionPaths.inputsDir,
-          ),
-          ...memoryMountFor(
-            runMemoryPolicy,
-            toHostWorkspacePath({ workspacesDir, hostWorkspacesDir }, sessionPaths.memoryDir),
-          ),
-          sessionsDir: toHostWorkspacePath(
-            { workspacesDir, hostWorkspacesDir },
-            sessionPaths.sessionsDir,
-          ),
-          ...(sessionPaths.personalDir === undefined
-            ? {}
-            : {
-                personalDir: toHostWorkspacePath(
-                  { workspacesDir, hostWorkspacesDir },
-                  sessionPaths.personalDir,
-                ),
-              }),
-          subAgentMemoryDirs: sessionPaths.subAgentMemoryDirs.map((dir) => ({
-            slug: dir.slug,
-            memoryDir: toHostWorkspacePath({ workspacesDir, hostWorkspacesDir }, dir.memoryDir),
-          })),
-        },
-      });
-      stableWorkspaceDir = sessionPaths.workspaceDir;
-      stableOutputsDir = sessionPaths.outputsDir;
+      await st.lease.release({ reuse: false });
+      target.settlement = { state: 'stopped', code: null, signal: null };
+    } catch (ce) {
+      target.cleanupError = S.errorText(ce);
+      target.settlement = { state: 'unconfirmed', error: target.cleanupError };
+      if (logErr) runLog.error({ err: ce }, 'sandbox cleanup failed');
+    }
+  };
 
-      const runtimeEnvironment = lease.runtimeEnvironment;
-      await db
-        .update(schema.agentRuns)
-        .set({
-          sandboxId: lease.sandboxId,
-          runtimeEnvironmentId: runtimeEnvironment.environmentId,
-          runtimeEnvironmentName: runtimeEnvironment.environmentName,
-          runtimeEnvironmentVersionId: runtimeEnvironment.versionId,
-          runtimeEnvironmentImageId: runtimeEnvironment.imageId,
-        })
-        .where(eq(schema.agentRuns.id, runId));
-
-      runUiFormat =
-        run.channelId === null && effectiveAgent.uiFormat === 'openui' ? 'openui' : 'markdown';
-
-      const timeoutMs = effectiveAgent.timeoutMs;
-      const sdkState = await repo.chat.getConversationSdkState(db, conversationId);
-      if (!sdkState) throw new Error(`conversation ${conversationId} not found`);
-      const userMessageRunId = replacesRunId ?? runId;
-      const [userMessage] = await db
-        .select({
-          id: schema.messages.id,
-          content: schema.messages.content,
-          sdkMessageUuid: schema.messages.sdkMessageUuid,
-        })
-        .from(schema.messages)
-        .where(
-          and(
-            eq(schema.messages.runId, userMessageRunId),
-            eq(schema.messages.role, 'user'),
-            eq(schema.messages.conversationId, conversationId),
-          ),
-        )
-        .limit(1);
-      if (!userMessage) throw new Error(`user message for run ${runId} not found`);
-      userMessageIdForRun = userMessage.id;
-      const chosenOutput = selectedOutput(userMessage.content);
-      const regenerated = parsed.data.regenerateContent;
-      const openuiContent =
-        regenerated === undefined ? userMessage.content : regenerated.openuiAction;
-      const taskPrompt = promptWithAttachments(
-        promptWithSelectedOutput(promptWithOpenUiAction(openuiContent, prompt), chosenOutput),
-        messageAttachments(userMessage.content),
-      );
-      const userMessageUuid = userMessage.sdkMessageUuid ?? crypto.randomUUID();
-      if (userMessage.sdkMessageUuid === null) {
-        await db
-          .update(schema.messages)
-          .set({ sdkMessageUuid: userMessageUuid })
-          .where(eq(schema.messages.id, userMessage.id));
-      }
-      const definitionsByAgent: Array<[string, AgentDefinition | null]> = [
-        [agentId, definition],
-        ...effectiveChildren.map(
-          (row) =>
-            [row.id, childDefinitions.get(row.id) ?? null] as [string, AgentDefinition | null],
-        ),
-      ];
-      const liveAgents = definitionsByAgent.filter(([, def]) => def === null).map(([id]) => id);
-      const liveServerRowsByAgent = await repo.agents.getBoundServersByAgentIds(db, liveAgents);
-      const bindingsByAgent = new Map<string, ServerRow[]>(
-        definitionsByAgent.map(([id, def]) => [
-          id,
-          def === null
-            ? (liveServerRowsByAgent.get(id) ?? []).map((server) => ({
-                ...server,
-                updatedAt: server.updatedAt.toISOString(),
-              }))
-            : def.resources.servers,
-        ]),
-      );
-      const serverNamesByAgent = new Map(
-        [...bindingsByAgent].map(([owner, rows]) => [owner, rows.map((row) => row.name)] as const),
-      );
-      const serverRows = unionById([...bindingsByAgent.values()]);
-      const runToken = crypto
-        .getRandomValues(new Uint8Array(32))
-        .toBase64({ alphabet: 'base64url', omitPadding: true });
-      await repo.runs.setRunMcpToken(
-        db,
-        runId,
-        hashMcpToken(runToken),
-        new Date(Date.now() + timeoutMs + 5 * 60_000),
-        hashMcpToken(runId),
-        serverRows.map((server) => server.id),
-      );
-      const parentServerNames = serverNamesByAgent.get(agentId) ?? [];
-      const mcpServerIds = Object.fromEntries(serverRows.map((server) => [server.name, server.id]));
-      const generatedServers = serverRows.filter((server) => server.kind === 'generated');
-      const liveGeneratedIds = generatedServers
-        .filter((server) => server.tools === undefined)
-        .map((server) => server.id);
-      const liveTools =
-        liveGeneratedIds.length === 0
-          ? []
-          : await repo.servers.listEnabledGeneratedToolNames(db, liveGeneratedIds);
-      const serverNamesById = new Map(generatedServers.map((server) => [server.id, server.name]));
-      const mcpApprovalTools = [
-        ...generatedServers.flatMap((server) =>
-          (server.tools ?? [])
-            .filter((tool) => tool.enabled)
-            .map((tool) => ({ server: server.name, tool: tool.name })),
-        ),
-        ...liveTools.flatMap(({ serverId, toolName }) => {
-          const server = serverNamesById.get(serverId);
-          return server === undefined ? [] : [{ server, tool: toolName }];
-        }),
-      ];
-
-      const liveSkillRowsByAgent: Map<
-        string,
-        Array<typeof schema.skills.$inferSelect>
-      > = liveAgents.length === 0
-        ? new Map()
-        : await repo.agents.getBoundSkillsByAgentIds(db, liveAgents);
-      const skillFileMap = await repo.servers.getSkillFilesBySkillIds(db, [
-        ...new Set([...liveSkillRowsByAgent.values()].flat().map((row) => row.id)),
-      ]);
-      const skillsByAgent = new Map<string, WorkspaceSkill[]>(
-        definitionsByAgent.map(([id, def]) => [
-          id,
-          def === null
-            ? (liveSkillRowsByAgent.get(id) ?? []).map((row) => ({
-                ...repo.servers.toSkillDefinition(row),
-                files: (skillFileMap.get(row.id) ?? []).map(({ path, content }) => ({
-                  path,
-                  content,
-                })),
-              }))
-            : def.resources.skills.map(({ license, compatibility, metadata, ...skill }) => ({
-                ...skill,
-                ...(license === undefined ? {} : { license }),
-                ...(compatibility === undefined ? {} : { compatibility }),
-                ...(metadata === undefined ? {} : { metadata }),
-              })),
-        ]),
-      );
-      const skillsWithFiles = skillsByAgent.get(agentId) ?? [];
-      const childSkills = new Map(
-        effectiveChildren.map((row) => [row.id, skillsByAgent.get(row.id) ?? []]),
-      );
-      const subAgents = effectiveChildren.map((row) => ({
-        ...row,
-        skills: childSkills.get(row.id) ?? [],
-        serverNames: serverNamesByAgent.get(row.id) ?? [],
-      }));
-
-      const rules = runMemoryPolicy.injectRules
-        ? definition
-          ? definition.rules
-          : await repo.agents.listRules(db, agentId)
-        : [];
-
-      const styleRows = definition
-        ? definition.outputStyles
-        : await repo.agents.listOutputStyles(db, agentId);
-      const { outputStyles, selectedOutputStyle } = toOutputStyleSelection(styleRows);
-      const workflows =
-        effectiveAgent.parentId === null
-          ? definition
-            ? definition.workflows
-            : await repo.agents.listWorkflows(db, agentId)
-          : [];
-      const pluginBindings: Agent['pluginBindings'] = definition
-        ? definition.agent.pluginBindings
-        : (await repo.servers.listAgentPluginBindings(db, agentId)).map(
-            ({ plugin, allowHooks, allowMcp }) => ({
-              pluginId: plugin.id,
-              allowHooks,
-              allowMcp,
-            }),
-          );
-      const runPlugins = await loadAgentPlugins(
-        effectiveAgent,
-        pluginBindings,
-        definition?.resources.plugins ?? null,
-      );
-      const hookFiles = effectiveAgent.hooksEnabled
-        ? definition
-          ? definition.hooks.files.map((row) => ({
-              path: row.path,
-              content: row.content,
-              executable: row.executable,
-            }))
-          : (await repo.agents.listHookFiles(db, agentId)).map((row) => ({
-              path: row.path,
-              content: row.content,
-              executable: row.executable,
-            }))
-        : [];
-
-      const {
-        dir: workspaceDir,
-        hasSubAgents,
-        hasWorkflows,
-      } = await writeWorkspace({
-        agent: { ...effectiveAgent, uiFormat: runUiFormat, serverNames: parentServerNames },
-        runId,
-        servers: await Promise.all(
-          serverRows.map(async (server) => ({
-            name: server.name,
-            entry: await toEntry(server, sandboxApiUrl, config.APP_SECRET_KEY, runId, runToken),
-          })),
-        ),
-        skills: skillsWithFiles,
-        subAgents,
-        rules,
-        outputStyles,
-        selectedOutputStyle,
-        workflows,
-        hooks: effectiveAgent.hooksEnabled ? effectiveAgent.hooksConfig : null,
-        hookFiles,
-        ...(runUiFormat === 'openui' && definition !== null
-          ? {
-              openuiTools: repo.chat.listOpenUiToolsFromSnapshot(
-                effectiveAgent,
-                definition.resources.servers,
-              ),
-            }
-          : {}),
-        plugins: runPlugins,
-        memoryPolicy: runMemoryPolicy,
-      });
-      await refreshSessionDirectory(workspaceDir, stableWorkspaceDir, {
-        preserveMemoryMount: true,
-      });
-      runLog.info({ workspaceDir }, 'agent run started');
-
-      sessionsDirForRun = sessionPaths.sessionsDir;
-
-      const preparedOutputs = await prepareRunOutputs({
-        workspacesDir,
-        hostWorkspacesDir,
-        slug: effectiveAgent.slug,
-        conversationId,
-        runId,
-        ...(chosenOutput === null
-          ? {}
-          : { sourceRunId: chosenOutput.runId, sourcePath: chosenOutput.path }),
-      });
-      outputsHostPath = preparedOutputs.hostPath;
-      await refreshSessionDirectory(preparedOutputs.dir, stableOutputsDir);
-
-      stableOutputsPrepared = true;
-      runStartedAt = Date.now();
-      const resumeSessionId =
-        replacesRunId !== undefined
-          ? jobForkFrom === undefined
-            ? null
-            : sdkState.sdkSessionId
-          : sdkState.sdkSessionId;
-      const forkFromMessageUuid =
-        replacesRunId !== undefined ? jobForkFrom : (sdkState.forkFromSdkMessageUuid ?? undefined);
-      const task: SandboxTaskInput = {
-        prompt: taskPrompt,
-        model: effectiveAgent.model,
-        maxTurns: effectiveAgent.maxTurns,
-        maxBudgetUsd: Number(effectiveAgent.maxBudgetUsd),
-        permissionMode: permissionModeSchema.parse(effectiveAgent.permissionMode),
-        mcpServers: parentServerNames,
-        mcpServerIds,
-        mcpApprovalTools,
-        skills: skillsWithFiles.map((skill) => skill.slug),
-        hasWorkflows,
-        extraAllowedTools: effectiveAgent.allowedTools,
-        extraDisallowedTools: effectiveAgent.disallowedTools,
-        ...(effectiveAgent.effort === null
-          ? {}
-          : { effort: effortSchema.parse(effectiveAgent.effort) }),
-        allowSubAgents: hasSubAgents,
-        maxFieldBytes: config.SANDBOX_MAX_FIELD_BYTES,
-        plugins: runPlugins.map((plugin) => ({
-          path: `${WORKSPACE_CONTAINER_DIR}/.claude/plugins/${plugin.slug}`,
-          runtimeName: plugin.runtimeName,
-          skills: plugin.skillNames,
-          mcpServers: plugin.mcpServerNames,
-          hasAgents: plugin.hasAgents,
-        })),
-        subAgents: effectiveChildren.map((row) => ({
-          slug: row.slug,
-          servers: serverNamesByAgent.get(row.id) ?? [],
-          skills: (childSkills.get(row.id) ?? []).map((skill) => skill.slug),
-        })),
-        userMessageUuid,
-        memoryPolicy: runMemoryPolicy,
-        ...(run.channelId === null ? {} : { tokenAccounting: 'channel' as const }),
-        ...(resumeSessionId === null ? {} : { resumeSessionId }),
-        ...(forkFromMessageUuid === undefined ? {} : { forkFromMessageUuid }),
-      };
-      outcome = await runInSandbox({
-        runId,
-        timeoutMs,
-        task,
-        lease,
-        signal: sandboxClosing.signal,
-        env: sandboxEnv(sandboxApiUrl, runId),
-        logger: runLog,
-        questions: {
-          request: async (event, expiresAt) => {
-            const question = await repo.runs.createQuestion(db, {
-              runId,
-              requestId: event.requestId,
-              toolUseId: event.toolUseId,
-              questions: event.questions,
-              expiresAt,
-            });
-            if (run.initiatedBy !== null) {
-              await repo.notifications
-                .createNotification(db, {
-                  businessId: run.initiatedBy,
-                  kind: 'question',
-                  title: '运行需要你的回答',
-                  body: event.questions[0]?.question ?? '运行正在等待你的回答',
-                  link: run.channelId === null ? `/runs/${runId}` : `/channels/${run.channelId}`,
-                  sourceId: `question:${runId}:${event.requestId}`,
-                })
-                .catch((err: unknown) => {
-                  runLog.warn(
-                    { err, runId, requestId: event.requestId },
-                    'question notification failed',
-                  );
-                });
-            }
-            return question;
-          },
-          list: () => repo.runs.listQuestions(db, runId),
-          close: (reason, requestId) => repo.runs.closeQuestions(db, runId, reason, requestId),
-          expireStale: () => repo.runs.expireStaleQuestions(db, { runId }).then(() => undefined),
-        },
-        ...(run.channelId === null
-          ? {}
-          : {
-              instructions: {
-                list: () => repo.runs.listPendingRunInstructions(db, runId),
-                markDelivered: (id) => repo.runs.markRunInstructionDelivered(db, id),
-              },
-            }),
-      });
-      runLatencyMs = Date.now() - runStartedAt;
-      leaseReleased = outcome.leaseReleased === true;
-      reuseSession =
-        outcome.settlement.state === 'stopped' &&
-        (outcome.status === 'succeeded' || outcome.status === 'cancelled') &&
-        !leaseReleased;
+  try {
+    let outcome: RC.SandboxRunOutcome;
+    try {
+      outcome = await executeRunInSandbox(deps, run, parsed.data, subject, runLog, st);
     } catch (err) {
-      const error = err instanceof RunFailure || err instanceof Error ? err.message : String(err);
+      const error =
+        err instanceof core.RunFailure || err instanceof Error ? err.message : String(err);
       runLog.error({ err }, 'agent run crashed');
-      const cleanupSandboxId = cleanupSandboxIdOf(err);
+      const cleanupId = H.cleanupSandboxIdOf(err);
       outcome = {
-        status: err instanceof RunFailure && err.reason === 'cancelled' ? 'cancelled' : 'failed',
-        ...(err instanceof RunFailure ? { failure: err } : {}),
-        sandboxId: cleanupSandboxId ?? lease?.sandboxId ?? '',
-        settlement:
-          cleanupSandboxId === undefined
-            ? { state: 'stopped', code: null, signal: null }
-            : { state: 'unconfirmed', error },
-        ...(cleanupSandboxId === undefined ? {} : { cleanupError: error }),
+        status:
+          err instanceof core.RunFailure && err.reason === 'cancelled' ? 'cancelled' : 'failed',
+        ...(err instanceof core.RunFailure ? { failure: err } : {}),
+        sandboxId: cleanupId ?? st.lease?.sandboxId ?? '',
+        settlement: cleanupId
+          ? { state: 'unconfirmed', error }
+          : { state: 'stopped', code: null, signal: null },
+        ...(cleanupId ? { cleanupError: error } : {}),
         error,
         events: [],
       };
-      if (lease && !leaseReleased) {
-        leaseReleased = true;
-        try {
-          await lease.release({ reuse: false });
-          outcome.settlement = { state: 'stopped', code: null, signal: null };
-        } catch (cleanupError) {
-          outcome.cleanupError = errorText(cleanupError);
-          outcome.settlement = { state: 'unconfirmed', error: outcome.cleanupError };
-        }
-      }
+      await releaseNoReuse(outcome);
     }
-
-    if (outcome.settlement.state === 'stopped') {
-      if (stableWorkspaceDir) {
-        try {
-          await rm(join(stableWorkspaceDir, '.mcp.json'), { force: true });
-        } catch (err) {
-          reuseSession = false;
-          runLog.error({ err }, 'failed to remove idle workspace mcp credentials');
-          if (lease && !leaseReleased) {
-            leaseReleased = true;
-            try {
-              await lease.release({ reuse: false });
-            } catch (cleanupError) {
-              outcome.cleanupError = errorText(cleanupError);
-              outcome.settlement = { state: 'unconfirmed', error: outcome.cleanupError };
-              runLog.error({ err: cleanupError }, 'sandbox cleanup failed');
-            }
-          }
-        }
-      }
-    }
-    await repo.runs.clearRunTokens(db, runId).catch((err: unknown) => {
-      runLog.warn({ err }, 'failed to clear run tokens');
-    });
-    modelProxy.revokeToken(runId);
-
-    let outputSettlementError: string | undefined;
-    if (outputsHostPath !== null) {
-      try {
-        if (
-          outcome.settlement.state === 'stopped' &&
-          stableOutputsDir !== undefined &&
-          stableOutputsPrepared
-        ) {
-          await captureOutputDraft({
-            root: workspacesDir,
-            slug: agentSlugForRun,
-            conversationId,
-            runId,
-            sourceDir: stableOutputsDir,
-          });
-        }
-        await recordOutputSandboxSettlement(
-          { workspacesDir, hostWorkspacesDir, slug: agentSlugForRun, conversationId, runId },
-          outcome,
-        );
-      } catch (err) {
-        outputSettlementError = errorText(err);
-        runLog.error({ err }, 'failed to record output sandbox settlement');
-      }
-    }
-
-    const retryable = isRetryable(outcome);
-    const willRetry = retryable && job.attemptsMade + 1 < (job.opts.attempts ?? 1);
-    const modelExecuted =
-      outcome.status === 'succeeded' ||
-      (outcome.inputTokens ?? 0) > 0 ||
-      (outcome.outputTokens ?? 0) > 0 ||
-      outcome.events.some((event) => event.type === 'tool_start' || event.type === 'tool_result');
-    const sdkSessionId =
-      willRetry || (run.channelId !== null && !modelExecuted) ? undefined : outcome.sessionId;
-    const forked = outcome.events.find((event) => event.type === 'session_forked');
-    let persistedMessages: PersistedMessage[] = [];
-    let projectedChannelMessage: PersistedChannelMessage | undefined;
-    let messagesWritten = false;
-    let messageSaveError: string | undefined;
-    const regenerateReplaced =
-      replacesRunId !== undefined && !willRetry && outcome.status === 'succeeded';
-    const skippedRegeneratePersist = replacesRunId !== undefined && !regenerateReplaced;
-    if (!skippedRegeneratePersist) {
-      try {
-        const uuidMap =
-          !willRetry &&
-          (run.channelId === null || modelExecuted) &&
-          forked?.type === 'session_forked' &&
-          sessionsDirForRun !== null
-            ? await readForkUuidMap(
-                sessionsDirForRun,
-                forked.sessionId,
-                new Set(await repo.chat.listConversationMessageUuids(db, conversationId)),
-              )
-            : undefined;
-        const persisted = await persistRunMessages(db, {
-          agentId,
-          conversationId,
-          runId,
-          events: outcome.events,
-          ...(sdkSessionId === undefined ? {} : { sdkSessionId }),
-          ...(uuidMap === undefined ? {} : { uuidMap }),
-          ...(replacesRunId === undefined ? {} : { replacesRunId }),
-          uiFormat: runUiFormat,
-          projectChannelReply: !willRetry,
-          logger: runLog,
-          ...(run.channelId !== null && modelExecuted ? { modelExecuted: true } : {}),
-        });
-        messagesWritten = persisted.written;
-        persistedMessages = persisted.messages;
-        projectedChannelMessage = persisted.channelMessage;
-        if (!persisted.written) messageSaveError = '消息保存被拒绝，运行或会话已由外部终止';
-      } catch (err) {
-        messageSaveError = errorText(err);
-        runLog.error({ err }, 'failed to persist run messages');
-      }
-    }
-
-    if (projectedChannelMessage !== undefined) {
-      await repo.audit.writeAudit(db, runLog, {
-        actor: agentId,
-        actorKind: 'agent',
-        action: 'channel.message.posted',
-        target: projectedChannelMessage.id,
-        input: {
-          channelId: projectedChannelMessage.channelId,
-          runId,
-          seq: projectedChannelMessage.seq,
-        },
-        status: 'ok',
-        dedupeKey: `aud_chmsg_${idSuffix(projectedChannelMessage.id)}`,
-      });
-      await publishChannelEventSafely(
-        projectedChannelMessage.channelId,
-        channelMessageCreatedEvent(
-          projectedChannelMessage.channelId,
-          repo.channels.toChannelMessage(projectedChannelMessage),
-        ),
-        runLog,
-        { runId },
-      );
-    }
-
-    if (!messagesWritten && !willRetry && !skippedRegeneratePersist) {
-      outcome = {
-        ...outcome,
-        error: `${outcome.error ?? outcome.status}${MESSAGES_NOT_SAVED_MARKER}${messageSaveError ?? '消息保存被拒绝'}`,
-      };
-    }
-    if (outputSettlementError !== undefined && !willRetry) {
-      outcome = {
-        ...outcome,
-        error: `${outcome.error ?? outcome.status}；产出停稳状态保存失败，产出未发布：${outputSettlementError}`,
-      };
-    }
-    if (
-      outputsHostPath !== null &&
-      userMessageIdForRun !== null &&
-      messagesWritten &&
-      outputSettlementError === undefined
-    ) {
-      try {
-        const published = await publishRunOutputsIfSettled(
-          {
-            workspacesDir,
-            hostWorkspacesDir,
-            slug: agentSlugForRun,
-            conversationId,
-            runId,
-          },
-          {
-            status: outcome.status,
-            userMessageId: userMessageIdForRun,
-            afterMessageId: () => lastMessageIdOfRun(db, runId),
-            messagesWritten,
-            retrying: willRetry,
-            ...(outcome.cleanupError === undefined ? {} : { cleanupError: outcome.cleanupError }),
-          },
-        );
-        if (published.problem !== undefined) {
-          runLog.warn({ problem: published.problem }, 'run outputs not published');
-          if (!willRetry) {
-            outcome = {
-              ...outcome,
-              error: `${outcome.error ?? outcome.status}；${published.problem}`,
-            };
-          }
-        }
-      } catch (err) {
-        const message = errorText(err);
-        runLog.error({ err }, 'failed to publish run outputs');
-        if (!willRetry) {
-          outcome = {
-            ...outcome,
-            error: `${outcome.error ?? outcome.status}；产出发布失败：${message}`,
-          };
-        }
-      }
-    }
-
-    if (willRetry) {
-      const requeued = await db.transaction(async (tx) => {
-        const rows = await tx
-          .update(schema.agentRuns)
-          .set({ status: 'queued', startedAt: null })
-          .where(and(eq(schema.agentRuns.id, runId), eq(schema.agentRuns.status, 'running')))
-          .returning({ id: schema.agentRuns.id });
-        if (rows.length > 0) {
-          await repo.runs.resetInstructionDeliveryForRun(tx, runId);
-        }
-        return rows;
-      });
-      if (requeued.length > 0) {
-        runLog.warn({ attempt: job.attemptsMade + 1 }, 'retrying sandbox failure');
-        throw new Error(`retryable sandbox failure: ${outcome.error ?? 'unknown'}`);
-      }
-    }
-
-    const finishedEvent = (): RunFinishedEvent => ({
-      type: 'run_finished',
-      status: outcome.status,
-      ...(persistedMessages.length === 0 ? {} : { messageIds: persistedMessages }),
-      ...(outcome.costUsd === undefined ? {} : { costUsd: outcome.costUsd }),
-      ...(outcome.turns === undefined ? {} : { turns: outcome.turns }),
-      ...(outcome.inputTokens == null ? {} : { inputTokens: outcome.inputTokens }),
-      ...(outcome.outputTokens == null ? {} : { outputTokens: outcome.outputTokens }),
-      ...(outcome.error === undefined ? {} : { error: outcome.error }),
-      ...(outcome.failure ? { failureKind: wireFailureKind(outcome.failure.reason) } : {}),
-    });
-    const finishValues = {
-      ...(outcome.sandboxId ? { sandboxId: outcome.sandboxId } : {}),
-      latencyMs: runLatencyMs ?? null,
-      costUsd: outcome.costUsd === undefined ? null : String(outcome.costUsd),
-      turns: outcome.turns ?? null,
-      sessionId: outcome.sessionId ?? null,
-      inputTokens: outcome.inputTokens ?? null,
-      outputTokens: outcome.outputTokens ?? null,
-      error: outcome.error ?? null,
-      errorKind: outcome.failure?.reason ?? null,
-    };
-    if (outcome.settlement.state === 'unconfirmed') {
-      await handOffPendingFinish({
-        db,
-        logger: runLog,
-        runId,
-        event: finishedEvent(),
-        values: finishValues,
-      });
-      runLog.warn(
-        { sandboxId: outcome.sandboxId },
-        'run stop unconfirmed; terminal state deferred to reconcile',
-      );
-      return;
-    }
-
-    const won = await finalizeRun({
-      db,
-      logger: runLog,
-      runId,
-      event: finishedEvent(),
-      values: finishValues,
-      audit: {
-        action: 'agent.run.finished',
-        status: outcome.status === 'succeeded' ? 'ok' : 'error',
-        dedupeKey: `aud_${idSuffix(runId)}`,
-        ...(runLatencyMs === null ? {} : { durationMs: runLatencyMs }),
-      },
-    });
-    if (!won) {
-      const current = await repo.chat.getRun(db, runId);
-      if (!current || isActiveRunStatus(current.status)) {
-        runLog.warn({ status: current?.status }, 'run disappeared or is no longer terminal');
-        return;
-      }
-      outcome = {
-        settlement: outcome.settlement,
-        status: current.status,
-        sandboxId: current.sandboxId ?? '',
-        events: outcome.events,
-        ...(current.costUsd === null ? {} : { costUsd: Number(current.costUsd) }),
-        ...(current.turns === null ? {} : { turns: current.turns }),
-        ...(current.error === null ? {} : { error: current.error }),
-        ...(current.errorKind === null
-          ? {}
-          : { failure: new RunFailure(current.errorKind, current.error ?? current.status) }),
-      };
-      await publishRunFinished({
-        db,
-        logger: runLog,
-        runId,
-        event: finishedEvent(),
-        audit: {
-          action: 'agent.run.finished',
-          status: outcome.status === 'succeeded' ? 'ok' : 'error',
-          dedupeKey: `aud_${idSuffix(runId)}`,
-          ...(runLatencyMs === null ? {} : { durationMs: runLatencyMs }),
-        },
-      });
-    }
-
-    runLog.info(
-      {
-        status: outcome.status,
-        costUsd: outcome.costUsd,
-        latencyMs: runLatencyMs,
-      },
-      'agent run finished',
-    );
-
-    if (retryable && won) {
-      throw new Error(`retryable sandbox failure: ${outcome.error ?? 'unknown'}`);
-    }
+    await settleAndFinalize(deps, job, run, replacesRunId, runLog, st, outcome, releaseNoReuse);
   } finally {
-    await rm(runWorkspaceDir(workspacesDir, agentSlugForRun, runId), {
+    await rm(WS.runWorkspaceDir(workspacesDir, st.slug, runId), {
       recursive: true,
       force: true,
-    }).catch((err: unknown) => runLog.warn({ err }, 'workspace cleanup failed'));
-    if (lease && !leaseReleased) {
-      await lease.release({ reuse: reuseSession }).catch((err: unknown) => {
-        runLog.error({ err }, 'session lease release failed');
-      });
+    }).catch((err) => runLog.warn({ err }, 'workspace cleanup failed'));
+    if (st.lease && !st.leaseReleased) {
+      await st.lease
+        .release({ reuse: st.reuseSession })
+        .catch((err) => runLog.error({ err }, 'session lease release failed'));
     }
   }
 }

@@ -5,7 +5,7 @@ import type {
   SDKResultMessage,
   SDKResultSuccess,
 } from '@anthropic-ai/claude-agent-sdk';
-import { sdkEnv } from './upstream.js';
+import { sdkEnv } from './config.js';
 
 type HermeticQueryOverrides = Pick<
   Options,
@@ -19,24 +19,22 @@ type HermeticQueryOverrides = Pick<
   | 'outputFormat'
 >;
 
-export function hermeticQueryOptions({
+export const hermeticQueryOptions = ({
   cwd,
   anthropicBaseUrl,
   ...overrides
-}: { cwd: string; anthropicBaseUrl: string | undefined } & HermeticQueryOverrides): Options {
-  return {
-    cwd,
-    env: sdkEnv(cwd, anthropicBaseUrl),
-    tools: [],
-    mcpServers: {},
-    strictMcpConfig: true,
-    settingSources: [],
-    settings: { autoMemoryEnabled: false },
-    permissionMode: 'dontAsk',
-    persistSession: false,
-    ...overrides,
-  };
-}
+}: { cwd: string; anthropicBaseUrl: string | undefined } & HermeticQueryOverrides): Options => ({
+  cwd,
+  env: sdkEnv(cwd, anthropicBaseUrl),
+  tools: [],
+  mcpServers: {},
+  strictMcpConfig: true,
+  settingSources: [],
+  settings: { autoMemoryEnabled: false },
+  permissionMode: 'dontAsk',
+  persistSession: false,
+  ...overrides,
+});
 
 export type OneShotSdkOutcome =
   | { status: 'aborted' }
@@ -63,40 +61,35 @@ export async function runOneShotSdkQuery(opts: {
   onResultFrame?: (message: SDKResultMessage) => void;
   onSuccessFrame?: (message: SDKResultSuccess) => void;
 }): Promise<OneShotSdkOutcome> {
-  const controller = new AbortController();
-  const onAbort = () => controller.abort();
+  const ctrl = new AbortController();
+  const onAbort = () => ctrl.abort();
   opts.signal.addEventListener('abort', onAbort, { once: true });
-  if (opts.signal.aborted) controller.abort();
+  if (opts.signal.aborted) ctrl.abort();
   let messages: AsyncGenerator<SDKMessage, void> | undefined;
 
   try {
-    messages = opts.create(controller);
+    messages = opts.create(ctrl);
     let failure: string | null = null;
     let sawResult = false;
-    for await (const message of messages) {
-      if (message.type !== 'result') continue;
+    for await (const msg of messages) {
+      if (msg.type !== 'result') continue;
       sawResult = true;
-      opts.onResultFrame?.(message);
-      if (message.subtype !== 'success') {
-        failure = [message.subtype, ...message.errors].filter(Boolean).join(': ');
-      } else if (message.is_error) {
-        failure = `success: ${message.result}`;
-      } else {
-        opts.onSuccessFrame?.(message);
-      }
+      opts.onResultFrame?.(msg);
+      if (msg.subtype !== 'success')
+        failure = [msg.subtype, ...msg.errors].filter(Boolean).join(': ');
+      else if (msg.is_error) failure = `success: ${msg.result}`;
+      else opts.onSuccessFrame?.(msg);
     }
-    if (opts.signal.aborted || controller.signal.aborted) return { status: 'aborted' };
+    if (opts.signal.aborted || ctrl.signal.aborted) return { status: 'aborted' };
     if (!sawResult) return { status: 'no_result' };
-    if (failure !== null) return { status: 'failure', message: failure };
-    return { status: 'success' };
+    return failure !== null ? { status: 'failure', message: failure } : { status: 'success' };
   } catch (err) {
-    if (opts.signal.aborted || controller.signal.aborted) return { status: 'aborted' };
+    if (opts.signal.aborted || ctrl.signal.aborted) return { status: 'aborted' };
     throw err;
   } finally {
     opts.signal.removeEventListener('abort', onAbort);
-    // 先停 CLI 再删目录：只 abort 时 CLI 退出较慢，会在删除后重建 projects/*.jsonl。
-    // 官方 Query.return() 才会 await cleanup（关 transport、等子进程退出）；close() 是同步不等。
-    controller.abort();
+    // 先停 CLI 再删目录；Query.return() 才会 await cleanup，避免删目录后重建 projects/*.jsonl。
+    ctrl.abort();
     await messages?.return(undefined).catch(() => undefined);
     await rm(opts.cwd, { recursive: true, force: true }).catch(() => undefined);
   }
