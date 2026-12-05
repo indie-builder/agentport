@@ -4,14 +4,6 @@ import { PageNote } from './page.js';
 import { ErrorState } from './states.js';
 import { Button } from './ui/button.js';
 
-type CursorListFooterQuery = {
-  hasNextPage: boolean;
-  isFetchingNextPage: boolean;
-  isFetchNextPageError: boolean;
-  error?: unknown;
-  fetchNextPage: () => Promise<unknown>;
-};
-
 export function CursorListFooter({
   query,
   label = '',
@@ -24,7 +16,13 @@ export function CursorListFooter({
   retryLabel,
   className,
 }: {
-  query: CursorListFooterQuery;
+  query: {
+    hasNextPage: boolean;
+    isFetchingNextPage: boolean;
+    isFetchNextPageError: boolean;
+    error?: unknown;
+    fetchNextPage: () => Promise<unknown>;
+  };
   label?: string;
   errorTitle?: string;
   errorVariant?: 'state' | 'note';
@@ -35,12 +33,15 @@ export function CursorListFooter({
   retryLabel?: string;
   className?: string;
 }) {
+  const retry = () => {
+    void query.fetchNextPage();
+  };
   if (query.isFetchNextPageError) {
     if (drainingLabel !== undefined && errorTitle === undefined) {
       return (
         <div className={cn('flex flex-wrap items-center gap-3', className)}>
           <span className="text-xs text-muted-foreground">{drainingLabel}</span>
-          <Button variant="outline" size="sm" onClick={() => void query.fetchNextPage()}>
+          <Button variant="outline" size="sm" onClick={retry}>
             {retryLabel ?? `重试加载${label}`}
           </Button>
         </div>
@@ -53,42 +54,32 @@ export function CursorListFooter({
           title={errorTitle ?? `更多${label}没有加载出来`}
           {...(query.error == null ? {} : { description: errorMessage(query.error) })}
           action={
-            <Button variant="outline" size="sm" onClick={() => void query.fetchNextPage()}>
+            <Button variant="outline" size="sm" onClick={retry}>
               {retryLabel ?? '重试'}
             </Button>
           }
         />
       );
     }
-    if (errorTitle !== undefined) {
-      return (
-        <div className={cn('flex justify-center', className)}>
-          <ErrorState
-            error={query.error}
-            onRetry={() => void query.fetchNextPage()}
-            title={errorTitle}
-          />
-        </div>
-      );
-    }
     return (
       <div className={cn('flex justify-center', className)}>
-        <Button variant="outline" size="sm" onClick={() => void query.fetchNextPage()}>
-          {retryLabel ?? `重试加载${label}`}
-        </Button>
+        {errorTitle !== undefined ? (
+          <ErrorState error={query.error} onRetry={retry} title={errorTitle} />
+        ) : (
+          <Button variant="outline" size="sm" onClick={retry}>
+            {retryLabel ?? `重试加载${label}`}
+          </Button>
+        )}
       </div>
     );
   }
   if (query.hasNextPage) {
     if (autoDrain) {
-      if (drainingLabel !== undefined) {
-        return (
-          <div className={cn('flex flex-wrap items-center gap-3', className)}>
-            <span className="text-xs text-muted-foreground">{drainingLabel}</span>
-          </div>
-        );
-      }
-      return null;
+      return drainingLabel !== undefined ? (
+        <div className={cn('flex flex-wrap items-center gap-3', className)}>
+          <span className="text-xs text-muted-foreground">{drainingLabel}</span>
+        </div>
+      ) : null;
     }
     return (
       <div className={cn('flex justify-center', className)}>
@@ -97,15 +88,14 @@ export function CursorListFooter({
           size="sm"
           disabled={disabled || query.isFetchingNextPage}
           aria-busy={query.isFetchingNextPage}
-          onClick={() => void query.fetchNextPage()}
+          onClick={retry}
         >
           {query.isFetchingNextPage ? '加载中…' : `加载更多${label}`}
         </Button>
       </div>
     );
   }
-  if (showEndLabel) {
-    return <div className="text-center text-xs text-muted-foreground">已到末尾</div>;
-  }
-  return null;
+  return showEndLabel ? (
+    <div className="text-center text-xs text-muted-foreground">已到末尾</div>
+  ) : null;
 }

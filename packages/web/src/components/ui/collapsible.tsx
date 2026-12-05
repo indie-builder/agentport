@@ -6,34 +6,25 @@ import {
   CollapsibleTrigger as CollapsibleTriggerPrimitive,
 } from '@ui-sdk/react/collapsible';
 import type { ComponentProps } from 'react';
+import type { OptClass } from '@/components/ui/part-class';
 
-function Collapsible({
+const Collapsible = ({
   className,
   ...props
-}: Omit<ComponentProps<typeof CollapsiblePrimitive>, 'className'> & {
-  className?: ComponentProps<typeof CollapsiblePrimitive>['className'] | undefined;
-}) {
-  return <CollapsiblePrimitive {...(className === undefined ? {} : { className })} {...props} />;
-}
-
-function CollapsibleTrigger({
+}: OptClass<ComponentProps<typeof CollapsiblePrimitive>>) => (
+  <CollapsiblePrimitive {...(className === undefined ? {} : { className })} {...props} />
+);
+const CollapsibleTrigger = ({
   className,
   ...props
-}: Omit<ComponentProps<typeof CollapsibleTriggerPrimitive>, 'className'> & {
-  className?: ComponentProps<typeof CollapsibleTriggerPrimitive>['className'] | undefined;
-}) {
-  return (
-    <CollapsibleTriggerPrimitive {...(className === undefined ? {} : { className })} {...props} />
-  );
-}
-
-function CollapsibleContent({
+}: OptClass<ComponentProps<typeof CollapsibleTriggerPrimitive>>) => (
+  <CollapsibleTriggerPrimitive {...(className === undefined ? {} : { className })} {...props} />
+);
+const CollapsibleContent = ({
   className,
   ...props
-}: Omit<ComponentProps<typeof CollapsiblePanel>, 'className'> & {
-  className?: ComponentProps<typeof CollapsiblePanel>['className'] | undefined;
-}) {
-  return <CollapsiblePanel {...(className === undefined ? {} : { className })} {...props} />;
-}
+}: OptClass<ComponentProps<typeof CollapsiblePanel>>) => (
+  <CollapsiblePanel {...(className === undefined ? {} : { className })} {...props} />
+);
 
 export { Collapsible, CollapsibleContent, CollapsibleTrigger };

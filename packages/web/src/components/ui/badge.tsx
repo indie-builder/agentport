@@ -22,23 +22,11 @@ const badgeVariants = cva(
         subtle: 'border-line-strong bg-transparent text-muted-foreground',
         mono: 'border-code-line bg-code font-mono text-muted-foreground',
       },
-      size: {
-        default: 'rounded-4xl px-2',
-        tag: 'rounded-tag px-1.5',
-      },
+      size: { default: 'rounded-4xl px-2', tag: 'rounded-tag px-1.5' },
     },
-    defaultVariants: {
-      variant: 'default',
-      size: 'default',
-    },
+    defaultVariants: { variant: 'default', size: 'default' },
   },
 );
-
-type BadgeState = {
-  slot: 'badge';
-  variant: NonNullable<VariantProps<typeof badgeVariants>['variant']>;
-  size: NonNullable<VariantProps<typeof badgeVariants>['size']>;
-};
 
 function Badge({
   className,
@@ -46,23 +34,28 @@ function Badge({
   size = 'default',
   render,
   ...props
-}: ElementPartProps<'span', BadgeState> & VariantProps<typeof badgeVariants>) {
-  const resolvedVariant = variant ?? 'default';
-  const resolvedSize = size ?? 'default';
+}: ElementPartProps<
+  'span',
+  {
+    slot: 'badge';
+    variant: NonNullable<VariantProps<typeof badgeVariants>['variant']>;
+    size: NonNullable<VariantProps<typeof badgeVariants>['size']>;
+  }
+> &
+  VariantProps<typeof badgeVariants>) {
+  const v = variant ?? 'default';
+  const s = size ?? 'default';
   return renderElement(
     'span',
     {
       'data-slot': 'badge',
-      'data-variant': resolvedVariant,
-      'data-size': resolvedSize,
+      'data-variant': v,
+      'data-size': s,
       ...props,
-      className: mergeClassName(
-        badgeVariants({ variant: resolvedVariant, size: resolvedSize }),
-        className,
-      ),
+      className: mergeClassName(badgeVariants({ variant: v, size: s }), className),
     },
     render,
-    { slot: 'badge', variant: resolvedVariant, size: resolvedSize },
+    { slot: 'badge', variant: v, size: s },
   );
 }
 

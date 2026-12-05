@@ -1,43 +1,23 @@
 import { ChevronRightIcon } from 'lucide-react';
 import type * as React from 'react';
+import { styled, vstyled } from '@/components/ui/part-class';
 import { cn } from '@/lib/cn';
 
-function Breadcrumb({ className, ...props }: React.ComponentProps<'nav'>) {
-  return (
-    <nav aria-label="breadcrumb" data-slot="breadcrumb" className={cn(className)} {...props} />
-  );
-}
+export const Breadcrumb = styled('nav', '', {
+  'aria-label': 'breadcrumb',
+  'data-slot': 'breadcrumb',
+});
+export const BreadcrumbItem = styled('li', 'inline-flex items-center gap-1', {
+  'data-slot': 'breadcrumb-item',
+});
+export const BreadcrumbList = vstyled(
+  'ol',
+  'flex flex-wrap items-center wrap-break-word text-muted-foreground',
+  { size: { default: 'gap-1.5 text-sm', sm: 'gap-1 text-xs' } },
+  { data: ['size'], props: { 'data-slot': 'breadcrumb-list' } },
+);
 
-function BreadcrumbList({
-  className,
-  size = 'default',
-  ...props
-}: React.ComponentProps<'ol'> & { size?: 'default' | 'sm' }) {
-  return (
-    <ol
-      data-slot="breadcrumb-list"
-      data-size={size}
-      className={cn(
-        'flex flex-wrap items-center wrap-break-word text-muted-foreground',
-        size === 'sm' ? 'gap-1 text-xs' : 'gap-1.5 text-sm',
-        className,
-      )}
-      {...props}
-    />
-  );
-}
-
-function BreadcrumbItem({ className, ...props }: React.ComponentProps<'li'>) {
-  return (
-    <li
-      data-slot="breadcrumb-item"
-      className={cn('inline-flex items-center gap-1', className)}
-      {...props}
-    />
-  );
-}
-
-function BreadcrumbPage({ className, ...props }: React.ComponentProps<'span'>) {
+export function BreadcrumbPage({ className, ...props }: React.ComponentProps<'span'>) {
   return (
     // biome-ignore lint/a11y/useFocusableInteractive: Registry keeps the current page as a disabled link; it is not an action.
     // biome-ignore lint/a11y/useSemanticElements: Registry uses a span because the current page must not be clickable.
@@ -52,18 +32,18 @@ function BreadcrumbPage({ className, ...props }: React.ComponentProps<'span'>) {
   );
 }
 
-function BreadcrumbSeparator({ children, className, ...props }: React.ComponentProps<'li'>) {
-  return (
-    <li
-      data-slot="breadcrumb-separator"
-      role="presentation"
-      aria-hidden="true"
-      className={cn(className)}
-      {...props}
-    >
-      {children ?? <ChevronRightIcon />}
-    </li>
-  );
-}
-
-export { Breadcrumb, BreadcrumbItem, BreadcrumbList, BreadcrumbPage, BreadcrumbSeparator };
+export const BreadcrumbSeparator = ({
+  children,
+  className,
+  ...props
+}: React.ComponentProps<'li'>) => (
+  <li
+    data-slot="breadcrumb-separator"
+    role="presentation"
+    aria-hidden="true"
+    className={cn(className)}
+    {...props}
+  >
+    {children ?? <ChevronRightIcon />}
+  </li>
+);

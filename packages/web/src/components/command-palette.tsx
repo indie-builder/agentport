@@ -1,16 +1,7 @@
 import type { AuthMe } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
-import {
-  Command,
-  CommandEmpty,
-  CommandGroup,
-  CommandGroupLabel,
-  CommandInput,
-  CommandItem,
-  CommandItemIcon,
-  CommandList,
-} from '@ui-sdk/react/command';
+import * as C from '@ui-sdk/react/command';
 import { useShortcut, useShortcutHint } from '@ui-sdk/react/shortcuts';
 import { Search } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -33,57 +24,59 @@ import { Dialog, DialogContent, DialogTitle } from './ui/dialog.js';
 import { Input } from './ui/input.js';
 
 const OPEN_EVENT = 'command-palette:open';
-
-const COMMAND_SOURCES: readonly { label: string; items: readonly MenuItem[] }[] = [
+const SOURCES: readonly { label: string; items: readonly MenuItem[] }[] = [
   { label: '工作', items: WORK_MENU },
   { label: '资源', items: RESOURCE_MENU },
-  { label: '构建', items: BUILD_MENU.filter((item) => item.to === '/eval') },
+  { label: '构建', items: BUILD_MENU.filter((i) => i.to === '/eval') },
   { label: '运维', items: OPERATIONS_MENU },
   { label: '平台', items: PLATFORM_MENU },
-  { label: '个人', items: PERSONAL_NAV_GROUPS.flatMap((group) => group.items) },
+  { label: '个人', items: PERSONAL_NAV_GROUPS.flatMap((g) => g.items) },
 ];
-
-function openCommandPalette(): void {
-  window.dispatchEvent(new CustomEvent(OPEN_EVENT));
-}
+const ITEM_CLS =
+  'flex cursor-default items-center gap-2.5 rounded-item px-2 py-2 text-sm text-fg outline-none select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground';
+const ICON_CLS = 'flex size-4 shrink-0 items-center justify-center text-muted-foreground';
+const KBD_CLS =
+  'inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-tag border border-line bg-sunken px-1.5 font-mono text-2xs leading-none text-fg';
 
 export function CommandPalette({ me }: { me: AuthMe | undefined }) {
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const composing = useRef(false);
-  const debouncedQuery = useDebouncedValue(query.trim().slice(0, 128), 200);
+  const dq = useDebouncedValue(query.trim().slice(0, 128), 200);
   const search = useQuery({
-    ...searchQuery(debouncedQuery, 5),
-    enabled: open && me?.authenticated === true && debouncedQuery.length > 0,
+    ...searchQuery(dq, 5),
+    enabled: open && me?.authenticated === true && dq.length > 0,
   });
   const searchGroups = SEARCH_KIND_ORDER.map((kind) => ({
     kind,
     ...SEARCH_KIND_META[kind],
-    items: (search.data?.items ?? []).filter((item) => item.kind === kind),
-  })).filter((group) => group.items.length > 0);
+    items: (search.data?.items ?? []).filter((i) => i.kind === kind),
+  })).filter((g) => g.items.length > 0);
 
   useShortcut('mod+k', () => setOpen(true), { description: '打开命令面板' });
-
   useEffect(() => {
-    const show = (): void => setOpen(true);
+    const show = () => setOpen(true);
     window.addEventListener(OPEN_EVENT, show);
     return () => window.removeEventListener(OPEN_EVENT, show);
   }, []);
 
   const seen = new Set<string>();
-  const groups = COMMAND_SOURCES.map((group) => ({
-    label: group.label,
-    items: group.items.filter((item) => {
-      if (!me?.authenticated) return false;
-      if (item.permissionIds.length > 0 && !canAny(me, item.permissionIds)) return false;
-      if (seen.has(item.to)) return false;
-      seen.add(item.to);
+  const groups = SOURCES.map((g) => ({
+    label: g.label,
+    items: g.items.filter((i) => {
+      if (
+        !me?.authenticated ||
+        (i.permissionIds.length > 0 && !canAny(me, i.permissionIds)) ||
+        seen.has(i.to)
+      )
+        return false;
+      seen.add(i.to);
       return true;
     }),
-  })).filter((group) => group.items.length > 0);
+  })).filter((g) => g.items.length > 0);
 
-  const changeOpen = (next: boolean): void => {
+  const changeOpen = (next: boolean) => {
     setOpen(next);
     if (!next) setQuery('');
   };
@@ -97,7 +90,7 @@ export function CommandPalette({ me }: { me: AuthMe | undefined }) {
         className="top-[12%] flex max-h-[min(72vh,36rem)] w-full max-w-[calc(100%-2rem)] translate-y-0 flex-col gap-0 overflow-hidden p-0 sm:max-w-[36rem]"
       >
         <DialogTitle className="sr-only">命令面板</DialogTitle>
-        <Command
+        <C.Command
           filter="contains"
           query={query}
           onQueryChange={setQuery}
@@ -109,7 +102,7 @@ export function CommandPalette({ me }: { me: AuthMe | undefined }) {
         >
           <div className="flex shrink-0 items-center gap-2.5 border-b border-line px-4 transition-colors focus-within:border-subtle">
             <Search aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-            <CommandInput
+            <C.CommandInput
               autoFocus
               aria-label="搜索页面或操作"
               placeholder="搜索页面或操作…"
@@ -119,18 +112,15 @@ export function CommandPalette({ me }: { me: AuthMe | undefined }) {
               onCompositionEnd={() => {
                 composing.current = false;
               }}
-              onKeyDown={(event) => {
-                if (event.key !== 'Escape') return;
+              onKeyDown={(e) => {
+                if (e.key !== 'Escape') return;
+                e.preventDefault();
                 if (
-                  composing.current ||
-                  event.nativeEvent.isComposing ||
-                  event.nativeEvent.keyCode === 229
-                ) {
-                  event.preventDefault();
-                  return;
-                }
-                event.preventDefault();
-                changeOpen(false);
+                  !composing.current &&
+                  !e.nativeEvent.isComposing &&
+                  e.nativeEvent.keyCode !== 229
+                )
+                  changeOpen(false);
               }}
               render={<Input variant="bare" className="h-11 flex-1" />}
             />
@@ -141,8 +131,8 @@ export function CommandPalette({ me }: { me: AuthMe | undefined }) {
               esc
             </span>
           </div>
-          <CommandEmpty>
-            {debouncedQuery !== '' && (search.isFetching || search.isError) ? null : (
+          <C.CommandEmpty>
+            {!(dq !== '' && (search.isFetching || search.isError)) && (
               <EmptyState
                 variant="filter"
                 scale="inline"
@@ -162,9 +152,9 @@ export function CommandPalette({ me }: { me: AuthMe | undefined }) {
                       variant="outline"
                       size="sm"
                       onClick={() => {
-                        const target = `/search?${new URLSearchParams({ q: query.trim() }).toString()}`;
+                        const t = `/search?${new URLSearchParams({ q: query.trim() }).toString()}`;
                         changeOpen(false);
-                        void navigate({ href: target });
+                        void navigate({ href: t });
                       }}
                     >
                       在搜索页查看全部
@@ -173,13 +163,13 @@ export function CommandPalette({ me }: { me: AuthMe | undefined }) {
                 }
               />
             )}
-          </CommandEmpty>
-          {debouncedQuery !== '' && search.isFetching ? (
+          </C.CommandEmpty>
+          {dq !== '' && search.isFetching && (
             <div role="status" className="shrink-0 px-4 py-2 text-xs text-muted-foreground">
               搜索中…
             </div>
-          ) : null}
-          {debouncedQuery !== '' && !search.isFetching && search.isError ? (
+          )}
+          {dq !== '' && !search.isFetching && search.isError && (
             <div
               role="alert"
               className="flex shrink-0 items-center justify-between gap-2 px-4 py-2 text-xs text-danger"
@@ -189,105 +179,89 @@ export function CommandPalette({ me }: { me: AuthMe | undefined }) {
                 重试
               </Button>
             </div>
-          ) : null}
-          <CommandList className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
-            {debouncedQuery === ''
-              ? null
-              : searchGroups.map((group) => (
-                  <CommandGroup key={group.kind}>
-                    <CommandGroupLabel className="px-2 pb-1 pt-3 text-xs font-medium text-muted-foreground">
-                      {group.label}
-                    </CommandGroupLabel>
-                    {group.items.map((item) => {
-                      const href = searchItemHref(item);
-                      return (
-                        <CommandItem
-                          key={item.id}
-                          value={href}
-                          label={item.title}
-                          keywords={
-                            item.subtitle === ''
-                              ? [debouncedQuery]
-                              : [item.subtitle, debouncedQuery]
-                          }
-                          className="flex cursor-default items-center gap-2.5 rounded-item px-2 py-2 text-sm text-fg outline-none select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground"
-                        >
-                          <CommandItemIcon className="flex size-4 shrink-0 items-center justify-center text-muted-foreground">
-                            <group.icon aria-hidden="true" />
-                          </CommandItemIcon>
-                          <span className="flex min-w-0 flex-col">
-                            <span className="truncate">{item.title}</span>
-                            {item.subtitle === '' ? null : (
-                              <span className="truncate text-xs text-muted-foreground">
-                                {item.subtitle}
-                              </span>
-                            )}
+          )}
+          <C.CommandList className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-2">
+            {dq !== '' &&
+              searchGroups.map((g) => (
+                <C.CommandGroup key={g.kind}>
+                  <C.CommandGroupLabel className="px-2 pb-1 pt-3 text-xs font-medium text-muted-foreground">
+                    {g.label}
+                  </C.CommandGroupLabel>
+                  {g.items.map((item) => (
+                    <C.CommandItem
+                      key={item.id}
+                      value={searchItemHref(item)}
+                      label={item.title}
+                      keywords={item.subtitle ? [item.subtitle, dq] : [dq]}
+                      className={ITEM_CLS}
+                    >
+                      <C.CommandItemIcon className={ICON_CLS}>
+                        <g.icon aria-hidden="true" />
+                      </C.CommandItemIcon>
+                      <span className="flex min-w-0 flex-col">
+                        <span className="truncate">{item.title}</span>
+                        {item.subtitle && (
+                          <span className="truncate text-xs text-muted-foreground">
+                            {item.subtitle}
                           </span>
-                        </CommandItem>
-                      );
-                    })}
-                  </CommandGroup>
-                ))}
-            {debouncedQuery === '' ? null : (
-              <CommandGroup>
-                <CommandItem
-                  value={`/search?${new URLSearchParams({ q: debouncedQuery }).toString()}`}
+                        )}
+                      </span>
+                    </C.CommandItem>
+                  ))}
+                </C.CommandGroup>
+              ))}
+            {dq !== '' && (
+              <C.CommandGroup>
+                <C.CommandItem
+                  value={`/search?${new URLSearchParams({ q: dq }).toString()}`}
                   label="查看全部搜索结果"
-                  keywords={[debouncedQuery]}
-                  className="flex cursor-default items-center gap-2.5 rounded-item px-2 py-2 text-sm text-fg outline-none select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground"
+                  keywords={[dq]}
+                  className={ITEM_CLS}
                 >
-                  <CommandItemIcon className="flex size-4 shrink-0 items-center justify-center text-muted-foreground">
+                  <C.CommandItemIcon className={ICON_CLS}>
                     <Search aria-hidden="true" />
-                  </CommandItemIcon>
+                  </C.CommandItemIcon>
                   <span className="truncate">查看全部搜索结果</span>
-                </CommandItem>
-              </CommandGroup>
+                </C.CommandItem>
+              </C.CommandGroup>
             )}
-            {groups.map((group) => (
-              <CommandGroup key={group.label}>
-                <CommandGroupLabel className="px-2 pb-1 pt-3 text-xs font-medium text-muted-foreground">
-                  {group.label}
-                </CommandGroupLabel>
-                {group.items.map((item) => (
-                  <CommandItem
+            {groups.map((g) => (
+              <C.CommandGroup key={g.label}>
+                <C.CommandGroupLabel className="px-2 pb-1 pt-3 text-xs font-medium text-muted-foreground">
+                  {g.label}
+                </C.CommandGroupLabel>
+                {g.items.map((item) => (
+                  <C.CommandItem
                     key={item.to}
                     value={item.to}
                     label={item.label}
-                    className="flex cursor-default items-center gap-2.5 rounded-item px-2 py-2 text-sm text-fg outline-none select-none data-highlighted:bg-accent data-highlighted:text-accent-foreground"
+                    className={ITEM_CLS}
                   >
-                    <CommandItemIcon className="flex size-4 shrink-0 items-center justify-center text-muted-foreground">
+                    <C.CommandItemIcon className={ICON_CLS}>
                       <item.icon aria-hidden="true" />
-                    </CommandItemIcon>
+                    </C.CommandItemIcon>
                     <span className="truncate">{item.label}</span>
-                  </CommandItem>
+                  </C.CommandItem>
                 ))}
-              </CommandGroup>
+              </C.CommandGroup>
             ))}
-          </CommandList>
+          </C.CommandList>
           <div
             aria-hidden="true"
             className="flex shrink-0 items-center gap-3 border-t border-line px-4 py-2 text-xs text-muted-foreground"
           >
-            <span className="flex items-center gap-1.5">
-              <kbd className="inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-tag border border-line bg-sunken px-1.5 font-mono text-2xs leading-none text-fg">
-                ↑↓
-              </kbd>
-              选择
-            </span>
-            <span className="flex items-center gap-1.5">
-              <kbd className="inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-tag border border-line bg-sunken px-1.5 font-mono text-2xs leading-none text-fg">
-                ↵
-              </kbd>
-              打开
-            </span>
-            <span className="flex items-center gap-1.5">
-              <kbd className="inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-tag border border-line bg-sunken px-1.5 font-mono text-2xs leading-none text-fg">
-                esc
-              </kbd>
-              关闭
-            </span>
+            {[
+              ['↑↓', '选择'],
+              ['↵', '打开'],
+              ['esc', '关闭'],
+            ].map(([k, text]) => (
+              <span key={k} className="flex items-center gap-1.5">
+                <kbd className={KBD_CLS}>{k}</kbd>
+                {text}
+              </span>
+            ))}
           </div>
-        </Command>
+        </C.Command>
       </DialogContent>
     </Dialog>
   );
@@ -301,7 +275,7 @@ export function CommandPaletteTrigger() {
       size="nav"
       aria-label={`搜索（${hint.text}）`}
       aria-keyshortcuts={hint.ariaKeyshortcuts}
-      onClick={openCommandPalette}
+      onClick={() => window.dispatchEvent(new CustomEvent(OPEN_EVENT))}
       className="w-full"
     >
       <span className="flex w-full min-w-0 items-center gap-2.5">

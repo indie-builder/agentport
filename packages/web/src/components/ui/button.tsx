@@ -1,9 +1,10 @@
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { cva, type VariantProps } from 'class-variance-authority';
 import type { ComponentProps } from 'react';
+import { mergeClassName, type OptClass } from '@/components/ui/part-class';
 import { cn } from '@/lib/cn';
 
-const neutralButtonStyles =
+const neutral =
   'border-border bg-background text-foreground hover:bg-hover hover:text-foreground aria-expanded:bg-hover aria-expanded:text-foreground';
 
 const buttonVariantStyles = cva(
@@ -12,9 +13,9 @@ const buttonVariantStyles = cva(
     variants: {
       variant: {
         plain: 'cursor-pointer bg-transparent',
-        default: `${neutralButtonStyles} shadow-2xs focus-visible:ring-offset-2 focus-visible:ring-offset-background`,
-        solid: `${neutralButtonStyles} shadow-2xs focus-visible:ring-offset-2 focus-visible:ring-offset-background`,
-        outline: neutralButtonStyles,
+        default: `${neutral} shadow-2xs focus-visible:ring-offset-2 focus-visible:ring-offset-background`,
+        solid: `${neutral} shadow-2xs focus-visible:ring-offset-2 focus-visible:ring-offset-background`,
+        outline: neutral,
         secondary:
           'bg-secondary text-secondary-foreground hover:bg-hover aria-expanded:bg-secondary aria-expanded:text-secondary-foreground',
         ghost:
@@ -41,10 +42,7 @@ const buttonVariantStyles = cva(
         'icon-lg': 'size-9',
       },
     },
-    defaultVariants: {
-      variant: 'default',
-      size: 'default',
-    },
+    defaultVariants: { variant: 'default', size: 'default' },
   },
 );
 
@@ -54,21 +52,17 @@ const buttonVariants = (props?: Parameters<typeof buttonVariantStyles>[0]) => {
   return cn(buttonVariantStyles(rest), classProp, className);
 };
 
-type ButtonProps = Omit<ComponentProps<typeof ButtonPrimitive>, 'className'> &
-  VariantProps<typeof buttonVariantStyles> & {
-    className?: ComponentProps<typeof ButtonPrimitive>['className'] | undefined;
-  };
-
-function Button({ className, variant = 'default', size = 'default', ...props }: ButtonProps) {
+function Button({
+  className,
+  variant = 'default',
+  size = 'default',
+  ...props
+}: OptClass<ComponentProps<typeof ButtonPrimitive>> & VariantProps<typeof buttonVariantStyles>) {
   return (
     <ButtonPrimitive
       data-variant={variant}
       data-size={size}
-      className={
-        typeof className === 'function'
-          ? (state) => cn(buttonVariantStyles({ variant, size }), className(state))
-          : cn(buttonVariantStyles({ variant, size }), className)
-      }
+      className={mergeClassName(buttonVariantStyles({ variant, size }), className)}
       {...props}
     />
   );

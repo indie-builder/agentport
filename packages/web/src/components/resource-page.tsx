@@ -53,7 +53,7 @@ export function ResourcePage({
   const current = RESOURCE_SECTIONS[section];
   const label = current.label;
   const me = useQuery(meQuery);
-  const visibleSections = RESOURCE_MENU.filter((item) => canAny(me.data, item.permissionIds));
+  const visible = RESOURCE_MENU.filter((i) => canAny(me.data, i.permissionIds));
   return (
     <Page>
       <PageTopbar>
@@ -61,14 +61,13 @@ export function ResourcePage({
         <div className="flex min-h-12 flex-wrap items-center gap-4">
           <nav aria-label="资源类型">
             <ul className="inline-flex min-h-8 w-fit max-w-full flex-wrap items-center justify-start gap-x-4 gap-y-2 text-muted-foreground">
-              {visibleSections.map(({ to, label: title, icon: Icon }) => (
+              {visible.map(({ to, label: title, icon: Icon }) => (
                 <li key={to} className="flex-none">
                   <Link
                     to={to}
                     aria-current={to === current.to ? 'page' : undefined}
                     className={cn(
-                      "relative inline-flex h-8 flex-none items-center justify-center gap-1.5 rounded-md border border-transparent px-1.5 py-0.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-[color,background-color,border-color,box-shadow] duration-150 ease-out-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
-                      'after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary after:opacity-0 after:transition-opacity',
+                      "relative inline-flex h-8 flex-none items-center justify-center gap-1.5 rounded-md border border-transparent px-1.5 py-0.5 text-sm font-medium whitespace-nowrap text-muted-foreground transition-[color,background-color,border-color,box-shadow] duration-150 ease-out-soft focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 after:absolute after:inset-x-0 after:bottom-0 after:h-0.5 after:bg-primary after:opacity-0 after:transition-opacity",
                       to === current.to
                         ? 'text-primary after:opacity-100'
                         : 'hover:text-foreground',
@@ -81,17 +80,17 @@ export function ResourcePage({
               ))}
             </ul>
           </nav>
-          {actions ? (
+          {actions && (
             <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
               {actions}
             </div>
-          ) : null}
+          )}
         </div>
-        {hideToolbar ? null : (
+        {!hideToolbar && (
           <PageToolbar>
-            {leadingFilters ? (
+            {leadingFilters && (
               <div className="flex min-w-0 flex-wrap items-center gap-2">{leadingFilters}</div>
-            ) : null}
+            )}
             <SearchInput
               label={`搜索${label}`}
               placeholder={`搜索${label}…`}
@@ -104,20 +103,20 @@ export function ResourcePage({
             ) : filters ? (
               <div className="flex min-w-0 flex-wrap items-center gap-2">{filters}</div>
             ) : null}
-            {onSortChange ? (
+            {onSortChange && (
               <FilterSelect
                 label="资源排序"
                 value={sort}
-                onValueChange={(next) => {
-                  if (next === 'newest' || next === 'name') onSortChange(next);
+                onValueChange={(v) => {
+                  if (v === 'newest' || v === 'name') onSortChange(v);
                 }}
                 options={sortOptions}
                 className="w-32"
               />
-            ) : null}
-            {!(status === 'success' && count === undefined) || toolbarActions ? (
+            )}
+            {(!(status === 'success' && count === undefined) || toolbarActions) && (
               <div className="ml-auto flex min-w-0 flex-wrap items-center gap-3">
-                {status === 'success' && count === undefined ? null : (
+                {!(status === 'success' && count === undefined) && (
                   <span role="status" className="text-xs text-muted-foreground">
                     {status === 'pending'
                       ? '加载中…'
@@ -128,7 +127,7 @@ export function ResourcePage({
                 )}
                 {toolbarActions}
               </div>
-            ) : null}
+            )}
           </PageToolbar>
         )}
       </PageTopbar>
