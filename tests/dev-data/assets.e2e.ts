@@ -5,7 +5,9 @@ import {
   api,
   apiAllPages,
   DATASET_ID,
+  enc,
   manifestExists,
+  poll,
   readManifest,
   writeManifest,
   writePluginZip,
@@ -13,150 +15,92 @@ import {
 import { resolveOwnership } from '../support/dataset-ownership.js';
 
 const DISPLAY = '【青禾演示】';
-const USER_API_SERVER = 'devdata-qinghe-v1-users-api';
-const LEGACY_SERVER = 'devdata-qinghe-v1-legacy-mcp';
-const GET_USER_TOOL = 'devdata-qinghe-v1-get-user';
-const GET_TODO_TOOL = 'devdata-qinghe-v1-get-todo';
-const GET_ALBUM_TOOL = 'devdata-qinghe-v1-get-album';
-const PLUGIN_SLUG = 'devdata-qinghe-v1-plugin';
-
 const ID_SCHEMA = '{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}';
+const PLUGIN_SLUG = `${DATASET_ID}-plugin`;
+const DEMO_PW = 'QingheDemo-2026';
 
-const usersServer = {
-  name: USER_API_SERVER,
-  kind: 'generated' as const,
-  description: `${DISPLAY}采购公开只读查询（jsonplaceholder）`,
-  url: 'https://jsonplaceholder.typicode.com',
-};
-const legacyServer = {
-  name: LEGACY_SERVER,
-  kind: 'http' as const,
-  description: `${DISPLAY}故意失效的旧 CRM MCP（演示失败态）`,
-  url: 'https://jsonplaceholder.typicode.com/legacy-mcp',
-};
-const tools = [
+const SERVERS = [
   {
-    name: GET_USER_TOOL,
-    description: `${DISPLAY}按 ID 查询采购联系人`,
-    method: 'GET',
-    pathTemplate: '/users/{id}',
-    paramsIn: 'query',
-    schema: ID_SCHEMA,
-    approvalMode: 'allow',
+    name: `${DATASET_ID}-users-api`,
+    kind: 'generated' as const,
+    desc: `${DISPLAY}采购公开只读查询（jsonplaceholder）`,
+    url: 'https://jsonplaceholder.typicode.com',
+    ok: true,
+  },
+  {
+    name: `${DATASET_ID}-legacy-mcp`,
+    kind: 'http' as const,
+    desc: `${DISPLAY}故意失效的旧 CRM MCP（演示失败态）`,
+    url: 'https://jsonplaceholder.typicode.com/legacy-mcp',
+    ok: false,
+  },
+] as const;
+
+const TOOLS = [
+  {
+    name: `${DATASET_ID}-get-user`,
+    desc: `${DISPLAY}按 ID 查询采购联系人`,
+    path: '/users/{id}',
+    approval: 'allow' as const,
     enabled: true,
   },
   {
-    name: GET_TODO_TOOL,
-    description: `${DISPLAY}按 ID 查询采购待办，需人工批准`,
-    method: 'GET',
-    pathTemplate: '/todos/{id}',
-    paramsIn: 'query',
-    schema: ID_SCHEMA,
-    approvalMode: 'ask',
+    name: `${DATASET_ID}-get-todo`,
+    desc: `${DISPLAY}按 ID 查询采购待办，需人工批准`,
+    path: '/todos/{id}',
+    approval: 'ask' as const,
     enabled: true,
   },
   {
-    name: GET_ALBUM_TOOL,
-    description: `${DISPLAY}已停用的附件查询示例`,
-    method: 'GET',
-    pathTemplate: '/albums/{id}',
-    paramsIn: 'query',
-    schema: ID_SCHEMA,
-    approvalMode: 'allow',
+    name: `${DATASET_ID}-get-album`,
+    desc: `${DISPLAY}已停用的附件查询示例`,
+    path: '/albums/{id}',
+    approval: 'allow' as const,
     enabled: false,
   },
 ] as const;
 
-const skills = [
+const SKILLS = [
   {
-    slug: 'devdata-qinghe-v1-sourcing',
+    slug: `${DATASET_ID}-sourcing`,
     name: `${DISPLAY}采购询价助手`,
-    description: '按采购单整理供应商报价、交期与包装要求，输出可比价清单。',
-    body: [
-      '# 采购询价',
-      '',
-      '采购单 QH-PO-2026-001，供应商云杉包装，物料竹纤维随行杯。',
-      '1. 读取采购单的物料、数量、交期与包装要求。',
-      '2. 对每家供应商分别列出单价、起订量、交期和含税口径。',
-      '3. 缺少报价或条款不一致的供应商单独标注，不做推测。',
-      '4. 输出按总成本排序的比价表，并附上使用的假设。',
-    ].join('\n'),
+    desc: '按采购单整理供应商报价、交期与包装要求，输出可比价清单。',
+    body: '# 采购询价\n\n采购单 QH-PO-2026-001，供应商云杉包装，物料竹纤维随行杯。\n1. 读取采购单的物料、数量、交期与包装要求。\n2. 对每家供应商分别列出单价、起订量、交期和含税口径。\n3. 缺少报价或条款不一致的供应商单独标注，不做推测。\n4. 输出按总成本排序的比价表，并附上使用的假设。',
     files: [
       {
         path: 'references/procurement-checklist.md',
-        content: [
-          '# 采购核对清单',
-          '',
-          '- 采购单号、物料名称、数量与交期齐全。',
-          '- 单价、税率、运费与付款条件口径一致。',
-          '- 包装方式与客户备注一致。',
-          '- 供应商报价有效期未过期。',
-        ].join('\n'),
+        content:
+          '# 采购核对清单\n\n- 采购单号、物料名称、数量与交期齐全。\n- 单价、税率、运费与付款条件口径一致。\n- 包装方式与客户备注一致。\n- 供应商报价有效期未过期。',
       },
     ],
   },
   {
-    slug: 'devdata-qinghe-v1-after-sales',
+    slug: `${DATASET_ID}-after-sales`,
     name: `${DISPLAY}售后工单助手`,
-    description: '把客户反馈整理成可执行的售后工单，区分补发、退款与上门处理。',
-    body: [
-      '# 售后工单整理',
-      '',
-      '采购单 QH-PO-2026-001 的竹纤维随行杯售后反馈：',
-      '1. 提取订单号、商品、问题现象与期望处理方式。',
-      '2. 按补发、退款、维修三类给出建议，并写明依据。',
-      '3. 信息不足时列出必须补充的问题，不替客户做决定。',
-      '4. 输出给客服可直接粘贴的工单摘要。',
-    ].join('\n'),
+    desc: '把客户反馈整理成可执行的售后工单，区分补发、退款与上门处理。',
+    body: '# 售后工单整理\n\n采购单 QH-PO-2026-001 的竹纤维随行杯售后反馈：\n1. 提取订单号、商品、问题现象与期望处理方式。\n2. 按补发、退款、维修三类给出建议，并写明依据。\n3. 信息不足时列出必须补充的问题，不替客户做决定。\n4. 输出给客服可直接粘贴的工单摘要。',
     files: [],
   },
 ] as const;
 
-const pluginEntries = {
+const PLUGIN_ENTRIES: Record<string, string> = {
   '.claude-plugin/plugin.json': JSON.stringify(
-    {
-      name: PLUGIN_SLUG,
-      version: '1.0.0',
-      description: `${DISPLAY}采购协作插件`,
-    },
+    { name: PLUGIN_SLUG, version: '1.0.0', description: `${DISPLAY}采购协作插件` },
     null,
     2,
   ),
-  'skills/devdata-qinghe-v1-procurement-notes/SKILL.md': [
-    '---',
-    'name: devdata-qinghe-v1-procurement-notes',
-    'description: 青禾演示采购备注模板。',
-    '---',
-    '',
-    '# 采购备注',
-    '',
-    '统一记录采购单 QH-PO-2026-001、供应商云杉包装、物料竹纤维随行杯、承诺交期与下一次跟进时间。',
-  ].join('\n'),
-  'commands/devdata-qinghe-v1-brief.md': [
-    '# 采购简报',
-    '',
-    '汇总采购单 QH-PO-2026-001（云杉包装 / 竹纤维随行杯）的待确认事项、供应商回复和风险。',
-  ].join('\n'),
+  'skills/devdata-qinghe-v1-procurement-notes/SKILL.md':
+    '---\nname: devdata-qinghe-v1-procurement-notes\ndescription: 青禾演示采购备注模板。\n---\n\n# 采购备注\n\n统一记录采购单 QH-PO-2026-001、供应商云杉包装、物料竹纤维随行杯、承诺交期与下一次跟进时间。',
+  'commands/devdata-qinghe-v1-brief.md':
+    '# 采购简报\n\n汇总采购单 QH-PO-2026-001（云杉包装 / 竹纤维随行杯）的待确认事项、供应商回复和风险。',
 };
-const pluginSkillCount = 1;
 
-const accounts = [
-  {
-    businessId: 'devdata-qinghe-v1-buyer',
-    username: 'devdata-qinghe-v1-buyer',
-    name: `${DISPLAY}采购专员`,
-    status: 'active' as const,
-  },
-  {
-    businessId: 'devdata-qinghe-v1-support',
-    username: 'devdata-qinghe-v1-support',
-    name: `${DISPLAY}售后专员`,
-    status: 'disabled' as const,
-  },
+const ACCOUNTS = [
+  { id: `${DATASET_ID}-buyer`, name: `${DISPLAY}采购专员`, status: 'active' as const },
+  { id: `${DATASET_ID}-support`, name: `${DISPLAY}售后专员`, status: 'disabled' as const },
 ] as const;
-const demoPassword = 'QingheDemo-2026';
 
-interface ApiServer {
+type ApiServer = {
   id: string;
   name: string;
   kind: string;
@@ -164,9 +108,8 @@ interface ApiServer {
   baseUrl?: string;
   url?: string;
   lastTestOk?: boolean | null;
-}
-
-interface ApiTool {
+};
+type ApiTool = {
   id: string;
   name: string;
   description: string;
@@ -176,49 +119,34 @@ interface ApiTool {
   inputSchema: Record<string, unknown>;
   approvalMode: 'allow' | 'ask' | 'deny';
   enabled: boolean;
-}
-
-interface ApiSkill {
-  id: string;
-  slug: string;
-  name: string;
-  description: string;
-  body: string;
-}
-
-interface ApiSkillFile {
-  id: string;
-  path: string;
-  content: string;
-}
-
-interface ApiPlugin {
+};
+type ApiSkill = { id: string; slug: string; name: string; description: string; body: string };
+type ApiPlugin = {
   id: string;
   slug: string;
   name: string;
   version: string;
-  capabilities: { skills: string[]; agents: string[]; hasHooks: boolean; mcpServers: string[] };
-  files: Array<{ path: string; content: string }>;
-}
-
-interface ApiAccount {
+  capabilities: { skills: string[] };
+  files: { path: string; content: string }[];
+};
+type ApiAccount = {
   businessId: string;
   username: string;
   name: string;
   status: 'active' | 'disabled';
-}
-
-interface AssetsManifest {
+};
+type AssetsManifest = {
   dataset: string;
   section: 'assets';
-  servers: Array<{ name: string; id: string; kind: string; ready: boolean }>;
-  tools: Array<{ server: string; name: string; id: string; ready: boolean }>;
-  skills: Array<{ slug: string; id: string; files: string[]; ready: boolean }>;
+  servers: { name: string; id: string; kind: string; ready: boolean }[];
+  tools: { server: string; name: string; id: string; ready: boolean }[];
+  skills: { slug: string; id: string; files: string[]; ready: boolean }[];
   plugin: { slug: string; id: string; ready: boolean } | null;
-  accounts: Array<{ businessId: string; status: 'active' | 'disabled'; ready: boolean }>;
-}
+  accounts: { businessId: string; status: 'active' | 'disabled'; ready: boolean }[];
+};
+type Ctx = { app: App; screen: Screen; browser: Browser };
 
-const emptyManifest: AssetsManifest = {
+const EMPTY: AssetsManifest = {
   dataset: DATASET_ID,
   section: 'assets',
   servers: [],
@@ -227,53 +155,39 @@ const emptyManifest: AssetsManifest = {
   plugin: null,
   accounts: [],
 };
-
-async function loadManifest(): Promise<AssetsManifest> {
-  const manifest = await readManifest<AssetsManifest>('assets', emptyManifest);
-  if (manifest.dataset !== DATASET_ID || manifest.section !== 'assets') {
-    throw new Error(`assets.json 不属于 ${DATASET_ID}，停止以免覆盖其他数据集`);
-  }
-  return manifest;
+function fail(msg: string): never {
+  throw new Error(`${msg}；不会覆盖现有数据`);
 }
+const canonical = (v: unknown): string =>
+  Array.isArray(v)
+    ? `[${v.map(canonical).join(',')}]`
+    : v && typeof v === 'object'
+      ? `{${Object.keys(v)
+          .sort()
+          .map((k) => `${JSON.stringify(k)}:${canonical((v as Record<string, unknown>)[k])}`)
+          .join(',')}}`
+      : JSON.stringify(v);
+const sameSchema = (actual: Record<string, unknown>, text: string) =>
+  canonical(actual) === canonical(JSON.parse(text));
+const readAccounts = (b: Browser, id?: string) =>
+  api<{ items: ApiAccount[] }>(
+    b,
+    `/api/accounts?${id ? `q=${enc(id)}&` : ''}limit=100&offset=0`,
+  ).then((r) => r.items);
 
-async function saveManifest(manifest: AssetsManifest): Promise<void> {
-  await writeManifest('assets', manifest);
+async function loadManifest() {
+  const m = await readManifest<AssetsManifest>('assets', structuredClone(EMPTY));
+  if (m.dataset !== DATASET_ID || m.section !== 'assets')
+    throw new Error(`assets.json 不属于 ${DATASET_ID}`);
+  return m;
 }
+const save = (m: AssetsManifest) => writeManifest('assets', m);
 
-async function poll<T>(
-  read: () => Promise<T>,
-  done: (value: T) => boolean,
-  label: string,
-  timeoutMs = 20_000,
-): Promise<T> {
-  const deadline = Date.now() + timeoutMs;
-  for (;;) {
-    const value = await read();
-    if (done(value)) return value;
-    if (Date.now() > deadline) throw new Error(`等待超时：${label}`);
-    await new Promise((resolve) => setTimeout(resolve, 250));
-  }
-}
-
-/** PostgreSQL jsonb 会重排键顺序，按规范化 JSON 比较结构。 */
-function canonical(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
-  if (value !== null && typeof value === 'object') {
-    return `{${Object.keys(value)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${canonical((value as Record<string, unknown>)[key])}`)
-      .join(',')}}`;
-  }
-  return JSON.stringify(value);
-}
-
-function sameSchema(actual: Record<string, unknown>, text: string): boolean {
-  return canonical(actual) === canonical(JSON.parse(text));
-}
-
-function fail(message: string): never {
-  throw new Error(`${message}；不会覆盖现有数据`);
-}
+const single = <T>(rows: readonly T[], pred: (x: T) => boolean, label: string): T => {
+  const m = rows.filter(pred);
+  if (m.length !== 1 || m[0] === undefined) throw new Error(`${label} 在 manifest 中应恰好一条`);
+  return m[0];
+};
 
 test('assets verify: read-only dataset check', { session: 'admin', tags: ['verify'] }, async ({
   app,
@@ -282,675 +196,268 @@ test('assets verify: read-only dataset check', { session: 'admin', tags: ['verif
   test.skip(process.env.E2E_DEV_DATA !== '1', '仅由 bun run dev:data:verify 启用');
   await app.open('/');
   expect(await manifestExists('assets')).toBe(true);
-  const manifest = await loadManifest();
-  const recordFor = <T>(
-    records: readonly T[],
-    predicate: (item: T) => boolean,
-    label: string,
-  ): T => {
-    const matches = records.filter(predicate);
-    if (matches.length !== 1) throw new Error(`${label} 在 manifest 中应恰好一条`);
-    return matches[0] as T;
-  };
+  const m = await loadManifest();
 
   const servers = await apiAllPages<ApiServer>(browser, '/api/servers');
-  for (const [spec, expectedOk] of [
-    [usersServer, true],
-    [legacyServer, false],
-  ] as const) {
-    const record = recordFor(
-      manifest.servers,
-      (item) => item.name === spec.name,
-      `连接器 ${spec.name}`,
-    );
-    expect(record.ready).toBe(true);
-    const matches = servers.filter((server) => server.name === spec.name);
-    expect(matches).toHaveLength(1);
-    const server = matches[0] as ApiServer;
-    expect(server.id).toBe(record.id);
-    expect(server.kind).toBe(spec.kind);
-    expect(server.kind === 'generated' ? server.baseUrl : server.url).toBe(spec.url);
-    expect(server.description).toBe(spec.description);
-    expect(server.lastTestOk).toBe(expectedOk);
+  for (const s of SERVERS) {
+    const rec = single(m.servers, (x) => x.name === s.name, `连接器 ${s.name}`);
+    expect(rec.ready).toBe(true);
+    const hits = servers.filter((x) => x.name === s.name);
+    expect(hits).toHaveLength(1);
+    const cur = hits[0] as ApiServer;
+    expect(cur.id).toBe(rec.id);
+    expect(cur.kind).toBe(s.kind);
+    expect(cur.kind === 'generated' ? cur.baseUrl : cur.url).toBe(s.url);
+    expect(cur.description).toBe(s.desc);
+    expect(cur.lastTestOk).toBe(s.ok);
   }
 
-  const usersServerRecord = recordFor(
-    manifest.servers,
-    (item) => item.name === usersServer.name,
-    `连接器 ${usersServer.name}`,
-  );
-  const toolRows = await api<ApiTool[]>(browser, `/api/servers/${usersServerRecord.id}/tools`);
-  expect(toolRows).toHaveLength(tools.length);
-  for (const spec of tools) {
-    const record = recordFor(
-      manifest.tools,
-      (item) => item.server === usersServer.name && item.name === spec.name,
-      `工具 ${spec.name}`,
+  const usersSrv = single(m.servers, (x) => x.name === SERVERS[0].name, 'users server');
+  const toolRows = await api<ApiTool[]>(browser, `/api/servers/${usersSrv.id}/tools`);
+  expect(toolRows).toHaveLength(TOOLS.length);
+  for (const t of TOOLS) {
+    const rec = single(
+      m.tools,
+      (x) => x.server === SERVERS[0].name && x.name === t.name,
+      `工具 ${t.name}`,
     );
-    expect(record.ready).toBe(true);
-    const matches = toolRows.filter((tool) => tool.name === spec.name);
-    expect(matches).toHaveLength(1);
-    const tool = matches[0] as ApiTool;
-    expect(tool.id).toBe(record.id);
-    expect(tool.method).toBe(spec.method);
-    expect(tool.pathTemplate).toBe(spec.pathTemplate);
-    expect(tool.paramsIn).toBe(spec.paramsIn);
-    expect(tool.description).toBe(spec.description);
-    expect(tool.approvalMode).toBe(spec.approvalMode);
-    expect(tool.enabled).toBe(spec.enabled);
-    expect(sameSchema(tool.inputSchema, spec.schema)).toBe(true);
+    expect(rec.ready).toBe(true);
+    const cur = single(toolRows, (x) => x.name === t.name, `工具行 ${t.name}`);
+    expect(cur.id).toBe(rec.id);
+    expect([
+      cur.method,
+      cur.pathTemplate,
+      cur.paramsIn,
+      cur.description,
+      cur.approvalMode,
+      cur.enabled,
+    ]).toEqual(['GET', t.path, 'query', t.desc, t.approval, t.enabled]);
+    expect(sameSchema(cur.inputSchema, ID_SCHEMA)).toBe(true);
   }
 
   const skillRows = await apiAllPages<ApiSkill>(browser, '/api/skills');
-  for (const spec of skills) {
-    const record = recordFor(
-      manifest.skills,
-      (item) => item.slug === spec.slug,
-      `技能 ${spec.slug}`,
-    );
-    expect(record.ready).toBe(true);
-    const matches = skillRows.filter((skill) => skill.slug === spec.slug);
-    expect(matches).toHaveLength(1);
-    expect((matches[0] as ApiSkill).id).toBe(record.id);
-    const skill = await api<ApiSkill>(browser, `/api/skills/${record.id}`);
-    expect(skill.slug).toBe(spec.slug);
-    expect(skill.name).toBe(spec.name);
-    expect(skill.description).toBe(spec.description);
-    expect(skill.body).toBe(spec.body);
-    const files = await api<ApiSkillFile[]>(browser, `/api/skills/${record.id}/files`);
-    expect(files).toHaveLength(spec.files.length);
-    expect([...record.files].sort()).toEqual(spec.files.map((file) => file.path).sort());
-    for (const file of spec.files) {
-      const stored = files.filter((item) => item.path === file.path);
-      expect(stored).toHaveLength(1);
-      expect((stored[0] as ApiSkillFile).content).toBe(file.content);
-    }
-  }
-
-  const pluginRecord = manifest.plugin;
-  if (!pluginRecord) throw new Error('插件 manifest 记录缺失');
-  expect(pluginRecord.ready).toBe(true);
-  const plugins = await apiAllPages<ApiPlugin>(browser, '/api/plugins');
-  const pluginMatches = plugins.filter((plugin) => plugin.slug === PLUGIN_SLUG);
-  expect(pluginMatches).toHaveLength(1);
-  expect((pluginMatches[0] as ApiPlugin).id).toBe(pluginRecord.id);
-  const pluginRow = await api<ApiPlugin>(browser, `/api/plugins/${pluginRecord.id}`);
-  expect(pluginRow.name).toBe(PLUGIN_SLUG);
-  expect(pluginRow.version).toBe('1.0.0');
-  expect(pluginRow.capabilities.skills).toHaveLength(pluginSkillCount);
-  expect(pluginRow.files).toHaveLength(Object.keys(pluginEntries).length);
-  for (const [entryPath, content] of Object.entries(pluginEntries)) {
-    const stored = pluginRow.files.find((file) => file.path === entryPath);
-    expect(stored?.content).toBe(content);
-  }
-
-  for (const spec of accounts) {
-    const record = recordFor(
-      manifest.accounts,
-      (item) => item.businessId === spec.businessId,
-      `账户 ${spec.businessId}`,
-    );
-    expect(record.ready).toBe(true);
-    expect(record.status).toBe(spec.status);
-    const accountRows = await api<{ items: ApiAccount[]; total: number }>(
+  for (const s of SKILLS) {
+    const rec = single(m.skills, (x) => x.slug === s.slug, `技能 ${s.slug}`);
+    expect(rec.ready).toBe(true);
+    expect(single(skillRows, (x) => x.slug === s.slug, s.slug).id).toBe(rec.id);
+    const sk = await api<ApiSkill>(browser, `/api/skills/${rec.id}`);
+    expect([sk.slug, sk.name, sk.description, sk.body]).toEqual([s.slug, s.name, s.desc, s.body]);
+    const files = await api<{ path: string; content: string }[]>(
       browser,
-      `/api/accounts?q=${encodeURIComponent(spec.businessId)}&limit=100&offset=0`,
+      `/api/skills/${rec.id}/files`,
     );
-    const matches = accountRows.items.filter((account) => account.businessId === spec.businessId);
-    expect(matches).toHaveLength(1);
-    const account = matches[0] as ApiAccount;
-    expect(account.username).toBe(spec.username);
-    expect(account.name).toBe(spec.name);
-    expect(account.status).toBe(spec.status);
+    expect(files).toHaveLength(s.files.length);
+    expect([...rec.files].sort()).toEqual(s.files.map((f) => f.path).sort());
+    for (const f of s.files)
+      expect(single(files, (x) => x.path === f.path, f.path).content).toBe(f.content);
+  }
+
+  if (!m.plugin) throw new Error('插件 manifest 记录缺失');
+  expect(m.plugin.ready).toBe(true);
+  const plugins = await apiAllPages<ApiPlugin>(browser, '/api/plugins');
+  expect(single(plugins, (x) => x.slug === PLUGIN_SLUG, PLUGIN_SLUG).id).toBe(m.plugin.id);
+  const pl = await api<ApiPlugin>(browser, `/api/plugins/${m.plugin.id}`);
+  expect([pl.name, pl.version, pl.capabilities.skills.length, pl.files.length]).toEqual([
+    PLUGIN_SLUG,
+    '1.0.0',
+    1,
+    Object.keys(PLUGIN_ENTRIES).length,
+  ]);
+  for (const [p, c] of Object.entries(PLUGIN_ENTRIES))
+    expect(pl.files.find((f) => f.path === p)?.content).toBe(c);
+
+  for (const a of ACCOUNTS) {
+    const rec = single(m.accounts, (x) => x.businessId === a.id, `账户 ${a.id}`);
+    expect([rec.ready, rec.status]).toEqual([true, a.status]);
+    const row = single(await readAccounts(browser, a.id), (x) => x.businessId === a.id, a.id);
+    expect([row.username, row.name, row.status]).toEqual([a.id, a.name, a.status]);
   }
 });
 
-interface Ctx {
-  app: App;
-  screen: Screen;
-  browser: Browser;
-}
-
-async function readServers(ctx: Ctx): Promise<ApiServer[]> {
-  return apiAllPages<ApiServer>(ctx.browser, '/api/servers');
-}
-
-async function readTools(ctx: Ctx, serverId: string): Promise<ApiTool[]> {
-  return api<ApiTool[]>(ctx.browser, `/api/servers/${serverId}/tools`);
-}
-
-async function readSkills(ctx: Ctx): Promise<ApiSkill[]> {
-  return apiAllPages<ApiSkill>(ctx.browser, '/api/skills');
-}
-
-async function readSkillFiles(ctx: Ctx, skillId: string): Promise<ApiSkillFile[]> {
-  return api<ApiSkillFile[]>(ctx.browser, `/api/skills/${skillId}/files`);
-}
-
-async function readPlugins(ctx: Ctx): Promise<ApiPlugin[]> {
-  return apiAllPages<ApiPlugin>(ctx.browser, '/api/plugins');
-}
-
-async function readAccounts(ctx: Ctx, businessId?: string): Promise<ApiAccount[]> {
-  const query =
-    businessId === undefined
-      ? '?limit=100&offset=0'
-      : `?q=${encodeURIComponent(businessId)}&limit=100&offset=0`;
-  return (await api<{ items: ApiAccount[] }>(ctx.browser, `/api/accounts${query}`)).items;
-}
-
-async function createServerViaUi(
-  ctx: Ctx,
-  spec: { name: string; kind: 'generated' | 'http'; description: string; url: string },
-): Promise<ApiServer> {
-  await ctx.app.open('/servers');
-  await ctx.screen.getByRole('button', '新建连接器').first().tap();
-  await ctx.screen
-    .getByRole('button', spec.kind === 'generated' ? 'HTTP API 转 MCP' : '远程 MCP', {
-      exact: false,
-    })
-    .tap();
-  await ctx.browser.locator('#server-name').fill(spec.name);
-  await ctx.browser.locator('#server-desc').fill(spec.description);
-  await ctx.browser.locator('#server-url').fill(spec.url);
-  await ctx.screen.getByRole('button', '创建', { exact: true }).tap();
-  const servers = await poll(
-    () => readServers(ctx),
-    (rows) => rows.some((server) => server.name === spec.name),
-    `连接器 ${spec.name} 创建`,
-  );
-  return servers.find((server) => server.name === spec.name) as ApiServer;
-}
-
-function assertServerContent(
-  server: ApiServer,
-  spec: { kind: 'generated' | 'http'; description: string; url: string },
-): void {
-  const actualUrl = server.kind === 'generated' ? server.baseUrl : server.url;
-  if (
-    server.kind !== spec.kind ||
-    actualUrl !== spec.url ||
-    server.description !== spec.description
-  ) {
-    fail(`连接器 ${server.name} 的内容与数据集定义不一致`);
-  }
-}
-
-async function ensureServer(
-  ctx: Ctx,
-  manifest: AssetsManifest,
-  spec: { name: string; kind: 'generated' | 'http'; description: string; url: string },
-): Promise<{ server: ApiServer; created: boolean }> {
-  const servers = await readServers(ctx);
-  const record = manifest.servers.find((item) => item.name === spec.name);
-  const decision = resolveOwnership({
+async function ensureServer(ctx: Ctx, m: AssetsManifest, spec: (typeof SERVERS)[number]) {
+  const list = await apiAllPages<ApiServer>(ctx.browser, '/api/servers');
+  const rec = m.servers.find((x) => x.name === spec.name);
+  const dec = resolveOwnership({
     dataset: DATASET_ID,
     label: `连接器 ${spec.name}`,
-    hasRecord: record !== undefined,
-    owned: record ? servers.find((server) => server.id === record.id) : undefined,
-    named: servers.find((server) => server.name === spec.name),
+    hasRecord: Boolean(rec),
+    owned: rec ? list.find((s) => s.id === rec.id) : undefined,
+    named: list.find((s) => s.name === spec.name),
     expectedName: spec.name,
-    nameOf: (server) => server.name,
+    nameOf: (s) => s.name,
   });
-  if (decision.kind === 'conflict') fail(decision.message);
-  if (decision.kind === 'reuse') {
-    assertServerContent(decision.entity, spec);
-    return { server: decision.entity, created: false };
+  if (dec.kind === 'conflict') fail(dec.message);
+  let srv: ApiServer;
+  let created = false;
+  if (dec.kind === 'reuse') {
+    const u = dec.entity.kind === 'generated' ? dec.entity.baseUrl : dec.entity.url;
+    if (dec.entity.kind !== spec.kind || u !== spec.url || dec.entity.description !== spec.desc)
+      fail(`连接器 ${spec.name} 内容不一致`);
+    srv = dec.entity;
+  } else {
+    await ctx.app.open('/servers');
+    await ctx.screen.getByRole('button', '新建连接器').first().tap();
+    await ctx.screen
+      .getByRole('button', spec.kind === 'generated' ? 'HTTP API 转 MCP' : '远程 MCP', {
+        exact: false,
+      })
+      .tap();
+    await ctx.browser.locator('#server-name').fill(spec.name);
+    await ctx.browser.locator('#server-desc').fill(spec.desc);
+    await ctx.browser.locator('#server-url').fill(spec.url);
+    await ctx.screen.getByRole('button', '创建', { exact: true }).tap();
+    const rows = await poll(
+      () => apiAllPages<ApiServer>(ctx.browser, '/api/servers'),
+      (r) => r.some((s) => s.name === spec.name),
+      `连接器 ${spec.name} 创建`,
+    );
+    srv = rows.find((s) => s.name === spec.name) as ApiServer;
+    m.servers.push({ name: spec.name, id: srv.id, kind: srv.kind, ready: false });
+    save(m);
+    created = true;
   }
-  const created = await createServerViaUi(ctx, spec);
-  manifest.servers.push({ name: spec.name, id: created.id, kind: created.kind, ready: false });
-  await saveManifest(manifest);
-  return { server: created, created: true };
+  return { server: srv, created };
 }
 
-async function ensureConnectionState(
-  ctx: Ctx,
-  manifest: AssetsManifest,
-  spec: { name: string },
-  expected: boolean,
-): Promise<void> {
-  const record = manifest.servers.find((item) => item.name === spec.name);
-  if (!record) throw new Error(`连接器 ${spec.name} 缺少 manifest 记录`);
-  const current = (await readServers(ctx)).find((server) => server.id === record.id);
-  if (!current) fail(`连接器 ${spec.name} 已被删除`);
-  if (current.lastTestOk === expected) {
-    if (!record.ready) {
-      record.ready = true;
-      await saveManifest(manifest);
+async function ensureConnection(ctx: Ctx, m: AssetsManifest, spec: (typeof SERVERS)[number]) {
+  const rec = single(m.servers, (x) => x.name === spec.name, spec.name);
+  const cur = (await apiAllPages<ApiServer>(ctx.browser, '/api/servers')).find(
+    (s) => s.id === rec.id,
+  );
+  if (!cur) fail(`连接器 ${spec.name} 已被删除`);
+  if (cur.lastTestOk === spec.ok) {
+    if (!rec.ready) {
+      rec.ready = true;
+      save(m);
     }
     return;
   }
-  if (current.lastTestOk !== null && current.lastTestOk !== undefined) {
-    fail(`连接器 ${spec.name} 的试连结果已被改为 ${current.lastTestOk}，不覆盖`);
-  }
-  if (record.ready) fail(`连接器 ${spec.name} 已标记完成但缺少试连结果`);
-
+  if (cur.lastTestOk != null || rec.ready) fail(`连接器 ${spec.name} 试连状态冲突`);
   await ctx.app.open('/servers?view=table');
   const row = ctx.browser.locator('tr').filter({ hasText: spec.name }).first();
   await row.getByRole('button', { name: `操作 ${spec.name}` }).tap();
   await ctx.screen.getByRole('menuitem', '测试连接').tap();
-  if (expected) {
-    await expect(row.getByText('试连成功')).toBeVisible({ timeout: 30_000 });
-  } else {
-    await expect(ctx.screen.getByText(`没有连上 ${spec.name}`, { exact: false })).toBeVisible({
-      timeout: 30_000,
-    });
-  }
+  await expect(
+    spec.ok
+      ? row.getByText('试连成功')
+      : ctx.screen.getByText(`没有连上 ${spec.name}`, { exact: false }),
+  ).toBeVisible({ timeout: 30_000 });
   await poll(
-    () => readServers(ctx),
-    (rows) => rows.find((server) => server.id === record.id)?.lastTestOk === expected,
-    `连接器 ${spec.name} 的试连状态`,
+    () => apiAllPages<ApiServer>(ctx.browser, '/api/servers'),
+    (r) => r.find((s) => s.id === rec.id)?.lastTestOk === spec.ok,
+    `连接器 ${spec.name} 试连`,
     30_000,
   );
-  record.ready = true;
-  await saveManifest(manifest);
+  rec.ready = true;
+  save(m);
 }
 
-function toolDialog(ctx: Ctx): Locator {
-  return ctx.browser.locator('[role="dialog"]');
-}
-
-async function openToolDialog(ctx: Ctx, serverName: string): Promise<Locator> {
-  await ctx.app.open('/servers?view=table');
-  const row = ctx.browser.locator('tr').filter({ hasText: serverName }).first();
-  await row.getByRole('button', { name: `操作 ${serverName}` }).tap();
-  await ctx.screen.getByRole('menuitem', '工具定义').tap();
-  const dialog = toolDialog(ctx);
-  await dialog.getByRole('heading', { name: `工具定义「${serverName}」` }).waitFor();
-  return dialog;
-}
-
-async function addToolViaUi(
-  ctx: Ctx,
-  dialog: Locator,
-  spec: (typeof tools)[number],
-): Promise<void> {
-  await ctx.browser.locator('input[id^="tool-name-"]').fill(spec.name);
-  await ctx.browser.locator('input[id^="tool-path-"]').fill(spec.pathTemplate);
-  await ctx.browser.locator('input[id^="tool-desc-"]').fill(spec.description);
-  const schema = dialog.getByLabel('inputSchema (JSON)');
-  await schema.focus();
-  await schema.press('ControlOrMeta+a');
-  await schema.pressSequentially(spec.schema);
-  await dialog.getByRole('button', { name: '添加', exact: true }).tap();
-  await expect(
-    dialog.getByRole('checkbox', `启用工具 ${spec.name}`, { exact: true }),
-  ).toBeVisible();
-}
-
-function assertToolContent(tool: ApiTool, spec: (typeof tools)[number]): void {
-  if (
-    tool.description !== spec.description ||
-    tool.method !== spec.method ||
-    tool.pathTemplate !== spec.pathTemplate ||
-    tool.paramsIn !== spec.paramsIn ||
-    !sameSchema(tool.inputSchema, spec.schema)
-  ) {
-    fail(`工具 ${tool.name} 的内容与数据集定义不一致`);
-  }
-}
-
-async function ensureTools(
-  ctx: Ctx,
-  manifest: AssetsManifest,
-  server: ApiServer,
-  alreadyOpen: boolean,
-): Promise<void> {
-  let list = await readTools(ctx, server.id);
-  let dialog: Locator | null = alreadyOpen ? toolDialog(ctx) : null;
-  let dialogOpen = alreadyOpen;
-
-  const openDialog = async (): Promise<Locator> => {
-    if (dialog) return dialog;
-    dialog = await openToolDialog(ctx, server.name);
-    dialogOpen = true;
-    return dialog;
+async function ensureTools(ctx: Ctx, m: AssetsManifest, srv: ApiServer, alreadyOpen: boolean) {
+  const readT = () => api<ApiTool[]>(ctx.browser, `/api/servers/${srv.id}/tools`);
+  let list = await readT();
+  let dlg: Locator | null = alreadyOpen ? ctx.browser.locator('[role="dialog"]') : null;
+  let open = alreadyOpen;
+  const openDlg = async () => {
+    if (dlg) return dlg;
+    await ctx.app.open('/servers?view=table');
+    const row = ctx.browser.locator('tr').filter({ hasText: srv.name }).first();
+    await row.getByRole('button', { name: `操作 ${srv.name}` }).tap();
+    await ctx.screen.getByRole('menuitem', '工具定义').tap();
+    dlg = ctx.browser.locator('[role="dialog"]');
+    await dlg.getByRole('heading', { name: `工具定义「${srv.name}」` }).waitFor();
+    open = true;
+    return dlg;
   };
+  const chkTool = (t: ApiTool, s: (typeof TOOLS)[number]) => {
+    if (
+      t.description !== s.desc ||
+      t.method !== 'GET' ||
+      t.pathTemplate !== s.path ||
+      t.paramsIn !== 'query' ||
+      !sameSchema(t.inputSchema, ID_SCHEMA)
+    )
+      fail(`工具 ${t.name} 内容不一致`);
+  };
+  const recOf = (name: string) => m.tools.find((x) => x.server === srv.name && x.name === name);
 
-  const recordFor = (name: string) =>
-    manifest.tools.find((item) => item.server === server.name && item.name === name);
-
-  for (const spec of tools) {
-    const record = recordFor(spec.name);
-    const decision = resolveOwnership({
+  for (const s of TOOLS) {
+    const rec = recOf(s.name);
+    const dec = resolveOwnership({
       dataset: DATASET_ID,
-      label: `工具 ${spec.name}`,
-      hasRecord: record !== undefined,
-      owned: record === undefined ? undefined : list.find((tool) => tool.id === record.id),
-      named: list.find((tool) => tool.name === spec.name),
-      expectedName: spec.name,
-      nameOf: (tool) => tool.name,
+      label: `工具 ${s.name}`,
+      hasRecord: Boolean(rec),
+      owned: rec ? list.find((t) => t.id === rec.id) : undefined,
+      named: list.find((t) => t.name === s.name),
+      expectedName: s.name,
+      nameOf: (t) => t.name,
     });
-    if (decision.kind === 'conflict') fail(decision.message);
-    if (decision.kind === 'reuse') {
-      assertToolContent(decision.entity, spec);
+    if (dec.kind === 'conflict') fail(dec.message);
+    if (dec.kind === 'reuse') {
+      chkTool(dec.entity, s);
       continue;
     }
-    const active = await openDialog();
-    await addToolViaUi(ctx, active, spec);
-    list = await poll(
-      () => readTools(ctx, server.id),
-      (rows) => rows.some((tool) => tool.name === spec.name),
-      `工具 ${spec.name} 创建`,
-    );
-    manifest.tools.push({
-      server: server.name,
-      name: spec.name,
-      id: (list.find((tool) => tool.name === spec.name) as ApiTool).id,
+    const d = await openDlg();
+    await ctx.browser.locator('input[id^="tool-name-"]').fill(s.name);
+    await ctx.browser.locator('input[id^="tool-path-"]').fill(s.path);
+    await ctx.browser.locator('input[id^="tool-desc-"]').fill(s.desc);
+    const sc = d.getByLabel('inputSchema (JSON)');
+    await sc.focus();
+    await sc.press('ControlOrMeta+a');
+    await sc.pressSequentially(ID_SCHEMA);
+    await d.getByRole('button', { name: '添加', exact: true }).tap();
+    await expect(d.getByRole('checkbox', `启用工具 ${s.name}`, { exact: true })).toBeVisible();
+    list = await poll(readT, (r) => r.some((t) => t.name === s.name), `工具 ${s.name} 创建`);
+    m.tools.push({
+      server: srv.name,
+      name: s.name,
+      id: (list.find((t) => t.name === s.name) as ApiTool).id,
       ready: false,
     });
-    await saveManifest(manifest);
+    save(m);
   }
 
-  const incomplete = tools.filter((spec) => {
-    const record = recordFor(spec.name);
-    return record !== undefined && !record.ready;
-  });
-  list = await readTools(ctx, server.id);
-  if (incomplete.length > 0) {
-    const active = await openDialog();
-    for (const spec of incomplete) {
-      const record = recordFor(spec.name);
-      if (!record) continue;
-      const tool = list.find((item) => item.id === record.id);
-      if (!tool) fail(`工具 ${spec.name} 已被删除`);
-      assertToolContent(tool, spec);
-      if (tool.approvalMode !== spec.approvalMode) {
-        await ctx.screen.getByRole('combobox', `审批策略 ${spec.name}`).tap();
-        await ctx.browser
-          .locator('[role="option"]')
-          .filter({ hasText: spec.approvalMode === 'ask' ? '需要审批' : '允许' })
-          .first()
-          .click();
-        await ctx.browser.keyboard.press('Escape');
-        await poll(
-          () => readTools(ctx, server.id),
-          (rows) => rows.find((item) => item.id === record.id)?.approvalMode === spec.approvalMode,
-          `工具 ${spec.name} 审批策略`,
-        );
-      }
-      if (tool.enabled !== spec.enabled) {
-        await active.getByRole('checkbox', `启用工具 ${spec.name}`, { exact: true }).tap();
-        await poll(
-          () => readTools(ctx, server.id),
-          (rows) => rows.find((item) => item.id === record.id)?.enabled === spec.enabled,
-          `工具 ${spec.name} 启用开关`,
-        );
-      }
-      record.ready = true;
-      await saveManifest(manifest);
-    }
-  }
-
-  if (dialogOpen && dialog) {
-    await dialog.getByRole('button', { name: '关闭', exact: true }).tap();
-  }
-
-  list = await readTools(ctx, server.id);
-  for (const spec of tools) {
-    const matches = list.filter((tool) => tool.name === spec.name);
-    if (matches.length !== 1) throw new Error(`工具 ${spec.name} 应恰好存在一个`);
-    const tool = matches[0] as ApiTool;
-    const record = recordFor(spec.name);
-    assertToolContent(tool, spec);
-    if (!record?.ready) throw new Error(`工具 ${spec.name} 尚未完成数据集构建`);
-    if (tool.id !== record.id) fail(`工具 ${spec.name} 的 ID 与 manifest 不一致`);
-    if (tool.approvalMode !== spec.approvalMode || tool.enabled !== spec.enabled) {
-      fail(`工具 ${spec.name} 的审批或启用状态已被修改`);
-    }
-  }
-}
-
-async function createSkillViaUi(ctx: Ctx, spec: (typeof skills)[number]): Promise<void> {
-  await ctx.app.open('/skills');
-  await ctx.screen.getByRole('button', '新建技能').first().tap();
-  await ctx.browser.locator('#skill-name').fill(spec.name);
-  await ctx.browser.locator('#skill-slug').fill(spec.slug);
-  await ctx.browser.locator('#skill-desc').fill(spec.description);
-  const body = ctx.screen.getByLabel('步骤');
-  // CodeMirror 的 Markdown 会在 Enter 后自动续号，逐字输入会改坏列表；fill 一次写入保持原文。
-  await body.fill(spec.body);
-  await ctx.browser
-    .locator('[role="dialog"]')
-    .getByRole('button', { name: '保存', exact: true })
-    .tap();
-  await poll(
-    () => readSkills(ctx),
-    (rows) => rows.some((skill) => skill.slug === spec.slug),
-    `技能 ${spec.slug} 创建`,
-  );
-}
-
-async function addSkillFilesViaUi(
-  ctx: Ctx,
-  spec: (typeof skills)[number],
-  missing: Array<{ path: string; content: string }>,
-): Promise<void> {
-  await ctx.app.open('/skills');
-  await ctx.screen.getByRole('button', { name: `操作 ${spec.name}`, exact: true }).tap();
-  await ctx.screen.getByRole('menuitem', '编辑', { exact: true }).tap();
-  const dialog = ctx.browser.locator('[role="dialog"]');
-  for (const file of missing) {
-    await ctx.browser.locator('#skill-file-path').fill(file.path);
-    const editor = ctx.screen.getByLabel('文件内容');
-    await editor.fill(file.content);
-    await dialog.getByRole('button', { name: '添加文件', exact: true }).tap();
-    await expect(ctx.screen.getByText('已添加支持文件')).toBeVisible();
-  }
-  await dialog.getByRole('button', { name: '关闭', exact: true }).tap();
-}
-
-async function ensureSkill(
-  ctx: Ctx,
-  manifest: AssetsManifest,
-  spec: (typeof skills)[number],
-): Promise<void> {
-  const rows = await readSkills(ctx);
-  const found = manifest.skills.find((item) => item.slug === spec.slug);
-  let record = found;
-  const decision = resolveOwnership({
-    dataset: DATASET_ID,
-    label: `技能 ${spec.slug}`,
-    hasRecord: found !== undefined,
-    owned: found === undefined ? undefined : rows.find((skill) => skill.id === found.id),
-    named: rows.find((skill) => skill.slug === spec.slug),
-    expectedName: spec.slug,
-    nameOf: (skill) => skill.slug,
-  });
-  if (decision.kind === 'conflict') fail(decision.message);
-  if (decision.kind === 'create') {
-    await createSkillViaUi(ctx, spec);
-    const created = (
+  list = await readT();
+  for (const s of TOOLS) {
+    const rec = recOf(s.name);
+    if (!rec || rec.ready) continue;
+    const d = await openDlg();
+    const cur = list.find((t) => t.id === rec.id);
+    if (!cur) fail(`工具 ${s.name} 已被删除`);
+    chkTool(cur, s);
+    if (cur.approvalMode !== s.approval) {
+      await ctx.screen.getByRole('combobox', `审批策略 ${s.name}`).tap();
+      await ctx.browser
+        .locator('[role="option"]')
+        .filter({ hasText: s.approval === 'ask' ? '需要审批' : '允许' })
+        .first()
+        .click();
+      await ctx.browser.keyboard.press('Escape');
       await poll(
-        () => readSkills(ctx),
-        (skills) => skills.some((skill) => skill.slug === spec.slug),
-        `技能 ${spec.slug} 创建`,
-      )
-    ).find((skill) => skill.slug === spec.slug) as ApiSkill;
-    record = { slug: spec.slug, id: created.id, files: [], ready: false };
-    manifest.skills.push(record);
-    await saveManifest(manifest);
-  }
-  if (!record) throw new Error(`技能 ${spec.slug} 缺少 manifest 记录`);
-
-  const detail = await api<ApiSkill>(ctx.browser, `/api/skills/${record.id}`);
-  if (
-    detail.slug !== spec.slug ||
-    detail.name !== spec.name ||
-    detail.description !== spec.description ||
-    detail.body !== spec.body
-  ) {
-    fail(`技能 ${spec.slug} 的内容与数据集定义不一致`);
-  }
-
-  const files = await readSkillFiles(ctx, record.id);
-  const expectedPaths: string[] = spec.files.map((file) => file.path);
-  for (const file of files) {
-    if (!expectedPaths.includes(file.path)) {
-      fail(`技能 ${spec.slug} 含有数据集之外的支持文件 ${file.path}`);
+        readT,
+        (r) => r.find((t) => t.id === rec.id)?.approvalMode === s.approval,
+        `工具 ${s.name} 审批`,
+      );
     }
-    const expected = spec.files.find((item) => item.path === file.path);
-    if (expected && file.content !== expected.content) {
-      fail(`技能 ${spec.slug} 的支持文件 ${file.path} 已被修改`);
-    }
-  }
-  const missing = spec.files.filter((file) => !files.some((stored) => stored.path === file.path));
-  if (missing.length > 0) {
-    if (record.ready) {
-      fail(`技能 ${spec.slug} 缺少支持文件 ${missing.map((file) => file.path).join('、')}`);
-    }
-    await addSkillFilesViaUi(ctx, spec, missing);
-    await poll(
-      () => readSkillFiles(ctx, record.id),
-      (stored) => missing.every((file) => stored.some((item) => item.path === file.path)),
-      `技能 ${spec.slug} 的支持文件`,
-    );
-  }
-  record.files = expectedPaths;
-  record.ready = true;
-  await saveManifest(manifest);
-}
-
-async function importPluginViaUi(ctx: Ctx): Promise<void> {
-  const zip = await writePluginZip(pluginEntries);
-  try {
-    await ctx.app.open('/plugins');
-    await ctx.browser.locator('input[type="file"]').setInputFiles(zip.file);
-    await poll(
-      () => readPlugins(ctx),
-      (plugins) => plugins.some((plugin) => plugin.slug === PLUGIN_SLUG),
-      `插件 ${PLUGIN_SLUG} 导入`,
-      30_000,
-    );
-  } finally {
-    await rm(zip.dir, { recursive: true, force: true });
-  }
-}
-
-async function ensurePlugin(ctx: Ctx, manifest: AssetsManifest): Promise<void> {
-  const plugins = await readPlugins(ctx);
-  const found = manifest.plugin;
-  let record = found;
-  const decision = resolveOwnership({
-    dataset: DATASET_ID,
-    label: `插件 ${PLUGIN_SLUG}`,
-    hasRecord: found !== null,
-    owned: found === null ? undefined : plugins.find((plugin) => plugin.id === found.id),
-    named: plugins.find((plugin) => plugin.slug === PLUGIN_SLUG),
-    expectedName: PLUGIN_SLUG,
-    nameOf: (plugin) => plugin.slug,
-  });
-  if (decision.kind === 'conflict') fail(decision.message);
-  if (decision.kind === 'create') {
-    await importPluginViaUi(ctx);
-    const created = (
+    if (cur.enabled !== s.enabled) {
+      await d.getByRole('checkbox', `启用工具 ${s.name}`, { exact: true }).tap();
       await poll(
-        () => readPlugins(ctx),
-        (rows) => rows.some((plugin) => plugin.slug === PLUGIN_SLUG),
-        `插件 ${PLUGIN_SLUG} 导入`,
-        30_000,
-      )
-    ).find((plugin) => plugin.slug === PLUGIN_SLUG) as ApiPlugin;
-    record = { slug: PLUGIN_SLUG, id: created.id, ready: true };
-    manifest.plugin = record;
-    await saveManifest(manifest);
+        readT,
+        (r) => r.find((t) => t.id === rec.id)?.enabled === s.enabled,
+        `工具 ${s.name} 开关`,
+      );
+    }
+    rec.ready = true;
+    save(m);
   }
-  if (!record) throw new Error(`插件 ${PLUGIN_SLUG} 缺少 manifest 记录`);
-
-  const detail = await api<ApiPlugin>(ctx.browser, `/api/plugins/${record.id}`);
-  if (detail.name !== PLUGIN_SLUG || detail.version !== '1.0.0') {
-    fail(`插件 ${PLUGIN_SLUG} 的名称或版本已被修改`);
+  if (open && dlg) await dlg.getByRole('button', { name: '关闭', exact: true }).tap();
+  list = await readT();
+  for (const s of TOOLS) {
+    const t = single(list, (x) => x.name === s.name, `工具 ${s.name}`);
+    const rec = recOf(s.name);
+    chkTool(t, s);
+    if (!rec?.ready || t.id !== rec.id || t.approvalMode !== s.approval || t.enabled !== s.enabled)
+      fail(`工具 ${s.name} 状态不一致`);
   }
-  if (detail.capabilities.skills.length !== pluginSkillCount) {
-    fail(`插件 ${PLUGIN_SLUG} 的技能数量与数据集定义不一致`);
-  }
-  const entryPaths = Object.keys(pluginEntries);
-  if (detail.files.length !== entryPaths.length) {
-    fail(`插件 ${PLUGIN_SLUG} 的文件数量与数据集定义不一致`);
-  }
-  for (const [filePath, content] of Object.entries(pluginEntries)) {
-    const stored = detail.files.find((file) => file.path === filePath);
-    if (!stored) fail(`插件 ${PLUGIN_SLUG} 缺少文件 ${filePath}`);
-    if (stored.content !== content) fail(`插件 ${PLUGIN_SLUG} 的文件 ${filePath} 已被修改`);
-  }
-}
-
-async function createAccountViaUi(ctx: Ctx, spec: (typeof accounts)[number]): Promise<void> {
-  await ctx.app.open('/accounts');
-  await ctx.screen.getByRole('button', '新建账户').first().tap();
-  await ctx.browser.locator('#account-business-id').fill(spec.businessId);
-  await ctx.browser.locator('#account-username').fill(spec.username);
-  await ctx.browser.locator('#account-name').fill(spec.name);
-  await ctx.browser.locator('#account-password').fill(demoPassword);
-  await ctx.screen.getByRole('button', { name: '创建账户', exact: true }).tap();
-  await poll(
-    () => readAccounts(ctx, spec.businessId),
-    (rows) => rows.some((account) => account.businessId === spec.businessId),
-    `账户 ${spec.businessId} 创建`,
-  );
-}
-
-async function setAccountStatus(
-  ctx: Ctx,
-  businessId: string,
-  status: 'active' | 'disabled',
-): Promise<void> {
-  await ctx.app.open('/accounts?view=table');
-  const account = accounts.find((item) => item.businessId === businessId);
-  if (!account) throw new Error(`账户 ${businessId} 不在数据集定义中`);
-  const row = ctx.browser.locator('tr').filter({ hasText: businessId }).first();
-  await row.getByRole('button', { name: `操作 ${account.name}`, exact: true }).tap();
-  await ctx.screen
-    .getByRole('menuitem', status === 'disabled' ? '停用' : '启用', { exact: true })
-    .tap();
-  if (status === 'disabled') {
-    await ctx.browser
-      .locator('[role="dialog"]')
-      .getByRole('button', { name: '停用', exact: true })
-      .tap();
-  }
-  await poll(
-    () => readAccounts(ctx, businessId),
-    (rows) => rows.find((account) => account.businessId === businessId)?.status === status,
-    `账户 ${businessId} 状态`,
-  );
-}
-
-async function ensureAccount(
-  ctx: Ctx,
-  manifest: AssetsManifest,
-  spec: (typeof accounts)[number],
-): Promise<void> {
-  let rows = await readAccounts(ctx, spec.businessId);
-  let existing = rows.find((account) => account.businessId === spec.businessId);
-  let record = manifest.accounts.find((item) => item.businessId === spec.businessId);
-  if (!existing) {
-    if (record) fail(`账户 ${spec.businessId} 已被删除或认证资料被移除`);
-    await createAccountViaUi(ctx, spec);
-    rows = await poll(
-      () => readAccounts(ctx, spec.businessId),
-      (items) => items.some((account) => account.businessId === spec.businessId),
-      `账户 ${spec.businessId} 创建`,
-    );
-    existing = rows.find((account) => account.businessId === spec.businessId) as ApiAccount;
-    record = { businessId: spec.businessId, status: 'active', ready: false };
-    manifest.accounts.push(record);
-    await saveManifest(manifest);
-  }
-  if (!record) throw new Error(`账户 ${spec.businessId} 缺少 manifest 记录`);
-  if (existing.username !== spec.username || existing.name !== spec.name) {
-    fail(`账户 ${spec.businessId} 的用户名或姓名已被修改`);
-  }
-  if (record.ready) {
-    if (existing.status !== spec.status) fail(`账户 ${spec.businessId} 的状态已被修改`);
-    return;
-  }
-  if (existing.status !== spec.status) {
-    await setAccountStatus(ctx, spec.businessId, spec.status);
-  }
-  record.status = spec.status;
-  record.ready = true;
-  await saveManifest(manifest);
 }
 
 test('assets build: connectors, tools, skills, plugin, accounts', {
@@ -960,16 +467,186 @@ test('assets build: connectors, tools, skills, plugin, accounts', {
   test.skip(process.env.E2E_DEV_DATA !== '1', '仅由 bun run dev:data 启用');
   await app.open('/');
   const ctx: Ctx = { app, screen, browser };
-  const manifest = await loadManifest();
+  const m = await loadManifest();
 
-  const users = await ensureServer(ctx, manifest, usersServer);
-  await ensureTools(ctx, manifest, users.server, users.created);
-  await ensureConnectionState(ctx, manifest, usersServer, true);
+  const users = await ensureServer(ctx, m, SERVERS[0]);
+  await ensureTools(ctx, m, users.server, users.created);
+  await ensureConnection(ctx, m, SERVERS[0]);
+  await ensureServer(ctx, m, SERVERS[1]);
+  await ensureConnection(ctx, m, SERVERS[1]);
 
-  await ensureServer(ctx, manifest, legacyServer);
-  await ensureConnectionState(ctx, manifest, legacyServer, false);
+  for (const s of SKILLS) {
+    const rows = await apiAllPages<ApiSkill>(browser, '/api/skills');
+    let rec = m.skills.find((x) => x.slug === s.slug);
+    const dec = resolveOwnership({
+      dataset: DATASET_ID,
+      label: `技能 ${s.slug}`,
+      hasRecord: Boolean(rec),
+      owned: rec ? rows.find((x) => x.id === rec?.id) : undefined,
+      named: rows.find((x) => x.slug === s.slug),
+      expectedName: s.slug,
+      nameOf: (x) => x.slug,
+    });
+    if (dec.kind === 'conflict') fail(dec.message);
+    if (dec.kind === 'create') {
+      await app.open('/skills');
+      await screen.getByRole('button', '新建技能').first().tap();
+      await browser.locator('#skill-name').fill(s.name);
+      await browser.locator('#skill-slug').fill(s.slug);
+      await browser.locator('#skill-desc').fill(s.desc);
+      await screen.getByLabel('步骤').fill(s.body);
+      await browser
+        .locator('[role="dialog"]')
+        .getByRole('button', { name: '保存', exact: true })
+        .tap();
+      const created = (
+        await poll(
+          () => apiAllPages<ApiSkill>(browser, '/api/skills'),
+          (r) => r.some((x) => x.slug === s.slug),
+          `技能 ${s.slug}`,
+        )
+      ).find((x) => x.slug === s.slug) as ApiSkill;
+      rec = { slug: s.slug, id: created.id, files: [], ready: false };
+      m.skills.push(rec);
+      save(m);
+    }
+    if (!rec) throw new Error(`技能 ${s.slug} 缺少 manifest`);
+    const det = await api<ApiSkill>(browser, `/api/skills/${rec.id}`);
+    if (
+      det.slug !== s.slug ||
+      det.name !== s.name ||
+      det.description !== s.desc ||
+      det.body !== s.body
+    )
+      fail(`技能 ${s.slug} 内容不一致`);
+    const files = await api<{ path: string; content: string }[]>(
+      browser,
+      `/api/skills/${rec.id}/files`,
+    );
+    const expPaths = s.files.map((f) => f.path);
+    for (const f of files) {
+      const exp = s.files.find((x) => x.path === f.path);
+      if (!exp || f.content !== exp.content) fail(`技能 ${s.slug} 支持文件 ${f.path} 异常`);
+    }
+    const missing = s.files.filter((f) => !files.some((x) => x.path === f.path));
+    if (missing.length) {
+      if (rec.ready) fail(`技能 ${s.slug} 缺少支持文件`);
+      await app.open('/skills');
+      await screen.getByRole('button', { name: `操作 ${s.name}`, exact: true }).tap();
+      await screen.getByRole('menuitem', '编辑', { exact: true }).tap();
+      const d = browser.locator('[role="dialog"]');
+      for (const f of missing) {
+        await browser.locator('#skill-file-path').fill(f.path);
+        await screen.getByLabel('文件内容').fill(f.content);
+        await d.getByRole('button', { name: '添加文件', exact: true }).tap();
+        await expect(screen.getByText('已添加支持文件')).toBeVisible();
+      }
+      await d.getByRole('button', { name: '关闭', exact: true }).tap();
+      await poll(
+        () => api<{ path: string }[]>(browser, `/api/skills/${rec.id}/files`),
+        (st) => missing.every((f) => st.some((x) => x.path === f.path)),
+        `技能 ${s.slug} 支持文件`,
+      );
+    }
+    rec.files = expPaths;
+    rec.ready = true;
+    save(m);
+  }
 
-  for (const spec of skills) await ensureSkill(ctx, manifest, spec);
-  await ensurePlugin(ctx, manifest);
-  for (const spec of accounts) await ensureAccount(ctx, manifest, spec);
+  const plugins = await apiAllPages<ApiPlugin>(browser, '/api/plugins');
+  let pRec = m.plugin;
+  const pDec = resolveOwnership({
+    dataset: DATASET_ID,
+    label: `插件 ${PLUGIN_SLUG}`,
+    hasRecord: Boolean(pRec),
+    owned: pRec ? plugins.find((p) => p.id === pRec?.id) : undefined,
+    named: plugins.find((p) => p.slug === PLUGIN_SLUG),
+    expectedName: PLUGIN_SLUG,
+    nameOf: (p) => p.slug,
+  });
+  if (pDec.kind === 'conflict') fail(pDec.message);
+  if (pDec.kind === 'create') {
+    const zip = await writePluginZip(PLUGIN_ENTRIES);
+    try {
+      await app.open('/plugins');
+      await browser.locator('input[type="file"]').setInputFiles(zip.file);
+      const created = (
+        await poll(
+          () => apiAllPages<ApiPlugin>(browser, '/api/plugins'),
+          (r) => r.some((p) => p.slug === PLUGIN_SLUG),
+          `插件 ${PLUGIN_SLUG}`,
+          30_000,
+        )
+      ).find((p) => p.slug === PLUGIN_SLUG) as ApiPlugin;
+      pRec = { slug: PLUGIN_SLUG, id: created.id, ready: true };
+      m.plugin = pRec;
+      save(m);
+    } finally {
+      await rm(zip.dir, { recursive: true, force: true });
+    }
+  }
+  if (!pRec) throw new Error('插件 manifest 缺失');
+  const pDet = await api<ApiPlugin>(browser, `/api/plugins/${pRec.id}`);
+  if (
+    pDet.name !== PLUGIN_SLUG ||
+    pDet.version !== '1.0.0' ||
+    pDet.capabilities.skills.length !== 1 ||
+    pDet.files.length !== Object.keys(PLUGIN_ENTRIES).length
+  )
+    fail('插件元数据不一致');
+  for (const [fp, content] of Object.entries(PLUGIN_ENTRIES)) {
+    if (pDet.files.find((f) => f.path === fp)?.content !== content) fail(`插件文件 ${fp} 异常`);
+  }
+
+  for (const a of ACCOUNTS) {
+    let rows = await readAccounts(browser, a.id);
+    let cur = rows.find((x) => x.businessId === a.id);
+    let rec = m.accounts.find((x) => x.businessId === a.id);
+    if (!cur) {
+      if (rec) fail(`账户 ${a.id} 已被删除`);
+      await app.open('/accounts');
+      await screen.getByRole('button', '新建账户').first().tap();
+      await browser.locator('#account-business-id').fill(a.id);
+      await browser.locator('#account-username').fill(a.id);
+      await browser.locator('#account-name').fill(a.name);
+      await browser.locator('#account-password').fill(DEMO_PW);
+      await screen.getByRole('button', { name: '创建账户', exact: true }).tap();
+      rows = await poll(
+        () => readAccounts(browser, a.id),
+        (r) => r.some((x) => x.businessId === a.id),
+        `账户 ${a.id}`,
+      );
+      cur = rows.find((x) => x.businessId === a.id) as ApiAccount;
+      rec = { businessId: a.id, status: 'active', ready: false };
+      m.accounts.push(rec);
+      save(m);
+    }
+    if (!rec) throw new Error(`账户 ${a.id} 缺少 manifest`);
+    if (cur.username !== a.id || cur.name !== a.name) fail(`账户 ${a.id} 信息不一致`);
+    if (rec.ready) {
+      if (cur.status !== a.status) fail(`账户 ${a.id} 状态已被修改`);
+      continue;
+    }
+    if (cur.status !== a.status) {
+      await app.open('/accounts?view=table');
+      const row = browser.locator('tr').filter({ hasText: a.id }).first();
+      await row.getByRole('button', { name: `操作 ${a.name}`, exact: true }).tap();
+      await screen
+        .getByRole('menuitem', a.status === 'disabled' ? '停用' : '启用', { exact: true })
+        .tap();
+      if (a.status === 'disabled')
+        await browser
+          .locator('[role="dialog"]')
+          .getByRole('button', { name: '停用', exact: true })
+          .tap();
+      await poll(
+        () => readAccounts(browser, a.id),
+        (r) => r.find((x) => x.businessId === a.id)?.status === a.status,
+        `账户 ${a.id} 状态`,
+      );
+    }
+    rec.status = a.status;
+    rec.ready = true;
+    save(m);
+  }
 });

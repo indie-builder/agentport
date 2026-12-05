@@ -2,210 +2,136 @@ import type { ParseResult } from '@babel/parser';
 import type { Binding, NodePath } from '@babel/traverse';
 
 export type AstNode = NodePath['node'];
-type ProgramNode = ParseResult['program'];
+export type ParsedModule = { ast: ParseResult; program: NodePath<ParseResult['program']> };
+export type PackageRef = { source: string; path: string[] };
+type ResolvedExport = { file: string; binding?: Binding; path: NodePath };
 
-export type ParsedModule = {
-  ast: ParseResult;
-  program: NodePath<ProgramNode>;
-};
+export const nameOf = (node: AstNode): string =>
+  node.type === 'Identifier' ? node.name : node.type === 'StringLiteral' ? node.value : '';
 
-type ImportedBindingInfo = {
-  source: string;
-  name: string;
-};
-
-export type PackageRef = {
-  source: string;
-  path: string[];
-};
-
-type ResolvedExport = {
-  file: string;
-  binding?: Binding;
-  path: NodePath;
-};
-
-export function nameOf(node: AstNode): string {
-  if (node.type === 'Identifier') return node.name;
-  if (node.type === 'StringLiteral') return node.value;
-  return '';
+export function importedBinding(
+  binding: Binding | undefined,
+): { source: string; name: string } | undefined {
+  const p = binding?.path;
+  if (!p?.isImportSpecifier() || p.node.importKind === 'type') return undefined;
+  const decl = p.parent;
+  if (decl.type !== 'ImportDeclaration' || decl.importKind === 'type') return undefined;
+  return { source: decl.source.value, name: nameOf(p.node.imported) };
 }
 
-export function importedBinding(binding: Binding | undefined): ImportedBindingInfo | undefined {
-  const path = binding?.path;
-  if (!path?.isImportSpecifier() || path.node.importKind === 'type') return undefined;
-  const declaration = path.parent;
-  if (declaration.type !== 'ImportDeclaration' || declaration.importKind === 'type') {
-    return undefined;
-  }
-  return { source: declaration.source.value, name: nameOf(path.node.imported) };
-}
+const WRAPPER_TYPES = new Set([
+  'TSAsExpression',
+  'TSSatisfiesExpression',
+  'TSNonNullExpression',
+  'ParenthesizedExpression',
+]);
 
 export function unwrapExpression(node: AstNode | null | undefined): AstNode | null | undefined {
-  let current = node;
-  while (
-    current?.type === 'TSAsExpression' ||
-    current?.type === 'TSSatisfiesExpression' ||
-    current?.type === 'TSNonNullExpression' ||
-    current?.type === 'ParenthesizedExpression'
-  ) {
-    current = current.expression;
-  }
-  return current;
+  let cur = node;
+  while (cur && WRAPPER_TYPES.has(cur.type) && 'expression' in cur) cur = cur.expression as AstNode;
+  return cur;
 }
 
 export function unwrapNodePath(path: NodePath<AstNode | null>): NodePath<AstNode | null> {
-  let current: NodePath<AstNode | null> = path;
-  while (
-    current.isTSAsExpression() ||
-    current.isTSSatisfiesExpression() ||
-    current.isTSNonNullExpression() ||
-    current.isParenthesizedExpression()
-  ) {
-    current = current.get('expression');
-  }
-  return current;
+  let cur = path;
+  while (cur.node && WRAPPER_TYPES.has(cur.node.type))
+    cur = cur.get('expression') as NodePath<AstNode | null>;
+  return cur;
 }
 
 export function stringLiteral(node: AstNode | null | undefined): string | undefined {
-  const unwrapped = unwrapExpression(node);
-  if (unwrapped?.type === 'StringLiteral') return unwrapped.value;
-  if (unwrapped?.type === 'TemplateLiteral' && unwrapped.expressions.length === 0) {
-    return unwrapped.quasis[0]?.value.cooked ?? undefined;
-  }
+  const u = unwrapExpression(node);
+  if (u?.type === 'StringLiteral') return u.value;
+  if (u?.type === 'TemplateLiteral' && u.expressions.length === 0)
+    return u.quasis[0]?.value.cooked ?? undefined;
   return undefined;
 }
 
-export function isMember(node: AstNode | null | undefined, name: string): boolean {
-  if (!node || (node.type !== 'MemberExpression' && node.type !== 'OptionalMemberExpression')) {
-    return false;
-  }
-  if (!node.computed) return node.property.type === 'Identifier' && node.property.name === name;
-  if (node.property.type === 'StringLiteral') return node.property.value === name;
-  return (
-    node.property.type === 'TemplateLiteral' &&
-    node.property.expressions.length === 0 &&
-    node.property.quasis[0]?.value.cooked === name
-  );
-}
-
-export function staticMemberName(node: AstNode): string | undefined {
-  if (node.type !== 'MemberExpression' && node.type !== 'OptionalMemberExpression') {
+export function staticMemberName(node: AstNode | null | undefined): string | undefined {
+  if (!node || (node.type !== 'MemberExpression' && node.type !== 'OptionalMemberExpression'))
     return undefined;
-  }
   if (!node.computed) return node.property.type === 'Identifier' ? node.property.name : undefined;
-  if (node.property.type === 'StringLiteral') return node.property.value;
-  if (node.property.type === 'TemplateLiteral' && node.property.expressions.length === 0) {
-    return node.property.quasis[0]?.value.cooked ?? undefined;
-  }
-  return undefined;
+  return stringLiteral(node.property);
 }
+
+export const isMember = (node: AstNode | null | undefined, name: string): boolean =>
+  staticMemberName(node) === name;
 
 export function isUnboundGlobalOrMember(path: NodePath<AstNode | null>, name: string): boolean {
-  const unwrapped = unwrapNodePath(path);
-  if (unwrapped.node === null) return false;
-  if (unwrapped.isIdentifier() && unwrapped.node.name === name) {
-    return !unwrapped.scope.getBinding(name);
-  }
-  if (
-    (unwrapped.isMemberExpression() || unwrapped.isOptionalMemberExpression()) &&
-    isMember(unwrapped.node, name)
-  ) {
-    const obj = unwrapNodePath(unwrapped.get('object'));
-    if (obj.node === null) return false;
-    return (
-      obj.isIdentifier() && obj.node.name === 'globalThis' && !obj.scope.getBinding('globalThis')
+  const u = unwrapNodePath(path);
+  if (!u.node) return false;
+  if (u.isIdentifier() && u.node.name === name) return !u.scope.getBinding(name);
+  if ((u.isMemberExpression() || u.isOptionalMemberExpression()) && isMember(u.node, name)) {
+    const obj = unwrapNodePath(u.get('object'));
+    return Boolean(
+      obj.isIdentifier() && obj.node.name === 'globalThis' && !obj.scope.getBinding('globalThis'),
     );
   }
   return false;
 }
 
-export function isInTypePosition(path: NodePath): boolean {
-  return Boolean(path.findParent((parent) => parent.isTSType() || parent.isTSTypeQuery()));
-}
+export const isInTypePosition = (path: NodePath): boolean =>
+  Boolean(path.findParent((p) => p.isTSType() || p.isTSTypeQuery()));
 
 export function destructuredPropertyPath(
   pattern: AstNode | null | undefined,
-  identifierNode: AstNode,
+  ident: AstNode,
 ): string[] | null {
-  if (pattern === identifierNode) return [];
-  if (pattern?.type === 'AssignmentPattern') {
-    return destructuredPropertyPath(pattern.left, identifierNode);
-  }
+  if (pattern === ident) return [];
+  if (pattern?.type === 'AssignmentPattern') return destructuredPropertyPath(pattern.left, ident);
   if (pattern?.type !== 'ObjectPattern') return null;
   for (const prop of pattern.properties) {
     if (prop.type !== 'ObjectProperty') continue;
-    const subPath = destructuredPropertyPath(prop.value, identifierNode);
-    if (!subPath) continue;
+    const sub = destructuredPropertyPath(prop.value, ident);
+    if (!sub) continue;
     const key =
       !prop.computed && prop.key.type === 'Identifier' ? prop.key.name : stringLiteral(prop.key);
-    return key === undefined ? null : [key, ...subPath];
+    return key === undefined ? null : [key, ...sub];
   }
   return null;
 }
 
 export function resolvePackageRef(
   path: NodePath<AstNode | null>,
-  seen: Set<Binding> = new Set(),
+  seen = new Set<Binding>(),
 ): PackageRef | null {
-  const unwrapped = unwrapNodePath(path);
-  if (unwrapped.node === null) return null;
-  if (unwrapped.isAwaitExpression()) {
-    return resolvePackageRef(unwrapped.get('argument'), seen);
-  }
-  if (unwrapped.isImportExpression()) {
-    const spec = stringLiteral(unwrapped.node.source);
+  const u = unwrapNodePath(path);
+  if (!u.node) return null;
+  if (u.isAwaitExpression()) return resolvePackageRef(u.get('argument'), seen);
+  if (u.isImportExpression()) {
+    const spec = stringLiteral(u.node.source);
     return spec ? { source: spec, path: [] } : null;
   }
   if (
-    (unwrapped.isCallExpression() || unwrapped.isOptionalCallExpression()) &&
-    isUnboundGlobalOrMember(unwrapped.get('callee'), 'require')
+    (u.isCallExpression() || u.isOptionalCallExpression()) &&
+    isUnboundGlobalOrMember(u.get('callee'), 'require')
   ) {
-    const spec = stringLiteral(unwrapped.node.arguments[0]);
+    const spec = stringLiteral(u.node.arguments[0]);
     return spec ? { source: spec, path: [] } : null;
   }
-  if (unwrapped.isMemberExpression() || unwrapped.isOptionalMemberExpression()) {
-    const prop = staticMemberName(unwrapped.node);
-    if (prop === undefined) return null;
-    const base = resolvePackageRef(unwrapped.get('object'), seen);
-    return base ? { source: base.source, path: [...base.path, prop] } : null;
+  if (u.isMemberExpression() || u.isOptionalMemberExpression()) {
+    const prop = staticMemberName(u.node);
+    const base = prop !== undefined ? resolvePackageRef(u.get('object'), seen) : null;
+    return base && prop !== undefined ? { source: base.source, path: [...base.path, prop] } : null;
   }
-  if (!unwrapped.isIdentifier()) return null;
-  const binding = unwrapped.scope.getBinding(unwrapped.node.name);
+  if (!u.isIdentifier()) return null;
+  const binding = u.scope.getBinding(u.node.name);
   if (!binding) return null;
-  const impPath = binding.path;
-  if (
-    impPath.isImportNamespaceSpecifier() &&
-    impPath.parent.type === 'ImportDeclaration' &&
-    impPath.parent.importKind !== 'type'
-  ) {
-    return { source: impPath.parent.source.value, path: [] };
-  }
-  if (
-    impPath.isImportDefaultSpecifier() &&
-    impPath.parent.type === 'ImportDeclaration' &&
-    impPath.parent.importKind !== 'type'
-  ) {
-    return { source: impPath.parent.source.value, path: ['default'] };
+  const p = binding.path;
+  if (p.parent.type === 'ImportDeclaration' && p.parent.importKind !== 'type') {
+    if (p.isImportNamespaceSpecifier()) return { source: p.parent.source.value, path: [] };
+    if (p.isImportDefaultSpecifier()) return { source: p.parent.source.value, path: ['default'] };
   }
   const imp = importedBinding(binding);
   if (imp) return { source: imp.source, path: [imp.name] };
-  if (
-    binding.constant &&
-    impPath.isVariableDeclarator() &&
-    impPath.node.init &&
-    !seen.has(binding)
-  ) {
+  if (binding.constant && p.isVariableDeclarator() && p.node.init && !seen.has(binding)) {
     seen.add(binding);
-    const initPath = impPath.get('init');
-    if (impPath.get('id').isIdentifier()) {
-      return resolvePackageRef(initPath, seen);
-    }
-    if (impPath.get('id').isObjectPattern()) {
-      const prop = destructuredPropertyPath(impPath.node.id, binding.identifier);
-      if (!prop) return null;
-      const base = resolvePackageRef(initPath, seen);
-      return base ? { source: base.source, path: [...base.path, ...prop] } : null;
+    const init = p.get('init');
+    if (p.get('id').isIdentifier()) return resolvePackageRef(init, seen);
+    if (p.get('id').isObjectPattern()) {
+      const prop = destructuredPropertyPath(p.node.id, binding.identifier);
+      const base = prop ? resolvePackageRef(init, seen) : null;
+      return base && prop ? { source: base.source, path: [...base.path, ...prop] } : null;
     }
   }
   return null;
@@ -213,10 +139,10 @@ export function resolvePackageRef(
 
 export function resolveExports(
   readModule: (file: string) => ParsedModule,
-  resolveModule: (file: string, specifier: string) => string | undefined,
+  resolveModule: (file: string, spec: string) => string | undefined,
   file: string | undefined,
   name: string,
-  active: Set<string> = new Set(),
+  active = new Set<string>(),
 ): (ResolvedExport | null)[] {
   if (!file) return [null];
   const key = `${file}:${name}`;
@@ -225,70 +151,57 @@ export function resolveExports(
   const { program } = readModule(file);
   const binding = program.scope.getOwnBinding(name);
   const stars: string[] = [];
-  const bodyPaths = program.get('body');
-  for (const statementPath of bodyPaths) {
-    const statement = statementPath.node;
-    if (statement.type === 'ExportNamedDeclaration' && statement.exportKind === 'type') continue;
-    if (statement.type === 'ExportAllDeclaration') {
-      if (statement.exportKind === 'type') continue;
-      stars.push(statement.source.value);
+  for (const sp of program.get('body')) {
+    const st = sp.node;
+    if (st.type === 'ExportAllDeclaration') {
+      if (st.exportKind !== 'type') stars.push(st.source.value);
       continue;
     }
-    if (statement.type !== 'ExportNamedDeclaration') continue;
-    if (statement.declaration && binding?.path.findParent((p) => p.node === statement)) {
+    if (st.type !== 'ExportNamedDeclaration' || st.exportKind === 'type') continue;
+    if (st.declaration && binding?.path.findParent((p) => p.node === st))
       return [{ file, binding, path: binding.path }];
-    }
-    const specPaths = statementPath.isExportNamedDeclaration()
-      ? statementPath.get('specifiers')
-      : [];
-    const specPath = specPaths.find(
-      (entry) =>
-        (!entry.isExportSpecifier() || entry.node.exportKind !== 'type') &&
-        nameOf(entry.node.exported) === name,
-    );
+    const specPath = sp.isExportNamedDeclaration()
+      ? sp
+          .get('specifiers')
+          .find(
+            (e) =>
+              (!e.isExportSpecifier() || e.node.exportKind !== 'type') &&
+              nameOf(e.node.exported) === name,
+          )
+      : undefined;
     if (!specPath) continue;
     if (!specPath.isExportSpecifier()) return [{ file, path: specPath }];
     const local = nameOf(specPath.node.local);
-    if (statement.source) {
+    if (st.source)
       return resolveExports(
         readModule,
         resolveModule,
-        resolveModule(file, statement.source.value),
+        resolveModule(file, st.source.value),
         local,
         next,
       );
-    }
-    const localBinding = program.scope.getOwnBinding(local);
-    const imported = importedBinding(localBinding);
-    if (imported) {
+    const lb = program.scope.getOwnBinding(local);
+    const imp = importedBinding(lb);
+    if (imp)
       return resolveExports(
         readModule,
         resolveModule,
-        resolveModule(file, imported.source),
-        imported.name,
+        resolveModule(file, imp.source),
+        imp.name,
         next,
       );
-    }
-    return localBinding ? [{ file, binding: localBinding, path: localBinding.path }] : [];
+    return lb ? [{ file, binding: lb, path: lb.path }] : [];
   }
-  const declarations = stars.flatMap((source) =>
-    resolveExports(readModule, resolveModule, resolveModule(file, source), name, next),
-  );
-  const seenFiles = new Set<string>();
-  const unique: (ResolvedExport | null)[] = [];
-  for (const entry of declarations) {
-    if (entry === null) {
-      if (!seenFiles.has('null')) {
-        seenFiles.add('null');
-        unique.push(null);
-      }
-      continue;
-    }
-    const id = `${entry.file}:${entry.path.node.start ?? -1}:${entry.path.node.end ?? -1}`;
-    if (!seenFiles.has(id)) {
-      seenFiles.add(id);
-      unique.push(entry);
+  const seen = new Set<string>();
+  const out: (ResolvedExport | null)[] = [];
+  for (const e of stars.flatMap((s) =>
+    resolveExports(readModule, resolveModule, resolveModule(file, s), name, next),
+  )) {
+    const id = e ? `${e.file}:${e.path.node.start ?? -1}:${e.path.node.end ?? -1}` : 'null';
+    if (!seen.has(id)) {
+      seen.add(id);
+      out.push(e);
     }
   }
-  return unique;
+  return out;
 }

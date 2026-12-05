@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
 cd "$(dirname "$0")/.."
 
 REBUILD=0
@@ -14,99 +13,44 @@ done
 
 BASE_URL="${BASE_URL:-http://localhost:3000}"
 SANDBOX_IMAGE="${SANDBOX_IMAGE:-agentport/sandbox:dev}"
-
-fail() {
-  echo "UP FAIL: $*" >&2
-  exit 1
-}
-
-env_get() {
-  sed -n "s/^$1=//p" .env | tail -n 1
-}
+fail() { echo "UP FAIL: $*" >&2; exit 1; }
+env_get() { sed -n "s/^$1=//p" .env | tail -n 1; }
 
 command -v docker >/dev/null 2>&1 || fail "未找到 docker"
 docker compose version >/dev/null 2>&1 || fail "未找到 docker compose"
 
 if [ ! -f .env ]; then
-  umask 077
-  cp .env.example .env
-  ENV_FILE=.env bun run - <<'NODE'
-const fs = require('node:fs');
-const crypto = require('node:crypto');
-
-const file = process.env.ENV_FILE;
-const secret = () => crypto.randomBytes(32).toString('base64url');
-const redisPassword = crypto.randomBytes(18).toString('base64url');
-const adminPassword = crypto.randomBytes(18).toString('base64url');
-
-let text = fs.readFileSync(file, 'utf8');
-const values = {
-  APP_SECRET_KEY: secret(),
-  JWT_SECRET: secret(),
-  PLATFORM_MCP_TOKEN: secret(),
-  REDIS_PASSWORD: redisPassword,
-  REDIS_URL: `redis://:${redisPassword}@localhost:6379`,
-  ADMIN_PASSWORD: adminPassword,
-};
-for (const [key, value] of Object.entries(values)) {
-  const line = `${key}=${value}`;
-  const pattern = new RegExp(`^${key}=.*$`, 'm');
-  text = pattern.test(text)
-    ? text.replace(pattern, line)
-    : `${text.replace(/\s*$/, '')}\n${line}\n`;
+  umask 077; cp .env.example .env
+  bun -e '
+const fs=require("node:fs"),c=require("node:crypto"),r=n=>c.randomBytes(n).toString("base64url");
+let t=fs.readFileSync(".env","utf8"); const rp=r(18);
+for (const [k,v] of Object.entries({APP_SECRET_KEY:r(32),JWT_SECRET:r(32),PLATFORM_MCP_TOKEN:r(32),REDIS_PASSWORD:rp,REDIS_URL:`redis://:${rp}@localhost:6379`,ADMIN_PASSWORD:r(18)})) {
+  const re=new RegExp(`^${k}=.*$`,"m"); t=re.test(t)?t.replace(re,`${k}=${v}`):`${t.replace(/\s*$/,"")}\n${k}=${v}\n`;
 }
-fs.writeFileSync(file, text);
-NODE
-  echo "已从 .env.example 生成 .env（APP_SECRET_KEY / JWT_SECRET / REDIS_PASSWORD / PLATFORM_MCP_TOKEN / ADMIN_PASSWORD 已随机填充，密码写入 .env 不回显）"
-  echo "提示：请按需修改 .env 中的 ADMIN_PASSWORD 后重新部署；运行智能体还需填写 ANTHROPIC_API_KEY 或 ANTHROPIC_AUTH_TOKEN"
+fs.writeFileSync(".env",t);'
+  echo "已从 .env.example 生成 .env（随机密码已写入 .env 不回显）"
 fi
 chmod 600 .env
 
 ADMIN_USER="${ADMIN_USER:-$(env_get ADMIN_USER)}"
 ADMIN_PASSWORD="${ADMIN_PASSWORD:-$(env_get ADMIN_PASSWORD)}"
-[ -n "$ADMIN_PASSWORD" ] ||
-  fail "ADMIN_PASSWORD 为空：在 .env 中设置或通过环境变量传入至少 12 字符的密码后重新运行"
+[ -n "$ADMIN_PASSWORD" ] || fail "ADMIN_PASSWORD 为空：请在 .env 或环境变量中设置至少 12 字符密码"
 
 echo "==> 启动 postgres / redis"
-docker compose up -d --wait --wait-timeout 120 postgres redis || {
-  docker compose ps >&2 || true
-  docker compose logs --tail=60 postgres redis >&2 || true
-  fail "postgres / redis 未在 120 秒内 healthy"
-}
-echo "依赖就绪"
+docker compose up -d --wait --wait-timeout 120 postgres redis || { docker compose ps >&2 || true; docker compose logs --tail=60 postgres redis >&2 || true; fail "postgres / redis 未在 120 秒内 healthy"; }
 
-is_remote_image() {
-  case "$SANDBOX_IMAGE" in ghcr.io/*|docker.io/*|*.*/*) return 0 ;; *) return 1 ;; esac
-}
-
-if is_remote_image; then
-  echo "==> 使用远程沙盒镜像 $SANDBOX_IMAGE（首次运行时由 worker 拉取）"
-elif [ "$REBUILD" = 1 ] || ! docker image inspect "$SANDBOX_IMAGE" >/dev/null 2>&1; then
-  echo "==> 构建沙盒镜像 $SANDBOX_IMAGE"
-  docker build --target sandbox -t "$SANDBOX_IMAGE" . || fail "构建沙盒镜像失败"
-else
-  echo "==> 沙盒镜像已存在，跳过构建（需要重建时加 --rebuild）"
-fi
+case "$SANDBOX_IMAGE" in
+  ghcr.io/*|docker.io/*|*.*/*) echo "==> 使用远程沙盒镜像 $SANDBOX_IMAGE" ;;
+  *) if [ "$REBUILD" = 1 ] || ! docker image inspect "$SANDBOX_IMAGE" >/dev/null 2>&1; then
+       echo "==> 构建沙盒镜像 $SANDBOX_IMAGE"; docker build --target sandbox -t "$SANDBOX_IMAGE" . || fail "构建沙盒镜像失败"
+     else echo "==> 沙盒镜像已存在，跳过构建（需要重建时加 --rebuild）"; fi ;;
+esac
 
 echo "==> 迁移并启动 api / worker"
-# 删除上次完成的一次性迁移容器，确保本次重新执行迁移。
 docker compose rm -sf migrate >/dev/null 2>&1 || true
-if ! docker compose up -d --build --wait --wait-timeout 120 api worker; then
-  docker compose ps >&2 || true
-  docker compose logs --tail=60 migrate api worker >&2 || true
-  fail "构建或启动 api / worker 失败，或 api 未在 120 秒内就绪（日志见上）"
-fi
+docker compose up -d --build --wait --wait-timeout 120 api worker || { docker compose ps >&2 || true; docker compose logs --tail=60 migrate api worker >&2 || true; fail "api / worker 启动失败"; }
 
 echo "==> 冒烟测试"
-BASE_URL="$BASE_URL" \
-ADMIN_USER="$ADMIN_USER" \
-ADMIN_PASSWORD="$ADMIN_PASSWORD" \
-PLATFORM_MCP_TOKEN="$(env_get PLATFORM_MCP_TOKEN)" \
-  bash scripts/smoke.sh || fail "冒烟测试失败"
-
+BASE_URL="$BASE_URL" ADMIN_USER="$ADMIN_USER" ADMIN_PASSWORD="$ADMIN_PASSWORD" PLATFORM_MCP_TOKEN="$(env_get PLATFORM_MCP_TOKEN)" bash scripts/smoke.sh || fail "冒烟测试失败"
 echo "部署完成：$BASE_URL"
-if [ -z "$(env_get ANTHROPIC_API_KEY)$(env_get ANTHROPIC_AUTH_TOKEN)" ]; then
-  echo
-  echo "注意：未配置模型凭据（ANTHROPIC_API_KEY 或 ANTHROPIC_AUTH_TOKEN）。"
-  echo "      平台本身可用，但发起对话会失败；补全 .env 后运行 bun run up 重启。"
-fi
+[ -n "$(env_get ANTHROPIC_API_KEY)$(env_get ANTHROPIC_AUTH_TOKEN)" ] || echo "注意：未配置模型凭据（ANTHROPIC_API_KEY 或 ANTHROPIC_AUTH_TOKEN），补全 .env 后运行 bun run up 重启。"

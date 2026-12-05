@@ -2,46 +2,24 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-# shellcheck source=scripts/backup-lib.sh
 . "$ROOT/scripts/backup-lib.sh"
 
-ARCHIVE=''
-TARGET_WS=''
-TARGET_KN=''
+ARCHIVE='' TARGET_WS='' TARGET_KN=''
+USAGE="usage: bun run restore <backup.tar.gz> [--target-workspaces <dir>] [--target-knowledge <dir>]"
 while [ $# -gt 0 ]; do
   case "$1" in
-    --target-workspaces)
-      [ $# -ge 2 ] || die "--target-workspaces needs a directory"
-      TARGET_WS="$2"
-      shift 2
-      ;;
-    --target-knowledge)
-      [ $# -ge 2 ] || die "--target-knowledge needs a directory"
-      TARGET_KN="$2"
-      shift 2
-      ;;
-    -h | --help)
-      echo "usage: bun run restore <backup.tar.gz> [--target-workspaces <dir>] [--target-knowledge <dir>]" >&2
-      exit 0
-      ;;
-    *)
-      [ -z "$ARCHIVE" ] || die "unexpected argument: $1"
-      ARCHIVE="$1"
-      shift
-      ;;
+    --target-workspaces) [ $# -ge 2 ] || die "--target-workspaces needs a directory"; TARGET_WS="$2"; shift 2 ;;
+    --target-knowledge) [ $# -ge 2 ] || die "--target-knowledge needs a directory"; TARGET_KN="$2"; shift 2 ;;
+    -h|--help) echo "$USAGE" >&2; exit 0 ;;
+    *) [ -z "$ARCHIVE" ] || die "unexpected argument: $1"; ARCHIVE="$1"; shift ;;
   esac
 done
-[ -n "$ARCHIVE" ] || die "usage: bun run restore <backup.tar.gz> [--target-workspaces <dir>] [--target-knowledge <dir>]"
+[ -n "$ARCHIVE" ] || die "$USAGE"
 ARCHIVE="$(cd "$(dirname -- "$ARCHIVE")" && pwd)/$(basename -- "$ARCHIVE")"
 
 ENV_SOURCE="${BACKUP_ENV_FILE:-$ROOT/.env}"
-if [ ! -f "$ENV_SOURCE" ] && [ -z "${DATABASE_URL:-}" ]; then
-  die "env file not found: $ENV_SOURCE (set BACKUP_ENV_FILE or export DATABASE_URL)"
-fi
-
-if [ -z "${DATABASE_URL:-}" ]; then
-  DATABASE_URL="$(database_url_from_env_file "$ENV_SOURCE")"
-fi
+[ -f "$ENV_SOURCE" ] || [ -n "${DATABASE_URL:-}" ] || die "env file not found: $ENV_SOURCE (set BACKUP_ENV_FILE or export DATABASE_URL)"
+[ -n "${DATABASE_URL:-}" ] || DATABASE_URL="$(database_url_from_env_file "$ENV_SOURCE")"
 [ -n "$DATABASE_URL" ] || die "DATABASE_URL is empty; export it or set BACKUP_ENV_FILE"
 export DATABASE_URL
 
@@ -49,189 +27,90 @@ log "validating $ARCHIVE"
 validate_archive "$ARCHIVE" || die "restore aborted: archive rejected, nothing changed"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/restore.XXXXXX")"
-cleanup() { rm -rf "$WORK"; }
-trap cleanup EXIT
-
-if ! (
-  # 单个文件写超上限时由内核终止 tar；总量在解压后按清单核对。
-  # shortcut: 解压期间只有单文件上限，极端压缩比仍可能占满临时盘，等真实大归档需求再升级。
-  ulimit -f "$((MAX_RESTORE_BYTES / 512))" 2>/dev/null || true
-  tar -xzf "$ARCHIVE" -C "$WORK"
-); then
-  die "extract failed; nothing changed"
-fi
-if ! verify_tree "$WORK"; then
-  die "restore aborted: archive content does not match manifest, nothing changed"
-fi
+SAFETY_STAGE=''
+trap 'rm -rf "$WORK"; [ -z "$SAFETY_STAGE" ] || rm -rf "$SAFETY_STAGE"' EXIT
+(ulimit -f "$((MAX_RESTORE_BYTES / 512))" 2>/dev/null || true; tar -xzf "$ARCHIVE" -C "$WORK") || die "extract failed; nothing changed"
+verify_tree "$WORK" || die "restore aborted: archive content does not match manifest, nothing changed"
 
 OTHERS="$(pg_client_backends)" || die "cannot query database; check DATABASE_URL and the postgres service"
-RUNNING="$(compose ps --status running -q api worker 2>/dev/null | grep -c . || true)"
-if [ "${RUNNING:-0}" -gt 0 ]; then
-  die "api/worker are running; stop them first: docker compose stop api worker"
-fi
-[ "${OTHERS:-0}" = 0 ] ||
-  log "warning: $OTHERS other database client(s) are connected; the restored database may be immediately overwritten by them. Restore expects api/worker to be stopped."
+[ "${RUNNING:-$(compose ps --status running -q api worker 2>/dev/null | grep -c . || true)}" -eq 0 ] || die "api/worker are running; stop them first: docker compose stop api worker"
+[ "${OTHERS:-0}" = 0 ] || log "warning: $OTHERS other database client(s) are connected; restore expects api/worker to be stopped."
 
-if [ -n "$TARGET_WS" ]; then
-  if [ -e "$TARGET_WS" ] && [ ! -d "$TARGET_WS" ]; then
-    die "--target-workspaces is not a directory: $TARGET_WS"
-  fi
-  if [ -n "$(ls -A "$TARGET_WS" 2>/dev/null || true)" ]; then
-    die "--target-workspaces must be empty for a side-by-side verification restore: $TARGET_WS"
-  fi
-  mkdir -p "$TARGET_WS"
-  WS_MODE=host
-  WS_PATH="$(cd "$TARGET_WS" && pwd)"
-else
-  resolve_workspaces 1
-fi
-[ "$WS_MODE" = host ] && mkdir -p "$WS_PATH"
+prep_empty_target() {
+  local flag="$1" dir="$2"
+  [ ! -e "$dir" ] || [ -d "$dir" ] || die "$flag is not a directory: $dir"
+  [ -z "$(ls -A "$dir" 2>/dev/null || true)" ] || die "$flag must be empty for a side-by-side verification restore: $dir"
+  mkdir -p "$dir"; cd "$dir" && pwd
+}
+
+if [ -n "$TARGET_WS" ]; then WS_MODE=host; WS_PATH="$(prep_empty_target --target-workspaces "$TARGET_WS")"
+else resolve_workspaces 1; [ "$WS_MODE" = host ] && mkdir -p "$WS_PATH"; fi
 
 resolve_knowledge
 KN_TARGET=''
-if [ -n "$TARGET_KN" ]; then
-  if [ -e "$TARGET_KN" ] && [ ! -d "$TARGET_KN" ]; then
-    die "--target-knowledge is not a directory: $TARGET_KN"
-  fi
-  if [ -n "$(ls -A "$TARGET_KN" 2>/dev/null || true)" ]; then
-    die "--target-knowledge must be empty for a side-by-side verification restore: $TARGET_KN"
-  fi
-  mkdir -p "$TARGET_KN"
-  KN_MODE=host
-  KN_TARGET="$(cd "$TARGET_KN" && pwd)"
-elif [ -n "$TARGET_WS" ]; then
-  log "knowledge not restored (--target-workspaces verification run); set --target-knowledge to write it"
-else
-  case "$KN_MODE" in
-    host)
-      KN_TARGET="$KN_PATH"
-      [ -d "$KN_TARGET" ] && [ -n "$(ls -A "$KN_TARGET" 2>/dev/null || true)" ] &&
-        log "warning: knowledge dir $KN_TARGET is not empty; its files will be replaced (current copy saved in the pre-restore safety archive)"
-      ;;
-    *) KN_TARGET="$KNOWLEDGE_CONTAINER_DIR" ;;
-  esac
-fi
+if [ -n "$TARGET_KN" ]; then KN_MODE=host; KN_TARGET="$(prep_empty_target --target-knowledge "$TARGET_KN")"
+elif [ -n "$TARGET_WS" ]; then log "knowledge not restored (--target-workspaces verification run); set --target-knowledge to write it"
+elif [ "$KN_MODE" = host ]; then
+  KN_TARGET="$KN_PATH"
+  [ -d "$KN_TARGET" ] && [ -n "$(ls -A "$KN_TARGET" 2>/dev/null || true)" ] && log "warning: knowledge dir $KN_TARGET is not empty; its files will be replaced"
+else KN_TARGET="$KNOWLEDGE_CONTAINER_DIR"; fi
 
 ENV_MISSING=0
-if [ ! -e "$ENV_SOURCE" ]; then
-  ENV_MISSING=1
+if [ ! -e "$ENV_SOURCE" ]; then ENV_MISSING=1
 elif [ ! -f "$ENV_SOURCE" ] || [ ! -r "$ENV_SOURCE" ] || [ ! -s "$ENV_SOURCE" ]; then
   die "config is empty or unreadable for the pre-restore safety copy: $ENV_SOURCE (set BACKUP_ENV_FILE)"
 fi
 
-STAMP="$(now_ts)"
-SAFETY="$BACKUP_DIR/pre-restore-$STAMP.tar.gz"
-mkdir -p "$BACKUP_DIR"
-chmod 700 "$BACKUP_DIR"
-
-SAFETY_STAGE=""
-cleanup() {
-  rm -rf "$WORK"
-  [ -z "$SAFETY_STAGE" ] || rm -rf "$SAFETY_STAGE"
-}
-trap cleanup EXIT
-
+STAMP="$(now_ts)"; SAFETY="$BACKUP_DIR/pre-restore-$STAMP.tar.gz"
+mkdir -p "$BACKUP_DIR"; chmod 700 "$BACKUP_DIR"
 log "writing pre-restore safety copy: $SAFETY"
 SAFETY_STAGE="$(mktemp -d "$BACKUP_DIR/.safety.XXXXXX")"
-if ! pg_run pg_dump --format=custom --no-owner --no-privileges "$DATABASE_URL" >"$SAFETY_STAGE/database.dump"; then
-  die "pre-restore database backup failed; restore aborted, nothing changed"
-fi
+pg_run pg_dump --format=custom --no-owner --no-privileges "$DATABASE_URL" >"$SAFETY_STAGE/database.dump" || die "pre-restore database backup failed; nothing changed"
 chmod 600 "$SAFETY_STAGE/database.dump"
 if [ "$ENV_MISSING" = 1 ]; then
-  sq() {
-    local s=$1
-    s=${s//\'/\'\\\'\'}
-    printf "'%s'" "$s"
-  }
-  {
-    printf '%s\n' '# generated by restore.sh: no local config existed before this restore; only the target DATABASE_URL is recorded.'
-    printf 'DATABASE_URL=%s\n' "$(sq "$DATABASE_URL")"
-  } >"$SAFETY_STAGE/env" || die "pre-restore config backup failed; restore aborted, nothing changed"
+  { printf '%s\n' '# generated by restore.sh'; printf "DATABASE_URL='%s'\n" "${DATABASE_URL//\'/\'\\\'\'}"; } >"$SAFETY_STAGE/env" || die "pre-restore config backup failed"
   chmod 600 "$SAFETY_STAGE/env"
-elif ! install -m 600 "$ENV_SOURCE" "$SAFETY_STAGE/env"; then
-  die "pre-restore config backup failed; restore aborted, nothing changed"
-fi
+else install -m 600 "$ENV_SOURCE" "$SAFETY_STAGE/env" || die "pre-restore config backup failed"; fi
 mkdir -p "$SAFETY_STAGE/workspaces"
-if ! ws_tar_out | tar -xf - -C "$SAFETY_STAGE/workspaces"; then
-  die "pre-restore workspace backup failed; restore aborted, nothing changed"
-fi
-prune_workspaces "$SAFETY_STAGE/workspaces"
+ws_tar_out | tar -xf - -C "$SAFETY_STAGE/workspaces" || die "pre-restore workspace backup failed; nothing changed"
+prune_workspaces "$SAFETY_STAGE/workspaces"; chmod 700 "$SAFETY_STAGE"; chmod_tree "$SAFETY_STAGE/workspaces"
 SAFETY_KN=''
 if [ -z "$TARGET_WS" ]; then
-  KN_FILES="$(knowledge_file_count)" || die "cannot read current knowledge storage; restore aborted, nothing changed"
+  KN_FILES="$(knowledge_file_count)" || die "cannot read current knowledge storage; nothing changed"
   if [ "$KN_FILES" -gt 0 ]; then
     mkdir -p "$SAFETY_STAGE/knowledge"
-    if ! knowledge_tar_out | tar -xf - -C "$SAFETY_STAGE/knowledge"; then
-      die "pre-restore knowledge backup failed; restore aborted, nothing changed"
-    fi
-    find "$SAFETY_STAGE/knowledge" -type d -exec chmod 700 {} \;
-    find "$SAFETY_STAGE/knowledge" -type f -exec chmod 600 {} \;
-    SAFETY_KN="$SAFETY_STAGE/knowledge"
+    knowledge_tar_out | tar -xf - -C "$SAFETY_STAGE/knowledge" || die "pre-restore knowledge backup failed; nothing changed"
+    chmod_tree "$SAFETY_STAGE/knowledge"; SAFETY_KN="$SAFETY_STAGE/knowledge"
   fi
 fi
-chmod 700 "$SAFETY_STAGE"
-find "$SAFETY_STAGE/workspaces" -type d -exec chmod 700 {} \;
-find "$SAFETY_STAGE/workspaces" -type f -exec chmod 600 {} \;
-write_manifest "$SAFETY_STAGE/manifest.json" "$SAFETY_STAGE/database.dump" "$SAFETY_STAGE/env" \
-  "$SAFETY_STAGE/workspaces" "$ARCHIVE" "$SAFETY_KN"
-SAFETY_TMP="$SAFETY.tmp"
-if ! tar -C "$SAFETY_STAGE" -czf "$SAFETY_TMP" .; then
-  rm -f "$SAFETY_TMP"
-  die "pre-restore safety archive failed; restore aborted, nothing changed"
-fi
-chmod 600 "$SAFETY_TMP"
-mv "$SAFETY_TMP" "$SAFETY"
-rm -rf "$SAFETY_STAGE"
-SAFETY_STAGE=''
-if ! validate_archive "$SAFETY"; then
-  rm -f "$SAFETY"
-  die "pre-restore safety copy failed archive validation; restore aborted, database unchanged"
-fi
+write_manifest "$SAFETY_STAGE/manifest.json" "$SAFETY_STAGE/database.dump" "$SAFETY_STAGE/env" "$SAFETY_STAGE/workspaces" "$ARCHIVE" "$SAFETY_KN"
+tar -C "$SAFETY_STAGE" -czf "$SAFETY.tmp" . || { rm -f "$SAFETY.tmp"; die "pre-restore safety archive failed; nothing changed"; }
+chmod 600 "$SAFETY.tmp"; mv "$SAFETY.tmp" "$SAFETY"; rm -rf "$SAFETY_STAGE"; SAFETY_STAGE=''
+validate_archive "$SAFETY" || { rm -f "$SAFETY"; die "pre-restore safety copy failed validation; database unchanged"; }
 log "safety copy: $SAFETY"
 
-if ! pg_run pg_restore --list <"$WORK/database.dump" >/dev/null; then
-  die "backup database image is unreadable; restore aborted, database unchanged"
-fi
+pg_run pg_restore --list <"$WORK/database.dump" >/dev/null || die "backup database image is unreadable; database unchanged"
 log "restoring database"
-# 归档从 stdin 传入：容器模式 exec 在 postgres 容器里，看不到宿主的临时路径。
-if ! pg_run pg_restore --clean --if-exists --no-owner --no-privileges \
-  --single-transaction --exit-on-error --dbname="$DATABASE_URL" <"$WORK/database.dump"; then
-  die "database restore failed and was rolled back; database unchanged. safety copy: $SAFETY"
-fi
+pg_run pg_restore --clean --if-exists --no-owner --no-privileges --single-transaction --exit-on-error --dbname="$DATABASE_URL" <"$WORK/database.dump" || die "database restore failed and was rolled back. safety copy: $SAFETY"
 
 ARCHIVE_DB_URL="$(sed -n 's/^DATABASE_URL=//p' "$WORK/env" | tail -n 1)"
-if [ -n "$ARCHIVE_DB_URL" ] && [ "$ARCHIVE_DB_URL" != "$DATABASE_URL" ]; then
-  log "note: the backup's .env points at a different DATABASE_URL than the one restored into; update it if this environment uses its own database"
-fi
+[ -z "$ARCHIVE_DB_URL" ] || [ "$ARCHIVE_DB_URL" = "$DATABASE_URL" ] || log "note: backup's .env points at a different DATABASE_URL than restored target"
 if [ -n "$TARGET_WS" ] && [ -z "${RESTORE_ENV_TARGET:-}" ]; then
   log "config not restored (--target-workspaces verification run); set RESTORE_ENV_TARGET to write it"
 else
   ENV_TARGET="${RESTORE_ENV_TARGET:-$ENV_SOURCE}"
-  if [ -e "$ENV_TARGET" ]; then
-    install -m 600 "$ENV_TARGET" "$BACKUP_DIR/pre-restore-$STAMP.env"
-    log "previous config saved: $BACKUP_DIR/pre-restore-$STAMP.env"
-  fi
-  install -m 600 "$WORK/env" "$ENV_TARGET"
-  log "config restored: $ENV_TARGET"
+  [ ! -e "$ENV_TARGET" ] || { install -m 600 "$ENV_TARGET" "$BACKUP_DIR/pre-restore-$STAMP.env"; log "previous config saved: $BACKUP_DIR/pre-restore-$STAMP.env"; }
+  install -m 600 "$WORK/env" "$ENV_TARGET"; log "config restored: $ENV_TARGET"
 fi
 
 log "restoring workspaces ($WS_MODE)"
-ws_swap "$WORK/workspaces" ||
-  die "database and config were restored, but workspace files did NOT complete. Re-run the file restore or copy from $SAFETY; do not assume a full rollback. safety copy: $SAFETY"
-
-if [ -z "$KN_TARGET" ]; then
-  log "knowledge not restored (side-by-side run without --target-knowledge)"
+ws_swap "$WORK/workspaces" || die "workspace restore failed; copy from $SAFETY"
+if [ -z "$KN_TARGET" ]; then log "knowledge not restored (side-by-side run without --target-knowledge)"
 elif [ -d "$WORK/knowledge" ]; then
   log "restoring knowledge ($KN_TARGET)"
-  knowledge_swap "$WORK/knowledge" "$KN_TARGET" ||
-    die "database, config and workspaces were restored, but knowledge files did NOT complete. Re-run the file restore or copy from $SAFETY; do not assume a full rollback. safety copy: $SAFETY"
-else
-  log "backup has no knowledge/; leaving $KN_TARGET unchanged"
-fi
+  knowledge_swap "$WORK/knowledge" "$KN_TARGET" || die "knowledge restore failed; copy from $SAFETY"
+else log "backup has no knowledge/; leaving $KN_TARGET unchanged"; fi
 
 log "applying migrations"
-if ! DATABASE_URL="$DATABASE_URL" bun run --cwd "$ROOT" db:migrate; then
-  die "database and files restored, but migrations failed. Fix and re-run 'bun run db:migrate'. safety copy: $SAFETY"
-fi
-
+DATABASE_URL="$DATABASE_URL" bun run --cwd "$ROOT" db:migrate || die "migrations failed; re-run 'bun run db:migrate'. safety copy: $SAFETY"
 echo "RESTORE OK $ARCHIVE"

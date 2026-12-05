@@ -5,7 +5,7 @@ import { BACKEND_DIST_PACKAGES, ensureDistFresh } from './check-dist-fresh.js';
 import { isPureUnitTestPath } from './test-backend-sharded.js';
 import { loadTestEnv } from './test-env.js';
 
-const BUN_TEST_VALUE_FLAGS = new Set([
+const VALUE_FLAGS = new Set([
   '--timeout',
   '--rerun-each',
   '--retry',
@@ -29,134 +29,109 @@ const BUN_TEST_VALUE_FLAGS = new Set([
   '--env-file',
 ]);
 
-function collectExplicitTargets(args: readonly string[]): string[] {
+function collectTargets(args: readonly string[]): string[] {
   const targets: string[] = [];
-  let afterSeparator = false;
+  let afterSep = false;
   for (let i = 0; i < args.length; i += 1) {
-    const arg = args[i];
-    if (arg === undefined) continue;
-    if (afterSeparator) {
-      targets.push(arg);
-      continue;
-    }
-    if (arg === '--') {
-      afterSeparator = true;
-      continue;
-    }
-    if (arg.startsWith('-')) {
-      if (!arg.includes('=')) {
+    const a = args[i];
+    if (!a) continue;
+    if (afterSep) targets.push(a);
+    else if (a === '--') afterSep = true;
+    else if (a.startsWith('-')) {
+      if (!a.includes('=')) {
         const next = args[i + 1];
-        if (arg === '--bail') {
-          if (next !== undefined && /^\d+$/.test(next)) i += 1;
-        } else if (BUN_TEST_VALUE_FLAGS.has(arg) && next !== undefined) {
+        if (
+          (a === '--bail' && next && /^\d+$/.test(next)) ||
+          (VALUE_FLAGS.has(a) && next !== undefined)
+        )
           i += 1;
-        }
       }
-      continue;
-    }
-    targets.push(arg);
+    } else targets.push(a);
   }
   return targets;
 }
 
 const root = Bun.fileURLToPath(new URL('..', import.meta.url));
 process.chdir(root);
-
 const rawArgs = process.argv.slice(2);
 const autoBuild = rawArgs.includes('--auto-build');
-const args = rawArgs.filter((arg) => arg !== '--auto-build');
+const args = rawArgs.filter((a) => a !== '--auto-build');
 
 try {
   ensureDistFresh({ root, packages: BACKEND_DIST_PACKAGES, autoBuild });
-} catch (error) {
-  console.error(error instanceof Error ? error.message : String(error));
+} catch (err) {
+  console.error(err instanceof Error ? err.message : String(err));
   process.exit(1);
 }
 
-const explicitTargets = collectExplicitTargets(args);
-const allPureUnit =
-  explicitTargets.length > 0 &&
-  explicitTargets.every((target) =>
-    isPureUnitTestPath(relative(root, resolve(root, target)).replace(/\\/g, '/')),
-  );
+const targets = collectTargets(args);
+const allPure =
+  targets.length > 0 &&
+  targets.every((t) => isPureUnitTestPath(relative(root, resolve(root, t)).replace(/\\/g, '/')));
 const hasWatch = args.includes('--watch') || args.includes('--watch=true');
-const hasParallel = args.some((arg) => arg === '--parallel' || arg.startsWith('--parallel='));
-const singleTargetPath =
-  explicitTargets.length === 1 && explicitTargets[0] !== undefined
-    ? resolve(root, explicitTargets[0])
-    : null;
+const hasParallel = args.some((a) => a === '--parallel' || a.startsWith('--parallel='));
+const singlePath = targets.length === 1 && targets[0] ? resolve(root, targets[0]) : null;
 const isSingleFile =
-  !hasWatch &&
-  singleTargetPath !== null &&
-  existsSync(singleTargetPath) &&
-  statSync(singleTargetPath).isFile();
+  !hasWatch && singlePath !== null && existsSync(singlePath) && statSync(singlePath).isFile();
 const parallelArgs = hasParallel ? [] : [`--parallel=${isSingleFile ? 1 : 2}`];
 
 let child: ReturnType<typeof Bun.spawn> | undefined;
 let interrupted: 'SIGINT' | 'SIGTERM' | undefined;
-const interrupt = (signal: 'SIGINT' | 'SIGTERM') => {
-  interrupted = signal;
-  child?.kill(signal);
+const onSig = (sig: 'SIGINT' | 'SIGTERM') => {
+  interrupted = sig;
+  child?.kill(sig);
 };
-process.on('SIGINT', interrupt);
-process.on('SIGTERM', interrupt);
+process.on('SIGINT', onSig);
+process.on('SIGTERM', onSig);
+
+const spawnTest = (env: Record<string, string | undefined>) => {
+  child = Bun.spawn(
+    [process.execPath, 'test', '--isolate', ...parallelArgs, '--timeout=20000', ...args],
+    {
+      cwd: root,
+      env,
+      stdin: 'inherit',
+      stdout: 'inherit',
+      stderr: 'inherit',
+    },
+  );
+  return child.exited;
+};
 
 let code = 1;
 try {
-  if (allPureUnit) {
-    if (!interrupted) {
-      child = Bun.spawn(
-        [process.execPath, 'test', '--isolate', ...parallelArgs, '--timeout=20000', ...args],
-        {
-          cwd: root,
-          env: {
-            ...process.env,
-            ...UNAVAILABLE,
-            AGENTPORT_BACKEND_TEST: '1',
-            AGENTPORT_ISOLATED_DB: '0',
-          },
-          stdin: 'inherit',
-          stdout: 'inherit',
-          stderr: 'inherit',
-        },
-      );
-      code = await child.exited;
-    }
+  if (allPure) {
+    if (!interrupted)
+      code = await spawnTest({
+        ...process.env,
+        ...UNAVAILABLE,
+        AGENTPORT_BACKEND_TEST: '1',
+        AGENTPORT_ISOLATED_DB: '0',
+      });
   } else {
     loadTestEnv(root);
     const { default: setup } = await import('../packages/worker/test/global-setup.js');
     const infra = await setup();
     try {
       if (!interrupted) {
-        const isolatedDb =
+        const isolated =
           isSingleFile && infra.env.DATABASE_URL !== UNAVAILABLE.DATABASE_URL ? '1' : '0';
-
-        child = Bun.spawn(
-          [process.execPath, 'test', '--isolate', ...parallelArgs, '--timeout=20000', ...args],
-          {
-            cwd: root,
-            env: {
-              ...process.env,
-              ...infra.env,
-              AGENTPORT_BACKEND_TEST: '1',
-              AGENTPORT_ISOLATED_DB: isolatedDb,
-            },
-            stdin: 'inherit',
-            stdout: 'inherit',
-            stderr: 'inherit',
-          },
-        );
-        code = await child.exited;
+        code = await spawnTest({
+          ...process.env,
+          ...infra.env,
+          AGENTPORT_BACKEND_TEST: '1',
+          AGENTPORT_ISOLATED_DB: isolated,
+        });
       }
     } finally {
       await infra.close();
     }
   }
-} catch (error) {
-  console.error(error);
+} catch (err) {
+  console.error(err);
   code = 1;
 } finally {
-  process.off('SIGINT', interrupt);
-  process.off('SIGTERM', interrupt);
+  process.off('SIGINT', onSig);
+  process.off('SIGTERM', onSig);
 }
 process.exitCode = interrupted === 'SIGINT' ? 130 : interrupted === 'SIGTERM' ? 143 : code;

@@ -2,8 +2,8 @@
   "$schema": "https://unpkg.com/knip@6/schema.json",
   "workspaces": {
     ".": {
-      "entry": ["scripts/*.{ts,mjs}", "e2e*.config.ts", "tests/**/*.e2e.ts", "formal/**/*.mjs"],
-      "project": ["scripts/**/*.{ts,mjs}", "tests/**/*.ts", "formal/**/*.mjs"]
+      "entry": ["scripts/*.{ts,mjs}", "e2e*.config.ts", "tests/**/*.e2e.ts"],
+      "project": ["scripts/**/*.{ts,mjs}", "tests/**/*.ts"]
     },
     "packages/api": {
       "entry": ["src/index.ts", "test/**/*.test.ts"],

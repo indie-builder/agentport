@@ -1,93 +1,49 @@
-import { setTimeout as sleep } from 'node:timers/promises';
 import { type Browser, test } from '@e2e-dev/web';
-import { expect, type Screen } from 'e2e';
+import { type App, expect, type Screen } from 'e2e';
 import {
   api,
   apiAllPages,
   DATASET_ID,
   DatasetApiError,
+  enc,
   manifestExists,
+  poll,
   readManifest,
   writeManifest,
 } from '../support/business-dataset.js';
 
-const ENVIRONMENT_NAME = '【青禾演示】采购运行环境';
-const NORMAL_SCENARIO = 'normal-dockerfile';
-const FAILURE_SCENARIO = 'run-exit-1';
+const ENV_NAME = '【青禾演示】采购运行环境';
+const NORMAL_DF = `# syntax=docker/dockerfile:1\nARG RUNTIME_BASE_IMAGE=agentport/sandbox:dev\nFROM \${RUNTIME_BASE_IMAGE}\n\nUSER root\n# ${DATASET_ID}：正常运行版本，复用平台 SANDBOX_IMAGE 基座，不安装额外系统包。\n\nUSER node\nWORKDIR /app\n# ${DATASET_ID}：正常版本结束\n`;
+const FAIL_MARKER = 'qinghe-devdata-failure-marker';
+const FAIL_DF = `${NORMAL_DF}\nRUN echo "${FAIL_MARKER}" && exit 1\n`;
+const ACCEPTED_DFS = new Set([NORMAL_DF, FAIL_DF]);
 
-const NORMAL_DOCKERFILE = `# syntax=docker/dockerfile:1
-ARG RUNTIME_BASE_IMAGE=agentport/sandbox:dev
-FROM \${RUNTIME_BASE_IMAGE}
-
-USER root
-# ${DATASET_ID}：正常运行版本，复用平台 SANDBOX_IMAGE 基座，不安装额外系统包。
-
-USER node
-WORKDIR /app
-# ${DATASET_ID}：正常版本结束
-`;
-
-const FAILURE_DOCKERFILE = `${NORMAL_DOCKERFILE}
-RUN echo "qinghe-devdata-failure-marker" && exit 1
-`;
-
-const FAILURE_MARKER = 'qinghe-devdata-failure-marker';
-const ACCEPTED_DOCKERFILES = new Set([NORMAL_DOCKERFILE, FAILURE_DOCKERFILE]);
-
-const BUILD_POLL_TIMEOUT_MS = 31 * 60_000;
-const STATE_POLL_TIMEOUT_MS = 60_000;
-const POLL_INTERVAL_MS = 3_000;
-
-interface RuntimeEnvironment {
+type VersionStatus = 'queued' | 'building' | 'ready' | 'failed';
+type RuntimeEnv = {
   id: string;
   name: string;
   dockerfile: string;
   isDefault: boolean;
   onlineVersionId: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-type VersionStatus = 'queued' | 'building' | 'ready' | 'failed';
-
-interface RuntimeEnvironmentVersionSummary {
+};
+type RuntimeVer = {
   id: string;
-  environmentId: string;
   baseImageId: string;
   status: VersionStatus;
-  imageTag: string | null;
   imageId: string | null;
   error: string | null;
-  startedAt: string | null;
-  finishedAt: string | null;
-  createdAt: string;
-}
-
-interface RuntimeEnvironmentVersion extends RuntimeEnvironmentVersionSummary {
-  dockerfile: string;
   buildLog: string;
-  logTruncated: boolean;
-}
-
-interface VersionRecord {
-  id: string;
-  scenario: string;
-  status: VersionStatus;
-  recordedAt: string;
-}
-
-interface RuntimeManifest {
+};
+type VerRec = { id: string; scenario: string; status: VersionStatus; recordedAt: string };
+type RuntimeManifest = {
   dataset: string;
   section: 'runtime';
   source: { origin: string; via: 'e2e-ui'; updatedAt: string };
   environmentName: string;
   runtimeEnvironmentId: string;
   publishedVersionId: string | null;
-  failedAttempts?: (VersionRecord & { error: string | null; baseImageId: string })[];
-  versions: {
-    success: VersionRecord | null;
-    failure: VersionRecord | null;
-  };
+  failedAttempts?: (VerRec & { error: string | null; baseImageId: string })[];
+  versions: { success: VerRec | null; failure: VerRec | null };
   relations: {
     environmentId: string;
     successVersionId: string | null;
@@ -96,468 +52,272 @@ interface RuntimeManifest {
   };
   status: 'in_progress' | 'ready' | 'partial' | 'conflict';
   gaps: string[];
-}
+};
 
-function conflict(message: string): never {
-  throw new Error(
-    `[${DATASET_ID}] 运行环境冲突：${message}。数据构建不会覆盖或改随机名，请人工确认后再处理。`,
+function conflict(msg: string): never {
+  throw new Error(`[${DATASET_ID}] 运行环境冲突：${msg}。`);
+}
+function gap(msg: string): never {
+  throw new Error(`[${DATASET_ID}] 运行环境缺口：${msg}。`);
+}
+const shortId = (id: string) => {
+  const b = id.includes('_') ? id.slice(id.indexOf('_') + 1) : id;
+  return b.length > 8 ? b.slice(-8) : b;
+};
+const fetchEnv = (b: Browser, id: string) =>
+  api<RuntimeEnv>(b, `/api/runtime-environments/${enc(id)}`);
+const fetchVer = (b: Browser, envId: string, verId: string) =>
+  api<RuntimeVer>(b, `/api/runtime-environments/${enc(envId)}/versions/${enc(verId)}`);
+
+async function pollVer(b: Browser, envId: string, verId: string, label: string) {
+  return poll(
+    async () => {
+      try {
+        return await fetchVer(b, envId, verId);
+      } catch (e) {
+        if (e instanceof DatasetApiError && e.status === 404)
+          conflict(`manifest 记录的版本 ${verId} 已不存在`);
+        throw e;
+      }
+    },
+    (v) => v.status === 'ready' || v.status === 'failed',
+    `${label}版本 ${verId}`,
+    31 * 60_000,
+    3_000,
   );
 }
 
-function gap(message: string): never {
-  throw new Error(`[${DATASET_ID}] 运行环境缺口：${message}。未伪造构建结果。`);
+async function openEnv(app: App, screen: Screen, envId: string) {
+  await app.open(`/runtime-environments/${enc(envId)}`);
+  await expect(screen.getByRole('heading', { level: 1, name: ENV_NAME })).toBeVisible();
 }
 
-function shortId(id: string): string {
-  const underscore = id.indexOf('_');
-  const body = underscore > 0 ? id.slice(underscore + 1) : id;
-  return body.length > 8 ? body.slice(-8) : body;
-}
-
-async function loadManifest(): Promise<RuntimeManifest | null> {
-  return readManifest<RuntimeManifest | null>('runtime', null);
-}
-
-function rvPath(environmentId: string, versionId: string): string {
-  return `/api/runtime-environments/${encodeURIComponent(environmentId)}/versions/${encodeURIComponent(versionId)}`;
-}
-
-async function fetchEnvironment(browser: Browser, id: string): Promise<RuntimeEnvironment> {
-  return api<RuntimeEnvironment>(browser, `/api/runtime-environments/${encodeURIComponent(id)}`);
-}
-
-async function fetchVersion(
-  browser: Browser,
-  environmentId: string,
-  versionId: string,
-): Promise<RuntimeEnvironmentVersion> {
-  return api<RuntimeEnvironmentVersion>(browser, rvPath(environmentId, versionId));
-}
-
-async function fetchVersionOrConflict(
-  browser: Browser,
-  environmentId: string,
-  versionId: string,
-): Promise<RuntimeEnvironmentVersion> {
-  try {
-    return await fetchVersion(browser, environmentId, versionId);
-  } catch (error) {
-    if (error instanceof DatasetApiError && error.status === 404) {
-      conflict(`manifest 记录的版本 ${versionId} 已不存在`);
-    }
-    throw error;
-  }
-}
-
-async function pollVersion(
-  browser: Browser,
-  environmentId: string,
-  versionId: string,
-  label: string,
-): Promise<RuntimeEnvironmentVersion> {
-  const deadline = Date.now() + BUILD_POLL_TIMEOUT_MS;
-  for (;;) {
-    const version = await fetchVersionOrConflict(browser, environmentId, versionId);
-    if (version.status === 'ready' || version.status === 'failed') return version;
-    if (Date.now() > deadline) {
-      gap(
-        `${label}版本 ${versionId} 在 ${BUILD_POLL_TIMEOUT_MS / 60_000} 分钟内未到终态（仍为 ${version.status}）；不重新提交，检查 worker/构建队列`,
-      );
-    }
-    await sleep(POLL_INTERVAL_MS);
-  }
-}
-
-async function waitForEnvironment(
-  browser: Browser,
-  id: string,
-  matches: (environment: RuntimeEnvironment) => boolean,
-  description: string,
-): Promise<RuntimeEnvironment> {
-  const deadline = Date.now() + STATE_POLL_TIMEOUT_MS;
-  for (;;) {
-    const environment = await fetchEnvironment(browser, id);
-    if (matches(environment)) return environment;
-    if (Date.now() > deadline)
-      gap(`环境 ${id} 在 ${STATE_POLL_TIMEOUT_MS / 1000}s 内未满足：${description}`);
-    await sleep(1_000);
-  }
-}
-
-async function openEnvironment(
-  app: { open(path: string): Promise<void> },
-  screen: Screen,
-  environmentId: string,
-): Promise<void> {
-  await app.open(`/runtime-environments/${encodeURIComponent(environmentId)}`);
-  await expect(screen.getByRole('heading', { level: 1, name: ENVIRONMENT_NAME })).toBeVisible();
-}
-
-async function createEnvironment(browser: Browser, screen: Screen): Promise<string> {
-  await screen.getByRole('button', '新建环境').first().tap();
-  await browser.locator('#runtime-environment-name').fill(ENVIRONMENT_NAME);
-  await browser.locator('#runtime-environment-dockerfile').fill(NORMAL_DOCKERFILE);
-  await screen.getByRole('button', { name: '创建', exact: true }).tap();
-  await expect(browser).toHaveURL(/\/runtime-environments\/rte_[^/?#]+/);
-  const id = (await browser.url()).match(/\/runtime-environments\/([^/?#]+)/)?.[1];
-  if (id === undefined) gap('创建环境后 URL 中没有环境 ID');
-  return id;
-}
-
-async function saveDockerfile(
-  browser: Browser,
-  screen: Screen,
-  environmentId: string,
-  dockerfile: string,
-): Promise<void> {
-  await browser.locator('#runtime-environment-dockerfile').fill(dockerfile);
+async function ensureDockerfile(b: Browser, screen: Screen, app: App, envId: string, df: string) {
+  if ((await fetchEnv(b, envId)).dockerfile === df) return;
+  await openEnv(app, screen, envId);
+  await b.locator('#runtime-environment-dockerfile').fill(df);
   await screen.getByRole('button', { name: '保存更改' }).tap();
   await expect(screen.getByText('已保存', { exact: true })).toBeVisible();
-  await waitForEnvironment(
-    browser,
-    environmentId,
-    (environment) => environment.dockerfile === dockerfile,
+  await poll(
+    () => fetchEnv(b, envId),
+    (e) => e.dockerfile === df,
     'Dockerfile 保存未生效',
+    60_000,
+    1_000,
   );
 }
 
-async function ensureDockerfile(
-  browser: Browser,
-  screen: Screen,
-  app: { open(path: string): Promise<void> },
-  environmentId: string,
-  dockerfile: string,
-): Promise<void> {
-  const environment = await fetchEnvironment(browser, environmentId);
-  if (environment.dockerfile === dockerfile) return;
-  await openEnvironment(app, screen, environmentId);
-  await saveDockerfile(browser, screen, environmentId, dockerfile);
-}
-
-async function startBuild(
-  browser: Browser,
-  screen: Screen,
-  environmentId: string,
-): Promise<RuntimeEnvironmentVersion> {
-  const responsePromise = browser.waitForResponse(
-    new RegExp(`/api/runtime-environments/${environmentId}/versions$`),
-  );
+async function startBuild(b: Browser, screen: Screen, envId: string) {
+  const waitRes = b.waitForResponse(new RegExp(`/api/runtime-environments/${envId}/versions$`));
   await screen.getByRole('button', '构建新版本').first().tap();
-  const response = await responsePromise;
-  if (response.status !== 202) {
-    const body = await response.text();
-    gap(`提交构建失败（HTTP ${response.status}）：${body.slice(-500)}`);
-  }
-  return response.json<RuntimeEnvironmentVersion>();
+  const res = await waitRes;
+  if (res.status !== 202)
+    gap(`提交构建失败（HTTP ${res.status}）：${(await res.text()).slice(-500)}`);
+  return res.json<RuntimeVer>();
 }
 
-async function publishVersion(
-  browser: Browser,
-  screen: Screen,
-  app: { open(path: string): Promise<void> },
-  environmentId: string,
-  versionId: string,
-): Promise<void> {
-  await openEnvironment(app, screen, environmentId);
-  const row = browser
-    .locator('[data-slot="table-row"]')
-    .filter({ hasText: shortId(versionId) })
-    .first();
-  await expect(row.getByRole('button', { name: '设为线上' })).toBeVisible();
-  const responsePromise = browser.waitForResponse(
-    new RegExp(`/api/runtime-environments/${environmentId}/online-version$`),
-  );
-  await row.getByRole('button', { name: '设为线上' }).tap();
-  const response = await responsePromise;
-  if (response.status !== 200) {
-    gap(`发布版本 ${versionId} 失败（HTTP ${response.status}）`);
-  }
-  await waitForEnvironment(
-    browser,
-    environmentId,
-    (environment) => environment.onlineVersionId === versionId,
-    `线上指针未指向成功版本 ${versionId}`,
-  );
+function assertSuccess(v: RuntimeVer) {
+  if (v.status !== 'ready') gap(`正常版本 ${v.id} 未就绪（${v.status}）`);
+  if (!v.imageId) gap(`正常版本 ${v.id} 没有真实镜像 ID`);
+  if (!v.buildLog.includes('verify: ok')) gap(`正常版本 ${v.id} 构建日志缺少「verify: ok」`);
 }
 
-function assertSuccessEvidence(version: RuntimeEnvironmentVersion): void {
-  if (version.status !== 'ready') gap(`正常版本 ${version.id} 未就绪（${version.status}）`);
-  if (version.imageId === null) gap(`正常版本 ${version.id} 没有真实镜像 ID`);
-  if (!version.buildLog.includes('verify: ok')) {
-    gap(
-      `正常版本 ${version.id} 构建日志缺少「verify: ok」，无法证明原生 sandbox（含 bash）校验通过`,
-    );
+function assertFailure(v: RuntimeVer) {
+  if (v.status !== 'failed') conflict(`失败验收版本 ${v.id} 状态为 ${v.status}`);
+  if (!v.error?.trim()) gap(`失败版本 ${v.id} 没有失败原因`);
+  if (!v.buildLog.includes(FAIL_MARKER) || !/exit code:\s*1|exit 1/.test(v.buildLog)) {
+    gap(`失败版本 ${v.id} 缺少 RUN 非零退出证据`);
   }
 }
 
-function assertFailureEvidence(version: RuntimeEnvironmentVersion): void {
-  if (version.status !== 'failed')
-    conflict(`失败验收版本 ${version.id} 实际状态为 ${version.status}，不是 failed`);
-  if (version.error === null || version.error.trim() === '') {
-    gap(`失败版本 ${version.id} 没有失败原因`);
-  }
-  if (
-    !version.buildLog.includes(FAILURE_MARKER) ||
-    !/exit code:\s*1|exit 1/.test(version.buildLog)
-  ) {
-    gap(`失败版本 ${version.id} 的日志缺少 RUN 非零退出证据，不能证明是预期失败`);
-  }
-}
-
-function recordVersion(
-  manifest: RuntimeManifest,
+function recordVer(
+  m: RuntimeManifest,
   key: 'success' | 'failure',
-  version: RuntimeEnvironmentVersion,
+  v: RuntimeVer,
   scenario: string,
-): void {
-  manifest.versions[key] = {
-    id: version.id,
-    scenario,
-    status: version.status,
-    recordedAt: new Date().toISOString(),
-  };
-  manifest.relations = {
-    environmentId: manifest.runtimeEnvironmentId,
-    successVersionId: manifest.versions.success?.id ?? null,
-    failureVersionId: manifest.versions.failure?.id ?? null,
-    publishedVersionId: manifest.publishedVersionId,
+) {
+  m.versions[key] = { id: v.id, scenario, status: v.status, recordedAt: new Date().toISOString() };
+  m.relations = {
+    environmentId: m.runtimeEnvironmentId,
+    successVersionId: m.versions.success?.id ?? null,
+    failureVersionId: m.versions.failure?.id ?? null,
+    publishedVersionId: m.publishedVersionId,
   };
 }
 
-function newManifest(origin: string, environmentId: string): RuntimeManifest {
-  return {
-    dataset: DATASET_ID,
-    section: 'runtime',
-    source: { origin, via: 'e2e-ui', updatedAt: new Date().toISOString() },
-    environmentName: ENVIRONMENT_NAME,
-    runtimeEnvironmentId: environmentId,
-    publishedVersionId: null,
-    versions: { success: null, failure: null },
-    relations: {
-      environmentId,
-      successVersionId: null,
-      failureVersionId: null,
-      publishedVersionId: null,
-    },
-    status: 'in_progress',
-    gaps: [],
-  };
-}
-
-async function readReadyManifest(): Promise<RuntimeManifest> {
-  if (!(await manifestExists('runtime'))) {
-    gap('缺少 runtime manifest，请先执行 bun run dev:data');
-  }
-  const manifest = await loadManifest();
-  if (manifest === null) gap('缺少 runtime manifest，请先执行 bun run dev:data');
-  if (manifest.dataset !== DATASET_ID)
-    conflict(`manifest dataset 为 ${manifest.dataset}，期望 ${DATASET_ID}`);
-  if (typeof manifest.runtimeEnvironmentId !== 'string' || manifest.runtimeEnvironmentId === '')
-    conflict('manifest 缺少 runtimeEnvironmentId');
-  if (manifest.status !== 'ready') gap(`manifest 状态为 ${manifest.status}，不是 ready`);
-  return manifest;
-}
-
-async function verifyDataset(browser: Browser): Promise<void> {
-  const manifest = await readReadyManifest();
-  const environment = await fetchEnvironment(browser, manifest.runtimeEnvironmentId);
-  if (environment.name !== ENVIRONMENT_NAME) {
-    conflict(`环境 ${environment.id} 名称为「${environment.name}」，期望「${ENVIRONMENT_NAME}」`);
-  }
-  if (environment.isDefault) conflict('数据集环境被设成了平台默认环境');
-  if (environment.dockerfile !== NORMAL_DOCKERFILE) {
-    conflict('数据集环境当前 Dockerfile 不是正常草稿');
-  }
-  if (manifest.publishedVersionId === null) gap('manifest 没有 publishedVersionId');
-  if (environment.onlineVersionId !== manifest.publishedVersionId) {
-    conflict(
-      `线上指针为 ${environment.onlineVersionId}，与 manifest ${manifest.publishedVersionId} 不一致`,
-    );
-  }
-  const successId = manifest.versions.success?.id;
-  const failureId = manifest.versions.failure?.id;
-  if (successId === undefined || failureId === undefined) gap('manifest 缺少成功或失败版本 ID');
-  const success = await fetchVersion(browser, environment.id, successId);
-  const failure = await fetchVersion(browser, environment.id, failureId);
-  assertSuccessEvidence(success);
-  assertFailureEvidence(failure);
+async function verifyDataset(b: Browser) {
+  if (!(await manifestExists('runtime'))) gap('缺少 runtime manifest，请先执行 bun run dev:data');
+  const m = await readManifest<RuntimeManifest | null>('runtime', null);
+  if (!m) gap('缺少 runtime manifest');
+  if (m.dataset !== DATASET_ID) conflict(`manifest dataset 为 ${m.dataset}`);
+  if (!m.runtimeEnvironmentId) conflict('manifest 缺少 runtimeEnvironmentId');
+  if (m.status !== 'ready') gap(`manifest 状态为 ${m.status}，不是 ready`);
+  const env = await fetchEnv(b, m.runtimeEnvironmentId);
+  if (env.name !== ENV_NAME) conflict(`环境名称为「${env.name}」`);
+  if (env.isDefault) conflict('数据集环境被设成了平台默认环境');
+  if (env.dockerfile !== NORMAL_DF) conflict('数据集环境当前 Dockerfile 不是正常草稿');
+  if (!m.publishedVersionId || env.onlineVersionId !== m.publishedVersionId)
+    conflict('线上指针与 manifest 不一致');
+  const sId = m.versions.success?.id;
+  const fId = m.versions.failure?.id;
+  if (!sId || !fId) gap('manifest 缺少成功或失败版本 ID');
+  assertSuccess(await fetchVer(b, env.id, sId));
+  assertFailure(await fetchVer(b, env.id, fId));
 }
 
 test('dev data: 青禾采购运行环境（正常版本发布 + RUN 非零失败版本）', {
   session: 'admin',
   timeout: 75 * 60_000,
 }, async ({ app, screen, browser }) => {
-  test.skip(
-    process.env.E2E_DEV_DATA !== '1',
-    '专用数据构建用例：仅 E2E_DEV_DATA=1 时运行，普通回归不执行',
-  );
+  test.skip(process.env.E2E_DEV_DATA !== '1', '专用数据构建用例：仅 E2E_DEV_DATA=1 时运行');
   await app.open('/runtime-environments');
   if (process.env.E2E_DEV_DATA_VERIFY === '1') {
     await verifyDataset(browser);
     return;
   }
   const origin = new URL(await browser.url()).origin;
+  const list = await apiAllPages<RuntimeEnv>(browser, '/api/runtime-environments');
+  let m = await readManifest<RuntimeManifest | null>('runtime', null);
+  const named = list.filter((e) => e.name === ENV_NAME);
+  let env: RuntimeEnv;
 
-  const list = await apiAllPages<RuntimeEnvironment>(browser, '/api/runtime-environments');
-  let manifest = await loadManifest();
-  if (manifest !== null) {
-    if (manifest.dataset !== DATASET_ID) {
-      conflict(`manifest dataset 为 ${manifest.dataset}，期望 ${DATASET_ID}`);
+  if (m) {
+    if (m.dataset !== DATASET_ID || m.environmentName !== ENV_NAME || !m.runtimeEnvironmentId) {
+      conflict('manifest 身份或名称不一致');
     }
-    if (manifest.environmentName !== ENVIRONMENT_NAME) {
-      conflict(`manifest 环境名称与固定名称不一致：${manifest.environmentName}`);
-    }
-    if (typeof manifest.runtimeEnvironmentId !== 'string' || manifest.runtimeEnvironmentId === '') {
-      conflict('manifest 缺少 runtimeEnvironmentId');
-    }
-  }
-
-  const named = list.filter((environment) => environment.name === ENVIRONMENT_NAME);
-  let environment: RuntimeEnvironment;
-  if (manifest !== null) {
-    const byId = list.find((candidate) => candidate.id === manifest?.runtimeEnvironmentId);
-    if (byId === undefined) {
-      if (named.length > 0) {
-        conflict(
-          `manifest 记录的 ${manifest.runtimeEnvironmentId} 不存在，但同名环境 ${named[0]?.id} 存在（ID 不一致）`,
-        );
-      }
-      conflict(`manifest 记录的环境 ${manifest.runtimeEnvironmentId} 已不存在`);
-    }
-    if (byId.name !== ENVIRONMENT_NAME) {
-      conflict(
-        `manifest 记录的环境 ${byId.id} 当前名称为「${byId.name}」，期望「${ENVIRONMENT_NAME}」`,
-      );
-    }
-    if (named.length > 0 && named[0]?.id !== byId.id) {
-      conflict(`固定名称被另一个环境 ${named[0]?.id} 占用`);
-    }
-    environment = byId;
-    if (environment.isDefault) conflict('数据集环境被设成了平台默认环境');
-    if (!ACCEPTED_DOCKERFILES.has(environment.dockerfile)) {
-      conflict('数据集环境 Dockerfile 已被开发者修改，不是本数据集写入的正常/失败版本');
-    }
-    if (
-      manifest.publishedVersionId !== null &&
-      environment.onlineVersionId !== manifest.publishedVersionId
-    ) {
-      conflict(
-        `线上指针已被改动（当前 ${environment.onlineVersionId}，manifest ${manifest.publishedVersionId}）`,
-      );
-    }
-  } else if (named.length > 0) {
-    conflict(
-      `已存在同名环境 ${named.map((candidate) => candidate.id).join('、')}，但 manifest 未记录其归属`,
-    );
+    const byId = list.find((e) => e.id === m?.runtimeEnvironmentId);
+    if (!byId) conflict(`manifest 记录的环境 ${m.runtimeEnvironmentId} 已不存在`);
+    if (byId.name !== ENV_NAME || (named.length && named[0]?.id !== byId.id))
+      conflict('环境名称冲突');
+    if (byId.isDefault || !ACCEPTED_DFS.has(byId.dockerfile)) conflict('数据集环境配置已被修改');
+    if (m.publishedVersionId && byId.onlineVersionId !== m.publishedVersionId)
+      conflict('线上指针已被改动');
+    env = byId;
+  } else if (named.length) {
+    conflict(`已存在未归属的同名环境 ${named.map((e) => e.id).join('、')}`);
   } else {
-    environment = await fetchEnvironment(browser, await createEnvironment(browser, screen));
+    await screen.getByRole('button', '新建环境').first().tap();
+    await browser.locator('#runtime-environment-name').fill(ENV_NAME);
+    await browser.locator('#runtime-environment-dockerfile').fill(NORMAL_DF);
+    await screen.getByRole('button', { name: '创建', exact: true }).tap();
+    await expect(browser).toHaveURL(/\/runtime-environments\/rte_[^/?#]+/);
+    const id = (await browser.url()).match(/\/runtime-environments\/([^/?#]+)/)?.[1];
+    if (!id) gap('创建环境后 URL 中没有环境 ID');
+    env = await fetchEnv(browser, id);
+    m = {
+      dataset: DATASET_ID,
+      section: 'runtime',
+      source: { origin, via: 'e2e-ui', updatedAt: new Date().toISOString() },
+      environmentName: ENV_NAME,
+      runtimeEnvironmentId: env.id,
+      publishedVersionId: null,
+      versions: { success: null, failure: null },
+      relations: {
+        environmentId: env.id,
+        successVersionId: null,
+        failureVersionId: null,
+        publishedVersionId: null,
+      },
+      status: 'in_progress',
+      gaps: [],
+    };
   }
+  m.source = { origin, via: 'e2e-ui', updatedAt: new Date().toISOString() };
+  writeManifest('runtime', m);
 
-  if (manifest === null) {
-    manifest = newManifest(origin, environment.id);
-  }
-  manifest.source = { origin, via: 'e2e-ui', updatedAt: new Date().toISOString() };
-  manifest.runtimeEnvironmentId = environment.id;
-  await writeManifest('runtime', manifest);
-
-  const success = manifest.versions.success;
-  let successVersion =
-    success === null ? null : await pollVersion(browser, environment.id, success.id, '成功');
-  if (
-    successVersion?.status === 'failed' &&
-    process.env.E2E_DEV_DATA_RETRY_RUNTIME_VERSION === successVersion.id
-  ) {
-    manifest.failedAttempts ??= [];
-    if (!manifest.failedAttempts.some((attempt) => attempt.id === successVersion?.id)) {
-      manifest.failedAttempts.push({
-        id: successVersion.id,
-        scenario: NORMAL_SCENARIO,
+  let okVer = m.versions.success
+    ? await pollVer(browser, env.id, m.versions.success.id, '成功')
+    : null;
+  if (okVer?.status === 'failed' && process.env.E2E_DEV_DATA_RETRY_RUNTIME_VERSION === okVer.id) {
+    m.failedAttempts ??= [];
+    if (!m.failedAttempts.some((a) => a.id === okVer?.id)) {
+      m.failedAttempts.push({
+        id: okVer.id,
+        scenario: 'normal-dockerfile',
         status: 'failed',
-        error: successVersion.error,
-        baseImageId: successVersion.baseImageId,
+        error: okVer.error,
+        baseImageId: okVer.baseImageId,
         recordedAt: new Date().toISOString(),
       });
     }
-    await writeManifest('runtime', manifest);
-    successVersion = null;
+    writeManifest('runtime', m);
+    okVer = null;
   }
-  if (successVersion === null) {
-    await openEnvironment(app, screen, environment.id);
-    await ensureDockerfile(browser, screen, app, environment.id, NORMAL_DOCKERFILE);
-    const queued = await startBuild(browser, screen, environment.id);
-    recordVersion(manifest, 'success', queued, NORMAL_SCENARIO);
-    await writeManifest('runtime', manifest);
-    successVersion = await pollVersion(browser, environment.id, queued.id, '成功');
+  if (!okVer) {
+    await openEnv(app, screen, env.id);
+    await ensureDockerfile(browser, screen, app, env.id, NORMAL_DF);
+    const q = await startBuild(browser, screen, env.id);
+    recordVer(m, 'success', q, 'normal-dockerfile');
+    writeManifest('runtime', m);
+    okVer = await pollVer(browser, env.id, q.id, '成功');
   }
-  assertSuccessEvidence(successVersion);
-  const beforePublish = await fetchEnvironment(browser, environment.id);
-  if (beforePublish.onlineVersionId !== successVersion.id) {
-    if (beforePublish.onlineVersionId !== null) {
-      conflict(
-        `线上指针已被外部改为 ${beforePublish.onlineVersionId}，不会覆盖为 ${successVersion.id}`,
-      );
-    }
-    await publishVersion(browser, screen, app, environment.id, successVersion.id);
-  }
-  manifest.publishedVersionId = successVersion.id;
-  recordVersion(manifest, 'success', successVersion, NORMAL_SCENARIO);
-  await writeManifest('runtime', manifest);
+  assertSuccess(okVer);
 
-  const originalDockerfile = (await fetchEnvironment(browser, environment.id)).dockerfile;
-  const errors: unknown[] = [];
+  const curEnv = await fetchEnv(browser, env.id);
+  if (curEnv.onlineVersionId !== okVer.id) {
+    if (curEnv.onlineVersionId !== null) conflict(`线上指针已被改为 ${curEnv.onlineVersionId}`);
+    await openEnv(app, screen, env.id);
+    const row = browser
+      .locator('[data-slot="table-row"]')
+      .filter({ hasText: shortId(okVer.id) })
+      .first();
+    const waitPub = browser.waitForResponse(
+      new RegExp(`/api/runtime-environments/${env.id}/online-version$`),
+    );
+    await row.getByRole('button', { name: '设为线上' }).tap();
+    if ((await waitPub).status !== 200) gap(`发布版本 ${okVer.id} 失败`);
+    await poll(
+      () => fetchEnv(browser, env.id),
+      (e) => e.onlineVersionId === okVer.id,
+      '线上指针更新',
+      60_000,
+      1_000,
+    );
+  }
+  m.publishedVersionId = okVer.id;
+  recordVer(m, 'success', okVer, 'normal-dockerfile');
+  writeManifest('runtime', m);
+
+  const origDf = (await fetchEnv(browser, env.id)).dockerfile;
+  const errs: unknown[] = [];
   try {
-    let failureVersion: RuntimeEnvironmentVersion;
-    if (manifest.versions.failure !== null) {
-      failureVersion = await pollVersion(
-        browser,
-        environment.id,
-        manifest.versions.failure.id,
-        '失败验收',
-      );
+    let failVer: RuntimeVer;
+    if (m.versions.failure) {
+      failVer = await pollVer(browser, env.id, m.versions.failure.id, '失败验收');
     } else {
-      await ensureDockerfile(browser, screen, app, environment.id, FAILURE_DOCKERFILE);
-      const queued = await startBuild(browser, screen, environment.id);
-      recordVersion(manifest, 'failure', queued, FAILURE_SCENARIO);
-      await writeManifest('runtime', manifest);
-      failureVersion = await pollVersion(browser, environment.id, queued.id, '失败验收');
+      await ensureDockerfile(browser, screen, app, env.id, FAIL_DF);
+      const q = await startBuild(browser, screen, env.id);
+      recordVer(m, 'failure', q, 'run-exit-1');
+      writeManifest('runtime', m);
+      failVer = await pollVer(browser, env.id, q.id, '失败验收');
     }
-    assertFailureEvidence(failureVersion);
-    recordVersion(manifest, 'failure', failureVersion, FAILURE_SCENARIO);
-    await writeManifest('runtime', manifest);
-  } catch (error) {
-    errors.push(error);
+    assertFailure(failVer);
+    recordVer(m, 'failure', failVer, 'run-exit-1');
+    writeManifest('runtime', m);
+  } catch (e) {
+    errs.push(e);
   } finally {
     try {
-      await ensureDockerfile(browser, screen, app, environment.id, originalDockerfile);
-    } catch (error) {
-      errors.push(error);
+      await ensureDockerfile(browser, screen, app, env.id, origDf);
+    } catch (e) {
+      errs.push(e);
     }
   }
-  if (errors.length === 1) throw errors[0];
-  if (errors.length > 1) {
-    throw new AggregateError(errors, '运行环境失败验收与 Dockerfile 恢复均失败');
-  }
-  const finalEnvironment = await waitForEnvironment(
-    browser,
-    environment.id,
-    (candidate) =>
-      candidate.onlineVersionId === successVersion.id &&
-      candidate.dockerfile === originalDockerfile,
-    `线上指针 ${successVersion.id} 或原草稿未恢复`,
+  if (errs.length === 1) throw errs[0];
+  if (errs.length > 1) throw new AggregateError(errs, '运行环境失败验收与 Dockerfile 恢复均失败');
+
+  const finalEnv = await poll(
+    () => fetchEnv(browser, env.id),
+    (e) => e.onlineVersionId === okVer.id && e.dockerfile === origDf,
+    '线上指针或草稿恢复',
+    60_000,
+    1_000,
   );
-  if (finalEnvironment.isDefault) conflict('数据集环境不能是平台默认环境');
-  if (finalEnvironment.onlineVersionId !== manifest.publishedVersionId) {
-    conflict('最终线上指针与 manifest 不一致');
-  }
-  manifest.relations = {
-    environmentId: environment.id,
-    successVersionId: successVersion.id,
-    failureVersionId: manifest.versions.failure?.id ?? null,
-    publishedVersionId: manifest.publishedVersionId,
-  };
-  manifest.status = manifest.gaps.length === 0 ? 'ready' : 'partial';
-  manifest.source = { origin, via: 'e2e-ui', updatedAt: new Date().toISOString() };
-  await writeManifest('runtime', manifest);
+  if (finalEnv.isDefault || finalEnv.onlineVersionId !== m.publishedVersionId)
+    conflict('最终环境状态异常');
+  m.status = m.gaps.length === 0 ? 'ready' : 'partial';
+  m.source = { origin, via: 'e2e-ui', updatedAt: new Date().toISOString() };
+  writeManifest('runtime', m);
 });
 
 test('dev data verify: 青禾运行环境只读验收', { session: 'admin', tags: ['verify'] }, async ({

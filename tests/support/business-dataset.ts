@@ -8,8 +8,39 @@ import { encodePackage } from '../../packages/api/src/lib/package-zip.js';
 import { browserFetch } from './browser-api.js';
 
 export const DATASET_ID = 'devdata-qinghe-v1';
-
 const projectRoot = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
+
+export const enc = encodeURIComponent;
+export const sameIds = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((id) => b.includes(id));
+
+export function must<T>(v: T | null | undefined, msg: string): T {
+  if (v === null || v === undefined) throw new Error(msg);
+  return v;
+}
+
+export function exactlyOne<T>(items: readonly T[], label: string): T {
+  if (items.length !== 1 || items[0] === undefined) {
+    throw new Error(`[${DATASET_ID}] 期望恰好 1 个${label}，实际 ${items.length} 个`);
+  }
+  return items[0];
+}
+
+export async function poll<T>(
+  read: () => Promise<T>,
+  done: (v: T) => boolean,
+  label: string,
+  timeoutMs = 20_000,
+  intervalMs = 250,
+): Promise<T> {
+  const end = Date.now() + timeoutMs;
+  for (;;) {
+    const v = await read();
+    if (done(v)) return v;
+    if (Date.now() > end) throw new Error(`等待超时：${label}`);
+    await Bun.sleep(intervalMs);
+  }
+}
 
 export function datasetPath(section: string): string {
   if (!/^[a-z]+$/.test(section)) throw new Error(`非法 manifest 分区：${section}`);
@@ -20,47 +51,52 @@ export function datasetPath(section: string): string {
 }
 
 export class DatasetApiError extends Error {
-  readonly status: number;
-
-  constructor(status: number, message: string) {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
     super(message);
-    this.status = status;
   }
 }
 
 export async function api<T>(
   browser: Browser,
-  requestPath: string,
+  reqPath: string,
   init: { method?: string; body?: unknown } = {},
 ): Promise<T> {
-  if (!requestPath.startsWith('/api/'))
-    throw new Error(`api() 只接受同源 /api 路径：${requestPath}`);
+  if (!reqPath.startsWith('/api/')) throw new Error(`api() 只接受同源 /api 路径：${reqPath}`);
   const method = init.method ?? 'GET';
-  const response = await browserFetch(browser, method, requestPath, init.body);
-  if (response.status < 200 || response.status >= 300) {
+  const res = await browserFetch(browser, method, reqPath, init.body);
+  if (res.status < 200 || res.status >= 300) {
     throw new DatasetApiError(
-      response.status,
-      `API ${method} ${requestPath} 返回 ${response.status}：${response.text}`,
+      res.status,
+      `API ${method} ${reqPath} 返回 ${res.status}：${res.text}`,
     );
   }
-  return (response.text === '' ? undefined : JSON.parse(response.text)) as T;
+  return (res.text === '' ? undefined : JSON.parse(res.text)) as T;
 }
 
-export async function apiAllPages<T>(browser: Browser, requestPath: string): Promise<T[]> {
+export async function apiAllPages<T>(browser: Browser, reqPath: string): Promise<T[]> {
   const items: T[] = [];
   let cursor: string | undefined;
   do {
-    const separator = requestPath.includes('?') ? '&' : '?';
-    const page = await api<{ items: T[]; nextCursor: string | null }>(
-      browser,
-      cursor === undefined
-        ? requestPath
-        : `${requestPath}${separator}cursor=${encodeURIComponent(cursor)}`,
-    );
+    const sep = reqPath.includes('?') ? '&' : '?';
+    const url = cursor === undefined ? reqPath : `${reqPath}${sep}cursor=${enc(cursor)}`;
+    const page = await api<{ items: T[]; nextCursor: string | null }>(browser, url);
     items.push(...page.items);
     cursor = page.nextCursor ?? undefined;
   } while (cursor !== undefined);
   return items;
+}
+
+export function apiClient(b: Browser) {
+  return {
+    get: <T>(p: string) => api<T>(b, p),
+    post: <T>(p: string, body?: unknown) => api<T>(b, p, { method: 'POST', body }),
+    put: <T>(p: string, body?: unknown) => api<T>(b, p, { method: 'PUT', body }),
+    patch: <T>(p: string, body?: unknown) => api<T>(b, p, { method: 'PATCH', body }),
+    all: <T>(p: string) => apiAllPages<T>(b, p),
+  };
 }
 
 export async function manifestExists(section: string): Promise<boolean> {
@@ -75,28 +111,25 @@ export async function manifestExists(section: string): Promise<boolean> {
 export async function readManifest<T>(section: string, fallback: T): Promise<T> {
   try {
     return JSON.parse(await readFile(datasetPath(section), 'utf8')) as T;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return fallback;
-    throw error;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return fallback;
+    throw err;
   }
 }
 
 export function writeManifest(section: string, value: unknown): void {
   const file = datasetPath(section);
-  const temp = `${file}.tmp-${crypto.randomUUID()}`;
+  const tmp = `${file}.tmp-${crypto.randomUUID()}`;
   mkdirSync(path.dirname(file), { recursive: true });
   try {
-    writeFileSync(temp, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
-    renameSync(temp, file);
+    writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, 'utf8');
+    renameSync(tmp, file);
   } finally {
-    rmSync(temp, { force: true });
+    rmSync(tmp, { force: true });
   }
 }
 
-export async function writePluginZip(entries: Record<string, string>): Promise<{
-  dir: string;
-  file: string;
-}> {
+export async function writePluginZip(entries: Record<string, string>) {
   const dir = await mkdtemp(path.join(tmpdir(), `${DATASET_ID}-plugin-`));
   const file = path.join(dir, `${DATASET_ID}-plugin.zip`);
   await writeFile(file, encodePackage(entries));

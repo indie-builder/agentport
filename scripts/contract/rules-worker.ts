@@ -8,243 +8,205 @@ const WORKER_RULES = [
   'worker-handrolled-single-flight',
 ] as const;
 
-const workerCompositionRoots = new Set([
+const compositionRoots = new Set([
   'packages/worker/src/index.ts',
   'packages/worker/src/maintenance.ts',
 ]);
-
-function isPromiseShaped(ctx: ContractContext, node: AstNode | null | undefined): boolean {
-  const type = ctx.unwrapExpression(node)?.type;
-  return type === 'CallExpression' || type === 'OptionalCallExpression' || type === 'NewExpression';
-}
+const schedulerExact = new Set([
+  'packages/worker/src/data-domains/build.ts',
+  'packages/worker/src/data-domains/enrich.ts',
+  'packages/worker/src/integrations/deliver.ts',
+]);
+const isSchedulerFile = (dp: string) =>
+  dp.startsWith('packages/worker/src/') &&
+  (dp.endsWith('scheduler.ts') || dp.endsWith('reconcile.ts') || schedulerExact.has(dp));
 
 function receiverIdentity(
   ctx: ContractContext,
   path: NodePath<AstNode | null>,
 ): { root: Binding | string; pathKey: string } {
-  const segments: string[] = [];
-  let node: AstNode | null | undefined = ctx.unwrapExpression(path.node);
+  const segs: string[] = [];
+  let node = ctx.unwrapExpression(path.node);
   while (node?.type === 'MemberExpression' || node?.type === 'OptionalMemberExpression') {
     const name = staticMemberName(node);
     if (name === undefined) return { root: `expr:${path.toString()}`, pathKey: '' };
-    segments.unshift(name);
+    segs.unshift(name);
     node = ctx.unwrapExpression(node.object);
   }
   if (node?.type !== 'Identifier') return { root: `expr:${path.toString()}`, pathKey: '' };
   return {
     root: path.scope.getBinding(node.name) ?? `id:${node.name}`,
-    pathKey: JSON.stringify(segments),
+    pathKey: JSON.stringify(segs),
   };
 }
 
-function isModuleNamespaceExpr(
+function isModuleNs(
   ctx: ContractContext,
   path: NodePath<AstNode | null>,
-  seen: Set<Binding> = new Set(),
+  seen = new Set<Binding>(),
 ): boolean {
-  const unwrapped = ctx.unwrapNodePath(path);
-  if (unwrapped.node === null) return false;
-  if (unwrapped.isImportExpression()) return true;
-  if (unwrapped.isAwaitExpression()) {
-    return isModuleNamespaceExpr(ctx, unwrapped.get('argument'), seen);
-  }
+  const u = ctx.unwrapNodePath(path);
+  if (!u.node) return false;
+  if (u.isImportExpression()) return true;
+  if (u.isAwaitExpression()) return isModuleNs(ctx, u.get('argument'), seen);
   if (
-    (unwrapped.isCallExpression() || unwrapped.isOptionalCallExpression()) &&
-    ctx.isUnboundGlobalOrMember(unwrapped.get('callee'), 'require')
-  ) {
+    (u.isCallExpression() || u.isOptionalCallExpression()) &&
+    ctx.isUnboundGlobalOrMember(u.get('callee'), 'require')
+  )
     return true;
-  }
-  if (!unwrapped.isIdentifier()) return false;
-  const binding = unwrapped.scope.getBinding(unwrapped.node.name);
-  if (!binding) return false;
+  if (!u.isIdentifier()) return false;
+  const b = u.scope.getBinding(u.node.name);
+  if (!b) return false;
   if (
-    binding.path.isImportNamespaceSpecifier() &&
-    binding.path.parent.type === 'ImportDeclaration' &&
-    binding.path.parent.importKind !== 'type'
-  ) {
+    b.path.isImportNamespaceSpecifier() &&
+    b.path.parent.type === 'ImportDeclaration' &&
+    b.path.parent.importKind !== 'type'
+  )
     return true;
-  }
   if (
-    binding.constant &&
-    binding.path.isVariableDeclarator() &&
-    binding.path.get('id').isIdentifier() &&
-    binding.path.node.init &&
-    !seen.has(binding)
+    b.constant &&
+    b.path.isVariableDeclarator() &&
+    b.path.get('id').isIdentifier() &&
+    b.path.node.init &&
+    !seen.has(b)
   ) {
-    seen.add(binding);
-    return isModuleNamespaceExpr(ctx, binding.path.get('init'), seen);
+    seen.add(b);
+    return isModuleNs(ctx, b.path.get('init'), seen);
   }
   return false;
 }
 
-function matchesCompositionTarget(
+function matchesTarget(
   ctx: ContractContext,
   path: NodePath<AstNode | null>,
-  targetName: string,
-  seen: Set<Binding> = new Set(),
+  target: string,
+  seen = new Set<Binding>(),
 ): boolean {
-  const unwrapped = ctx.unwrapNodePath(path);
-  if (unwrapped.node === null) return false;
-  if (ctx.isMember(unwrapped.node, targetName)) return true;
-  if (!unwrapped.isIdentifier()) return false;
-  const name = unwrapped.node.name;
-  const binding = unwrapped.scope.getBinding(name);
-  if (!binding) return name === targetName;
-  if (ctx.importedBinding(binding)?.name === targetName) return true;
-  if (binding.path.isImportDefaultSpecifier() && name === targetName) return true;
-  if (binding.constant && binding.path.isVariableDeclarator() && binding.path.node.init) {
-    const initPath = binding.path.get('init');
-    if (binding.path.get('id').isIdentifier() && !seen.has(binding)) {
-      seen.add(binding);
-      return matchesCompositionTarget(ctx, initPath, targetName, seen);
+  const u = ctx.unwrapNodePath(path);
+  if (!u.node) return false;
+  if (ctx.isMember(u.node, target)) return true;
+  if (!u.isIdentifier()) return false;
+  const b = u.scope.getBinding(u.node.name);
+  if (!b) return u.node.name === target;
+  if (
+    ctx.importedBinding(b)?.name === target ||
+    (b.path.isImportDefaultSpecifier() && u.node.name === target)
+  )
+    return true;
+  if (b.constant && b.path.isVariableDeclarator() && b.path.node.init) {
+    const init = b.path.get('init');
+    if (b.path.get('id').isIdentifier() && !seen.has(b)) {
+      seen.add(b);
+      return matchesTarget(ctx, init, target, seen);
     }
-    if (binding.path.get('id').isObjectPattern()) {
-      const prop = destructuredPropertyPath(binding.path.node.id, binding.identifier);
-      return prop?.length === 1 && prop[0] === targetName && isModuleNamespaceExpr(ctx, initPath);
+    if (b.path.get('id').isObjectPattern()) {
+      const prop = destructuredPropertyPath(b.path.node.id, b.identifier);
+      return prop?.length === 1 && prop[0] === target && isModuleNs(ctx, init);
     }
   }
   return false;
-}
-
-function isSchedulerFile(displayPath: string): boolean {
-  return (
-    displayPath.startsWith('packages/worker/src/') &&
-    (displayPath.endsWith('scheduler.ts') ||
-      displayPath.endsWith('reconcile.ts') ||
-      displayPath === 'packages/worker/src/data-domains/build.ts' ||
-      displayPath === 'packages/worker/src/data-domains/enrich.ts' ||
-      displayPath === 'packages/worker/src/integrations/deliver.ts')
-  );
 }
 
 export const workerRulesModule: RuleModule = {
   rules: WORKER_RULES,
   run(ctx) {
-    const checkComposition = ctx.hasRule('worker-single-composition-root');
-    const checkSetInterval = ctx.hasRule('worker-scheduler-setinterval');
-    const checkSingleFlight = ctx.hasRule('worker-handrolled-single-flight');
-
+    const [chkComp, chkInt, chkSf] = WORKER_RULES.map((r) => ctx.hasRule(r));
     for (const file of ctx.workerFiles) {
-      const displayPath = ctx.rel(file);
-      const isRoot = workerCompositionRoots.has(displayPath);
-      const scheduler = isSchedulerFile(displayPath);
-      const needComposition = checkComposition && !isRoot;
-      const needScheduler = scheduler && (checkSetInterval || checkSingleFlight);
-      if (!needComposition && !needScheduler) continue;
+      const dp = ctx.rel(file);
+      const needComp = chkComp && !compositionRoots.has(dp);
+      const needSched = isSchedulerFile(dp) && (chkInt || chkSf);
+      if (!needComp && !needSched) continue;
 
       const stripped = ctx.readStripped(file);
-      const runComposition =
-        needComposition &&
-        ((/\bcreateDb\b/.test(stripped) &&
-          /\bcreateDb\b/.test(stripped.replace(/\btype(?:of)?\s+createDb\b/g, ''))) ||
+      const runComp =
+        needComp &&
+        (/\bcreateDb\b/.test(stripped.replace(/\btype(?:of)?\s+createDb\b/g, '')) ||
           (/\bnew\b/.test(stripped) && /\bDockerSandboxProvider\b/.test(stripped)));
-      const runSetInterval = needScheduler && checkSetInterval && /\bsetInterval\b/.test(stripped);
-      const runSingleFlight = needScheduler && checkSingleFlight && /\binFlight\b/.test(stripped);
-      if (!runComposition && !runSetInterval && !runSingleFlight) continue;
+      const runInt = needSched && chkInt && /\bsetInterval\b/.test(stripped);
+      const runSf = needSched && chkSf && /\binFlight\b/.test(stripped);
+      if (!runComp && !runInt && !runSf) continue;
 
-      const inFlightAssignments = new Map<
+      const inFlight = new Map<
         Binding | string,
-        Map<string, { hasNull: boolean; nonNullLine: number | undefined }>
+        Map<string, { hasNull: boolean; nonNullLine?: number }>
       >();
-      const noteInFlight = (
-        root: Binding | string,
-        pathKey: string,
-        rhs: AstNode,
-        line: number,
-      ): void => {
-        const byPath = inFlightAssignments.get(root) ?? new Map();
-        const entry = byPath.get(pathKey) ?? { hasNull: false, nonNullLine: undefined };
-        if (ctx.unwrapExpression(rhs)?.type === 'NullLiteral') entry.hasNull = true;
-        else if (isPromiseShaped(ctx, rhs)) {
+      const note = (root: Binding | string, pathKey: string, rhs: AstNode, line: number) => {
+        const byPath = inFlight.get(root) ?? new Map();
+        const entry = byPath.get(pathKey) ?? { hasNull: false };
+        const t = ctx.unwrapExpression(rhs)?.type;
+        if (t === 'NullLiteral') entry.hasNull = true;
+        else if (
+          t === 'CallExpression' ||
+          t === 'OptionalCallExpression' ||
+          t === 'NewExpression'
+        ) {
           entry.nonNullLine =
             entry.nonNullLine === undefined ? line : Math.min(entry.nonNullLine, line);
         }
         byPath.set(pathKey, entry);
-        inFlightAssignments.set(root, byPath);
+        inFlight.set(root, byPath);
       };
 
       ctx.readModule(file).program.traverse({
         'VariableDeclarator|AssignmentExpression'(path) {
-          if (!runSingleFlight) return;
+          if (!runSf) return;
           if (path.isVariableDeclarator()) {
             const id = path.node.id;
             if (id.type !== 'Identifier' || id.name !== 'inFlight') return;
-            const binding = path.scope.getBinding('inFlight');
-            if (!binding) return;
-            if (path.node.init) {
-              noteInFlight(binding, '', path.node.init, id.loc?.start.line ?? 0);
-            }
-            for (const violation of binding.constantViolations) {
+            const b = path.scope.getBinding('inFlight');
+            if (!b) return;
+            if (path.node.init) note(b, '', path.node.init, id.loc?.start.line ?? 0);
+            for (const v of b.constantViolations) {
               if (
-                violation.isAssignmentExpression() &&
-                violation.node.left.type === 'Identifier' &&
-                violation.node.left.name === 'inFlight'
+                v.isAssignmentExpression() &&
+                v.node.left.type === 'Identifier' &&
+                v.node.left.name === 'inFlight'
               ) {
-                noteInFlight(
-                  binding,
-                  '',
-                  violation.node.right,
-                  violation.node.left.loc?.start.line ?? 0,
-                );
+                note(b, '', v.node.right, v.node.left.loc?.start.line ?? 0);
               }
             }
             return;
           }
-          const target = path.node.left;
-          if (!ctx.isMember(target, 'inFlight')) return;
+          if (!ctx.isMember(path.node.left, 'inFlight')) return;
           const leftObj = path.get('left.object');
           if (!leftObj || Array.isArray(leftObj)) return;
           const { root, pathKey } = receiverIdentity(ctx, leftObj);
-          noteInFlight(root, pathKey, path.node.right, target.loc?.start.line ?? 0);
+          note(root, pathKey, path.node.right, path.node.left.loc?.start.line ?? 0);
         },
         'CallExpression|OptionalCallExpression'(path) {
-          const { callee, loc } = path.node;
-          const line = loc?.start.line ?? 0;
-          if (runComposition && matchesCompositionTarget(ctx, path.get('callee'), 'createDb')) {
+          const line = path.node.loc?.start.line ?? 0;
+          if (runComp && matchesTarget(ctx, path.get('callee'), 'createDb')) {
             ctx.report(
               'worker-single-composition-root',
-              `${displayPath}:${line}: 禁止在组合根（index.ts / maintenance.ts）之外调用 createDb()（通过依赖注入传入 db）`,
+              `${dp}:${line}: 禁止在组合根（index.ts / maintenance.ts）之外调用 createDb()（通过依赖注入传入 db）`,
             );
           }
-          if (runSetInterval) {
-            const identifier = callee.type === 'Identifier' ? callee.name : undefined;
-            if (
-              (identifier === 'setInterval' && !path.scope.getBinding(identifier)) ||
-              (ctx.isMember(callee, 'setInterval') &&
-                (callee.type === 'MemberExpression' ||
-                  callee.type === 'OptionalMemberExpression') &&
-                callee.object.type === 'Identifier' &&
-                callee.object.name === 'globalThis' &&
-                !path.scope.getBinding('globalThis'))
-            ) {
-              ctx.report(
-                'worker-scheduler-setinterval',
-                `${displayPath}:${line}: 调度器直接调用 setInterval（改用 packages/worker/src/interval-ticker.ts 的 startIntervalTicker 管理定时与关停，双入口 sync 通过 packages/worker/src/scheduling/single-flight.ts 的 startSingleFlight 共用单飞守卫）`,
-              );
-            }
+          if (runInt && ctx.isUnboundGlobalOrMember(path.get('callee'), 'setInterval')) {
+            ctx.report(
+              'worker-scheduler-setinterval',
+              `${dp}:${line}: 调度器直接调用 setInterval（改用 packages/worker/src/interval-ticker.ts 的 startIntervalTicker 管理定时与关停，双入口 sync 通过 packages/worker/src/scheduling/single-flight.ts 的 startSingleFlight 共用单飞守卫）`,
+            );
           }
         },
         NewExpression(path) {
-          if (
-            runComposition &&
-            matchesCompositionTarget(ctx, path.get('callee'), 'DockerSandboxProvider')
-          ) {
+          if (runComp && matchesTarget(ctx, path.get('callee'), 'DockerSandboxProvider')) {
             ctx.report(
               'worker-single-composition-root',
-              `${displayPath}:${path.node.loc?.start.line ?? 0}: 禁止在组合根（index.ts / maintenance.ts）之外实例化 new DockerSandboxProvider()（通过依赖注入传入 sandbox provider）`,
+              `${dp}:${path.node.loc?.start.line ?? 0}: 禁止在组合根（index.ts / maintenance.ts）之外实例化 new DockerSandboxProvider()（通过依赖注入传入 sandbox provider）`,
             );
           }
         },
       });
 
-      if (runSingleFlight) {
-        for (const byPath of inFlightAssignments.values()) {
+      if (runSf) {
+        for (const byPath of inFlight.values()) {
           for (const { hasNull, nonNullLine } of byPath.values()) {
-            if (!hasNull || nonNullLine === undefined) continue;
-            ctx.report(
-              'worker-handrolled-single-flight',
-              `${displayPath}:${nonNullLine}: 调度器手写 inFlight（改用 packages/worker/src/scheduling/single-flight.ts 的 startSingleFlight，对应 formal/scheduler-sync/SchedulerSync.tla 的单飞守卫 InFlight = {}）`,
-            );
+            if (hasNull && nonNullLine !== undefined) {
+              ctx.report(
+                'worker-handrolled-single-flight',
+                `${dp}:${nonNullLine}: 调度器手写 inFlight（改用 packages/worker/src/scheduling/single-flight.ts 的 startSingleFlight，对应 formal/scheduler-sync/SchedulerSync.tla 的单飞守卫 InFlight = {}）`,
+              );
+            }
           }
         }
       }

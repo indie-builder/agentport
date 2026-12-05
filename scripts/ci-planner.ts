@@ -1,4 +1,4 @@
-const WORKSPACE_PACKAGES = [
+export const BACKEND_PACKAGES = [
   'shared',
   'contract',
   'core',
@@ -6,11 +6,9 @@ const WORKSPACE_PACKAGES = [
   'sandbox',
   'worker',
   'api',
-  'web',
 ] as const;
-
+const WORKSPACE_PACKAGES = [...BACKEND_PACKAGES, 'web'] as const;
 type WorkspacePackage = (typeof WORKSPACE_PACKAGES)[number];
-
 type CiMode = 'full' | 'fast' | 'changed' | 'changed:fast';
 
 export type StageName =
@@ -35,6 +33,20 @@ export type StageName =
   | 'e2e'
   | 'audit:high';
 
+export type DirectExecSpec =
+  | { kind: 'bun'; args: string[]; cwd?: string }
+  | { kind: 'bin'; bin: string; args: string[]; cwd?: string };
+
+export type PlannedStage = {
+  stage: StageName;
+  args: string[];
+  exec?: DirectExecSpec;
+  enabled: boolean;
+  skipReason: string | undefined;
+  fixHint: string | undefined;
+  dependsOn: StageName[];
+};
+
 type CiOptions = {
   fast: boolean;
   changed: boolean;
@@ -47,55 +59,7 @@ type CiOptions = {
   help: boolean;
 };
 
-export type DirectExecSpec =
-  | {
-      kind: 'bun';
-      args: string[];
-      cwd?: string;
-    }
-  | {
-      kind: 'bin';
-      bin: string;
-      args: string[];
-      cwd?: string;
-    };
-
-export type PlannedStage = {
-  stage: StageName;
-  args: string[];
-  exec?: DirectExecSpec;
-  enabled: boolean;
-  skipReason: string | undefined;
-  fixHint: string | undefined;
-  dependsOn: StageName[];
-};
-
-type CiPlanInput = {
-  options: CiOptions;
-  changedFiles: string[];
-  deletedOrRenamedFiles?: string[];
-};
-
-type CiPlan = {
-  mode: CiMode;
-  fullRun: boolean;
-  changedFiles: string[];
-  affectedPackages: WorkspacePackage[];
-  stages: PlannedStage[];
-};
-
-const BACKEND_PACKAGES: readonly WorkspacePackage[] = [
-  'shared',
-  'contract',
-  'core',
-  'db',
-  'sandbox',
-  'worker',
-  'api',
-];
-
 const TEST_CHECKED_PACKAGES: readonly WorkspacePackage[] = ['core', 'sandbox', 'api', 'worker'];
-
 const DIRECT_DEPENDENTS: Record<WorkspacePackage, readonly WorkspacePackage[]> = {
   shared: ['contract', 'core', 'db', 'sandbox', 'worker', 'api', 'web'],
   core: ['db', 'worker', 'api', 'web'],
@@ -106,25 +70,28 @@ const DIRECT_DEPENDENTS: Record<WorkspacePackage, readonly WorkspacePackage[]> =
   api: [],
   web: [],
 };
-
-const FULL_RUN_CONFIG_FILES = new Set([
+const FULL_RUN_CONFIGS = new Set([
   'package.json',
   'bun.lock',
   'tsconfig.json',
   'tsconfig.base.json',
   'bunfig.toml',
 ]);
+const SANDBOX_TRIGGERS = new Set(['docker-compose.yml', '.dockerignore', 'scripts/up.sh']);
+const BACKEND_TEST_ENTRIES = new Set([
+  'scripts/test-backend.ts',
+  'scripts/test-backend-sharded.ts',
+  'scripts/test-env.ts',
+  'packages/worker/test/setup-env.ts',
+  'packages/worker/test/global-setup.ts',
+  'packages/worker/test/isolated-db.ts',
+]);
+const WS_SET = new Set<string>(WORKSPACE_PACKAGES);
+const norm = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '');
+const isJsOrTs = (f: string) => /\.(?:[cm]?[jt]sx?)$/.test(f);
 
-const WORKSPACE_PACKAGE_SET = new Set<string>(WORKSPACE_PACKAGES);
-
-const isWorkspacePackage = (value: string): value is WorkspacePackage =>
-  WORKSPACE_PACKAGE_SET.has(value);
-
-const normalizeRepoPath = (filePath: string): string =>
-  filePath.replace(/\\/g, '/').replace(/^\.\//, '');
-
-export const parseCiArgs = (argv: readonly string[]): CiOptions => {
-  const options: CiOptions = {
+export function parseCiArgs(argv: readonly string[]): CiOptions {
+  const o: CiOptions = {
     fast: false,
     changed: false,
     base: undefined,
@@ -135,245 +102,187 @@ export const parseCiArgs = (argv: readonly string[]): CiOptions => {
     noCache: false,
     help: false,
   };
-
-  for (let index = 0; index < argv.length; index += 1) {
-    const arg = argv[index];
-    if (arg === undefined) continue;
-    if (arg === '--fast') {
-      options.fast = true;
-    } else if (arg === '--json') {
-      options.json = true;
-    } else if (arg === '--verbose') {
-      options.verbose = true;
-    } else if (arg === '--e2e') {
-      options.e2e = true;
-    } else if (arg === '--security') {
-      options.security = true;
-    } else if (arg === '--no-cache') {
-      options.noCache = true;
-    } else if (arg === '--help' || arg === '-h') {
-      options.help = true;
-    } else if (arg === '--changed') {
-      options.changed = true;
-      const next = argv[index + 1];
-      if (next !== undefined && !next.startsWith('-')) {
-        options.base = next;
-        index += 1;
+  for (let i = 0; i < argv.length; i += 1) {
+    const a = argv[i];
+    if (!a) continue;
+    if (a === '--fast') o.fast = true;
+    else if (a === '--json') o.json = true;
+    else if (a === '--verbose') o.verbose = true;
+    else if (a === '--e2e') o.e2e = true;
+    else if (a === '--security') o.security = true;
+    else if (a === '--no-cache') o.noCache = true;
+    else if (a === '--help' || a === '-h') o.help = true;
+    else if (a === '--changed') {
+      o.changed = true;
+      const next = argv[i + 1];
+      if (next && !next.startsWith('-')) {
+        o.base = next;
+        i += 1;
       }
-    } else if (arg.startsWith('--changed=')) {
-      options.changed = true;
-      const value = arg.slice('--changed='.length);
-      if (value.length === 0) {
-        throw new Error('Missing base ref after --changed=');
-      }
-      options.base = value;
-    } else {
-      throw new Error(`Unknown argument: ${arg}`);
-    }
+    } else if (a.startsWith('--changed=')) {
+      const val = a.slice('--changed='.length);
+      if (!val) throw new Error('Missing base ref after --changed=');
+      o.changed = true;
+      o.base = val;
+    } else throw new Error(`Unknown argument: ${a}`);
   }
+  return o;
+}
 
-  return options;
-};
-
-export const parseGitStatusPorcelain = (
-  raw: string,
-): { changedFiles: string[]; deletedOrRenamedFiles: string[] } => {
+export function parseGitStatusPorcelain(raw: string) {
   const tokens = raw.split('\0');
   const changedFiles: string[] = [];
   const deletedOrRenamedFiles: string[] = [];
-
-  for (let index = 0; index < tokens.length; index += 1) {
-    const entry = tokens[index];
-    if (!entry || entry.length < 4) continue;
-    const xy = entry.slice(0, 2);
-    const filePath = normalizeRepoPath(entry.slice(3));
-    changedFiles.push(filePath);
-    if (xy.includes('D')) {
-      deletedOrRenamedFiles.push(filePath);
-    }
+  for (let i = 0; i < tokens.length; i += 1) {
+    const e = tokens[i];
+    if (!e || e.length < 4) continue;
+    const xy = e.slice(0, 2);
+    const p = norm(e.slice(3));
+    changedFiles.push(p);
+    if (xy.includes('D')) deletedOrRenamedFiles.push(p);
     if (xy.includes('R') || xy.includes('C')) {
-      const origPath = tokens[index + 1];
-      if (origPath) {
-        const normalizedOrig = normalizeRepoPath(origPath);
-        index += 1;
-        if (xy.includes('R')) {
-          changedFiles.push(normalizedOrig);
-          deletedOrRenamedFiles.push(normalizedOrig);
-        }
+      const orig = tokens[++i];
+      if (orig && xy.includes('R')) {
+        const no = norm(orig);
+        changedFiles.push(no);
+        deletedOrRenamedFiles.push(no);
       }
     }
   }
-
   return { changedFiles, deletedOrRenamedFiles };
-};
+}
 
-export const parseGitDiffNameStatus = (
-  raw: string,
-): { changedFiles: string[]; deletedOrRenamedFiles: string[] } => {
+export function parseGitDiffNameStatus(raw: string) {
   const tokens = raw.split('\0');
   const changedFiles: string[] = [];
   const deletedOrRenamedFiles: string[] = [];
-
-  for (let index = 0; index < tokens.length; index += 1) {
-    const status = tokens[index];
-    if (!status) continue;
-    const code = status[0];
-    if (code === 'R' || code === 'C') {
-      const firstPath = tokens[index + 1];
-      const secondPath = tokens[index + 2];
-      index += 2;
-      if (secondPath) {
-        changedFiles.push(normalizeRepoPath(secondPath));
-      }
-      if (code === 'R' && firstPath) {
-        const normalizedOld = normalizeRepoPath(firstPath);
-        changedFiles.push(normalizedOld);
-        deletedOrRenamedFiles.push(normalizedOld);
+  for (let i = 0; i < tokens.length; i += 1) {
+    const st = tokens[i];
+    if (!st) continue;
+    const c = st[0];
+    if (c === 'R' || c === 'C') {
+      const a = tokens[++i];
+      const b = tokens[++i];
+      if (b) changedFiles.push(norm(b));
+      if (c === 'R' && a) {
+        const na = norm(a);
+        changedFiles.push(na);
+        deletedOrRenamedFiles.push(na);
       }
     } else {
-      const filePath = tokens[index + 1];
-      index += 1;
-      if (filePath) {
-        const normalized = normalizeRepoPath(filePath);
-        changedFiles.push(normalized);
-        if (code === 'D') {
-          deletedOrRenamedFiles.push(normalized);
-        }
+      const p = tokens[++i];
+      if (p) {
+        const np = norm(p);
+        changedFiles.push(np);
+        if (c === 'D') deletedOrRenamedFiles.push(np);
       }
     }
   }
-
   return { changedFiles, deletedOrRenamedFiles };
-};
+}
 
-const computeAffectedPackages = (changedFiles: readonly string[]): WorkspacePackage[] => {
-  const direct = new Set<WorkspacePackage>();
-  for (const rawFile of changedFiles) {
-    const file = normalizeRepoPath(rawFile);
-    const match = /^packages\/([^/]+)\/(.+)$/.exec(file);
-    if (!match) continue;
-    const pkg = match[1];
-    const rest = match[2];
-    if (!pkg || !rest || !isWorkspacePackage(pkg)) continue;
-    if (rest.toLowerCase().endsWith('.md')) continue;
-    direct.add(pkg);
+function computeAffectedPackages(changed: readonly string[]): WorkspacePackage[] {
+  const visited = new Set<WorkspacePackage>();
+  const queue: WorkspacePackage[] = [];
+  for (const raw of changed) {
+    const m = /^packages\/([^/]+)\/(.+)$/.exec(norm(raw));
+    if (!m?.[1] || !m[2] || !WS_SET.has(m[1]) || m[2].toLowerCase().endsWith('.md')) continue;
+    const pkg = m[1] as WorkspacePackage;
+    if (!visited.has(pkg)) {
+      visited.add(pkg);
+      queue.push(pkg);
+    }
   }
-
-  const visited = new Set<WorkspacePackage>(direct);
-  const queue: WorkspacePackage[] = [...direct];
-  while (queue.length > 0) {
-    const current = queue.shift();
-    if (!current) continue;
-    for (const dependent of DIRECT_DEPENDENTS[current]) {
-      if (!visited.has(dependent)) {
-        visited.add(dependent);
-        queue.push(dependent);
+  for (let i = 0; i < queue.length; i += 1) {
+    const cur = queue[i];
+    if (!cur) continue;
+    for (const dep of DIRECT_DEPENDENTS[cur]) {
+      if (!visited.has(dep)) {
+        visited.add(dep);
+        queue.push(dep);
       }
     }
   }
+  return WORKSPACE_PACKAGES.filter((p) => visited.has(p));
+}
 
-  return WORKSPACE_PACKAGES.filter((pkg) => visited.has(pkg));
-};
+const isFormalTrigger = (f: string) =>
+  f.startsWith('formal/') ||
+  f === 'scripts/verify-formal.ts' ||
+  f.startsWith('packages/worker/src/runs/') ||
+  f.startsWith('packages/worker/src/scheduling/') ||
+  f === 'packages/worker/src/knowledge/scheduler.ts' ||
+  f.startsWith('packages/api/src/modules/chat/') ||
+  f.startsWith('packages/api/src/modules/runs/') ||
+  f.startsWith('packages/db/src/repo/runs') ||
+  f.startsWith('packages/db/src/schema');
 
-const isFormalTriggerFile = (file: string): boolean =>
-  file.startsWith('formal/') ||
-  file === 'scripts/verify-formal.ts' ||
-  file.startsWith('packages/worker/src/runs/') ||
-  file.startsWith('packages/worker/src/scheduling/') ||
-  file === 'packages/worker/src/knowledge/scheduler.ts' ||
-  file.startsWith('packages/api/src/modules/chat/') ||
-  file.startsWith('packages/api/src/modules/runs/') ||
-  file.startsWith('packages/db/src/repo/runs') ||
-  file.startsWith('packages/db/src/schema');
+const isOpenuiTrigger = (f: string) =>
+  f.startsWith('packages/web/src/openui/') ||
+  f.startsWith('packages/core/src/generated/') ||
+  f.startsWith('packages/core/src/openui') ||
+  f.startsWith('packages/shared/src/openui/') ||
+  f === 'scripts/generate-openui-meta.mjs' ||
+  f === 'scripts/check-openui.mjs' ||
+  f === 'package.json';
 
-const isOpenuiCheckTriggerFile = (file: string): boolean =>
-  file.startsWith('packages/web/src/openui/') ||
-  file.startsWith('packages/core/src/generated/') ||
-  file.startsWith('packages/core/src/openui') ||
-  file.startsWith('packages/shared/src/openui/') ||
-  file === 'scripts/generate-openui-meta.mjs' ||
-  file === 'scripts/check-openui.mjs' ||
-  file === 'package.json';
+const isDbTrigger = (f: string) =>
+  f.startsWith('packages/db/src/schema') ||
+  f.startsWith('packages/db/migrations/') ||
+  f === 'packages/db/drizzle.config.ts' ||
+  f === 'packages/db/package.json' ||
+  f.startsWith('packages/shared/src/') ||
+  f === 'scripts/check-db-migrations.ts';
 
-const isDbMigrationTriggerFile = (file: string): boolean =>
-  file.startsWith('packages/db/src/schema') ||
-  file.startsWith('packages/db/migrations/') ||
-  file === 'packages/db/drizzle.config.ts' ||
-  file === 'packages/db/package.json' ||
-  file.startsWith('packages/shared/src/') ||
-  file === 'scripts/check-db-migrations.ts';
-
-const SANDBOX_CONTRACT_TRIGGER_FILES = new Set([
-  'docker-compose.yml',
-  '.dockerignore',
-  'scripts/up.sh',
-]);
-
-const buildBackendTestFlags = ({
-  fullRun,
-  affectedBackendPackages,
-  testSupportChanged,
-  backendTestEntryChanged,
-}: {
-  fullRun: boolean;
-  affectedBackendPackages: readonly WorkspacePackage[];
-  testSupportChanged: boolean;
-  backendTestEntryChanged: boolean;
-}): string[] => {
-  if (fullRun || testSupportChanged || backendTestEntryChanged) {
-    return [];
-  }
-  if (affectedBackendPackages.length > 0) {
-    return [`--packages=${affectedBackendPackages.join(',')}`];
-  }
-  return [];
-};
-
-const BACKEND_TEST_ENTRYPOINT_FILES = new Set([
-  'scripts/test-backend.ts',
-  'scripts/test-backend-sharded.ts',
-  'scripts/test-env.ts',
-  'packages/worker/test/setup-env.ts',
-  'packages/worker/test/global-setup.ts',
-  'packages/worker/test/isolated-db.ts',
-]);
-
-const isJsOrTsFile = (file: string): boolean => /\.(?:[cm]?[jt]sx?)$/.test(file);
-
-const isPackageJsonFile = (file: string): boolean =>
-  file === 'package.json' || file.endsWith('/package.json');
-
-const resolveMode = (options: CiOptions): CiMode => {
-  if (options.changed) {
-    return options.fast ? 'changed:fast' : 'changed';
-  }
-  return options.fast ? 'fast' : 'full';
-};
-
-export const planCi = (input: CiPlanInput): CiPlan => {
+export function planCi(input: {
+  options: CiOptions;
+  changedFiles: string[];
+  deletedOrRenamedFiles?: string[];
+}) {
   const { options } = input;
-  const changedFiles = [...new Set(input.changedFiles.map(normalizeRepoPath))].sort();
-  const deletedOrRenamedFiles = [
-    ...new Set((input.deletedOrRenamedFiles ?? []).map(normalizeRepoPath)),
-  ].sort();
-
-  const mode = resolveMode(options);
+  const changedFiles = [...new Set(input.changedFiles.map(norm))].sort();
+  const deleted = [...new Set((input.deletedOrRenamedFiles ?? []).map(norm))].sort();
+  const mode: CiMode = options.changed
+    ? options.fast
+      ? 'changed:fast'
+      : 'changed'
+    : options.fast
+      ? 'fast'
+      : 'full';
   const noChanges = options.changed && changedFiles.length === 0;
-  const hasRootConfigChange = changedFiles.some((file) => FULL_RUN_CONFIG_FILES.has(file));
-  const fullRun = !options.changed || hasRootConfigChange;
+  const fullRun = !options.changed || changedFiles.some((f) => FULL_RUN_CONFIGS.has(f));
   const affectedPackages = noChanges
     ? []
     : fullRun
       ? [...WORKSPACE_PACKAGES]
       : computeAffectedPackages(changedFiles);
+  const affSet = new Set<WorkspacePackage>(affectedPackages);
+  const anyPkg = affectedPackages.length > 0;
+  const webAff = affSet.has('web');
+  const anyBackend = BACKEND_PACKAGES.some((p) => affSet.has(p));
 
-  const affectedSet = new Set<WorkspacePackage>(affectedPackages);
-  const anyPackageAffected = affectedPackages.length > 0;
-  const affectedBackendPackages = BACKEND_PACKAGES.filter((pkg) => affectedSet.has(pkg));
-  const anyBackendAffected = affectedBackendPackages.length > 0;
-  const webAffected = affectedSet.has('web');
+  const openuiActive = fullRun || changedFiles.some(isOpenuiTrigger);
+  const dbActive = fullRun || changedFiles.some(isDbTrigger);
+  const testSupChg = changedFiles.some((f) => f.startsWith('tests/support/'));
+  const backendEntryChg = changedFiles.some((f) => BACKEND_TEST_ENTRIES.has(f));
+  const sandboxChg = changedFiles.some((f) => SANDBOX_TRIGGERS.has(f));
+  const testPkgs = BACKEND_PACKAGES.filter((p) => affSet.has(p) || (p === 'sandbox' && sandboxChg));
+  const tcBackend =
+    fullRun ||
+    anyPkg ||
+    dbActive ||
+    changedFiles.includes('tsconfig.tests.json') ||
+    ((openuiActive || sandboxChg || testSupChg || backendEntryChg) && !options.fast);
+  const tcWeb = fullRun || webAff || (openuiActive && !options.fast);
+  const testActive = fullRun || testPkgs.length > 0 || testSupChg || backendEntryChg;
+  const coreInTest =
+    testActive && !options.fast && (fullRun || testSupChg || backendEntryChg || affSet.has('core'));
+  const testFlags =
+    fullRun || testSupChg || backendEntryChg || !testPkgs.length
+      ? []
+      : [`--packages=${testPkgs.join(',')}`];
 
-  const stageFromFlag = (
+  const mk = (
     stage: StageName,
     args: string[],
     active: boolean,
@@ -386,83 +295,49 @@ export const planCi = (input: CiPlanInput): CiPlan => {
   ): PlannedStage => {
     const fastBlocked = Boolean(opts.fastSkipped && options.fast);
     const enabled = !noChanges && active && !fastBlocked;
-    const skipReason = enabled
-      ? undefined
-      : noChanges
-        ? 'no changes'
-        : fastBlocked
-          ? '--fast'
-          : 'unchanged';
     return {
       stage,
       args,
       ...(opts.exec ? { exec: opts.exec } : {}),
       enabled,
-      skipReason,
+      skipReason: enabled
+        ? undefined
+        : noChanges
+          ? 'no changes'
+          : fastBlocked
+            ? '--fast'
+            : 'unchanged',
       fixHint: opts.fixHint,
       dependsOn: opts.dependsOn ?? [],
     };
   };
-
-  const tsconfigScriptsChanged = changedFiles.includes('tsconfig.scripts.json');
-  const tsconfigE2eChanged = changedFiles.includes('tsconfig.e2e.json');
-  const tsconfigTestsChanged = changedFiles.includes('tsconfig.tests.json');
-  const openuiCheckActive = fullRun || changedFiles.some(isOpenuiCheckTriggerFile);
-  const dbMigrationActive = fullRun || changedFiles.some(isDbMigrationTriggerFile);
-  const testSupportChanged = changedFiles.some((file) => file.startsWith('tests/support/'));
-  const backendTestEntryChanged = changedFiles.some((file) =>
-    BACKEND_TEST_ENTRYPOINT_FILES.has(file),
-  );
-  const sandboxContractChanged = changedFiles.some((file) =>
-    SANDBOX_CONTRACT_TRIGGER_FILES.has(file),
-  );
-  const testBackendPackages = BACKEND_PACKAGES.filter(
-    (pkg) => affectedSet.has(pkg) || (pkg === 'sandbox' && sandboxContractChanged),
-  );
-  const typecheckBackendActive =
-    fullRun ||
-    anyPackageAffected ||
-    dbMigrationActive ||
-    tsconfigTestsChanged ||
-    ((openuiCheckActive ||
-      sandboxContractChanged ||
-      testSupportChanged ||
-      backendTestEntryChanged) &&
-      !options.fast);
-  const typecheckWebActive = fullRun || webAffected || (openuiCheckActive && !options.fast);
-  const testActive =
-    fullRun || testBackendPackages.length > 0 || testSupportChanged || backendTestEntryChanged;
-  const coreTestsInTestStage =
-    testActive &&
-    !options.fast &&
-    (fullRun || testSupportChanged || backendTestEntryChanged || affectedSet.has('core'));
-  const testFlags = buildBackendTestFlags({
-    fullRun,
-    affectedBackendPackages: testBackendPackages,
-    testSupportChanged,
-    backendTestEntryChanged,
+  const bunExec = (...args: string[]): DirectExecSpec => ({ kind: 'bun', args });
+  const tscExec = (...args: string[]): DirectExecSpec => ({
+    kind: 'bin',
+    bin: 'node_modules/.bin/tsc',
+    args,
   });
 
   const stages: PlannedStage[] = [
-    stageFromFlag(
+    mk(
       'lint:biome',
       ['run', 'lint'],
-      fullRun || changedFiles.some((file) => /\.(?:[cm]?[jt]sx?|jsonc?)$/.test(file)),
+      fullRun || changedFiles.some((f) => /\.(?:[cm]?[jt]sx?|jsonc?)$/.test(f)),
       {
         exec: { kind: 'bin', bin: 'node_modules/.bin/biome', args: ['check', '.'] },
         fixHint: 'bun run lint:fix',
       },
     ),
-    stageFromFlag(
+    mk(
       'lint:focus',
       ['run', 'lint:focus'],
-      fullRun || webAffected || changedFiles.includes('scripts/check-focus-contract.mjs'),
-      { exec: { kind: 'bun', args: ['scripts/check-focus-contract.mjs'] } },
+      fullRun || webAff || changedFiles.includes('scripts/check-focus-contract.mjs'),
+      { exec: bunExec('scripts/check-focus-contract.mjs') },
     ),
-    stageFromFlag(
+    mk(
       'lint:design',
       ['run', 'lint:design'],
-      fullRun || webAffected || changedFiles.includes('packages/web/.oxlintrc.json'),
+      fullRun || webAff || changedFiles.includes('packages/web/.oxlintrc.json'),
       {
         exec: {
           kind: 'bin',
@@ -472,154 +347,123 @@ export const planCi = (input: CiPlanInput): CiPlan => {
         },
       },
     ),
-    stageFromFlag(
+    mk(
       'lint:contract',
       ['run', 'lint:contract'],
       fullRun ||
-        anyPackageAffected ||
+        anyPkg ||
         changedFiles.includes('Dockerfile') ||
         changedFiles.includes('scripts/check-project-contract.mjs') ||
-        changedFiles.some((file) => file.startsWith('scripts/contract/')),
-      { exec: { kind: 'bun', args: ['scripts/check-project-contract.mjs'] } },
+        changedFiles.some((f) => f.startsWith('scripts/contract/')),
+      { exec: bunExec('scripts/check-project-contract.mjs') },
     ),
-    stageFromFlag('lint:db', ['run', 'lint:db'], dbMigrationActive, {
-      exec: { kind: 'bun', args: ['scripts/check-db-migrations.ts'] },
+    mk('lint:db', ['run', 'lint:db'], dbActive, {
+      exec: bunExec('scripts/check-db-migrations.ts'),
       fixHint: 'bun run db:generate',
       dependsOn: ['typecheck:backend'],
     }),
-    stageFromFlag(
+    mk(
       'lint:deadcode',
       ['run', 'lint:deadcode'],
       fullRun ||
         changedFiles.some(
-          (file) => isJsOrTsFile(file) || isPackageJsonFile(file) || file === 'knip.json',
+          (f) =>
+            isJsOrTs(f) || f === 'package.json' || f.endsWith('/package.json') || f === 'knip.json',
         ) ||
-        deletedOrRenamedFiles.some((file) => /^(?:packages|scripts|tests)\//.test(file)),
+        deleted.some((f) => /^(?:packages|scripts|tests)\//.test(f)),
       { exec: { kind: 'bin', bin: 'node_modules/.bin/knip', args: ['--no-progress'] } },
     ),
-    stageFromFlag(
+    mk(
       'lint:ratchet',
       ['run', 'lint:ratchet'],
       fullRun ||
         changedFiles.some(
-          (file) =>
-            isJsOrTsFile(file) ||
-            file === 'scripts/check-ratchets.mjs' ||
-            file === 'scripts/baselines/suppressions.json',
+          (f) =>
+            isJsOrTs(f) ||
+            f === 'scripts/check-ratchets.mjs' ||
+            f === 'scripts/baselines/suppressions.json',
         ),
-      {
-        exec: { kind: 'bun', args: ['scripts/check-ratchets.mjs'] },
-        fixHint: 'bun run ratchet:tighten',
-      },
+      { exec: bunExec('scripts/check-ratchets.mjs'), fixHint: 'bun run ratchet:tighten' },
     ),
-    stageFromFlag(
+    mk(
       'lint:lines',
       ['run', 'lint:lines'],
       fullRun ||
-        changedFiles.some((file) => /\.(?:[jt]sx?|mjs|json)$/.test(file)) ||
+        changedFiles.some((f) => /\.(?:[jt]sx?|mjs|json)$/.test(f)) ||
         changedFiles.includes('scripts/check-file-lines.mjs') ||
         changedFiles.includes('scripts/baselines/file-lines.json'),
-      {
-        exec: { kind: 'bun', args: ['scripts/check-file-lines.mjs'] },
-        fixHint: 'bun run ratchet:tighten',
-      },
+      { exec: bunExec('scripts/check-file-lines.mjs'), fixHint: 'bun run ratchet:tighten' },
     ),
-    stageFromFlag(
+    mk(
       'lint:docs',
       ['run', 'lint:docs'],
       fullRun ||
-        changedFiles.some((file) => file.toLowerCase().endsWith('.md')) ||
+        changedFiles.some((f) => f.toLowerCase().endsWith('.md')) ||
         changedFiles.includes('scripts/check-docs.mjs') ||
-        deletedOrRenamedFiles.some((file) => /^(?:packages|scripts|tests)\//.test(file)),
-      { exec: { kind: 'bun', args: ['scripts/check-docs.mjs'] } },
+        deleted.some((f) => /^(?:packages|scripts|tests)\//.test(f)),
+      { exec: bunExec('scripts/check-docs.mjs') },
     ),
-    stageFromFlag('typecheck:backend', ['run', 'typecheck:backend'], typecheckBackendActive, {
-      exec: { kind: 'bin', bin: 'node_modules/.bin/tsc', args: ['-b', 'tsconfig.json'] },
+    mk('typecheck:backend', ['run', 'typecheck:backend'], tcBackend, {
+      exec: tscExec('-b', 'tsconfig.json'),
     }),
-    stageFromFlag('typecheck:web', ['run', 'typecheck:web'], typecheckWebActive, {
-      exec: { kind: 'bin', bin: 'node_modules/.bin/tsc', args: ['-b', 'packages/web'] },
+    mk('typecheck:web', ['run', 'typecheck:web'], tcWeb, {
+      exec: tscExec('-b', 'packages/web'),
       dependsOn: ['typecheck:backend'],
     }),
-    stageFromFlag(
+    mk(
       'typecheck:scripts',
       ['run', 'typecheck:scripts'],
       fullRun ||
-        anyPackageAffected ||
-        testSupportChanged ||
-        tsconfigScriptsChanged ||
-        changedFiles.some((file) => file.startsWith('scripts/')),
-      {
-        exec: {
-          kind: 'bin',
-          bin: 'node_modules/.bin/tsc',
-          args: ['-p', 'tsconfig.scripts.json'],
-        },
-        dependsOn: ['typecheck:backend'],
-      },
+        anyPkg ||
+        testSupChg ||
+        changedFiles.includes('tsconfig.scripts.json') ||
+        changedFiles.some((f) => f.startsWith('scripts/')),
+      { exec: tscExec('-p', 'tsconfig.scripts.json'), dependsOn: ['typecheck:backend'] },
     ),
-    stageFromFlag(
+    mk(
       'typecheck:e2e',
       ['run', 'typecheck:e2e'],
       fullRun ||
-        anyBackendAffected ||
-        tsconfigE2eChanged ||
-        changedFiles.some((file) => file.startsWith('tests/')),
-      {
-        exec: { kind: 'bin', bin: 'node_modules/.bin/tsc', args: ['-p', 'tsconfig.e2e.json'] },
-        dependsOn: ['typecheck:backend'],
-      },
+        anyBackend ||
+        changedFiles.includes('tsconfig.e2e.json') ||
+        changedFiles.some((f) => f.startsWith('tests/')),
+      { exec: tscExec('-p', 'tsconfig.e2e.json'), dependsOn: ['typecheck:backend'] },
     ),
-    stageFromFlag(
+    mk(
       'typecheck:tests',
       ['run', 'typecheck:tests'],
-      fullRun || tsconfigTestsChanged || TEST_CHECKED_PACKAGES.some((pkg) => affectedSet.has(pkg)),
-      {
-        exec: { kind: 'bin', bin: 'node_modules/.bin/tsc', args: ['-p', 'tsconfig.tests.json'] },
-        dependsOn: ['typecheck:backend'],
-      },
+      fullRun ||
+        changedFiles.includes('tsconfig.tests.json') ||
+        TEST_CHECKED_PACKAGES.some((p) => affSet.has(p)),
+      { exec: tscExec('-p', 'tsconfig.tests.json'), dependsOn: ['typecheck:backend'] },
     ),
-    stageFromFlag(
-      'formal',
-      ['run', 'verify:formal'],
-      fullRun || changedFiles.some(isFormalTriggerFile),
-      {
-        exec: { kind: 'bun', args: ['scripts/verify-formal.ts'] },
-        fastSkipped: true,
+    mk('formal', ['run', 'verify:formal'], fullRun || changedFiles.some(isFormalTrigger), {
+      exec: bunExec('scripts/verify-formal.ts'),
+      fastSkipped: true,
+    }),
+    mk('build:web', ['run', '--filter', '@agentport/web', 'build'], fullRun || webAff, {
+      exec: {
+        kind: 'bin',
+        bin: 'packages/web/node_modules/.bin/vite',
+        args: ['build'],
+        cwd: 'packages/web',
       },
-    ),
-    stageFromFlag(
-      'build:web',
-      ['run', '--filter', '@agentport/web', 'build'],
-      fullRun || webAffected,
-      {
-        exec: {
-          kind: 'bin',
-          bin: 'packages/web/node_modules/.bin/vite',
-          args: ['build'],
-          cwd: 'packages/web',
-        },
-        fastSkipped: true,
-        dependsOn: ['typecheck:backend'],
-      },
-    ),
-    stageFromFlag(
+      fastSkipped: true,
+      dependsOn: ['typecheck:backend'],
+    }),
+    mk(
       'openui:check',
-      coreTestsInTestStage ? ['run', 'openui:check', '--', '--no-tests'] : ['run', 'openui:check'],
-      openuiCheckActive,
+      coreInTest ? ['run', 'openui:check', '--', '--no-tests'] : ['run', 'openui:check'],
+      openuiActive,
       {
-        exec: {
-          kind: 'bun',
-          args: coreTestsInTestStage
-            ? ['scripts/check-openui.mjs', '--no-tests']
-            : ['scripts/check-openui.mjs'],
-        },
+        exec: bunExec('scripts/check-openui.mjs', ...(coreInTest ? ['--no-tests'] : [])),
         fastSkipped: true,
         fixHint: 'bun run openui:spec',
         dependsOn: ['typecheck:backend'],
       },
     ),
-    stageFromFlag('test', ['run', 'test:sharded', ...testFlags], testActive, {
-      exec: { kind: 'bun', args: ['scripts/test-backend-sharded.ts', ...testFlags] },
+    mk('test', ['run', 'test:sharded', ...testFlags], testActive, {
+      exec: bunExec('scripts/test-backend-sharded.ts', ...testFlags),
       fastSkipped: true,
       dependsOn: ['typecheck:backend'],
     }),
@@ -627,7 +471,7 @@ export const planCi = (input: CiPlanInput): CiPlan => {
 
   if (options.e2e) {
     stages.push(
-      stageFromFlag('e2e', ['run', 'e2e:suite'], true, {
+      mk('e2e', ['run', 'e2e:suite'], true, {
         fastSkipped: true,
         dependsOn: [
           'typecheck:backend',
@@ -640,24 +484,13 @@ export const planCi = (input: CiPlanInput): CiPlan => {
       }),
     );
   }
-
   if (options.security) {
     stages.push(
-      stageFromFlag('audit:high', ['run', 'audit:high'], true, {
-        exec: {
-          kind: 'bun',
-          args: ['audit', '--audit-level=high', '--registry', 'https://registry.npmjs.org'],
-        },
+      mk('audit:high', ['run', 'audit:high'], true, {
+        exec: bunExec('audit', '--audit-level=high', '--registry', 'https://registry.npmjs.org'),
         fixHint: 'bun audit --registry https://registry.npmjs.org',
       }),
     );
   }
-
-  return {
-    mode,
-    fullRun,
-    changedFiles,
-    affectedPackages,
-    stages,
-  };
-};
+  return { mode, fullRun, changedFiles, affectedPackages, stages };
+}
