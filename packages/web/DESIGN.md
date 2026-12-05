@@ -110,7 +110,7 @@ components:
 
 - **Font Stack：** 无衬线 AnthropicSans → Inter → 中文回退；等宽 AnthropicMono → JetBrains Mono。不全局 rem 缩放；`body` 15px/1.5 仅兜底（`text-wrap: pretty`），`h1`–`h3` `text-wrap: balance` + `-0.01em`。
 - **Type Scale：** `display` 20/28 500（对话欢迎）、`title` 16/24 500（页面 h1）、`subheading` 14/22 500（卡/区标题）、`body` 14/22 400（对话/Markdown/OpenUI，**One Reading Size Rule**：MD h1 18/26、h2 16/24、h3–h6 14/22 600，不小于正文）、`md` 15/26（运行/评估/记忆/插件详情既有正文）、`label` 13/20 400/500（**13/20 UI Rule**，默认控件与界面档）、`meta` 12/16（徽章/时间戳/表头；11px 仅高密度只读）、`mono` 12/20。
-- **Spacing & Icons：** 节奏 `4/8/12/16/20/24px`；lucide 默认 16px / `strokeWidth 1.75`（`App.tsx` 统一设置）；1px 边框、2px 页签线与焦点轮廓，不借新增 border 改尺寸。圆角：card/bubble 12、dialog 16、popover/menu/select 10、composer 14、button/input/item/icon 8、tag/badge 6、checkbox 4、pill 9999。
+- **Spacing & Icons：** 节奏 `4/8/12/16/20/24px`；1px 边框、2px 页签线与焦点轮廓，不借新增 border 改尺寸。圆角：card/bubble 12、dialog 16、popover/menu/select 10、composer 14、button/input/item/icon 8、tag/badge 6、checkbox 4、pill 9999。
 
 ## Layout & Gridlines
 
@@ -135,11 +135,9 @@ components:
 - **5 变体：** `stage`（首次无数据）、`filter`（筛选归零 + 可移除 `bg-chip` 条件 + 一键清除）、`clear`（正向清空 `success-soft`）、`permission`（权限门禁 `Lock`）、`idle`（待命态）。**4 尺度：** `page`、`section`、`panel`、`inline`（不画 36px 图标块）。页头已有同动作时空态降为 `outline sm`。
 
 ### Navigation
-- 主侧栏 `sidebar #FAFAFA` + 右缘 1px `line`，展开 224px / 窄边 48px（悬停浮出 224px 预览带 `shadow-overlay`）+ 窄桌面 Sheet，详见 [DESIGN-SYSTEM §7](../../docs/DESIGN-SYSTEM.md#7-侧栏)。左上 32×32 `PanelLeftClose` 折叠按钮（`plain`）；展开条目 32px / 8px 圆角，窄边 32×32 `rounded-tag` 图标块；当前项 `sidebar-selected` 平面灰色胶囊（无白底无投影、`aria-current`）。
+- 主侧栏 `sidebar #FAFAFA` + 右缘 1px `line`，展开 224px / 窄边 48px（悬停浮出 224px 预览带 `shadow-overlay`）+ 窄桌面 Sheet，详见 [DESIGN-SYSTEM §5](../../docs/DESIGN-SYSTEM.md#5-对话页与侧栏规范)。左上 32×32 `PanelLeftClose` 折叠按钮（`plain`）；展开条目 32px / 8px 圆角，窄边 32×32 `rounded-tag` 图标块；当前项 `sidebar-selected` 平面灰色胶囊（无白底无投影、`aria-current`）。
 - 上下文切换：工作区（工作/构建）、个人中心（与专家协作/工作记录/账号三组七项）、运维（运维 4 项/平台 6 项）；「新建会话」仅在会话历史头，不在侧栏。底部独立通栏 1px `line` 之上依次为运维/返回工作区、通知（未读计数/角标）、独立退出登录（个人态），之下为 6 色头像账户 pill（工作区打开账户菜单 Popover，个人态直达资料）。
 
-## Do's, Don'ts & Known Gaps
+## Known Gaps
 
-- **Do：** 平铺外壳、中性主操作、输入暖灰单层聚焦边、卡片 `surface` + `--shadow-panel` 三态 hover、连续行平面换底、`chart-runs` 仅图表、13/20 UI 与 14/22 阅读档。
-- **Don't：** 禁止把 `chart-runs` 或石青用于普通 UI 动作/状态；禁止外壳渐变/圆角/阴影；禁止给输入叠 2px ring 或给非整卡可点元素套卡片上浮；禁止深色主题、硬编码色值、Markdown 标题小于正文或私改布局几何。
-- **Known Gaps：** 输入默认发丝边 `rgba(0,0,0,.10)` 对白 1.25:1 低于 WCAG 2.2 SC 1.4.11 3:1（已接受限制，不宣称整页 WCAG AA 达标）；`control-boundary`（3.67:1 / 3.05:1）、聚焦暖灰边（3.59:1）、主按钮文字（14.52:1）与 `ring` 均满足对应对比度。
+- 输入默认发丝边 `rgba(0,0,0,.10)` 对白 1.25:1 低于 WCAG 2.2 SC 1.4.11 3:1（已接受限制，不宣称整页 WCAG AA 达标）；`control-boundary`（3.67:1 / 3.05:1）、聚焦暖灰边（3.59:1）、主按钮文字（14.52:1）与 `ring` 均满足对应对比度。

@@ -580,7 +580,7 @@ export function KnowledgeWikiGraph({
                   cx={pos.x}
                   cy={pos.y}
                   r={active ? nodeRadius + 2 : nodeRadius}
-                  className={cn('fill-fg transition-all', active && 'stroke-fg stroke-2')}
+                  className={cn('fill-fg transition-[r,stroke,stroke-width]', active && 'stroke-fg stroke-2')}
                 />
                 <text
                   x={pos.x + pos.cos * (nodeRadius + 8)}

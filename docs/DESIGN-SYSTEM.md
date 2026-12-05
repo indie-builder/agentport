@@ -4,28 +4,30 @@
 
 ## 1. 整体结构
 
-- **平铺全幅外壳**：根容器 `canvas` `#FBFBFB`；左侧主导航 `sidebar` `#FAFAFA` + 右缘 1px `line` 发丝边（无外壳阴影）；主区贴边 `surface` `#FFFFFF`（无外边距、无圆角、无描边）。普通页水平 24px、底部 24px；聊天分支零 shell padding。
+- **平铺全幅外壳**：根容器 `canvas`；左侧主导航 `sidebar` + 右缘 1px `line` 发丝边（无外壳阴影）；主区贴边 `surface`（无外边距、无圆角、无描边）。普通页水平 24px、底部 24px；聊天分支零 shell padding。
 - **聊天三栏顶端平齐**：历史（默认收起 0，首次展开 240px，可拖 200–360px）、消息列（自带 56px 头部，832px 阅读轴线，含左右 24px 外容器 880px）、成果栏（固定 400px）从顶部并排，无跨三栏外顶栏。Composer 位于消息列底部正常流（距底 24px），不用 `position: fixed`。
 
 ## 2. 色彩与对比度规则
 
-精确色值见 `packages/web/DESIGN.md` 与 `styles.css` `@theme`，页面/组件只引用语义令牌、禁硬编码 hex：
+精确色值见 [packages/web/DESIGN.md](../packages/web/DESIGN.md) 与 `packages/web/src/styles.css` `@theme`：
 
 - **中性工作面**：`canvas` / `sidebar` / `surface` / `sunken` / `hover` / `selected`；正文 `fg`、辅助 `muted-foreground`、装饰与输入聚焦边 `subtle`。石青仅用于专家工牌实体证件装饰，品牌 Logo 与插画保留原配色。
 - **动作与控件**：主操作 `default` 与显式 `solid`（发送、登录）均为白底 + 细 `line` 边 + `fg` 深色字；次操作用 `outline`/`secondary`/`ghost`/`plain`；链接与按钮键盘焦点环用中性 `fg`/`ring`；通用选中控件（checkbox/radio/switch/line 页签指示线）用墨色 `primary`。状态色（success/warning/danger）与图表数据蓝 `chart-runs` 各自独立，不借用动作色。
 - **代码块**：深色面 `code-block` 配浅色语法；行内 code 用浅底 chip；CodeMirror 走浅色令牌。
-- **对比度约束**：正文与辅助文字在各工作面均 ≥4.5:1，`control-boundary` 与 `input-focus`（`subtle`）≥3:1；默认输入发丝边 `input` 低于 3:1 属已记录视觉限制，**不得宣称整页 WCAG AA 达标**。
+- **对比度约束**：正文与辅助文字在各工作面均 ≥4.5:1，`control-boundary` 与 `input-focus`（`subtle`）≥3:1；默认输入发丝边 `input` 实测 1.25:1（低于 3:1）属已接受视觉限制，**不得宣称整页 WCAG AA 达标**。
 
-## 3. 圆角、阴影与卡片深度
+## 3. 卡片深度与 hover 契约
 
-- **圆角档位**（见 DESIGN.md）：卡片 12 / Composer 14 / 用户消息气泡 12 / 常规控件与图标按钮（32px `icon`、36px `icon-lg`、28px 紧凑）8 / 标签 6 / checkbox 4；外壳平铺无圆角。
-- **三套受管阴影**：浮层 CDS 双环 `--shadow-overlay`；Composer 三态 `--shadow-composer` / `-hover` / `-focus`；共享内容卡 `--shadow-panel` / `--shadow-panel-hover`（定义于 [DESIGN.md](../packages/web/DESIGN.md#elevation--depth)）。
+圆角档位与三套受管阴影（`--shadow-overlay`、`--shadow-composer*`、`--shadow-panel*`）以 [packages/web/DESIGN.md](../packages/web/DESIGN.md#elevation--depth) 与 `packages/web/src/styles.css` 为准。
+
 - **卡片 hover 三态**：所有业务卡复用 `Card` 或 `.cds-card-surface`——`static` 无变化（表单详情、纯阅读、OpenUI 内容）；`shadow`（`Card` 默认）只换投影不上浮；`lift` 换投影并上浮 1.5px（**仅限整卡可点链接卡**，如频道卡）。视觉反馈不赋予整卡点击语义，不为此加 `tabIndex`/点击处理；卡片网格仅留纵向 `pt-2` 绘制余量，不加横向 `px-*`。
 
-## 4. 字体与图标
+## 4. 字体、图标与空态
 
-- **字体与阶梯**：`AnthropicSans → Inter → 中文回退` 与 `AnthropicMono → JetBrains Mono`；字号只取 `styles.css` `--text-*`：`2xs`（密集只读数据，禁用于控件/正文）、`xs`（元信息/徽章/表头）、`sm`（导航/控件/表格）、`base` 14/22（卡片标题/对话与 Markdown 正文/输入）、`md`（运行详情）、`lg`（普通页 h1）、`xl`（Markdown H1）、`2xl` 20/28（对话欢迎标题）、`3xl`（主统计数字）。Markdown 标题不小于正文。
-- **图标**：`lucide` 由 `App.tsx` `LucideProvider` 统一 `size={16}`、`strokeWidth={1.75}`，组件内不逐个传。档位：**XS 12**（徽章/关闭/`icon-xs`）、**SM 14**（密集行/`icon-sm`/频道次级导航）、**MD 16**（标准按钮与菜单）、**LG 20**（Dialog 40px 圆底图标/`icon-lg`）、**XL 24**（≥48px 容器）。图表描边沿用 Recharts 自身数值。
+字体栈、字号阶梯（`--text-*`）与图标默认尺寸见 [packages/web/DESIGN.md](../packages/web/DESIGN.md#typography--spacing) 与 `packages/web/src/styles.css`：
+
+- **排版底线**：`2xs` 仅用于密集只读数据（禁用于控件/正文）；Markdown 标题不小于正文。
+- **图标档位**：**XS 12**（徽章/关闭/`icon-xs`）、**SM 14**（密集行/`icon-sm`/频道次级导航）、**MD 16**（标准按钮与菜单）、**LG 20**（Dialog 40px 圆底图标/`icon-lg`）、**XL 24**（≥48px 容器）。
 - **品牌与空态**：展开侧栏（32px）与登录页（36px）显示 `public/brand/pace-wordmark.webp`，点击以 300ms 轻推接力切换 `public/brand/scenarios/`（不导航、遵循 reduced-motion）。全站空态统一用 `EmptyState`（无框纯留白 + 36px 单色图标块 + 标题 + 一句说明 + 单动作；5 变体 × 4 尺度）；`PageNote` 仅用于已有内容页的内联提示或降级说明；`BusinessIllustration` 仅用于异常态与品牌温度。
 
 ## 5. 对话页与侧栏规范
@@ -39,7 +41,7 @@
 | 场景 | 统一约定 |
 |---|---|
 | 指针反馈三层 | **内容面**（卡片）：`static`/`shadow`/`lift` 三态；**连续行**（表格/列表/树/导航/菜单）：保持平面只换底色（150ms `--ease-out-soft`，表头/静态行不响应）；**控件**（Button/Tabs/Toggle）：按 variant 换底色，Button active 保留 `.cds-btn-squish`（`scale(0.975)` 60ms），输入与浮层不上浮 |
-| 焦点与边框单层契约 | 每控件只许一层常驻焦点信号（`bun run lint:focus` 强检）：① **输入类**（Input/Textarea/Select/Combobox/InputGroup/SourceEditor）聚焦换 1px 中性暖灰边 `.cds-focus-glow` / `input-focus`（composer 换 `shadow-composer-focus`），**不加 2px ring**；错误态仅留单条 `danger` 边框；② **按钮/透明边类**用单层 `focus-visible:ring-2 ring-ring focus-visible:outline-none`（主按钮带 `ring-offset-2`）；③ **已选中填充控件**（checked checkbox/radio/switch）用 `data-checked:focus-visible:outline-2 outline-ring outline-offset-2`。强制颜色模式恢复 2px `Highlight` |
+| 焦点与边框单层契约 | ① **输入类**（Input/Textarea/Select/Combobox/InputGroup/SourceEditor）聚焦换 1px 中性暖灰边 `.cds-focus-glow` / `input-focus`（composer 换 `shadow-composer-focus`），不叠外环；错误态仅留单条 `danger` 边框；② **按钮/透明边类**与**已选中填充控件**保持单层焦点环（主按钮带 `ring-offset-2`）；强制颜色模式恢复 2px `Highlight` |
 | 按钮与页头动作层级 | 每屏一个主任务，`PageHeader` 最多一个 `default` 主按钮，高频次操作至多一个 `outline`，低频动作（导入/导出/归档/删除等）收进末尾 `⋮`（`EllipsisVertical`）菜单，危险项置末；列表行操作同样收进 `icon-sm` `⋮` 菜单。保存中禁用受影响字段与关闭 |
 | 视图切换与抽屉 | 适合卡片的资源/列表默认 `cards` 并用 `ViewToggle` 切 `table`（`?view=` 进 URL，卡片等量展示字段与操作，`Card size="sm"`，`auto-fill minmax(min(100%,256px),1fr)`）；运行 `/runs` 与账户 `/accounts` 默认 `table`；审计与角色权限矩阵仅表格。右侧检查与次级配置统一复用 `InspectorSheet`（`sm` 480 / `md` 560 / `lg` 640px） |
 | 专家卡与受保护入口 | **找专家页的扇形「新建专家」卡与「创建数字分身」卡为用户明确保留入口，不得删除或合并。** 专家卡 `min-h-44`、40px 头像、岗位来自 `AGENT_ROLES`、底部「开始对话」（secondary）+「工牌」（ghost，打开透明 `DialogContent` 竖式证件，石青仅限此处装饰）；卡片不显示 slug/计数 |
@@ -62,20 +64,20 @@
 
 ## 11. 动效
 
-- `@theme` 曲线：`--ease-out-soft`（主交互 150–200ms）、`--ease-out`（浮层 `.cds-overlay-enter` `opacity+scale(.96→1)` 200ms）、`--ease-overshoot`（消息入场 `.message-fade-up` 0.4s）、`--ease-pulse`（等待点/呼吸点）；按钮按压 `.cds-btn-squish` 用 15 阶弹簧 `--btn-spring`。只过渡实际变化属性，**禁止 `transition-all`**。
-- 侧栏宽度 160ms、Logo 切图 300ms、卡片 `lift` 200ms（仅 `hover:hover` 且 `pointer:fine`）；`prefers-reduced-motion: reduce` 全局收敛至 0.01ms，JS Motion 读 `useReducedMotion`。
+- `@theme` 曲线与时值：主交互 150–200ms（`--ease-out-soft`）、浮层 `.cds-overlay-enter` 200ms（`--ease-out`）、消息入场 `.message-fade-up` 0.4s（`--ease-overshoot`）、按钮按压 `.cds-btn-squish` 15 阶弹簧（`--btn-spring`）；只过渡实际变化属性。
+- 侧栏宽度 160ms、Logo 切图 300ms、卡片 `lift` 200ms（仅 `hover:hover` 且 `pointer:fine`）；JS Motion 读 `useReducedMotion`。
 
 ## 12. 实现技术栈（硬性）
 
 | 需求 | 唯一实现 | 约束 |
 |---|---|---|
-| 控件、表单、浮层、分栏、Toast、排序、提及、工具栏 | shadcn/ui（`ui-sdk-nova`）+ `@ui-sdk/react/*` / `@ui-sdk/core` | 直连原生 API，禁 `@radix-ui` / `@base-ui`；`components/ui/` 为原语层，改源码保留 `aria-*` 与键盘行为 |
-| 图标 / 类名 / 动效 | `lucide-react` / `lib/cn.ts` / `motion/react` + CSS transition | `LucideProvider` 全局配 16px/1.75；不引入第二套类名合并 |
+| 控件、表单、浮层、分栏、Toast、排序、提及、工具栏 | shadcn/ui（`ui-sdk-nova`）+ `@ui-sdk/react/*` / `@ui-sdk/core` | 直连原生 API；`packages/web/src/components/ui/` 为原语层，改源码保留 `aria-*` 与键盘行为 |
+| 图标 / 类名 / 动效 | `lucide-react` / `packages/web/src/lib/cn.ts` / `motion/react` + CSS transition | 不引入第二套类名合并 |
 | 状态与路由 | TanStack Query / TanStack Router / TanStack Table / Zustand / RHF | 各守单一职责（见 [ARCHITECTURE §1.2](ARCHITECTURE.md#12-状态与副作用库的职责边界)） |
-| 生成式 UI | `@openuidev/react-lang` `<Renderer>` | 组件映射到 shadcn/ui-sdk，业务不加载 `@openuidev/react-ui` |
+| 生成式 UI | `@openuidev/react-lang` `<Renderer>` | 组件映射到 shadcn/ui-sdk |
 
 ## 13. 禁止
 
-- 卡片套卡片、彩色边框/左边条、emoji 当图标、一页多个同等 `h1`、硬编码 hex/`rgba`/`dark:` 或第二套色表。
-- 把 Logo 颜色或石青/数据蓝扩到普通图标、按钮、焦点或整片工作面（石青仅限工牌装饰，数据蓝仅限 `chart-runs`）。
+- 卡片套卡片、彩色边框/左边条、emoji 当图标、一页多个同等 `h1`、第二套色表。
+- 把 Logo 颜色或石青扩到普通图标、按钮、焦点或整片工作面（石青仅限工牌装饰）。
 - 用次级说明文字弥补布局不足（违 §10）；在受管三套阴影外另造阴影、彩色光晕、大面积装饰渐变或玻璃效果。

@@ -4,18 +4,18 @@
 
 ## 按任务直达
 
-| 任务 | 权威文档 | 常用命令 |
-|---|---|---|
-| 定位前端页面 / API 模块 / 代码边界 | [ARCHITECTURE.md §1.1](ARCHITECTURE.md#11-前端页面地图)、[§1.3](ARCHITECTURE.md#13-api-组织与-http-契约) | — |
-| 改导航 / 信息架构 / ID 约定 | [PROJECT-BRIEF.md §17.2](PROJECT-BRIEF.md#172-导航)、[§16.2](PROJECT-BRIEF.md#162-id-约定) | `bun run dev` |
-| 改布局 / 交互 / 无障碍 / 信息表达 | [DESIGN-SYSTEM.md §9](DESIGN-SYSTEM.md#全站页面布局契约) | `bun run dev` |
-| 改视觉令牌 / 组件外观 | [packages/web/DESIGN.md](../packages/web/DESIGN.md) + `packages/web/src/styles.css` | `bun run dev` |
-| UI 视觉验收 | [packages/web/AGENTS.md](../packages/web/AGENTS.md#ui-验收硬性) | `bun run visual:shots --full --route <路径>` |
-| 升级依赖 / 技术栈 | [`package.json`](../package.json) + [`bun.lock`](../bun.lock) + [DEV-WORKFLOW.md §6](DEV-WORKFLOW.md#6-依赖升级) | `bun outdated --filter '*'` |
-| 加 / 改 oRPC 接口、错误或分页 | [packages/contract/AGENTS.md](../packages/contract/AGENTS.md) + [VALIDATION.md](VALIDATION.md) | `bun run typecheck` |
-| 写数据库迁移 | [packages/db/AGENTS.md](../packages/db/AGENTS.md) | `bun run db:generate && bun run db:migrate` |
-| 跑测试 / 本地 CI | [DEV-WORKFLOW.md §5](DEV-WORKFLOW.md#5-门禁策略个人项目) | `bun run ci:changed` / `ci:fast` / `ci` / `test` |
-| 排查报错 / 踩坑 / 故障应急 | [PITFALLS.md](PITFALLS.md) + [OPERATIONS.md §5](OPERATIONS.md#5-故障排查与应急处置) | — |
+| 任务 | 权威文档 |
+|---|---|
+| 定位前端页面 / API 模块 / 代码边界 | [ARCHITECTURE.md §1.1](ARCHITECTURE.md#11-前端页面地图)、[§1.3](ARCHITECTURE.md#13-api-组织与-http-契约) |
+| 改导航 / 信息架构 / ID 约定 | [PROJECT-BRIEF.md §17.2](PROJECT-BRIEF.md#172-导航)、[§16.2](PROJECT-BRIEF.md#162-id-约定) |
+| 改布局 / 交互 / 无障碍 / 信息表达 | [DESIGN-SYSTEM.md §9](DESIGN-SYSTEM.md#全站页面布局契约) |
+| 改视觉令牌 / 组件外观 | [packages/web/DESIGN.md](../packages/web/DESIGN.md) + `packages/web/src/styles.css` |
+| UI 视觉验收 | [packages/web/AGENTS.md](../packages/web/AGENTS.md#ui-验收硬性) |
+| 升级依赖 / 技术栈 | [`package.json`](../package.json) + [`bun.lock`](../bun.lock) + [DEV-WORKFLOW.md §6](DEV-WORKFLOW.md#6-依赖升级) |
+| 加 / 改 oRPC 接口、错误或分页 | [packages/contract/AGENTS.md](../packages/contract/AGENTS.md) + [VALIDATION.md](VALIDATION.md) |
+| 写数据库迁移 | [packages/db/AGENTS.md](../packages/db/AGENTS.md) |
+| 跑测试 / 本地 CI | [DEV-WORKFLOW.md §5](DEV-WORKFLOW.md#5-门禁策略个人项目) |
+| 排查报错 / 踩坑 / 故障应急 | [PITFALLS.md](PITFALLS.md) + [OPERATIONS.md §5](OPERATIONS.md#5-故障排查与应急处置) |
 
 ## 文档总览
 

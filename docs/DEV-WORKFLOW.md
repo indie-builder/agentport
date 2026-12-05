@@ -22,7 +22,7 @@
 4. **实现（子代理并行）**：
    - 开工前按类别查 `docs/PITFALLS.md`、报错按症状查。涉及参考 UI 时先实操目标控件，配色外观以 `packages/web/DESIGN.md` 为准、布局以 `docs/DESIGN-SYSTEM.md` 为准。
    - **主会话永远不写代码**：源码、测试、配置、脚本、迁移全部派子代理按文件边界并行（写明目标 `packages/<pkg>/AGENTS.md`）；仅「用户本轮明确要求主会话直接改」或「已同意的单行配置修正」例外。
-   - 阶段固定为「先实现目标 → 完善实现 → 按规范交付」。单文件硬顶 3000 行（`bun run lint:lines`），超限时按领域边界重构；只在已有真实变化处放 Seam。共享校验在入口调用同一实现，不重复写。
+   - 阶段固定为「先实现目标 → 完善实现 → 按规范交付」。单文件超限按领域边界重构；只在已有真实变化处放 Seam。共享校验在入口调用同一实现，不重复写。
 5. **Review（风险分级）**：先过 `bun run ci:fast`，再交只读独立评审子代理并核对模块规则：
    - **轻量聚焦评审**：文档、纯测试、样式微调与单模块局部修复，且不涉及跨包契约、DB/迁移、安全、并发/状态机或大重构。
    - **深度独立终审**：涉及跨包契约、DB/迁移、鉴权安全、并发状态机、核心重构或大 diff，必须由高能力独立评审子代理终审；后续轮次只复核修复与新增影响。
@@ -50,13 +50,12 @@
 - **三档 AX 验证契约**（`scripts/ci.ts`）：
   - **Tier 0 · 防腐底线 `bun run ci:fast`**（暖 ~0.06s / 冷 ~1.9s）：全量静态/架构/类型/死代码/棘轮/设计令牌/DB 漂移/文档护栏（跳过 `build:web`、`openui:check`、`formal`、`test`、`e2e`）。**每次代码交付必跑**。
   - **Tier 1 · 日常默认验收 `bun run ci:changed`**（~0.1–4s）：Tier 0 + 按 git diff 与依赖图裁剪受影响阶段及后端测试分片。**日常功能与修复默认以此交付**。
-  - **Tier 2 · 全量兜底 `bun run ci`**（暖 ~3.3s / 冷 ~11s，支持 `--no-cache` / `CI_NO_CACHE=1`，另提供 `ci:e2e`、`ci:security`、`--json`、`--verbose`）：全仓护栏 + 全量 7 文件 42 用例后端测试。用于公共底座改动、依赖升级、发版与巡检。
+  - **Tier 2 · 全量兜底 `bun run ci`**（暖 ~3.3s / 冷 ~11s，支持 `--no-cache` / `CI_NO_CACHE=1`，另提供 `ci:e2e`、`ci:security`、`--json`、`--verbose`）：全仓护栏 + 全量后端测试。用于公共底座改动、依赖升级、发版与巡检。
 - **编排细节**：DAG 并行直连二进制（sidecar 并发默认 `clamp(floor(cores/2), 4, 6)`，`CI_SIDECAR_CONCURRENCY` 可覆写）；内容寻址缓存 `.cache/ci/v1/` 覆盖 18 个确定性阶段（`test`/`e2e`/`audit:high` 始终活跑）；`scripts/ci-planner.ts` + `scripts/test-backend-sharded.ts` 将纯单测零容器直跑、集成测试共享 1 个临时 Redis 容器并经 `scripts/check-dist-fresh.ts` 预检 dist；`scripts/verify-formal.ts` 跑 TLA+ 状态机检验。收紧基线用 `bun run ratchet:tighten`。
 
 ## 6. 依赖升级
 
-- 版本唯一来源是根 `package.json`、`bun.lock` 与镜像配置；查过期用 `bun outdated --filter '*'`。
-- **Node.js 与 `@types/node` 永久锁定 24.x**，忽略 26+ 提示。
+- 版本唯一来源是根 `package.json`、`bun.lock` 与镜像配置；查过期用 `bun outdated --filter '*'`（Node.js 与 `@types/node` 锁 24.x，见 §7）。
 - 升级后按改动面跑 `bun run ci`（UI 改动加 `bun run visual:shots`），结果记入 PR 或 `CHANGELOG.md`。
 
 ## 7. 规则与机械执行手段总表
@@ -65,19 +64,19 @@
 
 | 规则 / 错误类别 | 层级 | 唯一执行入口 |
 |---|---|---|
-| UI 原语只用 `@ui-sdk/react` + shadcn/ui（禁 Radix/Base UI）、禁硬编码 hex/`dark:`/逐个传 `strokeWidth`、统一 `storage.ts` | 架构 + Lint + CI | `scripts/check-project-contract.mjs` → `scripts/contract/`（`bun run lint:contract`） |
+| UI 原语只用 `@ui-sdk/react` + shadcn/ui（禁 Radix/Base UI/@openuidev/react-ui）、禁硬编码 hex/颜色函数/`dark:`/`transition-all`/逐个传 `strokeWidth`、令牌作用域（`badge-accent`/`chart-runs`）、CSS `@layer ui-sdk` 顺序与 `prefers-reduced-motion`、统一 `storage.ts` | 架构 + Lint + CI | `scripts/check-project-contract.mjs` → `scripts/contract/rules-web.ts`（`bun run lint:contract`） |
 | 焦点与边框单层契约（禁叠环、`outline-none`、slider 焦点态） | Lint + CI | `scripts/check-focus-contract.mjs`（`bun run lint:focus`） |
 | Tailwind 令牌、未知类、内联样式与 `no-restyle` 棘轮 | Lint + CI | `packages/web/.oxlintrc.json`（`bun run lint:design`） |
-| 8 包单向 DAG、零文件/模块/子域循环、API 内部单向分层、禁散落 `process.env` / 裸 `bodyLimit`、Worker 单组合根 | 架构 + Lint + CI | `scripts/check-project-contract.mjs`（`bun run lint:contract`） |
+| 8 包单向 DAG、零文件/模块/子域循环、API 内部单向分层、禁散落 `process.env` / 裸 `bodyLimit`、Worker 单组合根、`Bun.serve` `idleTimeout: 0` | 架构 + Lint + CI | `scripts/check-project-contract.mjs`（`bun run lint:contract`） |
 | DB 层禁读 `process.env`（连接与 `max` 由 `createDb(url, { max })` 传入） | 架构 + Lint + CI | `packages/db/src/client.ts` + `bun run lint:contract` |
-| API 禁 `safeParse`、禁直接抛 `ORPCError`/`ZodError`、禁直接 Drizzle DML / `sql` 写操作 | 架构 + Lint + CI | `packages/api/src/http/orpc.ts`、`packages/db/src/repo/` + `bun run lint:contract` |
+| 契约路径禁 `/api` 前缀、API 禁 `safeParse`、禁直接抛 `ORPCError`/`ZodError`、禁直接 Drizzle DML / `sql` 写操作 | 架构 + Lint + CI | `packages/api/src/http/orpc.ts`、`packages/db/src/repo/` + `bun run lint:contract` |
 | 每条 oRPC 过程声明 `access` 并统一鉴权 | 架构 + 运行时 | `packages/api/src/http/orpc.ts` + `packages/api/src/http/middleware.ts` |
 | DB `LIKE`/`ILIKE` 转义、DB 枚举与 `CHECK` 派生自 shared、业务日志走 `@agentport/core/logger` | 架构 + Lint + CI | `packages/db/src/repo/like.ts`、`packages/core/src/logger.ts` + `bun run lint:contract` |
-| 多包共享依赖走 `workspaces.catalog`、Node 24.x 锁定、`Dockerfile` 与工作区同步 | 架构 + Lint + CI | `scripts/contract/rules-manifests.ts`（`bun run lint:contract`） |
+| 多包共享依赖走 `workspaces.catalog`、Node 24.x 锁定、`trustedDependencies` 白名单、`Dockerfile` 与工作区同步、Compose `127.0.0.1` 绑定与 Redis `--requirepass` | 架构 + Lint + CI | `scripts/contract/rules-manifests.ts`（`bun run lint:contract`） |
 | 单文件行数上限（src 800 / test 1500 + `file-lines.json` 棘轮 + 3000 硬顶）与抑制注释棘轮 | Lint + CI | `scripts/check-file-lines.mjs`、`scripts/check-ratchets.mjs`（`bun run ratchet:tighten`） |
 | 零死代码 / 未使用导出与依赖（Knip） | Lint + CI | `knip.json`（`bun run lint:deadcode`） |
 | 测试前 `dist` 过期预检、OpenUI spec 同步、DB Schema ↔ Migration 一致性 | CI | `scripts/check-dist-fresh.ts`、`scripts/check-openui.mjs`、`scripts/check-db-migrations.ts` |
-| 文档链接/锚点/行内路径、禁 `pnpm`/`npm`、`PITFALLS` 1:1 索引、`AGENTS.md` 字节上限 | Lint + CI | `scripts/check-docs.mjs`（`bun run lint:docs`） |
-| 禁显式 `any`、零警告契约、格式与全仓类型检查 | 类型 + Lint + CI | `bunfig.toml` + `.oxlintrc.json` + `tsconfig*.json` + `bun check` |
+| 文档链接/锚点/行内路径、禁 `pnpm`/`npm`、`PITFALLS` 1:1 索引、`AGENTS.md` 字节上限、项目技能与 `docs/README.md` 索引覆盖 | Lint + CI | `scripts/check-docs.mjs`（`bun run lint:docs`） |
+| 禁显式 `any`、`eval`/`new Function`、零警告契约、格式与全仓类型检查 | 类型 + Lint + CI | `bunfig.toml` + `.oxlintrc.json` + `tsconfig*.json` + `bun check` |
 | 并发/重放状态机不变量（Agent Run 生命周期、调度器 sync 单飞） | 形式化 + CI | `formal/agent-run-lifecycle/AgentRunLifecycle.tla`、`formal/scheduler-sync/SchedulerSync.tla`（`bun run verify:formal`） |
 | 高危依赖安全审计（按需联网） | 安全 + CI | `bun run audit:high` / `bun run ci:security` |

@@ -67,22 +67,29 @@ function checkPackageBoundaries(ctx: ContractContext): void {
     }
   }
   if (ctx.hasRule('contract-import')) {
-    ctx.checkForbiddenImports(
-      ctx.contractFiles,
-      [
-        '@agentport/db',
-        '@agentport/api',
-        '@agentport/worker',
-        '@agentport/core',
-        '@agentport/web',
-        '@agentport/sandbox',
-      ],
-      (f, i) =>
-        ctx.report(
-          'contract-import',
-          `${ctx.rel(f)}:${i.line}: contract 禁止引入 ${i.specifier}（packages/contract 只允许依赖 @agentport/shared、zod 与 @orpc/contract）`,
-        ),
-    );
+    for (const f of ctx.contractFiles) {
+      for (const i of ctx.getModuleImports(f)) {
+        if (
+          i.specifier.startsWith('node:') ||
+          [
+            '@agentport/db',
+            '@agentport/api',
+            '@agentport/worker',
+            '@agentport/core',
+            '@agentport/web',
+            '@agentport/sandbox',
+            'drizzle-orm',
+            'bullmq',
+            'hono',
+          ].some((p) => ctx.matchesPackage(i.specifier, p))
+        ) {
+          ctx.report(
+            'contract-import',
+            `${ctx.rel(f)}:${i.line}: contract 禁止引入 ${i.specifier}（packages/contract 只允许依赖 @agentport/shared、zod 与 @orpc/contract）`,
+          );
+        }
+      }
+    }
   }
   if (ctx.hasRule('db-import')) {
     ctx.checkForbiddenImports(
@@ -114,6 +121,9 @@ function checkPackageBoundaries(ctx: ContractContext): void {
         '@agentport/sandbox',
         '@agentport/contract',
         '@agentport/web',
+        'drizzle-orm',
+        'bullmq',
+        'hono',
       ],
       (f, i) =>
         ctx.report(
@@ -143,6 +153,9 @@ function checkPackageBoundaries(ctx: ContractContext): void {
         '@agentport/worker',
         '@agentport/contract',
         '@agentport/web',
+        'drizzle-orm',
+        'bullmq',
+        'hono',
       ],
       (f, i) =>
         ctx.report(

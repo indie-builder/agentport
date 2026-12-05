@@ -16,6 +16,8 @@ const API_RULES = [
   'api-no-orpc-zod-throw',
   'api-no-raw-dml',
   'error-message-duplicate',
+  'contract-no-api-prefix',
+  'bun-serve-idle-timeout',
 ] as const;
 
 const routerRe = /^packages\/api\/src\/modules\/[^/]+\/router\.ts$/;
@@ -31,6 +33,8 @@ const sqlUpdateSetRe = new RegExp(
   'i',
 );
 const dmlMethods = ['insert', 'update', 'delete'];
+const apiPrefixRe = /^\/api(?:\/|$)/;
+const routeSpecRe = /^(?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS)(?::\d{3})?\s+(\S+)$/;
 
 function resolveApiSpecPath(ctx: ContractContext, file: string, spec: string): string | null {
   const resolved = ctx.resolveModule(file, spec);
@@ -252,6 +256,88 @@ function checkApiAstRules(ctx: ContractContext): void {
   }
 }
 
+function checkContractApiPrefix(ctx: ContractContext): void {
+  if (!ctx.hasRule('contract-no-api-prefix')) return;
+  for (const file of ctx.contractFiles) {
+    const dp = ctx.rel(file);
+    const stripped = ctx.readStripped(file);
+    if (!stripped.includes('/api')) continue;
+    ctx.readModule(file).program.traverse({
+      'CallExpression|OptionalCallExpression'(path) {
+        const line = path.node.loc?.start.line ?? 0;
+        const calleePath = ctx.unwrapNodePath(path.get('callee'));
+        const isRouteCall =
+          (calleePath.isMemberExpression() || calleePath.isOptionalMemberExpression()) &&
+          (ctx.isMember(calleePath.node, 'route') || ctx.isMember(calleePath.node, '$route'));
+        if (isRouteCall) {
+          const arg0 = ctx.unwrapExpression(path.node.arguments[0]);
+          if (arg0?.type !== 'ObjectExpression') return;
+          for (const prop of arg0.properties) {
+            if (prop.type !== 'ObjectProperty') continue;
+            const key = !prop.computed && prop.key.type === 'Identifier' ? prop.key.name : ctx.stringLiteral(prop.key);
+            if (key !== 'path') continue;
+            const pathVal = ctx.stringLiteral(prop.value);
+            if (pathVal && apiPrefixRe.test(pathVal)) {
+              ctx.report(
+                'contract-no-api-prefix',
+                `${dp}:${prop.loc?.start.line ?? line}: 契约路由 path 禁止以 /api 开头（${JSON.stringify(pathVal)}）；统一在 packages/api/src/routes/index.ts 挂载 /api 前缀`,
+              );
+            }
+          }
+          return;
+        }
+        const arg0 = ctx.stringLiteral(path.node.arguments[0]);
+        if (!arg0) return;
+        const isScopeCall =
+          (calleePath.isIdentifier() && (calleePath.node.name === 'scope' || calleePath.node.name === 'scopeA')) ||
+          ((calleePath.isMemberExpression() || calleePath.isOptionalMemberExpression()) &&
+            (ctx.isMember(calleePath.node, 'scope') || ctx.isMember(calleePath.node, 'scopeA')));
+        const routePath = isScopeCall ? arg0 : routeSpecRe.exec(arg0)?.[1];
+        if (routePath && apiPrefixRe.test(routePath)) {
+          ctx.report(
+            'contract-no-api-prefix',
+            `${dp}:${line}: 契约路由禁止以 /api 开头（${JSON.stringify(arg0)}）；统一在 packages/api/src/routes/index.ts 挂载 /api 前缀`,
+          );
+        }
+      },
+    });
+  }
+}
+
+function checkBunServeIdleTimeout(ctx: ContractContext): void {
+  if (!ctx.hasRule('bun-serve-idle-timeout')) return;
+  for (const file of [...ctx.apiFiles, ...ctx.workerFiles]) {
+    const dp = ctx.rel(file);
+    const stripped = ctx.readStripped(file);
+    if (!/\bBun\b/.test(stripped) || !/\bserve\b/.test(stripped)) continue;
+    ctx.readModule(file).program.traverse({
+      'CallExpression|OptionalCallExpression'(path) {
+        const calleePath = ctx.unwrapNodePath(path.get('callee'));
+        if (!calleePath.isMemberExpression() && !calleePath.isOptionalMemberExpression()) return;
+        if (!ctx.isMember(calleePath.node, 'serve') || !ctx.isUnboundGlobalOrMember(calleePath.get('object'), 'Bun'))
+          return;
+        const arg0 = ctx.unwrapExpression(path.node.arguments[0]);
+        if (arg0?.type !== 'ObjectExpression') return;
+        let idleTimeoutProp: (typeof arg0.properties)[number] | undefined;
+        for (const prop of arg0.properties) {
+          if (prop.type !== 'ObjectProperty') continue;
+          const key = !prop.computed && prop.key.type === 'Identifier' ? prop.key.name : ctx.stringLiteral(prop.key);
+          if (key === 'idleTimeout') idleTimeoutProp = prop;
+        }
+        const val =
+          idleTimeoutProp?.type === 'ObjectProperty' && !idleTimeoutProp.shorthand
+            ? ctx.unwrapExpression(idleTimeoutProp.value)
+            : undefined;
+        if (val?.type === 'NumericLiteral' && val.value === 0) return;
+        ctx.report(
+          'bun-serve-idle-timeout',
+          `${dp}:${path.node.loc?.start.line ?? 0}: Bun.serve 必须显式设置 idleTimeout: 0，避免默认 10s 空闲超时切断 SSE/长连接`,
+        );
+      },
+    });
+  }
+}
+
 function checkDuplicateErrorMessages(ctx: ContractContext): void {
   if (!ctx.hasRule('error-message-duplicate')) return;
   const errorFiles = [ctx.apiFiles, ctx.workerFiles, ctx.coreFiles, ctx.sharedFiles, ctx.contractFiles]
@@ -394,6 +480,8 @@ export const apiRulesModule: RuleModule = {
   run(ctx) {
     checkApiStaticRules(ctx);
     checkApiAstRules(ctx);
+    checkContractApiPrefix(ctx);
+    checkBunServeIdleTimeout(ctx);
     checkDuplicateErrorMessages(ctx);
   },
 };

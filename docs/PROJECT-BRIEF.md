@@ -4,28 +4,11 @@
 
 ## 1. 产品目标与核心原则
 
-PACE（仓库名 `agentport`）是单机优先的内部智能体运行平台：接入 HTTP API / MCP 服务，用官方 `.claude/` 文件定义智能体，在隔离 Docker 沙盒中经 Claude Agent SDK 运行并观测交付。
-
-- **技术栈**：Bun + TypeScript monorepo；前端 React 19 + Vite 8 + Tailwind CSS 4 + shadcn/ui + `@ui-sdk/react` + TanStack Router/Query/Table + Zustand + React Hook Form；后端 Hono + oRPC + Zod 4 + Drizzle ORM（`bun-sql`）+ BullMQ + Effect；数据 PostgreSQL 18（pgvector）+ Redis 8；智能体唯一底座 `@anthropic-ai/claude-agent-sdk`。
-- **第一性不变量**：文件系统（`.claude/`）是智能体定义唯一投影，DB 是编辑来源；个人记忆权威为 DB（`user_preferences`），专家记忆权威为 `agent-memory/` 文件；只保留 Claude Agent SDK 一套执行底座。
+PACE（仓库名 `agentport`）是单机优先的内部智能体运行平台：接入 HTTP API / MCP 服务，用官方 `.claude/` 文件定义智能体，在隔离 Docker 沙盒中经 Claude Agent SDK 运行并观测交付；个人记忆权威为 DB（`user_preferences`），专家记忆权威为 `agent-memory/` 文件。
 
 ## 16.2 ID 约定
 
-常规业务实体主键统一由 `@agentport/db` 的 `newId(entity)` 在应用层生成 TypeID（`<prefix>_<uuidv7 base32>`，时间有序、自解释）；完整前缀以 `packages/db/src/id.ts` 为准：
-
-| 实体 | 前缀 | 实体 | 前缀 | 实体 | 前缀 |
-|---|---|---|---|---|---|
-| server | `srv` | api tool | `tool` | agent | `agt` |
-| conversation | `conv` | message | `msg` | channel | `chn` |
-| channel message | `chm` | run | `run` | notification | `ntf` |
-| run feedback | `rfb` | api token | `atk` | webhook endpoint | `whe` |
-| webhook delivery | `whd` | external request | `xrq` | runtime environment | `rte` |
-| runtime env version | `rtev` | agent workflow | `awf` | audit | `aud` |
-| knowledge base | `kb` | knowledge folder | `kfd` | knowledge document | `kdoc` |
-| knowledge version | `kdv` | knowledge chunk | `kchk` | knowledge tag | `ktag` |
-| knowledge job | `kjob` | knowledge source | `ksrc` | knowledge source range | `krng` |
-| knowledge sync run | `ksyn` | knowledge sync item | `ksit` | knowledge wiki page | `kwp` |
-| knowledge wiki version | `kwv` | knowledge model profile | `kmp` | — | — |
+常规业务实体主键统一由 `packages/db/src/id.ts` 的 `newId(entity)` 在应用层生成 TypeID（`<prefix>_<uuidv7 base32>`，时间有序、自解释）；完整前缀清单以该文件 `idPrefixes` 为唯一真源。
 
 **显式例外**：
 
@@ -35,7 +18,7 @@ PACE（仓库名 `agentport`）是单机优先的内部智能体运行平台：�
 
 ## 17.2 导航
 
-当前有效的信息架构与侧栏导航树（视觉与交互细则见 [DESIGN-SYSTEM.md §7](DESIGN-SYSTEM.md)）：
+当前有效的信息架构与侧栏导航树（布局与交互细则见 [DESIGN-SYSTEM.md §9](DESIGN-SYSTEM.md#9-组件与交互契约)）：
 
 ```text
 工作

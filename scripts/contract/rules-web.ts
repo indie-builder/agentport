@@ -6,22 +6,43 @@ import type { ContractContext, RuleModule } from './context.js';
 
 const WEB_RULES = [
   'web-banned-primitive',
+  'web-no-openui-react-ui',
   'lucide-icon-size',
   'web-hardcoded-hex',
+  'web-hardcoded-color-fn',
+  'web-token-scope',
   'button-variants-concat',
   'web-localstorage',
   'web-no-dark-variant',
+  'web-no-transition-all',
   'styles-dark-variant',
   'styles-dark-block',
   'styles-muted-token',
   'styles-radius-4xl',
   'styles-shadow',
+  'styles-ui-sdk-layer-order',
+  'styles-reduced-motion',
   'collapsible-panel-visibility',
 ] as const;
 
 const iconRe = /import\s*\{([^}]*)\}\s*from\s*['"]lucide-react['"]/;
 const webDarkVariantRe =
   /(?:^|[\s'"`])(?:(?:[a-z0-9_*\-@]+(?:\/[a-z0-9_-]+)?(?:\[[^\]]*\])?(?:\/[a-z0-9_-]+)?|\[[^\]]+\]):)*dark:[a-z0-9![(\-@*]/i;
+const transitionAllRe = /\btransition-all\b/;
+const colorFnRe = /\b(?:rgba?|hsla?|oklch)\s*\(/i;
+const badgeAccentRe = /\bbadge-accent(?:-soft)?\b/;
+const chartRunsRe = /\bchart-runs\b/;
+const badgeAccentAllowed = new Set([
+  'packages/web/src/pages/agents/agents-page.tsx',
+  'packages/web/src/components/ui/avatar.tsx',
+]);
+const chartRunsAllowed = new Set([
+  'packages/web/src/pages/overview-trend-chart.tsx',
+  'packages/web/src/pages/eval/runs-tab.tsx',
+  'packages/web/src/components/chat/chat-thread/data-domain-result.tsx',
+  'packages/web/src/components/agent/agent-overview.tsx',
+  'packages/web/src/openui/components/charts.tsx',
+]);
 
 function readCssToken(ctx: ContractContext, css: string, name: string) {
   const m = css.match(new RegExp(`${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:\\s*([^;]+);`));
@@ -29,24 +50,49 @@ function readCssToken(ctx: ContractContext, css: string, name: string) {
 }
 
 function checkWebFiles(ctx: ContractContext): void {
-  const [chkPrim, chkIcon, chkHex, chkBtn, chkStor, chkDark] = [
+  const [chkPrim, chkOpenUi, chkIcon, chkHex, chkColorFn, chkTokenScope, chkBtn, chkStor, chkDark, chkTransAll] = [
     'web-banned-primitive',
+    'web-no-openui-react-ui',
     'lucide-icon-size',
     'web-hardcoded-hex',
+    'web-hardcoded-color-fn',
+    'web-token-scope',
     'button-variants-concat',
     'web-localstorage',
     'web-no-dark-variant',
+    'web-no-transition-all',
   ].map((r) => ctx.hasRule(r));
-  if (!chkPrim && !chkIcon && !chkHex && !chkBtn && !chkStor && !chkDark) return;
+  if (
+    !chkPrim &&
+    !chkOpenUi &&
+    !chkIcon &&
+    !chkHex &&
+    !chkColorFn &&
+    !chkTokenScope &&
+    !chkBtn &&
+    !chkStor &&
+    !chkDark &&
+    !chkTransAll
+  )
+    return;
 
   for (const file of ctx.webFiles) {
     const dp = ctx.rel(file);
-    if (chkPrim) {
+    if (chkPrim || chkOpenUi) {
       for (const imp of ctx.getModuleImports(file)) {
-        if (ctx.matchesPackage(imp.specifier, '@radix-ui') || ctx.matchesPackage(imp.specifier, '@base-ui')) {
+        if (
+          chkPrim &&
+          (ctx.matchesPackage(imp.specifier, '@radix-ui') || ctx.matchesPackage(imp.specifier, '@base-ui'))
+        ) {
           ctx.report(
             'web-banned-primitive',
             `${dp}:${imp.line}: 引入 ${imp.specifier}（改用 @ui-sdk/react 或 packages/web/src/components/ui/）`,
+          );
+        }
+        if (chkOpenUi && ctx.matchesPackage(imp.specifier, '@openuidev/react-ui')) {
+          ctx.report(
+            'web-no-openui-react-ui',
+            `${dp}:${imp.line}: 禁止引入 ${imp.specifier}（改用 packages/web/src/openui/ 或 @openuidev/react-lang）`,
           );
         }
       }
@@ -116,23 +162,53 @@ function checkWebFiles(ctx: ContractContext): void {
           );
       }
     }
-    if (chkDark && /dark:\S/i.test(ctx.readStripped(file))) {
+    const stripped = chkDark || chkTransAll || chkColorFn || chkTokenScope ? ctx.readStripped(file) : '';
+    const needDark = chkDark && /dark:\S/i.test(stripped);
+    const needTransAll = chkTransAll && transitionAllRe.test(stripped);
+    const needColorFn = chkColorFn && !file.includes('/components/ui/') && colorFnRe.test(stripped);
+    const forbidBadgeAccent = chkTokenScope && !badgeAccentAllowed.has(dp) && badgeAccentRe.test(stripped);
+    const forbidChartRuns =
+      chkTokenScope && !chartRunsAllowed.has(dp) && !/chart/i.test(dp) && chartRunsRe.test(stripped);
+    if (needDark || needTransAll || needColorFn || forbidBadgeAccent || forbidChartRuns) {
+      const checkLiteral = (val: string, line: number) => {
+        if (needDark && webDarkVariantRe.test(val)) {
+          ctx.report('web-no-dark-variant', `${dp}:${line}: 禁止使用 dark: 变体类（本项目仅亮色，删除无用 dark: 类）`);
+        }
+        if (needTransAll && transitionAllRe.test(val)) {
+          ctx.report(
+            'web-no-transition-all',
+            `${dp}:${line}: 禁止使用 transition-all（改用 transition-colors / transition-opacity / transition-shadow / transition-[...] 明确指定过渡属性）`,
+          );
+        }
+        if (needColorFn) {
+          const m = colorFnRe.exec(val);
+          if (m) {
+            ctx.report(
+              'web-hardcoded-color-fn',
+              `${dp}:${line}: 禁止硬编码颜色函数 ${m[0].trim()}...（改用 packages/web/src/styles.css @theme tokens）`,
+            );
+          }
+        }
+        if (forbidBadgeAccent && badgeAccentRe.test(val)) {
+          ctx.report(
+            'web-token-scope',
+            `${dp}:${line}: badge-accent / badge-accent-soft 仅限工牌与 Avatar 使用（改用 bg-chip / bg-hover / bg-selected / text-fg 等中性令牌）`,
+          );
+        }
+        if (forbidChartRuns && chartRunsRe.test(val)) {
+          ctx.report(
+            'web-token-scope',
+            `${dp}:${line}: chart-runs 仅限图表组件使用（改用 bg-chip / bg-hover / text-fg / text-muted-foreground 等中性令牌）`,
+          );
+        }
+      };
       ctx.readModule(file).program.traverse({
         StringLiteral(path) {
-          if (!isInTypePosition(path) && webDarkVariantRe.test(path.node.value)) {
-            ctx.report(
-              'web-no-dark-variant',
-              `${dp}:${path.node.loc?.start.line ?? 0}: 禁止使用 dark: 变体类（本项目仅亮色，删除无用 dark: 类）`,
-            );
-          }
+          if (!isInTypePosition(path)) checkLiteral(path.node.value, path.node.loc?.start.line ?? 0);
         },
         TemplateElement(path) {
-          if (!isInTypePosition(path) && webDarkVariantRe.test(path.node.value.cooked ?? path.node.value.raw)) {
-            ctx.report(
-              'web-no-dark-variant',
-              `${dp}:${path.node.loc?.start.line ?? 0}: 禁止使用 dark: 变体类（本项目仅亮色，删除无用 dark: 类）`,
-            );
-          }
+          if (!isInTypePosition(path))
+            checkLiteral(path.node.value.cooked ?? path.node.value.raw, path.node.loc?.start.line ?? 0);
         },
       });
     }
@@ -149,9 +225,34 @@ function checkStyles(ctx: ContractContext): void {
       'styles-muted-token',
       'styles-radius-4xl',
       'styles-shadow',
+      'styles-ui-sdk-layer-order',
+      'styles-reduced-motion',
     ])
   ) {
     const css = ctx.stripCssComments(ctx.read(stylesPath));
+    const uiSdkLayer = /@layer\s+ui-sdk\s*;/.exec(css);
+    const tailwindImport = /@import\s+['"]tailwindcss['"]\s*;/.exec(css);
+    if (!uiSdkLayer) {
+      ctx.report(
+        'styles-ui-sdk-layer-order',
+        'packages/web/src/styles.css: 缺少 @layer ui-sdk;（须声明在 @import "tailwindcss"; 之前）',
+      );
+    } else if (tailwindImport && uiSdkLayer.index > tailwindImport.index) {
+      ctx.report(
+        'styles-ui-sdk-layer-order',
+        `packages/web/src/styles.css:${ctx.lineAt(css, uiSdkLayer.index)}: @layer ui-sdk; 必须声明在 @import "tailwindcss"; 之前`,
+      );
+    }
+    if (
+      !/@media\s*\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)\s*\{\s*\*\s*,\s*\*::before\s*,\s*\*::after\s*\{[^}]*animation-duration\s*:\s*0\.01ms/.test(
+        css,
+      )
+    ) {
+      ctx.report(
+        'styles-reduced-motion',
+        'packages/web/src/styles.css: 缺少全局 @media (prefers-reduced-motion: reduce) 降级规则（须包含 *, *::before, *::after 与 animation-duration: 0.01ms）',
+      );
+    }
     if (!css.includes('@custom-variant dark (&:where(.dark, .dark *));')) {
       ctx.report(
         'styles-dark-variant',
