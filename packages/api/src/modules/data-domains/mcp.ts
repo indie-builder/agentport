@@ -22,12 +22,11 @@ export interface DataDomainServerInput {
   signal?: AbortSignal | undefined;
 }
 
-const runSqlInputSchema = z.strictObject({
+const runSqlSchema = z.strictObject({
   sql: z.string().trim().min(1).describe('Read-only SQL against the bound data domain models.'),
   maxRows: z.number().int().min(1).max(10_000).default(500),
 });
-
-const queryResponseSchema = z.discriminatedUnion('ok', [
+const queryResSchema = z.discriminatedUnion('ok', [
   z.object({
     ok: z.literal(true),
     columns: z.array(z.string()).max(200),
@@ -38,59 +37,40 @@ const queryResponseSchema = z.discriminatedUnion('ok', [
   z.object({ ok: z.literal(false) }),
 ]);
 
-export function buildDataDomainServer(input: DataDomainServerInput): McpHttpHandler {
-  const loadOnline = async (signal: AbortSignal) => {
-    signal.throwIfAborted();
-    const domain = await repo.platform.getDataDomain(input.db, input.dataDomainId);
-    signal.throwIfAborted();
+export function buildDataDomainServer(inp: DataDomainServerInput): McpHttpHandler {
+  const { db, dataDomainId: domId, serverId, runId, log } = inp;
+  const warn = (msg: string) => ({
+    warn: () => log.warn({ dataDomainId: domId, serverId, runId }, msg),
+  });
+  const runTimed = (
+    reqSig: AbortSignal,
+    errCode: string,
+    errMsg: string,
+    fn: (sig: AbortSignal) => Promise<CallToolResult>,
+  ) =>
+    Effect.runPromiseExit(
+      Effect.tryPromise({ try: fn, catch: () => errCode }).pipe(Effect.timeout(30_000)),
+      { signal: inp.signal ? AbortSignal.any([inp.signal, reqSig]) : reqSig },
+    ).then((exit) => (exit._tag === 'Success' ? exit.value : toolError(errCode, errMsg)));
+
+  const loadOnline = async (sig: AbortSignal) => {
+    sig.throwIfAborted();
+    const domain = await repo.platform.getDataDomain(db, domId);
+    sig.throwIfAborted();
     if (!domain?.onlineVersionId) return null;
-    const version = await repo.platform.getDataDomainVersion(input.db, domain.onlineVersionId);
-    signal.throwIfAborted();
+    const version = await repo.platform.getDataDomainVersion(db, domain.onlineVersionId);
+    sig.throwIfAborted();
     if (
       !version ||
-      version.dataDomainId !== input.dataDomainId ||
+      version.dataDomainId !== domId ||
       version.status !== 'ready' ||
       !version.mdlManifest?.trim()
-    ) {
+    )
       return null;
-    }
     return { domain, version, mdlManifest: version.mdlManifest };
   };
 
-  const auditQuery = async (
-    sql: string,
-    versionId: string | null,
-    rowCount: number | null,
-    succeeded: boolean,
-    durationMs: number,
-  ) =>
-    repo.audit.writeAudit(
-      input.db,
-      {
-        warn: () =>
-          input.log.warn(
-            { dataDomainId: input.dataDomainId, serverId: input.serverId, runId: input.runId },
-            'data domain query audit write failed',
-          ),
-      },
-      {
-        actor: input.runId,
-        actorKind: 'agent',
-        action: 'data_domain.query',
-        target: input.serverId,
-        status: succeeded ? 'ok' : 'error',
-        durationMs,
-        input: {
-          dataDomainId: input.dataDomainId,
-          versionId,
-          sql: sql.slice(0, 500),
-          rowCount,
-          status: succeeded ? 'success' : 'failed',
-        },
-      },
-    );
-
-  const recordQuery = async (entry: {
+  const recordQuery = async (e: {
     sql: string;
     versionId: string | null;
     rowCount: number | null;
@@ -98,63 +78,68 @@ export function buildDataDomainServer(input: DataDomainServerInput): McpHttpHand
     durationMs: number;
     actorBusinessId: string | null;
   }) => {
-    await auditQuery(entry.sql, entry.versionId, entry.rowCount, entry.succeeded, entry.durationMs);
-    const written = await repo.platform
-      .writeDataDomainQueryLog(input.db, {
-        dataDomainId: input.dataDomainId,
-        versionId: entry.versionId,
-        serverId: input.serverId,
-        runId: input.runId,
-        actorBusinessId: entry.actorBusinessId,
-        sqlSummary: entry.sql.slice(0, 500),
-        rowCount: entry.rowCount,
-        status: entry.succeeded ? 'ok' : 'error',
-        durationMs: entry.durationMs,
+    const sqlSummary = e.sql.slice(0, 500);
+    await repo.audit.writeAudit(db, warn('data domain query audit write failed'), {
+      actor: runId,
+      actorKind: 'agent',
+      action: 'data_domain.query',
+      target: serverId,
+      status: e.succeeded ? 'ok' : 'error',
+      durationMs: e.durationMs,
+      input: {
+        dataDomainId: domId,
+        versionId: e.versionId,
+        sql: sqlSummary,
+        rowCount: e.rowCount,
+        status: e.succeeded ? 'success' : 'failed',
+      },
+    });
+    const ok = await repo.platform
+      .writeDataDomainQueryLog(db, {
+        dataDomainId: domId,
+        versionId: e.versionId,
+        serverId,
+        runId,
+        actorBusinessId: e.actorBusinessId,
+        sqlSummary,
+        rowCount: e.rowCount,
+        status: e.succeeded ? 'ok' : 'error',
+        durationMs: e.durationMs,
       })
       .then(() => true)
       .catch(() => {
-        input.log.warn(
-          { dataDomainId: input.dataDomainId, runId: input.runId },
-          'data domain query log write failed',
-        );
+        log.warn({ dataDomainId: domId, runId }, 'data domain query log write failed');
         return false;
       });
-    if (!written) return;
-    await repo.governance
-      .notifyDataDomainQueryQuota(input.db, input.dataDomainId)
-      .catch(() =>
-        input.log.warn(
-          { dataDomainId: input.dataDomainId, runId: input.runId },
-          'data domain query quota notification failed',
-        ),
-      );
+    if (ok)
+      await repo.governance
+        .notifyDataDomainQueryQuota(db, domId)
+        .catch(() =>
+          log.warn({ dataDomainId: domId, runId }, 'data domain query quota notification failed'),
+        );
   };
 
   return createMcpHandler(() => {
-    const server = new McpServer({ name: `data-domain-${input.dataDomainId}`, version: '1.0.0' });
-
-    const auditedInputSchema: StandardSchemaWithJSON<
-      z.input<typeof runSqlInputSchema>,
-      z.output<typeof runSqlInputSchema>
+    const server = new McpServer({ name: `data-domain-${domId}`, version: '1.0.0' });
+    const auditedInput: StandardSchemaWithJSON<
+      z.input<typeof runSqlSchema>,
+      z.output<typeof runSqlSchema>
     > = {
       '~standard': {
         version: 1,
         vendor: 'zod',
-        jsonSchema: runSqlInputSchema['~standard'].jsonSchema,
+        jsonSchema: runSqlSchema['~standard'].jsonSchema,
         validate: async (value) => {
-          const parsed = runSqlInputSchema.safeParse(value);
-          if (parsed.success) return { value: parsed.data };
-          const sql = z.object({ sql: z.string().catch('') }).safeParse(value);
-          const businessId = await repo.runs
-            .getRunInitiator(input.db, input.runId)
-            .catch(() => null);
+          const p = runSqlSchema.safeParse(value);
+          if (p.success) return { value: p.data };
+          const s = z.object({ sql: z.string().catch('') }).safeParse(value);
           await recordQuery({
-            sql: sql.success ? sql.data.sql : '',
+            sql: s.success ? s.data.sql : '',
             versionId: null,
             rowCount: null,
             succeeded: false,
             durationMs: 0,
-            actorBusinessId: businessId,
+            actorBusinessId: await repo.runs.getRunInitiator(db, runId).catch(() => null),
           });
           return { issues: [{ message: 'INVALID_INPUT: 仅允许 sql 和 maxRows 查询参数' }] };
         },
@@ -166,33 +151,29 @@ export function buildDataDomainServer(input: DataDomainServerInput): McpHttpHand
       {
         description:
           'Run read-only SQL against the published models of this bound data domain. Use get_mdl to discover models and columns first. Identity and row access are resolved by the server from the current run; do not pass session properties. Returns columns, rows, rowCount and truncated.',
-        inputSchema: auditedInputSchema,
+        inputSchema: auditedInput,
         annotations: { readOnlyHint: true, destructiveHint: false },
       },
       async (args, ctx) => {
         try {
-          await repo.governance.assertDataDomainQueryQuota(input.db, input.dataDomainId);
-        } catch (error) {
-          if (isAppError(error) && error.code === 'BUDGET_EXCEEDED') {
-            return toolError('BUDGET_EXCEEDED', error.message);
-          }
-          throw error;
+          await repo.governance.assertDataDomainQueryQuota(db, domId);
+        } catch (err) {
+          if (isAppError(err) && err.code === 'BUDGET_EXCEEDED')
+            return toolError('BUDGET_EXCEEDED', err.message);
+          throw err;
         }
-        const startedAt = Date.now();
+        const started = Date.now();
         let versionId: string | null = null;
         let rowCount: number | null = null;
-        const actorBusinessId = await repo.runs
-          .getRunInitiator(input.db, input.runId)
-          .catch(() => null);
-        const domainForApproval = await repo.platform.getDataDomain(input.db, input.dataDomainId);
-        if (domainForApproval?.queryApprovalMode === 'all') {
+        const actor = await repo.runs.getRunInitiator(db, runId).catch(() => null);
+        if ((await repo.platform.getDataDomain(db, domId))?.queryApprovalMode === 'all') {
           const sqlHash = new Bun.CryptoHasher('sha256').update(args.sql.trim()).digest('hex');
-          const latest = await repo.platform.getLatestDataDomainQueryApproval(input.db, {
-            dataDomainId: input.dataDomainId,
-            runId: input.runId,
+          const latest = await repo.platform.getLatestDataDomainQueryApproval(db, {
+            dataDomainId: domId,
+            runId,
             sqlHash,
           });
-          const pendingResult = (approvalId: string, message: string): CallToolResult => ({
+          const pending = (approvalId: string, message: string): CallToolResult => ({
             content: [
               {
                 type: 'text',
@@ -201,147 +182,118 @@ export function buildDataDomainServer(input: DataDomainServerInput): McpHttpHand
             ],
           });
           if (latest?.status !== 'approved') {
-            let result: CallToolResult;
-            if (latest?.status === 'pending') {
-              result = pendingResult(latest.id, '查询待审批，请审批通过后重试相同 SQL');
-            } else if (latest?.status === 'rejected') {
-              result = toolError(
+            let res: CallToolResult;
+            if (latest?.status === 'pending')
+              res = pending(latest.id, '查询待审批，请审批通过后重试相同 SQL');
+            else if (latest?.status === 'rejected')
+              res = toolError(
                 'QUERY_REJECTED',
                 `查询已被审批拒绝${latest.decisionNote ? `：${latest.decisionNote}` : ''}`,
               );
-            } else {
-              const created = await repo.platform.requestDataDomainQueryApproval(input.db, {
-                dataDomainId: input.dataDomainId,
-                serverId: input.serverId,
-                runId: input.runId,
-                actorBusinessId,
+            else {
+              const created = await repo.platform.requestDataDomainQueryApproval(db, {
+                dataDomainId: domId,
+                serverId,
+                runId,
+                actorBusinessId: actor,
                 sqlText: args.sql,
                 sqlHash,
               });
-              await repo.audit.writeAudit(
-                input.db,
-                {
-                  warn: () =>
-                    input.log.warn(
-                      { dataDomainId: input.dataDomainId, runId: input.runId },
-                      'data domain approval audit write failed',
-                    ),
+              await repo.audit.writeAudit(db, warn('data domain approval audit write failed'), {
+                actor: runId,
+                actorKind: 'agent',
+                action: 'data_domain.query.approval_requested',
+                target: created.id,
+                status: 'ok',
+                durationMs: 0,
+                input: {
+                  dataDomainId: domId,
+                  serverId,
+                  sqlHash,
+                  sqlSummary: args.sql.slice(0, 500),
                 },
-                {
-                  actor: input.runId,
-                  actorKind: 'agent',
-                  action: 'data_domain.query.approval_requested',
-                  target: created.id,
-                  status: 'ok',
-                  durationMs: 0,
-                  input: {
-                    dataDomainId: input.dataDomainId,
-                    serverId: input.serverId,
-                    sqlHash,
-                    sqlSummary: args.sql.slice(0, 500),
-                  },
-                },
-              );
-              result = pendingResult(created.id, '查询已提交审批，请审批通过后重试相同 SQL');
+              });
+              res = pending(created.id, '查询已提交审批，请审批通过后重试相同 SQL');
             }
             await recordQuery({
               sql: args.sql,
               versionId: null,
               rowCount: null,
               succeeded: false,
-              durationMs: Date.now() - startedAt,
-              actorBusinessId,
+              durationMs: Date.now() - started,
+              actorBusinessId: actor,
             });
-            return result;
+            return res;
           }
         }
-        const exit = await Effect.runPromiseExit(
-          Effect.tryPromise({
-            try: async (signal) => {
-              const online = await loadOnline(signal);
-              if (!online) {
-                return toolError('no_online_version', '数据域没有可用的线上版本');
-              }
-              versionId = online.version.id;
-              if (!input.wrenRuntimeUrl) {
-                return toolError('QUERY_UNAVAILABLE', '数据查询服务未配置');
-              }
-              signal.throwIfAborted();
-              const properties = actorBusinessId
-                ? ((await repo.platform.resolveDataDomainSessionProperties(
-                    input.db,
-                    input.dataDomainId,
-                    actorBusinessId,
-                  )) ?? {})
-                : {};
-              signal.throwIfAborted();
-              const connection = await decryptSecrets(
-                online.domain.connectionEncrypted,
-                input.secretKey,
-              );
-              const response = await fetch(`${input.wrenRuntimeUrl.replace(/\/+$/, '')}/query`, {
-                method: 'POST',
-                headers: { 'content-type': 'application/json' },
-                body: JSON.stringify({
-                  mdlManifest: online.mdlManifest,
-                  datasource: online.domain.datasource,
-                  connection,
-                  sql: args.sql,
-                  maxRows: args.maxRows,
-                  properties,
-                }),
-                signal,
-              });
-              if (!response.ok) return toolError('QUERY_FAILED', '数据查询服务请求失败');
-              const result = queryResponseSchema.parse(await response.json());
-              signal.throwIfAborted();
-              if (!result.ok)
-                return toolError('QUERY_FAILED', '查询失败，请检查 SQL 或联系数据域管理员');
-              const { columns, rows, truncated } = result;
-              if (
-                result.rowCount !== rows.length ||
-                rows.length > args.maxRows ||
-                rows.some((row) => row.length !== columns.length)
-              ) {
-                return toolError('QUERY_FAILED', '数据查询服务响应异常');
-              }
-              rowCount = result.rowCount;
-              return {
-                content: [
-                  {
-                    type: 'text' as const,
-                    text: JSON.stringify({ columns, rows, rowCount, truncated }),
-                  },
-                ],
-              };
-            },
-            catch: () => 'QUERY_FAILED',
-          }).pipe(Effect.timeout(30_000)),
-          {
-            signal: input.signal
-              ? AbortSignal.any([input.signal, ctx.mcpReq.signal])
-              : ctx.mcpReq.signal,
+        const result = await runTimed(
+          ctx.mcpReq.signal,
+          'QUERY_FAILED',
+          '数据查询失败、超时或已取消，请稍后重试',
+          async (sig) => {
+            const online = await loadOnline(sig);
+            if (!online) return toolError('no_online_version', '数据域没有可用的线上版本');
+            versionId = online.version.id;
+            if (!inp.wrenRuntimeUrl) return toolError('QUERY_UNAVAILABLE', '数据查询服务未配置');
+            sig.throwIfAborted();
+            const properties = actor
+              ? ((await repo.platform.resolveDataDomainSessionProperties(db, domId, actor)) ?? {})
+              : {};
+            sig.throwIfAborted();
+            const connection = await decryptSecrets(
+              online.domain.connectionEncrypted,
+              inp.secretKey,
+            );
+            const response = await fetch(`${inp.wrenRuntimeUrl.replace(/\/+$/, '')}/query`, {
+              method: 'POST',
+              headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({
+                mdlManifest: online.mdlManifest,
+                datasource: online.domain.datasource,
+                connection,
+                sql: args.sql,
+                maxRows: args.maxRows,
+                properties,
+              }),
+              signal: sig,
+            });
+            if (!response.ok) return toolError('QUERY_FAILED', '数据查询服务请求失败');
+            const res = queryResSchema.parse(await response.json());
+            sig.throwIfAborted();
+            if (!res.ok)
+              return toolError('QUERY_FAILED', '查询失败，请检查 SQL 或联系数据域管理员');
+            const { columns, rows, truncated } = res;
+            if (
+              res.rowCount !== rows.length ||
+              rows.length > args.maxRows ||
+              rows.some((r) => r.length !== columns.length)
+            )
+              return toolError('QUERY_FAILED', '数据查询服务响应异常');
+            rowCount = res.rowCount;
+            return {
+              content: [
+                {
+                  type: 'text' as const,
+                  text: JSON.stringify({ columns, rows, rowCount, truncated }),
+                },
+              ],
+            };
           },
         );
-        const result =
-          exit._tag === 'Success'
-            ? exit.value
-            : toolError('QUERY_FAILED', '数据查询失败、超时或已取消，请稍后重试');
         const succeeded = result.isError !== true;
-        const durationMs = Date.now() - startedAt;
         await recordQuery({
           sql: args.sql,
           versionId,
           rowCount,
           succeeded,
-          durationMs,
-          actorBusinessId,
+          durationMs: Date.now() - started,
+          actorBusinessId: actor,
         });
         if (succeeded) {
           try {
-            const conversationId = await repo.runs.getRunConversationId(input.db, input.runId);
-            if (conversationId === null) throw new Error('run conversation missing');
-            await repo.chat.markConversationDataDomainRestricted(input.db, conversationId);
+            const convId = await repo.runs.getRunConversationId(db, runId);
+            if (!convId) throw new Error('run conversation missing');
+            await repo.chat.markConversationDataDomainRestricted(db, convId);
           } catch {
             return toolError('QUERY_FAILED', '查询结果无法记录，请稍后重试');
           }
@@ -358,30 +310,19 @@ export function buildDataDomainServer(input: DataDomainServerInput): McpHttpHand
         inputSchema: z.strictObject({}),
         annotations: { readOnlyHint: true, destructiveHint: false },
       },
-      async (_args, ctx) => {
-        const exit = await Effect.runPromiseExit(
-          Effect.tryPromise({
-            try: async (signal) => {
-              const online = await loadOnline(signal);
-              if (!online) return toolError('no_online_version', '数据域没有可用的线上版本');
-              return {
-                content: [{ type: 'text' as const, text: online.mdlManifest }],
-              };
-            },
-            catch: () => 'MDL_UNAVAILABLE',
-          }).pipe(Effect.timeout(30_000)),
-          {
-            signal: input.signal
-              ? AbortSignal.any([input.signal, ctx.mcpReq.signal])
-              : ctx.mcpReq.signal,
+      (_args, ctx) =>
+        runTimed(
+          ctx.mcpReq.signal,
+          'MDL_UNAVAILABLE',
+          '数据模型读取失败、超时或已取消，请稍后重试',
+          async (sig) => {
+            const online = await loadOnline(sig);
+            return online
+              ? { content: [{ type: 'text', text: online.mdlManifest }] }
+              : toolError('no_online_version', '数据域没有可用的线上版本');
           },
-        );
-        return exit._tag === 'Success'
-          ? exit.value
-          : toolError('MDL_UNAVAILABLE', '数据模型读取失败、超时或已取消，请稍后重试');
-      },
+        ),
     );
-
     return server;
   });
 }

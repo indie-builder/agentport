@@ -17,36 +17,21 @@ import { nativeOpenAPISchemas } from './native-openapi.js';
 const { version }: { version: string } = await Bun.file(
   new URL('../../../../package.json', import.meta.url),
 ).json();
+const DOCS_CSP =
+  "default-src 'self'; base-uri 'self'; font-src 'self' https: data:; form-action 'self'; frame-ancestors 'self'; img-src 'self' data:; object-src 'none'; script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; connect-src 'self' https://cdn.jsdelivr.net";
+const BODYLESS = new Set(['204', '205', '304']);
 
-const DOCS_CSP = [
-  "default-src 'self'",
-  "base-uri 'self'",
-  "font-src 'self' https: data:",
-  "form-action 'self'",
-  "frame-ancestors 'self'",
-  "img-src 'self' data:",
-  "object-src 'none'",
-  "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net",
-  "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net",
-  "connect-src 'self' https://cdn.jsdelivr.net",
-].join('; ');
-
-const BODYLESS_RESPONSE_STATUSES = new Set(['204', '205', '304']);
-
-function omitBodylessResponseContent(document: OpenAPI.Document): OpenAPI.Document {
-  for (const pathItem of Object.values(document.paths ?? {})) {
-    for (const operation of Object.values(pathItem ?? {})) {
-      if (typeof operation !== 'object' || operation === null || !('responses' in operation)) {
-        continue;
-      }
-      for (const [status, response] of Object.entries(operation.responses ?? {})) {
-        if (BODYLESS_RESPONSE_STATUSES.has(status) && typeof response === 'object' && response) {
-          delete (response as { content?: unknown }).content;
-        }
+function omitBodylessResponseContent(doc: OpenAPI.Document): OpenAPI.Document {
+  for (const item of Object.values(doc.paths ?? {})) {
+    for (const op of Object.values(item ?? {})) {
+      if (typeof op !== 'object' || !op || !('responses' in op)) continue;
+      for (const [status, res] of Object.entries(op.responses ?? {})) {
+        if (BODYLESS.has(status) && typeof res === 'object' && res)
+          delete (res as { content?: unknown }).content;
       }
     }
   }
-  return document;
+  return doc;
 }
 
 export function registerOpenApi(
@@ -57,19 +42,21 @@ export function registerOpenApi(
   const converter = new ZodToJsonSchemaConverter();
   const generator = new OpenAPIGenerator({ schemaConverters: [converter] });
   const [, errorSchema] = converter.convert(problemSchema, { strategy: 'output' });
-  const errorCodeCatalogSchema = z.object(
-    Object.fromEntries(
-      Object.entries(ERROR_META).map(([code, { status, retryable, hint }]) => [
-        code,
-        z.object({
-          status: z.literal(status),
-          retryable: z.literal(retryable),
-          hint: z.literal(hint),
-        }),
-      ]),
+  const [, errorCodeCatalog] = converter.convert(
+    z.object(
+      Object.fromEntries(
+        Object.entries(ERROR_META).map(([code, { status, retryable, hint }]) => [
+          code,
+          z.object({
+            status: z.literal(status),
+            retryable: z.literal(retryable),
+            hint: z.literal(hint),
+          }),
+        ]),
+      ),
     ),
+    { strategy: 'output' },
   );
-  const [, errorCodeCatalog] = converter.convert(errorCodeCatalogSchema, { strategy: 'output' });
   let document: ReturnType<typeof generator.generate> | undefined;
   app.use('/api/docs/*', access({ kind: 'authenticated' }));
   app.on(
@@ -97,20 +84,19 @@ export function registerOpenApi(
               apiToken: {
                 type: 'http',
                 scheme: 'bearer',
-                description:
-                  '应用级 API token，作为 Authorization: Bearer 发送，scope 为 runs.create 或 runs.read。',
+                description: '应用级 API token，scope 为 runs.create 或 runs.read。',
               },
             },
           },
           externalDocs: {
             url: 'https://modelcontextprotocol.io/specification/2025-11-25/basic/transports',
             description:
-              '/mcp 与 /mcp/{serverId} 是 MCP Streamable HTTP 传输，不属于 REST JSON 契约。平台端点使用 PLATFORM_MCP_TOKEN，连接器端点使用自身 Bearer/run token；知识 MCP 经同一连接器端点暴露。',
+              '/mcp 与 /mcp/{serverId} 是 MCP Streamable HTTP 传输，不属于 REST JSON 契约。',
           },
           customErrorResponseBodySchema: (errors) =>
             errors.length === 0
               ? errorSchema
-              : { ...errorSchema, anyOf: errors.map(([, , , schema]) => schema) },
+              : { ...errorSchema, anyOf: errors.map(([, , , s]) => s) },
         })
         .then(omitBodylessResponseContent)
         .catch((error) => {

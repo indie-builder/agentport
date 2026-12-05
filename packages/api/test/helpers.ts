@@ -2,483 +2,255 @@ import { expect } from 'bun:test';
 import { realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createDb } from '@agentport/db';
+import { createDb, newId, repo, schema } from '@agentport/db';
 import {
-  type Account,
+  type Agent,
   ERROR_META,
   type ErrorCode,
-  type ExecutionSubject,
-  type Problem,
   problemSchema,
   type Role,
   RUNS_QUEUE,
-  type Server,
 } from '@agentport/shared';
 import { RedisClient } from 'bun';
 import { buildApp } from '../src/app.js';
-import { type Config, loadConfig } from '../src/config.js';
+import { loadConfig } from '../src/config.js';
 import { AUTH_COOKIE, BOOTSTRAP_ADMIN_BUSINESS_ID } from '../src/modules/auth/types.js';
 import type { AppRuntime } from '../src/types.js';
 
-export type TestApp = AppRuntime;
+export type IdObj = { id: string };
+export type Items<T = IdObj> = { items: T[] };
+process.env.WORKSPACES_DIR = join(realpathSync(tmpdir()), 'agentport-test-workspaces');
 
-export interface TestRequest {
-  method?: string;
-  url: string;
-  headers?: Record<string, string>;
-  payload?: unknown;
-  cookies?: Record<string, string>;
-  query?: Record<string, string | number | boolean | undefined>;
-}
-
-interface ResponseCookie {
-  name: string;
-  value: string;
-  httpOnly: boolean;
-  secure: boolean;
-  sameSite?: string;
-  path?: string;
-  maxAge?: number;
-}
-
-export interface TestResponse {
-  statusCode: number;
-  status: number;
-  body: string;
-  rawPayload: Buffer;
-  headers: Headers;
-  cookies: ResponseCookie[];
-  json<T = unknown>(): T;
-}
-
-function parseSetCookie(lines: string[]): ResponseCookie[] {
-  return lines.map((line) => {
-    const [pair, ...attrs] = line.split(';').map((part) => part.trim());
-    const [name, ...rest] = (pair ?? '').split('=');
-    const attribute = (key: string): string | undefined =>
-      attrs.find((entry) => entry.toLowerCase().startsWith(`${key}=`))?.split('=')[1];
-    const maxAge = attribute('max-age');
-    const cookie: ResponseCookie = {
-      name: name ?? '',
-      value: rest.join('='),
-      httpOnly: attrs.some((entry) => entry.toLowerCase() === 'httponly'),
-      secure: attrs.some((entry) => entry.toLowerCase() === 'secure'),
-    };
-    const sameSite = attribute('samesite');
-    const path = attribute('path');
-    if (sameSite !== undefined) cookie.sameSite = sameSite;
-    if (path !== undefined) cookie.path = path;
-    if (maxAge !== undefined) cookie.maxAge = Number(maxAge);
-    return cookie;
+type Hdrs = Record<string, string>;
+type Rec = Record<string, unknown>;
+type FetchFn = (r: Request) => Response | Promise<Response>;
+type JobQ = { getJob(id: string): Promise<{ remove(): Promise<unknown> } | undefined> };
+const SUFFIX = crypto.getRandomValues(new Uint8Array(4)).toHex();
+let seq = 0;
+const u = (p: string) => `${p}-${SUFFIX}-${(++seq).toString(36)}`;
+const cfgOf = (ov: Partial<Hdrs> = {}) => loadConfig({ ...process.env, ...ov });
+const apiPath = (p: string) => (p.startsWith('/') ? p : `/api/${p}`);
+const parseCookies = (lines: string[]) =>
+  lines.map((line) => {
+    const [pair = '', ...attrs] = line.split(';').map((p) => p.trim());
+    const [name = '', ...rest] = pair.split('=');
+    const sameSite = attrs.find((e) => /^samesite=/i.test(e))?.split('=')[1];
+    const httpOnly = attrs.some((e) => /^httponly$/i.test(e));
+    return { name, value: rest.join('='), httpOnly, sameSite };
   });
+
+async function send(app: AppRuntime, method: string, url: string, data?: unknown, hdrs?: Hdrs) {
+  const headers = new Headers(hdrs);
+  const isBin = data instanceof Uint8Array;
+  const body = isBin ? data : data !== undefined ? JSON.stringify(data) : undefined;
+  if (isBin && !headers.has('content-type')) headers.set('content-type', 'application/zip');
+  else if (!isBin && data !== undefined) headers.set('content-type', 'application/json');
+  const init: RequestInit = { method, headers, ...(body && { body }) };
+  const res = await app.app.request(new Request(new URL(url, 'http://localhost').href, init));
+  const rawPayload = Buffer.from(await res.arrayBuffer());
+  const text = rawPayload.toString('utf8');
+  const cookies = parseCookies(res.headers.getSetCookie());
+  const json = <T = unknown>() => JSON.parse(text) as T;
+  return { statusCode: res.status, body: text, rawPayload, headers: res.headers, cookies, json };
 }
 
-/** 统一的测试请求入口：构造真实 Web Request，交给 Hono app.request，响应缓冲成可断言形状。 */
-export async function request(app: TestApp, opts: TestRequest): Promise<TestResponse> {
-  const url = new URL(opts.url, 'http://localhost');
-  for (const [key, value] of Object.entries(opts.query ?? {})) {
-    if (value !== undefined) url.searchParams.set(key, String(value));
-  }
-  const headers = new Headers(opts.headers);
-  if (opts.cookies !== undefined) {
-    headers.set(
-      'cookie',
-      Object.entries(opts.cookies)
-        .map(([name, value]) => `${name}=${value}`)
-        .join('; '),
-    );
-  }
-  let body: NonNullable<RequestInit['body']> | undefined;
-  if (typeof opts.payload === 'string') {
-    body = opts.payload;
-  } else if (opts.payload instanceof Uint8Array) {
-    body = opts.payload;
-    if (!headers.has('content-type')) headers.set('content-type', 'application/zip');
-  } else if (opts.payload !== undefined) {
-    body = JSON.stringify(opts.payload);
-    headers.set('content-type', 'application/json');
-  }
-  const response = await app.app.request(
-    new Request(url.href, {
-      method: opts.method ?? (body === undefined ? 'GET' : 'POST'),
-      headers,
-      ...(body === undefined ? {} : { body }),
-    }),
-  );
-  const rawPayload = Buffer.from(await response.arrayBuffer());
-  const text = rawPayload.toString('utf8');
+function makeClient(app: AppRuntime, base: Hdrs = {}) {
+  const raw = async (m: string, p: string, data?: unknown, status?: number) => {
+    const res = await send(app, m, apiPath(p), data, base);
+    if (status !== undefined) expect(res.statusCode, res.body).toBe(status);
+    return res;
+  };
+  const ok = async <T>(m: string, p: string, st: number, data?: unknown) => {
+    const res = await raw(m, p, data, st);
+    return st === 204 ? (undefined as T) : res.json<T>();
+  };
+  const prob = async (m: string, p: string, code: ErrorCode, b?: unknown, resource?: string) => {
+    const res = await raw(m, p, b);
+    const parsed = problemSchema.parse(res.json());
+    expect(res.statusCode).toBe(ERROR_META[code].status);
+    expect(parsed).toMatchObject({ code, status: res.statusCode, ...(resource && { resource }) });
+    return parsed;
+  };
   return {
-    statusCode: response.status,
-    status: response.status,
-    body: text,
-    rawPayload,
-    headers: response.headers,
-    cookies: parseSetCookie(response.headers.getSetCookie()),
-    json<T = unknown>(): T {
-      return JSON.parse(text) as T;
-    },
+    raw,
+    prob,
+    with: (hdrs: Hdrs) => makeClient(app, { ...base, ...hdrs }),
+    get: <T = unknown>(p: string) => ok<T>('GET', p, 200),
+    post: <T = unknown>(p: string, b?: unknown, st = 201) => ok<T>('POST', p, st, b),
+    patch: <T = unknown>(p: string, b?: unknown) => ok<T>('PATCH', p, 200, b),
+    put: <T = unknown>(p: string, b?: unknown, st = 200) => ok<T>('PUT', p, st, b),
+    del: <T = unknown>(p: string, st = 204) => ok<T>('DELETE', p, st),
   };
 }
 
-/** ZIP 导出/导入是二进制接口：直接发字节并声明 application/zip。 */
-export function requestZip(
-  app: TestApp,
-  method: 'GET' | 'POST',
-  url: string,
-  cookie: string,
-  payload?: Buffer,
-): Promise<TestResponse> {
-  return request(app, {
-    method,
-    url,
-    headers: payload === undefined ? { cookie } : { cookie, 'content-type': 'application/zip' },
-    ...(payload === undefined ? {} : { payload }),
-  });
+async function withRedis<T>(url: string, fn: (r: RedisClient) => Promise<T>, fb: T) {
+  const r = new RedisClient(url, { connectionTimeout: 1_000, autoReconnect: false });
+  r.onclose = () => undefined;
+  try {
+    await r.connect();
+    return await fn(r);
+  } catch {
+    return fb;
+  } finally {
+    r.close();
+  }
 }
 
-/** 默认管理员账户的稳定业务 ID；直接落库的测试夹具用工位一致的主体。 */
-export const ADMIN_BUSINESS_ID = BOOTSTRAP_ADMIN_BUSINESS_ID;
-
-const SUFFIX = crypto.getRandomValues(new Uint8Array(4)).toHex();
-let counter = 0;
-
-/** 合法 slug/name：小写字母、数字、- 和 _。 */
-export function unique(prefix: string): string {
-  counter += 1;
-  return `${prefix}-${SUFFIX}-${counter.toString(36)}`;
-}
-
-/** 工作区写到系统临时目录，避免污染仓库 data/；macOS 的 tmpdir 是符号链接，记忆写入拒绝符号链接路径。 */
-process.env.WORKSPACES_DIR = join(realpathSync(tmpdir()), 'agentport-test-workspaces');
-
-export function testConfig(overrides: Partial<Record<string, string>> = {}): Config {
-  return loadConfig({ ...process.env, ...overrides });
-}
-
-async function probeInfra(config: Config): Promise<boolean> {
-  const { client } = createDb(config.DATABASE_URL);
-  const redis = new RedisClient(config.REDIS_URL, {
-    connectionTimeout: 1_000,
-    autoReconnect: false,
-  });
-  redis.onclose = () => undefined;
+const ready: Promise<boolean> = (async () => {
+  const { DATABASE_URL, REDIS_URL } = cfgOf();
+  const { client } = createDb(DATABASE_URL);
   try {
     await client.unsafe('select 1');
-    await redis.connect();
-    return (await redis.ping()) === 'PONG';
+    return await withRedis(REDIS_URL, async (r) => (await r.ping()) === 'PONG', false);
   } catch {
     return false;
   } finally {
     await client.close().catch(() => undefined);
-    redis.close();
   }
+})();
+
+const idle: Promise<boolean> = (() => {
+  const url = cfgOf().REDIS_URL;
+  const db = new URL(url).pathname.replace('/', '') || '0';
+  const owned = `name=bull:${Buffer.from(RUNS_QUEUE).toString('base64')}`;
+  const busy = (l: string) =>
+    l.includes(` db=${db} `) && l.includes(owned) && /cmd=(blpop|brpop|bzpopmin)/i.test(l);
+  return withRedis(url, async (r) => !(await r.client('LIST')).split('\n').some(busy), true);
+})();
+
+async function loginCookie(app: AppRuntime, username: string, password: string) {
+  const res = await send(app, 'POST', '/api/auth/login', { username, password });
+  if (res.statusCode !== 200) throw new Error(`login failed: ${res.statusCode} ${res.body}`);
+  const c = res.cookies.find((x) => x.name === AUTH_COOKIE);
+  if (!c) throw new Error('login did not set the auth cookie');
+  return `${c.name}=${c.value}`;
 }
 
-async function probeQueueIdle(redisUrl: string): Promise<boolean> {
-  const redis = new RedisClient(redisUrl, { connectionTimeout: 1_000, autoReconnect: false });
-  redis.onclose = () => undefined;
-  // CLIENT LIST 是实例级的，不受库号隔离；只看本测试库里 agent-runs 的连接：
-  // 开发库上常驻的 worker 会让整组用例误判，同轮其他测试起的 worker 也不该算进来。
-  const db = new URL(redisUrl).pathname.replace('/', '') || '0';
-  // BullMQ 用 CLIENT SETNAME 标记归属：`bull:<base64(队列名)>`，具名 worker 追加 `:w:`。
-  const ownedBy = `name=bull:${Buffer.from(RUNS_QUEUE).toString('base64')}`;
-  try {
-    await redis.connect();
-    const clients = await redis.client('LIST');
-    // BullMQ worker 会以阻塞连接消费队列；存在阻塞客户端即视为有消费者。
-    // BullMQ 6 用 BZPOPMIN 拉取延迟任务，不再用 BRPOP。
-    return !clients
-      .split('\n')
-      .filter((line: string) => line.includes(` db=${db} `) && line.includes(ownedBy))
-      .some((line: string) => /cmd=(blpop|brpop|bzpopmin)/i.test(line));
-  } catch {
-    return true;
-  } finally {
-    redis.close();
-  }
-}
+const has = async <T>(p: Promise<T>, exp: Rec) => {
+  const v = await p;
+  expect(structuredClone(v)).toMatchObject(exp);
+  return v;
+};
+const rmJobs = async (q: JobQ, ids: string[]) => {
+  for (const id of ids) await (await q.getJob(id).catch(() => undefined))?.remove();
+};
+const M = { s: expect.any(String), n: expect.any(Number), d: expect.any(Date) };
+const M2 = { o: expect.any(Object), ne: expect.stringMatching(/.+/) };
+const H = { admin: BOOTSTRAP_ADMIN_BUSINESS_ID, enc: encodeURIComponent, u, has, rmJobs };
+export const T = Object.assign(H, { ready, idle, ...M, ...M2 });
 
-export const infraReady: Promise<boolean> = probeInfra(testConfig());
+const CLEANUP = {
+  schedules: 'agent_schedules',
+  bases: 'knowledge_bases',
+  profiles: 'knowledge_model_profiles',
+  plugins: 'plugins',
+  envs: '!runtime_environments,runtime_environment_versions:environment_id,runtime_environments',
+  domains: '!data_domains,data_domain_versions:data_domain_id,data_domains',
+  runs: 'agent_runs',
+  agents: '*agents,agents:slug',
+  skills: 'skills:slug',
+  servers: 'servers:name',
+  biz: 'memory_reviews:business_id,memory_changes:business_id,user_preferences:business_id,notifications:business_id,user_roles:business_id,"user":business_id',
+} as const;
+type TKey = keyof typeof CLEANUP | 'audit' | 'channels';
+const toSql = (sp: string) =>
+  sp[0] === '!'
+    ? `update ${sp.slice(1)} set online_version_id=null where id=any($1::text[])`
+    : sp[0] === '*'
+      ? 'delete from agents where parent_id in (select id from agents where slug=any($1::text[]))'
+      : `delete from ${sp.split(':')[0]} where ${sp.split(':')[1] ?? 'id'}=any($1::text[])`;
 
-export const queueIdle: Promise<boolean> = probeQueueIdle(testConfig().REDIS_URL);
-
-export async function startApp(
-  overrides: Partial<Record<string, string>> = {},
-  options?: Parameters<typeof buildApp>[1],
-): Promise<TestApp> {
-  return buildApp(testConfig(overrides), options);
-}
-
-export async function loginCookie(app: TestApp): Promise<string> {
-  const config = testConfig();
-  return loginAs(app, config.ADMIN_USER, config.ADMIN_PASSWORD);
-}
-
-/** 用任意账户登录；返回可直接放进 headers.cookie 的 Cookie 头。 */
-export async function loginAs(app: TestApp, username: string, password: string): Promise<string> {
-  const res = await request(app, {
-    method: 'POST',
-    url: '/api/auth/login',
-    payload: { username, password },
-  });
-  if (res.statusCode !== 200) {
-    throw new Error(`login failed: ${res.statusCode} ${res.body}`);
-  }
-  const cookie = res.cookies.find((c) => c.name === AUTH_COOKIE);
-  if (!cookie) throw new Error('login did not set the auth cookie');
-  return `${cookie.name}=${cookie.value}`;
-}
-
-/** 默认角色 id：按 systemKey 从当前矩阵读取，测试不硬编码角色 ID。 */
-async function roleIds(
-  app: TestApp,
-  adminCookie: string,
-  systemKeys: ReadonlyArray<NonNullable<Role['systemKey']>>,
-): Promise<string[]> {
-  const res = await request(app, {
-    method: 'GET',
-    url: '/api/roles',
-    headers: { cookie: adminCookie },
-  });
-  if (res.statusCode !== 200) throw new Error(`roles failed: ${res.statusCode} ${res.body}`);
-  const matrix = res.json<{ roles: Role[] }>();
-  return systemKeys.map((systemKey) => {
-    const role = matrix.roles.find((entry) => entry.systemKey === systemKey);
-    if (!role) throw new Error(`role ${systemKey} not found`);
-    return role.id;
-  });
-}
-
-interface TestAccountOptions {
-  businessId?: string;
-  username?: string;
-  name?: string;
-  password?: string;
-  /** 默认 user；负责人/维护人员等测试显式传入。 */
-  systemKeys?: ReadonlyArray<NonNullable<Role['systemKey']>>;
-}
-
-export interface TestAccount {
-  businessId: string;
-  username: string;
-  password: string;
-  cookie: string;
-}
-
-/**
- * 通过公共账户 API 建号并登录；不直接写 auth 表，测试与生产走同一路径。
- * 返回的 cookie 可直接用于业务路由。
- */
-export async function createTestAccount(
-  app: TestApp,
-  adminCookie: string,
-  options: TestAccountOptions = {},
-): Promise<TestAccount> {
-  const businessId = options.businessId ?? unique('biz');
-  const username = options.username ?? unique('user');
-  const password = options.password ?? 'test-password-123';
-  const roleIdsForAccount =
-    options.systemKeys === undefined
-      ? undefined
-      : await roleIds(app, adminCookie, options.systemKeys);
-  const res = await request(app, {
-    method: 'POST',
-    url: '/api/accounts',
-    headers: { cookie: adminCookie },
-    payload: {
-      businessId,
-      username,
-      name: options.name ?? '测试账户',
-      password,
-      restore: false,
-      ...(roleIdsForAccount === undefined ? {} : { roleIds: roleIdsForAccount }),
-    },
-  });
-  expect(res.statusCode, res.body).toBe(201);
-  const account = res.json<Account>();
-  return {
-    businessId: account.businessId,
-    username: account.username,
-    password,
-    cookie: await loginAs(app, account.username, password),
+export async function startSuite(overrides: Partial<Hdrs> = {}) {
+  const cfg = cfgOf(overrides);
+  const app = await buildApp(cfg);
+  const cookie = await loginCookie(app, cfg.ADMIN_USER, cfg.ADMIN_PASSWORD);
+  const anon = makeClient(app);
+  const api = anon.with({ cookie });
+  const listeners: Array<{ stop(force?: boolean): Promise<void> }> = [];
+  const serve = (fetch: FetchFn) => {
+    const srv = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch });
+    listeners.push(srv);
+    return `http://127.0.0.1:${srv.port}`;
   };
-}
-
-/** 负责人给自己负责的专家加成员；canUse/canMaintain 至少一个为 true。 */
-export async function setAgentMember(
-  app: TestApp,
-  cookie: string,
-  agentId: string,
-  businessId: string,
-  input: { canUse: boolean; canMaintain: boolean },
-): Promise<void> {
-  const res = await request(app, {
-    method: 'PUT',
-    url: `/api/agents/${agentId}/members/${encodeURIComponent(businessId)}`,
-    headers: { cookie },
-    payload: input,
-  });
-  expect(res.statusCode, res.body).toBe(200);
-}
-
-interface CreateAgentOptions {
-  slug?: string;
-  serverIds?: string[];
-  skillIds?: string[];
-  subAgentIds?: string[];
-  /** 把 slug 记进调用方的清理数组。 */
-  track?: string[];
-  /** 预期状态码，默认 201；用于重复 slug 之类的拒绝路径。 */
-  expectStatus?: number;
-}
-
-export async function createAgent(
-  app: TestApp,
-  cookie: string,
-  options: CreateAgentOptions = {},
-): Promise<TestResponse> {
-  const slug = options.slug ?? unique('agent');
-  options.track?.push(slug);
-  const res = await request(app, {
-    method: 'POST',
-    url: '/api/agents',
-    headers: { cookie },
-    payload: {
-      slug,
-      name: `Agent ${slug}`,
-      systemPrompt: 'You are helpful.',
-      ...(options.serverIds === undefined ? {} : { serverIds: options.serverIds }),
-      ...(options.skillIds === undefined ? {} : { skillIds: options.skillIds }),
-      ...(options.subAgentIds === undefined ? {} : { subAgentIds: options.subAgentIds }),
-    },
-  });
-  expect(res.statusCode, res.body).toBe(options.expectStatus ?? 201);
-  return res;
-}
-
-/** 只有 generated server 需要工厂：测试里它是最常见的类型。 */
-export async function createServer(
-  app: TestApp,
-  cookie: string,
-  options: { name?: string; baseUrl?: string; track?: string[] } = {},
-): Promise<Server> {
-  const name = options.name ?? unique('server');
-  options.track?.push(name);
-  const res = await request(app, {
-    method: 'POST',
-    url: '/api/servers',
-    headers: { cookie },
-    payload: {
-      name,
-      kind: 'generated',
-      baseUrl: options.baseUrl ?? 'https://jsonplaceholder.typicode.com',
-    },
-  });
-  expect(res.statusCode, res.body).toBe(201);
-  return res.json<Server>();
-}
-
-/**
- * 直接落一条 run（含所属会话），跳过 /api/chat：用于验证从 run 出发的读路径。
- * mcpTokenHash 同时写入有效期，供 per-run token 的用例使用。
- */
-export async function seedRun(
-  app: TestApp,
-  agentId: string,
-  options: {
-    runId?: string;
-    conversationId?: string;
-    mcpTokenHash?: string;
-    /** 默认平台管理员本人；服务发起的运行显式传 service。 */
-    subject?: ExecutionSubject;
-    status?: 'queued' | 'running';
-  } = {},
-): Promise<{ runId: string; conversationId: string }> {
-  const runId = options.runId ?? unique('seed-run');
-  const conversationId = options.conversationId ?? unique('seed-conv');
-  const subject: ExecutionSubject = options.subject ?? {
-    kind: 'user',
-    businessId: BOOTSTRAP_ADMIN_BUSINESS_ID,
-  };
-  await app.client.unsafe(
-    'insert into conversations (id, agent_id, created_by, service_id) values ($1, $2, $3, $4)',
-    [
-      conversationId,
-      agentId,
-      subject.kind === 'user' ? subject.businessId : null,
-      subject.kind === 'service' ? subject.serviceId : null,
-    ],
-  );
-  await app.client.unsafe(
-    `insert into agent_runs
-       (id, conversation_id, agent_id, status, subject_kind, initiated_by, service_id, mcp_token_hash, mcp_token_expires_at)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-    [
-      runId,
-      conversationId,
-      agentId,
-      options.status ?? 'running',
-      subject.kind,
-      subject.kind === 'user' ? subject.businessId : null,
-      subject.kind === 'service' ? subject.serviceId : null,
-      options.mcpTokenHash ?? null,
-      options.mcpTokenHash === undefined ? null : new Date(Date.now() + 5 * 60_000).toISOString(),
-    ],
-  );
-  return { runId, conversationId };
-}
-
-/** 断言响应体是完整 Problem，且 code 与 HTTP 状态一致。 */
-export function expectProblem(res: TestResponse, code: ErrorCode, resource?: string): Problem {
-  const body = problemSchema.parse(res.json());
-  expect(res.statusCode).toBe(ERROR_META[code].status);
-  expect(body).toMatchObject({
-    code,
-    status: res.statusCode,
-    ...(resource === undefined ? {} : { resource }),
-  });
-  return body;
-}
-
-/** 只删本次测试创建的目标；级联会带走 tools / agent_servers / conversations。 */
-export async function cleanup(
-  app: TestApp,
-  targets: {
-    serverNames?: string[];
-    agentSlugs?: string[];
-    skillSlugs?: string[];
-    runIds?: string[];
-  },
-): Promise<void> {
-  const { serverNames = [], agentSlugs = [], skillSlugs = [], runIds = [] } = targets;
-  if (runIds.length > 0) {
-    await app.client.unsafe('delete from agent_runs where id = any($1::text[])', [
-      app.client.array(runIds, 'TEXT'),
-    ]);
-  }
-  if (agentSlugs.length > 0) {
-    await app.client.unsafe(
-      'delete from agents where parent_id in (select id from agents where slug = any($1::text[]))',
-      [app.client.array(agentSlugs, 'TEXT')],
+  const listen = () => serve(app.app.fetch.bind(app.app) as FetchFn);
+  const mock = (path: string, fn: FetchFn) =>
+    serve((r) =>
+      new URL(r.url).pathname === path ? fn(r) : new Response('not found', { status: 404 }),
     );
-    await app.client.unsafe('delete from agents where slug = any($1::text[])', [
-      app.client.array(agentSlugs, 'TEXT'),
-    ]);
-  }
-  if (skillSlugs.length > 0) {
-    await app.client.unsafe('delete from skills where slug = any($1::text[])', [
-      app.client.array(skillSlugs, 'TEXT'),
-    ]);
-  }
-  if (serverNames.length > 0) {
-    await app.client.unsafe('delete from servers where name = any($1::text[])', [
-      app.client.array(serverNames, 'TEXT'),
-    ]);
-  }
-  const ids = [...serverNames, ...agentSlugs, ...skillSlugs, ...runIds];
-  if (ids.length > 0) {
-    await app.client.unsafe('delete from audit_log where target = any($1::text[])', [
-      app.client.array(ids, 'TEXT'),
-    ]);
-  }
+  const login = async (usr: string, pw: string) =>
+    anon.with({ cookie: await loginCookie(app, usr, pw) });
+  const sql = <T = Rec>(q: string, p?: unknown[]) => app.client.unsafe<T[]>(q, p);
+  const val = async <T = unknown>(q: string, p?: unknown[]) =>
+    Object.values((await sql(q, p))[0] ?? {})[0] as T | undefined;
+  const keys = [...Object.keys(CLEANUP), 'audit', 'channels'] as TKey[];
+  const tr = Object.fromEntries(keys.map((k) => [k, [] as string[]])) as Record<TKey, string[]>;
+  const mk =
+    <T>(key: 'agents' | 'servers' | 'skills', idK: string, def: Rec) =>
+    (extra: Rec = {}, by = api) => {
+      const v = (extra[idK] as string | undefined) ?? u(key.slice(0, -1));
+      tr[key].push(v);
+      return by.post<T>(key, { name: `${key} ${v}`, [idK]: v, ...def, ...extra });
+    };
+  const agent = mk<Agent>('agents', 'slug', { systemPrompt: 'You are helpful.' });
+  const defSrv = { kind: 'generated', baseUrl: 'https://jsonplaceholder.typicode.com' };
+  const server = (extra: Rec = {}) =>
+    mk<{ id: string; name: string }>('servers', 'name', extra.kind ? {} : defSrv)(extra);
+  const skill = mk<IdObj>('skills', 'slug', { description: 'desc', body: '# skill' });
+  const account = async (roleKey?: NonNullable<Role['systemKey']>, name = '测试账户') => {
+    const password = 'test-password-123';
+    const all = roleKey ? (await api.get<{ roles: Role[] }>('roles')).roles : [];
+    const roleIds = roleKey ? all.filter((r) => r.systemKey === roleKey).map((r) => r.id) : null;
+    const base = { businessId: u('biz'), username: u('user'), name, password, restore: false };
+    const body = { ...base, ...(roleIds && { roleIds }) };
+    const { businessId, username } = await api.post<{ businessId: string; username: string }>(
+      'accounts',
+      body,
+    );
+    tr.biz.push(businessId);
+    return { businessId, username, password, api: await login(username, password) };
+  };
+  const conv = async (agentId: string, title: string, businessId = T.admin) => {
+    const id = newId('conversation');
+    await repo.chat.createConversation(app.db, {
+      id,
+      agentId,
+      title,
+      subject: { kind: 'user', businessId },
+    });
+    return id;
+  };
+  type RunOpts = Partial<typeof schema.agentRuns.$inferInsert> & { runId?: string; biz?: string };
+  const run = async (agentId: string, opts: RunOpts = {}) => {
+    const { runId = newId('run'), biz = T.admin, ...extra } = opts;
+    const conversationId = newId('conversation');
+    const cRow = { id: conversationId, agentId, createdBy: biz };
+    await app.db.insert(schema.conversations).values(cRow);
+    const mcpTokenExpiresAt = extra.mcpTokenHash ? new Date(Date.now() + 300_000) : null;
+    const r0 = { id: runId, conversationId, agentId, status: 'running' as const };
+    const r1 = { subjectKind: 'user' as const, initiatedBy: biz, mcpTokenExpiresAt };
+    await app.db.insert(schema.agentRuns).values({ ...r0, ...r1, ...extra });
+    tr.runs.push(runId);
+    return { runId, conversationId };
+  };
+  const tool = (serverId: string, prefix: string, approvalMode: 'ask' | 'allow' = 'ask') => {
+    const t0 = { serverId, name: u(prefix), description: '', method: 'GET' as const };
+    const t1 = { pathTemplate: '/', inputSchema: {}, paramsIn: 'query' as const, approvalMode };
+    return repo.servers.createApiTool(app.db, { ...t0, ...t1 });
+  };
+  const del = async (ids: string[], specs: string) => {
+    if (!ids.length) return;
+    const arr = app.client.array(ids, 'TEXT');
+    for (const q of specs.split(',').map(toSql)) await app.client.unsafe(q, [arr]);
+  };
+  const close = async () => {
+    for (const srv of listeners) await srv.stop(true);
+    await del(tr.channels, 'channels').catch(() => undefined);
+    for (const [k, sp] of Object.entries(CLEANUP)) await del(tr[k as keyof typeof CLEANUP], sp);
+    const aud = [...tr.servers, ...tr.agents, ...tr.skills, ...tr.runs, ...tr.audit];
+    await del(aud, 'audit_log:target');
+    await app.close();
+  };
+  const fns = { agent, server, skill, account, conv, run, tool, close };
+  return Object.assign(api, { app, cfg, cookie, anon, listen, mock, login, sql, val, tr }, fns);
 }
+export type TestSuite = Awaited<ReturnType<typeof startSuite>>;

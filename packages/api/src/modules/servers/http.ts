@@ -1,5 +1,7 @@
-import { fail } from '@agentport/core';
+import { fail, notFound } from '@agentport/core';
 import { repo, schema } from '@agentport/db';
+import { errorText, isActiveRunStatus, isTerminalRunStatus } from '@agentport/shared';
+import { createMcpHandler, fromJsonSchema, McpServer } from '@modelcontextprotocol/server';
 import { eq } from 'drizzle-orm';
 import type { Hono, MiddlewareHandler } from 'hono';
 import { z } from 'zod';
@@ -15,19 +17,177 @@ import {
   createApprovalEvaluator,
   getRunApprovalTool,
 } from '../runs/approval-policy.js';
-import { createInvoker } from './agent-invoker.js';
-import type { AgentInvoker } from './agent-tools.js';
-import { agentHandler } from './agent-tools.js';
-import { requestToolApproval } from './approvals.js';
-import { serverMcpResponse, validRunToken } from './mcp-endpoint.js';
+import { cancelAgentRun } from '../runs/cancel-run.js';
+import { requireRunQueueCapacity } from '../runs/capacity.js';
+import { enqueueRunOrRollback } from '../runs/enqueue.js';
+import { enforceContentPolicy } from '../security/policy-gate.js';
+import { requestToolApproval, serverMcpResponse, validRunToken } from './mcp-endpoint.js';
 
 const APPROVAL_STALE_MESSAGE = '工具审批已失效，调用未执行';
+const POLL_MS = 2_000;
+const MAX_CONCURRENT_INVOKES = 4;
+let activeInvokes = 0;
 
-export type ServersHttpDependencies = AppContext & {
-  invoker?: AgentInvoker;
-};
+interface AgentInvoker {
+  invoke(input: {
+    slug: string;
+    prompt: string;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+  }): Promise<string>;
+}
 
-export function registerServersHttp(app: Hono<HttpEnv>, deps: ServersHttpDependencies): void {
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (!signal) return Bun.sleep(ms);
+  if (signal.aborted) return Promise.reject(signal.reason);
+  let onAbort = () => {};
+  const aborted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  return Promise.race([Bun.sleep(ms), aborted]).finally(() =>
+    signal.removeEventListener('abort', onAbort),
+  );
+}
+
+function createInvoker(app: AppContext): AgentInvoker {
+  return {
+    async invoke({ slug, prompt, timeoutMs, signal }): Promise<string> {
+      if (timeoutMs !== undefined && (!Number.isFinite(timeoutMs) || timeoutMs <= 0))
+        fail('INVALID_INPUT', 'timeoutMs must be a positive finite number');
+      if (activeInvokes >= MAX_CONCURRENT_INVOKES)
+        fail('SERVICE_UNAVAILABLE', 'too many concurrent invokes');
+      activeInvokes++;
+      try {
+        const [agent] = await app.db
+          .select()
+          .from(schema.agents)
+          .where(eq(schema.agents.slug, slug))
+          .limit(1);
+        if (!agent) notFound('agent', `agent ${slug} not found`);
+        if (!agent.enabled) fail('AGENT_DISABLED', `agent ${slug} is disabled`);
+        if (repo.agents.isAgentInactive(agent))
+          fail('AGENT_DISABLED', `agent ${slug} is archived or deleted`);
+        await requireRunQueueCapacity('run queue is full');
+        if (signal?.aborted) fail('UPSTREAM_FAILED', 'agent run cancelled');
+        const requestId = crypto.randomUUID();
+        const policy = await enforceContentPolicy({
+          db: app.db,
+          log: app.log,
+          requestId,
+          actor: 'mcp',
+          anthropicBaseUrl: app.config.ANTHROPIC_BASE_URL,
+          agentId: agent.id,
+          origin: 'mcp',
+          sourceKind: 'run_prompt',
+          sourceId: requestId,
+          texts: [prompt],
+          payload: ([text]) => ({ data: text, binding: { slug, prompt } }),
+        });
+        if (signal?.aborted) fail('UPSTREAM_FAILED', 'agent run cancelled');
+        const message = policy.payload;
+        const { run, conversationId } = await repo.chat.admitChatRun(app.db, {
+          agentId: agent.id,
+          message,
+          title: `mcp: ${message.slice(0, 60)}`,
+          trigger: 'mcp',
+          subject: { kind: 'service', serviceId: 'mcp' },
+          ...(agent.publishedVersion === null ? {} : { agentVersion: agent.publishedVersion }),
+          ...(policy.eventId === null ? {} : { policyEventId: policy.eventId }),
+        });
+        const abortRun = async (
+          input: { slug: string; promptLength: number } | { reason: 'deadline' },
+          msg: string,
+        ): Promise<never> => {
+          if ((await cancelAgentRun(app, run.id)) !== null) {
+            await repo.audit.writeAudit(app.db, app.log, {
+              actor: 'mcp',
+              actorKind: 'service',
+              action: 'agent.run.cancelled',
+              target: run.id,
+              input,
+              status: 'ok',
+            });
+          }
+          fail('UPSTREAM_FAILED', msg);
+        };
+        const cancelled = () =>
+          abortRun({ slug, promptLength: prompt.length }, 'agent run cancelled');
+        if (signal?.aborted) await cancelled();
+        await enqueueRunOrRollback(
+          app,
+          { runId: run.id, agentId: agent.id, conversationId, prompt: message },
+          { cleanupMessage: 'MCP enqueue failure cleanup failed', removeJobOnFailure: true },
+        );
+        await repo.audit.writeAudit(app.db, app.log, {
+          actor: 'mcp',
+          actorKind: 'service',
+          action: 'agent.run.requested',
+          target: run.id,
+          input: { slug, agentId: agent.id, promptLength: prompt.length },
+          status: 'ok',
+        });
+        const deadline = Date.now() + Math.min(timeoutMs ?? agent.timeoutMs, 30 * 60_000);
+        let status: string = 'queued';
+        while (Date.now() < deadline) {
+          if (signal?.aborted) await cancelled();
+          try {
+            await sleep(Math.min(POLL_MS, Math.max(0, deadline - Date.now())), signal);
+          } catch (err) {
+            if (signal?.aborted) await cancelled();
+            throw err;
+          }
+          if (signal?.aborted) await cancelled();
+          const cur = await repo.chat.getRun(app.db, run.id);
+          if (!cur) notFound('run', 'run disappeared');
+          status = cur.status;
+          if (isTerminalRunStatus(status)) {
+            if (status !== 'succeeded')
+              fail(
+                'UPSTREAM_FAILED',
+                `agent run ${run.id} ended with ${status}${cur.error ? `: ${cur.error}` : ''}`,
+              );
+            if (signal?.aborted) await cancelled();
+            break;
+          }
+        }
+        if (isActiveRunStatus(status))
+          await abortRun({ reason: 'deadline' }, `agent run ${run.id} timed out`);
+        const text = (await repo.chat.listMessages(app.db, conversationId))
+          .filter((m) => m.role === 'assistant')
+          .map((m) => repo.chat.messageText(m.content) ?? '')
+          .filter(Boolean)
+          .join('\n\n');
+        return text || '（智能体没有产生文本输出）';
+      } finally {
+        activeInvokes--;
+      }
+    },
+  };
+}
+
+const approvalPayload = (a: {
+  id: string;
+  deniedAt: Date | null;
+  approvedAt: Date | null;
+  expiresAt: Date | null;
+}) => ({
+  status:
+    a.deniedAt !== null
+      ? 'denied'
+      : a.approvedAt !== null
+        ? 'approved'
+        : a.expiresAt !== null && a.expiresAt.getTime() <= Date.now()
+          ? 'expired'
+          : 'pending',
+  approvalId: a.id,
+  expiresAt: a.expiresAt?.toISOString() ?? null,
+});
+
+export function registerServersHttp(
+  app: Hono<HttpEnv>,
+  deps: AppContext & { invoker?: AgentInvoker },
+): void {
   app.on('POST', '/api/servers/import-file', requestBodyLimit(8 * 1024 * 1024));
   const invoker = deps.invoker ?? createInvoker(deps);
   const mcpRateLimit: MiddlewareHandler<HttpEnv> = async (c, next) => {
@@ -62,10 +222,60 @@ export function registerServersHttp(app: Hono<HttpEnv>, deps: ServersHttpDepende
           })
           .from(schema.agents)
           .where(eq(schema.agents.enabled, true));
-        return agentHandler(invoker, rows, {
-          onerror: (err) =>
-            context.log.error({ err, requestId: context.requestId }, 'platform mcp endpoint error'),
-        }).fetch(c.req.raw);
+        return createMcpHandler(
+          () => {
+            const server = new McpServer({ name: 'agentport', version: '1.0.0' });
+            for (const spec of rows) {
+              server.registerTool(
+                `run_${spec.slug.replace(/[^a-z0-9_-]/gi, '_').toLowerCase()}`,
+                {
+                  title: spec.name,
+                  description: spec.description || `运行智能体 ${spec.name}`,
+                  inputSchema: fromJsonSchema<Record<string, unknown>>({
+                    type: 'object',
+                    properties: {
+                      prompt: { type: 'string', description: '给智能体的任务描述' },
+                      timeoutMs: {
+                        type: 'number',
+                        description: '超时毫秒数，默认 10 分钟',
+                        exclusiveMinimum: 0,
+                      },
+                    },
+                    required: ['prompt'],
+                  }),
+                },
+                async (args: { prompt?: unknown; timeoutMs?: unknown }, ctx) => {
+                  const prompt = typeof args.prompt === 'string' ? args.prompt : '';
+                  if (!prompt)
+                    return {
+                      content: [{ type: 'text', text: 'prompt is required' }],
+                      isError: true,
+                    };
+                  try {
+                    const text = await invoker.invoke({
+                      slug: spec.slug,
+                      prompt,
+                      // 客户端断开（tools/call 取消）时 SDK 通过 ctx.mcpReq.signal 通知，run 必须随之停下。
+                      signal: ctx.mcpReq.signal,
+                      ...(typeof args.timeoutMs === 'number' ? { timeoutMs: args.timeoutMs } : {}),
+                    });
+                    return { content: [{ type: 'text', text }] };
+                  } catch (err) {
+                    return { content: [{ type: 'text', text: errorText(err) }], isError: true };
+                  }
+                },
+              );
+            }
+            return server;
+          },
+          {
+            onerror: (err) =>
+              context.log.error(
+                { err, requestId: context.requestId },
+                'platform mcp endpoint error',
+              ),
+          },
+        ).fetch(c.req.raw);
       },
     );
   }
@@ -87,12 +297,8 @@ export function registerServersHttp(app: Hono<HttpEnv>, deps: ServersHttpDepende
         !(await validRunToken(context, runId, serverId, bearerToken(c.req.header('authorization'))))
       )
         fail('UNAUTHORIZED', INVALID_BEARER_TOKEN_MESSAGE);
-      if (
-        !(await repo.runs.isRunActive(context.db, runId)) ||
-        (await isRunCancelRequested(runId))
-      ) {
+      if (!(await repo.runs.isRunActive(context.db, runId)) || (await isRunCancelRequested(runId)))
         return c.json({ status: 'cancelled', approvalId: null, expiresAt: null });
-      }
       const boundApprovalId = c.req.method === 'GET' ? c.req.query('approvalId') : undefined;
       const evaluationFailed = (err: unknown) => {
         context.log.warn({ err, runId, serverId, toolName }, 'tool approval evaluation failed');
@@ -103,7 +309,7 @@ export function registerServersHttp(app: Hono<HttpEnv>, deps: ServersHttpDepende
       const tool = await getRunApprovalTool(context.db, runId, serverId, toolName).catch(
         evaluationFailed,
       );
-      if (tool === null) {
+      if (!tool) {
         await context.db.transaction(async (tx) => {
           await repo.runs.lockRunForApproval(tx, runId);
           await repo.runs.supersedeMismatchedApprovals(tx, {
@@ -121,31 +327,6 @@ export function registerServersHttp(app: Hono<HttpEnv>, deps: ServersHttpDepende
         undefined,
         boundApprovalId,
       ).catch(evaluationFailed);
-      if (boundApprovalId !== undefined) {
-        if (decision.effectiveMode === 'deny') {
-          await auditToolPolicyDenial(context, {
-            runId,
-            serverId,
-            toolName,
-            matchedRuleIds: decision.matchedRuleIds,
-          });
-        }
-        const bound = decision.approval ?? null;
-        if (bound === null || decision.effectiveMode !== 'ask' || bound.id !== boundApprovalId)
-          fail('CONFLICT', APPROVAL_STALE_MESSAGE);
-        return c.json({
-          status:
-            bound.deniedAt !== null
-              ? 'denied'
-              : bound.approvedAt !== null
-                ? 'approved'
-                : bound.expiresAt !== null && bound.expiresAt.getTime() <= Date.now()
-                  ? 'expired'
-                  : 'pending',
-          approvalId: bound.id,
-          expiresAt: bound.expiresAt?.toISOString() ?? null,
-        });
-      }
       if (decision.effectiveMode === 'deny') {
         await auditToolPolicyDenial(context, {
           runId,
@@ -153,11 +334,17 @@ export function registerServersHttp(app: Hono<HttpEnv>, deps: ServersHttpDepende
           toolName,
           matchedRuleIds: decision.matchedRuleIds,
         });
-        return c.json({ status: 'denied', approvalId: null, expiresAt: null });
+        if (boundApprovalId === undefined)
+          return c.json({ status: 'denied', approvalId: null, expiresAt: null });
       }
-      if (decision.effectiveMode === 'allow') {
+      if (boundApprovalId !== undefined) {
+        const bound = decision.approval ?? null;
+        if (!bound || decision.effectiveMode !== 'ask' || bound.id !== boundApprovalId)
+          fail('CONFLICT', APPROVAL_STALE_MESSAGE);
+        return c.json(approvalPayload(bound));
+      }
+      if (decision.effectiveMode === 'allow')
         return c.json({ status: 'approved', approvalId: null, expiresAt: null });
-      }
       const approval =
         c.req.method === 'PUT'
           ? await requestToolApproval(
@@ -173,35 +360,18 @@ export function registerServersHttp(app: Hono<HttpEnv>, deps: ServersHttpDepende
               decision,
             )
           : decision.approval;
-      if (approval === null)
-        return c.json({ status: 'pending', approvalId: null, expiresAt: null });
-      const status =
-        approval.deniedAt !== null
-          ? 'denied'
-          : approval.approvedAt !== null
-            ? 'approved'
-            : approval.expiresAt !== null && approval.expiresAt.getTime() <= Date.now()
-              ? 'expired'
-              : 'pending';
-      return c.json({
-        status,
-        approvalId: approval.id,
-        expiresAt: approval.expiresAt?.toISOString() ?? null,
-      });
+      return c.json(
+        approval
+          ? approvalPayload(approval)
+          : { status: 'pending', approvalId: null, expiresAt: null },
+      );
     },
   );
   app.all(
     '/mcp/:serverId',
     mcpRateLimit,
     mcpBodyLimit,
-    access({
-      kind: 'service',
-      boundary: 'mcp',
-      reason: 'MCP endpoint uses bearer/run token',
-    }),
-    async (c) => {
-      const context = c.get('context');
-      return serverMcpResponse(c.req.raw, context, c.req.param('serverId'));
-    },
+    access({ kind: 'service', boundary: 'mcp', reason: 'MCP endpoint uses bearer/run token' }),
+    (c) => serverMcpResponse(c.req.raw, c.get('context'), c.req.param('serverId')),
   );
 }

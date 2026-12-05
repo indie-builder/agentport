@@ -7,6 +7,7 @@ import { HTTPException } from 'hono/http-exception';
 import { z } from 'zod';
 
 export { AppError, isAppError } from '@agentport/core';
+export { isPgCode };
 
 export const PAYLOAD_TOO_LARGE_MESSAGE = '请求体超出大小限制，请减少内容后重试';
 export const FORBIDDEN_MESSAGE = '没有该操作的权限';
@@ -25,9 +26,16 @@ export const CHANNEL_NOT_FOUND_MESSAGE = '频道不存在';
 export const CHANNEL_MEMBER_MISSING_MESSAGE = '频道不存在或你不是频道成员';
 export const RUN_NOT_IN_CHANNEL_MESSAGE = '运行不存在或不属于该频道';
 
-function isErrorCode(code: string): code is ErrorCode {
-  return Object.hasOwn(ERROR_META, code);
-}
+const isErrorCode = (code: string): code is ErrorCode => Object.hasOwn(ERROR_META, code);
+const issuePath = (path: readonly (PropertyKey | { key: PropertyKey })[]) =>
+  `/${path
+    .map((p) =>
+      String(typeof p === 'object' ? p.key : p)
+        .replaceAll('~', '~0')
+        .replaceAll('/', '~1'),
+    )
+    .join('/')}`;
+const PROBLEM_CORE_FIELDS = new Set<string>(Object.keys(problemSchema.shape));
 
 export function rethrowConflict(
   err: unknown,
@@ -49,34 +57,21 @@ export function toAppError(error: unknown): AppError {
     });
   }
   if (error instanceof ORPCError) {
-    if (error.code === 'INTERNAL_SERVER_ERROR' && error.cause instanceof ValidationError) {
+    if (error.code === 'INTERNAL_SERVER_ERROR' && error.cause instanceof ValidationError)
       return new AppError('RESPONSE_INVALID', 'response did not match its schema', {
         cause: error,
       });
-    }
     if (isErrorCode(error.code)) return new AppError(error.code, error.message, { cause: error });
     const code = errorCodeForStatus(error.status);
     const first = error.cause instanceof ValidationError ? error.cause.issues[0] : undefined;
     return new AppError(
       code,
       first?.message ?? (code === 'INVALID_INPUT' ? INVALID_REQUEST_MESSAGE : error.message),
-      {
-        ...(first?.path === undefined
-          ? {}
-          : {
-              path: issuePath(
-                first.path.map((part) => (typeof part === 'object' ? part.key : part)),
-              ),
-            }),
-        cause: error,
-      },
+      { ...(first?.path === undefined ? {} : { path: issuePath(first.path) }), cause: error },
     );
   }
-  if (error instanceof HTTPException) {
-    return new AppError(errorCodeForStatus(error.status), error.message, {
-      cause: error,
-    });
-  }
+  if (error instanceof HTTPException)
+    return new AppError(errorCodeForStatus(error.status), error.message, { cause: error });
   if (
     error instanceof Error &&
     error.name === 'RedisError' &&
@@ -92,62 +87,36 @@ export function toAppError(error: unknown): AppError {
   return new AppError('INTERNAL_ERROR', 'Internal server error', { cause: error });
 }
 
-function issuePath(path: readonly PropertyKey[]): string {
-  return `/${path.map((part) => String(part).replaceAll('~', '~0').replaceAll('/', '~1')).join('/')}`;
-}
-
-const PROBLEM_CORE_FIELDS = new Set<string>(Object.keys(problemSchema.shape));
-
-export function publicErrorMessage(error: AppError): string {
-  return error.status >= 500 && error.status !== 502 && error.status !== 503
+export const publicErrorMessage = (error: AppError): string =>
+  error.status >= 500 && error.status !== 502 && error.status !== 503
     ? 'Internal server error'
     : error.message;
-}
-
-function problem(requestId: string, error: AppError, extra?: Partial<Problem>): Problem {
-  const extraFields =
-    error.extra === undefined
-      ? undefined
-      : Object.fromEntries(
-          Object.entries(error.extra).filter(([key]) => !PROBLEM_CORE_FIELDS.has(key)),
-        );
-  return {
-    ...extraFields,
-    code: error.code,
-    message: publicErrorMessage(error),
-    status: error.status,
-    requestId,
-    retryable: error.retryable,
-    ...(error.path === undefined ? {} : { path: error.path }),
-    ...(error.resource === undefined ? {} : { resource: error.resource }),
-    ...(error.resourceId === undefined ? {} : { resourceId: error.resourceId }),
-    hint: error.hint ?? ERROR_META[error.code].hint,
-    ...extra,
-  };
-}
 
 export function errorProblem(requestId: string, error: unknown): Problem {
-  const normalized = toAppError(error);
+  const e = toAppError(error);
   const issues =
     error instanceof z.ZodError
       ? error.issues
       : error instanceof ORPCError && error.status === 400 && error.cause instanceof ValidationError
         ? error.cause.issues
         : undefined;
-  return problem(
-    requestId,
-    normalized,
-    issues === undefined
+  const extraFields =
+    e.extra === undefined
       ? undefined
-      : {
-          errors: issues.map((issue) => ({
-            path: issuePath(
-              (issue.path ?? []).map((part) => (typeof part === 'object' ? part.key : part)),
-            ),
-            message: issue.message,
-          })),
-        },
-  );
+      : Object.fromEntries(Object.entries(e.extra).filter(([k]) => !PROBLEM_CORE_FIELDS.has(k)));
+  return {
+    ...extraFields,
+    code: e.code,
+    message: publicErrorMessage(e),
+    status: e.status,
+    requestId,
+    retryable: e.retryable,
+    ...(e.path === undefined ? {} : { path: e.path }),
+    ...(e.resource === undefined ? {} : { resource: e.resource }),
+    ...(e.resourceId === undefined ? {} : { resourceId: e.resourceId }),
+    hint: e.hint ?? ERROR_META[e.code].hint,
+    ...(issues === undefined
+      ? {}
+      : { errors: issues.map((i) => ({ path: issuePath(i.path ?? []), message: i.message })) }),
+  };
 }
-
-export { isPgCode };

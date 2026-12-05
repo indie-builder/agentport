@@ -9,9 +9,7 @@ import { startChannelWakeSweeper } from './modules/channels/wakes.js';
 import { closeProducer, getQueue } from './queue/producer.js';
 
 const config = loadConfig();
-const runtime = await buildApp(config, {
-  timeout: (request, seconds) => server.timeout(request, seconds),
-});
+const runtime = await buildApp(config, { timeout: (req, sec) => server.timeout(req, sec) });
 installProcessGuards(runtime.log);
 const stopChannelWakeSweeper = startChannelWakeSweeper({
   db: runtime.db,
@@ -23,58 +21,50 @@ const stopChannelWakeSweeper = startChannelWakeSweeper({
 const { app } = runtime;
 const webDist = config.WEB_DIST ? resolve(config.WEB_DIST) : undefined;
 if (webDist && existsSync(webDist)) {
-  app.get('*', async (c, next) => {
-    if (/^\/(api|mcp|health)(\/|$)/.test(c.req.path)) return c.notFound();
-    return serveStatic({ root: webDist })(c, next);
-  });
-  app.get('*', async (c, next) => {
-    if (/^\/(api|mcp|health)(\/|$)/.test(c.req.path)) return c.notFound();
-    return serveStatic({ root: webDist, path: 'index.html' })(c, next);
-  });
+  const staticOpts = [{ root: webDist }, { root: webDist, path: 'index.html' }];
+  for (const opts of staticOpts) {
+    app.get('*', async (c, next) =>
+      /^\/(api|mcp|health)(\/|$)/.test(c.req.path) ? c.notFound() : serveStatic(opts)(c, next),
+    );
+  }
 }
 
 const server = Bun.serve({
   port: config.PORT,
   hostname: '0.0.0.0',
   idleTimeout: 0,
-  fetch: (request, server) => {
-    const remoteAddress = server.requestIP(request)?.address;
+  fetch: (request, s) => {
+    const remoteAddress = s.requestIP(request)?.address;
     return app.fetch(request, remoteAddress === undefined ? {} : { remoteAddress });
   },
 });
 runtime.log.info({ port: server.port }, 'server listening');
 
-const HTTP_DRAIN_MS = 10_000;
 let shuttingDown = false;
 async function shutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
   runtime.log.info({ signal }, 'shutting down');
   const closing = server.stop(false);
-  let graceTimer: ReturnType<typeof setTimeout> | undefined;
+  let grace: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([
     closing,
-    new Promise<void>((resolveClose) => {
-      graceTimer = setTimeout(() => {
-        void server.stop(true).then(resolveClose);
-      }, HTTP_DRAIN_MS);
+    new Promise<void>((r) => {
+      grace = setTimeout(() => void server.stop(true).then(r), 10_000);
     }),
   ]);
-  clearTimeout(graceTimer);
+  clearTimeout(grace);
   await closing;
   await stopChannelWakeSweeper();
   let code = 0;
-  try {
-    await closeProducer();
-  } catch (err) {
-    code = 1;
-    runtime.log.error({ err }, 'queue shutdown failed');
-  }
-  try {
-    await runtime.close();
-  } catch (err) {
-    code = 1;
-    runtime.log.error({ err }, 'runtime shutdown failed');
+  for (const [label, fn] of [
+    ['queue', closeProducer],
+    ['runtime', runtime.close],
+  ] as const) {
+    await fn().catch((err) => {
+      code = 1;
+      runtime.log.error({ err }, `${label} shutdown failed`);
+    });
   }
   process.exit(code);
 }

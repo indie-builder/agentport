@@ -1,107 +1,73 @@
-import { ACTION_RANK, type ContentPolicyDecision, evaluateContentPolicy } from '@agentport/core';
+import * as C from '@agentport/core';
 import { type Database, repo } from '@agentport/db';
 
-const security = repo.security;
-
-export async function checkOutboundToolArgs(input: {
+const sec = repo.security;
+type Dec = C.ContentPolicyDecision;
+type OutIn = Record<'agentId' | 'runId', string | null> & {
   db: Database;
-  agentId: string | null;
-  runId: string | null;
   sourceId: string;
   args: Record<string, unknown>;
-}): Promise<{ blocked: boolean; args: Record<string, unknown> }> {
-  const policies = (await security.listEnabledContentPolicies(input.db, input.agentId)).filter(
-    ({ direction }) => direction === 'outbound',
-  );
-  if (policies.length === 0) return { blocked: false, args: input.args };
+};
 
-  const decisions: ContentPolicyDecision[] = [];
-  const inspect = (text: string): ContentPolicyDecision | null => {
-    const decision = evaluateContentPolicy({
-      text,
-      policies,
-      agentId: input.agentId,
-      direction: 'outbound',
-    });
-    return decision.policy === null || decision.action === 'allow' ? null : decision;
+export async function checkOutboundToolArgs(inp: OutIn) {
+  const { db, agentId, runId, sourceId, args } = inp;
+  const all = await sec.listEnabledContentPolicies(db, agentId);
+  const policies = all.filter((p) => p.direction === 'outbound');
+  if (policies.length === 0) return { blocked: false, args };
+  const decs: Dec[] = [];
+  const scan = (text: string, esc = false) => {
+    const d = C.evaluateContentPolicy({ text, policies, agentId, direction: 'outbound' });
+    if (d.policy === null || d.action === 'allow') return null;
+    if (esc && d.action === 'redact') d.action = 'block';
+    decs.push(d);
+    return d;
   };
-  const rewrite = (value: unknown): unknown => {
-    if (typeof value === 'string') {
-      const decision = inspect(value);
-      if (decision === null) return value;
-      decisions.push(decision);
-      return decision.text;
+  const rwObj = (o: Record<string, unknown>): Record<string, unknown> => {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(o)) {
+      scan(k, true);
+      out[k] = rw(v);
     }
-    if (typeof value === 'number') {
-      const decision = inspect(String(value));
-      if (decision !== null) {
-        if (decision.action === 'redact') decision.action = 'block';
-        decisions.push(decision);
-      }
-      return value;
-    }
-    if (Array.isArray(value)) return value.map(rewrite);
-    if (value !== null && typeof value === 'object') {
-      return Object.fromEntries(
-        Object.entries(value).map(([key, item]) => {
-          const decision = inspect(key);
-          if (decision !== null) {
-            if (decision.action === 'redact') decision.action = 'block';
-            decisions.push(decision);
-          }
-          return [key, rewrite(item)];
-        }),
-      );
-    }
-    return value;
+    return out;
   };
-  const scanned = rewrite(input.args) as Record<string, unknown>;
-  const strongest = decisions.reduce<ContentPolicyDecision | null>(
-    (best, current) =>
-      best === null || ACTION_RANK[current.action] > ACTION_RANK[best.action] ? current : best,
-    null,
-  );
-  if (strongest === null || strongest.policy === null) {
-    return { blocked: false, args: input.args };
-  }
-
-  const action = strongest.action === 'redact' ? 'redact' : 'block';
+  const rw = (v: unknown): unknown => {
+    if (typeof v === 'string') return scan(v)?.text ?? v;
+    if (typeof v === 'number') {
+      scan(String(v), true);
+      return v;
+    }
+    if (Array.isArray(v)) return v.map(rw);
+    return v !== null && typeof v === 'object' ? rwObj(v as Record<string, unknown>) : v;
+  };
+  const scanned = rwObj(args);
+  const pick = (b: Dec | null, c: Dec) =>
+    !b || C.ACTION_RANK[c.action] > C.ACTION_RANK[b.action] ? c : b;
+  const top = decs.reduce<Dec | null>(pick, null);
+  if (!top?.policy) return { blocked: false, args };
+  const action = top.action === 'redact' ? ('redact' as const) : ('block' as const);
   const blocked = action === 'block';
-  const { policy, matchDigest } = strongest;
-  await input.db.transaction(async (tx) => {
-    const event = await security.createPolicyEvent(tx, {
-      policyId: policy.id,
-      policyName: policy.name,
-      policyVersion: policy.version,
-      direction: 'outbound',
-      action,
-      sourceKind: 'model_request',
-      sourceId: input.sourceId,
-      runId: input.runId,
-      actor: input.agentId,
-      matchDigest: matchDigest ?? '',
-      snippet: '[REDACTED]',
-    });
+  const { id: policyId, name: policyName, version: policyVersion } = top.policy;
+  const actor = agentId ?? 'system';
+  const b1 = { policyId, policyName, runId };
+  const b2 = { ...b1, policyVersion, direction: 'outbound' as const, action, sourceId };
+  const b3 = {
+    sourceKind: 'model_request' as const,
+    actor: agentId,
+    matchDigest: top.matchDigest ?? '',
+  };
+  const snippet = '[REDACTED]';
+  await db.transaction(async (tx) => {
+    const ev = await sec.createPolicyEvent(tx, { ...b2, ...b3, snippet });
     if (blocked) {
-      await security.createViolationCase(tx, {
-        policyId: policy.id,
-        policyName: policy.name,
-        eventId: event.id,
-        runId: input.runId,
-        subjectKind: input.agentId === null ? 'user' : 'agent',
-        subjectId: input.agentId ?? 'system',
-        severity: 'high',
-        summary: '[REDACTED]',
-      });
+      const subjectKind = agentId === null ? ('user' as const) : ('agent' as const);
+      const v1 = { ...b1, eventId: ev.id, subjectKind, subjectId: actor };
+      await sec.createViolationCase(tx, { ...v1, severity: 'high', summary: snippet });
     }
-    await repo.audit.writeAuditInTx(tx, {
-      actor: input.agentId ?? 'system',
-      actorKind: input.agentId === null ? 'service' : 'agent',
-      action: blocked ? 'policy.blocked' : 'policy.redacted',
-      target: event.id,
-      input: { policyId: policy.id, direction: 'outbound', sourceId: input.sourceId },
-      status: 'ok',
-    });
+    const actorKind = agentId === null ? ('service' as const) : ('agent' as const);
+    const audAct = blocked ? 'policy.blocked' : 'policy.redacted';
+    const a1 = { actor, actorKind, action: audAct, target: ev.id, status: 'ok' as const };
+    const input = { policyId, direction: 'outbound', sourceId };
+    await repo.audit.writeAuditInTx(tx, { ...a1, input });
   });
-  return { blocked, args: blocked ? input.args : scanned };
+  return { blocked, args: blocked ? args : scanned };
 }

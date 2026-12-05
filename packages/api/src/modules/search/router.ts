@@ -1,154 +1,103 @@
 import { searchContract } from '@agentport/contract/search';
 import { repo } from '@agentport/db';
-import type { SearchItem } from '@agentport/shared';
-import { implement } from '@orpc/server';
+import type {
+  PermissionId,
+  ResourceAccessFilter,
+  ResourceKind,
+  SearchItem,
+} from '@agentport/shared';
 import { accessFilter, hasPermission, resourceAccessFilter } from '../../http/access.js';
 import type { RequestContext } from '../../http/context.js';
+import { routerFor } from '../../http/orpc.js';
 import { collectPersonalOutputs } from './outputs.js';
 
-const os = implement(searchContract).$context<RequestContext>();
-
-async function agentItems(
-  context: RequestContext,
+const os = routerFor(searchContract);
+type SimpleKind = Extract<SearchItem['kind'], 'knowledge' | 'server' | 'skill' | 'plugin'>;
+type SearchFn = (
+  db: RequestContext['db'],
+  access: ResourceAccessFilter,
   q: string,
   limit: number,
-): Promise<SearchItem[]> {
-  const rows = await repo.agents.listAgents(
-    context.db,
-    accessFilter(context, 'agents.read'),
-    undefined,
-    { q, limit, enabled: true },
-  );
-  return rows.map((row) => ({
-    kind: 'agent',
-    id: row.id,
-    title: row.name,
-    subtitle: row.tags.length === 0 ? row.role : `${row.role} · ${row.tags.join(' / ')}`,
-  }));
-}
+) => Promise<Array<{ id: string; name: string; description: string }>>;
 
-async function conversationItems(
-  context: RequestContext,
-  q: string,
-  limit: number,
-): Promise<SearchItem[]> {
-  const { items } = await repo.chat.searchConversations(context.db, {
-    q,
-    limit,
-    access: accessFilter(context, 'conversations.read'),
-  });
-  return items.map((row) => ({
-    kind: 'conversation',
-    id: row.id,
-    title: row.title || '未命名会话',
-    subtitle: row.agentName,
-    updatedAt: row.updatedAt.toISOString(),
-  }));
-}
-
-async function knowledgeItems(
-  context: RequestContext,
-  q: string,
-  limit: number,
-): Promise<SearchItem[]> {
-  const access = await resourceAccessFilter(context, 'knowledge.read', 'knowledge_base', 'read');
-  const rows = await repo.servers.searchKnowledgeBases(context.db, access, q, limit);
-  return rows.map((row) => ({
-    kind: 'knowledge',
-    id: row.id,
-    title: row.name,
-    subtitle: row.description,
-  }));
-}
-
-async function serverItems(
-  context: RequestContext,
-  q: string,
-  limit: number,
-): Promise<SearchItem[]> {
-  const access = await resourceAccessFilter(context, 'servers.read', 'server', 'read');
-  const rows = await repo.servers.searchServers(context.db, access, q, limit);
-  return rows.map((row) => ({
-    kind: 'server',
-    id: row.id,
-    title: row.name,
-    subtitle: row.description,
-  }));
-}
-
-async function skillItems(
-  context: RequestContext,
-  q: string,
-  limit: number,
-): Promise<SearchItem[]> {
-  const access = await resourceAccessFilter(context, 'skills.read', 'skill', 'read');
-  const rows = await repo.servers.searchSkills(context.db, access, q, limit);
-  return rows.map((row) => ({
-    kind: 'skill',
-    id: row.id,
-    title: row.name,
-    subtitle: row.description,
-  }));
-}
-
-async function pluginItems(
-  context: RequestContext,
-  q: string,
-  limit: number,
-): Promise<SearchItem[]> {
-  const access = await resourceAccessFilter(context, 'plugins.read', 'plugin', 'read');
-  const rows = await repo.servers.searchPlugins(context.db, access, q, limit);
-  return rows.map((row) => ({
-    kind: 'plugin',
-    id: row.id,
-    title: row.name,
-    subtitle: row.description,
-  }));
-}
+const RESOURCES: ReadonlyArray<[PermissionId, ResourceKind, SimpleKind, SearchFn]> = [
+  ['knowledge.read', 'knowledge_base', 'knowledge', repo.servers.searchKnowledgeBases],
+  ['servers.read', 'server', 'server', repo.servers.searchServers],
+  ['skills.read', 'skill', 'skill', repo.servers.searchSkills],
+  ['plugins.read', 'plugin', 'plugin', repo.servers.searchPlugins],
+];
 
 export const searchRouter = os.router({
-  search: os.search.handler(async ({ input, context }) => {
-    context.responseHeaders.set('cache-control', 'no-store');
-    const { q, limit } = input.query;
-    const canReadConversations = hasPermission(context, 'conversations.read');
-    const [agents, conversations, knowledge, servers, skills, plugins, outputs] = await Promise.all(
-      [
-        hasPermission(context, 'agents.read') ? agentItems(context, q, limit) : [],
-        canReadConversations ? conversationItems(context, q, limit) : [],
-        hasPermission(context, 'knowledge.read') ? knowledgeItems(context, q, limit) : [],
-        hasPermission(context, 'servers.read') ? serverItems(context, q, limit) : [],
-        hasPermission(context, 'skills.read') ? skillItems(context, q, limit) : [],
-        hasPermission(context, 'plugins.read') ? pluginItems(context, q, limit) : [],
-        canReadConversations
-          ? collectPersonalOutputs(context, { q, limit }).then((result) =>
-              result.items.map(
-                (item): SearchItem => ({
-                  kind: 'output',
-                  id: `${item.conversationId}:${item.runId}:${item.path}`,
-                  title: item.path.split('/').at(-1) ?? item.path,
-                  subtitle: item.conversationTitle,
-                  updatedAt: item.createdAt,
-                  conversationId: item.conversationId,
-                  agentId: item.agentId,
-                  runId: item.runId,
-                  path: item.path,
-                }),
-              ),
+  search: os.search.handler(
+    async ({
+      input: {
+        query: { q, limit },
+      },
+      context: c,
+    }) => {
+      c.responseHeaders.set('cache-control', 'no-store');
+      const canConv = hasPermission(c, 'conversations.read');
+      const groups = await Promise.all([
+        hasPermission(c, 'agents.read')
+          ? repo.agents
+              .listAgents(c.db, accessFilter(c, 'agents.read'), undefined, {
+                q,
+                limit,
+                enabled: true,
+              })
+              .then((rows): SearchItem[] =>
+                rows.map((r) => ({
+                  kind: 'agent',
+                  id: r.id,
+                  title: r.name,
+                  subtitle: r.tags.length === 0 ? r.role : `${r.role} · ${r.tags.join(' / ')}`,
+                })),
+              )
+          : [],
+        canConv
+          ? repo.chat
+              .searchConversations(c.db, {
+                q,
+                limit,
+                access: accessFilter(c, 'conversations.read'),
+              })
+              .then(({ items }): SearchItem[] =>
+                items.map((r) => ({
+                  kind: 'conversation',
+                  id: r.id,
+                  title: r.title || '未命名会话',
+                  subtitle: r.agentName,
+                  updatedAt: r.updatedAt.toISOString(),
+                })),
+              )
+          : [],
+        ...RESOURCES.map(async ([perm, resKind, kind, fn]): Promise<SearchItem[]> => {
+          if (!hasPermission(c, perm)) return [];
+          const access = await resourceAccessFilter(c, perm, resKind, 'read');
+          return (await fn(c.db, access, q, limit)).map((r) => ({
+            kind,
+            id: r.id,
+            title: r.name,
+            subtitle: r.description,
+          }));
+        }),
+        canConv
+          ? collectPersonalOutputs(c, { q, limit }).then(({ items }): SearchItem[] =>
+              items.map((x) => ({
+                kind: 'output',
+                id: `${x.conversationId}:${x.runId}:${x.path}`,
+                title: x.path.split('/').at(-1) ?? x.path,
+                subtitle: x.conversationTitle,
+                updatedAt: x.createdAt,
+                conversationId: x.conversationId,
+                agentId: x.agentId,
+                runId: x.runId,
+                path: x.path,
+              })),
             )
           : [],
-      ],
-    );
-
-    return {
-      items: [
-        ...agents,
-        ...conversations,
-        ...knowledge,
-        ...servers,
-        ...skills,
-        ...plugins,
-        ...outputs,
-      ],
-    };
-  }),
+      ]);
+      return { items: groups.flat() };
+    },
+  ),
 });

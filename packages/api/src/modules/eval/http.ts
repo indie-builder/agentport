@@ -9,101 +9,58 @@ import { attachmentResponse } from '../../http/attachment.js';
 import { type HttpEnv, requestContext } from '../../http/context.js';
 import { EVAL_RUN_MISSING_MESSAGE, INVALID_REQUEST_FALLBACK_MESSAGE } from '../../http/errors.js';
 import { access } from '../../http/middleware.js';
-import { toEvalRun } from './use-cases.js';
+import { isoDates } from '../../lib/iso.js';
 
-const EXPORT_CASE_LIMIT = 500;
-const EXPORT_RESULT_LIMIT = 500;
-const EXPORT_BYTE_LIMIT = 1024 * 1024;
+const LIM = 500;
+const MAX_B = 1024 * 1024;
+const evalRead = access({ kind: 'permission', permissionId: 'eval.read' });
+const ec = schema.evalCases;
+function jsonExp(payload: unknown, filename: string, overMsg: string): Response {
+  const body = JSON.stringify(payload, null, 2);
+  if (Buffer.byteLength(body, 'utf8') > MAX_B) fail('CONFLICT', overMsg);
+  return attachmentResponse(body, filename, 'application/json; charset=utf-8');
+}
 
 export function registerEvalHttp(app: Hono<HttpEnv>): void {
-  app.get(
-    '/api/eval/cases/export',
-    access({ kind: 'permission', permissionId: 'eval.read' }),
-    async (c) => {
-      const context = requestContext(c);
-
-      const parsed = evalCaseExportQuerySchema.safeParse(
-        Object.fromEntries(new URL(context.request.url).searchParams),
-      );
-      if (!parsed.success)
-        fail('INVALID_INPUT', parsed.error.issues[0]?.message ?? INVALID_REQUEST_FALLBACK_MESSAGE);
-      const { agentId } = parsed.data;
-      await authorizeObject(context, 'eval.read', { agentId }, AGENT_SELECTION_MISSING_MESSAGE);
-
-      const cases = await context.db
-        .select({
-          name: schema.evalCases.name,
-          prompt: schema.evalCases.prompt,
-          expectation: schema.evalCases.expectation,
-          judgeMode: schema.evalCases.judgeMode,
-          expectedTools: schema.evalCases.expectedTools,
-          forbiddenTools: schema.evalCases.forbiddenTools,
-        })
-        .from(schema.evalCases)
-        .where(eq(schema.evalCases.agentId, agentId))
-        .orderBy(asc(schema.evalCases.createdAt), asc(schema.evalCases.id))
-        .limit(EXPORT_CASE_LIMIT + 1);
-      if (cases.length > EXPORT_CASE_LIMIT) {
-        fail('CONFLICT', `用例超过 ${EXPORT_CASE_LIMIT} 条，请拆分成多个数据集后导出`);
-      }
-
-      const body = JSON.stringify(
-        {
-          format: 'agentport/eval@1',
-          exportedAt: new Date().toISOString(),
-          cases: cases.map(({ expectedTools, forbiddenTools, ...rest }) => ({
-            ...rest,
-            ...(expectedTools === null ? {} : { expectedTools }),
-            ...(forbiddenTools === null ? {} : { forbiddenTools }),
-          })),
-        },
-        null,
-        2,
-      );
-      if (Buffer.byteLength(body, 'utf8') > EXPORT_BYTE_LIMIT) {
-        fail('CONFLICT', '导出内容超过 1 MiB，请拆分成多个数据集后导出');
-      }
-      return attachmentResponse(body, 'eval-cases.json', 'application/json; charset=utf-8');
-    },
-  );
-
-  app.get(
-    '/api/eval/runs/:id/export',
-    access({ kind: 'permission', permissionId: 'eval.read' }),
-    async (c) => {
-      const context = requestContext(c);
-
-      const id = c.req.param('id');
-      const detail = await repo.evalRepo.getRunDetail(context.db, id, EXPORT_RESULT_LIMIT + 1);
-      if (!detail) fail('NOT_FOUND', EVAL_RUN_MISSING_MESSAGE);
-      await authorizeObject(
-        context,
-        'eval.read',
-        { agentId: detail.evalRun.agentId },
-        AGENT_SELECTION_MISSING_MESSAGE,
-      );
-      if (detail.evalRun.status === 'running') {
-        fail('EVAL_RUN_IN_PROGRESS', '评估运行尚未结束，无法导出结果');
-      }
-      if (detail.results.length > EXPORT_RESULT_LIMIT) {
-        fail('CONFLICT', `结果超过 ${EXPORT_RESULT_LIMIT} 条，请拆分为多次运行后再导出`);
-      }
-
-      const body = JSON.stringify(
-        evalRunExportSchema.parse({
-          format: 'agentport/eval-run@1',
-          exportedAt: new Date().toISOString(),
-          configurationPinned: false,
-          evalRun: toEvalRun(detail.evalRun),
-          results: detail.results,
-        }),
-        null,
-        2,
-      );
-      if (Buffer.byteLength(body, 'utf8') > EXPORT_BYTE_LIMIT) {
-        fail('CONFLICT', '导出内容超过 1 MiB，请拆分为多次运行后再导出');
-      }
-      return attachmentResponse(body, 'eval-result.json', 'application/json; charset=utf-8');
-    },
-  );
+  app.get('/api/eval/cases/export', evalRead, async (c) => {
+    const ctx = requestContext(c);
+    const qs = Object.fromEntries(new URL(ctx.request.url).searchParams);
+    const p = evalCaseExportQuerySchema.safeParse(qs);
+    if (!p.success)
+      fail('INVALID_INPUT', p.error.issues[0]?.message ?? INVALID_REQUEST_FALLBACK_MESSAGE);
+    const { agentId } = p.data;
+    await authorizeObject(ctx, 'eval.read', { agentId }, AGENT_SELECTION_MISSING_MESSAGE);
+    const { name, prompt, expectation, judgeMode, expectedTools, forbiddenTools } = ec;
+    const cols = { name, prompt, expectation, judgeMode, expectedTools, forbiddenTools };
+    const q = ctx.db.select(cols).from(ec).where(eq(ec.agentId, agentId));
+    const rows = await q.orderBy(asc(ec.createdAt), asc(ec.id)).limit(LIM + 1);
+    if (rows.length > LIM) fail('CONFLICT', `用例超过 ${LIM} 条，请拆分成多个数据集后导出`);
+    const cases = rows.map(({ expectedTools: e, forbiddenTools: f, ...r }) => ({
+      ...r,
+      ...(e ? { expectedTools: e } : {}),
+      ...(f ? { forbiddenTools: f } : {}),
+    }));
+    const data = { format: 'agentport/eval@1', exportedAt: new Date().toISOString(), cases };
+    return jsonExp(data, 'eval-cases.json', '导出内容超过 1 MiB，请拆分成多个数据集后导出');
+  });
+  app.get('/api/eval/runs/:id/export', evalRead, async (c) => {
+    const ctx = requestContext(c);
+    const d =
+      (await repo.evalRepo.getRunDetail(ctx.db, c.req.param('id'), LIM + 1)) ??
+      fail('NOT_FOUND', EVAL_RUN_MISSING_MESSAGE);
+    const res = { agentId: d.evalRun.agentId };
+    await authorizeObject(ctx, 'eval.read', res, AGENT_SELECTION_MISSING_MESSAGE);
+    if (d.evalRun.status === 'running')
+      fail('EVAL_RUN_IN_PROGRESS', '评估运行尚未结束，无法导出结果');
+    if (d.results.length > LIM) fail('CONFLICT', `结果超过 ${LIM} 条，请拆分为多次运行后再导出`);
+    const h = { format: 'agentport/eval-run@1', exportedAt: new Date().toISOString() };
+    const raw = {
+      ...h,
+      configurationPinned: false,
+      evalRun: isoDates(d.evalRun),
+      results: d.results,
+    };
+    const over = '导出内容超过 1 MiB，请拆分为多次运行后再导出';
+    return jsonExp(evalRunExportSchema.parse(raw), 'eval-result.json', over);
+  });
 }

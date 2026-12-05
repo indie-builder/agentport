@@ -1,124 +1,99 @@
 import { authNativeContract, loginBodySchema } from '@agentport/contract/auth';
-import { AppError, sha256Hex } from '@agentport/core';
+import { fail, sha256Hex } from '@agentport/core';
 import { repo } from '@agentport/db';
 import type { Hono } from 'hono';
 import { requestBodyLimit } from '../../http/body-limit.js';
-import type { HttpEnv } from '../../http/context.js';
+import type { RequestContext as Ctx, HttpEnv } from '../../http/context.js';
 import { ACCOUNT_DISABLED_MESSAGE } from '../../http/errors.js';
 import { access } from '../../http/middleware.js';
 import { requireTrustedOrigin } from '../../http/origin.js';
-import {
-  forwardSetCookie,
-  issuedCookie,
-  normalizeSession,
-  revokeUserSessions,
-  sessionFromCookie,
-} from './session.js';
+import { forwardSetCookie, normalizeSession } from './session.js';
+
+type AuthAud = {
+  actor: string;
+  actorKind?: 'anonymous' | 'user';
+  status: 'ok' | 'denied';
+  input?: unknown;
+};
+const audAuth = (c: Ctx, action: string, o: AuthAud) =>
+  repo.audit.writeAudit(c.db, c.log, { ...o, action, requestId: c.requestId });
+async function sessFromRes(c: Ctx, h: Headers) {
+  const cookie = h
+    .getSetCookie()
+    .map((x) => x.split(';')[0])
+    .filter(Boolean)
+    .join('; ');
+  if (!cookie) return null;
+  const req = { headers: new Headers({ cookie }), query: { disableRefresh: true } };
+  return normalizeSession(await c.auth.api.getSession(req));
+}
 
 export function registerAuthRoutes(app: Hono<HttpEnv>, bootstrap: () => Promise<void>): void {
-  const loginAccess = authNativeContract.login['~orpc'].meta.access;
-  const logoutAccess = authNativeContract.logout['~orpc'].meta.access;
-  if (loginAccess === undefined || logoutAccess === undefined) {
-    throw new Error('native auth contract is missing access metadata');
-  }
+  const loginA = authNativeContract.login['~orpc'].meta.access;
+  const logoutA = authNativeContract.logout['~orpc'].meta.access;
+  if (!loginA || !logoutA) throw new Error('native auth contract is missing access metadata');
 
-  app.post('/api/auth/login', requestBodyLimit(1_048_576), access(loginAccess), async (c) => {
-    const context = c.get('context');
-    const rateLimit = authNativeContract.login['~orpc'].meta.rateLimit;
-    if (rateLimit !== undefined) await context.limit(rateLimit, 'auth.login');
-    requireTrustedOrigin(context);
-    if (
-      !context.request.headers
-        .get('content-type')
-        ?.split(';')[0]
-        ?.trim()
-        .match(/^application\/(?:[\w.+-]+\+)?json$/i)
-    ) {
-      throw new AppError(
-        'UNSUPPORTED_MEDIA_TYPE',
-        '不支持的 Content-Type，请使用 application/json',
-      );
-    }
-    let body: unknown;
-    try {
-      body = await c.req.json();
-    } catch (error) {
-      throw new AppError('INVALID_INPUT', '请求体不是合法 JSON', { cause: error });
-    }
-    const { username, password } = loginBodySchema.parse(body);
+  app.post('/api/auth/login', requestBodyLimit(1_048_576), access(loginA), async (c) => {
+    const ctx = c.get('context');
+    const rl = authNativeContract.login['~orpc'].meta.rateLimit;
+    if (rl !== undefined) await ctx.limit(rl, 'auth.login');
+    requireTrustedOrigin(ctx);
+    const ct = ctx.request.headers.get('content-type')?.split(';')[0]?.trim() ?? '';
+    if (!/^application\/(?:[\w.+-]+\+)?json$/i.test(ct))
+      fail('UNSUPPORTED_MEDIA_TYPE', '不支持的 Content-Type，请使用 application/json');
+    const onBad = (cause: unknown) => fail('INVALID_INPUT', '请求体不是合法 JSON', { cause });
+    const { username, password } = loginBodySchema.parse(await c.req.json().catch(onBad));
     await bootstrap();
-    const signIn = () =>
-      context.auth.api.signInUsername({
-        body: { username, password },
-        headers: context.request.headers,
-        asResponse: true,
-      });
-    let result = await signIn();
-    let session = result.ok
-      ? await sessionFromCookie(context.auth, issuedCookie(result.headers))
-      : null;
-    if (result.ok && session === null) {
-      context.log.warn(
-        { usernameHash: sha256Hex(username) },
-        'login session missing after sign-in, retrying once',
-      );
-      result = await signIn();
-      if (result.ok) session = await sessionFromCookie(context.auth, issuedCookie(result.headers));
+    const req = {
+      body: { username, password },
+      headers: ctx.request.headers,
+      asResponse: true as const,
+    };
+    const signIn = () => ctx.auth.api.signInUsername(req);
+    let res = await signIn();
+    let sess = res.ok ? await sessFromRes(ctx, res.headers) : null;
+    const h = { usernameHash: sha256Hex(username) };
+    if (res.ok && !sess) {
+      ctx.log.warn(h, 'login session missing after sign-in, retrying once');
+      res = await signIn();
+      if (res.ok) sess = await sessFromRes(ctx, res.headers);
     }
-    if (!result.ok) {
-      context.log.warn({ usernameHash: sha256Hex(username) }, 'login failed');
-      await repo.audit.writeAudit(context.db, context.log, {
-        actor: 'anonymous',
-        actorKind: 'anonymous',
-        action: 'auth.login.failed',
-        input: { username },
-        status: 'denied',
-        requestId: context.requestId,
-      });
-      if (result.status >= 400 && result.status < 500)
-        throw new AppError('UNAUTHORIZED', 'invalid credentials');
-      throw new Error(`better-auth sign-in failed with status ${result.status}`);
+    const denied: AuthAud = {
+      actor: 'anonymous',
+      actorKind: 'anonymous',
+      status: 'denied',
+      input: { username },
+    };
+    if (!res.ok) {
+      ctx.log.warn(h, 'login failed');
+      await audAuth(ctx, 'auth.login.failed', denied);
+      if (res.status >= 400 && res.status < 500) fail('UNAUTHORIZED', 'invalid credentials');
+      throw new Error(`better-auth sign-in failed with status ${res.status}`);
     }
-    if (session === null) throw new Error('better-auth sign-in did not persist a session');
-    if (session.user.disabled) {
-      await revokeUserSessions(context, session.user.id);
-      await repo.audit.writeAudit(context.db, context.log, {
-        actor: 'anonymous',
-        actorKind: 'anonymous',
-        action: 'auth.login.failed',
-        input: { username },
-        status: 'denied',
-        requestId: context.requestId,
-      });
-      throw new AppError('UNAUTHORIZED', ACCOUNT_DISABLED_MESSAGE);
+    if (!sess) throw new Error('better-auth sign-in did not persist a session');
+    if (sess.user.disabled) {
+      await repo.access.revokeAuthUserSessions(ctx.db, sess.user.id);
+      await audAuth(ctx, 'auth.login.failed', denied);
+      fail('UNAUTHORIZED', ACCOUNT_DISABLED_MESSAGE);
     }
-    forwardSetCookie(result.headers, context);
-    await repo.audit.writeAudit(context.db, context.log, {
-      actor: session.user.businessId,
-      action: 'auth.login.succeeded',
-      status: 'ok',
-      requestId: context.requestId,
-    });
+    forwardSetCookie(res.headers, ctx);
+    await audAuth(ctx, 'auth.login.succeeded', { actor: sess.user.businessId, status: 'ok' });
     return c.json({ ok: true });
   });
 
-  app.post('/api/auth/logout', access(logoutAccess), async (c) => {
-    const context = c.get('context');
-    requireTrustedOrigin(context);
-    const headers = context.request.headers;
-    const session = normalizeSession(await context.auth.api.getSession({ headers }));
-    const result = await context.auth.api.signOut({ headers, asResponse: true });
-    if (!result.ok) throw new Error(`better-auth sign-out failed with status ${result.status}`);
-    if (await context.auth.api.getSession({ headers }))
+  app.post('/api/auth/logout', access(logoutA), async (c) => {
+    const ctx = c.get('context');
+    requireTrustedOrigin(ctx);
+    const { headers } = ctx.request;
+    const sess = normalizeSession(await ctx.auth.api.getSession({ headers }));
+    const res = await ctx.auth.api.signOut({ headers, asResponse: true });
+    if (!res.ok) throw new Error(`better-auth sign-out failed with status ${res.status}`);
+    if (await ctx.auth.api.getSession({ headers }))
       throw new Error('better-auth session revocation failed');
-    forwardSetCookie(result.headers, context);
-    await repo.audit.writeAudit(context.db, context.log, {
-      actor: session?.user.businessId ?? 'anonymous',
-      actorKind: session === null ? 'anonymous' : 'user',
-      action: 'auth.logout',
-      status: 'ok',
-      requestId: context.requestId,
-    });
+    forwardSetCookie(res.headers, ctx);
+    const actor = sess?.user.businessId ?? 'anonymous';
+    const actorKind = sess ? 'user' : 'anonymous';
+    await audAuth(ctx, 'auth.logout', { actor, actorKind, status: 'ok' });
     return c.json({ ok: true });
   });
 }
