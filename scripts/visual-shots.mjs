@@ -11,7 +11,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const LOG_DIR = join(ROOT, '.visual', 'logs');
 const API_PORT = Number(process.env.VISUAL_API_PORT) || 3000;
 const WEB_PORT = Number(process.env.VISUAL_WEB_PORT) || 5173;
-const REDIS_IMAGE = 'redis:8.10.3-alpine@sha256:21090af93f8324db2f0f0f4f38a7c60369d47d917e000c3423d89d2ae2883537';
+const REDIS_IMAGE = 'redis:8.12.1-alpine@sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434';
 
 const USAGE = `用法: bun scripts/visual-shots.mjs --route <path> [options]
 
