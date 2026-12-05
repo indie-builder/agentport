@@ -1,226 +1,105 @@
 import { z } from 'zod';
-import { cronSchema } from './ops.js';
-import { cursorPageSchema } from './pagination.js';
-import { slugSchema } from './params.js';
+import { cronSchema, cursorPageSchema, pageQuerySchema, slugSchema } from './base.js';
 import { DEFAULT_JOB_RETENTION } from './run-stream.js';
+import * as Z from './z.js';
+
+const { T, E, F, arr, b, du, i, lit, n, ne, nnInt, obj, patchOf, s, sa, srec, tne } = Z;
+type Inf<T extends z.ZodType> = Z.Inf<T>;
 
 export const KNOWLEDGE_JOBS_QUEUE = 'knowledge-jobs';
-
-/**
- * 轻触发队列：scheduler 的每次触发只带 sourceId，到点后由 worker 创建
- * knowledge_sync_runs + knowledge_jobs 再投递到知识队列。
- * 不能直接在知识队列上重复使用同一个 DB job id：BullMQ 会把后续触发当成重复 job 丢掉。
- */
 export const KNOWLEDGE_SYNC_TRIGGERS_QUEUE = 'knowledge-sync-triggers';
-
-const knowledgeJobQueuePayloadSchema = z.object({ jobId: z.string() });
-
-export type KnowledgeJobQueuePayload = z.infer<typeof knowledgeJobQueuePayloadSchema>;
-
-const knowledgeSyncTriggerPayloadSchema = z.object({ sourceId: z.string() });
-
-export type KnowledgeSyncTriggerPayload = z.infer<typeof knowledgeSyncTriggerPayloadSchema>;
-
+export type KnowledgeJobQueuePayload = { jobId: string };
+export type KnowledgeSyncTriggerPayload = { sourceId: string };
 export const KNOWLEDGE_CANCEL_PAYLOAD = '1';
-
-export function knowledgeCancelKey(jobId: string): string {
-  return `knowledge:${jobId}:cancel`;
-}
-
-export function knowledgeEnqueueOptions(jobId: string) {
-  return {
-    jobId,
-    attempts: 3,
-    backoff: { type: 'exponential' as const, delay: 5_000 },
-    ...DEFAULT_JOB_RETENTION,
-  };
-}
-
+export const knowledgeCancelKey = (jobId: string): string => `knowledge:${jobId}:cancel`;
+export const knowledgeEnqueueOptions = (jobId: string) => ({
+  jobId,
+  attempts: 3,
+  backoff: { type: 'exponential' as const, delay: 5_000 },
+  ...DEFAULT_JOB_RETENTION,
+});
 export const KNOWLEDGE_IMAGE_MAX_BYTES = 5 * 1024 * 1024;
-
 export const KNOWLEDGE_IMAGE_MAX_PIXELS = 25_000_000;
-
 export const KNOWLEDGE_DOCUMENT_MAX_BYTES = 32 * 1024 * 1024;
-
 export const KNOWLEDGE_DOCUMENT_TITLE_MAX_CHARS = 300;
+export const KNOWLEDGE_EMBEDDING_DIMENSIONS = 1024 as const;
 
-const knowledgeImageNameSchema = z
-  .string()
-  .min(1)
-  .max(255)
-  .refine(
-    (name) => name !== '.' && name !== '..' && !name.includes('/') && !name.includes('\\'),
-    '图片名必须是单段文件名',
-  );
-
-export const knowledgeImageRefSchema = z.object({
-  name: knowledgeImageNameSchema,
-  mimeType: z.string().min(1),
-  page: z.number().int().positive().nullable(),
+const knowledgeImageRefSchema = T('mimeType:ne,page:pin', {
+  name: ne
+    .max(255)
+    .refine(
+      (v) => v !== '.' && v !== '..' && !v.includes('/') && !v.includes('\\'),
+      '图片名必须是单段文件名',
+    ),
 });
-
-export type KnowledgeImageRef = z.infer<typeof knowledgeImageRefSchema>;
-
-export const knowledgeImageChunkMetadataSchema = z.object({
+export type KnowledgeImageRef = Inf<typeof knowledgeImageRefSchema>;
+export const knowledgeImageChunkMetadataSchema = T('imageRole:e:ocr|caption|vector', {
   image: knowledgeImageRefSchema,
-  imageRole: z.enum(['ocr', 'caption', 'vector']),
 });
 
-const imageProcessingDefaults = {
-  enabled: false,
-  model: null,
-  ocrEnabled: true,
-  captionEnabled: true,
-  descriptionLanguage: 'zh-CN',
-  customInstructions: '',
-  imageVectorEnabled: false,
-  imageVectorMinScore: 0.3,
-};
-
-export const knowledgeImageProcessingSchema = z
-  .object({
-    enabled: z.boolean().default(imageProcessingDefaults.enabled),
-    model: z.string().trim().min(1).max(200).nullable().default(imageProcessingDefaults.model),
-    ocrEnabled: z.boolean().default(imageProcessingDefaults.ocrEnabled),
-    captionEnabled: z.boolean().default(imageProcessingDefaults.captionEnabled),
-    descriptionLanguage: z
-      .string()
-      .trim()
-      .min(1)
-      .max(35)
-      .default(imageProcessingDefaults.descriptionLanguage),
-    customInstructions: z.string().max(2000).default(imageProcessingDefaults.customInstructions),
-    imageVectorEnabled: z.boolean().default(imageProcessingDefaults.imageVectorEnabled),
-    imageVectorMinScore: z
-      .number()
-      .min(-1)
-      .max(1)
-      .default(imageProcessingDefaults.imageVectorMinScore),
+const imgProcBase = T(
+  'enabled:b0,model:tnen0:200,ocrEnabled:b1,captionEnabled:b1,customInstructions:d:2000,imageVectorEnabled:b0,descriptionLanguage:td:35=zh-CN,imageVectorMinScore:nd:-1..1=0.3',
+);
+export const knowledgeImageProcessingSchema = imgProcBase
+  .refine((v) => !v.enabled || (v.model !== null && (v.ocrEnabled || v.captionEnabled)), {
+    message: '开启图片处理需要视觉模型，且 OCR 与描述至少开启一个',
+    path: ['enabled'],
   })
-  .refine(
-    (value) =>
-      !value.enabled || (value.model !== null && (value.ocrEnabled || value.captionEnabled)),
-    { message: '开启图片处理需要视觉模型，且 OCR 与描述至少开启一个', path: ['enabled'] },
-  )
-  .refine((value) => !value.imageVectorEnabled || value.enabled, {
+  .refine((v) => !v.imageVectorEnabled || v.enabled, {
     message: '图片向量依赖图片处理开启',
     path: ['imageVectorEnabled'],
   });
+export type KnowledgeImageProcessing = Inf<typeof knowledgeImageProcessingSchema>;
+export const knowledgeImageProcessingPatchSchema = patchOf(imgProcBase);
+export type KnowledgeImageProcessingPatch = Inf<typeof knowledgeImageProcessingPatchSchema>;
 
-export type KnowledgeImageProcessing = z.infer<typeof knowledgeImageProcessingSchema>;
-
-const imageProcessingShape = knowledgeImageProcessingSchema.shape;
-
-export const knowledgeImageProcessingPatchSchema = z.object({
-  enabled: imageProcessingShape.enabled.unwrap().optional(),
-  model: imageProcessingShape.model.unwrap().optional(),
-  ocrEnabled: imageProcessingShape.ocrEnabled.unwrap().optional(),
-  captionEnabled: imageProcessingShape.captionEnabled.unwrap().optional(),
-  descriptionLanguage: imageProcessingShape.descriptionLanguage.unwrap().optional(),
-  customInstructions: imageProcessingShape.customInstructions.unwrap().optional(),
-  imageVectorEnabled: imageProcessingShape.imageVectorEnabled.unwrap().optional(),
-  imageVectorMinScore: imageProcessingShape.imageVectorMinScore.unwrap().optional(),
-});
-
-export type KnowledgeImageProcessingPatch = z.infer<typeof knowledgeImageProcessingPatchSchema>;
-
-export const knowledgeBaseSettingsSchema = z.object({
-  chunkTokens: z.number().int().min(200).max(4000),
-  chunkOverlap: z.number().int().min(0).max(1000),
-  wikiAutoUpdate: z.boolean(),
-  autoSummary: z.boolean().optional(),
-  autoTag: z.boolean().optional(),
-  imageProcessing: knowledgeImageProcessingSchema.default(imageProcessingDefaults),
-});
-
-export const knowledgeBaseStatusSchema = z.enum(['active', 'disabled']);
-export type KnowledgeBaseStatus = z.infer<typeof knowledgeBaseStatusSchema>;
-
-export const KNOWLEDGE_EMBEDDING_DIMENSIONS = 1024 as const;
-
-export const knowledgeEmbeddingProtocolSchema = z.enum(['openai', 'cohere_v2']);
-export type KnowledgeEmbeddingProtocol = z.infer<typeof knowledgeEmbeddingProtocolSchema>;
-
-export function supportsKnowledgeImageVectors(profile: {
+export const knowledgeBaseSettingsSchema = T(
+  'wikiAutoUpdate:b,autoSummary:bo,autoTag:bo,chunkTokens:i:200..4000,chunkOverlap:i:0..1000',
+  {
+    imageProcessing: knowledgeImageProcessingSchema.default(imgProcBase.parse({})),
+  },
+);
+export type KnowledgeBaseSettings = Inf<typeof knowledgeBaseSettingsSchema>;
+export const knowledgeBaseStatusSchema = E('active,disabled');
+export type KnowledgeBaseStatus = Inf<typeof knowledgeBaseStatusSchema>;
+export const knowledgeEmbeddingProtocolSchema = E('openai,cohere_v2');
+export type KnowledgeEmbeddingProtocol = Inf<typeof knowledgeEmbeddingProtocolSchema>;
+export const supportsKnowledgeImageVectors = (p: {
   protocol?: string | null | undefined;
   model?: string | null | undefined;
   supportsImageInput?: boolean | null | undefined;
-}): boolean {
-  return (
-    profile.protocol === knowledgeEmbeddingProtocolSchema.enum.cohere_v2 &&
-    profile.model === 'embed-v4.0' &&
-    profile.supportsImageInput === true
-  );
-}
+}): boolean =>
+  p.protocol === knowledgeEmbeddingProtocolSchema.enum.cohere_v2 &&
+  p.model === 'embed-v4.0' &&
+  p.supportsImageInput === true;
 
-export const knowledgeBaseInputSchema = z.object({
-  slug: slugSchema,
-  name: z.string().trim().min(1).max(120),
-  description: z.string().max(500).default(''),
-});
-
+export const knowledgeBaseInputSchema = T('name:tne:120,description:d:500', { slug: slugSchema });
 export const knowledgeBaseSchema = knowledgeBaseInputSchema.extend({
-  id: z.string(),
-  serverId: z.string(),
-  status: knowledgeBaseStatusSchema,
-  embeddingProfileId: z.string(),
-  rerankProfileId: z.string().nullable(),
-  asrProfileId: z.string().nullable(),
+  ...T(
+    'id,createdAt,updatedAt,serverId,embeddingProfileId,rerankProfileId:sn,asrProfileId:sn,status:e:active|disabled',
+  ).shape,
   settings: knowledgeBaseSettingsSchema,
-  createdAt: z.string(),
-  updatedAt: z.string(),
 });
+export type KnowledgeBase = Inf<typeof knowledgeBaseSchema>;
+export const knowledgeModelProfileKindSchema = E('embedding,rerank,asr');
+export type KnowledgeModelProfileKind = Inf<typeof knowledgeModelProfileKindSchema>;
+export const knowledgeModelProfileSelectionSchema = T(
+  'id,name,enabled:b,supportsImageVectors:b,kind:e:embedding|rerank|asr',
+);
+export type KnowledgeModelProfileSelection = Inf<typeof knowledgeModelProfileSelectionSchema>;
 
-export type KnowledgeBase = z.infer<typeof knowledgeBaseSchema>;
-export type KnowledgeBaseSettings = z.infer<typeof knowledgeBaseSettingsSchema>;
-
-export const knowledgeModelProfileKindSchema = z.enum(['embedding', 'rerank', 'asr']);
-export type KnowledgeModelProfileKind = z.infer<typeof knowledgeModelProfileKindSchema>;
-
-export const knowledgeModelProfileSelectionSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  kind: knowledgeModelProfileKindSchema,
-  enabled: z.boolean(),
-  supportsImageVectors: z.boolean(),
-});
-
-export type KnowledgeModelProfileSelection = z.infer<typeof knowledgeModelProfileSelectionSchema>;
-
-export const knowledgeSourceTypeSchema = z.enum([
-  'upload',
-  'url',
-  'feishu_wiki',
-  'feishu_drive',
-  'gitlab',
-  'github',
-  'feed',
-  'manual',
-  'lark_wiki',
-  'lark_drive',
-  'notion',
-  'confluence',
-  'yuque',
-  'dingtalk',
-  'ima',
-  'seafile',
-  'nextcloud',
-]);
-
-export type KnowledgeSourceType = z.infer<typeof knowledgeSourceTypeSchema>;
-
+export const knowledgeSourceTypeSchema = E(
+  'upload,url,feishu_wiki,feishu_drive,gitlab,github,feed,manual,lark_wiki,lark_drive,notion,confluence,yuque,dingtalk,ima,seafile,nextcloud',
+);
+export type KnowledgeSourceType = Inf<typeof knowledgeSourceTypeSchema>;
 export const knowledgeSourceConfigTypeSchema = knowledgeSourceTypeSchema.exclude([
   'upload',
   'url',
   'manual',
 ]);
-
-export type KnowledgeSourceConfigType = z.infer<typeof knowledgeSourceConfigTypeSchema>;
-
-export const knowledgeSourceStatusSchema = z.enum(['active', 'paused', 'auth_error', 'disabled']);
-
-export type KnowledgeSourceStatus = z.infer<typeof knowledgeSourceStatusSchema>;
-
+export type KnowledgeSourceConfigType = Inf<typeof knowledgeSourceConfigTypeSchema>;
+export const knowledgeSourceStatusSchema = E('active,paused,auth_error,disabled');
+export type KnowledgeSourceStatus = Inf<typeof knowledgeSourceStatusSchema>;
 export const knowledgeSourceRangeExternalIdMax = {
   lark_wiki: 128,
   lark_drive: 128,
@@ -233,19 +112,10 @@ export const knowledgeSourceRangeExternalIdMax = {
   nextcloud: 255,
 } as const satisfies Partial<Record<KnowledgeSourceType, number>>;
 
-export const knowledgeDocumentStatusSchema = z.enum([
-  'pending',
-  'processing',
-  'ready',
-  'failed',
-  'disabled',
-]);
-export type KnowledgeDocumentStatus = z.infer<typeof knowledgeDocumentStatusSchema>;
-
-export const knowledgeContentKindSchema = z.enum(['document', 'faq', 'wiki']);
-
-export const knowledgeDisabledReasonSchema = z.enum(['manual', 'source', 'range', 'remote']);
-
+export const knowledgeDocumentStatusSchema = E('pending,processing,ready,failed,disabled');
+export type KnowledgeDocumentStatus = Inf<typeof knowledgeDocumentStatusSchema>;
+export const knowledgeContentKindSchema = E('document,faq,wiki');
+export const knowledgeDisabledReasonSchema = E('manual,source,range,remote');
 export const SUMMARY_DOCUMENT_DISABLED_MESSAGE = '文档已停用，不能生成摘要';
 export const SUMMARY_DOCUMENT_NO_VERSION_MESSAGE = '文档还没有可用版本，不能生成摘要';
 export const SUMMARY_CANCELLED_MESSAGE = '摘要生成已取消';
@@ -256,327 +126,154 @@ export const DOCUMENT_NO_CONTENT_MESSAGE = '文档当前版本没有可用正文
 export const DOCUMENT_JOB_IN_PROGRESS_MESSAGE = '文档有正在进行的处理任务，请稍后重试';
 export const FAQ_ANSWER_REQUIRED_MESSAGE = '至少需要一条非空答案';
 
-export const knowledgeLocatorSchema = z
-  .object({
-    pageFrom: z.number().int().positive().optional(),
-    pageTo: z.number().int().positive().optional(),
-    startOffset: z.number().int().nonnegative().optional(),
-    endOffset: z.number().int().nonnegative().optional(),
-    lineFrom: z.number().int().positive().optional(),
-    lineTo: z.number().int().positive().optional(),
-    headingPath: z.array(z.string()).optional(),
-    sheet: z.string().optional(),
-    cellRange: z.string().optional(),
-    timeFromMs: z.number().int().nonnegative().safe().optional(),
-    timeToMs: z.number().int().nonnegative().safe().optional(),
-    bbox: z
-      .object({
-        left: z.number(),
-        top: z.number(),
-        right: z.number(),
-        bottom: z.number(),
-      })
-      .optional(),
-    parserRef: z.string().optional(),
+export const knowledgeLocatorSchema = T(
+  'headingPath:sao,sheet:so,cellRange:so,parserRef:so,pageFrom:pio,pageTo:pio,lineFrom:pio,lineTo:pio,startOffset:nio,endOffset:nio,timeFromMs:sfo,timeToMs:sfo',
+  {
+    bbox: T('left:n,top:n,right:n,bottom:n').optional(),
+  },
+)
+  .refine((v) => (v.timeFromMs === undefined) === (v.timeToMs === undefined), {
+    message: '时码必须成对出现',
+    path: ['timeToMs'],
   })
   .refine(
-    (value) =>
-      (value.timeFromMs === undefined && value.timeToMs === undefined) ||
-      (value.timeFromMs !== undefined && value.timeToMs !== undefined),
-    { message: '时码必须成对出现', path: ['timeToMs'] },
-  )
-  .refine(
-    (value) =>
-      value.timeFromMs === undefined ||
-      value.timeToMs === undefined ||
-      value.timeToMs >= value.timeFromMs,
+    (v) => v.timeFromMs === undefined || v.timeToMs === undefined || v.timeToMs >= v.timeFromMs,
     { message: '时码结束不能早于开始', path: ['timeToMs'] },
   );
+export type KnowledgeLocator = Inf<typeof knowledgeLocatorSchema>;
 
-export type KnowledgeLocator = z.infer<typeof knowledgeLocatorSchema>;
+export const knowledgeAudioMetadataSchema = T(
+  'protocol:l:openai_transcriptions,profileName:ne,model:ne,durationMs:sfn',
+  {
+    segments: arr(
+      T('startOffset:sf,endOffset:sf,timeFromMs:sf,timeToMs:sf')
+        .refine((v) => v.endOffset >= v.startOffset, {
+          message: '偏移结束不能早于开始',
+          path: ['endOffset'],
+        })
+        .refine((v) => v.timeToMs >= v.timeFromMs, {
+          message: '时码结束不能早于开始',
+          path: ['timeToMs'],
+        }),
+    ),
+  },
+);
+export type KnowledgeAudioMetadata = Inf<typeof knowledgeAudioMetadataSchema>;
 
-export const knowledgeAudioSegmentSchema = z
-  .object({
-    startOffset: z.number().int().nonnegative().safe(),
-    endOffset: z.number().int().nonnegative().safe(),
-    timeFromMs: z.number().int().nonnegative().safe(),
-    timeToMs: z.number().int().nonnegative().safe(),
-  })
-  .refine((segment) => segment.endOffset >= segment.startOffset, {
-    message: '偏移结束不能早于开始',
-    path: ['endOffset'],
-  })
-  .refine((segment) => segment.timeToMs >= segment.timeFromMs, {
-    message: '时码结束不能早于开始',
-    path: ['timeToMs'],
-  });
+export const knowledgeFaqAnswerStrategySchema = E('all,random');
+export const knowledgeFaqSchema = T(
+  'question:tne:500,isRecommended:b1,answerStrategy:e=all:all|random',
+  {
+    ...F('similarQuestions,negativeQuestions', arr(tne.max(500)).max(50).default([])),
+    answers: arr(s.max(20_000))
+      .min(1)
+      .refine((a) => a.some((x) => x.trim().length > 0), { message: FAQ_ANSWER_REQUIRED_MESSAGE }),
+  },
+);
+export type KnowledgeFaq = Inf<typeof knowledgeFaqSchema>;
+export const knowledgeFaqInputSchema = T(
+  'question,similarQuestions:sa0,negativeQuestions:sa0,answers:sa,answerStrategy:so,isRecommended:bo',
+);
+const faqTransferEntrySchema = knowledgeFaqSchema.extend({ enabled: b.default(true) });
+export type KnowledgeFaqTransferEntry = Inf<typeof faqTransferEntrySchema>;
+export const knowledgeFaqTransferDocumentSchema = obj({ items: arr(faqTransferEntrySchema) });
+const faqImportModeSchema = E('append,replace');
+export type KnowledgeFaqImportMode = Inf<typeof faqImportModeSchema>;
+export const knowledgeFaqImportInputSchema = T(
+  'format:e:json|csv|xlsx,content:ne,dryRun:b0,mode:e=append:append|replace',
+);
+export type KnowledgeFaqImportInput = Inf<typeof knowledgeFaqImportInputSchema>;
+const faqImportStateSchema = T('documentId,currentVersionId:sn,latestDraftVersionId:sn,updatedAt');
+export type KnowledgeFaqImportState = Inf<typeof faqImportStateSchema>;
+export const knowledgeFaqImportMetadataSchema = T(
+  'batchId,enabled:b,expectedVersionId:sn,mode:e:append|replace',
+  {
+    replaceTargets: arr(faqImportStateSchema).optional(),
+  },
+);
+export type KnowledgeFaqImportMetadata = Inf<typeof knowledgeFaqImportMetadataSchema>;
+export const knowledgeFaqImportIssueSchema = T('field,code,message');
+export type KnowledgeFaqImportIssue = Inf<typeof knowledgeFaqImportIssueSchema>;
+export const knowledgeFaqImportResultSchema = T(
+  'row:pi,status:e:success|failed|partial_failed|skipped,operation:e!:add|merge|skip,documentId:so,versionId:so,expectedVersionId:sno,jobId:so',
+  {
+    issues: arr(knowledgeFaqImportIssueSchema).default([]),
+  },
+);
+export type KnowledgeFaqImportResult = Inf<typeof knowledgeFaqImportResultSchema>;
+export const knowledgeFaqImportResponseSchema = T(
+  'dryRun:b,committed:b,importBatchId:sn,mode:e:append|replace',
+  {
+    counts: T('total:ni,success:ni,failed:ni,partialFailed:ni,skipped:ni,added:ni,merged:ni'),
+    results: arr(knowledgeFaqImportResultSchema),
+  },
+);
+export type KnowledgeFaqImportResponse = Inf<typeof knowledgeFaqImportResponseSchema>;
 
-export const knowledgeAudioMetadataSchema = z.object({
-  protocol: z.literal('openai_transcriptions'),
-  profileName: z.string().min(1),
-  model: z.string().min(1),
-  durationMs: z.number().int().nonnegative().safe().nullable(),
-  segments: z.array(knowledgeAudioSegmentSchema),
-});
+export const knowledgeDocumentSummaryStatusSchema = E('none,pending,generating,ready,failed');
+export type KnowledgeDocumentSummaryStatus = Inf<typeof knowledgeDocumentSummaryStatusSchema>;
+export const knowledgeDocumentSchema = T(
+  'id,createdAt,updatedAt,baseId,folderId:sn,title,sourceUrl:sn,sourcePath:sn,mimeType,sizeBytes:i,sourceConnectionId:sn0,currentVersionId:sn,summary:sn0,summaryGeneratedAt:sn0,summaryError:sn0,tags:sa,lastSyncedAt:sn,status:e:pending|processing|ready|failed|disabled,contentKind:e=document:document|faq|wiki,disabledReason:e!0:manual|source|range|remote,summaryStatus:e=none:none|pending|generating|ready|failed',
+  {
+    sourceType: knowledgeSourceTypeSchema,
+  },
+);
+export type KnowledgeDocument = Inf<typeof knowledgeDocumentSchema>;
+export const knowledgeVersionOriginSchema = E('source,manual,faq,wiki');
+export const knowledgeParseStatusSchema = E('parsed,parse_failed');
+export type KnowledgeParseStatus = Inf<typeof knowledgeParseStatusSchema>;
+export const knowledgeDocumentVersionSchema = T(
+  'id,documentId,version:i,parentVersionId:sn,metadata:r0,sourceRevision:sn,originalFilename,mimeType,sizeBytes:i,isCurrent:b,createdAt,origin:e:source|manual|faq|wiki,parseStatus:e:parsed|parse_failed',
+  {
+    faq: knowledgeFaqSchema.nullable().default(null),
+  },
+);
+export type KnowledgeDocumentVersion = Inf<typeof knowledgeDocumentVersionSchema>;
+export const knowledgeChunkKindSchema = E('text,table,image');
+export const knowledgeChunkIndexRoleSchema = E('leaf,parent');
+export const knowledgeChunkSchema = T(
+  'id,documentId,versionId,ordinal:i,parentOrdinal:in0,heading:sn,content,enabled:b,editedByUser:b,pageFrom:in,pageTo:in,metadata:r0,indexRole:e=leaf:leaf|parent,kind:e:text|table|image',
+  {
+    locator: knowledgeLocatorSchema.nullable().default(null),
+  },
+);
+export type KnowledgeChunk = Inf<typeof knowledgeChunkSchema>;
 
-export type KnowledgeAudioMetadata = z.infer<typeof knowledgeAudioMetadataSchema>;
-
-export const knowledgeFaqAnswerStrategySchema = z.enum(['all', 'random']);
-
-export const knowledgeFaqSchema = z.object({
-  question: z.string().trim().min(1).max(500),
-  similarQuestions: z.array(z.string().trim().min(1).max(500)).max(50).default([]),
-  negativeQuestions: z.array(z.string().trim().min(1).max(500)).max(50).default([]),
-  answers: z
-    .array(z.string().max(20_000))
-    .min(1)
-    .refine((answers) => answers.some((answer) => answer.trim().length > 0), {
-      message: FAQ_ANSWER_REQUIRED_MESSAGE,
-    }),
-  answerStrategy: knowledgeFaqAnswerStrategySchema.default('all'),
-  isRecommended: z.boolean().default(true),
-});
-
-export type KnowledgeFaq = z.infer<typeof knowledgeFaqSchema>;
-
-export const knowledgeFaqInputSchema = z.object({
-  question: z.string(),
-  similarQuestions: z.array(z.string()).default([]),
-  negativeQuestions: z.array(z.string()).default([]),
-  answers: z.array(z.string()),
-  answerStrategy: z.string().optional(),
-  isRecommended: z.boolean().optional(),
-});
-
-export const knowledgeFaqTransferEntrySchema = knowledgeFaqSchema.extend({
-  enabled: z.boolean().default(true),
-});
-
-export type KnowledgeFaqTransferEntry = z.infer<typeof knowledgeFaqTransferEntrySchema>;
-
-export const knowledgeFaqTransferDocumentSchema = z.object({
-  items: z.array(knowledgeFaqTransferEntrySchema),
-});
-
-export const knowledgeFaqImportFormatSchema = z.enum(['json', 'csv', 'xlsx']);
-export const knowledgeFaqImportModeSchema = z.enum(['append', 'replace']);
-
-export type KnowledgeFaqImportMode = z.infer<typeof knowledgeFaqImportModeSchema>;
-
-export const knowledgeFaqImportInputSchema = z.object({
-  format: knowledgeFaqImportFormatSchema,
-  content: z.string().min(1),
-  mode: knowledgeFaqImportModeSchema.default('append'),
-  dryRun: z.boolean().default(false),
-});
-
-export type KnowledgeFaqImportInput = z.infer<typeof knowledgeFaqImportInputSchema>;
-
-export const knowledgeFaqImportStateSchema = z.object({
-  documentId: z.string(),
-  currentVersionId: z.string().nullable(),
-  latestDraftVersionId: z.string().nullable(),
-  updatedAt: z.string(),
-});
-
-export type KnowledgeFaqImportState = z.infer<typeof knowledgeFaqImportStateSchema>;
-
-export const knowledgeFaqImportMetadataSchema = z.object({
-  batchId: z.string(),
-  mode: knowledgeFaqImportModeSchema,
-  enabled: z.boolean(),
-  expectedVersionId: z.string().nullable(),
-  replaceTargets: z.array(knowledgeFaqImportStateSchema).optional(),
-});
-
-export type KnowledgeFaqImportMetadata = z.infer<typeof knowledgeFaqImportMetadataSchema>;
-
-export const knowledgeFaqImportIssueSchema = z.object({
-  field: z.string(),
-  code: z.string(),
-  message: z.string(),
-});
-
-export type KnowledgeFaqImportIssue = z.infer<typeof knowledgeFaqImportIssueSchema>;
-
-export const knowledgeFaqImportResultSchema = z.object({
-  row: z.number().int().positive(),
-  status: z.enum(['success', 'failed', 'partial_failed', 'skipped']),
-  operation: z.enum(['add', 'merge', 'skip']).nullable(),
-  documentId: z.string().optional(),
-  versionId: z.string().optional(),
-  expectedVersionId: z.string().nullable().optional(),
-  jobId: z.string().optional(),
-  issues: z.array(knowledgeFaqImportIssueSchema).default([]),
-});
-
-export type KnowledgeFaqImportResult = z.infer<typeof knowledgeFaqImportResultSchema>;
-
-export const knowledgeFaqImportCountsSchema = z.object({
-  total: z.number().int().nonnegative(),
-  success: z.number().int().nonnegative(),
-  failed: z.number().int().nonnegative(),
-  partialFailed: z.number().int().nonnegative(),
-  skipped: z.number().int().nonnegative(),
-  added: z.number().int().nonnegative(),
-  merged: z.number().int().nonnegative(),
-});
-
-export const knowledgeFaqImportResponseSchema = z.object({
-  dryRun: z.boolean(),
-  mode: knowledgeFaqImportModeSchema,
-  committed: z.boolean(),
-  importBatchId: z.string().nullable(),
-  counts: knowledgeFaqImportCountsSchema,
-  results: z.array(knowledgeFaqImportResultSchema),
-});
-
-export type KnowledgeFaqImportResponse = z.infer<typeof knowledgeFaqImportResponseSchema>;
-
-export const knowledgeDocumentSummaryStatusSchema = z.enum([
-  'none',
-  'pending',
-  'generating',
-  'ready',
-  'failed',
-]);
-
-export type KnowledgeDocumentSummaryStatus = z.infer<typeof knowledgeDocumentSummaryStatusSchema>;
-
-export const knowledgeDocumentSchema = z.object({
-  id: z.string(),
-  baseId: z.string(),
-  folderId: z.string().nullable(),
-  title: z.string(),
-  sourceType: knowledgeSourceTypeSchema,
-  sourceUrl: z.string().nullable(),
-  sourcePath: z.string().nullable(),
-  mimeType: z.string(),
-  sizeBytes: z.number().int(),
-  status: knowledgeDocumentStatusSchema,
-  contentKind: knowledgeContentKindSchema.default('document'),
-  disabledReason: knowledgeDisabledReasonSchema.nullable().default(null),
-  sourceConnectionId: z.string().nullable().default(null),
-  currentVersionId: z.string().nullable(),
-  summary: z.string().nullable().default(null),
-  summaryStatus: knowledgeDocumentSummaryStatusSchema.default('none'),
-  summaryGeneratedAt: z.string().nullable().default(null),
-  summaryError: z.string().nullable().default(null),
-  tags: z.array(z.string()),
-  lastSyncedAt: z.string().nullable(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-});
-
-export type KnowledgeDocument = z.infer<typeof knowledgeDocumentSchema>;
-
-export const knowledgeVersionOriginSchema = z.enum(['source', 'manual', 'faq', 'wiki']);
-
-export const knowledgeParseStatusSchema = z.enum(['parsed', 'parse_failed']);
-export type KnowledgeParseStatus = z.infer<typeof knowledgeParseStatusSchema>;
-
-export const knowledgeDocumentVersionSchema = z.object({
-  id: z.string(),
-  documentId: z.string(),
-  version: z.number().int(),
-  origin: knowledgeVersionOriginSchema,
-  parentVersionId: z.string().nullable(),
-  metadata: z.record(z.string(), z.unknown()).default({}),
-  faq: knowledgeFaqSchema.nullable().default(null),
-  sourceRevision: z.string().nullable(),
-  parseStatus: knowledgeParseStatusSchema,
-  originalFilename: z.string(),
-  mimeType: z.string(),
-  sizeBytes: z.number().int(),
-  isCurrent: z.boolean(),
-  createdAt: z.string(),
-});
-
-export type KnowledgeDocumentVersion = z.infer<typeof knowledgeDocumentVersionSchema>;
-
-export const knowledgeChunkKindSchema = z.enum(['text', 'table', 'image']);
-
-export const knowledgeChunkIndexRoleSchema = z.enum(['leaf', 'parent']);
-
-export const knowledgeChunkSchema = z.object({
-  id: z.string(),
-  documentId: z.string(),
-  versionId: z.string(),
-  ordinal: z.number().int(),
-  parentOrdinal: z.number().int().nullable().default(null),
-  indexRole: knowledgeChunkIndexRoleSchema.default('leaf'),
-  kind: knowledgeChunkKindSchema,
-  heading: z.string().nullable(),
-  content: z.string(),
-  enabled: z.boolean(),
-  editedByUser: z.boolean(),
-  pageFrom: z.number().int().nullable(),
-  pageTo: z.number().int().nullable(),
-  locator: knowledgeLocatorSchema.nullable().default(null),
-  metadata: z.record(z.string(), z.unknown()).default({}),
-});
-
-export type KnowledgeChunk = z.infer<typeof knowledgeChunkSchema>;
-
-export const knowledgeTargetKindSchema = z.enum(['document', 'faq', 'wiki']);
-
-export const knowledgeTargetSchema = z.object({
+export const knowledgeTargetKindSchema = E('document,faq,wiki');
+export const knowledgeTargetSchema = obj({
   kind: knowledgeTargetKindSchema.describe('Target kind.'),
-  id: z.string().describe('Target ID.'),
+  id: s.describe('Target ID.'),
 });
-
-export type KnowledgeTarget = z.infer<typeof knowledgeTargetSchema>;
-
-export const knowledgeSearchScoresSchema = z.object({
-  keyword: z.number().nullable(),
-  vector: z.number().nullable(),
-  rrf: z.number(),
-  rerank: z.number().nullable(),
-});
-
-export type KnowledgeSearchScores = z.infer<typeof knowledgeSearchScoresSchema>;
-
-export const knowledgeSearchQuerySchema = z.object({
-  q: z.string().trim().min(1).max(500).describe('Search query text.'),
-  kinds: z
-    .array(knowledgeTargetKindSchema)
+export type KnowledgeTarget = Inf<typeof knowledgeTargetSchema>;
+const searchScoresSchema = T('keyword:nn,vector:nn,rrf:n,rerank:nn');
+export type KnowledgeSearchScores = Inf<typeof searchScoresSchema>;
+export const knowledgeSearchQuerySchema = obj({
+  q: tne.max(500).describe('Search query text.'),
+  kinds: arr(knowledgeTargetKindSchema)
     .min(1)
     .default(['document', 'faq', 'wiki'])
     .describe('Source kinds to search; omit to include document, FAQ and wiki.'),
-  folders: z.array(z.string()).default([]).describe('Restrict the search to these folders.'),
-  tags: z.array(z.string()).default([]).describe('Return only entries carrying these tags.'),
-  limit: z
-    .number()
-    .int()
-    .min(1)
-    .max(50)
-    .default(10)
-    .describe('Maximum number of hits (default 10).'),
-  rerank: z.boolean().default(true).describe('Reorder hits with the rerank model (default true).'),
-  minVectorScore: z
-    .number()
+  folders: sa.default([]).describe('Restrict the search to these folders.'),
+  tags: sa.default([]).describe('Return only entries carrying these tags.'),
+  limit: i.min(1).max(50).default(10).describe('Maximum number of hits (default 10).'),
+  rerank: b.default(true).describe('Reorder hits with the rerank model (default true).'),
+  minVectorScore: n
     .min(-1)
     .max(1)
     .default(0.3)
     .describe(
       'Minimum similarity for text-vector recall; keyword hits and the image-vector path are unaffected (default 0.3).',
     ),
-  diagnostics: z
-    .boolean()
-    .default(false)
-    .describe('Include retrieval diagnostics; management REST only.'),
-  onlyRecommended: z
-    .boolean()
+  diagnostics: b.default(false).describe('Include retrieval diagnostics; management REST only.'),
+  onlyRecommended: b
     .default(false)
     .describe('Keep only recommended FAQ entries; documents and wiki pages are unaffected.'),
-  faqPriority: z
-    .boolean()
+  faqPriority: b
     .default(false)
     .describe(
       'Place FAQ hits before other results and enable directAnswer when retrieval is not degraded (default false).',
     ),
-  faqDirectAnswerThreshold: z
-    .number()
+  faqDirectAnswerThreshold: n
     .min(-1)
     .max(1)
     .default(0.9)
@@ -584,77 +281,40 @@ export const knowledgeSearchQuerySchema = z.object({
       'Raw-question cosine threshold for directAnswer; requires faqPriority=true and non-degraded retrieval (default 0.9).',
     ),
 });
+export type KnowledgeSearchQuery = Inf<typeof knowledgeSearchQuerySchema>;
+const faqHitSchema = T(
+  'isRecommended:b,matchedQuestion,questionKind:e:standard|similar,answerStrategy:e:all|random',
+  { answers: sa.min(1) },
+);
+export type KnowledgeFaqHit = Inf<typeof faqHitSchema>;
+export const knowledgeSearchHitSchema = T(
+  'chunkId,documentId,versionId,targetVersionId,title,heading:sn,quote,pageFrom:in,pageTo:in,parentContent:sn0,sourceUrl:sn,score:n,scoreKind:e=rrf:rrf|rerank',
+  {
+    target: knowledgeTargetSchema,
+    locator: knowledgeLocatorSchema.nullable().default(null),
+    scores: searchScoresSchema,
+    image: knowledgeImageRefSchema.nullable().default(null),
+    faq: faqHitSchema.nullable().default(null),
+  },
+);
+export type KnowledgeSearchHit = Inf<typeof knowledgeSearchHitSchema>;
+export const knowledgeSearchWarningSchema = T(
+  'code:e:embedding_unavailable|rerank_unavailable|wiki_index_pending,message',
+);
+export type KnowledgeSearchWarning = Inf<typeof knowledgeSearchWarningSchema>;
+const searchDiagnosticsSchema = T(
+  'fused:i,returned:i,rerank:e:off|applied|unavailable,elapsedMs:n',
+  {
+    paths: T('keyword:i,vector:i,imageVector:i'),
+    candidates: arr(obj({ chunkId: s, scores: searchScoresSchema })),
+  },
+);
+export type KnowledgeSearchDiagnostics = Inf<typeof searchDiagnosticsSchema>;
 
-export type KnowledgeSearchQuery = z.infer<typeof knowledgeSearchQuerySchema>;
-
-export const knowledgeFaqHitSchema = z.object({
-  answers: z.array(z.string()).min(1),
-  answerStrategy: knowledgeFaqAnswerStrategySchema,
-  isRecommended: z.boolean(),
-  matchedQuestion: z.string(),
-  questionKind: z.enum(['standard', 'similar']),
-});
-
-export type KnowledgeFaqHit = z.infer<typeof knowledgeFaqHitSchema>;
-
-export const knowledgeSearchHitSchema = z.object({
-  chunkId: z.string(),
-  documentId: z.string(),
-  versionId: z.string(),
-  target: knowledgeTargetSchema,
-  targetVersionId: z.string(),
-  title: z.string(),
-  heading: z.string().nullable(),
-  quote: z.string(),
-  pageFrom: z.number().int().nullable(),
-  pageTo: z.number().int().nullable(),
-  locator: knowledgeLocatorSchema.nullable().default(null),
-  parentContent: z.string().nullable().default(null),
-  sourceUrl: z.string().nullable(),
-  score: z.number(),
-  scoreKind: z.enum(['rrf', 'rerank']).default('rrf'),
-  scores: knowledgeSearchScoresSchema,
-  image: knowledgeImageRefSchema.nullable().default(null),
-  faq: knowledgeFaqHitSchema.nullable().default(null),
-});
-
-export type KnowledgeSearchHit = z.infer<typeof knowledgeSearchHitSchema>;
-
-export const knowledgeSearchWarningSchema = z.object({
-  code: z.enum(['embedding_unavailable', 'rerank_unavailable', 'wiki_index_pending']),
-  message: z.string(),
-});
-
-export type KnowledgeSearchWarning = z.infer<typeof knowledgeSearchWarningSchema>;
-
-export const knowledgeSearchDiagnosticsSchema = z.object({
-  paths: z.object({
-    keyword: z.number().int(),
-    vector: z.number().int(),
-    imageVector: z.number().int(),
-  }),
-  fused: z.number().int(),
-  returned: z.number().int(),
-  rerank: z.enum(['off', 'applied', 'unavailable']),
-  elapsedMs: z.number(),
-  candidates: z.array(z.object({ chunkId: z.string(), scores: knowledgeSearchScoresSchema })),
-});
-
-export type KnowledgeSearchDiagnostics = z.infer<typeof knowledgeSearchDiagnosticsSchema>;
-
-export const knowledgeJobTypeSchema = z.enum([
-  'ingest',
-  'reindex',
-  'sync',
-  'source_probe',
-  'wiki_generate',
-  'summary',
-  'tag_generate',
-  'cleanup',
-]);
-
-export type KnowledgeJobType = z.infer<typeof knowledgeJobTypeSchema>;
-
+export const knowledgeJobTypeSchema = E(
+  'ingest,reindex,sync,source_probe,wiki_generate,summary,tag_generate,cleanup',
+);
+export type KnowledgeJobType = Inf<typeof knowledgeJobTypeSchema>;
 export const KNOWLEDGE_JOB_TIMEOUT_MS: Record<KnowledgeJobType, number> = {
   ingest: 30 * 60_000,
   sync: 30 * 60_000,
@@ -665,467 +325,288 @@ export const KNOWLEDGE_JOB_TIMEOUT_MS: Record<KnowledgeJobType, number> = {
   tag_generate: 5 * 60_000,
   cleanup: 30 * 60_000,
 };
+export const knowledgeJobStatusSchema = E('queued,running,succeeded,failed,cancelled');
+export const knowledgeBaseSummarySchema = T(
+  'documents:ni,faqs:ni,wikiPages:ni,sources:ni,folders:ni,tags:ni',
+  {
+    lastJob: T(
+      'id,type,createdAt,updatedAt,status:e:queued|running|succeeded|failed|cancelled',
+    ).nullable(),
+  },
+);
+export type KnowledgeBaseSummary = Inf<typeof knowledgeBaseSummarySchema>;
+const probeResultSchema = T('ok:b', { checks: arr(T('rangeId,ok:b,code:so,message:so')) });
+export type KnowledgeSourceProbeResult = Inf<typeof probeResultSchema>;
+export const knowledgeJobSchema = T(
+  'id,step:sn,progress:i,attempts:i,error:sn,documentId:sn,sourceId:sn,documentTitle:sn,sourceName:sn,createdAt,startedAt:sn,endedAt:sn,status:e:queued|running|succeeded|failed|cancelled',
+  {
+    type: knowledgeJobTypeSchema,
+    result: probeResultSchema.nullable().default(null),
+  },
+);
+export type KnowledgeJob = Inf<typeof knowledgeJobSchema>;
+export const knowledgeSyncItemStatusSchema = E('failed,skipped');
+export const knowledgeSyncItemSchema = T(
+  'id,syncRunId,sourceId,rangeId:sn,documentId:sn,externalId,code,message:s:500,retryable:b,createdAt,status:e:failed|skipped',
+);
+export type KnowledgeSyncItem = Inf<typeof knowledgeSyncItemSchema>;
 
-export const knowledgeJobStatusSchema = z.enum([
-  'queued',
-  'running',
-  'succeeded',
-  'failed',
-  'cancelled',
-]);
-
-export const knowledgeBaseSummarySchema = z.object({
-  documents: z.number().int().nonnegative(),
-  faqs: z.number().int().nonnegative(),
-  wikiPages: z.number().int().nonnegative(),
-  sources: z.number().int().nonnegative(),
-  folders: z.number().int().nonnegative(),
-  tags: z.number().int().nonnegative(),
-  lastJob: z
-    .object({
-      id: z.string(),
-      type: z.string(),
-      status: knowledgeJobStatusSchema,
-      createdAt: z.string(),
-      updatedAt: z.string(),
-    })
-    .nullable(),
-});
-
-export type KnowledgeBaseSummary = z.infer<typeof knowledgeBaseSummarySchema>;
-
-export const knowledgeSourceProbeCheckSchema = z.object({
-  rangeId: z.string(),
-  ok: z.boolean(),
-  code: z.string().optional(),
-  message: z.string().optional(),
-});
-
-export const knowledgeSourceProbeResultSchema = z.object({
-  ok: z.boolean(),
-  checks: z.array(knowledgeSourceProbeCheckSchema),
-});
-
-export type KnowledgeSourceProbeResult = z.infer<typeof knowledgeSourceProbeResultSchema>;
-
-export const knowledgeJobSchema = z.object({
-  id: z.string(),
-  type: knowledgeJobTypeSchema,
-  status: knowledgeJobStatusSchema,
-  step: z.string().nullable(),
-  progress: z.number().int(),
-  attempts: z.number().int(),
-  error: z.string().nullable(),
-  result: knowledgeSourceProbeResultSchema.nullable().default(null),
-  documentId: z.string().nullable(),
-  sourceId: z.string().nullable(),
-  documentTitle: z.string().nullable(),
-  sourceName: z.string().nullable(),
-  createdAt: z.string(),
-  startedAt: z.string().nullable(),
-  endedAt: z.string().nullable(),
-});
-
-export type KnowledgeJob = z.infer<typeof knowledgeJobSchema>;
-
-export const knowledgeSyncItemStatusSchema = z.enum(['failed', 'skipped']);
-
-export const knowledgeSyncItemSchema = z.object({
-  id: z.string(),
-  syncRunId: z.string(),
-  sourceId: z.string(),
-  rangeId: z.string().nullable(),
-  documentId: z.string().nullable(),
-  externalId: z.string(),
-  status: knowledgeSyncItemStatusSchema,
-  code: z.string(),
-  message: z.string().max(500),
-  retryable: z.boolean(),
-  createdAt: z.string(),
-});
-
-export type KnowledgeSyncItem = z.infer<typeof knowledgeSyncItemSchema>;
-
-export const knowledgeSourceRangeKindSchema = z.enum([
-  'wiki_space',
-  'wiki_node',
-  'drive_folder',
-  'gitlab_project',
-  'github_repo',
-  'feed',
-  'notion_page',
-  'notion_database',
-  'notion_data_source',
-  'confluence_space',
-  'confluence_page',
-  'yuque_repo',
-  'dingtalk_workspace',
-  'dingtalk_node',
-  'ima_kb',
-  'seafile_repo',
-  'nextcloud_path',
-]);
-
-export type KnowledgeSourceRangeKind = z.infer<typeof knowledgeSourceRangeKindSchema>;
-
-export const knowledgeSourceRangeInputSchema = z.object({
+export const knowledgeSourceRangeKindSchema = E(
+  'wiki_space,wiki_node,drive_folder,gitlab_project,github_repo,feed,notion_page,notion_database,notion_data_source,confluence_space,confluence_page,yuque_repo,dingtalk_workspace,dingtalk_node,ima_kb,seafile_repo,nextcloud_path',
+);
+export type KnowledgeSourceRangeKind = Inf<typeof knowledgeSourceRangeKindSchema>;
+export const knowledgeSourceRangeInputSchema = T('externalId:ne,ref:sn0,paths:sa0,enabled:b1', {
   kind: knowledgeSourceRangeKindSchema,
-  externalId: z.string().min(1),
-  ref: z.string().nullable().default(null),
-  paths: z.array(z.string()).default([]),
-  enabled: z.boolean().default(true),
 });
-
 const sourceBase = {
-  name: z.string().trim().min(1).max(120),
+  name: tne.max(120),
   syncCron: cronSchema.nullable().default(null),
-  ranges: z.array(knowledgeSourceRangeInputSchema).min(1),
+  ranges: arr(knowledgeSourceRangeInputSchema).min(1),
 };
-
-const sourceSyncOptions = {
-  syncDeletions: z.boolean().default(false),
-};
-
-const feishuConfig = z.object({
-  appId: z.string().min(1),
-  baseUrl: z.string().url().optional(),
-  ...sourceSyncOptions,
-});
-
-const larkConfig = z.object({
-  appId: z.string().min(1),
-  ...sourceSyncOptions,
-});
-
-const fixedOriginConfig = z.object({ ...sourceSyncOptions });
-
-const confluenceConfig = z.discriminatedUnion('authMode', [
-  z.object({
-    authMode: z.literal('cloud_basic'),
-    baseUrl: z.string().url(),
-    email: z.string().email(),
-    ...sourceSyncOptions,
-  }),
-  z.object({
-    authMode: z.literal('cloud_scoped'),
-    baseUrl: z.string().url(),
-    email: z.string().email(),
-    cloudId: z.string().min(1),
-    ...sourceSyncOptions,
-  }),
-  z.object({
-    authMode: z.literal('dc_pat'),
-    baseUrl: z.string().url(),
-    ...sourceSyncOptions,
-  }),
+const feishuCfg = T('appId:ne,baseUrl:urlo,syncDeletions:b0');
+const larkCfg = T('appId:ne,syncDeletions:b0');
+const fixedCfg = T('syncDeletions:b0');
+const confluenceCfg = du('authMode', [
+  T('authMode:l:cloud_basic,baseUrl:url,email:email,syncDeletions:b0'),
+  T('authMode:l:cloud_scoped,baseUrl:url,email:email,cloudId:ne,syncDeletions:b0'),
+  T('authMode:l:dc_pat,baseUrl:url,syncDeletions:b0'),
 ]);
-
-export const knowledgeSourceInputSchema = z.discriminatedUnion('type', [
-  z.object({
-    ...sourceBase,
-    type: z.literal('feishu_wiki'),
-    config: feishuConfig,
-    secrets: z.object({ appSecret: z.string().min(1) }),
-  }),
-  z.object({
-    ...sourceBase,
-    type: z.literal('feishu_drive'),
-    config: feishuConfig,
-    secrets: z.object({ appSecret: z.string().min(1) }),
-  }),
-  z.object({
-    ...sourceBase,
-    type: z.literal('gitlab'),
-    config: z.object({
-      baseUrl: z.string().url(),
-      projectId: z.string().min(1),
-      ref: z.string().min(1),
-      ...sourceSyncOptions,
-    }),
-    secrets: z.object({ token: z.string().min(1) }),
-  }),
-  z.object({
-    ...sourceBase,
-    type: z.literal('github'),
-    config: z.object({
-      baseUrl: z.string().url().optional(),
-      projectId: z.string().trim().min(1),
-      ref: z.string().min(1).optional(),
-      ...sourceSyncOptions,
-    }),
-    secrets: z.object({ token: z.string().min(1) }),
-  }),
-  z.object({
-    ...sourceBase,
-    type: z.literal('feed'),
-    config: z.object({ url: z.string().url().optional(), ...sourceSyncOptions }),
-    secrets: z.object({}),
-  }),
-  z.object({
-    ...sourceBase,
-    type: z.literal('lark_wiki'),
-    config: larkConfig,
-    secrets: z.object({ appSecret: z.string().min(1) }),
-  }),
-  z.object({
-    ...sourceBase,
-    type: z.literal('lark_drive'),
-    config: larkConfig,
-    secrets: z.object({ appSecret: z.string().min(1) }),
-  }),
-  z.object({
-    ...sourceBase,
-    type: z.literal('notion'),
-    config: fixedOriginConfig,
-    secrets: z.object({ apiKey: z.string().min(1) }),
-  }),
-  z.object({
-    ...sourceBase,
-    type: z.literal('confluence'),
-    config: confluenceConfig,
-    secrets: z.union([
-      z.object({ apiToken: z.string().min(1) }),
-      z.object({ pat: z.string().min(1) }),
-    ]),
-  }),
-  z.object({
-    ...sourceBase,
-    type: z.literal('yuque'),
-    config: fixedOriginConfig,
-    secrets: z.object({ apiToken: z.string().min(1) }),
-  }),
-  z.object({
-    ...sourceBase,
-    type: z.literal('dingtalk'),
-    config: z.object({
-      clientId: z.string().min(1),
-      operatorUnionId: z.string().min(1),
-      ...sourceSyncOptions,
-    }),
-    secrets: z.object({ clientSecret: z.string().min(1) }),
-  }),
-  z.object({
-    ...sourceBase,
-    type: z.literal('ima'),
-    config: z.object({ clientId: z.string().min(1), ...sourceSyncOptions }),
-    secrets: z.object({ apiKey: z.string().min(1) }),
-  }),
-  z.object({
-    ...sourceBase,
-    type: z.literal('seafile'),
-    config: z.object({ baseUrl: z.string().url(), ...sourceSyncOptions }),
-    secrets: z.object({ apiToken: z.string().min(1) }),
-  }),
-  z.object({
-    ...sourceBase,
-    type: z.literal('nextcloud'),
-    config: z.object({
-      baseUrl: z.string().url(),
-      username: z.string().min(1),
-      ...sourceSyncOptions,
-    }),
-    secrets: z.object({ appPassword: z.string().min(1) }),
-  }),
+const srcEntry = <TType extends string, C extends z.ZodType, Sec extends z.ZodType>(
+  type: TType,
+  config: C,
+  secrets: Sec,
+) => obj({ ...sourceBase, type: lit(type), config, secrets });
+export const knowledgeSourceInputSchema = du('type', [
+  srcEntry('feishu_wiki', feishuCfg, T('appSecret:ne')),
+  srcEntry('feishu_drive', feishuCfg, T('appSecret:ne')),
+  srcEntry('gitlab', T('baseUrl:url,projectId:ne,ref:ne,syncDeletions:b0'), T('token:ne')),
+  srcEntry('github', T('baseUrl:urlo,projectId:tne,ref:neo,syncDeletions:b0'), T('token:ne')),
+  srcEntry('feed', T('url:urlo,syncDeletions:b0'), obj({})),
+  srcEntry('lark_wiki', larkCfg, T('appSecret:ne')),
+  srcEntry('lark_drive', larkCfg, T('appSecret:ne')),
+  srcEntry('notion', fixedCfg, T('apiKey:ne')),
+  srcEntry('confluence', confluenceCfg, z.union([T('apiToken:ne'), T('pat:ne')])),
+  srcEntry('yuque', fixedCfg, T('apiToken:ne')),
+  srcEntry('dingtalk', T('clientId:ne,operatorUnionId:ne,syncDeletions:b0'), T('clientSecret:ne')),
+  srcEntry('ima', T('clientId:ne,syncDeletions:b0'), T('apiKey:ne')),
+  srcEntry('seafile', T('baseUrl:url,syncDeletions:b0'), T('apiToken:ne')),
+  srcEntry('nextcloud', T('baseUrl:url,username:ne,syncDeletions:b0'), T('appPassword:ne')),
 ]);
+export type KnowledgeSourceInput = Inf<typeof knowledgeSourceInputSchema>;
 
-export type KnowledgeSourceInput = z.infer<typeof knowledgeSourceInputSchema>;
-
-export const knowledgeWikiPageStatusSchema = z.enum(['draft', 'published', 'stale', 'failed']);
-export type KnowledgeWikiPageStatus = z.infer<typeof knowledgeWikiPageStatusSchema>;
-
-export const knowledgeWikiGeneratedBySchema = z.enum(['sdk', 'manual']);
-export type KnowledgeWikiGeneratedBy = z.infer<typeof knowledgeWikiGeneratedBySchema>;
-
-export const knowledgeWikiLinkSchema = z.object({
-  targetPageId: z.string().nullable(),
-  anchor: z.string().nullable(),
+export const knowledgeWikiPageStatusSchema = E('draft,published,stale,failed');
+export type KnowledgeWikiPageStatus = Inf<typeof knowledgeWikiPageStatusSchema>;
+export const knowledgeWikiGeneratedBySchema = E('sdk,manual');
+export type KnowledgeWikiGeneratedBy = Inf<typeof knowledgeWikiGeneratedBySchema>;
+export const knowledgeWikiLinksResultSchema = obj({
+  outgoing: arr(T('targetPageId:sn,anchor:sn')),
+  incoming: arr(T('sourcePageId,anchor:sn')),
 });
-
-export const knowledgeWikiLinksResultSchema = z.object({
-  outgoing: z.array(knowledgeWikiLinkSchema),
-  incoming: z.array(
-    z.object({
-      sourcePageId: z.string(),
-      anchor: z.string().nullable(),
-    }),
+export type KnowledgeWikiLinksResult = Inf<typeof knowledgeWikiLinksResultSchema>;
+export const knowledgeWikiGraphSchema = T('truncated:b', {
+  nodes: arr(T('id,slug,title')),
+  edges: arr(T('from,to')),
+});
+export type KnowledgeWikiGraph = Inf<typeof knowledgeWikiGraphSchema>;
+export const knowledgeWikiVersionDiffSchema = T(
+  'fromVersionId,toVersionId,addedLines:sa,removedLines:sa,addedSourceChunkIds:sa,removedSourceChunkIds:sa',
+);
+export type KnowledgeWikiVersionDiff = Inf<typeof knowledgeWikiVersionDiffSchema>;
+export const knowledgeIngestInputSnapshotSchema = T(
+  'blobSha256:ne,filename:ne,mimeType:ne,expectedCurrentVersionId:sn',
+);
+export const knowledgeJobPayloadSchema = du('type', [
+  T(
+    'type:l:ingest,documentId,publish:e=automatic:draft|automatic,versionId:neo,versionMetadata:ro',
+    { input: knowledgeIngestInputSnapshotSchema.optional() },
   ),
-});
-
-export type KnowledgeWikiLinksResult = z.infer<typeof knowledgeWikiLinksResultSchema>;
-
-export const knowledgeWikiGraphNodeSchema = z.object({
-  id: z.string(),
-  slug: z.string(),
-  title: z.string(),
-});
-
-export const knowledgeWikiGraphEdgeSchema = z.object({
-  from: z.string(),
-  to: z.string(),
-});
-
-export const knowledgeWikiGraphSchema = z.object({
-  nodes: z.array(knowledgeWikiGraphNodeSchema),
-  edges: z.array(knowledgeWikiGraphEdgeSchema),
-  truncated: z.boolean(),
-});
-
-export type KnowledgeWikiGraph = z.infer<typeof knowledgeWikiGraphSchema>;
-
-export const knowledgeWikiVersionDiffSchema = z.object({
-  fromVersionId: z.string(),
-  toVersionId: z.string(),
-  addedLines: z.array(z.string()),
-  removedLines: z.array(z.string()),
-  addedSourceChunkIds: z.array(z.string()),
-  removedSourceChunkIds: z.array(z.string()),
-});
-
-export type KnowledgeWikiVersionDiff = z.infer<typeof knowledgeWikiVersionDiffSchema>;
-
-export const knowledgeIngestInputSnapshotSchema = z.object({
-  blobSha256: z.string().min(1),
-  filename: z.string().min(1),
-  mimeType: z.string().min(1),
-  expectedCurrentVersionId: z.string().nullable(),
-});
-
-export const knowledgeJobPayloadSchema = z.discriminatedUnion('type', [
-  z.object({
-    type: z.literal('ingest'),
-    documentId: z.string(),
-    publish: z.enum(['draft', 'automatic']).default('automatic'),
-    versionId: z.string().min(1).optional(),
-    versionMetadata: z.record(z.string(), z.unknown()).optional(),
-    input: knowledgeIngestInputSnapshotSchema.optional(),
-  }),
-  z.object({
-    type: z.literal('reindex'),
-    baseId: z.string(),
-    documentIds: z.array(z.string()).optional(),
-    chunksOnly: z.boolean().default(false),
-    confirmOverwriteManualChunks: z.boolean().default(false),
-  }),
-  z.object({ type: z.literal('sync'), sourceId: z.string(), syncRunId: z.string() }),
-  z.object({ type: z.literal('source_probe'), sourceId: z.string() }),
-  z.object({
-    type: z.literal('wiki_generate'),
-    baseId: z.string(),
-    pageId: z.string().optional(),
-    title: z.string().optional(),
-    instruction: z.string().optional(),
-    sourceDocumentIds: z.array(z.string()).optional(),
-  }),
-  z.object({
-    type: z.literal('summary'),
-    baseId: z.string(),
-    documentId: z.string(),
-    versionId: z.string(),
-  }),
-  z.object({
-    type: z.literal('tag_generate'),
-    baseId: z.string(),
-    documentId: z.string(),
-    versionId: z.string().optional(),
-  }),
-  z.object({ type: z.literal('cleanup'), baseId: z.string().optional() }),
+  T('type:l:reindex,baseId,documentIds:sao,chunksOnly:b0,confirmOverwriteManualChunks:b0'),
+  T('type:l:sync,sourceId,syncRunId'),
+  T('type:l:source_probe,sourceId'),
+  T('type:l:wiki_generate,baseId,pageId:so,title:so,instruction:so,sourceDocumentIds:sao'),
+  T('type:l:summary,baseId,documentId,versionId'),
+  T('type:l:tag_generate,baseId,documentId,versionId:so'),
+  T('type:l:cleanup,baseId:so'),
 ]);
+export type KnowledgeJobPayload = Inf<typeof knowledgeJobPayloadSchema>;
 
-export type KnowledgeJobPayload = z.infer<typeof knowledgeJobPayloadSchema>;
-
-export const knowledgeReadImageInputSchema = z.object({
-  chunkId: z.string().min(1).describe('Image chunk ID from a prior knowledge_search hit.'),
-  format: z
-    .enum(['description', 'image'])
+export const knowledgeReadImageInputSchema = obj({
+  chunkId: ne.describe('Image chunk ID from a prior knowledge_search hit.'),
+  format: E('description,image')
     .default('description')
     .describe('description (default) returns text; image returns the original image.'),
 });
-
-export const knowledgeReadImageResultSchema = z.object({
-  hit: knowledgeSearchHitSchema,
-  description: z.string(),
-});
-
-export type KnowledgeReadImageInput = z.infer<typeof knowledgeReadImageInputSchema>;
-export type KnowledgeReadImageResult = z.infer<typeof knowledgeReadImageResultSchema>;
-
-export const knowledgeSearchDirectAnswerSchema = z.object({
+export type KnowledgeReadImageInput = Inf<typeof knowledgeReadImageInputSchema>;
+export type KnowledgeReadImageResult = { hit: KnowledgeSearchHit; description: string };
+const directAnswerSchema = T('versionId,vectorScore:n', {
   target: knowledgeTargetSchema,
-  versionId: z.string(),
-  answers: z.array(z.string()).min(1),
-  vectorScore: z.number(),
+  answers: sa.min(1),
 });
-
-export type KnowledgeSearchDirectAnswer = z.infer<typeof knowledgeSearchDirectAnswerSchema>;
-
-export const knowledgeSearchResultSchema = z.object({
-  hits: z.array(knowledgeSearchHitSchema),
-  degraded: z.boolean().default(false),
-  warnings: z.array(knowledgeSearchWarningSchema).default([]),
-  diagnostics: knowledgeSearchDiagnosticsSchema.optional(),
-  directAnswer: knowledgeSearchDirectAnswerSchema.nullable().default(null),
+export type KnowledgeSearchDirectAnswer = Inf<typeof directAnswerSchema>;
+export const knowledgeSearchResultSchema = T('degraded:b0', {
+  hits: arr(knowledgeSearchHitSchema),
+  warnings: arr(knowledgeSearchWarningSchema).default([]),
+  diagnostics: searchDiagnosticsSchema.optional(),
+  directAnswer: directAnswerSchema.nullable().default(null),
 });
-
-export const knowledgeReadInputSchema = z.object({
+export type KnowledgeSearchResult = Inf<typeof knowledgeSearchResultSchema>;
+export const knowledgeReadInputSchema = obj({
   target: knowledgeTargetSchema.describe(
     'Target to read; kind is document, faq or wiki and id comes from search/list results.',
   ),
-  versionId: z
-    .string()
+  versionId: s
     .optional()
     .describe(
       'Must equal the current effective version, otherwise VERSION_NOT_CURRENT is returned; omit to read the current effective version.',
     ),
-  offset: z
-    .number()
-    .int()
-    .nonnegative()
-    .default(0)
-    .describe('Start position (Unicode code-point index).'),
-  limit: z
-    .number()
-    .int()
-    .min(1)
-    .max(20_000)
-    .default(10_000)
-    .describe('Maximum characters to return.'),
+  offset: nnInt.default(0).describe('Start position (Unicode code-point index).'),
+  limit: i.min(1).max(20_000).default(10_000).describe('Maximum characters to return.'),
 });
-
-export const knowledgeReadResultSchema = z.object({
-  target: knowledgeTargetSchema,
-  versionId: z.string(),
-  title: z.string(),
-  sourceUrl: z.string().nullable(),
-  markdown: z.string(),
-  offset: z.number().int().nonnegative(),
-  nextOffset: z.number().int().nonnegative().nullable(),
-  totalCharacters: z.number().int().nonnegative(),
-  citations: z.array(knowledgeSearchHitSchema),
-});
-
-export const knowledgeListInputSchema = z.object({
-  kinds: z
-    .array(knowledgeTargetKindSchema)
+export type KnowledgeReadInput = Inf<typeof knowledgeReadInputSchema>;
+export type KnowledgeReadResult = {
+  target: KnowledgeTarget;
+  versionId: string;
+  title: string;
+  sourceUrl: string | null;
+  markdown: string;
+  offset: number;
+  nextOffset: number | null;
+  totalCharacters: number;
+  citations: KnowledgeSearchHit[];
+};
+export const knowledgeListInputSchema = obj({
+  kinds: arr(knowledgeTargetKindSchema)
     .min(1)
     .default(['document', 'faq', 'wiki'])
     .describe('Source kinds to list; omit to include document, FAQ and wiki.'),
-  cursor: z.string().optional().describe('Cursor from the previous page; omit for the first page.'),
-  limit: z.number().int().min(1).max(50).default(20).describe('Maximum items per page.'),
+  cursor: s.optional().describe('Cursor from the previous page; omit for the first page.'),
+  limit: i.min(1).max(50).default(20).describe('Maximum items per page.'),
 });
+export type KnowledgeListInput = Inf<typeof knowledgeListInputSchema>;
+export type KnowledgeListResult = {
+  items: {
+    target: KnowledgeTarget;
+    versionId: string;
+    title: string;
+    folderId: string | null;
+    tags: string[];
+    updatedAt: string;
+  }[];
+  nextCursor: string | null;
+};
 
-export const knowledgeListResultSchema = cursorPageSchema(
-  z.object({
-    target: knowledgeTargetSchema,
-    versionId: z.string(),
-    title: z.string(),
-    folderId: z.string().nullable(),
-    tags: z.array(z.string()),
-    updatedAt: z.string(),
-  }),
+export const DATA_DOMAIN_BUILDS_QUEUE = 'data-domain-builds';
+export const dataDomainBuildJobSchema = T('dataDomainId:ne,versionId:ne');
+export type DataDomainBuildJob = Inf<typeof dataDomainBuildJobSchema>;
+export const dataDomainBuildEnqueueOptions = (versionId: string) => ({
+  jobId: versionId,
+  attempts: 1,
+  ...DEFAULT_JOB_RETENTION,
+});
+export const DATA_DOMAIN_ENRICHMENTS_QUEUE = 'data-domain-enrichments';
+export const dataDomainEnrichmentJobSchema = T('dataDomainId:ne,proposalId:ne');
+export type DataDomainEnrichmentJob = Inf<typeof dataDomainEnrichmentJobSchema>;
+export const dataDomainEnrichmentEnqueueOptions = (proposalId: string) => ({
+  jobId: proposalId,
+  attempts: 1,
+  ...DEFAULT_JOB_RETENTION,
+});
+export const dataDomainEnrichmentOutputSchema = T('summary:tne:4000', {
+  updatedFiles: z.record(ne.max(512), s),
+  removedPaths: arr(ne.max(512)).default([]),
+});
+export const dataDomainQueryApprovalModeSchema = E('off,all');
+export type DataDomainQueryApprovalMode = Inf<typeof dataDomainQueryApprovalModeSchema>;
+const connSchema = z.record(ne.max(128), s.max(4096));
+const nonEmptyConn = connSchema.refine((v) => Object.keys(v).length > 0, '请填写连接配置');
+export const dataDomainListQuerySchema = pageQuerySchema;
+export const dataDomainInputSchema = T(
+  'name:tne:64,description:td:2000,datasource:tne:64,queryApprovalMode:e=off:off|all',
+  {
+    slug: slugSchema.max(61),
+    connection: nonEmptyConn,
+  },
 );
-
-export type KnowledgeSearchResult = z.infer<typeof knowledgeSearchResultSchema>;
-export type KnowledgeReadInput = z.infer<typeof knowledgeReadInputSchema>;
-export type KnowledgeReadResult = z.infer<typeof knowledgeReadResultSchema>;
-export type KnowledgeListInput = z.infer<typeof knowledgeListInputSchema>;
-export type KnowledgeListResult = z.infer<typeof knowledgeListResultSchema>;
+export type DataDomainInput = Inf<typeof dataDomainInputSchema>;
+export const dataDomainConnectionTestInputSchema = T('datasource:tne:64', {
+  connection: nonEmptyConn,
+});
+export const dataDomainConnectionTestResultSchema = T('ok:b,error:so');
+export type DataDomainConnectionTestResult = Inf<typeof dataDomainConnectionTestResultSchema>;
+export const dataDomainPatchSchema = patchOf(dataDomainInputSchema).refine(
+  (v) => Object.keys(v).length > 0,
+  { message: '至少需要修改一项' },
+);
+export type DataDomainPatch = Inf<typeof dataDomainPatchSchema>;
+export const dataDomainSchema = T(
+  'id,createdAt,updatedAt,name,slug,description,datasource,onlineVersionId:sn,createdBy,queryApprovalMode:e:off|all',
+);
+export type DataDomain = Inf<typeof dataDomainSchema>;
+export const dataDomainListSchema = cursorPageSchema(dataDomainSchema);
+export type DataDomainList = Inf<typeof dataDomainListSchema>;
+export const dataDomainVersionStatusSchema = E('queued,building,ready,failed');
+export type DataDomainVersionStatus = Inf<typeof dataDomainVersionStatusSchema>;
+export const dataDomainQueryLogStatusSchema = E('ok,error');
+export type DataDomainQueryLogStatus = Inf<typeof dataDomainQueryLogStatusSchema>;
+export const dataDomainQueryApprovalStatusSchema = E('pending,approved,rejected');
+export type DataDomainQueryApprovalStatus = Inf<typeof dataDomainQueryApprovalStatusSchema>;
+export const dataDomainEnrichmentStatusSchema = E('generating,ready,approved,rejected,failed');
+export type DataDomainEnrichmentStatus = Inf<typeof dataDomainEnrichmentStatusSchema>;
+export const dataDomainVersionSchema = T(
+  'id,createdAt,updatedAt,dataDomainId,status:e:queued|building|ready|failed',
+);
+export type DataDomainVersion = Inf<typeof dataDomainVersionSchema>;
+export const dataDomainVersionDetailSchema = dataDomainVersionSchema.extend({
+  logTail: s,
+  logTruncated: b,
+});
+export type DataDomainVersionDetail = Inf<typeof dataDomainVersionDetailSchema>;
+export const dataDomainVersionInputSchema = obj({ projectFiles: z.record(ne.max(512), s) });
+export const dataDomainOnlineVersionInputSchema = T('versionId:ne');
+export const dataDomainIdentitySchema = T('businessId,createdAt,updatedAt', {
+  properties: connSchema,
+});
+export type DataDomainIdentity = Inf<typeof dataDomainIdentitySchema>;
+export const dataDomainIdentityInputSchema = obj({
+  properties: connSchema.refine((v) => Object.keys(v).length > 0, '请填写属性'),
+});
+const dataDomainQueryLogSchema = T(
+  'id,dataDomainId,versionId:sn,serverId,runId,actorBusinessId:sn,sqlSummary,rowCount:in,durationMs:i,createdAt,status:e:ok|error',
+);
+export const dataDomainQueryLogListQuerySchema = pageQuerySchema.extend({
+  status: dataDomainQueryLogStatusSchema.optional(),
+  runId: ne.max(128).optional(),
+});
+export type DataDomainQueryLogListQuery = Inf<typeof dataDomainQueryLogListQuerySchema>;
+export const dataDomainQueryLogListSchema = cursorPageSchema(dataDomainQueryLogSchema);
+export type DataDomainQueryLogList = Inf<typeof dataDomainQueryLogListSchema>;
+export const dataDomainQueryApprovalSchema = T(
+  'id,dataDomainId,serverId,runId,actorBusinessId:sn,sqlText,sqlHash,decisionNote,requestedAt,decidedAt:sn,decidedByBusinessId:sn,status:e:pending|approved|rejected',
+);
+export type DataDomainQueryApproval = Inf<typeof dataDomainQueryApprovalSchema>;
+export const dataDomainQueryApprovalListQuerySchema = pageQuerySchema.extend({
+  status: dataDomainQueryApprovalStatusSchema.optional(),
+});
+export type DataDomainQueryApprovalListQuery = Inf<typeof dataDomainQueryApprovalListQuerySchema>;
+export const dataDomainQueryApprovalListSchema = cursorPageSchema(dataDomainQueryApprovalSchema);
+export type DataDomainQueryApprovalList = Inf<typeof dataDomainQueryApprovalListSchema>;
+export const dataDomainApprovalDecisionSchema = T('decision:e:approve|reject,note:td:2000');
+export const dataDomainEnrichmentProposalSchema = T(
+  'id,createdAt,updatedAt,dataDomainId,sourceVersionId,instruction,summary,error,decidedAt:sn,decidedByBusinessId:sn,status:e:generating|ready|approved|rejected|failed',
+);
+export type DataDomainEnrichmentProposal = Inf<typeof dataDomainEnrichmentProposalSchema>;
+export const dataDomainEnrichmentProposalDetailSchema = dataDomainEnrichmentProposalSchema.extend({
+  projectFiles: srec,
+  changedFiles: arr(T('path,status:e:added|modified|removed')),
+});
+export type DataDomainEnrichmentProposalDetail = Inf<
+  typeof dataDomainEnrichmentProposalDetailSchema
+>;
+export const dataDomainEnrichInputSchema = T('sourceVersionId:ne,instruction:tne:4000');
+export type DataDomainEnrichInput = Inf<typeof dataDomainEnrichInputSchema>;
+export const dataDomainProposalDecisionSchema = T('decision:e:approve|reject');
+export const dataDomainProposalDecisionResultSchema = obj({
+  proposal: dataDomainEnrichmentProposalSchema,
+  version: dataDomainVersionSchema.nullable(),
+});
+export type DataDomainProposalDecisionResult = Inf<typeof dataDomainProposalDecisionResultSchema>;
