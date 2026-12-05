@@ -1,9 +1,7 @@
 import type { ErrorCode } from '@agentport/shared';
 import pino, { type Logger } from 'pino';
 
-export const LOG_REDACT_PATHS: readonly string[] = [
-  'req.headers.authorization',
-  'req.headers.cookie',
+const REDACT_KEYS = [
   'token',
   'apiKey',
   'secret',
@@ -14,16 +12,13 @@ export const LOG_REDACT_PATHS: readonly string[] = [
   'password',
   'authorization',
   'cookie',
-  '*.apiKey',
-  '*.token',
-  '*.secret',
-  '*.accessToken',
-  '*.refreshToken',
-  '*.idToken',
-  '*.runToken',
-  '*.password',
-  '*.authorization',
-  '*.cookie',
+];
+
+export const LOG_REDACT_PATHS: readonly string[] = [
+  'req.headers.authorization',
+  'req.headers.cookie',
+  ...REDACT_KEYS,
+  ...REDACT_KEYS.map((k) => `*.${k}`),
   '*.headers.authorization',
   '*.headers.cookie',
 ];
@@ -68,10 +63,7 @@ export function logEvent<K extends keyof LogEventMap>(
 ): void {
   const merged: Record<string, unknown> =
     extraFields === undefined ? fields : { ...extraFields, ...fields };
-  const message = event as string;
-  if (level === 'error') log.error(merged, message);
-  else if (level === 'warn') log.warn(merged, message);
-  else log.info(merged, message);
+  log[level](merged, event as string);
 }
 
 export type RunLogFields = {
@@ -82,13 +74,13 @@ export type RunLogFields = {
 };
 
 export function runScopedLogger(base: Logger, fields: RunLogFields): Logger {
-  const bindings: Record<string, string> = { runId: fields.runId };
-  if (fields.requestId !== undefined) bindings.requestId = fields.requestId;
-  if (fields.agentId !== undefined) bindings.agentId = fields.agentId;
-  if (fields.conversationId !== undefined) bindings.conversationId = fields.conversationId;
-  return base.child(bindings);
+  return base.child({
+    runId: fields.runId,
+    ...(fields.requestId !== undefined ? { requestId: fields.requestId } : {}),
+    ...(fields.agentId !== undefined ? { agentId: fields.agentId } : {}),
+    ...(fields.conversationId !== undefined ? { conversationId: fields.conversationId } : {}),
+  });
 }
 
-export function requestScopedLogger(base: Logger, requestId: string): Logger {
-  return base.child({ requestId });
-}
+export const requestScopedLogger = (base: Logger, requestId: string): Logger =>
+  base.child({ requestId });

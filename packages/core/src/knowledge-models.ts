@@ -3,9 +3,114 @@ import {
   type KnowledgeEmbeddingProtocol,
   knowledgeEmbeddingProtocolSchema,
 } from '@agentport/shared';
+import { fileTypeFromBuffer } from 'file-type';
 import { z } from 'zod';
 import { fail } from './errors.js';
-import { type KnowledgeAudioFormat, knowledgeAudioFromMime } from './knowledge-audio.js';
+
+type KnowledgeAudioFormat = 'mp3' | 'wav' | 'm4a' | 'flac' | 'ogg';
+const AUDIO_MAX_BYTES = 25_000_000;
+const AUDIO_FORMATS: Record<KnowledgeAudioFormat, { mimeType: string; mimes: readonly string[] }> =
+  {
+    mp3: { mimeType: 'audio/mpeg', mimes: ['audio/mpeg', 'audio/mp3'] },
+    wav: { mimeType: 'audio/wav', mimes: ['audio/wav', 'audio/x-wav', 'audio/wave'] },
+    m4a: { mimeType: 'audio/mp4', mimes: ['audio/mp4', 'audio/x-m4a', 'audio/m4a'] },
+    flac: { mimeType: 'audio/flac', mimes: ['audio/flac', 'audio/x-flac'] },
+    ogg: { mimeType: 'audio/ogg', mimes: ['audio/ogg', 'application/ogg'] },
+  };
+const MIME_TO_AUDIO = new Map<string, KnowledgeAudioFormat>(
+  (
+    Object.entries(AUDIO_FORMATS) as Array<[KnowledgeAudioFormat, { mimes: readonly string[] }]>
+  ).flatMap(([fmt, e]) => e.mimes.map((m) => [m, fmt] as const)),
+);
+const AUDIO_SUFFIX = new Set([
+  'mp3',
+  'wav',
+  'm4a',
+  'flac',
+  'ogg',
+  'oga',
+  'opus',
+  'spx',
+  'aac',
+  'm4b',
+  'wma',
+  'amr',
+  'weba',
+  'aiff',
+  'aif',
+  'mp2',
+  'mpga',
+  'mka',
+]);
+const normMime = (m: string) => m.split(';')[0]?.trim().toLowerCase() ?? '';
+
+function audioFromMime(mimeType: string) {
+  const format = MIME_TO_AUDIO.get(normMime(mimeType));
+  return format ? { format, mimeType: AUDIO_FORMATS[format].mimeType } : null;
+}
+
+export async function inspectKnowledgeAudio(input: {
+  data: Uint8Array;
+  filename: string;
+  mimeType: string;
+}): Promise<{ format: KnowledgeAudioFormat; mimeType: string } | null> {
+  const { data, filename } = input;
+  const declaredMime = normMime(input.mimeType);
+  const base = filename.split(/[\\/]/).pop() ?? '';
+  const dot = base.lastIndexOf('.');
+  const suffix = dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
+  const declaredAudio =
+    declaredMime.startsWith('audio/') ||
+    declaredMime === 'application/ogg' ||
+    AUDIO_SUFFIX.has(suffix);
+  const overLimit = data.length > AUDIO_MAX_BYTES;
+  if (data.length === 0) {
+    if (declaredAudio) fail('INVALID_INPUT', '音频文件为空');
+    return null;
+  }
+  if (overLimit && declaredAudio)
+    fail('PAYLOAD_TOO_LARGE', `音频文件超过 ${AUDIO_MAX_BYTES} 字节上限`);
+
+  const recognized = await fileTypeFromBuffer(data);
+  // file-type 22.3.0 只检查 FORM 魔数；AIFF/AIFC 还要求 IFF 类型字段成立。
+  const aiffType = data.length >= 12 ? String.fromCharCode(...data.subarray(8, 12)) : '';
+  const detected =
+    recognized?.ext === 'aif' && aiffType !== 'AIFF' && aiffType !== 'AIFC' ? null : recognized;
+  if (!detected) {
+    if (declaredAudio) fail('UNSUPPORTED_MEDIA_TYPE', '内容不是可识别的音频格式');
+    return null;
+  }
+  const format: KnowledgeAudioFormat | null =
+    detected.ext === 'mp3' ||
+    detected.ext === 'wav' ||
+    detected.ext === 'm4a' ||
+    detected.ext === 'flac'
+      ? detected.ext
+      : ['ogg', 'oga', 'opus', 'spx'].includes(detected.ext) &&
+          detected.mime.startsWith('audio/ogg')
+        ? 'ogg'
+        : null;
+  if (!format) {
+    if (detected.mime.startsWith('audio/') || detected.mime === 'application/ogg') {
+      if (overLimit) fail('PAYLOAD_TOO_LARGE', `音频文件超过 ${AUDIO_MAX_BYTES} 字节上限`);
+      fail('UNSUPPORTED_MEDIA_TYPE', `不支持的音频格式: ${detected.ext}`);
+    }
+    if (declaredAudio) fail('INVALID_INPUT', `声明为音频，实际识别为 ${detected.mime}`);
+    return null;
+  }
+  if (overLimit) fail('PAYLOAD_TOO_LARGE', `音频文件超过 ${AUDIO_MAX_BYTES} 字节上限`);
+  if (
+    declaredMime &&
+    declaredMime !== 'application/octet-stream' &&
+    MIME_TO_AUDIO.get(declaredMime) !== format
+  ) {
+    fail('INVALID_INPUT', `MIME ${declaredMime} 与实际音频格式 ${format} 不一致`);
+  }
+  if (suffix && !(suffix in AUDIO_FORMATS && suffix === format)) {
+    fail('INVALID_INPUT', `后缀 .${suffix} 与实际音频格式 ${format} 不一致`);
+  }
+  return { format, mimeType: AUDIO_FORMATS[format].mimeType };
+}
 
 export interface EmbeddingProfile {
   endpointUrl: string;
@@ -15,37 +120,28 @@ export interface EmbeddingProfile {
   embeddingProtocol?: KnowledgeEmbeddingProtocol;
   imageInputEnabled?: boolean;
 }
-
 export interface RerankProfile {
   endpointUrl: string;
   model: string;
   apiKey?: string;
 }
-
 /** endpointUrl 是完整最终 URL，不做 vendored `/v1` 或路径拼接。 */
 export interface AsrProfile {
   endpointUrl: string;
   model: string;
   apiKey?: string;
 }
-
-interface AudioSegment {
-  text: string;
-  timeFromMs: number;
-  timeToMs: number;
-}
-
 export interface AudioTranscript {
   text: string;
   durationMs: number | null;
-  segments: AudioSegment[];
+  segments: Array<{ text: string; timeFromMs: number; timeToMs: number }>;
 }
 
-type KnowledgeModelFailureKind = 'auth' | 'rate_limit' | 'timeout' | 'bad_response' | 'unavailable';
+type FailureKind = 'auth' | 'rate_limit' | 'timeout' | 'bad_response' | 'unavailable';
 
 export class KnowledgeModelError extends Error {
   constructor(
-    readonly kind: KnowledgeModelFailureKind,
+    readonly kind: FailureKind,
     message: string,
   ) {
     super(message);
@@ -53,109 +149,89 @@ export class KnowledgeModelError extends Error {
   }
 }
 
-const REQUEST_TIMEOUT_MS = 30_000;
-const ASR_TIMEOUT_MS = 300_000;
-
-function classifyStatus(status: number): KnowledgeModelFailureKind {
-  if (status === 401 || status === 403) return 'auth';
-  if (status === 429) return 'rate_limit';
-  if (status === 408 || status >= 500) return 'unavailable';
-  return 'bad_response';
-}
-
-function excerpt(body: string): string {
-  return body.slice(0, 200).replace(/\s+/g, ' ');
-}
+const badResponse = (msg: string) => new KnowledgeModelError('bad_response', msg);
+const classifyStatus = (s: number): FailureKind =>
+  s === 401 || s === 403
+    ? 'auth'
+    : s === 429
+      ? 'rate_limit'
+      : s === 408 || s >= 500
+        ? 'unavailable'
+        : 'bad_response';
 
 function classifyFetchFailure(
   err: unknown,
   url: string,
   timeout: AbortSignal,
-  signal: AbortSignal | undefined,
+  signal?: AbortSignal,
 ): never {
   if (signal?.aborted) throw err;
   if (timeout.aborted) throw new KnowledgeModelError('timeout', `请求超时: ${url}`);
   if (err instanceof Error && (err as Error & { code?: unknown }).code === 'UnexpectedRedirect') {
-    throw new KnowledgeModelError('bad_response', `端点返回重定向: ${url}`);
+    throw badResponse(`端点返回重定向: ${url}`);
   }
   throw new KnowledgeModelError('unavailable', `无法连接模型端点: ${url}`);
 }
 
-async function readJsonResponse(
-  response: Response,
+async function postModel(
   url: string,
-  timeout: AbortSignal,
-  signal: AbortSignal | undefined,
-): Promise<unknown> {
-  if (!response.ok) {
-    throw new KnowledgeModelError(
-      classifyStatus(response.status),
-      `HTTP ${response.status}: ${excerpt(await response.text().catch(() => ''))}`,
-    );
-  }
-  let body: string;
-  try {
-    body = await response.text();
-  } catch (err) {
-    classifyFetchFailure(err, url, timeout, signal);
-  }
-  try {
-    return JSON.parse(body) as unknown;
-  } catch {
-    throw new KnowledgeModelError('bad_response', '响应不是合法 JSON');
-  }
-}
-
-async function postWithTimeout(
-  url: string,
-  init: { headers: Record<string, string>; body: NonNullable<RequestInit['body']> },
+  body: NonNullable<RequestInit['body']>,
+  headers: Record<string, string>,
   timeoutMs: number,
-  signal: AbortSignal | undefined,
+  signal?: AbortSignal,
 ): Promise<unknown> {
   const timeout = AbortSignal.timeout(timeoutMs);
-  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  let response: Response;
+  let res: Response;
   try {
-    response = await fetch(url, {
+    res = await fetch(url, {
       method: 'POST',
       redirect: 'error',
-      headers: init.headers,
-      body: init.body,
-      signal: combined,
+      headers,
+      body,
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     });
   } catch (err) {
     classifyFetchFailure(err, url, timeout, signal);
   }
-  return readJsonResponse(response, url, timeout, signal);
+  if (!res.ok) {
+    const excerpt = (await res.text().catch(() => '')).slice(0, 200).replace(/\s+/g, ' ');
+    throw new KnowledgeModelError(classifyStatus(res.status), `HTTP ${res.status}: ${excerpt}`);
+  }
+  let text: string;
+  try {
+    text = await res.text();
+  } catch (err) {
+    classifyFetchFailure(err, url, timeout, signal);
+  }
+  try {
+    return JSON.parse(text) as unknown;
+  } catch {
+    throw badResponse('响应不是合法 JSON');
+  }
 }
 
-async function postJson(
-  url: string,
-  body: unknown,
-  profile: { apiKey?: string },
-  signal: AbortSignal | undefined,
-): Promise<unknown> {
-  return postWithTimeout(
+const postJson = (url: string, body: unknown, apiKey?: string, signal?: AbortSignal) =>
+  postModel(
     url,
+    JSON.stringify(body),
     {
-      headers: {
-        'content-type': 'application/json',
-        ...(profile.apiKey ? { authorization: `Bearer ${profile.apiKey}` } : {}),
-      },
-      body: JSON.stringify(body),
+      'content-type': 'application/json',
+      ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
     },
-    REQUEST_TIMEOUT_MS,
+    30_000,
     signal,
   );
+
+function parseOrThrow<T>(schema: z.ZodType<T>, payload: unknown, label: string): T {
+  const parsed = schema.safeParse(payload);
+  if (!parsed.success)
+    throw badResponse(`${label} 响应不合法: ${parsed.error.issues[0]?.message ?? 'unknown'}`);
+  return parsed.data;
 }
 
-function badResponse(message: string): KnowledgeModelError {
-  return new KnowledgeModelError('bad_response', message);
-}
-
-function indexGuard(count: number): (index: number) => void {
+function indexGuard(count: number) {
   const seen = new Set<number>();
-  return (index) => {
+  return (index: number) => {
     if (!Number.isInteger(index) || index < 0 || index >= count) {
       throw badResponse(`响应 index ${index} 超出输入范围 0..${count - 1}`);
     }
@@ -164,16 +240,15 @@ function indexGuard(count: number): (index: number) => void {
   };
 }
 
-const embeddingResponseSchema = z.object({
+const embeddingSchema = z.object({
   data: z.array(
-    z.object({
-      index: z.number().finite().optional(),
-      embedding: z.array(z.number().finite()),
-    }),
+    z.object({ index: z.number().finite().optional(), embedding: z.array(z.number().finite()) }),
   ),
 });
-
-const rerankResponseSchema = z.object({
+const cohereSchema = z.object({
+  embeddings: z.object({ float: z.array(z.array(z.number().finite())) }),
+});
+const rerankSchema = z.object({
   results: z.array(
     z.object({
       index: z.number().finite(),
@@ -182,59 +257,51 @@ const rerankResponseSchema = z.object({
     }),
   ),
 });
-
-const cohereEmbeddingResponseSchema = z.object({
-  embeddings: z.object({
-    float: z.array(z.array(z.number().finite())),
-  }),
+const transcriptSchema = z.object({
+  text: z.string(),
+  duration: z.number().finite().nonnegative().optional(),
+  segments: z
+    .array(
+      z.object({
+        start: z.number().finite().nonnegative(),
+        end: z.number().finite().nonnegative(),
+        text: z.string(),
+      }),
+    )
+    .optional(),
 });
 
-function checkVectors(
-  vectors: number[][],
-  expected: { count: number; dimensions: number },
-  label: string,
-): number[][] {
-  if (vectors.length !== expected.count) {
-    throw badResponse(`${label} 返回 ${vectors.length} 条，期望 ${expected.count}`);
-  }
-  for (const [index, vector] of vectors.entries()) {
-    if (vector.length !== expected.dimensions) {
-      throw badResponse(`${label}[${index}] 维度 ${vector.length}，期望 ${expected.dimensions}`);
-    }
-  }
-  return vectors;
-}
-
-function isCohere(profile: EmbeddingProfile): boolean {
-  return profile.embeddingProtocol === knowledgeEmbeddingProtocolSchema.enum.cohere_v2;
-}
+const isCohere = (p: EmbeddingProfile) =>
+  p.embeddingProtocol === knowledgeEmbeddingProtocolSchema.enum.cohere_v2;
 
 async function cohereEmbed(
   profile: EmbeddingProfile,
   body: Record<string, unknown>,
   count: number,
-  signal: AbortSignal | undefined,
+  signal?: AbortSignal,
 ): Promise<number[][]> {
-  const payload = await postJson(
-    `${profile.endpointUrl.replace(/\/$/, '')}/embed`,
-    {
-      model: profile.model,
-      embedding_types: ['float'],
-      output_dimension: profile.dimensions,
-      ...body,
-    },
-    profile,
-    signal,
-  );
-  const parsed = cohereEmbeddingResponseSchema.safeParse(payload);
-  if (!parsed.success) {
-    throw badResponse(`embed 响应不合法: ${parsed.error.issues[0]?.message ?? 'unknown'}`);
-  }
-  return checkVectors(
-    parsed.data.embeddings.float,
-    { count, dimensions: profile.dimensions },
+  const data = parseOrThrow(
+    cohereSchema,
+    await postJson(
+      `${profile.endpointUrl.replace(/\/$/, '')}/embed`,
+      {
+        model: profile.model,
+        embedding_types: ['float'],
+        output_dimension: profile.dimensions,
+        ...body,
+      },
+      profile.apiKey,
+      signal,
+    ),
     'embed',
   );
+  const vectors = data.embeddings.float;
+  if (vectors.length !== count) throw badResponse(`embed 返回 ${vectors.length} 条，期望 ${count}`);
+  for (const [i, v] of vectors.entries()) {
+    if (v.length !== profile.dimensions)
+      throw badResponse(`embed[${i}] 维度 ${v.length}，期望 ${profile.dimensions}`);
+  }
+  return vectors;
 }
 
 export async function embedTexts(
@@ -244,34 +311,31 @@ export async function embedTexts(
   inputType: 'search_document' | 'search_query' = 'search_document',
 ): Promise<number[][]> {
   if (texts.length === 0) return [];
-  if (isCohere(profile)) {
+  if (isCohere(profile))
     return cohereEmbed(profile, { texts, input_type: inputType }, texts.length, signal);
-  }
-  const payload = await postJson(
-    `${profile.endpointUrl.replace(/\/$/, '')}/embeddings`,
-    { model: profile.model, input: texts },
-    profile,
-    signal,
+  const { data } = parseOrThrow(
+    embeddingSchema,
+    await postJson(
+      `${profile.endpointUrl.replace(/\/$/, '')}/embeddings`,
+      { model: profile.model, input: texts },
+      profile.apiKey,
+      signal,
+    ),
+    'embeddings',
   );
-  const parsed = embeddingResponseSchema.safeParse(payload);
-  if (!parsed.success) {
-    throw badResponse(`embeddings 响应不合法: ${parsed.error.issues[0]?.message ?? 'unknown'}`);
-  }
-  const { data } = parsed.data;
-  if (data.length !== texts.length) {
+  if (data.length !== texts.length)
     throw badResponse(`embeddings 返回 ${data.length} 条，期望 ${texts.length}`);
-  }
-  const checkIndex = indexGuard(texts.length);
+  const check = indexGuard(texts.length);
   const vectors: number[][] = Array.from({ length: texts.length });
-  for (const [position, entry] of data.entries()) {
-    const index = entry.index ?? position;
-    checkIndex(index);
+  for (const [pos, entry] of data.entries()) {
+    const idx = entry.index ?? pos;
+    check(idx);
     if (entry.embedding.length !== profile.dimensions) {
       throw badResponse(
-        `embeddings[${index}] 维度 ${entry.embedding.length}，期望 ${profile.dimensions}`,
+        `embeddings[${idx}] 维度 ${entry.embedding.length}，期望 ${profile.dimensions}`,
       );
     }
-    vectors[index] = entry.embedding;
+    vectors[idx] = entry.embedding;
   }
   return vectors;
 }
@@ -287,10 +351,7 @@ export async function embedImages(
   }
   return cohereEmbed(
     profile,
-    {
-      images: images.map((image) => `data:${image.mimeType};base64,${image.dataBase64}`),
-      input_type: 'image',
-    },
+    { images: images.map((i) => `data:${i.mimeType};base64,${i.dataBase64}`), input_type: 'image' },
     images.length,
     signal,
   );
@@ -303,71 +364,32 @@ export async function rerankDocuments(
   signal?: AbortSignal,
 ): Promise<Array<{ index: number; score: number }>> {
   if (documents.length === 0) return [];
-  const payload = await postJson(
-    `${profile.endpointUrl.replace(/\/$/, '')}/rerank`,
-    { model: profile.model, query, documents },
-    profile,
-    signal,
+  const { results } = parseOrThrow(
+    rerankSchema,
+    await postJson(
+      `${profile.endpointUrl.replace(/\/$/, '')}/rerank`,
+      { model: profile.model, query, documents },
+      profile.apiKey,
+      signal,
+    ),
+    'rerank',
   );
-  const parsed = rerankResponseSchema.safeParse(payload);
-  if (!parsed.success) {
-    throw badResponse(`rerank 响应不合法: ${parsed.error.issues[0]?.message ?? 'unknown'}`);
+  if (results.length !== documents.length) {
+    throw badResponse(`rerank 返回 ${results.length} 条，期望 ${documents.length}`);
   }
-  if (parsed.data.results.length !== documents.length) {
-    throw badResponse(`rerank 返回 ${parsed.data.results.length} 条，期望 ${documents.length}`);
-  }
-  const checkIndex = indexGuard(documents.length);
-  return parsed.data.results.map((entry) => {
-    checkIndex(entry.index);
-    const score = entry.relevance_score ?? entry.score;
-    if (score === undefined) throw badResponse(`rerank 结果缺少 index ${entry.index} 的分数`);
-    return { index: entry.index, score };
+  const check = indexGuard(documents.length);
+  return results.map((e) => {
+    check(e.index);
+    const score = e.relevance_score ?? e.score;
+    if (score === undefined) throw badResponse(`rerank 结果缺少 index ${e.index} 的分数`);
+    return { index: e.index, score };
   });
 }
 
-const transcriptResponseSchema = z.object({
-  text: z.string(),
-  duration: z.number().finite().nonnegative().optional(),
-  segments: z
-    .array(
-      z.object({
-        start: z.number().finite().nonnegative(),
-        end: z.number().finite().nonnegative(),
-        text: z.string(),
-      }),
-    )
-    .optional(),
-});
-
-function toMilliseconds(seconds: number, label: string): number {
-  const milliseconds = Math.round(seconds * 1000);
-  if (!Number.isSafeInteger(milliseconds)) {
-    throw badResponse(`${label} 超出可安全表示的毫秒范围`);
-  }
-  return milliseconds;
-}
-
-function multipartFilename(filename: string, format: KnowledgeAudioFormat): string {
-  const base = [...(filename.split(/[\\/]/).pop() ?? '')]
-    .filter((char) => char >= ' ' && char !== '\x7f' && char !== '"')
-    .join('')
-    .trim();
-  const stem = base.replace(/\.[^.]*$/, '') || 'audio';
-  return `${stem}.${format}`;
-}
-
-async function postMultipart(
-  url: string,
-  form: FormData,
-  profile: { apiKey?: string },
-  signal: AbortSignal | undefined,
-): Promise<unknown> {
-  return postWithTimeout(
-    url,
-    { headers: profile.apiKey ? { authorization: `Bearer ${profile.apiKey}` } : {}, body: form },
-    ASR_TIMEOUT_MS,
-    signal,
-  );
+function toMs(seconds: number, label: string): number {
+  const ms = Math.round(seconds * 1000);
+  if (!Number.isSafeInteger(ms)) throw badResponse(`${label} 超出可安全表示的毫秒范围`);
+  return ms;
 }
 
 export async function transcribeAudio(
@@ -375,50 +397,51 @@ export async function transcribeAudio(
   input: { data: Uint8Array; filename: string; mimeType: string },
   signal?: AbortSignal,
 ): Promise<AudioTranscript> {
-  const audio = knowledgeAudioFromMime(input.mimeType);
+  const audio = audioFromMime(input.mimeType);
   if (!audio) fail('UNSUPPORTED_MEDIA_TYPE', `不支持的音频 MIME: ${input.mimeType}`);
-
-  const audioBytes =
+  const bytes =
     input.data.buffer instanceof ArrayBuffer
       ? new Uint8Array(input.data.buffer, input.data.byteOffset, input.data.byteLength)
       : new Uint8Array(input.data);
+  const stem =
+    [...(input.filename.split(/[\\/]/).pop() ?? '')]
+      .filter((c) => c >= ' ' && c !== '\x7f' && c !== '"')
+      .join('')
+      .trim()
+      .replace(/\.[^.]*$/, '') || 'audio';
   const form = new FormData();
-  form.append(
-    'file',
-    new Blob([audioBytes], { type: audio.mimeType }),
-    multipartFilename(input.filename, audio.format),
-  );
+  form.append('file', new Blob([bytes], { type: audio.mimeType }), `${stem}.${audio.format}`);
   form.append('model', profile.model);
   form.append('response_format', 'verbose_json');
   form.append('timestamp_granularities[]', 'segment');
 
-  const payload = await postMultipart(profile.endpointUrl, form, profile, signal);
-  const parsed = transcriptResponseSchema.safeParse(payload);
-  if (!parsed.success) {
-    throw badResponse(`转录响应不合法: ${parsed.error.issues[0]?.message ?? 'unknown'}`);
-  }
-
-  const segments: AudioSegment[] = [];
-  let previousStart: number | undefined;
-  for (const [index, segment] of (parsed.data.segments ?? []).entries()) {
-    if (segment.end < segment.start) {
-      throw badResponse(`segments[${index}] 的 end 小于 start`);
+  const data = parseOrThrow(
+    transcriptSchema,
+    await postModel(
+      profile.endpointUrl,
+      form,
+      profile.apiKey ? { authorization: `Bearer ${profile.apiKey}` } : {},
+      300_000,
+      signal,
+    ),
+    '转录',
+  );
+  let prevStart: number | undefined;
+  const segments = (data.segments ?? []).map((seg, i) => {
+    if (seg.end < seg.start) throw badResponse(`segments[${i}] 的 end 小于 start`);
+    if (prevStart !== undefined && seg.start < prevStart) {
+      throw badResponse(`segments[${i}] 的 start 早于前一段`);
     }
-    if (previousStart !== undefined && segment.start < previousStart) {
-      throw badResponse(`segments[${index}] 的 start 早于前一段`);
-    }
-    previousStart = segment.start;
-    segments.push({
-      text: segment.text,
-      timeFromMs: toMilliseconds(segment.start, `segments[${index}].start`),
-      timeToMs: toMilliseconds(segment.end, `segments[${index}].end`),
-    });
-  }
-
+    prevStart = seg.start;
+    return {
+      text: seg.text,
+      timeFromMs: toMs(seg.start, `segments[${i}].start`),
+      timeToMs: toMs(seg.end, `segments[${i}].end`),
+    };
+  });
   return {
-    text: parsed.data.text,
-    durationMs:
-      parsed.data.duration === undefined ? null : toMilliseconds(parsed.data.duration, 'duration'),
+    text: data.text,
+    durationMs: data.duration === undefined ? null : toMs(data.duration, 'duration'),
     segments,
   };
 }
