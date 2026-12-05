@@ -15,7 +15,7 @@
   "scripts": {
     "build": "tsc -b",
     "dev": "tsc -b --watch --preserveWatchOutput",
-    "typecheck": "tsc -b"
+    "typecheck": "bun check"
   },
   "dependencies": {
     "zod": "catalog:"

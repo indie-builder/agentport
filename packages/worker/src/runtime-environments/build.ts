@@ -18,11 +18,17 @@ const LOG_FLUSH_MS = 1_000;
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
 
 const VERIFY_SCRIPT = `
-const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const fail = (m) => { console.error('verify: ' + m); process.exit(1); };
 const tail = (t) => { const v = String(t || '').replace(/\\s+/g, ' ').trim(); return v.length > 600 ? '…' + v.slice(-600) : v; };
-const run = (c, a, env) => spawnSync(c, a, { encoding: 'utf8', input: '', timeout: 20000, ...(env ? { env } : {}) });
+const run = (c, a, env) => {
+  try {
+    const r = Bun.spawnSync([c, ...a], { stdin: new Uint8Array(), stdout: 'pipe', stderr: 'pipe', timeout: 20000, ...(env ? { env } : {}) });
+    return { exitCode: r.exitCode, stdout: r.stdout?.toString('utf8') ?? '', stderr: r.stderr?.toString('utf8') ?? '' };
+  } catch (e) {
+    return { exitCode: null, stdout: '', stderr: e instanceof Error ? e.message : String(e) };
+  }
+};
 if (process.getuid() !== 1000) fail('expected uid 1000, got ' + process.getuid());
 for (const n of ['runner', 'session-supervisor', 'probe', 'native-plugins']) {
   if (!fs.existsSync('/app/dist/' + n + '.js')) fail('missing artifact: /app/dist/' + n + '.js');
@@ -31,16 +37,16 @@ let writable = false;
 try { fs.writeFileSync('/app/.runtime-env-check', ''); writable = true; } catch {}
 if (writable) fail('/app is writable');
 const bash = run('sh', ['-c', 'command -v bash']);
-if (bash.status !== 0 || !bash.stdout.trim()) fail('bash is not available on PATH' + (tail(bash.stderr) ? ': ' + tail(bash.stderr) : ''));
+if (bash.exitCode !== 0 || !bash.stdout.trim()) fail('bash is not available on PATH' + (tail(bash.stderr) ? ': ' + tail(bash.stderr) : ''));
 const sup = run(process.execPath, ['/app/dist/session-supervisor.js']);
-if (sup.status !== 0) fail('session-supervisor exited ' + sup.status + ': ' + tail(sup.stderr));
+if (sup.exitCode !== 0) fail('session-supervisor exited ' + sup.exitCode + ': ' + tail(sup.stderr));
 if (!sup.stdout.includes('"type":"ready"')) fail('session-supervisor did not emit ready: ' + tail(sup.stdout + sup.stderr));
 for (const [name, msg] of [
   ['probe', 'stdin closed before the probe task arrived'],
   ['native-plugins', 'stdin closed before the native plugin task arrived'],
 ]) {
   const r = run(process.execPath, ['/app/dist/' + name + '.js']);
-  if (r.status !== 0 || !r.stdout.includes('"ok":false') || !r.stdout.includes(msg)) fail(name + ' entry failed before reaching its protocol: ' + tail(r.stdout + r.stderr));
+  if (r.exitCode !== 0 || !r.stdout.includes('"ok":false') || !r.stdout.includes(msg)) fail(name + ' entry failed before reaching its protocol: ' + tail(r.stdout + r.stderr));
 }
 const runner = run(process.execPath, ['/app/dist/runner.js']);
 if (!(runner.stdout + runner.stderr).includes('stdin closed before task JSON arrived')) fail('runner failed to load: ' + tail(runner.stdout + runner.stderr));
@@ -49,7 +55,7 @@ const sdk = require('node:module').createRequire(base.resolve('@anthropic-ai/cla
 const cli = sdk.resolve('@anthropic-ai/claude-agent-sdk-linux-' + process.arch + '-musl/claude');
 if (!(fs.statSync(cli).mode & 0o111)) fail('SDK native CLI is not executable: ' + cli);
 const ver = run(cli, ['--version'], Object.assign({}, process.env, { HOME: '/tmp' }));
-if (ver.status !== 0 || !ver.stdout.trim()) fail('SDK native CLI --version failed: ' + tail(ver.stdout + ver.stderr));
+if (ver.exitCode !== 0 || !ver.stdout.trim()) fail('SDK native CLI --version failed: ' + tail(ver.stdout + ver.stderr));
 process.stdout.write('verify: ok\\n');
 `;
 

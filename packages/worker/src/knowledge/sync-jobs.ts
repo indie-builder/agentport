@@ -1,4 +1,4 @@
-import { readdir, readFile, rm, stat } from 'node:fs/promises';
+import { readdir, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 import * as core from '@agentport/core';
@@ -68,7 +68,10 @@ async function reembedMissing(deps: ing.KnowledgeDeps, doc: ing.DocRow, signal: 
     const mimeType = whitelist.get(image.name);
     if (!mimeType) throw new Error(`图片 ${image.name} 不在版本清单中`);
     const path = core.knowledgeVersionImagePath(deps.knowledgeDir, doc.id, vid, image.name);
-    const data = await readFile(path).catch(() => null);
+    const data = await Bun.file(path)
+      .arrayBuffer()
+      .then((b) => Buffer.from(b))
+      .catch(() => null);
     if (!data) throw new Error(`图片 ${image.name} 的文件缺失`);
     const embedding = await client.embedImage({ mimeType, dataBase64: data.toString('base64') }, signal);
     await kr.patchChunk(deps.db, chunk.id, { embedding });
@@ -165,7 +168,9 @@ async function runReindex(deps: ing.KnowledgeDeps, job: ing.JobRow, signal: Abor
       }
       if (!doc.contentHash) throw new Error('文档没有已上传的原件');
       if (!doc.currentVersionId) await kr.updateDocument(deps.db, doc.id, { status: 'processing' });
-      const data = await readFile(core.knowledgeBlobPath(deps.knowledgeDir, doc.contentHash));
+      const data = Buffer.from(
+        await Bun.file(core.knowledgeBlobPath(deps.knowledgeDir, doc.contentHash)).arrayBuffer(),
+      );
       const snap = doc.sourceConnectionId
         ? (await kr.getSourceReadSnapshot(deps.db, doc.sourceConnectionId))?.snapshot
         : undefined;

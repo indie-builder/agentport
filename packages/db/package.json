@@ -12,7 +12,7 @@
   "scripts": {
     "build": "tsc -b",
     "dev": "tsc -b --watch --preserveWatchOutput",
-    "typecheck": "tsc -b",
+    "typecheck": "bun check",
     "generate": "drizzle-kit generate",
     "migrate": "bun --env-file=../../.env scripts/migrate.js"
   },

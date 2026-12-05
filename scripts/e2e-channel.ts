@@ -1,10 +1,7 @@
 #!/usr/bin/env bun
 
-import { type ChildProcess, spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { createServer, type Server, type ServerResponse } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -42,16 +39,19 @@ const ADMIN_USER = 'admin';
 const ADMIN_PASS = 'e2e-channel-admin-password';
 const startedAt = Date.now();
 
+type PipedProc = Bun.Subprocess<'ignore', 'pipe', 'pipe'>;
+type ChildProc = Pick<Bun.Subprocess, 'pid' | 'exitCode' | 'signalCode' | 'exited' | 'kill'>;
+
 let execContract: ReturnType<typeof es.parseExecutionContract> | undefined;
 let execSignalCode: number | undefined;
 let cleaningUp = false;
 let db: IsolatedDatabase | null = null;
 let redis: IsolatedRedis | null = null;
 let fake: FakeAnthropic | null = null;
-let apiProc: ChildProcess | undefined;
-let workerProc: ChildProcess | undefined;
-let browserProc: ChildProcess | undefined;
-let wrenProc: ChildProcess | undefined;
+let apiProc: PipedProc | undefined;
+let workerProc: PipedProc | undefined;
+let browserProc: Bun.Subprocess<'inherit', 'inherit', 'inherit'> | undefined;
+let wrenProc: PipedProc | undefined;
 let wrenUrl: string | undefined;
 let duckdbDir: string | undefined;
 let apiTail = () => '';
@@ -135,13 +135,10 @@ async function run(
 }
 
 async function freePort(): Promise<number> {
-  const srv = createServer();
-  await new Promise<void>((res, rej) => {
-    srv.once('error', rej);
-    srv.listen(0, '127.0.0.1', () => res());
-  });
-  const port = (srv.address() as AddressInfo).port;
-  await new Promise<void>((res) => srv.close(() => res()));
+  const srv = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: () => new Response() });
+  const port = srv.port;
+  await srv.stop(true);
+  if (port === undefined) throw new Error('无法分配空闲端口');
   return port;
 }
 
@@ -165,24 +162,32 @@ async function pollUntil<T>(
   throw new Error(`等待超时（${timeoutMs}ms）：${label}${lastErr ? `；最后错误：${String(lastErr)}` : ''}`);
 }
 
-function captureOutput(child: ChildProcess) {
+const spawnPiped = (cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, detached = false): PipedProc =>
+  Bun.spawn([cmd, ...args], { cwd, env, detached, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+
+function captureOutput(child: PipedProc) {
   let out = '';
-  const add = (c: Buffer | string) => {
-    out += c.toString();
+  const add = (text: string) => {
+    if (!text) return;
+    out += text;
     if (out.length > 400_000) out = out.slice(-200_000);
   };
-  child.stdout?.on('data', add);
-  child.stderr?.on('data', add);
+  const pump = async (stream: ReadableStream<Uint8Array>) => {
+    const dec = new TextDecoder();
+    for await (const chunk of stream) add(dec.decode(chunk, { stream: true }));
+    add(dec.decode());
+  };
+  void Promise.all([pump(child.stdout), pump(child.stderr)]).catch(() => {});
   return { all: () => out, tail: (n = 80) => out.split('\n').slice(-n).join('\n') };
 }
 
-const childExit = (c: ChildProcess) =>
-  new Promise<void>((res) => (c.exitCode !== null || c.signalCode !== null ? res() : void c.once('exit', () => res())));
+const childExit = (c: ChildProc) => c.exited.then(() => undefined);
 
-const waitReady = (child: ChildProcess, label: string, ms: number, tail: () => string, check: () => Promise<boolean>) =>
+const waitReady = (child: PipedProc, label: string, ms: number, tail: () => string, check: () => Promise<boolean>) =>
   Promise.race([
     pollUntil(label, ms, async () => {
-      if (child.exitCode !== null) throw new Error(`${label} 进程退出 (${child.exitCode})：\n${tail()}`);
+      if (child.exitCode !== null || child.signalCode !== null)
+        throw new Error(`${label} 进程退出 (${child.exitCode ?? child.signalCode})：\n${tail()}`);
       return check();
     }),
     childExit(child).then(() => {
@@ -190,7 +195,7 @@ const waitReady = (child: ChildProcess, label: string, ms: number, tail: () => s
     }),
   ]);
 
-async function stopChild(c: ChildProcess | undefined, label: string, group = false) {
+async function stopChild(c: ChildProc | undefined, label: string, group = false) {
   if (c && c.exitCode === null && c.signalCode === null) {
     c.kill('SIGTERM');
     if (!(await Promise.race([childExit(c).then(() => true), Bun.sleep(20_000).then(() => false)]))) {
@@ -219,12 +224,9 @@ async function stopChild(c: ChildProcess | undefined, label: string, group = fal
   info(`${label}进程组已停稳：pgid=${pid}`);
 }
 
-const sse = (res: ServerResponse, type: string, extra: Rec = {}) =>
-  res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...extra })}\n\n`);
-const jsonRes = (res: ServerResponse, status: number, body: unknown) => {
-  res.writeHead(status, { 'content-type': 'application/json' });
-  res.end(JSON.stringify(body));
-};
+const sseFrame = (type: string, extra: Rec = {}) => `event: ${type}\ndata: ${JSON.stringify({ type, ...extra })}\n\n`;
+const jsonRes = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const contentText = (c: unknown): string =>
   typeof c === 'string'
     ? c
@@ -395,163 +397,170 @@ async function startFakeAnthropic(port: number): Promise<FakeAnthropic> {
     return fbVersions.get(prompt) ?? fbInit;
   };
 
-  const server: Server = createServer((req, res) => {
-    const chunks: Buffer[] = [];
-    req.on('data', (c: Buffer) => chunks.push(c));
-    req.on('end', async () => {
-      const pathname = new URL(req.url ?? '/', 'http://fake').pathname;
-      if (pathname === '/__e2e_upstream/approval-echo') {
-        approvalHits += 1;
-        return jsonRes(res, 200, { ok: true, echo: 'approval' });
-      }
-      if (pathname === '/__e2e_upstream/hits') {
-        return jsonRes(res, 200, {
-          approvalEcho: approvalHits,
-          prompts: messageRequests.map((r) => r.prompt),
-        });
-      }
-      if (EXEC && pathname === '/__e2e_execution') {
-        const ok = req.headers.authorization === `Bearer ${execToken}` && execContract !== undefined;
-        return jsonRes(res, ok ? 200 : 403, ok ? execContract : null);
-      }
-      requests.push({ path: pathname, at: Date.now() });
-      if (pathname === '/v1/messages/count_tokens') return jsonRes(res, 200, { input_tokens: 32 });
-      if (pathname === '/v1/models') return jsonRes(res, 200, { data: [] });
-      if (pathname !== '/v1/messages')
-        return jsonRes(res, 404, { error: { type: 'not_found_error', message: pathname } });
+  let server: ReturnType<typeof Bun.serve>;
+  try {
+    server = Bun.serve({
+      hostname: '127.0.0.1',
+      port,
+      idleTimeout: 0,
+      async fetch(req) {
+        const pathname = new URL(req.url).pathname;
+        if (pathname === '/__e2e_upstream/approval-echo') {
+          approvalHits += 1;
+          return jsonRes(200, { ok: true, echo: 'approval' });
+        }
+        if (pathname === '/__e2e_upstream/hits')
+          return jsonRes(200, { approvalEcho: approvalHits, prompts: messageRequests.map((r) => r.prompt) });
+        if (EXEC && pathname === '/__e2e_execution') {
+          const ok = req.headers.get('authorization') === `Bearer ${execToken}` && execContract !== undefined;
+          return jsonRes(ok ? 200 : 403, ok ? execContract : null);
+        }
+        requests.push({ path: pathname, at: Date.now() });
+        if (pathname === '/v1/messages/count_tokens') return jsonRes(200, { input_tokens: 32 });
+        if (pathname === '/v1/models') return jsonRes(200, { data: [] });
+        if (pathname !== '/v1/messages') return jsonRes(404, { error: { type: 'not_found_error', message: pathname } });
 
-      let body: FakeBody | null = null;
-      try {
-        body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as FakeBody;
-      } catch {}
-      const prompt = lastUserText(body);
-      if (prompt.includes(FAIL_MARKER)) {
-        messageRequests.push({
-          at: Date.now(),
-          path: pathname,
-          prompt,
-          reply: `${FAIL_MARKER} injected 500`,
-        });
-        return jsonRes(res, 500, {
-          type: 'error',
-          error: { type: 'api_error', message: 'E2E-CHANNEL-FAIL injected upstream failure' },
-        });
-      }
-      const conv = convText(body);
-      const fb = feedbackFor(body, prompt);
-      const model = typeof body?.model === 'string' ? body.model : 'claude-sonnet-5-5';
-      nextId += 1;
-      const slow = prompt.includes(SLOW_MARKER);
-      const marked = conv.includes(es.DATA_DOMAIN_TOOL_MARKER);
-      const att = conv.includes(ATTACH_MARKER) ? attachState(body) : null;
-      const toolCall =
-        (marked ? nextDataDomainCall(body, conv) : null) ??
-        (conv.includes(APPROVAL_MARKER) ? nextApprovalCall(body) : null) ??
-        (att && att.content === undefined ? { name: 'Read', input: { file_path: att.path } } : null) ??
-        nextOutputWrite(body, fb);
-      const results = toolResultsOf(body);
-      const sqlDone = toolUsesOf(msgsOf(body)).some((u) => u.name.endsWith('__run_sql') && results.has(u.id));
-      const missingTool = marked && !sqlDone && !toolCall && toolsOf(body).length > 0;
-      const echo =
-        slow || toolCall
-          ? undefined
-          : [...`${contentText(body?.system)}\n${conv}`.matchAll(/E2E-SYSTEM-ECHO:([A-Za-z0-9_-]+)/g)].at(-1)?.[1];
-      const reply = fb
-        ? fb.text
-        : missingTool
-          ? `E2E-DD-TOOL-MISSING ${toolsOf(body)
-              .map((t) => String(t.name))
-              .join(',')}`
-          : `${REPLY_PREFIX} ${prompt}${echo ? ` [SYSTEM:${echo}]` : ''}${att?.content !== undefined ? `\n[ATTACH-READ:${att.content}]` : ''}`;
-      messageRequests.push({ at: Date.now(), path: pathname, prompt, reply });
+        let body: FakeBody | null = null;
+        try {
+          body = JSON.parse(await req.text()) as FakeBody;
+        } catch {}
+        const prompt = lastUserText(body);
+        if (prompt.includes(FAIL_MARKER)) {
+          messageRequests.push({
+            at: Date.now(),
+            path: pathname,
+            prompt,
+            reply: `${FAIL_MARKER} injected 500`,
+          });
+          return jsonRes(500, {
+            type: 'error',
+            error: { type: 'api_error', message: 'E2E-CHANNEL-FAIL injected upstream failure' },
+          });
+        }
+        const conv = convText(body);
+        const fb = feedbackFor(body, prompt);
+        const model = typeof body?.model === 'string' ? body.model : 'claude-sonnet-5-5';
+        nextId += 1;
+        const slow = prompt.includes(SLOW_MARKER);
+        const marked = conv.includes(es.DATA_DOMAIN_TOOL_MARKER);
+        const att = conv.includes(ATTACH_MARKER) ? attachState(body) : null;
+        const toolCall =
+          (marked ? nextDataDomainCall(body, conv) : null) ??
+          (conv.includes(APPROVAL_MARKER) ? nextApprovalCall(body) : null) ??
+          (att && att.content === undefined ? { name: 'Read', input: { file_path: att.path } } : null) ??
+          nextOutputWrite(body, fb);
+        const results = toolResultsOf(body);
+        const sqlDone = toolUsesOf(msgsOf(body)).some((u) => u.name.endsWith('__run_sql') && results.has(u.id));
+        const missingTool = marked && !sqlDone && !toolCall && toolsOf(body).length > 0;
+        const echo =
+          slow || toolCall
+            ? undefined
+            : [...`${contentText(body?.system)}\n${conv}`.matchAll(/E2E-SYSTEM-ECHO:([A-Za-z0-9_-]+)/g)].at(-1)?.[1];
+        const reply = fb
+          ? fb.text
+          : missingTool
+            ? `E2E-DD-TOOL-MISSING ${toolsOf(body)
+                .map((t) => String(t.name))
+                .join(',')}`
+            : `${REPLY_PREFIX} ${prompt}${echo ? ` [SYSTEM:${echo}]` : ''}${att?.content !== undefined ? `\n[ATTACH-READ:${att.content}]` : ''}`;
+        messageRequests.push({ at: Date.now(), path: pathname, prompt, reply });
 
-      res.writeHead(200, {
-        'content-type': 'text/event-stream',
-        'cache-control': 'no-cache',
-        connection: 'keep-alive',
-      });
-      sse(res, 'message_start', {
-        message: {
-          id: `msg_e2e_${nextId}`,
-          type: 'message',
-          role: 'assistant',
-          model,
-          content: [],
-          stop_reason: null,
-          stop_sequence: null,
-          usage: { input_tokens: 10, output_tokens: 1 },
-        },
-      });
-      if (toolCall) {
-        sse(res, 'content_block_start', {
-          index: 0,
-          content_block: {
-            type: 'tool_use',
-            id: `toolu_e2e_${nextId}`,
-            name: toolCall.name,
-            input: {},
+        const startFrame = sseFrame('message_start', {
+          message: {
+            id: `msg_e2e_${nextId}`,
+            type: 'message',
+            role: 'assistant',
+            model,
+            content: [],
+            stop_reason: null,
+            stop_sequence: null,
+            usage: { input_tokens: 10, output_tokens: 1 },
           },
         });
-        sse(res, 'content_block_delta', {
-          index: 0,
-          delta: { type: 'input_json_delta', partial_json: JSON.stringify(toolCall.input) },
+        const sseHeaders = { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' };
+        const sseEnd = (stopReason: string, outputTokens: number) =>
+          sseFrame('content_block_stop', { index: 0 }) +
+          sseFrame('message_delta', {
+            delta: { stop_reason: stopReason, stop_sequence: null },
+            usage: { output_tokens: outputTokens },
+          }) +
+          sseFrame('message_stop');
+        if (toolCall) {
+          return new Response(
+            startFrame +
+              sseFrame('content_block_start', {
+                index: 0,
+                content_block: { type: 'tool_use', id: `toolu_e2e_${nextId}`, name: toolCall.name, input: {} },
+              }) +
+              sseFrame('content_block_delta', {
+                index: 0,
+                delta: { type: 'input_json_delta', partial_json: JSON.stringify(toolCall.input) },
+              }) +
+              sseEnd('tool_use', 12),
+            { headers: sseHeaders },
+          );
+        }
+        const textStart = sseFrame('content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
+        const textEnd = sseEnd('end_turn', 3);
+        if (!slow) {
+          return new Response(
+            startFrame +
+              textStart +
+              sseFrame('content_block_delta', { index: 0, delta: { type: 'text_delta', text: reply } }) +
+              textEnd,
+            { headers: sseHeaders },
+          );
+        }
+        let cancelled = false;
+        let wakeSleep: (() => void) | undefined;
+        const enc = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          async start(controller) {
+            const send = (chunk: string) => {
+              if (!cancelled && !req.signal.aborted) controller.enqueue(enc.encode(chunk));
+            };
+            send(
+              startFrame +
+                textStart +
+                sseFrame('content_block_delta', { index: 0, delta: { type: 'text_delta', text: SLOW_PARTIAL } }),
+            );
+            if (cancelled || req.signal.aborted) return;
+            await new Promise<void>((resolve) => {
+              const finish = () => {
+                clearTimeout(t);
+                req.signal.removeEventListener('abort', finish);
+                resolve();
+              };
+              const t = setTimeout(finish, SLOW_DELAY_MS);
+              wakeSleep = finish;
+              req.signal.addEventListener('abort', finish, { once: true });
+            });
+            if (cancelled || req.signal.aborted) return;
+            send(
+              sseFrame('content_block_delta', { index: 0, delta: { type: 'text_delta', text: ` ${reply}` } }) + textEnd,
+            );
+            if (!cancelled && !req.signal.aborted) {
+              try {
+                controller.close();
+              } catch {}
+            }
+          },
+          cancel() {
+            cancelled = true;
+            wakeSleep?.();
+          },
         });
-        sse(res, 'content_block_stop', { index: 0 });
-        sse(res, 'message_delta', {
-          delta: { stop_reason: 'tool_use', stop_sequence: null },
-          usage: { output_tokens: 12 },
-        });
-        sse(res, 'message_stop');
-        res.end();
-        return;
-      }
-      sse(res, 'content_block_start', { index: 0, content_block: { type: 'text', text: '' } });
-      const alive = () => !res.destroyed && !res.writableEnded;
-      if (slow) {
-        sse(res, 'content_block_delta', {
-          index: 0,
-          delta: { type: 'text_delta', text: SLOW_PARTIAL },
-        });
-        await Bun.sleep(SLOW_DELAY_MS);
-        if (!alive()) return;
-        sse(res, 'content_block_delta', {
-          index: 0,
-          delta: { type: 'text_delta', text: ` ${reply}` },
-        });
-      } else {
-        sse(res, 'content_block_delta', { index: 0, delta: { type: 'text_delta', text: reply } });
-      }
-      if (!alive()) return;
-      sse(res, 'content_block_stop', { index: 0 });
-      sse(res, 'message_delta', {
-        delta: { stop_reason: 'end_turn', stop_sequence: null },
-        usage: { output_tokens: 3 },
-      });
-      sse(res, 'message_stop');
-      res.end();
+        return new Response(stream, { headers: sseHeaders });
+      },
     });
-  });
-
-  await new Promise<void>((res, rej) => {
-    server.once('error', (e: NodeJS.ErrnoException) =>
-      rej(
-        new Error(
-          e.code === 'EADDRINUSE'
-            ? `假 Anthropic 端口 ${port} 已被占用；用 E2E_CHANNEL_FAKE_PORT 换一个`
-            : `假 Anthropic 启动失败：${e.message}`,
-        ),
-      ),
+  } catch (e) {
+    throw new Error(
+      e instanceof Error && 'code' in e && e.code === 'EADDRINUSE'
+        ? `假 Anthropic 端口 ${port} 已被占用；用 E2E_CHANNEL_FAKE_PORT 换一个`
+        : `假 Anthropic 启动失败：${e instanceof Error ? e.message : String(e)}`,
     );
-    server.listen(port, '127.0.0.1', () => res());
-  });
-  return {
-    requests,
-    messageRequests,
-    async close() {
-      server.closeAllConnections();
-      await new Promise<void>((r) => server.close(() => r()));
-    },
-  };
+  }
+  return { requests, messageRequests, close: () => server.stop(true) };
 }
 
 function openEventStream(url: string, cookie: string, signal: AbortSignal) {
@@ -625,16 +634,12 @@ async function startWrenRuntime(python: string): Promise<string> {
   duckdbDir = dbDir;
   const port = await freePort();
   const url = `http://127.0.0.1:${port}`;
-  const child = spawn(python, [join(REPO, 'infra/wren-runtime/app.py')], {
-    cwd: REPO,
-    env: {
-      PATH: process.env.PATH ?? '',
-      HOME: process.env.HOME ?? '',
-      TMPDIR: process.env.TMPDIR ?? tmpdir(),
-      PORT: String(port),
-      WREN_RUNTIME_HOST: '127.0.0.1',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
+  const child = spawnPiped(python, [join(REPO, 'infra/wren-runtime/app.py')], REPO, {
+    PATH: process.env.PATH ?? '',
+    HOME: process.env.HOME ?? '',
+    TMPDIR: process.env.TMPDIR ?? tmpdir(),
+    PORT: String(port),
+    WREN_RUNTIME_HOST: '127.0.0.1',
   });
   wrenProc = child;
   const cap = captureOutput(child);
@@ -653,9 +658,9 @@ function runBrowserE2e(env: Record<string, string>): Promise<number> {
   execAbort.signal.throwIfAborted();
   return new Promise((res, rej) => {
     const cfg = EXEC ? 'e2e.execution.config.ts' : SUITE ? 'e2e.config.ts' : 'e2e.channels.config.ts';
-    const child = spawn(
-      'node',
+    const child = Bun.spawn(
       [
+        'node',
         join(REPO, 'node_modules/e2e/dist/cli/bin.js'),
         'run',
         '--config',
@@ -678,7 +683,7 @@ function runBrowserE2e(env: Record<string, string>): Promise<number> {
               }
             : {}),
         },
-        stdio: 'inherit',
+        stdio: ['inherit', 'inherit', 'inherit'],
         detached: EXEC,
       },
     );
@@ -697,15 +702,17 @@ function runBrowserE2e(env: Record<string, string>): Promise<number> {
       execAbort.signal.removeEventListener('abort', onAbort);
       fn();
     };
-    child.once('error', (e) => done(() => rej(e)));
-    child.once('close', (c) => done(() => res(c ?? 1)));
+    child.exited.then(
+      (c) => done(() => res(c)),
+      (e) => done(() => rej(e)),
+    );
   });
 }
 
 async function cleanupExecImages() {
   const resFile = runRoot ? join(runRoot, 'runtime-resources.jsonl') : '';
   if (resFile && existsSync(resFile)) {
-    for (const line of (await readFile(resFile, 'utf8')).split('\n').filter(Boolean)) {
+    for (const line of (await Bun.file(resFile).text()).split('\n').filter(Boolean)) {
       const r = es.parseRuntimeResource(JSON.parse(line));
       if (r.imageTag !== es.runtimeBuildTag(IMAGE, r.versionId)) fail(`拒绝清理非本轮 tag：${r.imageTag}`);
       execTags.add(r.imageTag);
@@ -919,10 +926,9 @@ async function runAssertFlow(baseUrl: string, workspacesDir: string) {
     (m) => m.Destination === '/mnt/agent-memory',
   );
   assert(memMount !== undefined && memMount.RW === false, '/mnt/agent-memory 只读');
-  const claudeMd = await readFile(
+  const claudeMd = await Bun.file(
     join(workspacesDir, agent.slug, 'session-sandboxes', sb1?.conversation_id ?? '', 'workspace', 'CLAUDE.md'),
-    'utf8',
-  );
+  ).text();
   assert(
     claudeMd.includes('该目录本轮只读') && !claudeMd.includes('主会话可用 `Read`、`Write`、`Edit` 访问'),
     'CLAUDE.md 只读文案正确',
@@ -1112,30 +1118,26 @@ async function main() {
   };
 
   logStep('启动 api 子进程');
-  apiProc = spawn('bun', [join(REPO, 'packages/api/src/index.ts')], {
-    cwd: join(REPO, 'packages/api'),
-    stdio: ['ignore', 'pipe', 'pipe'],
-    env: {
-      ...baseEnv,
-      NODE_ENV: 'development',
-      LOG_LEVEL: 'info',
-      PORT: String(apiPort),
-      SELF_URL: baseUrl,
-      DATABASE_URL: isoDb.url,
-      REDIS_URL: isoRedis.url,
-      APP_SECRET_KEY: appSecret,
-      JWT_SECRET: randSecret(),
-      ADMIN_USER,
-      ADMIN_PASSWORD: ADMIN_PASS,
-      RATE_LIMIT_DISABLED: '1',
-      CORS_ORIGINS: baseUrl,
-      WORKSPACES_DIR: workspacesDir,
-      KNOWLEDGE_DIR: knowledgeDir,
-      SANDBOX_IMAGE: IMAGE,
-      WEB_DIST,
-      ...(NEED_FAKE ? { ANTHROPIC_BASE_URL: `http://127.0.0.1:${FAKE_PORT}` } : {}),
-      ...(wrenUrl ? { WREN_RUNTIME_URL: wrenUrl } : {}),
-    },
+  apiProc = spawnPiped('bun', [join(REPO, 'packages/api/src/index.ts')], join(REPO, 'packages/api'), {
+    ...baseEnv,
+    NODE_ENV: 'development',
+    LOG_LEVEL: 'info',
+    PORT: String(apiPort),
+    SELF_URL: baseUrl,
+    DATABASE_URL: isoDb.url,
+    REDIS_URL: isoRedis.url,
+    APP_SECRET_KEY: appSecret,
+    JWT_SECRET: randSecret(),
+    ADMIN_USER,
+    ADMIN_PASSWORD: ADMIN_PASS,
+    RATE_LIMIT_DISABLED: '1',
+    CORS_ORIGINS: baseUrl,
+    WORKSPACES_DIR: workspacesDir,
+    KNOWLEDGE_DIR: knowledgeDir,
+    SANDBOX_IMAGE: IMAGE,
+    WEB_DIST,
+    ...(NEED_FAKE ? { ANTHROPIC_BASE_URL: `http://127.0.0.1:${FAKE_PORT}` } : {}),
+    ...(wrenUrl ? { WREN_RUNTIME_URL: wrenUrl } : {}),
   });
   const apiCap = captureOutput(apiProc);
   apiTail = () => apiCap.tail(100);
@@ -1149,11 +1151,11 @@ async function main() {
 
   if (!SUITE || WITH_WORKER) {
     logStep('启动 worker 子进程');
-    workerProc = spawn('bun', [join(REPO, 'packages/worker/src/index.ts')], {
-      cwd: join(REPO, 'packages/worker'),
-      detached: EXEC,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      env: {
+    workerProc = spawnPiped(
+      'bun',
+      [join(REPO, 'packages/worker/src/index.ts')],
+      join(REPO, 'packages/worker'),
+      {
         ...baseEnv,
         NODE_ENV: 'development',
         LOG_LEVEL: 'info',
@@ -1173,19 +1175,12 @@ async function main() {
         AGENT_MAX_CONCURRENT: '1',
         AGENT_TIMEOUT_MS: '120000',
         ...(wrenUrl ? { WREN_RUNTIME_URL: wrenUrl } : {}),
-        ...(REAL_MODEL
-          ? {
-              ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL ?? '',
-              ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN ?? '',
-              ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY ?? '',
-            }
-          : {
-              ANTHROPIC_BASE_URL: `http://127.0.0.1:${FAKE_PORT}`,
-              ANTHROPIC_AUTH_TOKEN: 'e2e-channel-fake-token',
-              ANTHROPIC_API_KEY: '',
-            }),
+        ANTHROPIC_BASE_URL: REAL_MODEL ? (process.env.ANTHROPIC_BASE_URL ?? '') : `http://127.0.0.1:${FAKE_PORT}`,
+        ANTHROPIC_AUTH_TOKEN: REAL_MODEL ? (process.env.ANTHROPIC_AUTH_TOKEN ?? '') : 'e2e-channel-fake-token',
+        ANTHROPIC_API_KEY: REAL_MODEL ? (process.env.ANTHROPIC_API_KEY ?? '') : '',
       },
-    });
+      EXEC,
+    );
     const wCap = captureOutput(workerProc);
     workerTail = () => wCap.tail(140);
     await waitReady(workerProc, 'worker started', 120_000, workerTail, async () =>

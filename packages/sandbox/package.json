@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc -b",
-    "typecheck": "tsc -b",
+    "typecheck": "bun check",
     "image": "docker build --target sandbox -t agentport/sandbox:dev ../.."
   },
   "files": [

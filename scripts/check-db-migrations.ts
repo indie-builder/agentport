@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
 
 const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -10,9 +10,9 @@ const listSql = (dir: string) =>
         .sort()
     : [];
 
-function readJournal(path: string): { entries?: unknown[] | undefined; error?: string } {
+async function readJournal(path: string): Promise<{ entries?: unknown[] | undefined; error?: string }> {
   try {
-    const raw = JSON.parse(readFileSync(path, 'utf8'));
+    const raw = await Bun.file(path).json();
     if (!isObj(raw)) return { error: `[db-migrations] _journal.json 格式无效: ${path}` };
     return { entries: Array.isArray(raw.entries) ? raw.entries : undefined };
   } catch (e) {
@@ -22,10 +22,10 @@ function readJournal(path: string): { entries?: unknown[] | undefined; error?: s
   }
 }
 
-function validateJournal(dir: string) {
+async function validateJournal(dir: string) {
   const jPath = join(dir, 'meta', '_journal.json');
   if (!existsSync(jPath)) return { errors: [`[db-migrations] 缺少迁移索引文件: ${jPath}`], count: 0 };
-  const parsed = readJournal(jPath);
+  const parsed = await readJournal(jPath);
   if (parsed.error) return { errors: [parsed.error], count: 0 };
   if (!parsed.entries?.length)
     return {
@@ -56,7 +56,7 @@ function validateJournal(dir: string) {
     const sqlPath = join(dir, `${raw.tag}.sql`);
     if (!existsSync(sqlPath) || !statSync(sqlPath).isFile())
       errors.push(`[db-migrations] 迁移 ${raw.tag} 缺少对应 SQL 文件: ${sqlPath}`);
-    else if (!readFileSync(sqlPath, 'utf8').trim()) errors.push(`[db-migrations] 迁移 SQL 文件为空: ${sqlPath}`);
+    else if (!(await Bun.file(sqlPath).text()).trim()) errors.push(`[db-migrations] 迁移 SQL 文件为空: ${sqlPath}`);
   }
   for (const name of listSql(dir)) {
     if (!seen.has(name.slice(0, -4)))
@@ -126,10 +126,10 @@ async function runDrizzleChecks(root: string, migrationsDir: string, count: numb
       return `[db-migrations] drizzle-kit generate 离线漂移检测失败：\n${gen.out || `exit ${gen.code ?? 1}`}`;
     const orig = new Set(listSql(migrationsDir));
     const added = listSql(tmpMig).filter((n) => !orig.has(n));
-    const tmpCount = readJournal(join(tmpMig, 'meta', '_journal.json')).entries?.length ?? count;
+    const tmpCount = (await readJournal(join(tmpMig, 'meta', '_journal.json'))).entries?.length ?? count;
     if (added.length || tmpCount > count) {
       const preview = added[0]
-        ? `\n${readFileSync(join(tmpMig, added[0]), 'utf8').split('\n').slice(0, 25).join('\n')}`
+        ? `\n${(await Bun.file(join(tmpMig, added[0])).text()).split('\n').slice(0, 25).join('\n')}`
         : '';
       return `[db-migrations] packages/db/src/schema.ts 与 packages/db/migrations/ 存在未生成迁移的漂移，请运行 bun run db:generate：${preview}`;
     }
@@ -166,7 +166,7 @@ if (import.meta.main) {
   try {
     const { root, staticOnly, tmpDir } = parseArgs(process.argv.slice(2));
     const migDir = join(root, 'packages', 'db', 'migrations');
-    const j = validateJournal(migDir);
+    const j = await validateJournal(migDir);
     if (j.errors.length) {
       console.error(j.errors.join('\n'));
       process.exit(1);

@@ -1,4 +1,4 @@
-import { chmod, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readdir, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
 
 import {
@@ -185,7 +185,7 @@ async function readAt(root: string, segs: readonly string[], attachment: Message
     'attachmentId',
   );
   await assertRegularFile(full, 'attachment', 'attachmentId');
-  return { data: await readFile(full), filename, mimeType };
+  return { data: Buffer.from(await Bun.file(full).arrayBuffer()), filename, mimeType };
 }
 
 export const writeConversationAttachments = (

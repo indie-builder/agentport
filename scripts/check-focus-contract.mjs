@@ -1,4 +1,4 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 
 const WEB_SRC = join(process.cwd(), 'packages/web/src');
@@ -31,7 +31,7 @@ function walk(dir) {
 const violations = [];
 for (const file of walk(WEB_SRC)) {
   const rel = file.slice(WEB_SRC.length + 1).replaceAll('\\', '/');
-  const text = readFileSync(file, 'utf8');
+  const text = await Bun.file(file).text();
   text.split('\n').forEach((line, i) => {
     const at = `packages/web/src/${rel}:${i + 1}`;
     if (INPUT_PRIMITIVES.has(rel) && /\bring-[23]\b/.test(line)) {
@@ -49,7 +49,7 @@ for (const file of walk(WEB_SRC)) {
 //    has-[:focus-visible]，并压掉内部 input 的全局 outline；写成 focus-visible:* 会永远不命中。
 //    aria-invalid:/dark: 等错误态可另加，不参与这三态的检查。
 const sliderPath = `packages/web/src/${SLIDER}`;
-const sliderText = readFileSync(join(WEB_SRC, SLIDER), 'utf8');
+const sliderText = await Bun.file(join(WEB_SRC, SLIDER)).text();
 const thumbAt = sliderText.indexOf('<SliderThumb');
 const thumbJsx = thumbAt < 0 ? '' : sliderText.slice(thumbAt, sliderText.indexOf('>', thumbAt));
 const thumbClassName = thumbJsx.match(/className="([^"]+)"/)?.[1];

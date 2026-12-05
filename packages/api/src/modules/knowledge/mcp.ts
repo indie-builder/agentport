@@ -1,5 +1,3 @@
-import { readFile } from 'node:fs/promises';
-
 import { INVALID_CURSOR_MESSAGE, KNOWLEDGE_BASE_DISABLED_MESSAGE, knowledgeVersionImagePath } from '@agentport/core';
 import { type Database, isCanonicalTimestamp, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
@@ -206,9 +204,10 @@ async function readImage(input: ServerInput, args: S.KnowledgeReadImageInput) {
       'UNSUPPORTED_MEDIA_TYPE',
       `图片格式 ${img.mimeType} 不能直接供视觉模型读取，请使用 format=description`,
     );
-  const data = await readFile(knowledgeVersionImagePath(input.knowledgeDir, doc.id, ver.id, img.name)).catch(
-    () => null,
-  );
+  const data = await Bun.file(knowledgeVersionImagePath(input.knowledgeDir, doc.id, ver.id, img.name))
+    .arrayBuffer()
+    .then((b) => Buffer.from(b))
+    .catch(() => null);
   if (!data) throw new McpErr('IMAGE_NOT_FOUND', '图片文件缺失，请重新解析该版本');
   if (data.length > S.KNOWLEDGE_IMAGE_MAX_BYTES)
     throw new McpErr('PAYLOAD_TOO_LARGE', '图片超过 5MiB，不能直接供视觉模型读取，请使用 format=description');
