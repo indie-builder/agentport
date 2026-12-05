@@ -10,15 +10,6 @@ import {
   DialogTitle,
 } from './ui/dialog.js';
 
-type DialogShellProps = Pick<ComponentProps<typeof DialogContent>, 'className'> & {
-  children?: ReactNode;
-  finalFocus?: ComponentProps<typeof DialogContent>['finalFocus'];
-  title: string;
-  description?: string;
-  closeDisabled?: boolean;
-  footer?: ReactNode;
-};
-
 export function DialogShell({
   title,
   description,
@@ -27,27 +18,34 @@ export function DialogShell({
   finalFocus,
   closeDisabled = false,
   footer,
-}: DialogShellProps) {
+}: Pick<ComponentProps<typeof DialogContent>, 'className'> & {
+  children?: ReactNode;
+  finalFocus?: ComponentProps<typeof DialogContent>['finalFocus'];
+  title: string;
+  description?: string;
+  closeDisabled?: boolean;
+  footer?: ReactNode;
+}) {
   const bodyRef = useRef<HTMLDivElement | null>(null);
-  const [bodyScrolls, setBodyScrolls] = useState(false);
+  const [scrolls, setScrolls] = useState(false);
   useLayoutEffect(() => {
     const el = bodyRef.current;
     if (!el) return;
-    const update = () => setBodyScrolls(el.scrollHeight > el.clientHeight + 1);
+    const update = () => setScrolls(el.scrollHeight > el.clientHeight + 1);
     update();
     if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(update);
-    observer.observe(el);
-    if (el.firstElementChild) observer.observe(el.firstElementChild);
-    return () => observer.disconnect();
+    const obs = new ResizeObserver(update);
+    obs.observe(el);
+    if (el.firstElementChild) obs.observe(el.firstElementChild);
+    return () => obs.disconnect();
   }, []);
 
   return (
     <DialogContent
-      className={(state) =>
+      className={(s) =>
         cn(
           'top-[10dvh]! flex max-h-[80dvh] w-[calc(100%-2rem)] max-w-140 translate-y-0! flex-col gap-0 p-0 sm:max-w-140',
-          typeof className === 'function' ? className(state) : className,
+          typeof className === 'function' ? className(s) : className,
         )
       }
       showCloseButton={false}
@@ -59,7 +57,7 @@ export function DialogShell({
       >
         <div className="min-w-0">
           <DialogTitle>{title}</DialogTitle>
-          {description ? <DialogDescription>{description}</DialogDescription> : null}
+          {description && <DialogDescription>{description}</DialogDescription>}
         </div>
         <DialogClose
           disabled={closeDisabled}
@@ -73,22 +71,22 @@ export function DialogShell({
       <div
         ref={bodyRef}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4"
-        onSubmitCapture={({ currentTarget }) => {
-          requestAnimationFrame(() => {
-            currentTarget.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
-          });
-        }}
+        onSubmitCapture={({ currentTarget }) =>
+          requestAnimationFrame(() =>
+            currentTarget.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus(),
+          )
+        }
       >
         {children}
       </div>
-      {footer ? (
+      {footer && (
         <div
           data-slot="dialog-footer"
-          className={cn('shrink-0 px-5 py-3.5', bodyScrolls && 'border-t')}
+          className={cn('shrink-0 px-5 py-3.5', scrolls && 'border-t')}
         >
           {footer}
         </div>
-      ) : null}
+      )}
     </DialogContent>
   );
 }

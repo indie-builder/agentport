@@ -1,57 +1,24 @@
-import type * as React from 'react';
-import { cn } from '@/lib/cn';
+import { vstyled } from '@/components/ui/part-class';
 
-function MessageGroup({
-  className,
-  gap = 'default',
-  ...props
-}: React.ComponentProps<'div'> & { gap?: 'default' | 'lg' }) {
-  return (
-    <div
-      data-slot="message-group"
-      className={cn('flex min-w-0 flex-col', gap === 'lg' ? 'gap-4' : 'gap-2', className)}
-      {...props}
-    />
-  );
-}
-
-function Message({
-  className,
-  align = 'start',
-  size = 'default',
-  ...props
-}: React.ComponentProps<'div'> & { align?: 'start' | 'end'; size?: 'default' | 'base' }) {
-  return (
-    <div
-      data-slot="message"
-      data-align={align}
-      data-size={size}
-      className={cn(
-        'group/message relative flex w-full min-w-0 gap-2 data-[align=end]:flex-row-reverse',
-        size === 'base' ? 'text-base' : 'text-sm',
-        className,
-      )}
-      {...props}
-    />
-  );
-}
-
-function MessageContent({
-  className,
-  gap = 'default',
-  ...props
-}: React.ComponentProps<'div'> & { gap?: 'default' | 'lg' }) {
-  return (
-    <div
-      data-slot="message-content"
-      className={cn(
-        'flex w-full min-w-0 flex-col wrap-break-word group-data-[align=end]/message:*:data-slot:self-end',
-        gap === 'lg' ? 'gap-4' : 'gap-2.5',
-        className,
-      )}
-      {...props}
-    />
-  );
-}
-
-export { Message, MessageContent, MessageGroup };
+export const MessageGroup = vstyled(
+  'div',
+  'flex min-w-0 flex-col',
+  { gap: { default: 'gap-2', lg: 'gap-4' } },
+  { props: { 'data-slot': 'message-group' } },
+);
+export const Message = vstyled(
+  'div',
+  'group/message relative flex w-full min-w-0 gap-2 data-[align=end]:flex-row-reverse',
+  { align: { start: '', end: '' }, size: { default: 'text-sm', base: 'text-base' } },
+  {
+    defaults: { align: 'start', size: 'default' },
+    data: ['align', 'size'],
+    props: { 'data-slot': 'message' },
+  },
+);
+export const MessageContent = vstyled(
+  'div',
+  'flex w-full min-w-0 flex-col wrap-break-word group-data-[align=end]/message:*:data-slot:self-end',
+  { gap: { default: 'gap-2.5', lg: 'gap-4' } },
+  { props: { 'data-slot': 'message-content' } },
+);

@@ -7,29 +7,19 @@ import { ArrowDownIcon } from 'lucide-react';
 import type * as React from 'react';
 import { useCallback, useLayoutEffect, useRef } from 'react';
 import { Button } from '@/components/ui/button';
+import { styled } from '@/components/ui/part-class';
 import { cn } from '../../lib/cn.js';
 
-function MessageScrollerProvider(
-  props: React.ComponentProps<typeof MessageScrollerPrimitive.Provider>,
-) {
-  return <MessageScrollerPrimitive.Provider {...props} />;
-}
-
-function MessageScroller({
-  className,
-  ...props
-}: React.ComponentProps<typeof MessageScrollerPrimitive.Root>) {
-  return (
-    <MessageScrollerPrimitive.Root
-      data-slot="message-scroller"
-      className={cn(
-        'group/message-scroller relative flex size-full min-h-0 flex-col overflow-hidden',
-        className,
-      )}
-      {...props}
-    />
-  );
-}
+const MessageScrollerProvider = MessageScrollerPrimitive.Provider;
+const MessageScroller = styled(
+  MessageScrollerPrimitive.Root,
+  'group/message-scroller relative flex size-full min-h-0 flex-col overflow-hidden',
+  { 'data-slot': 'message-scroller' },
+);
+const MessageScrollerItem = styled(MessageScrollerPrimitive.Item, 'min-w-0 shrink-0', {
+  'data-slot': 'message-scroller-item',
+  scrollAnchor: false,
+});
 
 function MessageScrollerViewport({
   className,
@@ -39,7 +29,6 @@ function MessageScrollerViewport({
 }: React.ComponentProps<typeof MessageScrollerPrimitive.Viewport>) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const frameRef = useRef<number | null>(null);
-
   const setViewportRef = useCallback(
     (node: HTMLDivElement | null) => {
       viewportRef.current = node;
@@ -48,7 +37,6 @@ function MessageScrollerViewport({
     },
     [ref],
   );
-
   const syncFade = useCallback(() => {
     const el = viewportRef.current;
     if (!el) return;
@@ -59,7 +47,6 @@ function MessageScrollerViewport({
       el.style.setProperty('--fade-bottom', bottom);
     }
   }, []);
-
   const handleScroll = useCallback(
     (event: React.UIEvent<HTMLDivElement>) => {
       onScroll?.(event);
@@ -71,14 +58,12 @@ function MessageScrollerViewport({
     },
     [onScroll, syncFade],
   );
-
   useLayoutEffect(() => {
     syncFade();
     return () => {
       if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
     };
   }, [syncFade]);
-
   return (
     <MessageScrollerPrimitive.Viewport
       data-slot="message-scroller-viewport"
@@ -93,16 +78,8 @@ function MessageScrollerViewport({
   );
 }
 
-const messageScrollerContentGap = {
-  default: 'gap-6',
-  sm: 'gap-4',
-} as const;
-
-const messageScrollerContentPadding = {
-  none: '',
-  x: 'px-6',
-  xy: 'px-6 py-4',
-} as const;
+const GAP = { default: 'gap-6', sm: 'gap-4' } as const;
+const PAD = { none: '', x: 'px-6', xy: 'px-6 py-4' } as const;
 
 function MessageScrollerContent({
   className,
@@ -110,33 +87,13 @@ function MessageScrollerContent({
   padding = 'none',
   ...props
 }: React.ComponentProps<typeof MessageScrollerPrimitive.Content> & {
-  gap?: keyof typeof messageScrollerContentGap | undefined;
-  padding?: keyof typeof messageScrollerContentPadding | undefined;
+  gap?: keyof typeof GAP | undefined;
+  padding?: keyof typeof PAD | undefined;
 }) {
   return (
     <MessageScrollerPrimitive.Content
       data-slot="message-scroller-content"
-      className={cn(
-        'flex h-max min-h-full flex-col',
-        messageScrollerContentGap[gap],
-        messageScrollerContentPadding[padding],
-        className,
-      )}
-      {...props}
-    />
-  );
-}
-
-function MessageScrollerItem({
-  className,
-  scrollAnchor = false,
-  ...props
-}: React.ComponentProps<typeof MessageScrollerPrimitive.Item>) {
-  return (
-    <MessageScrollerPrimitive.Item
-      data-slot="message-scroller-item"
-      scrollAnchor={scrollAnchor}
-      className={cn('min-w-0 shrink-0', className)}
+      className={cn('flex h-max min-h-full flex-col', GAP[gap], PAD[padding], className)}
       {...props}
     />
   );

@@ -5,7 +5,6 @@ import { type PrimitiveHandle, usePart, usePrimitive } from '@ui-sdk/react/primi
 import { type RefObject, useEffect } from 'react';
 
 type MentionOption = { agentId: string; name: string };
-
 type MentionListOptions = {
   open: boolean;
   options: readonly MentionOption[];
@@ -13,126 +12,110 @@ type MentionListOptions = {
   onClose: () => void;
 };
 
+const INPUT_ATTRS = [
+  'aria-autocomplete',
+  'aria-haspopup',
+  'aria-controls',
+  'aria-activedescendant',
+];
+
 export const mentionList = definePrimitive({
   name: 'mention-list',
   options: { open: 'boolean', options: 'value', onSelect: 'callback', onClose: 'callback' },
-  state: (options: MentionListOptions) => ({
-    highlighted: options.open ? (options.options[0]?.agentId ?? null) : null,
-    shown: options.open,
+  state: (o: MentionListOptions) => ({
+    highlighted: o.open ? (o.options[0]?.agentId ?? null) : null,
+    shown: o.open,
   }),
-  sync: (options) => ({ shown: options.open }),
-  api: (context) => {
-    const listbox = createListbox(context, { key: 'highlighted', focus: 'virtual' });
-    context.onOptions((next) => {
-      const prev = context.store.get();
+  sync: (o) => ({ shown: o.open }),
+  api: (ctx) => {
+    const listbox = createListbox(ctx, { key: 'highlighted', focus: 'virtual' });
+    ctx.onOptions((next) => {
+      const prev = ctx.store.get();
       if (!next.open) {
-        if (prev.highlighted !== null) context.store.set({ highlighted: null });
+        if (prev.highlighted !== null) ctx.store.set({ highlighted: null });
         return;
       }
-      const hasHighlighted =
-        prev.highlighted !== null &&
-        next.options.some((option) => option.agentId === prev.highlighted);
-      if (!prev.shown || !hasHighlighted) {
+      if (!prev.shown || !next.options.some((o) => o.agentId === prev.highlighted)) {
         const first = next.options[0]?.agentId ?? null;
-        if (prev.highlighted !== first) context.store.set({ highlighted: first });
+        if (prev.highlighted !== first) ctx.store.set({ highlighted: first });
       }
     });
-    const choose = (key: string): void => {
-      const { shown } = context.store.get();
-      const { options, onSelect } = context.options();
-      if (!shown) {
-        throw new Error('Mention list is closed.');
-      }
-      if (!options.some((option) => option.agentId === key)) {
+    const choose = (key: string) => {
+      if (!ctx.store.get().shown) throw new Error('Mention list is closed.');
+      const { options, onSelect } = ctx.options();
+      if (!options.some((o) => o.agentId === key)) {
         throw new Error(
-          `Unknown mention "${key}". Options: ${options.map((option) => option.agentId).join(', ')}.`,
+          `Unknown mention "${key}". Options: ${options.map((o) => o.agentId).join(', ')}.`,
         );
       }
       onSelect(key);
     };
-    const items = () =>
-      context.options().options.map((option) => ({ value: option.agentId, label: option.name }));
-    const keydown = (event: KeyboardEvent): boolean => {
-      if (!context.store.get().shown) return false;
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        context.options().onClose();
+    const items = () => ctx.options().options.map((o) => ({ value: o.agentId, label: o.name }));
+    const keydown = (e: KeyboardEvent) => {
+      if (!ctx.store.get().shown) return false;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        ctx.options().onClose();
         return true;
       }
-      if (event.key === 'Enter' || event.key === 'Tab') {
-        if (context.store.get().highlighted === null) listbox.move('first');
-        const key = context.store.get().highlighted;
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        if (ctx.store.get().highlighted === null) listbox.move('first');
+        const key = ctx.store.get().highlighted;
         if (key === null) return false;
-        event.preventDefault();
+        e.preventDefault();
         choose(key);
         return true;
       }
-      return listbox.keydown(event) !== undefined;
+      return listbox.keydown(e) !== undefined;
     };
-    const bindInput = (el: HTMLTextAreaElement): (() => void) => {
-      const clear = (): void => {
-        for (const name of [
-          'aria-autocomplete',
-          'aria-haspopup',
-          'aria-controls',
-          'aria-activedescendant',
-        ]) {
-          el.removeAttribute(name);
-        }
+    const bindInput = (el: HTMLTextAreaElement) => {
+      const clear = () => {
+        for (const n of INPUT_ATTRS) el.removeAttribute(n);
       };
-      const apply = (): void => {
-        if (!context.store.get().shown) {
-          clear();
-          return;
-        }
+      const apply = () => {
+        if (!ctx.store.get().shown) return clear();
         el.setAttribute('aria-autocomplete', 'list');
         el.setAttribute('aria-haspopup', 'listbox');
-        el.setAttribute('aria-controls', `${context.id}-list`);
-        const active = listbox.activeId(context.store.get());
+        el.setAttribute('aria-controls', `${ctx.id}-list`);
+        const active = listbox.activeId(ctx.store.get());
         if (active === undefined) el.removeAttribute('aria-activedescendant');
         else el.setAttribute('aria-activedescendant', active);
       };
       apply();
-      const unsubscribe = context.store.subscribe(apply);
+      const unsub = ctx.store.subscribe(apply);
       return () => {
-        unsubscribe();
+        unsub();
         clear();
       };
     };
     return { listbox, keydown, bindInput, choose, items };
   },
   slots: (slot) => ({
-    root: slot({
-      present: (state) => state.shown,
-    }),
+    root: slot({ present: (s) => s.shown }),
     list: slot({
       role: 'listbox',
-      present: (state) => state.shown,
+      present: (s) => s.shown,
       keys: { none: '输入框处理键盘导航。' },
-      attrs: (_state, { id }) => ({ id: `${id}-list` }),
+      attrs: (_s, { id }) => ({ id: `${id}-list` }),
     }),
     option: slot<{ value: string }>({
       role: 'option',
       focus: 'active-descendant',
       props: { value: 'string' },
       selects: selects({ highlighted: ({ key }) => [key, null] }),
-      attrs: (state, part) => ({
-        ...part.api.listbox.attrs(state, part),
-        'aria-selected': String(state.highlighted === part.key),
+      attrs: (s, part) => ({
+        ...part.api.listbox.attrs(s, part),
+        'aria-selected': String(s.highlighted === part.key),
       }),
       press: ({ key, api }) => api.choose(key),
       on: {
-        pointerdown: (event) => event.preventDefault(),
-        pointermove: (event, { key, api }) => api.listbox.highlight(key, { event }),
+        pointerdown: (e) => e.preventDefault(),
+        pointermove: (e, { key, api }) => api.listbox.highlight(key, { event: e }),
       },
       bind: (el, part) => part.api.listbox.bind(el, part),
     }),
   }),
-  agent: {
-    actions: ['choose'],
-    shown: (state) => state.shown,
-    items: (api) => api.items(),
-  },
+  agent: { actions: ['choose'], shown: (s) => s.shown, items: (api) => api.items() },
 });
 
 type MentionListHandle = PrimitiveHandle<typeof mentionList>;
@@ -171,11 +154,10 @@ export function useMentionList(
   input: RefObject<HTMLTextAreaElement | null>,
 ) {
   const handle = usePrimitive(mentionList, options);
-  const { instance } = handle;
-  useEffect(() => {
-    const el = input.current;
-    return el ? instance.api.bindInput(el) : undefined;
-  }, [instance, input]);
+  useEffect(
+    () => (input.current ? handle.instance.api.bindInput(input.current) : undefined),
+    [handle.instance, input],
+  );
   return handle;
 }
 
@@ -196,13 +178,13 @@ export function MentionList({
       'aria-label': '提及智能体',
       className:
         'mb-2 max-h-56 overflow-y-auto rounded-popover border border-line bg-surface py-1 shadow-md',
-      children: options.map((option) => (
+      children: options.map((o) => (
         <MentionListItem
-          key={option.agentId}
+          key={o.agentId}
           handle={handle}
-          value={option.agentId}
-          name={option.name}
-          active={activeAgentIds.has(option.agentId)}
+          value={o.agentId}
+          name={o.name}
+          active={activeAgentIds.has(o.agentId)}
         />
       )),
     },
@@ -212,10 +194,7 @@ export function MentionList({
     handle,
     'root',
     {},
-    {
-      className: 'mx-auto w-full max-w-220 shrink-0 px-6',
-      children: list,
-    },
+    { className: 'mx-auto w-full max-w-220 shrink-0 px-6', children: list },
     'div',
   );
 }

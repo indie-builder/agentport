@@ -15,18 +15,17 @@ export function BackLink({
   return (
     <a
       href={to}
-      onClick={(event) => {
+      onClick={(e) => {
         if (
-          event.defaultPrevented ||
-          event.button !== 0 ||
-          event.metaKey ||
-          event.ctrlKey ||
-          event.shiftKey ||
-          event.altKey
-        ) {
+          e.defaultPrevented ||
+          e.button !== 0 ||
+          e.metaKey ||
+          e.ctrlKey ||
+          e.shiftKey ||
+          e.altKey
+        )
           return;
-        }
-        event.preventDefault();
+        e.preventDefault();
         void navigate({ href: to });
       }}
       aria-label={label}

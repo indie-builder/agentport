@@ -1,39 +1,37 @@
-const sizes = {
-  standard: { className: 'size-24', pixels: 96 },
-  compact: { className: 'size-16', pixels: 64 },
-  error: { className: 'size-36', pixels: 144 },
+const SIZES = {
+  standard: { cls: 'size-24', px: 96 },
+  compact: { cls: 'size-16', px: 64 },
+  error: { cls: 'size-36', px: 144 },
 } as const;
-
-type BusinessIllustrationName =
-  | 'knowledge'
-  | 'documents'
-  | 'tools'
-  | 'search'
-  | 'schedule'
-  | 'runs'
-  | 'memory'
-  | 'outputs'
-  | 'agents'
-  | 'review'
-  | 'sharing'
-  | 'not-found';
 
 export function BusinessIllustration({
   name,
   size = 'standard',
 }: {
-  name: BusinessIllustrationName;
-  size?: keyof typeof sizes;
+  name:
+    | 'knowledge'
+    | 'documents'
+    | 'tools'
+    | 'search'
+    | 'schedule'
+    | 'runs'
+    | 'memory'
+    | 'outputs'
+    | 'agents'
+    | 'review'
+    | 'sharing'
+    | 'not-found';
+  size?: keyof typeof SIZES;
 }) {
-  const { className, pixels } = sizes[size];
+  const { cls, px } = SIZES[size];
   return (
     <img
       src={`/brand/business/${name}.webp`}
       alt=""
       aria-hidden="true"
-      width={pixels}
-      height={pixels}
-      className={`${className} shrink-0 object-contain`}
+      width={px}
+      height={px}
+      className={`${cls} shrink-0 object-contain`}
     />
   );
 }
