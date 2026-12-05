@@ -5,439 +5,333 @@ import {
   BUILD_LOG_WRITE_FAILED_MESSAGE,
   BUILD_TIMEOUT_MESSAGE,
 } from '@agentport/core';
-import {
-  errorText,
-  RUNTIME_ENVIRONMENT_BUILD_CONCURRENCY,
-  RUNTIME_ENVIRONMENT_BUILD_LOG_LIMIT,
-  RUNTIME_ENVIRONMENT_BUILDS_QUEUE,
-  type RuntimeEnvironmentBuildJob,
-} from '@agentport/shared';
-import type { Job } from 'bullmq';
+import { type Database, repo } from '@agentport/db';
+import * as S from '@agentport/shared';
 import type { Logger } from 'pino';
 import { startRedisWorker } from '../queue-worker.js';
+import {
+  dockerHardeningArgs,
+  runDockerProcess,
+  type SpawnFn,
+  spawnDocker,
+} from '../sandbox/docker.js';
 import { resolveTmpDir } from '../tmp.js';
-import { keepTail, runDocker, type SpawnFn, spawnDocker } from './command.js';
-import { verifyRuntimeEnvironmentImage } from './verify.js';
 
 export const RUNTIME_ENVIRONMENT_BUILD_JOB = 'build';
-
 export const RUNTIME_ENVIRONMENT_BUILD_TIMEOUT_MS = 30 * 60_000;
 
-const BUILD_LOG_FLUSH_BYTES = 16 * 1024;
-const BUILD_LOG_FLUSH_MS = 1_000;
+const LOG_FLUSH_BYTES = 16 * 1024;
+const LOG_FLUSH_MS = 1_000;
 const IMAGE_ID = /^sha256:[0-9a-f]{64}$/;
 
-function lastLine(text: string): string {
-  return (
-    text
-      .split('\n')
-      .map((line) => line.trim())
-      .filter((line) => line !== '')
-      .at(-1) ?? ''
-  );
+const VERIFY_SCRIPT = `
+const { spawnSync } = require('node:child_process');
+const fs = require('node:fs');
+const fail = (m) => { console.error('verify: ' + m); process.exit(1); };
+const tail = (t) => { const v = String(t || '').replace(/\\s+/g, ' ').trim(); return v.length > 600 ? '…' + v.slice(-600) : v; };
+const run = (c, a, env) => spawnSync(c, a, { encoding: 'utf8', input: '', timeout: 20000, ...(env ? { env } : {}) });
+if (process.getuid() !== 1000) fail('expected uid 1000, got ' + process.getuid());
+for (const n of ['runner', 'session-supervisor', 'probe', 'native-plugins']) {
+  if (!fs.existsSync('/app/dist/' + n + '.js')) fail('missing artifact: /app/dist/' + n + '.js');
 }
+let writable = false;
+try { fs.writeFileSync('/app/.runtime-env-check', ''); writable = true; } catch {}
+if (writable) fail('/app is writable');
+const bash = run('sh', ['-c', 'command -v bash']);
+if (bash.status !== 0 || !bash.stdout.trim()) fail('bash is not available on PATH' + (tail(bash.stderr) ? ': ' + tail(bash.stderr) : ''));
+const sup = run(process.execPath, ['/app/dist/session-supervisor.js']);
+if (sup.status !== 0) fail('session-supervisor exited ' + sup.status + ': ' + tail(sup.stderr));
+if (!sup.stdout.includes('"type":"ready"')) fail('session-supervisor did not emit ready: ' + tail(sup.stdout + sup.stderr));
+for (const [name, msg] of [
+  ['probe', 'stdin closed before the probe task arrived'],
+  ['native-plugins', 'stdin closed before the native plugin task arrived'],
+]) {
+  const r = run(process.execPath, ['/app/dist/' + name + '.js']);
+  if (r.status !== 0 || !r.stdout.includes('"ok":false') || !r.stdout.includes(msg)) fail(name + ' entry failed before reaching its protocol: ' + tail(r.stdout + r.stderr));
+}
+const runner = run(process.execPath, ['/app/dist/runner.js']);
+if (!(runner.stdout + runner.stderr).includes('stdin closed before task JSON arrived')) fail('runner failed to load: ' + tail(runner.stdout + runner.stderr));
+const base = require('node:module').createRequire('/app/packages/sandbox/package.json');
+const sdk = require('node:module').createRequire(base.resolve('@anthropic-ai/claude-agent-sdk'));
+const cli = sdk.resolve('@anthropic-ai/claude-agent-sdk-linux-' + process.arch + '-musl/claude');
+if (!(fs.statSync(cli).mode & 0o111)) fail('SDK native CLI is not executable: ' + cli);
+const ver = run(cli, ['--version'], Object.assign({}, process.env, { HOME: '/tmp' }));
+if (ver.status !== 0 || !ver.stdout.trim()) fail('SDK native CLI --version failed: ' + tail(ver.stdout + ver.stderr));
+process.stdout.write('verify: ok\\n');
+`;
 
-function detail(stderr: string): string {
-  const line = lastLine(stderr);
-  return line === '' ? '' : `: ${line}`;
-}
+const lastLine = (t: string) =>
+  t
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .at(-1) ?? '';
+const detail = (t: string, cap = 1_000) => {
+  const l = lastLine(t);
+  return l ? `: ${l.length > cap ? `…${l.slice(-cap)}` : l}` : '';
+};
 
 function repositoryFor(imageRef: string, fallbackRef?: string): string {
   const ref = IMAGE_ID.test(imageRef)
-    ? fallbackRef !== undefined && fallbackRef !== '' && !IMAGE_ID.test(fallbackRef)
+    ? fallbackRef && !IMAGE_ID.test(fallbackRef)
       ? fallbackRef
       : 'agentport/sandbox'
     : imageRef;
   const at = ref.indexOf('@');
   const name = at === -1 ? ref : ref.slice(0, at);
-  const slash = name.lastIndexOf('/');
   const colon = name.lastIndexOf(':');
-  return colon > slash ? name.slice(0, colon) : name;
+  return colon > name.lastIndexOf('/') ? name.slice(0, colon) : name;
 }
 
-function imageTagFor(baseImageRef: string, versionId: string, sandboxImage?: string): string {
-  return `${repositoryFor(baseImageRef, sandboxImage)}:runtime-env-${versionId}`;
+async function verifyImage(
+  run: (args: string[]) => ReturnType<typeof runDockerProcess>,
+  imageId: string,
+): Promise<{ ok: true } | { ok: false; aborted: boolean; error: string }> {
+  // 拒绝镜像声明容器卷，避免只读根文件系统下的 /app/dist 被可写匿名卷绕过
+  const vol = await run(['image', 'inspect', imageId, '--format', '{{json .Config.Volumes}}']);
+  if (vol.aborted) return { ok: false, aborted: true, error: '校验已中断' };
+  if (vol.code !== 0)
+    return { ok: false, aborted: false, error: `无法检查镜像卷声明${detail(vol.stderr)}` };
+  const volumes = vol.stdout.trim();
+  if (volumes && volumes !== 'null' && volumes !== '{}') {
+    return {
+      ok: false,
+      aborted: false,
+      error: `镜像声明了容器卷 ${volumes}；可写挂载必须由平台提供，镜像不能自带卷`,
+    };
+  }
+  const v = await run([
+    'run',
+    '--rm',
+    '--network',
+    'none',
+    ...dockerHardeningArgs({ mountConfigTmpfs: true }),
+    '--entrypoint',
+    'bun',
+    imageId,
+    '-e',
+    VERIFY_SCRIPT,
+  ]);
+  if (v.aborted) return { ok: false, aborted: true, error: '校验已中断' };
+  if (v.code !== 0)
+    return {
+      ok: false,
+      aborted: false,
+      error: `产物验证失败${detail(v.stderr) || detail(v.stdout)}`,
+    };
+  return { ok: true };
 }
 
-/** BuildKit 不接受裸镜像 ID 作为 FROM；用 ID 派生不可变 tag 再传给构建。 */
-function immutableBaseTagFor(baseImageRef: string, imageId: string, sandboxImage?: string): string {
-  return `${repositoryFor(baseImageRef, sandboxImage)}:runtime-base-${imageId.slice('sha256:'.length, 'sha256:'.length + 12)}`;
-}
-
-interface RuntimeEnvironmentBuildSuccess {
-  ok: true;
-  baseImageId: string;
-  imageId: string;
-  imageTag: string;
-  buildLog: string;
-  logTruncated: boolean;
-}
-
-interface RuntimeEnvironmentBuildFailure {
-  ok: false;
-  aborted: boolean;
-  error: string;
-  buildLog: string;
-  logTruncated: boolean;
-}
-
-type RuntimeEnvironmentBuildResult =
-  | RuntimeEnvironmentBuildSuccess
-  | RuntimeEnvironmentBuildFailure;
-
-interface RuntimeEnvironmentBuildInput {
+async function executeBuild(input: {
   versionId: string;
   dockerfile: string;
   baseImageId: string;
-  sandboxImage?: string | undefined;
-  onOutput?: ((chunk: string) => void) | undefined;
-  spawn?: SpawnFn | undefined;
-  signal?: AbortSignal | undefined;
-}
-
-function createLog(): {
-  append: (chunk: string) => void;
-  text: () => string;
-  truncated: () => boolean;
-} {
-  let text = '';
-  let truncated = false;
-  return {
-    append: (chunk) => {
-      const next = text + chunk;
-      if (next.length > RUNTIME_ENVIRONMENT_BUILD_LOG_LIMIT) {
-        text = keepTail(next);
-        truncated = true;
-      } else {
-        text = next;
-      }
-    },
-    text: () => text,
-    truncated: () => truncated,
-  };
-}
-
-function failure(
-  log: ReturnType<typeof createLog>,
-  error: string,
-  aborted: boolean,
-): RuntimeEnvironmentBuildFailure {
-  return { ok: false, aborted, error, buildLog: log.text(), logTruncated: log.truncated() };
-}
-
-async function executeRuntimeEnvironmentBuild(
-  input: RuntimeEnvironmentBuildInput,
-): Promise<RuntimeEnvironmentBuildResult> {
-  const log = createLog();
-  const spawnFn = input.spawn ?? spawnDocker;
-  const { signal } = input;
-  const emit = (chunk: string): void => {
-    log.append(chunk);
-    input.onOutput?.(chunk);
-  };
-  if (signal?.aborted) return failure(log, BUILD_ABORTED_MESSAGE, true);
+  sandboxImage?: string;
+  onOutput?: (chunk: string) => void;
+  spawn?: SpawnFn;
+  signal?: AbortSignal;
+}): Promise<
+  | { ok: true; baseImageId: string; imageId: string; imageTag: string }
+  | { ok: false; aborted: boolean; error: string }
+> {
+  const { signal, onOutput } = input;
+  const run = (args: string[]) =>
+    runDockerProcess({
+      args,
+      spawn: input.spawn ?? spawnDocker,
+      tailLimit: S.RUNTIME_ENVIRONMENT_BUILD_LOG_LIMIT,
+      signal,
+      onOutput,
+    });
+  const fail = (error: string, aborted = false) => ({ ok: false as const, aborted, error });
+  if (signal?.aborted) return fail(BUILD_ABORTED_MESSAGE, true);
 
   let tempDir: string | undefined;
   try {
-    const inspected = await runDocker(
-      spawnFn,
-      ['image', 'inspect', input.baseImageId, '--format', '{{.Id}}'],
-      signal,
-      emit,
-    );
-    if (inspected.aborted) return failure(log, BUILD_ABORTED_MESSAGE, true);
+    const inspected = await run(['image', 'inspect', input.baseImageId, '--format', '{{.Id}}']);
+    if (inspected.aborted) return fail(BUILD_ABORTED_MESSAGE, true);
     const baseImageId = inspected.stdout.trim();
     if (inspected.code !== 0 || !IMAGE_ID.test(baseImageId)) {
-      return failure(
-        log,
-        `基座镜像 ${input.baseImageId} 不存在或不可用${detail(inspected.stderr)}`,
-        false,
-      );
+      return fail(`基座镜像 ${input.baseImageId} 不存在或不可用${detail(inspected.stderr)}`);
     }
-    const baseTag = immutableBaseTagFor(input.baseImageId, baseImageId, input.sandboxImage);
-    const tagged = await runDocker(spawnFn, ['tag', baseImageId, baseTag], signal, emit);
-    if (tagged.aborted) return failure(log, BUILD_ABORTED_MESSAGE, true);
-    if (tagged.code !== 0) {
-      return failure(log, `固定基座镜像失败${detail(tagged.stderr)}`, false);
-    }
+    const repoName = repositoryFor(input.baseImageId, input.sandboxImage);
+    const baseTag = `${repoName}:runtime-base-${baseImageId.slice(7, 19)}`;
+    const tagged = await run(['tag', baseImageId, baseTag]);
+    if (tagged.aborted) return fail(BUILD_ABORTED_MESSAGE, true);
+    if (tagged.code !== 0) return fail(`固定基座镜像失败${detail(tagged.stderr)}`);
 
     tempDir = await mkdtemp(join(resolveTmpDir(), 'runtime-env-build-'));
     const iidFile = join(tempDir, 'image.iid');
     await Bun.write(join(tempDir, 'Dockerfile'), input.dockerfile);
-    const imageTag = imageTagFor(input.baseImageId, input.versionId, input.sandboxImage);
-
-    const built = await runDocker(
-      spawnFn,
-      [
-        'buildx',
-        'build',
-        '--progress',
-        'plain',
-        '--load',
-        '--iidfile',
-        iidFile,
-        '--build-arg',
-        `RUNTIME_BASE_IMAGE=${baseTag}`,
-        '--tag',
-        imageTag,
-        tempDir,
-      ],
-      signal,
-      emit,
-    );
-    if (built.aborted) return failure(log, BUILD_ABORTED_MESSAGE, true);
-    if (built.code !== 0) {
-      return failure(
-        log,
-        lastLine(built.stderr) || lastLine(built.stdout) || `构建失败 (exit ${built.code})`,
-        false,
-      );
-    }
-
-    const imageId = (await Bun.file(iidFile).text()).trim();
-    if (!IMAGE_ID.test(imageId)) return failure(log, '构建未产出有效的镜像 ID', false);
-
-    const user = await runDocker(
-      spawnFn,
-      ['image', 'inspect', imageId, '--format', '{{.Config.User}}'],
-      signal,
-      emit,
-    );
-    if (user.aborted) return failure(log, BUILD_ABORTED_MESSAGE, true);
-    const configuredUser = user.stdout.trim();
-    if (user.code !== 0) {
-      return failure(log, `无法检查镜像用户${detail(user.stderr)}`, false);
-    }
-    if (configuredUser !== 'node' && configuredUser !== '1000' && configuredUser !== '1000:1000') {
-      return failure(
-        log,
-        `镜像默认用户必须是 uid 1000 或 node，实际为 ${configuredUser || '(root)'}`,
-        false,
-      );
-    }
-
-    const verified = await verifyRuntimeEnvironmentImage({
-      imageId,
-      spawn: spawnFn,
-      onOutput: emit,
-      ...(signal === undefined ? {} : { signal }),
-    });
-    if (!verified.ok) return failure(log, verified.error, verified.aborted);
-
-    return {
-      ok: true,
-      baseImageId,
-      imageId,
+    const imageTag = `${repoName}:runtime-env-${input.versionId}`;
+    const built = await run([
+      'buildx',
+      'build',
+      '--progress',
+      'plain',
+      '--load',
+      '--iidfile',
+      iidFile,
+      '--build-arg',
+      `RUNTIME_BASE_IMAGE=${baseTag}`,
+      '--tag',
       imageTag,
-      buildLog: log.text(),
-      logTruncated: log.truncated(),
-    };
+      tempDir,
+    ]);
+    if (built.aborted) return fail(BUILD_ABORTED_MESSAGE, true);
+    if (built.code !== 0)
+      return fail(
+        lastLine(built.stderr) || lastLine(built.stdout) || `构建失败 (exit ${built.code})`,
+      );
+    const imageId = (await Bun.file(iidFile).text()).trim();
+    if (!IMAGE_ID.test(imageId)) return fail('构建未产出有效的镜像 ID');
+
+    const user = await run(['image', 'inspect', imageId, '--format', '{{.Config.User}}']);
+    if (user.aborted) return fail(BUILD_ABORTED_MESSAGE, true);
+    if (user.code !== 0) return fail(`无法检查镜像用户${detail(user.stderr)}`);
+    const cfgUser = user.stdout.trim();
+    if (cfgUser !== 'node' && cfgUser !== '1000' && cfgUser !== '1000:1000') {
+      return fail(`镜像默认用户必须是 uid 1000 或 node，实际为 ${cfgUser || '(root)'}`);
+    }
+    const verified = await verifyImage(run, imageId);
+    if (!verified.ok) return fail(verified.error, verified.aborted);
+    return { ok: true, baseImageId, imageId, imageTag };
   } catch (err) {
-    return failure(log, errorText(err), signal?.aborted === true);
+    return fail(S.errorText(err), signal?.aborted === true);
   } finally {
-    if (tempDir !== undefined) await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    if (tempDir) await rm(tempDir, { recursive: true, force: true }).catch(() => {});
   }
 }
 
-interface RuntimeEnvironmentBuildClaim {
-  environmentId: string;
-  versionId: string;
-  dockerfile: string;
-  baseImageId: string;
-}
-
-export interface RuntimeEnvironmentBuildStore {
-  claimBuild(versionId: string): Promise<RuntimeEnvironmentBuildClaim | null>;
-  appendBuildLog(versionId: string, chunk: string): Promise<void>;
-  completeBuild(
-    versionId: string,
-    image: { imageTag: string; imageId: string; baseImageId: string },
-  ): Promise<void>;
-  failBuild(versionId: string, error: string): Promise<void>;
-  publishIfOnlineMatches?: (
-    environmentId: string,
-    versionId: string,
-    expectedOnlineVersionId: string,
-  ) => Promise<boolean>;
-}
-
-interface RuntimeEnvironmentBuildDeps {
-  store: RuntimeEnvironmentBuildStore;
-  logger: Logger;
-  sandboxImage?: string | undefined;
-  signal?: AbortSignal | undefined;
-  spawn?: SpawnFn | undefined;
-  timeoutMs?: number | undefined;
-}
-
-interface BuildLogStream {
-  append: (chunk: string) => void;
-  flush: () => Promise<void>;
-  close: () => void;
-}
-
-function createBuildLogStream(
-  store: RuntimeEnvironmentBuildStore,
-  versionId: string,
-  logger: Logger,
-): BuildLogStream {
+function createBuildLogStream(db: Database, versionId: string, logger: Logger) {
   let pending = '';
-  let appendError: unknown;
+  let appendErr: unknown;
   let draining: Promise<void> | null = null;
   const drain = (): Promise<void> => {
-    if (draining !== null) return draining;
-    if (pending === '') return Promise.resolve();
-    const owned = Promise.resolve()
-      .then(async () => {
-        while (pending !== '') {
-          const chunk = pending;
-          pending = '';
-          await store.appendBuildLog(versionId, chunk);
-        }
-      })
+    if (draining) return draining;
+    if (!pending) return Promise.resolve();
+    draining = (async () => {
+      while (pending) {
+        const chunk = pending;
+        pending = '';
+        await repo.platform.appendRuntimeEnvironmentBuildLog(db, versionId, chunk);
+      }
+    })()
       .catch((err) => {
-        if (appendError === undefined) {
-          appendError = err;
+        if (appendErr === undefined) {
+          appendErr = err;
           logger.warn({ err, versionId }, 'runtime environment build log append failed');
         }
       })
       .finally(() => {
         draining = null;
       });
-    draining = owned;
-    return owned;
+    return draining;
   };
-  const append = (chunk: string): void => {
-    pending += chunk;
-    if (pending.length >= BUILD_LOG_FLUSH_BYTES) void drain();
-  };
-  const timer = setInterval(() => {
-    void drain();
-  }, BUILD_LOG_FLUSH_MS);
+  const timer = setInterval(() => void drain(), LOG_FLUSH_MS);
   timer.unref();
   return {
-    append,
-    flush: async () => {
-      while (draining !== null || pending !== '') await drain();
-      if (appendError !== undefined) throw appendError;
+    append(chunk: string) {
+      pending += chunk;
+      if (pending.length >= LOG_FLUSH_BYTES) void drain();
+    },
+    async flush() {
+      while (draining || pending) await drain();
+      if (appendErr !== undefined) throw appendErr;
     },
     close: () => clearInterval(timer),
   };
 }
 
-function createRuntimeEnvironmentBuildHandler(
-  deps: RuntimeEnvironmentBuildDeps,
-): (job: Job<RuntimeEnvironmentBuildJob>) => Promise<void> {
-  return async (job) => {
-    const { versionId } = job.data;
-    const claim = await deps.store.claimBuild(versionId);
-    if (claim === null) return;
-
-    const timeout = new AbortController();
-    let timedOut = false;
-    const timer = setTimeout(() => {
-      timedOut = true;
-      timeout.abort();
-    }, deps.timeoutMs ?? RUNTIME_ENVIRONMENT_BUILD_TIMEOUT_MS);
-    const signal =
-      deps.signal === undefined ? timeout.signal : AbortSignal.any([timeout.signal, deps.signal]);
-    const logStream = createBuildLogStream(deps.store, versionId, deps.logger);
-    try {
-      const result = await executeRuntimeEnvironmentBuild({
-        versionId,
-        dockerfile: claim.dockerfile,
-        baseImageId: claim.baseImageId,
-        ...(deps.sandboxImage === undefined ? {} : { sandboxImage: deps.sandboxImage }),
-        onOutput: logStream.append,
-        ...(deps.spawn === undefined ? {} : { spawn: deps.spawn }),
-        signal,
-      });
-      let logError: unknown;
-      try {
-        await logStream.flush();
-      } catch (err) {
-        logError = err;
-        deps.logger.warn({ err, versionId }, 'runtime environment build log flush failed');
-      }
-      if (result.ok && logError === undefined) {
-        await deps.store.completeBuild(versionId, {
-          imageTag: result.imageTag,
-          imageId: result.imageId,
-          baseImageId: result.baseImageId,
-        });
-        if (
-          job.data.autoPublishIfOnlineVersionId !== undefined &&
-          deps.store.publishIfOnlineMatches !== undefined
-        ) {
-          try {
-            const published = await deps.store.publishIfOnlineMatches(
-              claim.environmentId,
-              versionId,
-              job.data.autoPublishIfOnlineVersionId,
-            );
-            if (published) {
-              deps.logger.info(
-                {
-                  environmentId: claim.environmentId,
-                  versionId,
-                  previousOnlineVersionId: job.data.autoPublishIfOnlineVersionId,
-                },
-                'runtime environment auto-published after base image rebuild',
-              );
-            }
-          } catch (err) {
-            deps.logger.warn(
-              { err, environmentId: claim.environmentId, versionId },
-              'runtime environment auto-publish failed',
-            );
-          }
-        }
-        return;
-      }
-      await deps.store.failBuild(
-        versionId,
-        result.ok
-          ? BUILD_LOG_WRITE_FAILED_MESSAGE
-          : timedOut
-            ? BUILD_TIMEOUT_MESSAGE
-            : result.error,
-      );
-    } finally {
-      clearTimeout(timer);
-      logStream.close();
-    }
-  };
-}
-
-interface RuntimeEnvironmentBuildWorkerConfig {
-  store: RuntimeEnvironmentBuildStore;
+export async function startRuntimeEnvironmentBuildWorker(config: {
+  db: Database;
   logger: Logger;
   redisUrl: string;
-  sandboxImage?: string | undefined;
-  spawn?: SpawnFn | undefined;
-  timeoutMs?: number | undefined;
-  prefix?: string | undefined;
-}
-
-export async function startRuntimeEnvironmentBuildWorker(
-  config: RuntimeEnvironmentBuildWorkerConfig,
-): Promise<{ close: () => Promise<void> }> {
-  return startRedisWorker<RuntimeEnvironmentBuildJob>({
-    queue: RUNTIME_ENVIRONMENT_BUILDS_QUEUE,
+  sandboxImage?: string;
+  spawn?: SpawnFn;
+  timeoutMs?: number;
+  prefix?: string;
+}) {
+  return startRedisWorker<S.RuntimeEnvironmentBuildJob>({
+    queue: S.RUNTIME_ENVIRONMENT_BUILDS_QUEUE,
     redisUrl: config.redisUrl,
     logger: config.logger,
     failureMessage: 'runtime environment build job failed',
-    concurrency: RUNTIME_ENVIRONMENT_BUILD_CONCURRENCY,
-    processor: (signal) =>
-      createRuntimeEnvironmentBuildHandler({
-        store: config.store,
-        logger: config.logger,
-        ...(config.sandboxImage === undefined ? {} : { sandboxImage: config.sandboxImage }),
-        signal,
-        ...(config.spawn === undefined ? {} : { spawn: config.spawn }),
-        ...(config.timeoutMs === undefined ? {} : { timeoutMs: config.timeoutMs }),
-      }),
-    ...(config.prefix === undefined ? {} : { prefix: config.prefix }),
+    concurrency: S.RUNTIME_ENVIRONMENT_BUILD_CONCURRENCY,
     includeErrorInFailedLog: true,
+    ...(config.prefix ? { prefix: config.prefix } : {}),
+    processor: (closingSignal) => async (job) => {
+      const { versionId, autoPublishIfOnlineVersionId } = job.data;
+      const claim = await repo.platform.claimRuntimeEnvironmentBuild(config.db, versionId);
+      if (!claim) return;
+
+      const timeout = new AbortController();
+      let timedOut = false;
+      const timer = setTimeout(() => {
+        timedOut = true;
+        timeout.abort();
+      }, config.timeoutMs ?? RUNTIME_ENVIRONMENT_BUILD_TIMEOUT_MS);
+      const logStream = createBuildLogStream(config.db, versionId, config.logger);
+      try {
+        const result = await executeBuild({
+          versionId,
+          dockerfile: claim.dockerfile,
+          baseImageId: claim.baseImageId,
+          ...(config.sandboxImage ? { sandboxImage: config.sandboxImage } : {}),
+          onOutput: logStream.append,
+          ...(config.spawn ? { spawn: config.spawn } : {}),
+          signal: AbortSignal.any([timeout.signal, closingSignal]),
+        });
+        let logErr: unknown;
+        await logStream.flush().catch((err) => {
+          logErr = err;
+          config.logger.warn({ err, versionId }, 'runtime environment build log flush failed');
+        });
+        if (result.ok && logErr === undefined) {
+          await repo.platform.completeRuntimeEnvironmentBuild(config.db, versionId, {
+            imageTag: result.imageTag,
+            imageId: result.imageId,
+            baseImageId: result.baseImageId,
+          });
+          if (autoPublishIfOnlineVersionId !== undefined) {
+            await repo.platform
+              .publishRuntimeEnvironmentVersionIfOnlineMatches(
+                config.db,
+                claim.environmentId,
+                versionId,
+                autoPublishIfOnlineVersionId,
+              )
+              .then((pub) => {
+                if (pub) {
+                  config.logger.info(
+                    {
+                      environmentId: claim.environmentId,
+                      versionId,
+                      previousOnlineVersionId: autoPublishIfOnlineVersionId,
+                    },
+                    'runtime environment auto-published after base image rebuild',
+                  );
+                }
+              })
+              .catch((err) =>
+                config.logger.warn(
+                  { err, environmentId: claim.environmentId, versionId },
+                  'runtime environment auto-publish failed',
+                ),
+              );
+          }
+          return;
+        }
+        const errMsg = result.ok
+          ? BUILD_LOG_WRITE_FAILED_MESSAGE
+          : timedOut
+            ? BUILD_TIMEOUT_MESSAGE
+            : result.error;
+        await repo.platform.failRuntimeEnvironmentBuild(config.db, versionId, errMsg);
+      } finally {
+        clearTimeout(timer);
+        logStream.close();
+      }
+    },
   });
 }

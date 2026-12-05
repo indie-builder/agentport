@@ -1,95 +1,59 @@
 import { DbError } from '@agentport/core';
-import { type createDb, schema } from '@agentport/db';
-import { type AgentRunJob, EVAL_RUNS_QUEUE, errorText, RUNS_QUEUE } from '@agentport/shared';
-import { createBunRedisClient, Queue } from 'bullmq';
-import { RedisClient } from 'bun';
+import { type Database, schema } from '@agentport/db';
+import * as S from '@agentport/shared';
+import type { Queue } from 'bullmq';
 import { and, eq, isNotNull, lt, or, sql } from 'drizzle-orm';
 import { Effect, Result, Schedule } from 'effect';
 import type { Logger } from 'pino';
 import { startIntervalTicker } from '../interval-ticker.js';
 import { queueState } from '../queue-state.js';
+import { openQueue } from '../queue-worker.js';
 import { finalizeRun, type RunFinishedEvent } from '../run-finish.js';
 
-const RECONCILE_EVERY_MS = 5 * 60 * 1000;
+const RECONCILE_MS = 5 * 60 * 1000;
 const GRACE_MS = 5 * 60 * 1000;
+const EVAL_STALE_MS = 60 * 60 * 1000;
+const PROBE_TIMEOUT_MS = 20_000;
 
 export const LOST_RUN_ERROR = 'worker lost track of this run';
-
 export const EVAL_LOST_ERROR = 'eval run lost';
-const EVAL_STALE_MS = 60 * 60 * 1000;
 
+const LOST_EVENT: RunFinishedEvent = {
+  type: 'run_finished',
+  status: 'failed',
+  error: LOST_RUN_ERROR,
+};
 const DB_RETRY = Schedule.min([Schedule.exponential('200 millis'), Schedule.recurs(3)]);
+const GONE = new Set(['completed', 'failed', 'unknown']);
+const { agentRuns: AR, agents: AG, evalRuns: ER } = schema;
 
-function withDb<A>(run: () => Promise<A>): Effect.Effect<A, DbError> {
-  return Effect.tryPromise({
-    try: run,
-    catch: (cause) => new DbError(cause instanceof Error ? cause.message : String(cause), cause),
-  }).pipe(Effect.retry(DB_RETRY));
-}
+const withDb = <A>(run: () => Promise<A>): Effect.Effect<A, DbError> =>
+  Effect.tryPromise({ try: run, catch: (cause) => new DbError(S.errorText(cause), cause) }).pipe(
+    Effect.retry(DB_RETRY),
+  );
 
-const DEFAULT_QUEUE_PROBE_TIMEOUT_MS = 20_000;
-
-function probeJobGone(
-  queue: Pick<Queue, 'getJob'>,
+const probeGone = (
+  q: Pick<Queue, 'getJob'>,
   id: string,
-  onError: Effect.Effect<void>,
-  timeoutMs: number = DEFAULT_QUEUE_PROBE_TIMEOUT_MS,
-): Effect.Effect<boolean> {
-  return Effect.gen(function* () {
-    const probe = yield* Effect.result(
+  onWarn: () => void,
+  ms = PROBE_TIMEOUT_MS,
+) =>
+  Effect.gen(function* () {
+    const p = yield* Effect.result(
       Effect.tryPromise({
-        try: () => queueState(queue, id),
+        try: () => queueState(q, id),
         catch: () => new Error('queue probe failed'),
-      }).pipe(Effect.timeout(timeoutMs)),
+      }).pipe(Effect.timeout(ms)),
     );
-    if (Result.isFailure(probe)) {
-      yield* onError;
+    if (Result.isFailure(p)) {
+      onWarn();
       return false;
     }
-    return probe.success === null || jobGone(probe.success);
+    return p.success === null || GONE.has(p.success);
   });
-}
-
-type EvalRef = { id: string };
-const EVAL_REF = { id: schema.evalRuns.id };
-
-function reconcileQueuedEval(
-  db: Db,
-  logger: Logger,
-  candidate: EvalRef,
-  cutoff: Date,
-  queue: Pick<Queue, 'getJob'>,
-): Effect.Effect<EvalRef[], DbError> {
-  return Effect.gen(function* () {
-    const gone = yield* probeJobGone(
-      queue,
-      candidate.id,
-      Effect.sync(() => {
-        logger.warn(
-          { evalRunId: candidate.id },
-          'eval queue probe failed, keeping running eval run',
-        );
-      }),
-    );
-    if (!gone) return [];
-    return yield* withDb(() =>
-      db
-        .update(schema.evalRuns)
-        .set({ status: 'failed', error: EVAL_LOST_ERROR, finishedAt: new Date() })
-        .where(
-          and(
-            eq(schema.evalRuns.id, candidate.id),
-            eq(schema.evalRuns.status, 'running'),
-            lt(schema.evalRuns.createdAt, cutoff),
-          ),
-        )
-        .returning(EVAL_REF),
-    );
-  });
-}
 
 export async function reconcileOrphanedEvalRuns(
-  db: Db,
+  db: Database,
   logger: Logger,
   queue: Pick<Queue, 'getJob'>,
 ): Promise<number> {
@@ -97,228 +61,158 @@ export async function reconcileOrphanedEvalRuns(
   const candidates = await Effect.runPromise(
     withDb(() =>
       db
-        .select(EVAL_REF)
-        .from(schema.evalRuns)
-        .where(and(eq(schema.evalRuns.status, 'running'), lt(schema.evalRuns.createdAt, cutoff))),
+        .select({ id: ER.id })
+        .from(ER)
+        .where(and(eq(ER.status, 'running'), lt(ER.createdAt, cutoff))),
     ),
   );
   const failed = await Effect.runPromise(
     Effect.forEach(
       candidates,
-      (candidate) => reconcileQueuedEval(db, logger, candidate, cutoff, queue),
+      (c) =>
+        Effect.gen(function* () {
+          const warn = () =>
+            logger.warn({ evalRunId: c.id }, 'eval queue probe failed, keeping running eval run');
+          if (!(yield* probeGone(queue, c.id, warn))) return [];
+          return yield* withDb(() =>
+            db
+              .update(ER)
+              .set({ status: 'failed', error: EVAL_LOST_ERROR, finishedAt: new Date() })
+              .where(and(eq(ER.id, c.id), eq(ER.status, 'running'), lt(ER.createdAt, cutoff)))
+              .returning({ id: ER.id }),
+          );
+        }),
       { concurrency: 4 },
     ),
   );
   const count = failed.flat().length;
-  if (count > 0) logger.warn({ count }, 'reconciled orphaned running eval runs');
+  if (count) logger.warn({ count }, 'reconciled orphaned running eval runs');
   return count;
 }
 
-const LOST_RUN_EVENT: RunFinishedEvent = {
-  type: 'run_finished',
-  status: 'failed',
-  error: LOST_RUN_ERROR,
-};
-
-function jobGone(state: string): boolean {
-  switch (state) {
-    case 'completed':
-    case 'failed':
-    case 'unknown':
-      return true;
-    default:
-      return false;
-  }
-}
-
-type Db = ReturnType<typeof createDb>['db'];
-type RunRef = { id: string; conversationId: string };
-const RUN_REF = { id: schema.agentRuns.id, conversationId: schema.agentRuns.conversationId };
-
-interface ReconcileCleanupInput {
+type ReconcileCleanup = (input: {
   runId: string;
   conversationId: string;
   sandboxId: string;
-}
-
-type ReconcileCleanup = (input: ReconcileCleanupInput) => Promise<void>;
-
-type RunningCandidate = RunRef & {
-  status: (typeof schema.agentRuns.$inferSelect)['status'];
-  sandboxId: string | null;
-  pendingFinish: RunFinishedEvent | null;
-};
+}) => Promise<void>;
 const RUNNING_REF = {
-  id: schema.agentRuns.id,
-  conversationId: schema.agentRuns.conversationId,
-  status: schema.agentRuns.status,
-  sandboxId: schema.agentRuns.sandboxId,
-  pendingFinish: schema.agentRuns.pendingFinish,
+  id: AR.id,
+  conversationId: AR.conversationId,
+  status: AR.status,
+  sandboxId: AR.sandboxId,
+  pendingFinish: AR.pendingFinish,
 };
-
-function runningCandidates(db: Db): Promise<RunningCandidate[]> {
-  return db
-    .select(RUNNING_REF)
-    .from(schema.agentRuns)
-    .innerJoin(schema.agents, eq(schema.agentRuns.agentId, schema.agents.id))
-    .where(
-      and(
-        eq(schema.agentRuns.status, 'running'),
-        or(
-          isNotNull(schema.agentRuns.pendingFinish),
-          lt(
-            schema.agentRuns.startedAt,
-            sql`now() - (${schema.agents.timeoutMs} + ${GRACE_MS}) * interval '1 millisecond'`,
-          ),
-        ),
-      ),
-    );
-}
-
-function reconcileRunning(
-  db: Db,
-  logger: Logger,
-  candidate: RunningCandidate,
-  queue: Pick<Queue, 'getJob'>,
-  cleanup: ReconcileCleanup,
-  queueProbeTimeoutMs: number,
-): Effect.Effect<boolean, DbError> {
-  return Effect.gen(function* () {
-    const gone = yield* probeJobGone(
-      queue,
-      candidate.id,
-      Effect.sync(() => {
-        logger.warn({ runId: candidate.id }, 'run queue probe failed, keeping running run');
-      }),
-      queueProbeTimeoutMs,
-    );
-    if (!gone) return false;
-
-    const [current] = yield* withDb(() =>
-      db
-        .select(RUNNING_REF)
-        .from(schema.agentRuns)
-        .where(eq(schema.agentRuns.id, candidate.id))
-        .limit(1),
-    );
-    if (current === undefined || current.status !== 'running') return false;
-    if (
-      current.sandboxId !== candidate.sandboxId ||
-      (current.pendingFinish === null) !== (candidate.pendingFinish === null)
-    ) {
-      return false;
-    }
-
-    if (current.sandboxId !== null) {
-      const sandboxId = current.sandboxId;
-      const cleaned = yield* Effect.result(
-        Effect.tryPromise({
-          try: () =>
-            cleanup({ runId: current.id, conversationId: current.conversationId, sandboxId }),
-          catch: (err) => new Error(errorText(err)),
-        }),
-      );
-      if (Result.isFailure(cleaned)) {
-        logger.warn(
-          { runId: current.id, sandboxId, error: cleaned.failure.message },
-          'run sandbox cleanup failed, keeping running run',
-        );
-        return false;
-      }
-    }
-
-    const event = current.pendingFinish ?? LOST_RUN_EVENT;
-    return yield* Effect.promise(() =>
-      finalizeRun({
-        db,
-        logger,
-        runId: current.id,
-        event,
-        pending: current.pendingFinish === null ? 'absent' : 'required',
-        ...(current.pendingFinish === null
-          ? { values: { error: LOST_RUN_ERROR, errorKind: null } }
-          : {}),
-        audit: {
-          action: 'agent.run.reconciled',
-          status: event.status === 'succeeded' ? 'ok' : 'error',
-        },
-      }),
-    );
-  });
-}
-
-function reconcileQueued(
-  db: Db,
-  logger: Logger,
-  candidate: RunRef,
-  cutoff: Date,
-  queue: Pick<Queue, 'getJob'>,
-  queueProbeTimeoutMs: number,
-): Effect.Effect<boolean, DbError> {
-  return Effect.gen(function* () {
-    const gone = yield* probeJobGone(
-      queue,
-      candidate.id,
-      Effect.sync(() => {
-        logger.warn({ runId: candidate.id }, 'run queue probe failed, keeping queued run');
-      }),
-      queueProbeTimeoutMs,
-    );
-    if (!gone) return false;
-    return yield* Effect.promise(() =>
-      finalizeRun({
-        db,
-        logger,
-        runId: candidate.id,
-        event: LOST_RUN_EVENT,
-        fromStatus: 'queued',
-        queuedBefore: cutoff,
-        values: { error: LOST_RUN_ERROR, errorKind: 'infra' },
-        audit: { action: 'agent.run.reconciled', status: 'error' },
-      }),
-    );
-  });
-}
 
 export async function reconcileOrphanedRuns(
-  db: ReturnType<typeof createDb>['db'],
+  db: Database,
   logger: Logger,
   agentTimeoutMs: number,
   queue: Pick<Queue, 'getJob'>,
   cleanup: ReconcileCleanup,
   options?: { queueProbeTimeoutMs?: number | undefined },
 ): Promise<number> {
-  const queueProbeTimeoutMs = options?.queueProbeTimeoutMs ?? DEFAULT_QUEUE_PROBE_TIMEOUT_MS;
+  const probeMs = options?.queueProbeTimeoutMs ?? PROBE_TIMEOUT_MS;
   const cutoff = new Date(Date.now() - agentTimeoutMs - GRACE_MS);
-  const staleQueued = and(
-    eq(schema.agentRuns.status, 'queued'),
-    lt(schema.agentRuns.createdAt, cutoff),
+  const staleRunning = lt(
+    AR.startedAt,
+    sql`now() - (${AG.timeoutMs} + ${GRACE_MS}) * interval '1 millisecond'`,
   );
-
   const [running, queued] = await Effect.runPromise(
     Effect.all(
       [
-        withDb(() => runningCandidates(db)),
-        withDb(() => db.select(RUN_REF).from(schema.agentRuns).where(staleQueued)),
+        withDb(() =>
+          db
+            .select(RUNNING_REF)
+            .from(AR)
+            .innerJoin(AG, eq(AR.agentId, AG.id))
+            .where(and(eq(AR.status, 'running'), or(isNotNull(AR.pendingFinish), staleRunning))),
+        ),
+        withDb(() =>
+          db
+            .select({ id: AR.id, conversationId: AR.conversationId })
+            .from(AR)
+            .where(and(eq(AR.status, 'queued'), lt(AR.createdAt, cutoff))),
+        ),
       ],
       { concurrency: 2 },
     ),
   );
 
-  const [reconciledRunning, reconciledQueued] = await Effect.runPromise(
+  const [recRunning, recQueued] = await Effect.runPromise(
     Effect.all(
       [
         Effect.forEach(
           running,
-          (candidate) =>
-            reconcileRunning(db, logger, candidate, queue, cleanup, queueProbeTimeoutMs),
-          {
-            concurrency: 4,
-          },
+          (c) =>
+            Effect.gen(function* () {
+              const warn = () =>
+                logger.warn({ runId: c.id }, 'run queue probe failed, keeping running run');
+              if (!(yield* probeGone(queue, c.id, warn, probeMs))) return false;
+              const [cur] = yield* withDb(() =>
+                db.select(RUNNING_REF).from(AR).where(eq(AR.id, c.id)).limit(1),
+              );
+              const changed =
+                cur?.status !== 'running' ||
+                cur.sandboxId !== c.sandboxId ||
+                (cur.pendingFinish === null) !== (c.pendingFinish === null);
+              if (changed) return false;
+              if (cur.sandboxId !== null) {
+                const sandboxId = cur.sandboxId;
+                const cleaned = yield* Effect.result(
+                  Effect.tryPromise({
+                    try: () =>
+                      cleanup({ runId: cur.id, conversationId: cur.conversationId, sandboxId }),
+                    catch: (e) => new Error(S.errorText(e)),
+                  }),
+                );
+                if (Result.isFailure(cleaned)) {
+                  logger.warn(
+                    { runId: cur.id, sandboxId, error: cleaned.failure.message },
+                    'run sandbox cleanup failed, keeping running run',
+                  );
+                  return false;
+                }
+              }
+              const event = cur.pendingFinish ?? LOST_EVENT;
+              return yield* Effect.promise(() =>
+                finalizeRun({
+                  db,
+                  logger,
+                  runId: cur.id,
+                  event,
+                  pending: cur.pendingFinish === null ? 'absent' : 'required',
+                  ...(cur.pendingFinish === null
+                    ? { values: { error: LOST_RUN_ERROR, errorKind: null } }
+                    : {}),
+                  audit: {
+                    action: 'agent.run.reconciled',
+                    status: event.status === 'succeeded' ? 'ok' : 'error',
+                  },
+                }),
+              );
+            }),
+          { concurrency: 4 },
         ),
         Effect.forEach(
           queued,
-          (candidate) => reconcileQueued(db, logger, candidate, cutoff, queue, queueProbeTimeoutMs),
+          (c) =>
+            Effect.gen(function* () {
+              const warn = () =>
+                logger.warn({ runId: c.id }, 'run queue probe failed, keeping queued run');
+              if (!(yield* probeGone(queue, c.id, warn, probeMs))) return false;
+              return yield* Effect.promise(() =>
+                finalizeRun({
+                  db,
+                  logger,
+                  runId: c.id,
+                  event: LOST_EVENT,
+                  fromStatus: 'queued',
+                  queuedBefore: cutoff,
+                  values: { error: LOST_RUN_ERROR, errorKind: 'infra' },
+                  audit: { action: 'agent.run.reconciled', status: 'error' },
+                }),
+              );
+            }),
           { concurrency: 4 },
         ),
       ],
@@ -326,38 +220,42 @@ export async function reconcileOrphanedRuns(
     ),
   );
 
-  const count = reconciledRunning.filter(Boolean).length + reconciledQueued.filter(Boolean).length;
-  if (count > 0) logger.warn({ count }, 'reconciled orphaned runs');
+  const count = recRunning.filter(Boolean).length + recQueued.filter(Boolean).length;
+  if (count) logger.warn({ count }, 'reconciled orphaned runs');
   return count;
 }
 
 export function startReconciler(input: {
-  db: ReturnType<typeof createDb>['db'];
+  db: Database;
   logger: Logger;
   agentTimeoutMs: number;
   redisUrl: string;
   cleanup: ReconcileCleanup;
 }): () => Promise<void> {
-  const connection = createBunRedisClient(new RedisClient(input.redisUrl));
-  const queue = new Queue<AgentRunJob>(RUNS_QUEUE, { connection });
-  queue.on('error', () => input.logger.warn('run queue connection failed'));
-  const evalQueue = new Queue(EVAL_RUNS_QUEUE, { connection });
-  evalQueue.on('error', () => input.logger.warn('eval queue connection failed'));
+  const runsQ = openQueue<S.AgentRunJob>(input.redisUrl, S.RUNS_QUEUE, {
+    onError: () => input.logger.warn('run queue connection failed'),
+  });
+  const evalQ = openQueue(input.redisUrl, S.EVAL_RUNS_QUEUE, {
+    onError: () => input.logger.warn('eval queue connection failed'),
+  });
   const stopTicker = startIntervalTicker(
     () =>
       Promise.allSettled([
-        reconcileOrphanedRuns(input.db, input.logger, input.agentTimeoutMs, queue, input.cleanup),
-        reconcileOrphanedEvalRuns(input.db, input.logger, evalQueue),
-      ]).then((results) => {
-        if (results.some((result) => result.status === 'rejected')) {
-          input.logger.error('reconcile failed');
-        }
+        reconcileOrphanedRuns(
+          input.db,
+          input.logger,
+          input.agentTimeoutMs,
+          runsQ.queue,
+          input.cleanup,
+        ),
+        reconcileOrphanedEvalRuns(input.db, input.logger, evalQ.queue),
+      ]).then((res) => {
+        if (res.some((r) => r.status === 'rejected')) input.logger.error('reconcile failed');
       }),
-    RECONCILE_EVERY_MS,
+    RECONCILE_MS,
   );
   return async () => {
     await stopTicker();
-    await Promise.all([queue.close(), evalQueue.close()]);
-    await connection.quit();
+    await Promise.all([runsQ.close(), evalQ.close()]);
   };
 }

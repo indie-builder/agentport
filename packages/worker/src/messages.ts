@@ -1,136 +1,7 @@
 import { resolveOpenUiResponseDetailed } from '@agentport/core';
 import { type Database, type DbHandle, newId, repo, schema } from '@agentport/db';
-import {
-  type ChatEvent,
-  type ChatMessageRole,
-  hasOpenUiSegment,
-  type PublicRunQuestion,
-  redactJson,
-  redactSecrets,
-  streamBlockIdOf,
-} from '@agentport/shared';
+import * as S from '@agentport/shared';
 import { and, desc, eq, isNotNull, isNull, ne, sql } from 'drizzle-orm';
-
-function parseToolInput(raw: string | undefined): unknown {
-  if (raw === undefined) return {};
-  try {
-    return JSON.parse(raw);
-  } catch {
-    return { raw };
-  }
-}
-
-interface MessageRow {
-  role: ChatMessageRole;
-  content: unknown;
-  sdkMessageUuid?: string;
-  streamBlockId?: string;
-}
-
-function buildMessageRows(events: ChatEvent[]): MessageRow[] {
-  const rows: MessageRow[] = [];
-  const toolNames = new Map<string, string>();
-  const toolInputs = new Map<string, string>();
-  const toolParents = new Map<string, string>();
-  const toolUuids = new Map<string, string>();
-  const questions = new Map<string, PublicRunQuestion>();
-  for (const event of events) {
-    if (event.type === 'question_updated') {
-      questions.set(event.question.toolUseId, event.question);
-    }
-  }
-  const answeredToolIds = new Set<string>();
-
-  for (const event of events) {
-    if (event.type === 'assistant_text' && event.text.trim().length > 0) {
-      const streamBlockId = streamBlockIdOf(event);
-      rows.push({
-        role: 'assistant',
-        content: {
-          type: 'text',
-          text: redactSecrets(event.text),
-          ...(event.blockIndex === undefined ? {} : { blockIndex: event.blockIndex }),
-          ...(event.parentToolUseId === undefined
-            ? {}
-            : { parentToolUseId: event.parentToolUseId }),
-          ...(event.truncated === true ? { truncated: true } : {}),
-        },
-        ...(event.sdkUuid === undefined ? {} : { sdkMessageUuid: event.sdkUuid }),
-        ...(streamBlockId === undefined ? {} : { streamBlockId }),
-      });
-    } else if (event.type === 'tool_start') {
-      toolNames.set(event.toolUseId, event.name);
-      if (event.sdkUuid !== undefined) toolUuids.set(event.toolUseId, event.sdkUuid);
-      if (event.parentToolUseId !== undefined) {
-        toolParents.set(event.toolUseId, event.parentToolUseId);
-      }
-    } else if (event.type === 'tool_input') {
-      toolInputs.set(event.toolUseId, redactJson(event.json));
-    } else if (event.type === 'tool_result') {
-      answeredToolIds.add(event.toolUseId);
-      const question = questions.get(event.toolUseId);
-      const parentToolUseId = event.parentToolUseId ?? toolParents.get(event.toolUseId);
-      const parent = parentToolUseId === undefined ? {} : { parentToolUseId };
-      const sdkMessageUuid = event.sdkUuid ?? toolUuids.get(event.toolUseId);
-      const sdk = sdkMessageUuid === undefined ? {} : { sdkMessageUuid };
-      rows.push({
-        role: 'tool',
-        content: {
-          type: 'tool_use',
-          id: event.toolUseId,
-          name: toolNames.get(event.toolUseId) ?? null,
-          input: parseToolInput(toolInputs.get(event.toolUseId)),
-          ...parent,
-          ...(question === undefined ? {} : { question }),
-        },
-        ...sdk,
-      });
-      rows.push({
-        role: 'tool',
-        content: {
-          type: 'tool_result',
-          toolUseId: event.toolUseId,
-          name: toolNames.get(event.toolUseId) ?? null,
-          content: redactSecrets(event.content),
-          ...(event.todos === undefined
-            ? {}
-            : {
-                todos: event.todos.map((todo) => ({
-                  content: redactSecrets(todo.content),
-                  activeForm: redactSecrets(todo.activeForm),
-                  status: todo.status,
-                })),
-              }),
-          ...parent,
-          ...(question === undefined ? {} : { question }),
-        },
-        ...sdk,
-      });
-    }
-  }
-
-  const startedToolIds = new Set<string>([...toolNames.keys(), ...questions.keys()]);
-  for (const toolUseId of startedToolIds) {
-    if (answeredToolIds.has(toolUseId)) continue;
-    const question = questions.get(toolUseId);
-    const parentToolUseId = toolParents.get(toolUseId);
-    const sdkMessageUuid = toolUuids.get(toolUseId);
-    rows.push({
-      role: 'tool',
-      content: {
-        type: 'tool_use',
-        id: toolUseId,
-        name: toolNames.get(toolUseId) ?? (question === undefined ? null : 'AskUserQuestion'),
-        input: parseToolInput(toolInputs.get(toolUseId)),
-        ...(parentToolUseId === undefined ? {} : { parentToolUseId }),
-        ...(question === undefined ? {} : { question }),
-      },
-      ...(sdkMessageUuid === undefined ? {} : { sdkMessageUuid }),
-    });
-  }
-
-  return rows;
-}
 
 export const MESSAGES_NOT_SAVED_ERROR = '消息未保存，产出未发布';
 export const MESSAGES_NOT_SAVED_MARKER = `；${MESSAGES_NOT_SAVED_ERROR}：`;
@@ -145,84 +16,165 @@ export interface PersistedMessage {
 }
 
 export type PersistedChannelMessage = typeof schema.channelMessages.$inferSelect;
+type MessageRow = {
+  role: S.ChatMessageRole;
+  content: unknown;
+  sdkMessageUuid?: string;
+  streamBlockId?: string;
+};
 
-function channelReplyOf(
-  messages: Array<{ id: string; row: MessageRow }>,
-): { body: string; sourceMessageId: string } | null {
-  const blocks = messages.filter(({ row }) => {
-    if (row.role !== 'assistant') return false;
-    const content = row.content as { text?: unknown; parentToolUseId?: unknown };
-    return content.parentToolUseId === undefined && typeof content.text === 'string';
-  });
-  if (blocks.length === 0) return null;
-  return {
-    body: blocks.map(({ row }) => (row.content as { text: string }).text).join('\n\n'),
-    sourceMessageId: blocks.at(-1)?.id ?? '',
-  };
+const {
+  agents: AG,
+  conversations: CV,
+  channels: CH,
+  channelMessages: CM,
+  agentRuns: AR,
+  messages: MSG,
+} = schema;
+
+function parseToolInput(raw: string | undefined): unknown {
+  if (raw === undefined) return {};
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return { raw };
+  }
 }
 
-async function previousUiProgram(
-  tx: Parameters<Parameters<Database['transaction']>[0]>[0],
-  conversationId: string,
-  excludedRunIds: string[],
-): Promise<string> {
-  const [row] = await tx
-    .select({ uiProgram: schema.messages.uiProgram })
-    .from(schema.messages)
-    .where(
-      and(
-        eq(schema.messages.conversationId, conversationId),
-        eq(schema.messages.role, 'assistant'),
-        isNotNull(schema.messages.uiProgram),
-        ...excludedRunIds.map((id) => sql`${schema.messages.runId} is distinct from ${id}`),
-        sql`${schema.messages.content}->>'parentToolUseId' is null`,
-      ),
-    )
-    .orderBy(desc(schema.messages.createdAt), desc(schema.messages.id))
-    .limit(1);
-  return row?.uiProgram ?? '';
+function buildMessageRows(events: S.ChatEvent[]): MessageRow[] {
+  const rows: MessageRow[] = [];
+  const [names, inputs, parents, uuids] = [
+    new Map<string, string>(),
+    new Map<string, string>(),
+    new Map<string, string>(),
+    new Map<string, string>(),
+  ];
+  const questions = new Map<string, S.PublicRunQuestion>();
+  const answered = new Set<string>();
+  for (const e of events)
+    if (e.type === 'question_updated') questions.set(e.question.toolUseId, e.question);
+
+  for (const e of events) {
+    if (e.type === 'assistant_text' && e.text.trim().length > 0) {
+      const streamBlockId = S.streamBlockIdOf(e);
+      rows.push({
+        role: 'assistant',
+        content: {
+          type: 'text',
+          text: S.redactSecrets(e.text),
+          ...(e.blockIndex === undefined ? {} : { blockIndex: e.blockIndex }),
+          ...(e.parentToolUseId === undefined ? {} : { parentToolUseId: e.parentToolUseId }),
+          ...(e.truncated === true ? { truncated: true } : {}),
+        },
+        ...(e.sdkUuid === undefined ? {} : { sdkMessageUuid: e.sdkUuid }),
+        ...(streamBlockId === undefined ? {} : { streamBlockId }),
+      });
+    } else if (e.type === 'tool_start') {
+      names.set(e.toolUseId, e.name);
+      if (e.sdkUuid !== undefined) uuids.set(e.toolUseId, e.sdkUuid);
+      if (e.parentToolUseId !== undefined) parents.set(e.toolUseId, e.parentToolUseId);
+    } else if (e.type === 'tool_input') {
+      inputs.set(e.toolUseId, S.redactJson(e.json));
+    } else if (e.type === 'tool_result') {
+      answered.add(e.toolUseId);
+      const question = questions.get(e.toolUseId);
+      const parentToolUseId = e.parentToolUseId ?? parents.get(e.toolUseId);
+      const sdkMessageUuid = e.sdkUuid ?? uuids.get(e.toolUseId);
+      const extra = {
+        ...(parentToolUseId === undefined ? {} : { parentToolUseId }),
+        ...(question === undefined ? {} : { question }),
+      };
+      const sdk = sdkMessageUuid === undefined ? {} : { sdkMessageUuid };
+      rows.push(
+        {
+          role: 'tool',
+          content: {
+            type: 'tool_use',
+            id: e.toolUseId,
+            name: names.get(e.toolUseId) ?? null,
+            input: parseToolInput(inputs.get(e.toolUseId)),
+            ...extra,
+          },
+          ...sdk,
+        },
+        {
+          role: 'tool',
+          content: {
+            type: 'tool_result',
+            toolUseId: e.toolUseId,
+            name: names.get(e.toolUseId) ?? null,
+            content: S.redactSecrets(e.content),
+            ...(e.todos === undefined
+              ? {}
+              : {
+                  todos: e.todos.map((t) => ({
+                    content: S.redactSecrets(t.content),
+                    activeForm: S.redactSecrets(t.activeForm),
+                    status: t.status,
+                  })),
+                }),
+            ...extra,
+          },
+          ...sdk,
+        },
+      );
+    }
+  }
+
+  for (const id of new Set([...names.keys(), ...questions.keys()])) {
+    if (answered.has(id)) continue;
+    const [question, parentToolUseId, sdkMessageUuid] = [
+      questions.get(id),
+      parents.get(id),
+      uuids.get(id),
+    ];
+    rows.push({
+      role: 'tool',
+      content: {
+        type: 'tool_use',
+        id,
+        name: names.get(id) ?? (question ? 'AskUserQuestion' : null),
+        input: parseToolInput(inputs.get(id)),
+        ...(parentToolUseId === undefined ? {} : { parentToolUseId }),
+        ...(question === undefined ? {} : { question }),
+      },
+      ...(sdkMessageUuid === undefined ? {} : { sdkMessageUuid }),
+    });
+  }
+  return rows;
 }
 
 function canonicalPrograms(rows: MessageRow[], baseline: string, uiFormat: 'markdown' | 'openui') {
   const programs = new Map<number, string | null>();
   const diagnostics: ReturnType<typeof resolveOpenUiResponseDetailed>['diagnostics'] = [];
-  let previous = baseline;
-  rows.forEach((row, index) => {
-    if (row.role !== 'assistant') return;
-    const content = row.content as {
-      text?: unknown;
-      parentToolUseId?: unknown;
-      truncated?: unknown;
-    };
-    const eligible =
-      uiFormat === 'openui' &&
-      content.parentToolUseId === undefined &&
-      content.truncated !== true &&
-      typeof content.text === 'string';
-    const hasUi = eligible && hasOpenUiSegment(content.text as string);
-    if (!eligible || !hasUi) {
+  let prev = baseline;
+  for (const [index, row] of rows.entries()) {
+    if (row.role !== 'assistant') continue;
+    const c = row.content as { text?: unknown; parentToolUseId?: unknown; truncated?: unknown };
+    if (
+      uiFormat !== 'openui' ||
+      c.parentToolUseId !== undefined ||
+      c.truncated === true ||
+      typeof c.text !== 'string' ||
+      !S.hasOpenUiSegment(c.text)
+    ) {
       programs.set(index, null);
-      return;
+      continue;
     }
-    const resolved = resolveOpenUiResponseDetailed(previous, content.text as string);
-    if (resolved.diagnostics.length > 0) {
-      diagnostics.push(...resolved.diagnostics);
-    }
-    if (!resolved.usable || resolved.text.trim() === '') {
+    const r = resolveOpenUiResponseDetailed(prev, c.text);
+    if (r.diagnostics.length) diagnostics.push(...r.diagnostics);
+    if (!r.usable || !r.text.trim()) {
       programs.set(index, null);
-      return;
+      continue;
     }
-    programs.set(index, resolved.text);
-    previous = resolved.text;
-  });
+    programs.set(index, r.text);
+    prev = r.text;
+  }
   return { programs, diagnostics };
 }
 
-async function deleteRunOutputMessages(tx: DbHandle, runId: string): Promise<void> {
-  await tx
-    .delete(schema.messages)
-    .where(and(eq(schema.messages.runId, runId), ne(schema.messages.role, 'user')));
-}
+const deleteRunOutputs = (tx: DbHandle, runId: string) =>
+  tx.delete(MSG).where(and(eq(MSG.runId, runId), ne(MSG.role, 'user')));
 
 export async function persistRunMessages(
   db: Database,
@@ -230,12 +182,11 @@ export async function persistRunMessages(
     agentId: string;
     conversationId: string;
     runId: string;
-    events: ChatEvent[];
+    events: S.ChatEvent[];
     sdkSessionId?: string;
     modelExecuted?: boolean;
     uuidMap?: Array<{ from: string; to: string }>;
     uiFormat?: 'markdown' | 'openui';
-    /** 重试中间轮不投影频道：同一 run 覆盖同一 seq 行会让已订阅者漏掉最终正文。 */
     projectChannelReply?: boolean;
     replacesRunId?: string;
     logger?: { warn: (obj: Record<string, unknown>, msg: string) => void };
@@ -251,87 +202,76 @@ export async function persistRunMessages(
 
   const result = await db.transaction(async (tx) => {
     const [agent] = await tx
-      .select({ id: schema.agents.id })
-      .from(schema.agents)
-      .where(eq(schema.agents.id, input.agentId))
+      .select({ id: AG.id })
+      .from(AG)
+      .where(eq(AG.id, input.agentId))
       .limit(1)
       .for('key share');
     if (!agent) return { written: false, messages: [] };
 
-    const [lane] = await tx
-      .select({ channelId: schema.conversations.channelId })
-      .from(schema.conversations)
-      .where(
-        and(
-          eq(schema.conversations.id, input.conversationId),
-          eq(schema.conversations.agentId, input.agentId),
-        ),
-      )
-      .limit(1);
+    const convWhere = and(eq(CV.id, input.conversationId), eq(CV.agentId, input.agentId));
+    const [lane] = await tx.select({ channelId: CV.channelId }).from(CV).where(convWhere).limit(1);
     if (!lane) return { written: false, messages: [] };
 
     if (lane.channelId !== null) {
-      const [channel] = await tx
-        .select({ id: schema.channels.id })
-        .from(schema.channels)
-        .where(eq(schema.channels.id, lane.channelId))
+      const [ch] = await tx
+        .select({ id: CH.id })
+        .from(CH)
+        .where(eq(CH.id, lane.channelId))
         .limit(1)
         .for('update');
-      if (!channel) return { written: false, messages: [] };
+      if (!ch) return { written: false, messages: [] };
     }
-
-    const [conversation] = await tx
-      .select({ id: schema.conversations.id, channelId: schema.conversations.channelId })
-      .from(schema.conversations)
-      .where(
-        and(
-          eq(schema.conversations.id, input.conversationId),
-          eq(schema.conversations.agentId, input.agentId),
-        ),
-      )
+    const [conv] = await tx
+      .select({ id: CV.id, channelId: CV.channelId })
+      .from(CV)
+      .where(convWhere)
       .limit(1)
       .for('update');
-    if (!conversation || conversation.channelId !== lane.channelId) {
-      return { written: false, messages: [] };
-    }
+    if (!conv || conv.channelId !== lane.channelId) return { written: false, messages: [] };
 
     const [run] = await tx
-      .select({
-        id: schema.agentRuns.id,
-        channelTriggerMessageId: schema.agentRuns.channelTriggerMessageId,
-      })
-      .from(schema.agentRuns)
+      .select({ id: AR.id, channelTriggerMessageId: AR.channelTriggerMessageId })
+      .from(AR)
       .where(
         and(
-          eq(schema.agentRuns.id, input.runId),
-          eq(schema.agentRuns.conversationId, input.conversationId),
-          eq(schema.agentRuns.agentId, input.agentId),
-          eq(schema.agentRuns.status, 'running'),
-          lane.channelId === null
-            ? isNull(schema.agentRuns.channelId)
-            : eq(schema.agentRuns.channelId, lane.channelId),
+          eq(AR.id, input.runId),
+          eq(AR.conversationId, input.conversationId),
+          eq(AR.agentId, input.agentId),
+          eq(AR.status, 'running'),
+          lane.channelId === null ? isNull(AR.channelId) : eq(AR.channelId, lane.channelId),
         ),
       )
       .limit(1)
       .for('update');
     if (!run) return { written: false, messages: [] };
 
-    const baseline = await previousUiProgram(
-      tx,
-      input.conversationId,
-      input.replacesRunId === undefined ? [input.runId] : [input.runId, input.replacesRunId],
-    );
-    await deleteRunOutputMessages(tx, input.runId);
+    const excluded = input.replacesRunId ? [input.runId, input.replacesRunId] : [input.runId];
+    const [prevRow] = await tx
+      .select({ uiProgram: MSG.uiProgram })
+      .from(MSG)
+      .where(
+        and(
+          eq(MSG.conversationId, input.conversationId),
+          eq(MSG.role, 'assistant'),
+          isNotNull(MSG.uiProgram),
+          ...excluded.map((id) => sql`${MSG.runId} is distinct from ${id}`),
+          sql`${MSG.content}->>'parentToolUseId' is null`,
+        ),
+      )
+      .orderBy(desc(MSG.createdAt), desc(MSG.id))
+      .limit(1);
+
+    await deleteRunOutputs(tx, input.runId);
     if (input.replacesRunId !== undefined) {
-      await deleteRunOutputMessages(tx, input.replacesRunId);
+      await deleteRunOutputs(tx, input.replacesRunId);
       await tx
-        .update(schema.messages)
+        .update(MSG)
         .set({ runId: input.runId })
-        .where(
-          and(eq(schema.messages.runId, input.replacesRunId), eq(schema.messages.role, 'user')),
-        );
+        .where(and(eq(MSG.runId, input.replacesRunId), eq(MSG.role, 'user')));
     }
-    const { programs, diagnostics } = canonicalPrograms(rows, baseline, uiFormat);
+
+    const { programs, diagnostics } = canonicalPrograms(rows, prevRow?.uiProgram ?? '', uiFormat);
     openuiDiagnostics = diagnostics;
     const withIds = rows.map((row, index) => ({
       row,
@@ -354,54 +294,48 @@ export async function persistRunMessages(
         ...(row.sdkMessageUuid === undefined ? {} : { sdkMessageUuid: row.sdkMessageUuid }),
       })),
     );
+
     let channelMessage: PersistedChannelMessage | undefined;
     if (lane.channelId !== null && (input.projectChannelReply ?? true)) {
-      const reply = channelReplyOf(withIds);
-      if (reply !== null) {
+      const blocks = withIds.filter(({ row }) => {
+        if (row.role !== 'assistant') return false;
+        const c = row.content as { text?: unknown; parentToolUseId?: unknown };
+        return c.parentToolUseId === undefined && typeof c.text === 'string';
+      });
+      if (blocks.length) {
+        const body = blocks.map(({ row }) => (row.content as { text: string }).text).join('\n\n');
+        const sourceMessageId = blocks.at(-1)?.id ?? '';
         const [existing] = await tx
-          .select({ id: schema.channelMessages.id })
-          .from(schema.channelMessages)
+          .select({ id: CM.id })
+          .from(CM)
           .where(
-            and(
-              eq(schema.channelMessages.channelId, lane.channelId),
-              eq(schema.channelMessages.runId, input.runId),
-              eq(schema.channelMessages.kind, 'agent'),
-            ),
+            and(eq(CM.channelId, lane.channelId), eq(CM.runId, input.runId), eq(CM.kind, 'agent')),
           )
-          .orderBy(desc(schema.channelMessages.createdAt), desc(schema.channelMessages.id))
+          .orderBy(desc(CM.createdAt), desc(CM.id))
           .limit(1);
-        if (existing) {
-          [channelMessage] = await tx
-            .update(schema.channelMessages)
-            .set({
-              agentId: input.agentId,
-              body: reply.body,
-              sourceMessageId: reply.sourceMessageId,
-            })
-            .where(eq(schema.channelMessages.id, existing.id))
-            .returning();
-        } else {
-          [channelMessage] = await tx
-            .insert(schema.channelMessages)
-            .values({
-              id: newId('channelMessage'),
-              channelId: lane.channelId,
-              kind: 'agent',
-              agentId: input.agentId,
-              runId: input.runId,
-              body: reply.body,
-              sourceMessageId: reply.sourceMessageId,
-            })
-            .returning();
-        }
+        [channelMessage] = existing
+          ? await tx
+              .update(CM)
+              .set({ agentId: input.agentId, body, sourceMessageId })
+              .where(eq(CM.id, existing.id))
+              .returning()
+          : await tx
+              .insert(CM)
+              .values({
+                id: newId('channelMessage'),
+                channelId: lane.channelId,
+                kind: 'agent',
+                agentId: input.agentId,
+                runId: input.runId,
+                body,
+                sourceMessageId,
+              })
+              .returning();
+        if (channelMessage)
+          await tx.update(CH).set({ updatedAt: new Date() }).where(eq(CH.id, lane.channelId));
       }
     }
-    if (lane.channelId !== null && channelMessage !== undefined) {
-      await tx
-        .update(schema.channels)
-        .set({ updatedAt: new Date() })
-        .where(eq(schema.channels.id, lane.channelId));
-    }
+
     if (input.sdkSessionId !== undefined) {
       await repo.chat.saveSdkState(tx, {
         conversationId: input.conversationId,
@@ -413,7 +347,7 @@ export async function persistRunMessages(
       lane.channelId !== null &&
       run.channelTriggerMessageId !== null &&
       (input.modelExecuted === true ||
-        input.events.some((event) => event.type === 'tool_start' || event.type === 'tool_result'))
+        input.events.some((e) => e.type === 'tool_start' || e.type === 'tool_result'))
     ) {
       await repo.chat.consumeChannelContext(tx, {
         channelId: lane.channelId,
@@ -422,22 +356,20 @@ export async function persistRunMessages(
         channelMessageId: run.channelTriggerMessageId,
       });
     }
-    if (input.replacesRunId !== undefined) {
-      await tx.delete(schema.agentRuns).where(eq(schema.agentRuns.id, input.replacesRunId));
-    }
+    if (input.replacesRunId !== undefined)
+      await tx.delete(AR).where(eq(AR.id, input.replacesRunId));
+
     return {
       written: true,
       messages: withIds
         .filter(({ row }) => row.role === 'assistant')
         .map(({ row, index, id, blockIndex }) => {
-          const content = row.content as { parentToolUseId?: unknown };
-          const parentToolUseId =
-            typeof content.parentToolUseId === 'string' ? content.parentToolUseId : undefined;
+          const parent = (row.content as { parentToolUseId?: unknown }).parentToolUseId;
           return {
             id,
             blockIndex,
             ...(row.streamBlockId === undefined ? {} : { streamBlockId: row.streamBlockId }),
-            ...(parentToolUseId === undefined ? {} : { parentToolUseId }),
+            ...(typeof parent === 'string' ? { parentToolUseId: parent } : {}),
             uiFormat,
             uiProgram: programs.get(index) ?? null,
           };
@@ -445,13 +377,10 @@ export async function persistRunMessages(
       ...(channelMessage === undefined ? {} : { channelMessage }),
     };
   });
-  if (result.written && openuiDiagnostics.length > 0) {
+
+  if (result.written && openuiDiagnostics.length) {
     input.logger?.warn(
-      {
-        conversationId: input.conversationId,
-        runId: input.runId,
-        diagnostics: openuiDiagnostics,
-      },
+      { conversationId: input.conversationId, runId: input.runId, diagnostics: openuiDiagnostics },
       'openui response resolution diagnostics',
     );
   }
