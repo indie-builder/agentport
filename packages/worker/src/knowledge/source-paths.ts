@@ -4,28 +4,25 @@ export function uniquePath(path: string, used: Set<string>, token: string): stri
     return path;
   }
   const dot = path.lastIndexOf('.');
-  const disambiguated =
-    dot > 0 ? `${path.slice(0, dot)} [${token}]${path.slice(dot)}` : `${path} [${token}]`;
-  used.add(disambiguated);
-  return disambiguated;
+  const out = dot > 0 ? `${path.slice(0, dot)} [${token}]${path.slice(dot)}` : `${path} [${token}]`;
+  used.add(out);
+  return out;
 }
 
-export function trimSlash(value: string): string {
-  return value.replace(/\/+$/, '');
-}
+export const trimSlash = (value: string): string => value.replace(/\/+$/, '');
+
+export const isSafeSegment = (segment: string, rejectEncodedSlash = false): boolean =>
+  segment !== '' &&
+  segment !== '.' &&
+  segment !== '..' &&
+  !segment.includes('/') &&
+  !segment.includes('\\') &&
+  !segment.includes('\0') &&
+  (!rejectEncodedSlash || !/%2f|%5c/i.test(segment));
 
 export function assertCanonicalSegments(segments: readonly string[], message: string): void {
-  for (const segment of segments) {
-    if (
-      segment === '' ||
-      segment === '.' ||
-      segment === '..' ||
-      segment.includes('\\') ||
-      segment.includes('\0') ||
-      /%2f|%5c/i.test(segment)
-    ) {
-      throw new Error(message);
-    }
+  for (const seg of segments) {
+    if (!isSafeSegment(seg, true)) throw new Error(message);
   }
 }
 
