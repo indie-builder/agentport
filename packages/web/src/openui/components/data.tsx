@@ -1,13 +1,6 @@
-import { isSafeOpenUrl } from '@agentport/shared';
-import {
-  useGetFieldValue,
-  useIsQueryLoading,
-  useIsStreaming,
-  useSetFieldValue,
-  useTriggerAction,
-} from '@openuidev/react-lang';
+import * as RL from '@openuidev/react-lang';
 import { ExternalLink } from 'lucide-react';
-import { type CSSProperties, useId, useState } from 'react';
+import * as React from 'react';
 import { Button } from '../../components/ui/button.js';
 import {
   DatePicker,
@@ -41,106 +34,17 @@ import {
   TableRow,
 } from '../../components/ui/table.js';
 import { cn } from '../../lib/cn.js';
-import { asArray, childProps, type RenderProps } from './shared.js';
+import {
+  type AnyRenderer,
+  asArray,
+  childProps,
+  type RenderProps,
+  SimpleTable,
+  safeUrl,
+  uniqueKeys,
+} from './shared.js';
 
 type ColType = 'string' | 'number' | 'action';
-
-export function TableRenderer({ props, renderNode }: RenderProps<{ columns: unknown[] }>) {
-  const isQueryLoading = useIsQueryLoading();
-  const columns = (props.columns ?? [])
-    .map((column) => childProps<{ label: string; data: unknown; type?: ColType }>(column))
-    .filter((column): column is { label: string; data: unknown; type?: ColType } => !!column);
-  const rows = columns.map((column) => asArray(column.data ?? []));
-  const rowCount = Math.max(...rows.map((row) => row.length), 0);
-
-  if (rowCount === 0) {
-    if (!isQueryLoading) return null;
-    const skeletonCols = Math.max(columns.length, 3);
-    const skeletonColKeys = Array.from({ length: skeletonCols }, (_, col) => `col-${col}`);
-    return (
-      <div
-        role="status"
-        aria-busy="true"
-        aria-label="表格数据加载中"
-        className="flex min-w-0 flex-col gap-2"
-      >
-        {['row-0', 'row-1', 'row-2'].map((rowKey) => (
-          <div
-            key={rowKey}
-            className="grid grid-cols-(--table-cols) gap-2"
-            style={{ '--table-cols': `repeat(${skeletonCols}, minmax(0, 1fr))` } as CSSProperties}
-          >
-            {skeletonColKeys.map((colKey) => (
-              <Skeleton key={colKey} className="h-6 w-full" />
-            ))}
-          </div>
-        ))}
-      </div>
-    );
-  }
-
-  const seenHeaders = new Map<string, number>();
-  const columnKeys = columns.map((column) => {
-    const base = column.label || 'col';
-    const count = (seenHeaders.get(base) ?? 0) + 1;
-    seenHeaders.set(base, count);
-    return count === 1 ? base : `${base}-${count}`;
-  });
-
-  return (
-    <div
-      aria-busy={isQueryLoading || undefined}
-      className={cn('min-w-0', isQueryLoading && 'opacity-70 transition-opacity')}
-    >
-      <Table>
-        <TableHeader>
-          <TableRow>
-            {columns.map((column, columnIndex) => (
-              <TableHead
-                key={columnKeys[columnIndex]}
-                className={cn(
-                  'text-xs text-muted-foreground',
-                  column.type === 'number' && 'text-right',
-                )}
-              >
-                {column.label}
-              </TableHead>
-            ))}
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {Array.from({ length: rowCount }, (_, rowIndex) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: 行由模型按顺序生成
-            <TableRow key={rowIndex} hover="none">
-              {columns.map((column, columnIndex) => {
-                const cell = rows[columnIndex]?.[rowIndex];
-                return (
-                  <TableCell
-                    key={columnKeys[columnIndex]}
-                    className={cn(
-                      column.type === 'number'
-                        ? 'text-right font-mono tabular-nums whitespace-nowrap'
-                        : 'break-words whitespace-normal',
-                    )}
-                  >
-                    {typeof cell === 'object' && cell !== null
-                      ? renderNode(cell)
-                      : String(cell ?? '')}
-                  </TableCell>
-                );
-              })}
-            </TableRow>
-          ))}
-        </TableBody>
-      </Table>
-    </div>
-  );
-}
-
-export function ColRenderer() {
-  return null;
-}
-
 type EditableColumn = {
   type: 'text' | 'number' | 'date-single' | 'select' | 'url';
   key?: string;
@@ -148,53 +52,84 @@ type EditableColumn = {
   width?: number;
   options?: Array<{ value: string; label: string }>;
 };
-
 type EditableRow = { id: string; values: Array<string | number> };
-
 type EditableDraft = {
   keys: string[];
   rows: Array<{ id: string; values: string[] }>;
   baseline: string[][];
 };
+type EditableTableProps = { name: string; columns: EditableColumn[]; data: EditableRow[] };
+type Trend = { direction: 'up' | 'down'; value: number };
 
-function formatDateParts(year: number, month: number, day: number): string | null {
-  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
-  const candidate = new Date(year, month - 1, day);
-  if (
-    candidate.getFullYear() !== year ||
-    candidate.getMonth() !== month - 1 ||
-    candidate.getDate() !== day
-  ) {
-    return null;
+function TableRenderer({ props, renderNode }: RenderProps<{ columns: unknown[] }>) {
+  const loading = RL.useIsQueryLoading();
+  const cols = (props.columns ?? [])
+    .map((c) => childProps<{ label: string; data: unknown; type?: ColType }>(c))
+    .filter((c): c is { label: string; data: unknown; type?: ColType } => !!c);
+  const rows = cols.map((c) => asArray(c.data ?? []));
+  const rowCount = Math.max(...rows.map((r) => r.length), 0);
+  if (rowCount === 0) {
+    if (!loading) return null;
+    const n = Math.max(cols.length, 3);
+    const cks = Array.from({ length: n }, (_, i) => `col-${i}`);
+    return (
+      <div
+        role="status"
+        aria-busy="true"
+        aria-label="表格数据加载中"
+        className="flex min-w-0 flex-col gap-2"
+      >
+        {['r0', 'r1', 'r2'].map((rk) => (
+          <div
+            key={rk}
+            className="grid grid-cols-(--table-cols) gap-2"
+            style={{ '--table-cols': `repeat(${n}, minmax(0, 1fr))` } as React.CSSProperties}
+          >
+            {cks.map((ck) => (
+              <Skeleton key={ck} className="h-6 w-full" />
+            ))}
+          </div>
+        ))}
+      </div>
+    );
   }
-  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+  const colKeys = uniqueKeys(cols, (c) => c.label || 'col');
+  const headers = cols.map((c, ci) => ({
+    key: colKeys[ci] ?? `col-${ci}`,
+    label: c.label,
+    numeric: c.type === 'number',
+  }));
+  const tableRows = Array.from({ length: rowCount }, (_, ri) => ({
+    key: `r-${ri}`,
+    cells: cols.map((_, ci) => {
+      const cell = rows[ci]?.[ri];
+      return typeof cell === 'object' && cell !== null ? renderNode(cell) : String(cell ?? '');
+    }),
+  }));
+  return (
+    <div
+      aria-busy={loading || undefined}
+      className={cn('min-w-0', loading && 'opacity-70 transition-opacity')}
+    >
+      <SimpleTable headers={headers} rows={tableRows} headCls="text-xs" />
+    </div>
+  );
 }
 
 function parseDateValue(raw: string): string | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-  const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:$|T|\s)/.exec(trimmed);
-  if (isoMatch) {
-    return formatDateParts(Number(isoMatch[1]), Number(isoMatch[2]), Number(isoMatch[3]));
-  }
-  const slashMatch = /^(\d{4})\/(\d{1,2})\/(\d{1,2})(?:$|\s)/.exec(trimmed);
-  if (slashMatch) {
-    return formatDateParts(Number(slashMatch[1]), Number(slashMatch[2]), Number(slashMatch[3]));
-  }
-  const parsed = new Date(trimmed);
-  if (Number.isNaN(parsed.getTime())) return null;
-  return formatDateParts(parsed.getFullYear(), parsed.getMonth() + 1, parsed.getDate());
-}
-
-function uniqueColumnKeys(columns: EditableColumn[]): string[] {
-  const seen = new Map<string, number>();
-  return columns.map((column, index) => {
-    const rawKey = typeof column.key === 'string' ? column.key.trim() : '';
-    const base = rawKey || `col-${index}`;
-    const count = (seen.get(base) ?? 0) + 1;
-    seen.set(base, count);
-    return count === 1 ? base : `${base}__${count}`;
-  });
+  const s = raw.trim();
+  if (!s) return null;
+  const fmt = (y: number, m: number, d: number) => {
+    if (m < 1 || m > 12 || d < 1 || d > 31) return null;
+    const dt = new Date(y, m - 1, d);
+    return dt.getFullYear() === y && dt.getMonth() === m - 1 && dt.getDate() === d
+      ? `${String(y).padStart(4, '0')}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`
+      : null;
+  };
+  const m = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:$|T|\s)/.exec(s);
+  if (m) return fmt(Number(m[1]), Number(m[2]), Number(m[3]));
+  const dt = new Date(s);
+  return Number.isNaN(dt.getTime()) ? null : fmt(dt.getFullYear(), dt.getMonth() + 1, dt.getDate());
 }
 
 function EditableCell({
@@ -208,31 +143,26 @@ function EditableCell({
   rowIndex: number;
   value: string;
   disabled: boolean;
-  onChange: (value: string) => void;
+  onChange: (v: string) => void;
 }) {
-  const headerLabel =
-    (typeof column.header === 'string' && column.header) ||
-    (typeof column.key === 'string' && column.key) ||
-    '列';
-  const label = `${headerLabel} 第 ${rowIndex + 1} 行`;
-
+  const label = `${(typeof column.header === 'string' && column.header) || (typeof column.key === 'string' && column.key) || '列'} 第 ${rowIndex + 1} 行`;
   if (column.type === 'select') {
-    const options = column.options ?? [];
+    const opts = column.options ?? [];
     return (
       <Select
-        value={value === '' ? null : value}
-        items={options}
+        value={value || null}
+        items={opts}
         disabled={disabled}
-        onValueChange={(next) => onChange(typeof next === 'string' ? next : '')}
+        onValueChange={(v) => onChange(typeof v === 'string' ? v : '')}
       >
         <SelectTrigger aria-label={label} variant="bare" className="w-full">
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
           <SelectGroup>
-            {options.map((option) => (
-              <SelectItem key={option.value} value={option.value}>
-                {option.label}
+            {opts.map((o) => (
+              <SelectItem key={o.value} value={o.value}>
+                {o.label}
               </SelectItem>
             ))}
           </SelectGroup>
@@ -240,14 +170,12 @@ function EditableCell({
       </Select>
     );
   }
-
   if (column.type === 'date-single') {
-    const date = parseDateValue(value);
     return (
       <DatePicker
-        value={date}
+        value={parseDateValue(value)}
         disabled={disabled}
-        onValueChange={(next) => onChange(typeof next === 'string' ? next : '')}
+        onValueChange={(v) => onChange(typeof v === 'string' ? v : '')}
       >
         <DatePickerGroup variant="bare">
           <DatePickerInput aria-label={label} placeholder="选择日期" />
@@ -258,18 +186,16 @@ function EditableCell({
       </DatePicker>
     );
   }
-
   if (column.type === 'number') {
-    const trimmed = value.trim();
-    const parsed = trimmed === '' ? Number.NaN : Number(trimmed);
+    const n = value.trim() ? Number(value.trim()) : Number.NaN;
     return (
       <NumberInput
-        value={Number.isFinite(parsed) ? parsed : null}
+        value={Number.isFinite(n) ? n : null}
         format={{ useGrouping: false, maximumFractionDigits: 12 }}
         disabled={disabled}
-        onValueChange={(next, details) => {
-          if (details.reason === 'input-commit') {
-            details.cancel();
+        onValueChange={(next, d) => {
+          if (d.reason === 'input-commit') {
+            d.cancel();
             return;
           }
           onChange(next === null ? '' : String(next));
@@ -281,26 +207,25 @@ function EditableCell({
       </NumberInput>
     );
   }
-
   if (column.type === 'url') {
-    const trimmed = value.trim();
-    const validUrl = trimmed !== '' && isSafeOpenUrl(trimmed);
-    const invalidUrl = trimmed !== '' && !validUrl;
+    const t = value.trim();
+    const valid = Boolean(t && safeUrl(t));
+    const invalid = Boolean(t && !valid);
     return (
       <div className="flex min-w-0 flex-col gap-0.5">
         <div className="flex min-w-0 items-center gap-1">
           <Input
             aria-label={label}
-            aria-invalid={invalidUrl || undefined}
+            aria-invalid={invalid || undefined}
             type="url"
             value={value}
             disabled={disabled}
-            onChange={(event) => onChange(event.target.value)}
+            onChange={(e) => onChange(e.target.value)}
             variant="ghost"
           />
-          {validUrl ? (
+          {valid ? (
             <a
-              href={trimmed}
+              href={t}
               target="_blank"
               rel="noopener noreferrer"
               aria-label={`打开${label}`}
@@ -310,7 +235,7 @@ function EditableCell({
             </a>
           ) : null}
         </div>
-        {invalidUrl ? (
+        {invalid ? (
           <span role="alert" className="px-2 text-xs text-danger">
             请输入有效的 http(s) 链接
           </span>
@@ -318,110 +243,77 @@ function EditableCell({
       </div>
     );
   }
-
   return (
     <Input
       aria-label={label}
       type="text"
       value={value}
       disabled={disabled}
-      onChange={(event) => onChange(event.target.value)}
+      onChange={(e) => onChange(e.target.value)}
       variant="ghost"
     />
   );
 }
 
-type EditableTableProps = {
-  name: string;
-  columns: EditableColumn[];
-  data: EditableRow[];
-};
-
 function EditableTableBody({ props }: { props: EditableTableProps }) {
-  const trigger = useTriggerAction();
-  const streaming = useIsStreaming();
-  const setFieldValue = useSetFieldValue();
-  const getFieldValue = useGetFieldValue();
-  const fallbackId = useId();
-  const columns = (Array.isArray(props.columns) ? props.columns : []).filter(
-    (column): column is EditableColumn => column != null && typeof column === 'object',
+  const trigger = RL.useTriggerAction();
+  const streaming = RL.useIsStreaming();
+  const setFieldValue = RL.useSetFieldValue();
+  const getFieldValue = RL.useGetFieldValue();
+  const fallbackId = React.useId();
+  const cols = (Array.isArray(props.columns) ? props.columns : []).filter(
+    (c): c is EditableColumn => c != null && typeof c === 'object',
   );
   const rawName = typeof props.name === 'string' ? props.name.trim() : '';
   const tableName = rawName || `editable-table-${fallbackId}`;
-  const columnKeys = uniqueColumnKeys(columns);
-
-  const stored = getFieldValue(tableName, tableName) as EditableRow[] | undefined;
-  const rawSource = Array.isArray(stored) ? stored : Array.isArray(props.data) ? props.data : [];
-  const source = rawSource.filter(
-    (row): row is EditableRow => row != null && typeof row === 'object',
+  const colKeys = uniqueKeys(
+    cols,
+    (c, i) => (typeof c.key === 'string' && c.key.trim()) || `col-${i}`,
+    '__',
   );
-  const [draft, setDraft] = useState<EditableDraft | null>(null);
-
-  if (columns.length === 0) return null;
+  const stored = getFieldValue(tableName, tableName) as EditableRow[] | undefined;
+  const source = (
+    Array.isArray(stored) ? stored : Array.isArray(props.data) ? props.data : []
+  ).filter((r): r is EditableRow => r != null && typeof r === 'object');
+  const [draft, setDraft] = React.useState<EditableDraft | null>(null);
+  if (cols.length === 0) return null;
 
   const fromSource = (): EditableDraft => {
-    const rows = source.map((row, rowIndex) => {
-      const values = Array.isArray(row.values) ? row.values : [];
-      return {
-        id: typeof row.id === 'string' && row.id ? row.id : `row-${rowIndex}`,
-        values: columnKeys.map((_, index) => String(values[index] ?? '')),
-      };
-    });
-    return { keys: columnKeys, rows, baseline: rows.map((row) => [...row.values]) };
+    const rows = source.map((r, ri) => ({
+      id: typeof r.id === 'string' && r.id ? r.id : `row-${ri}`,
+      values: colKeys.map((_, i) => String((Array.isArray(r.values) ? r.values : [])[i] ?? '')),
+    }));
+    return { keys: colKeys, rows, baseline: rows.map((r) => [...r.values]) };
   };
-
-  const draftOrSource = draft ?? fromSource();
-  const cellValue = (rowIndex: number, columnKey: string, columnIndex: number): string => {
-    const row = draftOrSource.rows[rowIndex];
-    const index = draftOrSource.keys.indexOf(columnKey);
-    const resolved = index === -1 ? columnIndex : index;
-    return row?.values[resolved] ?? '';
-  };
-
+  const active = draft ?? fromSource();
+  const resolve = (ri: number, key: string, ci: number) =>
+    active.rows[ri]?.values[active.keys.includes(key) ? active.keys.indexOf(key) : ci] ?? '';
   const dirtyCount = draft
     ? draft.rows.reduce(
-        (total, row, rowIndex) =>
-          total +
-          row.values.filter((value, index) => value !== (draft.baseline[rowIndex]?.[index] ?? ''))
-            .length,
+        (t, r, ri) => t + r.values.filter((v, i) => v !== (draft.baseline[ri]?.[i] ?? '')).length,
         0,
       )
     : 0;
-
-  const update = (rowId: string, columnKey: string, value: string) => {
-    setDraft((previous) => {
-      const current = previous ?? fromSource();
-      const rows = current.rows.map((row) =>
-        row.id === rowId
-          ? {
-              ...row,
-              values: row.values.map((cell, index) =>
-                current.keys[index] === columnKey ? value : cell,
-              ),
-            }
-          : row,
+  const update = (rowId: string, key: string, value: string) =>
+    setDraft((prev) => {
+      const cur = prev ?? fromSource();
+      const rows = cur.rows.map((r) =>
+        r.id === rowId
+          ? { ...r, values: r.values.map((c, i) => (cur.keys[i] === key ? value : c)) }
+          : r,
       );
-      const dirty = rows.some((row, rowIndex) =>
-        row.values.some((cell, index) => cell !== (current.baseline[rowIndex]?.[index] ?? '')),
-      );
-      return dirty ? { ...current, rows } : null;
+      return rows.some((r, ri) => r.values.some((c, i) => c !== (cur.baseline[ri]?.[i] ?? '')))
+        ? { ...cur, rows }
+        : null;
     });
-  };
-
   const save = () => {
-    const current = draftOrSource;
-    const rows: EditableRow[] = current.rows.map((row) => ({
-      id: row.id,
-      values: columns.map((column, columnIndex) => {
-        const columnKey = columnKeys[columnIndex] ?? '';
-        const index = current.keys.indexOf(columnKey);
-        const resolved = index === -1 ? columnIndex : index;
-        const cell = row.values[resolved] ?? '';
-        if (column.type !== 'number') return cell;
-        const trimmed = cell.trim();
-        if (trimmed === '') return '';
-        const parsed = Number(trimmed);
-        return Number.isFinite(parsed) ? parsed : '';
+    const rows: EditableRow[] = active.rows.map((r, ri) => ({
+      id: r.id,
+      values: cols.map((c, ci) => {
+        const cell = resolve(ri, colKeys[ci] ?? '', ci);
+        if (c.type !== 'number') return cell;
+        const n = cell.trim() ? Number(cell.trim()) : Number.NaN;
+        return Number.isFinite(n) ? n : '';
       }),
     }));
     setFieldValue(tableName, 'EditableTable', tableName, rows, true);
@@ -434,35 +326,33 @@ function EditableTableBody({ props }: { props: EditableTableProps }) {
       <Table>
         <TableHeader>
           <TableRow>
-            {columns.map((column, columnIndex) => (
+            {cols.map((c, ci) => (
               <TableHead
-                key={columnKeys[columnIndex]}
+                key={colKeys[ci]}
                 className={cn(
                   'px-2 py-2 text-left text-xs font-normal text-muted-foreground',
-                  column.width && 'w-(--col-w)',
+                  c.width && 'w-(--col-w)',
                 )}
-                style={
-                  column.width ? ({ '--col-w': `${column.width}px` } as CSSProperties) : undefined
-                }
+                style={c.width ? ({ '--col-w': `${c.width}px` } as React.CSSProperties) : undefined}
               >
-                {column.header}
+                {c.header}
               </TableHead>
             ))}
           </TableRow>
         </TableHeader>
         <TableBody>
-          {draftOrSource.rows.map((row, rowIndex) => (
-            <TableRow key={row.id} hover="none">
-              {columns.map((column, columnIndex) => {
-                const columnKey = columnKeys[columnIndex] ?? `col-${columnIndex}`;
+          {active.rows.map((r, ri) => (
+            <TableRow key={r.id} hover="none">
+              {cols.map((c, ci) => {
+                const key = colKeys[ci] ?? `col-${ci}`;
                 return (
-                  <TableCell key={columnKey} className="p-1 align-middle whitespace-normal">
+                  <TableCell key={key} className="p-1 align-middle whitespace-normal">
                     <EditableCell
-                      column={column}
-                      rowIndex={rowIndex}
-                      value={cellValue(rowIndex, columnKey, columnIndex)}
+                      column={c}
+                      rowIndex={ri}
+                      value={resolve(ri, key, ci)}
                       disabled={streaming}
-                      onChange={(value) => update(row.id, columnKey, value)}
+                      onChange={(v) => update(r.id, key, v)}
                     />
                   </TableCell>
                 );
@@ -500,50 +390,15 @@ function EditableTableBody({ props }: { props: EditableTableProps }) {
   );
 }
 
-export function EditableTableRenderer({ props }: RenderProps<EditableTableProps>) {
-  return <EditableTableBody key={props.name} props={props} />;
-}
-
-type Trend = { direction: 'up' | 'down'; value: number };
-
-function TrendLabel({ trend }: { trend?: Trend | undefined }) {
-  if (
-    !trend ||
-    typeof trend.value !== 'number' ||
-    !Number.isFinite(trend.value) ||
-    (trend.direction !== 'up' && trend.direction !== 'down')
-  ) {
-    return null;
-  }
-  return (
-    <span className="font-mono text-xs tabular-nums text-muted-foreground">
-      {trend.direction === 'up' ? '↑' : '↓'} {Math.abs(trend.value)}%
-    </span>
-  );
-}
-
-export function MetricIndicatorInlineRenderer({
+function MetricIndicator({
   props,
-}: RenderProps<{ value: string; subtext?: string; trend?: Trend }>) {
-  return (
-    <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
-      <span className="font-mono text-lg font-semibold tabular-nums text-fg">{props.value}</span>
-      <TrendLabel trend={props.trend} />
-      {props.subtext ? (
-        <span className="min-w-0 text-sm text-muted-foreground">{props.subtext}</span>
-      ) : null}
-    </div>
-  );
-}
-
-export function MetricIndicatorWithStrikethroughRenderer({
-  props,
-}: RenderProps<{
-  value: string;
-  subtext?: string;
-  previousValue?: string;
-  trend?: Trend;
-}>) {
+}: RenderProps<{ value: string; subtext?: string; previousValue?: string; trend?: Trend }>) {
+  const t = props.trend;
+  const show =
+    t &&
+    typeof t.value === 'number' &&
+    Number.isFinite(t.value) &&
+    (t.direction === 'up' || t.direction === 'down');
   return (
     <div className="flex min-w-0 flex-wrap items-baseline gap-x-2 gap-y-0.5">
       <span className="font-mono text-lg font-semibold tabular-nums text-fg">{props.value}</span>
@@ -552,10 +407,23 @@ export function MetricIndicatorWithStrikethroughRenderer({
           {props.previousValue}
         </span>
       ) : null}
-      <TrendLabel trend={props.trend} />
+      {show ? (
+        <span className="font-mono text-xs tabular-nums text-muted-foreground">
+          {t.direction === 'up' ? '↑' : '↓'} {Math.abs(t.value)}%
+        </span>
+      ) : null}
       {props.subtext ? (
         <span className="min-w-0 text-sm text-muted-foreground">{props.subtext}</span>
       ) : null}
     </div>
   );
 }
+
+export const DATA_RENDERERS: Record<string, AnyRenderer> = {
+  Table: TableRenderer,
+  EditableTable: ({ props }: RenderProps<EditableTableProps>) => (
+    <EditableTableBody key={props.name} props={props} />
+  ),
+  MetricIndicatorInline: MetricIndicator,
+  MetricIndicatorWithStrikethrough: MetricIndicator,
+};
