@@ -14,9 +14,7 @@ export const BrandMark = ({ className }: { className?: string }) => (
 );
 
 export const Brand = ({ className }: { className?: string }) => (
-  <span
-    className={cn('relative block aspect-square h-12 max-w-full shrink-0 self-start', className)}
-  >
+  <span className={cn('relative block aspect-square h-12 max-w-full shrink-0 self-start', className)}>
     <img
       src="/brand/pace-wordmark.webp"
       alt="PACE"
@@ -56,16 +54,8 @@ export async function animateBrand(event: MouseEvent<HTMLElement>) {
       inc.setAttribute('src', nextSrc);
       const d = (img.clientWidth / 96) * 8;
       const tx = { duration: 0.3, ease: [0.22, 1, 0.36, 1] as const };
-      const a1 = animate(
-        img,
-        { transform: ['translateX(0px)', `translateX(${-d}px)`], opacity: [1, 0] },
-        tx,
-      );
-      const a2 = animate(
-        inc,
-        { transform: [`translateX(${d}px)`, 'translateX(0px)'], opacity: [0, 1] },
-        tx,
-      );
+      const a1 = animate(img, { transform: ['translateX(0px)', `translateX(${-d}px)`], opacity: [1, 0] }, tx);
+      const a2 = animate(inc, { transform: [`translateX(${d}px)`, 'translateX(0px)'], opacity: [0, 1] }, tx);
       try {
         await Promise.all([a1, a2]);
       } finally {

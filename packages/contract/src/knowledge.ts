@@ -2,27 +2,7 @@ import * as S from '@agentport/shared';
 import { z } from 'zod';
 import * as B from './base.js';
 
-const {
-  arr,
-  bool,
-  C,
-  CS,
-  enm,
-  ep,
-  id,
-  int,
-  ne,
-  nId,
-  nStr,
-  obj,
-  pageOf,
-  pq,
-  scope,
-  scopeA,
-  str,
-  trim,
-  voidOut,
-} = B;
+const { arr, bool, C, CS, enm, ep, id, int, ne, nId, nStr, obj, pageOf, pq, scope, scopeA, str, trim, voidOut } = B;
 
 const E_BC = ['BUDGET_EXCEEDED', 'CONFLICT'] as const;
 const E_S = ['CONFLICT_STALE'] as const;
@@ -39,10 +19,7 @@ const boolStr = (def: 'true' | 'false') =>
     .default(def)
     .transform((v) => v === 'true');
 const arrStr = <T extends z.ZodType>(item: T, def: unknown[] = []) =>
-  z.preprocess(
-    (v) => (v === undefined ? def : Array.isArray(v) ? v : [v]),
-    def.length ? arr(item).min(1) : arr(item),
-  );
+  z.preprocess((v) => (v === undefined ? def : Array.isArray(v) ? v : [v]), def.length ? arr(item).min(1) : arr(item));
 const trimTitle = trim(300);
 const trimName = trim(120);
 const tagArr = arr(trim(64)).max(50);
@@ -188,10 +165,7 @@ const chkCreateB = obj({
   content: ne.max(100_000),
   enabled: bool.default(true),
 });
-const chkPatchB = B.stripDefaults(chkCreateB)
-  .omit({ kind: true })
-  .partial()
-  .extend({ expectedVersionId: ne });
+const chkPatchB = B.stripDefaults(chkCreateB).omit({ kind: true }).partial().extend({ expectedVersionId: ne });
 const searchQ = S.knowledgeSearchQuerySchema.extend({
   kinds: arrStr(S.knowledgeTargetKindSchema, ['document', 'faq', 'wiki']),
   folders: arrStr(str),
@@ -226,9 +200,7 @@ const faqCreateB = obj({
   folderId: defFolder,
   tags: tagArr.default([]),
 });
-const faqUpdB = B.stripDefaults(faqCreateB)
-  .partial()
-  .extend({ faq: S.knowledgeFaqInputSchema, expectedVersionId: ne });
+const faqUpdB = B.stripDefaults(faqCreateB).partial().extend({ faq: S.knowledgeFaqInputSchema, expectedVersionId: ne });
 const faqBatchItem = obj({ documentId: ne, versionId: B.oId, expectedVersionId: nId.optional() });
 const faqBatchB = obj({
   action: enm('publish enable disable delete'),
@@ -249,8 +221,7 @@ const profBase = obj({
 const profCreateB = profBase.superRefine((v, ctx) => {
   if (v.kind !== 'asr') return;
   const add = (p: string, m: string) => ctx.addIssue({ code: 'custom', path: [p], message: m });
-  if (v.embeddingProtocol !== 'openai')
-    add('embeddingProtocol', 'ASR profile 固定使用 openai 转录协议');
+  if (v.embeddingProtocol !== 'openai') add('embeddingProtocol', 'ASR profile 固定使用 openai 转录协议');
   if (v.imageInputEnabled) add('imageInputEnabled', 'ASR profile 不支持图片输入');
 });
 const profPatchB = B.stripDefaults(profBase)
@@ -271,10 +242,7 @@ const wkCreateB = obj({
   parentId: nId.optional(),
   position: int.min(0).optional(),
 });
-const wkPatchB = wkCreateB
-  .omit({ slug: true })
-  .partial()
-  .extend({ markdown: B.oId, expectedVersion: nId.optional() });
+const wkPatchB = wkCreateB.omit({ slug: true }).partial().extend({ markdown: B.oId, expectedVersion: nId.optional() });
 const diffQ = obj({ fromVersionId: ne, toVersionId: ne });
 const evalCase = obj({
   q: trim(500),
@@ -300,9 +268,9 @@ const faqErr = <const Code extends S.ErrorCode>(code: Code) => ({
   data: faqBatchProb.extend({ code: z.literal(code) }),
 });
 const faqBatchErrors = {
-  ...(Object.fromEntries(
-    Object.keys(B.contractErrors).map((c) => [c, faqErr(c as S.ErrorCode)]),
-  ) as { [C in keyof typeof B.contractErrors]: ReturnType<typeof faqErr> }),
+  ...(Object.fromEntries(Object.keys(B.contractErrors).map((c) => [c, faqErr(c as S.ErrorCode)])) as {
+    [C in keyof typeof B.contractErrors]: ReturnType<typeof faqErr>;
+  }),
   CONFLICT: faqErr('CONFLICT'),
   CONFLICT_STALE: faqErr('CONFLICT_STALE'),
 };
@@ -343,10 +311,7 @@ const rebuildB = obj({
   chunksOnly: ovrDef,
   confirmOverwriteManualChunks: ovrDef,
 });
-const faqBatchOut = B.statusBody(
-  200,
-  obj({ results: arr(B.omit(batchItemOut, 'newDocumentId jobId')) }),
-);
+const faqBatchOut = B.statusBody(200, obj({ results: arr(B.omit(batchItemOut, 'newDocumentId jobId')) }));
 const tagNameB = obj({ name: trim(64) });
 const diffOut = obj({
   ...B.strs('fromVersionId toVersionId'),

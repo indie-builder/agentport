@@ -2,13 +2,7 @@ import * as S from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { type ComponentProps, type ReactNode, useState } from 'react';
-import {
-  type Control,
-  Controller,
-  type FieldPath,
-  type FieldValues,
-  type UseFormReturn,
-} from 'react-hook-form';
+import { type Control, Controller, type FieldPath, type FieldValues, type UseFormReturn } from 'react-hook-form';
 import { z } from 'zod';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { DialogShell } from '../../components/dialog-shell.js';
@@ -263,8 +257,7 @@ const serverFormSchema = z
 const serverToForm = (s: S.Server): FormVals => {
   if (s.kind === 'knowledge' || s.kind === 'data_domain') return EMPTY_FORM;
   const base = { ...EMPTY_FORM, kind: s.kind, name: s.name, description: s.description };
-  if (s.kind === 'stdio')
-    return { ...base, command: s.command, args: s.args.join('\n'), pairs: fmtPairs(s.env) };
+  if (s.kind === 'stdio') return { ...base, command: s.command, args: s.args.join('\n'), pairs: fmtPairs(s.env) };
   return s.kind === 'http'
     ? { ...base, url: s.url, pairs: fmtPairs(s.headers) }
     : { ...base, baseUrl: s.baseUrl, pairs: fmtPairs(s.headers) };
@@ -275,9 +268,7 @@ const catalogToForm = (c: S.ConnectorCatalogItem): FormVals => ({
   kind: c.kind,
   name: c.slug,
   description: c.description,
-  ...(c.kind === 'stdio'
-    ? { command: c.command ?? '', args: (c.args ?? []).join('\n') }
-    : { url: c.url ?? '' }),
+  ...(c.kind === 'stdio' ? { command: c.command ?? '', args: (c.args ?? []).join('\n') } : { url: c.url ?? '' }),
 });
 
 function ServerFields(p: {
@@ -289,9 +280,7 @@ function ServerFields(p: {
 }) {
   const { form, creating, viewOnly, pending } = p;
   const kind = form.watch('kind');
-  const secretHint = viewOnly
-    ? '密钥只以 •••• 显示。'
-    : '保存后密钥只以 •••• 返回；保持 •••• 不动即沿用原值。';
+  const secretHint = viewOnly ? '密钥只以 •••• 显示。' : '保存后密钥只以 •••• 返回；保持 •••• 不动即沿用原值。';
   const common = { control: form.control, disabled: pending, readOnly: viewOnly };
   return (
     <>
@@ -318,9 +307,7 @@ function ServerFields(p: {
             {(['stdio', 'http', 'generated'] as const).map((k) => (
               <ToggleGroupItem key={k} value={k} size="tile">
                 <span>{KIND_META[k].label}</span>
-                <span className="text-sm font-normal text-muted-foreground">
-                  {KIND_META[k].newHint}
-                </span>
+                <span className="text-sm font-normal text-muted-foreground">{KIND_META[k].newHint}</span>
               </ToggleGroupItem>
             ))}
           </ToggleGroup>
@@ -346,15 +333,7 @@ function ServerFields(p: {
           />
           {kind === 'stdio' ? (
             <>
-              <IdField
-                {...common}
-                name="command"
-                id="server-command"
-                label="命令"
-                required
-                mono
-                placeholder="npx"
-              />
+              <IdField {...common} name="command" id="server-command" label="命令" required mono placeholder="npx" />
               <TextareaField
                 control={form.control}
                 name="args"
@@ -384,13 +363,9 @@ function ServerFields(p: {
                 label={kind === 'http' ? 'URL' : 'Base URL'}
                 required
                 mono
-                placeholder={
-                  kind === 'http' ? 'https://example.com/mcp' : 'https://api.example.com/v1'
-                }
+                placeholder={kind === 'http' ? 'https://example.com/mcp' : 'https://api.example.com/v1'}
                 description={
-                  kind === 'http'
-                    ? 'MCP 端点地址，平台直接与它通信。'
-                    : '上游 API 的根地址；工具路径会拼在它后面。'
+                  kind === 'http' ? 'MCP 端点地址，平台直接与它通信。' : '上游 API 的根地址；工具路径会拼在它后面。'
                 }
               />
               <TextareaField
@@ -426,11 +401,7 @@ export function ServerFormDialog(p: {
 }) {
   const creating = p.server === null;
   const viewOnly = Boolean(p.readOnly) && !creating;
-  const defaults = p.server
-    ? serverToForm(p.server)
-    : p.initial
-      ? catalogToForm(p.initial)
-      : EMPTY_FORM;
+  const defaults = p.server ? serverToForm(p.server) : p.initial ? catalogToForm(p.initial) : EMPTY_FORM;
   const create = Q.useCreateServer();
   const update = Q.useUpdateServer();
   const [baseline, setBaseline] = useState(p.server);
@@ -457,13 +428,7 @@ export function ServerFormDialog(p: {
         )}
       >
         <F.FieldGroup className="gap-4">
-          <ServerFields
-            form={readonlyForm}
-            creating={false}
-            viewOnly
-            pending={false}
-            onKind={setKind}
-          />
+          <ServerFields form={readonlyForm} creating={false} viewOnly pending={false} onKind={setKind} />
         </F.FieldGroup>
       </ModalBox>
     );
@@ -555,13 +520,7 @@ export function ServerFormDialog(p: {
           >
             {reloadErr && <F.FieldError>{reloadErr}</F.FieldError>}
           </ConfirmDialog>
-          <ServerFields
-            form={form}
-            creating={creating}
-            viewOnly={false}
-            pending={pending}
-            onKind={setKind}
-          />
+          <ServerFields form={form} creating={creating} viewOnly={false} pending={pending} onKind={setKind} />
         </>
       )}
     </FormDialog>
@@ -585,9 +544,7 @@ export function ConnectorCatalogDialog(p: {
       {(_, finish) => (
         <>
           {catalog.isPending && <ST.LoadingState rows={3} />}
-          {catalog.isError && (
-            <ST.ErrorState error={catalog.error} onRetry={() => void catalog.refetch()} />
-          )}
+          {catalog.isError && <ST.ErrorState error={catalog.error} onRetry={() => void catalog.refetch()} />}
           {catalog.data && (
             <ul aria-label="连接器目录" className="flex flex-col divide-y border-y">
               {catalog.data.map((item) => (
@@ -611,13 +568,9 @@ export function ConnectorCatalogDialog(p: {
                         {[item.command, ...(item.args ?? [])].filter(Boolean).join(' ')}
                       </code>
                       {item.envKeys?.length ? (
-                        <p className="break-words font-mono">
-                          需要环境变量：{item.envKeys.join('、')}
-                        </p>
+                        <p className="break-words font-mono">需要环境变量：{item.envKeys.join('、')}</p>
                       ) : null}
-                      <p className="text-danger">
-                        保存并测试时会在隔离沙盒中执行上述命令；仍请确认命令来源可信。
-                      </p>
+                      <p className="text-danger">保存并测试时会在隔离沙盒中执行上述命令；仍请确认命令来源可信。</p>
                     </div>
                   )}
                   <a
@@ -683,8 +636,7 @@ export function DeleteServerDialog(p: {
                   {toolCount > 0 ? '，会一并删除' : ''}
                 </li>
                 <li>
-                  智能体 <span className="font-mono tabular-nums">{total}</span> 个
-                  {total > 0 ? '，会失去这些工具' : ''}
+                  智能体 <span className="font-mono tabular-nums">{total}</span> 个{total > 0 ? '，会失去这些工具' : ''}
                 </li>
               </ul>
               {bound.length > 0 && (

@@ -76,11 +76,7 @@ test('creates a channel from the list and binds an agent in its detail', {
   expect((await fixture('channels', 'bindingCount', channelId, agent.id))[0]?.count).toBe('1');
 });
 
-test('a message without @ does not wake an agent', { session: 'admin' }, async ({
-  app,
-  screen,
-  browser,
-}) => {
+test('a message without @ does not wake an agent', { session: 'admin' }, async ({ app, screen, browser }) => {
   await app.open('/channels');
   const agent = await mkAgent(browser, 'no-wake');
   const channel = await mkChannel(browser, 'no-wake');

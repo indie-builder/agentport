@@ -4,37 +4,13 @@ import { memoryPolicySchema } from './memory.js';
 import { DEFAULT_JOB_RETENTION } from './run-stream.js';
 import * as Z from './z.js';
 
-const {
-  T,
-  TS,
-  E,
-  L,
-  F,
-  arr,
-  b,
-  du,
-  en,
-  lit,
-  n,
-  ne,
-  obj,
-  patchOf,
-  posInt,
-  rec,
-  s,
-  sa,
-  sobj,
-  tne,
-  tr,
-} = Z;
+const { T, TS, E, L, F, arr, b, du, en, lit, n, ne, obj, patchOf, posInt, rec, s, sa, sobj, tne, tr } = Z;
 type Inf<T extends z.ZodType> = Z.Inf<T>;
 
 export type { AgentResourceVersions, ResolvedRuntimeEnvironment } from './z.js';
 
 export const permissionModeSchema = E('default,acceptEdits,plan,dontAsk');
-export const BUILTIN_TOOLS = L(
-  'Bash,Read,Write,Edit,Glob,Grep,NotebookEdit,WebFetch,WebSearch,Agent,TaskStop',
-);
+export const BUILTIN_TOOLS = L('Bash,Read,Write,Edit,Glob,Grep,NotebookEdit,WebFetch,WebSearch,Agent,TaskStop');
 export const DEFAULT_DISALLOWED_TOOLS: readonly string[] = L(
   'Read,Write,Edit,Glob,Grep,NotebookEdit,WebFetch,WebSearch,Agent,TaskStop,ListAgents,SendMessage,EndConversation,Monitor,SendUserMessage',
 );
@@ -42,9 +18,7 @@ export const SUB_AGENT_DUPLICATE_MESSAGE = '同一个智能体被重复选为子
 export const SUB_AGENT_SELF_MESSAGE = '智能体不能把自己设为子智能体';
 export const SUB_AGENT_MISSING_MESSAGE = '选中的子智能体已被删除，请刷新后重新选择';
 export const SUB_AGENT_PLUGIN_BINDING_MESSAGE = '子智能体不能绑定插件；插件在会话级加载';
-export const CONFIGURABLE_DISALLOWED_TOOLS: readonly string[] = L(
-  'Agent,TaskStop,ListAgents,SendMessage',
-);
+export const CONFIGURABLE_DISALLOWED_TOOLS: readonly string[] = L('Agent,TaskStop,ListAgents,SendMessage');
 export function disallowedToolsFor(input: {
   allowedTools: readonly string[];
   allowSubAgents: boolean;
@@ -55,8 +29,7 @@ export function disallowedToolsFor(input: {
   return DEFAULT_DISALLOWED_TOOLS.filter((t) =>
     t === 'Read' || t === 'Write' || t === 'Edit'
       ? !input.keepFileTools
-      : !cfg.has(t) ||
-        (t === 'Agent' || t === 'TaskStop' ? !input.allowSubAgents : !allowed.has(t)),
+      : !cfg.has(t) || (t === 'Agent' || t === 'TaskStop' ? !input.allowSubAgents : !allowed.has(t)),
   );
 }
 
@@ -128,10 +101,10 @@ const safeRelPath = ne
     /^(?!.*(?:^|\/)\.{1,2}(?:\/|$))[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/,
     '路径必须是相对路径，且不能包含 .、.. 或空路径段',
   );
-export const skillInputSchema = T(
-  'description:ne:500,body:s0,license:so:200,compatibility:so:200,metadata:ro',
-  { slug: slugSchema, name: displayNameSchema },
-);
+export const skillInputSchema = T('description:ne:500,body:s0,license:so:200,compatibility:so:200,metadata:ro', {
+  slug: slugSchema,
+  name: displayNameSchema,
+});
 export type SkillInput = Inf<typeof skillInputSchema>;
 export const skillStatusSchema = E('draft,pending,published,rejected');
 export const skillSchema = skillInputSchema.and(
@@ -157,10 +130,7 @@ export const agentHooksConfigSchema = z
   .record(ne.max(100), z.unknown())
   .nullable()
   .default(null)
-  .refine(
-    (c) => c === null || Z.utf8Bytes(JSON.stringify(c)) <= 65_536,
-    'hooks 配置不能超过 65536 字节',
-  );
+  .refine((c) => c === null || Z.utf8Bytes(JSON.stringify(c)) <= 65_536, 'hooks 配置不能超过 65536 字节');
 export const agentHookFileInputSchema = TS('content:d:200000,executable:b0', {
   path: agentHookFilePathSchema,
 });
@@ -185,23 +155,17 @@ export function findSkillResourcePathConflict(
   return undefined;
 }
 export const skillFileInputSchema = T('content:d:200000', {
-  path: safeRelPath.refine(
-    (p) => findSkillResourcePathConflict([p]) === undefined,
-    '资源路径不能占用 SKILL.md',
-  ),
+  path: safeRelPath.refine((p) => findSkillResourcePathConflict([p]) === undefined, '资源路径不能占用 SKILL.md'),
 });
 export const skillFileSchema = skillFileInputSchema.and(T('id,createdAt'));
 export type SkillFile = Inf<typeof skillFileSchema>;
 export const ruleInputSchema = T('content:d:100000,globs:d:1000', { slug: slugSchema });
 export const ruleSchema = ruleInputSchema.and(agentOwnedTs);
 export type Rule = Inf<typeof ruleSchema>;
-export const outputStyleInputSchema = T(
-  'description:d:500,keepCodingInstructions:b0,body:d:50000',
-  { slug: slugSchema },
-);
-export const outputStyleSchema = outputStyleInputSchema.and(
-  T('id,createdAt,updatedAt,agentId,isSelected:b'),
-);
+export const outputStyleInputSchema = T('description:d:500,keepCodingInstructions:b0,body:d:50000', {
+  slug: slugSchema,
+});
+export const outputStyleSchema = outputStyleInputSchema.and(T('id,createdAt,updatedAt,agentId,isSelected:b'));
 export type OutputStyle = Inf<typeof outputStyleSchema>;
 
 export const marketViewSchema = E('all-time,trending,hot');
@@ -209,34 +173,25 @@ export type MarketView = Inf<typeof marketViewSchema>;
 export const marketSkillSchema = T('id:ne,source:ne,slug:ne,name:ne,installs:ni');
 export type MarketSkill = Inf<typeof marketSkillSchema>;
 export const marketInstallInputSchema = obj({
-  id: s.regex(
-    /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9][A-Za-z0-9._-]*$/,
-    '市场技能 id 必须是 owner/repo/skill',
-  ),
+  id: s.regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/[A-Za-z0-9][A-Za-z0-9._-]*$/, '市场技能 id 必须是 owner/repo/skill'),
 });
 export type MarketInstallInput = Inf<typeof marketInstallInputSchema>;
 
 const slugContent = arr(T('slug,content')).default([]);
 const execFiles = arr(T('path,content,executable:b')).default([]);
-export const workspaceFilesSchema = T(
-  'mcpJson,claudeMd,agentMd,settingsJson,selectedOutputStyle:sn0',
-  {
-    skills: arr(T('slug,content', { files: arr(T('path,content')).default([]) })).default([]),
-    ...F('subAgents,workflows,rules,outputStyles', slugContent),
-    hookFiles: execFiles,
-    plugins: arr(obj({ slug: s, files: execFiles })).default([]),
-  },
-);
+export const workspaceFilesSchema = T('mcpJson,claudeMd,agentMd,settingsJson,selectedOutputStyle:sn0', {
+  skills: arr(T('slug,content', { files: arr(T('path,content')).default([]) })).default([]),
+  ...F('subAgents,workflows,rules,outputStyles', slugContent),
+  hookFiles: execFiles,
+  plugins: arr(obj({ slug: s, files: execFiles })).default([]),
+});
 export type WorkspaceFiles = Inf<typeof workspaceFilesSchema>;
 
 export const PLUGIN_ZIP_MAX_BYTES = 4_194_304;
 export const PLUGIN_FILE_MAX_CODE_UNITS = 200_000;
 export const pluginFilePathSchema = ne
   .max(300)
-  .regex(
-    /^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._\-/]+$/,
-    '路径必须是相对路径，且不能包含 .. 或绝对路径',
-  )
+  .regex(/^(?!\/)(?!.*(?:^|\/)\.\.(?:\/|$))[A-Za-z0-9._\-/]+$/, '路径必须是相对路径，且不能包含 .. 或绝对路径')
   .refine(
     (p) => p.split('/').every((seg) => seg !== '' && seg !== '.' && seg !== '..'),
     '插件路径不能包含空段、. 或 ..',
@@ -253,9 +208,7 @@ export const pluginInputSchema = T('name:ne:128,description:d:500,version:d:64',
   files: arr(pluginFileInputSchema).default([]),
 });
 export type PluginInput = Inf<typeof pluginInputSchema>;
-export const pluginSchema = pluginInputSchema.and(
-  T('id,createdAt,updatedAt,runtimeName,sourceId:sn'),
-);
+export const pluginSchema = pluginInputSchema.and(T('id,createdAt,updatedAt,runtimeName,sourceId:sn'));
 export type Plugin = Inf<typeof pluginSchema>;
 export const pluginWithAgentCountSchema = pluginSchema.and(T('agentCount:ni'));
 export type PluginWithAgentCount = Inf<typeof pluginWithAgentCountSchema>;
@@ -280,16 +233,11 @@ const nativeMarketplaceSchema = ne
     const u = Z.parseUrl(v);
     return u !== null && u.hostname !== '' && !Z.hasEmbeddedCredentials(u);
   }, '市场来源只接受 GitHub owner/repo 或 https URL');
-const nativeNameSchema = ne
-  .max(64)
-  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, '插件名只允许小写字母、数字和 -');
+const nativeNameSchema = ne.max(64).regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/, '插件名只允许小写字母、数字和 -');
 const nativeIdSchema = s
   .min(3)
   .max(200)
-  .regex(
-    /^[a-z0-9]+(?:-[a-z0-9]+)*@[A-Za-z0-9][A-Za-z0-9._-]*$/,
-    '插件标识必须形如 name@marketplace',
-  );
+  .regex(/^[a-z0-9]+(?:-[a-z0-9]+)*@[A-Za-z0-9][A-Za-z0-9._-]*$/, '插件标识必须形如 name@marketplace');
 export const nativeInstalledPluginSchema = T('version:d:64', { pluginId: nativeIdSchema });
 export type NativeInstalledPlugin = Inf<typeof nativeInstalledPluginSchema>;
 export const nativePluginActionSchema = du('action', [
@@ -335,10 +283,7 @@ export const nativePluginOutputSchema = z.union([
     files: arr(pluginFileInputSchema)
       .max(AGENT_PACKAGE_MAX_ENTRIES, `插件文件数超过 ${AGENT_PACKAGE_MAX_ENTRIES} 个`)
       .superRefine((files, ctx) => {
-        if (
-          files.reduce((sum, f) => sum + Z.utf8Bytes(f.content), 0) >
-          AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES
-        )
+        if (files.reduce((sum, f) => sum + Z.utf8Bytes(f.content), 0) > AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES)
           ctx.addIssue({
             code: 'custom',
             message: `插件文件总大小超过 ${AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES} 字节`,
@@ -414,11 +359,7 @@ export function previewMcpEntry(
       env: values,
     };
   const url =
-    server.kind === 'data_domain' || server.kind === 'knowledge'
-      ? ''
-      : server.kind === 'generated'
-        ? c.baseUrl
-        : c.url;
+    server.kind === 'data_domain' || server.kind === 'knowledge' ? '' : server.kind === 'generated' ? c.baseUrl : c.url;
   return {
     type: 'http',
     url: typeof url === 'string' && url ? maskUrlCredentials(url) : '',
@@ -427,12 +368,7 @@ export function previewMcpEntry(
 }
 export const knowledgeTokenEnv = (serverName: string): string =>
   `KNOWLEDGE_${serverName.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_TOKEN`;
-export const knowledgeMcpEntry = (input: {
-  apiUrl: string;
-  serverId: string;
-  runId: string;
-  runToken: string;
-}) => ({
+export const knowledgeMcpEntry = (input: { apiUrl: string; serverId: string; runId: string; runToken: string }) => ({
   type: 'http' as const,
   url: `${input.apiUrl.replace(/\/$/, '')}${mcpEndpointPath(input.serverId)}`,
   headers: { Authorization: `Bearer ${input.runToken}`, 'x-agentport-run-id': input.runId },
@@ -455,10 +391,7 @@ export const httpUrlSchema = z
 const plainStr = s.refine((v) => !v.includes('${'), '不支持模板占位符');
 export const mcpJsonEntrySchema = z.preprocess(
   (v) =>
-    typeof v === 'object' &&
-    v !== null &&
-    !Array.isArray(v) &&
-    (v as { type?: unknown }).type === undefined
+    typeof v === 'object' && v !== null && !Array.isArray(v) && (v as { type?: unknown }).type === undefined
       ? { ...v, type: 'stdio' as const }
       : v,
   du('type', [
@@ -486,21 +419,12 @@ export const generatedServerSchema = T('description:d:500,kind:l:generated,heade
   name: slugSchema,
   baseUrl: httpUrlSchema,
 });
-export const serverInputSchema = du('kind', [
-  stdioServerSchema,
-  httpServerSchema,
-  generatedServerSchema,
-]);
+export const serverInputSchema = du('kind', [stdioServerSchema, httpServerSchema, generatedServerSchema]);
 export type ServerInput = Inf<typeof serverInputSchema>;
-const serverIdFields = T(
-  'id,createdAt,updatedAt,lastTestedAt:sno,lastTestOk:bno,lastToolCount:ino',
-  {
-    lastTestRuntimeEnvironment: Z.resolvedRuntimeEnvironmentSchema.nullable().optional(),
-  },
-).shape;
-const maskedHttpUrl = z
-  .url({ protocol: /^https?$/ })
-  .refine((v) => maskUrlCredentials(v) === v, 'URL凭证必须脱敏');
+const serverIdFields = T('id,createdAt,updatedAt,lastTestedAt:sno,lastTestOk:bno,lastToolCount:ino', {
+  lastTestRuntimeEnvironment: Z.resolvedRuntimeEnvironmentSchema.nullable().optional(),
+}).shape;
+const maskedHttpUrl = z.url({ protocol: /^https?$/ }).refine((v) => maskUrlCredentials(v) === v, 'URL凭证必须脱敏');
 export const serverSchema = du('kind', [
   stdioServerSchema.extend(serverIdFields),
   httpServerSchema.extend({ ...serverIdFields, url: maskedHttpUrl }),
@@ -626,18 +550,10 @@ export type AgentPackageSidecar = Inf<typeof agentPackageSidecarSchema>;
 export type PackageServer = Inf<typeof packageServerSchema>;
 export type PackageSubAgent = Inf<typeof packageSubAgentSchema>;
 
-export const providerErrorKindSchema = E(
-  'network,timeout,rate_limit,auth,upstream,content_blocked',
-);
+export const providerErrorKindSchema = E('network,timeout,rate_limit,auth,upstream,content_blocked');
 export type ProviderErrorKind = Inf<typeof providerErrorKindSchema>;
 export const providerErrorKindForStatus = (status: number): ProviderErrorKind =>
-  status === 401 || status === 403
-    ? 'auth'
-    : status === 429
-      ? 'rate_limit'
-      : status === 408
-        ? 'timeout'
-        : 'upstream';
+  status === 401 || status === 403 ? 'auth' : status === 429 ? 'rate_limit' : status === 408 ? 'timeout' : 'upstream';
 export const PROVIDER_TIMEOUT_MESSAGE = '请求超时';
 export const PROVIDER_NETWORK_MESSAGE = '网络错误';
 export const modelProviderProtocolSchema = lit('anthropic');
@@ -680,9 +596,7 @@ export const runtimeEnvironmentInputSchema = T('name:tne:64', {
 export type RuntimeEnvironmentInput = Inf<typeof runtimeEnvironmentInputSchema>;
 export const runtimeEnvironmentPatchSchema = patchOf(runtimeEnvironmentInputSchema);
 export type RuntimeEnvironmentPatch = Inf<typeof runtimeEnvironmentPatchSchema>;
-export const runtimeEnvironmentSchema = T(
-  'id,createdAt,updatedAt,name,dockerfile,isDefault:b,onlineVersionId:sn',
-);
+export const runtimeEnvironmentSchema = T('id,createdAt,updatedAt,name,dockerfile,isDefault:b,onlineVersionId:sn');
 export type RuntimeEnvironment = Inf<typeof runtimeEnvironmentSchema>;
 export const runtimeEnvironmentVersionSchema = T(
   'id,environmentId,dockerfile,baseImageId,imageTag:sn,imageId:sn,buildLog,logTruncated:b,error:sn,startedAt:sn,finishedAt:sn,createdAt,status:e:queued|building|ready|failed',

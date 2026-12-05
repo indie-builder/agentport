@@ -97,12 +97,14 @@ const CHANGE_META = {
   removed: ['删除', 'danger'],
 } as const;
 
-export const emptySpec = (
-  icon: ReactNode,
-  title: string,
-  description: string,
-  o?: Partial<EmptySpec>,
-): EmptySpec => ({ variant: 'stage', scale: 'section', icon, title, description, ...o });
+export const emptySpec = (icon: ReactNode, title: string, description: string, o?: Partial<EmptySpec>): EmptySpec => ({
+  variant: 'stage',
+  scale: 'section',
+  icon,
+  title,
+  description,
+  ...o,
+});
 
 export function AsyncSection(p: {
   title: string;
@@ -124,9 +126,7 @@ export function AsyncSection(p: {
       {p.toolbar && <P.PageToolbar>{p.toolbar}</P.PageToolbar>}
       {p.before}
       {p.q.isPending && <St.LoadingState rows={3} />}
-      {p.q.isError && !p.q.data && (
-        <St.ErrorState error={p.q.error} onRetry={() => void p.q.refetch()} />
-      )}
+      {p.q.isError && !p.q.data && <St.ErrorState error={p.q.error} onRetry={() => void p.q.refetch()} />}
       {filtered && !p.q.isPending && p.count === 0 && p.filter && (
         <St.EmptyState
           variant="filter"
@@ -144,10 +144,7 @@ export function AsyncSection(p: {
   );
 }
 
-export const InspectorBody = <T,>(p: {
-  q: AsyncQ<T | undefined>;
-  children: (data: T) => ReactNode;
-}) => (
+export const InspectorBody = <T,>(p: { q: AsyncQ<T | undefined>; children: (data: T) => ReactNode }) => (
   <>
     {p.q.isPending && <St.LoadingState rows={3} />}
     {p.q.isError && <St.ErrorState error={p.q.error} onRetry={() => void p.q.refetch()} />}
@@ -211,11 +208,7 @@ export function IdentitiesSection(p: { id: string; canUpdate: boolean }) {
         <SmBtn aria-label={`编辑身份 ${lbl}`} onClick={pickTrigger(trigRef, setEditing, r)}>
           编辑
         </SmBtn>
-        <SmBtn
-          variant="destructive"
-          aria-label={`删除身份 ${lbl}`}
-          onClick={pickTrigger(rmRef, setRemoving, r)}
-        >
+        <SmBtn variant="destructive" aria-label={`删除身份 ${lbl}`} onClick={pickTrigger(rmRef, setRemoving, r)}>
           删除
         </SmBtn>
       </div>
@@ -225,9 +218,7 @@ export function IdentitiesSection(p: { id: string; canUpdate: boolean }) {
     col('businessId', '业务用户', 'minmax(140px,1fr)', userCell, { locked: true }),
     col('properties', '属性', 'minmax(200px,2fr)', propsCell),
     col('updatedAt', '更新时间', '120px', (r) => muted(fRel(r.updatedAt))),
-    ...(p.canUpdate
-      ? [col('actions', '操作', '132px', actCell, { locked: true, align: 'end' })]
-      : []),
+    ...(p.canUpdate ? [col('actions', '操作', '132px', actCell, { locked: true, align: 'end' })] : []),
   ];
   const emptyAct = p.canUpdate ? (
     <SmBtn onClick={openAdd}>
@@ -291,12 +282,7 @@ export function IdentitiesSection(p: { id: string; canUpdate: boolean }) {
   );
 }
 
-export function ApprovalsSection(p: {
-  id: string;
-  canUpdate: boolean;
-  search: DetailSearch;
-  patch: PatchSearch;
-}) {
+export function ApprovalsSection(p: { id: string; canUpdate: boolean; search: DetailSearch; patch: PatchSearch }) {
   const status = p.search.approvalStatus ?? 'pending';
   const approvals = Q.useDataDomainQueryApprovals(p.id, {
     limit: 50,
@@ -437,13 +423,10 @@ const sqlCell = (l: QueryLog) => (
   </code>
 );
 const LOG_COLS: DataColumn<QueryLog>[] = [
-  col(
-    'createdAt',
-    '时间',
-    '132px',
-    (l) => <span className="text-xs text-muted-foreground">{fDT(l.createdAt)}</span>,
-    { locked: true, sortValue: (l) => l.createdAt },
-  ),
+  col('createdAt', '时间', '132px', (l) => <span className="text-xs text-muted-foreground">{fDT(l.createdAt)}</span>, {
+    locked: true,
+    sortValue: (l) => l.createdAt,
+  }),
   col('actor', '发起人', 'minmax(100px,0.9fr)', (l) => mono(l.actorBusinessId ?? '—')),
   col('version', '版本', '96px', (l) => (l.versionId ? mono(sId(l.versionId)) : muted('—'))),
   col('rowCount', '行数', '76px', (l) => l.rowCount ?? '—', { numeric: true }),
@@ -497,9 +480,7 @@ export function QueryLogsSection(p: { id: string; search: DetailSearch; patch: P
         <>
           <FilterSelect
             value={status}
-            onValueChange={(v) =>
-              p.patch({ queryStatus: v === 'all' ? undefined : (v as 'ok' | 'error') })
-            }
+            onValueChange={(v) => p.patch({ queryStatus: v === 'all' ? undefined : (v as 'ok' | 'error') })}
             options={LOG_OPTS}
             label="按查询状态过滤"
             className="w-36"
@@ -538,11 +519,7 @@ export function QueryLogsSection(p: { id: string; search: DetailSearch; patch: P
   );
 }
 
-export function EnrichmentSection(p: {
-  id: string;
-  readyVersions: DataDomainVersion[];
-  canBuild: boolean;
-}) {
+export function EnrichmentSection(p: { id: string; readyVersions: DataDomainVersion[]; canBuild: boolean }) {
   const proposals = Q.useDataDomainEnrichmentProposals(p.id);
   const [enrich, decide] = [Q.useEnrichDataDomain(), Q.useDecideDataDomainEnrichmentProposal()];
   const [viewing, setViewing] = useState<string | null>(null);
@@ -588,11 +565,7 @@ export function EnrichmentSection(p: {
         onSuccess: (res) => {
           setViewing(null);
           toastSuccess(
-            decision === 'approve'
-              ? res.version
-                ? `已批准，已创建版本 ${sId(res.version.id)}`
-                : '已批准'
-              : '已拒绝',
+            decision === 'approve' ? (res.version ? `已批准，已创建版本 ${sId(res.version.id)}` : '已批准') : '已拒绝',
           );
         },
         onError: toastError,
@@ -694,9 +667,7 @@ export function EnrichmentSection(p: {
                         return (
                           <div key={c.path} className="flex min-w-0 flex-col gap-2">
                             <div className="flex min-w-0 flex-wrap items-center gap-2">
-                              <code className="min-w-0 break-all font-mono text-xs text-fg">
-                                {c.path}
-                              </code>
+                              <code className="min-w-0 break-all font-mono text-xs text-fg">{c.path}</code>
                               {sb(tone, lbl)}
                             </div>
                             {c.status !== 'removed' && content !== undefined && (
@@ -725,10 +696,7 @@ export function EnrichmentSection(p: {
         {(proposals.data ?? []).map((pr) => {
           const [lbl, tone, Icon, spin] = PROPOSAL_META[pr.status];
           return (
-            <li
-              key={pr.id}
-              className="flex flex-wrap items-start gap-x-4 gap-y-2 border-b py-2.5 last:border-b-0"
-            >
+            <li key={pr.id} className="flex flex-wrap items-start gap-x-4 gap-y-2 border-b py-2.5 last:border-b-0">
               <div className="flex min-w-0 flex-1 flex-col gap-1">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                   {sb(

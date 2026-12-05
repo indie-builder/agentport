@@ -9,23 +9,13 @@ import { Button } from '../../components/ui/button.js';
 import * as NI from '../../components/ui/number-input.js';
 import { defined } from '../../components/ui/part-class.js';
 
-export const RetryNote = (p: {
-  title: string;
-  desc: string;
-  onRetry: () => unknown;
-  disabled?: boolean;
-}) => (
+export const RetryNote = (p: { title: string; desc: string; onRetry: () => unknown; disabled?: boolean }) => (
   <PageNote
     tone="danger"
     title={p.title}
     description={p.desc}
     action={
-      <Button
-        variant="outline"
-        size="sm"
-        disabled={Boolean(p.disabled)}
-        onClick={() => void p.onRetry()}
-      >
+      <Button variant="outline" size="sm" disabled={Boolean(p.disabled)} onClick={() => void p.onRetry()}>
         重试
       </Button>
     }
@@ -38,29 +28,11 @@ export const idleEmpty = (
   description?: string,
   action?: ReactNode,
   scale: 'inline' | 'section' = 'section',
-) => (
-  <EmptyState
-    variant="idle"
-    scale={scale}
-    icon={icon}
-    title={title}
-    {...defined({ description, action })}
-  />
-);
+) => <EmptyState variant="idle" scale={scale} icon={icon} title={title} {...defined({ description, action })} />;
 
-export type NumSpec<T extends FieldValues> = readonly [
-  FieldPath<T>,
-  string,
-  number,
-  'numeric' | 'decimal',
-  string?,
-];
+export type NumSpec<T extends FieldValues> = readonly [FieldPath<T>, string, number, 'numeric' | 'decimal', string?];
 
-export function SettingsNumDialog<
-  TData,
-  TValues extends FieldValues,
-  TOutput extends FieldValues = TValues,
->(p: {
+export function SettingsNumDialog<TData, TValues extends FieldValues, TOutput extends FieldValues = TValues>(p: {
   open?: boolean;
   onClose: () => void;
   title: string;
@@ -85,11 +57,7 @@ export function SettingsNumDialog<
   const s = p.query.data;
   if (!s) {
     const err = (
-      <ErrorState
-        error={p.query.error}
-        onRetry={() => void p.query.refetch()}
-        {...defined({ title: p.errorTitle })}
-      />
+      <ErrorState error={p.query.error} onRetry={() => void p.query.refetch()} {...defined({ title: p.errorTitle })} />
     );
     return (
       <InspectorSheet
@@ -141,9 +109,7 @@ export function SettingsNumDialog<
                   <NI.NumberInput
                     name={f.name}
                     value={Number.isFinite(f.value) ? (f.value as number) : null}
-                    onValueChange={(n, d) =>
-                      d?.reason === 'input-commit' ? d.cancel() : f.onChange(n ?? Number.NaN)
-                    }
+                    onValueChange={(n, d) => (d?.reason === 'input-commit' ? d.cancel() : f.onChange(n ?? Number.NaN))}
                     step={step}
                     disabled={off}
                     {...defined({ className: p.inputCls })}

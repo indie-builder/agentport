@@ -11,9 +11,7 @@ export function Accordion<T extends string = string>({
   className,
   ...props
 }: OptClass<ComponentProps<typeof P.Accordion<T>>>) {
-  return (
-    <P.Accordion<T> className={mergeClassName('flex w-full flex-col', className)} {...props} />
-  );
+  return <P.Accordion<T> className={mergeClassName('flex w-full flex-col', className)} {...props} />;
 }
 
 export const AccordionItem = styled(P.AccordionItem, 'not-last:border-b');

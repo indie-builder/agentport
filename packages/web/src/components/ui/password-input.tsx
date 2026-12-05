@@ -33,8 +33,7 @@ function PasswordInputToggle({
       {...props}
     >
       {children ??
-        ((s: PasswordInputState) =>
-          s.visible ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />)}
+        ((s: PasswordInputState) => (s.visible ? <EyeOff aria-hidden="true" /> : <Eye aria-hidden="true" />))}
     </PasswordInputTogglePrimitive>
   );
 }

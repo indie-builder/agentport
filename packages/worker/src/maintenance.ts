@@ -12,20 +12,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const OPS_ALERT_MS = 5 * 60 * 1000;
 type Retention = { runDays: number; messageDays: number; agentVersions: number };
 
-async function runOpsAlerts({
-  db,
-  logger,
-  redisUrl,
-}: {
-  db: Database;
-  logger: Logger;
-  redisUrl: string;
-}) {
+async function runOpsAlerts({ db, logger, redisUrl }: { db: Database; logger: Logger; redisUrl: string }) {
   const now = new Date();
-  const [settings, slo] = await Promise.all([
-    repo.governance.getAlertSettings(db),
-    repo.governance.getSloSettings(db),
-  ]);
+  const [settings, slo] = await Promise.all([repo.governance.getAlertSettings(db), repo.governance.getSloSettings(db)]);
   const failedRuns = settings.runFailures.enabled
     ? await repo.governance.countRecentFailedRuns(
         db,
@@ -102,9 +91,7 @@ async function runOpsAlerts({
       repo.ops.runWindowStats(db, since),
       repo.ops.providerWindowStats(db, since),
     ]);
-    const waits = queueCounts.flatMap((q) =>
-      q.oldestWaitingMs === null ? [] : [q.oldestWaitingMs],
-    );
+    const waits = queueCounts.flatMap((q) => (q.oldestWaitingMs === null ? [] : [q.oldestWaitingMs]));
     const statuses = S.evaluateSloStatuses({
       settings: slo,
       finishedRuns: runs.finished,
@@ -148,13 +135,10 @@ async function runOpsAlerts({
         input: { approvalId: r.id, serverId: r.serverId, toolName: r.toolName },
         status: 'ok',
       });
-      const sourceId =
-        r.channelId === null ? `approval:${r.runId}:${r.id}` : `channel-approval:${r.id}`;
+      const sourceId = r.channelId === null ? `approval:${r.runId}:${r.id}` : `channel-approval:${r.id}`;
       await repo.notifications
         .markBySource(db, 'approval', sourceId)
-        .catch((err: unknown) =>
-          logger.warn({ err, approvalId: r.id }, 'approval notification cleanup failed'),
-        );
+        .catch((err: unknown) => logger.warn({ err, approvalId: r.id }, 'approval notification cleanup failed'));
     }
   })().catch((err) => logger.warn({ err }, 'approval expiry reconcile failed'));
   if (!alerts.length) return;
@@ -169,12 +153,7 @@ async function runOpsAlerts({
   logger.info({ failedRuns, failed, waiting, alerts: alerts.length }, 'operations alerts checked');
 }
 
-async function runMaintenance(
-  db: Database,
-  logger: Logger,
-  retain: Retention,
-  workspacesDir: string,
-) {
+async function runMaintenance(db: Database, logger: Logger, retain: Retention, workspacesDir: string) {
   const startedAt = Date.now();
   const s = await repo.ops.getRetentionSettings(db);
   const eff: Retention = {
@@ -192,8 +171,7 @@ async function runMaintenance(
     .from(schema.conversations)
     .innerJoin(schema.agents, eq(schema.agents.id, schema.conversations.agentId));
   const retained = new Set<string>();
-  for (const c of convs)
-    for (const id of await outputMessageAnchors({ root: workspacesDir, ...c })) retained.add(id);
+  for (const c of convs) for (const id of await outputMessageAnchors({ root: workspacesDir, ...c })) retained.add(id);
   const pruneOpts = { retainedMessageIds: [...retained] };
   const runs = await repo.ops.pruneRuns(db, eff.runDays, pruneOpts);
   const orphanMessagesDeleted = await repo.ops.pruneOrphanMessages(db, eff.messageDays, pruneOpts);
@@ -204,10 +182,7 @@ async function runMaintenance(
       await removeChannelInputs({ root: workspacesDir, channelId: m.channelId, messageId: m.id });
       channelInputsCleaned += 1;
     } catch (err) {
-      logger.warn(
-        { err, channelId: m.channelId, messageId: m.id },
-        'channel inputs cleanup failed',
-      );
+      logger.warn({ err, channelId: m.channelId, messageId: m.id }, 'channel inputs cleanup failed');
     }
   }
   const summary = {

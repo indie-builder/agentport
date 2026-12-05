@@ -16,9 +16,7 @@ export const channelAgentStatusSchema = E('active,disconnected');
 export type ChannelAgentStatus = Inf<typeof channelAgentStatusSchema>;
 const cursorSchema = z.coerce.number().int().nonnegative().safe().default(0);
 
-export const channelSchema = T(
-  'id,createdAt,updatedAt,name,createdBy,description:sn,archivedAt:sn',
-);
+export const channelSchema = T('id,createdAt,updatedAt,name,createdBy,description:sn,archivedAt:sn');
 export type Channel = Inf<typeof channelSchema>;
 export const channelMemberSchema = T(
   'channelId,businessId,createdAt,name:sn,image:sn,lastReadSeq:sf,role:e:owner|admin|member|viewer',
@@ -38,9 +36,7 @@ export type ChannelMessage = Inf<typeof channelMessageSchema>;
 export const channelListItemSchema = channelSchema.extend({
   role: channelRoleSchema.nullable(),
   ...F('lastReadSeq,unreadCount,memberCount,agentCount', safeNn),
-  lastMessage: T(
-    'id,createdAt,authorBusinessId:sn,agentId:sn,seq:sf,kind:e:human|agent|system,body:s:200',
-  ).nullable(),
+  lastMessage: T('id,createdAt,authorBusinessId:sn,agentId:sn,seq:sf,kind:e:human|agent|system,body:s:200').nullable(),
 });
 export type ChannelListItem = Inf<typeof channelListItemSchema>;
 export const channelDetailSchema = channelSchema.extend({
@@ -59,22 +55,16 @@ export const channelMemberInputSchema = TS('role:e=member:owner|admin|member|vie
 });
 export const channelAgentInputSchema = TS('agentId:ne,autoWakeOnAll:b0');
 export const channelAgentWakeInputSchema = TS('autoWakeOnAll:b');
-export const channelMessageInputSchema = TS(
-  'clientMessageId:neo:160,mentions:neao:5,mentionAll:bo',
-  {
-    body: ne
-      .max(32000)
-      .refine((v) => v.trim().length > 0, '消息不能为空')
-      .optional(),
-    attachments: Z.chatAttachmentInputsSchema.optional(),
-  },
-).refine(
-  (v) => (v.body !== undefined && v.body.trim().length > 0) || (v.attachments?.length ?? 0) > 0,
-  {
-    message: '消息正文和附件至少提供一项',
-    path: ['body'],
-  },
-);
+export const channelMessageInputSchema = TS('clientMessageId:neo:160,mentions:neao:5,mentionAll:bo', {
+  body: ne
+    .max(32000)
+    .refine((v) => v.trim().length > 0, '消息不能为空')
+    .optional(),
+  attachments: Z.chatAttachmentInputsSchema.optional(),
+}).refine((v) => (v.body !== undefined && v.body.trim().length > 0) || (v.attachments?.length ?? 0) > 0, {
+  message: '消息正文和附件至少提供一项',
+  path: ['body'],
+});
 export const channelHandoffInputSchema = TS('sourceRunId:ne,targetAgentId:ne,note:tro:2000');
 export const channelMessagesQuerySchema = T('limit:ci:1..200=50', {
   after: cursorSchema,
@@ -94,10 +84,7 @@ export const channelEventSchema = du('type', [
   T('type:l:error,message', { code: Z.errorCodeSchema.optional() }),
 ]);
 export type ChannelEvent = Inf<typeof channelEventSchema>;
-export const channelMessageCreatedEvent = (
-  channelId: string,
-  message: ChannelMessage,
-): ChannelEvent => ({
+export const channelMessageCreatedEvent = (channelId: string, message: ChannelMessage): ChannelEvent => ({
   type: 'message.created',
   channelId,
   seq: message.seq,
@@ -113,8 +100,7 @@ export const channelRunFinishedEvent = (input: {
   ...input,
 });
 export const channelStreamKey = (channelId: string): string => `channel:${channelId}:events`;
-export const channelEventsConnectionName = (channelId: string): string =>
-  `channel-events:${channelId}`;
+export const channelEventsConnectionName = (channelId: string): string => `channel-events:${channelId}`;
 
 const extMsgSchema = s
   .min(1, '请输入消息')
@@ -149,8 +135,7 @@ export const webhookEndpointCreateInputSchema = TS(
     url: tr.overwrite((v) => v.replace(/[\t\n\r]/g, '')).optional(),
   },
 ).superRefine((input, ctx) => {
-  const issue = (path: string, message: string) =>
-    ctx.addIssue({ code: 'custom', path: [path], message });
+  const issue = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message });
   if (input.direction === 'inbound') {
     if (!input.agentId) issue('agentId', '入站端点必须选择专家');
     if (input.url !== undefined) issue('url', '入站端点不能配置 URL');
@@ -161,12 +146,8 @@ export const webhookEndpointCreateInputSchema = TS(
   else {
     const p = Z.parseUrl(input.url);
     if (!p || !/^https?:\/\//.test(input.url) || p.hostname === '')
-      issue(
-        'url',
-        p && !/^https?:$/.test(p.protocol) ? 'URL 必须使用 http 或 https' : '请输入合法的 URL',
-      );
-    else if (Z.hasEmbeddedCredentials(p))
-      issue('url', 'Webhook URL 不能包含账号密码，请移除 URL 中的用户名或密码');
+      issue('url', p && !/^https?:$/.test(p.protocol) ? 'URL 必须使用 http 或 https' : '请输入合法的 URL');
+    else if (Z.hasEmbeddedCredentials(p)) issue('url', 'Webhook URL 不能包含账号密码，请移除 URL 中的用户名或密码');
   }
   if (!input.events?.length) issue('events', '至少订阅一个事件');
   if (input.agentId !== undefined) issue('agentId', '出站端点不能绑定专家');

@@ -72,11 +72,7 @@ async function readRegular(i: ConvId, full: string, path: string, maxBytes?: num
   return readBoundedRegularFile(full, 'output', path, maxBytes);
 }
 
-async function loadManifest(
-  i: ConvId,
-  runId: string,
-  physRoot?: string,
-): Promise<OutputManifest | null> {
+async function loadManifest(i: ConvId, runId: string, physRoot?: string): Promise<OutputManifest | null> {
   const full = await outPath(
     i,
     [...convSegs(i), 'runs', ownerId(runId, 'runId'), 'manifest.json'],
@@ -88,9 +84,7 @@ async function loadManifest(
   const bytes = await Bun.file(full)
     .bytes()
     .catch((e: unknown) =>
-      hasErrorCode(e, 'ENOENT')
-        ? fail('NOT_FOUND', '产出文件不存在', { path: '/manifest.json' })
-        : Promise.reject(e),
+      hasErrorCode(e, 'ENOENT') ? fail('NOT_FOUND', '产出文件不存在', { path: '/manifest.json' }) : Promise.reject(e),
     );
   let json: unknown;
   try {
@@ -114,15 +108,12 @@ async function publishedVersions(i: ConvId) {
   const versions: Array<{ runId: string; manifest: OutputManifest }> = [];
   for (const e of entries) {
     if (e.name.startsWith('.')) continue;
-    if (e.isSymbolicLink())
-      fail('INVALID_INPUT', '产出路径不能经过符号链接', { path: `/${e.name}` });
+    if (e.isSymbolicLink()) fail('INVALID_INPUT', '产出路径不能经过符号链接', { path: `/${e.name}` });
     if (!e.isDirectory()) continue;
     const manifest = await loadManifest(i, e.name, phys);
     if (manifest) versions.push({ runId: e.name, manifest });
   }
-  return versions.sort(
-    (a, b) => cmp(b.manifest.createdAt, a.manifest.createdAt) || cmp(b.runId, a.runId),
-  );
+  return versions.sort((a, b) => cmp(b.manifest.createdAt, a.manifest.createdAt) || cmp(b.runId, a.runId));
 }
 
 export async function outputMessageAnchors(i: ConvId): Promise<string[]> {
@@ -147,8 +138,7 @@ async function draftEntries(
   const files: Array<{ path: string; data: Buffer }> = [];
   try {
     for await (const e of reader) {
-      if (++budget.entries > MAX_ENTRIES)
-        fail('INVALID_INPUT', '产出目录项超过上限', { path: `/${prefix}` });
+      if (++budget.entries > MAX_ENTRIES) fail('INVALID_INPUT', '产出目录项超过上限', { path: `/${prefix}` });
       const path = prefix ? `${prefix}/${e.name}` : e.name;
       const full = join(dir, e.name);
       if (e.isDirectory()) {
@@ -156,23 +146,14 @@ async function draftEntries(
         continue;
       }
       const safe = safePath(path);
-      if (++budget.files > MAX_FILES)
-        fail('INVALID_INPUT', '产出文件数超过上限', { path: `/${safe}` });
-      const data = await readRegular(
-        i,
-        full,
-        safe,
-        Math.min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - budget.bytes),
-      );
+      if (++budget.files > MAX_FILES) fail('INVALID_INPUT', '产出文件数超过上限', { path: `/${safe}` });
+      const data = await readRegular(i, full, safe, Math.min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - budget.bytes));
       budget.bytes += data.length;
-      if (budget.bytes > MAX_TOTAL_BYTES)
-        fail('INVALID_INPUT', '产出总字节超过上限', { path: `/${safe}` });
+      if (budget.bytes > MAX_TOTAL_BYTES) fail('INVALID_INPUT', '产出总字节超过上限', { path: `/${safe}` });
       files.push({ path: safe, data });
     }
   } finally {
-    await reader
-      .close()
-      .catch((e: unknown) => (hasErrorCode(e, 'ERR_DIR_CLOSED') ? undefined : Promise.reject(e)));
+    await reader.close().catch((e: unknown) => (hasErrorCode(e, 'ERR_DIR_CLOSED') ? undefined : Promise.reject(e)));
   }
   return files.sort((a, b) => cmp(a.path, b.path));
 }
@@ -180,16 +161,8 @@ async function draftEntries(
 async function copySnapshot(i: ConvId, m: OutputManifest, target: string) {
   const convDir = join(resolve(i.root), ...convSegs(i));
   for (const f of m.files) {
-    const data = await readRegular(
-      i,
-      join(convDir, 'runs', m.runId, 'files', ...f.path.split('/')),
-      f.path,
-    );
-    const dest = await outPath(
-      i,
-      [...relative(resolve(i.root), target).split(sep), ...f.path.split('/')],
-      f.path,
-    );
+    const data = await readRegular(i, join(convDir, 'runs', m.runId, 'files', ...f.path.split('/')), f.path);
+    const dest = await outPath(i, [...relative(resolve(i.root), target).split(sep), ...f.path.split('/')], f.path);
     await mkdir(dirname(dest), { recursive: true });
     await Bun.write(dest, data);
   }
@@ -220,9 +193,7 @@ export async function outputDraftBlockedReason(i: DraftId): Promise<string | nul
     .catch((e: unknown) => (isNotFound(e) ? null : Promise.reject(e)));
 }
 
-export async function prepareOutputDraft(
-  i: DraftId & { sourceRunId?: string; sourcePath?: string },
-): Promise<string> {
+export async function prepareOutputDraft(i: DraftId & { sourceRunId?: string; sourcePath?: string }): Promise<string> {
   if (i.sourcePath !== undefined && i.sourceRunId === undefined) {
     fail('INVALID_INPUT', '选择产出文件必须提供 sourceRunId', { path: '/sourceRunId' });
   }
@@ -239,10 +210,8 @@ export async function prepareOutputDraft(
     return draftDir;
   }
   const latest = (await publishedVersions(i))[0]?.manifest ?? null;
-  const source =
-    i.sourceRunId === undefined ? latest : await loadManifest(i, ownerId(i.sourceRunId, 'runId'));
-  if (i.sourceRunId !== undefined && !source)
-    fail('NOT_FOUND', '所选产出快照不存在', { path: `/${i.sourceRunId}` });
+  const source = i.sourceRunId === undefined ? latest : await loadManifest(i, ownerId(i.sourceRunId, 'runId'));
+  if (i.sourceRunId !== undefined && !source) fail('NOT_FOUND', '所选产出快照不存在', { path: `/${i.sourceRunId}` });
   const baseline = latest ?? source;
   const initial = i.sourceRunId !== undefined && sourcePath === undefined ? source : baseline;
   await withStagingDir(
@@ -268,15 +237,10 @@ export async function captureOutputDraft(i: DraftId & { sourceDir: string }): Pr
   const convRoot = await outPath(i, segs, 'conversationId');
   const runId = ownerId(i.runId, 'runId');
   const draftDir = await outPath(i, [...segs, 'drafts', runId], runId);
-  const srcDir = await outPath(
-    i,
-    relative(resolve(i.root), resolve(i.sourceDir)).split(sep),
-    'sourceDir',
-  );
+  const srcDir = await outPath(i, relative(resolve(i.root), resolve(i.sourceDir)).split(sep), 'sourceDir');
   const info = await lstatOrNull(srcDir);
   if (!info) fail('NOT_FOUND', '产出挂载目录不存在', { path: '/sourceDir' });
-  if (info.isSymbolicLink() || !info.isDirectory())
-    fail('INVALID_INPUT', '产出挂载目录非法', { path: '/sourceDir' });
+  if (info.isSymbolicLink() || !info.isDirectory()) fail('INVALID_INPUT', '产出挂载目录非法', { path: '/sourceDir' });
   const files = await draftEntries(i, srcDir, { files: 0, entries: 0, bytes: 0 });
   await withStagingDir(join(convRoot, 'drafts'), runId, draftDir, (s) => writeFileTree(s, files), {
     replaceMsg: '产出草稿目录非法',
@@ -307,8 +271,7 @@ export async function publishOutputSnapshot(
     .trim();
   const base = baseRunId ? await loadManifest(i, baseRunId) : null;
   const files = await draftEntries(i, draftDir, { files: 0, entries: 0, bytes: 0 });
-  if (files.length === 0 && (!base || base.files.length === 0))
-    return discardDraft(convRoot, runId);
+  if (files.length === 0 && (!base || base.files.length === 0)) return discardDraft(convRoot, runId);
   const baseMap = new Map(base?.files.map((f) => [f.path, f]) ?? []);
   const mFiles = files.map((f) => {
     const prev = baseMap.get(f.path);
@@ -321,11 +284,7 @@ export async function publishOutputSnapshot(
       changed: !prev || prev.sha256 !== sha256 || prev.size !== f.data.length,
     };
   });
-  if (
-    base &&
-    base.files.length === mFiles.length &&
-    mFiles.every((f) => baseMap.get(f.path)?.sha256 === f.sha256)
-  ) {
+  if (base && base.files.length === mFiles.length && mFiles.every((f) => baseMap.get(f.path)?.sha256 === f.sha256)) {
     return discardDraft(convRoot, runId);
   }
   const manifest = outputManifestSchema.parse({
@@ -354,14 +313,11 @@ const cursorSchema = z.object({
 export async function listOutputFiles(
   i: ConvId & { limit: number; before?: string; runId?: string },
 ): Promise<OutputList> {
-  if (!Number.isInteger(i.limit) || i.limit < 1)
-    fail('INVALID_INPUT', 'limit 必须是正整数', { path: '/limit' });
+  if (!Number.isInteger(i.limit) || i.limit < 1) fail('INVALID_INPUT', 'limit 必须是正整数', { path: '/limit' });
   let cursor: z.infer<typeof cursorSchema> | null = null;
   if (i.before !== undefined) {
     try {
-      const p = cursorSchema.safeParse(
-        JSON.parse(Buffer.from(i.before, 'base64url').toString('utf8')),
-      );
+      const p = cursorSchema.safeParse(JSON.parse(Buffer.from(i.before, 'base64url').toString('utf8')));
       if (p.success) cursor = p.data;
     } catch {}
     if (!cursor) fail('INVALID_INPUT', INVALID_CURSOR_MESSAGE, { path: '/cursor' });
@@ -376,11 +332,7 @@ export async function listOutputFiles(
       .sort((a, b) => cmp(a.path, b.path));
     for (const item of changed) {
       if (cursor) {
-        if (
-          item.createdAt === cursor.createdAt &&
-          item.runId === cursor.runId &&
-          item.path === cursor.path
-        ) {
+        if (item.createdAt === cursor.createdAt && item.runId === cursor.runId && item.path === cursor.path) {
           cursorFound = true;
           continue;
         }
@@ -402,16 +354,14 @@ export async function listOutputFiles(
     items: page,
     nextCursor:
       last && items.length > page.length
-        ? Buffer.from(
-            JSON.stringify({ createdAt: last.createdAt, runId: last.runId, path: last.path }),
-          ).toString('base64url')
+        ? Buffer.from(JSON.stringify({ createdAt: last.createdAt, runId: last.runId, path: last.path })).toString(
+            'base64url',
+          )
         : null,
   };
 }
 
-export async function readOutputFile(
-  i: DraftId & { path: string },
-): Promise<{ file: OutputFile; data: Buffer }> {
+export async function readOutputFile(i: DraftId & { path: string }): Promise<{ file: OutputFile; data: Buffer }> {
   const convRoot = await outPath(i, convSegs(i), 'conversationId');
   const runId = ownerId(i.runId, 'runId');
   const path = safePath(i.path);

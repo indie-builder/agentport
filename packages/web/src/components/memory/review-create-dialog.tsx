@@ -44,8 +44,7 @@ const mdName = (v: string) => {
   const t = v.trim();
   return t.endsWith('.md') ? t : `${t}.md`;
 };
-const fmtTimeout = (ms: number) =>
-  ms % 60_000 === 0 ? `${ms / 60_000} 分钟` : `${Math.round(ms / 1000)} 秒`;
+const fmtTimeout = (ms: number) => (ms % 60_000 === 0 ? `${ms / 60_000} 分钟` : `${Math.round(ms / 1000)} 秒`);
 const ensureOpt = (list: { value: string; label: string }[], cur: string) =>
   list.some((o) => o.value === cur) ? list : [{ value: cur, label: cur }, ...list];
 
@@ -66,23 +65,19 @@ const createSchema = z
     instruction: z.string().max(MAX_INSTR, `最多 ${MAX_INSTR} 个字符，请精简后再提交。`),
   })
   .superRefine((v, ctx) => {
-    const add = (path: string, message: string) =>
-      ctx.addIssue({ code: 'custom', path: [path], message });
+    const add = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message });
     if (v.targetKind !== 'personal' && !v.targetAgentId) add('targetAgentId', '选择目标专家。');
     if (v.targetKind === 'agent_rule') {
       const slug = v.ruleChoice === NEW_KEY ? v.newRuleSlug.trim() : v.ruleChoice;
       const r = slug ? slugSchema.safeParse(slug) : null;
       if (!slug) add('newRuleSlug', '选择已有规则或填写新规则 slug。');
-      else if (r && !r.success)
-        add('newRuleSlug', `规则 slug ${r.error.issues[0]?.message ?? '格式不正确'}。`);
+      else if (r && !r.success) add('newRuleSlug', `规则 slug ${r.error.issues[0]?.message ?? '格式不正确'}。`);
     }
     if (v.targetKind === 'agent_memory') {
       const raw = v.memoryChoice === NEW_KEY ? v.newMemoryName : v.memoryChoice;
       const r = raw.trim() ? memoryFileNameSchema.safeParse(mdName(raw)) : null;
-      if (v.memoryChoice === NEW_KEY && !v.newMemoryName.trim())
-        add('newMemoryName', '填写新主题文件名。');
-      else if (r && !r.success)
-        add('newMemoryName', r.error.issues[0]?.message ?? '记忆文件名格式不正确');
+      if (v.memoryChoice === NEW_KEY && !v.newMemoryName.trim()) add('newMemoryName', '填写新主题文件名。');
+      else if (r && !r.success) add('newMemoryName', r.error.issues[0]?.message ?? '记忆文件名格式不正确');
     }
   });
 
@@ -101,15 +96,7 @@ type CreateProps = {
   finalFocus: () => HTMLElement | null;
 };
 
-function CreateFields({
-  form,
-  pending,
-  p,
-}: {
-  form: CreateForm;
-  pending: boolean;
-  p: CreateProps;
-}) {
+function CreateFields({ form, pending, p }: { form: CreateForm; pending: boolean; p: CreateProps }) {
   const v = form.watch();
   const convs = usePersonalConversations(v.sourceExpertId || null);
   const rules = useQuery({
@@ -127,18 +114,14 @@ function CreateFields({
     (o) => o.value === 'personal' || (o.value === 'agent_memory' ? p.canUseMem : p.canUseRule),
   );
   const ruleOpts = ensureOpt(
-    [
-      ...(rules.data ?? []).map((r) => ({ value: r.slug, label: r.slug })),
-      { value: NEW_KEY, label: '新规则…' },
-    ],
+    [...(rules.data ?? []).map((r) => ({ value: r.slug, label: r.slug })), { value: NEW_KEY, label: '新规则…' }],
     v.ruleChoice,
   );
   const memOpts = ensureOpt(
     [
-      ...[
-        INDEX_FILE_NAME,
-        ...(memory.data?.files ?? []).map((f) => f.name).filter((n) => n !== INDEX_FILE_NAME),
-      ].map((n) => ({ value: n, label: n })),
+      ...[INDEX_FILE_NAME, ...(memory.data?.files ?? []).map((f) => f.name).filter((n) => n !== INDEX_FILE_NAME)].map(
+        (n) => ({ value: n, label: n }),
+      ),
       { value: NEW_KEY, label: '新主题…' },
     ],
     v.memoryChoice,
@@ -146,15 +129,12 @@ function CreateFields({
   const modelAgent = p.agents.find((a) => a.id === v.modelAgentId);
   const srcErr = form.formState.errors.sources?.message;
 
-  const setSources = (next: CreateValues['sources']) =>
-    form.setValue('sources', next, { shouldDirty: true });
+  const setSources = (next: CreateValues['sources']) => form.setValue('sources', next, { shouldDirty: true });
   const toggle = (c: ConversationSummary) => {
     form.clearErrors('sources');
     const cur = form.getValues('sources');
-    if (cur.some((s) => s.conversationId === c.id))
-      return setSources(cur.filter((s) => s.conversationId !== c.id));
-    if (cur.length >= MAX_SRC)
-      return form.setError('sources', { message: `最多选择 ${MAX_SRC} 段来源会话。` });
+    if (cur.some((s) => s.conversationId === c.id)) return setSources(cur.filter((s) => s.conversationId !== c.id));
+    if (cur.length >= MAX_SRC) return form.setError('sources', { message: `最多选择 ${MAX_SRC} 段来源会话。` });
     setSources([...cur, { conversationId: c.id, title: c.title, agentId: c.agentId }]);
   };
   const agentField = (
@@ -227,9 +207,7 @@ function CreateFields({
                     aria-label={`移除来源会话 ${s.title || s.conversationId}`}
                     disabled={pending}
                     className="inline-flex size-5 shrink-0 items-center justify-center rounded-icon text-muted-foreground hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                    onClick={() =>
-                      setSources(v.sources.filter((i) => i.conversationId !== s.conversationId))
-                    }
+                    onClick={() => setSources(v.sources.filter((i) => i.conversationId !== s.conversationId))}
                   >
                     <X className="size-3" aria-hidden="true" />
                   </ButtonPrimitive>
@@ -269,20 +247,14 @@ function CreateFields({
                 {convs.data.map((c) => {
                   const checked = v.sources.some((s) => s.conversationId === c.id);
                   return (
-                    <li
-                      key={c.id}
-                      className="flex items-center gap-2 px-3 py-2 text-sm hover:bg-hover"
-                    >
+                    <li key={c.id} className="flex items-center gap-2 px-3 py-2 text-sm hover:bg-hover">
                       <Checkbox
                         id={`review-src-${c.id}`}
                         checked={checked}
                         disabled={pending || (!checked && v.sources.length >= MAX_SRC)}
                         onCheckedChange={() => toggle(c)}
                       />
-                      <label
-                        htmlFor={`review-src-${c.id}`}
-                        className="min-w-0 flex-1 cursor-pointer truncate text-fg"
-                      >
+                      <label htmlFor={`review-src-${c.id}`} className="min-w-0 flex-1 cursor-pointer truncate text-fg">
                         {c.title || c.id}
                       </label>
                     </li>
@@ -296,13 +268,7 @@ function CreateFields({
       </div>
       <div className="grid gap-4 sm:grid-cols-2">
         {agentField('modelAgentId', '执行专家', pending || !p.canUseAgents)}
-        <SelectField
-          control={form.control}
-          name="targetKind"
-          label="目标"
-          options={targetOpts}
-          disabled={pending}
-        />
+        <SelectField control={form.control} name="targetKind" label="目标" options={targetOpts} disabled={pending} />
       </div>
       {v.targetKind !== 'personal' && (
         <div className="grid gap-4 sm:grid-cols-2">
@@ -342,9 +308,7 @@ function CreateFields({
                 options={memOpts}
                 disabled={pending}
               />
-              {memory.isError && (
-                <ErrorState error={memory.error} onRetry={() => void memory.refetch()} />
-              )}
+              {memory.isError && <ErrorState error={memory.error} onRetry={() => void memory.refetch()} />}
               {v.memoryChoice === NEW_KEY && (
                 <FormField
                   control={form.control}
@@ -370,9 +334,7 @@ function CreateFields({
       {modelAgent && (
         <p className="text-xs text-muted-foreground">
           将使用「{modelAgent.name}」{modelAgent.model ? `（${modelAgent.model}）` : ''}
-          {modelAgent.maxBudgetUsd === undefined
-            ? ''
-            : `，单次预算上限 $${modelAgent.maxBudgetUsd}`}
+          {modelAgent.maxBudgetUsd === undefined ? '' : `，单次预算上限 $${modelAgent.maxBudgetUsd}`}
           {modelAgent.timeoutMs === undefined ? '' : ` / 超时 ${fmtTimeout(modelAgent.timeoutMs)}`}
           ；生成结果仍需审核才会写入。
         </p>
@@ -384,10 +346,7 @@ function CreateFields({
 export function CreateReviewDialog(p: CreateProps) {
   const [defaults] = useState<CreateValues>(() => {
     const base =
-      (
-        p.agents.find((a) => a.enabled && a.id === p.defaultAgentId) ??
-        p.agents.find((a) => a.enabled)
-      )?.id ?? '';
+      (p.agents.find((a) => a.enabled && a.id === p.defaultAgentId) ?? p.agents.find((a) => a.enabled))?.id ?? '';
     const t = p.seed?.target;
     const aid = !t || t.kind === 'personal' ? base : t.agentId;
     return {

@@ -21,9 +21,7 @@ export function registerOpsQueuesHttp(app: Hono<HttpEnv>, ctx: AppContext): void
       const errH = (e: Error) => {
         throw e;
       };
-      board = new Hono<HttpEnv>({ strict: false })
-        .onError(errH)
-        .route(BASE, serverAdapter.registerPlugin());
+      board = new Hono<HttpEnv>({ strict: false }).onError(errH).route(BASE, serverAdapter.registerPlugin());
     }
     return board.fetch(c.req.raw, c.env);
   };

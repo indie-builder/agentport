@@ -72,8 +72,7 @@ describe('sandbox supervisor and runner protocol', () => {
     ): Promise<Extract<SupervisorOutput, { type: T }>> => {
       for (;;) {
         const line = await Promise.race([out.next(), Bun.sleep(5_000).then(() => null)]);
-        if (!line)
-          throw new Error(`timeout for ${type}; saw ${outputs.map((o) => o.type).join(',')}`);
+        if (!line) throw new Error(`timeout for ${type}; saw ${outputs.map((o) => o.type).join(',')}`);
         const o = JSON.parse(line) as SupervisorOutput;
         outputs.push(o);
         if (o.type === type && pred(o as Extract<SupervisorOutput, { type: T }>))
@@ -81,7 +80,7 @@ describe('sandbox supervisor and runner protocol', () => {
       }
     };
     const waitId = <T extends Exclude<SupervisorOutput['type'], 'ready'>>(t: T, id: string) =>
-      waitFor(t, (o) => o.runId === id);
+      waitFor(t, (o) => 'runId' in o && o.runId === id);
     const runSettled = async (id: string, prompt: string, env?: Record<string, string>) => {
       start(id, prompt, env);
       await waitId('started', id);
@@ -104,10 +103,7 @@ describe('sandbox supervisor and runner protocol', () => {
     expect(await waitId('settled', 'run-a')).toMatchObject({ stopped: true });
     const cancelled = outputs.some(
       (o) =>
-        o.type === 'event' &&
-        o.runId === 'run-a' &&
-        o.event.type === 'run_finished' &&
-        o.event.status === 'cancelled',
+        o.type === 'event' && o.runId === 'run-a' && o.event.type === 'run_finished' && o.event.status === 'cancelled',
     );
     expect(cancelled).toBe(true);
 
@@ -130,10 +126,7 @@ describe('sandbox supervisor and runner protocol', () => {
 
     start('run-stubborn', 'stubborn-s');
     await waitId('started', 'run-stubborn');
-    const err = await waitFor(
-      'stderr',
-      (o) => o.runId === 'run-stubborn' && o.text.includes('grandchild-pid:'),
-    );
+    const err = await waitFor('stderr', (o) => o.runId === 'run-stubborn' && o.text.includes('grandchild-pid:'));
     const pid = Number(/grandchild-pid:(\d+)/.exec(err.text)?.[1]);
     expect(Number.isFinite(pid)).toBe(true);
     try {
@@ -186,8 +179,7 @@ describe('sandbox supervisor and runner protocol', () => {
     const want =
       'Read(//mnt/outputs/**),Edit(//mnt/outputs/**),Read(//mnt/inputs/**),Read(//mnt/agent-memory/**),Edit(//mnt/agent-memory/**),mcp__root-mcp__*';
     for (const a of want.split(',')) expect(opts?.allowedTools).toContain(a);
-    for (const f of ['Read', 'Write', 'Edit', 'mcp__child-mcp__*'])
-      expect(opts?.allowedTools).not.toContain(f);
+    for (const f of ['Read', 'Write', 'Edit', 'mcp__child-mcp__*']) expect(opts?.allowedTools).not.toContain(f);
     expect(events.at(-1)).toMatchObject({ type: 'run_finished', status: 'succeeded' });
 
     const evt = (
@@ -206,12 +198,8 @@ describe('sandbox supervisor and runner protocol', () => {
       ...(agent ? { agent_id: agent.id, agent_type: agent.type } : {}),
     });
     const sig = { signal: new AbortController().signal };
-    const preHooks = (opts?.hooks?.PreToolUse ?? [])
-      .filter((e) => !e.matcher)
-      .flatMap((e) => e.hooks);
-    const res = await Promise.all(
-      preHooks.map((h) => h(evt('Read', '/workspace/.mcp.json', '/workspace'), 't', sig)),
-    );
+    const preHooks = (opts?.hooks?.PreToolUse ?? []).filter((e) => !e.matcher).flatMap((e) => e.hooks);
+    const res = await Promise.all(preHooks.map((h) => h(evt('Read', '/workspace/.mcp.json', '/workspace'), 't', sig)));
     expect(res).toContainEqual(
       expect.objectContaining({
         hookSpecificOutput: expect.objectContaining({ permissionDecision: 'deny' }),

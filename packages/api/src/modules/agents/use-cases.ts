@@ -9,12 +9,7 @@ import {
   SUB_AGENT_SELF_MESSAGE,
 } from '@agentport/shared';
 import { and, eq } from 'drizzle-orm';
-import {
-  agentAccess,
-  authorizeResourceAccess,
-  requireUser,
-  resourceAccessFilter,
-} from '../../http/access.js';
+import { agentAccess, authorizeResourceAccess, requireUser, resourceAccessFilter } from '../../http/access.js';
 import { domainAudit } from '../../http/audit.js';
 import type { RequestContext } from '../../http/context.js';
 import { AppError, rethrowConflict } from '../../http/errors.js';
@@ -36,10 +31,7 @@ const BINDING_META = {
   server: ['servers.read', '连接器不存在，可能已被删除；请刷新后重新选择'],
   skill: ['skills.read', '技能不存在，可能已被删除；请刷新后重新选择'],
   plugin: ['plugins.read', '插件不存在，可能已被删除；请刷新后重新选择'],
-  runtime_environment: [
-    'runtime_environments.read',
-    '运行环境不存在，可能已被删除；请刷新后重新选择',
-  ],
+  runtime_environment: ['runtime_environments.read', '运行环境不存在，可能已被删除；请刷新后重新选择'],
 } as const;
 
 export async function authorizeBoundResources(
@@ -62,8 +54,7 @@ export async function authorizeBoundResources(
     if (!uniq.length) continue;
     const [perm, msg] = BINDING_META[kind];
     const rows = await repo.getResourceOwners(ctx.db, kind, uniq);
-    if (rows.length !== uniq.length)
-      fail(kind === 'runtime_environment' ? 'INVALID_INPUT' : 'INVALID_REFERENCE', msg);
+    if (rows.length !== uniq.length) fail(kind === 'runtime_environment' ? 'INVALID_INPUT' : 'INVALID_REFERENCE', msg);
     for (const r of rows)
       await authorizeResourceAccess(
         ctx,
@@ -98,14 +89,12 @@ export async function validateSubAgents(db: Database, selfId: string | null, ids
     repo.listAgentIdsWithWorkflows(db, rIds),
   ]);
   for (const r of rows) {
-    if (r.parentId !== null && r.parentId !== selfId)
-      return `「${r.name}」已经是其他智能体的子智能体；只支持一层委派`;
+    if (r.parentId !== null && r.parentId !== selfId) return `「${r.name}」已经是其他智能体的子智能体；只支持一层委派`;
     if ((nested.get(r.id) ?? []).length > 0)
       return `「${r.name}」自己还有子智能体；只支持一层委派，请先解除它的子智能体`;
     if ((bindings.get(r.id) ?? []).length > 0)
       return `「${r.name}」绑定了插件；插件只在会话级加载，请先解除它的插件绑定`;
-    if (wfIds.has(r.id))
-      return `「${r.name}」已有工作流；工作流是 project 级能力，请先删除它的工作流再设为子智能体`;
+    if (wfIds.has(r.id)) return `「${r.name}」已有工作流；工作流是 project 级能力，请先删除它的工作流再设为子智能体`;
   }
   return undefined;
 }
@@ -158,20 +147,11 @@ function toVersionDefinition(def: AgentDefinition): AgentDefinition {
   };
 }
 
-export async function transferAgent(
-  ctx: RequestContext,
-  row: allRepo.agents.AgentRow,
-  ownerId: string,
-) {
+export async function transferAgent(ctx: RequestContext, row: allRepo.agents.AgentRow, ownerId: string) {
   const target = await allRepo.access.getIdentity(ctx.db, ownerId);
   if (!target?.accountActive) return fail('INVALID_INPUT', '新负责人必须是已登记且未停用的账户');
   const { grants } = await allRepo.access.getUserAccess(ctx.db, ownerId);
-  if (
-    !grants.some(
-      (g) =>
-        g.permissionId === 'agents.create' && (g.scope === 'own_data' || g.scope === 'platform'),
-    )
-  )
+  if (!grants.some((g) => g.permissionId === 'agents.create' && (g.scope === 'own_data' || g.scope === 'platform')))
     return fail('INVALID_INPUT', '新负责人需要具备「创建专家」权限');
   if (!(await allRepo.access.transferAgent(ctx.db, row.id, ownerId))) return notFound('agent');
   await auditAgent(ctx, 'transferred', row.id, ownerId);
@@ -339,8 +319,7 @@ export async function getAgentVersionDetail(
 ) {
   const row = await repo.getAgentVersion(ctx.db, cur.id, version);
   if (!row) return fail('NOT_FOUND', missingMsg);
-  const allowed =
-    row.definition === null ? null : new Set((await agentAccess(ctx, cur.id)).permissionIds);
+  const allowed = row.definition === null ? null : new Set((await agentAccess(ctx, cur.id)).permissionIds);
   let state: 'available' | 'forbidden' | 'legacy' =
     row.definition === null
       ? 'legacy'
@@ -358,8 +337,7 @@ export async function getAgentVersionDetail(
   return {
     version: row.version,
     snapshot: { ...row.snapshot, isDefault: cur.isDefault },
-    definition:
-      state === 'available' && row.definition ? toVersionDefinition(row.definition) : null,
+    definition: state === 'available' && row.definition ? toVersionDefinition(row.definition) : null,
     definitionState: state,
     createdAt: row.createdAt.toISOString(),
   };

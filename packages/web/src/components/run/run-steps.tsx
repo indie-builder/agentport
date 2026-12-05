@@ -14,11 +14,7 @@ const stepIcons = { user: User, assistant: Bot, tool: Wrench } as const;
 export const stepName = (s: RunStep) =>
   s.kind === 'tool' ? (s.name ?? '未知工具') : s.kind === 'user' ? '用户消息' : '助手回复';
 
-export function questionForStep(
-  s: RunStep,
-  byId: ReadonlyMap<string, PublicRunQuestion>,
-  live: boolean,
-) {
+export function questionForStep(s: RunStep, byId: ReadonlyMap<string, PublicRunQuestion>, live: boolean) {
   if (s.kind !== 'tool') return undefined;
   const snap = s.question ?? questionFromContent(s.content) ?? questionFromContent(s.result);
   const cur = s.toolUseId === null ? undefined : byId.get(s.toolUseId);
@@ -56,10 +52,7 @@ export const StepRowContent = ({
 };
 
 export const RunErrorAlert = ({ status, error }: { status: RunStatus; error: string }) => (
-  <div
-    role="alert"
-    className="flex items-start gap-2.5 rounded-item border border-line bg-danger-soft px-3.5 py-3"
-  >
+  <div role="alert" className="flex items-start gap-2.5 rounded-item border border-line bg-danger-soft px-3.5 py-3">
     <CircleAlert className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden="true" />
     <div className="min-w-0 flex-1">
       <div className="text-sm font-medium text-fg">运行{runStatusLabel[status]}</div>
@@ -87,14 +80,10 @@ function ToolStepTabs({ input, output }: { input: unknown; output: unknown }) {
           <TabsTrigger value="input">参数</TabsTrigger>
           <TabsTrigger value="output">结果</TabsTrigger>
         </TabsList>
-        {val !== null && (
-          <CopyButton value={prettyJson(val)} label={tab === 'input' ? '复制参数' : '复制结果'} />
-        )}
+        {val !== null && <CopyButton value={prettyJson(val)} label={tab === 'input' ? '复制参数' : '复制结果'} />}
       </div>
       <TabsContent value="input">{body(input, '无参数。')}</TabsContent>
-      <TabsContent value="output">
-        {body(output, '没有结果：可能等待批准、被拒绝，或运行在返回前结束。')}
-      </TabsContent>
+      <TabsContent value="output">{body(output, '没有结果：可能等待批准、被拒绝，或运行在返回前结束。')}</TabsContent>
     </Tabs>
   );
 }
@@ -132,9 +121,7 @@ export function StepInspector(p: {
           </span>
         )}
       </div>
-      {p.question && (
-        <RunQuestionCard key={p.question.requestId} question={p.question} live={p.live} />
-      )}
+      {p.question && <RunQuestionCard key={p.question.requestId} question={p.question} live={p.live} />}
       {isTool ? (
         <ToolStepTabs
           key={`${p.index}:${s.at}:${s.toolUseId ?? s.name ?? ''}`}
@@ -142,10 +129,7 @@ export function StepInspector(p: {
           output={s.result ?? null}
         />
       ) : (
-        <CollapsibleText
-          text={s.text}
-          className="whitespace-pre-wrap [overflow-wrap:anywhere] text-md text-fg"
-        />
+        <CollapsibleText text={s.text} className="whitespace-pre-wrap [overflow-wrap:anywhere] text-md text-fg" />
       )}
     </div>
   );

@@ -1,7 +1,4 @@
-export function startIntervalTicker(
-  run: () => Promise<void>,
-  intervalMs: number,
-): () => Promise<void> {
+export function startIntervalTicker(run: () => Promise<void>, intervalMs: number): () => Promise<void> {
   let busy = false;
   let inFlight: Promise<void> = Promise.resolve();
   const tick = (): void => {

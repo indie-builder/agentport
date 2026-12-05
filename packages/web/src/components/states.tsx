@@ -5,13 +5,7 @@ import { Skeleton } from './ui/skeleton.js';
 
 export { ActiveFilterChips, type EmptyFilterChip, EmptyState } from './empty-state.js';
 
-export function LoadingState({
-  rows = 3,
-  layout = 'rows',
-}: {
-  rows?: number;
-  layout?: 'rows' | 'cards' | 'list';
-}) {
+export function LoadingState({ rows = 3, layout = 'rows' }: { rows?: number; layout?: 'rows' | 'cards' | 'list' }) {
   if (layout === 'list') {
     return (
       <div role="status" aria-busy="true" aria-label="加载中" className="@container">
@@ -55,10 +49,7 @@ export const ErrorState = ({
   onRetry?: () => void;
   title?: string;
 }) => (
-  <div
-    role="alert"
-    className="flex items-start gap-3 rounded-card border border-line bg-danger-soft p-3.5 text-sm"
-  >
+  <div role="alert" className="flex items-start gap-3 rounded-card border border-line bg-danger-soft p-3.5 text-sm">
     <CircleAlert className="mt-0.5 size-4 shrink-0 text-danger" />
     <div className="min-w-0 flex-1">
       <div className="font-medium text-fg">{title}</div>

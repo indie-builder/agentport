@@ -118,12 +118,10 @@ const fromListItem = (i: ListItem): KnowledgeCitation => ({
   score: 0,
 });
 
-const asRec = (v: unknown) =>
-  typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : null;
+const asRec = (v: unknown) => (typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : null);
 const parseTarget = (v: unknown): { kind: KnowledgeContentKind; id: string } | null => {
   const r = asRec(v);
-  return (r?.kind === 'document' || r?.kind === 'faq' || r?.kind === 'wiki') &&
-    typeof r.id === 'string'
+  return (r?.kind === 'document' || r?.kind === 'faq' || r?.kind === 'wiki') && typeof r.id === 'string'
     ? { kind: r.kind, id: r.id }
     : null;
 };
@@ -182,10 +180,7 @@ function parseTool(name: string, result: string | undefined): ParsedTool | null 
   return { kind: 'list', items };
 }
 
-export function knowledgeHitsFromTool(
-  name: string,
-  result: string | undefined,
-): KnowledgeSearchHit[] | null {
+export function knowledgeHitsFromTool(name: string, result: string | undefined): KnowledgeSearchHit[] | null {
   const parsed = parseTool(name, result);
   if (!parsed) return null;
   return (parsed.kind === 'list' ? parsed.items.map(fromListItem) : parsed.citations).map((c) => ({
@@ -237,11 +232,7 @@ export function KnowledgeCitations({ name, result }: { name: string; result: str
   return (
     <div className="flex min-w-0 flex-col gap-1">
       <div className="px-1 text-2xs uppercase tracking-label text-muted-foreground">
-        {parsed.kind === 'list'
-          ? `对象 · ${list.length}`
-          : parsed.kind === 'read'
-            ? '引用'
-            : `来源 · ${list.length}`}
+        {parsed.kind === 'list' ? `对象 · ${list.length}` : parsed.kind === 'read' ? '引用' : `来源 · ${list.length}`}
       </div>
       {parsed.kind === 'read' && (
         <p className="px-1 text-xs text-muted-foreground">
@@ -281,9 +272,7 @@ export function KnowledgeCitations({ name, result }: { name: string; result: str
                     {c.title}
                     {c.heading && <span className="text-muted-foreground"> · {c.heading}</span>}
                   </span>
-                  <span className="shrink-0 text-2xs text-muted-foreground">
-                    {contentKindLabel[c.target.kind]}
-                  </span>
+                  <span className="shrink-0 text-2xs text-muted-foreground">{contentKindLabel[c.target.kind]}</span>
                   {page && <span className="shrink-0 text-2xs text-muted-foreground">{page}</span>}
                 </span>
               </Button>
@@ -342,10 +331,7 @@ export function KnowledgeImage({
           if (!ac.signal.aborted)
             setImg({
               status: 'error',
-              msg:
-                e instanceof ApiError && e.status
-                  ? httpMsg(e.status, true)
-                  : '连不上服务，请稍后重试。',
+              msg: e instanceof ApiError && e.status ? httpMsg(e.status, true) : '连不上服务，请稍后重试。',
             });
         },
       );
@@ -367,8 +353,7 @@ export function KnowledgeImage({
   return img.status === 'error' ? <ErrorText>{img.msg}</ErrorText> : null;
 }
 
-export const stripImageReferences = (md: string) =>
-  md.replace(/!\[[^\]]*\]\(images\/[^)\s]*\)\s*/g, '');
+export const stripImageReferences = (md: string) => md.replace(/!\[[^\]]*\]\(images\/[^)\s]*\)\s*/g, '');
 
 function DocumentBody({ c }: { c: KnowledgeCitation }) {
   const md = useKnowledgeMarkdown(c.targetVersionId);
@@ -400,9 +385,7 @@ function DocumentBody({ c }: { c: KnowledgeCitation }) {
 
 function FaqBody({ documentId, versionId }: { documentId: string; versionId: string }) {
   const d = useKnowledgeFaq(documentId);
-  const known = d.data
-    ? [d.data.publishedVersion, d.data.draftVersion].find((v) => v?.id === versionId)
-    : undefined;
+  const known = d.data ? [d.data.publishedVersion, d.data.draftVersion].find((v) => v?.id === versionId) : undefined;
   const ex = useKnowledgeFaqCitationVersion(documentId, versionId, Boolean(d.data) && !known);
   if (d.isPending || (!known && ex.isPending)) return <LoadingState rows={3} />;
   if (d.isError || ex.isError) return <ErrorText>FAQ 没有加载出来。</ErrorText>;
@@ -438,13 +421,7 @@ function WikiBody({ pageId, versionId }: { pageId: string; versionId: string }) 
   return ex.data ? <Markdown text={ex.data.markdown} /> : <ErrorText>该版本已不可读。</ErrorText>;
 }
 
-export function KnowledgeHitDialog({
-  citation: c,
-  onClose,
-}: {
-  citation: KnowledgeCitation;
-  onClose: () => void;
-}) {
+export function KnowledgeHitDialog({ citation: c, onClose }: { citation: KnowledgeCitation; onClose: () => void }) {
   const page = citationPageLabel(c);
   const src = safeUrl(c.sourceUrl);
   return (
@@ -454,9 +431,7 @@ export function KnowledgeHitDialog({
         <div className="flex min-w-0 flex-wrap items-center gap-3 text-xs">
           {page && <span className="text-muted-foreground">{page}</span>}
           {c.target.kind !== 'document' && (
-            <span className="text-muted-foreground">
-              {c.target.kind === 'faq' ? 'FAQ' : 'Wiki'}
-            </span>
+            <span className="text-muted-foreground">{c.target.kind === 'faq' ? 'FAQ' : 'Wiki'}</span>
           )}
           {c.target.kind === 'document' && (
             <a
@@ -468,12 +443,7 @@ export function KnowledgeHitDialog({
             </a>
           )}
           {src && (
-            <a
-              href={src}
-              target="_blank"
-              rel="noreferrer noopener"
-              className="text-link underline underline-offset-2"
-            >
+            <a href={src} target="_blank" rel="noreferrer noopener" className="text-link underline underline-offset-2">
               查看来源
             </a>
           )}
@@ -530,9 +500,7 @@ export function ScoreBreakdown({
       {rows.map(([k, v, main]) => (
         <div key={k} className="flex gap-1">
           <dt>{k}</dt>
-          <dd className={main ? 'font-mono tabular-nums text-fg' : 'font-mono tabular-nums'}>
-            {v}
-          </dd>
+          <dd className={main ? 'font-mono tabular-nums text-fg' : 'font-mono tabular-nums'}>{v}</dd>
         </div>
       ))}
     </dl>

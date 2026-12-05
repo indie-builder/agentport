@@ -30,12 +30,9 @@ const parseJson = (text: string, phase: string, msg: string): unknown => {
 export function resolveNativeCli(): string {
   const fromSdk = createRequire(require.resolve('@anthropic-ai/claude-agent-sdk'));
   const base = `@anthropic-ai/claude-agent-sdk-${process.platform}-${process.arch}`;
-  const rep = process.report?.getReport() as
-    | { header?: { glibcVersionRuntime?: string } }
-    | undefined;
+  const rep = process.report?.getReport() as { header?: { glibcVersionRuntime?: string } } | undefined;
   const musl = process.platform === 'linux' && rep?.header?.glibcVersionRuntime === undefined;
-  const names =
-    process.platform !== 'linux' ? [base] : musl ? [`${base}-musl`, base] : [base, `${base}-musl`];
+  const names = process.platform !== 'linux' ? [base] : musl ? [`${base}-musl`, base] : [base, `${base}-musl`];
   const exe = process.platform === 'win32' ? '.exe' : '';
   for (const name of names) {
     try {
@@ -87,10 +84,7 @@ async function runCli(p: Paths, args: string[]) {
 async function listRaw(p: Paths) {
   const res = await runCli(p, ['plugin', 'list', '--json']);
   if (res.code !== 0)
-    fail(
-      '列表',
-      `CLI 退出码 ${res.code}：${res.stderr.trim().split('\n').at(-1)?.slice(0, 300) || '没有更多信息'}`,
-    );
+    fail('列表', `CLI 退出码 ${res.code}：${res.stderr.trim().split('\n').at(-1)?.slice(0, 300) || '没有更多信息'}`);
   const raw = parseJson(res.stdout.trim(), '列表', 'CLI 返回的插件目录不是合法 JSON');
   if (!Array.isArray(raw)) return fail('列表', 'CLI 插件目录格式无效');
   return raw.flatMap((entry: unknown) => {
@@ -117,9 +111,7 @@ async function snapshotPlugin(cacheDir: string, installPath: string): Promise<S.
   const files: S.PluginFileInput[] = [];
   let totalBytes = 0;
   const walk = async (dir: string, prefix: string): Promise<void> => {
-    const entries = (await readdir(dir, { withFileTypes: true })).sort((a, b) =>
-      a.name.localeCompare(b.name),
-    );
+    const entries = (await readdir(dir, { withFileTypes: true })).sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
       if (entry.name === '.git' || entry.name === '.orphaned_at') continue;
       const abs = join(dir, entry.name);
@@ -132,8 +124,7 @@ async function snapshotPlugin(cacheDir: string, installPath: string): Promise<S.
         continue;
       }
       if (!info.isFile()) rf(`插件包含非普通文件：${rel}`);
-      if (files.length >= S.AGENT_PACKAGE_MAX_ENTRIES)
-        rf(`插件文件数超过 ${S.AGENT_PACKAGE_MAX_ENTRIES} 个`);
+      if (files.length >= S.AGENT_PACKAGE_MAX_ENTRIES) rf(`插件文件数超过 ${S.AGENT_PACKAGE_MAX_ENTRIES} 个`);
       const buf = await Bun.file(abs).bytes();
       totalBytes += buf.byteLength;
       if (totalBytes > S.AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES)
@@ -190,18 +181,11 @@ export async function runNativePluginAction(
         .at(-1);
       const raw = line === undefined ? null : parseJson(line, '安装', 'CLI 安装结果不是合法 JSON');
       if (typeof raw !== 'object' || raw === null) return fail('安装', 'CLI 安装结果格式无效');
-      const {
-        outcome,
-        pluginId: pid,
-        message,
-        failureCode,
-        shownCommand,
-      } = raw as Record<string, unknown>;
+      const { outcome, pluginId: pid, message, failureCode, shownCommand } = raw as Record<string, unknown>;
       if (outcome !== 'ok' || res.code !== 0) {
         const detail = typeof message === 'string' && message ? message : 'CLI 未说明原因';
         const reason = typeof failureCode === 'string' ? `（${failureCode}）` : '';
-        const cmd =
-          shownCommand === undefined ? '' : '；市场要求执行的命令需要人工确认，未自动执行';
+        const cmd = shownCommand === undefined ? '' : '；市场要求执行的命令需要人工确认，未自动执行';
         return fail('安装', `${detail}${reason}${cmd}`);
       }
       if (typeof pid !== 'string') return fail('安装', 'CLI 安装结果缺少 pluginId');
@@ -209,10 +193,7 @@ export async function runNativePluginAction(
     } else pluginId = action.pluginId;
     const entry = (await listRaw(p)).find((e) => e.pluginId === pluginId);
     if (!entry)
-      return fail(
-        phase,
-        phase === '安装' ? `安装后未在目录中找到插件：${pluginId}` : `插件未安装：${pluginId}`,
-      );
+      return fail(phase, phase === '安装' ? `安装后未在目录中找到插件：${pluginId}` : `插件未安装：${pluginId}`);
     const files = await snapshotPlugin(p.pluginCacheDir, entry.installPath);
     return { ok: true, plugin: { pluginId: entry.pluginId, version: entry.version }, files };
   } catch (err) {
@@ -223,8 +204,7 @@ export async function runNativePluginAction(
 }
 
 export const listNativePlugins = (o?: Opts) => runNativePluginAction({ action: 'list' }, o);
-export const readPlugin = (pluginId: string, o?: Opts) =>
-  runNativePluginAction({ action: 'read', pluginId }, o);
+export const readPlugin = (pluginId: string, o?: Opts) => runNativePluginAction({ action: 'read', pluginId }, o);
 export const installPlugin = (i: { marketplace: string; plugin: string }, o?: Opts) =>
   runNativePluginAction({ action: 'install', ...i }, o);
 

@@ -21,8 +21,7 @@ if (process.argv[2] === '--rule-ids') {
         } = p.node;
         const line = loc?.start.line ?? 0;
         if (c.name === 'report' || c.property?.name === 'report') {
-          if (id?.type !== 'StringLiteral')
-            throw new Error(`report 缺少静态规则 ID（第 ${line} 行）`);
+          if (id?.type !== 'StringLiteral') throw new Error(`report 缺少静态规则 ID（第 ${line} 行）`);
           ids.add(id.value);
         } else if (c.object?.name === 'problems' && c.property?.name === 'push') {
           throw new Error(`请通过 report 添加诊断（第 ${line} 行）`);

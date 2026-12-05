@@ -66,10 +66,8 @@ export async function loadUserAgentAccess(
   return { denial: null, grants: access.grants };
 }
 
-export const checkUserAgentAccess = async (
-  db: Database,
-  input: Parameters<typeof loadUserAgentAccess>[1],
-) => (await loadUserAgentAccess(db, input)).denial;
+export const checkUserAgentAccess = async (db: Database, input: Parameters<typeof loadUserAgentAccess>[1]) =>
+  (await loadUserAgentAccess(db, input)).denial;
 
 const objAllows = (
   grants: readonly S.PermissionGrant[],
@@ -77,16 +75,9 @@ const objAllows = (
   owner: string | null,
   bizId: string,
 ) =>
-  grants.some(
-    (g) =>
-      g.permissionId === pid &&
-      (g.scope === 'platform' || (g.scope === 'own_data' && owner === bizId)),
-  );
+  grants.some((g) => g.permissionId === pid && (g.scope === 'platform' || (g.scope === 'own_data' && owner === bizId)));
 
-export async function checkQueuedAgentActive(
-  db: Database,
-  agentId: string,
-): Promise<RunAccessDenial | null> {
+export async function checkQueuedAgentActive(db: Database, agentId: string): Promise<RunAccessDenial | null> {
   const AG = schema.agents;
   const [agent] = await db
     .select({ archivedAt: AG.archivedAt, deletedAt: AG.deletedAt })
@@ -118,21 +109,12 @@ export async function checkQueuedRunAccess(
     repo.access.getAgentRelation(db, run.agentId, run.businessId),
   ]);
   if (relation.inactive) return DENIED;
-  if (
-    run.trigger !== 'channel' &&
-    !S.agentPermissionAllows(access.grants, 'agents.use', relation, run.businessId)
-  )
+  if (run.trigger !== 'channel' && !S.agentPermissionAllows(access.grants, 'agents.use', relation, run.businessId))
     return DENIED;
 
   const { conversations: CV, agentSchedules: AS, evalRuns: ER, memoryReviews: MR } = schema;
   const getCreator = async () =>
-    (
-      await db
-        .select({ createdBy: CV.createdBy })
-        .from(CV)
-        .where(eq(CV.id, run.conversationId))
-        .limit(1)
-    )[0];
+    (await db.select({ createdBy: CV.createdBy }).from(CV).where(eq(CV.id, run.conversationId)).limit(1))[0];
 
   switch (run.trigger) {
     case 'channel': {
@@ -143,25 +125,15 @@ export async function checkQueuedRunAccess(
         conversationId: run.conversationId,
         businessId: run.businessId,
       });
-      if (
-        !lane ||
-        lane.conversationChannelId !== run.channelId ||
-        lane.conversationAgentId !== run.agentId
-      )
+      if (!lane || lane.conversationChannelId !== run.channelId || lane.conversationAgentId !== run.agentId)
         return MISMATCH;
-      return lane.archivedAt !== null ||
-        lane.role === null ||
-        lane.role === 'viewer' ||
-        lane.bindingStatus !== 'active'
+      return lane.archivedAt !== null || lane.role === null || lane.role === 'viewer' || lane.bindingStatus !== 'active'
         ? DENIED
         : null;
     }
     case 'chat': {
       const conv = await getCreator();
-      return conv &&
-        objAllows(access.grants, 'conversations.create', conv.createdBy, run.businessId)
-        ? null
-        : DENIED;
+      return conv && objAllows(access.grants, 'conversations.create', conv.createdBy, run.businessId) ? null : DENIED;
     }
     case 'schedule': {
       const [sched] = await db
@@ -169,8 +141,7 @@ export async function checkQueuedRunAccess(
         .from(AS)
         .where(and(eq(AS.agentId, run.agentId), eq(AS.executeAsBusinessId, run.businessId)))
         .limit(1);
-      return sched &&
-        S.agentPermissionAllows(access.grants, 'schedules.manage', relation, run.businessId)
+      return sched && S.agentPermissionAllows(access.grants, 'schedules.manage', relation, run.businessId)
         ? null
         : DENIED;
     }
@@ -189,9 +160,7 @@ export async function checkQueuedRunAccess(
       }
       const conv = await getCreator();
       if (!conv) return MISMATCH;
-      return objAllows(access.grants, 'conversations.update', conv.createdBy, run.businessId)
-        ? null
-        : DENIED;
+      return objAllows(access.grants, 'conversations.update', conv.createdBy, run.businessId) ? null : DENIED;
     }
     case 'review': {
       const [rev] = await db
@@ -199,13 +168,9 @@ export async function checkQueuedRunAccess(
         .from(MR)
         .where(eq(MR.runId, run.runId))
         .limit(1);
-      if (!rev || rev.businessId !== run.businessId || rev.modelAgentId !== run.agentId)
-        return MISMATCH;
-      if (rev.decision !== 'pending')
-        return { reason: 'permission_denied', message: '审核已拒绝，未执行' };
-      return objAllows(access.grants, 'personal_memory.review', run.businessId, run.businessId)
-        ? null
-        : DENIED;
+      if (!rev || rev.businessId !== run.businessId || rev.modelAgentId !== run.agentId) return MISMATCH;
+      if (rev.decision !== 'pending') return { reason: 'permission_denied', message: '审核已拒绝，未执行' };
+      return objAllows(access.grants, 'personal_memory.review', run.businessId, run.businessId) ? null : DENIED;
     }
     default:
       return MISMATCH;

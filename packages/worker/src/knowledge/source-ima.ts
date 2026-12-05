@@ -20,10 +20,7 @@ const MEDIA_EXTS: Record<number, readonly string[]> = {
 
 function authenticate(config: K.SourceConfig, signal?: AbortSignal) {
   const clientId = K.reqVal(config.settings.clientId, 'ima settings.clientId is required');
-  const kbId = K.reqVal(
-    config.settings.knowledgeBaseId,
-    'ima settings.knowledgeBaseId is required',
-  );
+  const kbId = K.reqVal(config.settings.knowledgeBaseId, 'ima settings.knowledgeBaseId is required');
   const apiKey = K.reqVal(config.credentials.apiKey, 'ima credentials.apiKey is required');
   const hdrs = {
     'ima-openapi-clientid': clientId,
@@ -39,9 +36,7 @@ async function callIma(a: Auth, path: string, body: Record<string, unknown>, lab
   const code = K.reqNum(o.code, label);
   if (!Number.isInteger(code)) K.badSchema(label);
   if (code !== 0) {
-    const msg = K.redactUrls(
-      `ima ${label} error: code=${code}${K.optStr(o.msg) ? ` msg=${K.str(o.msg)}` : ''}`,
-    );
+    const msg = K.redactUrls(`ima ${label} error: code=${code}${K.optStr(o.msg) ? ` msg=${K.str(o.msg)}` : ''}`);
     throw code === 110030 ? new K.SourceAuthError(msg) : new Error(msg);
   }
   try {
@@ -62,10 +57,8 @@ async function listKnowledge(a: Auth, folderId: string, cursor: string) {
   const items = K.asArr(o.knowledge_list, 'get_knowledge_list');
   const isEnd = K.reqBool(o.is_end, 'get_knowledge_list');
   const next = K.optStr(o.next_cursor)?.trim() ?? '';
-  if (!items.length && !isEnd)
-    throw new Error('ima get_knowledge_list returned an empty page before the end');
-  if (!isEnd && !next)
-    throw new Error('ima get_knowledge_list set is_end=false without a next_cursor');
+  if (!items.length && !isEnd) throw new Error('ima get_knowledge_list returned an empty page before the end');
+  if (!isEnd && !next) throw new Error('ima get_knowledge_list set is_end=false without a next_cursor');
   return { items, isEnd, next };
 }
 
@@ -80,17 +73,10 @@ function resolveExt(mediaType: number, contentType: string | null, title: string
 
 const unknownId = (a: Auth, raw: unknown) => {
   const mid = K.str(isRecord(raw) ? raw.media_id : undefined).trim();
-  return mid
-    ? `ima:media:${a.kbId}:${mid}`
-    : `ima:unknown:${a.kbId}:${sha256Hex(JSON.stringify(raw)).slice(0, 16)}`;
+  return mid ? `ima:media:${a.kbId}:${mid}` : `ima:unknown:${a.kbId}:${sha256Hex(JSON.stringify(raw)).slice(0, 16)}`;
 };
 
-export async function readIma({
-  config,
-  cursor,
-  signal,
-  col,
-}: K.ReadCtx): Promise<K.SourceSnapshot> {
+export async function readIma({ config, cursor, signal, col }: K.ReadCtx): Promise<K.SourceSnapshot> {
   const prev = K.parseCursor(cursor);
   const auth = authenticate(config, signal);
   const visited = new Set<string>([auth.kbId]);
@@ -145,15 +131,10 @@ export async function readIma({
             );
             const mt = K.optNum(info.media_type);
             if (mt === undefined || !Number.isInteger(mt))
-              throw K.itemErr(
-                'ima get_media_info response does not match the expected schema',
-                'invalid_response',
-              );
+              throw K.itemErr('ima get_media_info response does not match the expected schema', 'invalid_response');
             if (mt === 99) return enqueue(mediaId, title, folder.path);
             if (mt === 11) {
-              const nbId = isRecord(info.notebook_ext_info)
-                ? K.str(info.notebook_ext_info.notebook_id).trim()
-                : '';
+              const nbId = isRecord(info.notebook_ext_info) ? K.str(info.notebook_ext_info.notebook_id).trim() : '';
               if (!nbId) throw K.itemErr('ima note had no notebook_id', 'invalid_response');
               const doc = await callIma(
                 auth,
@@ -191,10 +172,7 @@ export async function readIma({
             const outTitle = K.titleWithExt(name, ext);
             const fallback = allowed[0] ? K.mimeForExt(`.${allowed[0]}`) : undefined;
             const mime =
-              K.mimeForExt(`.${ext}`) ??
-              K.declaredMime(contentType) ??
-              fallback ??
-              'application/octet-stream';
+              K.mimeForExt(`.${ext}`) ?? K.declaredMime(contentType) ?? fallback ?? 'application/octet-stream';
             col.bin(extId, outTitle, col.path(folder.path, outTitle, mediaId), bytes, mime);
           });
         }

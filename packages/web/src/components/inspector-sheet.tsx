@@ -66,17 +66,13 @@ export function InspectorSheet({
             {actions}
             <SheetClose
               disabled={closeDisabled}
-              render={
-                <Button variant="ghost" size="icon-sm" aria-label="关闭" className="-mr-1.5" />
-              }
+              render={<Button variant="ghost" size="icon-sm" aria-label="关闭" className="-mr-1.5" />}
             >
               <X className="size-3" aria-hidden="true" />
             </SheetClose>
           </div>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
-          {children}
-        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">{children}</div>
         {footer && <div className="shrink-0 border-t border-line px-5 py-3.5">{footer}</div>}
       </SheetContent>
     </Sheet>

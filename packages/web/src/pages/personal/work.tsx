@@ -5,12 +5,7 @@ import { CursorListFooter } from '../../components/cursor-list-footer.js';
 import { FilterSelect } from '../../components/filter-select.js';
 import * as P from '../../components/page.js';
 import { SearchInput } from '../../components/search-input.js';
-import {
-  type EmptyFilterChip,
-  EmptyState,
-  ErrorState,
-  LoadingState,
-} from '../../components/states.js';
+import { type EmptyFilterChip, EmptyState, ErrorState, LoadingState } from '../../components/states.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
 import * as T from '../../components/ui/tabs.js';
 import { can } from '../../lib/access.js';
@@ -74,9 +69,7 @@ export function PersonalWorkPage() {
   const convItems = (conv.data ?? []).filter(
     (c) =>
       (source === 'all' || (source === 'scheduled') === isSched(c.title)) &&
-      (!q ||
-        (c.title || '未命名会话').toLowerCase().includes(q) ||
-        c.agentName.toLowerCase().includes(q)),
+      (!q || (c.title || '未命名会话').toLowerCase().includes(q) || c.agentName.toLowerCase().includes(q)),
   );
   const outItems = (out.data?.items ?? []).filter(
     (o) => !q || o.path.toLowerCase().includes(q) || o.conversationTitle.toLowerCase().includes(q),
@@ -156,18 +149,14 @@ export function PersonalWorkPage() {
         <P.PageBody>
           <T.TabsContent value={tab} className="min-w-0">
             {active.isPending && <LoadingState rows={3} layout="list" />}
-            {active.isError && (
-              <ErrorState error={active.error} onRetry={() => void active.refetch()} />
-            )}
+            {active.isError && <ErrorState error={active.error} onRetry={() => void active.refetch()} />}
             {active.data && rawCount === 0 && (
               <EmptyState
                 variant="stage"
                 scale="section"
                 specimen={isConv ? 'channels' : 'outputs'}
                 title={isConv ? '还没有对话记录' : '还没有已发布的成果'}
-                description={
-                  isConv ? '与专家发起对话后会显示在这里。' : '专家在会话中发布文件后会显示在这里。'
-                }
+                description={isConv ? '与专家发起对话后会显示在这里。' : '专家在会话中发布文件后会显示在这里。'}
                 action={
                   <Link to="/chat" className={buttonVariants({ size: 'sm' })}>
                     开始对话
@@ -180,17 +169,13 @@ export function PersonalWorkPage() {
                 variant="filter"
                 scale="section"
                 title={isConv ? '没有匹配的会话' : '没有匹配的成果文件'}
-                description={
-                  isConv ? '调整关键词或来源筛选后重试。' : '更换文件名或来源会话关键词后重试。'
-                }
+                description={isConv ? '调整关键词或来源筛选后重试。' : '更换文件名或来源会话关键词后重试。'}
                 activeFilters={chips}
                 action={
                   <Button
                     variant="outline"
                     size="sm"
-                    onClick={() =>
-                      void nav({ to: '/personal/work', search: isConv ? {} : { tab: 'outputs' } })
-                    }
+                    onClick={() => void nav({ to: '/personal/work', search: isConv ? {} : { tab: 'outputs' } })}
                   >
                     {isConv ? '清除全部筛选' : '清除搜索'}
                   </Button>
@@ -203,17 +188,10 @@ export function PersonalWorkPage() {
                   ? convItems.map((c) => (
                       <li key={c.id}>
                         <Link to="/chat" search={{ conversation: c.id }} className={ROW}>
-                          <MessagesSquare
-                            aria-hidden="true"
-                            className="size-4 shrink-0 text-muted-foreground"
-                          />
+                          <MessagesSquare aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
                           <span className="min-w-0 flex-1 truncate">{c.title || '未命名会话'}</span>
-                          <span className="shrink-0 text-xs text-muted-foreground">
-                            {c.agentName}
-                          </span>
-                          <span className="shrink-0 text-xs text-muted-foreground">
-                            {formatDateTime(c.updatedAt)}
-                          </span>
+                          <span className="shrink-0 text-xs text-muted-foreground">{c.agentName}</span>
+                          <span className="shrink-0 text-xs text-muted-foreground">{formatDateTime(c.updatedAt)}</span>
                         </Link>
                       </li>
                     ))
@@ -228,19 +206,14 @@ export function PersonalWorkPage() {
                           }}
                           className={ROW}
                         >
-                          <FileText
-                            aria-hidden="true"
-                            className="size-4 shrink-0 text-muted-foreground"
-                          />
+                          <FileText aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
                           <span className="flex min-w-0 flex-1 flex-col">
                             <span className="truncate" title={o.path}>
                               {o.path}
                             </span>
                             <span className="truncate text-xs text-muted-foreground">{`${o.conversationTitle} · ${formatBytes(o.size)}`}</span>
                           </span>
-                          <span className="shrink-0 text-xs text-muted-foreground">
-                            {formatDateTime(o.createdAt)}
-                          </span>
+                          <span className="shrink-0 text-xs text-muted-foreground">{formatDateTime(o.createdAt)}</span>
                         </Link>
                       </li>
                     ))}

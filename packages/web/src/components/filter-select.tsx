@@ -1,12 +1,5 @@
 import { useOptimisticValue } from '../lib/use-optimistic-value.js';
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from './ui/select.js';
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from './ui/select.js';
 
 export function FilterSelect({
   value,

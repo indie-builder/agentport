@@ -1,14 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { Search } from 'lucide-react';
-import {
-  Page,
-  PageBody,
-  PageHeader,
-  PageSection,
-  PageToolbar,
-  PageTopbar,
-} from '../components/page.js';
+import { Page, PageBody, PageHeader, PageSection, PageToolbar, PageTopbar } from '../components/page.js';
 import { SearchInput } from '../components/search-input.js';
 import { EmptyState, ErrorState, LoadingState } from '../components/states.js';
 import { Button } from '../components/ui/button.js';
@@ -26,8 +19,7 @@ export function SearchPage() {
     label: SEARCH_KIND_META[kind].label,
     items: (results.data?.items ?? []).filter((item) => item.kind === kind),
   })).filter((g) => g.items.length > 0);
-  const setQ = (next?: string) =>
-    void navigate({ to: '/search', search: { q: next || undefined }, replace: true });
+  const setQ = (next?: string) => void navigate({ to: '/search', search: { q: next || undefined }, replace: true });
 
   return (
     <Page>
@@ -89,16 +81,11 @@ export function SearchPage() {
                         to={searchItemHref(item)}
                         className="flex items-center gap-3 border-b border-line py-3 text-sm text-fg transition-colors duration-150 ease-out-soft last:border-b-0 hover:bg-hover"
                       >
-                        <Icon
-                          aria-hidden="true"
-                          className="size-4 shrink-0 text-muted-foreground"
-                        />
+                        <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
                         <span className="flex min-w-0 flex-1 flex-col">
                           <span className="truncate">{item.title}</span>
                           {item.subtitle && (
-                            <span className="truncate text-xs text-muted-foreground">
-                              {item.subtitle}
-                            </span>
+                            <span className="truncate text-xs text-muted-foreground">{item.subtitle}</span>
                           )}
                         </span>
                         {item.updatedAt !== undefined && (

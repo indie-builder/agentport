@@ -42,10 +42,7 @@ type FrontmatterResult =
   | { kind: 'invalidYaml'; text: string; message: string }
   | { kind: 'toJsError'; text: string; error: unknown };
 
-function parseYamlFrontmatter(
-  content: string,
-  options?: { rejectAnchors?: boolean },
-): FrontmatterResult {
+function parseYamlFrontmatter(content: string, options?: { rejectAnchors?: boolean }): FrontmatterResult {
   const text = stripBom(content);
   const scanned = splitFrontmatter(text);
   if (scanned.kind !== 'ok') return { kind: scanned.kind, text };
@@ -63,9 +60,7 @@ function parseYamlFrontmatter(
     if (hasAnchor) return { kind: 'hasAnchor', text };
   }
   try {
-    const jsOpts = options?.rejectAnchors
-      ? { mapAsMap: true, maxAliasCount: 0 }
-      : { mapAsMap: true };
+    const jsOpts = options?.rejectAnchors ? { mapAsMap: true, maxAliasCount: 0 } : { mapAsMap: true };
     return { kind: 'ok', fields: doc.toJS(jsOpts) as Map<unknown, unknown>, body: scanned.body };
   } catch (error) {
     return { kind: 'toJsError', text, error };

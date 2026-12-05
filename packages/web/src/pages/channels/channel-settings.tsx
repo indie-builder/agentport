@@ -55,8 +55,7 @@ const handoffSchema = z.object({
   note: channelHandoffInputSchema.shape.note,
 });
 
-const isBusy = (m: { isPending: boolean; variables: unknown }, v: unknown) =>
-  m.isPending && m.variables === v;
+const isBusy = (m: { isPending: boolean; variables: unknown }, v: unknown) => m.isPending && m.variables === v;
 
 export function ChannelHandoffDialog(p: {
   channelId: string;
@@ -66,9 +65,7 @@ export function ChannelHandoffDialog(p: {
   onClose: () => void;
 }) {
   const handoff = Q.useChannelHandoff(p.channelId);
-  const opts = p.agents
-    .filter((a) => a.agentId !== p.sourceAgentId)
-    .map((a) => ({ value: a.agentId, label: a.name }));
+  const opts = p.agents.filter((a) => a.agentId !== p.sourceAgentId).map((a) => ({ value: a.agentId, label: a.name }));
   return (
     <FormDialog
       title="交接运行"
@@ -92,20 +89,8 @@ export function ChannelHandoffDialog(p: {
         const fc = { control: f.control, disabled: pending };
         return (
           <>
-            <SelectField
-              {...fc}
-              name="targetAgentId"
-              label="目标智能体"
-              placeholder="选择目标智能体"
-              options={opts}
-            />
-            <TextareaField
-              {...fc}
-              name="note"
-              label="备注"
-              rows={4}
-              placeholder="交接原因或需要对方优先处理的事项"
-            />
+            <SelectField {...fc} name="targetAgentId" label="目标智能体" placeholder="选择目标智能体" options={opts} />
+            <TextareaField {...fc} name="note" label="备注" rows={4} placeholder="交接原因或需要对方优先处理的事项" />
           </>
         );
       }}
@@ -123,8 +108,7 @@ export function ChannelSettingsButton(p: {
   const [busy, setBusy] = useState(false);
   const closeRef = useRef(() => setOpen(false));
   const { role } = p;
-  if ((role !== 'owner' && role !== 'admin') || (p.channel.archivedAt !== null && !open))
-    return null;
+  if ((role !== 'owner' && role !== 'admin') || (p.channel.archivedAt !== null && !open)) return null;
   return (
     <>
       <Button variant="outline" onClick={() => setOpen(true)}>
@@ -188,11 +172,7 @@ function SettingsBody(p: {
   const bBusy = updCh.isPending || basic.formState.isSubmitting;
   const aBusy = addMem.isPending || mForm.formState.isSubmitting;
   const pending = closeCh.isPending || bBusy || aBusy;
-  const guard = useDraftGuard(
-    basic.formState.isDirty || mForm.formState.isDirty,
-    pending,
-    p.onDismiss,
-  );
+  const guard = useDraftGuard(basic.formState.isDirty || mForm.formState.isDirty, pending, p.onDismiss);
   p.closeRef.current = guard.close;
   useEffect(() => p.onBusy(pending), [pending, p]);
 
@@ -201,14 +181,7 @@ function SettingsBody(p: {
   const bound = new Set(ch.agentBindings.map((b) => b.agentId));
   const bindable = p.agents.filter((a) => a.enabled && !bound.has(a.id));
   const ask =
-    (
-      title: string,
-      description: string,
-      confirmLabel: string,
-      fn: () => Promise<unknown>,
-      ok: string,
-    ) =>
-    () =>
+    (title: string, description: string, confirmLabel: string, fn: () => Promise<unknown>, ok: string) => () =>
       setCfm({
         title,
         description,
@@ -267,19 +240,9 @@ function SettingsBody(p: {
       <InspectorSection title="基本信息" divided={false}>
         <form className="flex flex-col gap-3" noValidate onSubmit={saveBasic}>
           <FormField {...bFc} name="name" label="名称" required placeholder="例如：产品发布" />
-          <TextareaField
-            {...bFc}
-            name="description"
-            label="描述"
-            placeholder="这个频道用来做什么"
-          />
+          <TextareaField {...bFc} name="description" label="描述" placeholder="这个频道用来做什么" />
           <div className="flex justify-end">
-            <Button
-              type="submit"
-              size="sm"
-              disabled={bBusy || !basic.formState.isDirty}
-              aria-busy={bBusy}
-            >
+            <Button type="submit" size="sm" disabled={bBusy || !basic.formState.isDirty} aria-busy={bBusy}>
               {bBusy ? '保存中…' : '保存'}
             </Button>
           </div>
@@ -328,9 +291,7 @@ function SettingsBody(p: {
                     </S.SelectContent>
                   </S.Select>
                 ) : (
-                  <span className="shrink-0 text-xs text-muted-foreground">
-                    {ROLE_LABEL[m.role]}
-                  </span>
+                  <span className="shrink-0 text-xs text-muted-foreground">{ROLE_LABEL[m.role]}</span>
                 )}
                 {!self &&
                   (p.role === 'owner' || m.role !== 'owner') &&
@@ -350,13 +311,7 @@ function SettingsBody(p: {
                 description="可从成员的账号详情中获取。"
                 className="min-w-0 flex-1"
               />
-              <SelectField
-                {...mFc}
-                name="role"
-                label="角色"
-                options={roleOpts}
-                className="w-32 shrink-0"
-              />
+              <SelectField {...mFc} name="role" label="角色" options={roleOpts} className="w-32 shrink-0" />
             </div>
             <div className="flex justify-end">
               <Button type="submit" size="sm" disabled={aBusy} aria-busy={aBusy}>
@@ -373,8 +328,7 @@ function SettingsBody(p: {
             const label = agById.get(b.agentId)?.name ?? shortId(b.agentId);
             const disBusy = isBusy(disAg, b.agentId);
             const swDisabled =
-              b.status === 'disconnected' ||
-              (updAg.isPending && updAg.variables?.agentId === b.agentId);
+              b.status === 'disconnected' || (updAg.isPending && updAg.variables?.agentId === b.agentId);
             const onDis = ask(
               '断开智能体？',
               `${label} 的活动运行会停止，之后不再响应频道消息。`,
@@ -393,17 +347,13 @@ function SettingsBody(p: {
               updAg.mutate(
                 { agentId: b.agentId, autoWakeOnAll: c },
                 {
-                  onSuccess: () =>
-                    toastSuccess(`${c ? '已开启' : '已关闭'}「${label}」的 @all 响应`),
+                  onSuccess: () => toastSuccess(`${c ? '已开启' : '已关闭'}「${label}」的 @all 响应`),
                   onError: toastError,
                 },
               );
             return (
               <li key={b.agentId} className={ROW_CLS}>
-                <AgentAvatar
-                  agent={agById.get(b.agentId) ?? { name: label, description: '' }}
-                  className="size-7"
-                />
+                <AgentAvatar agent={agById.get(b.agentId) ?? { name: label, description: '' }} className="size-7" />
                 <span className="min-w-0 flex-1 truncate text-sm text-fg" title={label}>
                   {label}
                 </span>
@@ -437,9 +387,7 @@ function SettingsBody(p: {
             );
           })}
         </ul>
-        <p className="text-xs text-muted-foreground">
-          开启「响应 @all」的智能体会被「通知全部」唤醒。
-        </p>
+        <p className="text-xs text-muted-foreground">开启「响应 @all」的智能体会被「通知全部」唤醒。</p>
         {bindable.length > 0 && (
           <div className="flex items-center gap-2">
             <div className="min-w-0 flex-1">

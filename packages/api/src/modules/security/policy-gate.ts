@@ -6,15 +6,7 @@ import type { Logger } from 'pino';
 const sec = repo.security;
 const TTL_MS = 15 * 60 * 1000;
 const HINT = '审批后重试同一消息';
-type Orig =
-  | 'chat'
-  | 'regenerate'
-  | 'channel'
-  | 'trial'
-  | 'mcp'
-  | 'external'
-  | 'schedule'
-  | 'question';
+type Orig = 'chat' | 'regenerate' | 'channel' | 'trial' | 'mcp' | 'external' | 'schedule' | 'question';
 type PolicyIn<T> = Record<'requestId' | 'actor' | 'agentId' | 'sourceId', string> &
   Partial<Record<'channelId' | 'runId' | 'conversationId', string>> & {
     db: Database;
@@ -31,14 +23,10 @@ export async function enforceContentPolicy<T>(inp: PolicyIn<T>) {
   const { db, agentId, actor, origin, sourceKind, sourceId, requestId } = inp;
   const [runId, channelId] = [inp.runId ?? null, inp.channelId ?? null];
   const policies = await sec.listEnabledContentPolicies(db, agentId);
-  const scan = (text: string) =>
-    C.evaluateContentPolicy({ text, policies, agentId, direction: 'inbound' });
+  const scan = (text: string) => C.evaluateContentPolicy({ text, policies, agentId, direction: 'inbound' });
   const [first, ...rest] = inp.texts;
   const [fS, rS, exS] = [scan(first), rest.map(scan), (inp.extraTexts ?? []).map(scan)];
-  const top = [...rS, ...exS].reduce(
-    (b, r) => (C.ACTION_RANK[r.action] > C.ACTION_RANK[b.action] ? r : b),
-    fS,
-  );
+  const top = [...rS, ...exS].reduce((b, r) => (C.ACTION_RANK[r.action] > C.ACTION_RANK[b.action] ? r : b), fS);
   const unmap = top.action === 'redact' ? exS.find((r) => r.action === 'redact') : undefined;
   const dec = unmap ?? top;
   const action = unmap === undefined ? dec.action : 'require_approval';
@@ -73,9 +61,7 @@ export async function enforceContentPolicy<T>(inp: PolicyIn<T>) {
         (await pl.selectProviderForModel(db, model, { allowExhausted: true }));
     }
     const prov = pid ? await repo.platform.getModelProvider(db, pid) : null;
-    destination = C.providerRouteDestination(
-      prov ?? C.envProviderDestination(inp.anthropicBaseUrl),
-    );
+    destination = C.providerRouteDestination(prov ?? C.envProviderDestination(inp.anthropicBaseUrl));
   }
   const c1 = { policyId, policyName, policyVersion, sourceKind, sourceId };
   const core = { ...c1, runId, channelId, destination };
@@ -101,16 +87,13 @@ export async function enforceContentPolicy<T>(inp: PolicyIn<T>) {
     await repo.audit.writeAuditInTx(tx, { ...a1, input: { policyId, direction } });
     return id;
   };
-  const blk =
-    action === 'block' ||
-    (action === 'require_approval' && (origin === 'mcp' || origin === 'question'));
+  const blk = action === 'block' || (action === 'require_approval' && (origin === 'mcp' || origin === 'question'));
   if (blk) {
     await db.transaction((tx) => record(tx, 'policy.blocked', true, 'block'));
     C.fail('CONTENT_BLOCKED', C.CONTENT_BLOCKED_MESSAGE);
   }
   const { data: payload, binding } = inp.payload(texts);
-  if (action === 'redact')
-    return ok(payload, null, await db.transaction((tx) => record(tx, 'policy.redacted', false)));
+  if (action === 'redact') return ok(payload, null, await db.transaction((tx) => record(tx, 'policy.redacted', false)));
   const payloadHash = C.sha256Hex(C.canonicalJson({ agentId, origin, runId: inp.runId, binding }));
   const { approval, eventId } = await db.transaction(async (tx) => {
     const expiresAt = new Date(Date.now() + TTL_MS);
@@ -126,8 +109,7 @@ export async function enforceContentPolicy<T>(inp: PolicyIn<T>) {
     const body = `命中策略「${policyName}」，请在安全运营中处理`;
     const n1 = { kind: 'policy_approval' as const, title: '内容外发待审批', body };
     const n = { ...n1, link: '/security?tab=approvals', sourceId: approval.id };
-    const addN = (businessId: string) =>
-      repo.notifications.createNotification(db, { ...n, businessId });
+    const addN = (businessId: string) => repo.notifications.createNotification(db, { ...n, businessId });
     await Promise.all(recs.map(addN));
   }
   return failContentApprovalRequired(approval.id, HINT);

@@ -112,15 +112,7 @@ import {
 } from './shared.js';
 import { VersionHistory } from './version-history.js';
 
-type Overlay =
-  | null
-  | 'reload'
-  | 'cancel'
-  | 'history'
-  | 'duplicate'
-  | 'publish'
-  | 'offline'
-  | 'trial';
+type Overlay = null | 'reload' | 'cancel' | 'history' | 'duplicate' | 'publish' | 'offline' | 'trial';
 
 export function AgentEditor({
   agentId,
@@ -146,9 +138,7 @@ export function AgentEditor({
   settleNavigationRef: RefObject<(() => void) | null>;
 }) {
   const allow = (id: PermissionId) => hasAnyGrant(permissions, id);
-  const availableTabs = tabItems.filter(
-    (i) => (full !== null || i.id !== 'config') && canOpenTab(i.id, permissions),
-  );
+  const availableTabs = tabItems.filter((i) => (full !== null || i.id !== 'config') && canOpenTab(i.id, permissions));
   const me = useQuery(meQuery);
   const [canServers, canSkills, canPlugins, canKnowledge, canRuntimeEnvs] = [
     Boolean(full) && can(me.data, 'servers.read'),
@@ -188,17 +178,11 @@ export function AgentEditor({
 
   const permittedTab = (v: unknown): TabId => {
     const req = normalizeTab(v);
-    return availableTabs.some((i) => i.id === req)
-      ? (req as TabId)
-      : (availableTabs[0]?.id ?? 'overview');
+    return availableTabs.some((i) => i.id === req) ? (req as TabId) : (availableTabs[0]?.id ?? 'overview');
   };
   const tab = permittedTab(search.tab);
   const isSubAgent = (full?.parentId ?? summary.parentId ?? null) !== null;
-  const instruction = activeInstruction(
-    asInstruction(search.tab) ?? search.instruction,
-    permissions,
-    isSubAgent,
-  );
+  const instruction = activeInstruction(asInstruction(search.tab) ?? search.instruction, permissions, isSubAgent);
   const [activeSection, setActiveSectionState] = useState<SectionId>(search.section ?? 'identity');
   useEffect(() => setActiveSectionState(search.section ?? 'identity'), [search.section]);
   useEffect(() => {
@@ -237,12 +221,7 @@ export function AgentEditor({
   const { control } = rhf;
   const dirty = Boolean(full) && rhf.formState.isDirty;
   const pending =
-    update.isPending ||
-    reloading ||
-    rollingBack ||
-    externalPending ||
-    publish.isPending ||
-    offline.isPending;
+    update.isPending || reloading || rollingBack || externalPending || publish.isPending || offline.isPending;
   const guarded = dirty || childDirty;
   const locked = pending || childPending;
   const configDisabled = pending || !allow('agents.config.update');
@@ -300,17 +279,13 @@ export function AgentEditor({
         const cv = 'view' in current.search ? current.search.view : undefined;
         const nv = 'view' in next.search ? next.search.view : undefined;
         if (ci === ni && cv === nv) return true;
-        if (confirmedSwitch.current?.instruction === ni && confirmedSwitch.current?.view === nv)
-          return true;
+        if (confirmedSwitch.current?.instruction === ni && confirmedSwitch.current?.view === nv) return true;
       }
       return full !== null && !(childDirty || locked);
     },
   });
   const prevChildView = useRef({ instruction, view: search.view });
-  if (
-    prevChildView.current.instruction !== instruction ||
-    prevChildView.current.view !== search.view
-  ) {
+  if (prevChildView.current.instruction !== instruction || prevChildView.current.view !== search.view) {
     prevChildView.current = { instruction, view: search.view };
     confirmedSwitch.current = null;
   }
@@ -325,8 +300,7 @@ export function AgentEditor({
     return () => onPendingChange(false);
   }, [locked, onPendingChange]);
   useEffect(() => {
-    if (tab === 'files')
-      document.getElementById('agent-files-detail')?.scrollIntoView({ block: 'start' });
+    if (tab === 'files') document.getElementById('agent-files-detail')?.scrollIntoView({ block: 'start' });
   }, [tab]);
 
   const optServers = options.data?.servers ?? [];
@@ -403,20 +377,13 @@ export function AgentEditor({
         createdAt: o.updatedAt,
         updatedAt: o.updatedAt,
       }));
-    return [...(canServers ? (servers.data ?? []) : []), ...kbSrvs].filter((s) =>
-      serverIds.includes(s.id),
-    );
+    return [...(canServers ? (servers.data ?? []) : []), ...kbSrvs].filter((s) => serverIds.includes(s.id));
   }, [canServers, servers.data, kbOpts, serverIds]);
-  const boundSkills = useMemo(
-    () => skillCat.filter((s) => skillIds.includes(s.id)),
-    [skillCat, skillIds],
-  );
+  const boundSkills = useMemo(() => skillCat.filter((s) => skillIds.includes(s.id)), [skillCat, skillIds]);
   const subDetails = useQueries({
     queries: full ? subAgentIds.map((id) => agentDetailQuery(id, true)) : [],
   });
-  const subById = new Map(
-    subDetails.flatMap((q) => (q.data ? [[q.data.id, q.data] as const] : [])),
-  );
+  const subById = new Map(subDetails.flatMap((q) => (q.data ? [[q.data.id, q.data] as const] : [])));
   const boundSubAgents = useMemo(
     () =>
       (agents.data ?? [])
@@ -444,10 +411,7 @@ export function AgentEditor({
   const generatedIds = boundServers.filter((s) => s.kind === 'generated').map((s) => s.id);
   const toolQueries = useQueries({ queries: full ? generatedIds.map((id) => toolsQuery(id)) : [] });
   const serversState = canServers ? servers : options;
-  const toolCount = toolQueries.reduce(
-    (n, q) => n + (q.data?.filter((t) => t.enabled).length ?? 0),
-    0,
-  );
+  const toolCount = toolQueries.reduce((n, q) => n + (q.data?.filter((t) => t.enabled).length ?? 0), 0);
   const unknownServers = boundServers.length - generatedIds.length;
   const serverSummary =
     serverIds.length === 0
@@ -458,10 +422,7 @@ export function AgentEditor({
           ? '工具数量加载中…'
           : `将获得 ${toolCount} 个工具${unknownServers > 0 ? ` · 另 ${unknownServers} 个 server 连接后确定` : ''}`;
 
-  const builtinOn = (
-    d: Pick<AgentDraft, 'subAgentIds' | 'allowedTools' | 'disallowedTools'>,
-    tool: string,
-  ) =>
+  const builtinOn = (d: Pick<AgentDraft, 'subAgentIds' | 'allowedTools' | 'disallowedTools'>, tool: string) =>
     (tool === 'Agent' || tool === 'TaskStop') && d.subAgentIds.length > 0
       ? true
       : d.disallowedTools.includes(tool)
@@ -473,15 +434,10 @@ export function AgentEditor({
     const cur = rhf.getValues() as AgentDraft;
     const on = fileTool ? !cur.disallowedTools.includes(tool) : builtinOn(cur, tool);
     const lines = toolLines(cur.allowedTools);
-    set(
-      'allowedTools',
-      (fileTool || on ? lines.filter((t) => t !== tool) : [...lines, tool]).join('\n'),
-    );
+    set('allowedTools', (fileTool || on ? lines.filter((t) => t !== tool) : [...lines, tool]).join('\n'));
     set(
       'disallowedTools',
-      on
-        ? [...new Set([...cur.disallowedTools, tool])]
-        : cur.disallowedTools.filter((t) => t !== tool),
+      on ? [...new Set([...cur.disallowedTools, tool])] : cur.disallowedTools.filter((t) => t !== tool),
     );
   };
 
@@ -494,9 +450,7 @@ export function AgentEditor({
     requestAnimationFrame(() => {
       const target = fieldId
         ? document.getElementById(fieldId)
-        : (document
-            .getElementById(`agent-${section}`)
-            ?.querySelector<HTMLElement>('[aria-invalid="true"]') ??
+        : (document.getElementById(`agent-${section}`)?.querySelector<HTMLElement>('[aria-invalid="true"]') ??
           document.getElementById(`agent-${section}`));
       target?.scrollIntoView({ block: fieldId ? 'center' : 'start' });
       if (fieldId) (target as HTMLElement | null)?.focus();
@@ -519,10 +473,8 @@ export function AgentEditor({
         if (k === 'effort') input.effort = parsed.effort ?? null;
         else (input as Record<keyof AgentPatch, unknown>)[k] = parsed[k];
       }
-      if (!allow('agents.config.update'))
-        for (const k of configKeys) delete input[k as keyof AgentPatch];
-      if (!allow('agents.bindings.manage'))
-        for (const k of bindingKeys) delete input[k as keyof AgentPatch];
+      if (!allow('agents.config.update')) for (const k of configKeys) delete input[k as keyof AgentPatch];
+      if (!allow('agents.bindings.manage')) for (const k of bindingKeys) delete input[k as keyof AgentPatch];
       if (!allow('agents.enable')) delete input.enabled;
       update.mutate(
         { id: baseline.id, input, expectedUpdatedAt: baseline.updatedAt },
@@ -542,9 +494,7 @@ export function AgentEditor({
       );
     },
     (invalid) => {
-      const sec = (Object.keys(invalid) as Array<keyof AgentInput>)
-        .map((k) => errorSections[k])
-        .find(Boolean);
+      const sec = (Object.keys(invalid) as Array<keyof AgentInput>).map((k) => errorSections[k]).find(Boolean);
       if (sec) focusSection(sec);
     },
   );
@@ -553,18 +503,14 @@ export function AgentEditor({
 
   const changeTab = (next: TabId, d?: { cancel: () => void }) =>
     next === optimisticTab || locked ? d?.cancel() : setTab(next);
-  const blockedTab =
-    blocker.status === 'blocked' && blocker.current?.pathname === blocker.next?.pathname;
+  const blockedTab = blocker.status === 'blocked' && blocker.current?.pathname === blocker.next?.pathname;
   const allowedInvalid = Boolean(rhf.formState.errors.allowedTools);
   const defaultEnv = runtimeCat.find((e) => e.isDefault);
-  const resolvedEnv =
-    runtimeEnvVal === null || runtimeEnvVal === defaultEnv?.id ? 'default' : runtimeEnvVal;
+  const resolvedEnv = runtimeEnvVal === null || runtimeEnvVal === defaultEnv?.id ? 'default' : runtimeEnvVal;
   const roleItems = roleOptions.some((o) => o.value === roleVal)
     ? roleOptions
     : [{ value: roleVal, label: roleVal }, ...roleOptions];
-  const savedSubAgents = (agents.data ?? []).filter(
-    (a) => a.enabled && (full?.subAgentIds ?? []).includes(a.id),
-  );
+  const savedSubAgents = (agents.data ?? []).filter((a) => a.enabled && (full?.subAgentIds ?? []).includes(a.id));
 
   const bindingSpecs: PickerSpec[] = full
     ? [
@@ -581,15 +527,10 @@ export function AgentEditor({
           options: serverOpts,
           value: serverIds.filter((id) => serverOpts.some((o) => o.id === id)),
           onChange: (picked) =>
-            set('serverIds', [
-              ...serverIds.filter((id) => !serverOpts.some((o) => o.id === id)),
-              ...picked,
-            ]),
+            set('serverIds', [...serverIds.filter((id) => !serverOpts.some((o) => o.id === id)), ...picked]),
           emptyLink: { to: '/servers', label: '去连接器创建' },
           extra: toolQueries.map((q, i) =>
-            q.isError ? (
-              <ErrorState key={generatedIds[i]} error={q.error} onRetry={() => void q.refetch()} />
-            ) : null,
+            q.isError ? <ErrorState key={generatedIds[i]} error={q.error} onRetry={() => void q.refetch()} /> : null,
           ),
         },
         {
@@ -631,10 +572,7 @@ export function AgentEditor({
             const prev = new Map(pluginBindings.map((b) => [b.pluginId, b]));
             set(
               'pluginBindings',
-              ids.map(
-                (pluginId) =>
-                  prev.get(pluginId) ?? { pluginId, allowHooks: false, allowMcp: false },
-              ),
+              ids.map((pluginId) => prev.get(pluginId) ?? { pluginId, allowHooks: false, allowMcp: false }),
             );
           },
           emptyLink: { to: '/plugins', label: '导入插件' },
@@ -649,9 +587,7 @@ export function AgentEditor({
                     const toggle = (k: 'allowHooks' | 'allowMcp', v: boolean) =>
                       set(
                         'pluginBindings',
-                        pluginBindings.map((x) =>
-                          x.pluginId === b.pluginId ? { ...x, [k]: v } : x,
-                        ),
+                        pluginBindings.map((x) => (x.pluginId === b.pluginId ? { ...x, [k]: v } : x)),
                       );
                     return (
                       <li
@@ -699,9 +635,7 @@ export function AgentEditor({
           noun: '子智能体',
           summary: subAgentIds.length > 0 ? '已启用委派' : '未启用',
           state: agents,
-          blocked: isSubAgent
-            ? '它本身已经是子智能体，不能再委派。子智能体只支持一层。'
-            : undefined,
+          blocked: isSubAgent ? '它本身已经是子智能体，不能再委派。子智能体只支持一层。' : undefined,
           options: (agents.data ?? [])
             .filter((a) => a.id !== agentId && (a.parentId === null || a.parentId === agentId))
             .map((a) => ({ id: a.id, label: a.name, hint: a.slug })),
@@ -717,10 +651,7 @@ export function AgentEditor({
   const confirmKind =
     blocker.status === 'blocked'
       ? 'blocker'
-      : overlay === 'reload' ||
-          overlay === 'cancel' ||
-          overlay === 'publish' ||
-          overlay === 'offline'
+      : overlay === 'reload' || overlay === 'cancel' || overlay === 'publish' || overlay === 'offline'
         ? overlay
         : null;
   const confirmSpec = (() => {
@@ -990,13 +921,7 @@ export function AgentEditor({
                 <DropdownMenu>
                   <DropdownMenuTrigger
                     render={
-                      <Button
-                        ref={dupTriggerRef}
-                        variant="ghost"
-                        size="icon"
-                        aria-label="更多操作"
-                        disabled={pending}
-                      >
+                      <Button ref={dupTriggerRef} variant="ghost" size="icon" aria-label="更多操作" disabled={pending}>
                         <EllipsisVertical />
                       </Button>
                     }
@@ -1004,10 +929,7 @@ export function AgentEditor({
                   <DropdownMenuContent align="end" sideOffset={4} className="w-40">
                     <DropdownMenuGroup>
                       {allow('agents.clone') && (
-                        <DropdownMenuItem
-                          disabled={pending || dirty}
-                          onSelect={() => setOverlay('duplicate')}
-                        >
+                        <DropdownMenuItem disabled={pending || dirty} onSelect={() => setOverlay('duplicate')}>
                           <Copy className="size-4" /> 克隆专家
                         </DropdownMenuItem>
                       )}
@@ -1034,20 +956,13 @@ export function AgentEditor({
                         </DropdownMenuItem>
                       )}
                       {allow('agents.enable') && full.enabled && (
-                        <DropdownMenuItem
-                          disabled={pending || guarded}
-                          onSelect={() => setOverlay('offline')}
-                        >
+                        <DropdownMenuItem disabled={pending || guarded} onSelect={() => setOverlay('offline')}>
                           <PowerOff className="size-4" /> 下线专家
                         </DropdownMenuItem>
                       )}
                     </DropdownMenuGroup>
                     {allow('agents.delete') && (
-                      <DropdownMenuItem
-                        variant="destructive"
-                        disabled={pending}
-                        onSelect={onDeleteRequest}
-                      >
+                      <DropdownMenuItem variant="destructive" disabled={pending} onSelect={onDeleteRequest}>
                         <Trash2 className="size-4" /> 删除专家
                       </DropdownMenuItem>
                     )}
@@ -1151,12 +1066,7 @@ export function AgentEditor({
             dirty={dirty}
             headerAction={
               full && allow('agents.versions.read') ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={pending}
-                  onClick={() => setOverlay('history')}
-                >
+                <Button variant="outline" size="sm" disabled={pending} onClick={() => setOverlay('history')}>
                   <History data-icon="inline-start" /> 版本历史
                 </Button>
               ) : null

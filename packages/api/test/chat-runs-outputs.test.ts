@@ -1,19 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import {
-  personalMemoryDir,
-  prepareOutputDraft,
-  publishOutputSnapshot,
-  sdkSessionDir,
-} from '@agentport/core';
+import { personalMemoryDir, prepareOutputDraft, publishOutputSnapshot, sdkSessionDir } from '@agentport/core';
 import { newId, repo, schema } from '@agentport/db';
-import {
-  outputShareSchema,
-  RUN_CANCEL_PAYLOAD,
-  runCancelKey,
-  runStreamKey,
-} from '@agentport/shared';
+import { outputShareSchema, RUN_CANCEL_PAYLOAD, runCancelKey, runStreamKey } from '@agentport/shared';
 import { RedisClient } from 'bun';
 import { createApprovalEvaluator } from '../src/modules/runs/approval-policy.js';
 import { getQueue, publishRun } from '../src/queue/producer.js';
@@ -39,12 +29,10 @@ describe.skipIf(!ready)('chat, runs, outputs, approvals and memory reviews', () 
     await T.rmJobs(getQueue(), s.tr.runs);
     const dir = s.app.config.WORKSPACES_DIR;
     const rmOpts = { recursive: true, force: true };
-    for (const id of s.tr.runs)
-      await redis.del(runStreamKey(id), runCancelKey(id)).catch(() => undefined);
+    for (const id of s.tr.runs) await redis.del(runStreamKey(id), runCancelKey(id)).catch(() => undefined);
     for (const slug of s.tr.agents) await rm(join(dir, slug), rmOpts);
     for (const b of s.tr.biz) await rm(personalMemoryDir(dir, b), rmOpts);
-    for (const p of policyIds)
-      await repo.toolApprovalPolicies.delete(s.app.db, p).catch(() => undefined);
+    for (const p of policyIds) await repo.toolApprovalPolicies.delete(s.app.db, p).catch(() => undefined);
     await s.close();
     redis.close();
   });
@@ -112,11 +100,7 @@ describe.skipIf(!ready)('chat, runs, outputs, approvals and memory reviews', () 
     const res = await fetch(url, { headers: { cookie: s.cookie } });
     expect(res.status).toBe(200);
     const body = await res.text();
-    const ns = [
-      '"text":"流式回放正文"',
-      '"type":"replay_truncated"',
-      '"reason":"terminal_missing"',
-    ];
+    const ns = ['"text":"流式回放正文"', '"type":"replay_truncated"', '"reason":"terminal_missing"'];
     for (const n of ns) expect(body).toContain(n);
     expect(body.match(/"type":"run_finished"/g)).toHaveLength(1);
     expect(body.indexOf('replay_truncated')).toBeLessThan(body.indexOf('run_finished'));
@@ -220,10 +204,7 @@ describe.skipIf(!ready)('chat, runs, outputs, approvals and memory reviews', () 
     const prop = '- 回复始终使用简洁中文';
     const ev = [{ messageId: msgId, quote: '以后回答都保持简洁中文', kind: 'user_fact' }];
     const pObj = { summary: '沉淀用户语言偏好', proposedContent: prop, evidence: ev };
-    await s.sql('update memory_reviews set proposal=$2::jsonb where run_id=$1', [
-      runId,
-      JSON.stringify(pObj),
-    ]);
+    await s.sql('update memory_reviews set proposal=$2::jsonb where run_id=$1', [runId, JSON.stringify(pObj)]);
     await s.sql("update agent_runs set status='succeeded', ended_at=now() where id=$1", [runId]);
     await rev.api.post(`memory-reviews/${runId}/apply`, undefined, 200);
     await T.has(rev.api.get('me/memory'), { content: prop });

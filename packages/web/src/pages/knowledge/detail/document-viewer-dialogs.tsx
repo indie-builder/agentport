@@ -52,24 +52,13 @@ export function DocumentDiffDialog({
     versions.findIndex((v) => v.id === selectedVersionId),
     0,
   );
-  const [fromId, setFromId] = useState(
-    versions[idx + 1]?.id ?? versions[idx - 1]?.id ?? versions[0]?.id ?? '',
-  );
+  const [fromId, setFromId] = useState(versions[idx + 1]?.id ?? versions[idx - 1]?.id ?? versions[0]?.id ?? '');
   const [toId, setToId] = useState(versions[idx]?.id ?? '');
   const ready = fromId !== '' && toId !== '' && fromId !== toId;
-  const diff = useKnowledgeDocumentDiff(
-    documentId,
-    { fromVersionId: fromId, toVersionId: toId },
-    ready,
-  );
+  const diff = useKnowledgeDocumentDiff(documentId, { fromVersionId: fromId, toVersionId: toId }, ready);
   const opts = versionOptions(versions);
   return (
-    <ModalDialog
-      title="对比版本"
-      className="max-w-215 sm:max-w-215"
-      finalFocus={finalFocus}
-      onClose={onClose}
-    >
+    <ModalDialog title="对比版本" className="max-w-215 sm:max-w-215" finalFocus={finalFocus} onClose={onClose}>
       <div className="flex min-w-0 flex-col gap-4">
         <FieldGroup className="grid gap-3 sm:grid-cols-2">
           <LField id="diff-from" label="对比基准">
@@ -83,12 +72,7 @@ export function DocumentDiffDialog({
           pending={ready && diff.isPending}
           error={ready && diff.isError ? diff.error : null}
           onRetry={() => void diff.refetch()}
-          empty={
-            !ready ||
-            (diff.data !== undefined &&
-              !diff.data.addedLines.length &&
-              !diff.data.removedLines.length)
-          }
+          empty={!ready || (diff.data !== undefined && !diff.data.addedLines.length && !diff.data.removedLines.length)}
           emptyProps={{
             variant: 'idle',
             scale: 'inline',
@@ -143,9 +127,7 @@ export function ChunkDialog({
       <ModalDialog title="编辑分块" onClose={onClose}>
         {({ close }) => (
           <div className="flex flex-col gap-4">
-            <p className="text-sm text-muted-foreground">
-              图片向量分块只能启停，正文和图片定位由图片处理生成。
-            </p>
+            <p className="text-sm text-muted-foreground">图片向量分块只能启停，正文和图片定位由图片处理生成。</p>
             <div className="flex justify-end">
               <Button variant="outline" onClick={close}>
                 关闭
@@ -185,9 +167,7 @@ export function ChunkDialog({
                 const patch = { content: v.content.trim(), heading: v.heading.trim() || null };
                 const h = {
                   onSuccess: () => {
-                    toastSuccess(
-                      creating ? '分块已新增，正在补建向量' : '分块已保存，正在补建向量',
-                    );
+                    toastSuccess(creating ? '分块已新增，正在补建向量' : '分块已保存，正在补建向量');
                     finish();
                   },
                   onError: (r: unknown) => setError(errorMessage(r)),
@@ -318,12 +298,7 @@ export function ManualDraftDialog({
   }, [manual.data, initial, fresh]);
 
   useEffect(() => {
-    if (
-      !jobId ||
-      trackedId !== jobId ||
-      settledRef.current === jobId ||
-      !isTerminalKnowledgeJob(job.data?.status)
-    )
+    if (!jobId || trackedId !== jobId || settledRef.current === jobId || !isTerminalKnowledgeJob(job.data?.status))
       return;
     settledRef.current = jobId;
     setJobId(null);
@@ -398,11 +373,7 @@ export function ManualDraftDialog({
               )}
             </QueryView>
             {phase === 'job-error' && (
-              <ErrorState
-                error={job.error}
-                onRetry={() => void job.refetch()}
-                title="草稿已保存，解析状态查询失败"
-              />
+              <ErrorState error={job.error} onRetry={() => void job.refetch()} title="草稿已保存，解析状态查询失败" />
             )}
           </>
         );

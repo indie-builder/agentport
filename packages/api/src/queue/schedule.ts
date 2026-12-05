@@ -5,9 +5,7 @@ import { RedisClient } from 'bun';
 import type { Logger } from 'pino';
 import type { Config } from '../config.js';
 
-const { version }: { version: string } = await Bun.file(
-  new URL('../../../../package.json', import.meta.url),
-).json();
+const { version }: { version: string } = await Bun.file(new URL('../../../../package.json', import.meta.url)).json();
 
 let queue: Queue<ScheduleTriggerJob> | undefined;
 let connection: ReturnType<typeof createBunRedisClient> | undefined;

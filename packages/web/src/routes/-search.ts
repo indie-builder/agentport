@@ -120,14 +120,7 @@ export const accountsSearchSchema = obj({
   view,
   page: z.coerce.number().int().min(1).default(1).catch(1),
 });
-export const governanceTabSchema = z.enum([
-  'cost',
-  'budgets',
-  'departments',
-  'grants',
-  'handover',
-  'alerts',
-]);
+export const governanceTabSchema = z.enum(['cost', 'budgets', 'departments', 'grants', 'handover', 'alerts']);
 export const governanceSearchSchema = obj({
   tab: o(governanceTabSchema),
   businessId: id160,
@@ -148,11 +141,7 @@ export const securitySearchSchema = obj({
 export const operationsSearchSchema = obj({
   section: e('overview', 'observability', 'health'),
   obsTab: e('slo', 'queues', 'providers'),
-  windowMinutes: o(
-    z.coerce
-      .number()
-      .pipe(z.union([z.literal(15), z.literal(60), z.literal(360), z.literal(1440)])),
-  ),
+  windowMinutes: o(z.coerce.number().pipe(z.union([z.literal(15), z.literal(60), z.literal(360), z.literal(1440)]))),
 });
 export const runDetailSearchSchema = obj({
   step: o(z.coerce.number().int().nonnegative()),

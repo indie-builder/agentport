@@ -1,9 +1,4 @@
-import {
-  errorText,
-  type OpenUiToolDescriptor,
-  openUiPromptOptions,
-  segmentOpenUi,
-} from '@agentport/shared';
+import { errorText, type OpenUiToolDescriptor, openUiPromptOptions, segmentOpenUi } from '@agentport/shared';
 import {
   createParser,
   type EvaluationContext,
@@ -110,8 +105,7 @@ export function declaredOpenUiTools(program: string): ReadonlySet<string> {
   return tools;
 }
 
-const isUsable = (r: ParseResult) =>
-  r.root !== null && r.meta.incomplete !== true && r.meta.unresolved.length === 0;
+const isUsable = (r: ParseResult) => r.root !== null && r.meta.incomplete !== true && r.meta.unresolved.length === 0;
 const parsesUsable = (p: string) => p.trim() !== '' && isUsable(parser.parse(p));
 const fence = (p: string) => `\`\`\`openui-lang\n${p}\n\`\`\``;
 
@@ -136,12 +130,7 @@ export function resolveOpenUiResponseDetailed(
   let hasPatched = false;
   let usableBlockCount = 0;
 
-  const preserve = (
-    blockKey: string,
-    base: string,
-    code: OpenUiDiagnostic['code'],
-    msg: string,
-  ) => {
+  const preserve = (blockKey: string, base: string, code: OpenUiDiagnostic['code'], msg: string) => {
     diagnostics.push({ blockKey, code, message: msg });
     parts.push(fence(base.trim()));
     usableBlockCount += 1;

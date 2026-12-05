@@ -46,17 +46,7 @@ type FolderKey = keyof typeof FOLDERS;
 type ExpStatus = 'ready' | 'disabled' | 'failed';
 type JobStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancelled';
 
-type DocRow = readonly [
-  DocKey,
-  string,
-  string,
-  FolderKey | null,
-  string[],
-  ExpStatus,
-  string,
-  string | null,
-  string[],
-];
+type DocRow = readonly [DocKey, string, string, FolderKey | null, string[], ExpStatus, string, string | null, string[]];
 const DOC_ROWS: readonly DocRow[] = [
   [
     'manualPo',
@@ -448,25 +438,17 @@ const findBase = async (b: Browser) =>
   );
 const findDoc = async (b: Browser, baseId: string, title: string) =>
   findOne(
-    (await list<KDoc>(b, `/api/knowledge/bases/${enc(baseId)}/documents`)).filter(
-      (d) => d.title === title,
-    ),
+    (await list<KDoc>(b, `/api/knowledge/bases/${enc(baseId)}/documents`)).filter((d) => d.title === title),
     `文档「${title}」`,
   );
 const findWiki = async (b: Browser, baseId: string, slug: string) =>
   findOne(
-    (await list<WikiPage>(b, `/api/knowledge/bases/${enc(baseId)}/wiki-pages`)).filter(
-      (p) => p.slug === slug,
-    ),
+    (await list<WikiPage>(b, `/api/knowledge/bases/${enc(baseId)}/wiki-pages`)).filter((p) => p.slug === slug),
     `Wiki ${slug}`,
   );
-const getWiki = (b: Browser, id: string) =>
-  api<WikiDetail>(b, `/api/knowledge/wiki-pages/${enc(id)}?limit=200`);
+const getWiki = (b: Browser, id: string) => api<WikiDetail>(b, `/api/knowledge/wiki-pages/${enc(id)}?limit=200`);
 const getSyncRun = async (b: Browser, srcId: string, runId: string) => {
-  const p = await api<{ items: SyncRun[] }>(
-    b,
-    `/api/knowledge/sources/${enc(srcId)}/runs?limit=200`,
-  );
+  const p = await api<{ items: SyncRun[] }>(b, `/api/knowledge/sources/${enc(srcId)}/runs?limit=200`);
   return must(
     p.items.find((r) => r.id === runId),
     `来源 ${srcId} 找不到同步运行 ${runId}`,
@@ -519,10 +501,7 @@ async function ensureFoldersAndTags(m: KnowledgeManifest, b: Browser, baseId: st
     fIds[key] = f.id;
     m.folders.push({ key, id: f.id, name: f.name, path: f.path });
   }
-  const tags = await api<{ id: string; name: string }[]>(
-    b,
-    `/api/knowledge/bases/${enc(baseId)}/tags`,
-  );
+  const tags = await api<{ id: string; name: string }[]>(b, `/api/knowledge/bases/${enc(baseId)}/tags`);
   const prevTags = m.tags;
   m.tags = [];
   for (const name of TAGS) {
@@ -572,17 +551,13 @@ async function ensureDocuments(
       await screen.getByRole('menuitem', '手写文档').tap();
       await b.locator('#knowledge-manual-title').fill(s.title);
       if (s.tags.length > 0) await b.locator('#knowledge-manual-tags').fill(s.tags.join(', '));
-      await b
-        .locator('[contenteditable="true"][aria-label="正文（Markdown）"]')
-        .fill(await readFix(s.fixture));
+      await b.locator('[contenteditable="true"][aria-label="正文（Markdown）"]').fill(await readFix(s.fixture));
       await screen.getByRole('dialog').getByRole('button', { name: '导入', exact: true }).tap();
       await screen.getByRole('dialog').waitFor({ state: 'hidden' });
     }
   }
 
-  const missingUploads = DOC_SPECS.filter(
-    (s) => s.uploadName !== null && !existing.some((d) => d.title === s.title),
-  );
+  const missingUploads = DOC_SPECS.filter((s) => s.uploadName !== null && !existing.some((d) => d.title === s.title));
   let tempDir: string | null = null;
   try {
     if (missingUploads.length > 0) {
@@ -680,8 +655,7 @@ async function ensureDocuments(
       if (s.folder !== null) {
         const expFolder = fIds[s.folder];
         if (terminal.folderId === null) patch.folderId = expFolder;
-        else if (terminal.folderId !== expFolder)
-          conflict(`文档「${s.title}」已被移动到其他文件夹`);
+        else if (terminal.folderId !== expFolder) conflict(`文档「${s.title}」已被移动到其他文件夹`);
       }
       if (s.tags.length > 0) {
         const missing = s.tags.filter((t) => !terminal.tags.includes(t));
@@ -704,13 +678,7 @@ async function ensureDocuments(
   }
 }
 
-async function ensureManualWiki(
-  app: App,
-  screen: Screen,
-  b: Browser,
-  m: KnowledgeManifest,
-  baseId: string,
-) {
+async function ensureManualWiki(app: App, screen: Screen, b: Browser, m: KnowledgeManifest, baseId: string) {
   let page = await findWiki(b, baseId, WIKI_MANUAL.slug);
   const rec = m.wiki.manual;
   if (!page && rec) conflict(`manifest 人工 Wiki ${rec.pageId} 已不存在`);
@@ -818,10 +786,7 @@ async function ensureGeneratedWiki(b: Browser, m: KnowledgeManifest, baseId: str
   }
   const empty = detail.versions.find((v) => v.generatedBy === 'sdk');
   if (empty) {
-    setGap(m, 'wiki-generate', '已存在真实生成版本但没有引用 chunk；不自动重试', [
-      page.id,
-      empty.id,
-    ]);
+    setGap(m, 'wiki-generate', '已存在真实生成版本但没有引用 chunk；不自动重试', [page.id, empty.id]);
     save(m);
     return;
   }
@@ -847,11 +812,10 @@ async function ensureGeneratedWiki(b: Browser, m: KnowledgeManifest, baseId: str
     };
     m.costTasks.wikiGenerate = task;
     save(m);
-    const started = await api<{ jobId: string }>(
-      b,
-      `/api/knowledge/wiki-pages/${enc(page.id)}/generate`,
-      { method: 'POST', body: { instruction: WIKI_GEN.instruction } },
-    );
+    const started = await api<{ jobId: string }>(b, `/api/knowledge/wiki-pages/${enc(page.id)}/generate`, {
+      method: 'POST',
+      body: { instruction: WIKI_GEN.instruction },
+    });
     task.jobId = started.jobId;
     task.status = 'queued';
     save(m);
@@ -867,12 +831,7 @@ async function ensureGeneratedWiki(b: Browser, m: KnowledgeManifest, baseId: str
     sourceChunkIds: ver?.sourceChunkIds ?? [],
   });
   if (!ver) {
-    setGap(
-      m,
-      'wiki-generate',
-      `生成任务 ${job.id} 状态为 ${job.status}，无带引用草稿；不自动重试`,
-      [page.id, job.id],
-    );
+    setGap(m, 'wiki-generate', `生成任务 ${job.id} 状态为 ${job.status}，无带引用草稿；不自动重试`, [page.id, job.id]);
   } else {
     m.wiki.generated = {
       pageId: after.id,
@@ -892,9 +851,7 @@ async function ensureGeneratedWiki(b: Browser, m: KnowledgeManifest, baseId: str
 
 async function ensureFeedSource(b: Browser, m: KnowledgeManifest, baseId: string) {
   let src = findOne(
-    (await list<KSource>(b, `/api/knowledge/bases/${enc(baseId)}/sources`)).filter(
-      (s) => s.name === SOURCE_NAME,
-    ),
+    (await list<KSource>(b, `/api/knowledge/bases/${enc(baseId)}/sources`)).filter((s) => s.name === SOURCE_NAME),
     `来源「${SOURCE_NAME}」`,
   );
   let task = m.costTasks.feedSync;
@@ -954,11 +911,9 @@ async function ensureFeedSource(b: Browser, m: KnowledgeManifest, baseId: string
       m.costTasks.feedSync = task;
       m.feedSource = srcRec(src, task);
       save(m);
-      const started = await api<{ jobId: string; syncRunId: string }>(
-        b,
-        `/api/knowledge/sources/${enc(src.id)}/sync`,
-        { method: 'POST' },
-      );
+      const started = await api<{ jobId: string; syncRunId: string }>(b, `/api/knowledge/sources/${enc(src.id)}/sync`, {
+        method: 'POST',
+      });
       Object.assign(task, { jobId: started.jobId, syncRunId: started.syncRunId, status: 'queued' });
       m.feedSource = srcRec(src, task);
       save(m);
@@ -977,9 +932,7 @@ async function ensureFeedSource(b: Browser, m: KnowledgeManifest, baseId: string
     }
     if (job.status === 'succeeded') {
       const docs = await list<KDoc>(b, `/api/knowledge/bases/${enc(baseId)}/documents`);
-      const imp = docs.filter(
-        (d) => d.sourceType === 'feed' && !DOC_SPECS.some((s) => s.title === d.title),
-      );
+      const imp = docs.filter((d) => d.sourceType === 'feed' && !DOC_SPECS.some((s) => s.title === d.title));
       task.importedDocumentIds = imp.map((d) => d.id);
       task.importedDocuments = imp.map(({ id, title, status }) => ({ id, title, status }));
       clearGap(m, 'feed-sync');
@@ -1044,17 +997,12 @@ async function assertDataset(m: KnowledgeManifest, b: Browser, origin: string) {
       `文件夹「${name}」`,
     );
     chk(
-      f.parentId === null &&
-        f.path === `/${name}` &&
-        m.folders.find((x) => x.name === name)?.id === f.id,
+      f.parentId === null && f.path === `/${name}` && m.folders.find((x) => x.name === name)?.id === f.id,
       `文件夹「${name}」位置或 manifest 不一致`,
     );
     fIds[k] = f.id;
   }
-  const tags = await api<{ id: string; name: string }[]>(
-    b,
-    `/api/knowledge/bases/${enc(base.id)}/tags`,
-  );
+  const tags = await api<{ id: string; name: string }[]>(b, `/api/knowledge/bases/${enc(base.id)}/tags`);
   for (const name of TAGS) {
     const t = exactlyOne(
       tags.filter((x) => x.name === name),
@@ -1103,9 +1051,9 @@ async function assertDataset(m: KnowledgeManifest, b: Browser, origin: string) {
     docs.filter((x) => x.title === failSpec.title),
     '失败样本',
   );
-  const failIngest = (
-    await list<Job>(b, '/api/knowledge/jobs', { baseId: base.id, documentId: failDoc.id })
-  ).filter((j) => j.type === 'ingest');
+  const failIngest = (await list<Job>(b, '/api/knowledge/jobs', { baseId: base.id, documentId: failDoc.id })).filter(
+    (j) => j.type === 'ingest',
+  );
   chk(
     failDoc.status === 'failed' &&
       failDoc.currentVersionId === null &&
@@ -1146,9 +1094,7 @@ async function assertDataset(m: KnowledgeManifest, b: Browser, origin: string) {
     `Wiki ${WIKI_GEN.slug}`,
   );
   const genDetail = await getWiki(b, genPage.id);
-  const genVer = genDetail.versions.find(
-    (v) => v.generatedBy === 'sdk' && v.sourceChunkIds.length > 0,
-  );
+  const genVer = genDetail.versions.find((v) => v.generatedBy === 'sdk' && v.sourceChunkIds.length > 0);
   const genGap = m.gaps.find((g) => g.key === 'wiki-generate');
   if (!genVer) {
     verifyFail(`缺少带引用生成 Wiki 草稿${genGap ? `（gap: ${genGap.reason}）` : ''}`);
@@ -1163,9 +1109,7 @@ async function assertDataset(m: KnowledgeManifest, b: Browser, origin: string) {
   );
 
   const src = exactlyOne(
-    (await list<KSource>(b, `/api/knowledge/bases/${enc(base.id)}/sources`)).filter(
-      (s) => s.name === SOURCE_NAME,
-    ),
+    (await list<KSource>(b, `/api/knowledge/bases/${enc(base.id)}/sources`)).filter((s) => s.name === SOURCE_NAME),
     `来源「${SOURCE_NAME}」`,
   );
   const r = src.ranges[0];
@@ -1280,9 +1224,7 @@ test('dev data: 青禾知识库（摄取、失败样本、Wiki 发布/生成、R
     await list<Job>(browser, '/api/knowledge/jobs', { baseId: base.id, documentId: failDoc.id })
   ).filter((j) => j.type === 'ingest');
   chk(
-    failDoc.status === 'failed' &&
-      failDoc.currentVersionId === null &&
-      !failJobs.some((j) => j.status === 'succeeded'),
+    failDoc.status === 'failed' && failDoc.currentVersionId === null && !failJobs.some((j) => j.status === 'succeeded'),
     '失败样本状态异常',
   );
   const failJob = must(

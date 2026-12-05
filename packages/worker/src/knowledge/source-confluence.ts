@@ -22,8 +22,7 @@ const parseSummary = (raw: unknown, l: string, reqTitle = false) => {
 const parseDetail = (raw: unknown) => {
   const o = K.asObj(raw, 'confluence page');
   const s = parseSummary(o, 'confluence page', true);
-  const bodyHtml =
-    isRecord(o.body) && isRecord(o.body.view) ? K.optStr(o.body.view.value) : undefined;
+  const bodyHtml = isRecord(o.body) && isRecord(o.body.view) ? K.optStr(o.body.view.value) : undefined;
   const version = isRecord(o.version) ? K.optNum(o.version.number) : undefined;
   return {
     ...s,
@@ -63,12 +62,7 @@ async function authenticate(config: K.SourceConfig, signal?: AbortSignal) {
     authMode === 'dc_pat'
       ? `Bearer ${K.reqVal(config.credentials.pat, 'confluence credentials.pat is required')}`
       : `Basic ${Buffer.from(`${K.reqVal(config.settings.email, 'confluence email is required for Cloud tokens')}:${K.reqVal(config.credentials.apiToken, 'confluence credentials.apiToken is required')}`, 'utf8').toString('base64')}`;
-  const http = K.createClient(
-    apiRoot.href,
-    { authorization, accept: 'application/json' },
-    net,
-    signal,
-  );
+  const http = K.createClient(apiRoot.href, { authorization, accept: 'application/json' }, net, signal);
   return {
     isDc: authMode === 'dc_pat',
     rangeKind,
@@ -97,13 +91,10 @@ function nextPageUrl(link: string, base: URL, a: Auth, label: string) {
   if (a.isDc && link.startsWith('/') && !link.startsWith('//')) {
     const ctx = trimSlash(a.site.pathname);
     resolved =
-      ctx && link.startsWith(`${ctx}/`)
-        ? new URL(link, a.site.origin)
-        : new URL(`${a.site.origin}${ctx}${link}`);
+      ctx && link.startsWith(`${ctx}/`) ? new URL(link, a.site.origin) : new URL(`${a.site.origin}${ctx}${link}`);
   }
   const url = new URL(checkedUrl(resolved.href, a, label));
-  if (url.pathname !== base.pathname)
-    throw new Error(`${label} pagination used an unexpected endpoint`);
+  if (url.pathname !== base.pathname) throw new Error(`${label} pagination used an unexpected endpoint`);
   const cur = url.searchParams.get('cursor');
   if (cur === null) return url.href;
   const rebuilt = new URL(base.href);
@@ -129,17 +120,12 @@ function collectList(a: Auth, path: string, label: string) {
     initial: base.href,
     page: async (url) => {
       const res = await a.http.raw(url);
-      const o = K.asObj(
-        K.parseJsonRaw(new TextDecoder().decode(await K.readBytesCapped(res, label)), label),
-        label,
-      );
+      const o = K.asObj(K.parseJsonRaw(new TextDecoder().decode(await K.readBytesCapped(res, label)), label), label);
       const results = K.asArr(o.results, label);
       const rawNext =
-        (isRecord(o._links) ? K.optStr(o._links.next) : undefined) ??
-        (!a.isDc ? linkNext(res.headers) : undefined);
+        (isRecord(o._links) ? K.optStr(o._links.next) : undefined) ?? (!a.isDc ? linkNext(res.headers) : undefined);
       const next = rawNext === undefined ? undefined : nextPageUrl(rawNext, base, a, label);
-      if (next !== undefined && !results.length)
-        throw new Error(`${label} returned an empty page before the end`);
+      if (next !== undefined && !results.length) throw new Error(`${label} returned an empty page before the end`);
       return next ? { items: results, next, hasMore: true } : { items: results, hasMore: false };
     },
   });
@@ -154,9 +140,7 @@ async function resolveSpace(a: Auth) {
   let space: ReturnType<typeof toSpace>;
   if (!a.isDc) space = toSpace(await a.http.obj(`/spaces/${K.enc(id)}`, 'confluence space'));
   else {
-    const listed = (
-      await collectList(a, `/space?start=0&limit=${DC_PAGE_SIZE}`, 'confluence spaces')
-    ).map(toSpace);
+    const listed = (await collectList(a, `/space?start=0&limit=${DC_PAGE_SIZE}`, 'confluence spaces')).map(toSpace);
     const key = listed.find((s) => s.id === id)?.key?.trim();
     if (!key) throw new Error(`confluence space ${id} was not found in the space list`);
     space = toSpace(await a.http.obj(`/space/${K.enc(key)}`, 'confluence space'));
@@ -177,14 +161,9 @@ const fetchPage = async (a: Auth, id: string, withBody: boolean) => {
   return parseDetail(await a.http.obj(p, 'confluence page'));
 };
 
-async function collectTree(
-  a: Auth,
-  root: PageDetail,
-  col: K.SourceCollector,
-): Promise<PageDetail[]> {
+async function collectTree(a: Auth, root: PageDetail, col: K.SourceCollector): Promise<PageDetail[]> {
   const expectedSpace = a.isDc ? root.spaceKey?.trim() : root.spaceId;
-  if (!expectedSpace)
-    throw new Error(`confluence page range did not return its ${a.isDc ? 'space key' : 'spaceId'}`);
+  if (!expectedSpace) throw new Error(`confluence page range did not return its ${a.isDc ? 'space key' : 'spaceId'}`);
   const details = [root];
   const [pendingPages, pendingFolders] = [[root.id], [] as string[]];
   const [seenPages, seenFolders] = [new Set([root.id]), new Set<string>()];
@@ -209,11 +188,9 @@ async function collectTree(
         if (seenFolders.has(c.id)) throw new Error('confluence folder tree repeated a folder');
         const fid =
           c.spaceId ??
-          (K.idStr((await a.http.obj(`/folders/${K.enc(c.id)}`, 'confluence folder')).spaceId) ||
-            undefined);
+          (K.idStr((await a.http.obj(`/folders/${K.enc(c.id)}`, 'confluence folder')).spaceId) || undefined);
         if (!fid) throw new Error('confluence folder did not return its spaceId');
-        if (fid !== expectedSpace)
-          throw new Error('confluence page subtree crossed into another space');
+        if (fid !== expectedSpace) throw new Error('confluence page subtree crossed into another space');
         seenFolders.add(c.id);
         pendingFolders.push(c.id);
         continue;
@@ -257,25 +234,16 @@ async function emitPage(
   const extId = `confluence:page:${page.id}`;
   const safeTitle = sanitizeSegment(page.title, page.id);
   const title = `${safeTitle}.html`;
-  const stem = uniquePath(
-    `${sanitizeSegment(spaceName, 'space')}/${safeTitle}`,
-    usedStems,
-    page.id,
-  );
+  const stem = uniquePath(`${sanitizeSegment(spaceName, 'space')}/${safeTitle}`, usedStems, page.id);
   let sourceUrl = '';
   if (page.webui) {
     try {
       const u = new URL(page.webui, a.site);
-      if ((u.protocol === 'http:' || u.protocol === 'https:') && !u.username && !u.password)
-        sourceUrl = u.href;
+      if ((u.protocol === 'http:' || u.protocol === 'https:') && !u.username && !u.password) sourceUrl = u.href;
     } catch {}
   }
   if (page.bodyHtml === undefined) {
-    col.fail(
-      extId,
-      title,
-      K.itemErr('confluence page did not return a rendered body.view', 'fetch_failed', true),
-    );
+    col.fail(extId, title, K.itemErr('confluence page did not return a rendered body.view', 'fetch_failed', true));
   } else {
     const rev = page.version !== undefined ? String(page.version) : undefined;
     col.bin(extId, title, `${stem}.html`, Buffer.from(page.bodyHtml, 'utf8'), 'text/html', {
@@ -323,8 +291,7 @@ async function emitPage(
           headers: { authorization: a.authorization },
           authFailure: 'item',
         });
-        if (!bytes.length)
-          throw K.itemErr('confluence attachment downloaded 0 bytes', 'fetch_failed', true);
+        if (!bytes.length) throw K.itemErr('confluence attachment downloaded 0 bytes', 'fetch_failed', true);
         if (fileSize !== undefined && fileSize !== bytes.length)
           throw K.itemErr(
             `confluence attachment downloaded ${bytes.length} bytes, declared ${fileSize}`,
@@ -340,12 +307,7 @@ async function emitPage(
   });
 }
 
-export async function readConfluence({
-  config,
-  cursor,
-  signal,
-  col,
-}: K.ReadCtx): Promise<K.SourceSnapshot> {
+export async function readConfluence({ config, cursor, signal, col }: K.ReadCtx): Promise<K.SourceSnapshot> {
   const prev = K.parseCursor(cursor);
   const auth = await authenticate(config, signal);
   signal?.throwIfAborted();
@@ -361,17 +323,12 @@ export async function readConfluence({
       const page = parseSummary(raw, 'confluence space pages', auth.isDc);
       if (!auth.isDc && page.spaceId !== undefined && page.spaceId !== auth.resourceId)
         throw new Error('confluence space listing crossed into another space');
-      const detail = await col.guard(
-        `confluence:page:${page.id}`,
-        page.title ?? page.id,
-        signal,
-        () => fetchPage(auth, page.id, true),
+      const detail = await col.guard(`confluence:page:${page.id}`, page.title ?? page.id, signal, () =>
+        fetchPage(auth, page.id, true),
       );
       if (!detail) continue;
       if (
-        auth.isDc
-          ? detail.spaceKey !== undefined && detail.spaceKey !== spaceName
-          : detail.spaceId !== auth.resourceId
+        auth.isDc ? detail.spaceKey !== undefined && detail.spaceKey !== spaceName : detail.spaceId !== auth.resourceId
       )
         throw new Error('confluence space listing crossed into another space');
       await emitPage(auth, detail, spaceName, col, usedStems, signal);

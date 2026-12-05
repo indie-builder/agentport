@@ -111,16 +111,10 @@ async function copyDocument(d: M.KnowledgeDeps, doc: M.DocumentRow): Promise<str
     C.fail('CONFLICT', '来源授权已失效，不能复制该文档');
   await repo.governance.assertKnowledgeDocumentQuota(d.db, doc.baseId);
   const chunks = await M.collectChunks(d.db, ver.id);
-  const [newDocId, newVerId, dir] = [
-    newId('knowledgeDocument'),
-    newId('knowledgeVersion'),
-    d.config.KNOWLEDGE_DIR,
-  ];
+  const [newDocId, newVerId, dir] = [newId('knowledgeDocument'), newId('knowledgeVersion'), d.config.KNOWLEDGE_DIR];
   await mkdir(C.knowledgeVersionDir(dir, newDocId, newVerId), { recursive: true });
   try {
-    const md =
-      (await M.readVersionMarkdown(dir, doc.id, ver.id)) ??
-      chunks.map((c) => c.content).join('\n\n');
+    const md = (await M.readVersionMarkdown(dir, doc.id, ver.id)) ?? chunks.map((c) => c.content).join('\n\n');
     await Bun.write(C.knowledgeVersionMarkdownPath(dir, newDocId, newVerId), md);
     await M.copyVersionImages(
       C.knowledgeVersionImagesDir(dir, doc.id, ver.id),
@@ -143,30 +137,18 @@ async function copyDocument(d: M.KnowledgeDeps, doc: M.DocumentRow): Promise<str
       markdownSha256: C.sha256Hex(Buffer.from(md, 'utf8')),
       sourceVersion: ver,
       chunks: chunks.map(
-        ({
-          id: _i,
-          baseId: _b,
-          documentId: _d,
-          versionId: _v,
-          createdAt: _c,
-          searchVector: _s,
-          ...r
-        }) => r,
+        ({ id: _i, baseId: _b, documentId: _d, versionId: _v, createdAt: _c, searchVector: _s, ...r }) => r,
       ),
       tags,
       audit: { actor: d.actor, requestId: d.requestId },
     });
   } catch (err) {
-    await rm(C.knowledgeDocumentDir(dir, newDocId), { recursive: true, force: true }).catch(
-      () => undefined,
-    );
+    await rm(C.knowledgeDocumentDir(dir, newDocId), { recursive: true, force: true }).catch(() => undefined);
     throw err;
   }
   await repo.governance
     .notifyKnowledgeDocumentQuota(d.db, doc.baseId)
-    .catch((err: unknown) =>
-      d.log.warn({ err, documentId: newDocId }, 'knowledge copy quota notification failed'),
-    );
+    .catch((err: unknown) => d.log.warn({ err, documentId: newDocId }, 'knowledge copy quota notification failed'));
   return newDocId;
 }
 
@@ -225,15 +207,11 @@ export const baseManualBatchHandlers = {
         retryable: res.status >= 500,
       });
     }
-    const mimeType =
-      (res.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
+    const mimeType = (res.headers.get('content-type') ?? '').split(';')[0]?.trim().toLowerCase() ?? '';
     const ext = ACCEPTED_TYPES[mimeType];
     if (ext === undefined) {
       await res.body?.cancel();
-      C.fail(
-        'UNSUPPORTED_MEDIA_TYPE',
-        `不支持的类型 ${mimeType || '(未声明)'}；仅支持网页、PDF 与纯文本类文件`,
-      );
+      C.fail('UNSUPPORTED_MEDIA_TYPE', `不支持的类型 ${mimeType || '(未声明)'}；仅支持网页、PDF 与纯文本类文件`);
     }
     const data = await C.readCappedBytes(res, 32 * 1024 * 1024, '目标文件', {
       onExceeded: () => C.fail('PAYLOAD_TOO_LARGE', '目标文件超过 32MiB 上限'),
@@ -294,10 +272,7 @@ export const baseManualBatchHandlers = {
           ),
         );
       if (edited?.count)
-        C.fail(
-          'CONFLICT',
-          `存在 ${edited.count} 个人工编辑的分块，完整重建会丢弃这些修改；请确认后重试`,
-        );
+        C.fail('CONFLICT', `存在 ${edited.count} 个人工编辑的分块，完整重建会丢弃这些修改；请确认后重试`);
     }
     const job = await M.enqueue(
       d,
@@ -323,12 +298,10 @@ export const baseManualBatchHandlers = {
     const base = await M.authBase(context, input.params.id, perm);
     const d = M.depsOf(context);
     if (b.action === 'move') {
-      if (b.folderId === undefined)
-        C.fail('INVALID_INPUT', '移动文档需要 folderId（根目录传 null）');
+      if (b.folderId === undefined) C.fail('INVALID_INPUT', '移动文档需要 folderId（根目录传 null）');
       if (b.folderId !== null) await M.assertFolderInBase(d, base.id, b.folderId);
     }
-    if (b.action === 'tag' && (!b.tags || !b.tagMode))
-      C.fail('INVALID_INPUT', '批量标签需要 tags 与 tagMode');
+    if (b.action === 'tag' && (!b.tags || !b.tagMode)) C.fail('INVALID_INPUT', '批量标签需要 tags 与 tagMode');
 
     const results: Array<{
       documentId: string;
@@ -357,10 +330,7 @@ export const baseManualBatchHandlers = {
         else if (b.action === 'delete') await deleteDocument(d, doc.id);
         else if (b.action === 'tag') {
           const tags = b.tags ?? [];
-          const cur =
-            b.tagMode === 'replace'
-              ? []
-              : ((await K.getDocumentTagNames(d.db, [doc.id])).get(doc.id) ?? []);
+          const cur = b.tagMode === 'replace' ? [] : ((await K.getDocumentTagNames(d.db, [doc.id])).get(doc.id) ?? []);
           const names =
             b.tagMode === 'replace'
               ? tags
@@ -391,15 +361,11 @@ export const documentManualHandlers = {
   manual: M.os.documents.manual.handler(async ({ input, context }) => {
     const doc = assertManual(await M.authDoc(context, input.params.documentId));
     const d = M.depsOf(context);
-    const [pendingJobId, draft] = await Promise.all([
-      K.findActiveIngestJobId(d.db, doc.id),
-      pendingDraft(d, doc),
-    ]);
+    const [pendingJobId, draft] = await Promise.all([K.findActiveIngestJobId(d.db, doc.id), pendingDraft(d, doc)]);
     const versionId = draft?.id ?? doc.currentVersionId;
     if (!versionId) C.fail('CONFLICT', '文档还没有可编辑的正文');
     const content = await M.readVersionMarkdown(d.config.KNOWLEDGE_DIR, doc.id, versionId);
-    if (content === null)
-      C.fail('NOT_FOUND', draft ? '草稿正文缺失，请重新保存' : '正文文件缺失，请重新解析该版本');
+    if (content === null) C.fail('NOT_FOUND', draft ? '草稿正文缺失，请重新保存' : '正文文件缺失，请重新解析该版本');
     return {
       content,
       versionId,
@@ -408,9 +374,7 @@ export const documentManualHandlers = {
     };
   }),
   saveManual: M.os.documents.saveManual.handler(async ({ input, context }) => {
-    const doc = assertManual(
-      await M.authDoc(context, input.params.documentId, 'knowledge.content.manage'),
-    );
+    const doc = assertManual(await M.authDoc(context, input.params.documentId, 'knowledge.content.manage'));
     const d = M.depsOf(context);
     const base = await M.requireBase(d, doc.baseId);
     M.assertBodyBytes(input.body.content, MANUAL_BODY_LIMIT);
@@ -419,9 +383,7 @@ export const documentManualHandlers = {
       C.fail('CONFLICT_STALE', '正文已被修改，请刷新后重试');
     const sha = await M.storeBlob(d.config.KNOWLEDGE_DIR, Buffer.from(input.body.content, 'utf8'));
     const filename =
-      typeof doc.metadata.originalFilename === 'string'
-        ? doc.metadata.originalFilename
-        : `${doc.title}.md`;
+      typeof doc.metadata.originalFilename === 'string' ? doc.metadata.originalFilename : `${doc.title}.md`;
     const job = await d.db.transaction((tx) =>
       M.createJob(tx, {
         baseId: base.id,
@@ -446,9 +408,7 @@ export const documentManualHandlers = {
     return { documentId: doc.id, jobId: job.id };
   }),
   publish: M.os.documents.publish.handler(async ({ input, context }) => {
-    const doc = assertManual(
-      await M.authDoc(context, input.params.documentId, 'knowledge.publish'),
-    );
+    const doc = assertManual(await M.authDoc(context, input.params.documentId, 'knowledge.publish'));
     const d = M.depsOf(context);
     const ver = await K.getVersion(d.db, input.body.versionId);
     if (!ver || ver.documentId !== doc.id) C.fail('NOT_FOUND', M.VERSION_NOT_IN_DOCUMENT_MESSAGE);
@@ -460,8 +420,7 @@ export const documentManualHandlers = {
     const pub =
       row.status === 'ready' && row.disabledReason === null
         ? row
-        : ((await K.updateDocument(d.db, row.id, { status: 'ready', disabledReason: null })) ??
-          row);
+        : ((await K.updateDocument(d.db, row.id, { status: 'ready', disabledReason: null })) ?? row);
     return M.documentWithTags(d, pub);
   }),
 };

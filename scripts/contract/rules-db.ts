@@ -50,12 +50,7 @@ export const dbRulesModule: RuleModule = {
         if (ctx.hasRule('db-like-sql') && /sql\s*`/.test(src)) {
           ctx.readModule(file).program.traverse({
             TaggedTemplateExpression({ node }) {
-              if (
-                node.tag.type !== 'Identifier' ||
-                node.tag.name !== 'sql' ||
-                !node.quasi.expressions.length
-              )
-                return;
+              if (node.tag.type !== 'Identifier' || node.tag.name !== 'sql' || !node.quasi.expressions.length) return;
               const { staticText, exprText } = tplParts(src, node.quasi);
               if (
                 /\b(?:i?like)\b/i.test(staticText) &&
@@ -90,12 +85,8 @@ export const dbRulesModule: RuleModule = {
               return;
             const { staticText, exprText } = tplParts(src, arg1.quasi);
             if (!/\bin\s*\(/i.test(staticText) && !/<@\s*array\s*\[/i.test(staticText)) return;
-            const hardcoded =
-              /\bin\s*\([^)]*'/i.test(staticText) || /<@\s*array\s*\[[^\]]*'/i.test(staticText);
-            if (
-              (hardcoded || !/\.options\b/.test(exprText)) &&
-              !DB_ENUM_CHECK_ALLOWLIST.has(`${dp}:${checkName}`)
-            ) {
+            const hardcoded = /\bin\s*\([^)]*'/i.test(staticText) || /<@\s*array\s*\[[^\]]*'/i.test(staticText);
+            if ((hardcoded || !/\.options\b/.test(exprText)) && !DB_ENUM_CHECK_ALLOWLIST.has(`${dp}:${checkName}`)) {
               ctx.report(
                 'db-enum-check',
                 `${dp}:${node.loc?.start.line ?? 0}: DB check '${checkName}' 未从 @agentport/shared 的 *.options 派生（改用 \${schema}.options 派生枚举，或确认属 DB 内部约束后加入 DB_ENUM_CHECK_ALLOWLIST）`,

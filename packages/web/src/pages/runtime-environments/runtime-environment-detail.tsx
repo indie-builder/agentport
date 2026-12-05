@@ -1,7 +1,4 @@
-import type {
-  RuntimeEnvironmentVersionStatus,
-  RuntimeEnvironmentVersionSummary,
-} from '@agentport/shared';
+import type { RuntimeEnvironmentVersionStatus, RuntimeEnvironmentVersionSummary } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import * as I from 'lucide-react';
@@ -76,8 +73,7 @@ function VersionInspectorBody({
   setView: (v: InspectorView) => void;
 }) {
   if (selected.isPending) return <St.LoadingState rows={3} />;
-  if (selected.isError)
-    return <St.ErrorState error={selected.error} onRetry={() => void selected.refetch()} />;
+  if (selected.isError) return <St.ErrorState error={selected.error} onRetry={() => void selected.refetch()} />;
   const sv = selected.data;
   if (!sv) return null;
   const rows = [
@@ -86,8 +82,7 @@ function VersionInspectorBody({
     { label: '开始时间', value: formatRelative(sv.startedAt ?? sv.createdAt) },
     { label: '完成时间', value: sv.finishedAt ? formatRelative(sv.finishedAt) : '—' },
   ];
-  const emptyLog =
-    sv.status === 'queued' || sv.status === 'building' ? '构建还没有输出日志' : '没有日志';
+  const emptyLog = sv.status === 'queued' || sv.status === 'building' ? '构建还没有输出日志' : '没有日志';
   return (
     <>
       <RecordRows rows={rows} />
@@ -97,19 +92,12 @@ function VersionInspectorBody({
           className="flex flex-col gap-1 rounded-item border border-danger/20 bg-danger-soft px-3 py-2.5 text-sm"
         >
           <p className="font-medium text-danger [overflow-wrap:anywhere]">{sv.error}</p>
-          <p className="text-xs text-muted-foreground">
-            检查 Dockerfile 并保存更改，再点「构建新版本」重试。
-          </p>
+          <p className="text-xs text-muted-foreground">检查 Dockerfile 并保存更改，再点「构建新版本」重试。</p>
         </div>
       )}
       <InspectorSection divided={false}>
         <div>
-          <SegmentedToggle
-            label="切换版本详情内容"
-            value={view}
-            options={VIEW_OPTIONS}
-            onChange={setView}
-          />
+          <SegmentedToggle label="切换版本详情内容" value={view} options={VIEW_OPTIONS} onChange={setView} />
         </div>
         {view === 'log' ? (
           <div className="flex flex-col gap-2">
@@ -120,17 +108,10 @@ function VersionInspectorBody({
                 {emptyLog}
               </div>
             )}
-            {sv.logTruncated && (
-              <p className="text-xs text-muted-foreground">日志已截断，仅保留最近部分。</p>
-            )}
+            {sv.logTruncated && <p className="text-xs text-muted-foreground">日志已截断，仅保留最近部分。</p>}
           </div>
         ) : (
-          <CodeBlock
-            code={sv.dockerfile}
-            lineNumbers
-            maxHeight="55dvh"
-            copyLabel="复制 Dockerfile"
-          />
+          <CodeBlock code={sv.dockerfile} lineNumbers maxHeight="55dvh" copyLabel="复制 Dockerfile" />
         )}
       </InspectorSection>
     </>
@@ -174,11 +155,7 @@ export function RuntimeEnvironmentDetailPage() {
     baseId.current = d.id;
   }, [env.data, reset]);
 
-  const patch = (p: {
-    status?: BuildStatus | undefined;
-    version?: string | undefined;
-    tab?: DetailTab | undefined;
-  }) =>
+  const patch = (p: { status?: BuildStatus | undefined; version?: string | undefined; tab?: DetailTab | undefined }) =>
     void navigate({
       from: '/runtime-environments/$environmentId',
       to: '/runtime-environments/$environmentId',
@@ -211,9 +188,7 @@ export function RuntimeEnvironmentDetailPage() {
   }, [blocker]);
 
   const shown = useMemo(() => {
-    const list = [...(versions.data ?? [])].sort(
-      (a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt),
-    );
+    const list = [...(versions.data ?? [])].sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
     return search.status ? list.filter((v) => v.status === search.status) : list;
   }, [versions.data, search.status]);
 
@@ -295,9 +270,7 @@ export function RuntimeEnvironmentDetailPage() {
       header: '开始',
       width: 'minmax(120px,0.9fr)',
       sortValue: (v) => Date.parse(v.startedAt ?? v.createdAt),
-      cell: (v) => (
-        <span className="text-muted-foreground">{formatRelative(v.startedAt ?? v.createdAt)}</span>
-      ),
+      cell: (v) => <span className="text-muted-foreground">{formatRelative(v.startedAt ?? v.createdAt)}</span>,
     },
     {
       id: 'actions',
@@ -338,8 +311,7 @@ export function RuntimeEnvironmentDetailPage() {
 
   const sv = selected.data;
   const canPubSel = canPublish && sv?.status === 'ready' && sv.id !== cur.onlineVersionId;
-  const statusLabel =
-    STATUS_OPTIONS.find((o) => o.value === search.status)?.label ?? search.status ?? '';
+  const statusLabel = STATUS_OPTIONS.find((o) => o.value === search.status)?.label ?? search.status ?? '';
 
   return (
     <P.Page>
@@ -347,8 +319,7 @@ export function RuntimeEnvironmentDetailPage() {
         value={activeTab}
         onValueChange={(next, d) => {
           d.cancel();
-          if (next !== activeTab && (next === 'versions' || next === 'dockerfile'))
-            patch({ tab: next });
+          if (next !== activeTab && (next === 'versions' || next === 'dockerfile')) patch({ tab: next });
         }}
         className="min-h-0 flex-1 gap-4"
       >
@@ -365,9 +336,7 @@ export function RuntimeEnvironmentDetailPage() {
                 )}
               </div>
             }
-            leading={
-              <BackLink to={backTo} label={search.backTo ? '返回来源' : '返回运行环境列表'} />
-            }
+            leading={<BackLink to={backTo} label={search.backTo ? '返回来源' : '返回运行环境列表'} />}
             actions={
               canBuild || canDelete ? (
                 <>
@@ -381,12 +350,7 @@ export function RuntimeEnvironmentDetailPage() {
                     <DD.DropdownMenu>
                       <DD.DropdownMenuTrigger
                         render={
-                          <Button
-                            ref={delRef}
-                            variant="ghost"
-                            size="icon"
-                            aria-label="运行环境操作"
-                          >
+                          <Button ref={delRef} variant="ghost" size="icon" aria-label="运行环境操作">
                             <I.EllipsisVertical />
                           </Button>
                         }
@@ -414,20 +378,14 @@ export function RuntimeEnvironmentDetailPage() {
               <Tb.TabsTrigger value="versions">
                 版本与构建
                 {versions.data !== undefined && (
-                  <span className="text-xs tabular-nums text-muted-foreground">
-                    {versions.data.length}
-                  </span>
+                  <span className="text-xs tabular-nums text-muted-foreground">{versions.data.length}</span>
                 )}
               </Tb.TabsTrigger>
               <Tb.TabsTrigger value="dockerfile">
                 Dockerfile 配置
                 {dirty && (
                   <>
-                    <span
-                      className="size-1.5 rounded-full bg-fg"
-                      title="有未保存更改"
-                      aria-hidden="true"
-                    />
+                    <span className="size-1.5 rounded-full bg-fg" title="有未保存更改" aria-hidden="true" />
                     <span className="sr-only">（有未保存更改）</span>
                   </>
                 )}
@@ -444,9 +402,7 @@ export function RuntimeEnvironmentDetailPage() {
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <FilterSelect
                     value={search.status ?? 'all'}
-                    onValueChange={(v) =>
-                      patch({ status: v === 'all' ? undefined : (v as BuildStatus) })
-                    }
+                    onValueChange={(v) => patch({ status: v === 'all' ? undefined : (v as BuildStatus) })}
                     options={STATUS_OPTIONS}
                     label="按构建状态筛选"
                     className="w-36"
@@ -465,12 +421,7 @@ export function RuntimeEnvironmentDetailPage() {
                     description="保存 Dockerfile 配置后触发构建，就绪版本可设为线上环境。"
                     action={
                       canBuild ? (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={startBuild}
-                          disabled={build.isPending}
-                        >
+                        <Button variant="outline" size="sm" onClick={startBuild} disabled={build.isPending}>
                           构建新版本
                         </Button>
                       ) : undefined

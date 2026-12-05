@@ -2,15 +2,7 @@ import { useEffect, useState } from 'react';
 import { cn } from '../../lib/cn.js';
 import { LoadingState } from '../states.js';
 
-export function BlobImage({
-  blob,
-  alt,
-  className,
-}: {
-  blob: Blob;
-  alt: string;
-  className?: string;
-}) {
+export function BlobImage({ blob, alt, className }: { blob: Blob; alt: string; className?: string }) {
   const [src, setSrc] = useState<{ blob: Blob; url: string } | null>(null);
   const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
 

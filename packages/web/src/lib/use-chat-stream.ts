@@ -9,14 +9,7 @@ import {
 import type { InfiniteData, QueryClient, UseQueryResult } from '@tanstack/react-query';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  ApiError,
-  api,
-  type ChatAccepted,
-  type ConversationDetail,
-  errorMessage,
-  type RunDetail,
-} from './api.js';
+import { ApiError, api, type ChatAccepted, type ConversationDetail, errorMessage, type RunDetail } from './api.js';
 import { readFileBase64 } from './browser-files.js';
 import {
   applyEvent,
@@ -30,20 +23,8 @@ import {
   trimHistoryPrefix,
   uniqueMessages,
 } from './chat-state.js';
-import {
-  advancePhase,
-  type ChatPhaseEvent,
-  isActivePhase,
-  type RunMetrics,
-  useChatStore,
-} from './chat-store.js';
-import {
-  chatKeys,
-  type RunQuestionList,
-  runQuery,
-  runQuestionsQueryKey,
-  withRunQuestion,
-} from './queries.js';
+import { advancePhase, type ChatPhaseEvent, isActivePhase, type RunMetrics, useChatStore } from './chat-store.js';
+import { chatKeys, type RunQuestionList, runQuery, runQuestionsQueryKey, withRunQuestion } from './queries.js';
 import { toastError } from './toast.js';
 
 type TerminalStatus = RunMetrics['status'];
@@ -121,10 +102,7 @@ function commitMetrics(
   c.setQueryData<InfiniteData<ConversationDetail>>(chatKeys.conversation(cid), (prev) => {
     const first = prev?.pages[0];
     if (!prev || !first) return prev;
-    const runMetrics = [
-      ...(first.runMetrics ?? []).filter((r) => r.runId !== metric.runId),
-      metric,
-    ];
+    const runMetrics = [...(first.runMetrics ?? []).filter((r) => r.runId !== metric.runId), metric];
     return { ...prev, pages: [{ ...first, runMetrics }, ...prev.pages.slice(1)] };
   });
   invChat(c, cid, conv);
@@ -137,10 +115,7 @@ export function useChatStream({
 }: {
   agentId: string | null;
   onAccepted: (accepted: ChatAccepted, text: string) => void;
-  history?: Pick<
-    UseQueryResult<ConversationDetail>,
-    'data' | 'isFetching' | 'isFetchedAfterMount' | 'isError'
-  >;
+  history?: Pick<UseQueryResult<ConversationDetail>, 'data' | 'isFetching' | 'isFetchedAfterMount' | 'isError'>;
 }) {
   const client = useQueryClient();
   const conversationId = useChatStore((s) => s.conversationId);
@@ -198,10 +173,7 @@ export function useChatStream({
     dispatchPhase({ type: 'finish' });
   }, []);
 
-  useEffect(
-    () => useChatStore.subscribe((s, p) => s.accountEpoch !== p.accountEpoch && closeStream()),
-    [closeStream],
-  );
+  useEffect(() => useChatStore.subscribe((s, p) => s.accountEpoch !== p.accountEpoch && closeStream()), [closeStream]);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -230,8 +202,7 @@ export function useChatStream({
       const cur = gs();
       return (
         cur.conversationId === acc.conversationId &&
-        (cur.phase.kind === 'idle' ||
-          (isActivePhase(cur.phase) && cur.phase.runId === acc.runId)) &&
+        (cur.phase.kind === 'idle' || (isActivePhase(cur.phase) && cur.phase.runId === acc.runId)) &&
         cur.lastRunId === acc.runId
       );
     };
@@ -245,10 +216,7 @@ export function useChatStream({
         const tail = historyToItems(messages);
         const prompt = baseItems.current.at(-1);
         const shared = prompt ? s.items.indexOf(prompt) : -1;
-        const idx =
-          shared >= 0
-            ? shared
-            : s.items.findLastIndex((x) => x.kind === 'user' && x.runId === acc.runId);
+        const idx = shared >= 0 ? shared : s.items.findLastIndex((x) => x.kind === 'user' && x.runId === acc.runId);
         s.setItems(idx < 0 ? tail : [...s.items.slice(0, idx), ...tail]);
       }
     } catch {
@@ -317,8 +285,7 @@ export function useChatStream({
             dispatchPhase({ type: 'recoveryStart' });
           } else dispatchPhase({ type: 'finish' });
 
-          const qs =
-            client.getQueryData<RunQuestionList>(runQuestionsQueryKey(acc.runId))?.items ?? [];
+          const qs = client.getQueryData<RunQuestionList>(runQuestionsQueryKey(acc.runId))?.items ?? [];
           s.setItems((p) => reconcileFinishedItems(p, acc.runId, ev.messageIds ?? [], qs));
           commitMetrics(
             client,
@@ -380,8 +347,7 @@ export function useChatStream({
       return;
     const gen = genRef.current;
     histReq.current = conversationId;
-    const owns = () =>
-      mounted.current && genRef.current === gen && gs().conversationId === conversationId;
+    const owns = () => mounted.current && genRef.current === gen && gs().conversationId === conversationId;
     void (async () => {
       const s = gs();
       const latestRunId = data.messages.findLast((m) => m.runId !== null)?.runId;
@@ -399,14 +365,9 @@ export function useChatStream({
         s.setItems(viewItems);
       };
       try {
-        const detail = latestRunId
-          ? await client.query({ ...runQuery(latestRunId), staleTime: 0 })
-          : null;
+        const detail = latestRunId ? await client.query({ ...runQuery(latestRunId), staleTime: 0 }) : null;
         if (!owns()) return;
-        if (
-          detail &&
-          (detail.run.id !== latestRunId || detail.run.conversationId !== conversationId)
-        )
+        if (detail && (detail.run.id !== latestRunId || detail.run.conversationId !== conversationId))
           throw new Error('运行记录与会话不匹配，请重新打开会话');
         if (detail && isRunning(detail.run.status)) {
           const userLoaded = runStart >= 0 && data.messages[runStart]?.role === 'user';
@@ -415,12 +376,9 @@ export function useChatStream({
             : await loadRunMessages(conversationId, latestRunId as string);
           if (!owns()) return;
           const prefixMsgs = userLoaded ? data.messages.slice(0, runStart) : paged.prefix;
-          const promptMsg = userLoaded
-            ? data.messages[runStart]
-            : paged.messages.find((m) => m.role === 'user');
+          const promptMsg = userLoaded ? data.messages[runStart] : paged.messages.find((m) => m.role === 'user');
           const promptItem = promptMsg
-            ? (loadedItems.find((x) => x.id === `${promptMsg.id}:0`) ??
-              historyToItems([promptMsg])[0])
+            ? (loadedItems.find((x) => x.id === `${promptMsg.id}:0`) ?? historyToItems([promptMsg])[0])
             : undefined;
           const base = [...historyToItems(prefixMsgs), ...(promptItem ? [promptItem] : [])];
           baseItems.current = base;
@@ -446,11 +404,7 @@ export function useChatStream({
             const paged = await loadRunMessages(conversationId, latestRunId as string);
             if (!owns()) return;
             const prefix =
-              runStart === 0
-                ? paged.prefix
-                : runStart < 0
-                  ? data.messages
-                  : data.messages.slice(0, runStart);
+              runStart === 0 ? paged.prefix : runStart < 0 ? data.messages : data.messages.slice(0, runStart);
             canonical = uniqueMessages([...prefix, ...paged.messages]);
           } catch (e) {
             if (!owns()) return;
@@ -560,9 +514,7 @@ export function useChatStream({
     dispatchPhase({ type: 'submit', startedAt: startedAt.current });
     try {
       const payload = atts.length
-        ? await Promise.all(
-            atts.map(async (f) => ({ filename: f.name, dataBase64: await readFileBase64(f) })),
-          )
+        ? await Promise.all(atts.map(async (f) => ({ filename: f.name, dataBase64: await readFileBase64(f) })))
         : [];
       if (!owns()) return;
       const acc = await api.sendChat({
@@ -592,14 +544,7 @@ export function useChatStream({
   const regenerate = async () => {
     const s = gs();
     const { items, phase, conversationId: cid } = s;
-    if (
-      !mounted.current ||
-      !cid ||
-      phase.kind !== 'idle' ||
-      hydratedRef.current !== cid ||
-      !agentId
-    )
-      return;
+    if (!mounted.current || !cid || phase.kind !== 'idle' || hydratedRef.current !== cid || !agentId) return;
     const ui = items.findLastIndex((x) => x.kind === 'user');
     if (ui < 0) return;
     const gen = ++genRef.current;
@@ -644,8 +589,7 @@ export function useChatStream({
       const cur = s.phase;
       if (!mounted.current || !isActivePhase(cur) || cur.runId !== detail.id) return;
       if (detail.status === 'queued' || detail.status === 'running') return;
-      if ((cur.kind === 'streaming' && detail.status !== 'cancelled') || recovRef.current !== null)
-        return;
+      if ((cur.kind === 'streaming' && detail.status !== 'cancelled') || recovRef.current !== null) return;
       const regen = regenSnap.current;
       closeStream();
       const gen = genRef.current;
@@ -677,10 +621,7 @@ export function useChatStream({
         setHistoryPrefix((prev) => {
           if (prev && prev.conversationId !== detail.conversationId) return prev;
           if (!(prev ? pi === prev.count - 1 || pi === prev.count : pi === 0)) return prev;
-          const merged = uniqueMessages([
-            ...(prev?.messages.filter((m) => m.runId !== cur.runId) ?? []),
-            ...messages,
-          ]);
+          const merged = uniqueMessages([...(prev?.messages.filter((m) => m.runId !== cur.runId) ?? []), ...messages]);
           return {
             conversationId: detail.conversationId,
             boundaryId: merged.at(-1)?.id ?? null,
@@ -720,13 +661,7 @@ export function useChatStream({
 
   const retryStream = () => {
     const { phase, conversationId: cid } = gs();
-    if (
-      !cid ||
-      !isActivePhase(phase) ||
-      phase.kind !== 'detached' ||
-      !mounted.current ||
-      recovRef.current !== null
-    )
+    if (!cid || !isActivePhase(phase) || phase.kind !== 'detached' || !mounted.current || recovRef.current !== null)
       return;
     gs().setItems(baseItems.current);
     dispatchPhase({ type: 'retry', runId: phase.runId, attempt: 1, startedAt: phase.startedAt });

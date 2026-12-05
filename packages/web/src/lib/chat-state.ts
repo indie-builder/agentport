@@ -70,9 +70,7 @@ export interface HistorySnapshot {
   count: number;
 }
 
-type PersistedBlock = NonNullable<
-  Extract<ChatEvent, { type: 'run_finished' }>['messageIds']
->[number];
+type PersistedBlock = NonNullable<Extract<ChatEvent, { type: 'run_finished' }>['messageIds']>[number];
 
 const asRec = (v: unknown): Record<string, unknown> | null =>
   typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : null;
@@ -102,16 +100,12 @@ function findStreamIdx(
   if (sid !== undefined) {
     for (let i = items.length - 1; i >= runStart(items); i--) {
       const it = items[i];
-      if (it?.kind === 'text' && it.streamBlockId === sid && it.parentToolUseId === parent)
-        return i;
+      if (it?.kind === 'text' && it.streamBlockId === sid && it.parentToolUseId === parent) return i;
     }
     return -1;
   }
   const last = items.at(-1);
-  return last?.kind === 'text' &&
-    last.closed !== true &&
-    last.blockIndex === bi &&
-    last.parentToolUseId === parent
+  return last?.kind === 'text' && last.closed !== true && last.blockIndex === bi && last.parentToolUseId === parent
     ? items.length - 1
     : -1;
 }
@@ -143,8 +137,7 @@ export function applyEvent(items: ChatItem[], ev: ChatEvent): ChatItem[] {
     case 'text_delta': {
       const idx = findStreamIdx(items, sid, ev.blockIndex, ev.parentToolUseId);
       const prev = idx >= 0 ? items[idx] : undefined;
-      if (prev?.kind === 'text')
-        return prev.closed ? items : items.with(idx, { ...prev, text: prev.text + ev.text });
+      if (prev?.kind === 'text') return prev.closed ? items : items.with(idx, { ...prev, text: prev.text + ev.text });
       return [...items, mkText(ev, ev.text, sid)];
     }
     case 'assistant_text': {
@@ -172,14 +165,9 @@ export function applyEvent(items: ChatItem[], ev: ChatEvent): ChatItem[] {
         },
       ];
     case 'tool_input':
-      return items.map((x) =>
-        x.kind === 'tool' && x.toolUseId === ev.toolUseId ? { ...x, input: ev.json } : x,
-      );
+      return items.map((x) => (x.kind === 'tool' && x.toolUseId === ev.toolUseId ? { ...x, input: ev.json } : x));
     case 'tool_result': {
-      const maxSeq = items.reduce(
-        (m, x) => (x.kind === 'tool' && (x.todoSeq ?? 0) > m ? (x.todoSeq ?? 0) : m),
-        0,
-      );
+      const maxSeq = items.reduce((m, x) => (x.kind === 'tool' && (x.todoSeq ?? 0) > m ? (x.todoSeq ?? 0) : m), 0);
       const seq = ev.todos === undefined ? {} : { todos: ev.todos, todoSeq: maxSeq + 1 };
       return items.map((x) =>
         x.kind === 'tool' && x.toolUseId === ev.toolUseId
@@ -200,9 +188,7 @@ export function applyEvent(items: ChatItem[], ev: ChatEvent): ChatItem[] {
           ];
     case 'run_finished':
       return items.map((x) =>
-        x.kind === 'tool' && x.result === undefined && x.endedAt === undefined
-          ? { ...x, endedAt: Date.now() }
-          : x,
+        x.kind === 'tool' && x.result === undefined && x.endedAt === undefined ? { ...x, endedAt: Date.now() } : x,
       );
     case 'run_warning':
       return [...items, { kind: 'notice', tone: 'warning', text: ev.message }];
@@ -244,9 +230,7 @@ export function historyToItems(messages: ConversationMessage[]): ChatItem[] {
     if (msg.role === 'user') {
       const atts: UserAttachment[] = messageAttachments(msg.content).map((a) => ({
         ...a,
-        ...(msg.conversationId
-          ? { downloadUrl: attachmentDownloadUrl(msg.conversationId, a.id) }
-          : {}),
+        ...(msg.conversationId ? { downloadUrl: attachmentDownloadUrl(msg.conversationId, a.id) } : {}),
       }));
       const text =
         blockText(msg.content) ??
@@ -354,11 +338,7 @@ export function mergeOlderHistory(
   data: ConversationDetail,
   items: ChatItem[],
 ): { items: ChatItem[]; snapshot: HistorySnapshot } | null {
-  if (
-    snap.conversationId !== data.conversation.id ||
-    snap.boundaryId === null ||
-    snap.count > items.length
-  )
+  if (snap.conversationId !== data.conversation.id || snap.boundaryId === null || snap.count > items.length)
     return null;
   const b = snap.messages.findLast((m) => m.id === snap.boundaryId);
   if (!b) return null;
@@ -372,9 +352,7 @@ export function mergeOlderHistory(
     }
   }
   if (!added) return null;
-  const ordered = [...msgs.values()].sort(
-    (a, c) => a.createdAt.localeCompare(c.createdAt) || a.id.localeCompare(c.id),
-  );
+  const ordered = [...msgs.values()].sort((a, c) => a.createdAt.localeCompare(c.createdAt) || a.id.localeCompare(c.id));
   const hist = historyToItems(ordered);
   return {
     items: [...hist, ...items.slice(snap.count)],
@@ -432,10 +410,7 @@ export function reconcileFinishedItems(
   for (const [i, it] of prev.entries()) {
     if (i <= ui || it.kind !== 'text' || it.streamBlockId === undefined) continue;
     const f = blocks.findIndex(
-      (b, bi) =>
-        !used.has(bi) &&
-        b.streamBlockId === it.streamBlockId &&
-        b.parentToolUseId === it.parentToolUseId,
+      (b, bi) => !used.has(bi) && b.streamBlockId === it.streamBlockId && b.parentToolUseId === it.parentToolUseId,
     );
     if (f >= 0) {
       used.add(f);
@@ -443,15 +418,13 @@ export function reconcileFinishedItems(
     }
   }
   for (const [i, b] of blocks.entries())
-    if (!used.has(i) && b.streamBlockId === undefined)
-      add(queues, `${b.blockIndex}|${b.parentToolUseId ?? ''}`, b);
+    if (!used.has(i) && b.streamBlockId === undefined) add(queues, `${b.blockIndex}|${b.parentToolUseId ?? ''}`, b);
   for (const [i, it] of prev.entries())
     if (i > ui && it.kind === 'text' && it.streamBlockId === undefined && !matched.has(i))
       add(live, `${it.blockIndex ?? 0}|${it.parentToolUseId ?? ''}`, i);
   for (const [k, idxs] of live) {
     const q = queues.get(k);
-    if (q?.length === idxs.length)
-      for (const [p, idx] of idxs.entries()) matched.set(idx, q[p] as PersistedBlock);
+    if (q?.length === idxs.length) for (const [p, idx] of idxs.entries()) matched.set(idx, q[p] as PersistedBlock);
   }
   const qs = new Map(questions.map((q) => [q.toolUseId, q]));
   return prev.map((it, idx) => {

@@ -129,9 +129,7 @@ export const agentFormSchema = z
     systemPrompt: shape.systemPrompt.unwrap(),
     serverIds: shape.serverIds.unwrap(),
     skillIds: shape.skillIds.unwrap(),
-    pluginBindings: z.array(
-      z.object({ pluginId: z.string(), allowHooks: z.boolean(), allowMcp: z.boolean() }),
-    ),
+    pluginBindings: z.array(z.object({ pluginId: z.string(), allowHooks: z.boolean(), allowMcp: z.boolean() })),
     subAgentIds: shape.subAgentIds.unwrap(),
     runtimeEnvironmentId: shape.runtimeEnvironmentId.unwrap(),
     allowedTools: z.string(),
@@ -140,16 +138,15 @@ export const agentFormSchema = z
     uiFormat: shape.uiFormat.unwrap(),
     maxTurns: posNum(shape.maxTurns.unwrap()),
     maxBudgetUsd: posNum(shape.maxBudgetUsd.unwrap()),
-    monthlyBudgetUsd: withFieldMessages(
-      z.number({ error: INVALID_NUM }).nullable(),
-      shape.monthlyBudgetUsd.unwrap(),
-      { invalidType: INVALID_NUM, tooSmall: '至少 0.01 美元，留空表示不限' },
-    ),
-    budgetAlertRatio: withFieldMessages(
-      z.number({ error: INVALID_NUM }),
-      shape.budgetAlertRatio.unwrap(),
-      { invalidType: INVALID_NUM, tooSmall: '至少 0.1%', tooBig: '最多 100%' },
-    ),
+    monthlyBudgetUsd: withFieldMessages(z.number({ error: INVALID_NUM }).nullable(), shape.monthlyBudgetUsd.unwrap(), {
+      invalidType: INVALID_NUM,
+      tooSmall: '至少 0.01 美元，留空表示不限',
+    }),
+    budgetAlertRatio: withFieldMessages(z.number({ error: INVALID_NUM }), shape.budgetAlertRatio.unwrap(), {
+      invalidType: INVALID_NUM,
+      tooSmall: '至少 0.1%',
+      tooBig: '最多 100%',
+    }),
     timeoutMs: posNum(shape.timeoutMs.unwrap()),
     effort: shape.effort,
     enabled: shape.enabled.unwrap(),
@@ -201,12 +198,7 @@ const TAB_PERMS: Record<TabId, readonly PermissionId[] | null> = {
   overview: null,
   config: ['agents.config.read'],
   memory: ['agents.memory.read'],
-  instructions: [
-    'agents.rules.read',
-    'agents.styles.read',
-    'agents.workflows.read',
-    'agents.hooks.read',
-  ],
+  instructions: ['agents.rules.read', 'agents.styles.read', 'agents.workflows.read', 'agents.hooks.read'],
   files: ['agents.files.read'],
 };
 const INST_PERMS: Record<AgentInstruction, PermissionId> = {
@@ -231,9 +223,7 @@ export function activeAgentTab(v: unknown, perms: readonly PermissionId[]): TabI
 
 export const availableInstructions = (perms: readonly PermissionId[], isSubAgent: boolean) =>
   instructionItems.filter(
-    (i) =>
-      ((i.id !== 'workflows' && i.id !== 'hooks') || !isSubAgent) &&
-      hasAnyGrant(perms, INST_PERMS[i.id]),
+    (i) => ((i.id !== 'workflows' && i.id !== 'hooks') || !isSubAgent) && hasAnyGrant(perms, INST_PERMS[i.id]),
   );
 
 export function activeInstruction(
@@ -270,12 +260,7 @@ const SECTION_FIELDS: ReadonlyArray<[SectionId, ReadonlyArray<keyof AgentInput>]
   ],
 ];
 
-export const bindingKeys: Array<keyof AgentInput> = [
-  'serverIds',
-  'skillIds',
-  'pluginBindings',
-  'subAgentIds',
-];
+export const bindingKeys: Array<keyof AgentInput> = ['serverIds', 'skillIds', 'pluginBindings', 'subAgentIds'];
 export const configKeys: Array<keyof AgentInput> = SECTION_FIELDS.flatMap(([s, ks]) =>
   s === 'capability' ? [] : [...ks],
 );
@@ -325,7 +310,5 @@ export const listWorkspaceFiles = (f: AgentFiles): FileEntry[] => [
   ...mkFiles(f.rules, '规则', (r) => `rules/${r.slug}.md`),
   ...mkFiles(f.outputStyles, '输出风格', (s) => `output-styles/${s.slug}.md`),
   ...mkFiles(f.hookFiles, 'Hooks', (h) => `hooks/${h.path}`),
-  ...(f.plugins ?? []).flatMap((p) =>
-    mkFiles(p.files, '插件', (x) => `plugins/${p.slug}/${x.path}`),
-  ),
+  ...(f.plugins ?? []).flatMap((p) => mkFiles(p.files, '插件', (x) => `plugins/${p.slug}/${x.path}`)),
 ];

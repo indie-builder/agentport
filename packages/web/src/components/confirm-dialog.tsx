@@ -84,9 +84,7 @@ export function ConfirmDialog({
             <div
               className={cn(
                 'flex size-10 shrink-0 items-center justify-center rounded-full',
-                tone === 'default'
-                  ? 'bg-sunken text-muted-foreground'
-                  : 'bg-danger-soft text-danger',
+                tone === 'default' ? 'bg-sunken text-muted-foreground' : 'bg-danger-soft text-danger',
               )}
             >
               <AlertTriangle className="size-5" aria-hidden="true" />
@@ -110,9 +108,7 @@ export function ConfirmDialog({
               variant={tone === 'default' ? 'default' : 'destructive'}
               disabled={pending || confirmDisabled}
               aria-busy={pending}
-              {...(!pending && !confirmLabel.startsWith('确认')
-                ? { 'aria-label': `确认${confirmLabel}` }
-                : {})}
+              {...(!pending && !confirmLabel.startsWith('确认') ? { 'aria-label': `确认${confirmLabel}` } : {})}
               data-agent-confirm={description}
               onClick={() => void confirm()}
             >

@@ -19,9 +19,7 @@ const recArr = (v: unknown) => (Array.isArray(v) ? v : []).filter(isRecord);
 const pErr = (code: ConstructorParameters<typeof core.KnowledgeParseError>[0], msg: string) =>
   new core.KnowledgeParseError(code, msg);
 const refList = (raw: unknown) =>
-  Array.isArray(raw)
-    ? raw.map((c) => (isRecord(c) && typeof c.$ref === 'string' ? c.$ref : '')).filter(Boolean)
-    : [];
+  Array.isArray(raw) ? raw.map((c) => (isRecord(c) && typeof c.$ref === 'string' ? c.$ref : '')).filter(Boolean) : [];
 
 function itemLoc(it: Record<string, unknown>) {
   const first = recArr(it.prov)[0];
@@ -158,8 +156,7 @@ function markdownDisplaySource(content: string, srcStart = 0) {
           dec = content[at + 1] ?? '';
           at += 2;
         } else {
-          const ent =
-            content[at] === '&' ? /^&(?:#\d+|#x[\da-f]+|[a-z]+);/i.exec(content.slice(at)) : null;
+          const ent = content[at] === '&' ? /^&(?:#\d+|#x[\da-f]+|[a-z]+);/i.exec(content.slice(at)) : null;
           const p = ent ? fromMarkdown(ent[0]).children[0] : undefined;
           const t = p?.type === 'paragraph' ? p.children[0] : undefined;
           if (ent && t?.type === 'text') {
@@ -237,10 +234,7 @@ function anchorParsedBlocks(blocks: core.ParsedBlock[], md: string, order: strin
     .map((b) => {
       const { start, end } = b.locator as Range;
       const kind = bKind(b.content);
-      const display =
-        kind === 'text'
-          ? markdownDisplaySource(md.slice(start, end), start)
-          : { text: '', ranges: [] };
+      const display = kind === 'text' ? markdownDisplaySource(md.slice(start, end), start) : { text: '', ranges: [] };
       return {
         content: b.content,
         heading: b.heading,
@@ -256,11 +250,7 @@ function anchorParsedBlocks(blocks: core.ParsedBlock[], md: string, order: strin
   const matches = new Map<string, Range>();
 
   for (const b of blocks) {
-    const kind = core.isTableBlock(b.content)
-      ? 'table'
-      : core.isFenceStart(b.content)
-        ? 'code'
-        : 'text';
+    const kind = core.isTableBlock(b.content) ? 'table' : core.isFenceStart(b.content) ? 'code' : 'text';
     let hit = false;
     for (const r of regions) {
       if (r.kind !== kind) continue;
@@ -268,19 +258,11 @@ function anchorParsedBlocks(blocks: core.ParsedBlock[], md: string, order: strin
       if (kind === 'text') {
         const needle = norm(b.content);
         const { text, ranges } = r.display;
-        for (
-          let at = needle ? text.indexOf(needle) : -1;
-          at !== -1;
-          at = text.indexOf(needle, at + 1)
-        ) {
+        for (let at = needle ? text.indexOf(needle) : -1; at !== -1; at = text.indexOf(needle, at + 1)) {
           const end = at + needle.length;
           const [f, l] = [ranges[at], ranges[end - 1]];
           if (f?.start == null || l?.end == null) continue;
-          if (
-            (isWord(needle[0]) && isWord(text[at - 1])) ||
-            (isWord(needle.at(-1)) && isWord(text[end]))
-          )
-            continue;
+          if ((isWord(needle[0]) && isWord(text[at - 1])) || (isWord(needle.at(-1)) && isWord(text[end]))) continue;
           const cand = { start: f.start, end: l.end };
           if (!r.claims.some((c) => cand.start < c.end && c.start < cand.end)) {
             range = cand;
@@ -339,10 +321,7 @@ function anchorParsedBlocks(blocks: core.ParsedBlock[], md: string, order: strin
     const idx = typeof b.locator.ref === 'string' ? order.indexOf(b.locator.ref) : -1;
     const before = order.slice(0, Math.max(0, idx)).findLast((ref) => matches.has(ref));
     const after = idx < 0 ? undefined : order.slice(idx + 1).find((ref) => matches.has(ref));
-    const [l, r] = [
-      before ? matches.get(before) : undefined,
-      after ? matches.get(after) : undefined,
-    ];
+    const [l, r] = [before ? matches.get(before) : undefined, after ? matches.get(after) : undefined];
     if (after && l && r && l.end <= r.start) {
       const list = between.get(after) ?? [];
       list.push(b);
@@ -350,10 +329,7 @@ function anchorParsedBlocks(blocks: core.ParsedBlock[], md: string, order: strin
     } else trailing.push(b);
   }
   const out = [
-    ...anchored.flatMap((b) => [
-      ...(typeof b.locator.ref === 'string' ? (between.get(b.locator.ref) ?? []) : []),
-      b,
-    ]),
+    ...anchored.flatMap((b) => [...(typeof b.locator.ref === 'string' ? (between.get(b.locator.ref) ?? []) : []), b]),
     ...trailing,
   ];
   return { blocks: out, pageMap };
@@ -394,11 +370,7 @@ export async function parseWithDocling(input: {
     await res.body?.cancel();
     throw pErr('redirect', `Docling 返回重定向 ${res.status}，需要把 ${endpoint} 指向最终地址`);
   }
-  if (!res.ok)
-    throw pErr(
-      'upstream_http',
-      `Docling 返回 HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`,
-    );
+  if (!res.ok) throw pErr('upstream_http', `Docling 返回 HTTP ${res.status}: ${(await res.text()).slice(0, 300)}`);
   let raw: unknown;
   try {
     raw = JSON.parse(await res.text());
@@ -416,12 +388,10 @@ export async function parseWithDocling(input: {
     const [code, msg] = STATUS_ERR[raw.status as keyof typeof STATUS_ERR];
     throw pErr(code, `${msg}${suffix}`);
   }
-  if (raw.status !== 'success')
-    throw pErr('invalid_response', `Docling 响应状态未知: ${raw.status}`);
+  if (raw.status !== 'success') throw pErr('invalid_response', `Docling 响应状态未知: ${raw.status}`);
 
   const doc = isRecord(raw.document) ? raw.document : undefined;
-  if (!doc?.json_content)
-    throw pErr('invalid_response', 'Docling 成功响应缺少 document.json_content');
+  if (!doc?.json_content) throw pErr('invalid_response', 'Docling 成功响应缺少 document.json_content');
   if (!isRecord(doc.json_content)) throw pErr('invalid_response', 'Docling json_content 无效');
   const json = doc.json_content;
   const embedded: Array<{ image: core.ParsedImage; payload: string }> = [];
@@ -446,8 +416,7 @@ export async function parseWithDocling(input: {
     return name ? `![${name}](images/${name})` : '<!-- image -->';
   });
   const blocks = doclingBlocks(json);
-  if (!blocks.length && !markdown.trim())
-    throw pErr('invalid_response', 'Docling 响应没有任何可索引内容');
+  if (!blocks.length && !markdown.trim()) throw pErr('invalid_response', 'Docling 响应没有任何可索引内容');
   const images = embedded.map((e) => e.image);
   if (!markdown) {
     const finalMd = blocks.map((b) => b.content).join('\n\n');

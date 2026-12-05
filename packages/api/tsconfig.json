@@ -7,10 +7,5 @@
     "composite": true
   },
   "include": ["src"],
-  "references": [
-    { "path": "../shared" },
-    { "path": "../core" },
-    { "path": "../db" },
-    { "path": "../contract" }
-  ]
+  "references": [{ "path": "../shared" }, { "path": "../core" }, { "path": "../db" }, { "path": "../contract" }]
 }

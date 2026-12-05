@@ -13,11 +13,7 @@ const os = routerFor(observabilityContract);
 const audit = domainAudit('observability');
 let queueCache: { at: number; rows: QueueSnapshot[] } | undefined;
 
-async function queueSnapshots(
-  redisUrl: string,
-  nodeEnv: Config['NODE_ENV'],
-  log: RequestContext['log'],
-) {
+async function queueSnapshots(redisUrl: string, nodeEnv: Config['NODE_ENV'], log: RequestContext['log']) {
   if (queueCache && Date.now() - queueCache.at < 5000) return queueCache.rows;
   const rows = await Promise.all(
     getQueues(redisUrl, nodeEnv).map(async (q): Promise<QueueSnapshot> => {
@@ -51,25 +47,17 @@ export const observabilityRouter = os.router({
     }) => {
       const now = new Date();
       const since = new Date(now.getTime() - windowMinutes * 60_000);
-      const [
-        runs,
-        queues,
-        providerRows,
-        providerStats,
-        slo,
-        openViolations,
-        pendingApprovals,
-        recentOpsAlerts,
-      ] = await Promise.all([
-        repo.ops.runWindowStats(c.db, since),
-        queueSnapshots(c.config.REDIS_URL, c.config.NODE_ENV, c.log),
-        repo.platform.listModelProviders(c.db),
-        repo.ops.providerWindowStats(c.db, since),
-        repo.governance.getSloSettings(c.db),
-        repo.security.countViolationCasesByStatus(c.db, 'open'),
-        repo.security.countPolicyApprovalsByStatus(c.db, 'pending'),
-        repo.notifications.countNotificationsByKindSince(c.db, 'ops_alert', since),
-      ]);
+      const [runs, queues, providerRows, providerStats, slo, openViolations, pendingApprovals, recentOpsAlerts] =
+        await Promise.all([
+          repo.ops.runWindowStats(c.db, since),
+          queueSnapshots(c.config.REDIS_URL, c.config.NODE_ENV, c.log),
+          repo.platform.listModelProviders(c.db),
+          repo.ops.providerWindowStats(c.db, since),
+          repo.governance.getSloSettings(c.db),
+          repo.security.countViolationCasesByStatus(c.db, 'open'),
+          repo.security.countPolicyApprovalsByStatus(c.db, 'pending'),
+          repo.notifications.countNotificationsByKindSince(c.db, 'ops_alert', since),
+        ]);
       const statsById = new Map(providerStats.map((r) => [r.providerId, r]));
       const waits = queues.flatMap((r) => (r.oldestWaitingMs === null ? [] : [r.oldestWaitingMs]));
       let sloStatuses: ReturnType<typeof evaluateSloStatuses> = [];

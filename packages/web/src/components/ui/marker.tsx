@@ -23,10 +23,7 @@ export const Marker = ({
   tone = 'default',
   render,
   ...props
-}: ElementPartProps<
-  'div',
-  { slot: 'marker'; variant: keyof typeof VAR; tone: keyof typeof TONE }
-> & {
+}: ElementPartProps<'div', { slot: 'marker'; variant: keyof typeof VAR; tone: keyof typeof TONE }> & {
   variant?: keyof typeof VAR | null | undefined;
   tone?: keyof typeof TONE | null | undefined;
 }) => {
@@ -53,11 +50,7 @@ export const Marker = ({
   );
 };
 
-export const MarkerIcon = ({
-  className,
-  render,
-  ...props
-}: ElementPartProps<'span', { slot: 'marker-icon' }>) =>
+export const MarkerIcon = ({ className, render, ...props }: ElementPartProps<'span', { slot: 'marker-icon' }>) =>
   renderElement(
     'span',
     {

@@ -18,22 +18,8 @@ import type { KnowledgeSource } from '../../../lib/api.js';
 export type SourceType = KnowledgeSourceInput['type'];
 export type RangeKind = KnowledgeSourceInput['ranges'][number]['kind'];
 export type AuthMode = 'cloud_basic' | 'cloud_scoped' | 'dc_pat';
-export type FieldKey =
-  | 'appId'
-  | 'baseUrl'
-  | 'email'
-  | 'cloudId'
-  | 'username'
-  | 'operatorUnionId'
-  | 'clientId';
-type CredKey =
-  | 'token'
-  | 'appSecret'
-  | 'apiKey'
-  | 'apiToken'
-  | 'pat'
-  | 'clientSecret'
-  | 'appPassword';
+export type FieldKey = 'appId' | 'baseUrl' | 'email' | 'cloudId' | 'username' | 'operatorUnionId' | 'clientId';
+type CredKey = 'token' | 'appSecret' | 'apiKey' | 'apiToken' | 'pat' | 'clientSecret' | 'appPassword';
 export type FieldSpec = {
   key: FieldKey;
   label: string;
@@ -78,9 +64,7 @@ export const CONNECTORS: Record<SourceType, ConnectorSpec> = {
       label: 'Access Token',
       desc: '需要 Contents 只读权限；私有仓库还需 Metadata 只读。',
     },
-    fields: [
-      { key: 'baseUrl', label: 'API 地址', required: false, placeholder: 'https://api.github.com' },
-    ],
+    fields: [{ key: 'baseUrl', label: 'API 地址', required: false, placeholder: 'https://api.github.com' }],
   },
   gitlab: {
     label: 'GitLab',
@@ -138,9 +122,7 @@ export const CONNECTORS: Record<SourceType, ConnectorSpec> = {
     icon: BookMarked,
     ranges: ['confluence_space', 'confluence_page'],
     cred: (m) =>
-      m === 'dc_pat'
-        ? { key: 'pat', label: 'Personal Access Token' }
-        : { key: 'apiToken', label: 'API Token' },
+      m === 'dc_pat' ? { key: 'pat', label: 'Personal Access Token' } : { key: 'apiToken', label: 'API Token' },
     fields: [
       {
         key: 'baseUrl',

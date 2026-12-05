@@ -32,10 +32,7 @@ export function AttentionPanel({
     const g = groups.get(k);
     if (g) {
       g.count += 1;
-      if (
-        item.endedAt !== null &&
-        (g.latestEndedAt === null || Date.parse(item.endedAt) > Date.parse(g.latestEndedAt))
-      )
+      if (item.endedAt !== null && (g.latestEndedAt === null || Date.parse(item.endedAt) > Date.parse(g.latestEndedAt)))
         g.latestEndedAt = item.endedAt;
     } else {
       groups.set(k, { sample: item, count: 1, latestEndedAt: item.endedAt });
@@ -44,8 +41,7 @@ export function AttentionPanel({
   const groupedFailures = [...groups.values()].sort(
     (a, b) =>
       b.count - a.count ||
-      (b.latestEndedAt ? Date.parse(b.latestEndedAt) : 0) -
-        (a.latestEndedAt ? Date.parse(a.latestEndedAt) : 0),
+      (b.latestEndedAt ? Date.parse(b.latestEndedAt) : 0) - (a.latestEndedAt ? Date.parse(a.latestEndedAt) : 0),
   );
 
   const rowCls =
@@ -57,9 +53,7 @@ export function AttentionPanel({
   const body = (
     <>
       {attention.isPending && <LoadingState rows={2} />}
-      {attention.isError && !data && (
-        <ErrorState error={attention.error} onRetry={() => void attention.refetch()} />
-      )}
+      {attention.isError && !data && <ErrorState error={attention.error} onRetry={() => void attention.refetch()} />}
       {attention.isError && data && (
         <PageNote
           tone="danger"
@@ -73,12 +67,7 @@ export function AttentionPanel({
         />
       )}
       {isEmpty ? (
-        <EmptyState
-          variant="clear"
-          scale="panel"
-          title="暂无待处理事项"
-          description="当前没有待审批工具或失败运行。"
-        />
+        <EmptyState variant="clear" scale="panel" title="暂无待处理事项" description="当前没有待审批工具或失败运行。" />
       ) : (
         data && (
           <ul
@@ -97,9 +86,7 @@ export function AttentionPanel({
                     <span className="block truncate text-sm text-fg">
                       {item.agentName ?? '已删除的专家'} · 等待批准 {item.toolName}
                     </span>
-                    <span className="block text-xs text-muted-foreground">
-                      {formatRelative(item.createdAt)}
-                    </span>
+                    <span className="block text-xs text-muted-foreground">{formatRelative(item.createdAt)}</span>
                   </span>
                 </>
               );
@@ -126,14 +113,9 @@ export function AttentionPanel({
                   <CircleAlert className="mt-0.5 size-4 shrink-0 text-danger" aria-hidden="true" />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-sm text-fg">
-                      {count > 1
-                        ? `${count} 次运行失败`
-                        : `${sample.agentName ?? '已删除的专家'} · 运行失败`}
+                      {count > 1 ? `${count} 次运行失败` : `${sample.agentName ?? '已删除的专家'} · 运行失败`}
                     </span>
-                    <span
-                      className="block truncate text-xs text-muted-foreground"
-                      title={sample.error ?? undefined}
-                    >
+                    <span className="block truncate text-xs text-muted-foreground" title={sample.error ?? undefined}>
                       {sample.error
                         ? `${sample.error}${count > 1 ? ` · 最近 ${formatRelative(latestEndedAt)}` : ''}`
                         : formatRelative(latestEndedAt)}

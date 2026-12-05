@@ -1,12 +1,7 @@
 import { code, type ThemeInput } from '@streamdown/code';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { type ComponentProps, memo, useDeferredValue, useMemo } from 'react';
-import {
-  type Components,
-  defaultRehypePlugins,
-  defaultRemarkPlugins,
-  Streamdown,
-} from 'streamdown';
+import { type Components, defaultRehypePlugins, defaultRemarkPlugins, Streamdown } from 'streamdown';
 import { cn } from '../lib/cn.js';
 
 const TOKEN_SCOPES: [string[], string][] = [
@@ -70,14 +65,7 @@ const TOKEN_SCOPES: [string[], string][] = [
     ],
     'token-punctuation',
   ],
-  [
-    [
-      'markup.underline.link',
-      'punctuation.definition.metadata.markdown',
-      'meta.link.inline.markdown',
-    ],
-    'token-link',
-  ],
+  [['markup.underline.link', 'punctuation.definition.metadata.markdown', 'meta.link.inline.markdown'], 'token-link'],
 ];
 
 const grayscaleTheme = (name: string): ThemeInput => ({
@@ -98,8 +86,7 @@ const SHIKI_THEMES: [ThemeInput, ThemeInput] = [
   grayscaleTheme('agentport-grayscale-dark'),
 ];
 const PLUGINS = { code };
-const LINK_CLS =
-  'break-words font-medium text-link underline decoration-line-strong underline-offset-2';
+const LINK_CLS = 'break-words font-medium text-link underline decoration-line-strong underline-offset-2';
 const CODE_CLS =
   '[&_p]:whitespace-pre-wrap [&_[data-streamdown=inline-code]]:bg-code [&_[data-streamdown=code-block]]:rounded-card [&_[data-streamdown=code-block]]:border-code-block-border [&_[data-streamdown=code-block]]:bg-code-block [&_[data-streamdown=code-block]]:text-code-block-fg [&_[data-streamdown=code-block-body]]:border-code-block-border [&_[data-streamdown=code-block-body]]:bg-transparent';
 const PLUGIN_PREFIX = '#plugin-file=';
@@ -127,9 +114,7 @@ const baseComponents: Components = {
         {...props}
         href={href}
         className={`${LINK_CLS} hover:decoration-primary`}
-        {...(/^https?:\/\//i.test(href ?? '')
-          ? { target: '_blank', rel: 'noreferrer noopener' }
-          : {})}
+        {...(/^https?:\/\//i.test(href ?? '') ? { target: '_blank', rel: 'noreferrer noopener' } : {})}
       >
         {children}
       </a>
@@ -161,9 +146,7 @@ type RehypeTuple = Extract<RehypePlugins[number], readonly unknown[]>;
 const STATIC_REHYPE: RehypePlugins = Object.entries(defaultRehypePlugins)
   .filter(([name]) => name !== 'raw' && name !== 'undoubleClobberPrefix')
   .map(([name, plugin]) =>
-    name === 'sanitize'
-      ? [(plugin as RehypeTuple)[0], { ...(plugin as RehypeTuple)[1], clobberPrefix: '' }]
-      : plugin,
+    name === 'sanitize' ? [(plugin as RehypeTuple)[0], { ...(plugin as RehypeTuple)[1], clobberPrefix: '' }] : plugin,
   );
 const STATIC_REMARK = [...Object.values(defaultRemarkPlugins), htmlAsText];
 type RemarkPlugins = NonNullable<Parameters<typeof Streamdown>[0]['remarkPlugins']>;
@@ -174,11 +157,7 @@ export interface MarkdownFileLinks {
   onSelect: (path: string) => void;
 }
 
-function resolvePluginFile(
-  from: string,
-  href: string,
-  files: ReadonlySet<string>,
-): string | undefined {
+function resolvePluginFile(from: string, href: string, files: ReadonlySet<string>): string | undefined {
   let clean = href.split(/[?#]/, 1)[0] ?? '';
   try {
     clean = decodeURIComponent(clean);
@@ -210,8 +189,7 @@ const rewriteLinks = (opts: { from: string; files: string[] }) => (tree: MdNode)
   const defs = new Map<string, string | undefined>();
   const collect = (nodes: MdNode[]) => {
     for (const n of nodes) {
-      if (n.type === 'definition')
-        defs.set(String(n.identifier).toUpperCase(), rewriteUrl(n.url ?? ''));
+      if (n.type === 'definition') defs.set(String(n.identifier).toUpperCase(), rewriteUrl(n.url ?? ''));
       else if (n.children) collect(n.children);
     }
   };
@@ -299,10 +277,7 @@ export const Markdown = memo(function Markdown({
       staticContent
         ? [
             ...STATIC_REMARK,
-            [
-              rewriteLinks,
-              { from: fileLinks?.from ?? '', files: fileLinks ? [...fileLinks.files].sort() : [] },
-            ],
+            [rewriteLinks, { from: fileLinks?.from ?? '', files: fileLinks ? [...fileLinks.files].sort() : [] }],
           ]
         : STATIC_REMARK,
     [staticContent, fileLinks],
@@ -311,12 +286,7 @@ export const Markdown = memo(function Markdown({
   return (
     <Streamdown
       {...(staticContent ? { rehypePlugins: STATIC_REHYPE, remarkPlugins } : {})}
-      className={cn(
-        'min-w-0',
-        presentation !== 'inherit' && 'text-base text-fg',
-        CODE_CLS,
-        className,
-      )}
+      className={cn('min-w-0', presentation !== 'inherit' && 'text-base text-fg', CODE_CLS, className)}
       components={resolvedComponents}
       plugins={PLUGINS}
       shikiTheme={SHIKI_THEMES}

@@ -9,18 +9,17 @@ import { fail } from './errors.js';
 
 type KnowledgeAudioFormat = 'mp3' | 'wav' | 'm4a' | 'flac' | 'ogg';
 const AUDIO_MAX_BYTES = 25_000_000;
-const AUDIO_FORMATS: Record<KnowledgeAudioFormat, { mimeType: string; mimes: readonly string[] }> =
-  {
-    mp3: { mimeType: 'audio/mpeg', mimes: ['audio/mpeg', 'audio/mp3'] },
-    wav: { mimeType: 'audio/wav', mimes: ['audio/wav', 'audio/x-wav', 'audio/wave'] },
-    m4a: { mimeType: 'audio/mp4', mimes: ['audio/mp4', 'audio/x-m4a', 'audio/m4a'] },
-    flac: { mimeType: 'audio/flac', mimes: ['audio/flac', 'audio/x-flac'] },
-    ogg: { mimeType: 'audio/ogg', mimes: ['audio/ogg', 'application/ogg'] },
-  };
+const AUDIO_FORMATS: Record<KnowledgeAudioFormat, { mimeType: string; mimes: readonly string[] }> = {
+  mp3: { mimeType: 'audio/mpeg', mimes: ['audio/mpeg', 'audio/mp3'] },
+  wav: { mimeType: 'audio/wav', mimes: ['audio/wav', 'audio/x-wav', 'audio/wave'] },
+  m4a: { mimeType: 'audio/mp4', mimes: ['audio/mp4', 'audio/x-m4a', 'audio/m4a'] },
+  flac: { mimeType: 'audio/flac', mimes: ['audio/flac', 'audio/x-flac'] },
+  ogg: { mimeType: 'audio/ogg', mimes: ['audio/ogg', 'application/ogg'] },
+};
 const MIME_TO_AUDIO = new Map<string, KnowledgeAudioFormat>(
-  (
-    Object.entries(AUDIO_FORMATS) as Array<[KnowledgeAudioFormat, { mimes: readonly string[] }]>
-  ).flatMap(([fmt, e]) => e.mimes.map((m) => [m, fmt] as const)),
+  (Object.entries(AUDIO_FORMATS) as Array<[KnowledgeAudioFormat, { mimes: readonly string[] }]>).flatMap(([fmt, e]) =>
+    e.mimes.map((m) => [m, fmt] as const),
+  ),
 );
 const AUDIO_SUFFIX = new Set([
   'mp3',
@@ -60,34 +59,26 @@ export async function inspectKnowledgeAudio(input: {
   const dot = base.lastIndexOf('.');
   const suffix = dot > 0 ? base.slice(dot + 1).toLowerCase() : '';
   const declaredAudio =
-    declaredMime.startsWith('audio/') ||
-    declaredMime === 'application/ogg' ||
-    AUDIO_SUFFIX.has(suffix);
+    declaredMime.startsWith('audio/') || declaredMime === 'application/ogg' || AUDIO_SUFFIX.has(suffix);
   const overLimit = data.length > AUDIO_MAX_BYTES;
   if (data.length === 0) {
     if (declaredAudio) fail('INVALID_INPUT', '音频文件为空');
     return null;
   }
-  if (overLimit && declaredAudio)
-    fail('PAYLOAD_TOO_LARGE', `音频文件超过 ${AUDIO_MAX_BYTES} 字节上限`);
+  if (overLimit && declaredAudio) fail('PAYLOAD_TOO_LARGE', `音频文件超过 ${AUDIO_MAX_BYTES} 字节上限`);
 
   const recognized = await fileTypeFromBuffer(data);
   // file-type 22.3.0 只检查 FORM 魔数；AIFF/AIFC 还要求 IFF 类型字段成立。
   const aiffType = data.length >= 12 ? String.fromCharCode(...data.subarray(8, 12)) : '';
-  const detected =
-    recognized?.ext === 'aif' && aiffType !== 'AIFF' && aiffType !== 'AIFC' ? null : recognized;
+  const detected = recognized?.ext === 'aif' && aiffType !== 'AIFF' && aiffType !== 'AIFC' ? null : recognized;
   if (!detected) {
     if (declaredAudio) fail('UNSUPPORTED_MEDIA_TYPE', '内容不是可识别的音频格式');
     return null;
   }
   const format: KnowledgeAudioFormat | null =
-    detected.ext === 'mp3' ||
-    detected.ext === 'wav' ||
-    detected.ext === 'm4a' ||
-    detected.ext === 'flac'
+    detected.ext === 'mp3' || detected.ext === 'wav' || detected.ext === 'm4a' || detected.ext === 'flac'
       ? detected.ext
-      : ['ogg', 'oga', 'opus', 'spx'].includes(detected.ext) &&
-          detected.mime.startsWith('audio/ogg')
+      : ['ogg', 'oga', 'opus', 'spx'].includes(detected.ext) && detected.mime.startsWith('audio/ogg')
         ? 'ogg'
         : null;
   if (!format) {
@@ -99,11 +90,7 @@ export async function inspectKnowledgeAudio(input: {
     return null;
   }
   if (overLimit) fail('PAYLOAD_TOO_LARGE', `音频文件超过 ${AUDIO_MAX_BYTES} 字节上限`);
-  if (
-    declaredMime &&
-    declaredMime !== 'application/octet-stream' &&
-    MIME_TO_AUDIO.get(declaredMime) !== format
-  ) {
+  if (declaredMime && declaredMime !== 'application/octet-stream' && MIME_TO_AUDIO.get(declaredMime) !== format) {
     fail('INVALID_INPUT', `MIME ${declaredMime} 与实际音频格式 ${format} 不一致`);
   }
   if (suffix && !(suffix in AUDIO_FORMATS && suffix === format)) {
@@ -151,20 +138,9 @@ export class KnowledgeModelError extends Error {
 
 const badResponse = (msg: string) => new KnowledgeModelError('bad_response', msg);
 const classifyStatus = (s: number): FailureKind =>
-  s === 401 || s === 403
-    ? 'auth'
-    : s === 429
-      ? 'rate_limit'
-      : s === 408 || s >= 500
-        ? 'unavailable'
-        : 'bad_response';
+  s === 401 || s === 403 ? 'auth' : s === 429 ? 'rate_limit' : s === 408 || s >= 500 ? 'unavailable' : 'bad_response';
 
-function classifyFetchFailure(
-  err: unknown,
-  url: string,
-  timeout: AbortSignal,
-  signal?: AbortSignal,
-): never {
+function classifyFetchFailure(err: unknown, url: string, timeout: AbortSignal, signal?: AbortSignal): never {
   if (signal?.aborted) throw err;
   if (timeout.aborted) throw new KnowledgeModelError('timeout', `请求超时: ${url}`);
   if (err instanceof Error && (err as Error & { code?: unknown }).code === 'UnexpectedRedirect') {
@@ -224,8 +200,7 @@ const postJson = (url: string, body: unknown, apiKey?: string, signal?: AbortSig
 
 function parseOrThrow<T>(schema: z.ZodType<T>, payload: unknown, label: string): T {
   const parsed = schema.safeParse(payload);
-  if (!parsed.success)
-    throw badResponse(`${label} 响应不合法: ${parsed.error.issues[0]?.message ?? 'unknown'}`);
+  if (!parsed.success) throw badResponse(`${label} 响应不合法: ${parsed.error.issues[0]?.message ?? 'unknown'}`);
   return parsed.data;
 }
 
@@ -241,9 +216,7 @@ function indexGuard(count: number) {
 }
 
 const embeddingSchema = z.object({
-  data: z.array(
-    z.object({ index: z.number().finite().optional(), embedding: z.array(z.number().finite()) }),
-  ),
+  data: z.array(z.object({ index: z.number().finite().optional(), embedding: z.array(z.number().finite()) })),
 });
 const cohereSchema = z.object({
   embeddings: z.object({ float: z.array(z.array(z.number().finite())) }),
@@ -271,8 +244,7 @@ const transcriptSchema = z.object({
     .optional(),
 });
 
-const isCohere = (p: EmbeddingProfile) =>
-  p.embeddingProtocol === knowledgeEmbeddingProtocolSchema.enum.cohere_v2;
+const isCohere = (p: EmbeddingProfile) => p.embeddingProtocol === knowledgeEmbeddingProtocolSchema.enum.cohere_v2;
 
 async function cohereEmbed(
   profile: EmbeddingProfile,
@@ -298,8 +270,7 @@ async function cohereEmbed(
   const vectors = data.embeddings.float;
   if (vectors.length !== count) throw badResponse(`embed 返回 ${vectors.length} 条，期望 ${count}`);
   for (const [i, v] of vectors.entries()) {
-    if (v.length !== profile.dimensions)
-      throw badResponse(`embed[${i}] 维度 ${v.length}，期望 ${profile.dimensions}`);
+    if (v.length !== profile.dimensions) throw badResponse(`embed[${i}] 维度 ${v.length}，期望 ${profile.dimensions}`);
   }
   return vectors;
 }
@@ -311,8 +282,7 @@ export async function embedTexts(
   inputType: 'search_document' | 'search_query' = 'search_document',
 ): Promise<number[][]> {
   if (texts.length === 0) return [];
-  if (isCohere(profile))
-    return cohereEmbed(profile, { texts, input_type: inputType }, texts.length, signal);
+  if (isCohere(profile)) return cohereEmbed(profile, { texts, input_type: inputType }, texts.length, signal);
   const { data } = parseOrThrow(
     embeddingSchema,
     await postJson(
@@ -323,17 +293,14 @@ export async function embedTexts(
     ),
     'embeddings',
   );
-  if (data.length !== texts.length)
-    throw badResponse(`embeddings 返回 ${data.length} 条，期望 ${texts.length}`);
+  if (data.length !== texts.length) throw badResponse(`embeddings 返回 ${data.length} 条，期望 ${texts.length}`);
   const check = indexGuard(texts.length);
   const vectors: number[][] = Array.from({ length: texts.length });
   for (const [pos, entry] of data.entries()) {
     const idx = entry.index ?? pos;
     check(idx);
     if (entry.embedding.length !== profile.dimensions) {
-      throw badResponse(
-        `embeddings[${idx}] 维度 ${entry.embedding.length}，期望 ${profile.dimensions}`,
-      );
+      throw badResponse(`embeddings[${idx}] 维度 ${entry.embedding.length}，期望 ${profile.dimensions}`);
     }
     vectors[idx] = entry.embedding;
   }

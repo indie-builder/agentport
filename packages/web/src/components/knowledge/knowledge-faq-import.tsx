@@ -41,8 +41,7 @@ async function readImportFile(file: File, fmt: ImportFmt) {
   if (fmt !== 'xlsx') return file.text();
   const bytes = new Uint8Array(await file.arrayBuffer());
   let bin = '';
-  for (let i = 0; i < bytes.length; i += 0x8000)
-    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(bin);
 }
 
@@ -51,17 +50,15 @@ function ImportSummary({ res }: { res: KnowledgeFaqImportResponse }) {
   return (
     <>
       <p className="text-xs text-muted-foreground">
-        共 {c.total} · 成功 {c.success} · 失败 {c.failed} · 部分成功 {c.partialFailed} · 跳过{' '}
-        {c.skipped} · 新增 {c.added} · 合并 {c.merged}
+        共 {c.total} · 成功 {c.success} · 失败 {c.failed} · 部分成功 {c.partialFailed} · 跳过 {c.skipped} · 新增{' '}
+        {c.added} · 合并 {c.merged}
       </p>
       {res.results.length > 0 && (
         <ul className="flex max-h-56 flex-col gap-1 overflow-auto">
           {res.results.map((r) => (
             <li key={`${r.row}-${r.status}`} className="text-sm">
               <span className="font-mono text-xs text-muted-foreground">第 {r.row} 行</span>{' '}
-              <span className={r.status === 'failed' ? 'text-danger' : 'text-warning'}>
-                {impStLabel[r.status]}
-              </span>
+              <span className={r.status === 'failed' ? 'text-danger' : 'text-warning'}>{impStLabel[r.status]}</span>
               {r.operation ? ` · ${impOpLabel[r.operation]}` : ''}
               {r.issues.map((iss) => (
                 <span key={`${iss.field}-${iss.code}`} className="text-danger">
@@ -97,8 +94,7 @@ export function FaqImportDialog({
   const existing = useKnowledgeFaqs(baseId, {});
   useDrainPages(existing);
   const existingItems = existing.data?.pages.flatMap((p) => p.items) ?? [];
-  const existingDone =
-    existing.isSuccess && !existing.isError && !existing.hasNextPage && !existing.isFetching;
+  const existingDone = existing.isSuccess && !existing.isError && !existing.hasNextPage && !existing.isFetching;
   const [format, setFormat] = useState<ImportFmt>('json');
   const [content, setContent] = useState('');
   const [mode, setMode] = useState<'append' | 'replace'>('append');
@@ -151,55 +147,40 @@ export function FaqImportDialog({
     groups.set(g.batchId, g);
   }
   const recovered =
-    [...groups.values()].sort((a, b) =>
-      a.newestAt < b.newestAt ? 1 : a.newestAt > b.newestAt ? -1 : 0,
-    )[0] ?? null;
+    [...groups.values()].sort((a, b) => (a.newestAt < b.newestAt ? 1 : a.newestAt > b.newestAt ? -1 : 0))[0] ?? null;
   const recMembers = recovered?.members ?? [];
   const { chunkIds: rjC, results: rjQ } = useKnowledgeFaqImportJobs(baseId, [
     ...new Set(recMembers.flatMap((m) => (m.jobId ? [m.jobId] : []))),
   ]);
   const rJobs = summarizeFaqJobs(rjQ, rjC);
   const rMissing = rJobs.missing.size > 0;
-  const retryPending = (m: (typeof recMembers)[number]) =>
-    m.jobId !== null && retryingFrom[m.documentId] === m.jobId;
+  const retryPending = (m: (typeof recMembers)[number]) => m.jobId !== null && retryingFrom[m.documentId] === m.jobId;
   const recovering = recMembers.some(retryPending);
   const retryTargets = recMembers.flatMap((m) => {
     const st = m.jobId ? rJobs.statuses.get(m.jobId) : undefined;
-    return m.jobId &&
-      !retryPending(m) &&
-      !rJobs.missing.has(m.jobId) &&
-      (st === 'failed' || st === 'cancelled')
+    return m.jobId && !retryPending(m) && !rJobs.missing.has(m.jobId) && (st === 'failed' || st === 'cancelled')
       ? [{ documentId: m.documentId, jobId: m.jobId }]
       : [];
   });
   const recBase = recovered !== null && recReadyRead && !rJobs.error && !rMissing;
-  const recReady =
-    recBase && recMembers.every((m) => m.jobId && rJobs.statuses.get(m.jobId) === 'succeeded');
+  const recReady = recBase && recMembers.every((m) => m.jobId && rJobs.statuses.get(m.jobId) === 'succeeded');
   const recWait =
     recBase &&
     recMembers.some((m) => {
       const st = m.jobId ? rJobs.statuses.get(m.jobId) : undefined;
       return st !== undefined && !isTerminalKnowledgeJob(st);
     });
-  const recLoad =
-    recBase && recMembers.some((m) => m.jobId && rJobs.statuses.get(m.jobId) === undefined);
+  const recLoad = recBase && recMembers.some((m) => m.jobId && rJobs.statuses.get(m.jobId) === undefined);
 
   const publishable =
-    committed?.results.filter(
-      (r) => r.documentId && (r.status === 'success' || r.status === 'partial_failed'),
-    ) ?? [];
+    committed?.results.filter((r) => r.documentId && (r.status === 'success' || r.status === 'partial_failed')) ?? [];
   const jobIds = [...new Set(publishable.flatMap((r) => (r.jobId ? [r.jobId] : [])))];
   const { chunkIds: jC, results: jQ } = useKnowledgeFaqImportJobs(baseId, jobIds);
   const jSum = summarizeFaqJobs(jQ, jC);
   const jMissing = jSum.missing.size > 0;
   const jSettled =
-    jobIds.length > 0 &&
-    jobIds.every((id) => jSum.missing.has(id) || isTerminalKnowledgeJob(jSum.statuses.get(id)));
-  const jOk =
-    !jSum.error &&
-    !jMissing &&
-    jSettled &&
-    jobIds.every((id) => jSum.statuses.get(id) === 'succeeded');
+    jobIds.length > 0 && jobIds.every((id) => jSum.missing.has(id) || isTerminalKnowledgeJob(jSum.statuses.get(id)));
+  const jOk = !jSum.error && !jMissing && jSettled && jobIds.every((id) => jSum.statuses.get(id) === 'succeeded');
   const docIds = jOk ? publishable.flatMap((r) => (r.documentId ? [r.documentId] : [])) : [];
   const { chunkIds: cdC, results: cdQ } = useKnowledgeFaqDrafts(docIds, jOk);
   const cdSum = summarizeFaqDrafts(cdQ, cdC);
@@ -217,22 +198,16 @@ export function FaqImportDialog({
       : [];
   });
   const canPub =
-    jOk &&
-    docIds.length > 0 &&
-    cdSum.complete &&
-    pubItems.length === publishable.length &&
-    pubItems.length > 0;
+    jOk && docIds.length > 0 && cdSum.complete && pubItems.length === publishable.length && pubItems.length > 0;
   const jPending =
     committed !== null &&
     !jSum.error &&
     jobIds.some((id) => !jSum.missing.has(id) && !isTerminalKnowledgeJob(jSum.statuses.get(id)));
-  const pending =
-    importer.isPending || publisher.isPending || jPending || recWait || retryJob.isPending;
+  const pending = importer.isPending || publisher.isPending || jPending || recWait || retryJob.isPending;
   const locked = pending || committed !== null || published;
   const failedJob = jQ.flatMap((q) => q.data?.items ?? []).find((j) => j.status === 'failed');
 
-  const retryList = () =>
-    void (existing.hasNextPage ? existing.fetchNextPage() : existing.refetch());
+  const retryList = () => void (existing.hasNextPage ? existing.fetchNextPage() : existing.refetch());
   const retryDetails = () => {
     refetchErrored(dQs);
     if (dSum.missing.size > 0) retryList();
@@ -275,31 +250,17 @@ export function FaqImportDialog({
                 : recLoad
                   ? '正在读取索引任务状态…'
                   : '缺少可跟踪的索引任务，不能整批发布。';
-  const recLoading = !recReadyRead
-    ? !existing.isError && !detailErr
-    : !rMissing && (recovering || recWait || recLoad);
+  const recLoading = !recReadyRead ? !existing.isError && !detailErr : !rMissing && (recovering || recWait || recLoad);
 
   const retryReadBtns = (
     <>
       {existing.isError && (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={existing.isFetchingNextPage}
-          onClick={retryList}
-        >
+        <Button type="button" variant="outline" size="sm" disabled={existing.isFetchingNextPage} onClick={retryList}>
           {existing.isFetchingNextPage ? '重试中…' : '重试读取列表'}
         </Button>
       )}
       {detailErr > 0 && (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          disabled={dSum.retrying}
-          onClick={retryDetails}
-        >
+        <Button type="button" variant="outline" size="sm" disabled={dSum.retrying} onClick={retryDetails}>
           {dSum.retrying ? '重试中…' : `重试读取 ${detailErr} 条详情`}
         </Button>
       )}
@@ -337,12 +298,7 @@ export function FaqImportDialog({
               <div className="flex flex-wrap justify-end gap-2">
                 {retryReadBtns}
                 {rJobs.error && !rMissing && (
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    onClick={() => refetchErrored(rjQ)}
-                  >
+                  <Button type="button" variant="outline" size="sm" onClick={() => refetchErrored(rjQ)}>
                     重试读取任务状态
                   </Button>
                 )}
@@ -404,9 +360,7 @@ export function FaqImportDialog({
           )}
           {!recovered && !committed && (existing.isError || detailErr > 0) && (
             <div className="flex flex-col gap-2 rounded-item border border-line px-3 py-2">
-              <span className="text-xs text-danger">
-                未能完整读取现有 FAQ，未完成批次可能无法恢复。
-              </span>
+              <span className="text-xs text-danger">未能完整读取现有 FAQ，未完成批次可能无法恢复。</span>
               <div className="flex flex-wrap justify-end gap-2">{retryReadBtns}</div>
             </div>
           )}
@@ -448,11 +402,7 @@ export function FaqImportDialog({
                     ]}
                   />
                   {mode === 'replace' && (
-                    <span
-                      className={
-                        existing.isError ? 'text-sm text-danger' : 'text-sm text-muted-foreground'
-                      }
-                    >
+                    <span className={existing.isError ? 'text-sm text-danger' : 'text-sm text-muted-foreground'}>
                       {existingDone
                         ? '旧 FAQ 会保留到整批发布成功；失败时线上不变。'
                         : existing.isError
@@ -473,9 +423,7 @@ export function FaqImportDialog({
                     resetPrev();
                   }}
                   className="font-mono"
-                  placeholder={
-                    format === 'xlsx' ? 'Excel 文件会以 base64 读取；也可直接粘贴 base64' : ''
-                  }
+                  placeholder={format === 'xlsx' ? 'Excel 文件会以 base64 读取；也可直接粘贴 base64' : ''}
                 />
               </LField>
               <LField id="faq-imp-file" label="或选择文件">
@@ -488,8 +436,7 @@ export function FaqImportDialog({
                     const file = files[0];
                     if (!file) return;
                     const ext = file.name.toLowerCase().split('.').pop();
-                    const next: ImportFmt =
-                      ext === 'csv' ? 'csv' : ext === 'xlsx' ? 'xlsx' : 'json';
+                    const next: ImportFmt = ext === 'csv' ? 'csv' : ext === 'xlsx' ? 'xlsx' : 'json';
                     void readImportFile(file, next).then(
                       (t) => {
                         setFormat(next);
@@ -509,28 +456,20 @@ export function FaqImportDialog({
                 <div className="flex flex-col gap-1 rounded-item border border-line px-3 py-2">
                   <span className="text-xs font-medium text-fg">预览 · 未写入</span>
                   <ImportSummary res={preview} />
-                  {preview.counts.failed > 0 && (
-                    <span className="text-sm text-danger">存在失败行，整批不会写入。</span>
-                  )}
+                  {preview.counts.failed > 0 && <span className="text-sm text-danger">存在失败行，整批不会写入。</span>}
                 </div>
               )}
             </>
           )}
           {committed && (
             <div className="flex flex-col gap-1 rounded-item border border-line px-3 py-2">
-              <span className="text-xs font-medium text-fg">
-                {published ? '本批已发布' : '草稿批次已创建'}
-              </span>
+              <span className="text-xs font-medium text-fg">{published ? '本批已发布' : '草稿批次已创建'}</span>
               <ImportSummary res={committed} />
               {published ? (
-                <span className="text-xs text-success">
-                  已整批上线，旧 FAQ 的替换在发布成功时完成。
-                </span>
+                <span className="text-xs text-success">已整批上线，旧 FAQ 的替换在发布成功时完成。</span>
               ) : jSum.error ? (
                 <span className="flex flex-wrap items-center gap-2 text-sm text-danger">
-                  <span className="min-w-0 flex-1">
-                    索引任务状态读取失败，重试后再发布；旧 FAQ 仍在线上。
-                  </span>
+                  <span className="min-w-0 flex-1">索引任务状态读取失败，重试后再发布；旧 FAQ 仍在线上。</span>
                   <Button
                     type="button"
                     variant="outline"
@@ -550,14 +489,10 @@ export function FaqImportDialog({
                   索引任务失败：{failedJob.error ?? '未知原因'}；旧 FAQ 仍在线上。
                 </span>
               ) : jSettled && !jOk ? (
-                <span className="text-sm text-danger">
-                  索引任务未全部成功，未发布；旧 FAQ 仍在线上。
-                </span>
+                <span className="text-sm text-danger">索引任务未全部成功，未发布；旧 FAQ 仍在线上。</span>
               ) : jOk && cdErr > 0 ? (
                 <span className="flex flex-wrap items-center gap-2 text-sm text-danger">
-                  <span className="min-w-0 flex-1">
-                    草稿版本读取失败，重试后再发布；旧 FAQ 仍在线上。
-                  </span>
+                  <span className="min-w-0 flex-1">草稿版本读取失败，重试后再发布；旧 FAQ 仍在线上。</span>
                   <Button
                     type="button"
                     variant="outline"
@@ -565,8 +500,7 @@ export function FaqImportDialog({
                     disabled={cdSum.retrying}
                     onClick={() =>
                       cdQ.forEach((q, i) => {
-                        if (q.isError || (cdC[i] ?? []).some((id) => cdSum.missing.has(id)))
-                          void q.refetch();
+                        if (q.isError || (cdC[i] ?? []).some((id) => cdSum.missing.has(id))) void q.refetch();
                       })
                     }
                   >

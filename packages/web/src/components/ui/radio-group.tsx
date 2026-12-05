@@ -1,8 +1,4 @@
-import {
-  RadioGroup as RadioGroupPrimitive,
-  RadioIndicator,
-  Radio as RadioPrimitive,
-} from '@ui-sdk/react/radio';
+import { RadioGroup as RadioGroupPrimitive, RadioIndicator, Radio as RadioPrimitive } from '@ui-sdk/react/radio';
 import type { ComponentProps, ReactElement } from 'react';
 import { mergeClassName, type OptClass } from '@/components/ui/part-class';
 import { cn } from '@/lib/cn';
@@ -40,16 +36,11 @@ function RadioGroup<T extends string = string>({
         ? {}
         : {
             onValueChange: (next, details) => {
-              if (allowNull)
-                (onValueChange as (v: T | null, d: RGDetails<T>) => void)(next, details);
-              else if (next !== null)
-                (onValueChange as (v: T, d: RGDetails<T>) => void)(next, details);
+              if (allowNull) (onValueChange as (v: T | null, d: RGDetails<T>) => void)(next, details);
+              else if (next !== null) (onValueChange as (v: T, d: RGDetails<T>) => void)(next, details);
             },
           })}
-      className={mergeClassName(
-        cn('grid w-full', gap === 'default' ? 'gap-2' : 'gap-0'),
-        className,
-      )}
+      className={mergeClassName(cn('grid w-full', gap === 'default' ? 'gap-2' : 'gap-0'), className)}
       {...props}
     />
   );

@@ -43,8 +43,7 @@ export type SpawnFn = (
   signalCode: NodeJS.Signals | number | null;
   kill(signal?: NodeJS.Signals | number): void;
 };
-export const spawnDocker: SpawnFn = (cmd, args) =>
-  Bun.spawn([cmd, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
+export const spawnDocker: SpawnFn = (cmd, args) => Bun.spawn([cmd, ...args], { stdio: ['ignore', 'pipe', 'pipe'] });
 
 export async function readChunks(stream: ReadableStream<Uint8Array>, onChunk: (c: string) => void) {
   const dec = new TextDecoder();
@@ -109,13 +108,10 @@ export function runDockerProcess(opts: {
 }
 
 const HARDEN_HEAD = '--read-only --tmpfs /tmp:rw,noexec,nosuid,size=64m'.split(' ');
-const HARDEN_TAIL =
-  '--cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --workdir /app'.split(' ');
+const HARDEN_TAIL = '--cap-drop ALL --security-opt no-new-privileges --user 1000:1000 --workdir /app'.split(' ');
 export const dockerHardeningArgs = (opts: { mountConfigTmpfs: boolean }) => [
   ...HARDEN_HEAD,
-  ...(opts.mountConfigTmpfs
-    ? ['--tmpfs', `${CONFIG_CONTAINER_DIR}:rw,noexec,nosuid,size=64m,uid=1000,gid=1000`]
-    : []),
+  ...(opts.mountConfigTmpfs ? ['--tmpfs', `${CONFIG_CONTAINER_DIR}:rw,noexec,nosuid,size=64m,uid=1000,gid=1000`] : []),
   ...HARDEN_TAIL,
 ];
 
@@ -140,8 +136,7 @@ export async function resolveLocalImageId(image: string): Promise<string | null>
   throw new Error(`docker image inspect ${image} failed${errDetail(r.stderr)}`);
 }
 
-const CREATE_BASE =
-  'create --pull=never --rm -i --add-host host.docker.internal:host-gateway'.split(' ');
+const CREATE_BASE = 'create --pull=never --rm -i --add-host host.docker.internal:host-gateway'.split(' ');
 
 export class DockerSandboxProvider implements SandboxProvider {
   private readonly running = new Set<string>();
@@ -197,10 +192,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       ...(o.init ? ['--init'] : []),
       '-v',
       `${resolve(o.workspaceDir)}:${WORKSPACE_CONTAINER_DIR}:ro`,
-      ...mounts.flatMap((m) => [
-        '-v',
-        `${resolve(m.hostPath)}:${m.containerPath}:${m.readonly ? 'ro' : 'rw'}`,
-      ]),
+      ...mounts.flatMap((m) => ['-v', `${resolve(m.hostPath)}:${m.containerPath}:${m.readonly ? 'ro' : 'rw'}`]),
       ...Object.entries(o.env).flatMap(([k, v]) => ['-e', `${k}=${v}`]),
       '--name',
       name,
@@ -258,8 +250,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       }
       return [new Error(`sandbox ${String(id)} cleanup failed`, { cause: r.reason })];
     });
-    if (errs.length)
-      throw new AggregateError(errs, `docker sandbox cleanup failed: ${ids.join(', ')}`);
+    if (errs.length) throw new AggregateError(errs, `docker sandbox cleanup failed: ${ids.join(', ')}`);
   }
 
   async ensureImage(image: string, signal: AbortSignal) {
@@ -267,9 +258,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     if (r.ok) return;
     if (!r.missing) throw new Error(`docker image inspect ${image} failed${errDetail(r.stderr)}`);
     if (/^(sha256:)?[a-f0-9]{64}$/i.test(image)) {
-      throw new Error(
-        `sandbox image ${image} is not present locally; refusing to pull an immutable image id`,
-      );
+      throw new Error(`sandbox image ${image} is not present locally; refusing to pull an immutable image id`);
     }
     const pulled = await runDockerProcess({
       args: ['pull', image],
@@ -279,8 +268,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       throw signal.aborted ? abortErr() : err;
     });
     if (signal.aborted || pulled.aborted) throw abortErr();
-    if (pulled.code !== 0)
-      throw new Error(`docker pull ${image} failed${errDetail(pulled.stderr)}`);
+    if (pulled.code !== 0) throw new Error(`docker pull ${image} failed${errDetail(pulled.stderr)}`);
   }
 
   private async removeContainer(id: string) {
@@ -295,9 +283,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       if (!i.ok) throw new Error(`docker inspect ${id} failed${errDetail(i.stderr)}`);
       await Bun.sleep(100);
     }
-    throw new Error(
-      `docker rm -f ${id} still in progress after ${CLEANUP_MS}ms${errDetail(r.stderr)}`,
-    );
+    throw new Error(`docker rm -f ${id} still in progress after ${CLEANUP_MS}ms${errDetail(r.stderr)}`);
   }
 
   private async stopAndRemove(id: string) {

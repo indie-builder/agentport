@@ -10,8 +10,7 @@ const DEV_PROXY_V6 = ipaddr.IPv6.parseCIDR('2001:2::/48');
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
 
 const stripAddress = (ip: string) => ip.replace(/^\[|\]$/g, '').split('%')[0] ?? '';
-const defaultPort = (protocol: string) =>
-  protocol === 'http:' ? '80' : protocol === 'https:' ? '443' : '';
+const defaultPort = (protocol: string) => (protocol === 'http:' ? '80' : protocol === 'https:' ? '443' : '');
 
 export function isPrivateAddress(ip: string, allowDevProxy = false): boolean {
   const address = stripAddress(ip);
@@ -28,24 +27,17 @@ export function isPrivateAddress(ip: string, allowDevProxy = false): boolean {
 
 export function isLoopbackAddress(ip: string): boolean {
   const address = stripAddress(ip);
-  return isIP(address)
-    ? ipaddr.process(address).range() === 'loopback'
-    : address.toLowerCase() === 'localhost';
+  return isIP(address) ? ipaddr.process(address).range() === 'loopback' : address.toLowerCase() === 'localhost';
 }
 
-async function assertSafeUrlInternal(
-  raw: string,
-  nodeEnv: string | undefined,
-  allowDevLocal: boolean,
-): Promise<void> {
+async function assertSafeUrlInternal(raw: string, nodeEnv: string | undefined, allowDevLocal: boolean): Promise<void> {
   let url: URL;
   try {
     url = new URL(raw);
   } catch {
     fail('INVALID_URL', '地址格式不合法');
   }
-  if (url.protocol !== 'http:' && url.protocol !== 'https:')
-    fail('INVALID_URL', HTTP_URL_ONLY_MESSAGE);
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') fail('INVALID_URL', HTTP_URL_ONLY_MESSAGE);
   if (url.username || url.password) fail('INVALID_URL', URL_CREDENTIALS_MESSAGE);
   const host = url.hostname.replace(/^\[|\]$/g, '');
   if (allowDevLocal && nodeEnv === 'development' && LOCAL_HOSTS.has(host.toLowerCase())) return;
@@ -59,18 +51,12 @@ async function assertSafeUrlInternal(
       fail('INVALID_URL', `无法解析地址 ${host}`, { retryable: true, cause: err });
     }
   }
-  if (
-    addresses.length === 0 ||
-    addresses.some((a) => isPrivateAddress(a, nodeEnv === 'development'))
-  ) {
+  if (addresses.length === 0 || addresses.some((a) => isPrivateAddress(a, nodeEnv === 'development'))) {
     fail('INVALID_URL', '该地址解析到内网，生产环境不允许');
   }
 }
 
-export async function assertSafeUrl(
-  raw: string,
-  nodeEnv: string | undefined = process.env.NODE_ENV,
-): Promise<void> {
+export async function assertSafeUrl(raw: string, nodeEnv: string | undefined = process.env.NODE_ENV): Promise<void> {
   await assertSafeUrlInternal(raw, nodeEnv, true);
 }
 

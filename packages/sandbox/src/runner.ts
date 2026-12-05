@@ -39,9 +39,7 @@ const capMarked = (v: string, max: number) => {
   return r.truncated ? `${r.text}\n…[truncated]` : r.text;
 };
 
-function tokenUsage(
-  usage: Record<string, { inputTokens?: number; outputTokens?: number }> | undefined,
-) {
+function tokenUsage(usage: Record<string, { inputTokens?: number; outputTokens?: number }> | undefined) {
   if (!usage) return {};
   let [inputTokens, outputTokens, seen] = [0, 0, false];
   for (const u of Object.values(usage)) {
@@ -102,11 +100,7 @@ export async function runRunner(): Promise<void> {
   if (first === null) throw new Error('stdin closed before task JSON arrived');
   const task = S.sandboxTaskSchema.parse(JSON.parse(first));
 
-  const [W, M, SM] = [
-    S.WORKSPACE_CONTAINER_DIR,
-    S.MEMORY_CONTAINER_DIR,
-    S.SUBAGENT_MEMORY_CONTAINER_DIR,
-  ];
+  const [W, M, SM] = [S.WORKSPACE_CONTAINER_DIR, S.MEMORY_CONTAINER_DIR, S.SUBAGENT_MEMORY_CONTAINER_DIR];
   const channelRun = task.tokenAccounting === 'channel';
   const maxBytes = task.maxFieldBytes ?? S.DEFAULT_SANDBOX_MAX_FIELD_BYTES;
   const permissionMode = task.permissionMode ?? 'dontAsk';
@@ -225,8 +219,7 @@ export async function runRunner(): Promise<void> {
     }
     const entry = pending.get(cmd.requestId);
     if (!entry) return log(`ignored a response for unknown or settled question ${cmd.requestId}`);
-    if ('decline' in cmd.response)
-      return settleQ(cmd.requestId, denyRes('用户暂不回答这个问题。'), true);
+    if ('decline' in cmd.response) return settleQ(cmd.requestId, denyRes('用户暂不回答这个问题。'), true);
     const expected = new Set(entry.questions.map((q) => q.question));
     const keys = Object.keys(cmd.response.answers);
     if (keys.length !== expected.size || keys.some((k) => !expected.has(k))) {
@@ -258,10 +251,7 @@ export async function runRunner(): Promise<void> {
     if (opts.agentID !== undefined) return denyP('子智能体不能向用户提问。');
     if (stopped) return denyP('运行已结束，问题已关闭。');
     const parsed = S.nativeQuestionInputSchema.safeParse(toolInput);
-    if (!parsed.success)
-      return denyP(
-        `无法向用户展示这个问题：${parsed.error.issues[0]?.message ?? '提问参数不合法'}`,
-      );
+    if (!parsed.success) return denyP(`无法向用户展示这个问题：${parsed.error.issues[0]?.message ?? '提问参数不合法'}`);
     if (pending.has(opts.requestId)) return denyP('重复的提问请求。');
     return new Promise<PermissionResult>((resolve) => {
       const onAbort = () => settleQ(opts.requestId, denyRes('运行已取消，问题已关闭。'), true);
@@ -304,10 +294,7 @@ export async function runRunner(): Promise<void> {
         const list = pErrs.map((e) => `${e.plugin}（${e.message}）`).join('、');
         emit({ type: 'run_warning', message: `这些插件没有完全加载：${list}` });
       }
-      if (
-        task.plugins.length &&
-        !task.plugins.some((p) => msg.plugins.some((l) => l.path === p.path))
-      ) {
+      if (task.plugins.length && !task.plugins.some((p) => msg.plugins.some((l) => l.path === p.path))) {
         failRun('infra', '本次运行绑定了插件，但没有任何插件被加载；请检查插件目录挂载');
         return false;
       }
@@ -352,8 +339,7 @@ export async function runRunner(): Promise<void> {
           const parsed = S.progressTodoSchema.array().safeParse(raw);
           if (parsed.success) {
             const bytes = Buffer.byteLength(JSON.stringify(parsed.data));
-            if (bytes > maxBytes)
-              log(`omitted a ${bytes} byte todo snapshot over the ${maxBytes} byte limit`);
+            if (bytes > maxBytes) log(`omitted a ${bytes} byte todo snapshot over the ${maxBytes} byte limit`);
             else todos = parsed.data;
           }
         }
@@ -420,10 +406,7 @@ export async function runRunner(): Promise<void> {
     }
 
     const subAgents = new Map(
-      task.subAgents.map((s) => [
-        s.slug,
-        { servers: new Set(s.servers), skills: new Set(s.skills) },
-      ]),
+      task.subAgents.map((s) => [s.slug, { servers: new Set(s.servers), skills: new Set(s.skills) }]),
     );
     const fileHook = H.createFileBoundaryHook({
       memoryDir: M,

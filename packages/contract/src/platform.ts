@@ -5,14 +5,8 @@ import * as B from './base.js';
 const { arr, C, cInt, ep, id, int, ne, nStr, obj, ok, pageOf, pq, scopeA, str, voidOut } = B;
 
 export const loginBodySchema = obj({
-  username: z
-    .string({ error: '请输入用户名' })
-    .min(1, '请输入用户名')
-    .max(128, '用户名不能超过 128 个字符'),
-  password: z
-    .string({ error: '请输入密码' })
-    .min(1, '请输入密码')
-    .max(128, '密码不能超过 128 个字符'),
+  username: z.string({ error: '请输入用户名' }).min(1, '请输入用户名').max(128, '用户名不能超过 128 个字符'),
+  password: z.string({ error: '请输入密码' }).min(1, '请输入密码').max(128, '密码不能超过 128 个字符'),
 });
 
 const bizP = obj({ businessId: S.businessIdSchema });
@@ -132,12 +126,7 @@ const evQ = pq.extend({
 const polDecB = S.policyApprovalDecisionSchema;
 const vioU = S.violationCaseUpdateSchema;
 export const securityContract = {
-  policies: secCrud(
-    '/policies',
-    S.contentPolicySchema,
-    S.contentPolicyCreateSchema,
-    S.contentPolicyUpdateSchema,
-  ),
+  policies: secCrud('/policies', S.contentPolicySchema, S.contentPolicyCreateSchema, S.contentPolicyUpdateSchema),
   events: { list: secR('GET /events', pageOf(S.policyEventSchema), { q: evQ }) },
   approvals: {
     list: secR('GET /approvals', pageOf(S.policyApprovalSchema), {
@@ -308,12 +297,7 @@ export const personalContract = {
   usage: me('GET /usage', 'overview.read', S.personalUsageSummarySchema, { q: pUseQ }),
   runs: me('GET /runs', 'runs.read', S.personalRunListSchema, { q: S.personalRunListQuerySchema }),
   exportRuns: me('GET /runs/export', 'runs.read', S.personalRunExportSchema, { q: pRunExpQ }),
-  conversations: me(
-    'GET /conversations',
-    'conversations.read',
-    pageOf(S.conversationSummarySchema),
-    { q: meConvQ },
-  ),
+  conversations: me('GET /conversations', 'conversations.read', pageOf(S.conversationSummarySchema), { q: meConvQ }),
   outputs: me('GET /outputs', 'conversations.read', S.personalOutputListSchema, { q: pOutQ }),
 };
 

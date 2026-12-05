@@ -2,11 +2,7 @@ import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { parse } from '@babel/parser';
 
-const EXCLUDED_DIRS = [
-  'packages/db/migrations/',
-  'packages/core/src/generated/',
-  'scripts/baselines/',
-];
+const EXCLUDED_DIRS = ['packages/db/migrations/', 'packages/core/src/generated/', 'scripts/baselines/'];
 const EXCLUDED_FILES = [
   'packages/web/src/routeTree.gen.ts',
   'packages/web/src/lib/cn-tables.ts',
@@ -54,25 +50,11 @@ function listFiles(root) {
   let rawFiles;
   if (existsSync(join(root, '.git'))) {
     const run = Bun.spawnSync(
-      [
-        'git',
-        'ls-files',
-        '-z',
-        '--cached',
-        '--others',
-        '--exclude-standard',
-        '--',
-        '*.ts',
-        '*.tsx',
-        '*.js',
-        '*.mjs',
-      ],
+      ['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', '*.ts', '*.tsx', '*.js', '*.mjs'],
       { cwd: root, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
     );
     if (!run.success) {
-      console.error(
-        run.stderr?.toString('utf8').trim() || `git ls-files failed (exit ${run.exitCode})`,
-      );
+      console.error(run.stderr?.toString('utf8').trim() || `git ls-files failed (exit ${run.exitCode})`);
       process.exit(run.exitCode || 1);
     }
     rawFiles = run.stdout.toString('utf8').split('\0').filter(Boolean);
@@ -82,10 +64,7 @@ function listFiles(root) {
   return rawFiles
     .map((f) => f.replaceAll('\\', '/'))
     .filter(
-      (f) =>
-        !EXCLUDED_DIRS.some((d) => f.startsWith(d)) &&
-        !EXCLUDED_FILES.includes(f) &&
-        existsSync(join(root, f)),
+      (f) => !EXCLUDED_DIRS.some((d) => f.startsWith(d)) && !EXCLUDED_FILES.includes(f) && existsSync(join(root, f)),
     )
     .sort();
 }
@@ -122,9 +101,7 @@ function inspectFile(file, src, checkDoubleCast) {
     const startLine = c.loc?.start.line ?? 1;
     for (const [offset, lineText] of c.value.split('\n').entries()) {
       const line = startLine + offset;
-      const forbidden = lineText.match(
-        /(@ts-ignore\b|@ts-nocheck\b|\beslint-disable(?:-(?:next-)?line)?\b)/,
-      );
+      const forbidden = lineText.match(/(@ts-ignore\b|@ts-nocheck\b|\beslint-disable(?:-(?:next-)?line)?\b)/);
       if (forbidden) {
         problems.push(
           `[suppression-forbidden] ${file}:${line}: 禁止使用 ${forbidden[1]}，请修复根因或使用带说明的 @ts-expect-error / biome-ignore`,
@@ -146,9 +123,7 @@ function inspectFile(file, src, checkDoubleCast) {
       if (tsExpect) {
         suppressionLines.push(line);
         if (tsExpect[2].replace(/^[\s:-]+/, '').replace(/\s+/g, '').length < 4) {
-          problems.push(
-            `[suppression-reason] ${file}:${line}: @ts-expect-error 必须附带具体原因说明`,
-          );
+          problems.push(`[suppression-reason] ${file}:${line}: @ts-expect-error 必须附带具体原因说明`);
         }
       }
     }
@@ -167,9 +142,7 @@ const sortRecord = (rec) =>
 
 const { root, baselinePath, tighten } = parseArgs(process.argv.slice(2));
 const baselineExists = existsSync(baselinePath);
-const raw = baselineExists
-  ? JSON.parse(await Bun.file(baselinePath).text())
-  : { suppressions: {}, doubleCasts: {} };
+const raw = baselineExists ? JSON.parse(await Bun.file(baselinePath).text()) : { suppressions: {}, doubleCasts: {} };
 if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
   console.error(`[ratchets] invalid baseline format: ${baselinePath}`);
   process.exit(1);
@@ -247,11 +220,7 @@ const improvedCast = checkBucket(
   (f) => !PROD_SRC_RE.test(f),
 );
 
-if (
-  tighten &&
-  tightened &&
-  (baselineExists || Object.keys(nextSup).length > 0 || Object.keys(nextCast).length > 0)
-) {
+if (tighten && tightened && (baselineExists || Object.keys(nextSup).length > 0 || Object.keys(nextCast).length > 0)) {
   await Bun.write(
     baselinePath,
     `${JSON.stringify({ suppressions: sortRecord(nextSup), doubleCasts: sortRecord(nextCast) }, null, 2)}\n`,

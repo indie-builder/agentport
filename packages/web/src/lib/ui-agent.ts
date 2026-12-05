@@ -18,11 +18,7 @@ export function setUiAgentConfirmHandler(handler: UiAgentConfirmHandler | null):
 
 export const uiAgent = createAgent({
   allow: async (step, { signal }) =>
-    !step.confirm
-      ? true
-      : !signal.aborted && confirmHandler
-        ? confirmHandler(step.confirm, signal)
-        : false,
+    !step.confirm ? true : !signal.aborted && confirmHandler ? confirmHandler(step.confirm, signal) : false,
 });
 if (import.meta.env.DEV && typeof window !== 'undefined') window.agent = uiAgent;
 

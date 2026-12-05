@@ -22,14 +22,7 @@ import { StatusBadge } from '../status-badge.js';
 import { Button, buttonVariants } from '../ui/button.js';
 import { KnowledgeImage } from './knowledge-citations.js';
 import { DuplicateBaseDialog } from './knowledge-settings.js';
-import {
-  focusOf,
-  jobStatusLabel,
-  jobStatusTone,
-  jobTypeLabel,
-  ModalDialog,
-  QueryView,
-} from './knowledge-shared.js';
+import { focusOf, jobStatusLabel, jobStatusTone, jobTypeLabel, ModalDialog, QueryView } from './knowledge-shared.js';
 
 const ACTION_LABELS: Record<string, string> = {
   'knowledge.base.created': '创建知识库',
@@ -48,9 +41,7 @@ const ACTION_LABELS: Record<string, string> = {
   'knowledge.faq.imported': '导入 FAQ',
 };
 const actionName = (a: string) =>
-  a.startsWith('knowledge.document.') && a.endsWith('_imported')
-    ? '导入文档'
-    : (ACTION_LABELS[a] ?? a);
+  a.startsWith('knowledge.document.') && a.endsWith('_imported') ? '导入文档' : (ACTION_LABELS[a] ?? a);
 
 function ExpertUsage({ base }: { base: KnowledgeBase }) {
   const agents = useQuery(agentsQuery);
@@ -99,9 +90,7 @@ function ExpertUsage({ base }: { base: KnowledgeBase }) {
             </Link>
           </>
         )}
-        {unknown > 0 && (
-          <span className="text-xs text-muted-foreground">部分专家的使用关系无法确认</span>
-        )}
+        {unknown > 0 && <span className="text-xs text-muted-foreground">部分专家的使用关系无法确认</span>}
       </QueryView>
     </div>
   );
@@ -150,9 +139,7 @@ export function KnowledgeOverview({
 
   const img = base.settings.imageProcessing;
   const imgNote = img.enabled
-    ? [img.model, img.imageVectorEnabled ? `图片向量 ≥ ${img.imageVectorMinScore}` : null]
-        .filter(Boolean)
-        .join(' · ')
+    ? [img.model, img.imageVectorEnabled ? `图片向量 ≥ ${img.imageVectorMinScore}` : null].filter(Boolean).join(' · ')
     : undefined;
   const cfg: Array<[string, string, string | undefined]> = [
     ['向量模型', pName(base.embeddingProfileId), undefined],
@@ -167,9 +154,7 @@ export function KnowledgeOverview({
 
   return (
     <div className="flex min-w-0 flex-col gap-6">
-      {base.description && (
-        <p className="min-w-0 break-words text-sm leading-relaxed text-fg">{base.description}</p>
-      )}
+      {base.description && <p className="min-w-0 break-words text-sm leading-relaxed text-fg">{base.description}</p>}
       <PageSection
         title="配置"
         divided={false}
@@ -182,12 +167,7 @@ export function KnowledgeOverview({
                 </Button>
               )}
               {canCreate && (
-                <Button
-                  ref={copyRef}
-                  variant="outline"
-                  size="sm"
-                  onClick={() => setDuplicating(true)}
-                >
+                <Button ref={copyRef} variant="outline" size="sm" onClick={() => setDuplicating(true)}>
                   <Copy data-icon="inline-start" aria-hidden="true" /> 复制知识库
                 </Button>
               )}
@@ -200,9 +180,7 @@ export function KnowledgeOverview({
             <div key={label} className="flex min-w-0 flex-col gap-0.5">
               <dt className="text-xs text-muted-foreground">{label}</dt>
               <dd className="min-w-0 break-words text-sm text-fg">{val}</dd>
-              {note && (
-                <dd className="min-w-0 break-words text-xs text-muted-foreground">{note}</dd>
-              )}
+              {note && <dd className="min-w-0 break-words text-xs text-muted-foreground">{note}</dd>}
             </div>
           ))}
         </dl>
@@ -261,9 +239,7 @@ export function KnowledgeOverview({
                   <span className="text-sm text-fg">
                     {jobTypeLabel[lastJob.type as keyof typeof jobTypeLabel] ?? lastJob.type}
                   </span>
-                  <StatusBadge tone={jobStatusTone[lastJob.status]}>
-                    {jobStatusLabel[lastJob.status]}
-                  </StatusBadge>
+                  <StatusBadge tone={jobStatusTone[lastJob.status]}>{jobStatusLabel[lastJob.status]}</StatusBadge>
                   <span
                     className="text-xs tabular-nums text-muted-foreground"
                     title={formatDateTime(lastJob.updatedAt)}
@@ -303,10 +279,7 @@ export function KnowledgeOverview({
                       · {formatRelative(e.createdAt)}
                     </span>
                   </span>
-                  <span
-                    className="min-w-0 shrink-0 truncate text-xs text-muted-foreground"
-                    title={e.actor}
-                  >
+                  <span className="min-w-0 shrink-0 truncate text-xs text-muted-foreground" title={e.actor}>
                     {e.actor}
                   </span>
                 </li>
@@ -331,8 +304,7 @@ export function KnowledgeOverview({
 }
 
 const imgPage = (a: KnowledgeImageAsset) => (a.page === null ? '' : ` 第 ${a.page} 页`);
-const imgAlt = (a: KnowledgeImageAsset) =>
-  a.caption || `${a.documentTitle}${imgPage(a)} · ${a.name}`;
+const imgAlt = (a: KnowledgeImageAsset) => a.caption || `${a.documentTitle}${imgPage(a)} · ${a.name}`;
 
 function LazyImg(p: { versionId: string; name: string; alt: string; className: string }) {
   const ref = useRef<HTMLSpanElement>(null);
@@ -365,9 +337,7 @@ export function ImagesTab({
   const images = useKnowledgeImages(baseId, { q: settled });
   const items = Array.from(
     new Map(
-      (images.data?.pages.flatMap((p) => p.items) ?? []).map(
-        (a) => [`${a.versionId}:${a.name}`, a] as const,
-      ),
+      (images.data?.pages.flatMap((p) => p.items) ?? []).map((a) => [`${a.versionId}:${a.name}`, a] as const),
     ).values(),
   );
   const [active, setActive] = useState<KnowledgeImageAsset | null>(null);
@@ -412,9 +382,7 @@ export function ImagesTab({
                 variant: 'filter',
                 scale: 'section',
                 title: `未找到与「${settled}」匹配的图片`,
-                activeFilters: [
-                  { key: 'q', label: '关键词', value: settled, onRemove: () => setQuery('') },
-                ],
+                activeFilters: [{ key: 'q', label: '关键词', value: settled, onRemove: () => setQuery('') }],
                 action: (
                   <Button variant="outline" size="sm" onClick={() => setQuery('')}>
                     清除搜索
@@ -439,10 +407,7 @@ export function ImagesTab({
                   />
                 </div>
                 <div className="flex min-w-0 items-center justify-between gap-2 px-3 py-2">
-                  <span
-                    className="min-w-0 flex-1 truncate text-xs font-medium text-fg"
-                    title={a.documentTitle}
-                  >
+                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-fg" title={a.documentTitle}>
                     {a.documentTitle}
                   </span>
                   {a.page !== null && (
@@ -464,12 +429,7 @@ export function ImagesTab({
           ))}
         </ul>
       </QueryView>
-      <CursorListFooter
-        query={images}
-        label="图片"
-        errorTitle="更多图片没有加载出来"
-        className="justify-start"
-      />
+      <CursorListFooter query={images} label="图片" errorTitle="更多图片没有加载出来" className="justify-start" />
       {active && (
         <ModalDialog
           title={active.documentTitle}

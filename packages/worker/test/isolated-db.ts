@@ -19,11 +19,7 @@ let cachedHash: Promise<string> | undefined;
 const collectFiles = (dir: string, root = dir): string[] =>
   readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
     const abs = join(dir, e.name);
-    return e.isDirectory()
-      ? collectFiles(abs, root)
-      : e.isFile()
-        ? [relative(root, abs).split(sep).join('/')]
-        : [];
+    return e.isDirectory() ? collectFiles(abs, root) : e.isFile() ? [relative(root, abs).split(sep).join('/')] : [];
   });
 
 function migrationsHash(): Promise<string> {
@@ -44,8 +40,7 @@ function migrationsHash(): Promise<string> {
   return cachedHash;
 }
 
-const dbUrl = (base: string, name: string) =>
-  Object.assign(new URL(base), { pathname: `/${name}` }).toString();
+const dbUrl = (base: string, name: string) => Object.assign(new URL(base), { pathname: `/${name}` }).toString();
 
 async function retryInUse<T>(op: () => Promise<T>): Promise<T> {
   for (let i = 0; ; i += 1) {
@@ -67,11 +62,7 @@ async function dropDatabase(adminUrl: string, name: string) {
   }
 }
 
-async function runCleanups(
-  primary: unknown,
-  label: string,
-  ops: Array<() => Promise<unknown>>,
-): Promise<never> {
+async function runCleanups(primary: unknown, label: string, ops: Array<() => Promise<unknown>>): Promise<never> {
   const errs: unknown[] = [];
   for (const op of ops) {
     try {
@@ -80,8 +71,7 @@ async function runCleanups(
       errs.push(e);
     }
   }
-  if (errs.length)
-    throw new AggregateError([primary, ...errs], `${label} setup failed and cleanup also failed`);
+  if (errs.length) throw new AggregateError([primary, ...errs], `${label} setup failed and cleanup also failed`);
   throw primary;
 }
 
@@ -108,10 +98,7 @@ export async function createIsolatedDatabase(
       await session.unsafe('set statement_timeout = 0');
       await session.unsafe('select pg_advisory_lock(hashtext($1))', [lockKey]);
       locked = true;
-      const existing = await session.unsafe<unknown[]>(
-        'select 1 from pg_database where datname = $1',
-        [tpl],
-      );
+      const existing = await session.unsafe<unknown[]>('select 1 from pg_database where datname = $1', [tpl]);
       if (!existing.length) {
         const tmpName = `backend_test_tpl_tmp_${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}`;
         await session.unsafe(`create database "${tmpName}"`);
@@ -133,10 +120,7 @@ export async function createIsolatedDatabase(
       }
       await retryInUse(() => session.unsafe(`create database "${name}" template "${tpl}"`));
     } finally {
-      if (locked)
-        await session
-          .unsafe('select pg_advisory_unlock(hashtext($1))', [lockKey])
-          .catch(() => undefined);
+      if (locked) await session.unsafe('select pg_advisory_unlock(hashtext($1))', [lockKey]).catch(() => undefined);
       session.release();
     }
   } finally {
@@ -146,8 +130,7 @@ export async function createIsolatedDatabase(
   const target = createDb(isolatedUrl, { max: 1 });
   try {
     const id = await target.client.unsafe<{ name: string }[]>('select current_database() as name');
-    if (id[0]?.name !== name)
-      throw new Error(`isolated database identity mismatch: ${id[0]?.name ?? 'none'}`);
+    if (id[0]?.name !== name) throw new Error(`isolated database identity mismatch: ${id[0]?.name ?? 'none'}`);
   } catch (err) {
     await runCleanups(err, `isolated database ${name}`, [
       () => target.client.close(),

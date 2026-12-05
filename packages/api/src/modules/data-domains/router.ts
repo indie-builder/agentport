@@ -29,20 +29,8 @@ const os = routerFor(dataDomainsContract);
 const dm = repo.platform;
 const toDomain = (r: NonNullable<Awaited<ReturnType<typeof dm.getDataDomain>>>) =>
   omitIso(r, ['connectionEncrypted', 'ownerBusinessId']);
-const authDomain = async (
-  ctx: RequestContext,
-  id: string,
-  perm: PermissionId,
-  level: 'read' | 'manage' = 'read',
-) =>
-  requireResource(
-    ctx,
-    await dm.getDataDomain(ctx.db, id),
-    perm,
-    'data_domain',
-    level,
-    NOT_FOUND_MESSAGES.dataDomain,
-  );
+const authDomain = async (ctx: RequestContext, id: string, perm: PermissionId, level: 'read' | 'manage' = 'read') =>
+  requireResource(ctx, await dm.getDataDomain(ctx.db, id), perm, 'data_domain', level, NOT_FOUND_MESSAGES.dataDomain);
 
 const mdlSchema = z.discriminatedUnion('ok', [
   z.object({
@@ -92,33 +80,17 @@ async function callWren<S extends z.ZodType>(
 
 async function enqueueBuild(ctx: RequestContext, dataDomainId: string, versionId: string) {
   try {
-    await getDataDomainBuildQueue().add(
-      'build',
-      { dataDomainId, versionId },
-      dataDomainBuildEnqueueOptions(versionId),
-    );
+    await getDataDomainBuildQueue().add('build', { dataDomainId, versionId }, dataDomainBuildEnqueueOptions(versionId));
   } catch {
     await dm
       .failDataDomainVersionBuild(ctx.db, versionId, 'queued')
-      .catch(() =>
-        ctx.log.warn(
-          { dataDomainId, versionId },
-          'data domain version failed-state compensation failed',
-        ),
-      );
-    ctx.log.warn(
-      { dataDomainId, versionId },
-      `data domain build enqueue failed (queue ${DATA_DOMAIN_BUILDS_QUEUE})`,
-    );
+      .catch(() => ctx.log.warn({ dataDomainId, versionId }, 'data domain version failed-state compensation failed'));
+    ctx.log.warn({ dataDomainId, versionId }, `data domain build enqueue failed (queue ${DATA_DOMAIN_BUILDS_QUEUE})`);
     fail('SERVICE_UNAVAILABLE', BUILD_ENQUEUE_FAILED_MESSAGE);
   }
 }
 
-async function createAndBuildVersion(
-  ctx: RequestContext,
-  id: string,
-  files: Record<string, string>,
-) {
+async function createAndBuildVersion(ctx: RequestContext, id: string, files: Record<string, string>) {
   const v = await dm.createDataDomainVersion(ctx.db, id, files);
   if (!v) fail('NOT_FOUND', NOT_FOUND_MESSAGES.dataDomain);
   await enqueueBuild(ctx, v.dataDomainId, v.id);
@@ -400,8 +372,7 @@ export const dataDomainsRouter = os.router({
       context: ctx,
     }) => {
       await authDomain(ctx, id, 'data_domains.update', 'manage');
-      if (!(await dm.deleteDataDomainIdentity(ctx.db, id, businessId)))
-        fail('NOT_FOUND', '身份策略不存在');
+      if (!(await dm.deleteDataDomainIdentity(ctx.db, id, businessId))) fail('NOT_FOUND', '身份策略不存在');
       return undefined;
     },
   ),
@@ -518,9 +489,7 @@ export const dataDomainsRouter = os.router({
           status: 'approved',
           decidedBy,
         });
-        return decided
-          ? { decided, version: await dm.insertDataDomainVersion(tx, id, files) }
-          : null;
+        return decided ? { decided, version: await dm.insertDataDomainVersion(tx, id, files) } : null;
       });
       if (!applied) fail('CONFLICT', '提案状态已变化，请刷新重试');
       await enqueueBuild(ctx, id, applied.version.id);

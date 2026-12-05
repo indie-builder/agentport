@@ -69,18 +69,12 @@ export function MemoryVersionList(p: {
   const [target, setTarget] = useState<MemoryChange | null>(null);
   const [error, setError] = useState<string | null>(null);
   const items = p.versions.data?.items;
-  const rbTitle = !p.canWrite
-    ? '没有修改个人记忆的权限'
-    : p.dirty
-      ? '先保存或放弃当前草稿再回滚'
-      : undefined;
+  const rbTitle = !p.canWrite ? '没有修改个人记忆的权限' : p.dirty ? '先保存或放弃当前草稿再回滚' : undefined;
 
   return (
     <>
       {p.versions.isPending && <LoadingState rows={3} />}
-      {p.versions.isError && (
-        <ErrorState error={p.versions.error} onRetry={() => void p.versions.refetch()} />
-      )}
+      {p.versions.isError && <ErrorState error={p.versions.error} onRetry={() => void p.versions.refetch()} />}
       {items?.length === 0 && (
         <EmptyState
           variant="idle"
@@ -100,9 +94,7 @@ export function MemoryVersionList(p: {
                   <div className="truncate text-xs text-muted-foreground" title={m.content}>
                     {m.preview}
                   </div>
-                  {c.reversesChangeId && (
-                    <div className="text-2xs text-muted-foreground">回滚记录</div>
-                  )}
+                  {c.reversesChangeId && <div className="text-2xs text-muted-foreground">回滚记录</div>}
                 </div>
                 {!personal && (
                   <Button variant="outline" size="sm" onClick={() => setViewing(c)}>
@@ -150,12 +142,7 @@ export function MemoryVersionList(p: {
                 {changeMeta(viewing, p.name).files.map((f) => (
                   <div key={f.key} className="flex min-w-0 flex-col gap-1.5">
                     <h3 className="text-sm font-medium text-fg">{f.label}</h3>
-                    <CodeBlock
-                      code={f.content ?? ''}
-                      maxHeight="24rem"
-                      copyable={false}
-                      className="min-w-0"
-                    />
+                    <CodeBlock code={f.content ?? ''} maxHeight="24rem" copyable={false} className="min-w-0" />
                   </div>
                 ))}
               </div>

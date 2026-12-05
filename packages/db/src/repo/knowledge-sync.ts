@@ -40,10 +40,7 @@ const {
   knowledgeSyncRuns: ksrn,
 } = S;
 
-type RangeInput = Pick<
-  KnowledgeSourceRangeRow,
-  'kind' | 'externalId' | 'ref' | 'paths' | 'enabled'
->;
+type RangeInput = Pick<KnowledgeSourceRangeRow, 'kind' | 'externalId' | 'ref' | 'paths' | 'enabled'>;
 
 // ── Sources & Ranges ──
 
@@ -106,14 +103,7 @@ export const createSource = (
     ...fields
   }: Omit<
     typeof ks.$inferInsert,
-    | 'id'
-    | 'status'
-    | 'cursor'
-    | 'lastSyncAt'
-    | 'lastSyncStatus'
-    | 'lastError'
-    | 'createdAt'
-    | 'updatedAt'
+    'id' | 'status' | 'cursor' | 'lastSyncAt' | 'lastSyncStatus' | 'lastError' | 'createdAt' | 'updatedAt'
   > & { ranges: RangeInput[] },
 ) =>
   db.transaction(async (tx) => {
@@ -180,12 +170,7 @@ export const replaceSourceScope = (
   db.transaction(async (tx) => {
     if (!(await C.forUpd(tx, ks, eq(ks.id, sourceId))))
       throw new AppError('NOT_FOUND', KNOWLEDGE_SOURCE_NOT_FOUND_MESSAGE);
-    const source = await C.updateById(
-      tx,
-      ks,
-      sourceId,
-      C.patchFields(fields, { updatedAt: new Date() }),
-    );
+    const source = await C.updateById(tx, ks, sourceId, C.patchFields(fields, { updatedAt: new Date() }));
     if (!source) throw new Error('knowledge source update returned no row');
     const ranges =
       nextRanges === undefined
@@ -278,14 +263,7 @@ export const createSyncJob = (db: Database, sourceId: string) =>
     const src = await C.getById(tx, ks, sourceId);
     if (!src) return { status: 'not_found' } as const;
     if (src.status !== 'active') return { status: 'not_active' } as const;
-    if (
-      await C.existsWhere(
-        tx,
-        kj,
-        eq(kj.sourceId, sourceId),
-        inArray(kj.status, ['queued', 'running']),
-      )
-    ) {
+    if (await C.existsWhere(tx, kj, eq(kj.sourceId, sourceId), inArray(kj.status, ['queued', 'running']))) {
       return { status: 'in_progress' } as const;
     }
     const runId = newId('knowledgeSyncRun');
@@ -313,10 +291,8 @@ export const listSyncRuns = (db: Database, sourceId: string, o: PageOptions = {}
     cursor: o.cursor,
     limit: pageLimit(o),
   });
-export const recordSyncItem = (
-  db: Database,
-  i: Omit<typeof ksi.$inferInsert, 'id' | 'createdAt'>,
-) => C.insertOne(db, ksi, { id: newId('knowledgeSyncItem'), ...i });
+export const recordSyncItem = (db: Database, i: Omit<typeof ksi.$inferInsert, 'id' | 'createdAt'>) =>
+  C.insertOne(db, ksi, { id: newId('knowledgeSyncItem'), ...i });
 export const listSyncItems = (
   db: Database,
   syncRunId: string,
@@ -354,12 +330,7 @@ export const createDocumentRetryJob = (
 ) =>
   db.transaction(async (tx) => {
     if (i.baseId !== null) {
-      const [b] = await tx
-        .select({ id: kb.id })
-        .from(kb)
-        .where(eq(kb.id, i.baseId))
-        .limit(1)
-        .for('key share');
+      const [b] = await tx.select({ id: kb.id }).from(kb).where(eq(kb.id, i.baseId)).limit(1).for('key share');
       if (!b) return null;
     }
     if (!(await C.forUpd(tx, kd, eq(kd.id, i.documentId)))) return null;
@@ -401,19 +372,12 @@ const findActiveDocJob = async (db: DbHandle, docId: string, types: KnowledgeJob
     await db
       .select({ id: kj.id })
       .from(kj)
-      .where(
-        and(
-          eq(kj.documentId, docId),
-          inArray(kj.type, types),
-          inArray(kj.status, ['queued', 'running']),
-        ),
-      )
+      .where(and(eq(kj.documentId, docId), inArray(kj.type, types), inArray(kj.status, ['queued', 'running'])))
       .orderBy(desc(kj.createdAt), desc(kj.id))
       .limit(1)
   )[0]?.id ?? null;
 
-export const findActiveIngestJobId = (db: DbHandle, docId: string) =>
-  findActiveDocJob(db, docId, ['ingest']);
+export const findActiveIngestJobId = (db: DbHandle, docId: string) => findActiveDocJob(db, docId, ['ingest']);
 export const findActiveReprocessJobId = (db: DbHandle, docId: string) =>
   findActiveDocJob(db, docId, ['ingest', 'reindex']);
 
@@ -510,11 +474,7 @@ export const claimJob = (db: Database, id: string) =>
     return row;
   });
 
-export const requeueKnowledgeJob = (
-  db: Database,
-  id: string,
-  i: { error?: string; keepStartedAt?: boolean } = {},
-) =>
+export const requeueKnowledgeJob = (db: Database, id: string, i: { error?: string; keepStartedAt?: boolean } = {}) =>
   C.updateExists(
     db,
     kj,
@@ -557,8 +517,7 @@ export const finishJob = (db: Database, id: string, i: FinishJobInput) =>
     );
     if (row?.type !== 'sync') return row;
     const { syncRunId, sourceId } = syncRefOf(row);
-    if (i.status === 'succeeded' && !i.result)
-      throw new Error(`sync job ${row.id} succeeded without cursorAfter`);
+    if (i.status === 'succeeded' && !i.result) throw new Error(`sync job ${row.id} succeeded without cursorAfter`);
     const ok = await C.updateExists(
       tx,
       ksrn,
@@ -566,9 +525,7 @@ export const finishJob = (db: Database, id: string, i: FinishJobInput) =>
         status: i.status,
         endedAt,
         error: i.error ?? null,
-        ...(i.status === 'succeeded' && i.result
-          ? { cursorAfter: i.result.cursorAfter, stats: i.result.stats }
-          : {}),
+        ...(i.status === 'succeeded' && i.result ? { cursorAfter: i.result.cursorAfter, stats: i.result.stats } : {}),
       },
       eq(ksrn.id, syncRunId),
       eq(ksrn.sourceId, sourceId),

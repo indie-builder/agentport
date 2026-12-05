@@ -13,11 +13,7 @@ export function useFormBlocker(
 ) {
   const blocker = useBlocker({
     shouldBlockFn: (args) => {
-      if (
-        args &&
-        (o?.allowNavigation?.(args) ||
-          (o?.ignoreSamePath && args.current.pathname === args.next.pathname))
-      )
+      if (args && (o?.allowNavigation?.(args) || (o?.ignoreSamePath && args.current.pathname === args.next.pathname)))
         return false;
       return dirty || pending;
     },
@@ -69,18 +65,11 @@ export function applyProblemToForm<TValues extends FieldValues>(
   error: unknown,
 ): boolean {
   if (!(error instanceof ApiError)) return false;
-  const raw = error.errors?.length
-    ? error.errors
-    : error.path
-      ? [{ path: error.path, message: error.message }]
-      : [];
-  const targets = raw
-    .map((i) => ({ name: fieldPath(i.path), message: i.message }))
-    .filter((i) => i.name !== '');
+  const raw = error.errors?.length ? error.errors : error.path ? [{ path: error.path, message: error.message }] : [];
+  const targets = raw.map((i) => ({ name: fieldPath(i.path), message: i.message })).filter((i) => i.name !== '');
   if (!targets.length) return false;
   const el = document.activeElement;
-  const typing =
-    el instanceof HTMLElement && (el.matches('input, textarea, select') || el.isContentEditable);
+  const typing = el instanceof HTMLElement && (el.matches('input, textarea, select') || el.isContentEditable);
   for (const [idx, t] of targets.entries()) {
     form.setError(
       t.name as Path<TValues>,
@@ -106,9 +95,7 @@ function messageOf(i: z.ZodIssue): string {
     if (['number', 'int', 'bigint'].includes(i.origin))
       return `必须${i.inclusive ? '小于或等于' : '小于'} ${i.maximum}，请调整后再保存`;
   } else if (i.code === 'invalid_format') {
-    return i.format === 'url'
-      ? '请填写完整地址，例如 https://example.com'
-      : '格式不正确，请检查后重新填写';
+    return i.format === 'url' ? '请填写完整地址，例如 https://example.com' : '格式不正确，请检查后重新填写';
   } else if (i.code === 'custom') return i.message;
   else if (i.code === 'invalid_type') return '请填写有效内容';
   return '请检查这项内容后重试';

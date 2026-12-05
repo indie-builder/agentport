@@ -35,15 +35,7 @@ export function prettyJson(value: string | unknown): string {
   }
 }
 
-function CodeLines({
-  code,
-  lineNumbers,
-  json,
-}: {
-  code: string;
-  lineNumbers: boolean;
-  json: boolean;
-}) {
+function CodeLines({ code, lineNumbers, json }: { code: string; lineNumbers: boolean; json: boolean }) {
   return (
     <code className="block">
       {code.split('\n').map((line, i) => (
@@ -57,9 +49,7 @@ function CodeLines({
               {i + 1}
             </span>
           )}
-          <span className="whitespace-pre text-code-block-fg">
-            {json ? highlightJson(line) : line || ' '}
-          </span>
+          <span className="whitespace-pre text-code-block-fg">{json ? highlightJson(line) : line || ' '}</span>
         </span>
       ))}
     </code>
@@ -114,9 +104,7 @@ export function CodeBlock({
             'overflow-auto overscroll-contain focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-code-block-fg',
             maxHeight !== undefined && 'max-h-(--code-max-h)',
           )}
-          style={
-            maxHeight !== undefined ? ({ '--code-max-h': maxHeight } as CSSProperties) : undefined
-          }
+          style={maxHeight !== undefined ? ({ '--code-max-h': maxHeight } as CSSProperties) : undefined}
         >
           <pre className="py-3 font-mono text-xs leading-5">
             <CodeLines code={code} lineNumbers={lineNumbers} json={json} />
@@ -127,13 +115,9 @@ export function CodeBlock({
   );
 }
 
-export const JsonBlock = ({
-  value,
-  maxHeight = '20rem',
-}: {
-  value: string | unknown;
-  maxHeight?: string;
-}) => <CodeBlock code={prettyJson(value)} lineNumbers={false} json maxHeight={maxHeight} />;
+export const JsonBlock = ({ value, maxHeight = '20rem' }: { value: string | unknown; maxHeight?: string }) => (
+  <CodeBlock code={prettyJson(value)} lineNumbers={false} json maxHeight={maxHeight} />
+);
 
 export function CollapsibleText({ text, className }: { text: string; className?: string }) {
   const [open, setOpen] = useState(false);

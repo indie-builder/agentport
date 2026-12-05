@@ -13,15 +13,7 @@ import type { DataDomain } from '../../lib/api.js';
 import { formatRelative as fRel, shortId as sId } from '../../lib/format.js';
 import * as Q from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
-import {
-  col,
-  DataDomainFormDialog,
-  mono,
-  muted,
-  onlineBadge,
-  pickTrigger,
-  SmBtn,
-} from './data-domain-dialogs.js';
+import { col, DataDomainFormDialog, mono, muted, onlineBadge, pickTrigger, SmBtn } from './data-domain-dialogs.js';
 
 const domainRows = (d: DataDomain, full?: boolean) => [
   { label: '标识', value: d.slug, mono: true, title: d.slug },
@@ -88,11 +80,7 @@ export function DataDomainsPage() {
     </span>
   );
   const verCell = (d: DataDomain) =>
-    d.onlineVersionId ? (
-      <Badge variant="secondary">在线 {sId(d.onlineVersionId)}</Badge>
-    ) : (
-      muted('未发布')
-    );
+    d.onlineVersionId ? <Badge variant="secondary">在线 {sId(d.onlineVersionId)}</Badge> : muted('未发布');
 
   const columns = [
     col<DataDomain>('name', '名称', 'minmax(160px,1.4fr)', nameCell, {
@@ -113,11 +101,7 @@ export function DataDomainsPage() {
       <Plus data-icon="inline-start" aria-hidden="true" /> 新建数据域
     </Button>
   ) : undefined;
-  const status = domains.isPending
-    ? 'pending'
-    : domains.isError && !domains.isFetchNextPageError
-      ? 'error'
-      : 'success';
+  const status = domains.isPending ? 'pending' : domains.isError && !domains.isFetchNextPageError ? 'error' : 'success';
   const chips = query.trim()
     ? [{ key: 'q', label: '关键词', value: query.trim(), onRemove: () => setQuery('') }]
     : undefined;
@@ -145,11 +129,7 @@ export function DataDomainsPage() {
       onClearFilters={() => setQuery('')}
       beforeContent={
         domains.isFetchNextPageError ? (
-          <ErrorState
-            error={domains.error}
-            title="列表没有加载完"
-            onRetry={() => void domains.fetchNextPage()}
-          />
+          <ErrorState error={domains.error} title="列表没有加载完" onRetry={() => void domains.fetchNextPage()} />
         ) : undefined
       }
       empty={{
@@ -196,12 +176,7 @@ export function DataDomainsPage() {
       }
       extra={
         creating && (
-          <DataDomainFormDialog
-            domain={null}
-            canTest
-            triggerRef={createRef}
-            onClose={() => setCreating(false)}
-          />
+          <DataDomainFormDialog domain={null} canTest triggerRef={createRef} onClose={() => setCreating(false)} />
         )
       }
     />

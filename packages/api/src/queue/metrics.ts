@@ -7,10 +7,7 @@ interface QueueLike {
   getWaiting: (start: number, end: number) => Promise<{ timestamp: number }[]>;
 }
 
-export async function jobCounts(
-  queue: QueueLike,
-  options: { waitingTimeoutMs?: number } = {},
-): Promise<QueueCounts> {
+export async function jobCounts(queue: QueueLike, options: { waitingTimeoutMs?: number } = {}): Promise<QueueCounts> {
   let timer: NodeJS.Timeout | undefined;
   const [counts, waiting] = await Promise.all([
     queue.getJobCounts(...JOB_STATES),
@@ -32,7 +29,6 @@ export async function jobCounts(
     completed: counts.completed ?? 0,
     failed: counts.failed ?? 0,
     delayed: counts.delayed ?? 0,
-    oldestWaitingMs:
-      waiting[0] === undefined ? null : Math.max(0, Date.now() - waiting[0].timestamp),
+    oldestWaitingMs: waiting[0] === undefined ? null : Math.max(0, Date.now() - waiting[0].timestamp),
   };
 }

@@ -37,10 +37,7 @@ type DocRow = typeof tDocs.$inferSelect;
 type BaseRow = typeof schema.knowledgeBases.$inferSelect;
 type ImageMediaType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp';
 
-export type SdkQueryFn = (params: {
-  prompt: string;
-  options: Options;
-}) => AsyncGenerator<SDKMessage, void>;
+export type SdkQueryFn = (params: { prompt: string; options: Options }) => AsyncGenerator<SDKMessage, void>;
 export type ImageQueryFn = (params: {
   prompt: string | AsyncIterable<SDKUserMessage>;
   options: Options;
@@ -61,13 +58,9 @@ export interface SdkJobDeps {
 const SDK_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
 const IMAGE_CANCELLED = '图片描述已取消';
 
-export async function assertUsableImage(input: {
-  mimeType: string;
-  data: Uint8Array;
-}): Promise<void> {
+export async function assertUsableImage(input: { mimeType: string; data: Uint8Array }): Promise<void> {
   if (!SDK_IMAGE_MIME.has(input.mimeType)) throw new Error(`不支持的图片 MIME: ${input.mimeType}`);
-  if (input.data.length > shared.KNOWLEDGE_IMAGE_MAX_BYTES)
-    throw new Error('图片超过 5MiB，不能供视觉模型直接读取');
+  if (input.data.length > shared.KNOWLEDGE_IMAGE_MAX_BYTES) throw new Error('图片超过 5MiB，不能供视觉模型直接读取');
   let meta: Metadata;
   try {
     meta = await sharp(input.data).metadata();
@@ -78,16 +71,11 @@ export async function assertUsableImage(input: {
   if (pixels === 0 || pixels > shared.KNOWLEDGE_IMAGE_MAX_PIXELS)
     core.fail('INVALID_INPUT', '图片像素超过上限，不能供视觉模型直接读取');
   try {
-    await sharp(input.data, { limitInputPixels: shared.KNOWLEDGE_IMAGE_MAX_PIXELS })
-      .raw()
-      .toBuffer();
+    await sharp(input.data, { limitInputPixels: shared.KNOWLEDGE_IMAGE_MAX_PIXELS }).raw().toBuffer();
   } catch (err) {
     throw new Error(`图片无法解码：${shared.errorText(err)}`);
   }
-  if (
-    input.mimeType === 'image/png' &&
-    Buffer.from(input.data.subarray(-8)).toString('latin1') !== 'IEND\xaeB\x60\x82'
-  )
+  if (input.mimeType === 'image/png' && Buffer.from(input.data.subarray(-8)).toString('latin1') !== 'IEND\xaeB\x60\x82')
     throw new Error('图片无法解码：PNG 数据被截断');
 }
 
@@ -140,9 +128,7 @@ export async function describeKnowledgeImage(
   const queryFn = deps.queryFn ?? query;
   const data = Buffer.from(input.image.data).toString('base64');
   const mediaType = input.image.mimeType as ImageMediaType;
-  const extra = settings.customInstructions.trim()
-    ? `\n补充要求：${settings.customInstructions.trim()}`
-    : '';
+  const extra = settings.customInstructions.trim() ? `\n补充要求：${settings.customInstructions.trim()}` : '';
   const result: { ocr: string | null; caption: string | null; warnings: string[] } = {
     ocr: null,
     caption: null,
@@ -194,16 +180,12 @@ export async function describeKnowledgeImage(
         extra: { outputFormat },
         onSuccess: (m) => {
           const s = m.structured_output;
-          const t =
-            s && typeof s === 'object' && 'text' in s && typeof s.text === 'string'
-              ? s.text.trim()
-              : '';
+          const t = s && typeof s === 'object' && 'text' in s && typeof s.text === 'string' ? s.text.trim() : '';
           if (t) val = t;
         },
       });
       if (out.status === 'aborted') throw new Error(IMAGE_CANCELLED);
-      if (out.status === 'no_result')
-        result.warnings.push(`${action}: ${ONE_SHOT_NO_RESULT_MESSAGE}`);
+      if (out.status === 'no_result') result.warnings.push(`${action}: ${ONE_SHOT_NO_RESULT_MESSAGE}`);
       else if (out.status === 'failure') result.warnings.push(`${action}: ${out.message}`);
       else if (val === null) result.warnings.push(`${action}: 输出为空`);
       else result[action] = val;
@@ -253,13 +235,7 @@ function parseJob<T extends shared.KnowledgeJobPayload['type']>(
   return p as Extract<shared.KnowledgeJobPayload, { type: T }>;
 }
 
-async function loadDoc(
-  db: Database,
-  baseId: string,
-  docId: string,
-  disabledMsg: string,
-  noVerMsg: string,
-) {
+async function loadDoc(db: Database, baseId: string, docId: string, disabledMsg: string, noVerMsg: string) {
   const doc = await kr.getDocument(db, docId);
   if (!doc || doc.baseId !== baseId) throw new Error(core.KNOWLEDGE_DOCUMENT_MISSING_MESSAGE);
   if (doc.status === 'disabled' || doc.disabledReason !== null) throw new Error(disabledMsg);
@@ -295,8 +271,7 @@ export async function runKnowledgeSummary(job: JobRow, deps: SdkJobDeps): Promis
     await setFail(msg);
     throw new Error(msg);
   };
-  if (!(await kr.isDocumentReadable(db, doc.id)))
-    return failWith(shared.DOCUMENT_UNREADABLE_MESSAGE);
+  if (!(await kr.isDocumentReadable(db, doc.id))) return failWith(shared.DOCUMENT_UNREADABLE_MESSAGE);
   if (doc.currentVersionId !== vid) return failWith('文档版本已变化，请重新生成');
   const model = deps.config.KNOWLEDGE_SUMMARY_MODEL;
   if (!model) return failWith('摘要模型未配置(KNOWLEDGE_SUMMARY_MODEL)');
@@ -329,9 +304,9 @@ export async function runKnowledgeSummary(job: JobRow, deps: SdkJobDeps): Promis
     await kr.setDocumentSummary(db, doc.id, ready, vid);
   } catch (err) {
     const cancelled = signal.aborted || err instanceof KnowledgeCancelled;
-    await setFail(
-      cancelled ? shared.SUMMARY_CANCELLED_MESSAGE : shared.errorText(err).slice(0, 500),
-    ).catch(() => undefined);
+    await setFail(cancelled ? shared.SUMMARY_CANCELLED_MESSAGE : shared.errorText(err).slice(0, 500)).catch(
+      () => undefined,
+    );
     throw cancelled ? new KnowledgeCancelled() : err;
   }
 }
@@ -347,10 +322,8 @@ export async function runKnowledgeTagging(job: JobRow, deps: SdkJobDeps): Promis
     shared.TAGGING_DOCUMENT_NO_VERSION_MESSAGE,
   );
   const vid = p.versionId ?? (doc.currentVersionId as string);
-  if (p.versionId !== undefined && doc.currentVersionId !== p.versionId)
-    throw new Error('文档版本已变化，标签未更新');
-  if (!(await kr.isDocumentReadable(db, doc.id)))
-    throw new Error(shared.DOCUMENT_UNREADABLE_MESSAGE);
+  if (p.versionId !== undefined && doc.currentVersionId !== p.versionId) throw new Error('文档版本已变化，标签未更新');
+  if (!(await kr.isDocumentReadable(db, doc.id))) throw new Error(shared.DOCUMENT_UNREADABLE_MESSAGE);
   const model = deps.config.KNOWLEDGE_SUMMARY_MODEL;
   if (!model) throw new Error('标签模型未配置(KNOWLEDGE_SUMMARY_MODEL)');
 
@@ -383,8 +356,7 @@ export async function runKnowledgeTagging(job: JobRow, deps: SdkJobDeps): Promis
   if (tags === null) throw new Error('SDK 没有返回标签');
   const names: string[] = tags;
   if (names.length < 3) throw new Error('SDK 返回的有效标签少于 3 个');
-  if ((await kr.getDocument(db, doc.id))?.currentVersionId !== vid)
-    throw new Error('文档版本已变化，标签未更新');
+  if ((await kr.getDocument(db, doc.id))?.currentVersionId !== vid) throw new Error('文档版本已变化，标签未更新');
   const rows = await kr.upsertTags(db, doc.baseId, names);
   await kr.replaceAutoTags(
     db,
@@ -393,11 +365,7 @@ export async function runKnowledgeTagging(job: JobRow, deps: SdkJobDeps): Promis
   );
 }
 
-const WIKI_TOOLS = [
-  'mcp__knowledge__wiki_search',
-  'mcp__knowledge__wiki_read',
-  'mcp__knowledge__wiki_save_draft',
-];
+const WIKI_TOOLS = ['mcp__knowledge__wiki_search', 'mcp__knowledge__wiki_read', 'mcp__knowledge__wiki_save_draft'];
 const okTool = (v: unknown) => ({ content: [{ type: 'text' as const, text: JSON.stringify(v) }] });
 const errTool = (text: string) => ({ isError: true, content: [{ type: 'text' as const, text }] });
 
@@ -414,10 +382,7 @@ interface SearchRow extends Record<string, unknown> {
   rank: number;
 }
 
-async function resolvePage(
-  db: Database,
-  p: Extract<shared.KnowledgeJobPayload, { type: 'wiki_generate' }>,
-) {
+async function resolvePage(db: Database, p: Extract<shared.KnowledgeJobPayload, { type: 'wiki_generate' }>) {
   if (p.pageId) {
     const page = await kr.getWikiPage(db, p.pageId);
     if (!page || page.baseId !== p.baseId) throw new Error('Wiki 页面不存在或不属于该知识库');
@@ -499,11 +464,7 @@ export async function runWikiGenerate(job: JobRow, deps: SdkJobDeps): Promise<vo
         return errTool('DOCUMENT_NOT_IN_SCOPE: 该文档不在本次生成范围内');
       const doc = await kr.getReadableDocument(db, p.baseId, documentId);
       if (!doc?.currentVersionId) return errTool('DOCUMENT_NOT_FOUND: 文档不存在或尚未就绪');
-      const mdPath = core.knowledgeVersionMarkdownPath(
-        deps.config.KNOWLEDGE_DIR,
-        doc.id,
-        doc.currentVersionId,
-      );
+      const mdPath = core.knowledgeVersionMarkdownPath(deps.config.KNOWLEDGE_DIR, doc.id, doc.currentVersionId);
       const md = await Bun.file(mdPath)
         .text()
         .catch(() => null);
@@ -526,10 +487,8 @@ export async function runWikiGenerate(job: JobRow, deps: SdkJobDeps): Promise<vo
     async ({ markdown, sourceChunkIds }) => {
       try {
         if (signal.aborted) throw new KnowledgeCancelled();
-        if (!sourceChunkIds.length)
-          throw new Error('MODEL_SOURCE_REQUIRED: 模型草稿必须引用至少一个来源 chunk');
-        if ((await kr.getJob(db, job.id))?.status !== 'running')
-          throw new Error('任务已结束，拒绝写入草稿');
+        if (!sourceChunkIds.length) throw new Error('MODEL_SOURCE_REQUIRED: 模型草稿必须引用至少一个来源 chunk');
+        if ((await kr.getJob(db, job.id))?.status !== 'running') throw new Error('任务已结束，拒绝写入草稿');
         const conds = [
           inArray(tChunks.id, sourceChunkIds),
           eq(tChunks.baseId, p.baseId),
@@ -546,9 +505,7 @@ export async function runWikiGenerate(job: JobRow, deps: SdkJobDeps): Promise<vo
           .where(and(...conds));
         if (chunks.length !== new Set(sourceChunkIds).size) {
           const found = new Set(chunks.map((c) => c.id));
-          throw new Error(
-            `无效引用 chunkId: ${sourceChunkIds.filter((id) => !found.has(id)).join(', ')}`,
-          );
+          throw new Error(`无效引用 chunkId: ${sourceChunkIds.filter((id) => !found.has(id)).join(', ')}`);
         }
         const ver = await kr.saveWikiDraft(db, page.id, {
           markdown,
@@ -623,10 +580,7 @@ export async function triggerPostIngestSdkJobs(
   const { db, logger } = deps;
   const active = inArray(tJobs.status, ['queued', 'running']);
 
-  const linked = await db
-    .select({ pageId: tWikiSrc.pageId })
-    .from(tWikiSrc)
-    .where(eq(tWikiSrc.documentId, doc.id));
+  const linked = await db.select({ pageId: tWikiSrc.pageId }).from(tWikiSrc).where(eq(tWikiSrc.documentId, doc.id));
   if (linked.length) await kr.markWikiStaleByDocument(db, doc.id);
   if (base.settings.wikiAutoUpdate) {
     if (!deps.onWikiUpdate) {
@@ -640,25 +594,18 @@ export async function triggerPostIngestSdkJobs(
       const findOv = async () => (await db.select().from(tWiki).where(ovW).limit(1))[0] ?? null;
       let ov = await findOv();
       if (!ov && (await kr.listWikiPages(db, base.id, { limit: 1 }))?.items.length === 0)
-        ov = await kr
-          .createWikiPage(db, { baseId: base.id, slug: OVERVIEW_SLUG, title: '知识库概览' })
-          .catch(findOv);
+        ov = await kr.createWikiPage(db, { baseId: base.id, slug: OVERVIEW_SLUG, title: '知识库概览' }).catch(findOv);
       if (ov) {
         related.add(ov.id);
         if (ov.status !== 'draft')
-          await db
-            .update(tWiki)
-            .set({ status: 'stale', updatedAt: new Date() })
-            .where(eq(tWiki.id, ov.id));
+          await db.update(tWiki).set({ status: 'stale', updatedAt: new Date() }).where(eq(tWiki.id, ov.id));
       }
       if (related.size) {
         const pend = await pendingJobPayloads(
           db,
           and(eq(tJobs.baseId, base.id), eq(tJobs.type, 'wiki_generate'), active),
         );
-        const busy = new Set(
-          pend.flatMap((p) => (p.type === 'wiki_generate' && p.pageId ? [p.pageId] : [])),
-        );
+        const busy = new Set(pend.flatMap((p) => (p.type === 'wiki_generate' && p.pageId ? [p.pageId] : [])));
         const jobIds: string[] = [];
         for (const pageId of related) {
           if (busy.has(pageId)) continue;
@@ -681,10 +628,7 @@ export async function triggerPostIngestSdkJobs(
           await deps
             .onWikiUpdate({ baseId: base.id, jobIds })
             .catch((err: unknown) =>
-              logger.warn(
-                { err, baseId: base.id, jobIds },
-                'wiki job enqueue failed; awaiting reconcile',
-              ),
+              logger.warn({ err, baseId: base.id, jobIds }, 'wiki job enqueue failed; awaiting reconcile'),
             );
         }
       }
@@ -696,10 +640,7 @@ export async function triggerPostIngestSdkJobs(
   for (const kind of ['summary', 'tag_generate'] as const) {
     const on = kind === 'summary' ? base.settings.autoSummary : base.settings.autoTag;
     if (on !== true) continue;
-    const pend = await pendingJobPayloads(
-      db,
-      and(eq(tJobs.documentId, published.id), eq(tJobs.type, kind), active),
-    );
+    const pend = await pendingJobPayloads(db, and(eq(tJobs.documentId, published.id), eq(tJobs.type, kind), active));
     if (pend.some((p) => p.type === kind && p.versionId === vid)) continue;
     const payload = {
       type: kind,
@@ -711,9 +652,7 @@ export async function triggerPostIngestSdkJobs(
     const job =
       kind === 'summary'
         ? await db.transaction(async (tx) =>
-            (await kr.beginDocumentSummary(tx, published.id, vid, 'pending', vid))
-              ? kr.createJob(tx, inp)
-              : null,
+            (await kr.beginDocumentSummary(tx, published.id, vid, 'pending', vid)) ? kr.createJob(tx, inp) : null,
           )
         : await kr.createJob(db, inp);
     if (!job) continue;

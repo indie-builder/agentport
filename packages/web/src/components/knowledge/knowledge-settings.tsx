@@ -1,9 +1,5 @@
 import type { KnowledgeBase, KnowledgeBaseSettings } from '@agentport/shared';
-import {
-  knowledgeBaseInputSchema,
-  knowledgeImageProcessingSchema,
-  slugSchema,
-} from '@agentport/shared';
+import { knowledgeBaseInputSchema, knowledgeImageProcessingSchema, slugSchema } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { z } from 'zod';
@@ -32,8 +28,7 @@ import { DialogActions, LField, ModalDialog, QueryView, SimpleSelect } from './k
 const DESC_MAX = 500;
 const NAME_MAX = 120;
 const SLUG_MAX = 64;
-const SLUG_MSG =
-  slugSchema.safeParse('-').error?.issues[0]?.message ?? '仅允许小写字母、数字、- 和 _';
+const SLUG_MSG = slugSchema.safeParse('-').error?.issues[0]?.message ?? '仅允许小写字母、数字、- 和 _';
 const baseInfoSchema = z.object({
   name: withFieldMessages(z.string().trim(), knowledgeBaseInputSchema.shape.name, {
     tooSmall: '不能为空，请填写后再保存',
@@ -44,11 +39,7 @@ const baseInfoSchema = z.object({
   }),
 });
 const duplicateSchema = z.object({
-  name: z
-    .string()
-    .trim()
-    .min(1, '不能为空，请填写后再保存')
-    .max(NAME_MAX, `最多 ${NAME_MAX} 个字符`),
+  name: z.string().trim().min(1, '不能为空，请填写后再保存').max(NAME_MAX, `最多 ${NAME_MAX} 个字符`),
   slug: z
     .string()
     .trim()
@@ -204,9 +195,7 @@ export function KnowledgeSettingsDialog({
   const [asrId, setAsrId] = useState(base.asrProfileId ?? 'none');
   const [chunkTokens, setChunkTokens] = useState(String(base.settings.chunkTokens));
   const [chunkOverlap, setChunkOverlap] = useState(String(base.settings.chunkOverlap));
-  const [minScoreStr, setMinScoreStr] = useState(
-    String(settings.imageProcessing.imageVectorMinScore),
-  );
+  const [minScoreStr, setMinScoreStr] = useState(String(settings.imageProcessing.imageVectorMinScore));
   const [previewOpen, setPreviewOpen] = useState(false);
   const [sample, setSample] = useState(PREVIEW_SAMPLE);
   const preview = usePreviewKnowledgeChunks(base.id);
@@ -238,8 +227,7 @@ export function KnowledgeSettingsDialog({
   };
   const embOpts = optsOf('embedding', base.embeddingProfileId);
   const imgVecBlocked =
-    profiles.isSuccess &&
-    list.find((p) => p.kind === 'embedding' && p.id === embId)?.supportsImageVectors !== true;
+    profiles.isSuccess && list.find((p) => p.kind === 'embedding' && p.id === embId)?.supportsImageVectors !== true;
   const img = settings.imageProcessing;
   const patchImg = (p: Partial<KnowledgeBaseSettings['imageProcessing']>) =>
     setSettings({ ...settings, imageProcessing: { ...img, ...p } });
@@ -405,16 +393,12 @@ export function KnowledgeSettingsDialog({
                           {preview.data && (
                             <div className="flex flex-col gap-2">
                               <p className="text-xs text-muted-foreground">
-                                {preview.data.stats.count} 块 · 平均 {preview.data.stats.avgChars}{' '}
-                                字符 · 最小 {preview.data.stats.minChars} · 最大{' '}
-                                {preview.data.stats.maxChars}
+                                {preview.data.stats.count} 块 · 平均 {preview.data.stats.avgChars} 字符 · 最小{' '}
+                                {preview.data.stats.minChars} · 最大 {preview.data.stats.maxChars}
                               </p>
                               <ul className="flex flex-col gap-2">
                                 {preview.data.chunks.map((c) => (
-                                  <li
-                                    key={c.index}
-                                    className="flex flex-col gap-1 rounded-item border border-line p-3"
-                                  >
+                                  <li key={c.index} className="flex flex-col gap-1 rounded-item border border-line p-3">
                                     <div className="flex items-baseline justify-between gap-3">
                                       <p className="min-w-0 truncate text-sm font-medium">
                                         第 {c.index + 1} 块
@@ -424,14 +408,10 @@ export function KnowledgeSettingsDialog({
                                           </span>
                                         )}
                                       </p>
-                                      <span className="shrink-0 text-xs text-muted-foreground">
-                                        {c.length} 字符
-                                      </span>
+                                      <span className="shrink-0 text-xs text-muted-foreground">{c.length} 字符</span>
                                     </div>
                                     <p className="whitespace-pre-wrap text-xs text-muted-foreground">
-                                      {c.content.length > 200
-                                        ? `${c.content.slice(0, 200)}…`
-                                        : c.content}
+                                      {c.content.length > 200 ? `${c.content.slice(0, 200)}…` : c.content}
                                     </p>
                                   </li>
                                 ))}
@@ -458,12 +438,7 @@ export function KnowledgeSettingsDialog({
                 {profiles.isError && (
                   <div className="flex items-center gap-2 sm:col-span-2">
                     <FieldError>模型 profile 没有加载出来</FieldError>
-                    <Button
-                      type="button"
-                      variant="link"
-                      size="xs"
-                      onClick={() => void profiles.refetch()}
-                    >
+                    <Button type="button" variant="link" size="xs" onClick={() => void profiles.refetch()}>
                       重试
                     </Button>
                   </div>
@@ -496,22 +471,14 @@ export function KnowledgeSettingsDialog({
                     checked={img.enabled}
                     disabled={pending}
                     aria-label="图片处理"
-                    onCheckedChange={(c) =>
-                      patchImg({ enabled: c, ...(c ? {} : { imageVectorEnabled: false }) })
-                    }
+                    onCheckedChange={(c) => patchImg({ enabled: c, ...(c ? {} : { imageVectorEnabled: false }) })}
                   />
                   <FieldLabel htmlFor="ks-img-en">图片处理</FieldLabel>
                 </div>
                 <Collapsible open={img.enabled} className="empty:hidden">
                   <CollapsibleContent animated>
                     <FieldGroup className="grid gap-3 sm:grid-cols-2">
-                      <LField
-                        id="ks-img-model"
-                        label="视觉模型"
-                        req
-                        err={errors.imageModel}
-                        className="sm:col-span-2"
-                      >
+                      <LField id="ks-img-model" label="视觉模型" req err={errors.imageModel} className="sm:col-span-2">
                         <Input
                           id="ks-img-model"
                           value={img.model ?? ''}
@@ -584,8 +551,8 @@ export function KnowledgeSettingsDialog({
                       <FieldError className="sm:col-span-2">{errors.imageVector}</FieldError>
                       {imgVecBlocked && (
                         <FieldDescription className="sm:col-span-2">
-                          所选 embedding profile 不支持图片向量；需要 Cohere embed-v4.0，并在模型
-                          profile 里开启图片输入。
+                          所选 embedding profile 不支持图片向量；需要 Cohere embed-v4.0，并在模型 profile
+                          里开启图片输入。
                         </FieldDescription>
                       )}
                     </FieldGroup>

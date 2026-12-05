@@ -32,12 +32,7 @@ const withDb = <A>(run: () => Promise<A>): Effect.Effect<A, DbError> =>
     Effect.retry(DB_RETRY),
   );
 
-const probeGone = (
-  q: Pick<Queue, 'getJob'>,
-  id: string,
-  onWarn: () => void,
-  ms = PROBE_TIMEOUT_MS,
-) =>
+const probeGone = (q: Pick<Queue, 'getJob'>, id: string, onWarn: () => void, ms = PROBE_TIMEOUT_MS) =>
   Effect.gen(function* () {
     const p = yield* Effect.result(
       Effect.tryPromise({
@@ -71,8 +66,7 @@ export async function reconcileOrphanedEvalRuns(
       candidates,
       (c) =>
         Effect.gen(function* () {
-          const warn = () =>
-            logger.warn({ evalRunId: c.id }, 'eval queue probe failed, keeping running eval run');
+          const warn = () => logger.warn({ evalRunId: c.id }, 'eval queue probe failed, keeping running eval run');
           if (!(yield* probeGone(queue, c.id, warn))) return [];
           return yield* withDb(() =>
             db
@@ -90,11 +84,7 @@ export async function reconcileOrphanedEvalRuns(
   return count;
 }
 
-type ReconcileCleanup = (input: {
-  runId: string;
-  conversationId: string;
-  sandboxId: string;
-}) => Promise<void>;
+type ReconcileCleanup = (input: { runId: string; conversationId: string; sandboxId: string }) => Promise<void>;
 const RUNNING_REF = {
   id: AR.id,
   conversationId: AR.conversationId,
@@ -113,10 +103,7 @@ export async function reconcileOrphanedRuns(
 ): Promise<number> {
   const probeMs = options?.queueProbeTimeoutMs ?? PROBE_TIMEOUT_MS;
   const cutoff = new Date(Date.now() - agentTimeoutMs - GRACE_MS);
-  const staleRunning = lt(
-    AR.startedAt,
-    sql`now() - (${AG.timeoutMs} + ${GRACE_MS}) * interval '1 millisecond'`,
-  );
+  const staleRunning = lt(AR.startedAt, sql`now() - (${AG.timeoutMs} + ${GRACE_MS}) * interval '1 millisecond'`);
   const [running, queued] = await Effect.runPromise(
     Effect.all(
       [
@@ -145,12 +132,9 @@ export async function reconcileOrphanedRuns(
           running,
           (c) =>
             Effect.gen(function* () {
-              const warn = () =>
-                logger.warn({ runId: c.id }, 'run queue probe failed, keeping running run');
+              const warn = () => logger.warn({ runId: c.id }, 'run queue probe failed, keeping running run');
               if (!(yield* probeGone(queue, c.id, warn, probeMs))) return false;
-              const [cur] = yield* withDb(() =>
-                db.select(RUNNING_REF).from(AR).where(eq(AR.id, c.id)).limit(1),
-              );
+              const [cur] = yield* withDb(() => db.select(RUNNING_REF).from(AR).where(eq(AR.id, c.id)).limit(1));
               const changed =
                 cur?.status !== 'running' ||
                 cur.sandboxId !== c.sandboxId ||
@@ -160,8 +144,7 @@ export async function reconcileOrphanedRuns(
                 const sandboxId = cur.sandboxId;
                 const cleaned = yield* Effect.result(
                   Effect.tryPromise({
-                    try: () =>
-                      cleanup({ runId: cur.id, conversationId: cur.conversationId, sandboxId }),
+                    try: () => cleanup({ runId: cur.id, conversationId: cur.conversationId, sandboxId }),
                     catch: (e) => new Error(S.errorText(e)),
                   }),
                 );
@@ -181,9 +164,7 @@ export async function reconcileOrphanedRuns(
                   runId: cur.id,
                   event,
                   pending: cur.pendingFinish === null ? 'absent' : 'required',
-                  ...(cur.pendingFinish === null
-                    ? { values: { error: LOST_RUN_ERROR, errorKind: null } }
-                    : {}),
+                  ...(cur.pendingFinish === null ? { values: { error: LOST_RUN_ERROR, errorKind: null } } : {}),
                   audit: {
                     action: 'agent.run.reconciled',
                     status: event.status === 'succeeded' ? 'ok' : 'error',
@@ -197,8 +178,7 @@ export async function reconcileOrphanedRuns(
           queued,
           (c) =>
             Effect.gen(function* () {
-              const warn = () =>
-                logger.warn({ runId: c.id }, 'run queue probe failed, keeping queued run');
+              const warn = () => logger.warn({ runId: c.id }, 'run queue probe failed, keeping queued run');
               if (!(yield* probeGone(queue, c.id, warn, probeMs))) return false;
               return yield* Effect.promise(() =>
                 finalizeRun({
@@ -241,13 +221,7 @@ export function startReconciler(input: {
   const stopTicker = startIntervalTicker(
     () =>
       Promise.allSettled([
-        reconcileOrphanedRuns(
-          input.db,
-          input.logger,
-          input.agentTimeoutMs,
-          runsQ.queue,
-          input.cleanup,
-        ),
+        reconcileOrphanedRuns(input.db, input.logger, input.agentTimeoutMs, runsQ.queue, input.cleanup),
         reconcileOrphanedEvalRuns(input.db, input.logger, evalQ.queue),
       ]).then((res) => {
         if (res.some((r) => r.status === 'rejected')) input.logger.error('reconcile failed');

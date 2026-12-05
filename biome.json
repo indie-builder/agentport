@@ -25,7 +25,7 @@
     "enabled": true,
     "indentStyle": "space",
     "indentWidth": 2,
-    "lineWidth": 100
+    "lineWidth": 120
   },
   "linter": {
     "enabled": true,
@@ -98,10 +98,7 @@
       }
     },
     {
-      "includes": [
-        "packages/web/src/components/ui/label.tsx",
-        "packages/web/src/components/data-table.tsx"
-      ],
+      "includes": ["packages/web/src/components/ui/label.tsx", "packages/web/src/components/data-table.tsx"],
       "linter": {
         "rules": {
           "a11y": {
@@ -117,16 +114,6 @@
         "rules": {
           "a11y": {
             "useSemanticElements": "off"
-          }
-        }
-      }
-    },
-    {
-      "includes": ["packages/web/src/components/ui/calendar.tsx"],
-      "linter": {
-        "rules": {
-          "correctness": {
-            "noComponentHookFactories": "off"
           }
         }
       }

@@ -35,8 +35,7 @@ type ToolRow = Awaited<ReturnType<typeof chat.listOpenUiTools>>[number];
 const isObj = (v: unknown): v is Rec => v !== null && typeof v === 'object';
 
 export function openUiActionContent(a: S.OpenUiAction): z.infer<typeof openUiActionContentSchema> {
-  const ctx =
-    a.context !== undefined ? a.context : 'context' in a.params ? a.params.context : undefined;
+  const ctx = a.context !== undefined ? a.context : 'context' in a.params ? a.params.context : undefined;
   const p: ActionPart = {
     type: 'openui_action',
     params: a.params,
@@ -79,8 +78,7 @@ export function openUiActionPolicyInputs(a: ActionPart) {
 }
 export function sourcePairingProblem(a: S.OpenUiAction): string | null {
   if (a.type === 'open_url') return null;
-  if (a.messageId === undefined && a.blockKey === undefined)
-    return '动作缺少来源消息信息，请刷新页面后重试';
+  if (a.messageId === undefined && a.blockKey === undefined) return '动作缺少来源消息信息，请刷新页面后重试';
   if (a.messageId === undefined) return '动作缺少来源消息 id，请刷新页面后重试';
   return a.blockKey === undefined ? '动作缺少来源 UI 段，请刷新页面后重试' : null;
 }
@@ -92,9 +90,7 @@ async function resolveBlock(db: Database, cid: string, mid: string, bk: string, 
   if (rec && typeof rec.parentToolUseId === 'string') return { kind: 'subagent' as const };
   if (isState && (!rec || typeof rec.text !== 'string')) return { kind: 'no_text' as const };
   const body = typeof rec?.text === 'string' ? rec.text : (chat.messageText(m.content) ?? '');
-  const seg = S.segmentOpenUi(m.uiProgram ?? body).find(
-    (s) => s.kind === 'openui' && s.blockKey === bk,
-  );
+  const seg = S.segmentOpenUi(m.uiProgram ?? body).find((s) => s.kind === 'openui' && s.blockKey === bk);
   return seg ? { kind: 'ok' as const, message: m, segment: seg } : { kind: 'no_block' as const };
 }
 const SRC_ERR = {
@@ -104,11 +100,7 @@ const SRC_ERR = {
   no_block: '动作来源的 UI 段已不存在，请刷新页面后重试',
   no_text: '动作来源的 UI 段已不存在，请刷新页面后重试',
 } as const;
-export async function checkOpenUiActionSource(
-  db: Database,
-  cid: string | undefined,
-  a: S.OpenUiAction,
-) {
+export async function checkOpenUiActionSource(db: Database, cid: string | undefined, a: S.OpenUiAction) {
   const pairing = sourcePairingProblem(a);
   if (pairing !== null) return pairing;
   if (a.messageId === undefined || a.blockKey === undefined) return null;
@@ -123,10 +115,7 @@ async function loadBlock(db: Database, cid: string, mid: string, bk: string, st:
   if (r.kind === 'not_openui')
     fail('INVALID_INPUT', `该消息不是生成式 UI，无法${st ? '保存界面状态' : '执行其中的界面动作'}`);
   if (r.kind === 'subagent')
-    fail(
-      'FORBIDDEN',
-      `子智能体的输出没有可${st ? '保存的界面状态' : '执行的界面动作'}；请刷新后重试`,
-    );
+    fail('FORBIDDEN', `子智能体的输出没有可${st ? '保存的界面状态' : '执行的界面动作'}；请刷新后重试`);
   if (r.kind === 'no_text') fail('INVALID_INPUT', '该消息没有可保存的界面状态；请刷新后重试');
   fail('INVALID_INPUT', `该消息没有 ${bk} 这个界面段；请刷新后重试`);
 }
@@ -146,11 +135,7 @@ async function callTool(
   snap?: S.AgentDefinitionServer,
 ): Promise<Mcp.CallToolResult> {
   const cfg = c.config;
-  const [key, nodeEnv, allow] = [
-    cfg.APP_SECRET_KEY,
-    cfg.NODE_ENV,
-    cfg.GENERATED_PRIVATE_HOST_ALLOWLIST,
-  ];
+  const [key, nodeEnv, allow] = [cfg.APP_SECRET_KEY, cfg.NODE_ENV, cfg.GENERATED_PRIVATE_HOST_ALLOWLIST];
   const loadSnap = async (s: S.AgentDefinitionServer) => {
     const headers = s.secretsEncrypted ? await C.decryptSecrets(s.secretsEncrypted, key) : {};
     const [url, baseUrl] = [str(s.config.url), str(s.config.baseUrl)];
@@ -171,9 +156,7 @@ async function callTool(
     const list = snap ? (snap.tools ?? []) : await listTools(c.db, t.serverId);
     const apiTools = list.filter((e) => e.enabled && e.name === bare);
     if (!apiTools.length) throw new AppError('NOT_FOUND', '该工具已停用；请刷新后重试');
-    const tools = apiTools.map((e) =>
-      e.approvalMode === 'ask' ? { ...e, approvalMode: 'allow' as const } : e,
-    );
+    const tools = apiTools.map((e) => (e.approvalMode === 'ask' ? { ...e, approvalMode: 'allow' as const } : e));
     const { name, baseUrl, headers } = srv;
     const srvCfg = { name, baseUrl, headers, tools, nodeEnv, checkOutbound };
     const built = buildGeneratedServer({ ...srvCfg, privateHostAllowlist: allow });
@@ -182,8 +165,7 @@ async function callTool(
     transport = cs;
     closeExtra = () => built.close().catch(() => {});
   } else {
-    if (srv.kind !== 'http')
-      throw new AppError('FORBIDDEN', `${srv.kind} 工具不能从浏览器调用；请让模型在沙盒内使用`);
+    if (srv.kind !== 'http') throw new AppError('FORBIDDEN', `${srv.kind} 工具不能从浏览器调用；请让模型在沙盒内使用`);
     await assertSafeUrl(srv.url, nodeEnv);
     const checked = await checkOutbound(bare, args);
     if (checked.blocked) throw new AppError('CONTENT_BLOCKED', C.CONTENT_BLOCKED_MESSAGE);
@@ -193,10 +175,7 @@ async function callTool(
   }
   try {
     await client.connect(transport, timeout ? { timeout } : undefined);
-    return await client.callTool(
-      { name: bare, arguments: callArgs },
-      { timeout: CLIENT_TIMEOUT_MS },
-    );
+    return await client.callTool({ name: bare, arguments: callArgs }, { timeout: CLIENT_TIMEOUT_MS });
   } finally {
     await client.close().catch(() => {});
     await closeExtra?.();
@@ -210,8 +189,7 @@ async function approvalRoles(c: Ctx, agentId: string): Promise<string[]> {
   const roles = p.roles.map((r) => `platform:${r.id}`);
   if (rel.ownerBusinessId === p.businessId) roles.push('agent:owner');
   if (rel.canMaintain) roles.push('agent:maintainer');
-  if (rel.canUse || rel.canMaintain || rel.organizationVisible || rel.isDefault)
-    roles.push('agent:user');
+  if (rel.canUse || rel.canMaintain || rel.organizationVisible || rel.isDefault) roles.push('agent:user');
   return roles;
 }
 async function evalPolicy(c: Ctx, agentId: string, t: ToolRow) {
@@ -264,17 +242,10 @@ export const chatOpenuiRouter = {
     const { message, segment } = await loadBlock(c.db, cid, mid, blockKey, false);
     const deny = async (msg: string, name = toolName, ruleIds?: string[]) => {
       const det = ruleIds?.length ? { detail: { matchedRuleIds: JSON.stringify(ruleIds) } } : {};
-      await auditUi(
-        c,
-        'openui.tool.denied',
-        cid,
-        { toolName: name, blockKey },
-        { status: 'denied', ...det },
-      );
+      await auditUi(c, 'openui.tool.denied', cid, { toolName: name, blockKey }, { status: 'denied', ...det });
       return fail('FORBIDDEN', msg);
     };
-    if (!C.declaredOpenUiTools(segment.text).has(toolName))
-      return deny('该界面段未声明此工具调用；请刷新后重试');
+    if (!C.declaredOpenUiTools(segment.text).has(toolName)) return deny('该界面段未声明此工具调用；请刷新后重试');
     const snap = await chat.getRunDefinitionSnapshotForMessage(c.db, cid, message);
     const cat = snap
       ? chat.listOpenUiToolsFromSnapshot(snap.agent, snap.resources.servers)
@@ -305,16 +276,14 @@ export const chatOpenuiRouter = {
     const t0 = Date.now();
     try {
       const res = await callTool(c, tool, args, conv.agentId, snapSrv);
-      const sc =
-        res.structuredContent !== undefined ? { structuredContent: res.structuredContent } : {};
+      const sc = res.structuredContent !== undefined ? { structuredContent: res.structuredContent } : {};
       const errOpt = res.isError !== undefined ? { isError: res.isError } : {};
       const out = { content: res.content, ...sc, ...errOpt };
       const ex: AuditEx = { durationMs: Date.now() - t0 };
       await auditUi(c, 'openui.tool.called', cid, { toolName: name, blockKey }, ex);
       return toolRes({ status: 'ok', data: C.extractToolResult(out) });
     } catch (err) {
-      const known =
-        err instanceof AppError || (err instanceof Error && err.name === 'McpToolError');
+      const known = err instanceof AppError || (err instanceof Error && err.name === 'McpToolError');
       const error = known ? err.message : '工具调用失败';
       const ex: AuditEx = { status: 'error', durationMs: Date.now() - t0 };
       await auditUi(c, 'openui.tool.called', cid, { toolName: name, blockKey, error }, ex);

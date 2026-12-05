@@ -111,14 +111,7 @@ export function providerUsageByPeriod(db: DbHandle, start: Date, end: Date) {
       totalRequests: sql`sum(count(*)) over ()`.as('total_requests'),
     })
     .from(prl)
-    .where(
-      and(
-        eq(prl.runId, ar.id),
-        gte(prl.statusCode, 200),
-        lt(prl.statusCode, 300),
-        isNull(prl.errorKind),
-      ),
-    )
+    .where(and(eq(prl.runId, ar.id), gte(prl.statusCode, 200), lt(prl.statusCode, 300), isNull(prl.errorKind)))
     .groupBy(prl.providerId)
     .as('successes');
   const attr = sql<
@@ -131,17 +124,11 @@ export function providerUsageByPeriod(db: DbHandle, start: Date, end: Date) {
     .select({
       providerId: providerId.as('provider_id'),
       requests: sql<number>`sum(${reqs})`.mapWith(Number).as('requests'),
-      costUsd: sql<number>`coalesce(sum(${ar.costUsd} * ${reqs} / ${totalReqs}), 0)::float`.as(
-        'cost_usd',
+      costUsd: sql<number>`coalesce(sum(${ar.costUsd} * ${reqs} / ${totalReqs}), 0)::float`.as('cost_usd'),
+      inputTokens: sql<number>`coalesce(sum(${ar.inputTokens} * ${reqs} / ${totalReqs}), 0)::float`.as('input_tokens'),
+      outputTokens: sql<number>`coalesce(sum(${ar.outputTokens} * ${reqs} / ${totalReqs}), 0)::float`.as(
+        'output_tokens',
       ),
-      inputTokens:
-        sql<number>`coalesce(sum(${ar.inputTokens} * ${reqs} / ${totalReqs}), 0)::float`.as(
-          'input_tokens',
-        ),
-      outputTokens:
-        sql<number>`coalesce(sum(${ar.outputTokens} * ${reqs} / ${totalReqs}), 0)::float`.as(
-          'output_tokens',
-        ),
     })
     .from(ar)
     .leftJoinLateral(successes, sql`true`)
@@ -159,11 +146,7 @@ export async function listModelProviders(db: DbHandle) {
   return rows.map((r) => ({ ...r, usage: byId.get(r.id) ?? emptyUsage }));
 }
 
-export const listHistoricalProviderDestinations = (
-  db: DbHandle,
-  conversationId: string,
-  runId: string,
-) =>
+export const listHistoricalProviderDestinations = (db: DbHandle, conversationId: string, runId: string) =>
   db.execute<{ destination: string | null }>(sql`
     with recursive history as (
       select id, parent_id, branch_of_message_id, provider_destination, null::timestamptz as cutoff from ${cv} where id = ${conversationId}
@@ -228,8 +211,7 @@ export const markRunServedProvider = async (db: DbHandle, runId: string, provide
 };
 
 export async function recordProviderRequest(db: Database, i: ProviderRequestRecord) {
-  const ok =
-    i.errorKind == null && i.statusCode != null && i.statusCode >= 200 && i.statusCode < 300;
+  const ok = i.errorKind == null && i.statusCode != null && i.statusCode >= 200 && i.statusCode < 300;
   const now = new Date();
   await db.transaction(async (tx) => {
     await tx.insert(prl).values({
@@ -250,10 +232,7 @@ export async function recordProviderRequest(db: Database, i: ProviderRequestReco
         ok
           ? { lastSuccessAt: now, lastError: null, lastErrorAt: null }
           : {
-              lastError:
-                i.error ??
-                i.errorKind ??
-                (i.statusCode == null ? '模型请求失败' : `HTTP ${i.statusCode}`),
+              lastError: i.error ?? i.errorKind ?? (i.statusCode == null ? '模型请求失败' : `HTTP ${i.statusCode}`),
               lastErrorAt: now,
             },
       )
@@ -284,10 +263,7 @@ export async function selectProviderForModel(
         sql`${mp.models} @> ${JSON.stringify([model])}::jsonb`,
         opts.allowExhausted
           ? undefined
-          : or(
-              isNull(mp.monthlyBudgetUsd),
-              sql`coalesce(${usage.costUsd}, 0) < ${mp.monthlyBudgetUsd}`,
-            ),
+          : or(isNull(mp.monthlyBudgetUsd), sql`coalesce(${usage.costUsd}, 0) < ${mp.monthlyBudgetUsd}`),
       ),
     )
     .orderBy(mp.priority, mp.id)
@@ -370,10 +346,7 @@ export async function listRuntimeEnvironmentPage(
         sql`${rte.isDefault} < ${anchor.isDefault}`,
         and(
           eq(rte.isDefault, anchor.isDefault),
-          or(
-            gt(rte.createdAt, anchor.createdAt),
-            and(eq(rte.createdAt, anchor.createdAt), gt(rte.id, o.cursor)),
-          ),
+          or(gt(rte.createdAt, anchor.createdAt), and(eq(rte.createdAt, anchor.createdAt), gt(rte.id, o.cursor))),
         ),
       ) as SQL,
     );
@@ -400,11 +373,7 @@ export const getDefaultRuntimeEnvironment = async (db: Database) => {
   return r && toRuntimeEnvironment(r);
 };
 
-export const createRuntimeEnvironment = (
-  db: Database,
-  i: RuntimeEnvironmentInput,
-  ownerBusinessId: string,
-) =>
+export const createRuntimeEnvironment = (db: Database, i: RuntimeEnvironmentInput, ownerBusinessId: string) =>
   C.rethrowUnique(
     async () =>
       toRuntimeEnvironment(
@@ -418,11 +387,7 @@ export const createRuntimeEnvironment = (
     throwNameConflict,
   );
 
-export const updateRuntimeEnvironment = (
-  db: Database,
-  id: string,
-  patch: RuntimeEnvironmentPatch,
-) =>
+export const updateRuntimeEnvironment = (db: Database, id: string, patch: RuntimeEnvironmentPatch) =>
   C.rethrowUnique(async () => {
     const r = await C.updateById(db, rte, id, { ...patch, updatedAt: new Date() });
     return r && toRuntimeEnvironment(r);
@@ -449,18 +414,8 @@ export async function deleteRuntimeEnvironment(db: Database, id: string) {
         ) as "blocked"
       `);
       if (ref?.blocked)
-        throw new AppError(
-          'CONFLICT',
-          '运行环境仍被已发布定义或运行中的任务引用，请先切换并重新发布相关专家',
-        );
-      if (
-        await C.existsWhere(
-          tx,
-          rtev,
-          eq(rtev.environmentId, id),
-          inArray(rtev.status, ['queued', 'building']),
-        )
-      )
+        throw new AppError('CONFLICT', '运行环境仍被已发布定义或运行中的任务引用，请先切换并重新发布相关专家');
+      if (await C.existsWhere(tx, rtev, eq(rtev.environmentId, id), inArray(rtev.status, ['queued', 'building'])))
         throw new AppError('CONFLICT', '运行环境仍有排队或构建中的版本，请等待构建结束');
       await tx.update(rte).set({ onlineVersionId: null }).where(eq(rte.id, id));
       await tx.delete(rtev).where(eq(rtev.environmentId, id));
@@ -468,16 +423,12 @@ export async function deleteRuntimeEnvironment(db: Database, id: string) {
       return true;
     });
   } catch (err) {
-    if (C.isPgCode(err, '23503'))
-      throw new AppError('CONFLICT', '运行环境正被智能体绑定，请先解除绑定');
+    if (C.isPgCode(err, '23503')) throw new AppError('CONFLICT', '运行环境正被智能体绑定，请先解除绑定');
     throw err;
   }
 }
 
-export const ensureDefaultRuntimeEnvironment = (
-  db: Database,
-  i: { imageTag: string; imageId: string },
-) =>
+export const ensureDefaultRuntimeEnvironment = (db: Database, i: { imageTag: string; imageId: string }) =>
   db.transaction(async (tx) => {
     await lockDefaultRuntimeEnvironment(tx);
     const existing = await C.getOne(tx, rte, eq(rte.isDefault, true));
@@ -507,9 +458,7 @@ export const ensureDefaultRuntimeEnvironment = (
       createdAt: now,
     });
     return toRuntimeEnvironment(
-      C.mustFirst(
-        await tx.update(rte).set({ onlineVersionId: verId }).where(eq(rte.id, envId)).returning(),
-      ),
+      C.mustFirst(await tx.update(rte).set({ onlineVersionId: verId }).where(eq(rte.id, envId)).returning()),
     );
   });
 
@@ -532,9 +481,7 @@ export async function listPendingRuntimeEnvironmentBuilds(db: Database) {
     .from(rtev)
     .where(inArray(rtev.status, ['queued', 'building']))
     .orderBy(asc(rtev.createdAt), asc(rtev.id));
-  return rows.flatMap((r) =>
-    r.status === 'queued' || r.status === 'building' ? [{ ...r, status: r.status }] : [],
-  );
+  return rows.flatMap((r) => (r.status === 'queued' || r.status === 'building' ? [{ ...r, status: r.status }] : []));
 }
 
 export const enqueueRuntimeEnvironmentBuild = (db: Database, envId: string, baseImageId: string) =>
@@ -607,8 +554,7 @@ export const publishRuntimeEnvironmentVersion = (db: Database, envId: string, ve
     if (!(await C.forUpd(tx, rte, eq(rte.id, envId)))) return null;
     const ver = await C.getOne(tx, rtev, eq(rtev.id, verId), eq(rtev.environmentId, envId));
     if (!ver) throw new AppError('NOT_FOUND', '该版本不属于当前运行环境');
-    if (ver.status !== 'ready')
-      throw new AppError('CONFLICT', '只有构建完成的版本才能设为线上版本');
+    if (ver.status !== 'ready') throw new AppError('CONFLICT', '只有构建完成的版本才能设为线上版本');
     const r = await C.updateById(tx, rte, envId, { onlineVersionId: verId, updatedAt: new Date() });
     return r && toRuntimeEnvironment(r);
   });
@@ -629,10 +575,7 @@ export async function resolveOnlineRuntimeEnvironment(
     .from(rte)
     .innerJoin(
       rtev,
-      and(
-        verId === undefined ? eq(rtev.id, rte.onlineVersionId) : eq(rtev.id, verId),
-        eq(rtev.environmentId, rte.id),
-      ),
+      and(verId === undefined ? eq(rtev.id, rte.onlineVersionId) : eq(rtev.id, verId), eq(rtev.environmentId, rte.id)),
     )
     .where(
       and(
@@ -646,11 +589,7 @@ export async function resolveOnlineRuntimeEnvironment(
   return r && r.imageId !== null ? { ...r, imageId: r.imageId } : null;
 }
 
-export function listStaleOnlineRuntimeEnvironments(
-  db: Database,
-  currentBaseImageId: string,
-  sandboxImage: string,
-) {
+export function listStaleOnlineRuntimeEnvironments(db: Database, currentBaseImageId: string, sandboxImage: string) {
   const online = alias(rtev, 'online_version');
   const attempted = alias(rtev, 'attempted_version');
   const baseCandidates =
@@ -662,10 +601,7 @@ export function listStaleOnlineRuntimeEnvironments(
       and(
         eq(attempted.environmentId, rte.id),
         or(
-          and(
-            inArray(attempted.baseImageId, baseCandidates),
-            inArray(attempted.status, ['queued', 'building']),
-          ),
+          and(inArray(attempted.baseImageId, baseCandidates), inArray(attempted.status, ['queued', 'building'])),
           and(
             eq(attempted.baseImageId, currentBaseImageId),
             eq(attempted.status, 'failed'),
@@ -683,13 +619,7 @@ export function listStaleOnlineRuntimeEnvironments(
     })
     .from(rte)
     .innerJoin(online, and(eq(online.id, rte.onlineVersionId), eq(online.environmentId, rte.id)))
-    .where(
-      and(
-        eq(online.status, 'ready'),
-        ne(online.baseImageId, currentBaseImageId),
-        notExists(blocking),
-      ),
-    )
+    .where(and(eq(online.status, 'ready'), ne(online.baseImageId, currentBaseImageId), notExists(blocking)))
     .orderBy(asc(rte.createdAt), asc(rte.id));
 }
 
@@ -704,12 +634,7 @@ export const publishRuntimeEnvironmentVersionIfOnlineMatches = (
     if (!locked || locked.onlineVersionId !== expectedOnlineVersionId) return false;
     const ver = await C.getOne(tx, rtev, eq(rtev.id, verId), eq(rtev.environmentId, envId));
     if (ver?.status !== 'ready') return false;
-    return C.updateExists(
-      tx,
-      rte,
-      { onlineVersionId: verId, updatedAt: new Date() },
-      eq(rte.id, envId),
-    );
+    return C.updateExists(tx, rte, { onlineVersionId: verId, updatedAt: new Date() }, eq(rte.id, envId));
   });
 
 // ── Data domains ──────────────────────────────────────────────────────────────
@@ -753,8 +678,7 @@ export const createDataDomain = (
     | 'createdBy'
     | 'ownerBusinessId'
   >,
-) =>
-  C.rethrowUnique(() => C.insertOne(db, dd, { id: newId('dataDomain'), ...i }), throwSlugConflict);
+) => C.rethrowUnique(() => C.insertOne(db, dd, { id: newId('dataDomain'), ...i }), throwSlugConflict);
 
 export const updateDataDomain = (
   db: DbHandle,
@@ -762,55 +686,27 @@ export const updateDataDomain = (
   patch: C.PatchOf<
     Pick<
       typeof dd.$inferInsert,
-      | 'name'
-      | 'slug'
-      | 'description'
-      | 'datasource'
-      | 'connectionEncrypted'
-      | 'queryApprovalMode'
-      | 'ownerBusinessId'
+      'name' | 'slug' | 'description' | 'datasource' | 'connectionEncrypted' | 'queryApprovalMode' | 'ownerBusinessId'
     >
   >,
 ) =>
-  C.rethrowUnique(
-    () => C.updateById(db, dd, id, C.patchFields(patch, { updatedAt: new Date() })),
-    throwSlugConflict,
-  );
+  C.rethrowUnique(() => C.updateById(db, dd, id, C.patchFields(patch, { updatedAt: new Date() })), throwSlugConflict);
 
 export async function deleteDataDomain(db: Transaction, id: string) {
   if (!(await C.forUpd(db, dd, eq(dd.id, id)))) return false;
-  if (
-    await C.existsWhere(
-      db,
-      ddv,
-      eq(ddv.dataDomainId, id),
-      inArray(ddv.status, ['queued', 'building']),
-    )
-  )
+  if (await C.existsWhere(db, ddv, eq(ddv.dataDomainId, id), inArray(ddv.status, ['queued', 'building'])))
     throw new AppError('CONFLICT', '数据域仍有排队或构建中的版本，请等待构建结束');
   await db.update(dd).set({ onlineVersionId: null }).where(eq(dd.id, id));
   await db.delete(dd).where(eq(dd.id, id));
   return true;
 }
 
-export const insertDataDomainVersion = (
-  db: DbHandle,
-  dataDomainId: string,
-  projectFiles: Record<string, string>,
-) => C.insertOne(db, ddv, { id: newId('dataDomainVersion'), dataDomainId, projectFiles });
+export const insertDataDomainVersion = (db: DbHandle, dataDomainId: string, projectFiles: Record<string, string>) =>
+  C.insertOne(db, ddv, { id: newId('dataDomainVersion'), dataDomainId, projectFiles });
 
-export const createDataDomainVersion = (
-  db: Database,
-  dataDomainId: string,
-  projectFiles: Record<string, string>,
-) =>
+export const createDataDomainVersion = (db: Database, dataDomainId: string, projectFiles: Record<string, string>) =>
   db.transaction(async (tx) => {
-    const [d] = await tx
-      .select({ id: dd.id })
-      .from(dd)
-      .where(eq(dd.id, dataDomainId))
-      .limit(1)
-      .for('share');
+    const [d] = await tx.select({ id: dd.id }).from(dd).where(eq(dd.id, dataDomainId)).limit(1).for('share');
     return d ? insertDataDomainVersion(tx, dataDomainId, projectFiles) : null;
   });
 
@@ -822,45 +718,18 @@ export const listDataDomainVersions = (db: DbHandle, dataDomainId: string) =>
   });
 
 export const claimDataDomainVersionBuild = (db: DbHandle, id: string) =>
-  C.updateById(
-    db,
-    ddv,
-    id,
-    { status: 'building', updatedAt: new Date() },
-    eq(ddv.status, 'queued'),
-  );
+  C.updateById(db, ddv, id, { status: 'building', updatedAt: new Date() }, eq(ddv.status, 'queued'));
 
 export const completeDataDomainVersionBuild = (db: DbHandle, id: string, mdlManifest: string) =>
-  C.updateById(
-    db,
-    ddv,
-    id,
-    { status: 'ready', mdlManifest, updatedAt: new Date() },
-    eq(ddv.status, 'building'),
-  );
+  C.updateById(db, ddv, id, { status: 'ready', mdlManifest, updatedAt: new Date() }, eq(ddv.status, 'building'));
 
-export const failDataDomainVersionBuild = (
-  db: DbHandle,
-  id: string,
-  expectedStatus: 'queued' | 'building',
-) =>
-  C.updateById(
-    db,
-    ddv,
-    id,
-    { status: 'failed', updatedAt: new Date() },
-    eq(ddv.status, expectedStatus),
-  );
+export const failDataDomainVersionBuild = (db: DbHandle, id: string, expectedStatus: 'queued' | 'building') =>
+  C.updateById(db, ddv, id, { status: 'failed', updatedAt: new Date() }, eq(ddv.status, expectedStatus));
 
 export const listStaleBuildingDataDomainVersions = (db: DbHandle, olderThan: Date) =>
   C.listRows(db, ddv, { where: [eq(ddv.status, 'building'), lt(ddv.updatedAt, olderThan)] });
 
-export const failStaleDataDomainVersionBuild = (
-  db: DbHandle,
-  id: string,
-  olderThan: Date,
-  text: string,
-) =>
+export const failStaleDataDomainVersionBuild = (db: DbHandle, id: string, olderThan: Date, text: string) =>
   C.updateById(
     db,
     ddv,
@@ -870,12 +739,7 @@ export const failStaleDataDomainVersionBuild = (
     lt(ddv.updatedAt, olderThan),
   );
 
-export async function appendDataDomainVersionLog(
-  db: DbHandle,
-  id: string,
-  chunk: string,
-  sourceTruncated = false,
-) {
+export async function appendDataDomainVersionLog(db: DbHandle, id: string, chunk: string, sourceTruncated = false) {
   if (!chunk && !sourceTruncated) return;
   await db
     .update(ddv)
@@ -888,8 +752,7 @@ export const publishDataDomainVersion = (db: Database, dataDomainId: string, ver
     if (!(await C.forUpd(tx, dd, eq(dd.id, dataDomainId)))) return null;
     const ver = await C.getOne(tx, ddv, eq(ddv.id, versionId), eq(ddv.dataDomainId, dataDomainId));
     if (!ver) throw new AppError('NOT_FOUND', '该版本不属于当前数据域');
-    if (ver.status !== 'ready')
-      throw new AppError('CONFLICT', '只有构建完成的版本才能设为线上版本');
+    if (ver.status !== 'ready') throw new AppError('CONFLICT', '只有构建完成的版本才能设为线上版本');
     return C.updateById(tx, dd, dataDomainId, {
       onlineVersionId: versionId,
       updatedAt: new Date(),
@@ -919,13 +782,8 @@ export const upsertDataDomainIdentity = (
 export const deleteDataDomainIdentity = (db: DbHandle, dataDomainId: string, businessId: string) =>
   C.deleteWhere(db, ddi, eq(ddi.dataDomainId, dataDomainId), eq(ddi.businessId, businessId));
 
-export const resolveDataDomainSessionProperties = async (
-  db: DbHandle,
-  dataDomainId: string,
-  businessId: string,
-) =>
-  (await C.getOne(db, ddi, eq(ddi.dataDomainId, dataDomainId), eq(ddi.businessId, businessId)))
-    ?.properties ?? null;
+export const resolveDataDomainSessionProperties = async (db: DbHandle, dataDomainId: string, businessId: string) =>
+  (await C.getOne(db, ddi, eq(ddi.dataDomainId, dataDomainId), eq(ddi.businessId, businessId)))?.properties ?? null;
 
 export const writeDataDomainQueryLog = async (
   db: DbHandle,
@@ -947,11 +805,7 @@ export const listDataDomainQueryLogs = (
   C.listKeyset(db, ddql, {
     cursor: o.cursor,
     limit: o.limit,
-    where: [
-      eq(ddql.dataDomainId, o.dataDomainId),
-      C.optEq(ddql.status, o.status),
-      C.optEq(ddql.runId, o.runId),
-    ],
+    where: [eq(ddql.dataDomainId, o.dataDomainId), C.optEq(ddql.status, o.status), C.optEq(ddql.runId, o.runId)],
   });
 
 export const getLatestDataDomainQueryApproval = async (
@@ -960,11 +814,7 @@ export const getLatestDataDomainQueryApproval = async (
 ) =>
   C.first(
     await C.listRows(db, ddqa, {
-      where: [
-        eq(ddqa.dataDomainId, o.dataDomainId),
-        eq(ddqa.runId, o.runId),
-        eq(ddqa.sqlHash, o.sqlHash),
-      ],
+      where: [eq(ddqa.dataDomainId, o.dataDomainId), eq(ddqa.runId, o.runId), eq(ddqa.sqlHash, o.sqlHash)],
       orderBy: [desc(ddqa.requestedAt), desc(ddqa.id)],
       limit: 1,
     }),
@@ -1029,17 +879,11 @@ export const createDataDomainEnrichmentProposal = (
   i: { dataDomainId: string; sourceVersionId: string; instruction: string; createdBy: string },
 ) =>
   db.transaction(async (tx) => {
-    const [d] = await tx
-      .select({ id: dd.id })
-      .from(dd)
-      .where(eq(dd.id, i.dataDomainId))
-      .limit(1)
-      .for('share');
+    const [d] = await tx.select({ id: dd.id }).from(dd).where(eq(dd.id, i.dataDomainId)).limit(1).for('share');
     return d ? C.insertOne(tx, ddep, { id: newId('dataDomainEnrichmentProposal'), ...i }) : null;
   });
 
-export const getDataDomainEnrichmentProposal = (db: DbHandle, id: string) =>
-  C.getById(db, ddep, id);
+export const getDataDomainEnrichmentProposal = (db: DbHandle, id: string) => C.getById(db, ddep, id);
 export const listDataDomainEnrichmentProposals = (db: DbHandle, dataDomainId: string) =>
   C.listRows(db, ddep, {
     where: [eq(ddep.dataDomainId, dataDomainId)],
@@ -1050,33 +894,15 @@ export const completeDataDomainEnrichmentProposal = (
   db: DbHandle,
   id: string,
   i: { summary: string; projectFiles: Record<string, string> },
-) =>
-  C.updateById(
-    db,
-    ddep,
-    id,
-    { status: 'ready', ...i, updatedAt: new Date() },
-    eq(ddep.status, 'generating'),
-  );
+) => C.updateById(db, ddep, id, { status: 'ready', ...i, updatedAt: new Date() }, eq(ddep.status, 'generating'));
 
 export const failDataDomainEnrichmentProposal = (db: DbHandle, id: string, error: string) =>
-  C.updateById(
-    db,
-    ddep,
-    id,
-    { status: 'failed', error, updatedAt: new Date() },
-    eq(ddep.status, 'generating'),
-  );
+  C.updateById(db, ddep, id, { status: 'failed', error, updatedAt: new Date() }, eq(ddep.status, 'generating'));
 
 export const listStaleGeneratingDataDomainEnrichmentProposals = (db: DbHandle, olderThan: Date) =>
   C.listRows(db, ddep, { where: [eq(ddep.status, 'generating'), lt(ddep.updatedAt, olderThan)] });
 
-export const failStaleDataDomainEnrichmentProposal = (
-  db: DbHandle,
-  id: string,
-  olderThan: Date,
-  error: string,
-) =>
+export const failStaleDataDomainEnrichmentProposal = (db: DbHandle, id: string, olderThan: Date, error: string) =>
   C.updateById(
     db,
     ddep,

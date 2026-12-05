@@ -1,22 +1,7 @@
 import { QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider } from '@tanstack/react-router';
-import {
-  Toast,
-  ToastAction,
-  ToastClose,
-  ToastDescription,
-  ToastRegion,
-  ToastTitle,
-} from '@ui-sdk/react/toast';
-import {
-  CircleAlert,
-  CircleCheck,
-  Info,
-  Loader2,
-  LucideProvider,
-  TriangleAlert,
-  X,
-} from 'lucide-react';
+import { Toast, ToastAction, ToastClose, ToastDescription, ToastRegion, ToastTitle } from '@ui-sdk/react/toast';
+import { CircleAlert, CircleCheck, Info, Loader2, LucideProvider, TriangleAlert, X } from 'lucide-react';
 import { UiAgentHost } from './components/ui-agent-host.js';
 import { queryClient } from './lib/queries/client.js';
 import { toast } from './lib/toast.js';
@@ -33,34 +18,19 @@ export function App() {
               {(state) => (
                 <>
                   {state.type === 'success' && (
-                    <CircleCheck
-                      aria-hidden="true"
-                      className="mt-0.5 size-4 shrink-0 text-success"
-                    />
+                    <CircleCheck aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-success" />
                   )}
                   {state.type === 'info' && (
-                    <Info
-                      aria-hidden="true"
-                      className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-                    />
+                    <Info aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
                   )}
                   {state.type === 'warning' && (
-                    <TriangleAlert
-                      aria-hidden="true"
-                      className="mt-0.5 size-4 shrink-0 text-warning"
-                    />
+                    <TriangleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-warning" />
                   )}
                   {state.type === 'error' && (
-                    <CircleAlert
-                      aria-hidden="true"
-                      className="mt-0.5 size-4 shrink-0 text-danger"
-                    />
+                    <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0 text-danger" />
                   )}
                   {state.type === 'loading' && (
-                    <Loader2
-                      aria-hidden="true"
-                      className="mt-0.5 size-4 shrink-0 animate-spin text-muted-foreground"
-                    />
+                    <Loader2 aria-hidden="true" className="mt-0.5 size-4 shrink-0 animate-spin text-muted-foreground" />
                   )}
                   <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <ToastTitle className="text-sm font-medium" />

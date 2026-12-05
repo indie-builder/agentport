@@ -3,12 +3,7 @@ import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { CircleDot, icons, type LucideIcon } from 'lucide-react';
 import * as React from 'react';
 import { Markdown } from '../../components/markdown.js';
-import {
-  Accordion,
-  AccordionContent,
-  AccordionItem,
-  AccordionTrigger,
-} from '../../components/ui/accordion.js';
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '../../components/ui/accordion.js';
 import { Button } from '../../components/ui/button.js';
 import { CarouselItem } from '../../components/ui/carousel.js';
 import { Separator } from '../../components/ui/separator.js';
@@ -67,8 +62,7 @@ function IconRenderer({ props }: RenderProps<{ name: string; category?: string }
     .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
     .join('');
   const fb = props.category ? CATEGORY_FALLBACKS[props.category.trim().toLowerCase()] : undefined;
-  const Icon =
-    lookupIcon(pascal) ?? lookupIcon(raw) ?? (fb ? lookupIcon(fb) : undefined) ?? CircleDot;
+  const Icon = lookupIcon(pascal) ?? lookupIcon(raw) ?? (fb ? lookupIcon(fb) : undefined) ?? CircleDot;
   return <Icon aria-hidden="true" />;
 }
 
@@ -102,10 +96,7 @@ function CardRenderer({
   const sources = React.useMemo<CardSource[]>(
     () =>
       asArray(props.sources)
-        .filter(
-          (s): s is { url?: string; title?: string; sourceName?: string } =>
-            s != null && typeof s === 'object',
-        )
+        .filter((s): s is { url?: string; title?: string; sourceName?: string } => s != null && typeof s === 'object')
         .map((s) => {
           const url = safeUrl(s.url);
           return {
@@ -118,9 +109,7 @@ function CardRenderer({
   );
   return (
     <div className={cn('flex min-w-0 flex-col gap-4 rounded-card p-3', NESTED_CARD_CLS)}>
-      <CardSourceContext.Provider value={sources}>
-        {renderNode(props.children)}
-      </CardSourceContext.Provider>
+      <CardSourceContext.Provider value={sources}>{renderNode(props.children)}</CardSourceContext.Provider>
       {sources.length > 0 ? (
         <div className="flex min-w-0 flex-col gap-1 border-t border-line pt-3">
           {sources.map((s, i) => (
@@ -179,9 +168,7 @@ function TabsRenderer({ props, renderNode }: RenderProps<{ items: unknown[] }>) 
   const touched = React.useRef(false);
   const prevSizes = React.useRef<Record<string, number> | null>(null);
   const resolved = entries.some((e) => e.value === active) ? active : (entries[0]?.value ?? '');
-  const sig = entries
-    .map((e) => `${e.value}\u0001${JSON.stringify(e.itemProps?.content)?.length ?? 0}`)
-    .join('\u0000');
+  const sig = entries.map((e) => `${e.value}\u0001${JSON.stringify(e.itemProps?.content)?.length ?? 0}`).join('\u0000');
 
   React.useEffect(() => {
     if (touched.current || !streaming) return;
@@ -194,10 +181,7 @@ function TabsRenderer({ props, renderNode }: RenderProps<{ items: unknown[] }>) 
     const base = prevSizes.current;
     prevSizes.current = Object.fromEntries(pairs);
     if (!base) return;
-    const candidate = pairs.reduce<string | null>(
-      (acc, [v, n]) => (n > (base[v] ?? 0) ? v : acc),
-      null,
-    );
+    const candidate = pairs.reduce<string | null>((acc, [v, n]) => (n > (base[v] ?? 0) ? v : acc), null);
     if (candidate && candidate !== resolved) setActive(candidate);
   }, [streaming, sig, resolved]);
 
@@ -277,8 +261,7 @@ function AccordionRenderer({ props, renderNode }: RenderProps<{ items: unknown[]
     const vals = valuesKey ? valuesKey.split('\u0000') : [];
     if (!touched.current) {
       if (prevCount.current === null && vals.length > 0) autoIdx.current = 0;
-      else if (prevCount.current !== null && vals.length > prevCount.current)
-        autoIdx.current = vals.length - 1;
+      else if (prevCount.current !== null && vals.length > prevCount.current) autoIdx.current = vals.length - 1;
       const target = vals[autoIdx.current];
       if (target && target !== firstOpen) setOpen([target]);
     }
@@ -299,16 +282,11 @@ function AccordionRenderer({ props, renderNode }: RenderProps<{ items: unknown[]
   );
 }
 
-function SectionBlockRenderer({
-  props,
-  renderNode,
-}: RenderProps<{ sections: unknown[]; isFoldable?: boolean }>) {
+function SectionBlockRenderer({ props, renderNode }: RenderProps<{ sections: unknown[]; isFoldable?: boolean }>) {
   const entries = keyedItems(props.sections, 'section');
   const baseId = React.useId();
   const streaming = useIsStreaming();
-  const [openItems, setOpenItems] = React.useState<string[]>(() =>
-    entries[0] ? [entries[0].value] : [],
-  );
+  const [openItems, setOpenItems] = React.useState<string[]>(() => (entries[0] ? [entries[0].value] : []));
   const userSelected = React.useRef(false);
   const prevCount = React.useRef(0);
   const prevStreaming = React.useRef(streaming);
@@ -336,11 +314,7 @@ function SectionBlockRenderer({
     return (
       <div className="flex min-w-0 flex-col gap-4">
         {entries.map(({ itemProps, value }, i) => (
-          <section
-            key={value}
-            aria-labelledby={`${baseId}-section-${i}`}
-            className="flex flex-col gap-2"
-          >
+          <section key={value} aria-labelledby={`${baseId}-section-${i}`} className="flex flex-col gap-2">
             <h3 id={`${baseId}-section-${i}`} className="text-base font-medium break-words text-fg">
               {String(itemProps?.trigger ?? '')}
             </h3>
@@ -406,10 +380,7 @@ function StepsRenderer({ props, renderNode }: RenderProps<{ items: unknown[] }>)
   );
 }
 
-function CarouselRenderer({
-  props,
-  renderNode,
-}: RenderProps<{ children: unknown[][]; variant?: 'card' | 'sunk' }>) {
+function CarouselRenderer({ props, renderNode }: RenderProps<{ children: unknown[][]; variant?: 'card' | 'sunk' }>) {
   const slides = (props.children ?? []).filter((s) => Array.isArray(s));
   if (slides.length === 0) return null;
   const keys = uniqueKeys(slides, (slide) => {
@@ -421,9 +392,7 @@ function CarouselRenderer({
       ? hint
       : slide
           .map((n) =>
-            typeof n === 'object' && n !== null
-              ? String((n as { typeName?: unknown }).typeName ?? 'node')
-              : typeof n,
+            typeof n === 'object' && n !== null ? String((n as { typeName?: unknown }).typeName ?? 'node') : typeof n,
           )
           .join('+') || 'slide';
   });
@@ -479,9 +448,7 @@ function ListRenderer({
                 className="size-10 shrink-0 rounded-icon object-cover"
               />
             ) : props.variant !== 'image' ? (
-              <span className="shrink-0 pt-0.5 font-mono text-xs tabular-nums text-muted-foreground">
-                {i + 1}
-              </span>
+              <span className="shrink-0 pt-0.5 font-mono text-xs tabular-nums text-muted-foreground">{i + 1}</span>
             ) : null}
             <ValueText
               value={p.title}
@@ -502,9 +469,7 @@ function ListRenderer({
                 type="button"
                 aria-label={p.title}
                 className="flex w-full min-w-0 items-start justify-start gap-2.5 rounded-item px-1.5 py-2 text-left text-sm font-normal whitespace-normal outline-none transition-colors duration-150 ease-out-soft hover:bg-hover hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-                onClick={() =>
-                  void trigger(p.title, undefined, p.action as Parameters<typeof trigger>[2])
-                }
+                onClick={() => void trigger(p.title, undefined, p.action as Parameters<typeof trigger>[2])}
               >
                 {content}
               </ButtonPrimitive>
@@ -565,12 +530,7 @@ function EntityListRenderer({
         kind === 'body' && 'border-t border-line',
       )}
     >
-      <span
-        className={cn(
-          'min-w-0 break-words text-muted-foreground',
-          kind === 'header' ? 'text-xs' : 'text-sm',
-        )}
-      >
+      <span className={cn('min-w-0 break-words text-muted-foreground', kind === 'header' ? 'text-xs' : 'text-sm')}>
         {row.left}
       </span>
       <span
@@ -597,12 +557,8 @@ export const LAYOUT_RENDERERS: Record<string, AnyRenderer> = {
   CardHeader: ({ props }: RenderProps<{ title?: string; subtitle?: string }>) =>
     props.title || props.subtitle ? (
       <div className="flex min-w-0 flex-col gap-1">
-        {props.title ? (
-          <h2 className="text-base font-medium break-words text-fg">{props.title}</h2>
-        ) : null}
-        {props.subtitle ? (
-          <p className="text-sm break-words text-muted-foreground">{props.subtitle}</p>
-        ) : null}
+        {props.title ? <h2 className="text-base font-medium break-words text-fg">{props.title}</h2> : null}
+        {props.subtitle ? <p className="text-sm break-words text-muted-foreground">{props.subtitle}</p> : null}
       </div>
     ) : null,
   InlineHeader: ({ props }: RenderProps<{ heading: string; description?: string }>) =>
@@ -614,9 +570,7 @@ export const LAYOUT_RENDERERS: Record<string, AnyRenderer> = {
         ) : null}
       </div>
     ) : null,
-  Separator: ({
-    props,
-  }: RenderProps<{ orientation?: 'horizontal' | 'vertical'; decorative?: boolean }>) => (
+  Separator: ({ props }: RenderProps<{ orientation?: 'horizontal' | 'vertical'; decorative?: boolean }>) => (
     <Separator
       orientation={props.orientation ?? 'horizontal'}
       {...(props.decorative === undefined ? {} : { decorative: props.decorative })}
@@ -638,10 +592,7 @@ export const LAYOUT_RENDERERS: Record<string, AnyRenderer> = {
     layout: 'horizontal' | 'vertical';
   }>) => (
     <div
-      className={cn(
-        'flex min-w-0 gap-2.5',
-        props.layout === 'horizontal' ? 'items-center' : 'flex-col items-start',
-      )}
+      className={cn('flex min-w-0 gap-2.5', props.layout === 'horizontal' ? 'items-center' : 'flex-col items-start')}
     >
       <span
         className={cn(

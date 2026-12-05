@@ -51,9 +51,7 @@ export type SourceReadSnapshot = {
   type: KnowledgeSourceRow['type'];
   config: Record<string, unknown>;
   secretsEncrypted: string | null;
-  ranges: Array<
-    Pick<KnowledgeSourceRangeRow, 'id' | 'kind' | 'externalId' | 'ref' | 'paths' | 'enabled'>
-  >;
+  ranges: Array<Pick<KnowledgeSourceRangeRow, 'id' | 'kind' | 'externalId' | 'ref' | 'paths' | 'enabled'>>;
 };
 export type SourceDocumentPatch = Pick<
   KnowledgeDocumentRow,
@@ -63,10 +61,8 @@ export type Page<T> = C.CursorPage<T>;
 export type PageOptions = { cursor?: string | null; limit?: number };
 
 export const INSERT_CHUNK = 500;
-export const clampDocumentTitle = (title: string) =>
-  [...title].slice(0, KNOWLEDGE_DOCUMENT_TITLE_MAX_CHARS).join('');
-export const pageLimit = (o: PageOptions) =>
-  Math.min(Math.max(o.limit ?? PAGE_LIMIT_DEFAULT, 1), ADMIN_PAGE_LIMIT_MAX);
+export const clampDocumentTitle = (title: string) => [...title].slice(0, KNOWLEDGE_DOCUMENT_TITLE_MAX_CHARS).join('');
+export const pageLimit = (o: PageOptions) => Math.min(Math.max(o.limit ?? PAGE_LIMIT_DEFAULT, 1), ADMIN_PAGE_LIMIT_MAX);
 const toDate = (v: Date | string) => (v instanceof Date ? v : new Date(v));
 
 export const rangeCoversPathSql = (sourcePath: SQL, paths: SQL = sql`r.paths`) =>
@@ -140,11 +136,7 @@ export const disableDocumentsBySourceTx = (tx: Transaction, sourceId: string) =>
     .where(eq(kd.sourceConnectionId, sourceId))
     .returning();
 
-export async function usableSourceChunks(
-  tx: DbHandle,
-  page: KnowledgeWikiPageRow,
-  chunkIds: string[],
-) {
+export async function usableSourceChunks(tx: DbHandle, page: KnowledgeWikiPageRow, chunkIds: string[]) {
   const wanted = new Set(chunkIds);
   if (wanted.size === 0) return { usable: [], unusable: 0 };
   const rows = await tx
@@ -172,25 +164,13 @@ export async function lockWikiSourceScope(tx: Transaction, baseId: string, chunk
     .from(kc)
     .innerJoin(kd, eq(kd.id, kc.documentId))
     .where(and(eq(kc.baseId, baseId), inArray(kc.id, wanted)));
-  const srcIds = [
-    ...new Set(rows.map((r) => r.sourceConnectionId).filter((id): id is string => id != null)),
-  ].sort();
+  const srcIds = [...new Set(rows.map((r) => r.sourceConnectionId).filter((id): id is string => id != null))].sort();
   if (srcIds.length) {
-    await tx
-      .select({ id: ks.id })
-      .from(ks)
-      .where(inArray(ks.id, srcIds))
-      .orderBy(asc(ks.id))
-      .for('share');
+    await tx.select({ id: ks.id }).from(ks).where(inArray(ks.id, srcIds)).orderBy(asc(ks.id)).for('share');
   }
   const docIds = [...new Set(rows.map((r) => r.documentId))].sort();
   if (docIds.length) {
-    await tx
-      .select({ id: kd.id })
-      .from(kd)
-      .where(inArray(kd.id, docIds))
-      .orderBy(asc(kd.id))
-      .for('share');
+    await tx.select({ id: kd.id }).from(kd).where(inArray(kd.id, docIds)).orderBy(asc(kd.id)).for('share');
   }
 }
 
@@ -206,14 +186,9 @@ export async function markWikiStaleByDocumentsTx(tx: Transaction, docIds: string
     .orderBy(asc(kwp.id))
     .for('update');
   await tx.update(kws).set({ stale: true }).where(inArray(kws.documentId, docIds));
-  const staleIds = locked
-    .filter((p) => p.status === 'published' || p.status === 'stale')
-    .map((p) => p.id);
+  const staleIds = locked.filter((p) => p.status === 'published' || p.status === 'stale').map((p) => p.id);
   if (staleIds.length) {
-    await tx
-      .update(kwp)
-      .set({ status: 'stale', updatedAt: new Date() })
-      .where(inArray(kwp.id, staleIds));
+    await tx.update(kwp).set({ status: 'stale', updatedAt: new Date() }).where(inArray(kwp.id, staleIds));
   }
   return pageIds.length;
 }
@@ -226,16 +201,12 @@ async function assertUsableAsrProfile(db: DbHandle, id: string) {
     .from(kmp)
     .where(eq(kmp.id, id))
     .limit(1);
-  if (p?.kind !== 'asr' || !p.enabled)
-    throw new AppError('INVALID_INPUT', ASR_PROFILE_INVALID_MESSAGE);
+  if (p?.kind !== 'asr' || !p.enabled) throw new AppError('INVALID_INPUT', ASR_PROFILE_INVALID_MESSAGE);
 }
 
 export async function createBase(
   db: DbHandle,
-  {
-    id,
-    ...rest
-  }: Omit<typeof kb.$inferInsert, 'id' | 'createdAt' | 'updatedAt'> & { id?: string | undefined },
+  { id, ...rest }: Omit<typeof kb.$inferInsert, 'id' | 'createdAt' | 'updatedAt'> & { id?: string | undefined },
 ) {
   if (rest.asrProfileId != null) await assertUsableAsrProfile(db, rest.asrProfileId);
   return C.insertOne(db, kb, { id: id ?? newId('knowledgeBase'), ...rest });
@@ -243,8 +214,7 @@ export async function createBase(
 
 export const getBase = (db: Database, id: string) => C.getById(db, kb, id);
 export const deleteBase = (db: Database, id: string) => C.deleteById(db, kb, id);
-export const baseSlugExists = (db: DbHandle, slug: string) =>
-  C.existsWhere(db, kb, eq(kb.slug, slug));
+export const baseSlugExists = (db: DbHandle, slug: string) => C.existsWhere(db, kb, eq(kb.slug, slug));
 export const listBases = (db: Database, o: PageOptions = {}, access?: ResourceAccessFilter) =>
   C.listKeyset(db, kb, {
     cursor: o.cursor,
@@ -275,12 +245,7 @@ export const listPinnedBaseIds = (db: Database, businessId: string) =>
     orderBy: [desc(kbp.pinnedAt)],
   });
 
-export async function setBasePin(
-  db: Database,
-  businessId: string,
-  baseId: string,
-  pinned: boolean,
-) {
+export async function setBasePin(db: Database, businessId: string, baseId: string, pinned: boolean) {
   if (pinned) await db.insert(kbp).values({ businessId, baseId }).onConflictDoNothing();
   else await C.deleteWhere(db, kbp, eq(kbp.businessId, businessId), eq(kbp.baseId, baseId));
 }
@@ -323,11 +288,7 @@ export async function getBaseSummary(db: Database, baseId: string) {
     folders: r.folders,
     tags: r.tags,
     lastJob:
-      r.last_job_id &&
-      r.last_job_type &&
-      r.last_job_status &&
-      r.last_job_created_at &&
-      r.last_job_updated_at
+      r.last_job_id && r.last_job_type && r.last_job_status && r.last_job_created_at && r.last_job_updated_at
         ? {
             id: r.last_job_id,
             type: r.last_job_type,
@@ -434,8 +395,7 @@ export const findTagByName = (db: Database, baseId: string, name: string) =>
 export const getTag = (db: Database, id: string) => C.getById(db, kt, id);
 export const listTags = (db: Database, baseId: string) =>
   C.listRows(db, kt, { where: [eq(kt.baseId, baseId)], orderBy: [asc(kt.name)] });
-export const updateTag = (db: Database, id: string, name: string) =>
-  C.updateById(db, kt, id, { name });
+export const updateTag = (db: Database, id: string, name: string) => C.updateById(db, kt, id, { name });
 export const deleteTag = (db: Database, id: string) => C.deleteById(db, kt, id);
 
 export async function upsertTag(db: Database, baseId: string, name: string) {
@@ -454,11 +414,7 @@ export async function upsertTags(db: DbHandle, baseId: string, names: string[]) 
     rows.push(
       ...(await db
         .insert(kt)
-        .values(
-          unique
-            .slice(i, i + INSERT_CHUNK)
-            .map((name) => ({ id: newId('knowledgeTag'), baseId, name })),
-        )
+        .values(unique.slice(i, i + INSERT_CHUNK).map((name) => ({ id: newId('knowledgeTag'), baseId, name })))
         .onConflictDoNothing()
         .returning()),
     );
@@ -466,9 +422,7 @@ export async function upsertTags(db: DbHandle, baseId: string, names: string[]) 
   const got = new Set(rows.map((r) => r.name));
   const missing = unique.filter((n) => !got.has(n));
   if (missing.length)
-    rows.push(
-      ...(await C.listRows(db, kt, { where: [eq(kt.baseId, baseId), inArray(kt.name, missing)] })),
-    );
+    rows.push(...(await C.listRows(db, kt, { where: [eq(kt.baseId, baseId), inArray(kt.name, missing)] })));
   const byName = new Map(rows.map((r) => [r.name, r]));
   return unique.map((n) => {
     const r = byName.get(n);
@@ -490,20 +444,12 @@ export async function setDocumentTags(db: Database, docId: string, tagIds: strin
   );
 }
 
-export async function reconcileDocumentTags(
-  db: Database,
-  docId: string,
-  baseId: string,
-  names: string[],
-) {
+export async function reconcileDocumentTags(db: Database, docId: string, baseId: string, names: string[]) {
   const targetIds = new Set((await upsertTags(db, baseId, names)).map((r) => r.id));
   await db.transaction(async (tx) => {
-    const curIds = new Set(
-      await C.pluck(tx, kdt, kdt.tagId, { where: [eq(kdt.documentId, docId)] }),
-    );
+    const curIds = new Set(await C.pluck(tx, kdt, kdt.tagId, { where: [eq(kdt.documentId, docId)] }));
     const removed = [...curIds].filter((id) => !targetIds.has(id));
-    if (removed.length)
-      await tx.delete(kdt).where(and(eq(kdt.documentId, docId), inArray(kdt.tagId, removed)));
+    if (removed.length) await tx.delete(kdt).where(and(eq(kdt.documentId, docId), inArray(kdt.tagId, removed)));
     const added = [...targetIds].filter((id) => !curIds.has(id));
     if (added.length) {
       await tx
@@ -542,10 +488,8 @@ export async function getDocumentTagNames(db: Database, docIds: string[]) {
 
 // ── Model Profiles ──
 
-export const createModelProfile = (
-  db: DbHandle,
-  i: Omit<typeof kmp.$inferInsert, 'id' | 'createdAt' | 'updatedAt'>,
-) => C.insertOne(db, kmp, { id: newId('knowledgeModelProfile'), ...i });
+export const createModelProfile = (db: DbHandle, i: Omit<typeof kmp.$inferInsert, 'id' | 'createdAt' | 'updatedAt'>) =>
+  C.insertOne(db, kmp, { id: newId('knowledgeModelProfile'), ...i });
 
 export const listModelProfiles = (db: Database) =>
   db
@@ -570,11 +514,8 @@ export const listModelProfiles = (db: Database) =>
     .orderBy(asc(kmp.kind), asc(kmp.name));
 
 export const getModelProfileWithSecret = (db: Database, id: string) => C.getById(db, kmp, id);
-export const findModelProfileByName = (
-  db: DbHandle,
-  kind: KnowledgeModelProfileRow['kind'],
-  name: string,
-) => C.getOne(db, kmp, eq(kmp.kind, kind), eq(kmp.name, name));
+export const findModelProfileByName = (db: DbHandle, kind: KnowledgeModelProfileRow['kind'], name: string) =>
+  C.getOne(db, kmp, eq(kmp.kind, kind), eq(kmp.name, name));
 export const deleteModelProfile = (db: DbHandle, id: string) => C.deleteById(db, kmp, id);
 export const updateModelProfile = (
   db: Database,
@@ -602,8 +543,7 @@ async function applyWikiStructureTx(tx: Transaction, page: KnowledgeWikiPageRow,
   if (p.parentId != null) {
     const parentBase = await C.val(tx, kwp, kwp.baseId, eq(kwp.id, p.parentId));
     if (!parentBase) throw new AppError('NOT_FOUND', '父 Wiki 页面不存在');
-    if (parentBase !== page.baseId)
-      throw new AppError('INVALID_INPUT', '父 Wiki 页面属于其他知识库');
+    if (parentBase !== page.baseId) throw new AppError('INVALID_INPUT', '父 Wiki 页面属于其他知识库');
     const cycle = await tx.execute<{ id: string }>(sql`
       with recursive ancestors as (
         select id, parent_id from knowledge_wiki_pages where id = ${p.parentId}
@@ -644,22 +584,14 @@ export async function createWikiPage(
 }
 
 export const listWikiSourcesByPageIds = (db: DbHandle, pageIds: string[]) =>
-  pageIds.length
-    ? C.listRows(db, kws, { where: [inArray(kws.pageId, pageIds)] })
-    : Promise.resolve([]);
+  pageIds.length ? C.listRows(db, kws, { where: [inArray(kws.pageId, pageIds)] }) : Promise.resolve([]);
 export const getWikiPage = (db: DbHandle, id: string) => C.getById(db, kwp, id);
 export const listWikiPages = (db: Database, baseId: string, o: PageOptions = {}) =>
   C.listKeyset(db, kwp, { where: [eq(kwp.baseId, baseId)], cursor: o.cursor, limit: pageLimit(o) });
 
 const latestWikiVerId = async (db: DbHandle, pageId: string) =>
-  (
-    await db
-      .select({ id: kwv.id })
-      .from(kwv)
-      .where(eq(kwv.pageId, pageId))
-      .orderBy(desc(kwv.version))
-      .limit(1)
-  )[0]?.id ?? null;
+  (await db.select({ id: kwv.id }).from(kwv).where(eq(kwv.pageId, pageId)).orderBy(desc(kwv.version)).limit(1))[0]
+    ?.id ?? null;
 
 export const saveWikiDraft = (
   db: Database,
@@ -681,10 +613,7 @@ export const saveWikiDraft = (
   db.transaction(async (tx) => {
     const page = await C.forUpd(tx, kwp, eq(kwp.id, pageId));
     if (!page) return null;
-    if (
-      i.expectedVersion !== undefined &&
-      (await latestWikiVerId(tx, pageId)) !== i.expectedVersion
-    ) {
+    if (i.expectedVersion !== undefined && (await latestWikiVerId(tx, pageId)) !== i.expectedVersion) {
       throw new AppError('CONFLICT_STALE', 'Wiki 页面已被修改，请刷新后重试');
     }
     if (i.structure) await applyWikiStructureTx(tx, page, i.structure);
@@ -711,8 +640,7 @@ export async function publishWikiVersionTx(tx: Transaction, pageId: string, verI
   const page = await C.forUpd(tx, kwp, eq(kwp.id, pageId));
   if (!page) return null;
   const checked = await usableSourceChunks(tx, page, ver.sourceChunkIds);
-  if (checked.unusable > 0)
-    throw new AppError('CONFLICT', '草稿引用的来源已删除或禁用，请重新生成后再发布');
+  if (checked.unusable > 0) throw new AppError('CONFLICT', '草稿引用的来源已删除或禁用，请重新生成后再发布');
   const row = await C.updateById(tx, kwp, pageId, {
     currentVersionId: ver.id,
     status: 'published',
@@ -767,21 +695,13 @@ export const updateWikiPageStructure = (
   db.transaction(async (tx) => {
     const page = await C.forUpd(tx, kwp, eq(kwp.id, pageId));
     if (!page) return null;
-    if (
-      expectedVersionId !== undefined &&
-      (await latestWikiVerId(tx, pageId)) !== expectedVersionId
-    ) {
+    if (expectedVersionId !== undefined && (await latestWikiVerId(tx, pageId)) !== expectedVersionId) {
       throw new AppError('CONFLICT_STALE', 'Wiki 页面已被修改，请刷新后重试');
     }
     return applyWikiStructureTx(tx, page, rest);
   });
 
-export async function getWikiVersionDiff(
-  db: Database,
-  pageId: string,
-  fromId: string,
-  toId: string,
-) {
+export async function getWikiVersionDiff(db: Database, pageId: string, fromId: string, toId: string) {
   const vers = await C.listRows(db, kwv, {
     where: [eq(kwv.pageId, pageId), inArray(kwv.id, [fromId, toId])],
   });

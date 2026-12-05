@@ -13,12 +13,7 @@ const K = repo.knowledge;
 
 type SearchQuery = Omit<
   S.KnowledgeSearchQuery,
-  | 'kinds'
-  | 'minVectorScore'
-  | 'diagnostics'
-  | 'onlyRecommended'
-  | 'faqPriority'
-  | 'faqDirectAnswerThreshold'
+  'kinds' | 'minVectorScore' | 'diagnostics' | 'onlyRecommended' | 'faqPriority' | 'faqDirectAnswerThreshold'
 > & {
   kinds?: readonly (typeof ALL_KINDS)[number][];
   minVectorScore?: number;
@@ -95,17 +90,10 @@ async function vecRows(db: Database, s: Scope, vec: number[], min: number, role:
   );
 }
 
-async function loadProfile(
-  db: Database,
-  id: string | null,
-  kind: 'embedding' | 'rerank',
-  secretKey: string,
-) {
+async function loadProfile(db: Database, id: string | null, kind: 'embedding' | 'rerank', secretKey: string) {
   const p = id ? await K.getModelProfileWithSecret(db, id) : null;
   if (!p?.enabled || p.kind !== kind) return null;
-  const apiKey = p.secretsEncrypted
-    ? (await C.decryptSecrets(p.secretsEncrypted, secretKey)).apiKey
-    : undefined;
+  const apiKey = p.secretsEncrypted ? (await C.decryptSecrets(p.secretsEncrypted, secretKey)).apiKey : undefined;
   return { ...p, ...(apiKey && { apiKey }) };
 }
 
@@ -198,9 +186,7 @@ export async function searchKnowledge(
   const fused = [...merged.values()].sort((a, b) => b.rrf - a.rrf).slice(0, 30);
 
   const faqVerIds = [
-    ...new Set(
-      fused.filter(({ row }) => row.content_kind === 'faq').map(({ row }) => row.version_id),
-    ),
+    ...new Set(fused.filter(({ row }) => row.content_kind === 'faq').map(({ row }) => row.version_id)),
   ];
   const faq = new Map<string, S.KnowledgeFaq>(
     faqVerIds.length
@@ -212,10 +198,7 @@ export async function searchKnowledge(
       : [],
   );
   const negs = new Map(
-    [...faq].map(([id, d]) => [
-      id,
-      new Set(d.negativeQuestions.map(normalizeFaqQuestion).filter(Boolean)),
-    ]),
+    [...faq].map(([id, d]) => [id, new Set(d.negativeQuestions.map(normalizeFaqQuestion).filter(Boolean))]),
   );
   const qKey = normalizeFaqQuestion(query.q);
   const cands = faq.size
@@ -234,8 +217,7 @@ export async function searchKnowledge(
     const c = pickedAns.get(vId);
     if (c) return c;
     const p = d.answers[randomInt(Math.max(d.answers.length, 1))];
-    const chosen =
-      strat(d) === 'random' && d.answers.length > 1 && p !== undefined ? [p] : d.answers;
+    const chosen = strat(d) === 'random' && d.answers.length > 1 && p !== undefined ? [p] : d.answers;
     pickedAns.set(vId, chosen);
     return chosen;
   };
@@ -293,9 +275,7 @@ export async function searchKnowledge(
 
   const seenFaq = new Set<string>();
   ordered = ordered.filter(
-    ({ row }) =>
-      row.content_kind !== 'faq' ||
-      (!seenFaq.has(row.document_id) && Boolean(seenFaq.add(row.document_id))),
+    ({ row }) => row.content_kind !== 'faq' || (!seenFaq.has(row.document_id) && Boolean(seenFaq.add(row.document_id))),
   );
   if (query.faqPriority) {
     const faqs = ordered.filter(({ row }) => row.content_kind === 'faq');
@@ -305,9 +285,7 @@ export async function searchKnowledge(
 
   const limited = ordered.slice(0, query.limit);
   const parents = new Map<string, string>();
-  const wanted = limited
-    .map(({ row }) => row)
-    .filter((r) => r.parent_ordinal !== null && r.content_kind !== 'faq');
+  const wanted = limited.map(({ row }) => row).filter((r) => r.parent_ordinal !== null && r.content_kind !== 'faq');
   if (wanted.length) {
     const pRows = await db.execute<{
       version_id: string;
@@ -353,8 +331,7 @@ export async function searchKnowledge(
       scoreKind: rScore === null ? 'rrf' : 'rerank',
       image: imgP.success ? imgP.data.image : null,
       target,
-      targetVersionId:
-        row.content_kind === 'wiki' ? (row.wiki_version_id ?? row.version_id) : row.version_id,
+      targetVersionId: row.content_kind === 'wiki' ? (row.wiki_version_id ?? row.version_id) : row.version_id,
       locator: row.locator,
       parentContent: fd
         ? ans.join('\n\n')
@@ -368,9 +345,7 @@ export async function searchKnowledge(
             answerStrategy: strat(fd),
             isRecommended: fd.isRecommended !== false,
             matchedQuestion:
-              typeof row.metadata.matchedQuestion === 'string'
-                ? row.metadata.matchedQuestion
-                : row.content,
+              typeof row.metadata.matchedQuestion === 'string' ? row.metadata.matchedQuestion : row.content,
             questionKind: row.metadata.questionKind === 'similar' ? 'similar' : 'standard',
           }
         : null,
@@ -381,8 +356,7 @@ export async function searchKnowledge(
   if (query.faqPriority && !degraded) {
     const th = query.faqDirectAnswerThreshold ?? 0.9;
     for (const h of hits) {
-      if (h.target.kind !== 'faq' || !h.faq || h.scores.vector === null || h.scores.vector < th)
-        continue;
+      if (h.target.kind !== 'faq' || !h.faq || h.scores.vector === null || h.scores.vector < th) continue;
       if (
         !directAnswer ||
         h.scores.vector > directAnswer.vectorScore ||
@@ -447,11 +421,7 @@ export async function evaluateBase(
         if (!p || p.baseId !== id) C.fail('INVALID_INPUT', `期望 Wiki 页面不属于该知识库：${t.id}`);
       } else {
         const doc = await K.getDocument(d.db, t.id);
-        if (
-          !doc ||
-          doc.baseId !== id ||
-          doc.contentKind !== (t.kind === 'faq' ? 'faq' : 'document')
-        )
+        if (!doc || doc.baseId !== id || doc.contentKind !== (t.kind === 'faq' ? 'faq' : 'document'))
           C.fail('INVALID_INPUT', `期望目标不属于该知识库：${t.id}`);
       }
     }

@@ -14,8 +14,7 @@ export type CiCache = {
     planned: PlannedStage,
     readEnabled: boolean,
   ) => Promise<
-    | { hit: true; seconds: number }
-    | { hit: false; prepared: PreparedStageCache | null; backendDistMismatch?: boolean }
+    { hit: true; seconds: number } | { hit: false; prepared: PreparedStageCache | null; backendDistMismatch?: boolean }
   >;
   recordPass: (prepared: PreparedStageCache | null) => Promise<void>;
   flush: () => Promise<void>;
@@ -63,25 +62,19 @@ const OPENUI_TEST_EXTRA = new Set([
 ]);
 
 export const isCacheableStage = (s: StageName): boolean => CACHEABLE.has(s);
-const isObj = (v: unknown): v is Record<string, unknown> =>
-  v !== null && typeof v === 'object' && !Array.isArray(v);
+const isObj = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === 'object' && !Array.isArray(v);
 const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const hasSeg = (p: string, s: string) =>
   p === s || p.startsWith(`${s}/`) || p.includes(`/${s}/`) || p.endsWith(`/${s}`);
 const endsAny = (p: string, sfx: readonly string[]) => sfx.some((s) => p.endsWith(s));
 const isFile = (p: string) => existsSync(p) && statSync(p).isFile();
 const TS_JSON_RE = /\.(?:[cm]?[jt]sx?|json)$/;
-const isRootCfg = (f: string) =>
-  f === 'tsconfig.base.json' || f === 'package.json' || f === 'bun.lock';
+const isRootCfg = (f: string) => f === 'tsconfig.base.json' || f === 'package.json' || f === 'bun.lock';
 
 const isPkgCode = (f: string, allowed?: ReadonlySet<string>) => {
   const m = /^packages\/([^/]+)\/(.+)$/.exec(f);
   if (!m?.[1] || !m[2] || (allowed && !allowed.has(m[1]))) return false;
-  return (
-    m[2] === 'package.json' ||
-    m[2] === 'tsconfig.json' ||
-    (m[2].startsWith('src/') && TS_JSON_RE.test(m[2]))
-  );
+  return m[2] === 'package.json' || m[2] === 'tsconfig.json' || (m[2].startsWith('src/') && TS_JSON_RE.test(m[2]));
 };
 const isPkgTest = (f: string, allowed?: ReadonlySet<string>) => {
   const m = /^packages\/([^/]+)\/test\/(.+)$/.exec(f);
@@ -102,9 +95,7 @@ const isGenExcluded = (f: string) =>
   f === 'packages/web/src/routeTree.gen.ts' ||
   f === 'packages/web/src/lib/cn-tables.ts';
 
-const STAGE_PREDICATES: Partial<
-  Record<StageName, (file: string, planned: PlannedStage) => boolean>
-> = {
+const STAGE_PREDICATES: Partial<Record<StageName, (file: string, planned: PlannedStage) => boolean>> = {
   'lint:biome': (f) =>
     ['biome.json', 'package.json', 'bun.lock', '.gitignore'].includes(f) ||
     (!hasSeg(f, '.agents') &&
@@ -118,8 +109,7 @@ const STAGE_PREDICATES: Partial<
       !f.startsWith('packages/core/src/generated/') &&
       (endsAny(f, ['.ts', '.tsx', '.json']) || (f.startsWith('scripts/') && f.endsWith('.mjs')))),
   'lint:focus': (f) =>
-    f === 'scripts/check-focus-contract.mjs' ||
-    (f.startsWith('packages/web/src/') && f.endsWith('.tsx')),
+    f === 'scripts/check-focus-contract.mjs' || (f.startsWith('packages/web/src/') && f.endsWith('.tsx')),
   'lint:design': (f) =>
     [
       'packages/web/.oxlintrc.json',
@@ -161,9 +151,7 @@ const STAGE_PREDICATES: Partial<
   'lint:ratchet': (f) =>
     f === 'scripts/check-ratchets.mjs' ||
     f === 'scripts/baselines/suppressions.json' ||
-    (!f.startsWith('packages/db/migrations/') &&
-      !isGenExcluded(f) &&
-      endsAny(f, ['.ts', '.tsx', '.js', '.mjs'])),
+    (!f.startsWith('packages/db/migrations/') && !isGenExcluded(f) && endsAny(f, ['.ts', '.tsx', '.js', '.mjs'])),
   'lint:lines': (f) =>
     f === 'scripts/check-file-lines.mjs' ||
     f === 'scripts/baselines/file-lines.json' ||
@@ -188,23 +176,16 @@ const STAGE_PREDICATES: Partial<
     f.startsWith('packages/core/src/generated/') ||
     f.startsWith('packages/core/src/openui') ||
     f.startsWith('packages/shared/src/') ||
-    (!p.args.includes('--no-tests') &&
-      (f.startsWith('packages/core/src/') || OPENUI_TEST_EXTRA.has(f))),
+    (!p.args.includes('--no-tests') && (f.startsWith('packages/core/src/') || OPENUI_TEST_EXTRA.has(f))),
   'build:web': (f) =>
-    (f.startsWith('packages/web/') &&
-      !f.startsWith('packages/web/dist/') &&
-      !f.endsWith('.tsbuildinfo')) ||
+    (f.startsWith('packages/web/') && !f.startsWith('packages/web/dist/') && !f.endsWith('.tsbuildinfo')) ||
     isPkgCode(f, WEB_DEP_SET) ||
     f === 'package.json' ||
     f === 'bun.lock',
   'typecheck:backend': (f) => isRootCfg(f) || f === 'tsconfig.json' || isPkgCode(f, BACKEND_SET),
   'typecheck:web': (f) =>
     isRootCfg(f) ||
-    [
-      'packages/web/tsconfig.json',
-      'packages/web/package.json',
-      'packages/web/vite.config.ts',
-    ].includes(f) ||
+    ['packages/web/tsconfig.json', 'packages/web/package.json', 'packages/web/vite.config.ts'].includes(f) ||
     f.startsWith('packages/web/src/') ||
     isPkgCode(f, WEB_DEP_SET),
   'typecheck:scripts': (f) =>
@@ -220,8 +201,7 @@ const STAGE_PREDICATES: Partial<
     (f.startsWith('tests/') && TS_JSON_RE.test(f)) ||
     /^e2e(?:\.[^/]+)?\.config\.ts$/.test(f) ||
     isPkgCode(f),
-  'typecheck:tests': (f) =>
-    isRootCfg(f) || f === 'tsconfig.tests.json' || isPkgTest(f, TEST_PKG_SET) || isPkgCode(f),
+  'typecheck:tests': (f) => isRootCfg(f) || f === 'tsconfig.tests.json' || isPkgTest(f, TEST_PKG_SET) || isPkgCode(f),
 };
 
 let seq = 0;
@@ -299,10 +279,12 @@ export async function createCiCache(root: string): Promise<CiCache> {
   const indexPath = join(cacheDir, 'file-hashes.json');
   const nowMs = Date.now();
 
-  const lsProc = Bun.spawn(
-    ['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
-    { cwd: root, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
-  );
+  const lsProc = Bun.spawn(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'], {
+    cwd: root,
+    stdin: 'ignore',
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
   const [lsCode, lsOut, lsErr, rawIndex] = await Promise.all([
     lsProc.exited,
     new Response(lsProc.stdout).text(),
@@ -358,11 +340,8 @@ export async function createCiCache(root: string): Promise<CiCache> {
       if (!st) return 'missing';
       const racy = st.mtimeMs >= nowMs - MTIME_RACE_MS;
       const c = persisted[rel];
-      if (!racy && c && c.size === st.size && c.mtimeMs === st.mtimeMs && c.ctimeMs === st.ctimeMs)
-        return c.sha256;
-      const sha256 = new Bun.CryptoHasher('sha256')
-        .update(await Bun.file(join(root, rel)).arrayBuffer())
-        .digest('hex');
+      if (!racy && c && c.size === st.size && c.mtimeMs === st.mtimeMs && c.ctimeMs === st.ctimeMs) return c.sha256;
+      const sha256 = new Bun.CryptoHasher('sha256').update(await Bun.file(join(root, rel)).arrayBuffer()).digest('hex');
       if (racy) {
         if (Object.hasOwn(persisted, rel)) {
           delete persisted[rel];
@@ -418,19 +397,14 @@ export async function createCiCache(root: string): Promise<CiCache> {
       const beMismatch = () => storedOut === null || hashBackendDist(root) !== storedOut;
 
       if (!readEnabled)
-        return beMismatch()
-          ? { hit: false, prepared, backendDistMismatch: true }
-          : { hit: false, prepared };
+        return beMismatch() ? { hit: false, prepared, backendDistMismatch: true } : { hit: false, prepared };
       if (!valid || rec.hash !== hash)
-        return isBeTc && beMismatch()
-          ? { hit: false, prepared, backendDistMismatch: true }
-          : { hit: false, prepared };
+        return isBeTc && beMismatch() ? { hit: false, prepared, backendDistMismatch: true } : { hit: false, prepared };
 
       if (planned.stage === 'build:web') {
         if ((await webDistFingerprint(root)) !== storedOut) return { hit: false, prepared };
       } else if (isBeTc) {
-        if (backendDistFingerprint(root) !== storedOut)
-          return { hit: false, prepared, backendDistMismatch: true };
+        if (backendDistFingerprint(root) !== storedOut) return { hit: false, prepared, backendDistMismatch: true };
       } else {
         const deps = TC_DIST_DEPS[planned.stage];
         if (deps && findStaleDistPackages(root, deps).length > 0) return { hit: false, prepared };

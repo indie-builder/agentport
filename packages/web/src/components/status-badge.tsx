@@ -21,10 +21,7 @@ export const StatusBadge = ({
   <Badge variant={TONE[tone]} size="tag" className={className} {...props} />
 );
 
-const BUILD_META: Record<
-  RuntimeEnvironmentVersionStatus,
-  { label: string; icon: typeof CircleCheck; cls: string }
-> = {
+const BUILD_META: Record<RuntimeEnvironmentVersionStatus, { label: string; icon: typeof CircleCheck; cls: string }> = {
   queued: { label: '排队中', icon: Clock, cls: 'text-muted-foreground' },
   building: { label: '构建中', icon: LoaderCircle, cls: 'text-fg' },
   ready: { label: '就绪', icon: CircleCheck, cls: 'text-success' },
@@ -35,10 +32,7 @@ export function BuildStatusLabel({ status }: { status: RuntimeEnvironmentVersion
   const { label, icon: Icon, cls } = BUILD_META[status];
   return (
     <span className={`flex items-center gap-1.5 ${cls}`}>
-      <Icon
-        className={status === 'building' ? 'size-3.5 animate-spin' : 'size-3.5'}
-        aria-hidden="true"
-      />
+      <Icon className={status === 'building' ? 'size-3.5 animate-spin' : 'size-3.5'} aria-hidden="true" />
       {label}
     </span>
   );

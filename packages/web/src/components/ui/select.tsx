@@ -9,10 +9,7 @@ import { cn } from '@/lib/cn';
 export const Select = P.Select;
 export const SelectGroup = styled(P.SelectGroup, 'scroll-my-1 p-1');
 export const SelectValue = styled(P.SelectValue, 'flex flex-1 text-start');
-export const SelectGroupLabel = styled(
-  P.SelectGroupLabel,
-  'px-1.5 py-1 text-xs text-muted-foreground',
-);
+export const SelectGroupLabel = styled(P.SelectGroupLabel, 'px-1.5 py-1 text-xs text-muted-foreground');
 export const SelectContent = styled(
   P.SelectContent,
   'isolate z-50 max-h-(--available-height) data-[slot=select-content]:w-(--anchor-width) min-w-36 max-w-(--available-width) overflow-x-hidden overflow-y-auto overscroll-contain rounded-popover bg-popover p-1 text-popover-foreground shadow-md ring-1 ring-line cds-overlay-enter',
@@ -43,20 +40,13 @@ export const SelectTrigger = ({
     {(s) => (
       <>
         {typeof children === 'function' ? children(s) : children}
-        <ChevronDown
-          aria-hidden="true"
-          className="pointer-events-none size-4 text-muted-foreground"
-        />
+        <ChevronDown aria-hidden="true" className="pointer-events-none size-4 text-muted-foreground" />
       </>
     )}
   </P.SelectTrigger>
 );
 
-export function SelectItem<T = string>({
-  className,
-  children,
-  ...props
-}: ComponentProps<typeof P.SelectItem<T>>) {
+export function SelectItem<T = string>({ className, children, ...props }: ComponentProps<typeof P.SelectItem<T>>) {
   return (
     <P.SelectItem
       className={mergeClassName(

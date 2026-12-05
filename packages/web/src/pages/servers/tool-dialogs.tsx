@@ -11,12 +11,7 @@ import * as F from '../../components/ui/field.js';
 import { FileInput, FileInputTrigger } from '../../components/ui/file-input.js';
 import * as Tb from '../../components/ui/table.js';
 import { Textarea } from '../../components/ui/textarea.js';
-import {
-  formatDateTime,
-  formatDuration,
-  runtimeEnvironmentOptions,
-  shortId,
-} from '../../lib/format.js';
+import { formatDateTime, formatDuration, runtimeEnvironmentOptions, shortId } from '../../lib/format.js';
 import { errorMessage } from '../../lib/orpc.js';
 import * as Q from '../../lib/queries.js';
 import { toastError, toastSuccess } from '../../lib/toast.js';
@@ -43,9 +38,7 @@ export function ToolCatalogDialog(p: {
 }) {
   const res = p.lastTest?.result ?? null;
   const tools = res?.ok ? res.tools : [];
-  const env = res
-    ? (res.runtimeEnvironment ?? null)
-    : (p.server.lastTestRuntimeEnvironment ?? null);
+  const env = res ? (res.runtimeEnvironment ?? null) : (p.server.lastTestRuntimeEnvironment ?? null);
   const testedAt = p.lastTest?.at ?? p.server.lastTestedAt ?? null;
   const ok = res ? res.ok : p.server.lastTestOk === true;
   const keyed = (() => {
@@ -67,10 +60,7 @@ export function ToolCatalogDialog(p: {
       <div className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-muted-foreground">
           {env && (
-            <span
-              className="font-mono"
-              title={`${env.environmentName} · ${env.versionId} · ${env.imageId}`}
-            >
+            <span className="font-mono" title={`${env.environmentName} · ${env.versionId} · ${env.imageId}`}>
               环境 {env.environmentName} · {shortId(env.versionId)}
             </span>
           )}
@@ -123,12 +113,7 @@ export function ToolCatalogDialog(p: {
             }
             action={
               p.canTest && !p.testing ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={p.pending}
-                  onClick={(e) => p.onRetest(e.currentTarget)}
-                >
+                <Button variant="outline" size="sm" disabled={p.pending} onClick={(e) => p.onRetest(e.currentTarget)}>
                   {testedAt ? '重新测试' : '立即测试连接'}
                 </Button>
               ) : undefined
@@ -136,12 +121,7 @@ export function ToolCatalogDialog(p: {
           />
         )}
         {tools.length === 0 && res?.ok && (
-          <ST.EmptyState
-            variant="idle"
-            scale="inline"
-            icon={<I.Wrench />}
-            title="连接成功，但服务未返回可用工具"
-          />
+          <ST.EmptyState variant="idle" scale="inline" icon={<I.Wrench />} title="连接成功，但服务未返回可用工具" />
         )}
         {keyed.length > 0 && (
           <ul aria-label="工具目录" className="flex flex-col divide-y border-y">
@@ -149,9 +129,7 @@ export function ToolCatalogDialog(p: {
               <li key={key} className="flex flex-col gap-2 py-3">
                 <div className="flex flex-wrap items-baseline gap-x-2">
                   <span className="font-mono text-xs text-fg">{t.name}</span>
-                  {t.title && t.title !== t.name && (
-                    <span className="text-xs text-muted-foreground">{t.title}</span>
-                  )}
+                  {t.title && t.title !== t.name && <span className="text-xs text-muted-foreground">{t.title}</span>}
                 </div>
                 {t.description && <p className="text-sm text-muted-foreground">{t.description}</p>}
                 {t.inputSchema && <JsonBlock value={t.inputSchema} maxHeight="12rem" />}
@@ -177,13 +155,9 @@ export function TestEnvironmentDialog(p: {
 }) {
   const options = runtimeEnvironmentOptions(p.environments);
   const lastId =
-    (p.lastTest ? p.lastTest.result.runtimeEnvironment : p.server.lastTestRuntimeEnvironment)
-      ?.environmentId ?? null;
+    (p.lastTest ? p.lastTest.result.runtimeEnvironment : p.server.lastTestRuntimeEnvironment)?.environmentId ?? null;
   const missing = lastId !== null && !p.environments.some((e) => e.id === lastId);
-  const initId =
-    lastId !== null && p.environments.some((e) => e.id === lastId && !e.isDefault)
-      ? lastId
-      : 'default';
+  const initId = lastId !== null && p.environments.some((e) => e.id === lastId && !e.isDefault) ? lastId : 'default';
   const [picked, setPicked] = useState<string | null>(null);
   const envId = picked ?? initId;
   return (
@@ -197,10 +171,7 @@ export function TestEnvironmentDialog(p: {
           <Button variant="outline" onClick={close}>
             取消
           </Button>
-          <Button
-            disabled={p.loading || p.error !== null}
-            onClick={() => finish(() => p.onConfirm(envId))}
-          >
+          <Button disabled={p.loading || p.error !== null} onClick={() => finish(() => p.onConfirm(envId))}>
             开始测试
           </Button>
         </div>
@@ -370,9 +341,7 @@ export function ImportOpenApiDialog(p: {
     >
       <div className="flex flex-col gap-5">
         <F.Field className="gap-1.5">
-          <F.FieldLabel htmlFor={`openapi-spec-${p.server.id}`}>
-            OpenAPI / Swagger 文档
-          </F.FieldLabel>
+          <F.FieldLabel htmlFor={`openapi-spec-${p.server.id}`}>OpenAPI / Swagger 文档</F.FieldLabel>
           <Textarea
             id={`openapi-spec-${p.server.id}`}
             value={spec}
@@ -434,9 +403,7 @@ export function ImportOpenApiDialog(p: {
             ))}
           </ul>
         )}
-        {res && res.tools.length === 0 && (
-          <p className="text-sm text-muted-foreground">未解析到任何接口。</p>
-        )}
+        {res && res.tools.length === 0 && <p className="text-sm text-muted-foreground">未解析到任何接口。</p>}
         {res && res.tools.length > 0 && (
           <div className="flex flex-col gap-2">
             <p className="text-sm text-muted-foreground">
@@ -475,13 +442,8 @@ export function ImportOpenApiDialog(p: {
                           <span className="text-2xs">{t.method}</span>
                         </Badge>
                       </Tb.TableCell>
-                      <Tb.TableCell className="font-mono text-2xs text-muted-foreground">
-                        {t.pathTemplate}
-                      </Tb.TableCell>
-                      <Tb.TableCell
-                        className="max-w-60 truncate text-2xs text-muted-foreground"
-                        title={t.description}
-                      >
+                      <Tb.TableCell className="font-mono text-2xs text-muted-foreground">{t.pathTemplate}</Tb.TableCell>
+                      <Tb.TableCell className="max-w-60 truncate text-2xs text-muted-foreground" title={t.description}>
                         {t.description || '—'}
                       </Tb.TableCell>
                     </Tb.TableRow>
@@ -560,9 +522,7 @@ export function TestInvokeDialog(p: {
             type="button"
             disabled={Boolean(parsed.error) || pending}
             aria-busy={pending}
-            onClick={() =>
-              parsed.args && !pending && run.mutate({ toolId: p.tool.id, args: parsed.args })
-            }
+            onClick={() => parsed.args && !pending && run.mutate({ toolId: p.tool.id, args: parsed.args })}
           >
             {pending ? '运行中…' : '运行'}
           </Button>

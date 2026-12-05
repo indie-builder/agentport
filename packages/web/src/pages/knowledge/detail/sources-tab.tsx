@@ -88,9 +88,7 @@ export function SourcesTab({
   const [probeJobs, setProbeJobs] = useState<Record<string, string>>({});
   const settledRef = useRef(new Set<string>());
 
-  const missingSync = syncJobs.filter(
-    (e) => !settledRef.current.has(e.id) && !jobs.data?.some((j) => j.id === e.id),
-  );
+  const missingSync = syncJobs.filter((e) => !settledRef.current.has(e.id) && !jobs.data?.some((j) => j.id === e.id));
   const syncDetails = useQueries({ queries: missingSync.map((e) => knowledgeJobQuery(e.id)) });
   const knownSync = new Map<string, KnowledgeJob>();
   for (const j of jobs.data ?? []) knownSync.set(j.id, j);
@@ -100,9 +98,7 @@ export function SourcesTab({
   });
 
   useEffect(() => {
-    const gone = missingSync.filter(
-      (e, i) => !settledRef.current.has(e.id) && isMissingJob(syncDetails[i]?.error),
-    );
+    const gone = missingSync.filter((e, i) => !settledRef.current.has(e.id) && isMissingJob(syncDetails[i]?.error));
     if (!gone.length) return;
     for (const e of gone) settledRef.current.add(e.id);
     setSyncJobs((prev) => prev.filter((e) => !gone.some((g) => g.id === e.id)));
@@ -118,30 +114,18 @@ export function SourcesTab({
       settledRef.current.add(e.id);
       void client.invalidateQueries({ queryKey: knowledgeKeys.sourceRuns(e.sourceId) });
     }
-    for (const k of [
-      knowledgeKeys.sources(baseId),
-      knowledgeKeys.documents(baseId),
-      knowledgeKeys.jobs(baseId),
-    ])
+    for (const k of [knowledgeKeys.sources(baseId), knowledgeKeys.documents(baseId), knowledgeKeys.jobs(baseId)])
       void client.invalidateQueries({ queryKey: k });
     const failed = done.map((e) => knownSync.get(e.id)).find((j) => j?.status === 'failed');
     if (failed)
-      toastError(
-        new Error(
-          knowledgeJobErrorText(failed.error) ?? '来源同步失败，已保留失败原因，可修正后重试',
-        ),
-      );
+      toastError(new Error(knowledgeJobErrorText(failed.error) ?? '来源同步失败，已保留失败原因，可修正后重试'));
   }, [baseId, client, knownSync, syncJobs]);
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
       <PageToolbar>
         <span role="status" className="text-xs text-muted-foreground">
-          {sources.isPending
-            ? '加载中…'
-            : sources.isError
-              ? '数量不可用'
-              : `${sources.data?.length ?? 0} 个来源`}
+          {sources.isPending ? '加载中…' : sources.isError ? '数量不可用' : `${sources.data?.length ?? 0} 个来源`}
         </span>
         {caps.sources && (
           <Button className="ml-auto" onClick={() => setCreating(true)}>
@@ -173,8 +157,7 @@ export function SourcesTab({
             const p = provOf(s.type);
             const Icon = p.icon;
             const lastSt = s.lastSyncStatus
-              ? (jobStatusLabel[s.lastSyncStatus as keyof typeof jobStatusLabel] ??
-                s.lastSyncStatus)
+              ? (jobStatusLabel[s.lastSyncStatus as keyof typeof jobStatusLabel] ?? s.lastSyncStatus)
               : null;
             return (
               <li key={s.id} className="border-b py-3 last:border-b-0">
@@ -193,13 +176,7 @@ export function SourcesTab({
                     </ButtonPrimitive>
                     <StatusBadge tone="outline">{p.label}</StatusBadge>
                     <StatusBadge
-                      tone={
-                        s.status === 'active'
-                          ? 'success'
-                          : s.status === 'auth_error'
-                            ? 'danger'
-                            : 'outline'
-                      }
+                      tone={s.status === 'active' ? 'success' : s.status === 'auth_error' ? 'danger' : 'outline'}
                     >
                       {sourceStatusLabel[s.status]}
                     </StatusBadge>
@@ -345,9 +322,7 @@ function SourceProbeStatus({ jobId }: { jobId: string }) {
     );
   return (
     <div className="flex flex-col gap-0.5 rounded-item border border-line px-2 py-1">
-      <span className={`text-xs ${res.ok ? 'text-success' : 'text-danger'}`}>
-        连接测试{res.ok ? '通过' : '失败'}
-      </span>
+      <span className={`text-xs ${res.ok ? 'text-success' : 'text-danger'}`}>连接测试{res.ok ? '通过' : '失败'}</span>
       {res.checks.map((c) => (
         <span key={c.rangeId} className="text-xs text-muted-foreground">
           {c.rangeId} · {c.ok ? '可读' : (c.code ?? '不可读')}
@@ -376,8 +351,7 @@ function SyncRunItems({
       </Button>
     );
   const rows = items.data?.pages.flatMap((p) => p.items) ?? [];
-  if (!rows.length)
-    return <EmptyState variant="clear" scale="inline" title="本次同步没有失败或跳过项" />;
+  if (!rows.length) return <EmptyState variant="clear" scale="inline" title="本次同步没有失败或跳过项" />;
   return (
     <div className="flex flex-col gap-2">
       <ul className="flex flex-col gap-1">
@@ -399,23 +373,12 @@ function SyncRunItems({
           </li>
         ))}
       </ul>
-      <CursorListFooter
-        query={items}
-        label="逐项结果"
-        errorTitle="内容没有加载出来"
-        className="justify-start"
-      />
+      <CursorListFooter query={items} label="逐项结果" errorTitle="内容没有加载出来" className="justify-start" />
     </div>
   );
 }
 
-function SourceRuns({
-  sourceId,
-  onOpenDocument,
-}: {
-  sourceId: string;
-  onOpenDocument: (id: string) => void;
-}) {
+function SourceRuns({ sourceId, onOpenDocument }: { sourceId: string; onOpenDocument: (id: string) => void }) {
   const runs = useKnowledgeSourceRuns(sourceId);
   return (
     <div className="flex min-w-0 flex-col gap-1 rounded-item bg-sunken/40 p-2">
@@ -427,12 +390,7 @@ function SourceRuns({
         </Button>
       )}
       {runs.data && !runs.data.length && (
-        <EmptyState
-          variant="idle"
-          scale="inline"
-          icon={<Clock aria-hidden="true" />}
-          title="还没有同步记录"
-        />
+        <EmptyState variant="idle" scale="inline" icon={<Clock aria-hidden="true" />} title="还没有同步记录" />
       )}
       {(runs.data?.length ?? 0) > 0 && (
         <Timeline aria-label="同步记录">
@@ -444,21 +402,13 @@ function SourceRuns({
                   ? ('current' as const)
                   : undefined;
             return (
-              <TimelineItem
-                key={r.id}
-                value={r.id}
-                density="compact"
-                size="xs"
-                {...(st ? { status: st } : {})}
-              >
+              <TimelineItem key={r.id} value={r.id} density="compact" size="xs" {...(st ? { status: st } : {})}>
                 <TimelineMarker tone={r.status === 'failed' ? 'danger' : 'default'} />
                 <TimelineConnector />
                 <div className="flex min-h-6 flex-wrap items-center gap-2">
                   <TimelineTitle size="xs" weight="normal">
                     <span className="flex flex-wrap items-center gap-2">
-                      <StatusBadge tone={jobStatusTone[r.status]}>
-                        {jobStatusLabel[r.status]}
-                      </StatusBadge>
+                      <StatusBadge tone={jobStatusTone[r.status]}>{jobStatusLabel[r.status]}</StatusBadge>
                       <span className="text-muted-foreground">
                         新增 {r.stats.created} · 更新 {r.stats.updated} · 失败 {r.stats.failed}
                       </span>
@@ -479,11 +429,7 @@ function SourceRuns({
                   triggerClassName="rounded-icon outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                   <div className="mt-1">
-                    <SyncRunItems
-                      sourceId={sourceId}
-                      syncRunId={r.id}
-                      onOpenDocument={onOpenDocument}
-                    />
+                    <SyncRunItems sourceId={sourceId} syncRunId={r.id} onOpenDocument={onOpenDocument} />
                   </div>
                 </Disclosure>
               </TimelineItem>

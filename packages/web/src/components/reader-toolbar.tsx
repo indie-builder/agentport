@@ -30,9 +30,7 @@ export const ReaderToolbar = ({
     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
       <div className="min-w-0 text-sm text-fg">{identity}</div>
       {meta !== undefined && (
-        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-          {meta}
-        </div>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">{meta}</div>
       )}
     </div>
     <div className="flex max-w-full shrink-0 flex-wrap items-center gap-1">

@@ -14,8 +14,7 @@ const toggleVariants = cva(
         card: 'cds-card-surface flex items-start justify-start gap-2 rounded-card border border-transparent bg-surface text-left font-normal whitespace-normal data-pressed:border-line-strong data-pressed:bg-selected data-pressed:text-selected-foreground disabled:cursor-not-allowed disabled:opacity-50 data-disabled:cursor-not-allowed data-disabled:opacity-50',
       },
       size: {
-        default:
-          'h-8 min-w-8 px-2.5 has-data-[icon=inline-end]:pe-2 has-data-[icon=inline-start]:ps-2',
+        default: 'h-8 min-w-8 px-2.5 has-data-[icon=inline-end]:pe-2 has-data-[icon=inline-start]:ps-2',
         sm: "h-7 min-w-7 rounded-[min(var(--radius-md),12px)] px-2.5 text-sm has-data-[icon=inline-end]:pe-1.5 has-data-[icon=inline-start]:ps-1.5 [&_svg:not([class*='size-'])]:size-3.5",
         lg: 'h-9 min-w-9 px-2.5 has-data-[icon=inline-end]:pe-2 has-data-[icon=inline-start]:ps-2',
         icon: 'size-8 min-w-8 px-0',
@@ -36,12 +35,7 @@ function Toggle({
   mono = false,
   ...props
 }: OptClass<ComponentProps<typeof TogglePrimitive>> & VariantProps<typeof toggleVariants>) {
-  return (
-    <TogglePrimitive
-      className={mergeClassName(toggleVariants({ variant, size, mono }), className)}
-      {...props}
-    />
-  );
+  return <TogglePrimitive className={mergeClassName(toggleVariants({ variant, size, mono }), className)} {...props} />;
 }
 
 export { Toggle, toggleVariants };

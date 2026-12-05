@@ -40,8 +40,7 @@ export async function seedRun(status: 'queued' | 'running'): Promise<Fixture> {
 export const runStatus = async (runId: string) =>
   (await sql<{ status: string }[]>`select status from agent_runs where id = ${runId}`)[0]?.status;
 
-export const cancelRequested = async (runId: string) =>
-  (await redis().get(runCancelKey(runId))) === RUN_CANCEL_PAYLOAD;
+export const cancelRequested = async (runId: string) => (await redis().get(runCancelKey(runId))) === RUN_CANCEL_PAYLOAD;
 
 export async function cleanup(created: Fixture[]) {
   if (!created.length) return;

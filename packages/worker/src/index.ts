@@ -4,14 +4,8 @@ import { logEvent } from '@agentport/core/logger';
 import { createDb, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { createWorkerLogger, loadConfig } from './config.js';
-import {
-  startDataDomainBuildReconciler,
-  startDataDomainBuildWorker,
-} from './data-domains/build.js';
-import {
-  startDataDomainEnrichmentReconciler,
-  startDataDomainEnrichmentWorker,
-} from './data-domains/enrich.js';
+import { startDataDomainBuildReconciler, startDataDomainBuildWorker } from './data-domains/build.js';
+import { startDataDomainEnrichmentReconciler, startDataDomainEnrichmentWorker } from './data-domains/enrich.js';
 import { closeEvalRunQueue, createEvalFailedHandler, runEvalJob } from './eval-runner.js';
 import { onRunJobFailed } from './handlers.js';
 import { startWebhookDeliveryReconciler } from './integrations/deliver.js';
@@ -45,9 +39,7 @@ configureRunnerClient(cfg.REDIS_URL, logger);
 const workspacesDir = resolve(cfg.WORKSPACES_DIR);
 const hostWorkspacesDir = resolve(cfg.HOST_WORKSPACES_DIR ?? cfg.WORKSPACES_DIR);
 if (cfg.SANDBOX_EGRESS === 'none') {
-  logger.warn(
-    'SANDBOX_EGRESS=none: 沙盒无网络，HTTP MCP server、平台 /mcp 端点与模型 API 都将不可用',
-  );
+  logger.warn('SANDBOX_EGRESS=none: 沙盒无网络，HTTP MCP server、平台 /mcp 端点与模型 API 都将不可用');
 }
 
 const { db, client } = createDb(cfg.DATABASE_URL, { max: cfg.DB_POOL_MAX });
@@ -189,8 +181,7 @@ const webhookRec = startWebhookDeliveryReconciler({
 const runRec = startReconciler({
   ...base,
   agentTimeoutMs: cfg.AGENT_TIMEOUT_MS,
-  cleanup: ({ conversationId, sandboxId, runId }) =>
-    sessionSandboxes.cleanup(conversationId, sandboxId, runId),
+  cleanup: ({ conversationId, sandboxId, runId }) => sessionSandboxes.cleanup(conversationId, sandboxId, runId),
 });
 
 const steps: ShutdownStep[] = [
@@ -214,9 +205,7 @@ const steps: ShutdownStep[] = [
 ];
 
 installProcessGuards(logger);
-await knowledgeScheduler
-  .sync()
-  .catch((err) => logger.error({ err }, 'knowledge scheduler sync failed'));
+await knowledgeScheduler.sync().catch((err) => logger.error({ err }, 'knowledge scheduler sync failed'));
 await scheduleScheduler.sync().catch((err) => logger.error({ err }, 'schedule reconcile failed'));
 
 let shuttingDown = false;
@@ -224,8 +213,7 @@ const shutdown = async () => {
   if (shuttingDown) return;
   shuttingDown = true;
   logger.info('shutting down');
-  const closeSbx = () =>
-    closeSessionRuntime(sessionCleanup, sessionSandboxes, provider, S.SESSION_CLEANUP_TIMEOUT_MS);
+  const closeSbx = () => closeSessionRuntime(sessionCleanup, sessionSandboxes, provider, S.SESSION_CLEANUP_TIMEOUT_MS);
   const code = await runShutdown({
     abort: () => sandboxClosing.abort(),
     logError: (label, err) => logger.error({ err }, `${label} cleanup failed`),

@@ -92,12 +92,7 @@ export function WikiTab({
         <div className="flex items-center justify-between">
           <h2 className="text-base font-medium text-fg">页面</h2>
           <div className="flex items-center gap-1">
-            <Button
-              variant="ghost"
-              size="sm"
-              aria-pressed={graphOpen}
-              onClick={() => setGraphOpen((o) => !o)}
-            >
+            <Button variant="ghost" size="sm" aria-pressed={graphOpen} onClick={() => setGraphOpen((o) => !o)}>
               {graphOpen ? (
                 <BookOpen data-icon="inline-start" aria-hidden="true" />
               ) : (
@@ -106,12 +101,7 @@ export function WikiTab({
               {graphOpen ? '页面' : '图谱'}
             </Button>
             {caps.content && (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label="新建 Wiki 页面"
-                onClick={() => setCreating(true)}
-              >
+              <Button variant="ghost" size="icon-sm" aria-label="新建 Wiki 页面" onClick={() => setCreating(true)}>
                 <Plus />
               </Button>
             )}
@@ -255,12 +245,7 @@ function WikiPageEditor({
 
   useEffect(() => {
     if (!genJob || !genJobId || settledRef.current === genJobId) return;
-    if (
-      genJob.status !== 'succeeded' &&
-      genJob.status !== 'failed' &&
-      genJob.status !== 'cancelled'
-    )
-      return;
+    if (genJob.status !== 'succeeded' && genJob.status !== 'failed' && genJob.status !== 'cancelled') return;
     settledRef.current = genJobId;
     void client.invalidateQueries({ queryKey: knowledgeKeys.wikiPage(pageId) });
     void client.invalidateQueries({ queryKey: knowledgeKeys.wikiPages(baseId) });
@@ -282,21 +267,14 @@ function WikiPageEditor({
   }, [currentOutside, loadOlder, nextCursor, pageId]);
 
   if (detail.isPending) return <LoadingState rows={4} />;
-  if (!page)
-    return detail.isError ? (
-      <ErrorState error={detail.error} onRetry={() => void detail.refetch()} />
-    ) : null;
+  if (!page) return detail.isError ? <ErrorState error={detail.error} onRetry={() => void detail.refetch()} /> : null;
 
   const confirmAct = sub?.kind === 'publish' || sub?.kind === 'rollback' ? sub : null;
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
       {detail.isError && (
-        <ErrorState
-          title="Wiki 页面没有刷新成功"
-          error={detail.error}
-          onRetry={() => void detail.refetch()}
-        />
+        <ErrorState title="Wiki 页面没有刷新成功" error={detail.error} onRetry={() => void detail.refetch()} />
       )}
       <ReaderToolbar
         identity={
@@ -307,13 +285,7 @@ function WikiPageEditor({
         meta={
           <>
             <StatusBadge
-              tone={
-                page.status === 'published'
-                  ? 'success'
-                  : page.status === 'failed'
-                    ? 'danger'
-                    : 'outline'
-              }
+              tone={page.status === 'published' ? 'success' : page.status === 'failed' ? 'danger' : 'outline'}
             >
               {pageStatusLabel[page.status]}
             </StatusBadge>
@@ -335,12 +307,7 @@ function WikiPageEditor({
           <>
             {caps.publish && (
               <>
-                <Button
-                  variant="outline"
-                  size="sm"
-                  disabled={pending}
-                  onClick={() => setSub({ kind: 'organize' })}
-                >
+                <Button variant="outline" size="sm" disabled={pending} onClick={() => setSub({ kind: 'organize' })}>
                   组织
                 </Button>
                 <Button
@@ -427,57 +394,30 @@ function WikiPageEditor({
       ) : hasCurrent ? (
         <ErrorText size="xs">当前发布版本已不可读。</ErrorText>
       ) : (
-        <EmptyState
-          variant="idle"
-          scale="inline"
-          icon={<FileText aria-hidden="true" />}
-          title="还没有正文"
-        />
+        <EmptyState variant="idle" scale="inline" icon={<FileText aria-hidden="true" />} title="还没有正文" />
       )}
       <WikiLinks pageId={pageId} pages={pages} onSelect={onSelect} />
       <PageSection title="版本" divided>
         {!versions.length && !hasCurrent && (
-          <EmptyState
-            variant="idle"
-            scale="inline"
-            icon={<History aria-hidden="true" />}
-            title="还没有版本"
-          />
+          <EmptyState variant="idle" scale="inline" icon={<History aria-hidden="true" />} title="还没有版本" />
         )}
         <ul className="flex flex-col">
           {versions.map((v, i) => {
             const prev = versions[i + 1];
             const isCur = v.id === page.currentVersionId;
             return (
-              <li
-                key={v.id}
-                className="flex flex-wrap items-center gap-2 border-b py-2 text-xs last:border-b-0"
-              >
+              <li key={v.id} className="flex flex-wrap items-center gap-2 border-b py-2 text-xs last:border-b-0">
                 <span className="font-mono text-fg">v{v.version}</span>
-                <span className="text-muted-foreground">
-                  {v.generatedBy === 'sdk' ? v.model : '人工编辑'}
-                </span>
+                <span className="text-muted-foreground">{v.generatedBy === 'sdk' ? v.model : '人工编辑'}</span>
                 <span className="text-muted-foreground">{formatDateTime(v.createdAt)}</span>
-                <span className="text-2xs text-muted-foreground">
-                  {v.sourceChunkIds.length} 个来源
-                </span>
-                <StatusBadge tone={isCur ? 'success' : 'outline'}>
-                  {isCur ? '当前发布' : '未设为当前版本'}
-                </StatusBadge>
+                <span className="text-2xs text-muted-foreground">{v.sourceChunkIds.length} 个来源</span>
+                <StatusBadge tone={isCur ? 'success' : 'outline'}>{isCur ? '当前发布' : '未设为当前版本'}</StatusBadge>
                 <div className="ml-auto flex flex-wrap items-center gap-1">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setSub({ kind: 'preview', ver: v })}
-                  >
+                  <Button variant="ghost" size="sm" onClick={() => setSub({ kind: 'preview', ver: v })}>
                     预览
                   </Button>
                   {!isCur && prev && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => setSub({ kind: 'diff', from: prev.id, to: v.id })}
-                    >
+                    <Button variant="ghost" size="sm" onClick={() => setSub({ kind: 'diff', from: prev.id, to: v.id })}>
                       <GitCompare data-icon="inline-start" aria-hidden="true" /> 对比上一版
                     </Button>
                   )}
@@ -546,19 +486,14 @@ function WikiPageEditor({
         onClose={() => setSub(null)}
         onConfirm={async () => {
           if (!confirmAct) return;
-          if (confirmAct.kind === 'publish')
-            await publish.mutateAsync({ pageId, versionId: confirmAct.ver.id });
+          if (confirmAct.kind === 'publish') await publish.mutateAsync({ pageId, versionId: confirmAct.ver.id });
           else await rollback.mutateAsync({ pageId, versionId: confirmAct.ver.id });
           void client.invalidateQueries({ queryKey: knowledgeKeys.wikiLinks(pageId) });
           toastSuccess(confirmAct.kind === 'publish' ? '已发布' : '已回退');
         }}
       />
       {sub?.kind === 'preview' && (
-        <ModalDialog
-          title={`预览 v${sub.ver.version}`}
-          className="max-w-215 sm:max-w-215"
-          onClose={() => setSub(null)}
-        >
+        <ModalDialog title={`预览 v${sub.ver.version}`} className="max-w-215 sm:max-w-215" onClose={() => setSub(null)}>
           <Markdown text={sub.ver.markdown} />
         </ModalDialog>
       )}
@@ -575,20 +510,10 @@ function WikiPageEditor({
         />
       )}
       {sub?.kind === 'organize' && (
-        <WikiOrganizeDialog
-          baseId={baseId}
-          page={page}
-          pages={pages}
-          onClose={() => setSub(null)}
-        />
+        <WikiOrganizeDialog baseId={baseId} page={page} pages={pages} onClose={() => setSub(null)} />
       )}
       {sub?.kind === 'diff' && (
-        <WikiDiffDialog
-          pageId={pageId}
-          fromVersionId={sub.from}
-          toVersionId={sub.to}
-          onClose={() => setSub(null)}
-        />
+        <WikiDiffDialog pageId={pageId} fromVersionId={sub.from} toVersionId={sub.to} onClose={() => setSub(null)} />
       )}
     </div>
   );
@@ -607,13 +532,7 @@ function WikiLinks({
   const titleOf = (id: string) => pages.find((p) => p.id === id)?.title ?? id;
   if (links.isPending) return null;
   if (links.isError)
-    return (
-      <ErrorState
-        title="链接没有加载出来"
-        error={links.error}
-        onRetry={() => void links.refetch()}
-      />
-    );
+    return <ErrorState title="链接没有加载出来" error={links.error} onRetry={() => void links.refetch()} />;
   if (!links.data || (!links.data.outgoing.length && !links.data.incoming.length)) return null;
   return (
     <Collapsible className="rounded-item border border-line px-3 py-2">

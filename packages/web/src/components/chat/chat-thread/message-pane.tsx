@@ -1,9 +1,4 @@
-import {
-  type OpenUiAction,
-  type OutputFile,
-  type PublicRunQuestion,
-  segmentOpenUi,
-} from '@agentport/shared';
+import { type OpenUiAction, type OutputFile, type PublicRunQuestion, segmentOpenUi } from '@agentport/shared';
 import { ArrowDown, GitBranch, LoaderCircle, RotateCcw } from 'lucide-react';
 import { useReducedMotion } from 'motion/react';
 import { type ReactNode, useEffect, useMemo, useRef } from 'react';
@@ -54,11 +49,7 @@ function ScrollToLatest({ userItem }: { userItem: UserChatItem | null }) {
 
 const openUiSegState = (text: string): 'none' | 'complete' | 'patch' => {
   const segs = segmentOpenUi(text, true).filter((s) => s.kind === 'openui');
-  return segs.length === 0
-    ? 'none'
-    : segs.every((s) => HAS_ROOT.test(s.text))
-      ? 'complete'
-      : 'patch';
+  return segs.length === 0 ? 'none' : segs.every((s) => HAS_ROOT.test(s.text)) ? 'complete' : 'patch';
 };
 
 const itemMessageId = (item: ChatItem) =>
@@ -74,9 +65,7 @@ function anchoredOutputs(items: ChatItem[], byAnchor?: ReadonlyMap<string, Outpu
   const files: OutputFile[] = [];
   for (const item of items) {
     const ids =
-      item.kind === 'tool'
-        ? [itemMessageId(item), item.toolUseId, item.resultMessageId]
-        : [itemMessageId(item)];
+      item.kind === 'tool' ? [itemMessageId(item), item.toolUseId, item.resultMessageId] : [itemMessageId(item)];
     for (const id of ids) {
       if (!id) continue;
       for (const f of byAnchor.get(id) ?? []) {
@@ -91,8 +80,7 @@ function anchoredOutputs(items: ChatItem[], byAnchor?: ReadonlyMap<string, Outpu
   return files.sort((a, b) => a.path.localeCompare(b.path));
 }
 
-const runTitle = (run: RunMetrics) =>
-  run.endedAt ? { title: `完成于 ${formatDateTime(run.endedAt)}` } : {};
+const runTitle = (run: RunMetrics) => (run.endedAt ? { title: `完成于 ${formatDateTime(run.endedAt)}` } : {});
 
 type MessagePaneProps = {
   items: ChatItem[];
@@ -165,8 +153,7 @@ function TurnView({
   const { p, structure, toolCtx, placed, previousUiProgram, latestOpenUiSnapshot } = ctx;
   const firstUser = turn.items.find((i) => i.kind === 'user');
   const messageId = turn.user
-    ? turn.items.find((i): i is UserChatItem => i.kind === 'user' && Boolean(i.messageId))
-        ?.messageId
+    ? turn.items.find((i): i is UserChatItem => i.kind === 'user' && Boolean(i.messageId))?.messageId
     : undefined;
   const turnSelf = firstUser?.kind === 'user' ? firstUser.self !== false : true;
   const assistantText = turn.items.flatMap((i) => (i.kind === 'text' ? [i.text] : [])).join('\n\n');
@@ -193,9 +180,7 @@ function TurnView({
         }
       />
     ) : null;
-  const turnRunId = turn.items
-    .map((i) => (i.kind === 'notice' ? undefined : i.runId))
-    .find((id) => id !== undefined);
+  const turnRunId = turn.items.map((i) => (i.kind === 'notice' ? undefined : i.runId)).find((id) => id !== undefined);
   const noReply = turn.user && nextIsUser;
   const outputRunId = turn.user
     ? noReply || latest
@@ -207,13 +192,10 @@ function TurnView({
     : !turn.user || noReply || latest
       ? anchoredOutputs(turn.items, p.runOutputs?.byAnchor)
       : [];
-  const historyRun =
-    latest || (turn.user && !noReply) || !turnRunId ? undefined : p.historyMetrics.get(turnRunId);
+  const historyRun = latest || (turn.user && !noReply) || !turnRunId ? undefined : p.historyMetrics.get(turnRunId);
   const persistentRun =
     historyRun !== undefined &&
-    (historyRun.status === 'failed' ||
-      historyRun.status === 'timeout' ||
-      Boolean(historyRun.error));
+    (historyRun.status === 'failed' || historyRun.status === 'timeout' || Boolean(historyRun.error));
   const turnTodos = turn.user ? undefined : latestTopLevelTodos(turn.items);
   const foldableRoots = turn.user ? [] : TR.foldableToolRoots(turn.items, structure, toolCtx);
   const foldableIds = new Set(foldableRoots.map((t) => t.toolUseId));
@@ -256,11 +238,7 @@ function TurnView({
                 }
                 const header = p.renderItemHeader?.(item);
                 const footer = p.renderItemFooter?.(item);
-                const topText =
-                  latest &&
-                  p.streaming &&
-                  item.kind === 'text' &&
-                  item.parentToolUseId === undefined;
+                const topText = latest && p.streaming && item.kind === 'text' && item.parentToolUseId === undefined;
                 const uiState = topText ? openUiSegState(item.text) : 'none';
                 const itemStreaming =
                   latest &&
@@ -352,12 +330,7 @@ function TurnView({
           <div className="mt-1 flex min-w-0 flex-wrap items-center gap-2">
             <RunOutputs files={runFiles} onSelect={p.onSelectOutput} />
             {latest && p.runOutputs?.hasNextPage && (
-              <Button
-                variant="muted"
-                size="none"
-                disabled={p.runOutputs.loadingMore}
-                onClick={p.runOutputs.onLoadMore}
-              >
+              <Button variant="muted" size="none" disabled={p.runOutputs.loadingMore} onClick={p.runOutputs.onLoadMore}>
                 <span className="inline-flex h-7 items-center px-1.5">
                   {p.runOutputs.loadingMore ? '正在加载…' : '加载更多成果'}
                 </span>
@@ -416,33 +389,23 @@ export function MessagePane(p: MessagePaneProps) {
       if (!t || t.user) continue;
       for (let ii = t.items.length - 1; ii >= 0; ii -= 1) {
         const it = t.items[ii];
-        if (it?.kind === 'text' && it.parentToolUseId === undefined && it.uiProgram)
-          return it.uiProgram;
+        if (it?.kind === 'text' && it.parentToolUseId === undefined && it.uiProgram) return it.uiProgram;
       }
     }
     return undefined;
   }, [turns, p.streaming]);
   const latestOpenUiSnapshot = useMemo(
-    () =>
-      previousUiProgram === undefined
-        ? p.openUiSnapshot
-        : { ...p.openUiSnapshot, previousUiProgram },
+    () => (previousUiProgram === undefined ? p.openUiSnapshot : { ...p.openUiSnapshot, previousUiProgram }),
     [p.openUiSnapshot, previousUiProgram],
   );
   const approvalHosts = useMemo(
     () =>
       !latestTurn || latestTurn.user
         ? new Map<string, ApprovalRequest>()
-        : TR.assignApprovals(
-            latestTurn.items.filter(TR.isTool),
-            p.approvals ? p.approvalItems : [],
-          ),
+        : TR.assignApprovals(latestTurn.items.filter(TR.isTool), p.approvals ? p.approvalItems : []),
     [latestTurn, p.approvalItems, p.approvals],
   );
-  const placed = useMemo(
-    () => new Set([...approvalHosts.values()].map((a) => a.id)),
-    [approvalHosts],
-  );
+  const placed = useMemo(() => new Set([...approvalHosts.values()].map((a) => a.id)), [approvalHosts]);
   const toolCtx = useMemo<TR.ToolCtx>(
     () => ({
       approvalHosts,
@@ -469,9 +432,7 @@ export function MessagePane(p: MessagePaneProps) {
       scrollEdgeThreshold={80}
       {...defined({ scrollPreviousItemPeek: p.scrollPreviousItemPeek })}
     >
-      {p.onVisibleMessageIdsChange && (
-        <VisibleMessageIdsTracker onChange={p.onVisibleMessageIdsChange} />
-      )}
+      {p.onVisibleMessageIdsChange && <VisibleMessageIdsTracker onChange={p.onVisibleMessageIdsChange} />}
       <MS.MessageScroller className="h-auto flex-1">
         <MS.MessageScrollerViewport aria-label="对话消息">
           {p.onLoadOlder && (p.hasOlder || p.loadingOlder) && (
@@ -487,11 +448,7 @@ export function MessagePane(p: MessagePaneProps) {
               </Button>
             </div>
           )}
-          <MS.MessageScrollerContent
-            gap="sm"
-            padding={p.welcome ? 'x' : 'xy'}
-            className="mx-auto w-full max-w-220"
-          >
+          <MS.MessageScrollerContent gap="sm" padding={p.welcome ? 'x' : 'xy'} className="mx-auto w-full max-w-220">
             {p.loading && (
               <MS.MessageScrollerItem messageId="loading">
                 <LoadingState rows={4} />
@@ -522,11 +479,7 @@ export function MessagePane(p: MessagePaneProps) {
           </MS.MessageScrollerContent>
         </MS.MessageScrollerViewport>
         {p.items.length > 0 && (
-          <MS.MessageScrollerButton
-            variant="outline"
-            size="sm"
-            behavior={reduce ? 'instant' : 'smooth'}
-          >
+          <MS.MessageScrollerButton variant="outline" size="sm" behavior={reduce ? 'instant' : 'smooth'}>
             <ArrowDown className="size-3.5" /> 回到底部
           </MS.MessageScrollerButton>
         )}

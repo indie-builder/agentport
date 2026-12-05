@@ -69,8 +69,7 @@ const toolSchema = z
   .superRefine((v, ctx) => {
     const res = validateToolInput(toPayload(v), v.inputSchema);
     if (!res.data)
-      for (const [k, m] of Object.entries(res.errors))
-        ctx.addIssue({ code: 'custom', path: [k], message: m });
+      for (const [k, m] of Object.entries(res.errors)) ctx.addIssue({ code: 'custom', path: [k], message: m });
   });
 
 export function ToolEditorDialog(p: {
@@ -110,8 +109,7 @@ export function ToolEditorDialog(p: {
     let updated = 0;
     try {
       for (let i = 0; i < selectedIds.length; i += 200)
-        updated += (await batchSet.mutateAsync({ toolIds: selectedIds.slice(i, i + 200), enabled }))
-          .updated;
+        updated += (await batchSet.mutateAsync({ toolIds: selectedIds.slice(i, i + 200), enabled })).updated;
       toastSuccess(`已更新 ${updated} 个工具`);
       setSelected(new Set());
     } catch (e) {
@@ -120,11 +118,7 @@ export function ToolEditorDialog(p: {
       setBatchRunning(false);
     }
   };
-  const setTool = async (vars: {
-    toolId: string;
-    enabled?: boolean;
-    approvalMode?: S.ApiTool['approvalMode'];
-  }) => {
+  const setTool = async (vars: { toolId: string; enabled?: boolean; approvalMode?: S.ApiTool['approvalMode'] }) => {
     if (switching.current || busy) return;
     switching.current = true;
     try {
@@ -155,9 +149,7 @@ export function ToolEditorDialog(p: {
           </div>
         )}
         {tools.isPending && <ST.LoadingState rows={2} />}
-        {tools.isError && (
-          <ST.ErrorState error={tools.error} onRetry={() => void tools.refetch()} />
-        )}
+        {tools.isError && <ST.ErrorState error={tools.error} onRetry={() => void tools.refetch()} />}
         {tools.data?.length === 0 && (
           <ST.EmptyState
             variant="idle"
@@ -208,9 +200,7 @@ export function ToolEditorDialog(p: {
                       checked={allSel}
                       indeterminate={selectedIds.length > 0 && !allSel}
                       disabled={busy}
-                      onCheckedChange={(c) =>
-                        setSelected(c ? new Set(rows.map((t) => t.id)) : new Set())
-                      }
+                      onCheckedChange={(c) => setSelected(c ? new Set(rows.map((t) => t.id)) : new Set())}
                     />
                   </Tb.TableHead>
                   {TOOL_HEADS.map(([h, cls]) => (
@@ -238,9 +228,7 @@ export function ToolEditorDialog(p: {
                     <Tb.TableCell>
                       <span className="font-mono text-xs text-fg">{t.name}</span>
                       {t.description && (
-                        <div className="max-w-xs truncate text-2xs text-muted-foreground">
-                          {t.description}
-                        </div>
+                        <div className="max-w-xs truncate text-2xs text-muted-foreground">{t.description}</div>
                       )}
                     </Tb.TableCell>
                     <Tb.TableCell>
@@ -248,12 +236,8 @@ export function ToolEditorDialog(p: {
                         {t.method}
                       </span>
                     </Tb.TableCell>
-                    <Tb.TableCell className="font-mono text-2xs text-muted-foreground">
-                      {t.pathTemplate}
-                    </Tb.TableCell>
-                    <Tb.TableCell className="text-2xs text-muted-foreground">
-                      {t.paramsIn}
-                    </Tb.TableCell>
+                    <Tb.TableCell className="font-mono text-2xs text-muted-foreground">{t.pathTemplate}</Tb.TableCell>
+                    <Tb.TableCell className="text-2xs text-muted-foreground">{t.paramsIn}</Tb.TableCell>
                     <Tb.TableCell>
                       <Checkbox
                         className="size-3.5"
@@ -347,19 +331,13 @@ export function ToolEditorDialog(p: {
           onConfirm={async () => discard?.run()}
         />
         {importOpen && (
-          <ImportOpenApiDialog
-            server={server}
-            getReturnFocus={p.getReturnFocus}
-            onClose={() => setImportOpen(false)}
-          />
+          <ImportOpenApiDialog server={server} getReturnFocus={p.getReturnFocus} onClose={() => setImportOpen(false)} />
         )}
         {testing && (
           <TestInvokeDialog
             server={server}
             tool={testing}
-            getReturnFocus={() =>
-              testTrig.current?.isConnected ? testTrig.current : p.getReturnFocus()
-            }
+            getReturnFocus={() => (testTrig.current?.isConnected ? testTrig.current : p.getReturnFocus())}
             onClose={() => setTesting(null)}
           />
         )}
@@ -381,9 +359,7 @@ function ToolForm(p: {
   const create = Q.useCreateTool(serverId);
   const update = Q.useUpdateTool(serverId);
   const form = useZodForm(toolSchema, {
-    defaultValues: tool
-      ? { ...tool, inputSchema: JSON.stringify(tool.inputSchema, null, 2) }
-      : BLANK_TOOL,
+    defaultValues: tool ? { ...tool, inputSchema: JSON.stringify(tool.inputSchema, null, 2) } : BLANK_TOOL,
   });
   const formPending = create.isPending || update.isPending;
   const pending = p.disabled || formPending;
@@ -445,17 +421,9 @@ function ToolForm(p: {
         }}
       >
         <div className="flex items-baseline justify-between gap-2 sm:col-span-6">
-          <h3 className="text-base font-medium text-fg">
-            {tool ? `编辑工具 ${tool.name}` : '添加工具'}
-          </h3>
+          <h3 className="text-base font-medium text-fg">{tool ? `编辑工具 ${tool.name}` : '添加工具'}</h3>
           {tool && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={p.onCancel}
-              disabled={pending}
-            >
+            <Button type="button" variant="outline" size="sm" onClick={p.onCancel} disabled={pending}>
               取消编辑
             </Button>
           )}
@@ -505,11 +473,7 @@ function ToolForm(p: {
           disabled={pending}
           className="gap-1.5 sm:col-span-5"
         />
-        <F.Field
-          data-disabled={pending}
-          className="gap-1.5 sm:col-span-5"
-          data-invalid={Boolean(schemaErr)}
-        >
+        <F.Field data-disabled={pending} className="gap-1.5 sm:col-span-5" data-invalid={Boolean(schemaErr)}>
           <F.FieldLabel htmlFor={`tool-schema-${serverId}`}>inputSchema (JSON)</F.FieldLabel>
           <Controller
             control={form.control}

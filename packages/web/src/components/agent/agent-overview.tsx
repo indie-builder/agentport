@@ -8,12 +8,7 @@ import { createTooltipController } from '@ui-sdk/react/tooltip';
 import { ChevronRight, CircleAlert } from 'lucide-react';
 import { type CSSProperties, type ReactNode, useEffect, useState } from 'react';
 import { errorMessage } from '../../lib/api.js';
-import type {
-  AgentInstruction,
-  AgentSection,
-  AgentTab,
-  MemoryView,
-} from '../../lib/detail-tabs.js';
+import type { AgentInstruction, AgentSection, AgentTab, MemoryView } from '../../lib/detail-tabs.js';
 import {
   formatCost,
   formatDateTime,
@@ -62,10 +57,7 @@ const BUDGET_STATE = {
   alert: { label: '接近上限', tone: 'warn' },
   exceeded: { label: '已超上限', tone: 'danger' },
 } as const;
-const HEALTH_META: Record<
-  MemoryHealth['level'],
-  { label: string; tone: 'success' | 'warn' | 'danger' }
-> = {
+const HEALTH_META: Record<MemoryHealth['level'], { label: string; tone: 'success' | 'warn' | 'danger' }> = {
   ok: { label: '正常', tone: 'success' },
   warn: { label: '注意', tone: 'warn' },
   danger: { label: '告警', tone: 'danger' },
@@ -114,15 +106,7 @@ function fillDailyGaps(daily: DailyPoint[]) {
   });
 }
 
-const FailedRow = ({
-  label,
-  error,
-  onRetry,
-}: {
-  label: string;
-  error: unknown;
-  onRetry: () => void;
-}) => (
+const FailedRow = ({ label, error, onRetry }: { label: string; error: unknown; onRetry: () => void }) => (
   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 py-2.5 text-sm">
     <CircleAlert className="size-3.5 shrink-0 text-danger" aria-hidden="true" />
     <span className="text-danger">{label}没有加载出来</span>
@@ -133,13 +117,7 @@ const FailedRow = ({
   </div>
 );
 
-const SimpleTable = ({
-  headers,
-  rows,
-}: {
-  headers: string[];
-  rows: Array<{ key: string; cells: ReactNode[] }>;
-}) => (
+const SimpleTable = ({ headers, rows }: { headers: string[]; rows: Array<{ key: string; cells: ReactNode[] }> }) => (
   <Table>
     <TableHeader>
       <TableRow hover="none">
@@ -207,11 +185,7 @@ export function AgentOverview({
 
   const kbIds = new Set((knowledge.data ?? []).map((b) => b.serverId));
   const kbBound = config ? config.serverIds.filter((id) => kbIds.has(id)).length : 0;
-  const connectors = config
-    ? canReadKnowledge
-      ? config.serverIds.length - kbBound
-      : config.serverIds.length
-    : 0;
+  const connectors = config ? (canReadKnowledge ? config.serverIds.length - kbBound : config.serverIds.length) : 0;
   const capRows = config
     ? (
         [
@@ -251,9 +225,7 @@ export function AgentOverview({
               ? `${memory.data.topics.count} 个主题 · 索引 ${memory.data.index.lines} / ${memory.data.index.maxLines} 行`
               : '',
             badge: memLevel ? (
-              <StatusBadge tone={HEALTH_META[memLevel].tone}>
-                {HEALTH_META[memLevel].label}
-              </StatusBadge>
+              <StatusBadge tone={HEALTH_META[memLevel].tone}>{HEALTH_META[memLevel].label}</StatusBadge>
             ) : null,
             target: { tab: 'memory', view: 'overview' } as AgentOverviewTarget,
           },
@@ -291,11 +263,7 @@ export function AgentOverview({
         title="用途"
         actions={
           canCfg ? (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => onNavigate({ tab: 'config', section: 'identity' })}
-            >
+            <Button variant="outline" size="sm" onClick={() => onNavigate({ tab: 'config', section: 'identity' })}>
               编辑配置
             </Button>
           ) : null
@@ -303,9 +271,7 @@ export function AgentOverview({
       >
         <div className="flex flex-col gap-3">
           {agent.description.trim() ? (
-            <p className="max-w-[70ch] whitespace-pre-wrap break-words text-sm text-fg">
-              {agent.description}
-            </p>
+            <p className="max-w-[70ch] whitespace-pre-wrap break-words text-sm text-fg">{agent.description}</p>
           ) : (
             <span className="text-sm text-muted-foreground">尚未填写介绍</span>
           )}
@@ -338,33 +304,21 @@ export function AgentOverview({
       {canCfg && (
         <PageSection title="本月预算">
           {budget.isPending ? (
-            <div
-              className="flex items-center gap-3 py-2.5"
-              role="status"
-              aria-label="本月预算加载中"
-            >
+            <div className="flex items-center gap-3 py-2.5" role="status" aria-label="本月预算加载中">
               <span className="w-20 shrink-0 text-sm text-fg">本月预算</span>
               <Skeleton className="h-4 w-40" />
             </div>
           ) : budget.isError ? (
-            <FailedRow
-              label="本月预算"
-              error={budget.error}
-              onRetry={() => void budget.refetch()}
-            />
+            <FailedRow label="本月预算" error={budget.error} onRetry={() => void budget.refetch()} />
           ) : budget.data ? (
             budget.data.monthlyBudgetUsd === null ? (
               <p className="text-sm text-muted-foreground">未设置预算，本月不限。</p>
             ) : (
               <div className="flex min-w-0 flex-col gap-2">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                  {budgetState && (
-                    <StatusBadge tone={budgetState.tone}>{budgetState.label}</StatusBadge>
-                  )}
+                  {budgetState && <StatusBadge tone={budgetState.tone}>{budgetState.label}</StatusBadge>}
                   <span className="text-fg">本月已花费 {formatCost(budget.data.spentUsd)}</span>
-                  <span className="text-muted-foreground">
-                    / 上限 {formatCost(budget.data.monthlyBudgetUsd)}
-                  </span>
+                  <span className="text-muted-foreground">/ 上限 {formatCost(budget.data.monthlyBudgetUsd)}</span>
                   <span className="text-muted-foreground">
                     告警阈值 {Math.round(budget.data.budgetAlertRatio * 100)}%
                   </span>
@@ -376,9 +330,7 @@ export function AgentOverview({
                   aria-label="本月预算使用比例"
                 >
                   <MeterTrack>
-                    <MeterIndicator
-                      tone={budget.data.state === 'exceeded' ? 'danger' : 'default'}
-                    />
+                    <MeterIndicator tone={budget.data.state === 'exceeded' ? 'danger' : 'default'} />
                   </MeterTrack>
                 </Meter>
               </div>
@@ -392,11 +344,7 @@ export function AgentOverview({
           <div className="flex flex-col gap-3">
             <RecordRows rows={capRows} />
             <div className="flex justify-end">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => onNavigate({ tab: 'config', section: 'capability' })}
-              >
+              <Button variant="outline" size="sm" onClick={() => onNavigate({ tab: 'config', section: 'capability' })}>
                 管理能力
               </Button>
             </div>
@@ -410,22 +358,14 @@ export function AgentOverview({
             {knowledgeRows.map(({ label, q, detail, badge, target }) => (
               <li key={label}>
                 {q.isPending ? (
-                  <div
-                    className="flex items-center gap-3 py-2.5"
-                    role="status"
-                    aria-label={`${label}加载中`}
-                  >
+                  <div className="flex items-center gap-3 py-2.5" role="status" aria-label={`${label}加载中`}>
                     <span className="w-20 shrink-0 text-sm text-fg">{label}</span>
                     <Skeleton className="h-4 w-40" />
                   </div>
                 ) : q.data === undefined ? (
                   <FailedRow label={label} error={q.error} onRetry={() => void q.refetch()} />
                 ) : (
-                  <PrimitiveButton
-                    type="button"
-                    onClick={() => onNavigate(target)}
-                    className={LINK_CLS}
-                  >
+                  <PrimitiveButton type="button" onClick={() => onNavigate(target)} className={LINK_CLS}>
                     <span className="w-20 shrink-0 text-sm text-fg">{label}</span>
                     <span className="min-w-0 flex-1 break-words text-sm tabular-nums text-muted-foreground">
                       {detail}
@@ -460,11 +400,7 @@ export function AgentOverview({
             {stats.isPending ? (
               <LoadingState rows={3} />
             ) : stats.isError ? (
-              <FailedRow
-                label="用量趋势"
-                error={stats.error}
-                onRetry={() => void stats.refetch()}
-              />
+              <FailedRow label="用量趋势" error={stats.error} onRetry={() => void stats.refetch()} />
             ) : stats.data ? (
               stats.data.runCount === 0 ? (
                 <p className="text-sm text-muted-foreground">近 {days} 天没有运行记录。</p>
@@ -530,18 +466,13 @@ export function AgentOverview({
                           </TooltipContent>
                         </Tooltip>
                         <div aria-hidden="true" />
-                        <div
-                          className="flex justify-between text-xs text-muted-foreground"
-                          aria-hidden="true"
-                        >
+                        <div className="flex justify-between text-xs text-muted-foreground" aria-hidden="true">
                           <span>{daily[0]?.day.slice(5)}</span>
                           <span>{daily.at(-1)?.day.slice(5)}</span>
                         </div>
                       </div>
                       <Collapsible>
-                        <CollapsibleTrigger
-                          className={buttonVariants({ variant: 'ghost', size: 'sm' })}
-                        >
+                        <CollapsibleTrigger className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
                           查看每日数据
                         </CollapsibleTrigger>
                         <CollapsibleContent className="pt-2">

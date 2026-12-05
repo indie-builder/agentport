@@ -19,10 +19,7 @@ import { resolveTmpDir } from '../tmp.js';
 const ENRICH_TIMEOUT_MS = 5 * 60_000;
 const STALE_MS = 15 * 60_000;
 const RECONCILE_MS = 5 * 60_000;
-type EnrichQueryFn = (params: {
-  prompt: string;
-  options: Options;
-}) => AsyncGenerator<SDKMessage, void>;
+type EnrichQueryFn = (params: { prompt: string; options: Options }) => AsyncGenerator<SDKMessage, void>;
 
 async function runDataDomainEnrichment(
   deps: {
@@ -44,8 +41,7 @@ async function runDataDomainEnrichment(
 
   const source = await repo.platform.getDataDomainVersion(deps.db, proposal.sourceVersionId);
   if (!source || source.dataDomainId !== dataDomainId) return failProposal('源版本不存在');
-  if (!deps.enrichModel)
-    return failProposal('DATA_DOMAIN_ENRICH_MODEL 未配置，无法生成 enrich 提案');
+  if (!deps.enrichModel) return failProposal('DATA_DOMAIN_ENRICH_MODEL 未配置，无法生成 enrich 提案');
   const model = deps.enrichModel;
 
   try {
@@ -133,10 +129,7 @@ export const startDataDomainEnrichmentReconciler = (input: { db: Database; logge
     () =>
       (async () => {
         const olderThan = new Date(Date.now() - STALE_MS);
-        for (const p of await repo.platform.listStaleGeneratingDataDomainEnrichmentProposals(
-          input.db,
-          olderThan,
-        )) {
+        for (const p of await repo.platform.listStaleGeneratingDataDomainEnrichmentProposals(input.db, olderThan)) {
           const failed = await repo.platform.failStaleDataDomainEnrichmentProposal(
             input.db,
             p.id,

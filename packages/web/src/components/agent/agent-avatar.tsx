@@ -98,12 +98,7 @@ export function AgentAvatar({
   bordered?: boolean | undefined;
 }) {
   return (
-    <Avatar
-      aria-hidden="true"
-      variant={variant}
-      bordered={bordered}
-      className={cn('size-10', className)}
-    >
+    <Avatar aria-hidden="true" variant={variant} bordered={bordered} className={cn('size-10', className)}>
       <AvatarImage src={agentAvatar(agent)} alt="" />
       <AvatarFallback>{agent.name.trim().slice(0, 1).toUpperCase() || '?'}</AvatarFallback>
     </Avatar>

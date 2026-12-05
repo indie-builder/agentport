@@ -42,18 +42,7 @@ import {
 } from 'drizzle-orm/pg-core';
 import { agents } from './agents.js';
 import { agentRuns } from './chat.js';
-import {
-  createdAtCol,
-  enumCol,
-  fk,
-  fkNull,
-  idPk,
-  inCheck,
-  nullInCheck,
-  timestamps,
-  ts,
-  tsNow,
-} from './helpers.js';
+import { createdAtCol, enumCol, fk, fkNull, idPk, inCheck, nullInCheck, timestamps, ts, tsNow } from './helpers.js';
 
 export const authUsers = pgTable(
   'user',
@@ -155,10 +144,7 @@ export const rolePermissions = pgTable(
 export const userRoles = pgTable(
   'user_roles',
   { businessId: text('business_id').notNull(), roleId: fk('role_id', () => roles.id) },
-  (t) => [
-    uniqueIndex('user_roles_pk').on(t.businessId, t.roleId),
-    index('user_roles_role_idx').on(t.roleId),
-  ],
+  (t) => [uniqueIndex('user_roles_pk').on(t.businessId, t.roleId), index('user_roles_role_idx').on(t.roleId)],
 );
 
 export const agentMembers = pgTable(
@@ -209,11 +195,7 @@ export const resourceGrants = pgTable(
     ...timestamps(),
   },
   (t) => [
-    unique('resource_grants_resource_business_unique').on(
-      t.resourceKind,
-      t.resourceId,
-      t.businessId,
-    ),
+    unique('resource_grants_resource_business_unique').on(t.resourceKind, t.resourceId, t.businessId),
     index('resource_grants_business_kind_idx').on(t.businessId, t.resourceKind),
     inCheck('resource_grants_kind_check', t.resourceKind, resourceKindSchema.options),
     check('resource_grants_flags_check', sql`${t.canUse} or ${t.canManage}`),
@@ -268,11 +250,7 @@ export const auditLog = pgTable(
   (t) => [
     index('audit_log_created_idx').on(t.createdAt),
     index('audit_log_chain_seq_idx').on(t.chainSeq),
-    index('audit_log_action_created_idx').on(
-      sql`${t.action} text_pattern_ops`,
-      t.createdAt.desc(),
-      t.id.desc(),
-    ),
+    index('audit_log_action_created_idx').on(sql`${t.action} text_pattern_ops`, t.createdAt.desc(), t.id.desc()),
   ],
 );
 
@@ -313,12 +291,8 @@ export const platformSettings = pgTable(
   {
     id: idPk(),
     retentionRunDays: integer('retention_run_days').notNull().default(RETENTION_DEFAULTS.runDays),
-    retentionMessageDays: integer('retention_message_days')
-      .notNull()
-      .default(RETENTION_DEFAULTS.messageDays),
-    retentionAgentVersions: integer('retention_agent_versions')
-      .notNull()
-      .default(RETENTION_DEFAULTS.agentVersions),
+    retentionMessageDays: integer('retention_message_days').notNull().default(RETENTION_DEFAULTS.messageDays),
+    retentionAgentVersions: integer('retention_agent_versions').notNull().default(RETENTION_DEFAULTS.agentVersions),
     alertRunFailuresEnabled: boolean('alert_run_failures_enabled')
       .notNull()
       .default(ALERT_DEFAULTS.runFailures.enabled),
@@ -345,12 +319,8 @@ export const platformSettings = pgTable(
     sloRunSuccessTarget: numeric('slo_run_success_target', { precision: 4, scale: 3 })
       .notNull()
       .default(SLO_DEFAULTS.runSuccessTarget.toFixed(3)),
-    sloRunP95LatencyMs: integer('slo_run_p95_latency_ms')
-      .notNull()
-      .default(SLO_DEFAULTS.runP95LatencyMs),
-    sloQueueOldestWaitMs: integer('slo_queue_oldest_wait_ms')
-      .notNull()
-      .default(SLO_DEFAULTS.queueOldestWaitMs),
+    sloRunP95LatencyMs: integer('slo_run_p95_latency_ms').notNull().default(SLO_DEFAULTS.runP95LatencyMs),
+    sloQueueOldestWaitMs: integer('slo_queue_oldest_wait_ms').notNull().default(SLO_DEFAULTS.queueOldestWaitMs),
     sloProviderErrorRateTarget: numeric('slo_provider_error_rate_target', {
       precision: 4,
       scale: 3,
@@ -361,26 +331,11 @@ export const platformSettings = pgTable(
     updatedBy: text('updated_by'),
   },
   (t) => [
-    check(
-      'platform_settings_run_failures_threshold_check',
-      sql`${t.alertRunFailuresThreshold} > 0`,
-    ),
-    check(
-      'platform_settings_run_failures_window_check',
-      sql`${t.alertRunFailuresWindowMinutes} > 0`,
-    ),
-    check(
-      'platform_settings_queue_failed_threshold_check',
-      sql`${t.alertQueueFailedThreshold} > 0`,
-    ),
-    check(
-      'platform_settings_queue_waiting_threshold_check',
-      sql`${t.alertQueueWaitingThreshold} > 0`,
-    ),
-    check(
-      'platform_settings_slo_window_check',
-      sql`${t.sloWindowMinutes} >= 5 and ${t.sloWindowMinutes} <= 1440`,
-    ),
+    check('platform_settings_run_failures_threshold_check', sql`${t.alertRunFailuresThreshold} > 0`),
+    check('platform_settings_run_failures_window_check', sql`${t.alertRunFailuresWindowMinutes} > 0`),
+    check('platform_settings_queue_failed_threshold_check', sql`${t.alertQueueFailedThreshold} > 0`),
+    check('platform_settings_queue_waiting_threshold_check', sql`${t.alertQueueWaitingThreshold} > 0`),
+    check('platform_settings_slo_window_check', sql`${t.sloWindowMinutes} >= 5 and ${t.sloWindowMinutes} <= 1440`),
     check(
       'platform_settings_slo_run_success_check',
       sql`${t.sloRunSuccessTarget} >= 0 and ${t.sloRunSuccessTarget} <= 1`,
@@ -501,11 +456,7 @@ export const violationCases = pgTable(
   (t) => [
     index('violation_cases_status_created_idx').on(t.status, t.createdAt),
     index('violation_cases_assignee_idx').on(t.assigneeBusinessId),
-    inCheck(
-      'violation_cases_subject_kind_check',
-      t.subjectKind,
-      violationSubjectKindSchema.options,
-    ),
+    inCheck('violation_cases_subject_kind_check', t.subjectKind, violationSubjectKindSchema.options),
     inCheck('violation_cases_severity_check', t.severity, violationSeveritySchema.options),
     inCheck('violation_cases_status_check', t.status, violationCaseStatusSchema.options),
   ],
@@ -537,18 +488,13 @@ export const memoryReviews = pgTable(
     instruction: text('instruction').notNull().default(''),
     before: jsonb('before').$type<MemoryContentSnapshot>().notNull(),
     proposal: jsonb('proposal').$type<MemoryReviewProposal>(),
-    decision: enumCol('decision', memoryReviewDecisionValueSchema.options)
-      .notNull()
-      .default('pending'),
+    decision: enumCol('decision', memoryReviewDecisionValueSchema.options).notNull().default('pending'),
     appliedChangeId: fkNull('applied_change_id', () => memoryChanges.id, 'cascade'),
     ...createdAtCol(),
   },
   (t) => [
     uniqueIndex('memory_reviews_business_request_idx').on(t.businessId, t.requestKey),
-    check(
-      'memory_reviews_applied_change_check',
-      sql`(${t.decision} = 'applied') = (${t.appliedChangeId} is not null)`,
-    ),
+    check('memory_reviews_applied_change_check', sql`(${t.decision} = 'applied') = (${t.appliedChangeId} is not null)`),
   ],
 );
 

@@ -23,9 +23,7 @@ const envSchema = z.object({
   dockerfile: z.string(),
 });
 const defaultBadge = (e: S.RuntimeEnvironment) =>
-  e.isDefault && e.name !== S.DEFAULT_RUNTIME_ENVIRONMENT_NAME ? (
-    <Badge variant="secondary">默认</Badge>
-  ) : null;
+  e.isDefault && e.name !== S.DEFAULT_RUNTIME_ENVIRONMENT_NAME ? <Badge variant="secondary">默认</Badge> : null;
 
 export function RuntimeEnvironmentsPage() {
   const envs = Q.useRuntimeEnvironments();
@@ -92,9 +90,7 @@ export function RuntimeEnvironmentsPage() {
       sortValue: (e) => e.onlineVersionId,
       cell: (e) =>
         e.onlineVersionId ? (
-          <code className="font-mono text-xs text-muted-foreground">
-            {shortId(e.onlineVersionId)}
-          </code>
+          <code className="font-mono text-xs text-muted-foreground">{shortId(e.onlineVersionId)}</code>
         ) : (
           <span className="text-muted-foreground">未发布</span>
         ),
@@ -132,9 +128,7 @@ export function RuntimeEnvironmentsPage() {
       search={q}
       onSearchChange={(v) => patch({ q: v || undefined })}
       searchPlaceholder="搜索运行环境"
-      filterChips={
-        q.trim() ? [{ key: 'q', label: '关键词', value: q.trim(), onRemove: clearQ }] : undefined
-      }
+      filterChips={q.trim() ? [{ key: 'q', label: '关键词', value: q.trim(), onRemove: clearQ }] : undefined}
       onClearFilters={clearQ}
       status={envs.isPending ? 'pending' : envs.isError ? 'error' : 'success'}
       error={envs.error}

@@ -1,10 +1,4 @@
-import {
-  AppError,
-  fail,
-  messageText,
-  notFound,
-  ORIGINAL_RUN_UNAVAILABLE_MESSAGE,
-} from '@agentport/core';
+import { AppError, fail, messageText, notFound, ORIGINAL_RUN_UNAVAILABLE_MESSAGE } from '@agentport/core';
 import { isRecord } from '@agentport/core/record';
 import {
   ACTIVE_RUN_STATUSES,
@@ -88,9 +82,7 @@ export type ConversationDeletionSnapshot = {
 };
 
 const convSubj = (s: ExecutionSubject) =>
-  s.kind === 'user'
-    ? { createdBy: s.businessId, serviceId: null }
-    : { createdBy: null, serviceId: s.serviceId };
+  s.kind === 'user' ? { createdBy: s.businessId, serviceId: null } : { createdBy: null, serviceId: s.serviceId };
 const runSubj = (s: ExecutionSubject) =>
   s.kind === 'user'
     ? { subjectKind: 'user' as const, initiatedBy: s.businessId, serviceId: null }
@@ -123,18 +115,15 @@ export const createConversation = (
     ...convSubj(i.subject),
   });
 
-export const renameConversation = (
-  db: Database,
-  i: { id: string; title: string; access: AccessFilter },
-) => C.updateOne(db, cv, { title: i.title }, eq(cv.id, i.id), convAccess(i.access));
+export const renameConversation = (db: Database, i: { id: string; title: string; access: AccessFilter }) =>
+  C.updateOne(db, cv, { title: i.title }, eq(cv.id, i.id), convAccess(i.access));
 
 export async function markConversationDataDomainRestricted(db: DbHandle, id: string) {
   await db.update(cv).set({ dataDomainRestricted: true }).where(eq(cv.id, id));
 }
 export const isConversationDataDomainRestricted = async (db: DbHandle, id: string) =>
   (await C.val(db, cv, cv.dataDomainRestricted, eq(cv.id, id))) ?? false;
-export const getConversation = (db: DbHandle, id: string) =>
-  C.getOne(db, cv, eq(cv.id, id), isNull(cv.channelId));
+export const getConversation = (db: DbHandle, id: string) => C.getOne(db, cv, eq(cv.id, id), isNull(cv.channelId));
 
 async function readDeletionSnapshot(
   tx: Transaction,
@@ -147,14 +136,7 @@ async function readDeletionSnapshot(
   await tx.select({ id: ag.id }).from(ag).where(eq(ag.id, agentId)).limit(1).for('key share');
   const locked = await C.forUpd(tx, cv, scope);
   if (!locked) return null;
-  if (
-    await C.existsWhere(
-      tx,
-      ar,
-      eq(ar.conversationId, i.id),
-      inArray(ar.status, [...ACTIVE_RUN_STATUSES]),
-    )
-  ) {
+  if (await C.existsWhere(tx, ar, eq(ar.conversationId, i.id), inArray(ar.status, [...ACTIVE_RUN_STATUSES]))) {
     fail('CONFLICT', '该会话仍有运行未结束，请等待完成或取消后再删除');
   }
   const slug = await C.val(tx, ag, ag.slug, eq(ag.id, locked.agentId));
@@ -306,18 +288,11 @@ export async function listMessages(
   o: { limit?: number; before?: string } = {},
 ): Promise<Message[] | null> {
   if (o.limit !== undefined) {
-    return (
-      (
-        await listMessagePage(db, conversationId, { limit: o.limit, cursor: o.before })
-      )?.items.reverse() ?? null
-    );
+    return (await listMessagePage(db, conversationId, { limit: o.limit, cursor: o.before }))?.items.reverse() ?? null;
   }
   const filters: SQL[] = [eq(msg.conversationId, conversationId)];
   if (o.before !== undefined) {
-    if (
-      o.before.includes('\u0000') ||
-      !(await C.existsWhere(db, msg, ...filters, eq(msg.id, o.before)))
-    ) {
+    if (o.before.includes('\u0000') || !(await C.existsWhere(db, msg, ...filters, eq(msg.id, o.before)))) {
       return null;
     }
     filters.push(C.keysetBound(msg, o.before, msg.createdAt, 'desc'));
@@ -342,9 +317,7 @@ function replaceText(content: unknown, text: string): unknown {
       ? content.map((p, i) => (i === idx && isRecord(p) ? { ...p, text } : p))
       : [{ type: 'text', text }, ...content];
   }
-  return isRecord(content) && content.type === 'text'
-    ? { ...content, text }
-    : { type: 'text', text };
+  return isRecord(content) && content.type === 'text' ? { ...content, text } : { type: 'text', text };
 }
 
 export const updateRunUserMessageText = (db: DbHandle, runId: string, text: string) =>
@@ -357,17 +330,10 @@ export const updateRunUserMessageText = (db: DbHandle, runId: string, text: stri
       .orderBy(asc(msg.createdAt), asc(msg.id))
       .limit(1)
       .for('update');
-    return ex
-      ? C.updateExists(tx, msg, { content: replaceText(ex.content, text) }, eq(msg.id, ex.id))
-      : false;
+    return ex ? C.updateExists(tx, msg, { content: replaceText(ex.content, text) }, eq(msg.id, ex.id)) : false;
   });
 
-export const requeueInfraFailedRun = (
-  db: DbHandle,
-  runId: string,
-  text?: string,
-  consumePolicyApprovalId?: string,
-) =>
+export const requeueInfraFailedRun = (db: DbHandle, runId: string, text?: string, consumePolicyApprovalId?: string) =>
   db.transaction(async (tx) => {
     const updated = await C.updateOne(
       tx,
@@ -379,11 +345,7 @@ export const requeueInfraFailedRun = (
     if (!updated) return false;
     if (consumePolicyApprovalId !== undefined) {
       const locked = await getApprovedPolicyApprovalForConversation(tx, updated.conversationId);
-      const consumed = await consumePolicyApproval(
-        tx,
-        consumePolicyApprovalId,
-        locked?.destination ?? undefined,
-      );
+      const consumed = await consumePolicyApproval(tx, consumePolicyApprovalId, locked?.destination ?? undefined);
       if (!consumed || (consumed.runId !== null && consumed.runId !== runId)) {
         fail('CONTENT_APPROVAL_REQUIRED', POLICY_APPROVAL_STALE_MESSAGE);
       }
@@ -406,8 +368,7 @@ export const getLastUserMessage = async (db: DbHandle, conversationId: string) =
       .limit(1),
   );
 
-export const insertMessages = (db: DbHandle, rows: (typeof msg.$inferInsert)[]) =>
-  C.insertBatched(db, msg, rows);
+export const insertMessages = (db: DbHandle, rows: (typeof msg.$inferInsert)[]) => C.insertBatched(db, msg, rows);
 
 export const listConversationMessageUuids = async (db: DbHandle, conversationId: string) =>
   (
@@ -430,26 +391,18 @@ export const branchConversation = (
     const src = await getConversation(tx, i.conversationId);
     if (!src) return null;
     const rows = await listMessages(tx, src.id);
-    const cutoff =
-      i.fromMessageId === undefined
-        ? rows.length - 1
-        : rows.findIndex((r) => r.id === i.fromMessageId);
+    const cutoff = i.fromMessageId === undefined ? rows.length - 1 : rows.findIndex((r) => r.id === i.fromMessageId);
     if (i.fromMessageId !== undefined && cutoff < 0) return null;
     const copy = rows.slice(0, cutoff + 1);
     if (copy.length > 0 && src.sdkSessionId === null) {
       fail('CONFLICT', '该会话还没有可用的 SDK 会话记录，无法按历史点分支；请重新对话后再试');
     }
     if (copy.length > 0 && !copy.every((r) => r.sdkMessageUuid !== null)) {
-      fail(
-        'CONFLICT',
-        '该会话的历史消息没有 SDK 会话记录（来自旧版本或 SDK 会话已丢失），无法按历史点分支',
-      );
+      fail('CONFLICT', '该会话的历史消息没有 SDK 会话记录（来自旧版本或 SDK 会话已丢失），无法按历史点分支');
     }
     const restricted = (await C.val(tx, cv, cv.dataDomainRestricted, eq(cv.id, src.id))) ?? false;
     const providerDestination =
-      src.providerDestination ??
-      (await getApprovedPolicyApprovalForConversation(tx, src.id))?.destination ??
-      null;
+      src.providerDestination ?? (await getApprovedPolicyApprovalForConversation(tx, src.id))?.destination ?? null;
     const conversation = await C.insertOne(tx, cv, {
       id: i.id,
       agentId: src.agentId,
@@ -659,11 +612,7 @@ export async function findExternalRequestRun(db: DbHandle, r: ExternalRequest) {
     .from(erk)
     .leftJoin(ar, eq(ar.id, erk.runId))
     .where(
-      and(
-        eq(erk.sourceKind, r.sourceKind),
-        eq(erk.sourceId, r.sourceId),
-        eq(erk.idempotencyKey, r.idempotencyKey),
-      ),
+      and(eq(erk.sourceKind, r.sourceKind), eq(erk.sourceId, r.sourceId), eq(erk.idempotencyKey, r.idempotencyKey)),
     )
     .limit(1);
   if (!ex) return null;
@@ -778,10 +727,8 @@ export async function admitChatRun(
       .for('key share');
     if (!owner) notFound('agent');
     if (isAgentInactive(owner)) fail('AGENT_DISABLED', '该智能体已归档或删除，无法发起新对话');
-    if (!owner.enabled && input.allowDisabled !== true)
-      fail('AGENT_DISABLED', CHAT_AGENT_DISABLED_MESSAGE);
-    if (!input.channel && input.trigger === 'channel')
-      fail('INVALID_INPUT', '频道触发必须带频道与来源消息');
+    if (!owner.enabled && input.allowDisabled !== true) fail('AGENT_DISABLED', CHAT_AGENT_DISABLED_MESSAGE);
+    if (!input.channel && input.trigger === 'channel') fail('INVALID_INPUT', '频道触发必须带频道与来源消息');
     if (!input.budgetExempt) {
       await assertRunBudget(tx, {
         agentId: input.agentId,
@@ -811,20 +758,13 @@ export async function admitChatRun(
       if (trig.kind !== 'human' || trig.authorBusinessId !== input.subject.businessId) {
         fail('FORBIDDEN', '只能从自己发送的频道消息触发智能体');
       }
-      const binding = await C.forUpd(
-        tx,
-        cab,
-        eq(cab.channelId, channelId),
-        eq(cab.agentId, input.agentId),
-      );
+      const binding = await C.forUpd(tx, cab, eq(cab.channelId, channelId), eq(cab.agentId, input.agentId));
       if (!binding) notFound('agent', '该智能体未加入频道，无法触发');
       if (binding.status !== 'active') fail('CONFLICT', '该智能体在频道内已断开，无法触发');
       const ctxRows = await tx
         .select(C.pickCols(chm, 'kind', 'authorBusinessId', 'agentId', 'body', 'attachments'))
         .from(chm)
-        .where(
-          and(eq(chm.channelId, channelId), gt(chm.seq, binding.contextSeq), lt(chm.seq, trig.seq)),
-        )
+        .where(and(eq(chm.channelId, channelId), gt(chm.seq, binding.contextSeq), lt(chm.seq, trig.seq)))
         .orderBy(desc(chm.seq))
         .limit(21);
       channelContext = buildChannelContext(
@@ -837,12 +777,7 @@ export async function admitChatRun(
         ctxRows.length > 20,
       );
       if (binding.conversationId === null) {
-        const ex = await C.forUpd(
-          tx,
-          cv,
-          eq(cv.channelId, channelId),
-          eq(cv.agentId, input.agentId),
-        );
+        const ex = await C.forUpd(tx, cv, eq(cv.channelId, channelId), eq(cv.agentId, input.agentId));
         if (ex) conversationId = ex.id;
         else {
           conversationId = newId('conversation');
@@ -876,25 +811,17 @@ export async function admitChatRun(
     } else {
       conversationId = input.conversationId;
       const conv = await C.forUpd(tx, cv, eq(cv.id, conversationId));
-      if (!conv || conv.agentId !== input.agentId)
-        notFound('conversation', CONVERSATION_NOT_IN_AGENT_MESSAGE);
+      if (!conv || conv.agentId !== input.agentId) notFound('conversation', CONVERSATION_NOT_IN_AGENT_MESSAGE);
       convSdkSessionId = conv.sdkSessionId;
     }
 
     if (
-      await C.existsWhere(
-        tx,
-        ar,
-        eq(ar.conversationId, conversationId),
-        inArray(ar.status, [...ACTIVE_RUN_STATUSES]),
-      )
+      await C.existsWhere(tx, ar, eq(ar.conversationId, conversationId), inArray(ar.status, [...ACTIVE_RUN_STATUSES]))
     ) {
       fail('CONFLICT', '该会话仍有运行未结束，请等待完成或取消后再发送');
     }
 
-    let regenerated:
-      | { replacesRunId: string; forkFromMessageUuid?: string; prompt: string }
-      | undefined;
+    let regenerated: { replacesRunId: string; forkFromMessageUuid?: string; prompt: string } | undefined;
     let regenUserUuid = '';
     if (input.regenerate === true) {
       if (input.conversationId === undefined) fail('INVALID_INPUT', '重新生成需要指定会话');
@@ -953,11 +880,7 @@ export async function admitChatRun(
 
     if (input.consumePolicyApprovalId !== undefined) {
       const locked = await getApprovedPolicyApprovalForConversation(tx, conversationId);
-      const consumed = await consumePolicyApproval(
-        tx,
-        input.consumePolicyApprovalId,
-        locked?.destination ?? undefined,
-      );
+      const consumed = await consumePolicyApproval(tx, input.consumePolicyApprovalId, locked?.destination ?? undefined);
       if (!consumed) fail('CONTENT_APPROVAL_REQUIRED', POLICY_APPROVAL_STALE_MESSAGE);
     }
     const model = def?.agent.model ?? owner.model;
@@ -969,9 +892,7 @@ export async function admitChatRun(
       model,
       providerId: await selectProviderForModel(tx, model ?? null),
       departmentId:
-        input.subject.kind === 'user'
-          ? await getDepartmentIdForBusinessId(tx, input.subject.businessId)
-          : null,
+        input.subject.kind === 'user' ? await getDepartmentIdForBusinessId(tx, input.subject.businessId) : null,
       serverIds: def === null ? await getAgentServerIds(tx, input.agentId) : def.agent.serverIds,
       subject: input.subject,
       ...(input.channel
@@ -984,14 +905,11 @@ export async function admitChatRun(
           ? {}
           : { trigger: input.trigger }),
       ...(input.agentVersion === undefined ? {} : { agentVersion: input.agentVersion }),
-      ...(input.definitionSnapshot === undefined
-        ? {}
-        : { definitionSnapshot: input.definitionSnapshot }),
+      ...(input.definitionSnapshot === undefined ? {} : { definitionSnapshot: input.definitionSnapshot }),
     });
     if (input.consumePolicyApprovalId !== undefined)
       await linkPolicyApprovalToRun(tx, input.consumePolicyApprovalId, run.id);
-    if (input.policyEventId !== undefined)
-      await linkPolicyEventToRun(tx, input.policyEventId, run.id);
+    if (input.policyEventId !== undefined) await linkPolicyEventToRun(tx, input.policyEventId, run.id);
 
     const userMessageUuid = regenerated ? regenUserUuid : crypto.randomUUID();
     if (!regenerated) {
@@ -1010,8 +928,7 @@ export async function admitChatRun(
         ...(input.channel ? { channelMessageId: input.channel.channelMessageId } : {}),
       });
     }
-    if (externalRequestId)
-      await tx.update(erk).set({ runId: run.id }).where(eq(erk.id, externalRequestId));
+    if (externalRequestId) await tx.update(erk).set({ runId: run.id }).where(eq(erk.id, externalRequestId));
     return {
       run,
       conversationId,
@@ -1023,8 +940,7 @@ export async function admitChatRun(
 
 // ── Conversation Search ──
 
-const normWs = (v: SQLWrapper) =>
-  sql<string>`regexp_replace(replace(${v}, chr(160), ' '), '\\s+', ' ', 'g')`;
+const normWs = (v: SQLWrapper) => sql<string>`regexp_replace(replace(${v}, chr(160), ' '), '\\s+', ' ', 'g')`;
 const normMsgText = () =>
   normWs(sql<string | null>`case
     when jsonb_typeof(${msg.content}) = 'object' and ${msg.content}->>'type' = 'text' then ${msg.content}->>'text'
@@ -1131,18 +1047,10 @@ export async function searchConversations(
 
 const activeShare = isNull(os.revokedAt);
 
-export const createOutputShare = (
-  db: DbHandle,
-  i: Omit<typeof os.$inferInsert, 'id' | 'revokedAt' | 'createdAt'>,
-) => C.insertOne(db, os, { id: newId('outputShare'), ...i });
-export const findActiveOutputShareById = (db: Database, id: string) =>
-  C.getById(db, os, id, activeShare);
-export const findOutputShareByTriple = async (
-  db: DbHandle,
-  cId: string,
-  rId: string,
-  path: string,
-) =>
+export const createOutputShare = (db: DbHandle, i: Omit<typeof os.$inferInsert, 'id' | 'revokedAt' | 'createdAt'>) =>
+  C.insertOne(db, os, { id: newId('outputShare'), ...i });
+export const findActiveOutputShareById = (db: Database, id: string) => C.getById(db, os, id, activeShare);
+export const findOutputShareByTriple = async (db: DbHandle, cId: string, rId: string, path: string) =>
   C.first(
     await C.listRows(db, os, {
       where: [eq(os.conversationId, cId), eq(os.runId, rId), eq(os.path, path), activeShare],
@@ -1178,16 +1086,7 @@ export const listActiveOutputSharesOwnedBy = (
     load: ({ where, limit }) =>
       db
         .select({
-          ...C.pickCols(
-            os,
-            'id',
-            'conversationId',
-            'runId',
-            'path',
-            'sha256',
-            'tokenEncrypted',
-            'createdAt',
-          ),
+          ...C.pickCols(os, 'id', 'conversationId', 'runId', 'path', 'sha256', 'tokenEncrypted', 'createdAt'),
           conversationTitle: cv.title,
           agentId: cv.agentId,
         })
@@ -1233,8 +1132,7 @@ type CatalogTool = {
   baseUrl?: string;
 };
 
-const matchPat = (p: string, tool: string, srv: string) =>
-  p === tool || p === `mcp__${srv}` || p === `mcp__${srv}__*`;
+const matchPat = (p: string, tool: string, srv: string) => p === tool || p === `mcp__${srv}` || p === `mcp__${srv}__*`;
 const cmpAsc = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
 function readHttpCatalog(config: Record<string, unknown>): CatalogTool[] {
@@ -1245,9 +1143,7 @@ function readHttpCatalog(config: Record<string, unknown>): CatalogTool[] {
       {
         name: item.name,
         description: typeof item.description === 'string' ? item.description : '',
-        inputSchema: isRecord(item.inputSchema)
-          ? item.inputSchema
-          : { type: 'object', properties: {} },
+        inputSchema: isRecord(item.inputSchema) ? item.inputSchema : { type: 'object', properties: {} },
         ...(isRecord(item.outputSchema) ? { outputSchema: item.outputSchema } : {}),
         approvalMode: 'allow' as const,
       },
@@ -1403,26 +1299,10 @@ export async function cacheServerToolCatalog(
     .where(eq(sv.id, serverId));
 }
 
-export const getMessageInConversation = async (
-  db: Database,
-  conversationId: string,
-  messageId: string,
-) =>
+export const getMessageInConversation = async (db: Database, conversationId: string, messageId: string) =>
   C.first(
     await db
-      .select(
-        C.pickCols(
-          msg,
-          'id',
-          'role',
-          'uiFormat',
-          'content',
-          'uiProgram',
-          'uiState',
-          'runId',
-          'sdkMessageUuid',
-        ),
-      )
+      .select(C.pickCols(msg, 'id', 'role', 'uiFormat', 'content', 'uiProgram', 'uiState', 'runId', 'sdkMessageUuid'))
       .from(msg)
       .where(and(eq(msg.id, messageId), eq(msg.conversationId, conversationId)))
       .limit(1),
@@ -1489,9 +1369,7 @@ export const patchMessageUiState = (
     );
     if (!row) return 'not_found';
     const existing =
-      isRecord(row.uiState) && row.uiState.version === 1 && isRecord(row.uiState.blocks)
-        ? row.uiState.blocks
-        : {};
+      isRecord(row.uiState) && row.uiState.version === 1 && isRecord(row.uiState.blocks) ? row.uiState.blocks : {};
     const next = { version: 1, blocks: { ...existing, [blockKey]: state } };
     if (Buffer.byteLength(JSON.stringify(next), 'utf8') > maxTotalBytes) return 'too_large';
     await tx.update(msg).set({ uiState: next }).where(eq(msg.id, messageId));
@@ -1558,12 +1436,7 @@ export async function approveOpenUiApproval(
       authorizationExpiresAt: sql`now() + interval '8 hours'`,
     })
     .where(
-      and(
-        eq(apr.id, approvalId),
-        eq(apr.conversationId, conversationId),
-        isNull(apr.runId),
-        isNull(apr.approvedAt),
-      ),
+      and(eq(apr.id, approvalId), eq(apr.conversationId, conversationId), isNull(apr.runId), isNull(apr.approvedAt)),
     )
     .returning(aprCols());
   if (row) return row;
@@ -1580,10 +1453,7 @@ export async function approveOpenUiApproval(
       authorizationExpiresAt: ex.authorizationExpiresAt,
     };
   }
-  throw new AppError(
-    'CONFLICT',
-    '该批准已过期，不能直接重新批准；请重新发起工具调用生成新的待批准记录',
-  );
+  throw new AppError('CONFLICT', '该批准已过期，不能直接重新批准；请重新发起工具调用生成新的待批准记录');
 }
 
 export const getOpenUiApproval = async (

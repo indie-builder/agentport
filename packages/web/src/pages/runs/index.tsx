@@ -1,9 +1,4 @@
-import {
-  type RunTrigger,
-  runStatusSchema,
-  runTriggerSchema,
-  utcWindowStart,
-} from '@agentport/shared';
+import { type RunTrigger, runStatusSchema, runTriggerSchema, utcWindowStart } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
@@ -65,9 +60,7 @@ function ExpandableError({ error }: { error: string }) {
         title={open ? undefined : error}
         className={cn(
           'min-w-0 text-danger',
-          open
-            ? 'break-words whitespace-normal'
-            : 'overflow-hidden text-ellipsis whitespace-nowrap',
+          open ? 'break-words whitespace-normal' : 'overflow-hidden text-ellipsis whitespace-nowrap',
         )}
       >
         {error}
@@ -169,10 +162,7 @@ function RunPreviewSheet(p: {
                 {recent.map((s, i) => {
                   const n = base + i + 1;
                   return (
-                    <li
-                      key={`${n}:${s.at}:${s.kind}`}
-                      className="flex min-w-0 items-center gap-2 px-3 py-2 text-xs"
-                    >
+                    <li key={`${n}:${s.at}:${s.kind}`} className="flex min-w-0 items-center gap-2 px-3 py-2 text-xs">
                       <StepRowContent num={n} step={s} meta={formatDateTime(s.at)} />
                     </li>
                   );
@@ -203,8 +193,7 @@ export function RunsPage() {
 
   const setFilter = (patch: Partial<typeof search>, replace = false) =>
     void navigate({ to: '/runs', search: { ...search, ...patch }, replace });
-  const clearAll = () =>
-    setFilter({ agent: undefined, status: undefined, trigger: undefined, range: undefined });
+  const clearAll = () => setFilter({ agent: undefined, status: undefined, trigger: undefined, range: undefined });
   const openPreview = useCallback(
     (id: string, el: HTMLElement) => {
       triggerRef.current = el;
@@ -274,13 +263,10 @@ export function RunsPage() {
         ),
         { locked: true, sortValue: (r) => r.id },
       ),
-      col(
-        'agent',
-        '专家',
-        'minmax(140px,1fr)',
-        (r) => <span className="truncate text-fg">{r.agentName ?? DEL}</span>,
-        { locked: true, sortValue: (r) => r.agentName ?? '' },
-      ),
+      col('agent', '专家', 'minmax(140px,1fr)', (r) => <span className="truncate text-fg">{r.agentName ?? DEL}</span>, {
+        locked: true,
+        sortValue: (r) => r.agentName ?? '',
+      }),
       col('status', '状态', '104px', (r) => <RunStatusBadge status={r.status} />, {
         sortValue: (r) => r.status,
       }),
@@ -328,11 +314,7 @@ export function RunsPage() {
         sortValue: (r) => r.trigger ?? null,
       }),
       col('error', '错误', 'minmax(140px,1fr)', (r) =>
-        r.error ? (
-          <ExpandableError error={r.error} />
-        ) : (
-          <span className="text-muted-foreground">—</span>
-        ),
+        r.error ? <ExpandableError error={r.error} /> : <span className="text-muted-foreground">—</span>,
       ),
       col(
         'actions',
@@ -365,10 +347,7 @@ export function RunsPage() {
       value: agentId,
       chipVal: agents.data?.find((a) => a.id === agentId)?.name ?? agentId,
       active: Boolean(agentId),
-      options: [
-        { value: '', label: '全部专家' },
-        ...(agents.data ?? []).map((a) => ({ value: a.id, label: a.name })),
-      ],
+      options: [{ value: '', label: '全部专家' }, ...(agents.data ?? []).map((a) => ({ value: a.id, label: a.name }))],
       set: (v: string) => setFilter({ agent: v || undefined }),
     },
     {
@@ -426,9 +405,7 @@ export function RunsPage() {
       description={`${chips.length ? '符合筛选条件的运行' : '全部运行'} · 排序仅作用于当前显示`}
       rows={items}
       rowKey={(r) => r.id}
-      rowLabel={(r) =>
-        `${r.agentName ?? '已删除的专家'} · ${formatDateTime(r.startedAt)} · ${shortId(r.id)}`
-      }
+      rowLabel={(r) => `${r.agentName ?? '已删除的专家'} · ${formatDateTime(r.startedAt)} · ${shortId(r.id)}`}
       columns={columns}
       tableLabel="运行列表"
       storageKey="pace.runs.columns-v2"
@@ -441,9 +418,7 @@ export function RunsPage() {
           search: { backTo: location.href },
         })
       }
-      status={
-        runs.isPending ? 'pending' : runs.isError && runs.data === undefined ? 'error' : 'success'
-      }
+      status={runs.isPending ? 'pending' : runs.isError && runs.data === undefined ? 'error' : 'success'}
       error={runs.error}
       onRetry={refetch}
       countLabel="条运行"
@@ -507,9 +482,7 @@ export function RunsPage() {
       ))}
       beforeContent={
         <>
-          {agents.isError && (
-            <ErrorState error={agents.error} onRetry={() => void agents.refetch()} />
-          )}
+          {agents.isError && <ErrorState error={agents.error} onRetry={() => void agents.refetch()} />}
           {runs.isError && runs.data !== undefined && (
             <PageNote
               tone="danger"
@@ -573,9 +546,7 @@ export function RunsPage() {
             {
               label: '成本 / 轮次',
               ...defined({
-                title: hasTok
-                  ? `输入 ${r.inputTokens ?? '—'} / 输出 ${r.outputTokens ?? '—'}`
-                  : undefined,
+                title: hasTok ? `输入 ${r.inputTokens ?? '—'} / 输出 ${r.outputTokens ?? '—'}` : undefined,
               }),
               value: `${formatCost(r.costUsd)}${r.turns != null ? ` · ${r.turns} 轮` : ''}`,
             },

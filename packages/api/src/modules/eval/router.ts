@@ -86,23 +86,21 @@ export const evalRouter = os.router({
       await audit(c, 'case.created', row.id, a);
       return toCase(row);
     }),
-    sampleCandidates: os.cases.sampleCandidates.handler(
-      async ({ input: { query: q }, context: c }) => {
-        await authzAg(c, q.agentId, 'eval.read');
-        const actor = requireUser(c).businessId;
-        const access = accessFilter(c, 'runs.read');
-        const o = { agentId: q.agentId, limit: q.limit, access };
-        const rows = await ev.sampleProductionRuns(c.db, o);
-        if (access.scopes.includes('platform'))
-          for (const r of rows)
-            if (r.initiatedBy !== null && r.initiatedBy !== actor) {
-              const x1 = { actor, permissionId: 'runs.read' as const, target: r.runId };
-              const x2 = { subjectBusinessId: r.initiatedBy, requestId: c.requestId };
-              await writeCrossUserAudit(c.db, c.log, { ...x1, ...x2 });
-            }
-        return rows.map((r) => omitIso(r, ['initiatedBy']));
-      },
-    ),
+    sampleCandidates: os.cases.sampleCandidates.handler(async ({ input: { query: q }, context: c }) => {
+      await authzAg(c, q.agentId, 'eval.read');
+      const actor = requireUser(c).businessId;
+      const access = accessFilter(c, 'runs.read');
+      const o = { agentId: q.agentId, limit: q.limit, access };
+      const rows = await ev.sampleProductionRuns(c.db, o);
+      if (access.scopes.includes('platform'))
+        for (const r of rows)
+          if (r.initiatedBy !== null && r.initiatedBy !== actor) {
+            const x1 = { actor, permissionId: 'runs.read' as const, target: r.runId };
+            const x2 = { subjectBusinessId: r.initiatedBy, requestId: c.requestId };
+            await writeCrossUserAudit(c.db, c.log, { ...x1, ...x2 });
+          }
+      return rows.map((r) => omitIso(r, ['initiatedBy']));
+    }),
     update: os.cases.update.handler(async ({ input: i, context: c }) => {
       await reqCase(c, i.params.id);
       const r = (await ev.updateCase(c.db, i.params.id, i.body)) ?? fail('NOT_FOUND', CASE_NF);
@@ -132,8 +130,7 @@ export const evalRouter = os.router({
       await authzAg(c, agentId, 'eval.read', 'eval.execute', 'agents.use');
       await requireRunQueueCapacity(undefined, [getQueue(), getEvalQueue()]);
       const run =
-        (await ev.startRun(c.db, agentId, uid, target)) ??
-        fail('EVAL_RUN_IN_PROGRESS', '该智能体已有正在运行的评估');
+        (await ev.startRun(c.db, agentId, uid, target)) ?? fail('EVAL_RUN_IN_PROGRESS', '该智能体已有正在运行的评估');
       try {
         const opts = { jobId: run.id, ...DEFAULT_JOB_RETENTION };
         await getEvalQueue().add('eval-run', { evalRunId: run.id }, opts);
@@ -161,19 +158,16 @@ export const evalRouter = os.router({
     }),
     compare: os.runs.compare.handler(async ({ input: { params: p, query: q }, context: c }) => {
       if (p.id === q.head) fail('INVALID_INPUT', '不能把评估运行与自身对比');
-      const cmp =
-        (await ev.getComparison(c.db, p.id, q.head)) ?? fail('NOT_FOUND', EVAL_RUN_MISSING_MESSAGE);
+      const cmp = (await ev.getComparison(c.db, p.id, q.head)) ?? fail('NOT_FOUND', EVAL_RUN_MISSING_MESSAGE);
       await authzAg(c, cmp.baseRun.agentId, 'eval.read');
       await authzAg(c, cmp.headRun.agentId, 'eval.read');
-      if (cmp.baseRun.agentId !== cmp.headRun.agentId)
-        fail('INVALID_INPUT', '只能对比同一智能体的评估运行');
+      if (cmp.baseRun.agentId !== cmp.headRun.agentId) fail('INVALID_INPUT', '只能对比同一智能体的评估运行');
       if (cmp.baseRun.status === 'running' || cmp.headRun.status === 'running')
         fail('EVAL_RUN_IN_PROGRESS', '评估运行尚未结束，无法对比');
       return { baseRun: isoDates(cmp.baseRun), headRun: isoDates(cmp.headRun), rows: cmp.rows };
     }),
     detail: os.runs.detail.handler(async ({ input: i, context: c }) => {
-      const d =
-        (await ev.getRunDetail(c.db, i.params.id)) ?? fail('NOT_FOUND', EVAL_RUN_MISSING_MESSAGE);
+      const d = (await ev.getRunDetail(c.db, i.params.id)) ?? fail('NOT_FOUND', EVAL_RUN_MISSING_MESSAGE);
       await authzAg(c, d.evalRun.agentId, 'eval.read');
       return { ...d, evalRun: isoDates(d.evalRun) };
     }),

@@ -5,11 +5,7 @@ const HARD_LIMIT = 3000;
 const DEFAULT_SRC_LIMIT = 800;
 const DEFAULT_TEST_LIMIT = 1500;
 const TEST_RE = /(?:^|\/)(?:test|tests)\/|\.(?:test|spec|e2e)\.[cm]?[jt]sx?$/;
-const EXCLUDED_DIRS = [
-  'packages/db/migrations/meta/',
-  'packages/core/src/generated/',
-  'scripts/baselines/',
-];
+const EXCLUDED_DIRS = ['packages/db/migrations/meta/', 'packages/core/src/generated/', 'scripts/baselines/'];
 const EXCLUDED_FILES = ['packages/web/src/routeTree.gen.ts', 'packages/web/src/lib/cn-tables.ts'];
 const EXTS = ['.ts', '.tsx', '.js', '.mjs', '.json'];
 const WALK_IGNORE = new Set(['node_modules', '.git', 'dist', '.claude', '.agents']);
@@ -67,9 +63,7 @@ function listFiles(root) {
       { cwd: root, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' },
     );
     if (!run.success) {
-      console.error(
-        run.stderr?.toString('utf8').trim() || `git ls-files failed (exit ${run.exitCode})`,
-      );
+      console.error(run.stderr?.toString('utf8').trim() || `git ls-files failed (exit ${run.exitCode})`);
       process.exit(run.exitCode || 1);
     }
     raw = run.stdout.toString('utf8').split('\0').filter(Boolean);
@@ -77,10 +71,7 @@ function listFiles(root) {
   return raw
     .map((f) => f.replaceAll('\\', '/'))
     .filter(
-      (f) =>
-        !EXCLUDED_DIRS.some((d) => f.startsWith(d)) &&
-        !EXCLUDED_FILES.includes(f) &&
-        existsSync(join(root, f)),
+      (f) => !EXCLUDED_DIRS.some((d) => f.startsWith(d)) && !EXCLUDED_FILES.includes(f) && existsSync(join(root, f)),
     )
     .sort();
 }
@@ -103,9 +94,7 @@ for (const file of files) {
   const text = await Bun.file(join(root, file)).text();
   const lines = text === '' ? 0 : text.split('\n').length - (text.endsWith('\n') ? 1 : 0);
   if (lines > HARD_LIMIT) {
-    problems.push(
-      `[file-lines] ${file}: ${lines} 行，超过 ${HARD_LIMIT} 行硬上限，请按领域/业务边界重构`,
-    );
+    problems.push(`[file-lines] ${file}: ${lines} 行，超过 ${HARD_LIMIT} 行硬上限，请按领域/业务边界重构`);
     continue;
   }
   if (file.endsWith('.json')) continue;
@@ -113,9 +102,7 @@ for (const file of files) {
   const baseLimit = baseline[file];
   if (baseLimit !== undefined) {
     if (lines > baseLimit)
-      problems.push(
-        `[file-lines] ${file}: ${lines} 行，超过棘轮基线 ${baseLimit} 行（默认上限 ${defLimit} 行）`,
-      );
+      problems.push(`[file-lines] ${file}: ${lines} 行，超过棘轮基线 ${baseLimit} 行（默认上限 ${defLimit} 行）`);
     else if (lines <= defLimit) {
       if (tighten) {
         delete next[file];
@@ -131,9 +118,7 @@ for (const file of files) {
       } else improved.push(file);
     }
   } else if (lines > defLimit) {
-    problems.push(
-      `[file-lines] ${file}: ${lines} 行，超过默认上限 ${defLimit} 行，请按领域/业务边界拆分`,
-    );
+    problems.push(`[file-lines] ${file}: ${lines} 行，超过默认上限 ${defLimit} 行，请按领域/业务边界拆分`);
   }
 }
 
@@ -142,10 +127,7 @@ for (const file of Object.keys(baseline)) {
     if (tighten) {
       delete next[file];
       tightened = true;
-    } else
-      problems.push(
-        `[file-lines] ${file}: 基线中的文件已不存在，请运行 bun run ratchet:tighten 清理僵尸条目`,
-      );
+    } else problems.push(`[file-lines] ${file}: 基线中的文件已不存在，请运行 bun run ratchet:tighten 清理僵尸条目`);
   }
 }
 

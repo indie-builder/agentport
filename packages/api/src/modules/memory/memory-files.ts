@@ -27,11 +27,9 @@ export const journalMatchesTarget = (e: MemoryJournalEntry, t: AgentMemoryTarget
 const bad: (m: string) => never = (m) => fail('INVALID_INPUT', m);
 const badLink: () => never = () => bad('记忆目录与文件不允许符号链接');
 const tooBig: () => never = () => fail('PAYLOAD_TOO_LARGE', S.MEMORY_FILE_TOO_LARGE_MESSAGE);
-const safeN = (n: string) =>
-  S.memoryFileNamePattern.test(n) ? n : bad(S.MEMORY_FILE_NAME_INVALID_MESSAGE);
+const safeN = (n: string) => (S.memoryFileNamePattern.test(n) ? n : bad(S.MEMORY_FILE_NAME_INVALID_MESSAGE));
 const jName = (id: string) => (OP_RE.test(id) ? `${id}.json` : bad('记忆写入操作 ID 非法'));
-const noEnt = <T>(p: Promise<T>, fb: T) =>
-  p.catch((e) => (isCode(e, 'ENOENT') ? fb : Promise.reject(e)));
+const noEnt = <T>(p: Promise<T>, fb: T) => p.catch((e) => (isCode(e, 'ENOENT') ? fb : Promise.reject(e)));
 type DirOp<T> = (d: string) => Promise<T>;
 
 async function dirPath(h: F.FileHandle) {
@@ -56,8 +54,7 @@ async function withSub<T>(r: string, s: string, lf: string, mk: boolean, op: Dir
       }
       const info = await F.lstat(cur);
       if (info.isSymbolicLink()) badLink();
-      if (!info.isDirectory())
-        throw Object.assign(new Error('Memory parent is not a directory'), { code: 'ENOTDIR' });
+      if (!info.isDirectory()) throw Object.assign(new Error('Memory parent is not a directory'), { code: 'ENOTDIR' });
       const next = await F.open(cur, D_F);
       await h.close();
       h = next;
@@ -70,10 +67,8 @@ async function withSub<T>(r: string, s: string, lf: string, mk: boolean, op: Dir
     await h.close().catch(() => undefined);
   }
 }
-const inMem = <T>(r: string, s: string, fb: T, op: DirOp<T>) =>
-  noEnt(withSub(r, s, 'agent-memory', false, op), fb);
-const inJrn = <T>(r: string, s: string, fb: T, op: DirOp<T>) =>
-  noEnt(withSub(r, s, '.memory-journal', false, op), fb);
+const inMem = <T>(r: string, s: string, fb: T, op: DirOp<T>) => noEnt(withSub(r, s, 'agent-memory', false, op), fb);
+const inJrn = <T>(r: string, s: string, fb: T, op: DirOp<T>) => noEnt(withSub(r, s, '.memory-journal', false, op), fb);
 async function withRead<T>(file: string, fn: (h: F.FileHandle) => Promise<T>) {
   const h = await F.open(file, R_F);
   try {
@@ -89,13 +84,7 @@ async function regFile(target: string) {
   if (!info.isFile()) bad(NOT_REG);
   return info;
 }
-async function atomicW(
-  dir: string,
-  name: string,
-  pfx: string,
-  data: string | Uint8Array,
-  chk: boolean,
-) {
+async function atomicW(dir: string, name: string, pfx: string, data: string | Uint8Array, chk: boolean) {
   const target = join(dir, name);
   if (chk) await regFile(target);
   const tmp = join(dir, `${pfx}.${crypto.randomUUID()}.tmp`);
@@ -200,8 +189,7 @@ export const listMemoryJournals = (r: string, s: string): Promise<MemoryJournalE
 export async function writeMemoryJournal(r: string, s: string, entry: MemoryJournalEntry) {
   jSchema.parse(entry);
   const body = JSON.stringify(entry);
-  if (Buffer.byteLength(body, 'utf8') > MAX_JRN)
-    throw new Error('memory write journal exceeds its size limit');
+  if (Buffer.byteLength(body, 'utf8') > MAX_JRN) throw new Error('memory write journal exceeds its size limit');
   const name = jName(entry.operationId);
   await withSub(r, s, '.memory-journal', true, async (dir) => {
     await F.chmod(dir, D_MODE);

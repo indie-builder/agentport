@@ -18,16 +18,9 @@ const RECONCILE_MS = 5 * 60_000;
 const ENQUEUE_ATTEMPTS = 3;
 type Db = ReturnType<typeof createDb>['db'];
 
-async function processSyncTrigger(
-  db: Db,
-  logger: Logger,
-  jobsQueue: Queue<KnowledgeJobQueuePayload>,
-  data: unknown,
-) {
+async function processSyncTrigger(db: Db, logger: Logger, jobsQueue: Queue<KnowledgeJobQueuePayload>, data: unknown) {
   const sourceId =
-    data && typeof data === 'object' && 'sourceId' in data
-      ? (data as { sourceId: unknown }).sourceId
-      : null;
+    data && typeof data === 'object' && 'sourceId' in data ? (data as { sourceId: unknown }).sourceId : null;
   if (typeof sourceId !== 'string' || !sourceId) {
     logger.warn({ data }, 'skip knowledge sync trigger: invalid payload');
     return;
@@ -39,11 +32,7 @@ async function processSyncTrigger(
 
   for (let attempt = 1; attempt <= ENQUEUE_ATTEMPTS; attempt += 1) {
     try {
-      await jobsQueue.add(
-        'knowledge',
-        { jobId: created.job.id },
-        knowledgeEnqueueOptions(created.job.id),
-      );
+      await jobsQueue.add('knowledge', { jobId: created.job.id }, knowledgeEnqueueOptions(created.job.id));
       logger.info({ sourceId: source.id, jobId: created.job.id }, 'knowledge sync fired');
       return;
     } catch (err) {
@@ -61,9 +50,7 @@ async function syncSchedulers(db: Db, logger: Logger, queue: Queue<KnowledgeSync
   const t = schema.knowledgeSources;
   const rows = await db.select({ id: t.id, cron: t.syncCron, status: t.status }).from(t);
   const desired = new Map(
-    rows
-      .filter((r) => r.status === 'active' && r.cron)
-      .map((r) => [`${SCHEDULER_ID_PREFIX}${r.id}`, r.cron as string]),
+    rows.filter((r) => r.status === 'active' && r.cron).map((r) => [`${SCHEDULER_ID_PREFIX}${r.id}`, r.cron as string]),
   );
   const existing = new Map(
     (await queue.getJobSchedulers())
@@ -97,18 +84,14 @@ async function syncSchedulers(db: Db, logger: Logger, queue: Queue<KnowledgeSync
     if (desired.has(id)) continue;
     await queue
       .removeJobScheduler(id)
-      .catch((err: unknown) =>
-        logger.warn({ err, schedulerId: id }, 'knowledge scheduler removal failed'),
-      );
+      .catch((err: unknown) => logger.warn({ err, schedulerId: id }, 'knowledge scheduler removal failed'));
   }
 }
 
-export function startKnowledgeScheduler(input: {
-  db: Db;
-  logger: Logger;
-  redisUrl: string;
-  prefix?: string;
-}): { sync: () => Promise<void>; close: () => Promise<void> } {
+export function startKnowledgeScheduler(input: { db: Db; logger: Logger; redisUrl: string; prefix?: string }): {
+  sync: () => Promise<void>;
+  close: () => Promise<void>;
+} {
   const connection = createBunRedisClient(new RedisClient(input.redisUrl));
   const options = { connection, ...(input.prefix !== undefined ? { prefix: input.prefix } : {}) };
   const queue = new Queue<KnowledgeSyncTriggerPayload>(KNOWLEDGE_SYNC_TRIGGERS_QUEUE, options);
@@ -118,9 +101,7 @@ export function startKnowledgeScheduler(input: {
     (job) => processSyncTrigger(input.db, input.logger, jobsQueue, job.data),
     { ...options, concurrency: 1 },
   );
-  worker.on('failed', (job, err) =>
-    input.logger.error({ jobId: job?.id, err }, 'knowledge sync trigger failed'),
-  );
+  worker.on('failed', (job, err) => input.logger.error({ jobId: job?.id, err }, 'knowledge sync trigger failed'));
   queue.on('error', (err) => input.logger.error({ err }, 'knowledge sync queue error'));
 
   const syncTask = startSingleFlight(() =>

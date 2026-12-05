@@ -20,25 +20,13 @@ const audit = domainAudit('runtime_environment');
 const MISSING = NOT_FOUND_MESSAGES.runtimeEnvironment;
 
 const needEnv = async (c: RequestContext, id: string, p: PermissionId, l: ResourceAccessLevel) =>
-  requireResource(
-    c,
-    await envs.getRuntimeEnvironmentRow(c.db, id),
-    p,
-    'runtime_environment',
-    l,
-    MISSING,
-  );
+  requireResource(c, await envs.getRuntimeEnvironmentRow(c.db, id), p, 'runtime_environment', l, MISSING);
 
 export const runtimeEnvironmentsRouter = os.router({
   list: os.list.handler(async ({ input: { query: q }, context: c }) =>
     requireCursorPage(
       await envs.listRuntimeEnvironmentPage(c.db, {
-        access: await resourceAccessFilter(
-          c,
-          'runtime_environments.read',
-          'runtime_environment',
-          'read',
-        ),
+        access: await resourceAccessFilter(c, 'runtime_environments.read', 'runtime_environment', 'read'),
         ...cursorOption(q.cursor),
         limit: q.limit,
       }),
@@ -74,15 +62,9 @@ export const runtimeEnvironmentsRouter = os.router({
     const v = await envs.enqueueRuntimeEnvironmentBuild(c.db, params.id, c.config.SANDBOX_IMAGE);
     if (!v) fail('NOT_FOUND', MISSING);
     try {
-      await getRuntimeEnvironmentBuildQueue().add(
-        'build',
-        { versionId: v.id },
-        runtimeBuildEnqueueOptions(v.id),
-      );
+      await getRuntimeEnvironmentBuildQueue().add('build', { versionId: v.id }, runtimeBuildEnqueueOptions(v.id));
     } catch {
-      await envs
-        .failRuntimeEnvironmentBuild(c.db, v.id, BUILD_ENQUEUE_FAILED_MESSAGE)
-        .catch(() => null);
+      await envs.failRuntimeEnvironmentBuild(c.db, v.id, BUILD_ENQUEUE_FAILED_MESSAGE).catch(() => null);
       c.log.warn(
         { environmentId: params.id, versionId: v.id },
         `runtime environment build enqueue failed (queue ${RUNTIME_ENVIRONMENT_BUILDS_QUEUE})`,

@@ -48,19 +48,13 @@ export const ComboboxTrigger = ({
   variant?: keyof typeof TRIGGER_VAR | null | undefined;
 }) => (
   <P.ComboboxTrigger
-    className={mergeClassName(
-      cn("[&_svg:not([class*='size-'])]:size-4", TRIGGER_VAR[variant ?? 'default']),
-      className,
-    )}
+    className={mergeClassName(cn("[&_svg:not([class*='size-'])]:size-4", TRIGGER_VAR[variant ?? 'default']), className)}
     {...props}
   >
     {(s) => (
       <>
         {typeof children === 'function' ? children(s) : children}
-        <ChevronDownIcon
-          aria-hidden="true"
-          className="pointer-events-none size-4 text-muted-foreground"
-        />
+        <ChevronDownIcon aria-hidden="true" className="pointer-events-none size-4 text-muted-foreground" />
       </>
     )}
   </P.ComboboxTrigger>
@@ -95,10 +89,7 @@ export function ComboboxItem<T = string>({
   );
 }
 
-export const ComboboxChip = <T = string>({
-  className,
-  ...props
-}: ComponentProps<typeof P.ComboboxChip<T>>) => (
+export const ComboboxChip = <T = string>({ className, ...props }: ComponentProps<typeof P.ComboboxChip<T>>) => (
   <P.ComboboxChip
     className={mergeClassName(
       'flex h-[calc(--spacing(5.25))] w-fit items-center justify-center gap-1 rounded-sm bg-muted px-1.5 text-xs font-medium whitespace-nowrap text-foreground data-disabled:pointer-events-none data-disabled:cursor-not-allowed data-disabled:opacity-50 has-data-[slot=combobox-chip-remove]:pe-0',
@@ -118,10 +109,7 @@ export const ComboboxChipRemove = ({
       buttonVariants({
         variant: 'ghost',
         size: 'icon-xs',
-        className: cn(
-          '-ms-1 opacity-50 hover:opacity-100',
-          typeof className === 'function' ? className(s) : className,
-        ),
+        className: cn('-ms-1 opacity-50 hover:opacity-100', typeof className === 'function' ? className(s) : className),
       })
     }
     {...props}

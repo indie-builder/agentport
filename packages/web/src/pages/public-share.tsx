@@ -49,11 +49,7 @@ export function PublicSharePage() {
   const share = usePublicOutputShare(shareId, token);
   const loading = !share.isInvalid && (share.isPending || (share.isFetching && !share.data));
   const ready = !loading && !share.isInvalid && !share.isError && share.data && token;
-  const titleName = share.isInvalid
-    ? '链接无效或已撤销'
-    : ready
-      ? share.data.file.name
-      : '共享文件';
+  const titleName = share.isInvalid ? '链接无效或已撤销' : ready ? share.data.file.name : '共享文件';
 
   useEffect(() => {
     const meta = Object.assign(document.createElement('meta'), {
@@ -124,15 +120,8 @@ function SharedFile({ shareId, token, file }: { shareId: string; token: string; 
     <section className="cds-card-surface overflow-hidden rounded-card bg-surface">
       <header className="flex flex-col gap-3 border-b px-6 py-5">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <h1 className="min-w-0 break-words text-lg font-medium tracking-heading text-fg">
-            {file.name}
-          </h1>
-          <Button
-            variant="default"
-            onClick={() => void download()}
-            disabled={downloading}
-            aria-busy={downloading}
-          >
+          <h1 className="min-w-0 break-words text-lg font-medium tracking-heading text-fg">{file.name}</h1>
+          <Button variant="default" onClick={() => void download()} disabled={downloading} aria-busy={downloading}>
             <Download data-icon="inline-start" />
             {downloading ? '正在下载…' : '下载'}
           </Button>
@@ -151,21 +140,12 @@ function SharedFile({ shareId, token, file }: { shareId: string; token: string; 
   );
 }
 
-function SharePreview(p: {
-  shareId: string;
-  token: string;
-  file: ShareFile;
-  kind: Exclude<SharePreviewKind, 'none'>;
-}) {
+function SharePreview(p: { shareId: string; token: string; file: ShareFile; kind: Exclude<SharePreviewKind, 'none'> }) {
   const preview = usePublicOutputSharePreview(p.shareId, p.token, p.kind);
   if (preview.isPending || (preview.isFetching && !preview.data)) return <LoadingState rows={5} />;
   if (preview.isError)
     return (
-      <ErrorState
-        error={shareError(preview.error)}
-        title="预览没有加载出来"
-        onRetry={() => void preview.refetch()}
-      />
+      <ErrorState error={shareError(preview.error)} title="预览没有加载出来" onRetry={() => void preview.refetch()} />
     );
   const data = preview.data;
   if (p.kind === 'image')
@@ -178,11 +158,7 @@ function SharePreview(p: {
     ) : null;
   if (p.kind === 'pdf')
     return data?.kind === 'blob' ? (
-      <BlobPdf
-        blob={data.blob}
-        title={p.file.name}
-        className="h-[70vh] w-full rounded-item border"
-      />
+      <BlobPdf blob={data.blob} title={p.file.name} className="h-[70vh] w-full rounded-item border" />
     ) : null;
   if (data?.kind !== 'text') return null;
   return p.kind === 'markdown' ? (

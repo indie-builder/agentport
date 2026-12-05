@@ -73,8 +73,7 @@ async function authzIn(c: Ctx, scope: 'own' | undefined, sources: Src[], t: Tgt)
   const u = uid(c);
   const out: Array<{ source: Src; conversation: repo.chat.Conversation }> = [];
   for (const source of sources) {
-    const conv =
-      (await chat.getConversation(c.db, source.conversationId)) ?? notFound('conversation');
+    const conv = (await chat.getConversation(c.db, source.conversationId)) ?? notFound('conversation');
     if (scope === 'own' && conv.createdBy !== u) nf(CONV_NF);
     const res = { objectId: conv.id, createdBy: conv.createdBy, privateContent: true };
     await authorizeObject(c, 'conversations.read', res, CONV_NF);
@@ -138,8 +137,7 @@ async function replayRev(c: Ctx, rev: RevRow, hash: string, b: Req, scope?: 'own
   const run = (await chat.getRun(c.db, rev.runId)) ?? fail('SERVICE_UNAVAILABLE', ENQ_FAIL);
   if (run.status === 'queued' || repo.runs.isNeverStartedFailure(run)) {
     await authzIn(c, scope, b.sources, b.target);
-    if (run.status === 'queued' || (await chat.requeueInfraFailedRun(c.db, run.id)))
-      await enqRev(c, run);
+    if (run.status === 'queued' || (await chat.requeueInfraFailedRun(c.db, run.id))) await enqRev(c, run);
     else {
       const lat = await chat.getRun(c.db, run.id);
       if (!lat || repo.runs.isNeverStartedFailure(lat)) fail('SERVICE_UNAVAILABLE', ENQ_FAIL);
@@ -182,20 +180,15 @@ export const memoryReviewsRouter = os.router({
     }
     const loaded = [];
     for (const { source, conversation: conv } of authed) {
-      if (t.kind !== 'personal' && conv.agentId !== t.agentId)
-        bad('所选会话不属于目标专家，无法用于该专家的记忆审核');
+      if (t.kind !== 'personal' && conv.agentId !== t.agentId) bad('所选会话不属于目标专家，无法用于该专家的记忆审核');
       loaded.push({ source, messages: await msgsIn(c.db, source) });
     }
     const snap = loaded.flatMap((l) => l.messages);
     if (snap.length === 0) bad('所选会话没有可审核的用户或助手文本消息');
     const before = MC.memorySnapshot(await MC.readMemoryTarget(c.db, root, t, u), t);
     const bl = (s: string) => Buffer.byteLength(s, 'utf8');
-    const bytes =
-      snap.reduce((s, m) => s + bl(m.text), 0) +
-      bl(before.content ?? '') +
-      bl(before.index?.content ?? '');
-    if (bytes > MAX_B)
-      fail('PAYLOAD_TOO_LARGE', `审核快照与目标内容合计不能超过 ${MAX_B / 1024} KiB`);
+    const bytes = snap.reduce((s, m) => s + bl(m.text), 0) + bl(before.content ?? '') + bl(before.index?.content ?? '');
+    if (bytes > MAX_B) fail('PAYLOAD_TOO_LARGE', `审核快照与目标内容合计不能超过 ${MAX_B / 1024} KiB`);
     const sources: Src[] = loaded.map(({ source: s, messages: ms }) => {
       const [first, last] = [ms[0], ms.at(-1)];
       return first && last
@@ -222,9 +215,7 @@ export const memoryReviewsRouter = os.router({
   list: os.list.handler(async ({ input: { query: q }, context: c }) => {
     const f1 = q.conversationId !== undefined ? { conversationId: q.conversationId } : {};
     const f2 = q.agentId !== undefined ? { agentId: q.agentId } : {};
-    const page = requireCursorPage(
-      await mem.listReviewsForUser(c.db, uid(c), { ...pg(q), ...f1, ...f2 }),
-    );
+    const page = requireCursorPage(await mem.listReviewsForUser(c.db, uid(c), { ...pg(q), ...f1, ...f2 }));
     const items = await Promise.all(page.items.map((d) => toReview(c.db, d)));
     return { items, nextCursor: page.nextCursor };
   }),
@@ -237,8 +228,7 @@ export const memoryReviewsRouter = os.router({
     await authzTgt(c, t, 'personal_memory.write');
     const root = c.config.WORKSPACES_DIR;
     return MC.withMemoryTargetLock(c.client, t, init.businessId, async () => {
-      const rev =
-        (await mem.findReview(c.db, i.params.runId)) ?? nf(S.MEMORY_REVIEW_NOT_FOUND_MESSAGE);
+      const rev = (await mem.findReview(c.db, i.params.runId)) ?? nf(S.MEMORY_REVIEW_NOT_FOUND_MESSAGE);
       if (rev.decision === 'applied') {
         const ex = rev.appliedChangeId ? await mem.findChange(c.db, rev.appliedChangeId) : null;
         if (!ex) cfl('该审核已采纳，但变更记录不存在');
@@ -246,17 +236,13 @@ export const memoryReviewsRouter = os.router({
         return mem.toMemoryChange(ex);
       }
       if (rev.decision === 'rejected') cfl(S.MEMORY_REVIEW_REJECTED_MESSAGE);
-      if ((await chat.getRun(c.db, rev.runId))?.status !== 'succeeded')
-        cfl('审核尚未成功完成，暂时不能采纳');
+      if ((await chat.getRun(c.db, rev.runId))?.status !== 'succeeded') cfl('审核尚未成功完成，暂时不能采纳');
       const before = S.memoryContentSnapshotSchema.safeParse(rev.before);
       if (!before.success) bad('记忆审核基线非法，无法采纳');
       const prop = await validProposal(c.db, rev);
       if (!S.memoryReviewHasChanges(t, before.data, prop)) cfl('该审核没有需要写入的内容');
       const after = S.memoryReviewAfter(t, before.data, prop.proposedContent);
-      if (
-        after.content !== null &&
-        Buffer.byteLength(after.content, 'utf8') > S.MEMORY_FILE_MAX_BYTES
-      )
+      if (after.content !== null && Buffer.byteLength(after.content, 'utf8') > S.MEMORY_FILE_MAX_BYTES)
         fail('PAYLOAD_TOO_LARGE', S.MEMORY_FILE_TOO_LARGE_MESSAGE);
       const tName = t.kind === 'agent_memory' ? t.name : '';
       const pairs = [
@@ -291,8 +277,6 @@ export const memoryReviewsRouter = os.router({
       if (res === 'run_active') cfl('审核尚未完成，暂时不能拒绝，请稍候');
       return readRev(c.db, u, i.params.runId);
     };
-    return pt.success
-      ? MC.withMemoryTargetLock(c.client, pt.data, init.businessId, reject)
-      : reject();
+    return pt.success ? MC.withMemoryTargetLock(c.client, pt.data, init.businessId, reject) : reject();
   }),
 });

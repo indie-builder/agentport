@@ -4,12 +4,7 @@ import { logEvent } from '@agentport/core/logger';
 import { isRecord } from '@agentport/core/record';
 import { type Database, newId, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
-import {
-  type Options,
-  query,
-  type SDKMessage,
-  type SDKResultSuccess,
-} from '@anthropic-ai/claude-agent-sdk';
+import { type Options, query, type SDKMessage, type SDKResultSuccess } from '@anthropic-ai/claude-agent-sdk';
 import { createBunRedisClient, Queue, QueueEvents, UnrecoverableError } from 'bullmq';
 import { RedisClient } from 'bun';
 import { eq } from 'drizzle-orm';
@@ -29,8 +24,7 @@ export interface EvalJudgeConfig {
   anthropicBaseUrl?: string | undefined;
 }
 
-const EVAL_FAIL_MSG =
-  'eval run failed due to a database or infrastructure error; start a new evaluation';
+const EVAL_FAIL_MSG = 'eval run failed due to a database or infrastructure error; start a new evaluation';
 const OUTBOUND_REASON = '该专家配置了出站内容策略，LLM 判分暂不可用，请改用 contains 判分';
 const verdictSchema = z.object({ pass: z.boolean(), reason: z.string() });
 const clip = (t: string) => (t.length > 12_000 ? `${t.slice(0, 12_000)}…` : t);
@@ -38,11 +32,7 @@ const publicMsg = (e: unknown) => (e instanceof UnrecoverableError ? e.message :
 
 function failureDiag(error: unknown): { errorName: string; errorCode?: string } {
   const errorName =
-    error instanceof Error
-      ? error.name
-      : isRecord(error) && error._tag === 'DbError'
-        ? 'DbError'
-        : typeof error;
+    error instanceof Error ? error.name : isRecord(error) && error._tag === 'DbError' ? 'DbError' : typeof error;
   let cur: unknown = error;
   for (let d = 0; d < 4 && isRecord(cur); d += 1) {
     if (typeof cur.code === 'string') return { errorName, errorCode: cur.code };
@@ -61,9 +51,7 @@ const getRunQueue = (url: string) =>
 function getRunQueueEvents(url: string, log: Logger): QueueEvents {
   if (!runQueueEvents) {
     runQueueEvents = new QueueEvents(S.RUNS_QUEUE, { connection: getConn(url) });
-    runQueueEvents.on('error', (err) =>
-      logEvent(log, 'queue error', { queue: S.RUNS_QUEUE }, 'error', { err }),
-    );
+    runQueueEvents.on('error', (err) => logEvent(log, 'queue error', { queue: S.RUNS_QUEUE }, 'error', { err }));
   }
   return runQueueEvents;
 }
@@ -84,8 +72,7 @@ async function gradeCase(
   },
   input: { prompt: string; output: string; expectation: string; judgeMode: 'contains' | 'llm' },
 ): Promise<{ passed: boolean; reason: string | null }> {
-  if (input.judgeMode !== 'llm')
-    return { passed: S.judge(input.output, input.expectation), reason: null };
+  if (input.judgeMode !== 'llm') return { passed: S.judge(input.output, input.expectation), reason: null };
   if (!deps.model)
     return {
       passed: false,
@@ -130,11 +117,9 @@ ${clip(input.output)}
       if (t) reply = t;
     },
   });
-  if (outcome.status === 'aborted')
-    return { passed: false, reason: deps.signal?.aborted ? '评判已取消' : '评判超时' };
+  if (outcome.status === 'aborted') return { passed: false, reason: deps.signal?.aborted ? '评判已取消' : '评判超时' };
   if (outcome.status === 'no_result') return { passed: false, reason: '评判模型没有返回结果' };
-  if (outcome.status === 'failure')
-    return { passed: false, reason: `评判失败：${outcome.message}` };
+  if (outcome.status === 'failure') return { passed: false, reason: `评判失败：${outcome.message}` };
   if (reply === null) return { passed: false, reason: '评判模型没有返回内容' };
   const raw = reply as string;
   let verdict: { pass: boolean; reason: string } | null = null;
@@ -166,10 +151,7 @@ async function runOneCase(
     definitionSnapshot: S.AgentDefinition | null;
   },
   ctx: { runId: string | null },
-): Promise<
-  | { ok: true; output: string; prompt: string; actualTools: string[] }
-  | { ok: false; output: string }
-> {
+): Promise<{ ok: true; output: string; prompt: string; actualTools: string[] } | { ok: false; output: string }> {
   let prompt: string | null;
   let admitted: Awaited<ReturnType<typeof repo.chat.admitChatRun>>;
   try {
@@ -232,28 +214,21 @@ async function runOneCase(
       };
     }
     if (cur.status === 'succeeded') {
-      if (cur.error?.includes(MESSAGES_NOT_SAVED_MARKER))
-        return { ok: false, output: MESSAGES_NOT_SAVED_ERROR };
-      const msgs = (await repo.chat.listMessages(db, admitted.conversationId)).filter(
-        (m) => m.runId === run.id,
-      );
+      if (cur.error?.includes(MESSAGES_NOT_SAVED_MARKER)) return { ok: false, output: MESSAGES_NOT_SAVED_ERROR };
+      const msgs = (await repo.chat.listMessages(db, admitted.conversationId)).filter((m) => m.runId === run.id);
       const output = msgs
         .filter((m) => m.role === 'assistant')
         .map((m) => repo.chat.messageText(m.content) ?? '')
         .filter(Boolean)
         .join('\n\n');
       const actualTools = msgs.flatMap((m) =>
-        m.role === 'tool' &&
-        isRecord(m.content) &&
-        m.content.type === 'tool_use' &&
-        typeof m.content.name === 'string'
+        m.role === 'tool' && isRecord(m.content) && m.content.type === 'tool_use' && typeof m.content.name === 'string'
           ? [m.content.name]
           : [],
       );
       return { ok: true, output, prompt, actualTools };
     }
-    if (waitFailed)
-      return { ok: false, output: Date.now() >= deadline ? 'run timed out' : S.errorText(waitErr) };
+    if (waitFailed) return { ok: false, output: Date.now() >= deadline ? 'run timed out' : S.errorText(waitErr) };
     return { ok: false, output: `run ended with ${cur.status}` };
   } catch {
     return { ok: false, output: EVAL_FAIL_MSG };
@@ -275,8 +250,7 @@ async function executeEvalRun(input: {
     anthropicBaseUrl: input.judgeConfig?.anthropicBaseUrl,
   };
   const evalRun = await E.getEvalRun(db, evalRunId);
-  if (evalRun?.status !== 'running')
-    return void logger.info({ evalRunId }, 'eval run no longer running, skipping');
+  if (evalRun?.status !== 'running') return void logger.info({ evalRunId }, 'eval run no longer running, skipping');
   if (!(await E.claimEvalRun(db, evalRunId))) {
     const cur = await E.getEvalRun(db, evalRunId);
     const live = cur?.status === 'running' && cur.claimedAt !== null;
@@ -313,12 +287,9 @@ async function executeEvalRun(input: {
     });
     return;
   }
-  const scopes = [
-    ...new Set(grants.filter((g) => g.permissionId === 'eval.read').map((g) => g.scope)),
-  ];
+  const scopes = [...new Set(grants.filter((g) => g.permissionId === 'eval.read').map((g) => g.scope))];
   const cases =
-    evalRun.caseSnapshot ??
-    (await E.listAllCases(db, { businessId: evalRun.createdBy, scopes }, evalRun.agentId));
+    evalRun.caseSnapshot ?? (await E.listAllCases(db, { businessId: evalRun.createdBy, scopes }, evalRun.agentId));
   let [passed, crashed] = [0, null as string | null];
 
   try {
@@ -350,9 +321,7 @@ async function executeEvalRun(input: {
         if (!(await stillRunning())) break;
         const hasOutbound =
           tc.judgeMode === 'llm' &&
-          (await repo.security.listEnabledContentPolicies(db, evalRun.agentId)).some(
-            (p) => p.direction === 'outbound',
-          );
+          (await repo.security.listEnabledContentPolicies(db, evalRun.agentId)).some((p) => p.direction === 'outbound');
         if (hasOutbound) judgeReason = OUTBOUND_REASON;
         else {
           try {
@@ -413,9 +382,7 @@ async function executeEvalRun(input: {
 const settleFailure = (db: Database, logger: Logger, evalRunId: string, error: unknown) =>
   repo.evalRepo
     .failEvalRun(db, evalRunId, publicMsg(error))
-    .catch((err: unknown) =>
-      logger.error({ evalRunId, ...failureDiag(err) }, 'eval run failure settlement failed'),
-    );
+    .catch((err: unknown) => logger.error({ evalRunId, ...failureDiag(err) }, 'eval run failure settlement failed'));
 
 export async function runEvalJob(input: {
   db: Database;

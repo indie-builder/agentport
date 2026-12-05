@@ -7,9 +7,7 @@ type Run = Pick<
   NonNullable<Awaited<ReturnType<typeof repo.chat.getRun>>>,
   'status' | 'costUsd' | 'turns' | 'error' | 'errorKind'
 >;
-export const toRunDetail = (
-  d: NonNullable<Awaited<ReturnType<typeof repo.runs.getRunDetail>>>,
-) => ({
+export const toRunDetail = (d: NonNullable<Awaited<ReturnType<typeof repo.runs.getRunDetail>>>) => ({
   ...d,
   run: isoDates(d.run),
 });
@@ -24,5 +22,4 @@ export function terminalRunEvent(r: Run): ChatEvent | null {
     ...(r.errorKind !== null && { failureKind: wireFailureKind(r.errorKind) }),
   };
 }
-export const writeChatEvent = (s: SSEStreamingApi, e: ChatEvent) =>
-  s.writeSSE({ data: JSON.stringify(e) });
+export const writeChatEvent = (s: SSEStreamingApi, e: ChatEvent) => s.writeSSE({ data: JSON.stringify(e) });

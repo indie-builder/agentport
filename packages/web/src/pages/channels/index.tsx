@@ -76,10 +76,8 @@ export function ChannelsPage() {
       新建频道
     </Button>
   ) : undefined;
-  const open = (c: ChannelListItem) =>
-    void nav({ to: '/channels/$channelId', params: { channelId: c.id } });
-  const setView = (view: ListView) =>
-    void nav({ to: '/channels', search: { ...search, view }, replace: true });
+  const open = (c: ChannelListItem) => void nav({ to: '/channels/$channelId', params: { channelId: c.id } });
+  const setView = (view: ListView) => void nav({ to: '/channels', search: { ...search, view }, replace: true });
   const retry = () => void chs.refetch();
   const lock = !canCreate ? (
     <span className="inline-flex items-center gap-1.5">
@@ -116,9 +114,7 @@ export function ChannelsPage() {
         ) : null
       }
       empty={{ ...EMPTY, action: createBtn, footer: lock }}
-      cursorFooter={
-        has ? { className: 'pt-2', query: chs, errorTitle: '列表没有加载完' } : undefined
-      }
+      cursorFooter={has ? { className: 'pt-2', query: chs, errorTitle: '列表没有加载完' } : undefined}
       extra={
         creating && (
           <FormDialog
@@ -145,12 +141,7 @@ export function ChannelsPage() {
               return (
                 <>
                   <FormField {...fc} name="name" label="名称" placeholder="例如：产品发布" />
-                  <TextareaField
-                    {...fc}
-                    name="description"
-                    label="描述"
-                    placeholder="这个频道用来做什么"
-                  />
+                  <TextareaField {...fc} name="description" label="描述" placeholder="这个频道用来做什么" />
                 </>
               );
             }}

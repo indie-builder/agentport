@@ -1,10 +1,4 @@
-import type {
-  AgentSummary,
-  CursorPage,
-  Schedule,
-  ScheduleInput,
-  ScheduleRun,
-} from '@agentport/shared';
+import type { AgentSummary, CursorPage, Schedule, ScheduleInput, ScheduleRun } from '@agentport/shared';
 import * as SH from '@agentport/shared';
 import { type InfiniteData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
@@ -65,9 +59,7 @@ const serializeCron = (freq: Exclude<Freq, 'custom'>, time: string, days: string
   if (!t) return null;
   if (freq === 'daily') return `${t.m} ${t.h} * * *`;
   const list = [...new Set(days.map(Number))].sort((a, b) => a - b);
-  return !list.length || list.some((d) => d < 0 || d > 6)
-    ? null
-    : `${t.m} ${t.h} * * ${list.join(',')}`;
+  return !list.length || list.some((d) => d < 0 || d > 6) ? null : `${t.m} ${t.h} * * ${list.join(',')}`;
 };
 const decodeCron = (cron: string) => {
   const m = /^(\d+) (\d+) \* \* (\*|[0-6](?:,[0-6])*)$/.exec(cron);
@@ -95,8 +87,7 @@ const scheduleSchema = z
     weekdays: z.array(sStr),
   })
   .superRefine((v, ctx) => {
-    const cron =
-      v.frequency === 'custom' ? v.cron : (serializeCron(v.frequency, v.time, v.weekdays) ?? '');
+    const cron = v.frequency === 'custom' ? v.cron : (serializeCron(v.frequency, v.time, v.weekdays) ?? '');
     const parsed = SH.scheduleInputSchema.safeParse({ ...v, cron });
     if (!parsed.success) {
       for (const issue of parsed.error.issues) {
@@ -110,8 +101,7 @@ const scheduleSchema = z
       }
     }
     if (v.frequency !== 'custom') {
-      if (!parseTime(v.time))
-        ctx.addIssue({ code: 'custom', path: ['time'], message: '请选择时间' });
+      if (!parseTime(v.time)) ctx.addIssue({ code: 'custom', path: ['time'], message: '请选择时间' });
       else if (v.frequency === 'weekly' && !v.weekdays.length)
         ctx.addIssue({ code: 'custom', path: ['weekdays'], message: '至少选择一天' });
     }
@@ -148,8 +138,7 @@ const draftFrom = (s: Schedule): FormValues => {
 };
 const toInput = (v: FormValues): ScheduleInput => {
   const { agentId, name, timezone, missedPolicy, prompt, enabled } = v;
-  const cron =
-    v.frequency === 'custom' ? v.cron : (serializeCron(v.frequency, v.time, v.weekdays) ?? v.cron);
+  const cron = v.frequency === 'custom' ? v.cron : (serializeCron(v.frequency, v.time, v.weekdays) ?? v.cron);
   return { agentId, name, timezone, missedPolicy, prompt, enabled, cron };
 };
 const nextDue = (s: Schedule) =>
@@ -185,12 +174,7 @@ const iconBtn = (
   </Button>
 );
 
-function syncFreq(
-  form: UseFormReturn<FormValues>,
-  cur: Freq,
-  next: Freq,
-  firstWeekly: { current: boolean },
-) {
+function syncFreq(form: UseFormReturn<FormValues>, cur: Freq, next: Freq, firstWeekly: { current: boolean }) {
   const set = { shouldDirty: true } as const;
   if (next === 'custom') {
     const g =
@@ -205,11 +189,7 @@ function syncFreq(
     const dec = decodeCron(form.getValues('cron'));
     form.setValue('time', dec?.time ?? '09:00', set);
     const fromD = next === 'weekly' && dec?.frequency === 'daily' && firstWeekly.current;
-    form.setValue(
-      'weekdays',
-      fromD ? [...DEFAULT_DAYS] : (dec?.weekdays ?? [...DEFAULT_DAYS]),
-      set,
-    );
+    form.setValue('weekdays', fromD ? [...DEFAULT_DAYS] : (dec?.weekdays ?? [...DEFAULT_DAYS]), set);
     if (fromD) firstWeekly.current = false;
   } else if (next === 'weekly' && firstWeekly.current && !form.getValues('weekdays').length) {
     form.setValue('weekdays', [...DEFAULT_DAYS], set);
@@ -222,9 +202,7 @@ function syncFreq(
 const nameCol = (s: Schedule) => (
   <div className="min-w-0">
     <span className="block truncate font-medium text-fg">{s.name}</span>
-    <span className="block truncate text-xs text-muted-foreground">
-      {s.agentName ?? '已删除的专家'}
-    </span>
+    <span className="block truncate text-xs text-muted-foreground">{s.agentName ?? '已删除的专家'}</span>
   </div>
 );
 const BASE_COLS: DataColumn<Schedule>[] = [
@@ -279,8 +257,7 @@ export function SchedulesPage() {
       <I.Plus data-icon="inline-start" aria-hidden="true" /> 新建定时任务
     </Button>
   ) : undefined;
-  const setView = (v: ListView) =>
-    void navigate({ to: '/schedules', search: { ...search, view: v }, replace: true });
+  const setView = (v: ListView) => void navigate({ to: '/schedules', search: { ...search, view: v }, replace: true });
   const retryBtn = (
     <Button {...OUT_SM} onClick={() => void schedules.refetch()}>
       重试
@@ -307,11 +284,7 @@ export function SchedulesPage() {
   return (
     <CrudCollection
       title="定时任务"
-      description={
-        items.length
-          ? `${schedules.hasNextPage ? '已加载' : '共'} ${items.length} 个定时任务`
-          : undefined
-      }
+      description={items.length ? `${schedules.hasNextPage ? '已加载' : '共'} ${items.length} 个定时任务` : undefined}
       headerActions={
         <>
           {items.length > 0 && <ViewToggle value={view} onChange={setView} />}
@@ -321,10 +294,7 @@ export function SchedulesPage() {
       rows={items}
       rowKey={(s) => s.id}
       rowLabel={(s) => s.name}
-      columns={[
-        ...BASE_COLS,
-        col<Schedule>('actions', '操作', '152px', (s) => actions(s, true), 'le'),
-      ]}
+      columns={[...BASE_COLS, col<Schedule>('actions', '操作', '152px', (s) => actions(s, true), 'le')]}
       tableLabel="定时任务列表"
       view={view}
       loadingRows={3}
@@ -347,8 +317,7 @@ export function SchedulesPage() {
         title: (s) => s.name,
         subtitle: (s) => s.agentName ?? '已删除的专家',
         actions: toggleSw,
-        rows: (s) =>
-          BASE_COLS.slice(1).map((c) => ({ label: c.header, value: c.cell?.(s) ?? '—' })),
+        rows: (s) => BASE_COLS.slice(1).map((c) => ({ label: c.header, value: c.cell?.(s) ?? '—' })),
         footer: (s) => actions(s, false),
       }}
       empty={{
@@ -429,9 +398,7 @@ function ScheduleRunsBody({ schedule, canManage }: { schedule: Schedule; canMana
         muted(
           <>
             {fmt.formatDuration(r.latencyMs)}
-            {r.costUsd !== null && (
-              <span className="block text-2xs">{fmt.formatCost(r.costUsd)}</span>
-            )}
+            {r.costUsd !== null && <span className="block text-2xs">{fmt.formatCost(r.costUsd)}</span>}
           </>,
           true,
         ),
@@ -452,12 +419,7 @@ function ScheduleRunsBody({ schedule, canManage }: { schedule: Schedule; canMana
       (r) => (
         <div className="flex items-center justify-end gap-2">
           {canManage && schedule.enabled && (r.status === 'failed' || r.status === 'timeout') && (
-            <Button
-              {...OUT_SM}
-              disabled={retry.isPending}
-              aria-label={`重试 ${r.id}`}
-              onClick={() => retryRun(r.id)}
-            >
+            <Button {...OUT_SM} disabled={retry.isPending} aria-label={`重试 ${r.id}`} onClick={() => retryRun(r.id)}>
               重试
             </Button>
           )}
@@ -561,9 +523,7 @@ function ScheduleDialog({ schedule, agents, agentsError, onRetryAgents, onClose 
       if (err instanceof ApiError && (err.code === 'CONFLICT_STALE' || err.code === 'NOT_FOUND')) {
         const isDel = err.code === 'NOT_FOUND';
         setConflict(isDel ? 'deleted' : 'stale');
-        throw new Error(
-          isDel ? DEL_MSG : '定时任务已被修改；当前草稿已保留，请加载最新版本后重新编辑。',
-        );
+        throw new Error(isDel ? DEL_MSG : '定时任务已被修改；当前草稿已保留，请加载最新版本后重新编辑。');
       }
       throw err;
     }
@@ -587,9 +547,7 @@ function ScheduleDialog({ schedule, agents, agentsError, onRetryAgents, onClose 
         const fp = { control: form.control, disabled: pending };
         const sp = { ...fp, className: 'min-w-0' };
         const tzChoices =
-          w.timezone && !KNOWN_TZ.has(w.timezone)
-            ? [{ value: w.timezone, label: w.timezone }, ...TZ_OPTS]
-            : TZ_OPTS;
+          w.timezone && !KNOWN_TZ.has(w.timezone) ? [{ value: w.timezone, label: w.timezone }, ...TZ_OPTS] : TZ_OPTS;
         const reload = async () => {
           if (!schedule || pending) return;
           setReloading(true);
@@ -638,20 +596,14 @@ function ScheduleDialog({ schedule, agents, agentsError, onRetryAgents, onClose 
                   {...OUT_SM}
                   type="button"
                   disabled={pending}
-                  onClick={
-                    isDel ? () => void saveAsNew() : () => setReloadDlg({ open: true, err: null })
-                  }
+                  onClick={isDel ? () => void saveAsNew() : () => setReloadDlg({ open: true, err: null })}
                 >
                   {isDel ? '另存为新建' : '重新加载'}
                 </Button>
               </div>
             )}
             {Boolean(agentsError) && (
-              <S.ErrorState
-                error={agentsError}
-                onRetry={onRetryAgents}
-                title="专家列表没有加载出来"
-              />
+              <S.ErrorState error={agentsError} onRetry={onRetryAgents} title="专家列表没有加载出来" />
             )}
             <div className="@container grid grid-cols-1 gap-6 @min-[800px]:grid-cols-[minmax(0,1fr)_320px]">
               <F.FieldGroup className="gap-4">
@@ -696,12 +648,7 @@ function ScheduleDialog({ schedule, agents, agentsError, onRetryAgents, onClose 
               <F.FieldSet variant="aside" className="w-full gap-5 @min-[800px]:self-start">
                 <F.FieldLegend className="mb-0 flex h-8 items-center">执行计划</F.FieldLegend>
                 <F.FieldGroup className="gap-5">
-                  <div
-                    className={cn(
-                      'grid gap-3',
-                      w.frequency === 'custom' ? 'grid-cols-1' : 'grid-cols-2',
-                    )}
-                  >
+                  <div className={cn('grid gap-3', w.frequency === 'custom' ? 'grid-cols-1' : 'grid-cols-2')}>
                     <FD.SelectField {...sp} name="frequency" label="频率" options={FREQ_OPTS} />
                     {w.frequency !== 'custom' && (
                       <FD.FormField {...sp} name="time" label="时间" required>
@@ -725,12 +672,7 @@ function ScheduleDialog({ schedule, agents, agentsError, onRetryAgents, onClose 
                   </div>
                   <div className="grid grid-cols-2 gap-3">
                     <FD.SelectField {...sp} name="timezone" label="时区" options={tzChoices} />
-                    <FD.SelectField
-                      {...sp}
-                      name="missedPolicy"
-                      label="错过触发"
-                      options={MISSED_OPTS}
-                    />
+                    <FD.SelectField {...sp} name="missedPolicy" label="错过触发" options={MISSED_OPTS} />
                   </div>
                   {w.frequency === 'weekly' && (
                     <FD.FormField {...fp} name="weekdays" label="星期" required>

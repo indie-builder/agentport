@@ -91,10 +91,7 @@ export function ActiveFilterChips({
   return (
     <div className={cn('flex flex-wrap items-center gap-1.5', className)}>
       {filters.map((c) => (
-        <span
-          key={c.key}
-          className="inline-flex h-6 items-center gap-1.5 rounded-tag bg-chip px-2 text-xs text-fg"
-        >
+        <span key={c.key} className="inline-flex h-6 items-center gap-1.5 rounded-tag bg-chip px-2 text-xs text-fg">
           <span className="text-muted-foreground">{c.label}:</span>
           <span className="max-w-[180px] truncate">{c.value}</span>
           {c.onRemove && (
@@ -149,10 +146,7 @@ export function EmptyState({
   const resolvedIcon = icon ?? (Icon ? <Icon aria-hidden="true" /> : null);
   const actions = (action || secondaryAction) && (
     <div
-      className={cn(
-        'flex flex-wrap items-center justify-center gap-2',
-        resolvedScale === 'inline' ? 'mt-2' : 'mt-4',
-      )}
+      className={cn('flex flex-wrap items-center justify-center gap-2', resolvedScale === 'inline' ? 'mt-2' : 'mt-4')}
     >
       {action}
       {secondaryAction}
@@ -164,12 +158,7 @@ export function EmptyState({
 
   if (resolvedScale === 'inline') {
     return (
-      <div
-        className={cn(
-          'flex flex-col items-center justify-center gap-1.5 px-4 py-6 text-center',
-          className,
-        )}
-      >
+      <div className={cn('flex flex-col items-center justify-center gap-1.5 px-4 py-6 text-center', className)}>
         <div className="flex items-center justify-center gap-2 text-sm font-medium text-fg">
           {resolvedIcon && (
             <span
@@ -184,9 +173,7 @@ export function EmptyState({
           )}
           <span>{title}</span>
         </div>
-        {description && (
-          <div className="max-w-[360px] text-xs text-muted-foreground">{description}</div>
-        )}
+        {description && <div className="max-w-[360px] text-xs text-muted-foreground">{description}</div>}
         {chips}
         {actions}
         {footer && <div className="mt-2 text-xs text-muted-foreground">{footer}</div>}
@@ -223,9 +210,7 @@ export function EmptyState({
         )
       )}
       <div className="text-base font-medium text-fg">{title}</div>
-      {description && (
-        <div className="mt-1 max-w-[360px] text-sm text-muted-foreground">{description}</div>
-      )}
+      {description && <div className="mt-1 max-w-[360px] text-sm text-muted-foreground">{description}</div>}
       {chips}
       {actions}
       {footer && <div className="mt-3 text-xs text-muted-foreground">{footer}</div>}

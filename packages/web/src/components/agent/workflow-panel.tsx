@@ -91,8 +91,7 @@ export function WorkflowsPanel({
             description={creating ? undefined : '创建后不可修改'}
           />
           <p className="text-xs text-muted-foreground">
-            首条语句须为{' '}
-            <code className="font-mono">export const meta = {'{ name, description, ... }'}</code>
+            首条语句须为 <code className="font-mono">export const meta = {'{ name, description, ... }'}</code>
             ；name/description 必填，可加 phases 等字面量字段。
           </p>
         </>

@@ -58,10 +58,8 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
   const cache = useRef(new Map<string, S.GovernanceResource>());
   const items = resources.data ?? [];
   for (const item of items) cache.current.set(`${kind}:${item.id}`, item);
-  const selected =
-    items.find((i) => i.id === resourceId) ?? cache.current.get(`${kind}:${resourceId}`) ?? null;
-  const notFound =
-    resources.isSuccess && !resources.hasNextPage && !settled && resourceId.length > 0 && !selected;
+  const selected = items.find((i) => i.id === resourceId) ?? cache.current.get(`${kind}:${resourceId}`) ?? null;
+  const notFound = resources.isSuccess && !resources.hasNextPage && !settled && resourceId.length > 0 && !selected;
   const grantRows = grants.data ?? [];
   const go = (patch: Partial<typeof search>) =>
     void navigate({ to: '/governance', search: { ...search, ...patch }, replace: true });
@@ -75,10 +73,7 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
           <span className="block truncate font-medium text-fg" title={g.name}>
             {g.name}
           </span>
-          <span
-            className="block truncate font-mono text-xs text-muted-foreground"
-            title={g.businessId}
-          >
+          <span className="block truncate font-mono text-xs text-muted-foreground" title={g.businessId}>
             {g.businessId}
           </span>
         </div>
@@ -105,12 +100,7 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
       'actions',
       '操作',
       (g) => (
-        <Button
-          variant="ghost"
-          size="sm"
-          aria-label={`撤销 ${g.name} 的授权`}
-          onClick={() => setRevoking(g)}
-        >
+        <Button variant="ghost" size="sm" aria-label={`撤销 ${g.name} 的授权`} onClick={() => setRevoking(g)}>
           撤销
         </Button>
       ),
@@ -130,8 +120,7 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
             options={KIND_OPTS}
             onValueChange={(next) => {
               const parsed = S.resourceKindSchema.safeParse(next);
-              if (parsed.success)
-                go({ resourceKind: parsed.data, resourceId: undefined, resourceQ: undefined });
+              if (parsed.success) go({ resourceKind: parsed.data, resourceId: undefined, resourceQ: undefined });
             }}
           />
           <SearchInput
@@ -146,9 +135,7 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
           className="flex min-h-[260px] max-h-[calc(100vh-280px)] min-w-0 flex-col gap-0.5 overflow-y-auto overscroll-contain"
         >
           {resources.isPending && <St.LoadingState rows={4} />}
-          {resources.isError && (
-            <St.ErrorState error={resources.error} onRetry={() => void resources.refetch()} />
-          )}
+          {resources.isError && <St.ErrorState error={resources.error} onRetry={() => void resources.refetch()} />}
           {resources.data && items.length === 0 && (
             <St.EmptyState variant="filter" scale="inline" title="没有匹配的资源" />
           )}
@@ -165,16 +152,11 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
                   active ? 'bg-selected text-fg' : 'text-fg hover:bg-hover',
                 )}
               >
-                <span
-                  className={cn('block min-w-0 truncate text-sm', active && 'font-medium')}
-                  title={item.name}
-                >
+                <span className={cn('block min-w-0 truncate text-sm', active && 'font-medium')} title={item.name}>
                   {item.name}
                 </span>
                 {item.ownerName && (
-                  <span className="block min-w-0 truncate text-xs text-muted-foreground">
-                    {item.ownerName}
-                  </span>
+                  <span className="block min-w-0 truncate text-xs text-muted-foreground">{item.ownerName}</span>
                 )}
               </button>
             );
@@ -200,17 +182,12 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
           <>
             <div className="flex min-w-0 flex-wrap items-center justify-between gap-3 border-b border-line pb-3">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <span
-                  className="min-w-0 truncate text-base font-medium text-fg"
-                  title={selected?.name ?? resourceId}
-                >
+                <span className="min-w-0 truncate text-base font-medium text-fg" title={selected?.name ?? resourceId}>
                   {selected?.name ?? resourceId}
                 </span>
                 <StatusBadge>{KIND_LABEL[kind]}</StatusBadge>
                 {selected?.ownerName && (
-                  <span className="text-xs text-muted-foreground">
-                    所有者：{selected.ownerName}
-                  </span>
+                  <span className="text-xs text-muted-foreground">所有者：{selected.ownerName}</span>
                 )}
               </div>
               {canManage && (
@@ -220,9 +197,7 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
               )}
             </div>
             {grants.isPending && <St.LoadingState rows={3} />}
-            {grants.isError && (
-              <St.ErrorState error={grants.error} onRetry={() => void grants.refetch()} />
-            )}
+            {grants.isError && <St.ErrorState error={grants.error} onRetry={() => void grants.refetch()} />}
             {grants.data && grantRows.length === 0 && (
               <St.EmptyState
                 variant="clear"
@@ -273,13 +248,7 @@ export function GrantsSection({ canManage }: { canManage: boolean }) {
             const permErr = form.formState.errors.canUse?.message;
             return (
               <>
-                <FD.FormField
-                  control={form.control}
-                  name="businessId"
-                  label="账户"
-                  required
-                  disabled={pending}
-                >
+                <FD.FormField control={form.control} name="businessId" label="账户" required disabled={pending}>
                   {(field, { id, invalid, describedBy }) => (
                     <AccountCombobox
                       id={id}

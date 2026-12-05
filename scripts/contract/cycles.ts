@@ -1,7 +1,4 @@
-function findSccs(
-  nodes: readonly string[],
-  adj: ReadonlyMap<string, ReadonlySet<string>>,
-): string[][] {
+function findSccs(nodes: readonly string[], adj: ReadonlyMap<string, ReadonlySet<string>>): string[][] {
   let idx = 0;
   const index = new Map<string, number>();
   const low = new Map<string, number>();
@@ -38,10 +35,7 @@ function findSccs(
   return sccs.sort((a, b) => (a[0] ?? '').localeCompare(b[0] ?? ''));
 }
 
-function findCyclePath(
-  comp: readonly string[],
-  adj: ReadonlyMap<string, ReadonlySet<string>>,
-): string[] {
+function findCyclePath(comp: readonly string[], adj: ReadonlyMap<string, ReadonlySet<string>>): string[] {
   const members = new Set(comp);
   const start = comp[0];
   if (start === undefined) return [];
@@ -65,7 +59,5 @@ function findCyclePath(
   return [...comp, start];
 }
 
-export const findCycles = (
-  nodes: readonly string[],
-  adj: ReadonlyMap<string, ReadonlySet<string>>,
-): string[][] => findSccs(nodes, adj).map((comp) => findCyclePath(comp, adj));
+export const findCycles = (nodes: readonly string[], adj: ReadonlyMap<string, ReadonlySet<string>>): string[][] =>
+  findSccs(nodes, adj).map((comp) => findCyclePath(comp, adj));

@@ -45,8 +45,7 @@ async function anchorsOf(file) {
         return c;
       },
     });
-    for (const m of text.matchAll(/\b(?:id|name)\s*=\s*(?:"([^"]*)"|'([^']*)')/g))
-      out.push(m[1] ?? m[2]);
+    for (const m of text.matchAll(/\b(?:id|name)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) out.push(m[1] ?? m[2]);
     anchorCache.set(file, out);
   }
   return anchorCache.get(file);
@@ -62,9 +61,7 @@ const agentsLimits = [['AGENTS.md', 16 * 1024], ...pkgAgents.map((s) => [s, 12 *
 for (const [src, limit] of agentsLimits) {
   const bytes = Buffer.byteLength(await Bun.file(resolve(root, src)).text(), 'utf8');
   if (bytes > limit)
-    failures.push(
-      `[docs-check] ${src}: ${bytes} bytes 超过上限 ${limit} bytes -> 请将详细参考下沉到 docs/`,
-    );
+    failures.push(`[docs-check] ${src}: ${bytes} bytes 超过上限 ${limit} bytes -> 请将详细参考下沉到 docs/`);
 }
 
 for (const source of sources) {
@@ -77,8 +74,7 @@ for (const source of sources) {
     },
   });
   for (const href of found) {
-    if (!href || href === '#' || href.startsWith('//') || /^[a-z][a-z\d+.-]*:/i.test(href))
-      continue;
+    if (!href || href === '#' || href.startsWith('//') || /^[a-z][a-z\d+.-]*:/i.test(href)) continue;
     const hash = href.indexOf('#');
     const before = hash === -1 ? href : href.slice(0, hash);
     const q = before.indexOf('?');
@@ -108,8 +104,7 @@ for (const source of sources) {
     }
     if (frag) {
       anchors += 1;
-      if (!statSync(target).isFile() || !(await anchorsOf(target)).includes(frag))
-        fail(`锚点不存在 #${frag}`);
+      if (!statSync(target).isFile() || !(await anchorsOf(target)).includes(frag)) fail(`锚点不存在 #${frag}`);
     }
   }
 }
@@ -152,8 +147,7 @@ for (const source of docSources) {
       if (line.startsWith('## ')) {
         sectionSeen = true;
         sectionTitles.push(line.slice(3).trim());
-      } else if (!sectionSeen && !indexDone && line.startsWith('|'))
-        indexRows.push({ line, number: i + 1 });
+      } else if (!sectionSeen && !indexDone && line.startsWith('|')) indexRows.push({ line, number: i + 1 });
       continue;
     }
     for (const m of line.matchAll(/`([^`]+)`/g)) {
@@ -161,10 +155,7 @@ for (const source of docSources) {
       if (/^(?:packages|scripts|tests)\/\S+$/.test(cand) && !/[*?[\]{}<>]/.test(cand)) {
         const ctx = line.slice(Math.max(0, m.index - 80), m.index + m[0].length + 80);
         const bare = cand.replace(/:\d+(?:-\d+)?$/, '');
-        if (
-          !/已删除|旧版|删除重复/.test(ctx) &&
-          !bare.split('/').some((s) => s === 'dist' || s === 'node_modules')
-        ) {
+        if (!/已删除|旧版|删除重复/.test(ctx) && !bare.split('/').some((s) => s === 'dist' || s === 'node_modules')) {
           paths += 1;
           if (!existsSync(resolve(root, bare)))
             failures.push(`[docs-check] ${source}:${i + 1}: ${cand} -> 行内路径不存在`);
@@ -206,8 +197,7 @@ else {
   ) {
     failures.push(`[docs-check] docs/PITFALLS.md:${indexRows[0].number}: 索引表格式不符合预期`);
   } else if (badRows.length) {
-    for (const { number } of badRows)
-      failures.push(`[docs-check] docs/PITFALLS.md:${number}: 索引表格式不符合预期`);
+    for (const { number } of badRows) failures.push(`[docs-check] docs/PITFALLS.md:${number}: 索引表格式不符合预期`);
   } else {
     validTable = true;
     for (const { line } of data)
@@ -223,13 +213,10 @@ if (validTable) {
   const tally = (xs) => xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map());
   const tc = tally(sectionTitles),
     ic = tally(indexed);
-  for (const [t, n] of tc)
-    if (n > (ic.get(t) ?? 0)) failures.push(`[docs-check] docs/PITFALLS.md: 索引缺少 ## ${t}`);
-  for (const [x, n] of ic)
-    if (n > (tc.get(x) ?? 0)) failures.push(`[docs-check] docs/PITFALLS.md: 索引多出 ${x}`);
+  for (const [t, n] of tc) if (n > (ic.get(t) ?? 0)) failures.push(`[docs-check] docs/PITFALLS.md: 索引缺少 ## ${t}`);
+  for (const [x, n] of ic) if (n > (tc.get(x) ?? 0)) failures.push(`[docs-check] docs/PITFALLS.md: 索引多出 ${x}`);
   for (const k of new Set([...tc.keys(), ...ic.keys()]))
-    if ((tc.get(k) ?? 0) > 1 || (ic.get(k) ?? 0) > 1)
-      failures.push(`[docs-check] docs/PITFALLS.md: 重复条目 ${k}`);
+    if ((tc.get(k) ?? 0) > 1 || (ic.get(k) ?? 0) > 1) failures.push(`[docs-check] docs/PITFALLS.md: 重复条目 ${k}`);
 }
 
 if (failures.length) {

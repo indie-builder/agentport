@@ -53,12 +53,7 @@ export function ConversationSearch({
         className="top-[14vh] flex max-h-[min(70vh,36rem)] w-full max-w-xl translate-y-0 flex-col gap-0 overflow-hidden p-0"
       >
         <DialogTitle className="sr-only">搜索会话</DialogTitle>
-        <Cmd.Command
-          filter={false}
-          query={input}
-          onQueryChange={setInput}
-          className="flex min-h-0 flex-1 flex-col"
-        >
+        <Cmd.Command filter={false} query={input} onQueryChange={setInput} className="flex min-h-0 flex-1 flex-col">
           <div className="shrink-0 p-2 pb-0">
             <IG.InputGroup>
               <IG.InputGroupAddon>
@@ -76,8 +71,7 @@ export function ConversationSearch({
                   composing.current = false;
                 }}
                 onKeyDown={(e) => {
-                  const ime =
-                    composing.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229;
+                  const ime = composing.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229;
                   if ((e.key === 'Enter' || e.key === 'Escape') && ime) return e.preventDefault();
                   if (e.key === 'Escape') {
                     e.preventDefault();
@@ -152,18 +146,14 @@ export function ConversationSearch({
                   className="flex min-w-0 cursor-default flex-col gap-0.5 rounded-item px-2.5 py-2 outline-none select-none data-highlighted:bg-hover"
                 >
                   <span className="flex min-w-0 items-baseline gap-2">
-                    <span className="min-w-0 flex-1 truncate text-sm text-fg">
-                      {item.title || '未命名会话'}
-                    </span>
+                    <span className="min-w-0 flex-1 truncate text-sm text-fg">{item.title || '未命名会话'}</span>
                     <span className="shrink-0 text-xs text-muted-foreground">{item.agentName}</span>
                     <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
                       {formatRelative(item.updatedAt)}
                     </span>
                   </span>
                   {item.match?.excerpt && (
-                    <span className="min-w-0 truncate text-xs text-muted-foreground">
-                      {item.match.excerpt}
-                    </span>
+                    <span className="min-w-0 truncate text-xs text-muted-foreground">{item.match.excerpt}</span>
                   )}
                 </Cmd.CommandItem>
               ))}
@@ -179,11 +169,7 @@ export function ConversationSearch({
                 aria-busy={search.isFetchingNextPage}
                 onClick={() => void search.fetchNextPage()}
               >
-                {search.isFetchingNextPage
-                  ? '加载中…'
-                  : search.isFetchNextPageError
-                    ? '加载失败，重试'
-                    : '加载更多'}
+                {search.isFetchingNextPage ? '加载中…' : search.isFetchNextPageError ? '加载失败，重试' : '加载更多'}
               </Button>
             </div>
           )}

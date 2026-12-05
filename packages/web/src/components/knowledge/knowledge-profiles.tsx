@@ -58,10 +58,7 @@ const profileSchema = z.object({
   enabled: z.boolean(),
 });
 
-const defaultProfile = (
-  p: KnowledgeModelProfile | null,
-  locked?: KnowledgeModelProfile['kind'],
-) => ({
+const defaultProfile = (p: KnowledgeModelProfile | null, locked?: KnowledgeModelProfile['kind']) => ({
   kind: locked ?? p?.kind ?? ('embedding' as const),
   name: p?.name ?? '',
   endpointUrl: p?.endpointUrl ?? '',
@@ -102,8 +99,7 @@ function ProfileForm({
   const effKind = lockedKind ?? kind;
   const busy = form.formState.isSubmitting;
   const imgCap =
-    effKind === 'embedding' &&
-    supportsKnowledgeImageVectors({ protocol, model, supportsImageInput: true });
+    effKind === 'embedding' && supportsKnowledgeImageVectors({ protocol, model, supportsImageInput: true });
   const dirty =
     Object.entries(form.formState.dirtyFields).some(([k, v]) => k !== 'enabled' && Boolean(v)) ||
     (effKind === 'asr' && Boolean(form.formState.dirtyFields.enabled));
@@ -124,9 +120,7 @@ function ProfileForm({
       name: v.name.trim(),
       endpointUrl: v.endpointUrl.trim(),
       model: v.model.trim(),
-      ...(rk === 'embedding'
-        ? { embeddingProtocol: v.protocol, imageInputEnabled: ok && v.imageInput }
-        : {}),
+      ...(rk === 'embedding' ? { embeddingProtocol: v.protocol, imageInputEnabled: ok && v.imageInput } : {}),
       ...(rk === 'asr' ? { enabled: v.enabled } : {}),
       ...(v.apiKey ? { apiKey: v.apiKey } : {}),
     };
@@ -245,12 +239,7 @@ function ProfileForm({
       )}
       {effKind === 'embedding' && (
         <>
-          <SwitchField
-            control={form.control}
-            name="imageInput"
-            label="图片输入"
-            disabled={busy || !imgCap}
-          />
+          <SwitchField control={form.control} name="imageInput" label="图片输入" disabled={busy || !imgCap} />
           <FieldDescription>
             {imgCap
               ? `Embedding 维度固定 ${KNOWLEDGE_EMBEDDING_DIMENSIONS}，不可配置。`
@@ -380,9 +369,7 @@ export function KnowledgeProfilesDialog({
                     <div className="min-w-0">
                       <p className="truncate text-sm font-medium">
                         {p.name}
-                        <span className="ml-2 text-xs text-muted-foreground">
-                          {KIND_LABEL[p.kind]}
-                        </span>
+                        <span className="ml-2 text-xs text-muted-foreground">{KIND_LABEL[p.kind]}</span>
                       </p>
                       <p className="truncate font-mono text-xs text-muted-foreground">
                         {p.model} · {p.endpointUrl}
@@ -409,27 +396,15 @@ export function KnowledgeProfilesDialog({
                           测试
                         </Button>
                       )}
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        disabled={formPending}
-                        onClick={() => requestEdit(p)}
-                      >
+                      <Button variant="ghost" size="sm" disabled={formPending} onClick={() => requestEdit(p)}>
                         编辑
                       </Button>
-                      <Button
-                        variant="destructive"
-                        size="sm"
-                        disabled={formPending}
-                        onClick={() => setDeleting(p)}
-                      >
+                      <Button variant="destructive" size="sm" disabled={formPending} onClick={() => setDeleting(p)}>
                         删除
                       </Button>
                     </div>
                   </div>
-                  {results[p.id] && (
-                    <p className="text-xs text-muted-foreground">{results[p.id]}</p>
-                  )}
+                  {results[p.id] && <p className="text-xs text-muted-foreground">{results[p.id]}</p>}
                 </li>
               ))}
             </ul>
@@ -597,12 +572,7 @@ function CreateBaseFields({
   const onlyEmb = embedding.length === 1 ? embedding[0] : undefined;
   const err = form.formState.errors;
   const hasAdvErr = Boolean(
-    missing ||
-      profiles.isError ||
-      err.slug ||
-      err.embeddingProfileId ||
-      err.chunkTokens ||
-      err.chunkOverlap,
+    missing || profiles.isError || err.slug || err.embeddingProfileId || err.chunkTokens || err.chunkOverlap,
   );
 
   useEffect(() => {
@@ -622,13 +592,7 @@ function CreateBaseFields({
   return (
     <>
       <FormField control={form.control} name="name" label="名称" required disabled={pending} />
-      <TextareaField
-        control={form.control}
-        name="description"
-        label="描述"
-        rows={2}
-        disabled={pending}
-      />
+      <TextareaField control={form.control} name="description" label="描述" rows={2} disabled={pending} />
       <Disclosure
         label="高级设置"
         open={advOpen}
@@ -707,18 +671,8 @@ function CreateBaseFields({
               disabled={pending}
               options={optNone(asr)}
             />
-            <FormField
-              control={form.control}
-              name="chunkTokens"
-              label="分块长度（字符）"
-              disabled={pending}
-            />
-            <FormField
-              control={form.control}
-              name="chunkOverlap"
-              label="分块重叠（字符）"
-              disabled={pending}
-            />
+            <FormField control={form.control} name="chunkTokens" label="分块长度（字符）" disabled={pending} />
+            <FormField control={form.control} name="chunkOverlap" label="分块重叠（字符）" disabled={pending} />
             <Field orientation="horizontal" className="items-center gap-2 sm:col-span-2">
               <Checkbox
                 id="knowledge-wiki-auto"

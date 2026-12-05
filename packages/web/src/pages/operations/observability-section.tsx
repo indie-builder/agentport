@@ -39,11 +39,7 @@ const schema = sloSettingsSchema.extend({ runSuccessTarget: pct, providerErrorRa
 const toPct = (r: number) => Number((r * 100).toFixed(2));
 const fromPct = (p: number) => Number((p / 100).toFixed(4));
 const fmtSlo = (k: SloStatus['key'], v: number | null) =>
-  v === null
-    ? '无数据'
-    : k === 'run_success' || k === 'provider_error_rate'
-      ? F.formatPercent(v)
-      : F.formatDuration(v);
+  v === null ? '无数据' : k === 'run_success' || k === 'provider_error_rate' ? F.formatPercent(v) : F.formatDuration(v);
 const act = (x: SloStatus) => (x.sampleSize ? x.actual : null);
 const sloOrd = (x: SloStatus) => (!x.sampleSize || x.ok === null ? 1 : x.ok ? 2 : 0);
 const txt = (v: ReactNode, cls = 'text-muted-foreground', title?: string) => (
@@ -60,17 +56,12 @@ const sloSt = (x: SloStatus) =>
 const pName = (p: ProviderMetric) => (
   <span className="flex min-w-0 flex-wrap items-center gap-1.5">
     {txt(p.name, 'font-medium text-fg [overflow-wrap:anywhere]')}
-    <StatusBadge tone={p.enabled ? 'success' : 'default'}>
-      {p.enabled ? '启用' : '停用'}
-    </StatusBadge>
+    <StatusBadge tone={p.enabled ? 'success' : 'default'}>{p.enabled ? '启用' : '停用'}</StatusBadge>
   </span>
 );
 const pErr = (p: ProviderMetric) =>
-  p.lastError
-    ? txt(p.lastError, 'text-xs text-danger [overflow-wrap:anywhere]', p.lastError)
-    : txt('—');
-const qName = (q: QueueSnapshot) =>
-  txt(q.name, 'font-mono text-xs text-fg [overflow-wrap:anywhere]');
+  p.lastError ? txt(p.lastError, 'text-xs text-danger [overflow-wrap:anywhere]', p.lastError) : txt('—');
+const qName = (q: QueueSnapshot) => txt(q.name, 'font-mono text-xs text-fg [overflow-wrap:anywhere]');
 
 type Spec<T> = [
   string,
@@ -86,9 +77,7 @@ const cols = <T,>(specs: Spec<T>[]): DataColumn<T>[] =>
     header,
     width,
     ...(cell ? { cell } : {}),
-    ...(sv
-      ? { sortValue: typeof sv === 'function' ? sv : (r: T) => r[sv] as string | number | null }
-      : {}),
+    ...(sv ? { sortValue: typeof sv === 'function' ? sv : (r: T) => r[sv] as string | number | null } : {}),
     ...(f & 1 ? { numeric: true } : {}),
     ...(f & 2 ? { locked: true } : {}),
   }));
@@ -107,27 +96,13 @@ const QUEUE_COLS = cols<QueueSnapshot>([
   ['completed', '完成', '70px', null, 'completed', 1],
   ['failed', '失败', '70px', null, 'failed', 1],
   ['delayed', '延迟', '70px', null, 'delayed', 1],
-  [
-    'oldestWaitingMs',
-    '最老等待',
-    '96px',
-    (q) => F.formatDuration(q.oldestWaitingMs),
-    'oldestWaitingMs',
-    1,
-  ],
+  ['oldestWaitingMs', '最老等待', '96px', (q) => F.formatDuration(q.oldestWaitingMs), 'oldestWaitingMs', 1],
 ]);
 const PROVIDER_COLS = cols<ProviderMetric>([
   ['name', '供应商', 'minmax(150px,1.2fr)', pName, 'name', 2],
   ['priority', '优先级', '76px', null, 'priority', 1],
   ['requests', '请求', '76px', null, 'requests', 1],
-  [
-    'errorRate',
-    '错误率',
-    '84px',
-    (p) => (p.requests ? F.formatPercent(p.errorRate) : txt('无数据')),
-    'errorRate',
-    1,
-  ],
+  ['errorRate', '错误率', '84px', (p) => (p.requests ? F.formatPercent(p.errorRate) : txt('无数据')), 'errorRate', 1],
   ['cost', '成本', '88px', (p) => F.formatCost(p.costUsd), 'costUsd', 1],
   ['lastError', '最近错误', 'minmax(140px,1.4fr)', pErr, null],
 ]);
@@ -165,12 +140,7 @@ export function ObservabilitySection(p: ObservabilitySectionProps) {
   const d = snap.data;
   const maxWait =
     d?.queues.reduce<number | null>(
-      (m, q) =>
-        q.oldestWaitingMs === null
-          ? m
-          : m === null
-            ? q.oldestWaitingMs
-            : Math.max(m, q.oldestWaitingMs),
+      (m, q) => (q.oldestWaitingMs === null ? m : m === null ? q.oldestWaitingMs : Math.max(m, q.oldestWaitingMs)),
       null,
     ) ?? null;
   const r = d?.runs;
@@ -204,22 +174,8 @@ export function ObservabilitySection(p: ObservabilitySectionProps) {
           d.alerts.openViolations,
           'text-danger',
         ],
-        [
-          '/security',
-          { tab: 'approvals' as const },
-          Clock,
-          '待审批',
-          d.alerts.pendingApprovals,
-          'text-warning',
-        ],
-        [
-          '/notifications',
-          undefined,
-          CircleAlert,
-          '最近运维告警',
-          d.alerts.recentOpsAlerts,
-          'text-danger',
-        ],
+        ['/security', { tab: 'approvals' as const }, Clock, '待审批', d.alerts.pendingApprovals, 'text-warning'],
+        ['/notifications', undefined, CircleAlert, '最近运维告警', d.alerts.recentOpsAlerts, 'text-danger'],
       ] as const)
     : [];
   const sloBtn =
@@ -231,21 +187,11 @@ export function ObservabilitySection(p: ObservabilitySectionProps) {
   const ic = (Icon: typeof Gauge) => <Icon className="size-5" aria-hidden="true" />;
   const tabEl = !d ? null : p.obsTab === 'slo' ? (
     <>
-      {slo.isError && (
-        <ErrorState
-          error={slo.error}
-          onRetry={() => void slo.refetch()}
-          title="SLO 设置没有加载出来"
-        />
-      )}
+      {slo.isError && <ErrorState error={slo.error} onRetry={() => void slo.refetch()} title="SLO 设置没有加载出来" />}
       {!d.sloEnabled ? (
         idleEmpty(ic(Gauge), 'SLO 告警已停用', '启用后将按窗口评估达标率并触发告警。', sloBtn)
       ) : !d.slo.length ? (
-        idleEmpty(
-          ic(Gauge),
-          '当前窗口内没有样本读数',
-          '窗口内没有样本时，SLO 会显示无数据而不是达标。',
-        )
+        idleEmpty(ic(Gauge), '当前窗口内没有样本读数', '窗口内没有样本时，SLO 会显示无数据而不是达标。')
       ) : (
         <DataTable
           rows={d.slo}
@@ -291,19 +237,11 @@ export function ObservabilitySection(p: ObservabilitySectionProps) {
   return (
     <>
       {snap.isError && !d && (
-        <ErrorState
-          error={snap.error}
-          onRetry={() => void snap.refetch()}
-          title="观测数据没有加载出来"
-        />
+        <ErrorState error={snap.error} onRetry={() => void snap.refetch()} title="观测数据没有加载出来" />
       )}
       {snap.isPending && <LoadingState rows={3} />}
       {snap.isError && d && (
-        <RetryNote
-          title="刷新失败，保留上次读数"
-          desc={errorMessage(snap.error)}
-          onRetry={snap.refetch}
-        />
+        <RetryNote title="刷新失败，保留上次读数" desc={errorMessage(snap.error)} onRetry={snap.refetch} />
       )}
       {d && (
         <>
@@ -317,12 +255,7 @@ export function ObservabilitySection(p: ObservabilitySectionProps) {
               <Link key={label} to={to} {...(search ? { search } : {})} className={LINK}>
                 <Icon className="size-4 shrink-0" aria-hidden="true" />
                 <span>{label}</span>
-                <span
-                  className={cn(
-                    'font-mono text-sm font-medium tabular-nums',
-                    count > 0 ? tone : 'text-fg',
-                  )}
-                >
+                <span className={cn('font-mono text-sm font-medium tabular-nums', count > 0 ? tone : 'text-fg')}>
                   {count}
                 </span>
               </Link>
@@ -332,14 +265,7 @@ export function ObservabilitySection(p: ObservabilitySectionProps) {
             divided={false}
             title="指标明细"
             {...(p.obsTab === 'slo' ? { description: `评估窗口 ${d.sloWindowMinutes} 分钟` } : {})}
-            actions={
-              <SegmentedToggle
-                label="切换区段"
-                value={p.obsTab}
-                options={TABS}
-                onChange={p.onObsTabChange}
-              />
-            }
+            actions={<SegmentedToggle label="切换区段" value={p.obsTab} options={TABS} onChange={p.onObsTabChange} />}
           >
             {tabEl}
           </PageSection>

@@ -4,9 +4,7 @@ import { type Database, repo } from '@agentport/db';
 import type { Logger } from 'pino';
 import { startIntervalTicker } from '../interval-ticker.js';
 
-const [TICK_MS, BATCH_SIZE, MAX_ATTEMPTS, TIMEOUT_MS, MAX_BACKOFF_MS] = [
-  1_000, 20, 5, 10_000, 300_000,
-];
+const [TICK_MS, BATCH_SIZE, MAX_ATTEMPTS, TIMEOUT_MS, MAX_BACKOFF_MS] = [1_000, 20, 5, 10_000, 300_000];
 interface DeliveryDeps {
   db: Database;
   logger: Logger;
@@ -16,9 +14,7 @@ interface DeliveryDeps {
 }
 
 const nextRetry = (attempts: number) =>
-  attempts < MAX_ATTEMPTS
-    ? new Date(Date.now() + Math.min(2 ** attempts * 1_000, MAX_BACKOFF_MS))
-    : null;
+  attempts < MAX_ATTEMPTS ? new Date(Date.now() + Math.min(2 ** attempts * 1_000, MAX_BACKOFF_MS)) : null;
 
 async function deliverOne(
   deps: DeliveryDeps,
@@ -69,10 +65,7 @@ async function deliverOne(
   } catch (err) {
     error = err instanceof Error ? err.name : 'network error';
   }
-  deps.logger.warn(
-    { deliveryId: row.id, eventType: row.eventType, error },
-    'webhook delivery failed',
-  );
+  deps.logger.warn({ deliveryId: row.id, eventType: row.eventType, error }, 'webhook delivery failed');
   await fail(error, nextRetry(row.attempts));
 }
 
@@ -83,10 +76,7 @@ export const startWebhookDeliveryReconciler = (deps: DeliveryDeps) =>
       await Promise.all(
         rows.map((row) =>
           deliverOne(deps, row).catch((err: unknown) =>
-            deps.logger.warn(
-              { err, deliveryId: row.id, eventType: row.eventType },
-              'webhook delivery errored',
-            ),
+            deps.logger.warn({ err, deliveryId: row.id, eventType: row.eventType }, 'webhook delivery errored'),
           ),
         ),
       );

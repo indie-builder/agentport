@@ -115,11 +115,7 @@ function MemoryFileSync(p: {
   currentKey: string | null;
   creating: boolean;
   disabled: boolean;
-  form: UseFormReturn<
-    { name: string; content: string },
-    unknown,
-    { name: string; content: string }
-  >;
+  form: UseFormReturn<{ name: string; content: string }, unknown, { name: string; content: string }>;
   onActive: (n: string | null) => void;
   onLoading: (v: boolean) => void;
 }) {
@@ -128,10 +124,7 @@ function MemoryFileSync(p: {
     enabled: !p.creating && p.currentKey !== null,
   });
   const synced = useRef<string | null>(null);
-  useEffect(
-    () => p.onActive(p.creating ? null : p.currentKey),
-    [p.creating, p.currentKey, p.onActive],
-  );
+  useEffect(() => p.onActive(p.creating ? null : p.currentKey), [p.creating, p.currentKey, p.onActive]);
   useEffect(
     () => p.onLoading(Boolean(!p.creating && p.currentKey && file.isPending)),
     [p.creating, p.currentKey, file.isPending, p.onLoading],
@@ -157,9 +150,7 @@ function MemoryFileSync(p: {
     );
   }
   if (file.isPending) return <LoadingState rows={2} />;
-  return file.isError ? (
-    <ErrorState error={file.error} onRetry={() => void file.refetch()} />
-  ) : null;
+  return file.isError ? <ErrorState error={file.error} onRetry={() => void file.refetch()} /> : null;
 }
 
 function MemoryFilesPanel(p: PanelProps) {
@@ -174,16 +165,10 @@ function MemoryFilesPanel(p: PanelProps) {
   const [fileLoading, setFileLoading] = useState(false);
 
   const versions = useQuery(
-    memoryVersionsQuery(
-      { kind: 'agent_memory', agentId: p.agentId, name: active ?? '' },
-      active !== null,
-    ),
+    memoryVersionsQuery({ kind: 'agent_memory', agentId: p.agentId, name: active ?? '' }, active !== null),
   );
   const files = memory.data?.files ?? [];
-  const schema = useMemo(
-    () => memSchemaOf(files.map((f) => f.name).filter((n) => n !== active)),
-    [files, active],
-  );
+  const schema = useMemo(() => memSchemaOf(files.map((f) => f.name).filter((n) => n !== active)), [files, active]);
   const onDirty = useCallback(
     (d: boolean) => {
       setEditorDirty(d);
@@ -194,8 +179,7 @@ function MemoryFilesPanel(p: PanelProps) {
   const reviewHref = `/personal/reviews?${new URLSearchParams({ agent: p.agentId }).toString()}`;
 
   if (memory.isPending) return <LoadingState rows={4} />;
-  if (!memory.data)
-    return <ErrorState error={memory.error} onRetry={() => void memory.refetch()} />;
+  if (!memory.data) return <ErrorState error={memory.error} onRetry={() => void memory.refetch()} />;
   if (!memory.data.initialized && (canWrite || files.length === 0)) {
     return (
       <div className="flex flex-col gap-4">
@@ -237,11 +221,7 @@ function MemoryFilesPanel(p: PanelProps) {
         <a href={reviewHref} className="text-sm text-link underline underline-offset-4">
           记忆提案
         </a>
-        <a
-          href={api.agentMemoryDownloadUrl(p.agentId)}
-          download
-          className={buttonVariants({ variant: 'outline' })}
-        >
+        <a href={api.agentMemoryDownloadUrl(p.agentId)} download className={buttonVariants({ variant: 'outline' })}>
           <Download data-icon="inline-start" aria-hidden="true" />
           下载记忆
         </a>
@@ -260,8 +240,7 @@ function MemoryFilesPanel(p: PanelProps) {
         emptyValues={{ name: '', content: '' }}
         toFormValues={(f) => ({
           name: f.key,
-          content:
-            client.getQueryData(agentMemoryFileQuery(p.agentId, f.key).queryKey)?.content ?? '',
+          content: client.getQueryData(agentMemoryFileQuery(p.agentId, f.key).queryKey)?.content ?? '',
         })}
         onSave={async (v, { creating, current }) => {
           const s = await save.mutateAsync({
@@ -355,9 +334,7 @@ export function OutputStylesPanel(p: PanelProps) {
         body,
       })}
       onSave={async (v, { creating, current }) =>
-        toItem(
-          await save.mutateAsync({ ...v, slug: creating ? v.slug : (current?.slug ?? v.slug) }),
-        )
+        toItem(await save.mutateAsync({ ...v, slug: creating ? v.slug : (current?.slug ?? v.slug) }))
       }
       onDelete={(s) => remove.mutateAsync(s.slug)}
       deleteConfirm={(s) => ({
@@ -451,9 +428,7 @@ export function RulesPanel(p: PanelProps) {
       emptyValues={{ slug: '', globs: '', content: '' }}
       toFormValues={({ slug, globs, content }) => ({ slug, globs, content })}
       onSave={async (v, { creating, current }) =>
-        toItem(
-          await save.mutateAsync({ ...v, slug: creating ? v.slug : (current?.slug ?? v.slug) }),
-        )
+        toItem(await save.mutateAsync({ ...v, slug: creating ? v.slug : (current?.slug ?? v.slug) }))
       }
       onDelete={(r) => remove.mutateAsync(r.slug)}
       deleteConfirm={(r) => ({
@@ -525,9 +500,7 @@ export function MemoryPanel(
       <Tabs
         className="gap-4"
         value={view}
-        onValueChange={(n) =>
-          (n === 'overview' || n === 'files' || n === 'policy') && switchView(n)
-        }
+        onValueChange={(n) => (n === 'overview' || n === 'files' || n === 'policy') && switchView(n)}
       >
         <TabsList aria-label="专家记忆视图">
           {memoryViews.map((it) => (
@@ -536,9 +509,7 @@ export function MemoryPanel(
               value={it.id}
               aria-disabled={pending}
               title={pending ? '正在保存，稍后可切换' : undefined}
-              className={
-                pending ? 'cursor-not-allowed aria-disabled:pointer-events-auto' : undefined
-              }
+              className={pending ? 'cursor-not-allowed aria-disabled:pointer-events-auto' : undefined}
             >
               {it.label}
             </TabsTrigger>

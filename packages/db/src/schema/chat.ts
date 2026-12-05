@@ -42,18 +42,7 @@ import {
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
 import { agents } from './agents.js';
-import {
-  createdAtCol,
-  enumCol,
-  fk,
-  fkNull,
-  idPk,
-  inCheck,
-  sqlList,
-  timestamps,
-  ts,
-  tsNow,
-} from './helpers.js';
+import { createdAtCol, enumCol, fk, fkNull, idPk, inCheck, sqlList, timestamps, ts, tsNow } from './helpers.js';
 import { modelProviders, servers } from './platform.js';
 
 export const conversations = pgTable(
@@ -79,13 +68,8 @@ export const conversations = pgTable(
     index('conversations_parent_idx').on(t.parentId),
     index('conversations_last_message_idx').on(t.lastMessageAt.desc(), t.id.desc()),
     index('conversations_created_by_idx').on(t.createdBy),
-    uniqueIndex('conversations_channel_agent_idx')
-      .on(t.channelId, t.agentId)
-      .where(isNotNull(t.channelId)),
-    check(
-      'conversations_subject_check',
-      sql`(${t.createdBy} is not null) <> (${t.serviceId} is not null)`,
-    ),
+    uniqueIndex('conversations_channel_agent_idx').on(t.channelId, t.agentId).where(isNotNull(t.channelId)),
+    check('conversations_subject_check', sql`(${t.createdBy} is not null) <> (${t.serviceId} is not null)`),
   ],
 );
 
@@ -181,9 +165,7 @@ export const channelMessages = pgTable(
     uniqueIndex('channel_messages_client_message_idx')
       .on(t.channelId, t.clientMessageId)
       .where(isNotNull(t.clientMessageId)),
-    uniqueIndex('channel_messages_source_message_idx')
-      .on(t.sourceMessageId)
-      .where(isNotNull(t.sourceMessageId)),
+    uniqueIndex('channel_messages_source_message_idx').on(t.sourceMessageId).where(isNotNull(t.sourceMessageId)),
     uniqueIndex('channel_messages_agent_run_uniq')
       .on(t.channelId, t.runId)
       .where(sql`${t.kind} = 'agent' and ${t.runId} is not null`),
@@ -224,10 +206,7 @@ export const agentRuns = pgTable(
     conversationId: fk('conversation_id', () => conversations.id),
     agentId: fk('agent_id', () => agents.id),
     channelId: fkNull('channel_id', () => channels.id, 'cascade'),
-    channelTriggerMessageId: fkNull(
-      'channel_trigger_message_id',
-      (): AnyPgColumn => channelMessages.id,
-    ),
+    channelTriggerMessageId: fkNull('channel_trigger_message_id', (): AnyPgColumn => channelMessages.id),
     evalRunId: text('eval_run_id'),
     scheduleId: text('schedule_id'),
     retryOfRunId: text('retry_of_run_id'),
@@ -280,23 +259,13 @@ export const agentRuns = pgTable(
     index('agent_runs_model_token_idx').on(t.modelTokenHash).where(isNotNull(t.modelTokenHash)),
     index('agent_runs_started_idx').on(t.startedAt.desc().nullsLast(), t.id.desc()),
     index('agent_runs_recent_idx').on(t.startedAt.desc().nullsFirst()),
-    index('agent_runs_agent_started_idx').on(
-      t.agentId,
-      t.startedAt.desc().nullsLast(),
-      t.id.desc(),
-    ),
+    index('agent_runs_agent_started_idx').on(t.agentId, t.startedAt.desc().nullsLast(), t.id.desc()),
     index('agent_runs_running_idx').on(t.status).where(eq(t.status, 'running')),
-    index('agent_runs_status_started_idx').on(
-      t.status,
-      t.startedAt.desc().nullsLast(),
-      t.id.desc(),
-    ),
+    index('agent_runs_status_started_idx').on(t.status, t.startedAt.desc().nullsLast(), t.id.desc()),
     uniqueIndex('agent_runs_channel_trigger_idx')
       .on(t.channelId, t.channelTriggerMessageId, t.agentId)
       .where(isNotNull(t.channelId)),
-    uniqueIndex('agent_runs_retry_of_idx')
-      .on(t.retryOfRunId)
-      .where(sql`${t.retryOfRunId} is not null`),
+    uniqueIndex('agent_runs_retry_of_idx').on(t.retryOfRunId).where(sql`${t.retryOfRunId} is not null`),
   ],
 );
 
@@ -373,10 +342,7 @@ export const evalRuns = pgTable(
     index('eval_runs_agent_created_idx').on(t.agentId, t.createdAt, t.id),
     index('eval_runs_created_idx').on(t.createdAt, t.id),
     inCheck('eval_runs_status_check', t.status, evalRunStatusSchema.options),
-    check(
-      'eval_runs_counts_check',
-      sql`${t.total} >= 0 and ${t.passed} >= 0 and ${t.passed} <= ${t.total}`,
-    ),
+    check('eval_runs_counts_check', sql`${t.total} >= 0 and ${t.passed} >= 0 and ${t.passed} <= ${t.total}`),
     uniqueIndex('eval_runs_agent_running_idx').on(t.agentId).where(eq(t.status, 'running')),
   ],
 );
@@ -464,10 +430,7 @@ export const approvalRequests = pgTable(
     authorizationExpiresAt: ts('authorization_expires_at'),
   },
   (t) => [
-    check(
-      'approval_requests_decision_check',
-      sql`not (${t.approvedAt} is not null and ${t.deniedAt} is not null)`,
-    ),
+    check('approval_requests_decision_check', sql`not (${t.approvedAt} is not null and ${t.deniedAt} is not null)`),
     uniqueIndex('approval_requests_run_server_tool_decision_idx')
       .on(t.runId, t.serverId, t.toolName, t.decisionHash)
       .where(sql`${t.supersededAt} is null`),
@@ -488,9 +451,7 @@ export const agentSchedules = pgTable(
     executeAsBusinessId: text('execute_as_business_id').notNull(),
     cron: text('cron').notNull(),
     timezone: text('timezone').notNull().default(DEFAULT_TIMEZONE),
-    missedPolicy: enumCol('missed_policy', scheduleMissedPolicySchema.options)
-      .notNull()
-      .default('skip'),
+    missedPolicy: enumCol('missed_policy', scheduleMissedPolicySchema.options).notNull().default('skip'),
     prompt: text('prompt').notNull(),
     enabled: boolean('enabled').notNull().default(true),
     lastRunAt: ts('last_run_at'),
@@ -524,13 +485,7 @@ export const runFeedback = pgTable(
     index('run_feedback_run_created_idx').on(t.runId, t.createdAt, t.id),
     index('run_feedback_eval_case_idx').on(t.evalCaseId).where(sql`${t.evalCaseId} is not null`),
     inCheck('run_feedback_decision_check', t.decision, runFeedbackDecisionSchema.options),
-    check(
-      'run_feedback_rating_check',
-      sql`${t.rating} is null or (${t.rating} >= 1 and ${t.rating} <= 5)`,
-    ),
-    check(
-      'run_feedback_output_version_check',
-      sql`(${t.outputPath} is null) = (${t.outputSha256} is null)`,
-    ),
+    check('run_feedback_rating_check', sql`${t.rating} is null or (${t.rating} >= 1 and ${t.rating} <= 5)`),
+    check('run_feedback_output_version_check', sql`(${t.outputPath} is null) = (${t.outputSha256} is null)`),
   ],
 );

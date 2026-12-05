@@ -1,15 +1,7 @@
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import * as C from '@agentport/core';
-import {
-  createDb,
-  type Database,
-  type DbHandle,
-  newId,
-  repo as R,
-  schema as S,
-  type Transaction,
-} from '@agentport/db';
+import { createDb, type Database, type DbHandle, newId, repo as R, schema as S, type Transaction } from '@agentport/db';
 import { knowledgeBaseSettingsSchema } from '@agentport/shared';
 import { and, asc, eq, isNotNull, type SQL } from 'drizzle-orm';
 import type { PgTable } from 'drizzle-orm/pg-core';
@@ -21,8 +13,7 @@ const dir = (env: string, fb: string) => {
   const v = process.env[env] ?? fb;
   return isAbsolute(v) ? v : resolve(ROOT, v);
 };
-const randTok = () =>
-  crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: 'base64url', omitPadding: true });
+const randTok = () => crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: 'base64url', omitPadding: true });
 const rows = (s: string) =>
   s
     .trim()
@@ -165,13 +156,7 @@ async function seedAgents(db: Database, bid: string) {
       ).id;
   if (!exSrv) {
     for (const [name, description, pathTemplate, properties, req] of [
-      [
-        'get-user',
-        '按用户 ID 查询用户资料',
-        '/users/{id}',
-        { id: { type: 'string', description: '用户 ID' } },
-        ['id'],
-      ],
+      ['get-user', '按用户 ID 查询用户资料', '/users/{id}', { id: { type: 'string', description: '用户 ID' } }, ['id']],
       [
         'list-posts',
         '列出帖子，可按用户过滤',
@@ -213,16 +198,7 @@ async function seedAgents(db: Database, bid: string) {
     runtimeEnvironmentId: null,
   };
   for (const r of AGENTS) {
-    const [
-      key,
-      slug = '',
-      name = '',
-      role = '',
-      description = '',
-      systemPromptMd = '',
-      tag = '',
-      withSrv = '0',
-    ] = r;
+    const [key, slug = '', name = '', role = '', description = '', systemPromptMd = '', tag = '', withSrv = '0'] = r;
     const k = key as AgentKey;
     const ex = await one(db, S.agents, eq(S.agents.slug, slug));
     if (ex) {
@@ -248,10 +224,7 @@ async function seedKnowledge(db: Database, bid: string) {
   const exProf = await one(
     db,
     S.knowledgeModelProfiles,
-    and(
-      eq(S.knowledgeModelProfiles.kind, 'embedding'),
-      eq(S.knowledgeModelProfiles.name, KB.profile),
-    ),
+    and(eq(S.knowledgeModelProfiles.kind, 'embedding'), eq(S.knowledgeModelProfiles.name, KB.profile)),
   );
   if (
     exBase &&
@@ -382,24 +355,14 @@ async function seedKnowledge(db: Database, bid: string) {
       folderId: null,
       chunks,
     });
-    if (!(await R.knowledge.setCurrentVersion(db, doc.id, ver.id)))
-      throw new Error(`知识库文档发布失败：${title}`);
+    if (!(await R.knowledge.setCurrentVersion(db, doc.id, ver.id))) throw new Error(`知识库文档发布失败：${title}`);
     console.log(`知识库文档已就绪：${title}`);
   }
 }
 
-async function seedChannels(
-  db: Database,
-  bid: string,
-  now: Date,
-  am: Record<AgentKey, { id: string }>,
-) {
+async function seedChannels(db: Database, bid: string, now: Date, am: Record<AgentKey, { id: string }>) {
   for (const [key, name, desc, agsRaw, msgsRaw] of CHANNELS) {
-    const ex = await one(
-      db,
-      S.channels,
-      and(eq(S.channels.name, name), eq(S.channels.createdBy, bid)),
-    );
+    const ex = await one(db, S.channels, and(eq(S.channels.name, name), eq(S.channels.createdBy, bid)));
     if (ex) {
       if (ex.description !== desc) throw new Error(`频道「${name}」非演示数据`);
       continue;
@@ -430,10 +393,7 @@ async function seedChannels(
         });
         if (p.kind !== 'ok') throw new Error(`写入人工消息失败：${p.kind}`);
         if (!p.duplicate)
-          await db
-            .update(S.channelMessages)
-            .set({ createdAt: at })
-            .where(eq(S.channelMessages.id, p.message.id));
+          await db.update(S.channelMessages).set({ createdAt: at }).where(eq(S.channelMessages.id, p.message.id));
       } else if (kind === 'agent') {
         await db
           .insert(S.channelMessages)
@@ -463,11 +423,7 @@ async function seedChannels(
             agentId: am[ag as AgentKey].id,
             body,
           });
-          if (p)
-            await db
-              .update(S.channelMessages)
-              .set({ createdAt: at })
-              .where(eq(S.channelMessages.id, p.id));
+          if (p) await db.update(S.channelMessages).set({ createdAt: at }).where(eq(S.channelMessages.id, p.id));
         }
       }
     }
@@ -487,21 +443,8 @@ async function seedActivity(
     failed?: { conversationId: string; runId: string };
   } = {};
   for (const [metaRaw, msgsRaw] of CONVS) {
-    const [
-      key,
-      slot,
-      title = '',
-      agKey,
-      agoMin,
-      status,
-      latencyMs,
-      turns,
-      costUsd = '0',
-      inTok,
-      outTok,
-      err,
-      errKind,
-    ] = metaRaw.split('|');
+    const [key, slot, title = '', agKey, agoMin, status, latencyMs, turns, costUsd = '0', inTok, outTok, err, errKind] =
+      metaRaw.split('|');
     const msgs = rows(msgsRaw);
     const ex = await one(
       db,
@@ -514,14 +457,9 @@ async function seedActivity(
         .from(S.messages)
         .where(eq(S.messages.conversationId, ex.id))
         .orderBy(asc(S.messages.createdAt));
-      const seedMsg = mList.find(
-        (m) => m.role === 'user' && R.chat.messageText(m.content) === msgs[0]?.[2],
-      );
-      const run = seedMsg?.runId
-        ? await one(db, S.agentRuns, eq(S.agentRuns.id, seedMsg.runId))
-        : undefined;
-      if (run && (slot === 'succeeded' || slot === 'failed'))
-        runs[slot] = { conversationId: ex.id, runId: run.id };
+      const seedMsg = mList.find((m) => m.role === 'user' && R.chat.messageText(m.content) === msgs[0]?.[2]);
+      const run = seedMsg?.runId ? await one(db, S.agentRuns, eq(S.agentRuns.id, seedMsg.runId)) : undefined;
+      if (run && (slot === 'succeeded' || slot === 'failed')) runs[slot] = { conversationId: ex.id, runId: run.id };
       continue;
     }
     const conversationId = newId('conversation');
@@ -651,11 +589,7 @@ ${runs.failed ? `run_failed|演示·一次运行失败|演示·最近一次运�
   }
   const cases = await Promise.all(
     EVALS.map(async ([name = '', prompt = '', expectation = '']) => {
-      const ex = await one(
-        db,
-        S.evalCases,
-        and(eq(S.evalCases.agentId, analyst.id), eq(S.evalCases.name, name)),
-      );
+      const ex = await one(db, S.evalCases, and(eq(S.evalCases.agentId, analyst.id), eq(S.evalCases.name, name)));
       return (
         ex ??
         R.evalRepo.createCase(db, newId('evalCase'), {
@@ -669,13 +603,7 @@ ${runs.failed ? `run_failed|演示·一次运行失败|演示·最近一次运�
       );
     }),
   );
-  if (
-    !(await one(
-      db,
-      S.evalRuns,
-      and(eq(S.evalRuns.agentId, analyst.id), isNotNull(S.evalRuns.finishedAt)),
-    ))
-  ) {
+  if (!(await one(db, S.evalRuns, and(eq(S.evalRuns.agentId, analyst.id), isNotNull(S.evalRuns.finishedAt))))) {
     const evalRunId = newId('evalRun');
     const snap = cases.map(({ id, name, prompt, expectation, judgeMode }) => ({
       id,
@@ -720,21 +648,14 @@ ${runs.failed ? `run_failed|演示·一次运行失败|演示·最近一次运�
   const logger = { warn: (_o: object, msg: string) => console.log(msg) };
   const target = runs.succeeded?.conversationId ?? runs.failed?.conversationId;
   for (const [action, t, input, dedupeKey] of [
-    [
-      'agent.created',
-      analyst.id,
-      { slug: analyst.slug, name: analyst.name },
-      `demo:audit:agent-create:${analyst.id}`,
-    ],
+    ['agent.created', analyst.id, { slug: analyst.slug, name: analyst.name }, `demo:audit:agent-create:${analyst.id}`],
     [
       'budget.upsert',
       analyst.id,
       { scopeKind: 'agent', metric: 'cost_usd_month', limitValue: 50, alertRatio: 0.8 },
       `demo:audit:budget-update:${analyst.id}`,
     ],
-    ...(target
-      ? [['share.created', target, { conversationId: target }, 'demo:audit:share-create'] as const]
-      : []),
+    ...(target ? [['share.created', target, { conversationId: target }, 'demo:audit:share-create'] as const] : []),
   ] as const) {
     await R.audit.writeAudit(db, logger, {
       actor: bid,
@@ -756,11 +677,7 @@ if (!databaseUrl || !secretKey || secretKey.length < 32) {
 }
 const { db, client } = createDb(databaseUrl);
 try {
-  const boot = await one(
-    db,
-    S.platformBootstrap,
-    eq(S.platformBootstrap.id, R.access.BOOTSTRAP_ID),
-  );
+  const boot = await one(db, S.platformBootstrap, eq(S.platformBootstrap.id, R.access.BOOTSTRAP_ID));
   const bid = boot?.adminBusinessId ?? 'bootstrap-admin';
   const now = new Date();
   const am = await seedAgents(db, bid);
@@ -768,9 +685,7 @@ try {
   const chCount = await seedChannels(db, bid, now, am);
   const runs = await seedActivity(db, bid, secretKey, now, am);
   await seedOps(db, bid, am.analyst, runs);
-  console.log(
-    `演示数据种子完成：businessId=${bid}，专家=${Object.keys(am).length}，频道=${chCount}`,
-  );
+  console.log(`演示数据种子完成：businessId=${bid}，专家=${Object.keys(am).length}，频道=${chCount}`);
 } finally {
   await client.close();
 }

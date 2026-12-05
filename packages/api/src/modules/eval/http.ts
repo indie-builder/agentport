@@ -26,8 +26,7 @@ export function registerEvalHttp(app: Hono<HttpEnv>): void {
     const ctx = requestContext(c);
     const qs = Object.fromEntries(new URL(ctx.request.url).searchParams);
     const p = evalCaseExportQuerySchema.safeParse(qs);
-    if (!p.success)
-      fail('INVALID_INPUT', p.error.issues[0]?.message ?? INVALID_REQUEST_FALLBACK_MESSAGE);
+    if (!p.success) fail('INVALID_INPUT', p.error.issues[0]?.message ?? INVALID_REQUEST_FALLBACK_MESSAGE);
     const { agentId } = p.data;
     await authorizeObject(ctx, 'eval.read', { agentId }, AGENT_SELECTION_MISSING_MESSAGE);
     const { name, prompt, expectation, judgeMode, expectedTools, forbiddenTools } = ec;
@@ -50,8 +49,7 @@ export function registerEvalHttp(app: Hono<HttpEnv>): void {
       fail('NOT_FOUND', EVAL_RUN_MISSING_MESSAGE);
     const res = { agentId: d.evalRun.agentId };
     await authorizeObject(ctx, 'eval.read', res, AGENT_SELECTION_MISSING_MESSAGE);
-    if (d.evalRun.status === 'running')
-      fail('EVAL_RUN_IN_PROGRESS', '评估运行尚未结束，无法导出结果');
+    if (d.evalRun.status === 'running') fail('EVAL_RUN_IN_PROGRESS', '评估运行尚未结束，无法导出结果');
     if (d.results.length > LIM) fail('CONFLICT', `结果超过 ${LIM} 条，请拆分为多次运行后再导出`);
     const h = { format: 'agentport/eval-run@1', exportedAt: new Date().toISOString() };
     const raw = {

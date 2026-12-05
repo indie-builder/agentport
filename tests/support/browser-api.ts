@@ -16,9 +16,7 @@ export function browserFetch(
     async (i: { method: string; path: string; body: string | null }) => {
       const r = await fetch(i.path, {
         method: i.method,
-        ...(i.body === null
-          ? {}
-          : { headers: { 'content-type': 'application/json' }, body: i.body }),
+        ...(i.body === null ? {} : { headers: { 'content-type': 'application/json' }, body: i.body }),
       });
       return { status: r.status, text: await r.text() };
     },

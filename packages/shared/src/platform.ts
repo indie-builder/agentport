@@ -1,9 +1,5 @@
 import { businessIdSchema, resourceKindSchema } from './access.js';
-import {
-  apiToolApprovalModeSchema,
-  NATIVE_PLUGINS_QUEUE,
-  RUNTIME_ENVIRONMENT_BUILDS_QUEUE,
-} from './agent.js';
+import { apiToolApprovalModeSchema, NATIVE_PLUGINS_QUEUE, RUNTIME_ENVIRONMENT_BUILDS_QUEUE } from './agent.js';
 import { cronSchema, runErrorKindSchema, runStatusSchema } from './base.js';
 import { channelRoleSchema } from './channels.js';
 import { SANDBOX_PROBES_QUEUE, SCHEDULE_TRIGGERS_QUEUE } from './chat.js';
@@ -64,10 +60,7 @@ export const handoverChecklistSchema = T('name,status:e:active|disabled|deleted'
     'agents:ni,knowledgeBases:ni,dataDomains:ni,skills:ni,servers:ni,plugins:ni,runtimeEnvironments:ni,schedules:ni',
   ),
   items: obj({
-    ...F(
-      'agents,knowledgeBases,dataDomains,skills,servers,plugins,runtimeEnvironments',
-      arr(handoverItem),
-    ),
+    ...F('agents,knowledgeBases,dataDomains,skills,servers,plugins,runtimeEnvironments', arr(handoverItem)),
     schedules: arr(T('id,name,agentName,agentId')),
   }),
   departments: arr(T('id,name,isManager:b')),
@@ -76,9 +69,7 @@ export type HandoverChecklist = Inf<typeof handoverChecklistSchema>;
 export const handoverTransferInputSchema = TS('', { toBusinessId: businessIdSchema });
 export const handoverTransferResultSchema = T('total:ni', {
   transferred: arr(
-    T(
-      'resourceKind:e:agent|schedule|knowledge_base|data_domain|skill|server|plugin|runtime_environment,count:ni',
-    ),
+    T('resourceKind:e:agent|schedule|knowledge_base|data_domain|skill|server|plugin|runtime_environment,count:ni'),
   ),
 });
 export type HandoverTransferResult = Inf<typeof handoverTransferResultSchema>;
@@ -112,9 +103,7 @@ export type ContentPolicyCreate = Inf<typeof contentPolicyCreateSchema>;
 export const contentPolicyUpdateSchema = patchOf(contentPolicyCreateSchema);
 export type ContentPolicyUpdate = Inf<typeof contentPolicyUpdateSchema>;
 
-export const policySourceKindSchema = E(
-  'run_prompt,channel_message,model_request,assistant_output',
-);
+export const policySourceKindSchema = E('run_prompt,channel_message,model_request,assistant_output');
 export type PolicySourceKind = Inf<typeof policySourceKindSchema>;
 export const policyEventSchema = T(
   'id,policyId:sn,policyName,policyVersion:i,sourceId,runId:sn,channelId:sn,actor:sn,snippet,destination:sn,createdAt,direction:e:inbound|outbound,action:e:block|redact|require_approval,sourceKind:e:run_prompt|channel_message|model_request|assistant_output',
@@ -177,9 +166,7 @@ export type AuditStatus = Inf<typeof auditStatusSchema>;
 export const scheduleMissedPolicySchema = E('skip,run_once');
 export type ScheduleMissedPolicy = Inf<typeof scheduleMissedPolicySchema>;
 const ianaTz = new Set(Intl.supportedValuesOf('timeZone'));
-const scheduleTzSchema = tr
-  .min(1, '无效的时区')
-  .refine((tz) => tz === 'UTC' || ianaTz.has(tz), '无效的时区');
+const scheduleTzSchema = tr.min(1, '无效的时区').refine((tz) => tz === 'UTC' || ianaTz.has(tz), '无效的时区');
 export const DEFAULT_TIMEZONE = 'Asia/Shanghai';
 export const scheduleInputSchema = T(
   'agentId:ne,name:ne:120,prompt:ne:8000,enabled:b1,missedPolicy:e=skip:skip|run_once',
@@ -197,13 +184,10 @@ export const schedulePatchSchema = patchOf(scheduleInputSchema.omit({ agentId: t
   expectedUpdatedAt: s.optional(),
 });
 export type SchedulePatch = Inf<typeof schedulePatchSchema>;
-export const scheduleRunSchema = T(
-  'id,createdAt,startedAt:sn,endedAt:sn,latencyMs:nn,error:sn,costUsd:sn',
-  {
-    status: runStatusSchema,
-    errorKind: runErrorKindSchema.nullable(),
-  },
-);
+export const scheduleRunSchema = T('id,createdAt,startedAt:sn,endedAt:sn,latencyMs:nn,error:sn,costUsd:sn', {
+  status: runStatusSchema,
+  errorKind: runErrorKindSchema.nullable(),
+});
 export type ScheduleRun = Inf<typeof scheduleRunSchema>;
 
 const memoryFileSchema = T('name,size:n,updatedAt:sn');
@@ -222,11 +206,8 @@ export const attentionSchema = T('total:n', {
 });
 export type Attention = Inf<typeof attentionSchema>;
 export const utcWindowStart = (days: number, now = new Date()): Date =>
-  new Date(
-    Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - (days - 1) * 86_400_000,
-  );
-export const utcMonthStart = (now = new Date()): Date =>
-  new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
+  new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) - (days - 1) * 86_400_000);
+export const utcMonthStart = (now = new Date()): Date => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1));
 
 export const RETENTION_DEFAULTS = { runDays: 90, messageDays: 30, agentVersions: 50 } as const;
 export const ALERT_DEFAULTS = {
@@ -234,12 +215,8 @@ export const ALERT_DEFAULTS = {
   queueFailed: { enabled: true, threshold: 1 },
   queueWaiting: { enabled: true, threshold: 100 },
 } as const;
-export const retentionSettingsSchema = T(
-  'runDays:pi,messageDays:pi,agentVersions:pi,updatedAt:sn,updatedBy:sn',
-);
-export const retentionUpdateSchema = T(
-  'runDays:pio:3650,messageDays:pio:3650,agentVersions:pio:1000',
-);
+export const retentionSettingsSchema = T('runDays:pi,messageDays:pi,agentVersions:pi,updatedAt:sn,updatedBy:sn');
+export const retentionUpdateSchema = T('runDays:pio:3650,messageDays:pio:3650,agentVersions:pio:1000');
 export type RetentionSettings = Inf<typeof retentionSettingsSchema>;
 export type RetentionUpdate = Inf<typeof retentionUpdateSchema>;
 export const agentStatsSchema = T(
@@ -261,9 +238,7 @@ export const SLO_DEFAULTS = {
   queueOldestWaitMs: 60_000,
   providerErrorRateTarget: 0.05,
 } as const satisfies SloSettings;
-const queueSnapshotSchema = T(
-  'name,waiting:i,active:i,completed:i,failed:i,delayed:i,oldestWaitingMs:in',
-);
+const queueSnapshotSchema = T('name,waiting:i,active:i,completed:i,failed:i,delayed:i,oldestWaitingMs:in');
 export type QueueSnapshot = Inf<typeof queueSnapshotSchema>;
 const providerMetricSchema = T(
   'providerId,name,enabled:b,priority:i,requests:i,errors:i,errorRate:n,costUsd:n,lastError:sn,lastErrorAt:sn',
@@ -286,22 +261,9 @@ export function evaluateSloStatuses(i: {
 }): SloStatus[] {
   const { settings: st } = i;
   const rows: readonly [SloStatus['key'], string, number, number | null, number, boolean?][] = [
-    [
-      'run_success',
-      '运行成功率',
-      st.runSuccessTarget,
-      i.finishedRuns > 0 ? i.successRate : null,
-      i.finishedRuns,
-      true,
-    ],
+    ['run_success', '运行成功率', st.runSuccessTarget, i.finishedRuns > 0 ? i.successRate : null, i.finishedRuns, true],
     ['run_p95_latency', '运行 P95 延迟', st.runP95LatencyMs, i.p95LatencyMs, i.latencySamples],
-    [
-      'queue_oldest_wait',
-      '队列最长等待',
-      st.queueOldestWaitMs,
-      i.queueOldestWaitMs,
-      i.queueSamples,
-    ],
+    ['queue_oldest_wait', '队列最长等待', st.queueOldestWaitMs, i.queueOldestWaitMs, i.queueSamples],
     [
       'provider_error_rate',
       '模型供应商错误率',
@@ -344,7 +306,4 @@ export const QUEUE_REGISTRY = [
   { name: DATA_DOMAIN_BUILDS_QUEUE, apiMonitored: null },
   { name: DATA_DOMAIN_ENRICHMENTS_QUEUE, apiMonitored: null },
 ] as const;
-export type MonitoredQueueName = Extract<
-  (typeof QUEUE_REGISTRY)[number],
-  { apiMonitored: true }
->['name'];
+export type MonitoredQueueName = Extract<(typeof QUEUE_REGISTRY)[number], { apiMonitored: true }>['name'];

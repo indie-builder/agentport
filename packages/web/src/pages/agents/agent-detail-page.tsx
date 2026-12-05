@@ -63,12 +63,7 @@ export function AgentDetailPage() {
   const [warnings, setWarnings] = useState<string[]>(() => location.state?.importWarnings ?? []);
   const settleNav = useRef<(() => void) | null>(null);
 
-  const pending =
-    editorPending ||
-    remove.isPending ||
-    archive.isPending ||
-    restore.isPending ||
-    toggleEnable.isPending;
+  const pending = editorPending || remove.isPending || archive.isPending || restore.isPending || toggleEnable.isPending;
   const backTo = search.backTo ?? '/agents';
   const backToList = () => void navigate({ href: backTo });
   const full = canReadConfig ? (detail.data ?? null) : null;
@@ -149,8 +144,7 @@ export function AgentDetailPage() {
   const isArchived = Boolean(
     summary.data?.archivedAt ?? summary.data?.deletedAt ?? full?.archivedAt ?? full?.deletedAt,
   );
-  const deleteInHeader =
-    canDelete && !(full && canReadConfig && activeAgentTab(search.tab, permissions) === 'config');
+  const deleteInHeader = canDelete && !(full && canReadConfig && activeAgentTab(search.tab, permissions) === 'config');
   const roleBadge = (
     <StatusBadge className="h-auto max-w-full">
       <span className="whitespace-normal break-words">{current.role?.trim() || '通用助手'}</span>
@@ -200,12 +194,7 @@ export function AgentDetailPage() {
                 </Button>
               )}
               {canUse && current.enabled ? (
-                <Link
-                  to="/chat"
-                  search={{ agent: agentId }}
-                  className={buttonVariants()}
-                  disabled={pending}
-                >
+                <Link to="/chat" search={{ agent: agentId }} className={buttonVariants()} disabled={pending}>
                   开始对话
                 </Link>
               ) : (
@@ -213,28 +202,16 @@ export function AgentDetailPage() {
                   variant="outline"
                   disabled
                   aria-describedby={current.enabled ? 'agent-use-denied' : undefined}
-                  title={
-                    current.enabled
-                      ? '当前账户没有使用该专家的权限'
-                      : '专家已停用，启用后才能开始对话'
-                  }
+                  title={current.enabled ? '当前账户没有使用该专家的权限' : '专家已停用，启用后才能开始对话'}
                 >
                   开始对话
                 </Button>
               )}
-              {(canViewRuns ||
-                allow('agents.members.manage') ||
-                allow('agents.transfer') ||
-                canDelete) && (
+              {(canViewRuns || allow('agents.members.manage') || allow('agents.transfer') || canDelete) && (
                 <DropdownMenu>
                   <DropdownMenuTrigger
                     render={
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        aria-label="专家管理操作"
-                        disabled={pending}
-                      >
+                      <Button variant="ghost" size="icon" aria-label="专家管理操作" disabled={pending}>
                         <EllipsisVertical />
                       </Button>
                     }
@@ -242,10 +219,7 @@ export function AgentDetailPage() {
                   <DropdownMenuContent align="end" className="w-44">
                     <DropdownMenuGroup>
                       {canViewRuns && (
-                        <DropdownMenuItem
-                          inset={canDelete}
-                          render={<Link to="/runs" search={{ agent: agentId }} />}
-                        >
+                        <DropdownMenuItem inset={canDelete} render={<Link to="/runs" search={{ agent: agentId }} />}>
                           查看运行
                         </DropdownMenuItem>
                       )}
@@ -335,11 +309,7 @@ export function AgentDetailPage() {
         }}
       />
       {modal === 'members' && (
-        <AgentMembersDialog
-          agentId={agentId}
-          agentName={current.name}
-          onClose={() => setModal(null)}
-        />
+        <AgentMembersDialog agentId={agentId} agentName={current.name} onClose={() => setModal(null)} />
       )}
       {modal === 'transfer' && (
         <TransferAgentDialog

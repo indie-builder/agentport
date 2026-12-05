@@ -95,11 +95,7 @@ export function formatCost(v: number | string | null | undefined): string {
   return Number.isFinite(n) ? (n === 0 ? '$0' : `$${n.toFixed(4)}`) : '—';
 }
 export const formatBytes = (b: number): string =>
-  b < 1024
-    ? `${b} B`
-    : b < 1024 * 1024
-      ? `${(b / 1024).toFixed(0)} KB`
-      : `${(b / 1024 / 1024).toFixed(0)} MB`;
+  b < 1024 ? `${b} B` : b < 1024 * 1024 ? `${(b / 1024).toFixed(0)} KB` : `${(b / 1024 / 1024).toFixed(0)} MB`;
 export const shortId = (id: string): string => {
   const i = id.indexOf('_');
   const body = i > 0 ? id.slice(i + 1) : id;
@@ -141,10 +137,7 @@ export const runStatusVariant = {
   failed: 'danger',
   cancelled: 'outline',
   timeout: 'danger',
-} as const satisfies Record<
-  RunStatus,
-  'default' | 'warn' | 'brand' | 'success' | 'danger' | 'outline'
->;
+} as const satisfies Record<RunStatus, 'default' | 'warn' | 'brand' | 'success' | 'danger' | 'outline'>;
 export const evalStatusLabel: Record<EvalRunStatus, string> = {
   running: '运行中',
   succeeded: '全部通过',

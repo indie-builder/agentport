@@ -67,10 +67,7 @@ export function AgentPicker({
         <Bot className="size-4 text-muted-foreground" aria-hidden="true" />
       )}
       <span
-        className={cn(
-          'min-w-0 flex-1 truncate text-left',
-          triggerVariant !== 'field' && 'text-sm font-normal text-fg',
-        )}
+        className={cn('min-w-0 flex-1 truncate text-left', triggerVariant !== 'field' && 'text-sm font-normal text-fg')}
       >
         {labelText}
       </span>
@@ -86,8 +83,7 @@ export function AgentPicker({
       query={query}
       onQueryChange={setQuery}
       onOpenChange={(open, details) => {
-        restore.current =
-          !open && (details.reason === 'item-press' || details.reason === 'escape-key');
+        restore.current = !open && (details.reason === 'item-press' || details.reason === 'escape-key');
         if (open) setQuery('');
       }}
       onOpenChangeComplete={(open) => {
@@ -97,9 +93,7 @@ export function AgentPicker({
       itemToValue={(o) => o.value}
       isItemEqualToValue={(a, b) => a.value === b.value}
       filter={({ value: o }, q) =>
-        `${o.label} ${o.agent?.role ?? ''} ${o.agent?.slug ?? ''}`
-          .toLowerCase()
-          .includes(q.trim().toLowerCase())
+        `${o.label} ${o.agent?.role ?? ''} ${o.agent?.slug ?? ''}`.toLowerCase().includes(q.trim().toLowerCase())
       }
     >
       <ComboboxTrigger
@@ -133,9 +127,7 @@ export function AgentPicker({
           className="m-1 mb-0 w-[calc(100%---spacing(2))]"
         />
         {truncated && (
-          <p className="px-2 pb-1 text-xs text-muted-foreground">
-            最多加载 500 个可访问专家，更多请到找专家页浏览
-          </p>
+          <p className="px-2 pb-1 text-xs text-muted-foreground">最多加载 500 个可访问专家，更多请到找专家页浏览</p>
         )}
         <ComboboxEmpty>没有匹配的专家</ComboboxEmpty>
         <ComboboxList>
@@ -145,10 +137,7 @@ export function AgentPicker({
                 {o.agent ? (
                   <AgentAvatar agent={o.agent} className="size-6" />
                 ) : (
-                  <span
-                    className="flex size-6 shrink-0 items-center justify-center"
-                    aria-hidden="true"
-                  >
+                  <span className="flex size-6 shrink-0 items-center justify-center" aria-hidden="true">
                     <Bot className="size-4 text-muted-foreground" />
                   </span>
                 )}

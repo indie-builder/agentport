@@ -23,8 +23,7 @@ const SESS_KS = ['id', 'createdAt', 'updatedAt', 'expiresAt'] as const;
 function rethrowAuth(err: unknown): never {
   if (err instanceof APIError) {
     const fresh = err.body?.code === 'SESSION_NOT_FRESH';
-    if (err.statusCode === 403)
-      fail('FORBIDDEN', fresh ? '请重新登录后管理登录会话' : E.FORBIDDEN_MESSAGE);
+    if (err.statusCode === 403) fail('FORBIDDEN', fresh ? '请重新登录后管理登录会话' : E.FORBIDDEN_MESSAGE);
     if (err.statusCode === 401) fail('UNAUTHORIZED', E.NOT_LOGGED_IN_MESSAGE);
     if (err.statusCode === 400) fail('INVALID_INPUT', E.INVALID_REQUEST_MESSAGE);
   }
@@ -41,12 +40,9 @@ async function activeSessions(c: Ctx) {
   const now = Date.now();
   return { curId, items: list.filter((s) => s.expiresAt.getTime() > now) };
 }
-const mustAcc = <T>(v: T | null | undefined): T =>
-  v ?? fail('NOT_FOUND', ACCOUNT_NOT_FOUND_MESSAGE);
-const ok404 = (ok: boolean) =>
-  ok ? { ok: true as const } : fail('NOT_FOUND', ACCOUNT_NOT_FOUND_MESSAGE);
-const withCfl = <T>(fn: () => Promise<T>) =>
-  fn().catch((e) => E.rethrowConflict(e, ACC_CFL, ROLE_REF));
+const mustAcc = <T>(v: T | null | undefined): T => v ?? fail('NOT_FOUND', ACCOUNT_NOT_FOUND_MESSAGE);
+const ok404 = (ok: boolean) => (ok ? { ok: true as const } : fail('NOT_FOUND', ACCOUNT_NOT_FOUND_MESSAGE));
+const withCfl = <T>(fn: () => Promise<T>) => fn().catch((e) => E.rethrowConflict(e, ACC_CFL, ROLE_REF));
 
 export const authRouter = os.router({
   me: os.me.handler(async ({ context: c }) => {
@@ -63,20 +59,15 @@ export const authRouter = os.router({
       const body = { currentPassword, newPassword, revokeOtherSessions: false };
       await c.auth.api.changePassword({ body, headers: c.request.headers });
     } catch (err) {
-      if (err instanceof APIError && err.statusCode === 400)
-        fail('INVALID_INPUT', '当前密码不正确');
-      if (err instanceof APIError && err.statusCode === 401)
-        fail('UNAUTHORIZED', E.NOT_LOGGED_IN_MESSAGE);
+      if (err instanceof APIError && err.statusCode === 400) fail('INVALID_INPUT', '当前密码不正确');
+      if (err instanceof APIError && err.statusCode === 401) fail('UNAUTHORIZED', E.NOT_LOGGED_IN_MESSAGE);
       throw err;
     }
     await acc.revokeAuthUserSessions(c.db, p.authUserId);
     const { name, attributes } = (await c.auth.$context).authCookies.sessionToken;
     const { domain, ...opts } = attributes;
     const dom = domain !== undefined ? { domain } : {};
-    c.responseHeaders.append(
-      'set-cookie',
-      generateCookie(name, '', { ...opts, ...dom, maxAge: 0 }),
-    );
+    c.responseHeaders.append('set-cookie', generateCookie(name, '', { ...opts, ...dom, maxAge: 0 }));
     const a1 = { actor: p.businessId, action: 'auth.password.changed', status: 'ok' as const };
     await repo.audit.writeAudit(c.db, c.log, { ...a1, requestId: c.requestId });
     return { ok: true };
@@ -140,16 +131,13 @@ export const authRouter = os.router({
       return mustAcc(await acc.updateAccount(c.db, p.businessId, { ...u, ...n }));
     }),
     password: os.accounts.password.handler(async ({ input: i, context: c }) =>
-      ok404(
-        await acc.resetPassword(c.db, i.params.businessId, await hashPassword(i.body.password)),
-      ),
+      ok404(await acc.resetPassword(c.db, i.params.businessId, await hashPassword(i.body.password))),
     ),
     delete: os.accounts.delete.handler(async ({ input: i, context: c }) =>
       ok404(await acc.deleteAccount(c.db, i.params.businessId)),
     ),
     roles: os.accounts.roles.handler(async ({ input: i, context: c }) => {
-      if (!(await acc.hasBusinessHistory(c.db, i.params.businessId)))
-        fail('NOT_FOUND', '账户或历史业务身份不存在');
+      if (!(await acc.hasBusinessHistory(c.db, i.params.businessId))) fail('NOT_FOUND', '账户或历史业务身份不存在');
       await acc.setUserRoles(c.db, i.params.businessId, i.body.roleIds);
       return { ok: true };
     }),
@@ -162,9 +150,7 @@ export const authRouter = os.router({
         grants,
         ...(id ? { id } : {}),
       }));
-      return withCfl(() =>
-        acc.replaceRoleMatrix(c.db, { expectedRevision: b.expectedRevision, roles }),
-      );
+      return withCfl(() => acc.replaceRoleMatrix(c.db, { expectedRevision: b.expectedRevision, roles }));
     }),
   },
   permissions: os.permissions.handler(() => ({

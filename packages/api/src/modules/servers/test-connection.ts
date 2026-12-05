@@ -7,11 +7,7 @@ import {
   SANDBOX_PROBE_WAIT_TIMEOUT_MS,
   SANDBOX_PROBES_QUEUE,
 } from '@agentport/shared';
-import {
-  Client,
-  StreamableHTTPClientTransport,
-  type Transport,
-} from '@modelcontextprotocol/client';
+import { Client, StreamableHTTPClientTransport, type Transport } from '@modelcontextprotocol/client';
 import { Cause, Effect } from 'effect';
 import { type QueueJobLogger, runQueueJobAndWait } from '../../queue/job-wait.js';
 
@@ -26,12 +22,9 @@ function transportFor(server: Server, self?: { baseUrl: string; token: string })
   }
   if (server.kind === 'generated') {
     if (!self) throw new Error('generated server requires platform MCP endpoint info');
-    return new StreamableHTTPClientTransport(
-      new URL(`${self.baseUrl}${mcpEndpointPath(server.id)}`),
-      {
-        requestInit: { headers: { authorization: `Bearer ${self.token}` }, redirect: 'error' },
-      },
-    );
+    return new StreamableHTTPClientTransport(new URL(`${self.baseUrl}${mcpEndpointPath(server.id)}`), {
+      requestInit: { headers: { authorization: `Bearer ${self.token}` }, redirect: 'error' },
+    });
   }
   throw new Error('stdio server 只能在沙盒内测试');
 }
@@ -47,9 +40,7 @@ export async function testConnection(
   const program = Effect.gen(function* () {
     if (server.kind === 'http') yield* Effect.promise(() => assertSafeUrl(server.url, nodeEnv));
     if (server.kind === 'generated')
-      yield* Effect.promise(() =>
-        assertServerEndpoint(server.baseUrl, { nodeEnv, allowlist: privateHostAllowlist }),
-      );
+      yield* Effect.promise(() => assertServerEndpoint(server.baseUrl, { nodeEnv, allowlist: privateHostAllowlist }));
     return yield* Effect.scoped(
       Effect.gen(function* () {
         const client = new Client({ name: 'agentport', version: '0.1.0' });
@@ -83,16 +74,9 @@ export async function testConnection(
   if (result._tag === 'Success') return { ok: true, ...result.value, durationMs };
   const squashed = Cause.squash(result.cause);
   const error = redactSecrets(
-    squashed instanceof Error
-      ? squashed.message
-      : typeof squashed === 'string'
-        ? squashed
-        : 'connection failed',
+    squashed instanceof Error ? squashed.message : typeof squashed === 'string' ? squashed : 'connection failed',
   );
-  logger?.warn(
-    { serverId: server.id, kind: server.kind, durationMs, error },
-    'mcp server test failed',
-  );
+  logger?.warn({ serverId: server.id, kind: server.kind, durationMs, error }, 'mcp server test failed');
   return { ok: false, tools: [], error, durationMs };
 }
 

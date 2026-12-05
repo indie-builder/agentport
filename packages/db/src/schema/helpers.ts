@@ -10,11 +10,8 @@ export const timestamps = () => ({
   updatedAt: tsNow('updated_at'),
 });
 export const ownerCols = () => ({ ownerBusinessId: text('owner_business_id') });
-export const fk = (
-  name: string,
-  ref: () => AnyPgColumn,
-  onDelete: 'cascade' | 'set null' | 'restrict' = 'cascade',
-) => text(name).notNull().references(ref, { onDelete });
+export const fk = (name: string, ref: () => AnyPgColumn, onDelete: 'cascade' | 'set null' | 'restrict' = 'cascade') =>
+  text(name).notNull().references(ref, { onDelete });
 export const fkNull = (
   name: string,
   ref: () => AnyPgColumn,
@@ -28,9 +25,7 @@ export const inCheck = (name: string, col: AnyColumn, opts: readonly string[]) =
 export const nullInCheck = (name: string, col: AnyColumn, opts: readonly string[]) =>
   check(name, sql`${col} is null or ${col} in (${sqlList(opts)})`);
 export const jsonArr = <T = string>(name: string) => jsonb(name).$type<T[]>().notNull().default([]);
-export const jsonObj = <T extends Record<string, unknown> = Record<string, unknown>>(
-  name: string,
-) =>
+export const jsonObj = <T extends Record<string, unknown> = Record<string, unknown>>(name: string) =>
   jsonb(name)
     .$type<T>()
     .notNull()

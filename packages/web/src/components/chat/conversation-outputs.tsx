@@ -43,11 +43,7 @@ function OutputPreview(p: {
     <ErrorState error={error} title="这个文件无法在面板内预览" onRetry={onRetry} />
   );
   if (p.shownKind === null) {
-    return p.fileQuery.isError ? (
-      err(p.fileQuery.error, () => void p.fileQuery.refetch())
-    ) : (
-      <LoadingState rows={3} />
-    );
+    return p.fileQuery.isError ? err(p.fileQuery.error, () => void p.fileQuery.refetch()) : <LoadingState rows={3} />;
   }
   if (p.shownKind === 'binary') {
     return (
@@ -131,9 +127,7 @@ export function ConversationOutputs({
   }, [items]);
   const versions =
     items && selection
-      ? items
-          .filter((f) => f.path === selection.path)
-          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      ? items.filter((f) => f.path === selection.path).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
       : [];
   const meta = versions.find((f) => f.runId === selection?.runId) ?? null;
   const fileQuery = Q.useOutputFile(
@@ -161,21 +155,14 @@ export function ConversationOutputs({
   const shownKind = shown ? outputPreviewKind(shown.mediaType) : kind;
   const curVer = selection ? versions.findIndex((v) => v.runId === selection.runId) : -1;
   const verTrigger =
-    curVer >= 0
-      ? versionLabel(curVer, versions[curVer]?.createdAt ?? '')
-      : F.formatDateTime(shown?.createdAt);
-  const downloadHref = selection
-    ? api.outputDownloadUrl(conversationId ?? '', selection.runId, selection.path)
-    : '';
+    curVer >= 0 ? versionLabel(curVer, versions[curVer]?.createdAt ?? '') : F.formatDateTime(shown?.createdAt);
+  const downloadHref = selection ? api.outputDownloadUrl(conversationId ?? '', selection.runId, selection.path) : '';
 
   return (
     <aside
       id={inline ? 'chat-workspace' : undefined}
       aria-label="会话成果"
-      className={cn(
-        'flex h-full flex-col overflow-y-auto bg-surface',
-        inline ? 'border-l' : 'min-h-0 flex-1',
-      )}
+      className={cn('flex h-full flex-col overflow-y-auto bg-surface', inline ? 'border-l' : 'min-h-0 flex-1')}
     >
       <div className="flex shrink-0 items-center border-b px-3 py-2.5">
         <h2 className="min-w-0 truncate text-base font-medium text-fg">会话成果</h2>
@@ -223,15 +210,10 @@ export function ConversationOutputs({
                             mode: outputSelectionMode(f.mediaType),
                           })
                         }
-                        className={listRowCls(
-                          active,
-                          'items-start justify-between gap-2 px-2 py-1.5',
-                        )}
+                        className={listRowCls(active, 'items-start justify-between gap-2 px-2 py-1.5')}
                       >
                         <span className="min-w-0 break-words text-sm">{f.path}</span>
-                        <span className="shrink-0 text-xs text-muted-foreground">
-                          {F.formatRelative(f.createdAt)}
-                        </span>
+                        <span className="shrink-0 text-xs text-muted-foreground">{F.formatRelative(f.createdAt)}</span>
                       </ButtonPrimitive>
                     </li>
                   );
@@ -274,9 +256,7 @@ export function ConversationOutputs({
                     <>
                       {versions.length > 1 ? (
                         <DM.DropdownMenu>
-                          <DM.DropdownMenuTrigger
-                            render={<Button variant="muted" size="sm" aria-label="选择版本" />}
-                          >
+                          <DM.DropdownMenuTrigger render={<Button variant="muted" size="sm" aria-label="选择版本" />}>
                             <History />
                             {verTrigger}
                           </DM.DropdownMenuTrigger>
@@ -286,11 +266,7 @@ export function ConversationOutputs({
                               onValueChange={(runId: string) => onSelect({ ...selection, runId })}
                             >
                               {versions.map((v, i) => (
-                                <DM.DropdownMenuRadioItem
-                                  key={v.runId}
-                                  value={v.runId}
-                                  closeOnSelect
-                                >
+                                <DM.DropdownMenuRadioItem key={v.runId} value={v.runId} closeOnSelect>
                                   {versionLabel(i, v.createdAt)}
                                 </DM.DropdownMenuRadioItem>
                               ))}
@@ -298,9 +274,7 @@ export function ConversationOutputs({
                           </DM.DropdownMenuContent>
                         </DM.DropdownMenu>
                       ) : (
-                        <span className="text-xs text-muted-foreground">
-                          {F.formatDateTime(shown?.createdAt)}
-                        </span>
+                        <span className="text-xs text-muted-foreground">{F.formatDateTime(shown?.createdAt)}</span>
                       )}
                       {can(me.data, 'conversations.share') && (
                         <ShareDialog

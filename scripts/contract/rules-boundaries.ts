@@ -151,14 +151,11 @@ function checkPackageBoundaries(ctx: ContractContext): void {
     );
   }
   if (ctx.hasRule('api-import')) {
-    ctx.checkForbiddenImports(
-      ctx.apiFiles,
-      ['@agentport/worker', '@agentport/sandbox', '@agentport/web'],
-      (f, i) =>
-        ctx.report(
-          'api-import',
-          `${ctx.rel(f)}:${i.line}: api 禁止引入 ${i.specifier}（packages/api 只允许依赖 @agentport/contract、@agentport/core、@agentport/db 与 @agentport/shared）`,
-        ),
+    ctx.checkForbiddenImports(ctx.apiFiles, ['@agentport/worker', '@agentport/sandbox', '@agentport/web'], (f, i) =>
+      ctx.report(
+        'api-import',
+        `${ctx.rel(f)}:${i.line}: api 禁止引入 ${i.specifier}（packages/api 只允许依赖 @agentport/contract、@agentport/core、@agentport/db 与 @agentport/shared）`,
+      ),
     );
   }
   if (ctx.hasRule('core-browser-node')) {

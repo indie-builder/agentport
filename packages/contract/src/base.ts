@@ -48,8 +48,7 @@ const statusCodes = new Map<number, ErrorCode>(
     .filter((c) => c !== 'RESPONSE_INVALID')
     .map((c) => [S.ERROR_META[c].status, c]),
 );
-export const errorCodeForStatus = (status: number): ErrorCode =>
-  statusCodes.get(status) ?? 'INTERNAL_ERROR';
+export const errorCodeForStatus = (status: number): ErrorCode => statusCodes.get(status) ?? 'INTERNAL_ERROR';
 export const contractProcedure = oc
   .$meta<Partial<RouteMeta>>({})
   .$route({ inputStructure: 'detailed' })
@@ -77,8 +76,7 @@ export const pageOf = S.cursorPageSchema;
 export const C = ['CONFLICT'] as const;
 export const CS = ['CONFLICT', 'CONFLICT_STALE'] as const;
 export const trim = (max: number) => str.trim().min(1).max(max);
-export const cInt = (min: number, max: number, def: number) =>
-  z.coerce.number().int().min(min).max(max).default(def);
+export const cInt = (min: number, max: number, def: number) => z.coerce.number().int().min(min).max(max).default(def);
 
 type Split<T extends string> = T extends `${infer H} ${infer R}` ? H | Split<R> : T;
 const mapKeys =
@@ -91,11 +89,9 @@ export const oStrs = mapKeys(oStr);
 export const ints = mapKeys(int);
 export const nums = mapKeys(z.number());
 export const bools = mapKeys(bool);
-export const enm = <const K extends string>(s: K) =>
-  z.enum(s.split(' ') as [Split<K>, ...Split<K>[]]);
+export const enm = <const K extends string>(s: K) => z.enum(s.split(' ') as [Split<K>, ...Split<K>[]]);
 
-const keyMask = <const K extends string>(keys: K) =>
-  Object.fromEntries(keys.split(' ').map((k) => [k, true])) as never;
+const keyMask = <const K extends string>(keys: K) => Object.fromEntries(keys.split(' ').map((k) => [k, true])) as never;
 export function pick<T extends z.ZodRawShape, const K extends string>(
   s: z.ZodObject<T>,
   keys: K & (Exclude<Split<K>, keyof T & string> extends never ? K : never),
@@ -120,20 +116,14 @@ type StripDefault<T> = T extends z.ZodDefault<infer Inner> ? Inner : T;
 export const stripDefaults = <T extends z.ZodRawShape>(schema: z.ZodObject<T>) =>
   obj(
     Object.fromEntries(
-      Object.entries(schema.shape).map(([k, v]) => [
-        k,
-        v instanceof z.ZodDefault ? v.removeDefault() : v,
-      ]),
+      Object.entries(schema.shape).map(([k, v]) => [k, v instanceof z.ZodDefault ? v.removeDefault() : v]),
     ) as { [K in keyof T]: StripDefault<T[K]> },
   );
 
 export type AccessArg = PermissionId | 'auth' | RouteAccess;
 type PermArg<Perm extends string> = Perm extends ''
   ? AccessArg
-  :
-      | (Extract<PermissionId, `${Perm}.${string}`> extends `${Perm}.${infer Rest}` ? Rest : never)
-      | 'auth'
-      | RouteAccess;
+  : (Extract<PermissionId, `${Perm}.${string}`> extends `${Perm}.${infer Rest}` ? Rest : never) | 'auth' | RouteAccess;
 type MethodSpec = HTTPMethod | `${HTTPMethod}:${201 | 202 | 204}`;
 export type RouteSpec = MethodSpec | `${MethodSpec} ${HTTPPath}`;
 const toAccess = (a: string | RouteAccess, perm?: string): RouteAccess =>
@@ -222,17 +212,10 @@ function buildEp(
   if (opts?.q) shape.query = opts.q;
   if (opts?.b) shape.body = opts.b;
   if (opts?.h) shape.headers = opts.h;
-  return (Object.keys(shape).length > 0 || opts?.empty ? routed.input(obj(shape)) : routed).output(
-    out,
-  );
+  return (Object.keys(shape).length > 0 || opts?.empty ? routed.input(obj(shape)) : routed).output(out);
 }
 
-type EpFn<
-  DP extends ZOpt,
-  DE extends readonly ErrorCode[],
-  FixedA extends boolean,
-  Perm extends string = '',
-> = <
+type EpFn<DP extends ZOpt, DE extends readonly ErrorCode[], FixedA extends boolean, Perm extends string = ''> = <
   Out extends z.ZodType,
   P extends ZOpt = DP,
   Q extends ZOpt = undefined,
@@ -248,8 +231,8 @@ type EpFn<
 ) => ContractProcedure<InOf<P, Q, B, H, Empty>, Out, ErrsOf<MergeE<DE, E>, EM>, Partial<RouteMeta>>;
 
 const wrap = <Fn>(fn: unknown): Fn => fn as Fn;
-export const ep = wrap<EpFn<undefined, readonly [], false>>(
-  (s: RouteSpec, a: AccessArg, o: z.ZodType, x?: Opts) => buildEp('', s, a, o, x),
+export const ep = wrap<EpFn<undefined, readonly [], false>>((s: RouteSpec, a: AccessArg, o: z.ZodType, x?: Opts) =>
+  buildEp('', s, a, o, x),
 );
 export const scope = <
   DP extends ZOpt = undefined,
@@ -259,15 +242,9 @@ export const scope = <
   prefix: '' | HTTPPath,
   def?: { p?: DP; e?: DE; perm?: Perm },
 ): EpFn<DP, DE, false, Perm> =>
-  wrap((s: RouteSpec, a: string | RouteAccess, o: z.ZodType, x?: Opts) =>
-    buildEp(prefix, s, a, o, x, def),
-  );
-export const scopeA = <
-  DP extends ZOpt = undefined,
-  const DE extends readonly ErrorCode[] = readonly [],
->(
+  wrap((s: RouteSpec, a: string | RouteAccess, o: z.ZodType, x?: Opts) => buildEp(prefix, s, a, o, x, def));
+export const scopeA = <DP extends ZOpt = undefined, const DE extends readonly ErrorCode[] = readonly []>(
   prefix: '' | HTTPPath,
   access: AccessArg,
   def?: { p?: DP; e?: DE },
-): EpFn<DP, DE, true> =>
-  wrap((s: RouteSpec, o: z.ZodType, x?: Opts) => buildEp(prefix, s, access, o, x, def));
+): EpFn<DP, DE, true> => wrap((s: RouteSpec, o: z.ZodType, x?: Opts) => buildEp(prefix, s, access, o, x, def));

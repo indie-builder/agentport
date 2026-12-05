@@ -27,10 +27,7 @@ export const KNOWLEDGE_EMBEDDING_DIMENSIONS = 1024 as const;
 const knowledgeImageRefSchema = T('mimeType:ne,page:pin', {
   name: ne
     .max(255)
-    .refine(
-      (v) => v !== '.' && v !== '..' && !v.includes('/') && !v.includes('\\'),
-      '图片名必须是单段文件名',
-    ),
+    .refine((v) => v !== '.' && v !== '..' && !v.includes('/') && !v.includes('\\'), '图片名必须是单段文件名'),
 });
 export type KnowledgeImageRef = Inf<typeof knowledgeImageRefSchema>;
 export const knowledgeImageChunkMetadataSchema = T('imageRole:e:ocr|caption|vector', {
@@ -75,9 +72,8 @@ export const supportsKnowledgeImageVectors = (p: {
 
 export const knowledgeBaseInputSchema = T('name:tne:120,description:d:500', { slug: slugSchema });
 export const knowledgeBaseSchema = knowledgeBaseInputSchema.extend({
-  ...T(
-    'id,createdAt,updatedAt,serverId,embeddingProfileId,rerankProfileId:sn,asrProfileId:sn,status:e:active|disabled',
-  ).shape,
+  ...T('id,createdAt,updatedAt,serverId,embeddingProfileId,rerankProfileId:sn,asrProfileId:sn,status:e:active|disabled')
+    .shape,
   settings: knowledgeBaseSettingsSchema,
 });
 export type KnowledgeBase = Inf<typeof knowledgeBaseSchema>;
@@ -92,11 +88,7 @@ export const knowledgeSourceTypeSchema = E(
   'upload,url,feishu_wiki,feishu_drive,gitlab,github,feed,manual,lark_wiki,lark_drive,notion,confluence,yuque,dingtalk,ima,seafile,nextcloud',
 );
 export type KnowledgeSourceType = Inf<typeof knowledgeSourceTypeSchema>;
-export const knowledgeSourceConfigTypeSchema = knowledgeSourceTypeSchema.exclude([
-  'upload',
-  'url',
-  'manual',
-]);
+export const knowledgeSourceConfigTypeSchema = knowledgeSourceTypeSchema.exclude(['upload', 'url', 'manual']);
 export type KnowledgeSourceConfigType = Inf<typeof knowledgeSourceConfigTypeSchema>;
 export const knowledgeSourceStatusSchema = E('active,paused,auth_error,disabled');
 export type KnowledgeSourceStatus = Inf<typeof knowledgeSourceStatusSchema>;
@@ -136,10 +128,10 @@ export const knowledgeLocatorSchema = T(
     message: '时码必须成对出现',
     path: ['timeToMs'],
   })
-  .refine(
-    (v) => v.timeFromMs === undefined || v.timeToMs === undefined || v.timeToMs >= v.timeFromMs,
-    { message: '时码结束不能早于开始', path: ['timeToMs'] },
-  );
+  .refine((v) => v.timeFromMs === undefined || v.timeToMs === undefined || v.timeToMs >= v.timeFromMs, {
+    message: '时码结束不能早于开始',
+    path: ['timeToMs'],
+  });
 export type KnowledgeLocator = Inf<typeof knowledgeLocatorSchema>;
 
 export const knowledgeAudioMetadataSchema = T(
@@ -161,15 +153,12 @@ export const knowledgeAudioMetadataSchema = T(
 export type KnowledgeAudioMetadata = Inf<typeof knowledgeAudioMetadataSchema>;
 
 export const knowledgeFaqAnswerStrategySchema = E('all,random');
-export const knowledgeFaqSchema = T(
-  'question:tne:500,isRecommended:b1,answerStrategy:e=all:all|random',
-  {
-    ...F('similarQuestions,negativeQuestions', arr(tne.max(500)).max(50).default([])),
-    answers: arr(s.max(20_000))
-      .min(1)
-      .refine((a) => a.some((x) => x.trim().length > 0), { message: FAQ_ANSWER_REQUIRED_MESSAGE }),
-  },
-);
+export const knowledgeFaqSchema = T('question:tne:500,isRecommended:b1,answerStrategy:e=all:all|random', {
+  ...F('similarQuestions,negativeQuestions', arr(tne.max(500)).max(50).default([])),
+  answers: arr(s.max(20_000))
+    .min(1)
+    .refine((a) => a.some((x) => x.trim().length > 0), { message: FAQ_ANSWER_REQUIRED_MESSAGE }),
+});
 export type KnowledgeFaq = Inf<typeof knowledgeFaqSchema>;
 export const knowledgeFaqInputSchema = T(
   'question,similarQuestions:sa0,negativeQuestions:sa0,answers:sa,answerStrategy:so,isRecommended:bo',
@@ -185,12 +174,9 @@ export const knowledgeFaqImportInputSchema = T(
 export type KnowledgeFaqImportInput = Inf<typeof knowledgeFaqImportInputSchema>;
 const faqImportStateSchema = T('documentId,currentVersionId:sn,latestDraftVersionId:sn,updatedAt');
 export type KnowledgeFaqImportState = Inf<typeof faqImportStateSchema>;
-export const knowledgeFaqImportMetadataSchema = T(
-  'batchId,enabled:b,expectedVersionId:sn,mode:e:append|replace',
-  {
-    replaceTargets: arr(faqImportStateSchema).optional(),
-  },
-);
+export const knowledgeFaqImportMetadataSchema = T('batchId,enabled:b,expectedVersionId:sn,mode:e:append|replace', {
+  replaceTargets: arr(faqImportStateSchema).optional(),
+});
 export type KnowledgeFaqImportMetadata = Inf<typeof knowledgeFaqImportMetadataSchema>;
 export const knowledgeFaqImportIssueSchema = T('field,code,message');
 export type KnowledgeFaqImportIssue = Inf<typeof knowledgeFaqImportIssueSchema>;
@@ -201,13 +187,10 @@ export const knowledgeFaqImportResultSchema = T(
   },
 );
 export type KnowledgeFaqImportResult = Inf<typeof knowledgeFaqImportResultSchema>;
-export const knowledgeFaqImportResponseSchema = T(
-  'dryRun:b,committed:b,importBatchId:sn,mode:e:append|replace',
-  {
-    counts: T('total:ni,success:ni,failed:ni,partialFailed:ni,skipped:ni,added:ni,merged:ni'),
-    results: arr(knowledgeFaqImportResultSchema),
-  },
-);
+export const knowledgeFaqImportResponseSchema = T('dryRun:b,committed:b,importBatchId:sn,mode:e:append|replace', {
+  counts: T('total:ni,success:ni,failed:ni,partialFailed:ni,skipped:ni,added:ni,merged:ni'),
+  results: arr(knowledgeFaqImportResultSchema),
+});
 export type KnowledgeFaqImportResponse = Inf<typeof knowledgeFaqImportResponseSchema>;
 
 export const knowledgeDocumentSummaryStatusSchema = E('none,pending,generating,ready,failed');
@@ -282,10 +265,9 @@ export const knowledgeSearchQuerySchema = obj({
     ),
 });
 export type KnowledgeSearchQuery = Inf<typeof knowledgeSearchQuerySchema>;
-const faqHitSchema = T(
-  'isRecommended:b,matchedQuestion,questionKind:e:standard|similar,answerStrategy:e:all|random',
-  { answers: sa.min(1) },
-);
+const faqHitSchema = T('isRecommended:b,matchedQuestion,questionKind:e:standard|similar,answerStrategy:e:all|random', {
+  answers: sa.min(1),
+});
 export type KnowledgeFaqHit = Inf<typeof faqHitSchema>;
 export const knowledgeSearchHitSchema = T(
   'chunkId,documentId,versionId,targetVersionId,title,heading:sn,quote,pageFrom:in,pageTo:in,parentContent:sn0,sourceUrl:sn,score:n,scoreKind:e=rrf:rrf|rerank',
@@ -302,18 +284,13 @@ export const knowledgeSearchWarningSchema = T(
   'code:e:embedding_unavailable|rerank_unavailable|wiki_index_pending,message',
 );
 export type KnowledgeSearchWarning = Inf<typeof knowledgeSearchWarningSchema>;
-const searchDiagnosticsSchema = T(
-  'fused:i,returned:i,rerank:e:off|applied|unavailable,elapsedMs:n',
-  {
-    paths: T('keyword:i,vector:i,imageVector:i'),
-    candidates: arr(obj({ chunkId: s, scores: searchScoresSchema })),
-  },
-);
+const searchDiagnosticsSchema = T('fused:i,returned:i,rerank:e:off|applied|unavailable,elapsedMs:n', {
+  paths: T('keyword:i,vector:i,imageVector:i'),
+  candidates: arr(obj({ chunkId: s, scores: searchScoresSchema })),
+});
 export type KnowledgeSearchDiagnostics = Inf<typeof searchDiagnosticsSchema>;
 
-export const knowledgeJobTypeSchema = E(
-  'ingest,reindex,sync,source_probe,wiki_generate,summary,tag_generate,cleanup',
-);
+export const knowledgeJobTypeSchema = E('ingest,reindex,sync,source_probe,wiki_generate,summary,tag_generate,cleanup');
 export type KnowledgeJobType = Inf<typeof knowledgeJobTypeSchema>;
 export const KNOWLEDGE_JOB_TIMEOUT_MS: Record<KnowledgeJobType, number> = {
   ingest: 30 * 60_000,
@@ -326,14 +303,9 @@ export const KNOWLEDGE_JOB_TIMEOUT_MS: Record<KnowledgeJobType, number> = {
   cleanup: 30 * 60_000,
 };
 export const knowledgeJobStatusSchema = E('queued,running,succeeded,failed,cancelled');
-export const knowledgeBaseSummarySchema = T(
-  'documents:ni,faqs:ni,wikiPages:ni,sources:ni,folders:ni,tags:ni',
-  {
-    lastJob: T(
-      'id,type,createdAt,updatedAt,status:e:queued|running|succeeded|failed|cancelled',
-    ).nullable(),
-  },
-);
+export const knowledgeBaseSummarySchema = T('documents:ni,faqs:ni,wikiPages:ni,sources:ni,folders:ni,tags:ni', {
+  lastJob: T('id,type,createdAt,updatedAt,status:e:queued|running|succeeded|failed|cancelled').nullable(),
+});
 export type KnowledgeBaseSummary = Inf<typeof knowledgeBaseSummarySchema>;
 const probeResultSchema = T('ok:b', { checks: arr(T('rangeId,ok:b,code:so,message:so')) });
 export type KnowledgeSourceProbeResult = Inf<typeof probeResultSchema>;
@@ -416,10 +388,9 @@ export const knowledgeIngestInputSnapshotSchema = T(
   'blobSha256:ne,filename:ne,mimeType:ne,expectedCurrentVersionId:sn',
 );
 export const knowledgeJobPayloadSchema = du('type', [
-  T(
-    'type:l:ingest,documentId,publish:e=automatic:draft|automatic,versionId:neo,versionMetadata:ro',
-    { input: knowledgeIngestInputSnapshotSchema.optional() },
-  ),
+  T('type:l:ingest,documentId,publish:e=automatic:draft|automatic,versionId:neo,versionMetadata:ro', {
+    input: knowledgeIngestInputSnapshotSchema.optional(),
+  }),
   T('type:l:reindex,baseId,documentIds:sao,chunksOnly:b0,confirmOverwriteManualChunks:b0'),
   T('type:l:sync,sourceId,syncRunId'),
   T('type:l:source_probe,sourceId'),
@@ -533,10 +504,9 @@ export const dataDomainConnectionTestInputSchema = T('datasource:tne:64', {
 });
 export const dataDomainConnectionTestResultSchema = T('ok:b,error:so');
 export type DataDomainConnectionTestResult = Inf<typeof dataDomainConnectionTestResultSchema>;
-export const dataDomainPatchSchema = patchOf(dataDomainInputSchema).refine(
-  (v) => Object.keys(v).length > 0,
-  { message: '至少需要修改一项' },
-);
+export const dataDomainPatchSchema = patchOf(dataDomainInputSchema).refine((v) => Object.keys(v).length > 0, {
+  message: '至少需要修改一项',
+});
 export type DataDomainPatch = Inf<typeof dataDomainPatchSchema>;
 export const dataDomainSchema = T(
   'id,createdAt,updatedAt,name,slug,description,datasource,onlineVersionId:sn,createdBy,queryApprovalMode:e:off|all',
@@ -552,9 +522,7 @@ export const dataDomainQueryApprovalStatusSchema = E('pending,approved,rejected'
 export type DataDomainQueryApprovalStatus = Inf<typeof dataDomainQueryApprovalStatusSchema>;
 export const dataDomainEnrichmentStatusSchema = E('generating,ready,approved,rejected,failed');
 export type DataDomainEnrichmentStatus = Inf<typeof dataDomainEnrichmentStatusSchema>;
-export const dataDomainVersionSchema = T(
-  'id,createdAt,updatedAt,dataDomainId,status:e:queued|building|ready|failed',
-);
+export const dataDomainVersionSchema = T('id,createdAt,updatedAt,dataDomainId,status:e:queued|building|ready|failed');
 export type DataDomainVersion = Inf<typeof dataDomainVersionSchema>;
 export const dataDomainVersionDetailSchema = dataDomainVersionSchema.extend({
   logTail: s,
@@ -599,9 +567,7 @@ export const dataDomainEnrichmentProposalDetailSchema = dataDomainEnrichmentProp
   projectFiles: srec,
   changedFiles: arr(T('path,status:e:added|modified|removed')),
 });
-export type DataDomainEnrichmentProposalDetail = Inf<
-  typeof dataDomainEnrichmentProposalDetailSchema
->;
+export type DataDomainEnrichmentProposalDetail = Inf<typeof dataDomainEnrichmentProposalDetailSchema>;
 export const dataDomainEnrichInputSchema = T('sourceVersionId:ne,instruction:tne:4000');
 export type DataDomainEnrichInput = Inf<typeof dataDomainEnrichInputSchema>;
 export const dataDomainProposalDecisionSchema = T('decision:e:approve|reject');

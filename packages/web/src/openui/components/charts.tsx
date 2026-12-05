@@ -2,11 +2,7 @@ import { useIsQueryLoading } from '@openuidev/react-lang';
 import * as React from 'react';
 import * as R from 'recharts';
 import { cn } from '@/lib/cn';
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '../../components/motion-collapsible.js';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../components/motion-collapsible.js';
 import {
   type ChartConfig,
   ChartContainer,
@@ -74,15 +70,7 @@ function useChartMedia(count: number, kind: 'line' | 'fill') {
         return (
           <svg width={12} height={12} viewBox={`0 0 ${p} 12`} aria-hidden="true">
             {kind === 'line' ? (
-              <line
-                x1={0}
-                y1={6}
-                x2={p}
-                y2={6}
-                stroke={tone(i)}
-                strokeWidth={2}
-                strokeDasharray={d}
-              />
+              <line x1={0} y1={6} x2={p} y2={6} stroke={tone(i)} strokeWidth={2} strokeDasharray={d} />
             ) : i === 0 ? (
               <rect width={12} height={12} rx={2} fill={tone(i)} />
             ) : (
@@ -142,10 +130,7 @@ function dedupeEntries<T>(items: readonly T[], nameOf: (x: T) => string) {
   });
 }
 
-function normalizeXY(
-  rawLabels: unknown,
-  rawSeries: unknown,
-): { labels: string[]; series: SeriesEntry[] } {
+function normalizeXY(rawLabels: unknown, rawSeries: unknown): { labels: string[]; series: SeriesEntry[] } {
   const labels = asArray(rawLabels ?? []).map((l) => String(l ?? ''));
   const rows = asArray(rawSeries ?? []);
   if (rows.length > 0 && Array.isArray(rows[0])) {
@@ -167,9 +152,7 @@ function normalizeXY(
   }
   const items = rows
     .map((n) => childProps<{ category: string; values: unknown }>(n))
-    .filter(
-      (s): s is { category: string; values: unknown } => !!s && typeof s.category === 'string',
-    );
+    .filter((s): s is { category: string; values: unknown } => !!s && typeof s.category === 'string');
   return {
     labels,
     series: dedupeEntries(items, (s) => s.category).map(({ item, key, label, sortKey }) => ({
@@ -186,10 +169,7 @@ const buildConfig = (
   icons: readonly React.ComponentType[],
 ): ChartConfig =>
   Object.fromEntries(
-    entries.map((e, i) => [
-      e.key,
-      { label: e.label, color: tone(i), icon: icons[i] ?? (() => null) },
-    ]),
+    entries.map((e, i) => [e.key, { label: e.label, color: tone(i), icon: icons[i] ?? (() => null) }]),
   );
 
 function legendSorter(config: ChartConfig, series: SeriesEntry[] = []) {
@@ -197,24 +177,14 @@ function legendSorter(config: ChartConfig, series: SeriesEntry[] = []) {
   return (item: R.LegendPayload) => {
     const k = typeof item.dataKey === 'string' ? item.dataKey : `${item.value ?? ''}`;
     const v = `${item.value ?? ''}`;
-    return (
-      map.get(k) ?? map.get(v) ?? `${config[k]?.label ?? config[v]?.label ?? item.value ?? ''}`
-    );
+    return map.get(k) ?? map.get(v) ?? `${config[k]?.label ?? config[v]?.label ?? item.value ?? ''}`;
   };
 }
 
-const chartLegend = (
-  config: ChartConfig,
-  opts?: { series?: SeriesEntry[]; nameKey?: string; sort?: boolean },
-) => (
+const chartLegend = (config: ChartConfig, opts?: { series?: SeriesEntry[]; nameKey?: string; sort?: boolean }) => (
   <ChartLegend
     {...(opts?.sort === false ? {} : { itemSorter: legendSorter(config, opts?.series) })}
-    content={
-      <ChartLegendContent
-        {...(opts?.nameKey ? { nameKey: opts.nameKey } : {})}
-        className={LEGEND_CLS}
-      />
-    }
+    content={<ChartLegendContent {...(opts?.nameKey ? { nameKey: opts.nameKey } : {})} className={LEGEND_CLS} />}
   />
 );
 
@@ -223,10 +193,7 @@ const FrameCtx = React.createContext<{
   portal: HTMLElement | null;
 } | null>(null);
 
-function fixedTooltipStyle(
-  anchor: HTMLElement | null,
-  coord?: { x?: number; y?: number },
-): React.CSSProperties {
+function fixedTooltipStyle(anchor: HTMLElement | null, coord?: { x?: number; y?: number }): React.CSSProperties {
   const base: React.CSSProperties = {
     position: 'fixed',
     zIndex: 50,
@@ -234,12 +201,7 @@ function fixedTooltipStyle(
     overflowWrap: 'anywhere',
     maxWidth: 'min(18rem, calc(100vw - 2rem))',
   };
-  if (
-    !anchor ||
-    typeof coord?.x !== 'number' ||
-    typeof coord?.y !== 'number' ||
-    typeof window === 'undefined'
-  )
+  if (!anchor || typeof coord?.x !== 'number' || typeof coord?.y !== 'number' || typeof window === 'undefined')
     return { ...base, top: 8, left: 8 };
   const r = anchor.getBoundingClientRect();
   const x = r.left + coord.x;
@@ -326,10 +288,7 @@ function ChartFrame({
       />
     ) : null;
   }
-  const headers = [
-    { key: '_cat', label: rowLabel },
-    ...columns.map((c) => ({ ...c, numeric: true })),
-  ];
+  const headers = [{ key: '_cat', label: rowLabel }, ...columns.map((c) => ({ ...c, numeric: true }))];
   const tableRows = rows.map((r, i) => ({
     key: `${r.category}-${i}`,
     cells: [
@@ -385,19 +344,13 @@ function XYChartShell({ kind, props }: { kind: XYKind; props: XYProps }) {
   const { labels, series } = normalizeXY(props.labels, props.series);
   const isBar = kind === 'bar' || kind === 'hbar';
   const media = useChartMedia(series.length, isBar ? 'fill' : 'line');
-  const empty =
-    labels.length === 0 ||
-    series.length === 0 ||
-    !series.some((s) => s.values.some((v) => v !== null));
+  const empty = labels.length === 0 || series.length === 0 || !series.some((s) => s.values.some((v) => v !== null));
   const stacked = props.variant === 'stacked';
   const isH = kind === 'hbar';
   const height =
     isH && !empty
       ? (props.height ??
-        Math.max(
-          DEFAULT_H,
-          labels.length * Math.max(40, (stacked ? 24 : Math.max(24, series.length * 26)) + 16) + 48,
-        ))
+        Math.max(DEFAULT_H, labels.length * Math.max(40, (stacked ? 24 : Math.max(24, series.length * 26)) + 16) + 48))
       : props.height;
   const config = buildConfig(series, media.icons);
   const rows: ChartRow[] = labels.map((category, i) => ({
@@ -436,12 +389,7 @@ function XYChartShell({ kind, props }: { kind: XYKind; props: XYProps }) {
       rows={rows}
     >
       {isBar ? (
-        <R.BarChart
-          accessibilityLayer
-          data={rows}
-          {...(isH ? { layout: 'vertical' as const } : {})}
-          barGap={2}
-        >
+        <R.BarChart accessibilityLayer data={rows} {...(isH ? { layout: 'vertical' as const } : {})} barGap={2}>
           {media.patterns}
           {axes}
           {tip()}
@@ -561,13 +509,7 @@ function SliceChartShell({ kind, props }: { kind: SliceKind; props: SliceProps }
           {chartLegend(config, { nameKey: 'key' })}
         </R.PieChart>
       ) : kind === 'radial' ? (
-        <R.RadialBarChart
-          accessibilityLayer
-          data={visible}
-          innerRadius="24%"
-          outerRadius="82%"
-          barSize={12}
-        >
+        <R.RadialBarChart accessibilityLayer data={visible} innerRadius="24%" outerRadius="82%" barSize={12}>
           {media.patterns}
           <R.RadialBar dataKey="value" background isAnimationActive={false}>
             {cells}
@@ -578,9 +520,7 @@ function SliceChartShell({ kind, props }: { kind: SliceKind; props: SliceProps }
       ) : (
         <R.BarChart
           accessibilityLayer
-          data={[
-            { category: 'total', ...Object.fromEntries(visible.map((s) => [s.key, s.value])) },
-          ]}
+          data={[{ category: 'total', ...Object.fromEntries(visible.map((s) => [s.key, s.value])) }]}
           layout="vertical"
           barSize={28}
         >
@@ -605,9 +545,7 @@ function SliceChartShell({ kind, props }: { kind: SliceKind; props: SliceProps }
   );
 }
 
-function ScatterChart({
-  props,
-}: RenderProps<{ datasets: unknown[]; xLabel?: string; yLabel?: string }>) {
+function ScatterChart({ props }: RenderProps<{ datasets: unknown[]; xLabel?: string; yLabel?: string }>) {
   const datasets = (props.datasets ?? []).flatMap((n, idx) => {
     const raw = childProps<{ name?: string; points?: unknown[] }>(n);
     if (!raw) return [];
@@ -616,9 +554,7 @@ function ScatterChart({
       if (!pt) return [];
       const x = Number(pt.x);
       const y = Number(pt.y);
-      return Number.isFinite(x) && Number.isFinite(y)
-        ? [{ x, y, ...(pt.z != null ? { z: Number(pt.z) } : {}) }]
-        : [];
+      return Number.isFinite(x) && Number.isFinite(y) ? [{ x, y, ...(pt.z != null ? { z: Number(pt.z) } : {}) }] : [];
     });
     return data.length > 0 ? [{ key: `s${idx}`, name: raw.name ?? '', data }] : [];
   });
@@ -651,19 +587,8 @@ function ScatterChart({
     >
       <R.ScatterChart accessibilityLayer>
         <R.CartesianGrid />
-        <R.XAxis
-          type="number"
-          dataKey="x"
-          {...AXIS}
-          {...(props.xLabel ? { name: props.xLabel } : {})}
-        />
-        <R.YAxis
-          type="number"
-          dataKey="y"
-          width="auto"
-          {...AXIS}
-          {...(props.yLabel ? { name: props.yLabel } : {})}
-        />
+        <R.XAxis type="number" dataKey="x" {...AXIS} {...(props.xLabel ? { name: props.xLabel } : {})} />
+        <R.YAxis type="number" dataKey="y" width="auto" {...AXIS} {...(props.yLabel ? { name: props.yLabel } : {})} />
         {tip({ hideLabel: true, nameFormatter: (name) => name })}
         {datasets.length > 1 ? chartLegend(config, { nameKey: 'value' }) : null}
         {datasets.map((d, i) => (

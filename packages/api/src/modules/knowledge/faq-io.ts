@@ -52,8 +52,7 @@ export const normalizeFaqQuestion = (v: string) =>
     .replace(HAN_SP, '')
     .trim();
 
-const uniqSorted = (vs: string[], f: (s: string) => string) =>
-  [...new Set(vs.map(f).filter(Boolean))].sort();
+const uniqSorted = (vs: string[], f: (s: string) => string) => [...new Set(vs.map(f).filter(Boolean))].sort();
 const faqHash = (f: S.KnowledgeFaq) =>
   sha256Hex(
     JSON.stringify([
@@ -70,8 +69,7 @@ const iss = (field: string, code: string, message: string): S.KnowledgeFaqImport
   message,
 });
 const blank = (v: unknown) => v == null || (typeof v === 'string' && !v.trim());
-const rawStr = (v: unknown) =>
-  v == null ? '' : typeof v === 'string' ? v : typeof v === 'boolean' ? String(v) : null;
+const rawStr = (v: unknown) => (v == null ? '' : typeof v === 'string' ? v : typeof v === 'boolean' ? String(v) : null);
 const toBool = (v: unknown) => {
   if (typeof v === 'boolean') return v;
   const t = rawStr(v)?.trim().toLowerCase();
@@ -122,11 +120,9 @@ export function normalizeFaqEntry(input: unknown): {
 
   const st = blank(raw.answerStrategy) ? 'all' : rawStr(raw.answerStrategy)?.trim().toLowerCase();
   const answerStrategy = st === 'all' || st === 'random' ? st : null;
-  if (!answerStrategy)
-    push('answerStrategy', 'INVALID_STRATEGY', 'answerStrategy 只能是 all 或 random');
+  if (!answerStrategy) push('answerStrategy', 'INVALID_STRATEGY', 'answerStrategy 只能是 all 或 random');
   const isRecommended = blank(raw.isRecommended) ? true : toBool(raw.isRecommended);
-  if (isRecommended === undefined)
-    push('isRecommended', 'INVALID_BOOLEAN', 'isRecommended 只能是 true 或 false');
+  if (isRecommended === undefined) push('isRecommended', 'INVALID_BOOLEAN', 'isRecommended 只能是 true 或 false');
   const enabled = blank(raw.enabled) ? true : toBool(raw.enabled);
   if (enabled === undefined) push('enabled', 'INVALID_BOOLEAN', 'enabled 只能是 true 或 false');
 
@@ -141,13 +137,11 @@ export function normalizeFaqEntry(input: unknown): {
   ) => {
     const out: string[] = [];
     for (const v of list) {
-      if (v.length > 500)
-        push(field, 'DROPPED_INVALID', `${label}超过 500 字已忽略：${v.slice(0, 30)}`);
+      if (v.length > 500) push(field, 'DROPPED_INVALID', `${label}超过 500 字已忽略：${v.slice(0, 30)}`);
       else {
         const k = normalizeFaqQuestion(v);
         if (overlap?.has(k)) push(field, 'DROPPED_OVERLAP', `${label}与正向问相同已忽略：${v}`);
-        else if (!overlap && k === qKey)
-          push(field, 'DROPPED_DUPLICATE', `${label}与标准问相同已忽略：${v}`);
+        else if (!overlap && k === qKey) push(field, 'DROPPED_DUPLICATE', `${label}与标准问相同已忽略：${v}`);
         else if (seen.has(k)) push(field, 'DROPPED_DUPLICATE', `${label}重复已忽略：${v}`);
         else {
           seen.add(k);
@@ -164,8 +158,7 @@ export function normalizeFaqEntry(input: unknown): {
   const ansKeys = new Set<string>();
   for (const v of arrs.answers) {
     if (v.length > 20_000) push('answers', 'DROPPED_INVALID', '超过 20000 字的答案已忽略');
-    else if (ansKeys.has(v))
-      push('answers', 'DROPPED_DUPLICATE', `答案重复已忽略：${v.slice(0, 30)}`);
+    else if (ansKeys.has(v)) push('answers', 'DROPPED_DUPLICATE', `答案重复已忽略：${v.slice(0, 30)}`);
     else {
       ansKeys.add(v);
       ans.push(v);
@@ -209,33 +202,21 @@ const asRec = (v: unknown): XRec | null =>
   v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as XRec) : null;
 const loc = (k: string) => k.slice(k.indexOf(':') + 1);
 const xChild = (n: XRec, name: string) =>
-  Object.entries(n).find(
-    ([k]) => !k.startsWith('@') && !k.startsWith('?') && k !== '#text' && loc(k) === name,
-  )?.[1];
+  Object.entries(n).find(([k]) => !k.startsWith('@') && !k.startsWith('?') && k !== '#text' && loc(k) === name)?.[1];
 const xRec = (n: XRec | null, name: string) => (n ? asRec(xChild(n, name)) : null);
 const xList = (n: XRec | null, name: string): XRec[] => {
   const v = n ? xChild(n, name) : undefined;
-  return (Array.isArray(v) ? v : v === undefined ? [] : [v])
-    .map(asRec)
-    .filter((r): r is XRec => r !== null);
+  return (Array.isArray(v) ? v : v === undefined ? [] : [v]).map(asRec).filter((r): r is XRec => r !== null);
 };
 const xAttr = (n: XRec, name: string, ns = false): string | undefined => {
   if (!ns) return typeof n[`@${name}`] === 'string' ? (n[`@${name}`] as string) : undefined;
   if (typeof n[`@r:${name}`] === 'string') return n[`@r:${name}`] as string;
   return Object.entries(n).find(
-    ([k, v]) =>
-      k.startsWith('@') &&
-      !k.startsWith('@xmlns') &&
-      loc(k.slice(1)) === name &&
-      typeof v === 'string',
+    ([k, v]) => k.startsWith('@') && !k.startsWith('@xmlns') && loc(k.slice(1)) === name && typeof v === 'string',
   )?.[1] as string | undefined;
 };
 const xText = (v: unknown) =>
-  typeof v === 'string'
-    ? v
-    : typeof asRec(v)?.['#text'] === 'string'
-      ? (asRec(v)?.['#text'] as string)
-      : '';
+  typeof v === 'string' ? v : typeof asRec(v)?.['#text'] === 'string' ? (asRec(v)?.['#text'] as string) : '';
 
 function parseXml(e: ZipFileEntry): XRec {
   let raw: string;
@@ -274,9 +255,7 @@ function parseAddr(ref: string) {
   let col = 0;
   for (const ch of m[1].toUpperCase()) col = col * 26 + (ch.charCodeAt(0) - 64);
   const row = Number(m[2]);
-  return Number.isSafeInteger(row) && row >= 1 && Number.isSafeInteger(col) && col >= 1
-    ? { row, col }
-    : null;
+  return Number.isSafeInteger(row) && row >= 1 && Number.isSafeInteger(col) && col >= 1 ? { row, col } : null;
 }
 
 function parseSheet(entry: ZipFileEntry) {
@@ -432,12 +411,7 @@ async function parseXlsxRows(content: string): Promise<RawRow[]> {
   if (hCells && !hProb) {
     for (const col of [...hCells.keys()].sort((a, b) => a - b)) {
       const c = hCells.get(col);
-      if (
-        !c ||
-        (xChild(c, 'f') === undefined &&
-          xChild(c, 'v') === undefined &&
-          xChild(c, 'is') === undefined)
-      )
+      if (!c || (xChild(c, 'f') === undefined && xChild(c, 'v') === undefined && xChild(c, 'is') === undefined))
         continue;
       const p = cellText(c, false, shared);
       if ('problem' in p) {
@@ -497,11 +471,7 @@ function parseJsonRows(content: string): RawRow[] {
   } catch {
     bad('FAQ JSON 无法解析');
   }
-  if (
-    typeof payload !== 'object' ||
-    payload === null ||
-    !Array.isArray((payload as { items?: unknown }).items)
-  )
+  if (typeof payload !== 'object' || payload === null || !Array.isArray((payload as { items?: unknown }).items))
     bad('FAQ JSON 必须是 { items: [...] }');
   return (payload as { items: unknown[] }).items.map((v, i) => ({
     row: i + 1,
@@ -512,8 +482,7 @@ function parseJsonRows(content: string): RawRow[] {
 function parseCsvRows(content: string): RawRow[] {
   let header: string[];
   try {
-    header =
-      (parseCsv(content, { bom: true, to_line: 1, skip_empty_lines: true }) as string[][])[0] ?? [];
+    header = (parseCsv(content, { bom: true, to_line: 1, skip_empty_lines: true }) as string[][])[0] ?? [];
   } catch {
     bad('FAQ CSV 无法解析');
   }
@@ -523,9 +492,7 @@ function parseCsvRows(content: string): RawRow[] {
   if (unknown.length) bad(`FAQ 包含未知列：${unknown.join(', ')}`);
   try {
     return (
-      parseCsv(content, { bom: true, columns: true, skip_empty_lines: true }) as Array<
-        Record<string, string>
-      >
+      parseCsv(content, { bom: true, columns: true, skip_empty_lines: true }) as Array<Record<string, string>>
     ).map((value, i) => ({ row: i + 1, value }));
   } catch {
     bad('FAQ CSV 无法解析');
@@ -558,12 +525,10 @@ export async function parseFaqImport(input: { format: 'json' | 'csv' | 'xlsx'; c
     (sum, r) =>
       r.entry
         ? sum +
-          [
-            r.entry.question,
-            ...r.entry.similarQuestions,
-            ...r.entry.negativeQuestions,
-            ...r.entry.answers,
-          ].reduce((n, v) => n + Buffer.byteLength(v, 'utf8'), 0)
+          [r.entry.question, ...r.entry.similarQuestions, ...r.entry.negativeQuestions, ...r.entry.answers].reduce(
+            (n, v) => n + Buffer.byteLength(v, 'utf8'),
+            0,
+          )
         : sum,
     0,
   );
@@ -571,8 +536,7 @@ export async function parseFaqImport(input: { format: 'json' | 'csv' | 'xlsx'; c
   return parsed;
 }
 
-const posKeys = (e: S.KnowledgeFaq) =>
-  [e.question, ...e.similarQuestions].map(normalizeFaqQuestion);
+const posKeys = (e: S.KnowledgeFaq) => [e.question, ...e.similarQuestions].map(normalizeFaqQuestion);
 
 export function planFaqImport(input: {
   mode: 'append' | 'replace';

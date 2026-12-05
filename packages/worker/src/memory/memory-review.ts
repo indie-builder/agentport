@@ -4,23 +4,12 @@ import { hashMcpToken, reviewAnchorMissingMessage, selectReviewWindow } from '@a
 import { logEvent } from '@agentport/core/logger';
 import { type Database, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
-import {
-  type Options,
-  query,
-  type SDKMessage,
-  type SDKResultSuccess,
-} from '@anthropic-ai/claude-agent-sdk';
+import { type Options, query, type SDKMessage, type SDKResultSuccess } from '@anthropic-ai/claude-agent-sdk';
 import { RedisClient } from 'bun';
 import { eq } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
-import {
-  type Config,
-  createWorkerLogger,
-  loadConfig,
-  modelProxyUpstream,
-  sdkEnv,
-} from '../config.js';
+import { type Config, createWorkerLogger, loadConfig, modelProxyUpstream, sdkEnv } from '../config.js';
 import { checkOutboundPolicy } from '../content-policy.js';
 import { resolveAgentVersionSnapshot } from '../handlers.js';
 import { type ModelProxy, resolveProviderUpstreams } from '../model-proxy.js';
@@ -33,10 +22,7 @@ import {
 import { claimRunTerminal, notifyRunTerminal } from '../run-finish.js';
 import { resolveTmpDir } from '../tmp.js';
 
-type MemoryReviewQueryFn = (params: {
-  prompt: string;
-  options: Options;
-}) => AsyncGenerator<SDKMessage, void>;
+type MemoryReviewQueryFn = (params: { prompt: string; options: Options }) => AsyncGenerator<SDKMessage, void>;
 type Spend = {
   costUsd: string | null;
   turns: number | null;
@@ -46,10 +32,7 @@ type Spend = {
 type SnapshotMessage = { conversationId: string; id: string; role: string; text: string };
 class MemoryReviewCancelled extends Error {}
 
-async function loadSnapshot(
-  db: Database,
-  sources: S.MemoryReviewSource[],
-): Promise<SnapshotMessage[]> {
+async function loadSnapshot(db: Database, sources: S.MemoryReviewSource[]): Promise<SnapshotMessage[]> {
   const snapshot: SnapshotMessage[] = [];
   for (const source of sources) {
     const rows = await repo.chat.listMessages(db, source.conversationId);
@@ -60,8 +43,7 @@ async function loadSnapshot(
       text: repo.chat.messageText(r.content) ?? '',
     }));
     const win = selectReviewWindow(messages, source);
-    if (win.kind === 'missing')
-      throw new Error(`${reviewAnchorMissingMessage(win.anchor)}: ${win.messageId}`);
+    if (win.kind === 'missing') throw new Error(`${reviewAnchorMissingMessage(win.anchor)}: ${win.messageId}`);
     snapshot.push(...win.messages);
   }
   return snapshot;
@@ -146,21 +128,14 @@ function validateProposal(
     if (src.role !== (item.kind === 'assistant_suggestion' ? 'assistant' : 'user'))
       throw new Error(ROLE_ERR[item.kind]);
   }
-  if (
-    proposal.proposedContent !== null &&
-    !proposal.evidence.some((i) => i.kind !== 'assistant_suggestion')
-  ) {
+  if (proposal.proposedContent !== null && !proposal.evidence.some((i) => i.kind !== 'assistant_suggestion')) {
     throw new Error('提案正文必须有用户事实或已确认决定作为依据');
   }
   if (target.kind !== 'agent_memory' || proposal.proposedContent === null) return;
   const err = S.validateMemoryContent(target.name, proposal.proposedContent);
   if (err !== null) throw new Error(err);
   if (target.name === 'MEMORY.md') return;
-  const idxAfter = S.memoryIndexContentAfter(
-    target.name,
-    proposal.proposedContent,
-    before.index?.content ?? null,
-  );
+  const idxAfter = S.memoryIndexContentAfter(target.name, proposal.proposedContent, before.index?.content ?? null);
   const idxErr = idxAfter === null ? null : S.validateMemoryContent('MEMORY.md', idxAfter);
   if (idxErr !== null) throw new Error(`补主题索引后超限：${idxErr}`);
 }
@@ -179,8 +154,7 @@ async function watchCancel(redisUrl: string, runId: string, onCancel: () => void
           if (await lookup.exists(ch)) onCancel();
         })
         .catch((err: unknown) => {
-          if (logger)
-            logEvent(logger, 'queue error', { queue: 'memory-review-cancel' }, 'error', { err });
+          if (logger) logEvent(logger, 'queue error', { queue: 'memory-review-cancel' }, 'error', { err });
         });
     };
     await redis.subscribe(ch, listener);
@@ -257,8 +231,7 @@ export async function executeMemoryReview(
         }),
       );
       const [firstDest = null, ...restDests] = sources.map((s) => s.destination);
-      if (restDests.some((d) => d !== firstDest))
-        throw new Error('记忆审核来源会话的审批目的地不一致');
+      if (restDests.some((d) => d !== firstDest)) throw new Error('记忆审核来源会话的审批目的地不一致');
 
       const def = await resolveAgentVersionSnapshot(db, run);
       let [model, maxTurns, maxBudgetUsd, timeoutMs] = ['', 0, 0, 0];
@@ -287,12 +260,7 @@ export async function executeMemoryReview(
       const snapshot = await loadSnapshot(db, review.sources);
       const byId = new Map(snapshot.map((m) => [m.id, m]));
       cwd = await mkdtemp(join(resolveTmpDir(), 'pace-memory-review-'));
-      unwatch = await watchCancel(
-        input.redisUrl,
-        input.runId,
-        () => terminate('cancel'),
-        deps.logger,
-      );
+      unwatch = await watchCancel(input.redisUrl, input.runId, () => terminate('cancel'), deps.logger);
       if (ctrl.signal.aborted) throw new MemoryReviewCancelled();
 
       timeout = setTimeout(() => terminate('timeout'), timeoutMs);
@@ -321,8 +289,7 @@ export async function executeMemoryReview(
         input.runId,
         modelProxyUpstream(config.ANTHROPIC_BASE_URL || undefined, false),
       );
-      if (upstreams.routed && upstreams.blocked)
-        throw new Error('记忆审核无法使用模型供应商或审批目的地');
+      if (upstreams.routed && upstreams.blocked) throw new Error('记忆审核无法使用模型供应商或审批目的地');
       if (ctrl.signal.aborted) throw new MemoryReviewCancelled();
       let envOverrides: Record<string, string> | undefined;
       if (deps.modelProxy) {
@@ -358,9 +325,7 @@ export async function executeMemoryReview(
               cwd: reviewCwd,
               anthropicBaseUrl: config.ANTHROPIC_BASE_URL,
               abortController,
-              ...(envOverrides
-                ? { env: { ...sdkEnv(reviewCwd, config.ANTHROPIC_BASE_URL), ...envOverrides } }
-                : {}),
+              ...(envOverrides ? { env: { ...sdkEnv(reviewCwd, config.ANTHROPIC_BASE_URL), ...envOverrides } } : {}),
               outputFormat: { type: 'json_schema', schema: schemaObj },
             }),
           }),

@@ -7,12 +7,7 @@ const { arr, bool, C, CS, enm, ep, id, ne, obj, pageOf, pq, scope, scopeA, str, 
 const ag = scope('/agents', { perm: 'agents' });
 const agId = scope('/agents/{id}', { p: id, perm: 'agents' });
 const E_RC = ['INVALID_REFERENCE', 'CONFLICT'] as const;
-const E_TRIAL = [
-  'AGENT_DISABLED',
-  'BUDGET_EXCEEDED',
-  'CONTENT_BLOCKED',
-  'CONTENT_APPROVAL_REQUIRED',
-] as const;
+const E_TRIAL = ['AGENT_DISABLED', 'BUDGET_EXCEEDED', 'CONTENT_BLOCKED', 'CONTENT_APPROVAL_REQUIRED'] as const;
 const E_UPD = ['INVALID_REFERENCE', 'CONFLICT', 'CONFLICT_STALE'] as const;
 const agS = S.agentSchema;
 const agSum = S.agentSummarySchema;

@@ -64,11 +64,10 @@ export function toAppError(error: unknown): AppError {
     if (isErrorCode(error.code)) return new AppError(error.code, error.message, { cause: error });
     const code = errorCodeForStatus(error.status);
     const first = error.cause instanceof ValidationError ? error.cause.issues[0] : undefined;
-    return new AppError(
-      code,
-      first?.message ?? (code === 'INVALID_INPUT' ? INVALID_REQUEST_MESSAGE : error.message),
-      { ...(first?.path === undefined ? {} : { path: issuePath(first.path) }), cause: error },
-    );
+    return new AppError(code, first?.message ?? (code === 'INVALID_INPUT' ? INVALID_REQUEST_MESSAGE : error.message), {
+      ...(first?.path === undefined ? {} : { path: issuePath(first.path) }),
+      cause: error,
+    });
   }
   if (error instanceof HTTPException)
     return new AppError(errorCodeForStatus(error.status), error.message, { cause: error });
@@ -88,9 +87,7 @@ export function toAppError(error: unknown): AppError {
 }
 
 export const publicErrorMessage = (error: AppError): string =>
-  error.status >= 500 && error.status !== 502 && error.status !== 503
-    ? 'Internal server error'
-    : error.message;
+  error.status >= 500 && error.status !== 502 && error.status !== 503 ? 'Internal server error' : error.message;
 
 export function errorProblem(requestId: string, error: unknown): Problem {
   const e = toAppError(error);

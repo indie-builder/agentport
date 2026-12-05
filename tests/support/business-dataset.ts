@@ -68,10 +68,7 @@ export async function api<T>(
   const method = init.method ?? 'GET';
   const res = await browserFetch(browser, method, reqPath, init.body);
   if (res.status < 200 || res.status >= 300) {
-    throw new DatasetApiError(
-      res.status,
-      `API ${method} ${reqPath} 返回 ${res.status}：${res.text}`,
-    );
+    throw new DatasetApiError(res.status, `API ${method} ${reqPath} 返回 ${res.status}：${res.text}`);
   }
   return (res.text === '' ? undefined : JSON.parse(res.text)) as T;
 }

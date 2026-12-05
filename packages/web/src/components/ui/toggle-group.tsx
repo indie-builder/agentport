@@ -1,9 +1,6 @@
 'use client';
 
-import {
-  ToggleGroup as ToggleGroupPrimitive,
-  Toggle as TogglePrimitive,
-} from '@ui-sdk/react/toggle';
+import { ToggleGroup as ToggleGroupPrimitive, Toggle as TogglePrimitive } from '@ui-sdk/react/toggle';
 import type { VariantProps } from 'class-variance-authority';
 import * as React from 'react';
 import { mergeClassName, type OptClass } from '@/components/ui/part-class';
@@ -42,11 +39,7 @@ function ToggleGroup<T extends string = string>({
       data-size={size}
       data-spacing={spacing}
       orientation={orientation}
-      style={
-        typeof style === 'function'
-          ? (s) => ({ ...gapStyle, ...style(s) })
-          : { ...gapStyle, ...style }
-      }
+      style={typeof style === 'function' ? (s) => ({ ...gapStyle, ...style(s) }) : { ...gapStyle, ...style }}
       className={mergeClassName(
         'group/toggle-group flex w-fit flex-row items-center gap-[--spacing(var(--gap))] rounded-lg data-[size=sm]:rounded-[min(var(--radius-md),10px)] data-[orientation=vertical]:flex-col data-[orientation=vertical]:items-stretch',
         className,
@@ -77,10 +70,7 @@ function ToggleGroupItem({
       data-variant={v}
       data-size={s}
       data-spacing={ctx.spacing}
-      className={mergeClassName(
-        cn(itemBaseCls, toggleVariants({ variant: v, size: s })),
-        className,
-      )}
+      className={mergeClassName(cn(itemBaseCls, toggleVariants({ variant: v, size: s })), className)}
       {...props}
     >
       {children}

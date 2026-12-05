@@ -1,11 +1,5 @@
 import type { WorkspaceFiles } from '@agentport/core';
-import {
-  decryptSecrets,
-  renderPlugin,
-  renderWorkspace,
-  toOutputStyleSelection,
-  unionById,
-} from '@agentport/core';
+import { decryptSecrets, renderPlugin, renderWorkspace, toOutputStyleSelection, unionById } from '@agentport/core';
 import { resolveWorkspaceMemoryPolicy, toWorkspaceInput } from '@agentport/core/workspace-input';
 import { repo, type schema } from '@agentport/db';
 import {
@@ -21,24 +15,15 @@ type ServerRow = typeof schema.servers.$inferSelect;
 const RUNTIME_AUTH_NOTE = 'Authorization 由运行时注入，不在此显示。';
 const maskValues = (keys: string[], omitAuth = false): Record<string, string> =>
   Object.fromEntries(
-    keys
-      .filter((k) => !(omitAuth && k.toLowerCase() === 'authorization'))
-      .map((k) => [k, SECRET_MASK]),
+    keys.filter((k) => !(omitAuth && k.toLowerCase() === 'authorization')).map((k) => [k, SECRET_MASK]),
   );
 
-function toEntry(
-  row: ServerRow,
-  secretKeys: string[],
-  apiUrl: string,
-): PreviewMcpJsonArtifactEntry {
+function toEntry(row: ServerRow, secretKeys: string[], apiUrl: string): PreviewMcpJsonArtifactEntry {
   const ctx = { apiUrl, serverId: row.id, runId: '<run-id>', runToken: '<run-token>' };
   if (row.kind === 'knowledge' || row.kind === 'data_domain')
     return { ...knowledgeMcpEntry(ctx), _note: RUNTIME_AUTH_NOTE };
   const cfg = row.kind === 'stdio' ? row.config.env : row.config.headers;
-  const values = maskValues([
-    ...(cfg && typeof cfg === 'object' ? Object.keys(cfg) : []),
-    ...secretKeys,
-  ]);
+  const values = maskValues([...(cfg && typeof cfg === 'object' ? Object.keys(cfg) : []), ...secretKeys]);
   if (row.kind === 'stdio' || row.kind === 'http') return previewMcpEntry(row, values);
   return {
     ...generatedMcpEntry(ctx, values),
@@ -63,35 +48,31 @@ export async function renderAgentWorkspace(
     repo.agents.getBoundSkillsByAgentIds(app.db, enabledChildIds),
   ]);
   const rootServers = serversByAgent.get(agent.id) ?? [];
-  const serverRows = unionById([
-    rootServers,
-    ...enabledChildIds.map((id) => serversByAgent.get(id) ?? []),
-  ]);
+  const serverRows = unionById([rootServers, ...enabledChildIds.map((id) => serversByAgent.get(id) ?? [])]);
   const memoryPolicy = resolveWorkspaceMemoryPolicy(agent.memoryPolicy, { mode: 'preview' });
-  const [servers, skillFiles, rules, workflows, hookRows, styleRows, openuiTools, pluginBindings] =
-    await Promise.all([
-      Promise.all(
-        serverRows.map(async (row) => ({
-          name: row.name,
-          entry: toEntry(
-            row,
-            row.secretsEncrypted
-              ? Object.keys(await decryptSecrets(row.secretsEncrypted, app.config.APP_SECRET_KEY))
-              : [],
-            app.config.SANDBOX_API_URL,
-          ),
-        })),
-      ),
-      repo.servers.getSkillFilesBySkillIds(app.db, [
-        ...new Set([...skills, ...[...childSkills.values()].flat()].map((s) => s.id)),
-      ]),
-      memoryPolicy.injectRules ? repo.agents.listRules(app.db, agent.id) : [],
-      agent.parentId === null ? repo.agents.listWorkflows(app.db, agent.id) : [],
-      agent.hooksEnabled ? repo.agents.listHookFiles(app.db, agent.id) : [],
-      repo.agents.listOutputStyles(app.db, agent.id),
-      agent.uiFormat === 'openui' ? repo.chat.listOpenUiTools(app.db, agent.id) : [],
-      agent.parentId === null ? repo.servers.listAgentPluginBindings(app.db, agent.id) : [],
-    ]);
+  const [servers, skillFiles, rules, workflows, hookRows, styleRows, openuiTools, pluginBindings] = await Promise.all([
+    Promise.all(
+      serverRows.map(async (row) => ({
+        name: row.name,
+        entry: toEntry(
+          row,
+          row.secretsEncrypted
+            ? Object.keys(await decryptSecrets(row.secretsEncrypted, app.config.APP_SECRET_KEY))
+            : [],
+          app.config.SANDBOX_API_URL,
+        ),
+      })),
+    ),
+    repo.servers.getSkillFilesBySkillIds(app.db, [
+      ...new Set([...skills, ...[...childSkills.values()].flat()].map((s) => s.id)),
+    ]),
+    memoryPolicy.injectRules ? repo.agents.listRules(app.db, agent.id) : [],
+    agent.parentId === null ? repo.agents.listWorkflows(app.db, agent.id) : [],
+    agent.hooksEnabled ? repo.agents.listHookFiles(app.db, agent.id) : [],
+    repo.agents.listOutputStyles(app.db, agent.id),
+    agent.uiFormat === 'openui' ? repo.chat.listOpenUiTools(app.db, agent.id) : [],
+    agent.parentId === null ? repo.servers.listAgentPluginBindings(app.db, agent.id) : [],
+  ]);
   const pluginFiles = await repo.servers.getPluginFilesByPluginIds(
     app.db,
     pluginBindings.map(({ plugin }) => plugin.id),

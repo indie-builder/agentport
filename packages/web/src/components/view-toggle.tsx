@@ -1,10 +1,6 @@
 import { LayoutGrid, type LucideIcon, Table2 } from 'lucide-react';
 import { useOptimisticValue } from '../lib/use-optimistic-value.js';
-import {
-  SegmentedControl,
-  SegmentedControlIndicator,
-  SegmentedControlItem,
-} from './ui/segmented-control.js';
+import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from './ui/segmented-control.js';
 
 export type ListView = 'table' | 'cards';
 const VIEWS: ReadonlyArray<{ value: ListView; label: string; icon: LucideIcon }> = [
@@ -43,10 +39,6 @@ export function SegmentedToggle<T extends string>({
   );
 }
 
-export const ViewToggle = ({
-  value,
-  onChange,
-}: {
-  value: ListView;
-  onChange: (value: ListView) => void;
-}) => <SegmentedToggle label="切换视图" value={value} options={VIEWS} onChange={onChange} />;
+export const ViewToggle = ({ value, onChange }: { value: ListView; onChange: (value: ListView) => void }) => (
+  <SegmentedToggle label="切换视图" value={value} options={VIEWS} onChange={onChange} />
+);

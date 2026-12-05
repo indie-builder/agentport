@@ -100,12 +100,7 @@ test('knowledge tab, document inspector and search highlight read the seeded bas
   await screen.getByRole('tab', '检索测试', { exact: true }).tap();
   await screen.getByRole('searchbox', '检索知识库').fill('混合检索');
   await screen.getByRole('button', '检索', { exact: true }).tap();
-  await browser
-    .locator('li')
-    .filter({ hasText: '混合检索' })
-    .first()
-    .getByRole('button', '查看原文')
-    .tap();
+  await browser.locator('li').filter({ hasText: '混合检索' }).first().getByRole('button', '查看原文').tap();
   const quote = screen.getByRole('dialog');
   await expect(quote).toContainText('引用原文');
   await expect(browser.locator('[role="dialog"] mark')).toContainText('混合检索');

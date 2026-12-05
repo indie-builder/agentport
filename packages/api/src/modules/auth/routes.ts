@@ -88,8 +88,7 @@ export function registerAuthRoutes(app: Hono<HttpEnv>, bootstrap: () => Promise<
     const sess = normalizeSession(await ctx.auth.api.getSession({ headers }));
     const res = await ctx.auth.api.signOut({ headers, asResponse: true });
     if (!res.ok) throw new Error(`better-auth sign-out failed with status ${res.status}`);
-    if (await ctx.auth.api.getSession({ headers }))
-      throw new Error('better-auth session revocation failed');
+    if (await ctx.auth.api.getSession({ headers })) throw new Error('better-auth session revocation failed');
     forwardSetCookie(res.headers, ctx);
     const actor = sess?.user.businessId ?? 'anonymous';
     const actorKind = sess ? 'user' : 'anonymous';

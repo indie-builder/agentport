@@ -39,10 +39,8 @@ const SETEXT = /^ {0,3}(=+|-+)\s*$/;
 export const emptyHeading = (heading: string[]): string => heading.filter(Boolean).join(' > ');
 export const isFenceStart = (value: string): boolean => FENCE.test(value);
 export const fenceStartMarker = (line: string): string | null => FENCE.exec(line)?.[1] ?? null;
-export const fenceCloser = (marker: string): RegExp =>
-  new RegExp(`^\\s*${marker[0] ?? '`'}{${marker.length},}\\s*$`);
-export const isTableDelimiterLine = (line: string): boolean =>
-  line.includes('|') && TABLE_DELIMITER.test(line);
+export const fenceCloser = (marker: string): RegExp => new RegExp(`^\\s*${marker[0] ?? '`'}{${marker.length},}\\s*$`);
+export const isTableDelimiterLine = (line: string): boolean => line.includes('|') && TABLE_DELIMITER.test(line);
 export const isTableBlock = (content: string): boolean =>
   !isFenceStart(content) && content.split('\n').some(isTableDelimiterLine);
 const isAtomicBlock = (content: string) => isTableBlock(content) || isFenceStart(content);
@@ -92,8 +90,7 @@ export function markdownBlocks(
   let paraStart = 0;
   let paraEnd = 0;
 
-  const lineStart = (i: number) =>
-    (offsets[i] ?? 0) + (lines[i] ?? '').length - (lines[i] ?? '').trimStart().length;
+  const lineStart = (i: number) => (offsets[i] ?? 0) + (lines[i] ?? '').length - (lines[i] ?? '').trimStart().length;
   const lineEnd = (i: number) => (offsets[i] ?? 0) + (lines[i] ?? '').trimEnd().length;
   const setHeading = (level: number, title: string) => {
     headings.length = Math.min(headings.length, level - 1);
@@ -150,8 +147,7 @@ export function markdownBlocks(
       commitPending();
       flush();
       const start = i++;
-      while (i < lines.length && (lines[i] ?? '').trim() !== '' && (lines[i] ?? '').includes('|'))
-        i++;
+      while (i < lines.length && (lines[i] ?? '').trim() !== '' && (lines[i] ?? '').includes('|')) i++;
       blocks.push({
         content: lines.slice(start, i).join('\n').trim(),
         heading: emptyHeading(headings),
@@ -164,23 +160,13 @@ export function markdownBlocks(
       flush();
       const title = (heading[2] ?? '').trim();
       const at = line.indexOf(title);
-      pushHeading(
-        (heading[1] ?? '#').length,
-        title,
-        i,
-        at === -1 ? lineStart(i) : (offsets[i] ?? 0) + at,
-      );
+      pushHeading((heading[1] ?? '#').length, title, i, at === -1 ? lineStart(i) : (offsets[i] ?? 0) + at);
       i++;
       continue;
     }
     const setext = SETEXT.exec(line);
     if (setext && para.length === 1) {
-      pushHeading(
-        setext[1]?.startsWith('=') ? 1 : 2,
-        (para[0] ?? '').trim(),
-        paraStart,
-        lineStart(paraStart),
-      );
+      pushHeading(setext[1]?.startsWith('=') ? 1 : 2, (para[0] ?? '').trim(), paraStart, lineStart(paraStart));
       para = [];
       i++;
       continue;
@@ -202,8 +188,7 @@ export function markdownBlocks(
 }
 
 function mergeLocators(blocks: ParsedBlock[]): Record<string, unknown> {
-  const nums = (key: string) =>
-    blocks.map((b) => b.locator[key]).filter((v): v is number => typeof v === 'number');
+  const nums = (key: string) => blocks.map((b) => b.locator[key]).filter((v): v is number => typeof v === 'number');
   const loc: Record<string, unknown> = {};
   const pages = nums('page');
   if (pages.length > 0) {
@@ -223,11 +208,7 @@ function mergeLocators(blocks: ParsedBlock[]): Record<string, unknown> {
     if (starts.length > 0) loc.startOffset = Math.min(...starts);
     if (ends.length > 0) loc.endOffset = Math.max(...ends);
   }
-  if (
-    blocks.every(
-      (b) => typeof b.locator.timeFromMs === 'number' && typeof b.locator.timeToMs === 'number',
-    )
-  ) {
+  if (blocks.every((b) => typeof b.locator.timeFromMs === 'number' && typeof b.locator.timeToMs === 'number')) {
     loc.timeFromMs = Math.min(...nums('timeFromMs'));
     loc.timeToMs = Math.max(...nums('timeToMs'));
   }
@@ -264,8 +245,7 @@ const isHigh = (c: number) => c >= 0xd800 && c <= 0xdbff;
 const isLow = (c: number) => c >= 0xdc00 && c <= 0xdfff;
 const cpBoundary = (t: string, i: number) =>
   i > 0 && i < t.length && isLow(t.charCodeAt(i)) && isHigh(t.charCodeAt(i - 1)) ? i - 1 : i;
-const cpLen = (t: string, i: number) =>
-  isHigh(t.charCodeAt(i)) && isLow(t.charCodeAt(i + 1)) ? 2 : 1;
+const cpLen = (t: string, i: number) => (isHigh(t.charCodeAt(i)) && isLow(t.charCodeAt(i + 1)) ? 2 : 1);
 
 function splitFramedLines(
   block: ParsedBlock,
@@ -275,14 +255,7 @@ function splitFramedLines(
   body: string[],
 ): ParsedBlock[] {
   const baseSize = [...head, ...tail].join('\n').length;
-  const {
-    startOffset: _1,
-    endOffset: _2,
-    line: _3,
-    charStart: _4,
-    charEnd: _5,
-    ...cleanLoc
-  } = block.locator;
+  const { startOffset: _1, endOffset: _2, line: _3, charStart: _4, charEnd: _5, ...cleanLoc } = block.locator;
   const parts: ParsedBlock[] = [];
   let cur: string[] = [];
   let size = baseSize;
@@ -309,10 +282,7 @@ function clampChunk(block: ParsedBlock, maxChars: number): ParsedBlock[] {
   if (block.content.length <= maxChars) return [block];
   const lines = block.content.split('\n');
   if (isTableBlock(block.content)) {
-    const head =
-      lines[1] !== undefined && isTableDelimiterLine(lines[1])
-        ? lines.slice(0, 2)
-        : [lines[0] ?? ''];
+    const head = lines[1] !== undefined && isTableDelimiterLine(lines[1]) ? lines.slice(0, 2) : [lines[0] ?? ''];
     return splitFramedLines(block, maxChars, head, [], lines.slice(head.length));
   }
   if (isFenceStart(block.content)) {
@@ -350,10 +320,7 @@ export function chunkBlocks(
     }
   }
   return groups.flatMap((group) =>
-    chunkDocument(
-      { markdown, blocks: group, images: [], pageMap: [] },
-      { chunkSize: maxChars, chunkOverlap: overlap },
-    ),
+    chunkDocument({ markdown, blocks: group, images: [], pageMap: [] }, { chunkSize: maxChars, chunkOverlap: overlap }),
   );
 }
 

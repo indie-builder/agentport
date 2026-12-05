@@ -85,9 +85,7 @@ export function useChannelStream(channelId: string) {
         void client.invalidateQueries({ queryKey: channelKeys.all });
       } else if (ev.type === 'run.finished') {
         setStreams((p) =>
-          p[ev.runId]
-            ? { ...p, [ev.runId]: { ...(p[ev.runId] as ChannelRunStream), status: 'done' } }
-            : p,
+          p[ev.runId] ? { ...p, [ev.runId]: { ...(p[ev.runId] as ChannelRunStream), status: 'done' } } : p,
         );
         refresh();
       } else if (ev.type === 'run.started' || ev.type === 'approval.requested') {
@@ -141,11 +139,7 @@ export function useChannelStream(channelId: string) {
       source.onmessage = (msg) => {
         const ev = parseJsonAs(msg.data, chatEventSchema);
         if (!ev) return;
-        if (
-          ev.type === 'question_requested' ||
-          ev.type === 'question_updated' ||
-          ev.type === 'question_closed'
-        ) {
+        if (ev.type === 'question_requested' || ev.type === 'question_updated' || ev.type === 'question_closed') {
           void client.invalidateQueries({
             queryKey: channelKeys.runQuestions(channelId, run.runId),
           });
@@ -154,8 +148,7 @@ export function useChannelStream(channelId: string) {
         setStreams((p) => {
           const cur = p[run.runId];
           if (!cur) return p;
-          if (ev.type === 'run_started')
-            return { ...p, [run.runId]: { ...cur, status: 'running', items: [] } };
+          if (ev.type === 'run_started') return { ...p, [run.runId]: { ...cur, status: 'running', items: [] } };
           let items = applyEvent(cur.items, ev);
           if (ev.type === 'run_finished') {
             const text = runErr(ev);

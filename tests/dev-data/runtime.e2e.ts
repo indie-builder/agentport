@@ -64,8 +64,7 @@ const shortId = (id: string) => {
   const b = id.includes('_') ? id.slice(id.indexOf('_') + 1) : id;
   return b.length > 8 ? b.slice(-8) : b;
 };
-const fetchEnv = (b: Browser, id: string) =>
-  api<RuntimeEnv>(b, `/api/runtime-environments/${enc(id)}`);
+const fetchEnv = (b: Browser, id: string) => api<RuntimeEnv>(b, `/api/runtime-environments/${enc(id)}`);
 const fetchVer = (b: Browser, envId: string, verId: string) =>
   api<RuntimeVer>(b, `/api/runtime-environments/${enc(envId)}/versions/${enc(verId)}`);
 
@@ -75,8 +74,7 @@ async function pollVer(b: Browser, envId: string, verId: string, label: string) 
       try {
         return await fetchVer(b, envId, verId);
       } catch (e) {
-        if (e instanceof DatasetApiError && e.status === 404)
-          conflict(`manifest 记录的版本 ${verId} 已不存在`);
+        if (e instanceof DatasetApiError && e.status === 404) conflict(`manifest 记录的版本 ${verId} 已不存在`);
         throw e;
       }
     },
@@ -111,8 +109,7 @@ async function startBuild(b: Browser, screen: Screen, envId: string) {
   const waitRes = b.waitForResponse(new RegExp(`/api/runtime-environments/${envId}/versions$`));
   await screen.getByRole('button', '构建新版本').first().tap();
   const res = await waitRes;
-  if (res.status !== 202)
-    gap(`提交构建失败（HTTP ${res.status}）：${(await res.text()).slice(-500)}`);
+  if (res.status !== 202) gap(`提交构建失败（HTTP ${res.status}）：${(await res.text()).slice(-500)}`);
   return res.json<RuntimeVer>();
 }
 
@@ -130,12 +127,7 @@ function assertFailure(v: RuntimeVer) {
   }
 }
 
-function recordVer(
-  m: RuntimeManifest,
-  key: 'success' | 'failure',
-  v: RuntimeVer,
-  scenario: string,
-) {
+function recordVer(m: RuntimeManifest, key: 'success' | 'failure', v: RuntimeVer, scenario: string) {
   m.versions[key] = { id: v.id, scenario, status: v.status, recordedAt: new Date().toISOString() };
   m.relations = {
     environmentId: m.runtimeEnvironmentId,
@@ -156,8 +148,7 @@ async function verifyDataset(b: Browser) {
   if (env.name !== ENV_NAME) conflict(`环境名称为「${env.name}」`);
   if (env.isDefault) conflict('数据集环境被设成了平台默认环境');
   if (env.dockerfile !== NORMAL_DF) conflict('数据集环境当前 Dockerfile 不是正常草稿');
-  if (!m.publishedVersionId || env.onlineVersionId !== m.publishedVersionId)
-    conflict('线上指针与 manifest 不一致');
+  if (!m.publishedVersionId || env.onlineVersionId !== m.publishedVersionId) conflict('线上指针与 manifest 不一致');
   const sId = m.versions.success?.id;
   const fId = m.versions.failure?.id;
   if (!sId || !fId) gap('manifest 缺少成功或失败版本 ID');
@@ -187,11 +178,9 @@ test('dev data: 青禾采购运行环境（正常版本发布 + RUN 非零失败
     }
     const byId = list.find((e) => e.id === m?.runtimeEnvironmentId);
     if (!byId) conflict(`manifest 记录的环境 ${m.runtimeEnvironmentId} 已不存在`);
-    if (byId.name !== ENV_NAME || (named.length && named[0]?.id !== byId.id))
-      conflict('环境名称冲突');
+    if (byId.name !== ENV_NAME || (named.length && named[0]?.id !== byId.id)) conflict('环境名称冲突');
     if (byId.isDefault || !ACCEPTED_DFS.has(byId.dockerfile)) conflict('数据集环境配置已被修改');
-    if (m.publishedVersionId && byId.onlineVersionId !== m.publishedVersionId)
-      conflict('线上指针已被改动');
+    if (m.publishedVersionId && byId.onlineVersionId !== m.publishedVersionId) conflict('线上指针已被改动');
     env = byId;
   } else if (named.length) {
     conflict(`已存在未归属的同名环境 ${named.map((e) => e.id).join('、')}`);
@@ -225,9 +214,7 @@ test('dev data: 青禾采购运行环境（正常版本发布 + RUN 非零失败
   m.source = { origin, via: 'e2e-ui', updatedAt: new Date().toISOString() };
   writeManifest('runtime', m);
 
-  let okVer = m.versions.success
-    ? await pollVer(browser, env.id, m.versions.success.id, '成功')
-    : null;
+  let okVer = m.versions.success ? await pollVer(browser, env.id, m.versions.success.id, '成功') : null;
   if (okVer?.status === 'failed' && process.env.E2E_DEV_DATA_RETRY_RUNTIME_VERSION === okVer.id) {
     m.failedAttempts ??= [];
     if (!m.failedAttempts.some((a) => a.id === okVer?.id)) {
@@ -261,9 +248,7 @@ test('dev data: 青禾采购运行环境（正常版本发布 + RUN 非零失败
       .locator('[data-slot="table-row"]')
       .filter({ hasText: shortId(okVer.id) })
       .first();
-    const waitPub = browser.waitForResponse(
-      new RegExp(`/api/runtime-environments/${env.id}/online-version$`),
-    );
+    const waitPub = browser.waitForResponse(new RegExp(`/api/runtime-environments/${env.id}/online-version$`));
     await row.getByRole('button', { name: '设为线上' }).tap();
     if ((await waitPub).status !== 200) gap(`发布版本 ${okVer.id} 失败`);
     await poll(
@@ -313,21 +298,14 @@ test('dev data: 青禾采购运行环境（正常版本发布 + RUN 非零失败
     60_000,
     1_000,
   );
-  if (finalEnv.isDefault || finalEnv.onlineVersionId !== m.publishedVersionId)
-    conflict('最终环境状态异常');
+  if (finalEnv.isDefault || finalEnv.onlineVersionId !== m.publishedVersionId) conflict('最终环境状态异常');
   m.status = m.gaps.length === 0 ? 'ready' : 'partial';
   m.source = { origin, via: 'e2e-ui', updatedAt: new Date().toISOString() };
   writeManifest('runtime', m);
 });
 
-test('dev data verify: 青禾运行环境只读验收', { session: 'admin', tags: ['verify'] }, async ({
-  app,
-  browser,
-}) => {
-  test.skip(
-    process.env.E2E_DEV_DATA !== '1',
-    '专用数据验收用例：仅 bun run dev:data:verify 时运行',
-  );
+test('dev data verify: 青禾运行环境只读验收', { session: 'admin', tags: ['verify'] }, async ({ app, browser }) => {
+  test.skip(process.env.E2E_DEV_DATA !== '1', '专用数据验收用例：仅 bun run dev:data:verify 时运行');
   await app.open('/runtime-environments');
   await verifyDataset(browser);
 });

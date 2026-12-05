@@ -1,18 +1,6 @@
-import {
-  Download,
-  MessageCircleQuestion,
-  Pencil,
-  Plus,
-  Search,
-  Trash2,
-  Upload,
-} from 'lucide-react';
+import { Download, MessageCircleQuestion, Pencil, Plus, Search, Trash2, Upload } from 'lucide-react';
 import { useState } from 'react';
-import {
-  errorMessage,
-  type KnowledgeFaqBatchResult,
-  type KnowledgeFaqSummary,
-} from '../../lib/api.js';
+import { errorMessage, type KnowledgeFaqBatchResult, type KnowledgeFaqSummary } from '../../lib/api.js';
 import { downloadBlob } from '../../lib/browser-files.js';
 import {
   useBatchKnowledgeFaqs,
@@ -99,8 +87,7 @@ export function FaqTab({
   const batch = useBatchKnowledgeFaqs(baseId);
   const [modal, setModal] = useState<FaqModal | null>(null);
   const [exportVersion, setExportVersion] = useState<'published' | 'draft'>('published');
-  const pending =
-    publish.isPending || setStatusMut.isPending || exporter.isPending || batch.isPending;
+  const pending = publish.isPending || setStatusMut.isPending || exporter.isPending || batch.isPending;
 
   const runBatch = async (action: 'enable' | 'disable' | 'delete', ok: string) => {
     if (!sel.selected.length) return;
@@ -108,10 +95,7 @@ export function FaqTab({
     const res: KnowledgeFaqBatchResult['results'] = [];
     for (let i = 0; i < targets.length; i += FAQ_BATCH_LIMIT) {
       try {
-        res.push(
-          ...(await batch.mutateAsync({ action, items: targets.slice(i, i + FAQ_BATCH_LIMIT) }))
-            .results,
-        );
+        res.push(...(await batch.mutateAsync({ action, items: targets.slice(i, i + FAQ_BATCH_LIMIT) })).results);
       } catch (err) {
         const failed = res.filter((r) => r.status === 'failed').length;
         toastError(
@@ -126,8 +110,7 @@ export function FaqTab({
     if (!failed.length) {
       sel.clear();
       toastSuccess(ok);
-    } else
-      toastError(`${failed.length} 条失败：${failed[0]?.message ?? failed[0]?.code ?? '未知原因'}`);
+    } else toastError(`${failed.length} 条失败：${failed[0]?.message ?? failed[0]?.code ?? '未知原因'}`);
   };
   const closeModal = () => setModal(null);
 
@@ -187,8 +170,7 @@ export function FaqTab({
           />
           {(caps.import || caps.publish) && (
             <Button variant="outline" onClick={() => setModal({ kind: 'import' })}>
-              <Upload data-icon="inline-start" aria-hidden="true" />{' '}
-              {caps.import ? '导入' : '批次发布'}
+              <Upload data-icon="inline-start" aria-hidden="true" /> {caps.import ? '导入' : '批次发布'}
             </Button>
           )}
           {caps.export && (
@@ -283,9 +265,7 @@ export function FaqTab({
                 variant: 'filter',
                 scale: 'section',
                 title: '没有匹配的 FAQ',
-                activeFilters: [
-                  { key: 'q', label: '关键词', value: settled, onRemove: () => setQuery('') },
-                ],
+                activeFilters: [{ key: 'q', label: '关键词', value: settled, onRemove: () => setQuery('') }],
                 action: (
                   <Button variant="outline" size="sm" onClick={() => setQuery('')}>
                     清除搜索
@@ -309,14 +289,10 @@ export function FaqTab({
                       aria-label={`选择 ${it.faq?.question ?? it.title}`}
                     />
                   )}
-                  <span className="min-w-0 truncate text-sm font-medium text-fg">
-                    {it.faq?.question ?? it.title}
-                  </span>
+                  <span className="min-w-0 truncate text-sm font-medium text-fg">{it.faq?.question ?? it.title}</span>
                   <StatusBadge tone={st.tone}>{st.label}</StatusBadge>
                   {it.faq && it.faq.answers.length > 1 && (
-                    <span className="text-xs text-muted-foreground">
-                      {it.faq.answers.length} 个答案
-                    </span>
+                    <span className="text-xs text-muted-foreground">{it.faq.answers.length} 个答案</span>
                   )}
                   {it.faq && (
                     <span className="text-xs text-muted-foreground">
@@ -325,9 +301,7 @@ export function FaqTab({
                   )}
                   {it.faq?.isRecommended && <StatusBadge tone="outline">推荐</StatusBadge>}
                   {it.status !== 'pending' && (
-                    <span className="ml-auto text-xs text-muted-foreground">
-                      {documentStatusLabel[it.status]}
-                    </span>
+                    <span className="ml-auto text-xs text-muted-foreground">{documentStatusLabel[it.status]}</span>
                   )}
                 </div>
                 {it.faq?.answers[0] && (
@@ -344,11 +318,7 @@ export function FaqTab({
                       <Pencil data-icon="inline-start" aria-hidden="true" /> 编辑
                     </Button>
                   )}
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => setModal({ kind: 'history', item: it })}
-                  >
+                  <Button variant="ghost" size="sm" onClick={() => setModal({ kind: 'history', item: it })}>
                     历史
                   </Button>
                   {caps.publish && (
@@ -415,20 +385,10 @@ export function FaqTab({
         />
       )}
       {modal?.kind === 'publish' && (
-        <FaqPublishDialog
-          baseId={baseId}
-          documentId={modal.item.id}
-          canExecute={caps.execute}
-          onClose={closeModal}
-        />
+        <FaqPublishDialog baseId={baseId} documentId={modal.item.id} canExecute={caps.execute} onClose={closeModal} />
       )}
       {modal?.kind === 'history' && (
-        <FaqHistoryDialog
-          baseId={baseId}
-          canPublish={caps.publish}
-          item={modal.item}
-          onClose={closeModal}
-        />
+        <FaqHistoryDialog baseId={baseId} canPublish={caps.publish} item={modal.item} onClose={closeModal} />
       )}
       {modal?.kind === 'import' && (
         <FaqImportDialog
@@ -508,11 +468,7 @@ function FaqTest({ baseId }: { baseId: string }) {
           className="w-32"
           onChange={(n) => setMinVectorScore(n ?? 0.3)}
         />
-        <FaqRetrievalControls
-          idPrefix="faq-test"
-          value={opts}
-          onChange={(p) => setOpts((c) => ({ ...c, ...p }))}
-        />
+        <FaqRetrievalControls idPrefix="faq-test" value={opts} onChange={(p) => setOpts((c) => ({ ...c, ...p }))} />
         <Button type="submit" disabled={!draft.trim()}>
           <Search data-icon="inline-start" aria-hidden="true" /> 测试
         </Button>

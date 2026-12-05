@@ -76,8 +76,7 @@ export const opts = (m: Record<string, string | Pair>, all?: string) => [
 ];
 
 type ColSpec<T> = [string, string, (r: T) => ReactNode, string, string?, (keyof T)?];
-const pw = (w: string) =>
-  w.includes('/') ? `minmax(${w.split('/')[0]}px,${w.split('/')[1]}fr)` : `${w}px`;
+const pw = (w: string) => (w.includes('/') ? `minmax(${w.split('/')[0]}px,${w.split('/')[1]}fr)` : `${w}px`);
 const mkCols = <T,>(xs: ColSpec<T>[]): DataColumn<T>[] =>
   xs.map(([id, header, cell, w, f = '', sort]) => ({
     id,
@@ -92,17 +91,11 @@ const mkCols = <T,>(xs: ColSpec<T>[]): DataColumn<T>[] =>
   }));
 
 export const bdg = (p: Pair | boolean) => {
-  const [l, t]: Pair =
-    typeof p === 'boolean' ? [p ? '启用' : '停用', p ? 'success' : 'default'] : p;
+  const [l, t]: Pair = typeof p === 'boolean' ? [p ? '启用' : '停用', p ? 'success' : 'default'] : p;
   return <StatusBadge tone={t}>{l}</StatusBadge>;
 };
 export const txt = (v?: string | null, k: 0 | 1 | 2 = 0, fb = '—') => {
-  const cls =
-    k === 1
-      ? 'font-medium text-fg'
-      : k === 2
-        ? 'font-mono text-xs text-fg'
-        : 'text-muted-foreground';
+  const cls = k === 1 ? 'font-medium text-fg' : k === 2 ? 'font-mono text-xs text-fg' : 'text-muted-foreground';
   return v ? (
     <span className={cn('block truncate', cls)} title={v}>
       {v}
@@ -114,10 +107,7 @@ export const txt = (v?: string | null, k: 0 | 1 | 2 = 0, fb = '—') => {
 export const t1 = (v?: string | null) => txt(v, 1);
 export const t2 = (v?: string | null, fb?: string) => txt(v, 2, fb);
 export const rel = (v: string, xs?: 1) => (
-  <span
-    className={cn('font-mono tabular-nums text-muted-foreground', xs && 'text-xs')}
-    title={dt(v)}
-  >
+  <span className={cn('font-mono tabular-nums text-muted-foreground', xs && 'text-xs')} title={dt(v)}>
     {relFmt(v)}
   </span>
 );
@@ -191,11 +181,7 @@ export const runCol = <T extends { runId: string | null }>(): ColSpec<T> => [
   '96',
   'H',
 ];
-export const actCol = <T,>(
-  lbl: (r: T) => string,
-  fn: (r: T, el: HTMLElement) => void,
-  text = '查看',
-): ColSpec<T> => [
+export const actCol = <T,>(lbl: (r: T) => string, fn: (r: T, el: HTMLElement) => void, text = '查看'): ColSpec<T> => [
   'actions',
   '操作',
   (r) => (
@@ -209,14 +195,7 @@ export const actCol = <T,>(
   'E',
 ];
 
-type FilterT = [
-  keyof SecSearch,
-  string,
-  string,
-  string,
-  { value: string; label: string }[],
-  string,
-];
+type FilterT = [keyof SecSearch, string, string, string, { value: string; label: string }[], string];
 type PagedQ = ComponentProps<typeof CursorListFooter>['query'];
 type BaseQ = {
   isPending: boolean;
@@ -305,9 +284,7 @@ export function SecList<T extends { id: string }>({
         <St.ActiveFilterChips filters={chips} onClearAll={clear} />
       )}
       {q.isPending && <St.LoadingState rows={4} />}
-      {q.isError && (
-        <St.ErrorState error={q.error} onRetry={() => void q.refetch()} title={errTitle} />
-      )}
+      {q.isError && <St.ErrorState error={q.error} onRetry={() => void q.refetch()} title={errTitle} />}
       {Boolean(q.data) &&
         rows.length === 0 &&
         (chips.length > 0 ? (
@@ -353,11 +330,7 @@ export function SecList<T extends { id: string }>({
             onRowClick={onRow}
           />
           {isPaged && (
-            <CursorListFooter
-              query={q as PagedQ}
-              errorTitle="下一页加载失败，保留已加载的记录"
-              showEndLabel
-            />
+            <CursorListFooter query={q as PagedQ} errorTitle="下一页加载失败，保留已加载的记录" showEndLabel />
           )}
         </>
       )}
@@ -411,14 +384,7 @@ export function ApprovalsSection({ canManage, ctx }: { canManage: boolean; ctx: 
         filters={[['approvalStatus', 'pending', '按审批状态筛选', '审批状态', opts(APPR), 'w-36']]}
         cols={[
           ['requestedAt', '请求时间', (a) => rel(a.requestedAt), '112', 'L', 'requestedAt'],
-          [
-            'policy',
-            '策略',
-            (a) => pol(a.policyName, a.policyVersion),
-            '150/1.3',
-            '',
-            'policyName',
-          ],
+          ['policy', '策略', (a) => pol(a.policyName, a.policyVersion), '150/1.3', '', 'policyName'],
           ['requestedBy', '申请人', (a) => t2(a.requestedBy), '110/1'],
           ['destination', '目标', (a) => txt(a.destination), '120/1'],
           ['status', '状态', (a) => bdg(APPR[a.status]), '88'],
@@ -595,13 +561,7 @@ function ViolationInspector({
         footer={
           canManage ? (
             <div className="flex items-center justify-end gap-2">
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={pending}
-                onClick={guard.close}
-              >
+              <Button type="button" variant="outline" size="sm" disabled={pending} onClick={guard.close}>
                 取消
               </Button>
               <Button type="submit" form={formId} size="sm" disabled={pending} aria-busy={pending}>
@@ -642,12 +602,7 @@ function ViolationInspector({
                     <FieldGroup className="gap-4">
                       <div className="grid gap-4 sm:grid-cols-2">
                         <FD.SelectField {...f} name="status" label="状态" options={opts(VIOL)} />
-                        <FD.FormField
-                          {...f}
-                          name="assigneeBusinessId"
-                          label="负责人"
-                          placeholder="业务 ID"
-                        />
+                        <FD.FormField {...f} name="assigneeBusinessId" label="负责人" placeholder="业务 ID" />
                       </div>
                       <FD.TextareaField
                         {...f}
@@ -689,14 +644,8 @@ export function ViolationsSection({ canManage, ctx }: { canManage: boolean; ctx:
         rowLabel={(v) => `${v.policyName} · ${v.subjectId}`}
         onRow={insp.open}
         meta={['违规处置', 'pace.security.violations-columns', '条违规', '违规记录没有加载出来']}
-        empty={[
-          '当前没有违规记录',
-          '严重违规会生成处置记录并跟踪处理结论。',
-          '没有匹配该状态的违规记录',
-        ]}
-        filters={[
-          ['violationStatus', 'all', '按处置状态筛选', '处置状态', opts(VIOL, '全部状态'), 'w-36'],
-        ]}
+        empty={['当前没有违规记录', '严重违规会生成处置记录并跟踪处理结论。', '没有匹配该状态的违规记录']}
+        filters={[['violationStatus', 'all', '按处置状态筛选', '处置状态', opts(VIOL, '全部状态'), 'w-36']]}
         cols={[
           ['createdAt', '时间', (v) => rel(v.createdAt), '112', 'L', 'createdAt'],
           ['policy', '策略', (v) => t1(v.policyName), '140/1.2', '', 'policyName'],

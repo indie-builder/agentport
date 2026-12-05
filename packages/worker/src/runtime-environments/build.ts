@@ -1,20 +1,11 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import {
-  BUILD_ABORTED_MESSAGE,
-  BUILD_LOG_WRITE_FAILED_MESSAGE,
-  BUILD_TIMEOUT_MESSAGE,
-} from '@agentport/core';
+import { BUILD_ABORTED_MESSAGE, BUILD_LOG_WRITE_FAILED_MESSAGE, BUILD_TIMEOUT_MESSAGE } from '@agentport/core';
 import { type Database, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 import type { Logger } from 'pino';
 import { startRedisWorker } from '../queue-worker.js';
-import {
-  dockerHardeningArgs,
-  runDockerProcess,
-  type SpawnFn,
-  spawnDocker,
-} from '../sandbox/docker.js';
+import { dockerHardeningArgs, runDockerProcess, type SpawnFn, spawnDocker } from '../sandbox/docker.js';
 import { resolveTmpDir } from '../tmp.js';
 
 export const RUNTIME_ENVIRONMENT_BUILD_JOB = 'build';
@@ -90,8 +81,7 @@ async function verifyImage(
   // 拒绝镜像声明容器卷，避免只读根文件系统下的 /app/dist 被可写匿名卷绕过
   const vol = await run(['image', 'inspect', imageId, '--format', '{{json .Config.Volumes}}']);
   if (vol.aborted) return { ok: false, aborted: true, error: '校验已中断' };
-  if (vol.code !== 0)
-    return { ok: false, aborted: false, error: `无法检查镜像卷声明${detail(vol.stderr)}` };
+  if (vol.code !== 0) return { ok: false, aborted: false, error: `无法检查镜像卷声明${detail(vol.stderr)}` };
   const volumes = vol.stdout.trim();
   if (volumes && volumes !== 'null' && volumes !== '{}') {
     return {
@@ -131,8 +121,7 @@ async function executeBuild(input: {
   spawn?: SpawnFn;
   signal?: AbortSignal;
 }): Promise<
-  | { ok: true; baseImageId: string; imageId: string; imageTag: string }
-  | { ok: false; aborted: boolean; error: string }
+  { ok: true; baseImageId: string; imageId: string; imageTag: string } | { ok: false; aborted: boolean; error: string }
 > {
   const { signal, onOutput } = input;
   const run = (args: string[]) =>
@@ -180,9 +169,7 @@ async function executeBuild(input: {
     ]);
     if (built.aborted) return fail(BUILD_ABORTED_MESSAGE, true);
     if (built.code !== 0)
-      return fail(
-        lastLine(built.stderr) || lastLine(built.stdout) || `构建失败 (exit ${built.code})`,
-      );
+      return fail(lastLine(built.stderr) || lastLine(built.stdout) || `构建失败 (exit ${built.code})`);
     const imageId = (await Bun.file(iidFile).text()).trim();
     if (!IMAGE_ID.test(imageId)) return fail('构建未产出有效的镜像 ID');
 
@@ -322,11 +309,7 @@ export async function startRuntimeEnvironmentBuildWorker(config: {
           }
           return;
         }
-        const errMsg = result.ok
-          ? BUILD_LOG_WRITE_FAILED_MESSAGE
-          : timedOut
-            ? BUILD_TIMEOUT_MESSAGE
-            : result.error;
+        const errMsg = result.ok ? BUILD_LOG_WRITE_FAILED_MESSAGE : timedOut ? BUILD_TIMEOUT_MESSAGE : result.error;
         await repo.platform.failRuntimeEnvironmentBuild(config.db, versionId, errMsg);
       } finally {
         clearTimeout(timer);

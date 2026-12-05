@@ -4,24 +4,11 @@ import * as P from '@ui-sdk/react/date-picker';
 import { CalendarDays, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { type ComponentProps, createContext, useContext } from 'react';
 import { buttonVariants } from '@/components/ui/button';
-import {
-  defined,
-  iconPart,
-  mergeClassName,
-  type OptClass,
-  styled,
-} from '@/components/ui/part-class';
+import { defined, iconPart, mergeClassName, type OptClass, styled } from '@/components/ui/part-class';
 import { cn } from '@/lib/cn';
 
 type DPBase = OptClass<ComponentProps<typeof P.DatePicker>>;
-type OptKeys =
-  | 'value'
-  | 'defaultValue'
-  | 'month'
-  | 'defaultMonth'
-  | 'open'
-  | 'defaultOpen'
-  | 'months';
+type OptKeys = 'value' | 'defaultValue' | 'month' | 'defaultMonth' | 'open' | 'defaultOpen' | 'months';
 const MonthsCtx = createContext(1);
 const navCls = buttonVariants({ variant: 'ghost', size: 'icon-sm' });
 const groupBase =
@@ -43,10 +30,7 @@ export function DatePicker({
     <MonthsCtx.Provider value={months ?? 1}>
       <P.DatePicker
         {...defined({ value, defaultValue, month, defaultMonth, open, defaultOpen, months })}
-        className={mergeClassName(
-          'group/date-picker flex w-full min-w-0 flex-col gap-1.5',
-          className,
-        )}
+        className={mergeClassName('group/date-picker flex w-full min-w-0 flex-col gap-1.5', className)}
         {...props}
       >
         {children ?? (
@@ -129,16 +113,9 @@ const CalendarNextBtn = iconPart(
 );
 const Heading = styled(P.CalendarHeading, 'text-sm font-medium select-none');
 const Grid = styled(P.CalendarGrid, 'w-full border-collapse');
-const Weekday = styled(
-  P.CalendarWeekday,
-  'h-7 p-0 text-xs font-normal text-muted-foreground select-none',
-);
+const Weekday = styled(P.CalendarWeekday, 'h-7 p-0 text-xs font-normal text-muted-foreground select-none');
 
-function CalendarDay({
-  className,
-  children,
-  ...props
-}: OptClass<ComponentProps<typeof P.CalendarDay>>) {
+function CalendarDay({ className, children, ...props }: OptClass<ComponentProps<typeof P.CalendarDay>>) {
   return (
     <P.CalendarDay
       className={(s) =>
@@ -177,9 +154,7 @@ function DatePickerCalendar() {
         {offsets.map((offset) => (
           <Grid key={offset} offset={offset}>
             <P.CalendarWeekdays>{(i) => <Weekday index={i} />}</P.CalendarWeekdays>
-            <P.CalendarWeeks className="[&_tr]:h-9">
-              {(c) => <CalendarDay value={c.date} />}
-            </P.CalendarWeeks>
+            <P.CalendarWeeks className="[&_tr]:h-9">{(c) => <CalendarDay value={c.date} />}</P.CalendarWeeks>
           </Grid>
         ))}
       </div>

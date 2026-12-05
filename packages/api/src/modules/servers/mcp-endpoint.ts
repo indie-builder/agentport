@@ -33,8 +33,7 @@ export async function requestToolApproval(
     const tool = await getRunApprovalTool(tx, runId, serverId, toolName);
     if (!tool) return null;
     const decision = await evaluateLockedApproval(tx, runId, serverId, tool);
-    if (decision?.effectiveMode !== 'ask' || decision.decisionHash !== expected.decisionHash)
-      return null;
+    if (decision?.effectiveMode !== 'ask' || decision.decisionHash !== expected.decisionHash) return null;
     const created = await repo.runs.requestApproval(tx, {
       runId,
       serverId,
@@ -81,19 +80,14 @@ export async function requestToolApproval(
           link: `/runs/${runId}`,
           sourceId: `approval:${runId}:${approval.id}`,
         })
-        .catch((err: unknown) =>
-          app.log.warn({ err, runId, approvalId: approval.id }, 'approval notification failed'),
-        );
+        .catch((err: unknown) => app.log.warn({ err, runId, approvalId: approval.id }, 'approval notification failed'));
     }
     return approval;
   }
   const approvers = await repo.channels
     .listChannelApproverBusinessIds(app.db, approval.channelId)
     .catch((err: unknown) => {
-      app.log.warn(
-        { err, channelId: approval.channelId, approvalId: approval.id },
-        'channel approver lookup failed',
-      );
+      app.log.warn({ err, channelId: approval.channelId, approvalId: approval.id }, 'channel approver lookup failed');
       return [];
     });
   await Promise.all(
@@ -108,10 +102,7 @@ export async function requestToolApproval(
           sourceId: `channel-approval:${approval.id}`,
         })
         .catch((err: unknown) =>
-          app.log.warn(
-            { err, businessId, approvalId: approval.id },
-            'channel approval notification failed',
-          ),
+          app.log.warn({ err, businessId, approvalId: approval.id }, 'channel approval notification failed'),
         ),
     ),
   );
@@ -152,8 +143,7 @@ function handlerFor(app: AppContext, serverId: string, runId: string | null): Mc
     async () => {
       const row = await repo.servers.getServer(app.db, serverId);
       if (!row) throw new Error('连接器已不存在');
-      const snapshot =
-        runId === null ? null : await repo.runs.getRunServerSnapshot(app.db, runId, serverId);
+      const snapshot = runId === null ? null : await repo.runs.getRunServerSnapshot(app.db, runId, serverId);
       const server = snapshot
         ? {
             kind: snapshot.kind,
@@ -195,8 +185,7 @@ function handlerFor(app: AppContext, serverId: string, runId: string | null): Mc
           : {
               evaluateApproval: createApprovalEvaluator({ db: app.db, runId, serverId }),
               isRunActive: async () =>
-                (await repo.runs.isRunActive(app.db, runId)) &&
-                !(await isRunCancelRequested(runId)),
+                (await repo.runs.isRunActive(app.db, runId)) && !(await isRunCancelRequested(runId)),
               onApprovalRequired: async (toolName, args, decision) => {
                 await requestToolApproval(app, runId, serverId, toolName, args, decision);
               },

@@ -41,19 +41,15 @@ const snap = (content: string | null): Snap => ({ content, globs: null, index: n
 const eqI = (a: Snap['index'], b: Snap['index']) => (!a || !b ? !a && !b : a.content === b.content);
 const eqS = (a: Snap, b: Snap) =>
   a.content === b.content && (a.globs ?? '') === (b.globs ?? '') && eqI(a.index, b.index);
-const fOf = (t: MF.AgentMemoryTarget, s: Snap, n: string) =>
-  n === t.name ? s.content : (s.index?.content ?? null);
+const fOf = (t: MF.AgentMemoryTarget, s: Snap, n: string) => (n === t.name ? s.content : (s.index?.content ?? null));
 const u8 = (s: string | null) => (s === null ? null : Buffer.from(s, 'utf8'));
 const b64 = (s: string | null) => (s === null ? null : Buffer.from(s, 'base64').toString('utf8'));
-const reqSlug = async (db: Db, id: string) =>
-  (await agR.findAgentSlug(db, id)) ?? notFound('agent');
+const reqSlug = async (db: Db, id: string) => (await agR.findAgentSlug(db, id)) ?? notFound('agent');
 const rd = (r: string, s: string, n: string) => MF.readMemoryFile(r, s, n);
 const applyFile = (r: string, s: string, n: string, d: string | Buffer | null) =>
   d === null ? MF.deleteMemoryFile(r, s, n) : MF.writeMemoryFile(r, s, n, d);
 const dropJrn = (r: string, s: string, id: string, log?: Log) =>
-  MF.deleteMemoryJournal(r, s, id).catch((err: unknown) =>
-    log?.warn({ err }, 'failed to remove memory write journal'),
-  );
+  MF.deleteMemoryJournal(r, s, id).catch((err: unknown) => log?.warn({ err }, 'failed to remove memory write journal'));
 const mkIns = (businessId: string, target: Tgt, before: Snap, after: Snap, x?: Extra): Ins => {
   const id = x?.id !== undefined ? { id: x.id } : {};
   const ag = target.kind !== 'personal' ? { agentId: target.agentId } : {};
@@ -75,8 +71,7 @@ export async function readPersonalMemory(db: Db, uid: string): Promise<S.Persona
 }
 async function writePers(db: Db, r: string, u: string, c: string, rev: number, o?: POpts) {
   const over =
-    [...c].length > S.PERSONAL_MEMORY_MAX_CHARS ||
-    Buffer.byteLength(c, 'utf8') > S.PERSONAL_MEMORY_MAX_BYTES;
+    [...c].length > S.PERSONAL_MEMORY_MAX_CHARS || Buffer.byteLength(c, 'utf8') > S.PERSONAL_MEMORY_MAX_BYTES;
   if (over) fail('PAYLOAD_TOO_LARGE', P_LIM);
   const b = (await acc.getUserPreference(db, u))?.content ?? '';
   if (o?.exp !== undefined && b !== o.exp) cfl('目标内容在审核后已被修改，请刷新后重试');
@@ -87,8 +82,7 @@ async function writePers(db: Db, r: string, u: string, c: string, rev: number, o
     return { personal: pickIso(row, P_KS, { changeId: ch.id }), change: ch };
   });
   if (!saved) return null;
-  const msg =
-    'personal memory projection failed; database content will be projected before the next run';
+  const msg = 'personal memory projection failed; database content will be projected before the next run';
   await writePersonalMemoryProjection(r, u, c).catch((err: unknown) => o?.log?.warn({ err }, msg));
   return saved;
 }
@@ -110,11 +104,7 @@ export async function readMemoryTarget(db: Db, r: string, t: Tgt, u: string): Pr
   }
   const ar = schema.agentRules;
   const w = and(eq(ar.agentId, t.agentId), eq(ar.slug, t.slug));
-  const [rule] = await db
-    .select({ content: ar.content, globs: ar.globs })
-    .from(ar)
-    .where(w)
-    .limit(1);
+  const [rule] = await db.select({ content: ar.content, globs: ar.globs }).from(ar).where(w).limit(1);
   return { content: rule?.content ?? null, globs: rule?.globs ?? '', index: null };
 }
 export const memorySnapshot = (s: State, t: Tgt): Snap => ({
@@ -139,8 +129,7 @@ export async function discardReviewWriteJournal(db: Db, r: string, rev: RevRef, 
 }
 async function curHashes(r: string, slug: string, e: Jrn) {
   const m = new Map<string, string | null>();
-  for (const f of e.files)
-    m.set(f.name, MF.bufferSha256(await MF.readMemoryFileBytes(r, slug, f.name)));
+  for (const f of e.files) m.set(f.name, MF.bufferSha256(await MF.readMemoryFileBytes(r, slug, f.name)));
   return m;
 }
 function jrnState(e: Jrn, hashes: Map<string, string | null>) {
@@ -185,10 +174,7 @@ async function settledJrn(db: Db, e: Jrn) {
     const c = r.appliedChangeId ? await mem.findChange(db, r.appliedChangeId) : null;
     return c ? { change: c } : null;
   }
-  const c =
-    e.operation === 'manual'
-      ? await mem.findChange(db, id)
-      : await mem.findChangeByReverses(db, id);
+  const c = e.operation === 'manual' ? await mem.findChange(db, id) : await mem.findChangeByReverses(db, id);
   return c ? { change: c } : null;
 }
 async function finalizeJrn(db: Db, r: string, slug: string, e: Jrn) {
@@ -277,8 +263,7 @@ export async function assertNoPendingReviewWrite(db: Db, r: string, rev: RevRef)
       continue;
     }
     if (e.operationId !== rev.runId || !MF.journalMatchesTarget(e, rev.target)) cfl(PENDING);
-    if (jrnState(e, await curHashes(r, slug, e)) !== 'all-before')
-      cfl('目标写入未完成，请先重试采用或重新生成');
+    if (jrnState(e, await curHashes(r, slug, e)) !== 'all-before') cfl('目标写入未完成，请先重试采用或重新生成');
     await MF.deleteMemoryJournal(r, slug, rev.runId);
   }
 }
@@ -329,8 +314,7 @@ export async function writeMemoryTargetLocked(db: Db, inp: WriteMemoryTargetInpu
         ? { content: null, globs: null, index: cur.index }
         : S.memoryReviewAfter(t, cur, mc);
   const ex = { rev: inp.sourceReviewRunId ?? null, revOf: inp.reversesChangeId ?? null };
-  const insOf = (before: Snap, id?: string) =>
-    mkIns(u, t, before, after, { ...ex, ...(id !== undefined && { id }) });
+  const insOf = (before: Snap, id?: string) => mkIns(u, t, before, after, { ...ex, ...(id !== undefined && { id }) });
   if (t.kind === 'agent_memory') {
     const base = inp.before ?? cur;
     const chg: string[] = [];
@@ -341,8 +325,7 @@ export async function writeMemoryTargetLocked(db: Db, inp: WriteMemoryTargetInpu
     if (mc !== undefined) assertLimits(t, after, mc === null ? [] : [IDX]);
     if (inp.before !== undefined) {
       if (inp.reversesChangeId !== undefined) {
-        for (const n of chg)
-          if (fOf(t, inp.before, n) !== fOf(t, cur, n)) cfl(S.MEMORY_ROLLBACK_STALE_MESSAGE);
+        for (const n of chg) if (fOf(t, inp.before, n) !== fOf(t, cur, n)) cfl(S.MEMORY_ROLLBACK_STALE_MESSAGE);
       } else if (!eqS(cur, inp.before)) fail('CONFLICT_STALE', STALE);
     }
     if (chg.length === 0) {
@@ -354,8 +337,7 @@ export async function writeMemoryTargetLocked(db: Db, inp: WriteMemoryTargetInpu
         });
         const isI = lat?.target.kind === 'agent_memory' && lat.target.name === IDX;
         const lIdx = isI ? (lat.after.content ?? null) : (lat?.after.index?.content ?? null);
-        const same =
-          lat !== undefined && (t.name === IDX ? lIdx === cur.content : eqS(lat.after, cur));
+        const same = lat !== undefined && (t.name === IDX ? lIdx === cur.content : eqS(lat.after, cur));
         return same ? null : mem.insertChange(db, mkIns(u, t, cur, cur));
       }
       if (inp.sourceReviewRunId) cfl('该提案不需要改动记忆文件');

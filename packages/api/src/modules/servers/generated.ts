@@ -27,16 +27,8 @@ export interface GeneratedServerInput {
   tools: ApiTool[];
   evaluateApproval?: (tool: ApiTool, baseUrl: string) => Promise<ApprovalEvaluation>;
   isRunActive?: () => Promise<boolean>;
-  onApprovalRequired?: (
-    toolName: string,
-    args: Record<string, unknown>,
-    decision: ApprovalEvaluation,
-  ) => Promise<void>;
-  onDenied?: (
-    toolName: string,
-    args: Record<string, unknown>,
-    matchedRuleIds?: readonly string[],
-  ) => Promise<void>;
+  onApprovalRequired?: (toolName: string, args: Record<string, unknown>, decision: ApprovalEvaluation) => Promise<void>;
+  onDenied?: (toolName: string, args: Record<string, unknown>, matchedRuleIds?: readonly string[]) => Promise<void>;
   checkOutbound?: (
     toolName: string,
     args: Record<string, unknown>,
@@ -49,8 +41,7 @@ const errResult = (text: string): CallToolResult => ({
 });
 const cancelledResult = (n: string) =>
   errResult(`调用已取消：${n}。运行已结束或请求已断开；已发送的上游请求可能仍在处理。`);
-const policyDeniedResult = (n: string) =>
-  errResult(`禁止调用：${n}。该工具被策略禁止调用，请联系管理员。`);
+const policyDeniedResult = (n: string) => errResult(`禁止调用：${n}。该工具被策略禁止调用，请联系管理员。`);
 
 function fillPath(template: string, args: Record<string, unknown>) {
   const rest = { ...args };
@@ -66,9 +57,7 @@ function fillPath(template: string, args: Record<string, unknown>) {
     }
     return encodeURIComponent(text);
   });
-  return invalid === undefined
-    ? { ok: true as const, path, rest }
-    : { ok: false as const, param: invalid };
+  return invalid === undefined ? { ok: true as const, path, rest } : { ok: false as const, param: invalid };
 }
 
 async function callUpstream(
@@ -81,26 +70,20 @@ async function callUpstream(
   if (tool.paramsIn === 'body' && (tool.method === 'GET' || tool.method === 'DELETE'))
     return errResult(`${tool.method} 工具「${tool.name}」不能使用 body 参数；请改为 query`);
   const filled = fillPath(tool.pathTemplate, args);
-  if (!filled.ok)
-    return errResult(
-      `${tool.method} 工具「${tool.name}」的参数 ${filled.param} 不能是 "." 或 ".."`,
-    );
+  if (!filled.ok) return errResult(`${tool.method} 工具「${tool.name}」的参数 ${filled.param} 不能是 "." 或 ".."`);
   const url = new URL(
-    input.baseUrl.replace(/\/+$/, '') +
-      (filled.path.startsWith('/') ? filled.path : `/${filled.path}`),
+    input.baseUrl.replace(/\/+$/, '') + (filled.path.startsWith('/') ? filled.path : `/${filled.path}`),
   );
   await assertServerEndpoint(url.toString(), {
     nodeEnv: input.nodeEnv,
     allowlist: input.privateHostAllowlist,
   });
-  if (signal.aborted || (input.isRunActive && !(await input.isRunActive())))
-    return cancelledResult(tool.name);
+  if (signal.aborted || (input.isRunActive && !(await input.isRunActive()))) return cancelledResult(tool.name);
 
   const init: RequestInit = { method: tool.method, headers: { ...input.headers } };
   if (tool.paramsIn === 'query') {
     for (const [k, v] of Object.entries(filled.rest)) {
-      if (v !== undefined && v !== null)
-        url.searchParams.set(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+      if (v !== undefined && v !== null) url.searchParams.set(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
     }
   } else if (tool.method !== 'GET' && tool.method !== 'DELETE') {
     init.body = JSON.stringify(filled.rest);
@@ -129,9 +112,7 @@ async function callUpstream(
         },
       });
       if (truncated) text = `${text}\n…[truncated at ${MAX_BODY} chars]`;
-      return res.ok
-        ? { content: [{ type: 'text', text }] }
-        : errResult(`upstream ${res.status}: ${text}`);
+      return res.ok ? { content: [{ type: 'text', text }] } : errResult(`upstream ${res.status}: ${text}`);
     } catch (err) {
       if (signal.aborted) return cancelledResult(tool.name);
       throw err;
@@ -147,9 +128,7 @@ export function buildGeneratedServer(input: GeneratedServerInput): McpServer {
       tool.inputSchema as Parameters<typeof fromJsonSchema>[0],
     );
     const outputSchema = tool.outputSchema
-      ? fromJsonSchema<Record<string, unknown>>(
-          tool.outputSchema as Parameters<typeof fromJsonSchema>[0],
-        )
+      ? fromJsonSchema<Record<string, unknown>>(tool.outputSchema as Parameters<typeof fromJsonSchema>[0])
       : undefined;
     server.registerTool(
       tool.name,
@@ -160,8 +139,7 @@ export function buildGeneratedServer(input: GeneratedServerInput): McpServer {
       },
       async (args, ctx) => {
         const signal = ctx.mcpReq.signal;
-        if (signal.aborted || (input.isRunActive && !(await input.isRunActive())))
-          return cancelledResult(tool.name);
+        if (signal.aborted || (input.isRunActive && !(await input.isRunActive()))) return cancelledResult(tool.name);
         const approvalGate = async (decision?: ApprovalEvaluation) => {
           const mode = decision?.effectiveMode ?? tool.approvalMode;
           if (mode === 'allow') return null;
@@ -170,14 +148,9 @@ export function buildGeneratedServer(input: GeneratedServerInput): McpServer {
             return policyDeniedResult(tool.name);
           }
           if (decision?.approved) return null;
-          if (
-            signal.aborted ||
-            (input.isRunActive && !(await input.isRunActive())) ||
-            signal.aborted
-          )
+          if (signal.aborted || (input.isRunActive && !(await input.isRunActive())) || signal.aborted)
             return cancelledResult(tool.name);
-          if (decision?.approval?.deniedAt != null)
-            return errResult(`已拒绝：${tool.name}。用户拒绝了本次调用。`);
+          if (decision?.approval?.deniedAt != null) return errResult(`已拒绝：${tool.name}。用户拒绝了本次调用。`);
           if (decision !== undefined) await input.onApprovalRequired?.(tool.name, args, decision);
           return errResult(`需要批准：${tool.name}。请在运行详情页批准后重试。`);
         };
@@ -185,9 +158,7 @@ export function buildGeneratedServer(input: GeneratedServerInput): McpServer {
         const decision = await evaluateApproval?.(tool, input.baseUrl);
         const blocked = await approvalGate(decision);
         if (blocked) return blocked;
-        const checked = input.checkOutbound
-          ? await input.checkOutbound(tool.name, args)
-          : { blocked: false, args };
+        const checked = input.checkOutbound ? await input.checkOutbound(tool.name, args) : { blocked: false, args };
         if (checked.blocked) return policyDeniedResult(tool.name);
         const result = await callUpstream(
           tool,

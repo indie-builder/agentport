@@ -1,28 +1,9 @@
 import { isRecord } from '@agentport/core/record';
-import {
-  type OpenUiAction,
-  type OpenUiToolResult,
-  openUiStateEnvelopeSchema,
-  segmentOpenUi,
-} from '@agentport/shared';
-import {
-  Component,
-  lazy,
-  memo,
-  type ReactNode,
-  Suspense,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import { type OpenUiAction, type OpenUiToolResult, openUiStateEnvelopeSchema, segmentOpenUi } from '@agentport/shared';
+import { Component, lazy, memo, type ReactNode, Suspense, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ChatItem } from '../../../lib/chat-state.js';
 import { cn } from '../../../lib/cn.js';
-import type {
-  OpenUiApprovalInput,
-  OpenUiStateSaveInput,
-  OpenUiToolCallInput,
-} from '../../../openui/renderer.js';
+import type { OpenUiApprovalInput, OpenUiStateSaveInput, OpenUiToolCallInput } from '../../../openui/renderer.js';
 import { CollapsibleText, LARGE_CONTENT_CHARS } from '../../code-block.js';
 import { Markdown } from '../../markdown.js';
 import { Bubble, BubbleContent } from '../../ui/bubble.js';
@@ -60,10 +41,8 @@ class OpenUiErrorBoundary extends Component<
 > {
   state = { hasError: false, program: this.props.program };
   static getDerivedStateFromError = () => ({ hasError: true });
-  static getDerivedStateFromProps = (
-    p: { program: string },
-    s: { hasError: boolean; program: string },
-  ) => (p.program !== s.program ? { hasError: false, program: p.program } : null);
+  static getDerivedStateFromProps = (p: { program: string }, s: { hasError: boolean; program: string }) =>
+    p.program !== s.program ? { hasError: false, program: p.program } : null;
   render() {
     return this.state.hasError ? (
       <Markdown text={`\`\`\`openui-lang\n${this.props.program}\n\`\`\``} />
@@ -91,9 +70,7 @@ function OpenUiSegment(p: {
       </div>
     );
   }
-  const skel = (
-    <Skeleton role="status" aria-busy="true" aria-label="加载中" className="h-6.5 w-full" />
-  );
+  const skel = <Skeleton role="status" aria-busy="true" aria-label="加载中" className="h-6.5 w-full" />;
   return (
     <OpenUiErrorBoundary program={p.program}>
       <Suspense fallback={skel}>
@@ -127,8 +104,7 @@ function AssistantText(p: {
 }) {
   const source = !p.streaming && p.snapshot?.uiProgram ? p.snapshot.uiProgram : p.text;
   const segments = useMemo(
-    () =>
-      p.openUi ? segmentOpenUi(source, p.streaming) : [{ kind: 'markdown' as const, text: source }],
+    () => (p.openUi ? segmentOpenUi(source, p.streaming) : [{ kind: 'markdown' as const, text: source }]),
     [p.openUi, source, p.streaming],
   );
   const stateBlocks = useMemo(() => {
@@ -235,11 +211,7 @@ export const MessagePart = memo(function MessagePart({
     return (
       <div className="flex min-w-0 flex-col gap-2">
         {item.text && (
-          <Bubble
-            align={item.self === false ? 'start' : 'end'}
-            variant="secondary"
-            className="max-w-[85%]"
-          >
+          <Bubble align={item.self === false ? 'start' : 'end'} variant="secondary" className="max-w-[85%]">
             <BubbleContent size="lg">
               <FoldingMessageBody text={item.text} />
             </BubbleContent>
@@ -271,12 +243,7 @@ export const MessagePart = memo(function MessagePart({
       </Marker>
     );
   }
-  const msgOpenUi =
-    item.parentToolUseId !== undefined
-      ? false
-      : item.uiFormat
-        ? item.uiFormat === 'openui'
-        : openUi;
+  const msgOpenUi = item.parentToolUseId !== undefined ? false : item.uiFormat ? item.uiFormat === 'openui' : openUi;
   const snapshot: OpenUiSnapshot = {
     ...defined({
       messageId: item.messageId ?? item.id?.split(':')[0],
@@ -289,16 +256,12 @@ export const MessagePart = memo(function MessagePart({
     item.text.length > LARGE_CONTENT_CHARS &&
     !(
       msgOpenUi &&
-      (Boolean(snapshot.uiProgram) ||
-        segmentOpenUi(item.text, streaming).some((s) => s.kind === 'openui'))
+      (Boolean(snapshot.uiProgram) || segmentOpenUi(item.text, streaming).some((s) => s.kind === 'openui'))
     );
   return (
     <div className="min-w-0">
       {largePlain ? (
-        <CollapsibleText
-          text={item.text}
-          className="whitespace-pre-wrap break-words text-base text-fg"
-        />
+        <CollapsibleText text={item.text} className="whitespace-pre-wrap break-words text-base text-fg" />
       ) : (
         <AssistantText
           text={item.text}
@@ -308,9 +271,7 @@ export const MessagePart = memo(function MessagePart({
           snapshot={snapshot}
         />
       )}
-      {item.truncated && (
-        <p className="text-sm text-muted-foreground">该段内容超过单块上限，只显示了前一部分。</p>
-      )}
+      {item.truncated && <p className="text-sm text-muted-foreground">该段内容超过单块上限，只显示了前一部分。</p>}
     </div>
   );
 });

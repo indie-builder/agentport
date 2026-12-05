@@ -1,12 +1,6 @@
 import * as P from '@ui-sdk/react/progress';
 import type { ComponentProps } from 'react';
-import {
-  defined,
-  mergeClassName,
-  type OptClass,
-  styled,
-  vstyled,
-} from '@/components/ui/part-class';
+import { defined, mergeClassName, type OptClass, styled, vstyled } from '@/components/ui/part-class';
 import { cn } from '@/lib/cn';
 
 const GAP = { default: 'gap-1.5', md: 'gap-2', sm: 'gap-1', none: 'gap-0' } as const;
@@ -29,10 +23,7 @@ export const Progress = ({
   gap?: keyof typeof GAP | undefined;
 }) => (
   <P.Progress
-    className={mergeClassName(
-      cn('grid w-full min-w-0 grid-cols-[1fr_auto] items-center', GAP[gap]),
-      className,
-    )}
+    className={mergeClassName(cn('grid w-full min-w-0 grid-cols-[1fr_auto] items-center', GAP[gap]), className)}
     {...defined({ value })}
     {...props}
   />

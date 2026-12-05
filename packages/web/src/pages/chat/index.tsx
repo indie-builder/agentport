@@ -7,15 +7,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { Composer } from '../../components/chat/chat-thread/composer.js';
 import { MessagePane } from '../../components/chat/chat-thread/message-pane.js';
-import {
-  RunFooter,
-  RunReconciliation,
-  runStatusText,
-} from '../../components/chat/chat-thread/parts.js';
-import {
-  ConversationOutputs,
-  type OutputSelection,
-} from '../../components/chat/conversation-outputs.js';
+import { RunFooter, RunReconciliation, runStatusText } from '../../components/chat/chat-thread/parts.js';
+import { ConversationOutputs, type OutputSelection } from '../../components/chat/conversation-outputs.js';
 import { ConversationSearch } from '../../components/chat/conversation-search.js';
 import { Page, PageHeader } from '../../components/page.js';
 import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
@@ -71,12 +64,7 @@ export function ChatPage() {
     void navigate({ to: '/chat', search: (p) => ({ ...p, agent: serverAgentId }), replace: true });
   }, [serverAgentId, search.agent, navigate]);
 
-  if (
-    !conversationId &&
-    search.agent &&
-    agents.isSuccess &&
-    !agents.data.some((a) => a.id === search.agent)
-  ) {
+  if (!conversationId && search.agent && agents.isSuccess && !agents.data.some((a) => a.id === search.agent)) {
     return (
       <Page className="mx-auto h-full min-h-0 w-full max-w-220 overflow-y-auto p-6">
         <PageHeader title="对话" className="sr-only" />
@@ -86,11 +74,7 @@ export function ChatPage() {
           icon={<Bot className="size-5" aria-hidden="true" />}
           title="找不到这位专家"
           description="链接中的专家可能已删除或不属于当前工作区。"
-          action={
-            <Button onClick={() => void navigate({ to: '/chat', search: {}, replace: true })}>
-              开始新对话
-            </Button>
-          }
+          action={<Button onClick={() => void navigate({ to: '/chat', search: {}, replace: true })}>开始新对话</Button>}
           secondaryAction={
             <Link to="/agents" className={buttonVariants({ variant: 'outline' })}>
               去找专家
@@ -159,18 +143,14 @@ function ChatWorkspace(p: {
   const workspaceToggleRef = useRef<HTMLButtonElement>(null);
   const workspaceFeedbackRef = useRef(false);
   const approvalInFlight = useRef(false);
-  const [renaming, setRenaming] = useState<{ entry: HistoryEntry; trigger: HTMLElement } | null>(
-    null,
-  );
+  const [renaming, setRenaming] = useState<{ entry: HistoryEntry; trigger: HTMLElement } | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<{
     id: string;
     title: string;
     trigger: HTMLElement;
   } | null>(null);
   const [deletedId, setDeletedId] = useState<string | null>(null);
-  const [searchState, setSearchState] = useState<{ trigger: HTMLElement; inSheet: boolean } | null>(
-    null,
-  );
+  const [searchState, setSearchState] = useState<{ trigger: HTMLElement; inSheet: boolean } | null>(null);
   const desktop = useMediaQuery(MEDIA_LG);
   const wide = useMediaQuery(MEDIA_XL);
   const reduce = useReducedMotion();
@@ -207,9 +187,7 @@ function ChatWorkspace(p: {
                 outputMode: prev.outputMode,
               }
             : {}),
-          ...(agentId && agents.some((a) => a.id === agentId && !a.isDefault)
-            ? { agent: agentId }
-            : {}),
+          ...(agentId && agents.some((a) => a.id === agentId && !a.isDefault) ? { agent: agentId } : {}),
           ...(id ? { conversation: id } : {}),
         }),
         replace,
@@ -257,11 +235,7 @@ function ChatWorkspace(p: {
   }, [conversationId, stream.resetWorkspace]);
   useEffect(() => {
     if (!detail.data || running || !stream.historyPrefix) return;
-    const merged = mergeOlderHistory(
-      stream.historyPrefix,
-      detail.data,
-      useChatStore.getState().items,
-    );
+    const merged = mergeOlderHistory(stream.historyPrefix, detail.data, useChatStore.getState().items);
     if (!merged) return;
     stream.setHistoryPrefix(merged.snapshot);
     useChatStore.getState().setItems(merged.items);
@@ -382,8 +356,7 @@ function ChatWorkspace(p: {
     [conversations.data],
   );
   const pendingApprovals = useMemo(
-    () =>
-      (runApprovals.data?.items ?? []).filter((a) => a.approvedAt === null && a.deniedAt === null),
+    () => (runApprovals.data?.items ?? []).filter((a) => a.approvedAt === null && a.deniedAt === null),
     [runApprovals.data],
   );
   const approvalsProp = useMemo(
@@ -393,22 +366,13 @@ function ChatWorkspace(p: {
       onApprove: (item: ApprovalRequest) => decideApproval('approve', item),
       onDeny: (item: ApprovalRequest) => decideApproval('deny', item),
     }),
-    [
-      approveMut.isPending,
-      approveMut.variables,
-      denyMut.isPending,
-      denyMut.variables,
-      decideApproval,
-    ],
+    [approveMut.isPending, approveMut.variables, denyMut.isPending, denyMut.variables, decideApproval],
   );
   const historyMetrics = useMemo(() => buildHistoryMetrics(detail.data), [detail.data]);
   const outputMaps = useMemo(() => buildOutputMaps(outputs.data?.items), [outputs.data]);
 
   const showWelcome =
-    items.length === 0 &&
-    !running &&
-    !detail.isError &&
-    (conversationId === null || !detail.isPending);
+    items.length === 0 && !running && !detail.isError && (conversationId === null || !detail.isPending);
   const title = conversationId && detail.data ? titleFromDetail(detail.data) : '未命名会话';
 
   if (
@@ -423,12 +387,7 @@ function ChatWorkspace(p: {
         {detail.isError ? (
           <div className="flex flex-col gap-3">
             <ErrorState error={detail.error} onRetry={() => void detail.refetch()} />
-            <Button
-              variant="outline"
-              size="sm"
-              className="self-start"
-              onClick={() => onConversationChange(null)}
-            >
+            <Button variant="outline" size="sm" className="self-start" onClick={() => onConversationChange(null)}>
               开始新对话
             </Button>
           </div>
@@ -531,22 +490,17 @@ function ChatWorkspace(p: {
           }}
           workspaceToggleRef={workspaceToggleRef}
           onRename={(trigger) =>
-            conversationId &&
-            setRenaming({ entry: { id: conversationId, title, updatedAt: '' }, trigger })
+            conversationId && setRenaming({ entry: { id: conversationId, title, updatedAt: '' }, trigger })
           }
           onFork={() => conversationId && branch(conversationId)}
-          onDelete={(trigger) =>
-            conversationId && setDeleteTarget({ id: conversationId, title, trigger })
-          }
+          onDelete={(trigger) => conversationId && setDeleteTarget({ id: conversationId, title, trigger })}
         />
         <MessagePane
           items={items}
           loading={detail.isPending && conversationId !== null && !running}
           error={detail.isError ? detail.error : null}
           onRetry={() => void detail.refetch()}
-          hasOlder={Boolean(
-            stream.historyPrefix?.conversationId === conversationId && detail.hasNextPage,
-          )}
+          hasOlder={Boolean(stream.historyPrefix?.conversationId === conversationId && detail.hasNextPage)}
           loadingOlder={detail.isFetchingNextPage}
           onLoadOlder={loadOlder}
           olderDisabled={detail.isFetching || running}
@@ -557,9 +511,7 @@ function ChatWorkspace(p: {
           lastRun={lastRun}
           historyMetrics={historyMetrics}
           runFooter={
-            phase.kind !== 'idle' ? (
-              <RunFooter phase={phase} items={items} onRetry={stream.retryStream} />
-            ) : null
+            phase.kind !== 'idle' ? <RunFooter phase={phase} items={items} onRetry={stream.retryStream} /> : null
           }
           currentRunId={runId ?? lastRunId}
           runOutputs={{
@@ -573,9 +525,7 @@ function ChatWorkspace(p: {
             onSelectOutput(s);
           }}
           onBranchMessage={(msgId) => conversationId && branch(conversationId, msgId)}
-          branchingMessageId={
-            branchMut.isPending ? (branchMut.variables?.fromMessageId ?? null) : null
-          }
+          branchingMessageId={branchMut.isPending ? (branchMut.variables?.fromMessageId ?? null) : null}
           onRegenerate={() => void stream.regenerate()}
           regenerating={stream.regenerating}
           running={running}
@@ -583,28 +533,16 @@ function ChatWorkspace(p: {
           streaming={running && phase.kind !== 'detached'}
           onAction={openUiAction}
           openUiSnapshot={openUiSnapshot}
-          welcome={
-            showWelcome && (agentId === null || agent !== null) ? (
-              <WelcomeState agent={agent} />
-            ) : null
-          }
+          welcome={showWelcome && (agentId === null || agent !== null) ? <WelcomeState agent={agent} /> : null}
         />
         <div aria-live="polite" role="status" className="sr-only">
           {phase.kind !== 'idle' ? runStatusText(phase, items) : ''}
         </div>
-        {isActivePhase(phase) && (
-          <RunReconciliation phase={phase} reconcileRun={stream.reconcileRun} />
-        )}
+        {isActivePhase(phase) && <RunReconciliation phase={phase} reconcileRun={stream.reconcileRun} />}
         {p.agentsError ? (
-          <ErrorState
-            error={p.agentsError}
-            onRetry={p.onRetryAgents}
-            title="专家列表刷新失败，保留当前会话"
-          />
+          <ErrorState error={p.agentsError} onRetry={p.onRetryAgents} title="专家列表刷新失败，保留当前会话" />
         ) : null}
-        {runApprovals.isError && (
-          <ErrorState error={runApprovals.error} onRetry={() => void runApprovals.refetch()} />
-        )}
+        {runApprovals.isError && <ErrorState error={runApprovals.error} onRetry={() => void runApprovals.refetch()} />}
         {runQuestions.isError && (
           <ErrorState
             title="提问状态没有加载出来"
@@ -637,10 +575,7 @@ function ChatWorkspace(p: {
           send={stream.send}
           textareaRef={composerRef}
           welcome={showWelcome}
-          historyReady={
-            conversationId === null ||
-            (agentId !== null && stream.hydratedRef.current === conversationId)
-          }
+          historyReady={conversationId === null || (agentId !== null && stream.hydratedRef.current === conversationId)}
           cancelling={cancelMut.isPending}
           onCancel={() => runId && cancelMut.mutate(runId, { onError: toastError })}
         />
@@ -651,11 +586,7 @@ function ChatWorkspace(p: {
   return (
     <div className="flex h-full min-h-0 min-w-0">
       <Sheet side="left" open={historyOpen && !desktop} onOpenChange={setHistoryOpen}>
-        <SheetContent
-          showCloseButton={false}
-          aria-describedby={undefined}
-          className="w-73.5! max-w-full! gap-5 p-0"
-        >
+        <SheetContent showCloseButton={false} aria-describedby={undefined} className="w-73.5! max-w-full! gap-5 p-0">
           <SheetTitle className="sr-only">会话历史</SheetTitle>
           {renderHistory(true)}
           {!desktop && renameDialog}
@@ -673,9 +604,7 @@ function ChatWorkspace(p: {
       >
         <SheetContent
           aria-describedby={undefined}
-          finalFocus={() =>
-            workspaceFeedbackRef.current ? composerRef.current : workspaceToggleRef.current
-          }
+          finalFocus={() => (workspaceFeedbackRef.current ? composerRef.current : workspaceToggleRef.current)}
           className="w-100! max-w-full! gap-0 p-0"
         >
           <SheetTitle className="sr-only">会话成果</SheetTitle>

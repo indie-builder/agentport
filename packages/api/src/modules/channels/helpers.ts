@@ -10,16 +10,11 @@ import { readConvOutput } from '../chat/access.js';
 
 type RunRef = { id: string; runId: string };
 export const sub = (c: Ctx) => ({ businessId: requireUser(c).businessId });
-export const pubChMsg = (
-  l: Logger,
-  id: string,
-  m: ChannelMessage,
-  f: Record<string, unknown> = {},
-) => publishChannelEventSafely(l, id, channelMessageCreatedEvent(id, m), f);
+export const pubChMsg = (l: Logger, id: string, m: ChannelMessage, f: Record<string, unknown> = {}) =>
+  publishChannelEventSafely(l, id, channelMessageCreatedEvent(id, m), f);
 export async function auditChRead(c: Ctx, ch: { id: string; createdBy: string }) {
   const { grants } = requireUser(c);
-  if (!grants.some((x) => x.permissionId === 'conversations.read' && x.scope === 'platform'))
-    return;
+  if (!grants.some((x) => x.permissionId === 'conversations.read' && x.scope === 'platform')) return;
   await authorize(c, 'conversations.read', {
     objectId: ch.id,
     createdBy: ch.createdBy,

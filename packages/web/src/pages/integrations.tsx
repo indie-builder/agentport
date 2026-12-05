@@ -19,33 +19,16 @@ import { ConfirmDialog } from '../components/confirm-dialog.js';
 import { CopyButton } from '../components/copy-button.js';
 import { CursorListFooter } from '../components/cursor-list-footer.js';
 import { type DataColumn, DataTable } from '../components/data-table.js';
-import {
-  DetailInspector,
-  type InspectorSectionSpec,
-  useInspector,
-} from '../components/detail-inspector.js';
+import { DetailInspector, type InspectorSectionSpec, useInspector } from '../components/detail-inspector.js';
 import { DialogShell } from '../components/dialog-shell.js';
 import { DraftGuardDialogs, useDraftGuard } from '../components/draft-guard.js';
 import { FilterSelect } from '../components/filter-select.js';
 import { FormField, SelectField } from '../components/form-dialog.js';
-import {
-  Page,
-  PageBody,
-  PageHeader,
-  PageSection,
-  PageToolbar,
-  PageTopbar,
-} from '../components/page.js';
+import { Page, PageBody, PageHeader, PageSection, PageToolbar, PageTopbar } from '../components/page.js';
 import { type RecordRow, RecordRows } from '../components/record-rows.js';
 import { RequiredMark } from '../components/required-mark.js';
 import { SearchInput } from '../components/search-input.js';
-import {
-  ActiveFilterChips,
-  type EmptyFilterChip,
-  EmptyState,
-  ErrorState,
-  LoadingState,
-} from '../components/states.js';
+import { ActiveFilterChips, type EmptyFilterChip, EmptyState, ErrorState, LoadingState } from '../components/states.js';
 import { StatusBadge } from '../components/status-badge.js';
 import { Button } from '../components/ui/button.js';
 import * as C from '../components/ui/card.js';
@@ -79,18 +62,9 @@ const EVENT_OPTS: readonly { value: WebhookEventType; label: string }[] = [
   { value: 'approval.requested', label: '请求审批' },
   { value: 'budget.alert', label: '预算告警' },
 ];
-const SCOPE_LABEL = Object.fromEntries(SCOPE_OPTS.map((o) => [o.value, o.label])) as Record<
-  IntegrationScope,
-  string
->;
-const EVENT_LABEL = Object.fromEntries(EVENT_OPTS.map((o) => [o.value, o.label])) as Record<
-  WebhookEventType,
-  string
->;
-const DIR_LABEL = Object.fromEntries(DIR_OPTS.map((o) => [o.value, o.label])) as Record<
-  WebhookDirection,
-  string
->;
+const SCOPE_LABEL = Object.fromEntries(SCOPE_OPTS.map((o) => [o.value, o.label])) as Record<IntegrationScope, string>;
+const EVENT_LABEL = Object.fromEntries(EVENT_OPTS.map((o) => [o.value, o.label])) as Record<WebhookEventType, string>;
+const DIR_LABEL = Object.fromEntries(DIR_OPTS.map((o) => [o.value, o.label])) as Record<WebhookDirection, string>;
 const TABS = [
   { value: 'tokens', label: 'API 令牌' },
   { value: 'webhooks', label: 'Webhook 端点' },
@@ -123,9 +97,7 @@ type SearchPatch = {
   view?: ListView | undefined;
 };
 
-const tokenState = (
-  t: ApiToken,
-): { label: string; tone: 'success' | 'warn' | 'danger'; rank: number } =>
+const tokenState = (t: ApiToken): { label: string; tone: 'success' | 'warn' | 'danger'; rank: number } =>
   t.revokedAt
     ? { label: '已撤销', tone: 'danger', rank: 2 }
     : t.expiresAt && Date.parse(t.expiresAt) <= Date.now()
@@ -134,8 +106,7 @@ const tokenState = (
 
 const fmtExpiry = (v: string | null) => (v ? formatDateTime(v) : '永不过期');
 const inPath = (id: string) => `/api/webhooks/inbound/${id}`;
-const inUrl = (id: string) =>
-  typeof window === 'undefined' ? inPath(id) : `${window.location.origin}${inPath(id)}`;
+const inUrl = (id: string) => (typeof window === 'undefined' ? inPath(id) : `${window.location.origin}${inPath(id)}`);
 const hookEvents = (e: WebhookEndpoint) =>
   e.direction === 'inbound' ? '触发运行' : e.events.map((ev) => EVENT_LABEL[ev]).join('、') || '—';
 
@@ -165,8 +136,7 @@ export function IntegrationsPage() {
   const view = s.view ?? 'cards';
   const [creating, setCreating] = useState<'token' | 'webhook' | null>(null);
   const doc = useInspector<true>();
-  const patch = (next: SearchPatch) =>
-    void navigate({ to: '/integrations', search: { ...s, ...next }, replace: true });
+  const patch = (next: SearchPatch) => void navigate({ to: '/integrations', search: { ...s, ...next }, replace: true });
 
   return (
     <Page>
@@ -218,10 +188,7 @@ export function IntegrationsPage() {
           </Tabs.TabsList>
         </PageTopbar>
 
-        <Tabs.TabsContent
-          value="tokens"
-          className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 data-hidden:hidden"
-        >
+        <Tabs.TabsContent value="tokens" className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 data-hidden:hidden">
           {optTab === 'tokens' && (
             <TokensTab
               canManage={canManage}
@@ -234,10 +201,7 @@ export function IntegrationsPage() {
           )}
         </Tabs.TabsContent>
 
-        <Tabs.TabsContent
-          value="webhooks"
-          className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 data-hidden:hidden"
-        >
+        <Tabs.TabsContent value="webhooks" className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 data-hidden:hidden">
           {optTab === 'webhooks' && (
             <WebhooksTab
               canManage={canManage}
@@ -267,11 +231,7 @@ export function IntegrationsPage() {
                 <code className="min-w-0 [overflow-wrap:anywhere] font-mono text-xs text-fg">
                   POST {inUrl('<endpointId>')}
                 </code>
-                <CopyButton
-                  value={inUrl('<endpointId>')}
-                  label="复制入站端点模板"
-                  className="shrink-0"
-                />
+                <CopyButton value={inUrl('<endpointId>')} label="复制入站端点模板" className="shrink-0" />
               </div>
             ),
           },
@@ -288,11 +248,7 @@ export function IntegrationsPage() {
             title: '签名头与幂等键',
             rows: rowsOf([
               ['X-Agentport-Timestamp', '请求时间戳（秒或毫秒），超出 5 分钟时间窗口将被拒绝。'],
-              [
-                'X-Agentport-Signature',
-                'sha256=<hex>，签名为 HMAC-SHA256(secret, timestamp.rawBody)。',
-                true,
-              ],
+              ['X-Agentport-Signature', 'sha256=<hex>，签名为 HMAC-SHA256(secret, timestamp.rawBody)。', true],
               ['eventId', '请求体内的必填幂等键，重复事件不会重复触发运行。'],
               ['X-Idempotency-Key', '可选请求头；若携带，必须与请求体中的 eventId 相同。'],
             ]),
@@ -353,8 +309,7 @@ function TabList<T extends { id: string; name: string }>(p: {
   confirm: ComponentProps<typeof ConfirmDialog> | null;
 }) {
   const isFiltered = p.chips.length > 0;
-  const isFilteredEmpty =
-    isFiltered && !p.query.isPending && p.allRows.length > 0 && p.rows.length === 0;
+  const isFilteredEmpty = isFiltered && !p.query.isPending && p.allRows.length > 0 && p.rows.length === 0;
   const full = p.query.data !== undefined && !p.query.hasNextPage;
 
   return (
@@ -382,19 +337,13 @@ function TabList<T extends { id: string; name: string }>(p: {
             <ViewToggle value={p.view} onChange={p.onView} />
           </div>
         </PageToolbar>
-        {!isFilteredEmpty && p.chips.length > 0 && (
-          <ActiveFilterChips filters={p.chips} onClearAll={p.onClear} />
-        )}
+        {!isFilteredEmpty && p.chips.length > 0 && <ActiveFilterChips filters={p.chips} onClearAll={p.onClear} />}
       </div>
 
       <PageBody>
         <PageSection divided={false}>
-          {p.query.isPending && (
-            <LoadingState rows={4} layout={p.view === 'cards' ? 'cards' : 'rows'} />
-          )}
-          {p.query.isError && (
-            <ErrorState error={p.query.error} onRetry={() => void p.query.refetch()} />
-          )}
+          {p.query.isPending && <LoadingState rows={4} layout={p.view === 'cards' ? 'cards' : 'rows'} />}
+          {p.query.isError && <ErrorState error={p.query.error} onRetry={() => void p.query.refetch()} />}
           {Boolean(p.query.data) && p.allRows.length === 0 && <EmptyState {...p.empty} />}
           {isFilteredEmpty && (
             <EmptyState
@@ -433,20 +382,13 @@ function TabList<T extends { id: string; name: string }>(p: {
                       <C.CardTitle className="min-w-0 truncate" title={r.name}>
                         {r.name}
                       </C.CardTitle>
-                      <C.CardAction className="col-start-2 row-start-1 self-center">
-                        {p.cardBadge(r)}
-                      </C.CardAction>
+                      <C.CardAction className="col-start-2 row-start-1 self-center">{p.cardBadge(r)}</C.CardAction>
                     </C.CardHeader>
                     <C.CardContent className="flex-1">
                       <RecordRows
                         rows={p.columns
                           .filter(
-                            (c, i) =>
-                              i > 0 &&
-                              c.id !== 'status' &&
-                              c.id !== 'actions' &&
-                              !c.hiddenByDefault &&
-                              c.cell,
+                            (c, i) => i > 0 && c.id !== 'status' && c.id !== 'actions' && !c.hiddenByDefault && c.cell,
                           )
                           .map((c) => ({ label: c.header, value: c.cell?.(r) ?? '—' }))}
                       />
@@ -467,12 +409,7 @@ function TabList<T extends { id: string; name: string }>(p: {
               ))}
             </ul>
           )}
-          <CursorListFooter
-            className="pt-2"
-            query={p.query}
-            errorVariant="note"
-            errorTitle={p.cursorErrorTitle}
-          />
+          <CursorListFooter className="pt-2" query={p.query} errorVariant="note" errorTitle={p.cursorErrorTitle} />
         </PageSection>
       </PageBody>
 
@@ -517,9 +454,7 @@ function TokensTab(p: {
           t.name.toLowerCase().includes(term) ||
           t.tokenPrefix.toLowerCase().includes(term) ||
           t.id.toLowerCase().includes(term) ||
-          t.scopes.some(
-            (s) => s.toLowerCase().includes(term) || SCOPE_LABEL[s].toLowerCase().includes(term),
-          )
+          t.scopes.some((s) => s.toLowerCase().includes(term) || SCOPE_LABEL[s].toLowerCase().includes(term))
         );
       }),
     [allRows, p.status, term],
@@ -583,8 +518,7 @@ function TokensTab(p: {
       header: '最近使用',
       width: '132px',
       sortValue: (t) => t.lastUsedAt,
-      cell: (t) =>
-        trunc(formatDateTime(t.lastUsedAt), 'text-xs tabular-nums text-muted-foreground'),
+      cell: (t) => trunc(formatDateTime(t.lastUsedAt), 'text-xs tabular-nums text-muted-foreground'),
     },
     {
       id: 'status',
@@ -605,12 +539,7 @@ function TokensTab(p: {
             width: '84px',
             cell: (t: ApiToken) =>
               t.revokedAt ? null : (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  aria-label={`撤销令牌 ${t.name}`}
-                  onClick={() => setRevoking(t)}
-                >
+                <Button variant="ghost" size="sm" aria-label={`撤销令牌 ${t.name}`} onClick={() => setRevoking(t)}>
                   撤销
                 </Button>
               ),
@@ -655,12 +584,7 @@ function TokensTab(p: {
       }}
       cardAction={(t) =>
         p.canManage && !t.revokedAt ? (
-          <Button
-            variant="ghost"
-            size="sm"
-            aria-label={`撤销令牌 ${t.name}`}
-            onClick={() => setRevoking(t)}
-          >
+          <Button variant="ghost" size="sm" aria-label={`撤销令牌 ${t.name}`} onClick={() => setRevoking(t)}>
             撤销
           </Button>
         ) : null
@@ -791,9 +715,7 @@ function WebhooksTab(p: {
           (e.agentName ?? '').toLowerCase().includes(term) ||
           (e.agentId ?? '').toLowerCase().includes(term) ||
           inPath(e.id).toLowerCase().includes(term) ||
-          e.events.some(
-            (ev) => ev.toLowerCase().includes(term) || EVENT_LABEL[ev].toLowerCase().includes(term),
-          )
+          e.events.some((ev) => ev.toLowerCase().includes(term) || EVENT_LABEL[ev].toLowerCase().includes(term))
         );
       }),
     [allRows, p.direction, p.status, term],
@@ -852,17 +774,13 @@ function WebhooksTab(p: {
       id: 'target',
       header: '目标',
       width: 'minmax(220px,1.6fr)',
-      sortValue: (e) =>
-        e.direction === 'inbound' ? (e.agentName ?? e.agentId ?? e.id) : (e.url ?? ''),
+      sortValue: (e) => (e.direction === 'inbound' ? (e.agentName ?? e.agentId ?? e.id) : (e.url ?? '')),
       cell: (e) =>
         e.direction === 'inbound' ? (
           <div className="flex min-w-0 items-center gap-1.5">
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
               {trunc(e.agentName ?? e.agentId ?? '—', 'text-fg')}
-              <code
-                className="block truncate font-mono text-xs text-muted-foreground"
-                title={inUrl(e.id)}
-              >
+              <code className="block truncate font-mono text-xs text-muted-foreground" title={inUrl(e.id)}>
                 POST {inPath(e.id)}
               </code>
             </div>
@@ -876,9 +794,7 @@ function WebhooksTab(p: {
             >
               {e.url ?? '—'}
             </code>
-            {e.url && (
-              <CopyButton value={e.url} label={`复制目标 URL ${e.name}`} className="shrink-0" />
-            )}
+            {e.url && <CopyButton value={e.url} label={`复制目标 URL ${e.name}`} className="shrink-0" />}
           </div>
         ),
     },
@@ -903,9 +819,7 @@ function WebhooksTab(p: {
       width: '80px',
       sortValue: (e) => (e.enabled ? 0 : 1),
       cell: (e) => (
-        <StatusBadge tone={e.enabled ? 'success' : 'default'}>
-          {e.enabled ? '已启用' : '已停用'}
-        </StatusBadge>
+        <StatusBadge tone={e.enabled ? 'success' : 'default'}>{e.enabled ? '已启用' : '已停用'}</StatusBadge>
       ),
     },
     ...(p.canManage
@@ -916,12 +830,7 @@ function WebhooksTab(p: {
             align: 'end' as const,
             width: '72px',
             cell: (e: WebhookEndpoint) => (
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label={`删除端点 ${e.name}`}
-                onClick={() => setDeleting(e)}
-              >
+              <Button variant="ghost" size="icon-sm" aria-label={`删除端点 ${e.name}`} onClick={() => setDeleting(e)}>
                 <Trash2 aria-hidden="true" />
               </Button>
             ),
@@ -972,18 +881,11 @@ function WebhooksTab(p: {
       rows={rows}
       columns={columns}
       cardBadge={(e) => (
-        <StatusBadge tone={e.enabled ? 'success' : 'default'}>
-          {e.enabled ? '已启用' : '已停用'}
-        </StatusBadge>
+        <StatusBadge tone={e.enabled ? 'success' : 'default'}>{e.enabled ? '已启用' : '已停用'}</StatusBadge>
       )}
       cardAction={(e) =>
         p.canManage ? (
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label={`删除端点 ${e.name}`}
-            onClick={() => setDeleting(e)}
-          >
+          <Button variant="ghost" size="icon-sm" aria-label={`删除端点 ${e.name}`} onClick={() => setDeleting(e)}>
             <Trash2 aria-hidden="true" />
           </Button>
         ) : null
@@ -1007,9 +909,7 @@ function WebhooksTab(p: {
         state: inspector,
         eyebrow: (e) => (
           <>
-            <StatusBadge tone={e.enabled ? 'success' : 'default'}>
-              {e.enabled ? '已启用' : '已停用'}
-            </StatusBadge>
+            <StatusBadge tone={e.enabled ? 'success' : 'default'}>{e.enabled ? '已启用' : '已停用'}</StatusBadge>
             <StatusBadge tone="outline">{DIR_LABEL[e.direction]}</StatusBadge>
           </>
         ),
@@ -1147,9 +1047,7 @@ function CheckboxGroupField<T extends FieldValues, V extends string>(p: {
                     disabled={p.disabled}
                     onBlur={field.onBlur}
                     aria-invalid={Boolean(p.error)}
-                    onCheckedChange={(c) =>
-                      field.onChange(c ? [...sel, o.value] : sel.filter((v) => v !== o.value))
-                    }
+                    onCheckedChange={(c) => field.onChange(c ? [...sel, o.value] : sel.filter((v) => v !== o.value))}
                   />
                   {o.label}
                   <span className="font-mono text-xs text-muted-foreground">{o.value}</span>
@@ -1240,12 +1138,7 @@ function SecretCreateShell(p: {
                 {p.children}
                 <F.FieldError>{p.error ?? undefined}</F.FieldError>
                 <div className="flex justify-end gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    disabled={p.pending}
-                    onClick={guard.close}
-                  >
+                  <Button type="button" variant="outline" disabled={p.pending} onClick={guard.close}>
                     取消
                   </Button>
                   <Button type="submit" disabled={p.pending} aria-busy={p.pending}>
@@ -1314,15 +1207,7 @@ function ApiTokenDialog({ onClose }: { onClose: () => void }) {
       error={error}
       onSubmit={() => void submit()}
       doneBody={
-        created && (
-          <SecretField
-            id="api-token-value"
-            label="令牌"
-            value={created.token}
-            copyLabel="复制令牌"
-            secret
-          />
-        )
+        created && <SecretField id="api-token-value" label="令牌" value={created.token} copyLabel="复制令牌" secret />
       }
     >
       <FormField control={form.control} name="name" label="名称" required disabled={pending} />
@@ -1352,8 +1237,7 @@ function ApiTokenDialog({ onClose }: { onClose: () => void }) {
             value={field.value || null}
             onValueChange={(next) => field.onChange(next ?? '')}
             onBlur={(e) => {
-              if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)))
-                field.onBlur();
+              if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) field.onBlur();
             }}
             disabled={pending}
             aria-invalid={invalid}
@@ -1434,12 +1318,7 @@ function WebhookDialog({ onClose }: { onClose: () => void }) {
         created && (
           <>
             {created.direction === 'inbound' && (
-              <SecretField
-                id="webhook-inbound-url"
-                label="入站 URL"
-                value={inUrl(created.id)}
-                copyLabel="复制 URL"
-              />
+              <SecretField id="webhook-inbound-url" label="入站 URL" value={inUrl(created.id)} copyLabel="复制 URL" />
             )}
             <SecretField
               id="webhook-secret-value"
@@ -1454,13 +1333,7 @@ function WebhookDialog({ onClose }: { onClose: () => void }) {
       }
     >
       <FormField control={form.control} name="name" label="名称" required disabled={pending} />
-      <SelectField
-        control={form.control}
-        name="direction"
-        label="方向"
-        options={DIR_OPTS}
-        disabled={pending}
-      />
+      <SelectField control={form.control} name="direction" label="方向" options={DIR_OPTS} disabled={pending} />
       {direction === 'inbound' ? (
         <>
           <SelectField

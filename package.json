@@ -75,7 +75,7 @@
     "lint:ratchet": "bun scripts/check-ratchets.mjs",
     "ratchet:tighten": "bun scripts/check-file-lines.mjs --tighten && bun scripts/check-ratchets.mjs --tighten",
     "openui:meta": "bun scripts/generate-openui-meta.mjs",
-    "openui:spec": "bun scripts/generate-openui-meta.mjs && openui generate packages/web/src/openui/library.tsx --spec --out packages/core/src/generated/openui.spec.json --no-telemetry",
+    "openui:spec": "bun scripts/generate-openui-meta.mjs && openui generate packages/web/src/openui/library.tsx --spec --out packages/core/src/generated/openui.spec.json --no-telemetry && bun -e \"const p='packages/core/src/generated/openui.spec.json'; await Bun.write(p, JSON.stringify(await Bun.file(p).json()) + '\\n')\"",
     "test": "bun scripts/test-backend.ts",
     "test:clean": "bun scripts/cleanup-test-infra.ts",
     "test:sharded": "bun scripts/test-backend-sharded.ts",

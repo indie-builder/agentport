@@ -78,13 +78,8 @@ async function reqSch(c: Ctx, id: string, manage: boolean) {
 
 export const opsRouter = os.router({
   attention: os.attention.handler(async ({ context: c }) => {
-    const [ap, fl] = await Promise.all([
-      ops.listPendingApprovals(c.db),
-      ops.listRecentFailedRuns(c.db, 20),
-    ]);
-    const approvals = ap.map((a) =>
-      isoDates(a, { kind: 'approval' as const, createdAt: toIso(a.createdAt) ?? '' }),
-    );
+    const [ap, fl] = await Promise.all([ops.listPendingApprovals(c.db), ops.listRecentFailedRuns(c.db, 20)]);
+    const approvals = ap.map((a) => isoDates(a, { kind: 'approval' as const, createdAt: toIso(a.createdAt) ?? '' }));
     const failedRuns = fl.map((f) => isoDates(f, { kind: 'failed_run' as const }));
     return { approvals, failedRuns, total: approvals.length + failedRuns.length };
   }),
@@ -145,8 +140,7 @@ export const opsRouter = os.router({
     retry: os.schedules.retry.handler(async ({ input: { params: p }, context: c }) => {
       const s = await reqSch(c, p.id, true);
       const prev = (await ops.getScheduleRun(c.db, s.id, p.runId)) ?? fail('NOT_FOUND', SCH_RUN_NF);
-      if (prev.status !== 'failed' && prev.status !== 'timeout')
-        fail('CONFLICT', '仅失败或超时的运行可以重试');
+      if (prev.status !== 'failed' && prev.status !== 'timeout') fail('CONFLICT', '仅失败或超时的运行可以重试');
       if (!s.enabled) fail('CONFLICT', '定时任务已停用，无法重试');
       if (await ops.scheduleRetryExists(c.db, prev.id)) fail('CONFLICT', SCH_DUP);
       const { db, log, requestId } = c;
@@ -169,8 +163,7 @@ export const opsRouter = os.router({
       const onRolledBack = async () => {
         const body = `定时任务「${s.name}」重试入队失败，请稍后重试`;
         const n1 = { businessId: s.createdBy, scheduleId: s.id, runId, title: '定时任务重试失败' };
-        const onE = (err: unknown) =>
-          log.warn({ err, scheduleId: s.id, runId }, 'schedule notification failed');
+        const onE = (err: unknown) => log.warn({ err, scheduleId: s.id, runId }, 'schedule notification failed');
         await repo.notifications.createScheduleFailedNotification(db, { ...n1, body }).catch(onE);
         await aud(c, 'schedule.retry_failed', s.id, meta, true);
       };

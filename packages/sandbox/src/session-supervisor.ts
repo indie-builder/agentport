@@ -41,18 +41,13 @@ function liveProcesses(rootPid: number): number[] {
       if (end === -1) return;
       const [state, pp, pg] = raw.slice(end + 2).split(' ');
       const [ppid, pgid] = [Number(pp), Number(pg)];
-      if (state && Number.isFinite(ppid) && Number.isFinite(pgid))
-        byPid.set(Number(e), [ppid, pgid, state]);
+      if (state && Number.isFinite(ppid) && Number.isFinite(pgid)) byPid.set(Number(e), [ppid, pgid, state]);
     });
   }
   const dedicated = process.pid === 1 || process.ppid === 1;
   const descends = (pid: number) => {
     const seen = new Set<number>();
-    for (
-      let id = pid, cur = byPid.get(id);
-      cur && !seen.has(id);
-      id = cur[0], cur = byPid.get(id)
-    ) {
+    for (let id = pid, cur = byPid.get(id); cur && !seen.has(id); id = cur[0], cur = byPid.get(id)) {
       if (cur[0] === rootPid) return true;
       if (cur[0] <= 1) return false;
       seen.add(id);
@@ -67,17 +62,12 @@ function liveProcesses(rootPid: number): number[] {
   return live.sort((a, b) => a - b);
 }
 
-async function settleRun(
-  rootPid: number | undefined,
-  graceMs: number,
-  exit: RunExit,
-): Promise<S.ExecutionSettlement> {
+async function settleRun(rootPid: number | undefined, graceMs: number, exit: RunExit): Promise<S.ExecutionSettlement> {
   if (rootPid === undefined) return { state: 'stopped', ...exit };
   let live = liveProcesses(rootPid);
   if (live.length) {
     sigGroup(rootPid, 'SIGTERM');
-    for (const pid of live)
-      if (pid > 1 && pid !== process.pid) quietly(() => process.kill(pid, 'SIGTERM'));
+    for (const pid of live) if (pid > 1 && pid !== process.pid) quietly(() => process.kill(pid, 'SIGTERM'));
     for (const end = Date.now() + graceMs; Date.now() < end && live.length; ) {
       await Bun.sleep(50);
       live = liveProcesses(rootPid);
@@ -98,8 +88,7 @@ export async function runSupervisor(opts: {
   const graceMs = opts.graceMs ?? S.SUPERVISOR_CANCEL_GRACE_MS;
   const maxBytes = S.SUPERVISOR_INPUT_MAX_BYTES;
   const emit = (o: S.SupervisorOutput) => opts.stdout.write(`${JSON.stringify(o)}\n`);
-  const reject = (runId: string, code: RejectCode, message: string) =>
-    emit({ type: 'rejected', runId, code, message });
+  const reject = (runId: string, code: RejectCode, message: string) => emit({ type: 'rejected', runId, code, message });
   const stderr = (runId: string, text: string) => emit({ type: 'stderr', runId, text });
   let active: ReturnType<typeof spawnRun> | undefined;
 
@@ -112,10 +101,7 @@ export async function runSupervisor(opts: {
     });
     const [exitP, startP] = [Promise.withResolvers<RunExit>(), Promise.withResolvers<void>()];
     let [started, startSettled, cancelling, exited] = [false, false, false, false];
-    let [startError, outputError] = [
-      undefined as string | undefined,
-      undefined as string | undefined,
-    ];
+    let [startError, outputError] = [undefined as string | undefined, undefined as string | undefined];
 
     const failStart = (error: string) => {
       if (startSettled) return;
@@ -215,20 +201,15 @@ export async function runSupervisor(opts: {
         return clear();
       }
       let st = await settleRun(proc.pid, graceMs, exit);
-      const drained = await Promise.race([
-        pumpDone.then(() => true),
-        Bun.sleep(graceMs).then(() => false),
-      ]);
+      const drained = await Promise.race([pumpDone.then(() => true), Bun.sleep(graceMs).then(() => false)]);
       if (!drained) {
         out.close();
         errStream.cancel();
         await pumpDone;
-        if (st.state === 'stopped')
-          st = { state: 'unconfirmed', error: `runner stdio stayed open after ${graceMs}ms` };
+        if (st.state === 'stopped') st = { state: 'unconfirmed', error: `runner stdio stayed open after ${graceMs}ms` };
       }
       if (outputError) st = { state: 'unconfirmed', error: outputError };
-      if (st.state === 'stopped')
-        emit({ type: 'settled', runId, code: st.code, signal: st.signal, stopped: true });
+      if (st.state === 'stopped') emit({ type: 'settled', runId, code: st.code, signal: st.signal, stopped: true });
       else emit({ type: 'settled', runId, ...exit, stopped: false, error: st.error });
       clear();
     })();
@@ -246,11 +227,7 @@ export async function runSupervisor(opts: {
     if (!parsed.success) {
       const obj = typeof raw === 'object' && raw !== null ? (raw as { runId?: unknown }) : null;
       const id = typeof obj?.runId === 'string' ? obj.runId : '';
-      return reject(
-        id,
-        'INVALID_COMMAND',
-        parsed.error.issues[0]?.message ?? 'invalid supervisor input',
-      );
+      return reject(id, 'INVALID_COMMAND', parsed.error.issues[0]?.message ?? 'invalid supervisor input');
     }
     const input = parsed.data;
     if (input.type === 'start') {
@@ -275,8 +252,7 @@ export async function runSupervisor(opts: {
   });
   emit({ type: 'ready' });
   try {
-    for (let line = await reader.next(); line !== null; line = await reader.next())
-      handleLine(line);
+    for (let line = await reader.next(); line !== null; line = await reader.next()) handleLine(line);
   } finally {
     await active?.shutdown();
     reader.close();

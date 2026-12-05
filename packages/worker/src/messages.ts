@@ -23,14 +23,7 @@ type MessageRow = {
   streamBlockId?: string;
 };
 
-const {
-  agents: AG,
-  conversations: CV,
-  channels: CH,
-  channelMessages: CM,
-  agentRuns: AR,
-  messages: MSG,
-} = schema;
+const { agents: AG, conversations: CV, channels: CH, channelMessages: CM, agentRuns: AR, messages: MSG } = schema;
 
 function parseToolInput(raw: string | undefined): unknown {
   if (raw === undefined) return {};
@@ -51,8 +44,7 @@ function buildMessageRows(events: S.ChatEvent[]): MessageRow[] {
   ];
   const questions = new Map<string, S.PublicRunQuestion>();
   const answered = new Set<string>();
-  for (const e of events)
-    if (e.type === 'question_updated') questions.set(e.question.toolUseId, e.question);
+  for (const e of events) if (e.type === 'question_updated') questions.set(e.question.toolUseId, e.question);
 
   for (const e of events) {
     if (e.type === 'assistant_text' && e.text.trim().length > 0) {
@@ -123,11 +115,7 @@ function buildMessageRows(events: S.ChatEvent[]): MessageRow[] {
 
   for (const id of new Set([...names.keys(), ...questions.keys()])) {
     if (answered.has(id)) continue;
-    const [question, parentToolUseId, sdkMessageUuid] = [
-      questions.get(id),
-      parents.get(id),
-      uuids.get(id),
-    ];
+    const [question, parentToolUseId, sdkMessageUuid] = [questions.get(id), parents.get(id), uuids.get(id)];
     rows.push({
       role: 'tool',
       content: {
@@ -201,12 +189,7 @@ export async function persistRunMessages(
   let openuiDiagnostics: ReturnType<typeof resolveOpenUiResponseDetailed>['diagnostics'] = [];
 
   const result = await db.transaction(async (tx) => {
-    const [agent] = await tx
-      .select({ id: AG.id })
-      .from(AG)
-      .where(eq(AG.id, input.agentId))
-      .limit(1)
-      .for('key share');
+    const [agent] = await tx.select({ id: AG.id }).from(AG).where(eq(AG.id, input.agentId)).limit(1).for('key share');
     if (!agent) return { written: false, messages: [] };
 
     const convWhere = and(eq(CV.id, input.conversationId), eq(CV.agentId, input.agentId));
@@ -214,12 +197,7 @@ export async function persistRunMessages(
     if (!lane) return { written: false, messages: [] };
 
     if (lane.channelId !== null) {
-      const [ch] = await tx
-        .select({ id: CH.id })
-        .from(CH)
-        .where(eq(CH.id, lane.channelId))
-        .limit(1)
-        .for('update');
+      const [ch] = await tx.select({ id: CH.id }).from(CH).where(eq(CH.id, lane.channelId)).limit(1).for('update');
       if (!ch) return { written: false, messages: [] };
     }
     const [conv] = await tx
@@ -308,9 +286,7 @@ export async function persistRunMessages(
         const [existing] = await tx
           .select({ id: CM.id })
           .from(CM)
-          .where(
-            and(eq(CM.channelId, lane.channelId), eq(CM.runId, input.runId), eq(CM.kind, 'agent')),
-          )
+          .where(and(eq(CM.channelId, lane.channelId), eq(CM.runId, input.runId), eq(CM.kind, 'agent')))
           .orderBy(desc(CM.createdAt), desc(CM.id))
           .limit(1);
         [channelMessage] = existing
@@ -331,8 +307,7 @@ export async function persistRunMessages(
                 sourceMessageId,
               })
               .returning();
-        if (channelMessage)
-          await tx.update(CH).set({ updatedAt: new Date() }).where(eq(CH.id, lane.channelId));
+        if (channelMessage) await tx.update(CH).set({ updatedAt: new Date() }).where(eq(CH.id, lane.channelId));
       }
     }
 
@@ -346,8 +321,7 @@ export async function persistRunMessages(
     if (
       lane.channelId !== null &&
       run.channelTriggerMessageId !== null &&
-      (input.modelExecuted === true ||
-        input.events.some((e) => e.type === 'tool_start' || e.type === 'tool_result'))
+      (input.modelExecuted === true || input.events.some((e) => e.type === 'tool_start' || e.type === 'tool_result'))
     ) {
       await repo.chat.consumeChannelContext(tx, {
         channelId: lane.channelId,
@@ -356,8 +330,7 @@ export async function persistRunMessages(
         channelMessageId: run.channelTriggerMessageId,
       });
     }
-    if (input.replacesRunId !== undefined)
-      await tx.delete(AR).where(eq(AR.id, input.replacesRunId));
+    if (input.replacesRunId !== undefined) await tx.delete(AR).where(eq(AR.id, input.replacesRunId));
 
     return {
       written: true,

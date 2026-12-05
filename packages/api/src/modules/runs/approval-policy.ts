@@ -5,10 +5,7 @@ import type { RequestContext as Ctx } from '../../http/context.js';
 import { isRunCancelRequested } from '../../queue/producer.js';
 import { summarizeToolArguments } from './tool-arguments.js';
 
-type ToolDef = Pick<
-  S.ApiTool,
-  'id' | 'name' | 'method' | 'pathTemplate' | 'approvalMode' | 'paramsIn'
->;
+type ToolDef = Pick<S.ApiTool, 'id' | 'name' | 'method' | 'pathTemplate' | 'approvalMode' | 'paramsIn'>;
 type ApprovalTool = ToolDef & { baseUrl: string };
 const runs = repo.runs;
 const TKEYS = ['id', 'method', 'pathTemplate', 'approvalMode', 'paramsIn'] as const;
@@ -74,10 +71,7 @@ export async function getRunApprovalTool(
 ): Promise<ApprovalTool | null> {
   const snap = await runs.getRunServerSnapshot(db, runId, serverId);
   if (snap && snap.kind !== 'generated') return null;
-  const p = [
-    repo.servers.getServer(db, serverId),
-    repo.servers.getApiToolByName(db, serverId, toolName),
-  ] as const;
+  const p = [repo.servers.getServer(db, serverId), repo.servers.getApiToolByName(db, serverId, toolName)] as const;
   const [srv, cur] = await Promise.all(p);
   if (srv?.kind !== 'generated' || !cur?.enabled) return null;
   const rawBase = (snap ?? srv).config.baseUrl;

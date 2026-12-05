@@ -132,9 +132,7 @@ export function WelcomeState({ agent }: { agent: AgentSummary | null }) {
               height={637}
               className="h-auto w-24 shrink-0 object-contain"
             />
-            <h2 className="min-w-0 flex-1 text-2xl font-medium tracking-display text-fg">
-              今天想完成什么？
-            </h2>
+            <h2 className="min-w-0 flex-1 text-2xl font-medium tracking-display text-fg">今天想完成什么？</h2>
           </>
         ) : (
           <>
@@ -143,9 +141,7 @@ export function WelcomeState({ agent }: { agent: AgentSummary | null }) {
             </div>
             <div className="min-w-0 flex-1 space-y-1">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <h2 className="min-w-0 break-words text-2xl font-medium tracking-display text-fg">
-                  {agent.name}
-                </h2>
+                <h2 className="min-w-0 break-words text-2xl font-medium tracking-display text-fg">{agent.name}</h2>
                 {role && role !== agent.name.trim() && <Badge variant="secondary">{role}</Badge>}
               </div>
               <p className="min-w-0 max-w-[65ch] break-words line-clamp-2 text-sm text-muted-foreground">

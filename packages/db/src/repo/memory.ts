@@ -12,16 +12,7 @@ import type { Database, DbHandle } from '../client.js';
 import { newId } from '../id.js';
 import { agentRuns, agents, memoryChanges, memoryReviews } from '../schema.js';
 import { getAgentVersion } from './agents.js';
-import {
-  countWhere,
-  getById,
-  getOne,
-  insertOne,
-  keysetPage,
-  listKeyset,
-  listRows,
-  updateOne,
-} from './crud.js';
+import { countWhere, getById, getOne, insertOne, keysetPage, listKeyset, listRows, updateOne } from './crud.js';
 import { getDepartmentIdForBusinessId } from './governance.js';
 
 export type MemoryChangeRow = typeof memoryChanges.$inferSelect;
@@ -38,19 +29,13 @@ type ChangeFilter = {
 const changeOrder = [desc(memoryChanges.createdAt), desc(memoryChanges.id)];
 
 function changeFilters(o: ChangeFilter): SQL[] {
-  const f: SQL[] = [
-    eq(memoryChanges.agentId, o.agentId),
-    sql`${memoryChanges.target}->>'kind' = ${o.kind}`,
-  ];
+  const f: SQL[] = [eq(memoryChanges.agentId, o.agentId), sql`${memoryChanges.target}->>'kind' = ${o.kind}`];
   if (o.slug !== undefined) f.push(sql`${memoryChanges.target}->>'slug' = ${o.slug}`);
   if (o.name !== undefined) {
     const own = sql`${memoryChanges.target}->>'name' = ${o.name}`;
     f.push(
       o.includeIndexChanges
-        ? (or(
-            own,
-            sql`${memoryChanges.before}->'index' IS DISTINCT FROM ${memoryChanges.after}->'index'`,
-          ) as SQL)
+        ? (or(own, sql`${memoryChanges.before}->'index' IS DISTINCT FROM ${memoryChanges.after}->'index'`) as SQL)
         : own,
     );
   }
@@ -72,17 +57,10 @@ export const findChange = (db: Database, id: string) => getById(db, memoryChange
 export const findChangeByReverses = (db: Database, reversesChangeId: string) =>
   getOne(db, memoryChanges, eq(memoryChanges.reversesChangeId, reversesChangeId));
 
-export const listPersonalChanges = (
-  db: Database,
-  businessId: string,
-  opts: { cursor?: string; limit: number },
-) =>
+export const listPersonalChanges = (db: Database, businessId: string, opts: { cursor?: string; limit: number }) =>
   listKeyset(db, memoryChanges, {
     ...opts,
-    where: [
-      eq(memoryChanges.businessId, businessId),
-      sql`${memoryChanges.target}->>'kind' = 'personal'`,
-    ],
+    where: [eq(memoryChanges.businessId, businessId), sql`${memoryChanges.target}->>'kind' = 'personal'`],
   });
 
 export const listFilteredChanges = (db: Database, opts: ChangeFilter & { limit: number }) =>
@@ -105,11 +83,7 @@ export const listFilteredChangesPage = (
 export const countFilteredChanges = (db: Database, opts: ChangeFilter) =>
   countWhere(db, memoryChanges, ...changeFilters(opts));
 
-export async function latestChangeCreatedAtByTarget(
-  db: Database,
-  agentId: string,
-  kind: ChangeFilter['kind'],
-) {
+export async function latestChangeCreatedAtByTarget(db: Database, agentId: string, kind: ChangeFilter['kind']) {
   const rows = await db.execute<{ name: string | null; latest: Date | string }>(sql`
     select entries.name as name, max(entries.created_at) as latest from (
       select ${memoryChanges.target}->>'name' as name, ${memoryChanges.createdAt} as created_at
@@ -122,8 +96,7 @@ export async function latestChangeCreatedAtByTarget(
   `);
   const latest = new Map<string, Date>();
   for (const r of rows) {
-    if (r.name !== null)
-      latest.set(r.name, r.latest instanceof Date ? r.latest : new Date(r.latest));
+    if (r.name !== null) latest.set(r.name, r.latest instanceof Date ? r.latest : new Date(r.latest));
   }
   return latest;
 }
@@ -216,16 +189,10 @@ export async function createReviewWithRun(
   });
 }
 
-export const findReview = (db: Database, runId: string) =>
-  getOne(db, memoryReviews, eq(memoryReviews.runId, runId));
+export const findReview = (db: Database, runId: string) => getOne(db, memoryReviews, eq(memoryReviews.runId, runId));
 
 export const findReviewByRequest = (db: Database, businessId: string, requestKey: string) =>
-  getOne(
-    db,
-    memoryReviews,
-    eq(memoryReviews.businessId, businessId),
-    eq(memoryReviews.requestKey, requestKey),
-  );
+  getOne(db, memoryReviews, eq(memoryReviews.businessId, businessId), eq(memoryReviews.requestKey, requestKey));
 
 export async function findReviewForUser(
   db: Database,
@@ -252,14 +219,9 @@ export async function listReviewsForUser(
     .where(
       and(
         eq(agentRuns.id, memoryReviews.runId),
-        opts.conversationId !== undefined
-          ? eq(agentRuns.conversationId, opts.conversationId)
-          : undefined,
+        opts.conversationId !== undefined ? eq(agentRuns.conversationId, opts.conversationId) : undefined,
         opts.agentId !== undefined
-          ? or(
-              eq(agentRuns.agentId, opts.agentId),
-              sql`${memoryReviews.target}->>'agentId' = ${opts.agentId}`,
-            )
+          ? or(eq(agentRuns.agentId, opts.agentId), sql`${memoryReviews.target}->>'agentId' = ${opts.agentId}`)
           : undefined,
       ),
     );
@@ -303,10 +265,7 @@ export function rejectReviewIfRunNotActive(db: Database, runId: string) {
     if (review.decision === 'applied') return 'applied' as const;
     if (review.decision === 'rejected') return 'already_rejected' as const;
     if (run?.status === 'queued' || run?.status === 'running') return 'run_active' as const;
-    await tx
-      .update(memoryReviews)
-      .set({ decision: 'rejected' })
-      .where(eq(memoryReviews.runId, runId));
+    await tx.update(memoryReviews).set({ decision: 'rejected' }).where(eq(memoryReviews.runId, runId));
     return 'rejected' as const;
   });
 }
@@ -325,8 +284,5 @@ export const updateReviewDecisionIfPending = (
     eq(memoryReviews.decision, 'pending'),
   );
 
-export const updateReviewProposal = (
-  db: Database,
-  runId: string,
-  proposal: MemoryReviewProposal | null,
-) => updateOne(db, memoryReviews, { proposal }, eq(memoryReviews.runId, runId));
+export const updateReviewProposal = (db: Database, runId: string, proposal: MemoryReviewProposal | null) =>
+  updateOne(db, memoryReviews, { proposal }, eq(memoryReviews.runId, runId));

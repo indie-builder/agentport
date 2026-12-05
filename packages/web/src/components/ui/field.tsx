@@ -1,17 +1,10 @@
 import * as P from '@ui-sdk/react/field';
 import { type ComponentProps, cloneElement, type ReactElement, useMemo } from 'react';
-import {
-  defined,
-  mergeClassName,
-  type OptClass,
-  styled,
-  vstyled,
-} from '@/components/ui/part-class';
+import { defined, mergeClassName, type OptClass, styled, vstyled } from '@/components/ui/part-class';
 import { cn } from '@/lib/cn';
 
 type DataFlag = boolean | string | undefined;
-const flag = (v: DataFlag): true | undefined =>
-  v === true || v === '' || v === 'true' ? true : undefined;
+const flag = (v: DataFlag): true | undefined => (v === true || v === '' || v === 'true' ? true : undefined);
 const TONE = {
   default: '',
   danger: 'text-destructive',
@@ -28,8 +21,7 @@ const ORIENT = {
 const LBL_VAR = {
   default: 'w-fit items-center gap-2 font-medium',
   plain: 'w-fit items-center gap-2 font-normal',
-  option:
-    'w-full cursor-pointer items-start gap-2 rounded-item border border-line px-3 py-2.5 font-normal',
+  option: 'w-full cursor-pointer items-start gap-2 rounded-item border border-line px-3 py-2.5 font-normal',
 } as const;
 
 export const FieldSet = ({
@@ -85,10 +77,7 @@ export const Field = ({
     data-orientation={orientation ?? 'vertical'}
     {...defined({ invalid: invalid ?? flag(di), disabled: disabled ?? flag(dd) })}
     className={mergeClassName(
-      cn(
-        'group/field flex w-full gap-2 data-invalid:text-destructive',
-        ORIENT[orientation ?? 'vertical'],
-      ),
+      cn('group/field flex w-full gap-2 data-invalid:text-destructive', ORIENT[orientation ?? 'vertical']),
       className,
     )}
     {...props}
@@ -161,9 +150,7 @@ export function FieldError(
   const { className, inline = false, children, errors, match, role = 'alert', ...props } = rawProps;
   const content = useMemo(() => {
     if (typeof children === 'function' || children) return children;
-    const msgs = [
-      ...new Set(errors?.map((e) => e?.message).filter((m): m is string => Boolean(m)) ?? []),
-    ];
+    const msgs = [...new Set(errors?.map((e) => e?.message).filter((m): m is string => Boolean(m)) ?? [])];
     return msgs.length <= 1 ? (
       (msgs[0] ?? null)
     ) : (

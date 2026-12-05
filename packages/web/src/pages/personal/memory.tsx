@@ -50,8 +50,7 @@ export function PersonalReviewsPage() {
   const me = useQuery(meQuery);
   const s = useSearch({ from: '/_shell/personal/reviews' });
   const nav = useNavigate({ from: '/personal/reviews' });
-  const go = (p: Record<string, unknown>) =>
-    void nav({ to: '/personal/reviews', search: (c) => ({ ...c, ...p }) });
+  const go = (p: Record<string, unknown>) => void nav({ to: '/personal/reviews', search: (c) => ({ ...c, ...p }) });
   return (
     <P.Page>
       <MemoryReviews

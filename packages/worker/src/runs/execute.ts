@@ -20,11 +20,7 @@ import {
 import type { ModelProxy } from '../model-proxy.js';
 import * as Fin from '../run-finish.js';
 import * as RC from '../runner-client.js';
-import {
-  memoryMountFor,
-  type SessionSandboxes,
-  type SessionSandboxLease,
-} from '../sandbox/sessions.js';
+import { memoryMountFor, type SessionSandboxes, type SessionSandboxLease } from '../sandbox/sessions.js';
 import * as WS from '../session-workspace.js';
 import * as Out from './outputs.js';
 import { checkQueuedAgentActive, checkQueuedRunAccess, runExecutionSubject } from './run-access.js';
@@ -69,8 +65,7 @@ function claimRun(db: Db, runId: string, trigger: typeof AR.$inferSelect.trigger
       .where(eq(AR.id, runId))
       .limit(1)
       .for('update');
-    if (!cur || (cur.status !== 'queued' && !R.isNeverStartedFailure(cur)))
-      return 'not_claimable' as const;
+    if (!cur || (cur.status !== 'queued' && !R.isNeverStartedFailure(cur))) return 'not_claimable' as const;
     if (trigger === 'review') {
       const [rev] = await tx
         .select({ decision: MR.decision })
@@ -102,17 +97,8 @@ async function executeRunInSandbox(
   runLog: Logger,
   st: ExecState,
 ): Promise<RC.SandboxRunOutcome> {
-  const {
-    db,
-    client,
-    config,
-    logger,
-    workspacesDir,
-    hostWorkspacesDir,
-    sandboxClosing,
-    sessionSandboxes,
-    modelProxy,
-  } = deps;
+  const { db, client, config, logger, workspacesDir, hostWorkspacesDir, sandboxClosing, sessionSandboxes, modelProxy } =
+    deps;
   const { runId, prompt, replacesRunId, forkFromMessageUuid: jobForkFrom } = data;
   const { agentId, conversationId } = run;
   const hostPath = (d: string) => WS.toHostWorkspacePath({ workspacesDir, hostWorkspacesDir }, d);
@@ -159,9 +145,7 @@ async function executeRunInSandbox(
   );
   if (def && !def.resources.runtimeEnvironment) throw new Error('运行定义缺少固定的运行环境');
   const rteVer =
-    !def || agent.isDefault
-      ? {}
-      : { runtimeEnvironmentVersionId: def.resources.runtimeEnvironment?.versionId ?? null };
+    !def || agent.isDefault ? {} : { runtimeEnvironmentVersionId: def.resources.runtimeEnvironment?.versionId ?? null };
   const subAgentMemoryDirs = paths.subAgentMemoryDirs.map((d) => ({
     slug: d.slug,
     memoryDir: hostPath(d.memoryDir),
@@ -218,10 +202,7 @@ async function executeRunInSandbox(
   st.userMsgId = userMsg.id;
 
   const chosenOut = Out.selectedOutput(userMsg.content);
-  const basePrompt = Out.promptWithOpenUiAction(
-    data.regenerateContent?.openuiAction ?? userMsg.content,
-    prompt,
-  );
+  const basePrompt = Out.promptWithOpenUiAction(data.regenerateContent?.openuiAction ?? userMsg.content, prompt);
   const taskPrompt = Out.promptWithAttachments(
     Out.promptWithSelectedOutput(basePrompt, chosenOut),
     S.messageAttachments(userMsg.content),
@@ -261,10 +242,8 @@ async function executeRunInSandbox(
   st.outPrepared = true;
 
   const startedAt = Date.now();
-  const resumeSessionId =
-    replacesRunId !== undefined && jobForkFrom === undefined ? null : sdkState.sdkSessionId;
-  const forkFrom =
-    replacesRunId !== undefined ? jobForkFrom : (sdkState.forkFromSdkMessageUuid ?? undefined);
+  const resumeSessionId = replacesRunId !== undefined && jobForkFrom === undefined ? null : sdkState.sdkSessionId;
+  const forkFrom = replacesRunId !== undefined ? jobForkFrom : (sdkState.forkFromSdkMessageUuid ?? undefined);
   const task: S.SandboxTaskInput = {
     prompt: taskPrompt,
     model: eff.model,
@@ -301,10 +280,7 @@ async function executeRunInSandbox(
   };
 
   const questions = {
-    request: async (
-      ev: { requestId: string; toolUseId: string; questions: S.NativeQuestion[] },
-      expiresAt: Date,
-    ) => {
+    request: async (ev: { requestId: string; toolUseId: string; questions: S.NativeQuestion[] }, expiresAt: Date) => {
       const q = await R.createQuestion(db, { runId, ...ev, expiresAt });
       if (run.initiatedBy) {
         const note = {
@@ -317,9 +293,7 @@ async function executeRunInSandbox(
         };
         await repo.notifications
           .createNotification(db, note)
-          .catch((e) =>
-            runLog.warn({ err: e, runId, requestId: ev.requestId }, 'question notification failed'),
-          );
+          .catch((e) => runLog.warn({ err: e, runId, requestId: ev.requestId }, 'question notification failed'));
       }
       return q;
     },
@@ -377,9 +351,7 @@ async function settleAndFinalize(
       await releaseNoReuse(outcome, true);
     });
   }
-  await R.clearRunTokens(db, runId).catch((err) =>
-    runLog.warn({ err }, 'failed to clear run tokens'),
-  );
+  await R.clearRunTokens(db, runId).catch((err) => runLog.warn({ err }, 'failed to clear run tokens'));
   modelProxy.revokeToken(runId);
 
   const outId = { workspacesDir, hostWorkspacesDir, slug: st.slug, conversationId, runId };
@@ -409,8 +381,7 @@ async function settleAndFinalize(
     (outcome.inputTokens ?? 0) > 0 ||
     (outcome.outputTokens ?? 0) > 0 ||
     outcome.events.some((e) => e.type === 'tool_start' || e.type === 'tool_result');
-  const sdkSessionId =
-    willRetry || (run.channelId !== null && !modelExecuted) ? undefined : outcome.sessionId;
+  const sdkSessionId = willRetry || (run.channelId !== null && !modelExecuted) ? undefined : outcome.sessionId;
   const forked = outcome.events.find((e) => e.type === 'session_forked');
   let persistedMsgs: PersistedMessage[] = [];
   let chMsg: PersistedChannelMessage | undefined;
@@ -472,8 +443,7 @@ async function settleAndFinalize(
   const appendErr = (s: string) => {
     if (!willRetry) outcome = { ...outcome, error: `${outcome.error ?? outcome.status}${s}` };
   };
-  if (!msgsWritten && !skipPersist)
-    appendErr(`${MESSAGES_NOT_SAVED_MARKER}${msgSaveErr ?? '消息保存被拒绝'}`);
+  if (!msgsWritten && !skipPersist) appendErr(`${MESSAGES_NOT_SAVED_MARKER}${msgSaveErr ?? '消息保存被拒绝'}`);
   if (outSettleErr) appendErr(`；产出停稳状态保存失败，产出未发布：${outSettleErr}`);
   if (st.outputsHostPath !== null && st.userMsgId !== null && msgsWritten && !outSettleErr) {
     try {
@@ -568,9 +538,7 @@ async function settleAndFinalize(
       ...(cur.costUsd === null ? {} : { costUsd: Number(cur.costUsd) }),
       ...(cur.turns === null ? {} : { turns: cur.turns }),
       ...(cur.error === null ? {} : { error: cur.error }),
-      ...(cur.errorKind === null
-        ? {}
-        : { failure: new core.RunFailure(cur.errorKind, cur.error ?? cur.status) }),
+      ...(cur.errorKind === null ? {} : { failure: new core.RunFailure(cur.errorKind, cur.error ?? cur.status) }),
     };
     await Fin.publishRunFinished({
       db,
@@ -580,10 +548,7 @@ async function settleAndFinalize(
       audit: audit(),
     });
   }
-  runLog.info(
-    { status: outcome.status, costUsd: outcome.costUsd, latencyMs: st.latencyMs },
-    'agent run finished',
-  );
+  runLog.info({ status: outcome.status, costUsd: outcome.costUsd, latencyMs: st.latencyMs }, 'agent run finished');
   if (retryable && won) throw new Error(`retryable sandbox failure: ${outcome.error ?? 'unknown'}`);
 }
 
@@ -623,8 +588,7 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
       });
     return;
   }
-  if (claim === 'not_claimable')
-    return void runLog.info('run externally terminated before claim, skipping');
+  if (claim === 'not_claimable') return void runLog.info('run externally terminated before claim, skipping');
   if (run.trigger === 'review') {
     return executeMemoryReview(
       db,
@@ -676,18 +640,14 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
     try {
       outcome = await executeRunInSandbox(deps, run, parsed.data, subject, runLog, st);
     } catch (err) {
-      const error =
-        err instanceof core.RunFailure || err instanceof Error ? err.message : String(err);
+      const error = err instanceof core.RunFailure || err instanceof Error ? err.message : String(err);
       runLog.error({ err }, 'agent run crashed');
       const cleanupId = H.cleanupSandboxIdOf(err);
       outcome = {
-        status:
-          err instanceof core.RunFailure && err.reason === 'cancelled' ? 'cancelled' : 'failed',
+        status: err instanceof core.RunFailure && err.reason === 'cancelled' ? 'cancelled' : 'failed',
         ...(err instanceof core.RunFailure ? { failure: err } : {}),
         sandboxId: cleanupId ?? st.lease?.sandboxId ?? '',
-        settlement: cleanupId
-          ? { state: 'unconfirmed', error }
-          : { state: 'stopped', code: null, signal: null },
+        settlement: cleanupId ? { state: 'unconfirmed', error } : { state: 'stopped', code: null, signal: null },
         ...(cleanupId ? { cleanupError: error } : {}),
         error,
         events: [],

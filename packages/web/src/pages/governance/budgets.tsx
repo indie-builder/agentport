@@ -1,14 +1,7 @@
 import * as S from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { EllipsisVertical, Pencil, Trash2 } from 'lucide-react';
-import {
-  type ComponentProps,
-  type ReactNode,
-  type RefObject,
-  useEffect,
-  useRef,
-  useState,
-} from 'react';
+import { type ComponentProps, type ReactNode, type RefObject, useEffect, useRef, useState } from 'react';
 import {
   type Control,
   Controller,
@@ -79,8 +72,7 @@ type ColSpec<T> = [
   string?,
   (keyof T | ((r: T) => string | number | null))?,
 ];
-const pw = (w: string) =>
-  w.includes('/') ? `minmax(${w.split('/')[0]}px,${w.split('/')[1]}fr)` : `${w}px`;
+const pw = (w: string) => (w.includes('/') ? `minmax(${w.split('/')[0]}px,${w.split('/')[1]}fr)` : `${w}px`);
 export const mkCols = <T,>(specs: (ColSpec<T> | false)[]): DataColumn<T>[] =>
   specs
     .filter((s): s is ColSpec<T> => Boolean(s))
@@ -113,14 +105,7 @@ export function RowMenu({
     <DM.DropdownMenu>
       <DM.DropdownMenuTrigger
         render={
-          <Button
-            variant="ghost"
-            size="icon-sm"
-            aria-label="更多操作"
-            onFocus={cap}
-            onPointerDown={cap}
-            onClick={cap}
-          >
+          <Button variant="ghost" size="icon-sm" aria-label="更多操作" onFocus={cap} onPointerDown={cap} onClick={cap}>
             <EllipsisVertical aria-hidden="true" />
           </Button>
         }
@@ -235,10 +220,8 @@ export function AccountCombobox({
   const settled = useDebouncedValue(searchQuery.trim(), 300);
   const accounts = Q.useGovernanceIdentities(settled, !disabled);
   const cache = useRef(new Map<string, { label: string; account?: S.GovernanceIdentity }>());
-  for (const a of accounts.data ?? [])
-    cache.current.set(a.businessId, { label: acctLabel(a), account: a });
-  if (value && valueLabel && !cache.current.has(value))
-    cache.current.set(value, { label: valueLabel });
+  for (const a of accounts.data ?? []) cache.current.set(a.businessId, { label: acctLabel(a), account: a });
+  if (value && valueLabel && !cache.current.has(value)) cache.current.set(value, { label: valueLabel });
 
   const resolved = value ? (cache.current.get(value)?.label ?? valueLabel ?? value) : '';
   const [inputQuery, setInputQuery] = useState(resolved);
@@ -247,9 +230,7 @@ export function AccountCombobox({
   }, [open, resolved]);
 
   const excluded = new Set(excludeBusinessIds);
-  const items = (accounts.data ?? []).filter(
-    (a) => !excluded.has(a.businessId) && (!activeOnly || a.accountActive),
-  );
+  const items = (accounts.data ?? []).filter((a) => !excluded.has(a.businessId) && (!activeOnly || a.accountActive));
   const status = disabled
     ? 'idle'
     : accounts.isError
@@ -267,13 +248,10 @@ export function AccountCombobox({
         disabled={disabled}
         filter={false}
         status={status}
-        itemToLabel={(k) =>
-          cache.current.get(k)?.label ?? (k === value && valueLabel ? valueLabel : k)
-        }
+        itemToLabel={(k) => cache.current.get(k)?.label ?? (k === value && valueLabel ? valueLabel : k)}
         onQueryChange={(next, d) => {
           setInputQuery(next);
-          if (!d.composing && (d.reason === 'input-change' || d.reason === 'clear-press'))
-            setSearchQuery(next);
+          if (!d.composing && (d.reason === 'input-change' || d.reason === 'clear-press')) setSearchQuery(next);
         }}
         onOpenChange={(next) => {
           setOpen(next);
@@ -281,10 +259,7 @@ export function AccountCombobox({
         }}
         onValueChange={(next) => {
           const nextId = next ?? '';
-          const hit =
-            items.find((a) => a.businessId === nextId) ??
-            cache.current.get(nextId)?.account ??
-            null;
+          const hit = items.find((a) => a.businessId === nextId) ?? cache.current.get(nextId)?.account ?? null;
           if (hit) cache.current.set(hit.businessId, { label: acctLabel(hit), account: hit });
           onChange(nextId, hit);
         }}
@@ -300,28 +275,18 @@ export function AccountCombobox({
             placeholder={placeholder}
             withTrigger
           />
-          <Cmb.ComboboxTrigger
-            variant="ghost"
-            aria-label={`展开${label}列表`}
-            className="absolute right-1.5"
-          />
+          <Cmb.ComboboxTrigger variant="ghost" aria-label={`展开${label}列表`} className="absolute right-1.5" />
         </div>
         <Cmb.ComboboxContent anchor={anchor}>
           <Cmb.ComboboxEmpty>
-            {accounts.isPending
-              ? '加载中…'
-              : accounts.isError
-                ? errorMessage(accounts.error)
-                : '没有匹配的账户'}
+            {accounts.isPending ? '加载中…' : accounts.isError ? errorMessage(accounts.error) : '没有匹配的账户'}
           </Cmb.ComboboxEmpty>
           <Cmb.ComboboxList>
             {items.map((a) => (
               <Cmb.ComboboxItem key={a.businessId} value={a.businessId} label={acctLabel(a)}>
                 <span className="flex min-w-0 flex-1 items-center gap-2">
                   <span className="min-w-0 truncate text-fg">{a.name}</span>
-                  <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">
-                    {a.businessId}
-                  </span>
+                  <span className="min-w-0 truncate font-mono text-xs text-muted-foreground">{a.businessId}</span>
                   {!a.accountActive && <StatusBadge>停用</StatusBadge>}
                 </span>
               </Cmb.ComboboxItem>
@@ -364,16 +329,8 @@ function BudgetFields({
   const editable = !budget;
   const depts = Q.useDepartments(editable && scopeKind === 'department');
   const agents = useQuery({ ...Q.agentsQuery, enabled: editable && scopeKind === 'agent' });
-  const kbs = Q.useGovernanceResources(
-    'knowledge_base',
-    '',
-    editable && scopeKind === 'knowledge_base',
-  );
-  const domains = Q.useGovernanceResources(
-    'data_domain',
-    '',
-    editable && scopeKind === 'data_domain',
-  );
+  const kbs = Q.useGovernanceResources('knowledge_base', '', editable && scopeKind === 'knowledge_base');
+  const domains = Q.useGovernanceResources('data_domain', '', editable && scopeKind === 'data_domain');
   const sources = {
     department: {
       q: depts,
@@ -407,13 +364,7 @@ function BudgetFields({
 
   return (
     <>
-      <FD.SelectField
-        control={form.control}
-        name="scopeKind"
-        label="范围类型"
-        options={SCOPE_OPTS}
-        disabled={locked}
-      />
+      <FD.SelectField control={form.control} name="scopeKind" label="范围类型" options={SCOPE_OPTS} disabled={locked} />
       <FD.FormField control={form.control} name="scopeId" label="范围" required disabled={locked}>
         {(field, { id, invalid, describedBy }) => (
           <>
@@ -465,9 +416,7 @@ function BudgetFields({
               </Sel.Select>
             )}
             {src?.q.isError && <FieldError>{errorMessage(src.q.error)}</FieldError>}
-            {editable && src?.paged && (
-              <CursorListFooter className="pt-2" query={src.paged} label="范围" />
-            )}
+            {editable && src?.paged && <CursorListFooter className="pt-2" query={src.paged} label="范围" />}
           </>
         )}
       </FD.FormField>
@@ -490,12 +439,7 @@ function BudgetFields({
           />
         )}
       </FD.FormField>
-      <FD.FormField
-        {...f}
-        name="alertRatio"
-        label="提醒阈值"
-        description="达到上限的该比例时提醒，例如 0.8 表示 80%。"
-      >
+      <FD.FormField {...f} name="alertRatio" label="提醒阈值" description="达到上限的该比例时提醒，例如 0.8 表示 80%。">
         {(_, { id, invalid, describedBy }) => (
           <NumberControl
             {...f}
@@ -542,9 +486,7 @@ export function BudgetsSection({
           <span className="block truncate font-medium text-fg" title={b.scopeName}>
             {b.scopeName}
           </span>
-          <span className="block truncate text-xs text-muted-foreground">
-            {SCOPE_LABEL[b.scopeKind]}
-          </span>
+          <span className="block truncate text-xs text-muted-foreground">{SCOPE_LABEL[b.scopeKind]}</span>
         </div>
       ),
       '180/1.5',
@@ -595,11 +537,7 @@ export function BudgetsSection({
     [
       'enabled',
       '状态',
-      (b) => (
-        <StatusBadge tone={b.enabled ? 'success' : 'default'}>
-          {b.enabled ? '启用' : '停用'}
-        </StatusBadge>
-      ),
+      (b) => <StatusBadge tone={b.enabled ? 'success' : 'default'}>{b.enabled ? '启用' : '停用'}</StatusBadge>,
       '84',
       '',
       (b) => (b.enabled ? 1 : 0),
@@ -622,9 +560,7 @@ export function BudgetsSection({
       (b) => (
         <RowMenu
           triggerRef={menuRef}
-          items={[
-            { icon: <Pencil aria-hidden="true" />, label: '编辑', onClick: () => setEditing(b) },
-          ]}
+          items={[{ icon: <Pencil aria-hidden="true" />, label: '编辑', onClick: () => setEditing(b) }]}
           onDelete={() => setDeleting(b)}
         />
       ),

@@ -1,13 +1,7 @@
 import type { KnowledgeContract } from '@agentport/contract/knowledge';
 import type { Router } from '@orpc/server';
 import type { RequestContext } from '../../http/context.js';
-import {
-  baseHandlers,
-  folderHandlers,
-  jobHandlers,
-  modelProfileHandlers,
-  tagHandlers,
-} from './bases.js';
+import { baseHandlers, folderHandlers, jobHandlers, modelProfileHandlers, tagHandlers } from './bases.js';
 import { authBase, depsOf, os } from './common.js';
 import { baseDocHandlers, chunkHandlers, documentHandlers, versionHandlers } from './documents.js';
 import { baseFaqHandlers, faqHandlers } from './faq.js';
@@ -25,11 +19,7 @@ export const knowledgeRouter: Router<KnowledgeContract, RequestContext> = os.rou
     ...baseWikiHandlers,
     ...baseFaqHandlers,
     evaluate: os.bases.evaluate.handler(async ({ input, context }) =>
-      evaluateBase(
-        depsOf(context),
-        await authBase(context, input.params.id, 'knowledge.execute'),
-        input.body,
-      ),
+      evaluateBase(depsOf(context), await authBase(context, input.params.id, 'knowledge.execute'), input.body),
     ),
   },
   folders: folderHandlers,

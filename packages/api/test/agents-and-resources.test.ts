@@ -1,12 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { hashMcpToken } from '@agentport/core';
 import { newId, repo, schema } from '@agentport/db';
-import {
-  type Agent,
-  DEFAULT_RUNTIME_DOCKERFILE,
-  SECRET_MASK,
-  type WorkspaceFiles,
-} from '@agentport/shared';
+import { type Agent, DEFAULT_RUNTIME_DOCKERFILE, SECRET_MASK, type WorkspaceFiles } from '@agentport/shared';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { unzipSync } from 'fflate';
 import { type IdObj, type Items, startSuite, T, type TestSuite } from './helpers.js';
@@ -88,12 +83,7 @@ describe.skipIf(!ready)('agents and resources', () => {
     const n1 = T.u('srv-stdio');
     s.tr.servers.push(n1);
     const p1 = { name: n1, kind: 'stdio', command: 'npx', args: ['-y', 'demo-mcp'] };
-    const stdioRes = await s.raw(
-      'POST',
-      'servers',
-      { ...p1, env: { API_KEY: 'super-secret-env' } },
-      201,
-    );
+    const stdioRes = await s.raw('POST', 'servers', { ...p1, env: { API_KEY: 'super-secret-env' } }, 201);
     const stdio = stdioRes.json<IdObj>();
     expect(stdio).toMatchObject({ kind: 'stdio', env: { API_KEY: SECRET_MASK } });
     expect(stdioRes.body).not.toContain('super-secret-env');

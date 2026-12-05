@@ -61,11 +61,7 @@ export function promptWithOpenUiAction(content: unknown, fallback: string): stri
       if (!isRecord(p)) continue;
       if (p.type === 'text' && text === null && typeof p.text === 'string') text = p.text;
       // 校验后保留原始对象，避免 zod strip 契约外字段（如 params）丢上下文
-      else if (
-        p.type === 'openui_action' &&
-        action === null &&
-        S.openUiActionPartSchema.safeParse(p).success
-      ) {
+      else if (p.type === 'openui_action' && action === null && S.openUiActionPartSchema.safeParse(p).success) {
         action = p;
       }
     }
@@ -93,9 +89,7 @@ export function promptWithOpenUiAction(content: unknown, fallback: string): stri
   return payload === '{}' ? base : `${base}\n\n[openui_action] ${payload}`;
 }
 
-export async function prepareRunOutputs(
-  input: RunOutputsIdentity & { sourceRunId?: string; sourcePath?: string },
-) {
+export async function prepareRunOutputs(input: RunOutputsIdentity & { sourceRunId?: string; sourcePath?: string }) {
   const dir = await core.prepareOutputDraft({ root: input.workspacesDir, ...input });
   return { dir, hostPath: toHostWorkspacePath(input, dir) };
 }
@@ -112,10 +106,7 @@ export async function lastMessageIdOfRun(db: Database, runId: string) {
   return row.id;
 }
 
-export const recordOutputSandboxSettlement = (
-  id: RunOutputsIdentity,
-  outcome: { settlement: S.ExecutionSettlement },
-) =>
+export const recordOutputSandboxSettlement = (id: RunOutputsIdentity, outcome: { settlement: S.ExecutionSettlement }) =>
   core.setOutputDraftBlocked(
     { root: id.workspacesDir, ...id },
     outcome.settlement.state === 'stopped' ? null : outcome.settlement.error,
@@ -134,8 +125,7 @@ export async function publishRunOutputsIfSettled(
   },
 ): Promise<{ published: boolean; problem?: string }> {
   const storage = { root: id.workspacesDir, ...id };
-  if (input.cleanupError !== undefined)
-    await core.setOutputDraftBlocked(storage, input.cleanupError);
+  if (input.cleanupError !== undefined) await core.setOutputDraftBlocked(storage, input.cleanupError);
   if (input.messagesWritten === false) {
     return {
       published: false,
@@ -154,10 +144,7 @@ export async function publishRunOutputsIfSettled(
     ...storage,
     status: input.status,
     userMessageId: input.userMessageId,
-    afterMessageId:
-      typeof input.afterMessageId === 'string'
-        ? input.afterMessageId
-        : await input.afterMessageId(),
+    afterMessageId: typeof input.afterMessageId === 'string' ? input.afterMessageId : await input.afterMessageId(),
   });
   await core.setOutputDraftBlocked(storage, null);
   return { published: true };
@@ -174,8 +161,7 @@ async function findSessionFile(sessionsRoot: string, sessionId: string): Promise
   const projects = join(sessionsRoot, 'projects');
   const pInfo = await lstatOrNull(projects);
   if (!pInfo) return null;
-  if (pInfo.isSymbolicLink() || !pInfo.isDirectory())
-    core.fail('INVALID_INPUT', 'fork 转写目录不是普通目录');
+  if (pInfo.isSymbolicLink() || !pInfo.isDirectory()) core.fail('INVALID_INPUT', 'fork 转写目录不是普通目录');
   const reader = await opendir(projects);
   try {
     let seen = 0;
@@ -221,8 +207,7 @@ export async function readForkUuidMap(
     }
     if (!isRecord(entry) || typeof entry.uuid !== 'string' || !isRecord(entry.forkedFrom)) return;
     const from = entry.forkedFrom.messageUuid;
-    if (typeof from === 'string' && wanted.has(from) && from !== entry.uuid)
-      map.push({ from, to: entry.uuid });
+    if (typeof from === 'string' && wanted.has(from) && from !== entry.uuid) map.push({ from, to: entry.uuid });
     if (map.length > 100_000) core.fail('INVALID_INPUT', 'fork 转写映射条数超过上限');
   };
   const reader = Bun.file(file).stream().getReader();

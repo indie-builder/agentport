@@ -50,9 +50,7 @@ async function pingRedis(deps: AppContext): Promise<number> {
 
 async function collectMetrics(deps: AppContext): Promise<HealthMetrics> {
   const [queue, knowledgeQueue, redis, dbPing] = await Promise.all([
-    attempt(deps.log, 'queue', () =>
-      jobCounts(getQueue(), { waitingTimeoutMs: WAITING_TIMEOUT_MS }),
-    ),
+    attempt(deps.log, 'queue', () => jobCounts(getQueue(), { waitingTimeoutMs: WAITING_TIMEOUT_MS })),
     attempt(deps.log, 'knowledge queue', () =>
       jobCounts(getKnowledgeQueue(), { waitingTimeoutMs: WAITING_TIMEOUT_MS }),
     ),
@@ -86,14 +84,10 @@ export function closeHealth(): void {
 }
 
 export function registerHealthHttp(app: Hono<HttpEnv>): void {
-  app.get(
-    '/health/metrics',
-    access({ kind: 'permission', permissionId: 'operations.read' }),
-    async (c) => c.json(await collectMetrics(requestContext(c))),
+  app.get('/health/metrics', access({ kind: 'permission', permissionId: 'operations.read' }), async (c) =>
+    c.json(await collectMetrics(requestContext(c))),
   );
-  app.get('/health/live', access({ kind: 'public', reason: 'liveness probe' }), (c) =>
-    c.json({ status: 'ok' }),
-  );
+  app.get('/health/live', access({ kind: 'public', reason: 'liveness probe' }), (c) => c.json({ status: 'ok' }));
   app.get('/health/ready', access({ kind: 'public', reason: 'readiness probe' }), async (c) => {
     const ctx = requestContext(c);
     const [db, redis] = await Promise.all([

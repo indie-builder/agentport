@@ -62,14 +62,9 @@ export async function loadChildren(db: Database, agentId: string, def: S.AgentDe
     refs
       .filter(({ id }) => !liveById || liveById.get(id)?.enabled)
       .map(async ({ id, publishedVersion }) => {
-        const ver =
-          publishedVersion === null
-            ? null
-            : await repo.agents.getAgentVersion(db, id, publishedVersion);
-        if (publishedVersion !== null && !ver)
-          throw new Error(`agent ${id} version ${publishedVersion} not found`);
-        if (ver?.definition)
-          return { row: { ...applyAgentDef(ver.definition), enabled: true }, def: ver.definition };
+        const ver = publishedVersion === null ? null : await repo.agents.getAgentVersion(db, id, publishedVersion);
+        if (publishedVersion !== null && !ver) throw new Error(`agent ${id} version ${publishedVersion} not found`);
+        if (ver?.definition) return { row: { ...applyAgentDef(ver.definition), enabled: true }, def: ver.definition };
         const row = liveById?.get(id) ?? (await repo.agents.getAgent(db, id));
         if (!row) throw new Error(`agent ${id} not found`);
         return { row, def: null };
@@ -91,15 +86,11 @@ export async function resolveAgentVersionSnapshot(
   if (run.agentVersion === null) return null;
   const ver = await repo.agents.getAgentVersion(db, run.agentId, run.agentVersion);
   if (!ver) {
-    if (options.requireVersion)
-      throw new Error(`agent ${run.agentId} version ${run.agentVersion} not found`);
+    if (options.requireVersion) throw new Error(`agent ${run.agentId} version ${run.agentVersion} not found`);
     return null;
   }
   if (ver.definition === null) {
-    options.logger?.warn(
-      { agentVersion: run.agentVersion },
-      'legacy agent version has no definition snapshot',
-    );
+    options.logger?.warn({ agentVersion: run.agentVersion }, 'legacy agent version has no definition snapshot');
   }
   return ver.definition;
 }
@@ -117,8 +108,7 @@ export function createSandboxEnvFactory(
       ANTHROPIC_API_KEY: '',
     };
     if (config.SANDBOX_EGRESS === 'proxy') {
-      for (const k of ['HTTPS_PROXY', 'HTTP_PROXY'] as const)
-        if (config[k]) env[k] = toDockerHostUrl(config[k]);
+      for (const k of ['HTTPS_PROXY', 'HTTP_PROXY'] as const) if (config[k]) env[k] = toDockerHostUrl(config[k]);
       const noProxy = config.NO_PROXY ?? config.no_proxy;
       if (noProxy) env.NO_PROXY = noProxy;
     }
@@ -128,17 +118,10 @@ export function createSandboxEnvFactory(
 
 export function cleanupSandboxIdOf(err: unknown): string | undefined {
   if (err instanceof SandboxCleanupError) return err.sandboxId;
-  return err instanceof core.RunFailure && err.cause instanceof SandboxCleanupError
-    ? err.cause.sandboxId
-    : undefined;
+  return err instanceof core.RunFailure && err.cause instanceof SandboxCleanupError ? err.cause.sandboxId : undefined;
 }
 
-export async function denyQueuedRun(
-  db: Database,
-  logger: Logger,
-  runId: string,
-  denial: RunAccessDenial,
-) {
+export async function denyQueuedRun(db: Database, logger: Logger, runId: string, denial: RunAccessDenial) {
   const won = await finalizeRun({
     db,
     logger,
@@ -173,17 +156,13 @@ export async function onRunJobFailed(
     };
     logEvent(logger, 'run failed', fields, 'error', { err, ...req });
   } else {
-    logger.error(
-      parsed?.success ? { runId: parsed.data.runId, ...req, err } : { jobId: job?.id, err },
-      'job failed',
-    );
+    logger.error(parsed?.success ? { runId: parsed.data.runId, ...req, err } : { jobId: job?.id, err }, 'job failed');
   }
   if (!final || !parsed?.success) return;
   const { runId, agentId } = parsed.data;
   try {
     const slug = await repo.agents.findAgentSlug(db, agentId);
-    if (slug)
-      await rm(runWorkspaceDir(workspacesDir, slug, runId), { recursive: true, force: true });
+    if (slug) await rm(runWorkspaceDir(workspacesDir, slug, runId), { recursive: true, force: true });
   } catch (cleanupErr) {
     logger.warn({ err: cleanupErr, runId }, 'workspace cleanup failed');
   }

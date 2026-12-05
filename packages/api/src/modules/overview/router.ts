@@ -40,12 +40,10 @@ export const overviewRouter = os.router({
             sql<number>`coalesce(count(*) filter (where ${isFail})::float / nullif(count(${R.id}), 0), 0)::float`.as(
               'error_rate',
             ),
-          latencyP50: sql<
-            number | null
-          >`percentile_cont(0.5) within group (order by ${R.latencyMs})`.as('latency_p50'),
-          latencyP99: sql<
-            number | null
-          >`percentile_cont(0.99) within group (order by ${R.latencyMs})`.as('latency_p99'),
+          latencyP50: sql<number | null>`percentile_cont(0.5) within group (order by ${R.latencyMs})`.as('latency_p50'),
+          latencyP99: sql<number | null>`percentile_cont(0.99) within group (order by ${R.latencyMs})`.as(
+            'latency_p99',
+          ),
           totalTokens: sql<number>`coalesce(sum(${tok}), 0)::float8`.as('total_tokens'),
         })
         .from(R)
@@ -70,11 +68,7 @@ export const overviewRouter = os.router({
             avgLatency: sql<string | null>`avg(${R.latencyMs}) filter (where ${inWin})`,
           })
           .from(R)
-          .where(
-            runScope
-              ? and(or(inWin, eq(R.status, 'running')), runScope)
-              : or(inWin, eq(R.status, 'running')),
-          ),
+          .where(runScope ? and(or(inWin, eq(R.status, 'running')), runScope) : or(inWin, eq(R.status, 'running'))),
         c.db
           .select({
             agentId: A.id,
@@ -151,9 +145,7 @@ export const overviewRouter = os.router({
     }) => {
       const since = utcWindowStart(days).toISOString();
       const access = accessFilter(c, 'overview.read');
-      const own = access.scopes.includes('platform')
-        ? sql``
-        : sql`and r.initiated_by = ${access.businessId}`;
+      const own = access.scopes.includes('platform') ? sql`` : sql`and r.initiated_by = ${access.businessId}`;
       const result = await c.db.execute(sql`
       with days as (
         select generate_series(date_trunc('day', ${since}::timestamptz at time zone 'UTC'),

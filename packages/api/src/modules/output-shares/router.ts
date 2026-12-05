@@ -5,12 +5,7 @@ import type { OutputFile, PublicOutputShare } from '@agentport/shared';
 import { authorizeObject } from '../../http/access.js';
 import type { RequestContext } from '../../http/context.js';
 import { requireFound, routerFor } from '../../http/orpc.js';
-import {
-  OUTPUT_MISSING_MESSAGE,
-  previewText,
-  readWorkspaceOutput,
-  SHARE_MISSING_MESSAGE,
-} from '../../lib/outputs.js';
+import { OUTPUT_MISSING_MESSAGE, previewText, readWorkspaceOutput, SHARE_MISSING_MESSAGE } from '../../lib/outputs.js';
 import { CONVERSATION_MISSING } from '../chat/access.js';
 import { auditShare, auditShareRevoked, resolveSharedFile, toOutputShare } from './shared.js';
 
@@ -58,15 +53,12 @@ export const outputSharesRouter = os.router({
         fail('INVALID_INPUT', '所选成果不存在或不属于该会话；请刷新成果列表后重试');
       throw err;
     });
-    if (sha256Hex(data) !== file.sha256)
-      fail('CONFLICT', '成果文件内容与快照记录不一致，请重新发布后再分享');
+    if (sha256Hex(data) !== file.sha256) fail('CONFLICT', '成果文件内容与快照记录不一致，请重新发布后再分享');
 
     const existing = await repo.chat.findOutputShareByTriple(c.db, conv.id, body.runId, body.path);
     if (existing?.sha256 === file.sha256) return toOutputShare(existing, c);
 
-    const token = crypto
-      .getRandomValues(new Uint8Array(32))
-      .toBase64({ alphabet: 'base64url', omitPadding: true });
+    const token = crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: 'base64url', omitPadding: true });
     const row = await repo.chat.createOutputShare(c.db, {
       conversationId: conv.id,
       runId: body.runId,

@@ -25,8 +25,7 @@ type AgentRelation = Awaited<ReturnType<typeof repo.access.getAgentRelation>>;
 export function requireUser(ctx: RequestContext): UserPrincipal {
   const p = ctx.principal;
   if (!p) throw new AppError('UNAUTHORIZED', NOT_LOGGED_IN_MESSAGE);
-  if (p.kind !== 'user')
-    throw new AppError('FORBIDDEN', 'service principal cannot use user routes');
+  if (p.kind !== 'user') throw new AppError('FORBIDDEN', 'service principal cannot use user routes');
   return p;
 }
 
@@ -58,8 +57,7 @@ export async function authorize(
   const cached: { value?: AgentRelation } = {};
   if (resource?.agentId !== undefined && resource.privateContent !== true) {
     const rel = await relationFor(ctx, user, resource.agentId, cached);
-    if (rel.inactive && permissionId === 'agents.use')
-      throw new AppError('NOT_FOUND', OBJECT_MISSING_MESSAGE);
+    if (rel.inactive && permissionId === 'agents.use') throw new AppError('NOT_FOUND', OBJECT_MISSING_MESSAGE);
     if (rel.isDefault) {
       if (agentPermissionAllows(grants, permissionId, rel, user.businessId)) return;
       throw new AppError('NOT_FOUND', OBJECT_MISSING_MESSAGE);
@@ -73,22 +71,13 @@ export async function authorize(
   if (resource.resource !== undefined) {
     const obj = resource.resource;
     const platform = grants.some((g) => g.scope === 'platform');
-    let allowed =
-      platform ||
-      (obj.ownerBusinessId === user.businessId && grants.some((g) => g.scope === 'own_data'));
+    let allowed = platform || (obj.ownerBusinessId === user.businessId && grants.some((g) => g.scope === 'own_data'));
     if (!allowed && grants.some((g) => g.scope === 'authorized_resources')) {
       const grant =
         resource.objectId === undefined
           ? null
-          : await repo.access.getResourceGrant(
-              ctx.db,
-              obj.kind,
-              resource.objectId,
-              user.businessId,
-            );
-      allowed =
-        grant !== null &&
-        (obj.level === 'manage' ? grant.canManage : grant.canUse || grant.canManage);
+          : await repo.access.getResourceGrant(ctx.db, obj.kind, resource.objectId, user.businessId);
+      allowed = grant !== null && (obj.level === 'manage' ? grant.canManage : grant.canUse || grant.canManage);
     }
     if (!allowed) throw new AppError('NOT_FOUND', OBJECT_MISSING_MESSAGE);
     if (platform && obj.ownerBusinessId !== null && obj.ownerBusinessId !== user.businessId) {
@@ -111,24 +100,14 @@ export async function authorize(
       break;
     }
     if (resource.privateContent || grant.scope === 'own_data') {
-      if (
-        grant.scope === 'own_data' &&
-        resource.createdBy != null &&
-        resource.createdBy === user.businessId
-      ) {
+      if (grant.scope === 'own_data' && resource.createdBy != null && resource.createdBy === user.businessId) {
         matched = grant;
         break;
       }
       continue;
     }
     if (resource.agentId === undefined) continue;
-    if (
-      agentScopeAllows(
-        grant.scope,
-        await relationFor(ctx, user, resource.agentId, cached),
-        user.businessId,
-      )
-    ) {
+    if (agentScopeAllows(grant.scope, await relationFor(ctx, user, resource.agentId, cached), user.businessId)) {
       matched = grant;
       break;
     }
@@ -151,11 +130,7 @@ export async function authorize(
   }
 }
 
-const AGENT_SCOPES = new Set<AccessScope>([
-  'authorized_agents',
-  'maintained_agents',
-  'owned_agents',
-]);
+const AGENT_SCOPES = new Set<AccessScope>(['authorized_agents', 'maintained_agents', 'owned_agents']);
 
 export async function agentAccess(ctx: RequestContext, agentId: string): Promise<AgentAccess> {
   const user = requireUser(ctx);
@@ -171,10 +146,7 @@ export async function agentAccess(ctx: RequestContext, agentId: string): Promise
   for (const def of PERMISSIONS) {
     const scopes = byPerm.get(def.id);
     if (!scopes || (rel.inactive && def.id === 'agents.use')) continue;
-    if (
-      def.scopes.some((s) => AGENT_SCOPES.has(s)) &&
-      scopes.some((s) => agentScopeAllows(s, rel, user.businessId))
-    )
+    if (def.scopes.some((s) => AGENT_SCOPES.has(s)) && scopes.some((s) => agentScopeAllows(s, rel, user.businessId)))
       permissionIds.push(def.id);
   }
   return { agentId, permissionIds };

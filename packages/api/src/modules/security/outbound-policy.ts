@@ -40,8 +40,7 @@ export async function checkOutboundToolArgs(inp: OutIn) {
     return v !== null && typeof v === 'object' ? rwObj(v as Record<string, unknown>) : v;
   };
   const scanned = rwObj(args);
-  const pick = (b: Dec | null, c: Dec) =>
-    !b || C.ACTION_RANK[c.action] > C.ACTION_RANK[b.action] ? c : b;
+  const pick = (b: Dec | null, c: Dec) => (!b || C.ACTION_RANK[c.action] > C.ACTION_RANK[b.action] ? c : b);
   const top = decs.reduce<Dec | null>(pick, null);
   if (!top?.policy) return { blocked: false, args };
   const action = top.action === 'redact' ? ('redact' as const) : ('block' as const);

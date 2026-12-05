@@ -1,11 +1,5 @@
 import { serversContract } from '@agentport/contract/servers';
-import {
-  fail,
-  isAppError,
-  NOT_FOUND_MESSAGES,
-  parseMcpJson,
-  parseOpenApiDocument,
-} from '@agentport/core';
+import { fail, isAppError, NOT_FOUND_MESSAGES, parseMcpJson, parseOpenApiDocument } from '@agentport/core';
 import { assertSafeUrl, assertServerEndpoint } from '@agentport/core/net-guard';
 import { repo as dbRepo } from '@agentport/db';
 import {
@@ -75,27 +69,12 @@ const connectorCatalog: ConnectorCatalogItem[] = catalogRows.map((row) => {
 
 const notFound = (w: 'server' | 'tool'): never => fail('NOT_FOUND', NOT_FOUND_MESSAGES[w]);
 const authSrv = async (ctx: RequestContext, id: string, p: PermissionId, lv: ResourceAccessLevel) =>
-  requireResource(
-    ctx,
-    await dbRepo.servers.getServer(ctx.db, id),
-    p,
-    'server',
-    lv,
-    NOT_FOUND_MESSAGES.server,
-  );
+  requireResource(ctx, await dbRepo.servers.getServer(ctx.db, id), p, 'server', lv, NOT_FOUND_MESSAGES.server);
 const assertNotManaged = (kind: string) => {
   if (kind === 'knowledge' || kind === 'data_domain')
-    fail(
-      'FORBIDDEN',
-      kind === 'knowledge' ? '知识库连接由知识库设置管理' : '数据域连接由数据域设置管理',
-    );
+    fail('FORBIDDEN', kind === 'knowledge' ? '知识库连接由知识库设置管理' : '数据域连接由数据域设置管理');
 };
-const assertEndpoint = async (
-  ctx: RequestContext,
-  kind: string,
-  url?: string,
-  baseUrl?: string,
-) => {
+const assertEndpoint = async (ctx: RequestContext, kind: string, url?: string, baseUrl?: string) => {
   if (kind === 'http' && url !== undefined) await assertSafeUrl(url, ctx.config.NODE_ENV);
   else if (kind === 'generated' && baseUrl !== undefined)
     await assertServerEndpoint(baseUrl, {
@@ -125,12 +104,7 @@ export const serversRouter = os.router({
         body.kind === 'http' ? body.url : undefined,
         body.kind === 'generated' ? body.baseUrl : undefined,
       );
-      const created = await repo.createServer(
-        ctx.db,
-        body,
-        ctx.config.APP_SECRET_KEY,
-        requireUser(ctx).businessId,
-      );
+      const created = await repo.createServer(ctx.db, body, ctx.config.APP_SECRET_KEY, requireUser(ctx).businessId);
       await auditSrv(ctx, 'created', created.id, body);
       return created;
     } catch (err) {
@@ -145,15 +119,9 @@ export const serversRouter = os.router({
       if (!isAppError(err)) throw err;
       fail('INVALID_INPUT', err.message, { path: '/mcpJson' });
     }
-    for (const item of inputs)
-      if (item.kind === 'http') await assertSafeUrl(item.url, ctx.config.NODE_ENV);
+    for (const item of inputs) if (item.kind === 'http') await assertSafeUrl(item.url, ctx.config.NODE_ENV);
     try {
-      const servers = await repo.createServers(
-        ctx.db,
-        inputs,
-        ctx.config.APP_SECRET_KEY,
-        requireUser(ctx).businessId,
-      );
+      const servers = await repo.createServers(ctx.db, inputs, ctx.config.APP_SECRET_KEY, requireUser(ctx).businessId);
       await dbRepo.audit.writeAudit(ctx.db, ctx.log, {
         actor: actorOf(ctx),
         action: 'server.imported',
@@ -168,19 +136,13 @@ export const serversRouter = os.router({
   }),
   get: os.get.handler(async ({ input, context: ctx }) =>
     repo.maskServer(
-      await repo.toApiServer(
-        await authSrv(ctx, input.params.id, 'servers.read', 'read'),
-        ctx.config.APP_SECRET_KEY,
-      ),
+      await repo.toApiServer(await authSrv(ctx, input.params.id, 'servers.read', 'read'), ctx.config.APP_SECRET_KEY),
     ),
   ),
   token: os.token.handler(async ({ input, context: ctx }) => {
     const row = await authSrv(ctx, input.params.id, 'servers.tokens.read', 'manage');
     if (row.kind !== 'generated')
-      return fail(
-        'INVALID_INPUT',
-        '只有平台生成的 Server 才有访问 token；其他类型请在连接配置里填写上游凭据',
-      );
+      return fail('INVALID_INPUT', '只有平台生成的 Server 才有访问 token；其他类型请在连接配置里填写上游凭据');
     return {
       maskedToken: maskSecret(await repo.getMcpToken(ctx.db, row.id)),
       endpoint: `${ctx.config.SELF_URL}${mcpEndpointPath(row.id)}`,
@@ -189,10 +151,7 @@ export const serversRouter = os.router({
   rotateToken: os.rotateToken.handler(async ({ input, context: ctx }) => {
     const row = await authSrv(ctx, input.params.id, 'servers.tokens.rotate', 'manage');
     if (row.kind !== 'generated')
-      return fail(
-        'INVALID_INPUT',
-        '只有平台生成的 Server 才能轮换 token；其他类型请在连接配置里更新上游凭据',
-      );
+      return fail('INVALID_INPUT', '只有平台生成的 Server 才能轮换 token；其他类型请在连接配置里更新上游凭据');
     const token = await repo.rotateMcpToken(ctx.db, row.id);
     if (!token) return notFound('server');
     await auditSrv(ctx, 'token.rotated', row.id);
@@ -248,14 +207,10 @@ export const serversRouter = os.router({
       await authSrv(ctx, input.params.id, 'servers.test', 'read'),
       ctx.config.APP_SECRET_KEY,
     );
-    if (server.kind === 'data_domain')
-      return fail('FORBIDDEN', '数据域连接由数据域设置管理，不能直接测试连接');
+    if (server.kind === 'data_domain') return fail('FORBIDDEN', '数据域连接由数据域设置管理，不能直接测试连接');
     const envId = input.body?.runtimeEnvironmentId;
     if (envId != null && server.kind !== 'stdio')
-      return fail(
-        'INVALID_INPUT',
-        '从平台侧发起的连接不使用运行环境；运行环境仅用于 stdio 连接测试',
-      );
+      return fail('INVALID_INPUT', '从平台侧发起的连接不使用运行环境；运行环境仅用于 stdio 连接测试');
     if (envId != null) {
       await requireResource(
         ctx,
@@ -309,8 +264,7 @@ export const serversRouter = os.router({
       res.ok ? res.tools.length : null,
       res.runtimeEnvironment ?? null,
     );
-    if (res.ok && server.kind === 'http')
-      await dbRepo.chat.cacheServerToolCatalog(ctx.db, server.id, res.tools);
+    if (res.ok && server.kind === 'http') await dbRepo.chat.cacheServerToolCatalog(ctx.db, server.id, res.tools);
     return serverTestResultSchema.parse(res);
   }),
   tools: {
@@ -334,10 +288,7 @@ export const serversRouter = os.router({
         context: ctx,
       }) => {
         if ((await authSrv(ctx, id, 'servers.tools.manage', 'manage')).kind !== 'generated')
-          return fail(
-            'INVALID_INPUT',
-            '只有平台生成的 Server 才能添加 HTTP 工具；其他类型请直接连接上游 MCP 端点',
-          );
+          return fail('INVALID_INPUT', '只有平台生成的 Server 才能添加 HTTP 工具；其他类型请直接连接上游 MCP 端点');
         try {
           const tool = repo.toApiTool(
             await dbRepo.servers.createApiTool(ctx.db, {
@@ -354,9 +305,7 @@ export const serversRouter = os.router({
       },
     ),
     previewOpenApi: os.tools.previewOpenApi.handler(async ({ input, context: ctx }) => {
-      if (
-        (await authSrv(ctx, input.params.id, 'servers.tools.manage', 'manage')).kind !== 'generated'
-      )
+      if ((await authSrv(ctx, input.params.id, 'servers.tools.manage', 'manage')).kind !== 'generated')
         return fail('INVALID_INPUT', '仅 generated 连接器支持 OpenAPI 导入');
       const { tools, warnings } = parseOpenApiDocument(input.body.spec);
       return { tools, warnings, total: tools.length };
@@ -385,14 +334,11 @@ export const serversRouter = os.router({
           inputs.push(p.data);
         }
         try {
-          const created = (await dbRepo.servers.createApiTools(ctx.db, id, inputs)).map(
-            repo.toApiTool,
-          );
+          const created = (await dbRepo.servers.createApiTools(ctx.db, id, inputs)).map(repo.toApiTool);
           await auditSrv(ctx, 'tools.imported', id, { count: created.length });
           return { created, warnings };
         } catch (err) {
-          if (isPgCode(err, '23505'))
-            return fail('CONFLICT', '工具名已被同一连接器占用，请先删除同名工具再导入');
+          if (isPgCode(err, '23505')) return fail('CONFLICT', '工具名已被同一连接器占用，请先删除同名工具再导入');
           throw err;
         }
       },
@@ -409,8 +355,7 @@ export const serversRouter = os.router({
           return fail('INVALID_INPUT', '仅 generated 连接器支持工具管理');
         let updated = 0;
         for (const toolId of body.toolIds) {
-          if (await dbRepo.servers.updateApiTool(ctx.db, id, toolId, { enabled: body.enabled }))
-            updated += 1;
+          if (await dbRepo.servers.updateApiTool(ctx.db, id, toolId, { enabled: body.enabled })) updated += 1;
         }
         await auditSrv(ctx, 'tools.batch-enabled', id, { updated, enabled: body.enabled });
         return { updated };
@@ -428,8 +373,7 @@ export const serversRouter = os.router({
           await authSrv(ctx, id, 'servers.tools.manage', 'manage'),
           ctx.config.APP_SECRET_KEY,
         );
-        if (server.kind !== 'generated')
-          return fail('INVALID_INPUT', '仅 generated 连接器支持工具测试');
+        if (server.kind !== 'generated') return fail('INVALID_INPUT', '仅 generated 连接器支持工具测试');
         const tool = (await repo.listTools(ctx.db, id)).find((e) => e.id === toolId);
         if (!tool) return notFound('tool');
         const built = buildGeneratedServer({
@@ -461,10 +405,7 @@ export const serversRouter = os.router({
         let ok = false;
         try {
           await client.connect(cSide);
-          const r = await client.callTool(
-            { name: tool.name, arguments: body.args },
-            { timeout: 35_000 },
-          );
+          const r = await client.callTool({ name: tool.name, arguments: body.args }, { timeout: 35_000 });
           const text = r.content?.filter((i) => i.type === 'text').map((i) => i.text ?? '')[0];
           ok = r.isError !== true;
           return {
@@ -512,18 +453,13 @@ export const serversRouter = os.router({
         try {
           row = await dbRepo.servers.updateApiTool(ctx.db, id, toolId, patch);
         } catch (err) {
-          if (isPgCode(err, '23505'))
-            return fail('CONFLICT', '该工具名已被同一连接器下的其他工具占用，请换一个');
+          if (isPgCode(err, '23505')) return fail('CONFLICT', '该工具名已被同一连接器下的其他工具占用，请换一个');
           throw err;
         }
         if (!row) return notFound('tool');
         const tool = repo.toApiTool(row);
         await auditSrv(ctx, 'tool.updated', id, { toolId, name: tool.name, ...patch });
-        if (
-          body.approvalMode !== undefined &&
-          before &&
-          before.approvalMode !== tool.approvalMode
-        ) {
+        if (body.approvalMode !== undefined && before && before.approvalMode !== tool.approvalMode) {
           await dbRepo.audit.writeAudit(ctx.db, ctx.log, {
             actor: actorOf(ctx),
             action: 'server.tool.approval_mode.changed',

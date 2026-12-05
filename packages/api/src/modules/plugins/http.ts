@@ -16,8 +16,7 @@ import { parsePluginFiles, toPluginApi, toPluginWrite } from './parse.js';
 const audit = domainAudit('plugin');
 const srv = repo.servers;
 const NF = NOT_FOUND_MESSAGES.plugin;
-const perm = (permissionId: 'plugins.import' | 'plugins.export') =>
-  access({ kind: 'permission', permissionId });
+const perm = (permissionId: 'plugins.import' | 'plugins.export') => access({ kind: 'permission', permissionId });
 
 export function registerPluginsHttp(app: Hono<HttpEnv>): void {
   const lim = requestBodyLimit(PLUGIN_ZIP_MAX_BYTES);

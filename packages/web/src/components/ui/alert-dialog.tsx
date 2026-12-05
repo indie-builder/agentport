@@ -17,10 +17,7 @@ export const AlertDialogBackdrop = styled(
 export const AlertDialogFooter = styled('div', 'flex justify-end gap-2', {
   'data-slot': 'alert-dialog-footer',
 });
-export const AlertDialogTitle = styled(
-  P.AlertDialogTitle,
-  'break-words text-base leading-normal font-medium',
-);
+export const AlertDialogTitle = styled(P.AlertDialogTitle, 'break-words text-base leading-normal font-medium');
 export const AlertDialogHeader = vstyled(
   'div',
   'flex flex-col gap-2',

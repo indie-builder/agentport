@@ -38,14 +38,9 @@ function resolveApiSpecPath(ctx: ContractContext, file: string, spec: string): s
   return ws ? `packages/api/src/${ws[1] ?? 'index'}` : null;
 }
 
-function isZodExpression(
-  ctx: ContractContext,
-  path: NodePath<AstNode | null>,
-  seen = new Set<unknown>(),
-): boolean {
+function isZodExpression(ctx: ContractContext, path: NodePath<AstNode | null>, seen = new Set<unknown>()): boolean {
   if (!path.node) return false;
-  if (path.isCallExpression() || path.isOptionalCallExpression())
-    return isZodExpression(ctx, path.get('callee'), seen);
+  if (path.isCallExpression() || path.isOptionalCallExpression()) return isZodExpression(ctx, path.get('callee'), seen);
   if (path.isMemberExpression() || path.isOptionalMemberExpression())
     return isZodExpression(ctx, path.get('object'), seen);
   if (!path.isIdentifier()) return false;
@@ -53,13 +48,7 @@ function isZodExpression(
   if (!b) return false;
   const imp = ctx.importedBinding(b);
   if (imp?.source === 'zod' && imp.name === 'z') return true;
-  if (
-    !b.constant ||
-    !b.path.isVariableDeclarator() ||
-    !b.path.get('id').isIdentifier() ||
-    seen.has(b)
-  )
-    return false;
+  if (!b.constant || !b.path.isVariableDeclarator() || !b.path.get('id').isIdentifier() || seen.has(b)) return false;
   seen.add(b);
   return isZodExpression(ctx, b.path.get('init'), seen);
 }
@@ -90,12 +79,8 @@ const isDbSchemaTableRef = (ref: PackageRef | null): boolean =>
     ref &&
       ((ref.source === '@agentport/db' &&
         ((ref.path.length === 2 && ref.path[0] === 'schema') ||
-          (ref.path.length === 1 &&
-            ref.path[0] !== undefined &&
-            !dbNonTableExports.has(ref.path[0])))) ||
-        (matchesPackage(ref.source, '@agentport/db/schema') &&
-          ref.path.length === 1 &&
-          ref.path[0] !== 'default')),
+          (ref.path.length === 1 && ref.path[0] !== undefined && !dbNonTableExports.has(ref.path[0])))) ||
+        (matchesPackage(ref.source, '@agentport/db/schema') && ref.path.length === 1 && ref.path[0] !== 'default')),
   );
 
 const isDrizzleSqlRef = (ref: PackageRef | null): boolean =>
@@ -150,13 +135,7 @@ function checkApiStaticRules(ctx: ContractContext): void {
       }
     }
   }
-  if (
-    ctx.hasAnyRule([
-      'api-http-no-module-import',
-      'api-no-cross-router-import',
-      'api-no-raw-hono-bodylimit',
-    ])
-  ) {
+  if (ctx.hasAnyRule(['api-http-no-module-import', 'api-no-cross-router-import', 'api-no-raw-hono-bodylimit'])) {
     for (const file of ctx.apiFiles) {
       const dp = ctx.rel(file);
       const isInfra = apiInfraDirRe.test(dp);
@@ -175,10 +154,7 @@ function checkApiStaticRules(ctx: ContractContext): void {
             ? resolveApiSpecPath(ctx, file, imp.specifier)
             : null;
         if (!target) continue;
-        if (
-          isInfra &&
-          (target === 'packages/api/src/modules' || target.startsWith('packages/api/src/modules/'))
-        ) {
+        if (isInfra && (target === 'packages/api/src/modules' || target.startsWith('packages/api/src/modules/'))) {
           ctx.report(
             'api-http-no-module-import',
             `${dp}:${imp.line}: 基础设施层禁止引入业务模块 ${imp.specifier}（将共享能力下沉到 http/、lib/、@agentport/core 或 @agentport/db）`,
@@ -217,8 +193,7 @@ function checkApiAstRules(ctx: ContractContext): void {
       /(?:ORPCError|ZodError)/.test(stripped);
     const needDml =
       hasDml &&
-      ((stripped.includes('@agentport/db') &&
-        /(?:\.\s*|\[\s*['"`])(?:insert|update|delete)\b/.test(stripped)) ||
+      ((stripped.includes('@agentport/db') && /(?:\.\s*|\[\s*['"`])(?:insert|update|delete)\b/.test(stripped)) ||
         (stripped.includes('drizzle-orm') &&
           /\bsql\b/.test(stripped) &&
           /\b(?:insert|update|delete)\b/i.test(stripped)));
@@ -239,10 +214,7 @@ function checkApiAstRules(ctx: ContractContext): void {
         const calleePath = ctx.unwrapNodePath(path.get('callee'));
         if (!calleePath.isMemberExpression() && !calleePath.isOptionalMemberExpression()) return;
         const line = loc?.start.line ?? 0;
-        if (
-          ctx.isMember(calleePath.node, 'raw') &&
-          isDrizzleSqlRef(resolvePackageRef(calleePath.get('object')))
-        ) {
+        if (ctx.isMember(calleePath.node, 'raw') && isDrizzleSqlRef(resolvePackageRef(calleePath.get('object')))) {
           const raw = ctx.stringLiteral(args[0]);
           const stmt = raw === undefined ? null : findSqlDmlStatement(raw);
           if (stmt)
@@ -280,13 +252,7 @@ function checkApiAstRules(ctx: ContractContext): void {
 
 function checkDuplicateErrorMessages(ctx: ContractContext): void {
   if (!ctx.hasRule('error-message-duplicate')) return;
-  const errorFiles = [
-    ctx.apiFiles,
-    ctx.workerFiles,
-    ctx.coreFiles,
-    ctx.sharedFiles,
-    ctx.contractFiles,
-  ]
+  const errorFiles = [ctx.apiFiles, ctx.workerFiles, ctx.coreFiles, ctx.sharedFiles, ctx.contractFiles]
     .flat()
     .filter((f) => f.endsWith('.ts') && !f.endsWith('.test.ts'));
   const coreErrors = join(ctx.root, 'packages/core/src/errors.ts');
@@ -314,12 +280,7 @@ function checkDuplicateErrorMessages(ctx: ContractContext): void {
     return res;
   };
 
-  const matchesDecl = (
-    target: string | undefined,
-    name: string,
-    expectFile: string,
-    isClass: boolean,
-  ) => {
+  const matchesDecl = (target: string | undefined, name: string, expectFile: string, isClass: boolean) => {
     const entry = resolveExports(ctx.readModule, ctx.resolveModule, target, name)[0];
     if (!entry || entry.file !== expectFile) return false;
     return isClass
@@ -332,11 +293,7 @@ function checkDuplicateErrorMessages(ctx: ContractContext): void {
   const newOnlyFiles: string[] = [];
   for (const file of errorFiles) {
     const stripped = ctx.readStripped(file);
-    if (
-      !hasRenamedAppError &&
-      file !== coreErrors &&
-      /\bexport\s*\{[^}]*\bAppError\s+as\b/.test(stripped)
-    )
+    if (!hasRenamedAppError && file !== coreErrors && /\bexport\s*\{[^}]*\bAppError\s+as\b/.test(stripped))
       hasRenamedAppError = true;
     const maybeFn =
       /\b(?:fail|notFound)\b/.test(stripped) &&
@@ -385,10 +342,7 @@ function checkDuplicateErrorMessages(ctx: ContractContext): void {
                       ctx.resolveModule(file, imp.source) === coreErrors))
                 : errorFunctions.has(id) && localCore && binding?.path.isFunctionDeclaration();
         if (!valid) return;
-        while (
-          message.type === 'LogicalExpression' &&
-          (message.operator === '??' || message.operator === '||')
-        ) {
+        while (message.type === 'LogicalExpression' && (message.operator === '??' || message.operator === '||')) {
           message = ctx.unwrapExpression(message.right);
           if (!message) return;
         }
@@ -401,11 +355,7 @@ function checkDuplicateErrorMessages(ctx: ContractContext): void {
             const target = ctx.resolveModule(file, ic.source);
             const res = target ? resolveConst(target, ic.name) : null;
             if (res) ({ value, canonicalKey: constKey } = res);
-          } else if (
-            rb?.constant &&
-            rb.path.isVariableDeclarator() &&
-            rb.path.node.id.type === 'Identifier'
-          ) {
+          } else if (rb?.constant && rb.path.isVariableDeclarator() && rb.path.node.id.type === 'Identifier') {
             value = ctx.stringLiteral(rb.path.node.init);
             if (value != null)
               constKey = rb.scope.path.isProgram()

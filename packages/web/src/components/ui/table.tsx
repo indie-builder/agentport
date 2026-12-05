@@ -18,19 +18,15 @@ export const Table = ({
     />
   </div>
 );
-export const TableHeader = styled(
-  'thead',
-  '[&_tr]:border-b-[length:var(--hairline)] [&_tr]:hover:bg-transparent',
-  { 'data-slot': 'table-header' },
-);
+export const TableHeader = styled('thead', '[&_tr]:border-b-[length:var(--hairline)] [&_tr]:hover:bg-transparent', {
+  'data-slot': 'table-header',
+});
 export const TableBody = styled('tbody', '[&_tr:last-child]:border-0', {
   'data-slot': 'table-body',
 });
-export const TableCell = styled(
-  'td',
-  'p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pe-0',
-  { 'data-slot': 'table-cell' },
-);
+export const TableCell = styled('td', 'p-2 align-middle whitespace-nowrap [&:has([role=checkbox])]:pe-0', {
+  'data-slot': 'table-cell',
+});
 export const TableHead = vstyled(
   'th',
   'h-10 px-2 text-start align-middle font-medium whitespace-nowrap text-xs text-muted-foreground [&:has([role=checkbox])]:pe-0',

@@ -36,17 +36,7 @@ const TRIGGERS = [
   { value: '', label: '全部来源' },
   ...runTriggerSchema.options.map((v) => ({ value: v, label: F.runTriggerLabel[v] })),
 ];
-const CSV_COLS = [
-  '专家',
-  '来源',
-  '状态',
-  '时间',
-  '耗时ms',
-  '成本USD',
-  '输入Token',
-  '输出Token',
-  '运行ID',
-];
+const CSV_COLS = ['专家', '来源', '状态', '时间', '耗时ms', '成本USD', '输入Token', '输出Token', '运行ID'];
 const detailRows = (r: PersonalRun): RecordRow[] => [
   { label: '耗时', value: F.formatDuration(r.latencyMs), mono: true },
   { label: '成本', value: F.formatCost(r.costUsd), mono: true },
@@ -142,13 +132,7 @@ export function PersonalUsagePage() {
     ? `${F.formatUtcDateTime(sum.since)} – ${F.formatUtcDateTime(sum.until)}（UTC，按运行创建时间）`
     : `最近 ${days} 天（UTC，按运行创建时间）`;
   const overview = canOverview ? (
-    <P.PageSection
-      title="使用汇总"
-      description={desc}
-      actions={daysSel}
-      className="gap-3"
-      divided={false}
-    >
+    <P.PageSection title="使用汇总" description={desc} actions={daysSel} className="gap-3" divided={false}>
       {usage.isPending && <LoadingState rows={2} />}
       {usage.isError && <ErrorState error={usage.error} onRetry={() => void usage.refetch()} />}
       {sum && (
@@ -211,12 +195,7 @@ export function PersonalUsagePage() {
     const nm = r.agentName ?? F.shortId(r.id);
     if (r.trigger === 'review' && canMem)
       return (
-        <Link
-          to="/personal/reviews"
-          search={{ run: r.id }}
-          aria-label={`审核提案 ${nm}`}
-          {...linkProps}
-        >
+        <Link to="/personal/reviews" search={{ run: r.id }} aria-label={`审核提案 ${nm}`} {...linkProps}>
           审核提案
         </Link>
       );
@@ -259,9 +238,7 @@ export function PersonalUsagePage() {
       id: 'trigger',
       header: '来源',
       width: '88px',
-      cell: (r) => (
-        <span className="text-sm text-muted-foreground">{F.runTriggerLabel[r.trigger]}</span>
-      ),
+      cell: (r) => <span className="text-sm text-muted-foreground">{F.runTriggerLabel[r.trigger]}</span>,
     },
     {
       id: 'status',
@@ -281,26 +258,14 @@ export function PersonalUsagePage() {
     },
     { id: 'actions', header: '去向', locked: true, width: '96px', cell: runAction },
   ];
-  const clearAll = () =>
-    go({ agent: undefined, trigger: undefined, status: undefined, cursor: undefined });
+  const clearAll = () => go({ agent: undefined, trigger: undefined, status: undefined, cursor: undefined });
   const next = runs.data?.nextCursor;
   const agentOpts = [
     { value: '', label: '全部专家' },
     ...(agents.data?.items ?? []).map((a) => ({ value: a.id, label: a.name })),
   ];
-  const sel = (
-    val: string,
-    opts: { value: string; label: string }[],
-    label: string,
-    fn: (v: string) => void,
-  ) => (
-    <FilterSelect
-      value={val}
-      onValueChange={fn}
-      options={opts}
-      label={label}
-      className="w-full sm:w-36"
-    />
+  const sel = (val: string, opts: { value: string; label: string }[], label: string, fn: (v: string) => void) => (
+    <FilterSelect value={val} onValueChange={fn} options={opts} label={label} className="w-full sm:w-36" />
   );
 
   return (
@@ -327,9 +292,7 @@ export function PersonalUsagePage() {
               tone="danger"
               title={agents.data ? '专家筛选项刷新失败' : '专家筛选项加载失败'}
               description={
-                agents.data
-                  ? '已保留上次加载的专家选项。'
-                  : '无法加载可筛选的专家，下拉仅显示「全部专家」。'
+                agents.data ? '已保留上次加载的专家选项。' : '无法加载可筛选的专家，下拉仅显示「全部专家」。'
               }
               action={retry(agents.refetch)}
             />
@@ -348,9 +311,7 @@ export function PersonalUsagePage() {
         <>
           {!canOverview && daysSel}
           {canAgents &&
-            sel(s.agent ?? '', agentOpts, '按专家筛选', (v) =>
-              go({ agent: v || undefined, cursor: undefined }),
-            )}
+            sel(s.agent ?? '', agentOpts, '按专家筛选', (v) => go({ agent: v || undefined, cursor: undefined }))}
           {sel(s.status ?? '', STATUSES, '按状态筛选', (v) =>
             go({ status: (v || undefined) as RunStatus | undefined, cursor: undefined }),
           )}
@@ -361,9 +322,7 @@ export function PersonalUsagePage() {
             type="button"
             variant="outline"
             aria-pressed={s.status === 'failed'}
-            onClick={() =>
-              go({ status: s.status === 'failed' ? undefined : 'failed', cursor: undefined })
-            }
+            onClick={() => go({ status: s.status === 'failed' ? undefined : 'failed', cursor: undefined })}
           >
             {s.status === 'failed' ? '清除失败筛选' : '只看失败'}
           </Button>

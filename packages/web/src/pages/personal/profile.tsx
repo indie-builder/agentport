@@ -34,16 +34,9 @@ export function PersonalProfilePage() {
   const blocker = useFormBlocker(dirty, update.isPending);
   if (!user) return null;
 
-  const initial = (
-    Array.from(user.user.name.trim())[0] ??
-    Array.from(user.user.username)[0] ??
-    ''
-  ).toUpperCase();
+  const initial = (Array.from(user.user.name.trim())[0] ?? Array.from(user.user.username)[0] ?? '').toUpperCase();
   const roleLabel = user.roles.map((r) => r.name).join('、') || '无角色';
-  const current =
-    sessions.isError || sessions.isRefetchError
-      ? undefined
-      : sessions.data?.items.find((s) => s.current);
+  const current = sessions.isError || sessions.isRefetchError ? undefined : sessions.data?.items.find((s) => s.current);
   const submit = form.handleSubmit(async (values) => {
     setFormError(null);
     try {
@@ -94,12 +87,7 @@ export function PersonalProfilePage() {
                 }}
               >
                 <FieldGroup>
-                  <FormField
-                    control={form.control}
-                    name="name"
-                    label="显示姓名"
-                    disabled={update.isPending}
-                  />
+                  <FormField control={form.control} name="name" label="显示姓名" disabled={update.isPending} />
                   {formError && <FieldError>{formError}</FieldError>}
                 </FieldGroup>
                 <div className="flex justify-end gap-2">
@@ -114,11 +102,7 @@ export function PersonalProfilePage() {
                   >
                     取消
                   </Button>
-                  <Button
-                    type="submit"
-                    disabled={!dirty || update.isPending}
-                    aria-busy={update.isPending}
-                  >
+                  <Button type="submit" disabled={!dirty || update.isPending} aria-busy={update.isPending}>
                     {update.isPending ? '保存中…' : '保存'}
                   </Button>
                 </div>
@@ -144,9 +128,7 @@ export function PersonalProfilePage() {
                 {current ? (
                   <p className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-sm text-fg">
                     <StatusBadge tone="brand">当前设备</StatusBadge>
-                    <span className="min-w-0 break-words">
-                      最近活动 {formatDateTime(current.updatedAt)}
-                    </span>
+                    <span className="min-w-0 break-words">最近活动 {formatDateTime(current.updatedAt)}</span>
                   </p>
                 ) : (
                   <EmptyState

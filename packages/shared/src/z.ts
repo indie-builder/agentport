@@ -30,7 +30,11 @@ export const en = z.enum;
 export const obj = z.object;
 export const sobj = z.strictObject;
 export const du = z.discriminatedUnion;
-export const rec = <V extends z.ZodType = typeof unk>(v: V = unk as unknown as V) => z.record(s, v);
+export function rec(): z.ZodRecord<typeof s, typeof unk>;
+export function rec<V extends z.ZodType>(v: V): z.ZodRecord<typeof s, V>;
+export function rec(v: z.ZodType = unk) {
+  return z.record(s, v);
+}
 export type Inf<T extends z.ZodType> = z.infer<T>;
 
 const r = rec();
@@ -180,8 +184,7 @@ function parseFieldType(t: string): z.ZodType {
   const ci = t.indexOf(':');
   if (ci === -1) {
     if (t in BASE) return BASE[t as keyof BaseMap];
-    const m =
-      /^(n0|ne|tr|tne|ni|pi|sf|iso|sa|nea|sr|sha|url|email|uuid|[sbniur])(no|n0|[on01])$/.exec(t);
+    const m = /^(n0|ne|tr|tne|ni|pi|sf|iso|sa|nea|sr|sha|url|email|uuid|[sbniur])(no|n0|[on01])$/.exec(t);
     if (m?.[1] && m[2]) return applyMod(BASE[m[1] as keyof BaseMap], m[2], m[1]);
     throw new Error(`Unknown schema token: ${t}`);
   }
@@ -216,37 +219,27 @@ function parseFieldType(t: string): z.ZodType {
   throw new Error(`Unknown schema token: ${t}`);
 }
 
-export const T = <Spec extends string, R extends z.ZodRawShape = Record<never, never>>(
-  spec: Spec,
-  extra?: R,
-) => {
+export const T = <Spec extends string, R extends z.ZodRawShape = Record<never, never>>(spec: Spec, extra?: R) => {
   const shape: Record<string, z.ZodType> = {};
   if (spec) {
     for (const part of spec.split(',')) {
       const idx = part.indexOf(':');
-      shape[idx === -1 ? part : part.slice(0, idx)] =
-        idx === -1 ? s : parseFieldType(part.slice(idx + 1));
+      shape[idx === -1 ? part : part.slice(0, idx)] = idx === -1 ? s : parseFieldType(part.slice(idx + 1));
     }
   }
-  return z.object(extra ? { ...shape, ...extra } : shape) as unknown as z.ZodObject<
-    Omit<SpecShape<Spec>, keyof R> & R
-  >;
+  return z.object(extra ? { ...shape, ...extra } : shape) as z.ZodObject<Omit<SpecShape<Spec>, keyof R> & R>;
 };
-export const TS = <Spec extends string, R extends z.ZodRawShape = Record<never, never>>(
-  spec: Spec,
-  extra?: R,
-) => T(spec, extra).strict();
-export const E = <S extends string>(csv: S) => z.enum(csv.split(',') as unknown as SplitTuple<S>);
-export const L = <S extends string>(csv: S) => csv.split(',') as unknown as Readonly<SplitTuple<S>>;
+export const TS = <Spec extends string, R extends z.ZodRawShape = Record<never, never>>(spec: Spec, extra?: R) =>
+  T(spec, extra).strict();
+export const E = <S extends string>(csv: S) => z.enum(csv.split(',') as SplitTuple<S>);
+export const L = <S extends string>(csv: S): Readonly<SplitTuple<S>> => csv.split(',') as SplitTuple<S>;
 export const F = <S extends string, V extends z.ZodType>(csv: S, schema: V) =>
   Object.fromEntries(csv.split(',').map((k) => [k, schema])) as Record<SplitSep<S, ','>, V>;
 
 export function patchOf<Shape extends z.ZodRawShape>(schema: z.ZodObject<Shape>) {
   const shape: Record<string, z.ZodType> = {};
   for (const [k, v] of Object.entries(schema.shape)) {
-    shape[k] = (
-      v instanceof z.ZodDefault ? (v.unwrap() as z.ZodType) : (v as z.ZodType)
-    ).optional();
+    shape[k] = (v instanceof z.ZodDefault ? (v.unwrap() as z.ZodType) : (v as z.ZodType)).optional();
   }
   return z.object(shape) as z.ZodObject<{
     [K in keyof Shape]: z.ZodOptional<Shape[K] extends z.ZodDefault<infer U> ? U : Shape[K]>;
@@ -261,8 +254,7 @@ export interface ParsedUrl {
   toString(): string;
 }
 declare const URL: new (value: string) => ParsedUrl;
-export const hasEmbeddedCredentials = (url: ParsedUrl): boolean =>
-  Boolean(url.username || url.password);
+export const hasEmbeddedCredentials = (url: ParsedUrl): boolean => Boolean(url.username || url.password);
 export const parseUrl = (value: string): ParsedUrl | null => {
   try {
     return new URL(value);
@@ -293,13 +285,9 @@ export const cursorQuerySchema = (options?: { max?: number; default?: number }) 
       .default(options?.default ?? PAGE_LIMIT_DEFAULT),
   });
 
-export const resolvedRuntimeEnvironmentSchema = T(
-  'environmentId,environmentName,versionId,imageId',
-);
+export const resolvedRuntimeEnvironmentSchema = T('environmentId,environmentName,versionId,imageId');
 export type ResolvedRuntimeEnvironment = Inf<typeof resolvedRuntimeEnvironmentSchema>;
-export const mcpToolSummarySchema = T(
-  'name,title:so,description:so,inputSchema:ro,outputSchema:ro',
-);
+export const mcpToolSummarySchema = T('name,title:so,description:so,inputSchema:ro,outputSchema:ro');
 export type McpToolSummary = Inf<typeof mcpToolSummarySchema>;
 export const agentResourceVersionSchema = T('id,name,updatedAt');
 export const agentResourceVersionsSchema = obj({
@@ -319,19 +307,11 @@ export const ERROR_META = Object.fromEntries(
     const [code, status, retry, hint] = row.split('|');
     return [code, { status: Number(status), retryable: retry === '1', hint }];
   }),
-) as Record<
-  ErrorCode,
-  { readonly status: number; readonly retryable: boolean; readonly hint: string }
->;
+) as Record<ErrorCode, { readonly status: number; readonly retryable: boolean; readonly hint: string }>;
 export const errorCodeSchema = en(Object.keys(ERROR_META) as [ErrorCode, ...ErrorCode[]]);
 
 export const runStatusSchema = E('queued,running,succeeded,failed,cancelled,timeout');
-export const terminalRunStatusSchema = runStatusSchema.extract([
-  'succeeded',
-  'failed',
-  'cancelled',
-  'timeout',
-]);
+export const terminalRunStatusSchema = runStatusSchema.extract(['succeeded', 'failed', 'cancelled', 'timeout']);
 export const runErrorKindSchema = E('cancelled,timeout,sandbox,agent,infra');
 export const wireFailureKindSchema = runErrorKindSchema.extract(['agent', 'infra', 'cancelled']);
 

@@ -42,30 +42,21 @@ const SECRET_RULES = [
   })),
 ];
 const EMAIL_RE = /[A-Za-z0-9._%+-]+(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})?/g;
-const PII_PATTERNS = [
-  /(?<!\d)1[3-9]\d{9}(?!\d)/g,
-  /(?<!\d)\d{17}[\dXx](?!\d)/g,
-  /(?<!\d)\d{16,19}(?!\d)/g,
-];
+const PII_PATTERNS = [/(?<!\d)1[3-9]\d{9}(?!\d)/g, /(?<!\d)\d{17}[\dXx](?!\d)/g, /(?<!\d)\d{16,19}(?!\d)/g];
 
 const patternSpans = (re: RegExp, text: string, replacement: string, priority = 1): Span[] => {
   const flags = re.flags.includes('g') ? re.flags : `${re.flags}g`;
   return [...text.matchAll(new RegExp(re.source, flags))].flatMap((m) =>
-    m[0].length && m.index !== undefined
-      ? [{ start: m.index, end: m.index + m[0].length, replacement, priority }]
-      : [],
+    m[0].length && m.index !== undefined ? [{ start: m.index, end: m.index + m[0].length, replacement, priority }] : [],
   );
 };
 
 function policySpans(p: PolicyRule, text: string): Span[] {
   const flags = p.caseSensitive ? 'g' : 'gi';
   if (p.matchType === 'keyword') {
-    return p.pattern
-      ? patternSpans(new RegExp(escapeRegExp(p.pattern), flags), text, '[REDACTED]')
-      : [];
+    return p.pattern ? patternSpans(new RegExp(escapeRegExp(p.pattern), flags), text, '[REDACTED]') : [];
   }
-  if (p.matchType === 'regex')
-    return patternSpans(new RegExp(p.pattern, flags), text, '[REDACTED]');
+  if (p.matchType === 'regex') return patternSpans(new RegExp(p.pattern, flags), text, '[REDACTED]');
   if (p.matchType === 'secret') {
     return SECRET_RULES.flatMap((r) => patternSpans(r.pattern, text, r.replacement, r.priority));
   }
@@ -133,9 +124,7 @@ export function evaluateContentPolicy(i: {
       snippet: i.text.slice(0, 160),
     };
   }
-  const top = matches.reduce((a, b) =>
-    ACTION_RANK[b.policy.action] > ACTION_RANK[a.policy.action] ? b : a,
-  );
+  const top = matches.reduce((a, b) => (ACTION_RANK[b.policy.action] > ACTION_RANK[a.policy.action] ? b : a));
   const allSpans = matches.flatMap((m) => m.spans);
   const redacted = applySpans(i.text, allSpans);
   return {
@@ -201,8 +190,7 @@ export function evaluateToolApproval(
     .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   let effectiveMode = baseline;
   for (const r of matchedRules) {
-    if (APPROVAL_RANK[r.approvalMode] > APPROVAL_RANK[effectiveMode])
-      effectiveMode = r.approvalMode;
+    if (APPROVAL_RANK[r.approvalMode] > APPROVAL_RANK[effectiveMode]) effectiveMode = r.approvalMode;
   }
   return {
     effectiveMode,
@@ -287,11 +275,7 @@ export const snapshotInputs = (r: Pick<StoredEvalResult, 'caseSnapshot'>) =>
         forbiddenTools: [...new Set(r.caseSnapshot.forbiddenTools ?? [])].sort(),
       };
 
-export function comparePair(
-  key: string,
-  base: StoredEvalResult,
-  head: StoredEvalResult,
-): EvalComparisonRow {
+export function comparePair(key: string, base: StoredEvalResult, head: StoredEvalResult): EvalComparisonRow {
   const b = snapshotInputs(base);
   const h = snapshotInputs(head);
   const status: EvalComparisonStatus =
@@ -307,10 +291,7 @@ export function comparePair(
   return { key, status, base: toPublicResult(base), head: toPublicResult(head) };
 }
 
-export function compareResults(
-  baseRows: StoredEvalResult[],
-  headRows: StoredEvalResult[],
-): EvalComparisonRow[] {
+export function compareResults(baseRows: StoredEvalResult[], headRows: StoredEvalResult[]): EvalComparisonRow[] {
   const group = (rows: StoredEvalResult[]) => {
     const map = new Map<string, StoredEvalResult[]>();
     const loose: StoredEvalResult[] = [];
@@ -324,12 +305,7 @@ export function compareResults(
   const base = group(baseRows);
   const head = group(headRows);
   const out: EvalComparisonRow[] = [];
-  const solo = (
-    side: 'base' | 'head',
-    r: StoredEvalResult,
-    status: EvalComparisonStatus,
-    key = `${side}:${r.id}`,
-  ) =>
+  const solo = (side: 'base' | 'head', r: StoredEvalResult, status: EvalComparisonStatus, key = `${side}:${r.id}`) =>
     out.push({
       key,
       status,
@@ -345,9 +321,7 @@ export function compareResults(
       for (const r of hg) solo('head', r, 'unverified');
     } else if (bg[0]) {
       out.push(
-        hg[0]
-          ? comparePair(k, bg[0], hg[0])
-          : { key: k, status: 'base_only', base: toPublicResult(bg[0]), head: null },
+        hg[0] ? comparePair(k, bg[0], hg[0]) : { key: k, status: 'base_only', base: toPublicResult(bg[0]), head: null },
       );
     }
   }
@@ -355,12 +329,7 @@ export function compareResults(
   for (const [k, hg] of head.map) {
     if (!base.map.has(k)) {
       for (const r of hg)
-        solo(
-          'head',
-          r,
-          hg.length > 1 ? 'unverified' : 'head_only',
-          hg.length > 1 ? `head:${r.id}` : k,
-        );
+        solo('head', r, hg.length > 1 ? 'unverified' : 'head_only', hg.length > 1 ? `head:${r.id}` : k);
     }
   }
   return out;

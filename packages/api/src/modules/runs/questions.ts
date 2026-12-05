@@ -40,8 +40,7 @@ export async function answerRunQuestion(
   }
   const q = await repo.runs.respondToQuestion(c.db, runId, reqId, body);
   if (!q) fail('NOT_FOUND', QUESTION_MISSING);
-  const warn = (err: unknown) =>
-    c.log.warn({ err, runId, requestId: reqId }, 'question notification mark-read failed');
+  const warn = (err: unknown) => c.log.warn({ err, runId, requestId: reqId }, 'question notification mark-read failed');
   await repo.notifications.markBySource(c.db, 'question', sourceId).catch(warn);
   await audit(c, 'responded', runId, { requestId: reqId, status: q.status });
   return publicRunQuestion(q);

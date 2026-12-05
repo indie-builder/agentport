@@ -23,13 +23,8 @@ const htmlToMd = (s: string) =>
     .trim();
 
 type FeedEntry = { id: string; title: string; link: string; html: string; summary: string };
-const mkEntry = (
-  id: string,
-  title: string,
-  link: string,
-  html: string,
-  summary: string,
-): FeedEntry[] => (id ? [{ id, title, link, html, summary }] : []);
+const mkEntry = (id: string, title: string, link: string, html: string, summary: string): FeedEntry[] =>
+  id ? [{ id, title, link, html, summary }] : [];
 
 function feedEntries(source: string): { feedTitle: string; entries: FeedEntry[] } {
   const p = source.trimStart().startsWith('{')
@@ -145,8 +140,7 @@ function parseRepo(kind: 'gitlab' | 'github', config: K.SourceConfig) {
   const token = K.reqVal(config.credentials.token, `${kind} credentials.token is required`);
   const paths = K.strArr(config.settings.paths);
   for (const p of paths)
-    if (p.startsWith('/') || p.includes('..'))
-      throw new Error(`${kind} path is not a repository-relative path: ${p}`);
+    if (p.startsWith('/') || p.includes('..')) throw new Error(`${kind} path is not a repository-relative path: ${p}`);
   return { project, ref: K.optStr(config.settings.ref)?.trim(), paths, token };
 }
 
@@ -210,17 +204,15 @@ async function readGitlab({ config, cursor, signal, col }: K.ReadCtx): Promise<K
     page: async (page) => {
       const q = K.qs({ ref: gl.ref, recursive: 'true', per_page: 100, page });
       const res = await gl.http.raw(`/projects/${K.enc(gl.projectId)}/repository/tree?${q}`);
-      const items = K.asArr(
-        K.parseJsonRaw(await K.readCapped(res, 'gitlab tree'), 'gitlab tree'),
-        'gitlab tree',
-      ).map((x) => {
-        const o = K.asObj(x, 'gitlab tree');
-        return { path: K.reqStr(o.path, 'gitlab tree'), type: K.reqStr(o.type, 'gitlab tree') };
-      });
+      const items = K.asArr(K.parseJsonRaw(await K.readCapped(res, 'gitlab tree'), 'gitlab tree'), 'gitlab tree').map(
+        (x) => {
+          const o = K.asObj(x, 'gitlab tree');
+          return { path: K.reqStr(o.path, 'gitlab tree'), type: K.reqStr(o.type, 'gitlab tree') };
+        },
+      );
       const next = Number(res.headers.get('x-next-page') ?? '');
       if (!next) return { items, hasMore: false };
-      if (next <= page)
-        throw new Error(`gitlab pagination did not advance (page ${page} -> ${next})`);
+      if (next <= page) throw new Error(`gitlab pagination did not advance (page ${page} -> ${next})`);
       return { items, next, hasMore: true };
     },
   });
@@ -253,9 +245,7 @@ async function initGithub(config: K.SourceConfig, signal?: AbortSignal) {
   )
     throw new Error(`github project must be owner/repo: ${project}`);
   const net = K.netOpts(config);
-  const base = new URL(
-    await K.validateSourceUrl(config.url.trim() || 'https://api.github.com', net),
-  );
+  const base = new URL(await K.validateSourceUrl(config.url.trim() || 'https://api.github.com', net));
   const apiBase = trimSlash(base.href);
   const hdrs = (accept = 'application/vnd.github+json') => ({
     authorization: `Bearer ${token}`,
@@ -267,10 +257,7 @@ async function initGithub(config: K.SourceConfig, signal?: AbortSignal) {
   const repoId = K.idStr(repo.id) || K.badSchema('github repository');
   const ref = optRef || K.optStr(repo.default_branch);
   if (!ref) throw new Error('github repository has no default branch; set settings.ref');
-  const rawTree = await http.obj(
-    `/repos/${project}/git/trees/${K.enc(ref)}?recursive=1`,
-    'github tree',
-  );
+  const rawTree = await http.obj(`/repos/${project}/git/trees/${K.enc(ref)}?recursive=1`, 'github tree');
   const nodes = K.asArr(rawTree.tree, 'github tree').map((n) => {
     const o = K.asObj(n, 'github tree');
     return {
@@ -304,18 +291,14 @@ async function readGithub({ config, cursor, signal, col }: K.ReadCtx): Promise<K
     const p = `/repos/${gh.project}/git/blobs/${K.enc(e.sha)}`;
     const url = `${gh.htmlUrl}/blob/${K.encodeSegments(gh.ref)}/${K.encodeSegments(e.path)}`;
     const id = `github:${gh.apiBase}:${gh.repoId}:${gh.ref}:${e.path}`;
-    const [rt, rb] = [
-      () => gh.http.text(p, 'github file', rawHdrs),
-      () => gh.http.bytes(p, 'github file', rawHdrs),
-    ];
+    const [rt, rb] = [() => gh.http.text(p, 'github file', rawHdrs), () => gh.http.bytes(p, 'github file', rawHdrs)];
     await emitRepoBlob(col, e.path, id, url, rt, rb);
   }
   return col.snapshot(prev);
 }
 
 const probeGithub = async (config: K.SourceConfig, signal?: AbortSignal) => {
-  if ((await initGithub(config, signal)).truncated)
-    throw new Error('仓库树超过 100,000 条，无法完整枚举');
+  if ((await initGithub(config, signal)).truncated) throw new Error('仓库树超过 100,000 条，无法完整枚举');
 };
 
 type Handler = {
@@ -361,20 +344,14 @@ function toSourceConfig(
   const base = K.optStr(cfg.baseUrl) ?? '';
   const { kind, externalId: eid, ref, paths } = r;
   if (type === 'feed') return mk('rss', eid || (K.optStr(cfg.url) ?? ''), {});
-  if (type === 'gitlab')
-    return mk('gitlab', base, { project: eid || cfg.projectId, ref: ref ?? cfg.ref, paths });
+  if (type === 'gitlab') return mk('gitlab', base, { project: eid || cfg.projectId, ref: ref ?? cfg.ref, paths });
   if (type === 'github')
     return mk('github', base, {
       project: eid || cfg.projectId,
       ...(ref?.trim() ? { ref: ref.trim() } : {}),
       paths,
     });
-  if (
-    type === 'feishu_wiki' ||
-    type === 'feishu_drive' ||
-    type === 'lark_wiki' ||
-    type === 'lark_drive'
-  ) {
+  if (type === 'feishu_wiki' || type === 'feishu_drive' || type === 'lark_wiki' || type === 'lark_drive') {
     const lark = type.startsWith('lark_');
     const target = type.endsWith('_wiki')
       ? kind === 'wiki_node'
@@ -388,8 +365,7 @@ function toSourceConfig(
       ...target,
     });
   }
-  if (type === 'notion')
-    return mk('notion', 'https://api.notion.com', { rangeKind: kind, resourceId: eid });
+  if (type === 'notion') return mk('notion', 'https://api.notion.com', { rangeKind: kind, resourceId: eid });
   if (type === 'confluence') {
     const opt = {
       ...(cfg.email !== undefined ? { email: cfg.email } : {}),
@@ -411,8 +387,7 @@ function toSourceConfig(
       rangeKind: kind,
       resourceId: eid,
     });
-  if (type === 'ima')
-    return mk('ima', 'https://ima.qq.com', { clientId: cfg.clientId, knowledgeBaseId: eid });
+  if (type === 'ima') return mk('ima', 'https://ima.qq.com', { clientId: cfg.clientId, knowledgeBaseId: eid });
   if (type === 'seafile') return mk('seafile', base, { repoId: eid, paths });
   if (type === 'nextcloud') return mk('nextcloud', base, { username: cfg.username, path: eid });
   throw new Error(`不支持的来源类型 ${type}`);
@@ -448,8 +423,7 @@ export const knowledgeConnectors = Object.fromEntries(
         let complete = true;
         for (const r of inp.ranges) {
           const parts = [type, r.kind, r.externalId, r.ref ?? ''];
-          if (type === 'gitlab' || type === 'github' || type === 'seafile')
-            parts.push(r.paths.join(','));
+          if (type === 'gitlab' || type === 'github' || type === 'seafile') parts.push(r.paths.join(','));
           const key = parts.join('|');
           const cfg = toSourceConfig(type, inp.config, inp.secrets, r, inp.network);
           const col = new K.SourceCollector(inp.connectionId, r.id);

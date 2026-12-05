@@ -25,8 +25,7 @@ import { MemoryVersionList } from './memory-versions.js';
 const CONFIRM_COPY = {
   reload: {
     title: '重新加载并放弃草稿？',
-    description:
-      '服务器上的个人记忆已在别处更新。重新加载会放弃当前草稿。加载失败时会保留当前草稿。',
+    description: '服务器上的个人记忆已在别处更新。重新加载会放弃当前草稿。加载失败时会保留当前草稿。',
     confirmLabel: '放弃并重新加载',
   },
   cancel: {
@@ -47,9 +46,7 @@ export function PersonalMemoryPanel(p: {
   const versions = usePersonalMemoryVersions();
   const save = useSavePersonalMemory();
   const rollback = useRollbackMemoryChange();
-  const [edit, setEdit] = useState<{ draft: string; baseline: number; conflict: boolean } | null>(
-    null,
-  );
+  const [edit, setEdit] = useState<{ draft: string; baseline: number; conflict: boolean } | null>(null);
   const [saved, setSaved] = useState(false);
   const [openVer, setOpenVer] = useState(false);
   const [confirm, setConfirm] = useState<'reload' | 'cancel' | null>(null);
@@ -92,8 +89,7 @@ export function PersonalMemoryPanel(p: {
           toastSuccess('个人记忆已保存，下一轮对话会带入');
         },
         onError: (err) => {
-          if (err instanceof ApiError && err.status === 409)
-            setEdit((e) => (e ? { ...e, conflict: true } : null));
+          if (err instanceof ApiError && err.status === 409) setEdit((e) => (e ? { ...e, conflict: true } : null));
           else toastError(err);
         },
       },
@@ -113,8 +109,7 @@ export function PersonalMemoryPanel(p: {
   };
 
   if (memory.isPending) return <LoadingState rows={4} />;
-  if (!memory.data)
-    return <ErrorState error={memory.error} onRetry={() => void memory.refetch()} />;
+  if (!memory.data) return <ErrorState error={memory.error} onRetry={() => void memory.refetch()} />;
 
   const status = save.isPending
     ? '保存中…'
@@ -180,20 +175,11 @@ export function PersonalMemoryPanel(p: {
 
         {edit ? (
           <>
-            <Field
-              data-disabled={save.isPending}
-              data-invalid={over || undefined}
-              className="gap-1.5"
-            >
+            <Field data-disabled={save.isPending} data-invalid={over || undefined} className="gap-1.5">
               <div className="flex min-h-8 flex-wrap items-center gap-2">
                 <FieldLabel htmlFor="personal-memory-content">个人记忆内容（Markdown）</FieldLabel>
                 {chars >= 8500 && (
-                  <span
-                    className={cn(
-                      'ml-auto text-xs',
-                      over ? 'text-danger' : 'text-muted-foreground',
-                    )}
-                  >
+                  <span className={cn('ml-auto text-xs', over ? 'text-danger' : 'text-muted-foreground')}>
                     {chars} / {PERSONAL_MEMORY_MAX_CHARS}
                   </span>
                 )}
@@ -212,11 +198,7 @@ export function PersonalMemoryPanel(p: {
                 className="min-h-96 [&_.cm-editor]:h-full"
               />
             </Field>
-            {over && (
-              <FieldError>
-                超出 {chars - PERSONAL_MEMORY_MAX_CHARS} 个字符，请精简后再保存。
-              </FieldError>
-            )}
+            {over && <FieldError>超出 {chars - PERSONAL_MEMORY_MAX_CHARS} 个字符，请精简后再保存。</FieldError>}
             {edit.conflict && (
               <div
                 role="alert"
@@ -229,9 +211,7 @@ export function PersonalMemoryPanel(p: {
               </div>
             )}
             <div className="flex flex-wrap items-center justify-end gap-2">
-              <span className="mr-auto text-xs text-muted-foreground">
-                保存后下一轮对话会带入新内容。
-              </span>
+              <span className="mr-auto text-xs text-muted-foreground">保存后下一轮对话会带入新内容。</span>
               <Button
                 variant="outline"
                 size="sm"
@@ -289,16 +269,11 @@ export function PersonalMemoryPanel(p: {
       <PageSection>
         <Collapsible open={openVer} onOpenChange={setOpenVer}>
           <CollapsibleTrigger
-            render={
-              <Button variant="plain" size="none" className="justify-start" aria-label="版本历史" />
-            }
+            render={<Button variant="plain" size="none" className="justify-start" aria-label="版本历史" />}
           >
             <span className="inline-flex h-7 items-center gap-1 rounded-lg text-sm text-fg group-hover/button:bg-hover">
               <ChevronRight
-                className={cn(
-                  'size-3.5 transition-transform duration-150 ease-out-soft',
-                  openVer && 'rotate-90',
-                )}
+                className={cn('size-3.5 transition-transform duration-150 ease-out-soft', openVer && 'rotate-90')}
                 aria-hidden="true"
               />
               版本历史{count > 0 ? `（${count}）` : ''}
@@ -334,9 +309,7 @@ export function PersonalMemoryPanel(p: {
         }}
         {...copy}
         onConfirm={async () => (confirm === 'reload' ? reload() : exit())}
-        {...(confirm === 'reload'
-          ? { onError: (e: unknown) => setReloadErr(errorMessage(e)) }
-          : {})}
+        {...(confirm === 'reload' ? { onError: (e: unknown) => setReloadErr(errorMessage(e)) } : {})}
       >
         {confirm === 'reload' && reloadErr && <FieldError>{reloadErr}</FieldError>}
       </ConfirmDialog>

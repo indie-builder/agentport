@@ -30,8 +30,7 @@ function cronAhead(timeZone: string, mins = 2) {
   }).formatToParts(expected);
   const hour = Number(parts.find((p) => p.type === 'hour')?.value);
   const minute = Number(parts.find((p) => p.type === 'minute')?.value);
-  if (!Number.isInteger(hour) || !Number.isInteger(minute))
-    throw new Error(`无法解析 ${timeZone} 时/分`);
+  if (!Number.isInteger(hour) || !Number.isInteger(minute)) throw new Error(`无法解析 ${timeZone} 时/分`);
   return { cron: `${minute} ${hour} * * *`, expected, hour, minute };
 }
 
@@ -70,9 +69,7 @@ test('schedule lifecycle: timezone firing, catch-up, failure notification and re
     scheduleIds.push(first.id);
     expect(first.nextDueAt).toBe(ny.expected.toISOString());
     expect(first.timezone).toBe('America/New_York');
-    expect(first.description).toBe(
-      `每天 ${String(ny.hour).padStart(2, '0')}:${String(ny.minute).padStart(2, '0')}`,
-    );
+    expect(first.description).toBe(`每天 ${String(ny.hour).padStart(2, '0')}:${String(ny.minute).padStart(2, '0')}`);
 
     const firstRun = await waitUntil('纽约定时运行成功', 240_000, async () => {
       const runs = await apiOk<SchedRun[]>(browser, 'GET', `/api/schedules/${first.id}/runs`);
@@ -80,17 +77,10 @@ test('schedule lifecycle: timezone firing, catch-up, failure notification and re
       if (failed) throw new Error(`首次定时运行失败：${JSON.stringify(failed)}`);
       return runs.find((r) => r.status === 'succeeded') ?? null;
     });
-    expect(
-      (await apiOk<RunDetail>(browser, 'GET', `/api/runs/${firstRun.id}`)).run.scheduleId,
-    ).toBe(first.id);
+    expect((await apiOk<RunDetail>(browser, 'GET', `/api/runs/${firstRun.id}`)).run.scheduleId).toBe(first.id);
 
     expect(await fixture('schedules', 'countScheduleRuns', first.id)).toBe(1);
-    await fixture(
-      'schedules',
-      'setLastRunAt',
-      first.id,
-      new Date(Date.now() - 10 * 60_000).toISOString(),
-    );
+    await fixture('schedules', 'setLastRunAt', first.id, new Date(Date.now() - 10 * 60_000).toISOString());
     expect(
       await waitUntil('对账补跑新增 1 条运行', 90_000, async () => {
         const n = await fixture('schedules', 'countScheduleRuns', first.id);
@@ -147,13 +137,7 @@ test('schedule lifecycle: timezone firing, catch-up, failure notification and re
     });
     expect(notice.link).toBe('/schedules');
 
-    await apiOk<Schedule>(
-      browser,
-      'PATCH',
-      `/api/schedules/${second.id}`,
-      { prompt: `E2E 定时重试 ${suffix}` },
-      200,
-    );
+    await apiOk<Schedule>(browser, 'PATCH', `/api/schedules/${second.id}`, { prompt: `E2E 定时重试 ${suffix}` }, 200);
     const retried = await apiOk<SchedRun>(
       browser,
       'POST',
@@ -164,8 +148,7 @@ test('schedule lifecycle: timezone firing, catch-up, failure notification and re
     const retriedDet = await waitUntil('重试运行成功', 300_000, async () => {
       const d = await apiOk<RunDetail>(browser, 'GET', `/api/runs/${retried.id}`);
       if (d.run.status === 'succeeded') return d;
-      if (TERMINAL_RUN.has(d.run.status))
-        throw new Error(`重试终态 ${d.run.status}：${JSON.stringify(d.run)}`);
+      if (TERMINAL_RUN.has(d.run.status)) throw new Error(`重试终态 ${d.run.status}：${JSON.stringify(d.run)}`);
       return null;
     });
     expect(retriedDet.run.scheduleId).toBe(second.id);
@@ -179,10 +162,7 @@ test('schedule lifecycle: timezone firing, catch-up, failure notification and re
     await expect(screen.getByText(/Asia\/Shanghai/).first()).toBeVisible({ timeout: 15_000 });
     await expect(
       screen
-        .getByText(
-          `每天 ${String(sh.hour).padStart(2, '0')}:${String(sh.minute).padStart(2, '0')}`,
-          { exact: false },
-        )
+        .getByText(`每天 ${String(sh.hour).padStart(2, '0')}:${String(sh.minute).padStart(2, '0')}`, { exact: false })
         .first(),
     ).toBeVisible({ timeout: 15_000 });
     expect((await saveShot(app, shots, 'schedules-1440')).length).toBeGreaterThan(0);
@@ -191,9 +171,9 @@ test('schedule lifecycle: timezone firing, catch-up, failure notification and re
     const dlg = screen.getByRole('dialog', '执行历史');
     await expect(dlg).toBeVisible({ timeout: 15_000 });
     await expect(dlg.getByText('失败', { exact: true }).first()).toBeVisible({ timeout: 15_000 });
-    await expect(
-      dlg.getByText((failedRun.error ?? '').slice(0, 12), { exact: false }).first(),
-    ).toBeVisible({ timeout: 15_000 });
+    await expect(dlg.getByText((failedRun.error ?? '').slice(0, 12), { exact: false }).first()).toBeVisible({
+      timeout: 15_000,
+    });
     await expect(dlg.getByRole('button', { name: `重试 ${failedRun.id}` })).toBeVisible({
       timeout: 15_000,
     });
@@ -206,8 +186,7 @@ test('schedule lifecycle: timezone firing, catch-up, failure notification and re
     await expect(screen.getByText(/Asia\/Shanghai/).first()).toBeVisible({ timeout: 60_000 });
     expect((await saveShot(app, shots, 'schedules-1200')).length).toBeGreaterThan(0);
   } finally {
-    for (const id of scheduleIds)
-      await apiOk(browser, 'DELETE', `/api/schedules/${id}`).catch(() => undefined);
+    for (const id of scheduleIds) await apiOk(browser, 'DELETE', `/api/schedules/${id}`).catch(() => undefined);
     await apiOk(browser, 'DELETE', `/api/agents/${agent.id}`).catch(() => undefined);
   }
 });

@@ -113,10 +113,7 @@ const runTests = async () => {
 
 const [genRes, official, testRes] = await Promise.all([
   generateSpec(),
-  import(
-    Bun.pathToFileURL(resolve(root, 'node_modules/@openuidev/react-ui/dist/genui-lib/index.mjs'))
-      .href
-  ),
+  import(Bun.pathToFileURL(resolve(root, 'node_modules/@openuidev/react-ui/dist/genui-lib/index.mjs')).href),
   runTests(),
 ]);
 
@@ -124,9 +121,7 @@ if (!genRes.ok) check('现场重生成 spec', genRes.detail, false);
 else {
   const reg = genRes.data;
   const drift = [
-    ...(!same(Object.keys(reg.components), Object.keys(committed.components))
-      ? ['组件集合或顺序']
-      : []),
+    ...(!same(Object.keys(reg.components), Object.keys(committed.components)) ? ['组件集合或顺序'] : []),
     ...Object.entries(reg.components)
       .filter(([n, c]) => !same(c, committed.components[n]))
       .map(([n]) => n),
@@ -152,50 +147,24 @@ check(
     : `官方 ${offNames.length} 个 / 本地 ${Object.keys(committed.components).length} 个`,
   namesOk,
 );
-const sigDrift = offNames.filter(
-  (n) => !same(offSpec.components[n]?.signature, committed.components[n]?.signature),
-);
-check(
-  '组件签名与官方一致',
-  sigDrift.length ? `漂移：${sigDrift.join(', ')}` : '全部一致',
-  !sigDrift.length,
-);
-const descDrift = offNames.filter(
-  (n) => offSpec.components[n]?.description !== committed.components[n]?.description,
-);
-check(
-  '组件描述与官方一致',
-  descDrift.length ? `漂移：${descDrift.join(', ')}` : '全部一致',
-  !descDrift.length,
-);
+const sigDrift = offNames.filter((n) => !same(offSpec.components[n]?.signature, committed.components[n]?.signature));
+check('组件签名与官方一致', sigDrift.length ? `漂移：${sigDrift.join(', ')}` : '全部一致', !sigDrift.length);
+const descDrift = offNames.filter((n) => offSpec.components[n]?.description !== committed.components[n]?.description);
+check('组件描述与官方一致', descDrift.length ? `漂移：${descDrift.join(', ')}` : '全部一致', !descDrift.length);
 const groupsOk = same(offSpec.componentGroups, committed.componentGroups);
-check(
-  '官方 12 个组件分组原样保留',
-  groupsOk ? `${committed.componentGroups.length} 个分组` : '分组不一致',
-  groupsOk,
-);
+check('官方 12 个组件分组原样保留', groupsOk ? `${committed.componentGroups.length} 个分组` : '分组不一致', groupsOk);
 const schemaOk = same(offLib.toJSONSchema(), committed.schema);
-check(
-  'JSON Schema（default/min/record 值类型/refine）与官方一致',
-  schemaOk ? '一致' : 'schema 不一致',
-  schemaOk,
-);
+check('JSON Schema（default/min/record 值类型/refine）与官方一致', schemaOk ? '一致' : 'schema 不一致', schemaOk);
 const offPrompt = official.openuiChatPromptOptions;
 const promptOk =
   same(offPrompt.examples, committed.promptOptions?.examples) &&
   same(offPrompt.additionalRules, committed.promptOptions?.additionalRules);
 check('提示词示例与 40 条规则与官方一致', promptOk ? '原样保留' : '示例或规则被改动', promptOk);
-check(
-  'Zod/reactive 行为契约测试',
-  skipTests ? '已跳过（--no-tests）' : testRes.detail,
-  skipTests ? true : testRes.ok,
-);
+check('Zod/reactive 行为契约测试', skipTests ? '已跳过（--no-tests）' : testRes.detail, skipTests ? true : testRes.ok);
 
-const [reactUi, reactLang, langCore] = [
-  '@openuidev/react-ui',
-  '@openuidev/react-lang',
-  '@openuidev/lang-core',
-].map(installedPkg);
+const [reactUi, reactLang, langCore] = ['@openuidev/react-ui', '@openuidev/react-lang', '@openuidev/lang-core'].map(
+  installedPkg,
+);
 const peerRange = reactUi?.peerDependencies?.['@openuidev/react-lang'];
 check(
   'react-ui 的 peer 范围覆盖实装 react-lang',

@@ -20,10 +20,7 @@ import { useEffect, useRef, useState } from 'react';
 import { CrudCollection } from '../../components/crud-collection.js';
 import type { DataColumn } from '../../components/data-table.js';
 import { FilterSelect } from '../../components/filter-select.js';
-import {
-  CreateBaseDialog,
-  KnowledgeProfilesDialog,
-} from '../../components/knowledge/knowledge-profiles.js';
+import { CreateBaseDialog, KnowledgeProfilesDialog } from '../../components/knowledge/knowledge-profiles.js';
 import {
   BaseInfoDialog,
   DuplicateBaseDialog,
@@ -36,11 +33,7 @@ import type { EmptyFilterChip } from '../../components/states.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
 import { Card, CardAction, CardContent, CardHeader, CardTitle } from '../../components/ui/card.js';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuTrigger,
-} from '../../components/ui/dropdown-menu.js';
+import { DropdownMenu, DropdownMenuContent, DropdownMenuTrigger } from '../../components/ui/dropdown-menu.js';
 import { createFileInputController, FileInput } from '../../components/ui/file-input.js';
 import type { ListView } from '../../components/view-toggle.js';
 import { can } from '../../lib/access.js';
@@ -69,9 +62,7 @@ type Modal =
   | { kind: 'edit' | 'duplicate' | 'settings' | 'delete'; base: KnowledgeBase };
 
 const BaseStatus = ({ status }: { status: KnowledgeBase['status'] }) => (
-  <StatusBadge tone={status === 'active' ? 'success' : 'outline'}>
-    {status === 'active' ? '启用' : '停用'}
-  </StatusBadge>
+  <StatusBadge tone={status === 'active' ? 'success' : 'outline'}>{status === 'active' ? '启用' : '停用'}</StatusBadge>
 );
 
 const PinMark = () => (
@@ -189,9 +180,7 @@ export function KnowledgePage() {
           documents: r.counts.documents,
           wikiPages: r.counts.wikiPages,
         });
-        toastSuccess(
-          `知识库已导入：${r.counts.documents} 个文档、${r.counts.wikiPages} 个 Wiki 页面`,
-        );
+        toastSuccess(`知识库已导入：${r.counts.documents} 个文档、${r.counts.wikiPages} 个 Wiki 页面`);
       },
       onError: (e) => setFailedImport({ file, message: errorMessage(e) }),
     });
@@ -199,17 +188,9 @@ export function KnowledgePage() {
 
   const visible = baseItems
     .filter((b) => status === undefined || b.status === status)
-    .filter(
-      (b) =>
-        !query.trim() ||
-        matchesQuery([b.name, b.slug, b.description], query.trim().toLocaleLowerCase()),
-    )
+    .filter((b) => !query.trim() || matchesQuery([b.name, b.slug, b.description], query.trim().toLocaleLowerCase()))
     .sort((a, b) =>
-      pinnedIds.has(a.id) !== pinnedIds.has(b.id)
-        ? pinnedIds.has(a.id)
-          ? -1
-          : 1
-        : compareBySort(a, b, sort),
+      pinnedIds.has(a.id) !== pinnedIds.has(b.id) ? (pinnedIds.has(a.id) ? -1 : 1) : compareBySort(a, b, sort),
     );
 
   const filterChips: EmptyFilterChip[] = [
@@ -256,9 +237,7 @@ export function KnowledgePage() {
               {b.name}
             </Link>
           </div>
-          {b.description && (
-            <p className="truncate text-xs text-muted-foreground">{b.description}</p>
-          )}
+          {b.description && <p className="truncate text-xs text-muted-foreground">{b.description}</p>}
         </div>
       ),
     },
@@ -280,9 +259,7 @@ export function KnowledgePage() {
   ];
 
   const deleting = modal?.kind === 'delete' ? modal.base : null;
-  const bound = deleting
-    ? (agents.data?.filter((a) => (a.serverIds ?? []).includes(deleting.serverId)) ?? [])
-    : [];
+  const bound = deleting ? (agents.data?.filter((a) => (a.serverIds ?? []).includes(deleting.serverId)) ?? []) : [];
   const refreshError = (bases.isError || bases.isFetchNextPageError) && baseItems.length > 0;
   const focusReturn = focusOf(actionFocus);
   const closeModal = () => setModal(null);
@@ -302,11 +279,7 @@ export function KnowledgePage() {
       search={query}
       onSearchChange={(q) => setSearch({ q }, true)}
       status={
-        bases.isPending && !baseItems.length
-          ? 'pending'
-          : bases.isError && !baseItems.length
-            ? 'error'
-            : 'success'
+        bases.isPending && !baseItems.length ? 'pending' : bases.isError && !baseItems.length ? 'error' : 'success'
       }
       error={bases.error}
       onRetry={() => void bases.refetch()}
@@ -317,17 +290,13 @@ export function KnowledgePage() {
       onClearFilters={() => setSearch({ q: undefined, status: undefined })}
       leadingFilters={
         query.trim() && bases.hasNextPage ? (
-          <span className="text-xs text-muted-foreground">
-            仅搜索已加载的 {baseItems.length} 个
-          </span>
+          <span className="text-xs text-muted-foreground">仅搜索已加载的 {baseItems.length} 个</span>
         ) : null
       }
       menuFilters={
         <FilterSelect
           value={status ?? 'all'}
-          onValueChange={(n) =>
-            setSearch({ status: n === 'active' || n === 'disabled' ? n : undefined })
-          }
+          onValueChange={(n) => setSearch({ status: n === 'active' || n === 'disabled' ? n : undefined })}
           options={[
             { value: 'all', label: '全部状态' },
             { value: 'active', label: '启用' },
@@ -415,9 +384,7 @@ export function KnowledgePage() {
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
             {base.description && (
-              <p className="line-clamp-2 break-words text-sm text-muted-foreground">
-                {base.description}
-              </p>
+              <p className="line-clamp-2 break-words text-sm text-muted-foreground">{base.description}</p>
             )}
             <RecordRows
               rows={[
@@ -502,11 +469,7 @@ export function KnowledgePage() {
         scale: 'section',
         title: '没有匹配的知识库',
         action: (
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setSearch({ q: undefined, status: undefined })}
-          >
+          <Button variant="outline" size="sm" onClick={() => setSearch({ q: undefined, status: undefined })}>
             清除全部筛选
           </Button>
         ),
@@ -548,9 +511,7 @@ export function KnowledgePage() {
               }}
             />
           )}
-          {modal?.kind === 'edit' && (
-            <BaseInfoDialog base={modal.base} finalFocus={focusReturn} onClose={closeModal} />
-          )}
+          {modal?.kind === 'edit' && <BaseInfoDialog base={modal.base} finalFocus={focusReturn} onClose={closeModal} />}
           {modal?.kind === 'duplicate' && (
             <DuplicateBaseDialog
               base={modal.base}
@@ -560,20 +521,12 @@ export function KnowledgePage() {
             />
           )}
           {modal?.kind === 'settings' && (
-            <KnowledgeSettingsDialog
-              base={modal.base}
-              finalFocus={focusReturn}
-              onClose={closeModal}
-            />
+            <KnowledgeSettingsDialog base={modal.base} finalFocus={focusReturn} onClose={closeModal} />
           )}
           {modal?.kind === 'profiles' && (
             <KnowledgeProfilesDialog
               finalFocus={() =>
-                actionFocus?.isConnected
-                  ? actionFocus
-                  : createBtnRef.current?.isConnected
-                    ? createBtnRef.current
-                    : null
+                actionFocus?.isConnected ? actionFocus : createBtnRef.current?.isConnected ? createBtnRef.current : null
               }
               onClose={closeModal}
             />
@@ -596,11 +549,7 @@ export function KnowledgePage() {
                         label: pinned ? '取消置顶' : '置顶',
                         icon: pinned ? PinOff : Pin,
                         disabled: setPin.isPending && setPin.variables?.baseId === base.id,
-                        onSelect: () =>
-                          setPin.mutate(
-                            { baseId: base.id, pinned: !pinned },
-                            { onError: toastError },
-                          ),
+                        onSelect: () => setPin.mutate({ baseId: base.id, pinned: !pinned }, { onError: toastError }),
                       },
                       {
                         label: '编辑信息',

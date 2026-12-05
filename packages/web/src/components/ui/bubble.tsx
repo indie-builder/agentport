@@ -25,10 +25,7 @@ export const Bubble = ({
   className,
   render,
   ...props
-}: ElementPartProps<
-  'div',
-  { slot: 'bubble'; variant: keyof typeof VAR; align: 'start' | 'end' }
-> & {
+}: ElementPartProps<'div', { slot: 'bubble'; variant: keyof typeof VAR; align: 'start' | 'end' }> & {
   variant?: keyof typeof VAR | null | undefined;
   align?: 'start' | 'end';
 }) => {

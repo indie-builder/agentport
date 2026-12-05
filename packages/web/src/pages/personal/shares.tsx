@@ -73,12 +73,7 @@ const Actions = (p: {
       >
         查看分享
       </a>
-      <CopyButton
-        value={`${window.location.origin}${p.share.urlPath}`}
-        label="复制链接"
-        showLabel
-        variant="ghost"
-      />
+      <CopyButton value={`${window.location.origin}${p.share.urlPath}`} label="复制链接" showLabel variant="ghost" />
       <Button
         variant="destructive"
         size="sm"
@@ -143,14 +138,7 @@ export function PersonalSharesPage() {
       header: '操作',
       align: 'end',
       width: 'minmax(270px,auto)',
-      cell: (x) => (
-        <Actions
-          share={x}
-          pending={revoke.isPending}
-          onRevoke={setTarget}
-          className="justify-end"
-        />
-      ),
+      cell: (x) => <Actions share={x} pending={revoke.isPending} onRevoke={setTarget} className="justify-end" />,
     },
   ];
 
@@ -184,11 +172,7 @@ export function PersonalSharesPage() {
       onRetry={() => void shares.refetch()}
       loadingRows={3}
       headerActions={
-        <Button
-          variant="outline"
-          onClick={() => void shares.refetch()}
-          disabled={shares.isFetching}
-        >
+        <Button variant="outline" onClick={() => void shares.refetch()} disabled={shares.isFetching}>
           <RefreshCw
             data-icon="inline-start"
             className={shares.isFetching ? 'animate-spin' : undefined}
@@ -254,12 +238,7 @@ export function PersonalSharesPage() {
               </Button>
             )}
             {next && (
-              <Button
-                variant="outline"
-                size="sm"
-                className="ml-auto"
-                onClick={() => go({ cursor: next })}
-              >
+              <Button variant="outline" size="sm" className="ml-auto" onClick={() => go({ cursor: next })}>
                 下一页
               </Button>
             )}

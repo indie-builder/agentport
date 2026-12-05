@@ -167,18 +167,13 @@ const canonical = (v: unknown): string =>
           .map((k) => `${JSON.stringify(k)}:${canonical((v as Record<string, unknown>)[k])}`)
           .join(',')}}`
       : JSON.stringify(v);
-const sameSchema = (actual: Record<string, unknown>, text: string) =>
-  canonical(actual) === canonical(JSON.parse(text));
+const sameSchema = (actual: Record<string, unknown>, text: string) => canonical(actual) === canonical(JSON.parse(text));
 const readAccounts = (b: Browser, id?: string) =>
-  api<{ items: ApiAccount[] }>(
-    b,
-    `/api/accounts?${id ? `q=${enc(id)}&` : ''}limit=100&offset=0`,
-  ).then((r) => r.items);
+  api<{ items: ApiAccount[] }>(b, `/api/accounts?${id ? `q=${enc(id)}&` : ''}limit=100&offset=0`).then((r) => r.items);
 
 async function loadManifest() {
   const m = await readManifest<AssetsManifest>('assets', structuredClone(EMPTY));
-  if (m.dataset !== DATASET_ID || m.section !== 'assets')
-    throw new Error(`assets.json 不属于 ${DATASET_ID}`);
+  if (m.dataset !== DATASET_ID || m.section !== 'assets') throw new Error(`assets.json 不属于 ${DATASET_ID}`);
   return m;
 }
 const save = (m: AssetsManifest) => writeManifest('assets', m);
@@ -189,10 +184,7 @@ const single = <T>(rows: readonly T[], pred: (x: T) => boolean, label: string): 
   return m[0];
 };
 
-test('assets verify: read-only dataset check', { session: 'admin', tags: ['verify'] }, async ({
-  app,
-  browser,
-}) => {
+test('assets verify: read-only dataset check', { session: 'admin', tags: ['verify'] }, async ({ app, browser }) => {
   test.skip(process.env.E2E_DEV_DATA !== '1', '仅由 bun run dev:data:verify 启用');
   await app.open('/');
   expect(await manifestExists('assets')).toBe(true);
@@ -216,22 +208,18 @@ test('assets verify: read-only dataset check', { session: 'admin', tags: ['verif
   const toolRows = await api<ApiTool[]>(browser, `/api/servers/${usersSrv.id}/tools`);
   expect(toolRows).toHaveLength(TOOLS.length);
   for (const t of TOOLS) {
-    const rec = single(
-      m.tools,
-      (x) => x.server === SERVERS[0].name && x.name === t.name,
-      `工具 ${t.name}`,
-    );
+    const rec = single(m.tools, (x) => x.server === SERVERS[0].name && x.name === t.name, `工具 ${t.name}`);
     expect(rec.ready).toBe(true);
     const cur = single(toolRows, (x) => x.name === t.name, `工具行 ${t.name}`);
     expect(cur.id).toBe(rec.id);
-    expect([
-      cur.method,
-      cur.pathTemplate,
-      cur.paramsIn,
-      cur.description,
-      cur.approvalMode,
-      cur.enabled,
-    ]).toEqual(['GET', t.path, 'query', t.desc, t.approval, t.enabled]);
+    expect([cur.method, cur.pathTemplate, cur.paramsIn, cur.description, cur.approvalMode, cur.enabled]).toEqual([
+      'GET',
+      t.path,
+      'query',
+      t.desc,
+      t.approval,
+      t.enabled,
+    ]);
     expect(sameSchema(cur.inputSchema, ID_SCHEMA)).toBe(true);
   }
 
@@ -242,14 +230,10 @@ test('assets verify: read-only dataset check', { session: 'admin', tags: ['verif
     expect(single(skillRows, (x) => x.slug === s.slug, s.slug).id).toBe(rec.id);
     const sk = await api<ApiSkill>(browser, `/api/skills/${rec.id}`);
     expect([sk.slug, sk.name, sk.description, sk.body]).toEqual([s.slug, s.name, s.desc, s.body]);
-    const files = await api<{ path: string; content: string }[]>(
-      browser,
-      `/api/skills/${rec.id}/files`,
-    );
+    const files = await api<{ path: string; content: string }[]>(browser, `/api/skills/${rec.id}/files`);
     expect(files).toHaveLength(s.files.length);
     expect([...rec.files].sort()).toEqual(s.files.map((f) => f.path).sort());
-    for (const f of s.files)
-      expect(single(files, (x) => x.path === f.path, f.path).content).toBe(f.content);
+    for (const f of s.files) expect(single(files, (x) => x.path === f.path, f.path).content).toBe(f.content);
   }
 
   if (!m.plugin) throw new Error('插件 manifest 记录缺失');
@@ -263,8 +247,7 @@ test('assets verify: read-only dataset check', { session: 'admin', tags: ['verif
     1,
     Object.keys(PLUGIN_ENTRIES).length,
   ]);
-  for (const [p, c] of Object.entries(PLUGIN_ENTRIES))
-    expect(pl.files.find((f) => f.path === p)?.content).toBe(c);
+  for (const [p, c] of Object.entries(PLUGIN_ENTRIES)) expect(pl.files.find((f) => f.path === p)?.content).toBe(c);
 
   for (const a of ACCOUNTS) {
     const rec = single(m.accounts, (x) => x.businessId === a.id, `账户 ${a.id}`);
@@ -321,9 +304,7 @@ async function ensureServer(ctx: Ctx, m: AssetsManifest, spec: (typeof SERVERS)[
 
 async function ensureConnection(ctx: Ctx, m: AssetsManifest, spec: (typeof SERVERS)[number]) {
   const rec = single(m.servers, (x) => x.name === spec.name, spec.name);
-  const cur = (await apiAllPages<ApiServer>(ctx.browser, '/api/servers')).find(
-    (s) => s.id === rec.id,
-  );
+  const cur = (await apiAllPages<ApiServer>(ctx.browser, '/api/servers')).find((s) => s.id === rec.id);
   if (!cur) fail(`连接器 ${spec.name} 已被删除`);
   if (cur.lastTestOk === spec.ok) {
     if (!rec.ready) {
@@ -338,9 +319,7 @@ async function ensureConnection(ctx: Ctx, m: AssetsManifest, spec: (typeof SERVE
   await row.getByRole('button', { name: `操作 ${spec.name}` }).tap();
   await ctx.screen.getByRole('menuitem', '测试连接').tap();
   await expect(
-    spec.ok
-      ? row.getByText('试连成功')
-      : ctx.screen.getByText(`没有连上 ${spec.name}`, { exact: false }),
+    spec.ok ? row.getByText('试连成功') : ctx.screen.getByText(`没有连上 ${spec.name}`, { exact: false }),
   ).toBeVisible({ timeout: 30_000 });
   await poll(
     () => apiAllPages<ApiServer>(ctx.browser, '/api/servers'),
@@ -432,19 +411,11 @@ async function ensureTools(ctx: Ctx, m: AssetsManifest, srv: ApiServer, alreadyO
         .first()
         .click();
       await ctx.browser.keyboard.press('Escape');
-      await poll(
-        readT,
-        (r) => r.find((t) => t.id === rec.id)?.approvalMode === s.approval,
-        `工具 ${s.name} 审批`,
-      );
+      await poll(readT, (r) => r.find((t) => t.id === rec.id)?.approvalMode === s.approval, `工具 ${s.name} 审批`);
     }
     if (cur.enabled !== s.enabled) {
       await d.getByRole('checkbox', `启用工具 ${s.name}`, { exact: true }).tap();
-      await poll(
-        readT,
-        (r) => r.find((t) => t.id === rec.id)?.enabled === s.enabled,
-        `工具 ${s.name} 开关`,
-      );
+      await poll(readT, (r) => r.find((t) => t.id === rec.id)?.enabled === s.enabled, `工具 ${s.name} 开关`);
     }
     rec.ready = true;
     save(m);
@@ -495,10 +466,7 @@ test('assets build: connectors, tools, skills, plugin, accounts', {
       await browser.locator('#skill-slug').fill(s.slug);
       await browser.locator('#skill-desc').fill(s.desc);
       await screen.getByLabel('步骤').fill(s.body);
-      await browser
-        .locator('[role="dialog"]')
-        .getByRole('button', { name: '保存', exact: true })
-        .tap();
+      await browser.locator('[role="dialog"]').getByRole('button', { name: '保存', exact: true }).tap();
       const created = (
         await poll(
           () => apiAllPages<ApiSkill>(browser, '/api/skills'),
@@ -512,17 +480,9 @@ test('assets build: connectors, tools, skills, plugin, accounts', {
     }
     if (!rec) throw new Error(`技能 ${s.slug} 缺少 manifest`);
     const det = await api<ApiSkill>(browser, `/api/skills/${rec.id}`);
-    if (
-      det.slug !== s.slug ||
-      det.name !== s.name ||
-      det.description !== s.desc ||
-      det.body !== s.body
-    )
+    if (det.slug !== s.slug || det.name !== s.name || det.description !== s.desc || det.body !== s.body)
       fail(`技能 ${s.slug} 内容不一致`);
-    const files = await api<{ path: string; content: string }[]>(
-      browser,
-      `/api/skills/${rec.id}/files`,
-    );
+    const files = await api<{ path: string; content: string }[]>(browser, `/api/skills/${rec.id}/files`);
     const expPaths = s.files.map((f) => f.path);
     for (const f of files) {
       const exp = s.files.find((x) => x.path === f.path);
@@ -631,14 +591,9 @@ test('assets build: connectors, tools, skills, plugin, accounts', {
       await app.open('/accounts?view=table');
       const row = browser.locator('tr').filter({ hasText: a.id }).first();
       await row.getByRole('button', { name: `操作 ${a.name}`, exact: true }).tap();
-      await screen
-        .getByRole('menuitem', a.status === 'disabled' ? '停用' : '启用', { exact: true })
-        .tap();
+      await screen.getByRole('menuitem', a.status === 'disabled' ? '停用' : '启用', { exact: true }).tap();
       if (a.status === 'disabled')
-        await browser
-          .locator('[role="dialog"]')
-          .getByRole('button', { name: '停用', exact: true })
-          .tap();
+        await browser.locator('[role="dialog"]').getByRole('button', { name: '停用', exact: true }).tap();
       await poll(
         () => readAccounts(browser, a.id),
         (r) => r.find((x) => x.businessId === a.id)?.status === a.status,

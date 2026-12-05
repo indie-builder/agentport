@@ -16,8 +16,7 @@ export const CollapsibleContent = ({
     {...(keepMounted === undefined ? {} : { keepMounted, hiddenUntilFound: keepMounted })}
     {...(animated
       ? {
-          className: (s: CollapsiblePanelState) =>
-            cn(ANIM, typeof className === 'function' ? className(s) : className),
+          className: (s: CollapsiblePanelState) => cn(ANIM, typeof className === 'function' ? className(s) : className),
         }
       : className === undefined
         ? {}

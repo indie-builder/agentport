@@ -31,12 +31,7 @@ import {
   runFeedback,
 } from '../schema.js';
 import { maintainedAgentScopeWhere, ownerScopeWhere } from './access.js';
-import {
-  assertDefinitionResources,
-  getAgentVersion,
-  latestAgentVersion,
-  loadLiveDefinition,
-} from './agents.js';
+import { assertDefinitionResources, getAgentVersion, latestAgentVersion, loadLiveDefinition } from './agents.js';
 import {
   deleteById,
   getById,
@@ -91,11 +86,8 @@ export const listAllCases = (db: Database, access: AccessFilter, agentId?: strin
 
 export const getCase = (db: Database, id: string) => getById(db, evalCases, id);
 
-export const createCase = (
-  db: DbHandle,
-  id: string,
-  input: Omit<typeof evalCases.$inferInsert, 'id' | 'createdAt'>,
-) => insertOne(db, evalCases, { id, ...input });
+export const createCase = (db: DbHandle, id: string, input: Omit<typeof evalCases.$inferInsert, 'id' | 'createdAt'>) =>
+  insertOne(db, evalCases, { id, ...input });
 
 export function importCases(
   db: Database,
@@ -104,11 +96,7 @@ export function importCases(
   createdBy: string,
 ): Promise<EvalDatasetImportResult> {
   return db.transaction(async (tx) => {
-    const [agent] = await tx
-      .select({ id: agents.id })
-      .from(agents)
-      .where(eq(agents.id, agentId))
-      .for('update');
+    const [agent] = await tx.select({ id: agents.id }).from(agents).where(eq(agents.id, agentId)).for('update');
     if (!agent) fail('NOT_FOUND', AGENT_SELECTION_MISSING_MESSAGE);
     const existing = await tx
       .select({ name: evalCases.name })
@@ -278,8 +266,7 @@ export async function startRun(
             ? null
             : ((await getAgentVersion(tx, agentId, agent.publishedVersion))?.definition ?? null);
       if (target === 'draft' && def) await assertDefinitionResources(tx, def);
-      const agentVersion =
-        target === 'draft' ? await latestAgentVersion(tx, agentId) : agent.publishedVersion;
+      const agentVersion = target === 'draft' ? await latestAgentVersion(tx, agentId) : agent.publishedVersion;
       const [created] = await tx
         .insert(evalRuns)
         .values({
@@ -287,17 +274,15 @@ export async function startRun(
           agentId,
           createdBy,
           total: cases.length,
-          caseSnapshot: cases.map(
-            ({ id, name, prompt, expectation, judgeMode, expectedTools, forbiddenTools }) => ({
-              id,
-              name,
-              prompt,
-              expectation,
-              judgeMode,
-              ...(expectedTools === null ? {} : { expectedTools }),
-              ...(forbiddenTools === null ? {} : { forbiddenTools }),
-            }),
-          ),
+          caseSnapshot: cases.map(({ id, name, prompt, expectation, judgeMode, expectedTools, forbiddenTools }) => ({
+            id,
+            name,
+            prompt,
+            expectation,
+            judgeMode,
+            ...(expectedTools === null ? {} : { expectedTools }),
+            ...(forbiddenTools === null ? {} : { forbiddenTools }),
+          })),
           agentVersion,
           definitionSnapshot: def,
           resourceVersions: def && {
@@ -447,11 +432,7 @@ export async function addResult(
   });
 }
 
-function selectRunResults(
-  db: Database,
-  runId: string,
-  limit?: number,
-): Promise<StoredEvalResult[]> {
+function selectRunResults(db: Database, runId: string, limit?: number): Promise<StoredEvalResult[]> {
   const q = db
     .select({
       id: evalResults.id,
@@ -474,17 +455,12 @@ function selectRunResults(
 
 export async function getRunDetail(db: Database, id: string, limit?: number) {
   const evalRun = await getEvalRun(db, id);
-  return (
-    evalRun && { evalRun, results: (await selectRunResults(db, id, limit)).map(toPublicResult) }
-  );
+  return evalRun && { evalRun, results: (await selectRunResults(db, id, limit)).map(toPublicResult) };
 }
 
 export async function getComparison(db: Database, baseId: string, headId: string) {
   const [baseRun, headRun] = await Promise.all([getEvalRun(db, baseId), getEvalRun(db, headId)]);
   if (!baseRun || !headRun) return null;
-  const [baseResults, headResults] = await Promise.all([
-    selectRunResults(db, baseId),
-    selectRunResults(db, headId),
-  ]);
+  const [baseResults, headResults] = await Promise.all([selectRunResults(db, baseId), selectRunResults(db, headId)]);
   return { baseRun, headRun, rows: compareResults(baseResults, headResults) };
 }

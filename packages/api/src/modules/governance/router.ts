@@ -83,19 +83,11 @@ export const governanceRouter = os.router({
       return aud(c, 'handover.transfer', `${p.businessId}->${body.toBusinessId}`, r, r.transferred);
     }),
   },
-  costSummary: os.costSummary.handler(({ context: c, input: { query } }) =>
-    g.costSummary(c.db, query),
-  ),
+  costSummary: os.costSummary.handler(({ context: c, input: { query } }) => g.costSummary(c.db, query)),
   alerts: {
     get: os.alerts.get.handler(({ context: c }) => g.getAlertSettings(c.db)),
     update: os.alerts.update.handler(async ({ context: c, input: { body } }) =>
-      aud(
-        c,
-        'alerts.update',
-        'platform',
-        await g.updateAlertSettings(c.db, body, requireUser(c).businessId),
-        body,
-      ),
+      aud(c, 'alerts.update', 'platform', await g.updateAlertSettings(c.db, body, requireUser(c).businessId), body),
     ),
   },
 });

@@ -31,21 +31,12 @@ type Node = ReturnType<typeof parseNode>;
 
 async function authenticate(config: K.SourceConfig, signal?: AbortSignal) {
   const clientId = K.reqVal(config.settings.clientId, 'dingtalk settings.clientId is required');
-  const operatorId = K.reqVal(
-    config.settings.operatorUnionId,
-    'dingtalk settings.operatorUnionId is required',
-  );
+  const operatorId = K.reqVal(config.settings.operatorUnionId, 'dingtalk settings.operatorUnionId is required');
   const rangeKind = config.settings.rangeKind;
   if (rangeKind !== 'dingtalk_workspace' && rangeKind !== 'dingtalk_node')
     throw new Error('invalid dingtalk rangeKind');
-  const resourceId = K.reqVal(
-    config.settings.resourceId,
-    'dingtalk settings.resourceId is required',
-  );
-  const secret = K.reqVal(
-    config.credentials.clientSecret,
-    'dingtalk credentials.clientSecret is required',
-  );
+  const resourceId = K.reqVal(config.settings.resourceId, 'dingtalk settings.resourceId is required');
+  const secret = K.reqVal(config.credentials.clientSecret, 'dingtalk credentials.clientSecret is required');
   const net = K.netOpts(config);
   const tokObj = await K.postJson(
     `${BASE}/v1.0/oauth2/accessToken`,
@@ -66,9 +57,7 @@ type Auth = Awaited<ReturnType<typeof authenticate>>;
 
 const isFolder = (n: Node) => n.type?.toUpperCase() === 'FOLDER';
 const isOnline = (n: Node) =>
-  n.type?.toUpperCase() === 'FILE' &&
-  n.category?.toUpperCase() === 'ALIDOC' &&
-  n.extension?.toLowerCase() === 'adoc';
+  n.type?.toUpperCase() === 'FILE' && n.category?.toUpperCase() === 'ALIDOC' && n.extension?.toLowerCase() === 'adoc';
 const isUploaded = (n: Node) =>
   n.type?.toUpperCase() === 'FILE' &&
   n.category?.toUpperCase() === 'DOCUMENT' &&
@@ -83,15 +72,10 @@ const listChildren = (a: Auth, parentNodeId: string, firstOnly = false) =>
     page: async (tok) => {
       const q = K.qs({ parentNodeId, operatorId: a.operatorId, maxResults: 50, nextToken: tok });
       const o = await a.http.obj(`/v2.0/wiki/nodes?${q}`, 'dingtalk wiki nodes');
-      const nodes = K.asArr(o.nodes, 'dingtalk wiki nodes').map((n) =>
-        parseNode(n, 'dingtalk wiki nodes'),
-      );
+      const nodes = K.asArr(o.nodes, 'dingtalk wiki nodes').map((n) => parseNode(n, 'dingtalk wiki nodes'));
       const next = K.optStr(o.nextToken)?.trim() ?? '';
-      if (!nodes.length && next)
-        throw new Error('dingtalk wiki nodes returned an empty page with a nextToken');
-      return firstOnly || !next
-        ? { items: nodes, hasMore: false }
-        : { items: nodes, next, hasMore: true };
+      if (!nodes.length && next) throw new Error('dingtalk wiki nodes returned an empty page with a nextToken');
+      return firstOnly || !next ? { items: nodes, hasMore: false } : { items: nodes, next, hasMore: true };
     },
   });
 
@@ -111,8 +95,7 @@ async function queryDentry(a: Auth, url: string) {
 }
 
 async function resolveStorage(a: Auth, d: Awaited<ReturnType<typeof queryDentry>>) {
-  if (/^\d+$/.test(d.spaceId) && /^\d+$/.test(d.dentryId))
-    return { spaceId: d.spaceId, dentryId: d.dentryId };
+  if (/^\d+$/.test(d.spaceId) && /^\d+$/.test(d.dentryId)) return { spaceId: d.spaceId, dentryId: d.dentryId };
   const uuid = d.dentryUuid?.trim() ?? '';
   if (!uuid) throw K.itemErr('dingtalk document has no storage location', 'missing_storage_id');
   const o = await a.http.obj(
@@ -161,17 +144,12 @@ function safeUrl(v: string) {
 
 function renderInlines(value: unknown): string {
   if (value == null) return '';
-  if (!Array.isArray(value))
-    throw K.itemErr('dingtalk inline children were not an array', 'unsupported_block');
+  if (!Array.isArray(value)) throw K.itemErr('dingtalk inline children were not an array', 'unsupported_block');
   let out = '';
   for (const child of value) {
-    if (!isRecord(child))
-      throw K.itemErr('dingtalk inline element was not an object', 'unsupported_block');
+    if (!isRecord(child)) throw K.itemErr('dingtalk inline element was not an object', 'unsupported_block');
     if (typeof child.blockType === 'string')
-      throw K.itemErr(
-        `unsupported nested block ${child.blockType} inside inline content`,
-        'unsupported_block',
-      );
+      throw K.itemErr(`unsupported nested block ${child.blockType} inside inline content`, 'unsupported_block');
     const props = isRecord(child.properties) ? child.properties : undefined;
     const type = K.str(child.elementType).toLowerCase();
     if (type === '' || type === 'text') {
@@ -250,9 +228,7 @@ function renderBlock(value: unknown): string {
     const syntax = K.str(code?.syntax)
       .replace(/[`\r\n]/g, '')
       .trim();
-    const fence = '`'.repeat(
-      Math.max(3, text.split(/[^`]+/).reduce((m, r) => Math.max(m, r.length), 0) + 1),
-    );
+    const fence = '`'.repeat(Math.max(3, text.split(/[^`]+/).reduce((m, r) => Math.max(m, r.length), 0) + 1));
     return `${title ? `**${escText(title)}**\n\n` : ''}${fence}${syntax}\n${text}${text.endsWith('\n') ? '' : '\n'}${fence}\n\n`;
   }
   if (type === 'table') {
@@ -294,13 +270,9 @@ async function readOnlineDoc(a: Auth, node: Node, firstOnly = false) {
         startIndex: start,
         endIndex: start + BLOCK_PAGE_SIZE - 1,
       });
-      const o = await a.http.obj(
-        `/v1.0/doc/suites/documents/${K.enc(docKey)}/blocks?${q}`,
-        'dingtalk document blocks',
-      );
+      const o = await a.http.obj(`/v1.0/doc/suites/documents/${K.enc(docKey)}/blocks?${q}`, 'dingtalk document blocks');
       const result = isRecord(o.result) ? o.result : undefined;
-      if (o.success !== true || !result)
-        throw new Error('dingtalk document blocks request was unsuccessful');
+      if (o.success !== true || !result) throw new Error('dingtalk document blocks request was unsuccessful');
       const data = K.asArr(result.data, 'dingtalk document blocks');
       if (!data.length) return { items: [], hasMore: false };
       const sig = JSON.stringify(data);
@@ -330,10 +302,7 @@ async function readOnlineDoc(a: Auth, node: Node, firstOnly = false) {
 async function resolveRoot(a: Auth) {
   const q = K.qs({ operatorId: a.operatorId });
   if (a.rangeKind === 'dingtalk_workspace') {
-    const o = await a.http.obj(
-      `/v2.0/wiki/workspaces/${K.enc(a.resourceId)}?${q}`,
-      'dingtalk workspace',
-    );
+    const o = await a.http.obj(`/v2.0/wiki/workspaces/${K.enc(a.resourceId)}?${q}`, 'dingtalk workspace');
     const w = K.asObj(o.workspace, 'dingtalk workspace');
     const err = 'dingtalk workspace response does not match the expected schema';
     const [workspaceId, rootNodeId] = [K.reqVal(w.workspaceId, err), K.reqVal(w.rootNodeId, err)];
@@ -345,19 +314,13 @@ async function resolveRoot(a: Auth) {
     (await a.http.obj(`/v2.0/wiki/nodes/${K.enc(a.resourceId)}?${q}`, 'dingtalk wiki node')).node,
     'dingtalk wiki node',
   );
-  if (node.nodeId !== a.resourceId)
-    throw new Error('dingtalk node response did not match the requested node');
+  if (node.nodeId !== a.resourceId) throw new Error('dingtalk node response did not match the requested node');
   const workspaceId = node.workspaceId?.trim() ?? '';
   if (!workspaceId) throw new Error('dingtalk node did not report a workspace');
   return { workspaceId, rootNodeId: node.nodeId, node };
 }
 
-export async function readDingtalk({
-  config,
-  cursor,
-  signal,
-  col,
-}: K.ReadCtx): Promise<K.SourceSnapshot> {
+export async function readDingtalk({ config, cursor, signal, col }: K.ReadCtx): Promise<K.SourceSnapshot> {
   const prev = K.parseCursor(cursor);
   const auth = await authenticate(config, signal);
   const root = await resolveRoot(auth);
@@ -406,8 +369,7 @@ export async function readDingtalk({
         }
         if (!dl) throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
         const title = K.titleWithExt(name, ext);
-        const mime =
-          BINARY_MIME[ext] ?? K.declaredMime(dl.contentType) ?? 'application/octet-stream';
+        const mime = BINARY_MIME[ext] ?? K.declaredMime(dl.contentType) ?? 'application/octet-stream';
         col.bin(id, title, col.path(pre, title, node.nodeId), dl.bytes, mime, meta);
       } else
         throw K.itemErr(

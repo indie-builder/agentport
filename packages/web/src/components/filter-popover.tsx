@@ -18,9 +18,7 @@ export const FilterPopover = ({
         <Button variant="outline" size="default" aria-label={label}>
           <ListFilter data-icon="inline-start" aria-hidden="true" />
           {label}
-          {activeCount > 0 && (
-            <span className="text-muted-foreground tabular-nums">{`· ${activeCount}`}</span>
-          )}
+          {activeCount > 0 && <span className="text-muted-foreground tabular-nums">{`· ${activeCount}`}</span>}
         </Button>
       }
     />

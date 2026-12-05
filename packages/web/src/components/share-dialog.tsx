@@ -22,11 +22,7 @@ export function ShareDialog({
   createdAt: string | null;
 }) {
   const [open, setOpen] = useState(false);
-  const shares = useOutputShares(
-    open ? conversationId : null,
-    open ? runId : null,
-    open ? path : null,
-  );
+  const shares = useOutputShares(open ? conversationId : null, open ? runId : null, open ? path : null);
   const create = useCreateOutputShare();
   const revoke = useRevokeOutputShare();
   const items = shares.data?.items ?? [];
@@ -70,17 +66,10 @@ export function ShareDialog({
                 const url = `${window.location.origin}${share.urlPath}`;
                 const ver = formatDateTime(share.createdAt);
                 return (
-                  <li
-                    key={share.id}
-                    className="flex flex-col gap-1.5 rounded-item border px-3 py-2"
-                  >
+                  <li key={share.id} className="flex flex-col gap-1.5 rounded-item border px-3 py-2">
                     <div className="flex min-w-0 items-start gap-2">
-                      <code className="min-w-0 flex-1 break-all text-xs text-muted-foreground">
-                        {url}
-                      </code>
-                      <StatusBadge tone={revoked ? 'outline' : 'success'}>
-                        {revoked ? '已撤销' : '有效'}
-                      </StatusBadge>
+                      <code className="min-w-0 flex-1 break-all text-xs text-muted-foreground">{url}</code>
+                      <StatusBadge tone={revoked ? 'outline' : 'success'}>{revoked ? '已撤销' : '有效'}</StatusBadge>
                     </div>
                     {!revoked && (
                       <div className="flex justify-end gap-2">

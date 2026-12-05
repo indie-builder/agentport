@@ -1,12 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { newId, repo } from '@agentport/db';
-import {
-  ACCESS_SCOPES,
-  type AccessScope,
-  PERMISSIONS,
-  type PermissionId,
-  type Role,
-} from '@agentport/shared';
+import { ACCESS_SCOPES, type AccessScope, PERMISSIONS, type PermissionId, type Role } from '@agentport/shared';
 import { AUTH_COOKIE } from '../src/modules/auth/types.js';
 import { type IdObj, type Items, startSuite, T, type TestSuite } from './helpers.js';
 
@@ -65,8 +59,7 @@ describe.skipIf(!ready)('auth, rbac, accounts, personal scope and audit', () => 
     const badLogin = { username: acc.username, password: acc.password };
     await s.anon.raw('POST', 'auth/login', badLogin, 401);
     const note = 'preserved-personal-note';
-    const qPref =
-      'insert into user_preferences (business_id, content, revision) values ($1, $2, 0)';
+    const qPref = 'insert into user_preferences (business_id, content, revision) values ($1, $2, 0)';
     await s.sql(qPref, [acc.businessId, note]);
     expect(await s.del(u, 200)).toEqual({ ok: true });
     const mk = (restore: boolean, username: string, name: string) => {
@@ -97,8 +90,7 @@ describe.skipIf(!ready)('auth, rbac, accounts, personal scope and audit', () => 
     const created = await mutateMatrix((cur) => [...cur.roles.map(d), { name: rn, grants }]);
     const custom = created.roles.find((r) => r.name === rn);
     expect(custom).toMatchObject({ systemKey: null, grants });
-    const fix = (r: Role) =>
-      r.systemKey === 'admin' ? { id: r.id, name: '平台管理员', grants: [] } : d(r);
+    const fix = (r: Role) => (r.systemKey === 'admin' ? { id: r.id, name: '平台管理员', grants: [] } : d(r));
     const t = await mutateMatrix((cur) => cur.roles.filter((r) => r.id !== custom?.id).map(fix));
     const admGrants = t.roles.find((r) => r.systemKey === 'admin')?.grants;
     expect(admGrants).toHaveLength(PERMISSIONS.length);
@@ -108,11 +100,7 @@ describe.skipIf(!ready)('auth, rbac, accounts, personal scope and audit', () => 
   });
 
   it('4. 对象级范围隔离（普通用户看不到他人私有会话/未授权专家，负责人可分配/维护本人专家，管理员跨用户读留审计）', async () => {
-    const [owner, a, b] = await Promise.all([
-      s.account('owner'),
-      s.account('user'),
-      s.account('user'),
-    ]);
+    const [owner, a, b] = await Promise.all([s.account('owner'), s.account('user'), s.account('user')]);
     const ag = await s.agent({ name: '负责人专家', systemPrompt: 'Initial prompt' }, owner.api);
     const memUrl = `agents/${ag.id}/members/${T.enc(a.businessId)}`;
     await owner.api.put(memUrl, { canUse: true, canMaintain: false });
@@ -141,10 +129,7 @@ describe.skipIf(!ready)('auth, rbac, accounts, personal scope and audit', () => 
   });
 
   it('5. 个人模块隔离（个人资料、个人记忆、本人使用记录仅限当前 businessId）', async () => {
-    const [al, bo] = await Promise.all([
-      s.account('user', 'Alice 初始'),
-      s.account('user', 'Bob 初始'),
-    ]);
+    const [al, bo] = await Promise.all([s.account('user', 'Alice 初始'), s.account('user', 'Bob 初始')]);
     const ag = await s.agent({ name: '个人数据专家', systemPrompt: 'help' });
     await T.has(al.api.patch('me/profile', { name: 'Alice 已修改' }), { name: 'Alice 已修改' });
     await T.has(bo.api.get('auth/me'), { user: { name: 'Bob 初始' } });
@@ -177,9 +162,7 @@ describe.skipIf(!ready)('auth, rbac, accounts, personal scope and audit', () => 
     await s.anon.prob('GET', 'audit/export', 'UNAUTHORIZED');
     const q = `target=${T.enc(tgt)}`;
     const listed = await s.get<Items<unknown>>(`audit?${q}`);
-    expect(listed.items).toEqual([
-      expect.objectContaining({ target: tgt, action: 'agent.updated' }),
-    ]);
+    expect(listed.items).toEqual([expect.objectContaining({ target: tgt, action: 'agent.updated' })]);
     const exp = await s.raw('GET', `audit/export?${q}`, undefined, 200);
     const h = ['cache-control', 'x-content-type-options', 'content-disposition'];
     const wantH = ['no-store', 'nosniff', expect.stringContaining('audit.json')];

@@ -21,8 +21,7 @@ export function registerRunExportHttp(app: Hono<HttpEnv>): void {
     const ctx = requestContext(c);
     const q = parseRequest(c, qSchema).query;
     const page = isoPage(await repo.runs.listRuns(ctx.db, runListOpts(ctx, q, 'runs.export')));
-    if (page.nextCursor !== null)
-      fail('CONFLICT', `运行记录超过 ${q.limit} 条，请先按智能体或状态缩小范围后再导出`);
+    if (page.nextCursor !== null) fail('CONFLICT', `运行记录超过 ${q.limit} 条，请先按智能体或状态缩小范围后再导出`);
     return exportJson('agentport/runs@1', { items: page.items }, 'runs.json');
   });
   app.get('/api/runs/:id/export', guard, async (c) => {

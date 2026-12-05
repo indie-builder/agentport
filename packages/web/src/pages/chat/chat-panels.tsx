@@ -60,8 +60,7 @@ export async function saveOpenUiBlockState(input: OpenUiStateSaveInput) {
     st.setItems((prev) => {
       let changed = false;
       const next = prev.map((item) => {
-        if (item.kind !== 'text' || (item.messageId ?? item.id?.split(':')[0]) !== input.messageId)
-          return item;
+        if (item.kind !== 'text' || (item.messageId ?? item.id?.split(':')[0]) !== input.messageId) return item;
         changed = true;
         const p = openUiStateEnvelopeSchema.safeParse(item.uiState);
         return {
@@ -124,9 +123,7 @@ const AgentSelect = ({ ctx }: { ctx: AgentSelectCtx }) => (
     truncated={ctx.truncated}
     onSwitchAgent={ctx.onSwitch}
     placeholder="通用助手"
-    triggerAriaLabel={
-      ctx.agent && !ctx.agent.isDefault ? `切换专家：${ctx.agent.name}` : '召唤专家'
-    }
+    triggerAriaLabel={ctx.agent && !ctx.agent.isDefault ? `切换专家：${ctx.agent.name}` : '召唤专家'}
     disabled={ctx.options.length === 0}
   />
 );
@@ -198,9 +195,7 @@ export function ChatDeleteDialogs({
             toastSuccess('会话已删除');
           }}
           finalFocus={() =>
-            target.trigger.isConnected && !target.trigger.matches(':disabled')
-              ? target.trigger
-              : composerRef.current
+            target.trigger.isConnected && !target.trigger.matches(':disabled') ? target.trigger : composerRef.current
           }
         />
       )}
@@ -248,20 +243,11 @@ export function HistorySidebar(p: {
         </div>
         <IconBtn variant="ghost" label="新建会话" icon={<Plus />} onClick={p.onNew} />
         {p.onClose && (
-          <IconBtn
-            variant="ghost"
-            label="关闭会话列表"
-            icon={<X className="size-3" />}
-            onClick={p.onClose}
-          />
+          <IconBtn variant="ghost" label="关闭会话列表" icon={<X className="size-3" />} onClick={p.onClose} />
         )}
       </div>
       <div className="shrink-0 px-3">
-        <Button
-          variant="outline"
-          onClick={(e) => p.onOpenSearch(e.currentTarget)}
-          className="w-full justify-start"
-        >
+        <Button variant="outline" onClick={(e) => p.onOpenSearch(e.currentTarget)} className="w-full justify-start">
           <span className="flex min-w-0 flex-1 items-center gap-2 font-normal text-muted-foreground group-hover/button:text-foreground">
             <Search aria-hidden="true" className="size-4" />
             <span className="min-w-0 flex-1 truncate text-left text-sm">搜索全部会话</span>
@@ -287,15 +273,10 @@ export function HistorySidebar(p: {
                 type="button"
                 aria-current={c.id === p.conversationId ? 'true' : undefined}
                 onClick={() => p.onOpen(c.id)}
-                className={listRowCls(
-                  c.id === p.conversationId,
-                  'flex-col items-start gap-0 px-2.5 py-2 pr-8',
-                )}
+                className={listRowCls(c.id === p.conversationId, 'flex-col items-start gap-0 px-2.5 py-2 pr-8')}
               >
                 <span className="block w-full truncate text-sm">{c.title}</span>
-                <span className="mt-0.5 block text-xs text-muted-foreground">
-                  {formatRelative(c.updatedAt)}
-                </span>
+                <span className="mt-0.5 block text-xs text-muted-foreground">{formatRelative(c.updatedAt)}</span>
               </ButtonPrimitive>
               <span className={HOVER_REVEAL}>
                 <DM.DropdownMenuTrigger
@@ -344,15 +325,10 @@ export function HistorySidebar(p: {
             if (!c) return null;
             return (
               <DM.DropdownMenuGroup>
-                <DM.DropdownMenuItem
-                  onSelect={() => triggerRef.current && p.onRename(c, triggerRef.current)}
-                >
+                <DM.DropdownMenuItem onSelect={() => triggerRef.current && p.onRename(c, triggerRef.current)}>
                   <Pencil /> 重命名
                 </DM.DropdownMenuItem>
-                <DM.DropdownMenuItem
-                  disabled={p.branching !== null}
-                  onSelect={() => p.onBranch(c.id)}
-                >
+                <DM.DropdownMenuItem disabled={p.branching !== null} onSelect={() => p.onBranch(c.id)}>
                   {p.branching === c.id ? <LoaderCircle className="animate-spin" /> : <GitBranch />}
                   分支
                 </DM.DropdownMenuItem>
@@ -409,10 +385,7 @@ export function ChatTopBar(p: {
         </div>
       )}
       <div className="flex min-w-0 flex-1 items-center gap-1">
-        <h1
-          title={p.title}
-          className="min-w-0 truncate text-base font-medium tracking-heading text-fg"
-        >
+        <h1 title={p.title} className="min-w-0 truncate text-base font-medium tracking-heading text-fg">
           {p.title}
         </h1>
         <DM.DropdownMenu>

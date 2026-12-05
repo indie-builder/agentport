@@ -3,9 +3,7 @@ import { cn } from '../lib/cn.js';
 import type { SourceEditorProps } from './source-editor-props.js';
 import { Textarea } from './ui/textarea.js';
 
-const LazySourceEditor = lazy(() =>
-  import('./source-editor-inner.js').then((m) => ({ default: m.SourceEditorInner })),
-);
+const LazySourceEditor = lazy(() => import('./source-editor-inner.js').then((m) => ({ default: m.SourceEditorInner })));
 
 export function SourceEditor({
   value,
@@ -46,20 +44,10 @@ export function SourceEditor({
     >
       <Suspense
         fallback={
-          <Textarea
-            {...shared}
-            variant="bare"
-            onValueChange={onChange}
-            aria-invalid={ariaInvalid || undefined}
-          />
+          <Textarea {...shared} variant="bare" onValueChange={onChange} aria-invalid={ariaInvalid || undefined} />
         }
       >
-        <LazySourceEditor
-          {...shared}
-          onChange={onChange}
-          aria-invalid={ariaInvalid}
-          language={language}
-        />
+        <LazySourceEditor {...shared} onChange={onChange} aria-invalid={ariaInvalid} language={language} />
       </Suspense>
     </div>
   );

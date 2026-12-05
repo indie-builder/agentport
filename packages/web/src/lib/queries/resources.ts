@@ -1,14 +1,7 @@
 import type * as S from '@agentport/shared';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
-import {
-  ApiError,
-  api,
-  type EvalSampleCandidate,
-  type EvalTarget,
-  type RunList,
-  type RunQuery,
-} from '../api.js';
+import { ApiError, api, type EvalSampleCandidate, type EvalTarget, type RunList, type RunQuery } from '../api.js';
 import { rpc } from '../orpc.js';
 import { toast, toastError, toastSuccess } from '../toast.js';
 import { useDebouncedValue } from '../use-debounced-value.js';
@@ -23,14 +16,7 @@ export interface RunQuestionList {
 const runKeys = {
   all: F.RUNS_QUERY_KEY,
   list: (q: RunQuery = {}) =>
-    [
-      'runs',
-      q.agentId ?? null,
-      q.status ?? null,
-      q.trigger ?? null,
-      q.since ?? null,
-      q.limit ?? 50,
-    ] as const,
+    ['runs', q.agentId ?? null, q.status ?? null, q.trigger ?? null, q.since ?? null, q.limit ?? 50] as const,
   detail: F.k('run'),
   approvals: F.kn('run-approvals'),
   feedback: F.k('run-feedback'),
@@ -41,14 +27,11 @@ export const runQuestionsQueryKey = runKeys.questions;
 export const useRuns = (query: RunQuery = {}, enabled = true) =>
   useCursorList<RunList>({
     queryKey: runKeys.list(query),
-    queryFn: (c, s) =>
-      rpc.runs.list({ query: { ...query, ...(c ? { cursor: c } : {}) } }, F.sig(s)),
+    queryFn: (c, s) => rpc.runs.list({ query: { ...query, ...(c ? { cursor: c } : {}) } }, F.sig(s)),
     enabled,
     staleTime: 5_000,
     refetchInterval: (q) =>
-      q.state.data?.pages.some((p) =>
-        p.items.some((r) => r.status === 'queued' || r.status === 'running'),
-      )
+      q.state.data?.pages.some((p) => p.items.some((r) => r.status === 'queued' || r.status === 'running'))
         ? 5_000
         : false,
   });
@@ -57,9 +40,7 @@ export const useRun = (id: string, poll = true) =>
   useQuery({
     ...runQuery(id),
     refetchInterval: (q) =>
-      poll && (q.state.data?.run.status === 'running' || q.state.data?.run.status === 'queued')
-        ? 2_000
-        : false,
+      poll && (q.state.data?.run.status === 'running' || q.state.data?.run.status === 'queued') ? 2_000 : false,
   });
 export const useRunApprovals = (runId: string | null, active = true) => {
   const queryKey = useMemo(() => runKeys.approvals(runId), [runId]);
@@ -69,12 +50,9 @@ export const useRunApprovals = (runId: string | null, active = true) => {
     refetchInterval: active ? 2_000 : false,
   });
 };
-const runApp = <T>(
-  fn: (a: { params: { id: string }; body: { approvalId: string } }) => Promise<T>,
-) =>
+const runApp = <T>(fn: (a: { params: { id: string }; body: { approvalId: string } }) => Promise<T>) =>
   F.mut(
-    (v: { runId: string; approvalId: string }) =>
-      fn({ params: { id: v.runId }, body: { approvalId: v.approvalId } }),
+    (v: { runId: string; approvalId: string }) => fn({ params: { id: v.runId }, body: { approvalId: v.approvalId } }),
     (c, _, v) => F.inv(c, runKeys.approvals(v.runId)),
   );
 export const useApproveRun = runApp(rpc.runs.approve);
@@ -131,8 +109,7 @@ const SVK = {
 };
 export const useServers = F.flatQ(SVK.all, sv.list);
 export const toolsQuery = F.qOpt(SVK.tools, sv.tools.list, { staleTime: 60_000 });
-export const useTools = (id: string | null) =>
-  useQuery({ ...toolsQuery(id ?? ''), enabled: id !== null });
+export const useTools = (id: string | null) => useQuery({ ...toolsQuery(id ?? ''), enabled: id !== null });
 export const useServerImpact = F.idQ(SVK.impact, sv.impact, {
   staleTime: 0,
   refetchOnMount: 'always',
@@ -149,8 +126,7 @@ export const useUpdateServer = () =>
         body: { ...input, ...(expectedUpdatedAt ? { expectedUpdatedAt } : {}) },
       }),
     SVK.all,
-    (o, { id, input }) =>
-      F.mapPages(o, (it) => it.map((x) => (x.id === id ? ({ ...x, ...input } as S.Server) : x))),
+    (o, { id, input }) => F.mapPages(o, (it) => it.map((x) => (x.id === id ? ({ ...x, ...input } as S.Server) : x))),
     { onSettled: [SVK.all, F.OVERVIEW_QUERY_KEY] },
   );
 export const useCreateServer = F.bodyM(sv.create, [SVK.all, F.OVERVIEW_QUERY_KEY]);
@@ -232,9 +208,7 @@ const SKK = {
   market: (v: S.MarketView, q: string) => ['market-skills', v, q] as const,
 };
 export const useSkillDraftFromRun = F.idM(rpc.runs.skillDraft, [SKK.all]);
-export const useSkills = (
-  o: { status?: S.Skill['status'] | undefined; enabled?: boolean | undefined } = {},
-) =>
+export const useSkills = (o: { status?: S.Skill['status'] | undefined; enabled?: boolean | undefined } = {}) =>
   F.useFlat(
     SKK.list(o.status),
     (c) =>
@@ -249,8 +223,7 @@ export function useMarketSkills(view: S.MarketView, query: string) {
   const settled = useDebouncedValue(query.trim(), 300);
   const res = F.useQ(
     SKK.market(view, settled),
-    ({ signal }) =>
-      rpc.market.list({ query: { view, ...(settled ? { q: settled } : {}) } }, F.sig(signal)),
+    ({ signal }) => rpc.market.list({ query: { view, ...(settled ? { q: settled } : {}) } }, F.sig(signal)),
     { enabled: settled.length === 0 || settled.length >= 2, staleTime: 5 * 60_000 },
   );
   return { ...res, isDebouncing: settled !== query.trim() };
@@ -294,10 +267,7 @@ export const useUpdateSkill = () => {
 };
 export const useSubmitSkill = F.idM(sk.submit, [SKK.all, F.AGENT_OPTIONS_QUERY_KEY]);
 export const useApproveSkill = F.idM(sk.approve, [SKK.all, F.AGENT_OPTIONS_QUERY_KEY]);
-export const useRejectSkill = F.pFieldM('id', 'note', sk.reject, [
-  SKK.all,
-  F.AGENT_OPTIONS_QUERY_KEY,
-]);
+export const useRejectSkill = F.pFieldM('id', 'note', sk.reject, [SKK.all, F.AGENT_OPTIONS_QUERY_KEY]);
 export const useDeleteSkill = F.idM(sk.delete, [SKK.all, F.AGENTS_QUERY_KEY]);
 export const useSkillFiles = (id: string, enabled = true) =>
   F.useQ(SKK.files(id), () => sk.files({ params: { id } }), { enabled });
@@ -331,35 +301,26 @@ const dataDomainKeys = {
   versions: ddk('versions'),
   version: (id: string, v: string) => ['data-domains', id, 'versions', v] as const,
   enrichmentProposals: ddk('enrichment-proposals'),
-  enrichmentProposal: (id: string, p: string) =>
-    ['data-domains', id, 'enrichment-proposals', p] as const,
+  enrichmentProposal: (id: string, p: string) => ['data-domains', id, 'enrichment-proposals', p] as const,
   identities: ddk('identities'),
-  queryLogs: (id: string, q: S.DataDomainQueryLogListQuery) =>
-    ['data-domains', id, 'query-logs', q] as const,
-  approvals: (id: string, q: S.DataDomainQueryApprovalListQuery) =>
-    ['data-domains', id, 'approvals', q] as const,
+  queryLogs: (id: string, q: S.DataDomainQueryLogListQuery) => ['data-domains', id, 'query-logs', q] as const,
+  approvals: (id: string, q: S.DataDomainQueryApprovalListQuery) => ['data-domains', id, 'approvals', q] as const,
   approvalsAll: ddk('approvals'),
 };
 const dd = rpc.dataDomains;
 const ddAll = [dataDomainKeys.all] as const;
-export const dataDomainBuildShouldPoll = (
-  v: Array<Pick<S.DataDomainVersion, 'status'>> | undefined,
-) => v?.some((x) => x.status === 'queued' || x.status === 'building') ?? false;
+export const dataDomainBuildShouldPoll = (v: Array<Pick<S.DataDomainVersion, 'status'>> | undefined) =>
+  v?.some((x) => x.status === 'queued' || x.status === 'building') ?? false;
 export const useDataDomains = F.flatQ(dataDomainKeys.list, dd.list);
 export const useDataDomain = F.idQ(dataDomainKeys.detail, dd.detail);
 export const useDataDomainVersions = F.idQ(dataDomainKeys.versions, dd.versions, {
   refetchInterval: (q) => (dataDomainBuildShouldPoll(q.state.data) ? 2_000 : false),
 });
 export const useDataDomainVersion = (id: string, versionId: string) =>
-  F.useQ(
-    dataDomainKeys.version(id, versionId),
-    () => dd.versionDetail({ params: { id, versionId } }),
-    {
-      enabled: Boolean(versionId),
-      refetchInterval: (q) =>
-        dataDomainBuildShouldPoll(q.state.data ? [q.state.data] : undefined) ? 2_000 : false,
-    },
-  );
+  F.useQ(dataDomainKeys.version(id, versionId), () => dd.versionDetail({ params: { id, versionId } }), {
+    enabled: Boolean(versionId),
+    refetchInterval: (q) => (dataDomainBuildShouldPoll(q.state.data ? [q.state.data] : undefined) ? 2_000 : false),
+  });
 export const useCreateDataDomain = F.bodyM(dd.create, ddAll);
 export const useUpdateDataDomain = F.idPatM(dd.update, ddAll);
 export const useDeleteDataDomain = F.idM(dd.remove, ddAll);
@@ -367,19 +328,13 @@ export const useCreateDataDomainVersion = F.pFieldM('id', 'projectFiles', dd.cre
 export const useGenerateDataDomainMdl = F.idM(dd.generateMdl, ddAll);
 export const usePublishDataDomain = F.pFieldM('id', 'versionId', dd.publish, ddAll);
 export const useTestDataDomainConnection = F.bodyM(dd.testConnection);
-export const useDataDomainEnrichmentProposals = F.idQ(
-  dataDomainKeys.enrichmentProposals,
-  dd.proposals,
-  {
-    refetchInterval: (q) => (q.state.data?.some((p) => p.status === 'generating') ? 2_000 : false),
-  },
-);
+export const useDataDomainEnrichmentProposals = F.idQ(dataDomainKeys.enrichmentProposals, dd.proposals, {
+  refetchInterval: (q) => (q.state.data?.some((p) => p.status === 'generating') ? 2_000 : false),
+});
 export const useDataDomainEnrichmentProposal = (id: string, proposalId: string, enabled: boolean) =>
-  F.useQ(
-    dataDomainKeys.enrichmentProposal(id, proposalId),
-    () => dd.proposalDetail({ params: { id, proposalId } }),
-    { enabled: Boolean(proposalId) && enabled },
-  );
+  F.useQ(dataDomainKeys.enrichmentProposal(id, proposalId), () => dd.proposalDetail({ params: { id, proposalId } }), {
+    enabled: Boolean(proposalId) && enabled,
+  });
 export const useEnrichDataDomain = F.idInM(dd.enrich, ddAll);
 export const useDecideDataDomainEnrichmentProposal = F.mut(
   (v: { id: string; proposalId: string; decision: 'approve' | 'reject' }) =>
@@ -405,20 +360,14 @@ export const useRemoveDataDomainIdentity = F.mut(
 export const useDataDomainQueryLogs = (id: string, query: S.DataDomainQueryLogListQuery) =>
   useCursorList({
     queryKey: dataDomainKeys.queryLogs(id, query),
-    queryFn: (c) =>
-      dd.queryLogs({ params: { id }, query: { ...query, ...(c ? { cursor: c } : {}) } }),
+    queryFn: (c) => dd.queryLogs({ params: { id }, query: { ...query, ...(c ? { cursor: c } : {}) } }),
   });
-export const useDataDomainQueryApprovals = (
-  id: string,
-  query: S.DataDomainQueryApprovalListQuery,
-) =>
+export const useDataDomainQueryApprovals = (id: string, query: S.DataDomainQueryApprovalListQuery) =>
   useCursorList({
     queryKey: dataDomainKeys.approvals(id, query),
-    queryFn: (c) =>
-      dd.approvals({ params: { id }, query: { ...query, ...(c ? { cursor: c } : {}) } }),
+    queryFn: (c) => dd.approvals({ params: { id }, query: { ...query, ...(c ? { cursor: c } : {}) } }),
     refetchInterval: ({ state }) =>
-      query.status === 'pending' ||
-      state.data?.pages.some((p) => p.items.some((i) => i.status === 'pending'))
+      query.status === 'pending' || state.data?.pages.some((p) => p.items.some((i) => i.status === 'pending'))
         ? 8_000
         : false,
   });
@@ -448,14 +397,10 @@ export const useRuntimeEnvironmentVersions = F.idQ(runtimeEnvironmentKeys.versio
   refetchInterval: (q) => rePoll(q.state.data),
 });
 export const useRuntimeEnvironmentVersion = (id: string, versionId: string) =>
-  F.useQ(
-    runtimeEnvironmentKeys.version(id, versionId),
-    () => re.versionDetail({ params: { id, versionId } }),
-    {
-      enabled: Boolean(versionId),
-      refetchInterval: (q) => rePoll(q.state.data ? [q.state.data] : undefined),
-    },
-  );
+  F.useQ(runtimeEnvironmentKeys.version(id, versionId), () => re.versionDetail({ params: { id, versionId } }), {
+    enabled: Boolean(versionId),
+    refetchInterval: (q) => rePoll(q.state.data ? [q.state.data] : undefined),
+  });
 export const useCreateRuntimeEnvironment = F.bodyM(re.create, reAll);
 export const useUpdateRuntimeEnvironment = F.idPatM(re.update, reAll);
 export const useDeleteRuntimeEnvironment = F.idM(re.remove, reAll);
@@ -494,9 +439,7 @@ export const useSampleEvalCandidates = (agentId: string) =>
     enabled: Boolean(agentId),
     staleTime: 0,
   });
-export const useImportEvalDataset = F.bodyM(ev.cases.import, (c, _, v) =>
-  F.inv(c, EK.casesBy(v.agentId)),
-);
+export const useImportEvalDataset = F.bodyM(ev.cases.import, (c, _, v) => F.inv(c, EK.casesBy(v.agentId)));
 export const useUpdateEvalCase = F.idInM(ev.cases.update, [EK.casesAll]);
 export const useDeleteEvalCase = F.idM(ev.cases.remove, [EK.casesAll]);
 export const useEvalRuns = (agentId: string | null) =>
@@ -505,9 +448,7 @@ export const useEvalRuns = (agentId: string | null) =>
     queryFn: (c, s) => ev.runs.list({ query: F.pg(50, c, agentId ? { agentId } : {}) }, F.sig(s)),
     enabled: agentId !== null,
     refetchInterval: (q) =>
-      q.state.data?.pages.flatMap((p) => p.items).some((r) => r.status === 'running')
-        ? 3_000
-        : false,
+      q.state.data?.pages.flatMap((p) => p.items).some((r) => r.status === 'running') ? 3_000 : false,
   });
 export const useStartEvalRun = F.mut(
   (v: { agentId: string; target?: EvalTarget }) =>
@@ -519,8 +460,6 @@ export const useEvalRun = F.nPQ('id', EK.run, ev.runs.detail, {
   refetchInterval: (q) => (q.state.data?.evalRun.status === 'running' ? 2_000 : false),
 });
 export const useEvalComparison = (b: string | null, h: string | null) =>
-  F.useQ(
-    EK.cmp(b, h),
-    () => ev.runs.compare({ params: { id: b ?? '' }, query: { head: h ?? '' } }),
-    { enabled: b !== null && h !== null && b !== h },
-  );
+  F.useQ(EK.cmp(b, h), () => ev.runs.compare({ params: { id: b ?? '' }, query: { head: h ?? '' } }), {
+    enabled: b !== null && h !== null && b !== h,
+  });

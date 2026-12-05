@@ -20,20 +20,7 @@ import {
   SUB_AGENT_PLUGIN_BINDING_MESSAGE,
   SUB_AGENT_SELF_MESSAGE,
 } from '@agentport/shared';
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  getTableColumns,
-  gte,
-  inArray,
-  isNull,
-  ne,
-  or,
-  type SQL,
-  sql,
-} from 'drizzle-orm';
+import { and, asc, desc, eq, getTableColumns, gte, inArray, isNull, ne, or, type SQL, sql } from 'drizzle-orm';
 import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
 import * as S from '../schema.js';
@@ -109,11 +96,7 @@ export const isAgentInactive = (r: { archivedAt: Date | null; deletedAt: Date | 
 
 export const listRules = (db: DbHandle, agentId: string) =>
   C.listRows(db, arul, { where: [eq(arul.agentId, agentId)], orderBy: [asc(arul.slug)] });
-export const upsertRule = (
-  db: DbHandle,
-  agentId: string,
-  i: { slug: string; content: string; globs: string },
-) =>
+export const upsertRule = (db: DbHandle, agentId: string, i: { slug: string; content: string; globs: string }) =>
   C.upsertOne(db, arul, { id: newId('rule'), agentId, ...i }, [arul.agentId, arul.slug], {
     content: i.content,
     globs: i.globs,
@@ -141,12 +124,7 @@ export const updateHooksSettings = (
   agentId: string,
   s: { enabled: boolean; config: Record<string, unknown> | null },
 ) =>
-  C.updateExists(
-    db,
-    ag,
-    { hooksEnabled: s.enabled, hooksConfig: s.config, updatedAt: new Date() },
-    eq(ag.id, agentId),
-  );
+  C.updateExists(db, ag, { hooksEnabled: s.enabled, hooksConfig: s.config, updatedAt: new Date() }, eq(ag.id, agentId));
 
 export const listOutputStyles = (db: Database, agentId: string) =>
   C.listRows(db, aos, { where: [eq(aos.agentId, agentId)], orderBy: [asc(aos.slug)] });
@@ -167,13 +145,7 @@ export const upsertOutputStyle = (
     );
   });
 export const unselectOutputStyle = (db: DbHandle, agentId: string, slug: string) =>
-  C.updateExists(
-    db,
-    aos,
-    { isSelected: false, updatedAt: new Date() },
-    eq(aos.agentId, agentId),
-    eq(aos.slug, slug),
-  );
+  C.updateExists(db, aos, { isSelected: false, updatedAt: new Date() }, eq(aos.agentId, agentId), eq(aos.slug, slug));
 export const deleteOutputStyle = (db: DbHandle, agentId: string, slug: string) =>
   C.deleteWhere(db, aos, eq(aos.agentId, agentId), eq(aos.slug, slug));
 
@@ -183,12 +155,7 @@ export const listAgentIdsWithWorkflows = async (db: DbHandle, agentIds: string[]
   agentIds.length === 0
     ? new Set<string>()
     : new Set(
-        (
-          await db
-            .selectDistinct({ id: awf.agentId })
-            .from(awf)
-            .where(inArray(awf.agentId, agentIds))
-        ).map((r) => r.id),
+        (await db.selectDistinct({ id: awf.agentId }).from(awf).where(inArray(awf.agentId, agentIds))).map((r) => r.id),
       );
 export const getWorkflow = (db: DbHandle, agentId: string, id: string) =>
   C.getOne(db, awf, eq(awf.agentId, agentId), eq(awf.id, id));
@@ -245,8 +212,7 @@ export async function insertAgentVersion(
   ).version;
 }
 
-const isVerConflict = (e: unknown) =>
-  C.isPgConstraint(e, ['23505'], 'agent_versions_agent_version_idx');
+const isVerConflict = (e: unknown) => C.isPgConstraint(e, ['23505'], 'agent_versions_agent_version_idx');
 
 export async function retryOnVersionConflict<T>(run: () => Promise<T>): Promise<T> {
   try {
@@ -295,25 +261,16 @@ export const publishEnabledVersion = (tx: Transaction, agentId: string, version:
   });
 };
 
-export async function assertDefinitionResources(
-  db: DbHandle | Transaction,
-  def: AgentDefinition,
-): Promise<void> {
+export async function assertDefinitionResources(db: DbHandle | Transaction, def: AgentDefinition): Promise<void> {
   if (def.agent.parentId !== null || def.resources.subAgents.length === 0) return;
   const children = await Promise.all(
     def.resources.subAgents.map(async ({ id, name, publishedVersion }) => {
       if (publishedVersion === null) {
-        throw new AppError(
-          'INVALID_INPUT',
-          `子智能体「${name}」尚未发布，无法固定版本；请先发布子智能体`,
-        );
+        throw new AppError('INVALID_INPUT', `子智能体「${name}」尚未发布，无法固定版本；请先发布子智能体`);
       }
       const ver = await getAgentVersion(db, id, publishedVersion);
       if (!ver) {
-        throw new AppError(
-          'INVALID_INPUT',
-          `子智能体「${name}」的发布版本不存在；请重新发布子智能体`,
-        );
+        throw new AppError('INVALID_INPUT', `子智能体「${name}」的发布版本不存在；请重新发布子智能体`);
       }
       return ver.definition;
     }),
@@ -355,16 +312,11 @@ export async function assertDefinitionResources(
       license: s.license,
       compatibility: s.compatibility,
       metadata: s.metadata,
-      files: s.files
-        .map(({ path, content }) => ({ path, content }))
-        .sort((a, b) => a.path.localeCompare(b.path)),
+      files: s.files.map(({ path, content }) => ({ path, content })).sort((a, b) => a.path.localeCompare(b.path)),
     });
     const prev = skMap.get(x.slug);
     if (prev && !Bun.deepEquals(snap(prev), snap(x), true)) {
-      throw new AppError(
-        'INVALID_INPUT',
-        `父子专家共享的技能「${x.slug}」内容不一致；请重新发布相关专家后再发布`,
-      );
+      throw new AppError('INVALID_INPUT', `父子专家共享的技能「${x.slug}」内容不一致；请重新发布相关专家后再发布`);
     }
     skMap.set(x.slug, x);
   }
@@ -527,10 +479,7 @@ function agentListing(
   return { scope, lastUsedAt, load };
 }
 
-export function listAgents(
-  db: Database,
-  options: AgentPageOptions,
-): Promise<C.CursorPage<AgentListRow> | null>;
+export function listAgents(db: Database, options: AgentPageOptions): Promise<C.CursorPage<AgentListRow> | null>;
 export function listAgents(
   db: Database,
   access: AccessFilter,
@@ -608,12 +557,7 @@ export async function listAgentTags(db: Database, access: AccessFilter): Promise
   ).map((r) => r.tag);
 }
 
-export async function setAgentFavorite(
-  db: DbHandle,
-  businessId: string,
-  agentId: string,
-  favorite: boolean,
-) {
+export async function setAgentFavorite(db: DbHandle, businessId: string, agentId: string, favorite: boolean) {
   if (favorite) await db.insert(afav).values({ businessId, agentId }).onConflictDoNothing();
   else await C.deleteWhere(db, afav, eq(afav.businessId, businessId), eq(afav.agentId, agentId));
   return favorite;
@@ -668,11 +612,7 @@ export async function ensureDefaultAgent(tx: Transaction, ownerBusinessId: strin
   const def = await loadLiveDefinition(tx, id);
   if (!def) throw new Error('default agent definition not found');
   if (def.resources.runtimeEnvironment === null) return row;
-  const pub = await recordPublishedVersion(
-    tx,
-    id,
-    await insertAgentVersion(tx, id, def.agent, def),
-  );
+  const pub = await recordPublishedVersion(tx, id, await insertAgentVersion(tx, id, def.agent, def));
   if (!pub) throw new Error('default agent publish returned no row');
   return pub;
 }
@@ -684,10 +624,7 @@ export async function publishDefaultAgentIfNeeded(db: Database): Promise<void> {
     if (!agent) return;
     const live = await loadLiveDefinition(tx, agent.id);
     if (!live?.resources.runtimeEnvironment) return;
-    const pub =
-      agent.publishedVersion === null
-        ? null
-        : await getAgentVersion(tx, agent.id, agent.publishedVersion);
+    const pub = agent.publishedVersion === null ? null : await getAgentVersion(tx, agent.id, agent.publishedVersion);
     if (pub?.definition?.resources.runtimeEnvironment != null) return;
     await recordPublishedVersion(
       tx,
@@ -725,30 +662,20 @@ export async function lockSubAgentBindings(
     .select(C.pickCols(ag, 'id', 'name', 'parentId'))
     .from(ag)
     .where(inArray(ag.id, subAgentIds));
-  if (rows.length !== subAgentIds.length)
-    throw new AppError('INVALID_INPUT', SUB_AGENT_MISSING_MESSAGE);
+  if (rows.length !== subAgentIds.length) throw new AppError('INVALID_INPUT', SUB_AGENT_MISSING_MESSAGE);
   const nameOf = (id: string | null | undefined) => rows.find((c) => c.id === id)?.name ?? id;
   for (const r of rows) {
     if (r.parentId !== null && r.parentId !== selfId) {
-      throw new AppError(
-        'INVALID_INPUT',
-        `「${r.name}」已经是其他智能体的子智能体；只支持一层委派`,
-      );
+      throw new AppError('INVALID_INPUT', `「${r.name}」已经是其他智能体的子智能体；只支持一层委派`);
     }
   }
   const nested = await C.val(tx, ag, ag.parentId, inArray(ag.parentId, subAgentIds));
   if (nested) {
-    throw new AppError(
-      'INVALID_INPUT',
-      `「${nameOf(nested)}」自己还有子智能体；只支持一层委派，请先解除它的子智能体`,
-    );
+    throw new AppError('INVALID_INPUT', `「${nameOf(nested)}」自己还有子智能体；只支持一层委派，请先解除它的子智能体`);
   }
   const bound = await C.val(tx, apl, apl.agentId, inArray(apl.agentId, subAgentIds));
   if (bound) {
-    throw new AppError(
-      'INVALID_INPUT',
-      `「${nameOf(bound)}」绑定了插件；插件只在会话级加载，请先解除它的插件绑定`,
-    );
+    throw new AppError('INVALID_INPUT', `「${nameOf(bound)}」绑定了插件；插件只在会话级加载，请先解除它的插件绑定`);
   }
   const wfIds = await listAgentIdsWithWorkflows(tx, subAgentIds);
   if (wfIds.size > 0) {
@@ -798,11 +725,7 @@ const sameIdSet = (a: string[], b: string[]) => {
   return x.length === y.length && x.every((v, i) => v === y[i]);
 };
 
-async function writePluginBindings(
-  tx: Transaction,
-  agentId: string,
-  bindings: Agent['pluginBindings'],
-) {
+async function writePluginBindings(tx: Transaction, agentId: string, bindings: Agent['pluginBindings']) {
   if (bindings.length > 0 && (await getAgent(tx, agentId))?.parentId != null) {
     throw new AppError('INVALID_INPUT', SUB_AGENT_PLUGIN_BINDING_MESSAGE);
   }
@@ -834,13 +757,7 @@ async function setBindings(
   }
 }
 
-async function claimSubAgents(
-  tx: Transaction,
-  parentId: string,
-  ids: string[],
-  msg: string,
-  onlyFree = false,
-) {
+async function claimSubAgents(tx: Transaction, parentId: string, ids: string[], msg: string, onlyFree = false) {
   if (ids.length === 0) return;
   const claimed = await tx
     .update(ag)
@@ -901,16 +818,15 @@ export async function duplicateAgent(
           await C.lockAgentBindings(tx);
           const source = await C.forShare(tx, ag, eq(ag.id, sourceId));
           if (!source) return null;
-          const [serverIds, skillIds, pluginMap, rules, styles, workflows, hooks] =
-            await Promise.all([
-              getAgentServerIds(tx, sourceId),
-              getAgentSkillIds(tx, sourceId),
-              listAgentPluginBindingInputs(tx, [sourceId]),
-              C.listRows(tx, arul, { where: [eq(arul.agentId, sourceId)] }),
-              C.listRows(tx, aos, { where: [eq(aos.agentId, sourceId)] }),
-              C.listRows(tx, awf, { where: [eq(awf.agentId, sourceId)] }),
-              C.listRows(tx, ahf, { where: [eq(ahf.agentId, sourceId)] }),
-            ]);
+          const [serverIds, skillIds, pluginMap, rules, styles, workflows, hooks] = await Promise.all([
+            getAgentServerIds(tx, sourceId),
+            getAgentSkillIds(tx, sourceId),
+            listAgentPluginBindingInputs(tx, [sourceId]),
+            C.listRows(tx, arul, { where: [eq(arul.agentId, sourceId)] }),
+            C.listRows(tx, aos, { where: [eq(aos.agentId, sourceId)] }),
+            C.listRows(tx, awf, { where: [eq(awf.agentId, sourceId)] }),
+            C.listRows(tx, ahf, { where: [eq(ahf.agentId, sourceId)] }),
+          ]);
           const pluginBindings = pluginMap.get(sourceId) ?? [];
           const id = newId('agent');
           const {
@@ -977,17 +893,11 @@ export async function duplicateAgent(
             );
           }
           if (hooks.length) {
-            await tx
-              .insert(ahf)
-              .values(hooks.map((r) => ({ ...r, id: newId('agentHookFile'), agentId: id })));
+            await tx.insert(ahf).values(hooks.map((r) => ({ ...r, id: newId('agentHookFile'), agentId: id })));
           }
           const def = await loadLiveDefinition(tx, id);
           if (!def) throw new Error('duplicated agent definition not found');
-          const pub = await recordPublishedVersion(
-            tx,
-            id,
-            await insertAgentVersion(tx, id, def.agent, def),
-          );
+          const pub = await recordPublishedVersion(tx, id, await insertAgentVersion(tx, id, def.agent, def));
           if (!pub) throw new Error('duplicated agent not found');
           return toAgent(pub, serverIds, skillIds, [], pluginBindings);
         },
@@ -1017,17 +927,7 @@ export const updateAgent = (
 ) =>
   retryOnVersionConflict(() =>
     db.transaction((tx) =>
-      updateAgentTx(
-        tx,
-        id,
-        patch,
-        serverIds,
-        skillIds,
-        note,
-        subAgentIds,
-        expectedUpdatedAt,
-        pluginBindings,
-      ),
+      updateAgentTx(tx, id, patch, serverIds, skillIds, note, subAgentIds, expectedUpdatedAt, pluginBindings),
     ),
   );
 
@@ -1050,8 +950,7 @@ export async function updateAgentTx(
     if (cur) {
       if (subAgentIds !== undefined) {
         const prev = await getAgentSubAgentIds(tx, id);
-        if (!sameIdSet(prev, subAgentIds))
-          await assertAgentsIdle(tx, [id, ...prev, ...subAgentIds]);
+        if (!sameIdSet(prev, subAgentIds)) await assertAgentsIdle(tx, [id, ...prev, ...subAgentIds]);
       }
       if (patch.enabled !== undefined && patch.enabled !== cur.enabled) {
         await assertAgentsIdle(tx, cur.parentId === null ? [id] : [id, cur.parentId]);
@@ -1083,9 +982,7 @@ export const getAgentServerIds = (db: DbHandle, id: string) =>
 export const getPublishedSkillIds = async (db: DbHandle, ids: string[]) =>
   ids.length === 0
     ? new Set<string>()
-    : new Set(
-        await C.pluck(db, sk, sk.id, { where: [inArray(sk.id, ids), eq(sk.status, 'published')] }),
-      );
+    : new Set(await C.pluck(db, sk, sk.id, { where: [inArray(sk.id, ids), eq(sk.status, 'published')] }));
 export const getAgentSkillIds = (db: DbHandle, id: string) =>
   C.pluck(db, ask, ask.skillId, { where: [eq(ask.agentId, id)], orderBy: [asc(ask.skillId)] });
 export const listSubAgents = (db: Database, id: string) =>
@@ -1120,10 +1017,7 @@ export const getResourceOwners = (
 ) => {
   if (ids.length === 0) return Promise.resolve([]);
   const t = C.resourceTables[kind];
-  return db
-    .select({ id: t.id, ownerBusinessId: t.ownerBusinessId })
-    .from(t)
-    .where(inArray(t.id, ids));
+  return db.select({ id: t.id, ownerBusinessId: t.ownerBusinessId }).from(t).where(inArray(t.id, ids));
 };
 
 export async function getBoundServersByAgentIds(db: DbHandle, agentIds: string[]) {
@@ -1170,50 +1064,42 @@ const isoDates = <T extends { createdAt: Date; updatedAt: Date }>(rows: T[]) =>
     updatedAt: r.updatedAt.toISOString(),
   }));
 
-export async function loadLiveDefinition(
-  db: DbHandle,
-  agentId: string,
-): Promise<AgentDefinition | null> {
+export async function loadLiveDefinition(db: DbHandle, agentId: string): Promise<AgentDefinition | null> {
   const row = await getAgent(db, agentId);
   if (!row) return null;
-  const [serverRows, skillRows, pluginRows, subRows, rules, styles, workflows, hooks, envs] =
-    await Promise.all([
-      db
-        .select(C.pickCols(sv, 'id', 'name', 'kind', 'config', 'secretsEncrypted', 'updatedAt'))
-        .from(asrv)
-        .innerJoin(sv, eq(asrv.serverId, sv.id))
-        .where(eq(asrv.agentId, agentId))
-        .orderBy(asc(sv.id)),
-      db
-        .select(getTableColumns(sk))
-        .from(ask)
-        .innerJoin(sk, eq(ask.skillId, sk.id))
-        .where(and(eq(ask.agentId, agentId), eq(sk.status, 'published')))
-        .orderBy(asc(sk.id)),
-      db
-        .select({ ...getTableColumns(pl), allowHooks: apl.allowHooks, allowMcp: apl.allowMcp })
-        .from(apl)
-        .innerJoin(pl, eq(apl.pluginId, pl.id))
-        .where(eq(apl.agentId, agentId))
-        .orderBy(asc(pl.id)),
-      db
-        .select(C.pickCols(ag, 'id', 'name', 'updatedAt', 'publishedVersion'))
-        .from(ag)
-        .where(eq(ag.parentId, agentId))
-        .orderBy(asc(ag.id)),
-      listRules(db, agentId),
-      C.listRows(db, aos, { where: [eq(aos.agentId, agentId)], orderBy: [asc(aos.slug)] }),
-      C.listRows(db, awf, { where: [eq(awf.agentId, agentId)], orderBy: [asc(awf.slug)] }),
-      C.listRows(db, ahf, { where: [eq(ahf.agentId, agentId)], orderBy: [asc(ahf.path)] }),
-      db
-        .select({ id: rte.id, name: rte.name, versionId: rte.onlineVersionId })
-        .from(rte)
-        .where(
-          row.runtimeEnvironmentId === null
-            ? eq(rte.isDefault, true)
-            : eq(rte.id, row.runtimeEnvironmentId),
-        ),
-    ]);
+  const [serverRows, skillRows, pluginRows, subRows, rules, styles, workflows, hooks, envs] = await Promise.all([
+    db
+      .select(C.pickCols(sv, 'id', 'name', 'kind', 'config', 'secretsEncrypted', 'updatedAt'))
+      .from(asrv)
+      .innerJoin(sv, eq(asrv.serverId, sv.id))
+      .where(eq(asrv.agentId, agentId))
+      .orderBy(asc(sv.id)),
+    db
+      .select(getTableColumns(sk))
+      .from(ask)
+      .innerJoin(sk, eq(ask.skillId, sk.id))
+      .where(and(eq(ask.agentId, agentId), eq(sk.status, 'published')))
+      .orderBy(asc(sk.id)),
+    db
+      .select({ ...getTableColumns(pl), allowHooks: apl.allowHooks, allowMcp: apl.allowMcp })
+      .from(apl)
+      .innerJoin(pl, eq(apl.pluginId, pl.id))
+      .where(eq(apl.agentId, agentId))
+      .orderBy(asc(pl.id)),
+    db
+      .select(C.pickCols(ag, 'id', 'name', 'updatedAt', 'publishedVersion'))
+      .from(ag)
+      .where(eq(ag.parentId, agentId))
+      .orderBy(asc(ag.id)),
+    listRules(db, agentId),
+    C.listRows(db, aos, { where: [eq(aos.agentId, agentId)], orderBy: [asc(aos.slug)] }),
+    C.listRows(db, awf, { where: [eq(awf.agentId, agentId)], orderBy: [asc(awf.slug)] }),
+    C.listRows(db, ahf, { where: [eq(ahf.agentId, agentId)], orderBy: [asc(ahf.path)] }),
+    db
+      .select({ id: rte.id, name: rte.name, versionId: rte.onlineVersionId })
+      .from(rte)
+      .where(row.runtimeEnvironmentId === null ? eq(rte.isDefault, true) : eq(rte.id, row.runtimeEnvironmentId)),
+  ]);
   const genIds = serverRows.filter((i) => i.kind === 'generated').map((i) => i.id);
   const [skFiles, plFiles, tools] = await Promise.all([
     getSkillFilesBySkillIds(
@@ -1289,11 +1175,7 @@ export async function loadLiveDefinition(
 
 // ── Definitions & Publishing ──
 
-export async function recordDraftVersionTx(
-  tx: Transaction,
-  agentId: string,
-  note: string | null = null,
-) {
+export async function recordDraftVersionTx(tx: Transaction, agentId: string, note: string | null = null) {
   const def = await loadLiveDefinition(tx, agentId);
   return def ? insertAgentVersion(tx, agentId, def.agent, def, note) : null;
 }
@@ -1302,8 +1184,7 @@ async function lockPublishTarget(tx: Transaction, agentId: string) {
   await C.lockAgentBindings(tx);
   const agent = await C.forUpd(tx, ag, eq(ag.id, agentId));
   if (!agent) return null;
-  if (!agent.enabled)
-    await assertAgentsIdle(tx, agent.parentId === null ? [agent.id] : [agent.id, agent.parentId]);
+  if (!agent.enabled) await assertAgentsIdle(tx, agent.parentId === null ? [agent.id] : [agent.id, agent.parentId]);
   return agent;
 }
 
@@ -1314,11 +1195,7 @@ export const publishCurrent = (db: DbHandle, agentId: string, note: string | nul
       const def = await loadLiveDefinition(tx, agentId);
       if (!def) return null;
       await assertDefinitionResources(tx, def);
-      return publishEnabledVersion(
-        tx,
-        agentId,
-        await insertAgentVersion(tx, agentId, def.agent, def, note ?? '发布'),
-      );
+      return publishEnabledVersion(tx, agentId, await insertAgentVersion(tx, agentId, def.agent, def, note ?? '发布'));
     }),
   );
 
@@ -1328,16 +1205,9 @@ async function applyDefinition(tx: Transaction, cur: AgentRow, def: AgentDefinit
   if (cur.parentId === null) {
     await lockSubAgentBindings(tx, id, agent.subAgentIds);
     const prev = await getAgentSubAgentIds(tx, id);
-    if (!sameIdSet(prev, agent.subAgentIds))
-      await assertAgentsIdle(tx, [id, ...prev, ...agent.subAgentIds]);
+    if (!sameIdSet(prev, agent.subAgentIds)) await assertAgentsIdle(tx, [id, ...prev, ...agent.subAgentIds]);
     await tx.update(ag).set({ parentId: null }).where(eq(ag.parentId, id));
-    await claimSubAgents(
-      tx,
-      id,
-      agent.subAgentIds,
-      '选中的子智能体已被删除或已绑定，请刷新后重新选择',
-      true,
-    );
+    await claimSubAgents(tx, id, agent.subAgentIds, '选中的子智能体已被删除或已绑定，请刷新后重新选择', true);
   } else {
     await assertAgentsIdle(tx, [id, cur.parentId]);
     if (agent.pluginBindings.length > 0 || def.workflows.length > 0) {
@@ -1401,11 +1271,7 @@ export const publishDefinition = (db: DbHandle, id: string, def: AgentDefinition
       if (!fresh) return null;
       fresh.resources = def.resources;
       await assertDefinitionResources(tx, fresh);
-      return publishEnabledVersion(
-        tx,
-        id,
-        await insertAgentVersion(tx, id, fresh.agent, fresh, note),
-      );
+      return publishEnabledVersion(tx, id, await insertAgentVersion(tx, id, fresh.agent, fresh, note));
     }),
   );
 
@@ -1444,9 +1310,7 @@ const importServerCfg = (i: ServerInput): Record<string, unknown> =>
       ? { url: i.url }
       : {
           baseUrl: i.baseUrl,
-          mcpToken: crypto
-            .getRandomValues(new Uint8Array(32))
-            .toBase64({ alphabet: 'base64url', omitPadding: true }),
+          mcpToken: crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: 'base64url', omitPadding: true }),
         };
 
 const metaKey = (m: Record<string, unknown> | undefined) =>
@@ -1466,19 +1330,10 @@ async function uniqueSlug(tx: Transaction, base: string) {
   return cand(n);
 }
 
-async function insertImpFiles(
-  tx: Transaction,
-  agentId: string,
-  rules: ImpRule[],
-  styles: ImpStyle[],
-  wfs: ImpWf[],
-) {
-  if (rules.length)
-    await tx.insert(arul).values(rules.map((r) => ({ id: newId('rule'), agentId, ...r })));
-  if (styles.length)
-    await tx.insert(aos).values(styles.map((s) => ({ id: newId('outputStyle'), agentId, ...s })));
-  if (wfs.length)
-    await tx.insert(awf).values(wfs.map((w) => ({ id: newId('agentWorkflow'), agentId, ...w })));
+async function insertImpFiles(tx: Transaction, agentId: string, rules: ImpRule[], styles: ImpStyle[], wfs: ImpWf[]) {
+  if (rules.length) await tx.insert(arul).values(rules.map((r) => ({ id: newId('rule'), agentId, ...r })));
+  if (styles.length) await tx.insert(aos).values(styles.map((s) => ({ id: newId('outputStyle'), agentId, ...s })));
+  if (wfs.length) await tx.insert(awf).values(wfs.map((w) => ({ id: newId('agentWorkflow'), agentId, ...w })));
 }
 
 export async function importAgentPackage(
@@ -1517,10 +1372,7 @@ export async function importAgentPackage(
     };
     children: Array<{
       slug: string;
-      values: Omit<
-        AgentWrite,
-        'slug' | 'createdBy' | 'ownerBusinessId' | 'parentId' | 'runtimeEnvironmentId'
-      >;
+      values: Omit<AgentWrite, 'slug' | 'createdBy' | 'ownerBusinessId' | 'parentId' | 'runtimeEnvironmentId'>;
       serverNames: string[];
       skillSlugs: string[];
       rules: ImpRule[];
@@ -1563,9 +1415,7 @@ export async function importAgentPackage(
             if ((ex.kind === 'knowledge' || ex.kind === 'data_domain') && sIn.kind === 'http') {
               reusedServers.push(sIn.name);
               const lb = ex.kind === 'knowledge' ? '知识库' : '数据域';
-              warnings.push(
-                `「${sIn.name}」是${lb}连接，已复用对应的${lb}；凭据由运行时注入，不需要重新填写`,
-              );
+              warnings.push(`「${sIn.name}」是${lb}连接，已复用对应的${lb}；凭据由运行时注入，不需要重新填写`);
               continue;
             }
             if (ex.kind !== sIn.kind) {
@@ -1576,17 +1426,11 @@ export async function importAgentPackage(
             }
             reusedServers.push(sIn.name);
             const { mcpToken: _, ...nonSecret } = importServerCfg(sIn);
-            if (
-              Object.entries(nonSecret).some(
-                ([k, v]) => JSON.stringify(ex.config[k]) !== JSON.stringify(v),
-              )
-            ) {
+            if (Object.entries(nonSecret).some(([k, v]) => JSON.stringify(ex.config[k]) !== JSON.stringify(v))) {
               warnings.push(`已存在同名 Server「${sIn.name}」，其配置与导入包不同，已保留原配置`);
             }
             if (tools?.length) {
-              warnings.push(
-                `已存在同名 Server「${sIn.name}」，其 ${tools.length} 个工具保留原配置，未按导入包覆盖`,
-              );
+              warnings.push(`已存在同名 Server「${sIn.name}」，其 ${tools.length} 个工具保留原配置，未按导入包覆盖`);
             }
             continue;
           }
@@ -1611,9 +1455,7 @@ export async function importAgentPackage(
           srvIds.set(row.name, row.id);
           createdServers.push(row.name);
           if (tools?.length) {
-            await tx
-              .insert(at)
-              .values(tools.map((t) => ({ id: newId('tool'), serverId: row.id, ...t })));
+            await tx.insert(at).values(tools.map((t) => ({ id: newId('tool'), serverId: row.id, ...t })));
           }
         }
         const existSks = input.skills.length
@@ -1643,11 +1485,7 @@ export async function importAgentPackage(
               resourceId: ex.id,
               ownerBusinessId: ex.ownerBusinessId,
             });
-            if (
-              ex.name !== skIn.name ||
-              ex.description !== skIn.description ||
-              ex.body !== skIn.body
-            ) {
+            if (ex.name !== skIn.name || ex.description !== skIn.description || ex.body !== skIn.body) {
               warnings.push(`已存在同名技能「${skIn.slug}」，其内容与导入包不同，已保留原配置`);
             }
             if (
@@ -1659,10 +1497,7 @@ export async function importAgentPackage(
             }
             const files = skFiles.get(ex.id) ?? [];
             const contents = new Map(files.map((f) => [f.path, f.content]));
-            if (
-              files.length !== skIn.files.length ||
-              skIn.files.some((f) => contents.get(f.path) !== f.content)
-            ) {
+            if (files.length !== skIn.files.length || skIn.files.some((f) => contents.get(f.path) !== f.content)) {
               warnings.push(`已存在同名技能「${skIn.slug}」，其资源文件与导入包不同，已保留原文件`);
             }
             continue;
@@ -1674,16 +1509,13 @@ export async function importAgentPackage(
             ownerBusinessId: input.businessId,
           });
           if (files.length) {
-            await tx
-              .insert(sf)
-              .values(files.map((f) => ({ id: newId('skillFile'), skillId: row.id, ...f })));
+            await tx.insert(sf).values(files.map((f) => ({ id: newId('skillFile'), skillId: row.id, ...f })));
           }
           skIds.set(row.slug, row.id);
           createdSkills.push(row.slug);
         }
         const slug = await uniqueSlug(tx, input.agent.slug);
-        if (slug !== input.agent.slug)
-          warnings.push(`slug "${input.agent.slug}" 已存在，导入为 "${slug}"`);
+        if (slug !== input.agent.slug) warnings.push(`slug "${input.agent.slug}" 已存在，导入为 "${slug}"`);
         const resolve = (names: string[], map: Map<string, string>) =>
           names.map((n) => map.get(n)).filter((id): id is string => id !== undefined);
         const serverIds = resolve(input.agent.serverNames, srvIds);
@@ -1702,16 +1534,13 @@ export async function importAgentPackage(
         if (input.hooks.files.length) {
           await tx
             .insert(ahf)
-            .values(
-              input.hooks.files.map((f) => ({ id: newId('agentHookFile'), agentId: row.id, ...f })),
-            );
+            .values(input.hooks.files.map((f) => ({ id: newId('agentHookFile'), agentId: row.id, ...f })));
         }
         const createdSubAgents: string[] = [];
         const childIds: string[] = [];
         for (const ch of input.children) {
           const cSlug = await uniqueSlug(tx, ch.slug);
-          if (cSlug !== ch.slug)
-            warnings.push(`子智能体 slug "${ch.slug}" 已存在，导入为 "${cSlug}"`);
+          if (cSlug !== ch.slug) warnings.push(`子智能体 slug "${ch.slug}" 已存在，导入为 "${cSlug}"`);
           const cRow = await C.insertOne(tx, ag, {
             id: newId('agent'),
             slug: cSlug,
@@ -1720,12 +1549,7 @@ export async function importAgentPackage(
             ownerBusinessId: input.businessId,
             ...ch.values,
           });
-          await setBindings(
-            tx,
-            cRow.id,
-            resolve(ch.serverNames, srvIds),
-            resolve(ch.skillSlugs, skIds),
-          );
+          await setBindings(tx, cRow.id, resolve(ch.serverNames, srvIds), resolve(ch.skillSlugs, skIds));
           await insertImpFiles(tx, cRow.id, ch.rules, ch.outputStyles, []);
           childIds.push(cRow.id);
           createdSubAgents.push(cRow.slug);
@@ -1735,11 +1559,7 @@ export async function importAgentPackage(
           const def = await loadLiveDefinition(tx, id);
           if (!def) throw new Error('imported agent disappeared before versioning');
           if (id === row.id) await assertDefinitionResources(tx, def);
-          const pub = await recordPublishedVersion(
-            tx,
-            id,
-            await insertAgentVersion(tx, id, def.agent, def),
-          );
+          const pub = await recordPublishedVersion(tx, id, await insertAgentVersion(tx, id, def.agent, def));
           if (id === row.id && pub) rootRow = pub;
         }
         return {

@@ -4,9 +4,7 @@ import { fixture } from './support/fixture.js';
 
 const created: { agentId: string; conversationId: string; runId: string }[] = [];
 const navType = (b: { evaluate(v: string): Promise<unknown> }) =>
-  b.evaluate(
-    "performance.getEntriesByType('navigation')[0]?.type ?? 'navigate'",
-  ) as Promise<string>;
+  b.evaluate("performance.getEntriesByType('navigation')[0]?.type ?? 'navigate'") as Promise<string>;
 
 test.afterEach(async () => {
   await fixture('run-cancel', 'cleanup', created);
@@ -28,18 +26,12 @@ test('cancel a queued run from the detail page and poll to cancelled', {
   await cancel.tap();
   await expect(screen.getByText('已请求取消运行')).toBeVisible();
   await expect(screen.getByText('已取消', { exact: true })).toBeVisible({ timeout: 15_000 });
-  await expect
-    .poll(() => fixture('run-cancel', 'runStatus', f.runId), { timeout: 15_000 })
-    .toBe('cancelled');
+  await expect.poll(() => fixture('run-cancel', 'runStatus', f.runId), { timeout: 15_000 }).toBe('cancelled');
   await expect(screen.getByRole('button', '取消运行')).toHaveCount(0);
   expect(await navType(browser)).toBe('navigate');
 });
 
-test('cancel a running run only signals the worker', { session: 'admin' }, async ({
-  app,
-  screen,
-  browser,
-}) => {
+test('cancel a running run only signals the worker', { session: 'admin' }, async ({ app, screen, browser }) => {
   const f = await fixture('run-cancel', 'seedRun', 'running');
   created.push(f);
   await app.open(`/runs/${f.runId}`);
@@ -50,12 +42,8 @@ test('cancel a running run only signals the worker', { session: 'admin' }, async
 
   await cancel.tap();
   await expect(screen.getByText('已请求取消运行')).toBeVisible();
-  await expect
-    .poll(() => fixture('run-cancel', 'cancelRequested', f.runId), { timeout: 5_000 })
-    .toBe(true);
-  await expect
-    .poll(() => fixture('run-cancel', 'runStatus', f.runId), { timeout: 5_000 })
-    .toBe('running');
+  await expect.poll(() => fixture('run-cancel', 'cancelRequested', f.runId), { timeout: 5_000 }).toBe(true);
+  await expect.poll(() => fixture('run-cancel', 'runStatus', f.runId), { timeout: 5_000 }).toBe('running');
   await expect(screen.getByText('运行中', { exact: true })).toBeVisible();
   expect(await navType(browser)).toBe('navigate');
 });

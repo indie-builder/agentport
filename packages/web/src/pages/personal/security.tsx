@@ -43,11 +43,7 @@ const PW_FIELDS = [
 
 const isFresh = (e: unknown) => e instanceof ApiError && e.status === 403;
 const byAct = (a: PersonalSession, b: PersonalSession) =>
-  a.current !== b.current
-    ? a.current
-      ? -1
-      : 1
-    : Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
+  a.current !== b.current ? (a.current ? -1 : 1) : Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
 const detailRows = (s: PersonalSession) => [
   { label: '用户代理', value: s.userAgent || '未记录用户代理' },
   { label: '登录', value: formatDateTime(s.createdAt) },
@@ -66,8 +62,7 @@ export function PersonalSecurityPage() {
   const [modalError, setModalError] = useState<string | null>(null);
   const pwBtnRef = useRef<HTMLButtonElement>(null);
   const freshness = isFresh(sessions.error) || isFresh(revoke.error);
-  const goLogin = () =>
-    nav({ to: '/login', search: { returnTo: '/personal/security' }, ignoreBlocker: true });
+  const goLogin = () => nav({ to: '/login', search: { returnTo: '/personal/security' }, ignoreBlocker: true });
   const relogin = async () => {
     await Q.logoutAccount();
     await goLogin();
@@ -116,15 +111,9 @@ export function PersonalSecurityPage() {
             <>
               <ViewToggle
                 value={view}
-                onChange={(v) =>
-                  void nav({ to: '/personal/security', search: (c) => ({ ...c, view: v }) })
-                }
+                onChange={(v) => void nav({ to: '/personal/security', search: (c) => ({ ...c, view: v }) })}
               />
-              <Button
-                variant="ghost"
-                onClick={() => void sessions.refetch()}
-                disabled={sessions.isFetching}
-              >
+              <Button variant="ghost" onClick={() => void sessions.refetch()} disabled={sessions.isFetching}>
                 <RefreshCw
                   data-icon="inline-start"
                   className={sessions.isFetching ? 'animate-spin' : undefined}
@@ -166,9 +155,7 @@ export function PersonalSecurityPage() {
                           <Col.Collapsible className="flex min-h-0 flex-1 flex-col gap-(--card-spacing)">
                             <C.CardHeader>
                               <C.CardTitle className="flex min-w-0 items-center gap-2">
-                                <span className="shrink-0 text-xs font-normal text-muted-foreground">
-                                  最近活动
-                                </span>
+                                <span className="shrink-0 text-xs font-normal text-muted-foreground">最近活动</span>
                                 <span className="min-w-0 truncate" title={x.updatedAt}>
                                   {formatDateTime(x.updatedAt)}
                                 </span>
@@ -176,19 +163,13 @@ export function PersonalSecurityPage() {
                               </C.CardTitle>
                             </C.CardHeader>
                             <C.CardContent className="flex flex-1 flex-col gap-2">
-                              <RecordRows
-                                rows={[
-                                  { label: 'IP', value: x.ipAddress || '未记录 IP', mono: true },
-                                ]}
-                              />
+                              <RecordRows rows={[{ label: 'IP', value: x.ipAddress || '未记录 IP', mono: true }]} />
                               {trigger('group -ml-2 self-start')}
                               <Col.CollapsibleContent animated>
                                 <RecordRows rows={detailRows(x)} />
                               </Col.CollapsibleContent>
                             </C.CardContent>
-                            {!x.current && (
-                              <C.CardFooter className="justify-end">{revokeBtn(x)}</C.CardFooter>
-                            )}
+                            {!x.current && <C.CardFooter className="justify-end">{revokeBtn(x)}</C.CardFooter>}
                           </Col.Collapsible>
                         </C.Card>
                       </li>
@@ -201,12 +182,8 @@ export function PersonalSecurityPage() {
                         <Col.Collapsible>
                           <div className="flex min-h-16 flex-wrap items-center gap-x-4 gap-y-2 py-3">
                             <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1">
-                              <span className="text-base text-fg">
-                                最近活动 {formatDateTime(x.updatedAt)}
-                              </span>
-                              <span className="text-sm text-muted-foreground">
-                                {x.ipAddress || '未记录 IP'}
-                              </span>
+                              <span className="text-base text-fg">最近活动 {formatDateTime(x.updatedAt)}</span>
+                              <span className="text-sm text-muted-foreground">{x.ipAddress || '未记录 IP'}</span>
                               {x.current && <StatusBadge tone="brand">当前设备</StatusBadge>}
                             </div>
                             {trigger('group shrink-0')}
@@ -249,13 +226,7 @@ export function PersonalSecurityPage() {
         >
           {(form, { pending }) =>
             PW_FIELDS.map(([name, label, ac, af]) => (
-              <FormField
-                key={name}
-                control={form.control}
-                name={name}
-                label={label}
-                disabled={pending}
-              >
+              <FormField key={name} control={form.control} name={name} label={label} disabled={pending}>
                 {(f, m) => (
                   <PW.PasswordInput
                     name={f.name}
@@ -303,9 +274,7 @@ export function PersonalSecurityPage() {
           toastSuccess('会话已撤销');
         }}
         onError={(e) =>
-          setModalError(
-            isFresh(e) ? '当前登录状态已过期，请重新登录后再撤销这次会话。' : errorMessage(e),
-          )
+          setModalError(isFresh(e) ? '当前登录状态已过期，请重新登录后再撤销这次会话。' : errorMessage(e))
         }
       >
         {modalError && <FieldError>{modalError}</FieldError>}

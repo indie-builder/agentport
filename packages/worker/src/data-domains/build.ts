@@ -48,9 +48,7 @@ function scrub(text: string, secrets: readonly string[]): string {
     .reduce((result, secret) => {
       const json = JSON.stringify(secret).slice(1, -1);
       const ascii = [...json]
-        .map((c) =>
-          c.charCodeAt(0) >= 0x7f ? `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}` : c,
-        )
+        .map((c) => (c.charCodeAt(0) >= 0x7f ? `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}` : c))
         .join('');
       const variants = new Set<string>();
       for (const b of [secret, json, ascii]) {
@@ -82,10 +80,7 @@ function sensitiveSecrets(conn: Record<string, string>): string[] {
     const name = k.toLowerCase();
     if (!SECRET_HINTS.some((h) => name.includes(h))) continue;
     secrets.add(v);
-    if (
-      (name === 'connection_url' || name === 'connectionurl' || name === 'dsn') &&
-      URL.canParse(v)
-    ) {
+    if ((name === 'connection_url' || name === 'connectionurl' || name === 'dsn') && URL.canParse(v)) {
       const pw = new URL(v).password;
       secrets.add(pw);
       try {
@@ -108,10 +103,7 @@ async function runDataDomainBuild(
 ) {
   const ver = await repo.platform.getDataDomainVersion(deps.db, versionId);
   if (!ver || ver.dataDomainId !== dataDomainId) {
-    return void deps.logger.warn(
-      { dataDomainId, versionId },
-      'data domain build job does not match version',
-    );
+    return void deps.logger.warn({ dataDomainId, versionId }, 'data domain build job does not match version');
   }
   const claimed = await repo.platform.claimDataDomainVersionBuild(deps.db, versionId);
   if (!claimed) return;
@@ -121,9 +113,7 @@ async function runDataDomainBuild(
     const text = scrub([buildLog, reason].filter(Boolean).join('\n'), secrets);
     await repo.platform
       .appendDataDomainVersionLog(deps.db, versionId, text, truncated)
-      .catch(() =>
-        deps.logger.warn({ dataDomainId, versionId }, 'data domain build log append failed'),
-      );
+      .catch(() => deps.logger.warn({ dataDomainId, versionId }, 'data domain build log append failed'));
     await repo.platform.failDataDomainVersionBuild(deps.db, versionId, 'building');
     deps.logger.warn({ dataDomainId, versionId }, 'data domain build failed');
   };
@@ -167,11 +157,7 @@ async function runDataDomainBuild(
     body = await res.json();
   } catch {
     return failBuild(
-      timedOut
-        ? BUILD_TIMEOUT_MESSAGE
-        : deps.signal.aborted
-          ? BUILD_ABORTED_MESSAGE
-          : 'wren runtime 请求失败',
+      timedOut ? BUILD_TIMEOUT_MESSAGE : deps.signal.aborted ? BUILD_ABORTED_MESSAGE : 'wren runtime 请求失败',
     );
   } finally {
     clearTimeout(timer);
@@ -179,8 +165,7 @@ async function runDataDomainBuild(
 
   const parsed = buildResSchema.safeParse(body);
   if (!parsed.success || (!ok && parsed.data.ok)) return failBuild('wren runtime 响应异常');
-  if (!parsed.data.ok)
-    return failBuild(parsed.data.error, parsed.data.log, parsed.data.logTruncated);
+  if (!parsed.data.ok) return failBuild(parsed.data.error, parsed.data.log, parsed.data.logTruncated);
 
   try {
     await repo.platform.appendDataDomainVersionLog(
@@ -223,10 +208,7 @@ export const startDataDomainBuildReconciler = (input: { db: Database; logger: Lo
     () =>
       (async () => {
         const olderThan = new Date(Date.now() - STALE_BUILDING_MS);
-        for (const v of await repo.platform.listStaleBuildingDataDomainVersions(
-          input.db,
-          olderThan,
-        )) {
+        for (const v of await repo.platform.listStaleBuildingDataDomainVersions(input.db, olderThan)) {
           const failed = await repo.platform.failStaleDataDomainVersionBuild(
             input.db,
             v.id,

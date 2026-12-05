@@ -10,8 +10,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const LOG_DIR = join(ROOT, '.visual', 'logs');
 const API_PORT = Number(process.env.VISUAL_API_PORT) || 3000;
 const WEB_PORT = Number(process.env.VISUAL_WEB_PORT) || 5173;
-const REDIS_IMAGE =
-  'redis:8.10.3-alpine@sha256:21090af93f8324db2f0f0f4f38a7c60369d47d917e000c3423d89d2ae2883537';
+const REDIS_IMAGE = 'redis:8.10.3-alpine@sha256:21090af93f8324db2f0f0f4f38a7c60369d47d917e000c3423d89d2ae2883537';
 
 const USAGE = `用法: bun scripts/visual-shots.mjs --route <path> [options]
 
@@ -82,8 +81,7 @@ function parseArgs(argv) {
   if (o.help) return o;
   if (!o.routes.length) fail('至少需要一个 --route <path>');
   for (const r of o.routes) if (!r.startsWith('/')) fail(`--route 必须以 / 开头：${r}`);
-  if (!['none', 'minimal', 'dev-data'].includes(o.seed))
-    fail(`--seed 只支持 none | minimal | dev-data：${o.seed}`);
+  if (!['none', 'minimal', 'dev-data'].includes(o.seed)) fail(`--seed 只支持 none | minimal | dev-data：${o.seed}`);
   if (!Number.isFinite(o.waitMs) || o.waitMs < 0) fail('--wait-ms 需要非负数字');
   o.parsedViewports = o.viewports.map((item) => {
     const m = /^(\d+)x(\d+)$/.exec(item);
@@ -167,15 +165,11 @@ async function startRedis(state) {
   const id = created.stdout?.trim();
   if (/^[a-f0-9]{64}$/.test(id ?? '')) state.redisId = id;
   if (created.status !== 0 || !state.redisId)
-    fail(
-      `创建独享 Redis 失败：${created.stderr?.trim() || created.error?.message || '未返回容器 ID'}`,
-    );
-  if (spawnSync('docker', ['start', state.redisId], { encoding: 'utf8' }).status !== 0)
-    fail(`启动独享 Redis 失败`);
+    fail(`创建独享 Redis 失败：${created.stderr?.trim() || created.error?.message || '未返回容器 ID'}`);
+  if (spawnSync('docker', ['start', state.redisId], { encoding: 'utf8' }).status !== 0) fail(`启动独享 Redis 失败`);
   const mapped = spawnSync('docker', ['port', state.redisId, '6379/tcp'], { encoding: 'utf8' });
   const m = /^127\.0\.0\.1:(\d+)$/.exec(mapped.stdout?.trim() ?? '');
-  if (mapped.status !== 0 || !m)
-    fail(`读取独享 Redis 端口失败：${mapped.stderr?.trim() || mapped.stdout?.trim()}`);
+  if (mapped.status !== 0 || !m) fail(`读取独享 Redis 端口失败：${mapped.stderr?.trim() || mapped.stdout?.trim()}`);
   state.redisUrl = `redis://127.0.0.1:${m[1]}/0`;
   for (const end = Date.now() + 10_000; Date.now() < end; ) {
     const r = spawnSync('docker', ['exec', state.redisId, 'redis-cli', 'ping'], {
@@ -205,9 +199,7 @@ async function waitForHealthy(services) {
   for (const end = Date.now() + 60_000; Date.now() < end; ) {
     for (const s of services) {
       if (s.child.exitCode !== null)
-        fail(
-          `${s.label} 提前退出（code ${s.child.exitCode}），日志 ${s.log}：\n${tailFile(s.log)}`,
-        );
+        fail(`${s.label} 提前退出（code ${s.child.exitCode}），日志 ${s.log}：\n${tailFile(s.log)}`);
     }
     try {
       const r = await fetch(`http://localhost:${WEB_PORT}/`, { signal: AbortSignal.timeout(2000) });
@@ -423,14 +415,10 @@ function cleanupAll() {
   if (cleanedUp || !activeOpts || !activeState || activeOpts.keep) return;
   cleanedUp = true;
   for (const s of activeState.services) if (s.child) killGroup(s.child.pid, 'SIGTERM');
-  for (
-    const end = Date.now() + 2000;
-    Date.now() < end && activeState.services.some((s) => isPortListening(s.port));
-  ) {
+  for (const end = Date.now() + 2000; Date.now() < end && activeState.services.some((s) => isPortListening(s.port)); ) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
   }
-  for (const s of activeState.services)
-    if (s.child && isPortListening(s.port)) killGroup(s.child.pid, 'SIGKILL');
+  for (const s of activeState.services) if (s.child && isPortListening(s.port)) killGroup(s.child.pid, 'SIGKILL');
   if (activeState.redisId) {
     const r = spawnSync('docker', ['rm', '-f', activeState.redisId], { encoding: 'utf8' });
     if (r.status !== 0) {
@@ -480,25 +468,15 @@ async function main() {
   activeState = state;
   try {
     if (!opts.baseUrl) {
-      if (API_PORT === WEB_PORT)
-        fail(`VISUAL_API_PORT 与 VISUAL_WEB_PORT 不能相同（都是 ${API_PORT}）`);
-      for (const p of [API_PORT, WEB_PORT])
-        if (isPortListening(p)) fail(`端口 ${p} 已被占用，请换端口或用 --base-url`);
+      if (API_PORT === WEB_PORT) fail(`VISUAL_API_PORT 与 VISUAL_WEB_PORT 不能相同（都是 ${API_PORT}）`);
+      for (const p of [API_PORT, WEB_PORT]) if (isPortListening(p)) fail(`端口 ${p} 已被占用，请换端口或用 --base-url`);
       if (!env.DATABASE_URL) fail('.env 缺少 DATABASE_URL');
       const baseDbUrl = new URL(env.DATABASE_URL);
       state.dbUser = decodeURIComponent(baseDbUrl.username);
       await startRedis(state);
       const dbName = `pace_visual_${opts.timestamp.replace(/-/g, '')}_${randomBytes(3).toString('hex')}`;
-      const cr = runPsql([
-        '-U',
-        state.dbUser,
-        '-d',
-        'postgres',
-        '-c',
-        `CREATE DATABASE "${dbName}"`,
-      ]);
-      if (cr.status !== 0)
-        fail(`创建临时库失败：${dbName}\n${cr.stderr?.trim() || cr.stdout?.trim()}`);
+      const cr = runPsql(['-U', state.dbUser, '-d', 'postgres', '-c', `CREATE DATABASE "${dbName}"`]);
+      if (cr.status !== 0) fail(`创建临时库失败：${dbName}\n${cr.stderr?.trim() || cr.stdout?.trim()}`);
       state.dbName = dbName;
       const tempUrl = new URL(baseDbUrl);
       tempUrl.pathname = `/${dbName}`;
@@ -507,8 +485,7 @@ async function main() {
         env: { ...process.env, DATABASE_URL: tempUrl.toString() },
         encoding: 'utf8',
       });
-      if (mig.status !== 0)
-        fail(`迁移临时库失败：\n${(mig.stderr || mig.stdout || '').slice(-3000)}`);
+      if (mig.status !== 0) fail(`迁移临时库失败：\n${(mig.stderr || mig.stdout || '').slice(-3000)}`);
       mkdirSync(LOG_DIR, { recursive: true });
       const apiLog = join(LOG_DIR, 'api.log');
       const webLog = join(LOG_DIR, 'web.log');
@@ -561,9 +538,7 @@ async function main() {
         timeoutMs: 600_000,
       }).catch((e) => ({ status: -1, stdout: '', stderr: e.message }));
       if (dd.status !== 0)
-        console.error(
-          `[visual-shots] dev:data 失败，继续截图：\n${(dd.stderr || dd.stdout || '').slice(-1500)}`,
-        );
+        console.error(`[visual-shots] dev:data 失败，继续截图：\n${(dd.stderr || dd.stdout || '').slice(-1500)}`);
     }
     mkdirSync(opts.outDir, { recursive: true });
     const program = buildBrowserProgram({
@@ -587,19 +562,14 @@ async function main() {
     const out = `${runRes.stdout}\n${runRes.stderr}`;
     const shotsMatch = /^SHOTS_JSON=(.+)$/m.exec(out);
     if (runRes.status !== 0 || !shotsMatch)
-      fail(
-        `截图失败（exit ${runRes.status}）：\n${runRes.stdout.slice(-4000)}\n${runRes.stderr.slice(-4000)}`,
-      );
+      fail(`截图失败（exit ${runRes.status}）：\n${runRes.stdout.slice(-4000)}\n${runRes.stderr.slice(-4000)}`);
     const warnMatch = /^SEED_WARNINGS=(.+)$/m.exec(out);
-    if (warnMatch)
-      for (const w of JSON.parse(warnMatch[1])) console.error(`[visual-shots] 种子警告：${w}`);
+    if (warnMatch) for (const w of JSON.parse(warnMatch[1])) console.error(`[visual-shots] 种子警告：${w}`);
     const shots = JSON.parse(shotsMatch[1]);
     const missing = shots.filter((s) => !s?.path || !existsSync(s.path));
-    if (missing.length)
-      fail(`截图文件未生成：${missing.map((s) => s?.path ?? '(missing)').join(', ')}`);
+    if (missing.length) fail(`截图文件未生成：${missing.map((s) => s?.path ?? '(missing)').join(', ')}`);
     console.log(`[visual-shots] ${shots.length} 张截图：${opts.outDir}`);
-    for (const s of shots)
-      console.log(`  ${s.path}  [route=${s.route} -> url=${s.url}, h1=${JSON.stringify(s.h1)}]`);
+    for (const s of shots) console.log(`  ${s.path}  [route=${s.route} -> url=${s.url}, h1=${JSON.stringify(s.h1)}]`);
     if (opts.open && process.platform === 'darwin')
       spawnSync(
         'open',
@@ -607,10 +577,7 @@ async function main() {
         { encoding: 'utf8' },
       );
   } finally {
-    if (opts.keep)
-      console.log(
-        `[visual-shots] --keep 已保留：db=${state.dbName ?? '-'} redis=${state.redisId ?? '-'}`,
-      );
+    if (opts.keep) console.log(`[visual-shots] --keep 已保留：db=${state.dbName ?? '-'} redis=${state.redisId ?? '-'}`);
     else cleanupAll();
   }
 }
