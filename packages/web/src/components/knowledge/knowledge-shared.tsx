@@ -3,6 +3,7 @@ import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { Toolbar, ToolbarButton } from '@ui-sdk/react/toolbar';
 import { ChevronRight, type LucideIcon } from 'lucide-react';
 import { type ComponentProps, type CSSProperties, type ReactNode, useEffect, useState } from 'react';
+
 import type {
   KnowledgeContentKind,
   KnowledgeDocumentVersion,

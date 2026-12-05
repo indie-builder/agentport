@@ -2,6 +2,7 @@
 
 import { Switch as SwitchPrimitive, SwitchThumb } from '@ui-sdk/react/switch';
 import type { ComponentProps } from 'react';
+
 import { mergeClassName, type OptClass } from '@/components/ui/part-class';
 
 function Switch({

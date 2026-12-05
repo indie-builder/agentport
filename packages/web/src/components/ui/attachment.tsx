@@ -1,5 +1,6 @@
 import { renderElement } from '@ui-sdk/react/primitive';
 import type * as React from 'react';
+
 import { Button } from '@/components/ui/button';
 import { type ElementPartProps, mergeClassName, renderPart } from '@/components/ui/part-class';
 import { ScrollArea, ScrollAreaScrollbar, ScrollAreaThumb, ScrollAreaViewport } from '@/components/ui/scroll-area';

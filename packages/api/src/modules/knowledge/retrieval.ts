@@ -1,9 +1,11 @@
 import { randomInt } from 'node:crypto';
+
 import * as C from '@agentport/core';
 import { type Database, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { type SQL, sql } from 'drizzle-orm';
 import { z } from 'zod';
+
 import type { BaseRow, KnowledgeDeps } from './common.js';
 import { normalizeFaqQuestion } from './faq-io.js';
 
@@ -121,12 +123,14 @@ export async function searchKnowledge(
   const seg = C.segmentForSearch(query.q);
   const keyword: Row[] = seg
     ? await db
-        .execute(sql`
+        .execute(
+          sql`
           select ${COLS}, ts_rank_cd(c.search_vector, plainto_tsquery('simple', ${seg})) as rank ${JOIN}
           where ${scopeSql(scope)} and coalesce(c.metadata ->> 'imageRole', '') <> 'vector'
             and c.search_vector @@ plainto_tsquery('simple', ${seg})
           order by rank desc, c.id limit 50
-        `)
+        `,
+        )
         .then((r) => z.array(rowSchema).parse(r))
         .catch((cause) => C.fail('INTERNAL_ERROR', '关键词检索失败', { cause }))
     : [];

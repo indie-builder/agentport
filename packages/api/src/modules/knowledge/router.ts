@@ -1,5 +1,6 @@
 import type { KnowledgeContract } from '@agentport/contract/knowledge';
 import type { Router } from '@orpc/server';
+
 import type { RequestContext } from '../../http/context.js';
 import { baseHandlers, folderHandlers, jobHandlers, modelProfileHandlers, tagHandlers } from './bases.js';
 import { authBase, depsOf, os } from './common.js';

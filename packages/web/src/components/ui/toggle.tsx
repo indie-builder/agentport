@@ -1,6 +1,7 @@
 import { Toggle as TogglePrimitive } from '@ui-sdk/react/toggle';
 import { cva, type VariantProps } from 'class-variance-authority';
 import type { ComponentProps } from 'react';
+
 import { mergeClassName, type OptClass } from '@/components/ui/part-class';
 
 const toggleVariants = cva(

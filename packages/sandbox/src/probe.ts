@@ -1,7 +1,9 @@
 import type { Readable } from 'node:stream';
+
 import * as S from '@agentport/shared';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio';
+
 import { isEntry, readTask } from './ndjson.js';
 
 export async function runProbe(): Promise<void> {

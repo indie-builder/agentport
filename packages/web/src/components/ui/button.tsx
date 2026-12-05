@@ -1,6 +1,7 @@
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { cva, type VariantProps } from 'class-variance-authority';
 import type { ComponentProps } from 'react';
+
 import { mergeClassName, type OptClass } from '@/components/ui/part-class';
 import { cn } from '@/lib/cn';
 

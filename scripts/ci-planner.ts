@@ -4,7 +4,8 @@ type WorkspacePackage = (typeof WORKSPACE_PACKAGES)[number];
 type CiMode = 'full' | 'fast' | 'changed' | 'changed:fast';
 
 export type StageName =
-  | 'lint:biome'
+  | 'lint:fmt'
+  | 'lint:oxlint'
   | 'lint:focus'
   | 'lint:design'
   | 'lint:contract'
@@ -26,8 +27,7 @@ export type StageName =
   | 'audit:high';
 
 export type DirectExecSpec =
-  | { kind: 'bun'; args: string[]; cwd?: string }
-  | { kind: 'bin'; bin: string; args: string[]; cwd?: string };
+  { kind: 'bun'; args: string[]; cwd?: string } | { kind: 'bin'; bin: string; args: string[]; cwd?: string };
 
 export type PlannedStage = {
   stage: StageName;
@@ -282,10 +282,41 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
   });
 
   const stages: PlannedStage[] = [
-    mk('lint:biome', ['run', 'lint'], fullRun || changedFiles.some((f) => /\.(?:[cm]?[jt]sx?|jsonc?)$/.test(f)), {
-      exec: { kind: 'bin', bin: 'node_modules/.bin/biome', args: ['check', '.'] },
-      fixHint: 'bun run lint:fix',
-    }),
+    mk(
+      'lint:fmt',
+      ['run', 'fmt:check'],
+      fullRun ||
+        changedFiles.some((f) => /\.(?:[cm]?[jt]sx?|jsonc?)$/.test(f)) ||
+        changedFiles.includes('bunfig.toml') ||
+        changedFiles.includes('.gitignore'),
+      {
+        exec: bunExec('fmt', '--no-script', '--check'),
+        fixHint: 'bun run fmt',
+      },
+    ),
+    mk(
+      'lint:oxlint',
+      ['run', 'lint:oxlint'],
+      fullRun ||
+        changedFiles.some((f) => isJsOrTs(f)) ||
+        changedFiles.includes('.oxlintrc.json') ||
+        changedFiles.includes('.gitignore'),
+      {
+        exec: {
+          kind: 'bin',
+          bin: 'node_modules/.bin/oxlint',
+          args: [
+            '-c',
+            '.oxlintrc.json',
+            '--disable-nested-config',
+            '--report-unused-disable-directives',
+            '--max-warnings',
+            '0',
+          ],
+        },
+        fixHint: 'bun run lint:fix',
+      },
+    ),
     mk(
       'lint:focus',
       ['run', 'lint:focus'],
@@ -361,7 +392,7 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
       exec: tscExec('-b', 'tsconfig.json'),
     }),
     mk('typecheck:web', ['run', 'typecheck:web'], tcWeb, {
-      exec: tscExec('-b', 'packages/web'),
+      exec: bunExec('check', '-p', 'packages/web'),
       dependsOn: ['typecheck:backend'],
     }),
     mk(
@@ -372,7 +403,7 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
         testSupChg ||
         changedFiles.includes('tsconfig.scripts.json') ||
         changedFiles.some((f) => f.startsWith('scripts/')),
-      { exec: tscExec('-p', 'tsconfig.scripts.json'), dependsOn: ['typecheck:backend'] },
+      { exec: bunExec('check', '-p', 'tsconfig.scripts.json'), dependsOn: ['typecheck:backend'] },
     ),
     mk(
       'typecheck:e2e',
@@ -381,13 +412,13 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
         anyBackend ||
         changedFiles.includes('tsconfig.e2e.json') ||
         changedFiles.some((f) => f.startsWith('tests/')),
-      { exec: tscExec('-p', 'tsconfig.e2e.json'), dependsOn: ['typecheck:backend'] },
+      { exec: bunExec('check', '-p', 'tsconfig.e2e.json'), dependsOn: ['typecheck:backend'] },
     ),
     mk(
       'typecheck:tests',
       ['run', 'typecheck:tests'],
       fullRun || changedFiles.includes('tsconfig.tests.json') || TEST_CHECKED_PACKAGES.some((p) => affSet.has(p)),
-      { exec: tscExec('-p', 'tsconfig.tests.json'), dependsOn: ['typecheck:backend'] },
+      { exec: bunExec('check', '-p', 'tsconfig.tests.json'), dependsOn: ['typecheck:backend'] },
     ),
     mk('formal', ['run', 'verify:formal'], fullRun || changedFiles.some(isFormalTrigger), {
       exec: bunExec('scripts/verify-formal.ts'),

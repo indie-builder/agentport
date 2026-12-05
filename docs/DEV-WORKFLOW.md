@@ -51,7 +51,7 @@
   - **Tier 0 · 防腐底线 `bun run ci:fast`**（暖 ~0.06s / 冷 ~1.9s）：全量静态/架构/类型/死代码/棘轮/设计令牌/DB 漂移/文档护栏（跳过 `build:web`、`openui:check`、`formal`、`test`、`e2e`）。**每次代码交付必跑**。
   - **Tier 1 · 日常默认验收 `bun run ci:changed`**（~0.1–4s）：Tier 0 + 按 git diff 与依赖图裁剪受影响阶段及后端测试分片。**日常功能与修复默认以此交付**。
   - **Tier 2 · 全量兜底 `bun run ci`**（暖 ~3.3s / 冷 ~11s，支持 `--no-cache` / `CI_NO_CACHE=1`，另提供 `ci:e2e`、`ci:security`、`--json`、`--verbose`）：全仓护栏 + 全量 7 文件 42 用例后端测试。用于公共底座改动、依赖升级、发版与巡检。
-- **编排细节**：DAG 并行直连二进制（sidecar 并发默认 `clamp(floor(cores/2), 4, 6)`，`CI_SIDECAR_CONCURRENCY` 可覆写）；内容寻址缓存 `.cache/ci/v1/` 覆盖 17 个确定性阶段（`test`/`e2e`/`audit:high` 始终活跑）；`scripts/ci-planner.ts` + `scripts/test-backend-sharded.ts` 将纯单测零容器直跑、集成测试共享 1 个临时 Redis 容器并经 `scripts/check-dist-fresh.ts` 预检 dist；`scripts/verify-formal.ts` 跑 TLA+ 状态机检验。收紧基线用 `bun run ratchet:tighten`。
+- **编排细节**：DAG 并行直连二进制（sidecar 并发默认 `clamp(floor(cores/2), 4, 6)`，`CI_SIDECAR_CONCURRENCY` 可覆写）；内容寻址缓存 `.cache/ci/v1/` 覆盖 18 个确定性阶段（`test`/`e2e`/`audit:high` 始终活跑）；`scripts/ci-planner.ts` + `scripts/test-backend-sharded.ts` 将纯单测零容器直跑、集成测试共享 1 个临时 Redis 容器并经 `scripts/check-dist-fresh.ts` 预检 dist；`scripts/verify-formal.ts` 跑 TLA+ 状态机检验。收紧基线用 `bun run ratchet:tighten`。
 
 ## 6. 依赖升级
 
@@ -78,6 +78,6 @@
 | 零死代码 / 未使用导出与依赖（Knip） | Lint + CI | `knip.json`（`bun run lint:deadcode`） |
 | 测试前 `dist` 过期预检、OpenUI spec 同步、DB Schema ↔ Migration 一致性 | CI | `scripts/check-dist-fresh.ts`、`scripts/check-openui.mjs`、`scripts/check-db-migrations.ts` |
 | 文档链接/锚点/行内路径、禁 `pnpm`/`npm`、`PITFALLS` 1:1 索引、`AGENTS.md` 字节上限 | Lint + CI | `scripts/check-docs.mjs`（`bun run lint:docs`） |
-| 禁显式 `any`、零警告契约、格式与全仓类型检查 | 类型 + Lint + CI | `biome.json` + `tsconfig*.json` + `scripts/ci.ts` |
+| 禁显式 `any`、零警告契约、格式与全仓类型检查 | 类型 + Lint + CI | `bunfig.toml` + `.oxlintrc.json` + `tsconfig*.json` + `bun check` |
 | 并发/重放状态机不变量（Agent Run 生命周期、调度器 sync 单飞） | 形式化 + CI | `formal/agent-run-lifecycle/AgentRunLifecycle.tla`、`formal/scheduler-sync/SchedulerSync.tla`（`bun run verify:formal`） |
 | 高危依赖安全审计（按需联网） | 安全 + CI | `bun run audit:high` / `bun run ci:security` |

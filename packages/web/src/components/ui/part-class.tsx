@@ -1,5 +1,6 @@
 import { type PartProps, renderElement } from '@ui-sdk/react/primitive';
 import type { ComponentProps, ElementType, JSX, ReactNode } from 'react';
+
 import { cn } from '@/lib/cn';
 
 export type OptClass<T extends { className?: unknown }> = Omit<T, 'className'> & {

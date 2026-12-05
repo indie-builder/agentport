@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
 import { resolveEnvFile } from './test-env.ts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
@@ -171,7 +172,7 @@ async function startRedis(state) {
   const m = /^127\.0\.0\.1:(\d+)$/.exec(mapped.stdout?.trim() ?? '');
   if (mapped.status !== 0 || !m) fail(`读取独享 Redis 端口失败：${mapped.stderr?.trim() || mapped.stdout?.trim()}`);
   state.redisUrl = `redis://127.0.0.1:${m[1]}/0`;
-  for (const end = Date.now() + 10_000; Date.now() < end; ) {
+  for (const end = Date.now() + 10_000; Date.now() < end;) {
     const r = spawnSync('docker', ['exec', state.redisId, 'redis-cli', 'ping'], {
       encoding: 'utf8',
     });
@@ -196,7 +197,7 @@ function spawnDetached(cmd, args, cwd, logPath, env) {
 async function waitForHealthy(services) {
   let webErr = '尚未连接';
   let apiErr = '尚未连接';
-  for (const end = Date.now() + 60_000; Date.now() < end; ) {
+  for (const end = Date.now() + 60_000; Date.now() < end;) {
     for (const s of services) {
       if (s.child.exitCode !== null)
         fail(`${s.label} 提前退出（code ${s.child.exitCode}），日志 ${s.log}：\n${tailFile(s.log)}`);
@@ -415,7 +416,7 @@ function cleanupAll() {
   if (cleanedUp || !activeOpts || !activeState || activeOpts.keep) return;
   cleanedUp = true;
   for (const s of activeState.services) if (s.child) killGroup(s.child.pid, 'SIGTERM');
-  for (const end = Date.now() + 2000; Date.now() < end && activeState.services.some((s) => isPortListening(s.port)); ) {
+  for (const end = Date.now() + 2000; Date.now() < end && activeState.services.some((s) => isPortListening(s.port));) {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
   }
   for (const s of activeState.services) if (s.child && isPortListening(s.port)) killGroup(s.child.pid, 'SIGKILL');

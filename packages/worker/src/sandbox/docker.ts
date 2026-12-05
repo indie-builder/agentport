@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+
 import { CONFIG_CONTAINER_DIR, WORKSPACE_CONTAINER_DIR } from '@agentport/shared';
 
 export interface SandboxCreateOptions {
@@ -238,7 +239,7 @@ export class DockerSandboxProvider implements SandboxProvider {
 
   async destroyAll() {
     this.closed.abort();
-    await Promise.allSettled([...this.pending]);
+    await Promise.allSettled(this.pending);
     const ids = [...this.running];
     if (!ids.length) return;
     const res = await Promise.allSettled(ids.map((id) => this.stopAndRemove(id)));
@@ -277,7 +278,7 @@ export class DockerSandboxProvider implements SandboxProvider {
     if (!/removal of container .* is already in progress/i.test(r.stderr)) {
       throw new Error(`docker rm -f ${id} failed${errDetail(r.stderr)}`);
     }
-    for (const end = Date.now() + CLEANUP_MS; Date.now() < end; ) {
+    for (const end = Date.now() + CLEANUP_MS; Date.now() < end;) {
       const i = await dockerCmd(['container', 'inspect', '--format', '{{.Id}}', id], CLEANUP_MS);
       if (i.missing) return;
       if (!i.ok) throw new Error(`docker inspect ${id} failed${errDetail(i.stderr)}`);

@@ -1,7 +1,8 @@
-import { type DataDomainQueryLogList, dataDomainEnrichInputSchema } from '@agentport/shared';
+import { dataDomainEnrichInputSchema, type DataDomainQueryLogList } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import * as L from 'lucide-react';
 import { type ComponentProps, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { CursorListFooter } from '../../components/cursor-list-footer.js';
 import { type DataColumn, DataTable } from '../../components/data-table.js';
@@ -41,10 +42,10 @@ import {
   IdentityDialog,
   mono,
   muted,
-  PRE_CLS,
   pickTrigger,
-  SmBtn,
+  PRE_CLS,
   sb,
+  SmBtn,
 } from './data-domain-dialogs.js';
 
 export type DetailSearch = {

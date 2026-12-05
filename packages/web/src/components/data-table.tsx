@@ -1,9 +1,9 @@
 import {
   type ColumnDef,
-  type ColumnOrderState,
-  type ColumnVisibilityState,
   columnOrderingFeature,
+  type ColumnOrderState,
   columnVisibilityFeature,
+  type ColumnVisibilityState,
   createSortedRowModel,
   functionalUpdate,
   type RowData,
@@ -25,6 +25,7 @@ import {
   GripVertical,
 } from 'lucide-react';
 import { type CSSProperties, Fragment, type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
+
 import { cn } from '../lib/cn.js';
 import { readJsonStorage, writeStorage } from '../lib/storage.js';
 import { EmptyState } from './empty-state.js';

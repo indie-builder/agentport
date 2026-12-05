@@ -3,6 +3,7 @@ import { AGENT_SELECTION_MISSING_MESSAGE, fail, notFound } from '@agentport/core
 import { type Database as Db, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { and, asc, eq } from 'drizzle-orm';
+
 import { authorizeObject, requireUser } from '../../http/access.js';
 import { domainAudit } from '../../http/audit.js';
 import type { RequestContext as Ctx } from '../../http/context.js';
@@ -27,8 +28,7 @@ const authz = (c: Ctx, agentId: string, perm: MemPerm) =>
   authorizeObject(c, perm, { agentId }, AGENT_SELECTION_MISSING_MESSAGE);
 type H = S.MemoryHealth;
 type VFilter =
-  | { kind: 'agent_memory'; name: string; includeIndexChanges: boolean }
-  | { kind: 'agent_rule'; slug: string };
+  { kind: 'agent_memory'; name: string; includeIndexChanges: boolean } | { kind: 'agent_rule'; slug: string };
 
 async function listVers(c: Ctx, agentId: string, f: VFilter, q: PgQ) {
   await authz(c, agentId, f.kind === 'agent_memory' ? 'agents.memory.read' : 'agents.rules.read');

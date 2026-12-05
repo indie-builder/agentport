@@ -1,6 +1,7 @@
 import { apiContract, type authNativeContract } from '@agentport/contract';
 import type { Router } from '@orpc/server';
 import type { Hono } from 'hono';
+
 import { requestBodyLimit } from '../http/body-limit.js';
 import type { AppContext, HttpEnv, NativeHttpDependencies, RequestContext } from '../http/context.js';
 import { nativeOpenAPIPaths } from '../http/native-openapi.js';
@@ -25,9 +26,9 @@ import { integrationsRouter } from '../modules/integrations/router.js';
 import { registerKnowledgeHttp } from '../modules/knowledge/http.js';
 import { knowledgeRouter } from '../modules/knowledge/router.js';
 import { marketRouter } from '../modules/market/router.js';
+import { memoryReviewsRouter } from '../modules/memory-reviews/router.js';
 import { registerMemoryHttp } from '../modules/memory/http.js';
 import { memoryRouter } from '../modules/memory/router.js';
-import { memoryReviewsRouter } from '../modules/memory-reviews/router.js';
 import { modelProvidersRouter } from '../modules/model-providers/router.js';
 import { notificationsRouter } from '../modules/notifications/router.js';
 import { observabilityRouter } from '../modules/observability/router.js';

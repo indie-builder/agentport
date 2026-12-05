@@ -1,6 +1,7 @@
 import { RunFailure } from '@agentport/core';
 import * as S from '@agentport/shared';
 import type { Logger } from 'pino';
+
 import { readChunks, type Sandbox, SandboxCleanupError, type SandboxProvider } from './docker.js';
 
 export type RuntimeEnvironmentResolver = (
@@ -610,7 +611,7 @@ export class SessionSandboxes {
 
   private async finishClose() {
     for (const e of this.entries.values()) this.clearIdle(e);
-    await Promise.allSettled([...this.pending]);
+    await Promise.allSettled(this.pending);
     const entries = [...this.entries.values()];
     const ids = entries.map((e) => e.sandbox?.id ?? e.conversationId);
     const res = await Promise.allSettled(

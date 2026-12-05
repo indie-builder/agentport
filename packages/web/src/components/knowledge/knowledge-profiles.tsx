@@ -9,14 +9,15 @@ import { Cpu } from 'lucide-react';
 import { type KeyboardEvent, useEffect, useState } from 'react';
 import type { UseFormReturn } from 'react-hook-form';
 import { z } from 'zod';
+
 import { errorMessage, type KnowledgeModelProfile } from '../../lib/api.js';
 import { withFieldMessages } from '../../lib/form.js';
 import {
   useCreateKnowledgeBase,
   useCreateKnowledgeModelProfile,
   useDeleteKnowledgeModelProfile,
-  useKnowledgeModelProfileSelections,
   useKnowledgeModelProfiles,
+  useKnowledgeModelProfileSelections,
   useTestKnowledgeModelProfile,
   useUpdateKnowledgeModelProfile,
 } from '../../lib/queries.js';

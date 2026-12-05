@@ -2,6 +2,7 @@ import type { KnowledgeDocumentVersion } from '@agentport/shared';
 import { GitCompare } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
+
 import { ConfirmDialog } from '../../../components/confirm-dialog.js';
 import {
   DialogActions,

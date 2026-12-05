@@ -3,6 +3,7 @@ import { useQueries, useQueryClient } from '@tanstack/react-query';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { Clock, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+
 import { ConfirmDialog } from '../../../components/confirm-dialog.js';
 import { CursorListFooter } from '../../../components/cursor-list-footer.js';
 import {
@@ -90,12 +91,6 @@ export function SourcesTab({
 
   const missingSync = syncJobs.filter((e) => !settledRef.current.has(e.id) && !jobs.data?.some((j) => j.id === e.id));
   const syncDetails = useQueries({ queries: missingSync.map((e) => knowledgeJobQuery(e.id)) });
-  const knownSync = new Map<string, KnowledgeJob>();
-  for (const j of jobs.data ?? []) knownSync.set(j.id, j);
-  missingSync.forEach((e, i) => {
-    const j = syncDetails[i]?.data;
-    if (j) knownSync.set(e.id, j);
-  });
 
   useEffect(() => {
     const gone = missingSync.filter((e, i) => !settledRef.current.has(e.id) && isMissingJob(syncDetails[i]?.error));
@@ -106,6 +101,12 @@ export function SourcesTab({
   }, [missingSync, syncDetails]);
 
   useEffect(() => {
+    const knownSync = new Map<string, KnowledgeJob>();
+    for (const j of jobs.data ?? []) knownSync.set(j.id, j);
+    missingSync.forEach((e, i) => {
+      const j = syncDetails[i]?.data;
+      if (j) knownSync.set(e.id, j);
+    });
     const done = syncJobs.filter(
       (e) => !settledRef.current.has(e.id) && isTerminalKnowledgeJob(knownSync.get(e.id)?.status),
     );
@@ -119,7 +120,7 @@ export function SourcesTab({
     const failed = done.map((e) => knownSync.get(e.id)).find((j) => j?.status === 'failed');
     if (failed)
       toastError(new Error(knowledgeJobErrorText(failed.error) ?? '来源同步失败，已保留失败原因，可修正后重试'));
-  }, [baseId, client, knownSync, syncJobs]);
+  }, [baseId, client, jobs.data, missingSync, syncDetails, syncJobs]);
 
   return (
     <div className="flex min-w-0 flex-col gap-4">

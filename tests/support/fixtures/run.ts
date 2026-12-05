@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module';
+
 import { scenarios } from '../scenarios.js';
 import { close } from './database.js';
 

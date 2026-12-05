@@ -1,15 +1,16 @@
 import {
   type ChannelDetail,
-  type ChannelMember,
-  type ChannelRole,
   channelHandoffInputSchema,
+  type ChannelMember,
   channelMemberInputSchema,
+  type ChannelRole,
   channelUpdateSchema,
 } from '@agentport/shared';
 import { useNavigate } from '@tanstack/react-router';
 import { Plus, Settings, Trash2 } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
+
 import { AgentAvatar } from '../../components/agent/agent-avatar.js';
 import { AgentPicker } from '../../components/agent/agent-picker.js';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
@@ -223,7 +224,8 @@ function SettingsBody(p: {
     const clear = () => setDraft(({ [m.businessId]: _, ...r }) => r);
     setDraft((c) => ({ ...c, [m.businessId]: next }));
     const done = (ok: boolean, e?: unknown) => {
-      ok ? toastSuccess('成员角色已更新') : toastError(e);
+      if (ok) toastSuccess('成员角色已更新');
+      else toastError(e);
       clear();
     };
     updMem.mutate(

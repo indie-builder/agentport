@@ -7,14 +7,15 @@ import {
   type AgentAccess,
   agentPermissionAllows,
   agentScopeAllows,
-  PERMISSIONS,
   type PermissionGrant,
   type PermissionId,
+  PERMISSIONS,
   type Principal,
   type ResourceAccessFilter,
   type ResourceAccessLevel,
   type ResourceKind,
 } from '@agentport/shared';
+
 import { writeCrossUserAudit } from './audit.js';
 import type { RequestContext } from './context.js';
 import { FORBIDDEN_MESSAGE, NOT_LOGGED_IN_MESSAGE, OBJECT_MISSING_MESSAGE } from './errors.js';

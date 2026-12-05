@@ -20,10 +20,11 @@ if (hang) {
   for await (const line of lines) await write({ type: 'text_delta', text: `input:${line}` });
   process.exit(0);
 }
-if (task.prompt.includes('linger'))
-  spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+if (task.prompt.includes('linger')) spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
 else if (task.prompt.includes('stubborn')) {
-  const c = spawn(process.execPath, ['-e', "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"], { stdio: 'ignore' });
+  const c = spawn(process.execPath, ['-e', "process.on('SIGTERM',()=>{});setInterval(()=>{},1000)"], {
+    stdio: 'ignore',
+  });
   process.stderr.write(`grandchild-pid:${c.pid}\n`);
   await new Promise((r) => setTimeout(r, 300));
 }

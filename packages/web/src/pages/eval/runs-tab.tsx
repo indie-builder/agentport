@@ -3,6 +3,7 @@ import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { ChevronDown, Download, GitCompare, Play, Plus, Shuffle } from 'lucide-react';
 import { type RefObject, useState } from 'react';
 import { CartesianGrid, Line, LineChart, XAxis, YAxis } from 'recharts';
+
 import { CodeBlock } from '../../components/code-block.js';
 import { CursorListFooter } from '../../components/cursor-list-footer.js';
 import { PageNote } from '../../components/page.js';
@@ -13,7 +14,7 @@ import { Card, CardContent } from '../../components/ui/card.js';
 import { type ChartConfig, ChartContainer, ChartTooltip, ChartTooltipContent } from '../../components/ui/chart.js';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../components/ui/collapsible.js';
 import { Meter, MeterIndicator, MeterTrack } from '../../components/ui/meter.js';
-import { ApiError, api, type EvalCase, type EvalResult, type EvalRun } from '../../lib/api.js';
+import { api, ApiError, type EvalCase, type EvalResult, type EvalRun } from '../../lib/api.js';
 import { downloadBlob, downloadJson } from '../../lib/browser-files.js';
 import { cn } from '../../lib/cn.js';
 import { toCsv } from '../../lib/csv.js';

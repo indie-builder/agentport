@@ -4,6 +4,7 @@ import type { ConversationSearchItem } from '@agentport/shared';
 import * as Cmd from '@ui-sdk/react/command';
 import { MessageSquare, Search, X } from 'lucide-react';
 import { useId, useMemo, useRef, useState } from 'react';
+
 import { useDialogClose } from '../../lib/dialog-guard.js';
 import { formatRelative } from '../../lib/format.js';
 import { useConversationSearch } from '../../lib/queries.js';

@@ -1,6 +1,7 @@
 import * as P from '@ui-sdk/react/number-input';
 import { Minus, Plus } from 'lucide-react';
 import type { ComponentProps } from 'react';
+
 import { buttonVariants } from '@/components/ui/button';
 import { defined, iconPart, mergeClassName, type OptClass, vstyled } from '@/components/ui/part-class';
 

@@ -1,14 +1,16 @@
 import { readdir, readFile, rm, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+
 import * as core from '@agentport/core';
 import { isRecord } from '@agentport/core/record';
 import { repo, schema } from '@agentport/db';
 import {
-  type KnowledgeSourceProbeResult,
   knowledgeBaseSettingsSchema,
   knowledgeImageChunkMetadataSchema,
+  type KnowledgeSourceProbeResult,
 } from '@agentport/shared';
 import { eq, inArray } from 'drizzle-orm';
+
 import { type ConnectorNetwork, netOpts, SourceAuthError, type SourceItem } from './connector-kit.js';
 import * as ing from './ingestion.js';
 
@@ -221,7 +223,7 @@ async function upsertSourceItem(
   const existing = await kr.findSourceDocument(deps.db, source.baseId, source.type, item.sourceId);
   const keepFull = item.completeness === 'summary' && existing?.metadata.contentCompleteness === 'full';
   const metadata = {
-    ...(existing?.metadata ?? {}),
+    ...existing?.metadata,
     originalFilename: item.title,
     ...(item.completeness && !keepFull ? { contentCompleteness: item.completeness } : {}),
   };

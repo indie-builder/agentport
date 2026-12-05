@@ -2,7 +2,8 @@ import { PERSONAL_MEMORY_MAX_CHARS } from '@agentport/shared';
 import { Link } from '@tanstack/react-router';
 import { ChevronRight, Download, Pencil } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { ApiError, api, errorMessage } from '../../lib/api.js';
+
+import { api, ApiError, errorMessage } from '../../lib/api.js';
 import { cn } from '../../lib/cn.js';
 import {
   usePersonalMemory,

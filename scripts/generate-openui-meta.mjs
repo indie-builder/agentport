@@ -1,5 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+
 import { openuiChatComponentGroups, openuiChatLibrary, openuiChatPromptOptions } from '@openuidev/react-ui/genui-lib';
 
 const root = resolve(dirname(Bun.fileURLToPath(import.meta.url)), '..');

@@ -35,8 +35,7 @@ function decodeUtf8(data: Buffer): string | null {
 }
 
 type PreviewResult =
-  | { ok: true; content: string }
-  | { ok: false; code: 'PAYLOAD_TOO_LARGE' | 'UNSUPPORTED_MEDIA_TYPE'; message: string };
+  { ok: true; content: string } | { ok: false; code: 'PAYLOAD_TOO_LARGE' | 'UNSUPPORTED_MEDIA_TYPE'; message: string };
 
 export function previewText(data: Buffer, mediaType: string): PreviewResult {
   if (data.length > PREVIEW_MAX_BYTES) {

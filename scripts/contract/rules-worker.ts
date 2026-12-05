@@ -1,4 +1,5 @@
 import type { Binding, NodePath } from '@babel/traverse';
+
 import { type AstNode, destructuredPropertyPath, staticMemberName } from './ast-utils.js';
 import type { ContractContext, RuleModule } from './context.js';
 

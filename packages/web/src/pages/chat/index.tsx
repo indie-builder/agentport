@@ -5,6 +5,7 @@ import { Bot } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
+
 import { Composer } from '../../components/chat/chat-thread/composer.js';
 import { MessagePane } from '../../components/chat/chat-thread/message-pane.js';
 import { RunFooter, RunReconciliation, runStatusText } from '../../components/chat/chat-thread/parts.js';
@@ -15,7 +16,7 @@ import { EmptyState, ErrorState, LoadingState } from '../../components/states.js
 import { Button, buttonVariants } from '../../components/ui/button.js';
 import { defined } from '../../components/ui/part-class.js';
 import { Sheet, SheetContent, SheetTitle } from '../../components/ui/sheet.js';
-import { type ApprovalRequest, api } from '../../lib/api.js';
+import { api, type ApprovalRequest } from '../../lib/api.js';
 import { mergeOlderHistory, titleFromDetail } from '../../lib/chat-state.js';
 import { isActivePhase, useChatStore } from '../../lib/chat-store.js';
 import { useFormBlocker } from '../../lib/form.js';
@@ -228,18 +229,19 @@ function ChatWorkspace(p: {
   useEffect(() => {
     if (!running && items.length === 0) composerRef.current?.focus();
   }, [running, items.length]);
+  const { resetWorkspace, historyPrefix, setHistoryPrefix } = stream;
   useEffect(() => {
     if (useChatStore.getState().conversationId !== conversationId) {
-      stream.resetWorkspace(conversationId);
+      resetWorkspace(conversationId);
     }
-  }, [conversationId, stream.resetWorkspace]);
+  }, [conversationId, resetWorkspace]);
   useEffect(() => {
-    if (!detail.data || running || !stream.historyPrefix) return;
-    const merged = mergeOlderHistory(stream.historyPrefix, detail.data, useChatStore.getState().items);
+    if (!detail.data || running || !historyPrefix) return;
+    const merged = mergeOlderHistory(historyPrefix, detail.data, useChatStore.getState().items);
     if (!merged) return;
-    stream.setHistoryPrefix(merged.snapshot);
+    setHistoryPrefix(merged.snapshot);
     useChatStore.getState().setItems(merged.items);
-  }, [detail.data, running, stream.historyPrefix, stream.setHistoryPrefix]);
+  }, [detail.data, running, historyPrefix, setHistoryPrefix]);
 
   const cancelMut = Q.useCancelRun();
   const approveMut = Q.useApproveRun();
@@ -255,12 +257,12 @@ function ChatWorkspace(p: {
   };
   const newConversation = useCallback(
     (carryDraft = false) => {
-      stream.resetWorkspace(null, carryDraft);
+      resetWorkspace(null, carryDraft);
       onConversationChange(null);
       setHistoryOpen(false);
       composerRef.current?.focus();
     },
-    [stream.resetWorkspace, onConversationChange, setHistoryOpen],
+    [resetWorkspace, onConversationChange, setHistoryOpen],
   );
   useEffect(() => {
     if (!deletedId || deleteMut.isPending) return;
@@ -313,10 +315,11 @@ function ChatWorkspace(p: {
     stream.resetWorkspace(null, true);
     void navigate({ to: '/chat', search: nextId === null ? {} : { agent: nextId } });
   };
+  const { hasNextPage, isFetching, fetchNextPage } = detail;
   const loadOlder = useCallback(() => {
-    if (!detail.hasNextPage || detail.isFetching || running) return;
-    void detail.fetchNextPage().then((r) => r.isFetchNextPageError && toastError(r.error));
-  }, [detail.hasNextPage, detail.isFetching, detail.fetchNextPage, running]);
+    if (!hasNextPage || isFetching || running) return;
+    void fetchNextPage().then((r) => r.isFetchNextPageError && toastError(r.error));
+  }, [hasNextPage, isFetching, fetchNextPage, running]);
 
   const openUiAction = useCallback((action: OpenUiAction) => {
     if (useChatStore.getState().phase.kind !== 'idle') {

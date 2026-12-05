@@ -1,7 +1,9 @@
 import { useIsQueryLoading } from '@openuidev/react-lang';
 import * as React from 'react';
 import * as R from 'recharts';
+
 import { cn } from '@/lib/cn';
+
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../components/motion-collapsible.js';
 import {
   type ChartConfig,
@@ -62,7 +64,6 @@ function useChartMedia(count: number, kind: 'line' | 'fill') {
   const uid = `openui-c-${React.useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
   return React.useMemo(() => {
     const icons: React.ComponentType[] = Array.from({ length: count }, (_, i) => {
-      // biome-ignore lint/correctness/noComponentHookFactories: 零参图标组件无状态，由 useMemo 固定引用
       const Icon = () => {
         const d = dash(i);
         const p = kind === 'line' && d ? d.split(' ').reduce((t, x) => t + Number(x), 0) : 12;
@@ -89,7 +90,6 @@ function useChartMedia(count: number, kind: 'line' | 'fill') {
     const patterns = (
       <defs>
         {Array.from({ length: count }, (_, i) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: pattern 由系列序号唯一命名，列表只按序号增删
           <HatchPattern key={`${uid}-h-${i}`} id={`${uid}-h-${i}`} index={i} />
         ))}
       </defs>

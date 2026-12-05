@@ -1,5 +1,6 @@
 import { SQL } from 'bun';
 import { drizzle } from 'drizzle-orm/bun-sql';
+
 import { schema } from './schema.js';
 
 export type Database = ReturnType<typeof createDb>['db'];

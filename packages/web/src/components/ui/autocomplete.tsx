@@ -1,6 +1,7 @@
 'use client';
 
 import * as P from '@ui-sdk/react/autocomplete';
+
 import { styled, vstyled } from '@/components/ui/part-class';
 
 export const Autocomplete = P.Autocomplete;

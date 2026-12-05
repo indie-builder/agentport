@@ -47,9 +47,9 @@ const DIRECT_PATCH_KEYS = [
   'runtimeEnvironmentId',
 ] as const;
 
-export function toAgentPatch(
-  input: { [K in keyof AgentPatch]?: AgentPatch[K] | undefined },
-): Partial<repo.agents.AgentWrite> {
+export function toAgentPatch(input: {
+  [K in keyof AgentPatch]?: AgentPatch[K] | undefined;
+}): Partial<repo.agents.AgentWrite> {
   const patch: Record<string, unknown> = {};
   for (const k of DIRECT_PATCH_KEYS) {
     if (input[k] !== undefined) patch[k] = input[k];

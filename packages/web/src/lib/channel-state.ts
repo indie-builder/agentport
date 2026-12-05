@@ -1,4 +1,5 @@
 import type { ChannelMessage } from '@agentport/shared';
+
 import type { ChatItem } from './chat-state.js';
 
 export function mergeChannelMessages(

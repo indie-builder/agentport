@@ -2,6 +2,7 @@ import { fail, NOT_FOUND_MESSAGES } from '@agentport/core';
 import { repo } from '@agentport/db';
 import { idParams } from '@agentport/shared';
 import type { Hono } from 'hono';
+
 import { requireResource, requireUser } from '../../http/access.js';
 import { attachmentResponse } from '../../http/attachment.js';
 import { domainAudit } from '../../http/audit.js';

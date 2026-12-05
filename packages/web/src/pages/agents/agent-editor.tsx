@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
 import { type Path, type PathValue, useWatch } from 'react-hook-form';
+
 import { AgentOverview } from '../../components/agent/agent-overview.js';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { DetailInspector } from '../../components/detail-inspector.js';
@@ -57,14 +58,14 @@ import {
 import { Switch } from '../../components/ui/switch.js';
 import { Tabs, TabsList, TabsTrigger } from '../../components/ui/tabs.js';
 import { can, hasAnyGrant } from '../../lib/access.js';
-import { ApiError, api, errorMessage } from '../../lib/api.js';
+import { api, ApiError, errorMessage } from '../../lib/api.js';
 import { downloadBlob } from '../../lib/browser-files.js';
 import { cn } from '../../lib/cn.js';
 import {
   type AgentInstruction,
-  type MemoryView,
   agentSections as sectionItems,
   agentTabs as tabItems,
+  type MemoryView,
 } from '../../lib/detail-tabs.js';
 import { applyProblemToForm, useFormBlocker } from '../../lib/form.js';
 import {
@@ -90,9 +91,9 @@ import { AgentConfigSection, type PickerOption, type PickerSpec } from './agent-
 import { AgentInstructions, WorkspaceFilesBrowser } from './agent-panels.js';
 import { DuplicateAgentDialog, TrialAgentDialog } from './create-agent-dialog.js';
 import {
-  type AgentDraft,
   activeInstruction,
   agentDefaults,
+  type AgentDraft,
   agentFormSchema,
   asInstruction,
   bindingKeys,
@@ -303,7 +304,7 @@ export function AgentEditor({
     if (tab === 'files') document.getElementById('agent-files-detail')?.scrollIntoView({ block: 'start' });
   }, [tab]);
 
-  const optServers = options.data?.servers ?? [];
+  const optServers = useMemo(() => options.data?.servers ?? [], [options.data?.servers]);
   const serverOpts: PickerOption[] = (
     canServers
       ? (servers.data ?? []).map((s) => ({ id: s.id, name: s.name, kind: s.kind as string }))
@@ -383,30 +384,28 @@ export function AgentEditor({
   const subDetails = useQueries({
     queries: full ? subAgentIds.map((id) => agentDetailQuery(id, true)) : [],
   });
-  const subById = new Map(subDetails.flatMap((q) => (q.data ? [[q.data.id, q.data] as const] : [])));
-  const boundSubAgents = useMemo(
-    () =>
-      (agents.data ?? [])
-        .filter((a) => a.enabled && subAgentIds.includes(a.id))
-        .map((a) => {
-          const d = subById.get(a.id);
-          return {
-            slug: d?.slug ?? a.slug ?? a.id,
-            name: d?.name ?? a.name,
-            description: d?.description ?? a.description,
-            model: d?.model ?? agentDefaults.model,
-            systemPrompt: d?.systemPrompt ?? '',
-            maxTurns: d?.maxTurns ?? agentDefaults.maxTurns,
-            timeoutMs: d?.timeoutMs ?? agentDefaults.timeoutMs,
-            permissionMode: d?.permissionMode ?? 'default',
-            effort: d?.effort ?? null,
-            allowedTools: d?.allowedTools ?? [],
-            disallowedTools: d?.disallowedTools ?? [],
-            skills: skillCat.filter((s) => (d?.skillIds ?? a.skillIds ?? []).includes(s.id)),
-          };
-        }),
-    [agents.data, subAgentIds, skillCat, subById],
-  );
+  const boundSubAgents = useMemo(() => {
+    const subById = new Map(subDetails.flatMap((q) => (q.data ? [[q.data.id, q.data] as const] : [])));
+    return (agents.data ?? [])
+      .filter((a) => a.enabled && subAgentIds.includes(a.id))
+      .map((a) => {
+        const d = subById.get(a.id);
+        return {
+          slug: d?.slug ?? a.slug ?? a.id,
+          name: d?.name ?? a.name,
+          description: d?.description ?? a.description,
+          model: d?.model ?? agentDefaults.model,
+          systemPrompt: d?.systemPrompt ?? '',
+          maxTurns: d?.maxTurns ?? agentDefaults.maxTurns,
+          timeoutMs: d?.timeoutMs ?? agentDefaults.timeoutMs,
+          permissionMode: d?.permissionMode ?? 'default',
+          effort: d?.effort ?? null,
+          allowedTools: d?.allowedTools ?? [],
+          disallowedTools: d?.disallowedTools ?? [],
+          skills: skillCat.filter((s) => (d?.skillIds ?? a.skillIds ?? []).includes(s.id)),
+        };
+      });
+  }, [agents.data, subAgentIds, skillCat, subDetails]);
 
   const generatedIds = boundServers.filter((s) => s.kind === 'generated').map((s) => s.id);
   const toolQueries = useQueries({ queries: full ? generatedIds.map((id) => toolsQuery(id)) : [] });

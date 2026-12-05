@@ -1,6 +1,7 @@
 import { decryptSecrets, fail, hashMcpToken } from '@agentport/core';
 import { repo } from '@agentport/db';
 import { createMcpHandler, type McpHttpHandler } from '@modelcontextprotocol/server';
+
 import { bearerToken, tokenMatches } from '../../http/bearer.js';
 import type { AppContext, RequestContext } from '../../http/context.js';
 import { INVALID_BEARER_TOKEN_MESSAGE } from '../../http/errors.js';

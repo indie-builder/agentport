@@ -1,4 +1,5 @@
 import { RedisClient } from 'bun';
+
 import { createDb } from '../../../packages/db/src/client.js';
 
 const url = process.env.E2E_DATABASE_URL;

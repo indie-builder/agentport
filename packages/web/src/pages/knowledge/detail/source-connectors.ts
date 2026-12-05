@@ -13,6 +13,7 @@ import {
   NotebookText,
   Rss,
 } from 'lucide-react';
+
 import type { KnowledgeSource } from '../../../lib/api.js';
 
 export type SourceType = KnowledgeSourceInput['type'];
@@ -35,8 +36,7 @@ export type ConnectorSpec = {
   icon: typeof Code;
   ranges: RangeKind[];
   cred?:
-    | { key: CredKey; label: string; desc?: string }
-    | ((m: AuthMode) => { key: CredKey; label: string; desc?: string });
+    { key: CredKey; label: string; desc?: string } | ((m: AuthMode) => { key: CredKey; label: string; desc?: string });
   fields?: FieldSpec[];
   note?: string;
 };

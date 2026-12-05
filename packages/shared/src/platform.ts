@@ -10,7 +10,7 @@ import {
   KNOWLEDGE_SYNC_TRIGGERS_QUEUE,
 } from './knowledge.js';
 import { EVAL_RUNS_QUEUE, RUNS_QUEUE } from './run-stream.js';
-import { arr, b, du, E, F, type Inf, obj, patchOf, s, T, TS, tr } from './z.js';
+import { arr, b, du, E, F, type Inf, obj, patchOf, s, T, tr, TS } from './z.js';
 
 export const governanceIdentitySchema = T('name,accountActive:b', { businessId: businessIdSchema });
 export type GovernanceIdentity = Inf<typeof governanceIdentitySchema>;

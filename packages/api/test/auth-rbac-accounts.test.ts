@@ -1,6 +1,8 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+
 import { newId, repo } from '@agentport/db';
-import { ACCESS_SCOPES, type AccessScope, PERMISSIONS, type PermissionId, type Role } from '@agentport/shared';
+import { ACCESS_SCOPES, type AccessScope, type PermissionId, PERMISSIONS, type Role } from '@agentport/shared';
+
 import { AUTH_COOKIE } from '../src/modules/auth/types.js';
 import { type IdObj, type Items, startSuite, T, type TestSuite } from './helpers.js';
 

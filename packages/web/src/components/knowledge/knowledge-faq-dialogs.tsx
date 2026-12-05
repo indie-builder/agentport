@@ -8,6 +8,7 @@ import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { History, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { z } from 'zod';
+
 import {
   errorMessage,
   type KnowledgeFaq,

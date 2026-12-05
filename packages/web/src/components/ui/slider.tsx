@@ -1,11 +1,12 @@
 import {
+  Slider as SliderPrimitive,
   SliderControl,
   SliderIndicator,
-  Slider as SliderPrimitive,
   SliderThumb,
   SliderTrack,
 } from '@ui-sdk/react/slider';
 import { type ComponentProps, useEffect, useRef } from 'react';
+
 import { mergeClassName, type OptClass } from '@/components/ui/part-class';
 
 function Slider({

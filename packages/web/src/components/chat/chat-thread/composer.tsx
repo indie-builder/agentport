@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ArrowUp, CircleStop, LoaderCircle, Paperclip, X } from 'lucide-react';
 import { type KeyboardEvent as ReactKeyboardEvent, type RefObject, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
+
 import { can } from '../../../lib/access.js';
 import { isActivePhase, useChatStore } from '../../../lib/chat-store.js';
 import { cn } from '../../../lib/cn.js';

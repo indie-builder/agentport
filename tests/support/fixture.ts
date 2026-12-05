@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+
 import type { scenarios } from './scenarios.js';
 
 type Scenarios = { [K in keyof typeof scenarios]: Awaited<ReturnType<(typeof scenarios)[K]>> };

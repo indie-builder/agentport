@@ -2,6 +2,7 @@ import { type Database, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { and, eq, gte, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
+
 import { clearRunCancel, publishChannelEventSafely, publishRun } from './runner-client.js';
 
 export type RunFinishedEvent = Extract<S.ChatEvent, { type: 'run_finished' }>;

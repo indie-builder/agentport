@@ -7,6 +7,7 @@ import { createParts } from '@ui-sdk/react/primitive';
 import { createTooltipController } from '@ui-sdk/react/tooltip';
 import { ChevronRight, CircleAlert } from 'lucide-react';
 import { type CSSProperties, type ReactNode, useEffect, useState } from 'react';
+
 import { errorMessage } from '../../lib/api.js';
 import type { AgentInstruction, AgentSection, AgentTab, MemoryView } from '../../lib/detail-tabs.js';
 import {

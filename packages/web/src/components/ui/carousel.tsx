@@ -3,6 +3,7 @@
 import * as P from '@ui-sdk/react/carousel';
 import { ChevronLeftIcon, ChevronRightIcon } from 'lucide-react';
 import type { ComponentProps } from 'react';
+
 import { buttonVariants } from '@/components/ui/button';
 import { mergeClassName, styled, vstyled } from '@/components/ui/part-class';
 import { cn } from '@/lib/cn';

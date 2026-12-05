@@ -1,4 +1,5 @@
 import { Label as LabelPrimitive } from '@ui-sdk/react/label';
+
 import { styled } from '@/components/ui/part-class';
 
 const Label = styled(

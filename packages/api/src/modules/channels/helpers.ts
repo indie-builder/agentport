@@ -2,6 +2,7 @@ import { fail } from '@agentport/core';
 import { repo } from '@agentport/db';
 import { type ChannelMessage, channelMessageCreatedEvent } from '@agentport/shared';
 import type { Logger } from 'pino';
+
 import { authorize, requireUser } from '../../http/access.js';
 import type { RequestContext as Ctx } from '../../http/context.js';
 import * as E from '../../http/errors.js';

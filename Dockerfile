@@ -18,7 +18,7 @@ FROM manifests AS deps
 RUN bun install --frozen-lockfile
 
 FROM deps AS source
-COPY tsconfig.base.json tsconfig.json biome.json ./
+COPY tsconfig.base.json tsconfig.json ./
 COPY packages ./packages
 
 FROM source AS build

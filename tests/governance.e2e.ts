@@ -1,5 +1,6 @@
 import { type Browser, test } from '@e2e-dev/web';
 import { expect } from 'e2e';
+
 import { apiOk, uid } from './support/browser-api.js';
 import { requireExecutionStack } from './support/execution-stack.js';
 
@@ -278,66 +279,66 @@ test('governance 对象授权、预算拦截与离职交接', { session: 'admin'
   }
 });
 
-test('governance 告警回读、成本汇总与页面冒烟', { session: 'admin', timeout: 180_000 }, async ({
-  app,
-  screen,
-  browser,
-}) => {
-  await app.open('/');
-  await login(browser, ADMIN);
-  const before = await apiOk<Alerts>(browser, 'GET', '/api/governance/alerts', undefined, 200);
-  const next = before.runFailures.threshold === 1 ? 2 : 1;
-  const changed = await apiOk<Alerts>(
-    browser,
-    'PUT',
-    '/api/governance/alerts',
-    { ...before, runFailures: { ...before.runFailures, threshold: next } },
-    200,
-  );
-  expect(changed.runFailures.threshold).toBe(next);
-  const reread = await apiOk<Alerts>(browser, 'GET', '/api/governance/alerts', undefined, 200);
-  expect(reread.runFailures.threshold).toBe(next);
-  await apiOk(
-    browser,
-    'PUT',
-    '/api/governance/alerts',
-    { ...reread, runFailures: { ...reread.runFailures, threshold: before.runFailures.threshold } },
-    200,
-  );
-  expect((await apiOk<Alerts>(browser, 'GET', '/api/governance/alerts', undefined, 200)).runFailures.threshold).toBe(
-    before.runFailures.threshold,
-  );
-
-  for (const groupBy of ['user', 'department', 'model'] as const) {
-    const s = await apiOk<{ groupBy: string; groups: unknown[] }>(
+test(
+  'governance 告警回读、成本汇总与页面冒烟',
+  { session: 'admin', timeout: 180_000 },
+  async ({ app, screen, browser }) => {
+    await app.open('/');
+    await login(browser, ADMIN);
+    const before = await apiOk<Alerts>(browser, 'GET', '/api/governance/alerts', undefined, 200);
+    const next = before.runFailures.threshold === 1 ? 2 : 1;
+    const changed = await apiOk<Alerts>(
       browser,
-      'GET',
-      `/api/governance/cost-summary?days=7&groupBy=${groupBy}`,
-      undefined,
+      'PUT',
+      '/api/governance/alerts',
+      { ...before, runFailures: { ...before.runFailures, threshold: next } },
       200,
     );
-    expect(Array.isArray(s.groups)).toBe(true);
-    expect(s.groupBy).toBe(groupBy);
-  }
+    expect(changed.runFailures.threshold).toBe(next);
+    const reread = await apiOk<Alerts>(browser, 'GET', '/api/governance/alerts', undefined, 200);
+    expect(reread.runFailures.threshold).toBe(next);
+    await apiOk(
+      browser,
+      'PUT',
+      '/api/governance/alerts',
+      { ...reread, runFailures: { ...reread.runFailures, threshold: before.runFailures.threshold } },
+      200,
+    );
+    expect((await apiOk<Alerts>(browser, 'GET', '/api/governance/alerts', undefined, 200)).runFailures.threshold).toBe(
+      before.runFailures.threshold,
+    );
 
-  await app.open('/governance');
-  await expect(screen.getByRole('heading', { level: 1 })).toHaveCount(1, { timeout: 60_000 });
-  await expect(screen.getByRole('heading', { name: '治理', level: 1 })).toBeVisible({
-    timeout: 60_000,
-  });
-  for (const [tab, loc] of [
-    ['成本', () => screen.getByRole('radio', { name: '按人', exact: true })],
-    ['预算', () => screen.getByRole('button', { name: '新建预算', exact: true })],
-    ['部门', () => screen.getByRole('button', { name: '新建部门', exact: true })],
-    ['授权', () => screen.getByText('先选择一个资源', { exact: true })],
-    ['交接', () => screen.getByText('1. 选择离职账户', { exact: true })],
-    ['告警', () => screen.getByRole('button', { name: '保存设置', exact: true })],
-  ] as const) {
-    await screen.getByRole('tab', { name: tab, exact: true }).tap();
-    await expect(loc()).toBeVisible({ timeout: 30_000 });
-  }
-  const overflow = (await browser.evaluate(
-    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
-  )) as number;
-  expect(overflow).toBeLessThanOrEqual(1);
-});
+    for (const groupBy of ['user', 'department', 'model'] as const) {
+      const s = await apiOk<{ groupBy: string; groups: unknown[] }>(
+        browser,
+        'GET',
+        `/api/governance/cost-summary?days=7&groupBy=${groupBy}`,
+        undefined,
+        200,
+      );
+      expect(Array.isArray(s.groups)).toBe(true);
+      expect(s.groupBy).toBe(groupBy);
+    }
+
+    await app.open('/governance');
+    await expect(screen.getByRole('heading', { level: 1 })).toHaveCount(1, { timeout: 60_000 });
+    await expect(screen.getByRole('heading', { name: '治理', level: 1 })).toBeVisible({
+      timeout: 60_000,
+    });
+    for (const [tab, loc] of [
+      ['成本', () => screen.getByRole('radio', { name: '按人', exact: true })],
+      ['预算', () => screen.getByRole('button', { name: '新建预算', exact: true })],
+      ['部门', () => screen.getByRole('button', { name: '新建部门', exact: true })],
+      ['授权', () => screen.getByText('先选择一个资源', { exact: true })],
+      ['交接', () => screen.getByText('1. 选择离职账户', { exact: true })],
+      ['告警', () => screen.getByRole('button', { name: '保存设置', exact: true })],
+    ] as const) {
+      await screen.getByRole('tab', { name: tab, exact: true }).tap();
+      await expect(loc()).toBeVisible({ timeout: 30_000 });
+    }
+    const overflow = (await browser.evaluate(
+      () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+    )) as number;
+    expect(overflow).toBeLessThanOrEqual(1);
+  },
+);

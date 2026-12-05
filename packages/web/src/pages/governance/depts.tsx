@@ -1,6 +1,7 @@
 import * as S from '@agentport/shared';
 import { Pencil, Users } from 'lucide-react';
 import { useRef, useState } from 'react';
+
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { CursorListFooter } from '../../components/cursor-list-footer.js';
 import { DataTable } from '../../components/data-table.js';

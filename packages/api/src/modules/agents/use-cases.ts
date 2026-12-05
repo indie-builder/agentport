@@ -1,5 +1,5 @@
 import { fail, notFound } from '@agentport/core';
-import { repo as allRepo, type Database, plugins as pluginsTable, schema } from '@agentport/db';
+import { type Database, plugins as pluginsTable, repo as allRepo, schema } from '@agentport/db';
 import type { Agent, AgentDefinition, AgentInput } from '@agentport/shared';
 import {
   AGENT_ROLES,
@@ -9,6 +9,7 @@ import {
   SUB_AGENT_SELF_MESSAGE,
 } from '@agentport/shared';
 import { and, eq } from 'drizzle-orm';
+
 import { agentAccess, authorizeResourceAccess, requireUser, resourceAccessFilter } from '../../http/access.js';
 import { domainAudit } from '../../http/audit.js';
 import type { RequestContext } from '../../http/context.js';

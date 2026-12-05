@@ -1,5 +1,6 @@
 import type * as S from '@agentport/shared';
-import { ApiError, authenticatedFetch, type ApiClient as C, fetchResponse, responseApiError, rpc } from './orpc.js';
+
+import { type ApiClient as C, ApiError, authenticatedFetch, fetchResponse, responseApiError, rpc } from './orpc.js';
 
 export type * from '@agentport/shared';
 export { ApiError, describeError, errorMessage } from './orpc.js';

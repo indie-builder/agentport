@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
+
 import digitalTwinPortrait from '../../assets/agents/digital-twin.png';
 import { AgentAvatar, createShowcaseAvatars } from '../../components/agent/agent-avatar.js';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
@@ -852,7 +853,7 @@ function AgentEmployeeBadge({ agent }: { agent: AgentSummary }) {
         </svg>
       </div>
       <section
-        // biome-ignore lint/a11y/noNoninteractiveTabindex: 滚动容器必须进入键盘序列才能滚动
+        // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- 滚动容器必须进入键盘序列才能滚动
         tabIndex={0}
         aria-label="工牌内容"
         className="pointer-events-auto flex min-h-0 w-full flex-1 items-start justify-center overflow-y-auto overscroll-contain px-6 pt-1.5 pb-8"

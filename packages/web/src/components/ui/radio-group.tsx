@@ -1,5 +1,6 @@
-import { RadioGroup as RadioGroupPrimitive, RadioIndicator, Radio as RadioPrimitive } from '@ui-sdk/react/radio';
+import { Radio as RadioPrimitive, RadioGroup as RadioGroupPrimitive, RadioIndicator } from '@ui-sdk/react/radio';
 import type { ComponentProps, ReactElement } from 'react';
+
 import { mergeClassName, type OptClass } from '@/components/ui/part-class';
 import { cn } from '@/lib/cn';
 

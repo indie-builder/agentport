@@ -2,6 +2,7 @@ import { code, type ThemeInput } from '@streamdown/code';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { type ComponentProps, memo, useDeferredValue, useMemo } from 'react';
 import { type Components, defaultRehypePlugins, defaultRemarkPlugins, Streamdown } from 'streamdown';
+
 import { cn } from '../lib/cn.js';
 
 const TOKEN_SCOPES: [string[], string][] = [

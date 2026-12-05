@@ -1,9 +1,10 @@
 import { fail } from '@agentport/core';
 import type { Hono } from 'hono';
+
 import { attachmentResponse } from '../../http/attachment.js';
 import { type HttpEnv, requestContext } from '../../http/context.js';
 import { access } from '../../http/middleware.js';
-import { SHARE_MISSING_MESSAGE, safeMediaType } from '../../lib/outputs.js';
+import { safeMediaType, SHARE_MISSING_MESSAGE } from '../../lib/outputs.js';
 import { resolveSharedFile } from './shared.js';
 
 export function registerOutputSharesHttp(app: Hono<HttpEnv>): void {

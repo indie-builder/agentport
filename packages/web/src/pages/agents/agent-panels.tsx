@@ -11,6 +11,7 @@ import { ChevronRight, FileCode, FileText } from 'lucide-react';
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
 import { type ComponentType, Fragment, type ReactNode, useState } from 'react';
 import { type Control, useWatch } from 'react-hook-form';
+
 import { HooksPanel } from '../../components/agent/hooks-panel.js';
 import { WorkflowsPanel } from '../../components/agent/workflow-panel.js';
 import { CodeBlock } from '../../components/code-block.js';

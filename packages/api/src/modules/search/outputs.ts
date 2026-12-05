@@ -1,6 +1,7 @@
 import { isAppError } from '@agentport/core';
 import { repo } from '@agentport/db';
 import type { PersonalOutputItem, PersonalOutputList } from '@agentport/shared';
+
 import { requireUser } from '../../http/access.js';
 import type { RequestContext } from '../../http/context.js';
 import { listWorkspaceOutputs } from '../../lib/outputs.js';

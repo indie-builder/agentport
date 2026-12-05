@@ -1,5 +1,6 @@
 import { rm } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
+
 import * as C from '@agentport/core';
 import { fail, notFound } from '@agentport/core';
 import { logEvent } from '@agentport/core/logger';
@@ -7,6 +8,7 @@ import { type Database, newId, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 import type { SQL } from 'bun';
 import type { Logger } from 'pino';
+
 import type { Config } from '../../config.js';
 import { readWorkspaceOutput } from '../../lib/outputs.js';
 import { closeSessionSandboxes } from '../../queue/session-cleanup.js';

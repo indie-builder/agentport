@@ -2,6 +2,7 @@ import { useIsStreaming, useTriggerAction } from '@openuidev/react-lang';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { CircleDot, icons, type LucideIcon } from 'lucide-react';
 import * as React from 'react';
+
 import { Markdown } from '../../components/markdown.js';
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '../../components/ui/accordion.js';
 import { Button } from '../../components/ui/button.js';
@@ -113,7 +114,7 @@ function CardRenderer({
       {sources.length > 0 ? (
         <div className="flex min-w-0 flex-col gap-1 border-t border-line pt-3">
           {sources.map((s, i) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: 来源由模型按顺序生成，标题可能重复
+            // oxlint-disable-next-line react/no-array-index-key -- 来源由模型按顺序生成，标题可能重复
             <div key={`${s.title}-${i}`} className="flex min-w-0 items-baseline gap-2 text-sm">
               <span className="shrink-0 tabular-nums text-muted-foreground">{i + 1}</span>
               {s.url ? (
@@ -462,7 +463,7 @@ function ListRenderer({
           </>
         );
         return (
-          // biome-ignore lint/suspicious/noArrayIndexKey: 列表项由模型按顺序生成
+          // oxlint-disable-next-line react/no-array-index-key -- 列表项由模型按顺序生成
           <li key={i} className="min-w-0">
             {clickable ? (
               <ButtonPrimitive

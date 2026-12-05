@@ -5,7 +5,8 @@ import { Network } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { type Control, Controller, type FieldPath, type FieldValues } from 'react-hook-form';
 import { z } from 'zod';
-import { errorMessage, type KnowledgeWikiPageDetail, type KnowledgeWikiGraph as WikiGraph } from '../../lib/api.js';
+
+import { errorMessage, type KnowledgeWikiGraph as WikiGraph, type KnowledgeWikiPageDetail } from '../../lib/api.js';
 import { cn } from '../../lib/cn.js';
 import {
   knowledgeKeys,

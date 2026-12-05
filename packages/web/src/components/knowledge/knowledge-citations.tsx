@@ -1,8 +1,9 @@
 import { knowledgeSearchHitSchema, knowledgeSearchResultSchema } from '@agentport/shared';
 import { useEffect, useState } from 'react';
+
 import {
-  ApiError,
   api,
+  ApiError,
   type KnowledgeContentKind,
   type KnowledgeLocator,
   type KnowledgeSearchDirectAnswer,

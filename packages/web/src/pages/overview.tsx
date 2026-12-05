@@ -3,6 +3,7 @@ import { useIsFetching, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import * as I from 'lucide-react';
 import { lazy, type ReactNode, Suspense, useMemo, useRef, useState } from 'react';
+
 import { AttentionPanel } from '../components/attention-panel.js';
 import { type DataColumn, DataTable } from '../components/data-table.js';
 import { FilterSelect } from '../components/filter-select.js';
@@ -238,7 +239,7 @@ function RunTrendCard({ days, enabled = true }: { days: number; enabled?: boolea
               </MC.CollapsibleTrigger>
               <MC.CollapsibleContent animated className="pt-2">
                 <section
-                  // biome-ignore lint/a11y/noNoninteractiveTabindex: 滚动容器必须进入键盘序列才能滚动
+                  // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- 滚动容器必须进入键盘序列才能滚动
                   tabIndex={0}
                   aria-label="趋势数据"
                   className="max-h-64 min-w-0 overflow-y-auto overscroll-contain"

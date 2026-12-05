@@ -1,8 +1,9 @@
-import { type PersonalSession, passwordSchema } from '@agentport/shared';
+import { passwordSchema, type PersonalSession } from '@agentport/shared';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { ChevronRight, KeyRound, RefreshCw } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { z } from 'zod';
+
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { FormDialog, FormField } from '../../components/form-dialog.js';
 import * as Col from '../../components/motion-collapsible.js';

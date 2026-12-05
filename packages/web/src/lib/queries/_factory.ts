@@ -4,11 +4,12 @@ import {
   type Query,
   type QueryClient,
   queryOptions,
-  type UseQueryOptions,
   useMutation,
   useQuery,
   useQueryClient,
+  type UseQueryOptions,
 } from '@tanstack/react-query';
+
 import { useCursorList } from './client.js';
 
 export type QKey = readonly unknown[];

@@ -2,13 +2,14 @@ import { repo } from '@agentport/db';
 import {
   KNOWLEDGE_JOB_TIMEOUT_MS,
   KNOWLEDGE_JOBS_QUEUE,
-  type KnowledgeJobQueuePayload,
   knowledgeCancelKey,
   knowledgeEnqueueOptions,
+  type KnowledgeJobQueuePayload,
 } from '@agentport/shared';
 import { createBunRedisClient, DelayedError, type Job, Queue, Worker } from 'bullmq';
 import { RedisClient } from 'bun';
 import type { Logger } from 'pino';
+
 import type { Config } from '../config.js';
 import { netOpts } from './connector-kit.js';
 import {

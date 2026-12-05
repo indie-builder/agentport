@@ -4,6 +4,7 @@ import { useShortcut } from '@ui-sdk/react/shortcuts';
 import { ArrowLeft, Bell, ChevronDown, LogOut, Menu, PanelLeftClose, Wrench, X } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 import { useEffect, useRef, useState } from 'react';
+
 import {
   authenticated,
   BUILD_MENU,
@@ -229,7 +230,6 @@ export function AppShell() {
     void navigate({ to: '/login', search: { returnTo: locationHref }, replace: true });
   }, [me.data, navigate, locationHref]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: pathname 变化要重置基础标题并重接观察；认证就绪后主内容才挂载。
   useEffect(() => {
     const apply = (h?: string) => {
       const next = h ? `${h} · PACE` : baseTitle;
@@ -246,7 +246,6 @@ export function AppShell() {
     return () => obs.disconnect();
   }, [baseTitle, isDetailRoute, pathname, me.isPending]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 每次路径变化都要把焦点移入新页面，即使标题相同。
   useEffect(() => {
     document.getElementById('main-content')?.focus();
   }, [pathname]);

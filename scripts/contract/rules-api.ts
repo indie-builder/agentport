@@ -1,5 +1,7 @@
 import { dirname, join } from 'node:path';
+
 import type { NodePath } from '@babel/traverse';
+
 import { type AstNode, type PackageRef, resolveExports, resolvePackageRef } from './ast-utils.js';
 import { type ContractContext, matchesPackage, type RuleModule } from './context.js';
 
@@ -77,18 +79,18 @@ function bannedThrownErrorKind(ref: PackageRef | null): 'ORPCError' | 'ZodError'
 const isDbSchemaTableRef = (ref: PackageRef | null): boolean =>
   Boolean(
     ref &&
-      ((ref.source === '@agentport/db' &&
-        ((ref.path.length === 2 && ref.path[0] === 'schema') ||
-          (ref.path.length === 1 && ref.path[0] !== undefined && !dbNonTableExports.has(ref.path[0])))) ||
-        (matchesPackage(ref.source, '@agentport/db/schema') && ref.path.length === 1 && ref.path[0] !== 'default')),
+    ((ref.source === '@agentport/db' &&
+      ((ref.path.length === 2 && ref.path[0] === 'schema') ||
+        (ref.path.length === 1 && ref.path[0] !== undefined && !dbNonTableExports.has(ref.path[0])))) ||
+      (matchesPackage(ref.source, '@agentport/db/schema') && ref.path.length === 1 && ref.path[0] !== 'default')),
   );
 
 const isDrizzleSqlRef = (ref: PackageRef | null): boolean =>
   Boolean(
     ref &&
-      matchesPackage(ref.source, 'drizzle-orm') &&
-      ((ref.path.length === 1 && ref.path[0] === 'sql') ||
-        (ref.path.length === 2 && ref.path[0] === 'default' && ref.path[1] === 'sql')),
+    matchesPackage(ref.source, 'drizzle-orm') &&
+    ((ref.path.length === 1 && ref.path[0] === 'sql') ||
+      (ref.path.length === 2 && ref.path[0] === 'default' && ref.path[1] === 'sql')),
   );
 
 function findSqlDmlStatement(rawSql: string): string | null {

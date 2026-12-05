@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
+
 import { findStaleDistPackages } from './check-dist-fresh.js';
 import { BACKEND_PACKAGES, type PlannedStage, type StageName } from './ci-planner.js';
 
@@ -21,7 +22,8 @@ export type CiCache = {
 };
 
 const CACHEABLE = new Set<StageName>([
-  'lint:biome',
+  'lint:fmt',
+  'lint:oxlint',
   'lint:focus',
   'lint:design',
   'lint:contract',
@@ -96,18 +98,28 @@ const isGenExcluded = (f: string) =>
   f === 'packages/web/src/lib/cn-tables.ts';
 
 const STAGE_PREDICATES: Partial<Record<StageName, (file: string, planned: PlannedStage) => boolean>> = {
-  'lint:biome': (f) =>
-    ['biome.json', 'package.json', 'bun.lock', '.gitignore'].includes(f) ||
+  'lint:fmt': (f) =>
+    ['bunfig.toml', 'package.json', 'bun.lock', '.gitignore'].includes(f) ||
     (!hasSeg(f, '.agents') &&
       !hasSeg(f, '.claude') &&
       !hasSeg(f, 'dist') &&
-      !f.startsWith('migrations/meta/') &&
-      !f.includes('/migrations/meta/') &&
+      !f.startsWith('packages/db/migrations/') &&
       !f.endsWith('routeTree.gen.ts') &&
       !f.endsWith('cn-tables.ts') &&
-      !(f.startsWith('docs/') && f.endsWith('.json')) &&
+      !f.startsWith('docs/') &&
+      !f.startsWith('scripts/baselines/') &&
       !f.startsWith('packages/core/src/generated/') &&
-      (endsAny(f, ['.ts', '.tsx', '.json']) || (f.startsWith('scripts/') && f.endsWith('.mjs')))),
+      /\.(?:[cm]?[jt]sx?|jsonc?)$/.test(f)),
+  'lint:oxlint': (f) =>
+    ['.oxlintrc.json', 'package.json', 'bun.lock', '.gitignore'].includes(f) ||
+    (!hasSeg(f, '.agents') &&
+      !hasSeg(f, '.claude') &&
+      !hasSeg(f, 'dist') &&
+      !f.startsWith('packages/db/migrations/') &&
+      !f.endsWith('routeTree.gen.ts') &&
+      !f.endsWith('cn-tables.ts') &&
+      !f.startsWith('packages/core/src/generated/') &&
+      /\.(?:[cm]?[jt]sx?)$/.test(f)),
   'lint:focus': (f) =>
     f === 'scripts/check-focus-contract.mjs' || (f.startsWith('packages/web/src/') && f.endsWith('.tsx')),
   'lint:design': (f) =>
@@ -232,7 +244,7 @@ const stageFile = (dir: string, stage: StageName) =>
 function collectDirSizes(dir: string) {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) return [];
   const entries: { path: string; size: number }[] = [];
-  for (const stack = [dir]; stack.length > 0; ) {
+  for (const stack = [dir]; stack.length > 0;) {
     const cur = stack.pop();
     if (!cur) continue;
     for (const d of readdirSync(cur, { withFileTypes: true })) {

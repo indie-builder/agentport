@@ -1,4 +1,5 @@
 import { AppError } from '@agentport/core';
+
 import { getTrustedOrigins, isTrustedOrigin } from '../config.js';
 import type { RequestContext } from './context.js';
 

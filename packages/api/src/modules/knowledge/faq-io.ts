@@ -4,6 +4,7 @@ import { FAQ_ANSWER_REQUIRED_MESSAGE } from '@agentport/shared';
 import { parse as parseCsv } from 'csv-parse/sync';
 import { Converter } from 'opencc-js';
 import type { z } from 'zod';
+
 import { decodeZipEntries, strictUtf8, type ZipFileEntry } from '../../lib/package-zip.js';
 
 const MAX_ITEMS = 500;
@@ -396,11 +397,10 @@ async function parseXlsxRows(content: string): Promise<RawRow[]> {
     if (typeof raw === 'string' && !raw.trim()) return [];
     const sst = asRec(raw);
     if (!sst) bad(XLSX_ERR);
-    return xList(sst, 'si').map(
-      (si): SharedStr =>
-        xChild(si, 'r') !== undefined
-          ? { rich: true }
-          : { text: xChild(si, 't') === undefined ? '' : xText(xChild(si, 't')) },
+    return xList(sst, 'si').map((si): SharedStr =>
+      xChild(si, 'r') !== undefined
+        ? { rich: true }
+        : { text: xChild(si, 't') === undefined ? '' : xText(xChild(si, 't')) },
     );
   })();
 

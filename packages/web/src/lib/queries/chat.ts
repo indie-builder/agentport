@@ -1,9 +1,10 @@
 import type { OutputContent } from '@agentport/shared';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { useEffect, useMemo, useRef } from 'react';
+
 import {
-  ApiError,
   api,
+  ApiError,
   type ConversationDetail,
   type ConversationSearchOptions,
   nativeRequest,

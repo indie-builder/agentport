@@ -1,4 +1,5 @@
 import type { E2EConfig } from 'e2e';
+
 import base from './e2e.config.js';
 
 export default {

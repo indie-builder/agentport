@@ -3,8 +3,10 @@
 import * as P from '@ui-sdk/react/dialog';
 import { XIcon } from 'lucide-react';
 import type { ComponentProps } from 'react';
+
 import { mergeClassName, styled } from '@/components/ui/part-class';
 import { cn } from '@/lib/cn';
+
 import { Button } from './button.js';
 
 export const Dialog = P.Dialog;

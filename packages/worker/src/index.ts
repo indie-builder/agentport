@@ -1,8 +1,10 @@
 import { resolve } from 'node:path';
+
 import { decryptSecrets, installProcessGuards } from '@agentport/core';
 import { logEvent } from '@agentport/core/logger';
 import { createDb, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
+
 import { createWorkerLogger, loadConfig } from './config.js';
 import { startDataDomainBuildReconciler, startDataDomainBuildWorker } from './data-domains/build.js';
 import { startDataDomainEnrichmentReconciler, startDataDomainEnrichmentWorker } from './data-domains/enrich.js';

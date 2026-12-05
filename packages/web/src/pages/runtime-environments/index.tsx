@@ -4,6 +4,7 @@ import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-route
 import { Plus } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
+
 import { CrudCollection } from '../../components/crud-collection.js';
 import type { DataColumn } from '../../components/data-table.js';
 import { FormDialog } from '../../components/form-dialog.js';

@@ -1,0 +1,61 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["eslint", "react", "unicorn", "typescript", "oxc", "jsx-a11y"],
+  "categories": {
+    "correctness": "error"
+  },
+  "ignorePatterns": [
+    ".agents/**",
+    ".claude/**",
+    "**/dist/**",
+    "**/routeTree.gen.ts",
+    "**/cn-tables.ts",
+    "packages/db/migrations/**",
+    "packages/core/src/generated/**"
+  ],
+  "rules": {
+    "eqeqeq": ["error", "smart"],
+    "no-control-regex": "error",
+    "no-unused-vars": [
+      "error",
+      {
+        "argsIgnorePattern": "^_",
+        "varsIgnorePattern": "^_",
+        "caughtErrorsIgnorePattern": "^_",
+        "ignoreRestSiblings": true
+      }
+    ],
+    "react/exhaustive-deps": "error",
+    "react/no-array-index-key": "error",
+    "react/no-danger": "error",
+    "react/rules-of-hooks": "error",
+    "typescript/no-explicit-any": "error",
+    "typescript/no-non-null-assertion": "error",
+    "react/refs": "off",
+    "react/set-state-in-effect": "off",
+    "react/preserve-manual-memoization": "off",
+    "react/immutability": "off",
+    "react/purity": "off",
+    "react/static-components": "off",
+    "jsx-a11y/prefer-tag-over-role": "off",
+    "jsx-a11y/no-autofocus": "off",
+    "jsx-a11y/control-has-associated-label": "off",
+    "unicorn/no-new-array": "off"
+  },
+  "overrides": [
+    {
+      "files": ["packages/*/test/**", "tests/**"],
+      "rules": {
+        "typescript/no-non-null-assertion": "off",
+        "react/rules-of-hooks": "off"
+      }
+    },
+    {
+      "files": ["packages/web/src/components/ui/chart.tsx"],
+      "rules": {
+        "react/no-danger": "off",
+        "react/no-array-index-key": "off"
+      }
+    }
+  ]
+}

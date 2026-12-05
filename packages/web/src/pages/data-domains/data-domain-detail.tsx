@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import * as L from 'lucide-react';
 import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
+
 import { BackLink } from '../../components/back-link.js';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { type DataColumn, DataTable } from '../../components/data-table.js';
@@ -38,8 +39,8 @@ import {
   ApprovalsSection,
   AsyncSection,
   BlockerConfirm,
-  EnrichmentSection,
   emptySpec,
+  EnrichmentSection,
   IdentitiesSection,
   InspectorBody,
   type PatchSearch,

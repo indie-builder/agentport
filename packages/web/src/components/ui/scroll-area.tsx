@@ -1,4 +1,5 @@
 import * as P from '@ui-sdk/react/scroll-area';
+
 import { styled } from '@/components/ui/part-class';
 
 export const ScrollArea = styled(P.ScrollArea, 'relative min-w-0 overflow-hidden');

@@ -4,11 +4,12 @@ import {
   ruleInputSchema,
   validateMemoryContent,
 } from '@agentport/shared';
-import { type UseQueryResult, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery, useQueryClient, type UseQueryResult } from '@tanstack/react-query';
 import { Download, FileText, Plus, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Controller, type UseFormReturn } from 'react-hook-form';
 import { z } from 'zod';
+
 import { api } from '../../lib/api.js';
 import { type MemoryView, memoryViews } from '../../lib/detail-tabs.js';
 import { withFieldMessages } from '../../lib/form.js';
@@ -119,32 +120,33 @@ function MemoryFileSync(p: {
   onActive: (n: string | null) => void;
   onLoading: (v: boolean) => void;
 }) {
+  const { agentId, currentKey, creating, disabled, form, onActive, onLoading } = p;
   const file = useQuery({
-    ...agentMemoryFileQuery(p.agentId, p.currentKey ?? ''),
-    enabled: !p.creating && p.currentKey !== null,
+    ...agentMemoryFileQuery(agentId, currentKey ?? ''),
+    enabled: !creating && currentKey !== null,
   });
   const synced = useRef<string | null>(null);
-  useEffect(() => p.onActive(p.creating ? null : p.currentKey), [p.creating, p.currentKey, p.onActive]);
+  useEffect(() => onActive(creating ? null : currentKey), [creating, currentKey, onActive]);
   useEffect(
-    () => p.onLoading(Boolean(!p.creating && p.currentKey && file.isPending)),
-    [p.creating, p.currentKey, file.isPending, p.onLoading],
+    () => onLoading(Boolean(!creating && currentKey && file.isPending)),
+    [creating, currentKey, file.isPending, onLoading],
   );
   useEffect(() => {
-    if (p.creating || !p.currentKey || file.data === undefined) return;
-    const tok = `${p.currentKey}\0${file.data.content}`;
-    if (p.form.formState.isDirty || synced.current === tok) return;
+    if (creating || !currentKey || file.data === undefined) return;
+    const tok = `${currentKey}\0${file.data.content}`;
+    if (form.formState.isDirty || synced.current === tok) return;
     synced.current = tok;
-    p.form.reset({ name: p.currentKey, content: file.data.content });
-  }, [p.creating, p.currentKey, file.data, p.form]);
-  if (p.creating) {
+    form.reset({ name: currentKey, content: file.data.content });
+  }, [creating, currentKey, file.data, form]);
+  if (creating) {
     return (
       <FormField
-        control={p.form.control}
+        control={form.control}
         name="name"
         label="记忆文件名"
         placeholder="主题.md"
         mono
-        disabled={p.disabled}
+        disabled={disabled}
         className="gap-1.5"
       />
     );
@@ -167,14 +169,15 @@ function MemoryFilesPanel(p: PanelProps) {
   const versions = useQuery(
     memoryVersionsQuery({ kind: 'agent_memory', agentId: p.agentId, name: active ?? '' }, active !== null),
   );
-  const files = memory.data?.files ?? [];
+  const { onDirtyChange } = p;
+  const files = useMemo(() => memory.data?.files ?? [], [memory.data?.files]);
   const schema = useMemo(() => memSchemaOf(files.map((f) => f.name).filter((n) => n !== active)), [files, active]);
   const onDirty = useCallback(
     (d: boolean) => {
       setEditorDirty(d);
-      p.onDirtyChange?.(d);
+      onDirtyChange?.(d);
     },
-    [p.onDirtyChange],
+    [onDirtyChange],
   );
   const reviewHref = `/personal/reviews?${new URLSearchParams({ agent: p.agentId }).toString()}`;
 

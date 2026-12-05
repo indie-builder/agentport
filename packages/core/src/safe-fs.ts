@@ -1,8 +1,10 @@
 import type { Stats } from 'node:fs';
 import { chmod, lstat, mkdir, open, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
+
 import { type AttachmentMimeType, hasErrorCode, PERSONAL_MEMORY_FILENAME } from '@agentport/shared';
 import * as Bun from 'bun';
+
 import { fail } from './errors.js';
 import { sha256Hex } from './runtime.js';
 import { WORKSPACE_DIR_MODE, WORKSPACE_FILE_MODE } from './workspace-input.js';

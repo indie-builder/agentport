@@ -1,13 +1,14 @@
 import {
+  channelEventSchema,
   type ChannelMessage,
   type ChatEvent,
-  channelEventSchema,
   chatEventSchema,
   parseJsonAs,
   type TerminalRunStatus,
 } from '@agentport/shared';
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
+
 import { mergeChannelMessages } from './channel-state.js';
 import { applyEvent, type ChatItem } from './chat-state.js';
 import { channelKeys, useChannelMessages, useChannelRuns } from './queries.js';
@@ -42,14 +43,12 @@ export function useChannelStream(channelId: string) {
     runSources.current.clear();
   };
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: channelId 只作为重置触发器。
   useEffect(() => {
     setStreams({});
     closeRuns();
     cursorRef.current = { channelId: '', after: -1 };
   }, [channelId]);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 只在首屏成功后开流；后续消息由 SSE 自己写入缓存，重跑会反复重连。
   useEffect(() => {
     if (!messages.isSuccess) return;
     if (cursorRef.current.channelId !== channelId) {
@@ -95,6 +94,7 @@ export function useChannelStream(channelId: string) {
       }
     };
     return () => source.close();
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- 只在首屏成功后开流；后续消息由 SSE 自己写入缓存，重跑会反复重连。
   }, [channelId, client, messages.isSuccess]);
 
   useEffect(() => {

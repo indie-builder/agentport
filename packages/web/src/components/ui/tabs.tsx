@@ -1,5 +1,6 @@
 import * as P from '@ui-sdk/react/tabs';
 import type { ComponentProps, ReactElement } from 'react';
+
 import { mergeClassName, type OptClass, styled, vstyled } from '@/components/ui/part-class';
 
 type Details<T extends string> = Parameters<NonNullable<ComponentProps<typeof P.Tabs<T>>['onValueChange']>>[1];

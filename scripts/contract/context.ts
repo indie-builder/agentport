@@ -1,7 +1,9 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, extname, join, relative } from 'node:path';
-import { type ParseResult, parse } from '@babel/parser';
+
+import { parse, type ParseResult } from '@babel/parser';
 import traverse, { type Binding, type NodePath } from '@babel/traverse';
+
 import {
   type AstNode,
   importedBinding,

@@ -13,6 +13,7 @@ import {
   Sparkles,
   Wrench,
 } from 'lucide-react';
+
 import { AgentAvatar } from '../../components/agent/agent-avatar.js';
 import { Badge } from '../../components/ui/badge.js';
 

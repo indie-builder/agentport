@@ -1,5 +1,6 @@
 import { mkdtemp, rm } from 'node:fs/promises';
 import { join } from 'node:path';
+
 import { hashMcpToken, reviewAnchorMissingMessage, selectReviewWindow } from '@agentport/core';
 import { logEvent } from '@agentport/core/logger';
 import { type Database, repo, schema } from '@agentport/db';
@@ -9,6 +10,7 @@ import { RedisClient } from 'bun';
 import { eq } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
+
 import { type Config, createWorkerLogger, loadConfig, modelProxyUpstream, sdkEnv } from '../config.js';
 import { checkOutboundPolicy } from '../content-policy.js';
 import { resolveAgentVersionSnapshot } from '../handlers.js';

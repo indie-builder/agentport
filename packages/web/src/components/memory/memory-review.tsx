@@ -1,14 +1,15 @@
 import {
   type MemoryReview,
-  type MemoryReviewEvidenceKind,
-  type MemoryReviewTarget,
   memoryReviewAfter,
+  type MemoryReviewEvidenceKind,
   memoryReviewHasChanges,
+  type MemoryReviewTarget,
 } from '@agentport/shared';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { CircleStop, LoaderCircle, Plus, RotateCcw } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
+
 import { can } from '../../lib/access.js';
 import { type AgentSummary, ApiError, errorMessage } from '../../lib/api.js';
 import { useFormBlocker } from '../../lib/form.js';
@@ -277,9 +278,10 @@ export function MemoryReviews(p: {
   const blocker = useFormBlocker(false, busy);
   const blockerRef = useRef(blocker);
   blockerRef.current = blocker;
+  const { status: blockerStatus, reset: blockerReset } = blocker;
   useEffect(() => {
-    if (!busy && blocker.status === 'blocked') blocker.reset?.();
-  }, [busy, blocker.status, blocker.reset]);
+    if (!busy && blockerStatus === 'blocked') blockerReset?.();
+  }, [busy, blockerStatus, blockerReset]);
   useEffect(() => () => blockerRef.current.reset?.(), []);
 
   const items = reviews.data?.pages.flatMap((pg) => pg.items) ?? [];

@@ -20,6 +20,7 @@ import {
   text,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
+
 import {
   createdAtCol,
   enumCol,
@@ -154,7 +155,9 @@ export const agents = pgTable(
   },
   (t) => [
     uniqueIndex('agents_slug_idx').on(t.slug),
-    uniqueIndex('agents_single_default_idx').on(t.isDefault).where(sql`${t.isDefault} = true`),
+    uniqueIndex('agents_single_default_idx')
+      .on(t.isDefault)
+      .where(sql`${t.isDefault} = true`),
     index('agents_owner_idx').on(t.ownerBusinessId),
     index('agents_parent_idx').on(t.parentId),
     index('agents_runtime_environment_idx').on(t.runtimeEnvironmentId).where(isNotNull(t.runtimeEnvironmentId)),

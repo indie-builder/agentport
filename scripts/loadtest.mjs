@@ -4,7 +4,9 @@ import { existsSync } from 'node:fs';
 import { readdir, rm } from 'node:fs/promises';
 import { dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
 import { SQL } from 'bun';
+
 import { loadTestEnv } from './test-env.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
@@ -332,7 +334,7 @@ async function main() {
     );
     const sRss = await sSampler.stop();
     let status = 'queued';
-    for (const end = Date.now() + 60_000; Date.now() < end && !TERMINAL.includes(status); ) {
+    for (const end = Date.now() + 60_000; Date.now() < end && !TERMINAL.includes(status);) {
       const r = await req('GET', `/api/runs/${runId}`, { headers: { Cookie: cookie } });
       if (r.status === 200) status = JSON.parse(r.text).run.status;
       if (!TERMINAL.includes(status)) await Bun.sleep(300);
@@ -414,7 +416,7 @@ async function main() {
     let peakWaiting = 0,
       peakActive = 0,
       allTerminal = false;
-    for (const end = Date.now() + 180_000; accepted.length && Date.now() < end && !allTerminal; ) {
+    for (const end = Date.now() + 180_000; accepted.length && Date.now() < end && !allTerminal;) {
       const [list, met] = await Promise.all([
         req('GET', '/api/runs?limit=100', { headers: { Cookie: cookie } }).catch(() => null),
         req('GET', '/health/metrics', { headers: { Cookie: cookie }, timeoutMs: 3_000 }).catch(() => null),

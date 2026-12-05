@@ -1,19 +1,20 @@
 import {
-  AGENT_ROLES,
   type Agent,
-  type AgentInput,
+  AGENT_ROLES,
   agentDuplicateInputSchema,
+  type AgentInput,
   agentInputSchema,
   type PermissionId,
 } from '@agentport/shared';
 import { z } from 'zod';
+
 import { hasAnyGrant } from '../../lib/access.js';
 import type { AgentFiles } from '../../lib/api.js';
 import {
   type AgentInstruction,
+  agentInstructions as instructionItems,
   type AgentSection,
   type AgentTab,
-  agentInstructions as instructionItems,
   agentTabs as tabItems,
 } from '../../lib/detail-tabs.js';
 import { withFieldMessages } from '../../lib/form.js';

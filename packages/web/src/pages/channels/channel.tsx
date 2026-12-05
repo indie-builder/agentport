@@ -9,6 +9,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { ArrowLeft, Hash, Megaphone } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+
 import { AgentAvatar } from '../../components/agent/agent-avatar.js';
 import { Composer } from '../../components/chat/chat-thread/composer.js';
 import { MessagePane } from '../../components/chat/chat-thread/message-pane.js';

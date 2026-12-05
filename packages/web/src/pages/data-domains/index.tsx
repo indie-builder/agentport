@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import { Plus, Trash2 } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
+
 import { CrudCollection } from '../../components/crud-collection.js';
 import { useInspector } from '../../components/detail-inspector.js';
 import { ErrorState } from '../../components/states.js';

@@ -1,6 +1,7 @@
 import * as RL from '@openuidev/react-lang';
 import { ExternalLink } from 'lucide-react';
 import * as React from 'react';
+
 import { Button } from '../../components/ui/button.js';
 import {
   DatePicker,
@@ -23,7 +24,7 @@ import {
 import { Skeleton } from '../../components/ui/skeleton.js';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table.js';
 import { cn } from '../../lib/cn.js';
-import { type AnyRenderer, asArray, childProps, type RenderProps, SimpleTable, safeUrl, uniqueKeys } from './shared.js';
+import { type AnyRenderer, asArray, childProps, type RenderProps, safeUrl, SimpleTable, uniqueKeys } from './shared.js';
 
 type ColType = 'string' | 'number' | 'action';
 type EditableColumn = {

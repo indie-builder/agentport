@@ -4,12 +4,13 @@ import {
   AGENT_PACKAGE_MAX_BYTES,
   AGENT_PACKAGE_MAX_ENTRIES,
   AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES,
-  INDEX_FILE_NAME,
   idParams,
+  INDEX_FILE_NAME,
 } from '@agentport/shared';
 import { inArray } from 'drizzle-orm';
 import type { Hono } from 'hono';
 import { z } from 'zod';
+
 import { authorize, authorizeObject, authorizeResourceAccess, requireUser } from '../../http/access.js';
 import { attachmentResponse } from '../../http/attachment.js';
 import { requestBodyLimit } from '../../http/body-limit.js';
@@ -24,8 +25,8 @@ import { authorizeAgent, authorizedAgent } from './access.js';
 import {
   buildAgentPackage,
   importAgentPackage,
-  type PackageResourceAuthorization,
   packAgentPackage,
+  type PackageResourceAuthorization,
   parseAgentPackage,
 } from './package.js';
 import { auditAgent } from './use-cases.js';

@@ -1,6 +1,7 @@
 import * as P from '@ui-sdk/react/accordion';
 import { ChevronDownIcon } from 'lucide-react';
 import type { ComponentProps } from 'react';
+
 import { mergeClassName, type OptClass, styled } from '@/components/ui/part-class';
 import { cn } from '@/lib/cn';
 

@@ -4,11 +4,12 @@ import {
   action,
   type ComponentRenderer,
   createLibrary,
-  type DefinedComponent,
   defineComponent,
+  type DefinedComponent,
   type Library,
   reactive,
 } from '@openuidev/react-lang';
+
 import { OPENUI_RENDERERS } from './components/index.js';
 
 type AnyRenderer = ComponentRenderer<never>;

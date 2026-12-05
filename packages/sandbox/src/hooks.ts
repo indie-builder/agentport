@@ -1,5 +1,6 @@
 import { lstat, realpath } from 'node:fs/promises';
 import { isAbsolute, join, relative, sep } from 'node:path';
+
 import * as S from '@agentport/shared';
 import type { HookCallback, HookPermissionDecision } from '@anthropic-ai/claude-agent-sdk';
 

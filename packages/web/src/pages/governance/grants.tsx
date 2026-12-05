@@ -4,6 +4,7 @@ import { KeyRound, Plus, ShieldCheck } from 'lucide-react';
 import { useRef, useState } from 'react';
 import { Controller } from 'react-hook-form';
 import { z } from 'zod';
+
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { CursorListFooter } from '../../components/cursor-list-footer.js';
 import { DataTable } from '../../components/data-table.js';

@@ -5,6 +5,7 @@ import * as C from '@ui-sdk/react/command';
 import { useShortcut, useShortcutHint } from '@ui-sdk/react/shortcuts';
 import { Search } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+
 import {
   BUILD_MENU,
   canAny,

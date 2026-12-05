@@ -1,6 +1,7 @@
 import { useIsStreaming, useStateField } from '@openuidev/react-lang';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import * as React from 'react';
+
 import { Markdown } from '../../components/markdown.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { Button } from '../../components/ui/button.js';
@@ -276,7 +277,7 @@ function ImageGallery({ props }: RenderProps<{ images: Array<{ src: string; alt?
     <div className="flex min-w-0 flex-col gap-2">
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
         {visible.map((img, i) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: 图片 URL 可能重复，需要索引消除冲突
+          // oxlint-disable-next-line react/no-array-index-key -- 图片 URL 可能重复，需要索引消除冲突
           <figure key={`${img.src}-${i}`} className="min-w-0">
             <Button
               type="button"
@@ -445,7 +446,7 @@ export const CONTENT_RENDERERS: Record<string, AnyRenderer> = {
     return (
       <div className="flex flex-wrap items-center gap-1.5">
         {tags.map((tag, i) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: 标签由模型按顺序生成，文本可能重复
+          // oxlint-disable-next-line react/no-array-index-key -- 标签由模型按顺序生成，文本可能重复
           <StatusBadge key={`${tag}-${i}`} tone="default" className={cls}>
             <span className="truncate">{tag}</span>
           </StatusBadge>

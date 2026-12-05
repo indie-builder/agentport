@@ -1,5 +1,6 @@
 import type { CollapsiblePanelState } from '@ui-sdk/react/collapsible';
 import type { ComponentProps } from 'react';
+
 import { cn } from '../lib/cn.js';
 import { CollapsibleContent as Base } from './ui/collapsible.js';
 

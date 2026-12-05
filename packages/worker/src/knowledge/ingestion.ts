@@ -1,10 +1,12 @@
 import { mkdir, readFile } from 'node:fs/promises';
+
 import * as core from '@agentport/core';
 import { type Database, repo, schema } from '@agentport/db';
 import * as shared from '@agentport/shared';
 import { and, eq, isNull, ne } from 'drizzle-orm';
 import pLimit from 'p-limit';
 import type { Logger } from 'pino';
+
 import type { Config } from '../config.js';
 import { KnowledgeCancelled, type KnowledgeConnector, sleepAborted } from './connector-kit.js';
 import { type ChunkDraft, KnowledgeParseError, type ParsedDocument, type ParsedImage } from './parsing.js';
@@ -464,7 +466,7 @@ export async function ingestContent(
     throw new Error('知识库音频转录配置已变化，请重试本次摄取');
 
   const verMeta = {
-    ...(input.versionMetadata ?? {}),
+    ...input.versionMetadata,
     ...(parsed.audio ? { audio: parsed.audio } : {}),
     ...(draft ? { publication: 'draft' as const, indexingJobId: input.jobId } : {}),
   };

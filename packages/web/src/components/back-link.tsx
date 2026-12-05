@@ -1,5 +1,6 @@
 import { useNavigate } from '@tanstack/react-router';
 import { ArrowLeft } from 'lucide-react';
+
 import { buttonVariants } from './ui/button.js';
 
 export function BackLink({ to, label, showLabel = false }: { to: string; label: string; showLabel?: boolean }) {

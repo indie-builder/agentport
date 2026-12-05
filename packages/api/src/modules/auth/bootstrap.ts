@@ -1,5 +1,6 @@
 import { type Database, repo } from '@agentport/db';
 import { hashPassword } from 'better-auth/crypto';
+
 import type { Config } from '../../config.js';
 import { BOOTSTRAP_ADMIN_BUSINESS_ID as ADMIN_ID } from './types.js';
 

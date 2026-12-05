@@ -10,8 +10,7 @@ const JAR_SHA256 = '936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e05
 const HEAVY_WORKERS = Math.min(8, Math.max(4, availableParallelism() - 2));
 
 type CheckSpec = { name: string; dir: string; tla: string; cfg: string; workers?: number } & (
-  | { kind: 'pass' }
-  | { kind: 'expect-fail' | 'finding'; invariant: string }
+  { kind: 'pass' } | { kind: 'expect-fail' | 'finding'; invariant: string }
 );
 
 const CHECKS: CheckSpec[] = [

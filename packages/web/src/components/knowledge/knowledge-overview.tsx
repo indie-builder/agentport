@@ -5,6 +5,7 @@ import { Link } from '@tanstack/react-router';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { Copy, Image, Users } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+
 import { formatDateTime, formatRelative } from '../../lib/format.js';
 import {
   agentsQuery,
