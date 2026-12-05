@@ -3,32 +3,8 @@ import { type ComponentProps, type ReactNode, useRef, useState } from 'react';
 import { cn } from '../lib/cn.js';
 import { useDialogClose } from '../lib/dialog-guard.js';
 import { toastError } from '../lib/toast.js';
-import {
-  AlertDialog,
-  AlertDialogBackdrop,
-  AlertDialogClose,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from './ui/alert-dialog.js';
+import * as AD from './ui/alert-dialog.js';
 import { Button, buttonVariants } from './ui/button.js';
-
-interface ConfirmDialogProps {
-  open: boolean;
-  onClose: () => void;
-  title: string;
-  description: string;
-  confirmLabel?: string;
-  children?: ReactNode;
-  confirmDisabled?: boolean;
-  tone?: 'danger' | 'default';
-  onConfirm: () => Promise<unknown>;
-  onError?: (error: unknown) => void;
-  onCancel?: () => void;
-  finalFocus?: ComponentProps<typeof AlertDialogContent>['finalFocus'];
-}
 
 export function ConfirmDialog({
   open,
@@ -43,12 +19,25 @@ export function ConfirmDialog({
   onError,
   onCancel,
   finalFocus,
-}: ConfirmDialogProps) {
+}: {
+  open: boolean;
+  onClose: () => void;
+  title: string;
+  description: string;
+  confirmLabel?: string;
+  children?: ReactNode;
+  confirmDisabled?: boolean;
+  tone?: 'danger' | 'default';
+  onConfirm: () => Promise<unknown>;
+  onError?: (error: unknown) => void;
+  onCancel?: () => void;
+  finalFocus?: ComponentProps<typeof AD.AlertDialogContent>['finalFocus'];
+}) {
   const dialog = useDialogClose(onClose, open);
   const [pending, setPending] = useState(false);
   const pendingRef = useRef(false);
 
-  const confirm = async (): Promise<void> => {
+  const confirm = async () => {
     if (confirmDisabled || pendingRef.current) return;
     pendingRef.current = true;
     setPending(true);
@@ -65,7 +54,7 @@ export function ConfirmDialog({
   };
 
   return (
-    <AlertDialog
+    <AD.AlertDialog
       open={dialog.open}
       dismissible={!pending}
       onOpenChange={(next, details) => {
@@ -80,35 +69,33 @@ export function ConfirmDialog({
       }}
       onOpenChangeComplete={dialog.onOpenChangeComplete}
     >
-      <AlertDialogBackdrop />
-      <AlertDialogContent
+      <AD.AlertDialogBackdrop />
+      <AD.AlertDialogContent
         padding="none"
         gap="none"
         className="flex max-h-[80dvh] w-[calc(100%-2rem)] max-w-md flex-col overflow-hidden sm:max-w-md"
         {...(finalFocus === undefined ? {} : { finalFocus })}
       >
-        <AlertDialogHeader bordered padding="md" className="shrink-0">
-          <AlertDialogTitle>{title}</AlertDialogTitle>
-        </AlertDialogHeader>
+        <AD.AlertDialogHeader bordered padding="md" className="shrink-0">
+          <AD.AlertDialogTitle>{title}</AD.AlertDialogTitle>
+        </AD.AlertDialogHeader>
         <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
           <div className="flex gap-3">
             <div
               className={cn(
                 'flex size-10 shrink-0 items-center justify-center rounded-full',
-                tone === 'default'
-                  ? 'bg-sunken text-muted-foreground'
-                  : 'bg-danger-soft text-danger',
+                tone === 'default' ? 'bg-sunken text-muted-foreground' : 'bg-danger-soft text-danger',
               )}
             >
               <AlertTriangle className="size-5" aria-hidden="true" />
             </div>
             <div className="flex min-w-0 flex-1 flex-col gap-3 pt-1">
-              <AlertDialogDescription leading="relaxed">{description}</AlertDialogDescription>
+              <AD.AlertDialogDescription leading="relaxed">{description}</AD.AlertDialogDescription>
               {children}
             </div>
           </div>
-          <AlertDialogFooter className="mt-5">
-            <AlertDialogClose
+          <AD.AlertDialogFooter className="mt-5">
+            <AD.AlertDialogClose
               disabled={pending}
               data-disabled={pending ? '' : undefined}
               className={buttonVariants({ variant: 'ghost' })}
@@ -116,22 +103,20 @@ export function ConfirmDialog({
               data-size="default"
             >
               取消
-            </AlertDialogClose>
+            </AD.AlertDialogClose>
             <Button
               variant={tone === 'default' ? 'default' : 'destructive'}
               disabled={pending || confirmDisabled}
               aria-busy={pending}
-              {...(!pending && !confirmLabel.startsWith('确认')
-                ? { 'aria-label': `确认${confirmLabel}` }
-                : {})}
+              {...(!pending && !confirmLabel.startsWith('确认') ? { 'aria-label': `确认${confirmLabel}` } : {})}
               data-agent-confirm={description}
               onClick={() => void confirm()}
             >
               {pending ? '处理中…' : confirmLabel}
             </Button>
-          </AlertDialogFooter>
+          </AD.AlertDialogFooter>
         </div>
-      </AlertDialogContent>
-    </AlertDialog>
+      </AD.AlertDialogContent>
+    </AD.AlertDialog>
   );
 }

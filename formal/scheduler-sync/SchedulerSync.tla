@@ -1,7 +1,7 @@
 ---- MODULE SchedulerSync ----
 EXTENDS Naturals
 
-CONSTANTS Syncers, MaxGen
+CONSTANTS Syncers, MaxGen, BugMode
 
 VARIABLES dbGen, redisGen, snapshots, maxWritten
 
@@ -20,7 +20,7 @@ DbUpdate ==
   /\ UNCHANGED <<redisGen, snapshots, maxWritten>>
 
 BeginSync(s) ==
-  /\ InFlight = {}
+  /\ (BugMode = "concurrent_sync" \/ InFlight = {})
   /\ s \notin InFlight
   /\ snapshots' = [snapshots EXCEPT ![s] = dbGen]
   /\ UNCHANGED <<dbGen, redisGen, maxWritten>>

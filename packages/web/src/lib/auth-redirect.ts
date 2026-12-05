@@ -1,36 +1,28 @@
-const INTERNAL_ORIGIN = 'http://app.invalid';
-const MAX_INTERNAL_PATH_LENGTH = 2048;
+const ORIGIN = 'http://app.invalid';
 
-/**
- * 站内路径的信任边界：只接受应用内的绝对路径。
- * 先拒绝反斜杠、空白与超长值，再用 URL 解析兜底挡住 `/\evil`、控制字符被规范化成 `//evil` 等绕法。
- */
-export function safeInternalPath(value: unknown): string | undefined {
-  if (
-    typeof value !== 'string' ||
-    value.length > MAX_INTERNAL_PATH_LENGTH ||
-    !value.startsWith('/') ||
-    value.startsWith('//') ||
-    /[\\\s]/.test(value)
-  )
+export function safeInternalPath(v: unknown): string | undefined {
+  if (typeof v !== 'string' || v.length > 2048 || !v.startsWith('/') || v.startsWith('//') || /[\\\s]/.test(v))
     return undefined;
-  let url: URL;
+  let u: URL;
   try {
-    url = new URL(value, INTERNAL_ORIGIN);
+    u = new URL(v, ORIGIN);
   } catch {
     return undefined;
   }
-  if (url.origin !== INTERNAL_ORIGIN || /^\/login\/?$/.test(url.pathname)) return undefined;
-  if (!url.pathname.startsWith('/') || url.pathname.startsWith('//')) return undefined;
-  return `${url.pathname}${url.search}${url.hash}`;
+  if (
+    u.origin !== ORIGIN ||
+    /^\/login\/?$/.test(u.pathname) ||
+    !u.pathname.startsWith('/') ||
+    u.pathname.startsWith('//')
+  )
+    return undefined;
+  return `${u.pathname}${u.search}${u.hash}`;
 }
 
-export function resolveReturnTo(value: unknown): string {
-  return safeInternalPath(value) ?? '/';
-}
+export const resolveReturnTo = (v: unknown): string => safeInternalPath(v) ?? '/';
 
 export function loginPath(returnTo: unknown, reason?: 'expired'): string {
-  const params = new URLSearchParams({ returnTo: resolveReturnTo(returnTo) });
-  if (reason !== undefined) params.set('reason', reason);
-  return `/login?${params.toString()}`;
+  const p = new URLSearchParams({ returnTo: resolveReturnTo(returnTo) });
+  if (reason) p.set('reason', reason);
+  return `/login?${p.toString()}`;
 }

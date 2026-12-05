@@ -1,35 +1,32 @@
 import type { ReactNode } from 'react';
 import { cn } from '../lib/cn.js';
 
-export function Page({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <div data-slot="page" className={cn('flex h-full min-h-0 min-w-0 flex-col gap-4', className)}>
-      {children}
-    </div>
-  );
-}
+export const Page = ({ children, className }: { children: ReactNode; className?: string }) => (
+  <div data-slot="page" className={cn('flex h-full min-h-0 min-w-0 flex-col gap-4', className)}>
+    {children}
+  </div>
+);
 
-export function PageTopbar({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <div data-slot="page-topbar" className={cn('flex min-w-0 shrink-0 flex-col gap-3', className)}>
-      {children}
-    </div>
-  );
-}
+export const PageTopbar = ({ children, className }: { children: ReactNode; className?: string }) => (
+  <div data-slot="page-topbar" className={cn('flex min-w-0 shrink-0 flex-col gap-3', className)}>
+    {children}
+  </div>
+);
 
-export function PageBody({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <div
-      data-slot="page-body"
-      className={cn(
-        'flex min-h-0 min-w-0 flex-1 flex-col gap-6 overflow-y-auto [&>*]:shrink-0',
-        className,
-      )}
-    >
-      {children}
-    </div>
-  );
-}
+export const PageBody = ({ children, className }: { children: ReactNode; className?: string }) => (
+  <div
+    data-slot="page-body"
+    className={cn('flex min-h-0 min-w-0 flex-1 flex-col gap-6 overflow-y-auto [&>*]:shrink-0', className)}
+  >
+    {children}
+  </div>
+);
+
+export const PageToolbar = ({ children, className }: { children: ReactNode; className?: string }) => (
+  <div data-slot="page-toolbar" className={cn('flex min-w-0 flex-wrap items-center gap-2', className)}>
+    {children}
+  </div>
+);
 
 export function PageHeader({
   title,
@@ -51,16 +48,12 @@ export function PageHeader({
   const heading = (
     <div className="flex min-w-0 flex-wrap items-center gap-2">
       <h1 className="min-w-0 break-words text-lg font-medium tracking-heading text-fg">{title}</h1>
-      {eyebrow ? <div className="shrink-0">{eyebrow}</div> : null}
+      {eyebrow && <div className="shrink-0">{eyebrow}</div>}
     </div>
   );
-
   return (
-    <div
-      data-slot="page-header"
-      className={cn('flex min-h-12 flex-wrap items-center gap-4', className)}
-    >
-      {leading ? <div className="shrink-0">{leading}</div> : null}
+    <div data-slot="page-header" className={cn('flex min-h-12 flex-wrap items-center gap-4', className)}>
+      {leading && <div className="shrink-0">{leading}</div>}
       {subtitle == null ? (
         heading
       ) : (
@@ -69,29 +62,14 @@ export function PageHeader({
           <div className="min-w-0 truncate text-sm text-muted-foreground">{subtitle}</div>
         </div>
       )}
-      {description ? (
-        <p className="min-w-0 max-w-[60ch] break-words text-sm text-muted-foreground">
-          {description}
-        </p>
-      ) : null}
+      {description && <p className="min-w-0 max-w-[60ch] break-words text-sm text-muted-foreground">{description}</p>}
       <div className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-3">
-        {actions ? (
+        {actions && (
           <div className="flex min-w-0 flex-wrap items-center gap-2 [&>:last-child[data-variant=ghost][data-size=icon]]:-mr-2 [&>:last-child[data-variant=ghost][data-size=icon-sm]]:-mr-1.5">
             {actions}
           </div>
-        ) : null}
+        )}
       </div>
-    </div>
-  );
-}
-
-export function PageToolbar({ children, className }: { children: ReactNode; className?: string }) {
-  return (
-    <div
-      data-slot="page-toolbar"
-      className={cn('flex min-w-0 flex-wrap items-center gap-2', className)}
-    >
-      {children}
     </div>
   );
 }
@@ -118,29 +96,25 @@ export function PageSection({
       data-slot="page-section"
       className={cn('flex min-w-0 flex-col gap-4', divided && 'border-t pt-5', className)}
     >
-      {title || actions || description ? (
+      {(title || actions || description) && (
         <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
           <div className="flex min-w-0 flex-wrap items-baseline gap-x-3 gap-y-1">
-            {title ? (
-              <h2 className={cn('text-base font-medium text-fg', titleClassName)}>{title}</h2>
-            ) : null}
-            {description ? (
-              <p className="min-w-0 break-words text-sm text-muted-foreground">{description}</p>
-            ) : null}
+            {title && <h2 className={cn('text-base font-medium text-fg', titleClassName)}>{title}</h2>}
+            {description && <p className="min-w-0 break-words text-sm text-muted-foreground">{description}</p>}
           </div>
-          {actions ? (
+          {actions && (
             <div className="flex shrink-0 items-center gap-2 [&>:last-child[data-variant=ghost][data-size=icon]]:-mr-2 [&>:last-child[data-variant=ghost][data-size=icon-sm]]:-mr-1.5 [&>:last-child[data-variant=ghost][data-size=icon-xs]]:-mr-1.5 [&>:last-child[data-variant=ghost][data-size=sm]]:-mr-2.5 [&>:last-child[data-variant=ghost][data-size=default]]:-mr-2.5">
               {actions}
             </div>
-          ) : null}
+          )}
         </div>
-      ) : null}
+      )}
       {children}
     </section>
   );
 }
 
-export function PageNote({
+export const PageNote = ({
   title,
   description,
   action,
@@ -152,24 +126,14 @@ export function PageNote({
   action?: ReactNode;
   icon?: ReactNode;
   tone?: 'default' | 'danger';
-}) {
-  return (
-    <div
-      role={tone === 'danger' ? 'alert' : undefined}
-      className="flex flex-wrap items-center gap-x-3 gap-y-2 border-y py-5 text-sm"
-    >
-      {icon ? (
-        <span className={cn('shrink-0', tone === 'danger' ? 'text-danger' : 'text-subtle')}>
-          {icon}
-        </span>
-      ) : null}
-      <span className={cn('font-medium', tone === 'danger' ? 'text-danger' : 'text-fg')}>
-        {title}
-      </span>
-      {description ? (
-        <span className="min-w-0 break-words text-muted-foreground">{description}</span>
-      ) : null}
-      {action ? <div className="ml-auto shrink-0">{action}</div> : null}
-    </div>
-  );
-}
+}) => (
+  <div
+    role={tone === 'danger' ? 'alert' : undefined}
+    className="flex flex-wrap items-center gap-x-3 gap-y-2 border-y py-5 text-sm"
+  >
+    {icon && <span className={cn('shrink-0', tone === 'danger' ? 'text-danger' : 'text-subtle')}>{icon}</span>}
+    <span className={cn('font-medium', tone === 'danger' ? 'text-danger' : 'text-fg')}>{title}</span>
+    {description && <span className="min-w-0 break-words text-muted-foreground">{description}</span>}
+    {action && <div className="ml-auto shrink-0">{action}</div>}
+  </div>
+);

@@ -1,22 +1,6 @@
-import {
-  ACTION_STEPS,
-  builtInValidators,
-  FormNameContext,
-  FormValidationContext,
-  type FormValidationContextValue,
-  type ParsedRule,
-  parseStructuredRules,
-  useFormName,
-  useFormValidation,
-  useIsStreaming,
-  useSetDefaultValue,
-  useStateField,
-  useTriggerAction,
-  type ValidatorFn,
-  validate,
-} from '@openuidev/react-lang';
+import * as RL from '@openuidev/react-lang';
 import { CircleAlert } from 'lucide-react';
-import { createContext, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
+import * as React from 'react';
 import { Button as UiButton } from '../../components/ui/button.js';
 import { Checkbox, CheckboxGroup } from '../../components/ui/checkbox.js';
 import {
@@ -46,356 +30,241 @@ import {
   NumberInputIncrement,
 } from '../../components/ui/number-input.js';
 import { RadioGroup, RadioGroupItem } from '../../components/ui/radio-group.js';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../../components/ui/select.js';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '../../components/ui/select.js';
 import { Slider } from '../../components/ui/slider.js';
 import { Switch } from '../../components/ui/switch.js';
 import { Textarea } from '../../components/ui/textarea.js';
 import { ToggleGroup, ToggleGroupItem } from '../../components/ui/toggle-group.js';
 import { cn } from '../../lib/cn.js';
-import { childProps, isActionPlan, type RenderProps } from './shared.js';
+import { type AnyRenderer, childProps, isActionPlan, type RenderProps } from './shared.js';
 
 type Rules = Record<string, string | number | boolean | undefined>;
-
-interface FieldWiring {
+type FieldWiring = {
   controlId: string;
   labelId: string;
   label: string;
   required: boolean;
   describedBy: string | undefined;
-}
+};
+type BaseField = { name: string; rules?: Rules; value?: unknown };
 
-const FieldWiringContext = createContext<FieldWiring | null>(null);
-const LABELABLE_INPUTS = new Set(['Input', 'TextArea', 'Select', 'DatePicker']);
-const EMPTY_RULES: readonly ParsedRule[] = [];
-const INVALID_DATE_SENTINEL = '__openui_invalid_date__';
-const INVALID_DATE_RULES: readonly ParsedRule[] = [{ type: 'validDate' }];
-const SLIDER_CUSTOM_RULE_KEYS = new Set(['min', 'max', 'numeric']);
-
-function checkSliderBound(value: unknown, arg: number | string | undefined, kind: 'min' | 'max') {
-  if (value == null || (Array.isArray(value) && value.length === 0)) return undefined;
-  if (!Array.isArray(value)) return builtInValidators[kind]?.(value, arg);
-  const bound = Number(arg);
-  const fails = value.some((item) => {
-    const n = typeof item === 'number' ? item : Number.parseFloat(String(item));
-    return !Number.isNaN(n) && (kind === 'min' ? n < bound : n > bound);
-  });
-  if (!fails) return undefined;
-  return kind === 'min' ? `Must be at least ${bound}` : `Must be no more than ${bound}`;
-}
-
-const FORM_CUSTOM_VALIDATORS: Record<string, ValidatorFn> = {
-  validDate: (value) => (value === INVALID_DATE_SENTINEL ? '请输入有效的日期' : undefined),
-  sliderNumeric: (value) => {
-    if (value == null || (Array.isArray(value) && value.length === 0)) return undefined;
-    if (Array.isArray(value)) {
-      return value.every((item) => typeof item === 'number' && Number.isFinite(item))
-        ? undefined
-        : 'Must be a number';
-    }
-    return builtInValidators.numeric?.(value);
+const WiringCtx = React.createContext<FieldWiring | null>(null);
+const LABELABLE = new Set(['Input', 'TextArea', 'Select', 'DatePicker']);
+const EMPTY_RULES: readonly RL.ParsedRule[] = [];
+const INVALID_DATE = '__openui_invalid_date__';
+const INVALID_DATE_RULES: readonly RL.ParsedRule[] = [{ type: 'validDate' }];
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const BTN_VARIANTS = { primary: 'default', secondary: 'outline', tertiary: 'ghost' } as const;
+const BTN_SIZES = { 'extra-small': 'xs', small: 'sm', medium: 'default', large: 'lg' } as const;
+const ICON_SIZES = {
+  'extra-small': 'icon-xs',
+  small: 'icon-sm',
+  medium: 'icon',
+  large: 'icon-lg',
+} as const;
+const DESTRUCTIVE_GHOST = 'text-destructive hover:bg-danger-soft hover:text-destructive';
+const DESTRUCTIVE_STYLES = {
+  primary: {
+    variant: 'destructive' as const,
+    className: 'bg-destructive text-destructive-foreground shadow-2xs hover:bg-destructive/90',
   },
-  sliderMin: (value, arg) => checkSliderBound(value, arg, 'min'),
-  sliderMax: (value, arg) => checkSliderBound(value, arg, 'max'),
+  secondary: {
+    variant: 'outline' as const,
+    className: `border-destructive/40 ${DESTRUCTIVE_GHOST}`,
+  },
+  tertiary: { variant: 'ghost' as const, className: DESTRUCTIVE_GHOST },
+} as const;
+
+const checkSliderBound = (v: unknown, arg: number | string | undefined, kind: 'min' | 'max') => {
+  if (v == null || (Array.isArray(v) && !v.length)) return undefined;
+  if (!Array.isArray(v)) return RL.builtInValidators[kind]?.(v, arg);
+  const b = Number(arg);
+  const fails = v.some((x) => {
+    const n = typeof x === 'number' ? x : Number.parseFloat(String(x));
+    return !Number.isNaN(n) && (kind === 'min' ? n < b : n > b);
+  });
+  return fails ? (kind === 'min' ? `Must be at least ${b}` : `Must be no more than ${b}`) : undefined;
 };
 
-function splitSliderRules(rules: Rules | undefined) {
-  if (!rules) return { baseRules: undefined, extraRules: EMPTY_RULES };
-  const extra: ParsedRule[] = [];
-  const rest: Rules = {};
-  let stripped = false;
-  for (const [key, val] of Object.entries(rules)) {
-    if (!SLIDER_CUSTOM_RULE_KEYS.has(key)) {
-      rest[key] = val;
-      continue;
-    }
-    stripped = true;
-    if (key === 'numeric' && val === true) extra.push({ type: 'sliderNumeric' });
-    else if ((key === 'min' || key === 'max') && typeof val === 'number' && Number.isFinite(val)) {
-      extra.push({ type: key === 'min' ? 'sliderMin' : 'sliderMax', arg: val });
-    }
-  }
-  return {
-    baseRules: stripped ? rest : rules,
-    extraRules: extra.length > 0 ? extra : EMPTY_RULES,
-  };
-}
+const VALIDATORS: Record<string, RL.ValidatorFn> = {
+  validDate: (v) => (v === INVALID_DATE ? '请输入有效的日期' : undefined),
+  sliderNumeric: (v) =>
+    v == null || (Array.isArray(v) && !v.length)
+      ? undefined
+      : Array.isArray(v)
+        ? v.every((x) => typeof x === 'number' && Number.isFinite(x))
+          ? undefined
+          : 'Must be a number'
+        : RL.builtInValidators.numeric?.(v),
+  sliderMin: (v, a) => checkSliderBound(v, a, 'min'),
+  sliderMax: (v, a) => checkSliderBound(v, a, 'max'),
+};
 
-function inputTypeName(input: unknown): string | undefined {
-  return (input as { typeName?: string } | null | undefined)?.typeName;
-}
+const parseItems = <T extends object>(items: unknown[] | undefined, keep?: (x: T) => boolean): T[] =>
+  (items ?? []).map((raw) => childProps<T>(raw)).filter((x): x is T => Boolean(x) && (!keep || keep(x as T)));
 
-function parseChildItems<T extends object>(
-  items: unknown[] | undefined,
-  keep?: (item: T) => boolean,
-): T[] {
-  const out: T[] = [];
-  for (const raw of items ?? []) {
-    const item = childProps<T>(raw);
-    if (item && (!keep || keep(item))) out.push(item);
-  }
-  return out;
-}
-
-function controlA11y(error: string | undefined, wiring: FieldWiring | null) {
-  return {
-    'aria-invalid': error ? true : undefined,
-    'aria-required': wiring?.required ? true : undefined,
-  } as const;
-}
-
-function toggleGroupProps(
-  state: ReturnType<typeof useSelectionField>,
-  wiring: FieldWiring | null,
-  type: 'single' | 'multiple',
-) {
-  return {
-    'aria-labelledby': wiring?.labelId,
-    'aria-describedby': wiring?.describedBy,
-    ...controlA11y(state.error, wiring),
-    disabled: state.streaming,
-    multiple: type === 'multiple',
-    value: state.selection,
-    onValueChange: (next: string[]) => state.setSelection(next),
-  };
-}
-
-function useBooleanGroupField(
+function useOpenUiField(
   name: string,
-  value: Record<string, unknown> | undefined,
+  value: unknown,
   rules: Rules | undefined,
-  items: ReadonlyArray<{ name: string; defaultChecked?: boolean | undefined }>,
-  componentType: string,
+  opts?: {
+    componentType?: string;
+    defaultValue?: unknown;
+    extraRules?: readonly RL.ParsedRule[];
+    getValidationValue?: () => unknown;
+  },
 ) {
-  const defaultMap = useDefaultCheckedMap(items);
-  const field = useField(
+  const field = RL.useStateField(name, value);
+  const formName = RL.useFormName();
+  const validation = RL.useFormValidation();
+  const streaming = RL.useIsStreaming();
+  const wiring = React.useContext(WiringCtx);
+  RL.useSetDefaultValue({
+    ...(formName ? { formName } : {}),
+    ...(opts?.componentType ? { componentType: opts.componentType } : {}),
     name,
-    value,
-    rules,
-    defaultMap === undefined ? undefined : { componentType, defaultValue: defaultMap },
-  );
-  return { field, wiring: useFieldWiring(), aggregate: resolveBooleanGroup(items, field.value) };
-}
-
-function useFieldWiring() {
-  return useContext(FieldWiringContext);
-}
-
-function useFieldRules(
-  name: string,
-  rules: Rules | undefined,
-  getValue: () => unknown,
-  extraRules: readonly ParsedRule[] = EMPTY_RULES,
-) {
-  const validation = useFormValidation();
-  const streaming = useIsStreaming();
-  const parsed = useMemo(
-    () => [...extraRules, ...parseStructuredRules(rules)],
-    [rules, extraRules],
-  );
+    existingValue: field.value,
+    defaultValue: field.isReactive ? undefined : opts?.defaultValue,
+  });
+  const extra = opts?.extraRules ?? EMPTY_RULES;
+  const parsed = React.useMemo(() => [...extra, ...RL.parseStructuredRules(rules)], [rules, extra]);
   const hasRules = parsed.length > 0;
-  const getter = useRef(getValue);
-  getter.current = getValue;
-
-  useEffect(() => {
+  const getter = React.useRef(opts?.getValidationValue ?? (() => field.value));
+  getter.current = opts?.getValidationValue ?? (() => field.value);
+  React.useEffect(() => {
     if (streaming || !validation || !hasRules) return undefined;
     validation.registerField(name, parsed, () => getter.current());
     return () => validation.unregisterField(name);
   }, [name, parsed, validation, hasRules, streaming]);
-
-  return { validation, rules: parsed, hasRules, streaming };
-}
-
-function useField(
-  name: string,
-  value: unknown,
-  rules: Rules | undefined,
-  options?: {
-    componentType?: string;
-    defaultValue?: unknown;
-    extraRules?: readonly ParsedRule[];
-    getValidationValue?: () => unknown;
-  },
-) {
-  const field = useStateField(name, value);
-  const formName = useFormName();
-  useSetDefaultValue({
-    ...(formName ? { formName } : {}),
-    ...(options?.componentType ? { componentType: options.componentType } : {}),
-    name,
-    existingValue: field.value,
-    defaultValue: field.isReactive ? undefined : options?.defaultValue,
-  });
-  const {
-    validation,
-    rules: parsed,
-    hasRules,
-    streaming,
-  } = useFieldRules(
-    name,
-    rules,
-    options?.getValidationValue ?? (() => field.value),
-    options?.extraRules,
-  );
   const error = validation?.errors[name];
+  const a11y = {
+    'aria-invalid': error ? (true as const) : undefined,
+    'aria-required': wiring?.required ? (true as const) : undefined,
+  };
+  const setValue = (next: unknown) => {
+    field.setValue(next);
+    if (hasRules) validation?.clearFieldError(name);
+  };
+  const validate = (next: unknown = field.value) => {
+    if (hasRules) validation?.validateField(name, next, parsed);
+  };
   return {
     name,
+    id: wiring?.controlId ?? name,
+    wiring,
     value: field.value,
-    setValue: (next: unknown) => {
-      field.setValue(next);
-      if (hasRules) validation?.clearFieldError(name);
+    error,
+    streaming,
+    a11y,
+    groupA11y: { 'aria-labelledby': wiring?.labelId, ...a11y },
+    itemA11y: {
+      'aria-invalid': error ? (true as const) : undefined,
+      'aria-describedby': wiring?.describedBy,
     },
-    validate: (next: unknown = field.value) => {
-      if (hasRules) validation?.validateField(name, next, parsed);
+    setValue,
+    validate,
+    commit: (next: unknown) => {
+      setValue(next);
+      validate(next);
     },
     clearError: () => {
       if (hasRules) validation?.clearFieldError(name);
     },
-    error,
-    streaming,
   };
 }
 
-export function InputRenderer({
-  props,
-}: RenderProps<{
-  name: string;
+const LabelBlock = ({ label, description }: { label: string; description?: string | undefined }) => (
+  <FieldContent className="gap-0">
+    <FieldLabel variant="plain" tone="fg">
+      {label}
+    </FieldLabel>
+    {description ? <FieldDescription>{description}</FieldDescription> : null}
+  </FieldContent>
+);
+
+type TextInputProps = BaseField & {
   placeholder?: string;
   type?: 'text' | 'email' | 'password' | 'number' | 'url';
-  rules?: Rules;
-  value?: string;
-}>) {
-  const field = useField(props.name, props.value, props.rules);
-  const wiring = useFieldWiring();
-  const numberControlRef = useRef<HTMLInputElement | null>(null);
-  if (props.type === 'number') {
+  rows?: number;
+};
+
+function TextFieldControl({ multiline, props }: { multiline: boolean; props: TextInputProps }) {
+  const f = useOpenUiField(props.name, props.value, props.rules);
+  const numRef = React.useRef<HTMLInputElement | null>(null);
+  if (!multiline && props.type === 'number') {
     const num =
-      typeof field.value === 'number'
-        ? field.value
-        : typeof field.value === 'string' && field.value.trim() !== ''
-          ? Number(field.value.trim())
+      typeof f.value === 'number'
+        ? f.value
+        : typeof f.value === 'string' && f.value.trim()
+          ? Number(f.value.trim())
           : Number.NaN;
     return (
       <NumberInput
-        name={field.name}
+        name={f.name}
         value={Number.isFinite(num) ? num : null}
         format={{ useGrouping: false, maximumFractionDigits: 12 }}
-        disabled={field.streaming}
-        onValueChange={(next, details) => {
-          if (details.reason === 'input-commit') {
-            const raw = numberControlRef.current?.value.trim() ?? '';
-            if (raw !== '' && Number.isFinite(Number(raw))) {
-              details.cancel();
-              return;
-            }
+        disabled={f.streaming}
+        onValueChange={(next, d) => {
+          const raw = numRef.current?.value.trim() ?? '';
+          if (d.reason === 'input-commit' && raw && Number.isFinite(Number(raw))) {
+            d.cancel();
+            return;
           }
-          field.setValue(next === null ? '' : String(next));
+          f.setValue(next === null ? '' : String(next));
         }}
-        onValueCommit={(next) => field.validate(next === null ? '' : String(next))}
+        onValueCommit={(next) => f.validate(next === null ? '' : String(next))}
       >
         <NumberInputGroup>
           <NumberInputDecrement />
           <NumberInputControl
-            ref={numberControlRef}
-            id={wiring?.controlId ?? field.name}
+            ref={numRef}
+            id={f.id}
             placeholder={props.placeholder ?? ''}
-            {...controlA11y(field.error, wiring)}
-            onBlur={(event) => field.validate(event.currentTarget.value)}
+            {...f.a11y}
+            onBlur={(e) => f.validate(e.currentTarget.value)}
           />
           <NumberInputIncrement />
         </NumberInputGroup>
       </NumberInput>
     );
   }
-  return (
-    <Input
-      id={wiring?.controlId ?? field.name}
-      name={field.name}
-      placeholder={props.placeholder ?? ''}
-      type={props.type ?? 'text'}
-      value={field.value == null ? '' : String(field.value)}
-      disabled={field.streaming}
-      {...controlA11y(field.error, wiring)}
-      onChange={(event) => field.setValue(event.target.value)}
-      onBlur={(event) => field.validate(event.target.value)}
-    />
+  const common = {
+    id: f.id,
+    name: f.name,
+    placeholder: props.placeholder ?? '',
+    value: f.value == null ? '' : String(f.value),
+    disabled: f.streaming,
+    ...f.a11y,
+    onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => f.setValue(e.target.value),
+    onBlur: (e: React.FocusEvent<HTMLInputElement | HTMLTextAreaElement>) => f.validate(e.target.value),
+  };
+  return multiline ? (
+    <Textarea rows={props.rows ?? 3} {...common} />
+  ) : (
+    <Input type={props.type ?? 'text'} {...common} />
   );
 }
 
-export function TextAreaRenderer({
+function SelectRenderer({
   props,
-}: RenderProps<{
-  name: string;
-  placeholder?: string;
-  rows?: number;
-  rules?: Rules;
-  value?: string;
-}>) {
-  const field = useField(props.name, props.value, props.rules);
-  const wiring = useFieldWiring();
-  return (
-    <Textarea
-      id={wiring?.controlId ?? field.name}
-      name={field.name}
-      placeholder={props.placeholder ?? ''}
-      rows={props.rows ?? 3}
-      value={field.value == null ? '' : String(field.value)}
-      disabled={field.streaming}
-      {...controlA11y(field.error, wiring)}
-      onChange={(event) => field.setValue(event.target.value)}
-      onBlur={(event) => field.validate(event.target.value)}
-    />
-  );
-}
-
-export const LabelRenderer = ({ props }: RenderProps<{ text: string }>) => (
-  <span className="text-sm font-medium text-fg">{props.text}</span>
-);
-
-export function SelectRenderer({
-  props,
-}: RenderProps<{
-  name: string;
-  items: unknown[];
-  placeholder?: string;
-  rules?: Rules;
-  value?: string;
-  size?: 'small' | 'medium' | 'large';
-}>) {
-  const field = useField(props.name, props.value, props.rules);
-  const wiring = useFieldWiring();
-  const items = parseChildItems<{ value: string; label: string }>(props.items, (x) =>
-    Boolean(x.value),
-  );
-  const value = typeof field.value === 'string' ? field.value : '';
+}: RenderProps<BaseField & { items: unknown[]; placeholder?: string; size?: 'small' | 'medium' | 'large' }>) {
+  const f = useOpenUiField(props.name, props.value, props.rules);
+  const items = parseItems<{ value: string; label: string }>(props.items, (x) => Boolean(x.value));
+  const val = typeof f.value === 'string' ? f.value : '';
   return (
     <Select
-      value={value === '' ? null : value}
-      items={items.map((item) => ({ value: item.value, label: item.label }))}
-      disabled={field.streaming}
-      onValueChange={(next) => {
-        const selected = typeof next === 'string' ? next : '';
-        field.setValue(selected);
-        field.validate(selected);
-      }}
+      value={val || null}
+      items={items}
+      disabled={f.streaming}
+      onValueChange={(next) => f.commit(typeof next === 'string' ? next : '')}
     >
-      <SelectTrigger
-        id={wiring?.controlId ?? field.name}
-        size={props.size === 'small' ? 'sm' : 'default'}
-        {...controlA11y(field.error, wiring)}
-        className="w-full"
-      >
+      <SelectTrigger id={f.id} size={props.size === 'small' ? 'sm' : 'default'} {...f.a11y} className="w-full">
         <SelectValue placeholder={props.placeholder ?? '请选择...'} />
       </SelectTrigger>
       <SelectContent>
-        {items.map((item) => (
-          <SelectItem key={item.value} value={item.value}>
-            {item.label}
+        {items.map((x) => (
+          <SelectItem key={x.value} value={x.value}>
+            {x.label}
           </SelectItem>
         ))}
       </SelectContent>
@@ -403,115 +272,74 @@ export function SelectRenderer({
   );
 }
 
-export const SelectItemRenderer = () => null;
+const isoDate = (v: unknown) => (typeof v === 'string' && ISO_DATE.test(v.slice(0, 10)) ? v.slice(0, 10) : null);
+const afterMicrotasks = (fn: () => void) => queueMicrotask(() => queueMicrotask(fn));
 
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
-
-function isoDate(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const date = value.slice(0, 10);
-  return ISO_DATE.test(date) ? date : null;
-}
-
-function runAfterMicrotasks(fn: () => void) {
-  queueMicrotask(() => queueMicrotask(fn));
-}
-
-export function DatePickerRenderer({
-  props,
-}: RenderProps<{
-  name: string;
-  mode?: 'single' | 'range';
-  rules?: Rules;
-  value?: unknown;
-}>) {
-  const pickerRef = useRef<HTMLDivElement>(null);
-  const hasInvalidDateText = () => pickerRef.current?.hasAttribute('data-invalid') ?? false;
-  const isFocusWithinPicker = (target: EventTarget | null) =>
-    target instanceof Node && Boolean(pickerRef.current?.contains(target));
-  const latestValueRef = useRef<unknown>(props.value);
-  const field = useField(props.name, props.value, props.rules, {
+function DatePickerRenderer({ props }: RenderProps<BaseField & { mode?: 'single' | 'range' }>) {
+  const pickerRef = React.useRef<HTMLDivElement>(null);
+  const isInvalid = () => pickerRef.current?.hasAttribute('data-invalid') ?? false;
+  const inPicker = (t: EventTarget | null) => t instanceof Node && Boolean(pickerRef.current?.contains(t));
+  const latestRef = React.useRef<unknown>(props.value);
+  const f = useOpenUiField(props.name, props.value, props.rules, {
     extraRules: INVALID_DATE_RULES,
-    getValidationValue: () =>
-      hasInvalidDateText() ? INVALID_DATE_SENTINEL : latestValueRef.current,
+    getValidationValue: () => (isInvalid() ? INVALID_DATE : latestRef.current),
   });
-  latestValueRef.current = field.value;
-  const wiring = useFieldWiring();
+  latestRef.current = f.value;
   const mode = props.mode ?? 'single';
-  const selected = mode === 'range' ? null : isoDate(field.value);
   const rv =
-    mode === 'range' && typeof field.value === 'object' && field.value !== null
-      ? (field.value as { from?: unknown; to?: unknown })
+    mode === 'range' && typeof f.value === 'object' && f.value !== null
+      ? (f.value as { from?: unknown; to?: unknown })
       : undefined;
-  const from = isoDate(rv?.from);
-  const to = isoDate(rv?.to);
-  const range = from && to ? ([from, to] as [string, string]) : null;
-  const monthSeed = selected ?? from;
-
-  const scheduleValidation = (relatedTarget: EventTarget | null = null) => {
-    const withinRangeGroup = mode === 'range' && isFocusWithinPicker(relatedTarget);
-    runAfterMicrotasks(() => {
-      if (hasInvalidDateText()) field.validate(INVALID_DATE_SENTINEL);
-      else if (!withinRangeGroup) field.validate(latestValueRef.current);
+  const selected = mode === 'range' ? null : isoDate(f.value);
+  const [from, to] = [isoDate(rv?.from), isoDate(rv?.to)];
+  const seed = selected ?? from;
+  const scheduleVal = (rel: EventTarget | null = null) => {
+    const within = mode === 'range' && inPicker(rel);
+    afterMicrotasks(() => {
+      if (isInvalid()) f.validate(INVALID_DATE);
+      else if (!within) f.validate(latestRef.current);
     });
   };
-
-  const handleInput = (text: string) => {
-    runAfterMicrotasks(() => {
-      if (hasInvalidDateText()) field.validate(INVALID_DATE_SENTINEL);
-      else if (text.trim() === '' && mode !== 'range') field.validate(latestValueRef.current);
-      else field.clearError();
-    });
-  };
-
-  const inputHandlers = {
-    onInput: (event: React.FormEvent<HTMLInputElement>) => handleInput(event.currentTarget.value),
-    onBlur: (event: React.FocusEvent<HTMLInputElement>) => scheduleValidation(event.relatedTarget),
-    onKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => {
-      if (event.key === 'Enter') scheduleValidation(event.currentTarget);
+  const handlers = {
+    onInput: (e: React.FormEvent<HTMLInputElement>) => {
+      const text = e.currentTarget.value;
+      afterMicrotasks(() => {
+        if (isInvalid()) f.validate(INVALID_DATE);
+        else if (!text.trim() && mode !== 'range') f.validate(latestRef.current);
+        else f.clearError();
+      });
+    },
+    onBlur: (e: React.FocusEvent<HTMLInputElement>) => scheduleVal(e.relatedTarget),
+    onKeyDown: (e: React.KeyboardEvent<HTMLInputElement>) => {
+      if (e.key === 'Enter') scheduleVal(e.currentTarget);
     },
   };
-
   return (
     <DatePicker
       ref={pickerRef}
       mode={mode}
-      name={field.name}
-      value={mode === 'range' ? range : selected}
-      {...(monthSeed ? { defaultMonth: monthSeed.slice(0, 7) } : {})}
-      disabled={field.streaming}
-      onValueChange={(next, details) => {
+      name={f.name}
+      value={mode === 'range' ? (from && to ? ([from, to] as [string, string]) : null) : selected}
+      {...(seed ? { defaultMonth: seed.slice(0, 7) } : {})}
+      disabled={f.streaming}
+      onValueChange={(next, d) => {
         if (mode === 'range') {
-          const start = Array.isArray(next) ? next[0] : undefined;
-          const end = Array.isArray(next) ? next[1] : undefined;
-          const value =
-            typeof start === 'string' && start !== '' && typeof end === 'string' && end !== ''
-              ? { from: start, to: end }
-              : '';
-          latestValueRef.current = value;
-          field.setValue(value);
-          const related =
-            details.event && 'relatedTarget' in details.event ? details.event.relatedTarget : null;
-          const movingWithinRange =
-            details.reason === 'input-commit' &&
-            value === '' &&
-            (isFocusWithinPicker(related) || isFocusWithinPicker(document.activeElement));
-          if (!movingWithinRange) field.validate(value);
+          const [s, e] = Array.isArray(next) ? next : [];
+          const val = typeof s === 'string' && s && typeof e === 'string' && e ? { from: s, to: e } : '';
+          latestRef.current = val;
+          f.setValue(val);
+          const rel = d.event && 'relatedTarget' in d.event ? d.event.relatedTarget : null;
+          if (!(d.reason === 'input-commit' && val === '' && (inPicker(rel) || inPicker(document.activeElement))))
+            f.validate(val);
           return;
         }
-        const value = typeof next === 'string' ? next : '';
-        latestValueRef.current = value;
-        field.setValue(value);
-        field.validate(value);
+        const val = typeof next === 'string' ? next : '';
+        latestRef.current = val;
+        f.commit(val);
       }}
     >
       <DatePickerGroup>
-        <DatePickerInput
-          id={wiring?.controlId ?? field.name}
-          placeholder={mode === 'range' ? '开始日期' : '选择日期'}
-          {...controlA11y(field.error, wiring)}
-          {...inputHandlers}
-        />
+        <DatePickerInput id={f.id} placeholder={mode === 'range' ? '开始日期' : '选择日期'} {...f.a11y} {...handlers} />
         {mode === 'range' ? (
           <>
             <span aria-hidden="true" className="text-muted-foreground select-none">
@@ -520,10 +348,10 @@ export function DatePickerRenderer({
             <DatePickerInput
               end
               placeholder="结束日期"
-              aria-label={wiring?.label ? `${wiring.label} 结束日期` : '结束日期'}
-              {...controlA11y(field.error, wiring)}
-              aria-describedby={wiring?.describedBy}
-              {...inputHandlers}
+              aria-label={f.wiring?.label ? `${f.wiring.label} 结束日期` : '结束日期'}
+              {...f.a11y}
+              aria-describedby={f.wiring?.describedBy}
+              {...handlers}
             />
           </>
         ) : null}
@@ -535,46 +363,47 @@ export function DatePickerRenderer({
   );
 }
 
-function finiteNumbers(value: unknown): number[] {
-  return Array.isArray(value)
-    ? value.filter((item): item is number => typeof item === 'number' && Number.isFinite(item))
-    : [];
-}
-
-function resolveSliderValues(fieldValue: unknown, defaultValue: unknown, min: number): number[] {
-  if (fieldValue == null) {
-    const initial = finiteNumbers(defaultValue);
-    return initial.length > 0 ? initial : [min];
+const finiteNums = (v: unknown) =>
+  Array.isArray(v) ? v.filter((x): x is number => typeof x === 'number' && Number.isFinite(x)) : [];
+const resolveSlider = (val: unknown, def: unknown, min: number): number[] => {
+  if (val == null || Array.isArray(val)) {
+    const a = finiteNums(val ?? def);
+    return a.length ? a : [min];
   }
-  if (Array.isArray(fieldValue)) {
-    const filtered = finiteNumbers(fieldValue);
-    return filtered.length > 0 ? filtered : [min];
-  }
-  return typeof fieldValue === 'number' && Number.isFinite(fieldValue) ? [fieldValue] : [min];
-}
+  return typeof val === 'number' && Number.isFinite(val) ? [val] : [min];
+};
 
-export function SliderRenderer({
+function SliderRenderer({
   props,
-}: RenderProps<{
-  name: string;
-  variant: 'continuous' | 'discrete';
-  min: number;
-  max: number;
-  step?: number;
-  defaultValue?: number[];
-  label?: string;
-  rules?: Rules;
-  value?: number[];
-}>) {
-  const { baseRules, extraRules } = useMemo(() => splitSliderRules(props.rules), [props.rules]);
-  const field = useField(props.name, props.value, baseRules, {
+}: RenderProps<
+  BaseField & {
+    variant: 'continuous' | 'discrete';
+    min: number;
+    max: number;
+    step?: number;
+    defaultValue?: number[];
+    label?: string;
+  }
+>) {
+  const { baseRules, extraRules } = React.useMemo(() => {
+    if (!props.rules) return { baseRules: undefined, extraRules: EMPTY_RULES };
+    const extra: RL.ParsedRule[] = [];
+    const rest: Rules = {};
+    for (const [k, v] of Object.entries(props.rules)) {
+      if (k === 'numeric' && v === true) extra.push({ type: 'sliderNumeric' });
+      else if ((k === 'min' || k === 'max') && typeof v === 'number' && Number.isFinite(v))
+        extra.push({ type: k === 'min' ? 'sliderMin' : 'sliderMax', arg: v });
+      else if (k !== 'min' && k !== 'max' && k !== 'numeric') rest[k] = v;
+    }
+    return { baseRules: rest, extraRules: extra.length ? extra : EMPTY_RULES };
+  }, [props.rules]);
+  const f = useOpenUiField(props.name, props.value, baseRules, {
     componentType: 'Slider',
     defaultValue: props.defaultValue,
     extraRules,
   });
-  const wiring = useFieldWiring();
-  const standaloneLabelId = useId();
-  const values = resolveSliderValues(field.value, props.defaultValue, props.min);
+  const standaloneId = React.useId();
+  const values = resolveSlider(f.value, props.defaultValue, props.min);
   const isMulti = values.length > 1;
   const step =
     typeof props.step === 'number' && Number.isFinite(props.step) && props.step > 0
@@ -582,40 +411,31 @@ export function SliderRenderer({
       : props.variant === 'continuous'
         ? Number((Math.abs(props.max - props.min) / 100).toPrecision(4)) || 0.01
         : 1;
-  const trimmedLabel = props.label?.trim() ?? '';
-  const showStandaloneLabel = !wiring && trimmedLabel !== '';
-  const showSupplementLabel =
-    Boolean(wiring) && trimmedLabel !== '' && trimmedLabel !== wiring?.label.trim();
-  const contextLabel = trimmedLabel || wiring?.label.trim() || undefined;
-  const labelledBy = wiring
-    ? isMulti
-      ? wiring.labelId
-      : undefined
-    : showStandaloneLabel
-      ? standaloneLabelId
-      : undefined;
-  const sliderAriaLabel = isMulti || (!wiring && !showStandaloneLabel) ? contextLabel : undefined;
+  const trimmed = props.label?.trim() ?? '';
+  const standalone = !f.wiring && Boolean(trimmed);
+  const labelledBy = f.wiring ? (isMulti ? f.wiring.labelId : undefined) : standalone ? standaloneId : undefined;
+  const ariaLabel = isMulti || (!f.wiring && !standalone) ? trimmed || f.wiring?.label.trim() || undefined : undefined;
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      {showStandaloneLabel ? (
-        <span id={standaloneLabelId} className="text-sm font-medium text-fg">
-          {trimmedLabel}
+      {standalone ? (
+        <span id={standaloneId} className="text-sm font-medium text-fg">
+          {trimmed}
         </span>
-      ) : showSupplementLabel ? (
-        <span className="text-xs text-muted-foreground">{trimmedLabel}</span>
+      ) : f.wiring && trimmed && trimmed !== f.wiring.label.trim() ? (
+        <span className="text-xs text-muted-foreground">{trimmed}</span>
       ) : null}
       <Slider
-        {...(sliderAriaLabel ? { 'aria-label': sliderAriaLabel } : {})}
+        {...(ariaLabel ? { 'aria-label': ariaLabel } : {})}
         {...(labelledBy ? { 'aria-labelledby': labelledBy } : {})}
-        {...controlA11y(field.error, wiring)}
-        {...(wiring?.required ? { required: true } : {})}
+        {...f.a11y}
+        {...(f.wiring?.required ? { required: true } : {})}
         min={props.min}
         max={props.max}
         step={step}
         value={values}
-        disabled={field.streaming}
-        onValueChange={(next) => field.setValue(Array.isArray(next) ? next : [next])}
-        onValueCommit={(next) => field.validate(Array.isArray(next) ? next : [next])}
+        disabled={f.streaming}
+        onValueChange={(next) => f.setValue(Array.isArray(next) ? next : [next])}
+        onValueCommit={(next) => f.validate(Array.isArray(next) ? next : [next])}
       />
       <div className="flex justify-between font-mono text-xs tabular-nums text-muted-foreground">
         <span>{props.min}</span>
@@ -626,154 +446,112 @@ export function SliderRenderer({
   );
 }
 
-function useDefaultCheckedMap(
-  items: ReadonlyArray<{ name: string; defaultChecked?: boolean | undefined }>,
-) {
-  const key = items.some((item) => item.defaultChecked === true)
-    ? JSON.stringify(items.map((item) => [item.name, Boolean(item.defaultChecked)]))
-    : '';
-  return useMemo(
-    () => (key ? (Object.fromEntries(JSON.parse(key)) as Record<string, boolean>) : undefined),
-    [key],
-  );
-}
+type BoolGroupProps = BaseField & { variant?: 'clear' | 'card' | 'sunk'; items: unknown[] };
 
-function resolveBooleanGroup(
-  items: ReadonlyArray<{ name: string; defaultChecked?: boolean | undefined }>,
-  value: unknown,
-): Record<string, boolean> {
-  const isCleared = value === null;
-  const stored =
-    typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : undefined;
-  return Object.fromEntries(
-    items.map((item) => [
-      item.name,
-      isCleared
-        ? false
-        : stored !== undefined
-          ? Boolean(stored[item.name] ?? item.defaultChecked ?? false)
-          : Boolean(item.defaultChecked ?? false),
-    ]),
-  );
-}
-
-function FieldLabelBlock({ label, description }: { label: string; description?: string }) {
-  return (
-    <FieldContent className="gap-0">
-      <FieldLabel variant="plain" tone="fg">
-        {label}
-      </FieldLabel>
-      {description ? <FieldDescription>{description}</FieldDescription> : null}
-    </FieldContent>
-  );
-}
-
-export function CheckBoxGroupRenderer({
-  props,
-}: RenderProps<{
-  name: string;
-  items: unknown[];
-  rules?: Rules;
-  value?: Record<string, unknown>;
-}>) {
-  const items = parseChildItems<{
-    label: string;
-    description: string;
+function BooleanGroupControl({ kind, props }: { kind: 'checkbox' | 'switch'; props: BoolGroupProps }) {
+  const isCheck = kind === 'checkbox';
+  const items = parseItems<{
+    label?: string;
+    description?: string;
     name: string;
     defaultChecked?: boolean;
   }>(props.items);
-  const { field, wiring, aggregate } = useBooleanGroupField(
+  const key = items.some((x) => x.defaultChecked === true)
+    ? JSON.stringify(items.map((x) => [x.name, Boolean(x.defaultChecked)]))
+    : '';
+  const defaultValue = React.useMemo(
+    () => (key ? (Object.fromEntries(JSON.parse(key)) as Record<string, boolean>) : undefined),
+    [key],
+  );
+  const f = useOpenUiField(
     props.name,
     props.value,
-    props.rules,
-    items,
-    'CheckBoxGroup',
+    isCheck ? props.rules : undefined,
+    defaultValue ? { componentType: isCheck ? 'CheckBoxGroup' : 'SwitchGroup', defaultValue } : undefined,
   );
-  const selectedValues = items.filter((item) => aggregate[item.name]).map((item) => item.name);
-
-  if (items.length === 0) return null;
+  const stored = typeof f.value === 'object' && f.value !== null ? (f.value as Record<string, unknown>) : undefined;
+  const aggregate = Object.fromEntries(
+    items.map((x) => [
+      x.name,
+      f.value === null
+        ? false
+        : Boolean(stored !== undefined ? (stored[x.name] ?? x.defaultChecked) : x.defaultChecked),
+    ]),
+  );
+  if (!items.length) return null;
+  if (isCheck) {
+    return (
+      <CheckboxGroup
+        name={f.name}
+        {...f.groupA11y}
+        disabled={f.streaming}
+        value={items.filter((x) => aggregate[x.name]).map((x) => x.name)}
+        onValueChange={(vals) => {
+          const set = new Set(vals);
+          f.commit(Object.fromEntries(items.map((x) => [x.name, set.has(x.name)])));
+        }}
+      >
+        {items.map((x) => (
+          <Field key={x.name} orientation="horizontal" className="items-start gap-2">
+            <Checkbox value={x.name} {...f.itemA11y} className="mt-0.5" />
+            <LabelBlock label={x.label ?? x.name} description={x.description} />
+          </Field>
+        ))}
+      </CheckboxGroup>
+    );
+  }
   return (
-    <CheckboxGroup
-      name={field.name}
-      aria-labelledby={wiring?.labelId}
-      {...controlA11y(field.error, wiring)}
-      disabled={field.streaming}
-      value={selectedValues}
-      onValueChange={(nextValues) => {
-        const selected = new Set(nextValues);
-        const next = Object.fromEntries(items.map((item) => [item.name, selected.has(item.name)]));
-        field.setValue(next);
-        field.validate(next);
-      }}
+    /* biome-ignore lint/a11y/useSemanticElements: 标签由外层 FormControl 的 FieldTitle 承载，套无 legend 的 fieldset 反而违背语义。 */
+    <div
+      role="group"
+      aria-labelledby={f.wiring?.labelId}
+      aria-describedby={f.wiring?.describedBy}
+      aria-invalid={f.error ? true : undefined}
+      className={cn(
+        'flex flex-col gap-2',
+        props.variant === 'card' && 'cds-card-surface rounded-card bg-surface p-3',
+        props.variant === 'sunk' && 'rounded-card bg-sunken p-3',
+      )}
     >
-      {items.map((item) => (
-        <Field key={item.name} orientation="horizontal" className="items-start gap-2">
-          <Checkbox
-            value={item.name}
-            aria-invalid={field.error ? true : undefined}
-            aria-describedby={wiring?.describedBy}
-            className="mt-0.5"
+      {items.map((x) => (
+        <Field key={x.name} orientation="horizontal" className="items-start justify-between gap-3">
+          <LabelBlock label={x.label ?? x.name} description={x.description} />
+          <Switch
+            checked={aggregate[x.name] ?? false}
+            disabled={f.streaming}
+            aria-invalid={f.error ? true : undefined}
+            onCheckedChange={(c) => f.setValue({ ...aggregate, [x.name]: c === true })}
           />
-          <FieldLabelBlock label={item.label} description={item.description} />
         </Field>
       ))}
-    </CheckboxGroup>
+    </div>
   );
 }
 
-export const CheckBoxItemRenderer = () => null;
-
-export function RadioGroupRenderer({
-  props,
-}: RenderProps<{
-  name: string;
-  items: unknown[];
-  defaultValue?: string;
-  rules?: Rules;
-  value?: string;
-}>) {
-  const field = useField(props.name, props.value, props.rules, {
+function RadioGroupRenderer({ props }: RenderProps<BaseField & { items: unknown[]; defaultValue?: string }>) {
+  const f = useOpenUiField(props.name, props.value, props.rules, {
     componentType: 'RadioGroup',
     defaultValue: props.defaultValue,
   });
-  const wiring = useFieldWiring();
-  const items = parseChildItems<{ label: string; description: string; value: string }>(props.items);
-  const value =
-    field.value === undefined
-      ? (props.defaultValue ?? '')
-      : typeof field.value === 'string'
-        ? field.value
-        : '';
-  if (items.length === 0) return null;
+  const items = parseItems<{ label: string; description: string; value: string }>(props.items);
+  const val = f.value === undefined ? (props.defaultValue ?? '') : typeof f.value === 'string' ? f.value : '';
+  if (!items.length) return null;
   return (
     <RadioGroup
       allowNull
-      aria-labelledby={wiring?.labelId}
-      {...controlA11y(field.error, wiring)}
-      value={value === '' ? null : value}
-      disabled={field.streaming}
-      onValueChange={(next) => {
-        const selected = next ?? '';
-        field.setValue(selected);
-        field.validate(selected);
-      }}
+      {...f.groupA11y}
+      value={val || null}
+      disabled={f.streaming}
+      onValueChange={(next) => f.commit(next ?? '')}
     >
-      {items.map((item) => {
-        const id = `${wiring?.controlId ?? field.name}-${item.value}`;
+      {items.map((x) => {
+        const id = `${f.id}-${x.value}`;
         return (
-          <div key={item.value} className="flex items-start gap-2">
-            <RadioGroupItem
-              id={id}
-              value={item.value}
-              aria-invalid={field.error ? true : undefined}
-              aria-describedby={wiring?.describedBy}
-              className="mt-0.5"
-            />
+          <div key={x.value} className="flex items-start gap-2">
+            <RadioGroupItem id={id} value={x.value} {...f.itemA11y} className="mt-0.5" />
             <div className="flex min-w-0 flex-col">
-              <Label htmlFor={id}>{item.label}</Label>
-              {item.description ? (
-                <span className="text-sm text-muted-foreground">{item.description}</span>
-              ) : null}
+              <Label htmlFor={id}>{x.label}</Label>
+              {x.description ? <span className="text-sm text-muted-foreground">{x.description}</span> : null}
             </div>
           </div>
         );
@@ -782,328 +560,200 @@ export function RadioGroupRenderer({
   );
 }
 
-export const RadioItemRenderer = () => null;
-
-export function SwitchGroupRenderer({
-  props,
-}: RenderProps<{
-  name: string;
-  variant?: 'clear' | 'card' | 'sunk';
-  items: unknown[];
-  value?: Record<string, unknown>;
-}>) {
-  const items = parseChildItems<{
-    label?: string;
-    description?: string;
-    name: string;
-    defaultChecked?: boolean;
-  }>(props.items);
-  const { field, wiring, aggregate } = useBooleanGroupField(
-    props.name,
-    props.value,
-    undefined,
-    items,
-    'SwitchGroup',
-  );
-  if (items.length === 0) return null;
-  return (
-    /* biome-ignore lint/a11y/useSemanticElements: 标签由外层 FormControl 的 FieldTitle 承载，套无 legend 的 fieldset 反而违背语义。 */
-    <div
-      role="group"
-      aria-labelledby={wiring?.labelId}
-      aria-describedby={wiring?.describedBy}
-      aria-invalid={field.error ? true : undefined}
-      className={cn(
-        'flex flex-col gap-2',
-        props.variant === 'card' && 'cds-card-surface rounded-card bg-surface p-3',
-        props.variant === 'sunk' && 'rounded-card bg-sunken p-3',
-      )}
-    >
-      {items.map((item) => (
-        <Field
-          key={item.name}
-          orientation="horizontal"
-          className="items-start justify-between gap-3"
-        >
-          <FieldLabelBlock
-            label={item.label ?? item.name}
-            {...(item.description ? { description: item.description } : {})}
-          />
-          <Switch
-            checked={aggregate[item.name] ?? false}
-            disabled={field.streaming}
-            aria-invalid={field.error ? true : undefined}
-            onCheckedChange={(checked) =>
-              field.setValue({ ...aggregate, [item.name]: checked === true })
-            }
-          />
-        </Field>
-      ))}
-    </div>
-  );
-}
-
-export const SwitchItemRenderer = () => null;
-
-function useSelectionField(
-  name: string,
-  type: 'single' | 'multiple',
-  defaultValue: string | string[] | undefined,
-  rules: Rules | undefined,
-  componentType: string,
-) {
-  const storedDefault =
-    type === 'single'
-      ? typeof defaultValue === 'string'
-        ? defaultValue
-        : defaultValue?.[0]
-      : defaultValue;
-  const field = useField(name, undefined, rules, {
-    componentType,
-    defaultValue: storedDefault,
-  });
-  const stored = field.value;
-  const selection = useMemo(() => {
-    if (stored === null) return [];
-    const source = stored !== undefined ? stored : storedDefault;
-    if (type === 'single') {
-      if (typeof source === 'string') return source ? [source] : [];
-      return Array.isArray(source) && typeof source[0] === 'string' && source[0] ? [source[0]] : [];
-    }
-    if (Array.isArray(source))
-      return source.filter((item): item is string => typeof item === 'string');
-    return typeof source === 'string' && source ? [source] : [];
-  }, [stored, storedDefault, type]);
-
-  const setSelection = (next: string[]) => {
-    const storedValue = type === 'single' ? (next[0] ?? '') : next;
-    field.setValue(storedValue);
-    field.validate(type === 'single' ? (next[0] ?? undefined) : next);
-  };
-
-  return { ...field, selection, setSelection };
-}
-
-type SelectionProps = RenderProps<{
+type SelectionProps = {
   name: string;
   type: 'single' | 'multiple';
   items: unknown[];
   rules?: Rules;
   defaultValue?: string | string[];
-}>;
+};
 
-export function ChipsRenderer({ props, renderNode }: SelectionProps) {
-  const type = props.type ?? 'multiple';
-  const state = useSelectionField(props.name, type, props.defaultValue, props.rules, 'Chips');
-  const items = parseChildItems<{
+function SelectionToggle({
+  kind,
+  props,
+  renderNode,
+}: {
+  kind: 'chips' | 'cards';
+  props: SelectionProps;
+  renderNode: (v: unknown) => React.ReactNode;
+}) {
+  const isChips = kind === 'chips';
+  const type = props.type ?? (isChips ? 'multiple' : 'single');
+  const storedDefault =
+    type === 'single'
+      ? typeof props.defaultValue === 'string'
+        ? props.defaultValue
+        : props.defaultValue?.[0]
+      : props.defaultValue;
+  const f = useOpenUiField(props.name, undefined, props.rules, {
+    componentType: isChips ? 'Chips' : 'OptionCards',
+    defaultValue: storedDefault,
+  });
+  const items = parseItems<{
     value: string;
-    label: string;
+    label?: string;
+    title?: string;
+    subtitle?: string;
     icon?: unknown;
+    topContent?: unknown;
     disabled?: boolean;
   }>(props.items, (x) => Boolean(x.value));
-  const wiring = useFieldWiring();
-  if (items.length === 0) return null;
+  const selection = React.useMemo(() => {
+    if (f.value === null) return [];
+    const src = f.value !== undefined ? f.value : storedDefault;
+    if (type === 'single')
+      return typeof src === 'string'
+        ? src
+          ? [src]
+          : []
+        : Array.isArray(src) && typeof src[0] === 'string' && src[0]
+          ? [src[0]]
+          : [];
+    return Array.isArray(src)
+      ? src.filter((x): x is string => typeof x === 'string')
+      : typeof src === 'string' && src
+        ? [src]
+        : [];
+  }, [f.value, storedDefault, type]);
+  if (!items.length) return null;
   return (
     <ToggleGroup
-      {...toggleGroupProps(state, wiring, type)}
-      variant="pill"
-      size="pill"
-      spacing={1.5}
-      className="flex w-full min-w-0 flex-wrap"
+      {...f.groupA11y}
+      aria-describedby={f.wiring?.describedBy}
+      disabled={f.streaming}
+      multiple={type === 'multiple'}
+      value={selection}
+      onValueChange={(next: string[]) => {
+        f.setValue(type === 'single' ? (next[0] ?? '') : next);
+        f.validate(type === 'single' ? (next[0] ?? undefined) : next);
+      }}
+      variant={isChips ? 'pill' : 'card'}
+      size={isChips ? 'pill' : 'card'}
+      {...(isChips ? { spacing: 1.5 } : {})}
+      className={
+        isChips ? 'flex w-full min-w-0 flex-wrap' : 'grid w-full min-w-0 grid-cols-1 items-stretch sm:grid-cols-2'
+      }
     >
-      {items.map((item) => (
-        <ToggleGroupItem
-          key={item.value}
-          value={item.value}
-          aria-invalid={state.error ? true : undefined}
-          aria-describedby={wiring?.describedBy}
-          disabled={Boolean(item.disabled)}
-        >
-          {item.icon ? renderNode(item.icon) : null}
-          {item.label}
+      {items.map((x) => (
+        <ToggleGroupItem key={x.value} value={x.value} {...f.itemA11y} disabled={Boolean(x.disabled)}>
+          {isChips ? (
+            <>
+              {x.icon ? renderNode(x.icon) : null}
+              {x.label}
+            </>
+          ) : (
+            <>
+              {x.topContent ? <span className="shrink-0">{renderNode(x.topContent)}</span> : null}
+              <span className="flex min-w-0 flex-col gap-0.5">
+                <span
+                  className={cn(
+                    'text-sm font-medium',
+                    selection.includes(x.value) ? 'text-selected-foreground' : 'text-fg',
+                  )}
+                >
+                  {x.title}
+                </span>
+                {x.subtitle ? <span className="text-sm text-muted-foreground">{x.subtitle}</span> : null}
+              </span>
+            </>
+          )}
         </ToggleGroupItem>
       ))}
     </ToggleGroup>
   );
 }
 
-export const ChipItemRenderer = () => null;
-
-export function OptionCardsRenderer({ props, renderNode }: SelectionProps) {
-  const type = props.type ?? 'single';
-  const state = useSelectionField(props.name, type, props.defaultValue, props.rules, 'OptionCards');
-  const items = parseChildItems<{
-    value: string;
-    title: string;
-    subtitle?: string;
-    topContent?: unknown;
-    disabled?: boolean;
-  }>(props.items, (x) => Boolean(x.value));
-  const wiring = useFieldWiring();
-  if (items.length === 0) return null;
-  return (
-    <ToggleGroup
-      {...toggleGroupProps(state, wiring, type)}
-      variant="card"
-      size="card"
-      className="grid w-full min-w-0 grid-cols-1 items-stretch sm:grid-cols-2"
-    >
-      {items.map((item) => {
-        const selected = state.selection.includes(item.value);
-        return (
-          <ToggleGroupItem
-            key={item.value}
-            value={item.value}
-            aria-invalid={state.error ? true : undefined}
-            aria-describedby={wiring?.describedBy}
-            disabled={Boolean(item.disabled)}
-          >
-            {item.topContent ? (
-              <span className="shrink-0">{renderNode(item.topContent)}</span>
-            ) : null}
-            <span className="flex min-w-0 flex-col gap-0.5">
-              <span
-                className={cn(
-                  'text-sm font-medium',
-                  selected ? 'text-selected-foreground' : 'text-fg',
-                )}
-              >
-                {item.title}
-              </span>
-              {item.subtitle ? (
-                <span className="text-sm text-muted-foreground">{item.subtitle}</span>
-              ) : null}
-            </span>
-          </ToggleGroupItem>
-        );
-      })}
-    </ToggleGroup>
-  );
-}
-
-export const OptionCardRenderer = () => null;
-
-function useFormValidationState(): FormValidationContextValue {
-  const [errors, setErrors] = useState<Record<string, string | undefined>>({});
-  const errorsRef = useRef(errors);
+function FormRenderer({ props, renderNode }: RenderProps<{ name: string; buttons: unknown; fields: unknown[] }>) {
+  const [errors, setErrors] = React.useState<Record<string, string | undefined>>({});
+  const errorsRef = React.useRef(errors);
   errorsRef.current = errors;
-  const fieldsRef = useRef<Record<string, { rules: ParsedRule[]; getValue: () => unknown }>>({});
-  const actions = useMemo(
+  const fieldsRef = React.useRef<Record<string, { rules: RL.ParsedRule[]; getValue: () => unknown }>>({});
+  const validation = React.useMemo<RL.FormValidationContextValue>(
     () => ({
-      getFieldError: (name: string) => errorsRef.current[name],
-      validateField: (name: string, value: unknown, rules: ParsedRule[]) => {
-        const error = validate(value, rules, FORM_CUSTOM_VALIDATORS);
-        setErrors((prev) => (prev[name] === error ? prev : { ...prev, [name]: error }));
-        return !error;
+      errors,
+      getFieldError: (n) => errorsRef.current[n],
+      validateField: (n, v, rules) => {
+        const err = RL.validate(v, rules, VALIDATORS);
+        setErrors((p) => (p[n] === err ? p : { ...p, [n]: err }));
+        return !err;
       },
-      registerField: (name: string, rules: ParsedRule[], getValue: () => unknown) => {
-        fieldsRef.current[name] = { rules, getValue };
+      registerField: (n, rules, getValue) => {
+        fieldsRef.current[n] = { rules, getValue };
       },
-      unregisterField: (name: string) => {
-        delete fieldsRef.current[name];
+      unregisterField: (n) => {
+        delete fieldsRef.current[n];
       },
       validateForm: () => {
-        let allValid = true;
+        let ok = true;
         const next: Record<string, string | undefined> = {};
-        for (const [name, reg] of Object.entries(fieldsRef.current)) {
+        for (const [n, reg] of Object.entries(fieldsRef.current)) {
           const raw = reg.getValue();
           const val =
             raw != null && typeof raw === 'object' && 'value' in raw && 'componentType' in raw
               ? (raw as { value: unknown }).value
               : raw;
-          next[name] = validate(val, reg.rules, FORM_CUSTOM_VALIDATORS);
-          if (next[name]) allValid = false;
+          next[n] = RL.validate(val, reg.rules, VALIDATORS);
+          if (next[n]) ok = false;
         }
         setErrors(next);
-        return allValid;
+        return ok;
       },
-      clearFieldError: (name: string) => {
-        setErrors((prev) => (prev[name] === undefined ? prev : { ...prev, [name]: undefined }));
-      },
+      clearFieldError: (n) => setErrors((p) => (p[n] === undefined ? p : { ...p, [n]: undefined })),
     }),
-    [],
+    [errors],
   );
-  return useMemo(() => ({ errors, ...actions }), [errors, actions]);
-}
-
-export function FormRenderer({
-  props,
-  renderNode,
-}: RenderProps<{ name: string; buttons: unknown; fields: unknown[] }>) {
-  const validation = useFormValidationState();
   return (
-    <FormValidationContext.Provider value={validation}>
-      <FormNameContext.Provider value={props.name}>
+    <RL.FormValidationContext.Provider value={validation}>
+      <RL.FormNameContext.Provider value={props.name}>
         {/* biome-ignore lint/a11y/useSemanticElements: 提交由 OpenUI 的 Buttons 触发，套 <form> 会多出一条浏览器原生提交路径。 */}
         <div role="form" aria-label={props.name} className="flex min-w-0 flex-col gap-4">
           <FieldGroup className="gap-4">{renderNode(props.fields)}</FieldGroup>
           {renderNode(props.buttons)}
         </div>
-      </FormNameContext.Provider>
-    </FormValidationContext.Provider>
+      </RL.FormNameContext.Provider>
+    </RL.FormValidationContext.Provider>
   );
 }
 
-export function FormControlRenderer({
-  props,
-  renderNode,
-}: RenderProps<{ label: string; input: unknown; hint?: string }>) {
-  const validation = useFormValidation();
-  const streaming = useIsStreaming();
-  const inputProps = childProps<{
-    name?: string;
-    rules?: Rules;
-    value?: unknown;
-    defaultValue?: unknown;
-  }>(props.input);
-  const fieldName = inputProps?.name;
-  const error = fieldName ? validation?.errors[fieldName] : undefined;
-  const required = inputProps?.rules?.required === true;
-  const controlId = useId();
+function FormControlRenderer({ props, renderNode }: RenderProps<{ label: string; input: unknown; hint?: string }>) {
+  const validation = RL.useFormValidation();
+  const streaming = RL.useIsStreaming();
+  const inp = childProps<{ name?: string; rules?: Rules; value?: unknown; defaultValue?: unknown }>(props.input);
+  const error = inp?.name ? validation?.errors[inp.name] : undefined;
+  const required = inp?.rules?.required === true;
+  const controlId = React.useId();
   const labelId = `${controlId}-label`;
-  const hintId = props.hint ? `${controlId}-hint` : undefined;
-  const errorId = error ? `${controlId}-error` : undefined;
-  const inputType = inputTypeName(props.input) ?? '';
-  const sliderField = useStateField(
-    inputType === 'Slider' ? (fieldName ?? '') : '',
-    inputType === 'Slider' ? inputProps?.value : undefined,
+  const [hintId, errorId] = [props.hint ? `${controlId}-hint` : undefined, error ? `${controlId}-error` : undefined];
+  const inputType = (props.input as { typeName?: string } | null | undefined)?.typeName ?? '';
+  const sliderField = RL.useStateField(
+    inputType === 'Slider' ? (inp?.name ?? '') : '',
+    inputType === 'Slider' ? inp?.value : undefined,
   );
-  const isSingleSlider =
-    inputType === 'Slider' &&
-    resolveSliderValues(sliderField.value, inputProps?.defaultValue, 0).length <= 1;
-  const labelable = LABELABLE_INPUTS.has(inputType) || isSingleSlider;
+  const isSingleSlider = inputType === 'Slider' && resolveSlider(sliderField.value, inp?.defaultValue, 0).length <= 1;
   const describedBy = [hintId, errorId].filter(Boolean).join(' ') || undefined;
-  const wiring = useMemo<FieldWiring>(
+  const wiring = React.useMemo<FieldWiring>(
     () => ({ controlId, labelId, label: props.label, required, describedBy }),
     [controlId, labelId, props.label, required, describedBy],
   );
-
-  const requiredMark = required ? (
+  const mark = required ? (
     <span className="ml-0.5 text-danger" aria-hidden="true">
       *
     </span>
   ) : null;
-
   return (
-    <Field
-      className="gap-1.5"
-      data-invalid={error ? 'true' : undefined}
-      data-disabled={streaming ? 'true' : undefined}
-    >
-      {labelable ? (
+    <Field className="gap-1.5" data-invalid={error ? 'true' : undefined} data-disabled={streaming ? 'true' : undefined}>
+      {LABELABLE.has(inputType) || isSingleSlider ? (
         <FieldLabel id={labelId} {...(isSingleSlider ? {} : { htmlFor: controlId })} tone="fg">
           {props.label}
-          {requiredMark}
+          {mark}
         </FieldLabel>
       ) : (
         <FieldTitle id={labelId} tone="fg">
           {props.label}
-          {requiredMark}
+          {mark}
         </FieldTitle>
       )}
-      <FieldWiringContext.Provider value={wiring}>
-        {renderNode(props.input)}
-      </FieldWiringContext.Provider>
+      <WiringCtx.Provider value={wiring}>{renderNode(props.input)}</WiringCtx.Provider>
       {props.hint ? <FieldDescription id={hintId}>{props.hint}</FieldDescription> : null}
       <FieldControlError id={errorId} inline>
         {error ? (
@@ -1117,121 +767,95 @@ export function FormControlRenderer({
   );
 }
 
-export function ButtonsRenderer({
+type BtnProps = {
+  label?: string;
+  name?: string;
+  icon?: unknown;
+  action?: unknown;
+  variant?: keyof typeof BTN_VARIANTS;
+  type?: 'normal' | 'destructive';
+  size?: keyof typeof BTN_SIZES;
+  shape?: 'square' | 'circle';
+};
+
+function ActionButton({
+  iconOnly,
   props,
   renderNode,
-}: RenderProps<{ buttons: unknown[]; direction?: 'row' | 'column' }>) {
-  return (
-    <div
-      className={cn(
-        'flex flex-wrap items-center gap-2',
-        props.direction === 'column' && 'flex-col items-stretch',
-      )}
-    >
-      {renderNode(props.buttons)}
-    </div>
-  );
-}
-
-const BUTTON_VARIANTS = { primary: 'default', secondary: 'outline', tertiary: 'ghost' } as const;
-const BUTTON_SIZES = { 'extra-small': 'xs', small: 'sm', medium: 'default', large: 'lg' } as const;
-const ICON_BUTTON_SIZES = {
-  'extra-small': 'icon-xs',
-  small: 'icon-sm',
-  medium: 'icon',
-  large: 'icon-lg',
-} as const;
-
-const DESTRUCTIVE_GHOST_CLASS = 'text-destructive hover:bg-danger-soft hover:text-destructive';
-const DESTRUCTIVE_BUTTON_STYLES = {
-  primary: {
-    variant: 'destructive' as const,
-    className: 'bg-destructive text-destructive-foreground shadow-2xs hover:bg-destructive/90',
-  },
-  secondary: {
-    variant: 'outline' as const,
-    className: `border-destructive/40 ${DESTRUCTIVE_GHOST_CLASS}`,
-  },
-  tertiary: { variant: 'ghost' as const, className: DESTRUCTIVE_GHOST_CLASS },
-} as const;
-
-function needsFormValidation(action: unknown): boolean {
-  if (!isActionPlan(action)) return true;
-  return action.steps.some(
-    (step) =>
-      step.type === ACTION_STEPS.ToAssistant ||
-      step.type === 'custom_action' ||
-      (step.type === ACTION_STEPS.Run && step.refType === 'mutation'),
-  );
-}
-
-export function ButtonRenderer({
-  props,
-}: RenderProps<{
-  label: string;
-  action?: unknown;
-  variant?: keyof typeof BUTTON_VARIANTS;
-  type?: 'normal' | 'destructive';
-  size?: keyof typeof BUTTON_SIZES;
-}>) {
-  const trigger = useTriggerAction();
-  const formName = useFormName();
-  const streaming = useIsStreaming();
-  const validation = useFormValidation();
-  const variant = props.variant ?? 'primary';
-  const destructiveStyle =
-    props.type === 'destructive' ? DESTRUCTIVE_BUTTON_STYLES[variant] : undefined;
-
+}: {
+  iconOnly: boolean;
+  props: BtnProps;
+  renderNode: (v: unknown) => React.ReactNode;
+}) {
+  const trigger = RL.useTriggerAction();
+  const formName = RL.useFormName();
+  const streaming = RL.useIsStreaming();
+  const validation = RL.useFormValidation();
+  const variant = props.variant ?? (iconOnly ? 'secondary' : 'primary');
+  const destructive = !iconOnly && props.type === 'destructive' ? DESTRUCTIVE_STYLES[variant] : undefined;
+  const label = iconOnly ? (props.name ?? '') : (props.label ?? '');
   return (
     <UiButton
       type="button"
-      variant={destructiveStyle ? destructiveStyle.variant : BUTTON_VARIANTS[variant]}
-      {...(destructiveStyle ? { className: destructiveStyle.className } : {})}
-      size={BUTTON_SIZES[props.size ?? 'medium']}
-      {...(props.type === 'destructive'
-        ? { 'data-agent-confirm': `执行危险操作「${props.label}」` }
-        : {})}
+      {...(iconOnly ? { 'aria-label': label, title: label } : {})}
+      variant={destructive ? destructive.variant : BTN_VARIANTS[variant]}
+      {...(destructive
+        ? { className: destructive.className }
+        : iconOnly && props.shape === 'circle'
+          ? { className: 'rounded-full' }
+          : {})}
+      size={(iconOnly ? ICON_SIZES : BTN_SIZES)[props.size ?? 'medium']}
+      {...(!iconOnly && props.type === 'destructive' ? { 'data-agent-confirm': `执行危险操作「${label}」` } : {})}
       disabled={streaming}
       onClick={() => {
-        const shouldValidate =
-          variant === 'primary' && validation && needsFormValidation(props.action);
-        if (shouldValidate && !validation.validateForm()) return;
-        void trigger(props.label, formName, props.action as Parameters<typeof trigger>[2]);
+        if (!iconOnly && variant === 'primary' && validation) {
+          const needsVal =
+            !isActionPlan(props.action) ||
+            props.action.steps.some(
+              (s) =>
+                s.type === RL.ACTION_STEPS.ToAssistant ||
+                s.type === 'custom_action' ||
+                (s.type === RL.ACTION_STEPS.Run && s.refType === 'mutation'),
+            );
+          if (needsVal && !validation.validateForm()) return;
+        }
+        void trigger(label, formName, props.action as Parameters<typeof trigger>[2]);
       }}
     >
-      {props.label}
+      {iconOnly ? renderNode(props.icon) : label}
     </UiButton>
   );
 }
 
-export function IconButtonRenderer({
-  props,
-  renderNode,
-}: RenderProps<{
-  name: string;
-  icon: unknown;
-  action?: unknown;
-  variant?: keyof typeof BUTTON_VARIANTS;
-  size?: keyof typeof ICON_BUTTON_SIZES;
-  shape?: 'square' | 'circle';
-}>) {
-  const trigger = useTriggerAction();
-  const formName = useFormName();
-  const streaming = useIsStreaming();
-  return (
-    <UiButton
-      type="button"
-      aria-label={props.name}
-      title={props.name}
-      variant={BUTTON_VARIANTS[props.variant ?? 'secondary']}
-      size={ICON_BUTTON_SIZES[props.size ?? 'medium']}
-      {...(props.shape === 'circle' ? { className: 'rounded-full' } : {})}
-      disabled={streaming}
-      onClick={() =>
-        void trigger(props.name, formName, props.action as Parameters<typeof trigger>[2])
-      }
-    >
-      {renderNode(props.icon)}
-    </UiButton>
-  );
-}
+export const FORM_RENDERERS: Record<string, AnyRenderer> = {
+  Form: FormRenderer,
+  FormControl: FormControlRenderer,
+  Label: ({ props }: RenderProps<{ text: string }>) => (
+    <span className="text-sm font-medium text-fg">{props.text}</span>
+  ),
+  Input: ({ props }: RenderProps<TextInputProps>) => <TextFieldControl multiline={false} props={props} />,
+  TextArea: ({ props }: RenderProps<TextInputProps>) => <TextFieldControl multiline props={props} />,
+  Select: SelectRenderer,
+  DatePicker: DatePickerRenderer,
+  Slider: SliderRenderer,
+  CheckBoxGroup: ({ props }: RenderProps<BoolGroupProps>) => <BooleanGroupControl kind="checkbox" props={props} />,
+  RadioGroup: RadioGroupRenderer,
+  SwitchGroup: ({ props }: RenderProps<BoolGroupProps>) => <BooleanGroupControl kind="switch" props={props} />,
+  Chips: ({ props, renderNode }: RenderProps<SelectionProps>) => (
+    <SelectionToggle kind="chips" props={props} renderNode={renderNode} />
+  ),
+  OptionCards: ({ props, renderNode }: RenderProps<SelectionProps>) => (
+    <SelectionToggle kind="cards" props={props} renderNode={renderNode} />
+  ),
+  Button: ({ props, renderNode }: RenderProps<BtnProps>) => (
+    <ActionButton iconOnly={false} props={props} renderNode={renderNode} />
+  ),
+  IconButton: ({ props, renderNode }: RenderProps<BtnProps>) => (
+    <ActionButton iconOnly props={props} renderNode={renderNode} />
+  ),
+  Buttons: ({ props, renderNode }: RenderProps<{ buttons: unknown[]; direction?: 'row' | 'column' }>) => (
+    <div className={cn('flex flex-wrap items-center gap-2', props.direction === 'column' && 'flex-col items-stretch')}>
+      {renderNode(props.buttons)}
+    </div>
+  ),
+};

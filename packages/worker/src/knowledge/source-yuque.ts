@@ -1,297 +1,149 @@
-import { z } from 'zod';
-import {
-  type FetchOptions,
-  fetchJson,
-  rethrowAuth,
-  sourceNetworkOptions,
-  validateSourceUrl,
-} from './source-http.js';
-import { sanitizeSegment, uniquePath } from './source-paths.js';
-import type { SourceConfig, SourceFailure, SourceItem, SourceSnapshot } from './source-types.js';
-import {
-  encodePathSegments,
-  failureOf,
-  paginateCursor,
-  parseInitialCursor,
-  snapshotOf,
-} from './source-utils.js';
+import { isRecord } from '@agentport/core/record';
+import * as K from './connector-kit.js';
+import { sanitizeSegment, trimSlash } from './source-paths.js';
 
 const YUQUE_API = 'https://www.yuque.com';
 const PAGE_SIZE = 100;
 
-const safePositiveInteger = z.number().int().safe().positive();
+const posInt = (v: unknown, l: string) => {
+  const n = K.reqNum(v, l);
+  return Number.isSafeInteger(n) && n > 0 ? n : K.badSchema(l);
+};
+const optStatus = (v: unknown, l: string) =>
+  v === undefined || typeof v === 'string' || (typeof v === 'number' && Number.isInteger(v)) ? v : K.badSchema(l);
 
-const summarySchema = z.looseObject({
-  id: safePositiveInteger,
-  type: z.string(),
-  slug: z.string().optional(),
-  title: z.string(),
-  status: z.union([z.string(), z.number().int()]).optional(),
-  content_updated_at: z.string().optional(),
-});
-
-const listSchema = z.looseObject({
-  data: z.array(summarySchema),
-  meta: z.looseObject({ total: z.number().int().safe().nonnegative().optional() }).optional(),
-});
-
-const detailSchema = z.looseObject({
-  data: z.looseObject({
-    id: safePositiveInteger,
-    type: z.string(),
-    title: z.string(),
-    slug: z.string().optional(),
-    status: z.union([z.string(), z.number().int()]).optional(),
-    format: z.string().optional(),
-    body: z.string().nullish(),
-    body_html: z.string().nullish(),
-    body_lake: z.string().nullish(),
-    content_updated_at: z.string().optional(),
-    book: z
-      .looseObject({ namespace: z.string().optional(), slug: z.string().optional() })
-      .optional(),
-  }),
-});
-
-const userSchema = z.looseObject({
-  data: z.looseObject({ id: safePositiveInteger, login: z.string() }),
-});
-
-const settingsSchema = z.object({ repoId: z.string() });
-
-type Summary = z.infer<typeof summarySchema>;
-type Detail = z.infer<typeof detailSchema>['data'];
-type YuqueContext = {
-  base: string;
-  repoId: string;
-  options: FetchOptions;
+const parseDoc = (raw: unknown, l: string) => {
+  const o = K.asObj(raw, l);
+  return {
+    id: posInt(o.id, l),
+    type: K.reqStr(o.type, l),
+    slug: K.optStr(o.slug),
+    title: K.reqStr(o.title, l),
+    status: optStatus(o.status, l),
+    updatedAt: K.optStr(o.content_updated_at),
+    format: K.optStr(o.format),
+    body: K.optStr(o.body),
+    bodyHtml: K.optStr(o.body_html),
+    bookNs: isRecord(o.book) ? K.optStr(o.book.namespace) : undefined,
+  };
 };
 
-function apiBase(config: SourceConfig): string {
-  return (config.url.trim() || YUQUE_API).replace(/\/+$/, '');
-}
+const parseList = (raw: unknown) => {
+  const o = K.asObj(raw, 'yuque docs');
+  const data = K.asArr(o.data, 'yuque docs').map((x) => parseDoc(x, 'yuque docs'));
+  const total = isRecord(o.meta) ? K.optNum(o.meta.total) : undefined;
+  if (total !== undefined && (!Number.isSafeInteger(total) || total < 0)) K.badSchema('yuque docs');
+  return { data, total };
+};
 
-function fetchOptions(
-  config: SourceConfig,
-  token: string,
-  signal: AbortSignal | undefined,
-): FetchOptions {
-  const base = apiBase(config);
+const isPub = (s: string | number | undefined) => s !== undefined && String(s) === '1';
+
+async function initYuque(config: K.SourceConfig, signal?: AbortSignal) {
+  const raw = config.settings.repoId;
+  const val = K.reqVal(raw, `yuque repoId must be a positive integer: ${String(raw)}`);
+  if (!/^[1-9]\d*$/.test(val)) throw new Error(`yuque repoId must be a positive integer: ${raw}`);
+  const parsed = Number(val);
+  if (!Number.isSafeInteger(parsed)) throw new Error(`yuque repoId is not a safe integer: ${raw}`);
+  const token = K.reqVal(config.credentials.apiToken, 'yuque credentials.apiToken is required');
+  const base = trimSlash(config.url.trim() || YUQUE_API);
+  const net = K.netOpts(config);
+  await K.validateSourceUrl(base, net);
   return {
-    headers: { 'x-auth-token': token },
-    authOrigin: new URL(base).origin,
-    ...sourceNetworkOptions(config),
-    ...(signal === undefined ? {} : { signal }),
+    base,
+    repoId: String(parsed),
+    http: K.createClient(base, { 'x-auth-token': token }, net, signal),
   };
 }
 
-function repoIdOf(raw: string): string {
-  const value = raw.trim();
-  if (!/^[1-9]\d*$/.test(value)) {
-    throw new Error(`yuque repoId must be a positive integer: ${raw}`);
-  }
-  const parsed = Number(value);
-  if (!Number.isSafeInteger(parsed)) {
-    throw new Error(`yuque repoId is not a safe integer: ${raw}`);
-  }
-  return String(parsed);
-}
-
-function isPublished(status: string | number | undefined): boolean {
-  return status !== undefined && String(status) === '1';
-}
-
-function skipped(externalId: string, title: string, message: string): SourceFailure {
-  return { externalId, title, code: 'skipped', message: message.slice(0, 500), retryable: false };
-}
-
-function sourceUrlOf(ctx: YuqueContext, detail: Detail, summary: Summary): string {
-  const namespace = detail.book?.namespace;
-  const slug = detail.slug ?? summary.slug;
-  if (!namespace || !slug) return '';
-  return `${ctx.base}/${encodePathSegments(namespace)}/${encodeURIComponent(slug)}`;
-}
-
-async function listDocuments(ctx: YuqueContext): Promise<Summary[]> {
+export async function readYuque({ config, cursor, signal, col }: K.ReadCtx): Promise<K.SourceSnapshot> {
+  const prev = K.parseCursor(cursor);
+  const ctx = await initYuque(config, signal);
   const ids = new Set<number>();
   let total: number | undefined;
-  return paginateCursor<Summary, number>({
+
+  const summaries = await K.paginate<ReturnType<typeof parseDoc>, number>({
     label: 'yuque docs pagination',
     cursorName: 'offset',
-    initialCursor: 0,
-    fetchPage: async (offset, { collected }) => {
-      const response = await fetchJson(
-        `${ctx.base}/api/v2/repos/${ctx.repoId}/docs?offset=${offset}&limit=${PAGE_SIZE}`,
-        listSchema,
-        ctx.options,
+    initial: 0,
+    page: async (offset, collected) => {
+      const res = await ctx.http.json(
+        `/api/v2/repos/${ctx.repoId}/docs?offset=${offset}&limit=${PAGE_SIZE}`,
+        parseList,
         'yuque docs',
       );
-      const pageTotal = response.meta?.total;
-      if (pageTotal !== undefined) {
-        if (total !== undefined && pageTotal !== total) {
-          throw new Error(`yuque meta.total changed from ${total} to ${pageTotal}`);
-        }
-        total = pageTotal;
+      if (res.total !== undefined) {
+        if (total !== undefined && res.total !== total)
+          throw new Error(`yuque meta.total changed from ${total} to ${res.total}`);
+        total = res.total;
       }
-      for (const doc of response.data) {
-        if (ids.has(doc.id)) throw new Error(`yuque docs repeated id ${doc.id}`);
-        ids.add(doc.id);
+      for (const d of res.data) {
+        if (ids.has(d.id)) throw new Error(`yuque docs repeated id ${d.id}`);
+        ids.add(d.id);
       }
-      const totalCollected = collected.length + response.data.length;
-      if (total !== undefined && totalCollected > total) {
-        throw new Error(`yuque returned ${totalCollected} docs but meta.total is ${total}`);
+      const count = collected.length + res.data.length;
+      if (total !== undefined && count > total)
+        throw new Error(`yuque returned ${count} docs but meta.total is ${total}`);
+      if (!res.data.length) {
+        if (total !== undefined && count !== total)
+          throw new Error(`yuque docs ended at ${count} before meta.total ${total}`);
+        return { items: [], hasMore: false };
       }
-      if (response.data.length === 0) {
-        if (total !== undefined && totalCollected !== total) {
-          throw new Error(`yuque docs ended at ${totalCollected} before meta.total ${total}`);
-        }
-        return { items: response.data, hasMore: false };
-      }
-      if (total !== undefined ? totalCollected === total : response.data.length < PAGE_SIZE) {
-        return { items: response.data, hasMore: false };
-      }
-      return { items: response.data, next: offset + response.data.length, hasMore: true };
+      if (total !== undefined ? count === total : res.data.length < PAGE_SIZE)
+        return { items: res.data, hasMore: false };
+      return { items: res.data, next: offset + res.data.length, hasMore: true };
     },
   });
-}
 
-function itemFor(
-  ctx: YuqueContext,
-  summary: Summary,
-  detail: Detail,
-  usedPaths: Set<string>,
-): SourceItem {
-  const title = sanitizeSegment(
-    detail.title.trim() || summary.title.trim() || 'Untitled',
-    String(summary.id),
-  );
-  const body = detail.body;
-  const html = detail.body_html;
-  const revision = detail.content_updated_at ?? summary.content_updated_at;
-
-  let content = '';
-  let bytes: Uint8Array | undefined;
-  let mimeType: string;
-  if (detail.format === 'markdown' || detail.format === 'lake') {
-    // format=lake 时 body 仍是 Markdown 表示；body_lake 是编辑器内部格式，不能当正文。
-    if (typeof body === 'string' && body.trim() !== '') {
-      content = body;
-      mimeType = 'text/markdown';
-    } else if (typeof html === 'string' && html.trim() !== '') {
-      bytes = Buffer.from(html, 'utf8');
-      mimeType = 'text/html';
-    } else {
-      throw new Error(`yuque doc ${summary.id} has no readable body`);
-    }
-  } else if (detail.format === 'html') {
-    const htmlBody =
-      typeof body === 'string' && body.trim() !== ''
-        ? body
-        : typeof html === 'string' && html.trim() !== ''
-          ? html
-          : undefined;
-    if (htmlBody === undefined) throw new Error(`yuque doc ${summary.id} has no readable body`);
-    bytes = Buffer.from(htmlBody, 'utf8');
-    mimeType = 'text/html';
-  } else {
-    throw new Error(
-      `yuque doc ${summary.id} has unsupported format ${detail.format ?? '(missing)'}`,
-    );
-  }
-
-  return {
-    externalId: `yuque:doc:${summary.id}`,
-    title,
-    path: uniquePath(`${title}.md`, usedPaths, String(summary.id)),
-    sourceUrl: sourceUrlOf(ctx, detail, summary),
-    content,
-    ...(bytes ? { bytes } : {}),
-    mimeType,
-    ...(revision ? { revision } : {}),
-  };
-}
-
-export async function readYuque(
-  config: SourceConfig,
-  cursor: Record<string, unknown> | undefined,
-  signal: AbortSignal | undefined,
-): Promise<SourceSnapshot> {
-  const previous = parseInitialCursor(cursor);
-  const settings = settingsSchema.parse(config.settings);
-  const token = config.credentials.apiToken?.trim();
-  if (!token) throw new Error('yuque credentials.apiToken is required');
-  const base = apiBase(config);
-  await validateSourceUrl(base, fetchOptions(config, token, signal));
-
-  const ctx: YuqueContext = {
-    base,
-    repoId: repoIdOf(settings.repoId),
-    options: fetchOptions(config, token, signal),
-  };
-  const summaries = await listDocuments(ctx);
-
-  const items: SourceItem[] = [];
-  const failures: SourceFailure[] = [];
-  const usedPaths = new Set<string>();
-
-  for (const summary of summaries) {
-    const externalId = `yuque:doc:${summary.id}`;
-    const title = summary.title.trim() || 'Untitled';
-    if (summary.type !== 'Doc') {
-      failures.push(skipped(externalId, title, `unsupported yuque doc type ${summary.type}`));
+  for (const s of summaries) {
+    const extId = `yuque:doc:${s.id}`;
+    const title = s.title.trim() || 'Untitled';
+    if (s.type !== 'Doc') {
+      col.failRaw(extId, title, 'skipped', `unsupported yuque doc type ${s.type}`);
       continue;
     }
-    if (!isPublished(summary.status)) {
-      failures.push(skipped(externalId, title, `yuque doc ${summary.id} is not published`));
+    if (!isPub(s.status)) {
+      col.failRaw(extId, title, 'skipped', `yuque doc ${s.id} is not published`);
       continue;
     }
-
-    try {
-      const detail = await fetchJson(
-        `${ctx.base}/api/v2/repos/${ctx.repoId}/docs/${summary.id}`,
-        detailSchema,
-        ctx.options,
+    await col.guard(extId, title, signal, async () => {
+      const d = parseDoc(
+        (await ctx.http.obj(`/api/v2/repos/${ctx.repoId}/docs/${s.id}`, 'yuque doc')).data,
         'yuque doc',
       );
-      if (detail.data.id !== summary.id) {
-        throw new Error(`yuque detail id ${detail.data.id} did not match listed doc ${summary.id}`);
+      if (d.id !== s.id) throw new Error(`yuque detail id ${d.id} did not match listed doc ${s.id}`);
+      if (d.type !== 'Doc') {
+        col.failRaw(extId, title, 'skipped', `unsupported yuque doc type ${d.type}`);
+        return;
       }
-      if (detail.data.type !== 'Doc') {
-        failures.push(skipped(externalId, title, `unsupported yuque doc type ${detail.data.type}`));
-        continue;
+      if (!isPub(d.status ?? s.status)) {
+        col.failRaw(extId, title, 'skipped', `yuque doc ${s.id} is not published`);
+        return;
       }
-      if (!isPublished(detail.data.status ?? summary.status)) {
-        failures.push(skipped(externalId, title, `yuque doc ${summary.id} is not published`));
-        continue;
-      }
-      items.push(itemFor(ctx, summary, detail.data, usedPaths));
-    } catch (err) {
-      rethrowAuth(err);
-      if (signal?.aborted === true) throw signal.reason ?? err;
-      failures.push(failureOf(externalId, title, err, true));
-    }
+      const clean = sanitizeSegment(d.title.trim() || title, String(s.id));
+      const path = col.uniquePath(`${clean}.md`, String(s.id));
+      const slug = d.slug ?? s.slug;
+      const url = d.bookNs && slug ? `${ctx.base}/${K.encodeSegments(d.bookNs)}/${K.enc(slug)}` : '';
+      const rev = d.updatedAt ?? s.updatedAt;
+      const [body, html] = [d.body?.trim() ? d.body : undefined, d.bodyHtml?.trim() ? d.bodyHtml : undefined];
+      const meta = { url, ...(rev ? { rev } : {}) };
+      if (d.format === 'markdown' || d.format === 'lake') {
+        if (body) col.md(extId, clean, path, body, meta);
+        else if (html) col.bin(extId, clean, path, Buffer.from(html, 'utf8'), 'text/html', meta);
+        else throw new Error(`yuque doc ${s.id} has no readable body`);
+      } else if (d.format === 'html') {
+        const rawHtml = body ?? html;
+        if (!rawHtml) throw new Error(`yuque doc ${s.id} has no readable body`);
+        col.bin(extId, clean, path, Buffer.from(rawHtml, 'utf8'), 'text/html', meta);
+      } else throw new Error(`yuque doc ${s.id} has unsupported format ${d.format ?? '(missing)'}`);
+    });
   }
-
-  return snapshotOf(items, failures, previous);
+  return col.snapshot(prev);
 }
 
-export async function probeYuque(
-  config: SourceConfig,
-  signal: AbortSignal | undefined,
-): Promise<void> {
-  const settings = settingsSchema.parse(config.settings);
-  const token = config.credentials.apiToken?.trim();
-  if (!token) throw new Error('yuque credentials.apiToken is required');
-  const base = apiBase(config);
-  const options = fetchOptions(config, token, signal);
-  await validateSourceUrl(base, options);
-  const repoId = repoIdOf(settings.repoId);
-
-  await fetchJson(`${base}/api/v2/user`, userSchema, options, 'yuque user');
-  await fetchJson(
-    `${base}/api/v2/repos/${repoId}/docs?offset=0&limit=1`,
-    listSchema,
-    options,
-    'yuque docs',
-  );
+export async function probeYuque(config: K.SourceConfig, signal?: AbortSignal): Promise<void> {
+  const ctx = await initYuque(config, signal);
+  const d = K.asObj((await ctx.http.obj('/api/v2/user', 'yuque user')).data, 'yuque user');
+  posInt(d.id, 'yuque user');
+  K.reqStr(d.login, 'yuque user');
+  await ctx.http.json(`/api/v2/repos/${ctx.repoId}/docs?offset=0&limit=1`, parseList, 'yuque docs');
 }

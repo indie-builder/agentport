@@ -1,15 +1,5 @@
-import {
-  lstat,
-  mkdir,
-  open,
-  opendir,
-  readdir,
-  readFile,
-  realpath,
-  rename,
-  rm,
-} from 'node:fs/promises';
-import { dirname, extname, join, relative, resolve, sep } from 'node:path';
+import { mkdir, opendir, readdir, rm } from 'node:fs/promises';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import {
   hasErrorCode,
   type OutputFile,
@@ -23,635 +13,295 @@ import {
 } from '@agentport/shared';
 import * as Bun from 'bun';
 import { z } from 'zod';
-import { AGENT_DIR_SLUG_INVALID_MESSAGE, INVALID_CURSOR_MESSAGE } from './domain-messages.js';
-import { fail } from './errors.js';
-import { sha256Hex } from './hash.js';
-import { pathSegmentsProblem } from './path-segments.js';
+import { AGENT_DIR_SLUG_INVALID_MESSAGE, fail, INVALID_CURSOR_MESSAGE } from './errors.js';
+import { sha256Hex } from './runtime.js';
+import {
+  assertRegularFile,
+  type ConvId,
+  lstatOrNull,
+  mediaTypeOf,
+  physicalRootOf,
+  readBoundedRegularFile,
+  rmQuiet,
+  trustedPath,
+  withStagingDir,
+  writeFileTree,
+} from './safe-fs.js';
 
-const CONVERSATION_OUTPUTS = 'conversation-outputs';
-const DRAFTS = 'drafts';
-const RUNS = 'runs';
-const FILES = 'files';
-const MANIFEST = 'manifest.json';
+type DraftId = ConvId & { runId: string };
+const MAX_FILES = 2_000;
+const MAX_ENTRIES = 20_000;
+const MAX_FILE_BYTES = 32 * 1024 * 1024;
+const MAX_TOTAL_BYTES = 256 * 1024 * 1024;
+const MAX_DEPTH = 16;
 
-const CAPTURE_MAX_FILES = 2_000;
-const CAPTURE_MAX_ENTRIES = 20_000;
-const CAPTURE_MAX_FILE_BYTES = 32 * 1024 * 1024;
-const CAPTURE_MAX_TOTAL_BYTES = 256 * 1024 * 1024;
-const CAPTURE_MAX_DEPTH = 16;
-const READ_CHUNK_BYTES = 64 * 1024;
-
-const mediaTypes = new Map<string, string>([
-  ['md', 'text/markdown'],
-  ['markdown', 'text/markdown'],
-  ['txt', 'text/plain'],
-  ['log', 'text/plain'],
-  ['csv', 'text/csv'],
-  ['tsv', 'text/tab-separated-values'],
-  ['json', 'application/json'],
-  ['jsonl', 'application/x-ndjson'],
-  ['html', 'text/html'],
-  ['htm', 'text/html'],
-  ['svg', 'image/svg+xml'],
-  ['xml', 'application/xml'],
-  ['yaml', 'application/yaml'],
-  ['yml', 'application/yaml'],
-  ['pdf', 'application/pdf'],
-  ['png', 'image/png'],
-  ['jpg', 'image/jpeg'],
-  ['jpeg', 'image/jpeg'],
-  ['gif', 'image/gif'],
-  ['webp', 'image/webp'],
-  ['avif', 'image/avif'],
-  ['bmp', 'image/bmp'],
-  ['tif', 'image/tiff'],
-  ['tiff', 'image/tiff'],
-  ['doc', 'application/msword'],
-  ['docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
-  ['xls', 'application/vnd.ms-excel'],
-  ['xlsx', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'],
-  ['ppt', 'application/vnd.ms-powerpoint'],
-  ['pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
-  ['odt', 'application/vnd.oasis.opendocument.text'],
-  ['ods', 'application/vnd.oasis.opendocument.spreadsheet'],
-  ['odp', 'application/vnd.oasis.opendocument.presentation'],
-  ['zip', 'application/zip'],
-]);
-
-function mediaTypeOf(path: string): string {
-  const extension = extname(path).slice(1).toLowerCase();
-  return mediaTypes.get(extension) ?? 'application/octet-stream';
-}
-
-function ownerId(value: string, field: string): string {
-  if (!outputOwnerIdSchema.safeParse(value).success) {
-    fail('INVALID_INPUT', `${field} 不能用作产出目录名`, { path: `/${field}` });
-  }
-  return value;
-}
-
-function conversationSegments(input: { slug: string; conversationId: string }): string[] {
-  if (!slugSchema.safeParse(input.slug).success) {
+const cmp = (a: string, b: string) => (a === b ? 0 : a < b ? -1 : 1);
+const ownerId = (v: string, field: string) =>
+  outputOwnerIdSchema.safeParse(v).success
+    ? v
+    : fail('INVALID_INPUT', `${field} 不能用作产出目录名`, { path: `/${field}` });
+const safePath = (v: string) => {
+  const p = outputPathSchema.safeParse(v);
+  if (!p.success) fail('INVALID_INPUT', '产出路径必须是不逃逸的安全相对路径', { path: '/path' });
+  return p.data;
+};
+const convSegs = (i: { slug: string; conversationId: string }) => {
+  if (!slugSchema.safeParse(i.slug).success) {
     fail('INVALID_INPUT', AGENT_DIR_SLUG_INVALID_MESSAGE, { path: '/slug' });
   }
-  ownerId(input.conversationId, 'conversationId');
-  return [input.slug, CONVERSATION_OUTPUTS, input.conversationId];
+  ownerId(i.conversationId, 'conversationId');
+  return [i.slug, 'conversation-outputs', i.conversationId];
+};
+const outPath = (i: ConvId, segs: readonly string[], label: string, physRoot?: string) =>
+  trustedPath(i.root, segs, 'output', label, physRoot);
+const isNotFound = (e: unknown) => e instanceof Error && 'code' in e && e.code === 'NOT_FOUND';
+const fileOf = (m: OutputManifest, f: OutputManifest['files'][number]): OutputFile => ({
+  runId: m.runId,
+  path: f.path,
+  size: f.size,
+  sha256: f.sha256,
+  mediaType: f.mediaType,
+  createdAt: m.createdAt,
+  status: m.status,
+  userMessageId: m.userMessageId,
+  afterMessageId: m.afterMessageId,
+});
+
+async function readRegular(i: ConvId, full: string, path: string, maxBytes?: number) {
+  await outPath(i, relative(resolve(i.root), full).split(sep), path);
+  return readBoundedRegularFile(full, 'output', path, maxBytes);
 }
 
-function conversationDir(input: { root: string; slug: string; conversationId: string }): string {
-  return join(resolve(input.root), ...conversationSegments(input));
-}
-
-function runIdOf(value: string): string {
-  return ownerId(value, 'runId');
-}
-
-function safePath(value: string): string {
-  const parsed = outputPathSchema.safeParse(value);
-  if (!parsed.success)
-    fail('INVALID_INPUT', '产出路径必须是不逃逸的安全相对路径', { path: '/path' });
-  return parsed.data;
-}
-
-interface ConversationIdentity {
-  root: string;
-  slug: string;
-  conversationId: string;
-}
-
-async function rootPhysicalPath(identity: ConversationIdentity, label: string): Promise<string> {
-  return realpath(resolve(identity.root)).catch((error: unknown) => {
-    if (hasErrorCode(error, 'ENOENT'))
-      return fail('NOT_FOUND', '产出根目录不存在', { path: `/${label}` });
-    throw error;
-  });
-}
-
-async function trustedPath(
-  identity: ConversationIdentity,
-  segments: string[],
-  label: string,
-  physicalRoot?: string,
-): Promise<string> {
-  const logicalRoot = resolve(identity.root);
-  const root = physicalRoot ?? (await rootPhysicalPath(identity, label));
-  if ((await pathSegmentsProblem(root, segments)) !== null) {
-    fail('INVALID_INPUT', '产出路径不能经过符号链接', { path: `/${label}` });
-  }
-  return join(physicalRoot ?? logicalRoot, ...segments);
-}
-
-function baseFileOf(conversationRoot: string, runId: string): string {
-  return join(conversationRoot, DRAFTS, `${runId}.base`);
-}
-
-function compareText(a: string, b: string): number {
-  if (a === b) return 0;
-  return a < b ? -1 : 1;
-}
-
-function fileOf(manifest: OutputManifest, file: OutputManifest['files'][number]): OutputFile {
-  return {
-    runId: manifest.runId,
-    path: file.path,
-    size: file.size,
-    sha256: file.sha256,
-    mediaType: file.mediaType,
-    createdAt: manifest.createdAt,
-    status: manifest.status,
-    userMessageId: manifest.userMessageId,
-    afterMessageId: manifest.afterMessageId,
-  };
-}
-
-async function loadManifest(
-  identity: ConversationIdentity,
-  runId: string,
-  physicalRoot?: string,
-): Promise<OutputManifest | null> {
-  const full = await trustedPath(
-    identity,
-    [...conversationSegments(identity), RUNS, runIdOf(runId), MANIFEST],
-    MANIFEST,
-    physicalRoot,
+async function loadManifest(i: ConvId, runId: string, physRoot?: string): Promise<OutputManifest | null> {
+  const full = await outPath(
+    i,
+    [...convSegs(i), 'runs', ownerId(runId, 'runId'), 'manifest.json'],
+    'manifest.json',
+    physRoot,
   );
-  const info = await lstat(full).catch((error: unknown) => {
-    if (hasErrorCode(error, 'ENOENT')) return null;
-    throw error;
-  });
-  if (info === null) return null;
-  if (info.isSymbolicLink() || !info.isFile()) {
-    fail('INVALID_INPUT', '产出文件不是普通文件', { path: `/${MANIFEST}` });
-  }
-  if (info.nlink !== 1) fail('INVALID_INPUT', '产出文件不允许硬链接', { path: `/${MANIFEST}` });
-  const raw = new TextDecoder('utf-8', { ignoreBOM: true }).decode(
-    await Bun.file(full)
-      .bytes()
-      .catch((error: unknown) => {
-        if (hasErrorCode(error, 'ENOENT'))
-          fail('NOT_FOUND', '产出文件不存在', { path: `/${MANIFEST}` });
-        throw error;
-      }),
-  );
+  if (!(await lstatOrNull(full))) return null;
+  await assertRegularFile(full, 'output', 'manifest.json');
+  const bytes = await Bun.file(full)
+    .bytes()
+    .catch((e: unknown) =>
+      hasErrorCode(e, 'ENOENT') ? fail('NOT_FOUND', '产出文件不存在', { path: '/manifest.json' }) : Promise.reject(e),
+    );
   let json: unknown;
   try {
-    json = JSON.parse(raw);
+    json = JSON.parse(new TextDecoder('utf-8', { ignoreBOM: true }).decode(bytes));
   } catch {
-    fail('INTERNAL_ERROR', '产出快照索引损坏，拒绝读取', { path: `/${runId}/${MANIFEST}` });
+    fail('INTERNAL_ERROR', '产出快照索引损坏，拒绝读取', { path: `/${runId}/manifest.json` });
   }
   const parsed = outputManifestSchema.safeParse(json);
   if (!parsed.success || parsed.data.runId !== runId) {
-    fail('INTERNAL_ERROR', '产出快照索引损坏，拒绝读取', { path: `/${runId}/${MANIFEST}` });
+    fail('INTERNAL_ERROR', '产出快照索引损坏，拒绝读取', { path: `/${runId}/manifest.json` });
   }
   return parsed.data;
 }
 
-async function publishedVersions(
-  identity: ConversationIdentity,
-): Promise<Array<{ runId: string; manifest: OutputManifest }>> {
-  const segments = [...conversationSegments(identity), RUNS];
-  const physicalRoot = await rootPhysicalPath(identity, RUNS);
-  const runsDir = await trustedPath(identity, segments, RUNS, physicalRoot);
-  const entries = await readdir(runsDir, { withFileTypes: true }).catch((error: unknown) => {
-    if (hasErrorCode(error, 'ENOENT')) return [];
-    throw error;
-  });
-  const versions: Array<{ runId: string; manifest: OutputManifest }> = [];
-  for (const entry of entries) {
-    if (entry.name.startsWith('.')) continue;
-    if (entry.isSymbolicLink()) {
-      fail('INVALID_INPUT', '产出路径不能经过符号链接', { path: `/${entry.name}` });
-    }
-    if (!entry.isDirectory()) continue;
-    const manifest = await loadManifest(identity, entry.name, physicalRoot);
-    if (manifest !== null) versions.push({ runId: entry.name, manifest });
-  }
-  versions.sort(
-    (a, b) =>
-      compareText(b.manifest.createdAt, a.manifest.createdAt) || compareText(b.runId, a.runId),
+async function publishedVersions(i: ConvId) {
+  const phys = await physicalRootOf(i.root, 'output', 'runs');
+  const dir = await outPath(i, [...convSegs(i), 'runs'], 'runs', phys);
+  const entries = await readdir(dir, { withFileTypes: true }).catch((e: unknown) =>
+    hasErrorCode(e, 'ENOENT') ? [] : Promise.reject(e),
   );
-  return versions;
+  const versions: Array<{ runId: string; manifest: OutputManifest }> = [];
+  for (const e of entries) {
+    if (e.name.startsWith('.')) continue;
+    if (e.isSymbolicLink()) fail('INVALID_INPUT', '产出路径不能经过符号链接', { path: `/${e.name}` });
+    if (!e.isDirectory()) continue;
+    const manifest = await loadManifest(i, e.name, phys);
+    if (manifest) versions.push({ runId: e.name, manifest });
+  }
+  return versions.sort((a, b) => cmp(b.manifest.createdAt, a.manifest.createdAt) || cmp(b.runId, a.runId));
 }
 
-export async function outputMessageAnchors(identity: ConversationIdentity): Promise<string[]> {
+export async function outputMessageAnchors(i: ConvId): Promise<string[]> {
   const ids = new Set<string>();
-  for (const { manifest } of await publishedVersions(identity)) {
+  for (const { manifest } of await publishedVersions(i)) {
     ids.add(manifest.userMessageId);
     ids.add(manifest.afterMessageId);
   }
   return [...ids];
 }
 
-async function latestVersion(identity: ConversationIdentity): Promise<OutputManifest | null> {
-  return (await publishedVersions(identity))[0]?.manifest ?? null;
-}
-
-async function readRegularFile(
-  identity: ConversationIdentity,
-  full: string,
-  path: string,
-  maxBytes?: number,
-): Promise<Buffer> {
-  await trustedPath(identity, relative(resolve(identity.root), full).split(sep), path);
-  const info = await lstat(full).catch((error: unknown) => {
-    if (hasErrorCode(error, 'ENOENT')) fail('NOT_FOUND', '产出文件不存在', { path: `/${path}` });
-    throw error;
-  });
-  if (info.isSymbolicLink() || !info.isFile()) {
-    fail('INVALID_INPUT', '产出文件不是普通文件', { path: `/${path}` });
-  }
-  if (info.nlink !== 1) fail('INVALID_INPUT', '产出文件不允许硬链接', { path: `/${path}` });
-  if (maxBytes !== undefined && info.size > maxBytes)
-    fail('INVALID_INPUT', '产出文件超过单文件上限', { path: `/${path}` });
-  if (maxBytes === undefined) return readFile(full);
-  const handle = await open(full, 'r');
-  try {
-    const opened = await handle.stat();
-    if (opened.size > maxBytes)
-      fail('INVALID_INPUT', '产出文件超过单文件上限', { path: `/${path}` });
-    const chunks: Buffer[] = [];
-    let offset = 0;
-    while (offset <= maxBytes) {
-      const chunk = Buffer.alloc(Math.min(READ_CHUNK_BYTES, maxBytes + 1 - offset));
-      const { bytesRead } = await handle.read(chunk, 0, chunk.length, offset);
-      if (bytesRead === 0) break;
-      chunks.push(chunk.subarray(0, bytesRead));
-      offset += bytesRead;
-    }
-    if (offset > maxBytes) fail('INVALID_INPUT', '产出文件超过单文件上限', { path: `/${path}` });
-    return Buffer.concat(chunks);
-  } finally {
-    await handle.close();
-  }
-}
-
-interface CaptureBudget {
-  files: number;
-  entries: number;
-  bytes: number;
-}
-
 async function draftEntries(
-  identity: ConversationIdentity,
+  i: ConvId,
   dir: string,
-  budget: CaptureBudget,
+  budget: { files: number; entries: number; bytes: number },
   prefix = '',
   depth = 0,
 ): Promise<Array<{ path: string; data: Buffer }>> {
-  if (depth > CAPTURE_MAX_DEPTH) fail('INVALID_INPUT', '产出目录层级过深', { path: `/${prefix}` });
-  await trustedPath(identity, relative(resolve(identity.root), dir).split(sep), 'draft');
+  if (depth > MAX_DEPTH) fail('INVALID_INPUT', '产出目录层级过深', { path: `/${prefix}` });
+  await outPath(i, relative(resolve(i.root), dir).split(sep), 'draft');
   const reader = await opendir(dir);
   const files: Array<{ path: string; data: Buffer }> = [];
   try {
-    for await (const entry of reader) {
-      budget.entries += 1;
-      if (budget.entries > CAPTURE_MAX_ENTRIES)
-        fail('INVALID_INPUT', '产出目录项超过上限', { path: `/${prefix}` });
-      const path = prefix === '' ? entry.name : `${prefix}/${entry.name}`;
-      const full = join(dir, entry.name);
-      if (entry.isDirectory()) {
-        files.push(...(await draftEntries(identity, full, budget, path, depth + 1)));
+    for await (const e of reader) {
+      if (++budget.entries > MAX_ENTRIES) fail('INVALID_INPUT', '产出目录项超过上限', { path: `/${prefix}` });
+      const path = prefix ? `${prefix}/${e.name}` : e.name;
+      const full = join(dir, e.name);
+      if (e.isDirectory()) {
+        files.push(...(await draftEntries(i, full, budget, path, depth + 1)));
         continue;
       }
       const safe = safePath(path);
-      budget.files += 1;
-      if (budget.files > CAPTURE_MAX_FILES)
-        fail('INVALID_INPUT', '产出文件数超过上限', { path: `/${safe}` });
-      const remaining = CAPTURE_MAX_TOTAL_BYTES - budget.bytes;
-      const data = await readRegularFile(
-        identity,
-        full,
-        safe,
-        Math.min(CAPTURE_MAX_FILE_BYTES, remaining),
-      );
+      if (++budget.files > MAX_FILES) fail('INVALID_INPUT', '产出文件数超过上限', { path: `/${safe}` });
+      const data = await readRegular(i, full, safe, Math.min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - budget.bytes));
       budget.bytes += data.length;
-      if (budget.bytes > CAPTURE_MAX_TOTAL_BYTES)
-        fail('INVALID_INPUT', '产出总字节超过上限', { path: `/${safe}` });
+      if (budget.bytes > MAX_TOTAL_BYTES) fail('INVALID_INPUT', '产出总字节超过上限', { path: `/${safe}` });
       files.push({ path: safe, data });
     }
   } finally {
-    await reader.close().catch((error: unknown) => {
-      if (!hasErrorCode(error, 'ERR_DIR_CLOSED')) throw error;
-    });
+    await reader.close().catch((e: unknown) => (hasErrorCode(e, 'ERR_DIR_CLOSED') ? undefined : Promise.reject(e)));
   }
-  return files.sort((a, b) => compareText(a.path, b.path));
+  return files.sort((a, b) => cmp(a.path, b.path));
 }
 
-async function copySnapshot(
-  identity: ConversationIdentity,
-  manifest: OutputManifest,
-  target: string,
-): Promise<void> {
-  for (const file of manifest.files) {
-    const source = join(
-      conversationDir(identity),
-      RUNS,
-      manifest.runId,
-      FILES,
-      ...file.path.split('/'),
-    );
-    const data = await readRegularFile(identity, source, file.path);
-    const destination = await trustedPath(
-      identity,
-      [...relative(resolve(identity.root), target).split(sep), ...file.path.split('/')],
-      file.path,
-    );
-    await mkdir(dirname(destination), { recursive: true });
-    await Bun.write(destination, data);
+async function copySnapshot(i: ConvId, m: OutputManifest, target: string) {
+  const convDir = join(resolve(i.root), ...convSegs(i));
+  for (const f of m.files) {
+    const data = await readRegular(i, join(convDir, 'runs', m.runId, 'files', ...f.path.split('/')), f.path);
+    const dest = await outPath(i, [...relative(resolve(i.root), target).split(sep), ...f.path.split('/')], f.path);
+    await mkdir(dirname(dest), { recursive: true });
+    await Bun.write(dest, data);
   }
 }
 
-async function removeQuietly(path: string): Promise<void> {
-  await rm(path, { recursive: true, force: true });
-}
+const discardDraft = async (convRoot: string, runId: string) => {
+  await rmQuiet(join(convRoot, 'drafts', runId));
+  await rmQuiet(join(convRoot, 'drafts', `${runId}.base`));
+};
+const blockedPath = (i: DraftId) =>
+  outPath(i, [...convSegs(i), 'drafts', `${ownerId(i.runId, 'runId')}.blocked`], 'runId');
 
-async function discardDraft(conversationRoot: string, runId: string): Promise<void> {
-  await removeQuietly(join(conversationRoot, DRAFTS, runId));
-  await removeQuietly(baseFileOf(conversationRoot, runId));
-}
-
-interface OutputDraftIdentity extends ConversationIdentity {
-  runId: string;
-}
-
-async function blockedDraftPath(input: OutputDraftIdentity): Promise<string> {
-  return trustedPath(
-    input,
-    [...conversationSegments(input), DRAFTS, `${runIdOf(input.runId)}.blocked`],
-    'runId',
-  );
-}
-
-export async function setOutputDraftBlocked(
-  input: OutputDraftIdentity,
-  problem: string | null,
-): Promise<void> {
-  const path = await blockedDraftPath(input);
+export async function setOutputDraftBlocked(i: DraftId, problem: string | null): Promise<void> {
+  const p = await blockedPath(i);
   if (problem === null) {
-    await rm(path, { force: true });
-  } else {
-    await mkdir(dirname(path), { recursive: true });
-    const existing = await lstat(path).catch((error: unknown) => {
-      if (hasErrorCode(error, 'ENOENT')) return null;
-      throw error;
-    });
-    if (existing !== null) await readRegularFile(input, path, 'blocked');
-    await Bun.write(path, problem);
+    await rm(p, { force: true });
+    return;
   }
+  await mkdir(dirname(p), { recursive: true });
+  if (await lstatOrNull(p)) await readRegular(i, p, 'blocked');
+  await Bun.write(p, problem);
 }
 
-export async function outputDraftBlockedReason(input: OutputDraftIdentity): Promise<string | null> {
-  const path = await blockedDraftPath(input);
-  return readRegularFile(input, path, 'blocked')
-    .then((data) => data.toString('utf8'))
-    .catch((error: unknown) => {
-      if (error instanceof Error && 'code' in error && error.code === 'NOT_FOUND') return null;
-      throw error;
-    });
+export async function outputDraftBlockedReason(i: DraftId): Promise<string | null> {
+  const p = await blockedPath(i);
+  return readRegular(i, p, 'blocked')
+    .then((d) => d.toString('utf8'))
+    .catch((e: unknown) => (isNotFound(e) ? null : Promise.reject(e)));
 }
 
-interface PrepareOutputDraftInput {
-  root: string;
-  slug: string;
-  conversationId: string;
-  runId: string;
-  sourceRunId?: string;
-  sourcePath?: string;
-}
-
-export async function prepareOutputDraft(input: PrepareOutputDraftInput): Promise<string> {
-  if (input.sourcePath !== undefined && input.sourceRunId === undefined) {
+export async function prepareOutputDraft(i: DraftId & { sourceRunId?: string; sourcePath?: string }): Promise<string> {
+  if (i.sourcePath !== undefined && i.sourceRunId === undefined) {
     fail('INVALID_INPUT', '选择产出文件必须提供 sourceRunId', { path: '/sourceRunId' });
   }
-  const sourcePath = input.sourcePath === undefined ? undefined : safePath(input.sourcePath);
-  if (input.sourceRunId !== undefined) runIdOf(input.sourceRunId);
-  const conversationRoot = await trustedPath(input, conversationSegments(input), 'conversationId');
-  const runId = runIdOf(input.runId);
-  const draftDir = await trustedPath(input, [...conversationSegments(input), DRAFTS, runId], runId);
-  const existing = await lstat(draftDir).catch((error: unknown) => {
-    if (hasErrorCode(error, 'ENOENT')) return null;
-    throw error;
-  });
-  if (existing !== null) {
-    if (existing.isSymbolicLink() || !existing.isDirectory()) {
+  const sourcePath = i.sourcePath === undefined ? undefined : safePath(i.sourcePath);
+  if (i.sourceRunId !== undefined) ownerId(i.sourceRunId, 'runId');
+  const segs = convSegs(i);
+  const convRoot = await outPath(i, segs, 'conversationId');
+  const runId = ownerId(i.runId, 'runId');
+  const draftDir = await outPath(i, [...segs, 'drafts', runId], runId);
+  const existing = await lstatOrNull(draftDir);
+  if (existing) {
+    if (existing.isSymbolicLink() || !existing.isDirectory())
       fail('INVALID_INPUT', '产出草稿目录非法', { path: `/${runId}` });
-    }
     return draftDir;
   }
-
-  const latest = await latestVersion(input);
-  const source =
-    input.sourceRunId === undefined
-      ? latest
-      : await loadManifest(input, runIdOf(input.sourceRunId));
+  const latest = (await publishedVersions(i))[0]?.manifest ?? null;
+  const source = i.sourceRunId === undefined ? latest : await loadManifest(i, ownerId(i.sourceRunId, 'runId'));
+  if (i.sourceRunId !== undefined && !source) fail('NOT_FOUND', '所选产出快照不存在', { path: `/${i.sourceRunId}` });
   const baseline = latest ?? source;
-  const initial = input.sourceRunId !== undefined && sourcePath === undefined ? source : baseline;
-  if (input.sourceRunId !== undefined && source === null) {
-    fail('NOT_FOUND', '所选产出快照不存在', { path: `/${input.sourceRunId}` });
-  }
-
-  const staging = join(conversationRoot, DRAFTS, `.tmp-${runId}-${crypto.randomUUID()}`);
-  await mkdir(staging, { recursive: true });
-  try {
-    if (initial !== null) await copySnapshot(input, initial, staging);
-    if (sourcePath !== undefined && source !== null) {
-      const selected = await readOutputFile({ ...input, runId: source.runId, path: sourcePath });
-      const destination = join(staging, ...sourcePath.split('/'));
-      await mkdir(dirname(destination), { recursive: true });
-      await Bun.write(destination, selected.data);
-    }
-    const baseFile = await trustedPath(
-      input,
-      [...conversationSegments(input), DRAFTS, `${runId}.base`],
-      runId,
-    );
-    await Bun.write(baseFile, baseline?.runId ?? '');
-    await rename(staging, draftDir);
-  } catch (error) {
-    await removeQuietly(staging);
-    await removeQuietly(baseFileOf(conversationRoot, runId));
-    throw error;
-  }
+  const initial = i.sourceRunId !== undefined && sourcePath === undefined ? source : baseline;
+  await withStagingDir(
+    join(convRoot, 'drafts'),
+    runId,
+    draftDir,
+    async (staging) => {
+      if (initial) await copySnapshot(i, initial, staging);
+      if (sourcePath !== undefined && source) {
+        const selected = await readOutputFile({ ...i, runId: source.runId, path: sourcePath });
+        await writeFileTree(staging, [{ path: sourcePath, data: selected.data }]);
+      }
+      const baseFile = await outPath(i, [...segs, 'drafts', `${runId}.base`], runId);
+      await Bun.write(baseFile, baseline?.runId ?? '');
+    },
+    { onError: () => rmQuiet(join(convRoot, 'drafts', `${runId}.base`)) },
+  );
   return draftDir;
 }
 
-export async function captureOutputDraft(input: {
-  root: string;
-  slug: string;
-  conversationId: string;
-  runId: string;
-  sourceDir: string;
-}): Promise<void> {
-  const conversationRoot = await trustedPath(input, conversationSegments(input), 'conversationId');
-  const runId = runIdOf(input.runId);
-  const draftDir = await trustedPath(input, [...conversationSegments(input), DRAFTS, runId], runId);
-  const sourceDir = await trustedPath(
-    input,
-    relative(resolve(input.root), resolve(input.sourceDir)).split(sep),
-    'sourceDir',
-  );
-  const sourceInfo = await lstat(sourceDir).catch((error: unknown) => {
-    if (hasErrorCode(error, 'ENOENT'))
-      fail('NOT_FOUND', '产出挂载目录不存在', { path: '/sourceDir' });
-    throw error;
+export async function captureOutputDraft(i: DraftId & { sourceDir: string }): Promise<void> {
+  const segs = convSegs(i);
+  const convRoot = await outPath(i, segs, 'conversationId');
+  const runId = ownerId(i.runId, 'runId');
+  const draftDir = await outPath(i, [...segs, 'drafts', runId], runId);
+  const srcDir = await outPath(i, relative(resolve(i.root), resolve(i.sourceDir)).split(sep), 'sourceDir');
+  const info = await lstatOrNull(srcDir);
+  if (!info) fail('NOT_FOUND', '产出挂载目录不存在', { path: '/sourceDir' });
+  if (info.isSymbolicLink() || !info.isDirectory()) fail('INVALID_INPUT', '产出挂载目录非法', { path: '/sourceDir' });
+  const files = await draftEntries(i, srcDir, { files: 0, entries: 0, bytes: 0 });
+  await withStagingDir(join(convRoot, 'drafts'), runId, draftDir, (s) => writeFileTree(s, files), {
+    replaceMsg: '产出草稿目录非法',
   });
-  if (sourceInfo.isSymbolicLink() || !sourceInfo.isDirectory()) {
-    fail('INVALID_INPUT', '产出挂载目录非法', { path: '/sourceDir' });
-  }
-
-  const files = await draftEntries(input, sourceDir, { files: 0, entries: 0, bytes: 0 });
-
-  const staging = join(conversationRoot, DRAFTS, `.tmp-${runId}-${crypto.randomUUID()}`);
-  await mkdir(staging, { recursive: true });
-  let previous: string | null = null;
-  try {
-    for (const file of files) {
-      const destination = join(staging, ...file.path.split('/'));
-      await mkdir(dirname(destination), { recursive: true });
-      await Bun.write(destination, file.data);
-    }
-
-    const existing = await lstat(draftDir).catch((error: unknown) => {
-      if (hasErrorCode(error, 'ENOENT')) return null;
-      throw error;
-    });
-    if (existing !== null) {
-      if (existing.isSymbolicLink() || !existing.isDirectory()) {
-        fail('INVALID_INPUT', '产出草稿目录非法', { path: `/${runId}` });
-      }
-      previous = join(conversationRoot, DRAFTS, `.tmp-${runId}-${crypto.randomUUID()}`);
-      await rename(draftDir, previous);
-    }
-    try {
-      await rename(staging, draftDir);
-    } catch (error) {
-      if (previous !== null) await rename(previous, draftDir);
-      throw error;
-    }
-  } catch (error) {
-    await removeQuietly(staging);
-    throw error;
-  }
-  if (previous !== null) await removeQuietly(previous);
 }
 
-interface PublishOutputSnapshotInput {
-  root: string;
-  slug: string;
-  conversationId: string;
-  runId: string;
-  status: OutputStatus;
-  userMessageId: string;
-  afterMessageId: string;
-}
-
-export async function publishOutputSnapshot(input: PublishOutputSnapshotInput): Promise<void> {
-  const conversationRoot = await trustedPath(input, conversationSegments(input), 'conversationId');
-  const runId = runIdOf(input.runId);
-  const draftDir = await trustedPath(input, [...conversationSegments(input), DRAFTS, runId], runId);
-  const draftInfo = await lstat(draftDir).catch((error: unknown) => {
-    if (hasErrorCode(error, 'ENOENT')) return null;
-    throw error;
-  });
-  if (draftInfo === null) return;
+export async function publishOutputSnapshot(
+  i: DraftId & { status: OutputStatus; userMessageId: string; afterMessageId: string },
+): Promise<void> {
+  const segs = convSegs(i);
+  const convRoot = await outPath(i, segs, 'conversationId');
+  const runId = ownerId(i.runId, 'runId');
+  const draftDir = await outPath(i, [...segs, 'drafts', runId], runId);
+  const draftInfo = await lstatOrNull(draftDir);
+  if (!draftInfo) return;
   if (draftInfo.isSymbolicLink() || !draftInfo.isDirectory()) {
     fail('INVALID_INPUT', '产出草稿目录非法', { path: `/${runId}` });
   }
-
-  const snapshotDir = await trustedPath(
-    input,
-    [...conversationSegments(input), RUNS, runId],
-    runId,
-  );
-  const already = await lstat(snapshotDir).catch((error: unknown) => {
-    if (hasErrorCode(error, 'ENOENT')) return null;
-    throw error;
-  });
-  if (already !== null) {
-    await discardDraft(conversationRoot, runId);
-    return;
-  }
-
-  const basePath = await trustedPath(
-    input,
-    [...conversationSegments(input), DRAFTS, `${runId}.base`],
-    runId,
-  );
+  const snapshotDir = await outPath(i, [...segs, 'runs', runId], runId);
+  if (await lstatOrNull(snapshotDir)) return discardDraft(convRoot, runId);
+  const basePath = await outPath(i, [...segs, 'drafts', `${runId}.base`], runId);
   const baseRunId = (
-    await readRegularFile(input, basePath, `${runId}.base`).catch((error: unknown) => {
-      if (error instanceof Error && 'code' in error && error.code === 'NOT_FOUND')
-        return Buffer.from('');
-      throw error;
-    })
+    await readRegular(i, basePath, `${runId}.base`).catch((e: unknown) =>
+      isNotFound(e) ? Buffer.from('') : Promise.reject(e),
+    )
   )
     .toString('utf8')
     .trim();
-  const base = baseRunId === '' ? null : await loadManifest(input, baseRunId);
-  const files = await draftEntries(input, draftDir, { files: 0, entries: 0, bytes: 0 });
-  if (files.length === 0 && (base === null || base.files.length === 0)) {
-    await discardDraft(conversationRoot, runId);
-    return;
-  }
-  const baseFiles = new Map(base?.files.map((file) => [file.path, file]) ?? []);
-  const manifestFiles = files.map((file) => {
-    const previous = baseFiles.get(file.path);
-    const digest = sha256Hex(file.data);
+  const base = baseRunId ? await loadManifest(i, baseRunId) : null;
+  const files = await draftEntries(i, draftDir, { files: 0, entries: 0, bytes: 0 });
+  if (files.length === 0 && (!base || base.files.length === 0)) return discardDraft(convRoot, runId);
+  const baseMap = new Map(base?.files.map((f) => [f.path, f]) ?? []);
+  const mFiles = files.map((f) => {
+    const prev = baseMap.get(f.path);
+    const sha256 = sha256Hex(f.data);
     return {
-      path: file.path,
-      size: file.data.length,
-      sha256: digest,
-      mediaType: mediaTypeOf(file.path),
-      changed:
-        previous === undefined || previous.sha256 !== digest || previous.size !== file.data.length,
+      path: f.path,
+      size: f.data.length,
+      sha256,
+      mediaType: mediaTypeOf(f.path),
+      changed: !prev || prev.sha256 !== sha256 || prev.size !== f.data.length,
     };
   });
-  const unchanged =
-    base !== null &&
-    base.files.length === manifestFiles.length &&
-    manifestFiles.every((file) => {
-      const previous = baseFiles.get(file.path);
-      return previous !== undefined && previous.sha256 === file.sha256;
-    });
-  if (unchanged) {
-    await discardDraft(conversationRoot, runId);
-    return;
+  if (base && base.files.length === mFiles.length && mFiles.every((f) => baseMap.get(f.path)?.sha256 === f.sha256)) {
+    return discardDraft(convRoot, runId);
   }
-
   const manifest = outputManifestSchema.parse({
     version: 1,
     runId,
     createdAt: new Date().toISOString(),
-    status: input.status,
-    userMessageId: input.userMessageId,
-    afterMessageId: input.afterMessageId,
-    files: manifestFiles,
+    status: i.status,
+    userMessageId: i.userMessageId,
+    afterMessageId: i.afterMessageId,
+    files: mFiles,
   });
-
-  await mkdir(join(conversationRoot, RUNS), { recursive: true });
-  const staging = join(conversationRoot, RUNS, `.tmp-${runId}-${crypto.randomUUID()}`);
-  try {
-    await mkdir(join(staging, FILES), { recursive: true });
-    for (const file of files) {
-      const destination = join(staging, FILES, ...file.path.split('/'));
-      await mkdir(dirname(destination), { recursive: true });
-      await Bun.write(destination, file.data);
-    }
-    await Bun.write(join(staging, MANIFEST), `${JSON.stringify(manifest, null, 2)}\n`);
-    await rename(staging, snapshotDir);
-  } catch (error) {
-    await removeQuietly(staging);
-    throw error;
-  }
-  await discardDraft(conversationRoot, runId);
-}
-
-interface ListOutputFilesInput {
-  root: string;
-  slug: string;
-  conversationId: string;
-  limit: number;
-  before?: string;
-  runId?: string;
+  await withStagingDir(join(convRoot, 'runs'), runId, snapshotDir, async (staging) => {
+    await mkdir(join(staging, 'files'), { recursive: true });
+    await writeFileTree(join(staging, 'files'), files);
+    await Bun.write(join(staging, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
+  });
+  await discardDraft(convRoot, runId);
 }
 
 const cursorSchema = z.object({
@@ -660,166 +310,99 @@ const cursorSchema = z.object({
   path: outputPathSchema,
 });
 
-type Cursor = z.infer<typeof cursorSchema>;
-
-function encodeCursor(item: OutputFile): string {
-  return Buffer.from(
-    JSON.stringify({ createdAt: item.createdAt, runId: item.runId, path: item.path }),
-  ).toString('base64url');
-}
-
-function decodeCursor(value: string): Cursor {
-  try {
-    const parsed = cursorSchema.safeParse(
-      JSON.parse(Buffer.from(value, 'base64url').toString('utf8')),
-    );
-    if (parsed.success) return parsed.data;
-  } catch {}
-  fail('INVALID_INPUT', INVALID_CURSOR_MESSAGE, { path: '/cursor' });
-}
-
-function afterCursor(item: OutputFile, cursor: Cursor): boolean {
-  if (item.createdAt !== cursor.createdAt) return compareText(item.createdAt, cursor.createdAt) < 0;
-  if (item.runId !== cursor.runId) return compareText(item.runId, cursor.runId) < 0;
-  return compareText(item.path, cursor.path) > 0;
-}
-
-export async function listOutputFiles(input: ListOutputFilesInput): Promise<OutputList> {
-  if (!Number.isInteger(input.limit) || input.limit < 1) {
-    fail('INVALID_INPUT', 'limit 必须是正整数', { path: '/limit' });
+export async function listOutputFiles(
+  i: ConvId & { limit: number; before?: string; runId?: string },
+): Promise<OutputList> {
+  if (!Number.isInteger(i.limit) || i.limit < 1) fail('INVALID_INPUT', 'limit 必须是正整数', { path: '/limit' });
+  let cursor: z.infer<typeof cursorSchema> | null = null;
+  if (i.before !== undefined) {
+    try {
+      const p = cursorSchema.safeParse(JSON.parse(Buffer.from(i.before, 'base64url').toString('utf8')));
+      if (p.success) cursor = p.data;
+    } catch {}
+    if (!cursor) fail('INVALID_INPUT', INVALID_CURSOR_MESSAGE, { path: '/cursor' });
   }
-  const cursor = input.before === undefined ? null : decodeCursor(input.before);
   let cursorFound = cursor === null;
-
   const items: OutputFile[] = [];
-  for (const { manifest } of await publishedVersions(input)) {
-    if (input.runId !== undefined && manifest.runId !== input.runId) continue;
+  for (const { manifest } of await publishedVersions(i)) {
+    if (i.runId !== undefined && manifest.runId !== i.runId) continue;
     const changed = manifest.files
-      .filter((file) => file.changed)
-      .map((file) => fileOf(manifest, file))
-      .sort((a, b) => compareText(a.path, b.path));
+      .filter((f) => f.changed)
+      .map((f) => fileOf(manifest, f))
+      .sort((a, b) => cmp(a.path, b.path));
     for (const item of changed) {
-      if (cursor !== null) {
-        if (
-          item.createdAt === cursor.createdAt &&
-          item.runId === cursor.runId &&
-          item.path === cursor.path
-        ) {
+      if (cursor) {
+        if (item.createdAt === cursor.createdAt && item.runId === cursor.runId && item.path === cursor.path) {
           cursorFound = true;
           continue;
         }
-        if (!afterCursor(item, cursor)) continue;
+        const after =
+          item.createdAt !== cursor.createdAt
+            ? cmp(item.createdAt, cursor.createdAt) < 0
+            : item.runId !== cursor.runId
+              ? cmp(item.runId, cursor.runId) < 0
+              : cmp(item.path, cursor.path) > 0;
+        if (!after) continue;
       }
       items.push(item);
     }
   }
-  if (!cursorFound) {
-    fail('INVALID_INPUT', INVALID_CURSOR_MESSAGE, { path: '/cursor' });
-  }
-
-  const page = items.slice(0, input.limit);
+  if (!cursorFound) fail('INVALID_INPUT', INVALID_CURSOR_MESSAGE, { path: '/cursor' });
+  const page = items.slice(0, i.limit);
   const last = page.at(-1);
-  const nextCursor = last !== undefined && items.length > page.length ? encodeCursor(last) : null;
-  return { items: page, nextCursor };
+  return {
+    items: page,
+    nextCursor:
+      last && items.length > page.length
+        ? Buffer.from(JSON.stringify({ createdAt: last.createdAt, runId: last.runId, path: last.path })).toString(
+            'base64url',
+          )
+        : null,
+  };
 }
 
-interface ReadOutputFileInput {
-  root: string;
-  slug: string;
-  conversationId: string;
-  runId: string;
-  path: string;
+export async function readOutputFile(i: DraftId & { path: string }): Promise<{ file: OutputFile; data: Buffer }> {
+  const convRoot = await outPath(i, convSegs(i), 'conversationId');
+  const runId = ownerId(i.runId, 'runId');
+  const path = safePath(i.path);
+  const manifest = await loadManifest(i, runId);
+  if (!manifest) fail('NOT_FOUND', '产出快照不存在', { path: `/${runId}` });
+  const entry = manifest.files.find((f) => f.path === path);
+  if (!entry) fail('NOT_FOUND', '产出文件不存在', { path: `/${path}` });
+  return {
+    file: fileOf(manifest, entry),
+    data: await readRegular(i, join(convRoot, 'runs', runId, 'files', ...path.split('/')), path),
+  };
 }
 
-export async function readOutputFile(
-  input: ReadOutputFileInput,
-): Promise<{ file: OutputFile; data: Buffer }> {
-  const conversationRoot = await trustedPath(input, conversationSegments(input), 'conversationId');
-  const runId = runIdOf(input.runId);
-  const path = safePath(input.path);
-  const manifest = await loadManifest(input, runId);
-  if (manifest === null) fail('NOT_FOUND', '产出快照不存在', { path: `/${runId}` });
-  const entry = manifest.files.find((file) => file.path === path);
-  if (entry === undefined) fail('NOT_FOUND', '产出文件不存在', { path: `/${path}` });
-
-  const full = join(conversationRoot, RUNS, runId, FILES, ...path.split('/'));
-  return { file: fileOf(manifest, entry), data: await readRegularFile(input, full, path) };
-}
-
-interface CopyConversationOutputsInput {
+export async function copyConversationOutputs(i: {
   root: string;
   slug: string;
   sourceConversationId: string;
   targetConversationId: string;
   messageIds: Record<string, string>;
-}
-
-export async function copyConversationOutputs(input: CopyConversationOutputsInput): Promise<void> {
-  const sourceIdentity = {
-    root: input.root,
-    slug: input.slug,
-    conversationId: input.sourceConversationId,
-  };
-  const targetIdentity = {
-    root: input.root,
-    slug: input.slug,
-    conversationId: input.targetConversationId,
-  };
-  const sourceRoot = await trustedPath(
-    sourceIdentity,
-    conversationSegments(sourceIdentity),
-    'sourceConversationId',
-  );
-  const targetRoot = await trustedPath(
-    targetIdentity,
-    conversationSegments(targetIdentity),
-    'targetConversationId',
-  );
-  if (sourceRoot === targetRoot) return;
-
-  for (const { runId, manifest } of await publishedVersions(sourceIdentity)) {
-    const userMessageId = input.messageIds[manifest.userMessageId];
-    const afterMessageId = input.messageIds[manifest.afterMessageId];
+}): Promise<void> {
+  const src: ConvId = { root: i.root, slug: i.slug, conversationId: i.sourceConversationId };
+  const dst: ConvId = { root: i.root, slug: i.slug, conversationId: i.targetConversationId };
+  const srcRoot = await outPath(src, convSegs(src), 'sourceConversationId');
+  const dstRoot = await outPath(dst, convSegs(dst), 'targetConversationId');
+  if (srcRoot === dstRoot) return;
+  const dstSegs = convSegs(dst);
+  for (const { runId, manifest } of await publishedVersions(src)) {
+    const userMessageId = i.messageIds[manifest.userMessageId];
+    const afterMessageId = i.messageIds[manifest.afterMessageId];
     if (userMessageId === undefined || afterMessageId === undefined) continue;
-
-    const targetRun = await trustedPath(
-      targetIdentity,
-      [...conversationSegments(targetIdentity), RUNS, runId],
-      runId,
-    );
-    const exists = await lstat(targetRun).catch((error: unknown) => {
-      if (hasErrorCode(error, 'ENOENT')) return null;
-      throw error;
+    const targetRun = await outPath(dst, [...dstSegs, 'runs', runId], runId);
+    if (await lstatOrNull(targetRun)) continue;
+    const remapped = outputManifestSchema.parse({ ...manifest, userMessageId, afterMessageId });
+    await withStagingDir(join(dstRoot, 'runs'), runId, targetRun, async (staging) => {
+      await mkdir(join(staging, 'files'), { recursive: true });
+      await copySnapshot(src, manifest, join(staging, 'files'));
+      await Bun.write(join(staging, 'manifest.json'), `${JSON.stringify(remapped, null, 2)}\n`);
     });
-    if (exists !== null) continue;
-
-    const remapped = outputManifestSchema.parse({
-      ...manifest,
-      userMessageId,
-      afterMessageId,
-    });
-    await mkdir(join(targetRoot, RUNS), { recursive: true });
-    const staging = join(targetRoot, RUNS, `.tmp-${runId}-${crypto.randomUUID()}`);
-    try {
-      await mkdir(join(staging, FILES), { recursive: true });
-      await copySnapshot(sourceIdentity, manifest, join(staging, FILES));
-      await Bun.write(join(staging, MANIFEST), `${JSON.stringify(remapped, null, 2)}\n`);
-      await rename(staging, targetRun);
-    } catch (error) {
-      await removeQuietly(staging);
-      throw error;
-    }
   }
 }
 
-interface RemoveConversationOutputsInput {
-  root: string;
-  slug: string;
-  conversationId: string;
-}
-
-export async function removeConversationOutputs(
-  input: RemoveConversationOutputsInput,
-): Promise<void> {
-  await removeQuietly(await trustedPath(input, conversationSegments(input), 'conversationId'));
+export async function removeConversationOutputs(i: ConvId): Promise<void> {
+  await rmQuiet(await outPath(i, convSegs(i), 'conversationId'));
 }

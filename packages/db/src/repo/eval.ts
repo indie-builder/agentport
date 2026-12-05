@@ -5,6 +5,7 @@ import {
   type EvalComparisonStatus,
   type EvalResultRow,
   fail,
+  messageText,
   type StoredEvalResult,
   toPublicResult,
 } from '@agentport/core';
@@ -30,21 +31,24 @@ import {
   runFeedback,
 } from '../schema.js';
 import { maintainedAgentScopeWhere, ownerScopeWhere } from './access.js';
-import { loadLiveDefinition } from './agent-definitions.js';
+import { assertDefinitionResources, getAgentVersion, latestAgentVersion, loadLiveDefinition } from './agents.js';
 import {
-  assertDefinitionResources,
-  getAgentVersion,
-  latestAgentVersion,
-} from './agent-versions.js';
-import { messageText } from './chat/messages.js';
-import { type CursorPage, keysetPage } from './pagination.js';
-import { isPgCode } from './pg-errors.js';
+  deleteById,
+  getById,
+  insertOne,
+  isPgCode,
+  keysetPage,
+  listKeyset,
+  listRows,
+  type PatchOf,
+  patchFields,
+  updateById,
+  updateExists,
+} from './crud.js';
 
 export type EvalCase = typeof evalCases.$inferSelect;
-export type EvalRun = typeof evalRuns.$inferSelect;
-
 export type EvalRunSummary = Pick<
-  EvalRun,
+  typeof evalRuns.$inferSelect,
   | 'id'
   | 'agentId'
   | 'agentVersion'
@@ -56,107 +60,44 @@ export type EvalRunSummary = Pick<
   | 'createdAt'
   | 'finishedAt'
 >;
+export type { EvalComparisonRow, EvalComparisonStatus, EvalResultRow };
 
-export interface EvalRunPage {
-  items: EvalRunSummary[];
-  nextCursor: string | null;
-}
+const caseFilters = (access: AccessFilter, agentId?: string): (SQL | undefined)[] => [
+  maintainedAgentScopeWhere(access, evalCases.agentId),
+  agentId !== undefined ? eq(evalCases.agentId, agentId) : undefined,
+];
 
-export interface EvalCaseInput {
-  agentId: string;
-  name: string;
-  prompt: string;
-  expectation: string;
-  judgeMode: 'contains' | 'llm';
-  expectedTools?: string[] | null | undefined;
-  forbiddenTools?: string[] | null | undefined;
-  sourceRunId?: string | null | undefined;
-  createdBy: string;
-}
-
-export interface EvalCasePatch {
-  name?: string | undefined;
-  prompt?: string | undefined;
-  expectation?: string | undefined;
-  judgeMode?: 'contains' | 'llm' | undefined;
-  expectedTools?: string[] | null | undefined;
-  forbiddenTools?: string[] | null | undefined;
-}
-
-function caseFilters(access: AccessFilter, agentId?: string): SQL[] {
-  const filters: SQL[] = [];
-  const accessWhere = maintainedAgentScopeWhere(access, evalCases.agentId);
-  if (accessWhere) filters.push(accessWhere);
-  if (agentId !== undefined) filters.push(eq(evalCases.agentId, agentId));
-  return filters;
-}
-
-export async function listCases(
+export const listCases = (
   db: Database,
   access: AccessFilter,
-  options: { agentId?: string | undefined; cursor?: string | undefined; limit: number },
-): Promise<CursorPage<EvalCase> | null> {
-  return keysetPage(db, {
-    table: evalCases,
-    cursor: options.cursor,
-    limit: options.limit,
-    where: caseFilters(access, options.agentId),
-    load: ({ where, limit }) =>
-      db
-        .select()
-        .from(evalCases)
-        .where(where)
-        .orderBy(desc(evalCases.createdAt), desc(evalCases.id))
-        .limit(limit),
+  opts: { agentId?: string | undefined; cursor?: string | undefined; limit: number },
+) =>
+  listKeyset(db, evalCases, {
+    cursor: opts.cursor,
+    limit: opts.limit,
+    where: caseFilters(access, opts.agentId),
   });
-}
 
-export async function listAllCases(
-  db: Database,
-  access: AccessFilter,
-  agentId?: string,
-): Promise<EvalCase[]> {
-  return db
-    .select()
-    .from(evalCases)
-    .where(and(...caseFilters(access, agentId)))
-    .orderBy(desc(evalCases.createdAt), desc(evalCases.id));
-}
+export const listAllCases = (db: Database, access: AccessFilter, agentId?: string) =>
+  listRows(db, evalCases, {
+    where: caseFilters(access, agentId),
+    orderBy: [desc(evalCases.createdAt), desc(evalCases.id)],
+  });
 
-export async function getCase(db: Database, id: string): Promise<EvalCase | null> {
-  const [row] = await db.select().from(evalCases).where(eq(evalCases.id, id)).limit(1);
-  return row ?? null;
-}
+export const getCase = (db: Database, id: string) => getById(db, evalCases, id);
 
-export async function createCase(
-  db: DbHandle,
-  id: string,
-  input: EvalCaseInput,
-): Promise<EvalCase> {
-  const [row] = await db
-    .insert(evalCases)
-    .values({ id, ...input })
-    .returning();
-  if (!row) throw new Error('eval case insert returned no row');
-  return row;
-}
+export const createCase = (db: DbHandle, id: string, input: Omit<typeof evalCases.$inferInsert, 'id' | 'createdAt'>) =>
+  insertOne(db, evalCases, { id, ...input });
 
-export async function importCases(
+export function importCases(
   db: Database,
   agentId: string,
   cases: EvalDataset['cases'],
   createdBy: string,
 ): Promise<EvalDatasetImportResult> {
-  const warnings: string[] = [];
-
-  return db.transaction(async (tx): Promise<EvalDatasetImportResult> => {
-    const [agent] = await tx
-      .select({ id: agents.id })
-      .from(agents)
-      .where(eq(agents.id, agentId))
-      .for('update');
+  return db.transaction(async (tx) => {
+    const [agent] = await tx.select({ id: agents.id }).from(agents).where(eq(agents.id, agentId)).for('update');
     if (!agent) fail('NOT_FOUND', AGENT_SELECTION_MISSING_MESSAGE);
-
     const existing = await tx
       .select({ name: evalCases.name })
       .from(evalCases)
@@ -165,59 +106,32 @@ export async function importCases(
           eq(evalCases.agentId, agentId),
           inArray(
             evalCases.name,
-            cases.map((evalCase) => evalCase.name),
+            cases.map((c) => c.name),
           ),
         ),
       );
-    const taken = new Set(existing.map((row) => row.name));
-
-    const rows: Array<typeof evalCases.$inferInsert> = [];
+    const taken = new Set(existing.map((r) => r.name));
+    const rows: (typeof evalCases.$inferInsert)[] = [];
+    const warnings: string[] = [];
     let skipped = 0;
-    for (const evalCase of cases) {
-      if (taken.has(evalCase.name)) {
+    for (const c of cases) {
+      if (taken.has(c.name)) {
         skipped += 1;
-        warnings.push(`用例「${evalCase.name}」已存在，已跳过`);
+        warnings.push(`用例「${c.name}」已存在，已跳过`);
         continue;
       }
-      taken.add(evalCase.name);
-      rows.push({ id: newId('evalCase'), agentId, createdBy, ...evalCase });
+      taken.add(c.name);
+      rows.push({ id: newId('evalCase'), agentId, createdBy, ...c });
     }
     if (rows.length > 0) await tx.insert(evalCases).values(rows);
-
     return { imported: rows.length, skipped, warnings };
   });
 }
 
-export interface EvalSampleCandidate {
-  runId: string;
-  conversationId: string;
-  title: string;
-  prompt: string;
-  endedAt: Date;
-  initiatedBy: string | null;
-}
-
-const SAMPLE_WINDOW = 200;
-
 export async function sampleProductionRuns(
   db: Database,
-  options: { agentId: string; limit: number; access: AccessFilter },
-): Promise<EvalSampleCandidate[]> {
-  const linkedCaseRuns = sql`select ${evalCases.sourceRunId} from ${evalCases} where ${evalCases.sourceRunId} is not null`;
-  const linkedFeedbackRuns = sql`select ${runFeedback.runId} from ${runFeedback} where ${runFeedback.evalCaseId} is not null`;
-  const filters: SQL[] = [
-    eq(agentRuns.agentId, options.agentId),
-    eq(agentRuns.status, 'succeeded'),
-    eq(agentRuns.trigger, 'chat'),
-    isNull(agentRuns.evalRunId),
-    isNull(agentRuns.channelId),
-    isNull(agentRuns.definitionSnapshot),
-    isNotNull(agentRuns.endedAt),
-    sql`${agentRuns.id} not in (${linkedCaseRuns})`,
-    sql`${agentRuns.id} not in (${linkedFeedbackRuns})`,
-  ];
-  const scope = ownerScopeWhere(agentRuns.initiatedBy, options.access);
-  if (scope !== undefined) filters.push(scope);
+  opts: { agentId: string; limit: number; access: AccessFilter },
+) {
   const rows = await db
     .select({
       runId: agentRuns.id,
@@ -228,78 +142,82 @@ export async function sampleProductionRuns(
     })
     .from(agentRuns)
     .innerJoin(conversations, eq(conversations.id, agentRuns.conversationId))
-    .where(and(...filters))
+    .where(
+      and(
+        eq(agentRuns.agentId, opts.agentId),
+        eq(agentRuns.status, 'succeeded'),
+        eq(agentRuns.trigger, 'chat'),
+        isNull(agentRuns.evalRunId),
+        isNull(agentRuns.channelId),
+        isNull(agentRuns.definitionSnapshot),
+        isNotNull(agentRuns.endedAt),
+        sql`${agentRuns.id} not in (select ${evalCases.sourceRunId} from ${evalCases} where ${evalCases.sourceRunId} is not null)`,
+        sql`${agentRuns.id} not in (select ${runFeedback.runId} from ${runFeedback} where ${runFeedback.evalCaseId} is not null)`,
+        ownerScopeWhere(agentRuns.initiatedBy, opts.access),
+      ),
+    )
     .orderBy(desc(agentRuns.endedAt))
-    .limit(SAMPLE_WINDOW);
+    .limit(200);
   const prompts = new Map<string, string>();
   if (rows.length > 0) {
-    const userMessages = await db
+    const msgs = await db
       .selectDistinctOn([messages.runId], { runId: messages.runId, content: messages.content })
       .from(messages)
       .where(
         and(
           inArray(
             messages.runId,
-            rows.map((row) => row.runId),
+            rows.map((r) => r.runId),
           ),
           eq(messages.role, 'user'),
         ),
       )
       .orderBy(asc(messages.runId), asc(messages.createdAt), asc(messages.id));
-    for (const message of userMessages) {
-      if (message.runId === null) continue;
-      const text = messageText(message.content);
-      if (text === null || text.trim() === '') continue;
-      prompts.set(message.runId, text.slice(0, 20_000));
+    for (const m of msgs) {
+      if (m.runId === null) continue;
+      const text = messageText(m.content);
+      if (text?.trim()) prompts.set(m.runId, text.slice(0, 20_000));
     }
   }
-  const eligible = rows.filter((row) => prompts.has(row.runId));
+  const eligible = rows.filter((r) => prompts.has(r.runId));
   for (let i = eligible.length - 1; i > 0; i -= 1) {
     const j = Math.floor(Math.random() * (i + 1));
-    const current = eligible[i];
-    const target = eligible[j];
-    if (current !== undefined && target !== undefined) {
-      eligible[i] = target;
-      eligible[j] = current;
-    }
+    const a = eligible[i];
+    const b = eligible[j];
+    if (a && b) [eligible[i], eligible[j]] = [b, a];
   }
-  return eligible.slice(0, options.limit).flatMap((row) => {
-    const prompt = prompts.get(row.runId);
-    const { endedAt } = row;
-    return prompt === undefined || endedAt === null
+  return eligible.slice(0, opts.limit).flatMap((r) => {
+    const prompt = prompts.get(r.runId);
+    return prompt === undefined || r.endedAt === null
       ? []
       : [
           {
-            runId: row.runId,
-            conversationId: row.conversationId,
-            title: row.title.trim() || `运行 ${row.runId.slice(-8)}`,
+            ...r,
+            endedAt: r.endedAt,
+            title: r.title.trim() || `运行 ${r.runId.slice(-8)}`,
             prompt,
-            endedAt,
-            initiatedBy: row.initiatedBy,
           },
         ];
   });
 }
 
-export async function updateCase(
+export const updateCase = (
   db: Database,
   id: string,
-  patch: EvalCasePatch,
-): Promise<EvalCase | null> {
-  if (Object.keys(patch).length === 0) return getCase(db, id);
-  const [row] = await db.update(evalCases).set(patch).where(eq(evalCases.id, id)).returning();
-  return row ?? null;
-}
+  patch: PatchOf<
+    Pick<
+      typeof evalCases.$inferInsert,
+      'name' | 'prompt' | 'expectation' | 'judgeMode' | 'expectedTools' | 'forbiddenTools'
+    >
+  >,
+) => {
+  const set = patchFields(patch);
+  return Object.keys(set).length === 0 ? getCase(db, id) : updateById(db, evalCases, id, set);
+};
 
-export async function deleteCase(db: Database, id: string): Promise<boolean> {
-  const rows = await db
-    .delete(evalCases)
-    .where(eq(evalCases.id, id))
-    .returning({ id: evalCases.id });
-  return rows.length > 0;
-}
+export const deleteCase = (db: Database, id: string) => deleteById(db, evalCases, id);
 
-export async function createEvalRun(
+export const createEvalRun = (
   db: DbHandle,
   input: {
     id: string;
@@ -311,58 +229,44 @@ export async function createEvalRun(
     definitionSnapshot?: AgentDefinition | null;
     resourceVersions?: AgentResourceVersions | null;
   },
-): Promise<EvalRun> {
-  const [row] = await db.insert(evalRuns).values(input).returning();
-  if (!row) throw new Error('eval run insert returned no row');
-  return row;
-}
+) => insertOne(db, evalRuns, input);
+
+const pickRes = <T extends { id: string; name: string; updatedAt: string }>(xs: T[]) =>
+  xs.map(({ id, name, updatedAt }) => ({ id, name, updatedAt }));
 
 export async function startRun(
   db: Database,
   agentId: string,
   createdBy: string,
   target: 'published' | 'draft' = 'published',
-): Promise<EvalRun | undefined> {
+) {
   try {
     return await db.transaction(async (tx) => {
-      const [lockedAgent] = await tx
+      const [agent] = await tx
         .select({ id: agents.id, publishedVersion: agents.publishedVersion })
         .from(agents)
         .where(eq(agents.id, agentId))
         .for('update');
-      if (!lockedAgent) fail('NOT_FOUND', AGENT_SELECTION_MISSING_MESSAGE);
-      const cases = await tx
-        .select({
-          id: evalCases.id,
-          name: evalCases.name,
-          prompt: evalCases.prompt,
-          expectation: evalCases.expectation,
-          judgeMode: evalCases.judgeMode,
-          expectedTools: evalCases.expectedTools,
-          forbiddenTools: evalCases.forbiddenTools,
-        })
-        .from(evalCases)
-        .where(eq(evalCases.agentId, agentId))
-        .orderBy(asc(evalCases.createdAt), asc(evalCases.id));
+      if (!agent) fail('NOT_FOUND', AGENT_SELECTION_MISSING_MESSAGE);
+      const cases = await listRows(tx, evalCases, {
+        where: [eq(evalCases.agentId, agentId)],
+        orderBy: [asc(evalCases.createdAt), asc(evalCases.id)],
+      });
       if (cases.length === 0) fail('INVALID_INPUT', '该智能体还没有用例');
-      const [running] = await tx
+      const running = await tx
         .select({ id: evalRuns.id })
         .from(evalRuns)
         .where(and(eq(evalRuns.agentId, agentId), eq(evalRuns.status, 'running')))
         .limit(1);
-      if (running) return undefined;
-      const definition =
+      if (running.length > 0) return undefined;
+      const def =
         target === 'draft'
           ? await loadLiveDefinition(tx, agentId)
-          : lockedAgent.publishedVersion === null
+          : agent.publishedVersion === null
             ? null
-            : ((await getAgentVersion(tx, agentId, lockedAgent.publishedVersion))?.definition ??
-              null);
-      if (target === 'draft' && definition) {
-        await assertDefinitionResources(tx, definition);
-      }
-      const agentVersion =
-        target === 'draft' ? await latestAgentVersion(tx, agentId) : lockedAgent.publishedVersion;
+            : ((await getAgentVersion(tx, agentId, agent.publishedVersion))?.definition ?? null);
+      if (target === 'draft' && def) await assertDefinitionResources(tx, def);
+      const agentVersion = target === 'draft' ? await latestAgentVersion(tx, agentId) : agent.publishedVersion;
       const [created] = await tx
         .insert(evalRuns)
         .values({
@@ -370,39 +274,24 @@ export async function startRun(
           agentId,
           createdBy,
           total: cases.length,
-          caseSnapshot: cases.map(({ expectedTools, forbiddenTools, ...rest }) => ({
-            ...rest,
+          caseSnapshot: cases.map(({ id, name, prompt, expectation, judgeMode, expectedTools, forbiddenTools }) => ({
+            id,
+            name,
+            prompt,
+            expectation,
+            judgeMode,
             ...(expectedTools === null ? {} : { expectedTools }),
             ...(forbiddenTools === null ? {} : { forbiddenTools }),
           })),
           agentVersion,
-          definitionSnapshot: definition,
-          resourceVersions:
-            definition === null
-              ? null
-              : {
-                  servers: definition.resources.servers.map(({ id, name, updatedAt }) => ({
-                    id,
-                    name,
-                    updatedAt,
-                  })),
-                  skills: definition.resources.skills.map(({ id, name, updatedAt }) => ({
-                    id,
-                    name,
-                    updatedAt,
-                  })),
-                  plugins: definition.resources.plugins.map(({ id, name, updatedAt }) => ({
-                    id,
-                    name,
-                    updatedAt,
-                  })),
-                  subAgents: definition.resources.subAgents.map(({ id, name, updatedAt }) => ({
-                    id,
-                    name,
-                    updatedAt,
-                  })),
-                  runtimeEnvironment: definition.resources.runtimeEnvironment,
-                },
+          definitionSnapshot: def,
+          resourceVersions: def && {
+            servers: pickRes(def.resources.servers),
+            skills: pickRes(def.resources.skills),
+            plugins: pickRes(def.resources.plugins),
+            subAgents: pickRes(def.resources.subAgents),
+            runtimeEnvironment: def.resources.runtimeEnvironment,
+          },
         })
         .returning();
       return created;
@@ -413,32 +302,27 @@ export async function startRun(
   }
 }
 
-export async function failUnclaimedEvalRun(
-  db: Database,
-  id: string,
-  error: string,
-): Promise<boolean> {
-  const rows = await db
-    .update(evalRuns)
-    .set({ status: 'failed', error, finishedAt: new Date() })
-    .where(and(eq(evalRuns.id, id), eq(evalRuns.status, 'running'), isNull(evalRuns.claimedAt)))
-    .returning({ id: evalRuns.id });
-  return rows.length > 0;
-}
+export const failUnclaimedEvalRun = (db: Database, id: string, error: string) =>
+  updateExists(
+    db,
+    evalRuns,
+    { status: 'failed', error, finishedAt: new Date() },
+    eq(evalRuns.id, id),
+    eq(evalRuns.status, 'running'),
+    isNull(evalRuns.claimedAt),
+  );
 
-export async function claimEvalRun(db: Database, id: string): Promise<boolean> {
-  const rows = await db
-    .update(evalRuns)
-    .set({ claimedAt: new Date() })
-    .where(and(eq(evalRuns.id, id), isNull(evalRuns.claimedAt), eq(evalRuns.status, 'running')))
-    .returning({ id: evalRuns.id });
-  return rows.length > 0;
-}
+export const claimEvalRun = (db: Database, id: string) =>
+  updateExists(
+    db,
+    evalRuns,
+    { claimedAt: new Date() },
+    eq(evalRuns.id, id),
+    isNull(evalRuns.claimedAt),
+    eq(evalRuns.status, 'running'),
+  );
 
-export async function getEvalRun(db: Database, id: string): Promise<EvalRun | null> {
-  const [row] = await db.select().from(evalRuns).where(eq(evalRuns.id, id)).limit(1);
-  return row ?? null;
-}
+export const getEvalRun = (db: Database, id: string) => getById(db, evalRuns, id);
 
 export async function finishEvalRun(
   db: DbHandle,
@@ -451,37 +335,36 @@ export async function finishEvalRun(
     .where(and(eq(evalRuns.id, id), eq(evalRuns.status, 'running')));
 }
 
-export async function cancelEvalRun(db: Database, id: string): Promise<boolean> {
-  const rows = await db
-    .update(evalRuns)
-    .set({ status: 'cancelled', finishedAt: new Date() })
-    .where(and(eq(evalRuns.id, id), eq(evalRuns.status, 'running')))
-    .returning({ id: evalRuns.id });
-  return rows.length > 0;
-}
+export const cancelEvalRun = (db: Database, id: string) =>
+  updateExists(
+    db,
+    evalRuns,
+    { status: 'cancelled', finishedAt: new Date() },
+    eq(evalRuns.id, id),
+    eq(evalRuns.status, 'running'),
+  );
 
-export async function failEvalRun(db: Database, id: string, error: string): Promise<boolean> {
-  const rows = await db
-    .update(evalRuns)
-    .set({ status: 'failed', error, finishedAt: new Date() })
-    .where(and(eq(evalRuns.id, id), eq(evalRuns.status, 'running')))
-    .returning({ id: evalRuns.id });
-  return rows.length > 0;
-}
+export const failEvalRun = (db: Database, id: string, error: string) =>
+  updateExists(
+    db,
+    evalRuns,
+    { status: 'failed', error, finishedAt: new Date() },
+    eq(evalRuns.id, id),
+    eq(evalRuns.status, 'running'),
+  );
 
-export async function listRuns(
+export const listRuns = (
   db: Database,
-  options: { agentId?: string; cursor?: string; limit: number; access: AccessFilter },
-): Promise<EvalRunPage | null> {
-  const filters: SQL[] = [];
-  const accessWhere = maintainedAgentScopeWhere(options.access, evalRuns.agentId);
-  if (accessWhere) filters.push(accessWhere);
-  if (options.agentId !== undefined) filters.push(eq(evalRuns.agentId, options.agentId));
-  return keysetPage(db, {
+  opts: { agentId?: string; cursor?: string; limit: number; access: AccessFilter },
+) =>
+  keysetPage(db, {
     table: evalRuns,
-    cursor: options.cursor,
-    limit: options.limit,
-    where: filters,
+    cursor: opts.cursor,
+    limit: opts.limit,
+    where: [
+      maintainedAgentScopeWhere(opts.access, evalRuns.agentId),
+      opts.agentId !== undefined ? eq(evalRuns.agentId, opts.agentId) : undefined,
+    ],
     load: ({ where, limit }) =>
       db
         .select({
@@ -501,9 +384,6 @@ export async function listRuns(
         .orderBy(desc(evalRuns.createdAt), desc(evalRuns.id))
         .limit(limit),
   });
-}
-
-export type { EvalComparisonRow, EvalComparisonStatus, EvalResultRow };
 
 export async function addResult(
   db: DbHandle,
@@ -517,10 +397,10 @@ export async function addResult(
     output: string;
     judgeReason?: string | null;
   },
-  options: { recordProgress?: boolean } = {},
+  opts: { recordProgress?: boolean } = {},
 ): Promise<void> {
   await db.transaction(async (tx) => {
-    if (options.recordProgress) {
+    if (opts.recordProgress) {
       const [batch] = await tx
         .select({ status: evalRuns.status })
         .from(evalRuns)
@@ -543,7 +423,7 @@ export async function addResult(
       })
       .onConflictDoNothing()
       .returning({ id: evalResults.id });
-    if (options.recordProgress && inserted.length > 0 && input.passed) {
+    if (opts.recordProgress && inserted.length > 0 && input.passed) {
       await tx
         .update(evalRuns)
         .set({ passed: sql`${evalRuns.passed} + 1` })
@@ -552,22 +432,8 @@ export async function addResult(
   });
 }
 
-export async function getRunDetail(
-  db: Database,
-  id: string,
-  limit?: number,
-): Promise<{ evalRun: EvalRun; results: EvalResultRow[] } | null> {
-  const [evalRun] = await db.select().from(evalRuns).where(eq(evalRuns.id, id)).limit(1);
-  if (!evalRun) return null;
-  return { evalRun, results: (await selectRunResults(db, id, limit)).map(toPublicResult) };
-}
-
-async function selectRunResults(
-  db: Database,
-  runId: string,
-  limit?: number,
-): Promise<StoredEvalResult[]> {
-  const query = db
+function selectRunResults(db: Database, runId: string, limit?: number): Promise<StoredEvalResult[]> {
+  const q = db
     .select({
       id: evalResults.id,
       caseId: evalResults.caseId,
@@ -584,19 +450,17 @@ async function selectRunResults(
     .leftJoin(evalCases, eq(evalCases.id, evalResults.caseId))
     .where(eq(evalResults.evalRunId, runId))
     .orderBy(asc(evalResults.createdAt), asc(evalResults.id));
-  return limit === undefined ? query : query.limit(limit);
+  return limit === undefined ? q : q.limit(limit);
 }
 
-export async function getComparison(
-  db: Database,
-  baseId: string,
-  headId: string,
-): Promise<{ baseRun: EvalRun; headRun: EvalRun; rows: EvalComparisonRow[] } | null> {
+export async function getRunDetail(db: Database, id: string, limit?: number) {
+  const evalRun = await getEvalRun(db, id);
+  return evalRun && { evalRun, results: (await selectRunResults(db, id, limit)).map(toPublicResult) };
+}
+
+export async function getComparison(db: Database, baseId: string, headId: string) {
   const [baseRun, headRun] = await Promise.all([getEvalRun(db, baseId), getEvalRun(db, headId)]);
   if (!baseRun || !headRun) return null;
-  const [baseResults, headResults] = await Promise.all([
-    selectRunResults(db, baseId),
-    selectRunResults(db, headId),
-  ]);
+  const [baseResults, headResults] = await Promise.all([selectRunResults(db, baseId), selectRunResults(db, headId)]);
   return { baseRun, headRun, rows: compareResults(baseResults, headResults) };
 }

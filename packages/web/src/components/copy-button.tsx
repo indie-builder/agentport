@@ -22,21 +22,21 @@ export function CopyButton({
   const [copiedValue, setCopiedValue] = useState<string | null>(null);
   const [nonce, setNonce] = useState(0);
   const copied = copiedValue === value;
-  const resetTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
-    setCopiedValue((current) => (current === value ? current : null));
+    setCopiedValue((c) => (c === value ? c : null));
     return () => {
-      if (resetTimer.current !== null) clearTimeout(resetTimer.current);
-      resetTimer.current = null;
+      if (timer.current !== null) clearTimeout(timer.current);
+      timer.current = null;
     };
   }, [value]);
-  const copy = async (): Promise<void> => {
+  const copy = async () => {
     try {
       await navigator.clipboard.writeText(value);
-      if (resetTimer.current !== null) clearTimeout(resetTimer.current);
-      setNonce((current) => current + 1);
+      if (timer.current !== null) clearTimeout(timer.current);
+      setNonce((n) => n + 1);
       setCopiedValue(value);
-      resetTimer.current = setTimeout(() => setCopiedValue(null), 2500);
+      timer.current = setTimeout(() => setCopiedValue(null), 2500);
       onCopied?.();
     } catch {
       toastError(new Error('无法复制，请选择内容后手动复制。'));
@@ -70,11 +70,11 @@ export function CopyButton({
           )}
         />
       </span>
-      {showLabel ? (
+      {showLabel && (
         <span key={`label-${nonce}`} className={cn(copied && 'saved-check-decay')}>
           {text}
         </span>
-      ) : null}
+      )}
     </Button>
   );
 }

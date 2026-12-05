@@ -2,18 +2,12 @@ import { createRequire } from 'node:module';
 import { scenarios } from '../scenarios.js';
 import { close } from './database.js';
 
-const requireFromShared = createRequire(
-  new URL('../../../packages/shared/package.json', import.meta.url),
-);
-const { z } = requireFromShared(
-  'zod',
-) as typeof import('../../../packages/shared/node_modules/zod/index.js');
+const requireFromShared = createRequire(new URL('../../../packages/shared/package.json', import.meta.url));
+const { z } = requireFromShared('zod') as typeof import('../../../packages/shared/node_modules/zod/index.js');
 
 const request = z
   .object({
-    scenario: z.custom<keyof typeof scenarios>(
-      (value) => typeof value === 'string' && Object.hasOwn(scenarios, value),
-    ),
+    scenario: z.custom<keyof typeof scenarios>((value) => typeof value === 'string' && Object.hasOwn(scenarios, value)),
     operation: z.string(),
     args: z.array(z.unknown()),
   })

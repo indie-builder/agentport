@@ -1,372 +1,133 @@
 import { sha256Hex } from '@agentport/core';
-import { z } from 'zod';
-import { extensionWithDot, mimeOf } from './source-formats.js';
-import {
-  type FetchOptions,
-  fetchChecked,
-  fetchJson,
-  SourceItemError as ItemError,
-  parseJsonResponse,
-  readBytesCapped,
-  rethrowAuth,
-  type SourceUrlOptions,
-  sourceNetworkOptions,
-  validateSourceUrl,
-} from './source-http.js';
-import { assertCanonicalSegments, trimSlash } from './source-paths.js';
-import type { SourceConfig, SourceFailure, SourceItem, SourceSnapshot } from './source-types.js';
-import { failureOf, parseInitialCursor, snapshotOf } from './source-utils.js';
+import * as K from './connector-kit.js';
+import { assertCanonicalSegments, isSafeSegment } from './source-paths.js';
 
-const settingsSchema = z.object({
-  repoId: z.string().trim().min(1),
-  paths: z.array(z.string()).default([]),
-});
+const absPath = (rel: string) => (rel ? `/${rel}` : '/');
+const extId = (kind: string, repoId: string, rel: string) => `seafile:${kind}:${repoId}:${sha256Hex(absPath(rel))}`;
 
-const entrySchema = z.object({
-  type: z.string(),
-  name: z.string(),
-  size: z.number().optional(),
-  mtime: z.number().optional(),
-  id: z.string().optional(),
-  oid: z.string().optional(),
-});
-
-const listingSchema = z.array(entrySchema);
-const downloadLinkSchema = z.string();
-
-type Entry = z.infer<typeof entrySchema>;
-type Auth = {
-  repoId: string;
-  paths: string[];
-  apiBase: string;
-  origin: string;
-  token: string;
-  network: Network;
-};
-type Network = Pick<SourceUrlOptions, 'allowLoopback' | 'trustedHosts' | 'nodeEnv'>;
-
-function normalizeRelativePath(value: string): string {
-  const trimmed = value.replace(/^\/+|\/+$/g, '');
-  if (trimmed === '') return '';
-  const segments = trimmed.split('/');
-  assertCanonicalSegments(segments, `seafile path is not a canonical repo-relative path: ${value}`);
-  return segments.join('/');
-}
-
-function safeName(name: string): boolean {
-  return (
-    name !== '' &&
-    name !== '.' &&
-    name !== '..' &&
-    !name.includes('/') &&
-    !name.includes('\\') &&
-    !name.includes('\0') &&
-    !/%2f|%5c/i.test(name)
-  );
-}
-
-function absolutePath(relative: string): string {
-  return relative === '' ? '/' : `/${relative}`;
-}
-
-function pathHash(relative: string): string {
-  return sha256Hex(absolutePath(relative));
-}
-
-function fileExternalId(repoId: string, relative: string): string {
-  return `seafile:file:${repoId}:${pathHash(relative)}`;
-}
-
-function directoryExternalId(repoId: string, relative: string): string {
-  return `seafile:dir:${repoId}:${pathHash(relative)}`;
-}
-
-function revisionOf(entry: Entry): string | undefined {
-  const parts = [entry.id ?? entry.oid ?? '', entry.mtime, entry.size].map((value) =>
-    value === undefined ? '' : String(value),
-  );
-  return parts.some((part) => part !== '') ? parts.join(':') : undefined;
-}
-
-async function authenticate(config: SourceConfig): Promise<Auth> {
-  const settings = settingsSchema.parse(config.settings);
-  const repoId = settings.repoId;
-  if (!/^[0-9A-Za-z-]+$/.test(repoId)) {
-    throw new Error(`seafile repo ID is invalid: ${repoId}`);
-  }
-  const paths = settings.paths.map(normalizeRelativePath);
-  const network = sourceNetworkOptions(config);
-  const site = new URL(await validateSourceUrl(config.url, network));
-  if (site.search || site.hash) {
-    throw new Error('seafile base URL must not contain a query or fragment');
-  }
-  const token = config.credentials.apiToken?.trim() ?? '';
-  if (token === '') throw new Error('seafile credentials.apiToken is required');
-  const root = `${site.origin}${trimSlash(site.pathname)}`;
-  const apiBase = /\/api2$/.test(root) ? root : `${root}/api2`;
+async function authenticate(config: K.SourceConfig, signal?: AbortSignal) {
+  const repoId = K.reqVal(config.settings.repoId, 'seafile repo ID is invalid');
+  if (!/^[0-9A-Za-z-]+$/.test(repoId)) throw new Error(`seafile repo ID is invalid: ${repoId}`);
+  const rawPaths = config.settings.paths;
+  if (rawPaths !== undefined && !Array.isArray(rawPaths)) throw new Error('seafile paths must be an array');
+  const paths = K.strArr(rawPaths).map((v) => {
+    const t = v.replace(/^\/+|\/+$/g, '');
+    if (!t) return '';
+    const segs = t.split('/');
+    assertCanonicalSegments(segs, `seafile path is not a canonical repo-relative path: ${v}`);
+    return segs.join('/');
+  });
+  const network = K.netOpts(config);
+  const { base: root } = await K.validateSiteUrl(config.url, network, 'seafile base URL');
+  const token = K.reqVal(config.credentials.apiToken, 'seafile credentials.apiToken is required');
+  const api = /\/api2$/.test(root) ? root : `${root}/api2`;
   return {
     repoId,
     paths,
-    apiBase,
-    origin: site.origin,
-    token,
     network,
+    http: K.createClient(api, { authorization: `Bearer ${token}` }, network, signal),
   };
 }
+type Auth = Awaited<ReturnType<typeof authenticate>>;
 
-function authOptions(
-  auth: Auth,
-  signal: AbortSignal | undefined,
-  itemFailure = false,
-): FetchOptions {
-  return {
-    headers: { authorization: `Bearer ${auth.token}` },
-    authOrigin: auth.origin,
+const listDir = (a: Auth, rel: string, itemFailure = false) =>
+  a.http.arr(`/repos/${K.enc(a.repoId)}/dir/?p=${K.enc(absPath(rel))}`, 'seafile directory', {
     authFailure: itemFailure ? 'item' : 'source',
-    ...auth.network,
-    ...(signal === undefined ? {} : { signal }),
-  };
-}
+  });
 
-/** The returned fileserver URL is used without the long-lived API token. */
-function downloadOptions(auth: Auth, signal: AbortSignal | undefined): FetchOptions {
-  return {
-    authFailure: 'item',
-    ...auth.network,
-    ...(signal === undefined ? {} : { signal }),
-  };
-}
-
-function directoryUrl(auth: Auth, relative: string): string {
-  return `${auth.apiBase}/repos/${encodeURIComponent(auth.repoId)}/dir/?p=${encodeURIComponent(absolutePath(relative))}`;
-}
-
-async function listDirectory(
-  auth: Auth,
-  relative: string,
-  signal: AbortSignal | undefined,
-  itemFailure = false,
-): Promise<Entry[]> {
-  return fetchJson(
-    directoryUrl(auth, relative),
-    listingSchema,
-    authOptions(auth, signal, itemFailure),
-    'seafile directory',
-  );
-}
-
-async function fetchDownloadLink(
-  auth: Auth,
-  relative: string,
-  signal: AbortSignal | undefined,
-): Promise<{ url: string; objectId: string | null }> {
-  const linkUrl = `${auth.apiBase}/repos/${encodeURIComponent(auth.repoId)}/file/?p=${encodeURIComponent(absolutePath(relative))}&reuse=1`;
-  const response = await fetchChecked(linkUrl, authOptions(auth, signal));
-  // Seafile 11 sets the authoritative file object ID on the link response, not on
-  // the fileserver download, so the download header cannot be the only evidence.
-  const objectId = response.headers.get('oid');
-  const text = new TextDecoder().decode(await readBytesCapped(response, 'seafile download link'));
-  const url = parseJsonResponse(text, downloadLinkSchema, 'seafile download link');
-  return { url, objectId };
-}
-
-async function downloadFile(
-  auth: Auth,
-  relative: string,
-  entry: Entry,
-  signal: AbortSignal | undefined,
-): Promise<Buffer> {
-  const link = await fetchDownloadLink(auth, relative, signal);
-  const listedOid = entry.id ?? entry.oid;
-  if (listedOid !== undefined && link.objectId === null) {
-    throw new ItemError(
-      'seafile download link did not return an object ID',
-      'invalid_response',
-      false,
-    );
-  }
-  if (listedOid !== undefined && link.objectId !== null && link.objectId !== listedOid) {
-    throw new ItemError(
-      'seafile download link object ID differs from the listing',
-      'fetch_failed',
-      true,
-    );
-  }
-  const response = await fetchChecked(link.url, downloadOptions(auth, signal));
-  const downloadOid = response.headers.get('x-seafile-object-id');
-  const bytes = await readBytesCapped(response, 'seafile file');
-  if (listedOid !== undefined && downloadOid !== null && downloadOid !== listedOid) {
-    throw new ItemError(
-      'seafile downloaded object ID differs from the listing',
-      'fetch_failed',
-      true,
-    );
-  }
-  return bytes;
-}
-
-async function emitFile(
-  auth: Auth,
-  relative: string,
-  entry: Entry,
-  items: SourceItem[],
-  failures: SourceFailure[],
-  seen: Set<string>,
-  signal: AbortSignal | undefined,
-): Promise<void> {
-  const externalId = fileExternalId(auth.repoId, relative);
-  if (seen.has(externalId)) return;
-  const mime = mimeOf(entry.name, undefined);
-  if (!mime) {
-    failures.push(
-      failureOf(
-        externalId,
-        entry.name,
-        new ItemError(
-          `unsupported file type ${extensionWithDot(entry.name) || '(none)'}`,
-          'unsupported_type',
-          false,
-        ),
-      ),
-    );
-    return;
-  }
-  seen.add(externalId);
-  try {
-    const bytes = await downloadFile(auth, relative, entry, signal);
-    if (bytes.length === 0) {
-      throw new ItemError('seafile file downloaded 0 bytes', 'fetch_failed', true);
-    }
-    if (entry.size !== undefined && bytes.length !== entry.size) {
-      throw new ItemError(
-        `seafile file size mismatch: listed ${entry.size}, downloaded ${bytes.length}`,
-        'fetch_failed',
-        true,
-      );
-    }
-    const revision = revisionOf(entry);
-    items.push({
-      externalId,
-      title: entry.name,
-      path: relative,
-      sourceUrl: '',
-      content: '',
-      bytes,
-      mimeType: mime,
-      ...(revision === undefined ? {} : { revision }),
-    });
-  } catch (err) {
-    rethrowAuth(err);
-    failures.push(failureOf(externalId, entry.name, err));
-  }
-}
-
-async function walk(
-  auth: Auth,
-  relative: string,
-  items: SourceItem[],
-  failures: SourceFailure[],
-  seen: Set<string>,
-  visited: Set<string>,
-  signal: AbortSignal | undefined,
-  isRoot: boolean,
-): Promise<void> {
-  if (visited.has(relative)) return;
-  visited.add(relative);
+export async function readSeafile({ config, cursor, signal, col }: K.ReadCtx): Promise<K.SourceSnapshot> {
+  const prev = K.parseCursor(cursor);
+  const auth = await authenticate(config, signal);
   signal?.throwIfAborted();
+  const [seen, visited] = [new Set<string>(), new Set<string>()];
 
-  let entries: Entry[];
-  try {
-    entries = await listDirectory(auth, relative, signal, !isRoot);
-  } catch (err) {
-    rethrowAuth(err);
-    if (isRoot) throw err;
-    failures.push(
-      failureOf(directoryExternalId(auth.repoId, relative), relative === '' ? '/' : relative, err),
-    );
-    return;
-  }
-
-  const names = new Set<string>();
-  for (const entry of entries) {
+  const walk = async (rel: string, isRoot: boolean): Promise<void> => {
+    if (visited.has(rel)) return;
+    visited.add(rel);
     signal?.throwIfAborted();
-    if (!safeName(entry.name)) {
-      failures.push(
-        failureOf(
-          directoryExternalId(auth.repoId, relative),
-          relative === '' ? '/' : relative,
-          new ItemError(
-            `unsafe entry name ${JSON.stringify(entry.name)}`,
-            'invalid_response',
-            false,
-          ),
-        ),
-      );
-      continue;
+    let entries: unknown[];
+    try {
+      entries = await listDir(auth, rel, !isRoot);
+    } catch (err) {
+      K.rethrowAuth(err);
+      if (isRoot) throw err;
+      col.fail(extId('dir', auth.repoId, rel), rel || '/', err);
+      return;
     }
-    if (names.has(entry.name)) {
-      failures.push(
-        failureOf(
-          directoryExternalId(auth.repoId, relative),
-          entry.name,
-          new ItemError(`duplicate directory entry ${entry.name}`, 'invalid_response', false),
-        ),
-      );
-      continue;
+    const names = new Set<string>();
+    const dirId = extId('dir', auth.repoId, rel);
+    for (const raw of entries) {
+      signal?.throwIfAborted();
+      const o = K.asObj(raw, 'seafile directory');
+      const [type, name] = [K.reqStr(o.type, 'seafile directory'), K.reqStr(o.name, 'seafile directory')];
+      if (!isSafeSegment(name, true)) {
+        col.failRaw(dirId, rel || '/', 'invalid_response', `unsafe entry name ${JSON.stringify(name)}`);
+        continue;
+      }
+      if (names.has(name)) {
+        col.failRaw(dirId, name, 'invalid_response', `duplicate directory entry ${name}`);
+        continue;
+      }
+      names.add(name);
+      const child = rel ? `${rel}/${name}` : name;
+      if (type === 'dir') {
+        await walk(child, false);
+        continue;
+      }
+      if (type !== 'file') {
+        col.failRaw(extId('entry', auth.repoId, child), name, 'invalid_response', `unknown seafile entry type ${type}`);
+        continue;
+      }
+      const fid = extId('file', auth.repoId, child);
+      if (seen.has(fid)) continue;
+      const mime = K.mimeOf(name);
+      if (!mime) {
+        col.failRaw(fid, name, 'unsupported_type', `unsupported file type ${K.extDot(name) || '(none)'}`);
+        continue;
+      }
+      seen.add(fid);
+      const [size, mtime, listedOid] = [K.optNum(o.size), K.optNum(o.mtime), K.optStr(o.id) ?? K.optStr(o.oid)];
+      await col.guard(fid, name, signal, async () => {
+        const linkRes = await auth.http.raw(`/repos/${K.enc(auth.repoId)}/file/?p=${K.enc(absPath(child))}&reuse=1`);
+        const linkOid = linkRes.headers.get('oid');
+        const linkText = new TextDecoder().decode(await K.readBytesCapped(linkRes, 'seafile download link'));
+        const linkUrl = K.reqStr(K.parseJsonRaw(linkText, 'seafile download link'), 'seafile download link');
+        if (listedOid !== undefined && linkOid === null)
+          throw K.itemErr('seafile download link did not return an object ID', 'invalid_response');
+        if (listedOid !== undefined && linkOid !== null && linkOid !== listedOid)
+          throw K.itemErr('seafile download link object ID differs from the listing', 'fetch_failed', true);
+        const dl = await K.fetchChecked(linkUrl, {
+          authFailure: 'item',
+          ...auth.network,
+          ...K.signalOpt(signal),
+        });
+        const dlOid = dl.headers.get('x-seafile-object-id');
+        const bytes = await K.readBytesCapped(dl, 'seafile file');
+        if (listedOid !== undefined && dlOid !== null && dlOid !== listedOid)
+          throw K.itemErr('seafile downloaded object ID differs from the listing', 'fetch_failed', true);
+        if (!bytes.length) throw K.itemErr('seafile file downloaded 0 bytes', 'fetch_failed', true);
+        if (size !== undefined && bytes.length !== size)
+          throw K.itemErr(
+            `seafile file size mismatch: listed ${size}, downloaded ${bytes.length}`,
+            'fetch_failed',
+            true,
+          );
+        const parts = [listedOid ?? '', mtime, size].map((v) => (v === undefined ? '' : String(v)));
+        col.bin(fid, name, child, bytes, mime, parts.some(Boolean) ? { rev: parts.join(':') } : {});
+      });
     }
-    names.add(entry.name);
-    const child = relative === '' ? entry.name : `${relative}/${entry.name}`;
-    if (entry.type === 'dir') {
-      await walk(auth, child, items, failures, seen, visited, signal, false);
-    } else if (entry.type === 'file') {
-      await emitFile(auth, child, entry, items, failures, seen, signal);
-    } else {
-      failures.push(
-        failureOf(
-          pathSeed(auth.repoId, child),
-          entry.name,
-          new ItemError(`unknown seafile entry type ${entry.type}`, 'invalid_response', false),
-        ),
-      );
-    }
-  }
+  };
+
+  for (const root of auth.paths.length ? [...new Set(auth.paths)] : ['']) await walk(root, true);
+  return col.snapshot(prev);
 }
 
-function pathSeed(repoId: string, relative: string): string {
-  return `seafile:entry:${repoId}:${pathHash(relative)}`;
-}
-
-export async function readSeafile(
-  config: SourceConfig,
-  cursor: Record<string, unknown> | undefined,
-  signal: AbortSignal | undefined,
-): Promise<SourceSnapshot> {
-  const previous = parseInitialCursor(cursor);
-  const auth = await authenticate(config);
+export async function probeSeafile(config: K.SourceConfig, signal?: AbortSignal): Promise<void> {
+  const auth = await authenticate(config, signal);
   signal?.throwIfAborted();
-
-  const items: SourceItem[] = [];
-  const failures: SourceFailure[] = [];
-  const seen = new Set<string>();
-  const visited = new Set<string>();
-  const roots = auth.paths.length === 0 ? [''] : [...new Set(auth.paths)];
-  for (const root of roots) {
-    await walk(auth, root, items, failures, seen, visited, signal, true);
-  }
-
-  return snapshotOf(items, failures, previous);
-}
-
-export async function probeSeafile(
-  config: SourceConfig,
-  signal: AbortSignal | undefined,
-): Promise<void> {
-  const auth = await authenticate(config);
-  signal?.throwIfAborted();
-  const ping = await fetchChecked(`${auth.apiBase}/auth/ping/`, authOptions(auth, signal));
-  await readBytesCapped(ping, 'seafile ping');
-  for (const root of auth.paths.length === 0 ? [''] : [...new Set(auth.paths)]) {
-    await listDirectory(auth, root, signal);
+  await K.readBytesCapped(await auth.http.raw('/auth/ping/'), 'seafile ping');
+  for (const root of auth.paths.length ? [...new Set(auth.paths)] : ['']) {
+    await listDir(auth, root);
     signal?.throwIfAborted();
   }
 }

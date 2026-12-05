@@ -1,311 +1,205 @@
 import { useQuery } from '@tanstack/react-query';
-import {
-  CircleAlert,
-  CircleCheck,
-  CircleDashed,
-  CircleX,
-  HeartPulse,
-  ListChecks,
-  LoaderCircle,
-} from 'lucide-react';
+import { CircleAlert, CircleCheck, CircleDashed, CircleX, HeartPulse, ListChecks, LoaderCircle } from 'lucide-react';
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from 'react';
-import { InspectorSheet } from '../../components/inspector-sheet.js';
-import { PageNote } from '../../components/page.js';
-import { RecordRows } from '../../components/record-rows.js';
-import { EmptyState, LoadingState } from '../../components/states.js';
+import { DetailInspector } from '../../components/detail-inspector.js';
+import { type RecordRow, RecordRows } from '../../components/record-rows.js';
+import { LoadingState } from '../../components/states.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { Button } from '../../components/ui/button.js';
-import {
-  Card,
-  CardAction,
-  CardContent,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from '../../components/ui/card.js';
+import * as C from '../../components/ui/card.js';
 import { api, type HealthProbe, type HealthReady } from '../../lib/api.js';
-import { useDialogClose } from '../../lib/dialog-guard.js';
-import { formatBytes, formatDuration, formatUptime } from '../../lib/format.js';
+import * as F from '../../lib/format.js';
 import { judgeQueue } from '../../lib/health.js';
-import { healthLiveQuery, healthMetricsQuery, healthReadyQuery } from '../../lib/queries.js';
+import * as Q from '../../lib/queries.js';
+import { idleEmpty, RetryNote } from './_shared.js';
 
-type CheckState = 'pending' | 'ok' | 'warn' | 'unknown' | 'error';
+type State = 'pending' | 'ok' | 'warn' | 'unknown' | 'error';
+type Step = { label: string; ok: boolean; detail: string; ms: number };
+const META = {
+  pending: ['检查中', 'default', LoaderCircle],
+  ok: ['正常', 'success', CircleCheck],
+  warn: ['注意', 'warn', CircleAlert],
+  unknown: ['未知', 'danger', CircleX],
+  error: ['不可用', 'danger', CircleX],
+} as const;
 
-const stateLabel: Record<CheckState, string> = {
-  pending: '检查中',
-  ok: '正常',
-  warn: '注意',
-  unknown: '未知',
-  error: '不可用',
-};
-
-const stateVariant = {
-  pending: 'default',
-  ok: 'success',
-  warn: 'warn',
-  unknown: 'danger',
-  error: 'danger',
-} as const satisfies Record<CheckState, 'default' | 'success' | 'warn' | 'danger'>;
-
-function StatusPill({ state }: { state: CheckState }) {
-  const Icon =
-    state === 'pending'
-      ? LoaderCircle
-      : state === 'ok'
-        ? CircleCheck
-        : state === 'warn'
-          ? CircleAlert
-          : CircleX;
+const Pill = ({ state }: { state: State }) => {
+  const [label, tone, Icon] = META[state];
+  const cls = state === 'pending' ? 'size-3 animate-spin' : 'size-3';
   return (
-    <StatusBadge tone={stateVariant[state]}>
-      <Icon className={state === 'pending' ? 'size-3 animate-spin' : 'size-3'} aria-hidden="true" />
-      {stateLabel[state]}
+    <StatusBadge tone={tone}>
+      <Icon className={cls} aria-hidden="true" />
+      {label}
     </StatusBadge>
   );
-}
+};
 
-function Reason({ tone = 'danger', children }: { tone?: 'warn' | 'danger'; children: ReactNode }) {
+const Reason = ({ tone = 'danger', text }: { tone?: 'warn' | 'danger'; text: string }) => {
   const Icon = tone === 'warn' ? CircleAlert : CircleX;
   return (
-    <div
-      className={`flex items-start gap-1.5 text-sm ${
-        tone === 'warn' ? 'text-warning' : 'text-danger'
-      }`}
-    >
+    <div className={`flex items-start gap-1.5 text-sm ${tone === 'warn' ? 'text-warning' : 'text-danger'}`}>
       <Icon className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
-      <span className="min-w-0 break-words [overflow-wrap:anywhere]">{children}</span>
+      <span className="min-w-0 break-words [overflow-wrap:anywhere]">{text}</span>
     </div>
   );
-}
+};
 
-function Unknown({ description }: { description?: string }) {
-  return (
-    <EmptyState
-      variant="idle"
-      scale="inline"
-      icon={<CircleDashed className="size-4" aria-hidden="true" />}
-      title="暂未采集到指标"
-      description={description}
-    />
-  );
-}
+const unknown = (desc?: string) =>
+  idleEmpty(<CircleDashed className="size-4" aria-hidden="true" />, '暂未采集到指标', desc, undefined, 'inline');
+const readyOk = (p: HealthProbe<HealthReady>) =>
+  p.reachable && p.httpStatus === 200 && p.body?.status === 'ok' && p.body.db === 'ok' && p.body.redis === 'ok';
 
-function readyPassed(probe: HealthProbe<HealthReady>): boolean {
-  const body = probe.body;
-  return (
-    probe.reachable &&
-    probe.httpStatus === 200 &&
-    body !== null &&
-    body.status === 'ok' &&
-    body.db === 'ok' &&
-    body.redis === 'ok'
-  );
-}
+const readyErr = (r: { isPending: boolean; isError: boolean; data: HealthProbe<HealthReady> | undefined }) => {
+  if (r.isPending) return null;
+  const p = r.data;
+  if (r.isError || !p) return '就绪检查请求失败。';
+  if (!p.reachable) return p.error ?? '就绪检查端点不可达。';
+  if (readyOk(p)) return null;
+  const bad = [p.body?.db === 'error' && '数据库', p.body?.redis === 'error' && 'Redis'].filter(Boolean);
+  return `就绪检查返回 HTTP ${p.httpStatus ?? '未知'}${bad.length ? `：${bad.join('、')} 不可用。` : '，响应体无法解析。'}`;
+};
 
-function readyReason(ready: {
-  isPending: boolean;
-  isError: boolean;
-  data: HealthProbe<HealthReady> | undefined;
-}): string | null {
-  if (ready.isPending) return null;
-  if (ready.isError || !ready.data) return '就绪检查请求失败。';
-  const probe = ready.data;
-  if (!probe.reachable) return probe.error ?? '就绪检查端点不可达。';
-  const body = probe.body;
-  if (readyPassed(probe)) return null;
-  if (body && (body.db === 'error' || body.redis === 'error')) {
-    const failed = [body.db === 'error' ? '数据库' : null, body.redis === 'error' ? 'Redis' : null]
-      .filter(Boolean)
-      .join('、');
-    return `就绪检查返回 HTTP ${probe.httpStatus ?? '未知'}：${failed} 不可用。`;
-  }
-  return `就绪检查返回 HTTP ${probe.httpStatus ?? '未知'}，响应体无法解析。`;
-}
+const PROBES: [string, () => Promise<{ ok: boolean; detail: string }>][] = [
+  [
+    'GET /health/live',
+    async () => {
+      const p = await api.healthLive();
+      return !p.reachable
+        ? { ok: false, detail: p.error ?? '请求失败' }
+        : {
+            ok: p.httpStatus === 200,
+            detail: `HTTP ${p.httpStatus} · ${p.body?.status ?? '无响应体'}`,
+          };
+    },
+  ],
+  [
+    'GET /health/ready',
+    async () => {
+      const p = await api.healthReady();
+      if (!p.reachable) return { ok: false, detail: p.error ?? '请求失败' };
+      return {
+        ok: readyOk(p),
+        detail: `HTTP ${p.httpStatus} · ${p.body ? `db=${p.body.db} · redis=${p.body.redis}` : '响应体无法解析'}`,
+      };
+    },
+  ],
+  [
+    'GET /health/metrics',
+    async () => {
+      const m = await api.healthMetrics();
+      if (!m) return { ok: false, detail: '指标端点不可达或返回非 200' };
+      const miss = [!m.db && '数据库', !m.queue && '队列', !m.redis && 'Redis'].filter(Boolean);
+      return {
+        ok: !miss.length,
+        detail: miss.length
+          ? `部分指标缺失：${miss.join('、')}`
+          : `队列 waiting=${m.queue?.waiting ?? 0} · Redis ${m.redis?.pingMs ?? 0} ms`,
+      };
+    },
+  ],
+];
 
-interface SmokeStep {
-  label: string;
-  state: 'ok' | 'error';
-  detail: string;
-  ms: number;
-}
-
-function SmokeCheckSheet({
-  open,
-  onClosed,
-  runTrigger,
-  finalFocus,
-}: {
+function SmokeSheet(p: {
   open: boolean;
-  onClosed: () => void;
+  onClose: () => void;
   runTrigger: number;
-  finalFocus?: () => HTMLElement | null;
+  triggerRef?: RefObject<HTMLButtonElement | null> | undefined;
 }) {
-  const dialog = useDialogClose(onClosed, open);
-  const [steps, setSteps] = useState<SmokeStep[]>([]);
-  const [running, setRunning] = useState(false);
-  const runIdRef = useRef(0);
-  const mountedRef = useRef(true);
-  const lastTriggerRef = useRef(0);
-
+  const [steps, setSteps] = useState<Step[]>([]);
+  const [busy, setBusy] = useState(false);
+  const ref = useRef({ id: 0, on: true, trig: 0 });
   useEffect(() => {
-    mountedRef.current = true;
+    ref.current.on = true;
     return () => {
-      mountedRef.current = false;
-      runIdRef.current += 1;
+      ref.current.on = false;
+      ref.current.id += 1;
     };
   }, []);
-
-  const run = useCallback(async (): Promise<void> => {
-    const runId = ++runIdRef.current;
-    setRunning(true);
+  const run = useCallback(async () => {
+    const id = ++ref.current.id;
+    setBusy(true);
     setSteps([]);
-    const results: SmokeStep[] = [];
-    const record = async (
-      label: string,
-      check: () => Promise<{ ok: boolean; detail: string }>,
-    ): Promise<void> => {
-      const started = performance.now();
-      let outcome: { ok: boolean; detail: string };
-      try {
-        outcome = await check();
-      } catch (err) {
-        outcome = { ok: false, detail: err instanceof Error ? err.message : '未知错误' };
-      }
-      if (!mountedRef.current || runIdRef.current !== runId) return;
-      results.push({
-        label,
-        state: outcome.ok ? 'ok' : 'error',
-        detail: outcome.detail,
-        ms: Math.round(performance.now() - started),
-      });
-      setSteps([...results]);
-    };
-
-    await record('GET /health/live', async () => {
-      const probe = await api.healthLive();
-      if (!probe.reachable) return { ok: false, detail: probe.error ?? '请求失败' };
-      return {
-        ok: probe.httpStatus === 200,
-        detail: `HTTP ${probe.httpStatus} · ${probe.body?.status ?? '无响应体'}`,
-      };
-    });
-    if (!mountedRef.current || runIdRef.current !== runId) return;
-
-    await record('GET /health/ready', async () => {
-      const probe = await api.healthReady();
-      if (!probe.reachable) return { ok: false, detail: probe.error ?? '请求失败' };
-      const body = probe.body;
-      return {
-        ok: readyPassed(probe),
-        detail: body
-          ? `HTTP ${probe.httpStatus} · db=${body.db} · redis=${body.redis}`
-          : `HTTP ${probe.httpStatus} · 响应体无法解析`,
-      };
-    });
-    if (!mountedRef.current || runIdRef.current !== runId) return;
-
-    await record('GET /health/metrics', async () => {
-      const metrics = await api.healthMetrics();
-      if (!metrics) return { ok: false, detail: '指标端点不可达或返回非 200' };
-      const missing = [
-        metrics.db ? null : '数据库',
-        metrics.queue ? null : '队列',
-        metrics.redis ? null : 'Redis',
-      ].filter(Boolean);
-      return {
-        ok: missing.length === 0,
-        detail:
-          missing.length === 0
-            ? `队列 waiting=${metrics.queue?.waiting ?? 0} · Redis ${metrics.redis?.pingMs ?? 0} ms`
-            : `部分指标缺失：${missing.join('、')}`,
-      };
-    });
-    if (!mountedRef.current || runIdRef.current !== runId) return;
-
-    setRunning(false);
+    const list: Step[] = [];
+    for (const [label, fn] of PROBES) {
+      const t = performance.now();
+      const res = await fn().catch((e) => ({
+        ok: false,
+        detail: e instanceof Error ? e.message : '未知错误',
+      }));
+      if (!ref.current.on || ref.current.id !== id) return;
+      list.push({ label, ...res, ms: Math.round(performance.now() - t) });
+      setSteps([...list]);
+    }
+    if (ref.current.on && ref.current.id === id) setBusy(false);
   }, []);
-
   useEffect(() => {
-    if (runTrigger > 0 && runTrigger !== lastTriggerRef.current) {
-      lastTriggerRef.current = runTrigger;
+    if (p.runTrigger > 0 && p.runTrigger !== ref.current.trig) {
+      ref.current.trig = p.runTrigger;
       void run();
     }
-  }, [runTrigger, run]);
+  }, [p.runTrigger, run]);
 
+  const Icon = busy ? LoaderCircle : ListChecks;
   return (
-    <InspectorSheet
+    <DetailInspector
       size="sm"
-      open={dialog.open}
-      onOpenChange={(next) => {
-        if (!next) dialog.close();
-      }}
-      onOpenChangeComplete={dialog.onOpenChangeComplete}
+      item={p.open ? true : null}
+      onClose={p.onClose}
+      triggerRef={p.triggerRef}
       title="冒烟检查"
       description="依次探测 live、ready 与 metrics 端点，不改动服务状态。"
-      {...(finalFocus === undefined ? {} : { finalFocus })}
       footer={
-        <div className="flex items-center justify-end gap-2">
-          <Button variant="outline" disabled={running} onClick={() => void run()}>
-            {running ? (
-              <LoaderCircle data-icon="inline-start" className="animate-spin" aria-hidden="true" />
-            ) : (
-              <ListChecks data-icon="inline-start" aria-hidden="true" />
-            )}
+        <div className="flex justify-end">
+          <Button variant="outline" disabled={busy} onClick={() => void run()}>
+            <Icon data-icon="inline-start" className={busy ? 'animate-spin' : undefined} aria-hidden="true" />
             重新运行
           </Button>
         </div>
       }
     >
-      <div aria-live="polite" aria-relevant="additions text">
-        {steps.length === 0 ? (
-          running ? (
-            <p className="text-sm text-muted-foreground">正在依次检查…</p>
+      {() => (
+        <div aria-live="polite" aria-relevant="additions text">
+          {!steps.length ? (
+            busy ? (
+              <p className="text-sm text-muted-foreground">正在依次检查…</p>
+            ) : (
+              idleEmpty(
+                <HeartPulse className="size-4" aria-hidden="true" />,
+                '就绪检查尚未运行',
+                '将在浏览器内依次探测 live、ready 与 metrics 端点，不改动服务状态。',
+                undefined,
+                'inline',
+              )
+            )
           ) : (
-            <EmptyState
-              variant="idle"
-              scale="inline"
-              icon={<HeartPulse className="size-4" aria-hidden="true" />}
-              title="就绪检查尚未运行"
-              description="将在浏览器内依次探测 live、ready 与 metrics 端点，不改动服务状态。"
-            />
-          )
-        ) : (
-          <ul>
-            {steps.map((step) => (
-              <li
-                key={step.label}
-                className="flex flex-wrap items-start gap-3 border-b py-3 text-sm last:border-b-0"
-              >
-                <StatusBadge tone={step.state === 'ok' ? 'success' : 'danger'}>
-                  {step.state === 'ok' ? '通过' : '失败'}
-                </StatusBadge>
-                <div className="flex min-w-0 flex-1 flex-col gap-1">
-                  <span className="min-w-0 break-all font-mono text-xs text-fg">{step.label}</span>
-                  <span
-                    className={
-                      step.state === 'ok'
-                        ? 'min-w-0 break-words text-muted-foreground [overflow-wrap:anywhere]'
-                        : 'min-w-0 break-words text-danger [overflow-wrap:anywhere]'
-                    }
-                  >
-                    {step.detail}
+            <ul>
+              {steps.map((s) => (
+                <li key={s.label} className="flex flex-wrap items-start gap-3 border-b py-3 text-sm last:border-b-0">
+                  <StatusBadge tone={s.ok ? 'success' : 'danger'}>{s.ok ? '通过' : '失败'}</StatusBadge>
+                  <div className="flex min-w-0 flex-1 flex-col gap-1">
+                    <span className="min-w-0 break-all font-mono text-xs text-fg">{s.label}</span>
+                    <span
+                      className={`min-w-0 break-words [overflow-wrap:anywhere] ${s.ok ? 'text-muted-foreground' : 'text-danger'}`}
+                    >
+                      {s.detail}
+                    </span>
+                  </div>
+                  <span className="ml-auto shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
+                    {F.formatDuration(s.ms)}
                   </span>
-                </div>
-                <span className="ml-auto shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
-                  {formatDuration(step.ms)}
-                </span>
-              </li>
-            ))}
-            {running ? (
-              <li className="flex items-center gap-2 border-b py-3 text-sm text-muted-foreground">
-                <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
-                下一项检查中…
-              </li>
-            ) : null}
-          </ul>
-        )}
-      </div>
-    </InspectorSheet>
+                </li>
+              ))}
+              {busy && (
+                <li className="flex items-center gap-2 border-b py-3 text-sm text-muted-foreground">
+                  <LoaderCircle className="size-4 animate-spin" aria-hidden="true" />
+                  下一项检查中…
+                </li>
+              )}
+            </ul>
+          )}
+        </div>
+      )}
+    </DetailInspector>
   );
 }
 
@@ -316,300 +210,142 @@ export interface HealthSectionProps {
   smokeButtonRef?: RefObject<HTMLButtonElement | null> | undefined;
 }
 
-export function HealthSection({
-  smokeOpen: controlledSmokeOpen,
-  onSmokeOpenChange,
-  smokeRunTrigger = 0,
-  smokeButtonRef,
-}: HealthSectionProps = {}) {
-  const [internalSmokeOpen, setInternalSmokeOpen] = useState(false);
-  const smokeOpen = controlledSmokeOpen ?? internalSmokeOpen;
-  const setSmokeOpen = onSmokeOpenChange ?? setInternalSmokeOpen;
+const mkRows = (...a: [string, string, boolean?][]): RecordRow[] =>
+  a.map(([label, value, mono = true]) => ({ label, value, mono }));
 
-  const live = useQuery(healthLiveQuery);
-  const ready = useQuery(healthReadyQuery);
-  const metrics = useQuery({
-    ...healthMetricsQuery,
-    refetchInterval: 10_000,
-  });
-
-  const data = metrics.data ?? null;
-  const queue = data?.queue ?? null;
-  const queueHealth = judgeQueue(queue);
-  const redis = data?.redis ?? null;
-  const db = data?.db ?? null;
-
-  const liveState: CheckState = live.isPending
+export function HealthSection(p: HealthSectionProps = {}) {
+  const [iOpen, setIOpen] = useState(false);
+  const smokeOpen = p.smokeOpen ?? iOpen;
+  const setSmokeOpen = p.onSmokeOpenChange ?? setIOpen;
+  const live = useQuery(Q.healthLiveQuery);
+  const ready = useQuery(Q.healthReadyQuery);
+  const metrics = useQuery({ ...Q.healthMetricsQuery, refetchInterval: 10_000 });
+  const d = metrics.data ?? null;
+  const { queue = null, redis = null, db = null } = d ?? {};
+  const qh = judgeQueue(queue);
+  const qMsg = `${qh.message}${qh.hint ? ` ${qh.hint}` : ''}`;
+  const ms = (bad: boolean, ok = true): State =>
+    metrics.isPending ? 'pending' : !d ? 'unknown' : bad ? 'error' : ok && !metrics.isError ? 'ok' : 'warn';
+  const liveSt: State = live.isPending
     ? 'pending'
     : live.isError || !live.data.reachable || live.data.httpStatus !== 200
       ? 'error'
       : 'ok';
-  const processState: CheckState = metrics.isPending
-    ? 'pending'
-    : !data
-      ? 'unknown'
-      : metrics.isError
-        ? 'warn'
-        : 'ok';
-  const queueState: CheckState = metrics.isPending
-    ? 'pending'
-    : !data
-      ? 'unknown'
-      : queueHealth.condition === 'unavailable'
-        ? 'error'
-        : queueHealth.condition === 'ok' && !metrics.isError
-          ? 'ok'
-          : 'warn';
-  const dbState: CheckState = metrics.isPending
-    ? 'pending'
-    : !data
-      ? 'unknown'
-      : !db?.connected
-        ? 'error'
-        : metrics.isError
-          ? 'warn'
-          : 'ok';
-  const redisState: CheckState = metrics.isPending
-    ? 'pending'
-    : !data
-      ? 'unknown'
-      : !redis
-        ? 'error'
-        : metrics.isError
-          ? 'warn'
-          : 'ok';
-
-  const readyProblem = readyReason(ready);
-  const readyState: CheckState = ready.isPending
-    ? 'pending'
-    : readyProblem === null
-      ? 'ok'
-      : 'error';
-
+  const rErr = readyErr(ready);
+  const lErr =
+    liveSt === 'error'
+      ? live.isError
+        ? '存活检查请求失败。'
+        : (live.data?.error ?? `HTTP ${live.data?.httpStatus ?? '未知'}，进程未返回 200。`)
+      : null;
+  const probes: [string, string, State, string | null, string][] = [
+    ['存活检查', '/health/live', liveSt, lErr, 'sm:pr-5'],
+    ['就绪检查', '/health/ready', ready.isPending ? 'pending' : rErr ? 'error' : 'ok', rErr, 'sm:pl-5'],
+  ];
+  const cards: [string, State, RecordRow[] | null, ReactNode, ReactNode][] = [
+    [
+      '进程',
+      ms(false),
+      d &&
+        mkRows(
+          ['运行时长', F.formatUptime(d.process.uptimeSeconds)],
+          ['内存 RSS', F.formatBytes(d.process.memoryRssBytes)],
+          ['Bun', d.process.bunVersion],
+        ),
+      null,
+      null,
+    ],
+    [
+      '队列 agent-runs',
+      ms(qh.condition === 'unavailable', qh.condition === 'ok'),
+      queue &&
+        mkRows(
+          ['等待', String(queue.waiting)],
+          ['运行中', String(queue.active)],
+          ['失败', String(queue.failed)],
+          ['延迟', String(queue.delayed)],
+        ),
+      d && <Reason text={qMsg} />,
+      queue && qh.condition !== 'ok' && <Reason tone="warn" text={qMsg} />,
+    ],
+    [
+      '数据库',
+      ms(!db?.connected),
+      db &&
+        mkRows(
+          ['连接', db.connected ? '正常' : '失败', false],
+          ['Ping', db.pingMs === null ? '未测得' : `${db.pingMs} ms`],
+          ['连接上限', db.maxConnections === null ? '未提供' : String(db.maxConnections)],
+        ),
+      d && unknown('指标端点未返回数据库数据。'),
+      db && !db.connected && <Reason text="数据库探测失败：检查 DATABASE_URL 与 PostgreSQL 服务。" />,
+    ],
+    [
+      'Redis',
+      ms(!redis),
+      redis && mkRows(['Ping', `${redis.pingMs} ms`], ['状态', 'PONG']),
+      d && <Reason text="Ping 失败：检查 REDIS_URL 与 redis 容器；队列、会话和限流都会同时受影响。" />,
+      null,
+    ],
+  ];
   return (
     <>
-      <Card size="sm" hover="static" className="min-w-0">
-        <CardContent>
+      <C.Card size="sm" hover="static" className="min-w-0">
+        <C.CardContent>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 sm:gap-0 sm:divide-x sm:divide-line">
-            <div className="flex min-w-0 items-start justify-between gap-3 sm:pr-5">
-              <div className="flex min-w-0 flex-1 flex-col gap-1">
-                <div className="flex flex-wrap items-baseline gap-2">
-                  <span className="text-sm font-medium text-fg">存活检查</span>
-                  <code className="break-all font-mono text-xs text-muted-foreground">
-                    /health/live
-                  </code>
+            {probes.map(([title, path, state, err, cls]) => (
+              <div key={path} className={`flex min-w-0 items-start justify-between gap-3 ${cls}`}>
+                <div className="flex min-w-0 flex-1 flex-col gap-1">
+                  <div className="flex flex-wrap items-baseline gap-2">
+                    <span className="text-sm font-medium text-fg">{title}</span>
+                    <code className="break-all font-mono text-xs text-muted-foreground">{path}</code>
+                  </div>
+                  {err && <p className="break-words text-xs text-danger [overflow-wrap:anywhere]">{err}</p>}
                 </div>
-                {liveState === 'error' ? (
-                  <p className="break-words text-xs text-danger [overflow-wrap:anywhere]">
-                    {live.isError
-                      ? '存活检查请求失败。'
-                      : (live.data?.error ??
-                        `HTTP ${live.data?.httpStatus ?? '未知'}，进程未返回 200。`)}
-                  </p>
-                ) : null}
+                <Pill state={state} />
               </div>
-              <StatusPill state={liveState} />
-            </div>
-
-            <div className="flex min-w-0 items-start justify-between gap-3 sm:pl-5">
-              <div className="flex min-w-0 flex-1 flex-col gap-1">
-                <div className="flex flex-wrap items-baseline gap-2">
-                  <span className="text-sm font-medium text-fg">就绪检查</span>
-                  <code className="break-all font-mono text-xs text-muted-foreground">
-                    /health/ready
-                  </code>
-                </div>
-                {readyProblem ? (
-                  <p className="break-words text-xs text-danger [overflow-wrap:anywhere]">
-                    {readyProblem}
-                  </p>
-                ) : null}
-              </div>
-              <StatusPill state={readyState} />
-            </div>
+            ))}
           </div>
-        </CardContent>
-      </Card>
-
-      {metrics.isError ? (
-        <PageNote
-          tone="danger"
-          title={data ? '指标刷新失败' : '指标读取失败'}
-          description={
-            data ? '以下保留上次成功读取的指标。' : '指标端点不可达或返回非 200，各区块显示为未知。'
-          }
-          action={
-            <Button
-              variant="outline"
-              size="sm"
-              disabled={metrics.isFetching}
-              onClick={() => void metrics.refetch()}
-            >
-              重试
-            </Button>
-          }
+        </C.CardContent>
+      </C.Card>
+      {metrics.isError && (
+        <RetryNote
+          title={d ? '指标刷新失败' : '指标读取失败'}
+          desc={d ? '以下保留上次成功读取的指标。' : '指标端点不可达或返回非 200，各区块显示为未知。'}
+          onRetry={metrics.refetch}
+          disabled={metrics.isFetching}
         />
-      ) : null}
-
+      )}
       <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-2">
-        <Card size="sm" hover="static" className="min-w-0">
-          <CardHeader>
-            <CardTitle>
-              <h2 className="text-sm font-medium text-fg">进程</h2>
-            </CardTitle>
-            <CardAction>
-              <StatusPill state={processState} />
-            </CardAction>
-          </CardHeader>
-          <CardContent>
-            {data ? (
-              <RecordRows
-                rows={[
-                  {
-                    label: '运行时长',
-                    value: formatUptime(data.process.uptimeSeconds),
-                    mono: true,
-                  },
-                  {
-                    label: '内存 RSS',
-                    value: formatBytes(data.process.memoryRssBytes),
-                    mono: true,
-                  },
-                  { label: 'Bun', value: data.process.bunVersion, mono: true },
-                ]}
-              />
-            ) : metrics.isPending ? (
-              <LoadingState rows={2} />
-            ) : (
-              <Unknown />
-            )}
-          </CardContent>
-        </Card>
-
-        <Card size="sm" hover="static" className="min-w-0">
-          <CardHeader>
-            <CardTitle>
-              <h2 className="text-sm font-medium text-fg">队列 agent-runs</h2>
-            </CardTitle>
-            <CardAction>
-              <StatusPill state={queueState} />
-            </CardAction>
-          </CardHeader>
-          <CardContent>
-            {queue ? (
-              <RecordRows
-                rows={[
-                  { label: '等待', value: String(queue.waiting), mono: true },
-                  { label: '运行中', value: String(queue.active), mono: true },
-                  { label: '失败', value: String(queue.failed), mono: true },
-                  { label: '延迟', value: String(queue.delayed), mono: true },
-                ]}
-              />
-            ) : metrics.isPending ? (
-              <LoadingState rows={2} />
-            ) : data ? (
-              <Reason>
-                {queueHealth.message}
-                {queueHealth.hint ? ` ${queueHealth.hint}` : ''}
-              </Reason>
-            ) : (
-              <Unknown />
-            )}
-          </CardContent>
-          {queue && queueHealth.condition !== 'ok' ? (
-            <CardFooter>
-              <Reason tone="warn">
-                {queueHealth.message}
-                {queueHealth.hint ? ` ${queueHealth.hint}` : ''}
-              </Reason>
-            </CardFooter>
-          ) : null}
-        </Card>
-
-        <Card size="sm" hover="static" className="min-w-0">
-          <CardHeader>
-            <CardTitle>
-              <h2 className="text-sm font-medium text-fg">数据库</h2>
-            </CardTitle>
-            <CardAction>
-              <StatusPill state={dbState} />
-            </CardAction>
-          </CardHeader>
-          <CardContent>
-            {db ? (
-              <RecordRows
-                rows={[
-                  { label: '连接', value: db.connected ? '正常' : '失败' },
-                  {
-                    label: 'Ping',
-                    value: db.pingMs === null ? '未测得' : `${db.pingMs} ms`,
-                    mono: true,
-                  },
-                  {
-                    label: '连接上限',
-                    value: db.maxConnections === null ? '未提供' : String(db.maxConnections),
-                    mono: true,
-                  },
-                ]}
-              />
-            ) : metrics.isPending ? (
-              <LoadingState rows={2} />
-            ) : data ? (
-              <Unknown description="指标端点未返回数据库数据。" />
-            ) : (
-              <Unknown />
-            )}
-          </CardContent>
-          {db && !db.connected ? (
-            <CardFooter>
-              <Reason>数据库探测失败：检查 DATABASE_URL 与 PostgreSQL 服务。</Reason>
-            </CardFooter>
-          ) : null}
-        </Card>
-
-        <Card size="sm" hover="static" className="min-w-0">
-          <CardHeader>
-            <CardTitle>
-              <h2 className="text-sm font-medium text-fg">Redis</h2>
-            </CardTitle>
-            <CardAction>
-              <StatusPill state={redisState} />
-            </CardAction>
-          </CardHeader>
-          <CardContent>
-            {redis ? (
-              <RecordRows
-                rows={[
-                  { label: 'Ping', value: `${redis.pingMs} ms`, mono: true },
-                  { label: '状态', value: 'PONG', mono: true },
-                ]}
-              />
-            ) : metrics.isPending ? (
-              <LoadingState rows={2} />
-            ) : data ? (
-              <Reason>
-                Ping 失败：检查 REDIS_URL 与 redis 容器；队列、会话和限流都会同时受影响。
-              </Reason>
-            ) : (
-              <Unknown />
-            )}
-          </CardContent>
-        </Card>
+        {cards.map(([title, state, rows, fallback, footer]) => (
+          <C.Card key={title} size="sm" hover="static" className="min-w-0">
+            <C.CardHeader>
+              <C.CardTitle>
+                <h2 className="text-sm font-medium text-fg">{title}</h2>
+              </C.CardTitle>
+              <C.CardAction>
+                <Pill state={state} />
+              </C.CardAction>
+            </C.CardHeader>
+            <C.CardContent>
+              {rows ? (
+                <RecordRows rows={rows} />
+              ) : metrics.isPending ? (
+                <LoadingState rows={2} />
+              ) : (
+                (fallback ?? unknown())
+              )}
+            </C.CardContent>
+            {footer && <C.CardFooter>{footer}</C.CardFooter>}
+          </C.Card>
+        ))}
       </div>
-
-      {smokeOpen ? (
-        <SmokeCheckSheet
-          open={smokeOpen}
-          onClosed={() => setSmokeOpen(false)}
-          runTrigger={smokeRunTrigger}
-          {...(smokeButtonRef
-            ? {
-                finalFocus: () =>
-                  smokeButtonRef.current?.isConnected ? smokeButtonRef.current : null,
-              }
-            : {})}
-        />
-      ) : null}
+      <SmokeSheet
+        open={smokeOpen}
+        onClose={() => setSmokeOpen(false)}
+        runTrigger={p.smokeRunTrigger ?? 0}
+        triggerRef={p.smokeButtonRef}
+      />
     </>
   );
 }

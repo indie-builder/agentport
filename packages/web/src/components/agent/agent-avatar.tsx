@@ -56,12 +56,6 @@ export const createShowcaseAvatars: readonly string[] = [
   createBackend,
 ];
 
-function hash(value: string): number {
-  let h = 0;
-  for (let i = 0; i < value.length; i += 1) h = (h * 31 + value.charCodeAt(i)) >>> 0;
-  return h;
-}
-
 const occupationAvatars: Record<(typeof AGENT_ROLES)[number], string> = {
   通用助手: supportBot,
   前端工程师: frontendEngineer,
@@ -81,15 +75,15 @@ const occupationAvatars: Record<(typeof AGENT_ROLES)[number], string> = {
 export type AgentDisplay = Pick<AgentSummary, 'name' | 'description' | 'role' | 'slug'>;
 
 function agentAvatar(agent: AgentDisplay): string {
-  const occupation =
-    agent.role && Object.hasOwn(occupationAvatars, agent.role)
-      ? occupationAvatars[agent.role as (typeof AGENT_ROLES)[number]]
-      : undefined;
-  if (occupation) return occupation;
+  if (agent.role && Object.hasOwn(occupationAvatars, agent.role)) {
+    return occupationAvatars[agent.role as (typeof AGENT_ROLES)[number]];
+  }
   const slug = agent.slug ?? '';
   const identity = `${agent.name} ${slug} ${agent.description}`;
   for (const [pattern, src] of roleAvatars) if (pattern.test(identity)) return src;
-  return avatars[hash(slug) % avatars.length] ?? frontendEngineer;
+  let h = 0;
+  for (let i = 0; i < slug.length; i += 1) h = (h * 31 + slug.charCodeAt(i)) >>> 0;
+  return avatars[h % avatars.length] ?? frontendEngineer;
 }
 
 export function AgentAvatar({
@@ -103,16 +97,10 @@ export function AgentAvatar({
   variant?: 'default' | 'badge' | undefined;
   bordered?: boolean | undefined;
 }) {
-  const initial = agent.name.trim().slice(0, 1).toUpperCase() || '?';
   return (
-    <Avatar
-      aria-hidden="true"
-      variant={variant}
-      bordered={bordered}
-      className={cn('size-10', className)}
-    >
+    <Avatar aria-hidden="true" variant={variant} bordered={bordered} className={cn('size-10', className)}>
       <AvatarImage src={agentAvatar(agent)} alt="" />
-      <AvatarFallback>{initial}</AvatarFallback>
+      <AvatarFallback>{agent.name.trim().slice(0, 1).toUpperCase() || '?'}</AvatarFallback>
     </Avatar>
   );
 }

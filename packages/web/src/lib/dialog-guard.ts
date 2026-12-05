@@ -1,7 +1,5 @@
 import { useCallback, useRef, useState } from 'react';
 
-type DialogCloseDetails = { cancel: () => void };
-
 export function useDialogClose(onClose: () => void, open = true) {
   const [closing, setClosing] = useState(false);
   const afterClose = useRef<(() => void) | undefined>(undefined);
@@ -19,18 +17,14 @@ export function useDialogClose(onClose: () => void, open = true) {
       if (next || !closing) return;
       const action = afterClose.current;
       afterClose.current = undefined;
-      if (action) action();
-      else onClose();
+      (action ?? onClose)();
     },
   };
 }
 
-export function guardedOpenChange(
-  pending: boolean,
-  close: () => void,
-  onCancel?: () => void,
-): (next: boolean, details: DialogCloseDetails) => void {
-  return (next, details) => {
+export const guardedOpenChange =
+  (pending: boolean, close: () => void, onCancel?: () => void) =>
+  (next: boolean, details: { cancel: () => void }): void => {
     if (pending) {
       details.cancel();
       return;
@@ -40,4 +34,3 @@ export function guardedOpenChange(
       close();
     }
   };
-}

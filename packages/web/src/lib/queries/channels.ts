@@ -1,398 +1,173 @@
-import type {
-  ChannelDetail,
-  ChannelMessage,
-  ChannelRole,
-  PublicQuestionResponse,
-} from '@agentport/shared';
-import {
-  type QueryClient,
-  queryOptions,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from '@tanstack/react-query';
+import type * as S from '@agentport/shared';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useMemo } from 'react';
-import {
-  api,
-  type ChannelActiveRun,
-  type ChannelApproval,
-  type ChannelHandoffInput,
-  type ChannelRunDetail,
-  type ChannelRunOutputContent,
-  type ChannelRunQuestions,
-} from '../api.js';
+import type { z } from 'zod';
+import { type ChannelRunOutputContent, type ChannelRunQuestions, nativeRequest } from '../api.js';
 import { mergeChannelMessages } from '../channel-state.js';
-import { useCursorList } from './client.js';
+import { rpc } from '../orpc.js';
+import * as F from './_factory.js';
 import { mergeRunQuestions, useRefetchWhenRunEnds, withRunQuestion } from './run-questions.js';
 
+export const CHANNEL_MESSAGES_PAGE_SIZE = 200;
 export const channelKeys = {
   all: ['channels'] as const,
-  detail: (id: string) => ['channel', id] as const,
-  messages: (id: string) => ['channel-messages', id] as const,
-  runs: (id: string) => ['channel-runs', id] as const,
-  approvals: (id: string) => ['channel-approvals', id] as const,
-  runDetail: (channelId: string, runId: string) =>
-    ['channel-run-detail', channelId, runId] as const,
-  runQuestions: (channelId: string, runId: string) =>
-    ['channel-run-questions', channelId, runId] as const,
-  runOutputs: (channelId: string, runId: string | null) =>
-    ['channel-run-outputs', channelId, runId] as const,
-  runOutputContent: (channelId: string, runId: string, path: string | null) =>
-    ['channel-run-output-content', channelId, runId, path] as const,
-  runOutputBlob: (channelId: string, runId: string, path: string | null) =>
-    ['channel-run-output-blob', channelId, runId, path] as const,
+  detail: F.k('channel'),
+  messages: F.k('channel-messages'),
+  runs: F.k('channel-runs'),
+  approvals: F.k('channel-approvals'),
+  runDetail: (c: string, r: string) => ['channel-run-detail', c, r] as const,
+  runQuestions: (c: string, r: string) => ['channel-run-questions', c, r] as const,
+  runOutputs: (c: string, r: string | null) => ['channel-run-outputs', c, r] as const,
+  runOutputContent: (c: string, r: string, p: string | null) => ['channel-run-output-content', c, r, p] as const,
+  runOutputBlob: (c: string, r: string, p: string | null) => ['channel-run-output-blob', c, r, p] as const,
 };
 
-function invalidateChannel(client: QueryClient, id: string) {
-  void client.invalidateQueries({ queryKey: channelKeys.detail(id) });
-  void client.invalidateQueries({ queryKey: channelKeys.all });
-}
+const ch = rpc.channels;
+const chInv = (id: string) => [channelKeys.detail(id), channelKeys.all] as const;
+const enc = encodeURIComponent;
 
-const channelQuery = (id: string) =>
-  queryOptions<ChannelDetail>({
-    queryKey: channelKeys.detail(id),
-    queryFn: ({ signal }) => api.channel(id, signal),
-    staleTime: 0,
-  });
-
-export const CHANNEL_MESSAGES_PAGE_SIZE = 200;
-
-async function fetchChannelMessages(
-  id: string,
-  client: QueryClient,
-  signal?: AbortSignal,
-): Promise<ChannelMessage[]> {
-  const page = await api.channelMessages(
-    id,
-    { before: Number.MAX_SAFE_INTEGER, limit: CHANNEL_MESSAGES_PAGE_SIZE },
-    signal,
-  );
-  return mergeChannelMessages(
-    client.getQueryData<ChannelMessage[]>(channelKeys.messages(id)) ?? [],
-    page,
-  );
-}
-
-const channelRunsQuery = (id: string) =>
-  queryOptions<ChannelActiveRun[]>({
-    queryKey: channelKeys.runs(id),
-    queryFn: async ({ signal }) => (await api.channelRuns(id, signal)).items,
-    refetchInterval: 15_000,
-  });
-
-const channelApprovalsQuery = (id: string) =>
-  queryOptions<ChannelApproval[]>({
-    queryKey: channelKeys.approvals(id),
-    queryFn: async ({ signal }) => (await api.channelApprovals(id, signal)).items,
-    refetchInterval: 15_000,
-  });
-
-export function useChannels() {
-  return useCursorList({
-    queryKey: channelKeys.all,
-    queryFn: (cursor, signal) => api.channels(cursor, signal),
-    staleTime: 0,
-    select: (data) => data.pages.flatMap((page) => page.items),
-  });
-}
-
-export function useChannel(id: string) {
-  return useQuery(channelQuery(id));
-}
-
-export function useChannelMessages(id: string) {
-  const client = useQueryClient();
-  return useQuery({
-    queryKey: channelKeys.messages(id),
-    queryFn: ({ signal }) => fetchChannelMessages(id, client, signal),
-    staleTime: 0,
-  });
-}
-
-export function useChannelRuns(id: string) {
-  return useQuery(channelRunsQuery(id));
-}
-
-export function useChannelApprovals(id: string) {
-  return useQuery(channelApprovalsQuery(id));
-}
-
-export function useCreateChannel() {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: { name: string; description?: string | null }) => api.createChannel(input),
-    onSuccess: () => void client.invalidateQueries({ queryKey: channelKeys.all }),
-  });
-}
-
-export function useUpdateChannel(id: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: { name?: string; description?: string | null }) =>
-      api.updateChannel(id, input),
-    onSuccess: () => invalidateChannel(client, id),
-  });
-}
-
-export function useAddChannelMember(id: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: { businessId: string; role: ChannelRole }) =>
-      api.addChannelMember(id, input),
-    onSuccess: () => invalidateChannel(client, id),
-  });
-}
-
-export function useUpdateChannelMember(id: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { businessId: string; role: ChannelRole }) =>
-      api.updateChannelMember(id, vars.businessId, vars.role),
-    onSuccess: () => invalidateChannel(client, id),
-  });
-}
-
-export function useRemoveChannelMember(id: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (businessId: string) => api.removeChannelMember(id, businessId),
-    onSettled: () => invalidateChannel(client, id),
-  });
-}
-
-export function useRemoveChannelAgent(id: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (agentId: string) => api.removeChannelAgent(id, agentId),
-    onSettled: () => invalidateChannel(client, id),
-  });
-}
-
-export function useDisconnectChannelAgent(id: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (agentId: string) => api.disconnectChannelAgent(id, agentId),
-    onSettled: () => invalidateChannel(client, id),
-  });
-}
-
-export function useCloseChannel(id: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: () => api.closeChannel(id),
-    onSettled: () => invalidateChannel(client, id),
-  });
-}
-
-export function useBindChannelAgent(id: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: { agentId: string; autoWakeOnAll?: boolean }) =>
-      api.bindChannelAgent(id, input),
-    onSuccess: () => invalidateChannel(client, id),
-  });
-}
-
-export function useUpdateChannelAgent(id: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (vars: { agentId: string; autoWakeOnAll: boolean }) =>
-      api.updateChannelAgent(id, vars.agentId, { autoWakeOnAll: vars.autoWakeOnAll }),
-    onMutate: async (vars) => {
-      await client.cancelQueries({ queryKey: channelKeys.detail(id) });
-      const prev = client.getQueryData<ChannelDetail>(channelKeys.detail(id));
-      if (prev) {
-        client.setQueryData<ChannelDetail>(channelKeys.detail(id), (old) =>
-          old
-            ? {
-                ...old,
-                agentBindings: old.agentBindings.map((b) =>
-                  b.agentId === vars.agentId ? { ...b, autoWakeOnAll: vars.autoWakeOnAll } : b,
-                ),
-              }
-            : old,
-        );
-      }
-      return { prev };
-    },
-    onError: (_error, _vars, ctx) => {
-      if (ctx?.prev !== undefined) {
-        client.setQueryData<ChannelDetail>(channelKeys.detail(id), ctx.prev);
-      }
-      void client.invalidateQueries({ queryKey: channelKeys.detail(id) });
-    },
-    onSuccess: () => invalidateChannel(client, id),
-  });
-}
-
-export function useChannelHandoff(id: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: ChannelHandoffInput) => api.handoffChannel(id, input),
-    onSuccess: () => {
-      void client.invalidateQueries({ queryKey: channelKeys.all });
-      void client.invalidateQueries({ queryKey: channelKeys.messages(id) });
-    },
-  });
-}
-
-export function useStopChannelRun(id: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (runId: string) => api.stopChannelRun(id, runId),
-    onSuccess: () => void client.invalidateQueries({ queryKey: channelKeys.runs(id) }),
-  });
-}
-
-export function useApproveChannelApproval(id: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (approvalId: string) => api.approveChannelApproval(id, approvalId),
-    onSuccess: () => void client.invalidateQueries({ queryKey: channelKeys.approvals(id) }),
-  });
-}
-
-export function useDenyChannelApproval(id: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (approvalId: string) => api.denyChannelApproval(id, approvalId),
-    onSuccess: () => void client.invalidateQueries({ queryKey: channelKeys.approvals(id) }),
-  });
-}
-
-export function useMarkChannelRead(id: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (seq: number) => api.markChannelRead(id, seq),
-    onSuccess: () => void client.invalidateQueries({ queryKey: channelKeys.all }),
-  });
-}
-
-export function useChannelRunDetail(channelId: string, runId: string) {
-  return useQuery<ChannelRunDetail>({
-    queryKey: channelKeys.runDetail(channelId, runId),
-    queryFn: ({ signal }) => api.channelRunDetail(channelId, runId, signal),
-    staleTime: 5_000,
-    refetchInterval: (query) => {
-      const status = query.state.data?.run.status;
-      return status === 'queued' || status === 'running' ? 2_000 : false;
-    },
-  });
-}
-
-export function useChannelRunQuestions(channelId: string, runId: string, active: boolean) {
-  const client = useQueryClient();
-  const queryKey = useMemo(() => channelKeys.runQuestions(channelId, runId), [channelId, runId]);
-  useRefetchWhenRunEnds(`${channelId}/${runId}`, active, queryKey);
-  return useQuery<ChannelRunQuestions>({
-    queryKey: channelKeys.runQuestions(channelId, runId),
-    queryFn: async () => {
-      const key = channelKeys.runQuestions(channelId, runId);
-      const fetched = await api.channelRunQuestions(channelId, runId);
-      return {
-        items: mergeRunQuestions(
-          client.getQueryData<ChannelRunQuestions>(key)?.items,
-          fetched.items,
+export const useChannels = F.flatQ(channelKeys.all, ch.list, undefined, { staleTime: 0 });
+export const useChannel = F.idQ(channelKeys.detail, ch.detail, { staleTime: 0 });
+export const useChannelMessages = (id: string) => {
+  const c = useQueryClient();
+  return F.useQ(
+    channelKeys.messages(id),
+    async ({ signal }) =>
+      mergeChannelMessages(
+        c.getQueryData<S.ChannelMessage[]>(channelKeys.messages(id)) ?? [],
+        await ch.messages(
+          {
+            params: { id },
+            query: { before: Number.MAX_SAFE_INTEGER, limit: CHANNEL_MESSAGES_PAGE_SIZE },
+          },
+          F.sig(signal),
         ),
-      };
-    },
-    staleTime: 0,
-    refetchInterval: active ? 2_000 : false,
+      ),
+    { staleTime: 0 },
+  );
+};
+export const useChannelRuns = (id: string) =>
+  F.useQ(
+    channelKeys.runs(id),
+    async ({ signal }) => (await ch.activeRuns({ params: { id }, query: { status: 'active' } }, F.sig(signal))).items,
+    { refetchInterval: 15_000 },
+  );
+export const useChannelApprovals = (id: string) =>
+  F.useQ(
+    channelKeys.approvals(id),
+    async ({ signal }) => (await ch.approvals({ params: { id } }, F.sig(signal))).items,
+    { refetchInterval: 15_000 },
+  );
+export const useCreateChannel = F.bodyM(ch.create, [channelKeys.all]);
+export const useUpdateChannel = F.sBodyM(ch.update, chInv);
+export const useAddChannelMember = F.sBodyM(ch.addMember, chInv);
+export const useUpdateChannelMember = F.sIdBodyM('businessId', ch.updateMember, chInv);
+export const useRemoveChannelMember = F.sIdPM('businessId', ch.removeMember, chInv, true);
+export const useRemoveChannelAgent = F.sIdPM('agentId', ch.removeAgent, chInv, true);
+export const useDisconnectChannelAgent = F.sIdPM('agentId', ch.disconnectAgent, chInv, true);
+export const useCloseChannel = (id: string) =>
+  F.useMut(() => ch.close({ params: { id } }), undefined, { settled: chInv(id) });
+export const useBindChannelAgent = F.sBodyM(ch.addAgent, chInv);
+export const useUpdateChannelAgent = (id: string) =>
+  F.useOptMut<Awaited<ReturnType<typeof ch.updateAgent>>, { agentId: string; autoWakeOnAll: boolean }, S.ChannelDetail>(
+    ({ agentId, autoWakeOnAll }) => ch.updateAgent({ params: { id, agentId }, body: { autoWakeOnAll } }),
+    channelKeys.detail(id),
+    (old, v) =>
+      old && {
+        ...old,
+        agentBindings: old.agentBindings.map((b) =>
+          b.agentId === v.agentId ? { ...b, autoWakeOnAll: v.autoWakeOnAll } : b,
+        ),
+      },
+    { invErr: true, onSuccess: chInv(id) },
+  );
+export const useChannelHandoff = F.sBodyM(ch.handoff, (id) => [channelKeys.all, channelKeys.messages(id)]);
+export const useStopChannelRun = F.sIdPM('runId', ch.stopRun, (id) => [channelKeys.runs(id)]);
+export const useApproveChannelApproval = F.sIdPM('approvalId', ch.approve, (id) => [channelKeys.approvals(id)]);
+export const useDenyChannelApproval = F.sIdPM('approvalId', ch.deny, (id) => [channelKeys.approvals(id)]);
+export const useMarkChannelRead = F.sFieldM('seq', ch.markRead, () => [channelKeys.all]);
+export const useChannelRunDetail = (id: string, runId: string) =>
+  F.useQ(channelKeys.runDetail(id, runId), ({ signal }) => ch.runDetail({ params: { id, runId } }, F.sig(signal)), {
+    staleTime: 5_000,
+    refetchInterval: (q) =>
+      q.state.data?.run.status === 'queued' || q.state.data?.run.status === 'running' ? 2_000 : false,
   });
-}
-
-export function useRespondToChannelQuestion(channelId: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: (input: { runId: string; requestId: string; response: PublicQuestionResponse }) =>
-      api.respondToChannelQuestion(channelId, input.runId, input.requestId, input.response),
-    onSuccess: async (question) => {
-      const queryKey = channelKeys.runQuestions(channelId, question.runId);
-      await client.cancelQueries({ queryKey });
-      client.setQueryData<ChannelRunQuestions>(queryKey, (previous) => ({
-        items: withRunQuestion(previous?.items, question),
+export const useChannelRunQuestions = (id: string, runId: string, active: boolean) => {
+  const c = useQueryClient();
+  const queryKey = useMemo(() => channelKeys.runQuestions(id, runId), [id, runId]);
+  useRefetchWhenRunEnds(`${id}/${runId}`, active, queryKey);
+  return F.useQ(
+    queryKey,
+    async () => ({
+      items: mergeRunQuestions(
+        c.getQueryData<ChannelRunQuestions>(queryKey)?.items,
+        (await ch.runQuestions({ params: { id, runId } })).items,
+      ),
+    }),
+    { staleTime: 0, refetchInterval: active ? 2_000 : false },
+  );
+};
+export const useRespondToChannelQuestion = (id: string) =>
+  F.useMut(
+    (v: { runId: string; requestId: string; response: S.PublicQuestionResponse }) =>
+      ch.respondToRunQuestion({
+        params: { id, runId: v.runId, requestId: v.requestId },
+        body: v.response,
+      }),
+    async (c, q) => {
+      const queryKey = channelKeys.runQuestions(id, q.runId);
+      await c.cancelQueries({ queryKey });
+      c.setQueryData<ChannelRunQuestions>(queryKey, (p) => ({
+        items: withRunQuestion(p?.items, q),
       }));
     },
-  });
-}
-
-export function useChannelRunOutputs(channelId: string, runId: string | null) {
-  return useCursorList({
-    queryKey: channelKeys.runOutputs(channelId, runId),
-    queryFn: (cursor, signal) =>
-      api.channelRunOutputs(
-        channelId,
-        runId ?? '',
-        { limit: 50, ...(cursor === undefined ? {} : { cursor }) },
-        signal,
+  );
+export const useChannelRunOutputs = (id: string, runId: string | null) =>
+  F.usePaged(
+    channelKeys.runOutputs(id, runId),
+    (c, s) => ch.runOutputs({ params: { id, runId: runId ?? '' }, query: F.pg(50, c) }, F.sig(s)),
+    { enabled: runId !== null, staleTime: 0 },
+  );
+export const useChannelRunOutputContent = (id: string, runId: string, path: string | null) =>
+  F.useQ(
+    channelKeys.runOutputContent(id, runId, path),
+    ({ signal }) =>
+      nativeRequest<ChannelRunOutputContent>(
+        `/channels/${id}/runs/${enc(runId)}/outputs/content?path=${enc(path ?? '')}`,
+        { signal },
       ),
-    enabled: runId !== null,
-    staleTime: 0,
-    select: (data) => ({
-      items: data.pages.flatMap((page) => page.items),
-      nextCursor: data.pages.at(-1)?.nextCursor ?? null,
-    }),
-  });
-}
-
-export function useChannelRunOutputContent(channelId: string, runId: string, path: string | null) {
-  return useQuery<ChannelRunOutputContent>({
-    queryKey: channelKeys.runOutputContent(channelId, runId, path),
-    queryFn: ({ signal }) => api.channelRunOutputContent(channelId, runId, path ?? '', signal),
-    enabled: path !== null,
-    staleTime: 5 * 60_000,
-  });
-}
-
-export function useChannelRunOutputBlob(
-  channelId: string,
-  runId: string,
-  path: string | null,
-  enabled: boolean,
-) {
-  return useQuery<Blob>({
-    queryKey: channelKeys.runOutputBlob(channelId, runId, path),
-    queryFn: ({ signal }) => api.channelRunOutputBlob(channelId, runId, path ?? '', signal),
-    enabled: path !== null && enabled,
-    staleTime: 5 * 60_000,
-  });
-}
-
-export function useLoadOlderChannelMessages(id: string) {
-  const client = useQueryClient();
+    { enabled: path !== null, staleTime: 5 * 60_000 },
+  );
+export const useChannelRunOutputBlob = (id: string, runId: string, path: string | null, enabled: boolean) =>
+  F.useQ(
+    channelKeys.runOutputBlob(id, runId, path),
+    ({ signal }) =>
+      nativeRequest<Blob>(`/channels/${id}/runs/${enc(runId)}/outputs/download?path=${enc(path ?? '')}`, {
+        signal,
+        responseType: 'blob',
+      }),
+    { enabled: path !== null && enabled, staleTime: 5 * 60_000 },
+  );
+export const useLoadOlderChannelMessages = (id: string) =>
+  F.useMut(
+    (before: number) => ch.messages({ params: { id }, query: { before, limit: CHANNEL_MESSAGES_PAGE_SIZE } }),
+    (c, page) =>
+      c.setQueryData<S.ChannelMessage[]>(channelKeys.messages(id), (p) => mergeChannelMessages(p ?? [], page)),
+  );
+export const usePostChannelMessage = (id: string) => {
+  const c = useQueryClient();
+  const key = channelKeys.messages(id);
   return useMutation({
-    mutationFn: (before: number) =>
-      api.channelMessages(id, { before, limit: CHANNEL_MESSAGES_PAGE_SIZE }),
-    onSuccess: (page) => {
-      client.setQueryData<ChannelMessage[]>(channelKeys.messages(id), (previous) =>
-        mergeChannelMessages(previous ?? [], page),
-      );
-    },
-  });
-}
-
-export function usePostChannelMessage(id: string) {
-  const client = useQueryClient();
-  return useMutation({
-    mutationFn: async (vars: {
-      createInput: () => Promise<Parameters<typeof api.postChannelMessage>[1]>;
-      optimistic: ChannelMessage;
-    }) => api.postChannelMessage(id, await vars.createInput()),
-    onMutate: (vars) => {
-      client.setQueryData<ChannelMessage[]>(channelKeys.messages(id), (previous) =>
-        mergeChannelMessages(previous ?? [], [vars.optimistic]),
-      );
-    },
+    mutationFn: async (v: {
+      createInput: () => Promise<z.input<typeof S.channelMessageInputSchema>>;
+      optimistic: S.ChannelMessage;
+    }) => (await ch.postMessage({ params: { id }, body: await v.createInput() })).body,
+    onMutate: (v) => c.setQueryData<S.ChannelMessage[]>(key, (p) => mergeChannelMessages(p ?? [], [v.optimistic])),
     onSuccess: (saved) => {
-      client.setQueryData<ChannelMessage[]>(channelKeys.messages(id), (previous) =>
-        mergeChannelMessages(previous ?? [], [saved]),
-      );
-      void client.invalidateQueries({ queryKey: channelKeys.all });
+      c.setQueryData<S.ChannelMessage[]>(key, (p) => mergeChannelMessages(p ?? [], [saved]));
+      F.inv(c, channelKeys.all);
     },
-    onError: (_error, vars) => {
-      client.setQueryData<ChannelMessage[]>(channelKeys.messages(id), (previous) =>
-        (previous ?? []).filter((item) => item.id !== vars.optimistic.id),
-      );
-    },
+    onError: (_, v) =>
+      c.setQueryData<S.ChannelMessage[]>(key, (p) => (p ?? []).filter((x) => x.id !== v.optimistic.id)),
   });
-}
+};

@@ -1,4 +1,3 @@
-import type { OutputShare } from '@agentport/shared';
 import { Share2 } from 'lucide-react';
 import { useState } from 'react';
 import { formatDateTime } from '../lib/format.js';
@@ -10,10 +9,6 @@ import { ErrorState, LoadingState } from './states.js';
 import { StatusBadge } from './status-badge.js';
 import { Button } from './ui/button.js';
 import { Dialog, DialogTrigger } from './ui/dialog.js';
-
-function fullUrl(urlPath: string): string {
-  return `${window.location.origin}${urlPath}`;
-}
 
 export function ShareDialog({
   conversationId,
@@ -27,28 +22,25 @@ export function ShareDialog({
   createdAt: string | null;
 }) {
   const [open, setOpen] = useState(false);
-  const shares = useOutputShares(
-    open ? conversationId : null,
-    open ? runId : null,
-    open ? path : null,
-  );
+  const shares = useOutputShares(open ? conversationId : null, open ? runId : null, open ? path : null);
   const create = useCreateOutputShare();
   const revoke = useRevokeOutputShare();
   const items = shares.data?.items ?? [];
-  const active = items.filter((share) => share.revokedAt === null);
+  const active = items.filter((s) => s.revokedAt === null);
   const pending = create.isPending || revoke.isPending;
 
-  const changeOpen = (next: boolean): void => {
-    if (!next && pending) return;
-    if (!next) {
-      create.reset();
-      revoke.reset();
-    }
-    setOpen(next);
-  };
-
   return (
-    <Dialog open={open} onOpenChange={changeOpen}>
+    <Dialog
+      open={open}
+      onOpenChange={(next) => {
+        if (!next && pending) return;
+        if (!next) {
+          create.reset();
+          revoke.reset();
+        }
+        setOpen(next);
+      }}
+    >
       <DialogTrigger render={<Button variant="outline" size="sm" />}>
         <Share2 data-icon="inline-start" />
         分享
@@ -62,27 +54,48 @@ export function ShareDialog({
           <p className="text-sm text-muted-foreground">
             链接固定在这个版本，之后更新同一路径不会改变链接内容。持有链接的人可查看和下载此文件。
           </p>
-
           {shares.isPending ? (
             <LoadingState rows={2} />
           ) : shares.isError ? (
             <ErrorState error={shares.error} onRetry={() => void shares.refetch()} />
           ) : null}
-
-          {items.length > 0 ? (
+          {items.length > 0 && (
             <ul className="flex flex-col gap-2">
-              {items.map((share) => (
-                <ShareRow
-                  key={share.id}
-                  share={share}
-                  pending={pending}
-                  onRevoke={() => revoke.mutate(share.id)}
-                />
-              ))}
+              {items.map((share) => {
+                const revoked = share.revokedAt !== null;
+                const url = `${window.location.origin}${share.urlPath}`;
+                const ver = formatDateTime(share.createdAt);
+                return (
+                  <li key={share.id} className="flex flex-col gap-1.5 rounded-item border px-3 py-2">
+                    <div className="flex min-w-0 items-start gap-2">
+                      <code className="min-w-0 flex-1 break-all text-xs text-muted-foreground">{url}</code>
+                      <StatusBadge tone={revoked ? 'outline' : 'success'}>{revoked ? '已撤销' : '有效'}</StatusBadge>
+                    </div>
+                    {!revoked && (
+                      <div className="flex justify-end gap-2">
+                        <CopyButton
+                          value={url}
+                          label={`复制 ${ver} 的链接`}
+                          onCopied={() => toastSuccess('链接已复制')}
+                        />
+                        <Button
+                          variant="destructive"
+                          size="sm"
+                          aria-label={`撤销 ${ver} 的链接`}
+                          data-agent-confirm={`撤销 ${ver} 的公开分享链接，撤销后链接立即失效`}
+                          disabled={pending}
+                          onClick={() => revoke.mutate(share.id)}
+                        >
+                          撤销
+                        </Button>
+                      </div>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
-          ) : null}
-
-          {!shares.isPending && active.length === 0 ? (
+          )}
+          {!shares.isPending && active.length === 0 && (
             <div className="flex flex-col gap-2 rounded-item border border-dashed px-3 py-3">
               <Button
                 size="sm"
@@ -94,56 +107,11 @@ export function ShareDialog({
                 {create.isPending ? '正在创建…' : '创建分享链接'}
               </Button>
             </div>
-          ) : null}
-
-          {create.isError ? <ErrorState error={create.error} /> : null}
-          {revoke.isError ? <ErrorState error={revoke.error} /> : null}
+          )}
+          {create.isError && <ErrorState error={create.error} />}
+          {revoke.isError && <ErrorState error={revoke.error} />}
         </div>
       </DialogShell>
     </Dialog>
-  );
-}
-
-function ShareRow({
-  share,
-  pending,
-  onRevoke,
-}: {
-  share: OutputShare;
-  pending: boolean;
-  onRevoke: () => void;
-}) {
-  const revoked = share.revokedAt !== null;
-  const version = formatDateTime(share.createdAt);
-  return (
-    <li className="flex flex-col gap-1.5 rounded-item border px-3 py-2">
-      <div className="flex min-w-0 items-start gap-2">
-        <code className="min-w-0 flex-1 break-all text-xs text-muted-foreground">
-          {fullUrl(share.urlPath)}
-        </code>
-        <StatusBadge tone={revoked ? 'outline' : 'success'}>
-          {revoked ? '已撤销' : '有效'}
-        </StatusBadge>
-      </div>
-      {revoked ? null : (
-        <div className="flex justify-end gap-2">
-          <CopyButton
-            value={fullUrl(share.urlPath)}
-            label={`复制 ${version} 的链接`}
-            onCopied={() => toastSuccess('链接已复制')}
-          />
-          <Button
-            variant="destructive"
-            size="sm"
-            aria-label={`撤销 ${version} 的链接`}
-            data-agent-confirm={`撤销 ${version} 的公开分享链接，撤销后链接立即失效`}
-            disabled={pending}
-            onClick={onRevoke}
-          >
-            撤销
-          </Button>
-        </div>
-      )}
-    </li>
   );
 }

@@ -17,9 +17,7 @@ import { closeScheduleQueue, configureScheduleLogger } from './queue/schedule.js
 import { registerRoutes } from './routes/index.js';
 import type { AppRuntime } from './types.js';
 
-const { version }: { version: string } = await Bun.file(
-  new URL('../../../package.json', import.meta.url),
-).json();
+const { version }: { version: string } = await Bun.file(new URL('../../../package.json', import.meta.url)).json();
 
 export async function buildApp(
   config: Config,
@@ -40,7 +38,7 @@ export async function buildApp(
   configureScheduleLogger(log);
   const { db, client } = createDb(config.DATABASE_URL, { max: config.DB_POOL_MAX });
   const app = new Hono<HttpEnv>();
-  const runtimeFlags = resolveRuntimeFlags(config);
+  const { trustProxy } = resolveRuntimeFlags(config);
   const context: AppContext = {
     db,
     client,
@@ -57,15 +55,8 @@ export async function buildApp(
     close: () => {
       closing ??= (async () => {
         closeHealth();
-        try {
-          await security.close();
-        } finally {
-          try {
-            await closeScheduleQueue();
-          } finally {
-            await client.close();
-          }
-        }
+        await Promise.allSettled([security.close(), closeScheduleQueue()]);
+        await client.close();
       })();
       return closing;
     },
@@ -74,12 +65,9 @@ export async function buildApp(
   app.use('*', requestId());
   app.use('*', async (c, next) => {
     const id = c.get('requestId');
-    const remoteAddress = runtimeFlags.trustProxy
-      ? (c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ??
-        c.env?.remoteAddress ??
-        'unknown')
-      : (c.env?.remoteAddress ?? 'unknown');
-    const request: RequestContext = {
+    const fallback = c.env?.remoteAddress ?? 'unknown';
+    const remoteAddress = trustProxy ? (c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? fallback) : fallback;
+    const req: RequestContext = {
       ...context,
       log: requestScopedLogger(log, id),
       principal: null,
@@ -90,36 +78,35 @@ export async function buildApp(
       startedAt: performance.now(),
       limit: (max, bucket) => security.limit(c, max, bucket),
     };
-    c.set('context', request);
+    c.set('context', req);
     await next();
-    request.responseHeaders.forEach((value, key) => {
-      if (key !== 'set-cookie') c.header(key, value);
+    req.responseHeaders.forEach((v, k) => {
+      if (k !== 'set-cookie') c.header(k, v);
     });
-    for (const cookie of request.responseHeaders.getSetCookie())
-      c.header('set-cookie', cookie, { append: true });
+    for (const cookie of req.responseHeaders.getSetCookie()) c.header('set-cookie', cookie, { append: true });
     if (c.req.path.startsWith('/api/') && c.get('requestFailed') !== true) {
-      const responseTime = Math.round(performance.now() - request.startedAt);
+      const responseTime = Math.round(performance.now() - req.startedAt);
       const details = {
-        route: request.route ?? c.req.routePath,
+        route: req.route ?? c.req.routePath,
         statusCode: c.res.status,
         responseTime,
       };
-      logEvent(request.log, 'request completed', details);
+      logEvent(req.log, 'request completed', details);
       if (responseTime > 2_000 && !c.res.headers.get('content-type')?.includes('text/event-stream'))
-        logEvent(request.log, 'slow request', details, 'warn');
+        logEvent(req.log, 'slow request', details, 'warn');
     }
   });
   app.onError((error, c) => {
     c.set('requestFailed', true);
-    const context = c.get('context');
-    const body = errorProblem(context.requestId, error);
+    const req = c.get('context');
+    const body = errorProblem(req.requestId, error);
     logEvent(
-      context.log,
+      req.log,
       'request failed',
       {
-        route: context.route ?? c.req.routePath,
+        route: req.route ?? c.req.routePath,
         statusCode: body.status,
-        responseTime: Math.round(performance.now() - context.startedAt),
+        responseTime: Math.round(performance.now() - req.startedAt),
         code: body.code,
       },
       body.status >= 500 ? 'error' : 'warn',
@@ -136,35 +123,21 @@ export async function buildApp(
       { status: 404 },
     ),
   );
-  for (const middleware of security.middleware) app.use('*', middleware);
+  for (const mw of security.middleware) app.use('*', mw);
   app.use('/api/*', security.apiLimit);
   registerHealthHttp(app);
   let bootstrapRun: Promise<void> | undefined;
-  const bootstrap = (): Promise<void> => {
+  const bootstrap = () => {
     bootstrapRun ??= ensureBootstrap(db, config).catch((error) => {
       bootstrapRun = undefined;
       throw error;
     });
     return bootstrapRun;
   };
-  registerRoutes(
-    app,
-    context,
-    {
-      timeout: (request, seconds) => options.timeout?.(request, seconds),
-    },
-    bootstrap,
-    { sessionCleanupTimeoutMs },
-  );
-  try {
-    await ensureDefaultAssistant(db);
-  } catch (err) {
-    log.warn({ err }, 'default assistant seed failed');
-  }
-  try {
-    await bootstrap();
-  } catch (err) {
-    log.warn({ err }, 'admin bootstrap failed');
-  }
+  registerRoutes(app, context, { timeout: (r, s) => options.timeout?.(r, s) }, bootstrap, {
+    sessionCleanupTimeoutMs,
+  });
+  await ensureDefaultAssistant(db).catch((err) => log.warn({ err }, 'default assistant seed failed'));
+  await bootstrap().catch((err) => log.warn({ err }, 'admin bootstrap failed'));
   return runtime;
 }

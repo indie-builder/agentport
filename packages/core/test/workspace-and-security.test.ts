@@ -1,66 +1,15 @@
 import { describe, expect, it, mock } from 'bun:test';
-import {
-  link,
-  mkdir,
-  mkdtemp,
-  readdir,
-  readFile,
-  realpath,
-  rm,
-  stat,
-  symlink,
-  writeFile,
-} from 'node:fs/promises';
+import { link, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import {
-  createOpenUiDefinitions,
-  PERSONAL_MEMORY_FILENAME,
-  segmentOpenUi,
-} from '@agentport/shared';
-import {
-  action,
-  createLibrary,
-  createParser,
-  createQueryManager,
-  createStore,
-  type DefinedComponent,
-  defineComponent,
-  type EvaluationContext,
-  evaluate,
-  type LibraryJSONSchema,
-  markReactive,
-  type ParseResult,
-} from '@openuidev/lang-core';
+import { createOpenUiDefinitions, PERSONAL_MEMORY_FILENAME, segmentOpenUi } from '@agentport/shared';
+import * as LC from '@openuidev/lang-core';
 import { openuiChatLibrary } from '@openuidev/react-ui/genui-lib';
-import { evaluateContentPolicy } from '../src/content-policy.js';
-import { AppError } from '../src/errors.js';
 import spec from '../src/generated/openui.spec.json' with { type: 'json' };
-import { parseMcpJson } from '../src/mcp-json.js';
-import {
-  parseChildAgentMd,
-  parseClaudeMd,
-  parseOutputStyleMd,
-  parseRuleMd,
-} from '../src/official-files.js';
-import { openuiSystemPrompt } from '../src/openui-prompt.js';
-import { declaredOpenUiTools, resolveOpenUiResponseDetailed } from '../src/openui-response.js';
-import {
-  listOutputFiles,
-  prepareOutputDraft,
-  publishOutputSnapshot,
-  readOutputFile,
-} from '../src/outputs.js';
-import {
-  personalMemoryDir,
-  personalMemoryPath,
-  writePersonalMemoryProjection,
-} from '../src/personal-memory.js';
-import { decryptSecrets, encryptSecrets } from '../src/secrets.js';
-import { parseSkillMd } from '../src/skill-md.js';
-import { renderWorkspace } from '../src/workspace.js';
+import * as Core from '../src/index.js';
+import { openuiSystemPrompt } from '../src/openui.js';
 
-async function withTempRoot(run: (root: string) => Promise<void>): Promise<void> {
+async function withTempRoot(run: (root: string) => Promise<void>) {
   const root = await realpath(await mkdtemp(join(tmpdir(), 'core-functional-')));
   try {
     await run(root);
@@ -69,15 +18,13 @@ async function withTempRoot(run: (root: string) => Promise<void>): Promise<void>
   }
 }
 
-async function waitUntil(assertion: () => void, timeoutMs = 1_000): Promise<void> {
-  const started = performance.now();
-  for (;;) {
+async function waitUntil(check: () => void, ms = 1_000) {
+  for (const t0 = performance.now(); ; await Bun.sleep(10)) {
     try {
-      assertion();
+      check();
       return;
-    } catch (error) {
-      if (performance.now() - started >= timeoutMs) throw error;
-      await Bun.sleep(10);
+    } catch (err) {
+      if (performance.now() - t0 >= ms) throw err;
     }
   }
 }
@@ -85,12 +32,7 @@ async function waitUntil(assertion: () => void, timeoutMs = 1_000): Promise<void
 describe('core workspace, security and OpenUI contracts', () => {
   it('renders the official .claude workspace and round-trips all official files', () => {
     const hooks = {
-      PreToolUse: [
-        {
-          matcher: 'Bash',
-          hooks: [{ type: 'command', command: 'bash .claude/hooks/guard.sh' }],
-        },
-      ],
+      PreToolUse: [{ matcher: 'Bash', hooks: [{ type: 'command', command: 'bash .claude/hooks/guard.sh' }] }],
     };
     const rootSkill = {
       slug: 'triage',
@@ -110,8 +52,7 @@ describe('core workspace, security and OpenUI contracts', () => {
       keepCodingInstructions: true,
       body: '三行内给出结论。',
     };
-
-    const rendered = renderWorkspace({
+    const rendered = Core.renderWorkspace({
       agent: {
         slug: 'lead',
         name: '主控专家',
@@ -151,27 +92,23 @@ describe('core workspace, security and OpenUI contracts', () => {
       hookFiles: [{ path: 'guard.sh', content: '#!/bin/sh\nexit 0\n', executable: true }],
     });
 
-    expect(parseClaudeMd(rendered.claudeMd)).toEqual({
+    const claude = {
       name: '主控专家',
       systemPrompt: '你是主控专家。\n\n## 步骤\n\n1. 先核对约束。',
-    });
-    expect(parseClaudeMd(rendered.claudeMd.replace(/\n/g, '\r\n'))).toEqual({
-      name: '主控专家',
-      systemPrompt: '你是主控专家。\n\n## 步骤\n\n1. 先核对约束。',
-    });
+    };
+    expect(Core.parseClaudeMd(rendered.claudeMd)).toEqual(claude);
+    expect(Core.parseClaudeMd(rendered.claudeMd.replace(/\n/g, '\r\n'))).toEqual(claude);
     expect(rendered.claudeMd).toContain('`docs`');
     expect(rendered.claudeMd).not.toContain('`search`');
+    expect(Core.parseMcpJson(rendered.mcpJson).map((s) => s.name)).toEqual(['docs', 'search']);
 
-    const servers = parseMcpJson(rendered.mcpJson);
-    expect(servers.map((server) => server.name)).toEqual(['docs', 'search']);
+    const triage = rendered.skills.find((s) => s.slug === 'triage');
+    expect(triage).toBeDefined();
+    expect(Core.parseSkillMd(triage?.content ?? '').skill).toEqual(rootSkill);
 
-    const triageSkill = rendered.skills.find((item) => item.slug === 'triage');
-    expect(triageSkill).toBeDefined();
-    expect(parseSkillMd(triageSkill?.content ?? '').skill).toEqual(rootSkill);
-
-    const researcher = rendered.subAgents[0];
-    expect(researcher?.content).toContain('memory: project');
-    expect(parseChildAgentMd(researcher?.content ?? '', '/child')).toEqual({
+    const sub = rendered.subAgents[0];
+    expect(sub?.content).toContain('memory: project');
+    expect(Core.parseChildAgentMd(sub?.content ?? '', '/child')).toEqual({
       slug: 'researcher',
       name: '调研员',
       description: '检索依据',
@@ -183,212 +120,142 @@ describe('core workspace, security and OpenUI contracts', () => {
       disallowedTools: expect.arrayContaining(['Agent']),
       systemPrompt: '负责检索依据。',
     });
-
-    expect(parseRuleMd(rendered.rules[0]?.content ?? '', 'style', '/r')).toEqual({
+    expect(Core.parseRuleMd(rendered.rules[0]?.content ?? '', 'style', '/r')).toEqual({
       slug: 'style',
       content: '保持简洁。',
       globs: 'src/**/*.{ts,tsx}, scripts/*.mjs',
     });
-    expect(parseOutputStyleMd(rendered.outputStyles[0]?.content ?? '', 'brief', '/s')).toEqual(
-      style,
-    );
-
-    const settings = JSON.parse(rendered.settingsJson) as {
-      outputStyle?: string;
-      hooks?: unknown;
-    };
-    expect(settings.outputStyle).toBe('brief');
-    expect(settings.hooks).toEqual(hooks);
-    expect(rendered.hookFiles).toEqual([
-      { path: 'guard.sh', content: '#!/bin/sh\nexit 0\n', executable: true },
-    ]);
-
+    expect(Core.parseOutputStyleMd(rendered.outputStyles[0]?.content ?? '', 'brief', '/s')).toEqual(style);
+    expect(JSON.parse(rendered.settingsJson)).toMatchObject({ outputStyle: 'brief', hooks });
+    expect(rendered.hookFiles).toEqual([{ path: 'guard.sh', content: '#!/bin/sh\nexit 0\n', executable: true }]);
     expect(() =>
-      renderWorkspace({
+      Core.renderWorkspace({
         agent: { slug: 'a', name: 'A', model: 'm', systemPrompt: 'p', maxTurns: 3 },
         servers: [],
         hookFiles: [{ path: '../escape.sh', content: '', executable: false }],
       }),
-    ).toThrow(AppError);
+    ).toThrow(Core.AppError);
   });
 
   it('encrypts and decrypts secrets without leaking plaintext and detects key or payload tampering', async () => {
     const key = Buffer.alloc(32, 7).toString('base64url');
-    const wrongKey = Buffer.alloc(32, 9).toString('base64url');
-    const plaintext = {
-      OPENAI_API_KEY: 'sk-live-secret-9999',
-      DB_PASSWORD: 'p@ss:中文!',
-    };
-
-    const first = await encryptSecrets(plaintext, key);
-    const second = await encryptSecrets(plaintext, key);
-
-    expect(first).not.toBe(second);
-    for (const leaked of ['OPENAI_API_KEY', 'sk-live-secret-9999', 'DB_PASSWORD', 'p@ss']) {
-      expect(first).not.toContain(leaked);
+    const wrong = Buffer.alloc(32, 9).toString('base64url');
+    const plain = { OPENAI_API_KEY: 'sk-live-secret-9999', DB_PASSWORD: 'p@ss:中文!' };
+    const [a, b] = await Promise.all([Core.encryptSecrets(plain, key), Core.encryptSecrets(plain, key)]);
+    expect(a).not.toBe(b);
+    for (const s of ['OPENAI_API_KEY', 'sk-live-secret-9999', 'DB_PASSWORD', 'p@ss']) {
+      expect(a).not.toContain(s);
     }
-
-    expect(await decryptSecrets(first, key)).toEqual(plaintext);
-    await expect(decryptSecrets(first, wrongKey)).rejects.toThrow();
-
-    const tampered = Buffer.from(first, 'base64url');
-    tampered[tampered.length - 1] = (tampered[tampered.length - 1] ?? 0) ^ 0xff;
-    await expect(decryptSecrets(tampered.toString('base64url'), key)).rejects.toThrow();
+    expect(await Core.decryptSecrets(a, key)).toEqual(plain);
+    await expect(Core.decryptSecrets(a, wrong)).rejects.toThrow();
+    const buf = Buffer.from(a, 'base64url');
+    buf[buf.length - 1] = (buf[buf.length - 1] ?? 0) ^ 0xff;
+    await expect(Core.decryptSecrets(buf.toString('base64url'), key)).rejects.toThrow();
   });
 
   it('publishes immutable output snapshots, reads deliverables, and blocks traversal or link escapes', async () => {
     await withTempRoot(async (root) => {
-      const slug = 'agent-a';
-      const conversationId = 'conv_1';
+      const id = { root, slug: 'agent-a', conversationId: 'conv_1' };
+      const pub = (runId: string, n: number) =>
+        Core.publishOutputSnapshot({
+          ...id,
+          runId,
+          status: 'succeeded',
+          userMessageId: `msg-u${n}`,
+          afterMessageId: `msg-a${n}`,
+        });
+      const read = (runId: string, path: string) =>
+        Core.readOutputFile({ ...id, runId, path }).then((r) => r.data.toString('utf8'));
 
-      const draft1 = await prepareOutputDraft({ root, slug, conversationId, runId: 'run_1' });
-      await writeFile(join(draft1, 'report.md'), '# 报告 v1\n');
-      await mkdir(dirname(join(draft1, 'data/table.csv')), { recursive: true });
-      await writeFile(join(draft1, 'data/table.csv'), 'a,b\n1,2\n');
-      await publishOutputSnapshot({
-        root,
-        slug,
-        conversationId,
-        runId: 'run_1',
-        status: 'succeeded',
-        userMessageId: 'msg-u1',
-        afterMessageId: 'msg-a1',
-      });
+      const d1 = await Core.prepareOutputDraft({ ...id, runId: 'run_1' });
+      await writeFile(join(d1, 'report.md'), '# 报告 v1\n');
+      await mkdir(dirname(join(d1, 'data/table.csv')), { recursive: true });
+      await writeFile(join(d1, 'data/table.csv'), 'a,b\n1,2\n');
+      await pub('run_1', 1);
 
-      const listed = await listOutputFiles({ root, slug, conversationId, limit: 50 });
-      expect(listed.items.map((item) => [item.path, item.mediaType])).toEqual([
+      const listed = await Core.listOutputFiles({ ...id, limit: 50 });
+      expect(listed.items.map((i) => [i.path, i.mediaType])).toEqual([
         ['data/table.csv', 'text/csv'],
         ['report.md', 'text/markdown'],
       ]);
-      const v1 = await readOutputFile({
-        root,
-        slug,
-        conversationId,
-        runId: 'run_1',
-        path: 'report.md',
-      });
-      expect(v1.data.toString('utf8')).toBe('# 报告 v1\n');
+      expect(await read('run_1', 'report.md')).toBe('# 报告 v1\n');
 
-      const draft2 = await prepareOutputDraft({
-        root,
-        slug,
-        conversationId,
-        runId: 'run_2',
-        sourceRunId: 'run_1',
-      });
-      await writeFile(join(draft2, 'report.md'), '# 报告 v2\n');
-      await publishOutputSnapshot({
-        root,
-        slug,
-        conversationId,
-        runId: 'run_2',
-        status: 'succeeded',
-        userMessageId: 'msg-u2',
-        afterMessageId: 'msg-a2',
-      });
+      const d2 = await Core.prepareOutputDraft({ ...id, runId: 'run_2', sourceRunId: 'run_1' });
+      await writeFile(join(d2, 'report.md'), '# 报告 v2\n');
+      await pub('run_2', 2);
+      for (const [r, txt] of [
+        ['run_1', '# 报告 v1\n'],
+        ['run_2', '# 报告 v2\n'],
+      ] as const) {
+        expect(await read(r, 'report.md')).toBe(txt);
+      }
 
-      expect(
-        (
-          await readOutputFile({ root, slug, conversationId, runId: 'run_1', path: 'report.md' })
-        ).data.toString('utf8'),
-      ).toBe('# 报告 v1\n');
-      expect(
-        (
-          await readOutputFile({ root, slug, conversationId, runId: 'run_2', path: 'report.md' })
-        ).data.toString('utf8'),
-      ).toBe('# 报告 v2\n');
-
+      await expect(read('run_1', '../outside.md')).rejects.toBeInstanceOf(Core.AppError);
       await expect(
-        readOutputFile({ root, slug, conversationId, runId: 'run_1', path: '../outside.md' }),
-      ).rejects.toBeInstanceOf(AppError);
-      await expect(
-        prepareOutputDraft({ root, slug: '../escape', conversationId, runId: 'run_bad' }),
-      ).rejects.toBeInstanceOf(AppError);
+        Core.prepareOutputDraft({
+          root,
+          slug: '../escape',
+          conversationId: 'conv_1',
+          runId: 'run_bad',
+        }),
+      ).rejects.toBeInstanceOf(Core.AppError);
 
       const outside = join(root, 'outside.txt');
       await writeFile(outside, 'secret');
-      const draft3 = await prepareOutputDraft({ root, slug, conversationId, runId: 'run_3' });
-      await symlink(outside, join(draft3, 'leak.md'));
-      await expect(
-        publishOutputSnapshot({
-          root,
-          slug,
-          conversationId,
-          runId: 'run_3',
-          status: 'succeeded',
-          userMessageId: 'msg-u3',
-          afterMessageId: 'msg-a3',
-        }),
-      ).rejects.toBeInstanceOf(AppError);
+      const d3 = await Core.prepareOutputDraft({ ...id, runId: 'run_3' });
+      await symlink(outside, join(d3, 'leak.md'));
+      await expect(pub('run_3', 3)).rejects.toBeInstanceOf(Core.AppError);
 
-      const snapshotDir = join(
-        root,
-        slug,
-        'conversation-outputs',
-        conversationId,
-        'runs',
-        'run_1',
-        'files',
-      );
-      const outsideDir = join(root, 'outside-dir');
-      await mkdir(outsideDir);
-      await writeFile(join(outsideDir, 'table.csv'), 'stolen');
-      await rm(join(snapshotDir, 'data'), { recursive: true });
-      await symlink(outsideDir, join(snapshotDir, 'data'));
-
-      await expect(
-        readOutputFile({ root, slug, conversationId, runId: 'run_1', path: 'data/table.csv' }),
-      ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+      const snap = join(root, id.slug, 'conversation-outputs', id.conversationId, 'runs/run_1/files');
+      const outDir = join(root, 'outside-dir');
+      await mkdir(outDir);
+      await writeFile(join(outDir, 'table.csv'), 'stolen');
+      await rm(join(snap, 'data'), { recursive: true });
+      await symlink(outDir, join(snap, 'data'));
+      await expect(read('run_1', 'data/table.csv')).rejects.toMatchObject({
+        code: 'INVALID_INPUT',
+      });
     });
   });
 
   it('isolates personal memory projections per businessId and rejects symlink or hard-link escapes', async () => {
     await withTempRoot(async (root) => {
-      const userA = 'user.alpha';
-      const userB = '用户'.repeat(40);
-      const dirA = personalMemoryDir(root, userA);
-      const dirB = personalMemoryDir(root, userB);
-      expect(dirA).not.toBe(dirB);
-      expect(personalMemoryPath(root, userA)).toBe(join(dirA, PERSONAL_MEMORY_FILENAME));
+      const [uA, uB] = ['user.alpha', '用户'.repeat(40)];
+      const [dA, dB] = [Core.personalMemoryDir(root, uA), Core.personalMemoryDir(root, uB)];
+      expect(dA).not.toBe(dB);
+      expect(Core.personalMemoryPath(root, uA)).toBe(join(dA, PERSONAL_MEMORY_FILENAME));
 
-      await writePersonalMemoryProjection(root, userA, '# Alpha 偏好\n');
-      await writePersonalMemoryProjection(root, userB, '# Beta 偏好\n');
+      await Core.writePersonalMemoryProjection(root, uA, '# Alpha 偏好\n');
+      await Core.writePersonalMemoryProjection(root, uB, '# Beta 偏好\n');
+      expect(await readFile(Core.personalMemoryPath(root, uA), 'utf8')).toBe('# Alpha 偏好\n');
+      expect(await readFile(Core.personalMemoryPath(root, uB), 'utf8')).toBe('# Beta 偏好\n');
+      expect((await stat(Core.personalMemoryPath(root, uA))).mode & 0o777).toBe(0o600);
+      expect((await stat(dA)).mode & 0o777).toBe(0o700);
 
-      expect(await readFile(personalMemoryPath(root, userA), 'utf8')).toBe('# Alpha 偏好\n');
-      expect(await readFile(personalMemoryPath(root, userB), 'utf8')).toBe('# Beta 偏好\n');
-      expect((await stat(personalMemoryPath(root, userA))).mode & 0o777).toBe(0o600);
-      expect((await stat(dirA)).mode & 0o777).toBe(0o700);
+      const outFile = join(root, 'outside.md');
+      await writeFile(outFile, 'untouched');
+      for (const [u, fn] of [
+        ['user.symlink', symlink],
+        ['user.hardlink', link],
+      ] as const) {
+        await mkdir(Core.personalMemoryDir(root, u), { recursive: true });
+        await fn(outFile, Core.personalMemoryPath(root, u));
+        await expect(Core.writePersonalMemoryProjection(root, u, 'hack')).rejects.toThrow(/without links/);
+        expect(await readFile(outFile, 'utf8')).toBe('untouched');
+      }
 
-      const outsideFile = join(root, 'outside.md');
-      await writeFile(outsideFile, 'untouched');
-      const symlinkUser = 'user.symlink';
-      await mkdir(personalMemoryDir(root, symlinkUser), { recursive: true });
-      await symlink(outsideFile, personalMemoryPath(root, symlinkUser));
-      await expect(writePersonalMemoryProjection(root, symlinkUser, 'hack')).rejects.toThrow(
-        /without links/,
-      );
-      expect(await readFile(outsideFile, 'utf8')).toBe('untouched');
-
-      const hardlinkUser = 'user.hardlink';
-      await mkdir(personalMemoryDir(root, hardlinkUser), { recursive: true });
-      await link(outsideFile, personalMemoryPath(root, hardlinkUser));
-      await expect(writePersonalMemoryProjection(root, hardlinkUser, 'hack')).rejects.toThrow(
-        /without links/,
-      );
-      expect(await readFile(outsideFile, 'utf8')).toBe('untouched');
-
-      const outsideDir = join(root, 'outside-dir');
-      await mkdir(outsideDir);
-      await symlink(outsideDir, personalMemoryDir(root, 'user.linked-dir'));
-      await expect(writePersonalMemoryProjection(root, 'user.linked-dir', 'hack')).rejects.toThrow(
+      const outDir = join(root, 'outside-dir');
+      await mkdir(outDir);
+      await symlink(outDir, Core.personalMemoryDir(root, 'user.linked-dir'));
+      await expect(Core.writePersonalMemoryProjection(root, 'user.linked-dir', 'hack')).rejects.toThrow(
         /real directory/,
       );
-      expect(await readdir(outsideDir)).toEqual([]);
+      expect(await readdir(outDir)).toEqual([]);
     });
   });
 
   it('redacts Bearer, sk-, ghp_ credentials and literal keyword policies', () => {
-    const basePolicy = {
+    const base = {
       id: 'pol_secret',
       name: 'Secret Policy',
       version: 1,
@@ -401,288 +268,206 @@ describe('core workspace, security and OpenUI contracts', () => {
       priority: 100,
       enabled: true,
     };
-
-    expect(
-      evaluateContentPolicy({
-        text: 'Authorization: Bearer abcdefgh and Bearer short7',
-        policies: [basePolicy],
-        direction: 'outbound',
-      }),
-    ).toMatchObject({ action: 'redact', text: 'Authorization: Bearer *** and Bearer short7' });
-
-    expect(
-      evaluateContentPolicy({
-        text: 'keys sk-1234567890 ghp_1234567890123456 and short sk-123456789 ghp_123456789012345',
-        policies: [basePolicy],
-        direction: 'outbound',
-      }),
-    ).toMatchObject({
-      action: 'redact',
-      text: 'keys [REDACTED] [REDACTED] and short sk-123456789 ghp_123456789012345',
-    });
-
-    expect(
-      evaluateContentPolicy({
-        text: 'Authorization: Bearer sk-1234567890',
-        policies: [basePolicy],
-        direction: 'outbound',
-      }),
-    ).toMatchObject({ action: 'redact', text: 'Authorization: [REDACTED]' });
-
-    expect(
-      evaluateContentPolicy({
-        text: 'match a.b[c](d)+?^{}$|\\ literally, not axb[c](d)',
-        policies: [
-          {
-            ...basePolicy,
-            id: 'pol_kw',
-            matchType: 'keyword',
-            pattern: 'a.b[c](d)+?^{}$|\\',
-          },
-        ],
-        direction: 'outbound',
-      }),
-    ).toMatchObject({
-      action: 'redact',
-      text: 'match [REDACTED] literally, not axb[c](d)',
-    });
+    const kw = {
+      ...base,
+      id: 'pol_kw',
+      matchType: 'keyword' as const,
+      pattern: 'a.b[c](d)+?^{}$|\\',
+    };
+    const rows = [
+      ['Authorization: Bearer abcdefgh and Bearer short7', base, 'Authorization: Bearer *** and Bearer short7'],
+      [
+        'keys sk-1234567890 ghp_1234567890123456 and short sk-123456789 ghp_123456789012345',
+        base,
+        'keys [REDACTED] [REDACTED] and short sk-123456789 ghp_123456789012345',
+      ],
+      ['Authorization: Bearer sk-1234567890', base, 'Authorization: [REDACTED]'],
+      ['match a.b[c](d)+?^{}$|\\ literally, not axb[c](d)', kw, 'match [REDACTED] literally, not axb[c](d)'],
+    ] as const;
+    for (const [text, policy, expected] of rows) {
+      expect(Core.evaluateContentPolicy({ text, policies: [policy], direction: 'outbound' })).toMatchObject({
+        action: 'redact',
+        text: expected,
+      });
+    }
   });
 
   it('matches the committed OpenUI spec with official/shared definitions and drives reactive Query re-execution', async () => {
-    const reactive = <T extends object>(schema: T): T => {
-      markReactive(schema);
-      return schema;
-    };
-    const definitions = createOpenUiDefinitions({ defineComponent, action, reactive }, {});
-    const shared = createLibrary({
-      root: definitions.root,
-      components: definitions.components as unknown as DefinedComponent[],
-      componentGroups: definitions.componentGroups,
+    const defs = createOpenUiDefinitions(
+      {
+        defineComponent: LC.defineComponent,
+        action: LC.action,
+        reactive: <T extends object>(s: T): T => {
+          LC.markReactive(s);
+          return s;
+        },
+      },
+      {},
+    );
+    const shared = LC.createLibrary({
+      root: defs.root,
+      components: defs.components as unknown as LC.DefinedComponent[],
+      componentGroups: defs.componentGroups,
     });
     const official = openuiChatLibrary.toSpec();
-
-    expect(spec.root).toBe(definitions.root);
-    expect(Object.keys(spec.components)).toEqual(definitions.components.map((c) => c.name));
+    expect(spec.root).toBe(defs.root);
+    expect(Object.keys(spec.components)).toEqual(defs.components.map((c) => c.name));
     expect(Object.keys(spec.components)).toEqual(Object.keys(official.components));
     expect(spec.componentGroups).toEqual(official.componentGroups ?? []);
-    expect(spec.schema as unknown as LibraryJSONSchema).toEqual(shared.toJSONSchema());
-    expect(spec.schema as unknown as LibraryJSONSchema).toEqual(openuiChatLibrary.toJSONSchema());
+    expect(spec.schema as unknown as LC.LibraryJSONSchema).toEqual(shared.toJSONSchema());
+    expect(spec.schema as unknown as LC.LibraryJSONSchema).toEqual(openuiChatLibrary.toJSONSchema());
 
-    const parser = createParser(shared.toJSONSchema(), 'Card');
-    const inputParsed = parser.parse(
-      'root = Card([i])\ni = Input("name", "ph", "text", null, $name)\n$name = "Ada"',
+    const parser = LC.createParser(shared.toJSONSchema(), 'Card');
+    const inParsed = parser.parse('root = Card([i])\ni = Input("name", "ph", "text", null, $name)\n$name = "Ada"');
+    expect(inParsed.meta.errors).toEqual([]);
+    expect(JSON.stringify(inParsed.root?.props.children)).toContain('"k":"StateRef"');
+
+    const parsed: LC.ParseResult = parser.parse(
+      '$status = "open"\nroot = Card([t])\nt = Table([Col("Title", tickets.rows.title)])\ntickets = Query("list_tickets", { status: $status }, { rows: [] })',
     );
-    expect(inputParsed.meta.errors).toEqual([]);
-    expect(JSON.stringify(inputParsed.root?.props.children)).toContain('"k":"StateRef"');
-
-    const program = [
-      '$status = "open"',
-      'root = Card([t])',
-      't = Table([Col("Title", tickets.rows.title)])',
-      'tickets = Query("list_tickets", { status: $status }, { rows: [] })',
-    ].join('\n');
-    const parsed: ParseResult = parser.parse(program);
     expect(parsed.meta.errors).toEqual([]);
-
-    const store = createStore();
+    const store = LC.createStore();
     store.initialize(parsed.stateDeclarations, {});
     const callTool = mock(async (name: string, args: Record<string, unknown>) => ({
       rows: [{ title: `${name}:${String(args.status)}` }],
     }));
-    const manager = createQueryManager({ callTool } as never);
-    manager.activate();
-
-    const evalQueries = () => {
-      const ctx: EvaluationContext = {
-        getState: (name) => store.get(name),
-        resolveRef: (name) => manager.getResult(name),
+    const mgr = LC.createQueryManager({ callTool } as never);
+    mgr.activate();
+    const evalQ = () => {
+      const ctx: LC.EvaluationContext = {
+        getState: (n) => store.get(n),
+        resolveRef: (n) => mgr.getResult(n),
       };
-      manager.evaluateQueries(
-        parsed.queryStatements.map((statement) => ({
-          statementId: statement.statementId,
-          toolName: statement.toolAST ? String(evaluate(statement.toolAST, ctx)) : '',
-          args: statement.argsAST ? evaluate(statement.argsAST, ctx) : null,
-          defaults: statement.defaultsAST ? evaluate(statement.defaultsAST, ctx) : null,
+      mgr.evaluateQueries(
+        parsed.queryStatements.map((s) => ({
+          statementId: s.statementId,
+          toolName: s.toolAST ? String(LC.evaluate(s.toolAST, ctx)) : '',
+          args: s.argsAST ? LC.evaluate(s.argsAST, ctx) : null,
+          defaults: s.defaultsAST ? LC.evaluate(s.defaultsAST, ctx) : null,
           deps: undefined,
-          complete: statement.complete,
+          complete: s.complete,
         })),
       );
     };
-
     try {
-      evalQueries();
+      evalQ();
       await waitUntil(() => expect(callTool).toHaveBeenCalledTimes(1));
       expect(callTool).toHaveBeenLastCalledWith('list_tickets', { status: 'open' });
-
       store.set('$status', 'closed');
-      evalQueries();
+      evalQ();
       await waitUntil(() => expect(callTool).toHaveBeenCalledTimes(2));
       expect(callTool).toHaveBeenLastCalledWith('list_tickets', { status: 'closed' });
-      expect(manager.getResult('tickets')).toEqual({
-        rows: [{ title: 'list_tickets:closed' }],
-      });
+      expect(mgr.getResult('tickets')).toEqual({ rows: [{ title: 'list_tickets:closed' }] });
     } finally {
-      manager.dispose();
+      mgr.dispose();
       store.dispose();
     }
   });
 
   it('resolves OpenUI responses without stale multi-block carry-over or baseline poisoning', () => {
-    const blockA = ['root = Card([title])', 'title = TextContent("Panel A")'].join('\n');
-    const blockB = ['root = Card([summary])', 'summary = TextContent("Panel B")'].join('\n');
-    const previousMulti = `\`\`\`openui-lang\n${blockA}\n\`\`\`\n\n\`\`\`openui-lang\n${blockB}\n\`\`\``;
+    const f = (s: string) => `\`\`\`openui-lang\n${s}\n\`\`\``;
+    const blockA = 'root = Card([title])\ntitle = TextContent("Panel A")';
+    const blockB = 'root = Card([summary])\nsummary = TextContent("Panel B")';
+    const fresh = 'root = Card([heading])\nheading = TextContent("Fresh UI")';
+    const multi = `${f(blockA)}\n\n${f(blockB)}`;
+    const single = f(blockA);
 
-    const freshBlock = ['root = Card([heading])', 'heading = TextContent("Fresh UI")'].join('\n');
-    const replaced = resolveOpenUiResponseDetailed(
-      previousMulti,
-      `\`\`\`openui-lang\n${freshBlock}\n\`\`\``,
-    );
-    expect(replaced).toEqual({
-      text: `\`\`\`openui-lang\n${freshBlock}\n\`\`\``,
+    expect(Core.resolveOpenUiResponseDetailed(multi, f(fresh))).toEqual({
+      text: f(fresh),
       diagnostics: [],
       usable: true,
     });
-
-    const patched = resolveOpenUiResponseDetailed(
-      previousMulti,
-      '```openui-lang\ntitle = TextContent("Panel A v2")\n```',
-    );
-    expect(patched.usable).toBe(true);
-    expect(patched.diagnostics).toEqual([]);
-    expect(patched.text).toContain('Panel A v2');
-    expect(patched.text).toContain(blockB);
-
-    const previousSingle = `\`\`\`openui-lang\n${blockA}\n\`\`\``;
-
-    const emptyStmt = resolveOpenUiResponseDetailed(previousSingle, '```openui-lang\n???\n```');
-    expect(emptyStmt.usable).toBe(true);
-    expect(emptyStmt.text).toBe(previousSingle);
-    expect(emptyStmt.diagnostics).toEqual([
-      expect.objectContaining({ blockKey: 's0', code: 'invalid-program' }),
-    ]);
-
-    const unresolvedPatch = resolveOpenUiResponseDetailed(
-      previousSingle,
-      '```openui-lang\ntitle = TextContent(missingVar)\n```',
-    );
-    expect(unresolvedPatch.usable).toBe(true);
-    expect(unresolvedPatch.text).toBe(previousSingle);
-    expect(unresolvedPatch.diagnostics).toEqual([
-      expect.objectContaining({ blockKey: 's0', code: 'invalid-program' }),
-    ]);
-
-    const unanchored = resolveOpenUiResponseDetailed(
-      '',
-      '```openui-lang\ntitle = TextContent("Orphan patch")\n```',
-    );
-    expect(unanchored.usable).toBe(false);
-    expect(unanchored.diagnostics).toEqual([
-      expect.objectContaining({ blockKey: 's0', code: 'missing-baseline' }),
-    ]);
-
-    const brokenSecond = `\`\`\`openui-lang\n${blockA}\n\`\`\`\n\n\`\`\`openui-lang\nroot = Card([missingRef])\n\`\`\``;
-    const patchIgnoringBroken = resolveOpenUiResponseDetailed(
-      brokenSecond,
-      '```openui-lang\ntitle = TextContent("Panel A v3")\n```\n\n```openui-lang\nextra = TextContent("Patch")\n```',
-    );
-    expect(patchIgnoringBroken.usable).toBe(true);
-    expect(patchIgnoringBroken.text).toContain('Panel A v3');
-    expect(patchIgnoringBroken.text).not.toContain('missingRef');
-    expect(patchIgnoringBroken.diagnostics).toEqual([
-      expect.objectContaining({ blockKey: 's1', code: 'missing-baseline' }),
-    ]);
+    const rows: Array<[string, string, boolean, string | null, string[], string[], Array<[string, string]>]> = [
+      [multi, f('title = TextContent("Panel A v2")'), true, null, ['Panel A v2', blockB], [], []],
+      [single, f('???'), true, single, [], [], [['s0', 'invalid-program']]],
+      [single, f('title = TextContent(missingVar)'), true, single, [], [], [['s0', 'invalid-program']]],
+      ['', f('title = TextContent("Orphan patch")'), false, null, [], [], [['s0', 'missing-baseline']]],
+      [
+        `${single}\n\n${f('root = Card([missingRef])')}`,
+        `${f('title = TextContent("Panel A v3")')}\n\n${f('extra = TextContent("Patch")')}`,
+        true,
+        null,
+        ['Panel A v3'],
+        ['missingRef'],
+        [['s1', 'missing-baseline']],
+      ],
+    ];
+    for (const [prev, resp, usable, exact, has, lacks, diags] of rows) {
+      const r = Core.resolveOpenUiResponseDetailed(prev, resp);
+      expect(r.usable).toBe(usable);
+      expect(r.diagnostics).toEqual(diags.map(([blockKey, code]) => expect.objectContaining({ blockKey, code })));
+      if (exact !== null) expect(r.text).toBe(exact);
+      for (const s of has) expect(r.text).toContain(s);
+      for (const s of lacks) expect(r.text).not.toContain(s);
+    }
   });
 
-  it('documents $bindings, @Set/@Reset, and built-in functions in openuiSystemPrompt even without tools', () => {
-    const prompt = openuiSystemPrompt([]);
-    expect(prompt).toContain('$varName = defaultValue');
-    expect(prompt).toContain('@Set');
-    expect(prompt).toContain('@Reset');
-    expect(prompt).toContain('## Built-in Functions');
-    expect(prompt).toContain('Example 1');
-    expect(prompt).not.toContain('Every response is a single Card');
-  });
-
-  it('converges openuiSystemPrompt when tools are provided without outputSchema', () => {
-    const prompt = openuiSystemPrompt([
-      {
-        name: 'mcp__demo__list',
-        description: 'List demo records',
-        inputSchema: { type: 'object', properties: { filter: { type: 'string' } } },
-      },
-    ]);
-    expect(prompt).toContain('mcp__demo__list');
-    expect(prompt).toContain('Example 6');
-    expect(prompt).not.toContain('Example 1');
-    expect(prompt).not.toContain('→ object');
-    expect(prompt).not.toContain('- mcp__demo__list: `{}`');
-    expect(prompt).not.toContain('Every response is a single Card');
-    expect(prompt).not.toContain('When asked about data, generate realistic/plausible data');
+  it('builds openuiSystemPrompt with bindings without tools and converges when tools lack outputSchema', () => {
+    const tool = {
+      name: 'mcp__demo__list',
+      description: 'List demo records',
+      inputSchema: { type: 'object', properties: { filter: { type: 'string' } } },
+    };
+    const rows = [
+      [
+        [],
+        ['$varName = defaultValue', '@Set', '@Reset', '## Built-in Functions', 'Example 1'],
+        ['Every response is a single Card'],
+      ],
+      [
+        [tool],
+        ['mcp__demo__list', 'Example 6'],
+        [
+          'Example 1',
+          '→ object',
+          '- mcp__demo__list: `{}`',
+          'Every response is a single Card',
+          'When asked about data, generate realistic/plausible data',
+        ],
+      ],
+    ] as const;
+    for (const [tools, has, lacks] of rows) {
+      const p = openuiSystemPrompt([...tools]);
+      for (const s of has) expect(p).toContain(s);
+      for (const s of lacks) expect(p).not.toContain(s);
+    }
   });
 
   it('segments CommonMark outer fences, opener-line code, and unclosed EOF fences', () => {
-    const outerNested = [
-      '````markdown',
-      '```ts',
-      'const x = 1;',
-      '```',
-      '```openui-lang',
-      'root = Card([t])',
-      't = TextContent("nested")',
-      '```',
-      '````',
-    ].join('\n');
-    expect(segmentOpenUi(outerNested, false)).toEqual([{ kind: 'markdown', text: outerNested }]);
-
-    const openerLine = '```openui-lang root = Card([t])\nt = TextContent("hi")\n```';
-    expect(segmentOpenUi(openerLine, false)).toEqual([
-      { kind: 'openui', text: 'root = Card([t])\nt = TextContent("hi")', blockKey: 's0' },
-    ]);
-
-    const openerOnly = '```openui-lang root = Card([t])\n```';
-    expect(segmentOpenUi(openerOnly, false)).toEqual([
-      { kind: 'openui', text: 'root = Card([t])', blockKey: 's0' },
-    ]);
-
-    const unclosed = 'Intro\n```openui-lang\nroot = Card([t])\nt = TextContent("eof")';
-    expect(segmentOpenUi(unclosed, false)).toEqual([
-      { kind: 'markdown', text: 'Intro\n' },
-      { kind: 'openui', text: 'root = Card([t])\nt = TextContent("eof")', blockKey: 's0' },
-    ]);
-
-    const inlineFenceThenReal = [
-      '```openui-lang title = TextContent("Updated")```',
-      '',
-      'Here is the updated card:',
-      '',
-      '```openui-lang',
-      'root = Card([t])',
-      't = TextContent("Real")',
-      '```',
-    ].join('\n');
-    expect(segmentOpenUi(inlineFenceThenReal, false)).toEqual([
-      {
-        kind: 'markdown',
-        text: '```openui-lang title = TextContent("Updated")```\n\nHere is the updated card:\n\n',
-      },
-      { kind: 'openui', text: 'root = Card([t])\nt = TextContent("Real")', blockKey: 's0' },
-    ]);
-
-    const tildeOuterNested = [
-      '~~~markdown',
-      '```openui-lang',
-      'root = Card([t])',
-      't = TextContent("nested")',
-      '```',
-      '~~~',
-    ].join('\n');
-    expect(segmentOpenUi(tildeOuterNested, false)).toEqual([
-      { kind: 'markdown', text: tildeOuterNested },
-    ]);
+    const outer =
+      '````markdown\n```ts\nconst x = 1;\n```\n```openui-lang\nroot = Card([t])\nt = TextContent("nested")\n```\n````';
+    const tilde = '~~~markdown\n```openui-lang\nroot = Card([t])\nt = TextContent("nested")\n```\n~~~';
+    const rows: Array<[string, ReturnType<typeof segmentOpenUi>]> = [
+      [outer, [{ kind: 'markdown', text: outer }]],
+      [
+        '```openui-lang root = Card([t])\nt = TextContent("hi")\n```',
+        [{ kind: 'openui', text: 'root = Card([t])\nt = TextContent("hi")', blockKey: 's0' }],
+      ],
+      ['```openui-lang root = Card([t])\n```', [{ kind: 'openui', text: 'root = Card([t])', blockKey: 's0' }]],
+      [
+        'Intro\n```openui-lang\nroot = Card([t])\nt = TextContent("eof")',
+        [
+          { kind: 'markdown', text: 'Intro\n' },
+          { kind: 'openui', text: 'root = Card([t])\nt = TextContent("eof")', blockKey: 's0' },
+        ],
+      ],
+      [
+        '```openui-lang title = TextContent("Updated")```\n\nHere is the updated card:\n\n```openui-lang\nroot = Card([t])\nt = TextContent("Real")\n```',
+        [
+          {
+            kind: 'markdown',
+            text: '```openui-lang title = TextContent("Updated")```\n\nHere is the updated card:\n\n',
+          },
+          { kind: 'openui', text: 'root = Card([t])\nt = TextContent("Real")', blockKey: 's0' },
+        ],
+      ],
+      [tilde, [{ kind: 'markdown', text: tilde }]],
+    ];
+    for (const [input, expected] of rows) expect(segmentOpenUi(input, false)).toEqual(expected);
   });
 
   it('extracts declared Query and Mutation tool names and ignores unrelated strings', () => {
-    const program = [
+    const prog = [
       'root = Card([hdr, txt, btn])',
       'hdr = CardHeader("Mutation(\\"fake_mut\\", {})", "Query(\\"fake_hdr\\", {}, {})")',
       'txt = TextContent("Query(\\"fake_txt\\", {}, {})")',
@@ -690,8 +475,7 @@ describe('core workspace, security and OpenUI contracts', () => {
       'm = Mutation("tool_b", { id: 1 })',
       'btn = Button("Run", Action([@Run(m), @Run(q)]))',
     ].join('\n');
-
-    expect(declaredOpenUiTools(program)).toEqual(new Set(['tool_a', 'tool_b']));
-    expect(declaredOpenUiTools('')).toEqual(new Set());
+    expect(Core.declaredOpenUiTools(prog)).toEqual(new Set(['tool_a', 'tool_b']));
+    expect(Core.declaredOpenUiTools('')).toEqual(new Set());
   });
 });

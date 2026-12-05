@@ -1,16 +1,25 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { RouteMeta } from '@agentport/contract/access';
-import { AppError } from '@agentport/core';
+import { AppError, type NotFoundResource, notFound } from '@agentport/core';
 import { logEvent } from '@agentport/core/logger';
 import { problemSchema } from '@agentport/shared';
-import { ORPCError } from '@orpc/contract';
+import { type AnyContractRouter, ORPCError } from '@orpc/contract';
 import { OpenAPIHandler } from '@orpc/openapi/fetch';
-import { type AnyRouter, traverseContractProcedures } from '@orpc/server';
+import { type AnyRouter, implement, traverseContractProcedures } from '@orpc/server';
 import type { RequestContext } from './context.js';
 import { errorProblem, toAppError } from './errors.js';
 import { enforceAccess } from './middleware.js';
 
 const requests = new AsyncLocalStorage<RequestContext>();
+
+export function routerFor<C extends AnyContractRouter>(contract: C) {
+  return implement(contract).$context<RequestContext>();
+}
+
+export function requireFound<T>(row: T | null | undefined, resource: NotFoundResource): T {
+  if (row == null) return notFound(resource);
+  return row;
+}
 
 export function createOpenAPIHandler(router: AnyRouter) {
   traverseContractProcedures({ router, path: [] }, ({ contract, path }) => {
@@ -26,8 +35,7 @@ export function createOpenAPIHandler(router: AnyRouter) {
         if (access === undefined) throw new Error('contract procedure is missing access metadata');
         context.route = procedure['~orpc'].route.path ?? 'orpc';
         try {
-          if (metadata.rateLimit !== undefined)
-            await context.limit(metadata.rateLimit, context.route ?? 'orpc');
+          if (metadata.rateLimit !== undefined) await context.limit(metadata.rateLimit, context.route ?? 'orpc');
           await enforceAccess(context, access);
           return await next();
         } catch (error) {
@@ -35,8 +43,7 @@ export function createOpenAPIHandler(router: AnyRouter) {
           const body = errorProblem(context.requestId, error);
           if (body.status >= 500)
             logEvent(context.log, 'unhandled error', { code: body.code }, 'error', { err: error });
-          else if (body.status !== 401)
-            context.log.warn({ err: error, code: body.code }, 'request rejected');
+          else if (body.status !== 401) context.log.warn({ err: error, code: body.code }, 'request rejected');
           throw new ORPCError(body.code, {
             status: body.status,
             message: body.message,

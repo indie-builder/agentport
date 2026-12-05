@@ -10,12 +10,7 @@ import {
 import { inArray } from 'drizzle-orm';
 import type { Hono } from 'hono';
 import { z } from 'zod';
-import {
-  authorize,
-  authorizeObject,
-  authorizeResourceAccess,
-  requireUser,
-} from '../../http/access.js';
+import { authorize, authorizeObject, authorizeResourceAccess, requireUser } from '../../http/access.js';
 import { attachmentResponse } from '../../http/attachment.js';
 import { requestBodyLimit } from '../../http/body-limit.js';
 import type { HttpEnv, RequestContext } from '../../http/context.js';
@@ -28,32 +23,39 @@ import { listMemoryFiles, readMemoryFile } from '../memory/memory-files.js';
 import { authorizeAgent, authorizedAgent } from './access.js';
 import {
   buildAgentPackage,
+  importAgentPackage,
   type PackageResourceAuthorization,
   packAgentPackage,
   parseAgentPackage,
 } from './package.js';
-import { importAgent } from './use-cases.js';
+import { auditAgent } from './use-cases.js';
 import { renderAgentWorkspace } from './workspace.js';
 
 const subAgentFileParams = z.object({ id: z.string().min(1), childId: z.string().min(1) });
-const packageResourcePermissions = {
+const PKG_PERMS = {
   server: 'servers.read',
   skill: 'skills.read',
   plugin: 'plugins.read',
   runtime_environment: 'runtime_environments.read',
 } as const;
-async function authorizePackageResource(
-  context: RequestContext,
-  resource: PackageResourceAuthorization,
-): Promise<void> {
-  const permissionId = packageResourcePermissions[resource.kind];
-  await authorizeResourceAccess(
+const EXPORT_PERMS = [
+  'agents.export',
+  'agents.files.read',
+  'agents.config.read',
+  'agents.rules.read',
+  'agents.styles.read',
+  'agents.workflows.read',
+  'agents.memory.read',
+] as const;
+
+const authPkgResource = (context: RequestContext, resource: PackageResourceAuthorization) =>
+  authorizeResourceAccess(
     context,
-    permissionId,
+    PKG_PERMS[resource.kind],
     { ...resource, level: 'read' },
     '专家包引用的资源不存在或无权访问',
   );
-}
+
 export function registerAgentsHttp(app: Hono<HttpEnv>): void {
   app.post(
     '/api/import/agents',
@@ -63,17 +65,14 @@ export function registerAgentsHttp(app: Hono<HttpEnv>): void {
       const context = requestContext(c);
       const entries = await readZipUpload(c.req.raw, '专家包无法解析');
       const query = agentImportQuerySchema.parse(c.req.query());
-      const parsed = parseAgentPackage(
-        new Map([...entries].map(([path, entry]) => [path, entry.content])),
-        {
-          ...(query.slug === undefined ? {} : { slug: query.slug }),
-          ...(query.name === undefined ? {} : { name: query.name }),
-          executables: new Map([...entries].map(([path, entry]) => [path, entry.executable])),
-        },
-      );
-      const principal = requireUser(context);
-      await authorize(context, 'agents.create', { createdBy: principal.businessId });
-      const serverNames = [...new Set(parsed.servers.map((entry) => entry.name))];
+      const parsed = parseAgentPackage(new Map([...entries].map(([p, e]) => [p, e.content])), {
+        ...(query.slug === undefined ? {} : { slug: query.slug }),
+        ...(query.name === undefined ? {} : { name: query.name }),
+        executables: new Map([...entries].map(([p, e]) => [p, e.executable])),
+      });
+      const { businessId } = requireUser(context);
+      await authorize(context, 'agents.create', { createdBy: businessId });
+      const serverNames = [...new Set(parsed.servers.map((e) => e.name))];
       if (serverNames.length > 0) {
         const existing = await context.db
           .select({ name: schema.servers.name })
@@ -81,7 +80,7 @@ export function registerAgentsHttp(app: Hono<HttpEnv>): void {
           .where(inArray(schema.servers.name, serverNames));
         if (existing.length < serverNames.length) await authorize(context, 'servers.create');
       }
-      const skillSlugs = [...new Set(parsed.skills.map((entry) => entry.slug))];
+      const skillSlugs = [...new Set(parsed.skills.map((e) => e.slug))];
       if (skillSlugs.length > 0) {
         const existing = await context.db
           .select({ slug: schema.skills.slug })
@@ -89,132 +88,93 @@ export function registerAgentsHttp(app: Hono<HttpEnv>): void {
           .where(inArray(schema.skills.slug, skillSlugs));
         if (existing.length < skillSlugs.length) await authorize(context, 'skills.create');
       }
-      if (query.runtimeEnvironmentId !== undefined)
-        await authorize(context, 'runtime_environments.read');
-      const response = await importAgent(
-        {
-          db: context.db,
-          log: context.log,
-          actor: principal.businessId,
-          requestId: context.requestId,
-        },
+      if (query.runtimeEnvironmentId !== undefined) await authorize(context, 'runtime_environments.read');
+      const { counts, ...response } = await importAgentPackage(
+        context.db,
         parsed,
         {
           nodeEnv: context.config.NODE_ENV,
           selfUrl: context.config.SELF_URL,
-          businessId: principal.businessId,
+          businessId,
           privateHostAllowlist: context.config.GENERATED_PRIVATE_HOST_ALLOWLIST,
-          ...(query.runtimeEnvironmentId === undefined
-            ? {}
-            : { runtimeEnvironmentId: query.runtimeEnvironmentId }),
+          ...(query.runtimeEnvironmentId === undefined ? {} : { runtimeEnvironmentId: query.runtimeEnvironmentId }),
         },
-        {
-          authorizeResource: (resource) => authorizePackageResource(context, resource),
-        },
+        { authorizeResource: (r) => authPkgResource(context, r) },
       );
+      await auditAgent(context, 'imported', response.agent.id, {
+        slug: response.agent.slug,
+        servers: { created: response.createdServers.length, reused: response.reusedServers.length },
+        skills: response.createdSkills.length,
+        files: counts.files,
+        workflows: counts.workflows,
+        rules: counts.rules,
+        outputStyles: counts.outputStyles,
+        hookFiles: counts.hookFiles,
+        subAgents: response.createdSubAgents.length,
+      });
       return c.json(response, 201);
     },
   );
-  app.get(
-    '/api/export/agents/:id',
-    access({ kind: 'permission', permissionId: 'agents.export' }),
-    async (c) => {
-      const context = requestContext(c);
-      const { id } = idParams.parse(c.req.param());
-      const row = await repo.agents.getAgent(context.db, id);
-      if (!row) notFound('agent');
-      for (const permissionId of [
-        'agents.export',
-        'agents.files.read',
-        'agents.config.read',
-        'agents.rules.read',
-        'agents.styles.read',
-        'agents.workflows.read',
-        'agents.memory.read',
-      ] as const) {
-        await authorizeObject(context, permissionId, { agentId: row.id }, NOT_FOUND_MESSAGES.agent);
-      }
-      if (row.hooksEnabled || (await repo.hooks.listHookFiles(context.db, row.id)).length > 0) {
-        await authorizeObject(
-          context,
-          'agents.hooks.read',
-          { agentId: row.id },
-          NOT_FOUND_MESSAGES.agent,
-        );
-      }
-      const pkg = await buildAgentPackage(
-        context.db,
-        context.config.APP_SECRET_KEY,
-        context.config.SELF_URL,
-        row,
-        {
-          authorizeResource: (resource) => authorizePackageResource(context, resource),
-        },
-      );
-      const response = attachmentResponse(
-        new Uint8Array(await packAgentPackage(pkg)),
-        `${pkg.slug}.zip`,
-        'application/zip',
-      );
-      response.headers.set('x-package-warnings', encodeURIComponent(JSON.stringify(pkg.warnings)));
-      return response;
-    },
-  );
+
+  app.get('/api/export/agents/:id', access({ kind: 'permission', permissionId: 'agents.export' }), async (c) => {
+    const context = requestContext(c);
+    const row = await repo.agents.getAgent(context.db, idParams.parse(c.req.param()).id);
+    if (!row) notFound('agent');
+    const perms =
+      row.hooksEnabled || (await repo.agents.listHookFiles(context.db, row.id)).length > 0
+        ? [...EXPORT_PERMS, 'agents.hooks.read' as const]
+        : EXPORT_PERMS;
+    for (const perm of perms) await authorizeObject(context, perm, { agentId: row.id }, NOT_FOUND_MESSAGES.agent);
+    const pkg = await buildAgentPackage(context.db, context.config.APP_SECRET_KEY, context.config.SELF_URL, row, {
+      authorizeResource: (r) => authPkgResource(context, r),
+    });
+    const res = attachmentResponse(new Uint8Array(await packAgentPackage(pkg)), `${pkg.slug}.zip`, 'application/zip');
+    res.headers.set('x-package-warnings', encodeURIComponent(JSON.stringify(pkg.warnings)));
+    return res;
+  });
+
   app.get(
     '/api/agents/:id/subagents/:childId/file',
     access({ kind: 'permission', permissionId: 'agents.files.read' }),
     async (c) => {
       const context = requestContext(c);
-      const params = subAgentFileParams.parse(c.req.param());
+      const { id, childId } = subAgentFileParams.parse(c.req.param());
       const [parent, child] = await Promise.all([
-        repo.agents.getAgent(context.db, params.id),
-        repo.agents.getAgent(context.db, params.childId),
+        repo.agents.getAgent(context.db, id),
+        repo.agents.getAgent(context.db, childId),
       ]);
-      if (!parent || !child || child.parentId !== parent.id || child.id === parent.id)
-        notFound('agent');
+      if (!parent || !child || child.parentId !== parent.id || child.id === parent.id) notFound('agent');
       await authorizeAgent(context, parent, ['agents.files.read', 'agents.config.read']);
-      const files = await renderAgentWorkspace(context, parent.id);
-      const rendered = files?.subAgents.find((subAgent) => subAgent.slug === child.slug);
+      const rendered = (await renderAgentWorkspace(context, parent.id))?.subAgents.find((s) => s.slug === child.slug);
       if (!rendered) notFound('agent');
-      return attachmentResponse(
-        rendered.content,
-        `${child.slug}.md`,
-        'text/markdown; charset=utf-8',
-      );
+      return attachmentResponse(rendered.content, `${child.slug}.md`, 'text/markdown; charset=utf-8');
     },
   );
+
   app.get(
     '/api/agents/:id/memory/download',
     access({ kind: 'permission', permissionId: 'agents.memory.read' }),
     async (c) => {
       const context = requestContext(c);
-      const { id } = idParams.parse(c.req.param());
-      const row = await authorizedAgent(context, id, 'agents.memory.read');
+      const row = await authorizedAgent(context, idParams.parse(c.req.param()).id, 'agents.memory.read');
       const archive = await withMemoryTargetLock(
         context.client,
         { kind: 'agent_memory', agentId: row.id, name: INDEX_FILE_NAME },
         requireUser(context).businessId,
         async () => {
-          const listed = await listMemoryFiles(context.config.WORKSPACES_DIR, row.slug);
-          if (listed.files.length === 0) fail('NOT_FOUND', '该专家还没有可下载的记忆文件');
-          if (listed.files.length > AGENT_PACKAGE_MAX_ENTRIES)
+          const { files: listed } = await listMemoryFiles(context.config.WORKSPACES_DIR, row.slug);
+          if (listed.length === 0) fail('NOT_FOUND', '该专家还没有可下载的记忆文件');
+          if (listed.length > AGENT_PACKAGE_MAX_ENTRIES)
             fail('CONFLICT', `记忆文件数超过 ${AGENT_PACKAGE_MAX_ENTRIES} 个，无法打包下载`);
           const files: Record<string, string> = {};
           let total = 0;
-          for (const file of listed.files) {
-            const content = await readMemoryFile(
-              context.config.WORKSPACES_DIR,
-              row.slug,
-              file.name,
-            );
+          for (const f of listed) {
+            const content = await readMemoryFile(context.config.WORKSPACES_DIR, row.slug, f.name);
             if (!content) fail('NOT_FOUND', '记忆文件在下载过程中被删除');
             total += Buffer.byteLength(content.content, 'utf8');
             if (total > AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES)
-              fail(
-                'CONFLICT',
-                `记忆目录解压后超过 ${AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES} 字节，无法打包下载`,
-              );
-            files[file.name] = content.content;
+              fail('CONFLICT', `记忆目录解压后超过 ${AGENT_PACKAGE_MAX_UNCOMPRESSED_BYTES} 字节，无法打包下载`);
+            files[f.name] = content.content;
           }
           const body = encodePackage(files);
           if (body.byteLength > AGENT_PACKAGE_MAX_BYTES)
@@ -222,11 +182,7 @@ export function registerAgentsHttp(app: Hono<HttpEnv>): void {
           return body;
         },
       );
-      return attachmentResponse(
-        new Uint8Array(archive),
-        `${row.slug}-memory.zip`,
-        'application/zip',
-      );
+      return attachmentResponse(new Uint8Array(archive), `${row.slug}-memory.zip`, 'application/zip');
     },
   );
 }

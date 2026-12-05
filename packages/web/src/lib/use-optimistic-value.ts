@@ -1,38 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
-type PendingValue<T> = {
-  source: T;
-  current: T;
-};
+const isPromiseLike = (v: unknown): v is PromiseLike<unknown> =>
+  (typeof v === 'object' || typeof v === 'function') && v !== null && 'then' in v && typeof v.then === 'function';
 
-function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
-  return (
-    (typeof value === 'object' || typeof value === 'function') &&
-    value !== null &&
-    'then' in value &&
-    typeof value.then === 'function'
-  );
-}
-
-export function useOptimisticValue<T>(
-  value: T,
-): [T, (next: T, action?: () => unknown) => void, () => void] {
-  const [pending, setPending] = useState<PendingValue<T> | null>(null);
+export function useOptimisticValue<T>(value: T): [T, (next: T, action?: () => unknown) => void, () => void] {
+  const [pending, setPending] = useState<{ source: T; current: T } | null>(null);
   const tokenRef = useRef(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-
   const clearTimer = useCallback(() => {
     if (timerRef.current !== undefined) {
       clearTimeout(timerRef.current);
       timerRef.current = undefined;
     }
   }, []);
-
   useEffect(() => clearTimer, [clearTimer]);
-
-  if (pending !== null && !Object.is(pending.source, value)) {
-    setPending(null);
-  }
+  if (pending !== null && !Object.is(pending.source, value)) setPending(null);
 
   const reset = useCallback(() => {
     tokenRef.current += 1;
@@ -57,14 +39,11 @@ export function useOptimisticValue<T>(
         }
       };
       timerRef.current = setTimeout(settle, 0);
-      const result = action?.();
-      if (isPromiseLike(result)) {
-        void Promise.resolve(result).finally(settle);
-      }
+      const res = action?.();
+      if (isPromiseLike(res)) void Promise.resolve(res).finally(settle);
     },
     [clearTimer, value],
   );
 
-  const current = pending !== null && Object.is(pending.source, value) ? pending.current : value;
-  return [current, commit, reset];
+  return [pending !== null && Object.is(pending.source, value) ? pending.current : value, commit, reset];
 }

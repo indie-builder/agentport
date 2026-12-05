@@ -264,12 +264,6 @@
       "skillPath": "skills/vite/SKILL.md",
       "computedHash": "0817ddc0c50988b36d34c258f62e74b89d8117a02b61978a0ddc5782155b01e0"
     },
-    "vitest": {
-      "source": "antfu/skills",
-      "sourceType": "github",
-      "skillPath": "skills/vitest/SKILL.md",
-      "computedHash": ""
-    },
     "zustand-5": {
       "source": "prowler-cloud/prowler",
       "ref": "67aa9410127c7228fed304f3333b271808ba0c8d",

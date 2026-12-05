@@ -7,48 +7,26 @@ import {
 } from '@agentport/shared';
 import { Link } from '@tanstack/react-router';
 import { Activity, CircleAlert, Clock, Coins, Gauge, ShieldAlert, Timer } from 'lucide-react';
-import { type RefObject, useEffect, useMemo, useRef, useState } from 'react';
-import { Controller } from 'react-hook-form';
+import type { ReactNode, RefObject } from 'react';
 import { z } from 'zod';
 import { type DataColumn, DataTable } from '../../components/data-table.js';
-import { DraftGuardDialogs, useDraftGuard } from '../../components/draft-guard.js';
-import { InspectorSheet } from '../../components/inspector-sheet.js';
+import { SwitchField } from '../../components/form-dialog.js';
 import { MetricCard, MetricGrid } from '../../components/metric-card.js';
-import { PageNote, PageSection } from '../../components/page.js';
-import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
+import { PageSection } from '../../components/page.js';
+import { ErrorState, LoadingState } from '../../components/states.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { Button } from '../../components/ui/button.js';
-import {
-  Field,
-  FieldDescription,
-  FieldError,
-  FieldGroup,
-  FieldLabel,
-} from '../../components/ui/field.js';
-import {
-  NumberInput,
-  NumberInputControl,
-  NumberInputDecrement,
-  NumberInputGroup,
-  NumberInputIncrement,
-} from '../../components/ui/number-input.js';
-import { Switch } from '../../components/ui/switch.js';
+import { defined } from '../../components/ui/part-class.js';
 import { SegmentedToggle } from '../../components/view-toggle.js';
 import { errorMessage } from '../../lib/api.js';
 import { cn } from '../../lib/cn.js';
-import { useDialogClose } from '../../lib/dialog-guard.js';
-import { formatCost, formatDuration, formatPercent } from '../../lib/format.js';
-import {
-  useObservabilitySnapshot,
-  useSloSettings,
-  useUpdateSloSettings,
-} from '../../lib/queries.js';
+import * as F from '../../lib/format.js';
+import * as Q from '../../lib/queries.js';
 import { toastSuccess } from '../../lib/toast.js';
-import { useZodForm } from '../../lib/use-zod-form.js';
+import { idleEmpty, type NumSpec, RetryNote, SettingsNumDialog } from './_shared.js';
 
 export type ObservabilityWindowMinutes = 15 | 60 | 360 | 1440;
 export type ObservabilityTab = 'slo' | 'queues' | 'providers';
-
 export const OBSERVABILITY_WINDOW_OPTIONS = [
   { value: '15', label: '15 分钟' },
   { value: '60', label: '1 小时' },
@@ -56,37 +34,93 @@ export const OBSERVABILITY_WINDOW_OPTIONS = [
   { value: '1440', label: '24 小时' },
 ];
 
-const SLO_FORM_ID = 'operations-slo-form';
+const pct = z.number().min(0, '须在 0–100 之间').max(100, '须在 0–100 之间');
+const schema = sloSettingsSchema.extend({ runSuccessTarget: pct, providerErrorRateTarget: pct });
+const toPct = (r: number) => Number((r * 100).toFixed(2));
+const fromPct = (p: number) => Number((p / 100).toFixed(4));
+const fmtSlo = (k: SloStatus['key'], v: number | null) =>
+  v === null ? '无数据' : k === 'run_success' || k === 'provider_error_rate' ? F.formatPercent(v) : F.formatDuration(v);
+const act = (x: SloStatus) => (x.sampleSize ? x.actual : null);
+const sloOrd = (x: SloStatus) => (!x.sampleSize || x.ok === null ? 1 : x.ok ? 2 : 0);
+const txt = (v: ReactNode, cls = 'text-muted-foreground', title?: string) => (
+  <span className={cls} title={title}>
+    {v}
+  </span>
+);
+const sloSt = (x: SloStatus) =>
+  !x.sampleSize || x.ok === null ? (
+    <StatusBadge>无数据</StatusBadge>
+  ) : (
+    <StatusBadge tone={x.ok ? 'success' : 'danger'}>{x.ok ? '达标' : '未达标'}</StatusBadge>
+  );
+const pName = (p: ProviderMetric) => (
+  <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+    {txt(p.name, 'font-medium text-fg [overflow-wrap:anywhere]')}
+    <StatusBadge tone={p.enabled ? 'success' : 'default'}>{p.enabled ? '启用' : '停用'}</StatusBadge>
+  </span>
+);
+const pErr = (p: ProviderMetric) =>
+  p.lastError ? txt(p.lastError, 'text-xs text-danger [overflow-wrap:anywhere]', p.lastError) : txt('—');
+const qName = (q: QueueSnapshot) => txt(q.name, 'font-mono text-xs text-fg [overflow-wrap:anywhere]');
 
-const sloFormSchema = sloSettingsSchema.extend({
-  runSuccessTarget: z.number().min(0, '须在 0–100 之间').max(100, '须在 0–100 之间'),
-  providerErrorRateTarget: z.number().min(0, '须在 0–100 之间').max(100, '须在 0–100 之间'),
-});
+type Spec<T> = [
+  string,
+  string,
+  string,
+  ((r: T) => ReactNode) | null,
+  ((r: T) => string | number | null) | keyof T | null,
+  number?,
+];
+const cols = <T,>(specs: Spec<T>[]): DataColumn<T>[] =>
+  specs.map(([id, header, width, cell, sv, f = 0]) => ({
+    id,
+    header,
+    width,
+    ...(cell ? { cell } : {}),
+    ...(sv ? { sortValue: typeof sv === 'function' ? sv : (r: T) => r[sv] as string | number | null } : {}),
+    ...(f & 1 ? { numeric: true } : {}),
+    ...(f & 2 ? { locked: true } : {}),
+  }));
 
-function toPercent(ratio: number): number {
-  return Number((ratio * 100).toFixed(2));
-}
+const SLO_COLS = cols<SloStatus>([
+  ['label', 'SLO', 'minmax(160px,1.4fr)', (x) => txt(x.label, 'font-medium text-fg'), 'label', 2],
+  ['target', '目标', '100px', (x) => fmtSlo(x.key, x.target), 'target', 1],
+  ['actual', '实际', '100px', (x) => fmtSlo(x.key, act(x)), act, 1],
+  ['sampleSize', '样本量', '90px', (x) => txt(x.sampleSize), 'sampleSize', 1],
+  ['status', '状态', '96px', sloSt, sloOrd],
+]);
+const QUEUE_COLS = cols<QueueSnapshot>([
+  ['name', '队列', 'minmax(160px,1.4fr)', qName, 'name', 2],
+  ['waiting', '等待', '70px', null, 'waiting', 1],
+  ['active', '处理中', '76px', null, 'active', 1],
+  ['completed', '完成', '70px', null, 'completed', 1],
+  ['failed', '失败', '70px', null, 'failed', 1],
+  ['delayed', '延迟', '70px', null, 'delayed', 1],
+  ['oldestWaitingMs', '最老等待', '96px', (q) => F.formatDuration(q.oldestWaitingMs), 'oldestWaitingMs', 1],
+]);
+const PROVIDER_COLS = cols<ProviderMetric>([
+  ['name', '供应商', 'minmax(150px,1.2fr)', pName, 'name', 2],
+  ['priority', '优先级', '76px', null, 'priority', 1],
+  ['requests', '请求', '76px', null, 'requests', 1],
+  ['errorRate', '错误率', '84px', (p) => (p.requests ? F.formatPercent(p.errorRate) : txt('无数据')), 'errorRate', 1],
+  ['cost', '成本', '88px', (p) => F.formatCost(p.costUsd), 'costUsd', 1],
+  ['lastError', '最近错误', 'minmax(140px,1.4fr)', pErr, null],
+]);
 
-function fromPercent(percent: number): number {
-  return Number((percent / 100).toFixed(4));
-}
-
-function toFormValues(settings: SloSettings): SloSettings {
-  return {
-    ...settings,
-    runSuccessTarget: toPercent(settings.runSuccessTarget),
-    providerErrorRateTarget: toPercent(settings.providerErrorRateTarget),
-  };
-}
-
-function isPercentSlo(key: SloStatus['key']): boolean {
-  return key === 'run_success' || key === 'provider_error_rate';
-}
-
-function formatSloValue(key: SloStatus['key'], value: number | null): string {
-  if (value === null) return '无数据';
-  return isPercentSlo(key) ? formatPercent(value) : formatDuration(value);
-}
+const LINK =
+  'inline-flex min-w-0 items-center gap-2 rounded-item border border-line bg-surface px-3 py-1.5 text-sm text-muted-foreground transition-colors duration-150 ease-out-soft hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
+const TABS = [
+  { value: 'slo', label: 'SLO' },
+  { value: 'queues', label: '队列' },
+  { value: 'providers', label: '供应商' },
+] as const;
+const FIELDS: readonly NumSpec<SloSettings>[] = [
+  ['windowMinutes', '统计窗口（分钟）', 1, 'numeric', '5–1440 分钟。'],
+  ['runSuccessTarget', '成功率目标（%）', 0.5, 'decimal', '0–100%，例如 95。'],
+  ['runP95LatencyMs', 'P95 目标（ms）', 1, 'numeric'],
+  ['queueOldestWaitMs', '队列等待目标（ms）', 1, 'numeric'],
+  ['providerErrorRateTarget', '供应商错误率目标（%）', 0.5, 'decimal', '0–100%，例如 5。'],
+];
 
 export interface ObservabilitySectionProps {
   windowMinutes: ObservabilityWindowMinutes;
@@ -99,761 +133,178 @@ export interface ObservabilitySectionProps {
   sloButtonRef?: RefObject<HTMLButtonElement | null> | undefined;
 }
 
-export function ObservabilitySection({
-  windowMinutes,
-  obsTab,
-  onObsTabChange,
-  sloOpen,
-  onSloOpenChange,
-  canManage,
-  sloButtonRef,
-}: ObservabilitySectionProps) {
-  const snapshot = useObservabilitySnapshot(windowMinutes);
-  const slo = useSloSettings();
-  const data = snapshot.data;
-
-  const oldestQueueWait =
-    data && data.queues.length > 0
-      ? data.queues.reduce<number | null>((oldest, queue) => {
-          if (queue.oldestWaitingMs === null) return oldest;
-          return oldest === null ? queue.oldestWaitingMs : Math.max(oldest, queue.oldestWaitingMs);
-        }, null)
-      : null;
-
-  const sloColumns = useMemo<DataColumn<SloStatus>[]>(
-    () => [
-      {
-        id: 'label',
-        header: 'SLO',
-        locked: true,
-        width: 'minmax(160px,1.4fr)',
-        sortValue: (item) => item.label,
-        cell: (item) => <span className="font-medium text-fg">{item.label}</span>,
-      },
-      {
-        id: 'target',
-        header: '目标',
-        numeric: true,
-        width: '100px',
-        sortValue: (item) => item.target,
-        cell: (item) => formatSloValue(item.key, item.target),
-      },
-      {
-        id: 'actual',
-        header: '实际',
-        numeric: true,
-        width: '100px',
-        sortValue: (item) => (item.sampleSize === 0 ? null : item.actual),
-        cell: (item) => (item.sampleSize === 0 ? '无数据' : formatSloValue(item.key, item.actual)),
-      },
-      {
-        id: 'sampleSize',
-        header: '样本量',
-        numeric: true,
-        width: '90px',
-        sortValue: (item) => item.sampleSize,
-        cell: (item) => <span className="text-muted-foreground">{item.sampleSize}</span>,
-      },
-      {
-        id: 'status',
-        header: '状态',
-        width: '96px',
-        sortValue: (item) => (item.sampleSize === 0 || item.ok === null ? 1 : item.ok ? 2 : 0),
-        cell: (item) =>
-          item.sampleSize === 0 || item.ok === null ? (
-            <StatusBadge>无数据</StatusBadge>
-          ) : item.ok ? (
-            <StatusBadge tone="success">达标</StatusBadge>
-          ) : (
-            <StatusBadge tone="danger">未达标</StatusBadge>
-          ),
-      },
-    ],
-    [],
+export function ObservabilitySection(p: ObservabilitySectionProps) {
+  const snap = Q.useObservabilitySnapshot(p.windowMinutes);
+  const slo = Q.useSloSettings();
+  const update = Q.useUpdateSloSettings();
+  const d = snap.data;
+  const maxWait =
+    d?.queues.reduce<number | null>(
+      (m, q) => (q.oldestWaitingMs === null ? m : m === null ? q.oldestWaitingMs : Math.max(m, q.oldestWaitingMs)),
+      null,
+    ) ?? null;
+  const r = d?.runs;
+  const okHint = r?.finished ? `${r.succeeded} / ${r.finished} 成功 · ${r.failed} 失败` : null;
+  const metrics =
+    d && r
+      ? ([
+          ['运行成功率', r.finished ? F.formatPercent(r.successRate) : '无数据', okHint, Activity],
+          [
+            'P95 延迟',
+            r.p95LatencyMs === null ? '无数据' : F.formatDuration(r.p95LatencyMs),
+            r.total ? `${r.total} 次运行` : null,
+            Timer,
+          ],
+          [
+            '队列最老等待',
+            maxWait === null ? '无数据' : F.formatDuration(maxWait),
+            d.queues.length ? `${d.queues.length} 个队列（实时）` : null,
+            Clock,
+          ],
+          ['成本', F.formatCost(r.costUsd), null, Coins],
+        ] as const)
+      : [];
+  const alerts = d
+    ? ([
+        [
+          '/security',
+          { tab: 'violations' as const },
+          ShieldAlert,
+          '未处理违规',
+          d.alerts.openViolations,
+          'text-danger',
+        ],
+        ['/security', { tab: 'approvals' as const }, Clock, '待审批', d.alerts.pendingApprovals, 'text-warning'],
+        ['/notifications', undefined, CircleAlert, '最近运维告警', d.alerts.recentOpsAlerts, 'text-danger'],
+      ] as const)
+    : [];
+  const sloBtn =
+    p.canManage && slo.data ? (
+      <Button variant="outline" size="sm" onClick={() => p.onSloOpenChange(true)}>
+        前往 SLO 设置
+      </Button>
+    ) : undefined;
+  const ic = (Icon: typeof Gauge) => <Icon className="size-5" aria-hidden="true" />;
+  const tabEl = !d ? null : p.obsTab === 'slo' ? (
+    <>
+      {slo.isError && <ErrorState error={slo.error} onRetry={() => void slo.refetch()} title="SLO 设置没有加载出来" />}
+      {!d.sloEnabled ? (
+        idleEmpty(ic(Gauge), 'SLO 告警已停用', '启用后将按窗口评估达标率并触发告警。', sloBtn)
+      ) : !d.slo.length ? (
+        idleEmpty(ic(Gauge), '当前窗口内没有样本读数', '窗口内没有样本时，SLO 会显示无数据而不是达标。')
+      ) : (
+        <DataTable
+          rows={d.slo}
+          columns={SLO_COLS}
+          rowKey={(x) => x.key}
+          label="SLO 状态"
+          storageKey="pace.observability.slo-columns"
+          hideRowCount
+        />
+      )}
+    </>
+  ) : p.obsTab === 'queues' ? (
+    d.queues.length ? (
+      <DataTable
+        rows={d.queues}
+        columns={QUEUE_COLS}
+        rowKey={(q) => q.name}
+        label="队列"
+        storageKey="pace.observability.queue-columns"
+        hideRowCount
+      />
+    ) : (
+      idleEmpty(ic(Clock), '当前没有活跃队列读数')
+    )
+  ) : d.providers.length ? (
+    <DataTable
+      rows={d.providers}
+      columns={PROVIDER_COLS}
+      rowKey={(x) => x.providerId}
+      label="供应商指标"
+      storageKey="pace.observability.provider-columns"
+      hideRowCount
+    />
+  ) : (
+    idleEmpty(ic(Coins), '窗口内没有供应商请求')
   );
 
-  const queueColumns = useMemo<DataColumn<QueueSnapshot>[]>(
-    () => [
-      {
-        id: 'name',
-        header: '队列',
-        locked: true,
-        width: 'minmax(160px,1.4fr)',
-        sortValue: (queue) => queue.name,
-        cell: (queue) => (
-          <span className="font-mono text-xs text-fg [overflow-wrap:anywhere]">{queue.name}</span>
-        ),
-      },
-      {
-        id: 'waiting',
-        header: '等待',
-        numeric: true,
-        width: '70px',
-        sortValue: (queue) => queue.waiting,
-        cell: (queue) => queue.waiting,
-      },
-      {
-        id: 'active',
-        header: '处理中',
-        numeric: true,
-        width: '76px',
-        sortValue: (queue) => queue.active,
-        cell: (queue) => queue.active,
-      },
-      {
-        id: 'completed',
-        header: '完成',
-        numeric: true,
-        width: '70px',
-        sortValue: (queue) => queue.completed,
-        cell: (queue) => queue.completed,
-      },
-      {
-        id: 'failed',
-        header: '失败',
-        numeric: true,
-        width: '70px',
-        sortValue: (queue) => queue.failed,
-        cell: (queue) => queue.failed,
-      },
-      {
-        id: 'delayed',
-        header: '延迟',
-        numeric: true,
-        width: '70px',
-        sortValue: (queue) => queue.delayed,
-        cell: (queue) => queue.delayed,
-      },
-      {
-        id: 'oldestWaitingMs',
-        header: '最老等待',
-        numeric: true,
-        width: '96px',
-        sortValue: (queue) => queue.oldestWaitingMs,
-        cell: (queue) => formatDuration(queue.oldestWaitingMs),
-      },
-    ],
-    [],
-  );
-
-  const providerColumns = useMemo<DataColumn<ProviderMetric>[]>(
-    () => [
-      {
-        id: 'name',
-        header: '供应商',
-        locked: true,
-        width: 'minmax(150px,1.2fr)',
-        sortValue: (provider) => provider.name,
-        cell: (provider) => (
-          <span className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <span className="font-medium text-fg [overflow-wrap:anywhere]">{provider.name}</span>
-            <StatusBadge tone={provider.enabled ? 'success' : 'default'}>
-              {provider.enabled ? '启用' : '停用'}
-            </StatusBadge>
-          </span>
-        ),
-      },
-      {
-        id: 'priority',
-        header: '优先级',
-        numeric: true,
-        width: '76px',
-        sortValue: (provider) => provider.priority,
-        cell: (provider) => provider.priority,
-      },
-      {
-        id: 'requests',
-        header: '请求',
-        numeric: true,
-        width: '76px',
-        sortValue: (provider) => provider.requests,
-        cell: (provider) => provider.requests,
-      },
-      {
-        id: 'errorRate',
-        header: '错误率',
-        numeric: true,
-        width: '84px',
-        sortValue: (provider) => provider.errorRate,
-        cell: (provider) =>
-          provider.requests === 0 ? (
-            <span className="text-muted-foreground">无数据</span>
-          ) : (
-            formatPercent(provider.errorRate)
-          ),
-      },
-      {
-        id: 'cost',
-        header: '成本',
-        numeric: true,
-        width: '88px',
-        sortValue: (provider) => provider.costUsd,
-        cell: (provider) => formatCost(provider.costUsd),
-      },
-      {
-        id: 'lastError',
-        header: '最近错误',
-        width: 'minmax(140px,1.4fr)',
-        cell: (provider) =>
-          provider.lastError ? (
-            <span
-              className="text-xs text-danger [overflow-wrap:anywhere]"
-              title={provider.lastError}
-            >
-              {provider.lastError}
-            </span>
-          ) : (
-            <span className="text-muted-foreground">—</span>
-          ),
-      },
-    ],
-    [],
-  );
-
-  const alertLinkClassName =
-    'inline-flex min-w-0 items-center gap-2 rounded-item border border-line bg-surface px-3 py-1.5 text-sm text-muted-foreground transition-colors duration-150 ease-out-soft hover:bg-hover hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
-
+  const toDefaults = (s: SloSettings): SloSettings => ({
+    ...s,
+    runSuccessTarget: toPct(s.runSuccessTarget),
+    providerErrorRateTarget: toPct(s.providerErrorRateTarget),
+  });
   return (
     <>
-      {snapshot.isError && !data ? (
-        <ErrorState
-          error={snapshot.error}
-          onRetry={() => void snapshot.refetch()}
-          title="观测数据没有加载出来"
-        />
-      ) : null}
-      {snapshot.isPending ? <LoadingState rows={3} /> : null}
-      {snapshot.isError && data ? (
-        <PageNote
-          tone="danger"
-          title="刷新失败，保留上次读数"
-          description={errorMessage(snapshot.error)}
-          action={
-            <Button variant="outline" size="sm" onClick={() => void snapshot.refetch()}>
-              重试
-            </Button>
-          }
-        />
-      ) : null}
-
-      {data ? (
+      {snap.isError && !d && (
+        <ErrorState error={snap.error} onRetry={() => void snap.refetch()} title="观测数据没有加载出来" />
+      )}
+      {snap.isPending && <LoadingState rows={3} />}
+      {snap.isError && d && (
+        <RetryNote title="刷新失败，保留上次读数" desc={errorMessage(snap.error)} onRetry={snap.refetch} />
+      )}
+      {d && (
         <>
           <MetricGrid columns={4}>
-            {[
-              {
-                label: '运行成功率',
-                value: data.runs.finished === 0 ? '无数据' : formatPercent(data.runs.successRate),
-                hint:
-                  data.runs.finished === 0
-                    ? null
-                    : `${data.runs.succeeded} / ${data.runs.finished} 成功 · ${data.runs.failed} 失败`,
-                icon: Activity,
-              },
-              {
-                label: 'P95 延迟',
-                value:
-                  data.runs.p95LatencyMs === null
-                    ? '无数据'
-                    : formatDuration(data.runs.p95LatencyMs),
-                hint: data.runs.total > 0 ? `${data.runs.total} 次运行` : null,
-                icon: Timer,
-              },
-              {
-                label: '队列最老等待',
-                value: oldestQueueWait === null ? '无数据' : formatDuration(oldestQueueWait),
-                hint: data.queues.length > 0 ? `${data.queues.length} 个队列（实时）` : null,
-                icon: Clock,
-              },
-              {
-                label: '成本',
-                value: formatCost(data.runs.costUsd),
-                hint: null,
-                icon: Coins,
-              },
-            ].map(({ label, value, hint, icon }) => (
+            {metrics.map(([label, value, hint, icon]) => (
               <MetricCard key={label} label={label} value={value} hint={hint} icon={icon} />
             ))}
           </MetricGrid>
-
           <nav aria-label="告警摘要" className="flex flex-wrap items-center gap-2">
-            <Link to="/security" search={{ tab: 'violations' }} className={alertLinkClassName}>
-              <ShieldAlert className="size-4 shrink-0" aria-hidden="true" />
-              <span>未处理违规</span>
-              <span
-                className={cn(
-                  'font-mono text-sm font-medium tabular-nums',
-                  data.alerts.openViolations > 0 ? 'text-danger' : 'text-fg',
-                )}
-              >
-                {data.alerts.openViolations}
-              </span>
-            </Link>
-            <Link to="/security" search={{ tab: 'approvals' }} className={alertLinkClassName}>
-              <Clock className="size-4 shrink-0" aria-hidden="true" />
-              <span>待审批</span>
-              <span
-                className={cn(
-                  'font-mono text-sm font-medium tabular-nums',
-                  data.alerts.pendingApprovals > 0 ? 'text-warning' : 'text-fg',
-                )}
-              >
-                {data.alerts.pendingApprovals}
-              </span>
-            </Link>
-            <Link to="/notifications" className={alertLinkClassName}>
-              <CircleAlert className="size-4 shrink-0" aria-hidden="true" />
-              <span>最近运维告警</span>
-              <span
-                className={cn(
-                  'font-mono text-sm font-medium tabular-nums',
-                  data.alerts.recentOpsAlerts > 0 ? 'text-danger' : 'text-fg',
-                )}
-              >
-                {data.alerts.recentOpsAlerts}
-              </span>
-            </Link>
+            {alerts.map(([to, search, Icon, label, count, tone]) => (
+              <Link key={label} to={to} {...(search ? { search } : {})} className={LINK}>
+                <Icon className="size-4 shrink-0" aria-hidden="true" />
+                <span>{label}</span>
+                <span className={cn('font-mono text-sm font-medium tabular-nums', count > 0 ? tone : 'text-fg')}>
+                  {count}
+                </span>
+              </Link>
+            ))}
           </nav>
-
           <PageSection
             divided={false}
             title="指标明细"
-            {...(obsTab === 'slo' ? { description: `评估窗口 ${data.sloWindowMinutes} 分钟` } : {})}
-            actions={
-              <SegmentedToggle
-                label="切换区段"
-                value={obsTab}
-                options={[
-                  { value: 'slo', label: 'SLO' },
-                  { value: 'queues', label: '队列' },
-                  { value: 'providers', label: '供应商' },
-                ]}
-                onChange={onObsTabChange}
-              />
-            }
+            {...(p.obsTab === 'slo' ? { description: `评估窗口 ${d.sloWindowMinutes} 分钟` } : {})}
+            actions={<SegmentedToggle label="切换区段" value={p.obsTab} options={TABS} onChange={p.onObsTabChange} />}
           >
-            {obsTab === 'slo' ? (
-              <>
-                {slo.isError ? (
-                  <ErrorState
-                    error={slo.error}
-                    onRetry={() => void slo.refetch()}
-                    title="SLO 设置没有加载出来"
-                  />
-                ) : null}
-                {!data.sloEnabled ? (
-                  <EmptyState
-                    variant="idle"
-                    scale="section"
-                    icon={<Gauge className="size-5" aria-hidden="true" />}
-                    title="SLO 告警已停用"
-                    description="启用后将按窗口评估达标率并触发告警。"
-                    action={
-                      canManage && slo.data ? (
-                        <Button variant="outline" size="sm" onClick={() => onSloOpenChange(true)}>
-                          前往 SLO 设置
-                        </Button>
-                      ) : undefined
-                    }
-                  />
-                ) : data.slo.length === 0 ? (
-                  <EmptyState
-                    variant="idle"
-                    scale="section"
-                    icon={<Gauge className="size-5" aria-hidden="true" />}
-                    title="当前窗口内没有样本读数"
-                    description="窗口内没有样本时，SLO 会显示无数据而不是达标。"
-                  />
-                ) : (
-                  <DataTable
-                    rows={data.slo}
-                    columns={sloColumns}
-                    rowKey={(item) => item.key}
-                    label="SLO 状态"
-                    storageKey="pace.observability.slo-columns"
-                    hideRowCount
-                  />
-                )}
-              </>
-            ) : null}
-
-            {obsTab === 'queues' ? (
-              data.queues.length === 0 ? (
-                <EmptyState
-                  variant="idle"
-                  scale="section"
-                  icon={<Clock className="size-5" aria-hidden="true" />}
-                  title="当前没有活跃队列读数"
-                />
-              ) : (
-                <DataTable
-                  rows={data.queues}
-                  columns={queueColumns}
-                  rowKey={(queue) => queue.name}
-                  label="队列"
-                  storageKey="pace.observability.queue-columns"
-                  hideRowCount
-                />
-              )
-            ) : null}
-
-            {obsTab === 'providers' ? (
-              data.providers.length === 0 ? (
-                <EmptyState
-                  variant="idle"
-                  scale="section"
-                  icon={<Coins className="size-5" aria-hidden="true" />}
-                  title="窗口内没有供应商请求"
-                />
-              ) : (
-                <DataTable
-                  rows={data.providers}
-                  columns={providerColumns}
-                  rowKey={(provider) => provider.providerId}
-                  label="供应商指标"
-                  storageKey="pace.observability.provider-columns"
-                  hideRowCount
-                />
-              )
-            ) : null}
+            {tabEl}
           </PageSection>
         </>
-      ) : null}
-
-      {sloOpen ? (
-        <SloSettingsSheet
-          onClosed={() => onSloOpenChange(false)}
-          {...(sloButtonRef
-            ? {
-                finalFocus: () => (sloButtonRef.current?.isConnected ? sloButtonRef.current : null),
-              }
-            : {})}
+      )}
+      {p.sloOpen && (
+        <SettingsNumDialog
+          onClose={() => p.onSloOpenChange(false)}
+          title="SLO 设置"
+          desc="目标用于评估观测窗口；无样本时显示无数据。"
+          query={slo}
+          errorTitle="SLO 设置没有加载出来"
+          schema={schema}
+          toDefaults={toDefaults}
+          draft="填写的 SLO 设置会丢失。"
+          submitLabel="保存设置"
+          pendingLabel="正在保存…"
+          fields={FIELDS}
+          stepper
+          {...defined({ triggerRef: p.sloButtonRef })}
+          before={(form, off) => (
+            <SwitchField
+              control={form.control}
+              name="enabled"
+              label="启用 SLO 告警"
+              disabled={off}
+              className="items-center gap-3"
+            />
+          )}
+          onSubmit={async (v) => {
+            await update.mutateAsync({
+              ...v,
+              runSuccessTarget: fromPct(v.runSuccessTarget),
+              providerErrorRateTarget: fromPct(v.providerErrorRateTarget),
+            });
+            toastSuccess('SLO 设置已保存');
+          }}
         />
-      ) : null}
-    </>
-  );
-}
-
-function SloSettingsSheet({
-  onClosed,
-  finalFocus,
-}: {
-  onClosed: () => void;
-  finalFocus?: () => HTMLElement | null;
-}) {
-  const dialog = useDialogClose(onClosed);
-  const slo = useSloSettings();
-  const settings = slo.data;
-  const update = useUpdateSloSettings();
-  const { control, handleSubmit, reset, formState } = useZodForm(sloFormSchema, {
-    defaultValues: settings
-      ? toFormValues(settings)
-      : {
-          enabled: true,
-          windowMinutes: 60,
-          runSuccessTarget: 95,
-          runP95LatencyMs: 120_000,
-          queueOldestWaitMs: 60_000,
-          providerErrorRateTarget: 5,
-        },
-  });
-  const { errors, isDirty } = formState;
-  const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
-  const pending = update.isPending && !saved;
-  const dirty = !saved && Boolean(settings) && isDirty;
-  const guard = useDraftGuard(dirty, pending, dialog.close);
-
-  const settingsRef = useRef(settings);
-  useEffect(() => {
-    if (!settings || settingsRef.current === settings) return;
-    settingsRef.current = settings;
-    if (!isDirty) {
-      reset(toFormValues(settings));
-    }
-  }, [settings, isDirty, reset]);
-
-  const submit = handleSubmit(
-    async (values) => {
-      if (pending) return;
-      setError(null);
-      try {
-        await update.mutateAsync({
-          ...values,
-          runSuccessTarget: fromPercent(values.runSuccessTarget),
-          providerErrorRateTarget: fromPercent(values.providerErrorRateTarget),
-        });
-        toastSuccess('SLO 设置已保存');
-        setSaved(true);
-        guard.finish();
-      } catch (cause) {
-        setError(errorMessage(cause));
-      }
-    },
-    () => setError(null),
-  );
-
-  const footer = settings ? (
-    <div className="flex items-center justify-end gap-2">
-      <Button type="button" variant="outline" disabled={pending} onClick={guard.close}>
-        取消
-      </Button>
-      <Button type="submit" form={SLO_FORM_ID} disabled={pending} aria-busy={pending}>
-        {pending ? '正在保存…' : '保存设置'}
-      </Button>
-    </div>
-  ) : undefined;
-
-  return (
-    <>
-      <InspectorSheet
-        size="sm"
-        open={dialog.open}
-        onOpenChange={(next) => {
-          if (!next) guard.close();
-        }}
-        onOpenChangeComplete={dialog.onOpenChangeComplete}
-        title="SLO 设置"
-        description="目标用于评估观测窗口；无样本时显示无数据。"
-        closeDisabled={pending}
-        {...(finalFocus === undefined ? {} : { finalFocus })}
-        {...(footer === undefined ? {} : { footer })}
-      >
-        {slo.isPending ? (
-          <LoadingState rows={4} />
-        ) : settings ? (
-          <form
-            id={SLO_FORM_ID}
-            aria-label="SLO 设置"
-            noValidate
-            onSubmit={(event) => {
-              event.preventDefault();
-              void submit();
-            }}
-          >
-            <FieldGroup className="gap-5">
-              <Field
-                orientation="horizontal"
-                className="items-center gap-3"
-                data-disabled={pending}
-              >
-                <FieldLabel htmlFor="slo-enabled">启用 SLO 告警</FieldLabel>
-                <Controller
-                  control={control}
-                  name="enabled"
-                  render={({ field }) => (
-                    <Switch
-                      id="slo-enabled"
-                      ref={field.ref}
-                      checked={field.value}
-                      disabled={pending}
-                      onCheckedChange={field.onChange}
-                      onBlur={field.onBlur}
-                    />
-                  )}
-                />
-              </Field>
-
-              <Field data-invalid={Boolean(errors.windowMinutes)} data-disabled={pending}>
-                <FieldLabel htmlFor="slo-window">统计窗口（分钟）</FieldLabel>
-                <Controller
-                  control={control}
-                  name="windowMinutes"
-                  render={({ field }) => (
-                    <NumberInput
-                      name={field.name}
-                      value={Number.isFinite(field.value) ? field.value : null}
-                      onValueChange={(next, details) => {
-                        if (details?.reason === 'input-commit') {
-                          details.cancel();
-                          return;
-                        }
-                        field.onChange(next ?? Number.NaN);
-                      }}
-                      step={1}
-                      disabled={pending}
-                    >
-                      <NumberInputGroup>
-                        <NumberInputDecrement />
-                        <NumberInputControl
-                          ref={field.ref}
-                          id="slo-window"
-                          inputMode="numeric"
-                          onBlur={field.onBlur}
-                          aria-invalid={Boolean(errors.windowMinutes)}
-                        />
-                        <NumberInputIncrement />
-                      </NumberInputGroup>
-                    </NumberInput>
-                  )}
-                />
-                <FieldDescription id="slo-window-hint">5–1440 分钟。</FieldDescription>
-                <FieldError id="slo-window-error">{errors.windowMinutes?.message}</FieldError>
-              </Field>
-
-              <Field data-invalid={Boolean(errors.runSuccessTarget)} data-disabled={pending}>
-                <FieldLabel htmlFor="slo-success-target">成功率目标（%）</FieldLabel>
-                <Controller
-                  control={control}
-                  name="runSuccessTarget"
-                  render={({ field }) => (
-                    <NumberInput
-                      name={field.name}
-                      value={Number.isFinite(field.value) ? field.value : null}
-                      onValueChange={(next, details) => {
-                        if (details?.reason === 'input-commit') {
-                          details.cancel();
-                          return;
-                        }
-                        field.onChange(next ?? Number.NaN);
-                      }}
-                      step={0.5}
-                      disabled={pending}
-                    >
-                      <NumberInputGroup>
-                        <NumberInputDecrement />
-                        <NumberInputControl
-                          ref={field.ref}
-                          id="slo-success-target"
-                          inputMode="decimal"
-                          onBlur={field.onBlur}
-                          aria-invalid={Boolean(errors.runSuccessTarget)}
-                        />
-                        <NumberInputIncrement />
-                      </NumberInputGroup>
-                    </NumberInput>
-                  )}
-                />
-                <FieldDescription id="slo-success-hint">0–100%，例如 95。</FieldDescription>
-                <FieldError id="slo-success-target-error">
-                  {errors.runSuccessTarget?.message}
-                </FieldError>
-              </Field>
-
-              <Field data-invalid={Boolean(errors.runP95LatencyMs)} data-disabled={pending}>
-                <FieldLabel htmlFor="slo-p95">P95 目标（ms）</FieldLabel>
-                <Controller
-                  control={control}
-                  name="runP95LatencyMs"
-                  render={({ field }) => (
-                    <NumberInput
-                      name={field.name}
-                      value={Number.isFinite(field.value) ? field.value : null}
-                      onValueChange={(next, details) => {
-                        if (details?.reason === 'input-commit') {
-                          details.cancel();
-                          return;
-                        }
-                        field.onChange(next ?? Number.NaN);
-                      }}
-                      step={1}
-                      disabled={pending}
-                    >
-                      <NumberInputGroup>
-                        <NumberInputDecrement />
-                        <NumberInputControl
-                          ref={field.ref}
-                          id="slo-p95"
-                          inputMode="numeric"
-                          onBlur={field.onBlur}
-                          aria-invalid={Boolean(errors.runP95LatencyMs)}
-                        />
-                        <NumberInputIncrement />
-                      </NumberInputGroup>
-                    </NumberInput>
-                  )}
-                />
-                <FieldError id="slo-p95-error">{errors.runP95LatencyMs?.message}</FieldError>
-              </Field>
-
-              <Field data-invalid={Boolean(errors.queueOldestWaitMs)} data-disabled={pending}>
-                <FieldLabel htmlFor="slo-queue-wait">队列等待目标（ms）</FieldLabel>
-                <Controller
-                  control={control}
-                  name="queueOldestWaitMs"
-                  render={({ field }) => (
-                    <NumberInput
-                      name={field.name}
-                      value={Number.isFinite(field.value) ? field.value : null}
-                      onValueChange={(next, details) => {
-                        if (details?.reason === 'input-commit') {
-                          details.cancel();
-                          return;
-                        }
-                        field.onChange(next ?? Number.NaN);
-                      }}
-                      step={1}
-                      disabled={pending}
-                    >
-                      <NumberInputGroup>
-                        <NumberInputDecrement />
-                        <NumberInputControl
-                          ref={field.ref}
-                          id="slo-queue-wait"
-                          inputMode="numeric"
-                          onBlur={field.onBlur}
-                          aria-invalid={Boolean(errors.queueOldestWaitMs)}
-                        />
-                        <NumberInputIncrement />
-                      </NumberInputGroup>
-                    </NumberInput>
-                  )}
-                />
-                <FieldError id="slo-queue-wait-error">
-                  {errors.queueOldestWaitMs?.message}
-                </FieldError>
-              </Field>
-
-              <Field data-invalid={Boolean(errors.providerErrorRateTarget)} data-disabled={pending}>
-                <FieldLabel htmlFor="slo-provider-error">供应商错误率目标（%）</FieldLabel>
-                <Controller
-                  control={control}
-                  name="providerErrorRateTarget"
-                  render={({ field }) => (
-                    <NumberInput
-                      name={field.name}
-                      value={Number.isFinite(field.value) ? field.value : null}
-                      onValueChange={(next, details) => {
-                        if (details?.reason === 'input-commit') {
-                          details.cancel();
-                          return;
-                        }
-                        field.onChange(next ?? Number.NaN);
-                      }}
-                      step={0.5}
-                      disabled={pending}
-                    >
-                      <NumberInputGroup>
-                        <NumberInputDecrement />
-                        <NumberInputControl
-                          ref={field.ref}
-                          id="slo-provider-error"
-                          inputMode="decimal"
-                          onBlur={field.onBlur}
-                          aria-invalid={Boolean(errors.providerErrorRateTarget)}
-                        />
-                        <NumberInputIncrement />
-                      </NumberInputGroup>
-                    </NumberInput>
-                  )}
-                />
-                <FieldDescription id="slo-provider-error-hint">0–100%，例如 5。</FieldDescription>
-                <FieldError id="slo-provider-error-error">
-                  {errors.providerErrorRateTarget?.message}
-                </FieldError>
-              </Field>
-
-              <FieldError>{error ?? undefined}</FieldError>
-            </FieldGroup>
-          </form>
-        ) : (
-          <ErrorState
-            error={slo.error}
-            onRetry={() => void slo.refetch()}
-            title="SLO 设置没有加载出来"
-          />
-        )}
-      </InspectorSheet>
-      <DraftGuardDialogs guard={guard} draft="填写的 SLO 设置会丢失。" pending={pending} />
+      )}
     </>
   );
 }

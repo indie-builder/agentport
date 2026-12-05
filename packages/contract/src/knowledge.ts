@@ -1,260 +1,120 @@
-import {
-  cronSchema,
-  cursorPageSchema,
-  ERROR_META,
-  type ErrorCode,
-  httpUrlSchema,
-  idParams,
-  knowledgeBaseInputSchema,
-  knowledgeBaseSchema,
-  knowledgeBaseSettingsSchema,
-  knowledgeBaseStatusSchema,
-  knowledgeBaseSummarySchema,
-  knowledgeChunkKindSchema,
-  knowledgeChunkSchema,
-  knowledgeDocumentSchema,
-  knowledgeDocumentStatusSchema,
-  knowledgeDocumentVersionSchema,
-  knowledgeEmbeddingProtocolSchema,
-  knowledgeFaqImportInputSchema,
-  knowledgeFaqImportIssueSchema,
-  knowledgeFaqImportResponseSchema,
-  knowledgeFaqImportResultSchema,
-  knowledgeFaqInputSchema,
-  knowledgeFaqSchema,
-  knowledgeImageProcessingPatchSchema,
-  knowledgeJobSchema,
-  knowledgeJobStatusSchema,
-  knowledgeModelProfileKindSchema,
-  knowledgeModelProfileSelectionSchema,
-  knowledgeParseStatusSchema,
-  knowledgeSearchQuerySchema,
-  knowledgeSearchResultSchema,
-  knowledgeSearchWarningSchema,
-  knowledgeSourceConfigTypeSchema,
-  knowledgeSourceInputSchema,
-  knowledgeSourceRangeInputSchema,
-  knowledgeSourceStatusSchema,
-  knowledgeSyncItemSchema,
-  knowledgeSyncItemStatusSchema,
-  knowledgeTargetKindSchema,
-  knowledgeWikiGraphSchema,
-  knowledgeWikiLinksResultSchema,
-  knowledgeWikiPageStatusSchema,
-  knowledgeWikiVersionDiffSchema,
-  pageQuerySchema,
-  problemSchema,
-  slugSchema,
-} from '@agentport/shared';
+import * as S from '@agentport/shared';
 import { z } from 'zod';
-import { contractProcedure } from './base.js';
-import { contractErrors, domainErrors } from './errors.js';
+import * as B from './base.js';
 
-const folderParams = z.object({ folderId: z.string().min(1) });
-const documentParams = z.object({ documentId: z.string().min(1) });
-const chunkParams = z.object({ chunkId: z.string().min(1) });
-const versionParams = z.object({ versionId: z.string().min(1) });
-const jobParams = z.object({ jobId: z.string().min(1) });
-const profileParams = z.object({ profileId: z.string().min(1) });
-const sourceParams = z.object({ sourceId: z.string().min(1) });
-const wikiPageParams = z.object({ pageId: z.string().min(1) });
-const staleProcedure = contractProcedure.errors(domainErrors('CONFLICT_STALE'));
+const { arr, bool, C, CS, enm, ep, id, int, ne, nId, nStr, obj, pageOf, pq, scope, scopeA, str, trim, voidOut } = B;
 
-export const knowledgeBaseActivityItemSchema = z.object({
-  id: z.string(),
-  action: z.string(),
-  actor: z.string(),
-  status: z.string(),
-  targetKind: z.enum(['base', 'document', 'tag']),
-  createdAt: z.string(),
+const E_BC = ['BUDGET_EXCEEDED', 'CONFLICT'] as const;
+const E_S = ['CONFLICT_STALE'] as const;
+const E_URL = ['INVALID_URL', 'BUDGET_EXCEEDED', 'CONFLICT'] as const;
+const E_IMP = ['BUDGET_EXCEEDED', 'CONFLICT', 'CONFLICT_STALE'] as const;
+const KR = 'read';
+const KM = 'content.manage';
+const KX = 'execute';
+const KP = 'publish';
+const KS = 'sources.manage';
+
+const boolStr = (def: 'true' | 'false') =>
+  enm('true false')
+    .default(def)
+    .transform((v) => v === 'true');
+const arrStr = <T extends z.ZodType>(item: T, def: unknown[] = []) =>
+  z.preprocess((v) => (v === undefined ? def : Array.isArray(v) ? v : [v]), def.length ? arr(item).min(1) : arr(item));
+const trimTitle = trim(300);
+const trimName = trim(120);
+const tagArr = arr(trim(64)).max(50);
+const defFolder = nId.default(null);
+const ovrDef = bool.default(false);
+const nonEmptyContent = str.max(200_000).refine((v) => v.trim().length > 0, '正文不能为空');
+
+const activityItem = obj({
+  ...B.strs('id action actor status createdAt'),
+  targetKind: enm('base document tag'),
 });
-
-export type KnowledgeBaseActivityItem = z.infer<typeof knowledgeBaseActivityItemSchema>;
-
-export const knowledgeImageAssetSchema = z.object({
-  documentId: z.string(),
-  documentTitle: z.string(),
-  versionId: z.string(),
-  name: z.string(),
-  mimeType: z.string(),
-  page: z.number().int().nullable(),
-  caption: z.string().nullable(),
-  ocrText: z.string().nullable(),
-  createdAt: z.string(),
+export type KnowledgeBaseActivityItem = z.infer<typeof activityItem>;
+const imageAsset = obj({
+  ...B.strs('documentId documentTitle versionId name mimeType createdAt'),
+  page: B.nInt,
+  ...B.nStrs('caption ocrText'),
 });
+export type KnowledgeImageAsset = z.infer<typeof imageAsset>;
 
-export type KnowledgeImageAsset = z.infer<typeof knowledgeImageAssetSchema>;
-
-export const knowledgeFolderSchema = z.object({
-  id: z.string(),
-  baseId: z.string(),
-  parentId: z.string().nullable(),
-  name: z.string(),
-  path: z.string(),
-  createdAt: z.string(),
+const folderOut = obj({ ...B.strs('id baseId name path createdAt'), parentId: nStr });
+const tagOut = obj(B.strs('id baseId name createdAt'));
+const profileOut = obj({
+  ...B.strs('id name endpointUrl model createdAt updatedAt'),
+  ...B.bools('imageInputEnabled enabled hasSecret'),
+  kind: S.knowledgeModelProfileKindSchema,
+  dimensions: B.nInt,
+  embeddingProtocol: S.knowledgeEmbeddingProtocolSchema,
 });
-
-export const knowledgeTagSchema = z.object({
-  id: z.string(),
-  baseId: z.string(),
-  name: z.string(),
-  createdAt: z.string(),
+const rangeOut = obj({
+  ...B.strs('id externalId'),
+  kind: S.knowledgeSourceRangeInputSchema.shape.kind,
+  ref: nStr,
+  paths: B.strArr,
+  enabled: bool,
 });
-
-export const knowledgeModelProfileSchema = z.object({
-  id: z.string(),
-  kind: knowledgeModelProfileKindSchema,
-  name: z.string(),
-  endpointUrl: z.string(),
-  model: z.string(),
-  dimensions: z.number().int().nullable(),
-  embeddingProtocol: knowledgeEmbeddingProtocolSchema,
-  imageInputEnabled: z.boolean(),
-  enabled: z.boolean(),
-  hasSecret: z.boolean(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
+const sourceOut = obj({
+  ...B.strs('id baseId name createdAt updatedAt'),
+  ...B.nStrs('syncCron lastSyncAt lastSyncStatus lastError'),
+  type: S.knowledgeSourceConfigTypeSchema,
+  config: B.rec,
+  hasSecret: bool,
+  status: S.knowledgeSourceStatusSchema,
+  ranges: arr(rangeOut),
 });
-
-export const knowledgeSourceSchema = z.object({
-  id: z.string(),
-  baseId: z.string(),
-  type: knowledgeSourceConfigTypeSchema,
-  name: z.string(),
-  config: z.record(z.string(), z.unknown()),
-  hasSecret: z.boolean(),
-  status: knowledgeSourceStatusSchema,
-  syncCron: z.string().nullable(),
-  lastSyncAt: z.string().nullable(),
-  lastSyncStatus: z.string().nullable(),
-  lastError: z.string().nullable(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-  ranges: z.array(
-    z.object({
-      id: z.string(),
-      kind: knowledgeSourceRangeInputSchema.shape.kind,
-      externalId: z.string(),
-      ref: z.string().nullable(),
-      paths: z.array(z.string()),
-      enabled: z.boolean(),
-    }),
-  ),
+const syncStats = obj(B.nums('listed created updated disabled failed'));
+const syncRunOut = obj({
+  ...B.strs('id sourceId createdAt'),
+  ...B.nStrs('startedAt endedAt error'),
+  status: S.knowledgeJobStatusSchema,
+  cursorBefore: B.rec.nullable(),
+  cursorAfter: B.rec.nullable(),
+  stats: syncStats,
 });
-
-const knowledgeSyncRunSchema = z.object({
-  id: z.string(),
-  sourceId: z.string(),
-  status: knowledgeJobStatusSchema,
-  startedAt: z.string().nullable(),
-  endedAt: z.string().nullable(),
-  cursorBefore: z.record(z.string(), z.unknown()).nullable(),
-  cursorAfter: z.record(z.string(), z.unknown()).nullable(),
-  stats: z.object({
-    listed: z.number(),
-    created: z.number(),
-    updated: z.number(),
-    disabled: z.number(),
-    failed: z.number(),
-  }),
-  error: z.string().nullable(),
-  createdAt: z.string(),
+const wikiPageOut = obj({
+  ...B.strs('id baseId slug title createdAt updatedAt'),
+  ...B.nStrs('parentId currentVersionId'),
+  position: int,
+  status: S.knowledgeWikiPageStatusSchema,
 });
-
-export const knowledgeWikiPageSchema = z.object({
-  id: z.string(),
-  baseId: z.string(),
-  slug: z.string(),
-  title: z.string(),
-  parentId: z.string().nullable(),
-  position: z.number().int(),
-  status: knowledgeWikiPageStatusSchema,
-  currentVersionId: z.string().nullable(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
+const wikiVerOut = obj({
+  ...B.strs('id pageId markdown generatedBy createdAt'),
+  version: int,
+  sourceChunkIds: B.strArr,
+  model: nStr,
 });
-
-export const knowledgeWikiVersionSchema = z.object({
-  id: z.string(),
-  pageId: z.string(),
-  version: z.number().int(),
-  markdown: z.string(),
-  sourceChunkIds: z.array(z.string()),
-  model: z.string().nullable(),
-  generatedBy: z.string(),
-  createdAt: z.string(),
+const docS = S.knowledgeDocumentSchema;
+const verS = S.knowledgeDocumentVersionSchema;
+const faqDocOut = B.pick(
+  docS,
+  'id baseId folderId title contentKind status disabledReason currentVersionId tags createdAt updatedAt',
+);
+const faqVerOut = B.omit(verS, 'sourceRevision parseStatus originalFilename mimeType sizeBytes');
+const verImg = obj({ ...B.strs('name mimeType'), page: B.nInt, warnings: B.strArr.optional() });
+const verDetailsOut = B.omit(verS, 'origin parentVersionId metadata faq isCurrent').extend({
+  pageMap: arr(B.rec),
+  images: arr(verImg),
 });
-
-export const knowledgeFaqDocumentSchema = z.object({
-  id: z.string(),
-  baseId: z.string(),
-  folderId: z.string().nullable(),
-  title: z.string(),
-  contentKind: knowledgeDocumentSchema.shape.contentKind,
-  status: knowledgeDocumentStatusSchema,
-  disabledReason: knowledgeDocumentSchema.shape.disabledReason,
-  currentVersionId: z.string().nullable(),
-  tags: z.array(z.string()),
-  createdAt: z.string(),
-  updatedAt: z.string(),
+const evalRow = obj({
+  q: str,
+  ...B.bools('hit degraded'),
+  ...B.nums('recallAtK reciprocalRank elapsedMs'),
+  chunkRecallAtK: z.number().nullable(),
+  warnings: arr(S.knowledgeSearchWarningSchema),
 });
-
-const knowledgeFaqVersionSchema = knowledgeDocumentVersionSchema.pick({
-  id: true,
-  documentId: true,
-  version: true,
-  origin: true,
-  parentVersionId: true,
-  metadata: true,
-  faq: true,
-  isCurrent: true,
-  createdAt: true,
-});
-
-const knowledgeVersionDetailsSchema = z.object({
-  id: z.string(),
-  documentId: z.string(),
-  version: z.number().int(),
-  originalFilename: z.string(),
-  mimeType: z.string(),
-  sizeBytes: z.number().int(),
-  sourceRevision: z.string().nullable(),
-  parseStatus: knowledgeParseStatusSchema,
-  pageMap: z.array(z.record(z.string(), z.unknown())),
-  images: z.array(
-    z.object({
-      name: z.string(),
-      mimeType: z.string(),
-      page: z.number().int().nullable(),
-      warnings: z.array(z.string()).optional(),
-    }),
-  ),
-  createdAt: z.string(),
-});
-
-const retrievalEvaluationReportSchema = z.object({
-  results: z.array(
-    z.object({
-      q: z.string(),
-      hit: z.boolean(),
-      recallAtK: z.number(),
-      reciprocalRank: z.number(),
-      chunkRecallAtK: z.number().nullable(),
-      elapsedMs: z.number(),
-      degraded: z.boolean(),
-      warnings: z.array(knowledgeSearchWarningSchema),
-    }),
-  ),
-  recallAtK: z.number(),
-  mrr: z.number(),
+const evalReportOut = obj({
+  results: arr(evalRow),
+  ...B.nums('recallAtK mrr'),
   chunkRecallAtK: z.number().nullable(),
 });
 
-const knowledgeBaseCreateSchema = knowledgeBaseInputSchema.extend({
-  embeddingProfileId: z.string().min(1),
-  rerankProfileId: z.string().min(1).nullable().default(null),
-  asrProfileId: z.string().min(1).nullable().default(null),
-  settings: knowledgeBaseSettingsSchema.prefault({
+const baseCreateB = S.knowledgeBaseInputSchema.extend({
+  embeddingProfileId: ne,
+  rerankProfileId: defFolder,
+  asrProfileId: defFolder,
+  settings: S.knowledgeBaseSettingsSchema.prefault({
     chunkTokens: 800,
     chunkOverlap: 120,
     wikiAutoUpdate: false,
@@ -262,1036 +122,422 @@ const knowledgeBaseCreateSchema = knowledgeBaseInputSchema.extend({
     autoTag: false,
   }),
 });
-
-const knowledgeBasePatchSchema = z.object({
-  name: z.string().trim().min(1).max(120).optional(),
-  description: z.string().max(500).optional(),
-  status: knowledgeBaseStatusSchema.optional(),
-  embeddingProfileId: z.string().min(1).optional(),
-  rerankProfileId: z.string().min(1).nullable().optional(),
-  asrProfileId: z.string().min(1).nullable().optional(),
-  settings: knowledgeBaseSettingsSchema
-    .partial()
-    .extend({ imageProcessing: knowledgeImageProcessingPatchSchema.optional() })
-    .optional(),
+const imgPatch = S.knowledgeImageProcessingPatchSchema.optional();
+const basePatchB = B.stripDefaults(baseCreateB)
+  .omit({ slug: true })
+  .extend({
+    status: S.knowledgeBaseStatusSchema,
+    settings: S.knowledgeBaseSettingsSchema.partial().extend({ imageProcessing: imgPatch }),
+  })
+  .partial();
+const docQ = pq.extend({
+  ...B.oStrs('folderId tag'),
+  status: S.knowledgeDocumentStatusSchema.optional(),
+  q: str.max(200).optional(),
+  sort: enm('updated created title').optional(),
+  order: enm('asc desc').optional(),
 });
-
-const folderCreateSchema = z.object({
-  parentId: z.string().min(1).nullable().default(null),
-  name: z.string().trim().min(1).max(120),
+const docPatchB = obj({
+  title: trimTitle.optional(),
+  folderId: nId.optional(),
+  status: enm('ready disabled').optional(),
+  tags: arr(trim(64)).optional(),
 });
-const folderPatchSchema = z.object({
-  name: z.string().trim().min(1).max(120).optional(),
-  parentId: z.string().min(1).nullable().optional(),
+const uploadB = obj({
+  filename: ne.max(255),
+  mimeType: ne.max(255),
+  dataBase64: ne,
+  title: trimTitle.optional(),
+  folderId: defFolder,
+  relativePath: ne.max(512).optional(),
 });
-
-const documentQuery = pageQuerySchema.extend({
-  folderId: z.string().optional(),
-  tag: z.string().optional(),
-  status: knowledgeDocumentStatusSchema.optional(),
-  q: z.string().max(200).optional(),
-  sort: z.enum(['updated', 'created', 'title']).optional(),
-  order: z.enum(['asc', 'desc']).optional(),
+const manB = obj({
+  title: trimTitle,
+  content: nonEmptyContent,
+  folderId: defFolder,
+  tags: tagArr.default([]),
 });
-
-const documentPatchSchema = z.object({
-  title: z.string().trim().min(1).max(300).optional(),
-  folderId: z.string().min(1).nullable().optional(),
-  status: z.enum(['ready', 'disabled']).optional(),
-  tags: z.array(z.string().trim().min(1).max(64)).optional(),
+const verSwapB = obj({ versionId: ne, expectedVersionId: nStr });
+const chkCreateB = obj({
+  expectedVersionId: ne,
+  kind: S.knowledgeChunkKindSchema.default('text'),
+  heading: str.max(300).nullable().default(null),
+  content: ne.max(100_000),
+  enabled: bool.default(true),
 });
-
-const uploadSchema = z.object({
-  filename: z.string().min(1).max(255),
-  mimeType: z.string().min(1).max(255),
-  dataBase64: z.string().min(1),
-  title: z.string().trim().min(1).max(300).optional(),
-  folderId: z.string().min(1).nullable().default(null),
-  relativePath: z.string().min(1).max(512).optional(),
-});
-
-const manualCreateSchema = z.object({
-  title: z.string().trim().min(1).max(300),
-  content: z
-    .string()
-    .max(200_000)
-    .refine((value) => value.trim().length > 0, '正文不能为空'),
-  folderId: z.string().min(1).nullable().default(null),
-  tags: z.array(z.string().trim().min(1).max(64)).max(50).default([]),
-});
-
-const manualDraftSchema = z.object({
-  content: z
-    .string()
-    .max(200_000)
-    .refine((value) => value.trim().length > 0, '正文不能为空'),
-  expectedVersionId: z.string().min(1),
-});
-
-const documentPublishSchema = z.object({
-  versionId: z.string().min(1),
-  expectedVersionId: z.string().nullable(),
-});
-
-const urlSchema = z.object({
-  url: httpUrlSchema,
-  title: z.string().trim().min(1).max(300).optional(),
-  folderId: z.string().min(1).nullable().default(null),
-});
-
-const chunkCreateSchema = z.object({
-  expectedVersionId: z.string().min(1),
-  kind: knowledgeChunkKindSchema.default('text'),
-  heading: z.string().max(300).nullable().default(null),
-  content: z.string().min(1).max(100_000),
-  enabled: z.boolean().default(true),
-});
-const chunkPatchSchema = z.object({
-  expectedVersionId: z.string().min(1),
-  content: z.string().min(1).max(100_000).optional(),
-  heading: z.string().max(300).nullable().optional(),
-  enabled: z.boolean().optional(),
-});
-const chunkDeleteSchema = z.object({ expectedVersionId: z.string().min(1) });
-
-const rebuildSchema = z.object({
-  documentIds: z.array(z.string().min(1)).optional(),
-  chunksOnly: z.boolean().default(false),
-  confirmOverwriteManualChunks: z.boolean().default(false),
-});
-const reprocessSchema = z.object({ confirmOverwriteManualChunks: z.boolean().default(false) });
-const rollbackSchema = z.object({
-  versionId: z.string().min(1),
-  expectedVersionId: z.string().nullable(),
-});
-
-const searchQuerySchema = knowledgeSearchQuerySchema.extend({
-  kinds: z.preprocess(
-    (value) =>
-      value === undefined ? ['document', 'faq', 'wiki'] : Array.isArray(value) ? value : [value],
-    z.array(knowledgeTargetKindSchema).min(1),
-  ),
-  folders: z.preprocess(
-    (value) => (value === undefined ? [] : Array.isArray(value) ? value : [value]),
-    z.array(z.string()),
-  ),
-  tags: z.preprocess(
-    (value) => (value === undefined ? [] : Array.isArray(value) ? value : [value]),
-    z.array(z.string()),
-  ),
-  limit: z.coerce.number().int().min(1).max(50).default(10),
-  rerank: z
-    .enum(['true', 'false'])
-    .default('true')
-    .transform((value) => value === 'true'),
-  diagnostics: z
-    .enum(['true', 'false'])
-    .default('false')
-    .transform((value) => value === 'true'),
+const chkPatchB = B.stripDefaults(chkCreateB).omit({ kind: true }).partial().extend({ expectedVersionId: ne });
+const searchQ = S.knowledgeSearchQuerySchema.extend({
+  kinds: arrStr(S.knowledgeTargetKindSchema, ['document', 'faq', 'wiki']),
+  folders: arrStr(str),
+  tags: arrStr(str),
+  limit: B.cInt(1, 50, 10),
+  rerank: boolStr('true'),
+  diagnostics: boolStr('false'),
   minVectorScore: z.coerce.number().min(-1).max(1).default(0.3),
-  onlyRecommended: z
-    .enum(['true', 'false'])
-    .default('false')
-    .transform((value) => value === 'true'),
-  faqPriority: z
-    .enum(['true', 'false'])
-    .default('false')
-    .transform((value) => value === 'true'),
+  onlyRecommended: boolStr('false'),
+  faqPriority: boolStr('false'),
   faqDirectAnswerThreshold: z.coerce.number().min(-1).max(1).default(0.9),
 });
-
-const batchSchema = z.object({
-  documentIds: z.array(z.string().min(1)).min(1).max(100),
-  action: z.enum(['move', 'copy', 'tag', 'delete', 'reprocess']),
-  folderId: z.string().min(1).nullable().optional(),
-  tags: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
-  tagMode: z.enum(['add', 'remove', 'replace']).optional(),
-  confirmOverwriteManualChunks: z.boolean().default(false),
+const batchB = obj({
+  documentIds: arr(ne).min(1).max(100),
+  action: enm('move copy tag delete reprocess'),
+  folderId: nId.optional(),
+  tags: tagArr.optional(),
+  tagMode: enm('add remove replace').optional(),
+  confirmOverwriteManualChunks: ovrDef,
 });
-
-const faqListQuery = pageQuerySchema.extend({
-  q: z.string().trim().max(200).optional(),
-  status: knowledgeDocumentStatusSchema.optional(),
-  folderId: z.string().optional(),
-  isRecommended: z
-    .enum(['true', 'false'])
-    .transform((value) => value === 'true')
+const faqQ = pq.extend({
+  q: str.trim().max(200).optional(),
+  status: S.knowledgeDocumentStatusSchema.optional(),
+  folderId: B.oStr,
+  isRecommended: enm('true false')
+    .transform((v) => v === 'true')
     .optional(),
 });
-
-const faqCreateSchema = z.object({
-  title: z.string().trim().min(1).max(300).optional(),
-  faq: knowledgeFaqInputSchema,
-  folderId: z.string().min(1).nullable().default(null),
-  tags: z.array(z.string().trim().min(1).max(64)).max(50).default([]),
+const faqCreateB = obj({
+  title: trimTitle.optional(),
+  faq: S.knowledgeFaqInputSchema,
+  folderId: defFolder,
+  tags: tagArr.default([]),
 });
-const faqUpdateSchema = z.object({
-  title: z.string().trim().min(1).max(300).optional(),
-  faq: knowledgeFaqInputSchema,
-  folderId: z.string().min(1).nullable().optional(),
-  tags: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
-  expectedVersionId: z.string().min(1),
+const faqUpdB = B.stripDefaults(faqCreateB).partial().extend({ faq: S.knowledgeFaqInputSchema, expectedVersionId: ne });
+const faqBatchItem = obj({ documentId: ne, versionId: B.oId, expectedVersionId: nId.optional() });
+const faqBatchB = obj({
+  action: enm('publish enable disable delete'),
+  items: arr(faqBatchItem).min(1).max(500),
+  importBatchId: B.oId,
 });
-const faqPublishSchema = z.object({
-  versionId: z.string().min(1),
-  expectedVersionId: z.string().min(1).nullable(),
+const faqTestB = B.omit(S.knowledgeSearchQuerySchema, 'kinds folders tags diagnostics');
+const profBase = obj({
+  kind: S.knowledgeModelProfileKindSchema,
+  name: trimName,
+  endpointUrl: S.httpUrlSchema,
+  model: trim(200),
+  embeddingProtocol: S.knowledgeEmbeddingProtocolSchema.default('openai'),
+  imageInputEnabled: bool.default(false),
+  apiKey: ne.max(500).optional(),
+  enabled: bool.default(true),
 });
-const faqStatusSchema = z.object({ enabled: z.boolean() });
-const faqBatchSchema = z.object({
-  action: z.enum(['publish', 'enable', 'disable', 'delete']),
-  items: z
-    .array(
-      z.object({
-        documentId: z.string().min(1),
-        versionId: z.string().min(1).optional(),
-        expectedVersionId: z.string().min(1).nullable().optional(),
-      }),
-    )
-    .min(1)
-    .max(500),
-  importBatchId: z.string().min(1).optional(),
+const profCreateB = profBase.superRefine((v, ctx) => {
+  if (v.kind !== 'asr') return;
+  const add = (p: string, m: string) => ctx.addIssue({ code: 'custom', path: [p], message: m });
+  if (v.embeddingProtocol !== 'openai') add('embeddingProtocol', 'ASR profile 固定使用 openai 转录协议');
+  if (v.imageInputEnabled) add('imageInputEnabled', 'ASR profile 不支持图片输入');
 });
-const faqTestSchema = z.object({
-  q: z.string().trim().min(1).max(500),
-  limit: z.number().int().min(1).max(50).default(10),
-  rerank: z.boolean().default(true),
-  minVectorScore: z.number().min(-1).max(1).default(0.3),
-  onlyRecommended: z.boolean().default(false),
-  faqPriority: z.boolean().default(false),
-  faqDirectAnswerThreshold: z.number().min(-1).max(1).default(0.9),
+const profPatchB = B.stripDefaults(profBase)
+  .omit({ kind: true })
+  .partial()
+  .extend({ apiKey: ne.max(500).nullable().optional() });
+const srcPatchB = obj({
+  name: trimName.optional(),
+  config: B.rec.optional(),
+  secrets: z.record(str, str).optional(),
+  status: S.knowledgeSourceStatusSchema.exclude(['auth_error']).optional(),
+  syncCron: S.cronSchema.nullable().optional(),
+  ranges: arr(S.knowledgeSourceRangeInputSchema).min(1).optional(),
 });
-
-const profileCreateSchema = z
-  .object({
-    kind: knowledgeModelProfileKindSchema,
-    name: z.string().trim().min(1).max(120),
-    endpointUrl: httpUrlSchema,
-    model: z.string().trim().min(1).max(200),
-    embeddingProtocol: knowledgeEmbeddingProtocolSchema.default('openai'),
-    imageInputEnabled: z.boolean().default(false),
-    apiKey: z.string().min(1).max(500).optional(),
-    enabled: z.boolean().default(true),
-  })
-  .superRefine((value, ctx) => {
-    if (value.kind !== 'asr') return;
-    if (value.embeddingProtocol !== 'openai') {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['embeddingProtocol'],
-        message: 'ASR profile 固定使用 openai 转录协议',
-      });
-    }
-    if (value.imageInputEnabled) {
-      ctx.addIssue({
-        code: 'custom',
-        path: ['imageInputEnabled'],
-        message: 'ASR profile 不支持图片输入',
-      });
-    }
-  });
-const profilePatchSchema = z.object({
-  name: z.string().trim().min(1).max(120).optional(),
-  endpointUrl: httpUrlSchema.optional(),
-  model: z.string().trim().min(1).max(200).optional(),
-  embeddingProtocol: knowledgeEmbeddingProtocolSchema.optional(),
-  imageInputEnabled: z.boolean().optional(),
-  apiKey: z.string().min(1).max(500).nullable().optional(),
-  enabled: z.boolean().optional(),
+const wkCreateB = obj({
+  slug: S.slugSchema,
+  title: trimTitle,
+  parentId: nId.optional(),
+  position: int.min(0).optional(),
 });
-const profileListQuery = z.object({ view: z.literal('selection').optional() });
-
-const sourcePatchSchema = z.object({
-  name: z.string().trim().min(1).max(120).optional(),
-  config: z.record(z.string(), z.unknown()).optional(),
-  secrets: z.record(z.string(), z.string()).optional(),
-  status: knowledgeSourceStatusSchema.exclude(['auth_error']).optional(),
-  syncCron: cronSchema.nullable().optional(),
-  ranges: z.array(knowledgeSourceRangeInputSchema).min(1).optional(),
-});
-
-const sourceDeleteQuery = z.object({ documents: z.enum(['keep', 'delete']).default('keep') });
-
-const syncItemsQuery = pageQuerySchema.extend({ status: knowledgeSyncItemStatusSchema.optional() });
-
-const wikiPageCreateSchema = z.object({
-  slug: slugSchema,
-  title: z.string().trim().min(1).max(300),
-  parentId: z.string().min(1).nullable().optional(),
-  position: z.number().int().min(0).optional(),
-});
-const wikiPagePatchSchema = z.object({
-  title: z.string().trim().min(1).max(300).optional(),
-  markdown: z.string().min(1).optional(),
-  parentId: z.string().min(1).nullable().optional(),
-  position: z.number().int().min(0).optional(),
-  expectedVersion: z.string().min(1).nullable().optional(),
-});
-const wikiGenerateSchema = z.object({
-  instruction: z.string().max(2_000).optional(),
-  sourceDocumentIds: z.array(z.string().min(1)).max(50).optional(),
-});
-const wikiVersionBodySchema = z.object({ versionId: z.string().min(1) });
-const wikiDiffQuery = z.object({
-  fromVersionId: z.string().min(1),
-  toVersionId: z.string().min(1),
-});
-
-const evaluationCaseSchema = z.object({
-  q: z.string().trim().min(1).max(500),
-  expectedTargets: z
-    .array(z.object({ kind: knowledgeTargetKindSchema, id: z.string() }))
+const wkPatchB = wkCreateB.omit({ slug: true }).partial().extend({ markdown: B.oId, expectedVersion: nId.optional() });
+const diffQ = obj({ fromVersionId: ne, toVersionId: ne });
+const evalCase = obj({
+  q: trim(500),
+  expectedTargets: arr(obj({ kind: S.knowledgeTargetKindSchema, id: str }))
     .min(1)
     .max(50),
-  expectedChunkIds: z.array(z.string().min(1)).max(100).optional(),
+  expectedChunkIds: arr(ne).max(100).optional(),
 });
-const evaluationBodySchema = z.object({
-  cases: z.array(evaluationCaseSchema).min(1).max(100),
-  limit: z.number().int().min(1).max(50).default(10),
-  rerank: z.boolean().default(true),
-  minVectorScore: z.number().min(-1).max(1).default(0.3),
+const evalBodyB = B.pick(S.knowledgeSearchQuerySchema, 'limit rerank minVectorScore').extend({
+  cases: arr(evalCase).min(1).max(100),
 });
 
-const jobQuery = pageQuerySchema.extend({
-  baseId: z.string().optional(),
-  documentId: z.string().optional(),
-  status: knowledgeJobStatusSchema.optional(),
-  ids: z.array(z.string().min(1)).max(200).optional(),
+const batchItemOut = obj({
+  documentId: str,
+  status: enm('succeeded failed'),
+  ...B.oStrs('newDocumentId jobId code message'),
 });
-
-const batchResultSchema = z.array(
-  z.object({
-    documentId: z.string(),
-    status: z.enum(['succeeded', 'failed']),
-    newDocumentId: z.string().optional(),
-    jobId: z.string().optional(),
-    code: z.string().optional(),
-    message: z.string().optional(),
-  }),
-);
-
-const faqBatchResultSchema = z.array(
-  z.object({
-    documentId: z.string(),
-    status: z.enum(['succeeded', 'failed']),
-    code: z.string().optional(),
-    message: z.string().optional(),
-  }),
-);
-
-export const knowledgeFaqBatchProblemSchema = problemSchema.extend({
-  results: z.array(knowledgeFaqImportResultSchema).optional(),
+const faqBatchProb = S.problemSchema.extend({
+  results: arr(S.knowledgeFaqImportResultSchema).optional(),
 });
-
-const faqBatchError = <const Code extends ErrorCode>(code: Code) => ({
-  status: ERROR_META[code].status,
-  data: knowledgeFaqBatchProblemSchema.extend({ code: z.literal(code) }),
+const faqErr = <const Code extends S.ErrorCode>(code: Code) => ({
+  status: S.ERROR_META[code].status,
+  data: faqBatchProb.extend({ code: z.literal(code) }),
 });
-
 const faqBatchErrors = {
-  ...(Object.fromEntries(
-    Object.keys(contractErrors).map((code) => [code, faqBatchError(code as ErrorCode)]),
-  ) as { [Code in keyof typeof contractErrors]: ReturnType<typeof faqBatchError> }),
-  CONFLICT: faqBatchError('CONFLICT'),
-  CONFLICT_STALE: faqBatchError('CONFLICT_STALE'),
+  ...(Object.fromEntries(Object.keys(B.contractErrors).map((c) => [c, faqErr(c as S.ErrorCode)])) as {
+    [C in keyof typeof B.contractErrors]: ReturnType<typeof faqErr>;
+  }),
+  CONFLICT: faqErr('CONFLICT'),
+  CONFLICT_STALE: faqErr('CONFLICT_STALE'),
 };
 
-const jobAcceptedSchema = z.object({ jobId: z.string() });
-const documentJobAcceptedSchema = z.object({ documentId: z.string(), jobId: z.string() });
-const faqJobAcceptedSchema = z.object({
-  documentId: z.string(),
-  jobId: z.string(),
-  issues: z.array(knowledgeFaqImportIssueSchema).optional(),
+const kbS = S.knowledgeBaseSchema;
+const jobS = S.knowledgeJobSchema;
+const searchOut = S.knowledgeSearchResultSchema;
+const jobAcc = obj({ jobId: str });
+const docJobAcc = obj(B.strs('documentId jobId'));
+const faqJobAcc = docJobAcc.extend({ issues: arr(S.knowledgeFaqImportIssueSchema).optional() });
+const chkMutOut = obj({ document: docS, chunk: S.knowledgeChunkSchema.nullable(), jobId: nStr });
+const chkPrevB = obj({
+  sample: trim(20_000),
+  chunkTokens: int.min(200).max(4000).optional(),
+  chunkOverlap: int.min(0).max(1000).optional(),
 });
-
-const chunkMutationResultSchema = z.object({
-  document: knowledgeDocumentSchema,
-  chunk: knowledgeChunkSchema.nullable(),
-  jobId: z.string().nullable(),
+const chkPrevOut = obj({
+  chunks: arr(obj({ ...B.ints('index length'), ...B.strs('heading content') })),
+  stats: obj(B.ints('count avgChars minChars maxChars')),
+  truncated: bool,
 });
+const faqImpOut = z.union([
+  B.statusBody(200, S.knowledgeFaqImportResponseSchema),
+  B.statusBody(202, S.knowledgeFaqImportResponseSchema),
+]);
+const wkVerB = obj({ versionId: ne });
+const pinObj = obj({ pinned: bool });
+const dupB = obj({
+  name: trimName.optional(),
+  slug: S.slugSchema.optional(),
+  description: str.max(500).optional(),
+});
+const foldCreateB = obj({ parentId: defFolder, name: trimName });
+const foldPatchB = obj({ name: trimName.optional(), parentId: nId.optional() });
+const urlB = obj({ url: S.httpUrlSchema, title: trimTitle.optional(), folderId: defFolder });
+const rebuildB = obj({
+  documentIds: arr(ne).optional(),
+  chunksOnly: ovrDef,
+  confirmOverwriteManualChunks: ovrDef,
+});
+const faqBatchOut = B.statusBody(200, obj({ results: arr(B.omit(batchItemOut, 'newDocumentId jobId')) }));
+const tagNameB = obj({ name: trim(64) });
+const diffOut = obj({
+  ...B.strs('fromVersionId toVersionId'),
+  addedLines: B.strArr,
+  removedLines: B.strArr,
+});
+const manOut = obj({
+  ...B.strs('content versionId'),
+  status: enm('draft published'),
+  pendingJobId: nStr,
+});
+const manDraftB = obj({ content: nonEmptyContent, expectedVersionId: ne });
+const reprocB = obj({ confirmOverwriteManualChunks: ovrDef });
+const faqGetOut = obj({
+  document: faqDocOut,
+  draftVersion: faqVerOut.nullable(),
+  publishedVersion: faqVerOut.nullable(),
+  faq: S.knowledgeFaqSchema.nullable(),
+});
+const mpTestOut = z.union([obj({ ok: z.literal(true) }), obj({ ok: z.literal(false), kind: str })]);
+const wkGetOut = wikiPageOut.extend({ versions: arr(wikiVerOut), nextCursor: nStr });
+const wkGenB = obj({
+  instruction: str.max(2_000).optional(),
+  sourceDocumentIds: arr(ne).max(50).optional(),
+});
+const faqImpB = S.knowledgeFaqImportInputSchema;
+const docP = B.idParam('documentId');
 
-const basesContract = {
-  pins: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/bases/pins' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({}))
-    .output(z.object({ baseIds: z.array(z.string()) })),
-  setPin: contractProcedure
-    .route({ method: 'PUT', path: '/knowledge/bases/{id}/pin' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ params: idParams, body: z.object({ pinned: z.boolean() }) }))
-    .output(z.object({ pinned: z.boolean() })),
-  list: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/bases' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ query: pageQuerySchema }))
-    .output(cursorPageSchema(knowledgeBaseSchema)),
-  create: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'POST', path: '/knowledge/bases', successStatus: 201 })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.create' } })
-    .input(z.object({ body: knowledgeBaseCreateSchema }))
-    .output(knowledgeBaseSchema),
-  get: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/bases/{id}' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ params: idParams }))
-    .output(knowledgeBaseSchema),
-  summary: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/bases/{id}/summary' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ params: idParams }))
-    .output(knowledgeBaseSummarySchema),
-  activity: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/bases/{id}/activity' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ params: idParams, query: pageQuerySchema }))
-    .output(cursorPageSchema(knowledgeBaseActivityItemSchema)),
-  chunkPreview: contractProcedure
-    .route({ method: 'POST', path: '/knowledge/bases/{id}/chunk-preview' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(
-      z.object({
-        params: idParams,
-        body: z.object({
-          sample: z.string().trim().min(1).max(20_000),
-          chunkTokens: z.number().int().min(200).max(4000).optional(),
-          chunkOverlap: z.number().int().min(0).max(1000).optional(),
-        }),
-      }),
-    )
-    .output(
-      z.object({
-        chunks: z.array(
-          z.object({
-            index: z.number().int(),
-            heading: z.string(),
-            content: z.string(),
-            length: z.number().int(),
-          }),
-        ),
-        stats: z.object({
-          count: z.number().int(),
-          avgChars: z.number().int(),
-          minChars: z.number().int(),
-          maxChars: z.number().int(),
-        }),
-        truncated: z.boolean(),
-      }),
-    ),
-  update: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'PATCH', path: '/knowledge/bases/{id}' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.update' } })
-    .input(z.object({ params: idParams, body: knowledgeBasePatchSchema }))
-    .output(knowledgeBaseSchema),
-  remove: contractProcedure
-    .route({ method: 'DELETE', path: '/knowledge/bases/{id}', successStatus: 204 })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.delete' } })
-    .input(z.object({ params: idParams }))
-    .output(z.void()),
-  duplicate: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'POST', path: '/knowledge/bases/{id}/duplicate', successStatus: 201 })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.create' } })
-    .input(
-      z.object({
-        params: idParams,
-        body: z.object({
-          name: z.string().trim().min(1).max(120).optional(),
-          slug: slugSchema.optional(),
-          description: z.string().max(500).optional(),
-        }),
-      }),
-    )
-    .output(knowledgeBaseSchema),
-  folders: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/bases/{id}/folders' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ params: idParams }))
-    .output(z.array(knowledgeFolderSchema)),
-  createFolder: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'POST', path: '/knowledge/bases/{id}/folders', successStatus: 201 })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.content.manage' } })
-    .input(z.object({ params: idParams, body: folderCreateSchema }))
-    .output(knowledgeFolderSchema),
-  tags: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/bases/{id}/tags' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ params: idParams }))
-    .output(z.array(knowledgeTagSchema)),
-  createTag: contractProcedure
-    .route({ method: 'POST', path: '/knowledge/bases/{id}/tags', successStatus: 201 })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.content.manage' } })
-    .input(
-      z.object({ params: idParams, body: z.object({ name: z.string().trim().min(1).max(64) }) }),
-    )
-    .output(knowledgeTagSchema),
-  documents: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/bases/{id}/documents' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ params: idParams, query: documentQuery }))
-    .output(cursorPageSchema(knowledgeDocumentSchema)),
-  images: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/bases/{id}/images' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(
-      z.object({
-        params: idParams,
-        query: pageQuerySchema.extend({ q: z.string().max(200).optional() }),
-      }),
-    )
-    .output(cursorPageSchema(knowledgeImageAssetSchema)),
-  upload: contractProcedure
-    .errors(domainErrors('BUDGET_EXCEEDED', 'CONFLICT'))
-    .route({ method: 'PUT', path: '/knowledge/bases/{id}/documents/upload', successStatus: 202 })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.content.manage' } })
-    .input(z.object({ params: idParams, body: uploadSchema }))
-    .output(documentJobAcceptedSchema),
-  createManual: contractProcedure
-    .errors(domainErrors('BUDGET_EXCEEDED', 'CONFLICT'))
-    .route({
-      method: 'POST',
-      path: '/knowledge/bases/{id}/documents/manual',
-      successStatus: 202,
-    })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.content.manage' } })
-    .input(z.object({ params: idParams, body: manualCreateSchema }))
-    .output(documentJobAcceptedSchema),
-  createUrl: contractProcedure
-    .errors(domainErrors('INVALID_URL', 'BUDGET_EXCEEDED', 'CONFLICT'))
-    .route({ method: 'POST', path: '/knowledge/bases/{id}/documents/url', successStatus: 202 })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.content.manage' } })
-    .input(z.object({ params: idParams, body: urlSchema }))
-    .output(documentJobAcceptedSchema),
-  search: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'GET', path: '/knowledge/bases/{id}/search' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.execute' } })
-    .input(z.object({ params: idParams, query: searchQuerySchema }))
-    .output(knowledgeSearchResultSchema),
-  rebuild: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'POST', path: '/knowledge/bases/{id}/rebuild', successStatus: 202 })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.execute' } })
-    .input(z.object({ params: idParams, body: rebuildSchema }))
-    .output(jobAcceptedSchema),
-  batch: contractProcedure
-    .route({ method: 'POST', path: '/knowledge/bases/{id}/documents/batch' })
-    .meta({ access: { kind: 'authenticated' } })
-    .input(z.object({ params: idParams, body: batchSchema }))
-    .output(z.object({ results: batchResultSchema })),
-  sources: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/bases/{id}/sources' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ params: idParams, query: pageQuerySchema }))
-    .output(cursorPageSchema(knowledgeSourceSchema)),
-  createSource: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'POST', path: '/knowledge/bases/{id}/sources', successStatus: 201 })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.sources.manage' } })
-    .input(z.object({ params: idParams, body: knowledgeSourceInputSchema }))
-    .output(knowledgeSourceSchema),
-  wikiPages: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/bases/{id}/wiki-pages' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ params: idParams, query: pageQuerySchema }))
-    .output(cursorPageSchema(knowledgeWikiPageSchema)),
-  createWikiPage: contractProcedure
-    .route({ method: 'POST', path: '/knowledge/bases/{id}/wiki-pages', successStatus: 201 })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.content.manage' } })
-    .input(z.object({ params: idParams, body: wikiPageCreateSchema }))
-    .output(knowledgeWikiPageSchema),
-  wikiGraph: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/bases/{id}/wiki-graph' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ params: idParams }))
-    .output(knowledgeWikiGraphSchema),
-  faqs: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/bases/{id}/faqs' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ params: idParams, query: faqListQuery }))
-    .output(
-      cursorPageSchema(
-        knowledgeFaqDocumentSchema.extend({
-          faq: knowledgeFaqSchema.nullable(),
-        }),
-      ),
-    ),
-  createFaq: contractProcedure
-    .errors(domainErrors('BUDGET_EXCEEDED', 'CONFLICT'))
-    .route({ method: 'POST', path: '/knowledge/bases/{id}/faqs', successStatus: 202 })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.content.manage' } })
-    .input(z.object({ params: idParams, body: faqCreateSchema }))
-    .output(faqJobAcceptedSchema),
-  faqBatch: contractProcedure
-    .route({
-      method: 'POST',
-      path: '/knowledge/bases/{id}/faqs/batch',
-      outputStructure: 'detailed',
-    })
-    .meta({ access: { kind: 'authenticated' } })
-    .errors(faqBatchErrors)
-    .input(z.object({ params: idParams, body: faqBatchSchema }))
-    .output(
-      z.object({
-        status: z.literal(200),
-        body: z.object({ results: faqBatchResultSchema }),
-      }),
-    ),
-  importFaqs: contractProcedure
-    .errors(domainErrors('BUDGET_EXCEEDED', 'CONFLICT', 'CONFLICT_STALE'))
-    .route({
-      method: 'POST',
-      path: '/knowledge/bases/{id}/faqs/import',
-      outputStructure: 'detailed',
-    })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.import' } })
-    .input(z.object({ params: idParams, body: knowledgeFaqImportInputSchema }))
-    .output(
-      z.union([
-        z.object({ status: z.literal(200), body: knowledgeFaqImportResponseSchema }),
-        z.object({ status: z.literal(202), body: knowledgeFaqImportResponseSchema }),
-      ]),
-    ),
-  testFaqs: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'POST', path: '/knowledge/bases/{id}/faqs/test' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.execute' } })
-    .input(z.object({ params: idParams, body: faqTestSchema }))
-    .output(knowledgeSearchResultSchema),
-  evaluate: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'POST', path: '/knowledge/bases/{id}/retrieval-evaluations' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.execute' } })
-    .input(z.object({ params: idParams, body: evaluationBodySchema }))
-    .output(retrievalEvaluationReportSchema),
+const kb = scope('/knowledge/bases', { perm: 'knowledge' });
+const kbId = scope('/knowledge/bases/{id}', { p: id, perm: 'knowledge' });
+const bases = {
+  pins: kb('GET /pins', KR, obj({ baseIds: B.strArr }), { empty: true }),
+  setPin: kbId('PUT /pin', KR, pinObj, { b: pinObj }),
+  list: kb('GET', KR, pageOf(kbS), { q: pq }),
+  create: kb('POST:201', 'create', kbS, { b: baseCreateB, e: C }),
+  get: kbId('GET', KR, kbS),
+  summary: kbId('GET /summary', KR, S.knowledgeBaseSummarySchema),
+  activity: kbId('GET /activity', KR, pageOf(activityItem), { q: pq }),
+  chunkPreview: kbId('POST /chunk-preview', KR, chkPrevOut, { b: chkPrevB }),
+  update: kbId('PATCH', 'update', kbS, { b: basePatchB, e: C }),
+  remove: kbId('DELETE', 'delete', voidOut),
+  duplicate: kbId('POST:201 /duplicate', 'create', kbS, { b: dupB, e: C }),
+  folders: kbId('GET /folders', KR, arr(folderOut)),
+  createFolder: kbId('POST:201 /folders', KM, folderOut, { b: foldCreateB, e: C }),
+  tags: kbId('GET /tags', KR, arr(tagOut)),
+  createTag: kbId('POST:201 /tags', KM, tagOut, { b: tagNameB }),
+  documents: kbId('GET /documents', KR, pageOf(docS), { q: docQ }),
+  images: kbId('GET /images', KR, pageOf(imageAsset), {
+    q: pq.extend({ q: str.max(200).optional() }),
+  }),
+  upload: kbId('PUT:202 /documents/upload', KM, docJobAcc, { b: uploadB, e: E_BC }),
+  createManual: kbId('POST:202 /documents/manual', KM, docJobAcc, { b: manB, e: E_BC }),
+  createUrl: kbId('POST:202 /documents/url', KM, docJobAcc, { b: urlB, e: E_URL }),
+  search: kbId('GET /search', KX, searchOut, { q: searchQ, e: C }),
+  rebuild: kbId('POST:202 /rebuild', KX, jobAcc, { b: rebuildB, e: C }),
+  batch: kbId('POST /documents/batch', 'auth', obj({ results: arr(batchItemOut) }), { b: batchB }),
+  sources: kbId('GET /sources', KR, pageOf(sourceOut), { q: pq }),
+  createSource: kbId('POST:201 /sources', KS, sourceOut, { b: S.knowledgeSourceInputSchema, e: C }),
+  wikiPages: kbId('GET /wiki-pages', KR, pageOf(wikiPageOut), { q: pq }),
+  createWikiPage: kbId('POST:201 /wiki-pages', KM, wikiPageOut, { b: wkCreateB }),
+  wikiGraph: kbId('GET /wiki-graph', KR, S.knowledgeWikiGraphSchema),
+  faqs: kbId('GET /faqs', KR, pageOf(faqDocOut.extend({ faq: S.knowledgeFaqSchema.nullable() })), {
+    q: faqQ,
+  }),
+  createFaq: kbId('POST:202 /faqs', KM, faqJobAcc, { b: faqCreateB, e: E_BC }),
+  faqBatch: kbId('POST /faqs/batch', 'auth', faqBatchOut, {
+    b: faqBatchB,
+    em: faqBatchErrors,
+    detailed: true,
+  }),
+  importFaqs: kbId('POST /faqs/import', 'import', faqImpOut, {
+    b: faqImpB,
+    e: E_IMP,
+    detailed: true,
+  }),
+  testFaqs: kbId('POST /faqs/test', KX, searchOut, { b: faqTestB, e: C }),
+  evaluate: kbId('POST /retrieval-evaluations', KX, evalReportOut, { b: evalBodyB, e: C }),
 };
 
-const foldersContract = {
-  remove: contractProcedure
-    .route({ method: 'DELETE', path: '/knowledge/folders/{folderId}', successStatus: 204 })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.content.manage' } })
-    .input(z.object({ params: folderParams }))
-    .output(z.void()),
-  update: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'PATCH', path: '/knowledge/folders/{folderId}' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.content.manage' } })
-    .input(z.object({ params: folderParams, body: folderPatchSchema }))
-    .output(knowledgeFolderSchema),
+const fold = scopeA('/knowledge/folders/{folderId}', 'knowledge.content.manage', {
+  p: B.idParam('folderId'),
+});
+const folders = {
+  remove: fold('DELETE', voidOut),
+  update: fold('PATCH', folderOut, { b: foldPatchB, e: C }),
 };
 
-const tagsContract = {
-  update: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'PATCH', path: '/knowledge/tags/{tagId}' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.content.manage' } })
-    .input(
-      z.object({
-        params: z.object({ tagId: z.string().min(1) }),
-        body: z.object({ name: z.string().trim().min(1).max(64) }),
-      }),
-    )
-    .output(knowledgeTagSchema),
-  remove: contractProcedure
-    .route({ method: 'DELETE', path: '/knowledge/tags/{tagId}', successStatus: 204 })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.content.manage' } })
-    .input(z.object({ params: z.object({ tagId: z.string().min(1) }) }))
-    .output(z.void()),
+const tag = scopeA('/knowledge/tags/{tagId}', 'knowledge.content.manage', {
+  p: B.idParam('tagId'),
+});
+const tags = {
+  update: tag('PATCH', tagOut, { b: tagNameB, e: C }),
+  remove: tag('DELETE', voidOut),
 };
 
-const documentsContract = {
-  get: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/documents/{documentId}' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ params: documentParams }))
-    .output(knowledgeDocumentSchema),
-  update: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'PATCH', path: '/knowledge/documents/{documentId}' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.content.manage' } })
-    .input(z.object({ params: documentParams, body: documentPatchSchema }))
-    .output(knowledgeDocumentSchema),
-  remove: contractProcedure
-    .route({ method: 'DELETE', path: '/knowledge/documents/{documentId}' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.content.manage' } })
-    .input(z.object({ params: documentParams }))
-    .output(z.object({ wikiPagesMarkedStale: z.number().int() })),
-  reprocess: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({
-      method: 'POST',
-      path: '/knowledge/documents/{documentId}/reprocess',
-      successStatus: 202,
-    })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.execute' } })
-    .input(z.object({ params: documentParams, body: reprocessSchema }))
-    .output(jobAcceptedSchema),
-  summary: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({
-      method: 'POST',
-      path: '/knowledge/documents/{documentId}/summary',
-      successStatus: 202,
-    })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.content.manage' } })
-    .input(z.object({ params: documentParams }))
-    .output(jobAcceptedSchema),
-  tagsGenerate: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({
-      method: 'POST',
-      path: '/knowledge/documents/{documentId}/tags/generate',
-      successStatus: 202,
-    })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.content.manage' } })
-    .input(z.object({ params: documentParams }))
-    .output(jobAcceptedSchema),
-  chunks: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/documents/{documentId}/chunks' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(
-      z.object({
-        params: documentParams,
-        query: pageQuerySchema.extend({ versionId: z.string().optional() }),
-      }),
-    )
-    .output(cursorPageSchema(knowledgeChunkSchema)),
-  createChunk: contractProcedure
-    .errors(domainErrors('CONFLICT', 'CONFLICT_STALE'))
-    .route({
-      method: 'POST',
-      path: '/knowledge/documents/{documentId}/chunks',
-      successStatus: 201,
-    })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.content.manage' } })
-    .input(z.object({ params: documentParams, body: chunkCreateSchema }))
-    .output(chunkMutationResultSchema),
-  versions: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/documents/{documentId}/versions' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ params: documentParams, query: pageQuerySchema }))
-    .output(cursorPageSchema(knowledgeDocumentVersionSchema)),
-  diff: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/documents/{documentId}/diff' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ params: documentParams, query: wikiDiffQuery }))
-    .output(
-      z.object({
-        fromVersionId: z.string(),
-        toVersionId: z.string(),
-        addedLines: z.array(z.string()),
-        removedLines: z.array(z.string()),
-      }),
-    ),
-  rollback: contractProcedure
-    .errors(domainErrors('CONFLICT', 'CONFLICT_STALE'))
-    .route({ method: 'POST', path: '/knowledge/documents/{documentId}/rollback' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.publish' } })
-    .input(z.object({ params: documentParams, body: rollbackSchema }))
-    .output(knowledgeDocumentSchema),
-  manual: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'GET', path: '/knowledge/documents/{documentId}/manual' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ params: documentParams }))
-    .output(
-      z.object({
-        content: z.string(),
-        versionId: z.string(),
-        status: z.enum(['draft', 'published']),
-        pendingJobId: z.string().nullable(),
-      }),
-    ),
-  saveManual: staleProcedure
-    .route({
-      method: 'PUT',
-      path: '/knowledge/documents/{documentId}/manual',
-      successStatus: 202,
-    })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.content.manage' } })
-    .input(z.object({ params: documentParams, body: manualDraftSchema }))
-    .output(documentJobAcceptedSchema),
-  publish: contractProcedure
-    .errors(domainErrors('CONFLICT', 'CONFLICT_STALE'))
-    .route({ method: 'POST', path: '/knowledge/documents/{documentId}/publish' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.publish' } })
-    .input(z.object({ params: documentParams, body: documentPublishSchema }))
-    .output(knowledgeDocumentSchema),
+const doc = scope('/knowledge/documents/{documentId}', { p: docP, perm: 'knowledge' });
+const documents = {
+  get: doc('GET', KR, docS),
+  update: doc('PATCH', KM, docS, { b: docPatchB, e: C }),
+  remove: doc('DELETE', KM, obj({ wikiPagesMarkedStale: int })),
+  reprocess: doc('POST:202 /reprocess', KX, jobAcc, { b: reprocB, e: C }),
+  summary: doc('POST:202 /summary', KM, jobAcc, { e: C }),
+  tagsGenerate: doc('POST:202 /tags/generate', KM, jobAcc, { e: C }),
+  chunks: doc('GET /chunks', KR, pageOf(S.knowledgeChunkSchema), {
+    q: pq.extend({ versionId: B.oStr }),
+  }),
+  createChunk: doc('POST:201 /chunks', KM, chkMutOut, { b: chkCreateB, e: CS }),
+  versions: doc('GET /versions', KR, pageOf(verS), { q: pq }),
+  diff: doc('GET /diff', KR, diffOut, { q: diffQ }),
+  rollback: doc('POST /rollback', KP, docS, { b: verSwapB, e: CS }),
+  manual: doc('GET /manual', KR, manOut, { e: C }),
+  saveManual: doc('PUT:202 /manual', KM, docJobAcc, { b: manDraftB, e: E_S }),
+  publish: doc('POST /publish', KP, docS, { b: verSwapB, e: CS }),
 };
 
-const chunksContract = {
-  update: contractProcedure
-    .errors(domainErrors('CONFLICT', 'CONFLICT_STALE'))
-    .route({ method: 'PATCH', path: '/knowledge/chunks/{chunkId}' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.content.manage' } })
-    .input(z.object({ params: chunkParams, body: chunkPatchSchema }))
-    .output(chunkMutationResultSchema),
-  remove: contractProcedure
-    .errors(domainErrors('CONFLICT', 'CONFLICT_STALE'))
-    .route({ method: 'DELETE', path: '/knowledge/chunks/{chunkId}' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.content.manage' } })
-    .input(z.object({ params: chunkParams, body: chunkDeleteSchema }))
-    .output(chunkMutationResultSchema),
+const chk = scopeA('/knowledge/chunks/{chunkId}', 'knowledge.content.manage', {
+  p: B.idParam('chunkId'),
+  e: CS,
+});
+const chunks = {
+  update: chk('PATCH', chkMutOut, { b: chkPatchB }),
+  remove: chk('DELETE', chkMutOut, { b: obj({ expectedVersionId: ne }) }),
+};
+const verIdP = B.idParam('versionId');
+const versions = {
+  details: ep('GET /knowledge/versions/{versionId}/details', 'knowledge.read', verDetailsOut, {
+    p: verIdP,
+  }),
 };
 
-const versionsContract = {
-  details: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/versions/{versionId}/details' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ params: versionParams }))
-    .output(knowledgeVersionDetailsSchema),
+const src = scope('/knowledge/sources/{sourceId}', { p: B.idParam('sourceId'), perm: 'knowledge' });
+const runItemP = obj({ sourceId: ne, syncRunId: ne });
+const runItemQ = pq.extend({ status: S.knowledgeSyncItemStatusSchema.optional() });
+const sources = {
+  update: src('PATCH', KS, sourceOut.extend({ disabledDocumentIds: B.strArr }), {
+    b: srcPatchB,
+    e: C,
+  }),
+  remove: src('DELETE', KS, obj({ documents: enm('keep delete'), affected: int }), {
+    q: obj({ documents: enm('keep delete').default('keep') }),
+  }),
+  test: src('POST:202 /test', KS, jobAcc),
+  sync: src('POST:202 /sync', KX, obj(B.strs('jobId syncRunId')), { e: C }),
+  runs: src('GET /runs', KR, pageOf(syncRunOut), { q: pq }),
+  runItems: src('GET /runs/{syncRunId}/items', KR, pageOf(S.knowledgeSyncItemSchema), {
+    p: runItemP,
+    q: runItemQ,
+  }),
 };
 
-const sourcesContract = {
-  update: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'PATCH', path: '/knowledge/sources/{sourceId}' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.sources.manage' } })
-    .input(z.object({ params: sourceParams, body: sourcePatchSchema }))
-    .output(
-      knowledgeSourceSchema.extend({
-        disabledDocumentIds: z.array(z.string()),
-      }),
-    ),
-  remove: contractProcedure
-    .route({ method: 'DELETE', path: '/knowledge/sources/{sourceId}' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.sources.manage' } })
-    .input(z.object({ params: sourceParams, query: sourceDeleteQuery }))
-    .output(z.object({ documents: z.enum(['keep', 'delete']), affected: z.number().int() })),
-  test: contractProcedure
-    .route({ method: 'POST', path: '/knowledge/sources/{sourceId}/test', successStatus: 202 })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.sources.manage' } })
-    .input(z.object({ params: sourceParams }))
-    .output(jobAcceptedSchema),
-  sync: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'POST', path: '/knowledge/sources/{sourceId}/sync', successStatus: 202 })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.execute' } })
-    .input(z.object({ params: sourceParams }))
-    .output(z.object({ jobId: z.string(), syncRunId: z.string() })),
-  runs: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/sources/{sourceId}/runs' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ params: sourceParams, query: pageQuerySchema }))
-    .output(cursorPageSchema(knowledgeSyncRunSchema)),
-  runItems: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/sources/{sourceId}/runs/{syncRunId}/items' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(
-      z.object({
-        params: z.object({ sourceId: z.string().min(1), syncRunId: z.string().min(1) }),
-        query: syncItemsQuery,
-      }),
-    )
-    .output(cursorPageSchema(knowledgeSyncItemSchema)),
+const wk = scope('/knowledge/wiki-pages/{pageId}', { p: B.idParam('pageId'), perm: 'knowledge' });
+const wiki = {
+  get: wk('GET', KR, wkGetOut, { q: pq }),
+  update: wk('PATCH', KP, wikiPageOut, { b: wkPatchB, e: E_S }),
+  generate: wk('POST:202 /generate', KX, jobAcc, { b: wkGenB }),
+  versions: wk('GET /versions', KR, pageOf(wikiVerOut), { q: pq }),
+  links: wk('GET /links', KR, S.knowledgeWikiLinksResultSchema),
+  diff: wk('GET /diff', KR, S.knowledgeWikiVersionDiffSchema, { q: diffQ }),
+  publish: wk('POST /publish', KP, wikiPageOut, { b: wkVerB, e: E_BC }),
+  rollback: wk('POST:201 /rollback', KP, wikiVerOut, { b: wkVerB, e: E_BC }),
 };
 
-const wikiContract = {
-  get: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/wiki-pages/{pageId}' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ params: wikiPageParams, query: pageQuerySchema }))
-    .output(
-      knowledgeWikiPageSchema.extend({
-        versions: z.array(knowledgeWikiVersionSchema),
-        nextCursor: z.string().nullable(),
-      }),
-    ),
-  update: staleProcedure
-    .route({ method: 'PATCH', path: '/knowledge/wiki-pages/{pageId}' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.publish' } })
-    .input(z.object({ params: wikiPageParams, body: wikiPagePatchSchema }))
-    .output(knowledgeWikiPageSchema),
-  generate: contractProcedure
-    .route({
-      method: 'POST',
-      path: '/knowledge/wiki-pages/{pageId}/generate',
-      successStatus: 202,
-    })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.execute' } })
-    .input(z.object({ params: wikiPageParams, body: wikiGenerateSchema }))
-    .output(jobAcceptedSchema),
-  versions: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/wiki-pages/{pageId}/versions' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ params: wikiPageParams, query: pageQuerySchema }))
-    .output(cursorPageSchema(knowledgeWikiVersionSchema)),
-  links: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/wiki-pages/{pageId}/links' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ params: wikiPageParams }))
-    .output(knowledgeWikiLinksResultSchema),
-  diff: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/wiki-pages/{pageId}/diff' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ params: wikiPageParams, query: wikiDiffQuery }))
-    .output(knowledgeWikiVersionDiffSchema),
-  publish: contractProcedure
-    .errors(domainErrors('BUDGET_EXCEEDED', 'CONFLICT'))
-    .route({ method: 'POST', path: '/knowledge/wiki-pages/{pageId}/publish' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.publish' } })
-    .input(z.object({ params: wikiPageParams, body: wikiVersionBodySchema }))
-    .output(knowledgeWikiPageSchema),
-  rollback: contractProcedure
-    .errors(domainErrors('BUDGET_EXCEEDED', 'CONFLICT'))
-    .route({
-      method: 'POST',
-      path: '/knowledge/wiki-pages/{pageId}/rollback',
-      successStatus: 201,
-    })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.publish' } })
-    .input(z.object({ params: wikiPageParams, body: wikiVersionBodySchema }))
-    .output(knowledgeWikiVersionSchema),
+const fq = scope('/knowledge/faqs/{documentId}', { p: docP, perm: 'knowledge' });
+const faqDraftsOut = arr(obj({ documentId: str, draft: faqVerOut.nullable() }));
+const faqDraftsB = obj({ documentIds: arr(ne).min(1).max(200) });
+const faqPubB = obj({ versionId: ne, expectedVersionId: nId });
+const faqs = {
+  drafts: ep('POST /knowledge/faqs/drafts', 'knowledge.read', faqDraftsOut, { b: faqDraftsB }),
+  remove: fq('DELETE', KM, voidOut),
+  get: fq('GET', KR, faqGetOut),
+  update: fq('PUT:202', KM, faqJobAcc, { b: faqUpdB, e: CS }),
+  publish: fq('POST /publish', KP, faqDocOut, { b: faqPubB, e: CS }),
+  status: fq('PATCH /status', KM, faqDocOut, { b: obj({ enabled: bool }) }),
 };
 
-const faqsContract = {
-  drafts: contractProcedure
-    .route({ method: 'POST', path: '/knowledge/faqs/drafts' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(
-      z.object({
-        body: z.object({ documentIds: z.array(z.string().min(1)).min(1).max(200) }),
-      }),
-    )
-    .output(
-      z.array(
-        z.object({
-          documentId: z.string(),
-          draft: knowledgeFaqVersionSchema.nullable(),
-        }),
-      ),
-    ),
-  remove: contractProcedure
-    .route({ method: 'DELETE', path: '/knowledge/faqs/{documentId}', successStatus: 204 })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.content.manage' } })
-    .input(z.object({ params: documentParams }))
-    .output(z.void()),
-  get: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/faqs/{documentId}' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ params: documentParams }))
-    .output(
-      z.object({
-        document: knowledgeFaqDocumentSchema,
-        draftVersion: knowledgeFaqVersionSchema.nullable(),
-        publishedVersion: knowledgeFaqVersionSchema.nullable(),
-        faq: knowledgeFaqSchema.nullable(),
-      }),
-    ),
-  update: contractProcedure
-    .errors(domainErrors('CONFLICT', 'CONFLICT_STALE'))
-    .route({ method: 'PUT', path: '/knowledge/faqs/{documentId}', successStatus: 202 })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.content.manage' } })
-    .input(z.object({ params: documentParams, body: faqUpdateSchema }))
-    .output(faqJobAcceptedSchema),
-  publish: contractProcedure
-    .errors(domainErrors('CONFLICT', 'CONFLICT_STALE'))
-    .route({ method: 'POST', path: '/knowledge/faqs/{documentId}/publish' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.publish' } })
-    .input(z.object({ params: documentParams, body: faqPublishSchema }))
-    .output(knowledgeFaqDocumentSchema),
-  status: contractProcedure
-    .route({ method: 'PATCH', path: '/knowledge/faqs/{documentId}/status' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.content.manage' } })
-    .input(z.object({ params: documentParams, body: faqStatusSchema }))
-    .output(knowledgeFaqDocumentSchema),
+const jb = scope('/knowledge/jobs/{jobId}', { p: B.idParam('jobId'), perm: 'knowledge' });
+const jobQ = pq.extend({
+  ...B.oStrs('baseId documentId'),
+  status: S.knowledgeJobStatusSchema.optional(),
+  ids: arr(ne).max(200).optional(),
+});
+const jobs = {
+  list: ep('GET /knowledge/jobs', 'knowledge.read', pageOf(jobS), { q: jobQ }),
+  get: jb('GET', KR, jobS),
+  retry: jb('POST:202 /retry', KX, jobAcc, { e: C }),
+  cancel: jb('POST /cancel', KX, jobS, { e: C }),
 };
 
-const jobsContract = {
-  list: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/jobs' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ query: jobQuery }))
-    .output(cursorPageSchema(knowledgeJobSchema)),
-  get: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/jobs/{jobId}' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.read' } })
-    .input(z.object({ params: jobParams }))
-    .output(knowledgeJobSchema),
-  retry: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'POST', path: '/knowledge/jobs/{jobId}/retry', successStatus: 202 })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.execute' } })
-    .input(z.object({ params: jobParams }))
-    .output(jobAcceptedSchema),
-  cancel: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'POST', path: '/knowledge/jobs/{jobId}/cancel' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.execute' } })
-    .input(z.object({ params: jobParams }))
-    .output(knowledgeJobSchema),
+const mp = scopeA('/knowledge/model-profiles', 'knowledge.models.manage', { e: C });
+const mpId = scopeA('/knowledge/model-profiles/{profileId}', 'knowledge.models.manage', {
+  p: B.idParam('profileId'),
+  e: C,
+});
+const mpListOut = z.union([arr(profileOut), arr(S.knowledgeModelProfileSelectionSchema)]);
+const mpListQ = obj({ view: z.literal('selection').optional() });
+const modelProfiles = {
+  remove: mpId('DELETE', voidOut),
+  list: ep('GET /knowledge/model-profiles', 'auth', mpListOut, { q: mpListQ }),
+  create: mp('POST:201', profileOut, { b: profCreateB }),
+  update: mpId('PATCH', profileOut, { b: profPatchB }),
+  test: mpId('POST /test', mpTestOut),
 };
 
-const modelProfilesContract = {
-  remove: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'DELETE', path: '/knowledge/model-profiles/{profileId}', successStatus: 204 })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.models.manage' } })
-    .input(z.object({ params: profileParams }))
-    .output(z.void()),
-  list: contractProcedure
-    .route({ method: 'GET', path: '/knowledge/model-profiles' })
-    .meta({ access: { kind: 'authenticated' } })
-    .input(z.object({ query: profileListQuery }))
-    .output(
-      z.union([
-        z.array(knowledgeModelProfileSchema),
-        z.array(knowledgeModelProfileSelectionSchema),
-      ]),
-    ),
-  create: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'POST', path: '/knowledge/model-profiles', successStatus: 201 })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.models.manage' } })
-    .input(z.object({ body: profileCreateSchema }))
-    .output(knowledgeModelProfileSchema),
-  update: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'PATCH', path: '/knowledge/model-profiles/{profileId}' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.models.manage' } })
-    .input(z.object({ params: profileParams, body: profilePatchSchema }))
-    .output(knowledgeModelProfileSchema),
-  test: contractProcedure
-    .errors(domainErrors('CONFLICT'))
-    .route({ method: 'POST', path: '/knowledge/model-profiles/{profileId}/test' })
-    .meta({ access: { kind: 'permission', permissionId: 'knowledge.models.manage' } })
-    .input(z.object({ params: profileParams }))
-    .output(
-      z.union([
-        z.object({ ok: z.literal(true) }),
-        z.object({ ok: z.literal(false), kind: z.string() }),
-      ]),
-    ),
+export type KnowledgeContract = {
+  bases: typeof bases;
+  folders: typeof folders;
+  tags: typeof tags;
+  documents: typeof documents;
+  chunks: typeof chunks;
+  versions: typeof versions;
+  sources: typeof sources;
+  wiki: typeof wiki;
+  faqs: typeof faqs;
+  jobs: typeof jobs;
+  modelProfiles: typeof modelProfiles;
 };
-
-type KnowledgeContractShape = {
-  bases: typeof basesContract;
-  folders: typeof foldersContract;
-  tags: typeof tagsContract;
-  documents: typeof documentsContract;
-  chunks: typeof chunksContract;
-  versions: typeof versionsContract;
-  sources: typeof sourcesContract;
-  wiki: typeof wikiContract;
-  faqs: typeof faqsContract;
-  jobs: typeof jobsContract;
-  modelProfiles: typeof modelProfilesContract;
+export const knowledgeContract: KnowledgeContract = {
+  bases,
+  folders,
+  tags,
+  documents,
+  chunks,
+  versions,
+  sources,
+  wiki,
+  faqs,
+  jobs,
+  modelProfiles,
 };
-
-export const knowledgeContract: KnowledgeContractShape = {
-  bases: basesContract,
-  folders: foldersContract,
-  tags: tagsContract,
-  documents: documentsContract,
-  chunks: chunksContract,
-  versions: versionsContract,
-  sources: sourcesContract,
-  wiki: wikiContract,
-  faqs: faqsContract,
-  jobs: jobsContract,
-  modelProfiles: modelProfilesContract,
-};
-
-export type KnowledgeContract = KnowledgeContractShape;

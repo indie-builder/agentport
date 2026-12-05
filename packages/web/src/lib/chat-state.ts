@@ -34,7 +34,6 @@ export type ChatItem =
       kind: 'text';
       text: string;
       runId?: string;
-      /** 助手消息内的块序号；同一消息的不同块不能合并，但会被 SDK 的后续消息重用。 */
       blockIndex?: number;
       streamBlockId?: string;
       sdkUuid?: string;
@@ -42,10 +41,6 @@ export type ChatItem =
       truncated?: boolean;
       closed?: boolean;
       messageId?: string;
-      /**
-       * 生成该消息时智能体的回复格式。历史按消息自身渲染：
-       * 智能体之后把 `uiFormat` 改回 markdown，也不能把已存的 UI 显示成源码。
-       */
       uiFormat?: 'markdown' | 'openui';
       uiProgram?: string;
       uiState?: unknown;
@@ -57,406 +52,265 @@ export type ChatItem =
       name: string;
       input?: string;
       result?: string;
-      /** 落库的 tool_result 消息 id：run_id 被分支/维护清空后，成果仍靠它定位。 */
       resultMessageId?: string;
       parentToolUseId?: string;
       startedAt?: number;
       endedAt?: number;
       runId?: string;
       todos?: ProgressTodo[];
-      /** 原生提问的落库快照；取消/失败没有 tool_result 时也靠它展示问题。 */
       question?: PublicRunQuestion;
-      /**
-       * 快照确认顺序：tool_result 到达才编号，trace 位置仍留在 tool_start。
-       * 早开始的调用可能晚确认，选清单必须按它而不是数组位置。
-       */
       todoSeq?: number;
     }
   | { id?: string; kind: 'notice'; text: string; tone: 'ok' | 'error' | 'warning' | 'muted' };
 
-export function toolFailed(result: string | undefined): boolean {
+export interface HistorySnapshot {
+  conversationId: string;
+  boundaryId: string | null;
+  messages: ConversationMessage[];
+  count: number;
+}
+
+type PersistedBlock = NonNullable<Extract<ChatEvent, { type: 'run_finished' }>['messageIds']>[number];
+
+const asRec = (v: unknown): Record<string, unknown> | null =>
+  typeof v === 'object' && v !== null ? (v as Record<string, unknown>) : null;
+const asStr = (v: unknown) => (typeof v === 'string' ? v : undefined);
+
+export const toolFailed = (result: string | undefined): boolean => {
   if (result === undefined) return false;
-  const text = result.trimStart();
-  return (
-    text.startsWith('需要批准：') ||
-    /^upstream \d{3}:/.test(text) ||
-    text.startsWith('Error:') ||
-    text.startsWith('error:')
-  );
-}
+  const t = result.trimStart();
+  return t.startsWith('需要批准：') || /^upstream \d{3}:/.test(t) || /^[Ee]rror:/.test(t);
+};
 
-function runStart(items: ChatItem[]): number {
-  return items.findLastIndex((item) => item.kind === 'user') + 1;
-}
+const runStart = (items: ChatItem[]) => items.findLastIndex((x) => x.kind === 'user') + 1;
+const REPLAY_TEXT: Record<string, string> = {
+  terminal_missing: '结束事件未收到，正在读取已保存结果。',
+  budget: '增量事件超出回放预算，已跳过部分增量；完整块仍会继续显示。',
+  default: '较早事件已截断，运行结束后将读取已保存结果。',
+};
+const REPLAY_SET = new Set(Object.values(REPLAY_TEXT));
+const isReplayNotice = (i: ChatItem) => i.kind === 'notice' && REPLAY_SET.has(i.text);
 
-const REPLAY_TERMINAL_NOTICE = '结束事件未收到，正在读取已保存结果。';
-const REPLAY_TRUNCATED_NOTICE = '较早事件已截断，运行结束后将读取已保存结果。';
-const REPLAY_BUDGET_NOTICE = '增量事件超出回放预算，已跳过部分增量；完整块仍会继续显示。';
-const REPLAY_NOTICE_TEXTS = new Set([
-  REPLAY_TERMINAL_NOTICE,
-  REPLAY_TRUNCATED_NOTICE,
-  REPLAY_BUDGET_NOTICE,
-]);
-
-function replayNoticeText(reason: string): string {
-  if (reason === 'terminal_missing') return REPLAY_TERMINAL_NOTICE;
-  if (reason === 'budget') return REPLAY_BUDGET_NOTICE;
-  return REPLAY_TRUNCATED_NOTICE;
-}
-
-function isReplayNotice(item: ChatItem): boolean {
-  return item.kind === 'notice' && REPLAY_NOTICE_TEXTS.has(item.text);
-}
-
-function findStreamBlock(
+function findStreamIdx(
   items: ChatItem[],
-  streamBlockId: string,
-  parentToolUseId: string | undefined,
+  sid: string | undefined,
+  bi: number | undefined,
+  parent: string | undefined,
 ): number {
-  const start = runStart(items);
-  for (let index = items.length - 1; index >= start; index--) {
-    const item = items[index];
-    if (item?.kind !== 'text' || item.streamBlockId !== streamBlockId) continue;
-    if (item.parentToolUseId === parentToolUseId) return index;
+  if (sid !== undefined) {
+    for (let i = items.length - 1; i >= runStart(items); i--) {
+      const it = items[i];
+      if (it?.kind === 'text' && it.streamBlockId === sid && it.parentToolUseId === parent) return i;
+    }
+    return -1;
   }
-  return -1;
+  const last = items.at(-1);
+  return last?.kind === 'text' && last.closed !== true && last.blockIndex === bi && last.parentToolUseId === parent
+    ? items.length - 1
+    : -1;
 }
 
-function textItem(
-  event: Extract<ChatEvent, { type: 'assistant_text' }>,
+const mkText = (
+  ev: {
+    blockIndex?: number | undefined;
+    sdkUuid?: string | undefined;
+    parentToolUseId?: string | undefined;
+    truncated?: boolean | undefined;
+  },
   text: string,
   streamBlockId: string | undefined,
-): ChatItem {
-  return {
-    kind: 'text',
-    text,
-    closed: true,
-    ...(event.blockIndex === undefined ? {} : { blockIndex: event.blockIndex }),
-    ...(streamBlockId === undefined ? {} : { streamBlockId }),
-    ...(event.sdkUuid === undefined ? {} : { sdkUuid: event.sdkUuid }),
-    ...(event.parentToolUseId === undefined ? {} : { parentToolUseId: event.parentToolUseId }),
-    ...(event.truncated === true ? { truncated: true } : {}),
-  };
-}
+  closed?: boolean,
+): ChatItem => ({
+  kind: 'text',
+  text,
+  ...(closed ? { closed: true } : {}),
+  ...(ev.blockIndex !== undefined ? { blockIndex: ev.blockIndex } : {}),
+  ...(streamBlockId !== undefined ? { streamBlockId } : {}),
+  ...(ev.sdkUuid !== undefined ? { sdkUuid: ev.sdkUuid } : {}),
+  ...(ev.parentToolUseId !== undefined ? { parentToolUseId: ev.parentToolUseId } : {}),
+  ...(ev.truncated === true ? { truncated: true } : {}),
+});
 
-export function applyEvent(items: ChatItem[], event: ChatEvent): ChatItem[] {
-  const streamBlockId = streamBlockIdOf(event);
-  switch (event.type) {
+export function applyEvent(items: ChatItem[], ev: ChatEvent): ChatItem[] {
+  const sid = streamBlockIdOf(ev);
+  switch (ev.type) {
     case 'text_delta': {
-      // 同一段 = 同一个 run 内块身份，且归属同一层（子智能体文本的 parentToolUseId 不同）。
-      // 不能用 sdkUuid 判等：真实 SDK 的 stream_event.uuid 每帧都变，拿它比较会把一段拆成碎片。
-      // 有稳定身份时按它查已有段（父子交错时会命中中间的段），没有时退回末尾块的边界规则。
-      if (streamBlockId !== undefined) {
-        const index = findStreamBlock(items, streamBlockId, event.parentToolUseId);
-        const previous = index >= 0 ? items[index] : undefined;
-        if (previous?.kind === 'text') {
-          if (previous.closed === true) return items;
-          return items.with(index, { ...previous, text: previous.text + event.text });
-        }
-        return [
-          ...items,
-          {
-            kind: 'text',
-            text: event.text,
-            ...(event.blockIndex === undefined ? {} : { blockIndex: event.blockIndex }),
-            streamBlockId,
-            ...(event.sdkUuid === undefined ? {} : { sdkUuid: event.sdkUuid }),
-            ...(event.parentToolUseId === undefined
-              ? {}
-              : { parentToolUseId: event.parentToolUseId }),
-          },
-        ];
-      }
-      const last = items[items.length - 1];
-      const previous = last?.kind === 'text' ? last : undefined;
-      if (
-        previous !== undefined &&
-        previous.closed !== true &&
-        previous.blockIndex === event.blockIndex &&
-        previous.parentToolUseId === event.parentToolUseId
-      ) {
-        return items.with(-1, { ...previous, text: previous.text + event.text });
-      }
-      return [
-        ...items,
-        {
-          kind: 'text',
-          text: event.text,
-          ...(event.blockIndex === undefined ? {} : { blockIndex: event.blockIndex }),
-          ...(event.sdkUuid === undefined ? {} : { sdkUuid: event.sdkUuid }),
-          ...(event.parentToolUseId === undefined
-            ? {}
-            : { parentToolUseId: event.parentToolUseId }),
-        },
-      ];
+      const idx = findStreamIdx(items, sid, ev.blockIndex, ev.parentToolUseId);
+      const prev = idx >= 0 ? items[idx] : undefined;
+      if (prev?.kind === 'text') return prev.closed ? items : items.with(idx, { ...prev, text: prev.text + ev.text });
+      return [...items, mkText(ev, ev.text, sid)];
     }
     case 'assistant_text': {
-      const index =
-        streamBlockId === undefined
-          ? (() => {
-              const last = items[items.length - 1];
-              return last?.kind === 'text' &&
-                last.closed !== true &&
-                last.blockIndex === event.blockIndex &&
-                last.parentToolUseId === event.parentToolUseId
-                ? items.length - 1
-                : -1;
-            })()
-          : findStreamBlock(items, streamBlockId, event.parentToolUseId);
-      if (index >= 0) {
-        const previous = items[index];
-        if (previous?.kind === 'text') {
-          return items.with(index, {
-            ...previous,
-            ...textItem(event, event.text, streamBlockId),
-          });
-        }
-      }
-      return [...items, textItem(event, event.text, streamBlockId)];
+      const idx = findStreamIdx(items, sid, ev.blockIndex, ev.parentToolUseId);
+      const prev = idx >= 0 ? items[idx] : undefined;
+      const next = mkText(ev, ev.text, sid, true);
+      return prev?.kind === 'text' ? items.with(idx, { ...prev, ...next }) : [...items, next];
     }
     case 'assistant_block_start': {
-      if (streamBlockId !== undefined) return items;
-      const last = items[items.length - 1];
-      if (last?.kind !== 'text' || last.blockIndex !== event.blockIndex) return items;
-      return items.with(-1, { ...last, closed: true });
+      if (sid !== undefined) return items;
+      const last = items.at(-1);
+      return last?.kind === 'text' && last.blockIndex === ev.blockIndex
+        ? items.with(-1, { ...last, closed: true })
+        : items;
     }
-    case 'assistant_block_stop':
-      return items;
     case 'tool_start':
       return [
         ...items,
         {
           kind: 'tool',
-          toolUseId: event.toolUseId,
-          name: event.name,
+          toolUseId: ev.toolUseId,
+          name: ev.name,
           startedAt: Date.now(),
-          ...(event.parentToolUseId === undefined
-            ? {}
-            : { parentToolUseId: event.parentToolUseId }),
+          ...(ev.parentToolUseId !== undefined ? { parentToolUseId: ev.parentToolUseId } : {}),
         },
       ];
     case 'tool_input':
-      return items.map((item) =>
-        item.kind === 'tool' && item.toolUseId === event.toolUseId
-          ? { ...item, input: event.json }
-          : item,
-      );
+      return items.map((x) => (x.kind === 'tool' && x.toolUseId === ev.toolUseId ? { ...x, input: ev.json } : x));
     case 'tool_result': {
-      const seq =
-        event.todos === undefined ? {} : { todos: event.todos, todoSeq: highestTodoSeq(items) + 1 };
-      return items.map((item) =>
-        item.kind === 'tool' && item.toolUseId === event.toolUseId
-          ? {
-              ...item,
-              result: event.content,
-              endedAt: Date.now(),
-              ...seq,
-            }
-          : item,
+      const maxSeq = items.reduce((m, x) => (x.kind === 'tool' && (x.todoSeq ?? 0) > m ? (x.todoSeq ?? 0) : m), 0);
+      const seq = ev.todos === undefined ? {} : { todos: ev.todos, todoSeq: maxSeq + 1 };
+      return items.map((x) =>
+        x.kind === 'tool' && x.toolUseId === ev.toolUseId
+          ? { ...x, result: ev.content, endedAt: Date.now(), ...seq }
+          : x,
       );
     }
-    case 'replay_truncated': {
-      if (items.slice(runStart(items)).some(isReplayNotice)) return items;
-      return [...items, { kind: 'notice', tone: 'muted', text: replayNoticeText(event.reason) }];
-    }
+    case 'replay_truncated':
+      return items.slice(runStart(items)).some(isReplayNotice)
+        ? items
+        : [
+            ...items,
+            {
+              kind: 'notice',
+              tone: 'muted',
+              text: REPLAY_TEXT[ev.reason] ?? REPLAY_TEXT.default ?? '',
+            },
+          ];
     case 'run_finished':
-      return items.map((item) =>
-        item.kind === 'tool' && item.result === undefined && item.endedAt === undefined
-          ? { ...item, endedAt: Date.now() }
-          : item,
+      return items.map((x) =>
+        x.kind === 'tool' && x.result === undefined && x.endedAt === undefined ? { ...x, endedAt: Date.now() } : x,
       );
     case 'run_warning':
-      return [...items, { kind: 'notice', tone: 'warning', text: event.message }];
+      return [...items, { kind: 'notice', tone: 'warning', text: ev.message }];
     case 'error':
-      // 流可能仍然活着：只记录，不当作终态。
-      return [...items, { kind: 'notice', tone: 'error', text: event.message }];
     case 'run_unavailable':
-      // 记录已被清理，服务端不会再补事件；已收到的部分输出比一句空话更有用。
-      return [...items, { kind: 'notice', tone: 'error', text: event.message }];
+      return [...items, { kind: 'notice', tone: 'error', text: ev.message }];
     case 'run_started': {
-      // 同一 run 的基础设施重试会复用 Redis 日志并让 blockId 从 b0 重新发号：
-      // 新 attempt 开始时清掉本轮旧的助手输出，整段重放最终只留最后一次 attempt。
       const start = runStart(items);
-      // 没有本轮用户消息就没有可信的归属边界，不能把整段历史当成旧 attempt 清掉。
       if (start === 0) return items;
-      // 截断提示通常先于 run_started 到达；保留一条，其余旧输出交给本次重放覆盖。
       const notice = items.slice(start).findLast(isReplayNotice);
-      return notice === undefined ? items.slice(0, start) : [...items.slice(0, start), notice];
+      return notice ? [...items.slice(0, start), notice] : items.slice(0, start);
     }
     default:
       return items;
   }
 }
 
-function blockText(block: unknown): string | null {
-  if (typeof block === 'string') return block;
-  if (typeof block !== 'object' || block === null) return null;
-  const record = block as Record<string, unknown>;
-  if (record.type === 'text' && typeof record.text === 'string') return record.text;
-  return null;
-}
+const blockText = (b: unknown): string | null => {
+  if (typeof b === 'string') return b;
+  const r = asRec(b);
+  return r?.type === 'text' ? (asStr(r.text) ?? null) : null;
+};
 
-function historyTodos(record: Record<string, unknown>): { todos?: ProgressTodo[] } {
-  if (record.todos === undefined) return {};
-  const parsed = progressTodoSchema.array().safeParse(record.todos);
-  return parsed.success ? { todos: parsed.data } : {};
-}
+export const questionFromContent = (content: unknown): PublicRunQuestion | undefined => {
+  const r = asRec(content);
+  const parsed = r ? publicRunQuestionSchema.safeParse(r.question) : null;
+  return parsed?.success ? parsed.data : undefined;
+};
 
-export function questionFromContent(content: unknown): PublicRunQuestion | undefined {
-  if (typeof content !== 'object' || content === null) return undefined;
-  const parsed = publicRunQuestionSchema.safeParse((content as Record<string, unknown>).question);
-  return parsed.success ? parsed.data : undefined;
-}
-
-export function attachmentDownloadUrl(conversationId: string, attachmentId: string): string {
-  return `/api/conversations/${encodeURIComponent(conversationId)}/attachments/${encodeURIComponent(attachmentId)}/download`;
-}
-
-function historyAttachments(
-  content: unknown,
-  conversationId: string | undefined,
-): UserAttachment[] {
-  return messageAttachments(content).map(({ id, filename, mimeType, size }) => ({
-    id,
-    filename,
-    mimeType,
-    size,
-    ...(conversationId ? { downloadUrl: attachmentDownloadUrl(conversationId, id) } : {}),
-  }));
-}
+export const attachmentDownloadUrl = (cid: string, aid: string): string =>
+  `/api/conversations/${encodeURIComponent(cid)}/attachments/${encodeURIComponent(aid)}/download`;
 
 export function historyToItems(messages: ConversationMessage[]): ChatItem[] {
   const items: ChatItem[] = [];
-  const toolIndex = new Map<string, number>();
+  const toolIdx = new Map<string, number>();
   let todoSeq = 0;
-  for (const message of messages) {
-    const { content, role } = message;
-
-    if (role === 'user') {
-      const anchor = message.conversationId ? { messageId: message.id } : {};
-      const run = message.runId ? { runId: message.runId } : {};
-      const text = blockText(content);
-      const attachments = historyAttachments(content, message.conversationId);
-      const extra = attachments.length > 0 ? { attachments } : {};
-      if (text !== null) {
-        items.push({ id: `${message.id}:0`, kind: 'user', text, ...run, ...extra, ...anchor });
-        continue;
-      }
-      if (Array.isArray(content)) {
-        const joined = content
-          .map(blockText)
-          .filter((part): part is string => part !== null)
-          .join('\n');
-        if (joined || attachments.length > 0) {
-          items.push({
-            id: `${message.id}:0`,
-            kind: 'user',
-            text: joined,
-            ...run,
-            ...extra,
-            ...anchor,
-          });
-        }
+  for (const msg of messages) {
+    const run = msg.runId ? { runId: msg.runId } : {};
+    if (msg.role === 'user') {
+      const atts: UserAttachment[] = messageAttachments(msg.content).map((a) => ({
+        ...a,
+        ...(msg.conversationId ? { downloadUrl: attachmentDownloadUrl(msg.conversationId, a.id) } : {}),
+      }));
+      const text =
+        blockText(msg.content) ??
+        (Array.isArray(msg.content)
+          ? msg.content
+              .map(blockText)
+              .filter((p): p is string => p !== null)
+              .join('\n')
+          : null);
+      if (text !== null && (text !== '' || atts.length > 0 || !Array.isArray(msg.content))) {
+        items.push({
+          id: `${msg.id}:0`,
+          kind: 'user',
+          text,
+          ...run,
+          ...(atts.length ? { attachments: atts } : {}),
+          ...(msg.conversationId ? { messageId: msg.id } : {}),
+        });
       }
       continue;
     }
-
-    const blocks = Array.isArray(content) ? content : [content];
-    const run = message.runId ? { runId: message.runId } : {};
-    const anchor =
-      message.conversationId && message.uiFormat === 'openui' ? { messageId: message.id } : {};
-    for (const [blockIndex, block] of blocks.entries()) {
-      const id = `${message.id}:${blockIndex}`;
+    const blocks = Array.isArray(msg.content) ? msg.content : [msg.content];
+    const anchor = msg.conversationId && msg.uiFormat === 'openui' ? { messageId: msg.id } : {};
+    for (const [bi, block] of blocks.entries()) {
+      const id = `${msg.id}:${bi}`;
       const text = blockText(block);
+      const r = asRec(block);
       if (text !== null) {
-        const record = typeof block === 'object' && block !== null ? block : {};
-        const extra = record as Record<string, unknown>;
+        const parent = asStr(r?.parentToolUseId);
         items.push({
           id,
           kind: 'text',
           text,
           ...run,
           ...anchor,
-          ...(typeof extra.blockIndex === 'number' ? { blockIndex: extra.blockIndex } : {}),
-          ...(typeof extra.parentToolUseId === 'string'
-            ? { parentToolUseId: extra.parentToolUseId }
-            : {}),
-          ...(extra.truncated === true ? { truncated: true } : {}),
-          ...(message.uiFormat ? { uiFormat: message.uiFormat } : {}),
-          ...(typeof message.uiProgram === 'string' ? { uiProgram: message.uiProgram } : {}),
-          ...(message.uiState == null ? {} : { uiState: message.uiState }),
+          ...(typeof r?.blockIndex === 'number' ? { blockIndex: r.blockIndex } : {}),
+          ...(parent ? { parentToolUseId: parent } : {}),
+          ...(r?.truncated === true ? { truncated: true } : {}),
+          ...(msg.uiFormat ? { uiFormat: msg.uiFormat } : {}),
+          ...(typeof msg.uiProgram === 'string' ? { uiProgram: msg.uiProgram } : {}),
+          ...(msg.uiState != null ? { uiState: msg.uiState } : {}),
         });
         continue;
       }
-      if (typeof block !== 'object' || block === null) continue;
-      const record = block as Record<string, unknown>;
-      if (record.type === 'tool_use' && (typeof record.name === 'string' || record.id)) {
-        const question = questionFromContent(record);
-        const toolUseId =
-          typeof record.id === 'string'
-            ? record.id
-            : typeof record.toolUseId === 'string'
-              ? record.toolUseId
-              : crypto.randomUUID();
-        if (!toolIndex.has(toolUseId)) toolIndex.set(toolUseId, items.length);
+      if (!r) continue;
+      const pId = asStr(r.parentToolUseId);
+      const q = questionFromContent(r);
+      const extra = { ...(pId ? { parentToolUseId: pId } : {}), ...(q ? { question: q } : {}) };
+      if (r.type === 'tool_use' && (typeof r.name === 'string' || r.id)) {
+        const tid = asStr(r.id) ?? asStr(r.toolUseId) ?? crypto.randomUUID();
+        if (!toolIdx.has(tid)) toolIdx.set(tid, items.length);
         items.push({
           id,
           kind: 'tool',
-          toolUseId,
-          name: typeof record.name === 'string' ? record.name : '未知工具',
-          input: JSON.stringify(record.input ?? {}, null, 2),
-          ...(question === undefined ? {} : { question }),
+          toolUseId: tid,
+          name: asStr(r.name) ?? '未知工具',
+          input: JSON.stringify(r.input ?? {}, null, 2),
           ...run,
-          ...(typeof record.parentToolUseId === 'string'
-            ? { parentToolUseId: record.parentToolUseId }
-            : {}),
+          ...extra,
         });
-      } else if (record.type === 'tool_result') {
-        // worker 落库用 toolUseId，SDK 原始块用 tool_use_id；两种都要认。
-        const toolUseId =
-          typeof record.toolUseId === 'string'
-            ? record.toolUseId
-            : typeof record.tool_use_id === 'string'
-              ? record.tool_use_id
-              : '';
-        const result = blockText(record.content) ?? '';
-        const todos = historyTodos(record);
-        let seq: { todoSeq?: number } = {};
-        if (todos.todos !== undefined) {
-          todoSeq += 1;
-          seq = { todoSeq };
-        }
-        const parent =
-          typeof record.parentToolUseId === 'string'
-            ? { parentToolUseId: record.parentToolUseId }
-            : {};
-        const question = questionFromContent(record);
-        const snapshot = question === undefined ? {} : { question };
-        const index = toolIndex.get(toolUseId);
-        const existing = index === undefined ? undefined : items[index];
-        if (index !== undefined && existing?.kind === 'tool') {
-          items[index] = {
-            ...existing,
-            result,
-            ...todos,
-            ...seq,
-            ...parent,
-            ...snapshot,
-            resultMessageId: message.id,
-          };
+      } else if (r.type === 'tool_result') {
+        const tid = asStr(r.toolUseId) ?? asStr(r.tool_use_id) ?? '';
+        const result = blockText(r.content) ?? '';
+        const parsed = r.todos === undefined ? null : progressTodoSchema.array().safeParse(r.todos);
+        const todoProps = parsed?.success ? { todos: parsed.data, todoSeq: ++todoSeq } : {};
+        const idx = toolIdx.get(tid);
+        const ex = idx === undefined ? undefined : items[idx];
+        if (idx !== undefined && ex?.kind === 'tool') {
+          items[idx] = { ...ex, result, ...todoProps, ...extra, resultMessageId: msg.id };
         } else {
           items.push({
             id,
             kind: 'tool',
-            toolUseId,
+            toolUseId: tid,
             name: '未知工具',
             result,
-            ...todos,
-            ...seq,
-            ...parent,
-            ...snapshot,
+            ...todoProps,
+            ...extra,
           });
-          if (!toolIndex.has(toolUseId)) toolIndex.set(toolUseId, items.length - 1);
+          if (!toolIdx.has(tid)) toolIdx.set(tid, items.length - 1);
         }
       }
     }
@@ -466,79 +320,131 @@ export function historyToItems(messages: ConversationMessage[]): ChatItem[] {
 
 export function latestTopLevelTodos(items: ChatItem[]): ProgressTodo[] | undefined {
   let latest: Extract<ChatItem, { kind: 'tool' }> | undefined;
-  for (const item of items) {
-    if (item.kind !== 'tool' || item.parentToolUseId !== undefined || item.todos === undefined)
-      continue;
-    if (latest === undefined || (item.todoSeq ?? 0) >= (latest.todoSeq ?? 0)) latest = item;
-  }
-  return latest === undefined || latest.todos === undefined || latest.todos.length === 0
-    ? undefined
-    : latest.todos;
+  for (const x of items)
+    if (x.kind === 'tool' && x.parentToolUseId === undefined && x.todos !== undefined)
+      if (!latest || (x.todoSeq ?? 0) >= (latest.todoSeq ?? 0)) latest = x;
+  return latest?.todos?.length ? latest.todos : undefined;
 }
 
-function highestTodoSeq(items: ChatItem[]): number {
-  let highest = 0;
-  for (const item of items) {
-    if (item.kind === 'tool' && item.todoSeq !== undefined && item.todoSeq > highest) {
-      highest = item.todoSeq;
-    }
-  }
-  return highest;
-}
-
-export interface HistorySnapshot {
-  conversationId: string;
-  boundaryId: string | null;
-  messages: ConversationMessage[];
-  count: number;
-}
-
-export function snapshotHistory(data: ConversationDetail, items: ChatItem[]): HistorySnapshot {
-  return {
-    conversationId: data.conversation.id,
-    boundaryId: data.messages.at(-1)?.id ?? null,
-    messages: data.messages,
-    count: items.length,
-  };
-}
-
-function beforeBoundary(message: ConversationMessage, boundary: ConversationMessage): boolean {
-  if (message.createdAt !== boundary.createdAt) {
-    return message.createdAt < boundary.createdAt;
-  }
-  return message.id <= boundary.id;
-}
+export const snapshotHistory = (data: ConversationDetail, items: ChatItem[]): HistorySnapshot => ({
+  conversationId: data.conversation.id,
+  boundaryId: data.messages.at(-1)?.id ?? null,
+  messages: data.messages,
+  count: items.length,
+});
 
 export function mergeOlderHistory(
-  snapshot: HistorySnapshot,
+  snap: HistorySnapshot,
   data: ConversationDetail,
   items: ChatItem[],
 ): { items: ChatItem[]; snapshot: HistorySnapshot } | null {
-  if (snapshot.conversationId !== data.conversation.id) return null;
-  if (snapshot.boundaryId === null || snapshot.count > items.length) return null;
-  const boundary = snapshot.messages.findLast((message) => message.id === snapshot.boundaryId);
-  if (!boundary) return null;
-
-  const messages = new Map(snapshot.messages.map((message) => [message.id, message]));
+  if (snap.conversationId !== data.conversation.id || snap.boundaryId === null || snap.count > items.length)
+    return null;
+  const b = snap.messages.findLast((m) => m.id === snap.boundaryId);
+  if (!b) return null;
+  const msgs = new Map(snap.messages.map((m) => [m.id, m]));
   let added = false;
-  for (const message of data.messages) {
-    if (messages.has(message.id) || !beforeBoundary(message, boundary)) continue;
-    messages.set(message.id, message);
-    added = true;
+  for (const m of data.messages) {
+    const before = m.createdAt !== b.createdAt ? m.createdAt < b.createdAt : m.id <= b.id;
+    if (!msgs.has(m.id) && before) {
+      msgs.set(m.id, m);
+      added = true;
+    }
   }
   if (!added) return null;
-
-  const ordered = [...messages.values()].sort(
-    (a, b) => a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id),
-  );
-  const history = historyToItems(ordered);
+  const ordered = [...msgs.values()].sort((a, c) => a.createdAt.localeCompare(c.createdAt) || a.id.localeCompare(c.id));
+  const hist = historyToItems(ordered);
   return {
-    items: [...history, ...items.slice(snapshot.count)],
-    snapshot: { ...snapshot, messages: ordered, count: history.length },
+    items: [...hist, ...items.slice(snap.count)],
+    snapshot: { ...snap, messages: ordered, count: hist.length },
   };
 }
 
-export function titleFromDetail(detail: ConversationDetail): string {
-  const firstUser = detail.messages.find((message) => message.role === 'user');
-  return (detail.conversation.title || blockText(firstUser?.content) || '未命名会话').slice(0, 80);
+export const titleFromDetail = (detail: ConversationDetail): string =>
+  (
+    detail.conversation.title ||
+    blockText(detail.messages.find((m) => m.role === 'user')?.content) ||
+    '未命名会话'
+  ).slice(0, 80);
+
+export const uniqueMessages = (msgs: ConversationMessage[]) => {
+  const seen = new Set<string>();
+  return msgs.filter((m) => {
+    if (seen.has(m.id)) return false;
+    seen.add(m.id);
+    return true;
+  });
+};
+
+export const replaceLastUserItem = (items: ChatItem[], prompt: ChatItem) => {
+  const i = items.findLastIndex((x) => x.kind === 'user');
+  return i < 0 ? items : items.with(i, prompt);
+};
+
+export function trimHistoryPrefix(s: HistorySnapshot): HistorySnapshot | null {
+  const i = s.messages.findLastIndex((m) => m.role === 'user');
+  const kept = i > 0 ? s.messages.slice(0, i) : [];
+  return kept.length
+    ? {
+        conversationId: s.conversationId,
+        boundaryId: kept.at(-1)?.id ?? null,
+        messages: kept,
+        count: historyToItems(kept).length,
+      }
+    : null;
+}
+
+export function reconcileFinishedItems(
+  prev: ChatItem[],
+  runId: string,
+  blocks: PersistedBlock[],
+  questions: readonly PublicRunQuestion[],
+): ChatItem[] {
+  const ui = prev.findLastIndex((x) => x.kind === 'user');
+  if (ui < 0) return prev;
+  const used = new Set<number>();
+  const matched = new Map<number, PersistedBlock>();
+  const queues = new Map<string, PersistedBlock[]>();
+  const live = new Map<string, number[]>();
+  const add = <T>(m: Map<string, T[]>, k: string, v: T) => m.set(k, [...(m.get(k) ?? []), v]);
+  for (const [i, it] of prev.entries()) {
+    if (i <= ui || it.kind !== 'text' || it.streamBlockId === undefined) continue;
+    const f = blocks.findIndex(
+      (b, bi) => !used.has(bi) && b.streamBlockId === it.streamBlockId && b.parentToolUseId === it.parentToolUseId,
+    );
+    if (f >= 0) {
+      used.add(f);
+      matched.set(i, blocks[f] as PersistedBlock);
+    }
+  }
+  for (const [i, b] of blocks.entries())
+    if (!used.has(i) && b.streamBlockId === undefined) add(queues, `${b.blockIndex}|${b.parentToolUseId ?? ''}`, b);
+  for (const [i, it] of prev.entries())
+    if (i > ui && it.kind === 'text' && it.streamBlockId === undefined && !matched.has(i))
+      add(live, `${it.blockIndex ?? 0}|${it.parentToolUseId ?? ''}`, i);
+  for (const [k, idxs] of live) {
+    const q = queues.get(k);
+    if (q?.length === idxs.length) for (const [p, idx] of idxs.entries()) matched.set(idx, q[p] as PersistedBlock);
+  }
+  const qs = new Map(questions.map((q) => [q.toolUseId, q]));
+  return prev.map((it, idx) => {
+    if (idx <= ui || (it.kind !== 'text' && it.kind !== 'tool')) return it;
+    const b = matched.get(idx);
+    if (it.runId !== undefined && !b) return it;
+    const q = it.kind === 'tool' && !it.question ? qs.get(it.toolUseId) : undefined;
+    return {
+      ...it,
+      ...(it.runId === undefined ? { runId } : {}),
+      ...(q ? { question: q } : {}),
+      ...(b
+        ? {
+            id: b.id,
+            messageId: b.id,
+            ...(b.uiFormat !== undefined ? { uiFormat: b.uiFormat } : {}),
+            ...(b.uiProgram != null ? { uiProgram: b.uiProgram } : {}),
+            ...(b.uiState !== undefined ? { uiState: b.uiState } : {}),
+          }
+        : {}),
+    };
+  });
 }

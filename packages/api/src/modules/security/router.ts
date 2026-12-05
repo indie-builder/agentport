@@ -1,352 +1,136 @@
 import { securityContract } from '@agentport/contract/security';
 import { fail } from '@agentport/core';
 import { repo } from '@agentport/db';
-import type {
-  ContentPolicy,
-  PolicyApproval,
-  PolicyEvent,
-  ToolApprovalPolicy,
-  ViolationCase,
-} from '@agentport/shared';
-import { implement } from '@orpc/server';
 import { requireUser } from '../../http/access.js';
 import { domainAudit } from '../../http/audit.js';
-import { actorOf, type RequestContext } from '../../http/context.js';
-import { cursorOption, requireCursorPage } from '../../http/pagination.js';
-import { toIso } from '../../lib/iso.js';
+import { actorOf, type RequestContext as Ctx } from '../../http/context.js';
+import { routerFor } from '../../http/orpc.js';
+import { cursorOption, isoPage, mapPage } from '../../http/pagination.js';
+import { isoDates, omitIso, pickIso } from '../../lib/iso.js';
 
-const security = repo.security;
-const toolPolicies = repo.toolApprovalPolicies;
-const os = implement(securityContract).$context<RequestContext>();
-
+const sec = repo.security;
+const os = routerFor(securityContract);
 const audit = domainAudit('security');
-
-function toPolicy(row: repo.security.ContentPolicyRow): ContentPolicy {
-  return {
-    id: row.id,
-    name: row.name,
-    description: row.description,
-    direction: row.direction,
-    action: row.action,
-    matchType: row.matchType,
-    pattern: row.pattern,
-    caseSensitive: row.caseSensitive,
-    agentId: row.agentId,
-    priority: row.priority,
-    enabled: row.enabled,
-    version: row.version,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  };
-}
-
-function toEvent(row: repo.security.PolicyEventRow): PolicyEvent {
-  return {
-    id: row.id,
-    policyId: row.policyId,
-    policyName: row.policyName,
-    policyVersion: row.policyVersion,
-    direction: row.direction,
-    action: row.action,
-    sourceKind: row.sourceKind,
-    sourceId: row.sourceId,
-    runId: row.runId,
-    channelId: row.channelId,
-    actor: row.actor,
-    snippet: row.snippet,
-    destination: row.destination,
-    createdAt: row.createdAt.toISOString(),
-  };
-}
-
-function toApproval(row: repo.security.PolicyApprovalRow): PolicyApproval {
-  return {
-    id: row.id,
-    policyId: row.policyId,
-    policyName: row.policyName,
-    policyVersion: row.policyVersion,
-    sourceKind: row.sourceKind,
-    sourceId: row.sourceId,
-    runId: row.runId,
-    channelId: row.channelId,
-    payloadHash: row.payloadHash,
-    destination: row.destination,
-    status: row.status,
-    requestedBy: row.requestedBy,
-    requestedAt: row.requestedAt.toISOString(),
-    decidedBy: row.decidedBy,
-    decidedAt: toIso(row.decidedAt),
-    expiresAt: row.expiresAt.toISOString(),
-    note: row.note,
-    consumedAt: toIso(row.consumedAt),
-  };
-}
-
-function toViolation(row: repo.security.ViolationCaseRow): ViolationCase {
-  return {
-    id: row.id,
-    policyId: row.policyId,
-    policyName: row.policyName,
-    eventId: row.eventId,
-    runId: row.runId,
-    subjectKind: row.subjectKind,
-    subjectId: row.subjectId,
-    severity: row.severity,
-    status: row.status,
-    assigneeBusinessId: row.assigneeBusinessId,
-    summary: row.summary,
-    resolution: row.resolution,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  };
-}
-
-type ToolPolicyRow = repo.toolApprovalPolicies.ToolApprovalPolicyRow;
-
-function toToolPolicy(row: ToolPolicyRow): ToolApprovalPolicy {
-  return {
-    id: row.id,
-    agentId: row.agentId,
-    serverId: row.serverId,
-    toolId: row.toolId,
-    role: row.role,
-    httpMethod: row.httpMethod,
-    pathTemplate: row.pathTemplate,
-    approvalMode: row.approvalMode,
-    enabled: row.enabled,
-    version: row.version,
-    createdBy: row.createdBy,
-    updatedBy: row.updatedBy,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  };
-}
-
-function serializeToolPolicy(row: ToolPolicyRow): string {
-  return JSON.stringify({
-    id: row.id,
-    serverId: row.serverId,
-    agentId: row.agentId,
-    toolId: row.toolId,
-    role: row.role,
-    httpMethod: row.httpMethod,
-    approvalMode: row.approvalMode,
-    enabled: row.enabled,
-    version: row.version,
-  });
-}
-
-async function validateToolPolicySelectors(
-  context: RequestContext,
-  selectors: {
-    serverId: string | null;
-    toolId: string | null;
-    agentId: string | null;
-    role: string | null;
-  },
-): Promise<void> {
-  if (selectors.serverId !== null) {
-    const server = await repo.servers.getServer(context.db, selectors.serverId);
-    if (server === null || server.kind !== 'generated') {
-      fail('INVALID_INPUT', '审批策略只能绑定生成的连接器', { path: '/body/serverId' });
-    }
+const POL_NF = '内容策略不存在';
+const TOOL_NF = '审批策略不存在';
+const T1 = ['id', 'serverId', 'agentId', 'toolId', 'role', 'httpMethod'] as const;
+const T_KS = [...T1, 'approvalMode', 'enabled', 'version'] as const;
+const M_KS = ['matchType', 'direction', 'action'] as const;
+const uid = (c: Ctx) => requireUser(c).businessId;
+const must = <T>(v: T | null, m: string): T => v ?? fail('NOT_FOUND', m);
+type PgQ = { limit: number; cursor?: string | undefined };
+const pg = (q: PgQ) => ({ limit: q.limit, ...cursorOption(q.cursor) });
+const toPol = (r: repo.security.ContentPolicyRow) => omitIso(r, ['createdBy']);
+const toEvt = (r: repo.security.PolicyEventRow) => omitIso(r, ['matchDigest']);
+const serT = (r: repo.security.ToolApprovalPolicyRow) => JSON.stringify(pickIso(r, T_KS));
+const audT = (c: Ctx, act: string, target: string, d: Record<string, unknown>) => {
+  const a1 = { actor: actorOf(c), action: `security.tool_policy.${act}`, target };
+  const a2 = { detail: { policyId: target, ...d }, status: 'ok' as const, requestId: c.requestId };
+  return repo.audit.writeAudit(c.db, c.log, { ...a1, ...a2 });
+};
+const savePol = async (c: Ctx, act: string, r: repo.security.ContentPolicyRow) => {
+  await audit(c, act, r.id, pickIso(r, M_KS));
+  return toPol(r);
+};
+type Sel = Record<'serverId' | 'toolId' | 'agentId' | 'role', string | null>;
+async function checkSel(c: Ctx, s: Sel) {
+  const bad: (m: string, f: string) => never = (m, f) => fail('INVALID_INPUT', m, { path: `/body/${f}` });
+  if (s.serverId && (await repo.servers.getServer(c.db, s.serverId))?.kind !== 'generated')
+    bad('审批策略只能绑定生成的连接器', 'serverId');
+  if (s.toolId !== null) {
+    if (s.serverId === null) bad('指定工具时必须同时指定连接器', 'toolId');
+    if ((await repo.servers.getApiTool(c.db, s.toolId))?.serverId !== s.serverId) bad('工具不属于该连接器', 'toolId');
   }
-  if (selectors.toolId !== null) {
-    if (selectors.serverId === null) {
-      fail('INVALID_INPUT', '指定工具时必须同时指定连接器', { path: '/body/toolId' });
-    }
-    const tool = await repo.servers.getApiTool(context.db, selectors.toolId);
-    if (tool === null || tool.serverId !== selectors.serverId) {
-      fail('INVALID_INPUT', '工具不属于该连接器', { path: '/body/toolId' });
-    }
-  }
-  if (selectors.agentId !== null) {
-    const agent = await repo.agents.getAgent(context.db, selectors.agentId);
-    if (agent === null) fail('INVALID_INPUT', '专家不存在', { path: '/body/agentId' });
-  }
-  if (selectors.role?.startsWith('platform:')) {
-    const roleId = selectors.role.slice('platform:'.length);
-    if (!(await repo.access.roleExists(context.db, roleId))) {
-      fail('INVALID_INPUT', '角色不存在', { path: '/body/role' });
-    }
-  }
+  if (s.agentId && !(await repo.agents.getAgent(c.db, s.agentId))) bad('专家不存在', 'agentId');
+  if (s.role?.startsWith('platform:') && !(await repo.access.roleExists(c.db, s.role.slice(9))))
+    bad('角色不存在', 'role');
 }
 
 export const securityRouter = os.router({
   policies: {
-    list: os.policies.list.handler(async ({ context }) =>
-      (await security.listContentPolicies(context.db)).map(toPolicy),
+    list: os.policies.list.handler(async ({ context: c }) => (await sec.listContentPolicies(c.db)).map(toPol)),
+    create: os.policies.create.handler(async ({ input: i, context: c }) =>
+      savePol(c, 'policy.created', await sec.createContentPolicy(c.db, i.body, uid(c))),
     ),
-    create: os.policies.create.handler(async ({ input, context }) => {
-      const row = await security.createContentPolicy(
-        context.db,
-        input.body,
-        requireUser(context).businessId,
-      );
-      await audit(context, 'policy.created', row.id, {
-        matchType: row.matchType,
-        direction: row.direction,
-        action: row.action,
-      });
-      return toPolicy(row);
+    update: os.policies.update.handler(async ({ input: i, context: c }) => {
+      const r = must(await sec.updateContentPolicy(c.db, i.params.id, i.body), POL_NF);
+      return savePol(c, 'policy.updated', r);
     }),
-    update: os.policies.update.handler(async ({ input, context }) => {
-      const row = await security.updateContentPolicy(context.db, input.params.id, input.body);
-      if (row === null) fail('NOT_FOUND', '内容策略不存在');
-      await audit(context, 'policy.updated', row.id, {
-        matchType: row.matchType,
-        direction: row.direction,
-        action: row.action,
-      });
-      return toPolicy(row);
-    }),
-    remove: os.policies.remove.handler(async ({ input, context }) => {
-      const removed = await security.deleteContentPolicy(context.db, input.params.id);
-      if (!removed) fail('NOT_FOUND', '内容策略不存在');
-      await audit(context, 'policy.deleted', input.params.id);
+    remove: os.policies.remove.handler(async ({ input: i, context: c }) => {
+      if (!(await sec.deleteContentPolicy(c.db, i.params.id))) fail('NOT_FOUND', POL_NF);
+      await audit(c, 'policy.deleted', i.params.id);
     }),
   },
   events: {
-    list: os.events.list.handler(async ({ input, context }) => {
-      const query = input.query;
-      const page = requireCursorPage(
-        await security.listPolicyEvents(context.db, {
-          limit: query.limit,
-          ...cursorOption(query.cursor),
-          ...(query.sourceKind === undefined ? {} : { sourceKind: query.sourceKind }),
-          ...(query.action === undefined ? {} : { action: query.action }),
-        }),
-      );
-
-      return { items: page.items.map(toEvent), nextCursor: page.nextCursor };
+    list: os.events.list.handler(async ({ input: { query: q }, context: c }) => {
+      const sk = q.sourceKind !== undefined ? { sourceKind: q.sourceKind } : {};
+      const ac = q.action !== undefined ? { action: q.action } : {};
+      return mapPage(await sec.listPolicyEvents(c.db, { ...pg(q), ...sk, ...ac }), toEvt);
     }),
   },
   approvals: {
-    list: os.approvals.list.handler(async ({ input, context }) => {
-      const query = input.query;
-      const page = requireCursorPage(
-        await security.listPolicyApprovals(context.db, {
-          status: query.status,
-          limit: query.limit,
-          ...cursorOption(query.cursor),
-        }),
-      );
-
-      return { items: page.items.map(toApproval), nextCursor: page.nextCursor };
-    }),
-    decide: os.approvals.decide.handler(async ({ input, context }) => {
-      const principal = requireUser(context);
-      const row = await context.db.transaction(async (tx) => {
-        const approval = await security.decidePolicyApproval(tx, {
-          id: input.params.id,
-          decision: input.body.decision,
-          decidedBy: principal.businessId,
-          ...(input.body.note === undefined ? {} : { note: input.body.note }),
-        });
-        if (approval === null) return null;
-        await repo.audit.writeAuditInTx(tx, {
-          actor: actorOf(context),
-          action: 'security.approval.decided',
-          target: approval.id,
-          input: { decision: input.body.decision },
-          status: 'ok',
-          requestId: context.requestId,
-        });
-        return approval;
+    list: os.approvals.list.handler(async ({ input: { query: q }, context: c }) =>
+      isoPage(await sec.listPolicyApprovals(c.db, { status: q.status, ...pg(q) })),
+    ),
+    decide: os.approvals.decide.handler(async ({ input: i, context: c }) => {
+      const { decision, note } = i.body;
+      const nO = note !== undefined ? { note } : {};
+      const req = { id: i.params.id, decision, decidedBy: uid(c), ...nO };
+      const row = await c.db.transaction(async (tx) => {
+        const a = await sec.decidePolicyApproval(tx, req);
+        if (!a) return null;
+        const a1 = { actor: actorOf(c), action: 'security.approval.decided', target: a.id };
+        const a2 = { input: { decision }, status: 'ok' as const, requestId: c.requestId };
+        await repo.audit.writeAuditInTx(tx, { ...a1, ...a2 });
+        return a;
       });
-      if (row === null) fail('CONFLICT', '审批已处理或已过期');
-      await repo.notifications.createNotification(context.db, {
-        businessId: row.requestedBy,
-        kind: 'policy_approval',
-        title: input.body.decision === 'approve' ? '内容外发已批准' : '内容外发已驳回',
-        body: `策略「${row.policyName}」的审批已处理`,
-        link: '/security?tab=approvals',
-        sourceId: `policy-approval-decision:${row.id}`,
-      });
-      return toApproval(row);
+      if (!row) fail('CONFLICT', '审批已处理或已过期');
+      const title = decision === 'approve' ? '内容外发已批准' : '内容外发已驳回';
+      const body = `策略「${row.policyName}」的审批已处理`;
+      const n1 = { businessId: row.requestedBy, kind: 'policy_approval' as const, title, body };
+      const sourceId = `policy-approval-decision:${row.id}`;
+      const n2 = { link: '/security?tab=approvals', sourceId };
+      await repo.notifications.createNotification(c.db, { ...n1, ...n2 });
+      return isoDates(row);
     }),
   },
   violations: {
-    list: os.violations.list.handler(async ({ input, context }) => {
-      const query = input.query;
-      const page = requireCursorPage(
-        await security.listViolationCases(context.db, {
-          limit: query.limit,
-          ...cursorOption(query.cursor),
-          ...(query.status === undefined ? {} : { status: query.status }),
-        }),
-      );
-
-      return { items: page.items.map(toViolation), nextCursor: page.nextCursor };
+    list: os.violations.list.handler(async ({ input: { query: q }, context: c }) => {
+      const st = q.status !== undefined ? { status: q.status } : {};
+      return isoPage(await sec.listViolationCases(c.db, { ...pg(q), ...st }));
     }),
-    update: os.violations.update.handler(async ({ input, context }) => {
-      const row = await security.updateViolationCase(context.db, input.params.id, input.body);
-      if (row === null) fail('NOT_FOUND', '违规工单不存在');
-      await audit(context, 'violation.updated', row.id, { status: row.status });
-      return toViolation(row);
+    update: os.violations.update.handler(async ({ input: i, context: c }) => {
+      const r = must(await sec.updateViolationCase(c.db, i.params.id, i.body), '违规工单不存在');
+      await audit(c, 'violation.updated', r.id, { status: r.status });
+      return isoDates(r);
     }),
   },
   toolPolicies: {
-    list: os.toolPolicies.list.handler(async ({ context }) =>
-      (await toolPolicies.listToolApprovalPolicies(context.db)).map(toToolPolicy),
+    list: os.toolPolicies.list.handler(async ({ context: c }) =>
+      (await sec.listToolApprovalPolicies(c.db)).map((r) => isoDates(r)),
     ),
-    create: os.toolPolicies.create.handler(async ({ input, context }) => {
-      const actor = requireUser(context).businessId;
-      await validateToolPolicySelectors(context, input.body);
-      const row = await toolPolicies.create(context.db, input.body, actor);
-      await repo.audit.writeAudit(context.db, context.log, {
-        actor: actorOf(context),
-        action: 'security.tool_policy.created',
-        target: row.id,
-        detail: { policyId: row.id, to: serializeToolPolicy(row) },
-        status: 'ok',
-        requestId: context.requestId,
-      });
-      return toToolPolicy(row);
+    create: os.toolPolicies.create.handler(async ({ input: i, context: c }) => {
+      const actor = uid(c);
+      await checkSel(c, i.body);
+      const r = await sec.createToolApprovalPolicy(c.db, i.body, actor);
+      await audT(c, 'created', r.id, { to: serT(r) });
+      return isoDates(r);
     }),
-    update: os.toolPolicies.update.handler(async ({ input, context }) => {
-      const actor = requireUser(context).businessId;
-      const patch = input.body;
-      const result = await toolPolicies.update(
-        context.db,
-        input.params.id,
-        patch,
-        actor,
-        async (current) => {
-          await validateToolPolicySelectors(context, {
-            serverId: patch.serverId !== undefined ? patch.serverId : current.serverId,
-            toolId: patch.toolId !== undefined ? patch.toolId : current.toolId,
-            agentId: patch.agentId !== undefined ? patch.agentId : current.agentId,
-            role: patch.role !== undefined ? patch.role : current.role,
-          });
-        },
-      );
-      if (result === null) fail('NOT_FOUND', '审批策略不存在');
-      await repo.audit.writeAudit(context.db, context.log, {
-        actor: actorOf(context),
-        action: 'security.tool_policy.updated',
-        target: result.updated.id,
-        detail: {
-          policyId: result.updated.id,
-          from: serializeToolPolicy(result.previous),
-          to: serializeToolPolicy(result.updated),
-        },
-        status: 'ok',
-        requestId: context.requestId,
-      });
-      return toToolPolicy(result.updated);
+    update: os.toolPolicies.update.handler(async ({ input: i, context: c }) => {
+      const p = i.body;
+      const v = <K extends keyof Sel>(cur: Sel, k: K) => (p[k] !== undefined ? p[k] : cur[k]);
+      const fn = (cur: Sel) => {
+        const s = { serverId: v(cur, 'serverId'), toolId: v(cur, 'toolId') };
+        return checkSel(c, { ...s, agentId: v(cur, 'agentId'), role: v(cur, 'role') });
+      };
+      const u = await sec.updateToolApprovalPolicy(c.db, i.params.id, p, uid(c), fn);
+      const res = must(u, TOOL_NF);
+      await audT(c, 'updated', res.updated.id, { from: serT(res.previous), to: serT(res.updated) });
+      return isoDates(res.updated);
     }),
-    remove: os.toolPolicies.remove.handler(async ({ input, context }) => {
-      const row = await toolPolicies.delete(context.db, input.params.id);
-      if (row === null) fail('NOT_FOUND', '审批策略不存在');
-      await repo.audit.writeAudit(context.db, context.log, {
-        actor: actorOf(context),
-        action: 'security.tool_policy.deleted',
-        target: row.id,
-        detail: { policyId: row.id, from: serializeToolPolicy(row), to: null },
-        status: 'ok',
-        requestId: context.requestId,
-      });
+    remove: os.toolPolicies.remove.handler(async ({ input: i, context: c }) => {
+      const r = must(await sec.deleteToolApprovalPolicy(c.db, i.params.id), TOOL_NF);
+      await audT(c, 'deleted', r.id, { from: serT(r), to: null });
     }),
   },
 });

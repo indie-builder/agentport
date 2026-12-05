@@ -5,81 +5,27 @@ import {
   type PermissionDefinition,
   type PermissionId,
 } from '@agentport/shared';
-import {
-  Activity,
-  Bell,
-  Brain,
-  Cable,
-  CalendarClock,
-  CircleAlert,
-  Container,
-  Cpu,
-  Database,
-  FlaskConical,
-  Hash,
-  History,
-  Home,
-  KeyRound,
-  LayoutDashboard,
-  LibraryBig,
-  MessagesSquare,
-  Plug,
-  Puzzle,
-  Scale,
-  ScrollText,
-  Search,
-  Share2,
-  ShieldAlert,
-  Sparkles,
-  User,
-  Users,
-} from 'lucide-react';
+import * as I from 'lucide-react';
 
 export type AuthenticatedMe = Extract<AuthMe, { authenticated: true }>;
-
-export const SCOPE_LABELS = Object.fromEntries(
-  ACCESS_SCOPES.map((scope) => [scope.id, scope.label]),
-) as Record<AccessScope, string>;
-
-export const SCOPE_ORDER: readonly AccessScope[] = ACCESS_SCOPES.map((scope) => scope.id);
-
-export function authenticated(me: AuthMe | undefined): AuthenticatedMe | null {
-  return me?.authenticated ? me : null;
-}
-
-function grantScopes(me: AuthMe | undefined, permissionId: PermissionId): readonly AccessScope[] {
-  const user = authenticated(me);
-  if (!user) return [];
-  const scopes = new Set<AccessScope>();
-  for (const grant of user.grants) {
-    if (grant.permissionId === permissionId) scopes.add(grant.scope);
-  }
-  return SCOPE_ORDER.filter((scope) => scopes.has(scope));
-}
-
-export function can(me: AuthMe | undefined, permissionId: PermissionId): boolean {
-  return grantScopes(me, permissionId).length > 0;
-}
-
-export function canAny(me: AuthMe | undefined, permissionIds: readonly PermissionId[]): boolean {
-  return permissionIds.some((id) => can(me, id));
-}
-
-export function hasAnyGrant(
-  grantIds: readonly PermissionId[],
-  permissionId: PermissionId,
-): boolean {
-  return grantIds.includes(permissionId);
-}
+export const SCOPE_LABELS = Object.fromEntries(ACCESS_SCOPES.map((s) => [s.id, s.label])) as Record<
+  AccessScope,
+  string
+>;
+export const SCOPE_ORDER: readonly AccessScope[] = ACCESS_SCOPES.map((s) => s.id);
+export const authenticated = (me: AuthMe | undefined): AuthenticatedMe | null => (me?.authenticated ? me : null);
+export const can = (me: AuthMe | undefined, id: PermissionId): boolean =>
+  authenticated(me)?.grants.some((g) => g.permissionId === id) ?? false;
+export const canAny = (me: AuthMe | undefined, ids: readonly PermissionId[]): boolean => ids.some((id) => can(me, id));
+export const hasAnyGrant = (grantIds: readonly PermissionId[], id: PermissionId): boolean => grantIds.includes(id);
 
 export type MenuItem = {
   to: string;
   label: string;
-  icon: typeof Cable;
+  icon: typeof I.Cable;
   permissionIds: readonly PermissionId[];
   navGroup?: 'resources';
 };
-
 type NavRouteMeta = MenuItem & {
   immersive?: boolean;
   selfService?: boolean;
@@ -88,138 +34,51 @@ type NavRouteMeta = MenuItem & {
   accountProfile?: boolean;
 };
 
+const p = (to: string, label: string, icon: typeof I.Cable, ...permissionIds: PermissionId[]): MenuItem => ({
+  to,
+  label,
+  icon,
+  permissionIds,
+});
+
 const pages = {
-  agents: { to: '/agents', label: '找专家', icon: Users, permissionIds: ['agents.read'] },
-  chat: { to: '/chat', label: '对话', icon: MessagesSquare, permissionIds: ['conversations.read'] },
-  channels: { to: '/channels', label: '频道', icon: Hash, permissionIds: ['conversations.read'] },
-  schedules: {
-    to: '/schedules',
-    label: '定时任务',
-    icon: CalendarClock,
-    permissionIds: ['schedules.read'],
-  },
-  skills: {
-    to: '/skills',
-    label: '技能',
-    icon: Sparkles,
-    permissionIds: ['skills.read', 'market.read'],
-  },
-  servers: { to: '/servers', label: '连接器', icon: Cable, permissionIds: ['servers.read'] },
-  plugins: { to: '/plugins', label: '插件', icon: Puzzle, permissionIds: ['plugins.read'] },
-  knowledge: {
-    to: '/knowledge',
-    label: '知识库',
-    icon: LibraryBig,
-    permissionIds: ['knowledge.read'],
-  },
-  eval: { to: '/eval', label: '评估', icon: FlaskConical, permissionIds: ['eval.read'] },
-  operations: {
-    to: '/operations',
-    label: '概况',
-    icon: LayoutDashboard,
-    permissionIds: ['operations.read'],
-  },
-  runs: { to: '/runs', label: '运行', icon: Activity, permissionIds: ['runs.read'] },
-  dataDomains: {
-    to: '/data-domains',
-    label: '数据域',
-    icon: Database,
-    permissionIds: ['data_domains.read'],
-  },
-  runtimeEnvironments: {
-    to: '/runtime-environments',
-    label: '运行环境',
-    icon: Container,
-    permissionIds: ['runtime_environments.read'],
-  },
-  audit: { to: '/audit', label: '审计', icon: ScrollText, permissionIds: ['audit.read'] },
-  accounts: { to: '/accounts', label: '账户', icon: KeyRound, permissionIds: ['accounts.read'] },
-  roles: { to: '/roles', label: '角色', icon: Users, permissionIds: ['roles.read'] },
-  governance: {
-    to: '/governance',
-    label: '治理',
-    icon: Scale,
-    permissionIds: ['governance.read'],
-  },
-  integrations: {
-    to: '/integrations',
-    label: '集成',
-    icon: Plug,
-    permissionIds: ['integrations.read'],
-  },
-  models: {
-    to: '/models',
-    label: '模型供应商',
-    icon: Cpu,
-    permissionIds: ['models.read'],
-  },
-  securityOps: {
-    to: '/security',
-    label: '安全运营',
-    icon: ShieldAlert,
-    permissionIds: ['security.read'],
-  },
-  notifications: { to: '/notifications', label: '通知与待办', icon: Bell, permissionIds: [] },
-  search: { to: '/search', label: '搜索', icon: Search, permissionIds: [] },
-  work: {
-    to: '/personal/work',
-    label: '会话与成果',
-    icon: History,
-    permissionIds: ['conversations.read'],
-  },
-  profile: { to: '/personal/profile', label: '个人资料', icon: User, permissionIds: [] },
-  memory: {
-    to: '/personal/memory',
-    label: '个人记忆',
-    icon: Brain,
-    permissionIds: ['personal_memory.read'],
-  },
-  reviews: {
-    to: '/personal/reviews',
-    label: '记忆提案',
-    icon: History,
-    permissionIds: ['personal_memory.read'],
-  },
-  security: { to: '/personal/security', label: '账号安全', icon: KeyRound, permissionIds: [] },
-  shares: {
-    to: '/personal/shares',
-    label: '我的分享',
-    icon: Share2,
-    permissionIds: ['conversations.share'],
-  },
-  usage: {
-    to: '/personal/usage',
-    label: '使用记录',
-    icon: Activity,
-    permissionIds: ['overview.read', 'runs.read'],
-  },
-} as const satisfies Record<string, MenuItem>;
+  agents: p('/agents', '找专家', I.Users, 'agents.read'),
+  chat: p('/chat', '对话', I.MessagesSquare, 'conversations.read'),
+  channels: p('/channels', '频道', I.Hash, 'conversations.read'),
+  schedules: p('/schedules', '定时任务', I.CalendarClock, 'schedules.read'),
+  skills: p('/skills', '技能', I.Sparkles, 'skills.read', 'market.read'),
+  servers: p('/servers', '连接器', I.Cable, 'servers.read'),
+  plugins: p('/plugins', '插件', I.Puzzle, 'plugins.read'),
+  knowledge: p('/knowledge', '知识库', I.LibraryBig, 'knowledge.read'),
+  eval: p('/eval', '评估', I.FlaskConical, 'eval.read'),
+  operations: p('/operations', '概况', I.LayoutDashboard, 'operations.read'),
+  runs: p('/runs', '运行', I.Activity, 'runs.read'),
+  dataDomains: p('/data-domains', '数据域', I.Database, 'data_domains.read'),
+  runtimeEnvironments: p('/runtime-environments', '运行环境', I.Container, 'runtime_environments.read'),
+  audit: p('/audit', '审计', I.ScrollText, 'audit.read'),
+  accounts: p('/accounts', '账户', I.KeyRound, 'accounts.read'),
+  roles: p('/roles', '角色', I.Users, 'roles.read'),
+  governance: p('/governance', '治理', I.Scale, 'governance.read'),
+  integrations: p('/integrations', '集成', I.Plug, 'integrations.read'),
+  models: p('/models', '模型供应商', I.Cpu, 'models.read'),
+  securityOps: p('/security', '安全运营', I.ShieldAlert, 'security.read'),
+  notifications: p('/notifications', '通知与待办', I.Bell),
+  search: p('/search', '搜索', I.Search),
+  work: p('/personal/work', '会话与成果', I.History, 'conversations.read'),
+  profile: p('/personal/profile', '个人资料', I.User),
+  memory: p('/personal/memory', '个人记忆', I.Brain, 'personal_memory.read'),
+  reviews: p('/personal/reviews', '记忆提案', I.History, 'personal_memory.read'),
+  security: p('/personal/security', '账号安全', I.KeyRound),
+  shares: p('/personal/shares', '我的分享', I.Share2, 'conversations.share'),
+  usage: p('/personal/usage', '使用记录', I.Activity, 'overview.read', 'runs.read'),
+};
 
-export const WORK_MENU: readonly MenuItem[] = [
-  pages.agents,
-  pages.chat,
-  pages.channels,
-  pages.schedules,
+export const WORK_MENU: readonly MenuItem[] = [pages.agents, pages.chat, pages.channels, pages.schedules];
+export const PERSONAL_NAV_GROUPS: readonly { label: string; items: readonly MenuItem[] }[] = [
+  { label: '与专家协作', items: [pages.memory, pages.reviews] },
+  { label: '工作记录', items: [pages.work, pages.shares, pages.usage] },
+  { label: '账号', items: [pages.profile, pages.security] },
 ];
-
-export const PERSONAL_NAV_GROUPS: readonly {
-  label: string;
-  items: readonly MenuItem[];
-}[] = [
-  {
-    label: '与专家协作',
-    items: [pages.memory, pages.reviews],
-  },
-  {
-    label: '工作记录',
-    items: [pages.work, pages.shares, pages.usage],
-  },
-  {
-    label: '账号',
-    items: [pages.profile, pages.security],
-  },
-];
-
 export const RESOURCE_SECTIONS = {
   skills: pages.skills,
   servers: pages.servers,
@@ -227,27 +86,20 @@ export const RESOURCE_SECTIONS = {
   knowledge: pages.knowledge,
   dataDomains: pages.dataDomains,
 };
-
 export const RESOURCE_MENU = Object.values(RESOURCE_SECTIONS);
-
 export const BUILD_MENU: readonly MenuItem[] = [
   {
-    to: '/skills',
-    label: '资源',
-    icon: Cable,
-    permissionIds: RESOURCE_MENU.flatMap((item) => [...item.permissionIds]),
+    ...p('/skills', '资源', I.Cable, ...RESOURCE_MENU.flatMap((x) => x.permissionIds)),
     navGroup: 'resources',
   },
   pages.eval,
 ];
-
 export const OPERATIONS_MENU: readonly MenuItem[] = [
   pages.operations,
   pages.runs,
   pages.runtimeEnvironments,
   pages.audit,
 ];
-
 export const PLATFORM_MENU: readonly MenuItem[] = [
   pages.accounts,
   pages.roles,
@@ -257,17 +109,17 @@ export const PLATFORM_MENU: readonly MenuItem[] = [
   pages.integrations,
 ];
 
-const HOME_ORDER: readonly MenuItem[] = [
-  ...WORK_MENU,
-  ...RESOURCE_MENU,
-  ...BUILD_MENU.filter((item) => item.to === '/eval'),
-  ...OPERATIONS_MENU,
-  ...PLATFORM_MENU,
-];
+const HOME_ORDER = [...WORK_MENU, ...RESOURCE_MENU, pages.eval, ...OPERATIONS_MENU, ...PLATFORM_MENU];
+export const homePath = (me: AuthMe | undefined): string | null =>
+  HOME_ORDER.find((item) => canAny(me, item.permissionIds))?.to ?? null;
 
-export function homePath(me: AuthMe | undefined): string | null {
-  return HOME_ORDER.find((item) => canAny(me, item.permissionIds))?.to ?? null;
-}
+const per = (m: MenuItem, extra?: Partial<NavRouteMeta>): NavRouteMeta => ({
+  ...m,
+  personal: true,
+  selfService: true,
+  ...extra,
+});
+const profileMeta = per(pages.profile, { accountProfile: true });
 
 export const ROUTE_META: Readonly<Record<string, NavRouteMeta>> = {
   '/_shell/agents/': pages.agents,
@@ -277,24 +129,14 @@ export const ROUTE_META: Readonly<Record<string, NavRouteMeta>> = {
   '/_shell/search': pages.search,
   '/_shell/channels/': pages.channels,
   '/_shell/channels/$channelId': { ...pages.channels, immersive: true },
-  '/_shell/personal/': {
-    ...pages.profile,
-    personal: true,
-    selfService: true,
-    accountProfile: true,
-  },
-  '/_shell/personal/profile': {
-    ...pages.profile,
-    personal: true,
-    selfService: true,
-    accountProfile: true,
-  },
-  '/_shell/personal/work': { ...pages.work, personal: true, selfService: true },
-  '/_shell/personal/memory': { ...pages.memory, personal: true, selfService: true },
-  '/_shell/personal/reviews': { ...pages.reviews, personal: true, selfService: true },
-  '/_shell/personal/security': { ...pages.security, personal: true, selfService: true },
-  '/_shell/personal/shares': { ...pages.shares, personal: true, selfService: true },
-  '/_shell/personal/usage': { ...pages.usage, personal: true, selfService: true },
+  '/_shell/personal/': profileMeta,
+  '/_shell/personal/profile': profileMeta,
+  '/_shell/personal/work': per(pages.work),
+  '/_shell/personal/memory': per(pages.memory),
+  '/_shell/personal/reviews': per(pages.reviews),
+  '/_shell/personal/security': per(pages.security),
+  '/_shell/personal/shares': per(pages.shares),
+  '/_shell/personal/usage': per(pages.usage),
   '/_shell/schedules': pages.schedules,
   '/_shell/skills': { ...pages.skills, label: '资源' },
   '/_shell/servers': pages.servers,
@@ -317,31 +159,26 @@ export const ROUTE_META: Readonly<Record<string, NavRouteMeta>> = {
   '/_shell/models': pages.models,
   '/_shell/security': pages.securityOps,
   '/_shell/integrations': pages.integrations,
-  '/_shell/': { to: '/', label: '首页', icon: Home, permissionIds: [] },
-  '/_shell/$': { to: '/', label: '页面不存在', icon: CircleAlert, permissionIds: [] },
+  '/_shell/': p('/', '首页', I.Home),
+  '/_shell/$': p('/', '页面不存在', I.CircleAlert),
 };
-
-type PermissionTreeLeaf = PermissionDefinition;
 
 export type PermissionTreeGroup = {
   key: string;
   path: readonly string[];
   label: string;
   children: PermissionTreeGroup[];
-  leaves: PermissionTreeLeaf[];
+  leaves: PermissionDefinition[];
 };
 
-export function buildPermissionTree(
-  permissions: readonly PermissionDefinition[],
-): PermissionTreeGroup[] {
+export function buildPermissionTree(perms: readonly PermissionDefinition[]): PermissionTreeGroup[] {
   const root: PermissionTreeGroup = { key: '', path: [], label: '', children: [], leaves: [] };
-  const byKey = new Map<string, PermissionTreeGroup>([['', root]]);
-  for (const permission of permissions) {
-    const path = permission.treePath;
-    if (path.length === 0) continue;
+  const byKey = new Map([['', root]]);
+  for (const perm of perms) {
+    if (!perm.treePath.length) continue;
     let parent = root;
-    for (const [index, label] of path.entries()) {
-      const prefix = path.slice(0, index + 1);
+    for (const [i, label] of perm.treePath.entries()) {
+      const prefix = perm.treePath.slice(0, i + 1);
       const key = prefix.join('/');
       let node = byKey.get(key);
       if (!node) {
@@ -351,30 +188,23 @@ export function buildPermissionTree(
       }
       parent = node;
     }
-    parent.leaves.push(permission);
+    parent.leaves.push(perm);
   }
   return root.children;
 }
 
-export function groupLeafIds(group: PermissionTreeGroup): PermissionId[] {
-  return [...group.leaves.map((leaf) => leaf.id), ...group.children.flatMap(groupLeafIds)];
-}
+export const groupLeafIds = (g: PermissionTreeGroup): PermissionId[] => [
+  ...g.leaves.map((l) => l.id),
+  ...g.children.flatMap(groupLeafIds),
+];
 
-export function filterPermissionTree(
-  groups: readonly PermissionTreeGroup[],
-  query: string,
-): PermissionTreeGroup[] {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return [...groups];
-  const matches = (leaf: PermissionTreeLeaf): boolean =>
-    leaf.id.toLowerCase().includes(needle) || leaf.label.toLowerCase().includes(needle);
-  const filterGroup = (group: PermissionTreeGroup): PermissionTreeGroup | null => {
-    const leaves = group.leaves.filter(matches);
-    const children = group.children
-      .map(filterGroup)
-      .filter((child): child is PermissionTreeGroup => child !== null);
-    if (leaves.length === 0 && children.length === 0) return null;
-    return { ...group, leaves, children };
+export function filterPermissionTree(groups: readonly PermissionTreeGroup[], query: string): PermissionTreeGroup[] {
+  const q = query.trim().toLowerCase();
+  if (!q) return [...groups];
+  const walk = (g: PermissionTreeGroup): PermissionTreeGroup | null => {
+    const leaves = g.leaves.filter((l) => l.id.toLowerCase().includes(q) || l.label.toLowerCase().includes(q));
+    const children = g.children.map(walk).filter((c): c is PermissionTreeGroup => c !== null);
+    return leaves.length || children.length ? { ...g, leaves, children } : null;
   };
-  return groups.map(filterGroup).filter((group): group is PermissionTreeGroup => group !== null);
+  return groups.map(walk).filter((g): g is PermissionTreeGroup => g !== null);
 }

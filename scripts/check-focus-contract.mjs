@@ -35,9 +35,7 @@ for (const file of walk(WEB_SRC)) {
   text.split('\n').forEach((line, i) => {
     const at = `packages/web/src/${rel}:${i + 1}`;
     if (INPUT_PRIMITIVES.has(rel) && /\bring-[23]\b/.test(line)) {
-      violations.push(
-        `[focus-contract] ${at}: 输入类原语用边框表达焦点，不得叠 ring-2/ring-3（规则 A）`,
-      );
+      violations.push(`[focus-contract] ${at}: 输入类原语用边框表达焦点，不得叠 ring-2/ring-3（规则 A）`);
     }
     if (/focus-visible:ring-2/.test(line) && !/outline-none/.test(line)) {
       violations.push(`[focus-contract] ${at}: focus-visible:ring-2 必须带 outline-none（规则 B）`);
@@ -60,27 +58,17 @@ if (!thumbClassName) {
 } else {
   const tokens = new Set(thumbClassName.split(/\s+/));
   for (const state of ['hover', 'data-dragging']) {
-    const ringTokens = [...tokens].filter(
-      (t) => t.startsWith(`${state}:ring-`) && /:ring-\d+$/.test(t),
-    );
+    const ringTokens = [...tokens].filter((t) => t.startsWith(`${state}:ring-`) && /:ring-\d+$/.test(t));
     if (ringTokens.length !== 1 || ringTokens[0] !== `${state}:ring-2`) {
-      violations.push(
-        `[focus-contract] ${sliderPath}: slider 手柄 ${state} 态必须且只能用 ring-2（规则 C）`,
-      );
+      violations.push(`[focus-contract] ${sliderPath}: slider 手柄 ${state} 态必须且只能用 ring-2（规则 C）`);
     }
     if (!tokens.has(`${state}:border-transparent`)) {
-      violations.push(
-        `[focus-contract] ${sliderPath}: slider 手柄 ${state} 态环出现时边框须透明（规则 C）`,
-      );
+      violations.push(`[focus-contract] ${sliderPath}: slider 手柄 ${state} 态环出现时边框须透明（规则 C）`);
     }
   }
-  const focusRingTokens = [...tokens].filter(
-    (t) => t.startsWith('has-[:focus-visible]:ring-') && /:ring-\d+$/.test(t),
-  );
+  const focusRingTokens = [...tokens].filter((t) => t.startsWith('has-[:focus-visible]:ring-') && /:ring-\d+$/.test(t));
   if (focusRingTokens.length !== 1 || focusRingTokens[0] !== 'has-[:focus-visible]:ring-2') {
-    violations.push(
-      `[focus-contract] ${sliderPath}: slider 手柄焦点态必须用 has-[:focus-visible]:ring-2（规则 C）`,
-    );
+    violations.push(`[focus-contract] ${sliderPath}: slider 手柄焦点态必须用 has-[:focus-visible]:ring-2（规则 C）`);
   }
   if (!tokens.has('has-[:focus-visible]:border-transparent')) {
     violations.push(`[focus-contract] ${sliderPath}: slider 手柄焦态环出现时边框须透明（规则 C）`);
@@ -93,13 +81,9 @@ if (!thumbClassName) {
       `[focus-contract] ${sliderPath}: slider 手柄焦点在内部 input，thumb 自身 focus-visible 不会命中（规则 C）`,
     );
   }
-  const suppressesInputOutline = [...tokens].some((t) =>
-    /^\[&[^\]]*input[^\]]*:focus-visible\]:outline-none$/.test(t),
-  );
+  const suppressesInputOutline = [...tokens].some((t) => /^\[&[^\]]*input[^\]]*:focus-visible\]:outline-none$/.test(t));
   if (!suppressesInputOutline) {
-    violations.push(
-      `[focus-contract] ${sliderPath}: slider 手柄焦点在内部 input 时必须压掉其 outline（规则 C）`,
-    );
+    violations.push(`[focus-contract] ${sliderPath}: slider 手柄焦点在内部 input 时必须压掉其 outline（规则 C）`);
   }
 }
 

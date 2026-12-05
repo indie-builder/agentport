@@ -1,23 +1,19 @@
 import { auditContract } from '@agentport/contract/audit';
 import { repo } from '@agentport/db';
-import { implement } from '@orpc/server';
-import type { RequestContext } from '../../http/context.js';
-import { requireCursorPage } from '../../http/pagination.js';
-import { auditOptions, toItem } from './shared.js';
+import { routerFor } from '../../http/orpc.js';
+import { mapPage } from '../../http/pagination.js';
+import { auditOptions, toAuditItem } from './http.js';
 
-const os = implement(auditContract).$context<RequestContext>();
+const os = routerFor(auditContract);
 
 export const auditRouter = os.router({
-  list: os.list.handler(async ({ input, context }) => {
-    const page = requireCursorPage(
-      await repo.audit.listAuditPage(context.db, auditOptions(input.query)),
-    );
-    return { items: page.items.map(toItem), nextCursor: page.nextCursor };
-  }),
-  verify: os.verify.handler(async ({ input, context }) =>
-    repo.audit.verifyAuditChain(context.db, {
-      ...(input.query.afterSeq === undefined ? {} : { afterSeq: input.query.afterSeq }),
-      ...(input.query.limit === undefined ? {} : { limit: input.query.limit }),
+  list: os.list.handler(async ({ input: { query }, context: c }) =>
+    mapPage(await repo.audit.listAuditPage(c.db, auditOptions(query)), toAuditItem),
+  ),
+  verify: os.verify.handler(({ input: { query: q }, context: c }) =>
+    repo.audit.verifyAuditChain(c.db, {
+      ...(q.afterSeq !== undefined && { afterSeq: q.afterSeq }),
+      ...(q.limit !== undefined && { limit: q.limit }),
     }),
   ),
 });

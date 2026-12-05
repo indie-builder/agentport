@@ -39,10 +39,7 @@ const server = Bun.serve({
           ? input
           : null;
     if (inputs === null) {
-      return Response.json(
-        { error: { message: 'input must be a string or an array of strings' } },
-        { status: 400 },
-      );
+      return Response.json({ error: { message: 'input must be a string or an array of strings' } }, { status: 400 });
     }
     const tokens = inputs.reduce((sum, text) => sum + Math.ceil(text.length / 4), 0);
     return Response.json({

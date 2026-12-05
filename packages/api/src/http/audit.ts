@@ -29,12 +29,7 @@ export async function writeCrossUserAudit(
 }
 
 export function domainAudit(domain: string) {
-  return async (
-    context: RequestContext,
-    action: string,
-    target: string,
-    input?: unknown,
-  ): Promise<void> => {
+  return async (context: RequestContext, action: string, target: string, input?: unknown): Promise<void> => {
     await repo.audit.writeAudit(context.db, context.log, {
       actor: actorOf(context),
       action: `${domain}.${action}`,

@@ -24,16 +24,7 @@ import {
   Columns3,
   GripVertical,
 } from 'lucide-react';
-import {
-  type CSSProperties,
-  Fragment,
-  type ReactNode,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import { type CSSProperties, Fragment, type ReactNode, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { cn } from '../lib/cn.js';
 import { readJsonStorage, writeStorage } from '../lib/storage.js';
 import { EmptyState } from './empty-state.js';
@@ -57,52 +48,26 @@ export interface DataColumn<T> {
   locked?: boolean;
 }
 
-interface DataTableProps<T> {
-  rows: T[];
-  columns: DataColumn<T>[];
-  rowKey: (row: T) => string;
-  rowLabel?: (row: T) => string;
-  label: string;
-  loading?: boolean;
-  empty?: ReactNode;
-  renderExpanded?: (row: T) => ReactNode | null;
-  storageKey?: string;
-  initialSorting?: SortingState;
-  onRowClick?: (row: T, trigger: HTMLElement) => void;
-  rowInteractive?: (row: T) => boolean;
-  hideRowCount?: boolean;
-  className?: string;
-}
-
-interface ColumnPrefs {
-  hidden: string[];
-  order: string[];
-}
-
 const features = tableFeatures({
   columnOrderingFeature,
   columnVisibilityFeature,
   rowSortingFeature,
   sortedRowModel: createSortedRowModel(),
 });
-
 type Features = typeof features;
 
 const dataTableRows = definePrimitive({
   name: 'data-table-rows',
   agent: { shown: () => false },
   state: () => ({ focused: null as string | null }),
-  api: (context) => {
-    const roving = createRovingFocus(context, {
+  api: (ctx) => {
+    const roving = createRovingFocus(ctx, {
       slot: 'row-trigger',
       key: 'focused',
       orientation: () => 'vertical',
     });
     const recovery = createFocusRecovery<{ value: string; index: number }>({
-      fallback: (lost) => {
-        const items = roving.items();
-        return (items[lost.props.index] ?? items.at(-1))?.el;
-      },
+      fallback: (lost) => (roving.items()[lost.props.index] ?? roving.items().at(-1))?.el,
     });
     return { roving, recovery };
   },
@@ -111,21 +76,18 @@ const dataTableRows = definePrimitive({
     'row-trigger': slot<{ value: string; index: number }>({
       props: { value: 'string', index: 'number' },
       selects: selects({ focused: ({ key }) => [key, null] }),
-      attrs: (state, part) => ({
-        type: 'button',
-        tabindex: part.api.roving.tabIndex(state, part),
-      }),
+      attrs: (s, part) => ({ type: 'button', tabindex: part.api.roving.tabIndex(s, part) }),
       on: {
-        keydown: (event, { el, api }) => {
-          if (el) api.roving.keydown(event, el);
+        keydown: (e, { el, api }) => {
+          if (el) api.roving.keydown(e, el);
         },
       },
       bind: (el, part) => {
-        const unbindRoving = part.api.roving.bind(el, part);
-        const unbindRecovery = part.api.recovery.bind(el, part);
+        const u1 = part.api.roving.bind(el, part);
+        const u2 = part.api.recovery.bind(el, part);
         return () => {
-          unbindRoving();
-          unbindRecovery();
+          u1();
+          u2();
         };
       },
     }),
@@ -135,10 +97,7 @@ const dataTableRows = definePrimitive({
 const { Root: DataTableRows, RowTrigger: DataTableRowTrigger } = createParts(dataTableRows, {
   'row-trigger': 'button',
 });
-
-function asIds(value: unknown): string[] {
-  return Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string') : [];
-}
+const asIds = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
 
 function readPrefs(
   storageKey: string | undefined,
@@ -147,146 +106,34 @@ function readPrefs(
   const locked = new Set(columns.filter((c) => c.locked).map((c) => c.id));
   let hidden = columns.filter((c) => c.hiddenByDefault && !c.locked).map((c) => c.id);
   let order = columns.map((c) => c.id);
-
   if (storageKey) {
-    const parsed = readJsonStorage<unknown>(storageKey, null);
-    if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
-      const prefs = parsed as Partial<ColumnPrefs>;
-      hidden = Array.isArray(prefs.hidden) ? asIds(prefs.hidden) : hidden;
-      order = Array.isArray(prefs.order) ? asIds(prefs.order) : order;
+    const p = readJsonStorage<unknown>(storageKey, null);
+    if (p && typeof p === 'object' && !Array.isArray(p)) {
+      const prefs = p as { hidden?: unknown; order?: unknown };
+      if (Array.isArray(prefs.hidden)) hidden = asIds(prefs.hidden);
+      if (Array.isArray(prefs.order)) order = asIds(prefs.order);
     }
   }
-
   return {
     visibility: Object.fromEntries(hidden.filter((id) => !locked.has(id)).map((id) => [id, false])),
     order,
   };
 }
 
-function compareValues(av: string | number | null, bv: string | number | null): number {
-  if (av === null && bv === null) return 0;
-  if (av === null) return 1;
-  if (bv === null) return -1;
-  return typeof av === 'number' && typeof bv === 'number'
-    ? av - bv
-    : String(av).localeCompare(String(bv));
-}
+const cmp = (a: string | number | null, b: string | number | null) =>
+  a === null && b === null
+    ? 0
+    : a === null
+      ? 1
+      : b === null
+        ? -1
+        : typeof a === 'number' && typeof b === 'number'
+          ? a - b
+          : String(a).localeCompare(String(b));
 
-function ColumnRow({
-  column,
-  checked,
-  onToggle,
-  onMoveUp,
-  onMoveDown,
-}: {
-  column: { id: string; header: string };
-  checked: boolean;
-  onToggle: () => void;
-  onMoveUp: (() => void) | undefined;
-  onMoveDown: (() => void) | undefined;
-}) {
-  return (
-    <SortableListItem
-      value={column.id}
-      density="compact"
-      moving="dim"
-      className="flex items-center"
-    >
-      <SortableListHandle
-        value={column.id}
-        aria-label={`拖动调整「${column.header}」顺序`}
-        className={buttonVariants({
-          variant: 'ghost',
-          size: 'icon-sm',
-          className:
-            'cursor-grab touch-none rounded-icon border-0 p-1 text-muted-foreground transition-none hover:bg-hover active:cursor-grabbing active:not-aria-[haspopup]:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
-        })}
-      >
-        <GripVertical aria-hidden="true" />
-      </SortableListHandle>
-      <label className="flex flex-1 cursor-pointer items-center gap-2 rounded-icon px-2 py-1.5 text-xs transition-colors duration-150 ease-out-soft hover:bg-hover">
-        <Checkbox checked={checked} onCheckedChange={() => onToggle()} />
-        {column.header}
-      </label>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        aria-label={`上移「${column.header}」`}
-        data-reorder-control=""
-        disabled={!onMoveUp}
-        {...(onMoveUp === undefined ? {} : { onClick: onMoveUp })}
-      >
-        <ArrowUp aria-hidden="true" />
-      </Button>
-      <Button
-        type="button"
-        variant="ghost"
-        size="icon-sm"
-        aria-label={`下移「${column.header}」`}
-        data-reorder-control=""
-        disabled={!onMoveDown}
-        {...(onMoveDown === undefined ? {} : { onClick: onMoveDown })}
-      >
-        <ArrowDown aria-hidden="true" />
-      </Button>
-    </SortableListItem>
-  );
-}
-
-function ColumnPicker({
-  columns,
-  hidden,
-  toggle,
-  move,
-  onValueChange,
-}: {
-  columns: { id: string; header: string }[];
-  hidden: Set<string>;
-  toggle: (id: string) => void;
-  move: (from: number, to: number) => void;
-  onValueChange: (value: string[]) => void;
-}) {
-  const byId = new Map(columns.map((column) => [column.id, column]));
-  return (
-    <SortableList
-      value={columns.map((column) => column.id)}
-      labels={Object.fromEntries(columns.map((column) => [column.id, column.header]))}
-      onValueChange={onValueChange}
-      aria-label="列顺序"
-      variant="bare"
-      className="m-0 min-w-0"
-    >
-      {({ order }) =>
-        order.map((id) => {
-          const column = byId.get(id);
-          if (!column) return null;
-          const index = columns.indexOf(column);
-          return (
-            <ColumnRow
-              key={column.id}
-              column={column}
-              checked={!hidden.has(column.id)}
-              onToggle={() => toggle(column.id)}
-              onMoveUp={index > 0 ? () => move(index, index - 1) : undefined}
-              onMoveDown={index < columns.length - 1 ? () => move(index, index + 1) : undefined}
-            />
-          );
-        })
-      }
-    </SortableList>
-  );
-}
-
-function reorderColumns(
-  columns: { id: string; locked?: boolean }[],
-  from: number,
-  to: number,
-): string[] {
+function reorderColumns(columns: { id: string; locked?: boolean }[], from: number, to: number): string[] {
   const ids = columns.filter((c) => !c.locked).map((c) => c.id);
-  if (from < 0 || to < 0 || from >= ids.length || to >= ids.length) {
-    return columns.map((c) => c.id);
-  }
+  if (from < 0 || to < 0 || from >= ids.length || to >= ids.length) return columns.map((c) => c.id);
   const next = [...ids];
   next.splice(to, 0, ...next.splice(from, 1));
   let i = 0;
@@ -308,30 +155,43 @@ export function DataTable<T extends RowData>({
   rowInteractive,
   hideRowCount = false,
   className,
-}: DataTableProps<T>) {
+}: {
+  rows: T[];
+  columns: DataColumn<T>[];
+  rowKey: (row: T) => string;
+  rowLabel?: (row: T) => string;
+  label: string;
+  loading?: boolean;
+  empty?: ReactNode;
+  renderExpanded?: (row: T) => ReactNode | null;
+  storageKey?: string;
+  initialSorting?: SortingState;
+  onRowClick?: (row: T, trigger: HTMLElement) => void;
+  rowInteractive?: (row: T) => boolean;
+  hideRowCount?: boolean;
+  className?: string;
+}) {
   const tableId = useId();
   const [prefs, setPrefs] = useState(() => readPrefs(storageKey, columns));
   const [expanded, setExpanded] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const pickerRef = useRef<HTMLDivElement>(null);
-
   const sourceById = useMemo(() => new Map(columns.map((c) => [c.id, c])), [columns]);
 
   const tableColumns = useMemo(
     () =>
       columns.map((col): ColumnDef<Features, T> => {
-        const sortValue = col.sortValue;
+        const sv = col.sortValue;
         return {
           id: col.id,
           header: col.header,
           enableHiding: !col.locked,
-          ...(sortValue
+          ...(sv
             ? {
-                // null 用 undefined 表达，交给 TanStack 的 sortUndefined，升降序都排在最后。
-                accessorFn: (row: T) => sortValue(row) ?? undefined,
+                accessorFn: (r: T) => sv(r) ?? undefined,
                 enableSorting: true,
                 sortUndefined: 'last' as const,
-                sortFn: (a, b) => compareValues(sortValue(a.original), sortValue(b.original)),
+                sortFn: (a, b) => cmp(sv(a.original), sv(b.original)),
               }
             : { enableSorting: false }),
         };
@@ -350,61 +210,41 @@ export function DataTable<T extends RowData>({
       sorting: initialSorting,
     },
     state: { columnVisibility: prefs.visibility, columnOrder: prefs.order },
-    onColumnVisibilityChange: (updater) =>
-      setPrefs((prev) => ({
-        ...prev,
-        visibility: functionalUpdate(updater, prev.visibility),
-      })),
-    onColumnOrderChange: (updater) =>
-      setPrefs((prev) => ({ ...prev, order: functionalUpdate(updater, prev.order) })),
+    onColumnVisibilityChange: (u) => setPrefs((p) => ({ ...p, visibility: functionalUpdate(u, p.visibility) })),
+    onColumnOrderChange: (u) => setPrefs((p) => ({ ...p, order: functionalUpdate(u, p.order) })),
   });
 
   useEffect(() => {
     if (!storageKey) return;
     const hidden = Object.entries(prefs.visibility)
-      .filter(([, visible]) => !visible)
+      .filter(([, v]) => !v)
       .map(([id]) => id);
     writeStorage(storageKey, JSON.stringify({ hidden, order: prefs.order }));
   }, [storageKey, prefs]);
 
-  const orderedColumns = table
-    .getAllLeafColumns()
-    .flatMap((column) => sourceById.get(column.id) ?? []);
-  const draggable = orderedColumns.filter((c) => !c.locked);
+  const ordered = table.getAllLeafColumns().flatMap((c) => sourceById.get(c.id) ?? []);
+  const draggable = ordered.filter((c) => !c.locked);
   const visible = table.getVisibleLeafColumns();
   const hasRowInteraction = Boolean(renderExpanded ?? onRowClick);
   const hiddenSet = new Set(
     Object.entries(prefs.visibility)
-      .filter(([, isVisible]) => !isVisible)
+      .filter(([, v]) => !v)
       .map(([id]) => id),
   );
-
-  const moveColumn = (from: number, to: number): void => {
-    table.setColumnOrder(reorderColumns(orderedColumns, from, to));
-  };
-
-  const template = [
-    ...visible.map((column) => sourceById.get(column.id)?.width ?? 'minmax(120px,1fr)'),
-    '32px',
-  ].join(' ');
-
+  const template = [...visible.map((c) => sourceById.get(c.id)?.width ?? 'minmax(120px,1fr)'), '32px'].join(' ');
   const minWidth =
-    visible.reduce((sum, column) => {
-      const match = sourceById.get(column.id)?.width?.match(/^(minmax\()?(\d+)px/);
-      return sum + (match?.[2] ? Number(match[2]) : 140);
-    }, 0) +
+    visible.reduce((s, c) => s + Number(sourceById.get(c.id)?.width?.match(/^(?:minmax\()?(\d+)px/)?.[1] ?? 140), 0) +
     visible.length * 12 +
-    32 +
-    44;
+    76;
+  const colStyle = { '--table-cols': template } as CSSProperties;
 
   return (
     <div className={cn('flex min-w-0 max-w-full flex-col', className)}>
-      {hideRowCount ? null : (
+      {!hideRowCount && (
         <div className="pb-2 text-xs text-muted-foreground">
           {loading ? '加载中…' : rows.length > 0 ? `${rows.length} 行` : null}
         </div>
       )}
-      {/* Explicit roles preserve table semantics when CSS grid supplies the existing column widths. */}
       <Table
         role="table"
         aria-label={label}
@@ -417,42 +257,39 @@ export function DataTable<T extends RowData>({
             role="row"
             variant="gridHeader"
             className="grid grid-cols-(--table-cols) items-center"
-            style={{ '--table-cols': template } as CSSProperties}
+            style={colStyle}
           >
-            {visible.map((column, index) => {
-              const source = sourceById.get(column.id);
-              const dir = column.getIsSorted();
+            {visible.map((col, idx) => {
+              const src = sourceById.get(col.id);
+              const dir = col.getIsSorted();
               return (
                 <TableHead
-                  key={column.id}
+                  key={col.id}
                   role="columnheader"
                   scope="col"
-                  aria-sort={
-                    dir === 'asc' ? 'ascending' : dir === 'desc' ? 'descending' : undefined
-                  }
+                  aria-sort={dir === 'asc' ? 'ascending' : dir === 'desc' ? 'descending' : undefined}
                   className={cn(
                     'h-auto min-w-0 p-0 text-xs font-normal whitespace-normal text-muted-foreground',
-                    source?.numeric && 'text-right',
-                    source?.align === 'end' && 'text-right',
-                    index === 0 && hasRowInteraction && 'pl-7',
+                    (src?.numeric || src?.align === 'end') && 'text-right',
+                    idx === 0 && hasRowInteraction && 'pl-7',
                   )}
                 >
-                  {column.getCanSort() ? (
+                  {col.getCanSort() ? (
                     <Button
                       type="button"
                       variant="plain"
                       size="none"
-                      onClick={() => column.toggleSorting(dir !== 'desc')}
-                      aria-label={`${source?.header ?? column.id}，按此列排序`}
+                      onClick={() => col.toggleSorting(dir !== 'desc')}
+                      aria-label={`${src?.header ?? col.id}，按此列排序`}
                       className="w-full justify-start"
                     >
                       <span
                         className={cn(
                           'inline-flex w-full items-center justify-start gap-1 text-xs font-normal whitespace-normal text-muted-foreground transition-colors group-hover/button:bg-hover group-hover/button:text-foreground',
-                          source?.numeric && 'justify-end',
+                          src?.numeric && 'justify-end',
                         )}
                       >
-                        {source?.header ?? column.id}
+                        {src?.header ?? col.id}
                         {dir === 'asc' ? (
                           <ArrowUp className="size-3" aria-hidden="true" />
                         ) : dir === 'desc' ? (
@@ -463,25 +300,21 @@ export function DataTable<T extends RowData>({
                       </span>
                     </Button>
                   ) : (
-                    (source?.header ?? column.id)
+                    (src?.header ?? col.id)
                   )}
                 </TableHead>
               );
             })}
-            <TableHead
-              role="columnheader"
-              scope="col"
-              className="h-auto min-w-0 justify-self-end self-center p-0"
-            >
+            <TableHead role="columnheader" scope="col" className="h-auto min-w-0 justify-self-end self-center p-0">
               <Popover
                 open={pickerOpen}
-                onOpenChange={(open, eventDetails) => {
+                onOpenChange={(open, details) => {
                   if (
                     !open &&
-                    eventDetails.reason === 'escape-key' &&
+                    details.reason === 'escape-key' &&
                     pickerRef.current?.querySelector('[data-slot="sortable-list"][data-moving]')
                   ) {
-                    eventDetails.cancel();
+                    details.cancel();
                     return;
                   }
                   setPickerOpen(open);
@@ -494,27 +327,77 @@ export function DataTable<T extends RowData>({
                     </Button>
                   }
                 />
-                <PopoverContent
-                  ref={pickerRef}
-                  align="end"
-                  aria-label="列设置"
-                  padding="sm"
-                  className="w-64"
-                >
-                  <ColumnPicker
-                    columns={draggable}
-                    hidden={hiddenSet}
-                    toggle={(id) => table.getColumn(id)?.toggleVisibility()}
-                    move={moveColumn}
+                <PopoverContent ref={pickerRef} align="end" aria-label="列设置" padding="sm" className="w-64">
+                  <SortableList
+                    value={draggable.map((c) => c.id)}
+                    labels={Object.fromEntries(draggable.map((c) => [c.id, c.header]))}
                     onValueChange={(order) => {
-                      let index = 0;
-                      table.setColumnOrder(
-                        orderedColumns.map((column) =>
-                          column.locked ? column.id : (order[index++] ?? column.id),
-                        ),
-                      );
+                      let i = 0;
+                      table.setColumnOrder(ordered.map((c) => (c.locked ? c.id : (order[i++] ?? c.id))));
                     }}
-                  />
+                    aria-label="列顺序"
+                    variant="bare"
+                    className="m-0 min-w-0"
+                  >
+                    {({ order }) =>
+                      order.map((id) => {
+                        const col = draggable.find((c) => c.id === id);
+                        if (!col) return null;
+                        const idx = draggable.indexOf(col);
+                        return (
+                          <SortableListItem
+                            key={col.id}
+                            value={col.id}
+                            density="compact"
+                            moving="dim"
+                            className="flex items-center"
+                          >
+                            <SortableListHandle
+                              value={col.id}
+                              aria-label={`拖动调整「${col.header}」顺序`}
+                              className={buttonVariants({
+                                variant: 'ghost',
+                                size: 'icon-sm',
+                                className:
+                                  'cursor-grab touch-none rounded-icon border-0 p-1 text-muted-foreground transition-none hover:bg-hover active:cursor-grabbing active:not-aria-[haspopup]:translate-y-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
+                              })}
+                            >
+                              <GripVertical aria-hidden="true" />
+                            </SortableListHandle>
+                            <label className="flex flex-1 cursor-pointer items-center gap-2 rounded-icon px-2 py-1.5 text-xs transition-colors duration-150 ease-out-soft hover:bg-hover">
+                              <Checkbox
+                                checked={!hiddenSet.has(col.id)}
+                                onCheckedChange={() => table.getColumn(col.id)?.toggleVisibility()}
+                              />
+                              {col.header}
+                            </label>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={`上移「${col.header}」`}
+                              data-reorder-control=""
+                              disabled={idx <= 0}
+                              onClick={() => table.setColumnOrder(reorderColumns(ordered, idx, idx - 1))}
+                            >
+                              <ArrowUp aria-hidden="true" />
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-sm"
+                              aria-label={`下移「${col.header}」`}
+                              data-reorder-control=""
+                              disabled={idx >= draggable.length - 1}
+                              onClick={() => table.setColumnOrder(reorderColumns(ordered, idx, idx + 1))}
+                            >
+                              <ArrowDown aria-hidden="true" />
+                            </Button>
+                          </SortableListItem>
+                        );
+                      })
+                    }
+                  </SortableList>
                 </PopoverContent>
               </Popover>
             </TableHead>
@@ -523,8 +406,8 @@ export function DataTable<T extends RowData>({
         <DataTableRows>
           <TableBody role="rowgroup" className="block">
             {loading && rows.length === 0 ? (
-              Array.from({ length: 5 }, (_, i) => `skeleton-${i}`).map((key) => (
-                <TableRow key={key} role="row" hover="none" className="block">
+              Array.from({ length: 5 }, (_, i) => `sk-${i}`).map((k) => (
+                <TableRow key={k} role="row" hover="none" className="block">
                   <TableCell role="cell" colSpan={visible.length + 1} className="block p-0">
                     <Skeleton className="h-14" />
                   </TableCell>
@@ -532,11 +415,7 @@ export function DataTable<T extends RowData>({
               ))
             ) : rows.length === 0 ? (
               <TableRow role="row" hover="none" className="block">
-                <TableCell
-                  role="cell"
-                  colSpan={visible.length + 1}
-                  className="block p-0 whitespace-normal"
-                >
+                <TableCell role="cell" colSpan={visible.length + 1} className="block p-0 whitespace-normal">
                   {empty === undefined || typeof empty === 'string' ? (
                     <EmptyState variant="idle" scale="inline" title={empty ?? '暂无数据'} />
                   ) : (
@@ -547,17 +426,10 @@ export function DataTable<T extends RowData>({
             ) : (
               table.getRowModel().rows.map((row, rowIndex) => {
                 const key = row.id;
-                const rowName = rowLabel?.(row.original) ?? key;
-                const expandedContent = renderExpanded?.(row.original) ?? null;
-                const isOpen = expanded === key && expandedContent !== null;
-                const interactive =
-                  (rowInteractive?.(row.original) ?? true) &&
-                  (expandedContent !== null || Boolean(onRowClick));
+                const exp = renderExpanded?.(row.original) ?? null;
+                const isOpen = expanded === key && exp !== null;
+                const interactive = (rowInteractive?.(row.original) ?? true) && (exp !== null || Boolean(onRowClick));
                 const panelId = `${tableId}-row-panel-${key}`;
-                const activate = (trigger: HTMLElement) => {
-                  if (expandedContent !== null) setExpanded(isOpen ? null : key);
-                  onRowClick?.(row.original, trigger);
-                };
                 return (
                   <Fragment key={key}>
                     <TableRow
@@ -566,16 +438,14 @@ export function DataTable<T extends RowData>({
                       active={isOpen}
                       onClick={
                         interactive
-                          ? (event) => {
-                              const target = event.target as Element;
-                              if (!event.currentTarget.contains(target)) return;
-                              const control = target.closest(
+                          ? (e) => {
+                              const t = e.target as Element;
+                              if (!e.currentTarget.contains(t)) return;
+                              const ctrl = t.closest(
                                 'a, button, input, select, textarea, label, [role="button"], [role="checkbox"], [contenteditable], [tabindex]',
                               );
-                              if (control && event.currentTarget.contains(control)) return;
-                              event.currentTarget
-                                .querySelector<HTMLButtonElement>('button[data-row]')
-                                ?.click();
+                              if (ctrl && e.currentTarget.contains(ctrl)) return;
+                              e.currentTarget.querySelector<HTMLButtonElement>('button[data-row]')?.click();
                             }
                           : undefined
                       }
@@ -583,27 +453,22 @@ export function DataTable<T extends RowData>({
                         'grid min-h-14 w-full grid-cols-(--table-cols) items-start text-left',
                         interactive ? 'cursor-pointer' : 'cursor-default',
                       )}
-                      style={{ '--table-cols': template } as CSSProperties}
+                      style={colStyle}
                     >
-                      {row.getVisibleCells().map((cell, index) => {
-                        const source = sourceById.get(cell.column.id);
+                      {row.getVisibleCells().map((cell, idx) => {
+                        const src = sourceById.get(cell.column.id);
                         return (
                           <TableCell
                             key={cell.id}
                             role="cell"
                             className={cn(
                               'min-w-0 px-0 py-2 whitespace-normal wrap-anywhere [&_.truncate]:overflow-visible [&_.truncate]:whitespace-normal [&_.truncate]:text-clip',
-                              source?.numeric &&
-                                'text-right font-mono tabular-nums text-muted-foreground',
-                              source?.align === 'end' && 'text-right',
+                              src?.numeric && 'text-right font-mono tabular-nums text-muted-foreground',
+                              src?.align === 'end' && 'text-right',
                             )}
                           >
-                            <div
-                              className={cn(
-                                index === 0 && interactive && 'flex items-center gap-1',
-                              )}
-                            >
-                              {index === 0 && interactive && (
+                            <div className={cn(idx === 0 && interactive && 'flex items-center gap-1')}>
+                              {idx === 0 && interactive && (
                                 <DataTableRowTrigger
                                   value={key}
                                   index={rowIndex}
@@ -611,12 +476,15 @@ export function DataTable<T extends RowData>({
                                   data-variant="ghost"
                                   data-size="icon-sm"
                                   className={buttonVariants({ variant: 'ghost', size: 'icon-sm' })}
-                                  aria-label={`${expandedContent !== null ? (isOpen ? '收起' : '展开') : '打开'} ${rowName}`}
-                                  aria-expanded={expandedContent !== null ? isOpen : undefined}
-                                  aria-controls={expandedContent !== null ? panelId : undefined}
-                                  onClick={(event) => activate(event.currentTarget)}
+                                  aria-label={`${exp !== null ? (isOpen ? '收起' : '展开') : '打开'} ${rowLabel?.(row.original) ?? key}`}
+                                  aria-expanded={exp !== null ? isOpen : undefined}
+                                  aria-controls={exp !== null ? panelId : undefined}
+                                  onClick={(e) => {
+                                    if (exp !== null) setExpanded(isOpen ? null : key);
+                                    onRowClick?.(row.original, e.currentTarget);
+                                  }}
                                 >
-                                  {expandedContent !== null ? (
+                                  {exp !== null ? (
                                     isOpen ? (
                                       <ChevronDown aria-hidden="true" />
                                     ) : (
@@ -628,12 +496,9 @@ export function DataTable<T extends RowData>({
                                 </DataTableRowTrigger>
                               )}
                               <div className="min-w-0">
-                                {source?.cell
-                                  ? source.cell(row.original)
-                                  : String(
-                                      (row.original as Record<string, unknown>)[cell.column.id] ??
-                                        '',
-                                    )}
+                                {src?.cell
+                                  ? src.cell(row.original)
+                                  : String((row.original as Record<string, unknown>)[cell.column.id] ?? '')}
                               </div>
                             </div>
                           </TableCell>
@@ -641,7 +506,7 @@ export function DataTable<T extends RowData>({
                       })}
                       <TableCell role="cell" className="min-w-0 p-0" />
                     </TableRow>
-                    {expandedContent !== null && (
+                    {exp !== null && (
                       <TableRow
                         role="row"
                         hover="none"
@@ -657,9 +522,7 @@ export function DataTable<T extends RowData>({
                         >
                           <Collapsible open={isOpen}>
                             <CollapsibleContent animated>
-                              <div className={hasRowInteraction ? 'py-4 pl-10 pr-3' : 'px-3 py-4'}>
-                                {expandedContent}
-                              </div>
+                              <div className={hasRowInteraction ? 'py-4 pl-10 pr-3' : 'px-3 py-4'}>{exp}</div>
                             </CollapsibleContent>
                           </Collapsible>
                         </TableCell>

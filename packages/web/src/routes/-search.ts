@@ -1,316 +1,198 @@
-import {
-  AGENT_ROLES,
-  auditActorKindSchema,
-  auditStatusSchema,
-  contentPolicyActionSchema,
-  dataDomainQueryLogStatusSchema,
-  knowledgeBaseStatusSchema,
-  knowledgeContentKindSchema,
-  knowledgeDocumentStatusSchema,
-  policyApprovalStatusSchema,
-  policySourceKindSchema,
-  resourceKindSchema,
-  runStatusSchema,
-  runTriggerSchema,
-  runtimeEnvironmentVersionStatusSchema,
-  violationCaseStatusSchema,
-} from '@agentport/shared';
+import * as S from '@agentport/shared';
 import { z } from 'zod';
 import { safeInternalPath } from '../lib/auth-redirect.js';
-import {
-  agentInstructions,
-  agentSections,
-  agentTabs,
-  knowledgeTabs,
-  legacyAgentTabs,
-  memoryViews,
-} from '../lib/detail-tabs.js';
+import * as T from '../lib/detail-tabs.js';
 
-const resourceSearchSchema = z.object({
-  q: z.string().optional().catch(undefined),
-  sort: z.enum(['newest', 'name']).optional().catch(undefined),
-});
-
-const listViewSchema = z.enum(['table', 'cards']).optional().catch(undefined);
-
-export const serversSearchSchema = resourceSearchSchema.extend({
-  kind: z.enum(['stdio', 'http', 'generated', 'data_domain']).optional().catch(undefined),
-  view: listViewSchema,
-});
-
-export const agentsSearchSchema = resourceSearchSchema.extend({
-  status: z.enum(['all', 'enabled', 'disabled']).optional().catch(undefined),
-  role: z.enum(AGENT_ROLES).optional().catch(undefined),
-});
-
-const backToSearchSchema = z
-  .string()
-  .min(1)
-  .max(2048)
-  .refine((value) => safeInternalPath(value) !== undefined)
-  .optional()
-  .catch(undefined);
-
-export const agentDetailSearchSchema = z.object({
-  tab: z
-    .enum([...agentTabs.map((item) => item.id), ...legacyAgentTabs])
-    .optional()
-    .catch(undefined),
-  instruction: z
-    .enum(agentInstructions.map((item) => item.id))
-    .optional()
-    .catch(undefined),
-  section: z
-    .enum(agentSections.map((item) => item.id))
-    .optional()
-    .catch(undefined),
-  view: z
-    .enum(memoryViews.map((item) => item.id))
-    .optional()
-    .catch(undefined),
-  file: z.string().optional().catch(undefined),
-  usageDays: z.coerce
-    .number()
-    .pipe(z.union([z.literal(7), z.literal(30), z.literal(90)]))
-    .optional()
-    .catch(undefined),
-  backTo: backToSearchSchema,
-});
-
-export const skillsSearchSchema = resourceSearchSchema.extend({
-  status: z.enum(['draft', 'pending', 'published', 'rejected']).optional().catch(undefined),
-  usage: z.enum(['bound', 'unbound']).optional().catch(undefined),
-  scope: z.enum(['internal', 'market']).optional().catch(undefined),
-  marketView: z.enum(['all-time', 'trending', 'hot']).optional().catch(undefined),
-  view: listViewSchema,
-});
-
-export const pluginsSearchSchema = resourceSearchSchema.extend({ view: listViewSchema });
-
-export const pluginDetailSearchSchema = z.object({
-  tab: z.enum(['intro', 'content']).optional().catch(undefined),
-  file: z.string().optional().catch(undefined),
-  mode: z.enum(['read', 'source']).optional().catch(undefined),
-});
-
-export const chatSearchSchema = z.object({
-  agent: z.string().min(1).optional().catch(undefined),
-  conversation: z.string().min(1).optional().catch(undefined),
-  outputRun: z.string().min(1).optional().catch(undefined),
-  outputPath: z.string().min(1).optional().catch(undefined),
-  outputMode: z.enum(['read', 'source']).optional().catch(undefined),
-});
-
-export const rolesSearchSchema = z.object({
-  role: z.string().optional().catch(undefined),
-  q: z.string().optional().catch(undefined),
-});
-
-export const auditSearchSchema = z.object({
-  action: z.string().optional().catch(undefined),
-  status: auditStatusSchema.optional().catch(undefined),
-  target: z.string().optional().catch(undefined),
-  actor: z.string().optional().catch(undefined),
-  actorKind: auditActorKindSchema.optional().catch(undefined),
-  range: z.coerce
+const o = <T extends z.ZodTypeAny>(s: T) => s.optional().catch(undefined);
+const str = o(z.string());
+const ne = o(z.string().min(1));
+const bool = o(z.boolean());
+const e = <const T extends readonly [string, ...string[]]>(...v: T) => o(z.enum(v));
+const view = e('table', 'cards');
+const viewOnly = z.object({ view });
+const range = o(z.coerce.string().pipe(z.enum(['7', '30', '90'])));
+const days = o(z.coerce.number().pipe(z.union([z.literal(7), z.literal(30), z.literal(90)])));
+const score = o(z.coerce.number().min(-1).max(1));
+const cursor = o(z.string().min(1).max(200));
+const id160 = o(z.string().min(1).max(160));
+const backTo = o(
+  z
     .string()
-    .pipe(z.enum(['7', '30', '90']))
-    .optional()
-    .catch(undefined),
-});
+    .min(1)
+    .max(2048)
+    .refine((v) => safeInternalPath(v) !== undefined),
+);
+const res = z.object({ q: str, sort: e('newest', 'name') });
+const qView = z.object({ q: str, view });
+const enDis = e('all', 'enabled', 'disabled');
+const obj = z.object;
 
-export const personalReviewsSearchSchema = z.object({
-  agent: z.string().min(1).optional().catch(undefined),
-  run: z.string().min(1).optional().catch(undefined),
-  stage: z.enum(['pending', 'generating', 'aborted', 'done']).optional().catch(undefined),
-  view: listViewSchema,
-  create: z
-    .union([z.boolean(), z.enum(['true', 'false'])])
-    .optional()
-    .catch(undefined)
-    .transform((value) => (value === undefined ? undefined : value === true || value === 'true')),
+export const serversSearchSchema = res.extend({
+  kind: e('stdio', 'http', 'generated', 'data_domain'),
+  view,
 });
-
-export const personalSharesSearchSchema = z.object({
-  cursor: z.string().min(1).max(200).optional().catch(undefined),
-  view: listViewSchema,
+export const agentsSearchSchema = res.extend({ status: enDis, role: o(z.enum(S.AGENT_ROLES)) });
+export const agentDetailSearchSchema = obj({
+  tab: o(z.enum([...T.agentTabs.map((i) => i.id), ...T.legacyAgentTabs])),
+  instruction: o(z.enum(T.agentInstructions.map((i) => i.id))),
+  section: o(z.enum(T.agentSections.map((i) => i.id))),
+  view: o(z.enum(T.memoryViews.map((i) => i.id))),
+  file: str,
+  usageDays: days,
+  backTo,
 });
-
-export const personalUsageSearchSchema = z.object({
+export const skillsSearchSchema = res.extend({
+  status: e('draft', 'pending', 'published', 'rejected'),
+  usage: e('bound', 'unbound'),
+  scope: e('internal', 'market'),
+  marketView: e('all-time', 'trending', 'hot'),
+  view,
+});
+export const pluginsSearchSchema = res.extend({ view });
+export const pluginDetailSearchSchema = obj({
+  tab: e('intro', 'content'),
+  file: str,
+  mode: e('read', 'source'),
+});
+export const chatSearchSchema = obj({
+  agent: ne,
+  conversation: ne,
+  outputRun: ne,
+  outputPath: ne,
+  outputMode: e('read', 'source'),
+});
+export const rolesSearchSchema = obj({ role: str, q: str });
+export const auditSearchSchema = obj({
+  action: str,
+  status: o(S.auditStatusSchema),
+  target: str,
+  actor: str,
+  actorKind: o(S.auditActorKindSchema),
+  range,
+});
+export const personalReviewsSearchSchema = obj({
+  agent: ne,
+  run: ne,
+  stage: e('pending', 'generating', 'aborted', 'done'),
+  view,
+  create: o(z.union([z.boolean(), z.enum(['true', 'false'])])).transform((v) =>
+    v === undefined ? undefined : v === true || v === 'true',
+  ),
+});
+export const personalSharesSearchSchema = obj({ cursor, view });
+export const personalUsageSearchSchema = obj({
   days: z.coerce.number().int().min(1).max(90).default(30).catch(30),
-  agent: z.string().min(1).optional().catch(undefined),
-  status: runStatusSchema.optional().catch(undefined),
-  trigger: runTriggerSchema.optional().catch(undefined),
-  cursor: z.string().min(1).max(200).optional().catch(undefined),
-  view: listViewSchema,
+  agent: ne,
+  status: o(S.runStatusSchema),
+  trigger: o(S.runTriggerSchema),
+  cursor,
+  view,
 });
-
-export const runsSearchSchema = z.object({
-  agent: z.string().optional().catch(undefined),
-  status: runStatusSchema.optional().catch(undefined),
-  trigger: runTriggerSchema.optional().catch(undefined),
-  range: z.coerce
-    .string()
-    .pipe(z.enum(['7', '30', '90']))
-    .optional()
-    .catch(undefined),
-  view: listViewSchema,
-  preview: z.string().min(1).optional().catch(undefined),
+export const runsSearchSchema = obj({
+  agent: str,
+  status: o(S.runStatusSchema),
+  trigger: o(S.runTriggerSchema),
+  range,
+  view,
+  preview: ne,
 });
-
-export const channelsSearchSchema = z.object({ view: listViewSchema });
-
-export const integrationsSearchSchema = z.object({
-  tab: z.enum(['tokens', 'webhooks']).optional().catch(undefined),
-  q: z.string().optional().catch(undefined),
-  tokenStatus: z.enum(['all', 'active', 'revoked']).optional().catch(undefined),
-  webhookStatus: z.enum(['all', 'enabled', 'disabled']).optional().catch(undefined),
-  direction: z.enum(['all', 'outbound', 'inbound']).optional().catch(undefined),
-  view: listViewSchema,
+export const channelsSearchSchema = viewOnly;
+export const integrationsSearchSchema = obj({
+  tab: e('tokens', 'webhooks'),
+  q: str,
+  tokenStatus: e('all', 'active', 'revoked'),
+  webhookStatus: enDis,
+  direction: e('all', 'outbound', 'inbound'),
+  view,
 });
-
-export const personalWorkSearchSchema = z.object({
-  tab: z.enum(['conversations', 'outputs']).optional().catch(undefined),
-  q: z.string().optional().catch(undefined),
-  source: z.enum(['manual', 'scheduled']).optional().catch(undefined),
+export const personalWorkSearchSchema = obj({
+  tab: e('conversations', 'outputs'),
+  q: str,
+  source: e('manual', 'scheduled'),
 });
-
-export const notificationsSearchSchema = z.object({
-  filter: z.enum(['all', 'unread']).optional().catch(undefined),
-});
-
-export const schedulesSearchSchema = z.object({ view: listViewSchema });
-
-export const personalSecuritySearchSchema = z.object({ view: listViewSchema });
-
-export const accountsSearchSchema = z.object({
-  q: z.string().optional().catch(undefined),
-  status: z.enum(['all', 'active', 'disabled']).optional().catch(undefined),
-  role: z.string().min(1).optional().catch(undefined),
-  view: listViewSchema,
+export const notificationsSearchSchema = obj({ filter: e('all', 'unread') });
+export const schedulesSearchSchema = viewOnly;
+export const personalSecuritySearchSchema = viewOnly;
+export const accountsSearchSchema = obj({
+  q: str,
+  status: e('all', 'active', 'disabled'),
+  role: ne,
+  view,
   page: z.coerce.number().int().min(1).default(1).catch(1),
 });
-
-export const governanceTabSchema = z.enum([
-  'cost',
-  'budgets',
-  'departments',
-  'grants',
-  'handover',
-  'alerts',
-]);
-
-export const governanceSearchSchema = z.object({
-  tab: governanceTabSchema.optional().catch(undefined),
-  businessId: z.string().min(1).max(160).optional().catch(undefined),
-  days: z.coerce
-    .number()
-    .pipe(z.union([z.literal(7), z.literal(30), z.literal(90)]))
-    .optional()
-    .catch(undefined),
-  groupBy: z.enum(['user', 'department', 'model']).optional().catch(undefined),
-  resourceKind: resourceKindSchema.optional().catch(undefined),
-  resourceId: z.string().min(1).max(160).optional().catch(undefined),
-  resourceQ: z.string().optional().catch(undefined),
+export const governanceTabSchema = z.enum(['cost', 'budgets', 'departments', 'grants', 'handover', 'alerts']);
+export const governanceSearchSchema = obj({
+  tab: o(governanceTabSchema),
+  businessId: id160,
+  days,
+  groupBy: e('user', 'department', 'model'),
+  resourceKind: o(S.resourceKindSchema),
+  resourceId: id160,
+  resourceQ: str,
 });
-
-export const modelsSearchSchema = z.object({
-  q: z.string().optional().catch(undefined),
-  status: z.enum(['all', 'enabled', 'disabled']).optional().catch(undefined),
-  view: listViewSchema,
+export const modelsSearchSchema = obj({ q: str, status: enDis, view });
+export const securitySearchSchema = obj({
+  tab: e('policies', 'approvals', 'events', 'violations'),
+  approvalStatus: o(S.policyApprovalStatusSchema),
+  eventAction: o(S.contentPolicyActionSchema),
+  eventSource: o(S.policySourceKindSchema),
+  violationStatus: o(S.violationCaseStatusSchema),
 });
-
-export const securitySearchSchema = z.object({
-  tab: z.enum(['policies', 'approvals', 'events', 'violations']).optional().catch(undefined),
-  approvalStatus: policyApprovalStatusSchema.optional().catch(undefined),
-  eventAction: contentPolicyActionSchema.optional().catch(undefined),
-  eventSource: policySourceKindSchema.optional().catch(undefined),
-  violationStatus: violationCaseStatusSchema.optional().catch(undefined),
+export const operationsSearchSchema = obj({
+  section: e('overview', 'observability', 'health'),
+  obsTab: e('slo', 'queues', 'providers'),
+  windowMinutes: o(z.coerce.number().pipe(z.union([z.literal(15), z.literal(60), z.literal(360), z.literal(1440)]))),
 });
-
-export const operationsSearchSchema = z.object({
-  section: z.enum(['overview', 'observability', 'health']).optional().catch(undefined),
-  obsTab: z.enum(['slo', 'queues', 'providers']).optional().catch(undefined),
-  windowMinutes: z.coerce
-    .number()
-    .pipe(z.union([z.literal(15), z.literal(60), z.literal(360), z.literal(1440)]))
-    .optional()
-    .catch(undefined),
+export const runDetailSearchSchema = obj({
+  step: o(z.coerce.number().int().nonnegative()),
+  tab: e('trace', 'delivery'),
+  backTo,
 });
-
-export const runDetailSearchSchema = z.object({
-  step: z.coerce.number().int().nonnegative().optional().catch(undefined),
-  tab: z.enum(['trace', 'delivery']).optional().catch(undefined),
-  backTo: backToSearchSchema,
+export const evalSearchSchema = obj({
+  agent: str,
+  tab: e('runs', 'cases', 'compare'),
+  run: ne,
+  failedOnly: o(z.coerce.string().pipe(z.enum(['1']))),
+  caseId: ne,
+  q: str,
+  filter: e('all', 'llm', 'contains', 'tools'),
+  base: ne,
+  head: ne,
+  diff: e('changed', 'regressed', 'all'),
 });
-
-export const evalSearchSchema = z.object({
-  agent: z.string().optional().catch(undefined),
-  tab: z.enum(['runs', 'cases', 'compare']).optional().catch(undefined),
-  run: z.string().min(1).optional().catch(undefined),
-  failedOnly: z.coerce
-    .string()
-    .pipe(z.enum(['1']))
-    .optional()
-    .catch(undefined),
-  caseId: z.string().min(1).optional().catch(undefined),
-  q: z.string().optional().catch(undefined),
-  filter: z.enum(['all', 'llm', 'contains', 'tools']).optional().catch(undefined),
-  base: z.string().min(1).optional().catch(undefined),
-  head: z.string().min(1).optional().catch(undefined),
-  diff: z.enum(['changed', 'regressed', 'all']).optional().catch(undefined),
+export const knowledgeSearchSchema = res.extend({ status: o(S.knowledgeBaseStatusSchema), view });
+export const runtimeEnvironmentsSearchSchema = qView;
+export const runtimeEnvironmentDetailSearchSchema = obj({
+  status: o(S.runtimeEnvironmentVersionStatusSchema),
+  version: ne,
+  tab: e('versions', 'dockerfile'),
+  backTo,
 });
-
-export const knowledgeSearchSchema = resourceSearchSchema.extend({
-  status: knowledgeBaseStatusSchema.optional().catch(undefined),
-  view: listViewSchema,
+export const dataDomainsSearchSchema = qView;
+export const dataDomainDetailSearchSchema = obj({
+  version: ne,
+  approvalStatus: e('all', 'pending', 'approved', 'rejected'),
+  queryStatus: o(S.dataDomainQueryLogStatusSchema),
+  run: o(z.string().min(1).max(128)),
+  backTo,
 });
-
-export const runtimeEnvironmentsSearchSchema = z.object({
-  q: z.string().optional().catch(undefined),
-  view: listViewSchema,
-});
-
-export const runtimeEnvironmentDetailSearchSchema = z.object({
-  status: runtimeEnvironmentVersionStatusSchema.optional().catch(undefined),
-  version: z.string().min(1).optional().catch(undefined),
-  tab: z.enum(['versions', 'dockerfile']).optional().catch(undefined),
-  backTo: backToSearchSchema,
-});
-
-export const dataDomainsSearchSchema = z.object({
-  q: z.string().optional().catch(undefined),
-  view: listViewSchema,
-});
-
-export const dataDomainDetailSearchSchema = z.object({
-  version: z.string().min(1).optional().catch(undefined),
-  approvalStatus: z.enum(['all', 'pending', 'approved', 'rejected']).optional().catch(undefined),
-  queryStatus: dataDomainQueryLogStatusSchema.optional().catch(undefined),
-  run: z.string().min(1).max(128).optional().catch(undefined),
-  backTo: backToSearchSchema,
-});
-
-export const knowledgeDetailSearchSchema = z.object({
-  panel: z
-    .enum(knowledgeTabs.map((item) => item.id))
-    .optional()
-    .catch(undefined),
-  document: z.string().min(1).optional().catch(undefined),
-  page: z.string().optional().catch(undefined),
-  folder: z.string().optional().catch(undefined),
-  source: z.string().optional().catch(undefined),
-  q: z.string().optional().catch(undefined),
-  status: knowledgeDocumentStatusSchema.optional().catch(undefined),
-  tag: z.string().min(1).optional().catch(undefined),
-  sort: z.enum(['updated', 'created', 'title']).optional().catch(undefined),
-  folders: z.array(z.string()).optional().catch(undefined),
-  tags: z.array(z.string()).optional().catch(undefined),
-  kinds: z.array(knowledgeContentKindSchema).optional().catch(undefined),
-  rerank: z.boolean().optional().catch(undefined),
-  minVectorScore: z.coerce.number().min(-1).max(1).optional().catch(undefined),
-  onlyRecommended: z.boolean().optional().catch(undefined),
-  faqPriority: z.boolean().optional().catch(undefined),
-  faqDirectAnswerThreshold: z.coerce.number().min(-1).max(1).optional().catch(undefined),
-  diagnostics: z.boolean().optional().catch(undefined),
+export const knowledgeDetailSearchSchema = obj({
+  panel: o(z.enum(T.knowledgeTabs.map((i) => i.id))),
+  document: ne,
+  page: str,
+  folder: str,
+  source: str,
+  q: str,
+  status: o(S.knowledgeDocumentStatusSchema),
+  tag: ne,
+  sort: e('updated', 'created', 'title'),
+  folders: o(z.array(z.string())),
+  tags: o(z.array(z.string())),
+  kinds: o(z.array(S.knowledgeContentKindSchema)),
+  rerank: bool,
+  minVectorScore: score,
+  onlyRecommended: bool,
+  faqPriority: bool,
+  faqDirectAnswerThreshold: score,
+  diagnostics: bool,
 });

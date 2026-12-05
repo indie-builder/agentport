@@ -6,14 +6,7 @@ import {
   SliderTrack,
 } from '@ui-sdk/react/slider';
 import { type ComponentProps, useEffect, useRef } from 'react';
-import { cn } from '@/lib/cn';
-
-const sliderClassName = 'data-[orientation=horizontal]:w-full data-[orientation=vertical]:h-full';
-
-type SliderProps = Omit<ComponentProps<typeof SliderPrimitive>, 'className'> & {
-  className?: ComponentProps<typeof SliderPrimitive>['className'] | undefined;
-  thumbLabels?: readonly string[] | undefined;
-};
+import { mergeClassName, type OptClass } from '@/components/ui/part-class';
 
 function Slider({
   className,
@@ -27,89 +20,59 @@ function Slider({
   'aria-describedby': ariaDescribedBy,
   'aria-invalid': ariaInvalid,
   ...props
-}: SliderProps) {
+}: OptClass<ComponentProps<typeof SliderPrimitive>> & {
+  thumbLabels?: readonly string[] | undefined;
+}) {
   const controlRef = useRef<HTMLDivElement | null>(null);
   const appliedInvalidRef = useRef(false);
-  const appliedDescribedByRef = useRef(false);
-  const normalizedValue = Array.isArray(value) ? (value.length > 0 ? value : [min]) : value;
-  const normalizedDefaultValue = Array.isArray(defaultValue)
-    ? defaultValue.length > 0
-      ? defaultValue
-      : [min]
-    : defaultValue;
-  const _values = Array.isArray(normalizedValue)
-    ? normalizedValue
-    : Array.isArray(normalizedDefaultValue)
-      ? normalizedDefaultValue
-      : [min];
-  const thumbCount = _values.length;
-  const isSingle = thumbCount === 1;
+  const appliedDescRef = useRef(false);
+  const norm = <V,>(v: V) => (Array.isArray(v) ? (v.length > 0 ? v : [min]) : v);
+  const normVal = norm(value);
+  const normDef = norm(defaultValue);
+  const values = Array.isArray(normVal) ? normVal : Array.isArray(normDef) ? normDef : [min];
+  const isSingle = values.length === 1;
   const baseLabel = ariaLabel?.trim();
-  const rootAria = {
-    ...(ariaLabel === undefined ? {} : { 'aria-label': ariaLabel }),
-    ...(ariaLabelledBy === undefined ? {} : { 'aria-labelledby': ariaLabelledBy }),
-    ...(ariaDescribedBy === undefined ? {} : { 'aria-describedby': ariaDescribedBy }),
-    ...(ariaInvalid === undefined ? {} : { 'aria-invalid': ariaInvalid }),
-  };
 
   useEffect(() => {
     const control = controlRef.current;
-    if (!control || thumbCount === 0) return;
-    const sliderRoot = control.closest('[data-slot="slider"]');
-    const syncDescribedBy = !isSingle && ariaDescribedBy === undefined;
+    if (!control || values.length === 0) return;
+    const root = control.closest('[data-slot="slider"]');
+    const syncDesc = !isSingle && ariaDescribedBy === undefined;
     const sync = () => {
-      const rootInvalid = sliderRoot?.getAttribute('aria-invalid') ?? null;
-      const nextInvalid = ariaInvalid === undefined ? rootInvalid : String(ariaInvalid);
-      const rootDescribedBy = syncDescribedBy
-        ? (sliderRoot?.getAttribute('aria-describedby') ?? null)
-        : null;
+      const nextInv = ariaInvalid === undefined ? (root?.getAttribute('aria-invalid') ?? null) : String(ariaInvalid);
+      const nextDesc = syncDesc ? (root?.getAttribute('aria-describedby') ?? null) : null;
       for (const input of control.querySelectorAll<HTMLInputElement>('input[type="range"]')) {
-        if (nextInvalid != null) {
-          if (input.getAttribute('aria-invalid') !== nextInvalid) {
-            input.setAttribute('aria-invalid', nextInvalid);
-          }
-        } else if (appliedInvalidRef.current) {
-          input.removeAttribute('aria-invalid');
-        }
-        if (syncDescribedBy) {
-          if (rootDescribedBy) {
-            if (input.getAttribute('aria-describedby') !== rootDescribedBy) {
-              input.setAttribute('aria-describedby', rootDescribedBy);
-            }
-          } else if (appliedDescribedByRef.current) {
-            input.removeAttribute('aria-describedby');
-          }
+        if (nextInv != null) {
+          if (input.getAttribute('aria-invalid') !== nextInv) input.setAttribute('aria-invalid', nextInv);
+        } else if (appliedInvalidRef.current) input.removeAttribute('aria-invalid');
+        if (syncDesc) {
+          if (nextDesc) {
+            if (input.getAttribute('aria-describedby') !== nextDesc) input.setAttribute('aria-describedby', nextDesc);
+          } else if (appliedDescRef.current) input.removeAttribute('aria-describedby');
         }
       }
-      appliedInvalidRef.current = nextInvalid != null;
-      if (syncDescribedBy) {
-        appliedDescribedByRef.current = Boolean(rootDescribedBy);
-      }
+      appliedInvalidRef.current = nextInv != null;
+      if (syncDesc) appliedDescRef.current = Boolean(nextDesc);
     };
     sync();
-    const observeAttrs: string[] = [];
-    if (ariaInvalid === undefined) observeAttrs.push('aria-invalid');
-    if (syncDescribedBy) observeAttrs.push('aria-describedby');
-    if (observeAttrs.length === 0 || !sliderRoot || typeof MutationObserver === 'undefined') {
-      return;
-    }
+    const attrs = [...(ariaInvalid === undefined ? ['aria-invalid'] : []), ...(syncDesc ? ['aria-describedby'] : [])];
+    if (!attrs.length || !root || typeof MutationObserver === 'undefined') return;
     const observer = new MutationObserver(sync);
-    observer.observe(sliderRoot, { attributes: true, attributeFilter: observeAttrs });
+    observer.observe(root, { attributes: true, attributeFilter: attrs });
     return () => observer.disconnect();
-  }, [ariaInvalid, ariaDescribedBy, isSingle, thumbCount]);
+  }, [ariaInvalid, ariaDescribedBy, isSingle, values.length]);
 
   return (
     <SliderPrimitive
-      className={
-        typeof className === 'function'
-          ? (state) => cn(sliderClassName, className(state))
-          : cn(sliderClassName, className)
-      }
+      className={mergeClassName('data-[orientation=horizontal]:w-full data-[orientation=vertical]:h-full', className)}
       min={min}
       max={max}
-      {...(normalizedDefaultValue === undefined ? {} : { defaultValue: normalizedDefaultValue })}
-      {...(normalizedValue === undefined ? {} : { value: normalizedValue })}
-      {...rootAria}
+      {...(normDef === undefined ? {} : { defaultValue: normDef })}
+      {...(normVal === undefined ? {} : { value: normVal })}
+      {...(ariaLabel === undefined ? {} : { 'aria-label': ariaLabel })}
+      {...(ariaLabelledBy === undefined ? {} : { 'aria-labelledby': ariaLabelledBy })}
+      {...(ariaDescribedBy === undefined ? {} : { 'aria-describedby': ariaDescribedBy })}
+      {...(ariaInvalid === undefined ? {} : { 'aria-invalid': ariaInvalid })}
       {...props}
     >
       <SliderControl
@@ -119,34 +82,22 @@ function Slider({
         <SliderTrack className="relative grow overflow-hidden rounded-full bg-muted select-none data-[orientation=horizontal]:h-1 data-[orientation=horizontal]:w-full data-[orientation=vertical]:h-full data-[orientation=vertical]:w-1">
           <SliderIndicator className="bg-primary select-none data-[orientation=horizontal]:h-full data-[orientation=vertical]:w-full" />
         </SliderTrack>
-        {Array.from({ length: _values.length }, (_, index) => {
-          const thumbKey = isSingle
-            ? 'single'
-            : index === 0
-              ? 'start'
-              : index === _values.length - 1
-                ? 'end'
-                : `thumb-${index}`;
-          const defaultThumbLabel =
-            _values.length === 2 ? (index === 0 ? '最小值' : '最大值') : `滑块 ${index + 1}`;
-          const thumbAria = isSingle
-            ? {
-                ...(ariaLabel === undefined ? {} : { 'aria-label': ariaLabel }),
-                ...(ariaLabelledBy === undefined ? {} : { 'aria-labelledby': ariaLabelledBy }),
-                ...(ariaDescribedBy === undefined ? {} : { 'aria-describedby': ariaDescribedBy }),
-              }
-            : {
-                'aria-label':
-                  thumbLabels?.[index] ??
-                  (baseLabel ? `${baseLabel} ${defaultThumbLabel}` : defaultThumbLabel),
-                ...(ariaDescribedBy === undefined ? {} : { 'aria-describedby': ariaDescribedBy }),
-              };
+        {Array.from({ length: values.length }, (_, i) => {
+          const defLabel = values.length === 2 ? (i === 0 ? '最小值' : '最大值') : `滑块 ${i + 1}`;
           return (
             <SliderThumb
-              key={thumbKey}
-              index={index}
+              key={isSingle ? 'single' : i === 0 ? 'start' : i === values.length - 1 ? 'end' : `thumb-${i}`}
+              index={i}
               className="relative block size-3 shrink-0 rounded-full border border-control-boundary bg-surface ring-ring transition-[color,box-shadow] select-none after:absolute after:-inset-2 hover:border-transparent hover:ring-2 has-[:focus-visible]:border-transparent has-[:focus-visible]:ring-2 [&_input:focus-visible]:outline-none data-dragging:border-transparent data-dragging:ring-2 data-disabled:pointer-events-none data-disabled:opacity-50"
-              {...thumbAria}
+              {...(isSingle
+                ? {
+                    ...(ariaLabel === undefined ? {} : { 'aria-label': ariaLabel }),
+                    ...(ariaLabelledBy === undefined ? {} : { 'aria-labelledby': ariaLabelledBy }),
+                  }
+                : {
+                    'aria-label': thumbLabels?.[i] ?? (baseLabel ? `${baseLabel} ${defLabel}` : defLabel),
+                  })}
+              {...(ariaDescribedBy === undefined ? {} : { 'aria-describedby': ariaDescribedBy })}
             />
           );
         })}

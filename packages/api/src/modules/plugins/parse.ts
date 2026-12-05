@@ -1,10 +1,10 @@
 import { fail } from '@agentport/core';
-import type { PluginFileInput } from '@agentport/shared';
-import { pluginFilePathSchema, pluginInputSchema } from '@agentport/shared';
-import type { z } from 'zod';
+import type { repo as dbRepo } from '@agentport/db';
+import * as S from '@agentport/shared';
 import { MCP_JSON_INVALID_MESSAGE } from '../../http/errors.js';
+import { omitIso } from '../../lib/iso.js';
 
-const UNSUPPORTED_TOP_LEVEL: Record<string, string> = {
+const UNSUP_TOP: Record<string, string> = {
   '.lsp.json': 'LSP server 暂不支持',
   lsp: 'LSP server 暂不支持',
   workflows: 'workflows 暂不支持',
@@ -14,8 +14,7 @@ const UNSUPPORTED_TOP_LEVEL: Record<string, string> = {
   'settings.json': '插件根 settings.json（可用 agent 接管主会话）暂不支持',
   '.claude': '插件内的 .claude/ 配置暂不支持',
 };
-
-const UNSUPPORTED_MANIFEST_KEYS: Record<string, string> = {
+const UNSUP_KEYS: Record<string, string> = {
   userConfig: '需要交互式配置的插件暂不支持',
   channels: 'channel 插件暂不支持',
   dependencies: '插件依赖暂不支持',
@@ -26,217 +25,122 @@ const UNSUPPORTED_MANIFEST_KEYS: Record<string, string> = {
   skills: 'manifest 自定义 skills 目录暂不支持，请使用默认 skills/',
   commands: 'manifest 自定义 commands 目录暂不支持，请使用默认 commands/',
 };
-
-const RUNTIME_DEPENDENCY_FIELDS = ['dependencies', 'optionalDependencies'] as const;
-
-const UNSUPPORTED_MCP_PLACEHOLDERS = /\$\{user_config\./;
-
-export interface ParsedPlugin {
-  input: z.infer<typeof pluginInputSchema>;
-  warnings: string[];
-}
-
-interface ManifestShape {
-  name?: unknown;
-  version?: unknown;
-  description?: unknown;
-  hooks?: unknown;
-  mcpServers?: unknown;
-}
-
-function topLevelOf(path: string): string {
-  const [first] = path.split('/');
-  return first ?? path;
-}
-
-function assertCleanPath(path: string): void {
-  const result = pluginFilePathSchema.safeParse(path);
-  if (!result.success) {
-    fail('INVALID_INPUT', result.error.issues[0]?.message ?? '插件路径非法', { path });
-  }
-}
-
-function rejectUnsupported(path: string): void {
-  if (path.split('/').includes('node_modules')) {
-    fail('INVALID_INPUT', '插件不能包含 node_modules；运行时依赖暂不支持', { path });
-  }
-  const reason = UNSUPPORTED_TOP_LEVEL[topLevelOf(path)];
-  if (reason !== undefined) fail('INVALID_INPUT', `插件包含不支持的组件：${reason}`, { path });
-}
-
-function assertNoRuntimeDependencies(files: PluginFileInput[]): void {
-  const pkg = files.find((file) => file.path === 'package.json');
-  if (pkg === undefined) return;
-  let parsed: unknown;
+export type PluginRow = NonNullable<Awaited<ReturnType<typeof dbRepo.servers.getPlugin>>>;
+type PlgW = Parameters<typeof dbRepo.servers.createPluginWithFiles>[1];
+type PlgIn = Omit<S.PluginInput, 'files'>;
+export const toPluginWrite = (i: PlgIn, src?: string, owner?: string): PlgW => {
+  const { slug, name, description, version, capabilities: manifest } = i;
+  const b = { slug, runtimeName: i.runtimeName ?? slug, name, description, version, manifest };
+  const s = src !== undefined ? { sourceId: src } : {};
+  const o = owner !== undefined ? { ownerBusinessId: owner } : {};
+  return { ...b, ...s, ...o };
+};
+export const toPluginApi = (row: PluginRow, files: S.PluginFileInput[]): S.Plugin => {
+  const capabilities = S.pluginInputSchema.shape.capabilities.parse(row.manifest);
+  return omitIso(row, ['manifest', 'ownerBusinessId'], { capabilities, files });
+};
+const isRec = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null;
+const isObj = (v: unknown): v is Record<string, unknown> => isRec(v) && !Array.isArray(v);
+const bad: (m: string, path?: string) => never = (m, path) =>
+  fail('INVALID_INPUT', m, path === undefined ? undefined : { path });
+function parseJson(raw: string, m: string, path: string): unknown {
   try {
-    parsed = JSON.parse(pkg.content);
+    return JSON.parse(raw);
   } catch {
-    fail('INVALID_INPUT', 'package.json 不是合法 JSON', { path: pkg.path });
+    bad(m, path);
   }
-  if (typeof parsed !== 'object' || parsed === null) return;
-  for (const field of RUNTIME_DEPENDENCY_FIELDS) {
-    const value = (parsed as Record<string, unknown>)[field];
-    if (typeof value === 'object' && value !== null && Object.keys(value).length > 0) {
-      fail('INVALID_INPUT', `插件 package.json 声明了 ${field}，运行依赖暂不支持`, {
-        path: pkg.path,
-      });
+}
+
+type ParseIn = { files: S.PluginFileInput[]; slug: string; name?: string; runtimeName?: string };
+export function parsePluginFiles(p: ParseIn) {
+  const { files, slug } = p;
+  if (files.length === 0) bad('插件目录为空');
+  const warnings: string[] = [];
+  const seen = new Set<string>();
+  for (const { path } of files) {
+    if (seen.has(path)) bad('插件目录存在重复路径', path);
+    seen.add(path);
+    const chk = S.pluginFilePathSchema.safeParse(path);
+    if (!chk.success) bad(chk.error.issues[0]?.message ?? '插件路径非法', path);
+    const segs = path.split('/');
+    if (segs.includes('node_modules')) bad('插件不能包含 node_modules；运行时依赖暂不支持', path);
+    const reason = UNSUP_TOP[segs[0] ?? path];
+    if (reason !== undefined) bad(`插件包含不支持的组件：${reason}`, path);
+  }
+  for (const { path } of files) {
+    const segs = path.split('/');
+    for (let i = 1; i < segs.length; i += 1) {
+      const anc = segs.slice(0, i).join('/');
+      if (seen.has(anc)) bad(`插件路径「${anc}」是文件，不能同时作为「${path}」的目录`, anc);
     }
   }
-}
-
-function slugify(value: string): string {
-  return value
+  const pkg = files.find((f) => f.path === 'package.json');
+  if (pkg) {
+    const parsed = parseJson(pkg.content, 'package.json 不是合法 JSON', pkg.path);
+    if (isRec(parsed))
+      for (const f of ['dependencies', 'optionalDependencies'] as const) {
+        const val = parsed[f];
+        if (isRec(val) && Object.keys(val).length > 0) bad(`插件 package.json 声明了 ${f}，运行依赖暂不支持`, pkg.path);
+      }
+  }
+  const mfPath = '.claude-plugin/plugin.json';
+  const mf = files.find((f) => f.path === mfPath);
+  let manifest: Record<string, unknown> = {};
+  if (!mf) warnings.push('插件没有 .claude-plugin/plugin.json，按目录名作为插件名');
+  else {
+    const parsed = parseJson(mf.content, 'plugin.json 不是合法 JSON', mfPath);
+    if (!isObj(parsed)) bad('plugin.json 必须是 JSON 对象', mfPath);
+    for (const k of Object.keys(parsed))
+      if (UNSUP_KEYS[k] !== undefined) bad(`插件声明了不支持的字段：${UNSUP_KEYS[k]}`, mfPath);
+    manifest = parsed;
+  }
+  const mName = typeof manifest.name === 'string' ? manifest.name : undefined;
+  if (manifest.name !== undefined && mName === undefined) bad('plugin.json 的 name 必须是字符串', mfPath);
+  const runtimeName = p.runtimeName ?? mName ?? slug;
+  const slugified = runtimeName
     .toLowerCase()
     .replace(/[^a-z0-9-_]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 64);
-}
-
-function parseManifest(files: PluginFileInput[], warnings: string[]): ManifestShape {
-  const manifest = files.find((file) => file.path === '.claude-plugin/plugin.json');
-  if (manifest === undefined) {
-    warnings.push('插件没有 .claude-plugin/plugin.json，按目录名作为插件名');
-    return {};
+  if (slugified !== runtimeName) bad(`插件名 "${runtimeName}" 不能作为 SDK 插件命名空间`);
+  const mcpNames = new Set<string>();
+  if (manifest.mcpServers !== undefined) {
+    if (!isObj(manifest.mcpServers)) bad('manifest 的 mcpServers 只支持内联对象写法', mfPath);
+    for (const k of Object.keys(manifest.mcpServers)) mcpNames.add(k);
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(manifest.content);
-  } catch {
-    return fail('INVALID_INPUT', 'plugin.json 不是合法 JSON', { path: manifest.path });
+  const mcpFile = files.find((f) => f.path === '.mcp.json');
+  if (mcpFile) {
+    if (/\$\{user_config\./.test(mcpFile.content))
+      bad('插件 MCP server 使用了 user_config 占位符，暂不支持', mcpFile.path);
+    const parsed = parseJson(mcpFile.content, MCP_JSON_INVALID_MESSAGE, mcpFile.path);
+    if (!isRec(parsed)) bad('.mcp.json 必须是 JSON 对象', mcpFile.path);
+    const srvs = parsed.mcpServers ?? parsed;
+    if (isRec(srvs)) for (const k of Object.keys(srvs)) mcpNames.add(k);
   }
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
-    return fail('INVALID_INPUT', 'plugin.json 必须是 JSON 对象', { path: manifest.path });
+  const skills = new Set<string>();
+  const agents: string[] = [];
+  for (const { path } of files) {
+    const sk = /^skills\/([^/]+)\/SKILL\.md$/.exec(path)?.[1];
+    if (sk !== undefined) skills.add(sk);
+    if (/^agents\/.+\.md$/.test(path)) agents.push(path.slice(7, -3));
   }
-  for (const key of Object.keys(parsed)) {
-    const reason = UNSUPPORTED_MANIFEST_KEYS[key];
-    if (reason !== undefined) {
-      fail('INVALID_INPUT', `插件声明了不支持的字段：${reason}`, { path: manifest.path });
-    }
-  }
-  return parsed as ManifestShape;
-}
-
-function manifestMcpServers(manifest: ManifestShape): string[] {
-  const declared = manifest.mcpServers;
-  if (declared === undefined) return [];
-  if (typeof declared === 'object' && declared !== null && !Array.isArray(declared)) {
-    return Object.keys(declared);
-  }
-  return fail('INVALID_INPUT', 'manifest 的 mcpServers 只支持内联对象写法', {
-    path: '.claude-plugin/plugin.json',
-  });
-}
-
-function detectMcpServers(files: PluginFileInput[], manifest: ManifestShape): string[] {
-  const names = new Set(manifestMcpServers(manifest));
-  const mcpFile = files.find((file) => file.path === '.mcp.json');
-  if (mcpFile === undefined) return [...names];
-  if (UNSUPPORTED_MCP_PLACEHOLDERS.test(mcpFile.content)) {
-    fail('INVALID_INPUT', '插件 MCP server 使用了 user_config 占位符，暂不支持', {
-      path: mcpFile.path,
-    });
-  }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(mcpFile.content);
-  } catch {
-    return fail('INVALID_INPUT', MCP_JSON_INVALID_MESSAGE, { path: mcpFile.path });
-  }
-  if (typeof parsed !== 'object' || parsed === null) {
-    return fail('INVALID_INPUT', '.mcp.json 必须是 JSON 对象', { path: mcpFile.path });
-  }
-  const servers = (parsed as { mcpServers?: unknown }).mcpServers ?? parsed;
-  if (typeof servers === 'object' && servers !== null) {
-    for (const name of Object.keys(servers)) names.add(name);
-  }
-  return [...names];
-}
-
-function skillNamesOf(files: PluginFileInput[]): string[] {
-  const names = new Set<string>();
-  for (const file of files) {
-    const match = /^skills\/([^/]+)\/SKILL\.md$/.exec(file.path);
-    if (match?.[1] !== undefined) names.add(match[1]);
-  }
-  return [...names];
-}
-
-/** 官方允许 agents/ 下再分子目录，子目录名会成为 agent 名的一部分。 */
-function agentNamesOf(files: PluginFileInput[]): string[] {
-  return files
-    .filter((file) => /^agents\/.+\.md$/.test(file.path))
-    .map((file) => file.path.slice('agents/'.length, -'.md'.length));
-}
-
-export function parsePluginFiles(params: {
-  files: PluginFileInput[];
-  slug: string;
-  name?: string;
-  runtimeName?: string;
-}): ParsedPlugin {
-  if (params.files.length === 0) fail('INVALID_INPUT', '插件目录为空');
-  const warnings: string[] = [];
-  const seen = new Set<string>();
-  for (const file of params.files) {
-    if (seen.has(file.path)) fail('INVALID_INPUT', '插件目录存在重复路径', { path: file.path });
-    seen.add(file.path);
-    assertCleanPath(file.path);
-    rejectUnsupported(file.path);
-  }
-  for (const file of params.files) {
-    const segments = file.path.split('/');
-    for (let index = 1; index < segments.length; index += 1) {
-      const ancestor = segments.slice(0, index).join('/');
-      if (seen.has(ancestor)) {
-        fail('INVALID_INPUT', `插件路径「${ancestor}」是文件，不能同时作为「${file.path}」的目录`, {
-          path: ancestor,
-        });
-      }
-    }
-  }
-  assertNoRuntimeDependencies(params.files);
-
-  const manifest = parseManifest(params.files, warnings);
-  const manifestName = typeof manifest.name === 'string' ? manifest.name : undefined;
-  if (manifest.name !== undefined && manifestName === undefined) {
-    fail('INVALID_INPUT', 'plugin.json 的 name 必须是字符串', {
-      path: '.claude-plugin/plugin.json',
-    });
-  }
-  const runtimeName = params.runtimeName ?? manifestName ?? params.slug;
-  if (slugify(runtimeName) !== runtimeName) {
-    fail('INVALID_INPUT', `插件名 "${runtimeName}" 不能作为 SDK 插件命名空间`);
-  }
-
-  const mcpServers = detectMcpServers(params.files, manifest);
-  const agents = agentNamesOf(params.files);
-  const hasHooks =
-    params.files.some((file) => file.path === 'hooks/hooks.json') || manifest.hooks !== undefined;
-
-  const description =
-    params.name ?? (typeof manifest.description === 'string' ? manifest.description : '');
-
-  const input = pluginInputSchema.safeParse({
-    slug: params.slug,
+  const hasHooks = files.some((f) => f.path === 'hooks/hooks.json') || manifest.hooks !== undefined;
+  const capabilities = { skills: [...skills], agents, hasHooks, mcpServers: [...mcpNames] };
+  const description = p.name ?? (typeof manifest.description === 'string' ? manifest.description : '');
+  const version = typeof manifest.version === 'string' ? manifest.version : '';
+  const name = mName ?? p.name ?? slug;
+  const res = S.pluginInputSchema.safeParse({
+    slug,
     runtimeName,
-    name: manifestName ?? params.name ?? params.slug,
+    name,
     description,
-    version: typeof manifest.version === 'string' ? manifest.version : '',
-    capabilities: {
-      skills: skillNamesOf(params.files),
-      agents,
-      hasHooks,
-      mcpServers,
-    },
-    files: params.files,
+    version,
+    capabilities,
+    files,
   });
-  if (!input.success) {
-    const issue = input.error.issues[0];
-    const path = issue?.path.join('.');
-    fail('INVALID_INPUT', `插件内容不合法：${issue?.message ?? '字段校验失败'}`, {
-      ...(path === undefined ? {} : { path }),
-    });
+  if (!res.success) {
+    const iss = res.error.issues[0];
+    bad(`插件内容不合法：${iss?.message ?? '字段校验失败'}`, iss?.path.join('.'));
   }
-
-  return { input: input.data, warnings };
+  return { input: res.data, warnings };
 }

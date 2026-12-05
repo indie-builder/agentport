@@ -1,181 +1,115 @@
 import { evaluateToolApproval, fail } from '@agentport/core';
 import { type DbHandle, repo, type Transaction } from '@agentport/db';
-import {
-  type ApiTool,
-  apiToolApprovalModeSchema,
-  apiToolParamsInSchema,
-  isActiveRunStatus,
-  toolApprovalMethodSchema,
-} from '@agentport/shared';
-import type { RequestContext } from '../../http/context.js';
+import * as S from '@agentport/shared';
+import type { RequestContext as Ctx } from '../../http/context.js';
 import { isRunCancelRequested } from '../../queue/producer.js';
 import { summarizeToolArguments } from './tool-arguments.js';
 
-type ApprovalTool = Pick<
-  ApiTool,
-  'id' | 'name' | 'method' | 'pathTemplate' | 'approvalMode' | 'paramsIn'
-> & { baseUrl: string };
+type ToolDef = Pick<S.ApiTool, 'id' | 'name' | 'method' | 'pathTemplate' | 'approvalMode' | 'paramsIn'>;
+type ApprovalTool = ToolDef & { baseUrl: string };
+const runs = repo.runs;
+const TKEYS = ['id', 'method', 'pathTemplate', 'approvalMode', 'paramsIn'] as const;
+const sameTool = (a: ToolDef, b: ToolDef) => TKEYS.every((k) => a[k] === b[k]);
 
-export function createApprovalEvaluator({
-  db,
-  runId,
-  serverId,
-}: {
-  db: DbHandle;
-  runId: string;
-  serverId: string;
-}) {
-  return async (tool: Omit<ApprovalTool, 'baseUrl'>, baseUrl?: string, approvalId?: string) => {
-    const decision = await db.transaction(async (tx) => {
-      const run = await repo.runs.lockRunForApproval(tx, runId);
-      if (run === null || !isActiveRunStatus(run.status)) return null;
-      const currentTool = await getRunApprovalTool(tx, runId, serverId, tool.name);
-      if (currentTool === null || (baseUrl !== undefined && currentTool.baseUrl !== baseUrl)) {
-        await repo.runs.supersedeMismatchedApprovals(tx, {
-          runId,
-          serverId,
-          toolName: tool.name,
-          decisionHash: null,
-        });
+export function createApprovalEvaluator(p: { db: DbHandle; runId: string; serverId: string }) {
+  const { db, runId, serverId } = p;
+  return async (tool: ToolDef, baseUrl?: string, approvalId?: string) => {
+    const dec = await db.transaction(async (tx) => {
+      const run = await runs.lockRunForApproval(tx, runId);
+      if (!run || !S.isActiveRunStatus(run.status)) return null;
+      const cur = await getRunApprovalTool(tx, runId, serverId, tool.name);
+      if (!cur || (baseUrl !== undefined && cur.baseUrl !== baseUrl)) {
+        const sc = { runId, serverId, toolName: tool.name, decisionHash: null };
+        await runs.supersedeMismatchedApprovals(tx, sc);
         return null;
       }
-      const current = await evaluateLockedApproval(tx, runId, serverId, currentTool, approvalId);
-      return currentTool.id === tool.id &&
-        currentTool.method === tool.method &&
-        currentTool.pathTemplate === tool.pathTemplate &&
-        currentTool.approvalMode === tool.approvalMode &&
-        currentTool.paramsIn === tool.paramsIn
-        ? current
-        : null;
+      const ev = await evaluateLockedApproval(tx, runId, serverId, cur, approvalId);
+      return sameTool(cur, tool) ? ev : null;
     });
-    return decision ?? fail('FORBIDDEN', '无法确认运行发起者的工具审批身份');
+    return dec ?? fail('FORBIDDEN', '无法确认运行发起者的工具审批身份');
   };
 }
-
 export async function evaluateLockedApproval(
   tx: Transaction,
   runId: string,
   serverId: string,
-  tool: ApprovalTool,
+  t: ApprovalTool,
   approvalId?: string,
 ) {
-  const scope = { runId, serverId, toolName: tool.name };
-  const subject = (await repo.runs.isRunBoundToServer(tx, runId, serverId))
-    ? await repo.runs.getRunApprovalSubject(tx, runId)
-    : null;
-  if (subject === null) {
-    await repo.runs.supersedeMismatchedApprovals(tx, { ...scope, decisionHash: null });
+  const scope = { runId, serverId, toolName: t.name };
+  const bound = await runs.isRunBoundToServer(tx, runId, serverId);
+  const sub = bound ? await runs.getRunApprovalSubject(tx, runId) : null;
+  if (!sub) {
+    await runs.supersedeMismatchedApprovals(tx, { ...scope, decisionHash: null });
     return null;
   }
-  const selected = {
-    serverId,
-    agentId: subject.agentId,
-    toolId: tool.id,
-    method: tool.method,
-    pathTemplate: tool.pathTemplate,
+  const { id: toolId, method, pathTemplate, baseUrl, paramsIn } = t;
+  const sel = { serverId, agentId: sub.agentId, toolId, method, pathTemplate };
+  const rules = await repo.security.listEnabledToolPoliciesForTool(tx, sel);
+  const mode = S.apiToolApprovalModeSchema.parse(t.approvalMode);
+  const dec = evaluateToolApproval(mode, rules, { ...sel, baseUrl, paramsIn, roles: sub.roles });
+  const key = { ...scope, decisionHash: dec.decisionHash };
+  await runs.supersedeMismatchedApprovals(tx, key);
+  const byId = async () => {
+    const r = await runs.getApprovalById(tx, { ...scope, approvalId: approvalId ?? '' });
+    return r && !r.supersededAt && r.decisionHash === dec.decisionHash ? r : null;
   };
-  const rules = await repo.toolApprovalPolicies.listEnabledForTool(tx, selected);
-  const decision = evaluateToolApproval(apiToolApprovalModeSchema.parse(tool.approvalMode), rules, {
-    ...selected,
-    baseUrl: tool.baseUrl,
-    paramsIn: tool.paramsIn,
-    roles: subject.roles,
-  });
-  const key = { ...scope, decisionHash: decision.decisionHash };
-  await repo.runs.supersedeMismatchedApprovals(tx, key);
   const approval =
-    decision.effectiveMode !== 'ask'
+    dec.effectiveMode !== 'ask'
       ? null
       : approvalId === undefined
-        ? await repo.runs.getCurrentApproval(tx, key)
-        : await repo.runs
-            .getApprovalById(tx, { ...scope, approvalId })
-            .then((row) =>
-              row !== null &&
-              row.supersededAt === null &&
-              row.decisionHash === decision.decisionHash
-                ? row
-                : null,
-            );
-  return {
-    ...decision,
-    matchedRuleIds: decision.matchedRules.map((rule) => rule.id),
-    approved: approval?.approvedAt != null,
-    approval,
-  };
+        ? await runs.getCurrentApproval(tx, key)
+        : await byId();
+  const matchedRuleIds = dec.matchedRules.map((r) => r.id);
+  return { ...dec, matchedRuleIds, approved: approval?.approvedAt != null, approval };
 }
-
 export async function getRunApprovalTool(
   db: DbHandle,
   runId: string,
   serverId: string,
   toolName: string,
 ): Promise<ApprovalTool | null> {
-  const snapshot = await repo.runs.getRunServerSnapshot(db, runId, serverId);
-  if (snapshot !== null && snapshot.kind !== 'generated') return null;
-  const [server, currentTool] = await Promise.all([
-    repo.servers.getServer(db, serverId),
-    repo.servers.getApiToolByName(db, serverId, toolName),
-  ]);
-  if (server?.kind !== 'generated' || !currentTool?.enabled) return null;
-  const rawBaseUrl = snapshot !== null ? snapshot.config.baseUrl : server.config.baseUrl;
-  const current: ApprovalTool = {
-    id: currentTool.id,
-    name: currentTool.name,
-    method: toolApprovalMethodSchema.parse(currentTool.method),
-    pathTemplate: currentTool.pathTemplate,
-    approvalMode: apiToolApprovalModeSchema.parse(currentTool.approvalMode),
-    paramsIn: apiToolParamsInSchema.parse(currentTool.paramsIn),
-    baseUrl: typeof rawBaseUrl === 'string' ? rawBaseUrl : '',
-  };
-  if (snapshot?.tools === undefined) return current;
-  const snapshotTool = snapshot.tools.find((tool) => tool.enabled && tool.name === toolName);
-  if (!snapshotTool) return null;
-  return snapshotTool.id === current.id &&
-    snapshotTool.method === current.method &&
-    snapshotTool.pathTemplate === current.pathTemplate &&
-    snapshotTool.approvalMode === current.approvalMode &&
-    snapshotTool.paramsIn === current.paramsIn
-    ? current
-    : null;
+  const snap = await runs.getRunServerSnapshot(db, runId, serverId);
+  if (snap && snap.kind !== 'generated') return null;
+  const p = [repo.servers.getServer(db, serverId), repo.servers.getApiToolByName(db, serverId, toolName)] as const;
+  const [srv, cur] = await Promise.all(p);
+  if (srv?.kind !== 'generated' || !cur?.enabled) return null;
+  const rawBase = (snap ?? srv).config.baseUrl;
+  const method = S.toolApprovalMethodSchema.parse(cur.method);
+  const approvalMode = S.apiToolApprovalModeSchema.parse(cur.approvalMode);
+  const paramsIn = S.apiToolParamsInSchema.parse(cur.paramsIn);
+  const baseUrl = typeof rawBase === 'string' ? rawBase : '';
+  const { id, name, pathTemplate } = cur;
+  const tool: ApprovalTool = { id, name, method, pathTemplate, approvalMode, paramsIn, baseUrl };
+  if (snap?.tools === undefined) return tool;
+  const st = snap.tools.find((t) => t.enabled && t.name === toolName);
+  return st && sameTool(st, tool) ? tool : null;
 }
-
-export function recheckRunApproval(log: RequestContext['log']): repo.runs.RecheckApproval {
+export function recheckRunApproval(log: Ctx['log']): repo.runs.RecheckApproval {
   return async (db, { runId, serverId, toolName }) => {
     try {
       if (await isRunCancelRequested(runId)) return null;
-      const tool = await getRunApprovalTool(db, runId, serverId, toolName);
-      if (tool === null) return null;
-      const decision = await evaluateLockedApproval(db, runId, serverId, tool);
-      return decision?.effectiveMode === 'ask' ? decision.decisionHash : null;
+      const t = await getRunApprovalTool(db, runId, serverId, toolName);
+      const dec = t && (await evaluateLockedApproval(db, runId, serverId, t));
+      return dec?.effectiveMode === 'ask' ? dec.decisionHash : null;
     } catch (err) {
       log.warn({ err, runId, serverId, toolName }, 'tool approval decision recheck failed');
       return null;
     }
   };
 }
-
-export async function auditToolPolicyDenial(
-  context: Pick<RequestContext, 'db' | 'log'>,
-  input: {
-    runId: string | null;
-    serverId: string;
-    toolName: string;
-    args?: Record<string, unknown>;
-    matchedRuleIds?: readonly string[];
-  },
-) {
-  await repo.audit.writeAudit(context.db, context.log, {
-    action: 'mcp.tool.denied',
-    target: input.serverId,
-    input: {
-      toolName: input.toolName,
-      runId: input.runId,
-      ...(input.args === undefined ? {} : { args: summarizeToolArguments(input.args) }),
-    },
-    ...(input.matchedRuleIds?.length
-      ? { detail: { matchedRuleIds: JSON.stringify(input.matchedRuleIds) } }
-      : {}),
-    status: 'denied',
-  });
+type DenialIn = {
+  runId: string | null;
+  serverId: string;
+  toolName: string;
+  args?: Record<string, unknown>;
+  matchedRuleIds?: readonly string[];
+};
+export async function auditToolPolicyDenial(c: Pick<Ctx, 'db' | 'log'>, a: DenialIn) {
+  const args = a.args ? { args: summarizeToolArguments(a.args) } : {};
+  const input = { toolName: a.toolName, runId: a.runId, ...args };
+  const ids = a.matchedRuleIds;
+  const det = ids?.length ? { detail: { matchedRuleIds: JSON.stringify(ids) } } : {};
+  const b = { action: 'mcp.tool.denied', target: a.serverId, input, status: 'denied' as const };
+  await repo.audit.writeAudit(c.db, c.log, { ...b, ...det });
 }

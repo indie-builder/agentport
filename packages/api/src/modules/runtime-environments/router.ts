@@ -1,163 +1,89 @@
 import { runtimeEnvironmentsContract } from '@agentport/contract/runtime-environments';
-import { fail, NOT_FOUND_MESSAGES } from '@agentport/core';
+import { BUILD_ENQUEUE_FAILED_MESSAGE, fail, NOT_FOUND_MESSAGES } from '@agentport/core';
 import { repo } from '@agentport/db';
-import type { PermissionId, ResourceAccessLevel } from '@agentport/shared';
-import { implement } from '@orpc/server';
-import { authorizeResourceAccess, requireUser, resourceAccessFilter } from '../../http/access.js';
-import { actorOf, type RequestContext } from '../../http/context.js';
+import {
+  type PermissionId,
+  type ResourceAccessLevel,
+  RUNTIME_ENVIRONMENT_BUILDS_QUEUE,
+  runtimeBuildEnqueueOptions,
+} from '@agentport/shared';
+import { requireResource, requireUser, resourceAccessFilter } from '../../http/access.js';
+import { domainAudit } from '../../http/audit.js';
+import type { RequestContext } from '../../http/context.js';
+import { routerFor } from '../../http/orpc.js';
 import { cursorOption, requireCursorPage } from '../../http/pagination.js';
-import { requestRuntimeEnvironmentBuild } from './use-cases.js';
+import { getRuntimeEnvironmentBuildQueue } from '../../queue/producer.js';
 
-const os = implement(runtimeEnvironmentsContract).$context<RequestContext>();
-const envs = repo.runtimeEnvironments;
+const os = routerFor(runtimeEnvironmentsContract);
+const envs = repo.platform;
+const audit = domainAudit('runtime_environment');
+const MISSING = NOT_FOUND_MESSAGES.runtimeEnvironment;
 
-async function authorizedEnvironment(
-  context: RequestContext,
-  id: string,
-  permissionId: PermissionId,
-  level: ResourceAccessLevel,
-): Promise<repo.runtimeEnvironments.RuntimeEnvironmentRow> {
-  const row = await envs.getRuntimeEnvironmentRow(context.db, id);
-  if (!row) fail('NOT_FOUND', NOT_FOUND_MESSAGES.runtimeEnvironment);
-  await authorizeResourceAccess(
-    context,
-    permissionId,
-    {
-      kind: 'runtime_environment',
-      resourceId: row.id,
-      ownerBusinessId: row.ownerBusinessId,
-      level,
-    },
-    NOT_FOUND_MESSAGES.runtimeEnvironment,
-  );
-  return row;
-}
+const needEnv = async (c: RequestContext, id: string, p: PermissionId, l: ResourceAccessLevel) =>
+  requireResource(c, await envs.getRuntimeEnvironmentRow(c.db, id), p, 'runtime_environment', l, MISSING);
 
 export const runtimeEnvironmentsRouter = os.router({
-  list: os.list.handler(async ({ input, context }) => {
-    const access = await resourceAccessFilter(
-      context,
-      'runtime_environments.read',
-      'runtime_environment',
-      'read',
-    );
-    return requireCursorPage(
-      await envs.listRuntimeEnvironmentPage(context.db, {
-        access,
-        ...cursorOption(input.query.cursor),
-        limit: input.query.limit,
+  list: os.list.handler(async ({ input: { query: q }, context: c }) =>
+    requireCursorPage(
+      await envs.listRuntimeEnvironmentPage(c.db, {
+        access: await resourceAccessFilter(c, 'runtime_environments.read', 'runtime_environment', 'read'),
+        ...cursorOption(q.cursor),
+        limit: q.limit,
       }),
-    );
-  }),
-
-  create: os.create.handler(async ({ input, context }) => {
-    const env = await envs.createRuntimeEnvironment(
-      context.db,
-      input.body,
-      requireUser(context).businessId,
-    );
-    await repo.audit.writeAudit(context.db, context.log, {
-      actor: actorOf(context),
-      action: 'runtime_environment.created',
-      target: env.id,
-      input: { name: env.name },
-      status: 'ok',
-      requestId: context.requestId,
-    });
+    ),
+  ),
+  create: os.create.handler(async ({ input: { body }, context: c }) => {
+    const env = await envs.createRuntimeEnvironment(c.db, body, requireUser(c).businessId);
+    await audit(c, 'created', env.id, { name: env.name });
     return env;
   }),
-
-  detail: os.detail.handler(async ({ input, context }) => {
-    const row = await authorizedEnvironment(
-      context,
-      input.params.id,
-      'runtime_environments.read',
-      'read',
-    );
-    return envs.toRuntimeEnvironment(row);
-  }),
-
-  update: os.update.handler(async ({ input, context }) => {
-    await authorizedEnvironment(context, input.params.id, 'runtime_environments.update', 'manage');
-    const env = await envs.updateRuntimeEnvironment(context.db, input.params.id, input.body);
-    if (!env) fail('NOT_FOUND', NOT_FOUND_MESSAGES.runtimeEnvironment);
-    await repo.audit.writeAudit(context.db, context.log, {
-      actor: actorOf(context),
-      action: 'runtime_environment.updated',
-      target: env.id,
-      input: { name: env.name },
-      status: 'ok',
-      requestId: context.requestId,
-    });
+  detail: os.detail.handler(async ({ input: { params }, context: c }) =>
+    envs.toRuntimeEnvironment(await needEnv(c, params.id, 'runtime_environments.read', 'read')),
+  ),
+  update: os.update.handler(async ({ input: { params, body }, context: c }) => {
+    await needEnv(c, params.id, 'runtime_environments.update', 'manage');
+    const env = await envs.updateRuntimeEnvironment(c.db, params.id, body);
+    if (!env) fail('NOT_FOUND', MISSING);
+    await audit(c, 'updated', env.id, { name: env.name });
     return env;
   }),
-
-  remove: os.remove.handler(async ({ input, context }) => {
-    await authorizedEnvironment(context, input.params.id, 'runtime_environments.delete', 'manage');
-    const ok = await envs.deleteRuntimeEnvironment(context.db, input.params.id);
-    if (!ok) fail('NOT_FOUND', NOT_FOUND_MESSAGES.runtimeEnvironment);
-    await repo.audit.writeAudit(context.db, context.log, {
-      actor: actorOf(context),
-      action: 'runtime_environment.deleted',
-      target: input.params.id,
-      status: 'ok',
-      requestId: context.requestId,
-    });
+  remove: os.remove.handler(async ({ input: { params }, context: c }) => {
+    await needEnv(c, params.id, 'runtime_environments.delete', 'manage');
+    if (!(await envs.deleteRuntimeEnvironment(c.db, params.id))) fail('NOT_FOUND', MISSING);
+    await audit(c, 'deleted', params.id);
     return undefined;
   }),
-
-  versions: os.versions.handler(async ({ input, context }) => {
-    await authorizedEnvironment(context, input.params.id, 'runtime_environments.read', 'read');
-    return envs.listRuntimeEnvironmentVersions(context.db, input.params.id);
+  versions: os.versions.handler(async ({ input: { params }, context: c }) => {
+    await needEnv(c, params.id, 'runtime_environments.read', 'read');
+    return envs.listRuntimeEnvironmentVersions(c.db, params.id);
   }),
-
-  build: os.build.handler(async ({ input, context }) => {
-    await authorizedEnvironment(context, input.params.id, 'runtime_environments.build', 'manage');
-    const version = await requestRuntimeEnvironmentBuild(
-      context.db,
-      context.config,
-      context.log,
-      input.params.id,
-    );
-    if (!version) fail('NOT_FOUND', NOT_FOUND_MESSAGES.runtimeEnvironment);
-    await repo.audit.writeAudit(context.db, context.log, {
-      actor: actorOf(context),
-      action: 'runtime_environment.build.requested',
-      target: input.params.id,
-      input: { versionId: version.id },
-      status: 'ok',
-      requestId: context.requestId,
-    });
-    return version;
+  build: os.build.handler(async ({ input: { params }, context: c }) => {
+    await needEnv(c, params.id, 'runtime_environments.build', 'manage');
+    const v = await envs.enqueueRuntimeEnvironmentBuild(c.db, params.id, c.config.SANDBOX_IMAGE);
+    if (!v) fail('NOT_FOUND', MISSING);
+    try {
+      await getRuntimeEnvironmentBuildQueue().add('build', { versionId: v.id }, runtimeBuildEnqueueOptions(v.id));
+    } catch {
+      await envs.failRuntimeEnvironmentBuild(c.db, v.id, BUILD_ENQUEUE_FAILED_MESSAGE).catch(() => null);
+      c.log.warn(
+        { environmentId: params.id, versionId: v.id },
+        `runtime environment build enqueue failed (queue ${RUNTIME_ENVIRONMENT_BUILDS_QUEUE})`,
+      );
+      fail('SERVICE_UNAVAILABLE', BUILD_ENQUEUE_FAILED_MESSAGE);
+    }
+    await audit(c, 'build.requested', params.id, { versionId: v.id });
+    return v;
   }),
-
-  versionDetail: os.versionDetail.handler(async ({ input, context }) => {
-    await authorizedEnvironment(context, input.params.id, 'runtime_environments.read', 'read');
-    const version = await envs.getRuntimeEnvironmentVersion(
-      context.db,
-      input.params.id,
-      input.params.versionId,
-    );
-    if (!version) fail('NOT_FOUND', NOT_FOUND_MESSAGES.runtimeEnvironmentVersion);
-    return version;
+  versionDetail: os.versionDetail.handler(async ({ input: { params }, context: c }) => {
+    await needEnv(c, params.id, 'runtime_environments.read', 'read');
+    const v = await envs.getRuntimeEnvironmentVersion(c.db, params.id, params.versionId);
+    return v ?? fail('NOT_FOUND', NOT_FOUND_MESSAGES.runtimeEnvironmentVersion);
   }),
-
-  publish: os.publish.handler(async ({ input, context }) => {
-    await authorizedEnvironment(context, input.params.id, 'runtime_environments.publish', 'manage');
-    const env = await envs.publishRuntimeEnvironmentVersion(
-      context.db,
-      input.params.id,
-      input.body.versionId,
-    );
-    if (!env) fail('NOT_FOUND', NOT_FOUND_MESSAGES.runtimeEnvironment);
-    await repo.audit.writeAudit(context.db, context.log, {
-      actor: actorOf(context),
-      action: 'runtime_environment.published',
-      target: env.id,
-      input: { versionId: input.body.versionId },
-      status: 'ok',
-      requestId: context.requestId,
-    });
+  publish: os.publish.handler(async ({ input: { params, body }, context: c }) => {
+    await needEnv(c, params.id, 'runtime_environments.publish', 'manage');
+    const env = await envs.publishRuntimeEnvironmentVersion(c.db, params.id, body.versionId);
+    if (!env) fail('NOT_FOUND', MISSING);
+    await audit(c, 'published', env.id, { versionId: body.versionId });
     return env;
   }),
 });

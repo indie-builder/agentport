@@ -1,19 +1,21 @@
 import { repo } from '@agentport/db';
 import type { Skill } from '@agentport/shared';
-import { toIso } from '../../lib/iso.js';
+import { pickIso } from '../../lib/iso.js';
 
-type SkillRow = NonNullable<Awaited<ReturnType<typeof repo.skills.getSkill>>>;
-export function toApi(row: SkillRow): Skill {
-  return {
-    ...repo.skills.toSkillDefinition(row),
-    id: row.id,
-    sourceId: row.sourceId,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-    status: row.status,
-    submittedAt: toIso(row.submittedAt),
-    reviewedAt: toIso(row.reviewedAt),
-    reviewedBy: row.reviewedBy,
-    reviewNote: row.reviewNote,
-  };
-}
+type SkillRow = NonNullable<Awaited<ReturnType<typeof repo.servers.getSkill>>>;
+const META = [
+  'id',
+  'sourceId',
+  'createdAt',
+  'updatedAt',
+  'status',
+  'submittedAt',
+  'reviewedAt',
+  'reviewedBy',
+  'reviewNote',
+] as const;
+
+export const toApi = (row: SkillRow): Skill => ({
+  ...repo.servers.toSkillDefinition(row),
+  ...pickIso(row, META),
+});

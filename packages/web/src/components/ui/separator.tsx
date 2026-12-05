@@ -1,24 +1,12 @@
 'use client';
 
 import { Separator as SeparatorPrimitive } from '@ui-sdk/react/separator';
-import type { ComponentProps } from 'react';
-import { cn } from '@/lib/cn';
+import { styled } from '@/components/ui/part-class';
 
-function Separator({
-  className,
-  orientation = 'horizontal',
-  ...props
-}: ComponentProps<typeof SeparatorPrimitive>) {
-  return (
-    <SeparatorPrimitive
-      orientation={orientation}
-      className={cn(
-        'shrink-0 bg-border data-[orientation=horizontal]:h-px data-[orientation=horizontal]:w-full data-[orientation=vertical]:w-px data-[orientation=vertical]:self-stretch',
-        className,
-      )}
-      {...props}
-    />
-  );
-}
+const Separator = styled(
+  SeparatorPrimitive,
+  'shrink-0 bg-border data-[orientation=horizontal]:h-px data-[orientation=horizontal]:w-full data-[orientation=vertical]:w-px data-[orientation=vertical]:self-stretch',
+  { orientation: 'horizontal' },
+);
 
 export { Separator };

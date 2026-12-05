@@ -1,14 +1,5 @@
 import { useOptimisticValue } from '../lib/use-optimistic-value.js';
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from './ui/select.js';
-
-type FilterOption = { value: string; label: string };
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from './ui/select.js';
 
 export function FilterSelect({
   value,
@@ -19,17 +10,16 @@ export function FilterSelect({
 }: {
   value: string;
   onValueChange: (value: string) => void;
-  options: readonly FilterOption[];
+  options: readonly { value: string; label: string }[];
   label: string;
   className?: string;
 }) {
-  const [optimisticValue, commitValue] = useOptimisticValue(value);
-
+  const [opt, commit] = useOptimisticValue(value);
   return (
     <Select
-      value={optimisticValue}
+      value={opt}
       onValueChange={(next) => {
-        if (next !== null) commitValue(next, () => onValueChange(next));
+        if (next !== null) commit(next, () => onValueChange(next));
       }}
       items={[...options]}
     >
@@ -38,9 +28,9 @@ export function FilterSelect({
       </SelectTrigger>
       <SelectContent>
         <SelectGroup>
-          {options.map((option) => (
-            <SelectItem key={option.value} value={option.value}>
-              {option.label}
+          {options.map((o) => (
+            <SelectItem key={o.value} value={o.value}>
+              {o.label}
             </SelectItem>
           ))}
         </SelectGroup>

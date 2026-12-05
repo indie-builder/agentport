@@ -1,1 +1,0 @@
-ALTER TABLE "approval_requests" ADD COLUMN "authorization_expires_at" timestamp with time zone;

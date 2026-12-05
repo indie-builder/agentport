@@ -1,13 +1,7 @@
-import { cn } from '@/lib/cn';
+import { styled } from '@/components/ui/part-class';
 
-function Skeleton({ className, ...props }: React.ComponentProps<'div'>) {
-  return (
-    <div
-      data-slot="skeleton"
-      className={cn('cds-skeleton-sweep rounded-md bg-muted', className)}
-      {...props}
-    />
-  );
-}
+const Skeleton = styled('div', 'cds-skeleton-sweep rounded-md bg-muted', {
+  'data-slot': 'skeleton',
+});
 
 export { Skeleton };

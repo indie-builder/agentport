@@ -1,26 +1,17 @@
-import { type createDb, type DbHandle, repo, schema } from '@agentport/db';
-import {
-  buildRunWebhookEvent,
-  type ChatEvent,
-  channelMessageCreatedEvent,
-  channelRunFinishedEvent,
-  type RunErrorKind,
-  type TerminalRunStatus,
-  utcMonthStart,
-} from '@agentport/shared';
+import { type Database, repo, schema } from '@agentport/db';
+import * as S from '@agentport/shared';
 import { and, eq, gte, isNotNull, isNull, lt, sql } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { clearRunCancel, publishChannelEventSafely, publishRun } from './runner-client.js';
 
-export type RunFinishedEvent = Extract<ChatEvent, { type: 'run_finished' }>;
+export type RunFinishedEvent = Extract<S.ChatEvent, { type: 'run_finished' }>;
+const { agentRuns: AR, budgetLimits: BL } = schema;
 
-const CHANNEL_FINISH_NOTICE: Record<Exclude<RunFinishedEvent['status'], 'succeeded'>, string> = {
+const CHANNEL_NOTICE: Record<Exclude<RunFinishedEvent['status'], 'succeeded'>, string> = {
   failed: '运行失败，打开运行详情查看原因。',
   timeout: '运行超时，未完成回复，打开运行详情查看原因。',
   cancelled: '运行已停止，打开运行详情查看状态。',
 };
-
-type Db = ReturnType<typeof createDb>['db'];
 
 interface RunFinishValues {
   sandboxId?: string;
@@ -31,7 +22,7 @@ interface RunFinishValues {
   inputTokens?: number | null;
   outputTokens?: number | null;
   error?: string | null;
-  errorKind?: RunErrorKind | null;
+  errorKind?: S.RunErrorKind | null;
 }
 
 interface RunTerminalRow {
@@ -42,42 +33,31 @@ interface RunTerminalRow {
   scheduleId: string | null;
   initiatedBy: string | null;
   departmentId: string | null;
-  trigger: typeof schema.agentRuns.$inferSelect.trigger;
+  trigger: typeof AR.$inferSelect.trigger;
   costUsd: string | null;
 }
 
-async function enqueueRunWebhook(
-  input: { db: DbHandle; status: TerminalRunStatus; error?: string | null | undefined },
-  row: Pick<RunTerminalRow, 'id' | 'agentId' | 'conversationId' | 'initiatedBy'>,
-): Promise<void> {
-  if (row.initiatedBy === null) return;
-  await repo.integrations.enqueueWebhookEvent(input.db, {
-    ...buildRunWebhookEvent(input, row),
-    ownerBusinessId: row.initiatedBy,
-  });
-}
-
 export async function claimRunTerminal(input: {
-  db: Db;
+  db: Database;
   runId: string;
-  status: TerminalRunStatus;
+  status: S.TerminalRunStatus;
   fromStatus?: 'queued' | 'running' | undefined;
   pending?: 'required' | 'absent' | undefined;
   queuedBefore?: Date | undefined;
   values?: RunFinishValues | undefined;
   error?: string | null | undefined;
 }): Promise<RunTerminalRow | undefined> {
-  const pendingCondition =
+  const pendingCond =
     input.fromStatus === 'queued'
       ? undefined
       : input.pending === 'required'
-        ? isNotNull(schema.agentRuns.pendingFinish)
+        ? isNotNull(AR.pendingFinish)
         : input.pending === 'absent'
-          ? isNull(schema.agentRuns.pendingFinish)
+          ? isNull(AR.pendingFinish)
           : undefined;
   return input.db.transaction(async (tx) => {
     const [row] = await tx
-      .update(schema.agentRuns)
+      .update(AR)
       .set({
         status: input.status,
         endedAt: new Date(),
@@ -86,62 +66,64 @@ export async function claimRunTerminal(input: {
       })
       .where(
         and(
-          eq(schema.agentRuns.id, input.runId),
-          eq(schema.agentRuns.status, input.fromStatus ?? 'running'),
-          ...(pendingCondition === undefined ? [] : [pendingCondition]),
-          ...(input.queuedBefore === undefined
-            ? []
-            : [lt(schema.agentRuns.createdAt, input.queuedBefore)]),
+          eq(AR.id, input.runId),
+          eq(AR.status, input.fromStatus ?? 'running'),
+          ...(pendingCond ? [pendingCond] : []),
+          ...(input.queuedBefore ? [lt(AR.createdAt, input.queuedBefore)] : []),
         ),
       )
       .returning({
-        id: schema.agentRuns.id,
-        channelId: schema.agentRuns.channelId,
-        agentId: schema.agentRuns.agentId,
-        conversationId: schema.agentRuns.conversationId,
-        initiatedBy: schema.agentRuns.initiatedBy,
-        departmentId: schema.agentRuns.departmentId,
-        scheduleId: schema.agentRuns.scheduleId,
-        trigger: schema.agentRuns.trigger,
-        costUsd: schema.agentRuns.costUsd,
+        id: AR.id,
+        channelId: AR.channelId,
+        agentId: AR.agentId,
+        conversationId: AR.conversationId,
+        initiatedBy: AR.initiatedBy,
+        departmentId: AR.departmentId,
+        scheduleId: AR.scheduleId,
+        trigger: AR.trigger,
+        costUsd: AR.costUsd,
       });
-    if (row === undefined) return undefined;
-    await enqueueRunWebhook({ db: tx, status: input.status, error: input.error }, row);
+    if (row?.initiatedBy) {
+      await repo.security.enqueueWebhookEvent(tx, {
+        ...S.buildRunWebhookEvent(input, row),
+        ownerBusinessId: row.initiatedBy,
+      });
+    }
     return row;
   });
 }
 
 export async function notifyRunTerminal(
-  input: { db: Db; status: TerminalRunStatus; error?: string | null | undefined },
+  input: { db: Database; status: S.TerminalRunStatus; error?: string | null | undefined },
   row: RunTerminalRow,
-): Promise<void> {
-  if (input.status === 'failed' || input.status === 'timeout') {
+) {
+  const { db, status } = input;
+  if (status === 'failed' || status === 'timeout') {
     const body =
-      input.status === 'timeout'
+      status === 'timeout'
         ? '运行超时，请打开运行详情查看原因'
         : input.error
           ? `运行失败：${input.error}`
           : '运行失败，请打开运行详情查看原因';
-    const scheduleId = row.trigger === 'schedule' ? row.scheduleId : null;
-    let scheduleRecipient: string | null = null;
-    if (scheduleId !== null) {
-      const schedule = await repo.ops.getSchedule(input.db, scheduleId);
-      scheduleRecipient = schedule?.createdBy ?? row.initiatedBy;
-      if (scheduleRecipient !== null) {
-        await repo.notifications.createScheduleFailedNotification(input.db, {
-          businessId: scheduleRecipient,
-          scheduleId,
+    let schedRecipient: string | null = null;
+    if (row.trigger === 'schedule' && row.scheduleId !== null) {
+      const sched = await repo.ops.getSchedule(db, row.scheduleId);
+      schedRecipient = sched?.createdBy ?? row.initiatedBy;
+      if (schedRecipient) {
+        await repo.notifications.createScheduleFailedNotification(db, {
+          businessId: schedRecipient,
+          scheduleId: row.scheduleId,
           runId: row.id,
           title: '定时任务运行失败',
           body,
         });
       }
     }
-    if (row.initiatedBy !== null && row.initiatedBy !== scheduleRecipient) {
-      await repo.notifications.createNotification(input.db, {
+    if (row.initiatedBy && row.initiatedBy !== schedRecipient) {
+      await repo.notifications.createNotification(db, {
         businessId: row.initiatedBy,
         kind: 'run_failed',
-        title: input.status === 'timeout' ? '运行超时' : '运行失败',
+        title: status === 'timeout' ? '运行超时' : '运行失败',
         body,
         link: row.channelId === null ? `/runs/${row.id}` : `/channels/${row.channelId}`,
         sourceId: `run-failed:${row.id}`,
@@ -150,67 +132,44 @@ export async function notifyRunTerminal(
   }
   if (row.costUsd === null) return;
   const now = new Date();
-  const since = utcMonthStart(now);
-  const until = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1));
+  const [since, until] = [S.utcMonthStart(now), new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1))];
   const [agent, agentBudgets] = await Promise.all([
-    repo.agents.getAgent(input.db, row.agentId),
-    input.db
+    repo.agents.getAgent(db, row.agentId),
+    db
       .select()
-      .from(schema.budgetLimits)
-      .where(
-        and(
-          eq(schema.budgetLimits.metric, 'cost_usd_month'),
-          eq(schema.budgetLimits.scopeKind, 'agent'),
-          eq(schema.budgetLimits.scopeId, row.agentId),
-        ),
-      ),
+      .from(BL)
+      .where(and(eq(BL.metric, 'cost_usd_month'), eq(BL.scopeKind, 'agent'), eq(BL.scopeId, row.agentId))),
   ]);
   const budgets = [
-    ...agentBudgets
-      .filter((budget) => budget.enabled)
-      .map((budget) => ({
-        limit: Number(budget.limitValue),
-        ratio: Number(budget.alertRatio),
-      })),
-    ...(agent !== null && agent.monthlyBudgetUsd !== null && agentBudgets.length === 0
+    ...agentBudgets.filter((b) => b.enabled).map((b) => ({ limit: Number(b.limitValue), ratio: Number(b.alertRatio) })),
+    ...(agent && agent.monthlyBudgetUsd !== null && !agentBudgets.length
       ? [{ limit: Number(agent.monthlyBudgetUsd), ratio: Number(agent.budgetAlertRatio) }]
       : []),
   ];
-  if (budgets.length > 0) {
-    const [total] = await input.db
-      .select({ spent: sql<number>`coalesce(sum(${schema.agentRuns.costUsd}), 0)::float` })
-      .from(schema.agentRuns)
-      .where(
-        and(
-          eq(schema.agentRuns.agentId, row.agentId),
-          gte(schema.agentRuns.startedAt, since),
-          lt(schema.agentRuns.startedAt, until),
-        ),
-      );
+  if (budgets.length && agent) {
+    const [total] = await db
+      .select({ spent: sql<number>`coalesce(sum(${AR.costUsd}), 0)::float` })
+      .from(AR)
+      .where(and(eq(AR.agentId, row.agentId), gte(AR.startedAt, since), lt(AR.startedAt, until)));
     const spent = total?.spent ?? 0;
     await Promise.all(
-      budgets.map(async (budget) => {
-        const tier =
-          spent >= budget.limit
-            ? 'exceeded'
-            : spent >= budget.limit * budget.ratio
-              ? 'alert'
-              : null;
-        if (tier === null || agent === null) return;
+      budgets.map(async (b) => {
+        const tier = spent >= b.limit ? 'exceeded' : spent >= b.limit * b.ratio ? 'alert' : null;
+        if (!tier) return;
         const sourceId = `budget:${row.agentId}:${now.toISOString().slice(0, 7)}:${tier}`;
-        await input.db.transaction(async (tx) => {
+        await db.transaction(async (tx) => {
           await repo.notifications.createNotification(tx, {
             businessId: agent.ownerBusinessId,
             kind: 'budget_alert',
             title: `智能体${tier === 'exceeded' ? '预算已超支' : '预算告警'}`,
             body:
               tier === 'exceeded'
-                ? `本月已使用 $${spent.toFixed(2)}，达到或超过 $${budget.limit.toFixed(2)} 月度预算上限`
-                : `本月已使用 $${spent.toFixed(2)}，达到 $${budget.limit.toFixed(2)} 月度预算的 ${Math.round(budget.ratio * 100)}%`,
+                ? `本月已使用 $${spent.toFixed(2)}，达到或超过 $${b.limit.toFixed(2)} 月度预算上限`
+                : `本月已使用 $${spent.toFixed(2)}，达到 $${b.limit.toFixed(2)} 月度预算的 ${Math.round(b.ratio * 100)}%`,
             link: `/agents/${row.agentId}`,
             sourceId,
           });
-          await repo.integrations.enqueueWebhookEvent(tx, {
+          await repo.security.enqueueWebhookEvent(tx, {
             eventType: 'budget.alert',
             sourceId,
             ownerBusinessId: agent.ownerBusinessId,
@@ -219,7 +178,7 @@ export async function notifyRunTerminal(
               scopeId: row.agentId,
               name: agent.name,
               used: spent,
-              limit: budget.limit,
+              limit: b.limit,
               metric: 'cost_usd_month',
               tier,
             }),
@@ -228,14 +187,33 @@ export async function notifyRunTerminal(
       }),
     );
   }
-  await repo.governance.notifyRunBudgets(input.db, {
+  await repo.governance.notifyRunBudgets(db, {
     initiatedBy: row.initiatedBy,
     departmentId: row.departmentId,
   });
 }
 
+export async function publishRunFinished(input: {
+  db: Database;
+  logger: Logger;
+  runId: string;
+  event: RunFinishedEvent;
+  audit: { action: string; status: 'ok' | 'error'; dedupeKey?: string; durationMs?: number };
+}) {
+  await publishRun(input.runId, input.event, input.logger);
+  await repo.audit.writeAudit(input.db, input.logger, {
+    actor: 'worker',
+    actorKind: 'service',
+    action: input.audit.action,
+    target: input.runId,
+    status: input.audit.status,
+    ...(input.audit.dedupeKey === undefined ? {} : { dedupeKey: input.audit.dedupeKey }),
+    ...(input.audit.durationMs === undefined ? {} : { durationMs: input.audit.durationMs }),
+  });
+}
+
 export async function finalizeRun(input: {
-  db: Db;
+  db: Database;
   logger: Logger;
   runId: string;
   event: RunFinishedEvent;
@@ -246,60 +224,50 @@ export async function finalizeRun(input: {
   audit: { action: string; status: 'ok' | 'error'; dedupeKey?: string; durationMs?: number };
 }): Promise<boolean> {
   const row = await claimRunTerminal({
-    db: input.db,
-    runId: input.runId,
+    ...input,
     status: input.event.status,
-    fromStatus: input.fromStatus,
-    pending: input.pending,
-    queuedBefore: input.queuedBefore,
-    values: input.values,
     error: input.event.error,
   });
-  if (row === undefined) return false;
+  if (!row) return false;
   if (row.channelId !== null) {
-    try {
-      await repo.runInstructions.requeueUndeliveredInstructionWakes(input.db, {
-        runId: row.id,
-        agentId: row.agentId,
-      });
-    } catch (err) {
-      input.logger.warn({ err, runId: row.id }, 'requeue undelivered channel instructions failed');
-    }
-  }
-  await notifyRunTerminal({ db: input.db, status: input.event.status }, row).catch(
-    (err: unknown) => {
-      input.logger.warn({ err, runId: row.id }, 'run terminal notification failed');
-    },
-  );
-  await clearRunCancel(input.runId, input.logger).catch((err: unknown) => {
-    input.logger.warn({ err, runId: input.runId }, 'clear run cancel failed');
-  });
-  if (row.channelId !== null && input.event.status !== 'succeeded') {
-    let notice: typeof schema.channelMessages.$inferSelect | null = null;
-    try {
-      notice = await repo.channels.postSystemMessage(input.db, {
-        channelId: row.channelId,
-        agentId: row.agentId,
-        runId: row.id,
-        allowArchived: true,
-        body: CHANNEL_FINISH_NOTICE[input.event.status],
-      });
-    } catch (err) {
-      input.logger.warn({ err, runId: row.id }, 'channel finish notice failed');
-    }
-    if (notice !== null) {
-      await publishChannelEventSafely(
-        row.channelId,
-        channelMessageCreatedEvent(row.channelId, repo.channels.toChannelMessage(notice)),
-        input.logger,
-        { runId: row.id },
+    await repo.runs
+      .requeueUndeliveredInstructionWakes(input.db, { runId: row.id, agentId: row.agentId })
+      .catch((err: unknown) =>
+        input.logger.warn({ err, runId: row.id }, 'requeue undelivered channel instructions failed'),
       );
-    }
   }
+  await notifyRunTerminal({ db: input.db, status: input.event.status }, row).catch((err: unknown) =>
+    input.logger.warn({ err, runId: row.id }, 'run terminal notification failed'),
+  );
+  await clearRunCancel(input.runId, input.logger).catch((err: unknown) =>
+    input.logger.warn({ err, runId: input.runId }, 'clear run cancel failed'),
+  );
   if (row.channelId !== null) {
+    if (input.event.status !== 'succeeded') {
+      const notice = await repo.channels
+        .postSystemMessage(input.db, {
+          channelId: row.channelId,
+          agentId: row.agentId,
+          runId: row.id,
+          allowArchived: true,
+          body: CHANNEL_NOTICE[input.event.status],
+        })
+        .catch((err: unknown) => {
+          input.logger.warn({ err, runId: row.id }, 'channel finish notice failed');
+          return null;
+        });
+      if (notice) {
+        await publishChannelEventSafely(
+          row.channelId,
+          S.channelMessageCreatedEvent(row.channelId, repo.channels.toChannelMessage(notice)),
+          input.logger,
+          { runId: row.id },
+        );
+      }
+    }
     await publishChannelEventSafely(
       row.channelId,
-      channelRunFinishedEvent({
+      S.channelRunFinishedEvent({
         channelId: row.channelId,
         runId: row.id,
         agentId: row.agentId,
@@ -313,40 +281,18 @@ export async function finalizeRun(input: {
   return true;
 }
 
-export async function publishRunFinished(input: {
-  db: Db;
-  logger: Logger;
-  runId: string;
-  event: RunFinishedEvent;
-  audit: { action: string; status: 'ok' | 'error'; dedupeKey?: string; durationMs?: number };
-}): Promise<void> {
-  await publishRun(input.runId, input.event, input.logger);
-  await repo.audit.writeAudit(input.db, input.logger, {
-    actor: 'worker',
-    actorKind: 'service',
-    action: input.audit.action,
-    target: input.runId,
-    status: input.audit.status,
-    ...(input.audit.dedupeKey === undefined ? {} : { dedupeKey: input.audit.dedupeKey }),
-    ...(input.audit.durationMs === undefined ? {} : { durationMs: input.audit.durationMs }),
-  });
-}
-
 export async function handOffPendingFinish(input: {
-  db: Db;
+  db: Database;
   logger: Logger;
   runId: string;
   event: RunFinishedEvent;
   values?: RunFinishValues;
 }): Promise<boolean> {
   const [row] = await input.db
-    .update(schema.agentRuns)
+    .update(AR)
     .set({ ...input.values, endedAt: null, pendingFinish: input.event })
-    .where(and(eq(schema.agentRuns.id, input.runId), eq(schema.agentRuns.status, 'running')))
-    .returning({ id: schema.agentRuns.id });
-  if (row === undefined) {
-    input.logger.warn({ runId: input.runId }, 'run no longer running, pending finish not saved');
-    return false;
-  }
-  return true;
+    .where(and(eq(AR.id, input.runId), eq(AR.status, 'running')))
+    .returning({ id: AR.id });
+  if (!row) input.logger.warn({ runId: input.runId }, 'run no longer running, pending finish not saved');
+  return Boolean(row);
 }

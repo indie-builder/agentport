@@ -1,290 +1,200 @@
-import { constants } from 'node:fs';
-import { type FileHandle, lstat, mkdir, open, readdir, rename, unlink } from 'node:fs/promises';
+import { constants as C } from 'node:fs';
+import * as F from 'node:fs/promises';
 import { join, parse, resolve, sep } from 'node:path';
-import { AGENT_DIR_SLUG_INVALID_MESSAGE, fail } from '@agentport/core';
-import {
-  hasErrorCode,
-  INDEX_FILE_NAME,
-  MEMORY_FILE_MAX_BYTES,
-  MEMORY_FILE_NAME_INVALID_MESSAGE,
-  MEMORY_FILE_TOO_LARGE_MESSAGE,
-  type MemoryFile,
-  type MemoryFileContent,
-  type MemoryFileList,
-  memoryFileNamePattern,
-  slugSchema,
-} from '@agentport/shared';
+import { AGENT_DIR_SLUG_INVALID_MESSAGE, fail, sha256Hex } from '@agentport/core';
+import * as S from '@agentport/shared';
+import { z } from 'zod';
 
-const MEMORY_FILE_MODE = 0o600;
-const MEMORY_DIR_MODE = 0o700;
+const [F_MODE, D_MODE, MAX_JRN] = [0o600, 0o700, 512 * 1024];
+const [OP_RE, SHA_RE] = [/^[A-Za-z0-9_-]{1,128}$/, /^[a-f0-9]{64}$/];
+const NOT_REG = '记忆文件必须是普通 Markdown 文件';
+const [IDX, isCode] = [S.INDEX_FILE_NAME, S.hasErrorCode];
+const R_F = C.O_RDONLY | C.O_NOFOLLOW | C.O_NONBLOCK;
+const W_F = C.O_WRONLY | C.O_CREAT | C.O_EXCL | C.O_NOFOLLOW;
+const D_F = C.O_RDONLY | C.O_DIRECTORY | C.O_NOFOLLOW;
+export type AgentMemoryTarget = Extract<S.MemoryReviewTarget, { kind: 'agent_memory' }>;
+const [str, fN] = [z.string(), S.memoryFileNameSchema];
+const [sha, b64] = [str.regex(SHA_RE).nullable(), str.nullable()];
+const jF = z.object({ name: fN, beforeSha256: sha, afterSha256: sha, beforeBase64: b64 }).strict();
+const jT = z.object({ kind: z.literal('agent_memory'), agentId: str.min(1), name: fN }).strict();
+const opS = z.enum(['review', 'rollback', 'manual']);
+const j1 = { operation: opS, operationId: str.regex(OP_RE), businessId: str.min(1) };
+const jSchema = z.object({ ...j1, target: jT, files: z.array(jF).min(1).max(2) }).strict();
+export type MemoryJournalEntry = z.infer<typeof jSchema>;
+export const bufferSha256 = (b: Buffer | null) => (b === null ? null : sha256Hex(b));
+export const journalMatchesTarget = (e: MemoryJournalEntry, t: AgentMemoryTarget) =>
+  e.target.agentId === t.agentId && e.target.name === t.name;
+const bad: (m: string) => never = (m) => fail('INVALID_INPUT', m);
+const badLink: () => never = () => bad('记忆目录与文件不允许符号链接');
+const tooBig: () => never = () => fail('PAYLOAD_TOO_LARGE', S.MEMORY_FILE_TOO_LARGE_MESSAGE);
+const safeN = (n: string) => (S.memoryFileNamePattern.test(n) ? n : bad(S.MEMORY_FILE_NAME_INVALID_MESSAGE));
+const jName = (id: string) => (OP_RE.test(id) ? `${id}.json` : bad('记忆写入操作 ID 非法'));
+const noEnt = <T>(p: Promise<T>, fb: T) => p.catch((e) => (isCode(e, 'ENOENT') ? fb : Promise.reject(e)));
+type DirOp<T> = (d: string) => Promise<T>;
 
-function workspaceSubdir(workspacesDir: string, slug: string, leaf: string): string {
-  if (!slugSchema.safeParse(slug).success) fail('INVALID_INPUT', AGENT_DIR_SLUG_INVALID_MESSAGE);
-  return resolve(workspacesDir, slug, leaf);
-}
-
-function safeName(name: string): string {
-  if (!memoryFileNamePattern.test(name)) fail('INVALID_INPUT', MEMORY_FILE_NAME_INVALID_MESSAGE);
-  return name;
-}
-
-function invalidLink(): never {
-  fail('INVALID_INPUT', '记忆目录与文件不允许符号链接');
-}
-
-async function directoryPath(handle: FileHandle): Promise<string> {
-  if (process.platform === 'linux') return `/proc/self/fd/${handle.fd}`;
+async function dirPath(h: F.FileHandle) {
+  if (process.platform === 'linux') return `/proc/self/fd/${h.fd}`;
   if (process.platform === 'darwin') {
-    const info = await handle.stat();
-    return `/.vol/${info.dev}/${info.ino}`;
+    const { dev, ino } = await h.stat();
+    return `/.vol/${dev}/${ino}`;
   }
   throw new Error('Secure memory directory handles are unsupported on this platform');
 }
-
-async function checkedDir(
-  workspacesDir: string,
-  slug: string,
-  leaf: string,
-  create = false,
-): Promise<FileHandle> {
-  const dir = workspaceSubdir(workspacesDir, slug, leaf);
+async function withSub<T>(r: string, s: string, lf: string, mk: boolean, op: DirOp<T>) {
+  if (!S.slugSchema.safeParse(s).success) bad(AGENT_DIR_SLUG_INVALID_MESSAGE);
+  const dir = resolve(r, s, lf);
   const root = parse(dir).root;
-  let handle = await open(root, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  let h = await F.open(root, D_F);
   try {
     for (const part of dir.slice(root.length).split(sep)) {
-      const current = join(await directoryPath(handle), part);
-      if (create) {
-        try {
-          await mkdir(current, { mode: MEMORY_DIR_MODE });
-        } catch (error) {
-          if (!hasErrorCode(error, 'EEXIST')) throw error;
-        }
+      const cur = join(await dirPath(h), part);
+      if (mk) {
+        const ign = (e: unknown) => (isCode(e, 'EEXIST') ? undefined : Promise.reject(e));
+        await F.mkdir(cur, { mode: D_MODE }).catch(ign);
       }
-      const info = await lstat(current);
-      if (info.isSymbolicLink()) invalidLink();
-      if (!info.isDirectory())
-        throw Object.assign(new Error('Memory parent is not a directory'), { code: 'ENOTDIR' });
-      const next = await open(
-        current,
-        constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW,
-      );
-      await handle.close();
-      handle = next;
+      const info = await F.lstat(cur);
+      if (info.isSymbolicLink()) badLink();
+      if (!info.isDirectory()) throw Object.assign(new Error('Memory parent is not a directory'), { code: 'ENOTDIR' });
+      const next = await F.open(cur, D_F);
+      await h.close();
+      h = next;
     }
-    return handle;
-  } catch (error) {
-    await handle.close();
-    if (hasErrorCode(error, 'ELOOP')) invalidLink();
-    throw error;
-  }
-}
-
-async function withSubdir<T>(
-  root: string,
-  slug: string,
-  leaf: string,
-  create: boolean,
-  operation: (dir: string) => Promise<T>,
-): Promise<T> {
-  const handle = await checkedDir(root, slug, leaf, create);
-  try {
-    return await operation(await directoryPath(handle));
+    return await op(await dirPath(h));
+  } catch (e) {
+    if (isCode(e, 'ELOOP')) badLink();
+    throw e;
   } finally {
-    await handle.close();
+    await h.close().catch(() => undefined);
   }
 }
-
-async function withMemoryDir<T>(
-  root: string,
-  slug: string,
-  create: boolean,
-  operation: (dir: string) => Promise<T>,
-): Promise<T> {
-  return withSubdir(root, slug, 'agent-memory', create, operation);
-}
-
-export function withMemoryJournalDir<T>(
-  root: string,
-  slug: string,
-  create: boolean,
-  operation: (dir: string) => Promise<T>,
-): Promise<T> {
-  return withSubdir(root, slug, '.memory-journal', create, operation);
-}
-
-async function regularFile(target: string) {
+const inMem = <T>(r: string, s: string, fb: T, op: DirOp<T>) => noEnt(withSub(r, s, 'agent-memory', false, op), fb);
+const inJrn = <T>(r: string, s: string, fb: T, op: DirOp<T>) => noEnt(withSub(r, s, '.memory-journal', false, op), fb);
+async function withRead<T>(file: string, fn: (h: F.FileHandle) => Promise<T>) {
+  const h = await F.open(file, R_F);
   try {
-    const info = await lstat(target);
-    if (info.isSymbolicLink()) invalidLink();
-    if (!info.isFile()) fail('INVALID_INPUT', '记忆文件必须是普通 Markdown 文件');
-    return info;
-  } catch (error) {
-    if (hasErrorCode(error, 'ENOENT')) return null;
-    throw error;
+    return await fn(h);
+  } finally {
+    await h.close();
   }
 }
-
-export async function listMemoryFiles(
-  workspacesDir: string,
-  slug: string,
-): Promise<MemoryFileList> {
+async function regFile(target: string) {
+  const info = await noEnt(F.lstat(target), null);
+  if (!info) return null;
+  if (info.isSymbolicLink()) badLink();
+  if (!info.isFile()) bad(NOT_REG);
+  return info;
+}
+async function atomicW(dir: string, name: string, pfx: string, data: string | Uint8Array, chk: boolean) {
+  const target = join(dir, name);
+  if (chk) await regFile(target);
+  const tmp = join(dir, `${pfx}.${crypto.randomUUID()}.tmp`);
+  let h: F.FileHandle | undefined;
   try {
-    return await withMemoryDir(workspacesDir, slug, false, async (dir) => {
-      const files: MemoryFile[] = [];
-      for (const name of await readdir(dir)) {
-        if (!memoryFileNamePattern.test(name)) continue;
-        const info = await regularFile(join(dir, name));
-        if (info) files.push({ name, size: info.size, updatedAt: info.mtime.toISOString() });
-      }
-      files.sort((a, b) =>
-        a.name === INDEX_FILE_NAME
-          ? -1
-          : b.name === INDEX_FILE_NAME
-            ? 1
-            : a.name.localeCompare(b.name),
-      );
-      return { files, initialized: files.some((file) => file.name === INDEX_FILE_NAME) };
+    h = await F.open(tmp, W_F, F_MODE);
+    await h.writeFile(data);
+    const updatedAt = (await h.stat()).mtime.toISOString();
+    await h.close();
+    h = undefined;
+    if (chk) await regFile(target);
+    await F.rename(tmp, target);
+    return updatedAt;
+  } catch (err) {
+    await h?.close().catch(() => undefined);
+    await F.unlink(tmp).catch((ce) => {
+      if (chk && !isCode(ce, 'ENOENT')) throw new AggregateError([err, ce], '记忆临时文件清理失败');
     });
-  } catch (error) {
-    if (hasErrorCode(error, 'ENOENT')) return { files: [], initialized: false };
-    throw error;
+    throw err;
   }
 }
-
-async function readMemoryFileData(
-  workspacesDir: string,
-  slug: string,
-  name: string,
-): Promise<{ data: Buffer; updatedAt: string } | null> {
-  safeName(name);
-  try {
-    return await withMemoryDir(workspacesDir, slug, false, async (dir) => {
-      const target = join(dir, name);
-      if (!(await regularFile(target))) return null;
-      const handle = await open(
-        target,
-        constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
-      );
-      try {
-        const info = await handle.stat();
-        if (!info.isFile()) fail('INVALID_INPUT', '记忆文件必须是普通 Markdown 文件');
-        if (info.size > MEMORY_FILE_MAX_BYTES)
-          fail('PAYLOAD_TOO_LARGE', MEMORY_FILE_TOO_LARGE_MESSAGE);
-        const buffer = Buffer.alloc(MEMORY_FILE_MAX_BYTES + 1);
-        let size = 0;
-        while (size < buffer.length) {
-          const { bytesRead } = await handle.read(buffer, size, buffer.length - size, size);
-          if (!bytesRead) break;
-          size += bytesRead;
-        }
-        if (size > MEMORY_FILE_MAX_BYTES) fail('PAYLOAD_TOO_LARGE', MEMORY_FILE_TOO_LARGE_MESSAGE);
-        return { data: buffer.subarray(0, size), updatedAt: info.mtime.toISOString() };
-      } finally {
-        await handle.close();
-      }
-    });
-  } catch (error) {
-    if (hasErrorCode(error, 'ENOENT')) return null;
-    if (hasErrorCode(error, 'ELOOP')) invalidLink();
-    throw error;
-  }
-}
-
-export async function readMemoryFile(
-  workspacesDir: string,
-  slug: string,
-  name: string,
-): Promise<MemoryFileContent | null> {
-  const file = await readMemoryFileData(workspacesDir, slug, name);
-  return file === null
-    ? null
-    : { name, content: file.data.toString('utf8'), updatedAt: file.updatedAt };
-}
-
-export async function readMemoryFileBytes(
-  workspacesDir: string,
-  slug: string,
-  name: string,
-): Promise<Buffer | null> {
-  return (await readMemoryFileData(workspacesDir, slug, name))?.data ?? null;
-}
-
-async function writeMemoryFileData(
-  workspacesDir: string,
-  slug: string,
-  name: string,
-  data: string | Uint8Array,
-): Promise<string> {
-  safeName(name);
-  if (Buffer.byteLength(data) > MEMORY_FILE_MAX_BYTES)
-    fail('PAYLOAD_TOO_LARGE', MEMORY_FILE_TOO_LARGE_MESSAGE);
-  return withMemoryDir(workspacesDir, slug, true, async (dir) => {
-    const target = join(dir, name);
-    await regularFile(target);
-    const temporary = join(dir, `.memory-${crypto.randomUUID()}.tmp`);
-    const handle = await open(
-      temporary,
-      constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW,
-      MEMORY_FILE_MODE,
-    );
-    try {
-      let updatedAt: string;
-      try {
-        await handle.writeFile(data);
-        updatedAt = (await handle.stat()).mtime.toISOString();
-      } finally {
-        await handle.close();
-      }
-      await regularFile(target);
-      await rename(temporary, target);
-      return updatedAt;
-    } catch (error) {
-      try {
-        await unlink(temporary);
-      } catch (cleanupError) {
-        if (!hasErrorCode(cleanupError, 'ENOENT')) {
-          throw new AggregateError([error, cleanupError], '记忆临时文件清理失败');
-        }
-      }
-      throw error;
+export const listMemoryFiles = (r: string, s: string): Promise<S.MemoryFileList> =>
+  inMem(r, s, { files: [], initialized: false }, async (dir) => {
+    const files: S.MemoryFile[] = [];
+    for (const name of await F.readdir(dir)) {
+      if (!S.memoryFileNamePattern.test(name)) continue;
+      const info = await regFile(join(dir, name));
+      if (info) files.push({ name, size: info.size, updatedAt: info.mtime.toISOString() });
     }
+    files.sort((a, b) => (a.name === IDX ? -1 : b.name === IDX ? 1 : a.name.localeCompare(b.name)));
+    return { files, initialized: files.some((f) => f.name === IDX) };
+  });
+export const countMemoryTopics = async (r: string, s: string) =>
+  (await listMemoryFiles(r, s)).files.filter((f) => f.name !== IDX).length;
+async function readData(r: string, s: string, name: string) {
+  safeN(name);
+  return inMem(r, s, null, async (dir) => {
+    const target = join(dir, name);
+    if (!(await regFile(target))) return null;
+    return withRead(target, async (h) => {
+      const info = await h.stat();
+      if (!info.isFile()) bad(NOT_REG);
+      const lim = S.MEMORY_FILE_MAX_BYTES;
+      if (info.size > lim) tooBig();
+      const buf = Buffer.alloc(lim + 1);
+      let sz = 0;
+      while (sz < buf.length) {
+        const { bytesRead } = await h.read(buf, sz, buf.length - sz, sz);
+        if (!bytesRead) break;
+        sz += bytesRead;
+      }
+      if (sz > lim) tooBig();
+      return { data: buf.subarray(0, sz), updatedAt: info.mtime.toISOString() };
+    });
   });
 }
-
-export async function writeMemoryFile(
-  workspacesDir: string,
-  slug: string,
-  name: string,
-  content: string,
-): Promise<MemoryFileContent> {
-  const updatedAt = await writeMemoryFileData(workspacesDir, slug, name, content);
-  return { name, content, updatedAt };
+export async function readMemoryFile(r: string, s: string, name: string) {
+  const f = await readData(r, s, name);
+  return f ? { name, content: f.data.toString('utf8'), updatedAt: f.updatedAt } : null;
 }
-
-export async function restoreMemoryFile(
-  workspacesDir: string,
-  slug: string,
-  name: string,
-  data: Buffer,
-): Promise<void> {
-  await writeMemoryFileData(workspacesDir, slug, name, data);
+export const readMemoryFileBytes = async (r: string, s: string, name: string) =>
+  (await readData(r, s, name))?.data ?? null;
+export async function writeMemoryFile(r: string, s: string, name: string, data: string | Buffer) {
+  safeN(name);
+  if (Buffer.byteLength(data) > S.MEMORY_FILE_MAX_BYTES) tooBig();
+  return withSub(r, s, 'agent-memory', true, (d) => atomicW(d, name, '.memory', data, true));
 }
-
-export async function deleteMemoryFile(
-  workspacesDir: string,
-  slug: string,
-  name: string,
-): Promise<boolean> {
-  safeName(name);
-  try {
-    return await withMemoryDir(workspacesDir, slug, false, async (dir) => {
-      const target = join(dir, name);
-      if (!(await regularFile(target))) return false;
-      await unlink(target);
-      return true;
-    });
-  } catch (error) {
-    if (hasErrorCode(error, 'ENOENT')) return false;
-    throw error;
-  }
+export const deleteMemoryFile = (r: string, s: string, name: string) => {
+  safeN(name);
+  return inMem(r, s, false, async (dir) => {
+    const target = join(dir, name);
+    if (!(await regFile(target))) return false;
+    await F.unlink(target);
+    return true;
+  });
+};
+export const listMemoryJournals = (r: string, s: string): Promise<MemoryJournalEntry[]> =>
+  inJrn(r, s, [], async (dir) => {
+    const out: MemoryJournalEntry[] = [];
+    for (const name of await F.readdir(dir)) {
+      if (!name.endsWith('.json')) continue;
+      const opId = name.slice(0, -5);
+      if (!OP_RE.test(opId)) continue;
+      const file = join(dir, jName(opId));
+      const inv = () => new Error(`Memory write journal is invalid: ${file}`);
+      const info = await F.lstat(file);
+      if (info.isSymbolicLink() || !info.isFile() || info.size > MAX_JRN) throw inv();
+      const text = await withRead(file, (h) => h.readFile('utf8'));
+      const parsed = (() => {
+        try {
+          return JSON.parse(text) as unknown;
+        } catch {
+          throw inv();
+        }
+      })();
+      const entry = jSchema.safeParse(parsed);
+      if (!entry.success || entry.data.operationId !== opId) throw inv();
+      out.push(entry.data);
+    }
+    return out;
+  });
+export async function writeMemoryJournal(r: string, s: string, entry: MemoryJournalEntry) {
+  jSchema.parse(entry);
+  const body = JSON.stringify(entry);
+  if (Buffer.byteLength(body, 'utf8') > MAX_JRN) throw new Error('memory write journal exceeds its size limit');
+  const name = jName(entry.operationId);
+  await withSub(r, s, '.memory-journal', true, async (dir) => {
+    await F.chmod(dir, D_MODE);
+    await atomicW(dir, name, `.${name}`, body, false);
+  });
 }
+export const deleteMemoryJournal = (r: string, s: string, opId: string) =>
+  inJrn(r, s, undefined, (d) => noEnt(F.unlink(join(d, jName(opId))), undefined));

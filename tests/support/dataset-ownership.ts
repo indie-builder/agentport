@@ -1,35 +1,22 @@
-type OwnershipResolution<T> =
-  | { kind: 'reuse'; entity: T }
-  | { kind: 'create' }
-  | { kind: 'conflict'; message: string };
-
-export function resolveOwnership<T>(input: {
+export function resolveOwnership<T>(i: {
   dataset: string;
   label: string;
   hasRecord: boolean;
   owned: T | undefined;
   named: T | undefined;
   expectedName: string;
-  nameOf: (entity: T) => string;
-}): OwnershipResolution<T> {
-  const { dataset, label, hasRecord, owned, named, expectedName, nameOf } = input;
-  if (hasRecord) {
-    if (!owned) {
+  nameOf: (e: T) => string;
+}): { kind: 'reuse'; entity: T } | { kind: 'create' } | { kind: 'conflict'; message: string } {
+  if (i.hasRecord) {
+    if (!i.owned) return { kind: 'conflict', message: `${i.label} 已归属 ${i.dataset}，但当前不存在` };
+    if (i.nameOf(i.owned) !== i.expectedName) {
       return {
         kind: 'conflict',
-        message: `${label} 已归属 ${dataset}，但当前不存在（已删除或 ID 丢失）`,
+        message: `${i.label} 已归属 ${i.dataset}，但名称已改为 ${i.nameOf(i.owned)}`,
       };
     }
-    if (nameOf(owned) !== expectedName) {
-      return {
-        kind: 'conflict',
-        message: `${label} 已归属 ${dataset}，但名称已被改为 ${nameOf(owned)}`,
-      };
-    }
-    return { kind: 'reuse', entity: owned };
+    return { kind: 'reuse', entity: i.owned };
   }
-  if (named) {
-    return { kind: 'conflict', message: `${label} 已存在但不在 ${dataset} manifest 中` };
-  }
+  if (i.named) return { kind: 'conflict', message: `${i.label} 已存在但不在 ${i.dataset} manifest 中` };
   return { kind: 'create' };
 }

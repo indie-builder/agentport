@@ -1,47 +1,8 @@
 import { useIsQueryLoading } from '@openuidev/react-lang';
-import {
-  type ComponentType,
-  type CSSProperties,
-  createContext,
-  type ReactNode,
-  type RefObject,
-  useContext,
-  useEffect,
-  useId,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
-import {
-  Area,
-  AreaChart,
-  Bar,
-  CartesianGrid,
-  Cell,
-  type LegendPayload,
-  Line,
-  Pie,
-  PolarAngleAxis,
-  PolarGrid,
-  PolarRadiusAxis,
-  Radar,
-  RadialBar,
-  RadialBarChart,
-  BarChart as RechartsBarChart,
-  LineChart as RechartsLineChart,
-  PieChart as RechartsPieChart,
-  RadarChart as RechartsRadarChart,
-  ScatterChart as RechartsScatterChart,
-  Scatter,
-  XAxis,
-  YAxis,
-} from 'recharts';
+import * as React from 'react';
+import * as R from 'recharts';
 import { cn } from '@/lib/cn';
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from '../../components/motion-collapsible.js';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../components/motion-collapsible.js';
 import {
   type ChartConfig,
   ChartContainer,
@@ -51,303 +12,212 @@ import {
   ChartTooltipContent,
 } from '../../components/ui/chart.js';
 import { Skeleton } from '../../components/ui/skeleton.js';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '../../components/ui/table.js';
-import { asArray, childProps, type RenderProps } from './shared.js';
+import { type AnyRenderer, asArray, childProps, type RenderProps, SimpleTable } from './shared.js';
 
-const DEFAULT_CHART_HEIGHT = 256;
-
-const SERIES_TONES = [
+const DEFAULT_H = 256;
+const TONES = [
   'var(--color-chart-runs)',
   'color-mix(in srgb, var(--color-fg) 80%, var(--color-surface))',
   'var(--color-muted-foreground)',
   'color-mix(in srgb, var(--color-fg) 62%, var(--color-surface))',
   'color-mix(in srgb, var(--color-fg) 50%, var(--color-surface))',
 ] as const;
-
-function seriesTone(index: number): string {
-  return SERIES_TONES[index % SERIES_TONES.length] ?? SERIES_TONES[0];
-}
-
-function usesTexture(index: number): boolean {
-  return index > 0;
-}
-
-function seriesDash(index: number): string | undefined {
-  return index === 0 ? undefined : `${index + 2} 3`;
-}
-
 const SCATTER_SHAPES = ['circle', 'square', 'triangle', 'diamond', 'cross', 'star', 'wye'] as const;
+const AXIS = {
+  tickLine: false,
+  axisLine: false,
+  tick: { fontSize: 'var(--text-xs)' },
+  tickMargin: 6,
+  minTickGap: 8,
+} as const;
+const ACTIVE_DOT = { r: 4, strokeWidth: 2, stroke: 'var(--color-surface)' };
+const LEGEND_CLS = 'flex-wrap gap-x-4 gap-y-1';
 
-function seriesKeyPeriod(index: number): number {
-  const dash = seriesDash(index);
-  if (!dash) return 12;
-  return dash.split(' ').reduce((total, part) => total + Number(part), 0);
-}
-
-function seriesKeySvg(index: number, kind: 'line' | 'fill', uid: string) {
-  const stroke = seriesTone(index);
-  if (kind === 'line') {
-    const period = seriesKeyPeriod(index);
-    return (
-      <svg width={12} height={12} viewBox={`0 0 ${period} 12`} aria-hidden="true">
-        <line
-          x1={0}
-          y1={6}
-          x2={period}
-          y2={6}
-          stroke={stroke}
-          strokeWidth={2}
-          strokeDasharray={seriesDash(index)}
-        />
-      </svg>
-    );
-  }
-  if (!usesTexture(index)) {
-    return (
-      <svg width={12} height={12} viewBox="0 0 12 12" aria-hidden="true">
-        <rect width={12} height={12} rx={2} fill={stroke} />
-      </svg>
-    );
-  }
-  const { size, angle } = patternStep(index);
-  const id = `${uid}-legend-${index}`;
-  return (
-    <svg width={12} height={12} viewBox="0 0 12 12" aria-hidden="true">
-      <defs>
-        <pattern
-          id={id}
-          width={size}
-          height={size}
-          patternUnits="userSpaceOnUse"
-          patternTransform={`rotate(${angle})`}
-        >
-          <rect width={size} height={size} fill="var(--color-surface)" />
-          <line x1={0} y1={0} x2={0} y2={size} stroke={stroke} strokeWidth={2} />
-        </pattern>
-      </defs>
-      <rect width={12} height={12} rx={2} fill={`url(#${id})`} />
-    </svg>
-  );
-}
-
-function useLegendIcons(count: number, kind: 'line' | 'fill'): ComponentType[] {
-  const rawId = useId();
-  const uid = `openui-legend-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
-  return useMemo(
-    () =>
-      Array.from({ length: count }, (_, index) => {
-        // biome-ignore lint/correctness/noComponentHookFactories: 零参图标组件无状态，由 useMemo 固定引用
-        const Icon = () => seriesKeySvg(index, kind, uid);
-        return Icon;
-      }),
-    [count, kind, uid],
-  );
-}
-
-type SeriesInput = { category: string; values: (number | null)[] };
-type SeriesEntry = SeriesInput & { key: string; label: string; sortKey: string };
-
-function finiteValue(value: unknown): number | null {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  if (typeof value === 'string' && value.trim() !== '') {
-    const parsed = Number(value);
-    return Number.isFinite(parsed) ? parsed : null;
-  }
-  return null;
-}
-
-function makeSeriesEntries(items: SeriesInput[]): SeriesEntry[] {
-  const occurrences = new Map<string, number>();
-  return items.map((series, index) => {
-    const count = (occurrences.get(series.category) ?? 0) + 1;
-    occurrences.set(series.category, count);
-    return {
-      category: series.category,
-      label: count === 1 ? series.category : `${series.category} (${count})`,
-      sortKey: count === 1 ? series.category : `${series.category}·${count}`,
-      key: `s${index}`,
-      values: asArray(series.values ?? []).map(finiteValue),
-    };
-  });
-}
-
-function seriesFrom(input: unknown[], columnNames?: readonly string[]): SeriesEntry[] {
-  const rows = asArray(input);
-  if (rows.length > 0 && Array.isArray(rows[0])) {
-    const tabular = rows.filter((row): row is unknown[] => Array.isArray(row));
-    const width = Math.max(
-      (columnNames?.length ?? 1) - 1,
-      ...tabular.map((row) => Math.max(0, row.length - 1)),
-    );
-    const seriesNames = Array.from(
-      { length: width },
-      (_, index) => columnNames?.[index + 1] ?? `系列 ${index + 1}`,
-    );
-    return makeSeriesEntries(
-      seriesNames.map((category, seriesIndex) => ({
-        category,
-        values: tabular.map((row) => finiteValue(row[seriesIndex + 1])),
-      })),
-    );
-  }
-  const items = rows
-    .map((node) => childProps<SeriesInput>(node))
-    .filter((series): series is SeriesInput => !!series && typeof series.category === 'string');
-  return makeSeriesEntries(items);
-}
-
-function normalizeXY(
-  rawLabels: unknown,
-  rawSeries: unknown,
-): { labels: string[]; series: SeriesEntry[] } {
-  const rawLabelsArray = asArray(rawLabels ?? []).map((label) => String(label ?? ''));
-  const rawSeriesArray = asArray(rawSeries ?? []);
-  if (rawSeriesArray.length > 0 && Array.isArray(rawSeriesArray[0])) {
-    const tabular = rawSeriesArray.filter((row): row is unknown[] => Array.isArray(row));
-    return {
-      labels: tabular.map((row) => String(row[0] ?? '')),
-      series: seriesFrom(tabular, rawLabelsArray),
-    };
-  }
-  return {
-    labels: rawLabelsArray,
-    series: seriesFrom(rawSeriesArray),
-  };
-}
-
-type ChartRow = { category: string; [key: string]: string | number | null };
-
-function buildRows(labels: string[], series: SeriesEntry[]): ChartRow[] {
-  return labels.map((label, index) => {
-    const row: ChartRow = { category: label };
-    for (const item of series) {
-      row[item.key] = item.values[index] ?? null;
-    }
-    return row;
-  });
-}
-
-function buildConfig(series: SeriesEntry[], icons: readonly ComponentType[]): ChartConfig {
-  return Object.fromEntries(
-    series.map((item, index) => [
-      item.key,
-      { label: item.label, color: seriesTone(index), icon: icons[index] ?? (() => null) },
-    ]),
-  );
-}
-
-function legendItemSorter(config: ChartConfig, series: SeriesEntry[] = []) {
-  const sortKeys = new Map(series.map((item) => [item.key, item.sortKey]));
-  return (item: LegendPayload) => {
-    const dataKey = typeof item.dataKey === 'string' ? item.dataKey : undefined;
-    const value = `${item.value ?? ''}`;
-    const key = dataKey ?? value;
-    return (
-      sortKeys.get(key) ??
-      sortKeys.get(value) ??
-      `${config[key]?.label ?? config[value]?.label ?? item.value ?? ''}`
-    );
-  };
-}
-
-function hasData(labels: string[], series: SeriesEntry[]): boolean {
-  return (
-    labels.length > 0 &&
-    series.length > 0 &&
-    series.some((item) => item.values.some((value) => value !== null))
-  );
-}
-
-type SliceInput = { category: string; label: string; key: string; value: number | null };
-
-function buildSlices(labels: unknown[], values: unknown[]): SliceInput[] {
-  const occurrences = new Map<string, number>();
-  return labels
-    .map((category, index) => {
-      if (typeof category !== 'string' || category === '') return null;
-      const count = (occurrences.get(category) ?? 0) + 1;
-      occurrences.set(category, count);
-      return {
-        category,
-        label: count === 1 ? category : `${category} (${count})`,
-        key: `s${index}`,
-        value: finiteValue(values[index]),
-      };
-    })
-    .filter((slice): slice is SliceInput => slice !== null);
-}
-
-function sliceRows(slices: SliceInput[]): ChartRow[] {
-  return slices.map((slice) => ({ category: slice.label, value: slice.value }));
-}
-
-function segmentRadius(position: number, count: number): [number, number, number, number] | 0 {
-  if (position === 0) return [4, 0, 0, 4];
-  if (position === count - 1) return [0, 4, 4, 0];
-  return 0;
-}
-
-type ChartFrameContextValue = {
-  anchor: RefObject<HTMLDivElement | null>;
-  portal: HTMLElement | null;
+const tone = (i: number) => TONES[i % TONES.length] ?? TONES[0];
+const dash = (i: number) => (i === 0 ? undefined : `${i + 2} 3`);
+const finiteVal = (v: unknown) => {
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v !== 'string' || !v.trim()) return null;
+  const n = Number(v);
+  return Number.isFinite(n) ? n : null;
 };
 
-const ChartFrameContext = createContext<ChartFrameContextValue | null>(null);
+function HatchPattern({ id, index }: { id: string; index: number }) {
+  const size = 6 + (index % 3) * 2;
+  return (
+    <pattern
+      id={id}
+      width={size}
+      height={size}
+      patternUnits="userSpaceOnUse"
+      patternTransform={`rotate(${45 + index * 15})`}
+    >
+      <rect width={size} height={size} fill="var(--color-surface)" />
+      <line x1={0} y1={0} x2={0} y2={size} stroke={tone(index)} strokeWidth={2} />
+    </pattern>
+  );
+}
 
-/** Recharts 3 的 portal 会跳过自带的定位样式，这里用坐标自行换算成 fixed 位置。 */
-function fixedTooltipStyle(
-  anchor: HTMLElement | null,
-  coordinate: { x?: number; y?: number } | undefined,
-): CSSProperties {
-  const style: CSSProperties = {
+function useChartMedia(count: number, kind: 'line' | 'fill') {
+  const uid = `openui-c-${React.useId().replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  return React.useMemo(() => {
+    const icons: React.ComponentType[] = Array.from({ length: count }, (_, i) => {
+      // biome-ignore lint/correctness/noComponentHookFactories: 零参图标组件无状态，由 useMemo 固定引用
+      const Icon = () => {
+        const d = dash(i);
+        const p = kind === 'line' && d ? d.split(' ').reduce((t, x) => t + Number(x), 0) : 12;
+        const pid = `${uid}-l-${i}`;
+        return (
+          <svg width={12} height={12} viewBox={`0 0 ${p} 12`} aria-hidden="true">
+            {kind === 'line' ? (
+              <line x1={0} y1={6} x2={p} y2={6} stroke={tone(i)} strokeWidth={2} strokeDasharray={d} />
+            ) : i === 0 ? (
+              <rect width={12} height={12} rx={2} fill={tone(i)} />
+            ) : (
+              <>
+                <defs>
+                  <HatchPattern id={pid} index={i} />
+                </defs>
+                <rect width={12} height={12} rx={2} fill={`url(#${pid})`} />
+              </>
+            )}
+          </svg>
+        );
+      };
+      return Icon;
+    });
+    const patterns = (
+      <defs>
+        {Array.from({ length: count }, (_, i) => (
+          // biome-ignore lint/suspicious/noArrayIndexKey: pattern 由系列序号唯一命名，列表只按序号增删
+          <HatchPattern key={`${uid}-h-${i}`} id={`${uid}-h-${i}`} index={i} />
+        ))}
+      </defs>
+    );
+    return { icons, patterns, fill: (i: number) => (i > 0 ? `url(#${uid}-h-${i})` : tone(i)) };
+  }, [count, kind, uid]);
+}
+
+type SeriesEntry = { key: string; label: string; sortKey: string; values: (number | null)[] };
+type ChartRow = { category: string; [key: string]: string | number | null };
+type XYProps = {
+  labels: string[];
+  series: unknown[];
+  variant?: string;
+  xLabel?: string;
+  yLabel?: string;
+  height?: number;
+};
+type SliceProps = {
+  labels: string[];
+  values: number[];
+  variant?: 'pie' | 'donut';
+  appearance?: 'circular' | 'semiCircular';
+};
+
+function dedupeEntries<T>(items: readonly T[], nameOf: (x: T) => string) {
+  const seen = new Map<string, number>();
+  return items.map((item, i) => {
+    const cat = nameOf(item);
+    const n = (seen.get(cat) ?? 0) + 1;
+    seen.set(cat, n);
+    return {
+      item,
+      key: `s${i}`,
+      label: n === 1 ? cat : `${cat} (${n})`,
+      sortKey: n === 1 ? cat : `${cat}·${n}`,
+    };
+  });
+}
+
+function normalizeXY(rawLabels: unknown, rawSeries: unknown): { labels: string[]; series: SeriesEntry[] } {
+  const labels = asArray(rawLabels ?? []).map((l) => String(l ?? ''));
+  const rows = asArray(rawSeries ?? []);
+  if (rows.length > 0 && Array.isArray(rows[0])) {
+    const tab = rows.filter((r): r is unknown[] => Array.isArray(r));
+    const width = Math.max(labels.length - 1, ...tab.map((r) => Math.max(0, r.length - 1)));
+    const items = Array.from({ length: width }, (_, i) => ({
+      category: labels[i + 1] ?? `系列 ${i + 1}`,
+      values: tab.map((r) => finiteVal(r[i + 1])),
+    }));
+    return {
+      labels: tab.map((r) => String(r[0] ?? '')),
+      series: dedupeEntries(items, (s) => s.category).map(({ item, key, label, sortKey }) => ({
+        key,
+        label,
+        sortKey,
+        values: item.values,
+      })),
+    };
+  }
+  const items = rows
+    .map((n) => childProps<{ category: string; values: unknown }>(n))
+    .filter((s): s is { category: string; values: unknown } => !!s && typeof s.category === 'string');
+  return {
+    labels,
+    series: dedupeEntries(items, (s) => s.category).map(({ item, key, label, sortKey }) => ({
+      key,
+      label,
+      sortKey,
+      values: asArray(item.values ?? []).map(finiteVal),
+    })),
+  };
+}
+
+const buildConfig = (
+  entries: ReadonlyArray<{ key: string; label: string }>,
+  icons: readonly React.ComponentType[],
+): ChartConfig =>
+  Object.fromEntries(
+    entries.map((e, i) => [e.key, { label: e.label, color: tone(i), icon: icons[i] ?? (() => null) }]),
+  );
+
+function legendSorter(config: ChartConfig, series: SeriesEntry[] = []) {
+  const map = new Map(series.map((s) => [s.key, s.sortKey]));
+  return (item: R.LegendPayload) => {
+    const k = typeof item.dataKey === 'string' ? item.dataKey : `${item.value ?? ''}`;
+    const v = `${item.value ?? ''}`;
+    return map.get(k) ?? map.get(v) ?? `${config[k]?.label ?? config[v]?.label ?? item.value ?? ''}`;
+  };
+}
+
+const chartLegend = (config: ChartConfig, opts?: { series?: SeriesEntry[]; nameKey?: string; sort?: boolean }) => (
+  <ChartLegend
+    {...(opts?.sort === false ? {} : { itemSorter: legendSorter(config, opts?.series) })}
+    content={<ChartLegendContent {...(opts?.nameKey ? { nameKey: opts.nameKey } : {})} className={LEGEND_CLS} />}
+  />
+);
+
+const FrameCtx = React.createContext<{
+  anchor: React.RefObject<HTMLDivElement | null>;
+  portal: HTMLElement | null;
+} | null>(null);
+
+function fixedTooltipStyle(anchor: HTMLElement | null, coord?: { x?: number; y?: number }): React.CSSProperties {
+  const base: React.CSSProperties = {
     position: 'fixed',
     zIndex: 50,
     pointerEvents: 'none',
     overflowWrap: 'anywhere',
     maxWidth: 'min(18rem, calc(100vw - 2rem))',
   };
-  if (
-    !anchor ||
-    !coordinate ||
-    typeof coordinate.x !== 'number' ||
-    typeof coordinate.y !== 'number' ||
-    typeof window === 'undefined'
-  ) {
-    return { ...style, top: 8, left: 8 };
-  }
-  const rect = anchor.getBoundingClientRect();
-  const x = rect.left + coordinate.x;
-  const y = rect.top + coordinate.y;
-  const gap = 12;
-  const edge = 8;
-  const fit = (available: number) => Math.max(0, Math.min(288, available));
-  if (x > window.innerWidth / 2) {
-    const right = Math.max(edge, Math.round(window.innerWidth - x + gap));
-    style.right = right;
-    style.maxWidth = fit(window.innerWidth - right - edge);
-  } else {
-    const left = Math.max(edge, Math.round(x + gap));
-    style.left = left;
-    style.maxWidth = fit(window.innerWidth - left - edge);
-  }
-  if (y > window.innerHeight / 2) {
-    const bottom = Math.max(edge, Math.round(window.innerHeight - y + gap));
-    style.bottom = bottom;
-    style.maxHeight = Math.max(80, window.innerHeight - bottom - edge);
-  } else {
-    const top = Math.max(edge, Math.round(y - gap));
-    style.top = top;
-    style.maxHeight = Math.max(80, window.innerHeight - top - edge);
-  }
-  style.overflowY = 'auto';
-  return style;
+  if (!anchor || typeof coord?.x !== 'number' || typeof coord?.y !== 'number' || typeof window === 'undefined')
+    return { ...base, top: 8, left: 8 };
+  const r = anchor.getBoundingClientRect();
+  const x = r.left + coord.x;
+  const y = r.top + coord.y;
+  const iw = window.innerWidth;
+  const ih = window.innerHeight;
+  const xOff = Math.max(8, Math.round(x > iw / 2 ? iw - x + 12 : x + 12));
+  const yOff = Math.max(8, Math.round(y > ih / 2 ? ih - y + 12 : y - 12));
+  return {
+    ...base,
+    [x > iw / 2 ? 'right' : 'left']: xOff,
+    maxWidth: Math.max(0, Math.min(288, iw - xOff - 8)),
+    [y > ih / 2 ? 'bottom' : 'top']: yOff,
+    maxHeight: Math.max(80, ih - yOff - 8),
+    overflowY: 'auto',
+  };
 }
 
 function FixedTooltipContent({
@@ -355,10 +225,8 @@ function FixedTooltipContent({
   className,
   label,
   ...props
-}: React.ComponentProps<typeof ChartTooltipContent> & {
-  coordinate?: { x?: number; y?: number } | undefined;
-}) {
-  const frame = useContext(ChartFrameContext);
+}: React.ComponentProps<typeof ChartTooltipContent> & { coordinate?: { x?: number; y?: number } }) {
+  const frame = React.useContext(FrameCtx);
   const tooltipStyle = fixedTooltipStyle(frame?.anchor.current ?? null, coordinate);
   return (
     <ChartTooltipContent
@@ -371,106 +239,68 @@ function FixedTooltipContent({
   );
 }
 
-function ChartTooltipPortal(props: React.ComponentProps<typeof ChartTooltip>) {
-  const frame = useContext(ChartFrameContext);
-  return <ChartTooltip {...props} portal={frame?.portal ?? null} />;
-}
-
-function useTooltipPortal(): HTMLElement | null {
-  const [portal, setPortal] = useState<HTMLElement | null>(null);
-  useEffect(() => setPortal(document.body), []);
-  return portal;
-}
-
-type DataColumn = { key: string; label: string };
-
-function formatCell(value: string | number | null | undefined): string {
-  if (value == null) return '—';
-  return typeof value === 'number' ? value.toLocaleString() : value;
-}
-
-function ChartDataView({
-  columns,
-  rows,
-  label = '类别',
-}: {
-  columns: DataColumn[];
-  rows: ChartRow[];
-  label?: string;
-}) {
-  if (rows.length === 0) return null;
-  return (
-    <Collapsible>
-      <CollapsibleTrigger className="self-start rounded-item text-sm text-muted-foreground transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
-        数据视图
-      </CollapsibleTrigger>
-      <CollapsibleContent animated className="pt-2">
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead className="text-muted-foreground">{label}</TableHead>
-              {columns.map((column) => (
-                <TableHead key={column.key} className="text-right text-muted-foreground">
-                  {column.label}
-                </TableHead>
-              ))}
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map((row, index) => (
-              // biome-ignore lint/suspicious/noArrayIndexKey: 数据视图与图表同序、只读渲染，索引就是行身份
-              <TableRow key={`${row.category}-${index}`} hover="none">
-                <TableCell>{row.category}</TableCell>
-                {columns.map((column) => (
-                  <TableCell key={column.key} className="text-right font-mono tabular-nums">
-                    {formatCell(row[column.key])}
-                  </TableCell>
-                ))}
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      </CollapsibleContent>
-    </Collapsible>
-  );
-}
-
-function ChartLoading({ height }: { height?: number | undefined }) {
-  return (
-    <Skeleton
-      role="status"
-      aria-busy="true"
-      aria-label="图表数据加载中"
-      className="h-(--chart-h) w-full rounded-card"
-      style={{ '--chart-h': `${height ?? DEFAULT_CHART_HEIGHT}px` } as CSSProperties}
-    />
-  );
-}
+const TooltipPortal = (props: React.ComponentProps<typeof ChartTooltip>) => (
+  <ChartTooltip {...props} portal={React.useContext(FrameCtx)?.portal ?? null} />
+);
+const tip = (props?: React.ComponentProps<typeof FixedTooltipContent>) => (
+  <TooltipPortal content={<FixedTooltipContent {...props} />} />
+);
 
 function ChartFrame({
+  empty,
+  config,
   height,
   xLabel,
   yLabel,
-  loading,
   dataAppearance,
   dataVariant,
-  dataView,
+  columns,
+  rows,
+  rowLabel = '类别',
   children,
 }: {
+  empty: boolean;
+  config: ChartConfig;
   height?: number | undefined;
   xLabel?: string | undefined;
   yLabel?: string | undefined;
-  loading?: boolean | undefined;
   dataAppearance?: string | undefined;
   dataVariant?: string | undefined;
-  dataView?: ReactNode;
-  children: ReactNode;
+  columns: Array<{ key: string; label: string }>;
+  rows: ChartRow[];
+  rowLabel?: string;
+  children: React.ComponentProps<typeof ChartContainer>['children'];
 }) {
-  const anchor = useRef<HTMLDivElement | null>(null);
-  const portal = useTooltipPortal();
-  const frame = useMemo(() => ({ anchor, portal }), [portal]);
+  const loading = useIsQueryLoading();
+  const anchor = React.useRef<HTMLDivElement | null>(null);
+  const [portal, setPortal] = React.useState<HTMLElement | null>(null);
+  React.useEffect(() => setPortal(document.body), []);
+  const frame = React.useMemo(() => ({ anchor, portal }), [portal]);
+  const h = height ?? DEFAULT_H;
+  if (empty) {
+    return loading ? (
+      <Skeleton
+        role="status"
+        aria-busy="true"
+        aria-label="图表数据加载中"
+        className="h-(--chart-h) w-full rounded-card"
+        style={{ '--chart-h': `${h}px` } as React.CSSProperties}
+      />
+    ) : null;
+  }
+  const headers = [{ key: '_cat', label: rowLabel }, ...columns.map((c) => ({ ...c, numeric: true }))];
+  const tableRows = rows.map((r, i) => ({
+    key: `${r.category}-${i}`,
+    cells: [
+      r.category,
+      ...columns.map((c) => {
+        const v = r[c.key];
+        return v == null ? '—' : typeof v === 'number' ? v.toLocaleString() : v;
+      }),
+    ],
+  }));
   return (
-    <ChartFrameContext.Provider value={frame}>
+    <FrameCtx.Provider value={frame}>
       <div
         aria-busy={loading || undefined}
         className={cn('flex min-w-0 flex-col gap-1', loading && 'opacity-70 transition-opacity')}
@@ -482,648 +312,315 @@ function ChartFrame({
           {...(dataAppearance ? { 'data-appearance': dataAppearance } : {})}
           {...(dataVariant ? { 'data-variant': dataVariant } : {})}
           className="h-(--chart-h) w-full min-w-0"
-          style={{ '--chart-h': `${height ?? DEFAULT_CHART_HEIGHT}px` } as CSSProperties}
+          style={{ '--chart-h': `${h}px` } as React.CSSProperties}
         >
-          {children}
+          <ChartContainer
+            config={config}
+            initialDimension={{ width: 320, height: h }}
+            className="aspect-auto h-full w-full"
+          >
+            {children}
+          </ChartContainer>
         </div>
         {xLabel ? <span className="text-right text-xs text-muted-foreground">{xLabel}</span> : null}
-        {dataView}
+        {rows.length > 0 ? (
+          <Collapsible>
+            <CollapsibleTrigger className="self-start rounded-item text-sm text-muted-foreground transition-colors hover:text-fg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+              数据视图
+            </CollapsibleTrigger>
+            <CollapsibleContent animated className="pt-2">
+              <SimpleTable headers={headers} rows={tableRows} />
+            </CollapsibleContent>
+          </Collapsible>
+        ) : null}
       </div>
-    </ChartFrameContext.Provider>
+    </FrameCtx.Provider>
   );
 }
 
-function useSeriesTexture() {
-  const rawId = useId();
-  const uid = `openui-chart-${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
-  return useMemo(
-    () => ({
-      uid,
-      fill: (index: number) =>
-        usesTexture(index) ? `url(#${uid}-hatch-${index})` : seriesTone(index),
-    }),
-    [uid],
-  );
-}
+type XYKind = 'bar' | 'hbar' | 'line' | 'area' | 'radar';
 
-function patternStep(index: number): { size: number; angle: number } {
-  return { size: 6 + (index % 3) * 2, angle: 45 + index * 15 };
-}
-
-function SeriesPatterns({ uid, count }: { uid: string; count: number }) {
-  return (
-    <defs>
-      {Array.from({ length: count }, (_, index) => {
-        const { size, angle } = patternStep(index);
-        return (
-          <pattern
-            // biome-ignore lint/suspicious/noArrayIndexKey: pattern 由系列序号唯一命名，列表只按序号增删
-            key={`${uid}-hatch-${index}`}
-            id={`${uid}-hatch-${index}`}
-            width={size}
-            height={size}
-            patternUnits="userSpaceOnUse"
-            patternTransform={`rotate(${angle})`}
-          >
-            <rect width={size} height={size} fill="var(--color-surface)" />
-            <line x1={0} y1={0} x2={0} y2={size} stroke={seriesTone(index)} strokeWidth={2} />
-          </pattern>
-        );
-      })}
-    </defs>
-  );
-}
-
-function chartDataView(series: SeriesEntry[], rows: ChartRow[]) {
-  return (
-    <ChartDataView
-      columns={series.map((item) => ({ key: item.key, label: item.label }))}
-      rows={rows}
-    />
-  );
-}
-
-type XYProps = {
-  labels: string[];
-  series: unknown[];
-  xLabel?: string | undefined;
-  yLabel?: string | undefined;
-  height?: number | undefined;
-};
-
-const AXIS_PROPS = {
-  tickLine: false,
-  axisLine: false,
-  tick: { fontSize: 'var(--text-xs)' },
-  tickMargin: 6,
-  minTickGap: 8,
-} as const;
-
-export function BarChartRenderer({
-  props,
-}: RenderProps<XYProps & { variant?: 'grouped' | 'stacked' }>) {
-  const isQueryLoading = useIsQueryLoading();
+function XYChartShell({ kind, props }: { kind: XYKind; props: XYProps }) {
   const { labels, series } = normalizeXY(props.labels, props.series);
-  const texture = useSeriesTexture();
-  const icons = useLegendIcons(series.length, 'fill');
-  if (!hasData(labels, series)) {
-    return isQueryLoading ? <ChartLoading height={props.height} /> : null;
-  }
+  const isBar = kind === 'bar' || kind === 'hbar';
+  const media = useChartMedia(series.length, isBar ? 'fill' : 'line');
+  const empty = labels.length === 0 || series.length === 0 || !series.some((s) => s.values.some((v) => v !== null));
   const stacked = props.variant === 'stacked';
-  const config = buildConfig(series, icons);
-  const rows = buildRows(labels, series);
+  const isH = kind === 'hbar';
+  const height =
+    isH && !empty
+      ? (props.height ??
+        Math.max(DEFAULT_H, labels.length * Math.max(40, (stacked ? 24 : Math.max(24, series.length * 26)) + 16) + 48))
+      : props.height;
+  const config = buildConfig(series, media.icons);
+  const rows: ChartRow[] = labels.map((category, i) => ({
+    category,
+    ...Object.fromEntries(series.map((s) => [s.key, s.values[i] ?? null])),
+  }));
+  const legend = series.length > 1 ? chartLegend(config, { series }) : null;
+  const curve = (props.variant ?? 'linear') as 'linear' | 'natural' | 'step';
+  const axes = isH
+    ? [
+        <R.CartesianGrid key="g" horizontal={false} />,
+        <R.XAxis key="x" type="number" {...AXIS} />,
+        <R.YAxis key="y" type="category" dataKey="category" width="auto" {...AXIS} />,
+      ]
+    : [
+        <R.CartesianGrid key="g" vertical={false} />,
+        <R.XAxis key="x" dataKey="category" interval="preserveStartEnd" {...AXIS} />,
+        <R.YAxis key="y" width="auto" {...AXIS} />,
+      ];
+  const stroke = (i: number) => ({
+    stroke: tone(i),
+    ...(dash(i) ? { strokeDasharray: dash(i) as string } : {}),
+    strokeWidth: 2,
+    isAnimationActive: false as const,
+  });
+  const barRadius = (i: number): [number, number, number, number] | 0 =>
+    stacked && i !== series.length - 1 ? 0 : isH ? [0, 4, 4, 0] : [4, 4, 0, 0];
   return (
     <ChartFrame
-      height={props.height}
-      xLabel={props.xLabel}
-      yLabel={props.yLabel}
-      loading={isQueryLoading}
-      dataView={chartDataView(series, rows)}
-    >
-      <ChartContainer
-        config={config}
-        initialDimension={{ width: 320, height: props.height ?? DEFAULT_CHART_HEIGHT }}
-        className="aspect-auto h-full w-full"
-      >
-        <RechartsBarChart accessibilityLayer data={rows} barGap={2}>
-          <SeriesPatterns uid={texture.uid} count={series.length} />
-          <CartesianGrid vertical={false} />
-          <XAxis dataKey="category" interval="preserveStartEnd" {...AXIS_PROPS} />
-          <YAxis width="auto" {...AXIS_PROPS} />
-          <ChartTooltipPortal content={<FixedTooltipContent />} />
-          {series.length > 1 ? (
-            <ChartLegend
-              itemSorter={legendItemSorter(config, series)}
-              content={<ChartLegendContent className="flex-wrap gap-x-4 gap-y-1" />}
-            />
-          ) : null}
-          {series.map((item, index) => (
-            <Bar
-              key={item.key}
-              dataKey={item.key}
-              fill={texture.fill(index)}
-              maxBarSize={24}
-              radius={stacked && index !== series.length - 1 ? 0 : [4, 4, 0, 0]}
-              {...(stacked ? { stackId: 'stack' } : {})}
-              isAnimationActive={false}
-            />
-          ))}
-        </RechartsBarChart>
-      </ChartContainer>
-    </ChartFrame>
-  );
-}
-
-export function LineChartRenderer({
-  props,
-}: RenderProps<XYProps & { variant?: 'linear' | 'natural' | 'step' }>) {
-  const isQueryLoading = useIsQueryLoading();
-  const { labels, series } = normalizeXY(props.labels, props.series);
-  const icons = useLegendIcons(series.length, 'line');
-  if (!hasData(labels, series)) {
-    return isQueryLoading ? <ChartLoading height={props.height} /> : null;
-  }
-  const type = props.variant ?? 'linear';
-  const config = buildConfig(series, icons);
-  const rows = buildRows(labels, series);
-  return (
-    <ChartFrame
-      height={props.height}
-      xLabel={props.xLabel}
-      yLabel={props.yLabel}
-      loading={isQueryLoading}
-      dataView={chartDataView(series, rows)}
-    >
-      <ChartContainer
-        config={config}
-        initialDimension={{ width: 320, height: props.height ?? DEFAULT_CHART_HEIGHT }}
-        className="aspect-auto h-full w-full"
-      >
-        <RechartsLineChart accessibilityLayer data={rows}>
-          <CartesianGrid vertical={false} />
-          <XAxis dataKey="category" interval="preserveStartEnd" {...AXIS_PROPS} />
-          <YAxis width="auto" {...AXIS_PROPS} />
-          <ChartTooltipPortal content={<FixedTooltipContent />} />
-          {series.length > 1 ? (
-            <ChartLegend
-              itemSorter={legendItemSorter(config, series)}
-              content={<ChartLegendContent className="flex-wrap gap-x-4 gap-y-1" />}
-            />
-          ) : null}
-          {series.map((item, index) => (
-            <Line
-              key={item.key}
-              type={type}
-              dataKey={item.key}
-              stroke={seriesTone(index)}
-              {...(seriesDash(index) ? { strokeDasharray: seriesDash(index) as string } : {})}
-              strokeWidth={2}
-              dot={false}
-              activeDot={{ r: 4, strokeWidth: 2, stroke: 'var(--color-surface)' }}
-              connectNulls={false}
-              isAnimationActive={false}
-            />
-          ))}
-        </RechartsLineChart>
-      </ChartContainer>
-    </ChartFrame>
-  );
-}
-
-export function AreaChartRenderer({
-  props,
-}: RenderProps<XYProps & { variant?: 'linear' | 'natural' | 'step' }>) {
-  const isQueryLoading = useIsQueryLoading();
-  const { labels, series } = normalizeXY(props.labels, props.series);
-  const icons = useLegendIcons(series.length, 'line');
-  if (!hasData(labels, series)) {
-    return isQueryLoading ? <ChartLoading height={props.height} /> : null;
-  }
-  const type = props.variant ?? 'linear';
-  const config = buildConfig(series, icons);
-  const rows = buildRows(labels, series);
-  return (
-    <ChartFrame
-      height={props.height}
-      xLabel={props.xLabel}
-      yLabel={props.yLabel}
-      loading={isQueryLoading}
-      dataView={chartDataView(series, rows)}
-    >
-      <ChartContainer
-        config={config}
-        initialDimension={{ width: 320, height: props.height ?? DEFAULT_CHART_HEIGHT }}
-        className="aspect-auto h-full w-full"
-      >
-        <AreaChart accessibilityLayer data={rows}>
-          <CartesianGrid vertical={false} />
-          <XAxis dataKey="category" interval="preserveStartEnd" {...AXIS_PROPS} />
-          <YAxis width="auto" {...AXIS_PROPS} />
-          <ChartTooltipPortal content={<FixedTooltipContent />} />
-          {series.length > 1 ? (
-            <ChartLegend
-              itemSorter={legendItemSorter(config, series)}
-              content={<ChartLegendContent className="flex-wrap gap-x-4 gap-y-1" />}
-            />
-          ) : null}
-          {series.map((item, index) => (
-            <Area
-              key={item.key}
-              type={type}
-              dataKey={item.key}
-              stroke={seriesTone(index)}
-              {...(seriesDash(index) ? { strokeDasharray: seriesDash(index) as string } : {})}
-              fill={seriesTone(index)}
-              fillOpacity={0.12}
-              strokeWidth={2}
-              activeDot={{ r: 4, strokeWidth: 2, stroke: 'var(--color-surface)' }}
-              connectNulls={false}
-              isAnimationActive={false}
-            />
-          ))}
-        </AreaChart>
-      </ChartContainer>
-    </ChartFrame>
-  );
-}
-
-export function HorizontalBarChartRenderer({
-  props,
-}: RenderProps<XYProps & { variant?: 'grouped' | 'stacked' }>) {
-  const isQueryLoading = useIsQueryLoading();
-  const { labels, series } = normalizeXY(props.labels, props.series);
-  const texture = useSeriesTexture();
-  const icons = useLegendIcons(series.length, 'fill');
-  if (!hasData(labels, series)) {
-    return isQueryLoading ? <ChartLoading height={props.height} /> : null;
-  }
-  const stacked = props.variant === 'stacked';
-  const config = buildConfig(series, icons);
-  const rows = buildRows(labels, series);
-  const barsHeight = stacked ? 24 : Math.max(24, series.length * 26);
-  const rowHeight = Math.max(40, barsHeight + 16);
-  const height = props.height ?? Math.max(DEFAULT_CHART_HEIGHT, labels.length * rowHeight + 48);
-  return (
-    <ChartFrame
+      empty={empty}
+      config={config}
       height={height}
-      xLabel={props.xLabel}
-      yLabel={props.yLabel}
-      loading={isQueryLoading}
-      dataView={chartDataView(series, rows)}
+      xLabel={kind === 'radar' ? undefined : props.xLabel}
+      yLabel={kind === 'radar' ? undefined : props.yLabel}
+      columns={series.map((s) => ({ key: s.key, label: s.label }))}
+      rows={rows}
     >
-      <ChartContainer
-        config={config}
-        initialDimension={{ width: 320, height }}
-        className="aspect-auto h-full w-full"
-      >
-        <RechartsBarChart accessibilityLayer data={rows} layout="vertical" barGap={2}>
-          <SeriesPatterns uid={texture.uid} count={series.length} />
-          <CartesianGrid horizontal={false} />
-          <XAxis type="number" {...AXIS_PROPS} />
-          <YAxis type="category" dataKey="category" width="auto" {...AXIS_PROPS} />
-          <ChartTooltipPortal content={<FixedTooltipContent />} />
-          {series.length > 1 ? (
-            <ChartLegend
-              itemSorter={legendItemSorter(config, series)}
-              content={<ChartLegendContent className="flex-wrap gap-x-4 gap-y-1" />}
-            />
-          ) : null}
-          {series.map((item, index) => (
-            <Bar
-              key={item.key}
-              dataKey={item.key}
-              fill={texture.fill(index)}
+      {isBar ? (
+        <R.BarChart accessibilityLayer data={rows} {...(isH ? { layout: 'vertical' as const } : {})} barGap={2}>
+          {media.patterns}
+          {axes}
+          {tip()}
+          {legend}
+          {series.map((s, i) => (
+            <R.Bar
+              key={s.key}
+              dataKey={s.key}
+              fill={media.fill(i)}
               maxBarSize={24}
-              radius={stacked && index !== series.length - 1 ? 0 : [0, 4, 4, 0]}
+              radius={barRadius(i)}
               {...(stacked ? { stackId: 'stack' } : {})}
               isAnimationActive={false}
             />
           ))}
-        </RechartsBarChart>
-      </ChartContainer>
-    </ChartFrame>
-  );
-}
-
-export function RadarChartRenderer({ props }: RenderProps<XYProps>) {
-  const isQueryLoading = useIsQueryLoading();
-  const { labels, series } = normalizeXY(props.labels, props.series);
-  const icons = useLegendIcons(series.length, 'line');
-  if (!hasData(labels, series)) {
-    return isQueryLoading ? <ChartLoading height={props.height} /> : null;
-  }
-  const config = buildConfig(series, icons);
-  const rows = buildRows(labels, series);
-  return (
-    <ChartFrame
-      height={props.height}
-      loading={isQueryLoading}
-      dataView={chartDataView(series, rows)}
-    >
-      <ChartContainer
-        config={config}
-        initialDimension={{ width: 320, height: props.height ?? DEFAULT_CHART_HEIGHT }}
-        className="aspect-auto h-full w-full"
-      >
-        <RechartsRadarChart accessibilityLayer data={rows}>
-          <PolarGrid />
-          <PolarAngleAxis dataKey="category" tick={{ fontSize: 'var(--text-xs)' }} />
-          <PolarRadiusAxis tick={false} axisLine={false} />
-          <ChartTooltipPortal content={<FixedTooltipContent />} />
-          {series.length > 1 ? (
-            <ChartLegend
-              itemSorter={legendItemSorter(config, series)}
-              content={<ChartLegendContent className="flex-wrap gap-x-4 gap-y-1" />}
-            />
-          ) : null}
-          {series.map((item, index) => (
-            <Radar
-              key={item.key}
-              dataKey={item.key}
-              stroke={seriesTone(index)}
-              {...(seriesDash(index) ? { strokeDasharray: seriesDash(index) as string } : {})}
-              fill={seriesTone(index)}
-              fillOpacity={0.12}
-              strokeWidth={2}
-              isAnimationActive={false}
+        </R.BarChart>
+      ) : kind === 'line' ? (
+        <R.LineChart accessibilityLayer data={rows}>
+          {axes}
+          {tip()}
+          {legend}
+          {series.map((s, i) => (
+            <R.Line
+              key={s.key}
+              type={curve}
+              dataKey={s.key}
+              dot={false}
+              activeDot={ACTIVE_DOT}
+              connectNulls={false}
+              {...stroke(i)}
             />
           ))}
-        </RechartsRadarChart>
-      </ChartContainer>
+        </R.LineChart>
+      ) : kind === 'area' ? (
+        <R.AreaChart accessibilityLayer data={rows}>
+          {axes}
+          {tip()}
+          {legend}
+          {series.map((s, i) => (
+            <R.Area
+              key={s.key}
+              type={curve}
+              dataKey={s.key}
+              fill={tone(i)}
+              fillOpacity={0.12}
+              activeDot={ACTIVE_DOT}
+              connectNulls={false}
+              {...stroke(i)}
+            />
+          ))}
+        </R.AreaChart>
+      ) : (
+        <R.RadarChart accessibilityLayer data={rows}>
+          <R.PolarGrid />
+          <R.PolarAngleAxis dataKey="category" tick={{ fontSize: 'var(--text-xs)' }} />
+          <R.PolarRadiusAxis tick={false} axisLine={false} />
+          {tip()}
+          {legend}
+          {series.map((s, i) => (
+            <R.Radar key={s.key} dataKey={s.key} fill={tone(i)} fillOpacity={0.12} {...stroke(i)} />
+          ))}
+        </R.RadarChart>
+      )}
     </ChartFrame>
   );
 }
 
-function sliceConfig(slices: SliceInput[], icons: readonly ComponentType[]): ChartConfig {
-  return Object.fromEntries(
-    slices.map((slice, index) => [
-      slice.key,
-      { label: slice.label, color: seriesTone(index), icon: icons[index] ?? (() => null) },
-    ]),
+type SliceKind = 'pie' | 'radial' | 'bar';
+
+function SliceChartShell({ kind, props }: { kind: SliceKind; props: SliceProps }) {
+  const rawVals = asArray(props.values ?? []);
+  const rawSlices = asArray(props.labels ?? []).flatMap((cat, i) =>
+    typeof cat === 'string' && cat ? [{ cat, val: finiteVal(rawVals[i]), origIdx: i }] : [],
   );
-}
-
-function sliceDataView(slices: SliceInput[]) {
-  return <ChartDataView columns={[{ key: 'value', label: '数值' }]} rows={sliceRows(slices)} />;
-}
-
-export function PieChartRenderer({
-  props,
-}: RenderProps<{
-  labels: string[];
-  values: number[];
-  variant?: 'pie' | 'donut';
-  appearance?: 'circular' | 'semiCircular';
-}>) {
-  const isQueryLoading = useIsQueryLoading();
-  const slices = buildSlices(asArray(props.labels ?? []), asArray(props.values ?? []));
-  const texture = useSeriesTexture();
-  const icons = useLegendIcons(slices.length, 'fill');
-  const config = sliceConfig(slices, icons);
-  const visible = slices
-    .map((slice, index) => ({ ...slice, index }))
-    .filter((slice) => slice.value !== null);
-  if (visible.length === 0) {
-    return isQueryLoading ? <ChartLoading /> : null;
-  }
-  const variant = props.variant ?? 'pie';
-  const appearance = props.appearance ?? 'circular';
-  const donut = variant === 'donut';
-  const semiCircular = appearance === 'semiCircular';
+  const slices = dedupeEntries(rawSlices, (s) => s.cat).map(({ item, label }, i) => ({
+    key: `s${item.origIdx}`,
+    label,
+    value: item.val,
+    index: i,
+  }));
+  const media = useChartMedia(slices.length, 'fill');
+  const visible = slices.filter((s): s is typeof s & { value: number } => s.value !== null);
+  const config = buildConfig(slices, media.icons);
+  const variant = kind === 'pie' ? (props.variant ?? 'pie') : undefined;
+  const appearance = kind === 'pie' ? (props.appearance ?? 'circular') : undefined;
+  const semi = appearance === 'semiCircular';
+  const cells = visible.map((s) => <R.Cell key={s.key} fill={media.fill(s.index)} />);
   return (
     <ChartFrame
-      loading={isQueryLoading}
+      empty={visible.length === 0}
+      config={config}
+      height={kind === 'bar' ? (slices.length > 4 ? 112 : 96) : undefined}
       dataVariant={variant}
       dataAppearance={appearance}
-      dataView={sliceDataView(slices)}
+      columns={[{ key: 'value', label: '数值' }]}
+      rows={slices.map((s) => ({ category: s.label, value: s.value }))}
     >
-      <ChartContainer
-        config={config}
-        initialDimension={{ width: 320, height: DEFAULT_CHART_HEIGHT }}
-        className="aspect-auto h-full w-full"
-      >
-        <RechartsPieChart accessibilityLayer>
-          <SeriesPatterns uid={texture.uid} count={slices.length} />
-          <ChartTooltipPortal content={<FixedTooltipContent hideLabel />} />
-          <Pie
-            data={visible.map((slice) => ({ ...slice, value: slice.value as number }))}
+      {kind === 'pie' ? (
+        <R.PieChart accessibilityLayer>
+          {media.patterns}
+          {tip({ hideLabel: true })}
+          <R.Pie
+            data={visible}
             dataKey="value"
             nameKey="key"
-            innerRadius={donut ? '55%' : 0}
+            innerRadius={variant === 'donut' ? '55%' : 0}
             outerRadius="78%"
-            startAngle={semiCircular ? 180 : 0}
-            endAngle={semiCircular ? 0 : 360}
-            cy={semiCircular ? '75%' : '50%'}
+            startAngle={semi ? 180 : 0}
+            endAngle={semi ? 0 : 360}
+            cy={semi ? '75%' : '50%'}
             stroke="var(--color-surface)"
             strokeWidth={2}
             isAnimationActive={false}
           >
-            {visible.map((slice) => (
-              <Cell key={slice.key} fill={texture.fill(slice.index)} />
-            ))}
-          </Pie>
-          <ChartLegend
-            itemSorter={legendItemSorter(config)}
-            content={<ChartLegendContent nameKey="key" className="flex-wrap gap-x-4 gap-y-1" />}
-          />
-        </RechartsPieChart>
-      </ChartContainer>
-    </ChartFrame>
-  );
-}
-
-export function RadialChartRenderer({
-  props,
-}: RenderProps<{ labels: string[]; values: number[] }>) {
-  const isQueryLoading = useIsQueryLoading();
-  const slices = buildSlices(asArray(props.labels ?? []), asArray(props.values ?? []));
-  const texture = useSeriesTexture();
-  const icons = useLegendIcons(slices.length, 'fill');
-  const config = sliceConfig(slices, icons);
-  const visible = slices
-    .map((slice, index) => ({ ...slice, index }))
-    .filter((slice) => slice.value !== null);
-  if (visible.length === 0) {
-    return isQueryLoading ? <ChartLoading /> : null;
-  }
-  return (
-    <ChartFrame loading={isQueryLoading} dataView={sliceDataView(slices)}>
-      <ChartContainer
-        config={config}
-        initialDimension={{ width: 320, height: DEFAULT_CHART_HEIGHT }}
-        className="aspect-auto h-full w-full"
-      >
-        <RadialBarChart
+            {cells}
+          </R.Pie>
+          {chartLegend(config, { nameKey: 'key' })}
+        </R.PieChart>
+      ) : kind === 'radial' ? (
+        <R.RadialBarChart accessibilityLayer data={visible} innerRadius="24%" outerRadius="82%" barSize={12}>
+          {media.patterns}
+          <R.RadialBar dataKey="value" background isAnimationActive={false}>
+            {cells}
+          </R.RadialBar>
+          {tip({ hideLabel: true })}
+          {chartLegend(config, { nameKey: 'key', sort: false })}
+        </R.RadialBarChart>
+      ) : (
+        <R.BarChart
           accessibilityLayer
-          data={visible.map((slice) => ({ ...slice, value: slice.value as number }))}
-          innerRadius="24%"
-          outerRadius="82%"
-          barSize={12}
-        >
-          <SeriesPatterns uid={texture.uid} count={slices.length} />
-          <RadialBar dataKey="value" background isAnimationActive={false}>
-            {visible.map((slice) => (
-              <Cell key={slice.key} fill={texture.fill(slice.index)} />
-            ))}
-          </RadialBar>
-          <ChartTooltipPortal content={<FixedTooltipContent hideLabel />} />
-          <ChartLegend
-            content={<ChartLegendContent nameKey="key" className="flex-wrap gap-x-4 gap-y-1" />}
-          />
-        </RadialBarChart>
-      </ChartContainer>
-    </ChartFrame>
-  );
-}
-
-export function SingleStackedBarChartRenderer({
-  props,
-}: RenderProps<{ labels: string[]; values: number[] }>) {
-  const isQueryLoading = useIsQueryLoading();
-  const slices = buildSlices(asArray(props.labels ?? []), asArray(props.values ?? []));
-  const texture = useSeriesTexture();
-  const icons = useLegendIcons(slices.length, 'fill');
-  const config = sliceConfig(slices, icons);
-  const visible = slices
-    .map((slice, index) => ({ ...slice, index }))
-    .filter((slice) => slice.value !== null);
-  const compactHeight = slices.length > 4 ? 112 : 96;
-  if (visible.length === 0) {
-    return isQueryLoading ? <ChartLoading height={compactHeight} /> : null;
-  }
-  const row = Object.fromEntries(visible.map((slice) => [slice.key, slice.value as number]));
-  return (
-    <ChartFrame height={compactHeight} loading={isQueryLoading} dataView={sliceDataView(slices)}>
-      <ChartContainer
-        config={config}
-        initialDimension={{ width: 320, height: compactHeight }}
-        className="aspect-auto h-full w-full"
-      >
-        <RechartsBarChart
-          accessibilityLayer
-          data={[{ category: 'total', ...row }]}
+          data={[{ category: 'total', ...Object.fromEntries(visible.map((s) => [s.key, s.value])) }]}
           layout="vertical"
           barSize={28}
         >
-          <SeriesPatterns uid={texture.uid} count={slices.length} />
-          <XAxis type="number" hide />
-          <YAxis type="category" dataKey="category" hide />
-          <ChartTooltipPortal content={<FixedTooltipContent />} />
-          <ChartLegend content={<ChartLegendContent className="flex-wrap gap-x-4 gap-y-1" />} />
-          {visible.map((slice, position) => (
-            <Bar
-              key={slice.key}
-              dataKey={slice.key}
+          {media.patterns}
+          <R.XAxis type="number" hide />
+          <R.YAxis type="category" dataKey="category" hide />
+          {tip()}
+          {chartLegend(config, { sort: false })}
+          {visible.map((s, pos) => (
+            <R.Bar
+              key={s.key}
+              dataKey={s.key}
               stackId="stack"
-              fill={texture.fill(slice.index)}
-              radius={segmentRadius(position, visible.length)}
+              fill={media.fill(s.index)}
+              radius={pos === 0 ? [4, 0, 0, 4] : pos === visible.length - 1 ? [0, 4, 4, 0] : 0}
               isAnimationActive={false}
             />
           ))}
-        </RechartsBarChart>
-      </ChartContainer>
+        </R.BarChart>
+      )}
     </ChartFrame>
   );
 }
 
-type ScatterDataset = { name: string; data: Array<{ x: number; y: number; z?: number }> };
-
-export function ScatterChartRenderer({
-  props,
-}: RenderProps<{ datasets: unknown[]; xLabel?: string; yLabel?: string }>) {
-  const isQueryLoading = useIsQueryLoading();
-  const datasets: ScatterDataset[] = (props.datasets ?? [])
-    .map((node) => childProps<{ name?: string; points?: unknown[] }>(node))
-    .filter((dataset): dataset is { name?: string; points?: unknown[] } => !!dataset)
-    .map((dataset) => ({
-      name: dataset.name ?? '',
-      data: asArray(dataset.points ?? [])
-        .map((point) => childProps<{ x: number; y: number; z?: number }>(point))
-        .filter((point): point is { x: number; y: number; z?: number } => !!point)
-        .map((point) => ({
-          x: Number(point.x),
-          y: Number(point.y),
-          ...(point.z != null ? { z: Number(point.z) } : {}),
-        }))
-        .filter((point) => Number.isFinite(point.x) && Number.isFinite(point.y)),
-    }))
-    .filter((dataset) => dataset.data.length > 0);
-  const icons = useLegendIcons(datasets.length, 'fill');
-  if (datasets.length === 0) {
-    return isQueryLoading ? <ChartLoading /> : null;
-  }
-  const config: ChartConfig = Object.fromEntries(
-    datasets.map((dataset, index) => [
-      `s${index}`,
-      {
-        label: dataset.name || `series-${index}`,
-        color: seriesTone(index),
-        icon: icons[index] ?? (() => null),
-      },
-    ]),
+function ScatterChart({ props }: RenderProps<{ datasets: unknown[]; xLabel?: string; yLabel?: string }>) {
+  const datasets = (props.datasets ?? []).flatMap((n, idx) => {
+    const raw = childProps<{ name?: string; points?: unknown[] }>(n);
+    if (!raw) return [];
+    const data = asArray(raw.points ?? []).flatMap((p) => {
+      const pt = childProps<{ x: number; y: number; z?: number }>(p);
+      if (!pt) return [];
+      const x = Number(pt.x);
+      const y = Number(pt.y);
+      return Number.isFinite(x) && Number.isFinite(y) ? [{ x, y, ...(pt.z != null ? { z: Number(pt.z) } : {}) }] : [];
+    });
+    return data.length > 0 ? [{ key: `s${idx}`, name: raw.name ?? '', data }] : [];
+  });
+  const media = useChartMedia(datasets.length, 'fill');
+  const config = buildConfig(
+    datasets.map((d, i) => ({ key: d.key, label: d.name || `series-${i}` })),
+    media.icons,
   );
-  const rows: ChartRow[] = datasets.flatMap((dataset, datasetIndex) =>
-    dataset.data.map((point, pointIndex) => ({
-      category: `${dataset.name || `series-${datasetIndex}`} #${pointIndex + 1}`,
-      x: point.x,
-      y: point.y,
-      z: point.z ?? null,
+  const rows: ChartRow[] = datasets.flatMap((d, di) =>
+    d.data.map((p, pi) => ({
+      category: `${d.name || `series-${di}`} #${pi + 1}`,
+      x: p.x,
+      y: p.y,
+      z: p.z ?? null,
     })),
   );
   return (
     <ChartFrame
+      empty={datasets.length === 0}
+      config={config}
       xLabel={props.xLabel}
       yLabel={props.yLabel}
-      loading={isQueryLoading}
-      dataView={
-        <ChartDataView
-          columns={[
-            { key: 'x', label: 'X' },
-            { key: 'y', label: 'Y' },
-            { key: 'z', label: 'Z' },
-          ]}
-          rows={rows}
-          label="数据点"
-        />
-      }
+      columns={[
+        { key: 'x', label: 'X' },
+        { key: 'y', label: 'Y' },
+        { key: 'z', label: 'Z' },
+      ]}
+      rows={rows}
+      rowLabel="数据点"
     >
-      <ChartContainer
-        config={config}
-        initialDimension={{ width: 320, height: DEFAULT_CHART_HEIGHT }}
-        className="aspect-auto h-full w-full"
-      >
-        <RechartsScatterChart accessibilityLayer>
-          <CartesianGrid />
-          <XAxis
-            type="number"
-            dataKey="x"
-            {...AXIS_PROPS}
-            {...(props.xLabel ? { name: props.xLabel } : {})}
+      <R.ScatterChart accessibilityLayer>
+        <R.CartesianGrid />
+        <R.XAxis type="number" dataKey="x" {...AXIS} {...(props.xLabel ? { name: props.xLabel } : {})} />
+        <R.YAxis type="number" dataKey="y" width="auto" {...AXIS} {...(props.yLabel ? { name: props.yLabel } : {})} />
+        {tip({ hideLabel: true, nameFormatter: (name) => name })}
+        {datasets.length > 1 ? chartLegend(config, { nameKey: 'value' }) : null}
+        {datasets.map((d, i) => (
+          <R.Scatter
+            key={d.key}
+            name={d.key}
+            data={d.data}
+            fill={tone(i)}
+            shape={SCATTER_SHAPES[i % SCATTER_SHAPES.length] ?? 'circle'}
+            isAnimationActive={false}
           />
-          <YAxis
-            type="number"
-            dataKey="y"
-            width="auto"
-            {...AXIS_PROPS}
-            {...(props.yLabel ? { name: props.yLabel } : {})}
-          />
-          <ChartTooltipPortal
-            content={<FixedTooltipContent hideLabel nameFormatter={(name) => name} />}
-          />
-          {datasets.length > 1 ? (
-            <ChartLegend
-              itemSorter={legendItemSorter(config)}
-              content={<ChartLegendContent nameKey="value" className="flex-wrap gap-x-4 gap-y-1" />}
-            />
-          ) : null}
-          {datasets.map((dataset, index) => {
-            const seriesKey = `s${index}`;
-            return (
-              <Scatter
-                key={seriesKey}
-                name={seriesKey}
-                data={dataset.data}
-                fill={seriesTone(index)}
-                shape={SCATTER_SHAPES[index % SCATTER_SHAPES.length] ?? 'circle'}
-                isAnimationActive={false}
-              />
-            );
-          })}
-        </RechartsScatterChart>
-      </ChartContainer>
+        ))}
+      </R.ScatterChart>
     </ChartFrame>
   );
 }
 
-export function SeriesRenderer() {
-  return null;
-}
-export function SliceRenderer() {
-  return null;
-}
-export function PointRenderer() {
-  return null;
-}
-export function ScatterSeriesRenderer() {
-  return null;
-}
+const xy =
+  (kind: XYKind) =>
+  ({ props }: RenderProps<XYProps>) => <XYChartShell kind={kind} props={props} />;
+const sl =
+  (kind: SliceKind) =>
+  ({ props }: RenderProps<SliceProps>) => <SliceChartShell kind={kind} props={props} />;
+
+export const CHART_RENDERERS: Record<string, AnyRenderer> = {
+  BarChart: xy('bar'),
+  LineChart: xy('line'),
+  AreaChart: xy('area'),
+  HorizontalBarChart: xy('hbar'),
+  RadarChart: xy('radar'),
+  PieChart: sl('pie'),
+  RadialChart: sl('radial'),
+  SingleStackedBarChart: sl('bar'),
+  ScatterChart,
+};

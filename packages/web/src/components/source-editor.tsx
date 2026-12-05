@@ -3,9 +3,7 @@ import { cn } from '../lib/cn.js';
 import type { SourceEditorProps } from './source-editor-props.js';
 import { Textarea } from './ui/textarea.js';
 
-const LazySourceEditor = lazy(() =>
-  import('./source-editor-inner.js').then((module) => ({ default: module.SourceEditorInner })),
-);
+const LazySourceEditor = lazy(() => import('./source-editor-inner.js').then((m) => ({ default: m.SourceEditorInner })));
 
 export function SourceEditor({
   value,
@@ -20,6 +18,15 @@ export function SourceEditor({
   className,
   onBlur,
 }: SourceEditorProps) {
+  const shared = {
+    id,
+    value,
+    onBlur,
+    'aria-label': ariaLabel,
+    'aria-describedby': ariaDescribedBy,
+    disabled,
+    readOnly,
+  };
   return (
     <div
       data-slot="source-editor"
@@ -37,32 +44,10 @@ export function SourceEditor({
     >
       <Suspense
         fallback={
-          <Textarea
-            id={id}
-            variant="bare"
-            value={value}
-            onValueChange={onChange}
-            onBlur={onBlur}
-            aria-label={ariaLabel}
-            aria-describedby={ariaDescribedBy}
-            aria-invalid={ariaInvalid || undefined}
-            disabled={disabled}
-            readOnly={readOnly}
-          />
+          <Textarea {...shared} variant="bare" onValueChange={onChange} aria-invalid={ariaInvalid || undefined} />
         }
       >
-        <LazySourceEditor
-          value={value}
-          onChange={onChange}
-          id={id}
-          aria-label={ariaLabel}
-          aria-describedby={ariaDescribedBy}
-          aria-invalid={ariaInvalid}
-          disabled={disabled}
-          readOnly={readOnly}
-          language={language}
-          onBlur={onBlur}
-        />
+        <LazySourceEditor {...shared} onChange={onChange} aria-invalid={ariaInvalid} language={language} />
       </Suspense>
     </div>
   );

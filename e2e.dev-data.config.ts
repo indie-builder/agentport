@@ -3,9 +3,7 @@ import type { E2EConfig } from 'e2e';
 
 const appUrl = process.env.E2E_APP_URL;
 if (!appUrl) {
-  throw new Error(
-    'E2E_APP_URL is required for the dev dataset: point it at the prepared app instance',
-  );
+  throw new Error('E2E_APP_URL is required for the dev dataset: point it at the prepared app instance');
 }
 
 export default {

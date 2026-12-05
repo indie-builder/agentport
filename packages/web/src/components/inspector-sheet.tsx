@@ -5,7 +5,7 @@ import { guardedOpenChange } from '../lib/dialog-guard.js';
 import { Button } from './ui/button.js';
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from './ui/sheet.js';
 
-const INSPECTOR_SIZE = {
+const SIZE = {
   sm: 'data-[side=right]:sm:max-w-[480px]',
   md: 'data-[side=right]:sm:max-w-[560px]',
   lg: 'data-[side=right]:sm:max-w-[640px]',
@@ -51,7 +51,7 @@ export function InspectorSheet({
     >
       <SheetContent
         showCloseButton={false}
-        className={cn('gap-0 data-[side=right]:w-full', INSPECTOR_SIZE[size], className)}
+        className={cn('gap-0 data-[side=right]:w-full', SIZE[size], className)}
         {...(finalFocus === undefined ? {} : { finalFocus })}
       >
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-line px-5 py-4">
@@ -60,26 +60,20 @@ export function InspectorSheet({
               <SheetTitle>{title}</SheetTitle>
               {eyebrow}
             </div>
-            {description ? (
-              <SheetDescription className="mt-1">{description}</SheetDescription>
-            ) : null}
+            {description && <SheetDescription className="mt-1">{description}</SheetDescription>}
           </div>
           <div className="flex shrink-0 items-center gap-1.5">
             {actions}
             <SheetClose
               disabled={closeDisabled}
-              render={
-                <Button variant="ghost" size="icon-sm" aria-label="关闭" className="-mr-1.5" />
-              }
+              render={<Button variant="ghost" size="icon-sm" aria-label="关闭" className="-mr-1.5" />}
             >
               <X className="size-3" aria-hidden="true" />
             </SheetClose>
           </div>
         </div>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">
-          {children}
-        </div>
-        {footer ? <div className="shrink-0 border-t border-line px-5 py-3.5">{footer}</div> : null}
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-5 py-4">{children}</div>
+        {footer && <div className="shrink-0 border-t border-line px-5 py-3.5">{footer}</div>}
       </SheetContent>
     </Sheet>
   );

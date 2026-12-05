@@ -1,102 +1,74 @@
-import type { ConnectorCatalogItem, Server } from '@agentport/shared';
+import type * as S from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
-import {
-  CircleAlert,
-  CircleCheck,
-  EllipsisVertical,
-  LibraryBig,
-  LoaderCircle,
-  Plus,
-  Upload,
-} from 'lucide-react';
+import { createMenuController } from '@ui-sdk/react/menu';
+import * as I from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
-import { CursorListFooter } from '../../components/cursor-list-footer.js';
-import { type DataColumn, DataTable } from '../../components/data-table.js';
+import { CrudCollection } from '../../components/crud-collection.js';
+import type { DataColumn } from '../../components/data-table.js';
+import { useInspector } from '../../components/detail-inspector.js';
 import { FilterSelect } from '../../components/filter-select.js';
-import { RecordRows } from '../../components/record-rows.js';
-import { ResourcePage } from '../../components/resource-page.js';
-import {
-  type EmptyFilterChip,
-  EmptyState,
-  ErrorState,
-  LoadingState,
-} from '../../components/states.js';
+import * as ST from '../../components/states.js';
 import { Button } from '../../components/ui/button.js';
-import { Card, CardAction, CardContent, CardHeader, CardTitle } from '../../components/ui/card.js';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuTrigger,
-} from '../../components/ui/dropdown-menu.js';
+import * as DM from '../../components/ui/dropdown-menu.js';
 import { createFileInputController, FileInput } from '../../components/ui/file-input.js';
 import { Popover, PopoverContent, PopoverTrigger } from '../../components/ui/popover.js';
-import { type ListView, ViewToggle } from '../../components/view-toggle.js';
+import type { ListView } from '../../components/view-toggle.js';
 import { can } from '../../lib/access.js';
 import { cn } from '../../lib/cn.js';
 import { formatDateTime, formatRelative, shortId } from '../../lib/format.js';
 import { errorMessage } from '../../lib/orpc.js';
-import {
-  connectorCatalogQuery,
-  meQuery,
-  useAgents,
-  useDrainPages,
-  useImportMcpFile,
-  useRuntimeEnvironments,
-  useServers,
-  useTestServer,
-} from '../../lib/queries.js';
+import * as Q from '../../lib/queries.js';
 import { toast, toastError, toastSuccess } from '../../lib/toast.js';
-import { ConnectionDialog } from './connection-dialog.js';
-import { ConnectorCatalogDialog } from './connector-catalog-dialog.js';
-import { DeleteServerDialog } from './delete-server-dialog.js';
-import { ServerActions } from './server-actions.js';
-import { ServerFormDialog } from './server-form-dialog.js';
-import { kindMeta, type LastTest } from './shared.js';
-import { TestEnvironmentDialog } from './test-environment-dialog.js';
-import { ToolCatalogDialog } from './tool-catalog-dialog.js';
+import {
+  ConnectorCatalogDialog,
+  DeleteServerDialog,
+  detailOf,
+  KIND_META,
+  type LastTest,
+  ServerFormDialog,
+} from './server-dialogs.js';
+import { ConnectionDialog, TestEnvironmentDialog, ToolCatalogDialog } from './tool-dialogs.js';
 import { ToolEditorDialog } from './tool-editor-dialog.js';
 
-type ListedKind = Exclude<Server['kind'], 'knowledge'>;
+type ListedKind = Exclude<S.Server['kind'], 'knowledge'>;
+type Modal =
+  | null
+  | { k: 'form'; server: S.Server | null; initial?: S.ConnectorCatalogItem | null }
+  | { k: 'catalog' }
+  | { k: 'tools' | 'toolCatalog' | 'conn' | 'del' | 'testEnv'; server: S.Server };
 
-function detailOf(server: Server): string {
-  switch (server.kind) {
-    case 'stdio':
-      return [server.command, ...server.args].join(' ');
-    case 'http':
-      return server.url;
-    case 'generated':
-      return server.baseUrl;
-    case 'knowledge':
-      return server.config.knowledgeBaseId;
-    case 'data_domain':
-      return server.config.dataDomainId;
-  }
-}
-
-function toolCountOf(server: Server, lastTest: LastTest | null): number | null {
-  const result = lastTest?.result ?? null;
-  return result ? (result.ok ? result.tools.length : null) : (server.lastToolCount ?? null);
-}
+const KIND_OPTS = [
+  { value: 'all', label: '全部来源' },
+  ...(['stdio', 'http', 'generated', 'data_domain'] as const).map((v) => ({
+    value: v,
+    label: KIND_META[v].label,
+  })),
+];
+const toolCountOf = (s: S.Server, t: LastTest | null) =>
+  t?.result ? (t.result.ok ? t.result.tools.length : null) : (s.lastToolCount ?? null);
+const col = (
+  id: string,
+  header: string,
+  width: string,
+  cell: NonNullable<DataColumn<S.Server>['cell']>,
+  extra?: Pick<DataColumn<S.Server>, 'locked' | 'numeric' | 'align'>,
+): DataColumn<S.Server> => ({ id, header, width, cell, ...extra });
 
 export function ServersPage() {
-  const me = useQuery(meQuery);
-  const canCreate = can(me.data, 'servers.create');
-  const canImport = can(me.data, 'servers.import');
-  const canUpdate = can(me.data, 'servers.update');
-  const canDelete = can(me.data, 'servers.delete');
-  const canTest = can(me.data, 'servers.test');
-  const canTools = can(me.data, 'servers.tools.manage');
-  const canTokens = can(me.data, 'servers.tokens.read');
-  const servers = useServers();
-  const catalog = useQuery(connectorCatalogQuery);
-  const agents = useAgents();
-  const environments = useRuntimeEnvironments();
-  useDrainPages(environments);
-  const test = useTestServer();
-  const importMcp = useImportMcpFile();
+  const me = useQuery(Q.meQuery);
+  const allow = (p: Parameters<typeof can>[1]) => can(me.data, p);
+  const canCreate = allow('servers.create');
+  const canImport = allow('servers.import');
+  const canUpdate = allow('servers.update');
+  const canTest = allow('servers.test');
+  const servers = Q.useServers();
+  const catalog = useQuery(Q.connectorCatalogQuery);
+  const agents = Q.useAgents();
+  const envs = Q.useRuntimeEnvironments();
+  Q.useDrainPages(envs);
+  const test = Q.useTestServer();
+  const importMcp = Q.useImportMcpFile();
   const search = useSearch({ from: '/_shell/servers' });
   const navigate = useNavigate({ from: '/servers' });
   const query = search.q ?? '';
@@ -111,242 +83,161 @@ export function ServersPage() {
       view?: ListView | undefined;
     },
     replace = false,
-  ): void => {
-    void navigate({ to: '/servers', search: (previous) => ({ ...previous, ...patch }), replace });
-  };
-  const setView = (next: ListView): void => {
-    setFilter({ view: next === 'cards' ? undefined : next });
-  };
-  const [formOpen, setFormOpen] = useState(false);
-  const [editing, setEditing] = useState<Server | null>(null);
-  const [deleting, setDeleting] = useState<Server | null>(null);
-  const [connection, setConnection] = useState<Server | null>(null);
-  const [toolServer, setToolServer] = useState<Server | null>(null);
-  const [catalogServer, setCatalogServer] = useState<Server | null>(null);
-  const [catalogOpen, setCatalogOpen] = useState(false);
-  const [catalogInitial, setCatalogInitial] = useState<ConnectorCatalogItem | null>(null);
-  const [tested, setTested] = useState<Map<string, LastTest>>(() => new Map());
-  const [testingServer, setTestingServer] = useState<Server | null>(null);
-  const createButtonRef = useRef<HTMLButtonElement>(null);
-  const moreTriggerRef = useRef<HTMLButtonElement>(null);
-  const [importController] = useState(createFileInputController);
-  const triggerRef = useRef<HTMLElement | null>(null);
-  const focusTrigger = (): HTMLElement | null =>
-    triggerRef.current?.isConnected
-      ? triggerRef.current
-      : (createButtonRef.current ?? moreTriggerRef.current);
+  ) => void navigate({ to: '/servers', search: (prev) => ({ ...prev, ...patch }), replace });
 
-  const catalogTest = catalogServer ? tested.get(catalogServer.id) : undefined;
+  const inspector = useInspector<S.Server>();
+  const [modal, setModal] = useState<Modal>(null);
+  const [tested, setTested] = useState<Map<string, LastTest>>(() => new Map());
+  const createBtnRef = useRef<HTMLButtonElement>(null);
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
+  const [importCtrl] = useState(createFileInputController);
+  const [rowMenu] = useState(() => createMenuController<S.Server>());
+  const focusBack = () =>
+    triggerRef.current?.isConnected ? triggerRef.current : (createBtnRef.current ?? moreRef.current);
+
   const all = servers.data ?? [];
   const fullyLoaded = servers.data !== undefined && !servers.hasNextPage;
-  const environmentList = environments.data ?? [];
-  const environmentsLoading = environments.isFetching && environments.data === undefined;
-  const environmentsError = environments.isError ? environments.error : null;
-
-  const catalogNames = useMemo(
-    () => new Map((catalog.data ?? []).map((item) => [item.slug, item.name])),
-    [catalog.data],
-  );
+  const catalogNames = useMemo(() => new Map((catalog.data ?? []).map((i) => [i.slug, i.name])), [catalog.data]);
+  const displayName = (s: S.Server) => catalogNames.get(s.name) ?? s.name;
 
   const filtered = useMemo(() => {
     const needle = query.trim().toLowerCase();
     return all
-      .filter((server) => {
-        if (kind !== 'all' && server.kind !== kind) return false;
-        return [server.name, catalogNames.get(server.name), server.description, detailOf(server)]
-          .filter(Boolean)
-          .join(' ')
-          .toLowerCase()
-          .includes(needle);
-      })
-      .sort((left, right) =>
+      .filter(
+        (s) =>
+          (kind === 'all' || s.kind === kind) &&
+          [s.name, catalogNames.get(s.name), s.description, detailOf(s)]
+            .filter(Boolean)
+            .join(' ')
+            .toLowerCase()
+            .includes(needle),
+      )
+      .sort((a, b) =>
         sort === 'name'
-          ? (catalogNames.get(left.name) ?? left.name).localeCompare(
-              catalogNames.get(right.name) ?? right.name,
-              'zh-CN',
-            )
-          : Date.parse(right.createdAt) - Date.parse(left.createdAt),
+          ? (catalogNames.get(a.name) ?? a.name).localeCompare(catalogNames.get(b.name) ?? b.name, 'zh-CN')
+          : Date.parse(b.createdAt) - Date.parse(a.createdAt),
       );
   }, [all, catalogNames, kind, query, sort]);
 
-  const agentCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const agent of agents.data ?? []) {
-      for (const serverId of agent.serverIds ?? []) {
-        counts.set(serverId, (counts.get(serverId) ?? 0) + 1);
-      }
-    }
-    return counts;
-  }, [agents.data]);
-
   const agentNames = useMemo(() => {
-    const names = new Map<string, string[]>();
-    for (const agent of agents.data ?? []) {
-      for (const serverId of agent.serverIds ?? []) {
-        const list = names.get(serverId);
-        if (list) list.push(agent.name);
-        else names.set(serverId, [agent.name]);
+    const map = new Map<string, string[]>();
+    for (const a of agents.data ?? []) {
+      for (const sid of a.serverIds ?? []) {
+        const list = map.get(sid);
+        if (list) list.push(a.name);
+        else map.set(sid, [a.name]);
       }
     }
-    return names;
+    return map;
   }, [agents.data]);
 
-  const openCreate = (trigger: HTMLElement | null): void => {
-    triggerRef.current = trigger;
-    setEditing(null);
-    setCatalogInitial(null);
-    setFormOpen(true);
-  };
+  const clearTested = (id: string) =>
+    setTested((p) => {
+      const n = new Map(p);
+      n.delete(id);
+      return n;
+    });
 
-  const openEdit = (server: Server, trigger: HTMLElement | null): void => {
-    triggerRef.current = trigger;
-    setEditing(server);
-    setFormOpen(true);
-  };
-
-  const runTest = (server: Server, environmentId: string | null = null): void => {
+  const runTest = (s: S.Server, envId: string | null = null) => {
     if (test.isPending) return;
-    const runtimeEnvironmentId = server.kind === 'stdio' ? environmentId : null;
     test.mutate(
-      {
-        id: server.id,
-        runtimeEnvironmentId,
-      },
+      { id: s.id, runtimeEnvironmentId: s.kind === 'stdio' ? envId : null },
       {
         onSuccess: (result) => {
-          setTested((previous) =>
-            new Map(previous).set(server.id, { at: new Date().toISOString(), result }),
-          );
-          if (!result.ok) {
-            toastError(
-              new Error(
-                `没有连上 ${server.name}：${result.error ?? '服务没有返回原因，请检查地址与网络后重试'}`,
-              ),
-            );
-          }
+          setTested((p) => new Map(p).set(s.id, { at: new Date().toISOString(), result }));
+          if (!result.ok)
+            toastError(new Error(`没有连上 ${s.name}：${result.error ?? '服务没有返回原因，请检查地址与网络后重试'}`));
         },
-        onError: (error) => {
-          setTested((previous) =>
-            new Map(previous).set(server.id, {
+        onError: (e) => {
+          setTested((p) =>
+            new Map(p).set(s.id, {
               at: new Date().toISOString(),
-              result: { ok: false, tools: [], error: errorMessage(error), durationMs: 0 },
+              result: { ok: false, tools: [], error: errorMessage(e), durationMs: 0 },
             }),
           );
-          toastError(error);
+          toastError(e);
         },
       },
     );
   };
 
-  const startTest = (server: Server, trigger: HTMLElement): void => {
-    triggerRef.current = trigger;
-    if (server.kind === 'stdio') setTestingServer(server);
-    else runTest(server);
+  const startTest = (s: S.Server, el: HTMLElement | null) => {
+    triggerRef.current = el;
+    if (s.kind === 'stdio') setModal({ k: 'testEnv', server: s });
+    else runTest(s);
   };
 
-  const importFile = async (file: File): Promise<void> => {
-    if (file.size > 1_048_576) {
-      toastError(new Error('导入文件不能超过 1 MB，请精简后重试。'));
-      return;
-    }
+  const importFile = async (file: File) => {
+    if (file.size > 1_048_576) return toastError(new Error('导入文件不能超过 1 MB，请精简后重试。'));
     try {
-      const result = await importMcp.mutateAsync(await file.text());
-      toastSuccess(`已导入 ${result.servers.length} 个连接器`);
-      for (const warning of result.warnings) toast.info(warning);
-    } catch (error) {
-      toastError(error);
+      const res = await importMcp.mutateAsync(await file.text());
+      toastSuccess(`已导入 ${res.servers.length} 个连接器`);
+      for (const w of res.warnings) toast.info(w);
+    } catch (e) {
+      toastError(e);
     }
   };
 
-  const kindOptions = [
-    { value: 'all', label: '全部来源' },
-    { value: 'stdio', label: kindMeta.stdio.label },
-    { value: 'http', label: kindMeta.http.label },
-    { value: 'generated', label: kindMeta.generated.label },
-    { value: 'data_domain', label: kindMeta.data_domain.label },
-  ];
-
-  const renderServerStatus = (server: Server, alignEnd = false) => {
-    if (server.kind === 'data_domain') {
-      return <span className="text-sm text-muted-foreground">平台托管</span>;
-    }
-    const lastTest = tested.get(server.id) ?? null;
-    const testing = test.isPending && test.variables?.id === server.id;
-    if (testing) {
+  const renderStatus = (s: S.Server, alignEnd = false) => {
+    if (s.kind === 'data_domain') return <span className="text-sm text-muted-foreground">平台托管</span>;
+    const last = tested.get(s.id) ?? null;
+    if (test.isPending && test.variables?.id === s.id) {
       return (
         <span
-          className={cn(
-            'inline-flex items-center gap-1.5 text-sm text-muted-foreground',
-            alignEnd && 'justify-end',
-          )}
+          className={cn('inline-flex items-center gap-1.5 text-sm text-muted-foreground', alignEnd && 'justify-end')}
         >
-          <LoaderCircle className="size-3.5 shrink-0 animate-spin" aria-hidden="true" />
-          测试中…
+          <I.LoaderCircle className="size-3.5 shrink-0 animate-spin" /> 测试中…
         </span>
       );
     }
-    const result = lastTest?.result ?? null;
-    const testedAt = lastTest?.at ?? server.lastTestedAt ?? null;
-    if (!testedAt) return <span className="text-sm text-muted-foreground">未测试</span>;
-    const ok = result ? result.ok : server.lastTestOk === true;
-    const environment = result
-      ? (result.runtimeEnvironment ?? null)
-      : (server.lastTestRuntimeEnvironment ?? null);
+    const res = last?.result ?? null;
+    const at = last?.at ?? s.lastTestedAt ?? null;
+    if (!at) return <span className="text-sm text-muted-foreground">未测试</span>;
+    const ok = res ? res.ok : s.lastTestOk === true;
+    const env = res ? (res.runtimeEnvironment ?? null) : (s.lastTestRuntimeEnvironment ?? null);
+    const Icon = ok ? I.CircleCheck : I.CircleAlert;
     return (
       <div className={cn('flex min-w-0 flex-col gap-0.5', alignEnd && 'items-end')}>
-        <span
-          className={cn(
-            'inline-flex items-center gap-1.5 text-sm',
-            ok ? 'text-success' : 'text-danger',
-          )}
-        >
-          {ok ? (
-            <CircleCheck className="size-3.5 shrink-0" aria-hidden="true" />
-          ) : (
-            <CircleAlert className="size-3.5 shrink-0" aria-hidden="true" />
-          )}
-          {ok ? '试连成功' : '未能连接'}
+        <span className={cn('inline-flex items-center gap-1.5 text-sm', ok ? 'text-success' : 'text-danger')}>
+          <Icon className="size-3.5 shrink-0" /> {ok ? '试连成功' : '未能连接'}
         </span>
-        <span
-          className="font-mono text-xs tabular-nums text-muted-foreground"
-          title={formatDateTime(testedAt)}
-        >
-          {formatRelative(testedAt)}
+        <span className="font-mono text-xs tabular-nums text-muted-foreground" title={formatDateTime(at)}>
+          {formatRelative(at)}
         </span>
-        {environment ? (
+        {env && (
           <span
             className="max-w-full truncate font-mono text-xs text-muted-foreground"
-            title={`${environment.environmentName} · ${environment.versionId} · ${environment.imageId}`}
+            title={`${env.environmentName} · ${env.versionId} · ${env.imageId}`}
           >
-            环境 {environment.environmentName} · {shortId(environment.versionId)}
+            环境 {env.environmentName} · {shortId(env.versionId)}
           </span>
-        ) : null}
+        )}
       </div>
     );
   };
 
-  const renderServerAgents = (server: Server) => {
+  const renderAgents = (s: S.Server) => {
     if (agents.isError) return '未知';
     if (agents.isPending) return '加载中…';
-    const count = agentCounts.get(server.id) ?? 0;
-    if (count === 0) return 0;
-    const names = agentNames.get(server.id) ?? [];
+    const names = agentNames.get(s.id) ?? [];
+    if (!names.length) return 0;
     return (
       <Popover>
         <PopoverTrigger
-          onClick={(event) => event.stopPropagation()}
+          onClick={(e) => e.stopPropagation()}
           render={
-            <Button variant="ghost" size="none" aria-label={`查看使用该连接器的 ${count} 个专家`}>
-              <span className="px-1.5 font-normal tabular-nums">{count}</span>
+            <Button variant="ghost" size="none" aria-label={`查看使用该连接器的 ${names.length} 个专家`}>
+              <span className="px-1.5 font-normal tabular-nums">{names.length}</span>
             </Button>
           }
         />
-        <PopoverContent align="end" className="w-64" onClick={(event) => event.stopPropagation()}>
+        <PopoverContent align="end" className="w-64" onClick={(e) => e.stopPropagation()}>
           <p className="text-xs text-muted-foreground">使用该连接器的专家</p>
           <ul className="flex flex-col gap-1">
-            {names.map((name) => (
-              <li key={name} className="text-sm break-words text-fg">
-                {name}
+            {names.map((n) => (
+              <li key={n} className="text-sm break-words text-fg">
+                {n}
               </li>
             ))}
           </ul>
@@ -355,481 +246,436 @@ export function ServersPage() {
     );
   };
 
-  const renderServerActions = (server: Server) =>
-    server.kind === 'data_domain' ? null : (
-      <ServerActions
-        displayName={catalogNames.get(server.name) ?? server.name}
-        generated={server.kind === 'generated'}
-        testing={test.isPending && test.variables?.id === server.id}
-        testPending={test.isPending}
-        canTest={canTest}
-        canTools={canTools}
-        canTokens={canTokens}
-        canDelete={canDelete}
-        onTest={(trigger) => startTest(server, trigger)}
-        onCatalog={(trigger) => {
-          triggerRef.current = trigger;
-          setCatalogServer(server);
-        }}
-        onTools={(trigger) => {
-          triggerRef.current = trigger;
-          setToolServer(server);
-        }}
-        onConnection={(trigger) => {
-          triggerRef.current = trigger;
-          setConnection(server);
-        }}
-        onDelete={(trigger) => {
-          triggerRef.current = trigger;
-          setDeleting(server);
-        }}
+  const renderActions = (s: S.Server) =>
+    s.kind === 'data_domain' ? null : (
+      <DM.DropdownMenuTrigger
+        controller={rowMenu}
+        payload={s}
+        render={
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label={`操作 ${displayName(s)}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              triggerRef.current = e.currentTarget;
+            }}
+          >
+            <I.EllipsisVertical />
+          </Button>
+        }
       />
     );
 
-  const columns: DataColumn<Server>[] = [
-    {
-      id: 'name',
-      header: '名称',
-      locked: true,
-      width: 'minmax(160px,1.4fr)',
-      cell: (server) => {
-        const displayName = catalogNames.get(server.name) ?? server.name;
-        return (
-          <div className="flex min-w-0 flex-col gap-0.5">
-            {server.kind === 'data_domain' ? (
-              <span className="text-base font-medium break-words text-fg" title={displayName}>
-                {displayName}
-              </span>
-            ) : (
-              <Button
-                variant="ghost"
-                size="none"
-                aria-label={`查看连接器 ${displayName}`}
-                className="w-full min-w-0 justify-start text-left whitespace-normal"
-                onClick={(event) => openEdit(server, event.currentTarget)}
-              >
-                <span className="break-words text-base" title={displayName}>
-                  {displayName}
-                </span>
-              </Button>
-            )}
-            {displayName === server.name ? null : (
-              <code className="break-all font-mono text-xs text-muted-foreground">
-                {server.name}
-              </code>
-            )}
-          </div>
-        );
-      },
-    },
-    {
-      id: 'kind',
-      header: '来源',
-      width: '140px',
-      cell: (server) => (
-        <span className="text-sm text-muted-foreground">{kindMeta[server.kind].label}</span>
-      ),
-    },
-    {
-      id: 'address',
-      header: '地址',
-      width: 'minmax(180px,1.8fr)',
-      cell: (server) => {
-        const detail = detailOf(server);
-        return (
-          <code
-            className="block overflow-hidden text-ellipsis whitespace-nowrap font-mono text-sm text-muted-foreground"
-            title={detail}
+  const renderName = (s: S.Server, cardMode = false) => {
+    const label = displayName(s);
+    return (
+      <div className="flex min-w-0 flex-col gap-0.5">
+        {s.kind === 'data_domain' ? (
+          <span className={cn('font-medium text-fg', cardMode ? 'truncate' : 'text-base break-words')} title={label}>
+            {label}
+          </span>
+        ) : (
+          <Button
+            variant="ghost"
+            size="none"
+            aria-label={`查看连接器 ${label}`}
+            className={cn('w-full min-w-0 justify-start text-left', !cardMode && 'whitespace-normal')}
+            onClick={(e) => {
+              e.stopPropagation();
+              triggerRef.current = e.currentTarget;
+              setModal({ k: 'form', server: s });
+            }}
           >
-            {detail || '—'}
+            <span className={cardMode ? 'block min-w-0 truncate' : 'break-words text-base'} title={label}>
+              {label}
+            </span>
+          </Button>
+        )}
+        {label !== s.name && (
+          <code
+            className={cn('font-mono text-xs text-muted-foreground', cardMode ? 'truncate' : 'break-all')}
+            title={s.name}
+          >
+            {s.name}
           </code>
-        );
+        )}
+      </div>
+    );
+  };
+
+  const serverRows = (s: S.Server) => {
+    const d = detailOf(s);
+    return [
+      { label: '来源', value: KIND_META[s.kind].label },
+      {
+        label: '地址',
+        value: <span className="block truncate">{d || '—'}</span>,
+        mono: true,
+        title: d,
       },
-    },
-    {
-      id: 'status',
-      header: '连通状态',
-      width: '150px',
-      cell: (server) => renderServerStatus(server),
-    },
-    {
-      id: 'tools',
-      header: '工具',
+      { label: '连通状态', value: renderStatus(s, true) },
+      { label: '工具', value: toolCountOf(s, tested.get(s.id) ?? null) ?? '—' },
+      { label: '专家', value: renderAgents(s) },
+    ];
+  };
+
+  const columns = [
+    col('name', '名称', 'minmax(160px,1.4fr)', (s) => renderName(s), { locked: true }),
+    col('kind', '来源', '140px', (s) => (
+      <span className="text-sm text-muted-foreground">{KIND_META[s.kind].label}</span>
+    )),
+    col('address', '地址', 'minmax(180px,1.8fr)', (s) => (
+      <code
+        className="block overflow-hidden text-ellipsis whitespace-nowrap font-mono text-sm text-muted-foreground"
+        title={detailOf(s)}
+      >
+        {detailOf(s) || '—'}
+      </code>
+    )),
+    col('status', '连通状态', '150px', (s) => renderStatus(s)),
+    col('tools', '工具', '72px', (s) => toolCountOf(s, tested.get(s.id) ?? null) ?? '—', {
       numeric: true,
-      width: '72px',
-      cell: (server) => toolCountOf(server, tested.get(server.id) ?? null) ?? '—',
-    },
-    {
-      id: 'agents',
-      header: '专家',
-      numeric: true,
-      width: '72px',
-      cell: (server) => renderServerAgents(server),
-    },
-    {
-      id: 'actions',
-      header: '操作',
-      align: 'end',
-      width: '32px',
-      cell: (server) => renderServerActions(server),
-    },
+    }),
+    col('agents', '专家', '72px', renderAgents, { numeric: true }),
+    col('actions', '操作', '32px', renderActions, { align: 'end' }),
   ];
 
+  const createBtn = (ref?: typeof createBtnRef) => (
+    <Button
+      ref={ref}
+      onClick={(e) => {
+        triggerRef.current = e.currentTarget;
+        setModal({ k: 'form', server: null });
+      }}
+    >
+      <I.Plus data-icon="inline-start" /> 新建连接器
+    </Button>
+  );
+
+  const headerActions = (
+    <>
+      <FileInput
+        controller={importCtrl}
+        aria-label="导入连接器配置"
+        accept="application/json,.json"
+        disabled={importMcp.isPending}
+        className="contents"
+        onValueChange={(fs, d) => {
+          d.cancel();
+          if (fs[0]) void importFile(fs[0]);
+        }}
+      />
+      {canCreate && !(servers.data && all.length === 0) && createBtn(createBtnRef)}
+      {(canCreate || canImport) && (
+        <DM.DropdownMenu>
+          <DM.DropdownMenuTrigger
+            render={
+              <Button ref={moreRef} variant="ghost" size="icon" aria-label="更多操作">
+                <I.EllipsisVertical />
+              </Button>
+            }
+          />
+          <DM.DropdownMenuContent align="end" sideOffset={4} className="w-44">
+            <DM.DropdownMenuGroup>
+              {canCreate && (
+                <DM.DropdownMenuItem
+                  onSelect={() => {
+                    triggerRef.current = moreRef.current;
+                    setModal({ k: 'catalog' });
+                  }}
+                >
+                  <I.LibraryBig /> 浏览目录
+                </DM.DropdownMenuItem>
+              )}
+              {canImport && (
+                <DM.DropdownMenuItem
+                  disabled={importMcp.isPending}
+                  aria-busy={importMcp.isPending}
+                  onSelect={() => {
+                    triggerRef.current = moreRef.current;
+                    importCtrl.open();
+                  }}
+                >
+                  <I.Upload /> {importMcp.isPending ? '导入中…' : '导入 .mcp.json'}
+                </DM.DropdownMenuItem>
+              )}
+            </DM.DropdownMenuGroup>
+          </DM.DropdownMenuContent>
+        </DM.DropdownMenu>
+      )}
+    </>
+  );
+
+  const chips: ST.EmptyFilterChip[] = [
+    ...(query.trim()
+      ? [
+          {
+            key: 'q',
+            label: '关键词',
+            value: query.trim(),
+            onRemove: () => setFilter({ q: undefined }, true),
+          },
+        ]
+      : []),
+    ...(kind !== 'all'
+      ? [
+          {
+            key: 'kind',
+            label: '来源',
+            value: KIND_META[kind].label,
+            onRemove: () => setFilter({ kind: undefined }),
+          },
+        ]
+      : []),
+  ];
+
+  const extra = (
+    <>
+      <DM.DropdownMenu controller={rowMenu}>
+        <DM.DropdownMenuContent align="end" sideOffset={4} className="w-40" onClick={(e) => e.stopPropagation()}>
+          {(state) => {
+            const s = state.payload as S.Server | undefined;
+            if (!s) return null;
+            const testing = test.isPending && test.variables?.id === s.id;
+            return (
+              <>
+                <DM.DropdownMenuGroup>
+                  {canTest && (
+                    <DM.DropdownMenuItem disabled={test.isPending} onSelect={() => startTest(s, triggerRef.current)}>
+                      <I.Plug /> {testing ? '测试中…' : '测试连接'}
+                    </DM.DropdownMenuItem>
+                  )}
+                  <DM.DropdownMenuItem onSelect={() => setModal({ k: 'toolCatalog', server: s })}>
+                    <I.Wrench /> 工具与测试
+                  </DM.DropdownMenuItem>
+                  {s.kind === 'generated' && allow('servers.tools.manage') && (
+                    <DM.DropdownMenuItem onSelect={() => setModal({ k: 'tools', server: s })}>
+                      <I.Wrench /> 工具定义
+                    </DM.DropdownMenuItem>
+                  )}
+                  {s.kind === 'generated' && allow('servers.tokens.read') && (
+                    <DM.DropdownMenuItem onSelect={() => setModal({ k: 'conn', server: s })}>
+                      <I.KeyRound /> 连接信息
+                    </DM.DropdownMenuItem>
+                  )}
+                </DM.DropdownMenuGroup>
+                {allow('servers.delete') && (
+                  <>
+                    <DM.DropdownMenuSeparator />
+                    <DM.DropdownMenuGroup>
+                      <DM.DropdownMenuItem variant="destructive" onSelect={() => setModal({ k: 'del', server: s })}>
+                        <I.Trash2 /> 删除
+                      </DM.DropdownMenuItem>
+                    </DM.DropdownMenuGroup>
+                  </>
+                )}
+              </>
+            );
+          }}
+        </DM.DropdownMenuContent>
+      </DM.DropdownMenu>
+      {modal?.k === 'catalog' && (
+        <ConnectorCatalogDialog
+          getReturnFocus={focusBack}
+          onClose={() => setModal(null)}
+          onPick={(item) => setModal({ k: 'form', server: null, initial: item })}
+        />
+      )}
+      {modal?.k === 'form' && (
+        <ServerFormDialog
+          key={modal.server?.id ?? (modal.initial ? `catalog-${modal.initial.slug}` : 'new')}
+          getReturnFocus={focusBack}
+          server={modal.server}
+          initial={modal.initial ?? null}
+          readOnly={modal.server !== null && !canUpdate}
+          onClose={() => setModal(null)}
+          onSaved={(saved, created) => {
+            clearTested(saved.id);
+            setModal(created && saved.kind === 'generated' ? { k: 'tools', server: saved } : null);
+          }}
+        />
+      )}
+      {modal?.k === 'toolCatalog' && (
+        <ToolCatalogDialog
+          server={modal.server}
+          lastTest={tested.get(modal.server.id) ?? null}
+          pending={test.isPending}
+          testing={test.isPending && test.variables?.id === modal.server.id}
+          canTest={canTest}
+          onRetest={(el) => startTest(modal.server, el)}
+          getReturnFocus={focusBack}
+          onClose={() => setModal(null)}
+        />
+      )}
+      {modal?.k === 'tools' && (
+        <ToolEditorDialog
+          server={modal.server}
+          getReturnFocus={focusBack}
+          onClose={() => {
+            clearTested(modal.server.id);
+            setModal(null);
+          }}
+        />
+      )}
+      {modal?.k === 'testEnv' && (
+        <TestEnvironmentDialog
+          server={modal.server}
+          lastTest={tested.get(modal.server.id) ?? null}
+          environments={envs.data ?? []}
+          loading={envs.isFetching && envs.data === undefined}
+          error={envs.isError ? envs.error : null}
+          onRetry={() => void envs.refetch()}
+          getReturnFocus={focusBack}
+          onClose={() => setModal(null)}
+          onConfirm={(envId) => {
+            const srv = modal.server;
+            setModal(null);
+            runTest(srv, envId === 'default' ? null : envId);
+          }}
+        />
+      )}
+      {modal?.k === 'conn' && (
+        <ConnectionDialog server={modal.server} getReturnFocus={focusBack} onClose={() => setModal(null)} />
+      )}
+      {modal?.k === 'del' && (
+        <DeleteServerDialog server={modal.server} getReturnFocus={focusBack} onClose={() => setModal(null)} />
+      )}
+    </>
+  );
+
   return (
-    <ResourcePage
+    <CrudCollection
       section="servers"
-      query={query}
-      onQueryChange={(q) => setFilter({ q: q || undefined }, true)}
+      search={query}
+      onSearchChange={(q) => setFilter({ q: q || undefined }, true)}
       sort={sort}
       onSortChange={(next) => setFilter({ sort: next === 'newest' ? undefined : next })}
-      count={fullyLoaded ? filtered.length : undefined}
-      status={servers.status}
+      view={view}
+      onViewChange={filtered.length > 0 ? (v) => setFilter({ view: v === 'cards' ? undefined : v }) : undefined}
       menuFilters={
         <FilterSelect
           value={kind}
-          onValueChange={(next) =>
-            setFilter({ kind: next === 'all' ? undefined : (next as ListedKind) })
-          }
-          options={kindOptions}
+          onValueChange={(n) => setFilter({ kind: n === 'all' ? undefined : (n as ListedKind) })}
+          options={KIND_OPTS}
           label="按来源筛选"
           className="w-full"
         />
       }
       activeFilterCount={kind === 'all' ? 0 : 1}
-      actions={
-        <>
-          <FileInput
-            controller={importController}
-            aria-label="导入连接器配置"
-            accept="application/json,.json"
-            disabled={importMcp.isPending}
-            className="contents"
-            onValueChange={(files, details) => {
-              details.cancel();
-              const file = files[0];
-              if (file) void importFile(file);
-            }}
-          />
-          {canCreate && !(servers.data && all.length === 0) ? (
-            <Button ref={createButtonRef} onClick={(event) => openCreate(event.currentTarget)}>
-              <Plus data-icon="inline-start" /> 新建连接器
-            </Button>
-          ) : null}
-          {canCreate || canImport ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger
-                render={
-                  <Button ref={moreTriggerRef} variant="ghost" size="icon" aria-label="更多操作">
-                    <EllipsisVertical aria-hidden="true" />
-                  </Button>
-                }
-              />
-              <DropdownMenuContent align="end" sideOffset={4} className="w-44">
-                <DropdownMenuGroup>
-                  {canCreate ? (
-                    <DropdownMenuItem
-                      onSelect={() => {
-                        triggerRef.current = moreTriggerRef.current;
-                        setCatalogOpen(true);
-                      }}
-                    >
-                      <LibraryBig aria-hidden="true" /> 浏览目录
-                    </DropdownMenuItem>
-                  ) : null}
-                  {canImport ? (
-                    <DropdownMenuItem
-                      disabled={importMcp.isPending}
-                      aria-busy={importMcp.isPending}
-                      onSelect={() => {
-                        triggerRef.current = moreTriggerRef.current;
-                        importController.open();
-                      }}
-                    >
-                      <Upload aria-hidden="true" />
-                      {importMcp.isPending ? '导入中…' : '导入 .mcp.json'}
-                    </DropdownMenuItem>
-                  ) : null}
-                </DropdownMenuGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : null}
-        </>
+      filterChips={chips}
+      onClearFilters={() => setFilter({ q: undefined, kind: undefined })}
+      rows={filtered}
+      rowKey={(s) => s.id}
+      rowLabel={displayName}
+      tableLabel="连接器列表"
+      columns={columns}
+      rowInteractive={(s) => s.kind !== 'data_domain'}
+      onRowClick={inspector.open}
+      cardGridClassName="grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))]"
+      card={{ title: (s) => renderName(s, true), actions: renderActions, rows: serverRows }}
+      status={servers.status}
+      error={servers.error}
+      onRetry={() => void servers.refetch()}
+      count={fullyLoaded ? filtered.length : undefined}
+      beforeContent={
+        agents.isError ? <ST.ErrorState error={agents.error} onRetry={() => void agents.refetch()} /> : undefined
       }
-      {...(filtered.length > 0
-        ? { toolbarActions: <ViewToggle value={view} onChange={setView} /> }
-        : {})}
-    >
-      {servers.isError ? (
-        <ErrorState error={servers.error} onRetry={() => void servers.refetch()} />
-      ) : null}
-      {agents.isError ? (
-        <ErrorState error={agents.error} onRetry={() => void agents.refetch()} />
-      ) : null}
-
-      {fullyLoaded && servers.data && all.length === 0 ? (
-        <EmptyState
-          variant="stage"
-          scale="page"
-          specimen="connectors"
-          title="还没有连接器"
-          description="连接 MCP 服务或外部 HTTP API，让专家调用真实工具。"
-          action={
-            canCreate ? (
-              <Button onClick={(event) => openCreate(event.currentTarget)}>
-                <Plus data-icon="inline-start" aria-hidden="true" /> 新建连接器
-              </Button>
-            ) : undefined
-          }
-          secondaryAction={
-            canCreate ? (
+      headerActions={headerActions}
+      empty={{
+        variant: 'stage',
+        scale: 'page',
+        specimen: 'connectors',
+        title: '还没有连接器',
+        description: '连接 MCP 服务或外部 HTTP API，让专家调用真实工具。',
+        action: canCreate ? createBtn() : undefined,
+        secondaryAction: canCreate ? (
+          <Button
+            variant="outline"
+            onClick={(e) => {
+              triggerRef.current = e.currentTarget;
+              setModal({ k: 'catalog' });
+            }}
+          >
+            从目录浏览
+          </Button>
+        ) : undefined,
+        footer: canCreate ? undefined : '当前账户没有创建连接器的权限。',
+      }}
+      filteredEmpty={
+        all.length > 0
+          ? {
+              variant: 'filter',
+              scale: 'section',
+              title: '没有匹配的连接器',
+              action: (
+                <Button variant="outline" size="sm" onClick={() => setFilter({ q: undefined, kind: undefined })}>
+                  清除全部筛选
+                </Button>
+              ),
+            }
+          : undefined
+      }
+      cursorFooter={{ query: servers, errorTitle: '列表没有加载完' }}
+      inspector={{
+        item: inspector.item,
+        onClose: inspector.close,
+        triggerRef: inspector.triggerRef,
+        title: displayName,
+        description: (s) => s.description || s.name,
+        rows: serverRows,
+        footer: (s) =>
+          s.kind === 'data_domain' ? null : (
+            <div className="flex flex-wrap justify-end gap-2">
               <Button
                 variant="outline"
-                onClick={(event) => {
-                  triggerRef.current = event.currentTarget;
-                  setCatalogOpen(true);
+                size="sm"
+                onClick={() => {
+                  inspector.close();
+                  setModal({ k: 'form', server: s });
                 }}
               >
-                从目录浏览
+                {canUpdate ? '编辑' : '查看'}
               </Button>
-            ) : undefined
-          }
-          footer={canCreate ? undefined : '当前账户没有创建连接器的权限。'}
-        />
-      ) : null}
-
-      {fullyLoaded && servers.data && all.length > 0 && filtered.length === 0 ? (
-        <EmptyState
-          variant="filter"
-          scale="section"
-          title="没有匹配的连接器"
-          activeFilters={
-            [
-              ...(query.trim()
-                ? [
-                    {
-                      key: 'q',
-                      label: '关键词',
-                      value: query.trim(),
-                      onRemove: () => setFilter({ q: undefined }, true),
-                    },
-                  ]
-                : []),
-              ...(kind !== 'all'
-                ? [
-                    {
-                      key: 'kind',
-                      label: '来源',
-                      value: kindMeta[kind].label,
-                      onRemove: () => setFilter({ kind: undefined }),
-                    },
-                  ]
-                : []),
-            ] satisfies EmptyFilterChip[]
-          }
-          action={
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                setFilter({ q: undefined, kind: undefined });
-              }}
-            >
-              清除全部筛选
-            </Button>
-          }
-        />
-      ) : null}
-
-      {view === 'cards' ? (
-        servers.isPending ? (
-          <LoadingState rows={4} layout="cards" />
-        ) : servers.data && all.length > 0 && filtered.length > 0 ? (
-          <ul
-            aria-label="连接器列表"
-            className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 pt-2"
-          >
-            {filtered.map((server) => {
-              const displayName = catalogNames.get(server.name) ?? server.name;
-              const detail = detailOf(server);
-              const actions = renderServerActions(server);
-              return (
-                <li key={server.id} className="min-w-0">
-                  <Card size="sm" className="h-full">
-                    <CardHeader>
-                      <CardTitle className="min-w-0">
-                        <div className="flex min-w-0 flex-col gap-0.5">
-                          {server.kind === 'data_domain' ? (
-                            <span className="truncate font-medium text-fg" title={displayName}>
-                              {displayName}
-                            </span>
-                          ) : (
-                            <Button
-                              variant="ghost"
-                              size="none"
-                              aria-label={`查看连接器 ${displayName}`}
-                              className="w-full min-w-0 justify-start text-left"
-                              onClick={(event) => openEdit(server, event.currentTarget)}
-                            >
-                              <span className="block min-w-0 truncate" title={displayName}>
-                                {displayName}
-                              </span>
-                            </Button>
-                          )}
-                          {displayName === server.name ? null : (
-                            <code
-                              className="truncate font-mono text-xs text-muted-foreground"
-                              title={server.name}
-                            >
-                              {server.name}
-                            </code>
-                          )}
-                        </div>
-                      </CardTitle>
-                      {actions ? <CardAction>{actions}</CardAction> : null}
-                    </CardHeader>
-                    <CardContent className="flex min-w-0 flex-1 flex-col gap-3">
-                      <RecordRows
-                        rows={[
-                          { label: '来源', value: kindMeta[server.kind].label },
-                          {
-                            label: '地址',
-                            value: <span className="block truncate">{detail || '—'}</span>,
-                            mono: true,
-                            title: detail,
-                          },
-                          { label: '连通状态', value: renderServerStatus(server, true) },
-                          {
-                            label: '工具',
-                            value: toolCountOf(server, tested.get(server.id) ?? null) ?? '—',
-                          },
-                          { label: '专家', value: renderServerAgents(server) },
-                        ]}
-                      />
-                    </CardContent>
-                  </Card>
-                </li>
-              );
-            })}
-          </ul>
-        ) : null
-      ) : servers.isPending || (servers.data && all.length > 0 && filtered.length > 0) ? (
-        <DataTable
-          rows={filtered}
-          columns={columns}
-          rowKey={(server) => server.id}
-          rowLabel={(server) => catalogNames.get(server.name) ?? server.name}
-          label="连接器列表"
-          loading={servers.isPending}
-          hideRowCount
-          rowInteractive={(server) => server.kind !== 'data_domain'}
-          onRowClick={(server, trigger) => {
-            triggerRef.current = trigger;
-            setCatalogServer(server);
-          }}
-        />
-      ) : null}
-
-      <CursorListFooter query={servers} errorTitle="列表没有加载完" />
-
-      {catalogOpen ? (
-        <ConnectorCatalogDialog
-          getReturnFocus={focusTrigger}
-          onClose={() => setCatalogOpen(false)}
-          onPick={(item) => {
-            setCatalogOpen(false);
-            setEditing(null);
-            setCatalogInitial(item);
-            setFormOpen(true);
-          }}
-        />
-      ) : null}
-
-      {formOpen ? (
-        <ServerFormDialog
-          key={editing?.id ?? (catalogInitial ? `catalog-${catalogInitial.slug}` : 'new')}
-          getReturnFocus={focusTrigger}
-          server={editing}
-          initial={catalogInitial}
-          readOnly={editing !== null && !canUpdate}
-          onClose={() => {
-            setFormOpen(false);
-            setEditing(null);
-            setCatalogInitial(null);
-          }}
-          onSaved={(saved, created) => {
-            setFormOpen(false);
-            setEditing(null);
-            setCatalogInitial(null);
-            setTested((previous) => {
-              const next = new Map(previous);
-              next.delete(saved.id);
-              return next;
-            });
-            if (created && saved.kind === 'generated') setToolServer(saved);
-          }}
-        />
-      ) : null}
-
-      {catalogServer ? (
-        <ToolCatalogDialog
-          server={catalogServer}
-          lastTest={catalogTest ?? null}
-          pending={test.isPending}
-          testing={test.isPending && test.variables?.id === catalogServer.id}
-          canTest={canTest}
-          onRetest={(trigger) => startTest(catalogServer, trigger)}
-          getReturnFocus={focusTrigger}
-          onClose={() => setCatalogServer(null)}
-        />
-      ) : null}
-
-      {toolServer ? (
-        <ToolEditorDialog
-          server={toolServer}
-          getReturnFocus={focusTrigger}
-          onClose={() => {
-            setTested((previous) => {
-              const next = new Map(previous);
-              next.delete(toolServer.id);
-              return next;
-            });
-            setToolServer(null);
-          }}
-        />
-      ) : null}
-
-      {testingServer ? (
-        <TestEnvironmentDialog
-          server={testingServer}
-          lastTest={tested.get(testingServer.id) ?? null}
-          environments={environmentList}
-          environmentsLoading={environmentsLoading}
-          environmentsError={environmentsError}
-          onRetryEnvironments={() => void environments.refetch()}
-          getReturnFocus={focusTrigger}
-          onClose={() => setTestingServer(null)}
-          onConfirm={(environmentId) => {
-            setTestingServer(null);
-            runTest(testingServer, environmentId === 'default' ? null : environmentId);
-          }}
-        />
-      ) : null}
-
-      {connection ? (
-        <ConnectionDialog
-          server={connection}
-          getReturnFocus={focusTrigger}
-          onClose={() => setConnection(null)}
-        />
-      ) : null}
-
-      {deleting ? (
-        <DeleteServerDialog
-          server={deleting}
-          getReturnFocus={focusTrigger}
-          onClose={() => setDeleting(null)}
-        />
-      ) : null}
-    </ResourcePage>
+              {canTest && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={test.isPending}
+                  onClick={(e) => {
+                    inspector.close();
+                    startTest(s, e.currentTarget);
+                  }}
+                >
+                  <I.Plug data-icon="inline-start" /> 测试连接
+                </Button>
+              )}
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => {
+                  inspector.close();
+                  setModal({ k: 'toolCatalog', server: s });
+                }}
+              >
+                <I.Wrench data-icon="inline-start" /> 工具与测试
+              </Button>
+              {s.kind === 'generated' && allow('servers.tools.manage') && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    inspector.close();
+                    setModal({ k: 'tools', server: s });
+                  }}
+                >
+                  工具定义
+                </Button>
+              )}
+            </div>
+          ),
+      }}
+      extra={extra}
+    />
   );
 }

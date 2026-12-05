@@ -1,9 +1,10 @@
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { cva, type VariantProps } from 'class-variance-authority';
 import type { ComponentProps } from 'react';
+import { mergeClassName, type OptClass } from '@/components/ui/part-class';
 import { cn } from '@/lib/cn';
 
-const neutralButtonStyles =
+const neutral =
   'border-border bg-background text-foreground hover:bg-hover hover:text-foreground aria-expanded:bg-hover aria-expanded:text-foreground';
 
 const buttonVariantStyles = cva(
@@ -12,15 +13,13 @@ const buttonVariantStyles = cva(
     variants: {
       variant: {
         plain: 'cursor-pointer bg-transparent',
-        default: `${neutralButtonStyles} shadow-2xs focus-visible:ring-offset-2 focus-visible:ring-offset-background`,
-        solid: `${neutralButtonStyles} shadow-2xs focus-visible:ring-offset-2 focus-visible:ring-offset-background`,
-        outline: neutralButtonStyles,
+        default: `${neutral} shadow-2xs focus-visible:ring-offset-2 focus-visible:ring-offset-background`,
+        solid: `${neutral} shadow-2xs focus-visible:ring-offset-2 focus-visible:ring-offset-background`,
+        outline: neutral,
         secondary:
           'bg-secondary text-secondary-foreground hover:bg-hover aria-expanded:bg-secondary aria-expanded:text-secondary-foreground',
-        ghost:
-          'hover:bg-hover hover:text-foreground aria-expanded:bg-hover aria-expanded:text-foreground',
-        muted:
-          'text-muted-foreground hover:bg-hover hover:text-fg aria-expanded:bg-hover aria-expanded:text-fg',
+        ghost: 'hover:bg-hover hover:text-foreground aria-expanded:bg-hover aria-expanded:text-foreground',
+        muted: 'text-muted-foreground hover:bg-hover hover:text-fg aria-expanded:bg-hover aria-expanded:text-fg',
         nav: 'justify-start border-0 font-normal text-fg hover:bg-sidebar-hover aria-expanded:bg-sidebar-hover',
         destructive: 'bg-destructive/10 text-destructive hover:bg-destructive/20',
         link: 'text-link underline-offset-4 hover:underline',
@@ -28,8 +27,7 @@ const buttonVariantStyles = cva(
       size: {
         none: 'h-auto p-0',
         nav: 'h-8 gap-2 px-2 text-sm',
-        default:
-          'h-8 gap-1.5 px-2.5 has-data-[icon=inline-end]:pe-2 has-data-[icon=inline-start]:ps-2',
+        default: 'h-8 gap-1.5 px-2.5 has-data-[icon=inline-end]:pe-2 has-data-[icon=inline-start]:ps-2',
         xs: "h-6 gap-1 rounded-[min(var(--radius-md),10px)] px-2 text-sm in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pe-1.5 has-data-[icon=inline-start]:ps-1.5 [&_svg:not([class*='size-'])]:size-3",
         sm: "h-7 gap-1 rounded-[min(var(--radius-md),12px)] px-2.5 text-sm in-data-[slot=button-group]:rounded-lg has-data-[icon=inline-end]:pe-1.5 has-data-[icon=inline-start]:ps-1.5 [&_svg:not([class*='size-'])]:size-3.5",
         lg: 'h-9 gap-1.5 px-2.5 has-data-[icon=inline-end]:pe-2 has-data-[icon=inline-start]:ps-2',
@@ -41,10 +39,7 @@ const buttonVariantStyles = cva(
         'icon-lg': 'size-9',
       },
     },
-    defaultVariants: {
-      variant: 'default',
-      size: 'default',
-    },
+    defaultVariants: { variant: 'default', size: 'default' },
   },
 );
 
@@ -54,21 +49,17 @@ const buttonVariants = (props?: Parameters<typeof buttonVariantStyles>[0]) => {
   return cn(buttonVariantStyles(rest), classProp, className);
 };
 
-type ButtonProps = Omit<ComponentProps<typeof ButtonPrimitive>, 'className'> &
-  VariantProps<typeof buttonVariantStyles> & {
-    className?: ComponentProps<typeof ButtonPrimitive>['className'] | undefined;
-  };
-
-function Button({ className, variant = 'default', size = 'default', ...props }: ButtonProps) {
+function Button({
+  className,
+  variant = 'default',
+  size = 'default',
+  ...props
+}: OptClass<ComponentProps<typeof ButtonPrimitive>> & VariantProps<typeof buttonVariantStyles>) {
   return (
     <ButtonPrimitive
       data-variant={variant}
       data-size={size}
-      className={
-        typeof className === 'function'
-          ? (state) => cn(buttonVariantStyles({ variant, size }), className(state))
-          : cn(buttonVariantStyles({ variant, size }), className)
-      }
+      className={mergeClassName(buttonVariantStyles({ variant, size }), className)}
       {...props}
     />
   );

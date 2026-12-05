@@ -1,35 +1,12 @@
 import { RunFailure } from '@agentport/core';
-import {
-  type ChatEvent,
-  CONFIG_CONTAINER_DIR,
-  createNdjsonReader,
-  type ExecutionSettlement,
-  errorText,
-  INPUTS_CONTAINER_DIR,
-  MEMORY_CONTAINER_DIR,
-  type MemoryPolicy,
-  memoryWritable,
-  OUTPUTS_CONTAINER_DIR,
-  type ResolvedRuntimeEnvironment,
-  redactSecrets,
-  type SandboxInputCommand,
-  type SandboxTaskInput,
-  SUBAGENT_MEMORY_CONTAINER_DIR,
-  SUPERVISOR_CANCEL_GRACE_MS,
-  SUPERVISOR_INPUT_MAX_BYTES,
-  type SupervisorInputFrame,
-  type SupervisorOutput,
-  supervisorOutputSchema,
-  USER_CONTAINER_DIR,
-} from '@agentport/shared';
+import * as S from '@agentport/shared';
 import type { Logger } from 'pino';
-import type { Sandbox, SandboxProvider } from './provider.js';
-import { SandboxCleanupError } from './provider.js';
+import { readChunks, type Sandbox, SandboxCleanupError, type SandboxProvider } from './docker.js';
 
 export type RuntimeEnvironmentResolver = (
   environmentId: string | null,
   versionId?: string | null,
-) => Promise<ResolvedRuntimeEnvironment>;
+) => Promise<S.ResolvedRuntimeEnvironment>;
 
 export interface SessionSandboxSpec {
   agentId: string;
@@ -47,441 +24,263 @@ export interface SessionSandboxSpec {
 }
 
 export interface SandboxExecution {
-  done: Promise<ExecutionSettlement>;
-  send(command: SandboxInputCommand): boolean;
-  cancel(): Promise<ExecutionSettlement>;
+  done: Promise<S.ExecutionSettlement>;
+  send(command: S.SandboxInputCommand): boolean;
+  cancel(): Promise<S.ExecutionSettlement>;
 }
 
 export interface SessionSandboxLease {
   sandboxId: string;
-  runtimeEnvironment: ResolvedRuntimeEnvironment;
+  runtimeEnvironment: S.ResolvedRuntimeEnvironment;
   start(input: {
     runId: string;
-    task: SandboxTaskInput;
+    task: S.SandboxTaskInput;
     env: Record<string, string>;
-    onEvent(event: ChatEvent): void;
+    onEvent(event: S.ChatEvent): void;
     onStderr(text: string): void;
   }): Promise<SandboxExecution>;
   release(input: { reuse: boolean }): Promise<void>;
 }
 
-interface SessionSandboxesOptions {
-  provider: SandboxProvider;
-  idleTimeoutMs: number;
-  maxActive: number;
-  logger: Logger;
-  resolveRuntimeEnvironment: RuntimeEnvironmentResolver;
-}
+const CANCEL_GRACE_MS = S.SUPERVISOR_CANCEL_GRACE_MS + 2_000;
+const IDLE_RETRY_MS = 30_000;
+const abortErr = () => Object.assign(new Error('session sandbox acquire aborted'), { name: 'AbortError' });
+const unconfirmed = (error: string): S.ExecutionSettlement => ({ state: 'unconfirmed', error });
+const cleanupFail = (id: string, why: string, cause: unknown) =>
+  new SandboxCleanupError(id, `session sandbox ${id} cleanup failed after ${why}: ${S.errorText(cause)}`, cause);
 
-const CANCEL_GRACE_MS = SUPERVISOR_CANCEL_GRACE_MS + 2_000;
+const makeExec = (i: Parameters<SessionSandboxLease['start']>[0]) => ({
+  runId: i.runId,
+  started: Promise.withResolvers<void>(),
+  startedAcked: false,
+  done: Promise.withResolvers<S.ExecutionSettlement>(),
+  settlement: null as S.ExecutionSettlement | null,
+  cancelling: null as Promise<S.ExecutionSettlement> | null,
+  onEvent: i.onEvent,
+  onStderr: i.onStderr,
+});
+type ActiveExecution = ReturnType<typeof makeExec>;
 
-const IDLE_DESTROY_RETRY_MS = 30_000;
+const makeEntry = (spec: SessionSandboxSpec, runId: string) => ({
+  conversationId: spec.conversationId,
+  agentId: spec.agentId,
+  spec,
+  sandbox: null as Sandbox | null,
+  runtimeEnvironment: null as S.ResolvedRuntimeEnvironment | null,
+  currentRunId: runId as string | null,
+  leaseHeld: true,
+  acquirePending: false,
+  alive: true,
+  broken: null as Error | null,
+  destroying: null as Promise<void> | null,
+  idleTimer: null as NodeJS.Timeout | null,
+  active: null as ActiveExecution | null,
+  ready: false,
+  readyWaiter: null as { resolve(): void; reject(err: unknown): void } | null,
+  lastUsedSeq: 0,
+});
+type SessionEntry = ReturnType<typeof makeEntry>;
 
-function abortError(): Error {
-  const error = new Error('session sandbox acquire aborted');
-  error.name = 'AbortError';
-  return error;
-}
+const phaseOf = (e: SessionEntry) =>
+  e.destroying
+    ? 'destroying'
+    : e.broken
+      ? 'broken'
+      : !e.alive
+        ? 'destroyed'
+        : e.active
+          ? 'running'
+          : e.sandbox && e.ready
+            ? e.leaseHeld
+              ? 'leased'
+              : 'ready-idle'
+            : e.sandbox
+              ? 'starting'
+              : 'creating';
 
-function toError(err: unknown): Error {
-  return err instanceof Error ? err : new Error(String(err));
-}
+export const memoryMountFor = (policy: S.MemoryPolicy, memoryDir: string) =>
+  policy.enabled ? { memoryDir, memoryWritable: S.memoryWritable(policy) } : {};
 
-function cleanupFailure(sandboxId: string, reason: string, cause: unknown): SandboxCleanupError {
-  return new SandboxCleanupError(
-    sandboxId,
-    `session sandbox ${sandboxId} cleanup failed after ${reason}: ${errorText(cause)}`,
-    cause,
-  );
-}
+const mountsFor = (s: SessionSandboxSpec) => [
+  { hostPath: s.outputsDir, containerPath: S.OUTPUTS_CONTAINER_DIR },
+  { hostPath: s.inputsDir, containerPath: S.INPUTS_CONTAINER_DIR, readonly: true },
+  ...(s.memoryDir
+    ? [
+        {
+          hostPath: s.memoryDir,
+          containerPath: S.MEMORY_CONTAINER_DIR,
+          readonly: !s.memoryWritable,
+        },
+      ]
+    : []),
+  { hostPath: s.sessionsDir, containerPath: S.CONFIG_CONTAINER_DIR },
+  ...(s.personalDir ? [{ hostPath: s.personalDir, containerPath: S.USER_CONTAINER_DIR, readonly: true }] : []),
+  ...(s.subAgentMemoryDirs ?? []).map((d) => ({
+    hostPath: d.memoryDir,
+    containerPath: `${S.SUBAGENT_MEMORY_CONTAINER_DIR}/${d.slug}`,
+    readonly: !s.memoryWritable,
+  })),
+];
 
-function unconfirmed(error: string): ExecutionSettlement {
-  return { state: 'unconfirmed', error };
-}
-
-interface Deferred<T> {
-  promise: Promise<T>;
-  resolve(value: T): void;
-  reject(error: Error): void;
-}
-
-function deferred<T>(): Deferred<T> {
-  let resolve!: (value: T) => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<T>((done, fail) => {
-    resolve = done;
-    reject = fail;
-  });
-  return { promise, resolve, reject };
-}
-
-interface ReadyWaiter {
-  resolve(): void;
-  reject(error: unknown): void;
-}
-
-interface LeaseState {
-  released: boolean;
-  releasing: Promise<void> | null;
-}
-
-interface ActiveExecution {
-  runId: string;
-  started: Deferred<void>;
-  startedAcked: boolean;
-  done: Deferred<ExecutionSettlement>;
-  settlement: ExecutionSettlement | null;
-  cancelling: Promise<ExecutionSettlement> | null;
-  onEvent(event: ChatEvent): void;
-  onStderr(text: string): void;
-}
-
-interface SessionEntry {
-  conversationId: string;
-  agentId: string;
-  spec: SessionSandboxSpec;
-  sandbox: Sandbox | null;
-  runtimeEnvironment: ResolvedRuntimeEnvironment | null;
-  currentRunId: string | null;
-  leaseHeld: boolean;
-  acquirePending: boolean;
-  alive: boolean;
-  broken: Error | null;
-  destroying: Promise<void> | null;
-  idleTimer: NodeJS.Timeout | null;
-  active: ActiveExecution | null;
-  ready: boolean;
-  readyWaiter: ReadyWaiter | null;
-  lastUsedSeq: number;
-}
-
-type SessionPhase =
-  | 'creating'
-  | 'starting'
-  | 'ready-idle'
-  | 'leased'
-  | 'running'
-  | 'destroying'
-  | 'broken'
-  | 'destroyed';
-
-function sessionPhase(entry: SessionEntry): SessionPhase {
-  if (entry.destroying !== null) return 'destroying';
-  if (entry.broken !== null) return 'broken';
-  if (entry.alive === false) return 'destroyed';
-  if (entry.active !== null) return 'running';
-  if (entry.sandbox !== null && entry.ready === true) {
-    return entry.leaseHeld ? 'leased' : 'ready-idle';
-  }
-  if (entry.sandbox !== null && entry.ready === false) return 'starting';
-  return 'creating';
-}
-
-export function memoryMountFor(
-  policy: MemoryPolicy,
-  memoryDir: string,
-): Pick<SessionSandboxSpec, 'memoryDir' | 'memoryWritable'> {
-  if (!policy.enabled) return {};
-  return { memoryDir, memoryWritable: memoryWritable(policy) };
-}
-
-function mountsFor(
-  spec: SessionSandboxSpec,
-): NonNullable<Parameters<SandboxProvider['create']>[0]['extraMounts']> {
-  return [
-    { hostPath: spec.outputsDir, containerPath: OUTPUTS_CONTAINER_DIR },
-    { hostPath: spec.inputsDir, containerPath: INPUTS_CONTAINER_DIR, readonly: true },
-    ...(spec.memoryDir === undefined
-      ? []
-      : [
-          {
-            hostPath: spec.memoryDir,
-            containerPath: MEMORY_CONTAINER_DIR,
-            readonly: spec.memoryWritable !== true,
-          },
-        ]),
-    { hostPath: spec.sessionsDir, containerPath: CONFIG_CONTAINER_DIR },
-    ...(spec.personalDir === undefined
-      ? []
-      : [{ hostPath: spec.personalDir, containerPath: USER_CONTAINER_DIR, readonly: true }]),
-    ...(spec.subAgentMemoryDirs ?? []).map((dir) => ({
-      hostPath: dir.memoryDir,
-      containerPath: `${SUBAGENT_MEMORY_CONTAINER_DIR}/${dir.slug}`,
-      readonly: spec.memoryWritable !== true,
-    })),
-  ];
-}
-
-function specMatches(current: SessionSandboxSpec, next: SessionSandboxSpec): boolean {
-  const currentMounts = mountsFor(current);
-  const nextMounts = mountsFor(next);
+const specMatches = (a: SessionSandboxSpec, b: SessionSandboxSpec) => {
+  const [ma, mb] = [mountsFor(a), mountsFor(b)];
   return (
-    current.runtimeEnvironmentId === next.runtimeEnvironmentId &&
-    current.runtimeEnvironmentVersionId === next.runtimeEnvironmentVersionId &&
-    current.workspaceDir === next.workspaceDir &&
-    currentMounts.length === nextMounts.length &&
-    currentMounts.every((mount, index) => {
-      const other = nextMounts[index];
-      return (
-        mount.hostPath === other?.hostPath &&
-        mount.containerPath === other.containerPath &&
-        mount.readonly === other.readonly
-      );
-    })
+    a.runtimeEnvironmentId === b.runtimeEnvironmentId &&
+    a.runtimeEnvironmentVersionId === b.runtimeEnvironmentVersionId &&
+    a.workspaceDir === b.workspaceDir &&
+    ma.length === mb.length &&
+    ma.every(
+      (m, i) =>
+        m.hostPath === mb[i]?.hostPath && m.containerPath === mb[i].containerPath && m.readonly === mb[i].readonly,
+    )
   );
-}
+};
 
 export class SessionSandboxes {
-  private readonly provider: SandboxProvider;
-  private readonly idleTimeoutMs: number;
-  private readonly maxActive: number;
-  private readonly logger: Logger;
-  private readonly resolveRuntimeEnvironment: RuntimeEnvironmentResolver;
   private readonly entries = new Map<string, SessionEntry>();
   private readonly pending = new Set<Promise<unknown>>();
   private readonly closed = new AbortController();
   private useSeq = 0;
   private closePromise: Promise<void> | null = null;
 
-  constructor(options: SessionSandboxesOptions) {
-    this.provider = options.provider;
-    this.idleTimeoutMs = options.idleTimeoutMs;
-    this.maxActive = options.maxActive;
-    this.logger = options.logger;
-    this.resolveRuntimeEnvironment = options.resolveRuntimeEnvironment;
+  constructor(
+    private readonly opts: {
+      provider: SandboxProvider;
+      idleTimeoutMs: number;
+      maxActive: number;
+      logger: Logger;
+      resolveRuntimeEnvironment: RuntimeEnvironmentResolver;
+    },
+  ) {}
+
+  private warn(e: SessionEntry, msg: string, extra?: Record<string, unknown>) {
+    this.opts.logger.warn({ conversationId: e.conversationId, phase: phaseOf(e), ...extra }, msg);
+  }
+  private clearIdle(e: SessionEntry) {
+    if (e.idleTimer) clearTimeout(e.idleTimer);
+    e.idleTimer = null;
+  }
+  private drop(e: SessionEntry) {
+    if (this.entries.get(e.conversationId) === e) this.entries.delete(e.conversationId);
   }
 
-  acquire(
-    spec: SessionSandboxSpec,
-    signal: AbortSignal,
-    runId: string,
-  ): Promise<SessionSandboxLease> {
-    const acquiring = this.doAcquire(spec, signal, runId);
-    this.pending.add(acquiring);
-    void acquiring.then(
-      () => this.pending.delete(acquiring),
-      () => this.pending.delete(acquiring),
-    );
-    return acquiring;
+  acquire(spec: SessionSandboxSpec, signal: AbortSignal, runId: string): Promise<SessionSandboxLease> {
+    const p = this.doAcquire(spec, signal, runId);
+    this.pending.add(p);
+    const done = () => {
+      this.pending.delete(p);
+    };
+    void p.then(done, done);
+    return p;
   }
 
   close(): Promise<void> {
-    if (this.closePromise !== null) return this.closePromise;
-    this.closed.abort();
-    this.closePromise = this.finishClose();
+    if (!this.closePromise) {
+      this.closed.abort();
+      this.closePromise = this.finishClose();
+    }
     return this.closePromise;
   }
 
   async cleanup(conversationId: string, sandboxId: string, expectedRunId: string): Promise<void> {
-    const entry = this.entries.get(conversationId);
-    if (entry !== undefined && entry.sandbox?.id === sandboxId) {
-      const heldByOtherRun =
-        entry.currentRunId !== null &&
-        entry.currentRunId !== expectedRunId &&
-        (entry.leaseHeld || entry.acquirePending || entry.active !== null);
-      if (heldByOtherRun) {
-        throw new Error(
-          `session sandbox ${sandboxId} is held by run ${entry.currentRunId}, not ${expectedRunId}`,
-        );
+    const e = this.entries.get(conversationId);
+    if (e && e.sandbox?.id === sandboxId) {
+      if (e.currentRunId && e.currentRunId !== expectedRunId && (e.leaseHeld || e.acquirePending || e.active)) {
+        throw new Error(`session sandbox ${sandboxId} is held by run ${e.currentRunId}, not ${expectedRunId}`);
       }
-      await this.destroyEntry(entry);
-      return;
+      return this.destroyEntry(e);
     }
-    await this.provider.destroyById(sandboxId);
+    await this.opts.provider.destroyById(sandboxId);
   }
 
   async closeIdle(conversationId: string, sandboxIds: readonly string[]): Promise<void> {
-    const ids = [...new Set(sandboxIds)];
-    const attempted = new Set<string>();
-    const failures: unknown[] = [];
-    const entry = this.entries.get(conversationId);
-
-    if (entry !== undefined) {
-      if (entry.active !== null || entry.acquirePending) {
+    const [ids, attempted, failures] = [[...new Set(sandboxIds)], new Set<string>(), [] as unknown[]];
+    const e = this.entries.get(conversationId);
+    if (e) {
+      if (e.active || e.acquirePending || (e.leaseHeld && !e.broken && !e.destroying)) {
         throw new Error(`session sandbox busy: ${conversationId}`);
       }
-      if (entry.destroying !== null) {
-        const inFlight = entry.destroying;
-        const id = entry.sandbox?.id;
-        if (id !== undefined) attempted.add(id);
-        try {
-          await inFlight;
-        } catch (err) {
-          failures.push(err);
-        }
-      } else if (entry.leaseHeld && entry.broken === null) {
-        throw new Error(`session sandbox busy: ${conversationId}`);
-      } else if (entry.sandbox !== null) {
-        const sandbox = entry.sandbox;
-        if (ids.length === 0 || ids.includes(sandbox.id)) {
-          attempted.add(sandbox.id);
-          try {
-            await this.destroyEntry(entry);
-          } catch (err) {
-            failures.push(err);
-          }
-        }
+      if (e.destroying) {
+        if (e.sandbox?.id) attempted.add(e.sandbox.id);
+        await e.destroying.catch((err) => failures.push(err));
+      } else if (e.sandbox && (!ids.length || ids.includes(e.sandbox.id))) {
+        attempted.add(e.sandbox.id);
+        await this.destroyEntry(e).catch((err) => failures.push(err));
       }
     }
-
     for (const id of ids) {
       if (attempted.has(id)) continue;
       attempted.add(id);
-      try {
-        await this.provider.destroyById(id);
-      } catch (err) {
-        failures.push(err);
-      }
+      await this.opts.provider.destroyById(id).catch((err) => failures.push(err));
     }
-    if (failures.length > 0) {
-      throw new AggregateError(failures, `session sandbox close failed: ${conversationId}`);
-    }
+    if (failures.length) throw new AggregateError(failures, `session sandbox close failed: ${conversationId}`);
   }
 
-  private async doAcquire(
-    spec: SessionSandboxSpec,
-    signal: AbortSignal,
-    runId: string,
-  ): Promise<SessionSandboxLease> {
-    if (this.closed.signal.aborted || signal.aborted) throw abortError();
-    const existing = this.entries.get(spec.conversationId);
-    if (existing !== undefined) {
-      if (existing.agentId !== spec.agentId) {
-        throw new Error(
-          `conversation ${spec.conversationId} belongs to agent ${existing.agentId}, not ${spec.agentId}`,
-        );
-      }
-      if (existing.active !== null || existing.acquirePending) {
-        throw new Error(`session sandbox busy: ${spec.conversationId}`);
-      }
-      if (existing.broken !== null) {
-        existing.leaseHeld = true;
-        existing.acquirePending = true;
-        existing.currentRunId = runId;
-        const sandboxId = existing.sandbox?.id;
-        try {
-          await this.destroyEntry(existing);
-        } catch (err) {
-          throw sandboxId === undefined ? err : cleanupFailure(sandboxId, 'broken retry', err);
-        } finally {
-          existing.acquirePending = false;
-        }
-        if (this.closed.signal.aborted || signal.aborted) {
-          this.removeEntry(existing);
-          throw abortError();
-        }
-        return this.createEntry(spec, signal, runId, existing);
-      }
-      if (existing.destroying !== null) {
-        existing.acquirePending = true;
-        existing.currentRunId = runId;
-        const sandboxId = existing.sandbox?.id;
-        try {
-          await existing.destroying;
-        } catch (err) {
-          throw sandboxId === undefined ? err : cleanupFailure(sandboxId, 'in-flight destroy', err);
-        } finally {
-          existing.acquirePending = false;
-        }
-        if (this.closed.signal.aborted || signal.aborted) {
-          this.removeEntry(existing);
-          throw abortError();
-        }
-        return this.createEntry(spec, signal, runId, existing);
-      }
-      if (existing.leaseHeld) {
-        throw new Error(`session sandbox busy: ${spec.conversationId}`);
-      }
-
-      this.clearIdle(existing);
-      existing.leaseHeld = true;
-      existing.acquirePending = true;
-      existing.currentRunId = runId;
-      try {
-        if (existing.alive && specMatches(existing.spec, spec)) {
-          if (this.closed.signal.aborted || signal.aborted) {
-            existing.leaseHeld = false;
-            existing.currentRunId = null;
-            this.scheduleIdle(existing);
-            throw abortError();
-          }
-          return this.leaseFor(existing);
-        }
-
-        if (existing.sandbox !== null) {
-          const sandboxId = existing.sandbox.id;
-          try {
-            await this.destroyEntry(existing);
-          } catch (err) {
-            throw cleanupFailure(sandboxId, 'replacement', err);
-          }
-        } else this.removeEntry(existing);
-        if (this.closed.signal.aborted || signal.aborted) {
-          this.removeEntry(existing);
-          throw abortError();
-        }
-      } finally {
-        existing.acquirePending = false;
-      }
-      return this.createEntry(spec, signal, runId, existing);
+  private async doAcquire(spec: SessionSandboxSpec, signal: AbortSignal, runId: string): Promise<SessionSandboxLease> {
+    if (this.closed.signal.aborted || signal.aborted) throw abortErr();
+    const e = this.entries.get(spec.conversationId);
+    if (!e) return this.createEntry(spec, signal, runId);
+    if (e.agentId !== spec.agentId) {
+      throw new Error(`conversation ${spec.conversationId} belongs to agent ${e.agentId}, not ${spec.agentId}`);
     }
-    return this.createEntry(spec, signal, runId);
-  }
-
-  private async createEntry(
-    spec: SessionSandboxSpec,
-    signal: AbortSignal,
-    runId: string,
-    replacing?: SessionEntry,
-  ): Promise<SessionSandboxLease> {
-    const current = this.entries.get(spec.conversationId);
-    if (current !== undefined && current !== replacing) {
+    if (e.active || e.acquirePending || (e.leaseHeld && !e.broken && !e.destroying)) {
       throw new Error(`session sandbox busy: ${spec.conversationId}`);
     }
-    const entry: SessionEntry = {
-      conversationId: spec.conversationId,
-      agentId: spec.agentId,
-      spec,
-      sandbox: null,
-      runtimeEnvironment: null,
-      currentRunId: runId,
-      leaseHeld: true,
-      acquirePending: false,
-      alive: true,
-      broken: null,
-      destroying: null,
-      idleTimer: null,
-      active: null,
-      ready: false,
-      readyWaiter: null,
-      lastUsedSeq: 0,
+    const tearDown = async (why: string, op: () => Promise<void>) => {
+      const id = e.sandbox?.id;
+      try {
+        await op();
+      } catch (err) {
+        throw id ? cleanupFail(id, why, err) : err;
+      } finally {
+        e.acquirePending = false;
+      }
+      if (this.closed.signal.aborted || signal.aborted) {
+        this.drop(e);
+        throw abortErr();
+      }
+      return this.createEntry(spec, signal, runId, e);
     };
-    this.entries.set(spec.conversationId, entry);
-    const createSignal = AbortSignal.any([signal, this.closed.signal]);
+    if (e.broken || e.destroying) {
+      if (e.broken) e.leaseHeld = true;
+      e.acquirePending = true;
+      e.currentRunId = runId;
+      const op = e.broken ? () => this.destroyEntry(e) : () => e.destroying ?? Promise.resolve();
+      return tearDown(e.broken ? 'broken retry' : 'in-flight destroy', op);
+    }
+    this.clearIdle(e);
+    e.leaseHeld = true;
+    e.acquirePending = true;
+    e.currentRunId = runId;
+    if (e.alive && specMatches(e.spec, spec)) {
+      e.acquirePending = false;
+      if (this.closed.signal.aborted || signal.aborted) {
+        e.leaseHeld = false;
+        e.currentRunId = null;
+        this.scheduleDestroy(e, this.opts.idleTimeoutMs, true);
+        throw abortErr();
+      }
+      return this.leaseFor(e);
+    }
+    return tearDown('replacement', async () => (e.sandbox ? this.destroyEntry(e) : this.drop(e)));
+  }
 
-    let runtimeEnvironment: ResolvedRuntimeEnvironment;
+  private async createEntry(spec: SessionSandboxSpec, signal: AbortSignal, runId: string, replacing?: SessionEntry) {
+    const cur = this.entries.get(spec.conversationId);
+    if (cur && cur !== replacing) throw new Error(`session sandbox busy: ${spec.conversationId}`);
+    const e = makeEntry(spec, runId);
+    this.entries.set(spec.conversationId, e);
+    const sig = AbortSignal.any([signal, this.closed.signal]);
     try {
-      runtimeEnvironment = await this.resolveRuntimeEnvironment(
+      e.runtimeEnvironment = await this.opts.resolveRuntimeEnvironment(
         spec.runtimeEnvironmentId,
         spec.runtimeEnvironmentVersionId,
       );
-      if (createSignal.aborted) throw abortError();
-    } catch (err) {
-      this.removeEntry(entry);
-      throw err;
-    }
-    entry.runtimeEnvironment = runtimeEnvironment;
-
-    await this.reclaimForCreate(entry);
-    if (createSignal.aborted) {
-      this.removeEntry(entry);
-      throw abortError();
-    }
-
-    let sandbox: Sandbox;
-    try {
-      sandbox = await this.provider.create({
-        image: runtimeEnvironment.imageId,
+      if (sig.aborted) throw abortErr();
+      await this.reclaimForCreate(e);
+      if (sig.aborted) throw abortErr();
+      e.sandbox = await this.opts.provider.create({
+        image: e.runtimeEnvironment.imageId,
         workspaceDir: spec.workspaceDir,
         env: {},
         name: `pace-session-${crypto.getRandomValues(new Uint8Array(6)).toHex()}`,
@@ -489,590 +288,342 @@ export class SessionSandboxes {
         command: ['dist/session-supervisor.js'],
         init: true,
         extraMounts: mountsFor(spec),
-        signal: createSignal,
+        signal: sig,
       });
     } catch (err) {
-      this.removeEntry(entry);
+      this.drop(e);
       throw err;
     }
 
-    entry.sandbox = sandbox;
-    this.attach(entry);
-
-    if (createSignal.aborted) {
-      try {
-        await this.destroyEntry(entry);
-      } catch (err) {
-        throw cleanupFailure(sandbox.id, 'acquire abort', err);
-      }
-      throw abortError();
-    }
-
+    const sandboxId = e.sandbox.id;
+    this.attach(e);
+    const abortOrFail = async (why: string, err: unknown) => {
+      await this.destroyEntry(e).catch((ce) => {
+        throw cleanupFail(sandboxId, why, ce);
+      });
+      throw err;
+    };
+    if (sig.aborted) await abortOrFail('acquire abort', abortErr());
     try {
-      await this.waitReady(entry, createSignal);
+      await this.waitReady(e, sig);
     } catch (err) {
-      try {
-        await this.destroyEntry(entry);
-      } catch (cleanupErr) {
-        const reason = err instanceof RunFailure ? err.message : errorText(err);
-        throw cleanupFailure(sandbox.id, `ready failure (${reason})`, cleanupErr);
-      }
-      throw err;
+      await abortOrFail(`ready failure (${err instanceof RunFailure ? err.message : S.errorText(err)})`, err);
     }
-    return this.leaseFor(entry);
+    return this.leaseFor(e);
   }
 
-  private waitReady(entry: SessionEntry, signal: AbortSignal): Promise<void> {
-    if (entry.ready) return Promise.resolve();
-    if (signal.aborted) return Promise.reject(abortError());
-    return new Promise<void>((resolve, reject) => {
-      const waiter: ReadyWaiter = {
-        resolve: () => {
-          signal.removeEventListener('abort', onAbort);
-          resolve();
-        },
-        reject: (error) => {
-          signal.removeEventListener('abort', onAbort);
-          reject(error);
-        },
-      };
-      const onAbort = (): void => {
-        if (entry.readyWaiter === waiter) entry.readyWaiter = null;
-        reject(abortError());
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-      entry.readyWaiter = waiter;
-    });
+  private waitReady(e: SessionEntry, sig: AbortSignal): Promise<void> {
+    if (e.ready) return Promise.resolve();
+    if (sig.aborted) return Promise.reject(abortErr());
+    const d = Promise.withResolvers<void>();
+    const onAbort = () => {
+      if (e.readyWaiter === w) e.readyWaiter = null;
+      d.reject(abortErr());
+    };
+    const w = {
+      resolve: () => {
+        sig.removeEventListener('abort', onAbort);
+        d.resolve();
+      },
+      reject: (err: unknown) => {
+        sig.removeEventListener('abort', onAbort);
+        d.reject(err);
+      },
+    };
+    sig.addEventListener('abort', onAbort, { once: true });
+    e.readyWaiter = w;
+    return d.promise;
   }
 
-  private leaseFor(entry: SessionEntry): SessionSandboxLease {
-    const state: LeaseState = { released: false, releasing: null };
-    const sandboxId = entry.sandbox?.id ?? '';
-    const runtimeEnvironment = entry.runtimeEnvironment;
-    if (runtimeEnvironment === null) {
-      throw new Error(`session sandbox has no runtime environment: ${entry.conversationId}`);
-    }
+  private leaseFor(e: SessionEntry): SessionSandboxLease {
+    const st = { released: false, releasing: null as Promise<void> | null };
+    if (!e.runtimeEnvironment) throw new Error(`session sandbox has no runtime environment: ${e.conversationId}`);
     return {
-      sandboxId,
-      runtimeEnvironment,
-      start: (input) => this.start(entry, state, input),
-      release: (input) => {
-        state.released = true;
-        state.releasing ??= this.release(entry, input.reuse);
-        return state.releasing;
+      sandboxId: e.sandbox?.id ?? '',
+      runtimeEnvironment: e.runtimeEnvironment,
+      start: (input) => this.start(e, st, input),
+      release: ({ reuse }) => {
+        st.released = true;
+        st.releasing ??= this.release(e, reuse);
+        return st.releasing;
       },
     };
   }
 
-  private async start(
-    entry: SessionEntry,
-    leaseState: LeaseState,
-    input: {
-      runId: string;
-      task: SandboxTaskInput;
-      env: Record<string, string>;
-      onEvent(event: ChatEvent): void;
-      onStderr(text: string): void;
-    },
-  ): Promise<SandboxExecution> {
-    if (leaseState.released) throw new Error('session sandbox lease already released');
-    if (this.closed.signal.aborted) throw abortError();
-    if (entry.active !== null) throw new Error(`session sandbox busy: ${entry.conversationId}`);
-    if (!entry.alive) throw new Error(`session supervisor is not running: ${entry.conversationId}`);
-    if (
-      entry.sandbox === null ||
-      entry.sandbox.child.exitCode !== null ||
-      entry.sandbox.child.signalCode !== null
-    ) {
-      throw new Error(`session supervisor is not writable: ${entry.conversationId}`);
+  private async start(e: SessionEntry, st: { released: boolean }, input: Parameters<SessionSandboxLease['start']>[0]) {
+    if (st.released) throw new Error('session sandbox lease already released');
+    if (this.closed.signal.aborted) throw abortErr();
+    if (e.active) throw new Error(`session sandbox busy: ${e.conversationId}`);
+    if (!e.alive) throw new Error(`session supervisor is not running: ${e.conversationId}`);
+    if (!e.sandbox || e.sandbox.child.exitCode !== null || e.sandbox.child.signalCode !== null) {
+      throw new Error(`session supervisor is not writable: ${e.conversationId}`);
     }
-
-    const execution: ActiveExecution = {
-      runId: input.runId,
-      started: deferred<void>(),
-      startedAcked: false,
-      done: deferred<ExecutionSettlement>(),
-      settlement: null,
-      cancelling: null,
-      onEvent: input.onEvent,
-      onStderr: input.onStderr,
-    };
-    entry.active = execution;
-    this.write(entry, { type: 'start', runId: input.runId, task: input.task, env: input.env });
-    await execution.started.promise;
-
+    const exec = makeExec(input);
+    e.active = exec;
+    this.write(e, { type: 'start', runId: input.runId, task: input.task, env: input.env });
+    await exec.started.promise;
     return {
-      done: execution.done.promise,
-      send: (command) => {
-        if (entry.active !== execution) return false;
-        return this.write(entry, { type: 'input', runId: execution.runId, command });
+      done: exec.done.promise,
+      send: (command: S.SandboxInputCommand) =>
+        e.active === exec && this.write(e, { type: 'input', runId: exec.runId, command }),
+      cancel: () => {
+        exec.cancelling ??= this.doCancel(e, exec);
+        return exec.cancelling;
       },
-      cancel: () => this.cancel(entry, execution),
     };
   }
 
-  private cancel(entry: SessionEntry, execution: ActiveExecution): Promise<ExecutionSettlement> {
-    if (execution.cancelling !== null) return execution.cancelling;
-    execution.cancelling = this.doCancel(entry, execution);
-    return execution.cancelling;
-  }
-
-  private async doCancel(
-    entry: SessionEntry,
-    execution: ActiveExecution,
-  ): Promise<ExecutionSettlement> {
-    if (execution.settlement !== null) return execution.settlement;
-    if (entry.active !== execution) return execution.done.promise;
-
-    this.write(entry, { type: 'cancel', runId: execution.runId });
-    if (execution.settlement !== null) return execution.settlement;
-
-    const timer = setTimeout(() => {
-      this.settle(
-        entry,
-        execution,
-        unconfirmed(`cancel was not confirmed within ${CANCEL_GRACE_MS}ms`),
-      );
-    }, CANCEL_GRACE_MS);
+  private async doCancel(e: SessionEntry, exec: ActiveExecution): Promise<S.ExecutionSettlement> {
+    if (exec.settlement) return exec.settlement;
+    if (e.active !== exec) return exec.done.promise;
+    this.write(e, { type: 'cancel', runId: exec.runId });
+    if (exec.settlement) return exec.settlement;
+    const msg = `cancel was not confirmed within ${CANCEL_GRACE_MS}ms`;
+    const timer = setTimeout(() => this.settle(e, exec, unconfirmed(msg)), CANCEL_GRACE_MS);
     timer.unref();
-    const settlement = await execution.done.promise;
+    const s = await exec.done.promise;
     clearTimeout(timer);
-    return settlement;
+    return s;
   }
 
-  private async release(entry: SessionEntry, reuse: boolean): Promise<void> {
-    if (entry.destroying !== null) {
-      await entry.destroying;
-      return;
+  private async release(e: SessionEntry, reuse: boolean) {
+    if (e.destroying) return e.destroying;
+    const hadActive = e.active !== null;
+    if (e.active) this.settle(e, e.active, unconfirmed('lease released before the run settled'));
+    if (this.entries.get(e.conversationId) !== e) return;
+    if (!hadActive && reuse && !this.closed.signal.aborted && !e.broken && e.alive && e.sandbox) {
+      e.leaseHeld = false;
+      e.currentRunId = null;
+      return this.scheduleDestroy(e, this.opts.idleTimeoutMs, true);
     }
-    const active = entry.active;
-    const hadActive = active !== null;
-    if (active !== null) {
-      this.settle(entry, active, unconfirmed('lease released before the run settled'));
-    }
-    if (this.entries.get(entry.conversationId) !== entry) return;
-
-    if (
-      !hadActive &&
-      reuse &&
-      !this.closed.signal.aborted &&
-      entry.broken === null &&
-      entry.alive &&
-      entry.sandbox !== null
-    ) {
-      entry.leaseHeld = false;
-      entry.currentRunId = null;
-      this.scheduleIdle(entry);
-      return;
-    }
-    await this.destroyEntry(entry);
+    await this.destroyEntry(e);
   }
 
-  private scheduleIdle(entry: SessionEntry): void {
-    if (entry.idleTimer !== null || entry.leaseHeld || this.closed.signal.aborted) return;
-    entry.lastUsedSeq = ++this.useSeq;
-    const timer = setTimeout(() => {
-      entry.idleTimer = null;
-      if (entry.leaseHeld || this.closed.signal.aborted) return;
-      void this.destroyEntry(entry).catch(() => this.scheduleDestroyRetry(entry));
-    }, this.idleTimeoutMs);
-    timer.unref();
-    entry.idleTimer = timer;
-  }
-
-  private scheduleDestroyRetry(entry: SessionEntry): void {
+  private scheduleDestroy(e: SessionEntry, ms: number, isIdle: boolean) {
     if (this.closed.signal.aborted) return;
-    if (this.entries.get(entry.conversationId) !== entry || !entry.alive) return;
+    if (isIdle) {
+      if (e.idleTimer || e.leaseHeld) return;
+      e.lastUsedSeq = ++this.useSeq;
+    } else if (this.entries.get(e.conversationId) !== e || !e.alive) return;
     const timer = setTimeout(() => {
-      entry.idleTimer = null;
-      if (this.closed.signal.aborted || this.entries.get(entry.conversationId) !== entry) return;
-      void this.destroyEntry(entry).catch(() => this.scheduleDestroyRetry(entry));
-    }, IDLE_DESTROY_RETRY_MS);
+      e.idleTimer = null;
+      if (this.closed.signal.aborted || (isIdle ? e.leaseHeld : this.entries.get(e.conversationId) !== e)) return;
+      void this.destroyEntry(e).catch(() => this.scheduleDestroy(e, IDLE_RETRY_MS, false));
+    }, ms);
     timer.unref();
-    entry.idleTimer = timer;
+    e.idleTimer = timer;
   }
 
-  private async reclaimForCreate(entry: SessionEntry): Promise<void> {
-    const live = [...this.entries.values()].filter(
-      (item) => item !== entry && item.sandbox !== null,
-    );
-    if (live.length < this.maxActive) return;
+  private async reclaimForCreate(e: SessionEntry) {
+    const live = [...this.entries.values()].filter((i) => i !== e && i.sandbox !== null);
+    if (live.length < this.opts.maxActive) return;
     const victim = live
-      .filter((item) => this.reclaimable(item))
+      .filter(
+        (i) =>
+          i.sandbox &&
+          i.alive &&
+          !i.leaseHeld &&
+          !i.acquirePending &&
+          !i.active &&
+          !i.destroying &&
+          !i.broken &&
+          !this.closed.signal.aborted,
+      )
       .sort((a, b) => a.lastUsedSeq - b.lastUsedSeq)[0];
-    if (victim === undefined) {
-      this.logger.warn(
-        {
-          conversationId: entry.conversationId,
-          phase: sessionPhase(entry),
-          active: live.length + 1,
-          maxActive: this.maxActive,
-        },
-        'session sandbox active limit exceeded, creating anyway',
-      );
-      return;
+    if (!victim) {
+      return this.warn(e, 'session sandbox active limit exceeded, creating anyway', {
+        active: live.length + 1,
+        maxActive: this.opts.maxActive,
+      });
     }
-    try {
-      await this.destroyEntry(victim);
-    } catch (err) {
-      this.logger.warn(
-        {
-          err,
-          conversationId: victim.conversationId,
-          phase: sessionPhase(victim),
-          sandboxId: victim.sandbox?.id,
-        },
-        'session sandbox reclaim failed',
-      );
-    }
-  }
-
-  private reclaimable(entry: SessionEntry): boolean {
-    return (
-      entry.sandbox !== null &&
-      entry.alive &&
-      !entry.leaseHeld &&
-      !entry.acquirePending &&
-      entry.active === null &&
-      entry.destroying === null &&
-      entry.broken === null &&
-      !this.closed.signal.aborted
+    await this.destroyEntry(victim).catch((err) =>
+      this.warn(victim, 'session sandbox reclaim failed', { err, sandboxId: victim.sandbox?.id }),
     );
   }
 
-  private clearIdle(entry: SessionEntry): void {
-    if (entry.idleTimer === null) return;
-    clearTimeout(entry.idleTimer);
-    entry.idleTimer = null;
+  private destroyEntry(e: SessionEntry): Promise<void> {
+    if (e.destroying) return e.destroying;
+    this.clearIdle(e);
+    e.leaseHeld = true;
+    const p = this.performDestroy(e);
+    e.destroying = p;
+    const clear = () => {
+      e.destroying = null;
+    };
+    void p.then(clear, clear);
+    return p;
   }
 
-  private destroyEntry(entry: SessionEntry): Promise<void> {
-    if (entry.destroying !== null) return entry.destroying;
-    this.clearIdle(entry);
-    entry.leaseHeld = true;
-    const destroying = this.performDestroy(entry);
-    entry.destroying = destroying;
-    void destroying.then(
-      () => {
-        entry.destroying = null;
-      },
-      () => {
-        entry.destroying = null;
-      },
-    );
-    return destroying;
-  }
-
-  private async performDestroy(entry: SessionEntry): Promise<void> {
-    if (entry.active !== null) {
-      this.settle(
-        entry,
-        entry.active,
-        unconfirmed('session sandbox was destroyed before the run settled'),
-      );
-    }
-    const sandbox = entry.sandbox;
-    if (sandbox !== null) {
+  private async performDestroy(e: SessionEntry) {
+    if (e.active) this.settle(e, e.active, unconfirmed('session sandbox was destroyed before the run settled'));
+    if (e.sandbox) {
       try {
-        await this.provider.destroy(sandbox);
+        await this.opts.provider.destroy(e.sandbox);
       } catch (err) {
-        const error = toError(err);
-        entry.broken = error;
-        this.logger.error(
-          {
-            err,
-            conversationId: entry.conversationId,
-            phase: sessionPhase(entry),
-            sandboxId: sandbox.id,
-          },
-          'session sandbox cleanup failed',
-        );
-        throw error;
+        e.broken = err instanceof Error ? err : new Error(String(err));
+        const meta = {
+          conversationId: e.conversationId,
+          phase: phaseOf(e),
+          err,
+          sandboxId: e.sandbox.id,
+        };
+        this.opts.logger.error(meta, 'session sandbox cleanup failed');
+        throw e.broken;
       }
     }
-    entry.alive = false;
-    entry.sandbox = null;
-    if (!entry.acquirePending) this.removeEntry(entry);
+    e.alive = false;
+    e.sandbox = null;
+    if (!e.acquirePending) this.drop(e);
   }
 
-  private removeEntry(entry: SessionEntry): void {
-    if (this.entries.get(entry.conversationId) === entry) {
-      this.entries.delete(entry.conversationId);
-    }
-  }
-
-  private attach(entry: SessionEntry): void {
-    const sandbox = entry.sandbox;
-    if (sandbox === null) return;
-    const { child } = sandbox;
-
-    const reader = createNdjsonReader({
-      maxBytes: SUPERVISOR_INPUT_MAX_BYTES,
-      onLine: (line) => this.onLine(entry, line),
-      onOversize: () => {
-        this.logger.warn(
-          { conversationId: entry.conversationId, phase: sessionPhase(entry) },
-          'session supervisor line exceeded the 8MiB cap, dropped',
-        );
-      },
+  private attach(e: SessionEntry) {
+    const child = e.sandbox?.child;
+    if (!child) return;
+    const reader = S.createNdjsonReader({
+      maxBytes: S.SUPERVISOR_INPUT_MAX_BYTES,
+      onLine: (line) => this.onLine(e, line),
+      onOversize: () => this.warn(e, 'session supervisor line exceeded the 8MiB cap, dropped'),
     });
-    const decoder = new TextDecoder();
-    const stdoutDone = (async () => {
-      for await (const chunk of child.stdout) reader.push(decoder.decode(chunk, { stream: true }));
-      const rest = decoder.decode();
-      if (rest !== '') reader.push(rest);
-    })().catch((err) => {
-      this.handleExit(entry, `session supervisor error: ${errorText(err)}`);
-    });
-
-    const stderrDecoder = new TextDecoder();
-    const stderrDone = (async () => {
-      for await (const chunk of child.stderr) {
-        const text = stderrDecoder.decode(chunk, { stream: true });
-        if (text !== '') {
-          const active = entry.active;
-          if (active !== null) active.onStderr(text);
-          else this.logger.debug({ conversationId: entry.conversationId }, redactSecrets(text));
-        }
-      }
-      const rest = stderrDecoder.decode();
-      if (rest !== '') {
-        const active = entry.active;
-        if (active !== null) active.onStderr(rest);
-        else this.logger.debug({ conversationId: entry.conversationId }, redactSecrets(rest));
-      }
-    })().catch(() => undefined);
-    void Promise.all([stdoutDone, stderrDone, child.exited]).then(([, , exitCode]) => {
+    const outDone = readChunks(child.stdout, (c) => reader.push(c)).catch((err) =>
+      this.handleExit(e, `session supervisor error: ${S.errorText(err)}`),
+    );
+    const errDone = readChunks(child.stderr, (t) =>
+      e.active
+        ? e.active.onStderr(t)
+        : this.opts.logger.debug({ conversationId: e.conversationId }, S.redactSecrets(t)),
+    ).catch(() => undefined);
+    void Promise.all([outDone, errDone, child.exited]).then(([, , exitCode]) => {
       const code = child.signalCode === null ? exitCode : null;
-      this.handleExit(
-        entry,
-        `session supervisor exited with code ${String(code)}${child.signalCode === null ? '' : ` (${child.signalCode})`}`,
-        code,
-      );
+      const sig = child.signalCode === null ? '' : ` (${child.signalCode})`;
+      this.handleExit(e, `session supervisor exited with code ${String(code)}${sig}`, code);
     });
   }
 
-  private onLine(entry: SessionEntry, line: string): void {
+  private onLine(e: SessionEntry, line: string) {
     let raw: unknown;
     try {
       raw = JSON.parse(line);
     } catch {
-      this.logger.warn(
-        {
-          conversationId: entry.conversationId,
-          phase: sessionPhase(entry),
-          line: redactSecrets(line.slice(0, 500)),
-        },
-        'session supervisor emitted non-JSON line',
-      );
-      return;
+      return this.warn(e, 'session supervisor emitted non-JSON line', {
+        line: S.redactSecrets(line.slice(0, 500)),
+      });
     }
-    const parsed = supervisorOutputSchema.safeParse(raw);
+    const parsed = S.supervisorOutputSchema.safeParse(raw);
     if (!parsed.success) {
-      this.logger.warn(
-        {
-          conversationId: entry.conversationId,
-          phase: sessionPhase(entry),
-          line: redactSecrets(line.slice(0, 500)),
-        },
-        'session supervisor emitted non-contract frame',
-      );
-      return;
+      return this.warn(e, 'session supervisor emitted non-contract frame', {
+        line: S.redactSecrets(line.slice(0, 500)),
+      });
     }
-    this.dispatch(entry, parsed.data);
+    this.dispatch(e, parsed.data);
   }
 
-  private dispatch(entry: SessionEntry, output: SupervisorOutput): void {
-    switch (output.type) {
-      case 'ready': {
-        entry.ready = true;
-        const waiter = entry.readyWaiter;
-        entry.readyWaiter = null;
-        waiter?.resolve();
-        return;
-      }
-      case 'started': {
-        const active = this.activeFor(entry, output.runId);
-        if (active === null || active.startedAcked) return;
+  private dispatch(e: SessionEntry, out: S.SupervisorOutput) {
+    if (out.type === 'ready') {
+      e.ready = true;
+      const w = e.readyWaiter;
+      e.readyWaiter = null;
+      return void w?.resolve();
+    }
+    const active = e.active?.runId === out.runId ? e.active : null;
+    if (out.type === 'stderr') {
+      return active
+        ? active.onStderr(out.text)
+        : void this.opts.logger.debug(
+            { conversationId: e.conversationId, runId: out.runId },
+            S.redactSecrets(out.text),
+          );
+    }
+    if (!active) return;
+    if (out.type === 'started') {
+      if (!active.startedAcked) {
         active.startedAcked = true;
         active.started.resolve();
-        return;
       }
-      case 'event': {
-        this.activeFor(entry, output.runId)?.onEvent(output.event);
-        return;
+    } else if (out.type === 'event') active.onEvent(out.event);
+    else if (out.type === 'settled') {
+      if (out.stopped && out.error !== undefined) {
+        this.warn(e, 'session supervisor stopped the run with an error', {
+          runId: out.runId,
+          error: out.error,
+        });
       }
-      case 'stderr': {
-        const active = this.activeFor(entry, output.runId);
-        if (active === null) {
-          this.logger.debug(
-            { conversationId: entry.conversationId, runId: output.runId },
-            redactSecrets(output.text),
-          );
-          return;
-        }
-        active.onStderr(output.text);
-        return;
+      const s = out.stopped
+        ? ({ state: 'stopped', code: out.code, signal: out.signal } as const)
+        : unconfirmed(out.error ?? 'session supervisor could not confirm the run process stopped');
+      this.settle(e, active, s);
+    } else if (out.type === 'rejected') {
+      if (active.startedAcked) {
+        return this.warn(e, 'session supervisor rejected a command', {
+          runId: out.runId,
+          code: out.code,
+          message: out.message,
+        });
       }
-      case 'settled': {
-        const active = this.activeFor(entry, output.runId);
-        if (active === null) return;
-        if (output.stopped) {
-          if (output.error !== undefined) {
-            this.logger.warn(
-              {
-                conversationId: entry.conversationId,
-                phase: sessionPhase(entry),
-                runId: output.runId,
-                error: output.error,
-              },
-              'session supervisor stopped the run with an error',
-            );
-          }
-          this.settle(entry, active, {
-            state: 'stopped',
-            code: output.code,
-            signal: output.signal,
-          });
-          return;
-        }
-        this.settle(
-          entry,
-          active,
-          unconfirmed(
-            output.error ?? 'session supervisor could not confirm the run process stopped',
-          ),
-        );
-        return;
-      }
-      case 'rejected': {
-        const active = this.activeFor(entry, output.runId);
-        if (active === null) return;
-        if (active.startedAcked) {
-          this.logger.warn(
-            {
-              conversationId: entry.conversationId,
-              phase: sessionPhase(entry),
-              runId: output.runId,
-              code: output.code,
-              message: output.message,
-            },
-            'session supervisor rejected a command',
-          );
-          return;
-        }
-        const error = Object.assign(new Error(output.message), { code: output.code });
-        active.startedAcked = true;
-        active.started.reject(error);
-        this.settle(entry, active, unconfirmed(output.message));
-        return;
-      }
+      active.startedAcked = true;
+      active.started.reject(Object.assign(new Error(out.message), { code: out.code }));
+      this.settle(e, active, unconfirmed(out.message));
     }
   }
 
-  private activeFor(entry: SessionEntry, runId: string): ActiveExecution | null {
-    return entry.active?.runId === runId ? entry.active : null;
+  private settle(e: SessionEntry, exec: ActiveExecution, settlement: S.ExecutionSettlement) {
+    if (exec.settlement) return;
+    exec.settlement = settlement;
+    if (!exec.startedAcked) {
+      exec.startedAcked = true;
+      const msg =
+        settlement.state === 'unconfirmed'
+          ? settlement.error
+          : 'session supervisor settled before acknowledging the start frame';
+      exec.started.reject(new Error(msg));
+    }
+    if (e.active === exec) e.active = null;
+    exec.done.resolve(settlement);
   }
 
-  private settle(
-    entry: SessionEntry,
-    execution: ActiveExecution,
-    settlement: ExecutionSettlement,
-  ): void {
-    if (execution.settlement !== null) return;
-    execution.settlement = settlement;
-    if (!execution.startedAcked) {
-      execution.startedAcked = true;
-      execution.started.reject(
-        new Error(
-          settlement.state === 'unconfirmed'
-            ? settlement.error
-            : 'session supervisor settled before acknowledging the start frame',
-        ),
+  private handleExit(e: SessionEntry, message: string, exitCode: number | null = null) {
+    if (e.destroying) return;
+    e.alive = false;
+    const w = e.readyWaiter;
+    e.readyWaiter = null;
+    const staleMsg = `运行环境「${e.runtimeEnvironment?.environmentName ?? '未知'}」的线上镜像已过期（缺少 bun 或与当前沙盒协议不兼容），平台正在自动重建或请在「运维 → 运行环境」中重建上线`;
+    w?.reject(exitCode === 127 ? new RunFailure('sandbox', staleMsg) : new Error(message));
+    if (e.active) this.settle(e, e.active, unconfirmed(message));
+    this.warn(e, message);
+    if (!e.leaseHeld) {
+      void this.destroyEntry(e).catch((err) =>
+        this.warn(e, 'session sandbox exit cleanup failed', { err, sandboxId: e.sandbox?.id }),
       );
     }
-    if (entry.active === execution) entry.active = null;
-    execution.done.resolve(settlement);
   }
 
-  private handleExit(entry: SessionEntry, message: string, exitCode: number | null = null): void {
-    if (entry.destroying !== null) return;
-    entry.alive = false;
-    const waiter = entry.readyWaiter;
-    entry.readyWaiter = null;
-    if (waiter !== null) {
-      waiter.reject(
-        exitCode === 127
-          ? new RunFailure(
-              'sandbox',
-              `运行环境「${entry.runtimeEnvironment?.environmentName ?? '未知'}」的线上镜像已过期（缺少 bun 或与当前沙盒协议不兼容），平台正在自动重建或请在「运维 → 运行环境」中重建上线`,
-            )
-          : new Error(message),
-      );
-    }
-    if (entry.active !== null) this.settle(entry, entry.active, unconfirmed(message));
-    this.logger.warn({ conversationId: entry.conversationId, phase: sessionPhase(entry) }, message);
-    if (!entry.leaseHeld) {
-      void this.destroyEntry(entry).catch((err: unknown) => {
-        this.logger.warn(
-          {
-            err,
-            conversationId: entry.conversationId,
-            phase: sessionPhase(entry),
-            sandboxId: entry.sandbox?.id,
-          },
-          'session sandbox exit cleanup failed',
-        );
-      });
-    }
-  }
-
-  private write(entry: SessionEntry, frame: SupervisorInputFrame): boolean {
-    const child = entry.sandbox?.child;
-    if (child === undefined || child.exitCode !== null || child.signalCode !== null) {
-      this.logger.warn(
-        { conversationId: entry.conversationId, phase: sessionPhase(entry) },
-        'session supervisor stdin is not writable',
-      );
+  private write(e: SessionEntry, frame: S.SupervisorInputFrame): boolean {
+    const child = e.sandbox?.child;
+    if (!child || child.exitCode !== null || child.signalCode !== null) {
+      this.warn(e, 'session supervisor stdin is not writable');
       return false;
     }
-    const written = child.stdin.write(`${JSON.stringify(frame)}\n`);
-    if (!written) return false;
-    if (written instanceof Promise) {
-      void written.catch((err: unknown) => {
-        this.logger.warn(
-          { err, conversationId: entry.conversationId, phase: sessionPhase(entry) },
-          'session supervisor stdin error',
-        );
-      });
-    }
+    const w = child.stdin.write(`${JSON.stringify(frame)}\n`);
+    if (!w) return false;
+    if (w instanceof Promise) void w.catch((err) => this.warn(e, 'session supervisor stdin error', { err }));
     return true;
   }
 
-  private async finishClose(): Promise<void> {
-    for (const entry of this.entries.values()) this.clearIdle(entry);
+  private async finishClose() {
+    for (const e of this.entries.values()) this.clearIdle(e);
     await Promise.allSettled([...this.pending]);
-
     const entries = [...this.entries.values()];
-    const ids = entries.map((entry) => entry.sandbox?.id ?? entry.conversationId);
-    const results = await Promise.allSettled(
-      entries.map(async (entry) => {
-        if (entry.active !== null) {
-          this.settle(entry, entry.active, unconfirmed('worker is shutting down'));
-        }
-        await this.destroyEntry(entry);
+    const ids = entries.map((e) => e.sandbox?.id ?? e.conversationId);
+    const res = await Promise.allSettled(
+      entries.map(async (e) => {
+        if (e.active) this.settle(e, e.active, unconfirmed('worker is shutting down'));
+        await this.destroyEntry(e);
       }),
     );
-    const failures = results.flatMap((result, index) => {
-      if (result.status !== 'rejected') return [];
-      return [
-        new Error(`session sandbox cleanup failed: ${ids[index] ?? 'unknown'}`, {
-          cause: result.reason,
-        }),
-      ];
-    });
-    if (failures.length > 0) {
-      throw new AggregateError(failures, `session sandbox cleanup failed: ${ids.join(', ')}`);
-    }
+    const fails = res.flatMap((r, i) =>
+      r.status === 'rejected'
+        ? [new Error(`session sandbox cleanup failed: ${ids[i] ?? 'unknown'}`, { cause: r.reason })]
+        : [],
+    );
+    if (fails.length) throw new AggregateError(fails, `session sandbox cleanup failed: ${ids.join(', ')}`);
   }
 }

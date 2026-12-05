@@ -1,54 +1,41 @@
-function findStronglyConnectedComponents(
-  nodes: readonly string[],
-  adj: ReadonlyMap<string, ReadonlySet<string>>,
-): string[][] {
-  let nextIndex = 0;
-  const indices = new Map<string, number>();
-  const lowlink = new Map<string, number>();
+function findSccs(nodes: readonly string[], adj: ReadonlyMap<string, ReadonlySet<string>>): string[][] {
+  let idx = 0;
+  const index = new Map<string, number>();
+  const low = new Map<string, number>();
   const stack: string[] = [];
   const onStack = new Set<string>();
   const sccs: string[][] = [];
 
-  function strongConnect(v: string): void {
-    indices.set(v, nextIndex);
-    lowlink.set(v, nextIndex);
-    nextIndex += 1;
+  const connect = (v: string) => {
+    index.set(v, idx);
+    low.set(v, idx);
+    idx += 1;
     stack.push(v);
     onStack.add(v);
-
-    const neighbors = [...(adj.get(v) ?? [])].sort();
-    for (const w of neighbors) {
-      if (!indices.has(w)) {
-        strongConnect(w);
-        lowlink.set(v, Math.min(lowlink.get(v) ?? nextIndex, lowlink.get(w) ?? nextIndex));
+    for (const w of [...(adj.get(v) ?? [])].sort()) {
+      if (!index.has(w)) {
+        connect(w);
+        low.set(v, Math.min(low.get(v) ?? idx, low.get(w) ?? idx));
       } else if (onStack.has(w)) {
-        lowlink.set(v, Math.min(lowlink.get(v) ?? nextIndex, indices.get(w) ?? nextIndex));
+        low.set(v, Math.min(low.get(v) ?? idx, index.get(w) ?? idx));
       }
     }
-
-    if (lowlink.get(v) === indices.get(v)) {
+    if (low.get(v) === index.get(v)) {
       const comp: string[] = [];
-      while (true) {
-        const w = stack.pop();
-        if (w === undefined) break;
+      for (let w = stack.pop(); w !== undefined; w = stack.pop()) {
         onStack.delete(w);
         comp.push(w);
         if (w === v) break;
       }
       if (comp.length > 1) sccs.push(comp.sort());
     }
-  }
+  };
 
-  for (const node of [...nodes].sort()) {
-    if (!indices.has(node)) strongConnect(node);
-  }
+  for (const n of [...nodes].sort()) if (!index.has(n)) connect(n);
   return sccs.sort((a, b) => (a[0] ?? '').localeCompare(b[0] ?? ''));
 }
 
-function findCyclePath(
-  comp: readonly string[],
-  adj: ReadonlyMap<string, ReadonlySet<string>>,
-): string[] {
+function findCyclePath(comp: readonly string[], adj: ReadonlyMap<string, ReadonlySet<string>>): string[] {
   const members = new Set(comp);
   const start = comp[0];
   if (start === undefined) return [];
@@ -57,15 +44,10 @@ function findCyclePath(
   for (let i = 0; i < queue.length; i += 1) {
     const cur = queue[i];
     if (cur === undefined) continue;
-    const neighbors = [...(adj.get(cur) ?? [])].filter((n) => members.has(n)).sort();
-    for (const next of neighbors) {
+    for (const next of [...(adj.get(cur) ?? [])].filter((n) => members.has(n)).sort()) {
       if (next === start) {
         const cycle = [start];
-        let cursor: string | null = cur;
-        while (cursor !== null) {
-          cycle.unshift(cursor);
-          cursor = parent.get(cursor) ?? null;
-        }
+        for (let c: string | null = cur; c !== null; c = parent.get(c) ?? null) cycle.unshift(c);
         return cycle;
       }
       if (!parent.has(next)) {
@@ -77,9 +59,5 @@ function findCyclePath(
   return [...comp, start];
 }
 
-export function findCycles(
-  nodes: readonly string[],
-  adj: ReadonlyMap<string, ReadonlySet<string>>,
-): string[][] {
-  return findStronglyConnectedComponents(nodes, adj).map((comp) => findCyclePath(comp, adj));
-}
+export const findCycles = (nodes: readonly string[], adj: ReadonlyMap<string, ReadonlySet<string>>): string[][] =>
+  findSccs(nodes, adj).map((comp) => findCyclePath(comp, adj));

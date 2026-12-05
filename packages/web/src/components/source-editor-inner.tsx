@@ -9,30 +9,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { SourceEditorProps } from './source-editor-props.js';
 
 type InnerProps = Omit<SourceEditorProps, 'className'>;
-
-function languageExtension(language: InnerProps['language']): Extension {
-  if (language === 'json') return json();
-  if (language === 'markdown') return markdown();
-  return [];
-}
-
-type ContentAria = {
-  id?: string | undefined;
-  label?: string | undefined;
-  describedBy?: string | undefined;
-  invalid?: boolean | undefined;
-  disabled?: boolean | undefined;
-};
-
-function contentAttributes({ id, label, describedBy, invalid, disabled }: ContentAria) {
-  const attrs: Record<string, string> = {};
-  if (id) attrs.id = id;
-  if (label) attrs['aria-label'] = label;
-  if (describedBy) attrs['aria-describedby'] = describedBy;
-  if (invalid) attrs['aria-invalid'] = 'true';
-  if (disabled) attrs['aria-disabled'] = 'true';
-  return attrs;
-}
+const langExt = (l: InnerProps['language']): Extension => (l === 'json' ? json() : l === 'markdown' ? markdown() : []);
 
 const editorTheme = EditorView.theme({
   '&': { color: 'var(--color-fg)', backgroundColor: 'transparent' },
@@ -50,8 +27,7 @@ const editorTheme = EditorView.theme({
     border: 'none',
   },
   '.cm-lineNumbers .cm-gutterElement': { padding: '0 0.25rem 0 0.5rem', minWidth: '1.5rem' },
-  '.cm-activeLine': { backgroundColor: 'transparent' },
-  '.cm-activeLineGutter': { backgroundColor: 'transparent' },
+  '.cm-activeLine, .cm-activeLineGutter': { backgroundColor: 'transparent' },
   '.cm-selectionBackground, &.cm-focused .cm-selectionBackground': {
     backgroundColor: 'var(--color-selected)',
   },
@@ -110,9 +86,9 @@ export function SourceEditorInner({
   value,
   onChange,
   id,
-  'aria-label': ariaLabel,
-  'aria-describedby': ariaDescribedBy,
-  'aria-invalid': ariaInvalid = false,
+  'aria-label': label,
+  'aria-describedby': describedBy,
+  'aria-invalid': invalid = false,
   disabled = false,
   readOnly = false,
   language = 'text',
@@ -126,27 +102,29 @@ export function SourceEditorInner({
     handlers.current = { onChange, onBlur };
   }, [onChange, onBlur]);
 
-  const [compartments] = useState(() => ({
-    readOnly: new Compartment(),
-    editable: new Compartment(),
-    language: new Compartment(),
-    attributes: new Compartment(),
+  const [c] = useState(() => ({
+    ro: new Compartment(),
+    ed: new Compartment(),
+    lang: new Compartment(),
+    attrs: new Compartment(),
   }));
-
-  const aria = useMemo<ContentAria>(
-    () => ({ id, label: ariaLabel, describedBy: ariaDescribedBy, invalid: ariaInvalid, disabled }),
-    [id, ariaLabel, ariaDescribedBy, ariaInvalid, disabled],
-  );
-  const [initial] = useState(() => ({ value, disabled, readOnly, language, aria }));
+  const attrs = useMemo(() => {
+    const out: Record<string, string> = {};
+    if (id) out.id = id;
+    if (label) out['aria-label'] = label;
+    if (describedBy) out['aria-describedby'] = describedBy;
+    if (invalid) out['aria-invalid'] = 'true';
+    if (disabled) out['aria-disabled'] = 'true';
+    return out;
+  }, [id, label, describedBy, invalid, disabled]);
+  const [init] = useState(() => ({ value, disabled, readOnly, language, attrs }));
 
   useLayoutEffect(() => {
-    const parent = host.current;
-    if (!parent) return;
-    const first = initial;
+    if (!host.current) return;
     const view = new EditorView({
-      parent,
+      parent: host.current,
       state: EditorState.create({
-        doc: first.value,
+        doc: init.value,
         extensions: [
           lineNumbers(),
           history(),
@@ -157,16 +135,12 @@ export function SourceEditorInner({
           phrases,
           EditorView.lineWrapping,
           editorTheme,
-          compartments.readOnly.of(EditorState.readOnly.of(first.disabled || first.readOnly)),
-          compartments.editable.of(EditorView.editable.of(!first.disabled)),
-          compartments.language.of(languageExtension(first.language)),
-          compartments.attributes.of(
-            EditorView.contentAttributes.of(contentAttributes(first.aria)),
-          ),
-          EditorView.updateListener.of((update) => {
-            if (update.docChanged && !syncing.current) {
-              handlers.current.onChange(update.state.doc.toString());
-            }
+          c.ro.of(EditorState.readOnly.of(init.disabled || init.readOnly)),
+          c.ed.of(EditorView.editable.of(!init.disabled)),
+          c.lang.of(langExt(init.language)),
+          c.attrs.of(EditorView.contentAttributes.of(init.attrs)),
+          EditorView.updateListener.of((u) => {
+            if (u.docChanged && !syncing.current) handlers.current.onChange(u.state.doc.toString());
           }),
           EditorView.domEventHandlers({
             blur: () => {
@@ -182,7 +156,7 @@ export function SourceEditorInner({
       view.destroy();
       viewRef.current = null;
     };
-  }, [compartments, initial]);
+  }, [c, init]);
 
   useEffect(() => {
     const view = viewRef.current;
@@ -201,15 +175,13 @@ export function SourceEditorInner({
   useEffect(() => {
     viewRef.current?.dispatch({
       effects: [
-        compartments.readOnly.reconfigure(EditorState.readOnly.of(disabled || readOnly)),
-        compartments.editable.reconfigure(EditorView.editable.of(!disabled)),
-        compartments.language.reconfigure(languageExtension(language)),
-        compartments.attributes.reconfigure(
-          EditorView.contentAttributes.of(contentAttributes(aria)),
-        ),
+        c.ro.reconfigure(EditorState.readOnly.of(disabled || readOnly)),
+        c.ed.reconfigure(EditorView.editable.of(!disabled)),
+        c.lang.reconfigure(langExt(language)),
+        c.attrs.reconfigure(EditorView.contentAttributes.of(attrs)),
       ],
     });
-  }, [compartments, aria, disabled, readOnly, language]);
+  }, [c, attrs, disabled, readOnly, language]);
 
   return <div ref={host} className="min-w-0 flex-1" />;
 }

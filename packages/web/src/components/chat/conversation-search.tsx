@@ -1,13 +1,7 @@
 'use client';
 
 import type { ConversationSearchItem } from '@agentport/shared';
-import {
-  Command,
-  CommandEmpty,
-  CommandInput,
-  CommandItem,
-  CommandList,
-} from '@ui-sdk/react/command';
+import * as Cmd from '@ui-sdk/react/command';
 import { MessageSquare, Search, X } from 'lucide-react';
 import { useId, useMemo, useRef, useState } from 'react';
 import { useDialogClose } from '../../lib/dialog-guard.js';
@@ -17,14 +11,8 @@ import { useDebouncedValue } from '../../lib/use-debounced-value.js';
 import { EmptyState, ErrorState, LoadingState } from '../states.js';
 import { Button } from '../ui/button.js';
 import { Dialog, DialogContent, DialogTitle } from '../ui/dialog.js';
-import {
-  InputGroup,
-  InputGroupAddon,
-  InputGroupButton,
-  InputGroupInput,
-} from '../ui/input-group.js';
-
-const LIMIT = 20;
+import * as IG from '../ui/input-group.js';
+import { defined } from '../ui/part-class.js';
 
 export function ConversationSearch({
   open,
@@ -43,17 +31,11 @@ export function ConversationSearch({
   const inputRef = useRef<HTMLInputElement>(null);
   const composing = useRef(false);
   const hintsId = useId();
-  const search = useConversationSearch(q, open, LIMIT);
-
-  const items = useMemo(
-    () => search.data?.pages.flatMap((page) => page.items) ?? [],
-    [search.data],
-  );
+  const search = useConversationSearch(q, open, 20);
+  const items = useMemo(() => search.data?.pages.flatMap((p) => p.items) ?? [], [search.data]);
   const nextCursor = search.data?.pages.at(-1)?.nextCursor ?? null;
   const firstLoad = search.isPending && items.length === 0;
-  const showError = search.isError && !search.isFetchNextPageError && !firstLoad;
-
-  const clear = (): void => {
+  const clear = () => {
     setInput('');
     inputRef.current?.focus();
   };
@@ -67,22 +49,17 @@ export function ConversationSearch({
       <DialogContent
         showCloseButton={false}
         aria-describedby={undefined}
-        {...(finalFocus === undefined ? {} : { finalFocus })}
+        {...defined({ finalFocus })}
         className="top-[14vh] flex max-h-[min(70vh,36rem)] w-full max-w-xl translate-y-0 flex-col gap-0 overflow-hidden p-0"
       >
         <DialogTitle className="sr-only">搜索会话</DialogTitle>
-        <Command
-          filter={false}
-          query={input}
-          onQueryChange={setInput}
-          className="flex min-h-0 flex-1 flex-col"
-        >
+        <Cmd.Command filter={false} query={input} onQueryChange={setInput} className="flex min-h-0 flex-1 flex-col">
           <div className="shrink-0 p-2 pb-0">
-            <InputGroup>
-              <InputGroupAddon>
+            <IG.InputGroup>
+              <IG.InputGroupAddon>
                 <Search aria-hidden="true" />
-              </InputGroupAddon>
-              <CommandInput
+              </IG.InputGroupAddon>
+              <Cmd.CommandInput
                 ref={inputRef}
                 aria-label="搜索会话"
                 aria-describedby={hintsId}
@@ -93,39 +70,31 @@ export function ConversationSearch({
                 onCompositionEnd={() => {
                   composing.current = false;
                 }}
-                onKeyDown={(event) => {
-                  if (
-                    (event.key === 'Enter' || event.key === 'Escape') &&
-                    (composing.current ||
-                      event.nativeEvent.isComposing ||
-                      event.nativeEvent.keyCode === 229)
-                  ) {
-                    event.preventDefault();
-                    return;
-                  }
-                  if (event.key === 'Escape') {
-                    event.preventDefault();
+                onKeyDown={(e) => {
+                  const ime = composing.current || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229;
+                  if ((e.key === 'Enter' || e.key === 'Escape') && ime) return e.preventDefault();
+                  if (e.key === 'Escape') {
+                    e.preventDefault();
                     dialog.close();
                   }
                 }}
                 render={
-                  <InputGroupInput
+                  <IG.InputGroupInput
                     type="search"
                     variant="flush"
                     className="[&::-webkit-search-cancel-button]:hidden"
                   />
                 }
               />
-              {input ? (
-                <InputGroupAddon align="inline-end">
-                  <InputGroupButton size="icon-xs" aria-label="清除搜索" onClick={clear}>
+              {input && (
+                <IG.InputGroupAddon align="inline-end">
+                  <IG.InputGroupButton size="icon-xs" aria-label="清除搜索" onClick={clear}>
                     <X aria-hidden="true" />
-                  </InputGroupButton>
-                </InputGroupAddon>
-              ) : null}
-            </InputGroup>
+                  </IG.InputGroupButton>
+                </IG.InputGroupAddon>
+              )}
+            </IG.InputGroup>
           </div>
-
           <div className="flex h-9 shrink-0 items-center justify-between px-4 text-xs text-muted-foreground">
             <span>所有专家</span>
             <span aria-hidden="true" className="flex items-center gap-2 tabular-nums">
@@ -137,67 +106,60 @@ export function ConversationSearch({
           <span id={hintsId} className="sr-only">
             使用上下方向键选择结果，按 Enter 打开，按 Escape 关闭。
           </span>
-
           <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1">
-            {firstLoad ? <LoadingState rows={3} /> : null}
-            {showError ? (
+            {firstLoad && <LoadingState rows={3} />}
+            {search.isError && !search.isFetchNextPageError && !firstLoad && (
               <div className="p-2">
                 <ErrorState error={search.error} onRetry={() => void search.refetch()} />
               </div>
-            ) : null}
-            <CommandEmpty>
-              {!firstLoad && !search.isError ? (
-                q ? (
-                  <EmptyState
-                    variant="filter"
-                    scale="inline"
-                    title={`未找到包含「${q}」的会话`}
-                    description="支持按会话标题、消息正文或会话 ID 检索。"
-                    action={
-                      <Button variant="outline" size="sm" onClick={clear}>
-                        清除搜索
-                      </Button>
-                    }
-                  />
-                ) : (
-                  <EmptyState
-                    variant="idle"
-                    scale="inline"
-                    icon={<MessageSquare className="size-4" aria-hidden="true" />}
-                    title="还没有可搜索的会话"
-                    description="与专家发起对话后，标题与正文都会自动纳入检索。"
-                  />
-                )
-              ) : null}
-            </CommandEmpty>
-            <CommandList className="flex flex-col gap-0.5 p-0">
+            )}
+            <Cmd.CommandEmpty>
+              {!firstLoad && !search.isError && (
+                <EmptyState
+                  scale="inline"
+                  {...(q
+                    ? {
+                        variant: 'filter' as const,
+                        title: `未找到包含「${q}」的会话`,
+                        description: '支持按会话标题、消息正文或会话 ID 检索。',
+                        action: (
+                          <Button variant="outline" size="sm" onClick={clear}>
+                            清除搜索
+                          </Button>
+                        ),
+                      }
+                    : {
+                        variant: 'idle' as const,
+                        icon: <MessageSquare className="size-4" aria-hidden="true" />,
+                        title: '还没有可搜索的会话',
+                        description: '与专家发起对话后，标题与正文都会自动纳入检索。',
+                      })}
+                />
+              )}
+            </Cmd.CommandEmpty>
+            <Cmd.CommandList className="flex flex-col gap-0.5 p-0">
               {items.map((item) => (
-                <CommandItem
+                <Cmd.CommandItem
                   key={item.id}
                   value={item.id}
                   onSelect={() => dialog.finish(() => onSelect(item))}
                   className="flex min-w-0 cursor-default flex-col gap-0.5 rounded-item px-2.5 py-2 outline-none select-none data-highlighted:bg-hover"
                 >
                   <span className="flex min-w-0 items-baseline gap-2">
-                    <span className="min-w-0 flex-1 truncate text-sm text-fg">
-                      {item.title || '未命名会话'}
-                    </span>
+                    <span className="min-w-0 flex-1 truncate text-sm text-fg">{item.title || '未命名会话'}</span>
                     <span className="shrink-0 text-xs text-muted-foreground">{item.agentName}</span>
                     <span className="shrink-0 font-mono text-xs tabular-nums text-muted-foreground">
                       {formatRelative(item.updatedAt)}
                     </span>
                   </span>
-                  {item.match?.excerpt ? (
-                    <span className="min-w-0 truncate text-xs text-muted-foreground">
-                      {item.match.excerpt}
-                    </span>
-                  ) : null}
-                </CommandItem>
+                  {item.match?.excerpt && (
+                    <span className="min-w-0 truncate text-xs text-muted-foreground">{item.match.excerpt}</span>
+                  )}
+                </Cmd.CommandItem>
               ))}
-            </CommandList>
+            </Cmd.CommandList>
           </div>
-
-          {nextCursor && items.length > 0 ? (
+          {nextCursor && items.length > 0 && (
             <div className="shrink-0 border-t p-2">
               <Button
                 variant="ghost"
@@ -207,15 +169,11 @@ export function ConversationSearch({
                 aria-busy={search.isFetchingNextPage}
                 onClick={() => void search.fetchNextPage()}
               >
-                {search.isFetchingNextPage
-                  ? '加载中…'
-                  : search.isFetchNextPageError
-                    ? '加载失败，重试'
-                    : '加载更多'}
+                {search.isFetchingNextPage ? '加载中…' : search.isFetchNextPageError ? '加载失败，重试' : '加载更多'}
               </Button>
             </div>
-          ) : null}
-        </Command>
+          )}
+        </Cmd.Command>
       </DialogContent>
     </Dialog>
   );

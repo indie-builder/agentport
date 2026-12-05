@@ -1,7 +1,7 @@
 ---- MODULE AgentRunLifecycle ----
 EXTENDS Naturals, FiniteSets, TLC
 
-CONSTANTS Producers, Workers, MaxAttempts
+CONSTANTS Producers, Workers, MaxAttempts, BugMode
 
 VARIABLES
   dbStatus,
@@ -431,7 +431,9 @@ WorkerInitialRead(w) ==
 
 WorkerClaimTx(w) ==
   /\ wState[w] = "claim_tx"
-  /\ IF dbStatus = "queued" \/ IsNeverStartedFailure
+  /\ IF (IF BugMode = "worker_claim_running"
+         THEN dbStatus \in {"queued", "running"}
+         ELSE dbStatus = "queued") \/ IsNeverStartedFailure
      THEN /\ dbStatus' = "running"
           /\ startedAt' = TRUE
           /\ errorKind' = "none"
@@ -584,7 +586,7 @@ WorkerHandoffPending(w) ==
 
 WorkerFinalize(w) ==
   /\ wState[w] = "finalize"
-  /\ IF dbStatus = "running"
+  /\ IF BugMode = "double_terminal_claim" \/ dbStatus = "running"
      THEN /\ dbStatus' = wOutcome[w]
           /\ errorKind' = IF wOutcome[w] = "failed" THEN "runtime" ELSE "none"
           /\ IF startedAt
@@ -678,9 +680,10 @@ ReconcileRunningCleanupFail ==
 ReconcileRunningFinalize ==
   /\ rState = "running_finalize"
   /\ IF dbStatus = "running"
-        /\ IF rSnapPending = "none"
-           THEN pendingFinish = "none"
-           ELSE pendingFinish # "none"
+        /\ (BugMode = "pending_finish_overwrite"
+            \/ IF rSnapPending = "none"
+               THEN pendingFinish = "none"
+               ELSE pendingFinish # "none")
      THEN /\ dbStatus' = IF rSnapPending = "none" THEN "failed" ELSE rSnapPending
           /\ errorKind' = IF rSnapPending = "none" THEN "none"
                           ELSE IF rSnapPending = "failed" THEN "runtime" ELSE "none"

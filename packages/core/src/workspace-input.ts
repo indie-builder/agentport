@@ -6,12 +6,7 @@ import {
   type PreviewMcpJsonArtifactEntry,
   resolveMemoryPolicy,
 } from '@agentport/shared';
-import type {
-  WorkspaceAgent,
-  WorkspaceInput,
-  WorkspacePlugin,
-  WorkspaceSkill,
-} from './workspace.js';
+import type { WorkspaceAgent, WorkspaceInput, WorkspacePlugin, WorkspaceSkill } from './workspace.js';
 
 export const WORKSPACE_FILE_MODE = 0o600;
 export const WORKSPACE_DIR_MODE = 0o700;
@@ -34,20 +29,12 @@ export interface WorkspaceAgentRow {
 }
 
 export function toWorkspaceAgent(row: WorkspaceAgentRow): WorkspaceAgent {
+  const { systemPromptMd: systemPrompt, enabled: _e, serverNames, skills, ...rest } = row;
   return {
-    slug: row.slug,
-    name: row.name,
-    description: row.description,
-    model: row.model,
-    systemPrompt: row.systemPromptMd,
-    maxTurns: row.maxTurns,
-    permissionMode: row.permissionMode,
-    uiFormat: row.uiFormat,
-    effort: row.effort,
-    allowedTools: row.allowedTools,
-    disallowedTools: row.disallowedTools,
-    ...(row.serverNames ? { serverNames: row.serverNames } : {}),
-    ...(row.skills ? { skills: row.skills } : {}),
+    ...rest,
+    systemPrompt,
+    ...(serverNames ? { serverNames } : {}),
+    ...(skills ? { skills } : {}),
   };
 }
 
@@ -56,10 +43,15 @@ export function resolveWorkspaceMemoryPolicy(
   context: { mode: 'preview' } | { mode: 'run'; channelId: string | null },
 ): MemoryPolicy {
   const policy = resolveMemoryPolicy(value);
-  return context.mode === 'run' && context.channelId !== null
-    ? { ...policy, writeMode: 'proposal_only' }
-    : policy;
+  return context.mode === 'run' && context.channelId !== null ? { ...policy, writeMode: 'proposal_only' } : policy;
 }
+
+type OutputStyleEntry = {
+  slug: string;
+  description: string;
+  keepCodingInstructions: boolean;
+  body: string;
+};
 
 export function toWorkspaceInput<
   TEntry extends McpJsonArtifactEntry | PreviewMcpJsonArtifactEntry = McpJsonArtifactEntry,
@@ -70,12 +62,7 @@ export function toWorkspaceInput<
   subAgents: WorkspaceAgentRow[];
   workflows?: Array<{ slug: string; content: string }>;
   rules?: Array<{ slug: string; content: string; globs: string }>;
-  outputStyles?: Array<{
-    slug: string;
-    description: string;
-    keepCodingInstructions: boolean;
-    body: string;
-  }>;
+  outputStyles?: OutputStyleEntry[];
   selectedOutputStyle?: string | null;
   hooks?: Record<string, unknown> | null;
   hookFiles?: Array<{ path: string; content: string; executable: boolean }>;
@@ -89,49 +76,30 @@ export function toWorkspaceInput<
     servers: params.servers,
     skills: params.skills,
     subAgents: params.subAgents.filter((row) => row.enabled).map(toWorkspaceAgent),
-    ...(params.workflows && params.workflows.length > 0 ? { workflows: params.workflows } : {}),
-    ...(memoryPolicy?.injectRules !== false && params.rules && params.rules.length > 0
-      ? { rules: params.rules }
-      : {}),
-    ...(params.outputStyles && params.outputStyles.length > 0
-      ? { outputStyles: params.outputStyles }
-      : {}),
+    ...(params.workflows?.length ? { workflows: params.workflows } : {}),
+    ...(memoryPolicy?.injectRules !== false && params.rules?.length ? { rules: params.rules } : {}),
+    ...(params.outputStyles?.length ? { outputStyles: params.outputStyles } : {}),
     ...(params.selectedOutputStyle ? { selectedOutputStyle: params.selectedOutputStyle } : {}),
     ...(params.hooks && Object.keys(params.hooks).length > 0 ? { hooks: params.hooks } : {}),
-    ...(params.hookFiles && params.hookFiles.length > 0 ? { hookFiles: params.hookFiles } : {}),
-    ...(params.plugins && params.plugins.length > 0 ? { plugins: params.plugins } : {}),
+    ...(params.hookFiles?.length ? { hookFiles: params.hookFiles } : {}),
+    ...(params.plugins?.length ? { plugins: params.plugins } : {}),
     ...(agent.allowedTools.length > 0 ? { toolsAllow: agent.allowedTools } : {}),
     ...(agent.disallowedTools.length > 0 ? { toolsDeny: agent.disallowedTools } : {}),
-    ...(params.openuiTools && params.openuiTools.length > 0
-      ? { openuiTools: params.openuiTools }
-      : {}),
+    ...(params.openuiTools?.length ? { openuiTools: params.openuiTools } : {}),
     ...(memoryPolicy ? { memoryPolicy } : {}),
   };
 }
 
-export function toOutputStyleSelection(
-  rows: Array<{
-    slug: string;
-    description: string;
-    keepCodingInstructions: boolean;
-    body: string;
-    isSelected: boolean;
-  }>,
-): {
-  outputStyles: Array<{
-    slug: string;
-    description: string;
-    keepCodingInstructions: boolean;
-    body: string;
-  }>;
+export function toOutputStyleSelection(rows: Array<OutputStyleEntry & { isSelected: boolean }>): {
+  outputStyles: OutputStyleEntry[];
   selectedOutputStyle: string | null;
 } {
   return {
-    outputStyles: rows.map((r) => ({
-      slug: r.slug,
-      description: r.description,
-      keepCodingInstructions: r.keepCodingInstructions,
-      body: r.body,
+    outputStyles: rows.map(({ slug, description, keepCodingInstructions, body }) => ({
+      slug,
+      description,
+      keepCodingInstructions,
+      body,
     })),
     selectedOutputStyle: rows.find((r) => r.isSelected)?.slug ?? null,
   };

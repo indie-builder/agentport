@@ -8,12 +8,7 @@ import { createTooltipController } from '@ui-sdk/react/tooltip';
 import { ChevronRight, CircleAlert } from 'lucide-react';
 import { type CSSProperties, type ReactNode, useEffect, useState } from 'react';
 import { errorMessage } from '../../lib/api.js';
-import type {
-  AgentInstruction,
-  AgentSection,
-  AgentTab,
-  MemoryView,
-} from '../../lib/detail-tabs.js';
+import type { AgentInstruction, AgentSection, AgentTab, MemoryView } from '../../lib/detail-tabs.js';
 import {
   formatCost,
   formatDateTime,
@@ -31,8 +26,8 @@ import {
   useKnowledgeBases,
   useRuns,
 } from '../../lib/queries.js';
-import { HEALTH_LABEL, HEALTH_TONE } from '../memory/health-status.js';
 import { PageSection } from '../page.js';
+import { RecordRows } from '../record-rows.js';
 import { RunStatusBadge } from '../run/run-status-badge.js';
 import { LoadingState } from '../states.js';
 import { StatusBadge } from '../status-badge.js';
@@ -47,7 +42,6 @@ import { SegmentedToggle } from '../view-toggle.js';
 type OverviewSummary = Pick<AgentSummary, 'description' | 'enabled'> & {
   updatedAt?: string | undefined;
 };
-
 export type AgentOverviewTarget = {
   tab?: AgentTab | undefined;
   usageDays?: 7 | 30 | 90 | undefined;
@@ -55,130 +49,94 @@ export type AgentOverviewTarget = {
   section?: AgentSection | undefined;
   view?: MemoryView | undefined;
 };
+type DailyPoint = { day: string; runs: number; cost: number };
 
-const BUDGET_STATE_LABEL = {
+const BUDGET_STATE = {
   unlimited: { label: '不限', tone: 'default' },
   ok: { label: '正常', tone: 'success' },
   alert: { label: '接近上限', tone: 'warn' },
   exceeded: { label: '已超上限', tone: 'danger' },
 } as const;
-
-const RECENT_RUN_LIMIT = 5;
-
-type DailyPoint = { day: string; runs: number; cost: number };
+const HEALTH_META: Record<MemoryHealth['level'], { label: string; tone: 'success' | 'warn' | 'danger' }> = {
+  ok: { label: '正常', tone: 'success' },
+  warn: { label: '注意', tone: 'warn' },
+  danger: { label: '告警', tone: 'danger' },
+};
+const DAY_OPTS = [7, 30, 90].map((n) => ({ value: String(n), label: `近 ${n} 天` }));
+const LINK_CLS =
+  '-mx-2 flex w-[calc(100%+1rem)] items-center gap-3 rounded-item px-2 py-2.5 text-left transition-colors duration-150 ease-out-soft hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
 
 const dailyChart = definePrimitive({
   name: 'daily-chart',
   state: () => ({ focused: null as string | null }),
-  api: (context) => ({
-    roving: createRovingFocus(context, {
+  api: (ctx) => ({
+    roving: createRovingFocus(ctx, {
       slot: 'bar',
       key: 'focused',
       orientation: () => 'horizontal',
     }),
   }),
   slots: (slot) => ({
-    root: slot({
-      role: 'group',
-    }),
+    root: slot({ role: 'group' }),
     bar: slot<{ value: string }>({
       role: 'img',
       focus: 'roving',
       props: { value: 'string' },
       selects: selects({ focused: ({ key }) => [key, null] }),
-      attrs: (state, part) => ({
-        tabindex: part.api.roving.tabIndex(state, part),
-      }),
-      on: {
-        keydown: (event, { el, api }) => {
-          if (el) api.roving.keydown(event, el);
-        },
-      },
+      attrs: (state, part) => ({ tabindex: part.api.roving.tabIndex(state, part) }),
+      on: { keydown: (e, { el, api }) => el && api.roving.keydown(e, el) },
       bind: (el, part) => part.api.roving.bind(el, part),
     }),
   }),
 });
-
 const { Root: DailyChart, Bar: DailyChartBar } = createParts(dailyChart, {
   root: 'div',
   bar: 'div',
 });
 
-function fillDailyGaps(daily: { day: string; runs: number; cost: number }[]) {
-  const first = daily[0];
-  const last = daily.at(-1);
+function fillDailyGaps(daily: DailyPoint[]) {
+  const [first, last] = [daily[0], daily.at(-1)];
   if (!first || !last) return [];
-  const start = new Date(`${first.day}T00:00:00Z`).getTime();
-  const end = new Date(`${last.day}T00:00:00Z`).getTime();
-  const byDay = new Map(daily.map((item) => [item.day, item]));
-  return Array.from({ length: (end - start) / 86_400_000 + 1 }, (_, index) => {
-    const day = new Date(start + index * 86_400_000).toISOString().slice(0, 10);
-    return byDay.get(day) ?? { day, runs: 0, cost: 0 };
+  const start = Date.parse(`${first.day}T00:00:00Z`);
+  const end = Date.parse(`${last.day}T00:00:00Z`);
+  const map = new Map(daily.map((d) => [d.day, d]));
+  return Array.from({ length: (end - start) / 86_400_000 + 1 }, (_, i) => {
+    const day = new Date(start + i * 86_400_000).toISOString().slice(0, 10);
+    return map.get(day) ?? { day, runs: 0, cost: 0 };
   });
 }
 
-function worstHealth(items: readonly MemoryHealth[]): MemoryHealth['level'] | null {
-  if (items.some((item) => item.level === 'danger')) return 'danger';
-  if (items.some((item) => item.level === 'warn')) return 'warn';
-  return items.length > 0 ? 'ok' : null;
-}
+const FailedRow = ({ label, error, onRetry }: { label: string; error: unknown; onRetry: () => void }) => (
+  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 py-2.5 text-sm">
+    <CircleAlert className="size-3.5 shrink-0 text-danger" aria-hidden="true" />
+    <span className="text-danger">{label}没有加载出来</span>
+    <span className="min-w-0 break-words text-muted-foreground">{errorMessage(error)}</span>
+    <Button variant="link" size="xs" onClick={onRetry}>
+      重试
+    </Button>
+  </div>
+);
 
-function PendingRow({ label }: { label: string }) {
-  return (
-    <div className="flex items-center gap-3 py-2.5" role="status" aria-label={`${label}加载中`}>
-      <span className="w-20 shrink-0 text-sm text-fg">{label}</span>
-      <Skeleton className="h-4 w-40" />
-    </div>
-  );
-}
-
-function FailedRow({
-  label,
-  error,
-  onRetry,
-}: {
-  label: string;
-  error: unknown;
-  onRetry: () => void;
-}) {
-  return (
-    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 py-2.5 text-sm">
-      <CircleAlert className="size-3.5 shrink-0 text-danger" aria-hidden="true" />
-      <span className="text-danger">{label}没有加载出来</span>
-      <span className="min-w-0 break-words text-muted-foreground">{errorMessage(error)}</span>
-      <Button variant="link" size="xs" onClick={onRetry}>
-        重试
-      </Button>
-    </div>
-  );
-}
-
-function LinkRow({
-  label,
-  detail,
-  badge,
-  onOpen,
-}: {
-  label: string;
-  detail: string;
-  badge?: ReactNode;
-  onOpen: () => void;
-}) {
-  return (
-    <PrimitiveButton
-      type="button"
-      onClick={onOpen}
-      className="-mx-2 flex w-[calc(100%+1rem)] items-center gap-3 rounded-item px-2 py-2.5 text-left transition-colors duration-150 ease-out-soft hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-    >
-      <span className="w-20 shrink-0 text-sm text-fg">{label}</span>
-      <span className="min-w-0 flex-1 break-words text-sm tabular-nums text-muted-foreground">
-        {detail}
-      </span>
-      {badge}
-      <ChevronRight className="size-4 shrink-0 text-subtle" aria-hidden="true" />
-    </PrimitiveButton>
-  );
-}
+const SimpleTable = ({ headers, rows }: { headers: string[]; rows: Array<{ key: string; cells: ReactNode[] }> }) => (
+  <Table>
+    <TableHeader>
+      <TableRow hover="none">
+        {headers.map((h) => (
+          <TableHead key={h}>{h}</TableHead>
+        ))}
+      </TableRow>
+    </TableHeader>
+    <TableBody>
+      {rows.map((r) => (
+        <TableRow key={r.key} hover="none">
+          {r.cells.map((c, i) => (
+            <TableCell key={headers[i]}>{c}</TableCell>
+          ))}
+        </TableRow>
+      ))}
+    </TableBody>
+  </Table>
+);
 
 export function AgentOverview({
   agentId,
@@ -199,121 +157,104 @@ export function AgentOverview({
   usageDays?: number | undefined;
   onNavigate: (next: AgentOverviewTarget) => void;
 }) {
-  const allow = (permission: PermissionId): boolean => permissions.includes(permission);
-  const canReadConfig = allow('agents.config.read');
-  const canReadMemory = allow('agents.memory.read');
-  const canReadRules = allow('agents.rules.read');
-  const canReadStyles = allow('agents.styles.read');
-  const hasReadGrant =
-    canReadConfig || canReadMemory || canReadRules || canReadStyles || allow('agents.files.read');
-
-  const knowledge = useKnowledgeBases(canReadConfig && canReadKnowledge);
-  const memory = useQuery({ ...agentMemoryOverviewQuery(agentId), enabled: canReadMemory });
-  const rules = useQuery({ ...agentRulesQuery(agentId), enabled: canReadRules });
-  const styles = useQuery({ ...agentOutputStylesQuery(agentId), enabled: canReadStyles });
+  const allow = (p: PermissionId) => permissions.includes(p);
+  const [canCfg, canMem, canRules, canStyles] = [
+    allow('agents.config.read'),
+    allow('agents.memory.read'),
+    allow('agents.rules.read'),
+    allow('agents.styles.read'),
+  ];
+  const hasRead = canCfg || canMem || canRules || canStyles || allow('agents.files.read');
+  const knowledge = useKnowledgeBases(canCfg && canReadKnowledge);
+  const memory = useQuery({ ...agentMemoryOverviewQuery(agentId), enabled: canMem });
+  const rules = useQuery({ ...agentRulesQuery(agentId), enabled: canRules });
+  const styles = useQuery({ ...agentOutputStylesQuery(agentId), enabled: canStyles });
   const [tooltip] = useState(() => createTooltipController<DailyPoint>());
-  const [days, setDays] = useState<7 | 30 | 90>(
-    usageDays === 7 || usageDays === 30 || usageDays === 90 ? usageDays : 30,
-  );
+  const validDays = (n?: number): 7 | 30 | 90 => (n === 7 || n === 30 || n === 90 ? n : 30);
+  const [days, setDays] = useState<7 | 30 | 90>(() => validDays(usageDays));
   useEffect(() => {
     if (usageDays === 7 || usageDays === 30 || usageDays === 90) setDays(usageDays);
   }, [usageDays]);
+
   const stats = useQuery({ ...agentStatsQuery(agentId, days), enabled: canViewRuns });
-  const budget = useAgentBudget(canReadConfig ? agentId : null);
-  const budgetState = budget.data ? BUDGET_STATE_LABEL[budget.data.state] : null;
+  const budget = useAgentBudget(canCfg ? agentId : null);
+  const runs = useRuns({ agentId, limit: 5 }, canViewRuns);
   const daily = fillDailyGaps(stats.data?.daily ?? []);
-  const maxDailyRuns = Math.max(1, ...daily.map((day) => day.runs));
-  const runs = useRuns({ agentId, limit: RECENT_RUN_LIMIT }, canViewRuns);
+  const maxDailyRuns = Math.max(1, ...daily.map((d) => d.runs));
+  const recentRuns = runs.data?.pages.flatMap((p) => p.items) ?? [];
 
-  const knowledgeServerIds = new Set((knowledge.data ?? []).map((base) => base.serverId));
-  const knowledgeBound = config
-    ? config.serverIds.filter((id) => knowledgeServerIds.has(id)).length
-    : 0;
+  const kbIds = new Set((knowledge.data ?? []).map((b) => b.serverId));
+  const kbBound = config ? config.serverIds.filter((id) => kbIds.has(id)).length : 0;
+  const connectors = config ? (canReadKnowledge ? config.serverIds.length - kbBound : config.serverIds.length) : 0;
+  const capRows = config
+    ? (
+        [
+          config.model && ['模型', config.model],
+          ['推理强度', config.effort ?? '默认'],
+          connectors > 0 && ['连接器', `${connectors} 个`],
+          canReadKnowledge && kbBound > 0 && ['知识库', `${kbBound} 个`],
+          config.skillIds.length > 0 && ['技能', `${config.skillIds.length} 个`],
+          config.subAgentIds.length > 0 && ['子智能体', `${config.subAgentIds.length} 个`],
+          config.pluginBindings.length > 0 && ['插件', `${config.pluginBindings.length} 个`],
+        ].filter(Boolean) as [string, string][]
+      ).map(([label, value]) => ({ label, value, mono: true }))
+    : [];
 
-  const capabilityRows: { label: string; value: string }[] = [];
-  if (config) {
-    if (config.model) capabilityRows.push({ label: '模型', value: config.model });
-    capabilityRows.push({ label: '推理强度', value: config.effort ?? '默认' });
-    const connectors = canReadKnowledge
-      ? config.serverIds.length - knowledgeBound
-      : config.serverIds.length;
-    if (connectors > 0) capabilityRows.push({ label: '连接器', value: `${connectors} 个` });
-    if (canReadKnowledge && knowledgeBound > 0) {
-      capabilityRows.push({ label: '知识库', value: `${knowledgeBound} 个` });
-    }
-    if (config.skillIds.length > 0) {
-      capabilityRows.push({ label: '技能', value: `${config.skillIds.length} 个` });
-    }
-    if (config.subAgentIds.length > 0) {
-      capabilityRows.push({ label: '子智能体', value: `${config.subAgentIds.length} 个` });
-    }
-    if (config.pluginBindings.length > 0) {
-      capabilityRows.push({ label: '插件', value: `${config.pluginBindings.length} 个` });
-    }
-  }
+  const memHealth = memory.data?.health;
+  const memLevel = memHealth?.some((i) => i.level === 'danger')
+    ? 'danger'
+    : memHealth?.some((i) => i.level === 'warn')
+      ? 'warn'
+      : memHealth?.length
+        ? 'ok'
+        : null;
+  type KnowledgeRow = {
+    label: string;
+    q: { isPending: boolean; data: unknown; error: unknown; refetch: () => Promise<unknown> };
+    detail: string;
+    badge?: ReactNode;
+    target: AgentOverviewTarget;
+  };
+  const knowledgeRows: KnowledgeRow[] = [
+    ...(canMem
+      ? [
+          {
+            label: '专家记忆',
+            q: memory,
+            detail: memory.data
+              ? `${memory.data.topics.count} 个主题 · 索引 ${memory.data.index.lines} / ${memory.data.index.maxLines} 行`
+              : '',
+            badge: memLevel ? (
+              <StatusBadge tone={HEALTH_META[memLevel].tone}>{HEALTH_META[memLevel].label}</StatusBadge>
+            ) : null,
+            target: { tab: 'memory', view: 'overview' } as AgentOverviewTarget,
+          },
+        ]
+      : []),
+    ...(canRules
+      ? [
+          {
+            label: '项目规则',
+            q: rules,
+            detail: `${rules.data?.length ?? 0} 条`,
+            target: { tab: 'instructions', instruction: 'rules' } as AgentOverviewTarget,
+          },
+        ]
+      : []),
+    ...(canStyles
+      ? [
+          {
+            label: '输出风格',
+            q: styles,
+            detail: `${styles.data?.length ?? 0} 个 · 已启用 ${styles.data?.filter((s) => s.isSelected).length ?? 0} 个`,
+            target: { tab: 'instructions', instruction: 'styles' } as AgentOverviewTarget,
+          },
+        ]
+      : []),
+  ];
 
-  const knowledgeRows: ReactNode[] = [];
-  if (canReadMemory) {
-    const level = memory.data ? worstHealth(memory.data.health) : null;
-    knowledgeRows.push(
-      <li key="memory">
-        {memory.isPending ? (
-          <PendingRow label="专家记忆" />
-        ) : memory.data === undefined ? (
-          <FailedRow label="专家记忆" error={memory.error} onRetry={() => void memory.refetch()} />
-        ) : (
-          <LinkRow
-            label="专家记忆"
-            detail={`${memory.data.topics.count} 个主题 · 索引 ${memory.data.index.lines} / ${memory.data.index.maxLines} 行`}
-            badge={
-              level ? (
-                <StatusBadge tone={HEALTH_TONE[level]}>{HEALTH_LABEL[level]}</StatusBadge>
-              ) : null
-            }
-            onOpen={() => onNavigate({ tab: 'memory', view: 'overview' })}
-          />
-        )}
-      </li>,
-    );
-  }
-  if (canReadRules) {
-    knowledgeRows.push(
-      <li key="rules">
-        {rules.isPending ? (
-          <PendingRow label="项目规则" />
-        ) : rules.data === undefined ? (
-          <FailedRow label="项目规则" error={rules.error} onRetry={() => void rules.refetch()} />
-        ) : (
-          <LinkRow
-            label="项目规则"
-            detail={`${rules.data.length} 条`}
-            onOpen={() => onNavigate({ tab: 'instructions', instruction: 'rules' })}
-          />
-        )}
-      </li>,
-    );
-  }
-  if (canReadStyles) {
-    const total = styles.data?.length ?? 0;
-    const enabled = styles.data?.filter((style) => style.isSelected).length ?? 0;
-    knowledgeRows.push(
-      <li key="styles">
-        {styles.isPending ? (
-          <PendingRow label="输出风格" />
-        ) : styles.data === undefined ? (
-          <FailedRow label="输出风格" error={styles.error} onRetry={() => void styles.refetch()} />
-        ) : (
-          <LinkRow
-            label="输出风格"
-            detail={`${total} 个 · 已启用 ${enabled} 个`}
-            onOpen={() => onNavigate({ tab: 'instructions', instruction: 'styles' })}
-          />
-        )}
-      </li>,
-    );
-  }
-
-  const recentRuns = runs.data?.pages.flatMap((page) => page.items) ?? [];
+  const budgetState = budget.data ? BUDGET_STATE[budget.data.state] : null;
+  const btnOutlineSm = buttonVariants({ variant: 'outline', size: 'sm' });
 
   return (
     <div className="flex min-w-0 flex-col gap-5 cds-card-surface rounded-card bg-surface px-6 py-5">
@@ -321,12 +262,8 @@ export function AgentOverview({
         divided={false}
         title="用途"
         actions={
-          canReadConfig ? (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => onNavigate({ tab: 'config', section: 'identity' })}
-            >
+          canCfg ? (
+            <Button variant="outline" size="sm" onClick={() => onNavigate({ tab: 'config', section: 'identity' })}>
               编辑配置
             </Button>
           ) : null
@@ -334,9 +271,7 @@ export function AgentOverview({
       >
         <div className="flex flex-col gap-3">
           {agent.description.trim() ? (
-            <p className="max-w-[70ch] whitespace-pre-wrap break-words text-sm text-fg">
-              {agent.description}
-            </p>
+            <p className="max-w-[70ch] whitespace-pre-wrap break-words text-sm text-fg">{agent.description}</p>
           ) : (
             <span className="text-sm text-muted-foreground">尚未填写介绍</span>
           )}
@@ -349,16 +284,16 @@ export function AgentOverview({
                 </StatusBadge>
               </dd>
             </div>
-            {agent.updatedAt ? (
+            {agent.updatedAt && (
               <div className="flex items-center gap-1.5">
                 <dt className="text-muted-foreground">更新于</dt>
                 <dd className="text-fg">
                   <time dateTime={agent.updatedAt}>{formatDateTime(agent.updatedAt)}</time>
                 </dd>
               </div>
-            ) : null}
+            )}
           </dl>
-          {hasReadGrant ? null : (
+          {!hasRead && (
             <p className="text-sm text-muted-foreground">
               当前账户只能使用这个专家，查看或修改配置需要对应的维护权限。
             </p>
@@ -366,29 +301,24 @@ export function AgentOverview({
         </div>
       </PageSection>
 
-      {canReadConfig ? (
+      {canCfg && (
         <PageSection title="本月预算">
-          {budget.isPending ? <PendingRow label="本月预算" /> : null}
-          {budget.isError ? (
-            <FailedRow
-              label="本月预算"
-              error={budget.error}
-              onRetry={() => void budget.refetch()}
-            />
-          ) : null}
-          {budget.data ? (
+          {budget.isPending ? (
+            <div className="flex items-center gap-3 py-2.5" role="status" aria-label="本月预算加载中">
+              <span className="w-20 shrink-0 text-sm text-fg">本月预算</span>
+              <Skeleton className="h-4 w-40" />
+            </div>
+          ) : budget.isError ? (
+            <FailedRow label="本月预算" error={budget.error} onRetry={() => void budget.refetch()} />
+          ) : budget.data ? (
             budget.data.monthlyBudgetUsd === null ? (
               <p className="text-sm text-muted-foreground">未设置预算，本月不限。</p>
             ) : (
               <div className="flex min-w-0 flex-col gap-2">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
-                  {budgetState ? (
-                    <StatusBadge tone={budgetState.tone}>{budgetState.label}</StatusBadge>
-                  ) : null}
+                  {budgetState && <StatusBadge tone={budgetState.tone}>{budgetState.label}</StatusBadge>}
                   <span className="text-fg">本月已花费 {formatCost(budget.data.spentUsd)}</span>
-                  <span className="text-muted-foreground">
-                    / 上限 {formatCost(budget.data.monthlyBudgetUsd)}
-                  </span>
+                  <span className="text-muted-foreground">/ 上限 {formatCost(budget.data.monthlyBudgetUsd)}</span>
                   <span className="text-muted-foreground">
                     告警阈值 {Math.round(budget.data.budgetAlertRatio * 100)}%
                   </span>
@@ -400,233 +330,206 @@ export function AgentOverview({
                   aria-label="本月预算使用比例"
                 >
                   <MeterTrack>
-                    <MeterIndicator
-                      tone={budget.data.state === 'exceeded' ? 'danger' : 'default'}
-                    />
+                    <MeterIndicator tone={budget.data.state === 'exceeded' ? 'danger' : 'default'} />
                   </MeterTrack>
                 </Meter>
               </div>
             )
           ) : null}
         </PageSection>
-      ) : null}
+      )}
 
-      {capabilityRows.length > 0 ? (
+      {capRows.length > 0 && (
         <PageSection title="能力">
           <div className="flex flex-col gap-3">
-            <dl className="grid grid-cols-[96px_minmax(0,1fr)] items-baseline gap-x-4 gap-y-2 text-sm">
-              {capabilityRows.map((row) => (
-                <div key={row.label} className="contents">
-                  <dt className="text-muted-foreground">{row.label}</dt>
-                  <dd className="min-w-0 break-words font-mono text-xs tabular-nums text-fg [overflow-wrap:anywhere]">
-                    {row.value}
-                  </dd>
-                </div>
-              ))}
-            </dl>
+            <RecordRows rows={capRows} />
             <div className="flex justify-end">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => onNavigate({ tab: 'config', section: 'capability' })}
-              >
+              <Button variant="outline" size="sm" onClick={() => onNavigate({ tab: 'config', section: 'capability' })}>
                 管理能力
               </Button>
             </div>
           </div>
         </PageSection>
-      ) : null}
+      )}
 
-      {knowledgeRows.length > 0 ? (
+      {knowledgeRows.length > 0 && (
         <PageSection title="知识状态">
-          <ul className="divide-y divide-line border-y">{knowledgeRows}</ul>
-        </PageSection>
-      ) : null}
-
-      {canViewRuns ? (
-        <PageSection
-          title="用量趋势"
-          actions={
-            <SegmentedToggle
-              label="用量统计窗口"
-              value={String(days)}
-              options={[
-                { value: '7', label: '近 7 天' },
-                { value: '30', label: '近 30 天' },
-                { value: '90', label: '近 90 天' },
-              ]}
-              onChange={(next) => {
-                const window = Number(next) as 7 | 30 | 90;
-                setDays(window);
-                onNavigate({ usageDays: window });
-              }}
-            />
-          }
-        >
-          {stats.isPending ? <LoadingState rows={3} /> : null}
-          {stats.isError ? (
-            <FailedRow label="用量趋势" error={stats.error} onRetry={() => void stats.refetch()} />
-          ) : null}
-          {stats.data ? (
-            stats.data.runCount === 0 ? (
-              <p className="text-sm text-muted-foreground">近 {days} 天没有运行记录。</p>
-            ) : (
-              <div className="flex min-w-0 flex-col gap-4">
-                <dl className="grid grid-cols-[repeat(auto-fit,minmax(120px,1fr))] gap-4">
-                  {[
-                    ['运行数', stats.data.runCount.toLocaleString()],
-                    ['错误率', formatPercent(stats.data.errorRate)],
-                    ['累计成本', formatCost(stats.data.totalCost)],
-                    ['累计 Token', formatTokens(stats.data.totalTokens)],
-                    ['P50 延迟', formatDuration(stats.data.latencyP50)],
-                    ['P99 延迟', formatDuration(stats.data.latencyP99)],
-                  ].map(([label, value]) => (
-                    <div key={label} className="flex flex-col gap-1">
-                      <dt className="text-xs text-muted-foreground">{label}</dt>
-                      <dd className="text-base font-medium text-fg">{value}</dd>
-                    </div>
-                  ))}
-                </dl>
-                {daily.length > 0 ? (
-                  <div className="flex min-w-0 flex-col gap-3">
-                    <h3 className="text-sm font-medium text-fg">每日运行量</h3>
-                    <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1">
-                      <div
-                        className="flex h-28 flex-col justify-between text-xs tabular-nums text-muted-foreground"
-                        aria-hidden="true"
-                      >
-                        <span>{maxDailyRuns}</span>
-                        <span>0</span>
-                      </div>
-                      <DailyChart
-                        aria-label="每日运行量"
-                        className="flex h-28 min-w-0 items-end gap-0.5 border-b border-line"
-                      >
-                        {daily.map((day) => (
-                          <TooltipTrigger
-                            key={day.day}
-                            controller={tooltip}
-                            payload={day}
-                            render={<DailyChartBar value={day.day} />}
-                            aria-label={`${day.day}：${day.runs} 次运行，成本 ${formatCost(day.cost)}`}
-                            className="group flex h-full min-w-0 flex-1 items-end justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                          >
-                            <div
-                              className="h-(--bar-h) w-full max-w-6 rounded-t-sm bg-chart-runs group-hover:opacity-80 group-focus-visible:opacity-80 forced-colors:bg-[CanvasText]"
-                              style={
-                                {
-                                  '--bar-h': `${(day.runs / maxDailyRuns) * 100}%`,
-                                } as CSSProperties
-                              }
-                            />
-                          </TooltipTrigger>
-                        ))}
-                      </DailyChart>
-                      <Tooltip controller={tooltip}>
-                        <TooltipContent<DailyPoint>>
-                          {(state) =>
-                            state.payload
-                              ? `${state.payload.day} · ${state.payload.runs} 次运行 · ${formatCost(state.payload.cost)}`
-                              : null
-                          }
-                        </TooltipContent>
-                      </Tooltip>
-                      <div aria-hidden="true" />
-                      <div
-                        className="flex justify-between text-xs text-muted-foreground"
-                        aria-hidden="true"
-                      >
-                        <span>{daily[0]?.day.slice(5)}</span>
-                        <span>{daily.at(-1)?.day.slice(5)}</span>
-                      </div>
-                    </div>
-                    <Collapsible>
-                      <CollapsibleTrigger
-                        className={buttonVariants({ variant: 'ghost', size: 'sm' })}
-                      >
-                        查看每日数据
-                      </CollapsibleTrigger>
-                      <CollapsibleContent className="pt-2">
-                        <Table>
-                          <TableHeader>
-                            <TableRow hover="none">
-                              <TableHead>日期</TableHead>
-                              <TableHead>运行数</TableHead>
-                              <TableHead>成本</TableHead>
-                            </TableRow>
-                          </TableHeader>
-                          <TableBody>
-                            {daily.map((day) => (
-                              <TableRow key={day.day} hover="none">
-                                <TableCell>{day.day}</TableCell>
-                                <TableCell>{day.runs}</TableCell>
-                                <TableCell>{formatCost(day.cost)}</TableCell>
-                              </TableRow>
-                            ))}
-                          </TableBody>
-                        </Table>
-                      </CollapsibleContent>
-                    </Collapsible>
+          <ul className="divide-y divide-line border-y">
+            {knowledgeRows.map(({ label, q, detail, badge, target }) => (
+              <li key={label}>
+                {q.isPending ? (
+                  <div className="flex items-center gap-3 py-2.5" role="status" aria-label={`${label}加载中`}>
+                    <span className="w-20 shrink-0 text-sm text-fg">{label}</span>
+                    <Skeleton className="h-4 w-40" />
                   </div>
-                ) : null}
-              </div>
-            )
-          ) : null}
+                ) : q.data === undefined ? (
+                  <FailedRow label={label} error={q.error} onRetry={() => void q.refetch()} />
+                ) : (
+                  <PrimitiveButton type="button" onClick={() => onNavigate(target)} className={LINK_CLS}>
+                    <span className="w-20 shrink-0 text-sm text-fg">{label}</span>
+                    <span className="min-w-0 flex-1 break-words text-sm tabular-nums text-muted-foreground">
+                      {detail}
+                    </span>
+                    {badge}
+                    <ChevronRight className="size-4 shrink-0 text-subtle" aria-hidden="true" />
+                  </PrimitiveButton>
+                )}
+              </li>
+            ))}
+          </ul>
         </PageSection>
-      ) : null}
+      )}
 
-      {canViewRuns ? (
-        <PageSection title="最近运行">
-          {runs.isPending ? <LoadingState rows={3} /> : null}
-          {!runs.isPending && runs.data === undefined ? (
-            <FailedRow label="最近运行" error={runs.error} onRetry={() => void runs.refetch()} />
-          ) : null}
-          {runs.data ? (
-            recentRuns.length === 0 ? (
+      {canViewRuns && (
+        <>
+          <PageSection
+            title="用量趋势"
+            actions={
+              <SegmentedToggle
+                label="用量统计窗口"
+                value={String(days)}
+                options={DAY_OPTS}
+                onChange={(next) => {
+                  const w = Number(next) as 7 | 30 | 90;
+                  setDays(w);
+                  onNavigate({ usageDays: w });
+                }}
+              />
+            }
+          >
+            {stats.isPending ? (
+              <LoadingState rows={3} />
+            ) : stats.isError ? (
+              <FailedRow label="用量趋势" error={stats.error} onRetry={() => void stats.refetch()} />
+            ) : stats.data ? (
+              stats.data.runCount === 0 ? (
+                <p className="text-sm text-muted-foreground">近 {days} 天没有运行记录。</p>
+              ) : (
+                <div className="flex min-w-0 flex-col gap-4">
+                  <dl className="grid grid-cols-[repeat(auto-fit,minmax(120px,1fr))] gap-4">
+                    {[
+                      ['运行数', stats.data.runCount.toLocaleString()],
+                      ['错误率', formatPercent(stats.data.errorRate)],
+                      ['累计成本', formatCost(stats.data.totalCost)],
+                      ['累计 Token', formatTokens(stats.data.totalTokens)],
+                      ['P50 延迟', formatDuration(stats.data.latencyP50)],
+                      ['P99 延迟', formatDuration(stats.data.latencyP99)],
+                    ].map(([l, v]) => (
+                      <div key={l} className="flex flex-col gap-1">
+                        <dt className="text-xs text-muted-foreground">{l}</dt>
+                        <dd className="text-base font-medium text-fg">{v}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                  {daily.length > 0 && (
+                    <div className="flex min-w-0 flex-col gap-3">
+                      <h3 className="text-sm font-medium text-fg">每日运行量</h3>
+                      <div className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1">
+                        <div
+                          className="flex h-28 flex-col justify-between text-xs tabular-nums text-muted-foreground"
+                          aria-hidden="true"
+                        >
+                          <span>{maxDailyRuns}</span>
+                          <span>0</span>
+                        </div>
+                        <DailyChart
+                          aria-label="每日运行量"
+                          className="flex h-28 min-w-0 items-end gap-0.5 border-b border-line"
+                        >
+                          {daily.map((day) => (
+                            <TooltipTrigger
+                              key={day.day}
+                              controller={tooltip}
+                              payload={day}
+                              render={<DailyChartBar value={day.day} />}
+                              aria-label={`${day.day}：${day.runs} 次运行，成本 ${formatCost(day.cost)}`}
+                              className="group flex h-full min-w-0 flex-1 items-end justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                              <div
+                                className="h-(--bar-h) w-full max-w-6 rounded-t-sm bg-chart-runs group-hover:opacity-80 group-focus-visible:opacity-80 forced-colors:bg-[CanvasText]"
+                                style={
+                                  {
+                                    '--bar-h': `${(day.runs / maxDailyRuns) * 100}%`,
+                                  } as CSSProperties
+                                }
+                              />
+                            </TooltipTrigger>
+                          ))}
+                        </DailyChart>
+                        <Tooltip controller={tooltip}>
+                          <TooltipContent<DailyPoint>>
+                            {(s) =>
+                              s.payload
+                                ? `${s.payload.day} · ${s.payload.runs} 次运行 · ${formatCost(s.payload.cost)}`
+                                : null
+                            }
+                          </TooltipContent>
+                        </Tooltip>
+                        <div aria-hidden="true" />
+                        <div className="flex justify-between text-xs text-muted-foreground" aria-hidden="true">
+                          <span>{daily[0]?.day.slice(5)}</span>
+                          <span>{daily.at(-1)?.day.slice(5)}</span>
+                        </div>
+                      </div>
+                      <Collapsible>
+                        <CollapsibleTrigger className={buttonVariants({ variant: 'ghost', size: 'sm' })}>
+                          查看每日数据
+                        </CollapsibleTrigger>
+                        <CollapsibleContent className="pt-2">
+                          <SimpleTable
+                            headers={['日期', '运行数', '成本']}
+                            rows={daily.map((d) => ({
+                              key: d.day,
+                              cells: [d.day, d.runs, formatCost(d.cost)],
+                            }))}
+                          />
+                        </CollapsibleContent>
+                      </Collapsible>
+                    </div>
+                  )}
+                </div>
+              )
+            ) : null}
+          </PageSection>
+
+          <PageSection title="最近运行">
+            {runs.isPending ? (
+              <LoadingState rows={3} />
+            ) : runs.data === undefined ? (
+              <FailedRow label="最近运行" error={runs.error} onRetry={() => void runs.refetch()} />
+            ) : recentRuns.length === 0 ? (
               <p className="text-sm text-muted-foreground">这个专家还没有运行记录。</p>
             ) : (
               <>
-                <Table>
-                  <TableHeader>
-                    <TableRow hover="none">
-                      <TableHead>时间</TableHead>
-                      <TableHead>触发方式</TableHead>
-                      <TableHead>状态</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {recentRuns.map((run) => (
-                      <TableRow key={run.id} hover="none">
-                        <TableCell
-                          className="text-muted-foreground"
-                          title={run.startedAt ? formatDateTime(run.startedAt) : undefined}
-                        >
-                          {formatDateTime(run.startedAt)}
-                        </TableCell>
-                        <TableCell className="text-muted-foreground">
-                          {run.trigger ? runTriggerLabel[run.trigger] : '—'}
-                        </TableCell>
-                        <TableCell>
-                          <RunStatusBadge status={run.status} />
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
+                <SimpleTable
+                  headers={['时间', '触发方式', '状态']}
+                  rows={recentRuns.map((r) => ({
+                    key: r.id,
+                    cells: [
+                      <span
+                        key="t"
+                        className="text-muted-foreground"
+                        title={r.startedAt ? formatDateTime(r.startedAt) : undefined}
+                      >
+                        {formatDateTime(r.startedAt)}
+                      </span>,
+                      <span key="tr" className="text-muted-foreground">
+                        {r.trigger ? runTriggerLabel[r.trigger] : '—'}
+                      </span>,
+                      <RunStatusBadge key="s" status={r.status} />,
+                    ],
+                  }))}
+                />
                 <div className="flex justify-end">
-                  <Link
-                    to="/runs"
-                    search={{ agent: agentId }}
-                    className={buttonVariants({ variant: 'outline', size: 'sm' })}
-                  >
+                  <Link to="/runs" search={{ agent: agentId }} className={btnOutlineSm}>
                     查看全部运行
                   </Link>
                 </div>
               </>
-            )
-          ) : null}
-        </PageSection>
-      ) : null}
+            )}
+          </PageSection>
+        </>
+      )}
     </div>
   );
 }

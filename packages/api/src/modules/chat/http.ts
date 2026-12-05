@@ -1,96 +1,83 @@
+import { fail, readConversationAttachment } from '@agentport/core';
 import { repo } from '@agentport/db';
-import type { PermissionId } from '@agentport/shared';
-import { ATTACHMENT_LIMITS } from '@agentport/shared';
+import * as S from '@agentport/shared';
 import type { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
 import { z } from 'zod';
 import { authorize } from '../../http/access.js';
+import { attachmentResponse } from '../../http/attachment.js';
 import { requestBodyLimit } from '../../http/body-limit.js';
-import type { HttpEnv, NativeHttpDependencies, RequestContext } from '../../http/context.js';
-import { parseRequest, requestContext } from '../../http/context.js';
+import * as H from '../../http/context.js';
 import { access } from '../../http/middleware.js';
 import { beginSse } from '../../http/sse.js';
+import * as O from '../../lib/outputs.js';
 import { authorizeRun } from '../runs/access.js';
-import { writeChatEvent } from '../runs/events.js';
 import { relayRunEvents } from '../runs/stream.js';
-import { registerChatAttachmentsHttp } from './attachments.js';
-import { registerChatOutputsHttp } from './outputs.js';
+import * as A from './access.js';
 
-function hasPlatformScope(context: RequestContext, permissionId: PermissionId): boolean {
-  const principal = context.principal;
-  return (
-    principal?.kind === 'user' &&
-    principal.grants.some(
-      (grant) => grant.permissionId === permissionId && grant.scope === 'platform',
-    )
-  );
+const idStr = z.string().min(1);
+const runReq = z.object({ params: z.object({ runId: idStr }) });
+const outputReq = z.object({
+  params: z.object({ id: S.outputOwnerIdSchema, runId: S.outputOwnerIdSchema }),
+  query: z.object({ path: S.outputPathSchema }),
+});
+const attachReq = z.object({ params: z.object({ id: idStr, attachmentId: idStr }) });
+
+async function readOut(c: H.HttpContext) {
+  const ctx = H.requestContext(c);
+  const { params: p, query: q } = H.parseRequest(c, outputReq);
+  const conv = await A.loadReadableConversation(ctx, p.id);
+  return A.readConvOutput(ctx, conv, p.runId, q.path);
 }
+const unavail = (reason: 'missing' | 'forbidden') => ({ kind: 'unavailable' as const, reason });
 
-function registerChatEventsHttp(app: Hono<HttpEnv>, deps: NativeHttpDependencies): void {
-  app.get(
-    '/api/chat/:runId/events',
-    access({ kind: 'permission', permissionId: 'runs.read' }),
-    async (c) => {
-      const context = requestContext(c);
-      const input = parseRequest(c, z.object({ params: z.object({ runId: z.string().min(1) }) }));
-      const { runId } = input.params;
-      const run = await authorizeRun(context, runId, 'runs.read');
-      beginSse(c, deps.timeout);
-      return streamSSE(c, async (stream) => {
-        await relayRunEvents({
-          stream,
-          signal: c.req.raw.signal,
-          runId,
-          initialRun: run,
-          log: context.log,
-          domain: {
-            load: async () => {
-              const current = await repo.chat.getRun(context.db, runId);
-              if (current === null) return { kind: 'unavailable', reason: 'missing' };
-              if (!hasPlatformScope(context, 'runs.read')) {
-                try {
-                  await authorize(context, 'runs.read', {
-                    objectId: current.id,
-                    createdBy: current.initiatedBy,
-                    privateContent: true,
-                  });
-                } catch {
-                  return { kind: 'unavailable', reason: 'forbidden' };
-                }
-              }
-              return { kind: 'run', run: current };
-            },
-            writeUnavailable: async (reason) => {
-              const message =
-                reason === 'missing'
-                  ? '运行记录已不存在，已停止接收。'
-                  : '当前账户已无权读取该运行，已停止接收。';
-              try {
-                await writeChatEvent(stream, { type: 'run_unavailable', message });
-              } catch (err) {
-                context.log.warn(
-                  reason === 'missing' ? { runId } : { err, runId },
-                  reason === 'missing'
-                    ? 'sse run unavailable write failed'
-                    : 'sse access recheck write failed',
-                );
-              }
-            },
-            labels: {
-              recheckFailed: 'sse terminal recheck failed',
-              writeFailed: 'sse write failed',
-              subscribeFailed: 'sse subscribe failed',
-            },
-          },
-        });
-      });
-    },
-  );
-}
-
-export function registerChatHttp(app: Hono<HttpEnv>, deps: NativeHttpDependencies): void {
-  app.on('POST', '/api/chat', requestBodyLimit(ATTACHMENT_LIMITS.bodyBytes));
-  registerChatEventsHttp(app, deps);
-  registerChatOutputsHttp(app);
-  registerChatAttachmentsHttp(app);
+export function registerChatHttp(app: Hono<H.HttpEnv>, deps: H.NativeHttpDependencies): void {
+  const readConv = access({ kind: 'permission', permissionId: 'conversations.read' });
+  const readRuns = access({ kind: 'permission', permissionId: 'runs.read' });
+  app.on('POST', '/api/chat', requestBodyLimit(S.ATTACHMENT_LIMITS.bodyBytes));
+  app.get('/api/chat/:runId/events', readRuns, async (c) => {
+    const [ctx, { runId }] = [H.requestContext(c), H.parseRequest(c, runReq).params];
+    const initialRun = await authorizeRun(ctx, runId, 'runs.read');
+    const isPlat =
+      ctx.principal?.kind === 'user' &&
+      ctx.principal.grants.some((g) => g.permissionId === 'runs.read' && g.scope === 'platform');
+    beginSse(c, deps.timeout);
+    const load = async () => {
+      const cur = await repo.chat.getRun(ctx.db, runId);
+      if (cur === null) return unavail('missing');
+      if (!isPlat) {
+        const r = { objectId: cur.id, createdBy: cur.initiatedBy, privateContent: true };
+        const ok = await authorize(ctx, 'runs.read', r).then(
+          () => true,
+          () => false,
+        );
+        if (!ok) return unavail('forbidden');
+      }
+      return { kind: 'run' as const, run: cur };
+    };
+    const unavailableMsg = (r: 'missing' | 'forbidden') =>
+      r === 'missing' ? '运行记录已不存在，已停止接收。' : '当前账户已无权读取该运行，已停止接收。';
+    const domain = { load, unavailableMsg, prefix: 'sse' };
+    const o = { signal: c.req.raw.signal, runId, initialRun, log: ctx.log, domain };
+    return streamSSE(c, (stream) => relayRunEvents({ ...o, stream }));
+  });
+  app.get('/api/conversations/:id/outputs/:runId/content', readConv, async (c) => {
+    const { file, data } = await readOut(c);
+    const prev = O.previewText(data, file.mediaType);
+    if (!prev.ok) fail(prev.code, prev.message);
+    return c.json(S.outputContentSchema.parse({ file, content: prev.content }));
+  });
+  app.get('/api/conversations/:id/outputs/:runId/download', readConv, async (c) => {
+    const { file, data } = await readOut(c);
+    return attachmentResponse(new Uint8Array(data), file.path, O.safeMediaType(file.mediaType));
+  });
+  app.get('/api/conversations/:id/attachments/:attachmentId/download', readConv, async (c) => {
+    const [ctx, { id, attachmentId }] = [H.requestContext(c), H.parseRequest(c, attachReq).params];
+    const conv = await A.loadReadableConversation(ctx, id);
+    const attachment = await repo.chat.findConversationAttachment(ctx.db, conv.id, attachmentId);
+    const slug = attachment ? await repo.agents.findAgentSlug(ctx.db, conv.agentId) : null;
+    if (!attachment || slug === null) fail('NOT_FOUND', A.ATTACHMENT_MISSING_MESSAGE);
+    const opt = { root: ctx.config.WORKSPACES_DIR, slug, conversationId: conv.id, attachment };
+    return A.sendAttachmentFile(() => readConversationAttachment(opt));
+  });
 }

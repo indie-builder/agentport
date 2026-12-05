@@ -1,16 +1,9 @@
 import type { OutputRef, TerminalRunStatus } from '@agentport/shared';
 import { create } from 'zustand';
 import type { ChatItem } from './chat-state.js';
-import {
-  readJsonStorage,
-  readStorage,
-  removeStorage,
-  writeJsonStorage,
-  writeStorage,
-} from './storage.js';
+import { readJsonStorage, readStorage, removeStorage, writeJsonStorage, writeStorage } from './storage.js';
 
 export type RunOutcome = TerminalRunStatus;
-
 export type ChatPhase =
   | { kind: 'idle' }
   | { kind: 'submitting'; startedAt: number }
@@ -23,14 +16,9 @@ export type ChatPhase =
       reason: 'protocol' | 'retries' | 'history';
       startedAt: number;
     };
-
 export type ActiveChatPhase = Exclude<ChatPhase, { kind: 'idle' } | { kind: 'submitting' }>;
-
 export type LiveChatPhase = Exclude<ChatPhase, { kind: 'idle' }>;
-
-export function isActivePhase(phase: ChatPhase): phase is ActiveChatPhase {
-  return phase.kind !== 'idle' && phase.kind !== 'submitting';
-}
+export const isActivePhase = (p: ChatPhase): p is ActiveChatPhase => p.kind !== 'idle' && p.kind !== 'submitting';
 
 export type ChatPhaseEvent =
   | { type: 'submit'; startedAt: number }
@@ -47,45 +35,27 @@ export type ChatPhaseEvent =
     }
   | { type: 'finish' };
 
-export function advancePhase(phase: ChatPhase, event: ChatPhaseEvent): ChatPhase {
-  switch (event.type) {
+export function advancePhase(p: ChatPhase, e: ChatPhaseEvent): ChatPhase {
+  switch (e.type) {
     case 'submit':
-      return { kind: 'submitting', startedAt: event.startedAt };
+      return { kind: 'submitting', startedAt: e.startedAt };
     case 'accept':
       return {
         kind: 'connecting',
-        runId: event.runId,
-        attempt: event.attempt ?? 0,
-        startedAt: event.startedAt,
+        runId: e.runId,
+        attempt: e.attempt ?? 0,
+        startedAt: e.startedAt,
       };
     case 'open':
-      return phase.kind === 'connecting'
-        ? { kind: 'streaming', runId: phase.runId, startedAt: phase.startedAt }
-        : phase;
+      return p.kind === 'connecting' ? { kind: 'streaming', runId: p.runId, startedAt: p.startedAt } : p;
     case 'error':
-      return isActivePhase(phase)
-        ? { kind: 'detached', runId: phase.runId, reason: 'protocol', startedAt: phase.startedAt }
-        : phase;
+      return isActivePhase(p) ? { kind: 'detached', runId: p.runId, reason: 'protocol', startedAt: p.startedAt } : p;
     case 'retry':
-      return isActivePhase(phase)
-        ? {
-            kind: 'connecting',
-            runId: event.runId,
-            attempt: event.attempt,
-            startedAt: event.startedAt,
-          }
-        : phase;
+      return isActivePhase(p) ? { kind: 'connecting', runId: e.runId, attempt: e.attempt, startedAt: e.startedAt } : p;
     case 'recoveryStart':
-      return isActivePhase(phase)
-        ? { kind: 'recovering', runId: phase.runId, startedAt: phase.startedAt }
-        : phase;
+      return isActivePhase(p) ? { kind: 'recovering', runId: p.runId, startedAt: p.startedAt } : p;
     case 'detached':
-      return {
-        kind: 'detached',
-        runId: event.runId,
-        reason: event.reason,
-        startedAt: event.startedAt,
-      };
+      return { kind: 'detached', runId: e.runId, reason: e.reason, startedAt: e.startedAt };
     case 'finish':
       return { kind: 'idle' };
   }
@@ -104,38 +74,18 @@ export interface RunMetrics {
 
 const DRAFTS_KEY = 'pace.chat.drafts';
 const OWNER_KEY = `${DRAFTS_KEY}.owner`;
-const draftKey = (conversationId: string | null): string => conversationId ?? '';
-
 let memoryOwner: string | null = null;
 
-function readOwner(): string | null {
-  return readStorage(OWNER_KEY, 'session') ?? memoryOwner;
-}
-
-function writeOwner(businessId: string): void {
-  memoryOwner = businessId;
-  writeStorage(OWNER_KEY, businessId, 'session');
-}
-
 function readDrafts(): Record<string, string> {
-  const parsed = readJsonStorage<unknown>(DRAFTS_KEY, {}, 'session');
-  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {};
-  return Object.fromEntries(
-    Object.entries(parsed).filter(
-      (entry): entry is [string, string] => typeof entry[1] === 'string',
-    ),
-  );
+  const raw = readJsonStorage<unknown>(DRAFTS_KEY, {}, 'session');
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {};
+  return Object.fromEntries(Object.entries(raw).filter((e): e is [string, string] => typeof e[1] === 'string'));
 }
-
-function readDraft(conversationId: string | null): string {
-  return readDrafts()[draftKey(conversationId)] ?? '';
-}
-
-function writeDraft(conversationId: string | null, input: string): void {
+const readDraft = (cid: string | null) => readDrafts()[cid ?? ''] ?? '';
+function writeDraft(cid: string | null, input: string): void {
   const drafts = readDrafts();
-  const key = draftKey(conversationId);
-  if (input) drafts[key] = input;
-  else delete drafts[key];
+  if (input) drafts[cid ?? ''] = input;
+  else delete drafts[cid ?? ''];
   if (Object.keys(drafts).length === 0) removeStorage(DRAFTS_KEY, 'session');
   else writeJsonStorage(DRAFTS_KEY, drafts, 'session');
 }
@@ -151,17 +101,17 @@ interface ChatWorkspaceState {
   pendingAttachments: File[];
   historyOpen: boolean;
   accountEpoch: number;
-  setConversationId: (conversationId: string | null) => void;
-  setItems: (items: ChatItem[] | ((previous: ChatItem[]) => ChatItem[])) => void;
+  setConversationId: (id: string | null) => void;
+  setItems: (items: ChatItem[] | ((prev: ChatItem[]) => ChatItem[])) => void;
   setInput: (input: string, persist?: boolean) => void;
-  clearDraft: (conversationId: string | null, expectedInput: string) => void;
+  clearDraft: (id: string | null, expectedInput: string) => void;
   setPhase: (phase: ChatPhase) => void;
   setLastRun: (run: RunMetrics | null) => void;
   setLastRunId: (runId: string | null) => void;
   setOutputRef: (ref: OutputRef | null) => void;
   setPendingAttachments: (files: File[]) => void;
   setHistoryOpen: (open: boolean) => void;
-  resetConversation: (conversationId: string | null, carryInput?: boolean) => void;
+  resetConversation: (id: string | null, carryInput?: boolean) => void;
   reset: () => void;
 }
 
@@ -181,8 +131,8 @@ export const useChatStore = create<ChatWorkspaceState>()((set) => ({
   accountEpoch: 0,
   input: readDraft(null),
   setConversationId: (conversationId) =>
-    set((state) => {
-      if (state.conversationId === null && conversationId !== null) {
+    set((s) => {
+      if (s.conversationId === null && conversationId !== null) {
         const pending = readDraft(null);
         if (pending) {
           writeDraft(conversationId, pending);
@@ -191,22 +141,17 @@ export const useChatStore = create<ChatWorkspaceState>()((set) => ({
       }
       return {
         conversationId,
-        ...(state.conversationId !== null && state.conversationId !== conversationId
-          ? { pendingAttachments: [] }
-          : {}),
+        ...(s.conversationId !== null && s.conversationId !== conversationId ? { pendingAttachments: [] } : {}),
       };
     }),
-  setItems: (items) =>
-    set((state) => ({
-      items: typeof items === 'function' ? items(state.items) : items,
-    })),
+  setItems: (items) => set((s) => ({ items: typeof items === 'function' ? items(s.items) : items })),
   setInput: (input, persist = true) =>
-    set((state) => {
-      if (persist) writeDraft(state.conversationId, input);
+    set((s) => {
+      if (persist) writeDraft(s.conversationId, input);
       return { input };
     }),
-  clearDraft: (conversationId, expectedInput) => {
-    if (readDraft(conversationId) === expectedInput) writeDraft(conversationId, '');
+  clearDraft: (id, expected) => {
+    if (readDraft(id) === expected) writeDraft(id, '');
   },
   setPhase: (phase) => set({ phase }),
   setLastRun: (lastRun) => set({ lastRun }),
@@ -215,31 +160,26 @@ export const useChatStore = create<ChatWorkspaceState>()((set) => ({
   setPendingAttachments: (pendingAttachments) => set({ pendingAttachments }),
   setHistoryOpen: (historyOpen) => set({ historyOpen }),
   resetConversation: (conversationId, carryInput = false) =>
-    set((state) => {
-      if (carryInput && state.conversationId !== conversationId) {
-        writeDraft(conversationId, state.input);
-      }
+    set((s) => {
+      if (carryInput && s.conversationId !== conversationId) writeDraft(conversationId, s.input);
       return {
+        ...initial,
+        historyOpen: s.historyOpen,
         conversationId,
         input: readDraft(conversationId),
-        items: [],
-        phase: { kind: 'idle' },
-        lastRun: null,
-        lastRunId: null,
-        outputRef: null,
-        pendingAttachments: [],
       };
     }),
   reset: () => {
     memoryOwner = null;
     removeStorage(DRAFTS_KEY, 'session');
     removeStorage(OWNER_KEY, 'session');
-    set((state) => ({ ...initial, input: '', accountEpoch: state.accountEpoch + 1 }));
+    set((s) => ({ ...initial, input: '', accountEpoch: s.accountEpoch + 1 }));
   },
 }));
 
 export function bindChatIdentity(businessId: string): void {
-  if (readOwner() === businessId) return;
+  if ((readStorage(OWNER_KEY, 'session') ?? memoryOwner) === businessId) return;
   useChatStore.getState().reset();
-  writeOwner(businessId);
+  memoryOwner = businessId;
+  writeStorage(OWNER_KEY, businessId, 'session');
 }

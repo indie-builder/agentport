@@ -1,239 +1,173 @@
 import { z } from 'zod';
 import { businessIdSchema } from './access.js';
-import { chatAttachmentInputsSchema, messageAttachmentSchema } from './attachments.js';
-import { errorCodeSchema } from './errors.js';
-import { type TerminalRunStatus, terminalRunStatusSchema } from './run-state.js';
+import { runStatusSchema, runTriggerSchema, type TerminalRunStatus } from './base.js';
+import { messageAttachmentSchema } from './chat.js';
+import * as Z from './z.js';
 
-export const channelRoleSchema = z.enum(['owner', 'admin', 'member', 'viewer']);
-export type ChannelRole = z.infer<typeof channelRoleSchema>;
+const { T, TS, E, F, arr, du, ne, obj, s, safeNn, tr } = Z;
+type Inf<T extends z.ZodType> = Z.Inf<T>;
 
+export const channelRoleSchema = E('owner,admin,member,viewer');
+export type ChannelRole = Inf<typeof channelRoleSchema>;
 export const CHANNEL_MAX_WAKE_AGENTS = 5;
-
-export const channelMessageKindSchema = z.enum(['human', 'agent', 'system']);
-export type ChannelMessageKind = z.infer<typeof channelMessageKindSchema>;
-export const channelAgentStatusSchema = z.enum(['active', 'disconnected']);
-export type ChannelAgentStatus = z.infer<typeof channelAgentStatusSchema>;
-
-const seqSchema = z.number().int().nonnegative().safe();
+export const channelMessageKindSchema = E('human,agent,system');
+export type ChannelMessageKind = Inf<typeof channelMessageKindSchema>;
+export const channelAgentStatusSchema = E('active,disconnected');
+export type ChannelAgentStatus = Inf<typeof channelAgentStatusSchema>;
 const cursorSchema = z.coerce.number().int().nonnegative().safe().default(0);
 
-export const channelSchema = z.object({
-  id: z.string(),
-  name: z.string(),
-  description: z.string().nullable(),
-  createdBy: z.string(),
-  archivedAt: z.string().nullable(),
-  createdAt: z.string(),
-  updatedAt: z.string(),
-});
-export type Channel = z.infer<typeof channelSchema>;
-
-export const channelMemberSchema = z.object({
-  channelId: z.string(),
-  businessId: z.string(),
-  role: channelRoleSchema,
-  lastReadSeq: seqSchema,
-  name: z.string().nullable(),
-  image: z.string().nullable(),
-  createdAt: z.string(),
-});
-export type ChannelMember = z.infer<typeof channelMemberSchema>;
-
-export const channelAgentBindingSchema = z.object({
-  channelId: z.string(),
-  agentId: z.string(),
-  conversationId: z.string().nullable(),
-  status: channelAgentStatusSchema,
-  autoWakeOnAll: z.boolean(),
-  addedBy: z.string(),
-  createdAt: z.string(),
-});
-export type ChannelAgentBinding = z.infer<typeof channelAgentBindingSchema>;
-
-export const channelMessageSchema = z.object({
-  id: z.string(),
-  channelId: z.string(),
-  seq: seqSchema,
-  kind: channelMessageKindSchema,
-  authorBusinessId: z.string().nullable(),
-  agentId: z.string().nullable(),
-  runId: z.string().nullable(),
-  body: z.string(),
-  clientMessageId: z.string().nullable(),
-  sourceMessageId: z.string().nullable(),
-  attachments: z.array(messageAttachmentSchema),
-  createdAt: z.string(),
-});
-export type ChannelMessage = z.infer<typeof channelMessageSchema>;
-
-const channelLastMessageSchema = z.object({
-  id: z.string(),
-  seq: seqSchema,
-  kind: channelMessageKindSchema,
-  body: z.string().max(200),
-  authorBusinessId: z.string().nullable(),
-  agentId: z.string().nullable(),
-  createdAt: z.string(),
-});
-
+export const channelSchema = T('id,createdAt,updatedAt,name,createdBy,description:sn,archivedAt:sn');
+export type Channel = Inf<typeof channelSchema>;
+export const channelMemberSchema = T(
+  'channelId,businessId,createdAt,name:sn,image:sn,lastReadSeq:sf,role:e:owner|admin|member|viewer',
+);
+export type ChannelMember = Inf<typeof channelMemberSchema>;
+export const channelAgentBindingSchema = T(
+  'channelId,agentId,addedBy,createdAt,conversationId:sn,autoWakeOnAll:b,status:e:active|disconnected',
+);
+export type ChannelAgentBinding = Inf<typeof channelAgentBindingSchema>;
+export const channelMessageSchema = T(
+  'id,channelId,body,createdAt,authorBusinessId:sn,agentId:sn,runId:sn,clientMessageId:sn,sourceMessageId:sn,seq:sf,kind:e:human|agent|system',
+  {
+    attachments: arr(messageAttachmentSchema),
+  },
+);
+export type ChannelMessage = Inf<typeof channelMessageSchema>;
 export const channelListItemSchema = channelSchema.extend({
   role: channelRoleSchema.nullable(),
-  lastReadSeq: seqSchema,
-  unreadCount: z.number().int().nonnegative().safe(),
-  memberCount: z.number().int().nonnegative().safe(),
-  agentCount: z.number().int().nonnegative().safe(),
-  lastMessage: channelLastMessageSchema.nullable(),
+  ...F('lastReadSeq,unreadCount,memberCount,agentCount', safeNn),
+  lastMessage: T('id,createdAt,authorBusinessId:sn,agentId:sn,seq:sf,kind:e:human|agent|system,body:s:200').nullable(),
 });
-export type ChannelListItem = z.infer<typeof channelListItemSchema>;
-
+export type ChannelListItem = Inf<typeof channelListItemSchema>;
 export const channelDetailSchema = channelSchema.extend({
-  members: z.array(channelMemberSchema),
-  agentBindings: z.array(channelAgentBindingSchema),
+  members: arr(channelMemberSchema),
+  agentBindings: arr(channelAgentBindingSchema),
 });
-export type ChannelDetail = z.infer<typeof channelDetailSchema>;
+export type ChannelDetail = Inf<typeof channelDetailSchema>;
 
-export const channelCreateSchema = z
-  .object({
-    name: z.string().trim().min(1).max(128),
-    description: z.string().max(2000).nullable().optional(),
-  })
-  .strict();
-
-export const channelUpdateSchema = z
-  .object({
-    name: z.string().trim().min(1).max(128).optional(),
-    description: z.string().max(2000).nullable().optional(),
-  })
-  .strict()
-  .refine((value) => value.name !== undefined || value.description !== undefined, {
-    message: '至少提供一项修改',
-  });
-
-export const channelMemberInputSchema = z
-  .object({
-    businessId: businessIdSchema,
-    role: channelRoleSchema.default('member'),
-  })
-  .strict();
-
-export const channelAgentInputSchema = z
-  .object({
-    agentId: z.string().min(1),
-    autoWakeOnAll: z.boolean().default(false),
-  })
-  .strict();
-
-export const channelAgentWakeInputSchema = z
-  .object({
-    autoWakeOnAll: z.boolean(),
-  })
-  .strict();
-
-export const channelMessageInputSchema = z
-  .object({
-    body: z
-      .string()
-      .min(1)
-      .max(32000)
-      .refine((body) => body.trim().length > 0, '消息不能为空')
-      .optional(),
-    clientMessageId: z.string().min(1).max(160).optional(),
-    mentions: z.array(z.string().min(1)).max(CHANNEL_MAX_WAKE_AGENTS).optional(),
-    mentionAll: z.boolean().optional(),
-    attachments: chatAttachmentInputsSchema.optional(),
-  })
-  .strict()
-  .refine(
-    (value) =>
-      (value.body !== undefined && value.body.trim().length > 0) ||
-      (value.attachments?.length ?? 0) > 0,
-    { message: '消息正文和附件至少提供一项', path: ['body'] },
-  );
-
-export const channelHandoffInputSchema = z
-  .object({
-    sourceRunId: z.string().min(1),
-    targetAgentId: z.string().min(1),
-    note: z.string().trim().max(2000).optional(),
-  })
-  .strict();
-
-export const channelMessagesQuerySchema = z
-  .object({
-    after: cursorSchema,
-    before: z.coerce.number().int().positive().safe().optional(),
-    limit: z.coerce.number().int().min(1).max(200).default(50),
-  })
-  .refine((value) => value.before === undefined || value.after === 0, {
-    message: 'before 与 after 不能同时使用',
-  });
-
-export const channelEventsQuerySchema = z.object({
+export const channelCreateSchema = TS('name:tne:128,description:sno:2000');
+export const channelUpdateSchema = TS('name:tneo:128,description:sno:2000').refine(
+  (v) => v.name !== undefined || v.description !== undefined,
+  { message: '至少提供一项修改' },
+);
+export const channelMemberInputSchema = TS('role:e=member:owner|admin|member|viewer', {
+  businessId: businessIdSchema,
+});
+export const channelAgentInputSchema = TS('agentId:ne,autoWakeOnAll:b0');
+export const channelAgentWakeInputSchema = TS('autoWakeOnAll:b');
+export const channelMessageInputSchema = TS('clientMessageId:neo:160,mentions:neao:5,mentionAll:bo', {
+  body: ne
+    .max(32000)
+    .refine((v) => v.trim().length > 0, '消息不能为空')
+    .optional(),
+  attachments: Z.chatAttachmentInputsSchema.optional(),
+}).refine((v) => (v.body !== undefined && v.body.trim().length > 0) || (v.attachments?.length ?? 0) > 0, {
+  message: '消息正文和附件至少提供一项',
+  path: ['body'],
+});
+export const channelHandoffInputSchema = TS('sourceRunId:ne,targetAgentId:ne,note:tro:2000');
+export const channelMessagesQuerySchema = T('limit:ci:1..200=50', {
   after: cursorSchema,
+  before: z.coerce.number().int().positive().safe().optional(),
+}).refine((v) => v.before === undefined || v.after === 0, {
+  message: 'before 与 after 不能同时使用',
 });
+export const channelEventsQuerySchema = obj({ after: cursorSchema });
+export const channelReadInputSchema = TS('seq:sf');
+export const channelReadStateSchema = T('lastReadSeq:sf');
 
-export const channelReadInputSchema = z
-  .object({
-    seq: seqSchema,
-  })
-  .strict();
-
-export const channelReadStateSchema = z.object({
-  lastReadSeq: seqSchema,
-});
-
-export const channelEventSchema = z.discriminatedUnion('type', [
-  z.object({
-    type: z.literal('message.created'),
-    channelId: z.string(),
-    seq: seqSchema,
-    message: channelMessageSchema,
-  }),
-  z.object({
-    type: z.literal('run.started'),
-    channelId: z.string(),
-    runId: z.string(),
-    agentId: z.string(),
-  }),
-  z.object({
-    type: z.literal('run.finished'),
-    channelId: z.string(),
-    runId: z.string(),
-    agentId: z.string(),
-    status: terminalRunStatusSchema,
-  }),
-  z.object({
-    type: z.literal('approval.requested'),
-    channelId: z.string(),
-    runId: z.string(),
-    approvalId: z.string(),
-    toolName: z.string(),
-  }),
-  z.object({ type: z.literal('error'), code: errorCodeSchema.optional(), message: z.string() }),
+export const channelEventSchema = du('type', [
+  T('type:l:message.created,channelId,seq:sf', { message: channelMessageSchema }),
+  T('type:l:run.started,channelId,runId,agentId'),
+  T('type:l:run.finished,channelId,runId,agentId', { status: Z.terminalRunStatusSchema }),
+  T('type:l:approval.requested,channelId,runId,approvalId,toolName'),
+  T('type:l:error,message', { code: Z.errorCodeSchema.optional() }),
 ]);
-export type ChannelEvent = z.infer<typeof channelEventSchema>;
-
-export function channelMessageCreatedEvent(
-  channelId: string,
-  message: ChannelMessage,
-): ChannelEvent {
-  return { type: 'message.created', channelId, seq: message.seq, message };
-}
-
-export function channelRunFinishedEvent(input: {
+export type ChannelEvent = Inf<typeof channelEventSchema>;
+export const channelMessageCreatedEvent = (channelId: string, message: ChannelMessage): ChannelEvent => ({
+  type: 'message.created',
+  channelId,
+  seq: message.seq,
+  message,
+});
+export const channelRunFinishedEvent = (input: {
   channelId: string;
   runId: string;
   agentId: string;
   status: TerminalRunStatus;
-}): ChannelEvent {
-  const { channelId, runId, agentId, status } = input;
-  return { type: 'run.finished', channelId, runId, agentId, status };
-}
+}): ChannelEvent => ({
+  type: 'run.finished',
+  ...input,
+});
+export const channelStreamKey = (channelId: string): string => `channel:${channelId}:events`;
+export const channelEventsConnectionName = (channelId: string): string => `channel-events:${channelId}`;
 
-export function channelStreamKey(channelId: string): string {
-  return `channel:${channelId}:events`;
-}
-
-export function channelEventsConnectionName(channelId: string): string {
-  return `channel-events:${channelId}`;
-}
+const extMsgSchema = s
+  .min(1, '请输入消息')
+  .refine((v) => Z.utf8Bytes(v) <= Z.ATTACHMENT_LIMITS.messageBytes, '消息不能超过 64KiB');
+export const integrationScopeSchema = E('runs.create,runs.read');
+export type IntegrationScope = Inf<typeof integrationScopeSchema>;
+export const integrationSourceKindSchema = E('api_token,webhook');
+export type IntegrationSourceKind = Inf<typeof integrationSourceKindSchema>;
+export const apiTokenSchema = T(
+  'id,name,tokenPrefix,createdAt,expiresAt:sn,revokedAt:sn,lastUsedAt:sn,scopes:ea:runs.create|runs.read',
+);
+export type ApiToken = Inf<typeof apiTokenSchema>;
+export const apiTokenCreateInputSchema = TS('name:tne:100,expiresAt:isoo', {
+  scopes: arr(integrationScopeSchema)
+    .min(1, '至少选择一个权限范围')
+    .refine((v) => new Set(v).size === v.length, '权限范围不能重复'),
+});
+export type ApiTokenCreateInput = Inf<typeof apiTokenCreateInputSchema>;
+export const apiTokenCreateResultSchema = apiTokenSchema.extend({ token: s });
+export type ApiTokenCreateResult = Inf<typeof apiTokenCreateResultSchema>;
+export const webhookEventTypeSchema = E('run.completed,run.failed,approval.requested,budget.alert');
+export type WebhookEventType = Inf<typeof webhookEventTypeSchema>;
+export const webhookDirectionSchema = E('inbound,outbound');
+export type WebhookDirection = Inf<typeof webhookDirectionSchema>;
+export const webhookEndpointSchema = T(
+  'id,createdAt,updatedAt,name,agentId:sn,agentName:sn,url:sn,enabled:b,direction:e:inbound|outbound,events:ea:run.completed|run.failed|approval.requested|budget.alert',
+);
+export type WebhookEndpoint = Inf<typeof webhookEndpointSchema>;
+export const webhookEndpointCreateInputSchema = TS(
+  'name:tne:100,direction:e:inbound|outbound,agentId:neo,events:eao:run.completed|run.failed|approval.requested|budget.alert',
+  {
+    url: tr.overwrite((v) => v.replace(/[\t\n\r]/g, '')).optional(),
+  },
+).superRefine((input, ctx) => {
+  const issue = (path: string, message: string) => ctx.addIssue({ code: 'custom', path: [path], message });
+  if (input.direction === 'inbound') {
+    if (!input.agentId) issue('agentId', '入站端点必须选择专家');
+    if (input.url !== undefined) issue('url', '入站端点不能配置 URL');
+    if (input.events?.length) issue('events', '入站端点不订阅事件');
+    return;
+  }
+  if (!input.url) issue('url', '出站端点必须配置 URL');
+  else {
+    const p = Z.parseUrl(input.url);
+    if (!p || !/^https?:\/\//.test(input.url) || p.hostname === '')
+      issue('url', p && !/^https?:$/.test(p.protocol) ? 'URL 必须使用 http 或 https' : '请输入合法的 URL');
+    else if (Z.hasEmbeddedCredentials(p)) issue('url', 'Webhook URL 不能包含账号密码，请移除 URL 中的用户名或密码');
+  }
+  if (!input.events?.length) issue('events', '至少订阅一个事件');
+  if (input.agentId !== undefined) issue('agentId', '出站端点不能绑定专家');
+});
+export type WebhookEndpointCreateInput = Inf<typeof webhookEndpointCreateInputSchema>;
+export const webhookEndpointCreateResultSchema = webhookEndpointSchema.extend({ secret: s });
+export type WebhookEndpointCreateResult = Inf<typeof webhookEndpointCreateResultSchema>;
+export const externalRunInputSchema = TS('agentId:ne,conversationId:neo', {
+  message: extMsgSchema,
+});
+export const externalRunAcceptedSchema = T('runId,conversationId,replayed:bo', {
+  status: runStatusSchema,
+});
+export const externalRunStatusSchema = T(
+  'id,agentId,conversationId,createdAt,startedAt:sn,endedAt:sn,error:sn,costUsd:nn,turns:nn,inputTokens:nn,outputTokens:nn',
+  {
+    status: runStatusSchema,
+    trigger: runTriggerSchema,
+  },
+);
+export const inboundWebhookPayloadSchema = TS('eventId:ne:200,conversationId:neo', {
+  message: extMsgSchema,
+});

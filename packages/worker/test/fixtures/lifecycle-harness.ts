@@ -4,48 +4,35 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { createDb, newId, repo, schema } from '@agentport/db';
-import {
-  type ChatEvent,
-  DEFAULT_MEMORY_POLICY,
-  knowledgeBaseSettingsSchema,
-  OUTPUTS_CONTAINER_DIR,
-  runStreamKey,
-} from '@agentport/shared';
-import { createBunRedisClient, type Job } from 'bullmq';
+import * as S from '@agentport/shared';
+import { createBunRedisClient, type Job, Queue } from 'bullmq';
 import { RedisClient } from 'bun';
 import { eq } from 'drizzle-orm';
 import pino from 'pino';
 import { loadConfig } from '../../src/config.js';
-import {
-  cleanupSandboxIdOf,
-  createLoadAgentPlugins,
-  createSandboxEnvFactory,
-  denyQueuedRun,
-  toEntry,
-} from '../../src/handlers.js';
 import type { ChunkDraft, KnowledgeDeps } from '../../src/knowledge/ingestion.js';
 import { closeRunnerClient, configureRunnerClient } from '../../src/runner-client.js';
-import type { runAgentJob } from '../../src/runs/execute.js';
-import { createWorkspaceAssembly } from '../../src/runs/workspace-assembly.js';
-import type { Sandbox, SandboxCreateOptions, SandboxProvider } from '../../src/sandbox/provider.js';
+import type { RunAgentJobDeps } from '../../src/runs/execute.js';
+import type { Sandbox, SandboxCreateOptions, SandboxProvider } from '../../src/sandbox/docker.js';
 import { SessionSandboxes } from '../../src/sandbox/sessions.js';
 import { createIsolatedDatabase, type IsolatedDatabase } from '../isolated-db.js';
 
-async function probeDatabase(url: string | undefined): Promise<boolean> {
+const T = schema;
+
+async function probeDb(url?: string) {
   if (!url) return false;
-  let client: ReturnType<typeof createDb>['client'] | undefined;
+  const { client } = createDb(url, { max: 1 });
   try {
-    ({ client } = createDb(url, { max: 1 }));
     await client.unsafe('select 1');
     return true;
   } catch {
     return false;
   } finally {
-    await client?.close().catch(() => undefined);
+    await client.close().catch(() => undefined);
   }
 }
 
-async function probeBunRedis(url: string | undefined): Promise<boolean> {
+async function probeRedis(url?: string) {
   if (!url) return false;
   const c = new RedisClient(url, { connectionTimeout: 1_000, maxRetries: 1, autoReconnect: false });
   try {
@@ -58,15 +45,10 @@ async function probeBunRedis(url: string | undefined): Promise<boolean> {
   }
 }
 
-export function bunRedisConnection(url: string) {
-  const connection = createBunRedisClient(new RedisClient(url));
-  return { connection, close: () => connection.quit() };
-}
-
 interface RunBehavior {
   holdUntilRelease?: boolean;
   unconfirmedCancel?: boolean;
-  events?: ChatEvent[];
+  events?: S.ChatEvent[];
   outputFile?: { relativePath: string; content: string };
   onStarted?: () => void;
 }
@@ -79,17 +61,13 @@ class SandboxControl implements SandboxProvider {
   releaseHeld: (() => void) | null = null;
   private finishChild: (() => void) | null = null;
 
-  reset(): void {
-    this.created = [];
-    this.started = [];
-    this.destroyFails = 0;
-    this.behavior = {};
-    this.releaseHeld = null;
+  reset() {
+    [this.created, this.started, this.destroyFails, this.behavior, this.releaseHeld] = [[], [], 0, {}, null];
   }
 
   async create(options: SandboxCreateOptions): Promise<Sandbox> {
     this.created.push(options);
-    let settle!: (code: number) => void;
+    const { promise: exited, resolve: settle } = Promise.withResolvers<number>();
     let done = false;
     const child = Object.assign(new EventEmitter(), {
       stdin: new PassThrough(),
@@ -97,12 +75,9 @@ class SandboxControl implements SandboxProvider {
       stderr: new PassThrough(),
       exitCode: null as number | null,
       signalCode: null as NodeJS.Signals | null,
-      exited: new Promise<number>((r) => {
-        settle = r;
-      }),
+      exited,
     });
-    const emit = (frame: Record<string, unknown>) =>
-      child.stdout.write(`${JSON.stringify(frame)}\n`);
+    const emit = (frame: Record<string, unknown>) => child.stdout.write(`${JSON.stringify(frame)}\n`);
     this.finishChild = () => {
       if (done) return;
       done = true;
@@ -111,9 +86,7 @@ class SandboxControl implements SandboxProvider {
       child.stderr.end();
       settle(0);
     };
-    const outDir = options.extraMounts?.find(
-      (m) => m.containerPath === OUTPUTS_CONTAINER_DIR,
-    )?.hostPath;
+    const outDir = options.extraMounts?.find((m) => m.containerPath === S.OUTPUTS_CONTAINER_DIR)?.hostPath;
     let buf = '';
     child.stdin.on('data', (chunk: Buffer) => {
       buf += String(chunk);
@@ -131,35 +104,30 @@ class SandboxControl implements SandboxProvider {
               await mkdir(join(dst, '..'), { recursive: true });
               await writeFile(dst, b.outputFile.content);
             }
-            const evs: ChatEvent[] = b.events ?? [
+            const evs: S.ChatEvent[] = b.events ?? [
               { type: 'assistant_text', text: 'ok', blockIndex: 0 },
               { type: 'run_finished', status: 'succeeded', turns: 1, sessionId: `sdk-${runId}` },
             ];
             for (const event of evs) emit({ type: 'event', runId, event });
             b.onStarted?.();
             if (b.holdUntilRelease) {
-              await new Promise<void>((r) => {
-                this.releaseHeld = r;
-              });
+              const held = Promise.withResolvers<void>();
+              this.releaseHeld = held.resolve;
+              await held.promise;
             }
-            if (!b.unconfirmedCancel) {
-              emit({ type: 'settled', runId, code: 0, signal: null, stopped: true });
-            }
+            if (!b.unconfirmedCancel) emit({ type: 'settled', runId, code: 0, signal: null, stopped: true });
           })();
         } else if (frame.type === 'cancel' && frame.runId !== undefined) {
           const { runId } = frame;
-          setTimeout(
-            () =>
-              emit({
-                type: 'settled',
-                runId,
-                code: null,
-                signal: null,
-                stopped: false,
-                error: 'cancel unconfirmed',
-              }),
-            10,
-          );
+          const frameOut = {
+            type: 'settled',
+            runId,
+            code: null,
+            signal: null,
+            stopped: false,
+            error: 'cancel unconfirmed',
+          };
+          setTimeout(() => emit(frameOut), 10);
         }
       }
     });
@@ -170,11 +138,11 @@ class SandboxControl implements SandboxProvider {
     };
   }
 
-  async destroy(sandbox: Sandbox): Promise<void> {
-    await this.destroyById(sandbox.id);
+  destroy(sandbox: Sandbox) {
+    return this.destroyById(sandbox.id);
   }
 
-  async destroyById(_id: string): Promise<void> {
+  async destroyById(_id: string) {
     this.finishChild?.();
     if (this.destroyFails > 0) {
       this.destroyFails -= 1;
@@ -185,8 +153,7 @@ class SandboxControl implements SandboxProvider {
 
 async function createWorkerLifecycleHarness(isolated: IsolatedDatabase, redisUrl: string) {
   const logger = pino({ level: 'silent' });
-  const dbHandle = createDb(isolated.url);
-  const { db } = dbHandle;
+  const { db, client } = createDb(isolated.url);
   const workdir = await mkdtemp(join(await realpath(tmpdir()), 'worker-lifecycle-'));
   const config = loadConfig({
     ...process.env,
@@ -210,118 +177,103 @@ async function createWorkerLifecycleHarness(isolated: IsolatedDatabase, redisUrl
       imageId: `sha256:${'a'.repeat(64)}`,
     }),
   });
-  const stubProxy = {
-    url: 'http://host.docker.internal:0',
-    localUrl: 'http://127.0.0.1:0',
-    issueToken: (id: string) => `tok-${id}`,
-    revokeToken: () => undefined,
-    close: async () => undefined,
-  };
-  const runDeps: Parameters<typeof runAgentJob>[1] = {
+  const runDeps: RunAgentJobDeps = {
     db,
-    client: dbHandle.client,
+    client,
     config,
     logger,
     workspacesDir: workdir,
     hostWorkspacesDir: workdir,
-    sandboxApiUrl: config.SANDBOX_API_URL,
     sandboxClosing: new AbortController(),
     sessionSandboxes,
-    modelProxy: stubProxy,
-    denyQueuedRun,
-    loadAgentPlugins: createLoadAgentPlugins(db, logger),
-    writeWorkspace: createWorkspaceAssembly({ db, workspacesDir: workdir, logger }),
-    toEntry,
-    sandboxEnv: createSandboxEnvFactory(config, stubProxy),
-    cleanupSandboxIdOf,
+    modelProxy: {
+      url: 'http://host.docker.internal:0',
+      localUrl: 'http://127.0.0.1:0',
+      issueToken: (id) => `tok-${id}`,
+      revokeToken: () => undefined,
+      close: async () => undefined,
+    },
   };
   const servers: Array<{ stop(force?: boolean): void }> = [];
-
-  function startHttpStub(fetchHandler: (req: Request) => Response | Promise<Response>): string {
-    const srv = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: fetchHandler });
+  const startHttpStub = (fetch: (req: Request) => Response | Promise<Response>) => {
+    const srv = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch });
     servers.push(srv);
     return `http://127.0.0.1:${srv.port}`;
-  }
+  };
 
   async function seedUser(
-    perms: Array<{ id: string; scope: typeof schema.rolePermissions.$inferInsert.scope }> = [
+    perms: Array<{ id: string; scope: typeof T.rolePermissions.$inferInsert.scope }> = [
       { id: 'agents.use', scope: 'authorized_agents' },
       { id: 'conversations.create', scope: 'own_data' },
     ],
   ) {
     const uid = crypto.randomUUID().slice(0, 8);
-    const businessId = `worker-user-${uid}`;
-    const userId = `auth-user-${uid}`;
-    const roleId = newId('role');
-    await db
-      .insert(schema.authUsers)
-      .values({ id: userId, businessId, name: uid, email: `${businessId}@test.local` });
-    await db.insert(schema.roles).values({ id: roleId, name: `role-${uid}` });
-    if (perms.length > 0) {
-      await db
-        .insert(schema.rolePermissions)
-        .values(perms.map((p) => ({ roleId, permissionId: p.id, scope: p.scope })));
-    }
-    await db.insert(schema.userRoles).values({ businessId, roleId });
+    const [businessId, userId, roleId] = [`worker-user-${uid}`, `auth-user-${uid}`, newId('role')];
+    await db.insert(T.authUsers).values({ id: userId, businessId, name: uid, email: `${businessId}@test.local` });
+    await db.insert(T.roles).values({ id: roleId, name: `role-${uid}` });
+    if (perms.length)
+      await db.insert(T.rolePermissions).values(perms.map((p) => ({ roleId, permissionId: p.id, scope: p.scope })));
+    await db.insert(T.userRoles).values({ businessId, roleId });
     return { businessId, userId, roleId };
+  }
+
+  async function seedAgent(businessId: string, extra: Partial<typeof T.agents.$inferInsert> = {}) {
+    const agentId = newId('agent');
+    const slug = extra.slug ?? `agt-${agentId.slice(4, 14)}`;
+    await db.insert(T.agents).values({
+      id: agentId,
+      slug,
+      name: slug,
+      model: 'claude-test',
+      createdBy: businessId,
+      ownerBusinessId: businessId,
+      ...extra,
+    });
+    if (!extra.parentId)
+      await db.insert(T.agentMembers).values({ agentId, businessId, canUse: true, canMaintain: true });
+    return { agentId, slug };
   }
 
   async function seedRun(input: {
     businessId: string;
-    memoryPolicy?: typeof DEFAULT_MEMORY_POLICY;
+    memoryPolicy?: typeof S.DEFAULT_MEMORY_POLICY;
     channelId?: string;
     conversationId?: string;
     agentId?: string;
     trigger?: 'chat' | 'channel';
   }) {
-    let agentId = input.agentId;
-    let slug = '';
-    if (agentId === undefined) {
-      agentId = newId('agent');
-      slug = `agt-${agentId.slice(4, 14)}`;
-      await db.insert(schema.agents).values({
-        id: agentId,
-        slug,
-        name: slug,
-        model: 'claude-test',
-        memoryPolicy: input.memoryPolicy ?? DEFAULT_MEMORY_POLICY,
-        createdBy: input.businessId,
-        ownerBusinessId: input.businessId,
-      });
-      await db
-        .insert(schema.agentMembers)
-        .values({ agentId, businessId: input.businessId, canUse: true, canMaintain: true });
-    } else {
-      slug =
-        (
-          await db
-            .select({ slug: schema.agents.slug })
-            .from(schema.agents)
-            .where(eq(schema.agents.id, agentId))
-        )[0]?.slug ?? '';
-    }
-    let conversationId = input.conversationId;
-    if (conversationId === undefined) {
+    const agent = input.agentId
+      ? {
+          agentId: input.agentId,
+          slug:
+            (await db.select({ slug: T.agents.slug }).from(T.agents).where(eq(T.agents.id, input.agentId)))[0]?.slug ??
+            '',
+        }
+      : await seedAgent(input.businessId, {
+          memoryPolicy: input.memoryPolicy ?? S.DEFAULT_MEMORY_POLICY,
+        });
+    let { conversationId } = input;
+    if (!conversationId) {
       conversationId = newId('conversation');
-      await db.insert(schema.conversations).values({
+      await db.insert(T.conversations).values({
         id: conversationId,
-        agentId,
+        agentId: agent.agentId,
         title: 'lc',
         createdBy: input.businessId,
         ...(input.channelId ? { channelId: input.channelId } : {}),
       });
     }
     const runId = newId('run');
-    await db.insert(schema.agentRuns).values({
+    await db.insert(T.agentRuns).values({
       id: runId,
       conversationId,
-      agentId,
+      agentId: agent.agentId,
       trigger: input.trigger ?? (input.channelId ? 'channel' : 'chat'),
       subjectKind: 'user',
       initiatedBy: input.businessId,
       ...(input.channelId ? { channelId: input.channelId } : {}),
     });
-    await db.insert(schema.messages).values({
+    await db.insert(T.messages).values({
       id: newId('message'),
       conversationId,
       role: 'user',
@@ -330,11 +282,46 @@ async function createWorkerLifecycleHarness(isolated: IsolatedDatabase, redisUrl
       senderBusinessId: input.businessId,
     });
     const job = {
-      data: { runId, agentId, conversationId, prompt: 'hello worker' },
+      data: { runId, agentId: agent.agentId, conversationId, prompt: 'hello worker' },
       attemptsMade: 0,
       opts: { attempts: 1 },
     } as unknown as Job;
-    return { agentId, slug, conversationId, runId, job };
+    return { ...agent, conversationId, runId, job };
+  }
+
+  async function seedChannelLane(businessId: string, agentId: string) {
+    const [channelId, conversationId] = [newId('channel'), newId('conversation')];
+    await db.insert(T.channels).values({ id: channelId, name: `ch-${channelId.slice(4, 10)}`, createdBy: businessId });
+    await db.insert(T.channelMembers).values({ channelId, businessId, role: 'member' });
+    await db
+      .insert(T.conversations)
+      .values({ id: conversationId, agentId, channelId, title: 'lane', createdBy: businessId });
+    await db
+      .insert(T.channelAgentBindings)
+      .values({ channelId, agentId, conversationId, status: 'active', addedBy: businessId });
+    return { channelId, conversationId };
+  }
+
+  async function withRedis<R>(fn: (r: RedisClient) => Promise<R>) {
+    const r = new RedisClient(redisUrl);
+    try {
+      return await fn(r);
+    } finally {
+      r.close();
+    }
+  }
+
+  async function openTestQueue<Data = unknown>(name: string, prefix?: string) {
+    const connection = createBunRedisClient(new RedisClient(redisUrl));
+    const queue = new Queue<Data>(name, { connection, ...(prefix ? { prefix } : {}) });
+    return {
+      queue,
+      close: async () => {
+        await queue.obliterate({ force: true }).catch(() => undefined);
+        await queue.close();
+        await connection.quit();
+      },
+    };
   }
 
   async function seedKnowledgeFixture() {
@@ -349,15 +336,14 @@ async function createWorkerLifecycleHarness(isolated: IsolatedDatabase, redisUrl
     });
     const kbId = crypto.randomUUID().slice(0, 8);
     const kbDir = join(workdir, `kb-${kbId}`);
-    const serverId = newId('server');
-    const profileId = newId('knowledgeModelProfile');
-    await db.insert(schema.servers).values({
+    const [serverId, profileId] = [newId('server'), newId('knowledgeModelProfile')];
+    await db.insert(T.servers).values({
       id: serverId,
       name: `kb-srv-${kbId}`,
       kind: 'knowledge',
       config: { knowledgeBaseId: `pending-${kbId}` },
     });
-    await db.insert(schema.knowledgeModelProfiles).values({
+    await db.insert(T.knowledgeModelProfiles).values({
       id: profileId,
       kind: 'embedding',
       name: `emb-${kbId}`,
@@ -374,7 +360,7 @@ async function createWorkerLifecycleHarness(isolated: IsolatedDatabase, redisUrl
       serverId,
       embeddingProfileId: profileId,
       rerankProfileId: null,
-      settings: knowledgeBaseSettingsSchema.parse({
+      settings: S.knowledgeBaseSettingsSchema.parse({
         chunkTokens: 400,
         chunkOverlap: 40,
         wikiAutoUpdate: false,
@@ -384,7 +370,7 @@ async function createWorkerLifecycleHarness(isolated: IsolatedDatabase, redisUrl
       const data = Buffer.from(content, 'utf8');
       const sha = new Bun.CryptoHasher('sha256').update(data).digest('hex');
       const documentId = newId('knowledgeDocument');
-      await db.insert(schema.knowledgeDocuments).values({
+      await db.insert(T.knowledgeDocuments).values({
         id: documentId,
         baseId: base.id,
         title,
@@ -407,54 +393,32 @@ async function createWorkerLifecycleHarness(isolated: IsolatedDatabase, redisUrl
         sourceId: null,
         payload: { type: 'ingest', documentId, publish: 'automatic' },
       });
-      const claimed = await repo.knowledge.claimJob(db, created.id);
-      if (!claimed) throw new Error('expected claimed job');
-      return { documentId, job: claimed };
+      const job = await repo.knowledge.claimJob(db, created.id);
+      if (!job) throw new Error('expected claimed job');
+      return { documentId, job };
     };
-    const chunkMarkdown = (md: string): ChunkDraft[] =>
-      md
-        .split(/\n{2,}/)
-        .map((c) => c.trim())
-        .filter(Boolean)
-        .map((content) => ({ kind: 'text', heading: null, content, pageFrom: null, pageTo: null }));
     const deps: KnowledgeDeps = {
       db,
       logger,
       knowledgeDir: kbDir,
       parse: async ({ data }) => ({ markdown: data.toString('utf8'), images: [], pageMap: [] }),
-      chunkMarkdown,
+      chunkMarkdown: (md): ChunkDraft[] =>
+        md
+          .split(/\n{2,}/)
+          .map((c) => c.trim())
+          .filter(Boolean)
+          .map((content) => ({
+            kind: 'text',
+            heading: null,
+            content,
+            pageFrom: null,
+            pageTo: null,
+          })),
       connectors: {} as KnowledgeDeps['connectors'],
       anthropicBaseUrl: undefined,
       decrypt: () => ({ apiKey: 'test-key' }),
     };
     return { kbDir, deps, upload };
-  }
-
-  async function readStream(runId: string): Promise<ChatEvent[]> {
-    const r = new RedisClient(redisUrl);
-    try {
-      return (await r.xrange(runStreamKey(runId), '-', '+')).map(
-        ([, fields]) => JSON.parse(fields[1] ?? '{}') as ChatEvent,
-      );
-    } finally {
-      r.close();
-    }
-  }
-
-  const runRow = async (id: string) =>
-    (await db.select().from(schema.agentRuns).where(eq(schema.agentRuns.id, id)))[0];
-  const evalRow = async (id: string) =>
-    (await db.select().from(schema.evalRuns).where(eq(schema.evalRuns.id, id)))[0];
-
-  async function close(): Promise<void> {
-    sbx.destroyFails = 0;
-    sbx.releaseHeld?.();
-    await sessionSandboxes.close().catch(() => undefined);
-    await closeRunnerClient();
-    for (const s of servers.splice(0).reverse()) s.stop(true);
-    await rm(workdir, { recursive: true, force: true });
-    await dbHandle.client.close().catch(() => undefined);
-    await isolated.close();
   }
 
   return {
@@ -467,31 +431,46 @@ async function createWorkerLifecycleHarness(isolated: IsolatedDatabase, redisUrl
     runDeps,
     startHttpStub,
     seedUser,
+    seedAgent,
     seedRun,
+    seedChannelLane,
     seedKnowledgeFixture,
-    readStream,
-    runRow,
-    evalRow,
-    close,
+    withRedis,
+    openTestQueue,
+    readStream: (runId: string) =>
+      withRedis(async (r) =>
+        (await r.xrange(S.runStreamKey(runId), '-', '+')).map(([, f]) => JSON.parse(f[1] ?? '{}') as S.ChatEvent),
+      ),
+    cancelRun: (runId: string) =>
+      withRedis(async (r) => {
+        await r.set(S.runCancelKey(runId), '1', 'EX', 60);
+        await r.publish(S.runCancelKey(runId), '1');
+      }),
+    runRow: async (id: string) => (await db.select().from(T.agentRuns).where(eq(T.agentRuns.id, id)))[0],
+    evalRow: async (id: string) => (await db.select().from(T.evalRuns).where(eq(T.evalRuns.id, id)))[0],
+    async close() {
+      sbx.destroyFails = 0;
+      sbx.releaseHeld?.();
+      await sessionSandboxes.close().catch(() => undefined);
+      await closeRunnerClient();
+      for (const s of servers.splice(0).reverse()) s.stop(true);
+      await rm(workdir, { recursive: true, force: true });
+      await client.close().catch(() => undefined);
+      await isolated.close();
+    },
   };
 }
 
 export async function createReadyLifecycleHarness(redisUrl: string) {
   const envDbUrl = process.env.DATABASE_URL?.trim();
   if (process.env.AGENTPORT_ISOLATED_DB === '1' && envDbUrl) {
-    const [dbOk, redisOk] = await Promise.all([probeDatabase(envDbUrl), probeBunRedis(redisUrl)]);
+    const [dbOk, redisOk] = await Promise.all([probeDb(envDbUrl), probeRedis(redisUrl)]);
     if (!dbOk || !redisOk) return null;
     const name = new URL(envDbUrl).pathname.replace(/^\//, '') || 'isolated';
-    return createWorkerLifecycleHarness(
-      { name, url: envDbUrl, close: async () => undefined },
-      redisUrl,
-    );
+    return createWorkerLifecycleHarness({ name, url: envDbUrl, close: async () => undefined }, redisUrl);
   }
-  const [isolated, redisOk] = await Promise.all([
-    createIsolatedDatabase('worker_run_lifecycle'),
-    probeBunRedis(redisUrl),
-  ]);
-  if (isolated === null || !redisOk) {
+  const [isolated, redisOk] = await Promise.all([createIsolatedDatabase('worker_run_lifecycle'), probeRedis(redisUrl)]);
+  if (!isolated || !redisOk) {
     await isolated?.close();
     return null;
   }

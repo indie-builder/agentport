@@ -52,17 +52,12 @@ export function createDb(connectionString: string, options?: CreateDbOptions) {
   const acquire = client.reserve.bind(client);
   client.reserve = (reserveOptions) => {
     const timeout = AbortSignal.timeout(poolWaitTimeoutMs);
-    const signal = reserveOptions?.signal
-      ? AbortSignal.any([reserveOptions.signal, timeout])
-      : timeout;
+    const signal = reserveOptions?.signal ? AbortSignal.any([reserveOptions.signal, timeout]) : timeout;
     return acquire({ signal }).then(
       (reserved) => withIsoDateParams(reserved),
       (err: unknown) => {
         if (timeout.aborted && !reserveOptions?.signal?.aborted) {
-          throw new DOMException(
-            `数据库连接池等待超时 (timeout): ${poolWaitTimeoutMs}ms`,
-            'TimeoutError',
-          );
+          throw new DOMException(`数据库连接池等待超时 (timeout): ${poolWaitTimeoutMs}ms`, 'TimeoutError');
         }
         throw err;
       },

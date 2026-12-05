@@ -1,1078 +1,504 @@
-import { z } from 'zod';
-import {
-  BINARY_MIME_BY_EXTENSION,
-  declaredMime,
-  extensionForMime,
-  extensionWithDot,
-  mimeForExtension,
-  textContentType,
-} from './source-formats.js';
-import {
-  type FetchOptions,
-  fetchBytes,
-  fetchChecked,
-  fetchJson,
-  readBytesCapped,
-  readCapped,
-  SourceAuthError,
-  type SourceUrlOptions,
-  sourceNetworkOptions,
-  validateSourceUrl,
-} from './source-http.js';
-import { sanitizeSegment, uniquePath } from './source-paths.js';
-import type { SourceConfig, SourceFailure, SourceItem, SourceSnapshot } from './source-types.js';
-import {
-  failureOf,
-  paginateCursor,
-  parseCursor,
-  SourceTruncatedError,
-  snapshotOf,
-  sourceCursorSchema,
-  titleWithExtension,
-} from './source-utils.js';
+import { isRecord } from '@agentport/core/record';
+import * as K from './connector-kit.js';
+import { sanitizeSegment, trimSlash } from './source-paths.js';
 
-/** Documented Feishu credential/token failures; extend only with codes Feishu documents as auth. */
-const FEISHU_AUTH_CODES = new Set([99991661, 99991663, 99991668]);
-
-const MAX_FEISHU_BLOCKS = 50_000;
-
-type FeishuEmit =
-  | {
-      kind: 'item';
-      title: string;
-      path: string;
-      sourceUrl: string;
-      content: string;
-      bytes?: Uint8Array;
-      mimeType: string;
-    }
-  | { kind: 'failure'; failure: SourceFailure };
-
-async function emitFeishuItem(input: {
-  externalId: string;
-  baseTitle: string;
-  items: SourceItem[];
-  failures: SourceFailure[];
-  signal: AbortSignal | undefined;
-  load: () => Promise<FeishuEmit>;
-}): Promise<'continue' | 'stop'> {
-  try {
-    const loaded = await input.load();
-    if (loaded.kind === 'failure') {
-      input.failures.push(loaded.failure);
-      return 'stop';
-    }
-    input.items.push({
-      externalId: input.externalId,
-      title: loaded.title,
-      path: loaded.path,
-      sourceUrl: loaded.sourceUrl,
-      content: loaded.content,
-      ...(loaded.bytes ? { bytes: loaded.bytes } : {}),
-      mimeType: loaded.mimeType,
-    });
-    return 'continue';
-  } catch (err) {
-    if (err instanceof SourceAuthError || input.signal?.aborted) throw err;
-    input.failures.push(failureOf(input.externalId, input.baseTitle, err, true));
-    return 'continue';
-  }
-}
-
-function driveFileMime(fileName: string, contentType: string | null): string {
-  return (
-    mimeForExtension(extensionWithDot(fileName)) ??
-    declaredMime(contentType) ??
-    'application/octet-stream'
-  );
-}
-
-const textElementSchema = z
-  .object({
-    text_run: z
-      .object({
-        content: z.string().optional(),
-        text_element_style: z
-          .object({
-            bold: z.boolean().optional(),
-            italic: z.boolean().optional(),
-            strikethrough: z.boolean().optional(),
-            inline_code: z.boolean().optional(),
-            link: z.object({ url: z.string().optional() }).optional(),
-          })
-          .optional(),
-      })
-      .optional(),
-    mention_user: z.object({}).optional(),
-    mention_doc: z.object({ url: z.string().optional() }).optional(),
-    equation: z.object({ content: z.string().optional() }).optional(),
-  })
-  .passthrough();
-
-const blockTextSchema = z.object({ elements: z.array(textElementSchema).optional() }).passthrough();
-
-const docxBlockSchema = z
-  .object({
-    block_id: z.string(),
-    block_type: z.number(),
-    parent_id: z.string().optional(),
-    children: z.array(z.string()).optional(),
-    text: blockTextSchema.optional(),
-    heading1: blockTextSchema.optional(),
-    heading2: blockTextSchema.optional(),
-    heading3: blockTextSchema.optional(),
-    heading4: blockTextSchema.optional(),
-    heading5: blockTextSchema.optional(),
-    heading6: blockTextSchema.optional(),
-    heading7: blockTextSchema.optional(),
-    heading8: blockTextSchema.optional(),
-    heading9: blockTextSchema.optional(),
-    bullet: blockTextSchema.optional(),
-    ordered: blockTextSchema.optional(),
-    code: blockTextSchema.optional(),
-    quote: blockTextSchema.optional(),
-    todo: blockTextSchema.optional(),
-    callout: blockTextSchema.optional(),
-    table: z
-      .object({
-        cells: z.array(z.string()),
-        property: z.object({ column_size: z.number().optional() }).optional(),
-      })
-      .optional(),
-    image: z.object({ token: z.string().optional() }).optional(),
-    file: z.object({ token: z.string().optional() }).optional(),
-    sheet: z.object({ token: z.string().optional() }).optional(),
-    bitable: z.object({ token: z.string().optional() }).optional(),
-    board: z.object({ token: z.string().optional() }).optional(),
-  })
-  .passthrough();
-
-const wikiNodeSchema = z
-  .object({
-    node_token: z.string(),
-    obj_token: z.string(),
-    obj_type: z.string(),
-    title: z.string().optional(),
-    has_child: z.boolean().optional(),
-    space_id: z.string().optional(),
-  })
-  .passthrough();
-
-const wikiNodesSchema = z.object({
-  code: z.number(),
-  msg: z.string().optional(),
-  data: z.object({
-    items: z.array(wikiNodeSchema),
-    has_more: z.boolean(),
-    page_token: z.string().optional(),
-  }),
-});
-
-const wikiNodeInfoSchema = z.object({
-  code: z.number(),
-  msg: z.string().optional(),
-  data: z.object({ node: wikiNodeSchema }),
-});
-
-const docxBlocksSchema = z.object({
-  code: z.number(),
-  msg: z.string().optional(),
-  data: z.object({
-    items: z.array(docxBlockSchema),
-    has_more: z.boolean().optional(),
-    page_token: z.string().optional(),
-  }),
-});
-
-const driveFileSchema = z
-  .object({
-    token: z.string(),
-    name: z.string(),
-    type: z.string(),
-    url: z.string().optional(),
-    shortcut_info: z
-      .object({ target_token: z.string().optional(), target_type: z.string().optional() })
-      .optional(),
-  })
-  .passthrough();
-
-const driveFilesSchema = z.object({
-  code: z.number(),
-  msg: z.string().optional(),
-  data: z.object({
-    files: z.array(driveFileSchema),
-    has_more: z.boolean(),
-    next_page_token: z.string().optional(),
-  }),
-});
-
-const tenantTokenSchema = z.object({
-  code: z.number(),
-  msg: z.string().optional(),
-  tenant_access_token: z.string().optional(),
-  expire: z.number().optional(),
-});
-
-const feishuSettingsSchema = z.object({
-  spaceId: z.string().optional(),
-  nodeToken: z.string().optional(),
-  folderToken: z.string().optional(),
-  region: z.enum(['feishu', 'lark']).optional(),
-  exportFiles: z.boolean().optional(),
-});
-
-type FeishuSettings = z.infer<typeof feishuSettingsSchema>;
-type WikiNode = z.infer<typeof wikiNodeSchema>;
-type DocxBlock = z.infer<typeof docxBlockSchema>;
-type DriveFile = z.infer<typeof driveFileSchema>;
-
+const AUTH_CODES = new Set([99991661, 99991663, 99991668]);
+const MAX_BLOCKS = 50_000;
 const CONTAINER_BLOCKS = new Set([19, 24, 25, 33, 34]);
+const DOCX_MIME = K.BIN_MIME['.docx'] ?? 'application/octet-stream';
+const XLSX_MIME = K.BIN_MIME['.xlsx'] ?? 'application/octet-stream';
+const EXPORT_KINDS: Record<string, { ext: 'docx' | 'xlsx'; mime: string }> = {
+  doc: { ext: 'docx', mime: DOCX_MIME },
+  docx: { ext: 'docx', mime: DOCX_MIME },
+  sheet: { ext: 'xlsx', mime: XLSX_MIME },
+  bitable: { ext: 'xlsx', mime: XLSX_MIME },
+};
+const BLOCK_PLACEHOLDERS: Record<number, string> = {
+  27: '[图片未同步]',
+  23: '[附件未同步]',
+  30: '[内嵌表格未同步（sheet）]',
+  18: '[内嵌表格未同步（bitable）]',
+  43: '[画板未同步]',
+};
 
-function richText(value: z.infer<typeof blockTextSchema> | undefined): string {
-  if (!value?.elements) return '';
+function assertCode(code: number, msg: string | undefined, label: string) {
+  if (code === 0) return;
+  const text = `feishu ${label} error: code=${code} msg=${msg ?? ''}`;
+  throw AUTH_CODES.has(code) ? new K.SourceAuthError(text) : new Error(text);
+}
+
+const parseWikiNode = (raw: unknown, l: string) => {
+  const o = K.asObj(raw, l);
+  const [nodeToken, objToken, objType] = [K.reqStr(o.node_token, l), K.reqStr(o.obj_token, l), K.reqStr(o.obj_type, l)];
+  return {
+    nodeToken,
+    objToken,
+    objType,
+    title: K.optStr(o.title),
+    hasChild: K.optBool(o.has_child),
+    spaceId: K.optStr(o.space_id),
+  };
+};
+
+const parseDriveFile = (raw: unknown) => {
+  const l = 'feishu drive files';
+  const o = K.asObj(raw, l);
+  const sc = isRecord(o.shortcut_info) ? o.shortcut_info : undefined;
+  const [token, name, type] = [K.reqStr(o.token, l), K.reqStr(o.name, l), K.reqStr(o.type, l)];
+  return {
+    token,
+    name,
+    type,
+    url: K.optStr(o.url),
+    targetToken: K.optStr(sc?.target_token),
+    targetType: K.optStr(sc?.target_type),
+  };
+};
+
+type WikiNode = ReturnType<typeof parseWikiNode>;
+type DriveFile = ReturnType<typeof parseDriveFile>;
+type DocxBlock = Record<string, unknown> & {
+  block_id: string;
+  block_type: number;
+  parent_id: string | undefined;
+  children: string[] | undefined;
+};
+
+function richText(value: unknown): string {
+  if (!isRecord(value) || !Array.isArray(value.elements)) return '';
   return value.elements
-    .map((element) => {
-      if (element.text_run) {
-        let text = element.text_run.content ?? '';
-        const style = element.text_run.text_element_style;
-        if (style?.inline_code) text = `\`${text}\``;
-        if (style?.bold) text = `**${text}**`;
-        if (style?.italic) text = `*${text}*`;
-        if (style?.strikethrough) text = `~~${text}~~`;
-        if (style?.link?.url) text = `[${text}](${style.link.url})`;
-        return text;
+    .map((el) => {
+      if (!isRecord(el)) return '';
+      if (isRecord(el.text_run)) {
+        let t = K.str(el.text_run.content);
+        const s = isRecord(el.text_run.text_element_style) ? el.text_run.text_element_style : undefined;
+        if (s?.inline_code === true) t = `\`${t}\``;
+        if (s?.bold === true) t = `**${t}**`;
+        if (s?.italic === true) t = `*${t}*`;
+        if (s?.strikethrough === true) t = `~~${t}~~`;
+        const url = isRecord(s?.link) ? K.optStr(s.link.url) : undefined;
+        return url ? `[${t}](${url})` : t;
       }
-      if (element.mention_user) return '@成员';
-      if (element.mention_doc?.url) return `[文档](${element.mention_doc.url})`;
-      if (element.equation?.content) return `$${element.equation.content}$`;
+      if (isRecord(el.mention_user)) return '@成员';
+      if (isRecord(el.mention_doc) && K.optStr(el.mention_doc.url)) return `[文档](${K.str(el.mention_doc.url)})`;
+      if (isRecord(el.equation) && K.optStr(el.equation.content)) return `$${K.str(el.equation.content)}$`;
       return '';
     })
     .join('');
 }
 
-function blockText(block: DocxBlock, level: number): string {
-  if (level >= 1) {
-    const key = `heading${level}` as keyof DocxBlock;
-    return richText(block[key] as z.infer<typeof blockTextSchema> | undefined);
-  }
-  return '';
-}
-
-type RenderContext = {
-  byId: Map<string, DocxBlock>;
-  ordered: Map<string, number>;
-};
-
-function renderTable(block: DocxBlock, ctx: RenderContext): string {
-  if (!block.table) return '[表格内容缺失]';
-  const columns = block.table.property?.column_size ?? 0;
-  if (columns <= 0) return '[表格缺少列信息]';
-  const cells = block.table.cells;
-  const rows: string[][] = [];
-  for (let index = 0; index < cells.length; index += columns) {
-    const row: string[] = [];
-    for (let column = 0; column < columns; column += 1) {
-      const cellId = cells[index + column];
-      const cell = cellId ? ctx.byId.get(cellId) : undefined;
-      const text = (cell?.children ?? [])
-        .map((childId) => {
-          const child = ctx.byId.get(childId);
-          return child ? richText(child.text).trim() : '';
-        })
-        .filter((entry) => entry !== '')
-        .join(' ');
-      row.push(text);
-    }
-    rows.push(row);
-  }
-  if (rows.length === 0) return '';
-  const first = rows[0] ?? [];
-  const lines = [`| ${first.join(' | ')} |`, `| ${first.map(() => '---').join(' | ')} |`];
-  for (const row of rows.slice(1)) lines.push(`| ${row.join(' | ')} |`);
-  return lines.join('\n');
-}
-
-function renderBlock(block: DocxBlock, ctx: RenderContext): string {
-  const container = () =>
-    (block.children ?? [])
-      .map((childId) => {
-        const child = ctx.byId.get(childId);
-        return child ? renderBlock(child, ctx) : '';
-      })
-      .filter((line) => line.trim() !== '')
-      .join('\n');
-
-  switch (block.block_type) {
-    case 1:
-    case 32:
-      return '';
-    case 2:
-      return richText(block.text);
-    case 3:
-    case 4:
-    case 5:
-    case 6:
-    case 7:
-    case 8:
-    case 9:
-    case 10:
-    case 11:
-      return `${'#'.repeat(block.block_type - 2)} ${blockText(block, block.block_type - 2)}`;
-    case 12:
-      return `- ${richText(block.bullet)}`;
-    case 13: {
-      const parent = block.parent_id ?? '';
-      const next = (ctx.ordered.get(parent) ?? 0) + 1;
-      ctx.ordered.set(parent, next);
-      return `${next}. ${richText(block.ordered)}`;
-    }
-    case 14:
-      return `\`\`\`\n${richText(block.code)}\n\`\`\``;
-    case 15:
-      return `> ${richText(block.quote)}`;
-    case 17:
-      return `- [ ] ${richText(block.text)}`;
-    case 19:
-      return [richText(block.callout), container()].filter(Boolean).join('\n');
-    case 22:
-      return '---';
-    case 31:
-      return renderTable(block, ctx);
-    case 33:
-    case 34:
-    case 24:
-    case 25:
-      return container();
-    case 27:
-      return '[图片未同步]';
-    case 23:
-      return '[附件未同步]';
-    case 30:
-      return '[内嵌表格未同步（sheet）]';
-    case 18:
-      return '[内嵌表格未同步（bitable）]';
-    case 43:
-      return '[画板未同步]';
-    default:
-      return `[不支持的块类型 ${block.block_type}]`;
-  }
-}
-
 function docxToMarkdown(blocks: DocxBlock[]): string {
-  const byId = new Map(blocks.map((block) => [block.block_id, block]));
+  const byId = new Map(blocks.map((b) => [b.block_id, b]));
   const consumed = new Set<string>();
-  const markConsumed = (id: string): void => {
+  const mark = (id: string) => {
     if (consumed.has(id)) return;
     consumed.add(id);
-    for (const childId of byId.get(id)?.children ?? []) markConsumed(childId);
+    for (const c of byId.get(id)?.children ?? []) mark(c);
   };
-  for (const block of blocks) {
-    if (CONTAINER_BLOCKS.has(block.block_type)) {
-      for (const childId of block.children ?? []) markConsumed(childId);
-    }
-    if (block.block_type === 31) {
-      for (const cellId of block.table?.cells ?? []) markConsumed(cellId);
-    }
+  for (const b of blocks) {
+    if (CONTAINER_BLOCKS.has(b.block_type)) for (const c of b.children ?? []) mark(c);
+    if (b.block_type === 31 && isRecord(b.table)) for (const c of K.strArr(b.table.cells)) mark(c);
   }
-
-  const ctx: RenderContext = { byId, ordered: new Map() };
+  const ordered = new Map<string, number>();
+  const render = (b: DocxBlock): string => {
+    const kids = () =>
+      (b.children ?? [])
+        .map((id) => {
+          const c = byId.get(id);
+          return c ? render(c) : '';
+        })
+        .filter((l) => l.trim())
+        .join('\n');
+    const t = b.block_type;
+    if (t === 1 || t === 32) return '';
+    if (t === 2) return richText(b.text);
+    if (t >= 3 && t <= 11) return `${'#'.repeat(t - 2)} ${richText(b[`heading${t - 2}`])}`;
+    if (t === 12) return `- ${richText(b.bullet)}`;
+    if (t === 13) {
+      const p = b.parent_id ?? '';
+      const n = (ordered.get(p) ?? 0) + 1;
+      ordered.set(p, n);
+      return `${n}. ${richText(b.ordered)}`;
+    }
+    if (t === 14) return `\`\`\`\n${richText(b.code)}\n\`\`\``;
+    if (t === 15) return `> ${richText(b.quote)}`;
+    if (t === 17) return `- [ ] ${richText(b.text)}`;
+    if (t === 19) return [richText(b.callout), kids()].filter(Boolean).join('\n');
+    if (t === 22) return '---';
+    if (t === 31) {
+      if (!isRecord(b.table)) return '[表格内容缺失]';
+      const cols = isRecord(b.table.property) ? (K.optNum(b.table.property.column_size) ?? 0) : 0;
+      if (cols <= 0) return '[表格缺少列信息]';
+      const cells = K.strArr(b.table.cells);
+      const cellOf = (cid: string) =>
+        (byId.get(cid)?.children ?? [])
+          .map((k) => richText(byId.get(k)?.text).trim())
+          .filter(Boolean)
+          .join(' ');
+      const rows: string[][] = [];
+      for (let i = 0; i < cells.length; i += cols)
+        rows.push(Array.from({ length: cols }, (_, c) => cellOf(cells[i + c] ?? '')));
+      return K.renderMarkdownTable(rows, (c) => c);
+    }
+    if (t === 33 || t === 34 || t === 24 || t === 25) return kids();
+    return BLOCK_PLACEHOLDERS[t] ?? `[不支持的块类型 ${t}]`;
+  };
   return blocks
-    .filter((block) => !consumed.has(block.block_id))
-    .map((block) => renderBlock(block, ctx).trim())
-    .filter((line) => line !== '')
+    .filter((b) => !consumed.has(b.block_id))
+    .map((b) => render(b).trim())
+    .filter(Boolean)
     .join('\n\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
 }
 
-type FeishuAuth = {
-  base: string;
-  headers: Record<string, string>;
-  origins: SourceUrlOptions;
-  signal?: AbortSignal;
-};
-
-function feishuFetchOptions(auth: FeishuAuth): FetchOptions {
-  return {
-    headers: auth.headers,
-    authOrigin: new URL(auth.base).origin,
-    ...auth.origins,
-    ...(auth.signal === undefined ? {} : { signal: auth.signal }),
-  };
-}
-
-function assertFeishuCode(value: { code: number; msg?: string | undefined }, label: string): void {
-  if (value.code === 0) return;
-  const message = `feishu ${label} error: code=${value.code} msg=${value.msg ?? ''}`;
-  throw FEISHU_AUTH_CODES.has(value.code) ? new SourceAuthError(message) : new Error(message);
-}
-
-const feishuEnvelopeSchema = z.object({
-  code: z.number(),
-  msg: z.string().optional(),
-  data: z.unknown().optional(),
-});
-
-async function fetchFeishuData<T>(
-  url: string,
-  dataSchema: z.ZodType<T>,
-  options: FetchOptions,
-  label: string,
-): Promise<T> {
-  const envelope = await fetchJson(url, feishuEnvelopeSchema, options, label);
-  assertFeishuCode(envelope, label);
-  const parsed = dataSchema.safeParse(envelope.data);
-  if (!parsed.success) throw new Error(`${label} response does not match the expected schema`);
-  return parsed.data;
-}
-
-const EXPORT_POLL_INTERVAL_MS = 1_000;
-const EXPORT_MAX_POLLS = 60;
-
-const EXPORT_KINDS: Record<string, { extension: 'docx' | 'xlsx'; mimeType: string }> = {
-  doc: {
-    extension: 'docx',
-    mimeType: BINARY_MIME_BY_EXTENSION['.docx'],
-  },
-  docx: {
-    extension: 'docx',
-    mimeType: BINARY_MIME_BY_EXTENSION['.docx'],
-  },
-  sheet: {
-    extension: 'xlsx',
-    mimeType: BINARY_MIME_BY_EXTENSION['.xlsx'],
-  },
-  bitable: {
-    extension: 'xlsx',
-    mimeType: BINARY_MIME_BY_EXTENSION['.xlsx'],
-  },
-};
-
-const exportTaskCreatedDataSchema = z.object({ ticket: z.string().min(1) });
-
-const exportTaskStatusDataSchema = z.object({
-  result: z.object({
-    job_status: z.number(),
-    job_error_msg: z.string().optional(),
-    file_token: z.string().optional(),
-  }),
-});
-
-function waitForExportPoll(signal: AbortSignal | undefined): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) {
-      reject(signal.reason ?? new Error('aborted'));
-      return;
-    }
-    const onAbort = () => {
-      clearTimeout(timer);
-      reject(signal?.reason ?? new Error('aborted'));
-    };
-    const timer = setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, EXPORT_POLL_INTERVAL_MS);
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
-}
-
-function dispositionFilename(disposition: string | null): string | undefined {
-  if (!disposition) return undefined;
-  const extended = /filename\*\s*=\s*(?:"([^"]*)"|([^;]+))/i.exec(disposition);
-  const encoded = extended?.[1] ?? extended?.[2]?.trim();
-  if (encoded) {
-    const value = encoded.split("''").at(-1) ?? encoded;
+function dispositionName(disp: string | null) {
+  if (!disp) return undefined;
+  const ext = /filename\*\s*=\s*(?:"([^"]*)"|([^;]+))/i.exec(disp);
+  const enc = ext?.[1] ?? ext?.[2]?.trim();
+  if (enc) {
+    const v = enc.split("''").at(-1) ?? enc;
     try {
-      return decodeURIComponent(value);
+      return decodeURIComponent(v);
     } catch {
-      return value;
+      return v;
     }
   }
-  const plain = /filename\s*=\s*(?:"([^"]*)"|([^;]+))/i.exec(disposition);
+  const plain = /filename\s*=\s*(?:"([^"]*)"|([^;]+))/i.exec(disp);
   return (plain?.[1] ?? plain?.[2])?.trim() || undefined;
 }
 
-type DownloadFormat = { mimeType: string; extension: string };
+const fmtForExt = (ext: string) => {
+  const mime = K.mimeForExt(ext);
+  return mime ? { ext: ext.slice(1), mime } : null;
+};
 
-function downloadFormat(extension: string): DownloadFormat | null {
-  const mimeType = mimeForExtension(extension);
-  return mimeType ? { extension: extension.slice(1), mimeType } : null;
+function wikiDownloadFormat(name: string | undefined, ct: string | null) {
+  const named = name ? fmtForExt(K.extDot(name)) : null;
+  const mime = K.declaredMime(ct);
+  const declExt = K.extForMime(mime);
+  const decl = mime && declExt ? { ext: declExt, mime } : null;
+  if (!named) return decl;
+  if (!decl || named.mime === decl.mime) return named;
+  const [nt, dt] = [K.textContentType(named.mime), K.textContentType(decl.mime)];
+  return nt === dt ? (nt ? named : ('conflict' as const)) : dt ? named : decl;
 }
 
-function wikiDownloadFormat(
-  downloadedName: string | undefined,
-  contentType: string | null,
-): DownloadFormat | 'conflict' | null {
-  const named = downloadedName ? downloadFormat(extensionWithDot(downloadedName)) : null;
-  const mime = declaredMime(contentType);
-  const declaredExtension = extensionForMime(mime);
-  const declared =
-    mime && declaredExtension ? { extension: declaredExtension, mimeType: mime } : null;
-  if (!named) return declared;
-  if (!declared || named.mimeType === declared.mimeType) return named;
-  const namedText = textContentType(named.mimeType);
-  const declaredText = textContentType(declared.mimeType);
-  if (namedText === declaredText) return namedText ? named : 'conflict';
-  return declaredText ? named : declared;
-}
-
-function titleBinaryFormat(title: string): DownloadFormat | null {
-  const extension = extensionWithDot(title);
-  return BINARY_MIME_BY_EXTENSION[extension] ? downloadFormat(extension) : null;
-}
-
-function withFormatExtension(title: string, extension: string): string {
-  const current = extensionWithDot(title);
-  return `${current ? title.slice(0, -current.length) : title}.${extension}`;
-}
-
-async function exportFeishuFile(
-  auth: FeishuAuth,
-  objToken: string,
-  objType: string,
-  signal: AbortSignal | undefined,
-  label: string,
-): Promise<{ bytes: Buffer; mimeType: string; extension: string }> {
-  const kind = EXPORT_KINDS[objType];
-  if (!kind) throw new Error(`unsupported export type ${objType}`);
-
-  const created = await fetchFeishuData(
-    `${auth.base}/open-apis/drive/v1/export_tasks`,
-    exportTaskCreatedDataSchema,
-    {
-      ...feishuFetchOptions(auth),
-      method: 'POST',
-      body: JSON.stringify({
-        token: objToken,
-        type: objType,
-        file_extension: kind.extension,
-      }),
-      headers: {
-        ...auth.headers,
-        'content-type': 'application/json; charset=utf-8',
-      },
-    },
-    `${label} export task`,
+async function authenticate(config: K.SourceConfig, signal?: AbortSignal) {
+  const raw = config.settings;
+  const region = raw.region;
+  if (region !== undefined && region !== 'feishu' && region !== 'lark') throw new Error('invalid feishu region');
+  const settings = {
+    spaceId: K.optStr(raw.spaceId),
+    nodeToken: K.optStr(raw.nodeToken),
+    folderToken: K.optStr(raw.folderToken),
+    region,
+    exportFiles: K.optBool(raw.exportFiles),
+  };
+  const net = K.netOpts(config);
+  const base = trimSlash(region === 'lark' ? 'https://open.larksuite.com' : config.url || 'https://open.feishu.cn');
+  await K.validateSourceUrl(base, net);
+  const appId = String(raw.appId ?? '').trim();
+  const appSecret = config.credentials.appSecret?.trim();
+  if (!appId || !appSecret) throw new Error('feishu requires settings.appId and credentials.appSecret');
+  const o = await K.postJson(
+    `${base}/open-apis/auth/v3/tenant_access_token/internal`,
+    { app_id: appId, app_secret: appSecret },
+    net,
+    signal,
+    'feishu token',
   );
-  const ticket = created.ticket;
-
-  for (let poll = 0; poll < EXPORT_MAX_POLLS; poll += 1) {
-    const status = await fetchFeishuData(
-      `${auth.base}/open-apis/drive/v1/export_tasks/${encodeURIComponent(ticket)}?token=${encodeURIComponent(objToken)}`,
-      exportTaskStatusDataSchema,
-      feishuFetchOptions(auth),
-      `${label} export status`,
-    );
-    const result = status.result;
-    // 0 成功；1 新建、2 处理中；其它状态都是失败。
-    if (result.job_status !== 0) {
-      if (result.job_status === 1 || result.job_status === 2) {
-        await waitForExportPoll(signal);
-        continue;
-      }
-      throw new Error(
-        `${label} export failed: ${result.job_error_msg ?? `job_status=${result.job_status}`}`,
-      );
-    }
-    if (!result.file_token) throw new Error(`${label} export finished without a file_token`);
-    const bytes = await fetchBytes(
-      `${auth.base}/open-apis/drive/v1/export_tasks/file/${encodeURIComponent(result.file_token)}/download`,
-      { ...feishuFetchOptions(auth), authFailure: 'item' },
-      `${label} export download`,
-    );
-    return { bytes, mimeType: kind.mimeType, extension: kind.extension };
-  }
-  throw new Error(`${label} export did not finish after ${EXPORT_MAX_POLLS} polls`);
+  assertCode(K.reqNum(o.code, 'feishu token'), K.optStr(o.msg), 'token');
+  const token = K.optStr(o.tenant_access_token);
+  if (!token) throw new Error('feishu token response had no tenant_access_token');
+  const headers = { authorization: `Bearer ${token}` };
+  const http = K.createClient(base, headers, net, signal);
+  const data = async (p: string, l: string, extra?: Partial<K.FetchOptions>) => {
+    const ro = await http.obj(p, l, extra);
+    assertCode(K.reqNum(ro.code, l), K.optStr(ro.msg), l);
+    return K.asObj(ro.data, l);
+  };
+  return { base, headers, http, data, signal, settings };
 }
+type Auth = Awaited<ReturnType<typeof authenticate>>;
 
-async function listWikiNodes(
-  auth: FeishuAuth,
-  spaceId: string,
-  parentToken: string | undefined,
-  firstPageOnly = false,
-): Promise<WikiNode[]> {
-  return paginateCursor<WikiNode>({
-    label: 'feishu wiki pagination',
-    cursorName: 'page_token',
-    initialCursor: '',
-    fetchPage: async (pageToken) => {
-      const params = new URLSearchParams({ page_size: '50' });
-      if (parentToken) params.set('parent_node_token', parentToken);
-      if (pageToken) params.set('page_token', pageToken);
-      const response = await fetchJson(
-        `${auth.base}/open-apis/wiki/v2/spaces/${encodeURIComponent(spaceId)}/nodes?${params.toString()}`,
-        wikiNodesSchema,
-        feishuFetchOptions(auth),
-        'feishu wiki nodes',
-      );
-      assertFeishuCode(response, 'wiki nodes');
-      const pageItems = response.data.items;
-      if (pageItems.length === 0 && response.data.has_more) {
-        throw new Error('feishu wiki pagination returned an empty page with has_more');
-      }
-      if (firstPageOnly || !response.data.has_more) {
-        return { items: pageItems, hasMore: false };
-      }
-      const next = response.data.page_token ?? '';
-      return { items: pageItems, ...(next ? { next } : {}), hasMore: true };
+const pagedFeishu = <T>(
+  a: Auth,
+  label: string,
+  resLabel: string,
+  cursorKey: 'page_token' | 'next_page_token',
+  listKey: 'items' | 'files',
+  pathFn: (tok: string) => string,
+  parseItem: (x: unknown) => T,
+  firstOnly = false,
+) =>
+  K.paginate<T>({
+    label,
+    cursorName: cursorKey,
+    initial: '',
+    page: async (tok) => {
+      const o = await a.data(pathFn(tok), resLabel);
+      const items = K.asArr(o[listKey], resLabel).map(parseItem);
+      const hasMore = K.reqBool(o.has_more, resLabel);
+      const next = K.optStr(o[cursorKey]) ?? '';
+      if (!items.length && hasMore) throw new Error(`${label} returned an empty page with has_more`);
+      return firstOnly || !hasMore ? { items, hasMore: false } : { items, ...(next ? { next } : {}), hasMore: true };
     },
   });
-}
 
-async function getWikiNode(auth: FeishuAuth, nodeToken: string): Promise<WikiNode> {
-  const response = await fetchJson(
-    `${auth.base}/open-apis/wiki/v2/spaces/get_node?token=${encodeURIComponent(nodeToken)}`,
-    wikiNodeInfoSchema,
-    feishuFetchOptions(auth),
+const listWikiNodes = (a: Auth, spaceId: string, parent?: string, firstOnly = false) =>
+  pagedFeishu(
+    a,
+    'feishu wiki pagination',
+    'feishu wiki nodes',
+    'page_token',
+    'items',
+    (tok) =>
+      `/open-apis/wiki/v2/spaces/${K.enc(spaceId)}/nodes?${K.qs({ page_size: 50, parent_node_token: parent, page_token: tok })}`,
+    (x) => parseWikiNode(x, 'feishu wiki nodes'),
+    firstOnly,
+  );
+
+const listDriveFiles = (a: Auth, folderToken: string, firstOnly = false) =>
+  pagedFeishu(
+    a,
+    'feishu drive pagination',
+    'feishu drive files',
+    'next_page_token',
+    'files',
+    (tok) =>
+      `/open-apis/drive/v1/files?${K.qs({ folder_token: folderToken, page_size: 200, order_by: 'EditedTime', direction: 'DESC', page_token: tok })}`,
+    parseDriveFile,
+    firstOnly,
+  );
+
+const getWikiNode = async (a: Auth, tok: string) =>
+  parseWikiNode(
+    (await a.data(`/open-apis/wiki/v2/spaces/get_node?token=${K.enc(tok)}`, 'feishu wiki node')).node,
     'feishu wiki node',
   );
-  assertFeishuCode(response, 'wiki node');
-  return response.data.node;
-}
 
-async function readDocxBlocks(auth: FeishuAuth, documentId: string): Promise<DocxBlock[]> {
-  return paginateCursor<DocxBlock>({
+const readDocxBlocks = (a: Auth, docId: string) =>
+  K.paginate<DocxBlock>({
     label: 'feishu docx pagination',
     cursorName: 'page_token',
-    initialCursor: '',
-    fetchPage: async (pageToken, { collected }) => {
-      const params = new URLSearchParams({ page_size: '500', document_revision_id: '-1' });
-      if (pageToken) params.set('page_token', pageToken);
-      const response = await fetchJson(
-        `${auth.base}/open-apis/docx/v1/documents/${encodeURIComponent(documentId)}/blocks?${params.toString()}`,
-        docxBlocksSchema,
-        feishuFetchOptions(auth),
-        'feishu docx blocks',
-      );
-      assertFeishuCode(response, 'docx blocks');
-      const pageItems = response.data.items;
-      if (pageItems.length === 0) {
-        if (response.data.has_more) {
-          throw new SourceTruncatedError('feishu docx blocks returned an empty page with has_more');
-        }
-        return { items: pageItems, hasMore: false };
-      }
-      if (!response.data.has_more) {
-        return { items: pageItems, hasMore: false };
-      }
-      if (collected.length + pageItems.length >= MAX_FEISHU_BLOCKS) {
-        throw new SourceTruncatedError(
-          `feishu docx blocks truncated at the ${MAX_FEISHU_BLOCKS} block limit`,
-        );
-      }
-      const next = response.data.page_token ?? '';
-      return { items: pageItems, ...(next ? { next } : {}), hasMore: true };
-    },
-  });
-}
-
-async function listDriveFiles(
-  auth: FeishuAuth,
-  folderToken: string,
-  firstPageOnly = false,
-): Promise<DriveFile[]> {
-  return paginateCursor<DriveFile>({
-    label: 'feishu drive pagination',
-    cursorName: 'next_page_token',
-    initialCursor: '',
-    fetchPage: async (pageToken) => {
-      const params = new URLSearchParams({
-        folder_token: folderToken,
-        page_size: '200',
-        order_by: 'EditedTime',
-        direction: 'DESC',
+    initial: '',
+    page: async (tok, collected) => {
+      const l = 'feishu docx blocks';
+      const q = K.qs({ page_size: 500, document_revision_id: -1, page_token: tok });
+      const o = await a.data(`/open-apis/docx/v1/documents/${K.enc(docId)}/blocks?${q}`, l);
+      const items = K.asArr(o.items, l).map((x): DocxBlock => {
+        const b = K.asObj(x, l);
+        const children = Array.isArray(b.children) ? K.strArr(b.children) : undefined;
+        return {
+          ...b,
+          block_id: K.reqStr(b.block_id, l),
+          block_type: K.reqNum(b.block_type, l),
+          parent_id: K.optStr(b.parent_id),
+          children,
+        };
       });
-      if (pageToken) params.set('page_token', pageToken);
-      const response = await fetchJson(
-        `${auth.base}/open-apis/drive/v1/files?${params.toString()}`,
-        driveFilesSchema,
-        feishuFetchOptions(auth),
-        'feishu drive files',
-      );
-      assertFeishuCode(response, 'drive files');
-      const pageFiles = response.data.files;
-      if (pageFiles.length === 0 && response.data.has_more) {
-        throw new Error('feishu drive pagination returned an empty page with has_more');
+      const hasMore = K.optBool(o.has_more) === true;
+      const next = K.optStr(o.page_token) ?? '';
+      if (!items.length) {
+        if (hasMore) throw new K.SourceTruncatedError('feishu docx blocks returned an empty page with has_more');
+        return { items: [], hasMore: false };
       }
-      if (firstPageOnly || !response.data.has_more) {
-        return { items: pageFiles, hasMore: false };
-      }
-      const next = response.data.next_page_token ?? '';
-      return { items: pageFiles, ...(next ? { next } : {}), hasMore: true };
+      if (!hasMore) return { items, hasMore: false };
+      if (collected.length + items.length >= MAX_BLOCKS)
+        throw new K.SourceTruncatedError(`feishu docx blocks truncated at the ${MAX_BLOCKS} block limit`);
+      return { items, ...(next ? { next } : {}), hasMore: true };
     },
   });
-}
 
-function wikiWebBase(apiBase: string): { wiki: string; docx: string } {
-  const lark = new URL(apiBase).hostname.endsWith('larksuite.com');
-  return lark
-    ? { wiki: 'https://larksuite.com/wiki', docx: 'https://larksuite.com/docx' }
-    : { wiki: 'https://feishu.cn/wiki', docx: 'https://feishu.cn/docx' };
-}
-
-const FEISHU_API_BASE = 'https://open.feishu.cn';
-const LARK_API_BASE = 'https://open.larksuite.com';
-
-/** Lark 应用与飞书应用互相独立：region 只由 bridge 固定，配置不能改接口域名。 */
-function feishuApiBase(config: SourceConfig, settings: FeishuSettings): string {
-  const base = settings.region === 'lark' ? LARK_API_BASE : config.url || FEISHU_API_BASE;
-  return base.replace(/\/$/, '');
-}
-
-async function feishuAuthFor(
-  config: SourceConfig,
-  settings: FeishuSettings,
-  signal: AbortSignal | undefined,
-): Promise<{ auth: FeishuAuth; base: string }> {
-  const origins = sourceNetworkOptions(config);
-  const base = feishuApiBase(config, settings);
-  await validateSourceUrl(base, origins);
-
-  const appId = String(config.settings.appId ?? '').trim();
-  const appSecret = config.credentials.appSecret?.trim();
-  if (!appId || !appSecret) {
-    throw new Error('feishu requires settings.appId and credentials.appSecret');
-  }
-  const response = await fetchChecked(`${base}/open-apis/auth/v3/tenant_access_token/internal`, {
+async function exportFile(a: Auth, token: string, type: string, label: string) {
+  const kind = EXPORT_KINDS[type];
+  if (!kind) throw new Error(`unsupported export type ${type}`);
+  const postOpts: Partial<K.FetchOptions> = {
     method: 'POST',
-    body: JSON.stringify({ app_id: appId, app_secret: appSecret }),
-    headers: { 'content-type': 'application/json; charset=utf-8' },
-    authOrigin: new URL(base).origin,
-    ...origins,
-    ...(signal === undefined ? {} : { signal }),
-  });
-  const parsed = tenantTokenSchema.safeParse(
-    JSON.parse(await readCapped(response, 'feishu token')),
-  );
-  if (!parsed.success) throw new Error('feishu token response does not match the expected schema');
-  assertFeishuCode(parsed.data, 'token');
-  const token = parsed.data.tenant_access_token;
-  if (!token) throw new Error('feishu token response had no tenant_access_token');
-
-  return {
-    base,
-    auth: {
-      base,
-      headers: { authorization: `Bearer ${token}` },
-      origins,
-      ...(signal === undefined ? {} : { signal }),
-    },
+    body: JSON.stringify({ token, type, file_extension: kind.ext }),
+    headers: { ...a.headers, 'content-type': 'application/json; charset=utf-8' },
   };
+  const task = await a.data('/open-apis/drive/v1/export_tasks', `${label} export task`, postOpts);
+  const ticket = K.reqVal(task.ticket, `${label} export task response does not match the expected schema`);
+  for (let i = 0; i < 60; i += 1) {
+    const d = await a.data(
+      `/open-apis/drive/v1/export_tasks/${K.enc(ticket)}?token=${K.enc(token)}`,
+      `${label} export status`,
+    );
+    const o = K.asObj(d.result, `${label} export status`);
+    const status = K.reqNum(o.job_status, `${label} export status`);
+    if (status === 1 || status === 2) {
+      await K.sleepAborted(1_000, a.signal);
+      continue;
+    }
+    if (status !== 0) throw new Error(`${label} export failed: ${K.optStr(o.job_error_msg) ?? `job_status=${status}`}`);
+    const fileToken = K.optStr(o.file_token);
+    if (!fileToken) throw new Error(`${label} export finished without a file_token`);
+    const dlPath = `/open-apis/drive/v1/export_tasks/file/${K.enc(fileToken)}/download`;
+    return {
+      bytes: await a.http.bytes(dlPath, `${label} export download`, { authFailure: 'item' }),
+      mime: kind.mime,
+      ext: kind.ext,
+    };
+  }
+  throw new Error(`${label} export did not finish after 60 polls`);
 }
 
-export async function readFeishu(
-  config: SourceConfig,
-  cursor: Record<string, unknown> | undefined,
-  signal: AbortSignal | undefined,
-): Promise<SourceSnapshot> {
-  const previous = parseCursor('feishu', sourceCursorSchema, cursor);
-  const settings: FeishuSettings = feishuSettingsSchema.parse(config.settings);
-  const { auth, base } = await feishuAuthFor(config, settings, signal);
-  const namespace = settings.region === 'lark' ? 'lark' : 'feishu';
+export async function readFeishu({ config, cursor, signal, col }: K.ReadCtx): Promise<K.SourceSnapshot> {
+  const prev = K.parseCursor(cursor, 'feishu');
+  const auth = await authenticate(config, signal);
+  const { settings } = auth;
+  const ns = settings.region === 'lark' ? 'lark' : 'feishu';
   const exportFiles = settings.exportFiles === true;
-  const usedPaths = new Set<string>();
-  const items: SourceItem[] = [];
-  const failures: SourceFailure[] = [];
+  const host = new URL(auth.base).hostname.endsWith('larksuite.com') ? 'larksuite.com' : 'feishu.cn';
+
+  const emitExport = (
+    id: string,
+    title0: string,
+    tok: string,
+    type: string,
+    lbl: string,
+    pTok: string,
+    pre: string[],
+    url: string,
+  ) =>
+    col.guard(id, title0, signal, async () => {
+      const exp = await exportFile(auth, tok, type, lbl);
+      const title = K.titleWithExt(title0, exp.ext);
+      col.bin(id, title, col.path(pre, title, pTok), exp.bytes, exp.mime, { url });
+    });
+
+  const emitDocx = (id: string, title: string, docTok: string, pTok: string, pre: string[], url: string) =>
+    col.guard(id, title, signal, async () => {
+      const body = docxToMarkdown(await readDocxBlocks(auth, docTok));
+      col.md(id, title, col.path(pre, `${title}.md`, pTok), body, { url });
+    });
 
   if (settings.folderToken) {
-    if (settings.spaceId || settings.nodeToken) {
+    if (settings.spaceId || settings.nodeToken)
       throw new Error('feishu settings must select either a wiki space/node or a drive folder');
-    }
     const visited = new Set<string>();
-    const walk = async (folderToken: string, prefix: string[]): Promise<void> => {
+    const emitDrive = async (f: DriveFile, pre: string[]) => {
+      const baseTitle = sanitizeSegment(f.name, f.token);
+      const id = `${ns}:drive:${f.token}`;
+      const url = f.url ?? `https://${host}/docx/${f.token}`;
+      if (exportFiles && EXPORT_KINDS[f.type])
+        return emitExport(id, baseTitle, f.token, f.type, `feishu drive ${f.token}`, f.token, pre, url);
+      if (f.type === 'docx') return emitDocx(id, baseTitle, f.token, f.token, pre, url);
+      if (f.type !== 'file') {
+        col.fail(id, baseTitle, new Error(`unsupported drive type ${f.type}`), false);
+        return;
+      }
+      await col.guard(id, baseTitle, signal, async () => {
+        const res = await auth.http.raw(`/open-apis/drive/v1/files/${K.enc(f.token)}/download`, {
+          authFailure: 'item',
+        });
+        const mime =
+          K.mimeForExt(K.extDot(f.name)) ??
+          K.declaredMime(res.headers.get('content-type')) ??
+          'application/octet-stream';
+        const bytes = await K.readBytesCapped(res, `feishu drive file ${f.name}`);
+        col.bin(id, baseTitle, col.path(pre, baseTitle, f.token), bytes, mime, { url });
+      });
+    };
+    const walk = async (folderToken: string, pre: string[]): Promise<void> => {
       if (visited.has(folderToken)) return;
       visited.add(folderToken);
-      const files = await listDriveFiles(auth, folderToken);
-      for (const file of files) {
-        if (file.type === 'folder') {
-          await walk(file.token, [...prefix, sanitizeSegment(file.name, file.token)]);
-          continue;
-        }
-        if (file.type === 'shortcut') {
-          const target = file.shortcut_info?.target_token;
-          const targetType = file.shortcut_info?.target_type;
-          if (!target || !targetType) {
-            failures.push(
-              failureOf(
-                `${namespace}:drive:${file.token}`,
-                sanitizeSegment(file.name, file.token),
-                new Error(`shortcut ${file.token} has no readable target`),
-                false,
-              ),
+      for (const f of await listDriveFiles(auth, folderToken)) {
+        if (f.type === 'folder') await walk(f.token, [...pre, sanitizeSegment(f.name, f.token)]);
+        else if (f.type === 'shortcut') {
+          if (!f.targetToken || !f.targetType)
+            col.fail(
+              `${ns}:drive:${f.token}`,
+              sanitizeSegment(f.name, f.token),
+              new Error(`shortcut ${f.token} has no readable target`),
+              false,
             );
-            continue;
-          }
-          if (targetType === 'folder') {
-            await walk(target, prefix);
-            continue;
-          }
-          await emitDriveItem({ ...file, token: target, type: targetType }, prefix);
-          continue;
-        }
-        await emitDriveItem(file, prefix);
+          else if (f.targetType === 'folder') await walk(f.targetToken, pre);
+          else await emitDrive({ ...f, token: f.targetToken, type: f.targetType }, pre);
+        } else await emitDrive(f, pre);
       }
     };
-
-    const emitDriveItem = async (file: DriveFile, prefix: string[]): Promise<void> => {
-      const baseTitle = sanitizeSegment(file.name, file.token);
-      const externalId = `${namespace}:drive:${file.token}`;
-      const sourceUrl = file.url ?? `${wikiWebBase(base).docx}/${file.token}`;
-      const exportKind = EXPORT_KINDS[file.type];
-      if (exportFiles && exportKind) {
-        await emitFeishuItem({
-          externalId,
-          baseTitle,
-          items,
-          failures,
-          signal,
-          load: async () => {
-            const exported = await exportFeishuFile(
-              auth,
-              file.token,
-              file.type,
-              signal,
-              `feishu drive ${file.token}`,
-            );
-            const title = titleWithExtension(baseTitle, exported.extension);
-            return {
-              kind: 'item',
-              title,
-              path: uniquePath([...prefix, title].join('/'), usedPaths, file.token),
-              sourceUrl,
-              content: '',
-              bytes: exported.bytes,
-              mimeType: exported.mimeType,
-            };
-          },
-        });
-        return;
-      }
-      if (file.type === 'docx') {
-        await emitFeishuItem({
-          externalId,
-          baseTitle,
-          items,
-          failures,
-          signal,
-          load: async () => {
-            const blocks = await readDocxBlocks(auth, file.token);
-            return {
-              kind: 'item',
-              title: baseTitle,
-              path: uniquePath([...prefix, `${baseTitle}.md`].join('/'), usedPaths, file.token),
-              sourceUrl,
-              content: docxToMarkdown(blocks),
-              mimeType: 'text/markdown',
-            };
-          },
-        });
-        return;
-      }
-      if (file.type === 'file') {
-        await emitFeishuItem({
-          externalId,
-          baseTitle,
-          items,
-          failures,
-          signal,
-          load: async () => {
-            const response = await fetchChecked(
-              `${base}/open-apis/drive/v1/files/${encodeURIComponent(file.token)}/download`,
-              { ...feishuFetchOptions(auth), authFailure: 'item' },
-            );
-            const contentType = response.headers.get('content-type');
-            return {
-              kind: 'item',
-              title: baseTitle,
-              path: uniquePath([...prefix, baseTitle].join('/'), usedPaths, file.token),
-              sourceUrl,
-              content: '',
-              bytes: await readBytesCapped(response, `feishu drive file ${file.name}`),
-              mimeType: driveFileMime(file.name, contentType),
-            };
-          },
-        });
-        return;
-      }
-      failures.push(
-        failureOf(externalId, baseTitle, new Error(`unsupported drive type ${file.type}`), false),
-      );
-    };
-
     await walk(settings.folderToken, []);
   } else if (settings.spaceId || settings.nodeToken) {
-    const nodeLinks = (node: WikiNode): string =>
-      `${wikiWebBase(base).wiki}/${encodeURIComponent(node.node_token)}`;
-    const walk = async (node: WikiNode, prefix: string[], spaceId: string): Promise<void> => {
-      const baseTitle = sanitizeSegment(node.title ?? '', node.node_token);
-      const externalId = `${namespace}:wiki:${node.node_token}`;
-      const exportKind = EXPORT_KINDS[node.obj_type];
-      if (exportFiles && exportKind) {
-        await emitFeishuItem({
-          externalId,
+    const walk = async (node: WikiNode, pre: string[], spaceId: string): Promise<void> => {
+      const baseTitle = sanitizeSegment(node.title ?? '', node.nodeToken);
+      const id = `${ns}:wiki:${node.nodeToken}`;
+      const url = `https://${host}/wiki/${K.enc(node.nodeToken)}`;
+      if (exportFiles && EXPORT_KINDS[node.objType]) {
+        await emitExport(
+          id,
           baseTitle,
-          items,
-          failures,
-          signal,
-          load: async () => {
-            const exported = await exportFeishuFile(
-              auth,
-              node.obj_token,
-              node.obj_type,
-              signal,
-              `feishu wiki ${node.node_token}`,
-            );
-            const title = titleWithExtension(baseTitle, exported.extension);
-            return {
-              kind: 'item',
-              title,
-              path: uniquePath([...prefix, title].join('/'), usedPaths, node.node_token),
-              sourceUrl: nodeLinks(node),
-              content: '',
-              bytes: exported.bytes,
-              mimeType: exported.mimeType,
-            };
-          },
-        });
-      } else if (exportFiles && node.obj_type === 'file') {
-        if (
-          (await emitFeishuItem({
-            externalId,
-            baseTitle,
-            items,
-            failures,
-            signal,
-            load: async () => {
-              const response = await fetchChecked(
-                `${base}/open-apis/drive/v1/files/${encodeURIComponent(node.obj_token)}/download`,
-                { ...feishuFetchOptions(auth), authFailure: 'item' },
-              );
-              const downloadedName = dispositionFilename(
-                response.headers.get('content-disposition'),
-              );
-              const metadata = wikiDownloadFormat(
-                downloadedName,
-                response.headers.get('content-type'),
-              );
-              if (metadata === 'conflict') {
-                return {
-                  kind: 'failure',
-                  failure: failureOf(
-                    externalId,
-                    baseTitle,
-                    new Error(
-                      `feishu wiki file ${node.node_token} download name and type disagree`,
-                    ),
-                    false,
-                  ),
-                };
-              }
-              const format = metadata ?? titleBinaryFormat(baseTitle);
-              if (!format) {
-                return {
-                  kind: 'failure',
-                  failure: failureOf(
-                    externalId,
-                    baseTitle,
-                    new Error(
-                      `feishu wiki file ${node.node_token} has no trustworthy download format`,
-                    ),
-                    false,
-                  ),
-                };
-              }
-              const title = withFormatExtension(baseTitle, format.extension);
-              return {
-                kind: 'item',
-                title,
-                path: uniquePath([...prefix, title].join('/'), usedPaths, node.node_token),
-                sourceUrl: nodeLinks(node),
-                content: '',
-                bytes: await readBytesCapped(response, `feishu wiki file ${node.node_token}`),
-                mimeType: format.mimeType,
-              };
-            },
-          })) === 'stop'
-        ) {
-          return;
-        }
-      } else if (!exportFiles && node.obj_type === 'docx') {
-        await emitFeishuItem({
-          externalId,
-          baseTitle,
-          items,
-          failures,
-          signal,
-          load: async () => {
-            const blocks = await readDocxBlocks(auth, node.obj_token);
-            return {
-              kind: 'item',
-              title: baseTitle,
-              path: uniquePath(
-                [...prefix, `${baseTitle}.md`].join('/'),
-                usedPaths,
-                node.node_token,
-              ),
-              sourceUrl: nodeLinks(node),
-              content: docxToMarkdown(blocks),
-              mimeType: 'text/markdown',
-            };
-          },
-        });
-      } else {
-        failures.push(
-          failureOf(
-            externalId,
-            baseTitle,
-            new Error(`unsupported obj_type ${node.obj_type}`),
-            false,
-          ),
+          node.objToken,
+          node.objType,
+          `feishu wiki ${node.nodeToken}`,
+          node.nodeToken,
+          pre,
+          url,
         );
-      }
-      if (node.has_child) {
-        for (const childNode of await listWikiNodes(auth, spaceId, node.node_token)) {
-          await walk(childNode, [...prefix, baseTitle], spaceId);
-        }
-      }
+      } else if (exportFiles && node.objType === 'file') {
+        const stop = await col.guard(id, baseTitle, signal, async () => {
+          const res = await auth.http.raw(`/open-apis/drive/v1/files/${K.enc(node.objToken)}/download`, {
+            authFailure: 'item',
+          });
+          const meta = wikiDownloadFormat(
+            dispositionName(res.headers.get('content-disposition')),
+            res.headers.get('content-type'),
+          );
+          if (meta === 'conflict') {
+            col.fail(
+              id,
+              baseTitle,
+              new Error(`feishu wiki file ${node.nodeToken} download name and type disagree`),
+              false,
+            );
+            return true;
+          }
+          const ext = K.extDot(baseTitle);
+          const fmt = meta ?? (K.BIN_MIME[ext] ? fmtForExt(ext) : null);
+          if (!fmt) {
+            col.fail(
+              id,
+              baseTitle,
+              new Error(`feishu wiki file ${node.nodeToken} has no trustworthy download format`),
+              false,
+            );
+            return true;
+          }
+          const title = `${ext ? baseTitle.slice(0, -ext.length) : baseTitle}.${fmt.ext}`;
+          const bytes = await K.readBytesCapped(res, `feishu wiki file ${node.nodeToken}`);
+          col.bin(id, title, col.path(pre, title, node.nodeToken), bytes, fmt.mime, { url });
+          return false;
+        });
+        if (stop) return;
+      } else if (!exportFiles && node.objType === 'docx') {
+        await emitDocx(id, baseTitle, node.objToken, node.nodeToken, pre, url);
+      } else col.fail(id, baseTitle, new Error(`unsupported obj_type ${node.objType}`), false);
+      if (node.hasChild)
+        for (const child of await listWikiNodes(auth, spaceId, node.nodeToken))
+          await walk(child, [...pre, baseTitle], spaceId);
     };
-
     if (settings.nodeToken) {
       const root = await getWikiNode(auth, settings.nodeToken);
-      const spaceId = settings.spaceId ?? root.space_id;
+      const spaceId = settings.spaceId ?? root.spaceId;
       if (!spaceId) throw new Error('feishu wiki node did not report a space_id');
       await walk(root, [], spaceId);
     } else if (settings.spaceId) {
-      for (const node of await listWikiNodes(auth, settings.spaceId, undefined)) {
-        await walk(node, [], settings.spaceId);
-      }
+      for (const n of await listWikiNodes(auth, settings.spaceId)) await walk(n, [], settings.spaceId);
     }
-  } else {
-    throw new Error('feishu settings need spaceId or folderToken');
-  }
-
-  return snapshotOf(items, failures, previous);
+  } else throw new Error('feishu settings need spaceId or folderToken');
+  return col.snapshot(prev);
 }
 
-export async function probeFeishu(
-  config: SourceConfig,
-  signal: AbortSignal | undefined,
-): Promise<void> {
-  const settings: FeishuSettings = feishuSettingsSchema.parse(config.settings);
-  const { auth } = await feishuAuthFor(config, settings, signal);
+export async function probeFeishu(config: K.SourceConfig, signal?: AbortSignal): Promise<void> {
+  const auth = await authenticate(config, signal);
+  const { settings } = auth;
   if (settings.folderToken) {
-    if (settings.spaceId || settings.nodeToken) {
+    if (settings.spaceId || settings.nodeToken)
       throw new Error('feishu settings must select either a wiki space/node or a drive folder');
-    }
     await listDriveFiles(auth, settings.folderToken, true);
-    return;
-  }
-  if (settings.nodeToken) {
-    await getWikiNode(auth, settings.nodeToken);
-    return;
-  }
-  if (settings.spaceId) {
-    await listWikiNodes(auth, settings.spaceId, undefined, true);
-    return;
-  }
-  throw new Error('feishu settings need spaceId or folderToken');
+  } else if (settings.nodeToken) await getWikiNode(auth, settings.nodeToken);
+  else if (settings.spaceId) await listWikiNodes(auth, settings.spaceId, undefined, true);
+  else throw new Error('feishu settings need spaceId or folderToken');
 }

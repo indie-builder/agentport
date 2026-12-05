@@ -1,47 +1,212 @@
-import { CONTENT_BLOCKED_MESSAGE, readCappedBytes } from '@agentport/core';
-import type { repo } from '@agentport/db';
-import {
-  PROVIDER_NETWORK_MESSAGE,
-  PROVIDER_TIMEOUT_MESSAGE,
-  type ProviderErrorKind,
-  providerErrorKindForStatus,
-} from '@agentport/shared';
+import * as core from '@agentport/core';
+import { assertServerEndpoint } from '@agentport/core/net-guard';
+import { type Database, repo } from '@agentport/db';
+import * as S from '@agentport/shared';
 import type { Logger } from 'pino';
 import { z } from 'zod';
+import { type Config, modelProxyUpstream } from './config.js';
+import { checkOutboundPolicy } from './content-policy.js';
 
-const MESSAGE_PATH = '/v1/messages';
+const MSG_PATH = '/v1/messages';
 const MODELS_PATH = '/v1/models';
-const MESSAGE_PATHS = new Set([MESSAGE_PATH, `${MESSAGE_PATH}/count_tokens`]);
-const modelRequestSchema = z.object({ model: z.string() });
-const MAX_BODY_BYTES = 32 * 1024 * 1024;
-const MAX_SSE_PREFIX_BYTES = 32 * 1024 * 1024;
-const UPSTREAM_START_TIMEOUT_MS = 60_000;
+const MSG_PATHS = new Set([MSG_PATH, `${MSG_PATH}/count_tokens`]);
+const SSE_START = new Set(['error', 'content_block_start', 'content_block_delta', 'message_delta', 'message_stop']);
+const modelSchema = z.object({ model: z.string() });
+const MAX_BODY = 32 * 1024 * 1024;
+const START_MS = 60_000;
 
-type ProxyAttempt = { baseUrl: URL; credential: string; providerId?: string };
-type ProxyProviderUpstream = ProxyAttempt & { providerId: string };
+type Attempt = { baseUrl: URL; credential: string; providerId?: string };
+type ProviderUpstream = Attempt & { providerId: string };
+type AttemptRec = repo.platform.ProviderRequestRecord;
+type ReqCtx = {
+  runId?: string | undefined;
+  model?: string | undefined;
+  providerId?: string | undefined;
+  upstreamRequestId?: string | undefined;
+  startedAt?: number | undefined;
+};
 
 export type ProviderResolution =
   | { routed: false }
   | { routed: true; blocked: true }
-  | {
-      routed: true;
-      blocked: false;
-      providers: [ProxyProviderUpstream, ...ProxyProviderUpstream[]];
-    };
+  | { routed: true; blocked: false; providers: [ProviderUpstream, ...ProviderUpstream[]] };
 
-type ProviderAttemptRecord = repo.modelProviders.ProviderRequestRecord;
+export interface ModelProxy {
+  url: string;
+  localUrl: string;
+  issueToken: (runId: string) => string;
+  revokeToken: (runId: string) => void;
+  close: () => Promise<void>;
+}
 
-interface ModelProxyOptions {
+const errRes = (status: number, type: string, message: string) =>
+  Response.json({ error: { type, message } }, { status });
+const abortedRes = () => new Response(null, { status: 499 });
+
+function modelOf(body: Buffer): string | undefined {
+  if (!body.length) return undefined;
+  try {
+    return modelSchema.safeParse(JSON.parse(body.toString('utf8'))).data?.model;
+  } catch {
+    return undefined;
+  }
+}
+
+function createSseInspector() {
+  const dec = new TextDecoder();
+  let [partial, prevCR, event, hasData] = ['', false, '', false];
+  const state = { firstEvent: undefined as string | undefined, stopped: false, errored: false };
+  return {
+    state,
+    push(chunk: Uint8Array) {
+      const text = dec.decode(chunk, { stream: true });
+      if (!text) return;
+      const lines = (prevCR ? text.replace(/^\n/, '') : text).split(/\r\n?|\n/);
+      prevCR = text.endsWith('\r');
+      const tail = lines.pop() ?? '';
+      for (const seg of lines) {
+        const line = partial + seg;
+        partial = '';
+        if (!line) {
+          if (hasData || event === 'error') {
+            if (SSE_START.has(event)) state.firstEvent ??= event;
+            if (event === 'message_stop') state.stopped = true;
+            if (event === 'error') state.errored = true;
+          }
+          [event, hasData] = ['', false];
+        } else if (line === 'event' || line.startsWith('event:')) event = line.slice(6).replace(/^ /, '');
+        else if (line === 'data' || line.startsWith('data:')) hasData = true;
+      }
+      partial = (partial + tail).slice(0, 32);
+    },
+  };
+}
+
+async function readSsePrefix(body: ReadableStream<Uint8Array> | null, ins: ReturnType<typeof createSseInspector>) {
+  const prefix: Uint8Array[] = [];
+  const reader = body?.getReader();
+  let [readFailed, bytes] = [false, 0];
+  if (!reader) return { prefix, readFailed };
+  try {
+    while (ins.state.firstEvent === undefined && bytes < MAX_BODY) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      prefix.push(value);
+      bytes += value.byteLength;
+      ins.push(value);
+    }
+  } catch {
+    readFailed = true;
+  } finally {
+    reader.releaseLock();
+  }
+  return { prefix, readFailed };
+}
+
+function buildProxyStream(
+  body: ReadableStream<Uint8Array>,
+  prefix: Uint8Array[],
+  abort: AbortController,
+  ins: ReturnType<typeof createSseInspector> | undefined,
+  onDone: () => Promise<void>,
+  onError: (err: unknown) => Promise<void>,
+) {
+  const reader = body.getReader();
+  let cancelled = false;
+  return new ReadableStream<Uint8Array>({
+    start: (ctrl) => {
+      for (const c of prefix) ctrl.enqueue(c);
+    },
+    async pull(ctrl) {
+      try {
+        const { done, value } = await reader.read();
+        if (done) {
+          if (!cancelled) {
+            await onDone();
+            ctrl.close();
+          }
+          return;
+        }
+        ins?.push(value);
+        if (!cancelled) ctrl.enqueue(value);
+      } catch (err) {
+        if (cancelled) return;
+        if (abort.signal.aborted) return ctrl.close();
+        await onError(err);
+        ctrl.error(err);
+      }
+    },
+    cancel() {
+      cancelled = true;
+      abort.abort();
+      void reader.cancel().catch(() => undefined);
+    },
+  });
+}
+
+export async function resolveProviderUpstreams(
+  db: Database,
+  config: Pick<Config, 'APP_SECRET_KEY' | 'NODE_ENV' | 'MODEL_PROVIDER_PRIVATE_HOST_ALLOWLIST'>,
+  model: string | undefined,
+  runId: string,
+  envBaseUrl: string,
+  conversationId?: string,
+): Promise<ProviderResolution> {
+  const convId = conversationId ?? (await repo.runs.getRunConversationId(db, runId));
+  if (convId === null) return { routed: true, blocked: true };
+  const [approval, conv, history] = await Promise.all([
+    repo.security.getApprovedPolicyApprovalForRun(db, runId),
+    repo.security.getApprovedPolicyApprovalForConversation(db, convId),
+    repo.platform.listHistoricalProviderDestinations(db, convId, runId),
+  ]);
+  const dest = (conv ?? approval ?? history[0])?.destination;
+  const mismatch =
+    dest === null ||
+    (approval !== null && approval.destination !== dest) ||
+    history.some((r) => r.destination !== dest);
+  if (mismatch) return { routed: true, blocked: true };
+  const envDest = core.providerRouteDestination(core.envProviderDestination(envBaseUrl));
+  if (dest === 'env' || dest === envDest) return { routed: false };
+  const enabled = await repo.platform.listEnabledModelProviders(db);
+  const providers = enabled.filter(
+    (p) =>
+      (model === undefined || p.models.includes(model)) && (dest === undefined || core.providerRouteMatches(dest, p)),
+  );
+  if (!providers.length) return dest === undefined ? { routed: false } : { routed: true, blocked: true };
+
+  const month = S.utcMonthStart();
+  const candidates = await Promise.all(
+    providers.map(async (p) => {
+      if (p.monthlyBudgetUsd !== null) {
+        const usage = await repo.platform.providerUsageForModel(db, p.id, month);
+        if (usage.costUsd >= Number(p.monthlyBudgetUsd)) return null;
+      }
+      try {
+        await assertServerEndpoint(p.baseUrl, {
+          nodeEnv: config.NODE_ENV,
+          allowlist: config.MODEL_PROVIDER_PRIVATE_HOST_ALLOWLIST,
+        });
+        const baseUrl = new URL(p.baseUrl);
+        const badProto = baseUrl.protocol !== 'http:' && baseUrl.protocol !== 'https:';
+        if (badProto || baseUrl.username || baseUrl.password) return null;
+        const { credential } = await core.decryptSecrets(p.credentialEncrypted, config.APP_SECRET_KEY);
+        return credential ? { providerId: p.id, baseUrl, credential } : null;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  const [first, ...rest] = candidates.filter((c) => c !== null);
+  return first ? { routed: true, blocked: false, providers: [first, ...rest] } : { routed: true, blocked: true };
+}
+
+interface StartProxyOpts {
   logger: Logger;
   upstreamBaseUrl: string;
   apiKey?: string;
   authToken?: string;
   port?: number;
-  resolveRun: (token: string) => Promise<{
-    runId: string;
-    conversationId?: string;
-    agentId?: string;
-  } | null>;
+  resolveRun: (token: string) => Promise<{ runId: string; conversationId?: string; agentId?: string } | null>;
   checkOutbound?: (input: {
     runId: string;
     agentId?: string;
@@ -53,451 +218,337 @@ interface ModelProxyOptions {
     model: string | undefined,
   ) => Promise<ProviderResolution>;
   recordProviderServed?: (input: { runId: string; providerId: string }) => Promise<void> | void;
-  recordProviderResult?: (input: ProviderAttemptRecord) => Promise<void> | void;
+  recordProviderResult?: (input: AttemptRec) => Promise<void> | void;
 }
 
-export interface ModelProxy {
-  url: string;
-  localUrl: string;
-  issueToken: (runId: string) => string;
-  revokeToken: (runId: string) => void;
-  close: () => Promise<void>;
-}
+const isFailoverCode = (c: number) => [401, 403, 408, 429].includes(c) || (c >= 300 && c < 400) || c >= 500;
 
-interface ProxyRequestContext {
-  runId?: string | undefined;
-  model?: string | undefined;
-  providerId?: string | undefined;
-  upstreamRequestId?: string | undefined;
-  startedAt?: number | undefined;
-}
+async function forwardAttempts(
+  opts: StartProxyOpts,
+  req: Request,
+  url: URL,
+  body: Buffer,
+  run: { runId: string },
+  attempts: Attempt[],
+  generates: boolean,
+  startedAt: number,
+  ctx: ReqCtx,
+): Promise<Response> {
+  const { logger } = opts;
+  const abort = new AbortController();
+  req.signal.addEventListener('abort', () => abort.abort());
+  if (req.signal.aborted) return abortedRes();
 
-function modelOf(body: Buffer): string | undefined {
-  if (body.length === 0) return undefined;
+  let failoverFrom: string | undefined;
+  let lastStatus: number | undefined;
+  let lastError: S.ProviderErrorKind | undefined;
+  const beta = req.headers.get('anthropic-beta');
+  const sendBody = body.length && req.method !== 'GET' && req.method !== 'HEAD';
+
   try {
-    const parsed = modelRequestSchema.safeParse(JSON.parse(body.toString('utf8')));
-    return parsed.data?.model;
-  } catch {
-    return undefined;
-  }
-}
-
-function errorResponse(status: number, type: string, message: string): Response {
-  return new Response(JSON.stringify({ error: { type, message } }), {
-    status,
-    headers: { 'content-type': 'application/json' },
-  });
-}
-
-export async function startModelProxy(options: ModelProxyOptions): Promise<ModelProxy | null> {
-  const { logger, upstreamBaseUrl } = options;
-  const upstreamCredential = options.apiKey ?? options.authToken;
-  if (!upstreamCredential && !options.resolveProviders) return null;
-
-  const activeRuns = new Set<string>();
-  const upstream = new URL(upstreamBaseUrl);
-
-  const server = Bun.serve({
-    port: options.port ?? 0,
-    hostname: '0.0.0.0',
-    idleTimeout: 0,
-    fetch(request) {
-      const ctx: ProxyRequestContext = {};
-      return handle(request, ctx).catch((err: unknown) => {
-        logger.error({ err, ...ctx }, 'model proxy request failed');
-        return errorResponse(500, 'proxy_error', 'proxy failed');
-      });
-    },
-  });
-
-  async function handle(request: Request, ctx: ProxyRequestContext): Promise<Response> {
-    const startedAt = Date.now();
-    const url = new URL(request.url);
-    const messageRequest = MESSAGE_PATHS.has(url.pathname);
-    const generates = request.method === 'POST' && url.pathname === MESSAGE_PATH;
-    if (
-      !messageRequest &&
-      url.pathname !== MODELS_PATH &&
-      !url.pathname.startsWith(`${MODELS_PATH}/`)
-    ) {
-      logger.warn({ path: url.pathname, status: 404 }, 'model proxy rejected path');
-      return errorResponse(404, 'not_found', 'path not proxied');
-    }
-
-    const token = /^Bearer\s+(.+)$/i.exec(request.headers.get('authorization') ?? '')?.[1];
-    if (!token) {
-      logger.warn({ path: url.pathname, status: 401 }, 'model proxy rejected token: missing');
-      return errorResponse(401, 'unauthorized', 'missing token');
-    }
-
-    const run = await options.resolveRun(token);
-    if (!run || !activeRuns.has(run.runId)) {
-      logger.warn(
-        { path: url.pathname, status: 401, ...(run ? { runId: run.runId } : {}) },
-        'model proxy rejected token: invalid or revoked',
-      );
-      return errorResponse(401, 'unauthorized', 'invalid token');
-    }
-    ctx.runId = run.runId;
-
-    let body: Buffer;
-    try {
-      body = await readCappedBytes(request, MAX_BODY_BYTES, 'model proxy request');
-    } catch {
-      return errorResponse(413, 'payload_too_large', 'body too large');
-    }
-
-    ctx.startedAt = startedAt;
-    const validatesModel = messageRequest && (options.resolveProviders || options.checkOutbound);
-    ctx.model = validatesModel ? modelOf(body) : undefined;
-    if (validatesModel && ctx.model === undefined) {
-      return errorResponse(400, 'invalid_request_error', 'missing or invalid model');
-    }
-    if (messageRequest && options.checkOutbound) {
-      const checked = await options.checkOutbound({
-        runId: run.runId,
-        ...(run.agentId === undefined ? {} : { agentId: run.agentId }),
-        ...(ctx.model === undefined ? {} : { model: ctx.model }),
-        body,
-      });
-      if (checked.blocked || (!checked.body.equals(body) && modelOf(checked.body) !== ctx.model)) {
-        return errorResponse(403, 'content_blocked', CONTENT_BLOCKED_MESSAGE);
-      }
-      body = checked.body;
-    }
-    const resolved = await options.resolveProviders?.(run, ctx.model);
-    const attempts: ProxyAttempt[] = resolved?.routed
-      ? resolved.blocked
-        ? []
-        : resolved.providers
-      : upstreamCredential
-        ? [{ baseUrl: upstream, credential: upstreamCredential }]
-        : [];
-    if (attempts.length === 0) {
-      const blocked = resolved?.routed === true && resolved.blocked;
-      const message = blocked
-        ? 'Matching model providers are unavailable: monthly budget exhausted, endpoint validation failed, or credential unavailable'
-        : 'no provider';
-      logger.warn(
-        { runId: ctx.runId, model: ctx.model, status: 502, blocked },
-        'model proxy has no upstream provider',
-      );
-      return errorResponse(502, 'proxy_error', message);
-    }
-
-    const abort = new AbortController();
-    request.signal.addEventListener('abort', () => abort.abort());
-    if (request.signal.aborted) return new Response(null, { status: 499 });
-
-    const record = async (input: ProviderAttemptRecord): Promise<void> => {
-      try {
-        await options.recordProviderResult?.(input);
-      } catch (err) {
-        logger.warn({ err, ...ctx }, 'model proxy provider record failed');
-      }
-    };
-
-    let failoverFrom: string | undefined;
-    let lastStatus: number | undefined;
-    let lastError: ProviderErrorKind | undefined;
-
-    try {
-      for (const attempt of attempts) {
-        if (abort.signal.aborted) return new Response(null, { status: 499 });
-        const { providerId } = attempt;
-        const target = new URL(attempt.baseUrl);
-        target.pathname = target.pathname.replace(/\/+$/, '') + url.pathname;
-        target.search = url.search;
-        target.hash = '';
-        const headers: Record<string, string> = {
-          'content-type': request.headers.get('content-type') ?? 'application/json',
-          accept: request.headers.get('accept') ?? 'application/json',
-          'x-api-key': attempt.credential,
-          authorization: `Bearer ${attempt.credential}`,
-          'anthropic-version': request.headers.get('anthropic-version') ?? '2023-06-01',
-        };
-        const beta = request.headers.get('anthropic-beta');
-        if (beta !== null) headers['anthropic-beta'] = beta;
-        const attemptStarted = Date.now();
-        const recordAttempt = async (
-          result: Pick<
-            ProviderAttemptRecord,
-            'statusCode' | 'errorKind' | 'upstreamRequestId' | 'error'
-          >,
-        ) => {
-          if (providerId === undefined) return;
-          ctx.providerId = providerId;
-          await record({
+    for (const attempt of attempts) {
+      if (abort.signal.aborted) return abortedRes();
+      const { providerId } = attempt;
+      const target = new URL(attempt.baseUrl);
+      target.pathname = target.pathname.replace(/\/+$/, '') + url.pathname;
+      target.search = url.search;
+      target.hash = '';
+      const headers: Record<string, string> = {
+        'content-type': req.headers.get('content-type') ?? 'application/json',
+        accept: req.headers.get('accept') ?? 'application/json',
+        'x-api-key': attempt.credential,
+        authorization: `Bearer ${attempt.credential}`,
+        'anthropic-version': req.headers.get('anthropic-version') ?? '2023-06-01',
+        ...(beta ? { 'anthropic-beta': beta } : {}),
+      };
+      const attemptStarted = Date.now();
+      const record = async (r: Pick<AttemptRec, 'statusCode' | 'errorKind' | 'upstreamRequestId' | 'error'>) => {
+        if (!providerId) return;
+        ctx.providerId = providerId;
+        try {
+          await opts.recordProviderResult?.({
             providerId,
             runId: generates ? run.runId : null,
             logOnly: !generates,
             model: ctx.model ?? null,
             durationMs: Date.now() - attemptStarted,
             failoverFromProviderId: failoverFrom ?? null,
-            ...result,
+            ...r,
           });
-        };
-        const startAbort = new AbortController();
-        const startTimer = setTimeout(() => startAbort.abort(), UPSTREAM_START_TIMEOUT_MS);
-        let upstreamRes: Response;
-        try {
-          upstreamRes = await fetch(target, {
-            method: request.method,
-            headers,
-            redirect: 'manual',
-            signal: AbortSignal.any([abort.signal, startAbort.signal]),
-            ...(body.length > 0 && request.method !== 'GET' && request.method !== 'HEAD'
-              ? { body }
-              : {}),
-          });
-        } catch {
-          clearTimeout(startTimer);
-          if (abort.signal.aborted) return new Response(null, { status: 499 });
-          const timedOut = startAbort.signal.aborted;
-          lastError = timedOut ? 'timeout' : 'network';
-          await recordAttempt({
-            errorKind: lastError,
-            error: timedOut ? PROVIDER_TIMEOUT_MESSAGE : PROVIDER_NETWORK_MESSAGE,
-          });
-          failoverFrom = providerId;
-          continue;
+        } catch (err) {
+          logger.warn({ err, ...ctx }, 'model proxy provider record failed');
         }
-        const upstreamRequestId = upstreamRes.headers.get('request-id');
-        ctx.upstreamRequestId = upstreamRequestId ?? undefined;
-        const statusCode = upstreamRes.status;
-        const retryable =
-          providerId !== undefined &&
-          (statusCode === 401 ||
-            statusCode === 403 ||
-            statusCode === 408 ||
-            statusCode === 429 ||
-            (statusCode >= 300 && statusCode < 400) ||
-            statusCode >= 500);
-        if (retryable) {
-          clearTimeout(startTimer);
-          lastStatus = statusCode;
-          lastError = providerErrorKindForStatus(statusCode);
-          await recordAttempt({ statusCode, errorKind: lastError, upstreamRequestId });
-          failoverFrom = providerId;
-          await upstreamRes.body?.cancel().catch(() => undefined);
-          continue;
-        }
+      };
 
-        const contentType = upstreamRes.headers.get('content-type') ?? 'application/json';
-        const sse =
-          generates &&
-          providerId !== undefined &&
-          upstreamRes.ok &&
-          contentType.split(';', 1)[0]?.trim().toLowerCase() === 'text/event-stream';
-        let firstEvent: string | undefined;
-        let messageStopped = false;
-        let streamError = false;
-        const decoder = sse ? new TextDecoder() : undefined;
-        let partialLine = '';
-        let previousCR = false;
-        let event = '';
-        let hasData = false;
-        const inspectChunk = (chunk: Uint8Array) => {
-          const text = decoder?.decode(chunk, { stream: true });
-          if (!text) return;
-          const lines = (previousCR ? text.replace(/^\n/, '') : text).split(/\r\n?|\n/);
-          previousCR = text.endsWith('\r');
-          const tail = lines.pop() ?? '';
-          for (const segment of lines) {
-            const line = partialLine + segment;
-            partialLine = '';
-            if (line === '') {
-              if (hasData || event === 'error') {
-                if (
-                  event === 'error' ||
-                  event === 'content_block_start' ||
-                  event === 'content_block_delta' ||
-                  event === 'message_delta' ||
-                  event === 'message_stop'
-                ) {
-                  firstEvent ??= event;
-                }
-                if (event === 'message_stop') messageStopped = true;
-                if (event === 'error') streamError = true;
-              }
-              event = '';
-              hasData = false;
-            } else if (line === 'event' || line.startsWith('event:')) {
-              event = line.slice(6).replace(/^ /, '');
-            } else if (line === 'data' || line.startsWith('data:')) {
-              hasData = true;
-            }
-          }
-          partialLine = (partialLine + tail).slice(0, 32);
-        };
-        const upstreamBody = upstreamRes.body;
-        const prefix: Uint8Array[] = [];
-        if (sse) {
-          const reader = upstreamBody?.getReader();
-          let prefixBytes = 0;
-          let readFailed = false;
-          if (reader) {
-            try {
-              while (firstEvent === undefined && prefixBytes < MAX_SSE_PREFIX_BYTES) {
-                const { done, value } = await reader.read();
-                if (done) break;
-                prefix.push(value);
-                prefixBytes += value.byteLength;
-                inspectChunk(value);
-              }
-            } catch {
-              readFailed = true;
-            } finally {
-              reader.releaseLock();
-            }
-          }
-          clearTimeout(startTimer);
-          if (abort.signal.aborted) return new Response(null, { status: 499 });
-          if (firstEvent === undefined || firstEvent === 'error') {
-            const timedOut = startAbort.signal.aborted;
-            lastStatus = statusCode;
-            lastError = timedOut ? 'timeout' : readFailed ? 'network' : 'upstream';
-            await upstreamBody?.cancel().catch(() => undefined);
-            await recordAttempt({
-              statusCode,
-              upstreamRequestId,
-              errorKind: lastError,
-              error: timedOut
-                ? PROVIDER_TIMEOUT_MESSAGE
-                : readFailed
-                  ? '上游响应中断'
-                  : '上游未能开始流式响应',
-            });
-            failoverFrom = providerId;
-            continue;
-          }
-        } else {
-          clearTimeout(startTimer);
-        }
-        if (
-          generates &&
-          providerId !== undefined &&
-          upstreamRes.ok &&
-          options.recordProviderServed
-        ) {
-          try {
-            await options.recordProviderServed({ runId: run.runId, providerId });
-          } catch (err) {
-            logger.warn({ err, ...ctx, providerId }, 'model proxy served provider record failed');
-            await upstreamBody?.cancel().catch(() => undefined);
-            await recordAttempt({
-              statusCode,
-              upstreamRequestId,
-              errorKind: 'upstream',
-              error: '供应商归属写回失败',
-            });
-            if (abort.signal.aborted) return new Response(null, { status: 499 });
-            return errorResponse(502, 'proxy_error', 'provider attribution unavailable');
-          }
-          if (abort.signal.aborted) return new Response(null, { status: 499 });
-        }
-        const responseHeaders: Record<string, string> = {
-          'content-type': contentType,
-          ...(upstreamRequestId ? { 'request-id': upstreamRequestId } : {}),
-        };
-        const finalize = async (): Promise<void> => {
-          const incompleteStream = sse && (streamError || !messageStopped);
-          await recordAttempt({
-            statusCode,
-            upstreamRequestId,
-            errorKind:
-              upstreamRes.ok && !incompleteStream ? null : providerErrorKindForStatus(statusCode),
-            ...(incompleteStream ? { error: '上游未完成流式响应' } : {}),
-          });
-          logger.info(
-            {
-              runId: ctx.runId,
-              model: ctx.model,
-              providerId,
-              status: statusCode,
-              durationMs: Date.now() - startedAt,
-              upstreamRequestId,
-            },
-            'model proxy request',
-          );
-        };
-        if (!upstreamBody) {
-          await finalize();
-          return new Response(null, { status: statusCode, headers: responseHeaders });
-        }
-        const reader = upstreamBody.getReader();
-        let downstreamCancelled = false;
-        const stream = new ReadableStream<Uint8Array>({
-          start(controller) {
-            for (const chunk of prefix) controller.enqueue(chunk);
-          },
-          async pull(controller) {
-            try {
-              const { done, value } = await reader.read();
-              if (done) {
-                if (!downstreamCancelled) {
-                  await finalize();
-                  controller.close();
-                }
-                return;
-              }
-              if (sse) inspectChunk(value);
-              if (!downstreamCancelled) controller.enqueue(value);
-            } catch (err) {
-              if (downstreamCancelled) return;
-              if (abort.signal.aborted) {
-                controller.close();
-                return;
-              }
-              await recordAttempt({
-                statusCode,
-                upstreamRequestId,
-                errorKind: 'network',
-                error: '上游响应中断',
-              });
-              logger.warn(
-                { err, ...ctx, providerId, status: statusCode },
-                'model upstream response interrupted',
-              );
-              controller.error(err);
-            }
-          },
-          cancel() {
-            downstreamCancelled = true;
-            abort.abort();
-            void reader.cancel().catch(() => undefined);
-          },
+      const startAbort = new AbortController();
+      const startTimer = setTimeout(() => startAbort.abort(), START_MS);
+      let res: Response;
+      try {
+        res = await fetch(target, {
+          method: req.method,
+          headers,
+          redirect: 'manual',
+          signal: AbortSignal.any([abort.signal, startAbort.signal]),
+          ...(sendBody ? { body } : {}),
         });
-        return new Response(stream, { status: statusCode, headers: responseHeaders });
+      } catch {
+        clearTimeout(startTimer);
+        if (abort.signal.aborted) return abortedRes();
+        const timedOut = startAbort.signal.aborted;
+        lastError = timedOut ? 'timeout' : 'network';
+        const error = timedOut ? S.PROVIDER_TIMEOUT_MESSAGE : S.PROVIDER_NETWORK_MESSAGE;
+        await record({ errorKind: lastError, error });
+        failoverFrom = providerId;
+        continue;
       }
-      logger.warn(
-        { runId: ctx.runId, status: 502, lastStatus, lastError },
-        'model proxy all providers failed',
-      );
-      return errorResponse(502, 'proxy_error', 'proxy failed');
-    } catch (err) {
-      if (!abort.signal.aborted) throw err;
-      return new Response(null, { status: 499 });
+
+      const reqId = res.headers.get('request-id');
+      ctx.upstreamRequestId = reqId ?? undefined;
+      const code = res.status;
+      if (providerId && isFailoverCode(code)) {
+        clearTimeout(startTimer);
+        lastStatus = code;
+        lastError = S.providerErrorKindForStatus(code);
+        await record({ statusCode: code, errorKind: lastError, upstreamRequestId: reqId });
+        failoverFrom = providerId;
+        await res.body?.cancel().catch(() => undefined);
+        continue;
+      }
+
+      const ct = res.headers.get('content-type') ?? 'application/json';
+      const isSse =
+        generates && Boolean(providerId) && res.ok && ct.split(';', 1)[0]?.trim().toLowerCase() === 'text/event-stream';
+      const ins = isSse ? createSseInspector() : undefined;
+      let prefix: Uint8Array[] = [];
+      if (ins) {
+        const read = await readSsePrefix(res.body, ins);
+        prefix = read.prefix;
+        clearTimeout(startTimer);
+        if (abort.signal.aborted) return abortedRes();
+        if (ins.state.firstEvent === undefined || ins.state.firstEvent === 'error') {
+          const timedOut = startAbort.signal.aborted;
+          lastStatus = code;
+          lastError = timedOut ? 'timeout' : read.readFailed ? 'network' : 'upstream';
+          await res.body?.cancel().catch(() => undefined);
+          const error = timedOut
+            ? S.PROVIDER_TIMEOUT_MESSAGE
+            : read.readFailed
+              ? '上游响应中断'
+              : '上游未能开始流式响应';
+          await record({ statusCode: code, upstreamRequestId: reqId, errorKind: lastError, error });
+          failoverFrom = providerId;
+          continue;
+        }
+      } else {
+        clearTimeout(startTimer);
+      }
+
+      if (generates && providerId && res.ok && opts.recordProviderServed) {
+        try {
+          await opts.recordProviderServed({ runId: run.runId, providerId });
+        } catch (err) {
+          logger.warn({ err, ...ctx, providerId }, 'model proxy served provider record failed');
+          await res.body?.cancel().catch(() => undefined);
+          await record({
+            statusCode: code,
+            upstreamRequestId: reqId,
+            errorKind: 'upstream',
+            error: '供应商归属写回失败',
+          });
+          return abort.signal.aborted ? abortedRes() : errRes(502, 'proxy_error', 'provider attribution unavailable');
+        }
+        if (abort.signal.aborted) return abortedRes();
+      }
+
+      const resHeaders: Record<string, string> = {
+        'content-type': ct,
+        ...(reqId ? { 'request-id': reqId } : {}),
+      };
+      const finalize = async () => {
+        const inc = Boolean(ins && (ins.state.errored || !ins.state.stopped));
+        await record({
+          statusCode: code,
+          upstreamRequestId: reqId,
+          errorKind: res.ok && !inc ? null : S.providerErrorKindForStatus(code),
+          ...(inc ? { error: '上游未完成流式响应' } : {}),
+        });
+        const meta = {
+          runId: ctx.runId,
+          model: ctx.model,
+          providerId,
+          status: code,
+          durationMs: Date.now() - startedAt,
+          upstreamRequestId: reqId,
+        };
+        logger.info(meta, 'model proxy request');
+      };
+      if (!res.body) {
+        await finalize();
+        return new Response(null, { status: code, headers: resHeaders });
+      }
+      const stream = buildProxyStream(res.body, prefix, abort, ins, finalize, async (err) => {
+        await record({
+          statusCode: code,
+          upstreamRequestId: reqId,
+          errorKind: 'network',
+          error: '上游响应中断',
+        });
+        logger.warn({ err, ...ctx, providerId, status: code }, 'model upstream response interrupted');
+      });
+      return new Response(stream, { status: code, headers: resHeaders });
     }
+    logger.warn({ runId: ctx.runId, status: 502, lastStatus, lastError }, 'model proxy all providers failed');
+    return errRes(502, 'proxy_error', 'proxy failed');
+  } catch (err) {
+    if (!abort.signal.aborted) throw err;
+    return abortedRes();
+  }
+}
+
+export async function startModelProxy(opts: StartProxyOpts): Promise<ModelProxy | null> {
+  const { logger, upstreamBaseUrl } = opts;
+  const cred = opts.apiKey ?? opts.authToken;
+  if (!cred && !opts.resolveProviders) return null;
+
+  const activeRuns = new Set<string>();
+  const upstream = new URL(upstreamBaseUrl);
+
+  async function handle(req: Request, ctx: ReqCtx): Promise<Response> {
+    const startedAt = Date.now();
+    const url = new URL(req.url);
+    const isMsg = MSG_PATHS.has(url.pathname);
+    const generates = req.method === 'POST' && url.pathname === MSG_PATH;
+    if (!isMsg && url.pathname !== MODELS_PATH && !url.pathname.startsWith(`${MODELS_PATH}/`)) {
+      logger.warn({ path: url.pathname, status: 404 }, 'model proxy rejected path');
+      return errRes(404, 'not_found', 'path not proxied');
+    }
+
+    const token = /^Bearer\s+(.+)$/i.exec(req.headers.get('authorization') ?? '')?.[1];
+    if (!token) {
+      logger.warn({ path: url.pathname, status: 401 }, 'model proxy rejected token: missing');
+      return errRes(401, 'unauthorized', 'missing token');
+    }
+    const run = await opts.resolveRun(token);
+    if (!run || !activeRuns.has(run.runId)) {
+      logger.warn(
+        { path: url.pathname, status: 401, ...(run ? { runId: run.runId } : {}) },
+        'model proxy rejected token: invalid or revoked',
+      );
+      return errRes(401, 'unauthorized', 'invalid token');
+    }
+    ctx.runId = run.runId;
+    ctx.startedAt = startedAt;
+
+    let body: Buffer;
+    try {
+      body = await core.readCappedBytes(req, MAX_BODY, 'model proxy request');
+    } catch {
+      return errRes(413, 'payload_too_large', 'body too large');
+    }
+
+    const validates = isMsg && Boolean(opts.resolveProviders || opts.checkOutbound);
+    ctx.model = validates ? modelOf(body) : undefined;
+    if (validates && ctx.model === undefined) return errRes(400, 'invalid_request_error', 'missing or invalid model');
+    if (isMsg && opts.checkOutbound) {
+      const checked = await opts.checkOutbound({
+        runId: run.runId,
+        ...(run.agentId ? { agentId: run.agentId } : {}),
+        ...(ctx.model ? { model: ctx.model } : {}),
+        body,
+      });
+      if (checked.blocked || (!checked.body.equals(body) && modelOf(checked.body) !== ctx.model)) {
+        return errRes(403, 'content_blocked', core.CONTENT_BLOCKED_MESSAGE);
+      }
+      body = checked.body;
+    }
+
+    const resolved = await opts.resolveProviders?.(run, ctx.model);
+    const attempts: Attempt[] = resolved?.routed
+      ? resolved.blocked
+        ? []
+        : resolved.providers
+      : cred
+        ? [{ baseUrl: upstream, credential: cred }]
+        : [];
+    if (!attempts.length) {
+      const blocked = resolved?.routed === true && resolved.blocked;
+      logger.warn({ runId: ctx.runId, model: ctx.model, status: 502, blocked }, 'model proxy has no upstream provider');
+      const msg = blocked
+        ? 'Matching model providers are unavailable: monthly budget exhausted, endpoint validation failed, or credential unavailable'
+        : 'no provider';
+      return errRes(502, 'proxy_error', msg);
+    }
+    return forwardAttempts(opts, req, url, body, run, attempts, generates, startedAt, ctx);
   }
 
-  const url = `http://host.docker.internal:${server.port}`;
-  const localUrl = `http://127.0.0.1:${server.port}`;
+  const server = Bun.serve({
+    port: opts.port ?? 0,
+    hostname: '0.0.0.0',
+    idleTimeout: 0,
+    fetch: (request) => {
+      const ctx: ReqCtx = {};
+      return handle(request, ctx).catch((err: unknown) => {
+        logger.error({ err, ...ctx }, 'model proxy request failed');
+        return errRes(500, 'proxy_error', 'proxy failed');
+      });
+    },
+  });
+  const [url, localUrl] = [`http://host.docker.internal:${server.port}`, `http://127.0.0.1:${server.port}`];
   logger.info({ url, upstream: upstream.origin }, 'model proxy listening');
-
   return {
     url,
     localUrl,
-    issueToken(runId: string): string {
+    issueToken: (runId) => {
       activeRuns.add(runId);
       return runId;
     },
-    revokeToken(runId: string): void {
+    revokeToken: (runId) => {
       activeRuns.delete(runId);
     },
-    async close(): Promise<void> {
+    async close() {
       activeRuns.clear();
       await server.stop();
     },
   };
+}
+
+export async function startWorkerModelProxy(db: Database, config: Config, logger: Logger): Promise<ModelProxy> {
+  const envUpstream = config.ANTHROPIC_BASE_URL || undefined;
+  const proxy = await startModelProxy({
+    logger,
+    port: config.MODEL_PROXY_PORT,
+    upstreamBaseUrl: modelProxyUpstream(envUpstream),
+    ...(config.ANTHROPIC_API_KEY ? { apiKey: config.ANTHROPIC_API_KEY } : {}),
+    ...(config.ANTHROPIC_AUTH_TOKEN ? { authToken: config.ANTHROPIC_AUTH_TOKEN } : {}),
+    resolveRun: (token) => repo.runs.findRunByModelToken(db, core.hashMcpToken(token)),
+    checkOutbound: async ({ runId, agentId, body }) => {
+      const effId = agentId ?? (await repo.chat.getRun(db, runId).then((r) => r?.agentId));
+      if (effId == null) return { blocked: true, body: Buffer.alloc(0) };
+      const text = body.toString('utf8');
+      const checked = await checkOutboundPolicy(db, logger, {
+        agentId: effId,
+        runId,
+        text,
+        sourceId: runId,
+      });
+      return {
+        blocked: checked.blocked,
+        body: checked.text === text ? body : Buffer.from(checked.text),
+      };
+    },
+    resolveProviders: (run, model) =>
+      resolveProviderUpstreams(
+        db,
+        config,
+        model,
+        run.runId,
+        modelProxyUpstream(envUpstream, false),
+        run.conversationId,
+      ),
+    recordProviderServed: ({ runId, providerId }) => repo.platform.markRunServedProvider(db, runId, providerId),
+    recordProviderResult: (result) => repo.platform.recordProviderRequest(db, result),
+  });
+  if (!proxy) throw new Error('model proxy failed to start');
+  logger.info('model credentials stay in the worker; sandbox gets a per-run proxy token');
+  return proxy;
 }
