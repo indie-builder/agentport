@@ -194,7 +194,7 @@ function unaccountedFiles(files: MemoryFile[], latest: Map<string, Date>): strin
 }
 
 function recentChange(
-  row: repo.memoryChanges.MemoryChangeRow,
+  row: repo.memory.MemoryChangeRow,
 ): AgentMemoryOverview['recentChanges'][number] {
   const name = row.target.kind === 'agent_memory' ? row.target.name : '';
   const firstLine =
@@ -245,15 +245,15 @@ export async function buildMemoryOverview(input: MemoryReadInput): Promise<Agent
     .where(eq(schema.agentRules.agentId, agentId))
     .orderBy(asc(schema.agentRules.slug));
   const personalChars = charCount((await readPersonalMemory(db, businessId)).content);
-  const accountedAt = await repo.memoryChanges.latestCreatedAtByTarget(db, agentId, 'agent_memory');
+  const accountedAt = await repo.memory.latestChangeCreatedAtByTarget(db, agentId, 'agent_memory');
   const unaccounted = unaccountedFiles(files, accountedAt);
   const [recentChanges, changesTotal] = await Promise.all([
-    repo.memoryChanges.listFiltered(db, {
+    repo.memory.listFilteredChanges(db, {
       agentId,
       kind: 'agent_memory',
       limit: RECENT_CHANGE_LIMIT,
     }),
-    repo.memoryChanges.countFiltered(db, { agentId, kind: 'agent_memory' }),
+    repo.memory.countFilteredChanges(db, { agentId, kind: 'agent_memory' }),
   ]);
   const index = {
     present: indexContent !== null,

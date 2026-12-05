@@ -34,7 +34,7 @@ export async function requestToolApproval(
     const webhookOwner = await repo.runs.getRunInitiator(tx, runId);
     if (webhookOwner === null) return approval;
     const server = await repo.servers.getServer(tx, serverId);
-    await repo.integrations.enqueueWebhookEvent(tx, {
+    await repo.security.enqueueWebhookEvent(tx, {
       eventType: 'approval.requested',
       sourceId: `approval:${runId}:${approval.id}`,
       ownerBusinessId: webhookOwner,

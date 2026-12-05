@@ -49,7 +49,7 @@ export const channelsHandoffRouter = {
     }
     const targetAgent = await repo.agents.getAgent(context.db, input.body.targetAgentId);
     if (!targetAgent?.enabled) return fail('NOT_FOUND', '目标智能体不存在或已停用');
-    const targetActiveRun = await repo.channelWakes.findActiveChannelRunForAgent(context.db, {
+    const targetActiveRun = await repo.channels.findActiveChannelRunForAgent(context.db, {
       channelId: id,
       agentId: targetAgent.id,
     });
@@ -60,7 +60,7 @@ export const channelsHandoffRouter = {
     const source = await repo.runs.getRunDetail(context.db, input.body.sourceRunId);
     if (!source) return fail('NOT_FOUND', SOURCE_RUN_MISSING);
     if (source.run.channelId !== null) {
-      const access = await repo.channelControl.getChannelRunForMember(
+      const access = await repo.channels.getChannelRunForMember(
         context.db,
         principal.businessId,
         source.run.channelId,

@@ -135,10 +135,7 @@ export function registerIntegrationsHttp(app: Hono<HttpEnv>): void {
     }),
     async (c) => {
       const context = requestContext(c);
-      const endpoint = await repo.integrations.getInboundWebhookEndpoint(
-        context.db,
-        c.req.param('id'),
-      );
+      const endpoint = await repo.security.getInboundWebhookEndpoint(context.db, c.req.param('id'));
       if (endpoint === null || !endpoint.enabled) {
         fail('NOT_FOUND', 'Webhook 端点不存在或已停用');
       }

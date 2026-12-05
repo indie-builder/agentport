@@ -63,10 +63,10 @@ export const observabilityRouter = os.router({
       pendingApprovals,
       recentOpsAlerts,
     ] = await Promise.all([
-      repo.observability.runWindowStats(context.db, since),
+      repo.ops.runWindowStats(context.db, since),
       queueSnapshots(context.config.REDIS_URL, context.config.NODE_ENV, context.log),
-      repo.modelProviders.listModelProviders(context.db),
-      repo.observability.providerWindowStats(context.db, since),
+      repo.platform.listModelProviders(context.db),
+      repo.ops.providerWindowStats(context.db, since),
       repo.governance.getSloSettings(context.db),
       repo.security.countViolationCasesByStatus(context.db, 'open'),
       repo.security.countPolicyApprovalsByStatus(context.db, 'pending'),
@@ -101,8 +101,8 @@ export const observabilityRouter = os.router({
         slo.windowMinutes === input.query.windowMinutes
           ? [runs, providerStats]
           : await Promise.all([
-              repo.observability.runWindowStats(context.db, sloSince),
-              repo.observability.providerWindowStats(context.db, sloSince),
+              repo.ops.runWindowStats(context.db, sloSince),
+              repo.ops.providerWindowStats(context.db, sloSince),
             ]);
       sloStatuses = evaluateSloStatuses({
         settings: slo,

@@ -49,7 +49,7 @@ export async function authorizeRunFeedback(
     );
     return { run, channelRole: null };
   }
-  const access = await repo.channelControl.getChannelRunForMember(
+  const access = await repo.channels.getChannelRunForMember(
     context.db,
     requireUser(context).businessId,
     run.channelId,

@@ -9,7 +9,7 @@ import { toIso } from '../../lib/iso.js';
 
 const notificationsRepo = repo.notifications;
 
-function toNotification(row: repo.notifications.NotificationRow) {
+function toNotification(row: repo.ops.NotificationRow) {
   return {
     id: row.id,
     kind: row.kind,

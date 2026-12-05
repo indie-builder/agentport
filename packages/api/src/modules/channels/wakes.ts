@@ -20,7 +20,7 @@ import { enforceContentPolicy } from '../security/policy-gate.js';
 import { publishChannelMessageSafely } from './publish.js';
 
 const channelRepo = repo.channels;
-const channelWakeRepo = repo.channelWakes;
+const channelWakeRepo = repo.channels;
 
 const WAKE_SWEEP_MS = 30_000;
 const WAKE_MIN_AGE_MS = 5_000;
@@ -81,7 +81,7 @@ async function postNotice(
 
 async function skipWake(
   context: WakeContext,
-  wake: repo.channelWakes.ChannelWakeRow,
+  wake: repo.channels.ChannelWakeRow,
   notice: string,
 ): Promise<'skipped'> {
   const skipped = await channelWakeRepo.markChannelWakeSkipped(context.db, {
@@ -94,7 +94,7 @@ async function skipWake(
 
 async function handleEnqueueFailure(
   context: WakeContext,
-  wake: repo.channelWakes.ChannelWakeRow,
+  wake: repo.channels.ChannelWakeRow,
   runId: string,
   err: unknown,
 ): Promise<WakeOutcome> {
@@ -125,7 +125,7 @@ async function handleEnqueueFailure(
 
 async function copyMessageAttachments(
   context: WakeContext,
-  wake: repo.channelWakes.ChannelWakeRow,
+  wake: repo.channels.ChannelWakeRow,
   message: WakeMessage,
   agentSlug: string,
   conversationId: string,
@@ -143,7 +143,7 @@ async function copyMessageAttachments(
 
 async function dispatchWake(
   context: WakeContext,
-  wake: repo.channelWakes.ChannelWakeRow,
+  wake: repo.channels.ChannelWakeRow,
 ): Promise<WakeOutcome> {
   const message = await channelWakeRepo.getChannelWakeMessage(context.db, wake.channelMessageId);
   if (message === null || message.channelArchivedAt !== null || message.authorBusinessId === null) {
@@ -270,7 +270,7 @@ async function dispatchWake(
       });
     let policyDecision = await checkPolicy(targetRunId);
     if (targetRunId !== undefined) {
-      const appended = await repo.runInstructions.createRunInstruction(context.db, {
+      const appended = await repo.runs.createRunInstruction(context.db, {
         runId: targetRunId,
         channelMessageId: wake.channelMessageId,
         body: policyDecision.payload,
@@ -376,7 +376,7 @@ export async function dispatchChannelWakes(input: {
   limit?: number;
 }): Promise<WakeDispatchResult> {
   const result: WakeDispatchResult = { enqueued: 0, skipped: 0, retried: 0, failed: 0 };
-  let claimed: repo.channelWakes.ChannelWakeRow[];
+  let claimed: repo.channels.ChannelWakeRow[];
   try {
     claimed = await channelWakeRepo.claimChannelWakes(input.db, {
       limit: input.limit ?? WAKE_BATCH,

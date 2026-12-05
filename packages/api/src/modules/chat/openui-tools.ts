@@ -45,7 +45,7 @@ async function validateArgs(
   }
   return null;
 }
-type ToolRow = Awaited<ReturnType<typeof repo.openui.listOpenUiTools>>[number];
+type ToolRow = Awaited<ReturnType<typeof repo.chat.listOpenUiTools>>[number];
 async function callTool(
   context: AppContext,
   tool: ToolRow,
@@ -166,11 +166,7 @@ export const chatToolsRouter = {
       { agentId: conversation.agentId, objectId: conversation.agentId },
       '专家不存在或无权使用；请让负责人重新授权后再试',
     );
-    const message = await repo.openui.getMessageInConversation(
-      context.db,
-      conversationId,
-      messageId,
-    );
+    const message = await repo.chat.getMessageInConversation(context.db, conversationId, messageId);
     if (!message) {
       return fail('NOT_FOUND', MESSAGE_NOT_IN_CONVERSATION_MESSAGE);
     }
@@ -199,15 +195,15 @@ export const chatToolsRouter = {
       });
       return fail('FORBIDDEN', '该界面段未声明此工具调用；请刷新后重试');
     }
-    const snapshot = await repo.openui.getRunDefinitionSnapshotForMessage(
+    const snapshot = await repo.chat.getRunDefinitionSnapshotForMessage(
       context.db,
       conversationId,
       message,
     );
     const catalog =
       snapshot !== null
-        ? repo.openui.listOpenUiToolsFromSnapshot(snapshot.agent, snapshot.resources.servers)
-        : await repo.openui.listOpenUiTools(context.db, conversation.agentId);
+        ? repo.chat.listOpenUiToolsFromSnapshot(snapshot.agent, snapshot.resources.servers)
+        : await repo.chat.listOpenUiTools(context.db, conversation.agentId);
     const tool = catalog.find((entry) => entry.name === toolName);
     if (!tool) {
       await repo.audit.writeAudit(context.db, context.log, {
@@ -235,7 +231,7 @@ export const chatToolsRouter = {
       tool.paramsIn !== undefined
     ) {
       const method = toolApprovalMethodSchema.parse(tool.method);
-      const rules = await repo.toolApprovalPolicies.listEnabledForTool(context.db, {
+      const rules = await repo.security.listEnabledToolPoliciesForTool(context.db, {
         serverId: tool.serverId,
         agentId: conversation.agentId,
         toolId: tool.toolId,
@@ -253,7 +249,7 @@ export const chatToolsRouter = {
         roles,
       });
     } else {
-      const rules = await repo.toolApprovalPolicies.listEnabledForServer(context.db, {
+      const rules = await repo.security.listEnabledToolPoliciesForServer(context.db, {
         serverId: tool.serverId,
         agentId: conversation.agentId,
       });
@@ -283,7 +279,7 @@ export const chatToolsRouter = {
       });
       return fail('FORBIDDEN', '该工具被策略禁止调用；请联系管理员');
     }
-    const approval = await repo.openui.getOpenUiApproval(
+    const approval = await repo.chat.getOpenUiApproval(
       context.db,
       conversationId,
       tool.serverId,
@@ -291,7 +287,7 @@ export const chatToolsRouter = {
       decision.decisionHash,
     );
     if (decision.effectiveMode === 'ask' && approval?.approvedAt == null) {
-      const pending = await repo.openui.requestOpenUiApproval(context.db, {
+      const pending = await repo.chat.requestOpenUiApproval(context.db, {
         conversationId,
         messageId,
         serverId: tool.serverId,
@@ -360,7 +356,7 @@ export const chatToolsRouter = {
     await loadOpenuiConversation(context, conversationId, 'runs.approve');
     const approvedByBusinessId =
       context.principal?.kind === 'user' ? context.principal.businessId : null;
-    const approved = await repo.openui.approveOpenUiApproval(
+    const approved = await repo.chat.approveOpenUiApproval(
       context.db,
       conversationId,
       approvalId,

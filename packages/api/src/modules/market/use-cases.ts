@@ -6,7 +6,7 @@ import { isPgCode } from '../../http/errors.js';
 import { toApi } from '../skills/api.js';
 import { installFromMarket } from './install.js';
 
-const skills = repo.skills;
+const skills = repo.servers;
 export async function installMarketSkill(
   deps: {
     db: Database;

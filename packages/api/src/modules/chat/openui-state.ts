@@ -26,11 +26,7 @@ export const chatStateRouter = {
     const { conversationId, messageId } = input.params;
     const { blockKey, state } = input.body;
     await loadOpenuiConversation(context, conversationId, 'conversations.update');
-    const message = await repo.openui.getMessageInConversation(
-      context.db,
-      conversationId,
-      messageId,
-    );
+    const message = await repo.chat.getMessageInConversation(context.db, conversationId, messageId);
     if (!message) {
       return fail('NOT_FOUND', MESSAGE_NOT_IN_CONVERSATION_MESSAGE);
     }
@@ -50,7 +46,7 @@ export const chatStateRouter = {
     if (Buffer.byteLength(JSON.stringify(state), 'utf8') > OPENUI_STATE_MAX_BYTES) {
       return fail('PAYLOAD_TOO_LARGE', '生成式 UI 状态超过 64KB 上限，未保存');
     }
-    const saved = await repo.openui.patchMessageUiState(
+    const saved = await repo.chat.patchMessageUiState(
       context.db,
       conversationId,
       messageId,

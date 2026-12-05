@@ -148,7 +148,7 @@ async function claimRunForExecution(
       .for('update');
     if (
       current === undefined ||
-      (current.status !== 'queued' && !repo.runPredicates.isNeverStartedFailure(current))
+      (current.status !== 'queued' && !repo.runs.isNeverStartedFailure(current))
     ) {
       return 'not_claimable';
     }
@@ -162,7 +162,7 @@ async function claimRunForExecution(
       if (review?.decision !== 'pending') return 'review_rejected';
     }
     if (current.status === 'failed') {
-      await repo.integrations.cancelPendingRunFailedWebhooks(tx, runId);
+      await repo.security.cancelPendingRunFailedWebhooks(tx, runId);
     }
     const updated = await tx
       .update(schema.agentRuns)
@@ -176,7 +176,7 @@ async function claimRunForExecution(
       .where(
         and(
           eq(schema.agentRuns.id, runId),
-          or(eq(schema.agentRuns.status, 'queued'), repo.runPredicates.neverStartedFailureFilter()),
+          or(eq(schema.agentRuns.status, 'queued'), repo.runs.neverStartedFailureFilter()),
         ),
       )
       .returning({ id: schema.agentRuns.id });
@@ -265,7 +265,7 @@ export async function runAgentJob(
     .from(schema.agentRuns)
     .where(eq(schema.agentRuns.id, runId))
     .limit(1);
-  const retryingEnqueueFailure = repo.runPredicates.isNeverStartedFailure(run);
+  const retryingEnqueueFailure = repo.runs.isNeverStartedFailure(run);
   if (run === undefined || (!isActiveRunStatus(run.status) && !retryingEnqueueFailure)) {
     logger.info({ runId, status: run?.status }, 'run no longer pending, skipping');
     return;
@@ -435,7 +435,7 @@ export async function runAgentJob(
             const version =
               publishedVersion === null
                 ? null
-                : await repo.agentVersions.getAgentVersion(db, id, publishedVersion);
+                : await repo.agents.getAgentVersion(db, id, publishedVersion);
             if (publishedVersion !== null && version === null) {
               throw new Error(`agent ${id} version ${publishedVersion} not found`);
             }
@@ -644,7 +644,7 @@ export async function runAgentJob(
       > = liveAgents.length === 0
         ? new Map()
         : await repo.agents.getBoundSkillsByAgentIds(db, liveAgents);
-      const skillFileMap = await repo.skillFiles.getSkillFilesBySkillIds(db, [
+      const skillFileMap = await repo.servers.getSkillFilesBySkillIds(db, [
         ...new Set([...liveSkillRowsByAgent.values()].flat().map((row) => row.id)),
       ]);
       const skillsByAgent = new Map<string, WorkspaceSkill[]>(
@@ -652,7 +652,7 @@ export async function runAgentJob(
           id,
           def === null
             ? (liveSkillRowsByAgent.get(id) ?? []).map((row) => ({
-                ...repo.skills.toSkillDefinition(row),
+                ...repo.servers.toSkillDefinition(row),
                 files: (skillFileMap.get(row.id) ?? []).map(({ path, content }) => ({
                   path,
                   content,
@@ -679,22 +679,22 @@ export async function runAgentJob(
       const rules = runMemoryPolicy.injectRules
         ? definition
           ? definition.rules
-          : await repo.rules.listRules(db, agentId)
+          : await repo.agents.listRules(db, agentId)
         : [];
 
       const styleRows = definition
         ? definition.outputStyles
-        : await repo.outputStyles.listOutputStyles(db, agentId);
+        : await repo.agents.listOutputStyles(db, agentId);
       const { outputStyles, selectedOutputStyle } = toOutputStyleSelection(styleRows);
       const workflows =
         effectiveAgent.parentId === null
           ? definition
             ? definition.workflows
-            : await repo.workflows.listWorkflows(db, agentId)
+            : await repo.agents.listWorkflows(db, agentId)
           : [];
       const pluginBindings: Agent['pluginBindings'] = definition
         ? definition.agent.pluginBindings
-        : (await repo.plugins.listAgentPluginBindings(db, agentId)).map(
+        : (await repo.servers.listAgentPluginBindings(db, agentId)).map(
             ({ plugin, allowHooks, allowMcp }) => ({
               pluginId: plugin.id,
               allowHooks,
@@ -713,7 +713,7 @@ export async function runAgentJob(
               content: row.content,
               executable: row.executable,
             }))
-          : (await repo.hooks.listHookFiles(db, agentId)).map((row) => ({
+          : (await repo.agents.listHookFiles(db, agentId)).map((row) => ({
               path: row.path,
               content: row.content,
               executable: row.executable,
@@ -743,7 +743,7 @@ export async function runAgentJob(
         hookFiles,
         ...(runUiFormat === 'openui' && definition !== null
           ? {
-              openuiTools: repo.openui.listOpenUiToolsFromSnapshot(
+              openuiTools: repo.chat.listOpenUiToolsFromSnapshot(
                 effectiveAgent,
                 definition.resources.servers,
               ),
@@ -828,7 +828,7 @@ export async function runAgentJob(
         logger: runLog,
         questions: {
           request: async (event, expiresAt) => {
-            const question = await repo.questions.createQuestion(db, {
+            const question = await repo.runs.createQuestion(db, {
               runId,
               requestId: event.requestId,
               toolUseId: event.toolUseId,
@@ -854,17 +854,16 @@ export async function runAgentJob(
             }
             return question;
           },
-          list: () => repo.questions.listQuestions(db, runId),
-          close: (reason, requestId) => repo.questions.closeQuestions(db, runId, reason, requestId),
-          expireStale: () =>
-            repo.questions.expireStaleQuestions(db, { runId }).then(() => undefined),
+          list: () => repo.runs.listQuestions(db, runId),
+          close: (reason, requestId) => repo.runs.closeQuestions(db, runId, reason, requestId),
+          expireStale: () => repo.runs.expireStaleQuestions(db, { runId }).then(() => undefined),
         },
         ...(run.channelId === null
           ? {}
           : {
               instructions: {
-                list: () => repo.runInstructions.listPendingRunInstructions(db, runId),
-                markDelivered: (id) => repo.runInstructions.markRunInstructionDelivered(db, id),
+                list: () => repo.runs.listPendingRunInstructions(db, runId),
+                markDelivered: (id) => repo.runs.markRunInstructionDelivered(db, id),
               },
             }),
       });
@@ -1096,7 +1095,7 @@ export async function runAgentJob(
           .where(and(eq(schema.agentRuns.id, runId), eq(schema.agentRuns.status, 'running')))
           .returning({ id: schema.agentRuns.id });
         if (rows.length > 0) {
-          await repo.runInstructions.resetInstructionDeliveryForRun(tx, runId);
+          await repo.runs.resetInstructionDeliveryForRun(tx, runId);
         }
         return rows;
       });

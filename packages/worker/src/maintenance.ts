@@ -142,8 +142,8 @@ async function runOpsAlerts(input: {
   if (slo.enabled) {
     const since = new Date(now.getTime() - slo.windowMinutes * 60_000);
     const [runs, providerStats] = await Promise.all([
-      repo.observability.runWindowStats(input.db, since),
-      repo.observability.providerWindowStats(input.db, since),
+      repo.ops.runWindowStats(input.db, since),
+      repo.ops.providerWindowStats(input.db, since),
     ]);
     const queueWaits = queueCounts.flatMap((queue) =>
       queue.oldestWaitingMs === null ? [] : [queue.oldestWaitingMs],
@@ -173,7 +173,7 @@ async function runOpsAlerts(input: {
       });
     }
   }
-  const providers = await repo.modelProviders.listModelProviders(input.db);
+  const providers = await repo.platform.listModelProviders(input.db);
   for (const provider of providers) {
     if (!provider.enabled || provider.monthlyBudgetUsd === null) continue;
     const budget = Number(provider.monthlyBudgetUsd);
@@ -243,11 +243,8 @@ export async function runMaintenance(
     messageDays: settings?.messageDays ?? retain.messageDays,
     agentVersions: settings?.agentVersions ?? retain.agentVersions,
   };
-  const agentVersionsDeleted = await repo.maintenance.pruneAgentVersions(
-    db,
-    effective.agentVersions,
-  );
-  const providerLogsDeleted = await repo.modelProviders.pruneProviderRequestLogs(
+  const agentVersionsDeleted = await repo.ops.pruneAgentVersions(db, effective.agentVersions);
+  const providerLogsDeleted = await repo.platform.pruneProviderRequestLogs(
     db,
     new Date(Date.now() - effective.runDays * DAY_MS),
   );
@@ -266,16 +263,13 @@ export async function runMaintenance(
     }
   }
   const pruneOptions = { retainedMessageIds: [...retainedMessageIds] };
-  const runs = await repo.maintenance.pruneRuns(db, effective.runDays, pruneOptions);
-  const orphanMessagesDeleted = await repo.maintenance.pruneOrphanMessages(
+  const runs = await repo.ops.pruneRuns(db, effective.runDays, pruneOptions);
+  const orphanMessagesDeleted = await repo.ops.pruneOrphanMessages(
     db,
     effective.messageDays,
     pruneOptions,
   );
-  const prunedChannelMessages = await repo.maintenance.pruneChannelMessages(
-    db,
-    effective.messageDays,
-  );
+  const prunedChannelMessages = await repo.ops.pruneChannelMessages(db, effective.messageDays);
   let channelInputsCleaned = 0;
   for (const message of prunedChannelMessages) {
     try {

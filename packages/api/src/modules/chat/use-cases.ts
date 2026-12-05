@@ -221,7 +221,7 @@ export async function startRun(
       });
       return replayed(run);
     }
-    if (repo.runPredicates.isNeverStartedFailure(run)) {
+    if (repo.runs.isNeverStartedFailure(run)) {
       const storedText = await chatRepo.getRunUserMessageText(deps.db, run.id);
       if (storedText !== null) {
         const policyDecision = await enforceContentPolicy({
@@ -278,7 +278,7 @@ export async function startRun(
           });
           return replayed(latest);
         }
-        if (repo.runPredicates.isNeverStartedFailure(latest)) {
+        if (repo.runs.isNeverStartedFailure(latest)) {
           failRunEnqueue();
         }
         return replayed(latest);

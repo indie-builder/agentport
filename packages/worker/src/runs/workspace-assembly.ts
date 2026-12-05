@@ -68,7 +68,7 @@ export function createWorkspaceAssembly(deps: { db: Db; workspacesDir: string; l
     const uiFormat = uiFormatSchema.parse(agent.uiFormat);
     const openuiTools =
       uiFormat === 'openui'
-        ? (input.openuiTools ?? (await repo.openui.listOpenUiTools(deps.db, agent.id)))
+        ? (input.openuiTools ?? (await repo.chat.listOpenUiTools(deps.db, agent.id)))
         : [];
     const files = renderWorkspace(
       toWorkspaceInput({

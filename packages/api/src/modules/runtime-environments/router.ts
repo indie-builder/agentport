@@ -9,14 +9,14 @@ import { cursorOption, requireCursorPage } from '../../http/pagination.js';
 import { requestRuntimeEnvironmentBuild } from './use-cases.js';
 
 const os = implement(runtimeEnvironmentsContract).$context<RequestContext>();
-const envs = repo.runtimeEnvironments;
+const envs = repo.platform;
 
 async function authorizedEnvironment(
   context: RequestContext,
   id: string,
   permissionId: PermissionId,
   level: ResourceAccessLevel,
-): Promise<repo.runtimeEnvironments.RuntimeEnvironmentRow> {
+): Promise<repo.platform.RuntimeEnvironmentRow> {
   const row = await envs.getRuntimeEnvironmentRow(context.db, id);
   if (!row) fail('NOT_FOUND', NOT_FOUND_MESSAGES.runtimeEnvironment);
   await authorizeResourceAccess(

@@ -416,8 +416,8 @@ export async function executeEvalRun(input: {
     evalRun.definitionSnapshot ??
     (pinnedVersion === null
       ? null
-      : ((await repo.agentVersions.getAgentVersion(db, evalRun.agentId, pinnedVersion))
-          ?.definition ?? null));
+      : ((await repo.agents.getAgentVersion(db, evalRun.agentId, pinnedVersion))?.definition ??
+        null));
   if ((await evalRepo.getEvalRun(db, evalRunId))?.status !== 'running') return;
 
   const { denial, grants } = await loadUserAgentAccess(db, {

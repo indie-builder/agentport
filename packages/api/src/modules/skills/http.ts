@@ -15,7 +15,7 @@ export function registerSkillsHttp(app: Hono<HttpEnv>): void {
     async (c) => {
       const context = requestContext(c);
       const { id } = idParams.parse(c.req.param());
-      const row = await repo.skills.getSkill(context.db, id);
+      const row = await repo.servers.getSkill(context.db, id);
       if (!row) fail('NOT_FOUND', NOT_FOUND_MESSAGES.skill);
       if (row.status !== 'published') fail('NOT_FOUND', NOT_FOUND_MESSAGES.skill);
       await authorizeResourceAccess(
@@ -25,7 +25,7 @@ export function registerSkillsHttp(app: Hono<HttpEnv>): void {
         NOT_FOUND_MESSAGES.skill,
       );
       return attachmentResponse(
-        renderSkillMd(repo.skills.toSkillDefinition(row)),
+        renderSkillMd(repo.servers.toSkillDefinition(row)),
         'SKILL.md',
         'text/markdown; charset=utf-8',
       );

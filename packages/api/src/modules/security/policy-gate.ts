@@ -82,22 +82,18 @@ export async function enforceContentPolicy<T>(input: {
       const agent = await repo.agents.getAgent(input.db, input.agentId);
       const version =
         run?.model == null && agent?.publishedVersion != null && input.origin !== 'trial'
-          ? await repo.agentVersions.getAgentVersion(
-              input.db,
-              input.agentId,
-              agent.publishedVersion,
-            )
+          ? await repo.agents.getAgentVersion(input.db, input.agentId, agent.publishedVersion)
           : null;
       const model = run?.model ?? version?.definition?.agent.model ?? agent?.model ?? null;
-      providerId = await repo.modelProviders.selectProviderForModel(input.db, model);
+      providerId = await repo.platform.selectProviderForModel(input.db, model);
       if (providerId === null) {
-        providerId = await repo.modelProviders.selectProviderForModel(input.db, model, {
+        providerId = await repo.platform.selectProviderForModel(input.db, model, {
           allowExhausted: true,
         });
       }
     }
     const provider =
-      providerId === null ? null : await repo.modelProviders.getModelProvider(input.db, providerId);
+      providerId === null ? null : await repo.platform.getModelProvider(input.db, providerId);
     destination = providerRouteDestination(
       provider ?? envProviderDestination(input.anthropicBaseUrl),
     );

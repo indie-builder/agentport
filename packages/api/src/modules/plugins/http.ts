@@ -32,7 +32,7 @@ export function registerPluginsHttp(app: Hono<HttpEnv>): void {
       });
       const { files, ...input } = parsed.input;
       try {
-        const row = await repo.plugins.createPluginWithFiles(
+        const row = await repo.servers.createPluginWithFiles(
           context.db,
           toPluginWrite(input, undefined, requireUser(context).businessId),
           files,
@@ -60,7 +60,7 @@ export function registerPluginsHttp(app: Hono<HttpEnv>): void {
     async (c) => {
       const context = requestContext(c);
       const { id } = idParams.parse(c.req.param());
-      const row = await repo.plugins.getPlugin(context.db, id);
+      const row = await repo.servers.getPlugin(context.db, id);
       if (!row) fail('NOT_FOUND', NOT_FOUND_MESSAGES.plugin);
       await authorizeResourceAccess(
         context,
@@ -68,7 +68,7 @@ export function registerPluginsHttp(app: Hono<HttpEnv>): void {
         { kind: 'plugin', resourceId: row.id, ownerBusinessId: row.ownerBusinessId, level: 'read' },
         NOT_FOUND_MESSAGES.plugin,
       );
-      const files = await repo.plugins.listPluginFiles(context.db, row.id);
+      const files = await repo.servers.listPluginFiles(context.db, row.id);
       return attachmentResponse(
         new Uint8Array(encodePackageEntries(files)),
         `${row.slug}.zip`,

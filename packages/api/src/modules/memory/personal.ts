@@ -33,7 +33,7 @@ export async function readPersonalMemory(
   db: Database,
   businessId: string,
 ): Promise<PersonalMemory> {
-  const row = await repo.userPreferences.get(db, businessId);
+  const row = await repo.access.getUserPreference(db, businessId);
   return row === null
     ? { content: '', revision: 0, updatedAt: null }
     : {
@@ -55,13 +55,13 @@ export async function writePersonalMemoryLocked(input: {
   logger?: MemoryWriteLogger;
 }): Promise<PersonalMemoryWriteResult | null> {
   assertPersonalMemoryLimit(input.content);
-  const before = await repo.userPreferences.get(input.db, input.businessId);
+  const before = await repo.access.getUserPreference(input.db, input.businessId);
   if (input.expectedContent !== undefined && (before?.content ?? '') !== input.expectedContent) {
     fail('CONFLICT', '目标内容在审核后已被修改，请刷新后重试');
   }
 
   const saved = await input.db.transaction(async (tx) => {
-    const row = await repo.userPreferences.upsertWithRevision(
+    const row = await repo.access.upsertUserPreferenceWithRevision(
       tx,
       input.businessId,
       input.content,
@@ -123,8 +123,6 @@ export async function listPersonalMemoryVersions(
   businessId: string,
   options: { cursor?: string; limit: number },
 ): Promise<CursorPage<MemoryChange>> {
-  const page = requireCursorPage(
-    await repo.memoryChanges.listPersonalByUser(db, businessId, options),
-  );
-  return { items: page.items.map(repo.memoryChanges.toMemoryChange), nextCursor: page.nextCursor };
+  const page = requireCursorPage(await repo.memory.listPersonalChanges(db, businessId, options));
+  return { items: page.items.map(repo.memory.toMemoryChange), nextCursor: page.nextCursor };
 }

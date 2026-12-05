@@ -52,7 +52,7 @@ async function knowledgeItems(
   limit: number,
 ): Promise<SearchItem[]> {
   const access = await resourceAccessFilter(context, 'knowledge.read', 'knowledge_base', 'read');
-  const rows = await repo.search.searchKnowledgeBases(context.db, access, q, limit);
+  const rows = await repo.servers.searchKnowledgeBases(context.db, access, q, limit);
   return rows.map((row) => ({
     kind: 'knowledge',
     id: row.id,
@@ -67,7 +67,7 @@ async function serverItems(
   limit: number,
 ): Promise<SearchItem[]> {
   const access = await resourceAccessFilter(context, 'servers.read', 'server', 'read');
-  const rows = await repo.search.searchServers(context.db, access, q, limit);
+  const rows = await repo.servers.searchServers(context.db, access, q, limit);
   return rows.map((row) => ({
     kind: 'server',
     id: row.id,
@@ -82,7 +82,7 @@ async function skillItems(
   limit: number,
 ): Promise<SearchItem[]> {
   const access = await resourceAccessFilter(context, 'skills.read', 'skill', 'read');
-  const rows = await repo.search.searchSkills(context.db, access, q, limit);
+  const rows = await repo.servers.searchSkills(context.db, access, q, limit);
   return rows.map((row) => ({
     kind: 'skill',
     id: row.id,
@@ -97,7 +97,7 @@ async function pluginItems(
   limit: number,
 ): Promise<SearchItem[]> {
   const access = await resourceAccessFilter(context, 'plugins.read', 'plugin', 'read');
-  const rows = await repo.search.searchPlugins(context.db, access, q, limit);
+  const rows = await repo.servers.searchPlugins(context.db, access, q, limit);
   return rows.map((row) => ({
     kind: 'plugin',
     id: row.id,

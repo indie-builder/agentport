@@ -1,53 +1,48 @@
-import type {
-  IntegrationScope,
-  IntegrationSourceKind,
-  WebhookDirection,
-  WebhookEventType,
-} from '@agentport/shared';
 import {
+  apiToolApprovalModeSchema,
   integrationScopeSchema,
   integrationSourceKindSchema,
+  toolApprovalMethodSchema,
   webhookDirectionSchema,
   webhookEventTypeSchema,
 } from '@agentport/shared';
 import { sql } from 'drizzle-orm';
-import {
-  boolean,
-  check,
-  index,
-  integer,
-  pgTable,
-  text,
-  timestamp,
-  uniqueIndex,
-} from 'drizzle-orm/pg-core';
+import { boolean, check, index, integer, pgTable, text, uniqueIndex } from 'drizzle-orm/pg-core';
 import { agents } from './agents.js';
+import {
+  createdAtCol,
+  enumCol,
+  fk,
+  fkNull,
+  idPk,
+  inCheck,
+  sqlList,
+  timestamps,
+  ts,
+  tsNow,
+} from './helpers.js';
+import { apiTools, servers } from './platform.js';
 
 export const apiTokens = pgTable(
   'api_tokens',
   {
-    id: text('id').primaryKey(),
+    id: idPk(),
     name: text('name').notNull(),
     tokenHash: text('token_hash').notNull(),
     tokenPrefix: text('token_prefix').notNull(),
-    scopes: text('scopes', {
-      enum: integrationScopeSchema.options as [IntegrationScope, ...IntegrationScope[]],
-    })
-      .array()
-      .notNull(),
+    scopes: enumCol('scopes', integrationScopeSchema.options).array().notNull(),
     ownerBusinessId: text('owner_business_id').notNull(),
-    expiresAt: timestamp('expires_at', { withTimezone: true }),
-    revokedAt: timestamp('revoked_at', { withTimezone: true }),
-    lastUsedAt: timestamp('last_used_at', { withTimezone: true }),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    expiresAt: ts('expires_at'),
+    revokedAt: ts('revoked_at'),
+    lastUsedAt: ts('last_used_at'),
+    ...timestamps(),
   },
   (t) => [
     uniqueIndex('api_tokens_token_hash_idx').on(t.tokenHash),
     index('api_tokens_owner_idx').on(t.ownerBusinessId),
     check(
       'api_tokens_scopes_check',
-      sql`cardinality(${t.scopes}) > 0 and ${t.scopes} <@ array[${sql.raw(integrationScopeSchema.options.map((option) => `'${option}'`).join(', '))}]::text[]`,
+      sql`cardinality(${t.scopes}) > 0 and ${t.scopes} <@ array[${sqlList(integrationScopeSchema.options)}]::text[]`,
     ),
   ],
 );
@@ -55,31 +50,23 @@ export const apiTokens = pgTable(
 export const webhookEndpoints = pgTable(
   'webhook_endpoints',
   {
-    id: text('id').primaryKey(),
+    id: idPk(),
     name: text('name').notNull(),
-    direction: text('direction', {
-      enum: webhookDirectionSchema.options as [WebhookDirection, ...WebhookDirection[]],
-    }).notNull(),
-    agentId: text('agent_id').references(() => agents.id, { onDelete: 'cascade' }),
+    direction: enumCol('direction', webhookDirectionSchema.options).notNull(),
+    agentId: fkNull('agent_id', () => agents.id, 'cascade'),
     url: text('url'),
     secretEncrypted: text('secret_encrypted').notNull(),
-    events: text('events', {
-      enum: webhookEventTypeSchema.options as [WebhookEventType, ...WebhookEventType[]],
-    })
-      .array()
-      .notNull()
-      .default([]),
+    events: enumCol('events', webhookEventTypeSchema.options).array().notNull().default([]),
     enabled: boolean('enabled').notNull().default(true),
     ownerBusinessId: text('owner_business_id').notNull(),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
+    ...timestamps(),
   },
   (t) => [
     index('webhook_endpoints_owner_idx').on(t.ownerBusinessId),
     index('webhook_endpoints_direction_idx').on(t.direction),
     check(
       'webhook_endpoints_events_check',
-      sql`${t.events} <@ array[${sql.raw(webhookEventTypeSchema.options.map((option) => `'${option}'`).join(', '))}]::text[]`,
+      sql`${t.events} <@ array[${sqlList(webhookEventTypeSchema.options)}]::text[]`,
     ),
     check(
       'webhook_endpoints_direction_check',
@@ -91,32 +78,24 @@ export const webhookEndpoints = pgTable(
 export const webhookDeliveries = pgTable(
   'webhook_deliveries',
   {
-    id: text('id').primaryKey(),
-    endpointId: text('endpoint_id')
-      .notNull()
-      .references(() => webhookEndpoints.id, { onDelete: 'cascade' }),
-    eventType: text('event_type', {
-      enum: webhookEventTypeSchema.options as [WebhookEventType, ...WebhookEventType[]],
-    }).notNull(),
+    id: idPk(),
+    endpointId: fk('endpoint_id', () => webhookEndpoints.id),
+    eventType: enumCol('event_type', webhookEventTypeSchema.options).notNull(),
     sourceId: text('source_id').notNull(),
     payload: text('payload').notNull(),
     status: text('status', { enum: ['pending', 'delivering', 'succeeded', 'failed'] })
       .notNull()
       .default('pending'),
     attempts: integer('attempts').notNull().default(0),
-    nextAttemptAt: timestamp('next_attempt_at', { withTimezone: true }).notNull().defaultNow(),
+    nextAttemptAt: tsNow('next_attempt_at'),
     lastError: text('last_error'),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
-    updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-    deliveredAt: timestamp('delivered_at', { withTimezone: true }),
+    ...timestamps(),
+    deliveredAt: ts('delivered_at'),
   },
   (t) => [
     uniqueIndex('webhook_deliveries_event_idx').on(t.endpointId, t.eventType, t.sourceId),
     index('webhook_deliveries_status_next_idx').on(t.status, t.nextAttemptAt),
-    check(
-      'webhook_deliveries_event_type_check',
-      sql`${t.eventType} in (${sql.raw(webhookEventTypeSchema.options.map((option) => `'${option}'`).join(', '))})`,
-    ),
+    inCheck('webhook_deliveries_event_type_check', t.eventType, webhookEventTypeSchema.options),
     check(
       'webhook_deliveries_status_check',
       sql`${t.status} in ('pending', 'delivering', 'succeeded', 'failed')`,
@@ -127,24 +106,52 @@ export const webhookDeliveries = pgTable(
 export const externalRequestKeys = pgTable(
   'external_request_keys',
   {
-    id: text('id').primaryKey(),
-    sourceKind: text('source_kind', {
-      enum: integrationSourceKindSchema.options as [
-        IntegrationSourceKind,
-        ...IntegrationSourceKind[],
-      ],
-    }).notNull(),
+    id: idPk(),
+    sourceKind: enumCol('source_kind', integrationSourceKindSchema.options).notNull(),
     sourceId: text('source_id').notNull(),
     idempotencyKey: text('idempotency_key').notNull(),
     requestHash: text('request_hash').notNull(),
     runId: text('run_id'),
-    createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+    ...createdAtCol(),
   },
   (t) => [
     uniqueIndex('external_request_keys_key_idx').on(t.sourceKind, t.sourceId, t.idempotencyKey),
-    check(
+    inCheck(
       'external_request_keys_source_kind_check',
-      sql`${t.sourceKind} in (${sql.raw(integrationSourceKindSchema.options.map((option) => `'${option}'`).join(', '))})`,
+      t.sourceKind,
+      integrationSourceKindSchema.options,
+    ),
+  ],
+);
+
+export const toolApprovalPolicies = pgTable(
+  'tool_approval_policies',
+  {
+    id: idPk(),
+    agentId: fkNull('agent_id', () => agents.id, 'cascade'),
+    serverId: fkNull('server_id', () => servers.id, 'cascade'),
+    toolId: fkNull('tool_id', () => apiTools.id, 'cascade'),
+    role: text('role'),
+    httpMethod: enumCol('http_method', toolApprovalMethodSchema.options),
+    pathTemplate: text('path_template'),
+    approvalMode: enumCol('approval_mode', apiToolApprovalModeSchema.options).notNull(),
+    enabled: boolean('enabled').notNull().default(true),
+    version: integer('version').notNull().default(1),
+    createdBy: text('created_by').notNull(),
+    ...createdAtCol(),
+    updatedBy: text('updated_by').notNull(),
+    updatedAt: tsNow('updated_at'),
+  },
+  (t) => [
+    index('tool_approval_policies_lookup_idx').on(t.enabled, t.serverId, t.agentId),
+    inCheck(
+      'tool_approval_policies_approval_mode_check',
+      t.approvalMode,
+      apiToolApprovalModeSchema.options,
+    ),
+    check(
+      'tool_approval_policies_role_check',
+      sql`${t.role} is null or ${t.role} ~ '^(platform:[A-Za-z0-9_]+|agent:(owner|maintainer|user)|channel:(owner|admin|member|viewer)|service:(system|mcp))$'`,
     ),
   ],
 );

@@ -74,7 +74,7 @@ export async function evaluateLockedApproval(
     method: tool.method,
     pathTemplate: tool.pathTemplate,
   };
-  const rules = await repo.toolApprovalPolicies.listEnabledForTool(tx, selected);
+  const rules = await repo.security.listEnabledToolPoliciesForTool(tx, selected);
   const decision = evaluateToolApproval(apiToolApprovalModeSchema.parse(tool.approvalMode), rules, {
     ...selected,
     baseUrl: tool.baseUrl,

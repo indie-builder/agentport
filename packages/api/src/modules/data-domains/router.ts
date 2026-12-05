@@ -20,7 +20,7 @@ import {
 } from './use-cases.js';
 
 const os = implement(dataDomainsContract).$context<RequestContext>();
-const domains = repo.dataDomains;
+const domains = repo.platform;
 
 type DataDomainRow = NonNullable<Awaited<ReturnType<typeof domains.getDataDomain>>>;
 type DataDomainVersionRow = NonNullable<Awaited<ReturnType<typeof domains.getDataDomainVersion>>>;

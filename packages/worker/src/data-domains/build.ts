@@ -131,12 +131,12 @@ async function runDataDomainBuild(
   job: DataDomainBuildJob,
 ): Promise<void> {
   const { dataDomainId, versionId } = job;
-  const version = await repo.dataDomains.getDataDomainVersion(deps.db, versionId);
+  const version = await repo.platform.getDataDomainVersion(deps.db, versionId);
   if (!version || version.dataDomainId !== dataDomainId) {
     deps.logger.warn({ dataDomainId, versionId }, 'data domain build job does not match version');
     return;
   }
-  const claimed = await repo.dataDomains.claimDataDomainVersionBuild(deps.db, versionId);
+  const claimed = await repo.platform.claimDataDomainVersionBuild(deps.db, versionId);
   if (claimed === null) return;
 
   let secrets: string[] = [];
@@ -146,18 +146,18 @@ async function runDataDomainBuild(
     sourceTruncated = false,
   ): Promise<void> => {
     const text = scrub([buildLog, reason].filter((part) => part !== '').join('\n'), secrets);
-    await repo.dataDomains
+    await repo.platform
       .appendDataDomainVersionLog(deps.db, versionId, text, sourceTruncated)
       .catch(() => {
         deps.logger.warn({ dataDomainId, versionId }, 'data domain build log append failed');
       });
-    await repo.dataDomains.failDataDomainVersionBuild(deps.db, versionId, 'building');
+    await repo.platform.failDataDomainVersionBuild(deps.db, versionId, 'building');
     deps.logger.warn({ dataDomainId, versionId }, 'data domain build failed');
   };
 
-  let domain: Awaited<ReturnType<typeof repo.dataDomains.getDataDomain>>;
+  let domain: Awaited<ReturnType<typeof repo.platform.getDataDomain>>;
   try {
-    domain = await repo.dataDomains.getDataDomain(deps.db, claimed.dataDomainId);
+    domain = await repo.platform.getDataDomain(deps.db, claimed.dataDomainId);
   } catch {
     await failBuild('数据域读取失败');
     return;
@@ -227,7 +227,7 @@ async function runDataDomainBuild(
 
   const buildLog = scrub(parsed.data.log, secrets);
   try {
-    await repo.dataDomains.appendDataDomainVersionLog(
+    await repo.platform.appendDataDomainVersionLog(
       deps.db,
       versionId,
       buildLog,
@@ -238,11 +238,7 @@ async function runDataDomainBuild(
     return;
   }
   try {
-    await repo.dataDomains.completeDataDomainVersionBuild(
-      deps.db,
-      versionId,
-      parsed.data.mdlManifest,
-    );
+    await repo.platform.completeDataDomainVersionBuild(deps.db, versionId, parsed.data.mdlManifest);
   } catch {
     await failBuild('构建结果写入失败');
   }
@@ -296,9 +292,9 @@ export function startDataDomainBuildReconciler(input: {
 
 async function reconcileStaleDataDomainBuilds(db: Database, logger: Logger): Promise<void> {
   const olderThan = new Date(Date.now() - STALE_BUILDING_MS);
-  const stale = await repo.dataDomains.listStaleBuildingDataDomainVersions(db, olderThan);
+  const stale = await repo.platform.listStaleBuildingDataDomainVersions(db, olderThan);
   for (const version of stale) {
-    const failed = await repo.dataDomains.failStaleDataDomainVersionBuild(
+    const failed = await repo.platform.failStaleDataDomainVersionBuild(
       db,
       version.id,
       olderThan,

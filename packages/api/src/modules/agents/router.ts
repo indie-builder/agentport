@@ -47,7 +47,7 @@ import {
 import { renderAgentWorkspace } from './workspace.js';
 import { toAgentPatch, unsupportedAllowedTool } from './write.js';
 
-type HookFileRow = Awaited<ReturnType<typeof allRepo.hooks.listHookFiles>>[number];
+type HookFileRow = Awaited<ReturnType<typeof allRepo.agents.listHookFiles>>[number];
 function toHookFile(row: HookFileRow) {
   return {
     id: row.id,
@@ -59,7 +59,7 @@ function toHookFile(row: HookFileRow) {
     updatedAt: row.updatedAt.toISOString(),
   };
 }
-type OutputStyleRow = Awaited<ReturnType<typeof allRepo.outputStyles.listOutputStyles>>[number];
+type OutputStyleRow = Awaited<ReturnType<typeof allRepo.agents.listOutputStyles>>[number];
 function toOutputStyle(row: OutputStyleRow) {
   return {
     id: row.id,
@@ -100,7 +100,7 @@ async function validateDefinition(
   const subAgentError = await validateSubAgents(context.db, current.id, agent.subAgentIds);
   if (subAgentError) invalid(subAgentError);
   await authorizeSubAgentBindings(context, agent.subAgentIds);
-  await allRepo.agentDefinitions.assertDefinitionResources(context.db, definition);
+  await allRepo.agents.assertDefinitionResources(context.db, definition);
 }
 
 function invalid(message: string) {
@@ -277,7 +277,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
     const [serverIds, skillIds, pluginBindings] = await Promise.all([
       repo.getAgentServerIds(context.db, source.id),
       repo.getAgentSkillIds(context.db, source.id),
-      allRepo.plugins.listAgentPluginBindingInputs(context.db, [source.id]),
+      allRepo.servers.listAgentPluginBindingInputs(context.db, [source.id]),
     ]);
     await authorizeBoundResources(context, {
       serverIds,
@@ -549,7 +549,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
     try {
       const row =
         !updatesConfig && !updatesBindings && input.enabled !== undefined
-          ? await allRepo.agentDefinitions.setAgentEnabled(context.db, current.id, input.enabled)
+          ? await allRepo.agents.setAgentEnabled(context.db, current.id, input.enabled)
           : await repo.updateAgent(
               context.db,
               routeInput.params.id,
@@ -580,13 +580,13 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
   publish: os.publish.handler(async ({ context, input: routeInput }) => {
     const principal = requireUser(context);
     const current = await authorizedAgent(context, routeInput.params.id, 'agents.publish');
-    const definition = await allRepo.agentDefinitions.loadLiveDefinition(context.db, current.id);
+    const definition = await allRepo.agents.loadLiveDefinition(context.db, current.id);
     if (!definition) return notFound('agent');
     await validateDefinition(context, current, definition);
     const canReadConfig = (await agentAccess(context, current.id)).permissionIds.includes(
       'agents.config.read',
     );
-    const row = await allRepo.agentDefinitions.publishCurrent(
+    const row = await allRepo.agents.publishCurrent(
       context.db,
       current.id,
       routeInput.body.note ?? null,
@@ -610,7 +610,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
     const canReadConfig = (await agentAccess(context, current.id)).permissionIds.includes(
       'agents.config.read',
     );
-    const row = await allRepo.agentDefinitions.setAgentEnabled(context.db, current.id, false);
+    const row = await allRepo.agents.setAgentEnabled(context.db, current.id, false);
     if (!row) return notFound('agent');
     await allRepo.audit.writeAudit(context.db, context.log, {
       actor: principal.businessId,
@@ -628,7 +628,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
     const current = await authorizedAgent(context, routeInput.params.id, 'agents.config.update');
     await authorizeAgent(context, current, 'agents.read');
     await authorizeAgent(context, current, 'agents.use');
-    const definition = await allRepo.agentDefinitions.loadLiveDefinition(context.db, current.id);
+    const definition = await allRepo.agents.loadLiveDefinition(context.db, current.id);
     if (!definition) return notFound('agent');
     await validateDefinition(context, current, definition);
     await requireRunQueueCapacity();
@@ -704,7 +704,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
     await authorizeAgent(context, current, 'agents.files.read');
     if (
       current.hooksEnabled ||
-      (await allRepo.hooks.listHookFiles(context.db, current.id)).length > 0
+      (await allRepo.agents.listHookFiles(context.db, current.id)).length > 0
     ) {
       await authorizeObject(
         context,
@@ -720,7 +720,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
     const [serversByAgent, skillsByAgent, pluginBindings] = await Promise.all([
       repo.getBoundServersByAgentIds(context.db, agentIds),
       repo.getBoundSkillsByAgentIds(context.db, agentIds),
-      allRepo.plugins.listAgentPluginBindings(context.db, current.id),
+      allRepo.servers.listAgentPluginBindings(context.db, current.id),
     ]);
     await authorizeBoundResources(context, {
       serverIds: [...new Set([...serversByAgent.values()].flat().map((row) => row.id))],
@@ -737,13 +737,13 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
     const current = await repo.getAgent(context.db, routeInput.params.id);
     if (!current) return notFound('agent');
     await authorizeAgent(context, current, 'agents.versions.read');
-    return allRepo.agentVersions.listAgentVersions(context.db, current.id);
+    return allRepo.agents.listAgentVersions(context.db, current.id);
   }),
   version: os.version.handler(async ({ context, input: routeInput }) => {
     const current = await repo.getAgent(context.db, routeInput.params.id);
     if (!current) return notFound('agent');
     await authorizeAgent(context, current, 'agents.versions.read');
-    const row = await allRepo.agentVersions.getAgentVersion(
+    const row = await allRepo.agents.getAgentVersion(
       context.db,
       current.id,
       routeInput.params.version,
@@ -800,7 +800,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
     const canReadConfig = (await agentAccess(context, current.id)).permissionIds.includes(
       'agents.config.read',
     );
-    const target = await allRepo.agentVersions.getAgentVersion(
+    const target = await allRepo.agents.getAgentVersion(
       context.db,
       current.id,
       routeInput.body.version,
@@ -816,7 +816,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
         runtimeEnvironmentId: target.definition.resources.runtimeEnvironment?.id,
       });
       await validateDefinition(context, current, target.definition);
-      const row = await allRepo.agentDefinitions
+      const row = await allRepo.agents
         .publishDefinition(
           context.db,
           current.id,
@@ -971,7 +971,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
   }),
   rules: os.rules.handler(async ({ context, input: routeInput }) => {
     const row = await authorizedAgent(context, routeInput.params.id, 'agents.rules.read');
-    const rows = await allRepo.rules.listRules(context.db, row.id);
+    const rows = await allRepo.agents.listRules(context.db, row.id);
     return rows.map((r) => ({
       id: r.id,
       agentId: r.agentId,
@@ -1081,19 +1081,19 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
   }),
   outputStyles: os.outputStyles.handler(async ({ context, input: routeInput }) => {
     const row = await authorizedAgent(context, routeInput.params.id, 'agents.styles.read');
-    const rows = await allRepo.outputStyles.listOutputStyles(context.db, row.id);
+    const rows = await allRepo.agents.listOutputStyles(context.db, row.id);
     return rows.map(toOutputStyle);
   }),
   writeOutputStyle: os.writeOutputStyle.handler(async ({ context, input: routeInput }) => {
     const principal = requireUser(context);
     const agent = await authorizedAgent(context, routeInput.params.id, 'agents.styles.write');
-    const row = await allRepo.agentVersions.retryOnVersionConflict(() =>
+    const row = await allRepo.agents.retryOnVersionConflict(() =>
       context.db.transaction(async (tx) => {
-        const written = await allRepo.outputStyles.upsertOutputStyle(tx, agent.id, {
+        const written = await allRepo.agents.upsertOutputStyle(tx, agent.id, {
           slug: routeInput.params.slug,
           ...routeInput.body,
         });
-        await allRepo.agentDefinitions.recordDraftVersionTx(tx, agent.id, null);
+        await allRepo.agents.recordDraftVersionTx(tx, agent.id, null);
         return written;
       }),
     );
@@ -1110,15 +1110,15 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
   unselectOutputStyle: os.unselectOutputStyle.handler(async ({ context, input: routeInput }) => {
     const principal = requireUser(context);
     const agent = await authorizedAgent(context, routeInput.params.id, 'agents.styles.write');
-    const ok = await allRepo.agentVersions.retryOnVersionConflict(() =>
+    const ok = await allRepo.agents.retryOnVersionConflict(() =>
       context.db.transaction(async (tx) => {
-        const unselected = await allRepo.outputStyles.unselectOutputStyle(
+        const unselected = await allRepo.agents.unselectOutputStyle(
           tx,
           agent.id,
           routeInput.params.slug,
         );
         if (!unselected) return false;
-        await allRepo.agentDefinitions.recordDraftVersionTx(tx, agent.id, null);
+        await allRepo.agents.recordDraftVersionTx(tx, agent.id, null);
         return true;
       }),
     );
@@ -1136,15 +1136,15 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
   deleteOutputStyle: os.deleteOutputStyle.handler(async ({ context, input: routeInput }) => {
     const principal = requireUser(context);
     const agent = await authorizedAgent(context, routeInput.params.id, 'agents.styles.write');
-    const removed = await allRepo.agentVersions.retryOnVersionConflict(() =>
+    const removed = await allRepo.agents.retryOnVersionConflict(() =>
       context.db.transaction(async (tx) => {
-        const deleted = await allRepo.outputStyles.deleteOutputStyle(
+        const deleted = await allRepo.agents.deleteOutputStyle(
           tx,
           agent.id,
           routeInput.params.slug,
         );
         if (!deleted) return false;
-        await allRepo.agentDefinitions.recordDraftVersionTx(tx, agent.id, null);
+        await allRepo.agents.recordDraftVersionTx(tx, agent.id, null);
         return true;
       }),
     );
@@ -1161,7 +1161,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
   }),
   hooks: os.hooks.handler(async ({ context, input: routeInput }) => {
     const agent = await authorizedAgent(context, routeInput.params.id, 'agents.hooks.read');
-    const files = await allRepo.hooks.listHookFiles(context.db, agent.id);
+    const files = await allRepo.agents.listHookFiles(context.db, agent.id);
     return {
       enabled: agent.hooksEnabled,
       config: agent.hooksConfig,
@@ -1171,14 +1171,14 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
   writeHooksSettings: os.writeHooksSettings.handler(async ({ context, input: routeInput }) => {
     const principal = requireUser(context);
     const agent = await authorizedAgent(context, routeInput.params.id, 'agents.hooks.write');
-    const updated = await allRepo.agentVersions.retryOnVersionConflict(() =>
+    const updated = await allRepo.agents.retryOnVersionConflict(() =>
       context.db.transaction(async (tx) => {
-        const ok = await allRepo.hooks.updateHooksSettings(tx, agent.id, {
+        const ok = await allRepo.agents.updateHooksSettings(tx, agent.id, {
           enabled: routeInput.body.enabled,
           config: routeInput.body.config,
         });
         if (!ok) return false;
-        await allRepo.agentDefinitions.recordDraftVersionTx(tx, agent.id, null);
+        await allRepo.agents.recordDraftVersionTx(tx, agent.id, null);
         return true;
       }),
     );
@@ -1191,7 +1191,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
       status: 'ok',
       requestId: context.requestId,
     });
-    const files = await allRepo.hooks.listHookFiles(context.db, agent.id);
+    const files = await allRepo.agents.listHookFiles(context.db, agent.id);
     return {
       enabled: routeInput.body.enabled,
       config: routeInput.body.config,
@@ -1201,17 +1201,17 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
   writeHookFile: os.writeHookFile.handler(async ({ context, input: routeInput }) => {
     const principal = requireUser(context);
     const agent = await authorizedAgent(context, routeInput.params.id, 'agents.hooks.write');
-    const existing = await allRepo.hooks.listHookFiles(context.db, agent.id);
+    const existing = await allRepo.agents.listHookFiles(context.db, agent.id);
     if (
       existing.length >= AGENT_HOOK_FILE_LIMIT &&
       !existing.some((file) => file.path === routeInput.body.path)
     ) {
       fail('INVALID_INPUT', `hook 脚本最多 ${AGENT_HOOK_FILE_LIMIT} 个，请先删除不用的脚本`);
     }
-    const row = await allRepo.agentVersions.retryOnVersionConflict(() =>
+    const row = await allRepo.agents.retryOnVersionConflict(() =>
       context.db.transaction(async (tx) => {
-        const written = await allRepo.hooks.upsertHookFile(tx, agent.id, routeInput.body);
-        await allRepo.agentDefinitions.recordDraftVersionTx(tx, agent.id, null);
+        const written = await allRepo.agents.upsertHookFile(tx, agent.id, routeInput.body);
+        await allRepo.agents.recordDraftVersionTx(tx, agent.id, null);
         return written;
       }),
     );
@@ -1228,11 +1228,11 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
   deleteHookFile: os.deleteHookFile.handler(async ({ context, input: routeInput }) => {
     const principal = requireUser(context);
     const agent = await authorizedAgent(context, routeInput.params.id, 'agents.hooks.write');
-    const removed = await allRepo.agentVersions.retryOnVersionConflict(() =>
+    const removed = await allRepo.agents.retryOnVersionConflict(() =>
       context.db.transaction(async (tx) => {
-        const deleted = await allRepo.hooks.deleteHookFile(tx, agent.id, routeInput.query.path);
+        const deleted = await allRepo.agents.deleteHookFile(tx, agent.id, routeInput.query.path);
         if (!deleted) return false;
-        await allRepo.agentDefinitions.recordDraftVersionTx(tx, agent.id, null);
+        await allRepo.agents.recordDraftVersionTx(tx, agent.id, null);
         return true;
       }),
     );
@@ -1257,7 +1257,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
   setMember: os.setMember.handler(async ({ context, input: routeInput }) => {
     const principal = requireUser(context);
     const row = await authorizedAgent(context, routeInput.params.id, 'agents.members.manage');
-    if (!(await allRepo.accounts.hasBusinessHistory(context.db, routeInput.params.businessId))) {
+    if (!(await allRepo.access.hasBusinessHistory(context.db, routeInput.params.businessId))) {
       return invalid('该业务 ID 尚未登记为人员，无法授权；请先在账户中添加该人员');
     }
     const member = await allRepo.access.setAgentMember(context.db, row.id, {
@@ -1315,7 +1315,7 @@ export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.ro
     const row = await repo.getAgent(context.db, routeInput.query.agentId);
     if (!row) return notFound('agent');
     await authorizeAgent(context, row, 'agents.members.manage');
-    return allRepo.accounts.listIdentities(context.db, {
+    return allRepo.access.listIdentities(context.db, {
       limit: routeInput.query.limit,
       offset: routeInput.query.offset,
       ...(routeInput.query.q === undefined ? {} : { q: routeInput.query.q }),

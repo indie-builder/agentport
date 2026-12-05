@@ -20,7 +20,7 @@ async function failQueuedRunEnqueue(db: Database, runId: string): Promise<boolea
       { error: '消息入队失败，请重新发送。', errorKind: 'infra', includeNeverStarted: false },
       async (tx, row) => {
         if (row.channelId !== null) {
-          await repo.runInstructions.requeueUndeliveredInstructionWakes(tx, {
+          await repo.runs.requeueUndeliveredInstructionWakes(tx, {
             runId: row.id,
             agentId: row.agentId,
           });

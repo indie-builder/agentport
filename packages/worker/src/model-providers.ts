@@ -24,7 +24,7 @@ export async function resolveProviderUpstreams(
   const [approval, conversation, history] = await Promise.all([
     repo.security.getApprovedPolicyApprovalForRun(db, runId),
     repo.security.getApprovedPolicyApprovalForConversation(db, resolvedConversationId),
-    repo.modelProviders.listHistoricalProviderDestinations(db, resolvedConversationId, runId),
+    repo.platform.listHistoricalProviderDestinations(db, resolvedConversationId, runId),
   ]);
   const destination = (conversation ?? approval ?? history[0])?.destination;
   if (
@@ -40,7 +40,7 @@ export async function resolveProviderUpstreams(
   ) {
     return { routed: false };
   }
-  const providers = (await repo.modelProviders.listEnabledModelProviders(db)).filter(
+  const providers = (await repo.platform.listEnabledModelProviders(db)).filter(
     (provider) =>
       (model === undefined || provider.models.includes(model)) &&
       (destination === undefined || providerRouteMatches(destination, provider)),
@@ -53,7 +53,7 @@ export async function resolveProviderUpstreams(
   const candidates = await Promise.all(
     providers.map(async (provider) => {
       if (provider.monthlyBudgetUsd !== null) {
-        const usage = await repo.modelProviders.providerUsageForModel(db, provider.id, month);
+        const usage = await repo.platform.providerUsageForModel(db, provider.id, month);
         if (usage.costUsd >= Number(provider.monthlyBudgetUsd)) return null;
       }
       try {

@@ -18,7 +18,7 @@ interface SyncStaleRuntimeEnvironmentsDeps {
   listStale: (
     currentBaseImageId: string,
     sandboxImage: string,
-  ) => Promise<repo.runtimeEnvironments.StaleOnlineRuntimeEnvironment[]>;
+  ) => Promise<repo.platform.StaleOnlineRuntimeEnvironment[]>;
   enqueueBuild: (environmentId: string, baseImageId: string) => Promise<{ id: string } | null>;
   failBuild: (versionId: string, error: string) => Promise<unknown>;
   queue: RuntimeEnvironmentSyncQueueLike;

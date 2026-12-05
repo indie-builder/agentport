@@ -8,7 +8,7 @@ import { isPgCode } from '../../http/errors.js';
 import { type Db, type PluginRow, pluginFiles, toApi, toPluginWrite } from './api.js';
 import { parsePluginFiles } from './parse.js';
 
-const repo = pluginRepo.plugins;
+const repo = pluginRepo.servers;
 type PluginWriteDependencies = {
   context: RequestContext;
   db: Db;

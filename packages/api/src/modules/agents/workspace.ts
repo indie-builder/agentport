@@ -94,11 +94,11 @@ export async function renderAgentWorkspace(
       return { name: row.name, entry: toEntry(row, secretKeys, app.config.SANDBOX_API_URL) };
     }),
   );
-  const skillFiles = await repo.skillFiles.getSkillFilesBySkillIds(app.db, [
+  const skillFiles = await repo.servers.getSkillFilesBySkillIds(app.db, [
     ...new Set([...skills, ...[...childSkills.values()].flat()].map((s) => s.id)),
   ]);
   const withFiles = (s: (typeof skills)[number]) => ({
-    ...repo.skills.toSkillDefinition(s),
+    ...repo.servers.toSkillDefinition(s),
     files: (skillFiles.get(s.id) ?? []).map((f) => ({ path: f.path, content: f.content })),
   });
   const skillsWithFiles = skills.map(withFiles);
@@ -108,23 +108,23 @@ export async function renderAgentWorkspace(
     serverNames: (serversByAgent.get(row.id) ?? []).map((server) => server.name),
   }));
   const memoryPolicy = resolveWorkspaceMemoryPolicy(agent.memoryPolicy, { mode: 'preview' });
-  const rules = memoryPolicy.injectRules ? await repo.rules.listRules(app.db, agent.id) : [];
+  const rules = memoryPolicy.injectRules ? await repo.agents.listRules(app.db, agent.id) : [];
   const workflows =
-    agent.parentId === null ? await repo.workflows.listWorkflows(app.db, agent.id) : [];
+    agent.parentId === null ? await repo.agents.listWorkflows(app.db, agent.id) : [];
   const hookFiles = agent.hooksEnabled
-    ? (await repo.hooks.listHookFiles(app.db, agent.id)).map((file) => ({
+    ? (await repo.agents.listHookFiles(app.db, agent.id)).map((file) => ({
         path: file.path,
         content: file.content,
         executable: file.executable,
       }))
     : [];
-  const styleRows = await repo.outputStyles.listOutputStyles(app.db, agent.id);
+  const styleRows = await repo.agents.listOutputStyles(app.db, agent.id);
   const { outputStyles, selectedOutputStyle } = toOutputStyleSelection(styleRows);
   const openuiTools =
-    agent.uiFormat === 'openui' ? await repo.openui.listOpenUiTools(app.db, agent.id) : [];
+    agent.uiFormat === 'openui' ? await repo.chat.listOpenUiTools(app.db, agent.id) : [];
   const pluginBindings =
-    agent.parentId === null ? await repo.plugins.listAgentPluginBindings(app.db, agent.id) : [];
-  const pluginFiles = await repo.plugins.getPluginFilesByPluginIds(
+    agent.parentId === null ? await repo.servers.listAgentPluginBindings(app.db, agent.id) : [];
+  const pluginFiles = await repo.servers.getPluginFilesByPluginIds(
     app.db,
     pluginBindings.map(({ plugin }) => plugin.id),
   );

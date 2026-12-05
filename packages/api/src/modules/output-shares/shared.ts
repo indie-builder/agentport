@@ -5,7 +5,7 @@ import { bearerToken, tokenMatches } from '../../http/bearer.js';
 import { actorOf, type RequestContext } from '../../http/context.js';
 import { readWorkspaceOutput } from '../../lib/outputs.js';
 
-export type OutputShareRow = repo.outputShares.OutputShareRow;
+export type OutputShareRow = repo.chat.OutputShareRow;
 
 export async function toOutputShare(
   row: Pick<
@@ -45,7 +45,7 @@ export async function resolveSharedFile(
 ): Promise<{ row: OutputShareRow; file: OutputFile; data: Buffer } | null> {
   const token = bearerToken(context.request.headers.get('authorization') ?? undefined);
   if (token === undefined) return null;
-  const row = await repo.outputShares.findActiveById(context.db, id);
+  const row = await repo.chat.findActiveOutputShareById(context.db, id);
   if (row === null || !tokenMatches(row.tokenHash, token, sha256Hex)) return null;
 
   const conversation = await repo.chat.getConversation(context.db, row.conversationId);

@@ -11,10 +11,10 @@ import { cursorOption, requireCursorPage } from '../../http/pagination.js';
 const os = implement(integrationsContract).$context<RequestContext>();
 
 type ApiTokenRow = NonNullable<
-  Awaited<ReturnType<typeof repo.integrations.listApiTokens>>
+  Awaited<ReturnType<typeof repo.security.listApiTokens>>
 >['items'][number];
 type WebhookEndpointRow = NonNullable<
-  Awaited<ReturnType<typeof repo.integrations.listWebhookEndpoints>>
+  Awaited<ReturnType<typeof repo.security.listWebhookEndpoints>>
 >['items'][number];
 
 function toApiToken(row: ApiTokenRow): ApiToken {
@@ -50,7 +50,7 @@ export const integrationsRouter = os.router({
     list: os.tokens.list.handler(async ({ input, context }) => {
       const businessId = requireUser(context).businessId;
       const page = requireCursorPage(
-        await repo.integrations.listApiTokens(context.db, {
+        await repo.security.listApiTokens(context.db, {
           businessId,
           ...cursorOption(input.query.cursor),
           limit: input.query.limit,
@@ -63,7 +63,7 @@ export const integrationsRouter = os.router({
       const token = `atk_${crypto
         .getRandomValues(new Uint8Array(32))
         .toBase64({ alphabet: 'base64url', omitPadding: true })}`;
-      const row = await repo.integrations.createApiToken(context.db, {
+      const row = await repo.security.createApiToken(context.db, {
         name: input.body.name,
         tokenHash: sha256Hex(token),
         tokenPrefix: token.slice(0, 8),
@@ -84,11 +84,7 @@ export const integrationsRouter = os.router({
     }),
     revoke: os.tokens.revoke.handler(async ({ input, context }) => {
       const businessId = requireUser(context).businessId;
-      const revoked = await repo.integrations.revokeApiToken(
-        context.db,
-        businessId,
-        input.params.id,
-      );
+      const revoked = await repo.security.revokeApiToken(context.db, businessId, input.params.id);
       if (revoked) {
         await repo.audit.writeAudit(context.db, context.log, {
           actor: actorOf(context),
@@ -105,7 +101,7 @@ export const integrationsRouter = os.router({
     list: os.webhooks.list.handler(async ({ input, context }) => {
       const businessId = requireUser(context).businessId;
       const page = requireCursorPage(
-        await repo.integrations.listWebhookEndpoints(context.db, {
+        await repo.security.listWebhookEndpoints(context.db, {
           businessId,
           ...cursorOption(input.query.cursor),
           limit: input.query.limit,
@@ -129,7 +125,7 @@ export const integrationsRouter = os.router({
       const secret = `whsec_${crypto
         .getRandomValues(new Uint8Array(32))
         .toBase64({ alphabet: 'base64url', omitPadding: true })}`;
-      const row = await repo.integrations.createWebhookEndpoint(context.db, {
+      const row = await repo.security.createWebhookEndpoint(context.db, {
         name,
         direction,
         agentId: direction === 'inbound' ? (agentId ?? null) : null,
@@ -156,7 +152,7 @@ export const integrationsRouter = os.router({
     }),
     remove: os.webhooks.remove.handler(async ({ input, context }) => {
       const businessId = requireUser(context).businessId;
-      const removed = await repo.integrations.deleteWebhookEndpoint(
+      const removed = await repo.security.deleteWebhookEndpoint(
         context.db,
         businessId,
         input.params.id,

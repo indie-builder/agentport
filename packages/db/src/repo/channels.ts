@@ -1,57 +1,59 @@
-import { fail } from '@agentport/core';
+import { fail, messageText } from '@agentport/core';
 import {
   ACTIVE_RUN_STATUSES,
   CHANNEL_MAX_WAKE_AGENTS,
   type ChannelMessage,
   type ChannelRole,
+  isActiveRunStatus,
   type MessageAttachment,
 } from '@agentport/shared';
-import { and, asc, count, desc, eq, gt, inArray, lt, type SQL, sql } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  getTableColumns,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  lt,
+  or,
+  type SQL,
+  sql,
+} from 'drizzle-orm';
 import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
-import {
-  agentRuns,
-  agents,
-  authUsers,
-  channelAgentBindings,
-  channelMembers,
-  channelMessages,
-  channels,
-  conversations,
-} from '../schema.js';
-import { activeAgentWhere } from './agent-lifecycle.js';
-import { createChannelWakes } from './channel-wakes.js';
-import { type CursorPage, cursorValueSql, keysetPage } from './pagination.js';
+import * as S from '../schema.js';
+import { activeAgentWhere } from './agents.js';
+import * as C from './crud.js';
+import { type CursorPage, cursorValueSql, keysetPage, type LoadArgs } from './crud.js';
+import { applyApprovalDecision, lockRunForApproval, type RecheckApproval } from './runs.js';
 
-export type ChannelSubject = { businessId: string };
+const {
+  agentRuns: ar,
+  agents: ag,
+  approvalRequests: apr,
+  authUsers: au,
+  channelAgentBindings: cab,
+  channelMembers: cm,
+  channelMessages: chm,
+  channels: ch,
+  channelWakes: cw,
+  messages: msg,
+  servers: sv,
+} = S;
 
-export type ChannelRow = typeof channels.$inferSelect;
-export type ChannelMemberRow = typeof channelMembers.$inferSelect & {
+export type ChannelRow = typeof ch.$inferSelect;
+export type ChannelMemberRow = typeof cm.$inferSelect & {
   name: string | null;
   image: string | null;
 };
-export type ChannelAgentBindingRow = typeof channelAgentBindings.$inferSelect;
-export type ChannelMessageRow = typeof channelMessages.$inferSelect;
-
-export function toChannelMessage(row: ChannelMessageRow): ChannelMessage {
-  return {
-    id: row.id,
-    channelId: row.channelId,
-    seq: row.seq,
-    kind: row.kind,
-    authorBusinessId: row.authorBusinessId,
-    agentId: row.agentId,
-    runId: row.runId,
-    body: row.body,
-    clientMessageId: row.clientMessageId,
-    sourceMessageId: row.sourceMessageId,
-    attachments: row.attachments ?? [],
-    createdAt: row.createdAt.toISOString(),
-  };
-}
-
-export type ChannelActiveRunRow = Pick<
-  typeof agentRuns.$inferSelect,
+export type ChannelAgentBindingRow = typeof cab.$inferSelect;
+export type ChannelMessageRow = typeof chm.$inferSelect;
+export type ChannelWakeRow = typeof cw.$inferSelect;
+export type ControlRun = Pick<
+  typeof ar.$inferSelect,
   'id' | 'agentId' | 'status' | 'initiatedBy' | 'startedAt'
 >;
 
@@ -78,729 +80,463 @@ export type ChannelDetail = {
   agentBindings: ChannelAgentBindingRow[];
 };
 
-type NotFound = { kind: 'not_found'; target: 'channel' | 'member' | 'account' | 'agent' };
+export type ChannelApprovalItem = {
+  id: string;
+  channelId: string;
+  runId: string;
+  serverId: string;
+  serverName: string | null;
+  toolName: string;
+  argumentsSummary: Record<string, unknown> | null;
+  createdAt: Date;
+  approvedAt: Date | null;
+  deniedAt: Date | null;
+  expiresAt: Date | null;
+};
 
-export function allows(role: ChannelRole | null, action: 'read' | 'post' | 'manage') {
-  if (role === null) return false;
-  if (action === 'read') return true;
-  if (action === 'post') return role !== 'viewer';
-  return role === 'owner' || role === 'admin';
-}
+type Subject = { businessId: string };
+type NotFound = { kind: 'not_found'; target: 'channel' | 'member' | 'account' | 'agent' | 'run' };
+const runCols = C.pickCols(ar, 'id', 'agentId', 'status', 'initiatedBy', 'startedAt');
 
-export async function channelMemberRole(
+export const toChannelMessage = (r: ChannelMessageRow): ChannelMessage => ({
+  ...r,
+  attachments: r.attachments ?? [],
+  createdAt: r.createdAt.toISOString(),
+});
+
+export const allows = (role: ChannelRole | null, action: 'read' | 'post' | 'manage') =>
+  role !== null &&
+  (action === 'read' ||
+    (action === 'post' ? role !== 'viewer' : role === 'owner' || role === 'admin'));
+
+export const channelMemberRole = async (
   db: DbHandle,
   channelId: string,
   businessId: string,
-): Promise<ChannelRole | null> {
-  const [row] = await db
-    .select({ role: channelMembers.role })
-    .from(channelMembers)
-    .where(and(eq(channelMembers.channelId, channelId), eq(channelMembers.businessId, businessId)))
-    .limit(1);
-  return row?.role ?? null;
+): Promise<ChannelRole | null> =>
+  (await C.getOne(db, cm, eq(cm.channelId, channelId), eq(cm.businessId, businessId)))?.role ??
+  null;
+
+export { getRunChannelAccess, markChannelWakeEnqueued } from './crud.js';
+
+export async function listChannelApproverBusinessIds(db: DbHandle, channelId: string) {
+  return (
+    await db
+      .select({ businessId: cm.businessId })
+      .from(cm)
+      .where(and(eq(cm.channelId, channelId), inArray(cm.role, ['owner', 'admin'])))
+  ).map((r) => r.businessId);
 }
 
-export async function getRunChannelAccess(
+export const lockChannelRow = (tx: DbHandle, channelId: string) =>
+  C.forUpd(tx, ch, eq(ch.id, channelId));
+
+function activeRuns(db: DbHandle, channelId: string, extra?: SQL) {
+  return db
+    .select(runCols)
+    .from(ar)
+    .where(and(eq(ar.channelId, channelId), inArray(ar.status, [...ACTIVE_RUN_STATUSES]), extra))
+    .orderBy(asc(ar.createdAt), asc(ar.id));
+}
+
+function withChannelManage<T>(
   db: DbHandle,
-  input: { channelId: string; agentId: string; conversationId: string; businessId: string },
-) {
-  const [lane] = await db
-    .select({
-      role: channelMembers.role,
-      archivedAt: channels.archivedAt,
-      bindingStatus: channelAgentBindings.status,
-      conversationChannelId: conversations.channelId,
-      conversationAgentId: conversations.agentId,
-    })
-    .from(channelAgentBindings)
-    .innerJoin(conversations, eq(conversations.id, input.conversationId))
-    .innerJoin(channels, eq(channels.id, input.channelId))
-    .leftJoin(
-      channelMembers,
-      and(
-        eq(channelMembers.channelId, input.channelId),
-        eq(channelMembers.businessId, input.businessId),
-      ),
-    )
-    .where(
-      and(
-        eq(channelAgentBindings.channelId, input.channelId),
-        eq(channelAgentBindings.agentId, input.agentId),
-        eq(channelAgentBindings.conversationId, input.conversationId),
-      ),
-    )
-    .limit(1);
-  return lane ?? null;
-}
-
-export async function listChannelApproverBusinessIds(
-  db: DbHandle,
-  channelId: string,
-): Promise<string[]> {
-  const rows = await db
-    .select({ businessId: channelMembers.businessId })
-    .from(channelMembers)
-    .where(
-      and(
-        eq(channelMembers.channelId, channelId),
-        inArray(channelMembers.role, ['owner', 'admin']),
-      ),
-    );
-  return rows.map((row) => row.businessId);
-}
-
-type ManageRoleAccess =
-  | { kind: 'not_found'; target: 'channel' }
-  | { kind: 'forbidden'; reason: 'channel_role' }
-  | { kind: 'ok'; role: ChannelRole };
-
-async function requireManageRole(
-  tx: Parameters<typeof channelMemberRole>[0],
-  channelId: string,
-  businessId: string,
-): Promise<ManageRoleAccess> {
-  const role = await channelMemberRole(tx, channelId, businessId);
-  if (role === null) return { kind: 'not_found', target: 'channel' };
-  if (!allows(role, 'manage')) return { kind: 'forbidden', reason: 'channel_role' };
-  return { kind: 'ok', role };
-}
-
-export async function lockChannelRow(
-  tx: DbHandle,
-  channelId: string,
-): Promise<{ id: string; archivedAt: Date | null } | undefined> {
-  const [row] = await tx
-    .select({ id: channels.id, archivedAt: channels.archivedAt })
-    .from(channels)
-    .where(eq(channels.id, channelId))
-    .for('update');
-  return row;
-}
-
-export async function lockChannel(tx: DbHandle, channelId: string): Promise<boolean> {
-  return (await lockChannelRow(tx, channelId)) !== undefined;
-}
-
-type ChannelManageDenied =
-  | { kind: 'not_found'; target: 'channel' }
-  | { kind: 'forbidden'; reason: 'channel_role' };
-
-async function withChannelManage<T>(
-  db: DbHandle,
-  subject: ChannelSubject,
+  subject: Subject,
   channelId: string,
   body: (tx: Transaction, role: ChannelRole) => Promise<T>,
-): Promise<T | ChannelManageDenied> {
+) {
   return db.transaction(async (tx) => {
-    if (!(await lockChannel(tx, channelId))) return { kind: 'not_found', target: 'channel' };
-    const access = await requireManageRole(tx, channelId, subject.businessId);
-    if (access.kind !== 'ok') return access;
-    return body(tx, access.role);
+    if (!(await lockChannelRow(tx, channelId)))
+      return { kind: 'not_found' as const, target: 'channel' as const };
+    const role = await channelMemberRole(tx, channelId, subject.businessId);
+    if (role === null) return { kind: 'not_found' as const, target: 'channel' as const };
+    if (!allows(role, 'manage'))
+      return { kind: 'forbidden' as const, reason: 'channel_role' as const };
+    return body(tx, role);
   });
 }
+
+// ── Channels & Members & Agent bindings ───────────────────────────────────────
 
 export async function listChannels(
   db: Database,
-  subject: ChannelSubject,
-  options: { cursor?: string | undefined; limit: number },
+  subject: Subject,
+  o: { cursor?: string | undefined; limit: number },
 ): Promise<CursorPage<ChannelListItemRow> | null> {
   const last = db
     .select({
-      id: channelMessages.id,
-      seq: channelMessages.seq,
-      kind: channelMessages.kind,
-      body: sql<string>`left(${channelMessages.body}, 200)`.as('body'),
-      authorBusinessId: channelMessages.authorBusinessId,
-      agentId: channelMessages.agentId,
-      createdAt: channelMessages.createdAt,
+      id: chm.id,
+      seq: chm.seq,
+      kind: chm.kind,
+      body: sql<string>`left(${chm.body}, 200)`.as('body'),
+      authorBusinessId: chm.authorBusinessId,
+      agentId: chm.agentId,
+      createdAt: chm.createdAt,
     })
-    .from(channelMessages)
-    .where(eq(channelMessages.channelId, channels.id))
-    .orderBy(desc(channelMessages.seq))
+    .from(chm)
+    .where(eq(chm.channelId, ch.id))
+    .orderBy(desc(chm.seq))
     .limit(1)
     .as('last_message');
-
-  const membership = sql`exists (select 1 from ${channelMembers} where ${channelMembers.channelId} = ${channels.id} and ${channelMembers.businessId} = ${subject.businessId})`;
-
+  const membership = sql`exists (select 1 from ${cm} where ${cm.channelId} = ${ch.id} and ${cm.businessId} = ${subject.businessId})`;
   const page = await keysetPage(db, {
-    table: channels,
-    column: channels.updatedAt,
+    table: ch,
+    column: ch.updatedAt,
     direction: 'desc',
-    cursor: options.cursor,
-    limit: options.limit,
-    valueCursor: (row: { cursorValue: string }) => row.cursorValue,
+    cursor: o.cursor,
+    limit: o.limit,
+    valueCursor: (r) => r.cursorValue,
     cursorKind: 'timestamp',
     where: [membership],
-    load: async ({ where, limit }: { where: SQL | undefined; limit: number }) => {
-      const rows = await db
-        .select({
-          id: channels.id,
-          name: channels.name,
-          description: channels.description,
-          createdBy: channels.createdBy,
-          archivedAt: channels.archivedAt,
-          createdAt: channels.createdAt,
-          updatedAt: channels.updatedAt,
-          cursorValue: cursorValueSql(channels.updatedAt),
-          role: channelMembers.role,
-          lastReadSeq: channelMembers.lastReadSeq,
-          unreadCount: sql<number>`(
-            select count(*)::int from ${channelMessages} m
-            where m.channel_id = ${sql.raw('"channels"."id"')}
-              and m.seq > coalesce(${channelMembers.lastReadSeq}, 0)
-              and m.author_business_id is distinct from ${subject.businessId}
-          )`,
-          memberCount: sql<number>`(
-            select count(*)::int from ${channelMembers} cm
-            where cm.channel_id = ${sql.raw('"channels"."id"')}
-          )`.mapWith(Number),
-          agentCount: sql<number>`(
-            select count(*)::int from ${channelAgentBindings} cab
-            where cab.channel_id = ${sql.raw('"channels"."id"')}
-          )`.mapWith(Number),
-          lastId: last.id,
-          lastSeq: last.seq,
-          lastKind: last.kind,
-          lastBody: last.body,
-          lastAuthorBusinessId: last.authorBusinessId,
-          lastAgentId: last.agentId,
-          lastCreatedAt: last.createdAt,
-        })
-        .from(channels)
-        .leftJoin(
-          channelMembers,
-          and(
-            eq(channelMembers.channelId, channels.id),
-            eq(channelMembers.businessId, subject.businessId),
-          ),
-        )
-        .leftJoinLateral(last, sql`true`)
-        .where(where)
-        .orderBy(desc(channels.updatedAt), desc(channels.id))
-        .limit(limit);
-
-      return rows.map((row) => ({
-        id: row.id,
-        name: row.name,
-        description: row.description,
-        createdBy: row.createdBy,
-        archivedAt: row.archivedAt,
-        createdAt: row.createdAt,
-        updatedAt: row.updatedAt,
-        role: row.role,
-        lastReadSeq: row.lastReadSeq ?? 0,
-        unreadCount: row.unreadCount,
-        memberCount: row.memberCount,
-        agentCount: row.agentCount,
-        cursorValue: row.cursorValue,
-        lastMessage:
-          row.lastId === null || row.lastSeq === null || row.lastKind === null
-            ? null
-            : {
-                id: row.lastId,
-                seq: row.lastSeq,
-                kind: row.lastKind,
-                body: row.lastBody ?? '',
-                authorBusinessId: row.lastAuthorBusinessId,
-                agentId: row.lastAgentId,
-                createdAt: row.lastCreatedAt ?? row.createdAt,
-              },
-      }));
-    },
+    load: async ({ where, limit }: LoadArgs) =>
+      (
+        await db
+          .select({
+            ...getTableColumns(ch),
+            cursorValue: cursorValueSql(ch.updatedAt),
+            role: cm.role,
+            lastReadSeq: cm.lastReadSeq,
+            unreadCount: sql<number>`(select count(*)::int from ${chm} m where m.channel_id = ${sql.raw('"channels"."id"')} and m.seq > coalesce(${cm.lastReadSeq}, 0) and m.author_business_id is distinct from ${subject.businessId})`,
+            memberCount:
+              sql<number>`(select count(*)::int from ${cm} x where x.channel_id = ${sql.raw('"channels"."id"')})`.mapWith(
+                Number,
+              ),
+            agentCount:
+              sql<number>`(select count(*)::int from ${cab} x where x.channel_id = ${sql.raw('"channels"."id"')})`.mapWith(
+                Number,
+              ),
+            lastId: last.id,
+            lastSeq: last.seq,
+            lastKind: last.kind,
+            lastBody: last.body,
+            lastAuthorBusinessId: last.authorBusinessId,
+            lastAgentId: last.agentId,
+            lastCreatedAt: last.createdAt,
+          })
+          .from(ch)
+          .leftJoin(cm, and(eq(cm.channelId, ch.id), eq(cm.businessId, subject.businessId)))
+          .leftJoinLateral(last, sql`true`)
+          .where(where)
+          .orderBy(desc(ch.updatedAt), desc(ch.id))
+          .limit(limit)
+      ).map(
+        ({
+          lastId,
+          lastSeq,
+          lastKind,
+          lastBody,
+          lastAuthorBusinessId,
+          lastAgentId,
+          lastCreatedAt,
+          ...r
+        }) => ({
+          ...r,
+          lastReadSeq: r.lastReadSeq ?? 0,
+          lastMessage:
+            lastId === null || lastSeq === null || lastKind === null
+              ? null
+              : {
+                  id: lastId,
+                  seq: lastSeq,
+                  kind: lastKind,
+                  body: lastBody ?? '',
+                  authorBusinessId: lastAuthorBusinessId,
+                  agentId: lastAgentId,
+                  createdAt: lastCreatedAt ?? r.createdAt,
+                },
+        }),
+      ),
   });
-  if (page === null) return null;
-  return {
-    items: page.items.map(({ cursorValue, ...row }) => row),
-    nextCursor: page.nextCursor,
-  };
+  return (
+    page && { items: page.items.map(({ cursorValue: _, ...r }) => r), nextCursor: page.nextCursor }
+  );
 }
 
-export async function createChannel(
+export const createChannel = (
   db: DbHandle,
-  input: {
-    id: string;
-    name: string;
-    description: string | null;
-    createdBy: string;
-  },
-): Promise<ChannelRow> {
-  return db.transaction(async (tx) => {
-    const [channel] = await tx
-      .insert(channels)
-      .values({
-        id: input.id,
-        name: input.name,
-        description: input.description,
-        createdBy: input.createdBy,
-      })
-      .returning();
-    if (!channel) throw new Error('channel insert returned no row');
-    await tx.insert(channelMembers).values({
-      channelId: channel.id,
-      businessId: input.createdBy,
-      role: 'owner',
-    });
+  i: { id: string; name: string; description: string | null; createdBy: string },
+) =>
+  db.transaction(async (tx) => {
+    const channel = await C.insertOne(tx, ch, i);
+    await tx.insert(cm).values({ channelId: channel.id, businessId: i.createdBy, role: 'owner' });
     return channel;
   });
-}
 
 export async function getChannelDetail(
   db: Database,
-  subject: ChannelSubject,
+  subject: Subject,
   channelId: string,
 ): Promise<ChannelDetail | NotFound> {
-  const [channel] = await db.select().from(channels).where(eq(channels.id, channelId)).limit(1);
-  if (!channel) return { kind: 'not_found', target: 'channel' };
-  if ((await channelMemberRole(db, channelId, subject.businessId)) === null) {
+  const channel = await C.getById(db, ch, channelId);
+  if (!channel || (await channelMemberRole(db, channelId, subject.businessId)) === null)
     return { kind: 'not_found', target: 'channel' };
-  }
   const [members, agentBindings] = await Promise.all([
     db
-      .select({
-        channelId: channelMembers.channelId,
-        businessId: channelMembers.businessId,
-        role: channelMembers.role,
-        lastReadSeq: channelMembers.lastReadSeq,
-        createdAt: channelMembers.createdAt,
-        name: authUsers.name,
-        image: authUsers.image,
-      })
-      .from(channelMembers)
-      .leftJoin(authUsers, eq(authUsers.businessId, channelMembers.businessId))
-      .where(eq(channelMembers.channelId, channelId))
-      .orderBy(asc(channelMembers.createdAt), asc(channelMembers.businessId)),
-    db
-      .select()
-      .from(channelAgentBindings)
-      .where(eq(channelAgentBindings.channelId, channelId))
-      .orderBy(asc(channelAgentBindings.createdAt), asc(channelAgentBindings.agentId)),
+      .select({ ...getTableColumns(cm), name: au.name, image: au.image })
+      .from(cm)
+      .leftJoin(au, eq(au.businessId, cm.businessId))
+      .where(eq(cm.channelId, channelId))
+      .orderBy(asc(cm.createdAt), asc(cm.businessId)),
+    C.listRows(db, cab, {
+      where: [eq(cab.channelId, channelId)],
+      orderBy: [asc(cab.createdAt), asc(cab.agentId)],
+    }),
   ]);
   return { channel, members, agentBindings };
 }
 
-export async function updateChannel(
+export const updateChannel = (
   db: Database,
-  subject: ChannelSubject,
+  subject: Subject,
   channelId: string,
   patch: { name?: string | undefined; description?: string | null | undefined },
-): Promise<
-  { kind: 'ok'; channel: ChannelRow } | NotFound | { kind: 'forbidden'; reason: 'channel_role' }
-> {
-  return withChannelManage(db, subject, channelId, async (tx) => {
-    const [updated] = await tx
-      .update(channels)
-      .set({
-        ...(patch.name === undefined ? {} : { name: patch.name }),
-        ...(patch.description === undefined ? {} : { description: patch.description }),
-        updatedAt: new Date(),
-      })
-      .where(eq(channels.id, channelId))
-      .returning();
-    if (!updated) throw new Error('channel update returned no row');
-    return { kind: 'ok', channel: updated };
+) =>
+  withChannelManage(db, subject, channelId, async (tx) => {
+    const channel = await C.updateById(
+      tx,
+      ch,
+      channelId,
+      C.patchFields(patch, { updatedAt: new Date() }),
+    );
+    if (!channel) throw new Error('channel update returned no row');
+    return { kind: 'ok' as const, channel };
   });
-}
 
-export async function addMember(
+export const addMember = (
   db: Database,
-  subject: ChannelSubject,
+  subject: Subject,
   channelId: string,
-  input: { businessId: string; role: ChannelRole },
-): Promise<
-  | { kind: 'ok'; member: ChannelMemberRow }
-  | NotFound
-  | { kind: 'forbidden'; reason: 'channel_role' | 'owner_only' | 'account_disabled' }
-  | { kind: 'conflict'; reason: 'member_exists' }
-> {
-  return withChannelManage(db, subject, channelId, async (tx, role) => {
-    if (input.role === 'owner' && role !== 'owner') {
-      return { kind: 'forbidden', reason: 'owner_only' };
-    }
-    const [account] = await tx
-      .select({ disabled: authUsers.disabled, name: authUsers.name, image: authUsers.image })
-      .from(authUsers)
-      .where(eq(authUsers.businessId, input.businessId))
-      .limit(1);
-    if (!account) return { kind: 'not_found', target: 'account' };
-    if (account.disabled) return { kind: 'forbidden', reason: 'account_disabled' };
-    const existing = await channelMemberRole(tx, channelId, input.businessId);
-    if (existing !== null) return { kind: 'conflict', reason: 'member_exists' };
-    const [member] = await tx
-      .insert(channelMembers)
-      .values({ channelId, businessId: input.businessId, role: input.role })
-      .returning();
-    if (!member) throw new Error('channel member insert returned no row');
-    return { kind: 'ok', member: { ...member, name: account.name, image: account.image } };
+  i: { businessId: string; role: ChannelRole },
+) =>
+  withChannelManage(db, subject, channelId, async (tx, role) => {
+    if (i.role === 'owner' && role !== 'owner')
+      return { kind: 'forbidden' as const, reason: 'owner_only' as const };
+    const account = await C.getOne(tx, au, eq(au.businessId, i.businessId));
+    if (!account) return { kind: 'not_found' as const, target: 'account' as const };
+    if (account.disabled)
+      return { kind: 'forbidden' as const, reason: 'account_disabled' as const };
+    if ((await channelMemberRole(tx, channelId, i.businessId)) !== null)
+      return { kind: 'conflict' as const, reason: 'member_exists' as const };
+    const member = await C.insertOne(tx, cm, { channelId, businessId: i.businessId, role: i.role });
+    return { kind: 'ok' as const, member: { ...member, name: account.name, image: account.image } };
   });
-}
 
-export async function updateMemberRole(
+export const updateMemberRole = (
   db: Database,
-  subject: ChannelSubject,
+  subject: Subject,
   channelId: string,
   businessId: string,
   role: ChannelRole,
-): Promise<
-  | { kind: 'ok'; member: ChannelMemberRow }
-  | NotFound
-  | { kind: 'forbidden'; reason: 'channel_role' | 'owner_only' }
-  | { kind: 'conflict'; reason: 'last_owner' }
-> {
-  return withChannelManage(db, subject, channelId, async (tx, callerRole) => {
+) =>
+  withChannelManage(db, subject, channelId, async (tx, callerRole) => {
     const targetRole = await channelMemberRole(tx, channelId, businessId);
-    if (targetRole === null) return { kind: 'not_found', target: 'member' };
-    if (callerRole !== 'owner' && (targetRole === 'owner' || role === 'owner')) {
-      return { kind: 'forbidden', reason: 'owner_only' };
-    }
-    if (targetRole === 'owner' && role !== 'owner') {
-      const [owners] = await tx
-        .select({ total: count() })
-        .from(channelMembers)
-        .where(and(eq(channelMembers.channelId, channelId), eq(channelMembers.role, 'owner')));
-      if ((owners?.total ?? 0) <= 1) return { kind: 'conflict', reason: 'last_owner' };
-    }
-    const [member] = await tx
-      .update(channelMembers)
-      .set({ role })
-      .where(
-        and(eq(channelMembers.channelId, channelId), eq(channelMembers.businessId, businessId)),
-      )
-      .returning();
+    if (targetRole === null) return { kind: 'not_found' as const, target: 'member' as const };
+    if (callerRole !== 'owner' && (targetRole === 'owner' || role === 'owner'))
+      return { kind: 'forbidden' as const, reason: 'owner_only' as const };
+    if (
+      targetRole === 'owner' &&
+      role !== 'owner' &&
+      (await C.countWhere(tx, cm, eq(cm.channelId, channelId), eq(cm.role, 'owner'))) <= 1
+    )
+      return { kind: 'conflict' as const, reason: 'last_owner' as const };
+    const member = await C.updateOne(
+      tx,
+      cm,
+      { role },
+      eq(cm.channelId, channelId),
+      eq(cm.businessId, businessId),
+    );
     if (!member) throw new Error('channel member update returned no row');
-    const [account] = await tx
-      .select({ name: authUsers.name, image: authUsers.image })
-      .from(authUsers)
-      .where(eq(authUsers.businessId, businessId))
-      .limit(1);
+    const account = await C.getOne(tx, au, eq(au.businessId, businessId));
     return {
-      kind: 'ok',
+      kind: 'ok' as const,
       member: { ...member, name: account?.name ?? null, image: account?.image ?? null },
     };
   });
-}
 
-export async function removeMember(
+export const removeMember = (
   db: Database,
-  subject: ChannelSubject,
+  subject: Subject,
   channelId: string,
   businessId: string,
-): Promise<
-  | { kind: 'ok'; runs: ChannelActiveRunRow[] }
-  | NotFound
-  | { kind: 'forbidden'; reason: 'channel_role' | 'owner_only' }
-  | { kind: 'conflict'; reason: 'last_owner' }
-> {
-  return withChannelManage(db, subject, channelId, async (tx, role) => {
+) =>
+  withChannelManage(db, subject, channelId, async (tx, role) => {
     const targetRole = await channelMemberRole(tx, channelId, businessId);
-    if (targetRole === null) return { kind: 'not_found', target: 'member' };
-    if (targetRole === 'owner' && role !== 'owner') {
-      return { kind: 'forbidden', reason: 'owner_only' };
-    }
-    if (targetRole === 'owner') {
-      const [owners] = await tx
-        .select({ total: count() })
-        .from(channelMembers)
-        .where(and(eq(channelMembers.channelId, channelId), eq(channelMembers.role, 'owner')));
-      if ((owners?.total ?? 0) <= 1) return { kind: 'conflict', reason: 'last_owner' };
-    }
-    await tx
-      .delete(channelMembers)
-      .where(
-        and(eq(channelMembers.channelId, channelId), eq(channelMembers.businessId, businessId)),
-      );
-    const runs = await tx
-      .select({
-        id: agentRuns.id,
-        agentId: agentRuns.agentId,
-        status: agentRuns.status,
-        initiatedBy: agentRuns.initiatedBy,
-        startedAt: agentRuns.startedAt,
-      })
-      .from(agentRuns)
-      .where(
-        and(
-          eq(agentRuns.channelId, channelId),
-          eq(agentRuns.initiatedBy, businessId),
-          inArray(agentRuns.status, [...ACTIVE_RUN_STATUSES]),
-        ),
-      )
-      .orderBy(asc(agentRuns.createdAt), asc(agentRuns.id));
-    return { kind: 'ok', runs };
-  });
-}
-
-export async function getChannelManageAccess(
-  db: Database,
-  subject: ChannelSubject,
-  channelId: string,
-): Promise<{ kind: 'ok' } | NotFound | { kind: 'forbidden'; reason: 'channel_role' }> {
-  const [row] = await db
-    .select({ role: channelMembers.role })
-    .from(channels)
-    .leftJoin(
-      channelMembers,
-      and(
-        eq(channelMembers.channelId, channels.id),
-        eq(channelMembers.businessId, subject.businessId),
-      ),
+    if (targetRole === null) return { kind: 'not_found' as const, target: 'member' as const };
+    if (targetRole === 'owner' && role !== 'owner')
+      return { kind: 'forbidden' as const, reason: 'owner_only' as const };
+    if (
+      targetRole === 'owner' &&
+      (await C.countWhere(tx, cm, eq(cm.channelId, channelId), eq(cm.role, 'owner'))) <= 1
     )
-    .where(eq(channels.id, channelId))
+      return { kind: 'conflict' as const, reason: 'last_owner' as const };
+    await tx.delete(cm).where(and(eq(cm.channelId, channelId), eq(cm.businessId, businessId)));
+    return {
+      kind: 'ok' as const,
+      runs: await activeRuns(tx, channelId, eq(ar.initiatedBy, businessId)),
+    };
+  });
+
+export async function getChannelManageAccess(db: Database, subject: Subject, channelId: string) {
+  const [r] = await db
+    .select({ role: cm.role })
+    .from(ch)
+    .leftJoin(cm, and(eq(cm.channelId, ch.id), eq(cm.businessId, subject.businessId)))
+    .where(eq(ch.id, channelId))
     .limit(1);
-  if (!row) return { kind: 'not_found', target: 'channel' };
-  if (row.role === null) return { kind: 'not_found', target: 'channel' };
-  if (!allows(row.role, 'manage')) {
-    return { kind: 'forbidden', reason: 'channel_role' };
-  }
-  return { kind: 'ok' };
+  if (!r || r.role === null) return { kind: 'not_found' as const, target: 'channel' as const };
+  return allows(r.role, 'manage')
+    ? { kind: 'ok' as const }
+    : { kind: 'forbidden' as const, reason: 'channel_role' as const };
 }
 
-export async function addAgentBinding(
+export const addAgentBinding = (
   db: DbHandle,
-  subject: ChannelSubject,
+  subject: Subject,
   channelId: string,
-  input: { agentId: string; autoWakeOnAll: boolean },
-): Promise<
-  | { kind: 'ok'; binding: ChannelAgentBindingRow }
-  | NotFound
-  | { kind: 'forbidden'; reason: 'channel_role' }
-  | { kind: 'conflict'; reason: 'binding_exists' }
-> {
-  return withChannelManage(db, subject, channelId, async (tx) => {
-    const [agent] = await tx
-      .select({ id: agents.id })
-      .from(agents)
-      .where(eq(agents.id, input.agentId))
-      .limit(1);
-    if (!agent) return { kind: 'not_found', target: 'agent' };
-    const [existing] = await tx
-      .select({ agentId: channelAgentBindings.agentId })
-      .from(channelAgentBindings)
-      .where(
-        and(
-          eq(channelAgentBindings.channelId, channelId),
-          eq(channelAgentBindings.agentId, input.agentId),
-        ),
-      )
-      .limit(1);
-    if (existing) return { kind: 'conflict', reason: 'binding_exists' };
-    const [binding] = await tx
-      .insert(channelAgentBindings)
-      .values({
+  i: { agentId: string; autoWakeOnAll: boolean },
+) =>
+  withChannelManage(db, subject, channelId, async (tx) => {
+    if (!(await C.existsWhere(tx, ag, eq(ag.id, i.agentId))))
+      return { kind: 'not_found' as const, target: 'agent' as const };
+    if (await C.existsWhere(tx, cab, eq(cab.channelId, channelId), eq(cab.agentId, i.agentId)))
+      return { kind: 'conflict' as const, reason: 'binding_exists' as const };
+    return {
+      kind: 'ok' as const,
+      binding: await C.insertOne(tx, cab, {
         channelId,
-        agentId: input.agentId,
-        autoWakeOnAll: input.autoWakeOnAll,
+        agentId: i.agentId,
+        autoWakeOnAll: i.autoWakeOnAll,
         addedBy: subject.businessId,
-      })
-      .returning();
-    if (!binding) throw new Error('channel agent binding insert returned no row');
-    return { kind: 'ok', binding };
+      }),
+    };
   });
-}
 
-export async function updateAgentBinding(
+export const updateAgentBinding = (
   db: Database,
-  subject: ChannelSubject,
+  subject: Subject,
   channelId: string,
   agentId: string,
-  input: { autoWakeOnAll: boolean },
-): Promise<
-  | { kind: 'ok'; binding: ChannelAgentBindingRow }
-  | NotFound
-  | { kind: 'forbidden'; reason: 'channel_role' }
-> {
-  return withChannelManage(db, subject, channelId, async (tx) => {
-    const [binding] = await tx
-      .update(channelAgentBindings)
-      .set({ autoWakeOnAll: input.autoWakeOnAll })
-      .where(
-        and(
-          eq(channelAgentBindings.channelId, channelId),
-          eq(channelAgentBindings.agentId, agentId),
-        ),
-      )
-      .returning();
-    if (!binding) return { kind: 'not_found', target: 'agent' };
-    return { kind: 'ok', binding };
+  i: { autoWakeOnAll: boolean },
+) =>
+  withChannelManage(db, subject, channelId, async (tx) => {
+    const binding = await C.updateOne(
+      tx,
+      cab,
+      { autoWakeOnAll: i.autoWakeOnAll },
+      eq(cab.channelId, channelId),
+      eq(cab.agentId, agentId),
+    );
+    return binding
+      ? { kind: 'ok' as const, binding }
+      : { kind: 'not_found' as const, target: 'agent' as const };
   });
-}
 
-export async function removeAgentBinding(
+export const removeAgentBinding = (
   db: Database,
-  subject: ChannelSubject,
+  subject: Subject,
   channelId: string,
   agentId: string,
-): Promise<
-  | { kind: 'ok'; runs: ChannelActiveRunRow[] }
-  | NotFound
-  | { kind: 'forbidden'; reason: 'channel_role' }
-> {
-  return withChannelManage(db, subject, channelId, async (tx) => {
-    const [removed] = await tx
-      .delete(channelAgentBindings)
-      .where(
-        and(
-          eq(channelAgentBindings.channelId, channelId),
-          eq(channelAgentBindings.agentId, agentId),
-        ),
-      )
-      .returning({ agentId: channelAgentBindings.agentId });
-    if (!removed) return { kind: 'not_found', target: 'agent' };
-    const runs = await tx
-      .select({
-        id: agentRuns.id,
-        agentId: agentRuns.agentId,
-        status: agentRuns.status,
-        initiatedBy: agentRuns.initiatedBy,
-        startedAt: agentRuns.startedAt,
-      })
-      .from(agentRuns)
-      .where(
-        and(
-          eq(agentRuns.channelId, channelId),
-          eq(agentRuns.agentId, agentId),
-          inArray(agentRuns.status, [...ACTIVE_RUN_STATUSES]),
-        ),
-      )
-      .orderBy(asc(agentRuns.createdAt), asc(agentRuns.id));
-    return { kind: 'ok', runs };
+) =>
+  withChannelManage(db, subject, channelId, async (tx) => {
+    if (!(await C.deleteWhere(tx, cab, eq(cab.channelId, channelId), eq(cab.agentId, agentId))))
+      return { kind: 'not_found' as const, target: 'agent' as const };
+    return { kind: 'ok' as const, runs: await activeRuns(tx, channelId, eq(ar.agentId, agentId)) };
   });
-}
 
-export async function getChannelReadAccess(
-  db: Database,
-  subject: ChannelSubject,
-  channelId: string,
-): Promise<{ createdBy: string; maxSeq: number } | undefined> {
-  const [channel] = await db
+// ── Channel messages & read cursor ────────────────────────────────────────────
+
+const readCond = (businessId: string, channelId: string) =>
+  sql`exists (select 1 from ${cm} where ${cm.channelId} = ${channelId} and ${cm.businessId} = ${businessId})`;
+
+export async function getChannelReadAccess(db: Database, subject: Subject, channelId: string) {
+  const [row] = await db
     .select({
-      createdBy: channels.createdBy,
+      createdBy: ch.createdBy,
       maxSeq:
-        sql<number>`coalesce((select max(m.seq) from ${channelMessages} m where m.channel_id = ${channelId}), 0)`.mapWith(
+        sql<number>`coalesce((select max(m.seq) from ${chm} m where m.channel_id = ${channelId}), 0)`.mapWith(
           Number,
         ),
     })
-    .from(channels)
-    .where(and(eq(channels.id, channelId), readCondition(subject, channelId)))
+    .from(ch)
+    .where(and(eq(ch.id, channelId), readCond(subject.businessId, channelId)))
     .limit(1);
-  return channel;
-}
-
-function readCondition(subject: ChannelSubject, channelId: string) {
-  return sql`exists (select 1 from ${channelMembers} where ${channelMembers.channelId} = ${channelId} and ${channelMembers.businessId} = ${subject.businessId})`;
+  return row;
 }
 
 export async function listMessages(
   db: Database,
-  subject: ChannelSubject,
+  subject: Subject,
   channelId: string,
-  options: { after?: number; before?: number; limit: number },
-): Promise<
-  { kind: 'ok'; items: ChannelMessageRow[]; createdBy: string; maxSeq: number } | NotFound
-> {
+  o: { after?: number; before?: number; limit: number },
+) {
   const channel = await getChannelReadAccess(db, subject, channelId);
-  if (!channel) return { kind: 'not_found', target: 'channel' };
-  const items =
-    options.before === undefined
-      ? await db
-          .select()
-          .from(channelMessages)
-          .where(
-            and(
-              eq(channelMessages.channelId, channelId),
-              gt(channelMessages.seq, options.after ?? 0),
-              readCondition(subject, channelId),
-            ),
-          )
-          .orderBy(asc(channelMessages.seq))
-          .limit(options.limit)
-      : (
-          await db
-            .select()
-            .from(channelMessages)
-            .where(
-              and(
-                eq(channelMessages.channelId, channelId),
-                lt(channelMessages.seq, options.before),
-                readCondition(subject, channelId),
-              ),
-            )
-            .orderBy(desc(channelMessages.seq))
-            .limit(options.limit)
-        ).reverse();
-  if (items.length === 0 && !(await getChannelReadAccess(db, subject, channelId))) {
-    return { kind: 'not_found', target: 'channel' };
-  }
-  return { kind: 'ok', items, ...channel };
+  if (!channel) return { kind: 'not_found' as const, target: 'channel' as const };
+  const rows = await C.listRows(db, chm, {
+    where: [
+      eq(chm.channelId, channelId),
+      o.before === undefined ? gt(chm.seq, o.after ?? 0) : lt(chm.seq, o.before),
+      readCond(subject.businessId, channelId),
+    ],
+    orderBy: [o.before === undefined ? asc(chm.seq) : desc(chm.seq)],
+    limit: o.limit,
+  });
+  const items = o.before === undefined ? rows : rows.reverse();
+  if (items.length === 0 && !(await getChannelReadAccess(db, subject, channelId)))
+    return { kind: 'not_found' as const, target: 'channel' as const };
+  return { kind: 'ok' as const, items, ...channel };
 }
 
-export async function getMessageForMember(
+export const getMessageForMember = (
   db: Database,
   businessId: string,
   channelId: string,
   messageId: string,
-): Promise<ChannelMessageRow | null> {
-  const [row] = await db
-    .select()
-    .from(channelMessages)
-    .where(
-      and(
-        eq(channelMessages.id, messageId),
-        eq(channelMessages.channelId, channelId),
-        readCondition({ businessId }, channelId),
-      ),
-    )
-    .limit(1);
-  return row ?? null;
-}
+) =>
+  C.getOne(
+    db,
+    chm,
+    eq(chm.id, messageId),
+    eq(chm.channelId, channelId),
+    readCond(businessId, channelId),
+  );
 
 async function resolveWakeAgents(
   tx: DbHandle,
   channelId: string,
-  input: { mentions?: string[]; mentionAll?: boolean },
-): Promise<string[] | null> {
+  i: { mentions?: string[]; mentionAll?: boolean },
+) {
   const wake = new Set<string>();
-  const explicit = [...new Set(input.mentions ?? [])];
+  const queryBound = (extra: SQL) =>
+    tx
+      .select({ agentId: cab.agentId })
+      .from(cab)
+      .innerJoin(ag, eq(ag.id, cab.agentId))
+      .where(
+        and(
+          eq(cab.channelId, channelId),
+          eq(cab.status, 'active'),
+          eq(ag.enabled, true),
+          activeAgentWhere,
+          extra,
+        ),
+      );
+  const explicit = [...new Set(i.mentions ?? [])];
   if (explicit.length > 0) {
-    const rows = await tx
-      .select({ agentId: channelAgentBindings.agentId })
-      .from(channelAgentBindings)
-      .innerJoin(agents, eq(agents.id, channelAgentBindings.agentId))
-      .where(
-        and(
-          eq(channelAgentBindings.channelId, channelId),
-          eq(channelAgentBindings.status, 'active'),
-          eq(agents.enabled, true),
-          activeAgentWhere,
-          inArray(channelAgentBindings.agentId, explicit),
-        ),
-      );
+    const rows = await queryBound(inArray(cab.agentId, explicit));
     if (rows.length !== explicit.length) return null;
-    for (const row of rows) wake.add(row.agentId);
+    for (const r of rows) wake.add(r.agentId);
   }
-  if (input.mentionAll === true) {
-    const rows = await tx
-      .select({ agentId: channelAgentBindings.agentId })
-      .from(channelAgentBindings)
-      .innerJoin(agents, eq(agents.id, channelAgentBindings.agentId))
-      .where(
-        and(
-          eq(channelAgentBindings.channelId, channelId),
-          eq(channelAgentBindings.status, 'active'),
-          eq(agents.enabled, true),
-          activeAgentWhere,
-          eq(channelAgentBindings.autoWakeOnAll, true),
-        ),
-      );
-    for (const row of rows) wake.add(row.agentId);
-  }
+  if (i.mentionAll)
+    for (const r of await queryBound(eq(cab.autoWakeOnAll, true))) wake.add(r.agentId);
   return [...wake];
 }
 
-export async function postMessage(
+export const postMessage = (
   db: DbHandle,
-  subject: ChannelSubject,
+  subject: Subject,
   channelId: string,
-  input: {
+  i: {
     id: string;
     body: string;
     clientMessageId?: string;
@@ -808,163 +544,515 @@ export async function postMessage(
     mentionAll?: boolean;
     attachments?: MessageAttachment[];
   },
-): Promise<
-  | { kind: 'ok'; message: ChannelMessageRow; duplicate: boolean; wakeAgentIds: string[] }
-  | NotFound
-  | { kind: 'forbidden'; reason: 'channel_role' }
-  | { kind: 'invalid_mentions' }
-  | { kind: 'too_many_wakes' }
-> {
-  return db.transaction(async (tx) => {
+) =>
+  db.transaction(async (tx) => {
     const channel = await lockChannelRow(tx, channelId);
-    if (!channel) return { kind: 'not_found', target: 'channel' };
+    if (!channel) return { kind: 'not_found' as const, target: 'channel' as const };
     const role = await channelMemberRole(tx, channelId, subject.businessId);
-    if (role === null) return { kind: 'not_found', target: 'channel' };
-    if (!allows(role, 'post')) {
-      return { kind: 'forbidden', reason: 'channel_role' };
-    }
+    if (role === null) return { kind: 'not_found' as const, target: 'channel' as const };
+    if (!allows(role, 'post'))
+      return { kind: 'forbidden' as const, reason: 'channel_role' as const };
     if (channel.archivedAt !== null) fail('CONFLICT', '频道已关闭，不能发送消息');
-    if (input.clientMessageId !== undefined) {
-      const [replayed] = await tx
-        .select()
-        .from(channelMessages)
-        .where(
-          and(
-            eq(channelMessages.channelId, channelId),
-            eq(channelMessages.clientMessageId, input.clientMessageId),
-          ),
-        )
-        .limit(1);
-      if (replayed) {
-        return { kind: 'ok', message: replayed, duplicate: true, wakeAgentIds: [] };
-      }
+    if (i.clientMessageId !== undefined) {
+      const replayed = await C.getOne(
+        tx,
+        chm,
+        eq(chm.channelId, channelId),
+        eq(chm.clientMessageId, i.clientMessageId),
+      );
+      if (replayed)
+        return {
+          kind: 'ok' as const,
+          message: replayed,
+          duplicate: true,
+          wakeAgentIds: [] as string[],
+        };
     }
     let wakeAgentIds: string[] = [];
-    if ((input.mentions?.length ?? 0) > 0 || input.mentionAll === true) {
-      if (role === 'viewer') return { kind: 'forbidden', reason: 'channel_role' };
-      const resolved = await resolveWakeAgents(tx, channelId, input);
-      if (resolved === null) return { kind: 'invalid_mentions' };
-      if (resolved.length > CHANNEL_MAX_WAKE_AGENTS) return { kind: 'too_many_wakes' };
+    if ((i.mentions?.length ?? 0) > 0 || i.mentionAll) {
+      const resolved = await resolveWakeAgents(tx, channelId, i);
+      if (resolved === null) return { kind: 'invalid_mentions' as const };
+      if (resolved.length > CHANNEL_MAX_WAKE_AGENTS) return { kind: 'too_many_wakes' as const };
       wakeAgentIds = resolved;
     }
-    const [inserted] = await tx
-      .insert(channelMessages)
-      .values({
-        id: input.id,
-        channelId,
-        kind: 'human',
-        authorBusinessId: subject.businessId,
-        body: input.body,
-        clientMessageId: input.clientMessageId ?? null,
-        ...(input.attachments === undefined ? {} : { attachments: input.attachments }),
-      })
-      .onConflictDoNothing()
-      .returning();
+    const inserted = await C.insertIgnore(tx, chm, {
+      id: i.id,
+      channelId,
+      kind: 'human',
+      authorBusinessId: subject.businessId,
+      body: i.body,
+      clientMessageId: i.clientMessageId ?? null,
+      ...(i.attachments !== undefined ? { attachments: i.attachments } : {}),
+    });
     if (inserted) {
-      await tx.update(channels).set({ updatedAt: new Date() }).where(eq(channels.id, channelId));
+      await tx.update(ch).set({ updatedAt: new Date() }).where(eq(ch.id, channelId));
       await createChannelWakes(tx, {
         channelId,
         channelMessageId: inserted.id,
         agentIds: wakeAgentIds,
       });
-      return { kind: 'ok', message: inserted, duplicate: false, wakeAgentIds };
+      return { kind: 'ok' as const, message: inserted, duplicate: false, wakeAgentIds };
     }
-    if (input.clientMessageId === undefined) {
-      throw new Error('channel message insert returned no row');
-    }
-    const [existing] = await tx
-      .select()
-      .from(channelMessages)
-      .where(
-        and(
-          eq(channelMessages.channelId, channelId),
-          eq(channelMessages.clientMessageId, input.clientMessageId),
-        ),
-      )
-      .limit(1);
+    if (i.clientMessageId === undefined) throw new Error('channel message insert returned no row');
+    const existing = await C.getOne(
+      tx,
+      chm,
+      eq(chm.channelId, channelId),
+      eq(chm.clientMessageId, i.clientMessageId),
+    );
     if (!existing) throw new Error('channel message conflict without existing row');
-    return { kind: 'ok', message: existing, duplicate: true, wakeAgentIds: [] };
+    return {
+      kind: 'ok' as const,
+      message: existing,
+      duplicate: true,
+      wakeAgentIds: [] as string[],
+    };
   });
-}
 
-export async function postSystemMessage(
+export const postSystemMessage = (
   db: DbHandle,
-  input: {
-    channelId: string;
-    agentId: string;
-    body: string;
-    runId?: string;
-    allowArchived?: boolean;
-  },
-): Promise<ChannelMessageRow | null> {
-  return db.transaction(async (tx) => {
-    const channel = await lockChannelRow(tx, input.channelId);
+  i: { channelId: string; agentId: string; body: string; runId?: string; allowArchived?: boolean },
+) =>
+  db.transaction(async (tx) => {
+    const channel = await lockChannelRow(tx, i.channelId);
     if (!channel) fail('NOT_FOUND', '频道不存在，可能已被删除');
-    if (channel.archivedAt !== null && input.allowArchived !== true) return null;
-    if (input.runId !== undefined) {
-      const [existing] = await tx
-        .select({ id: channelMessages.id })
-        .from(channelMessages)
-        .where(
-          and(
-            eq(channelMessages.channelId, input.channelId),
-            eq(channelMessages.runId, input.runId),
-            eq(channelMessages.kind, 'system'),
-          ),
-        )
-        .limit(1);
-      if (existing) return null;
-    }
-    const [inserted] = await tx
-      .insert(channelMessages)
-      .values({
-        id: newId('channelMessage'),
-        channelId: input.channelId,
-        kind: 'system',
-        agentId: input.agentId,
-        runId: input.runId ?? null,
-        body: input.body,
-      })
-      .returning();
-    if (!inserted) throw new Error('channel system message insert returned no row');
-    await tx
-      .update(channels)
-      .set({ updatedAt: new Date() })
-      .where(eq(channels.id, input.channelId));
+    if (channel.archivedAt !== null && !i.allowArchived) return null;
+    if (
+      i.runId !== undefined &&
+      (await C.existsWhere(
+        tx,
+        chm,
+        eq(chm.channelId, i.channelId),
+        eq(chm.runId, i.runId),
+        eq(chm.kind, 'system'),
+      ))
+    )
+      return null;
+    const inserted = await C.insertOne(tx, chm, {
+      id: newId('channelMessage'),
+      channelId: i.channelId,
+      kind: 'system',
+      agentId: i.agentId,
+      runId: i.runId ?? null,
+      body: i.body,
+    });
+    await tx.update(ch).set({ updatedAt: new Date() }).where(eq(ch.id, i.channelId));
     return inserted;
   });
-}
 
-export async function markRead(
-  db: Database,
-  subject: ChannelSubject,
-  channelId: string,
-  seq: number,
-): Promise<{ kind: 'ok'; lastReadSeq: number } | NotFound> {
-  return db.transaction(async (tx) => {
-    const [channel] = await tx
-      .select({ id: channels.id })
-      .from(channels)
-      .where(eq(channels.id, channelId));
-    if (!channel) return { kind: 'not_found', target: 'channel' };
-    const role = await channelMemberRole(tx, channelId, subject.businessId);
-    if (role === null) return { kind: 'not_found', target: 'channel' };
+export const markRead = (db: Database, subject: Subject, channelId: string, seq: number) =>
+  db.transaction(async (tx) => {
+    if (!(await C.existsWhere(tx, ch, eq(ch.id, channelId))))
+      return { kind: 'not_found' as const, target: 'channel' as const };
+    if ((await channelMemberRole(tx, channelId, subject.businessId)) === null)
+      return { kind: 'not_found' as const, target: 'channel' as const };
     const [latest] = await tx
-      .select({ max: sql<string | number | null>`max(${channelMessages.seq})` })
-      .from(channelMessages)
-      .where(eq(channelMessages.channelId, channelId));
+      .select({ max: sql<string | number | null>`max(${chm.seq})` })
+      .from(chm)
+      .where(eq(chm.channelId, channelId));
     const target = Math.min(seq, Number(latest?.max ?? 0));
     const [updated] = await tx
-      .update(channelMembers)
-      .set({ lastReadSeq: sql`greatest(${channelMembers.lastReadSeq}, ${target})` })
-      .where(
-        and(
-          eq(channelMembers.channelId, channelId),
-          eq(channelMembers.businessId, subject.businessId),
+      .update(cm)
+      .set({ lastReadSeq: sql`greatest(${cm.lastReadSeq}, ${target})` })
+      .where(and(eq(cm.channelId, channelId), eq(cm.businessId, subject.businessId)))
+      .returning({ lastReadSeq: cm.lastReadSeq });
+    return updated
+      ? { kind: 'ok' as const, lastReadSeq: updated.lastReadSeq }
+      : { kind: 'not_found' as const, target: 'channel' as const };
+  });
+
+// ── Channel control ───────────────────────────────────────────────────────────
+
+export async function listActiveRuns(db: Database, businessId: string, channelId: string) {
+  if ((await channelMemberRole(db, channelId, businessId)) === null)
+    return { kind: 'not_found' as const, target: 'channel' as const };
+  return { kind: 'ok' as const, runs: await activeRuns(db, channelId) };
+}
+
+export const stopRun = (db: Database, businessId: string, channelId: string, runId: string) =>
+  db.transaction(async (tx) => {
+    if (!(await lockChannelRow(tx, channelId)))
+      return { kind: 'not_found' as const, target: 'channel' as const };
+    const role = await channelMemberRole(tx, channelId, businessId);
+    if (role === null) return { kind: 'not_found' as const, target: 'channel' as const };
+    if (!allows(role, 'post'))
+      return { kind: 'forbidden' as const, reason: 'channel_role' as const };
+    const [run] = await tx
+      .select(runCols)
+      .from(ar)
+      .where(and(eq(ar.id, runId), eq(ar.channelId, channelId)))
+      .for('update');
+    if (!run) return { kind: 'not_found' as const, target: 'run' as const };
+    if (role === 'member' && run.initiatedBy !== businessId)
+      return { kind: 'forbidden' as const, reason: 'run_owner' as const };
+    return { kind: 'ok' as const, run };
+  });
+
+export const disconnectAgent = (
+  db: Database,
+  businessId: string,
+  channelId: string,
+  agentId: string,
+) =>
+  withChannelManage(db, { businessId }, channelId, async (tx) => {
+    if (!(await C.forUpd(tx, cab, eq(cab.channelId, channelId), eq(cab.agentId, agentId))))
+      return { kind: 'not_found' as const, target: 'agent' as const };
+    const runs = await activeRuns(tx, channelId, eq(ar.agentId, agentId));
+    await tx
+      .update(cab)
+      .set({ status: 'disconnected' })
+      .where(and(eq(cab.channelId, channelId), eq(cab.agentId, agentId)));
+    return { kind: 'ok' as const, runs };
+  });
+
+export const closeChannel = (db: Database, businessId: string, channelId: string) =>
+  db.transaction(async (tx) => {
+    const channel = await lockChannelRow(tx, channelId);
+    if (!channel) return { kind: 'not_found' as const, target: 'channel' as const };
+    const role = await channelMemberRole(tx, channelId, businessId);
+    if (role === null) return { kind: 'not_found' as const, target: 'channel' as const };
+    if (role !== 'owner') return { kind: 'forbidden' as const, reason: 'owner_only' as const };
+    const archivedAt = channel.archivedAt ?? new Date();
+    if (channel.archivedAt === null)
+      await tx.update(ch).set({ archivedAt, updatedAt: new Date() }).where(eq(ch.id, channelId));
+    return { kind: 'ok' as const, archivedAt, runs: await activeRuns(tx, channelId) };
+  });
+
+export async function getChannelRunForMember(
+  db: Database,
+  businessId: string,
+  channelId: string,
+  runId: string,
+) {
+  const [row] = await db
+    .select({ role: cm.role, run: ar })
+    .from(ar)
+    .innerJoin(cm, and(eq(cm.channelId, ar.channelId), eq(cm.businessId, businessId)))
+    .where(and(eq(ar.id, runId), eq(ar.channelId, channelId)))
+    .limit(1);
+  return row;
+}
+
+// ── Channel approvals ─────────────────────────────────────────────────────────
+
+export async function listChannelApprovals(
+  db: Database,
+  i: { channelId: string; businessId: string },
+) {
+  if ((await channelMemberRole(db, i.channelId, i.businessId)) === null)
+    return { kind: 'not_found' as const };
+  const rows = await db
+    .select({
+      ...C.pickCols(
+        apr,
+        'id',
+        'channelId',
+        'runId',
+        'serverId',
+        'toolName',
+        'argumentsSummary',
+        'createdAt',
+        'approvedAt',
+        'deniedAt',
+        'expiresAt',
+      ),
+      serverName: sv.name,
+    })
+    .from(apr)
+    .innerJoin(ar, eq(ar.id, apr.runId))
+    .leftJoin(sv, eq(sv.id, apr.serverId))
+    .where(
+      and(
+        eq(apr.channelId, i.channelId),
+        eq(ar.channelId, i.channelId),
+        inArray(ar.status, [...ACTIVE_RUN_STATUSES]),
+        isNull(apr.approvedAt),
+        isNull(apr.deniedAt),
+        isNull(apr.supersededAt),
+        isNotNull(apr.decisionHash),
+        or(isNull(apr.expiresAt), gt(apr.expiresAt, new Date())),
+      ),
+    )
+    .orderBy(asc(apr.createdAt), asc(apr.id));
+  return {
+    kind: 'ok' as const,
+    items: rows.flatMap((r): ChannelApprovalItem[] =>
+      r.channelId && r.runId ? [{ ...r, channelId: r.channelId, runId: r.runId }] : [],
+    ),
+  };
+}
+
+function decideChannelApproval(
+  db: Database,
+  i: { channelId: string; approvalId: string; businessId: string },
+  decision: 'approve' | 'deny',
+  recheck: RecheckApproval,
+) {
+  return db.transaction(async (tx) => {
+    const role = await channelMemberRole(tx, i.channelId, i.businessId);
+    if (role === null) return { kind: 'not_found' as const };
+    if (!allows(role, 'post'))
+      return { kind: 'forbidden' as const, reason: 'channel_role' as const };
+    const [approval] = await tx
+      .select({
+        ...C.pickCols(
+          apr,
+          'runId',
+          'serverId',
+          'toolName',
+          'argumentsSummary',
+          'decisionHash',
+          'supersededAt',
+          'createdAt',
+          'approvedAt',
+          'deniedAt',
+          'expiresAt',
         ),
-      )
-      .returning({ lastReadSeq: channelMembers.lastReadSeq });
-    if (!updated) return { kind: 'not_found', target: 'channel' };
-    return { kind: 'ok', lastReadSeq: updated.lastReadSeq };
+        serverName: sv.name,
+      })
+      .from(apr)
+      .leftJoin(sv, eq(sv.id, apr.serverId))
+      .where(and(eq(apr.id, i.approvalId), eq(apr.channelId, i.channelId)))
+      .limit(1);
+    if (!approval || approval.runId === null) return { kind: 'not_found' as const };
+    const run = await lockRunForApproval(tx, approval.runId);
+    if (!run || run.channelId !== i.channelId) return { kind: 'not_found' as const };
+    if (role === 'member' && run.initiatedBy !== i.businessId)
+      return { kind: 'forbidden' as const, reason: 'channel_role' as const };
+    if (!isActiveRunStatus(run.status))
+      return { kind: 'conflict' as const, reason: 'run_inactive' as const };
+    if (approval.approvedAt !== null || approval.deniedAt !== null)
+      return { kind: 'conflict' as const, reason: 'decided' as const };
+    if (approval.expiresAt !== null && approval.expiresAt.getTime() <= Date.now())
+      return { kind: 'conflict' as const, reason: 'expired' as const };
+    const res = await applyApprovalDecision(
+      tx,
+      {
+        approvalId: i.approvalId,
+        runId: approval.runId,
+        serverId: approval.serverId,
+        toolName: approval.toolName,
+        decisionHash: approval.decisionHash,
+        supersededAt: approval.supersededAt,
+        decision,
+        businessId: i.businessId,
+        scopeWhere: eq(apr.channelId, i.channelId),
+      },
+      recheck,
+    );
+    if (res.kind === 'decision_changed')
+      return { kind: 'conflict' as const, reason: 'decision_changed' as const };
+    if (res.kind !== 'ok') return { kind: 'conflict' as const, reason: 'decided' as const };
+    const d = res.approval;
+    const decidedBy = decision === 'approve' ? d.approvedByBusinessId : d.deniedByBusinessId;
+    if (d.runId === null || decidedBy == null)
+      return { kind: 'conflict' as const, reason: 'decided' as const };
+    return {
+      kind: 'ok' as const,
+      approval: {
+        id: d.id,
+        channelId: d.channelId ?? i.channelId,
+        runId: d.runId,
+        serverId: d.serverId,
+        serverName: approval.serverName,
+        toolName: d.toolName,
+        argumentsSummary: d.argumentsSummary,
+        createdAt: d.createdAt,
+        approvedAt: d.approvedAt,
+        deniedAt: d.deniedAt,
+        expiresAt: d.expiresAt,
+      },
+      decidedBy,
+    };
   });
 }
+
+export async function approveChannelApproval(
+  db: Database,
+  i: { channelId: string; approvalId: string; businessId: string },
+  recheck: RecheckApproval,
+) {
+  const r = await decideChannelApproval(db, i, 'approve', recheck);
+  return r.kind === 'ok'
+    ? { kind: 'ok' as const, approval: { ...r.approval, approvedByBusinessId: r.decidedBy } }
+    : r;
+}
+
+export async function denyChannelApproval(
+  db: Database,
+  i: { channelId: string; approvalId: string; businessId: string },
+  recheck: RecheckApproval,
+) {
+  const r = await decideChannelApproval(db, i, 'deny', recheck);
+  return r.kind === 'ok'
+    ? { kind: 'ok' as const, approval: { ...r.approval, deniedByBusinessId: r.decidedBy } }
+    : r;
+}
+
+// ── Channel wakes ─────────────────────────────────────────────────────────────
+
+export async function createChannelWakes(
+  tx: DbHandle,
+  i: { channelId: string; channelMessageId: string; agentIds: string[] },
+) {
+  if (i.agentIds.length === 0) return;
+  await tx
+    .insert(cw)
+    .values(
+      i.agentIds.map((agentId) => ({
+        id: `${i.channelMessageId}:${agentId}`,
+        channelId: i.channelId,
+        channelMessageId: i.channelMessageId,
+        agentId,
+      })),
+    )
+    .onConflictDoNothing();
+}
+
+export const claimChannelWakes = (
+  db: Database,
+  i: { limit: number; minAgeMs: number; leaseMs: number; channelMessageId?: string },
+) =>
+  db.transaction(async (tx) => {
+    const now = new Date();
+    const rows = await tx
+      .select()
+      .from(cw)
+      .where(
+        and(
+          C.optEq(cw.channelMessageId, i.channelMessageId),
+          or(
+            and(
+              eq(cw.status, 'pending'),
+              sql`${cw.nextAttemptAt} <= now()`,
+              sql`${cw.createdAt} <= now() - make_interval(secs => ${i.minAgeMs}::double precision / 1000)`,
+            ),
+            and(
+              eq(cw.status, 'dispatching'),
+              sql`${cw.claimedAt} < now() - make_interval(secs => ${i.leaseMs}::double precision / 1000)`,
+            ),
+          ),
+        ),
+      )
+      .orderBy(asc(cw.createdAt))
+      .limit(i.limit)
+      .for('update', { skipLocked: true });
+    if (rows.length === 0) return [];
+    return tx
+      .update(cw)
+      .set({
+        status: 'dispatching',
+        claimedAt: now,
+        attempts: sql`${cw.attempts} + 1`,
+        updatedAt: now,
+      })
+      .where(
+        inArray(
+          cw.id,
+          rows.map((r) => r.id),
+        ),
+      )
+      .returning();
+  });
+
+const updateWake = (
+  db: DbHandle,
+  id: string,
+  claimedAt: Date,
+  patch: Partial<typeof cw.$inferInsert>,
+) =>
+  C.updateExists(
+    db,
+    cw,
+    { ...patch, updatedAt: new Date() },
+    eq(cw.id, id),
+    eq(cw.status, 'dispatching'),
+    eq(cw.claimedAt, claimedAt),
+  );
+
+export const markChannelWakeSkipped = (db: DbHandle, i: { id: string; claimedAt: Date }) =>
+  updateWake(db, i.id, i.claimedAt, { status: 'skipped' });
+export const markChannelWakeFailed = (
+  db: DbHandle,
+  i: { id: string; claimedAt: Date; lastError?: string },
+) => updateWake(db, i.id, i.claimedAt, { status: 'failed', lastError: i.lastError ?? null });
+export const markChannelWakeRetry = (
+  db: DbHandle,
+  i: { id: string; claimedAt: Date; lastError: string; nextAttemptAt: Date },
+) =>
+  updateWake(db, i.id, i.claimedAt, {
+    status: 'pending',
+    claimedAt: null,
+    lastError: i.lastError,
+    nextAttemptAt: i.nextAttemptAt,
+  });
+
+export async function findChannelRunByTrigger(
+  db: Database,
+  i: { channelId: string; channelMessageId: string; agentId: string },
+) {
+  const [r] = await db
+    .select({
+      id: ar.id,
+      status: ar.status,
+      conversationId: ar.conversationId,
+      content: msg.content,
+    })
+    .from(ar)
+    .leftJoin(msg, and(eq(msg.runId, ar.id), eq(msg.role, 'user')))
+    .where(
+      and(
+        eq(ar.channelId, i.channelId),
+        eq(ar.channelTriggerMessageId, i.channelMessageId),
+        eq(ar.agentId, i.agentId),
+      ),
+    )
+    .limit(1);
+  if (!r) return null;
+  const { content, ...rest } = r;
+  return { ...rest, prompt: messageText(content) ?? '' };
+}
+
+export const getChannelWakeBindingStatus = async (
+  db: Database,
+  i: { channelId: string; agentId: string },
+) =>
+  C.first(
+    await db
+      .select({ status: cab.status, conversationId: cab.conversationId })
+      .from(cab)
+      .where(and(eq(cab.channelId, i.channelId), eq(cab.agentId, i.agentId)))
+      .limit(1),
+  );
+
+export async function getChannelWakeMessage(db: Database, channelMessageId: string) {
+  const [m] = await db
+    .select({
+      ...C.pickCols(chm, 'id', 'channelId', 'body', 'authorBusinessId', 'attachments'),
+      channelArchivedAt: ch.archivedAt,
+    })
+    .from(chm)
+    .innerJoin(ch, eq(ch.id, chm.channelId))
+    .where(eq(chm.id, channelMessageId))
+    .limit(1);
+  return m ? { ...m, attachments: m.attachments ?? [] } : null;
+}
+
+export const findActiveChannelRunForAgent = async (
+  db: Database,
+  i: { channelId: string; agentId: string },
+) =>
+  C.first(
+    await db
+      .select({ id: ar.id, conversationId: ar.conversationId, status: ar.status })
+      .from(ar)
+      .where(
+        and(
+          eq(ar.channelId, i.channelId),
+          eq(ar.agentId, i.agentId),
+          inArray(ar.status, [...ACTIVE_RUN_STATUSES]),
+        ),
+      )
+      .orderBy(asc(ar.createdAt))
+      .limit(1),
+  );

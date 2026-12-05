@@ -29,7 +29,7 @@ export type ProviderResolution =
       providers: [ProxyProviderUpstream, ...ProxyProviderUpstream[]];
     };
 
-type ProviderAttemptRecord = repo.modelProviders.ProviderRequestRecord;
+type ProviderAttemptRecord = repo.platform.ProviderRequestRecord;
 
 interface ModelProxyOptions {
   logger: Logger;

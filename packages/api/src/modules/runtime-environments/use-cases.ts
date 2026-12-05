@@ -16,7 +16,7 @@ export async function requestRuntimeEnvironmentBuild(
   log: Logger,
   environmentId: string,
 ): Promise<RuntimeEnvironmentVersion | null> {
-  const version = await repo.runtimeEnvironments.enqueueRuntimeEnvironmentBuild(
+  const version = await repo.platform.enqueueRuntimeEnvironmentBuild(
     db,
     environmentId,
     config.SANDBOX_IMAGE,
@@ -29,7 +29,7 @@ export async function requestRuntimeEnvironmentBuild(
       runtimeBuildEnqueueOptions(version.id),
     );
   } catch {
-    await repo.runtimeEnvironments
+    await repo.platform
       .failRuntimeEnvironmentBuild(db, version.id, BUILD_ENQUEUE_FAILED_MESSAGE)
       .catch(() => null);
     log.warn(

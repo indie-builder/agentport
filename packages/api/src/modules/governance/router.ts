@@ -90,7 +90,7 @@ export const governanceRouter = os.router({
   ),
   identities: os.identities.handler(async ({ context, input }) =>
     requireCursorPage(
-      await repo.accounts.listIdentityPage(context.db, {
+      await repo.access.listIdentityPage(context.db, {
         ...(input.query.q === undefined ? {} : { q: input.query.q }),
         ...cursorOption(input.query.cursor),
         limit: input.query.limit,

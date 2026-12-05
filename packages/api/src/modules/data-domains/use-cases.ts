@@ -26,7 +26,7 @@ export async function enqueueDataDomainBuild(
     );
   } catch {
     try {
-      await repo.dataDomains.failDataDomainVersionBuild(db, versionId, 'queued');
+      await repo.platform.failDataDomainVersionBuild(db, versionId, 'queued');
     } catch {
       log.warn({ dataDomainId, versionId }, 'data domain version failed-state compensation failed');
     }
@@ -53,7 +53,7 @@ export async function enqueueDataDomainEnrichment(
     return true;
   } catch {
     try {
-      await repo.dataDomains.failDataDomainEnrichmentProposal(db, proposalId, '生成任务入队失败');
+      await repo.platform.failDataDomainEnrichmentProposal(db, proposalId, '生成任务入队失败');
     } catch {
       log.warn(
         { dataDomainId, proposalId },

@@ -23,8 +23,8 @@ import { answerRunQuestion } from '../runs/questions.js';
 const ANSWER_FORBIDDEN = '当前频道角色无权回答该提问';
 
 const runsRepo = repo.runs;
-const questionsRepo = repo.questions;
-const channelControl = repo.channelControl;
+const questionsRepo = repo.runs;
+const channelControl = repo.channels;
 
 async function memberRun(context: RequestContext, channelId: string, runId: string) {
   const access = await channelControl.getChannelRunForMember(

@@ -16,7 +16,7 @@ import { pluginFiles, toApi } from './api.js';
 import { runNativePluginAction } from './native.js';
 import { adoptNativePlugin, reusedPlugin } from './use-cases.js';
 
-const repo = pluginRepo.plugins;
+const repo = pluginRepo.servers;
 async function requirePlugin(
   context: RequestContext,
   id: string,

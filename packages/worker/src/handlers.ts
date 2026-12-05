@@ -72,7 +72,7 @@ export function createLoadAgentPlugins(db: Database, logger: Logger) {
               })
               .from(pluginsTable)
               .where(inArray(pluginsTable.id, pluginIds)),
-            repo.plugins.getPluginFilesByPluginIds(db, pluginIds),
+            repo.servers.getPluginFilesByPluginIds(db, pluginIds),
           ])
         : [snapshotPlugins, new Map(snapshotPlugins.map((plugin) => [plugin.id, plugin.files]))];
     const pluginsById = new Map(pluginRows.map((plugin) => [plugin.id, plugin]));

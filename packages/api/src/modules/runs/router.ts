@@ -48,7 +48,7 @@ async function decideRunApproval(
   return result;
 }
 
-function toFeedback(row: repo.runFeedback.RunFeedbackRow) {
+function toFeedback(row: repo.runs.RunFeedbackRow) {
   return { ...row, createdAt: row.createdAt.toISOString() };
 }
 const os = implement(runsContract).$context<RequestContext>();
@@ -76,7 +76,7 @@ const runsMainRouter = {
   }),
   feedback: os.feedback.handler(async ({ input, context }) => {
     await authorizeRunFeedback(context, input.params.id, 'runs.read');
-    const rows = await repo.runFeedback.listRunFeedback(context.db, input.params.id);
+    const rows = await repo.runs.listRunFeedback(context.db, input.params.id);
     return { items: rows.map(toFeedback) };
   }),
   submitFeedback: os.submitFeedback.handler(async ({ input, context }) => {
@@ -86,7 +86,7 @@ const runsMainRouter = {
     }
     const messageId = input.body.messageId ?? null;
     if (messageId !== null) {
-      const message = await repo.runFeedback.getRunMessage(context.db, run.id, messageId);
+      const message = await repo.runs.getRunMessage(context.db, run.id, messageId);
       if (!message) return fail('INVALID_INPUT', '验收消息不属于该运行');
     }
     const outputPath = input.body.outputPath ?? null;
@@ -109,7 +109,7 @@ const runsMainRouter = {
         throw error;
       }
     }
-    const row = await repo.runFeedback.createRunFeedback(context.db, {
+    const row = await repo.runs.createRunFeedback(context.db, {
       conversationId: run.conversationId,
       runId: run.id,
       messageId,
@@ -200,7 +200,7 @@ const runsMainRouter = {
       steps,
     });
     try {
-      const row = await repo.skills.createSkill(context.db, {
+      const row = await repo.servers.createSkill(context.db, {
         ...draft,
         ownerBusinessId: requireUser(context).businessId,
         status: 'draft',

@@ -333,7 +333,7 @@ export async function buildAgentPackage(
     repo.agents.getBoundSkillsByAgentIds(db, agentIds),
     rulesByAgent(db, agentIds),
     stylesByAgent(db, agentIds),
-    row.parentId === null ? repo.workflows.listWorkflows(db, row.id) : Promise.resolve([]),
+    row.parentId === null ? repo.agents.listWorkflows(db, row.id) : Promise.resolve([]),
   ]);
   const rootServers = serversByAgent.get(row.id) ?? [];
   const rootSkills = skillsByAgent.get(row.id) ?? [];
@@ -369,12 +369,12 @@ export async function buildAgentPackage(
       ownerBusinessId: skill.ownerBusinessId,
     });
   }
-  const skillFiles = await repo.skillFiles.getSkillFilesBySkillIds(
+  const skillFiles = await repo.servers.getSkillFilesBySkillIds(
     db,
     allSkills.map((skill) => skill.id),
   );
   const withFiles = (skill: SkillRow): WorkspaceSkill => ({
-    ...repo.skills.toSkillDefinition(skill),
+    ...repo.servers.toSkillDefinition(skill),
     files: skillFiles.get(skill.id) ?? [],
   });
   checkExportLimit(
@@ -402,7 +402,7 @@ export async function buildAgentPackage(
     entry: toPreviewEntry(server, selfUrl),
   }));
   const selectedOutputStyle = rootStyles.find((style) => style.isSelected)?.slug ?? null;
-  const hookFiles = await repo.hooks.listHookFiles(db, row.id);
+  const hookFiles = await repo.agents.listHookFiles(db, row.id);
   checkExportLimit(
     hookFiles.length,
     AGENT_PACKAGE_LIMITS.hookFiles,
@@ -484,7 +484,7 @@ export async function buildAgentPackage(
   const runtimeEnvironment =
     row.runtimeEnvironmentId === null
       ? null
-      : await repo.runtimeEnvironments.getRuntimeEnvironmentRow(db, row.runtimeEnvironmentId);
+      : await repo.platform.getRuntimeEnvironmentRow(db, row.runtimeEnvironmentId);
   if (row.runtimeEnvironmentId !== null && runtimeEnvironment === null) {
     fail('CONFLICT', '该专家绑定的运行环境已不存在，无法导出；请重新选择运行环境');
   }
@@ -548,11 +548,11 @@ export async function buildAgentPackage(
     fail('INVALID_INPUT', message, path === undefined ? undefined : { path });
   }
   files[AGENT_PACKAGE_SIDECAR] = `${JSON.stringify(parsed.data, null, 2)}\n`;
-  const pluginBindings = await repo.plugins.listAgentPluginBindingInputs(db, [row.id]);
+  const pluginBindings = await repo.servers.listAgentPluginBindingInputs(db, [row.id]);
   const boundPlugins = pluginBindings.get(row.id) ?? [];
   if (authorization?.authorizeResource !== undefined) {
     for (const binding of boundPlugins) {
-      const plugin = await repo.plugins.getPlugin(db, binding.pluginId);
+      const plugin = await repo.servers.getPlugin(db, binding.pluginId);
       if (plugin !== null) {
         await authorization.authorizeResource({
           kind: 'plugin',
@@ -1101,10 +1101,10 @@ async function resolveRuntimeEnvironmentId(
 ): Promise<string | null> {
   const environment =
     explicitId !== undefined
-      ? await repo.runtimeEnvironments.getRuntimeEnvironment(db, explicitId)
+      ? await repo.platform.getRuntimeEnvironment(db, explicitId)
       : packageName === undefined
         ? null
-        : await repo.runtimeEnvironments.getRuntimeEnvironmentByName(db, packageName);
+        : await repo.platform.getRuntimeEnvironmentByName(db, packageName);
   if (explicitId === undefined && packageName === undefined) return null;
   if (environment === null) {
     fail(
@@ -1114,9 +1114,7 @@ async function resolveRuntimeEnvironmentId(
         : `导入包绑定的运行环境「${packageName}」在本机不存在；请先创建同名环境，或选择目标环境后重试`,
     );
   }
-  if (
-    (await repo.runtimeEnvironments.resolveOnlineRuntimeEnvironment(db, environment.id)) === null
-  ) {
+  if ((await repo.platform.resolveOnlineRuntimeEnvironment(db, environment.id)) === null) {
     fail(
       'INVALID_REFERENCE',
       `运行环境「${environment.name}」还没有可用的线上版本；请先完成构建并发布后再导入`,
@@ -1146,10 +1144,7 @@ export async function importAgentPackage(
     parsed.runtimeEnvironmentName,
   );
   if (runtimeEnvironmentId !== null && authorization?.authorizeResource !== undefined) {
-    const environment = await repo.runtimeEnvironments.getRuntimeEnvironmentRow(
-      db,
-      runtimeEnvironmentId,
-    );
+    const environment = await repo.platform.getRuntimeEnvironmentRow(db, runtimeEnvironmentId);
     if (environment !== null) {
       await authorization.authorizeResource({
         kind: 'runtime_environment',
@@ -1200,7 +1195,7 @@ export async function importAgentPackage(
         allowlist: options.privateHostAllowlist ?? '',
       });
   }
-  const created = await repo.agentPackageImport.importAgentPackage(
+  const created = await repo.agents.importAgentPackage(
     db,
     {
       businessId: options.businessId,

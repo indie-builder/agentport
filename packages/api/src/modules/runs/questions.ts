@@ -8,7 +8,7 @@ import { isRunCancelRequested } from '../../queue/producer.js';
 import { enforceContentPolicy } from '../security/policy-gate.js';
 import { authorizeRun } from './access.js';
 
-const questionsRepo = repo.questions;
+const questionsRepo = repo.runs;
 
 export async function answerRunQuestion(
   context: RequestContext,

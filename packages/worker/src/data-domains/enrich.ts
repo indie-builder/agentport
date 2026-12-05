@@ -68,16 +68,16 @@ async function runDataDomainEnrichment(
   job: DataDomainEnrichmentJob,
 ): Promise<void> {
   const { dataDomainId, proposalId } = job;
-  const proposal = await repo.dataDomains.claimDataDomainEnrichmentProposal(deps.db, proposalId);
+  const proposal = await repo.platform.claimDataDomainEnrichmentProposal(deps.db, proposalId);
   if (!proposal || proposal.dataDomainId !== dataDomainId) {
     return;
   }
   const failProposal = async (error: string): Promise<void> => {
-    await repo.dataDomains.failDataDomainEnrichmentProposal(deps.db, proposalId, error);
+    await repo.platform.failDataDomainEnrichmentProposal(deps.db, proposalId, error);
     deps.logger.warn({ dataDomainId, proposalId }, 'data domain enrichment failed');
   };
 
-  const source = await repo.dataDomains.getDataDomainVersion(deps.db, proposal.sourceVersionId);
+  const source = await repo.platform.getDataDomainVersion(deps.db, proposal.sourceVersionId);
   if (!source || source.dataDomainId !== dataDomainId) {
     await failProposal('源版本不存在');
     return;
@@ -162,7 +162,7 @@ async function runDataDomainEnrichment(
       await failProposal(valid.error);
       return;
     }
-    await repo.dataDomains.completeDataDomainEnrichmentProposal(deps.db, proposalId, {
+    await repo.platform.completeDataDomainEnrichmentProposal(deps.db, proposalId, {
       summary: parsed.data.summary,
       projectFiles: candidate,
     });
@@ -189,12 +189,9 @@ async function reconcileStaleDataDomainEnrichmentProposals(
   logger: Logger,
 ): Promise<void> {
   const olderThan = new Date(Date.now() - STALE_GENERATING_MS);
-  const stale = await repo.dataDomains.listStaleGeneratingDataDomainEnrichmentProposals(
-    db,
-    olderThan,
-  );
+  const stale = await repo.platform.listStaleGeneratingDataDomainEnrichmentProposals(db, olderThan);
   for (const proposal of stale) {
-    const failed = await repo.dataDomains.failStaleDataDomainEnrichmentProposal(
+    const failed = await repo.platform.failStaleDataDomainEnrichmentProposal(
       db,
       proposal.id,
       olderThan,
