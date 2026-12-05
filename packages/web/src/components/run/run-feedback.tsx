@@ -4,59 +4,149 @@ import {
   submitRunFeedbackSchema,
 } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
-import { useState } from 'react';
+import { type ComponentProps, useState } from 'react';
+import { Controller } from 'react-hook-form';
+import { z } from 'zod';
 import { authenticated } from '../../lib/access.js';
-import { guardedOpenChange, useDialogClose } from '../../lib/dialog-guard.js';
-import { formatDateTime, formatRelative } from '../../lib/format.js';
-import { meQuery, useRunFeedback, useSubmitRunFeedback } from '../../lib/queries.js';
-import { toastError, toastSuccess } from '../../lib/toast.js';
-import { useZodForm } from '../../lib/use-zod-form.js';
-import { DialogShell } from '../dialog-shell.js';
-import { DraftGuardDialogs, useDraftGuard } from '../draft-guard.js';
-import { RequiredMark } from '../required-mark.js';
+import { formatDateTime, formatRelative, shortId } from '../../lib/format.js';
+import {
+  meQuery,
+  useCreateEvalCaseFromRun,
+  useRunFeedback,
+  useSubmitRunFeedback,
+} from '../../lib/queries.js';
+import { toastSuccess } from '../../lib/toast.js';
+import type { DialogShell } from '../dialog-shell.js';
+import { FilterSelect } from '../filter-select.js';
+import { FormDialog, FormField, SelectField, TextareaField } from '../form-dialog.js';
 import { ErrorState, LoadingState } from '../states.js';
 import { StatusBadge } from '../status-badge.js';
 import { Button } from '../ui/button.js';
-import { Dialog } from '../ui/dialog.js';
-import { Field, FieldError, FieldGroup, FieldLabel, FieldTitle } from '../ui/field.js';
+import { Checkbox } from '../ui/checkbox.js';
+import { Field, FieldError, FieldLabel, FieldTitle } from '../ui/field.js';
+import { defined } from '../ui/part-class.js';
 import { Rating, RatingItem } from '../ui/rating.js';
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../ui/select.js';
 import { Textarea } from '../ui/textarea.js';
-import { EvalFromRunDialog } from './eval-from-run-dialog.js';
 
-const DECISION_LABEL: Record<RunFeedbackDecision, string> = {
-  accepted: '已采纳',
-  rejected: '已退回',
-};
+const DECISION: Record<RunFeedbackDecision, string> = { accepted: '已采纳', rejected: '已退回' };
+const JUDGES = [
+  { value: 'contains', label: '包含匹配' },
+  { value: 'llm', label: 'LLM 评判' },
+];
+const evalFromRunSchema = z.object({
+  name: z.string().trim().min(1, '名称需要填写。').max(128, '名称不能超过 128 字。'),
+  expectation: z
+    .string()
+    .trim()
+    .min(1, '期望答案需要人工填写。')
+    .max(5_000, '期望答案不能超过 5,000 字。'),
+  judgeMode: z.enum(['contains', 'llm']),
+  confirmed: z.boolean().refine((v) => v, { message: '请确认已人工核对期望答案。' }),
+});
 
-function RatingStars({ rating }: { rating: number }) {
+export function EvalFromRunDialog(p: {
+  runId: string;
+  conversationTitle: string;
+  prompt: string;
+  feedbackId?: string;
+  finalFocus?: ComponentProps<typeof DialogShell>['finalFocus'];
+  onClose: () => void;
+}) {
+  const create = useCreateEvalCaseFromRun();
+  const defName = (p.conversationTitle.trim() || `运行 ${shortId(p.runId)}`).slice(0, 128);
   return (
-    <Rating
-      value={rating}
-      readOnly
-      gap="xs"
-      getValueLabel={(value, max) => `评分 ${value} 分，满分 ${max} 分`}
+    <FormDialog
+      title="新建评估用例"
+      description="输入取自本次运行；期望答案需要人工填写。"
+      draft="这条评估用例的草稿会丢失。"
+      submitLabel="创建"
+      pendingLabel="创建中…"
+      onClose={p.onClose}
+      schema={evalFromRunSchema}
+      defaultValues={{ name: defName, expectation: '', judgeMode: 'contains', confirmed: false }}
+      {...defined({ finalFocus: p.finalFocus })}
+      onSubmit={async (v) => {
+        await create.mutateAsync({
+          runId: p.runId,
+          ...v,
+          confirmed: true,
+          ...defined({ feedbackId: p.feedbackId }),
+        });
+        toastSuccess('已创建评估用例');
+      }}
     >
-      <RatingItem className="size-3 [&_svg:not([class*='size-'])]:size-3" />
-    </Rating>
+      {(form, { pending }) => {
+        const c = form.control;
+        const llm = form.watch('judgeMode') === 'llm';
+        const cid = `eval-confirm-${p.runId}`;
+        return (
+          <>
+            <FormField control={c} name="name" label="名称" required disabled={pending} />
+            <Field>
+              <FieldLabel>输入</FieldLabel>
+              <Textarea
+                variant="sunken"
+                value={p.prompt}
+                readOnly
+                rows={3}
+                aria-readonly="true"
+                className="max-h-40 overflow-y-auto"
+              />
+            </Field>
+            <SelectField
+              control={c}
+              name="judgeMode"
+              label="判分方式"
+              options={JUDGES}
+              disabled={pending}
+            />
+            <TextareaField
+              control={c}
+              name="expectation"
+              label={llm ? '评判标准' : '期望答案'}
+              required
+              rows={5}
+              disabled={pending}
+              placeholder={
+                llm
+                  ? 'LLM 判定通过的条件，例如：必须说明无法确认并拒绝编造'
+                  : '输出中应出现的文本（不区分大小写）'
+              }
+            />
+            <Controller
+              control={c}
+              name="confirmed"
+              render={({ field, fieldState }) => (
+                <Field
+                  orientation="horizontal"
+                  className="items-start gap-2"
+                  data-invalid={Boolean(fieldState.error)}
+                  data-disabled={pending}
+                >
+                  <Checkbox
+                    id={cid}
+                    checked={field.value}
+                    disabled={pending}
+                    aria-invalid={Boolean(fieldState.error)}
+                    onCheckedChange={field.onChange}
+                  />
+                  <div className="flex min-w-0 flex-col gap-1">
+                    <FieldLabel htmlFor={cid} variant="plain">
+                      我已人工核对期望答案，不使用原回答作为正确答案
+                    </FieldLabel>
+                    <FieldError>{fieldState.error?.message}</FieldError>
+                  </div>
+                </Field>
+              )}
+            />
+          </>
+        );
+      }}
+    </FormDialog>
   );
 }
 
-function FeedbackDialog({
-  runId,
-  decision,
-  messageId,
-  files,
-  defaultOutputPath,
-  onClose: onClosed,
-}: {
+function FeedbackDialog(p: {
   runId: string;
   decision: RunFeedbackDecision;
   messageId: string | null;
@@ -64,100 +154,58 @@ function FeedbackDialog({
   defaultOutputPath: string | null;
   onClose: () => void;
 }) {
-  const dialog = useDialogClose(onClosed);
-  const submitFeedback = useSubmitRunFeedback();
-  const form = useZodForm(submitRunFeedbackSchema, {
-    defaultValues: { decision, rating: null, comment: '', reason: '' },
-  });
-  const { errors } = form.formState;
-  const rating = form.watch('rating');
-  const pending = submitFeedback.isPending;
-  const guard = useDraftGuard(form.formState.isDirty, pending, dialog.close);
-  const formId = `run-feedback-${runId}`;
-  const filePaths = files.map((file) => file.path);
-  const onlyPath = filePaths.length === 1 ? filePaths[0] : undefined;
+  const submit = useSubmitRunFeedback();
+  const paths = p.files.map((f) => f.path);
   const targets = [
     { value: 'run', label: '整轮运行' },
-    ...(messageId === null ? [] : [{ value: 'message', label: '助手回复' }]),
-    ...filePaths.map((path) => ({ value: `file:${path}`, label: `成果 ${path}` })),
+    ...(p.messageId ? [{ value: 'message', label: '助手回复' }] : []),
+    ...paths.map((path) => ({ value: `file:${path}`, label: `成果 ${path}` })),
   ];
   const [target, setTarget] = useState(() =>
-    defaultOutputPath !== null && filePaths.includes(defaultOutputPath)
-      ? `file:${defaultOutputPath}`
-      : onlyPath === undefined
-        ? 'run'
-        : `file:${onlyPath}`,
+    p.defaultOutputPath && paths.includes(p.defaultOutputPath)
+      ? `file:${p.defaultOutputPath}`
+      : paths.length === 1
+        ? `file:${paths[0]}`
+        : 'run',
   );
-
-  const submit = form.handleSubmit((values) => {
-    if (pending) return;
-    const anchor =
-      target === 'message'
-        ? messageId === null
-          ? {}
-          : { messageId }
-        : target.startsWith('file:')
-          ? { outputPath: target.slice('file:'.length) }
-          : {};
-    submitFeedback.mutate(
-      { runId, ...values, ...anchor },
-      {
-        onSuccess: () => {
-          toastSuccess(decision === 'accepted' ? '已采纳本次成果' : '已退回本次成果');
-          guard.finish();
-        },
-        onError: toastError,
-      },
-    );
-  });
+  const ok = p.decision === 'accepted';
 
   return (
-    <Dialog
-      open={dialog.open}
-      onOpenChangeComplete={dialog.onOpenChangeComplete}
-      onOpenChange={guardedOpenChange(pending, guard.close)}
+    <FormDialog
+      title={ok ? '采纳本次成果' : '退回本次成果'}
+      draft="这条验收记录会丢失。"
+      submitLabel={ok ? '采纳' : '退回'}
+      pendingLabel="提交中…"
+      onClose={p.onClose}
+      schema={submitRunFeedbackSchema}
+      defaultValues={{ decision: p.decision, rating: null, comment: '', reason: '' }}
+      onSubmit={async (v) => {
+        const anchor =
+          target === 'message' && p.messageId
+            ? { messageId: p.messageId }
+            : target.startsWith('file:')
+              ? { outputPath: target.slice(5) }
+              : {};
+        await submit.mutateAsync({ runId: p.runId, ...v, ...anchor });
+        toastSuccess(ok ? '已采纳本次成果' : '已退回本次成果');
+      }}
     >
-      <DialogShell
-        title={decision === 'accepted' ? '采纳本次成果' : '退回本次成果'}
-        closeDisabled={pending}
-        footer={
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={guard.close} disabled={pending}>
-              取消
-            </Button>
-            <Button type="submit" form={formId} disabled={pending} aria-busy={pending}>
-              {pending ? '提交中…' : decision === 'accepted' ? '采纳' : '退回'}
-            </Button>
-          </div>
-        }
-      >
-        <form id={formId} noValidate onSubmit={submit} className="flex flex-col gap-4">
-          <FieldGroup className="gap-4">
-            <Field className="gap-1.5" data-disabled={pending}>
+      {(form, { pending }) => {
+        const rating = form.watch('rating');
+        const setRating = (n: number | null) => form.setValue('rating', n, { shouldDirty: true });
+        return (
+          <>
+            <Field data-disabled={pending}>
               <FieldTitle>验收对象</FieldTitle>
-              <Select
+              <FilterSelect
                 value={target}
-                onValueChange={(next) => {
-                  if (next !== null) setTarget(next);
-                }}
-                items={targets}
-                disabled={pending}
-              >
-                <SelectTrigger className="max-w-full" aria-label="验收对象">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {targets.map((option) => (
-                      <SelectItem key={option.value} value={option.value}>
-                        {option.label}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
+                onValueChange={setTarget}
+                options={targets}
+                label="验收对象"
+                className="max-w-full"
+              />
             </Field>
-            <Field className="gap-1.5">
+            <Field>
               <FieldTitle>评分</FieldTitle>
               <div className="flex flex-wrap items-center gap-1">
                 <Rating
@@ -165,86 +213,52 @@ function FeedbackDialog({
                   value={rating ?? null}
                   deselectable
                   disabled={pending}
-                  getValueLabel={(value) => `${value} 星`}
-                  onValueChange={(next) =>
-                    form.setValue('rating', next, {
-                      shouldDirty: true,
-                    })
-                  }
+                  getValueLabel={(v) => `${v} 星`}
+                  onValueChange={setRating}
                 >
                   <RatingItem />
                 </Rating>
-                {rating == null ? null : (
+                {rating != null && (
                   <Button
                     type="button"
                     variant="muted"
                     size="sm"
                     disabled={pending}
-                    onClick={() => form.setValue('rating', null, { shouldDirty: true })}
+                    onClick={() => setRating(null)}
                   >
                     清除
                   </Button>
                 )}
               </div>
             </Field>
-            <Field
-              className="gap-1.5"
-              data-invalid={Boolean(errors.comment)}
-              data-disabled={pending}
-            >
-              <FieldLabel htmlFor={`${formId}-comment`}>评论</FieldLabel>
-              <Textarea
-                {...form.register('comment')}
-                id={`${formId}-comment`}
+            <TextareaField
+              control={form.control}
+              name="comment"
+              label="评论"
+              placeholder="可选，最多 2000 字"
+              disabled={pending}
+            />
+            {!ok && (
+              <TextareaField
+                control={form.control}
+                name="reason"
+                label="退回原因"
+                required
+                placeholder="说明哪里没有达到要求"
                 disabled={pending}
-                rows={3}
-                aria-invalid={Boolean(errors.comment)}
-                aria-describedby={errors.comment ? `${formId}-comment-error` : undefined}
-                placeholder="可选，最多 2000 字"
               />
-              <FieldError id={`${formId}-comment-error`}>{errors.comment?.message}</FieldError>
-            </Field>
-            {decision === 'rejected' ? (
-              <Field
-                className="gap-1.5"
-                data-invalid={Boolean(errors.reason)}
-                data-disabled={pending}
-              >
-                <FieldLabel htmlFor={`${formId}-reason`}>
-                  退回原因 <RequiredMark />
-                </FieldLabel>
-                <Textarea
-                  {...form.register('reason')}
-                  id={`${formId}-reason`}
-                  disabled={pending}
-                  required
-                  aria-required="true"
-                  rows={3}
-                  aria-invalid={Boolean(errors.reason)}
-                  aria-describedby={errors.reason ? `${formId}-reason-error` : undefined}
-                  placeholder="说明哪里没有达到要求"
-                />
-                <FieldError id={`${formId}-reason-error`}>{errors.reason?.message}</FieldError>
-              </Field>
-            ) : null}
-          </FieldGroup>
-        </form>
-        <DraftGuardDialogs guard={guard} draft="这条验收记录会丢失。" pending={pending} />
-      </DialogShell>
-    </Dialog>
+            )}
+          </>
+        );
+      }}
+    </FormDialog>
   );
 }
 
-export function RunFeedbackPanel({
-  runId,
-  conversationTitle,
-  prompt,
-  messageId,
-  files,
-  defaultOutputPath = null,
-  canEvaluate,
-  canWrite = true,
-}: {
+const META = 'min-w-0 text-2xs text-muted-foreground';
+const BODY = 'min-w-0 whitespace-pre-wrap text-sm [overflow-wrap:anywhere]';
+
+export function RunFeedbackPanel(p: {
   runId: string;
   conversationTitle: string;
   prompt: string;
@@ -254,59 +268,39 @@ export function RunFeedbackPanel({
   canEvaluate: boolean;
   canWrite?: boolean;
 }) {
-  const feedback = useRunFeedback(runId);
+  const feedback = useRunFeedback(p.runId);
   const me = useQuery(meQuery);
   const [decision, setDecision] = useState<RunFeedbackDecision | null>(null);
-  const [evalFeedbackId, setEvalFeedbackId] = useState<string | null>(null);
-  const businessId = authenticated(me.data)?.user.businessId ?? null;
+  const [evalId, setEvalId] = useState<string | null>(null);
+  const uid = authenticated(me.data)?.user.businessId ?? null;
   const items = (feedback.data?.items ?? []).toSorted((a, b) =>
     b.createdAt.localeCompare(a.createdAt),
   );
   const latest = items[0];
-  const myLatestRejected = items.find(
-    (item) => item.decision === 'rejected' && item.createdBy === businessId,
-  );
-  const canConvert =
-    canEvaluate &&
-    prompt.trim().length > 0 &&
-    myLatestRejected !== undefined &&
-    myLatestRejected.evalCaseId === null;
+  const myRej = items.find((i) => i.decision === 'rejected' && i.createdBy === uid);
 
   return (
     <div className="flex min-w-0 flex-col gap-3">
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <StatusBadge
-            tone={
-              latest === undefined
-                ? 'outline'
-                : latest.decision === 'accepted'
-                  ? 'success'
-                  : 'danger'
-            }
+            tone={!latest ? 'outline' : latest.decision === 'accepted' ? 'success' : 'danger'}
           >
-            {latest === undefined ? '尚未验收' : DECISION_LABEL[latest.decision]}
+            {latest ? DECISION[latest.decision] : '尚未验收'}
           </StatusBadge>
-          {latest === undefined ? null : (
-            <span
-              className="min-w-0 text-2xs text-muted-foreground"
-              title={formatDateTime(latest.createdAt)}
-            >
+          {latest && (
+            <span className={META} title={formatDateTime(latest.createdAt)}>
               {latest.createdBy} · {formatRelative(latest.createdAt)}
             </span>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          {canConvert ? (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setEvalFeedbackId(myLatestRejected.id)}
-            >
+          {p.canEvaluate && p.prompt.trim() && myRej && myRej.evalCaseId === null && (
+            <Button variant="outline" size="sm" onClick={() => setEvalId(myRej.id)}>
               转为评测用例
             </Button>
-          ) : null}
-          {canWrite ? (
+          )}
+          {(p.canWrite ?? true) && (
             <>
               <Button variant="outline" size="sm" onClick={() => setDecision('rejected')}>
                 退回
@@ -315,7 +309,7 @@ export function RunFeedbackPanel({
                 采纳
               </Button>
             </>
-          ) : null}
+          )}
         </div>
       </div>
 
@@ -323,7 +317,7 @@ export function RunFeedbackPanel({
         <LoadingState rows={2} />
       ) : feedback.isError ? (
         <ErrorState error={feedback.error} onRetry={() => void feedback.refetch()} />
-      ) : items.length === 0 ? null : (
+      ) : items.length > 0 ? (
         <div className="flex min-w-0 flex-col gap-2">
           <h3 className="text-sm font-medium text-fg">验收记录</h3>
           <ol className="flex min-w-0 flex-col">
@@ -334,10 +328,19 @@ export function RunFeedbackPanel({
               >
                 <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
                   <StatusBadge tone={item.decision === 'accepted' ? 'success' : 'danger'}>
-                    {DECISION_LABEL[item.decision]}
+                    {DECISION[item.decision]}
                   </StatusBadge>
-                  {item.rating === null ? null : <RatingStars rating={item.rating} />}
-                  <span className="min-w-0 text-2xs text-muted-foreground">
+                  {item.rating !== null && (
+                    <Rating
+                      value={item.rating}
+                      readOnly
+                      gap="xs"
+                      getValueLabel={(v, m) => `评分 ${v} 分，满分 ${m} 分`}
+                    >
+                      <RatingItem className="size-3 [&_svg:not([class*='size-'])]:size-3" />
+                    </Rating>
+                  )}
+                  <span className={META}>
                     {item.outputPath !== null
                       ? `成果 ${item.outputPath}`
                       : item.messageId !== null
@@ -352,39 +355,33 @@ export function RunFeedbackPanel({
                     {formatRelative(item.createdAt)}
                   </span>
                 </div>
-                {item.comment ? (
-                  <p className="min-w-0 text-sm text-fg [overflow-wrap:anywhere] whitespace-pre-wrap">
-                    {item.comment}
-                  </p>
-                ) : null}
-                {item.reason ? (
-                  <p className="min-w-0 text-sm text-muted-foreground [overflow-wrap:anywhere] whitespace-pre-wrap">
-                    原因：{item.reason}
-                  </p>
-                ) : null}
+                {item.comment && <p className={`${BODY} text-fg`}>{item.comment}</p>}
+                {item.reason && (
+                  <p className={`${BODY} text-muted-foreground`}>原因：{item.reason}</p>
+                )}
               </li>
             ))}
           </ol>
         </div>
-      )}
+      ) : null}
 
-      {decision === null ? null : (
+      {decision && (
         <FeedbackDialog
-          runId={runId}
+          runId={p.runId}
           decision={decision}
-          messageId={messageId}
-          files={files}
-          defaultOutputPath={defaultOutputPath}
+          messageId={p.messageId}
+          files={p.files}
+          defaultOutputPath={p.defaultOutputPath ?? null}
           onClose={() => setDecision(null)}
         />
       )}
-      {evalFeedbackId === null ? null : (
+      {evalId && (
         <EvalFromRunDialog
-          runId={runId}
-          conversationTitle={conversationTitle}
-          prompt={prompt}
-          feedbackId={evalFeedbackId}
-          onClose={() => setEvalFeedbackId(null)}
+          runId={p.runId}
+          conversationTitle={p.conversationTitle}
+          prompt={p.prompt}
+          feedbackId={evalId}
+          onClose={() => setEvalId(null)}
         />
       )}
     </div>

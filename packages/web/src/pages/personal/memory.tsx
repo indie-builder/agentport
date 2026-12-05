@@ -4,36 +4,32 @@ import { useState } from 'react';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { MemoryReviews, type MemoryReviewView } from '../../components/memory/memory-review.js';
 import { PersonalMemoryPanel } from '../../components/memory/personal-memory-panel.js';
-import { Page, PageBody, PageHeader, PageTopbar } from '../../components/page.js';
+import * as P from '../../components/page.js';
 import { can } from '../../lib/access.js';
 import { useFormBlocker } from '../../lib/form.js';
 import { meQuery } from '../../lib/queries.js';
 
 export function PersonalMemoryPage() {
   const me = useQuery(meQuery);
-  const canWrite = can(me.data, 'personal_memory.write');
-  const canReview = can(me.data, 'personal_memory.review');
-  const canConverse = can(me.data, 'conversations.read');
   const [dirty, setDirty] = useState(false);
   const [pending, setPending] = useState(false);
-  const [draftResetKey, setDraftResetKey] = useState(0);
+  const [key, setKey] = useState(0);
   const blocker = useFormBlocker(dirty, pending);
-
   return (
-    <Page>
-      <PageTopbar>
-        <PageHeader title="个人记忆" />
-      </PageTopbar>
-      <PageBody>
+    <P.Page>
+      <P.PageTopbar>
+        <P.PageHeader title="个人记忆" />
+      </P.PageTopbar>
+      <P.PageBody>
         <PersonalMemoryPanel
-          key={draftResetKey}
-          canWrite={canWrite}
-          canReview={canReview}
-          canConverse={canConverse}
+          key={key}
+          canWrite={can(me.data, 'personal_memory.write')}
+          canReview={can(me.data, 'personal_memory.review')}
+          canConverse={can(me.data, 'conversations.read')}
           onDirtyChange={setDirty}
           onPendingChange={setPending}
         />
-      </PageBody>
+      </P.PageBody>
       <ConfirmDialog
         open={blocker.status === 'blocked'}
         onClose={() => blocker.reset?.()}
@@ -42,73 +38,39 @@ export function PersonalMemoryPage() {
         confirmLabel="放弃并离开"
         confirmDisabled={pending}
         onConfirm={async () => {
-          setDraftResetKey((value) => value + 1);
+          setKey((v) => v + 1);
           blocker.proceed();
         }}
       />
-    </Page>
+    </P.Page>
   );
 }
 
 export function PersonalReviewsPage() {
   const me = useQuery(meQuery);
-  const search = useSearch({ from: '/_shell/personal/reviews' });
-  const navigate = useNavigate({ from: '/personal/reviews' });
-  const canReview = can(me.data, 'personal_memory.review');
-  const canWrite = can(me.data, 'personal_memory.write');
-  const canReadConversations = can(me.data, 'conversations.read');
-  const canReadAgents = can(me.data, 'agents.read');
-
+  const s = useSearch({ from: '/_shell/personal/reviews' });
+  const nav = useNavigate({ from: '/personal/reviews' });
+  const go = (p: Record<string, unknown>) =>
+    void nav({ to: '/personal/reviews', search: (c) => ({ ...c, ...p }) });
   return (
-    <Page>
+    <P.Page>
       <MemoryReviews
         title="记忆提案"
-        agentId={search.agent ?? null}
-        onAgentChange={(next) =>
-          void navigate({
-            to: '/personal/reviews',
-            search: (current) => ({ ...current, agent: next ?? undefined }),
-          })
-        }
-        canReview={canReview}
-        canWrite={canWrite}
-        canReadConversations={canReadConversations}
-        canReadAgents={canReadAgents}
-        runId={search.run ?? null}
-        onRunChange={(next) =>
-          void navigate({
-            to: '/personal/reviews',
-            search: (current) => ({
-              ...current,
-              run: next ?? undefined,
-            }),
-          })
-        }
-        createRequested={search.create === true}
-        onCreateRequestedChange={(next) =>
-          void navigate({
-            to: '/personal/reviews',
-            search: (current) => ({
-              ...current,
-              create: next ? true : undefined,
-            }),
-          })
-        }
-        stage={search.stage ?? null}
-        onStageChange={(next: MemoryReviewView | null) =>
-          void navigate({
-            to: '/personal/reviews',
-            search: (current) => ({ ...current, stage: next ?? undefined }),
-          })
-        }
-        view={search.view ?? 'cards'}
-        onViewChange={(next) =>
-          void navigate({
-            to: '/personal/reviews',
-            search: (current) => ({ ...current, view: next }),
-          })
-        }
+        agentId={s.agent ?? null}
+        onAgentChange={(v) => go({ agent: v ?? undefined })}
+        canReview={can(me.data, 'personal_memory.review')}
+        canWrite={can(me.data, 'personal_memory.write')}
+        canReadConversations={can(me.data, 'conversations.read')}
+        canReadAgents={can(me.data, 'agents.read')}
+        runId={s.run ?? null}
+        onRunChange={(v) => go({ run: v ?? undefined })}
+        createRequested={s.create === true}
+        onCreateRequestedChange={(v) => go({ create: v ? true : undefined })}
+        stage={s.stage ?? null}
+        onStageChange={(v: MemoryReviewView | null) => go({ stage: v ?? undefined })}
+        view={s.view ?? 'cards'}
+        onViewChange={(v) => go({ view: v })}
       />
-    </Page>
+    </P.Page>
   );
 }
