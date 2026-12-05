@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
 import {
@@ -56,10 +56,11 @@ function parseArgs(argv: readonly string[]) {
   return { autoBuild, packages: [...pkgs], shards };
 }
 
-function readTimings(path: string, existing: ReadonlySet<string>): Record<string, number> {
-  if (!existsSync(path)) return {};
+async function readTimings(path: string, existing: ReadonlySet<string>): Promise<Record<string, number>> {
+  const file = Bun.file(path);
+  if (!(await file.exists())) return {};
   try {
-    const raw = JSON.parse(readFileSync(path, 'utf8'));
+    const raw = await file.json();
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
     return Object.fromEntries(
       Object.entries(raw).filter(([k, v]) => existing.has(k) && typeof v === 'number' && Number.isFinite(v) && v >= 0),
@@ -69,11 +70,11 @@ function readTimings(path: string, existing: ReadonlySet<string>): Record<string
   }
 }
 
-function loadTimings(root: string, existing: ReadonlySet<string>) {
-  const local = readTimings(join(root, 'tmp', 'ci-test-timings.json'), existing);
+async function loadTimings(root: string, existing: ReadonlySet<string>) {
+  const local = await readTimings(join(root, 'tmp', 'ci-test-timings.json'), existing);
   if (Object.keys(local).length) return { timings: local, label: 'LPT' };
   const mainRoot = resolveMainCheckoutRoot(root);
-  const fromMain = mainRoot ? readTimings(join(mainRoot, 'tmp', 'ci-test-timings.json'), existing) : {};
+  const fromMain = mainRoot ? await readTimings(join(mainRoot, 'tmp', 'ci-test-timings.json'), existing) : {};
   return { timings: fromMain, label: Object.keys(fromMain).length ? 'LPT(main)' : 'round-robin' };
 }
 
@@ -126,9 +127,10 @@ function partitionShards(files: readonly string[], timings: Record<string, numbe
   return shards;
 }
 
-function readSuites(outfile: string) {
-  if (!existsSync(outfile)) return [];
-  return [...readFileSync(outfile, 'utf8').matchAll(/<testsuite\b([^>]*)>/g)].flatMap((m) => {
+async function readSuites(outfile: string) {
+  const file = Bun.file(outfile);
+  if (!(await file.exists())) return [];
+  return [...(await file.text()).matchAll(/<testsuite\b([^>]*)>/g)].flatMap((m) => {
     const attrs = Object.fromEntries([...(m[1] ?? '').matchAll(/(\w+)="([^"]*)"/g)].map((a) => [a[1], a[2]]));
     const file = (attrs.file ?? attrs.name ?? '').replace(/^\.\//, '');
     return !file || attrs.line
@@ -188,7 +190,7 @@ async function main() {
   const envReq = Number(process.env.CI_TEST_SHARDS ?? 6);
   const shardCount = opts.shards ?? (Number.isInteger(envReq) && envReq > 0 ? envReq : 6);
   const existingSet = new Set(allFiles);
-  const { timings, label: timingsLabel } = loadTimings(root, existingSet);
+  const { timings, label: timingsLabel } = await loadTimings(root, existingSet);
 
   const plans: { kind: 'pure-unit' | 'integration'; files: string[] }[] = [];
   if (pureFiles.length) plans.push({ kind: 'pure-unit', files: pureFiles });
@@ -358,7 +360,7 @@ async function main() {
   const covered = new Set<string>();
   console.log(`\nbackend test shards (K=${plans.length}, timings=${timingsLabel})`);
   for (const res of results) {
-    const suites = readSuites(res.outfile);
+    const suites = await readSuites(res.outfile);
     const st = suites.reduce(
       (a, s) => ({
         tests: a.tests + s.tests,
@@ -406,7 +408,7 @@ async function main() {
   console.log(
     `coverage  ${covered.size}/${files.length} files ran, no duplicates  (partition ${new Set(assigned).size}=${files.length})\ntotals    ${passed} pass / ${totals.skipped} skip / ${totals.failures} fail\nwall      ${wall.toFixed(1)}s`,
   );
-  writeFileSync(
+  await Bun.write(
     join(tmpDir, 'ci-test-timings.json'),
     JSON.stringify(
       Object.fromEntries(Object.entries({ ...timings, ...measured }).filter(([f]) => existingSet.has(f))),

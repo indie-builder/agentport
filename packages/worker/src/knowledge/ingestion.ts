@@ -1,4 +1,4 @@
-import { mkdir, readFile } from 'node:fs/promises';
+import { mkdir } from 'node:fs/promises';
 
 import * as core from '@agentport/core';
 import { type Database, repo, schema } from '@agentport/db';
@@ -578,7 +578,7 @@ export async function runIngest(deps: KnowledgeDeps, job: JobRow, signal: AbortS
     await ingestContent(deps, doc, {
       filename: snap?.filename ?? filenameOf(doc),
       mimeType: snap?.mimeType ?? doc.mimeType,
-      data: await readFile(core.knowledgeBlobPath(deps.knowledgeDir, blobSha)),
+      data: Buffer.from(await Bun.file(core.knowledgeBlobPath(deps.knowledgeDir, blobSha)).arrayBuffer()),
       sourceRevision: null,
       origin: originOf(doc),
       versionMetadata: p.versionMetadata ?? {},

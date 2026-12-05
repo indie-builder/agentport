@@ -1,5 +1,4 @@
 #!/usr/bin/env bun
-import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -116,20 +115,17 @@ function readDotEnv() {
 }
 
 const isPortListening = (port) => {
-  const r = spawnSync('lsof', [`-tiTCP:${port}`, '-sTCP:LISTEN'], { encoding: 'utf8' });
-  return r.status === 0 && r.stdout.trim().length > 0;
+  try {
+    const r = Bun.spawnSync(['lsof', `-tiTCP:${port}`, '-sTCP:LISTEN']);
+    return r.exitCode === 0 && (r.stdout?.toString('utf8').trim().length ?? 0) > 0;
+  } catch {
+    return false;
+  }
 };
 
 function runPsql(args) {
-  let r = spawnSync('docker', ['compose', 'exec', '-T', 'postgres', 'psql', ...args], {
-    cwd: ROOT,
-    encoding: 'utf8',
-  });
-  if (r.status !== 0)
-    r = spawnSync('docker', ['exec', 'agentport-postgres-1', 'psql', ...args], {
-      cwd: ROOT,
-      encoding: 'utf8',
-    });
+  let r = Bun.spawnSync(['docker', 'compose', 'exec', '-T', 'postgres', 'psql', ...args], { cwd: ROOT });
+  if (r.exitCode !== 0) r = Bun.spawnSync(['docker', 'exec', 'agentport-postgres-1', 'psql', ...args], { cwd: ROOT });
   return r;
 }
 
@@ -143,40 +139,37 @@ const tailFile = (p, n = 25) => {
 
 async function startRedis(state) {
   const name = `pace_visual_redis_${randomBytes(8).toString('hex')}`;
-  const created = spawnSync(
+  const created = Bun.spawnSync([
     'docker',
-    [
-      'create',
-      '--name',
-      name,
-      '--label',
-      'agentport.test.ephemeral=1',
-      '--pull=never',
-      '-p',
-      '127.0.0.1::6379',
-      REDIS_IMAGE,
-      'redis-server',
-      '--save',
-      '',
-      '--appendonly',
-      'no',
-    ],
-    { encoding: 'utf8' },
-  );
-  const id = created.stdout?.trim();
-  if (/^[a-f0-9]{64}$/.test(id ?? '')) state.redisId = id;
-  if (created.status !== 0 || !state.redisId)
-    fail(`创建独享 Redis 失败：${created.stderr?.trim() || created.error?.message || '未返回容器 ID'}`);
-  if (spawnSync('docker', ['start', state.redisId], { encoding: 'utf8' }).status !== 0) fail(`启动独享 Redis 失败`);
-  const mapped = spawnSync('docker', ['port', state.redisId, '6379/tcp'], { encoding: 'utf8' });
-  const m = /^127\.0\.0\.1:(\d+)$/.exec(mapped.stdout?.trim() ?? '');
-  if (mapped.status !== 0 || !m) fail(`读取独享 Redis 端口失败：${mapped.stderr?.trim() || mapped.stdout?.trim()}`);
+    'create',
+    '--name',
+    name,
+    '--label',
+    'agentport.test.ephemeral=1',
+    '--pull=never',
+    '-p',
+    '127.0.0.1::6379',
+    REDIS_IMAGE,
+    'redis-server',
+    '--save',
+    '',
+    '--appendonly',
+    'no',
+  ]);
+  const id = created.stdout.toString('utf8').trim();
+  if (/^[a-f0-9]{64}$/.test(id)) state.redisId = id;
+  if (created.exitCode !== 0 || !state.redisId)
+    fail(`创建独享 Redis 失败：${created.stderr.toString('utf8').trim() || '未返回容器 ID'}`);
+  if (Bun.spawnSync(['docker', 'start', state.redisId]).exitCode !== 0) fail(`启动独享 Redis 失败`);
+  const mapped = Bun.spawnSync(['docker', 'port', state.redisId, '6379/tcp']);
+  const mappedOut = mapped.stdout.toString('utf8').trim();
+  const m = /^127\.0\.0\.1:(\d+)$/.exec(mappedOut);
+  if (mapped.exitCode !== 0 || !m)
+    fail(`读取独享 Redis 端口失败：${mapped.stderr.toString('utf8').trim() || mappedOut}`);
   state.redisUrl = `redis://127.0.0.1:${m[1]}/0`;
   for (const end = Date.now() + 10_000; Date.now() < end;) {
-    const r = spawnSync('docker', ['exec', state.redisId, 'redis-cli', 'ping'], {
-      encoding: 'utf8',
-    });
-    if (r.status === 0 && r.stdout.trim() === 'PONG') {
+    const r = Bun.spawnSync(['docker', 'exec', state.redisId, 'redis-cli', 'ping']);
+    if (r.exitCode === 0 && r.stdout.toString('utf8').trim() === 'PONG') {
       console.log(`[visual-shots] 独享 Redis 就绪：${state.redisUrl}`);
       return;
     }
@@ -188,10 +181,20 @@ async function startRedis(state) {
 function spawnDetached(cmd, args, cwd, logPath, env) {
   mkdirSync(dirname(logPath), { recursive: true });
   const fd = openSync(logPath, 'a');
-  const child = spawn(cmd, args, { cwd, env, detached: true, stdio: ['ignore', fd, fd] });
-  closeSync(fd);
-  child.unref();
-  return child;
+  try {
+    const child = Bun.spawn([cmd, ...args], {
+      cwd,
+      env,
+      detached: true,
+      stdin: 'ignore',
+      stdout: fd,
+      stderr: fd,
+    });
+    child.unref();
+    return child;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 async function waitForHealthy(services) {
@@ -199,8 +202,10 @@ async function waitForHealthy(services) {
   let apiErr = '尚未连接';
   for (const end = Date.now() + 60_000; Date.now() < end;) {
     for (const s of services) {
-      if (s.child.exitCode !== null)
-        fail(`${s.label} 提前退出（code ${s.child.exitCode}），日志 ${s.log}：\n${tailFile(s.log)}`);
+      if (s.child.exitCode !== null || s.child.signalCode !== null)
+        fail(
+          `${s.label} 提前退出（code ${s.child.exitCode ?? s.child.signalCode}），日志 ${s.log}：\n${tailFile(s.log)}`,
+        );
     }
     try {
       const r = await fetch(`http://localhost:${WEB_PORT}/`, { signal: AbortSignal.timeout(2000) });
@@ -378,38 +383,40 @@ function killGroup(pid, sig) {
   }
 }
 
-function runForeground(cmd, args, { cwd, env, input, timeoutMs }) {
-  return new Promise((res, rej) => {
-    const child = spawn(cmd, args, { cwd, env, stdio: ['pipe', 'pipe', 'pipe'], detached: true });
-    activeChild = child;
-    let stdout = '',
-      stderr = '',
-      timedOut = false;
-    const timer = timeoutMs
-      ? setTimeout(() => {
-          timedOut = true;
-          killGroup(child.pid, 'SIGKILL');
-        }, timeoutMs)
-      : null;
-    child.stdout.on('data', (c) => {
-      stdout += c;
-    });
-    child.stderr.on('data', (c) => {
-      stderr += c;
-    });
-    child.stdin.on('error', () => {});
-    child.stdin.end(input ?? '');
-    child.on('error', (e) => {
-      if (timer) clearTimeout(timer);
-      if (activeChild === child) activeChild = null;
-      rej(e);
-    });
-    child.on('close', (status, signal) => {
-      if (timer) clearTimeout(timer);
-      if (activeChild === child) activeChild = null;
-      res({ status, signal, stdout, stderr, timedOut });
-    });
+async function runForeground(cmd, args, { cwd, env, input, timeoutMs }) {
+  const child = Bun.spawn([cmd, ...args], {
+    cwd,
+    env,
+    detached: true,
+    stdin: input !== undefined ? new TextEncoder().encode(input) : new Uint8Array(),
+    stdout: 'pipe',
+    stderr: 'pipe',
   });
+  activeChild = child;
+  let timedOut = false;
+  const timer = timeoutMs
+    ? setTimeout(() => {
+        timedOut = true;
+        killGroup(child.pid, 'SIGKILL');
+      }, timeoutMs)
+    : null;
+  try {
+    const [status, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    return {
+      status: child.signalCode === null ? status : null,
+      signal: child.signalCode,
+      stdout,
+      stderr,
+      timedOut,
+    };
+  } finally {
+    if (timer) clearTimeout(timer);
+    if (activeChild === child) activeChild = null;
+  }
 }
 
 function cleanupAll() {
@@ -417,12 +424,12 @@ function cleanupAll() {
   cleanedUp = true;
   for (const s of activeState.services) if (s.child) killGroup(s.child.pid, 'SIGTERM');
   for (const end = Date.now() + 2000; Date.now() < end && activeState.services.some((s) => isPortListening(s.port));) {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 200);
+    Bun.sleepSync(200);
   }
   for (const s of activeState.services) if (s.child && isPortListening(s.port)) killGroup(s.child.pid, 'SIGKILL');
   if (activeState.redisId) {
-    const r = spawnSync('docker', ['rm', '-f', activeState.redisId], { encoding: 'utf8' });
-    if (r.status !== 0) {
+    const r = Bun.spawnSync(['docker', 'rm', '-f', activeState.redisId]);
+    if (r.exitCode !== 0) {
       console.error(`[visual-shots] Redis 清理失败：docker rm -f ${activeState.redisId}`);
       process.exitCode = 1;
     }
@@ -438,7 +445,7 @@ function cleanupAll() {
       '-c',
       `DROP DATABASE IF EXISTS "${activeState.dbName}"`,
     ]);
-    if (r.status !== 0) {
+    if (r.exitCode !== 0) {
       console.error(`[visual-shots] 临时库清理失败：${activeState.dbName}`);
       process.exitCode = 1;
     }
@@ -477,16 +484,17 @@ async function main() {
       await startRedis(state);
       const dbName = `pace_visual_${opts.timestamp.replace(/-/g, '')}_${randomBytes(3).toString('hex')}`;
       const cr = runPsql(['-U', state.dbUser, '-d', 'postgres', '-c', `CREATE DATABASE "${dbName}"`]);
-      if (cr.status !== 0) fail(`创建临时库失败：${dbName}\n${cr.stderr?.trim() || cr.stdout?.trim()}`);
+      if (cr.exitCode !== 0)
+        fail(`创建临时库失败：${dbName}\n${cr.stderr.toString('utf8').trim() || cr.stdout.toString('utf8').trim()}`);
       state.dbName = dbName;
       const tempUrl = new URL(baseDbUrl);
       tempUrl.pathname = `/${dbName}`;
-      const mig = spawnSync('bun', ['run', '--filter', '@agentport/db', 'migrate'], {
+      const mig = Bun.spawnSync(['bun', 'run', '--filter', '@agentport/db', 'migrate'], {
         cwd: ROOT,
         env: { ...process.env, DATABASE_URL: tempUrl.toString() },
-        encoding: 'utf8',
       });
-      if (mig.status !== 0) fail(`迁移临时库失败：\n${(mig.stderr || mig.stdout || '').slice(-3000)}`);
+      if (mig.exitCode !== 0)
+        fail(`迁移临时库失败：\n${(mig.stderr.toString('utf8') || mig.stdout.toString('utf8')).slice(-3000)}`);
       mkdirSync(LOG_DIR, { recursive: true });
       const apiLog = join(LOG_DIR, 'api.log');
       const webLog = join(LOG_DIR, 'web.log');
@@ -571,12 +579,7 @@ async function main() {
     if (missing.length) fail(`截图文件未生成：${missing.map((s) => s?.path ?? '(missing)').join(', ')}`);
     console.log(`[visual-shots] ${shots.length} 张截图：${opts.outDir}`);
     for (const s of shots) console.log(`  ${s.path}  [route=${s.route} -> url=${s.url}, h1=${JSON.stringify(s.h1)}]`);
-    if (opts.open && process.platform === 'darwin')
-      spawnSync(
-        'open',
-        shots.map((s) => s.path),
-        { encoding: 'utf8' },
-      );
+    if (opts.open && process.platform === 'darwin') Bun.spawnSync(['open', ...shots.map((s) => s.path)]);
   } finally {
     if (opts.keep) console.log(`[visual-shots] --keep 已保留：db=${state.dbName ?? '-'} redis=${state.redisId ?? '-'}`);
     else cleanupAll();

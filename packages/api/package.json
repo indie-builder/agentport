@@ -4,10 +4,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "bun ./node_modules/nodemon/bin/nodemon.js --signal SIGTERM --watch src --watch ../core/dist --watch ../db/dist --watch ../shared/dist --watch ../contract/dist --ext ts,tsx,mts,cts,js,mjs,cjs,json --exec 'bun --env-file=../../.env' src/index.ts",
+    "dev": "bun --watch --watch-kill-signal=SIGTERM --env-file=../../.env src/index.ts",
     "build": "tsc -b",
     "start": "bun dist/index.js",
-    "typecheck": "tsc -b"
+    "typecheck": "bun check"
   },
   "dependencies": {
     "@agentport/contract": "workspace:*",
@@ -42,7 +42,6 @@
   "devDependencies": {
     "@types/bun": "catalog:",
     "@types/node": "catalog:",
-    "nodemon": "catalog:",
     "pino-pretty": "13.2.0"
   }
 }

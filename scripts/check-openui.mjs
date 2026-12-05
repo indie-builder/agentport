@@ -1,19 +1,19 @@
 #!/usr/bin/env bun
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
 const root = resolve(dirname(Bun.fileURLToPath(import.meta.url)), '..');
 const skipTests = process.argv.includes('--no-tests');
-const readJson = (p) => JSON.parse(readFileSync(p, 'utf8'));
+const readJson = (p) => Bun.file(p).json();
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const results = [];
 const check = (label, detail, ok) => results.push({ label, ok, detail });
 
-const installedPkg = (name) => {
+const installedPkg = async (name) => {
   for (const base of ['packages/web', 'packages/core', '.']) {
     try {
-      return readJson(resolve(root, base, 'node_modules', name, 'package.json'));
+      return await readJson(resolve(root, base, 'node_modules', name, 'package.json'));
     } catch {}
   }
   return null;
@@ -69,7 +69,7 @@ if (process.env.AGENTPORT_DIST_FRESH_CHECKED === '1') {
   check('shared/core 构建产物是当前源码', '最新', true);
 }
 
-const committed = readJson(resolve(root, 'packages/core/src/generated/openui.spec.json'));
+const committed = await readJson(resolve(root, 'packages/core/src/generated/openui.spec.json'));
 const scratch = mkdtempSync(join(tmpdir(), 'openui-check-'));
 const generateSpec = async () => {
   try {
@@ -85,7 +85,7 @@ const generateSpec = async () => {
       '--no-telemetry',
     ]);
     return r.ok
-      ? { ok: true, detail: '', data: readJson(out) }
+      ? { ok: true, detail: '', data: await readJson(out) }
       : {
           ok: false,
           detail: `官方 CLI 生成失败：${r.stderr.trim() || r.stdout.trim() || r.status}`,
@@ -162,8 +162,8 @@ const promptOk =
 check('提示词示例与 40 条规则与官方一致', promptOk ? '原样保留' : '示例或规则被改动', promptOk);
 check('Zod/reactive 行为契约测试', skipTests ? '已跳过（--no-tests）' : testRes.detail, skipTests ? true : testRes.ok);
 
-const [reactUi, reactLang, langCore] = ['@openuidev/react-ui', '@openuidev/react-lang', '@openuidev/lang-core'].map(
-  installedPkg,
+const [reactUi, reactLang, langCore] = await Promise.all(
+  ['@openuidev/react-ui', '@openuidev/react-lang', '@openuidev/lang-core'].map(installedPkg),
 );
 const peerRange = reactUi?.peerDependencies?.['@openuidev/react-lang'];
 check(

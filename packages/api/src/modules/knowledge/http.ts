@@ -1,5 +1,3 @@
-import { readFile } from 'node:fs/promises';
-
 import {
   fail,
   KNOWLEDGE_DOCUMENT_MISSING_MESSAGE,
@@ -56,9 +54,11 @@ function uniqueZipName(filename: string, usedLower: Set<string>): string {
 }
 
 async function readBlob(dir: string, sha: string) {
-  const data = await readFile(knowledgeBlobPath(dir, sha)).catch(() => null);
+  const data = await Bun.file(knowledgeBlobPath(dir, sha))
+    .bytes()
+    .catch(() => null);
   if (!data) M.notFound('原件');
-  return new Uint8Array(data);
+  return data;
 }
 
 export function registerKnowledgeHttp(app: Hono<HttpEnv>): void {
@@ -74,12 +74,12 @@ export function registerKnowledgeHttp(app: Hono<HttpEnv>): void {
     if (!isSafeSingleSegment(name)) fail('INVALID_INPUT', '图片名不合法');
     const img = v.images.find((e) => e.name === name);
     if (!img) fail('NOT_FOUND', '图片不存在或不属于该版本');
-    const data = await readFile(
-      knowledgeVersionImagePath(ctx.config.KNOWLEDGE_DIR, v.documentId, v.id, img.name),
-    ).catch(() => null);
+    const data = await Bun.file(knowledgeVersionImagePath(ctx.config.KNOWLEDGE_DIR, v.documentId, v.id, img.name))
+      .bytes()
+      .catch(() => null);
     if (!data) fail('NOT_FOUND', '图片文件缺失，请重新解析该版本');
     const mime = /^image\/[a-z0-9][a-z0-9.+-]*$/i.test(img.mimeType) ? img.mimeType : 'application/octet-stream';
-    const res = attachmentResponse(new Uint8Array(data), name, mime);
+    const res = attachmentResponse(data, name, mime);
     res.headers.set('cache-control', 'private');
     return res;
   });

@@ -258,7 +258,7 @@ validate_archive() {
     grep -qx "$m" "$norm" || grep -q "^$m/" "$norm" || { _rej "archive rejected: missing $m"; return 1; }
   done
   (tar -xzOf "$archive" ./manifest.json >"$man" 2>/dev/null || tar -xzOf "$archive" manifest.json >"$man" 2>/dev/null) || { _rej "archive rejected: manifest.json missing or unreadable"; return 1; }
-  fields="$(bun -e 'const m=JSON.parse(require("node:fs").readFileSync(process.argv[1],"utf8")),s=v=>typeof v==="string"?v:"",n=v=>Number.isInteger(v)&&v>=0?String(v):"",d=m.database||{},e=m.env||{},w=m.workspaces||{},kf=m.knowledge===undefined?"":m.knowledge===null?"0":"1",k=m.knowledge||{};process.stdout.write([s(m.format),n(m.version),s(d.sha256),n(d.bytes),s(e.sha256),n(e.bytes),s(w.sha256),n(w.files),n(w.bytes),kf,s(k.sha256),n(k.files),n(k.bytes)].join("\u001f"));' "$man" 2>/dev/null)" || { _rej "archive rejected: manifest.json is not valid JSON"; return 1; }
+  fields="$(bun -e 'const m=await Bun.file(process.argv[1]).json(),s=v=>typeof v==="string"?v:"",n=v=>Number.isInteger(v)&&v>=0?String(v):"",d=m.database||{},e=m.env||{},w=m.workspaces||{},kf=m.knowledge===undefined?"":m.knowledge===null?"0":"1",k=m.knowledge||{};process.stdout.write([s(m.format),n(m.version),s(d.sha256),n(d.bytes),s(e.sha256),n(e.bytes),s(w.sha256),n(w.files),n(w.bytes),kf,s(k.sha256),n(k.files),n(k.bytes)].join("\u001f"));' "$man" 2>/dev/null)" || { _rej "archive rejected: manifest.json is not valid JSON"; return 1; }
   grep -q '^knowledge' "$norm" && has_kn=1
   rm -f "$list" "$types" "$norm" "$man"
   IFS=$'\x1f' read -r M_FORMAT M_VERSION M_DB_SHA M_DB_BYTES M_ENV_SHA M_ENV_BYTES M_WS_SHA M_WS_FILES M_WS_BYTES M_KN_FLAG M_KN_SHA M_KN_FILES M_KN_BYTES <<<"$fields"

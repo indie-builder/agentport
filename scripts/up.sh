@@ -22,12 +22,12 @@ docker compose version >/dev/null 2>&1 || fail "未找到 docker compose"
 if [ ! -f .env ]; then
   umask 077; cp .env.example .env
   bun -e '
-const fs=require("node:fs"),c=require("node:crypto"),r=n=>c.randomBytes(n).toString("base64url");
-let t=fs.readFileSync(".env","utf8"); const rp=r(18);
+const c=require("node:crypto"),r=n=>c.randomBytes(n).toString("base64url");
+let t=await Bun.file(".env").text(); const rp=r(18);
 for (const [k,v] of Object.entries({APP_SECRET_KEY:r(32),JWT_SECRET:r(32),PLATFORM_MCP_TOKEN:r(32),REDIS_PASSWORD:rp,REDIS_URL:`redis://:${rp}@localhost:6379`,ADMIN_PASSWORD:r(18)})) {
   const re=new RegExp(`^${k}=.*$`,"m"); t=re.test(t)?t.replace(re,`${k}=${v}`):`${t.replace(/\s*$/,"")}\n${k}=${v}\n`;
 }
-fs.writeFileSync(".env",t);'
+await Bun.write(".env",t);'
   echo "已从 .env.example 生成 .env（随机密码已写入 .env 不回显）"
 fi
 chmod 600 .env

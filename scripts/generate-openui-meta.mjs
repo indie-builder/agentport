@@ -1,4 +1,3 @@
-import { mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
 import { openuiChatComponentGroups, openuiChatLibrary, openuiChatPromptOptions } from '@openuidev/react-ui/genui-lib';
@@ -45,6 +44,5 @@ export const OPENUI_PROMPT_OPTIONS = META.prompt;
 `;
 
 const target = resolve(root, 'packages/shared/src/openui/meta.ts');
-mkdirSync(dirname(target), { recursive: true });
-writeFileSync(target, source);
+await Bun.write(target, source);
 console.log(`wrote ${target} (${names.length} components, ${componentGroups.length} groups)`);

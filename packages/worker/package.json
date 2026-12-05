@@ -4,11 +4,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "bun ./node_modules/nodemon/bin/nodemon.js --signal SIGTERM --watch src --watch ../core/dist --watch ../db/dist --watch ../shared/dist --ext ts,tsx,mts,cts,js,mjs,cjs,json --exec 'bun --env-file=../../.env' src/index.ts",
+    "dev": "bun --watch --watch-kill-signal=SIGTERM --env-file=../../.env src/index.ts",
     "build": "tsc -b",
     "start": "bun dist/index.js",
     "maintenance": "bun --env-file=../../.env src/maintenance.ts",
-    "typecheck": "tsc -b"
+    "typecheck": "bun check"
   },
   "dependencies": {
     "@agentport/core": "workspace:*",
@@ -30,7 +30,6 @@
   "devDependencies": {
     "@types/bun": "catalog:",
     "@types/node": "catalog:",
-    "@types/turndown": "5.0.6",
-    "nodemon": "catalog:"
+    "@types/turndown": "5.0.6"
   }
 }
