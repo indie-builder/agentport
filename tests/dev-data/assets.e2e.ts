@@ -1,6 +1,8 @@
 import { rm } from 'node:fs/promises';
+
 import { type Browser, test } from '@e2e-dev/web';
 import { type App, expect, type Locator, type Screen } from 'e2e';
+
 import {
   api,
   apiAllPages,
@@ -431,177 +433,181 @@ async function ensureTools(ctx: Ctx, m: AssetsManifest, srv: ApiServer, alreadyO
   }
 }
 
-test('assets build: connectors, tools, skills, plugin, accounts', {
-  session: 'admin',
-  tags: ['build'],
-}, async ({ app, screen, browser }) => {
-  test.skip(process.env.E2E_DEV_DATA !== '1', '仅由 bun run dev:data 启用');
-  await app.open('/');
-  const ctx: Ctx = { app, screen, browser };
-  const m = await loadManifest();
+test(
+  'assets build: connectors, tools, skills, plugin, accounts',
+  {
+    session: 'admin',
+    tags: ['build'],
+  },
+  async ({ app, screen, browser }) => {
+    test.skip(process.env.E2E_DEV_DATA !== '1', '仅由 bun run dev:data 启用');
+    await app.open('/');
+    const ctx: Ctx = { app, screen, browser };
+    const m = await loadManifest();
 
-  const users = await ensureServer(ctx, m, SERVERS[0]);
-  await ensureTools(ctx, m, users.server, users.created);
-  await ensureConnection(ctx, m, SERVERS[0]);
-  await ensureServer(ctx, m, SERVERS[1]);
-  await ensureConnection(ctx, m, SERVERS[1]);
+    const users = await ensureServer(ctx, m, SERVERS[0]);
+    await ensureTools(ctx, m, users.server, users.created);
+    await ensureConnection(ctx, m, SERVERS[0]);
+    await ensureServer(ctx, m, SERVERS[1]);
+    await ensureConnection(ctx, m, SERVERS[1]);
 
-  for (const s of SKILLS) {
-    const rows = await apiAllPages<ApiSkill>(browser, '/api/skills');
-    let rec = m.skills.find((x) => x.slug === s.slug);
-    const dec = resolveOwnership({
-      dataset: DATASET_ID,
-      label: `技能 ${s.slug}`,
-      hasRecord: Boolean(rec),
-      owned: rec ? rows.find((x) => x.id === rec?.id) : undefined,
-      named: rows.find((x) => x.slug === s.slug),
-      expectedName: s.slug,
-      nameOf: (x) => x.slug,
-    });
-    if (dec.kind === 'conflict') fail(dec.message);
-    if (dec.kind === 'create') {
-      await app.open('/skills');
-      await screen.getByRole('button', '新建技能').first().tap();
-      await browser.locator('#skill-name').fill(s.name);
-      await browser.locator('#skill-slug').fill(s.slug);
-      await browser.locator('#skill-desc').fill(s.desc);
-      await screen.getByLabel('步骤').fill(s.body);
-      await browser.locator('[role="dialog"]').getByRole('button', { name: '保存', exact: true }).tap();
-      const created = (
-        await poll(
-          () => apiAllPages<ApiSkill>(browser, '/api/skills'),
-          (r) => r.some((x) => x.slug === s.slug),
-          `技能 ${s.slug}`,
-        )
-      ).find((x) => x.slug === s.slug) as ApiSkill;
-      rec = { slug: s.slug, id: created.id, files: [], ready: false };
-      m.skills.push(rec);
-      save(m);
-    }
-    if (!rec) throw new Error(`技能 ${s.slug} 缺少 manifest`);
-    const det = await api<ApiSkill>(browser, `/api/skills/${rec.id}`);
-    if (det.slug !== s.slug || det.name !== s.name || det.description !== s.desc || det.body !== s.body)
-      fail(`技能 ${s.slug} 内容不一致`);
-    const files = await api<{ path: string; content: string }[]>(browser, `/api/skills/${rec.id}/files`);
-    const expPaths = s.files.map((f) => f.path);
-    for (const f of files) {
-      const exp = s.files.find((x) => x.path === f.path);
-      if (!exp || f.content !== exp.content) fail(`技能 ${s.slug} 支持文件 ${f.path} 异常`);
-    }
-    const missing = s.files.filter((f) => !files.some((x) => x.path === f.path));
-    if (missing.length) {
-      if (rec.ready) fail(`技能 ${s.slug} 缺少支持文件`);
-      await app.open('/skills');
-      await screen.getByRole('button', { name: `操作 ${s.name}`, exact: true }).tap();
-      await screen.getByRole('menuitem', '编辑', { exact: true }).tap();
-      const d = browser.locator('[role="dialog"]');
-      for (const f of missing) {
-        await browser.locator('#skill-file-path').fill(f.path);
-        await screen.getByLabel('文件内容').fill(f.content);
-        await d.getByRole('button', { name: '添加文件', exact: true }).tap();
-        await expect(screen.getByText('已添加支持文件')).toBeVisible();
+    for (const s of SKILLS) {
+      const rows = await apiAllPages<ApiSkill>(browser, '/api/skills');
+      let rec = m.skills.find((x) => x.slug === s.slug);
+      const dec = resolveOwnership({
+        dataset: DATASET_ID,
+        label: `技能 ${s.slug}`,
+        hasRecord: Boolean(rec),
+        owned: rec ? rows.find((x) => x.id === rec?.id) : undefined,
+        named: rows.find((x) => x.slug === s.slug),
+        expectedName: s.slug,
+        nameOf: (x) => x.slug,
+      });
+      if (dec.kind === 'conflict') fail(dec.message);
+      if (dec.kind === 'create') {
+        await app.open('/skills');
+        await screen.getByRole('button', '新建技能').first().tap();
+        await browser.locator('#skill-name').fill(s.name);
+        await browser.locator('#skill-slug').fill(s.slug);
+        await browser.locator('#skill-desc').fill(s.desc);
+        await screen.getByLabel('步骤').fill(s.body);
+        await browser.locator('[role="dialog"]').getByRole('button', { name: '保存', exact: true }).tap();
+        const created = (
+          await poll(
+            () => apiAllPages<ApiSkill>(browser, '/api/skills'),
+            (r) => r.some((x) => x.slug === s.slug),
+            `技能 ${s.slug}`,
+          )
+        ).find((x) => x.slug === s.slug) as ApiSkill;
+        rec = { slug: s.slug, id: created.id, files: [], ready: false };
+        m.skills.push(rec);
+        save(m);
       }
-      await d.getByRole('button', { name: '关闭', exact: true }).tap();
-      await poll(
-        () => api<{ path: string }[]>(browser, `/api/skills/${rec.id}/files`),
-        (st) => missing.every((f) => st.some((x) => x.path === f.path)),
-        `技能 ${s.slug} 支持文件`,
-      );
-    }
-    rec.files = expPaths;
-    rec.ready = true;
-    save(m);
-  }
-
-  const plugins = await apiAllPages<ApiPlugin>(browser, '/api/plugins');
-  let pRec = m.plugin;
-  const pDec = resolveOwnership({
-    dataset: DATASET_ID,
-    label: `插件 ${PLUGIN_SLUG}`,
-    hasRecord: Boolean(pRec),
-    owned: pRec ? plugins.find((p) => p.id === pRec?.id) : undefined,
-    named: plugins.find((p) => p.slug === PLUGIN_SLUG),
-    expectedName: PLUGIN_SLUG,
-    nameOf: (p) => p.slug,
-  });
-  if (pDec.kind === 'conflict') fail(pDec.message);
-  if (pDec.kind === 'create') {
-    const zip = await writePluginZip(PLUGIN_ENTRIES);
-    try {
-      await app.open('/plugins');
-      await browser.locator('input[type="file"]').setInputFiles(zip.file);
-      const created = (
+      if (!rec) throw new Error(`技能 ${s.slug} 缺少 manifest`);
+      const det = await api<ApiSkill>(browser, `/api/skills/${rec.id}`);
+      if (det.slug !== s.slug || det.name !== s.name || det.description !== s.desc || det.body !== s.body)
+        fail(`技能 ${s.slug} 内容不一致`);
+      const files = await api<{ path: string; content: string }[]>(browser, `/api/skills/${rec.id}/files`);
+      const expPaths = s.files.map((f) => f.path);
+      for (const f of files) {
+        const exp = s.files.find((x) => x.path === f.path);
+        if (!exp || f.content !== exp.content) fail(`技能 ${s.slug} 支持文件 ${f.path} 异常`);
+      }
+      const missing = s.files.filter((f) => !files.some((x) => x.path === f.path));
+      if (missing.length) {
+        if (rec.ready) fail(`技能 ${s.slug} 缺少支持文件`);
+        await app.open('/skills');
+        await screen.getByRole('button', { name: `操作 ${s.name}`, exact: true }).tap();
+        await screen.getByRole('menuitem', '编辑', { exact: true }).tap();
+        const d = browser.locator('[role="dialog"]');
+        for (const f of missing) {
+          await browser.locator('#skill-file-path').fill(f.path);
+          await screen.getByLabel('文件内容').fill(f.content);
+          await d.getByRole('button', { name: '添加文件', exact: true }).tap();
+          await expect(screen.getByText('已添加支持文件')).toBeVisible();
+        }
+        await d.getByRole('button', { name: '关闭', exact: true }).tap();
         await poll(
-          () => apiAllPages<ApiPlugin>(browser, '/api/plugins'),
-          (r) => r.some((p) => p.slug === PLUGIN_SLUG),
-          `插件 ${PLUGIN_SLUG}`,
-          30_000,
-        )
-      ).find((p) => p.slug === PLUGIN_SLUG) as ApiPlugin;
-      pRec = { slug: PLUGIN_SLUG, id: created.id, ready: true };
-      m.plugin = pRec;
+          () => api<{ path: string }[]>(browser, `/api/skills/${rec.id}/files`),
+          (st) => missing.every((f) => st.some((x) => x.path === f.path)),
+          `技能 ${s.slug} 支持文件`,
+        );
+      }
+      rec.files = expPaths;
+      rec.ready = true;
       save(m);
-    } finally {
-      await rm(zip.dir, { recursive: true, force: true });
     }
-  }
-  if (!pRec) throw new Error('插件 manifest 缺失');
-  const pDet = await api<ApiPlugin>(browser, `/api/plugins/${pRec.id}`);
-  if (
-    pDet.name !== PLUGIN_SLUG ||
-    pDet.version !== '1.0.0' ||
-    pDet.capabilities.skills.length !== 1 ||
-    pDet.files.length !== Object.keys(PLUGIN_ENTRIES).length
-  )
-    fail('插件元数据不一致');
-  for (const [fp, content] of Object.entries(PLUGIN_ENTRIES)) {
-    if (pDet.files.find((f) => f.path === fp)?.content !== content) fail(`插件文件 ${fp} 异常`);
-  }
 
-  for (const a of ACCOUNTS) {
-    let rows = await readAccounts(browser, a.id);
-    let cur = rows.find((x) => x.businessId === a.id);
-    let rec = m.accounts.find((x) => x.businessId === a.id);
-    if (!cur) {
-      if (rec) fail(`账户 ${a.id} 已被删除`);
-      await app.open('/accounts');
-      await screen.getByRole('button', '新建账户').first().tap();
-      await browser.locator('#account-business-id').fill(a.id);
-      await browser.locator('#account-username').fill(a.id);
-      await browser.locator('#account-name').fill(a.name);
-      await browser.locator('#account-password').fill(DEMO_PW);
-      await screen.getByRole('button', { name: '创建账户', exact: true }).tap();
-      rows = await poll(
-        () => readAccounts(browser, a.id),
-        (r) => r.some((x) => x.businessId === a.id),
-        `账户 ${a.id}`,
-      );
-      cur = rows.find((x) => x.businessId === a.id) as ApiAccount;
-      rec = { businessId: a.id, status: 'active', ready: false };
-      m.accounts.push(rec);
+    const plugins = await apiAllPages<ApiPlugin>(browser, '/api/plugins');
+    let pRec = m.plugin;
+    const pDec = resolveOwnership({
+      dataset: DATASET_ID,
+      label: `插件 ${PLUGIN_SLUG}`,
+      hasRecord: Boolean(pRec),
+      owned: pRec ? plugins.find((p) => p.id === pRec?.id) : undefined,
+      named: plugins.find((p) => p.slug === PLUGIN_SLUG),
+      expectedName: PLUGIN_SLUG,
+      nameOf: (p) => p.slug,
+    });
+    if (pDec.kind === 'conflict') fail(pDec.message);
+    if (pDec.kind === 'create') {
+      const zip = await writePluginZip(PLUGIN_ENTRIES);
+      try {
+        await app.open('/plugins');
+        await browser.locator('input[type="file"]').setInputFiles(zip.file);
+        const created = (
+          await poll(
+            () => apiAllPages<ApiPlugin>(browser, '/api/plugins'),
+            (r) => r.some((p) => p.slug === PLUGIN_SLUG),
+            `插件 ${PLUGIN_SLUG}`,
+            30_000,
+          )
+        ).find((p) => p.slug === PLUGIN_SLUG) as ApiPlugin;
+        pRec = { slug: PLUGIN_SLUG, id: created.id, ready: true };
+        m.plugin = pRec;
+        save(m);
+      } finally {
+        await rm(zip.dir, { recursive: true, force: true });
+      }
+    }
+    if (!pRec) throw new Error('插件 manifest 缺失');
+    const pDet = await api<ApiPlugin>(browser, `/api/plugins/${pRec.id}`);
+    if (
+      pDet.name !== PLUGIN_SLUG ||
+      pDet.version !== '1.0.0' ||
+      pDet.capabilities.skills.length !== 1 ||
+      pDet.files.length !== Object.keys(PLUGIN_ENTRIES).length
+    )
+      fail('插件元数据不一致');
+    for (const [fp, content] of Object.entries(PLUGIN_ENTRIES)) {
+      if (pDet.files.find((f) => f.path === fp)?.content !== content) fail(`插件文件 ${fp} 异常`);
+    }
+
+    for (const a of ACCOUNTS) {
+      let rows = await readAccounts(browser, a.id);
+      let cur = rows.find((x) => x.businessId === a.id);
+      let rec = m.accounts.find((x) => x.businessId === a.id);
+      if (!cur) {
+        if (rec) fail(`账户 ${a.id} 已被删除`);
+        await app.open('/accounts');
+        await screen.getByRole('button', '新建账户').first().tap();
+        await browser.locator('#account-business-id').fill(a.id);
+        await browser.locator('#account-username').fill(a.id);
+        await browser.locator('#account-name').fill(a.name);
+        await browser.locator('#account-password').fill(DEMO_PW);
+        await screen.getByRole('button', { name: '创建账户', exact: true }).tap();
+        rows = await poll(
+          () => readAccounts(browser, a.id),
+          (r) => r.some((x) => x.businessId === a.id),
+          `账户 ${a.id}`,
+        );
+        cur = rows.find((x) => x.businessId === a.id) as ApiAccount;
+        rec = { businessId: a.id, status: 'active', ready: false };
+        m.accounts.push(rec);
+        save(m);
+      }
+      if (!rec) throw new Error(`账户 ${a.id} 缺少 manifest`);
+      if (cur.username !== a.id || cur.name !== a.name) fail(`账户 ${a.id} 信息不一致`);
+      if (rec.ready) {
+        if (cur.status !== a.status) fail(`账户 ${a.id} 状态已被修改`);
+        continue;
+      }
+      if (cur.status !== a.status) {
+        await app.open('/accounts?view=table');
+        const row = browser.locator('tr').filter({ hasText: a.id }).first();
+        await row.getByRole('button', { name: `操作 ${a.name}`, exact: true }).tap();
+        await screen.getByRole('menuitem', a.status === 'disabled' ? '停用' : '启用', { exact: true }).tap();
+        if (a.status === 'disabled')
+          await browser.locator('[role="dialog"]').getByRole('button', { name: '停用', exact: true }).tap();
+        await poll(
+          () => readAccounts(browser, a.id),
+          (r) => r.find((x) => x.businessId === a.id)?.status === a.status,
+          `账户 ${a.id} 状态`,
+        );
+      }
+      rec.status = a.status;
+      rec.ready = true;
       save(m);
     }
-    if (!rec) throw new Error(`账户 ${a.id} 缺少 manifest`);
-    if (cur.username !== a.id || cur.name !== a.name) fail(`账户 ${a.id} 信息不一致`);
-    if (rec.ready) {
-      if (cur.status !== a.status) fail(`账户 ${a.id} 状态已被修改`);
-      continue;
-    }
-    if (cur.status !== a.status) {
-      await app.open('/accounts?view=table');
-      const row = browser.locator('tr').filter({ hasText: a.id }).first();
-      await row.getByRole('button', { name: `操作 ${a.name}`, exact: true }).tap();
-      await screen.getByRole('menuitem', a.status === 'disabled' ? '停用' : '启用', { exact: true }).tap();
-      if (a.status === 'disabled')
-        await browser.locator('[role="dialog"]').getByRole('button', { name: '停用', exact: true }).tap();
-      await poll(
-        () => readAccounts(browser, a.id),
-        (r) => r.find((x) => x.businessId === a.id)?.status === a.status,
-        `账户 ${a.id} 状态`,
-      );
-    }
-    rec.status = a.status;
-    rec.ready = true;
-    save(m);
-  }
-});
+  },
+);

@@ -3,14 +3,15 @@ import {
   isActiveJobState,
   KNOWLEDGE_JOB_TIMEOUT_MS,
   KNOWLEDGE_JOBS_QUEUE,
-  type KnowledgeJobQueuePayload,
   knowledgeEnqueueOptions,
   knowledgeJobPayloadSchema,
+  type KnowledgeJobQueuePayload,
 } from '@agentport/shared';
 import { createBunRedisClient, Queue } from 'bullmq';
 import { RedisClient } from 'bun';
 import { and, eq, gte, inArray, isNull, or } from 'drizzle-orm';
 import type { Logger } from 'pino';
+
 import { startIntervalTicker } from '../interval-ticker.js';
 import { queueState } from '../queue-state.js';
 

@@ -1,15 +1,16 @@
 import {
   attachmentMimeForFilename,
+  chatEventSchema,
   type ChatRequest,
   type ConversationMessage,
   type ConversationRunMetrics,
-  chatEventSchema,
   parseJsonAs,
 } from '@agentport/shared';
 import type { InfiniteData, QueryClient, UseQueryResult } from '@tanstack/react-query';
 import { useQueryClient } from '@tanstack/react-query';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ApiError, api, type ChatAccepted, type ConversationDetail, errorMessage, type RunDetail } from './api.js';
+
+import { api, ApiError, type ChatAccepted, type ConversationDetail, errorMessage, type RunDetail } from './api.js';
 import { readFileBase64 } from './browser-files.js';
 import {
   applyEvent,
@@ -24,7 +25,7 @@ import {
   uniqueMessages,
 } from './chat-state.js';
 import { advancePhase, type ChatPhaseEvent, isActivePhase, type RunMetrics, useChatStore } from './chat-store.js';
-import { chatKeys, type RunQuestionList, runQuery, runQuestionsQueryKey, withRunQuestion } from './queries.js';
+import { chatKeys, runQuery, type RunQuestionList, runQuestionsQueryKey, withRunQuestion } from './queries.js';
 import { toastError } from './toast.js';
 
 type TerminalStatus = RunMetrics['status'];

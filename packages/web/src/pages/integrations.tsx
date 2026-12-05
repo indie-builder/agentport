@@ -1,13 +1,13 @@
 import {
   type ApiToken,
-  type ApiTokenCreateResult,
   apiTokenCreateInputSchema,
+  type ApiTokenCreateResult,
   type IntegrationScope,
   type WebhookDirection,
   type WebhookEndpoint,
+  webhookEndpointCreateInputSchema,
   type WebhookEndpointCreateResult,
   type WebhookEventType,
-  webhookEndpointCreateInputSchema,
 } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate, useSearch } from '@tanstack/react-router';
@@ -15,6 +15,7 @@ import { BookOpen, Plus, Trash2 } from 'lucide-react';
 import { type ComponentProps, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { type Control, Controller, type FieldPath, type FieldValues } from 'react-hook-form';
 import { z } from 'zod';
+
 import { ConfirmDialog } from '../components/confirm-dialog.js';
 import { CopyButton } from '../components/copy-button.js';
 import { CursorListFooter } from '../components/cursor-list-footer.js';
@@ -440,7 +441,7 @@ function TokensTab(p: {
   const revoke = q.useRevokeApiToken();
   const [revoking, setRevoking] = useState<ApiToken | null>(null);
   const inspector = useInspector<ApiToken>();
-  const allRows = tokens.data ?? [];
+  const allRows = useMemo(() => tokens.data ?? [], [tokens.data]);
   const term = p.query.trim().toLowerCase();
 
   const rows = useMemo(
@@ -698,7 +699,7 @@ function WebhooksTab(p: {
   const remove = q.useRemoveWebhookEndpoint();
   const [deleting, setDeleting] = useState<WebhookEndpoint | null>(null);
   const inspector = useInspector<WebhookEndpoint>();
-  const allRows = endpoints.data ?? [];
+  const allRows = useMemo(() => endpoints.data ?? [], [endpoints.data]);
   const term = p.query.trim().toLowerCase();
 
   const rows = useMemo(

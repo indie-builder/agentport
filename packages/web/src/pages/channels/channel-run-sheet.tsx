@@ -12,6 +12,7 @@ import {
   SquareArrowOutUpRight,
 } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
+
 import { CodeBlock } from '../../components/code-block.js';
 import { CopyButton } from '../../components/copy-button.js';
 import { DetailInspector, InspectorSection } from '../../components/detail-inspector.js';

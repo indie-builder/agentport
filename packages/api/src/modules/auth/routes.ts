@@ -2,8 +2,9 @@ import { authNativeContract, loginBodySchema } from '@agentport/contract/auth';
 import { fail, sha256Hex } from '@agentport/core';
 import { repo } from '@agentport/db';
 import type { Hono } from 'hono';
+
 import { requestBodyLimit } from '../../http/body-limit.js';
-import type { RequestContext as Ctx, HttpEnv } from '../../http/context.js';
+import type { HttpEnv, RequestContext as Ctx } from '../../http/context.js';
 import { ACCOUNT_DISABLED_MESSAGE } from '../../http/errors.js';
 import { access } from '../../http/middleware.js';
 import { requireTrustedOrigin } from '../../http/origin.js';

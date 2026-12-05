@@ -5,6 +5,7 @@ import { createBunRedisClient, Queue } from 'bullmq';
 import { RedisClient } from 'bun';
 import { eq } from 'drizzle-orm';
 import type { Logger } from 'pino';
+
 import { createWorkerLogger, loadConfig } from './config.js';
 import { startRedisWorker, withQueue } from './queue-worker.js';
 

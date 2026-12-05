@@ -1,12 +1,13 @@
 import { z } from 'zod';
+
 import { effortSchema, permissionModeSchema, serverTestResultSchema, uiFormatSchema } from './agent.js';
 import {
   cursorPageSchema,
   HTTP_URL_ONLY_MESSAGE,
   pageQuerySchema,
-  type RunErrorKind,
   redactJson,
   redactSecrets,
+  type RunErrorKind,
   runErrorKindSchema,
   runStatusSchema,
   runTriggerSchema,
@@ -602,8 +603,7 @@ export type SessionCleanupRequest = Inf<typeof sessionCleanupRequestSchema>;
 export const sessionCleanupAckSchema = du('ok', [T('ok:lb:true,requestId:ne'), T('ok:lb:false,requestId:ne,error')]);
 export type SessionCleanupAck = Inf<typeof sessionCleanupAckSchema>;
 export type ExecutionSettlement =
-  | { state: 'stopped'; code: number | null; signal: string | null }
-  | { state: 'unconfirmed'; error: string };
+  { state: 'stopped'; code: number | null; signal: string | null } | { state: 'unconfirmed'; error: string };
 
 const personalSessionSchema = T('id,createdAt:iso,updatedAt:iso,expiresAt:iso,ipAddress:sn,userAgent:sn,current:b');
 export type PersonalSession = Inf<typeof personalSessionSchema>;

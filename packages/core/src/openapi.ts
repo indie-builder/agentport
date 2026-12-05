@@ -1,5 +1,6 @@
 import { slugSchema } from '@agentport/shared';
 import { parse as parseYaml } from 'yaml';
+
 import { fail, invalidInput } from './errors.js';
 import { isRecord } from './record.js';
 
@@ -170,7 +171,7 @@ export function parseOpenApiDocument(text: string): ParsedOpenApi {
     const rootRef = isRecord(node) && typeof node.$ref === 'string' ? node.$ref : undefined;
     const sources: Record<string, unknown>[] = [];
     const queue = [{ node: schema as unknown, depth: 0, refs: rootRef ? new Set([rootRef]) : new Set<string>() }];
-    for (let expanded = 0; queue.length > 0; ) {
+    for (let expanded = 0; queue.length > 0;) {
       const cur = queue.shift();
       if (!cur) break;
       const ref = isRecord(cur.node) && typeof cur.node.$ref === 'string' ? cur.node.$ref : undefined;

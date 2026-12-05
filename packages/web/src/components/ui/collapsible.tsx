@@ -1,11 +1,12 @@
 'use client';
 
 import {
-  CollapsiblePanel,
   Collapsible as CollapsiblePrimitive,
+  CollapsiblePanel,
   CollapsibleTrigger as CollapsibleTriggerPrimitive,
 } from '@ui-sdk/react/collapsible';
 import type { ComponentProps } from 'react';
+
 import type { OptClass } from '@/components/ui/part-class';
 
 const Collapsible = ({ className, ...props }: OptClass<ComponentProps<typeof CollapsiblePrimitive>>) => (

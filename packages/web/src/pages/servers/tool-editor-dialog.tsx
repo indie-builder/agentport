@@ -4,6 +4,7 @@ import * as I from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { Controller } from 'react-hook-form';
 import { z } from 'zod';
+
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { SelectField } from '../../components/form-dialog.js';
 import { SourceEditor } from '../../components/source-editor.js';
@@ -355,7 +356,7 @@ function ToolForm(p: {
   onDone: () => void;
   onCancel: () => void;
 }) {
-  const { serverId, tool } = p;
+  const { serverId, tool, onDirtyChange, onPendingChange } = p;
   const create = Q.useCreateTool(serverId);
   const update = Q.useUpdateTool(serverId);
   const form = useZodForm(toolSchema, {
@@ -369,15 +370,15 @@ function ToolForm(p: {
   useEffect(() => {
     blockerRef.current = blocker;
   }, [blocker]);
-  useEffect(() => p.onDirtyChange(dirty), [dirty, p.onDirtyChange]);
-  useEffect(() => p.onPendingChange(formPending), [formPending, p.onPendingChange]);
+  useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
+  useEffect(() => onPendingChange(formPending), [formPending, onPendingChange]);
   useEffect(
     () => () => {
-      p.onDirtyChange(false);
-      p.onPendingChange(false);
+      onDirtyChange(false);
+      onPendingChange(false);
       blockerRef.current.reset?.();
     },
-    [p.onDirtyChange, p.onPendingChange],
+    [onDirtyChange, onPendingChange],
   );
 
   const submit = form.handleSubmit((v) => {

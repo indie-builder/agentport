@@ -1,4 +1,5 @@
 import { Link } from '@tanstack/react-router';
+
 import { BusinessIllustration } from '../components/business-illustration.js';
 import { Page, PageBody, PageHeader, PageTopbar } from '../components/page.js';
 import { EmptyState } from '../components/states.js';

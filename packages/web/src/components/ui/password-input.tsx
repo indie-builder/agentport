@@ -1,11 +1,12 @@
 import {
-  PasswordInputControl as PasswordInputControlPrimitive,
   PasswordInput as PasswordInputPrimitive,
+  PasswordInputControl as PasswordInputControlPrimitive,
   type PasswordInputState,
   PasswordInputToggle as PasswordInputTogglePrimitive,
 } from '@ui-sdk/react/password-input';
 import { Eye, EyeOff } from 'lucide-react';
 import type { ComponentProps } from 'react';
+
 import { mergeClassName, type OptClass, styled } from '@/components/ui/part-class';
 
 const PasswordInput = styled(

@@ -2,6 +2,7 @@ import type { PublicOutputShare } from '@agentport/shared';
 import { useParams } from '@tanstack/react-router';
 import { Download } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+
 import { BrandMark } from '../components/brand.js';
 import { BusinessIllustration } from '../components/business-illustration.js';
 import { CodeBlock } from '../components/code-block.js';
@@ -10,7 +11,7 @@ import { BlobImage } from '../components/media/blob-image.js';
 import { BlobPdf } from '../components/media/blob-pdf.js';
 import { EmptyState, ErrorState, LoadingState } from '../components/states.js';
 import { Button } from '../components/ui/button.js';
-import { ApiError, api } from '../lib/api.js';
+import { api, ApiError } from '../lib/api.js';
 import { downloadBlob } from '../lib/browser-files.js';
 import { formatBytes, formatDateTime } from '../lib/format.js';
 import { type SharePreviewKind, sharePreviewKind } from '../lib/output-preview.js';

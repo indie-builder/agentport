@@ -3,6 +3,7 @@
 import * as React from 'react';
 import type { TooltipValueType } from 'recharts';
 import * as R from 'recharts';
+
 import { cn } from '@/lib/cn';
 
 const THEMES = { light: '', dark: '.dark' } as const;
@@ -14,8 +15,7 @@ const CHART_CLS =
 export type ChartConfig = Record<
   string,
   { label?: React.ReactNode; icon?: React.ComponentType } & (
-    | { color?: string; theme?: never }
-    | { color?: never; theme: Record<keyof typeof THEMES, string> }
+    { color?: string; theme?: never } | { color?: never; theme: Record<keyof typeof THEMES, string> }
   )
 >;
 

@@ -1,5 +1,6 @@
 import { renderElement } from '@ui-sdk/react/primitive';
 import { cva, type VariantProps } from 'class-variance-authority';
+
 import { type ElementPartProps, mergeClassName } from '@/components/ui/part-class';
 
 const badgeVariants = cva(

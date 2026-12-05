@@ -1,4 +1,5 @@
 import { Search, X } from 'lucide-react';
+
 import { InputGroup, InputGroupAddon, InputGroupButton, InputGroupInput } from './ui/input-group.js';
 
 export const SearchInput = ({

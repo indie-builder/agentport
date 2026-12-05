@@ -4,12 +4,13 @@ import { Plus, Trash2 } from 'lucide-react';
 import { type ComponentProps, type MouseEvent, type ReactNode, type RefObject, useEffect, useState } from 'react';
 import {
   type FieldArrayPath,
-  type FieldValues,
   type FieldError as RhfErr,
-  type UseFormReturn,
+  type FieldValues,
   useFieldArray,
+  type UseFormReturn,
 } from 'react-hook-form';
 import { z } from 'zod';
+
 import type { DataColumn } from '../../components/data-table.js';
 import { FormDialog, FormField, SelectField, TextareaField } from '../../components/form-dialog.js';
 import { RequiredMark } from '../../components/required-mark.js';
@@ -137,8 +138,7 @@ function KeyValueRows<T extends FieldValues>(p: {
   const { fields, append, remove } = useFieldArray({ control: p.form.control, name: p.name });
   const [kLbl, vLbl, rmLbl, addLbl] = p.labels;
   const err = p.form.formState.errors[p.name as keyof T] as
-    | ({ root?: RhfErr; message?: string } & Record<number, KvErr>)
-    | undefined;
+    ({ root?: RhfErr; message?: string } & Record<number, KvErr>) | undefined;
   const rootErr = err?.root?.message ?? err?.message;
   const rootId = `${p.prefix}-err`;
   return (

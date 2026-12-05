@@ -1,6 +1,7 @@
 import { isRecord } from '@agentport/core/record';
-import { type OpenUiAction, type OpenUiToolResult, openUiStateEnvelopeSchema, segmentOpenUi } from '@agentport/shared';
+import { type OpenUiAction, openUiStateEnvelopeSchema, type OpenUiToolResult, segmentOpenUi } from '@agentport/shared';
 import { Component, lazy, memo, type ReactNode, Suspense, useLayoutEffect, useMemo, useRef, useState } from 'react';
+
 import type { ChatItem } from '../../../lib/chat-state.js';
 import { cn } from '../../../lib/cn.js';
 import type { OpenUiApprovalInput, OpenUiStateSaveInput, OpenUiToolCallInput } from '../../../openui/renderer.js';

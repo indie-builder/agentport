@@ -2,8 +2,10 @@ import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
 import { repo } from '@agentport/db';
 import type { Channel, KnowledgeFaq } from '@agentport/shared';
+
 import { getEvalQueue, getQueue } from '../src/queue/producer.js';
 import { getScheduleQueue } from '../src/queue/schedule.js';
 import { type IdObj, startSuite, T, type TestSuite } from './helpers.js';

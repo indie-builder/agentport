@@ -1,6 +1,6 @@
 import { agentRuns, agents, conversations, newId } from '../../../packages/db/src/index.js';
 import { RUN_CANCEL_PAYLOAD, runCancelKey } from '../../../packages/shared/src/run-stream.js';
-import { db, redis, client as sql } from './database.js';
+import { client as sql, db, redis } from './database.js';
 
 type Fixture = { agentId: string; conversationId: string; runId: string };
 

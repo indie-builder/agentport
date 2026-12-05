@@ -2,6 +2,7 @@ import { isSafeOpenUrl } from '@agentport/shared';
 import { ACTION_STEPS, BuiltinActionType } from '@openuidev/react-lang';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import * as React from 'react';
+
 import {
   Carousel,
   CarouselContent,
@@ -70,7 +71,7 @@ export function withItemContext(action: unknown, context: Record<string, unknown
   const l = action as { type?: string; params?: Record<string, unknown>; url?: string };
   return {
     type: l.type ?? BuiltinActionType.ContinueConversation,
-    params: { ...(l.params ?? {}), ...(l.url !== undefined ? { url: l.url } : {}), ...filled },
+    params: { ...l.params, ...(l.url !== undefined ? { url: l.url } : {}), ...filled },
   };
 }
 

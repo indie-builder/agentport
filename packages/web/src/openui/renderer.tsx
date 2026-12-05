@@ -2,6 +2,7 @@ import { isSafeOpenUrl, type OpenUiAction, type OpenUiToolResult } from '@agentp
 import * as RL from '@openuidev/react-lang';
 import { CircleAlert, CircleCheck, RefreshCw } from 'lucide-react';
 import * as React from 'react';
+
 import { ErrorState } from '../components/states.js';
 import { Button } from '../components/ui/button.js';
 import { errorMessage } from '../lib/api.js';
@@ -254,7 +255,7 @@ export function OpenUiBlock(props: OpenUiBlockProps) {
       const extra = Object.entries({ ...declared.current, ...latestState.current }).filter(
         ([k]) => k.startsWith('$') && (formState === undefined || !(k in formState)),
       );
-      if (extra.length) formState = { ...(formState ?? {}), ...Object.fromEntries(extra) };
+      if (extra.length) formState = { ...formState, ...Object.fromEntries(extra) };
     }
     const payload: OpenUiAction = {
       type: 'continue_conversation',

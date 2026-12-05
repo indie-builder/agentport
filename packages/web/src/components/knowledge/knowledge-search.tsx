@@ -3,6 +3,7 @@ import { Filter, Search } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
 import { Controller } from 'react-hook-form';
 import { z } from 'zod';
+
 import {
   errorMessage,
   type KnowledgeContentKind,
@@ -42,8 +43,8 @@ import {
   locatorLabel,
   NumericStepField,
   QueryView,
-  SimpleTable,
   scoreKindLabel,
+  SimpleTable,
 } from './knowledge-shared.js';
 
 type FaqRetrievalOptions = {

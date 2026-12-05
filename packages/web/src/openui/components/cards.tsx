@@ -1,5 +1,6 @@
 import { useIsStreaming, useTriggerAction } from '@openuidev/react-lang';
 import { Fragment, type ReactNode } from 'react';
+
 import { Markdown } from '../../components/markdown.js';
 import { cn } from '../../lib/cn.js';
 import {
@@ -124,7 +125,7 @@ export const CARD_RENDERERS: Record<string, AnyRenderer> = {
           <div className="min-w-0">{renderNode(p?.lhs)}</div>
           {p?.rhs ? (
             <div className="shrink-0 text-right">
-              {renderNode(rhsEl ? { ...rhsEl, props: { ...(rhsEl.props ?? {}), size: 'xs' } } : p.rhs)}
+              {renderNode(rhsEl ? { ...rhsEl, props: { ...rhsEl.props, size: 'xs' } } : p.rhs)}
             </div>
           ) : null}
         </div>

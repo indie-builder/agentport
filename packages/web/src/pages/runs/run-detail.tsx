@@ -14,6 +14,7 @@ import {
   Sparkles,
 } from 'lucide-react';
 import { useRef, useState } from 'react';
+
 import { BackLink } from '../../components/back-link.js';
 import { CopyButton } from '../../components/copy-button.js';
 import { CursorListFooter } from '../../components/cursor-list-footer.js';
@@ -28,8 +29,8 @@ import {
   questionForStep,
   RunErrorAlert,
   StepInspector,
-  StepRowContent,
   stepName,
+  StepRowContent,
 } from '../../components/run/run-steps.js';
 import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
 import { Button } from '../../components/ui/button.js';
@@ -44,7 +45,7 @@ import { Listbox, ListboxItem } from '../../components/ui/listbox.js';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../components/ui/tabs.js';
 import { SegmentedToggle } from '../../components/view-toggle.js';
 import { can } from '../../lib/access.js';
-import { type ApprovalRequest, api } from '../../lib/api.js';
+import { api, type ApprovalRequest } from '../../lib/api.js';
 import { downloadJson } from '../../lib/browser-files.js';
 import { questionFromContent } from '../../lib/chat-state.js';
 import { formatBytes, formatCost, formatDateTime, formatDuration, formatTokens, shortId } from '../../lib/format.js';

@@ -1,6 +1,7 @@
 import { searchContract } from '@agentport/contract/search';
 import { repo } from '@agentport/db';
 import type { PermissionId, ResourceAccessFilter, ResourceKind, SearchItem } from '@agentport/shared';
+
 import { accessFilter, hasPermission, resourceAccessFilter } from '../../http/access.js';
 import type { RequestContext } from '../../http/context.js';
 import { routerFor } from '../../http/orpc.js';

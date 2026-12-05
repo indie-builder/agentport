@@ -6,8 +6,10 @@ import {
 import { ArrowDownIcon } from 'lucide-react';
 import type * as React from 'react';
 import { useCallback, useLayoutEffect, useRef } from 'react';
+
 import { Button } from '@/components/ui/button';
 import { styled } from '@/components/ui/part-class';
+
 import { cn } from '../../lib/cn.js';
 
 const MessageScrollerProvider = MessageScrollerPrimitive.Provider;

@@ -1,5 +1,7 @@
 import { rm } from 'node:fs/promises';
+
 import type { Options, SDKMessage, SDKResultMessage, SDKResultSuccess } from '@anthropic-ai/claude-agent-sdk';
+
 import { sdkEnv } from './config.js';
 
 type HermeticQueryOverrides = Pick<
@@ -25,10 +27,7 @@ export const hermeticQueryOptions = ({
 });
 
 export type OneShotSdkOutcome =
-  | { status: 'aborted' }
-  | { status: 'no_result' }
-  | { status: 'failure'; message: string }
-  | { status: 'success' };
+  { status: 'aborted' } | { status: 'no_result' } | { status: 'failure'; message: string } | { status: 'success' };
 
 export const ONE_SHOT_NO_RESULT_MESSAGE = 'SDK 没有返回结果';
 export const ONE_SHOT_NO_STRUCTURED_OUTPUT_MESSAGE = '模型没有返回结构化结果';

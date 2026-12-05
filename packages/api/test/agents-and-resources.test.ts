@@ -1,9 +1,11 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+
 import { hashMcpToken } from '@agentport/core';
 import { newId, repo, schema } from '@agentport/db';
 import { type Agent, DEFAULT_RUNTIME_DOCKERFILE, SECRET_MASK, type WorkspaceFiles } from '@agentport/shared';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import { unzipSync } from 'fflate';
+
 import { type IdObj, type Items, startSuite, T, type TestSuite } from './helpers.js';
 
 const ready = await T.ready;

@@ -5,6 +5,7 @@ import { ACCESS_SCOPES, PERMISSIONS, ROLE_IDS_MISSING_MESSAGE } from '@agentport
 import { APIError } from 'better-auth/api';
 import { hashPassword } from 'better-auth/crypto';
 import { generateCookie } from 'hono/cookie';
+
 import { requireUser } from '../../http/access.js';
 import { domainAudit } from '../../http/audit.js';
 import type { RequestContext as Ctx } from '../../http/context.js';

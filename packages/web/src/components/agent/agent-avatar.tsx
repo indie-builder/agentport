@@ -1,4 +1,5 @@
 import type { AGENT_ROLES, AgentSummary } from '@agentport/shared';
+
 import backendEngineer from '../../assets/agents/backend-engineer.png';
 import contentOps from '../../assets/agents/content-ops.png';
 import createBackend from '../../assets/agents/create-backend.png';

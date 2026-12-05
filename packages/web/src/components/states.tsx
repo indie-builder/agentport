@@ -1,4 +1,5 @@
 import { CircleAlert, RefreshCw } from 'lucide-react';
+
 import { errorMessage } from '../lib/api.js';
 import { Button } from './ui/button.js';
 import { Skeleton } from './ui/skeleton.js';
@@ -11,7 +12,6 @@ export function LoadingState({ rows = 3, layout = 'rows' }: { rows?: number; lay
       <div role="status" aria-busy="true" aria-label="加载中" className="@container">
         <div className="grid grid-cols-1 gap-x-6 gap-y-0.5 @4xl:grid-cols-2">
           {Array.from({ length: rows }, (_, i) => (
-            // biome-ignore lint/suspicious/noArrayIndexKey: 骨架屏是静态占位
             <Skeleton key={i} className="h-14.5 w-full rounded-item" />
           ))}
         </div>
@@ -30,11 +30,7 @@ export function LoadingState({ rows = 3, layout = 'rows' }: { rows?: number; lay
       role="status"
     >
       {Array.from({ length: rows }, (_, i) => (
-        <Skeleton
-          // biome-ignore lint/suspicious/noArrayIndexKey: 骨架屏是静态占位
-          key={i}
-          className={layout === 'cards' ? 'h-52 w-full rounded-card' : 'h-11 w-full'}
-        />
+        <Skeleton key={i} className={layout === 'cards' ? 'h-52 w-full rounded-card' : 'h-11 w-full'} />
       ))}
     </div>
   );

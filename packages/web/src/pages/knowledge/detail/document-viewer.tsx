@@ -1,6 +1,7 @@
-import { type KnowledgeDocument, knowledgeAudioMetadataSchema } from '@agentport/shared';
+import { knowledgeAudioMetadataSchema, type KnowledgeDocument } from '@agentport/shared';
 import { FileText, GitCompare, Image, Layers, PanelLeftDashed, Pencil, Plus, Tags, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+
 import { CodeBlock } from '../../../components/code-block.js';
 import { ConfirmDialog } from '../../../components/confirm-dialog.js';
 import { KnowledgeImage, stripImageReferences } from '../../../components/knowledge/knowledge-citations.js';
@@ -13,8 +14,8 @@ import {
   ModalDialog,
   QueryView,
   SimpleSelect,
-  TreeItemButton,
   toastMut,
+  TreeItemButton,
   versionLabel,
 } from '../../../components/knowledge/knowledge-shared.js';
 import { Markdown } from '../../../components/markdown.js';

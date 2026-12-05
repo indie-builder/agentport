@@ -1,4 +1,5 @@
 import { isRecord } from '@agentport/core/record';
+
 import * as K from './connector-kit.js';
 import { sanitizeSegment, trimSlash, uniquePath } from './source-paths.js';
 
@@ -299,9 +300,7 @@ async function emitPage(
             true,
           );
         const rev = version !== undefined ? String(version) : undefined;
-        col.bin(attId, attTitle, col.uniquePath(`${stem}/${attTitle}`, id), bytes, mime, {
-          ...(rev ? { rev } : {}),
-        });
+        col.bin(attId, attTitle, col.uniquePath(`${stem}/${attTitle}`, id), bytes, mime, rev ? { rev } : {});
       });
     }
   });

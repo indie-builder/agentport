@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react';
+
 import { cn } from '../lib/cn.js';
 
 export const Page = ({ children, className }: { children: ReactNode; className?: string }) => (

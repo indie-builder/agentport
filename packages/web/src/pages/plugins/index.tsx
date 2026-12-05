@@ -5,6 +5,7 @@ import { createMenuController } from '@ui-sdk/react/menu';
 import * as I from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
 import { z } from 'zod';
+
 import { CrudCollection } from '../../components/crud-collection.js';
 import type { DataColumn } from '../../components/data-table.js';
 import { useInspector } from '../../components/detail-inspector.js';
@@ -106,7 +107,7 @@ export function PluginsPage() {
   const focusBack = () =>
     triggerRef.current?.isConnected ? triggerRef.current : (installBtnRef.current ?? moreRef.current);
 
-  const all = plugins.data ?? [];
+  const all = useMemo(() => plugins.data ?? [], [plugins.data]);
   const visible = useMemo(() => {
     const term = query.trim().toLocaleLowerCase();
     return all

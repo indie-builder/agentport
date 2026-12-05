@@ -19,7 +19,7 @@ function walkLatestMtime(dir: string, baseDir: string, pattern?: RegExp) {
   let count = 0;
   let maxMtimeMs = 0;
   let newestPath = '';
-  for (const stack = [dir]; stack.length > 0; ) {
+  for (const stack = [dir]; stack.length > 0;) {
     const cur = stack.pop();
     if (!cur) continue;
     for (const e of readdirSync(cur, { withFileTypes: true })) {

@@ -5,21 +5,21 @@ import {
   type Account,
   type AgentMember,
   DEFAULT_ROLES,
-  PERMISSIONS,
   type PermissionGrant,
   type PermissionId,
+  PERMISSIONS,
   type ResourceAccessLevel,
   type ResourceKind,
-  ROLE_IDS_MISSING_MESSAGE,
   type Role,
+  ROLE_IDS_MISSING_MESSAGE,
   type RoleMatrix,
   type RoleMatrixInput,
   type RoleSummary,
   validateGrants,
 } from '@agentport/shared';
 import {
-  type AnyColumn,
   and,
+  type AnyColumn,
   asc,
   count,
   eq,
@@ -29,9 +29,10 @@ import {
   ne,
   or,
   type SQL,
-  type SQLWrapper,
   sql,
+  type SQLWrapper,
 } from 'drizzle-orm';
+
 import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
 import * as S from '../schema.js';

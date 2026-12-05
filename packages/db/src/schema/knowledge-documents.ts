@@ -35,6 +35,7 @@ import {
   uniqueIndex,
   vector,
 } from 'drizzle-orm/pg-core';
+
 import {
   createdAtCol,
   enumCol,

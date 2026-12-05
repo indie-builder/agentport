@@ -1,5 +1,6 @@
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+
 import type { ContractContext, RuleModule } from './context.js';
 
 const MANIFEST_RULES = ['node-version-lock', 'catalog-shared-deps', 'dockerfile-workspace-sync'] as const;

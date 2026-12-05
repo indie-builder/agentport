@@ -1,5 +1,6 @@
 import { Share2 } from 'lucide-react';
 import { useState } from 'react';
+
 import { formatDateTime } from '../lib/format.js';
 import { useCreateOutputShare, useOutputShares, useRevokeOutputShare } from '../lib/queries.js';
 import { toastSuccess } from '../lib/toast.js';

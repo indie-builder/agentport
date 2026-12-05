@@ -2,6 +2,7 @@ import { QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider } from '@tanstack/react-router';
 import { Toast, ToastAction, ToastClose, ToastDescription, ToastRegion, ToastTitle } from '@ui-sdk/react/toast';
 import { CircleAlert, CircleCheck, Info, Loader2, LucideProvider, TriangleAlert, X } from 'lucide-react';
+
 import { UiAgentHost } from './components/ui-agent-host.js';
 import { queryClient } from './lib/queries/client.js';
 import { toast } from './lib/toast.js';

@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { FileText, MessagesSquare } from 'lucide-react';
+
 import { CursorListFooter } from '../../components/cursor-list-footer.js';
 import { FilterSelect } from '../../components/filter-select.js';
 import * as P from '../../components/page.js';

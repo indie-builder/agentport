@@ -3,6 +3,7 @@ import { RedisClient, version } from 'bun';
 import { sql } from 'drizzle-orm';
 import type { Hono } from 'hono';
 import type { Logger } from 'pino';
+
 import { jobCounts } from '../queue/metrics.js';
 import { getKnowledgeQueue, getQueue } from '../queue/producer.js';
 import { type AppContext, type HttpEnv, requestContext } from './context.js';

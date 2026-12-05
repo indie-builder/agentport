@@ -1,5 +1,6 @@
 import { type RetentionSettings, retentionUpdateSchema } from '@agentport/shared';
 import type { ComponentProps } from 'react';
+
 import type { InspectorSheet } from '../../components/inspector-sheet.js';
 import { defined } from '../../components/ui/part-class.js';
 import { formatDateTime } from '../../lib/format.js';

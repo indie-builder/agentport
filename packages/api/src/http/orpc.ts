@@ -1,11 +1,13 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
+
 import type { RouteMeta } from '@agentport/contract/access';
-import { AppError, type NotFoundResource, notFound } from '@agentport/core';
+import { AppError, notFound, type NotFoundResource } from '@agentport/core';
 import { logEvent } from '@agentport/core/logger';
 import { problemSchema } from '@agentport/shared';
 import { type AnyContractRouter, ORPCError } from '@orpc/contract';
 import { OpenAPIHandler } from '@orpc/openapi/fetch';
 import { type AnyRouter, implement, traverseContractProcedures } from '@orpc/server';
+
 import type { RequestContext } from './context.js';
 import { errorProblem, toAppError } from './errors.js';
 import { enforceAccess } from './middleware.js';

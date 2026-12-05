@@ -29,7 +29,7 @@ export function assertCanonicalSegments(segments: readonly string[], message: st
 export function sanitizeSegment(value: string, fallback: string): string {
   const cleaned = value
     .replace(/[\\/:*?"<>|]+/g, '-')
-    // biome-ignore lint/suspicious/noControlCharactersInRegex: filenames must never carry control chars
+    // oxlint-disable-next-line no-control-regex -- filenames must never carry control chars
     .replace(/[\u0000-\u001f\u007f]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim()

@@ -1,6 +1,7 @@
 import type { NotificationKind } from '@agentport/shared';
 import { useNavigate, useSearch } from '@tanstack/react-router';
 import { Bell, CheckCheck } from 'lucide-react';
+
 import { CursorListFooter } from '../components/cursor-list-footer.js';
 import { Page, PageBody, PageHeader, PageNote, PageToolbar, PageTopbar } from '../components/page.js';
 import { EmptyState, ErrorState, LoadingState } from '../components/states.js';

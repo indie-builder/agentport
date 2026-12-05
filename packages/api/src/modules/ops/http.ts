@@ -3,6 +3,7 @@ import { BullMQAdapter } from '@bull-board/api/bullMQAdapter';
 import { HonoAdapter } from '@bull-board/hono';
 import { type Context, Hono } from 'hono';
 import { serveStatic } from 'hono/bun';
+
 import type { AppContext, HttpEnv } from '../../http/context.js';
 import { access } from '../../http/middleware.js';
 import { getQueues } from '../../queue/catalog.js';

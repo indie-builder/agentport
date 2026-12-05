@@ -2,6 +2,7 @@ import { createMenuController } from '@ui-sdk/react/menu';
 import { EllipsisVertical, Folder, FolderOpen, Pencil, Plus, Tags, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { z } from 'zod';
+
 import { ConfirmDialog } from '../../../components/confirm-dialog.js';
 import { FormDialog, FormField } from '../../../components/form-dialog.js';
 import {
@@ -10,8 +11,8 @@ import {
   MenuItems,
   ModalDialog,
   QueryView,
-  TreeItemButton,
   treeFolders,
+  TreeItemButton,
 } from '../../../components/knowledge/knowledge-shared.js';
 import { LoadingState } from '../../../components/states.js';
 import { Button } from '../../../components/ui/button.js';

@@ -9,6 +9,7 @@ import {
   SCHEDULE_TRIGGERS_QUEUE,
 } from '@agentport/shared';
 import type { Queue } from 'bullmq';
+
 import type { Config } from '../config.js';
 import {
   getDataDomainBuildQueue,

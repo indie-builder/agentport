@@ -1,7 +1,9 @@
 import { readdirSync, readFileSync } from 'node:fs';
 import type { Readable, Writable } from 'node:stream';
+
 import * as S from '@agentport/shared';
 import * as Bun from 'bun';
+
 import { cancelableStream, isEntry, openNdjson } from './ndjson.js';
 
 type RunExit = { code: number | null; signal: string | null };
@@ -68,7 +70,7 @@ async function settleRun(rootPid: number | undefined, graceMs: number, exit: Run
   if (live.length) {
     sigGroup(rootPid, 'SIGTERM');
     for (const pid of live) if (pid > 1 && pid !== process.pid) quietly(() => process.kill(pid, 'SIGTERM'));
-    for (const end = Date.now() + graceMs; Date.now() < end && live.length; ) {
+    for (const end = Date.now() + graceMs; Date.now() < end && live.length;) {
       await Bun.sleep(50);
       live = liveProcesses(rootPid);
     }

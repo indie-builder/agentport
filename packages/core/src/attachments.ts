@@ -1,11 +1,12 @@
 import { chmod, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
 import { join, resolve, sep } from 'node:path';
+
 import {
   ATTACHMENT_LIMITS,
-  type AttachmentMimeType,
   attachmentByteLimit,
   attachmentExtension,
   attachmentMimeForFilename,
+  type AttachmentMimeType,
   type ChatAttachmentInput,
   hasErrorCode,
   type MessageAttachment,
@@ -14,6 +15,7 @@ import {
   slugSchema,
 } from '@agentport/shared';
 import * as Bun from 'bun';
+
 import { AGENT_DIR_SLUG_INVALID_MESSAGE, fail } from './errors.js';
 import { sha256Hex } from './runtime.js';
 import { assertRegularFile, type ConvId, lstatOrNull, trustedPath, validateAttachmentMagic } from './safe-fs.js';

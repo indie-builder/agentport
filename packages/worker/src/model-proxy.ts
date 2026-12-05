@@ -4,6 +4,7 @@ import { type Database, repo } from '@agentport/db';
 import * as S from '@agentport/shared';
 import type { Logger } from 'pino';
 import { z } from 'zod';
+
 import { type Config, modelProxyUpstream } from './config.js';
 import { checkOutboundPolicy } from './content-policy.js';
 

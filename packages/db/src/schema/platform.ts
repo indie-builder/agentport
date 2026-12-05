@@ -2,12 +2,12 @@ import type { ResolvedRuntimeEnvironment } from '@agentport/shared';
 import {
   apiToolApprovalModeSchema,
   apiToolParamsInSchema,
-  DEFAULT_RUNTIME_DOCKERFILE,
   dataDomainEnrichmentStatusSchema,
   dataDomainQueryApprovalModeSchema,
   dataDomainQueryApprovalStatusSchema,
   dataDomainQueryLogStatusSchema,
   dataDomainVersionStatusSchema,
+  DEFAULT_RUNTIME_DOCKERFILE,
   modelProviderProtocolSchema,
   providerErrorKindSchema,
   runtimeEnvironmentVersionStatusSchema,
@@ -28,6 +28,7 @@ import {
   unique,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
+
 import { createdAtCol, enumCol, fk, idPk, inCheck, nullInCheck, ownerCols, timestamps, ts, tsNow } from './helpers.js';
 
 export const servers = pgTable(
@@ -76,7 +77,10 @@ export const modelProviders = pgTable(
     protocol: enumCol('protocol', [modelProviderProtocolSchema.value]).notNull().default('anthropic'),
     baseUrl: text('base_url').notNull(),
     credentialEncrypted: text('credential_encrypted').notNull(),
-    models: jsonb('models').$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+    models: jsonb('models')
+      .$type<string[]>()
+      .notNull()
+      .default(sql`'[]'::jsonb`),
     priority: integer('priority').notNull().default(100),
     enabled: boolean('enabled').notNull().default(true),
     monthlyBudgetUsd: numeric('monthly_budget_usd', { precision: 14, scale: 4 }),
@@ -156,7 +160,9 @@ export const runtimeEnvironments = pgTable(
   },
   (t) => [
     uniqueIndex('runtime_environments_name_idx').on(t.name),
-    uniqueIndex('runtime_environments_default_idx').on(t.isDefault).where(sql`${t.isDefault} = true`),
+    uniqueIndex('runtime_environments_default_idx')
+      .on(t.isDefault)
+      .where(sql`${t.isDefault} = true`),
     foreignKey({
       columns: [t.onlineVersionId, t.id],
       foreignColumns: [runtimeEnvironmentVersions.id, runtimeEnvironmentVersions.environmentId],

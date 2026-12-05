@@ -16,6 +16,7 @@ import {
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Control, FieldPath, FieldValues } from 'react-hook-form';
 import { z } from 'zod';
+
 import { ConfirmDialog } from '../components/confirm-dialog.js';
 import { CopyButton } from '../components/copy-button.js';
 import { CrudCollection } from '../components/crud-collection.js';
@@ -184,7 +185,7 @@ export function AccountsPage() {
   const confirmRef = useRef<HTMLElement | null>(null);
 
   const total = accounts.data?.total ?? 0;
-  const items = accounts.data?.items ?? [];
+  const items = useMemo(() => accounts.data?.items ?? [], [accounts.data?.items]);
   const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
 
   const patch = useCallback(

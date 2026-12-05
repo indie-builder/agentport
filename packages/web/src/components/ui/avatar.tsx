@@ -1,4 +1,5 @@
 import * as P from '@ui-sdk/react/avatar';
+
 import { styled, vstyled } from '@/components/ui/part-class';
 
 export const Avatar = vstyled(

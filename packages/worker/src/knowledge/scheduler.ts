@@ -3,13 +3,14 @@ import {
   DEFAULT_JOB_RETENTION,
   KNOWLEDGE_JOBS_QUEUE,
   KNOWLEDGE_SYNC_TRIGGERS_QUEUE,
+  knowledgeEnqueueOptions,
   type KnowledgeJobQueuePayload,
   type KnowledgeSyncTriggerPayload,
-  knowledgeEnqueueOptions,
 } from '@agentport/shared';
 import { createBunRedisClient, Queue, Worker } from 'bullmq';
 import { RedisClient } from 'bun';
 import type { Logger } from 'pino';
+
 import { startIntervalTicker } from '../interval-ticker.js';
 import { startSingleFlight } from '../scheduling/single-flight.js';
 

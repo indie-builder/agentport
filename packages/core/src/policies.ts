@@ -1,10 +1,11 @@
 import {
   type ContentPolicy,
   type ContentPolicyDirection,
-  type EvalJudgeMode,
   escapeRegExp,
+  type EvalJudgeMode,
   SECRET_PATTERNS,
 } from '@agentport/shared';
+
 import { canonicalJson, sha256Hex } from './runtime.js';
 
 type PolicyRule = Pick<
@@ -239,13 +240,7 @@ export interface StoredEvalResult extends EvalResultRow {
   caseSnapshot: EvalCaseSnapshot | null;
 }
 export type EvalComparisonStatus =
-  | 'improved'
-  | 'regressed'
-  | 'unchanged'
-  | 'changed_inputs'
-  | 'base_only'
-  | 'head_only'
-  | 'unverified';
+  'improved' | 'regressed' | 'unchanged' | 'changed_inputs' | 'base_only' | 'head_only' | 'unverified';
 export interface EvalComparisonRow {
   key: string;
   status: EvalComparisonStatus;

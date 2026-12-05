@@ -3,6 +3,7 @@ import * as S from '@agentport/shared';
 import { RedisClient } from 'bun';
 import { Deferred, Effect, Exit, type Scope } from 'effect';
 import type { Logger } from 'pino';
+
 import { SandboxCleanupError } from './sandbox/docker.js';
 import type {
   SandboxExecution,
@@ -81,7 +82,8 @@ function createStreamBlockIds(): (e: S.ChatEvent) => S.ChatEvent {
     const k = e.blockIndex === undefined ? `legacy:${p}` : `${p}:${e.blockIndex}`;
     const map = e.blockIndex === undefined ? open : last;
     const id = open.get(k) ?? last.get(k) ?? next();
-    e.type === 'assistant_text' ? map.delete(k) : map.set(k, id);
+    if (e.type === 'assistant_text') map.delete(k);
+    else map.set(k, id);
     return { ...e, streamBlockId: id };
   };
 }
@@ -129,7 +131,7 @@ function createQuestionRuntime(
             items = await cb.list();
           } catch (err) {
             stopped = true;
-            for (const id of [...pending.keys()]) {
+            for (const id of pending.keys()) {
               if (!sent.has(id)) {
                 sent.add(id);
                 reply(id);

@@ -1,4 +1,5 @@
 import { connect } from 'node:net';
+
 import type { BackendInfra } from './isolated-db.js';
 
 const REDIS_IMAGE = 'redis:8.12.1-alpine@sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434';

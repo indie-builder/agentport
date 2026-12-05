@@ -1,5 +1,6 @@
 import type { RowData } from '@tanstack/react-table';
 import type { ComponentProps, ReactNode, RefObject } from 'react';
+
 import type { RESOURCE_SECTIONS } from '../lib/access.js';
 import { cn } from '../lib/cn.js';
 import { ConfirmDialog } from './confirm-dialog.js';

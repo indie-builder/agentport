@@ -3,6 +3,7 @@ import { knowledgeBaseInputSchema, knowledgeImageProcessingSchema, slugSchema } 
 import { useQuery } from '@tanstack/react-query';
 import { useRef, useState } from 'react';
 import { z } from 'zod';
+
 import { can } from '../../lib/access.js';
 import { withFieldMessages } from '../../lib/form.js';
 import {

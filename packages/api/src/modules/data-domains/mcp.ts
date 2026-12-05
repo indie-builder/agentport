@@ -5,6 +5,7 @@ import { createMcpHandler, McpServer } from '@modelcontextprotocol/server';
 import { Effect } from 'effect';
 import type { Logger } from 'pino';
 import { z } from 'zod';
+
 import { toolError } from '../../lib/mcp.js';
 
 export interface DataDomainServerInput {

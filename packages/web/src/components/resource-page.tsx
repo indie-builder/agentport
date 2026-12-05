@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
+
 import { canAny, RESOURCE_MENU, RESOURCE_SECTIONS } from '../lib/access.js';
 import { cn } from '../lib/cn.js';
 import { meQuery } from '../lib/queries.js';
@@ -47,8 +48,7 @@ export function ResourcePage({
   toolbarActions?: ReactNode;
   children: ReactNode;
 } & (
-  | { sort: 'newest' | 'name'; onSortChange: (value: 'newest' | 'name') => void }
-  | { sort?: never; onSortChange?: never }
+  { sort: 'newest' | 'name'; onSortChange: (value: 'newest' | 'name') => void } | { sort?: never; onSortChange?: never }
 )) {
   const current = RESOURCE_SECTIONS[section];
   const label = current.label;

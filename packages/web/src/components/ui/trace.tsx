@@ -1,5 +1,6 @@
 import { ChevronRightIcon } from 'lucide-react';
 import type * as React from 'react';
+
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { defined, mergeClassName, type OptClass, styled, vstyled } from '@/components/ui/part-class';
 import { cn } from '@/lib/cn';

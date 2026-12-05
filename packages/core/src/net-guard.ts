@@ -1,7 +1,9 @@
 import { isIP } from 'node:net';
+
 import { HTTP_URL_ONLY_MESSAGE, URL_CREDENTIALS_MESSAGE } from '@agentport/shared';
 import * as Bun from 'bun';
 import ipaddr from 'ipaddr.js';
+
 import { fail } from './errors.js';
 
 const NAT64_PREFIX = ipaddr.IPv6.parseCIDR('64:ff9b::/96');

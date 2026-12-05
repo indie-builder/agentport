@@ -1,6 +1,7 @@
 import { ChartColumn, ChevronRight, Table2 } from 'lucide-react';
 import { useId, useState } from 'react';
 import * as RC from 'recharts';
+
 import * as DD from '../../../lib/data-domain-result.js';
 import { JsonBlock } from '../../code-block.js';
 import { type DataColumn, DataTable } from '../../data-table.js';

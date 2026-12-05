@@ -1,6 +1,6 @@
 import {
-  type KnowledgeSourceInput,
   knowledgeSourceConfigTypeSchema,
+  type KnowledgeSourceInput,
   knowledgeSourceRangeKindSchema,
   knowledgeSourceStatusSchema,
 } from '@agentport/shared';
@@ -9,6 +9,7 @@ import { Plus, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Controller, useWatch } from 'react-hook-form';
 import { z } from 'zod';
+
 import { ConfirmDialog } from '../../../components/confirm-dialog.js';
 import {
   LField,

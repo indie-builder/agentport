@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
 import { Activity, CircleCheck, CircleDollarSign, Cpu } from 'lucide-react';
 import { useState } from 'react';
+
 import { CrudCollection } from '../../components/crud-collection.js';
 import type { DataColumn } from '../../components/data-table.js';
 import { FilterSelect } from '../../components/filter-select.js';

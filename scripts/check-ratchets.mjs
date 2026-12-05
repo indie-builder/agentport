@@ -1,5 +1,6 @@
 import { existsSync, readdirSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+
 import { parse } from '@babel/parser';
 
 const EXCLUDED_DIRS = ['packages/db/migrations/', 'packages/core/src/generated/', 'scripts/baselines/'];
@@ -101,17 +102,13 @@ function inspectFile(file, src, checkDoubleCast) {
     const startLine = c.loc?.start.line ?? 1;
     for (const [offset, lineText] of c.value.split('\n').entries()) {
       const line = startLine + offset;
-      const forbidden = lineText.match(/(@ts-ignore\b|@ts-nocheck\b|\beslint-disable(?:-(?:next-)?line)?\b)/);
+      const forbidden = lineText.match(
+        /(@ts-ignore\b|@ts-nocheck\b|\beslint-disable(?:-(?:next-)?line)?\b|\bbiome-ignore(?:-all)?\b)/,
+      );
       if (forbidden) {
         problems.push(
-          `[suppression-forbidden] ${file}:${line}: 禁止使用 ${forbidden[1]}，请修复根因或使用带说明的 @ts-expect-error / biome-ignore`,
+          `[suppression-forbidden] ${file}:${line}: 禁止使用 ${forbidden[1]}，请修复根因或使用带说明的 @ts-expect-error / oxlint-disable-next-line`,
         );
-      }
-      const biome = lineText.match(/\b(biome-ignore(?:-all)?)\b(.*)$/);
-      if (biome) {
-        suppressionLines.push(line);
-        if (!/:\s*\S/.test(biome[2]))
-          problems.push(`[suppression-reason] ${file}:${line}: ${biome[1]} 必须附带具体原因说明`);
       }
       const oxlint = lineText.match(/\b(oxlint-disable(?:-next-line|-line)?)\b(.*)$/);
       if (oxlint) {

@@ -41,6 +41,7 @@ import {
   text,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
+
 import { agents } from './agents.js';
 import { createdAtCol, enumCol, fk, fkNull, idPk, inCheck, sqlList, timestamps, ts, tsNow } from './helpers.js';
 import { modelProviders, servers } from './platform.js';
@@ -265,7 +266,9 @@ export const agentRuns = pgTable(
     uniqueIndex('agent_runs_channel_trigger_idx')
       .on(t.channelId, t.channelTriggerMessageId, t.agentId)
       .where(isNotNull(t.channelId)),
-    uniqueIndex('agent_runs_retry_of_idx').on(t.retryOfRunId).where(sql`${t.retryOfRunId} is not null`),
+    uniqueIndex('agent_runs_retry_of_idx')
+      .on(t.retryOfRunId)
+      .where(sql`${t.retryOfRunId} is not null`),
   ],
 );
 
@@ -316,7 +319,9 @@ export const evalCases = pgTable(
   (t) => [
     index('eval_cases_agent_idx').on(t.agentId),
     inCheck('eval_cases_judge_mode_check', t.judgeMode, evalJudgeModeSchema.options),
-    index('eval_cases_source_run_idx').on(t.sourceRunId).where(sql`${t.sourceRunId} is not null`),
+    index('eval_cases_source_run_idx')
+      .on(t.sourceRunId)
+      .where(sql`${t.sourceRunId} is not null`),
   ],
 );
 
@@ -437,7 +442,9 @@ export const approvalRequests = pgTable(
     uniqueIndex('approval_requests_openui_idx')
       .on(t.conversationId, t.serverId, t.toolName, t.decisionHash)
       .where(sql`${t.runId} is null`),
-    index('approval_requests_conversation_idx').on(t.conversationId).where(sql`${t.runId} is null`),
+    index('approval_requests_conversation_idx')
+      .on(t.conversationId)
+      .where(sql`${t.runId} is null`),
   ],
 );
 
@@ -483,7 +490,9 @@ export const runFeedback = pgTable(
   },
   (t) => [
     index('run_feedback_run_created_idx').on(t.runId, t.createdAt, t.id),
-    index('run_feedback_eval_case_idx').on(t.evalCaseId).where(sql`${t.evalCaseId} is not null`),
+    index('run_feedback_eval_case_idx')
+      .on(t.evalCaseId)
+      .where(sql`${t.evalCaseId} is not null`),
     inCheck('run_feedback_decision_check', t.decision, runFeedbackDecisionSchema.options),
     check('run_feedback_rating_check', sql`${t.rating} is null or (${t.rating} >= 1 and ${t.rating} <= 5)`),
     check('run_feedback_output_version_check', sql`(${t.outputPath} is null) = (${t.outputSha256} is null)`),

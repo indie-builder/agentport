@@ -2,9 +2,11 @@ import { describe, expect, it, mock } from 'bun:test';
 import { link, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+
 import { createOpenUiDefinitions, PERSONAL_MEMORY_FILENAME, segmentOpenUi } from '@agentport/shared';
 import * as LC from '@openuidev/lang-core';
 import { openuiChatLibrary } from '@openuidev/react-ui/genui-lib';
+
 import spec from '../src/generated/openui.spec.json' with { type: 'json' };
 import * as Core from '../src/index.js';
 import { openuiSystemPrompt } from '../src/openui.js';

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+
 import * as Z from './z.js';
 
 const { T, E, F, arr, i, iso, ne, obj, s, sn, tr } = Z;
@@ -177,7 +178,7 @@ export function createNdjsonReader(options: {
   };
   return {
     push(chunk: string) {
-      for (let start = 0; start < chunk.length; ) {
+      for (let start = 0; start < chunk.length;) {
         const nl = chunk.indexOf('\n', start);
         if (nl === -1) {
           if (!discarding) {

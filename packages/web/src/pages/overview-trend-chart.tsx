@@ -1,5 +1,6 @@
 import type { OverviewTimeseriesPoint } from '@agentport/shared';
 import { Area, AreaChart, CartesianGrid, XAxis, YAxis } from 'recharts';
+
 import * as C from '../components/ui/chart.js';
 
 const cfg = {

@@ -2,6 +2,7 @@ import * as core from '@agentport/core';
 import { isRecord } from '@agentport/core/record';
 import { errorText } from '@agentport/shared';
 import { fromMarkdown } from 'mdast-util-from-markdown';
+
 import * as K from './connector-kit.js';
 
 const DOCLING_TIMEOUT_MS = 10 * 60 * 1000;
@@ -146,7 +147,7 @@ function markdownDisplaySource(content: string, srcStart = 0) {
       const val = node.value.replace(/\r\n?/g, '\n');
       let at = s ?? 0;
       const rs: DispRange[] = [];
-      for (let i = 0; i < val.length; ) {
+      for (let i = 0; i < val.length;) {
         const from = at;
         let dec = content[at] ?? '';
         if (content[at] === '\r') {

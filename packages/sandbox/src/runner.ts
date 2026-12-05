@@ -1,5 +1,6 @@
 import { readdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
+
 import * as S from '@agentport/shared';
 import {
   type CanUseTool,
@@ -10,6 +11,7 @@ import {
   type SDKResultMessage,
   type SDKUserMessage,
 } from '@anthropic-ai/claude-agent-sdk';
+
 import * as H from './hooks.js';
 import { isEntry, openStdinLines } from './ndjson.js';
 
@@ -190,7 +192,7 @@ export async function runRunner(): Promise<void> {
   const closeQ = () => {
     if (stopped) return;
     stopped = true;
-    for (const id of [...pending.keys()]) settleQ(id, denyRes('运行已结束，问题已关闭。'), true);
+    for (const id of pending.keys()) settleQ(id, denyRes('运行已结束，问题已关闭。'), true);
   };
   ac.signal.addEventListener('abort', () => {
     closeQ();

@@ -1,4 +1,5 @@
 import { sha256Hex } from '@agentport/core';
+
 import * as K from './connector-kit.js';
 import { assertCanonicalSegments, isSafeSegment } from './source-paths.js';
 
@@ -20,7 +21,7 @@ async function authenticate(config: K.SourceConfig, signal?: AbortSignal) {
   const network = K.netOpts(config);
   const { base: root } = await K.validateSiteUrl(config.url, network, 'seafile base URL');
   const token = K.reqVal(config.credentials.apiToken, 'seafile credentials.apiToken is required');
-  const api = /\/api2$/.test(root) ? root : `${root}/api2`;
+  const api = root.endsWith('/api2') ? root : `${root}/api2`;
   return {
     repoId,
     paths,

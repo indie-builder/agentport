@@ -1,10 +1,11 @@
 import {
+  Rating as RatingPrimitive,
   RatingItem as RatingItemPrimitive,
   type RatingItemState,
-  Rating as RatingPrimitive,
 } from '@ui-sdk/react/rating';
 import { Star } from 'lucide-react';
 import type { ComponentProps } from 'react';
+
 import { mergeClassName, type OptClass } from '@/components/ui/part-class';
 import { cn } from '@/lib/cn';
 

@@ -7,8 +7,9 @@ import * as S from '@agentport/shared';
 import * as Mcp from '@modelcontextprotocol/client';
 import { fromJsonSchema } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+
 import { authorizeObject } from '../../http/access.js';
-import { type AppContext, actorOf, type RequestContext as Ctx } from '../../http/context.js';
+import { actorOf, type AppContext, type RequestContext as Ctx } from '../../http/context.js';
 import { routerFor } from '../../http/orpc.js';
 import { toIso } from '../../lib/iso.js';
 import { checkOutboundToolArgs } from '../security/outbound-policy.js';

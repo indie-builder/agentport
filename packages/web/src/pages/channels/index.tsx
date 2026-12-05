@@ -1,8 +1,9 @@
-import { type ChannelListItem, channelCreateSchema } from '@agentport/shared';
+import { channelCreateSchema, type ChannelListItem } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import { Lock, Plus } from 'lucide-react';
 import { useState } from 'react';
+
 import { CrudCollection } from '../../components/crud-collection.js';
 import type { DataColumn } from '../../components/data-table.js';
 import { FormDialog, FormField, TextareaField } from '../../components/form-dialog.js';

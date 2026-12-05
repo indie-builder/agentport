@@ -3,6 +3,7 @@ import { SCHEDULE_TRIGGERS_QUEUE, type ScheduleTriggerJob } from '@agentport/sha
 import { createBunRedisClient, Queue } from 'bullmq';
 import { RedisClient } from 'bun';
 import type { Logger } from 'pino';
+
 import type { Config } from '../config.js';
 
 const { version }: { version: string } = await Bun.file(new URL('../../../../package.json', import.meta.url)).json();

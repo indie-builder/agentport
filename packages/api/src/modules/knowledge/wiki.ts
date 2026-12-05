@@ -3,6 +3,7 @@ import { type Database, repo, schema } from '@agentport/db';
 import { and, desc, eq, sql } from 'drizzle-orm';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { z } from 'zod';
+
 import { pageOptions, requireCursorPage } from '../../http/pagination.js';
 import * as M from './common.js';
 
@@ -81,7 +82,7 @@ async function publishWithIndex(d: M.KnowledgeDeps, page: WikiPageRow, versionId
       )
       .limit(1);
     const metadata = {
-      ...(existing?.metadata ?? {}),
+      ...existing?.metadata,
       wikiPageId: page.id,
       wikiVersionId: version.id,
       originalFilename: filename,

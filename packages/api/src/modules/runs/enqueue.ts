@@ -2,6 +2,7 @@ import { fail } from '@agentport/core';
 import { type Database, repo } from '@agentport/db';
 import { isActiveJobState, runEnqueueOptions } from '@agentport/shared';
 import type { Logger } from 'pino';
+
 import { getQueue } from '../../queue/producer.js';
 
 export function failRunEnqueue(cause?: unknown): never {

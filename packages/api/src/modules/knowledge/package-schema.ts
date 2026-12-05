@@ -1,6 +1,7 @@
 import * as C from '@agentport/core';
 import * as S from '@agentport/shared';
 import { z } from 'zod';
+
 import * as Z from '../../lib/package-zip.js';
 
 export const PKG_FMT = 'pace/knowledge@1';

@@ -1,6 +1,7 @@
 import { type ChatEvent, STREAM_INTERRUPTED_MESSAGE } from '@agentport/shared';
 import type { SSEStreamingApi } from 'hono/streaming';
 import type { Logger } from 'pino';
+
 import { subscribeRun } from '../../queue/producer.js';
 import { terminalRunEvent, writeChatEvent } from './events.js';
 

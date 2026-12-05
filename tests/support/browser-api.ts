@@ -1,5 +1,6 @@
 import { copyFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
+
 import type { Browser } from '@e2e-dev/web';
 import type { App } from 'e2e';
 

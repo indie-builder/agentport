@@ -2,8 +2,10 @@ import { copyFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
 import { type Browser, test } from '@e2e-dev/web';
 import { type App, expect, type Screen } from 'e2e';
+
 import {
   api,
   apiAllPages,
@@ -1141,124 +1143,134 @@ async function assertDataset(m: KnowledgeManifest, b: Browser, origin: string) {
   for (const g of m.gaps) chk(g.reason.trim() !== '', `gap「${g.key}」缺少原因`);
 }
 
-test('dev data: 青禾知识库（摄取、失败样本、Wiki 发布/生成、RSS 来源）', {
-  session: 'admin',
-  timeout: 45 * 60_000,
-}, async ({ app, screen, browser }) => {
-  test.skip(process.env.E2E_DEV_DATA !== '1', '仅 E2E_DEV_DATA=1 时运行');
-  await browser.onDialog(async (d) => {
-    if (d.type === 'beforeunload') await d.accept();
-    else throw new Error(`unexpected ${d.type} dialog: ${d.message}`);
-  });
-  await app.open('/knowledge');
-  const origin = new URL(app.baseUrl ?? (await browser.url())).origin;
-  let m = await readManifest<KnowledgeManifest | null>('knowledge', null);
-  if (m && parseOrigin(m.source.origin, conflict) !== origin) {
-    conflict(`manifest 属于 ${m.source.origin}，当前应用是 ${origin}`);
-  }
-  m ??= newManifest(origin);
-  m.source.origin = origin;
-  m.status = 'in_progress';
-  save(m);
-
-  const profiles = await api<ModelProfile[]>(browser, '/api/knowledge/model-profiles');
-  let profile = profiles.find((p) => p.kind === 'embedding' && p.enabled) ?? null;
-  let base = await findBase(browser);
-  if (!profile && !base) profile = await ensureLocalEmbedding(browser);
-  if (!profile && !base) {
-    setGap(m, 'embedding-profile', '没有启用的 embedding profile，无法创建知识库', []);
-    m.status = 'blocked';
-    save(m);
-    gapFail('没有启用的 embedding profile');
-  }
-  if (m.base && !base) conflict(`manifest 知识库 ${m.base.id} 已不存在`);
-  if (!base) {
-    if (!profile) gapFail('没有启用的 embedding profile');
+test(
+  'dev data: 青禾知识库（摄取、失败样本、Wiki 发布/生成、RSS 来源）',
+  {
+    session: 'admin',
+    timeout: 45 * 60_000,
+  },
+  async ({ app, screen, browser }) => {
+    test.skip(process.env.E2E_DEV_DATA !== '1', '仅 E2E_DEV_DATA=1 时运行');
+    await browser.onDialog(async (d) => {
+      if (d.type === 'beforeunload') await d.accept();
+      else throw new Error(`unexpected ${d.type} dialog: ${d.message}`);
+    });
     await app.open('/knowledge');
-    await screen.getByRole('button', { name: '新建知识库' }).first().tap();
-    await browser.locator('#knowledge-name').fill(BASE_NAME);
-    await browser.locator('#knowledge-description').fill(BASE_DESC);
-    const slug = browser.locator('#knowledge-slug');
-    if (!(await slug.isVisible())) {
-      await screen.getByRole('button', { name: '高级设置', exact: true }).tap();
+    const origin = new URL(app.baseUrl ?? (await browser.url())).origin;
+    let m = await readManifest<KnowledgeManifest | null>('knowledge', null);
+    if (m && parseOrigin(m.source.origin, conflict) !== origin) {
+      conflict(`manifest 属于 ${m.source.origin}，当前应用是 ${origin}`);
     }
-    await slug.fill(DATASET_ID);
-    if ((await browser.locator('#knowledge-embedding').count()) > 0) {
-      await screen.getByRole('combobox', { name: /^Embedding/ }).tap();
-      await screen.getByRole('option', profile.name, { exact: true }).tap();
+    m ??= newManifest(origin);
+    m.source.origin = origin;
+    m.status = 'in_progress';
+    save(m);
+
+    const profiles = await api<ModelProfile[]>(browser, '/api/knowledge/model-profiles');
+    let profile = profiles.find((p) => p.kind === 'embedding' && p.enabled) ?? null;
+    let base = await findBase(browser);
+    if (!profile && !base) profile = await ensureLocalEmbedding(browser);
+    if (!profile && !base) {
+      setGap(m, 'embedding-profile', '没有启用的 embedding profile，无法创建知识库', []);
+      m.status = 'blocked';
+      save(m);
+      gapFail('没有启用的 embedding profile');
     }
-    await screen.getByRole('dialog').getByRole('button', { name: '创建', exact: true }).tap();
-    await expect(browser).toHaveURL(/\/knowledge\/kb_/);
-    base = must(
-      await poll(
-        () => findBase(browser),
-        (v) => v !== null,
-        `知识库 ${DATASET_ID} 出现`,
-        60_000,
-        2_000,
-      ),
-      `知识库 ${DATASET_ID} 未创建`,
+    if (m.base && !base) conflict(`manifest 知识库 ${m.base.id} 已不存在`);
+    if (!base) {
+      if (!profile) gapFail('没有启用的 embedding profile');
+      await app.open('/knowledge');
+      await screen.getByRole('button', { name: '新建知识库' }).first().tap();
+      await browser.locator('#knowledge-name').fill(BASE_NAME);
+      await browser.locator('#knowledge-description').fill(BASE_DESC);
+      const slug = browser.locator('#knowledge-slug');
+      if (!(await slug.isVisible())) {
+        await screen.getByRole('button', { name: '高级设置', exact: true }).tap();
+      }
+      await slug.fill(DATASET_ID);
+      if ((await browser.locator('#knowledge-embedding').count()) > 0) {
+        await screen.getByRole('combobox', { name: /^Embedding/ }).tap();
+        await screen.getByRole('option', profile.name, { exact: true }).tap();
+      }
+      await screen.getByRole('dialog').getByRole('button', { name: '创建', exact: true }).tap();
+      await expect(browser).toHaveURL(/\/knowledge\/kb_/);
+      base = must(
+        await poll(
+          () => findBase(browser),
+          (v) => v !== null,
+          `知识库 ${DATASET_ID} 出现`,
+          60_000,
+          2_000,
+        ),
+        `知识库 ${DATASET_ID} 未创建`,
+      );
+    } else if (m.base && m.base.id !== base.id) conflict('manifest 知识库 ID 与 API 不一致');
+    if (
+      base.name !== BASE_NAME ||
+      base.description !== BASE_DESC ||
+      base.status !== 'active' ||
+      base.settings.wikiAutoUpdate
+    ) {
+      conflict('知识库名称/描述/状态/wikiAutoUpdate 异常');
+    }
+    m.base = base;
+    clearGap(m, 'embedding-profile');
+    save(m);
+
+    const fIds = await ensureFoldersAndTags(m, browser, base.id);
+    await ensureDocuments(app, screen, browser, m, base.id, fIds);
+
+    const failSpec = must(
+      DOC_SPECS.find((s) => s.key === 'failedImage'),
+      '缺 failedImage',
     );
-  } else if (m.base && m.base.id !== base.id) conflict('manifest 知识库 ID 与 API 不一致');
-  if (
-    base.name !== BASE_NAME ||
-    base.description !== BASE_DESC ||
-    base.status !== 'active' ||
-    base.settings.wikiAutoUpdate
-  ) {
-    conflict('知识库名称/描述/状态/wikiAutoUpdate 异常');
-  }
-  m.base = base;
-  clearGap(m, 'embedding-profile');
-  save(m);
+    const failDoc = must(await findDoc(browser, base.id, failSpec.title), '缺少失败样本');
+    const failJobs = (
+      await list<Job>(browser, '/api/knowledge/jobs', { baseId: base.id, documentId: failDoc.id })
+    ).filter((j) => j.type === 'ingest');
+    chk(
+      failDoc.status === 'failed' &&
+        failDoc.currentVersionId === null &&
+        !failJobs.some((j) => j.status === 'succeeded'),
+      '失败样本状态异常',
+    );
+    const failJob = must(
+      failJobs.find((j) => j.status === 'failed'),
+      '失败样本无 failed ingest 任务',
+    );
+    chk(Boolean(failJob.error?.trim()), '失败样本任务缺少错误信息');
+    m.failedIngestion = {
+      documentId: failDoc.id,
+      title: failDoc.title,
+      jobId: failJob.id,
+      jobStatus: failJob.status,
+      attempts: failJob.attempts,
+      error: failJob.error ?? '',
+    };
+    save(m);
 
-  const fIds = await ensureFoldersAndTags(m, browser, base.id);
-  await ensureDocuments(app, screen, browser, m, base.id, fIds);
+    await ensureManualWiki(app, screen, browser, m, base.id);
+    await ensureGeneratedWiki(browser, m, base.id);
+    await ensureFeedSource(browser, m, base.id);
 
-  const failSpec = must(
-    DOC_SPECS.find((s) => s.key === 'failedImage'),
-    '缺 failedImage',
-  );
-  const failDoc = must(await findDoc(browser, base.id, failSpec.title), '缺少失败样本');
-  const failJobs = (
-    await list<Job>(browser, '/api/knowledge/jobs', { baseId: base.id, documentId: failDoc.id })
-  ).filter((j) => j.type === 'ingest');
-  chk(
-    failDoc.status === 'failed' && failDoc.currentVersionId === null && !failJobs.some((j) => j.status === 'succeeded'),
-    '失败样本状态异常',
-  );
-  const failJob = must(
-    failJobs.find((j) => j.status === 'failed'),
-    '失败样本无 failed ingest 任务',
-  );
-  chk(Boolean(failJob.error?.trim()), '失败样本任务缺少错误信息');
-  m.failedIngestion = {
-    documentId: failDoc.id,
-    title: failDoc.title,
-    jobId: failJob.id,
-    jobStatus: failJob.status,
-    attempts: failJob.attempts,
-    error: failJob.error ?? '',
-  };
-  save(m);
+    m.status = m.gaps.length === 0 ? 'ready' : 'partial';
+    save(m);
+    await assertDataset(m, browser, origin);
+  },
+);
 
-  await ensureManualWiki(app, screen, browser, m, base.id);
-  await ensureGeneratedWiki(browser, m, base.id);
-  await ensureFeedSource(browser, m, base.id);
-
-  m.status = m.gaps.length === 0 ? 'ready' : 'partial';
-  save(m);
-  await assertDataset(m, browser, origin);
-});
-
-test('dev data verify: 青禾知识库只读验收', {
-  session: 'admin',
-  timeout: 5 * 60_000,
-  tags: ['verify'],
-}, async ({ app, browser }) => {
-  test.skip(process.env.E2E_DEV_DATA_VERIFY !== '1', '仅 E2E_DEV_DATA_VERIFY=1 时运行');
-  const m = await readManifest<KnowledgeManifest | null>('knowledge', null);
-  if (!m) verifyFail(`缺少 knowledge manifest ${datasetPath('knowledge')}`);
-  await app.open('/knowledge');
-  await assertDataset(m, browser, new URL(app.baseUrl ?? (await browser.url())).origin);
-});
+test(
+  'dev data verify: 青禾知识库只读验收',
+  {
+    session: 'admin',
+    timeout: 5 * 60_000,
+    tags: ['verify'],
+  },
+  async ({ app, browser }) => {
+    test.skip(process.env.E2E_DEV_DATA_VERIFY !== '1', '仅 E2E_DEV_DATA_VERIFY=1 时运行');
+    const m = await readManifest<KnowledgeManifest | null>('knowledge', null);
+    if (!m) verifyFail(`缺少 knowledge manifest ${datasetPath('knowledge')}`);
+    await app.open('/knowledge');
+    await assertDataset(m, browser, new URL(app.baseUrl ?? (await browser.url())).origin);
+  },
+);

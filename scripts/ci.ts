@@ -1,14 +1,15 @@
 import { existsSync, rmSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
+
 import { type CiCache, createCiCache, findInvalidBackendDistPackages, isCacheableStage } from './ci-cache.js';
 import {
   BACKEND_PACKAGES,
-  type PlannedStage,
   parseCiArgs,
   parseGitDiffNameStatus,
   parseGitStatusPorcelain,
   planCi,
+  type PlannedStage,
   type StageName,
 } from './ci-planner.js';
 
@@ -51,7 +52,8 @@ const PRIORITY: Partial<Record<StageName, number>> = {
   'typecheck:e2e': 45,
   'lint:ratchet': 40,
   'typecheck:scripts': 35,
-  'lint:biome': 30,
+  'lint:oxlint': 32,
+  'lint:fmt': 30,
   'lint:lines': 20,
   'typecheck:web': 15,
   'audit:high': 10,

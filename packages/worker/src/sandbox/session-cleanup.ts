@@ -1,6 +1,7 @@
 import * as S from '@agentport/shared';
 import { RedisClient } from 'bun';
 import type { Logger } from 'pino';
+
 import { waitClose } from '../queue-worker.js';
 import type { SessionSandboxes } from './sessions.js';
 
@@ -105,7 +106,7 @@ export async function startSessionCleanupChannel(opts: {
           sub
             .unsubscribe(reqCh, listener)
             .catch(() => undefined)
-            .then(() => Promise.allSettled([...inFlight])),
+            .then(() => Promise.allSettled(inFlight)),
           new Promise<never>((_, rej) => {
             timer = setTimeout(() => rej(new Error(`session cleanup drain exceeded ${timeoutMs}ms`)), timeoutMs);
             timer.unref();

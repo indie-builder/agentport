@@ -126,7 +126,7 @@ export function markdownBlocks(
     pending.push({ level, title, line, startOffset, endOffset: startOffset + title.length });
   };
 
-  for (let i = 0; i < lines.length; ) {
+  for (let i = 0; i < lines.length;) {
     const line = lines[i] ?? '';
     const fence = FENCE.exec(line);
     if (fence) {
@@ -359,7 +359,7 @@ export function chunkDocument(
         ? mapContentOffsets(parsed.markdown, locator.startOffset, locator.endOffset, content)
         : null;
     const lineStarts = mapped ? splitLines(parsed.markdown).offsets : [];
-    for (let start = 0; start < content.length; ) {
+    for (let start = 0; start < content.length;) {
       let end = cpBoundary(content, Math.min(start + chunkSize, content.length));
       if (end <= start) end = start + cpLen(content, start);
       const chunkLoc: Record<string, unknown> = { ...locator, charStart: start, charEnd: end };

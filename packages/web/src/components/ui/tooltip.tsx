@@ -7,6 +7,7 @@ import {
   TooltipTrigger,
 } from '@ui-sdk/react/tooltip';
 import type { ComponentProps } from 'react';
+
 import { mergeClassName } from '@/components/ui/part-class';
 
 function TooltipContent<Payload = unknown>({

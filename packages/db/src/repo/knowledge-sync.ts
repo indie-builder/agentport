@@ -6,6 +6,7 @@ import {
   type ResourceAccessFilter,
 } from '@agentport/shared';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
+
 import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
 import * as S from '../schema.js';
@@ -20,8 +21,8 @@ import {
   type KnowledgeSyncItemRow,
   type KnowledgeSyncRunRow,
   markWikiStaleByDocumentsTx,
-  type PageOptions,
   pageLimit,
+  type PageOptions,
   rangeCoversPathSql,
   type SourceDocumentPatch,
   type SourceReadSnapshot,

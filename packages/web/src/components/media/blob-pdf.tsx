@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+
 import { cn } from '../../lib/cn.js';
 import { LoadingState } from '../states.js';
 
@@ -9,8 +10,7 @@ const MSG = {
   readerror: 'PDF 读取失败，请下载原件查看。',
 } as const;
 type PdfState =
-  | { blob: Blob; status: 'checking' | 'invalid' | 'readerror' }
-  | { blob: Blob; status: 'ready'; url: string };
+  { blob: Blob; status: 'checking' | 'invalid' | 'readerror' } | { blob: Blob; status: 'ready'; url: string };
 
 export function BlobPdf(p: { blob: Blob; title: string; className?: string; page?: number }) {
   const ok = (navigator as Navigator & { pdfViewerEnabled?: boolean }).pdfViewerEnabled === true;

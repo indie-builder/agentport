@@ -1,10 +1,11 @@
 import { AppError } from '@agentport/core';
 import { RedisClient } from 'bun';
 import type { MiddlewareHandler } from 'hono';
+import { rateLimiter, RedisStore } from 'hono-rate-limiter';
 import { compress } from 'hono/compress';
 import { cors } from 'hono/cors';
 import { secureHeaders } from 'hono/secure-headers';
-import { RedisStore, rateLimiter } from 'hono-rate-limiter';
+
 import { getTrustedOrigins, isTrustedOrigin, resolveRuntimeFlags } from '../config.js';
 import type { AppContext, HttpContext, HttpEnv } from './context.js';
 import { SERVICE_UNAVAILABLE_MESSAGE } from './errors.js';

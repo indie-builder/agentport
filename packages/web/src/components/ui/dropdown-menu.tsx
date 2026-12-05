@@ -1,6 +1,7 @@
 import * as P from '@ui-sdk/react/menu';
 import { CheckIcon } from 'lucide-react';
 import type { ComponentProps } from 'react';
+
 import { mergeClassName, styled } from '@/components/ui/part-class';
 
 export const DropdownMenu = P.Menu;

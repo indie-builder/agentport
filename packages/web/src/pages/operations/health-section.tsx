@@ -1,6 +1,7 @@
 import { useQuery } from '@tanstack/react-query';
 import { CircleAlert, CircleCheck, CircleDashed, CircleX, HeartPulse, ListChecks, LoaderCircle } from 'lucide-react';
 import { type ReactNode, type RefObject, useCallback, useEffect, useRef, useState } from 'react';
+
 import { DetailInspector } from '../../components/detail-inspector.js';
 import { type RecordRow, RecordRows } from '../../components/record-rows.js';
 import { LoadingState } from '../../components/states.js';
@@ -109,10 +110,11 @@ function SmokeSheet(p: {
   const [busy, setBusy] = useState(false);
   const ref = useRef({ id: 0, on: true, trig: 0 });
   useEffect(() => {
-    ref.current.on = true;
+    const state = ref.current;
+    state.on = true;
     return () => {
-      ref.current.on = false;
-      ref.current.id += 1;
+      state.on = false;
+      state.id += 1;
     };
   }, []);
   const run = useCallback(async () => {

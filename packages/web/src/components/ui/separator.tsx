@@ -1,6 +1,7 @@
 'use client';
 
 import { Separator as SeparatorPrimitive } from '@ui-sdk/react/separator';
+
 import { styled } from '@/components/ui/part-class';
 
 const Separator = styled(

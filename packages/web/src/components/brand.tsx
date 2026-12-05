@@ -1,5 +1,6 @@
 import { animate } from 'motion/mini';
 import type { MouseEvent } from 'react';
+
 import { cn } from '../lib/cn.js';
 
 export const BrandMark = ({ className }: { className?: string }) => (

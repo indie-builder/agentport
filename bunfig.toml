@@ -2,3 +2,29 @@
 root = "."
 pathIgnorePatterns = ["**/.claude/**", "**/.agents/**", "**/.git/**", "**/tmp/**", "**/node_modules/**", "**/docs/**", "**/scripts/**", "**/data/**", "**/tests/fixtures/**", "**/packages/web/**"]
 preload = ["./packages/worker/test/setup-env.ts"]
+
+[fmt]
+printWidth = 120
+tabWidth = 2
+useTabs = false
+semi = true
+singleQuote = true
+trailingComma = "all"
+sortImports = true
+ignorePatterns = [
+  ".agents/**",
+  ".claude/**",
+  "**/dist/**",
+  "**/routeTree.gen.ts",
+  "**/cn-tables.ts",
+  "packages/db/migrations/**",
+  "packages/core/src/generated/**",
+  "docs/**",
+  "scripts/baselines/**",
+  "**/*.md",
+  "**/*.yml",
+  "**/*.yaml",
+  "**/*.css",
+  "**/*.html",
+  "**/*.toml",
+]

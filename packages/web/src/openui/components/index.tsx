@@ -1,4 +1,5 @@
 import type { ComponentType } from 'react';
+
 import { CARD_RENDERERS } from './cards.js';
 import { CHART_RENDERERS } from './charts.js';
 import { CONTENT_RENDERERS } from './content.js';

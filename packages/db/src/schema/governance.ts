@@ -5,8 +5,8 @@ import type {
   MemoryReviewTarget,
 } from '@agentport/shared';
 import {
-  ALERT_DEFAULTS,
   accessScopeSchema,
+  ALERT_DEFAULTS,
   auditActorKindSchema,
   budgetMetricSchema,
   budgetScopeKindSchema,
@@ -18,8 +18,8 @@ import {
   notificationKindSchema,
   policyApprovalStatusSchema,
   policySourceKindSchema,
-  RETENTION_DEFAULTS,
   resourceKindSchema,
+  RETENTION_DEFAULTS,
   SLO_DEFAULTS,
   systemKeySchema,
   violationCaseStatusSchema,
@@ -40,6 +40,7 @@ import {
   unique,
   uniqueIndex,
 } from 'drizzle-orm/pg-core';
+
 import { agents } from './agents.js';
 import { agentRuns } from './chat.js';
 import { createdAtCol, enumCol, fk, fkNull, idPk, inCheck, nullInCheck, timestamps, ts, tsNow } from './helpers.js';
@@ -281,7 +282,9 @@ export const notifications = pgTable(
   (t) => [
     uniqueIndex('notifications_dedupe_idx').on(t.businessId, t.kind, t.sourceId),
     index('notifications_list_idx').on(t.businessId, t.createdAt, t.id),
-    index('notifications_unread_idx').on(t.businessId, t.createdAt).where(sql`${t.readAt} is null`),
+    index('notifications_unread_idx')
+      .on(t.businessId, t.createdAt)
+      .where(sql`${t.readAt} is null`),
     inCheck('notifications_kind_check', t.kind, notificationKindSchema.options),
   ],
 );

@@ -1,4 +1,5 @@
-import { type CSSProperties, createContext, type ReactNode, useContext, useState } from 'react';
+import { createContext, type CSSProperties, type ReactNode, useContext, useState } from 'react';
+
 import { cn } from '../lib/cn.js';
 import { CopyButton } from './copy-button.js';
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from './motion-collapsible.js';
@@ -39,7 +40,7 @@ function CodeLines({ code, lineNumbers, json }: { code: string; lineNumbers: boo
   return (
     <code className="block">
       {code.split('\n').map((line, i) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: 代码行没有稳定 id，行号即身份
+        // oxlint-disable-next-line react/no-array-index-key -- 代码行没有稳定 id，行号即身份
         <span key={i} className="flex min-w-max px-3">
           {lineNumbers && (
             <span
@@ -97,7 +98,7 @@ export function CodeBlock({
           </span>
         )}
         <section
-          // biome-ignore lint/a11y/noNoninteractiveTabindex: 滚动容器必须进入键盘序列才能滚动
+          // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- 滚动容器必须进入键盘序列才能滚动
           tabIndex={0}
           aria-label="代码内容"
           className={cn(

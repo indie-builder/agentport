@@ -7,16 +7,17 @@ import {
 import {
   decodeCursor,
   encodeCursor,
+  knowledgeBaseSettingsSchema,
   type KnowledgeFaq,
   type KnowledgeFaqImportMetadata,
+  knowledgeFaqImportMetadataSchema,
   type KnowledgeFaqImportMode,
   type KnowledgeFaqImportState,
-  type KnowledgeLocator,
-  knowledgeBaseSettingsSchema,
-  knowledgeFaqImportMetadataSchema,
   knowledgeJobPayloadSchema,
+  type KnowledgeLocator,
 } from '@agentport/shared';
 import { and, asc, desc, eq, getTableColumns, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+
 import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
 import * as S from '../schema.js';
@@ -36,8 +37,8 @@ import {
   markWikiStaleByDocument,
   markWikiStaleByDocumentsTx,
   type Page,
-  type PageOptions,
   pageLimit,
+  type PageOptions,
   readableDocumentSql,
   type SourceReadSnapshot,
   sourceScopeAllowsDocument,

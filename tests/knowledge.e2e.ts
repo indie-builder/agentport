@@ -70,42 +70,46 @@ const kTest = test.extend<{ ws: WS }>({
   },
 });
 
-test('knowledge tab, document inspector and search highlight read the seeded base', {
-  session: 'admin',
-  skip,
-}, async ({ app, screen, browser }) => {
-  await app.open('/skills');
-  await screen.getByRole('link', '知识库', { exact: true }).tap();
-  await expect(browser).toHaveURL(/\/knowledge$/);
-  await expect(browser).toHaveTitle('知识库 · PACE');
-  await expect(screen.getByRole('heading', { level: 1, name: '知识库' })).toBeVisible();
-  await expect(screen.getByRole('heading', { level: 1 })).toHaveCount(1);
-  await expect(screen.getByText(/共 \d+ 个知识库/)).toBeVisible();
+test(
+  'knowledge tab, document inspector and search highlight read the seeded base',
+  {
+    session: 'admin',
+    skip,
+  },
+  async ({ app, screen, browser }) => {
+    await app.open('/skills');
+    await screen.getByRole('link', '知识库', { exact: true }).tap();
+    await expect(browser).toHaveURL(/\/knowledge$/);
+    await expect(browser).toHaveTitle('知识库 · PACE');
+    await expect(screen.getByRole('heading', { level: 1, name: '知识库' })).toBeVisible();
+    await expect(screen.getByRole('heading', { level: 1 })).toHaveCount(1);
+    await expect(screen.getByText(/共 \d+ 个知识库/)).toBeVisible();
 
-  await screen.getByRole('link', `查看知识库 ${SEEDED_BASE}`, { exact: true }).tap();
-  await expect(browser).toHaveURL(/\/knowledge\/kb_/);
-  await expect(screen.getByRole('heading', { level: 1, name: SEEDED_BASE })).toBeVisible();
-  await expect(screen.getByRole('heading', { level: 1 })).toHaveCount(1);
-  await expect(browser).toHaveTitle(`${SEEDED_BASE} · PACE`);
+    await screen.getByRole('link', `查看知识库 ${SEEDED_BASE}`, { exact: true }).tap();
+    await expect(browser).toHaveURL(/\/knowledge\/kb_/);
+    await expect(screen.getByRole('heading', { level: 1, name: SEEDED_BASE })).toBeVisible();
+    await expect(screen.getByRole('heading', { level: 1 })).toHaveCount(1);
+    await expect(browser).toHaveTitle(`${SEEDED_BASE} · PACE`);
 
-  await screen.getByRole('button', 'browser-note', { exact: true }).tap();
-  const viewer = screen.getByRole('dialog');
-  for (const t of ['解析正文', '混合检索', "const scope = 'selected'", '发布检查']) {
-    await expect(viewer).toContainText(t);
-  }
-  await expect(viewer.getByText('分块', { exact: true })).toBeVisible();
-  await screen.getByRole('button', '关闭', { exact: true }).tap();
-  await expect(viewer).not.toBeVisible();
+    await screen.getByRole('button', 'browser-note', { exact: true }).tap();
+    const viewer = screen.getByRole('dialog');
+    for (const t of ['解析正文', '混合检索', "const scope = 'selected'", '发布检查']) {
+      await expect(viewer).toContainText(t);
+    }
+    await expect(viewer.getByText('分块', { exact: true })).toBeVisible();
+    await screen.getByRole('button', '关闭', { exact: true }).tap();
+    await expect(viewer).not.toBeVisible();
 
-  await screen.getByRole('tab', '检索测试', { exact: true }).tap();
-  await screen.getByRole('searchbox', '检索知识库').fill('混合检索');
-  await screen.getByRole('button', '检索', { exact: true }).tap();
-  await browser.locator('li').filter({ hasText: '混合检索' }).first().getByRole('button', '查看原文').tap();
-  const quote = screen.getByRole('dialog');
-  await expect(quote).toContainText('引用原文');
-  await expect(browser.locator('[role="dialog"] mark')).toContainText('混合检索');
-  await expect(quote.getByRole('link', '下载原件')).toBeVisible();
-});
+    await screen.getByRole('tab', '检索测试', { exact: true }).tap();
+    await screen.getByRole('searchbox', '检索知识库').fill('混合检索');
+    await screen.getByRole('button', '检索', { exact: true }).tap();
+    await browser.locator('li').filter({ hasText: '混合检索' }).first().getByRole('button', '查看原文').tap();
+    const quote = screen.getByRole('dialog');
+    await expect(quote).toContainText('引用原文');
+    await expect(browser.locator('[role="dialog"] mark')).toContainText('混合检索');
+    await expect(quote.getByRole('link', '下载原件')).toBeVisible();
+  },
+);
 
 kTest(
   'knowledge base and source config create through the UI, document enqueue is visible',

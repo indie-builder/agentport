@@ -3,6 +3,7 @@ import type { Principal } from '@agentport/shared';
 import type { Context } from 'hono';
 import type { Logger } from 'pino';
 import type { z } from 'zod';
+
 import type { Config } from '../config.js';
 import type { AuthService } from './auth.js';
 

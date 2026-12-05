@@ -1,4 +1,5 @@
 import * as P from '@ui-sdk/react/timeline';
+
 import { styled, vstyled } from '@/components/ui/part-class';
 
 export type { TimelineStatus } from '@ui-sdk/react/timeline';

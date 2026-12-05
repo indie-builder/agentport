@@ -1,6 +1,7 @@
 import { createFileRoute } from '@tanstack/react-router';
-import { SkillsPage } from '../../pages/skills.js';
+
 import { skillsSearchSchema } from '../-search.js';
+import { SkillsPage } from '../../pages/skills.js';
 
 export const Route = createFileRoute('/_shell/skills')({
   validateSearch: skillsSearchSchema,

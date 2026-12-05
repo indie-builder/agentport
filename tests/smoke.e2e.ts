@@ -1,166 +1,166 @@
 import { test } from '@e2e-dev/web';
 import { expect } from 'e2e';
+
 import { apiOk, browserFetch, waitUntil } from './support/browser-api.js';
 
-test('smoke: generated server, tool, connection test, agent files', { session: 'admin' }, async ({
-  app,
-  screen,
-  browser,
-}) => {
-  const run = Date.now().toString(36);
-  const serverName = `e2e-srv-${run}`;
-  const agentName = `E2E Agent ${run}`;
-  let serverId: string | undefined;
-  let agentId: string | undefined;
-  let creation: Promise<void> | undefined;
-  const errors: unknown[] = [];
+test(
+  'smoke: generated server, tool, connection test, agent files',
+  { session: 'admin' },
+  async ({ app, screen, browser }) => {
+    const run = Date.now().toString(36);
+    const serverName = `e2e-srv-${run}`;
+    const agentName = `E2E Agent ${run}`;
+    let serverId: string | undefined;
+    let agentId: string | undefined;
+    let creation: Promise<void> | undefined;
+    const errors: unknown[] = [];
 
-  try {
-    await app.open('/servers');
-    await screen.getByRole('button', '新建连接器').first().tap();
-    await screen.getByRole('button', 'HTTP API 转 MCP', { exact: false }).tap();
-    await browser.locator('#server-name').fill(serverName);
-    await browser.locator('#server-url').fill('https://jsonplaceholder.typicode.com');
-    creation = browser.waitForResponse(/\/api\/servers$/).then(async (r) => {
-      if (r.status === 201) serverId = (await r.json<{ id: string }>()).id;
-    });
-    await Promise.all([screen.getByRole('button', '创建').tap(), creation]);
-    await expect(screen.getByText(serverName, { exact: false }).first()).toBeVisible();
+    try {
+      await app.open('/servers');
+      await screen.getByRole('button', '新建连接器').first().tap();
+      await screen.getByRole('button', 'HTTP API 转 MCP', { exact: false }).tap();
+      await browser.locator('#server-name').fill(serverName);
+      await browser.locator('#server-url').fill('https://jsonplaceholder.typicode.com');
+      creation = browser.waitForResponse(/\/api\/servers$/).then(async (r) => {
+        if (r.status === 201) serverId = (await r.json<{ id: string }>()).id;
+      });
+      await Promise.all([screen.getByRole('button', '创建').tap(), creation]);
+      await expect(screen.getByText(serverName, { exact: false }).first()).toBeVisible();
 
-    await browser.locator('input[id^="tool-name-"]').fill('get-user');
-    await browser.locator('input[id^="tool-path-"]').fill('/users/{id}');
-    await browser.locator('input[id^="tool-desc-"]').fill('fetch a user by id');
-    const schema = screen.getByLabel('inputSchema (JSON)');
-    await schema.focus();
-    await schema.press('ControlOrMeta+a');
-    await schema.pressSequentially('{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}');
-    await screen.getByRole('button', '添加').tap();
-    await expect(screen.getByText('工具已添加')).toBeVisible();
+      await browser.locator('input[id^="tool-name-"]').fill('get-user');
+      await browser.locator('input[id^="tool-path-"]').fill('/users/{id}');
+      await browser.locator('input[id^="tool-desc-"]').fill('fetch a user by id');
+      const schema = screen.getByLabel('inputSchema (JSON)');
+      await schema.focus();
+      await schema.press('ControlOrMeta+a');
+      await schema.pressSequentially('{"type":"object","properties":{"id":{"type":"integer"}},"required":["id"]}');
+      await screen.getByRole('button', '添加').tap();
+      await expect(screen.getByText('工具已添加')).toBeVisible();
 
-    const editor = screen.getByRole('dialog', `工具定义「${serverName}」`);
-    await editor.getByRole('button', '关闭', { exact: true }).tap();
-    await editor.waitFor({ state: 'detached' });
+      const editor = screen.getByRole('dialog', `工具定义「${serverName}」`);
+      await editor.getByRole('button', '关闭', { exact: true }).tap();
+      await editor.waitFor({ state: 'detached' });
 
-    const actions = screen.getByRole('button', { name: `操作 ${serverName}`, exact: true });
-    await actions.tap();
-    const tested = browser.waitForResponse(new RegExp(`/api/servers/${serverId}/test$`));
-    await screen.getByRole('menuitem', '测试连接').tap();
-    const res = await (await tested).json<{ ok: boolean; tools: { name: string }[] }>();
-    expect(res.ok).toBe(true);
-    expect(res.tools.map((t) => t.name)).toContain('get-user');
+      const actions = screen.getByRole('button', { name: `操作 ${serverName}`, exact: true });
+      await actions.tap();
+      const tested = browser.waitForResponse(new RegExp(`/api/servers/${serverId}/test$`));
+      await screen.getByRole('menuitem', '测试连接').tap();
+      const res = await (await tested).json<{ ok: boolean; tools: { name: string }[] }>();
+      expect(res.ok).toBe(true);
+      expect(res.tools.map((t) => t.name)).toContain('get-user');
 
-    await actions.tap();
-    await screen.getByRole('menuitem', '工具与测试', { exact: true }).tap();
-    const catalog = screen.getByRole('dialog', `工具与试连「${serverName}」`);
-    await expect(catalog).toContainText('properties');
-    await expect(catalog).toContainText('integer');
-    await catalog.getByRole('button', '关闭', { exact: true }).tap();
+      await actions.tap();
+      await screen.getByRole('menuitem', '工具与测试', { exact: true }).tap();
+      const catalog = screen.getByRole('dialog', `工具与试连「${serverName}」`);
+      await expect(catalog).toContainText('properties');
+      await expect(catalog).toContainText('integer');
+      await catalog.getByRole('button', '关闭', { exact: true }).tap();
 
-    await app.open('/agents');
-    await screen.getByRole('button', '新建专家').first().tap();
-    await screen.getByRole('button', '高级设置', { exact: true }).tap();
-    await browser.locator('#new-agent-slug').fill(`e2e-agent-${run}`);
-    await browser.locator('#new-agent-name').fill(agentName);
-    await browser.locator('#new-agent-prompt').fill(' You help test Agentport.');
-    creation = browser.waitForResponse(/\/api\/agents$/).then(async (r) => {
-      if (r.status === 201) agentId = (await r.json<{ id: string }>()).id;
-    });
-    await Promise.all([screen.getByRole('button', '创建').tap(), creation]);
+      await app.open('/agents');
+      await screen.getByRole('button', '新建专家').first().tap();
+      await screen.getByRole('button', '高级设置', { exact: true }).tap();
+      await browser.locator('#new-agent-slug').fill(`e2e-agent-${run}`);
+      await browser.locator('#new-agent-name').fill(agentName);
+      await browser.locator('#new-agent-prompt').fill(' You help test Agentport.');
+      creation = browser.waitForResponse(/\/api\/agents$/).then(async (r) => {
+        if (r.status === 201) agentId = (await r.json<{ id: string }>()).id;
+      });
+      await Promise.all([screen.getByRole('button', '创建').tap(), creation]);
 
-    await screen.getByRole('button', '能力', { exact: false }).tap();
-    await screen.getByRole('combobox', 'MCP Server').tap();
-    await browser.locator('[role="option"]').filter({ hasText: serverName }).first().click();
-    await browser.keyboard.press('Escape');
-    await screen.getByRole('button', '保存草稿').first().tap();
-    await expect(screen.getByText('草稿已保存')).toBeVisible();
+      await screen.getByRole('button', '能力', { exact: false }).tap();
+      await screen.getByRole('combobox', 'MCP Server').tap();
+      await browser.locator('[role="option"]').filter({ hasText: serverName }).first().click();
+      await browser.keyboard.press('Escape');
+      await screen.getByRole('button', '保存草稿').first().tap();
+      await expect(screen.getByText('草稿已保存')).toBeVisible();
 
-    await screen.getByRole('button', '.mcp.json 与 frontmatter 草稿', { exact: true }).tap();
-    await expect(screen.getByText('"mcpServers"', { exact: false }).first()).toBeVisible();
-    await screen.getByRole('tab', '文件与版本', { exact: true }).tap();
-    await screen.getByRole('button', '.mcp.json', { exact: true }).tap();
-    await expect(screen.getByText('"mcpServers"', { exact: false }).first()).toBeVisible();
+      await screen.getByRole('button', '.mcp.json 与 frontmatter 草稿', { exact: true }).tap();
+      await expect(screen.getByText('"mcpServers"', { exact: false }).first()).toBeVisible();
+      await screen.getByRole('tab', '文件与版本', { exact: true }).tap();
+      await screen.getByRole('button', '.mcp.json', { exact: true }).tap();
+      await expect(screen.getByText('"mcpServers"', { exact: false }).first()).toBeVisible();
 
-    await screen.getByRole('tab', '配置', { exact: true }).tap();
-    await screen.getByRole('button', '行为', { exact: false }).tap();
-    const prompt = browser.locator('#agent-prompt');
-    await prompt.fill('Unsaved expert draft');
-    await screen.getByRole('button', '返回列表', { exact: true }).tap();
-    await expect(screen.getByRole('heading', '放弃未保存的更改？')).toBeVisible();
-    const discard = screen.getByRole('alertdialog', '放弃未保存的更改？');
-    await discard.getByRole('button', '取消', { exact: true }).tap();
-    await discard.waitFor({ state: 'detached' });
-    await expect(prompt).toHaveValue('Unsaved expert draft');
-    await screen.getByRole('button', '返回列表', { exact: true }).tap();
-    await discard.getByRole('button', '确认放弃并离开').tap();
-    await expect(screen.getByRole('link', { name: agentName, exact: true })).toBeVisible();
-  } catch (e) {
-    errors.push(e);
-  } finally {
-    await creation?.catch((e) => {
-      if (!errors.includes(e)) errors.push(e);
-    });
-    for (const [res, id] of [
-      ['agents', agentId],
-      ['servers', serverId],
-    ] as const) {
-      if (!id) continue;
-      try {
-        const r = await browserFetch(browser, 'DELETE', `/api/${res}/${id}`);
-        if (r.status !== 204 && r.status !== 404) errors.push(new Error(`清理 ${res}/${id} 失败 ${r.status}`));
-      } catch (e) {
-        errors.push(e);
+      await screen.getByRole('tab', '配置', { exact: true }).tap();
+      await screen.getByRole('button', '行为', { exact: false }).tap();
+      const prompt = browser.locator('#agent-prompt');
+      await prompt.fill('Unsaved expert draft');
+      await screen.getByRole('button', '返回列表', { exact: true }).tap();
+      await expect(screen.getByRole('heading', '放弃未保存的更改？')).toBeVisible();
+      const discard = screen.getByRole('alertdialog', '放弃未保存的更改？');
+      await discard.getByRole('button', '取消', { exact: true }).tap();
+      await discard.waitFor({ state: 'detached' });
+      await expect(prompt).toHaveValue('Unsaved expert draft');
+      await screen.getByRole('button', '返回列表', { exact: true }).tap();
+      await discard.getByRole('button', '确认放弃并离开').tap();
+      await expect(screen.getByRole('link', { name: agentName, exact: true })).toBeVisible();
+    } catch (e) {
+      errors.push(e);
+    } finally {
+      await creation?.catch((e) => {
+        if (!errors.includes(e)) errors.push(e);
+      });
+      for (const [res, id] of [
+        ['agents', agentId],
+        ['servers', serverId],
+      ] as const) {
+        if (!id) continue;
+        try {
+          const r = await browserFetch(browser, 'DELETE', `/api/${res}/${id}`);
+          if (r.status !== 204 && r.status !== 404) errors.push(new Error(`清理 ${res}/${id} 失败 ${r.status}`));
+        } catch (e) {
+          errors.push(e);
+        }
       }
     }
-  }
-  if (errors.length === 1) throw errors[0];
-  if (errors.length > 1) throw new AggregateError(errors, 'smoke 资产清理失败');
-});
+    if (errors.length === 1) throw errors[0];
+    if (errors.length > 1) throw new AggregateError(errors, 'smoke 资产清理失败');
+  },
+);
 
-test('smoke: chat runs to a successful terminal state', { session: 'admin' }, async ({
-  app,
-  screen,
-  browser,
-  agent,
-}) => {
-  test.skip(process.env.E2E_FULL !== '1', '需要 worker 与模型凭据，设置 E2E_FULL=1 才跑');
-  await app.open('/agents');
-  const run = Date.now().toString(36);
-  const { id: agentId } = await apiOk<{ id: string }>(
-    browser,
-    'POST',
-    '/api/agents',
-    {
-      slug: `e2e-chat-${run}`,
-      name: `E2E 对话 ${run}`,
-      model: process.env.E2E_CHAT_MODEL ?? 'group/haiku',
-    },
-    201,
-  );
-  let failure: unknown;
-  try {
-    await app.open(`/chat?agent=${agentId}`);
-    await screen.getByRole('textbox', '消息').fill('hello');
-    await screen.getByRole('button', '发送消息').tap();
-    await agent.waitFor('the chat run has finished and is no longer streaming', {
-      timeout: 90_000,
-      interval: 3_000,
-    });
-    const latest = await waitUntil('聊天运行结束', 20_000, async () => {
-      const { items } = await apiOk<{ items: { status: string; error: string | null }[] }>(
-        browser,
-        'GET',
-        `/api/runs?agentId=${agentId}&limit=1`,
-      );
-      return items[0] && !['queued', 'running'].includes(items[0].status) ? items[0] : null;
-    });
-    if (latest.status !== 'succeeded') throw new Error(`聊天运行未成功：${latest.status} ${latest.error ?? ''}`);
-  } catch (e) {
-    failure = e;
-  }
-  const del = await browserFetch(browser, 'DELETE', `/api/agents/${agentId}`);
-  if (del.status !== 204) {
-    const ce = new Error(`清理临时专家失败 ${del.status}：${del.text}`);
-    throw failure ? new AggregateError([failure, ce], '对话用例与专家清理均失败') : ce;
-  }
-  if (failure) throw failure;
-});
+test(
+  'smoke: chat runs to a successful terminal state',
+  { session: 'admin' },
+  async ({ app, screen, browser, agent }) => {
+    test.skip(process.env.E2E_FULL !== '1', '需要 worker 与模型凭据，设置 E2E_FULL=1 才跑');
+    await app.open('/agents');
+    const run = Date.now().toString(36);
+    const { id: agentId } = await apiOk<{ id: string }>(
+      browser,
+      'POST',
+      '/api/agents',
+      {
+        slug: `e2e-chat-${run}`,
+        name: `E2E 对话 ${run}`,
+        model: process.env.E2E_CHAT_MODEL ?? 'group/haiku',
+      },
+      201,
+    );
+    let failure: unknown;
+    try {
+      await app.open(`/chat?agent=${agentId}`);
+      await screen.getByRole('textbox', '消息').fill('hello');
+      await screen.getByRole('button', '发送消息').tap();
+      await agent.waitFor('the chat run has finished and is no longer streaming', {
+        timeout: 90_000,
+        interval: 3_000,
+      });
+      const latest = await waitUntil('聊天运行结束', 20_000, async () => {
+        const { items } = await apiOk<{ items: { status: string; error: string | null }[] }>(
+          browser,
+          'GET',
+          `/api/runs?agentId=${agentId}&limit=1`,
+        );
+        return items[0] && !['queued', 'running'].includes(items[0].status) ? items[0] : null;
+      });
+      if (latest.status !== 'succeeded') throw new Error(`聊天运行未成功：${latest.status} ${latest.error ?? ''}`);
+    } catch (e) {
+      failure = e;
+    }
+    const del = await browserFetch(browser, 'DELETE', `/api/agents/${agentId}`);
+    if (del.status !== 204) {
+      const ce = new Error(`清理临时专家失败 ${del.status}：${del.text}`);
+      throw failure ? new AggregateError([failure, ce], '对话用例与专家清理均失败') : ce;
+    }
+    if (failure) throw failure;
+  },
+);

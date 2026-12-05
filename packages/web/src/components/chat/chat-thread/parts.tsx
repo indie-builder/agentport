@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
 import { type ComponentProps, memo, type ReactNode, useEffect, useState } from 'react';
+
 import { can } from '../../../lib/access.js';
 import type { ApprovalRequest } from '../../../lib/api.js';
 import type { ChatItem } from '../../../lib/chat-state.js';

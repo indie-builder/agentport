@@ -6,8 +6,8 @@ import {
   effortSchema,
   mcpJsonEntrySchema,
   type ServerInput,
-  type SkillInput,
   serverInputSchema,
+  type SkillInput,
   skillInputSchema,
   slugSchema,
 } from '@agentport/shared';
@@ -21,6 +21,7 @@ import {
 } from 'acorn';
 import { isMap, parseDocument } from 'yaml';
 import type { z } from 'zod';
+
 import { fail, invalidInput } from './errors.js';
 import { parseMarkdownFrontmatter, splitHeading, stripBom } from './plugin-display.js';
 import { isRecord } from './record.js';
@@ -36,7 +37,7 @@ export type ParsedSkill = SkillInput & SkillProvenance;
 
 function terminalGeneratedSuffix(text: string): { start: number; end: number } | null {
   const lines: Array<{ v: string; s: number; e: number }> = [];
-  for (let s = 0; ; ) {
+  for (let s = 0; ;) {
     const nl = text.indexOf('\n', s);
     const e = nl === -1 ? text.length : nl;
     lines.push({ v: text.slice(s, e), s, e });

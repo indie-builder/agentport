@@ -2,6 +2,7 @@ import { type OpenUiAction, type OutputFile, type PublicRunQuestion, segmentOpen
 import { ArrowDown, GitBranch, LoaderCircle, RotateCcw } from 'lucide-react';
 import { useReducedMotion } from 'motion/react';
 import { type ReactNode, useEffect, useMemo, useRef } from 'react';
+
 import type { ApprovalRequest } from '../../../lib/api.js';
 import { type ChatItem, latestTopLevelTodos } from '../../../lib/chat-state.js';
 import type { RunMetrics } from '../../../lib/chat-store.js';
@@ -11,8 +12,8 @@ import { CopyButton } from '../../copy-button.js';
 import { RunOutputs } from '../../run/run-outputs.js';
 import { ErrorState, LoadingState } from '../../states.js';
 import { Button } from '../../ui/button.js';
-import { Message, MessageContent, MessageGroup } from '../../ui/message.js';
 import * as MS from '../../ui/message-scroller.js';
+import { Message, MessageContent, MessageGroup } from '../../ui/message.js';
 import { defined } from '../../ui/part-class.js';
 import type { OutputSelection } from '../conversation-outputs.js';
 import { MessagePart, type OpenUiSnapshot } from './message-part.js';

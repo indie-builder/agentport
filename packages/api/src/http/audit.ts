@@ -1,5 +1,6 @@
 import { repo } from '@agentport/db';
 import type { PermissionId } from '@agentport/shared';
+
 import { actorOf, type RequestContext } from './context.js';
 
 interface WarnLogger {

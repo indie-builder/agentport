@@ -1,4 +1,5 @@
 import { LayoutGrid, type LucideIcon, Table2 } from 'lucide-react';
+
 import { useOptimisticValue } from '../lib/use-optimistic-value.js';
 import { SegmentedControl, SegmentedControlIndicator, SegmentedControlItem } from './ui/segmented-control.js';
 

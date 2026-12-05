@@ -4,10 +4,10 @@ import {
   SESSION_CLEANUP_REQUEST_CHANNEL,
   SESSION_CLEANUP_TIMEOUT_MS,
   type SessionCleanupAck,
-  type SessionCleanupRequest,
-  type SessionCleanupTarget,
   sessionCleanupAckChannel,
   sessionCleanupAckSchema,
+  type SessionCleanupRequest,
+  type SessionCleanupTarget,
 } from '@agentport/shared';
 import { RedisClient } from 'bun';
 

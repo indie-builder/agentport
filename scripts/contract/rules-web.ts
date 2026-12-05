@@ -1,5 +1,6 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+
 import { isInTypePosition } from './ast-utils.js';
 import type { ContractContext, RuleModule } from './context.js';
 

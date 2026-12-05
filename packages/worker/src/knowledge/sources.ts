@@ -1,6 +1,7 @@
 import { sha256Hex } from '@agentport/core';
 import { isRecord } from '@agentport/core/record';
 import { parseFeed, parseJsonFeed } from 'feedsmith';
+
 import * as K from './connector-kit.js';
 import { probeConfluence, readConfluence } from './source-confluence.js';
 import { probeDingtalk, readDingtalk } from './source-dingtalk.js';

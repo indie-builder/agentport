@@ -7,6 +7,7 @@ import { createServer, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+
 import { createDb } from '../packages/db/src/client.js';
 import { type IsolatedRedis, startRedisContainer, stopRedisContainer } from '../packages/worker/test/global-setup.js';
 import { createIsolatedDatabase, type IsolatedDatabase } from '../packages/worker/test/isolated-db.js';
@@ -211,7 +212,7 @@ async function stopChild(c: ChildProcess | undefined, label: string, group = fal
   };
   if (alive()) {
     process.kill(-pid, 'SIGTERM');
-    for (const end = Date.now() + 10_000; alive() && Date.now() < end; ) await Bun.sleep(100);
+    for (const end = Date.now() + 10_000; alive() && Date.now() < end;) await Bun.sleep(100);
     if (alive()) process.kill(-pid, 'SIGKILL');
     await pollUntil(`${label}进程组退出`, 10_000, async () => !alive());
   }

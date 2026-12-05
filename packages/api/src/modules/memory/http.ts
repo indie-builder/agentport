@@ -1,5 +1,6 @@
 import { PERSONAL_MEMORY_FILENAME } from '@agentport/shared';
 import type { Hono } from 'hono';
+
 import { requireUser } from '../../http/access.js';
 import { attachmentResponse } from '../../http/attachment.js';
 import { type HttpEnv, requestContext } from '../../http/context.js';

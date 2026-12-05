@@ -1,6 +1,7 @@
 import { notFound } from '@agentport/core';
 import { repo } from '@agentport/db';
 import { grantDependencies, type PermissionId } from '@agentport/shared';
+
 import { authorize } from '../../http/access.js';
 import type { RequestContext } from '../../http/context.js';
 

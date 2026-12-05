@@ -3,6 +3,7 @@ import { Plus, Trash2 } from 'lucide-react';
 import { type ComponentProps, type ReactNode, useEffect, useId, useRef, useState } from 'react';
 import { Controller, type DefaultValues, type FieldPath, type FieldValues, type UseFormReturn } from 'react-hook-form';
 import type { z } from 'zod';
+
 import { cn } from '../lib/cn.js';
 import { applyProblemToForm } from '../lib/form.js';
 import { toastError, toastSuccess } from '../lib/toast.js';
@@ -73,19 +74,20 @@ export function MarkdownFileCrudPanel<TItem extends MarkdownFileItem, TValues ex
   const dirty = form.formState.isDirty;
   const pending = saving || deleting || Boolean(p.extraPending);
   const disabled = pending || !canWrite;
-  const current = p.items?.find((it) => it.key === selectedKey) ?? null;
+  const { items, preferredKey, toFormValues } = p;
+  const current = items?.find((it) => it.key === selectedKey) ?? null;
 
   useEditStateNotify(dirty, pending, p.onDirtyChange, p.onPendingChange);
 
   useEffect(() => {
-    if (autoSelected.current || p.items === undefined) return;
+    if (autoSelected.current || items === undefined) return;
     autoSelected.current = true;
     if (selectedKey !== null || creating) return;
-    const first = (p.preferredKey ? p.items.find((it) => it.key === p.preferredKey) : undefined) ?? p.items[0];
+    const first = (preferredKey ? items.find((it) => it.key === preferredKey) : undefined) ?? items[0];
     if (!first) return;
     setSelectedKey(first.key);
-    form.reset(p.toFormValues(first));
-  }, [p.items, selectedKey, creating, p.preferredKey, form, p.toFormValues]);
+    form.reset(toFormValues(first));
+  }, [items, selectedKey, creating, preferredKey, form, toFormValues]);
 
   const applyAction = async (action: GuardAction<TItem>) => {
     if (action.type === 'open') {

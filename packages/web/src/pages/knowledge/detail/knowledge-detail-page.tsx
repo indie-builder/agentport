@@ -4,6 +4,7 @@ import { Link, useLocation, useNavigate, useParams, useSearch } from '@tanstack/
 import { ArrowLeft, EllipsisVertical } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { z } from 'zod';
+
 import { CursorListFooter } from '../../../components/cursor-list-footer.js';
 import { FaqTab } from '../../../components/knowledge/knowledge-faq.js';
 import { ImagesTab, KnowledgeOverview } from '../../../components/knowledge/knowledge-overview.js';

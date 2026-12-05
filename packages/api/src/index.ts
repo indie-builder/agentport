@@ -1,8 +1,10 @@
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+
 import { installProcessGuards } from '@agentport/core';
 import * as Bun from 'bun';
 import { serveStatic } from 'hono/bun';
+
 import { buildApp } from './app.js';
 import { loadConfig } from './config.js';
 import { startChannelWakeSweeper } from './modules/channels/wakes.js';

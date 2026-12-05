@@ -2,6 +2,7 @@ import * as dbS from '@agentport/db';
 import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { username } from 'better-auth/plugins/username';
+
 import { type Config, getTrustedOrigins } from '../../config.js';
 import { AUTH_COOKIE, AUTH_MAX_AGE_SECONDS } from './types.js';
 

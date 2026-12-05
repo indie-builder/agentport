@@ -1,4 +1,5 @@
 import { readFile } from 'node:fs/promises';
+
 import {
   fail,
   KNOWLEDGE_DOCUMENT_MISSING_MESSAGE,
@@ -10,6 +11,7 @@ import type { PermissionId } from '@agentport/shared';
 import { zipSync } from 'fflate';
 import type { Hono } from 'hono';
 import { z } from 'zod';
+
 import { attachmentResponse } from '../../http/attachment.js';
 import { requestBodyLimit } from '../../http/body-limit.js';
 import { type HttpEnv, requestContext } from '../../http/context.js';
@@ -18,8 +20,8 @@ import { access } from '../../http/middleware.js';
 import { isSafeSingleSegment } from '../../lib/package-zip.js';
 import * as M from './common.js';
 import { KNOWLEDGE_UPLOAD_BODY_LIMIT } from './documents.js';
-import { exportFaqs } from './faq.js';
 import { FAQ_MAX_BYTES } from './faq-io.js';
+import { exportFaqs } from './faq.js';
 import { exportKnowledgePackage, importKnowledgePackage, KNOWLEDGE_PACKAGE_MAX_BYTES } from './package.js';
 
 const BATCH_MAX = 64 * 1024 * 1024;

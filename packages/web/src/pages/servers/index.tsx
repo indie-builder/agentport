@@ -4,6 +4,7 @@ import { useNavigate, useSearch } from '@tanstack/react-router';
 import { createMenuController } from '@ui-sdk/react/menu';
 import * as I from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
+
 import { CrudCollection } from '../../components/crud-collection.js';
 import type { DataColumn } from '../../components/data-table.js';
 import { useInspector } from '../../components/detail-inspector.js';
@@ -96,7 +97,7 @@ export function ServersPage() {
   const focusBack = () =>
     triggerRef.current?.isConnected ? triggerRef.current : (createBtnRef.current ?? moreRef.current);
 
-  const all = servers.data ?? [];
+  const all = useMemo(() => servers.data ?? [], [servers.data]);
   const fullyLoaded = servers.data !== undefined && !servers.hasNextPage;
   const catalogNames = useMemo(() => new Map((catalog.data ?? []).map((i) => [i.slug, i.name])), [catalog.data]);
   const displayName = (s: S.Server) => catalogNames.get(s.name) ?? s.name;

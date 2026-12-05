@@ -20,6 +20,7 @@ import {
   type RunTrigger,
 } from '@agentport/shared';
 import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lte, ne, or, type SQL, sql } from 'drizzle-orm';
+
 import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
 import * as S from '../schema.js';
@@ -576,7 +577,11 @@ export async function requestApproval(
       existing.expiresAt.getTime() > Date.now())
   )
     return existing;
-  if (existing) await tx.update(apr).set({ supersededAt: sql`clock_timestamp()` }).where(eq(apr.id, existing.id));
+  if (existing)
+    await tx
+      .update(apr)
+      .set({ supersededAt: sql`clock_timestamp()` })
+      .where(eq(apr.id, existing.id));
   return C.insertOne(tx, apr, { id: newId('approval'), ...i, channelId: run?.channelId ?? null });
 }
 

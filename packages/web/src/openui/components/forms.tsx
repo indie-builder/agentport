@@ -1,6 +1,7 @@
 import * as RL from '@openuidev/react-lang';
 import { CircleAlert } from 'lucide-react';
 import * as React from 'react';
+
 import { Button as UiButton } from '../../components/ui/button.js';
 import { Checkbox, CheckboxGroup } from '../../components/ui/checkbox.js';
 import {
@@ -14,8 +15,8 @@ import {
 import {
   Field,
   FieldContent,
-  FieldError as FieldControlError,
   FieldDescription,
+  FieldError as FieldControlError,
   FieldGroup,
   FieldLabel,
   FieldTitle,
@@ -501,12 +502,10 @@ function BooleanGroupControl({ kind, props }: { kind: 'checkbox' | 'switch'; pro
     );
   }
   return (
-    /* biome-ignore lint/a11y/useSemanticElements: 标签由外层 FormControl 的 FieldTitle 承载，套无 legend 的 fieldset 反而违背语义。 */
     <div
       role="group"
       aria-labelledby={f.wiring?.labelId}
       aria-describedby={f.wiring?.describedBy}
-      aria-invalid={f.error ? true : undefined}
       className={cn(
         'flex flex-col gap-2',
         props.variant === 'card' && 'cds-card-surface rounded-card bg-surface p-3',
@@ -705,7 +704,6 @@ function FormRenderer({ props, renderNode }: RenderProps<{ name: string; buttons
   return (
     <RL.FormValidationContext.Provider value={validation}>
       <RL.FormNameContext.Provider value={props.name}>
-        {/* biome-ignore lint/a11y/useSemanticElements: 提交由 OpenUI 的 Buttons 触发，套 <form> 会多出一条浏览器原生提交路径。 */}
         <div role="form" aria-label={props.name} className="flex min-w-0 flex-col gap-4">
           <FieldGroup className="gap-4">{renderNode(props.fields)}</FieldGroup>
           {renderNode(props.buttons)}

@@ -3,6 +3,7 @@
 import * as P from '@ui-sdk/react/combobox';
 import { CheckIcon, ChevronDownIcon, XIcon } from 'lucide-react';
 import type { ComponentProps } from 'react';
+
 import { buttonVariants } from '@/components/ui/button';
 import { mergeClassName, styled, vstyled } from '@/components/ui/part-class';
 import { cn } from '@/lib/cn';
@@ -89,7 +90,7 @@ export function ComboboxItem<T = string>({
   );
 }
 
-export const ComboboxChip = <T = string>({ className, ...props }: ComponentProps<typeof P.ComboboxChip<T>>) => (
+export const ComboboxChip = <T = string,>({ className, ...props }: ComponentProps<typeof P.ComboboxChip<T>>) => (
   <P.ComboboxChip
     className={mergeClassName(
       'flex h-[calc(--spacing(5.25))] w-fit items-center justify-center gap-1 rounded-sm bg-muted px-1.5 text-xs font-medium whitespace-nowrap text-foreground data-disabled:pointer-events-none data-disabled:cursor-not-allowed data-disabled:opacity-50 has-data-[slot=combobox-chip-remove]:pe-0',

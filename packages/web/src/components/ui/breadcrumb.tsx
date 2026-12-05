@@ -1,5 +1,6 @@
 import { ChevronRightIcon } from 'lucide-react';
 import type * as React from 'react';
+
 import { styled, vstyled } from '@/components/ui/part-class';
 import { cn } from '@/lib/cn';
 
@@ -19,8 +20,6 @@ export const BreadcrumbList = vstyled(
 
 export function BreadcrumbPage({ className, ...props }: React.ComponentProps<'span'>) {
   return (
-    // biome-ignore lint/a11y/useFocusableInteractive: Registry keeps the current page as a disabled link; it is not an action.
-    // biome-ignore lint/a11y/useSemanticElements: Registry uses a span because the current page must not be clickable.
     <span
       data-slot="breadcrumb-page"
       role="link"
