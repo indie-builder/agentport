@@ -1,64 +1,29 @@
-import {
-  authAccounts,
-  authSessions,
-  authUsers,
-  authVerifications,
-  type Database,
-} from '@agentport/db';
+import * as dbS from '@agentport/db';
 import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { username } from 'better-auth/plugins/username';
-import type { Config } from '../../config.js';
-import { getTrustedOrigins } from '../../config.js';
+import { type Config, getTrustedOrigins } from '../../config.js';
 import { AUTH_COOKIE, AUTH_MAX_AGE_SECONDS } from './types.js';
 
-export function createAuth(config: Config, db: Database) {
-  return betterAuth({
-    baseURL: config.SELF_URL,
-    secret: config.JWT_SECRET,
-    trustedOrigins: getTrustedOrigins(config),
-    database: drizzleAdapter(db, {
-      provider: 'pg',
-      schema: {
-        user: authUsers,
-        session: authSessions,
-        account: authAccounts,
-        verification: authVerifications,
-      },
-    }),
-    emailAndPassword: { enabled: true, disableSignUp: true },
-    session: { expiresIn: AUTH_MAX_AGE_SECONDS },
-    user: {
-      // 业务身份与停用状态由应用写入；客户端不能通过注册/更新接口改动。
-      additionalFields: {
-        businessId: { type: 'string', required: true, input: false },
-        disabled: { type: 'boolean', required: false, defaultValue: false, input: false },
-      },
-    },
-    plugins: [
-      username({
-        minUsernameLength: 1,
-        maxUsernameLength: 128,
-        // ADMIN_USER 来自 env，语义上不限于默认验证器的字母数字下划线。
-        usernameValidator: () => true,
-        usernameNormalization: false,
-        displayUsername: false,
-      }),
-    ],
-    advanced: {
-      // 显式关掉 __Secure- 前缀；secure 由应用按 NODE_ENV 决定。
-      useSecureCookies: false,
-      cookies: {
-        session_token: {
-          name: AUTH_COOKIE,
-          attributes: {
-            httpOnly: true,
-            sameSite: 'lax',
-            path: '/',
-            secure: config.NODE_ENV === 'production',
-          },
-        },
-      },
-    },
-  });
+export function createAuth(cfg: Config, db: dbS.Database) {
+  const s1 = { user: dbS.authUsers, session: dbS.authSessions };
+  const schema = { ...s1, account: dbS.authAccounts, verification: dbS.authVerifications };
+  const database = drizzleAdapter(db, { provider: 'pg', schema });
+  const emailAndPassword = { enabled: true, disableSignUp: true };
+  const session = { expiresIn: AUTH_MAX_AGE_SECONDS };
+  const businessId = { type: 'string' as const, required: true, input: false };
+  const disabled = { type: 'boolean' as const, required: false, defaultValue: false, input: false };
+  const user = { additionalFields: { businessId, disabled } };
+  const u1 = { minUsernameLength: 1, maxUsernameLength: 128, usernameValidator: () => true };
+  const plugins = [username({ ...u1, usernameNormalization: false, displayUsername: false })];
+  const a1 = { httpOnly: true, sameSite: 'lax' as const, path: '/' };
+  const attributes = { ...a1, secure: cfg.NODE_ENV === 'production' };
+  const cookies = { session_token: { name: AUTH_COOKIE, attributes } };
+  const advanced = { useSecureCookies: false, cookies };
+  const base = {
+    baseURL: cfg.SELF_URL,
+    secret: cfg.JWT_SECRET,
+    trustedOrigins: getTrustedOrigins(cfg),
+  };
+  return betterAuth({ ...base, database, emailAndPassword, session, user, plugins, advanced });
 }

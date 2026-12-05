@@ -1,5 +1,5 @@
 import { fail, notFound } from '@agentport/core';
-import { repo as allRepo, type Database } from '@agentport/db';
+import { repo as allRepo, type Database, plugins as pluginsTable, schema } from '@agentport/db';
 import type { Agent, AgentDefinition, AgentInput } from '@agentport/shared';
 import {
   AGENT_ROLES,
@@ -8,337 +8,374 @@ import {
   SUB_AGENT_MISSING_MESSAGE,
   SUB_AGENT_SELF_MESSAGE,
 } from '@agentport/shared';
-import type { Logger } from 'pino';
-import { authorizeResourceAccess } from '../../http/access.js';
+import { and, eq } from 'drizzle-orm';
+import {
+  agentAccess,
+  authorizeResourceAccess,
+  requireUser,
+  resourceAccessFilter,
+} from '../../http/access.js';
+import { domainAudit } from '../../http/audit.js';
 import type { RequestContext } from '../../http/context.js';
-import { rethrowConflict } from '../../http/errors.js';
-import { importAgentPackage, type parseAgentPackage } from './package.js';
+import { AppError, rethrowConflict } from '../../http/errors.js';
+import { requireFound } from '../../http/orpc.js';
+import { requireRunQueueCapacity } from '../runs/capacity.js';
+import { enqueueRunOrRollback } from '../runs/enqueue.js';
+import { enforceContentPolicy } from '../security/policy-gate.js';
 import { toAgentConfigValues } from './write.js';
 
 const repo = allRepo.agents;
+export const auditAgent = domainAudit('agent');
+export const agentSlugConflictMessage = '该 slug 已被其他智能体占用，请换一个';
+export const agentReferenceConflict = {
+  code: 'INVALID_REFERENCE',
+  message: '引用的 MCP Server、技能或插件不存在，请刷新后重新选择',
+} as const;
 
-const BINDING_RESOURCES = {
-  server: { permissionId: 'servers.read', message: '连接器不存在，可能已被删除；请刷新后重新选择' },
-  skill: { permissionId: 'skills.read', message: '技能不存在，可能已被删除；请刷新后重新选择' },
-  plugin: { permissionId: 'plugins.read', message: '插件不存在，可能已被删除；请刷新后重新选择' },
-  runtime_environment: {
-    permissionId: 'runtime_environments.read',
-    message: '运行环境不存在，可能已被删除；请刷新后重新选择',
-  },
+const BINDING_META = {
+  server: ['servers.read', '连接器不存在，可能已被删除；请刷新后重新选择'],
+  skill: ['skills.read', '技能不存在，可能已被删除；请刷新后重新选择'],
+  plugin: ['plugins.read', '插件不存在，可能已被删除；请刷新后重新选择'],
+  runtime_environment: [
+    'runtime_environments.read',
+    '运行环境不存在，可能已被删除；请刷新后重新选择',
+  ],
 } as const;
 
 export async function authorizeBoundResources(
-  context: RequestContext,
-  bindings: {
+  ctx: RequestContext,
+  b: {
     serverIds?: readonly string[] | undefined;
     skillIds?: readonly string[] | undefined;
     pluginIds?: readonly string[] | undefined;
     runtimeEnvironmentId?: string | null | undefined;
   },
 ): Promise<void> {
-  const resources = [
-    ['server', bindings.serverIds ?? []],
-    ['skill', bindings.skillIds ?? []],
-    ['plugin', bindings.pluginIds ?? []],
-    [
-      'runtime_environment',
-      bindings.runtimeEnvironmentId === undefined || bindings.runtimeEnvironmentId === null
-        ? []
-        : [bindings.runtimeEnvironmentId],
-    ],
+  const entries = [
+    ['server', b.serverIds ?? []],
+    ['skill', b.skillIds ?? []],
+    ['plugin', b.pluginIds ?? []],
+    ['runtime_environment', b.runtimeEnvironmentId ? [b.runtimeEnvironmentId] : []],
   ] as const;
-  for (const [kind, ids] of resources) {
-    const unique = [...new Set(ids)];
-    if (unique.length === 0) continue;
-    const { permissionId, message } = BINDING_RESOURCES[kind];
-    const rows = await repo.getResourceOwners(context.db, kind, unique);
-    if (rows.length !== unique.length) {
-      fail(kind === 'runtime_environment' ? 'INVALID_INPUT' : 'INVALID_REFERENCE', message);
-    }
-    for (const row of rows) {
+  for (const [kind, ids] of entries) {
+    const uniq = [...new Set(ids)];
+    if (!uniq.length) continue;
+    const [perm, msg] = BINDING_META[kind];
+    const rows = await repo.getResourceOwners(ctx.db, kind, uniq);
+    if (rows.length !== uniq.length)
+      fail(kind === 'runtime_environment' ? 'INVALID_INPUT' : 'INVALID_REFERENCE', msg);
+    for (const r of rows)
       await authorizeResourceAccess(
-        context,
-        permissionId,
-        { kind, resourceId: row.id, ownerBusinessId: row.ownerBusinessId, level: 'read' },
-        message,
+        ctx,
+        perm,
+        { kind, resourceId: r.id, ownerBusinessId: r.ownerBusinessId, level: 'read' },
+        msg,
       );
-    }
-    if (kind === 'skill') {
-      const published = await repo.getPublishedSkillIds(context.db, unique);
-      if (published.size !== unique.length) {
-        fail('INVALID_INPUT', '技能不可用或未发布，请刷新后重新选择');
-      }
-    }
+    if (kind === 'skill' && (await repo.getPublishedSkillIds(ctx.db, uniq)).size !== uniq.length)
+      fail('INVALID_INPUT', '技能不可用或未发布，请刷新后重新选择');
   }
 }
 
-export const agentSlugConflictMessage = '该 slug 已被其他智能体占用，请换一个';
-export const agentReferenceConflict = {
-  code: 'INVALID_REFERENCE',
-  message: '引用的 MCP Server、技能或插件不存在，请刷新后重新选择',
-} as const;
-export function toWrite(
+export const toWrite = (
   input: Omit<AgentInput, 'serverIds' | 'skillIds' | 'subAgentIds' | 'pluginBindings'>,
   ownerBusinessId: string,
-): allRepo.agents.AgentWrite {
-  return {
-    slug: input.slug,
-    ...toAgentConfigValues(input),
-    createdBy: ownerBusinessId,
-    ownerBusinessId,
-  };
-}
-export async function validateSubAgents(
-  db: Database,
-  selfId: string | null,
-  subAgentIds: string[],
-): Promise<string | undefined> {
-  if (new Set(subAgentIds).size !== subAgentIds.length) {
-    return SUB_AGENT_DUPLICATE_MESSAGE;
-  }
-  if (selfId !== null && subAgentIds.includes(selfId)) return SUB_AGENT_SELF_MESSAGE;
-  const rows = await repo.getAgentsByIds(db, subAgentIds);
-  if (rows.length !== subAgentIds.length) return SUB_AGENT_MISSING_MESSAGE;
-  for (const row of rows) {
-    if (row.parentId !== null && row.parentId !== selfId) {
-      return `「${row.name}」已经是其他智能体的子智能体；只支持一层委派`;
-    }
-  }
-  const nested = await repo.listAgentSubAgentIds(
-    db,
-    rows.map((row) => row.id),
-  );
-  for (const row of rows) {
-    if ((nested.get(row.id) ?? []).length > 0) {
-      return `「${row.name}」自己还有子智能体；只支持一层委派，请先解除它的子智能体`;
-    }
-  }
-  const bindings = await allRepo.servers.listAgentPluginBindingInputs(
-    db,
-    rows.map((row) => row.id),
-  );
-  for (const row of rows) {
-    if ((bindings.get(row.id) ?? []).length > 0) {
-      return `「${row.name}」绑定了插件；插件只在会话级加载，请先解除它的插件绑定`;
-    }
-  }
-  const workflowAgentIds = await allRepo.agents.listAgentIdsWithWorkflows(
-    db,
-    rows.map((row) => row.id),
-  );
-  for (const row of rows) {
-    if (workflowAgentIds.has(row.id)) {
-      return `「${row.name}」已有工作流；工作流是 project 级能力，请先删除它的工作流再设为子智能体`;
-    }
+): allRepo.agents.AgentWrite => ({
+  slug: input.slug,
+  ...toAgentConfigValues(input),
+  createdBy: ownerBusinessId,
+  ownerBusinessId,
+});
+
+export async function validateSubAgents(db: Database, selfId: string | null, ids: string[]) {
+  if (new Set(ids).size !== ids.length) return SUB_AGENT_DUPLICATE_MESSAGE;
+  if (selfId !== null && ids.includes(selfId)) return SUB_AGENT_SELF_MESSAGE;
+  const rows = await repo.getAgentsByIds(db, ids);
+  if (rows.length !== ids.length) return SUB_AGENT_MISSING_MESSAGE;
+  const rIds = rows.map((r) => r.id);
+  const [nested, bindings, wfIds] = await Promise.all([
+    repo.listAgentSubAgentIds(db, rIds),
+    allRepo.servers.listAgentPluginBindingInputs(db, rIds),
+    repo.listAgentIdsWithWorkflows(db, rIds),
+  ]);
+  for (const r of rows) {
+    if (r.parentId !== null && r.parentId !== selfId)
+      return `「${r.name}」已经是其他智能体的子智能体；只支持一层委派`;
+    if ((nested.get(r.id) ?? []).length > 0)
+      return `「${r.name}」自己还有子智能体；只支持一层委派，请先解除它的子智能体`;
+    if ((bindings.get(r.id) ?? []).length > 0)
+      return `「${r.name}」绑定了插件；插件只在会话级加载，请先解除它的插件绑定`;
+    if (wfIds.has(r.id))
+      return `「${r.name}」已有工作流；工作流是 project 级能力，请先删除它的工作流再设为子智能体`;
   }
   return undefined;
 }
-export async function validateRuntimeEnvironment(
-  db: Database,
-  id: string | null,
-): Promise<string | undefined> {
+
+export async function validateRuntimeEnvironment(db: Database, id: string | null) {
   if (id === null) return undefined;
   const env = await allRepo.platform.getRuntimeEnvironment(db, id);
   if (!env) return '选中的运行环境不存在，可能已被删除；请刷新后重新选择';
-  if ((await allRepo.platform.resolveOnlineRuntimeEnvironment(db, id)) === null) {
+  if ((await allRepo.platform.resolveOnlineRuntimeEnvironment(db, id)) === null)
     return `「${env.name}」还没有可用的线上版本；请先完成构建并发布后再绑定`;
-  }
   return undefined;
 }
-type AgentWriteDependencies = {
-  db: Database;
-  log: Logger;
-  actor: string;
-  requestId: string;
-};
-export async function createAgent(deps: AgentWriteDependencies, input: AgentInput) {
-  const { serverIds, skillIds, subAgentIds, pluginBindings, ...rest } = input;
-  try {
-    const row = await repo.createAgent(
-      deps.db,
-      toWrite(rest, deps.actor),
-      serverIds,
-      skillIds,
-      subAgentIds,
-      pluginBindings,
-    );
-    await allRepo.audit.writeAudit(deps.db, deps.log, {
-      actor: deps.actor,
-      action: 'agent.created',
-      target: row.id,
-      input,
-      status: 'ok',
-      requestId: deps.requestId,
-    });
-    return repo.toAgent(row, serverIds, skillIds, subAgentIds, pluginBindings);
-  } catch (error) {
-    rethrowConflict(error, agentSlugConflictMessage, agentReferenceConflict);
-  }
-}
+
 export async function agentDetail(db: Database, row: allRepo.agents.AgentRow): Promise<Agent> {
-  const [serverIds, skillIds, subAgentIds, pluginBindings, latest] = await Promise.all([
+  const [sIds, skIds, subIds, pBinds, latest] = await Promise.all([
     repo.getAgentServerIds(db, row.id),
     repo.getAgentSkillIds(db, row.id),
     repo.getAgentSubAgentIds(db, row.id),
     allRepo.servers.listAgentPluginBindingInputs(db, [row.id]),
-    allRepo.agents.latestAgentVersion(db, row.id),
+    repo.latestAgentVersion(db, row.id),
   ]);
   return {
-    ...repo.toAgent(row, serverIds, skillIds, subAgentIds, pluginBindings.get(row.id) ?? []),
+    ...repo.toAgent(row, sIds, skIds, subIds, pBinds.get(row.id) ?? []),
     hasDraft: latest !== null && (row.publishedVersion === null || latest > row.publishedVersion),
   };
 }
-export function toVersionDefinition(definition: AgentDefinition): AgentDefinition {
-  const mask = (value: unknown) => (typeof value === 'string' ? maskUrlCredentials(value) : '');
+
+function toVersionDefinition(def: AgentDefinition): AgentDefinition {
+  const mask = (v: unknown) => (typeof v === 'string' ? maskUrlCredentials(v) : '');
   return {
-    ...definition,
+    ...def,
     resources: {
-      ...definition.resources,
-      servers: definition.resources.servers.map((server) => {
-        const { secretsEncrypted: _secretsEncrypted, config, ...rest } = server;
-        const publicConfig =
-          server.kind === 'stdio'
-            ? { command: config.command ?? '', args: config.args ?? [] }
-            : server.kind === 'http'
-              ? { url: mask(config.url) }
-              : server.kind === 'generated'
-                ? { baseUrl: mask(config.baseUrl) }
-                : server.kind === 'knowledge'
-                  ? { knowledgeBaseId: config.knowledgeBaseId ?? '' }
-                  : server.kind === 'data_domain'
-                    ? { dataDomainId: config.dataDomainId ?? '' }
-                    : {};
-        return { ...rest, config: publicConfig };
-      }),
+      ...def.resources,
+      servers: def.resources.servers.map(({ secretsEncrypted: _, config: c, ...rest }) => ({
+        ...rest,
+        config:
+          rest.kind === 'stdio'
+            ? { command: c.command ?? '', args: c.args ?? [] }
+            : rest.kind === 'http'
+              ? { url: mask(c.url) }
+              : rest.kind === 'generated'
+                ? { baseUrl: mask(c.baseUrl) }
+                : rest.kind === 'knowledge'
+                  ? { knowledgeBaseId: c.knowledgeBaseId ?? '' }
+                  : rest.kind === 'data_domain'
+                    ? { dataDomainId: c.dataDomainId ?? '' }
+                    : {},
+      })),
     },
   };
 }
-function snapshotToWrite(
-  snapshot: Agent,
-  current: allRepo.agents.AgentRow,
-): Partial<allRepo.agents.AgentWrite> {
-  return {
-    slug: current.slug,
-    ...toAgentConfigValues({
-      ...snapshot,
-      role: AGENT_ROLES.some((role) => role === snapshot.role) ? snapshot.role : current.role,
-      uiFormat: snapshot.uiFormat ?? 'markdown',
-      runtimeEnvironmentId: snapshot.runtimeEnvironmentId ?? null,
-      monthlyBudgetUsd:
-        'monthlyBudgetUsd' in snapshot
-          ? snapshot.monthlyBudgetUsd
-          : current.monthlyBudgetUsd === null
-            ? null
-            : Number(current.monthlyBudgetUsd),
-      budgetAlertRatio:
-        'budgetAlertRatio' in snapshot
-          ? snapshot.budgetAlertRatio
-          : Number(current.budgetAlertRatio),
-    }),
-  };
-}
-export async function importAgent(
-  deps: AgentWriteDependencies,
-  parsed: ReturnType<typeof parseAgentPackage>,
-  options: Parameters<typeof importAgentPackage>[2],
-  authorization?: Parameters<typeof importAgentPackage>[3],
-) {
-  const result = await importAgentPackage(deps.db, parsed, options, authorization);
-  await allRepo.audit.writeAudit(deps.db, deps.log, {
-    actor: deps.actor,
-    action: 'agent.imported',
-    target: result.agent.id,
-    input: {
-      slug: result.agent.slug,
-      servers: { created: result.createdServers.length, reused: result.reusedServers.length },
-      skills: result.createdSkills.length,
-      files: result.counts.files,
-      workflows: result.counts.workflows,
-      rules: result.counts.rules,
-      outputStyles: result.counts.outputStyles,
-      hookFiles: result.counts.hookFiles,
-      subAgents: result.createdSubAgents.length,
-    },
-    status: 'ok',
-    requestId: deps.requestId,
-  });
-  const { counts: _counts, ...response } = result;
-  return response;
-}
+
 export async function transferAgent(
-  deps: AgentWriteDependencies,
+  ctx: RequestContext,
   row: allRepo.agents.AgentRow,
-  ownerBusinessId: string,
+  ownerId: string,
 ) {
-  const target = await allRepo.access.getIdentity(deps.db, ownerBusinessId);
-  if (!target?.accountActive) {
-    return fail('INVALID_INPUT', '新负责人必须是已登记且未停用的账户');
-  }
-  const targetAccess = await allRepo.access.getUserAccess(deps.db, ownerBusinessId);
-  const canCreate = targetAccess.grants.some(
-    (grant) =>
-      grant.permissionId === 'agents.create' &&
-      (grant.scope === 'own_data' || grant.scope === 'platform'),
-  );
-  if (!canCreate) {
+  const target = await allRepo.access.getIdentity(ctx.db, ownerId);
+  if (!target?.accountActive) return fail('INVALID_INPUT', '新负责人必须是已登记且未停用的账户');
+  const { grants } = await allRepo.access.getUserAccess(ctx.db, ownerId);
+  if (
+    !grants.some(
+      (g) =>
+        g.permissionId === 'agents.create' && (g.scope === 'own_data' || g.scope === 'platform'),
+    )
+  )
     return fail('INVALID_INPUT', '新负责人需要具备「创建专家」权限');
-  }
-  const transferred = await allRepo.access.transferAgent(deps.db, row.id, ownerBusinessId);
-  if (!transferred) return notFound('agent');
-  await allRepo.audit.writeAudit(deps.db, deps.log, {
-    actor: deps.actor,
-    action: 'agent.transferred',
-    target: row.id,
-    input: ownerBusinessId,
-    status: 'ok',
-    requestId: deps.requestId,
-  });
-  const updated = await repo.getAgent(deps.db, row.id);
-  if (!updated) return notFound('agent');
-  return agentDetail(deps.db, updated);
+  if (!(await allRepo.access.transferAgent(ctx.db, row.id, ownerId))) return notFound('agent');
+  await auditAgent(ctx, 'transferred', row.id, ownerId);
+  const updated = await repo.getAgent(ctx.db, row.id);
+  return updated ? agentDetail(ctx.db, updated) : notFound('agent');
 }
+
 export async function restoreAgentVersion(
-  deps: AgentWriteDependencies,
-  current: allRepo.agents.AgentRow,
-  target: {
-    version: number;
-    snapshot: Agent;
-  },
+  ctx: RequestContext,
+  cur: allRepo.agents.AgentRow,
+  target: { version: number; snapshot: Agent },
 ) {
-  const snapshot = target.snapshot;
+  const s = target.snapshot;
+  const write: Partial<allRepo.agents.AgentWrite> = {
+    slug: cur.slug,
+    ...toAgentConfigValues({
+      ...s,
+      role: AGENT_ROLES.some((r) => r === s.role) ? s.role : cur.role,
+      uiFormat: s.uiFormat ?? 'markdown',
+      runtimeEnvironmentId: s.runtimeEnvironmentId ?? null,
+      monthlyBudgetUsd:
+        'monthlyBudgetUsd' in s
+          ? s.monthlyBudgetUsd
+          : cur.monthlyBudgetUsd === null
+            ? null
+            : Number(cur.monthlyBudgetUsd),
+      budgetAlertRatio: 'budgetAlertRatio' in s ? s.budgetAlertRatio : Number(cur.budgetAlertRatio),
+    }),
+    enabled: true,
+  };
   try {
-    const row = await allRepo.agents.retryOnVersionConflict(() =>
-      deps.db.transaction(async (tx) => {
-        const updated = await allRepo.agents.updateAgentTx(
+    const row = await repo.retryOnVersionConflict(() =>
+      ctx.db.transaction(async (tx) => {
+        const up = await repo.updateAgentTx(
           tx,
-          current.id,
-          { ...snapshotToWrite(snapshot, current), enabled: true },
-          snapshot.serverIds,
-          snapshot.skillIds,
+          cur.id,
+          write,
+          s.serverIds,
+          s.skillIds,
           `rollback to v${target.version}`,
-          snapshot.subAgentIds,
+          s.subAgentIds,
           undefined,
-          (
-            snapshot as {
-              pluginBindings?: Agent['pluginBindings'];
-            }
-          ).pluginBindings,
+          (s as { pluginBindings?: Agent['pluginBindings'] }).pluginBindings,
         );
-        if (!updated) return null;
-        return allRepo.agents.markLatestPublishedTx(tx, current.id);
+        return up ? repo.markLatestPublishedTx(tx, cur.id) : null;
       }),
     );
     if (!row) return notFound('agent');
-    await allRepo.audit.writeAudit(deps.db, deps.log, {
-      actor: deps.actor,
-      action: 'agent.rolled_back',
-      target: row.id,
-      input: { version: target.version },
-      status: 'ok',
-      requestId: deps.requestId,
-    });
+    await auditAgent(ctx, 'rolled_back', row.id, { version: target.version });
     return row;
   } catch (err) {
     rethrowConflict(err, agentSlugConflictMessage, agentReferenceConflict);
   }
+}
+
+export async function loadAgentBindingOptions(ctx: RequestContext) {
+  if (!requireUser(ctx).grants.some((g) => g.permissionId === 'agents.bindings.manage'))
+    throw new AppError('FORBIDDEN', '没有管理专家资源绑定的权限');
+  const [sAcc, skAcc, pAcc, eAcc] = await Promise.all([
+    resourceAccessFilter(ctx, 'servers.read', 'server', 'read'),
+    resourceAccessFilter(ctx, 'skills.read', 'skill', 'read'),
+    resourceAccessFilter(ctx, 'plugins.read', 'plugin', 'read'),
+    resourceAccessFilter(ctx, 'runtime_environments.read', 'runtime_environment', 'read'),
+  ]);
+  const rw = allRepo.access.resourceScopeWhere;
+  const { servers: sT, skills: skT, runtimeEnvironments: eT } = schema;
+  const [servers, skills, plugins, envs] = await Promise.all([
+    ctx.db
+      .select({ id: sT.id, name: sT.name, kind: sT.kind })
+      .from(sT)
+      .where(rw(sAcc, sT.id, sT.ownerBusinessId))
+      .orderBy(sT.name),
+    ctx.db
+      .select({ id: skT.id, slug: skT.slug, name: skT.name, description: skT.description })
+      .from(skT)
+      .where(and(rw(skAcc, skT.id, skT.ownerBusinessId), eq(skT.status, 'published')))
+      .orderBy(skT.name),
+    ctx.db
+      .select({ id: pluginsTable.id, slug: pluginsTable.slug, name: pluginsTable.name })
+      .from(pluginsTable)
+      .where(rw(pAcc, pluginsTable.id, pluginsTable.ownerBusinessId))
+      .orderBy(pluginsTable.name),
+    ctx.db
+      .select({ id: eT.id, name: eT.name, onlineVersionId: eT.onlineVersionId })
+      .from(eT)
+      .where(rw(eAcc, eT.id, eT.ownerBusinessId))
+      .orderBy(eT.name),
+  ]);
+  return {
+    servers,
+    skills,
+    plugins,
+    runtimeEnvironments: envs.map(({ id, name, onlineVersionId }) => ({
+      id,
+      name,
+      hasOnlineVersion: onlineVersionId !== null,
+    })),
+  };
+}
+
+export async function startAgentTrial(
+  ctx: RequestContext,
+  cur: allRepo.agents.AgentRow,
+  definition: AgentDefinition,
+  submitted: string,
+) {
+  const { businessId } = requireUser(ctx);
+  await requireRunQueueCapacity();
+  const policy = await enforceContentPolicy({
+    db: ctx.db,
+    log: ctx.log,
+    requestId: ctx.requestId,
+    actor: businessId,
+    anthropicBaseUrl: ctx.config.ANTHROPIC_BASE_URL,
+    agentId: cur.id,
+    origin: 'trial',
+    sourceKind: 'run_prompt',
+    sourceId: ctx.requestId,
+    texts: [submitted],
+    payload: ([text]) => ({ data: text, binding: { prompt: submitted } }),
+  });
+  const prompt = policy.payload;
+  const { run, conversationId } = await allRepo.chat.admitChatRun(ctx.db, {
+    agentId: cur.id,
+    message: prompt,
+    title: `试跑: ${prompt.slice(0, 60)}`,
+    trigger: 'chat',
+    subject: { kind: 'user', businessId },
+    ...(cur.publishedVersion === null ? {} : { agentVersion: cur.publishedVersion }),
+    definitionSnapshot: definition,
+    allowDisabled: true,
+    ...(policy.eventId === null ? {} : { policyEventId: policy.eventId }),
+    ...(policy.approvalId === null ? {} : { consumePolicyApprovalId: policy.approvalId }),
+  });
+  await enqueueRunOrRollback(
+    ctx,
+    { runId: run.id, agentId: cur.id, conversationId, prompt, requestId: ctx.requestId },
+    { cleanupMessage: 'trial enqueue failure cleanup failed' },
+  );
+  await auditAgent(ctx, 'trial.started', cur.id, { runId: run.id, conversationId });
+  return { runId: run.id, conversationId };
+}
+
+const DEF_PERMS = [
+  'agents.config.read',
+  'agents.rules.read',
+  'agents.styles.read',
+  'agents.workflows.read',
+  'agents.hooks.read',
+  'agents.memory.read',
+] as const;
+
+export const defResources = (d: AgentDefinition) => ({
+  serverIds: d.resources.servers.map((s) => s.id),
+  skillIds: d.resources.skills.map((s) => s.id),
+  pluginIds: d.resources.plugins.map((p) => p.id),
+  runtimeEnvironmentId: d.resources.runtimeEnvironment?.id,
+});
+
+export async function getAgentVersionDetail(
+  ctx: RequestContext,
+  cur: allRepo.agents.AgentRow,
+  version: number,
+  missingMsg: string,
+) {
+  const row = await repo.getAgentVersion(ctx.db, cur.id, version);
+  if (!row) return fail('NOT_FOUND', missingMsg);
+  const allowed =
+    row.definition === null ? null : new Set((await agentAccess(ctx, cur.id)).permissionIds);
+  let state: 'available' | 'forbidden' | 'legacy' =
+    row.definition === null
+      ? 'legacy'
+      : allowed && DEF_PERMS.every((id) => allowed.has(id))
+        ? 'available'
+        : 'forbidden';
+  if (state === 'available' && row.definition) {
+    try {
+      await authorizeBoundResources(ctx, defResources(row.definition));
+    } catch (err) {
+      if (!(err instanceof AppError)) throw err;
+      state = 'forbidden';
+    }
+  }
+  return {
+    version: row.version,
+    snapshot: { ...row.snapshot, isDefault: cur.isDefault },
+    definition:
+      state === 'available' && row.definition ? toVersionDefinition(row.definition) : null,
+    definitionState: state,
+    createdAt: row.createdAt.toISOString(),
+  };
+}
+
+export async function publishAgentDefinitionRollback(
+  ctx: RequestContext,
+  cur: allRepo.agents.AgentRow,
+  target: { version: number; definition: AgentDefinition },
+) {
+  const row = requireFound(
+    await repo
+      .publishDefinition(ctx.db, cur.id, target.definition, `rollback to v${target.version}`)
+      .catch((e) => rethrowConflict(e, agentSlugConflictMessage, agentReferenceConflict)),
+    'agent',
+  );
+  await auditAgent(ctx, 'rolled_back', row.id, { version: target.version });
+  return row;
 }

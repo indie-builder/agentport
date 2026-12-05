@@ -1,6 +1,6 @@
 import { agentsContract } from '@agentport/contract/agents';
 import { fail, notFound, parseAgentMd } from '@agentport/core';
-import { repo as allRepo, plugins as pluginsTable, schema } from '@agentport/db';
+import { repo as allRepo, schema, type Transaction } from '@agentport/db';
 import {
   AGENT_HOOK_FILE_LIMIT,
   type AgentDefinition,
@@ -8,7 +8,7 @@ import {
   SUB_AGENT_PLUGIN_BINDING_MESSAGE,
   utcMonthStart,
 } from '@agentport/shared';
-import { implement, type Router } from '@orpc/server';
+import type { Router } from '@orpc/server';
 import { and, eq } from 'drizzle-orm';
 import {
   accessFilter,
@@ -16,29 +16,31 @@ import {
   authorize,
   authorizeObject,
   requireUser,
-  resourceAccessFilter,
 } from '../../http/access.js';
 import type { RequestContext } from '../../http/context.js';
-import { AppError, OBJECT_MISSING_MESSAGE, rethrowConflict } from '../../http/errors.js';
+import { OBJECT_MISSING_MESSAGE, rethrowConflict } from '../../http/errors.js';
+import { requireFound, routerFor } from '../../http/orpc.js';
 import { invalidCursor, requireCursorPage } from '../../http/pagination.js';
+import { isoDates, pickIso } from '../../lib/iso.js';
 import {
   readMemoryTarget,
   withMemoryTargetLock,
   writeMemoryTargetLocked,
 } from '../memory/changes.js';
 import { listMemoryFiles, readMemoryFile } from '../memory/memory-files.js';
-import { requireRunQueueCapacity } from '../runs/capacity.js';
-import { enqueueRunOrRollback } from '../runs/enqueue.js';
-import { enforceContentPolicy } from '../security/policy-gate.js';
 import { authorizeAgent, authorizedAgent } from './access.js';
 import {
   agentDetail,
   agentReferenceConflict,
   agentSlugConflictMessage,
+  auditAgent,
   authorizeBoundResources,
-  createAgent,
+  defResources,
+  getAgentVersionDetail,
+  loadAgentBindingOptions,
+  publishAgentDefinitionRollback,
   restoreAgentVersion,
-  toVersionDefinition,
+  startAgentTrial,
   toWrite,
   transferAgent,
   validateRuntimeEnvironment,
@@ -47,1278 +49,713 @@ import {
 import { renderAgentWorkspace } from './workspace.js';
 import { toAgentPatch, unsupportedAllowedTool } from './write.js';
 
-type HookFileRow = Awaited<ReturnType<typeof allRepo.agents.listHookFiles>>[number];
-function toHookFile(row: HookFileRow) {
-  return {
-    id: row.id,
-    agentId: row.agentId,
-    path: row.path,
-    content: row.content,
-    executable: row.executable,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  };
-}
-type OutputStyleRow = Awaited<ReturnType<typeof allRepo.agents.listOutputStyles>>[number];
-function toOutputStyle(row: OutputStyleRow) {
-  return {
-    id: row.id,
-    agentId: row.agentId,
-    slug: row.slug,
-    description: row.description,
-    keepCodingInstructions: row.keepCodingInstructions,
-    body: row.body,
-    isSelected: row.isSelected,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  };
-}
-async function authorizeSubAgentBindings(
-  context: RequestContext,
-  subAgentIds: string[],
-): Promise<void> {
-  for (const id of subAgentIds) {
-    const child = await repo.getAgent(context.db, id);
-    if (!child) continue;
-    await authorizeAgent(context, child, 'agents.bindings.manage');
-  }
-}
-
-async function validateDefinition(
-  context: RequestContext,
-  current: allRepo.agents.AgentRow,
-  definition: AgentDefinition,
-): Promise<void> {
-  const { agent } = definition;
-  const envError = await validateRuntimeEnvironment(context.db, agent.runtimeEnvironmentId);
-  if (envError) invalid(envError);
-  const toolError = unsupportedAllowedTool(agent.allowedTools);
-  if (toolError) invalid(toolError);
-  if (current.parentId !== null && agent.subAgentIds.length > 0) {
-    invalid('a sub-agent cannot have its own sub-agents');
-  }
-  const subAgentError = await validateSubAgents(context.db, current.id, agent.subAgentIds);
-  if (subAgentError) invalid(subAgentError);
-  await authorizeSubAgentBindings(context, agent.subAgentIds);
-  await allRepo.agents.assertDefinitionResources(context.db, definition);
-}
-
-function invalid(message: string) {
-  return fail('INVALID_INPUT', message);
-}
-function toSummary(
-  row: allRepo.agents.AgentRow,
-  serverIds?: string[],
-  extras: { isFavorite?: boolean; lastUsedAt?: string | null } = {},
-) {
-  return {
-    id: row.id,
-    name: row.name,
-    description: row.description,
-    enabled: row.enabled,
-    isDefault: row.isDefault,
-    createdBy: row.createdBy,
-    ownerBusinessId: row.ownerBusinessId,
-    slug: row.slug,
-    role: row.role,
-    model: row.model,
-    uiFormat: row.uiFormat,
-    parentId: row.parentId,
-    visibility: row.visibility,
-    tags: row.tags,
-    archivedAt: row.archivedAt?.toISOString() ?? null,
-    deletedAt: row.deletedAt?.toISOString() ?? null,
-    isFavorite: extras.isFavorite ?? false,
-    lastUsedAt: extras.lastUsedAt ?? null,
-    createdAt: row.createdAt.toISOString(),
-    ...(serverIds === undefined ? {} : { serverIds }),
-  };
-}
-function assertSlugUnchanged(current: string, next: string | undefined): string | undefined {
-  return next !== undefined && next !== current
-    ? 'slug 是工作区目录名，创建后不能修改；需要新名称请另建智能体'
-    : undefined;
-}
 const repo = allRepo.agents;
+const invalid = (m: string) => fail('INVALID_INPUT', m);
+const VERSION_MISSING = '该版本不存在，可能已被清理；请刷新版本列表';
+const STYLE_MISSING = '该输出风格不存在，可能已被删除';
+const SUB_AGENT_NESTED_ERROR = 'a sub-agent cannot have its own sub-agents';
+const SUMMARY_KEYS = [
+  'id',
+  'name',
+  'description',
+  'enabled',
+  'isDefault',
+  'createdBy',
+  'ownerBusinessId',
+  'slug',
+  'role',
+  'model',
+  'uiFormat',
+  'parentId',
+  'visibility',
+  'tags',
+  'archivedAt',
+  'deletedAt',
+  'createdAt',
+] as const;
+const CONFIG_FIELDS = [
+  'name',
+  'role',
+  'description',
+  'model',
+  'systemPrompt',
+  'allowedTools',
+  'disallowedTools',
+  'permissionMode',
+  'uiFormat',
+  'effort',
+  'maxTurns',
+  'maxBudgetUsd',
+  'monthlyBudgetUsd',
+  'budgetAlertRatio',
+  'timeoutMs',
+  'runtimeEnvironmentId',
+  'visibility',
+  'tags',
+] as const;
 
-function listingAccess(context: RequestContext) {
-  const { businessId, grants } = requireUser(context);
-  return {
-    access: {
-      businessId,
-      scopes: grants
-        .filter((grant) => grant.permissionId === 'agents.read')
-        .map((grant) => grant.scope),
-    },
-    configAccess: {
-      businessId,
-      scopes: grants
-        .filter((grant) => grant.permissionId === 'agents.config.read')
-        .map((grant) => grant.scope),
-    },
-  };
-}
-
-function toListSummary(row: Awaited<ReturnType<typeof repo.listAgentReference>>['items'][number]) {
-  return toSummary(row, row.serverIds ?? undefined, {
-    isFavorite: row.isFavorite,
-    lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
+const toSummary = (
+  r: allRepo.agents.AgentRow,
+  serverIds?: string[],
+  ex: { isFavorite?: boolean; lastUsedAt?: string | null } = {},
+) =>
+  pickIso(r, SUMMARY_KEYS, {
+    isFavorite: ex.isFavorite ?? false,
+    lastUsedAt: ex.lastUsedAt ?? null,
+    ...(serverIds === undefined ? {} : { serverIds }),
   });
+
+const toListSummary = (r: Awaited<ReturnType<typeof repo.listAgentReference>>['items'][number]) =>
+  toSummary(r, r.serverIds ?? undefined, {
+    isFavorite: r.isFavorite,
+    lastUsedAt: r.lastUsedAt?.toISOString() ?? null,
+  });
+
+const listingAccess = (ctx: RequestContext) => {
+  const { businessId, grants } = requireUser(ctx);
+  const scopes = (p: string) => grants.filter((g) => g.permissionId === p).map((g) => g.scope);
+  return {
+    access: { businessId, scopes: scopes('agents.read') },
+    configAccess: { businessId, scopes: scopes('agents.config.read') },
+  };
+};
+
+async function authSubAgents(ctx: RequestContext, ids: string[]) {
+  for (const id of ids) {
+    const child = await repo.getAgent(ctx.db, id);
+    if (child) await authorizeAgent(ctx, child, 'agents.bindings.manage');
+  }
 }
 
-const os = implement(agentsContract).$context<RequestContext>();
+async function validateDef(
+  ctx: RequestContext,
+  cur: allRepo.agents.AgentRow,
+  def: AgentDefinition,
+) {
+  const { agent } = def;
+  const err =
+    (await validateRuntimeEnvironment(ctx.db, agent.runtimeEnvironmentId)) ??
+    unsupportedAllowedTool(agent.allowedTools) ??
+    (cur.parentId !== null && agent.subAgentIds.length > 0 ? SUB_AGENT_NESTED_ERROR : undefined) ??
+    (await validateSubAgents(ctx.db, cur.id, agent.subAgentIds));
+  if (err) invalid(err);
+  await authSubAgents(ctx, agent.subAgentIds);
+  await repo.assertDefinitionResources(ctx.db, def);
+}
+
+const canReadCfg = async (ctx: RequestContext, id: string) =>
+  (await agentAccess(ctx, id)).permissionIds.includes('agents.config.read');
+
+const detailOrSummary = async (ctx: RequestContext, row: allRepo.agents.AgentRow, full: boolean) =>
+  full
+    ? { kind: 'detail' as const, agent: await agentDetail(ctx.db, row) }
+    : { kind: 'summary' as const, agent: toSummary(row) };
+
+const draftTx = <T>(
+  ctx: RequestContext,
+  agentId: string,
+  fn: (tx: Transaction) => Promise<T>,
+  skip?: (r: T) => boolean,
+) =>
+  repo.retryOnVersionConflict(() =>
+    ctx.db.transaction(async (tx) => {
+      const r = await fn(tx);
+      if (!skip?.(r)) await repo.recordDraftVersionTx(tx, agentId, null);
+      return r;
+    }),
+  );
+
+const os = routerFor(agentsContract);
 export const agentsRouter: Router<typeof agentsContract, RequestContext> = os.router({
-  list: os.list.handler(async ({ context, input }) => {
-    const { cursor } = input.query;
-    const anchor = cursor === undefined ? undefined : decodeCursor(cursor, 2);
-    if (
-      cursor !== undefined &&
-      (!anchor || anchor[1] === undefined || anchor.some((part) => part.includes('\0')))
-    ) {
+  list: os.list.handler(async ({ context: ctx, input: { query } }) => {
+    const anchor = query.cursor === undefined ? undefined : decodeCursor(query.cursor, 2);
+    if (query.cursor !== undefined && (!anchor?.[1] || anchor.some((p) => p.includes('\0'))))
       return invalidCursor();
-    }
     const page = requireCursorPage(
-      await repo.listAgents(context.db, {
-        ...input.query,
-        ...(anchor == null ? {} : { cursor: anchor[1], cursorSort: anchor[0] }),
-        ...listingAccess(context),
+      await repo.listAgents(ctx.db, {
+        ...query,
+        ...(anchor ? { cursor: anchor[1], cursorSort: anchor[0] } : {}),
+        ...listingAccess(ctx),
       }),
     );
     return { items: page.items.map(toListSummary), nextCursor: page.nextCursor };
   }),
-  reference: os.reference.handler(async ({ context }) => {
-    const { access, configAccess } = listingAccess(context);
-    const { items, truncated } = await repo.listAgentReference(context.db, access, configAccess);
+  reference: os.reference.handler(async ({ context: ctx }) => {
+    const { access, configAccess } = listingAccess(ctx);
+    const { items, truncated } = await repo.listAgentReference(ctx.db, access, configAccess);
     return { items: items.map(toListSummary), truncated };
   }),
-  tags: os.tags.handler(async ({ context }) => {
-    const items = await repo.listAgentTags(context.db, accessFilter(context, 'agents.read'));
-    return { items };
+  tags: os.tags.handler(async ({ context: ctx }) => ({
+    items: await repo.listAgentTags(ctx.db, accessFilter(ctx, 'agents.read')),
+  })),
+  favorite: os.favorite.handler(async ({ context: ctx, input }) => {
+    const cur = await authorizedAgent(ctx, input.params.id, 'agents.use');
+    return {
+      favorite: await repo.setAgentFavorite(
+        ctx.db,
+        requireUser(ctx).businessId,
+        cur.id,
+        input.body.favorite,
+      ),
+    };
   }),
-  favorite: os.favorite.handler(async ({ context, input }) => {
-    const current = await repo.getAgent(context.db, input.params.id);
-    if (!current) return notFound('agent');
-    const principal = requireUser(context);
-    await authorizeAgent(context, current, 'agents.use');
-    const favorite = await repo.setAgentFavorite(
-      context.db,
-      principal.businessId,
-      current.id,
-      input.body.favorite,
-    );
-    return { favorite };
-  }),
-  archive: os.archive.handler(async ({ context, input }) => {
-    const principal = requireUser(context);
-    const current = await repo.getAgent(context.db, input.params.id);
-    if (!current) return notFound('agent');
-    await authorizeAgent(context, current, 'agents.delete');
-    const row = await repo.archiveAgent(context.db, current.id);
-    if (!row) return notFound('agent');
-    await allRepo.audit.writeAudit(context.db, context.log, {
-      actor: principal.businessId,
-      action: 'agent.archived',
-      target: row.id,
-      status: 'ok',
-      requestId: context.requestId,
-    });
+  archive: os.archive.handler(async ({ context: ctx, input }) => {
+    const cur = await authorizedAgent(ctx, input.params.id, 'agents.delete');
+    const row = requireFound(await repo.archiveAgent(ctx.db, cur.id), 'agent');
+    await auditAgent(ctx, 'archived', row.id);
     return toSummary(row);
   }),
-  restore: os.restore.handler(async ({ context, input }) => {
-    const principal = requireUser(context);
-    const current = await repo.getAgent(context.db, input.params.id);
-    if (!current) return notFound('agent');
-    await authorizeAgent(context, current, 'agents.delete');
-    const row = await repo.restoreAgent(context.db, current.id);
-    if (!row) return notFound('agent');
-    await allRepo.audit.writeAudit(context.db, context.log, {
-      actor: principal.businessId,
-      action: 'agent.restored',
-      target: row.id,
-      status: 'ok',
-      requestId: context.requestId,
-    });
+  restore: os.restore.handler(async ({ context: ctx, input }) => {
+    const cur = await authorizedAgent(ctx, input.params.id, 'agents.delete');
+    const row = requireFound(await repo.restoreAgent(ctx.db, cur.id), 'agent');
+    await auditAgent(ctx, 'restored', row.id);
     return toSummary(row);
   }),
-  create: os.create.handler(async ({ context, input: routeInput }) => {
-    const principal = requireUser(context);
-    await authorize(context, 'agents.create');
-    const input = routeInput.body;
-    const toolError = unsupportedAllowedTool(routeInput.body.allowedTools ?? []);
-    if (toolError) return invalid(toolError);
-    const { subAgentIds } = input;
-    const subAgentError = await validateSubAgents(context.db, null, subAgentIds);
-    if (subAgentError) return invalid(subAgentError);
-    await authorizeSubAgentBindings(context, subAgentIds);
-    await authorizeBoundResources(context, {
-      serverIds: input.serverIds,
-      skillIds: input.skillIds,
-      pluginIds: input.pluginBindings.map((binding) => binding.pluginId),
-      runtimeEnvironmentId: input.runtimeEnvironmentId,
+  create: os.create.handler(async ({ context: ctx, input: { body } }) => {
+    const { businessId } = requireUser(ctx);
+    await authorize(ctx, 'agents.create');
+    const err =
+      unsupportedAllowedTool(body.allowedTools ?? []) ??
+      (await validateSubAgents(ctx.db, null, body.subAgentIds)) ??
+      (await validateRuntimeEnvironment(ctx.db, body.runtimeEnvironmentId));
+    if (err) return invalid(err);
+    await authSubAgents(ctx, body.subAgentIds);
+    await authorizeBoundResources(ctx, {
+      serverIds: body.serverIds,
+      skillIds: body.skillIds,
+      pluginIds: body.pluginBindings.map((b) => b.pluginId),
+      runtimeEnvironmentId: body.runtimeEnvironmentId,
     });
-    const envError = await validateRuntimeEnvironment(context.db, input.runtimeEnvironmentId);
-    if (envError) return invalid(envError);
-    return createAgent(
-      {
-        db: context.db,
-        log: context.log,
-        actor: principal.businessId,
-        requestId: context.requestId,
-      },
-      input,
-    );
-  }),
-  duplicate: os.duplicate.handler(async ({ context, input: routeInput }) => {
-    const principal = requireUser(context);
-    const source = await repo.getAgent(context.db, routeInput.params.id);
-    if (!source) return notFound('agent');
-    await authorizeAgent(context, source, 'agents.clone');
-    await authorize(context, 'agents.create');
-    const [serverIds, skillIds, pluginBindings] = await Promise.all([
-      repo.getAgentServerIds(context.db, source.id),
-      repo.getAgentSkillIds(context.db, source.id),
-      allRepo.servers.listAgentPluginBindingInputs(context.db, [source.id]),
-    ]);
-    await authorizeBoundResources(context, {
-      serverIds,
-      skillIds,
-      pluginIds: (pluginBindings.get(source.id) ?? []).map((binding) => binding.pluginId),
-      runtimeEnvironmentId: source.runtimeEnvironmentId,
-    });
-    try {
-      const row = await repo.duplicateAgent(
-        context.db,
-        source.id,
-        routeInput.body,
-        principal.businessId,
-      );
-      if (!row) return notFound('agent');
-      await allRepo.audit.writeAudit(context.db, context.log, {
-        actor: principal.businessId,
-        action: 'agent.duplicated',
-        target: row.id,
-        input: { sourceId: source.id },
-        status: 'ok',
-        requestId: context.requestId,
-      });
-      return row;
-    } catch (err) {
-      rethrowConflict(err, agentSlugConflictMessage, agentReferenceConflict);
-    }
-  }),
-  importFile: os.importFile.handler(async ({ context, input: routeInput }) => {
-    const principal = requireUser(context);
-    await authorize(context, 'agents.create');
-    const { agent: imported, warnings } = parseAgentMd(routeInput.body.agentMd);
-    const { serverIds, skillIds, subAgentIds, pluginBindings, ...rest } = imported;
-    await authorizeSubAgentBindings(context, subAgentIds);
-    await authorizeBoundResources(context, {
-      serverIds,
-      skillIds,
-      pluginIds: pluginBindings.map((binding) => binding.pluginId),
-    });
+    const { serverIds, skillIds, subAgentIds, pluginBindings, ...rest } = body;
     try {
       const row = await repo.createAgent(
-        context.db,
-        toWrite(rest, principal.businessId),
+        ctx.db,
+        toWrite(rest, businessId),
         serverIds,
         skillIds,
         subAgentIds,
         pluginBindings,
       );
-      await allRepo.audit.writeAudit(context.db, context.log, {
-        actor: principal.businessId,
-        action: 'agent.imported',
-        target: row.id,
-        input: { slug: row.slug },
-        status: 'ok',
-        requestId: context.requestId,
-      });
+      await auditAgent(ctx, 'created', row.id, body);
+      return repo.toAgent(row, serverIds, skillIds, subAgentIds, pluginBindings);
+    } catch (e) {
+      rethrowConflict(e, agentSlugConflictMessage, agentReferenceConflict);
+    }
+  }),
+  duplicate: os.duplicate.handler(async ({ context: ctx, input }) => {
+    const { businessId } = requireUser(ctx);
+    const src = await authorizedAgent(ctx, input.params.id, 'agents.clone');
+    await authorize(ctx, 'agents.create');
+    const [serverIds, skillIds, pBinds] = await Promise.all([
+      repo.getAgentServerIds(ctx.db, src.id),
+      repo.getAgentSkillIds(ctx.db, src.id),
+      allRepo.servers.listAgentPluginBindingInputs(ctx.db, [src.id]),
+    ]);
+    await authorizeBoundResources(ctx, {
+      serverIds,
+      skillIds,
+      pluginIds: (pBinds.get(src.id) ?? []).map((b) => b.pluginId),
+      runtimeEnvironmentId: src.runtimeEnvironmentId,
+    });
+    try {
+      const row = requireFound(
+        await repo.duplicateAgent(ctx.db, src.id, input.body, businessId),
+        'agent',
+      );
+      await auditAgent(ctx, 'duplicated', row.id, { sourceId: src.id });
+      return row;
+    } catch (e) {
+      rethrowConflict(e, agentSlugConflictMessage, agentReferenceConflict);
+    }
+  }),
+  importFile: os.importFile.handler(async ({ context: ctx, input }) => {
+    const { businessId } = requireUser(ctx);
+    await authorize(ctx, 'agents.create');
+    const { agent: imp, warnings } = parseAgentMd(input.body.agentMd);
+    const { serverIds, skillIds, subAgentIds, pluginBindings, ...rest } = imp;
+    await authSubAgents(ctx, subAgentIds);
+    await authorizeBoundResources(ctx, {
+      serverIds,
+      skillIds,
+      pluginIds: pluginBindings.map((b) => b.pluginId),
+    });
+    try {
+      const row = await repo.createAgent(
+        ctx.db,
+        toWrite(rest, businessId),
+        serverIds,
+        skillIds,
+        subAgentIds,
+        pluginBindings,
+      );
+      await auditAgent(ctx, 'imported', row.id, { slug: row.slug });
       return {
         agent: repo.toAgent(row, serverIds, skillIds, subAgentIds, pluginBindings),
         warnings,
       };
-    } catch (err) {
-      rethrowConflict(err, agentSlugConflictMessage, agentReferenceConflict);
+    } catch (e) {
+      rethrowConflict(e, agentSlugConflictMessage, agentReferenceConflict);
     }
   }),
-  options: os.options.handler(async ({ context }) => {
-    const principal = requireUser(context);
-    if (!principal.grants.some((grant) => grant.permissionId === 'agents.bindings.manage')) {
-      throw new AppError('FORBIDDEN', '没有管理专家资源绑定的权限');
-    }
-    const [serverAccess, skillAccess, pluginAccess, environmentAccess] = await Promise.all([
-      resourceAccessFilter(context, 'servers.read', 'server', 'read'),
-      resourceAccessFilter(context, 'skills.read', 'skill', 'read'),
-      resourceAccessFilter(context, 'plugins.read', 'plugin', 'read'),
-      resourceAccessFilter(context, 'runtime_environments.read', 'runtime_environment', 'read'),
-    ]);
-    const [servers, skills, plugins, environments] = await Promise.all([
-      context.db
-        .select({ id: schema.servers.id, name: schema.servers.name, kind: schema.servers.kind })
-        .from(schema.servers)
-        .where(
-          allRepo.access.resourceScopeWhere(
-            serverAccess,
-            schema.servers.id,
-            schema.servers.ownerBusinessId,
-          ),
-        )
-        .orderBy(schema.servers.name),
-      context.db
-        .select({
-          id: schema.skills.id,
-          slug: schema.skills.slug,
-          name: schema.skills.name,
-          description: schema.skills.description,
-        })
-        .from(schema.skills)
-        .where(
-          and(
-            allRepo.access.resourceScopeWhere(
-              skillAccess,
-              schema.skills.id,
-              schema.skills.ownerBusinessId,
-            ),
-            eq(schema.skills.status, 'published'),
-          ),
-        )
-        .orderBy(schema.skills.name),
-      context.db
-        .select({
-          id: pluginsTable.id,
-          slug: pluginsTable.slug,
-          name: pluginsTable.name,
-        })
-        .from(pluginsTable)
-        .where(
-          allRepo.access.resourceScopeWhere(
-            pluginAccess,
-            pluginsTable.id,
-            pluginsTable.ownerBusinessId,
-          ),
-        )
-        .orderBy(pluginsTable.name),
-      context.db
-        .select({
-          id: schema.runtimeEnvironments.id,
-          name: schema.runtimeEnvironments.name,
-          onlineVersionId: schema.runtimeEnvironments.onlineVersionId,
-        })
-        .from(schema.runtimeEnvironments)
-        .where(
-          allRepo.access.resourceScopeWhere(
-            environmentAccess,
-            schema.runtimeEnvironments.id,
-            schema.runtimeEnvironments.ownerBusinessId,
-          ),
-        )
-        .orderBy(schema.runtimeEnvironments.name),
-    ]);
-    return {
-      servers,
-      skills,
-      plugins,
-      runtimeEnvironments: environments.map((row) => ({
-        id: row.id,
-        name: row.name,
-        hasOnlineVersion: row.onlineVersionId !== null,
-      })),
-    };
-  }),
-  get: os.get.handler(async ({ context, input: routeInput }) => {
-    const row = await repo.getAgent(context.db, routeInput.params.id);
-    if (!row) return notFound('agent');
-    await authorizeAgent(context, row, 'agents.config.read');
-    return agentDetail(context.db, row);
-  }),
-  budget: os.budget.handler(async ({ context, input: routeInput }) => {
-    const row = await repo.getAgent(context.db, routeInput.params.id);
-    if (!row) return notFound('agent');
-    await authorizeAgent(context, row, 'agents.config.read');
+  options: os.options.handler(({ context }) => loadAgentBindingOptions(context)),
+  get: os.get.handler(async ({ context: ctx, input }) =>
+    agentDetail(ctx.db, await authorizedAgent(ctx, input.params.id, 'agents.config.read')),
+  ),
+  budget: os.budget.handler(async ({ context: ctx, input }) => {
+    const row = await authorizedAgent(ctx, input.params.id, 'agents.config.read');
     const periodStart = utcMonthStart();
-    const spentUsd = await repo.sumAgentSpendSince(context.db, row.id, periodStart);
+    const spentUsd = await repo.sumAgentSpendSince(ctx.db, row.id, periodStart);
     const monthlyBudgetUsd = row.monthlyBudgetUsd === null ? null : Number(row.monthlyBudgetUsd);
     const budgetAlertRatio = Number(row.budgetAlertRatio);
-    const ratio = monthlyBudgetUsd === null ? null : spentUsd / monthlyBudgetUsd;
-    const state =
-      monthlyBudgetUsd === null
-        ? 'unlimited'
-        : spentUsd >= monthlyBudgetUsd
-          ? 'exceeded'
-          : spentUsd >= monthlyBudgetUsd * budgetAlertRatio
-            ? 'alert'
-            : 'ok';
     return {
       monthlyBudgetUsd,
       budgetAlertRatio,
       periodStart: periodStart.toISOString(),
       spentUsd,
-      ratio,
-      state,
+      ratio: monthlyBudgetUsd === null ? null : spentUsd / monthlyBudgetUsd,
+      state:
+        monthlyBudgetUsd === null
+          ? ('unlimited' as const)
+          : spentUsd >= monthlyBudgetUsd
+            ? ('exceeded' as const)
+            : spentUsd >= monthlyBudgetUsd * budgetAlertRatio
+              ? ('alert' as const)
+              : ('ok' as const),
     };
   }),
-  access: os.access.handler(async ({ context, input: routeInput }) => {
-    const row = await repo.getAgent(context.db, routeInput.params.id);
-    if (!row) return notFound('agent');
-    const result = await agentAccess(context, row.id);
-    if (!result.permissionIds.includes('agents.read')) return notFound('agent');
-    return result;
+  access: os.access.handler(async ({ context: ctx, input }) => {
+    const row = requireFound(await repo.getAgent(ctx.db, input.params.id), 'agent');
+    const res = await agentAccess(ctx, row.id);
+    return res.permissionIds.includes('agents.read') ? res : notFound('agent');
   }),
-  update: os.update.handler(async ({ context, input: routeInput }) => {
-    const principal = requireUser(context);
-    const input = routeInput.body;
-    const toolError = unsupportedAllowedTool(routeInput.body.allowedTools ?? []);
-    if (toolError) return invalid(toolError);
-    const current = await repo.getAgent(context.db, routeInput.params.id);
-    if (!current) return notFound('agent');
-    const access = await agentAccess(context, current.id);
-    if (!access.permissionIds.includes('agents.read')) return notFound('agent');
-    const canReadConfig = access.permissionIds.includes('agents.config.read');
-    const configFields = [
-      input.name,
-      input.role,
-      input.description,
-      input.model,
-      input.systemPrompt,
-      input.allowedTools,
-      input.disallowedTools,
-      input.permissionMode,
-      input.uiFormat,
-      input.effort,
-      input.maxTurns,
-      input.maxBudgetUsd,
-      input.monthlyBudgetUsd,
-      input.budgetAlertRatio,
-      input.timeoutMs,
-      input.runtimeEnvironmentId,
-      input.visibility,
-      input.tags,
-    ];
-    const bindingFields = [
-      input.serverIds,
-      input.skillIds,
-      input.pluginBindings,
-      input.subAgentIds,
-    ];
-    const updatesConfig = configFields.some((field) => field !== undefined);
-    const updatesBindings = bindingFields.some((field) => field !== undefined);
-    if (!updatesConfig && !updatesBindings && input.enabled === undefined) {
-      return invalid('请至少提供一个可修改字段');
-    }
-    if (updatesConfig) {
-      await authorizeAgent(context, current, 'agents.config.update');
-    }
-    if (updatesBindings) {
-      await authorizeAgent(context, current, 'agents.bindings.manage');
-    }
-    if (input.enabled !== undefined) {
-      await authorizeAgent(context, current, 'agents.enable');
-    }
+  update: os.update.handler(async ({ context: ctx, input: { params, body } }) => {
+    const toolErr = unsupportedAllowedTool(body.allowedTools ?? []);
+    if (toolErr) return invalid(toolErr);
+    const cur = requireFound(await repo.getAgent(ctx.db, params.id), 'agent');
+    const acc = await agentAccess(ctx, cur.id);
+    if (!acc.permissionIds.includes('agents.read')) return notFound('agent');
+    const upCfg = CONFIG_FIELDS.some((k) => body[k] !== undefined);
+    const upBind =
+      (body.serverIds ?? body.skillIds ?? body.pluginBindings ?? body.subAgentIds) !== undefined;
+    if (!upCfg && !upBind && body.enabled === undefined) return invalid('请至少提供一个可修改字段');
+    if (upCfg) await authorizeAgent(ctx, cur, 'agents.config.update');
+    if (upBind) await authorizeAgent(ctx, cur, 'agents.bindings.manage');
+    if (body.enabled !== undefined) await authorizeAgent(ctx, cur, 'agents.enable');
     if (
-      input.serverIds !== undefined ||
-      input.skillIds !== undefined ||
-      input.pluginBindings !== undefined ||
-      input.runtimeEnvironmentId !== undefined
+      (body.serverIds ?? body.skillIds ?? body.pluginBindings ?? body.runtimeEnvironmentId) !==
+      undefined
     ) {
-      await authorizeBoundResources(context, {
-        serverIds: input.serverIds,
-        skillIds: input.skillIds,
-        pluginIds: input.pluginBindings?.map((binding) => binding.pluginId),
-        runtimeEnvironmentId: input.runtimeEnvironmentId,
+      await authorizeBoundResources(ctx, {
+        serverIds: body.serverIds,
+        skillIds: body.skillIds,
+        pluginIds: body.pluginBindings?.map((b) => b.pluginId),
+        runtimeEnvironmentId: body.runtimeEnvironmentId,
       });
     }
-    if (input.runtimeEnvironmentId !== undefined) {
-      const envError = await validateRuntimeEnvironment(context.db, input.runtimeEnvironmentId);
-      if (envError) return invalid(envError);
+    if (body.runtimeEnvironmentId !== undefined) {
+      const e = await validateRuntimeEnvironment(ctx.db, body.runtimeEnvironmentId);
+      if (e) return invalid(e);
     }
-    const slugError = assertSlugUnchanged(current.slug, input.slug);
-    if (slugError) return invalid(slugError);
-    if (input.subAgentIds !== undefined) {
-      if (current.parentId !== null && input.subAgentIds.length > 0) {
-        return invalid('a sub-agent cannot have its own sub-agents');
-      }
-      const subAgentError = await validateSubAgents(context.db, current.id, input.subAgentIds);
-      if (subAgentError) return invalid(subAgentError);
-      await authorizeSubAgentBindings(context, input.subAgentIds);
+    if (body.slug !== undefined && body.slug !== cur.slug)
+      return invalid('slug 是工作区目录名，创建后不能修改；需要新名称请另建智能体');
+    if (body.subAgentIds !== undefined) {
+      if (cur.parentId !== null && body.subAgentIds.length > 0)
+        return invalid(SUB_AGENT_NESTED_ERROR);
+      const e = await validateSubAgents(ctx.db, cur.id, body.subAgentIds);
+      if (e) return invalid(e);
+      await authSubAgents(ctx, body.subAgentIds);
     }
-    if (current.parentId !== null && (input.pluginBindings?.length ?? 0) > 0) {
+    if (cur.parentId !== null && (body.pluginBindings?.length ?? 0) > 0)
       return invalid(SUB_AGENT_PLUGIN_BINDING_MESSAGE);
-    }
-    const patch = toAgentPatch(input);
     try {
-      const row =
-        !updatesConfig && !updatesBindings && input.enabled !== undefined
-          ? await allRepo.agents.setAgentEnabled(context.db, current.id, input.enabled)
+      const row = requireFound(
+        !upCfg && !upBind && body.enabled !== undefined
+          ? await repo.setAgentEnabled(ctx.db, cur.id, body.enabled)
           : await repo.updateAgent(
-              context.db,
-              routeInput.params.id,
-              patch,
-              input.serverIds,
-              input.skillIds,
+              ctx.db,
+              params.id,
+              toAgentPatch(body),
+              body.serverIds,
+              body.skillIds,
               null,
-              input.subAgentIds,
-              input.expectedUpdatedAt === undefined ? undefined : new Date(input.expectedUpdatedAt),
-              input.pluginBindings,
-            );
-      if (!row) return notFound('agent');
-      await allRepo.audit.writeAudit(context.db, context.log, {
-        actor: principal.businessId,
-        action: 'agent.updated',
-        target: row.id,
-        input,
-        status: 'ok',
-        requestId: context.requestId,
-      });
-      return canReadConfig
-        ? { kind: 'detail' as const, agent: await agentDetail(context.db, row) }
-        : { kind: 'summary' as const, agent: toSummary(row) };
-    } catch (err) {
-      rethrowConflict(err, agentSlugConflictMessage, agentReferenceConflict);
+              body.subAgentIds,
+              body.expectedUpdatedAt === undefined ? undefined : new Date(body.expectedUpdatedAt),
+              body.pluginBindings,
+            ),
+        'agent',
+      );
+      await auditAgent(ctx, 'updated', row.id, body);
+      return detailOrSummary(ctx, row, acc.permissionIds.includes('agents.config.read'));
+    } catch (e) {
+      rethrowConflict(e, agentSlugConflictMessage, agentReferenceConflict);
     }
   }),
-  publish: os.publish.handler(async ({ context, input: routeInput }) => {
-    const principal = requireUser(context);
-    const current = await authorizedAgent(context, routeInput.params.id, 'agents.publish');
-    const definition = await allRepo.agents.loadLiveDefinition(context.db, current.id);
-    if (!definition) return notFound('agent');
-    await validateDefinition(context, current, definition);
-    const canReadConfig = (await agentAccess(context, current.id)).permissionIds.includes(
-      'agents.config.read',
+  publish: os.publish.handler(async ({ context: ctx, input }) => {
+    const cur = await authorizedAgent(ctx, input.params.id, 'agents.publish');
+    const def = requireFound(await repo.loadLiveDefinition(ctx.db, cur.id), 'agent');
+    await validateDef(ctx, cur, def);
+    const full = await canReadCfg(ctx, cur.id);
+    const row = requireFound(
+      await repo.publishCurrent(ctx.db, cur.id, input.body.note ?? null),
+      'agent',
     );
-    const row = await allRepo.agents.publishCurrent(
-      context.db,
-      current.id,
-      routeInput.body.note ?? null,
-    );
-    if (!row) return notFound('agent');
-    await allRepo.audit.writeAudit(context.db, context.log, {
-      actor: principal.businessId,
-      action: 'agent.published',
-      target: row.id,
-      input: { note: routeInput.body.note ?? null },
-      status: 'ok',
-      requestId: context.requestId,
-    });
-    return canReadConfig
-      ? { kind: 'detail' as const, agent: await agentDetail(context.db, row) }
-      : { kind: 'summary' as const, agent: toSummary(row) };
+    await auditAgent(ctx, 'published', row.id, { note: input.body.note ?? null });
+    return detailOrSummary(ctx, row, full);
   }),
-  offline: os.offline.handler(async ({ context, input: routeInput }) => {
-    const principal = requireUser(context);
-    const current = await authorizedAgent(context, routeInput.params.id, 'agents.enable');
-    const canReadConfig = (await agentAccess(context, current.id)).permissionIds.includes(
-      'agents.config.read',
-    );
-    const row = await allRepo.agents.setAgentEnabled(context.db, current.id, false);
-    if (!row) return notFound('agent');
-    await allRepo.audit.writeAudit(context.db, context.log, {
-      actor: principal.businessId,
-      action: 'agent.offline',
-      target: row.id,
-      status: 'ok',
-      requestId: context.requestId,
-    });
-    return canReadConfig
-      ? { kind: 'detail' as const, agent: await agentDetail(context.db, row) }
-      : { kind: 'summary' as const, agent: toSummary(row) };
+  offline: os.offline.handler(async ({ context: ctx, input }) => {
+    const cur = await authorizedAgent(ctx, input.params.id, 'agents.enable');
+    const full = await canReadCfg(ctx, cur.id);
+    const row = requireFound(await repo.setAgentEnabled(ctx.db, cur.id, false), 'agent');
+    await auditAgent(ctx, 'offline', row.id);
+    return detailOrSummary(ctx, row, full);
   }),
-  trial: os.trial.handler(async ({ context, input: routeInput }) => {
-    const principal = requireUser(context);
-    const current = await authorizedAgent(context, routeInput.params.id, 'agents.config.update');
-    await authorizeAgent(context, current, 'agents.read');
-    await authorizeAgent(context, current, 'agents.use');
-    const definition = await allRepo.agents.loadLiveDefinition(context.db, current.id);
-    if (!definition) return notFound('agent');
-    await validateDefinition(context, current, definition);
-    await requireRunQueueCapacity();
-    const { prompt: submittedPrompt } = routeInput.body;
-    const policyDecision = await enforceContentPolicy({
-      db: context.db,
-      log: context.log,
-      requestId: context.requestId,
-      actor: principal.businessId,
-      anthropicBaseUrl: context.config.ANTHROPIC_BASE_URL,
-      agentId: current.id,
-      origin: 'trial',
-      sourceKind: 'run_prompt',
-      sourceId: context.requestId,
-      texts: [submittedPrompt],
-      payload: ([text]) => ({ data: text, binding: { prompt: submittedPrompt } }),
-    });
-    const prompt = policyDecision.payload;
-    const { run, conversationId } = await allRepo.chat.admitChatRun(context.db, {
-      agentId: current.id,
-      message: prompt,
-      title: `试跑: ${prompt.slice(0, 60)}`,
-      trigger: 'chat',
-      subject: { kind: 'user', businessId: principal.businessId },
-      ...(current.publishedVersion === null ? {} : { agentVersion: current.publishedVersion }),
-      definitionSnapshot: definition,
-      allowDisabled: true,
-      ...(policyDecision.eventId === null ? {} : { policyEventId: policyDecision.eventId }),
-      ...(policyDecision.approvalId === null
-        ? {}
-        : { consumePolicyApprovalId: policyDecision.approvalId }),
-    });
-    await enqueueRunOrRollback(
-      context,
-      {
-        runId: run.id,
-        agentId: current.id,
-        conversationId,
-        prompt,
-        requestId: context.requestId,
-      },
-      { cleanupMessage: 'trial enqueue failure cleanup failed' },
-    );
-    await allRepo.audit.writeAudit(context.db, context.log, {
-      actor: principal.businessId,
-      action: 'agent.trial.started',
-      target: current.id,
-      input: { runId: run.id, conversationId },
-      status: 'ok',
-      requestId: context.requestId,
-    });
-    return { runId: run.id, conversationId };
+  trial: os.trial.handler(async ({ context: ctx, input }) => {
+    const cur = await authorizedAgent(ctx, input.params.id, [
+      'agents.config.update',
+      'agents.read',
+      'agents.use',
+    ]);
+    const def = requireFound(await repo.loadLiveDefinition(ctx.db, cur.id), 'agent');
+    await validateDef(ctx, cur, def);
+    return startAgentTrial(ctx, cur, def, input.body.prompt);
   }),
-  delete: os.delete.handler(async ({ context, input: routeInput }) => {
-    const principal = requireUser(context);
-    const current = await repo.getAgent(context.db, routeInput.params.id);
-    if (!current) return notFound('agent');
-    await authorizeAgent(context, current, 'agents.delete');
-    const deleted = await repo.softDeleteAgent(context.db, current.id);
-    if (!deleted) return notFound('agent');
-    await allRepo.audit.writeAudit(context.db, context.log, {
-      actor: principal.businessId,
-      action: 'agent.deleted',
-      target: current.id,
-      status: 'ok',
-      requestId: context.requestId,
-    });
-    return undefined;
+  delete: os.delete.handler(async ({ context: ctx, input }) => {
+    const cur = await authorizedAgent(ctx, input.params.id, 'agents.delete');
+    if (!(await repo.softDeleteAgent(ctx.db, cur.id))) return notFound('agent');
+    await auditAgent(ctx, 'deleted', cur.id);
   }),
-  files: os.files.handler(async ({ context, input: routeInput }) => {
-    const current = await repo.getAgent(context.db, routeInput.params.id);
-    if (!current) return notFound('agent');
-    await authorizeAgent(context, current, 'agents.files.read');
-    if (
-      current.hooksEnabled ||
-      (await allRepo.agents.listHookFiles(context.db, current.id)).length > 0
-    ) {
+  files: os.files.handler(async ({ context: ctx, input }) => {
+    const cur = await authorizedAgent(ctx, input.params.id, 'agents.files.read');
+    if (cur.hooksEnabled || (await repo.listHookFiles(ctx.db, cur.id)).length > 0)
       await authorizeObject(
-        context,
+        ctx,
         'agents.hooks.read',
-        { agentId: current.id, createdBy: current.createdBy },
+        { agentId: cur.id, createdBy: cur.createdBy },
         OBJECT_MISSING_MESSAGE,
       );
-    }
-    const childIds = (await repo.listSubAgents(context.db, current.id))
-      .filter((row) => row.enabled)
-      .map((row) => row.id);
-    const agentIds = [current.id, ...childIds];
-    const [serversByAgent, skillsByAgent, pluginBindings] = await Promise.all([
-      repo.getBoundServersByAgentIds(context.db, agentIds),
-      repo.getBoundSkillsByAgentIds(context.db, agentIds),
-      allRepo.servers.listAgentPluginBindings(context.db, current.id),
+    const ids = [
+      cur.id,
+      ...(await repo.listSubAgents(ctx.db, cur.id)).filter((r) => r.enabled).map((r) => r.id),
+    ];
+    const [sMap, skMap, pBinds] = await Promise.all([
+      repo.getBoundServersByAgentIds(ctx.db, ids),
+      repo.getBoundSkillsByAgentIds(ctx.db, ids),
+      allRepo.servers.listAgentPluginBindings(ctx.db, cur.id),
     ]);
-    await authorizeBoundResources(context, {
-      serverIds: [...new Set([...serversByAgent.values()].flat().map((row) => row.id))],
-      skillIds: [...new Set([...skillsByAgent.values()].flat().map((row) => row.id))],
-      pluginIds: pluginBindings.map(({ plugin }) => plugin.id),
-      runtimeEnvironmentId: current.runtimeEnvironmentId ?? undefined,
+    await authorizeBoundResources(ctx, {
+      serverIds: [...new Set([...sMap.values()].flat().map((r) => r.id))],
+      skillIds: [...new Set([...skMap.values()].flat().map((r) => r.id))],
+      pluginIds: pBinds.map(({ plugin }) => plugin.id),
+      runtimeEnvironmentId: cur.runtimeEnvironmentId ?? undefined,
     });
-    const files = await renderAgentWorkspace(context, current.id);
-    if (!files) return notFound('agent');
-    if (routeInput.query.reveal === '1') context.responseHeaders.set('Cache-Control', 'no-store');
+    const files = requireFound(await renderAgentWorkspace(ctx, cur.id), 'agent');
+    if (input.query.reveal === '1') ctx.responseHeaders.set('Cache-Control', 'no-store');
     return files;
   }),
-  versions: os.versions.handler(async ({ context, input: routeInput }) => {
-    const current = await repo.getAgent(context.db, routeInput.params.id);
-    if (!current) return notFound('agent');
-    await authorizeAgent(context, current, 'agents.versions.read');
-    return allRepo.agents.listAgentVersions(context.db, current.id);
-  }),
-  version: os.version.handler(async ({ context, input: routeInput }) => {
-    const current = await repo.getAgent(context.db, routeInput.params.id);
-    if (!current) return notFound('agent');
-    await authorizeAgent(context, current, 'agents.versions.read');
-    const row = await allRepo.agents.getAgentVersion(
-      context.db,
-      current.id,
-      routeInput.params.version,
-    );
-    if (!row) {
-      return fail('NOT_FOUND', '该版本不存在，可能已被清理；请刷新版本列表');
-    }
-    const definitionPermissions = [
-      'agents.config.read',
-      'agents.rules.read',
-      'agents.styles.read',
-      'agents.workflows.read',
-      'agents.hooks.read',
-      'agents.memory.read',
-    ] as const;
-    const allowed =
-      row.definition === null
-        ? null
-        : new Set((await agentAccess(context, current.id)).permissionIds);
-    const canReadDefinition =
-      allowed !== null && definitionPermissions.every((id) => allowed.has(id));
-    let definitionState: 'available' | 'forbidden' | 'legacy' =
-      row.definition === null ? 'legacy' : canReadDefinition ? 'available' : 'forbidden';
-    if (definitionState === 'available' && row.definition) {
-      try {
-        await authorizeBoundResources(context, {
-          serverIds: row.definition.resources.servers.map((server) => server.id),
-          skillIds: row.definition.resources.skills.map((skill) => skill.id),
-          pluginIds: row.definition.resources.plugins.map((plugin) => plugin.id),
-          runtimeEnvironmentId: row.definition.resources.runtimeEnvironment?.id,
-        });
-      } catch (err) {
-        if (!(err instanceof AppError)) throw err;
-        definitionState = 'forbidden';
-      }
-    }
-    return {
-      version: row.version,
-      snapshot: { ...row.snapshot, isDefault: current.isDefault },
-      definition:
-        definitionState === 'available' && row.definition
-          ? toVersionDefinition(row.definition)
-          : null,
-      definitionState,
-      createdAt: row.createdAt.toISOString(),
-    };
-  }),
-  rollback: os.rollback.handler(async ({ context, input: routeInput }) => {
-    const principal = requireUser(context);
-    const current = await repo.getAgent(context.db, routeInput.params.id);
-    if (!current) return notFound('agent');
-    await authorizeAgent(context, current, 'agents.versions.restore');
-    await authorizeAgent(context, current, 'agents.publish');
-    const canReadConfig = (await agentAccess(context, current.id)).permissionIds.includes(
-      'agents.config.read',
-    );
-    const target = await allRepo.agents.getAgentVersion(
-      context.db,
-      current.id,
-      routeInput.body.version,
-    );
-    if (!target) {
-      return fail('NOT_FOUND', '该版本不存在，可能已被清理；请刷新版本列表');
-    }
+  versions: os.versions.handler(async ({ context: ctx, input }) =>
+    repo.listAgentVersions(
+      ctx.db,
+      (await authorizedAgent(ctx, input.params.id, 'agents.versions.read')).id,
+    ),
+  ),
+  version: os.version.handler(async ({ context: ctx, input }) =>
+    getAgentVersionDetail(
+      ctx,
+      await authorizedAgent(ctx, input.params.id, 'agents.versions.read'),
+      input.params.version,
+      VERSION_MISSING,
+    ),
+  ),
+  rollback: os.rollback.handler(async ({ context: ctx, input }) => {
+    const cur = await authorizedAgent(ctx, input.params.id, [
+      'agents.versions.restore',
+      'agents.publish',
+    ]);
+    const full = await canReadCfg(ctx, cur.id);
+    const target = await repo.getAgentVersion(ctx.db, cur.id, input.body.version);
+    if (!target) return fail('NOT_FOUND', VERSION_MISSING);
     if (target.definition) {
-      await authorizeBoundResources(context, {
-        serverIds: target.definition.resources.servers.map((server) => server.id),
-        skillIds: target.definition.resources.skills.map((skill) => skill.id),
-        pluginIds: target.definition.resources.plugins.map((plugin) => plugin.id),
-        runtimeEnvironmentId: target.definition.resources.runtimeEnvironment?.id,
+      await authorizeBoundResources(ctx, defResources(target.definition));
+      await validateDef(ctx, cur, target.definition);
+      return detailOrSummary(
+        ctx,
+        await publishAgentDefinitionRollback(ctx, cur, {
+          version: target.version,
+          definition: target.definition,
+        }),
+        full,
+      );
+    }
+    const snap = target.snapshot;
+    await authorizeBoundResources(ctx, {
+      serverIds: snap.serverIds ?? [],
+      skillIds: snap.skillIds ?? [],
+      pluginIds: (snap.pluginBindings ?? []).map((b) => b.pluginId),
+      runtimeEnvironmentId: snap.runtimeEnvironmentId,
+    });
+    const subIds = snap.subAgentIds as string[] | undefined;
+    const err =
+      (await validateRuntimeEnvironment(ctx.db, snap.runtimeEnvironmentId ?? null)) ??
+      unsupportedAllowedTool(snap.allowedTools) ??
+      (subIds && cur.parentId !== null && subIds.length > 0 ? SUB_AGENT_NESTED_ERROR : undefined) ??
+      (subIds ? await validateSubAgents(ctx.db, cur.id, subIds) : undefined);
+    if (err) return invalid(err);
+    if (subIds) await authSubAgents(ctx, subIds);
+    return detailOrSummary(ctx, await restoreAgentVersion(ctx, cur, target), full);
+  }),
+  memory: os.memory.handler(async ({ context: ctx, input }) =>
+    listMemoryFiles(
+      ctx.config.WORKSPACES_DIR,
+      (await authorizedAgent(ctx, input.params.id, 'agents.memory.read')).slug,
+    ),
+  ),
+  memoryFile: os.memoryFile.handler(async ({ context: ctx, input }) =>
+    requireFound(
+      await readMemoryFile(
+        ctx.config.WORKSPACES_DIR,
+        (await authorizedAgent(ctx, input.params.id, 'agents.memory.read')).slug,
+        input.params.name,
+      ),
+      'agent',
+    ),
+  ),
+  writeMemory: os.writeMemory.handler(async ({ context: ctx, input }) => {
+    const uid = requireUser(ctx).businessId;
+    const row = await authorizedAgent(ctx, input.params.id, 'agents.memory.write');
+    const target = { kind: 'agent_memory', agentId: row.id, name: input.params.name } as const;
+    const file = await withMemoryTargetLock(ctx.client, target, uid, async () => {
+      await writeMemoryTargetLocked(ctx.db, {
+        workspacesDir: ctx.config.WORKSPACES_DIR,
+        businessId: uid,
+        target,
+        manualContent: input.body.content,
+        logger: ctx.log,
       });
-      await validateDefinition(context, current, target.definition);
-      const row = await allRepo.agents
-        .publishDefinition(
-          context.db,
-          current.id,
-          target.definition,
-          `rollback to v${target.version}`,
+      const written = await readMemoryFile(ctx.config.WORKSPACES_DIR, row.slug, input.params.name);
+      if (!written) throw new Error('memory file disappeared after write');
+      return written;
+    });
+    await auditAgent(ctx, 'memory.write', row.id, { name: input.params.name });
+    return file;
+  }),
+  deleteMemory: os.deleteMemory.handler(async ({ context: ctx, input }) => {
+    const uid = requireUser(ctx).businessId;
+    const row = await authorizedAgent(ctx, input.params.id, 'agents.memory.write');
+    const target = { kind: 'agent_memory', agentId: row.id, name: input.params.name } as const;
+    const ok = await withMemoryTargetLock(ctx.client, target, uid, async () => {
+      if ((await readMemoryTarget(ctx.db, ctx.config.WORKSPACES_DIR, target, uid)).content === null)
+        return false;
+      await writeMemoryTargetLocked(ctx.db, {
+        workspacesDir: ctx.config.WORKSPACES_DIR,
+        businessId: uid,
+        target,
+        manualContent: null,
+        logger: ctx.log,
+      });
+      return true;
+    });
+    if (!ok) return notFound('agent');
+    await auditAgent(ctx, 'memory.delete', row.id, { name: input.params.name });
+  }),
+  rules: os.rules.handler(async ({ context: ctx, input }) =>
+    (
+      await repo.listRules(
+        ctx.db,
+        (
+          await authorizedAgent(ctx, input.params.id, 'agents.rules.read')
+        ).id,
+      )
+    ).map((r) => isoDates(r)),
+  ),
+  writeRule: os.writeRule.handler(async ({ context: ctx, input }) => {
+    const uid = requireUser(ctx).businessId;
+    const agent = await authorizedAgent(ctx, input.params.id, 'agents.rules.write');
+    const target = { kind: 'agent_rule', agentId: agent.id, slug: input.params.slug } as const;
+    const row = await withMemoryTargetLock(ctx.client, target, uid, async () => {
+      await writeMemoryTargetLocked(ctx.db, {
+        workspacesDir: ctx.config.WORKSPACES_DIR,
+        businessId: uid,
+        target,
+        after: { content: input.body.content, globs: input.body.globs, index: null },
+        logger: ctx.log,
+      });
+      const [rule] = await ctx.db
+        .select()
+        .from(schema.agentRules)
+        .where(
+          and(
+            eq(schema.agentRules.agentId, agent.id),
+            eq(schema.agentRules.slug, input.params.slug),
+          ),
         )
-        .catch((err) => rethrowConflict(err, agentSlugConflictMessage, agentReferenceConflict));
-      if (!row) return notFound('agent');
-      await allRepo.audit.writeAudit(context.db, context.log, {
-        actor: principal.businessId,
-        action: 'agent.rolled_back',
-        target: row.id,
-        input: { version: target.version },
-        status: 'ok',
-        requestId: context.requestId,
+        .limit(1);
+      if (!rule) throw new Error('rule disappeared after write');
+      return rule;
+    });
+    await auditAgent(ctx, 'rule.written', agent.id, { slug: row.slug });
+    return isoDates(row);
+  }),
+  deleteRule: os.deleteRule.handler(async ({ context: ctx, input }) => {
+    const uid = requireUser(ctx).businessId;
+    const agent = await authorizedAgent(ctx, input.params.id, 'agents.rules.write');
+    const target = { kind: 'agent_rule', agentId: agent.id, slug: input.params.slug } as const;
+    const ok = await withMemoryTargetLock(ctx.client, target, uid, async () => {
+      const [rule] = await ctx.db
+        .select({ id: schema.agentRules.id })
+        .from(schema.agentRules)
+        .where(
+          and(
+            eq(schema.agentRules.agentId, agent.id),
+            eq(schema.agentRules.slug, input.params.slug),
+          ),
+        )
+        .limit(1);
+      if (!rule) return false;
+      await writeMemoryTargetLocked(ctx.db, {
+        workspacesDir: ctx.config.WORKSPACES_DIR,
+        businessId: uid,
+        target,
+        after: { content: null, globs: '', index: null },
+        logger: ctx.log,
       });
-      return canReadConfig
-        ? { kind: 'detail' as const, agent: await agentDetail(context.db, row) }
-        : { kind: 'summary' as const, agent: toSummary(row) };
-    }
-    const snapshot = target.snapshot;
-    await authorizeBoundResources(context, {
-      serverIds: snapshot.serverIds ?? [],
-      skillIds: snapshot.skillIds ?? [],
-      pluginIds: (snapshot.pluginBindings ?? []).map((binding) => binding.pluginId),
-      runtimeEnvironmentId: snapshot.runtimeEnvironmentId,
+      return true;
     });
-    const envError = await validateRuntimeEnvironment(
-      context.db,
-      snapshot.runtimeEnvironmentId ?? null,
+    if (!ok) return notFound('agent');
+    await auditAgent(ctx, 'rule.deleted', agent.id, { slug: input.params.slug });
+  }),
+  outputStyles: os.outputStyles.handler(async ({ context: ctx, input }) =>
+    (
+      await repo.listOutputStyles(
+        ctx.db,
+        (
+          await authorizedAgent(ctx, input.params.id, 'agents.styles.read')
+        ).id,
+      )
+    ).map((r) => isoDates(r)),
+  ),
+  writeOutputStyle: os.writeOutputStyle.handler(async ({ context: ctx, input }) => {
+    const agent = await authorizedAgent(ctx, input.params.id, 'agents.styles.write');
+    const row = await draftTx(ctx, agent.id, (tx) =>
+      repo.upsertOutputStyle(tx, agent.id, { slug: input.params.slug, ...input.body }),
     );
-    if (envError) return invalid(envError);
-    const toolError = unsupportedAllowedTool(snapshot.allowedTools);
-    if (toolError) return invalid(toolError);
-    const snapshotSubAgentIds = snapshot.subAgentIds as string[] | undefined;
-    if (snapshotSubAgentIds !== undefined) {
-      if (current.parentId !== null && snapshotSubAgentIds.length > 0) {
-        return invalid('a sub-agent cannot have its own sub-agents');
-      }
-      const subAgentError = await validateSubAgents(context.db, current.id, snapshotSubAgentIds);
-      if (subAgentError) return invalid(subAgentError);
-      await authorizeSubAgentBindings(context, snapshotSubAgentIds);
-    }
-    const row = await restoreAgentVersion(
-      {
-        db: context.db,
-        log: context.log,
-        actor: principal.businessId,
-        requestId: context.requestId,
-      },
-      current,
-      target,
-    );
-    return canReadConfig
-      ? { kind: 'detail' as const, agent: await agentDetail(context.db, row) }
-      : { kind: 'summary' as const, agent: toSummary(row) };
+    await auditAgent(ctx, 'output_style.written', agent.id, { slug: row.slug });
+    return isoDates(row);
   }),
-  memory: os.memory.handler(async ({ context, input: routeInput }) => {
-    const row = await authorizedAgent(context, routeInput.params.id, 'agents.memory.read');
-    return listMemoryFiles(context.config.WORKSPACES_DIR, row.slug);
+  unselectOutputStyle: os.unselectOutputStyle.handler(async ({ context: ctx, input }) => {
+    const agent = await authorizedAgent(ctx, input.params.id, 'agents.styles.write');
+    if (
+      !(await draftTx(
+        ctx,
+        agent.id,
+        (tx) => repo.unselectOutputStyle(tx, agent.id, input.params.slug),
+        (v) => !v,
+      ))
+    )
+      return fail('NOT_FOUND', STYLE_MISSING);
+    await auditAgent(ctx, 'output_style.unselected', agent.id, { slug: input.params.slug });
   }),
-  memoryFile: os.memoryFile.handler(async ({ context, input: routeInput }) => {
-    const row = await authorizedAgent(context, routeInput.params.id, 'agents.memory.read');
-    const file = await readMemoryFile(
-      context.config.WORKSPACES_DIR,
-      row.slug,
-      routeInput.params.name,
-    );
-    if (!file) return notFound('agent');
-    return file;
+  deleteOutputStyle: os.deleteOutputStyle.handler(async ({ context: ctx, input }) => {
+    const agent = await authorizedAgent(ctx, input.params.id, 'agents.styles.write');
+    if (
+      !(await draftTx(
+        ctx,
+        agent.id,
+        (tx) => repo.deleteOutputStyle(tx, agent.id, input.params.slug),
+        (v) => !v,
+      ))
+    )
+      return fail('NOT_FOUND', STYLE_MISSING);
+    await auditAgent(ctx, 'output_style.deleted', agent.id, { slug: input.params.slug });
   }),
-  writeMemory: os.writeMemory.handler(async ({ context, input: routeInput }) => {
-    const principal = requireUser(context);
-    const row = await authorizedAgent(context, routeInput.params.id, 'agents.memory.write');
-    const slug = row.slug;
-    const target = {
-      kind: 'agent_memory',
-      agentId: row.id,
-      name: routeInput.params.name,
-    } as const;
-    const file = await withMemoryTargetLock(
-      context.client,
-      target,
-      principal.businessId,
-      async () => {
-        await writeMemoryTargetLocked(context.db, {
-          workspacesDir: context.config.WORKSPACES_DIR,
-          businessId: principal.businessId,
-          target,
-          manualContent: routeInput.body.content,
-          logger: context.log,
-        });
-        const written = await readMemoryFile(
-          context.config.WORKSPACES_DIR,
-          slug,
-          routeInput.params.name,
-        );
-        if (!written) throw new Error('memory file disappeared after write');
-        return written;
-      },
-    );
-    await allRepo.audit.writeAudit(context.db, context.log, {
-      actor: principal.businessId,
-      action: 'agent.memory.write',
-      target: row.id,
-      input: { name: routeInput.params.name },
-      status: 'ok',
-      requestId: context.requestId,
-    });
-    return file;
-  }),
-  deleteMemory: os.deleteMemory.handler(async ({ context, input: routeInput }) => {
-    const principal = requireUser(context);
-    const row = await authorizedAgent(context, routeInput.params.id, 'agents.memory.write');
-    const target = {
-      kind: 'agent_memory',
-      agentId: row.id,
-      name: routeInput.params.name,
-    } as const;
-    const removed = await withMemoryTargetLock(
-      context.client,
-      target,
-      principal.businessId,
-      async () => {
-        const current = await readMemoryTarget(
-          context.db,
-          context.config.WORKSPACES_DIR,
-          target,
-          principal.businessId,
-        );
-        if (current.content === null) return false;
-        await writeMemoryTargetLocked(context.db, {
-          workspacesDir: context.config.WORKSPACES_DIR,
-          businessId: principal.businessId,
-          target,
-          manualContent: null,
-          logger: context.log,
-        });
-        return true;
-      },
-    );
-    if (!removed) return notFound('agent');
-    await allRepo.audit.writeAudit(context.db, context.log, {
-      actor: principal.businessId,
-      action: 'agent.memory.delete',
-      target: row.id,
-      input: { name: routeInput.params.name },
-      status: 'ok',
-      requestId: context.requestId,
-    });
-    return undefined;
-  }),
-  rules: os.rules.handler(async ({ context, input: routeInput }) => {
-    const row = await authorizedAgent(context, routeInput.params.id, 'agents.rules.read');
-    const rows = await allRepo.agents.listRules(context.db, row.id);
-    return rows.map((r) => ({
-      id: r.id,
-      agentId: r.agentId,
-      slug: r.slug,
-      content: r.content,
-      globs: r.globs,
-      createdAt: r.createdAt.toISOString(),
-      updatedAt: r.updatedAt.toISOString(),
-    }));
-  }),
-  writeRule: os.writeRule.handler(async ({ context, input: routeInput }) => {
-    const principal = requireUser(context);
-    const agent = await authorizedAgent(context, routeInput.params.id, 'agents.rules.write');
-    const target = {
-      kind: 'agent_rule',
-      agentId: agent.id,
-      slug: routeInput.params.slug,
-    } as const;
-    const row = await withMemoryTargetLock(
-      context.client,
-      target,
-      principal.businessId,
-      async () => {
-        await writeMemoryTargetLocked(context.db, {
-          workspacesDir: context.config.WORKSPACES_DIR,
-          businessId: principal.businessId,
-          target,
-          after: { content: routeInput.body.content, globs: routeInput.body.globs, index: null },
-          logger: context.log,
-        });
-        const [rule] = await context.db
-          .select()
-          .from(schema.agentRules)
-          .where(
-            and(
-              eq(schema.agentRules.agentId, agent.id),
-              eq(schema.agentRules.slug, routeInput.params.slug),
-            ),
-          )
-          .limit(1);
-        if (!rule) throw new Error('rule disappeared after write');
-        return rule;
-      },
-    );
-    await allRepo.audit.writeAudit(context.db, context.log, {
-      actor: principal.businessId,
-      action: 'agent.rule.written',
-      target: agent.id,
-      input: { slug: row.slug },
-      status: 'ok',
-      requestId: context.requestId,
-    });
-    return {
-      id: row.id,
-      agentId: row.agentId,
-      slug: row.slug,
-      content: row.content,
-      globs: row.globs,
-      createdAt: row.createdAt.toISOString(),
-      updatedAt: row.updatedAt.toISOString(),
-    };
-  }),
-  deleteRule: os.deleteRule.handler(async ({ context, input: routeInput }) => {
-    const principal = requireUser(context);
-    const agent = await authorizedAgent(context, routeInput.params.id, 'agents.rules.write');
-    const target = {
-      kind: 'agent_rule',
-      agentId: agent.id,
-      slug: routeInput.params.slug,
-    } as const;
-    const removed = await withMemoryTargetLock(
-      context.client,
-      target,
-      principal.businessId,
-      async () => {
-        const [rule] = await context.db
-          .select({ id: schema.agentRules.id })
-          .from(schema.agentRules)
-          .where(
-            and(
-              eq(schema.agentRules.agentId, agent.id),
-              eq(schema.agentRules.slug, routeInput.params.slug),
-            ),
-          )
-          .limit(1);
-        if (!rule) return false;
-        await writeMemoryTargetLocked(context.db, {
-          workspacesDir: context.config.WORKSPACES_DIR,
-          businessId: principal.businessId,
-          target,
-          after: { content: null, globs: '', index: null },
-          logger: context.log,
-        });
-        return true;
-      },
-    );
-    if (!removed) return notFound('agent');
-    await allRepo.audit.writeAudit(context.db, context.log, {
-      actor: principal.businessId,
-      action: 'agent.rule.deleted',
-      target: agent.id,
-      input: { slug: routeInput.params.slug },
-      status: 'ok',
-      requestId: context.requestId,
-    });
-    return undefined;
-  }),
-  outputStyles: os.outputStyles.handler(async ({ context, input: routeInput }) => {
-    const row = await authorizedAgent(context, routeInput.params.id, 'agents.styles.read');
-    const rows = await allRepo.agents.listOutputStyles(context.db, row.id);
-    return rows.map(toOutputStyle);
-  }),
-  writeOutputStyle: os.writeOutputStyle.handler(async ({ context, input: routeInput }) => {
-    const principal = requireUser(context);
-    const agent = await authorizedAgent(context, routeInput.params.id, 'agents.styles.write');
-    const row = await allRepo.agents.retryOnVersionConflict(() =>
-      context.db.transaction(async (tx) => {
-        const written = await allRepo.agents.upsertOutputStyle(tx, agent.id, {
-          slug: routeInput.params.slug,
-          ...routeInput.body,
-        });
-        await allRepo.agents.recordDraftVersionTx(tx, agent.id, null);
-        return written;
-      }),
-    );
-    await allRepo.audit.writeAudit(context.db, context.log, {
-      actor: principal.businessId,
-      action: 'agent.output_style.written',
-      target: agent.id,
-      input: { slug: row.slug },
-      status: 'ok',
-      requestId: context.requestId,
-    });
-    return toOutputStyle(row);
-  }),
-  unselectOutputStyle: os.unselectOutputStyle.handler(async ({ context, input: routeInput }) => {
-    const principal = requireUser(context);
-    const agent = await authorizedAgent(context, routeInput.params.id, 'agents.styles.write');
-    const ok = await allRepo.agents.retryOnVersionConflict(() =>
-      context.db.transaction(async (tx) => {
-        const unselected = await allRepo.agents.unselectOutputStyle(
-          tx,
-          agent.id,
-          routeInput.params.slug,
-        );
-        if (!unselected) return false;
-        await allRepo.agents.recordDraftVersionTx(tx, agent.id, null);
-        return true;
-      }),
-    );
-    if (!ok) return fail('NOT_FOUND', '该输出风格不存在，可能已被删除');
-    await allRepo.audit.writeAudit(context.db, context.log, {
-      actor: principal.businessId,
-      action: 'agent.output_style.unselected',
-      target: agent.id,
-      input: { slug: routeInput.params.slug },
-      status: 'ok',
-      requestId: context.requestId,
-    });
-    return undefined;
-  }),
-  deleteOutputStyle: os.deleteOutputStyle.handler(async ({ context, input: routeInput }) => {
-    const principal = requireUser(context);
-    const agent = await authorizedAgent(context, routeInput.params.id, 'agents.styles.write');
-    const removed = await allRepo.agents.retryOnVersionConflict(() =>
-      context.db.transaction(async (tx) => {
-        const deleted = await allRepo.agents.deleteOutputStyle(
-          tx,
-          agent.id,
-          routeInput.params.slug,
-        );
-        if (!deleted) return false;
-        await allRepo.agents.recordDraftVersionTx(tx, agent.id, null);
-        return true;
-      }),
-    );
-    if (!removed) return fail('NOT_FOUND', '该输出风格不存在，可能已被删除');
-    await allRepo.audit.writeAudit(context.db, context.log, {
-      actor: principal.businessId,
-      action: 'agent.output_style.deleted',
-      target: agent.id,
-      input: { slug: routeInput.params.slug },
-      status: 'ok',
-      requestId: context.requestId,
-    });
-    return undefined;
-  }),
-  hooks: os.hooks.handler(async ({ context, input: routeInput }) => {
-    const agent = await authorizedAgent(context, routeInput.params.id, 'agents.hooks.read');
-    const files = await allRepo.agents.listHookFiles(context.db, agent.id);
+  hooks: os.hooks.handler(async ({ context: ctx, input }) => {
+    const agent = await authorizedAgent(ctx, input.params.id, 'agents.hooks.read');
     return {
       enabled: agent.hooksEnabled,
       config: agent.hooksConfig,
-      files: files.map(toHookFile),
+      files: (await repo.listHookFiles(ctx.db, agent.id)).map((r) => isoDates(r)),
     };
   }),
-  writeHooksSettings: os.writeHooksSettings.handler(async ({ context, input: routeInput }) => {
-    const principal = requireUser(context);
-    const agent = await authorizedAgent(context, routeInput.params.id, 'agents.hooks.write');
-    const updated = await allRepo.agents.retryOnVersionConflict(() =>
-      context.db.transaction(async (tx) => {
-        const ok = await allRepo.agents.updateHooksSettings(tx, agent.id, {
-          enabled: routeInput.body.enabled,
-          config: routeInput.body.config,
-        });
-        if (!ok) return false;
-        await allRepo.agents.recordDraftVersionTx(tx, agent.id, null);
-        return true;
-      }),
-    );
-    if (!updated) return notFound('agent');
-    await allRepo.audit.writeAudit(context.db, context.log, {
-      actor: principal.businessId,
-      action: 'agent.hooks.settings.updated',
-      target: agent.id,
-      input: { enabled: routeInput.body.enabled },
-      status: 'ok',
-      requestId: context.requestId,
-    });
-    const files = await allRepo.agents.listHookFiles(context.db, agent.id);
+  writeHooksSettings: os.writeHooksSettings.handler(async ({ context: ctx, input }) => {
+    const agent = await authorizedAgent(ctx, input.params.id, 'agents.hooks.write');
+    if (
+      !(await draftTx(
+        ctx,
+        agent.id,
+        (tx) => repo.updateHooksSettings(tx, agent.id, input.body),
+        (v) => !v,
+      ))
+    )
+      return notFound('agent');
+    await auditAgent(ctx, 'hooks.settings.updated', agent.id, { enabled: input.body.enabled });
     return {
-      enabled: routeInput.body.enabled,
-      config: routeInput.body.config,
-      files: files.map(toHookFile),
+      ...input.body,
+      files: (await repo.listHookFiles(ctx.db, agent.id)).map((r) => isoDates(r)),
     };
   }),
-  writeHookFile: os.writeHookFile.handler(async ({ context, input: routeInput }) => {
-    const principal = requireUser(context);
-    const agent = await authorizedAgent(context, routeInput.params.id, 'agents.hooks.write');
-    const existing = await allRepo.agents.listHookFiles(context.db, agent.id);
+  writeHookFile: os.writeHookFile.handler(async ({ context: ctx, input }) => {
+    const agent = await authorizedAgent(ctx, input.params.id, 'agents.hooks.write');
+    const existing = await repo.listHookFiles(ctx.db, agent.id);
     if (
       existing.length >= AGENT_HOOK_FILE_LIMIT &&
-      !existing.some((file) => file.path === routeInput.body.path)
-    ) {
+      !existing.some((f) => f.path === input.body.path)
+    )
       fail('INVALID_INPUT', `hook 脚本最多 ${AGENT_HOOK_FILE_LIMIT} 个，请先删除不用的脚本`);
-    }
-    const row = await allRepo.agents.retryOnVersionConflict(() =>
-      context.db.transaction(async (tx) => {
-        const written = await allRepo.agents.upsertHookFile(tx, agent.id, routeInput.body);
-        await allRepo.agents.recordDraftVersionTx(tx, agent.id, null);
-        return written;
-      }),
-    );
-    await allRepo.audit.writeAudit(context.db, context.log, {
-      actor: principal.businessId,
-      action: 'agent.hook.file.updated',
-      target: agent.id,
-      input: { path: row.path },
-      status: 'ok',
-      requestId: context.requestId,
-    });
-    return toHookFile(row);
+    const row = await draftTx(ctx, agent.id, (tx) => repo.upsertHookFile(tx, agent.id, input.body));
+    await auditAgent(ctx, 'hook.file.updated', agent.id, { path: row.path });
+    return isoDates(row);
   }),
-  deleteHookFile: os.deleteHookFile.handler(async ({ context, input: routeInput }) => {
-    const principal = requireUser(context);
-    const agent = await authorizedAgent(context, routeInput.params.id, 'agents.hooks.write');
-    const removed = await allRepo.agents.retryOnVersionConflict(() =>
-      context.db.transaction(async (tx) => {
-        const deleted = await allRepo.agents.deleteHookFile(tx, agent.id, routeInput.query.path);
-        if (!deleted) return false;
-        await allRepo.agents.recordDraftVersionTx(tx, agent.id, null);
-        return true;
-      }),
-    );
-    if (!removed) {
+  deleteHookFile: os.deleteHookFile.handler(async ({ context: ctx, input }) => {
+    const agent = await authorizedAgent(ctx, input.params.id, 'agents.hooks.write');
+    if (
+      !(await draftTx(
+        ctx,
+        agent.id,
+        (tx) => repo.deleteHookFile(tx, agent.id, input.query.path),
+        (v) => !v,
+      ))
+    )
       fail('NOT_FOUND', 'hook 脚本不存在，可能已被删除；请刷新后重试');
-    }
-    await allRepo.audit.writeAudit(context.db, context.log, {
-      actor: principal.businessId,
-      action: 'agent.hook.file.deleted',
-      target: agent.id,
-      input: { path: routeInput.query.path },
-      status: 'ok',
-      requestId: context.requestId,
-    });
-    return undefined;
+    await auditAgent(ctx, 'hook.file.deleted', agent.id, { path: input.query.path });
   }),
-  members: os.members.handler(async ({ context, input: routeInput }) => {
-    const row = await authorizedAgent(context, routeInput.params.id, 'agents.members.manage');
-    const members = await allRepo.access.listAgentMembers(context.db, row.id);
-    return { ownerBusinessId: row.ownerBusinessId, members };
+  members: os.members.handler(async ({ context: ctx, input }) => {
+    const row = await authorizedAgent(ctx, input.params.id, 'agents.members.manage');
+    return {
+      ownerBusinessId: row.ownerBusinessId,
+      members: await allRepo.access.listAgentMembers(ctx.db, row.id),
+    };
   }),
-  setMember: os.setMember.handler(async ({ context, input: routeInput }) => {
-    const principal = requireUser(context);
-    const row = await authorizedAgent(context, routeInput.params.id, 'agents.members.manage');
-    if (!(await allRepo.access.hasBusinessHistory(context.db, routeInput.params.businessId))) {
+  setMember: os.setMember.handler(async ({ context: ctx, input }) => {
+    const row = await authorizedAgent(ctx, input.params.id, 'agents.members.manage');
+    if (!(await allRepo.access.hasBusinessHistory(ctx.db, input.params.businessId)))
       return invalid('该业务 ID 尚未登记为人员，无法授权；请先在账户中添加该人员');
-    }
-    const member = await allRepo.access.setAgentMember(context.db, row.id, {
-      businessId: routeInput.params.businessId,
-      canUse: routeInput.body.canUse,
-      canMaintain: routeInput.body.canMaintain,
+    const member = await allRepo.access.setAgentMember(ctx.db, row.id, {
+      businessId: input.params.businessId,
+      ...input.body,
     });
-    await allRepo.audit.writeAudit(context.db, context.log, {
-      actor: principal.businessId,
-      action: 'agent.member.updated',
-      target: row.id,
-      input: routeInput.params.businessId,
-      status: 'ok',
-      requestId: context.requestId,
-    });
+    await auditAgent(ctx, 'member.updated', row.id, input.params.businessId);
     return member;
   }),
-  deleteMember: os.deleteMember.handler(async ({ context, input: routeInput }) => {
-    const principal = requireUser(context);
-    const row = await authorizedAgent(context, routeInput.params.id, 'agents.members.manage');
-    if (routeInput.params.businessId === row.ownerBusinessId) {
+  deleteMember: os.deleteMember.handler(async ({ context: ctx, input }) => {
+    const row = await authorizedAgent(ctx, input.params.id, 'agents.members.manage');
+    if (input.params.businessId === row.ownerBusinessId)
       return invalid('负责人不是可删除的成员行；需要变更负责人请使用转交');
-    }
-    const removed = await allRepo.access.deleteAgentMember(
-      context.db,
-      row.id,
-      routeInput.params.businessId,
-    );
-    if (!removed) return fail('NOT_FOUND', '该成员不存在，可能已被移除');
-    await allRepo.audit.writeAudit(context.db, context.log, {
-      actor: principal.businessId,
-      action: 'agent.member.deleted',
-      target: row.id,
-      input: routeInput.params.businessId,
-      status: 'ok',
-      requestId: context.requestId,
-    });
-    return undefined;
+    if (!(await allRepo.access.deleteAgentMember(ctx.db, row.id, input.params.businessId)))
+      return fail('NOT_FOUND', '该成员不存在，可能已被移除');
+    await auditAgent(ctx, 'member.deleted', row.id, input.params.businessId);
   }),
-  transfer: os.transfer.handler(async ({ context, input: routeInput }) => {
-    const principal = requireUser(context);
-    const row = await authorizedAgent(context, routeInput.params.id, 'agents.transfer');
-    return transferAgent(
-      {
-        db: context.db,
-        log: context.log,
-        actor: principal.businessId,
-        requestId: context.requestId,
-      },
-      row,
-      routeInput.body.ownerBusinessId,
-    );
-  }),
-  identities: os.identities.handler(async ({ context, input: routeInput }) => {
-    const row = await repo.getAgent(context.db, routeInput.query.agentId);
-    if (!row) return notFound('agent');
-    await authorizeAgent(context, row, 'agents.members.manage');
-    return allRepo.access.listIdentities(context.db, {
-      limit: routeInput.query.limit,
-      offset: routeInput.query.offset,
-      ...(routeInput.query.q === undefined ? {} : { q: routeInput.query.q }),
+  transfer: os.transfer.handler(async ({ context: ctx, input }) =>
+    transferAgent(
+      ctx,
+      await authorizedAgent(ctx, input.params.id, 'agents.transfer'),
+      input.body.ownerBusinessId,
+    ),
+  ),
+  identities: os.identities.handler(async ({ context: ctx, input: { query } }) => {
+    await authorizedAgent(ctx, query.agentId, 'agents.members.manage');
+    return allRepo.access.listIdentities(ctx.db, {
+      limit: query.limit,
+      offset: query.offset,
+      ...(query.q === undefined ? {} : { q: query.q }),
     });
   }),
 });

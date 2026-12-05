@@ -1,180 +1,123 @@
-import { STREAM_INTERRUPTED_MESSAGE } from '@agentport/shared';
+import { type ChatEvent, STREAM_INTERRUPTED_MESSAGE } from '@agentport/shared';
 import type { SSEStreamingApi } from 'hono/streaming';
 import type { Logger } from 'pino';
 import { subscribeRun } from '../../queue/producer.js';
 import { terminalRunEvent, writeChatEvent } from './events.js';
 
-const TERMINAL_RECHECK_MS = 2000;
-
-type TerminalRun = Parameters<typeof terminalRunEvent>[0];
-
-type RelayLoadResult<TRun extends TerminalRun> =
-  | { kind: 'run'; run: TRun }
+const RECHECK_MS = 2000;
+type TRun = Parameters<typeof terminalRunEvent>[0];
+type LoadRes<T extends TRun> =
+  | { kind: 'run'; run: T }
   | { kind: 'unavailable'; reason: 'missing' | 'forbidden' };
-
-interface RunStreamDomain<TRun extends TerminalRun> {
-  load: () => Promise<RelayLoadResult<TRun>>;
-  writeUnavailable: (reason: 'missing' | 'forbidden') => Promise<void>;
-  guard?: () => Promise<'ok' | 'forbidden' | 'error'>;
-  labels: {
-    recheckFailed: string;
-    writeFailed: string;
-    subscribeFailed: string;
-    guardFailed?: string;
-  };
-}
-
-export interface RelayRunEventsOptions<TRun extends TerminalRun> {
+export interface RelayRunEventsOptions<TR extends TRun> {
   stream: SSEStreamingApi;
   signal: AbortSignal;
   runId: string;
-  initialRun: TRun;
-  domain: RunStreamDomain<TRun>;
+  initialRun: TR;
   log: Logger;
+  domain: {
+    load: () => Promise<LoadRes<TR>>;
+    unavailableMsg: (reason: 'missing' | 'forbidden') => string;
+    guard?: () => Promise<'ok' | 'forbidden' | 'error'>;
+    prefix: string;
+  };
 }
-
-export async function relayRunEvents<TRun extends TerminalRun>(
-  opts: RelayRunEventsOptions<TRun>,
-): Promise<void> {
-  const { stream, signal, runId, initialRun, domain, log } = opts;
+export async function openSse(stream: SSEStreamingApi, signal: AbortSignal) {
   await stream.write('retry: 3000\n\n');
-  let resolveClosed!: () => void;
-  const ended = new Promise<void>((resolve) => {
-    resolveClosed = resolve;
-  });
-  let closed = false;
+  const { promise: ended, resolve: done } = Promise.withResolvers<void>();
+  const subAbort = new AbortController();
+  const s = {
+    ended,
+    subAbort,
+    closed: false,
+    timer: undefined as ReturnType<typeof setTimeout> | undefined,
+    sub: undefined as { close: () => void } | undefined,
+    cleanup() {
+      if (s.closed) return;
+      s.closed = true;
+      done();
+      signal.removeEventListener('abort', s.cleanup);
+      clearTimeout(s.timer);
+      subAbort.abort();
+      s.sub?.close();
+    },
+    finish() {
+      s.cleanup();
+      void stream.close();
+    },
+  };
+  stream.onAbort(s.cleanup);
+  if (signal.aborted) s.cleanup();
+  else signal.addEventListener('abort', s.cleanup, { once: true });
+  return s;
+}
+export async function relayRunEvents<TR extends TRun>(o: RelayRunEventsOptions<TR>): Promise<void> {
+  const { stream, signal, runId, initialRun, domain: d, log } = o;
+  const s = await openSse(stream, signal);
   let finishing = false;
-  let recheckTimer: ReturnType<typeof setTimeout> | undefined;
-  const subscriptionAbort = new AbortController();
-  let subscription:
-    | {
-        close: () => void;
-      }
-    | undefined;
-  const cleanup = (): void => {
-    if (closed) return;
-    closed = true;
-    resolveClosed();
-    signal.removeEventListener('abort', cleanup);
-    if (recheckTimer !== undefined) clearTimeout(recheckTimer);
-    subscriptionAbort.abort();
-    subscription?.close();
-  };
-  const finish = (): void => {
-    cleanup();
-    void stream.close();
-  };
-  const scheduleRecheck = (): void => {
-    if (closed || finishing) return;
-    recheckTimer = setTimeout(() => {
-      recheckTimer = undefined;
-      void recheck();
-    }, TERMINAL_RECHECK_MS);
-  };
-  const recheck = async (): Promise<void> => {
-    let current: RelayLoadResult<TRun>;
+  const writeSafe = async (...events: ChatEvent[]) => {
     try {
-      current = await domain.load();
-    } catch {
-      log.warn({ runId }, domain.labels.recheckFailed);
-      scheduleRecheck();
-      return;
-    }
-    if (closed || finishing) return;
-    if (current.kind === 'unavailable') {
-      finishing = true;
-      await domain.writeUnavailable(current.reason);
-      finish();
-      return;
-    }
-    const missed = terminalRunEvent(current.run);
-    if (!missed) {
-      scheduleRecheck();
-      return;
-    }
-    finishing = true;
-    try {
-      await writeChatEvent(stream, { type: 'replay_truncated', reason: 'terminal_missing' });
-      await writeChatEvent(stream, missed);
+      for (const e of events) await writeChatEvent(stream, e);
+      return true;
     } catch (err) {
-      log.error({ err, runId }, domain.labels.writeFailed);
+      log.error({ err, runId }, `${d.prefix} write failed`);
+      return false;
     }
-    finish();
   };
-  stream.onAbort(cleanup);
-  if (signal.aborted) cleanup();
-  else signal.addEventListener('abort', cleanup, { once: true });
-  try {
-    subscription = await subscribeRun(
-      runId,
-      async (event) => {
-        if (closed || finishing) return;
-        if (domain.guard) {
-          let verdict: 'ok' | 'forbidden' | 'error';
-          try {
-            verdict = await domain.guard();
-          } catch {
-            verdict = 'error';
-          }
-          if (verdict === 'error') {
-            finishing = true;
-            log.error({ runId }, domain.labels.guardFailed ?? domain.labels.subscribeFailed);
-            try {
-              await writeChatEvent(stream, { type: 'error', message: STREAM_INTERRUPTED_MESSAGE });
-            } catch (writeErr) {
-              log.error({ err: writeErr, runId }, domain.labels.writeFailed);
-            }
-            finish();
-            return;
-          }
-          if (closed || finishing) return;
-          if (verdict === 'forbidden') {
-            finishing = true;
-            await domain.writeUnavailable('forbidden');
-            finish();
-            return;
-          }
-        }
-        const terminal =
-          event.type === 'run_finished' ||
-          event.type === 'error' ||
-          event.type === 'run_unavailable';
-        if (terminal) finishing = true;
-        try {
-          await writeChatEvent(stream, event);
-        } catch (err) {
-          log.error({ err, runId }, domain.labels.writeFailed);
-          finish();
-          return;
-        }
-        if (terminal) finish();
-      },
-      subscriptionAbort.signal,
+  const stopWith = async (fn: () => Promise<unknown>) => {
+    finishing = true;
+    await fn();
+    s.finish();
+  };
+  const unavail = (r: 'missing' | 'forbidden') => {
+    const warn = (err: unknown) => log.warn({ err, runId }, `${d.prefix} unavailable write failed`);
+    return writeChatEvent(stream, { type: 'run_unavailable', message: d.unavailableMsg(r) }).catch(
+      warn,
     );
-  } catch (err) {
-    log.error({ err, runId }, domain.labels.subscribeFailed);
-    try {
-      await writeChatEvent(stream, { type: 'error', message: STREAM_INTERRUPTED_MESSAGE });
-    } catch {}
-    finish();
-    return;
-  }
-  if (closed) {
-    subscription.close();
-    return;
-  }
-  const finished = terminalRunEvent(initialRun);
-  if (finished) {
-    finishing = true;
-    try {
-      await writeChatEvent(stream, { type: 'replay_truncated', reason: 'terminal_missing' });
-      await writeChatEvent(stream, finished);
-    } catch (err) {
-      log.error({ err, runId }, domain.labels.writeFailed);
+  };
+  const emitTerm = (ev: ChatEvent) =>
+    stopWith(() => writeSafe({ type: 'replay_truncated', reason: 'terminal_missing' }, ev));
+  const sched = () => {
+    if (!s.closed && !finishing) s.timer = setTimeout(() => void recheck(), RECHECK_MS);
+  };
+  const recheck = async () => {
+    s.timer = undefined;
+    const cur = await d.load().catch(() => null);
+    if (!cur) {
+      log.warn({ runId }, `${d.prefix} recheck failed`);
+      return sched();
     }
-    finish();
-    return;
+    if (s.closed || finishing) return;
+    if (cur.kind === 'unavailable') return stopWith(() => unavail(cur.reason));
+    const missed = terminalRunEvent(cur.run);
+    return missed ? emitTerm(missed) : sched();
+  };
+  const errEv: ChatEvent = { type: 'error', message: STREAM_INTERRUPTED_MESSAGE };
+  const onEvent = async (ev: ChatEvent) => {
+    if (s.closed || finishing) return;
+    if (d.guard) {
+      const v = await d.guard().catch(() => 'error' as const);
+      if (v === 'error') {
+        log.error({ runId }, `${d.prefix} membership check failed`);
+        return stopWith(() => writeSafe(errEv));
+      }
+      if (s.closed || finishing) return;
+      if (v === 'forbidden') return stopWith(() => unavail('forbidden'));
+    }
+    const term = ev.type === 'run_finished' || ev.type === 'error' || ev.type === 'run_unavailable';
+    if (term) finishing = true;
+    if (!(await writeSafe(ev)) || term) s.finish();
+  };
+  try {
+    s.sub = await subscribeRun(runId, onEvent, s.subAbort.signal);
+  } catch (err) {
+    log.error({ err, runId }, `${d.prefix} subscribe failed`);
+    await writeChatEvent(stream, errEv).catch(() => {});
+    return s.finish();
   }
-  scheduleRecheck();
-  await ended;
+  if (s.closed) return s.sub.close();
+  const fin = terminalRunEvent(initialRun);
+  if (fin) return emitTerm(fin);
+  sched();
+  await s.ended;
 }

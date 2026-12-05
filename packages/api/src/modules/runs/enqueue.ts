@@ -11,163 +11,100 @@ export function failRunEnqueue(cause?: unknown): never {
     cause === undefined ? {} : { cause },
   );
 }
-
-async function failQueuedRunEnqueue(db: Database, runId: string): Promise<boolean> {
-  return (
-    (await repo.runs.failUnstartedRun(
-      db,
-      runId,
-      { error: '消息入队失败，请重新发送。', errorKind: 'infra', includeNeverStarted: false },
-      async (tx, row) => {
-        if (row.channelId !== null) {
-          await repo.runs.requeueUndeliveredInstructionWakes(tx, {
-            runId: row.id,
-            agentId: row.agentId,
-          });
-        }
-      },
-    )) !== undefined
-  );
-}
-
+const FAIL_O = {
+  error: '消息入队失败，请重新发送。',
+  errorKind: 'infra' as const,
+  includeNeverStarted: false,
+};
 export async function cleanupQueuedRunEnqueue(
   db: Database,
   log: Logger,
   runId: string,
-  message: string,
+  msg: string,
   extra?: Record<string, unknown>,
-): Promise<boolean> {
+) {
   try {
-    return await failQueuedRunEnqueue(db, runId);
+    const row = await repo.runs.failUnstartedRun(db, runId, FAIL_O, async (tx, r) => {
+      if (r.channelId !== null)
+        await repo.runs.requeueUndeliveredInstructionWakes(tx, { runId: r.id, agentId: r.agentId });
+    });
+    return row !== undefined;
   } catch (err) {
-    log.warn({ err, runId, ...extra }, message);
+    log.warn({ err, runId, ...extra }, msg);
     return false;
   }
 }
-
+type RollbackOpts = {
+  cleanupMessage?: string;
+  removeJobOnFailure?: boolean;
+  errorMessage?: string;
+  onEnqueueError?: (err: unknown) => void;
+  onRolledBack?: (err: unknown) => Promise<void>;
+};
 export async function enqueueRunOrRollback(
-  deps: { db: Database; log: Logger },
+  d: { db: Database; log: Logger },
   payload: Parameters<ReturnType<typeof getQueue>['add']>[1],
-  options?: {
-    cleanupMessage?: string;
-    removeJobOnFailure?: boolean;
-    errorMessage?: string;
-    onEnqueueError?: (err: unknown) => void;
-    onRolledBack?: (err: unknown) => Promise<void>;
-  },
-): Promise<void> {
-  const queue = getQueue();
+  o?: RollbackOpts,
+) {
+  const q = getQueue();
   try {
-    await queue.add('run', payload, runEnqueueOptions(payload.runId));
+    await q.add('run', payload, runEnqueueOptions(payload.runId));
   } catch (err) {
-    options?.onEnqueueError?.(err);
-    const failed = await cleanupQueuedRunEnqueue(
-      deps.db,
-      deps.log,
-      payload.runId,
-      options?.cleanupMessage ?? 'run enqueue failure cleanup failed',
-    );
-    if (failed) {
-      if (options?.removeJobOnFailure) {
-        await queue
+    o?.onEnqueueError?.(err);
+    const msg = o?.cleanupMessage ?? 'run enqueue failure cleanup failed';
+    if (await cleanupQueuedRunEnqueue(d.db, d.log, payload.runId, msg)) {
+      if (o?.removeJobOnFailure)
+        await q
           .getJob(payload.runId)
-          .then((job) => job?.remove())
-          .catch(() => undefined);
-      }
-      await options?.onRolledBack?.(err);
+          .then((j) => j?.remove())
+          .catch(() => {});
+      await o?.onRolledBack?.(err);
     }
-    if (options?.errorMessage !== undefined) {
-      fail('SERVICE_UNAVAILABLE', options.errorMessage, { cause: err });
-    }
+    if (o?.errorMessage !== undefined) fail('SERVICE_UNAVAILABLE', o.errorMessage, { cause: err });
     failRunEnqueue(err);
   }
 }
-
 export async function enqueueRunJob(
-  deps: { db: Database; log: Logger; requestId: string },
+  d: { db: Database; log: Logger; requestId: string },
   job: { runId: string; agentId: string; conversationId: string; prompt: string },
-): Promise<void> {
-  const markEnqueueFailed = async (runId: string) => {
-    try {
-      await failQueuedRunEnqueue(deps.db, runId);
-    } catch {
-      deps.log.warn({ runId }, 'chat enqueue failure cleanup failed');
-    }
+) {
+  const [q, id] = [getQueue(), job.runId];
+  const markFail = () =>
+    cleanupQueuedRunEnqueue(d.db, d.log, id, 'chat enqueue failure cleanup failed');
+  const abort = async (): Promise<never> => {
+    await markFail();
+    return failRunEnqueue();
   };
-  const recoverEnqueuedRun = async () => {
-    await repo.chat.requeueInfraFailedRun(deps.db, job.runId);
+  const recover = () => repo.chat.requeueInfraFailedRun(d.db, id).then(() => {});
+  const peek = async () => {
+    const j = await q.getJob(id);
+    return j == null ? null : { j, st: await j.getState() };
   };
-  const queue = getQueue();
-  let existing: Awaited<ReturnType<typeof queue.getJob>>;
-  try {
-    existing = await queue.getJob(job.runId);
-  } catch {
-    await markEnqueueFailed(job.runId);
-    failRunEnqueue();
-  }
-  if (existing != null) {
-    let state: Awaited<ReturnType<typeof existing.getState>>;
-    try {
-      state = await existing.getState();
-    } catch {
-      await markEnqueueFailed(job.runId);
-      failRunEnqueue();
-    }
-    if (isActiveJobState(state)) return recoverEnqueuedRun();
-    if (state === 'completed' || state === 'failed') {
-      try {
-        await existing.remove();
-      } catch {
-        let current: Awaited<ReturnType<typeof queue.getJob>>;
-        try {
-          current = await queue.getJob(job.runId);
-        } catch {
-          await markEnqueueFailed(job.runId);
-          failRunEnqueue();
-        }
-        if (current != null) {
-          let currentState: Awaited<ReturnType<typeof current.getState>>;
-          try {
-            currentState = await current.getState();
-          } catch {
-            await markEnqueueFailed(job.runId);
-            failRunEnqueue();
-          }
-          if (isActiveJobState(currentState)) return recoverEnqueuedRun();
-          await markEnqueueFailed(job.runId);
-          failRunEnqueue();
-        }
+  const load = () => peek().catch(abort);
+  const found = await load();
+  if (found) {
+    if (isActiveJobState(found.st)) return recover();
+    if (found.st === 'completed' || found.st === 'failed') {
+      const ok = await found.j.remove().then(
+        () => true,
+        () => false,
+      );
+      if (!ok) {
+        const cur = await load();
+        if (cur) return isActiveJobState(cur.st) ? recover() : abort();
       }
     }
   }
   try {
-    await queue.add(
-      'run',
-      {
-        runId: job.runId,
-        agentId: job.agentId,
-        conversationId: job.conversationId,
-        prompt: job.prompt,
-        requestId: deps.requestId,
-      },
-      runEnqueueOptions(job.runId),
-    );
+    await q.add('run', { ...job, requestId: d.requestId }, runEnqueueOptions(id));
   } catch {
-    const active = async (): Promise<boolean> => {
-      const queued = await queue.getJob(job.runId);
-      return queued != null && isActiveJobState(await queued.getState());
-    };
+    const active = () => peek().then((r) => r != null && isActiveJobState(r.st));
     const raced = await active().catch(() => null);
-    if (raced === null) {
-      await markEnqueueFailed(job.runId);
-      failRunEnqueue();
-    }
+    if (raced === null) return abort();
     if (!raced) {
-      await markEnqueueFailed(job.runId);
-      if (!(await active().catch(() => false))) {
-        failRunEnqueue();
-      }
+      await markFail();
+      if (!(await active().catch(() => false))) failRunEnqueue();
     }
   }
-  await recoverEnqueuedRun();
+  await recover();
 }

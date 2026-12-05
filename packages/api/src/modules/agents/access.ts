@@ -3,25 +3,19 @@ import { repo } from '@agentport/db';
 import { grantDependencies, type PermissionId } from '@agentport/shared';
 import { authorize } from '../../http/access.js';
 import type { RequestContext } from '../../http/context.js';
+
 export async function authorizeAgent(
   context: RequestContext,
   row: repo.agents.AgentRow,
   permissionIds: PermissionId | PermissionId[],
 ): Promise<void> {
-  const ids = Array.isArray(permissionIds) ? permissionIds : [permissionIds];
-  for (const permissionId of ids) {
-    await authorize(context, permissionId, {
-      agentId: row.id,
-      createdBy: row.createdBy,
-    });
-    for (const dependency of grantDependencies(permissionId)) {
-      await authorize(context, dependency, {
-        agentId: row.id,
-        createdBy: row.createdBy,
-      });
-    }
+  const res = { agentId: row.id, createdBy: row.createdBy };
+  for (const id of Array.isArray(permissionIds) ? permissionIds : [permissionIds]) {
+    await authorize(context, id, res);
+    for (const dep of grantDependencies(id)) await authorize(context, dep, res);
   }
 }
+
 export async function authorizedAgent(
   context: RequestContext,
   id: string,

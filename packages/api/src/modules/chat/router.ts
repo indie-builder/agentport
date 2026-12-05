@@ -1,363 +1,190 @@
 import { cp, rm } from 'node:fs/promises';
 import { chatContract } from '@agentport/contract/chat';
-import {
-  copyConversationInputs,
-  copyConversationOutputs,
-  fail,
-  notFound,
-  removeConversationInputs,
-  removeConversationOutputs,
-  sdkSessionDir,
-  sessionSandboxDir,
-} from '@agentport/core';
-import { newId, repo, schema } from '@agentport/db';
-import { implement } from '@orpc/server';
-import { eq } from 'drizzle-orm';
+import * as C from '@agentport/core';
+import { fail, notFound } from '@agentport/core';
+import { newId, repo } from '@agentport/db';
 import { accessFilter, authorize, authorizeObject, requireUser } from '../../http/access.js';
-import { actorOf, type RequestContext } from '../../http/context.js';
-import { cursorOption, invalidCursor, requireCursorPage } from '../../http/pagination.js';
+import { domainAudit } from '../../http/audit.js';
+import type { RequestContext as Ctx } from '../../http/context.js';
+import { requireFound, routerFor } from '../../http/orpc.js';
+import { cursorOption, invalidCursor, mapPage, requireCursorPage } from '../../http/pagination.js';
+import { isoDates, omitIso, pickIso, toIso } from '../../lib/iso.js';
 import { authorizeRun } from '../runs/access.js';
 import { cancelAgentRun } from '../runs/cancel-run.js';
 import { terminalRunEvent } from '../runs/events.js';
-import { loadReadableConversation, loadWritableConversation } from './access.js';
-import { chatStateRouter } from './openui-state.js';
-import { chatToolsRouter } from './openui-tools.js';
-import { chatOutputsRouter } from './outputs.js';
-import {
-  deleteConversationWithSandboxes,
-  deleteCreatedConversation,
-  regenerateLastRun,
-  startRun,
-} from './use-cases.js';
+import * as A from './access.js';
+import { chatOpenuiRouter } from './openui.js';
+import * as U from './use-cases.js';
 
-const chatRepo = repo.chat;
+const chat = repo.chat;
+const os = routerFor(chatContract);
+const [auditConv, auditRun] = [domainAudit('conversation'), domainAudit('agent.run')];
+const CONV_KEYS = ['id', 'agentId', 'title', 'createdAt'] as const;
+const MSG_OMIT = ['senderBusinessId', 'sdkMessageUuid', 'channelMessageId'] as const;
+const RM_OPT = { recursive: true, force: true };
 
-const os = implement(chatContract).$context<RequestContext>();
-const chatMainRouter = {
-  startRun: os.startRun.handler(async ({ input, context }) => {
-    const result = await startRun(requireUser(context), input.body, {
-      db: context.db,
-      client: context.client,
-      config: context.config,
-      log: context.log,
-      requestId: context.requestId,
-      authorize: (permissionId, resource, message) =>
-        message === undefined
-          ? authorize(context, permissionId, resource)
-          : authorizeObject(context, permissionId, resource, message),
-    });
-    return result === null
-      ? { status: 204 as const, body: undefined }
-      : { status: 202 as const, body: result };
-  }),
-  regenerate: os.regenerate.handler(async ({ input, context }) => {
-    const result = await regenerateLastRun(requireUser(context), input.params.conversationId, {
-      db: context.db,
-      client: context.client,
-      config: context.config,
-      log: context.log,
-      requestId: context.requestId,
-      authorize: (permissionId, resource, message) =>
-        message === undefined
-          ? authorize(context, permissionId, resource)
-          : authorizeObject(context, permissionId, resource, message),
-    });
-    return { status: 202 as const, body: result };
-  }),
-  searchConversations: os.searchConversations.handler(async ({ input, context }) => {
-    const { cursor, ...query } = input.query;
-    const result = await chatRepo.searchConversations(context.db, {
-      ...query,
-      ...(cursor === undefined ? {} : { before: cursor }),
-      access: accessFilter(context, 'conversations.read'),
-    });
-    if (result === null) invalidCursor();
-    return {
-      items: result.items.map(({ updatedAt, ...item }) => ({
-        ...item,
-        updatedAt: updatedAt.toISOString(),
-      })),
-      nextCursor: result.nextBefore,
-    };
-  }),
-  conversation: os.conversation.handler(async ({ input, context }) => {
-    const conversation = await loadReadableConversation(context, input.params.id);
-    const { limit, cursor } = input.query;
-    const page = requireCursorPage(
-      await chatRepo.listMessagePage(context.db, conversation.id, { limit, cursor }),
-    );
-    const messages = page.items.reverse();
-    const runMetrics = (
-      await chatRepo.listRunMetrics(context.db, [
-        ...new Set(messages.flatMap((message) => (message.runId ? [message.runId] : []))),
-      ])
-    ).map((run) => ({
-      runId: run.id,
-      status: run.status,
-      turns: run.turns,
-      durationMs: run.latencyMs,
-      tokens:
-        run.inputTokens === null && run.outputTokens === null
-          ? null
-          : (run.inputTokens ?? 0) + (run.outputTokens ?? 0),
-      costUsd: run.costUsd === null ? null : Number(run.costUsd),
-      error: run.error,
-      endedAt: run.endedAt?.toISOString() ?? null,
-    }));
-    return {
-      conversation: {
-        id: conversation.id,
-        agentId: conversation.agentId,
-        title: conversation.title,
-        createdAt: conversation.createdAt.toISOString(),
-      },
-      messages: messages.map((message) => ({
-        id: message.id,
-        conversationId: message.conversationId,
-        role: message.role,
-        content: message.content,
-        runId: message.runId,
-        createdAt: message.createdAt.toISOString(),
-        uiFormat: message.uiFormat as 'markdown' | 'openui',
-        uiProgram: message.uiProgram,
-        uiState: message.uiState,
-      })),
-      runMetrics,
-      nextCursor: page.nextCursor,
-    };
-  }),
-  renameConversation: os.renameConversation.handler(async ({ input, context }) => {
-    await loadWritableConversation(context, input.params.id);
-    const conversation = await chatRepo.renameConversation(context.db, {
-      id: input.params.id,
-      title: input.body.title,
-      access: accessFilter(context, 'conversations.update'),
-    });
-    if (!conversation) notFound('conversation');
-    await repo.audit.writeAudit(context.db, context.log, {
-      actor: actorOf(context),
-      action: 'conversation.renamed',
-      target: conversation.id,
-      input: { fields: ['title'] },
-      status: 'ok',
-      requestId: context.requestId,
-    });
-    return {
-      id: conversation.id,
-      agentId: conversation.agentId,
-      title: conversation.title,
-      createdAt: conversation.createdAt.toISOString(),
-    };
-  }),
-  cancelRun: os.cancelRun.handler(async ({ input, context }) => {
-    const { runId } = input.params;
-    const run = await authorizeRun(context, runId, 'runs.cancel');
-    if (terminalRunEvent(run) === null && (await cancelAgentRun(context, runId)) !== null) {
-      await repo.audit.writeAudit(context.db, context.log, {
-        actor: actorOf(context),
-        action: 'agent.run.cancelled',
-        target: runId,
-        status: 'ok',
-        requestId: context.requestId,
-      });
+const runDeps = (c: Ctx): U.StartRunDependencies => {
+  const { db, client, config, log, requestId } = c;
+  const auth: U.StartRunDependencies['authorize'] = (p, r, m) =>
+    m === undefined ? authorize(c, p, r) : authorizeObject(c, p, r, m);
+  return { db, client, config, log, requestId, authorize: auth };
+};
+
+async function copyBranchFiles(
+  c: Ctx,
+  uid: string,
+  srcId: string,
+  res: NonNullable<Awaited<ReturnType<typeof chat.branchConversation>>>,
+) {
+  const [root, tid] = [c.config.WORKSPACES_DIR, res.conversation.id];
+  const slug = await repo.agents.findAgentSlug(c.db, res.conversation.agentId);
+  if (slug === null) return;
+  const base = { root, slug, sourceConversationId: srcId, targetConversationId: tid };
+  const runStep = async (reason: string, errMsg: string, fn: () => Promise<unknown>) => {
+    try {
+      await fn();
+    } catch (err) {
+      c.log.warn({ err, conversationId: tid }, reason);
+      const onErr = (e: unknown) => {
+        const msg = 'branch rollback deletion failed; keeping runtime files';
+        c.log.warn({ err: e, conversationId: tid }, msg);
+        return null;
+      };
+      if ((await U.deleteCreatedConversation(c, tid, uid).catch(onErr)) !== null) {
+        const drop = { root, slug, conversationId: tid };
+        await rm(C.sdkSessionDir(root, slug, tid), RM_OPT).catch(() => {});
+        await C.removeConversationOutputs(drop).catch(() => {});
+        await C.removeConversationInputs(drop).catch(() => {});
+      }
+      fail('CONFLICT', errMsg);
     }
+  };
+  if (res.copied > 0) {
+    const m = '该会话的 SDK 会话记录不可用，无法按历史点分支；请重新对话后再试';
+    const [sDir, tDir] = [C.sdkSessionDir(root, slug, srcId), C.sdkSessionDir(root, slug, tid)];
+    await runStep('sdk session copy failed', m, () => cp(sDir, tDir, RM_OPT));
+  }
+  const mOut = '该会话的历史成果不可用，无法按历史点分支；请稍后重试';
+  await runStep('conversation output copy failed', mOut, () =>
+    C.copyConversationOutputs({ ...base, messageIds: res.messageIds }),
+  );
+  const mIn = '该会话的历史附件不可用，无法按历史点分支；请稍后重试';
+  await runStep('conversation input copy failed', mIn, async () => {
+    const attachmentIds = await chat.attachmentIdsForMessages(c.db, Object.keys(res.messageIds));
+    if (attachmentIds.length) await C.copyConversationInputs({ ...base, attachmentIds });
+  });
+}
+
+const chatMainRouter = {
+  startRun: os.startRun.handler(async ({ input: { body }, context: c }) => {
+    const res = await U.startRun(requireUser(c), body, runDeps(c));
+    return res === null
+      ? { status: 204 as const, body: undefined }
+      : { status: 202 as const, body: res };
+  }),
+  regenerate: os.regenerate.handler(async ({ input: i, context: c }) => {
+    const body = await U.regenerateLastRun(requireUser(c), i.params.conversationId, runDeps(c));
+    return { status: 202 as const, body };
+  }),
+  searchConversations: os.searchConversations.handler(async ({ input: i, context: c }) => {
+    const { cursor, ...rest } = i.query;
+    const access = accessFilter(c, 'conversations.read');
+    const bef = cursor ? { before: cursor } : {};
+    const res = await chat.searchConversations(c.db, { ...rest, ...bef, access });
+    if (!res) invalidCursor();
+    return { items: res.items.map((x) => isoDates(x)), nextCursor: res.nextBefore };
+  }),
+  conversation: os.conversation.handler(async ({ input: i, context: c }) => {
+    const conv = await A.loadReadableConversation(c, i.params.id);
+    const page = await chat.listMessagePage(c.db, conv.id, i.query);
+    const { items, nextCursor } = requireCursorPage(page);
+    const msgs = items.reverse();
+    const runIds = [...new Set(msgs.flatMap((m) => (m.runId ? [m.runId] : [])))];
+    const runMetrics = (await chat.listRunMetrics(c.db, runIds)).map((r) => {
+      const { id: runId, status, turns, latencyMs: durationMs, error } = r;
+      const [inp, out] = [r.inputTokens, r.outputTokens];
+      const tokens = inp === null && out === null ? null : (inp ?? 0) + (out ?? 0);
+      const [costUsd, endedAt] = [r.costUsd === null ? null : Number(r.costUsd), toIso(r.endedAt)];
+      return { runId, status, turns, durationMs, tokens, costUsd, error, endedAt };
+    });
+    const conversation = pickIso(conv, CONV_KEYS);
+    const messages = msgs.map((m) => omitIso(m, MSG_OMIT));
+    return { conversation, messages, runMetrics, nextCursor };
+  }),
+  renameConversation: os.renameConversation.handler(async ({ input: i, context: c }) => {
+    await A.loadWritableConversation(c, i.params.id);
+    const access = accessFilter(c, 'conversations.update');
+    const opts = { id: i.params.id, title: i.body.title, access };
+    const conv = requireFound(await chat.renameConversation(c.db, opts), 'conversation');
+    await auditConv(c, 'renamed', conv.id, { fields: ['title'] });
+    return pickIso(conv, CONV_KEYS);
+  }),
+  cancelRun: os.cancelRun.handler(async ({ input: { params: p }, context: c }) => {
+    const run = await authorizeRun(c, p.runId, 'runs.cancel');
+    if (terminalRunEvent(run) === null && (await cancelAgentRun(c, p.runId)) !== null)
+      await auditRun(c, 'cancelled', p.runId);
     return { ok: true };
   }),
-  branchConversation: os.branchConversation.handler(async ({ input, context }) => {
-    await loadReadableConversation(context, input.params.id);
-    const principal = requireUser(context);
-    await authorize(context, 'conversations.create', {
-      createdBy: principal.businessId,
-    });
-    const result = await chatRepo.branchConversation(context.db, {
-      id: newId('conversation'),
-      conversationId: input.params.id,
-      subject: { kind: 'user', businessId: principal.businessId },
-      ...(input.body.fromMessageId === undefined
-        ? {}
-        : { fromMessageId: input.body.fromMessageId }),
-    });
-    if (!result) notFound('conversation', '会话或分支点不存在，可能已被删除；请刷新后重试');
-    const [agent] = await context.db
-      .select({ slug: schema.agents.slug })
-      .from(schema.agents)
-      .where(eq(schema.agents.id, result.conversation.agentId))
-      .limit(1);
-    const sourceDir = agent
-      ? sdkSessionDir(context.config.WORKSPACES_DIR, agent.slug, input.params.id)
-      : null;
-    const targetDir = agent
-      ? sdkSessionDir(context.config.WORKSPACES_DIR, agent.slug, result.conversation.id)
-      : null;
-    const rollback = async (reason: string, err: unknown): Promise<void> => {
-      context.log.warn({ err, conversationId: result.conversation.id }, reason);
-      const compensated = await deleteCreatedConversation(
-        context,
-        result.conversation.id,
-        principal.businessId,
-      ).catch((compensationErr: unknown) => {
-        context.log.warn(
-          { err: compensationErr, conversationId: result.conversation.id },
-          'branch rollback deletion failed; keeping runtime files',
-        );
-        return null;
-      });
-      if (compensated === null) return;
-      if (targetDir !== null) {
-        await rm(targetDir, { recursive: true, force: true }).catch(() => undefined);
-      }
-      if (agent !== undefined) {
-        await removeConversationOutputs({
-          root: context.config.WORKSPACES_DIR,
-          slug: agent.slug,
-          conversationId: result.conversation.id,
-        }).catch(() => undefined);
-        await removeConversationInputs({
-          root: context.config.WORKSPACES_DIR,
-          slug: agent.slug,
-          conversationId: result.conversation.id,
-        }).catch(() => undefined);
-      }
-    };
-    if (sourceDir !== null && targetDir !== null && result.copied > 0) {
-      try {
-        await cp(sourceDir, targetDir, { recursive: true, force: true });
-      } catch (err) {
-        await rollback('sdk session copy failed', err);
-        return fail('CONFLICT', '该会话的 SDK 会话记录不可用，无法按历史点分支；请重新对话后再试');
-      }
-    }
-    if (agent !== undefined) {
-      try {
-        await copyConversationOutputs({
-          root: context.config.WORKSPACES_DIR,
-          slug: agent.slug,
-          sourceConversationId: input.params.id,
-          targetConversationId: result.conversation.id,
-          messageIds: result.messageIds,
-        });
-      } catch (err) {
-        await rollback('conversation output copy failed', err);
-        return fail('CONFLICT', '该会话的历史成果不可用，无法按历史点分支；请稍后重试');
-      }
-      try {
-        const attachmentIds = await chatRepo.attachmentIdsForMessages(
-          context.db,
-          Object.keys(result.messageIds),
-        );
-        if (attachmentIds.length > 0) {
-          await copyConversationInputs({
-            root: context.config.WORKSPACES_DIR,
-            slug: agent.slug,
-            sourceConversationId: input.params.id,
-            targetConversationId: result.conversation.id,
-            attachmentIds,
-          });
-        }
-      } catch (err) {
-        await rollback('conversation input copy failed', err);
-        return fail('CONFLICT', '该会话的历史附件不可用，无法按历史点分支；请稍后重试');
-      }
-    }
-    await repo.audit.writeAudit(context.db, context.log, {
-      actor: actorOf(context),
-      action: 'conversation.branched',
-      target: result.conversation.id,
-      input: { source: input.params.id, fromMessageId: input.body.fromMessageId ?? null },
-      status: 'ok',
-      requestId: context.requestId,
-    });
-    return {
-      id: result.conversation.id,
-      agentId: result.conversation.agentId,
-      title: result.conversation.title,
-      createdAt: result.conversation.createdAt.toISOString(),
-      parentId: result.conversation.parentId,
-      branchOfMessageId: result.conversation.branchOfMessageId,
-    };
+  branchConversation: os.branchConversation.handler(async ({ input: i, context: c }) => {
+    const [conversationId, fromMessageId] = [i.params.id, i.body.fromMessageId];
+    await A.loadReadableConversation(c, conversationId);
+    const uid = requireUser(c).businessId;
+    await authorize(c, 'conversations.create', { createdBy: uid });
+    const [id, subject] = [newId('conversation'), { kind: 'user' as const, businessId: uid }];
+    const fm = fromMessageId ? { fromMessageId } : {};
+    const res = await chat.branchConversation(c.db, { id, conversationId, subject, ...fm });
+    if (!res) notFound('conversation', '会话或分支点不存在，可能已被删除；请刷新后重试');
+    await copyBranchFiles(c, uid, conversationId, res);
+    const info = { source: conversationId, fromMessageId: fromMessageId ?? null };
+    await auditConv(c, 'branched', res.conversation.id, info);
+    return pickIso(res.conversation, [...CONV_KEYS, 'parentId', 'branchOfMessageId']);
   }),
-  listConversations: os.listConversations.handler(async ({ input, context }) => {
-    const { agentId, limit, cursor } = input.query;
-    const page = requireCursorPage(
-      await chatRepo.listConversations(context.db, {
-        ...(agentId === undefined ? {} : { agentId }),
-        ...cursorOption(cursor),
-        limit,
-        access: accessFilter(context, 'conversations.read'),
-      }),
+  listConversations: os.listConversations.handler(async ({ input: { query: q }, context: c }) => {
+    const [access, limit] = [accessFilter(c, 'conversations.read'), q.limit];
+    const f = { ...(q.agentId && { agentId: q.agentId }), ...cursorOption(q.cursor) };
+    const page = await chat.listConversations(c.db, { ...f, limit, access });
+    return mapPage(page, (r) =>
+      isoDates(r, { lastMessage: r.lastMessage && isoDates(r.lastMessage) }),
     );
-    return {
-      items: page.items.map((row) => ({
-        ...row,
-        createdAt: row.createdAt.toISOString(),
-        updatedAt: row.updatedAt.toISOString(),
-        lastMessage: row.lastMessage && {
-          ...row.lastMessage,
-          createdAt: row.lastMessage.createdAt.toISOString(),
-        },
-      })),
-      nextCursor: page.nextCursor,
-    };
+  }),
+  listOutputs: os.listOutputs.handler(async ({ input: i, context: c }) =>
+    A.listConvOutputs(c, await A.loadReadableConversation(c, i.params.id), i.query),
+  ),
+  output: os.output.handler(async ({ input: i, context: c }) => {
+    const conv = await A.loadReadableConversation(c, i.params.id);
+    const { file } = await A.readConvOutput(c, conv, i.params.runId, i.query.path, 'selection');
+    return { file };
   }),
 };
+
 export function createChatRouter(options?: { sessionCleanupTimeoutMs?: number | undefined }) {
-  return {
+  return os.router({
     ...chatMainRouter,
-    deleteConversation: os.deleteConversation.handler(async ({ input, context }) => {
-      await loadReadableConversation(context, input.params.id);
-      const deleted = await deleteConversationWithSandboxes({
-        client: context.client,
-        redisUrl: context.config.REDIS_URL,
-        deletion: {
-          id: input.params.id,
-          access: accessFilter(context, 'conversations.delete'),
-        },
-        ...(options?.sessionCleanupTimeoutMs === undefined
-          ? {}
-          : { sessionCleanupTimeoutMs: options.sessionCleanupTimeoutMs }),
-      });
-      if (deleted === null) notFound('conversation');
-      const agent = { slug: deleted.agentSlug };
-      await Promise.all([
-        rm(sdkSessionDir(context.config.WORKSPACES_DIR, agent.slug, deleted.id), {
-          recursive: true,
-          force: true,
-        }).catch((err: unknown) => {
-          context.log.warn({ err, conversationId: deleted.id }, 'sdk session cleanup failed');
-        }),
-        rm(sessionSandboxDir(context.config.WORKSPACES_DIR, agent.slug, deleted.id), {
-          recursive: true,
-          force: true,
-        }).catch((err: unknown) => {
-          context.log.warn({ err, conversationId: deleted.id }, 'session sandbox cleanup failed');
-        }),
-        removeConversationOutputs({
-          root: context.config.WORKSPACES_DIR,
-          slug: agent.slug,
-          conversationId: deleted.id,
-        }).catch((err: unknown) => {
-          context.log.warn({ err, conversationId: deleted.id }, 'output cleanup failed');
-        }),
-        removeConversationInputs({
-          root: context.config.WORKSPACES_DIR,
-          slug: agent.slug,
-          conversationId: deleted.id,
-        }).catch((err: unknown) => {
-          context.log.warn({ err, conversationId: deleted.id }, 'input cleanup failed');
-        }),
-      ]);
-      await repo.audit.writeAudit(context.db, context.log, {
-        actor: actorOf(context),
-        action: 'conversation.deleted',
-        target: input.params.id,
-        input: { fields: [] },
-        status: 'ok',
-        requestId: context.requestId,
-      });
+    deleteConversation: os.deleteConversation.handler(async ({ input: i, context: c }) => {
+      await A.loadReadableConversation(c, i.params.id);
+      const tmo = options?.sessionCleanupTimeoutMs;
+      const deletion = { id: i.params.id, access: accessFilter(c, 'conversations.delete') };
+      const base = { client: c.client, redisUrl: c.config.REDIS_URL, deletion };
+      const opt = tmo !== undefined ? { sessionCleanupTimeoutMs: tmo } : {};
+      const del = requireFound(
+        await U.deleteConversationWithSandboxes({ ...base, ...opt }),
+        'conversation',
+      );
+      const [root, slug, id] = [c.config.WORKSPACES_DIR, del.agentSlug, del.id];
+      const warn = (msg: string) => (err: unknown) => c.log.warn({ err, conversationId: id }, msg);
+      const dir = { root, slug, conversationId: id };
+      const drop = [
+        rm(C.sdkSessionDir(root, slug, id), RM_OPT).catch(warn('sdk session cleanup failed')),
+        rm(C.sessionSandboxDir(root, slug, id), RM_OPT).catch(
+          warn('session sandbox cleanup failed'),
+        ),
+        C.removeConversationOutputs(dir).catch(warn('output cleanup failed')),
+        C.removeConversationInputs(dir).catch(warn('input cleanup failed')),
+      ];
+      await Promise.all(drop);
+      await auditConv(c, 'deleted', i.params.id, { fields: [] });
       return undefined;
     }),
-    ...chatStateRouter,
-    ...chatToolsRouter,
-    ...chatOutputsRouter,
-  };
+    ...chatOpenuiRouter,
+  });
 }

@@ -1,494 +1,455 @@
 import { channelsContract } from '@agentport/contract/channels';
-import {
-  ACCOUNT_NOT_FOUND_MESSAGE,
-  fail,
-  removeChannelInputs,
-  writeChannelAttachments,
-} from '@agentport/core';
+import * as C from '@agentport/core';
+import { fail } from '@agentport/core';
 import { idSuffix, newId, repo } from '@agentport/db';
-import {
-  CHANNEL_MAX_WAKE_AGENTS,
-  type Channel,
-  type ChannelAgentBinding,
-  type ChannelDetail,
-  type ChannelListItem,
-  type ChannelMember,
-} from '@agentport/shared';
-import { implement } from '@orpc/server';
+import * as S from '@agentport/shared';
 import { authorizeObject, requireUser } from '../../http/access.js';
-import { actorOf, type RequestContext } from '../../http/context.js';
-import { CHANNEL_MEMBER_MISSING_MESSAGE, CHANNEL_NOT_FOUND_MESSAGE } from '../../http/errors.js';
-import { cursorOption, requireCursorPage } from '../../http/pagination.js';
-import { getQueue } from '../../queue/producer.js';
+import { domainAudit } from '../../http/audit.js';
+import { actorOf, type RequestContext as Ctx } from '../../http/context.js';
+import * as E from '../../http/errors.js';
+import { routerFor } from '../../http/orpc.js';
+import { cursorOption, mapPage } from '../../http/pagination.js';
+import { isoDates, omitIso, toIso } from '../../lib/iso.js';
+import * as O from '../../lib/outputs.js';
+import { publishChannelEventSafely } from '../../queue/producer.js';
+import { listConvOutputs, loadReadableConversation } from '../chat/access.js';
+import { recheckRunApproval } from '../runs/approval-policy.js';
+import { cancelAgentRun } from '../runs/cancel-run.js';
 import { requireRunQueueCapacity } from '../runs/capacity.js';
-import { auditChannelRead, channelSubject } from './access.js';
-import { channelsApprovalsRouter } from './approvals.js';
-import { cancelRunBatch, channelsControlRouter } from './control.js';
-import { channelsHandoffRouter } from './handoff.js';
-import { publishChannelMessageSafely } from './publish.js';
-import { channelsRunsRouter } from './runs.js';
-import { dispatchChannelWakes } from './wakes.js';
+import { toRunDetail } from '../runs/events.js';
+import { answerRunQuestion } from '../runs/questions.js';
+import { auditChRead, memberRun, pubChMsg, readChOutput, runConv, sub } from './helpers.js';
+import { dispatchMessageWakes } from './wakes.js';
 
-const AGENT_BINDING_FORBIDDEN = '当前频道角色无权管理智能体绑定';
-const MEMBER_FORBIDDEN = '当前频道角色无权管理成员';
+const ch = repo.channels;
+const os = routerFor(channelsContract);
+const [audit, auditRun] = [domainAudit('channel'), domainAudit('agent.run')];
+const uid = (c: Ctx) => requireUser(c).businessId;
+const toBinding = (r: repo.channels.ChannelAgentBindingRow) => omitIso(r, ['contextSeq']);
+const toApr = (r: repo.channels.ChannelApprovalItem) => omitIso(r, ['deniedAt']);
+const own = (v: string) => ({ owner_only: `仅频道 owner 可以${v} owner` });
+const [BIND_FORB, MEM_FORB] = ['当前频道角色无权管理智能体绑定', '当前频道角色无权管理成员'];
+const [MEM_MISS, BIND_MISS] = [{ member: '成员不存在' }, { agent: '智能体绑定不存在' }];
+const [VIEWER_POST, VIEWER_HO] = ['viewer 不能发言', 'viewer 不能发起交接'];
+const SRC_RUN_MISS = '来源运行不存在，可能已被删除';
+const APR_CF = {
+  decided: '该审批请求已被其他成员处理，请刷新后重试',
+  decision_changed: '工具审批判定已变更，请让智能体重新发起',
+  expired: '该审批请求已过期，请让智能体重新发起',
+} as const;
 
-const channelRepo = repo.channels;
-function toChannel(row: repo.channels.ChannelRow): Channel {
-  return {
-    id: row.id,
-    name: row.name,
-    description: row.description,
-    createdBy: row.createdBy,
-    archivedAt: row.archivedAt?.toISOString() ?? null,
-    createdAt: row.createdAt.toISOString(),
-    updatedAt: row.updatedAt.toISOString(),
-  };
+type StdRes =
+  | { kind: 'ok' }
+  | { kind: 'not_found'; target?: string }
+  | { kind: 'forbidden'; reason?: string }
+  | { kind: 'conflict'; reason?: string };
+type MsgMap = string | Record<string, string>;
+const pickMsg = (m: MsgMap | undefined, k: string | undefined, fb: string) =>
+  typeof m === 'string' ? m : (k && m?.[k]) || fb;
+function okOrFail<T extends StdRes>(r: T, fb?: MsgMap, nf?: MsgMap, cf?: MsgMap) {
+  if (r.kind === 'ok') return r as Extract<T, { kind: 'ok' }>;
+  if (r.kind === 'not_found') fail('NOT_FOUND', pickMsg(nf, r.target, E.CHANNEL_NOT_FOUND_MESSAGE));
+  if (r.kind === 'forbidden') fail('FORBIDDEN', pickMsg(fb, r.reason, MEM_FORB));
+  fail('CONFLICT', pickMsg(cf, r.reason, '操作冲突'));
 }
-function toMember(row: repo.channels.ChannelMemberRow): ChannelMember {
-  return {
-    channelId: row.channelId,
-    businessId: row.businessId,
-    role: row.role,
-    lastReadSeq: row.lastReadSeq,
-    name: row.name,
-    image: row.image,
-    createdAt: row.createdAt.toISOString(),
-  };
+const clip = (v: string, max: number) => {
+  const arr = Array.from(v);
+  return arr.length <= max ? v : arr.slice(0, max).join('');
+};
+type AuditIn = Parameters<typeof repo.audit.writeAudit>[2];
+type AuditEv = Omit<AuditIn, 'actor' | 'action' | 'status' | 'requestId'> & {
+  status?: 'ok' | 'error';
+};
+const auditFull = (c: Ctx, action: string, ev: AuditEv) => {
+  const base = { actor: actorOf(c), action, status: 'ok' as const, requestId: c.requestId };
+  return repo.audit.writeAudit(c.db, c.log, { ...base, ...ev });
+};
+const auditMem = (c: Ctx, act: string, target: string, subId: string, input: unknown) =>
+  auditFull(c, `channel.member.${act}`, { target, subjectBusinessId: subId, input });
+const reqManage = async (c: Ctx, id: string) =>
+  okOrFail(await ch.getChannelManageAccess(c.db, sub(c), id), BIND_FORB);
+
+async function cancelChRun(c: Ctx, channelId: string, r: repo.channels.ControlRun, notify = false) {
+  if (!S.isActiveRunStatus(r.status)) return false;
+  const res = await cancelAgentRun(c, r.id);
+  if (res === 'queued') {
+    const { id: runId, agentId } = r;
+    const ev = S.channelRunFinishedEvent({ channelId, runId, agentId, status: 'cancelled' });
+    await publishChannelEventSafely(c.log, channelId, ev, { runId });
+    if (notify) {
+      const body = '运行已停止，打开运行详情查看状态。';
+      const o = { channelId, agentId, runId, allowArchived: true, body };
+      const pub = (n: Awaited<ReturnType<typeof ch.postSystemMessage>>) =>
+        n && pubChMsg(c.log, channelId, ch.toChannelMessage(n), { runId });
+      const warn = (err: unknown) => c.log.warn({ err, runId }, 'channel stop notice failed');
+      await ch.postSystemMessage(c.db, o).then(pub, warn);
+    }
+  }
+  return res !== null;
 }
-function toBinding(row: repo.channels.ChannelAgentBindingRow): ChannelAgentBinding {
-  return {
-    channelId: row.channelId,
-    agentId: row.agentId,
-    conversationId: row.conversationId,
-    status: row.status,
-    autoWakeOnAll: row.autoWakeOnAll,
-    addedBy: row.addedBy,
-    createdAt: row.createdAt.toISOString(),
-  };
-}
-function toListItem(row: repo.channels.ChannelListItemRow): ChannelListItem {
-  return {
-    ...toChannel(row),
-    role: row.role,
-    lastReadSeq: row.lastReadSeq,
-    unreadCount: row.unreadCount,
-    memberCount: row.memberCount,
-    agentCount: row.agentCount,
-    lastMessage:
-      row.lastMessage === null
-        ? null
-        : {
-            ...row.lastMessage,
-            createdAt: row.lastMessage.createdAt.toISOString(),
-          },
-  };
-}
-function toDetail(detail: repo.channels.ChannelDetail): ChannelDetail {
-  return {
-    ...toChannel(detail.channel),
-    members: detail.members.map(toMember),
-    agentBindings: detail.agentBindings.map(toBinding),
-  };
-}
-async function auditWrite(
-  context: RequestContext,
-  event: {
-    action: string;
-    target?: string;
-    input?: unknown;
-    subjectBusinessId?: string;
-    dedupeKey?: string;
-  },
-): Promise<void> {
-  await repo.audit.writeAudit(context.db, context.log, {
-    actor: actorOf(context),
-    action: event.action,
-    ...(event.target === undefined ? {} : { target: event.target }),
-    ...(event.input === undefined ? {} : { input: event.input }),
-    ...(event.subjectBusinessId === undefined
-      ? {}
-      : { subjectBusinessId: event.subjectBusinessId }),
-    ...(event.dedupeKey === undefined ? {} : { dedupeKey: event.dedupeKey }),
-    status: 'ok',
-    requestId: context.requestId,
-  });
-}
-const os = implement(channelsContract).$context<RequestContext>();
-const channelsMainRouter = {
-  list: os.list.handler(async ({ input, context }) => {
-    const page = requireCursorPage(
-      await channelRepo.listChannels(context.db, channelSubject(context), {
-        ...cursorOption(input.query.cursor),
-        limit: input.query.limit,
-      }),
-    );
-    await Promise.all(page.items.map((channel) => auditChannelRead(context, channel)));
-    return { items: page.items.map(toListItem), nextCursor: page.nextCursor };
-  }),
-  create: os.create.handler(async ({ input, context }) => {
-    const principal = requireUser(context);
-    const channel = await channelRepo.createChannel(context.db, {
-      id: newId('channel'),
-      name: input.body.name,
-      description: input.body.description ?? null,
-      createdBy: principal.businessId,
-    });
-    await auditWrite(context, {
-      action: 'channel.created',
-      target: channel.id,
-      input: { name: channel.name, description: channel.description },
-    });
-    return toChannel(channel);
-  }),
-  detail: os.detail.handler(async ({ input, context }) => {
-    const result = await channelRepo.getChannelDetail(
-      context.db,
-      channelSubject(context),
-      input.params.id,
-    );
-    if ('kind' in result) return fail('NOT_FOUND', CHANNEL_NOT_FOUND_MESSAGE);
-    await auditChannelRead(context, result.channel);
-    return toDetail(result);
-  }),
-  update: os.update.handler(async ({ input, context }) => {
-    const result = await channelRepo.updateChannel(
-      context.db,
-      channelSubject(context),
-      input.params.id,
-      input.body,
-    );
-    switch (result.kind) {
-      case 'not_found':
-        return fail('NOT_FOUND', CHANNEL_NOT_FOUND_MESSAGE);
-      case 'forbidden':
-        return fail('FORBIDDEN', '当前频道角色无权管理该频道');
-      case 'ok':
-        await auditWrite(context, {
-          action: 'channel.updated',
-          target: result.channel.id,
-          input: input.body,
-        });
-        return toChannel(result.channel);
-    }
-  }),
-  addMember: os.addMember.handler(async ({ input, context }) => {
-    const result = await channelRepo.addMember(
-      context.db,
-      channelSubject(context),
-      input.params.id,
-      input.body,
-    );
-    switch (result.kind) {
-      case 'not_found':
-        return fail(
-          'NOT_FOUND',
-          result.target === 'account' ? ACCOUNT_NOT_FOUND_MESSAGE : CHANNEL_NOT_FOUND_MESSAGE,
-        );
-      case 'forbidden':
-        if (result.reason === 'account_disabled') return fail('CONFLICT', '账户已停用');
-        if (result.reason === 'owner_only') return fail('FORBIDDEN', '仅频道 owner 可以授予 owner');
-        return fail('FORBIDDEN', MEMBER_FORBIDDEN);
-      case 'conflict':
-        return fail('CONFLICT', '该账户已是频道成员');
-      case 'ok':
-        await auditWrite(context, {
-          action: 'channel.member.added',
-          target: input.params.id,
-          subjectBusinessId: result.member.businessId,
-          input: { role: input.body.role },
-        });
-        return toMember(result.member);
-    }
-  }),
-  updateMember: os.updateMember.handler(async ({ input, context }) => {
-    const result = await channelRepo.updateMemberRole(
-      context.db,
-      channelSubject(context),
-      input.params.id,
-      input.params.businessId,
-      input.body.role,
-    );
-    switch (result.kind) {
-      case 'not_found':
-        return fail(
-          'NOT_FOUND',
-          result.target === 'member' ? '成员不存在' : CHANNEL_NOT_FOUND_MESSAGE,
-        );
-      case 'forbidden':
-        return fail(
-          'FORBIDDEN',
-          result.reason === 'owner_only' ? '仅频道 owner 可以授予或修改 owner' : MEMBER_FORBIDDEN,
-        );
-      case 'conflict':
-        return fail('CONFLICT', '最后一个 owner 不能降级');
-      case 'ok':
-        await auditWrite(context, {
-          action: 'channel.member.role_updated',
-          target: input.params.id,
-          subjectBusinessId: result.member.businessId,
-          input: { role: input.body.role },
-        });
-        return toMember(result.member);
-    }
-  }),
-  removeMember: os.removeMember.handler(async ({ input, context }) => {
-    const result = await channelRepo.removeMember(
-      context.db,
-      channelSubject(context),
-      input.params.id,
-      input.params.businessId,
-    );
-    switch (result.kind) {
-      case 'not_found':
-        return fail(
-          'NOT_FOUND',
-          result.target === 'member' ? '成员不存在' : CHANNEL_NOT_FOUND_MESSAGE,
-        );
-      case 'forbidden':
-        return fail(
-          'FORBIDDEN',
-          result.reason === 'owner_only' ? '仅频道 owner 可以移除 owner' : MEMBER_FORBIDDEN,
-        );
-      case 'conflict':
-        return fail('CONFLICT', '最后一个 owner 不能移除');
-      case 'ok': {
-        const cancel = await cancelRunBatch(context, input.params.id, result.runs);
-        if (cancel.failedRunIds.length > 0) {
-          context.log.warn(
-            { channelId: input.params.id, failedRunIds: cancel.failedRunIds },
-            'channel member removal left runs uncancelled',
-          );
-        }
-        await auditWrite(context, {
-          action: 'channel.member.removed',
-          target: input.params.id,
-          subjectBusinessId: input.params.businessId,
-          input: { cancelledRuns: cancel.cancelled },
-        });
-        return undefined;
-      }
-    }
-  }),
-  addAgent: os.addAgent.handler(async ({ input, context }) => {
-    const { agentId, autoWakeOnAll } = input.body;
-    const access = await channelRepo.getChannelManageAccess(
-      context.db,
-      channelSubject(context),
-      input.params.id,
-    );
-    if (access.kind === 'not_found') return fail('NOT_FOUND', CHANNEL_NOT_FOUND_MESSAGE);
-    if (access.kind === 'forbidden') {
-      return fail('FORBIDDEN', AGENT_BINDING_FORBIDDEN);
-    }
-    await authorizeObject(context, 'agents.use', { agentId }, '智能体不存在，可能已被删除');
-    const result = await channelRepo.addAgentBinding(
-      context.db,
-      channelSubject(context),
-      input.params.id,
-      { agentId, autoWakeOnAll },
-    );
-    switch (result.kind) {
-      case 'not_found':
-        return fail(
-          'NOT_FOUND',
-          result.target === 'agent' ? '智能体不存在，可能已被删除' : CHANNEL_NOT_FOUND_MESSAGE,
-        );
-      case 'forbidden':
-        return fail('FORBIDDEN', AGENT_BINDING_FORBIDDEN);
-      case 'conflict':
-        return fail('CONFLICT', '该智能体已绑定此频道');
-      case 'ok':
-        await auditWrite(context, {
-          action: 'channel.agent.bound',
-          target: input.params.id,
-          input: { agentId: input.body.agentId, autoWakeOnAll: input.body.autoWakeOnAll },
-        });
-        return toBinding(result.binding);
-    }
-  }),
-  updateAgent: os.updateAgent.handler(async ({ input, context }) => {
-    const access = await channelRepo.getChannelManageAccess(
-      context.db,
-      channelSubject(context),
-      input.params.id,
-    );
-    if (access.kind === 'not_found') return fail('NOT_FOUND', CHANNEL_NOT_FOUND_MESSAGE);
-    if (access.kind === 'forbidden') {
-      return fail('FORBIDDEN', AGENT_BINDING_FORBIDDEN);
-    }
-    const result = await channelRepo.updateAgentBinding(
-      context.db,
-      channelSubject(context),
-      input.params.id,
-      input.params.agentId,
-      { autoWakeOnAll: input.body.autoWakeOnAll },
-    );
-    switch (result.kind) {
-      case 'not_found':
-        return fail(
-          'NOT_FOUND',
-          result.target === 'agent' ? '智能体绑定不存在' : CHANNEL_NOT_FOUND_MESSAGE,
-        );
-      case 'forbidden':
-        return fail('FORBIDDEN', AGENT_BINDING_FORBIDDEN);
-      case 'ok':
-        await auditWrite(context, {
-          action: 'channel.agent.updated',
-          target: input.params.id,
-          input: { agentId: input.params.agentId, autoWakeOnAll: input.body.autoWakeOnAll },
-        });
-        return toBinding(result.binding);
-    }
-  }),
-  removeAgent: os.removeAgent.handler(async ({ input, context }) => {
-    const result = await channelRepo.removeAgentBinding(
-      context.db,
-      channelSubject(context),
-      input.params.id,
-      input.params.agentId,
-    );
-    switch (result.kind) {
-      case 'not_found':
-        return fail(
-          'NOT_FOUND',
-          result.target === 'agent' ? '智能体绑定不存在' : CHANNEL_NOT_FOUND_MESSAGE,
-        );
-      case 'forbidden':
-        return fail('FORBIDDEN', AGENT_BINDING_FORBIDDEN);
-      case 'ok': {
-        const cancel = await cancelRunBatch(context, input.params.id, result.runs);
-        if (cancel.failedRunIds.length > 0) {
-          context.log.warn(
-            { channelId: input.params.id, failedRunIds: cancel.failedRunIds },
-            'channel agent removal left runs uncancelled',
-          );
-        }
-        await auditWrite(context, {
-          action: 'channel.agent.removed',
-          target: input.params.id,
-          input: { agentId: input.params.agentId, cancelledRuns: cancel.cancelled },
-        });
-        return undefined;
-      }
-    }
-  }),
-  messages: os.messages.handler(async ({ input, context }) => {
-    const result = await channelRepo.listMessages(
-      context.db,
-      channelSubject(context),
-      input.params.id,
-      {
-        after: input.query.after,
-        limit: input.query.limit,
-        ...(input.query.before === undefined ? {} : { before: input.query.before }),
-      },
-    );
-    if (result.kind === 'not_found') return fail('NOT_FOUND', CHANNEL_NOT_FOUND_MESSAGE);
-    await auditChannelRead(context, { id: input.params.id, createdBy: result.createdBy });
-    return result.items.map(repo.channels.toChannelMessage);
-  }),
-  postMessage: os.postMessage.handler(async ({ input, context }) => {
-    const { id } = input.params;
-    const principal = requireUser(context);
-    const mentions = input.body.mentions ?? [];
-    const mentionAll = input.body.mentionAll ?? false;
-    const wakes = mentions.length > 0 || mentionAll;
-    if (wakes) {
-      const role = await channelRepo.channelMemberRole(context.db, id, principal.businessId);
-      if (role === null) return fail('NOT_FOUND', CHANNEL_NOT_FOUND_MESSAGE);
-      if (role === 'viewer') return fail('FORBIDDEN', 'viewer 不能发言');
-    }
-    if (wakes) await requireRunQueueCapacity();
-    const messageId = newId('channelMessage');
-    const attachments = await writeChannelAttachments({
-      root: context.config.WORKSPACES_DIR,
-      channelId: id,
-      messageId,
-      inputs: input.body.attachments ?? [],
-    });
-    const discardAttachments = async (): Promise<void> => {
-      if (attachments.length === 0) return;
-      try {
-        await removeChannelInputs({
-          root: context.config.WORKSPACES_DIR,
-          channelId: id,
-          messageId,
-        });
-      } catch (err) {
-        context.log.warn({ err, channelId: id, messageId }, 'channel attachment cleanup failed');
-      }
-    };
-    let result: Awaited<ReturnType<typeof channelRepo.postMessage>>;
+type StrictStop = [string, string, Record<string, unknown>, string];
+async function stopRuns(
+  c: Ctx,
+  id: string,
+  runs: repo.channels.ControlRun[],
+  why: string,
+  st?: StrictStop,
+) {
+  let cancelled = 0;
+  const failedRunIds: string[] = [];
+  for (const r of runs) {
     try {
-      result = await channelRepo.postMessage(context.db, channelSubject(context), id, {
-        id: messageId,
-        body: input.body.body ?? '',
-        ...(input.body.clientMessageId === undefined
-          ? {}
-          : { clientMessageId: input.body.clientMessageId }),
-        ...(mentions.length === 0 ? {} : { mentions }),
-        ...(mentionAll ? { mentionAll } : {}),
-        ...(attachments.length === 0 ? {} : { attachments }),
-      });
+      if (await cancelChRun(c, id, r)) cancelled += 1;
     } catch (err) {
-      await discardAttachments();
+      c.log.warn({ err, runId: r.id }, 'channel control cancel failed');
+      failedRunIds.push(r.id);
+    }
+  }
+  if (failedRunIds.length)
+    c.log.warn({ channelId: id, failedRunIds }, `channel ${why} left runs uncancelled`);
+  if (!st) return cancelled;
+  const [action, target, base, errMsg] = st;
+  const errF = failedRunIds.length > 0;
+  const input = { ...base, cancelledRuns: cancelled, ...(errF && { failedRunIds }) };
+  await auditFull(c, action, { target, input, ...(errF && { status: 'error' as const }) });
+  if (errF) throw new E.AppError('SERVICE_UNAVAILABLE', errMsg, { retryable: true });
+  return cancelled;
+}
+const discardAtts = (c: Ctx, channelId: string, messageId: string, msg: string) => {
+  const warn = (err: unknown) => c.log.warn({ err, channelId, messageId }, msg);
+  return C.removeChannelInputs({ root: c.config.WORKSPACES_DIR, channelId, messageId }).catch(warn);
+};
+async function decideApr(c: Ctx, p: { id: string; approvalId: string }, dec: 'approve' | 'deny') {
+  const isApp = dec === 'approve';
+  const fn = isApp ? ch.approveChannelApproval : ch.denyChannelApproval;
+  const args = { channelId: p.id, approvalId: p.approvalId, businessId: uid(c) };
+  const raw = await fn(c.db, args, recheckRunApproval(c.log));
+  const verb = isApp ? '批准' : '拒绝';
+  const cf = { ...APR_CF, run_inactive: `运行已结束或尚未开始，无法${verb}；请刷新运行状态` };
+  const [fb, nf] = [`当前频道角色无权${verb}该请求`, '审批请求不存在或不属于该频道'];
+  const { approval: a } = okOrFail(raw, fb, nf, cf);
+  const { id: approvalId, runId, serverId, toolName } = a;
+  const warn = (err: unknown) =>
+    c.log.warn({ err, approvalId }, `${dec} notification mark-read failed`);
+  await repo.notifications
+    .markBySource(c.db, 'approval', `channel-approval:${approvalId}`)
+    .catch(warn);
+  await auditRun(c, isApp ? 'approved' : 'denied', runId, { approvalId, serverId, toolName });
+  return toApr(a);
+}
+async function postChMsg(
+  c: Ctx,
+  id: string,
+  payload: Parameters<typeof ch.postMessage>[3],
+  discard: () => Promise<void>,
+  msgs: [string, string, string],
+) {
+  let res: Awaited<ReturnType<typeof ch.postMessage>>;
+  try {
+    res = await ch.postMessage(c.db, sub(c), id, payload);
+  } catch (err) {
+    await discard();
+    throw err;
+  }
+  if (res.kind !== 'ok' || res.duplicate) await discard();
+  if (res.kind === 'not_found') fail('NOT_FOUND', E.CHANNEL_NOT_FOUND_MESSAGE);
+  if (res.kind === 'forbidden') fail('FORBIDDEN', msgs[0]);
+  if (res.kind === 'invalid_mentions') fail('INVALID_INPUT', msgs[1]);
+  if (res.kind === 'too_many_wakes') fail('INVALID_INPUT', msgs[2]);
+  return { message: ch.toChannelMessage(res.message), duplicate: res.duplicate };
+}
+
+export const channelsRouter = os.router({
+  list: os.list.handler(async ({ input: { query: q }, context: c }) => {
+    const raw = await ch.listChannels(c.db, sub(c), { ...cursorOption(q.cursor), limit: q.limit });
+    const page = mapPage(raw, (r) =>
+      isoDates(r, { lastMessage: r.lastMessage && isoDates(r.lastMessage) }),
+    );
+    await Promise.all(page.items.map((x) => auditChRead(c, x)));
+    return page;
+  }),
+  create: os.create.handler(async ({ input: { body: b }, context: c }) => {
+    const { name, description = null } = b;
+    const inRow = { id: newId('channel'), name, description, createdBy: uid(c) };
+    const row = await ch.createChannel(c.db, inRow);
+    await audit(c, 'created', row.id, { name: row.name, description: row.description });
+    return isoDates(row);
+  }),
+  detail: os.detail.handler(async ({ input: { params: p }, context: c }) => {
+    const res = await ch.getChannelDetail(c.db, sub(c), p.id);
+    if ('kind' in res) fail('NOT_FOUND', E.CHANNEL_NOT_FOUND_MESSAGE);
+    await auditChRead(c, res.channel);
+    const members = res.members.map((m) => isoDates(m));
+    return isoDates(res.channel, { members, agentBindings: res.agentBindings.map(toBinding) });
+  }),
+  update: os.update.handler(async ({ input: i, context: c }) => {
+    const raw = await ch.updateChannel(c.db, sub(c), i.params.id, i.body);
+    const { channel } = okOrFail(raw, '当前频道角色无权管理该频道');
+    await audit(c, 'updated', channel.id, i.body);
+    return isoDates(channel);
+  }),
+  addMember: os.addMember.handler(async ({ input: i, context: c }) => {
+    const raw = await ch.addMember(c.db, sub(c), i.params.id, i.body);
+    if (raw.kind === 'forbidden' && raw.reason === 'account_disabled')
+      fail('CONFLICT', '账户已停用');
+    const nf = { account: C.ACCOUNT_NOT_FOUND_MESSAGE };
+    const { member: m } = okOrFail(raw, own('授予'), nf, '该账户已是频道成员');
+    await auditMem(c, 'added', i.params.id, m.businessId, { role: i.body.role });
+    return isoDates(m);
+  }),
+  updateMember: os.updateMember.handler(async ({ input: i, context: c }) => {
+    const { id, businessId } = i.params;
+    const raw = await ch.updateMemberRole(c.db, sub(c), id, businessId, i.body.role);
+    const { member: m } = okOrFail(raw, own('授予或修改'), MEM_MISS, '最后一个 owner 不能降级');
+    await auditMem(c, 'role_updated', id, m.businessId, { role: i.body.role });
+    return isoDates(m);
+  }),
+  removeMember: os.removeMember.handler(async ({ input: { params: p }, context: c }) => {
+    const raw = await ch.removeMember(c.db, sub(c), p.id, p.businessId);
+    const { runs } = okOrFail(raw, own('移除'), MEM_MISS, '最后一个 owner 不能移除');
+    const cancelledRuns = await stopRuns(c, p.id, runs, 'member removal');
+    await auditMem(c, 'removed', p.id, p.businessId, { cancelledRuns });
+    return undefined;
+  }),
+  addAgent: os.addAgent.handler(async ({ input: i, context: c }) => {
+    const { agentId, autoWakeOnAll } = i.body;
+    await reqManage(c, i.params.id);
+    const miss = '智能体不存在，可能已被删除';
+    await authorizeObject(c, 'agents.use', { agentId }, miss);
+    const raw = await ch.addAgentBinding(c.db, sub(c), i.params.id, { agentId, autoWakeOnAll });
+    const { binding } = okOrFail(raw, BIND_FORB, { agent: miss }, '该智能体已绑定此频道');
+    await audit(c, 'agent.bound', i.params.id, { agentId, autoWakeOnAll });
+    return toBinding(binding);
+  }),
+  updateAgent: os.updateAgent.handler(async ({ input: i, context: c }) => {
+    const { id, agentId } = i.params;
+    const { autoWakeOnAll } = i.body;
+    await reqManage(c, id);
+    const raw = await ch.updateAgentBinding(c.db, sub(c), id, agentId, { autoWakeOnAll });
+    const { binding } = okOrFail(raw, BIND_FORB, BIND_MISS);
+    await audit(c, 'agent.updated', id, { agentId, autoWakeOnAll });
+    return toBinding(binding);
+  }),
+  removeAgent: os.removeAgent.handler(async ({ input: { params: p }, context: c }) => {
+    const raw = await ch.removeAgentBinding(c.db, sub(c), p.id, p.agentId);
+    const { runs } = okOrFail(raw, BIND_FORB, BIND_MISS);
+    const cancelledRuns = await stopRuns(c, p.id, runs, 'agent removal');
+    await audit(c, 'agent.removed', p.id, { agentId: p.agentId, cancelledRuns });
+    return undefined;
+  }),
+  messages: os.messages.handler(async ({ input: i, context: c }) => {
+    const { after, limit, before } = i.query;
+    const opts = { after, limit, ...(before !== undefined && { before }) };
+    const res = await ch.listMessages(c.db, sub(c), i.params.id, opts);
+    if (res.kind === 'not_found') fail('NOT_FOUND', E.CHANNEL_NOT_FOUND_MESSAGE);
+    await auditChRead(c, { id: i.params.id, createdBy: res.createdBy });
+    return res.items.map(ch.toChannelMessage);
+  }),
+  postMessage: os.postMessage.handler(async ({ input: i, context: c }) => {
+    const [channelId, b] = [i.params.id, i.body];
+    const [mentions, mentionAll] = [b.mentions ?? [], b.mentionAll ?? false];
+    if (mentions.length || mentionAll) {
+      const role = await ch.channelMemberRole(c.db, channelId, uid(c));
+      if (role === null) fail('NOT_FOUND', E.CHANNEL_NOT_FOUND_MESSAGE);
+      if (role === 'viewer') fail('FORBIDDEN', VIEWER_POST);
+      await requireRunQueueCapacity();
+    }
+    const [messageId, root] = [newId('channelMessage'), c.config.WORKSPACES_DIR];
+    const inputs = b.attachments ?? [];
+    const atts = await C.writeChannelAttachments({ root, channelId, messageId, inputs });
+    const discard = () =>
+      atts.length
+        ? discardAtts(c, channelId, messageId, 'channel attachment cleanup failed')
+        : Promise.resolve();
+    const cidOpt = b.clientMessageId !== undefined ? { clientMessageId: b.clientMessageId } : {};
+    const mOpt = { ...(mentions.length && { mentions }), ...(mentionAll && { mentionAll }) };
+    const payload = {
+      id: messageId,
+      body: b.body ?? '',
+      ...cidOpt,
+      ...mOpt,
+      ...(atts.length && { attachments: atts }),
+    };
+    const tooMany = `一次最多唤醒 ${S.CHANNEL_MAX_WAKE_AGENTS} 个智能体`;
+    const msgs: [string, string, string] = [
+      VIEWER_POST,
+      '只能 @ 已绑定且状态正常的智能体',
+      tooMany,
+    ];
+    const { message, duplicate } = await postChMsg(c, channelId, payload, discard, msgs);
+    const [attachmentCount, attachmentNames] = [atts.length, atts.map((a) => a.filename)];
+    const input = { channelId, mentions, mentionAll, attachmentCount, attachmentNames };
+    const dedupeKey = `aud_chmsg_${idSuffix(message.id)}`;
+    await auditFull(c, 'channel.message.posted', { target: message.id, input, dedupeKey });
+    await pubChMsg(c.log, channelId, message, { seq: message.seq });
+    await dispatchMessageWakes(c, message.id);
+    return { status: duplicate ? (200 as const) : (201 as const), body: message };
+  }),
+  markRead: os.markRead.handler(async ({ input: i, context: c }) => {
+    const res = await ch.markRead(c.db, sub(c), i.params.id, i.body.seq);
+    if (res.kind === 'not_found') fail('NOT_FOUND', E.CHANNEL_MEMBER_MISSING_MESSAGE);
+    return { lastReadSeq: res.lastReadSeq };
+  }),
+  activeRuns: os.activeRuns.handler(async ({ input: { params: p }, context: c }) => {
+    const res = await ch.listActiveRuns(c.db, uid(c), p.id);
+    if (res.kind === 'not_found') fail('NOT_FOUND', E.CHANNEL_MEMBER_MISSING_MESSAGE);
+    const items = res.runs.map((r) => {
+      const { id: runId, agentId, status, initiatedBy } = r;
+      return { runId, agentId, status, initiatedBy, startedAt: toIso(r.startedAt) };
+    });
+    return { items };
+  }),
+  stopRun: os.stopRun.handler(async ({ input: { params: p }, context: c }) => {
+    const fb = {
+      run_owner: '只有触发该运行的成员或频道管理员可以停止',
+      viewer: 'viewer 不能停止运行',
+    };
+    const nf = { run: E.RUN_NOT_IN_CHANNEL_MESSAGE, channel: E.CHANNEL_MEMBER_MISSING_MESSAGE };
+    const { run } = okOrFail(await ch.stopRun(c.db, uid(c), p.id, p.runId), fb, nf);
+    if (await cancelChRun(c, p.id, run, true)) await auditRun(c, 'cancelled', run.id);
+    return { ok: true };
+  }),
+  disconnectAgent: os.disconnectAgent.handler(async ({ input: { params: p }, context: c }) => {
+    const raw = await ch.disconnectAgent(c.db, uid(c), p.id, p.agentId);
+    const nf = { agent: '智能体未加入该频道', channel: E.CHANNEL_MEMBER_MISSING_MESSAGE };
+    const { runs } = okOrFail(raw, '仅频道 owner 或 admin 可以断开智能体', nf);
+    const err = '智能体已断开，但部分运行未能停止，请重试';
+    const st: StrictStop = ['channel.agent.disconnected', p.agentId, { channelId: p.id }, err];
+    await stopRuns(c, p.id, runs, 'disconnect', st);
+    return undefined;
+  }),
+  close: os.close.handler(async ({ input: { params: p }, context: c }) => {
+    const raw = await ch.closeChannel(c.db, uid(c), p.id);
+    const { runs, archivedAt } = okOrFail(
+      raw,
+      '仅频道 owner 可以关闭频道',
+      E.CHANNEL_MEMBER_MISSING_MESSAGE,
+    );
+    const st: StrictStop = ['channel.closed', p.id, {}, '频道已关闭，但部分运行未能停止，请重试'];
+    await stopRuns(c, p.id, runs, 'close', st);
+    return { id: p.id, archivedAt: archivedAt.toISOString() };
+  }),
+  approvals: os.approvals.handler(async ({ input: { params: p }, context: c }) => {
+    const res = await ch.listChannelApprovals(c.db, { channelId: p.id, businessId: uid(c) });
+    if (res.kind === 'not_found') fail('NOT_FOUND', E.CHANNEL_MEMBER_MISSING_MESSAGE);
+    return { items: res.items.map(toApr) };
+  }),
+  approve: os.approve.handler(({ input: { params: p }, context: c }) => decideApr(c, p, 'approve')),
+  deny: os.deny.handler(({ input: { params: p }, context: c }) => decideApr(c, p, 'deny')),
+  runDetail: os.runDetail.handler(async ({ input: { params: p }, context: c }) => {
+    await memberRun(c, p);
+    return toRunDetail(await runConv(c, p.runId));
+  }),
+  runQuestions: os.runQuestions.handler(async ({ input: { params: p }, context: c }) => {
+    await memberRun(c, p);
+    return { items: (await repo.runs.listQuestions(c.db, p.runId)).map(S.publicRunQuestion) };
+  }),
+  respondToRunQuestion: os.respondToRunQuestion.handler(async ({ input: i, context: c }) => {
+    const acc = await memberRun(c, i.params);
+    if (acc.role === 'viewer' || (acc.role === 'member' && acc.run.initiatedBy !== uid(c)))
+      fail('FORBIDDEN', '当前频道角色无权回答该提问');
+    return answerRunQuestion(c, i.params.runId, i.params.requestId, i.body);
+  }),
+  runOutputs: os.runOutputs.handler(async ({ input: i, context: c }) => {
+    await memberRun(c, i.params);
+    const { conversation: cv } = await runConv(c, i.params.runId);
+    return listConvOutputs(c, cv, { ...i.query, runId: i.params.runId });
+  }),
+  runOutputContent: os.runOutputContent.handler(async ({ input: i, context: c }) => {
+    const { file, data } = await readChOutput(c, i.params, i.query.path);
+    const prev = O.previewText(data, file.mediaType);
+    if (!prev.ok) fail(prev.code, prev.message);
+    return S.outputContentSchema.parse({ file, content: prev.content });
+  }),
+  handoff: os.handoff.handler(async ({ input: i, context: c }) => {
+    const [userId, channelId, b] = [uid(c), i.params.id, i.body];
+    const detail = await ch.getChannelDetail(c.db, { businessId: userId }, channelId);
+    const role =
+      'kind' in detail ? undefined : detail.members.find((m) => m.businessId === userId)?.role;
+    if ('kind' in detail || !role) fail('NOT_FOUND', E.CHANNEL_NOT_FOUND_MESSAGE);
+    if (role === 'viewer') fail('FORBIDDEN', VIEWER_HO);
+    if (detail.channel.archivedAt !== null) fail('CONFLICT', '频道已关闭，不能发起交接');
+    if (detail.agentBindings.find((x) => x.agentId === b.targetAgentId)?.status !== 'active')
+      fail('NOT_FOUND', '目标智能体不在频道内或已断开');
+    const target = await repo.agents.getAgent(c.db, b.targetAgentId);
+    if (!target?.enabled) fail('NOT_FOUND', '目标智能体不存在或已停用');
+    if (await ch.findActiveChannelRunForAgent(c.db, { channelId, agentId: target.id }))
+      fail('CONFLICT', '目标智能体正在运行，请等本轮结束后再交接');
+    const src = await repo.runs.getRunDetail(c.db, b.sourceRunId);
+    if (!src) fail('NOT_FOUND', SRC_RUN_MISS);
+    const sRun = src.run;
+    if (sRun.channelId !== null) {
+      if (!(await ch.getChannelRunForMember(c.db, userId, sRun.channelId, sRun.id)))
+        fail('NOT_FOUND', SRC_RUN_MISS);
+    } else await loadReadableConversation(c, sRun.conversationId);
+    if (S.isActiveRunStatus(sRun.status)) fail('CONFLICT', '运行结束后才能交接');
+    if (sRun.agentId === target.id) fail('INVALID_INPUT', '不能交接给来源智能体自身');
+    const srcAg = await repo.agents.getAgent(c.db, sRun.agentId);
+    if (!srcAg) fail('NOT_FOUND', '来源智能体不存在，可能已被删除');
+    const trigMsg =
+      sRun.channelId && sRun.channelTriggerMessageId
+        ? await ch.getMessageForMember(c.db, userId, sRun.channelId, sRun.channelTriggerMessageId)
+        : null;
+    const firstUser = trigMsg?.body || src.steps.find((s) => s.kind === 'user')?.text || '';
+    const outBase = { slug: srcAg.slug, conversationId: sRun.conversationId, runId: sRun.id };
+    const outputs = await O.listWorkspaceOutputs(c, { ...outBase, limit: 20 });
+    let [bytes, count] = [0, 0];
+    const picked = outputs.items.filter((f) => {
+      const lim = S.ATTACHMENT_LIMITS;
+      const mime = f.size && count < lim.count ? S.attachmentMimeForFilename(f.path) : null;
+      if (!mime || f.size > S.attachmentByteLimit(mime) || bytes + f.size > lim.totalBytes)
+        return false;
+      bytes += f.size;
+      count += 1;
+      return true;
+    });
+    const [messageId, root] = [newId('channelMessage'), c.config.WORKSPACES_DIR];
+    const discard = () =>
+      discardAtts(c, channelId, messageId, 'channel handoff attachment cleanup failed');
+    const written: S.MessageAttachment[] = [];
+    try {
+      for (const f of picked) {
+        let stage: 'read' | 'write' = 'read';
+        try {
+          const { data } = await O.readWorkspaceOutput(c, { ...outBase, path: f.path });
+          stage = 'write';
+          const filename = f.path.split('/').at(-1) ?? f.path;
+          const inputs = [{ filename, dataBase64: data.toString('base64') }];
+          const [att] = await C.writeChannelAttachments({ root, channelId, messageId, inputs });
+          if (att) written.push(att);
+        } catch (err) {
+          const ok =
+            E.isAppError(err) &&
+            (err.code === 'INVALID_INPUT' || (stage === 'read' && err.code === 'NOT_FOUND'));
+          if (!ok) throw err;
+          const why =
+            stage === 'read' ? 'handoff output skipped' : 'handoff output attachment skipped';
+          c.log.warn({ err, path: f.path }, why);
+        }
+      }
+    } catch (err) {
+      await discard();
       throw err;
     }
-    if (result.kind !== 'ok' || result.duplicate) {
-      await discardAttachments();
-    }
-    switch (result.kind) {
-      case 'not_found':
-        return fail('NOT_FOUND', CHANNEL_NOT_FOUND_MESSAGE);
-      case 'forbidden':
-        return fail('FORBIDDEN', 'viewer 不能发言');
-      case 'invalid_mentions':
-        return fail('INVALID_INPUT', '只能 @ 已绑定且状态正常的智能体');
-      case 'too_many_wakes':
-        return fail('INVALID_INPUT', `一次最多唤醒 ${CHANNEL_MAX_WAKE_AGENTS} 个智能体`);
-      case 'ok': {
-        const message = repo.channels.toChannelMessage(result.message);
-        await auditWrite(context, {
-          action: 'channel.message.posted',
-          target: message.id,
-          input: {
-            channelId: id,
-            mentions,
-            mentionAll,
-            attachmentCount: attachments.length,
-            attachmentNames: attachments.map((attachment) => attachment.filename),
-          },
-          dedupeKey: `aud_chmsg_${idSuffix(message.id)}`,
-        });
-        await publishChannelMessageSafely(context.log, id, message, { seq: message.seq });
-        await dispatchChannelWakes({
-          db: context.db,
-          log: context.log,
-          queue: getQueue(),
-          workspacesDir: context.config.WORKSPACES_DIR,
-          anthropicBaseUrl: context.config.ANTHROPIC_BASE_URL,
-          channelMessageId: message.id,
-        });
-        return { status: result.duplicate ? (200 as const) : (201 as const), body: message };
-      }
-    }
-  }),
-  markRead: os.markRead.handler(async ({ input, context }) => {
-    const result = await channelRepo.markRead(
-      context.db,
-      channelSubject(context),
-      input.params.id,
-      input.body.seq,
+    const lastAsst = [...src.steps].reverse().find((s) => s.kind === 'assistant')?.text;
+    const refs = outputs.items.length
+      ? outputs.items.map((f) => `- ${f.path}`).join('\n')
+      : '（本次运行没有成果文件）';
+    const note = b.note ? `\n\n备注：\n${b.note}` : '';
+    const body = clip(
+      `【运行交接】来自智能体「${srcAg.name}」的运行 ${sRun.id}。\n\n原任务：\n${clip(firstUser, 500) || '（无记录）'}\n\n最近回复：\n${clip(lastAsst ?? '', 2000) || '（无记录）'}\n\n成果引用：\n${refs}${note}\n\n请「${target.name}」基于以上上下文继续推进。`,
+      32_000,
     );
-    if (result.kind === 'not_found') return fail('NOT_FOUND', CHANNEL_MEMBER_MISSING_MESSAGE);
-    return { lastReadSeq: result.lastReadSeq };
+    const attOpt = written.length ? { attachments: written } : {};
+    const payload = { id: messageId, body, mentions: [target.id], ...attOpt };
+    const m2 = '目标智能体不在频道内或状态异常';
+    const msgs: [string, string, string] = [VIEWER_HO, m2, '一次最多唤醒一个目标智能体'];
+    const { message, duplicate } = await postChMsg(c, channelId, payload, discard, msgs);
+    if (duplicate) fail('CONFLICT', '交接消息重复，请刷新后重试');
+    await pubChMsg(c.log, channelId, message, { seq: message.seq });
+    await dispatchMessageWakes(c, message.id);
+    const info = { channelId, sourceRunId: sRun.id, targetAgentId: target.id };
+    await audit(c, 'handoff.created', message.id, { ...info, attachmentCount: written.length });
+    return message;
   }),
-};
-
-export const channelsRouter = {
-  ...channelsMainRouter,
-  ...channelsControlRouter,
-  ...channelsApprovalsRouter,
-  ...channelsHandoffRouter,
-  ...channelsRunsRouter,
-};
+});

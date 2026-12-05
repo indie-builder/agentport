@@ -4,15 +4,15 @@ import { requireUser } from '../../http/access.js';
 import { attachmentResponse } from '../../http/attachment.js';
 import { type HttpEnv, requestContext } from '../../http/context.js';
 import { access } from '../../http/middleware.js';
-import { readPersonalMemory } from './personal.js';
+import { readPersonalMemory } from './changes.js';
 
 export function registerMemoryHttp(app: Hono<HttpEnv>): void {
   app.get(
     '/api/me/memory/download',
     access({ kind: 'permission', permissionId: 'personal_memory.read' }),
     async (c) => {
-      const context = requestContext(c);
-      const { content } = await readPersonalMemory(context.db, requireUser(context).businessId);
+      const ctx = requestContext(c);
+      const { content } = await readPersonalMemory(ctx.db, requireUser(ctx).businessId);
       return attachmentResponse(content, PERSONAL_MEMORY_FILENAME, 'text/markdown; charset=utf-8');
     },
   );

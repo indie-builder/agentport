@@ -17,29 +17,18 @@ export function configureScheduleLogger(log: Logger): void {
   logger = log;
 }
 
-function scheduleLogger(nodeEnv: Config['NODE_ENV'] = 'development'): Logger {
-  logger ??= createServiceLogger({
-    service: 'api',
-    env: nodeEnv,
-    version,
-    level: 'info',
-  });
-  return logger;
-}
-
 export function getScheduleQueue(
   redisUrl: string,
   nodeEnv: Config['NODE_ENV'] = 'development',
 ): Queue<ScheduleTriggerJob> {
   if (!queue) {
-    const log = scheduleLogger(nodeEnv);
+    logger ??= createServiceLogger({ service: 'api', env: nodeEnv, version, level: 'info' });
+    const log = logger;
     connection = createBunRedisClient(new RedisClient(redisUrl));
-    queue = new Queue<ScheduleTriggerJob>(SCHEDULE_TRIGGERS_QUEUE, {
-      connection,
-    });
-    queue.on('error', (err: Error) => {
-      logEvent(log, 'queue error', { queue: SCHEDULE_TRIGGERS_QUEUE }, 'error', { err });
-    });
+    queue = new Queue<ScheduleTriggerJob>(SCHEDULE_TRIGGERS_QUEUE, { connection });
+    queue.on('error', (err: Error) =>
+      logEvent(log, 'queue error', { queue: SCHEDULE_TRIGGERS_QUEUE }, 'error', { err }),
+    );
   }
   return queue;
 }

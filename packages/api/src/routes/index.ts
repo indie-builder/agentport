@@ -8,7 +8,6 @@ import type {
   NativeHttpDependencies,
   RequestContext,
 } from '../http/context.js';
-import { healthOpenAPIPaths } from '../http/health-openapi.js';
 import { nativeOpenAPIPaths } from '../http/native-openapi.js';
 import { registerOpenApi } from '../http/openapi.js';
 import { createOpenAPIHandler } from '../http/orpc.js';
@@ -114,7 +113,7 @@ export function registerRoutes(
   registerChatHttp(app, native);
   registerChannelsHttp(app, native);
   registerRunExportHttp(app);
-  registerOpenApi(app, apiContract, { ...healthOpenAPIPaths, ...nativeOpenAPIPaths });
+  registerOpenApi(app, apiContract, nativeOpenAPIPaths);
   const handler = createOpenAPIHandler(apiRouter);
   const apiBodyLimit = requestBodyLimit(JSON_BODY_LIMIT);
   app.use('/api/*', (c, next) =>

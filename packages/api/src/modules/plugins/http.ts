@@ -2,78 +2,52 @@ import { fail, NOT_FOUND_MESSAGES } from '@agentport/core';
 import { repo } from '@agentport/db';
 import { idParams } from '@agentport/shared';
 import type { Hono } from 'hono';
-import { authorizeResourceAccess, requireUser } from '../../http/access.js';
+import { requireResource, requireUser } from '../../http/access.js';
 import { attachmentResponse } from '../../http/attachment.js';
+import { domainAudit } from '../../http/audit.js';
 import { requestBodyLimit } from '../../http/body-limit.js';
-import { actorOf, type HttpEnv, requestContext } from '../../http/context.js';
+import { type HttpEnv, requestContext } from '../../http/context.js';
 import { isPgCode } from '../../http/errors.js';
 import { access } from '../../http/middleware.js';
 import { PLUGIN_ZIP_MAX_BYTES, pluginImportQuerySchema } from '../../http/native-schemas.js';
 import { encodePackageEntries, readZipUpload } from '../../lib/package-zip.js';
-import { toApi, toPluginWrite } from './api.js';
-import { parsePluginFiles } from './parse.js';
+import { parsePluginFiles, toPluginApi, toPluginWrite } from './parse.js';
+
+const audit = domainAudit('plugin');
+const srv = repo.servers;
+const NF = NOT_FOUND_MESSAGES.plugin;
+const perm = (permissionId: 'plugins.import' | 'plugins.export') =>
+  access({ kind: 'permission', permissionId });
 
 export function registerPluginsHttp(app: Hono<HttpEnv>): void {
-  app.post(
-    '/api/plugins/import',
-    access({ kind: 'permission', permissionId: 'plugins.import' }),
-    requestBodyLimit(PLUGIN_ZIP_MAX_BYTES),
-    async (c) => {
-      const context = requestContext(c);
-      const entries = await readZipUpload(c.req.raw, '插件包无法解析');
-      const query = pluginImportQuerySchema.parse(c.req.query());
-      const parsed = parsePluginFiles({
-        files: [...entries.entries()].map(([path, file]) => ({
-          path,
-          content: file.content,
-          executable: file.executable,
-        })),
-        slug: query.slug,
-      });
-      const { files, ...input } = parsed.input;
-      try {
-        const row = await repo.servers.createPluginWithFiles(
-          context.db,
-          toPluginWrite(input, undefined, requireUser(context).businessId),
-          files,
-        );
-        await repo.audit.writeAudit(context.db, context.log, {
-          actor: actorOf(context),
-          action: 'plugin.imported',
-          target: row.id,
-          input: { slug: row.slug, files: files.length },
-          status: 'ok',
-          requestId: context.requestId,
-        });
-        return c.json({ plugin: toApi(row, files), warnings: parsed.warnings }, 201);
-      } catch (error) {
-        if (isPgCode(error, '23505'))
-          fail('CONFLICT', '已有同名插件，请换一个 slug 或先删除原插件');
-        throw error;
-      }
-    },
-  );
-
-  app.get(
-    '/api/plugins/:id/export',
-    access({ kind: 'permission', permissionId: 'plugins.export' }),
-    async (c) => {
-      const context = requestContext(c);
-      const { id } = idParams.parse(c.req.param());
-      const row = await repo.servers.getPlugin(context.db, id);
-      if (!row) fail('NOT_FOUND', NOT_FOUND_MESSAGES.plugin);
-      await authorizeResourceAccess(
-        context,
-        'plugins.export',
-        { kind: 'plugin', resourceId: row.id, ownerBusinessId: row.ownerBusinessId, level: 'read' },
-        NOT_FOUND_MESSAGES.plugin,
-      );
-      const files = await repo.servers.listPluginFiles(context.db, row.id);
-      return attachmentResponse(
-        new Uint8Array(encodePackageEntries(files)),
-        `${row.slug}.zip`,
-        'application/zip',
-      );
-    },
-  );
+  const lim = requestBodyLimit(PLUGIN_ZIP_MAX_BYTES);
+  app.post('/api/plugins/import', perm('plugins.import'), lim, async (c) => {
+    const ctx = requestContext(c);
+    const entries = await readZipUpload(c.req.raw, '插件包无法解析');
+    const { slug } = pluginImportQuerySchema.parse(c.req.query());
+    const inFiles = [...entries].map(([path, f]) => ({
+      path,
+      content: f.content,
+      executable: f.executable,
+    }));
+    const parsed = parsePluginFiles({ files: inFiles, slug });
+    const { files, ...inp } = parsed.input;
+    try {
+      const uid = requireUser(ctx).businessId;
+      const r = await srv.createPluginWithFiles(ctx.db, toPluginWrite(inp, undefined, uid), files);
+      await audit(ctx, 'imported', r.id, { slug: r.slug, files: files.length });
+      return c.json({ plugin: toPluginApi(r, files), warnings: parsed.warnings }, 201);
+    } catch (err) {
+      if (isPgCode(err, '23505')) fail('CONFLICT', '已有同名插件，请换一个 slug 或先删除原插件');
+      throw err;
+    }
+  });
+  app.get('/api/plugins/:id/export', perm('plugins.export'), async (c) => {
+    const ctx = requestContext(c);
+    const { id } = idParams.parse(c.req.param());
+    const raw = await srv.getPlugin(ctx.db, id);
+    const r = await requireResource(ctx, raw, 'plugins.export', 'plugin', 'read', NF);
+    const zip = new Uint8Array(encodePackageEntries(await srv.listPluginFiles(ctx.db, r.id)));
+    return attachmentResponse(zip, `${r.slug}.zip`, 'application/zip');
+  });
 }

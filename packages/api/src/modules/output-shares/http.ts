@@ -15,9 +15,8 @@ export function registerOutputSharesHttp(app: Hono<HttpEnv>): void {
       reason: 'public share authenticates with the link token, not a session',
     }),
     async (c) => {
-      const context = requestContext(c);
-      const shared = await resolveSharedFile(context, c.req.param('id'));
-      if (shared === null) fail('NOT_FOUND', SHARE_MISSING_MESSAGE);
+      const shared = await resolveSharedFile(requestContext(c), c.req.param('id'));
+      if (!shared) fail('NOT_FOUND', SHARE_MISSING_MESSAGE);
       return attachmentResponse(
         new Uint8Array(shared.data),
         shared.file.path,

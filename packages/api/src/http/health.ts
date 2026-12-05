@@ -10,26 +10,46 @@ import { access } from './middleware.js';
 
 const CHECK_TIMEOUT_MS = 1_500;
 const WAITING_TIMEOUT_MS = 1_000;
-
 let redisClient: RedisClient | null = null;
 
-async function attempt<T>(log: Logger, name: string, fn: () => Promise<T>): Promise<T | null> {
+async function withTimeout<T>(fn: () => Promise<T>, msg: string): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   try {
-    const timeout = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error('timeout')), CHECK_TIMEOUT_MS).unref();
-    });
-    return await Promise.race([fn(), timeout]);
-  } catch (err) {
-    log.warn({ err }, `metrics: ${name} unavailable`);
-    return null;
+    return await Promise.race([
+      fn(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(msg)), CHECK_TIMEOUT_MS).unref();
+      }),
+    ]);
   } finally {
     clearTimeout(timer);
   }
 }
 
+const attempt = <T>(log: Logger, name: string, fn: () => Promise<T>): Promise<T | null> =>
+  withTimeout(fn, 'timeout').catch((err) => {
+    log.warn({ err }, `metrics: ${name} unavailable`);
+    return null;
+  });
+
+async function pingRedis(deps: AppContext): Promise<number> {
+  redisClient ??= new RedisClient(deps.config.REDIS_URL, { connectionTimeout: CHECK_TIMEOUT_MS });
+  const client = redisClient;
+  const started = Date.now();
+  try {
+    await withTimeout(() => client.ping(), 'redis ping timeout');
+    return Date.now() - started;
+  } catch (err) {
+    if (redisClient === client) {
+      client.close();
+      redisClient = null;
+    }
+    throw err;
+  }
+}
+
 async function collectMetrics(deps: AppContext): Promise<HealthMetrics> {
-  const [queue, knowledgeQueue, redisPing, dbPing] = await Promise.all([
+  const [queue, knowledgeQueue, redis, dbPing] = await Promise.all([
     attempt(deps.log, 'queue', () =>
       jobCounts(getQueue(), { waitingTimeoutMs: WAITING_TIMEOUT_MS }),
     ),
@@ -43,7 +63,6 @@ async function collectMetrics(deps: AppContext): Promise<HealthMetrics> {
       return Math.round(performance.now() - started);
     }),
   ]);
-
   return {
     process: {
       uptimeSeconds: Math.round(process.uptime()),
@@ -57,36 +76,8 @@ async function collectMetrics(deps: AppContext): Promise<HealthMetrics> {
       pingMs: dbPing,
       maxConnections: deps.client.options.max ?? null,
     },
-    redis: redisPing,
+    redis,
   };
-}
-
-function getRedisClient(url: string): RedisClient {
-  redisClient ??= new RedisClient(url, { connectionTimeout: CHECK_TIMEOUT_MS });
-  return redisClient;
-}
-
-async function pingRedis(deps: AppContext): Promise<number> {
-  const client = getRedisClient(deps.config.REDIS_URL);
-  const started = Date.now();
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    await Promise.race([
-      client.ping(),
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => reject(new Error('redis ping timeout')), CHECK_TIMEOUT_MS).unref();
-      }),
-    ]);
-    return Date.now() - started;
-  } catch (err) {
-    if (redisClient === client) {
-      client.close();
-      redisClient = null;
-    }
-    throw err;
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 export function closeHealth(): void {
@@ -98,32 +89,30 @@ export function registerHealthHttp(app: Hono<HttpEnv>): void {
   app.get(
     '/health/metrics',
     access({ kind: 'permission', permissionId: 'operations.read' }),
-    async (c) => {
-      const context = requestContext(c);
-      return c.json(await collectMetrics(context));
-    },
+    async (c) => c.json(await collectMetrics(requestContext(c))),
   );
-
   app.get('/health/live', access({ kind: 'public', reason: 'liveness probe' }), (c) =>
     c.json({ status: 'ok' }),
   );
-
   app.get('/health/ready', access({ kind: 'public', reason: 'readiness probe' }), async (c) => {
-    const context = requestContext(c);
-    const checks = { db: 'ok' as 'ok' | 'error', redis: 'ok' as 'ok' | 'error' };
-    try {
-      await context.db.execute(sql`select 1`);
-    } catch (err) {
-      context.log.error({ err }, 'readiness: db check failed');
-      checks.db = 'error';
-    }
-    try {
-      await pingRedis(context);
-    } catch (err) {
-      context.log.error({ err }, 'readiness: redis check failed');
-      checks.redis = 'error';
-    }
-    const ok = checks.db === 'ok' && checks.redis === 'ok';
-    return c.json({ status: ok ? 'ok' : 'degraded', ...checks }, ok ? 200 : 503);
+    const ctx = requestContext(c);
+    const [db, redis] = await Promise.all([
+      ctx.db.execute(sql`select 1`).then(
+        () => 'ok' as const,
+        (err) => {
+          ctx.log.error({ err }, 'readiness: db check failed');
+          return 'error' as const;
+        },
+      ),
+      pingRedis(ctx).then(
+        () => 'ok' as const,
+        (err) => {
+          ctx.log.error({ err }, 'readiness: redis check failed');
+          return 'error' as const;
+        },
+      ),
+    ]);
+    const ok = db === 'ok' && redis === 'ok';
+    return c.json({ status: ok ? 'ok' : 'degraded', db, redis }, ok ? 200 : 503);
   });
 }

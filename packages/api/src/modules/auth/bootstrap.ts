@@ -1,16 +1,13 @@
 import { type Database, repo } from '@agentport/db';
 import { hashPassword } from 'better-auth/crypto';
 import type { Config } from '../../config.js';
-import { BOOTSTRAP_ADMIN_BUSINESS_ID } from './types.js';
+import { BOOTSTRAP_ADMIN_BUSINESS_ID as ADMIN_ID } from './types.js';
 
-export async function ensureDefaultAssistant(db: Database): Promise<void> {
-  await repo.access.ensureDefaultAssistant(db, BOOTSTRAP_ADMIN_BUSINESS_ID);
-}
-
-export async function ensureBootstrap(db: Database, config: Config): Promise<void> {
-  await repo.access.ensureBootstrap(db, {
-    adminUser: config.ADMIN_USER,
-    adminBusinessId: BOOTSTRAP_ADMIN_BUSINESS_ID,
-    createPasswordHash: () => hashPassword(config.ADMIN_PASSWORD),
+export const ensureDefaultAssistant = (db: Database) =>
+  repo.access.ensureDefaultAssistant(db, ADMIN_ID);
+export const ensureBootstrap = (db: Database, cfg: Config) =>
+  repo.access.ensureBootstrap(db, {
+    adminUser: cfg.ADMIN_USER,
+    adminBusinessId: ADMIN_ID,
+    createPasswordHash: () => hashPassword(cfg.ADMIN_PASSWORD),
   });
-}
