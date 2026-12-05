@@ -1,254 +1,107 @@
-import {
-  type AgentSummary,
-  type CursorPage,
-  DEFAULT_TIMEZONE,
-  type Schedule,
-  type ScheduleInput,
-  scheduleInputSchema,
-  scheduleMissedPolicySchema,
+import type {
+  AgentSummary,
+  CursorPage,
+  Schedule,
+  ScheduleInput,
+  ScheduleRun,
 } from '@agentport/shared';
+import * as SH from '@agentport/shared';
 import { type InfiniteData, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, useLocation, useNavigate, useSearch } from '@tanstack/react-router';
-import { Clock, History, Lock, Pencil, Plus, Trash2 } from 'lucide-react';
-import { useRef, useState } from 'react';
-import { Controller } from 'react-hook-form';
+import * as I from 'lucide-react';
+import { type ComponentProps, type ReactNode, useEffect, useRef, useState } from 'react';
+import type { UseFormReturn } from 'react-hook-form';
 import { z } from 'zod';
 import { AgentPicker } from '../components/agent/agent-picker.js';
 import { ConfirmDialog } from '../components/confirm-dialog.js';
-import { CursorListFooter } from '../components/cursor-list-footer.js';
-import { DialogShell } from '../components/dialog-shell.js';
-import { DraftGuardDialogs, useDraftGuard } from '../components/draft-guard.js';
-import {
-  Page,
-  PageBody,
-  PageHeader,
-  PageNote,
-  PageSection,
-  PageTopbar,
-} from '../components/page.js';
-import { RecordRows } from '../components/record-rows.js';
-import { RequiredMark } from '../components/required-mark.js';
+import { CrudCollection } from '../components/crud-collection.js';
+import { type DataColumn, DataTable } from '../components/data-table.js';
+import { useInspector } from '../components/detail-inspector.js';
+import * as FD from '../components/form-dialog.js';
+import { PageNote } from '../components/page.js';
 import { RunStatusBadge } from '../components/run/run-status-badge.js';
-import { EmptyState, ErrorState, LoadingState } from '../components/states.js';
-
+import * as S from '../components/states.js';
 import { Button } from '../components/ui/button.js';
-import {
-  Card,
-  CardAction,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from '../components/ui/card.js';
-import { Dialog } from '../components/ui/dialog.js';
-import {
-  Field,
-  FieldDescription,
-  FieldError,
-  FieldGroup,
-  FieldLabel,
-  FieldLegend,
-  FieldSet,
-} from '../components/ui/field.js';
-import { Input } from '../components/ui/input.js';
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../components/ui/select.js';
+import * as F from '../components/ui/field.js';
+import { defined } from '../components/ui/part-class.js';
 import { Switch } from '../components/ui/switch.js';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '../components/ui/table.js';
-import { Textarea } from '../components/ui/textarea.js';
 import { createTimeInputController, TimeInput } from '../components/ui/time-input.js';
 import { ToggleGroup, ToggleGroupItem } from '../components/ui/toggle-group.js';
 import { type ListView, ViewToggle } from '../components/view-toggle.js';
 import { can } from '../lib/access.js';
 import { ApiError, errorMessage } from '../lib/api.js';
 import { cn } from '../lib/cn.js';
-import { guardedOpenChange, useDialogClose } from '../lib/dialog-guard.js';
 import { fieldErrors } from '../lib/form.js';
-import { formatCost, formatDuration, formatRelative, formatZonedDateTime } from '../lib/format.js';
-import {
-  meQuery,
-  opsKeys,
-  useAgentsTruncated,
-  useCreateSchedule,
-  useDeleteSchedule,
-  useExperts,
-  useRetryScheduleRun,
-  useScheduleRuns,
-  useSchedules,
-  useToggleSchedule,
-  useUpdateSchedule,
-} from '../lib/queries.js';
+import * as fmt from '../lib/format.js';
+import * as Q from '../lib/queries.js';
 import { toastError, toastSuccess } from '../lib/toast.js';
-import { useZodForm } from '../lib/use-zod-form.js';
 
-type ScheduleFrequency = 'daily' | 'weekly' | 'custom';
-
-const frequencyOptions: { value: ScheduleFrequency; label: string }[] = [
+type Freq = 'daily' | 'weekly' | 'custom';
+const FREQ_OPTS: { value: Freq; label: string }[] = [
   { value: 'daily', label: '每天' },
   { value: 'weekly', label: '每周' },
   { value: 'custom', label: '自定义 cron' },
 ];
-
-const weekdayOptions = [
-  { value: '1', label: '一', name: '周一' },
-  { value: '2', label: '二', name: '周二' },
-  { value: '3', label: '三', name: '周三' },
-  { value: '4', label: '四', name: '周四' },
-  { value: '5', label: '五', name: '周五' },
-  { value: '6', label: '六', name: '周六' },
-  { value: '0', label: '日', name: '周日' },
-] as const;
-
-const defaultWeekdays = ['1', '2', '3', '4', '5'];
-
-const timeZoneOptions = [...Intl.supportedValuesOf('timeZone')]
-  .sort()
-  .map((value) => ({ value, label: value }));
-const knownTimeZones = new Set(timeZoneOptions.map((option) => option.value));
-
-const missedPolicyOptions = [
+const MISSED_OPTS = [
   { value: 'skip', label: '跳过' },
   { value: 'run_once', label: '补跑一次' },
 ] as const;
+const WEEKDAYS = ['1一', '2二', '3三', '4四', '5五', '6六', '0日'].map(
+  (s) => [s[0] ?? '', s[1] ?? '', `周${s[1] ?? ''}`] as const,
+);
+const DEFAULT_DAYS = ['1', '2', '3', '4', '5'];
+const TZ_OPTS = [...Intl.supportedValuesOf('timeZone')].sort().map((v) => ({ value: v, label: v }));
+const KNOWN_TZ = new Set(TZ_OPTS.map((o) => o.value));
+const OUT_SM = { variant: 'outline', size: 'sm' } as const;
+const isInside = (e: React.FocusEvent<HTMLElement>) =>
+  e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget);
 
-function parseTime(value: string): { hours: number; minutes: number } | null {
-  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value);
-  if (!match) return null;
-  return { hours: Number(match[1]), minutes: Number(match[2]) };
-}
-
-function timeFromCronParts(minutesPart: string, hoursPart: string): string | null {
-  const minutes = Number(minutesPart);
-  const hours = Number(hoursPart);
-  if (!Number.isInteger(minutes) || !Number.isInteger(hours)) return null;
-  if (hours > 23 || minutes > 59) return null;
-  return `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`;
-}
-
-function serializeCron(
-  frequency: Exclude<ScheduleFrequency, 'custom'>,
-  time: string,
-  weekdays: string[],
-): string | null {
-  const parsed = parseTime(time);
-  if (!parsed) return null;
-  if (frequency === 'daily') return `${parsed.minutes} ${parsed.hours} * * *`;
-  const days = [...new Set(weekdays.map(Number))].sort((a, b) => a - b);
-  if (days.length === 0 || days.some((day) => day < 0 || day > 6)) return null;
-  return `${parsed.minutes} ${parsed.hours} * * ${days.join(',')}`;
-}
-
-function decodeCron(
-  cron: string,
-): { frequency: 'daily' | 'weekly'; time: string; weekdays: string[] } | null {
-  const daily = /^(\d+) (\d+) \* \* \*$/.exec(cron);
-  if (daily) {
-    const time = timeFromCronParts(daily[1] ?? '', daily[2] ?? '');
-    if (!time || serializeCron('daily', time, []) !== cron) return null;
-    return { frequency: 'daily', time, weekdays: [] };
-  }
-  const weekly = /^(\d+) (\d+) \* \* ([0-9,]+)$/.exec(cron);
-  if (!weekly) return null;
-  const time = timeFromCronParts(weekly[1] ?? '', weekly[2] ?? '');
-  if (!time) return null;
-  const rawDays = (weekly[3] ?? '').split(',');
-  if (rawDays.some((day) => !/^\d$/.test(day))) return null;
-  const days = rawDays.map(Number);
-  if (days.some((day) => day < 0 || day > 6)) return null;
-  if (serializeCron('weekly', time, rawDays) !== cron) return null;
-  return { frequency: 'weekly', time, weekdays: rawDays };
-}
-
-const emptyScheduleForm: ScheduleFormValues = {
-  agentId: '',
-  name: '',
-  cron: '',
-  timezone: DEFAULT_TIMEZONE,
-  missedPolicy: 'skip',
-  prompt: '',
-  enabled: true,
-  frequency: 'daily',
-  time: '09:00',
-  weekdays: [],
+const parseTime = (v: string) => {
+  const m = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(v);
+  return m ? { h: Number(m[1]), m: Number(m[2]) } : null;
+};
+const serializeCron = (freq: Exclude<Freq, 'custom'>, time: string, days: string[]) => {
+  const t = parseTime(time);
+  if (!t) return null;
+  if (freq === 'daily') return `${t.m} ${t.h} * * *`;
+  const list = [...new Set(days.map(Number))].sort((a, b) => a - b);
+  return !list.length || list.some((d) => d < 0 || d > 6)
+    ? null
+    : `${t.m} ${t.h} * * ${list.join(',')}`;
+};
+const decodeCron = (cron: string) => {
+  const m = /^(\d+) (\d+) \* \* (\*|[0-6](?:,[0-6])*)$/.exec(cron);
+  if (!m) return null;
+  const [min, hr] = [Number(m[1]), Number(m[2])];
+  if (!Number.isInteger(min) || !Number.isInteger(hr) || hr > 23 || min > 59) return null;
+  const time = `${String(hr).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+  const frequency = m[3] === '*' ? ('daily' as const) : ('weekly' as const);
+  const weekdays = frequency === 'daily' ? [] : (m[3] ?? '').split(',');
+  return serializeCron(frequency, time, weekdays) === cron ? { frequency, time, weekdays } : null;
 };
 
-function draftFromSchedule(schedule: Schedule): ScheduleFormValues {
-  const decoded = decodeCron(schedule.cron);
-  return {
-    agentId: schedule.agentId,
-    name: schedule.name,
-    cron: decoded ? '' : schedule.cron,
-    timezone: schedule.timezone,
-    missedPolicy: schedule.missedPolicy,
-    prompt: schedule.prompt,
-    enabled: schedule.enabled,
-    frequency: decoded?.frequency ?? 'custom',
-    time: decoded?.time ?? '09:00',
-    weekdays: decoded?.weekdays ?? [],
-  };
-}
-
-function projectScheduleInput(values: ScheduleFormValues): ScheduleInput {
-  const cron =
-    values.frequency === 'custom'
-      ? values.cron
-      : (serializeCron(values.frequency, values.time, values.weekdays) ?? values.cron);
-  return {
-    agentId: values.agentId,
-    name: values.name,
-    cron,
-    timezone: values.timezone,
-    missedPolicy: values.missedPolicy,
-    prompt: values.prompt,
-    enabled: values.enabled,
-  };
-}
-
-const scheduleFormSchema = z
+const sStr = z.string();
+const scheduleSchema = z
   .object({
-    agentId: z.string(),
-    name: z.string(),
-    cron: z.string(),
-    timezone: z.string(),
-    missedPolicy: scheduleMissedPolicySchema,
-    prompt: z.string(),
+    agentId: sStr,
+    name: sStr,
+    cron: sStr,
+    timezone: sStr,
+    prompt: sStr,
+    time: sStr,
+    missedPolicy: SH.scheduleMissedPolicySchema,
     enabled: z.boolean(),
     frequency: z.enum(['daily', 'weekly', 'custom']),
-    time: z.string(),
-    weekdays: z.array(z.string()),
+    weekdays: z.array(sStr),
   })
-  .superRefine((values, ctx) => {
-    const generated =
-      values.frequency === 'custom'
-        ? values.cron
-        : (serializeCron(values.frequency, values.time, values.weekdays) ?? '');
-    const parsed = scheduleInputSchema.safeParse({
-      agentId: values.agentId,
-      name: values.name,
-      cron: generated,
-      timezone: values.timezone,
-      missedPolicy: values.missedPolicy,
-      prompt: values.prompt,
-      enabled: values.enabled,
-    });
+  .superRefine((v, ctx) => {
+    const cron =
+      v.frequency === 'custom' ? v.cron : (serializeCron(v.frequency, v.time, v.weekdays) ?? '');
+    const parsed = SH.scheduleInputSchema.safeParse({ ...v, cron });
     if (!parsed.success) {
       for (const issue of parsed.error.issues) {
         const key = String(issue.path[0] ?? 'form');
-        if (key === 'cron' && values.frequency !== 'custom') continue;
+        if (key === 'cron' && v.frequency !== 'custom') continue;
         ctx.addIssue({
           code: 'custom',
           path: [key],
@@ -256,1153 +109,688 @@ const scheduleFormSchema = z
         });
       }
     }
-    if (values.frequency !== 'custom') {
-      if (!parseTime(values.time)) {
+    if (v.frequency !== 'custom') {
+      if (!parseTime(v.time))
         ctx.addIssue({ code: 'custom', path: ['time'], message: '请选择时间' });
-      } else if (values.frequency === 'weekly' && values.weekdays.length === 0) {
+      else if (v.frequency === 'weekly' && !v.weekdays.length)
         ctx.addIssue({ code: 'custom', path: ['weekdays'], message: '至少选择一天' });
-      }
     }
   });
 
-type ScheduleFormValues = z.infer<typeof scheduleFormSchema>;
+type FormValues = z.infer<typeof scheduleSchema>;
+const EMPTY_FORM: FormValues = {
+  agentId: '',
+  name: '',
+  cron: '',
+  timezone: SH.DEFAULT_TIMEZONE,
+  missedPolicy: 'skip',
+  prompt: '',
+  enabled: true,
+  frequency: 'daily',
+  time: '09:00',
+  weekdays: [],
+};
+const draftFrom = (s: Schedule): FormValues => {
+  const { agentId, name, timezone, missedPolicy, prompt, enabled } = s;
+  const d = decodeCron(s.cron);
+  return {
+    agentId,
+    name,
+    timezone,
+    missedPolicy,
+    prompt,
+    enabled,
+    cron: d ? '' : s.cron,
+    frequency: d?.frequency ?? 'custom',
+    time: d?.time ?? '09:00',
+    weekdays: d?.weekdays ?? [],
+  };
+};
+const toInput = (v: FormValues): ScheduleInput => {
+  const { agentId, name, timezone, missedPolicy, prompt, enabled } = v;
+  const cron =
+    v.frequency === 'custom' ? v.cron : (serializeCron(v.frequency, v.time, v.weekdays) ?? v.cron);
+  return { agentId, name, timezone, missedPolicy, prompt, enabled, cron };
+};
+const nextDue = (s: Schedule) =>
+  s.enabled || s.nextDueAt ? fmt.formatZonedDateTime(s.nextDueAt, s.timezone) : '未安排';
+const muted = (v: ReactNode, tab?: boolean) => (
+  <span className={`text-xs text-muted-foreground${tab ? ' tabular-nums' : ''}`}>{v}</span>
+);
+const col = <T,>(
+  id: string,
+  header: string,
+  width: string,
+  cell: (r: T) => ReactNode,
+  f = '',
+  sortValue?: (r: T) => string | number | null,
+): DataColumn<T> => ({
+  id,
+  header,
+  width,
+  cell,
+  ...defined({ sortValue }),
+  ...(f.includes('l') ? { locked: true } : {}),
+  ...(f.includes('n') ? { numeric: true } : {}),
+  ...(f.includes('e') ? { align: 'end' as const } : {}),
+});
+const iconBtn = (
+  label: string,
+  Icon: typeof I.History,
+  onClick: ComponentProps<typeof Button>['onClick'],
+  disabled?: boolean,
+) => (
+  <Button variant="ghost" size="icon-sm" aria-label={label} {...defined({ disabled, onClick })}>
+    <Icon />
+  </Button>
+);
+
+function syncFreq(
+  form: UseFormReturn<FormValues>,
+  cur: Freq,
+  next: Freq,
+  firstWeekly: { current: boolean },
+) {
+  const set = { shouldDirty: true } as const;
+  if (next === 'custom') {
+    const g =
+      cur === 'custom'
+        ? form.getValues('cron')
+        : serializeCron(cur, form.getValues('time'), form.getValues('weekdays'));
+    form.setValue('cron', g ?? '', set);
+    return form.clearErrors(['time', 'weekdays']);
+  }
+  form.clearErrors('cron');
+  if (cur === 'custom') {
+    const dec = decodeCron(form.getValues('cron'));
+    form.setValue('time', dec?.time ?? '09:00', set);
+    const fromD = next === 'weekly' && dec?.frequency === 'daily' && firstWeekly.current;
+    form.setValue(
+      'weekdays',
+      fromD ? [...DEFAULT_DAYS] : (dec?.weekdays ?? [...DEFAULT_DAYS]),
+      set,
+    );
+    if (fromD) firstWeekly.current = false;
+  } else if (next === 'weekly' && firstWeekly.current && !form.getValues('weekdays').length) {
+    form.setValue('weekdays', [...DEFAULT_DAYS], set);
+    firstWeekly.current = false;
+  }
+  if (next === 'daily') form.clearErrors('weekdays');
+  form.setValue('cron', '', set);
+}
+
+const nameCol = (s: Schedule) => (
+  <div className="min-w-0">
+    <span className="block truncate font-medium text-fg">{s.name}</span>
+    <span className="block truncate text-xs text-muted-foreground">
+      {s.agentName ?? '已删除的专家'}
+    </span>
+  </div>
+);
+const BASE_COLS: DataColumn<Schedule>[] = [
+  col('name', '名称', 'minmax(180px,2fr)', nameCol, 'l', (s) => s.name),
+  col('plan', '执行计划', 'minmax(140px,1.2fr)', (s) => muted(`${s.description}（${s.timezone}）`)),
+  col('nextDue', '下次触发', '156px', (s) => muted(nextDue(s), true), 'n'),
+  col('lastRun', '上次触发', '120px', (s) => muted(fmt.formatRelative(s.lastRunAt))),
+];
 
 export function SchedulesPage() {
   const navigate = useNavigate();
   const search = useSearch({ from: '/_shell/schedules' });
   const view: ListView = search.view ?? 'cards';
-  const setView = (next: ListView): void => {
-    void navigate({ to: '/schedules', search: { ...search, view: next }, replace: true });
-  };
-  const schedules = useSchedules();
-  const agents = useExperts();
-  const me = useQuery(meQuery);
-  const canManage = can(me.data, 'schedules.manage');
-  const agentsError = agents.isError ? agents.error : null;
-  const [creating, setCreating] = useState(false);
-  const [editing, setEditing] = useState<Schedule | null>(null);
+  const [schedules, agents] = [Q.useSchedules(), Q.useExperts()];
+  const canManage = can(useQuery(Q.meQuery).data, 'schedules.manage');
+  const [dialog, setDialog] = useState<'create' | Schedule | null>(null);
   const [deleting, setDeleting] = useState<Schedule | null>(null);
-  const [historyOf, setHistoryOf] = useState<Schedule | null>(null);
-  const createButtonRef = useRef<HTMLButtonElement>(null);
-  const deletedRef = useRef(false);
-  const toggle = useToggleSchedule();
-  const remove = useDeleteSchedule();
+  const runsInsp = useInspector<Schedule>();
+  const createBtnRef = useRef<HTMLButtonElement>(null);
+  const [toggle, remove] = [Q.useToggleSchedule(), Q.useDeleteSchedule()];
 
-  const items = schedules.data?.pages.flatMap((page) => page.items) ?? [];
+  const items = schedules.data?.pages.flatMap((p) => p.items) ?? [];
   const rowBusy = toggle.isPending || remove.isPending || !canManage;
-
-  const toggleSchedule = (id: string, enabled: boolean): void => {
-    if (rowBusy) return;
+  const toggleOn = (id: string, enabled: boolean) =>
+    !rowBusy &&
     toggle.mutate(
       { id, enabled },
       {
-        onSuccess: (_schedule, vars) => {
-          toastSuccess(vars.enabled ? '定时任务已启用' : '定时任务已暂停');
-        },
+        onSuccess: (_, v) => toastSuccess(v.enabled ? '定时任务已启用' : '定时任务已暂停'),
         onError: toastError,
       },
     );
+  const toggleSw = (s: Schedule) => (
+    <Switch
+      size="sm"
+      checked={s.enabled}
+      disabled={rowBusy}
+      aria-label={`${s.enabled ? '暂停' : '启用'} ${s.name}`}
+      onCheckedChange={(on) => toggleOn(s.id, on)}
+    />
+  );
+  const actions = (s: Schedule, withSw: boolean) => (
+    <div className="ml-auto flex items-center justify-end gap-1.5">
+      {iconBtn(`执行历史 ${s.name}`, I.History, (e) => runsInsp.open(s, e.currentTarget))}
+      {withSw && toggleSw(s)}
+      {iconBtn(`编辑 ${s.name}`, I.Pencil, () => !rowBusy && setDialog(s), rowBusy)}
+      {iconBtn(`删除 ${s.name}`, I.Trash2, () => !rowBusy && setDeleting(s), rowBusy)}
+    </div>
+  );
+  const createBtn = canManage ? (
+    <Button ref={createBtnRef} onClick={() => setDialog('create')}>
+      <I.Plus data-icon="inline-start" aria-hidden="true" /> 新建定时任务
+    </Button>
+  ) : undefined;
+  const setView = (v: ListView) =>
+    void navigate({ to: '/schedules', search: { ...search, view: v }, replace: true });
+  const retryBtn = (
+    <Button {...OUT_SM} onClick={() => void schedules.refetch()}>
+      重试
+    </Button>
+  );
+  const lockFooter = (
+    <span className="inline-flex items-center gap-1.5">
+      <I.Lock className="size-3.5" aria-hidden="true" />
+      当前账户没有管理定时任务的权限，请联系管理员配置。
+    </span>
+  );
+  const delConfirm = deleting && {
+    open: true,
+    title: '删除定时任务',
+    triggerRef: createBtnRef,
+    onClose: () => setDeleting(null),
+    description: `将删除「${deleting.name}」，之后不再按计划自动运行。`,
+    onConfirm: async () => {
+      await remove.mutateAsync(deleting.id);
+      toastSuccess('定时任务已删除');
+    },
   };
 
   return (
-    <Page>
-      <PageTopbar>
-        <PageHeader
-          title="定时任务"
-          {...(items.length > 0
-            ? {
-                description: schedules.hasNextPage
-                  ? `已加载 ${items.length} 个定时任务`
-                  : `共 ${items.length} 个定时任务`,
-              }
-            : {})}
-          actions={
-            <>
-              {items.length > 0 ? <ViewToggle value={view} onChange={setView} /> : null}
-              {canManage ? (
-                <Button ref={createButtonRef} onClick={() => setCreating(true)}>
-                  <Plus data-icon="inline-start" aria-hidden="true" /> 新建定时任务
-                </Button>
-              ) : null}
-            </>
-          }
-        />
-      </PageTopbar>
-
-      <PageBody>
-        {schedules.isPending ? (
-          <LoadingState rows={3} layout={view === 'cards' ? 'cards' : 'rows'} />
-        ) : null}
-        {schedules.isError && !schedules.data ? (
-          <ErrorState error={schedules.error} onRetry={() => void schedules.refetch()} />
-        ) : null}
-        {schedules.isError && schedules.data ? (
+    <CrudCollection
+      title="定时任务"
+      description={
+        items.length
+          ? `${schedules.hasNextPage ? '已加载' : '共'} ${items.length} 个定时任务`
+          : undefined
+      }
+      headerActions={
+        <>
+          {items.length > 0 && <ViewToggle value={view} onChange={setView} />}
+          {createBtn}
+        </>
+      }
+      rows={items}
+      rowKey={(s) => s.id}
+      rowLabel={(s) => s.name}
+      columns={[
+        ...BASE_COLS,
+        col<Schedule>('actions', '操作', '152px', (s) => actions(s, true), 'le'),
+      ]}
+      tableLabel="定时任务列表"
+      view={view}
+      loadingRows={3}
+      status={schedules.status}
+      error={schedules.error}
+      onRetry={() => void schedules.refetch()}
+      beforeContent={
+        schedules.isError && schedules.data ? (
           <PageNote
             tone="danger"
             title="刷新失败，已保留上次列表"
             description={errorMessage(schedules.error)}
-            action={
-              <Button variant="outline" size="sm" onClick={() => void schedules.refetch()}>
-                重试
-              </Button>
-            }
+            action={retryBtn}
           />
-        ) : null}
-
-        {schedules.data && items.length === 0 ? (
-          <EmptyState
-            variant="stage"
-            scale="page"
-            specimen="schedules"
-            title="还没有定时任务"
-            description="按计划自动触发专家运行，结果会沉淀到运行记录。"
-            action={
-              canManage ? (
-                <Button onClick={() => setCreating(true)}>
-                  <Plus data-icon="inline-start" aria-hidden="true" />
-                  新建定时任务
-                </Button>
-              ) : undefined
-            }
-            footer={
-              !canManage ? (
-                <span className="inline-flex items-center gap-1.5">
-                  <Lock className="size-3.5" aria-hidden="true" />
-                  当前账户没有管理定时任务的权限，请联系管理员配置。
-                </span>
-              ) : undefined
-            }
+        ) : null
+      }
+      cardGridClassName="grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))]"
+      card={{
+        hover: 'shadow',
+        title: (s) => s.name,
+        subtitle: (s) => s.agentName ?? '已删除的专家',
+        actions: toggleSw,
+        rows: (s) =>
+          BASE_COLS.slice(1).map((c) => ({ label: c.header, value: c.cell?.(s) ?? '—' })),
+        footer: (s) => actions(s, false),
+      }}
+      empty={{
+        variant: 'stage',
+        scale: 'page',
+        specimen: 'schedules',
+        title: '还没有定时任务',
+        description: '按计划自动触发专家运行，结果会沉淀到运行记录。',
+        action: createBtn,
+        footer: canManage ? undefined : lockFooter,
+      }}
+      cursorFooter={{
+        className: 'pt-2',
+        query: schedules,
+        errorVariant: 'note',
+        errorTitle: '更多定时任务没有加载出来',
+      }}
+      inspector={{
+        item: runsInsp.item,
+        onClose: runsInsp.close,
+        triggerRef: runsInsp.triggerRef,
+        size: 'lg',
+        title: '执行历史',
+        description: (s) => `${s.name} · ${s.description}（${s.timezone}）`,
+        children: (s) => <ScheduleRunsBody schedule={s} canManage={canManage} />,
+      }}
+      confirm={delConfirm}
+      extra={
+        dialog && (
+          <ScheduleDialog
+            {...(dialog === 'create' ? {} : { schedule: dialog })}
+            agents={agents.data ?? []}
+            agentsError={agents.isError ? agents.error : null}
+            onRetryAgents={() => void agents.refetch()}
+            onClose={() => setDialog(null)}
           />
-        ) : null}
-
-        {items.length > 0 && view === 'cards' ? (
-          <ul
-            aria-label="定时任务列表"
-            className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 pt-2"
-          >
-            {items.map((schedule) => {
-              const nextDue =
-                schedule.enabled || schedule.nextDueAt
-                  ? formatZonedDateTime(schedule.nextDueAt, schedule.timezone)
-                  : '未安排';
-              return (
-                <li key={schedule.id} className="min-w-0">
-                  <ScheduleCard
-                    schedule={schedule}
-                    nextDue={nextDue}
-                    busy={rowBusy}
-                    onHistory={() => setHistoryOf(schedule)}
-                    onToggle={(enabled) => toggleSchedule(schedule.id, enabled)}
-                    onEdit={() => {
-                      if (rowBusy) return;
-                      setEditing(schedule);
-                    }}
-                    onDelete={() => {
-                      if (rowBusy) return;
-                      deletedRef.current = false;
-                      setDeleting(schedule);
-                    }}
-                  />
-                </li>
-              );
-            })}
-          </ul>
-        ) : null}
-
-        {items.length > 0 && view === 'table' ? (
-          <PageSection divided={false}>
-            <Table>
-              <caption className="sr-only">定时任务列表</caption>
-              <TableHeader>
-                <TableRow>
-                  <TableHead scope="col" className="w-[34%]">
-                    名称
-                  </TableHead>
-                  <TableHead scope="col" className="hidden w-[16%] sm:table-cell">
-                    执行计划
-                  </TableHead>
-                  <TableHead scope="col" className="hidden w-[18%] sm:table-cell">
-                    下次触发
-                  </TableHead>
-                  <TableHead scope="col" className="hidden w-[16%] sm:table-cell">
-                    上次触发
-                  </TableHead>
-                  <TableHead scope="col" className="w-[16%] text-right">
-                    <span className="sr-only">操作</span>
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {items.map((schedule) => {
-                  const nextDue =
-                    schedule.enabled || schedule.nextDueAt
-                      ? formatZonedDateTime(schedule.nextDueAt, schedule.timezone)
-                      : '未安排';
-                  return (
-                    <TableRow key={schedule.id}>
-                      <TableHead scope="row" className="h-auto min-w-0 py-2 font-normal text-fg">
-                        <span className="block truncate text-sm font-medium text-fg">
-                          {schedule.name}
-                        </span>
-                        <span className="block truncate text-xs text-muted-foreground">
-                          {schedule.agentName ?? '已删除的专家'}
-                        </span>
-                        <span className="block text-xs text-muted-foreground sm:hidden">
-                          {schedule.description}（{schedule.timezone}） · 下次 {nextDue} · 上次触发{' '}
-                          {formatRelative(schedule.lastRunAt)}
-                        </span>
-                      </TableHead>
-                      <TableCell className="hidden sm:table-cell">
-                        <span className="text-xs text-muted-foreground">
-                          {schedule.description}（{schedule.timezone}）
-                        </span>
-                      </TableCell>
-                      <TableCell className="hidden text-xs tabular-nums text-muted-foreground sm:table-cell">
-                        {nextDue}
-                      </TableCell>
-                      <TableCell className="hidden text-xs text-muted-foreground sm:table-cell">
-                        {formatRelative(schedule.lastRunAt)}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex items-center justify-end gap-1.5">
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label={`执行历史 ${schedule.name}`}
-                            onClick={() => setHistoryOf(schedule)}
-                          >
-                            <History />
-                          </Button>
-                          <Switch
-                            size="sm"
-                            checked={schedule.enabled}
-                            disabled={rowBusy}
-                            aria-label={`${schedule.enabled ? '暂停' : '启用'} ${schedule.name}`}
-                            onCheckedChange={(enabled) => toggleSchedule(schedule.id, enabled)}
-                          />
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label={`编辑 ${schedule.name}`}
-                            disabled={rowBusy}
-                            onClick={() => {
-                              if (rowBusy) return;
-                              setEditing(schedule);
-                            }}
-                          >
-                            <Pencil />
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon-sm"
-                            aria-label={`删除 ${schedule.name}`}
-                            disabled={rowBusy}
-                            onClick={() => {
-                              if (rowBusy) return;
-                              deletedRef.current = false;
-                              setDeleting(schedule);
-                            }}
-                          >
-                            <Trash2 />
-                          </Button>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </PageSection>
-        ) : null}
-
-        <CursorListFooter
-          className="pt-2"
-          query={schedules}
-          errorVariant="note"
-          errorTitle="更多定时任务没有加载出来"
-        />
-      </PageBody>
-
-      {creating ? (
-        <ScheduleDialog
-          agents={agents.data ?? []}
-          agentsError={agentsError}
-          onRetryAgents={() => void agents.refetch()}
-          onClose={() => setCreating(false)}
-        />
-      ) : null}
-      {editing ? (
-        <ScheduleDialog
-          schedule={editing}
-          agents={agents.data ?? []}
-          agentsError={agentsError}
-          onRetryAgents={() => void agents.refetch()}
-          onClose={() => setEditing(null)}
-        />
-      ) : null}
-      {historyOf ? (
-        <ScheduleRunsDialog
-          schedule={historyOf}
-          canManage={canManage}
-          onClose={() => setHistoryOf(null)}
-        />
-      ) : null}
-      {deleting ? (
-        <ConfirmDialog
-          open
-          title="删除定时任务"
-          description={`将删除「${deleting.name}」，之后不再按计划自动运行。`}
-          onClose={() => setDeleting(null)}
-          finalFocus={() => (deletedRef.current ? createButtonRef.current : null)}
-          onConfirm={async () => {
-            await remove.mutateAsync(deleting.id);
-            deletedRef.current = true;
-            toastSuccess('定时任务已删除');
-          }}
-        />
-      ) : null}
-    </Page>
+        )
+      }
+    />
   );
 }
 
-function ScheduleCard({
-  schedule,
-  nextDue,
-  busy,
-  onToggle,
-  onHistory,
-  onEdit,
-  onDelete,
-}: {
-  schedule: Schedule;
-  nextDue: string;
-  busy: boolean;
-  onToggle: (enabled: boolean) => void;
-  onHistory: () => void;
-  onEdit: () => void;
-  onDelete: () => void;
-}) {
-  return (
-    <Card size="sm" className="h-full">
-      <CardHeader>
-        <CardTitle className="min-w-0">
-          <h2 className="truncate" title={schedule.name}>
-            {schedule.name}
-          </h2>
-        </CardTitle>
-        <CardDescription className="truncate text-xs" title={schedule.agentName ?? '已删除的专家'}>
-          {schedule.agentName ?? '已删除的专家'}
-        </CardDescription>
-        <CardAction>
-          <Switch
-            size="sm"
-            checked={schedule.enabled}
-            disabled={busy}
-            aria-label={`${schedule.enabled ? '暂停' : '启用'} ${schedule.name}`}
-            onCheckedChange={onToggle}
-          />
-        </CardAction>
-      </CardHeader>
-      <CardContent>
-        <RecordRows
-          rows={[
-            {
-              label: '执行计划',
-              value: `${schedule.description}（${schedule.timezone}）`,
-            },
-            { label: '下次触发', value: nextDue },
-            { label: '上次触发', value: formatRelative(schedule.lastRunAt) },
-          ]}
-        />
-      </CardContent>
-      <CardFooter className="justify-end gap-1.5">
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={`执行历史 ${schedule.name}`}
-          onClick={onHistory}
-        >
-          <History />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={`编辑 ${schedule.name}`}
-          disabled={busy}
-          onClick={onEdit}
-        >
-          <Pencil />
-        </Button>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label={`删除 ${schedule.name}`}
-          disabled={busy}
-          onClick={onDelete}
-        >
-          <Trash2 />
-        </Button>
-      </CardFooter>
-    </Card>
-  );
-}
-
-function ScheduleRunsDialog({
-  schedule,
-  canManage,
-  onClose: onClosed,
-}: {
-  schedule: Schedule;
-  canManage: boolean;
-  onClose: () => void;
-}) {
-  const dialog = useDialogClose(onClosed);
+function ScheduleRunsBody({ schedule, canManage }: { schedule: Schedule; canManage: boolean }) {
   const location = useLocation();
-  const runs = useScheduleRuns(schedule.id);
-  const retry = useRetryScheduleRun(schedule.id);
+  const [runs, retry] = [Q.useScheduleRuns(schedule.id), Q.useRetryScheduleRun(schedule.id)];
+  if (runs.isPending) return <S.LoadingState rows={3} />;
+  if (runs.isError) return <S.ErrorState error={runs.error} onRetry={() => void runs.refetch()} />;
+  if (!runs.data?.length)
+    return (
+      <S.EmptyState
+        variant="idle"
+        scale="inline"
+        icon={<I.Clock className="size-4" aria-hidden="true" />}
+        title="还没有触发执行过"
+        description="到达下一次计划时间后，运行记录会显示在这里。"
+      />
+    );
+  const zdt = (v: string | null) => fmt.formatZonedDateTime(v, schedule.timezone);
+  const retryRun = (id: string) =>
+    retry.mutate(id, { onSuccess: () => toastSuccess('已重新排队执行'), onError: toastError });
+  const cols: DataColumn<ScheduleRun>[] = [
+    col('status', '状态', '84px', (r) => <RunStatusBadge status={r.status} />, 'l'),
+    col('started', '开始时间', '148px', (r) =>
+      muted(
+        <>
+          {zdt(r.startedAt ?? r.createdAt)}
+          {!r.startedAt && <span className="ml-1 text-2xs">创建</span>}
+        </>,
+        true,
+      ),
+    ),
+    col('ended', '结束时间', '148px', (r) => muted(zdt(r.endedAt), true)),
+    col(
+      'latency',
+      '耗时',
+      '88px',
+      (r) =>
+        muted(
+          <>
+            {fmt.formatDuration(r.latencyMs)}
+            {r.costUsd !== null && (
+              <span className="block text-2xs">{fmt.formatCost(r.costUsd)}</span>
+            )}
+          </>,
+          true,
+        ),
+      'n',
+    ),
+    col('error', '失败原因', 'minmax(140px,1fr)', (r) => (
+      <div className="min-w-0 text-xs text-muted-foreground">
+        <span className="block truncate" title={r.error ?? undefined}>
+          {r.error ?? '—'}
+        </span>
+        {r.errorKind && <span className="block text-2xs">{r.errorKind}</span>}
+      </div>
+    )),
+    col(
+      'actions',
+      '操作',
+      '108px',
+      (r) => (
+        <div className="flex items-center justify-end gap-2">
+          {canManage && schedule.enabled && (r.status === 'failed' || r.status === 'timeout') && (
+            <Button
+              {...OUT_SM}
+              disabled={retry.isPending}
+              aria-label={`重试 ${r.id}`}
+              onClick={() => retryRun(r.id)}
+            >
+              重试
+            </Button>
+          )}
+          <Link
+            to="/runs/$runId"
+            params={{ runId: r.id }}
+            search={{ backTo: location.href }}
+            className="text-xs text-link underline underline-offset-2"
+          >
+            查看
+          </Link>
+        </div>
+      ),
+      'le',
+    ),
+  ];
   return (
-    <Dialog
-      open={dialog.open}
-      onOpenChangeComplete={dialog.onOpenChangeComplete}
-      onOpenChange={guardedOpenChange(false, dialog.close)}
-    >
-      <DialogShell
-        title="执行历史"
-        description={`${schedule.name} · ${schedule.description}（${schedule.timezone}）`}
-        className="max-w-215 sm:max-w-215"
-      >
-        {runs.isPending ? <LoadingState rows={3} /> : null}
-        {runs.isError ? (
-          <ErrorState error={runs.error} onRetry={() => void runs.refetch()} />
-        ) : null}
-        {runs.data && runs.data.length === 0 ? (
-          <EmptyState
-            variant="idle"
-            scale="inline"
-            icon={<Clock className="size-4" aria-hidden="true" />}
-            title="还没有触发执行过"
-            description="到达下一次计划时间后，运行记录会显示在这里。"
-          />
-        ) : null}
-        {runs.data && runs.data.length > 0 ? (
-          <div className="overflow-x-auto">
-            <Table>
-              <caption className="sr-only">{schedule.name} 的执行历史</caption>
-              <TableHeader>
-                <TableRow>
-                  <TableHead scope="col">状态</TableHead>
-                  <TableHead scope="col">开始时间</TableHead>
-                  <TableHead scope="col">结束时间</TableHead>
-                  <TableHead scope="col">耗时</TableHead>
-                  <TableHead scope="col" className="w-[32%]">
-                    失败原因
-                  </TableHead>
-                  <TableHead scope="col" className="text-right">
-                    <span className="sr-only">操作</span>
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {runs.data.map((run) => {
-                  const retryable =
-                    canManage &&
-                    schedule.enabled &&
-                    (run.status === 'failed' || run.status === 'timeout');
-                  return (
-                    <TableRow key={run.id}>
-                      <TableCell>
-                        <RunStatusBadge status={run.status} />
-                      </TableCell>
-                      <TableCell className="text-xs tabular-nums text-muted-foreground">
-                        {formatZonedDateTime(run.startedAt ?? run.createdAt, schedule.timezone)}
-                        {run.startedAt ? null : <span className="ml-1 text-2xs">创建</span>}
-                      </TableCell>
-                      <TableCell className="text-xs tabular-nums text-muted-foreground">
-                        {formatZonedDateTime(run.endedAt, schedule.timezone)}
-                      </TableCell>
-                      <TableCell className="text-xs tabular-nums text-muted-foreground">
-                        {formatDuration(run.latencyMs)}
-                        {run.costUsd !== null ? (
-                          <span className="block text-2xs">{formatCost(run.costUsd)}</span>
-                        ) : null}
-                      </TableCell>
-                      <TableCell className="text-xs text-muted-foreground">
-                        <span className="block max-w-64 truncate" title={run.error ?? undefined}>
-                          {run.error ?? '—'}
-                        </span>
-                        {run.errorKind !== null ? (
-                          <span className="block text-2xs">{run.errorKind}</span>
-                        ) : null}
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex items-center justify-end gap-2">
-                          {retryable ? (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={retry.isPending}
-                              aria-label={`重试 ${run.id}`}
-                              onClick={() =>
-                                retry.mutate(run.id, {
-                                  onSuccess: () => toastSuccess('已重新排队执行'),
-                                  onError: toastError,
-                                })
-                              }
-                            >
-                              重试
-                            </Button>
-                          ) : null}
-                          <Link
-                            to="/runs/$runId"
-                            params={{ runId: run.id }}
-                            search={{ backTo: location.href }}
-                            className="text-xs text-link underline underline-offset-2"
-                          >
-                            查看
-                          </Link>
-                        </div>
-                      </TableCell>
-                    </TableRow>
-                  );
-                })}
-              </TableBody>
-            </Table>
-          </div>
-        ) : null}
-      </DialogShell>
-    </Dialog>
+    <DataTable
+      rows={runs.data}
+      columns={cols}
+      rowKey={(r) => r.id}
+      label={`${schedule.name} 的执行历史`}
+      hideRowCount
+    />
   );
 }
 
-function ScheduleDialog({
-  schedule,
-  agents,
-  agentsError,
-  onRetryAgents,
-  onClose: onClosed,
+function FreqWatcher({
+  form,
+  prevFreq,
+  firstWeekly,
 }: {
+  form: UseFormReturn<FormValues>;
+  prevFreq: { current: Freq };
+  firstWeekly: { current: boolean };
+}) {
+  useEffect(
+    () =>
+      form.watch((v, info) => {
+        if (info.name === 'frequency' && v.frequency && v.frequency !== prevFreq.current) {
+          const cur = prevFreq.current;
+          prevFreq.current = v.frequency;
+          syncFreq(form, cur, v.frequency, firstWeekly);
+        }
+      }).unsubscribe,
+    [form, prevFreq, firstWeekly],
+  );
+  return null;
+}
+
+type DialogProps = {
   schedule?: Schedule;
   agents: AgentSummary[];
   agentsError: unknown;
   onRetryAgents: () => void;
   onClose: () => void;
-}) {
-  const dialog = useDialogClose(onClosed);
-  const onClose = dialog.close;
-  const client = useQueryClient();
-  const agentsTruncated = useAgentsTruncated().data ?? false;
-  const [confirmReload, setConfirmReload] = useState(false);
-  const [conflict, setConflict] = useState(false);
-  const [deleted, setDeleted] = useState(false);
-  const [reloading, setReloading] = useState(false);
-  const [reloadError, setReloadError] = useState<string | null>(null);
-  const [baseline, setBaseline] = useState(schedule?.updatedAt);
-  const [timeController] = useState(createTimeInputController);
-  const {
-    register,
-    control,
-    handleSubmit,
-    watch,
-    reset,
-    formState,
-    getValues,
-    setValue,
-    clearErrors,
-  } = useZodForm(scheduleFormSchema, {
-    defaultValues: schedule ? draftFromSchedule(schedule) : emptyScheduleForm,
-  });
-  const firstWeekly = useRef(true);
-  const { errors, isDirty } = formState;
-  const watched = watch();
-  const dirty = isDirty;
-  const create = useCreateSchedule();
-  const update = useUpdateSchedule();
-  const pending = create.isPending || update.isPending || reloading;
-  const reload = async (): Promise<void> => {
-    if (!schedule || pending) return;
-    setReloading(true);
-    try {
-      // throwOnError 是 refetchQueries 的第二个参数，放进 filters 会被忽略并吞掉失败。
-      await client.refetchQueries({ queryKey: opsKeys.schedules }, { throwOnError: true });
-      const latest = client
-        .getQueryData<InfiniteData<CursorPage<Schedule>>>(opsKeys.schedules)
-        ?.pages.flatMap((page) => page.items)
-        .find((item) => item.id === schedule.id);
-      if (!latest) {
-        setDeleted(true);
-        throw new Error('该定时任务已被删除，当前草稿已保留；可另存为新建。');
-      }
-      reset(draftFromSchedule(latest));
-      firstWeekly.current = true;
-      setBaseline(latest.updatedAt);
-      setConflict(false);
-      setDeleted(false);
-      setConfirmReload(false);
-      setReloadError(null);
-    } finally {
-      setReloading(false);
-    }
-  };
-  const guard = useDraftGuard(dirty, pending, onClose);
+};
 
-  const selectedAgent = agents.find((agent) => agent.id === watched.agentId);
-  const timeZoneChoices =
-    watched.timezone && !knownTimeZones.has(watched.timezone)
-      ? [{ value: watched.timezone, label: watched.timezone }, ...timeZoneOptions]
-      : timeZoneOptions;
+const DEL_MSG = '该定时任务已被删除，当前草稿已保留；可另存为新建。';
+const a11y = (m: { id: string; invalid: boolean; describedBy: string | undefined }) => ({
+  id: m.id,
+  'aria-invalid': m.invalid,
+  'aria-describedby': m.describedBy,
+});
+
+function ScheduleDialog({ schedule, agents, agentsError, onRetryAgents, onClose }: DialogProps) {
+  const client = useQueryClient();
+  const truncated = Q.useAgentsTruncated().data ?? false;
+  const initial = schedule ? draftFrom(schedule) : EMPTY_FORM;
+  const [reloadDlg, setReloadDlg] = useState<{ open: boolean; err: string | null }>({
+    open: false,
+    err: null,
+  });
+  const [conflict, setConflict] = useState<'stale' | 'deleted' | null>(null);
+  const [reloading, setReloading] = useState(false);
+  const [baseline, setBaseline] = useState(schedule?.updatedAt);
+  const [timeCtrl] = useState(createTimeInputController);
+  const [firstWeekly, prevFreq] = [useRef(true), useRef<Freq>(initial.frequency)];
+  const [create, update] = [Q.useCreateSchedule(), Q.useUpdateSchedule()];
+
   const agentOptions = [
-    ...(schedule && !agents.some((agent) => agent.id === schedule.agentId)
+    ...(schedule && !agents.some((a) => a.id === schedule.agentId)
       ? [{ value: schedule.agentId, label: schedule.agentName ?? '已删除的专家' }]
       : []),
-    ...agents.map((agent) => ({
-      value: agent.id,
-      label: agent.name,
-      agent,
-    })),
+    ...agents.map((agent) => ({ value: agent.id, label: agent.name, agent })),
   ];
 
-  const changeFrequency = (next: ScheduleFrequency): void => {
-    const current = getValues('frequency');
-    if (next === current) return;
-    if (next === 'custom') {
-      const generated =
-        current === 'custom'
-          ? getValues('cron')
-          : serializeCron(current, getValues('time'), getValues('weekdays'));
-      setValue('cron', generated ?? '', { shouldDirty: true });
-      clearErrors(['time', 'weekdays']);
-    } else {
-      clearErrors('cron');
-      if (current === 'custom') {
-        const decoded = decodeCron(getValues('cron'));
-        setValue('time', decoded?.time ?? '09:00', { shouldDirty: true });
-        const weeklyFromDaily =
-          next === 'weekly' && decoded?.frequency === 'daily' && firstWeekly.current;
-        setValue(
-          'weekdays',
-          weeklyFromDaily ? [...defaultWeekdays] : (decoded?.weekdays ?? [...defaultWeekdays]),
-          { shouldDirty: true },
+  const onSubmit = async (v: FormValues) => {
+    const { agentId, ...rest } = toInput(v);
+    if (!schedule) {
+      await create.mutateAsync({ agentId, ...rest });
+      return toastSuccess('定时任务已创建');
+    }
+    try {
+      await update.mutateAsync({
+        id: schedule.id,
+        input: { ...rest, expectedUpdatedAt: baseline },
+      });
+      toastSuccess('定时任务已更新');
+    } catch (err) {
+      if (err instanceof ApiError && (err.code === 'CONFLICT_STALE' || err.code === 'NOT_FOUND')) {
+        const isDel = err.code === 'NOT_FOUND';
+        setConflict(isDel ? 'deleted' : 'stale');
+        throw new Error(
+          isDel ? DEL_MSG : '定时任务已被修改；当前草稿已保留，请加载最新版本后重新编辑。',
         );
-        if (weeklyFromDaily) firstWeekly.current = false;
-      } else if (next === 'weekly' && firstWeekly.current && getValues('weekdays').length === 0) {
-        setValue('weekdays', [...defaultWeekdays], { shouldDirty: true });
-        firstWeekly.current = false;
       }
-      if (next === 'daily') clearErrors('weekdays');
-      setValue('cron', '', { shouldDirty: true });
+      throw err;
     }
-    setValue('frequency', next, { shouldDirty: true });
   };
-
-  const createCallbacks = {
-    onSuccess: () => {
-      toastSuccess('定时任务已创建');
-      guard.finish();
-    },
-    onError: toastError,
-  };
-
-  const submit = handleSubmit((values) => {
-    if (pending) return;
-    const input = projectScheduleInput(values);
-    if (schedule) {
-      update.mutate(
-        {
-          id: schedule.id,
-          input: {
-            name: input.name,
-            cron: input.cron,
-            timezone: input.timezone,
-            missedPolicy: input.missedPolicy,
-            prompt: input.prompt,
-            enabled: input.enabled,
-            expectedUpdatedAt: baseline,
-          },
-        },
-        {
-          onSuccess: () => {
-            toastSuccess('定时任务已更新');
-            guard.finish();
-          },
-          onError: (error) => {
-            if (error instanceof ApiError && error.code === 'CONFLICT_STALE') {
-              setConflict(true);
-              toastError(new Error('定时任务已被修改；当前草稿已保留，请加载最新版本后重新编辑。'));
-              return;
-            }
-            if (error instanceof ApiError && error.code === 'NOT_FOUND') {
-              setConflict(true);
-              setDeleted(true);
-              toastError(new Error('该定时任务已被删除，当前草稿已保留；可另存为新建。'));
-              return;
-            }
-            toastError(error);
-          },
-        },
-      );
-    } else {
-      create.mutate(input, createCallbacks);
-    }
-  });
-
-  const saveAsNew = handleSubmit((values) => {
-    if (pending || !deleted) return;
-    create.mutate(projectScheduleInput(values), createCallbacks);
-  });
-
-  const primaryLabel = schedule
-    ? pending
-      ? '保存中…'
-      : '保存更改'
-    : pending
-      ? '创建中…'
-      : '创建任务';
 
   return (
-    <Dialog
-      open={dialog.open}
-      onOpenChangeComplete={dialog.onOpenChangeComplete}
-      onOpenChange={guardedOpenChange(pending, guard.close)}
+    <FD.FormDialog
+      onClose={onClose}
+      title={schedule ? '编辑定时任务' : '新建定时任务'}
+      className="max-w-256 sm:max-w-256"
+      schema={scheduleSchema}
+      defaultValues={initial}
+      submitLabel={schedule ? '保存更改' : '创建任务'}
+      pendingLabel={schedule ? '保存中…' : '创建中…'}
+      draft="这次填写的定时任务内容会丢失。"
+      pending={reloading}
+      onSubmit={onSubmit}
     >
-      <DialogShell
-        title={schedule ? '编辑定时任务' : '新建定时任务'}
-        closeDisabled={pending}
-        className="max-w-256 sm:max-w-256"
-        footer={
-          <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={guard.close} disabled={pending}>
-              取消
-            </Button>
-            <Button type="submit" form="schedule-form" aria-busy={pending} disabled={pending}>
-              {primaryLabel}
-            </Button>
-          </div>
-        }
-      >
-        {conflict ? (
-          <div role="alert" className="flex flex-wrap items-center gap-2 pb-4 text-sm">
-            <p>
-              {deleted
-                ? '定时任务已被删除，当前草稿已保留。'
-                : '定时任务已被修改，当前草稿已保留。加载最新版本会放弃此草稿。'}
-            </p>
-            {deleted ? (
-              <Button variant="outline" size="sm" disabled={pending} onClick={saveAsNew}>
-                另存为新建
-              </Button>
-            ) : (
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={pending}
-                onClick={() => {
-                  setConfirmReload(true);
-                  setReloadError(null);
-                }}
-              >
-                重新加载
-              </Button>
-            )}
-          </div>
-        ) : null}
-        {agentsError ? (
-          <div className="pb-4">
-            <ErrorState error={agentsError} onRetry={onRetryAgents} title="专家列表没有加载出来" />
-          </div>
-        ) : null}
-        <form id="schedule-form" onSubmit={submit} className="@container flex flex-col" noValidate>
-          <div className="grid grid-cols-1 gap-6 @min-[800px]:grid-cols-[minmax(0,1fr)_320px]">
-            <FieldGroup className="gap-4">
-              <Field
-                className="gap-1.5"
-                data-disabled={pending}
-                data-invalid={Boolean(errors.name)}
-              >
-                <FieldLabel htmlFor="schedule-name" className="sr-only">
-                  名称 <RequiredMark />
-                </FieldLabel>
-                <Input
-                  {...register('name')}
-                  value={watched.name}
-                  id="schedule-name"
-                  variant="ghost"
+      {(form, { pending }) => {
+        const w = form.watch();
+        const fp = { control: form.control, disabled: pending };
+        const sp = { ...fp, className: 'min-w-0' };
+        const tzChoices =
+          w.timezone && !KNOWN_TZ.has(w.timezone)
+            ? [{ value: w.timezone, label: w.timezone }, ...TZ_OPTS]
+            : TZ_OPTS;
+        const reload = async () => {
+          if (!schedule || pending) return;
+          setReloading(true);
+          try {
+            await client.refetchQueries({ queryKey: Q.opsKeys.schedules }, { throwOnError: true });
+            const latest = client
+              .getQueryData<InfiniteData<CursorPage<Schedule>>>(Q.opsKeys.schedules)
+              ?.pages.flatMap((p) => p.items)
+              .find((i) => i.id === schedule.id);
+            if (!latest) {
+              setConflict('deleted');
+              throw new Error(DEL_MSG);
+            }
+            const nextDraft = draftFrom(latest);
+            prevFreq.current = nextDraft.frequency;
+            firstWeekly.current = true;
+            form.reset(nextDraft);
+            setBaseline(latest.updatedAt);
+            setConflict(null);
+            setReloadDlg({ open: false, err: null });
+          } finally {
+            setReloading(false);
+          }
+        };
+        const saveAsNew = form.handleSubmit(async (v) => {
+          if (pending) return;
+          await create.mutateAsync(toInput(v)).then(() => {
+            toastSuccess('定时任务已创建');
+            onClose();
+          }, toastError);
+        });
+        const isDel = conflict === 'deleted';
+        const lockAgent = pending || Boolean(schedule);
+        const curAgent = agents.find((a) => a.id === w.agentId) ?? null;
+        return (
+          <>
+            <FreqWatcher form={form} prevFreq={prevFreq} firstWeekly={firstWeekly} />
+            {conflict && (
+              <div role="alert" className="flex flex-wrap items-center gap-2 text-sm">
+                <p>
+                  {isDel
+                    ? '定时任务已被删除，当前草稿已保留。'
+                    : '定时任务已被修改，当前草稿已保留。加载最新版本会放弃此草稿。'}
+                </p>
+                <Button
+                  {...OUT_SM}
+                  type="button"
                   disabled={pending}
-                  placeholder="任务名称"
-                  className="-mx-2.5 w-[calc(100%+1.25rem)]! text-base font-medium md:text-base"
-                  aria-required="true"
-                  aria-invalid={Boolean(errors.name)}
-                  aria-describedby={errors.name ? 'schedule-name-error' : undefined}
-                />
-                <FieldError id="schedule-name-error">{errors.name?.message}</FieldError>
-              </Field>
-
-              <div className="flex flex-col gap-3">
-                <Field
-                  className="gap-1.5"
-                  data-disabled={pending}
-                  data-invalid={Boolean(errors.prompt)}
+                  onClick={
+                    isDel ? () => void saveAsNew() : () => setReloadDlg({ open: true, err: null })
+                  }
                 >
-                  <FieldLabel htmlFor="schedule-prompt">
-                    任务内容 <RequiredMark />
-                  </FieldLabel>
-                  <Textarea
-                    {...register('prompt')}
-                    value={watched.prompt}
-                    id="schedule-prompt"
-                    variant="ghost"
-                    disabled={pending}
-                    rows={8}
-                    className="-mx-2.5 min-h-40 w-[calc(100%+1.25rem)]!"
-                    placeholder="希望专家定期完成什么？"
-                    aria-required="true"
-                    aria-invalid={Boolean(errors.prompt)}
-                    aria-describedby={errors.prompt ? 'schedule-prompt-error' : undefined}
-                  />
-                  <FieldError id="schedule-prompt-error">{errors.prompt?.message}</FieldError>
-                </Field>
-
-                <Field
-                  className="gap-1.5"
-                  data-disabled={pending || Boolean(schedule)}
-                  data-invalid={Boolean(errors.agentId)}
-                >
-                  <div className="flex items-center gap-3">
-                    <FieldLabel htmlFor="schedule-agent">
-                      执行专家 <RequiredMark />
-                    </FieldLabel>
-                    <Controller
-                      control={control}
-                      name="agentId"
-                      render={({ field }) => (
-                        <AgentPicker
-                          triggerVariant="field"
-                          agent={selectedAgent ?? null}
-                          agentId={field.value}
-                          agentOptions={agentOptions}
-                          truncated={agentsTruncated}
-                          onSwitchAgent={(id) => field.onChange(id)}
-                          triggerRef={field.ref}
-                          onBlur={field.onBlur}
-                          placeholder="选择专家"
-                          triggerId="schedule-agent"
-                          triggerAriaLabel="执行专家"
-                          triggerClassName="max-w-60 min-w-0"
-                          disabled={pending || Boolean(schedule)}
-                          ariaInvalid={Boolean(errors.agentId)}
-                          ariaDescribedby={
-                            [
-                              schedule ? 'schedule-agent-hint' : null,
-                              errors.agentId ? 'schedule-agent-error' : null,
-                            ]
-                              .filter(Boolean)
-                              .join(' ') || undefined
-                          }
-                        />
-                      )}
-                    />
-                  </div>
-                  {schedule ? (
-                    <FieldDescription id="schedule-agent-hint">创建后不可更换</FieldDescription>
-                  ) : null}
-                  <FieldError id="schedule-agent-error">{errors.agentId?.message}</FieldError>
-                </Field>
+                  {isDel ? '另存为新建' : '重新加载'}
+                </Button>
               </div>
-            </FieldGroup>
-
-            <FieldSet variant="aside" className="w-full gap-5 @min-[800px]:self-start">
-              <FieldLegend className="mb-0 flex h-8 items-center">执行计划</FieldLegend>
-              <FieldGroup className="gap-5">
-                <div
-                  className={cn(
-                    'grid gap-3',
-                    watched.frequency === 'custom' ? 'grid-cols-1' : 'grid-cols-2',
-                  )}
+            )}
+            {Boolean(agentsError) && (
+              <S.ErrorState
+                error={agentsError}
+                onRetry={onRetryAgents}
+                title="专家列表没有加载出来"
+              />
+            )}
+            <div className="@container grid grid-cols-1 gap-6 @min-[800px]:grid-cols-[minmax(0,1fr)_320px]">
+              <F.FieldGroup className="gap-4">
+                <FD.FormField {...fp} name="name" label="名称" required placeholder="任务名称" />
+                <FD.TextareaField
+                  {...fp}
+                  name="prompt"
+                  label="任务内容"
+                  required
+                  rows={8}
+                  placeholder="希望专家定期完成什么？"
+                />
+                <FD.FormField
+                  {...fp}
+                  name="agentId"
+                  label="执行专家"
+                  required
+                  disabled={lockAgent}
+                  description={schedule ? '创建后不可更换' : undefined}
                 >
-                  <Field className="min-w-0 gap-1.5" data-disabled={pending}>
-                    <FieldLabel htmlFor="schedule-frequency">频率</FieldLabel>
-                    <Controller
-                      control={control}
-                      name="frequency"
-                      render={({ field }) => (
-                        <Select
-                          disabled={pending}
-                          value={field.value}
-                          items={frequencyOptions}
-                          onValueChange={(next) => {
-                            if (next === 'daily' || next === 'weekly' || next === 'custom') {
-                              changeFrequency(next);
-                            }
-                          }}
-                        >
-                          <SelectTrigger
-                            id="schedule-frequency"
-                            className="w-full min-w-0"
-                            ref={field.ref}
-                            onBlur={field.onBlur}
-                          >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectGroup>
-                              {frequencyOptions.map((option) => (
-                                <SelectItem key={option.value} value={option.value}>
-                                  {option.label}
-                                </SelectItem>
-                              ))}
-                            </SelectGroup>
-                          </SelectContent>
-                        </Select>
-                      )}
+                  {(f, m) => (
+                    <AgentPicker
+                      triggerVariant="field"
+                      agent={curAgent}
+                      agentId={f.value}
+                      agentOptions={agentOptions}
+                      truncated={truncated}
+                      onSwitchAgent={f.onChange}
+                      triggerRef={f.ref}
+                      onBlur={f.onBlur}
+                      placeholder="选择专家"
+                      triggerId={m.id}
+                      triggerAriaLabel="执行专家"
+                      triggerClassName="max-w-60 min-w-0"
+                      disabled={lockAgent}
+                      ariaInvalid={m.invalid}
+                      ariaDescribedby={m.describedBy}
                     />
-                  </Field>
-
-                  {watched.frequency !== 'custom' ? (
-                    <Field
-                      className="min-w-0 gap-1.5"
-                      data-disabled={pending}
-                      data-invalid={Boolean(errors.time)}
-                    >
-                      <FieldLabel htmlFor="schedule-time">
-                        时间 <RequiredMark />
-                      </FieldLabel>
-                      <Controller
-                        control={control}
-                        name="time"
-                        render={({ field }) => (
+                  )}
+                </FD.FormField>
+              </F.FieldGroup>
+              <F.FieldSet variant="aside" className="w-full gap-5 @min-[800px]:self-start">
+                <F.FieldLegend className="mb-0 flex h-8 items-center">执行计划</F.FieldLegend>
+                <F.FieldGroup className="gap-5">
+                  <div
+                    className={cn(
+                      'grid gap-3',
+                      w.frequency === 'custom' ? 'grid-cols-1' : 'grid-cols-2',
+                    )}
+                  >
+                    <FD.SelectField {...sp} name="frequency" label="频率" options={FREQ_OPTS} />
+                    {w.frequency !== 'custom' && (
+                      <FD.FormField {...sp} name="time" label="时间" required>
+                        {(f, m) => (
                           <TimeInput
-                            controller={timeController}
-                            ref={(node) => {
-                              field.ref(node ? { focus: () => timeController.focus() } : null);
-                            }}
-                            id="schedule-time"
+                            controller={timeCtrl}
+                            ref={(n) => f.ref(n ? { focus: () => timeCtrl.focus() } : null)}
                             hourCycle={24}
-                            value={field.value || null}
-                            onValueChange={(next) => field.onChange(next ?? '')}
-                            onBlur={(event) => {
-                              if (
-                                !(
-                                  event.relatedTarget instanceof Node &&
-                                  event.currentTarget.contains(event.relatedTarget)
-                                )
-                              ) {
-                                field.onBlur();
-                              }
+                            value={f.value || null}
+                            onValueChange={(n) => f.onChange(n ?? '')}
+                            onBlur={(e) => {
+                              if (!isInside(e)) f.onBlur();
                             }}
                             disabled={pending}
                             required
-                            aria-invalid={Boolean(errors.time)}
-                            aria-describedby={errors.time ? 'schedule-time-error' : undefined}
+                            {...a11y(m)}
                           />
                         )}
-                      />
-                      <FieldError id="schedule-time-error">{errors.time?.message}</FieldError>
-                    </Field>
-                  ) : null}
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <Field
-                    className="min-w-0 gap-1.5"
-                    data-disabled={pending}
-                    data-invalid={Boolean(errors.timezone)}
-                  >
-                    <FieldLabel htmlFor="schedule-timezone">时区</FieldLabel>
-                    <Controller
-                      control={control}
-                      name="timezone"
-                      render={({ field }) => (
-                        <Select
-                          disabled={pending}
-                          value={field.value}
-                          items={timeZoneChoices}
-                          onValueChange={field.onChange}
-                        >
-                          <SelectTrigger
-                            id="schedule-timezone"
-                            className="w-full min-w-0"
-                            ref={field.ref}
-                            onBlur={field.onBlur}
-                            aria-invalid={Boolean(errors.timezone)}
-                            aria-describedby={
-                              errors.timezone ? 'schedule-timezone-error' : undefined
-                            }
-                          >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectGroup>
-                              {timeZoneChoices.map((option) => (
-                                <SelectItem key={option.value} value={option.value}>
-                                  {option.label}
-                                </SelectItem>
-                              ))}
-                            </SelectGroup>
-                          </SelectContent>
-                        </Select>
-                      )}
-                    />
-                    <FieldError id="schedule-timezone-error">{errors.timezone?.message}</FieldError>
-                  </Field>
-
-                  <Field className="min-w-0 gap-1.5" data-disabled={pending}>
-                    <FieldLabel htmlFor="schedule-missed-policy">错过触发</FieldLabel>
-                    <Controller
-                      control={control}
+                      </FD.FormField>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-2 gap-3">
+                    <FD.SelectField {...sp} name="timezone" label="时区" options={tzChoices} />
+                    <FD.SelectField
+                      {...sp}
                       name="missedPolicy"
-                      render={({ field }) => (
-                        <Select
-                          disabled={pending}
-                          value={field.value}
-                          items={[...missedPolicyOptions]}
-                          onValueChange={(next) => {
-                            if (next === 'skip' || next === 'run_once') field.onChange(next);
-                          }}
-                        >
-                          <SelectTrigger
-                            id="schedule-missed-policy"
-                            className="w-full min-w-0"
-                            ref={field.ref}
-                            onBlur={field.onBlur}
-                          >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectGroup>
-                              {missedPolicyOptions.map((option) => (
-                                <SelectItem key={option.value} value={option.value}>
-                                  {option.label}
-                                </SelectItem>
-                              ))}
-                            </SelectGroup>
-                          </SelectContent>
-                        </Select>
-                      )}
+                      label="错过触发"
+                      options={MISSED_OPTS}
                     />
-                  </Field>
-                </div>
-
-                {watched.frequency === 'weekly' ? (
-                  <Field
-                    className="gap-1.5"
-                    data-disabled={pending}
-                    data-invalid={Boolean(errors.weekdays)}
-                  >
-                    <FieldLabel id="schedule-weekdays-label">
-                      星期 <RequiredMark />
-                    </FieldLabel>
-                    <Controller
-                      control={control}
-                      name="weekdays"
-                      render={({ field }) => (
+                  </div>
+                  {w.frequency === 'weekly' && (
+                    <FD.FormField {...fp} name="weekdays" label="星期" required>
+                      {(f, m) => (
                         <ToggleGroup
-                          ref={field.ref}
+                          ref={f.ref}
                           multiple
                           size="icon"
                           spacing={2}
                           tabIndex={-1}
-                          value={field.value}
-                          onValueChange={(next) => {
+                          value={f.value}
+                          onValueChange={(n) => {
                             firstWeekly.current = false;
-                            field.onChange(next);
+                            f.onChange(n);
                           }}
-                          onBlur={field.onBlur}
+                          onBlur={f.onBlur}
                           disabled={pending}
-                          aria-labelledby="schedule-weekdays-label"
-                          aria-invalid={Boolean(errors.weekdays)}
-                          aria-describedby={errors.weekdays ? 'schedule-weekdays-error' : undefined}
+                          aria-label="星期"
+                          {...a11y(m)}
                           className="flex-wrap"
                         >
-                          {weekdayOptions.map((day) => (
-                            <ToggleGroupItem
-                              key={day.value}
-                              value={day.value}
-                              aria-label={day.name}
-                            >
-                              {day.label}
+                          {WEEKDAYS.map(([val, label, name]) => (
+                            <ToggleGroupItem key={val} value={val} aria-label={name}>
+                              {label}
                             </ToggleGroupItem>
                           ))}
                         </ToggleGroup>
                       )}
-                    />
-                    <FieldError id="schedule-weekdays-error">{errors.weekdays?.message}</FieldError>
-                  </Field>
-                ) : null}
-
-                {watched.frequency === 'custom' ? (
-                  <Field
-                    className="min-w-0 gap-1.5"
-                    data-disabled={pending}
-                    data-invalid={Boolean(errors.cron)}
-                  >
-                    <FieldLabel htmlFor="schedule-cron">
-                      cron <RequiredMark />
-                    </FieldLabel>
-                    <Input
-                      {...register('cron')}
-                      value={watched.cron}
-                      id="schedule-cron"
-                      disabled={pending}
+                    </FD.FormField>
+                  )}
+                  {w.frequency === 'custom' && (
+                    <FD.FormField
+                      {...fp}
+                      name="cron"
+                      label="cron"
+                      required
+                      mono
                       placeholder="0 9 * * *"
-                      className="font-mono"
-                      aria-required="true"
-                      aria-invalid={Boolean(errors.cron)}
-                      aria-describedby={
-                        errors.cron
-                          ? 'schedule-cron-hint schedule-cron-error'
-                          : 'schedule-cron-hint'
-                      }
+                      description="五段：分 时 日 月 周，按任务时区解析；切换频率会替换此表达式。"
                     />
-                    <FieldDescription id="schedule-cron-hint">
-                      五段：分 时 日 月 周，按任务时区解析；切换频率会替换此表达式。
-                    </FieldDescription>
-                    <FieldError id="schedule-cron-error">{errors.cron?.message}</FieldError>
-                  </Field>
-                ) : null}
-
-                <Field
-                  orientation="horizontal"
-                  className="items-center gap-3"
-                  data-disabled={pending}
-                >
-                  <FieldLabel htmlFor="schedule-enabled">启用</FieldLabel>
-                  <Controller
-                    control={control}
-                    name="enabled"
-                    render={({ field }) => (
-                      <Switch
-                        ref={field.ref}
-                        id="schedule-enabled"
-                        checked={field.value}
-                        disabled={pending}
-                        onCheckedChange={(enabled) => field.onChange(enabled)}
-                        onBlur={field.onBlur}
-                      />
-                    )}
-                  />
-                </Field>
-              </FieldGroup>
-            </FieldSet>
-          </div>
-        </form>
-        <ConfirmDialog
-          open={confirmReload}
-          onClose={() => {
-            if (!pending) {
-              setConfirmReload(false);
-              setReloadError(null);
-            }
-          }}
-          title="放弃草稿并加载最新版本？"
-          description="当前未保存的更改会丢失。加载失败时会保留当前草稿。"
-          confirmLabel="放弃并加载"
-          confirmDisabled={pending}
-          onConfirm={reload}
-          onError={(error) => setReloadError(errorMessage(error))}
-        >
-          {reloadError ? <FieldError>{reloadError}</FieldError> : null}
-        </ConfirmDialog>
-        <DraftGuardDialogs guard={guard} draft="这次填写的定时任务内容会丢失。" pending={pending} />
-      </DialogShell>
-    </Dialog>
+                  )}
+                  <FD.SwitchField {...fp} name="enabled" label="启用" />
+                </F.FieldGroup>
+              </F.FieldSet>
+            </div>
+            <ConfirmDialog
+              open={reloadDlg.open}
+              onClose={() => !pending && setReloadDlg({ open: false, err: null })}
+              title="放弃草稿并加载最新版本？"
+              description="当前未保存的更改会丢失。加载失败时会保留当前草稿。"
+              confirmLabel="放弃并加载"
+              confirmDisabled={pending}
+              onConfirm={reload}
+              onError={(e) => setReloadDlg((s) => ({ ...s, err: errorMessage(e) }))}
+            >
+              {reloadDlg.err && <F.FieldError>{reloadDlg.err}</F.FieldError>}
+            </ConfirmDialog>
+          </>
+        );
+      }}
+    </FD.FormDialog>
   );
 }
