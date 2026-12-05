@@ -18,15 +18,8 @@ import {
 } from '../../lib/detail-tabs.js';
 import { withFieldMessages } from '../../lib/form.js';
 
-/**
- * 模型名由部署的网关决定，不是平台常量：直连 Anthropic 时是 claude-*，
- * 用自建网关时是网关 /v1/models 里的 id。这里给的是当前部署的默认值，
- * 创建后仍可手改，所以不要把它当成白名单。
- */
 export const models = ['group/flash', 'auto/deepseek-v4.1-flash', 'workbuddy/kimi-k3-2'];
-
 export const roleOptions = AGENT_ROLES.map((role) => ({ value: role, label: role }));
-
 export const agentDefaults = agentInputSchema.parse({ slug: 'default', name: 'default' });
 
 export const emptyInput: AgentInput = {
@@ -55,152 +48,125 @@ export const emptyInput: AgentInput = {
   runtimeEnvironmentId: null,
 };
 
-export function toInput(agent: Agent): AgentInput {
-  return {
-    slug: agent.slug,
-    name: agent.name,
-    role: agent.role?.trim() ? agent.role : '通用助手',
-    description: agent.description,
-    model: agent.model,
-    systemPrompt: agent.systemPrompt,
-    serverIds: agent.serverIds,
-    skillIds: agent.skillIds,
-    pluginBindings: agent.pluginBindings,
-    subAgentIds: agent.subAgentIds,
-    allowedTools: agent.allowedTools,
-    disallowedTools: agent.disallowedTools,
-    permissionMode: agent.permissionMode,
-    uiFormat: agent.uiFormat,
-    maxTurns: agent.maxTurns,
-    maxBudgetUsd: agent.maxBudgetUsd,
-    monthlyBudgetUsd: agent.monthlyBudgetUsd,
-    budgetAlertRatio: agent.budgetAlertRatio,
-    timeoutMs: agent.timeoutMs,
-    enabled: agent.enabled,
-    visibility: agent.visibility ?? 'private',
-    tags: agent.tags ?? [],
-    runtimeEnvironmentId: agent.runtimeEnvironmentId,
-    // 显式保留 undefined 键：RHF 的 defaultValues 必须覆盖每个受控字段，
-    // 否则 reset 后 useController 写回的 undefined 会让表单再次判定为 dirty。
-    effort: agent.effort,
-  };
-}
+export const toInput = (a: Agent): AgentInput => ({
+  slug: a.slug,
+  name: a.name,
+  role: a.role?.trim() ? a.role : '通用助手',
+  description: a.description,
+  model: a.model,
+  systemPrompt: a.systemPrompt,
+  serverIds: a.serverIds,
+  skillIds: a.skillIds,
+  pluginBindings: a.pluginBindings,
+  subAgentIds: a.subAgentIds,
+  allowedTools: a.allowedTools,
+  disallowedTools: a.disallowedTools,
+  permissionMode: a.permissionMode,
+  uiFormat: a.uiFormat,
+  maxTurns: a.maxTurns,
+  maxBudgetUsd: a.maxBudgetUsd,
+  monthlyBudgetUsd: a.monthlyBudgetUsd,
+  budgetAlertRatio: a.budgetAlertRatio,
+  timeoutMs: a.timeoutMs,
+  enabled: a.enabled,
+  visibility: a.visibility ?? 'private',
+  tags: a.tags ?? [],
+  runtimeEnvironmentId: a.runtimeEnvironmentId,
+  effort: a.effort,
+});
 
-const positiveIntMessage = '必须大于 0，请调整后再保存';
-const invalidNumberMessage = '请填写有效内容';
-
+const POS_INT = '必须大于 0，请调整后再保存';
+const INVALID_NUM = '请填写有效内容';
 const FILE_TOOLS = ['Read', 'Write', 'Edit'] as const;
 
-export function isFileTool(tool: string): tool is (typeof FILE_TOOLS)[number] {
-  return FILE_TOOLS.includes(tool as (typeof FILE_TOOLS)[number]);
-}
-
-export function toolLines(text: string): string[] {
-  return text
+export const isFileTool = (tool: string): tool is (typeof FILE_TOOLS)[number] =>
+  FILE_TOOLS.includes(tool as (typeof FILE_TOOLS)[number]);
+export const toolLines = (text: string): string[] =>
+  text
     .split('\n')
-    .map((line) => line.trim())
+    .map((l) => l.trim())
     .filter(Boolean);
-}
-
-function tagList(text: string): string[] {
-  return text
+const tagList = (text: string): string[] =>
+  text
     .split(/[,，、]/)
-    .map((tag) => tag.trim())
+    .map((t) => t.trim())
     .filter(Boolean);
-}
 
 export type AgentDraft = Omit<AgentInput, 'allowedTools' | 'tags'> & {
   allowedTools: string;
   tags: string;
 };
+export const draftFromInput = (input: AgentInput): AgentDraft => ({
+  ...input,
+  allowedTools: input.allowedTools.join('\n'),
+  tags: input.tags.join('、'),
+});
+export const inputFromDraft = (draft: AgentDraft): AgentInput => ({
+  ...draft,
+  allowedTools: toolLines(draft.allowedTools),
+  tags: tagList(draft.tags),
+});
 
-export function draftFromInput(input: AgentInput): AgentDraft {
-  return {
-    ...input,
-    allowedTools: input.allowedTools.join('\n'),
-    tags: input.tags.join('、'),
-  };
-}
-
-export function inputFromDraft(draft: AgentDraft): AgentInput {
-  return {
-    ...draft,
-    allowedTools: toolLines(draft.allowedTools),
-    tags: tagList(draft.tags),
-  };
-}
-
-const agentShape = agentInputSchema.shape;
+const shape = agentInputSchema.shape;
+const posNum = (s: z.ZodType) =>
+  withFieldMessages(z.number({ error: INVALID_NUM }), s, {
+    invalidType: INVALID_NUM,
+    tooSmall: POS_INT,
+  });
 
 export const agentFormSchema = z
   .object({
-    slug: agentShape.slug,
-    name: withFieldMessages(z.string().trim(), agentShape.name, {
+    slug: shape.slug,
+    name: withFieldMessages(z.string().trim(), shape.name, {
       tooSmall: '不能为空，请填写后再保存',
       tooBig: '最多 128 个字符，请精简后再保存',
     }),
-    role: agentShape.role.unwrap(),
-    description: withFieldMessages(z.string(), agentShape.description.unwrap(), {
+    role: shape.role.unwrap(),
+    description: withFieldMessages(z.string(), shape.description.unwrap(), {
       tooBig: '最多 300 个字符，请精简后再保存',
     }),
-    model: agentShape.model.unwrap(),
-    systemPrompt: agentShape.systemPrompt.unwrap(),
-    serverIds: agentShape.serverIds.unwrap(),
-    skillIds: agentShape.skillIds.unwrap(),
+    model: shape.model.unwrap(),
+    systemPrompt: shape.systemPrompt.unwrap(),
+    serverIds: shape.serverIds.unwrap(),
+    skillIds: shape.skillIds.unwrap(),
     pluginBindings: z.array(
-      z.object({
-        pluginId: z.string(),
-        allowHooks: z.boolean(),
-        allowMcp: z.boolean(),
-      }),
+      z.object({ pluginId: z.string(), allowHooks: z.boolean(), allowMcp: z.boolean() }),
     ),
-    subAgentIds: agentShape.subAgentIds.unwrap(),
-    runtimeEnvironmentId: agentShape.runtimeEnvironmentId.unwrap(),
+    subAgentIds: shape.subAgentIds.unwrap(),
+    runtimeEnvironmentId: shape.runtimeEnvironmentId.unwrap(),
     allowedTools: z.string(),
-    disallowedTools: agentShape.disallowedTools.unwrap(),
-    permissionMode: agentShape.permissionMode.unwrap(),
-    uiFormat: agentShape.uiFormat.unwrap(),
-    maxTurns: withFieldMessages(
-      z.number({ error: invalidNumberMessage }),
-      agentShape.maxTurns.unwrap(),
-      { invalidType: invalidNumberMessage, tooSmall: positiveIntMessage },
-    ),
-    maxBudgetUsd: withFieldMessages(
-      z.number({ error: invalidNumberMessage }),
-      agentShape.maxBudgetUsd.unwrap(),
-      { invalidType: invalidNumberMessage, tooSmall: positiveIntMessage },
-    ),
+    disallowedTools: shape.disallowedTools.unwrap(),
+    permissionMode: shape.permissionMode.unwrap(),
+    uiFormat: shape.uiFormat.unwrap(),
+    maxTurns: posNum(shape.maxTurns.unwrap()),
+    maxBudgetUsd: posNum(shape.maxBudgetUsd.unwrap()),
     monthlyBudgetUsd: withFieldMessages(
-      z.number({ error: invalidNumberMessage }).nullable(),
-      agentShape.monthlyBudgetUsd.unwrap(),
-      { invalidType: invalidNumberMessage, tooSmall: '至少 0.01 美元，留空表示不限' },
+      z.number({ error: INVALID_NUM }).nullable(),
+      shape.monthlyBudgetUsd.unwrap(),
+      { invalidType: INVALID_NUM, tooSmall: '至少 0.01 美元，留空表示不限' },
     ),
     budgetAlertRatio: withFieldMessages(
-      z.number({ error: invalidNumberMessage }),
-      agentShape.budgetAlertRatio.unwrap(),
-      { invalidType: invalidNumberMessage, tooSmall: '至少 0.1%', tooBig: '最多 100%' },
+      z.number({ error: INVALID_NUM }),
+      shape.budgetAlertRatio.unwrap(),
+      { invalidType: INVALID_NUM, tooSmall: '至少 0.1%', tooBig: '最多 100%' },
     ),
-    timeoutMs: withFieldMessages(
-      z.number({ error: invalidNumberMessage }),
-      agentShape.timeoutMs.unwrap(),
-      { invalidType: invalidNumberMessage, tooSmall: positiveIntMessage },
-    ),
-    effort: agentShape.effort,
-    enabled: agentShape.enabled.unwrap(),
-    visibility: agentShape.visibility.unwrap(),
+    timeoutMs: posNum(shape.timeoutMs.unwrap()),
+    effort: shape.effort,
+    enabled: shape.enabled.unwrap(),
+    visibility: shape.visibility.unwrap(),
     tags: z.string().superRefine((value, ctx) => {
-      const parsed = agentShape.tags.unwrap().safeParse(tagList(value));
+      const parsed = shape.tags.unwrap().safeParse(tagList(value));
       if (parsed.success) return;
-      if (parsed.error.issues.some((issue) => issue.path.length === 0)) {
+      if (parsed.error.issues.some((i) => i.path.length === 0)) {
         ctx.addIssue({ code: 'custom', message: '最多 10 个标签，请精简后再保存' });
       }
-      if (parsed.error.issues.some((issue) => issue.path.length > 0)) {
+      if (parsed.error.issues.some((i) => i.path.length > 0)) {
         ctx.addIssue({ code: 'custom', message: '单个标签最多 24 个字符，请精简后再保存' });
       }
     }),
   })
   .superRefine((value, ctx) => {
-    if (!toolLines(value.allowedTools).every((tool) => !/\s/.test(tool))) {
+    if (!toolLines(value.allowedTools).every((t) => !/\s/.test(t))) {
       ctx.addIssue({
         code: 'custom',
         path: ['allowedTools'],
@@ -213,7 +179,7 @@ export const agentCreateFormSchema = agentFormSchema.safeExtend({
   slug: z
     .string()
     .trim()
-    .pipe(z.union([z.literal(''), agentShape.slug])),
+    .pipe(z.union([z.literal(''), shape.slug])),
 });
 
 export const duplicateFormSchema = agentDuplicateInputSchema.extend({
@@ -231,7 +197,7 @@ export const duplicateFormSchema = agentDuplicateInputSchema.extend({
 export type SectionId = AgentSection;
 export type TabId = AgentTab;
 
-const TAB_PERMISSIONS: Record<TabId, readonly PermissionId[] | null> = {
+const TAB_PERMS: Record<TabId, readonly PermissionId[] | null> = {
   overview: null,
   config: ['agents.config.read'],
   memory: ['agents.memory.read'],
@@ -243,114 +209,80 @@ const TAB_PERMISSIONS: Record<TabId, readonly PermissionId[] | null> = {
   ],
   files: ['agents.files.read'],
 };
-
-const INSTRUCTION_PERMISSIONS: Record<AgentInstruction, PermissionId> = {
+const INST_PERMS: Record<AgentInstruction, PermissionId> = {
   rules: 'agents.rules.read',
   styles: 'agents.styles.read',
   workflows: 'agents.workflows.read',
   hooks: 'agents.hooks.read',
 };
 
-export function canOpenTab(id: TabId, permissions: readonly PermissionId[]): boolean {
-  const required = TAB_PERMISSIONS[id];
-  return required === null || required.some((permission) => hasAnyGrant(permissions, permission));
+export const canOpenTab = (id: TabId, perms: readonly PermissionId[]): boolean =>
+  TAB_PERMS[id] === null || TAB_PERMS[id].some((p) => hasAnyGrant(perms, p));
+export const asInstruction = (v: unknown): AgentInstruction | undefined =>
+  instructionItems.some((i) => i.id === v) ? (v as AgentInstruction) : undefined;
+export const normalizeTab = (v: unknown): TabId | undefined =>
+  asInstruction(v) ? 'instructions' : tabItems.some((i) => i.id === v) ? (v as TabId) : undefined;
+
+export function activeAgentTab(v: unknown, perms: readonly PermissionId[]): TabId {
+  const avail = tabItems.filter((i) => canOpenTab(i.id, perms));
+  const req = normalizeTab(v) ?? avail[0]?.id ?? 'overview';
+  return avail.some((i) => i.id === req) ? req : (avail[0]?.id ?? 'overview');
 }
 
-export function asInstruction(value: unknown): AgentInstruction | undefined {
-  return instructionItems.some((item) => item.id === value)
-    ? (value as AgentInstruction)
-    : undefined;
-}
-
-export function normalizeTab(value: unknown): TabId | undefined {
-  if (asInstruction(value)) return 'instructions';
-  return tabItems.some((item) => item.id === value) ? (value as TabId) : undefined;
-}
-
-export function activeAgentTab(value: unknown, permissions: readonly PermissionId[]): TabId {
-  const available = tabItems.filter((item) => canOpenTab(item.id, permissions));
-  const requested = normalizeTab(value) ?? available[0]?.id ?? 'overview';
-  return available.some((item) => item.id === requested)
-    ? requested
-    : (available[0]?.id ?? 'overview');
-}
-
-export function availableInstructions(
-  permissions: readonly PermissionId[],
-  isSubAgent: boolean,
-): (typeof instructionItems)[number][] {
-  return instructionItems.filter(
-    (item) =>
-      ((item.id !== 'workflows' && item.id !== 'hooks') || !isSubAgent) &&
-      hasAnyGrant(permissions, INSTRUCTION_PERMISSIONS[item.id]),
+export const availableInstructions = (perms: readonly PermissionId[], isSubAgent: boolean) =>
+  instructionItems.filter(
+    (i) =>
+      ((i.id !== 'workflows' && i.id !== 'hooks') || !isSubAgent) &&
+      hasAnyGrant(perms, INST_PERMS[i.id]),
   );
-}
 
 export function activeInstruction(
-  value: unknown,
-  permissions: readonly PermissionId[],
+  v: unknown,
+  perms: readonly PermissionId[],
   isSubAgent = false,
 ): AgentInstruction | undefined {
-  const available = availableInstructions(permissions, isSubAgent);
-  const requested = asInstruction(value) ?? available[0]?.id;
-  return available.some((item) => item.id === requested) ? requested : available[0]?.id;
+  const avail = availableInstructions(perms, isSubAgent);
+  const req = asInstruction(v) ?? avail[0]?.id;
+  return avail.some((i) => i.id === req) ? req : avail[0]?.id;
 }
 
-export function mergeKnowledgeIds(
-  current: string[],
-  knowledgeIds: Set<string>,
-  next: string[],
-): string[] {
-  return [...current.filter((id) => !knowledgeIds.has(id)), ...next];
-}
+export const mergeKnowledgeIds = (cur: string[], kbIds: Set<string>, next: string[]): string[] => [
+  ...cur.filter((id) => !kbIds.has(id)),
+  ...next,
+];
 
-type AgentEditClass = 'config' | 'binding' | 'enable';
+const SECTION_FIELDS: ReadonlyArray<[SectionId, ReadonlyArray<keyof AgentInput>]> = [
+  ['identity', ['slug', 'name', 'role', 'description', 'visibility', 'tags']],
+  ['behavior', ['model', 'effort', 'systemPrompt']],
+  ['capability', ['serverIds', 'skillIds', 'pluginBindings', 'subAgentIds']],
+  ['permissions', ['permissionMode', 'allowedTools', 'disallowedTools']],
+  [
+    'limits',
+    [
+      'runtimeEnvironmentId',
+      'uiFormat',
+      'maxTurns',
+      'maxBudgetUsd',
+      'monthlyBudgetUsd',
+      'budgetAlertRatio',
+      'timeoutMs',
+    ],
+  ],
+];
 
-const agentFieldMap: Record<
-  keyof AgentInput,
-  { section: SectionId | null; editClass: AgentEditClass }
-> = {
-  slug: { section: 'identity', editClass: 'config' },
-  name: { section: 'identity', editClass: 'config' },
-  role: { section: 'identity', editClass: 'config' },
-  description: { section: 'identity', editClass: 'config' },
-  visibility: { section: 'identity', editClass: 'config' },
-  tags: { section: 'identity', editClass: 'config' },
-  model: { section: 'behavior', editClass: 'config' },
-  effort: { section: 'behavior', editClass: 'config' },
-  systemPrompt: { section: 'behavior', editClass: 'config' },
-  serverIds: { section: 'capability', editClass: 'binding' },
-  skillIds: { section: 'capability', editClass: 'binding' },
-  pluginBindings: { section: 'capability', editClass: 'binding' },
-  subAgentIds: { section: 'capability', editClass: 'binding' },
-  permissionMode: { section: 'permissions', editClass: 'config' },
-  allowedTools: { section: 'permissions', editClass: 'config' },
-  disallowedTools: { section: 'permissions', editClass: 'config' },
-  runtimeEnvironmentId: { section: 'limits', editClass: 'config' },
-  uiFormat: { section: 'limits', editClass: 'config' },
-  maxTurns: { section: 'limits', editClass: 'config' },
-  maxBudgetUsd: { section: 'limits', editClass: 'config' },
-  monthlyBudgetUsd: { section: 'limits', editClass: 'config' },
-  budgetAlertRatio: { section: 'limits', editClass: 'config' },
-  timeoutMs: { section: 'limits', editClass: 'config' },
-  enabled: { section: null, editClass: 'enable' },
-};
-
-function fieldsByEditClass(editClass: AgentEditClass): Array<keyof AgentInput> {
-  return (Object.keys(agentFieldMap) as Array<keyof AgentInput>).filter(
-    (key) => agentFieldMap[key].editClass === editClass,
-  );
-}
-
-export const configKeys = fieldsByEditClass('config');
-export const bindingKeys = fieldsByEditClass('binding');
-
+export const bindingKeys: Array<keyof AgentInput> = [
+  'serverIds',
+  'skillIds',
+  'pluginBindings',
+  'subAgentIds',
+];
+export const configKeys: Array<keyof AgentInput> = SECTION_FIELDS.flatMap(([s, ks]) =>
+  s === 'capability' ? [] : [...ks],
+);
 export const errorSections = Object.fromEntries(
-  (Object.keys(agentFieldMap) as Array<keyof AgentInput>).flatMap((key) => {
-    const section = agentFieldMap[key].section;
-    return section === null ? [] : [[key, section]];
-  }),
+  SECTION_FIELDS.flatMap(([sec, ks]) => ks.map((k) => [k, sec])),
 ) as Partial<Record<keyof AgentInput, SectionId>>;
+
 export type FileEntry = { id: string; path: string; group: string; content: string };
 
 export const baseFileEntries: FileEntry[] = [
@@ -359,68 +291,41 @@ export const baseFileEntries: FileEntry[] = [
   { id: 'preview:agent-md', path: 'agent md', group: '根文件', content: '' },
 ];
 
-export function listWorkspaceFiles(files: AgentFiles): FileEntry[] {
-  return [
-    { id: '.mcp.json', path: '.mcp.json', group: '根文件', content: files.mcpJson },
-    { id: 'CLAUDE.md', path: 'CLAUDE.md', group: '根文件', content: files.claudeMd },
-    { id: 'preview:agent-md', path: 'agent md', group: '根文件', content: files.agentMd },
+const mkFiles = <T extends { content: string }>(
+  items: readonly T[] | undefined,
+  group: string,
+  rel: (x: T) => string,
+): FileEntry[] =>
+  (items ?? []).map((x) => {
+    const path = rel(x);
+    return { id: `.claude/${path}`, path, group, content: x.content };
+  });
+
+export const listWorkspaceFiles = (f: AgentFiles): FileEntry[] => [
+  { id: '.mcp.json', path: '.mcp.json', group: '根文件', content: f.mcpJson },
+  { id: 'CLAUDE.md', path: 'CLAUDE.md', group: '根文件', content: f.claudeMd },
+  { id: 'preview:agent-md', path: 'agent md', group: '根文件', content: f.agentMd },
+  {
+    id: '.claude/settings.json',
+    path: '.claude/settings.json',
+    group: '根文件',
+    content: f.settingsJson,
+  },
+  ...(f.skills ?? []).flatMap((s) => [
     {
-      id: '.claude/settings.json',
-      path: '.claude/settings.json',
-      group: '根文件',
-      content: files.settingsJson,
+      id: `.claude/skills/${s.slug}/SKILL.md`,
+      path: `skills/${s.slug}/SKILL.md`,
+      group: '技能',
+      content: s.content,
     },
-    ...(files.skills ?? []).flatMap((skill) => [
-      {
-        id: `.claude/skills/${skill.slug}/SKILL.md`,
-        path: `skills/${skill.slug}/SKILL.md`,
-        group: '技能',
-        content: skill.content,
-      },
-      ...(skill.files ?? []).map((file) => ({
-        id: `.claude/skills/${skill.slug}/${file.path}`,
-        path: `skills/${skill.slug}/${file.path}`,
-        group: '技能',
-        content: file.content,
-      })),
-    ]),
-    ...(files.subAgents ?? []).map((subAgent) => ({
-      id: `.claude/agents/${subAgent.slug}.md`,
-      path: `agents/${subAgent.slug}.md`,
-      group: '子智能体',
-      content: subAgent.content,
-    })),
-    ...(files.workflows ?? []).map((workflow) => ({
-      id: `.claude/workflows/${workflow.slug}.js`,
-      path: `workflows/${workflow.slug}.js`,
-      group: '工作流',
-      content: workflow.content,
-    })),
-    ...(files.rules ?? []).map((rule) => ({
-      id: `.claude/rules/${rule.slug}.md`,
-      path: `rules/${rule.slug}.md`,
-      group: '规则',
-      content: rule.content,
-    })),
-    ...(files.outputStyles ?? []).map((style) => ({
-      id: `.claude/output-styles/${style.slug}.md`,
-      path: `output-styles/${style.slug}.md`,
-      group: '输出风格',
-      content: style.content,
-    })),
-    ...(files.hookFiles ?? []).map((file) => ({
-      id: `.claude/hooks/${file.path}`,
-      path: `hooks/${file.path}`,
-      group: 'Hooks',
-      content: file.content,
-    })),
-    ...(files.plugins ?? []).flatMap((plugin) =>
-      plugin.files.map((file) => ({
-        id: `.claude/plugins/${plugin.slug}/${file.path}`,
-        path: `plugins/${plugin.slug}/${file.path}`,
-        group: '插件',
-        content: file.content,
-      })),
-    ),
-  ];
-}
+    ...mkFiles(s.files, '技能', (x) => `skills/${s.slug}/${x.path}`),
+  ]),
+  ...mkFiles(f.subAgents, '子智能体', (a) => `agents/${a.slug}.md`),
+  ...mkFiles(f.workflows, '工作流', (w) => `workflows/${w.slug}.js`),
+  ...mkFiles(f.rules, '规则', (r) => `rules/${r.slug}.md`),
+  ...mkFiles(f.outputStyles, '输出风格', (s) => `output-styles/${s.slug}.md`),
+  ...mkFiles(f.hookFiles, 'Hooks', (h) => `hooks/${h.path}`),
+  ...(f.plugins ?? []).flatMap((p) =>
+    mkFiles(p.files, '插件', (x) => `plugins/${p.slug}/${x.path}`),
+  ),
+];

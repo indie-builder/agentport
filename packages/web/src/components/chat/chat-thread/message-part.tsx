@@ -1,71 +1,219 @@
-import { type OpenUiAction, type OpenUiToolResult, segmentOpenUi } from '@agentport/shared';
-import { FileText, Image } from 'lucide-react';
-import { memo, useLayoutEffect, useRef, useState } from 'react';
+import { isRecord } from '@agentport/core/record';
+import {
+  type OpenUiAction,
+  type OpenUiToolResult,
+  openUiStateEnvelopeSchema,
+  segmentOpenUi,
+} from '@agentport/shared';
+import {
+  Component,
+  lazy,
+  memo,
+  type ReactNode,
+  Suspense,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import type { ChatItem } from '../../../lib/chat-state.js';
 import { cn } from '../../../lib/cn.js';
-import { formatBytes } from '../../../lib/format.js';
 import type {
   OpenUiApprovalInput,
   OpenUiStateSaveInput,
   OpenUiToolCallInput,
 } from '../../../openui/renderer.js';
 import { CollapsibleText, LARGE_CONTENT_CHARS } from '../../code-block.js';
-import {
-  Attachment,
-  AttachmentContent,
-  AttachmentDescription,
-  AttachmentGroup,
-  AttachmentMedia,
-  AttachmentTitle,
-  AttachmentTrigger,
-} from '../../ui/attachment.js';
+import { Markdown } from '../../markdown.js';
 import { Bubble, BubbleContent } from '../../ui/bubble.js';
 import { Button } from '../../ui/button.js';
 import { Marker, MarkerContent, MarkerIcon } from '../../ui/marker.js';
-import { AssistantText } from '../openui-message.js';
-import { middleTruncate } from './shared.js';
+import { defined } from '../../ui/part-class.js';
+import { Skeleton } from '../../ui/skeleton.js';
+import { AttachmentList } from './parts.js';
+
+const OpenUiBlock = lazy(async () => ({
+  default: (await import('../../../openui/renderer.js')).OpenUiBlock,
+}));
+const HAS_ROOT = /^\s*root\s*=/m;
+const NOTICE_TONE = {
+  ok: ['success', 'bg-success'],
+  error: ['danger', 'bg-danger'],
+  warning: ['warning', 'bg-warning'],
+  muted: ['muted', 'bg-subtle'],
+} as const;
+
+export interface OpenUiSnapshot {
+  conversationId?: string;
+  messageId?: string;
+  uiProgram?: string;
+  previousUiProgram?: string;
+  uiState?: unknown;
+  onToolCall?: (input: OpenUiToolCallInput) => Promise<OpenUiToolResult>;
+  onSaveState?: (input: OpenUiStateSaveInput) => Promise<unknown>;
+  onApprove?: (input: OpenUiApprovalInput) => Promise<unknown>;
+}
+
+class OpenUiErrorBoundary extends Component<
+  { program: string; children: ReactNode },
+  { hasError: boolean; program: string }
+> {
+  state = { hasError: false, program: this.props.program };
+  static getDerivedStateFromError = () => ({ hasError: true });
+  static getDerivedStateFromProps = (
+    p: { program: string },
+    s: { hasError: boolean; program: string },
+  ) => (p.program !== s.program ? { hasError: false, program: p.program } : null);
+  render() {
+    return this.state.hasError ? (
+      <Markdown text={`\`\`\`openui-lang\n${this.props.program}\n\`\`\``} />
+    ) : (
+      this.props.children
+    );
+  }
+}
+
+function OpenUiSegment(p: {
+  program: string;
+  previousProgram?: string;
+  streaming: boolean;
+  blockKey: string;
+  onAction?: ((action: OpenUiAction) => void) | undefined;
+  initialState?: Record<string, unknown>;
+  snapshot?: OpenUiSnapshot;
+}) {
+  const [invalid, setInvalid] = useState<string | null>(null);
+  if (invalid === p.program) return <Markdown text={`\`\`\`openui-lang\n${p.program}\n\`\`\``} />;
+  if (p.streaming && !HAS_ROOT.test(p.program) && !p.previousProgram) {
+    return (
+      <div role="status" aria-busy="true" className="text-sm text-muted-foreground">
+        正在更新界面…
+      </div>
+    );
+  }
+  const skel = (
+    <Skeleton role="status" aria-busy="true" aria-label="加载中" className="h-6.5 w-full" />
+  );
+  return (
+    <OpenUiErrorBoundary program={p.program}>
+      <Suspense fallback={skel}>
+        <OpenUiBlock
+          program={p.program}
+          streaming={p.streaming}
+          blockKey={p.blockKey}
+          onInvalid={setInvalid}
+          {...defined({
+            previousProgram: p.previousProgram,
+            onAction: p.onAction,
+            initialState: p.initialState,
+            messageId: p.snapshot?.messageId,
+            conversationId: p.snapshot?.conversationId,
+            onToolCall: p.snapshot?.onToolCall,
+            onSaveState: p.snapshot?.onSaveState,
+            onApprove: p.snapshot?.onApprove,
+          })}
+        />
+      </Suspense>
+    </OpenUiErrorBoundary>
+  );
+}
+
+function AssistantText(p: {
+  text: string;
+  openUi: boolean;
+  streaming: boolean;
+  onAction?: ((action: OpenUiAction) => void) | undefined;
+  snapshot?: OpenUiSnapshot;
+}) {
+  const source = !p.streaming && p.snapshot?.uiProgram ? p.snapshot.uiProgram : p.text;
+  const segments = useMemo(
+    () =>
+      p.openUi ? segmentOpenUi(source, p.streaming) : [{ kind: 'markdown' as const, text: source }],
+    [p.openUi, source, p.streaming],
+  );
+  const stateBlocks = useMemo(() => {
+    const parsed = openUiStateEnvelopeSchema.safeParse(p.snapshot?.uiState);
+    return parsed.success ? parsed.data.blocks : {};
+  }, [p.snapshot?.uiState]);
+  const prevPrograms = useMemo(() => {
+    if (!p.snapshot?.previousUiProgram) return null;
+    return new Map(
+      segmentOpenUi(p.snapshot.previousUiProgram).flatMap((s) =>
+        s.kind === 'openui' && s.blockKey !== undefined ? [[s.blockKey, s.text] as const] : [],
+      ),
+    );
+  }, [p.snapshot?.previousUiProgram]);
+
+  if (segments.length === 1 && segments[0]?.kind === 'markdown') {
+    return <Markdown text={segments[0].text} streaming={p.streaming} />;
+  }
+  let offset = 0;
+  return (
+    <div className="flex min-w-0 flex-col gap-4">
+      {segments.map((seg) => {
+        const start = offset;
+        offset += seg.text.length + 1;
+        if (seg.kind === 'markdown') {
+          return <Markdown key={`md-${start}`} text={seg.text} streaming={p.streaming} />;
+        }
+        if (seg.blockKey === undefined) return null;
+        const st = stateBlocks[seg.blockKey];
+        return (
+          <OpenUiSegment
+            key={`${p.snapshot?.messageId ?? 'draft'}-${seg.blockKey}`}
+            blockKey={seg.blockKey}
+            program={seg.text}
+            streaming={p.streaming}
+            onAction={p.onAction}
+            {...defined({
+              previousProgram: prevPrograms?.get(seg.blockKey),
+              initialState: isRecord(st) ? st : undefined,
+              snapshot: p.snapshot,
+            })}
+          />
+        );
+      })}
+    </div>
+  );
+}
 
 function FoldingMessageBody({ text }: { text: string }) {
-  const bodyRef = useRef<HTMLParagraphElement>(null);
+  const ref = useRef<HTMLParagraphElement>(null);
   const [overflowing, setOverflowing] = useState(false);
   const [expanded, setExpanded] = useState(false);
-
   useLayoutEffect(() => {
-    const body = bodyRef.current;
-    if (!body) return;
-    const measure = () => setOverflowing(body.scrollHeight > 300);
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => setOverflowing(el.scrollHeight > 300);
     measure();
-    const observer = new ResizeObserver(measure);
-    observer.observe(body);
-    return () => observer.disconnect();
+    const obs = new ResizeObserver(measure);
+    obs.observe(el);
+    return () => obs.disconnect();
   }, []);
-
-  const collapsed = overflowing && !expanded;
-
   return (
     <>
       <p
-        ref={bodyRef}
+        ref={ref}
         className={cn(
           'whitespace-pre-wrap break-words',
-          collapsed && 'max-h-75 overflow-hidden mask-fade-v',
+          overflowing && !expanded && 'max-h-75 overflow-hidden mask-fade-v',
         )}
       >
         {text}
       </p>
-      {overflowing ? (
+      {overflowing && (
         <Button
           type="button"
           variant="link"
           size="sm"
           aria-expanded={expanded}
           aria-label={expanded ? '收起消息' : '展开完整消息'}
-          onClick={() => setExpanded((value) => !value)}
+          onClick={() => setExpanded((v) => !v)}
           className="self-start"
         >
           {expanded ? '收起' : '展开'}
         </Button>
-      ) : null}
+      )}
     </>
   );
 }
@@ -83,170 +231,86 @@ export const MessagePart = memo(function MessagePart({
   openUiSnapshot?: OpenUiSnapshot;
   onAction?: ((action: OpenUiAction) => void) | undefined;
 }) {
-  const subAgentText = item.kind === 'text' && item.parentToolUseId !== undefined;
-  const messageOpenUi = subAgentText
-    ? false
-    : item.kind === 'text' && item.uiFormat
-      ? item.uiFormat === 'openui'
-      : openUi;
-  switch (item.kind) {
-    case 'user':
-      return (
-        <div className="flex min-w-0 flex-col gap-2">
-          {item.text ? (
-            <Bubble
-              align={item.self === false ? 'start' : 'end'}
-              variant="secondary"
-              className="max-w-[85%]"
-            >
-              <BubbleContent size="lg">
-                <FoldingMessageBody text={item.text} />
-              </BubbleContent>
-            </Bubble>
-          ) : null}
-          {item.attachments && item.attachments.length > 0 ? (
-            <AttachmentGroup role="list" aria-label="附件">
-              {item.attachments.map((attachment, index) => (
-                <Attachment
-                  key={attachment.id ?? `${attachment.filename}-${index}`}
-                  role="listitem"
-                  size="sm"
-                  state="done"
-                >
-                  <AttachmentMedia
-                    variant={attachment.mimeType.startsWith('image/') ? 'image' : 'icon'}
-                  >
-                    {attachment.mimeType.startsWith('image/') ? (
-                      <Image aria-hidden="true" />
-                    ) : (
-                      <FileText aria-hidden="true" />
-                    )}
-                  </AttachmentMedia>
-                  <AttachmentContent>
-                    <AttachmentTitle title={attachment.filename}>
-                      {middleTruncate(attachment.filename)}
-                    </AttachmentTitle>
-                    <AttachmentDescription>{formatBytes(attachment.size)}</AttachmentDescription>
-                  </AttachmentContent>
-                  {attachment.downloadUrl ? (
-                    <AttachmentTrigger
-                      render={
-                        <a
-                          href={attachment.downloadUrl}
-                          aria-label={`下载 ${attachment.filename}（${formatBytes(attachment.size)}）`}
-                        />
-                      }
-                    />
-                  ) : null}
-                </Attachment>
-              ))}
-            </AttachmentGroup>
-          ) : null}
-        </div>
-      );
-    case 'text':
-      return (
-        <div className="min-w-0">
-          {renderAssistantText(item.text, messageOpenUi, streaming, onAction, {
-            ...(item.messageId !== undefined
-              ? { messageId: item.messageId }
-              : item.id === undefined
-                ? {}
-                : { messageId: item.id.split(':')[0] }),
-            ...(item.uiProgram == null ? {} : { uiProgram: item.uiProgram }),
-            ...(item.uiState == null ? {} : { uiState: item.uiState }),
-            ...(openUiSnapshot ?? {}),
-          })}
-          {item.truncated ? (
-            <p className="text-sm text-muted-foreground">
-              该段内容超过单块上限，只显示了前一部分。
-            </p>
-          ) : null}
-        </div>
-      );
-    case 'notice':
-      return (
-        <Marker
-          variant="default"
-          tone={
-            item.tone === 'ok'
-              ? 'success'
-              : item.tone === 'error'
-                ? 'danger'
-                : item.tone === 'warning'
-                  ? 'warning'
-                  : 'muted'
-          }
-        >
-          <MarkerIcon className="flex items-center justify-center">
-            <span
-              className={cn(
-                'size-1 rounded-full',
-                item.tone === 'ok'
-                  ? 'bg-success'
-                  : item.tone === 'error'
-                    ? 'bg-danger'
-                    : item.tone === 'warning'
-                      ? 'bg-warning'
-                      : 'bg-subtle',
-              )}
-              aria-hidden="true"
-            />
-          </MarkerIcon>
-          <MarkerContent>{item.text}</MarkerContent>
-        </Marker>
-      );
-  }
-});
-
-export interface OpenUiSnapshot {
-  conversationId?: string;
-  messageId?: string;
-  uiProgram?: string;
-  previousUiProgram?: string;
-  uiState?: unknown;
-  onToolCall?: (input: OpenUiToolCallInput) => Promise<OpenUiToolResult>;
-  onSaveState?: (input: OpenUiStateSaveInput) => Promise<unknown>;
-  onApprove?: (input: OpenUiApprovalInput) => Promise<unknown>;
-}
-
-function renderAssistantText(
-  text: string,
-  openUi: boolean,
-  streaming: boolean,
-  onAction: ((action: OpenUiAction) => void) | undefined,
-  snapshot?: OpenUiSnapshot,
-) {
-  if (
-    text.length > LARGE_CONTENT_CHARS &&
-    !(
-      openUi &&
-      (Boolean(snapshot?.uiProgram) ||
-        segmentOpenUi(text, streaming).some((segment) => segment.kind === 'openui'))
-    )
-  ) {
+  if (item.kind === 'user') {
     return (
-      <CollapsibleText text={text} className="whitespace-pre-wrap break-words text-base text-fg" />
+      <div className="flex min-w-0 flex-col gap-2">
+        {item.text && (
+          <Bubble
+            align={item.self === false ? 'start' : 'end'}
+            variant="secondary"
+            className="max-w-[85%]"
+          >
+            <BubbleContent size="lg">
+              <FoldingMessageBody text={item.text} />
+            </BubbleContent>
+          </Bubble>
+        )}
+        {item.attachments && item.attachments.length > 0 && (
+          <AttachmentList
+            label="附件"
+            state="done"
+            items={item.attachments.map((att) => ({
+              ...defined({ id: att.id, downloadUrl: att.downloadUrl }),
+              name: att.filename,
+              size: att.size,
+              isImage: att.mimeType.startsWith('image/'),
+            }))}
+          />
+        )}
+      </div>
     );
   }
+  if (item.kind === 'notice') {
+    const [tone, dot] = NOTICE_TONE[item.tone ?? 'muted'];
+    return (
+      <Marker variant="default" tone={tone}>
+        <MarkerIcon className="flex items-center justify-center">
+          <span className={cn('size-1 rounded-full', dot)} aria-hidden="true" />
+        </MarkerIcon>
+        <MarkerContent>{item.text}</MarkerContent>
+      </Marker>
+    );
+  }
+  const msgOpenUi =
+    item.parentToolUseId !== undefined
+      ? false
+      : item.uiFormat
+        ? item.uiFormat === 'openui'
+        : openUi;
+  const snapshot: OpenUiSnapshot = {
+    ...defined({
+      messageId: item.messageId ?? item.id?.split(':')[0],
+      uiProgram: item.uiProgram ?? undefined,
+      uiState: item.uiState ?? undefined,
+    }),
+    ...openUiSnapshot,
+  };
+  const largePlain =
+    item.text.length > LARGE_CONTENT_CHARS &&
+    !(
+      msgOpenUi &&
+      (Boolean(snapshot.uiProgram) ||
+        segmentOpenUi(item.text, streaming).some((s) => s.kind === 'openui'))
+    );
   return (
-    <AssistantText
-      text={text}
-      openUi={openUi}
-      streaming={streaming}
-      onAction={onAction}
-      {...(snapshot?.messageId === undefined ? {} : { messageId: snapshot.messageId })}
-      {...(snapshot?.conversationId === undefined
-        ? {}
-        : { conversationId: snapshot.conversationId })}
-      {...(snapshot?.uiProgram === undefined ? {} : { uiProgram: snapshot.uiProgram })}
-      {...(snapshot?.previousUiProgram === undefined
-        ? {}
-        : { previousUiProgram: snapshot.previousUiProgram })}
-      {...(snapshot?.uiState === undefined ? {} : { uiState: snapshot.uiState })}
-      {...(snapshot?.onToolCall === undefined ? {} : { onToolCall: snapshot.onToolCall })}
-      {...(snapshot?.onSaveState === undefined ? {} : { onSaveState: snapshot.onSaveState })}
-      {...(snapshot?.onApprove === undefined ? {} : { onApprove: snapshot.onApprove })}
-    />
+    <div className="min-w-0">
+      {largePlain ? (
+        <CollapsibleText
+          text={item.text}
+          className="whitespace-pre-wrap break-words text-base text-fg"
+        />
+      ) : (
+        <AssistantText
+          text={item.text}
+          openUi={msgOpenUi}
+          streaming={streaming}
+          onAction={onAction}
+          snapshot={snapshot}
+        />
+      )}
+      {item.truncated && (
+        <p className="text-sm text-muted-foreground">该段内容超过单块上限，只显示了前一部分。</p>
+      )}
+    </div>
   );
-}
+});

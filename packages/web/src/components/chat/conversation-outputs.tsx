@@ -1,4 +1,4 @@
-import type { OutputFile, OutputList, OutputRef } from '@agentport/shared';
+import type { OutputFile, OutputRef } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { Download, FileArchive, History, Pencil } from 'lucide-react';
@@ -6,15 +6,9 @@ import { useMemo } from 'react';
 import { can } from '../../lib/access.js';
 import { api, errorMessage } from '../../lib/api.js';
 import { cn } from '../../lib/cn.js';
-import { formatBytes, formatDateTime, formatRelative } from '../../lib/format.js';
+import * as F from '../../lib/format.js';
 import { outputPreviewKind, outputSelectionMode } from '../../lib/output-preview.js';
-import {
-  meQuery,
-  useConversationOutputs,
-  useOutputBlob,
-  useOutputContent,
-  useOutputFile,
-} from '../../lib/queries.js';
+import * as Q from '../../lib/queries.js';
 import { CodeBlock } from '../code-block.js';
 import { Markdown } from '../markdown.js';
 import { BlobImage } from '../media/blob-image.js';
@@ -24,13 +18,9 @@ import { ReaderToolbar } from '../reader-toolbar.js';
 import { ShareDialog } from '../share-dialog.js';
 import { EmptyState, ErrorState, LoadingState } from '../states.js';
 import { Button, buttonVariants } from '../ui/button.js';
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuRadioGroup,
-  DropdownMenuRadioItem,
-  DropdownMenuTrigger,
-} from '../ui/dropdown-menu.js';
+import * as DM from '../ui/dropdown-menu.js';
+import { defined } from '../ui/part-class.js';
+import { listRowCls } from './chat-thread/parts.js';
 
 export interface OutputSelection {
   runId: string;
@@ -38,24 +28,80 @@ export interface OutputSelection {
   mode: 'read' | 'source';
 }
 
-function latestByPath(list: OutputList): OutputFile[] {
-  const latest = new Map<string, OutputFile>();
-  for (const file of list.items) {
-    const current = latest.get(file.path);
-    if (!current || file.createdAt > current.createdAt) latest.set(file.path, file);
+const versionLabel = (i: number, createdAt: string) =>
+  `${i === 0 ? '最新' : i === 1 ? '上一版' : `前 ${i} 版`} · ${F.formatDateTime(createdAt)}`;
+
+function OutputPreview(p: {
+  selection: OutputSelection;
+  shownKind: ReturnType<typeof outputPreviewKind> | null;
+  downloadHref: string;
+  fileQuery: ReturnType<typeof Q.useOutputFile>;
+  blob: ReturnType<typeof Q.useOutputBlob>;
+  content: ReturnType<typeof Q.useOutputContent>;
+}) {
+  const err = (error: unknown, onRetry: () => void) => (
+    <ErrorState error={error} title="这个文件无法在面板内预览" onRetry={onRetry} />
+  );
+  if (p.shownKind === null) {
+    return p.fileQuery.isError ? (
+      err(p.fileQuery.error, () => void p.fileQuery.refetch())
+    ) : (
+      <LoadingState rows={3} />
+    );
   }
-  return [...latest.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-}
-
-function versionsOf(list: OutputList, path: string): OutputFile[] {
-  return list.items
-    .filter((file) => file.path === path)
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-}
-
-function versionLabel(index: number, createdAt: string): string {
-  const position = index === 0 ? '最新' : index === 1 ? '上一版' : `前 ${index} 版`;
-  return `${position} · ${formatDateTime(createdAt)}`;
+  if (p.shownKind === 'binary') {
+    return (
+      <EmptyState
+        variant="idle"
+        scale="panel"
+        icon={<FileArchive className="size-5" aria-hidden="true" />}
+        title="此格式不支持在线预览"
+        description="可下载原件到本地查看。"
+        action={
+          <a
+            href={p.downloadHref}
+            download={p.selection.path.split('/').at(-1) ?? p.selection.path}
+            className={buttonVariants({ variant: 'outline', size: 'sm' })}
+          >
+            <Download data-icon="inline-start" aria-hidden="true" />
+            下载原件
+          </a>
+        }
+      />
+    );
+  }
+  if (p.shownKind === 'image' || p.shownKind === 'pdf') {
+    if (p.blob.isError) return err(p.blob.error, () => void p.blob.refetch());
+    if (p.blob.isPending) return <LoadingState rows={3} />;
+    if (!p.blob.data) return null;
+    return p.shownKind === 'image' ? (
+      <BlobImage
+        blob={p.blob.data}
+        alt={p.selection.path}
+        className="max-h-[50vh] w-full rounded-card border border-line object-contain"
+      />
+    ) : (
+      <BlobPdf
+        blob={p.blob.data}
+        title={p.selection.path}
+        className="h-[50vh] w-full rounded-card border border-line"
+      />
+    );
+  }
+  if (p.content.isPending) return <LoadingState rows={3} />;
+  if (p.content.isError) return err(p.content.error, () => void p.content.refetch());
+  if (!p.content.data) return null;
+  const f = p.content.data.file;
+  return p.selection.mode === 'read' && outputPreviewKind(f.mediaType) === 'markdown' ? (
+    <Markdown text={p.content.data.content} staticContent />
+  ) : (
+    <CodeBlock
+      code={p.content.data.content}
+      maxHeight="50vh"
+      copyable={false}
+      json={f.mediaType === 'application/json' || /\.json$/i.test(f.path)}
+    />
+  );
 }
 
 export function ConversationOutputs({
@@ -71,14 +117,26 @@ export function ConversationOutputs({
   onSelect: (selection: OutputSelection) => void;
   onFeedback: (ref: OutputRef) => void;
 }) {
-  const me = useQuery(meQuery);
-  const canShare = can(me.data, 'conversations.share');
-  const outputs = useConversationOutputs(conversationId);
-  const list: OutputList | null = outputs.data ?? null;
-  const files = useMemo(() => (list ? latestByPath(list) : []), [list]);
-  const versions = list && selection ? versionsOf(list, selection.path) : [];
-  const meta = versions.find((file) => file.runId === selection?.runId) ?? null;
-  const fileQuery = useOutputFile(
+  const me = useQuery(Q.meQuery);
+  const outputs = Q.useConversationOutputs(conversationId);
+  const items = outputs.data?.items ?? null;
+  const files = useMemo(() => {
+    if (!items) return [];
+    const latest = new Map<string, OutputFile>();
+    for (const f of items) {
+      const cur = latest.get(f.path);
+      if (!cur || f.createdAt > cur.createdAt) latest.set(f.path, f);
+    }
+    return [...latest.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }, [items]);
+  const versions =
+    items && selection
+      ? items
+          .filter((f) => f.path === selection.path)
+          .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      : [];
+  const meta = versions.find((f) => f.runId === selection?.runId) ?? null;
+  const fileQuery = Q.useOutputFile(
     conversationId,
     selection?.runId ?? null,
     selection?.path ?? null,
@@ -86,27 +144,29 @@ export function ConversationOutputs({
   );
   const file = meta ?? fileQuery.data?.file ?? null;
   const kind = file ? outputPreviewKind(file.mediaType) : null;
-  const textPreview = kind === 'markdown' || kind === 'text';
-  const content = useOutputContent(
+  const isText = kind === 'markdown' || kind === 'text';
+  const isMedia = kind === 'image' || kind === 'pdf';
+  const content = Q.useOutputContent(
     conversationId,
-    selection && textPreview ? selection.runId : null,
-    selection && textPreview ? selection.path : null,
+    selection && isText ? selection.runId : null,
+    selection && isText ? selection.path : null,
   );
-  const blob = useOutputBlob(
+  const blob = Q.useOutputBlob(
     conversationId,
-    selection && (kind === 'image' || kind === 'pdf') ? selection.runId : null,
-    selection && (kind === 'image' || kind === 'pdf') ? selection.path : null,
-    kind === 'image' || kind === 'pdf',
+    selection && isMedia ? selection.runId : null,
+    selection && isMedia ? selection.path : null,
+    isMedia,
   );
   const shown = content.data?.file ?? file;
   const shownKind = shown ? outputPreviewKind(shown.mediaType) : kind;
-  const currentVersion = selection
-    ? versions.findIndex((item) => item.runId === selection.runId)
-    : -1;
-  const versionTriggerLabel =
-    currentVersion >= 0
-      ? versionLabel(currentVersion, versions[currentVersion]?.createdAt ?? '')
-      : formatDateTime(shown?.createdAt);
+  const curVer = selection ? versions.findIndex((v) => v.runId === selection.runId) : -1;
+  const verTrigger =
+    curVer >= 0
+      ? versionLabel(curVer, versions[curVer]?.createdAt ?? '')
+      : F.formatDateTime(shown?.createdAt);
+  const downloadHref = selection
+    ? api.outputDownloadUrl(conversationId ?? '', selection.runId, selection.path)
+    : '';
 
   return (
     <aside
@@ -121,7 +181,7 @@ export function ConversationOutputs({
         <h2 className="min-w-0 truncate text-base font-medium text-fg">会话成果</h2>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
-        {outputs.isError && outputs.data !== undefined ? (
+        {outputs.isError && outputs.data !== undefined && (
           <PageNote
             tone="danger"
             title="刷新失败，已保留加载的内容"
@@ -132,20 +192,12 @@ export function ConversationOutputs({
               </Button>
             }
           />
-        ) : null}
-        {conversationId === null ? (
-          <EmptyState
-            variant="stage"
-            scale="panel"
-            specimen="outputs"
-            title="会话成果会汇集在这里"
-            description="专家生成的报告、代码与文件将自动归档，支持预览、换版与分享。"
-          />
-        ) : outputs.isPending ? (
+        )}
+        {conversationId !== null && outputs.isPending ? (
           <LoadingState rows={4} />
-        ) : outputs.isError && outputs.data === undefined ? (
+        ) : conversationId !== null && outputs.isError && outputs.data === undefined ? (
           <ErrorState error={outputs.error} onRetry={() => void outputs.refetch()} />
-        ) : files.length === 0 ? (
+        ) : conversationId === null || files.length === 0 ? (
           <EmptyState
             variant="stage"
             scale="panel"
@@ -157,38 +209,35 @@ export function ConversationOutputs({
           <div className="grid min-w-0 gap-4">
             <div className="flex min-w-0 flex-col gap-0.5">
               <ul className="flex flex-col gap-0.5">
-                {files.map((file) => {
-                  const active = selection?.path === file.path;
+                {files.map((f) => {
+                  const active = selection?.path === f.path;
                   return (
-                    <li key={file.path}>
+                    <li key={f.path}>
                       <ButtonPrimitive
                         type="button"
                         aria-current={active ? 'true' : undefined}
                         onClick={() =>
                           onSelect({
-                            runId: file.runId,
-                            path: file.path,
-                            mode: outputSelectionMode(file.mediaType),
+                            runId: f.runId,
+                            path: f.path,
+                            mode: outputSelectionMode(f.mediaType),
                           })
                         }
-                        className={cn(
-                          'flex w-full min-w-0 items-start justify-between gap-2 rounded-item px-2 py-1.5 text-left text-sm font-normal whitespace-normal outline-none transition-colors duration-150 ease-out-soft focus-visible:ring-2 focus-visible:ring-ring',
-                          active
-                            ? 'bg-selected text-selected-foreground hover:bg-selected hover:text-selected-foreground'
-                            : 'text-muted-foreground hover:bg-hover hover:text-foreground',
+                        className={listRowCls(
+                          active,
+                          'items-start justify-between gap-2 px-2 py-1.5',
                         )}
                       >
-                        <span className="min-w-0 break-words text-sm">{file.path}</span>
+                        <span className="min-w-0 break-words text-sm">{f.path}</span>
                         <span className="shrink-0 text-xs text-muted-foreground">
-                          {formatRelative(file.createdAt)}
+                          {F.formatRelative(f.createdAt)}
                         </span>
                       </ButtonPrimitive>
                     </li>
                   );
                 })}
               </ul>
-
-              {outputs.hasNextPage ? (
+              {outputs.hasNextPage && (
                 <Button
                   variant="muted"
                   size="sm"
@@ -198,10 +247,9 @@ export function ConversationOutputs({
                 >
                   {outputs.isFetchingNextPage ? '正在加载…' : '加载更多版本'}
                 </Button>
-              ) : null}
+              )}
             </div>
-
-            {selection ? (
+            {selection && (
               <div className="flex min-w-0 flex-col gap-2 border-t pt-3">
                 <ReaderToolbar
                   identity={
@@ -209,58 +257,52 @@ export function ConversationOutputs({
                       {selection.path}
                     </span>
                   }
-                  {...(shown ? { meta: <span>{formatBytes(shown.size)}</span> } : {})}
-                  {...(shownKind === 'markdown'
-                    ? {
-                        mode: selection.mode,
-                        onModeChange: (mode: 'read' | 'source') => onSelect({ ...selection, mode }),
-                      }
-                    : {})}
-                  {...(shownKind !== 'binary' && content.data
-                    ? { copy: { value: content.data.content, label: `复制 ${selection.path}` } }
-                    : {})}
-                  download={{
-                    href: api.outputDownloadUrl(
-                      conversationId ?? '',
-                      selection.runId,
-                      selection.path,
-                    ),
-                    label: `下载 ${selection.path}`,
-                    text: '下载',
-                  }}
+                  {...defined({
+                    meta: shown ? <span>{F.formatBytes(shown.size)}</span> : undefined,
+                    mode: shownKind === 'markdown' ? selection.mode : undefined,
+                    onModeChange:
+                      shownKind === 'markdown'
+                        ? (mode: 'read' | 'source') => onSelect({ ...selection, mode })
+                        : undefined,
+                    copy:
+                      shownKind !== 'binary' && content.data
+                        ? { value: content.data.content, label: `复制 ${selection.path}` }
+                        : undefined,
+                  })}
+                  download={{ href: downloadHref, label: `下载 ${selection.path}`, text: '下载' }}
                   actions={
                     <>
                       {versions.length > 1 ? (
-                        <DropdownMenu>
-                          <DropdownMenuTrigger
+                        <DM.DropdownMenu>
+                          <DM.DropdownMenuTrigger
                             render={<Button variant="muted" size="sm" aria-label="选择版本" />}
                           >
                             <History />
-                            {versionTriggerLabel}
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="start" className="w-44">
-                            <DropdownMenuRadioGroup
+                            {verTrigger}
+                          </DM.DropdownMenuTrigger>
+                          <DM.DropdownMenuContent align="start" className="w-44">
+                            <DM.DropdownMenuRadioGroup
                               value={selection.runId}
                               onValueChange={(runId: string) => onSelect({ ...selection, runId })}
                             >
-                              {versions.map((file, index) => (
-                                <DropdownMenuRadioItem
-                                  key={file.runId}
-                                  value={file.runId}
+                              {versions.map((v, i) => (
+                                <DM.DropdownMenuRadioItem
+                                  key={v.runId}
+                                  value={v.runId}
                                   closeOnSelect
                                 >
-                                  {versionLabel(index, file.createdAt)}
-                                </DropdownMenuRadioItem>
+                                  {versionLabel(i, v.createdAt)}
+                                </DM.DropdownMenuRadioItem>
                               ))}
-                            </DropdownMenuRadioGroup>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
+                            </DM.DropdownMenuRadioGroup>
+                          </DM.DropdownMenuContent>
+                        </DM.DropdownMenu>
                       ) : (
                         <span className="text-xs text-muted-foreground">
-                          {formatDateTime(shown?.createdAt)}
+                          {F.formatDateTime(shown?.createdAt)}
                         </span>
                       )}
-                      {conversationId === null || !canShare ? null : (
+                      {can(me.data, 'conversations.share') && (
                         <ShareDialog
                           conversationId={conversationId}
                           runId={selection.runId}
@@ -279,89 +321,16 @@ export function ConversationOutputs({
                     </>
                   }
                 />
-
-                {shownKind === null ? (
-                  fileQuery.isError ? (
-                    <ErrorState
-                      error={fileQuery.error}
-                      title="这个文件无法在面板内预览"
-                      onRetry={() => void fileQuery.refetch()}
-                    />
-                  ) : (
-                    <LoadingState rows={3} />
-                  )
-                ) : shownKind === 'binary' ? (
-                  <EmptyState
-                    variant="idle"
-                    scale="panel"
-                    icon={<FileArchive className="size-5" aria-hidden="true" />}
-                    title="此格式不支持在线预览"
-                    description="可下载原件到本地查看。"
-                    action={
-                      <a
-                        href={api.outputDownloadUrl(
-                          conversationId ?? '',
-                          selection.runId,
-                          selection.path,
-                        )}
-                        download={selection.path.split('/').at(-1) ?? selection.path}
-                        className={buttonVariants({ variant: 'outline', size: 'sm' })}
-                      >
-                        <Download data-icon="inline-start" aria-hidden="true" />
-                        下载原件
-                      </a>
-                    }
-                  />
-                ) : shownKind === 'image' || shownKind === 'pdf' ? (
-                  blob.isError ? (
-                    <ErrorState
-                      error={blob.error}
-                      title="这个文件无法在面板内预览"
-                      onRetry={() => void blob.refetch()}
-                    />
-                  ) : blob.isPending ? (
-                    <LoadingState rows={3} />
-                  ) : blob.data ? (
-                    shownKind === 'image' ? (
-                      <BlobImage
-                        blob={blob.data}
-                        alt={selection.path}
-                        className="max-h-[50vh] w-full rounded-card border border-line object-contain"
-                      />
-                    ) : (
-                      <BlobPdf
-                        blob={blob.data}
-                        title={selection.path}
-                        className="h-[50vh] w-full rounded-card border border-line"
-                      />
-                    )
-                  ) : null
-                ) : content.isPending ? (
-                  <LoadingState rows={3} />
-                ) : content.isError ? (
-                  <ErrorState
-                    error={content.error}
-                    title="这个文件无法在面板内预览"
-                    onRetry={() => void content.refetch()}
-                  />
-                ) : content.data ? (
-                  selection.mode === 'read' &&
-                  outputPreviewKind(content.data.file.mediaType) === 'markdown' ? (
-                    <Markdown text={content.data.content} staticContent />
-                  ) : (
-                    <CodeBlock
-                      code={content.data.content}
-                      maxHeight="50vh"
-                      copyable={false}
-                      json={
-                        content.data.file.mediaType === 'application/json' ||
-                        /\.json$/i.test(content.data.file.path)
-                      }
-                    />
-                  )
-                ) : null}
+                <OutputPreview
+                  selection={selection}
+                  shownKind={shownKind}
+                  downloadHref={downloadHref}
+                  fileQuery={fileQuery}
+                  blob={blob}
+                  content={content}
+                />
               </div>
-            ) : null}
+            )}
           </div>
         )}
       </div>
