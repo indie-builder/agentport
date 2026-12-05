@@ -1,45 +1,19 @@
 import { ChartColumn, ChevronRight, Table2 } from 'lucide-react';
 import { useId, useState } from 'react';
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Line,
-  LineChart,
-  Scatter,
-  ScatterChart,
-  XAxis,
-  YAxis,
-} from 'recharts';
-import {
-  aggregateChartData,
-  type ChartAggregation,
-  type ChartType,
-  chartPlan,
-  type DataDomainQueryResult,
-  formatCell,
-  inferColumnTypes,
-  scatterChartData,
-  suggestChartType,
-} from '../../../lib/data-domain-result.js';
+import * as RC from 'recharts';
+import * as DD from '../../../lib/data-domain-result.js';
 import { JsonBlock } from '../../code-block.js';
 import { type DataColumn, DataTable } from '../../data-table.js';
 import { type ChartConfig, ChartContainer } from '../../ui/chart.js';
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '../../ui/collapsible.js';
+import * as Col from '../../ui/collapsible.js';
 import { Field, FieldLabel } from '../../ui/field.js';
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../../ui/select.js';
-import { Tabs, TabsContent, TabsList, TabsTrigger } from '../../ui/tabs.js';
+import * as S from '../../ui/select.js';
+import * as Tabs from '../../ui/tabs.js';
 
 const MAX_ROWS = 200;
-
-const AGGREGATION_LABELS: Record<ChartAggregation, string> = {
+const MARGIN = { top: 8, right: 8, bottom: 0, left: 8 };
+const AXIS = { tickLine: false, axisLine: false, tickMargin: 8 } as const;
+const AGG: Record<DD.ChartAggregation, string> = {
   none: '不聚合',
   sum: '求和',
   avg: '平均',
@@ -47,426 +21,323 @@ const AGGREGATION_LABELS: Record<ChartAggregation, string> = {
   min: '最小',
   max: '最大',
 };
+const TYPE: Record<DD.ChartType, string> = { bar: '柱状图', line: '折线图', scatter: '散点图' };
+const AGG_ITEMS = (Object.keys(AGG) as DD.ChartAggregation[]).map((v) => ({
+  value: v,
+  label: AGG[v],
+}));
+const TYPE_ITEMS = (Object.keys(TYPE) as DD.ChartType[]).map((v) => ({
+  value: v,
+  label: TYPE[v],
+}));
 
-const CHART_TYPE_LABELS: Record<ChartType, string> = {
-  bar: '柱状图',
-  line: '折线图',
-  scatter: '散点图',
+type SelectSpec = {
+  key: string;
+  label: string;
+  aria: string;
+  cls: string;
+  value: string;
+  items: { value: string; label: string }[];
+  onChange: (v: string) => void;
+  disabled?: boolean;
+  display?: string | undefined;
 };
 
-interface ResultRow {
-  key: string;
-  cells: unknown[];
-}
-
-export function DataDomainResultView({ result }: { result: DataDomainQueryResult }) {
+export function DataDomainResultView({ result }: { result: DD.DataDomainQueryResult }) {
   const [view, setView] = useState<'table' | 'chart'>('table');
   const isEmpty = result.rows.length === 0;
-  const effectiveRows = isEmpty ? [] : result.rows;
-  const plan = chartPlan(result.columns, effectiveRows);
-  const dimensionColumns = [...plan.dimensions, ...plan.measures];
-  const defaultDimension = dimensionColumns[0];
+  const rowsAll = isEmpty ? [] : result.rows;
+  const plan = DD.chartPlan(result.columns, rowsAll);
+  const dimCols = [...plan.dimensions, ...plan.measures];
+  const defaultDim = dimCols[0];
   const defaultMeasure =
-    plan.measures.find((column) => column.index !== defaultDimension?.index) ?? plan.measures[0];
-  const [dimension, setDimension] = useState(String(defaultDimension?.index ?? ''));
+    plan.measures.find((c) => c.index !== defaultDim?.index) ?? plan.measures[0];
+  const [dimension, setDimension] = useState(String(defaultDim?.index ?? ''));
   const [measure, setMeasure] = useState(String(defaultMeasure?.index ?? ''));
-  const [aggregation, setAggregation] = useState<ChartAggregation>('none');
-  const [chartTypeChoice, setChartTypeChoice] = useState<ChartType | null>(null);
+  const [aggregation, setAggregation] = useState<DD.ChartAggregation>('none');
+  const [chartTypeChoice, setChartTypeChoice] = useState<DD.ChartType | null>(null);
   const fieldId = useId();
 
-  const shown = effectiveRows.slice(0, MAX_ROWS);
-  const sliced = effectiveRows.length > MAX_ROWS;
-  const dimensionColumn = dimensionColumns.find((column) => String(column.index) === dimension);
-  const measureColumn = plan.measures.find((column) => String(column.index) === measure);
-  const types = inferColumnTypes(result.columns, effectiveRows);
-
-  const columns: DataColumn<ResultRow>[] = result.columns.map((name, index) => ({
-    id: `c${index}`,
-    header: name,
-    numeric: types[index] === 'number',
-    cell: (row) => formatCell(row.cells[index]),
-  }));
-  const rows = shown.map((cells, index) => ({ key: String(index), cells }));
-
-  const hasColumns = dimensionColumn !== undefined && measureColumn !== undefined;
-  const chartable = hasColumns && dimensionColumn.index !== measureColumn.index;
-  const scatterValid =
-    chartable &&
-    types[dimensionColumn.index] === 'number' &&
-    types[measureColumn.index] === 'number';
-  const suggestedType = suggestChartType(
-    result.columns,
-    effectiveRows,
-    dimensionColumn?.index ?? -1,
-    measureColumn?.index ?? -1,
+  const sliced = rowsAll.length > MAX_ROWS;
+  const dimCol = dimCols.find((c) => String(c.index) === dimension);
+  const measureCol = plan.measures.find((c) => String(c.index) === measure);
+  const types = DD.inferColumnTypes(result.columns, rowsAll);
+  const columns: DataColumn<{ key: string; cells: unknown[] }>[] = result.columns.map(
+    (name, i) => ({
+      id: `c${i}`,
+      header: name,
+      numeric: types[i] === 'number',
+      cell: (row) => DD.formatCell(row.cells[i]),
+    }),
   );
-  const selectedType = chartTypeChoice ?? suggestedType;
+  const rows = rowsAll.slice(0, MAX_ROWS).map((cells, i) => ({ key: String(i), cells }));
+
+  const hasColumns = dimCol !== undefined && measureCol !== undefined;
+  const chartable = hasColumns && dimCol.index !== measureCol.index;
+  const scatterValid =
+    chartable && types[dimCol.index] === 'number' && types[measureCol.index] === 'number';
+  const selectedType =
+    chartTypeChoice ??
+    DD.suggestChartType(result.columns, rowsAll, dimCol?.index ?? -1, measureCol?.index ?? -1);
   const scatterFallback = selectedType === 'scatter' && !scatterValid;
   const effectiveType = scatterFallback ? 'bar' : selectedType;
+  const isScatter = effectiveType === 'scatter';
   const chartPoints = chartable
-    ? aggregateChartData(effectiveRows, dimensionColumn.index, measureColumn.index, aggregation)
+    ? DD.aggregateChartData(rowsAll, dimCol.index, measureCol.index, aggregation)
     : [];
-  const seriesData = chartPoints.slice(0, MAX_ROWS).map((point, index) => ({
-    position: index,
-    ...point,
-  }));
-  const hasNullGap = seriesData.some((point) => point.value === null);
+  const seriesData = chartPoints.slice(0, MAX_ROWS).map((pt, i) => ({ position: i, ...pt }));
   const scatterPoints =
-    scatterValid && effectiveType === 'scatter'
-      ? scatterChartData(effectiveRows, dimensionColumn.index, measureColumn.index)
-      : [];
-  const plottedCount = effectiveType === 'scatter' ? scatterPoints.length : chartPoints.length;
-  const chartConfig = {
-    value: { label: measureColumn?.name ?? '值', color: 'var(--color-chart-runs)' },
-  } satisfies ChartConfig;
-  const dimensionName = dimensionColumn?.name ?? '';
-  const measureName = measureColumn?.name ?? '';
-  const truncatedCaption =
-    plottedCount > MAX_ROWS ? `，仅显示前 ${MAX_ROWS} 个点，共 ${plottedCount} 个` : '';
-  const chartCaption =
-    effectiveType === 'scatter'
-      ? `散点图，维度 ${dimensionName}，度量 ${measureName}，散点不聚合${truncatedCaption}`
-      : `${CHART_TYPE_LABELS[effectiveType]}，维度 ${dimensionName}，度量 ${measureName}，聚合方式 ${AGGREGATION_LABELS[aggregation]}${truncatedCaption}`;
+    scatterValid && isScatter ? DD.scatterChartData(rowsAll, dimCol.index, measureCol.index) : [];
   const scatterData = scatterPoints.slice(0, MAX_ROWS);
-  const chartTableHeaders =
-    effectiveType === 'scatter'
-      ? [`${dimensionName}(X)`, `${measureName}(Y)`]
-      : [dimensionName, `${AGGREGATION_LABELS[aggregation]}(${measureName})`];
-  const chartTableRows =
-    effectiveType === 'scatter'
-      ? scatterData.map((point, index) => ({
-          key: String(index),
-          label: formatCell(point.x),
-          value: formatCell(point.y),
-        }))
-      : seriesData.map((point, index) => ({
-          key: String(index),
-          label: point.label,
-          value: formatCell(point.value),
-        }));
-  const chartRendered =
-    effectiveType === 'scatter' ? scatterPoints.length > 0 : chartable && seriesData.length > 0;
+  const plottedCount = isScatter ? scatterPoints.length : chartPoints.length;
+  const chartConfig = {
+    value: { label: measureCol?.name ?? '值', color: 'var(--color-chart-runs)' },
+  } satisfies ChartConfig;
+  const dimName = dimCol?.name ?? '';
+  const measureName = measureCol?.name ?? '';
+  const truncNote =
+    plottedCount > MAX_ROWS ? `，仅显示前 ${MAX_ROWS} 个点，共 ${plottedCount} 个` : '';
+  const caption = isScatter
+    ? `散点图，维度 ${dimName}，度量 ${measureName}，散点不聚合${truncNote}`
+    : `${TYPE[effectiveType]}，维度 ${dimName}，度量 ${measureName}，聚合方式 ${AGG[aggregation]}${truncNote}`;
+  const tableHeaders = isScatter
+    ? [`${dimName}(X)`, `${measureName}(Y)`]
+    : [dimName, `${AGG[aggregation]}(${measureName})`];
+  const tableRows = isScatter
+    ? scatterData.map((pt, i) => ({
+        key: String(i),
+        label: DD.formatCell(pt.x),
+        value: DD.formatCell(pt.y),
+      }))
+    : seriesData.map((pt, i) => ({
+        key: String(i),
+        label: pt.label,
+        value: DD.formatCell(pt.value),
+      }));
+  const chartRendered = isScatter ? scatterPoints.length > 0 : chartable && seriesData.length > 0;
+  const hint = isScatter
+    ? `X：${dimName}，Y：${measureName}。`
+    : !chartable
+      ? '维度和度量不能是同一列。'
+      : aggregation === 'none'
+        ? '不聚合：每行一个数据点。'
+        : aggregation === 'count'
+          ? `按 ${dimName} 计数（每个分组的有效数值个数）。`
+          : `按 ${dimName} ${AGG[aggregation]}。`;
+
+  const selects: SelectSpec[] = [
+    {
+      key: 'dimension',
+      label: '维度',
+      aria: '图表维度',
+      cls: 'w-44',
+      value: dimension,
+      items: dimCols.map((c) => ({ value: String(c.index), label: c.name })),
+      onChange: setDimension,
+    },
+    {
+      key: 'measure',
+      label: '度量',
+      aria: '图表度量',
+      cls: 'w-44',
+      value: measure,
+      items: plan.measures.map((c) => ({ value: String(c.index), label: c.name })),
+      onChange: setMeasure,
+    },
+    {
+      key: 'aggregation',
+      label: '聚合方式',
+      aria: '图表聚合方式',
+      cls: 'w-36',
+      value: aggregation,
+      items: AGG_ITEMS,
+      onChange: (v) => setAggregation(v as DD.ChartAggregation),
+      disabled: isScatter,
+      display: isScatter ? '散点不聚合' : undefined,
+    },
+    {
+      key: 'type',
+      label: '图表类型',
+      aria: '图表类型',
+      cls: 'w-32',
+      value: effectiveType,
+      items: TYPE_ITEMS,
+      onChange: (v) => setChartTypeChoice(v as DD.ChartType),
+    },
+  ];
+  const SeriesChart = effectiveType === 'line' ? RC.LineChart : RC.BarChart;
 
   return (
     <div className="flex min-w-0 flex-col gap-2">
-      {sliced || result.truncated ? (
+      {(sliced || result.truncated) && (
         <p className="text-xs text-muted-foreground">
-          {sliced
-            ? view === 'table'
+          {sliced &&
+            (view === 'table'
               ? `显示前 ${MAX_ROWS} 行，共 ${result.rowCount} 行`
-              : `表格显示前 ${MAX_ROWS} 行，图表基于全部 ${result.rowCount} 行`
-            : null}
-          {sliced && result.truncated ? ' · ' : null}
-          {result.truncated ? '结果已达查询上限，已截断' : null}
+              : `表格显示前 ${MAX_ROWS} 行，图表基于全部 ${result.rowCount} 行`)}
+          {sliced && result.truncated && ' · '}
+          {result.truncated && '结果已达查询上限，已截断'}
         </p>
-      ) : null}
-      <Tabs value={view} onValueChange={(value) => setView(value)} className="min-w-0">
-        <TabsList aria-label="结果视图">
-          <TabsTrigger value="table">
+      )}
+      <Tabs.Tabs value={view} onValueChange={setView} className="min-w-0">
+        <Tabs.TabsList aria-label="结果视图">
+          <Tabs.TabsTrigger value="table">
             <Table2 aria-hidden="true" />
             表格
-          </TabsTrigger>
-          <TabsTrigger value="chart">
+          </Tabs.TabsTrigger>
+          <Tabs.TabsTrigger value="chart">
             <ChartColumn aria-hidden="true" />
             图表
-          </TabsTrigger>
-        </TabsList>
-        <TabsContent value="table">
+          </Tabs.TabsTrigger>
+        </Tabs.TabsList>
+        <Tabs.TabsContent value="table">
           <DataTable
             rows={rows}
             columns={columns}
-            rowKey={(row) => row.key}
+            rowKey={(r) => r.key}
             label="查询结果"
             empty="查询无结果"
             hideRowCount={sliced}
           />
-        </TabsContent>
-        <TabsContent value="chart">
+        </Tabs.TabsContent>
+        <Tabs.TabsContent value="chart">
           {isEmpty ? (
             <p className="text-xs text-muted-foreground">查询无结果</p>
-          ) : hasColumns ? (
+          ) : !hasColumns ? (
+            <p className="text-xs text-muted-foreground">没有可用于图表的维度与度量。</p>
+          ) : (
             <div className="flex min-w-0 flex-col gap-2">
               <div className="flex flex-wrap items-end gap-3">
-                <Field className="w-44">
-                  <FieldLabel htmlFor={`${fieldId}-dimension`}>维度</FieldLabel>
-                  <Select
-                    value={dimension}
-                    items={dimensionColumns.map((column) => ({
-                      value: String(column.index),
-                      label: column.name,
-                    }))}
-                    onValueChange={(value) => {
-                      if (value !== null) setDimension(value);
-                    }}
-                  >
-                    <SelectTrigger
-                      id={`${fieldId}-dimension`}
-                      aria-label="图表维度"
-                      className="w-full"
+                {selects.map((s) => (
+                  <Field key={s.key} className={s.cls}>
+                    <FieldLabel htmlFor={`${fieldId}-${s.key}`}>{s.label}</FieldLabel>
+                    <S.Select
+                      value={s.value}
+                      items={s.items}
+                      disabled={Boolean(s.disabled)}
+                      onValueChange={(v) => v !== null && s.onChange(v)}
                     >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {dimensionColumns.map((column) => (
-                          <SelectItem key={column.index} value={String(column.index)}>
-                            {column.name}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </Field>
-                <Field className="w-44">
-                  <FieldLabel htmlFor={`${fieldId}-measure`}>度量</FieldLabel>
-                  <Select
-                    value={measure}
-                    items={plan.measures.map((column) => ({
-                      value: String(column.index),
-                      label: column.name,
-                    }))}
-                    onValueChange={(value) => {
-                      if (value !== null) setMeasure(value);
-                    }}
-                  >
-                    <SelectTrigger
-                      id={`${fieldId}-measure`}
-                      aria-label="图表度量"
-                      className="w-full"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {plan.measures.map((column) => (
-                          <SelectItem key={column.index} value={String(column.index)}>
-                            {column.name}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </Field>
-                <Field className="w-36">
-                  <FieldLabel htmlFor={`${fieldId}-aggregation`}>聚合方式</FieldLabel>
-                  <Select
-                    value={aggregation}
-                    items={(Object.keys(AGGREGATION_LABELS) as ChartAggregation[]).map((value) => ({
-                      value,
-                      label: AGGREGATION_LABELS[value],
-                    }))}
-                    disabled={effectiveType === 'scatter'}
-                    onValueChange={(value) => {
-                      if (value !== null) setAggregation(value as ChartAggregation);
-                    }}
-                  >
-                    <SelectTrigger
-                      id={`${fieldId}-aggregation`}
-                      aria-label="图表聚合方式"
-                      className="w-full"
-                    >
-                      <SelectValue>
-                        {effectiveType === 'scatter' ? '散点不聚合' : undefined}
-                      </SelectValue>
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {(Object.keys(AGGREGATION_LABELS) as ChartAggregation[]).map((value) => (
-                          <SelectItem key={value} value={value}>
-                            {AGGREGATION_LABELS[value]}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </Field>
-                <Field className="w-32">
-                  <FieldLabel htmlFor={`${fieldId}-type`}>图表类型</FieldLabel>
-                  <Select
-                    value={effectiveType}
-                    items={(Object.keys(CHART_TYPE_LABELS) as ChartType[]).map((value) => ({
-                      value,
-                      label: CHART_TYPE_LABELS[value],
-                    }))}
-                    onValueChange={(value) => {
-                      if (value !== null) setChartTypeChoice(value as ChartType);
-                    }}
-                  >
-                    <SelectTrigger id={`${fieldId}-type`} aria-label="图表类型" className="w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectGroup>
-                        {(Object.keys(CHART_TYPE_LABELS) as ChartType[]).map((value) => (
-                          <SelectItem key={value} value={value}>
-                            {CHART_TYPE_LABELS[value]}
-                          </SelectItem>
-                        ))}
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </Field>
-              </div>
-              {effectiveType === 'scatter' ? (
-                <p className="text-xs text-muted-foreground">
-                  X：{dimensionName}，Y：{measureName}。
-                </p>
-              ) : !chartable ? (
-                <p className="text-xs text-muted-foreground">维度和度量不能是同一列。</p>
-              ) : aggregation === 'none' ? (
-                <p className="text-xs text-muted-foreground">不聚合：每行一个数据点。</p>
-              ) : aggregation === 'count' ? (
-                <p className="text-xs text-muted-foreground">
-                  按 {dimensionName} 计数（每个分组的有效数值个数）。
-                </p>
-              ) : (
-                <p className="text-xs text-muted-foreground">
-                  按 {dimensionName} {AGGREGATION_LABELS[aggregation]}。
-                </p>
-              )}
-              {scatterFallback ? (
-                <p className="text-xs text-muted-foreground">散点图需要两个不同的数值列。</p>
-              ) : null}
-              {effectiveType === 'scatter' ? (
-                scatterPoints.length === 0 ? (
-                  <p className="text-xs text-muted-foreground">没有可绘制的数据点</p>
-                ) : (
-                  <div aria-hidden="true">
-                    <ChartContainer config={chartConfig} className="aspect-auto h-64 w-full">
-                      <ScatterChart
-                        accessibilityLayer={false}
-                        margin={{ top: 8, right: 8, bottom: 0, left: 8 }}
+                      <S.SelectTrigger
+                        id={`${fieldId}-${s.key}`}
+                        aria-label={s.aria}
+                        className="w-full"
                       >
-                        <CartesianGrid />
-                        <XAxis
-                          type="number"
-                          dataKey="x"
-                          tickLine={false}
-                          axisLine={false}
-                          tickMargin={8}
-                        />
-                        <YAxis
-                          type="number"
-                          dataKey="y"
-                          width="auto"
-                          axisLine={false}
-                          tickLine={false}
-                          tickMargin={8}
-                        />
-                        <Scatter
-                          data={scatterData}
-                          fill="var(--color-value)"
-                          isAnimationActive={false}
-                        />
-                      </ScatterChart>
-                    </ChartContainer>
-                  </div>
-                )
-              ) : chartable ? (
-                seriesData.length === 0 ? (
+                        <S.SelectValue>{s.display}</S.SelectValue>
+                      </S.SelectTrigger>
+                      <S.SelectContent>
+                        <S.SelectGroup>
+                          {s.items.map((o) => (
+                            <S.SelectItem key={o.value} value={o.value}>
+                              {o.label}
+                            </S.SelectItem>
+                          ))}
+                        </S.SelectGroup>
+                      </S.SelectContent>
+                    </S.Select>
+                  </Field>
+                ))}
+              </div>
+              <p className="text-xs text-muted-foreground">{hint}</p>
+              {scatterFallback && (
+                <p className="text-xs text-muted-foreground">散点图需要两个不同的数值列。</p>
+              )}
+              {!chartRendered ? (
+                (isScatter || chartable) && (
                   <p className="text-xs text-muted-foreground">没有可绘制的数据点</p>
-                ) : (
+                )
+              ) : (
+                <>
                   <div aria-hidden="true">
                     <ChartContainer config={chartConfig} className="aspect-auto h-64 w-full">
-                      {effectiveType === 'line' ? (
-                        <LineChart
-                          accessibilityLayer={false}
-                          data={seriesData}
-                          margin={{ top: 8, right: 8, bottom: 0, left: 8 }}
-                        >
-                          <CartesianGrid vertical={false} />
-                          <XAxis
-                            dataKey="position"
-                            tickLine={false}
-                            axisLine={false}
-                            tickMargin={8}
-                            minTickGap={24}
-                            tickFormatter={(value: number) => seriesData[value]?.label ?? ''}
-                          />
-                          <YAxis width="auto" axisLine={false} tickLine={false} tickMargin={8} />
-                          <Line
-                            dataKey="value"
-                            type="monotone"
-                            stroke="var(--color-value)"
-                            strokeWidth={1.5}
-                            dot={seriesData.length === 1 || hasNullGap}
-                            connectNulls={false}
-                            isAnimationActive={false}
-                          />
-                        </LineChart>
-                      ) : (
-                        <BarChart
-                          accessibilityLayer={false}
-                          data={seriesData}
-                          margin={{ top: 8, right: 8, bottom: 0, left: 8 }}
-                        >
-                          <CartesianGrid vertical={false} />
-                          <XAxis
-                            dataKey="position"
-                            tickLine={false}
-                            axisLine={false}
-                            tickMargin={8}
-                            minTickGap={24}
-                            tickFormatter={(value: number) => seriesData[value]?.label ?? ''}
-                          />
-                          <YAxis width="auto" axisLine={false} tickLine={false} tickMargin={8} />
-                          <Bar
-                            dataKey="value"
+                      {isScatter ? (
+                        <RC.ScatterChart accessibilityLayer={false} margin={MARGIN}>
+                          <RC.CartesianGrid />
+                          <RC.XAxis type="number" dataKey="x" {...AXIS} />
+                          <RC.YAxis type="number" dataKey="y" width="auto" {...AXIS} />
+                          <RC.Scatter
+                            data={scatterData}
                             fill="var(--color-value)"
-                            maxBarSize={24}
-                            radius={[4, 4, 0, 0]}
                             isAnimationActive={false}
                           />
-                        </BarChart>
+                        </RC.ScatterChart>
+                      ) : (
+                        <SeriesChart accessibilityLayer={false} data={seriesData} margin={MARGIN}>
+                          <RC.CartesianGrid vertical={false} />
+                          <RC.XAxis
+                            dataKey="position"
+                            minTickGap={24}
+                            tickFormatter={(v: number) => seriesData[v]?.label ?? ''}
+                            {...AXIS}
+                          />
+                          <RC.YAxis width="auto" {...AXIS} />
+                          {effectiveType === 'line' ? (
+                            <RC.Line
+                              dataKey="value"
+                              type="monotone"
+                              stroke="var(--color-value)"
+                              strokeWidth={1.5}
+                              dot={
+                                seriesData.length === 1 ||
+                                seriesData.some((pt) => pt.value === null)
+                              }
+                              connectNulls={false}
+                              isAnimationActive={false}
+                            />
+                          ) : (
+                            <RC.Bar
+                              dataKey="value"
+                              fill="var(--color-value)"
+                              maxBarSize={24}
+                              radius={[4, 4, 0, 0]}
+                              isAnimationActive={false}
+                            />
+                          )}
+                        </SeriesChart>
                       )}
                     </ChartContainer>
                   </div>
-                )
-              ) : null}
-              {chartRendered ? (
-                <table className="sr-only">
-                  <caption>{chartCaption}</caption>
-                  <thead>
-                    <tr>
-                      <th scope="col">{chartTableHeaders[0]}</th>
-                      <th scope="col">{chartTableHeaders[1]}</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {chartTableRows.map((row) => (
-                      <tr key={row.key}>
-                        <th scope="row">{row.label}</th>
-                        <td>{row.value}</td>
+                  <table className="sr-only">
+                    <caption>{caption}</caption>
+                    <thead>
+                      <tr>
+                        <th scope="col">{tableHeaders[0]}</th>
+                        <th scope="col">{tableHeaders[1]}</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              ) : null}
-              {plottedCount > MAX_ROWS ? (
+                    </thead>
+                    <tbody>
+                      {tableRows.map((r) => (
+                        <tr key={r.key}>
+                          <th scope="row">{r.label}</th>
+                          <td>{r.value}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </>
+              )}
+              {plottedCount > MAX_ROWS && (
                 <p className="text-xs text-muted-foreground">
                   图表显示前 {MAX_ROWS} 个数据点，共 {plottedCount} 个
                 </p>
-              ) : null}
+              )}
             </div>
-          ) : (
-            <p className="text-xs text-muted-foreground">没有可用于图表的维度与度量。</p>
           )}
-        </TabsContent>
-      </Tabs>
-      <Collapsible>
-        <CollapsibleTrigger className="group flex w-full cursor-pointer items-center gap-1 text-left text-xs text-muted-foreground">
+        </Tabs.TabsContent>
+      </Tabs.Tabs>
+      <Col.Collapsible>
+        <Col.CollapsibleTrigger className="group flex w-full cursor-pointer items-center gap-1 text-left text-xs text-muted-foreground">
           <ChevronRight
             className="size-3.5 shrink-0 transition-transform group-aria-expanded:rotate-90"
             aria-hidden="true"
           />
           查看原始结果
-        </CollapsibleTrigger>
-        <CollapsibleContent>
+        </Col.CollapsibleTrigger>
+        <Col.CollapsibleContent>
           <div className="pt-2">
             <JsonBlock value={result} maxHeight="16rem" />
           </div>
-        </CollapsibleContent>
-      </Collapsible>
+        </Col.CollapsibleContent>
+      </Col.Collapsible>
     </div>
   );
 }

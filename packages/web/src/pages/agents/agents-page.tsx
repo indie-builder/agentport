@@ -22,13 +22,14 @@ import {
   Upload,
 } from 'lucide-react';
 import { useMemo, useRef, useState } from 'react';
+import { z } from 'zod';
 import digitalTwinPortrait from '../../assets/agents/digital-twin.png';
 import { AgentAvatar, createShowcaseAvatars } from '../../components/agent/agent-avatar.js';
 import { ConfirmDialog } from '../../components/confirm-dialog.js';
 import { CursorListFooter } from '../../components/cursor-list-footer.js';
-import { DialogShell } from '../../components/dialog-shell.js';
 import { FilterPopover } from '../../components/filter-popover.js';
 import { FilterSelect } from '../../components/filter-select.js';
+import { FormDialog, SelectField } from '../../components/form-dialog.js';
 import { Page, PageBody, PageHeader, PageToolbar, PageTopbar } from '../../components/page.js';
 import { SearchInput } from '../../components/search-input.js';
 import {
@@ -55,20 +56,10 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from '../../components/ui/dropdown-menu.js';
-import { Field, FieldError, FieldGroup, FieldLabel } from '../../components/ui/field.js';
 import { createFileInputController, FileInput } from '../../components/ui/file-input.js';
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '../../components/ui/select.js';
 import { can } from '../../lib/access.js';
 import { api } from '../../lib/api.js';
 import { cn } from '../../lib/cn.js';
-import { useDialogClose } from '../../lib/dialog-guard.js';
 import { badgeCreatedAt, formatLastUsed } from '../../lib/format.js';
 import {
   AGENTS_QUERY_KEY,
@@ -88,12 +79,42 @@ import {
 import { toastError, toastSuccess } from '../../lib/toast.js';
 import { CreateAgentDialog } from './create-agent-dialog.js';
 
+const LIFECYCLE_OPTS = [
+  { value: 'active', label: '进行中' },
+  { value: 'archived', label: '已归档' },
+  { value: 'deleted', label: '已删除' },
+];
+const STATUS_OPTS = [
+  { value: 'enabled', label: '已启用' },
+  { value: 'all', label: '全部' },
+  { value: 'disabled', label: '已停用' },
+];
+const SORT_OPTS = [
+  { value: 'newest', label: '最新创建' },
+  { value: 'recent', label: '最近使用' },
+  { value: 'name', label: '名称排序' },
+];
+const ROLE_OPTS = [
+  { value: '', label: '全部角色' },
+  ...AGENT_ROLES.map((r) => ({ value: r, label: r })),
+];
+const BADGE_DOTS = Array.from({ length: 9 }, (_, i) => i);
+const importSchema = z.object({ environmentId: z.string() });
+const GRID_CLS = 'grid grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 pt-2';
+const FAN_CLS =
+  'agent-create-fan h-full min-h-44 w-full disabled:pointer-events-none disabled:opacity-60';
+const LINK_TITLE_CLS =
+  'block min-w-0 truncate rounded-item text-base font-medium text-fg transition-colors hover:text-primary hover:underline hover:underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring';
+const TAG_CLS = 'rounded-tag bg-chip px-1.5 py-0.5 text-2xs text-muted-foreground';
+
 export function AgentsPage() {
   const me = useQuery(meQuery);
-  const canCreate = can(me.data, 'agents.create');
-  const canImport = can(me.data, 'agents.import');
-  const canUse = can(me.data, 'agents.use');
-  const canDeleteAny = can(me.data, 'agents.delete');
+  const [canCreate, canImport, canUse, canDeleteAny] = [
+    can(me.data, 'agents.create'),
+    can(me.data, 'agents.import'),
+    can(me.data, 'agents.use'),
+    can(me.data, 'agents.delete'),
+  ];
   const currentBusinessId = me.data?.authenticated ? me.data.user.businessId : '';
   const queryClient = useQueryClient();
   const navigate = useNavigate();
@@ -106,10 +127,14 @@ export function AgentsPage() {
   const lifecycle = search.lifecycle ?? 'active';
   const tag = search.tag ?? '';
   const favoriteOnly = search.favorite === '1';
+
+  const setSearch = (patch: Partial<typeof search>, replace = false) =>
+    void navigate({ to: '/agents', search: { ...search, ...patch }, replace });
+
   const agents = useAgentsBrowse({
     status: lifecycle,
-    ...(query.trim() === '' ? {} : { q: query.trim() }),
-    ...(tag === '' ? {} : { tag }),
+    ...(query.trim() ? { q: query.trim() } : {}),
+    ...(tag ? { tag } : {}),
     ...(favoriteOnly ? { favorite: 'true' as const } : {}),
     ...(sort === 'name' || sort === 'recent' ? { sort } : {}),
   });
@@ -117,164 +142,185 @@ export function AgentsPage() {
   const favorite = useSetAgentFavorite();
   const archive = useArchiveAgent();
   const restore = useRestoreAgent();
-  const [creating, setCreating] = useState(false);
+  const remove = useDeleteAgent();
+  const runtimeEnvs = useRuntimeEnvironments();
+  useDrainPages(runtimeEnvs);
+
   const [createRole, setCreateRole] = useState<AgentInput['role'] | null>(null);
   const [deleting, setDeleting] = useState<{ id: string; name: string } | null>(null);
   const [importing, setImporting] = useState(false);
   const [pendingImport, setPendingImport] = useState<File | null>(null);
-  const [pendingFavoriteIds, setPendingFavoriteIds] = useState<Set<string>>(() => new Set());
+  const [pendingFavs, setPendingFavs] = useState<Set<string>>(() => new Set());
   const [badgeId, setBadgeId] = useState<string | null>(null);
-  const badgeTriggerRef = useRef<HTMLElement | null>(null);
-  const [importController] = useState(createFileInputController);
-  const createButtonRef = useRef<HTMLButtonElement>(null);
-  const moreTriggerRef = useRef<HTMLButtonElement>(null);
-  const editorTriggerRef = useRef<HTMLElement | null>(null);
+  const [importCtrl] = useState(createFileInputController);
   const [rowMenu] = useState(() => createMenuController<AgentSummary>());
-  const remove = useDeleteAgent();
-  const runtimeEnvironments = useRuntimeEnvironments();
-  useDrainPages(runtimeEnvironments);
-  const hasRoleData = (agents.data ?? []).some((agent) => agent.role !== undefined);
-  const activeFilterCount =
-    (lifecycle === 'active' ? 0 : 1) +
-    (status === 'enabled' ? 0 : 1) +
-    (role === '' ? 0 : 1) +
-    (tag === '' ? 0 : 1);
+  const badgeTriggerRef = useRef<HTMLElement | null>(null);
+  const createBtnRef = useRef<HTMLButtonElement>(null);
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const triggerRef = useRef<HTMLElement | null>(null);
 
-  const importFile = async (file: File, runtimeEnvironmentId?: string): Promise<void> => {
+  const hasRoleData = (agents.data ?? []).some((a) => a.role !== undefined);
+  const activeFilterCount =
+    Number(lifecycle !== 'active') +
+    Number(status !== 'enabled') +
+    Number(role !== '') +
+    Number(tag !== '');
+  const returnFocus = () =>
+    triggerRef.current?.isConnected ? triggerRef.current : createBtnRef.current;
+  const openCreate = (el: HTMLElement, nextRole: AgentInput['role']) => {
+    triggerRef.current = el;
+    setCreateRole(nextRole);
+  };
+
+  const importFile = async (file: File, runtimeEnvironmentId?: string) => {
     setImporting(true);
     try {
-      const isMarkdown = file.name.toLowerCase().endsWith('.md');
-      if (file.size > (isMarkdown ? MARKDOWN_FILE_MAX_BYTES : AGENT_PACKAGE_MAX_BYTES)) {
-        toastError(
-          new Error(
-            isMarkdown ? 'agent.md 不能超过 128 KB，请精简后重试。' : '导入文件不能超过 1 MiB。',
-          ),
+      const isMd = file.name.toLowerCase().endsWith('.md');
+      if (file.size > (isMd ? MARKDOWN_FILE_MAX_BYTES : AGENT_PACKAGE_MAX_BYTES)) {
+        return toastError(
+          new Error(isMd ? 'agent.md 不能超过 128 KB，请精简后重试。' : '导入文件不能超过 1 MiB。'),
         );
-        return;
       }
-      const result = isMarkdown
+      const res = isMd
         ? await api.importAgentFile(await file.text())
         : await api.importAgent(file, undefined, runtimeEnvironmentId);
       await Promise.all(
-        [AGENTS_QUERY_KEY[0], SERVERS_QUERY_KEY[0], SKILLS_QUERY_KEY[0], OVERVIEW_QUERY_KEY[0]].map(
-          (key) => queryClient.invalidateQueries({ queryKey: [key] }),
+        [AGENTS_QUERY_KEY, SERVERS_QUERY_KEY, SKILLS_QUERY_KEY, OVERVIEW_QUERY_KEY].map(([k]) =>
+          queryClient.invalidateQueries({ queryKey: [k] }),
         ),
       );
-      const suffix = result.warnings.length > 0 ? `，${result.warnings.length} 条提示` : '';
-      toastSuccess(`已导入「${result.agent.name}」${suffix}`);
+      toastSuccess(
+        `已导入「${res.agent.name}」${res.warnings.length ? `，${res.warnings.length} 条提示` : ''}`,
+      );
       void navigate({
         to: '/agents/$agentId',
-        params: { agentId: result.agent.id },
+        params: { agentId: res.agent.id },
         search: { backTo: location.href },
-        state: { importWarnings: [...new Set(result.warnings)] },
+        state: { importWarnings: [...new Set(res.warnings)] },
       });
-    } catch (error) {
-      toastError(error);
+    } catch (e) {
+      toastError(e);
     } finally {
       setImporting(false);
     }
   };
 
   const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase();
+    const q = query.trim().toLowerCase();
     return (agents.data ?? []).filter(
-      (agent) =>
-        (lifecycle !== 'active' || status === 'all' || agent.enabled === (status === 'enabled')) &&
-        (!hasRoleData || !role || (agent.role?.trim() || '通用助手') === role) &&
-        (needle === '' ||
-          [agent.name, agent.slug, agent.description, agent.role?.trim() || '通用助手']
-            .join(' ')
+      (a) =>
+        (lifecycle !== 'active' || status === 'all' || a.enabled === (status === 'enabled')) &&
+        (!hasRoleData || !role || (a.role?.trim() || '通用助手') === role) &&
+        (!q ||
+          `${a.name} ${a.slug} ${a.description} ${a.role?.trim() || '通用助手'}`
             .toLowerCase()
-            .includes(needle)),
+            .includes(q)),
     );
   }, [agents.data, lifecycle, status, role, hasRoleData, query]);
 
-  const openAgent = (id: string): void => {
-    void navigate({
-      to: '/agents/$agentId',
-      params: { agentId: id },
-      search: { backTo: location.href },
-    });
-  };
+  const badgeAgent = badgeId ? ((agents.data ?? []).find((a) => a.id === badgeId) ?? null) : null;
+  const activeFilters = (
+    [
+      query.trim() && {
+        key: 'q',
+        label: '关键词',
+        value: query.trim(),
+        onRemove: () => setSearch({ q: undefined }, true),
+      },
+      lifecycle !== 'active' && {
+        key: 'lifecycle',
+        label: '生命周期',
+        value: lifecycle === 'archived' ? '已归档' : '已删除',
+        onRemove: () => setSearch({ lifecycle: undefined }),
+      },
+      lifecycle === 'active' &&
+        status !== 'enabled' && {
+          key: 'status',
+          label: '状态',
+          value: status === 'all' ? '全部' : '已停用',
+          onRemove: () => setSearch({ status: undefined }),
+        },
+      role && {
+        key: 'role',
+        label: '角色',
+        value: role,
+        onRemove: () => setSearch({ role: undefined }),
+      },
+      tag && {
+        key: 'tag',
+        label: '标签',
+        value: tag,
+        onRemove: () => setSearch({ tag: undefined }),
+      },
+      favoriteOnly && {
+        key: 'favorite',
+        label: '收藏',
+        value: '仅看收藏',
+        onRemove: () => setSearch({ favorite: undefined }),
+      },
+    ] as Array<EmptyFilterChip | false>
+  ).filter((x): x is EmptyFilterChip => Boolean(x));
 
-  const badgeAgent = badgeId
-    ? ((agents.data ?? []).find((agent) => agent.id === badgeId) ?? null)
-    : null;
-
-  const activeFilters: EmptyFilterChip[] = [
-    ...(query.trim()
-      ? [
-          {
-            key: 'q',
-            label: '关键词',
-            value: query.trim(),
-            onRemove: () =>
-              void navigate({ to: '/agents', search: { ...search, q: undefined }, replace: true }),
-          },
-        ]
-      : []),
-    ...(lifecycle !== 'active'
-      ? [
-          {
-            key: 'lifecycle',
-            label: '生命周期',
-            value: lifecycle === 'archived' ? '已归档' : '已删除',
-            onRemove: () =>
-              void navigate({ to: '/agents', search: { ...search, lifecycle: undefined } }),
-          },
-        ]
-      : []),
-    ...(lifecycle === 'active' && status !== 'enabled'
-      ? [
-          {
-            key: 'status',
-            label: '状态',
-            value: status === 'all' ? '全部' : '已停用',
-            onRemove: () =>
-              void navigate({ to: '/agents', search: { ...search, status: undefined } }),
-          },
-        ]
-      : []),
-    ...(role
-      ? [
-          {
-            key: 'role',
-            label: '角色',
-            value: role,
-            onRemove: () =>
-              void navigate({ to: '/agents', search: { ...search, role: undefined } }),
-          },
-        ]
-      : []),
-    ...(tag
-      ? [
-          {
-            key: 'tag',
-            label: '标签',
-            value: tag,
-            onRemove: () => void navigate({ to: '/agents', search: { ...search, tag: undefined } }),
-          },
-        ]
-      : []),
-    ...(favoriteOnly
-      ? [
-          {
-            key: 'favorite',
-            label: '收藏',
-            value: '仅看收藏',
-            onRemove: () =>
-              void navigate({ to: '/agents', search: { ...search, favorite: undefined } }),
-          },
-        ]
-      : []),
-  ];
-
-  const hasFilters = activeFilters.length > 0;
-  const hasSearchOrAttrFilter = Boolean(
+  const hasFilter = Boolean(
     query.trim() || tag || favoriteOnly || role || (lifecycle === 'active' && status !== 'enabled'),
   );
   const showCreateCards =
-    canCreate && lifecycle === 'active' && !(hasFilters && filtered.length === 0);
+    canCreate && lifecycle === 'active' && !(activeFilters.length > 0 && filtered.length === 0);
+
+  const filterControls = [
+    {
+      value: lifecycle,
+      options: LIFECYCLE_OPTS,
+      label: '按生命周期筛选',
+      onChange: (n: string) =>
+        (n === 'active' || n === 'archived' || n === 'deleted') &&
+        setSearch({ lifecycle: n === 'active' ? undefined : n }),
+    },
+    {
+      value: status,
+      options: STATUS_OPTS,
+      label: '按启用状态筛选',
+      onChange: (n: string) =>
+        (n === 'all' || n === 'enabled' || n === 'disabled') &&
+        setSearch({ status: n === 'enabled' ? undefined : n }),
+    },
+    ...(hasRoleData
+      ? [
+          {
+            value: role,
+            options: ROLE_OPTS,
+            label: '按角色筛选',
+            onChange: (n: string) =>
+              (n === '' || AGENT_ROLES.includes(n as (typeof AGENT_ROLES)[number])) &&
+              setSearch({ role: n === '' ? undefined : (n as (typeof AGENT_ROLES)[number]) }),
+          },
+        ]
+      : []),
+    {
+      value: tag,
+      options: [
+        { value: '', label: '全部标签' },
+        ...(agentTags.data?.items ?? []).map((t) => ({ value: t, label: t })),
+      ],
+      label: '按标签筛选',
+      onChange: (n: string) => setSearch({ tag: n === '' ? undefined : n }),
+    },
+  ];
+
+  const toggleFavorite = (a: AgentSummary) => {
+    if (pendingFavs.has(a.id)) return;
+    setPendingFavs((p) => new Set(p).add(a.id));
+    void favorite
+      .mutateAsync({ id: a.id, favorite: !a.isFavorite })
+      .catch(toastError)
+      .finally(() =>
+        setPendingFavs((p) => {
+          const n = new Set(p);
+          n.delete(a.id);
+          return n;
+        }),
+      );
+  };
 
   return (
     <Page>
@@ -284,37 +330,33 @@ export function AgentsPage() {
           actions={
             <>
               <FileInput
-                controller={importController}
+                controller={importCtrl}
                 aria-label="导入专家文件"
                 accept="application/zip,.zip,text/markdown,.md"
                 disabled={importing}
                 className="contents"
                 onValueChange={(files, details) => {
                   details.cancel();
-                  const file = files[0];
-                  if (!file) return;
-                  if (file.name.toLowerCase().endsWith('.md')) void importFile(file);
-                  else setPendingImport(file);
+                  const f = files[0];
+                  if (!f) return;
+                  if (f.name.toLowerCase().endsWith('.md')) void importFile(f);
+                  else setPendingImport(f);
                 }}
               />
               <Button
-                ref={createButtonRef}
+                ref={createBtnRef}
                 disabled={importing}
                 {...(canCreate ? {} : { className: 'hidden' })}
-                onClick={(event) => {
-                  editorTriggerRef.current = event.currentTarget;
-                  setCreateRole(role || '通用助手');
-                  setCreating(true);
-                }}
+                onClick={(e) => openCreate(e.currentTarget, role || '通用助手')}
               >
                 <Plus data-icon="inline-start" /> 新建专家
               </Button>
-              {canCreate && canImport ? (
+              {canCreate && canImport && (
                 <DropdownMenu>
                   <DropdownMenuTrigger
                     render={
                       <Button
-                        ref={moreTriggerRef}
+                        ref={moreRef}
                         variant="ghost"
                         size="icon"
                         aria-label="更多操作"
@@ -332,8 +374,8 @@ export function AgentsPage() {
                         title="导入专家 ZIP 或 agent.md"
                         disabled={importing}
                         onSelect={() => {
-                          editorTriggerRef.current = moreTriggerRef.current;
-                          importController.open();
+                          triggerRef.current = moreRef.current;
+                          importCtrl.open();
                         }}
                       >
                         <Upload className="size-4" aria-hidden="true" />
@@ -342,7 +384,7 @@ export function AgentsPage() {
                     </DropdownMenuGroup>
                   </DropdownMenuContent>
                 </DropdownMenu>
-              ) : null}
+              )}
             </>
           }
         />
@@ -352,123 +394,44 @@ export function AgentsPage() {
             inputId="agents-search"
             placeholder="搜索专家…"
             value={query}
-            onChange={(next) =>
-              void navigate({
-                to: '/agents',
-                search: { ...search, q: next || undefined },
-                replace: true,
-              })
-            }
+            onChange={(n) => setSearch({ q: n || undefined }, true)}
             className="w-56 min-w-0"
           />
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <FilterPopover activeCount={activeFilterCount}>
-              <FilterSelect
-                value={lifecycle}
-                onValueChange={(next) => {
-                  if (next !== 'active' && next !== 'archived' && next !== 'deleted') return;
-                  void navigate({
-                    to: '/agents',
-                    search: { ...search, lifecycle: next === 'active' ? undefined : next },
-                  });
-                }}
-                options={[
-                  { value: 'active', label: '进行中' },
-                  { value: 'archived', label: '已归档' },
-                  { value: 'deleted', label: '已删除' },
-                ]}
-                label="按生命周期筛选"
-                className="w-full"
-              />
-              <FilterSelect
-                value={status}
-                onValueChange={(next) => {
-                  if (next !== 'all' && next !== 'enabled' && next !== 'disabled') return;
-                  void navigate({
-                    to: '/agents',
-                    search: { ...search, status: next === 'enabled' ? undefined : next },
-                  });
-                }}
-                options={[
-                  { value: 'enabled', label: '已启用' },
-                  { value: 'all', label: '全部' },
-                  { value: 'disabled', label: '已停用' },
-                ]}
-                label="按启用状态筛选"
-                className="w-full"
-              />
-              {hasRoleData ? (
+              {filterControls.map((f) => (
                 <FilterSelect
-                  value={role}
-                  onValueChange={(next) => {
-                    const valid =
-                      next === '' || AGENT_ROLES.includes(next as (typeof AGENT_ROLES)[number]);
-                    if (!valid) return;
-                    void navigate({
-                      to: '/agents',
-                      search: {
-                        ...search,
-                        role: next === '' ? undefined : (next as (typeof AGENT_ROLES)[number]),
-                      },
-                    });
-                  }}
-                  options={[
-                    { value: '', label: '全部角色' },
-                    ...AGENT_ROLES.map((item) => ({ value: item, label: item })),
-                  ]}
-                  label="按角色筛选"
+                  key={f.label}
+                  value={f.value}
+                  onValueChange={f.onChange}
+                  options={f.options}
+                  label={f.label}
                   className="w-full"
                 />
-              ) : null}
-              <FilterSelect
-                value={tag}
-                onValueChange={(next) =>
-                  void navigate({
-                    to: '/agents',
-                    search: { ...search, tag: next === '' ? undefined : next },
-                  })
-                }
-                options={[
-                  { value: '', label: '全部标签' },
-                  ...(agentTags.data?.items ?? []).map((item) => ({ value: item, label: item })),
-                ]}
-                label="按标签筛选"
-                className="w-full"
-              />
+              ))}
             </FilterPopover>
             <Button
               variant={favoriteOnly ? 'secondary' : 'outline'}
               aria-pressed={favoriteOnly}
-              onClick={() =>
-                void navigate({
-                  to: '/agents',
-                  search: { ...search, favorite: favoriteOnly ? undefined : '1' },
-                })
-              }
+              onClick={() => setSearch({ favorite: favoriteOnly ? undefined : '1' })}
             >
               <Star
                 data-icon="inline-start"
                 className={favoriteOnly ? 'fill-current' : undefined}
-              />
+              />{' '}
               收藏
             </Button>
             <FilterSelect
               value={sort}
-              onValueChange={(next) => {
-                if (next !== 'newest' && next !== 'name' && next !== 'recent') return;
-                void navigate({
-                  to: '/agents',
-                  search:
-                    next === 'recent'
-                      ? { ...search, sort: undefined, order: 'recent' }
-                      : { ...search, order: undefined, sort: next === 'newest' ? undefined : next },
-                });
+              onValueChange={(n) => {
+                if (n !== 'newest' && n !== 'name' && n !== 'recent') return;
+                setSearch(
+                  n === 'recent'
+                    ? { sort: undefined, order: 'recent' }
+                    : { order: undefined, sort: n === 'newest' ? undefined : n },
+                );
               }}
-              options={[
-                { value: 'newest', label: '最新创建' },
-                { value: 'recent', label: '最近使用' },
-                { value: 'name', label: '名称排序' },
-              ]}
+              options={SORT_OPTS}
               label="专家排序"
               className="w-32"
             />
@@ -476,78 +439,71 @@ export function AgentsPage() {
         </PageToolbar>
       </PageTopbar>
       <PageBody>
-        {agents.isPending ? <LoadingState rows={4} layout="cards" /> : null}
-        {agents.isError && !agents.isFetchNextPageError ? (
+        {agents.isPending && <LoadingState rows={4} layout="cards" />}
+        {agents.isError && !agents.isFetchNextPageError && (
           <ErrorState error={agents.error} onRetry={() => void agents.refetch()} />
-        ) : null}
+        )}
         {agents.data &&
-        !agents.hasNextPage &&
-        agents.data.length === 0 &&
-        !hasSearchOrAttrFilter ? (
-          me.isPending ? (
+          !agents.hasNextPage &&
+          agents.data.length === 0 &&
+          !hasFilter &&
+          (me.isPending ? (
             <LoadingState rows={4} layout="cards" />
           ) : me.isError ? (
             <ErrorState error={me.error} onRetry={() => void me.refetch()} />
-          ) : canCreate && lifecycle === 'active' ? null : lifecycle === 'active' ? (
+          ) : canCreate && lifecycle === 'active' ? null : (
             <EmptyState
-              variant="permission"
-              scale="page"
-              title="还没有可用的专家"
-              description="管理员为你分配专家或开启创建权限后，会显示在这里。"
-              secondaryAction={
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void queryClient.invalidateQueries({ queryKey: meQuery.queryKey })}
-                >
-                  刷新权限
-                </Button>
-              }
-            />
-          ) : (
-            <EmptyState
-              variant="clear"
-              scale="section"
+              variant={lifecycle === 'active' ? 'permission' : 'clear'}
+              scale={lifecycle === 'active' ? 'page' : 'section'}
               icon={
                 lifecycle === 'archived' ? (
                   <Archive className="size-5" aria-hidden="true" />
-                ) : (
+                ) : lifecycle === 'deleted' ? (
                   <Trash2 className="size-5" aria-hidden="true" />
-                )
+                ) : undefined
               }
-              title={lifecycle === 'archived' ? '没有已归档的专家' : '回收站为空'}
+              title={
+                lifecycle === 'active'
+                  ? '还没有可用的专家'
+                  : lifecycle === 'archived'
+                    ? '没有已归档的专家'
+                    : '回收站为空'
+              }
+              description={
+                lifecycle === 'active'
+                  ? '管理员为你分配专家或开启创建权限后，会显示在这里。'
+                  : undefined
+              }
               secondaryAction={
                 <Button
                   variant="outline"
                   size="sm"
                   onClick={() =>
-                    void navigate({ to: '/agents', search: { ...search, lifecycle: undefined } })
+                    lifecycle === 'active'
+                      ? void queryClient.invalidateQueries({ queryKey: meQuery.queryKey })
+                      : setSearch({ lifecycle: undefined })
                   }
                 >
-                  返回使用中的专家
+                  {lifecycle === 'active' ? '刷新权限' : '返回使用中的专家'}
                 </Button>
               }
             />
-          )
-        ) : null}
+          ))}
         {agents.data &&
-        !agents.hasNextPage &&
-        filtered.length === 0 &&
-        (agents.data.length > 0 || hasSearchOrAttrFilter) ? (
-          <EmptyState
-            variant="filter"
-            scale="section"
-            title="没有匹配的专家"
-            activeFilters={activeFilters}
-            action={
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() =>
-                  void navigate({
-                    to: '/agents',
-                    search: {
-                      ...search,
+          !agents.hasNextPage &&
+          filtered.length === 0 &&
+          (agents.data.length > 0 || hasFilter) && (
+            <EmptyState
+              variant="filter"
+              scale="section"
+              title="没有匹配的专家"
+              activeFilters={activeFilters}
+              action={
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    setSearch({
                       q: undefined,
                       role: undefined,
                       tag: undefined,
@@ -555,32 +511,24 @@ export function AgentsPage() {
                       lifecycle: undefined,
                       order: undefined,
                       status: undefined,
-                    },
-                  })
-                }
-              >
-                清除全部筛选
-              </Button>
-            }
-          />
-        ) : null}
+                    })
+                  }
+                >
+                  清除全部筛选
+                </Button>
+              }
+            />
+          )}
 
-        {agents.data && (showCreateCards || filtered.length > 0) ? (
-          <ul
-            aria-label="专家列表"
-            className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,256px),1fr))] gap-4 pt-2"
-          >
-            {showCreateCards ? (
+        {agents.data && (showCreateCards || filtered.length > 0) && (
+          <ul aria-label="专家列表" className={GRID_CLS}>
+            {showCreateCards && (
               <>
                 <li className="min-w-0">
                   <ButtonPrimitive
                     disabled={importing}
-                    onClick={(event) => {
-                      editorTriggerRef.current = event.currentTarget;
-                      setCreateRole('通用助手');
-                      setCreating(true);
-                    }}
-                    className="agent-create-fan h-full min-h-44 w-full disabled:pointer-events-none disabled:opacity-60"
+                    onClick={(e) => openCreate(e.currentTarget, '通用助手')}
+                    className={FAN_CLS}
                   >
                     <span className="agent-create-fan__art scale-90" aria-hidden="true">
                       {createShowcaseAvatars.map((src) => (
@@ -598,12 +546,8 @@ export function AgentsPage() {
                 <li className="min-w-0">
                   <ButtonPrimitive
                     disabled={importing}
-                    onClick={(event) => {
-                      editorTriggerRef.current = event.currentTarget;
-                      setCreateRole('数字分身');
-                      setCreating(true);
-                    }}
-                    className="agent-create-fan h-full min-h-44 w-full disabled:pointer-events-none disabled:opacity-60"
+                    onClick={(e) => openCreate(e.currentTarget, '数字分身')}
+                    className={FAN_CLS}
                   >
                     <span
                       className="agent-create-fan__art flex items-center justify-center"
@@ -622,129 +566,95 @@ export function AgentsPage() {
                   </ButtonPrimitive>
                 </li>
               </>
-            ) : null}
-            {filtered.map((agent) => {
-              const agentRole = agent.role?.trim() || '通用助手';
-              const isArchived = agent.archivedAt != null;
-              const isDeleted = agent.deletedAt != null;
-              const tags = agent.tags ?? [];
-              const visibleTags = tags.slice(0, 3);
-              const overflowTags = tags.slice(3);
-              const lastUsedAt = formatLastUsed(agent.lastUsedAt);
-              const unavailableTitle = isDeleted
+            )}
+            {filtered.map((a) => {
+              const roleLabel = a.role?.trim() || '通用助手';
+              const archived = a.archivedAt != null;
+              const deleted = a.deletedAt != null;
+              const tags = a.tags ?? [];
+              const lastUsed = formatLastUsed(a.lastUsedAt);
+              const badge = deleted ? '已删除' : archived ? '已归档' : !a.enabled ? '已停用' : null;
+              const unavailable = deleted
                 ? '专家已删除，恢复后才能开始对话'
-                : isArchived
+                : archived
                   ? '专家已归档，恢复后才能开始对话'
-                  : agent.enabled
+                  : a.enabled
                     ? '当前账户没有使用该专家的权限'
                     : '专家已停用，启用后才能开始对话';
               return (
-                <li key={agent.id} className="min-w-0">
+                <li key={a.id} className="min-w-0">
                   <Card gap="sm" className="h-full min-h-44">
                     <CardHeader className="flex flex-row items-start gap-3">
-                      <AgentAvatar agent={agent} />
+                      <AgentAvatar agent={a} />
                       <div className="flex min-w-0 flex-1 flex-col gap-1">
                         <CardTitle>
                           <h2 className="min-w-0">
-                            {isArchived || isDeleted ? (
+                            {archived || deleted ? (
                               <span className="block min-w-0 truncate text-base font-medium text-fg">
-                                {agent.name}
+                                {a.name}
                               </span>
                             ) : (
                               <Link
                                 to="/agents/$agentId"
-                                params={{ agentId: agent.id }}
+                                params={{ agentId: a.id }}
                                 search={{ backTo: location.href }}
-                                title={agent.name}
+                                title={a.name}
                                 disabled={importing}
-                                className="block min-w-0 truncate rounded-item text-base font-medium text-fg transition-colors hover:text-primary hover:underline hover:underline-offset-4 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                className={LINK_TITLE_CLS}
                               >
-                                {agent.name}
+                                {a.name}
                               </Link>
                             )}
                           </h2>
                         </CardTitle>
                         <div className="flex min-w-0 items-center gap-2 text-xs text-muted-foreground">
-                          <span className="min-w-0 truncate" title={agentRole}>
-                            {agentRole}
+                          <span className="min-w-0 truncate" title={roleLabel}>
+                            {roleLabel}
                           </span>
-                          {!agent.enabled && !isArchived && !isDeleted ? (
-                            <StatusBadge className="shrink-0">已停用</StatusBadge>
-                          ) : null}
-                          {isArchived ? (
-                            <StatusBadge className="shrink-0">已归档</StatusBadge>
-                          ) : null}
-                          {isDeleted ? (
-                            <StatusBadge className="shrink-0">已删除</StatusBadge>
-                          ) : null}
+                          {badge && <StatusBadge className="shrink-0">{badge}</StatusBadge>}
                         </div>
-                        {visibleTags.length > 0 ? (
+                        {tags.length > 0 && (
                           <div className="flex flex-wrap gap-1">
-                            {visibleTags.map((item) => (
-                              <span
-                                key={item}
-                                className="rounded-tag bg-chip px-1.5 py-0.5 text-2xs text-muted-foreground"
-                              >
-                                {item}
+                            {tags.slice(0, 3).map((t) => (
+                              <span key={t} className={TAG_CLS}>
+                                {t}
                               </span>
                             ))}
-                            {overflowTags.length > 0 ? (
-                              <span
-                                title={overflowTags.join('、')}
-                                className="rounded-tag bg-chip px-1.5 py-0.5 text-2xs text-muted-foreground"
-                              >
-                                +{overflowTags.length}
+                            {tags.length > 3 && (
+                              <span title={tags.slice(3).join('、')} className={TAG_CLS}>
+                                +{tags.length - 3}
                               </span>
-                            ) : null}
+                            )}
                           </div>
-                        ) : null}
+                        )}
                       </div>
                       <CardAction className="flex items-center gap-1 self-start">
                         <Button
                           variant="ghost"
                           size="icon-sm"
-                          aria-label={
-                            agent.isFavorite ? `取消收藏 ${agent.name}` : `收藏 ${agent.name}`
-                          }
-                          aria-pressed={agent.isFavorite}
-                          disabled={pendingFavoriteIds.has(agent.id) || isArchived || isDeleted}
-                          onClick={() => {
-                            if (pendingFavoriteIds.has(agent.id)) return;
-                            setPendingFavoriteIds((prev) => {
-                              const next = new Set(prev);
-                              next.add(agent.id);
-                              return next;
-                            });
-                            void favorite
-                              .mutateAsync({ id: agent.id, favorite: !agent.isFavorite })
-                              .catch(toastError)
-                              .finally(() => {
-                                setPendingFavoriteIds((prev) => {
-                                  const next = new Set(prev);
-                                  next.delete(agent.id);
-                                  return next;
-                                });
-                              });
-                          }}
+                          aria-label={a.isFavorite ? `取消收藏 ${a.name}` : `收藏 ${a.name}`}
+                          aria-pressed={a.isFavorite}
+                          disabled={pendingFavs.has(a.id) || archived || deleted}
+                          onClick={() => toggleFavorite(a)}
                         >
-                          <Star className={agent.isFavorite ? 'fill-current' : undefined} />
+                          <Star className={a.isFavorite ? 'fill-current' : undefined} />
                         </Button>
                         <DropdownMenuTrigger
                           controller={rowMenu}
-                          payload={agent}
+                          payload={a}
                           render={
                             <Button
                               variant="ghost"
                               size="icon-sm"
-                              aria-label={`操作 ${agent.name}`}
-                              onFocus={(event) => {
-                                editorTriggerRef.current = event.currentTarget;
+                              aria-label={`操作 ${a.name}`}
+                              onFocus={(e) => {
+                                triggerRef.current = e.currentTarget;
                               }}
-                              onPointerDown={(event) => {
-                                editorTriggerRef.current = event.currentTarget;
+                              onPointerDown={(e) => {
+                                triggerRef.current = e.currentTarget;
                               }}
-                              onClick={(event) => {
-                                editorTriggerRef.current = event.currentTarget;
+                              onClick={(e) => {
+                                triggerRef.current = e.currentTarget;
                               }}
                             >
                               <EllipsisVertical />
@@ -754,30 +664,30 @@ export function AgentsPage() {
                       </CardAction>
                     </CardHeader>
                     <CardContent className="flex flex-1 flex-col justify-center gap-2">
-                      {agent.description.trim() ? (
+                      {a.description.trim() && (
                         <CardDescription className="line-clamp-2 break-words">
-                          {agent.description}
+                          {a.description}
                         </CardDescription>
-                      ) : null}
-                      {agent.enabled && !canUse && lifecycle === 'active' ? (
+                      )}
+                      {a.enabled && !canUse && lifecycle === 'active' && (
                         <p
-                          id={`agent-use-denied-${agent.id}`}
+                          id={`agent-use-denied-${a.id}`}
                           className="text-xs text-muted-foreground"
                         >
                           当前账户没有使用该专家的权限，无法开始对话。
                         </p>
-                      ) : null}
-                      {lastUsedAt ? (
-                        <p className="text-xs text-muted-foreground">最近使用 {lastUsedAt}</p>
-                      ) : null}
+                      )}
+                      {lastUsed && (
+                        <p className="text-xs text-muted-foreground">最近使用 {lastUsed}</p>
+                      )}
                     </CardContent>
                     <CardContent className="flex items-center justify-between gap-2 [&>:last-child[data-variant=ghost]]:-mr-2.5">
-                      {lifecycle === 'active' && agent.enabled && canUse ? (
+                      {lifecycle === 'active' && a.enabled && canUse ? (
                         <Link
                           to="/chat"
-                          search={{ agent: agent.id }}
+                          search={{ agent: a.id }}
                           disabled={importing}
-                          aria-label={`与 ${agent.name} 开始对话`}
+                          aria-label={`与 ${a.name} 开始对话`}
                           className={buttonVariants({ variant: 'secondary' })}
                         >
                           开始对话
@@ -786,28 +696,27 @@ export function AgentsPage() {
                         <Button
                           variant="outline"
                           disabled
-                          aria-label={`与 ${agent.name} 开始对话`}
+                          aria-label={`与 ${a.name} 开始对话`}
                           aria-describedby={
-                            lifecycle === 'active' && agent.enabled
-                              ? `agent-use-denied-${agent.id}`
+                            lifecycle === 'active' && a.enabled
+                              ? `agent-use-denied-${a.id}`
                               : undefined
                           }
-                          title={unavailableTitle}
+                          title={unavailable}
                         >
                           开始对话
                         </Button>
                       )}
                       <Button
                         variant="ghost"
-                        aria-label={`查看 ${agent.name} 工牌`}
+                        aria-label={`查看 ${a.name} 工牌`}
                         title="数字员工工牌"
-                        onClick={(event) => {
-                          badgeTriggerRef.current = event.currentTarget;
-                          setBadgeId(agent.id);
+                        onClick={(e) => {
+                          badgeTriggerRef.current = e.currentTarget;
+                          setBadgeId(a.id);
                         }}
                       >
-                        <IdCard data-icon="inline-start" />
-                        工牌
+                        <IdCard data-icon="inline-start" /> 工牌
                       </Button>
                     </CardContent>
                   </Card>
@@ -815,15 +724,11 @@ export function AgentsPage() {
               );
             })}
           </ul>
-        ) : null}
+        )}
         <CursorListFooter query={agents} errorTitle="列表没有加载完" />
       </PageBody>
-      <Dialog
-        open={badgeAgent !== null}
-        onOpenChange={(open) => {
-          if (!open) setBadgeId(null);
-        }}
-      >
+
+      <Dialog open={badgeAgent !== null} onOpenChange={(open) => !open && setBadgeId(null)}>
         <DialogContent
           variant="bare"
           showCloseButton={false}
@@ -849,7 +754,7 @@ export function AgentsPage() {
             关闭
           </DialogClose>
           <div className="pointer-events-none flex min-h-0 w-full flex-1 flex-col items-center overscroll-contain">
-            {badgeAgent ? <AgentEmployeeBadge agent={badgeAgent} /> : null}
+            {badgeAgent && <AgentEmployeeBadge agent={badgeAgent} />}
           </div>
         </DialogContent>
       </Dialog>
@@ -859,9 +764,7 @@ export function AgentsPage() {
         onClose={() => setDeleting(null)}
         title={`删除专家「${deleting?.name ?? ''}」`}
         description="专家会移入「已删除」并停止被发现，会话、消息与绑定关系都会保留，可随时恢复。"
-        finalFocus={() =>
-          editorTriggerRef.current?.isConnected ? editorTriggerRef.current : createButtonRef.current
-        }
+        finalFocus={returnFocus}
         onConfirm={async () => {
           if (!deleting) return;
           await remove.mutateAsync(deleting.id);
@@ -869,75 +772,87 @@ export function AgentsPage() {
         }}
       />
 
-      {creating ? (
+      {createRole && (
         <CreateAgentDialog
-          initialRole={createRole ?? '通用助手'}
-          finalFocus={() =>
-            editorTriggerRef.current?.isConnected
-              ? editorTriggerRef.current
-              : createButtonRef.current
-          }
-          onClose={() => {
-            setCreating(false);
+          initialRole={createRole}
+          finalFocus={returnFocus}
+          onClose={() => setCreateRole(null)}
+          onCreated={(a) => {
             setCreateRole(null);
-          }}
-          onCreated={(agent) => {
-            setCreating(false);
-            openAgent(agent.id);
+            void navigate({
+              to: '/agents/$agentId',
+              params: { agentId: a.id },
+              search: { backTo: location.href },
+            });
           }}
         />
-      ) : null}
+      )}
 
-      {pendingImport ? (
-        <ImportAgentDialog
-          file={pendingImport}
-          environments={runtimeEnvironments.data ?? []}
-          environmentsError={runtimeEnvironments.isError}
-          finalFocus={() =>
-            editorTriggerRef.current?.isConnected
-              ? editorTriggerRef.current
-              : createButtonRef.current
-          }
+      {pendingImport && (
+        <FormDialog
+          title="导入专家包"
+          description={pendingImport.name}
+          className="max-w-md sm:max-w-md"
+          finalFocus={returnFocus}
+          schema={importSchema}
+          defaultValues={{ environmentId: 'match' }}
+          submitLabel="导入"
           onClose={() => setPendingImport(null)}
-          onImport={(runtimeEnvironmentId) => {
-            const file = pendingImport;
+          onSubmit={async ({ environmentId }) => {
+            const f = pendingImport;
             setPendingImport(null);
-            void importFile(file, runtimeEnvironmentId);
+            await importFile(f, environmentId === 'match' ? undefined : environmentId);
           }}
-        />
-      ) : null}
+        >
+          {(form) => (
+            <SelectField
+              control={form.control}
+              name="environmentId"
+              label="目标运行环境"
+              options={[
+                { value: 'match', label: '按包中名称匹配' },
+                ...(runtimeEnvs.data ?? []).map((e) => ({ value: e.id, label: e.name })),
+              ]}
+              description={
+                runtimeEnvs.isError ? '运行环境列表没有加载出来，只能按包中名称匹配。' : undefined
+              }
+            />
+          )}
+        </FormDialog>
+      )}
+
       <DropdownMenu controller={rowMenu}>
         <DropdownMenuContent align="end">
           {(state) => {
-            const agent = state.payload as AgentSummary | undefined;
-            if (!agent) return null;
-            const canDelete =
+            const a = state.payload as AgentSummary | undefined;
+            if (!a) return null;
+            const canDel =
               canDeleteAny &&
-              (agent.ownerBusinessId === currentBusinessId || can(me.data, 'agents.transfer'));
-            const isArchived = agent.archivedAt != null;
-            const isDeleted = agent.deletedAt != null;
+              (a.ownerBusinessId === currentBusinessId || can(me.data, 'agents.transfer'));
+            const archived = a.archivedAt != null;
+            const deleted = a.deletedAt != null;
             return (
               <DropdownMenuGroup>
-                {!isArchived && !isDeleted ? (
+                {!archived && !deleted && (
                   <DropdownMenuItem
                     disabled={importing}
                     onSelect={() =>
                       void navigate({
                         to: '/agents/$agentId',
-                        params: { agentId: agent.id },
+                        params: { agentId: a.id },
                         search: { tab: 'config', backTo: location.href },
                       })
                     }
                   >
                     <SlidersHorizontal className="size-4" /> 配置
                   </DropdownMenuItem>
-                ) : null}
-                {canDelete && (isArchived || isDeleted) ? (
+                )}
+                {canDel && (archived || deleted) && (
                   <DropdownMenuItem
                     disabled={restore.isPending}
-                    data-agent-confirm={`恢复专家「${agent.name}」`}
+                    data-agent-confirm={`恢复专家「${a.name}」`}
                     onSelect={() =>
-                      restore.mutate(agent.id, {
+                      restore.mutate(a.id, {
                         onSuccess: () => toastSuccess('已恢复专家'),
                         onError: toastError,
                       })
@@ -945,13 +860,13 @@ export function AgentsPage() {
                   >
                     <ArchiveRestore className="size-4" /> 恢复
                   </DropdownMenuItem>
-                ) : null}
-                {canDelete && !isArchived && !isDeleted ? (
+                )}
+                {canDel && !archived && !deleted && (
                   <DropdownMenuItem
                     disabled={archive.isPending}
-                    data-agent-confirm={`归档专家「${agent.name}」`}
+                    data-agent-confirm={`归档专家「${a.name}」`}
                     onSelect={() =>
-                      archive.mutate(agent.id, {
+                      archive.mutate(a.id, {
                         onSuccess: () => toastSuccess('已归档专家'),
                         onError: toastError,
                       })
@@ -959,12 +874,12 @@ export function AgentsPage() {
                   >
                     <Archive className="size-4" /> 归档
                   </DropdownMenuItem>
-                ) : null}
-                {canDelete && !isDeleted ? (
-                  <DropdownMenuItem variant="destructive" onSelect={() => setDeleting(agent)}>
+                )}
+                {canDel && !deleted && (
+                  <DropdownMenuItem variant="destructive" onSelect={() => setDeleting(a)}>
                     <Trash2 className="size-4" /> 删除
                   </DropdownMenuItem>
-                ) : null}
+                )}
               </DropdownMenuGroup>
             );
           }}
@@ -974,90 +889,7 @@ export function AgentsPage() {
   );
 }
 
-function ImportAgentDialog({
-  file,
-  environments,
-  environmentsError,
-  finalFocus,
-  onClose: onClosed,
-  onImport,
-}: {
-  file: File;
-  environments: Array<{ id: string; name: string }>;
-  environmentsError: boolean;
-  finalFocus: () => HTMLElement | null;
-  onClose: () => void;
-  onImport: (runtimeEnvironmentId: string | undefined) => void;
-}) {
-  const dialog = useDialogClose(onClosed);
-  const onClose = dialog.close;
-  const [environmentId, setEnvironmentId] = useState('match');
-  return (
-    <Dialog
-      open={dialog.open}
-      onOpenChangeComplete={dialog.onOpenChangeComplete}
-      onOpenChange={(next) => (next ? undefined : onClose())}
-    >
-      <DialogShell
-        title="导入专家包"
-        description={file.name}
-        finalFocus={finalFocus}
-        className="max-w-md sm:max-w-md"
-      >
-        <FieldGroup>
-          <Field>
-            <FieldLabel htmlFor="agent-import-environment">目标运行环境</FieldLabel>
-            <Select
-              value={environmentId}
-              items={[
-                { value: 'match', label: '按包中名称匹配' },
-                ...environments.map((environment) => ({
-                  value: environment.id,
-                  label: environment.name,
-                })),
-              ]}
-              onValueChange={(next) => {
-                if (next !== null) setEnvironmentId(next);
-              }}
-            >
-              <SelectTrigger id="agent-import-environment" className="w-full">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectGroup>
-                  <SelectItem value="match">按包中名称匹配</SelectItem>
-                  {environments.map((environment) => (
-                    <SelectItem key={environment.id} value={environment.id}>
-                      {environment.name}
-                    </SelectItem>
-                  ))}
-                </SelectGroup>
-              </SelectContent>
-            </Select>
-            {environmentsError ? (
-              <FieldError>运行环境列表没有加载出来，只能按包中名称匹配。</FieldError>
-            ) : null}
-          </Field>
-        </FieldGroup>
-        <div className="mt-5 flex justify-end gap-2">
-          <Button variant="outline" onClick={onClose}>
-            取消
-          </Button>
-          <Button
-            onClick={() =>
-              dialog.finish(() => onImport(environmentId === 'match' ? undefined : environmentId))
-            }
-          >
-            导入
-          </Button>
-        </div>
-      </DialogShell>
-    </Dialog>
-  );
-}
-
 function AgentEmployeeBadge({ agent }: { agent: AgentSummary }) {
-  const role = agent.role?.trim() || '通用助手';
   const createdAt = badgeCreatedAt(agent.createdAt);
   return (
     <div className="badge-swing pointer-events-none flex h-full w-full flex-col items-center">
@@ -1105,15 +937,9 @@ function AgentEmployeeBadge({ agent }: { agent: AgentSummary }) {
             </div>
             <div className="flex items-center gap-3">
               <div aria-hidden="true" className="grid grid-cols-3 gap-1.5">
-                <span className="size-1 rounded-full bg-badge-accent/35" />
-                <span className="size-1 rounded-full bg-badge-accent/35" />
-                <span className="size-1 rounded-full bg-badge-accent/35" />
-                <span className="size-1 rounded-full bg-badge-accent/35" />
-                <span className="size-1 rounded-full bg-badge-accent/35" />
-                <span className="size-1 rounded-full bg-badge-accent/35" />
-                <span className="size-1 rounded-full bg-badge-accent/35" />
-                <span className="size-1 rounded-full bg-badge-accent/35" />
-                <span className="size-1 rounded-full bg-badge-accent/35" />
+                {BADGE_DOTS.map((i) => (
+                  <span key={i} className="size-1 rounded-full bg-badge-accent/35" />
+                ))}
               </div>
               <span className="text-xs text-muted-foreground">数字员工</span>
             </div>
@@ -1151,7 +977,7 @@ function AgentEmployeeBadge({ agent }: { agent: AgentSummary }) {
               </div>
               <p className="text-base break-words text-muted-foreground [overflow-wrap:anywhere]">
                 <span className="sr-only">角色：</span>
-                {role}
+                {agent.role?.trim() || '通用助手'}
               </p>
             </div>
             <AgentAvatar agent={agent} variant="badge" className="size-24" />
@@ -1166,8 +992,7 @@ function AgentEmployeeBadge({ agent }: { agent: AgentSummary }) {
           <dl className="flex flex-col text-base">
             <div className="flex items-center justify-between gap-4 border-t border-line py-3">
               <dt className="inline-flex items-center gap-2 text-muted-foreground">
-                <Calendar aria-hidden="true" className="text-badge-accent" />
-                入职日期
+                <Calendar aria-hidden="true" className="text-badge-accent" /> 入职日期
               </dt>
               <dd className="min-w-0 text-right break-words text-fg">
                 {createdAt.iso ? (

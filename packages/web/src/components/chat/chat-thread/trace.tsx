@@ -9,92 +9,80 @@ import { formatDuration } from '../../../lib/format.js';
 import { JsonBlock } from '../../code-block.js';
 import { KnowledgeCitations, knowledgeHitsFromTool } from '../../knowledge/knowledge-citations.js';
 import { RunQuestionCard } from '../../run/run-question.js';
+import { defined } from '../../ui/part-class.js';
 import { Skeleton } from '../../ui/skeleton.js';
-import {
-  Trace,
-  TraceCollapsible,
-  TraceCollapsibleContent,
-  TraceCollapsibleTrigger,
-  TraceDescription,
-  TraceIcon,
-  TraceLine,
-  TraceTitle,
-} from '../../ui/trace.js';
-import { ApprovalCard } from './approval.js';
+import * as T from '../../ui/trace.js';
+import { ApprovalCard } from './parts.js';
 
 const DataDomainResultView = lazy(() =>
-  import('./data-domain-result.js').then((module) => ({ default: module.DataDomainResultView })),
+  import('./data-domain-result.js').then((m) => ({ default: m.DataDomainResultView })),
 );
 
-function toolRunning(item: ToolItem): boolean {
-  return item.result === undefined && item.startedAt !== undefined && item.endedAt === undefined;
-}
+export type ToolItem = Extract<ChatItem, { kind: 'tool' }>;
+export const NO_KIDS: ToolItem[] = [];
+export const isTool = (item: ChatItem): item is ToolItem => item.kind === 'tool';
 
-function toolNeedsAttention(
-  item: ToolItem,
-  kids: ToolItem[],
-  approvalHosts: ReadonlyMap<string, ApprovalRequest>,
-  questionsByToolUseId: ReadonlyMap<string, PublicRunQuestion> | undefined,
-): boolean {
-  if (approvalHosts.has(item.toolUseId)) return true;
-  if ((questionsByToolUseId?.get(item.toolUseId) ?? item.question) !== undefined) return true;
+export type ToolCtx = {
+  approvalHosts: ReadonlyMap<string, ApprovalRequest>;
+  approvals?:
+    | {
+        pending: string | null;
+        denying?: string | null;
+        onApprove: (item: ApprovalRequest) => void;
+        onDeny?: (item: ApprovalRequest) => void;
+      }
+    | undefined;
+  questions?: ReadonlyMap<string, PublicRunQuestion> | undefined;
+  liveRunId: string | null;
+};
+
+const toolRunning = (i: ToolItem) =>
+  i.result === undefined && i.startedAt !== undefined && i.endedAt === undefined;
+
+function needsAttention(item: ToolItem, kids: ToolItem[], ctx: ToolCtx): boolean {
+  if (
+    ctx.approvalHosts.has(item.toolUseId) ||
+    (ctx.questions?.get(item.toolUseId) ?? item.question)
+  )
+    return true;
   if (item.result === undefined ? !toolRunning(item) : toolFailed(item.result)) return true;
-  return kids.some((kid) => toolNeedsAttention(kid, NO_KIDS, approvalHosts, questionsByToolUseId));
+  return kids.some((k) => needsAttention(k, NO_KIDS, ctx));
 }
 
-export function foldableToolRoots(
+export const foldableToolRoots = (
   items: ChatItem[],
-  structure: ReturnType<typeof buildStructure>,
-  approvalHosts: ReadonlyMap<string, ApprovalRequest>,
-  questionsByToolUseId: ReadonlyMap<string, PublicRunQuestion> | undefined,
-): ToolItem[] {
-  return items.filter(
-    (item): item is ToolItem =>
-      item.kind === 'tool' &&
-      !structure.root.has(item.toolUseId) &&
-      !toolNeedsAttention(
-        item,
-        structure.kids.get(item.toolUseId) ?? NO_KIDS,
-        approvalHosts,
-        questionsByToolUseId,
-      ),
+  s: ReturnType<typeof buildStructure>,
+  ctx: ToolCtx,
+) =>
+  items.filter(
+    (i): i is ToolItem =>
+      i.kind === 'tool' &&
+      !s.root.has(i.toolUseId) &&
+      !needsAttention(i, s.kids.get(i.toolUseId) ?? NO_KIDS, ctx),
   );
-}
 
 export const TurnTrace = memo(function TurnTrace({
   roots,
   kids,
-  approvalHosts,
-  pending,
-  denying,
-  onApprove,
-  onDeny,
-  questionsByToolUseId,
-  liveRunId,
+  ctx,
   live,
 }: {
   roots: ToolItem[];
   kids: ReadonlyMap<string, ToolItem[]>;
-  approvalHosts: ReadonlyMap<string, ApprovalRequest>;
-  pending: string | null;
-  denying?: string | null;
-  onApprove: ((item: ApprovalRequest) => void) | undefined;
-  onDeny?: ((item: ApprovalRequest) => void) | undefined;
-  questionsByToolUseId?: ReadonlyMap<string, PublicRunQuestion> | undefined;
-  liveRunId: string | null;
+  ctx: ToolCtx;
   live: boolean;
 }) {
   const anyRunning = roots.some(
-    (root) => toolRunning(root) || (kids.get(root.toolUseId) ?? NO_KIDS).some(toolRunning),
+    (r) => toolRunning(r) || (kids.get(r.toolUseId) ?? NO_KIDS).some(toolRunning),
   );
   const [open, setOpen] = useState(live || anyRunning);
   useEffect(() => setOpen(live || anyRunning), [live, anyRunning]);
   return (
-    <Trace>
-      <TraceCollapsible open={open} onOpenChange={setOpen}>
-        <TraceCollapsibleTrigger>
-          <TraceLine status={anyRunning ? 'running' : undefined}>
-            <TraceIcon>
+    <T.Trace>
+      <T.TraceCollapsible open={open} onOpenChange={setOpen}>
+        <T.TraceCollapsibleTrigger>
+          <T.TraceLine status={anyRunning ? 'running' : undefined}>
+            <T.TraceIcon>
               {anyRunning ? (
                 <span className="quiet-dots" aria-hidden="true">
                   <span />
@@ -104,106 +92,70 @@ export const TurnTrace = memo(function TurnTrace({
               ) : (
                 <ListChecks />
               )}
-            </TraceIcon>
-            <TraceTitle>执行过程</TraceTitle>
-            <TraceDescription>{anyRunning ? '运行中' : '已完成'}</TraceDescription>
-          </TraceLine>
-        </TraceCollapsibleTrigger>
-        <TraceCollapsibleContent>
+            </T.TraceIcon>
+            <T.TraceTitle>执行过程</T.TraceTitle>
+            <T.TraceDescription>{anyRunning ? '运行中' : '已完成'}</T.TraceDescription>
+          </T.TraceLine>
+        </T.TraceCollapsibleTrigger>
+        <T.TraceCollapsibleContent>
           <div className="flex flex-col gap-1">
-            {roots.map((root) => (
+            {roots.map((r) => (
               <ToolGroup
-                key={root.toolUseId}
-                tool={root}
-                kids={kids.get(root.toolUseId) ?? NO_KIDS}
-                approvalHosts={approvalHosts}
-                pending={pending}
-                denying={denying ?? null}
-                onApprove={onApprove}
-                onDeny={onDeny}
-                questionsByToolUseId={questionsByToolUseId}
-                liveRunId={liveRunId}
+                key={r.toolUseId}
+                tool={r}
+                kids={kids.get(r.toolUseId) ?? NO_KIDS}
+                ctx={ctx}
               />
             ))}
           </div>
-        </TraceCollapsibleContent>
-      </TraceCollapsible>
-    </Trace>
+        </T.TraceCollapsibleContent>
+      </T.TraceCollapsible>
+    </T.Trace>
   );
 });
 
 export const ToolGroup = memo(function ToolGroup({
   tool,
   kids,
-  approvalHosts,
-  pending,
-  denying,
-  onApprove,
-  onDeny,
-  questionsByToolUseId,
-  liveRunId,
+  ctx,
 }: {
   tool: ToolItem;
   kids: ToolItem[];
-  approvalHosts: ReadonlyMap<string, ApprovalRequest>;
-  pending: string | null;
-  denying?: string | null;
-  onApprove: ((item: ApprovalRequest) => void) | undefined;
-  onDeny?: ((item: ApprovalRequest) => void) | undefined;
-  questionsByToolUseId?: ReadonlyMap<string, PublicRunQuestion> | undefined;
-  liveRunId: string | null;
+  ctx: ToolCtx;
 }) {
-  const approval = approvalHosts.get(tool.toolUseId);
-  const question = questionsByToolUseId?.get(tool.toolUseId) ?? tool.question;
+  const ap = ctx.approvals;
   return (
     <>
-      <div className="flex flex-col gap-1.5">
-        {question ? (
-          <RunQuestionCard
-            key={question.requestId}
-            question={question}
-            live={liveRunId !== null && question.runId === liveRunId}
-          />
-        ) : (
-          <ToolRow
-            item={tool}
-            nested={tool.parentToolUseId !== undefined}
-            childCount={kids.length}
-          />
-        )}
-        {approval && onApprove ? (
-          <ApprovalCard
-            item={approval}
-            pending={pending}
-            denying={denying ?? null}
-            onApprove={onApprove}
-            {...(onDeny ? { onDeny } : {})}
-          />
-        ) : null}
-      </div>
-      {kids.map((child) => {
-        const childApproval = approvalHosts.get(child.toolUseId);
-        const childQuestion = questionsByToolUseId?.get(child.toolUseId) ?? child.question;
+      {[tool, ...kids].map((item, i) => {
+        const approval = ctx.approvalHosts.get(item.toolUseId);
+        const q = ctx.questions?.get(item.toolUseId) ?? item.question;
         return (
-          <div key={`${child.toolUseId}-child`} className="flex flex-col gap-1.5">
-            {childQuestion ? (
+          <div
+            key={i === 0 ? item.toolUseId : `${item.toolUseId}-child`}
+            className="flex flex-col gap-1.5"
+          >
+            {q ? (
               <RunQuestionCard
-                key={childQuestion.requestId}
-                question={childQuestion}
-                live={liveRunId !== null && childQuestion.runId === liveRunId}
+                key={q.requestId}
+                question={q}
+                live={ctx.liveRunId !== null && q.runId === ctx.liveRunId}
               />
             ) : (
-              <ToolRow item={child} nested={true} childCount={0} />
-            )}
-            {childApproval && onApprove ? (
-              <ApprovalCard
-                item={childApproval}
-                pending={pending}
-                denying={denying ?? null}
-                onApprove={onApprove}
-                {...(onDeny ? { onDeny } : {})}
+              <ToolRow
+                item={item}
+                nested={i > 0 || item.parentToolUseId !== undefined}
+                childCount={i === 0 ? kids.length : 0}
               />
-            ) : null}
+            )}
+            {approval && ap && (
+              <ApprovalCard
+                item={approval}
+                pending={ap.pending}
+                denying={ap.denying ?? null}
+                onApprove={ap.onApprove}
+                {...defined({ onDeny: ap.onDeny })}
+              />
+            )}
           </div>
         );
       })}
@@ -211,111 +163,81 @@ export const ToolGroup = memo(function ToolGroup({
   );
 });
 
-function approvalMatchesTool(item: ToolItem, approval: ApprovalRequest): boolean {
-  return approval.serverName
-    ? item.name === `mcp__${approval.serverName}__${approval.toolName}`
-    : item.name === approval.toolName || item.name.endsWith(`__${approval.toolName}`);
-}
-
-export function assignApprovals(
-  turnTools: ToolItem[],
-  approvalItems: ApprovalRequest[],
-): Map<string, ApprovalRequest> {
+export function assignApprovals(tools: ToolItem[], approvals: ApprovalRequest[]) {
   const hosts = new Map<string, ApprovalRequest>();
-  for (const approval of approvalItems) {
-    const candidates = turnTools.filter((tool) => approvalMatchesTool(tool, approval));
-    const awaiting = candidates.filter((tool) => tool.result === undefined);
-    const host =
-      candidates.length === 1 ? candidates[0] : awaiting.length === 1 ? awaiting[0] : undefined;
-    if (host) hosts.set(host.toolUseId, approval);
+  for (const a of approvals) {
+    const cands = tools.filter((t) =>
+      a.serverName
+        ? t.name === `mcp__${a.serverName}__${a.toolName}`
+        : t.name === a.toolName || t.name.endsWith(`__${a.toolName}`),
+    );
+    const awaiting = cands.filter((t) => t.result === undefined);
+    const host = cands.length === 1 ? cands[0] : awaiting.length === 1 ? awaiting[0] : undefined;
+    if (host) hosts.set(host.toolUseId, a);
   }
   return hosts;
 }
 
-export type ToolItem = Extract<ChatItem, { kind: 'tool' }>;
-export const NO_KIDS: ToolItem[] = [];
-
-export function isTool(item: ChatItem): item is ToolItem {
-  return item.kind === 'tool';
-}
-
-export function stableTools(items: ChatItem[], previous: ToolItem[]): ToolItem[] {
+export function stableTools(items: ChatItem[], prev: ToolItem[]) {
   const tools = items.filter(isTool);
-  if (tools.length !== previous.length) return tools;
-  for (let index = 0; index < tools.length; index += 1) {
-    if (tools[index] !== previous[index]) return tools;
-  }
-  return previous;
+  return tools.length !== prev.length || tools.some((t, i) => t !== prev[i]) ? tools : prev;
 }
 
-export function buildStructure(tools: ToolItem[]): {
-  root: Map<string, string>;
-  kids: Map<string, ToolItem[]>;
-} {
-  const toolById = new Map<string, ToolItem>();
-  for (const item of tools) toolById.set(item.toolUseId, item);
-  const rootOf = (item: ToolItem): string | null => {
-    let node = item.parentToolUseId ? toolById.get(item.parentToolUseId) : undefined;
-    let depth = 0;
-    while (node?.parentToolUseId && depth < 8) {
-      const up = toolById.get(node.parentToolUseId);
-      if (!up) break;
-      node = up;
-      depth += 1;
-    }
-    return node?.toolUseId ?? null;
-  };
+export function buildStructure(tools: ToolItem[]) {
+  const byId = new Map(tools.map((t) => [t.toolUseId, t]));
   const root = new Map<string, string>();
   const kids = new Map<string, ToolItem[]>();
   for (const item of tools) {
-    if (item.parentToolUseId === undefined) continue;
-    const top = rootOf(item);
-    if (top === null) continue;
-    root.set(item.toolUseId, top);
-    const list = kids.get(top) ?? [];
-    list.push(item);
-    kids.set(top, list);
+    if (!item.parentToolUseId) continue;
+    let node = byId.get(item.parentToolUseId);
+    for (let d = 0; node?.parentToolUseId && d < 8; d += 1) {
+      const up = byId.get(node.parentToolUseId);
+      if (!up) break;
+      node = up;
+    }
+    if (!node) continue;
+    root.set(item.toolUseId, node.toolUseId);
+    const list = kids.get(node.toolUseId);
+    if (list) list.push(item);
+    else kids.set(node.toolUseId, [item]);
   }
   return { root, kids };
 }
+
+const SEC_LBL = 'mb-1 text-2xs uppercase tracking-label text-muted-foreground';
 
 const ToolRow = memo(function ToolRow({
   item,
   nested,
   childCount,
 }: {
-  item: Extract<ChatItem, { kind: 'tool' }>;
+  item: ToolItem;
   nested: boolean;
   childCount: number;
 }) {
-  const running =
-    item.result === undefined && item.startedAt !== undefined && item.endedAt === undefined;
+  const running = toolRunning(item);
   const missing = !running && item.result === undefined;
   const failed = toolFailed(item.result);
   const cited = knowledgeHitsFromTool(item.name, item.result)?.length ?? 0;
-  const dataDomainResult = dataDomainResultFromTool(item.name, item.result);
-  const status = running ? '运行中' : missing ? '未收到结果' : failed ? '失败' : '完成';
-  const lineStatus = running ? 'running' : missing ? 'pending' : failed ? 'error' : undefined;
+  const dd = dataDomainResultFromTool(item.name, item.result);
   const [open, setOpen] = useState(running);
-
-  useEffect(() => {
-    setOpen(running);
-  }, [running]);
-
-  const duration =
+  useEffect(() => setOpen(running), [running]);
+  const dur =
     item.startedAt !== undefined && item.endedAt !== undefined
       ? item.endedAt - item.startedAt
       : undefined;
 
   return (
-    <TraceCollapsible
+    <T.TraceCollapsible
       open={open}
       onOpenChange={setOpen}
       className={cn('min-w-0', nested && 'ml-4')}
     >
-      <TraceCollapsibleTrigger>
-        <TraceLine status={lineStatus}>
-          <TraceIcon>
+      <T.TraceCollapsibleTrigger>
+        <T.TraceLine
+          status={running ? 'running' : missing ? 'pending' : failed ? 'error' : undefined}
+        >
+          <T.TraceIcon>
             {running ? (
               <LoaderCircle className="animate-spin" />
             ) : missing || failed ? (
@@ -323,23 +245,23 @@ const ToolRow = memo(function ToolRow({
             ) : (
               <Wrench />
             )}
-          </TraceIcon>
-          <TraceTitle variant="mono">{item.name}</TraceTitle>
-          <TraceDescription>
-            {status}
-            {duration === undefined ? '' : ` · ${formatDuration(duration)}`}
-            {dataDomainResult === null ? '' : ` · ${dataDomainResult.rowCount} 行`}
-            {cited > 0 ? ` · ${cited} 来源` : ''}
-          </TraceDescription>
-        </TraceLine>
-      </TraceCollapsibleTrigger>
-      <TraceCollapsibleContent>
+          </T.TraceIcon>
+          <T.TraceTitle variant="mono">{item.name}</T.TraceTitle>
+          <T.TraceDescription>
+            {running ? '运行中' : missing ? '未收到结果' : failed ? '失败' : '完成'}
+            {dur !== undefined && ` · ${formatDuration(dur)}`}
+            {dd !== null && ` · ${dd.rowCount} 行`}
+            {cited > 0 && ` · ${cited} 来源`}
+          </T.TraceDescription>
+        </T.TraceLine>
+      </T.TraceCollapsibleTrigger>
+      <T.TraceCollapsibleContent>
         <div className="flex flex-col gap-2">
-          {childCount > 0 ? (
+          {childCount > 0 && (
             <p className="text-xs text-muted-foreground">子智能体 · {childCount} 次调用</p>
-          ) : null}
+          )}
           <div className="min-w-0">
-            <div className="mb-1 text-2xs uppercase tracking-label text-muted-foreground">参数</div>
+            <div className={SEC_LBL}>参数</div>
             {item.input !== undefined ? (
               <JsonBlock value={item.input} maxHeight="16rem" />
             ) : (
@@ -349,9 +271,9 @@ const ToolRow = memo(function ToolRow({
             )}
           </div>
           <div className="min-w-0">
-            <div className="mb-1 text-2xs uppercase tracking-label text-muted-foreground">结果</div>
+            <div className={SEC_LBL}>结果</div>
             {item.result !== undefined ? (
-              dataDomainResult === null ? (
+              dd === null ? (
                 <>
                   <JsonBlock value={item.result} maxHeight="20rem" />
                   <div className="mt-2">
@@ -360,7 +282,7 @@ const ToolRow = memo(function ToolRow({
                 </>
               ) : (
                 <Suspense fallback={<Skeleton className="h-16 w-full" />}>
-                  <DataDomainResultView result={dataDomainResult} />
+                  <DataDomainResultView result={dd} />
                 </Suspense>
               )
             ) : (
@@ -370,7 +292,7 @@ const ToolRow = memo(function ToolRow({
             )}
           </div>
         </div>
-      </TraceCollapsibleContent>
-    </TraceCollapsible>
+      </T.TraceCollapsibleContent>
+    </T.TraceCollapsible>
   );
 });
