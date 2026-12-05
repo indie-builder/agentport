@@ -2,268 +2,142 @@ import { afterEach, describe, expect, it, mock, spyOn } from 'bun:test';
 import { link, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PassThrough, Writable } from 'node:stream';
+import { PassThrough } from 'node:stream';
 import type { SupervisorInputFrame, SupervisorOutput } from '@agentport/shared';
 import type { Options, PreToolUseHookInput } from '@anthropic-ai/claude-agent-sdk';
-import { createFileBoundaryHook } from '../src/memory-permissions.js';
+import { createFileBoundaryHook } from '../src/hooks.js';
+import { openNdjson } from '../src/ndjson.js';
 import { runSupervisor } from '../src/session-supervisor.js';
 
 const fixture = Bun.fileURLToPath(new URL('./fixtures/session-child.mjs', import.meta.url));
-const USER_UUID = '11111111-2222-4333-8444-555555555555';
-const GRACE_MS = 100;
+const UUID = '11111111-2222-4333-8444-555555555555';
+const io = { lines: [] as string[], options: undefined as Options | undefined, closed: false };
 
-const runnerIo: {
-  lines: string[];
-  options: Options | undefined;
-  closed: boolean;
-  reset(lines: string[]): void;
-} = {
-  lines: [],
-  options: undefined,
-  closed: false,
-  reset(lines: string[]) {
-    this.lines = lines;
-    this.options = undefined;
-    this.closed = false;
-  },
-};
-
-mock.module('../src/stdin-lines.js', () => ({
-  createStdinLines: () => ({
-    next: async () => runnerIo.lines.shift() ?? null,
-    close() {},
-  }),
+mock.module('../src/ndjson.js', () => ({
+  ...require('../src/ndjson.js'),
+  openStdinLines: () => ({ next: async () => io.lines.shift() ?? null, close() {} }),
 }));
-
 mock.module('@anthropic-ai/claude-agent-sdk', () => ({
   forkSession: async () => ({ sessionId: 'forked-session' }),
   query: ({ options }: { options: Options }) => {
-    runnerIo.options = options;
-    const stream = (async function* () {
-      yield {
-        type: 'system',
-        subtype: 'init',
-        session_id: 'session-init',
-        mcp_servers: [],
-        plugins: [],
-      };
-      yield {
+    io.options = options;
+    const msgs = [
+      { type: 'system', subtype: 'init', session_id: 's-init', mcp_servers: [], plugins: [] },
+      {
         type: 'assistant',
         parent_tool_use_id: null,
-        uuid: '33333333-4444-4555-8666-777777777777',
+        uuid: UUID,
         message: { content: [{ type: 'text', text: 'ok' }] },
-      };
-      yield {
+      },
+      {
         type: 'result',
         subtype: 'success',
         is_error: false,
         total_cost_usd: 0.01,
         num_turns: 1,
-        session_id: 'session-1',
-        modelUsage: { model: { inputTokens: 2, outputTokens: 3 } },
-      };
-    })();
-    return Object.assign(stream, {
-      close: () => {
-        runnerIo.closed = true;
+        session_id: 's-1',
+        modelUsage: { m: { inputTokens: 2, outputTokens: 3 } },
       },
-    });
+    ];
+    return Object.assign(
+      (async function* () {
+        yield* msgs;
+      })(),
+      { close: () => (io.closed = true) },
+    );
   },
 }));
 
-class OutputSink extends Writable {
-  readonly outputs: SupervisorOutput[] = [];
-  private cursor = 0;
-  private readonly waiters: Array<{
-    predicate: (output: SupervisorOutput) => boolean;
-    resolve: (output: SupervisorOutput) => void;
-    timer: NodeJS.Timeout;
-  }> = [];
-
-  override _write(
-    chunk: Buffer,
-    _encoding: BufferEncoding,
-    callback: (error?: Error | null) => void,
-  ): void {
-    for (const line of chunk.toString('utf8').split('\n')) {
-      if (line.trim().length === 0) continue;
-      const output = JSON.parse(line) as SupervisorOutput;
-      this.outputs.push(output);
-      for (const [index, waiter] of this.waiters.entries()) {
-        if (!waiter.predicate(output)) continue;
-        this.waiters.splice(index, 1);
-        clearTimeout(waiter.timer);
-        this.cursor = this.outputs.length;
-        waiter.resolve(output);
-        break;
-      }
-    }
-    callback();
-  }
-
-  waitFor<T extends SupervisorOutput['type']>(
-    type: T,
-    predicate: (output: Extract<SupervisorOutput, { type: T }>) => boolean = () => true,
-    timeoutMs = 5_000,
-  ): Promise<Extract<SupervisorOutput, { type: T }>> {
-    for (let index = this.cursor; index < this.outputs.length; index += 1) {
-      const output = this.outputs[index];
-      if (output?.type !== type) continue;
-      const typed = output as Extract<SupervisorOutput, { type: T }>;
-      if (!predicate(typed)) continue;
-      this.cursor = index + 1;
-      return Promise.resolve(typed);
-    }
-
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        const idx = this.waiters.findIndex((waiter) => waiter.timer === timer);
-        if (idx >= 0) this.waiters.splice(idx, 1);
-        reject(
-          new Error(
-            `timed out waiting for ${type}; saw ${this.outputs.map((output) => output.type).join(', ')}`,
-          ),
-        );
-      }, timeoutMs);
-      this.waiters.push({
-        predicate: (output) =>
-          output.type === type && predicate(output as Extract<SupervisorOutput, { type: T }>),
-        resolve: (output) => resolve(output as Extract<SupervisorOutput, { type: T }>),
-        timer,
-      });
-    });
-  }
-}
-
-interface Harness {
-  stdin: PassThrough;
-  sink: OutputSink;
-  done: Promise<void>;
-}
-
-const openHarnesses: Harness[] = [];
-
-function createHarness(): Harness {
-  const stdin = new PassThrough();
-  const sink = new OutputSink();
-  const done = runSupervisor({ stdin, stdout: sink, runnerPath: fixture, graceMs: GRACE_MS });
-  const entry = { stdin, sink, done };
-  openHarnesses.push(entry);
-  return entry;
-}
-
-function sendFrame(stdin: PassThrough, frame: SupervisorInputFrame): void {
-  stdin.write(`${JSON.stringify(frame)}\n`);
-}
-
-function startFrame(
-  runId: string,
-  prompt: string,
-  env: Record<string, string> = {},
-): SupervisorInputFrame {
-  return {
-    type: 'start',
-    runId,
-    task: {
-      prompt,
-      model: 'test-model',
-      maxTurns: 1,
-      maxBudgetUsd: 1,
-      userMessageUuid: USER_UUID,
-    },
-    env,
-  };
-}
-
+const open: Array<{ stdin: PassThrough; done: Promise<void> }> = [];
 afterEach(async () => {
-  for (const entry of openHarnesses.splice(0)) {
-    entry.stdin.end();
-    await Promise.race([entry.done, Bun.sleep(3_000)]).catch(() => undefined);
+  for (const h of open.splice(0)) {
+    h.stdin.end();
+    await Promise.race([h.done, Bun.sleep(3_000)]).catch(() => {});
   }
 });
 
 describe('sandbox supervisor and runner protocol', () => {
-  it('enforces the ready -> start -> started -> settled handshake and single-active-run lock', async () => {
-    const { stdin, sink } = createHarness();
-    await sink.waitFor('ready');
+  it('enforces handshake, single-active-run lock, cancel, teardown, and 8MiB caps', async () => {
+    const [stdin, stdout] = [new PassThrough(), new PassThrough()];
+    const [out, outputs] = [openNdjson(stdout), [] as SupervisorOutput[]];
+    open.push({ stdin, done: runSupervisor({ stdin, stdout, runnerPath: fixture, graceMs: 100 }) });
+    const send = (f: SupervisorInputFrame) => stdin.write(`${JSON.stringify(f)}\n`);
+    const start = (runId: string, prompt: string, env: Record<string, string> = {}) => {
+      const task = { prompt, model: 'm', maxTurns: 1, maxBudgetUsd: 1, userMessageUuid: UUID };
+      send({ type: 'start', runId, task, env });
+    };
+    const waitFor = async <T extends SupervisorOutput['type']>(
+      type: T,
+      pred: (o: Extract<SupervisorOutput, { type: T }>) => boolean = () => true,
+    ): Promise<Extract<SupervisorOutput, { type: T }>> => {
+      for (;;) {
+        const line = await Promise.race([out.next(), Bun.sleep(5_000).then(() => null)]);
+        if (!line)
+          throw new Error(`timeout for ${type}; saw ${outputs.map((o) => o.type).join(',')}`);
+        const o = JSON.parse(line) as SupervisorOutput;
+        outputs.push(o);
+        if (o.type === type && pred(o as Extract<SupervisorOutput, { type: T }>))
+          return o as Extract<SupervisorOutput, { type: T }>;
+      }
+    };
+    const waitId = <T extends Exclude<SupervisorOutput['type'], 'ready'>>(t: T, id: string) =>
+      waitFor(t, (o) => o.runId === id);
+    const runSettled = async (id: string, prompt: string, env?: Record<string, string>) => {
+      start(id, prompt, env);
+      await waitId('started', id);
+      return waitId('settled', id);
+    };
 
-    sendFrame(stdin, startFrame('run-a', 'hang-a', { RUN_MARKER: 'A' }));
-    await sink.waitFor('started', (output) => output.runId === 'run-a');
-    const firstEvent = await sink.waitFor(
-      'event',
-      (output) => output.runId === 'run-a' && output.event.type === 'text_delta',
+    await waitFor('ready');
+    start('run-a', 'hang-a', { RUN_MARKER: 'A' });
+    await waitId('started', 'run-a');
+    const evA = await waitFor('event', (o) => o.runId === 'run-a' && o.event.type === 'text_delta');
+    expect(evA.event).toMatchObject({ type: 'text_delta', text: 'run:hang-a:A' });
+
+    start('run-b', 'plain-b', { RUN_MARKER: 'B' });
+    expect(await waitId('rejected', 'run-b')).toMatchObject({ code: 'BUSY' });
+    send({ type: 'cancel', runId: 'run-unknown' });
+    expect(await waitId('rejected', 'run-unknown')).toMatchObject({ code: 'NOT_ACTIVE' });
+
+    send({ type: 'cancel', runId: 'run-a' });
+    send({ type: 'cancel', runId: 'run-a' });
+    expect(await waitId('settled', 'run-a')).toMatchObject({ stopped: true });
+    const cancelled = outputs.some(
+      (o) =>
+        o.type === 'event' &&
+        o.runId === 'run-a' &&
+        o.event.type === 'run_finished' &&
+        o.event.status === 'cancelled',
     );
-    expect(firstEvent.event).toMatchObject({ type: 'text_delta', text: 'run:hang-a:A' });
+    expect(cancelled).toBe(true);
 
-    sendFrame(stdin, startFrame('run-b', 'plain-b', { RUN_MARKER: 'B' }));
-    expect(await sink.waitFor('rejected', (output) => output.runId === 'run-b')).toMatchObject({
-      code: 'BUSY',
-    });
-
-    sendFrame(stdin, { type: 'cancel', runId: 'run-unknown' });
-    expect(
-      await sink.waitFor('rejected', (output) => output.runId === 'run-unknown'),
-    ).toMatchObject({ code: 'NOT_ACTIVE' });
-
-    sendFrame(stdin, { type: 'cancel', runId: 'run-a' });
-    expect(await sink.waitFor('settled', (output) => output.runId === 'run-a')).toMatchObject({
-      stopped: true,
-    });
-
-    sendFrame(stdin, startFrame('run-b', 'plain-b', { RUN_MARKER: 'B' }));
-    await sink.waitFor('started', (output) => output.runId === 'run-b');
-    const secondEvent = await sink.waitFor(
-      'event',
-      (output) => output.runId === 'run-b' && output.event.type === 'text_delta',
-    );
-    expect(secondEvent.event).toMatchObject({ type: 'text_delta', text: 'run:plain-b:B' });
-    expect(await sink.waitFor('settled', (output) => output.runId === 'run-b')).toMatchObject({
+    start('run-b', 'plain-b', { RUN_MARKER: 'B' });
+    await waitId('started', 'run-b');
+    const evB = await waitFor('event', (o) => o.runId === 'run-b' && o.event.type === 'text_delta');
+    expect(evB.event).toMatchObject({ type: 'text_delta', text: 'run:plain-b:B' });
+    expect(await waitId('settled', 'run-b')).toMatchObject({
       stopped: true,
       code: 0,
       signal: null,
     });
-  });
 
-  it('converges cancellation and process-group teardown, reporting stopped: false when unconfirmed', async () => {
-    const { stdin, sink } = createHarness();
-    await sink.waitFor('ready');
+    stdin.write(`${'x'.repeat(8 * 1024 * 1024 + 16)}\n`);
+    expect(await waitFor('rejected')).toMatchObject({ code: 'INVALID_COMMAND' });
+    expect(await runSettled('run-linger', 'linger-l')).toMatchObject({ stopped: true });
+    const bloat = await runSettled('run-bloat', 'bloat-b');
+    expect(bloat.stopped).toBe(false);
+    expect(bloat.error).toContain('exceeds');
 
-    sendFrame(stdin, startFrame('run-cancel', 'hang-c', { RUN_MARKER: 'C' }));
-    await sink.waitFor('started', (output) => output.runId === 'run-cancel');
-    await sink.waitFor('event', (output) => output.runId === 'run-cancel');
-
-    sendFrame(stdin, { type: 'cancel', runId: 'run-cancel' });
-    sendFrame(stdin, { type: 'cancel', runId: 'run-cancel' });
-    expect(await sink.waitFor('settled', (output) => output.runId === 'run-cancel')).toMatchObject({
-      stopped: true,
-    });
-    expect(
-      sink.outputs.some(
-        (output) =>
-          output.type === 'event' &&
-          output.runId === 'run-cancel' &&
-          output.event.type === 'run_finished' &&
-          output.event.status === 'cancelled',
-      ),
-    ).toBe(true);
-
-    sendFrame(stdin, startFrame('run-linger', 'linger-l'));
-    await sink.waitFor('started', (output) => output.runId === 'run-linger');
-    expect(await sink.waitFor('settled', (output) => output.runId === 'run-linger')).toMatchObject({
-      stopped: true,
-    });
-
-    sendFrame(stdin, startFrame('run-stubborn', 'stubborn-s'));
-    await sink.waitFor('started', (output) => output.runId === 'run-stubborn');
-    const stderr = await sink.waitFor(
+    start('run-stubborn', 'stubborn-s');
+    await waitId('started', 'run-stubborn');
+    const err = await waitFor(
       'stderr',
-      (output) => output.runId === 'run-stubborn' && output.text.includes('grandchild-pid:'),
+      (o) => o.runId === 'run-stubborn' && o.text.includes('grandchild-pid:'),
     );
-    const pid = Number(/grandchild-pid:(\d+)/.exec(stderr.text)?.[1]);
+    const pid = Number(/grandchild-pid:(\d+)/.exec(err.text)?.[1]);
     expect(Number.isFinite(pid)).toBe(true);
-
     try {
-      const settled = await sink.waitFor('settled', (output) => output.runId === 'run-stubborn');
+      const settled = await waitId('settled', 'run-stubborn');
       expect(settled.stopped).toBe(false);
       expect(settled.error).toContain('still running');
     } finally {
@@ -274,83 +148,71 @@ describe('sandbox supervisor and runner protocol', () => {
   });
 
   it('assembles runner SDK options under dontAsk and enforces filesystem hook boundaries', async () => {
-    runnerIo.reset([
-      JSON.stringify({
-        prompt: 'hi',
-        model: 'test-model',
-        maxTurns: 2,
-        maxBudgetUsd: 1,
-        userMessageUuid: USER_UUID,
-        skills: ['demo-skill'],
-        mcpServers: ['root-mcp'],
-        subAgents: [{ slug: 'child', servers: ['child-mcp'], skills: [] }],
-        extraAllowedTools: ['Read', 'Write', 'Edit'],
-      }),
-    ]);
-
+    const task = {
+      prompt: 'hi',
+      model: 'test-model',
+      maxTurns: 2,
+      maxBudgetUsd: 1,
+      userMessageUuid: UUID,
+      skills: ['demo-skill'],
+      mcpServers: ['root-mcp'],
+      subAgents: [{ slug: 'child', servers: ['child-mcp'], skills: [] }],
+      extraAllowedTools: ['Read', 'Write', 'Edit'],
+    };
+    Object.assign(io, { lines: [JSON.stringify(task)], options: undefined, closed: false });
     const events: Array<Record<string, unknown>> = [];
-    const stdoutSpy = spyOn(process.stdout, 'write').mockImplementation((chunk) => {
-      events.push(JSON.parse(String(chunk)) as Record<string, unknown>);
+    const outSpy = spyOn(process.stdout, 'write').mockImplementation((c) => {
+      events.push(JSON.parse(String(c)) as Record<string, unknown>);
       return true;
     });
-    const stderrSpy = spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const errSpy = spyOn(process.stderr, 'write').mockImplementation(() => true);
     try {
-      const { runRunner } = await import('../src/runner.js');
-      await runRunner();
+      await (await import('../src/runner.js')).runRunner();
     } finally {
-      stdoutSpy.mockRestore();
-      stderrSpy.mockRestore();
+      outSpy.mockRestore();
+      errSpy.mockRestore();
     }
 
-    const options = runnerIo.options;
-    expect(options).toBeDefined();
-    expect(runnerIo.closed).toBe(true);
-    expect(options?.settingSources).toEqual(['project']);
-    expect(options?.permissionMode).toBe('dontAsk');
-    expect(options).not.toHaveProperty('canUseTool');
-    expect(options?.cwd).toBe('/workspace');
-    expect(options?.skills).toEqual(['demo-skill']);
-    expect(options?.settings).toMatchObject({
-      autoMemoryEnabled: true,
-      autoMemoryDirectory: '/mnt/agent-memory',
+    const opts = io.options;
+    expect(opts).toMatchObject({
+      settingSources: ['project'],
+      permissionMode: 'dontAsk',
+      cwd: '/workspace',
+      skills: ['demo-skill'],
+      settings: { autoMemoryEnabled: true, autoMemoryDirectory: '/mnt/agent-memory' },
     });
-    expect(options?.allowedTools).toEqual(
-      expect.arrayContaining([
-        'Read(//mnt/outputs/**)',
-        'Edit(//mnt/outputs/**)',
-        'Read(//mnt/inputs/**)',
-        'Read(//mnt/agent-memory/**)',
-        'Edit(//mnt/agent-memory/**)',
-        'mcp__root-mcp__*',
-      ]),
-    );
-    expect(options?.allowedTools).not.toContain('Read');
-    expect(options?.allowedTools).not.toContain('Write');
-    expect(options?.allowedTools).not.toContain('Edit');
-    expect(options?.allowedTools).not.toContain('mcp__child-mcp__*');
+    expect(io.closed).toBe(true);
+    expect(opts).not.toHaveProperty('canUseTool');
+    const want =
+      'Read(//mnt/outputs/**),Edit(//mnt/outputs/**),Read(//mnt/inputs/**),Read(//mnt/agent-memory/**),Edit(//mnt/agent-memory/**),mcp__root-mcp__*';
+    for (const a of want.split(',')) expect(opts?.allowedTools).toContain(a);
+    for (const f of ['Read', 'Write', 'Edit', 'mcp__child-mcp__*'])
+      expect(opts?.allowedTools).not.toContain(f);
     expect(events.at(-1)).toMatchObject({ type: 'run_finished', status: 'succeeded' });
 
-    const preToolHooks = (options?.hooks?.PreToolUse ?? [])
-      .filter((entry) => entry.matcher === undefined)
-      .flatMap((entry) => entry.hooks);
-    const runnerDecisions = await Promise.all(
-      preToolHooks.map((hook) =>
-        hook(
-          {
-            hook_event_name: 'PreToolUse',
-            session_id: 's',
-            transcript_path: '/tmp/t',
-            cwd: '/workspace',
-            tool_name: 'Read',
-            tool_use_id: 't',
-            tool_input: { file_path: '/workspace/.mcp.json' },
-          },
-          't',
-          { signal: new AbortController().signal },
-        ),
-      ),
+    const evt = (
+      tool: string,
+      filePath: string,
+      cwd: string,
+      agent?: { id: string; type: string },
+    ): PreToolUseHookInput => ({
+      hook_event_name: 'PreToolUse',
+      session_id: 's',
+      transcript_path: '/tmp/t',
+      cwd,
+      tool_name: tool,
+      tool_use_id: 't',
+      tool_input: { file_path: filePath },
+      ...(agent ? { agent_id: agent.id, agent_type: agent.type } : {}),
+    });
+    const sig = { signal: new AbortController().signal };
+    const preHooks = (opts?.hooks?.PreToolUse ?? [])
+      .filter((e) => !e.matcher)
+      .flatMap((e) => e.hooks);
+    const res = await Promise.all(
+      preHooks.map((h) => h(evt('Read', '/workspace/.mcp.json', '/workspace'), 't', sig)),
     );
-    expect(runnerDecisions).toContainEqual(
+    expect(res).toContainEqual(
       expect.objectContaining({
         hookSpecificOutput: expect.objectContaining({ permissionDecision: 'deny' }),
       }),
@@ -358,72 +220,41 @@ describe('sandbox supervisor and runner protocol', () => {
 
     const root = await realpath(await mkdtemp(join(tmpdir(), 'sandbox-boundary-')));
     try {
-      const memory = join(root, 'memory');
-      const outputs = join(root, 'outputs');
-      const inputs = join(root, 'inputs');
-      const projectMemory = join(root, 'agent-memory');
-      await mkdir(memory);
-      await mkdir(outputs);
-      await mkdir(inputs);
-      await mkdir(join(projectMemory, 'child'), { recursive: true });
-      await mkdir(join(projectMemory, 'sibling'), { recursive: true });
-      await writeFile(join(memory, 'MEMORY.md'), '# memory');
-      await writeFile(join(outputs, 'report.csv'), 'a,b');
-      await writeFile(join(inputs, 'brief.pdf'), 'pdf');
-      await writeFile(join(projectMemory, 'child', 'MEMORY.md'), '# child');
-      await writeFile(join(projectMemory, 'sibling', 'MEMORY.md'), '# sibling');
-      await writeFile(join(root, 'outside.md'), 'secret');
-      await symlink(join(root, 'outside.md'), join(memory, 'link.md'));
-      await link(join(root, 'outside.md'), join(outputs, 'hard.csv'));
-
+      const p = (s: string) => join(root, s);
+      for (const d of ['memory', 'outputs', 'inputs', 'agent-memory/child', 'agent-memory/sibling'])
+        await mkdir(p(d), { recursive: true });
+      const files =
+        'memory/MEMORY.md,outputs/report.csv,inputs/brief.pdf,agent-memory/child/MEMORY.md,agent-memory/sibling/MEMORY.md,outside.md';
+      await Promise.all(files.split(',').map((f) => writeFile(p(f), 'x')));
+      await symlink(p('outside.md'), p('memory/link.md'));
+      await link(p('outside.md'), p('outputs/hard.csv'));
       const hook = createFileBoundaryHook({
-        memoryDir: memory,
-        outputsDir: outputs,
-        inputsDir: inputs,
-        projectMemoryDir: projectMemory,
+        memoryDir: p('memory'),
+        outputsDir: p('outputs'),
+        inputsDir: p('inputs'),
+        projectMemoryDir: p('agent-memory'),
         subAgentSlugs: new Set(['child']),
       });
-
-      const check = (tool: string, filePath: string, agent?: { id: string; type: string }) => {
-        const event: PreToolUseHookInput = {
-          hook_event_name: 'PreToolUse',
-          session_id: 's',
-          transcript_path: '/tmp/t',
-          cwd: memory,
-          tool_name: tool,
-          tool_input: { file_path: filePath },
-          tool_use_id: 't',
-          ...(agent === undefined ? {} : { agent_id: agent.id, agent_type: agent.type }),
-        };
-        return hook(event, 't', { signal: new AbortController().signal });
-      };
-
-      const allow = {
-        hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'allow' },
-      };
-      const deny = {
-        hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny' },
-      };
-
-      expect(await check('Read', join(memory, 'MEMORY.md'))).toMatchObject(allow);
-      expect(await check('Write', join(outputs, 'report.csv'))).toMatchObject(allow);
-      expect(await check('Read', join(inputs, 'brief.pdf'))).toMatchObject(allow);
-      expect(await check('Write', join(inputs, 'brief.pdf'))).toMatchObject(deny);
-      expect(await check('Write', join(memory, 'notes.txt'))).toMatchObject(deny);
-      expect(await check('Read', `${memory}/../outside.md`)).toMatchObject(deny);
-      expect(await check('Read', join(memory, 'link.md'))).toMatchObject(deny);
-      expect(await check('Read', join(outputs, 'hard.csv'))).toMatchObject(deny);
-      expect(await check('Glob', join(outputs, 'report.csv'))).toMatchObject(deny);
-
-      const childAgent = { id: 'a-1', type: 'child' };
-      expect(
-        await check('Write', join(projectMemory, 'child', 'MEMORY.md'), childAgent),
-      ).toMatchObject(allow);
-      expect(
-        await check('Read', join(projectMemory, 'sibling', 'MEMORY.md'), childAgent),
-      ).toMatchObject(deny);
-      expect(await check('Read', join(memory, 'MEMORY.md'), childAgent)).toMatchObject(deny);
-      expect(await check('Read', join(outputs, 'report.csv'), childAgent)).toMatchObject(deny);
+      const child = { id: 'a-1', type: 'child' };
+      const cases: Array<[string, string, 'allow' | 'deny', { id: string; type: string }?]> = [
+        ['Read', p('memory/MEMORY.md'), 'allow'],
+        ['Write', p('outputs/report.csv'), 'allow'],
+        ['Read', p('inputs/brief.pdf'), 'allow'],
+        ['Write', p('inputs/brief.pdf'), 'deny'],
+        ['Write', p('memory/notes.txt'), 'deny'],
+        ['Read', `${p('memory')}/../outside.md`, 'deny'],
+        ['Read', p('memory/link.md'), 'deny'],
+        ['Read', p('outputs/hard.csv'), 'deny'],
+        ['Glob', p('outputs/report.csv'), 'deny'],
+        ['Write', p('agent-memory/child/MEMORY.md'), 'allow', child],
+        ['Read', p('agent-memory/sibling/MEMORY.md'), 'deny', child],
+        ['Read', p('memory/MEMORY.md'), 'deny', child],
+        ['Read', p('outputs/report.csv'), 'deny', child],
+      ];
+      for (const [tool, path, decision, agent] of cases)
+        expect(await hook(evt(tool, path, p('memory'), agent), 't', sig)).toMatchObject({
+          hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: decision },
+        });
     } finally {
       await rm(root, { recursive: true, force: true });
     }
