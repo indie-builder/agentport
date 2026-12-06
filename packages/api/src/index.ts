@@ -3,10 +3,10 @@ import { resolve } from 'node:path';
 
 import { installProcessGuards } from '@agentport/core';
 import * as Bun from 'bun';
-import { serveStatic } from 'hono/bun';
 
 import { buildApp } from './app.js';
 import { loadConfig } from './config.js';
+import { mountWebDist } from './http/static.js';
 import { startChannelWakeSweeper } from './modules/channels/wakes.js';
 import { closeProducer, getQueue } from './queue/producer.js';
 
@@ -23,12 +23,7 @@ const stopChannelWakeSweeper = startChannelWakeSweeper({
 const { app } = runtime;
 const webDist = config.WEB_DIST ? resolve(config.WEB_DIST) : undefined;
 if (webDist && existsSync(webDist)) {
-  const staticOpts = [{ root: webDist }, { root: webDist, path: 'index.html' }];
-  for (const opts of staticOpts) {
-    app.get('*', async (c, next) =>
-      /^\/(api|mcp|health)(\/|$)/.test(c.req.path) ? c.notFound() : serveStatic(opts)(c, next),
-    );
-  }
+  mountWebDist(app, webDist);
 }
 
 const server = Bun.serve({

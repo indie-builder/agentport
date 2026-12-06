@@ -30,7 +30,8 @@ export type StageName =
   | 'audit:high';
 
 type DirectExecSpec =
-  { kind: 'bun'; args: string[]; cwd?: string } | { kind: 'bin'; bin: string; args: string[]; cwd?: string };
+  | { kind: 'bun'; args: string[]; cwd?: string; env?: Record<string, string> }
+  | { kind: 'bin'; bin: string; args: string[]; cwd?: string; env?: Record<string, string> };
 
 export type PlannedStage = {
   stage: StageName;
@@ -441,6 +442,7 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
         bin: 'packages/web/node_modules/.bin/vite',
         args: ['build'],
         cwd: 'packages/web',
+        env: { NODE_ENV: 'production' },
       },
       fastSkipped: true,
       dependsOn: ['emit:dist'],

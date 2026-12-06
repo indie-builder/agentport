@@ -1,12 +1,77 @@
+import { readdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { extname, join, resolve } from 'node:path';
 import { fileURLToPath, URL } from 'node:url';
+import { promisify } from 'node:util';
+import { brotliCompress, constants as zlibConstants, gzip } from 'node:zlib';
 
 import tailwindcss from '@tailwindcss/vite';
 import { tanstackRouter } from '@tanstack/router-plugin/vite';
 import react from '@vitejs/plugin-react';
 import { cn } from 'cn/vite';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 
 const apiTarget = process.env.VITE_API_TARGET ?? 'http://localhost:3000';
+const brotli = promisify(brotliCompress);
+const gzipAsync = promisify(gzip);
+const PRECOMPRESS_EXTS = new Set(['.js', '.css', '.svg', '.json', '.html']);
+const PRECOMPRESS_MIN_BYTES = 1024;
+const PRECOMPRESS_CONCURRENCY = 8;
+
+async function collectCompressibleFiles(dir: string): Promise<string[]> {
+  const entries = await readdir(dir, { withFileTypes: true });
+  const files: string[] = [];
+  for (const entry of entries) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      files.push(...(await collectCompressibleFiles(full)));
+    } else if (entry.isFile() && PRECOMPRESS_EXTS.has(extname(entry.name).toLowerCase())) {
+      const info = await stat(full);
+      if (info.size > PRECOMPRESS_MIN_BYTES) files.push(full);
+    }
+  }
+  return files;
+}
+
+function precompressPlugin(): Plugin {
+  let rootDir = process.cwd();
+  let outDir = 'dist';
+  return {
+    name: 'agentport-precompress',
+    apply: 'build',
+    configResolved(config) {
+      rootDir = config.root;
+      outDir = config.build.outDir;
+    },
+    async closeBundle() {
+      const targetDir = resolve(rootDir, outDir);
+      const files = await collectCompressibleFiles(targetDir);
+      if (!files.length) return;
+      let cursor = 0;
+      const worker = async () => {
+        while (cursor < files.length) {
+          const filePath = files[cursor++];
+          if (!filePath) continue;
+          const raw = await readFile(filePath);
+          if (raw.byteLength <= PRECOMPRESS_MIN_BYTES) continue;
+          const [br, gz] = await Promise.all([
+            brotli(raw, {
+              params: {
+                [zlibConstants.BROTLI_PARAM_QUALITY]: 6,
+                [zlibConstants.BROTLI_PARAM_SIZE_HINT]: raw.byteLength,
+              },
+            }),
+            gzipAsync(raw, { level: 6 }),
+          ]);
+          const writes: Promise<void>[] = [];
+          if (br.byteLength < raw.byteLength) writes.push(writeFile(`${filePath}.br`, br));
+          if (gz.byteLength < raw.byteLength) writes.push(writeFile(`${filePath}.gz`, gz));
+          if (writes.length) await Promise.all(writes);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(PRECOMPRESS_CONCURRENCY, files.length) }, worker));
+    },
+  };
+}
 
 export default defineConfig(({ mode }) => ({
   define: {
@@ -17,6 +82,7 @@ export default defineConfig(({ mode }) => ({
     react(),
     tailwindcss(),
     cn({ content: ['src/**/*.{ts,tsx}'], css: 'src/styles.css', out: 'src/lib/cn-tables.ts' }),
+    ...(mode === 'production' ? [precompressPlugin()] : []),
   ],
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },

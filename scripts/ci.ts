@@ -13,7 +13,19 @@ import {
 } from './ci-planner.js';
 
 const ROOT = dirname(import.meta.dir);
-process.chdir(ROOT);
+
+export function resolveStageEnv(
+  planned: PlannedStage,
+  distFreshChecked: boolean,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  const specEnv = planned.exec?.env;
+  const freshEnv =
+    distFreshChecked && (planned.stage === 'test' || planned.stage === 'openui:check')
+      ? { AGENTPORT_DIST_FRESH_CHECKED: '1' }
+      : undefined;
+  return specEnv || freshEnv ? { ...baseEnv, ...specEnv, ...freshEnv } : baseEnv;
+}
 
 type StageResult = {
   stage: StageName;
@@ -156,10 +168,7 @@ async function executeStage(
 
   const runSpawn = async (): Promise<StageResult> => {
     const t0 = performance.now();
-    const env =
-      distFreshChecked && (planned.stage === 'test' || planned.stage === 'openui:check')
-        ? { ...process.env, AGENTPORT_DIST_FRESH_CHECKED: '1' }
-        : process.env;
+    const env = resolveStageEnv(planned, distFreshChecked);
     const { cmd, cwd } = resolveSpawnTarget(planned);
     try {
       const proc = Bun.spawn(cmd, {
@@ -201,112 +210,117 @@ async function executeStage(
   return result;
 }
 
-let options: ReturnType<typeof parseCiArgs>;
-try {
-  options = parseCiArgs(Bun.argv.slice(2));
-} catch (err) {
-  console.error(err instanceof Error ? err.message : String(err));
-  console.error(USAGE);
-  process.exit(1);
-}
-if (options.help) {
-  console.log(USAGE);
-  process.exit(0);
-}
+async function main() {
+  process.chdir(ROOT);
+  let options: ReturnType<typeof parseCiArgs>;
+  try {
+    options = parseCiArgs(Bun.argv.slice(2));
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err));
+    console.error(USAGE);
+    process.exit(1);
+  }
+  if (options.help) {
+    console.log(USAGE);
+    process.exit(0);
+  }
 
-const started = performance.now();
-let gitChanges: { changedFiles: string[]; deletedOrRenamedFiles: string[] };
-try {
-  gitChanges = options.changed
-    ? await detectChangedFiles(options.base)
-    : { changedFiles: [], deletedOrRenamedFiles: [] };
-} catch (err) {
-  const msg = err instanceof Error ? err.message : String(err);
-  if (options.json) console.log(JSON.stringify({ ok: false, error: msg }));
-  else console.error(msg);
-  process.exit(1);
-}
+  const started = performance.now();
+  let gitChanges: { changedFiles: string[]; deletedOrRenamedFiles: string[] };
+  try {
+    gitChanges = options.changed
+      ? await detectChangedFiles(options.base)
+      : { changedFiles: [], deletedOrRenamedFiles: [] };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (options.json) console.log(JSON.stringify({ ok: false, error: msg }));
+    else console.error(msg);
+    process.exit(1);
+  }
 
-const plan = planCi({ options, ...gitChanges });
-const verbose = options.verbose && !options.json;
-const cacheRead = !options.noCache && process.env.CI_NO_CACHE !== '1';
-const cache = plan.stages.some((s) => s.enabled && isCacheableStage(s.stage)) ? await createCiCache(ROOT) : null;
-const byName = new Map(plan.stages.map((s) => [s.stage, s]));
-const distFreshChecked = Boolean(byName.get('emit:dist')?.enabled);
-const envConc = Number(process.env.CI_SIDECAR_CONCURRENCY?.trim() || Number.NaN);
-const conc =
-  Number.isSafeInteger(envConc) && envConc > 0
-    ? envConc
-    : Math.max(4, Math.min(6, Math.floor(availableParallelism() / 2)));
-const acquire = createSemaphore(conc);
-const promises = new Map<StageName, Promise<StageResult>>();
+  const plan = planCi({ options, ...gitChanges });
+  const verbose = options.verbose && !options.json;
+  const cacheRead = !options.noCache && process.env.CI_NO_CACHE !== '1';
+  const cache = plan.stages.some((s) => s.enabled && isCacheableStage(s.stage)) ? await createCiCache(ROOT) : null;
+  const byName = new Map(plan.stages.map((s) => [s.stage, s]));
+  const distFreshChecked = Boolean(byName.get('emit:dist')?.enabled);
+  const envConc = Number(process.env.CI_SIDECAR_CONCURRENCY?.trim() || Number.NaN);
+  const conc =
+    Number.isSafeInteger(envConc) && envConc > 0
+      ? envConc
+      : Math.max(4, Math.min(6, Math.floor(availableParallelism() / 2)));
+  const acquire = createSemaphore(conc);
+  const promises = new Map<StageName, Promise<StageResult>>();
 
-const schedule = (name: StageName): Promise<StageResult> => {
-  const existing = promises.get(name);
-  if (existing) return existing;
-  const planned = byName.get(name);
-  if (!planned) throw new Error(`Missing planned stage: ${name}`);
-  const p = (async (): Promise<StageResult> => {
-    if (!planned.enabled) return executeStage(planned, verbose, distFreshChecked, acquire, cache, cacheRead);
-    const deps = await Promise.all(planned.dependsOn.filter((d) => byName.get(d)?.enabled).map(schedule));
-    const failed = deps.find((d) => d.status !== 'PASS');
-    if (failed) {
-      return {
-        stage: planned.stage,
-        status: 'SKIP',
-        seconds: 0,
-        command: `bun ${planned.args.join(' ')}`,
-        reason: failed.status === 'SKIP' && failed.reason ? failed.reason : `upstream ${failed.stage} failed`,
-        ...(planned.fixHint ? { fixHint: planned.fixHint } : {}),
-      };
-    }
-    return executeStage(planned, verbose, distFreshChecked, acquire, cache, cacheRead);
-  })();
-  promises.set(name, p);
-  return p;
-};
+  const schedule = (name: StageName): Promise<StageResult> => {
+    const existing = promises.get(name);
+    if (existing) return existing;
+    const planned = byName.get(name);
+    if (!planned) throw new Error(`Missing planned stage: ${name}`);
+    const p = (async (): Promise<StageResult> => {
+      if (!planned.enabled) return executeStage(planned, verbose, distFreshChecked, acquire, cache, cacheRead);
+      const deps = await Promise.all(planned.dependsOn.filter((d) => byName.get(d)?.enabled).map(schedule));
+      const failed = deps.find((d) => d.status !== 'PASS');
+      if (failed) {
+        return {
+          stage: planned.stage,
+          status: 'SKIP',
+          seconds: 0,
+          command: `bun ${planned.args.join(' ')}`,
+          reason: failed.status === 'SKIP' && failed.reason ? failed.reason : `upstream ${failed.stage} failed`,
+          ...(planned.fixHint ? { fixHint: planned.fixHint } : {}),
+        };
+      }
+      return executeStage(planned, verbose, distFreshChecked, acquire, cache, cacheRead);
+    })();
+    promises.set(name, p);
+    return p;
+  };
 
-for (const s of [...plan.stages].sort(
-  (a, b) => a.dependsOn.length - b.dependsOn.length || stagePriority(b.stage) - stagePriority(a.stage),
-)) {
-  schedule(s.stage);
-}
-const results = await Promise.all(plan.stages.map((s) => schedule(s.stage)));
-if (cache) await cache.flush();
-const totalSeconds = (performance.now() - started) / 1000;
-const ok = results.every((r) => r.status !== 'FAIL');
+  for (const s of [...plan.stages].sort(
+    (a, b) => a.dependsOn.length - b.dependsOn.length || stagePriority(b.stage) - stagePriority(a.stage),
+  )) {
+    schedule(s.stage);
+  }
+  const results = await Promise.all(plan.stages.map((s) => schedule(s.stage)));
+  if (cache) await cache.flush();
+  const totalSeconds = (performance.now() - started) / 1000;
+  const ok = results.every((r) => r.status !== 'FAIL');
 
-if (options.json) {
-  console.log(
-    JSON.stringify({
-      ok,
-      mode: plan.mode,
-      changedFiles: plan.changedFiles,
-      affectedPackages: plan.affectedPackages,
-      cacheHits: results.filter((r) => r.cached).length,
-      totalSeconds: Number(totalSeconds.toFixed(3)),
-      stages: results,
-    }),
-  );
+  if (options.json) {
+    console.log(
+      JSON.stringify({
+        ok,
+        mode: plan.mode,
+        changedFiles: plan.changedFiles,
+        affectedPackages: plan.affectedPackages,
+        cacheHits: results.filter((r) => r.cached).length,
+        totalSeconds: Number(totalSeconds.toFixed(3)),
+        stages: results,
+      }),
+    );
+    process.exit(ok ? 0 : 1);
+  }
+
+  const failed = results.filter((r) => r.status === 'FAIL');
+  for (const item of failed) {
+    console.error(`\n=== FAIL: ${item.stage} (${item.seconds.toFixed(1)}s) ===\ncmd: ${item.command}`);
+    if (item.fixHint) console.error(`fix: ${item.fixHint}`);
+    if (item.output) console.error(item.output);
+  }
+  if (options.changed && !plan.changedFiles.length) console.log('No changed files detected; skipping all CI stages.');
+  const width = Math.max(14, ...results.map((r) => r.stage.length)) + 2;
+  console.log('\nCI summary');
+  for (const r of results) {
+    const sfx = r.status === 'SKIP' && r.reason ? ` (${r.reason})` : r.cached ? ' (cached)' : '';
+    console.log(`${r.stage.padEnd(width)} ${r.status.padEnd(5)} ${r.seconds.toFixed(1)}s${sfx}`);
+  }
+  console.log(`${'total'.padEnd(width)} ${''.padEnd(5)} ${totalSeconds.toFixed(1)}s`);
+  if (failed.length) {
+    console.error('\nFailed stages:');
+    for (const i of failed) console.error(`  - ${i.stage}: ${i.command}${i.fixHint ? ` (fix: ${i.fixHint})` : ''}`);
+  }
   process.exit(ok ? 0 : 1);
 }
 
-const failed = results.filter((r) => r.status === 'FAIL');
-for (const item of failed) {
-  console.error(`\n=== FAIL: ${item.stage} (${item.seconds.toFixed(1)}s) ===\ncmd: ${item.command}`);
-  if (item.fixHint) console.error(`fix: ${item.fixHint}`);
-  if (item.output) console.error(item.output);
-}
-if (options.changed && !plan.changedFiles.length) console.log('No changed files detected; skipping all CI stages.');
-const width = Math.max(14, ...results.map((r) => r.stage.length)) + 2;
-console.log('\nCI summary');
-for (const r of results) {
-  const sfx = r.status === 'SKIP' && r.reason ? ` (${r.reason})` : r.cached ? ' (cached)' : '';
-  console.log(`${r.stage.padEnd(width)} ${r.status.padEnd(5)} ${r.seconds.toFixed(1)}s${sfx}`);
-}
-console.log(`${'total'.padEnd(width)} ${''.padEnd(5)} ${totalSeconds.toFixed(1)}s`);
-if (failed.length) {
-  console.error('\nFailed stages:');
-  for (const i of failed) console.error(`  - ${i.stage}: ${i.command}${i.fixHint ? ` (fix: ${i.fixHint})` : ''}`);
-}
-process.exit(ok ? 0 : 1);
+if (import.meta.main) await main();
