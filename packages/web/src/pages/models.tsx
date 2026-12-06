@@ -100,7 +100,9 @@ function c(
       }
     : f.includes('t')
       ? (p: MP) => {
-          const v = String(get(p) ?? '—');
+          const raw = get(p);
+          const v =
+            typeof raw === 'string' ? raw : typeof raw === 'number' || typeof raw === 'boolean' ? String(raw) : '—';
           return (
             <span
               className={`block min-w-0 truncate text-xs text-muted-foreground${mono}`}

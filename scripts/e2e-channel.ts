@@ -159,7 +159,7 @@ async function pollUntil<T>(
     }
     await Bun.sleep(100);
   }
-  throw new Error(`等待超时（${timeoutMs}ms）：${label}${lastErr ? `；最后错误：${String(lastErr)}` : ''}`);
+  throw new Error(`等待超时（${timeoutMs}ms）：${label}${lastErr ? `；最后错误：${Bun.inspect(lastErr)}` : ''}`);
 }
 
 const spawnPiped = (cmd: string, args: string[], cwd: string, env: NodeJS.ProcessEnv, detached = false): PipedProc =>
@@ -1294,7 +1294,7 @@ try {
   }
 }
 if (mainError !== undefined) {
-  console.error(`\n端到端验证失败：${mainError instanceof Error ? mainError.stack : String(mainError)}`);
+  console.error(`\n端到端验证失败：${mainError instanceof Error ? mainError.stack : Bun.inspect(mainError)}`);
   process.exitCode = 1;
 }
 if (execSignalCode !== undefined) process.exitCode = execSignalCode;

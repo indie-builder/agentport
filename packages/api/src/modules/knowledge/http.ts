@@ -34,7 +34,7 @@ const batchBodySchema = z.object({
 const perm = (permissionId: PermissionId) => access({ kind: 'permission', permissionId });
 
 function uniqueZipName(filename: string, usedLower: Set<string>): string {
-  const cleaned = [...filename]
+  const cleaned = Array.from(filename)
     .map((ch) => (ch === '/' || ch === '\\' || (ch.codePointAt(0) ?? 0) < 0x20 ? '_' : ch))
     .join('')
     .trim();

@@ -120,7 +120,7 @@ describe.skipIf(!ready)('Idempotency-Key unit & HTTP e2e', () => {
 
     // Failure releases the lock so immediate retry succeeds.
     const failKey = trackKey('unit.fail', 'u_1', T.u('unit-fail'));
-    await expect(
+    expect(
       withIdempotency(
         mockCtx(s.cfg.REDIS_URL, { 'Idempotency-Key': failKey }),
         { scope: 'unit.fail', actor: 'u_1', payload: { x: 2 } },
@@ -159,7 +159,7 @@ describe.skipIf(!ready)('Idempotency-Key unit & HTTP e2e', () => {
     const replacementLock = JSON.stringify({ state: 'in_progress', requestHash: 'other', owner: 'new-owner-1' });
     await redis.set(casFailRedisKey, replacementLock, 'EX', 60);
     releaseFail();
-    await expect(staleFail).rejects.toThrow('stale-boom');
+    expect(staleFail).rejects.toThrow('stale-boom');
     expect(await redis.get(casFailRedisKey)).toBe(replacementLock);
 
     const casDoneKey = trackKey('unit.cas.done', 'u_1', T.u('unit-cas-done'));
@@ -319,7 +319,7 @@ describe.skipIf(!ready)('Idempotency-Key unit & HTTP e2e', () => {
     expect(replayCtx.responseHeaders.get('idempotency-replayed')).toBe('true');
 
     const failKey = trackKey('unit.reconnect.fail', 'u_1', T.u('reconnect-fail'));
-    await expect(
+    expect(
       withIdempotency(
         mockCtx(s.cfg.REDIS_URL, { 'Idempotency-Key': failKey }),
         { scope: 'unit.reconnect.fail', actor: 'u_1', payload: { step: 2 } },

@@ -10,7 +10,7 @@ export const strictUtf8 = new TextDecoder('utf-8', { fatal: true });
 export const PACKAGE_PATH_SEGMENT_MESSAGE = '包内路径不能包含空段、. 或 ..';
 export const ZIP_CORRUPT_MESSAGE = 'ZIP 内容损坏，无法解压';
 
-export const hasControlChar = (v: string) => [...v].some((c) => (c.codePointAt(0) ?? 0) < 0x20);
+export const hasControlChar = (v: string) => Array.from(v).some((c) => (c.codePointAt(0) ?? 0) < 0x20);
 export const isSafeSingleSegment = (n: string, max = 255) =>
   n.length > 0 &&
   n.length <= max &&

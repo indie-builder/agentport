@@ -81,8 +81,8 @@ describe.skipIf(!ready)('auth, rbac, accounts, personal scope and audit', () => 
 
   it('3. 角色功能权限矩阵与系统管理员不可降权保护', async () => {
     const m = await s.get<RoleMatrix>('roles');
-    const sysKeys = m.roles.map((r) => r.systemKey).filter(Boolean);
-    expect(sysKeys.sort()).toEqual(['admin', 'maintainer', 'owner', 'user']);
+    const sysKeys = m.roles.map((r) => r.systemKey).filter((k) => k !== null);
+    expect(sysKeys.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))).toEqual(['admin', 'maintainer', 'owner', 'user']);
     const cat = await s.get<{ permissions: IdObj[]; scopes: unknown[] }>('permissions');
     expect(cat.permissions.map((p) => p.id)).toEqual(PERMISSIONS.map((p) => p.id));
     expect(cat.scopes).toEqual([...ACCESS_SCOPES]);

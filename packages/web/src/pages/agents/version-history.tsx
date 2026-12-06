@@ -48,7 +48,11 @@ const displayVal = (v: unknown): string =>
         ? v
           ? '启用'
           : '停用'
-        : String(v);
+        : typeof v === 'string' || typeof v === 'number' || typeof v === 'bigint'
+          ? String(v)
+          : typeof v === 'object'
+            ? (JSON.stringify(v, null, 2) ?? '空')
+            : '';
 
 const diffAgent = (cur: Agent, snap: Agent) =>
   DIFF_FIELDS.filter(([k]) => JSON.stringify(cur[k]) !== JSON.stringify(snap[k])).map(([k, label]) => ({

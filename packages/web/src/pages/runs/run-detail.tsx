@@ -266,7 +266,14 @@ export function RunDetailPage() {
                 <DropdownMenuContent align="end" sideOffset={4} className="w-48">
                   <DropdownMenuGroup>
                     {menuItems.map(({ key, icon: Icon, busy, label, onSelect }) => (
-                      <DropdownMenuItem key={key} disabled={busy} aria-busy={busy} onSelect={() => void onSelect()}>
+                      <DropdownMenuItem
+                        key={key}
+                        disabled={busy}
+                        aria-busy={busy}
+                        onSelect={() => {
+                          onSelect();
+                        }}
+                      >
                         <Icon aria-hidden="true" />
                         {label}
                       </DropdownMenuItem>

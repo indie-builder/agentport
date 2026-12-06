@@ -24,7 +24,16 @@ import {
 import { Skeleton } from '../../components/ui/skeleton.js';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '../../components/ui/table.js';
 import { cn } from '../../lib/cn.js';
-import { type AnyRenderer, asArray, childProps, type RenderProps, safeUrl, SimpleTable, uniqueKeys } from './shared.js';
+import {
+  type AnyRenderer,
+  asArray,
+  childProps,
+  type RenderProps,
+  safeUrl,
+  SimpleTable,
+  str,
+  uniqueKeys,
+} from './shared.js';
 
 type ColType = 'string' | 'number' | 'action';
 type EditableColumn = {
@@ -80,7 +89,7 @@ function TableRenderer({ props, renderNode }: RenderProps<{ columns: unknown[] }
     key: `r-${ri}`,
     cells: cols.map((_, ci) => {
       const cell = rows[ci]?.[ri];
-      return typeof cell === 'object' && cell !== null ? renderNode(cell) : String(cell ?? '');
+      return typeof cell === 'object' && cell !== null ? renderNode(cell) : str(cell);
     }),
   }));
   return (

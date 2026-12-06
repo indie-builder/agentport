@@ -23,8 +23,14 @@ async function deliverOne(
 ) {
   const fail = (err: string, retryAt: Date | null = null) =>
     repo.security.failWebhookDelivery(deps.db, row.id, err, retryAt);
-  if (!row.enabled) return void (await fail('endpoint disabled'));
-  if (row.url === null) return void (await fail('endpoint url missing'));
+  if (!row.enabled) {
+    await fail('endpoint disabled');
+    return;
+  }
+  if (row.url === null) {
+    await fail('endpoint url missing');
+    return;
+  }
   try {
     await assertServerEndpoint(row.url, {
       nodeEnv: deps.nodeEnv,
@@ -33,16 +39,20 @@ async function deliverOne(
     });
   } catch (err) {
     const retryable = isAppError(err) && err.retryable;
-    return void (await fail(
+    await fail(
       retryable ? 'endpoint url resolution failed' : 'endpoint url rejected',
       retryable ? nextRetry(row.attempts) : null,
-    ));
+    );
+    return;
   }
   let secret = '';
   try {
     secret = (await decryptSecrets(row.secretEncrypted, deps.secretKey)).secret ?? '';
   } catch {}
-  if (!secret) return void (await fail('secret unavailable'));
+  if (!secret) {
+    await fail('secret unavailable');
+    return;
+  }
 
   const ts = Date.now();
   let error: string;
@@ -61,7 +71,10 @@ async function deliverOne(
       body: row.payload,
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
-    if (res.ok) return void (await repo.security.completeWebhookDelivery(deps.db, row.id));
+    if (res.ok) {
+      await repo.security.completeWebhookDelivery(deps.db, row.id);
+      return;
+    }
     error = `HTTP ${res.status}`;
   } catch (err) {
     error = err instanceof Error ? err.name : 'network error';

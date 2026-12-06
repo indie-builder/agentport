@@ -28,7 +28,7 @@ describe('knowledge chunking splitLong reuse', () => {
       expect(typeof e).toBe('number');
       expect(chunk.locator.line).toBe(lineAtOffset(offsets, s));
       expect(markdown.slice(s, e + 1)).toContain(chunk.content.slice(0, 8));
-      expect([...chunk.content].every((ch) => ch.codePointAt(0) !== undefined)).toBe(true);
+      expect(Array.from(chunk.content).every((ch) => ch.codePointAt(0) !== undefined)).toBe(true);
     }
 
     const blockLongChunks = fromBlocks.filter((c) => typeof c.locator.charStart === 'number');

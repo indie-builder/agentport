@@ -30,7 +30,7 @@ if (process.argv[2] === '--rule-ids') {
       },
     });
   }
-  console.log(JSON.stringify([...ids].sort()));
+  console.log(JSON.stringify([...ids].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))));
   process.exit(0);
 }
 const { runContractCli } = await import('./contract/index.ts');

@@ -528,9 +528,18 @@ export async function runKnowledgeJob(
   job: ing.JobRow,
   signal: AbortSignal,
 ): Promise<ing.KnowledgeJobResult | undefined> {
-  if (job.type === 'ingest') return void (await ing.runIngest(deps, job, signal));
-  if (job.type === 'reindex') return void (await runReindex(deps, job, signal));
+  if (job.type === 'ingest') {
+    await ing.runIngest(deps, job, signal);
+    return undefined;
+  }
+  if (job.type === 'reindex') {
+    await runReindex(deps, job, signal);
+    return undefined;
+  }
   if (job.type === 'sync') return { result: await runSync(deps, job, signal) };
   if (job.type === 'source_probe') return { probeResult: await runSourceProbe(deps, job, signal) };
-  if (job.type === 'cleanup') return void (await runCleanup(deps, signal));
+  if (job.type === 'cleanup') {
+    await runCleanup(deps, signal);
+    return undefined;
+  }
 }

@@ -6,6 +6,7 @@ import {
   BACKEND_PACKAGES,
   BACKEND_TEST_ENTRIES,
   DIST_TOOLING_FILES,
+  isTypeAwareInput,
   type PlannedStage,
   SANDBOX_TRIGGERS,
   type StageName,
@@ -103,6 +104,7 @@ const STAGE_PREDICATES: Partial<Record<StageName, (file: string, planned: Planne
       /\.(?:[cm]?[jt]sx?|jsonc?)$/.test(f)),
   'lint:oxlint': (f) =>
     ['.oxlintrc.json', 'package.json', 'bun.lock', '.gitignore'].includes(f) ||
+    isTypeAwareInput(f) ||
     (!hasSeg(f, '.agents') &&
       !hasSeg(f, '.claude') &&
       !hasSeg(f, 'dist') &&

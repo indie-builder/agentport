@@ -72,7 +72,7 @@ export async function readPersonalMemory(db: Db, uid: string): Promise<S.Persona
 }
 async function writePers(db: Db, r: string, u: string, c: string, rev: number, o?: POpts) {
   const over =
-    [...c].length > S.PERSONAL_MEMORY_MAX_CHARS || Buffer.byteLength(c, 'utf8') > S.PERSONAL_MEMORY_MAX_BYTES;
+    Array.from(c).length > S.PERSONAL_MEMORY_MAX_CHARS || Buffer.byteLength(c, 'utf8') > S.PERSONAL_MEMORY_MAX_BYTES;
   if (over) fail('PAYLOAD_TOO_LARGE', P_LIM);
   const b = (await acc.getUserPreference(db, u))?.content ?? '';
   if (o?.exp !== undefined && b !== o.exp) cfl('目标内容在审核后已被修改，请刷新后重试');

@@ -372,7 +372,7 @@ export async function transcribeAudio(
       ? new Uint8Array(input.data.buffer, input.data.byteOffset, input.data.byteLength)
       : new Uint8Array(input.data);
   const stem =
-    [...(input.filename.split(/[\\/]/).pop() ?? '')]
+    Array.from(input.filename.split(/[\\/]/).pop() ?? '')
       .filter((c) => c >= ' ' && c !== '\x7f' && c !== '"')
       .join('')
       .trim()

@@ -303,7 +303,7 @@ describe.skipIf(harness === null)('worker knowledge batching, reembed and queue 
       chunkMarkdown: kb.deps.chunkMarkdown,
       connectors: {
         feed: {
-          sync: ({ onCheckpoint }) => ({
+          sync: (syncCtx) => ({
             [Symbol.asyncIterator]: () => ({
               async next() {
                 activeLong += 1;
@@ -311,7 +311,7 @@ describe.skipIf(harness === null)('worker knowledge batching, reembed and queue 
                 startedLong.push('sync');
                 await new Promise<void>((res) => gates.push(res));
                 activeLong -= 1;
-                await onCheckpoint({ ok: true }, { complete: true });
+                await syncCtx.onCheckpoint({ ok: true }, { complete: true });
                 return { done: true as const, value: undefined };
               },
             }),

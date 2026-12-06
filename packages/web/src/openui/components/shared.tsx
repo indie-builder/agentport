@@ -33,6 +33,12 @@ export function childProps<T = Record<string, unknown>>(node: unknown): T | unde
 
 export const asArray = <T,>(v: T | T[] | null | undefined): T[] => (v == null ? [] : Array.isArray(v) ? v : [v]);
 export const safeUrl = (v: unknown): string | null => (typeof v === 'string' && v && isSafeOpenUrl(v) ? v : null);
+export const str = (v: unknown, fallback = ''): string =>
+  typeof v === 'string'
+    ? v
+    : typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint'
+      ? String(v)
+      : fallback;
 
 export function uniqueKeys<T>(items: readonly T[], baseOf: (x: T, i: number) => string, sep = '-') {
   const seen = new Map<string, number>();
@@ -213,7 +219,7 @@ export function CardBlockGrid({
             ? 'basis-80'
             : 'basis-70';
     const items = React.Children.toArray(children);
-    const keys = uniqueKeys(items, (c) => (React.isValidElement(c) && c.key != null ? String(c.key) : String(c)));
+    const keys = uniqueKeys(items, (c) => (React.isValidElement(c) && c.key != null ? String(c.key) : str(c, 'item')));
     return (
       <CarouselShell
         label="卡片轮播"

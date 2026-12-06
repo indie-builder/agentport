@@ -29,9 +29,10 @@ export function createOpenAPIHandler(router: AnyRouter) {
       throw new Error(`contract procedure ${path.join('.')} is missing access metadata`);
   });
   return new OpenAPIHandler<RequestContext>(router, {
-    rootInterceptors: [({ context, next }) => requests.run(context, next)],
+    rootInterceptors: [(opts) => requests.run(opts.context, () => opts.next())],
     clientInterceptors: [
-      async ({ context, procedure, next }) => {
+      async (opts) => {
+        const { context, procedure } = opts;
         const metadata: Partial<RouteMeta> = procedure['~orpc'].meta;
         const access = metadata.access;
         if (access === undefined) throw new Error('contract procedure is missing access metadata');
@@ -44,7 +45,7 @@ export function createOpenAPIHandler(router: AnyRouter) {
             await enforceAccess(context, access);
             if (metadata.rateLimit !== undefined) await context.limit(metadata.rateLimit, context.route ?? 'orpc');
           }
-          return await next();
+          return await opts.next();
         } catch (error) {
           if (error instanceof ORPCError) throw error;
           const body = errorProblem(context.requestId, error);

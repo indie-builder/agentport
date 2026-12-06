@@ -30,11 +30,12 @@ export async function startSessionCleanupChannel(opts: {
 
   async function handle(req: S.SessionCleanupRequest) {
     if (Date.now() >= req.deadline) {
-      return void (await ack(req.requestId, {
+      await ack(req.requestId, {
         requestId: req.requestId,
         ok: false,
         error: 'request expired before the worker started',
-      }));
+      });
+      return;
     }
     const errors: string[] = [];
     for (const t of req.targets) {
@@ -60,17 +61,16 @@ export async function startSessionCleanupChannel(opts: {
     try {
       raw = JSON.parse(payload);
     } catch {
-      return void logger.warn(
-        { payload: S.redactSecrets(payload.slice(0, 500)) },
-        'session cleanup request was not JSON',
-      );
+      logger.warn({ payload: S.redactSecrets(payload.slice(0, 500)) }, 'session cleanup request was not JSON');
+      return;
     }
     const parsed = S.sessionCleanupRequestSchema.safeParse(raw);
     if (!parsed.success) {
-      return void logger.warn(
+      logger.warn(
         { issues: parsed.error.issues.length, payload: S.redactSecrets(payload.slice(0, 500)) },
         'session cleanup request failed schema validation',
       );
+      return;
     }
     const task = handle(parsed.data);
     inFlight.add(task);

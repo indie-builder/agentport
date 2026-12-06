@@ -26,11 +26,11 @@ const io = {
   closed: false,
 };
 
-mock.module('../src/ndjson.js', () => ({
+await mock.module('../src/ndjson.js', () => ({
   ...require('../src/ndjson.js'),
   openStdinLines: () => ({ next: async () => (io.nextLine ? io.nextLine() : (io.lines.shift() ?? null)), close() {} }),
 }));
-mock.module('@anthropic-ai/claude-agent-sdk', () => ({
+await mock.module('@anthropic-ai/claude-agent-sdk', () => ({
   forkSession: async () => ({ sessionId: 'forked-session' }),
   query: ({ prompt, options }: { prompt: string | AsyncIterable<SDKUserMessage>; options: Options }) => {
     io.options = options;
@@ -374,7 +374,8 @@ describe('sandbox supervisor and runner protocol', () => {
           let turn = 0;
           for await (const msg of prompt) {
             turn += 1;
-            seenPrompts.push(String(msg.message.content));
+            const content = msg.message.content;
+            seenPrompts.push(typeof content === 'string' ? content : JSON.stringify(content));
             yield {
               type: 'system',
               subtype: 'init',

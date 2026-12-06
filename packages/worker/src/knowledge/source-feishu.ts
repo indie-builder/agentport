@@ -199,7 +199,7 @@ async function authenticate(config: K.SourceConfig, signal?: AbortSignal) {
   const net = K.netOpts(config);
   const base = trimSlash(region === 'lark' ? 'https://open.larksuite.com' : config.url || 'https://open.feishu.cn');
   await K.validateSourceUrl(base, net);
-  const appId = String(raw.appId ?? '').trim();
+  const appId = K.idStr(raw.appId).trim();
   const appSecret = config.credentials.appSecret?.trim();
   if (!appId || !appSecret) throw new Error('feishu requires settings.appId and credentials.appSecret');
   const o = await K.postJson(

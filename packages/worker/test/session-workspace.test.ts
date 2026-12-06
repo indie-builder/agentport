@@ -62,7 +62,7 @@ describe('session workspace incremental sync and security', () => {
       await mkdir(outside, { recursive: true });
       await rm(paths.outputsDir, { recursive: true, force: true });
       await symlink(outside, paths.outputsDir);
-      await expect(ensureSessionWorkspace(root, 'agent-a', 'conv_1')).rejects.toThrow(/real directory/);
+      expect(ensureSessionWorkspace(root, 'agent-a', 'conv_1')).rejects.toThrow(/real directory/);
     });
   });
 
@@ -128,9 +128,9 @@ describe('session workspace incremental sync and security', () => {
       });
       await syncWorkspaceToSession(paths.workspaceDir, files3);
 
-      await expect(lstat(join(paths.workspaceDir, '.claude', 'skills', 'sk-old'))).rejects.toThrow(/ENOENT/);
-      await expect(lstat(join(paths.workspaceDir, '.claude', 'agents', 'sub-a.md'))).rejects.toThrow(/ENOENT/);
-      await expect(lstat(join(paths.workspaceDir, '.claude', 'plugins'))).rejects.toThrow(/ENOENT/);
+      expect(lstat(join(paths.workspaceDir, '.claude', 'skills', 'sk-old'))).rejects.toThrow(/ENOENT/);
+      expect(lstat(join(paths.workspaceDir, '.claude', 'agents', 'sub-a.md'))).rejects.toThrow(/ENOENT/);
+      expect(lstat(join(paths.workspaceDir, '.claude', 'plugins'))).rejects.toThrow(/ENOENT/);
       expect((await lstat(join(paths.workspaceDir, '.claude', 'agents'))).isDirectory()).toBe(true);
       expect(await readFile(join(paths.workspaceDir, '.claude', 'skills', 'sk-new', 'SKILL.md'), 'utf8')).toBe(
         '# New\n',
@@ -155,12 +155,12 @@ describe('session workspace incremental sync and security', () => {
       const files = makeWorkspaceFiles({ plugins: [], hookFiles: [] });
 
       await symlink(outside, join(target, '.claude'));
-      await expect(syncWorkspaceToSession(target, files)).rejects.toThrow(/real directory/);
+      expect(syncWorkspaceToSession(target, files)).rejects.toThrow(/real directory/);
 
       await rm(join(target, '.claude'));
       await mkdir(join(target, '.claude'), { recursive: true });
       await symlink(outside, join(target, '.claude', 'agent-memory'));
-      await expect(syncWorkspaceToSession(target, files)).rejects.toThrow(/real directory/);
+      expect(syncWorkspaceToSession(target, files)).rejects.toThrow(/real directory/);
 
       await rm(join(target, '.claude', 'agent-memory'));
       await syncWorkspaceToSession(target, files);
@@ -168,7 +168,7 @@ describe('session workspace incremental sync and security', () => {
       await writeFile(outsideFile, '{}');
       await rm(join(target, '.mcp.json'));
       await symlink(outsideFile, join(target, '.mcp.json'));
-      await expect(syncWorkspaceToSession(target, files)).rejects.toThrow(/regular file/);
+      expect(syncWorkspaceToSession(target, files)).rejects.toThrow(/regular file/);
 
       await rm(join(target, '.mcp.json'));
       await mkdir(join(target, '.claude', 'agent-memory'), { recursive: true });

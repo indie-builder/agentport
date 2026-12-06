@@ -34,7 +34,7 @@ export async function openSse(stream: SSEStreamingApi, signal: AbortSignal, hear
     timer: undefined as ReturnType<typeof setTimeout> | undefined,
     heartbeatTimer: undefined as ReturnType<typeof setInterval> | undefined,
     sub: undefined as { close: () => void } | undefined,
-    cleanup() {
+    cleanup: () => {
       if (s.closed) return;
       s.closed = true;
       done();
@@ -44,7 +44,7 @@ export async function openSse(stream: SSEStreamingApi, signal: AbortSignal, hear
       subAbort.abort();
       s.sub?.close();
     },
-    finish() {
+    finish: () => {
       s.cleanup();
       void stream.close();
     },

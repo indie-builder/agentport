@@ -128,7 +128,7 @@ export const evalRouter = os.router({
     ),
     create: os.runs.create.handler(async ({ input: { body: b }, context: c }) => {
       const uid = requireUser(c).businessId;
-      const { agentId, target = 'published' } = b;
+      const { agentId, target } = b;
       await authzAg(c, agentId, 'eval.read', 'eval.execute', 'agents.use');
       return withIdempotency(c, { scope: 'eval.runs.create', actor: uid, payload: { agentId, target } }, async () => {
         await requireRunQueueCapacity(undefined, [getQueue(), getEvalQueue()]);

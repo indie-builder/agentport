@@ -566,10 +566,8 @@ async function settleAndFinalize(
   };
   if (outcome.settlement.state === 'unconfirmed') {
     await Fin.handOffPendingFinish({ db, logger: runLog, runId, event: finishedEvent(), values });
-    return void runLog.warn(
-      { sandboxId: outcome.sandboxId },
-      'run stop unconfirmed; terminal state deferred to reconcile',
-    );
+    runLog.warn({ sandboxId: outcome.sandboxId }, 'run stop unconfirmed; terminal state deferred to reconcile');
+    return;
   }
 
   const audit = () => ({
@@ -589,7 +587,8 @@ async function settleAndFinalize(
   if (!won) {
     const cur = await C.getRun(db, runId);
     if (!cur || S.isActiveRunStatus(cur.status)) {
-      return void runLog.warn({ status: cur?.status }, 'run disappeared or is no longer terminal');
+      runLog.warn({ status: cur?.status }, 'run disappeared or is no longer terminal');
+      return;
     }
     outcome = {
       settlement: outcome.settlement,
@@ -622,7 +621,8 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
   const [run] = await db.select().from(AR).where(eq(AR.id, runId)).limit(1);
   const retryingEnqueue = R.isNeverStartedFailure(run);
   if (!run || (!S.isActiveRunStatus(run.status) && !retryingEnqueue)) {
-    return void logger.info({ runId, status: run?.status }, 'run no longer pending, skipping');
+    logger.info({ runId, status: run?.status }, 'run no longer pending, skipping');
+    return;
   }
   const subject = runExecutionSubject(run);
   if (run.status === 'queued' || retryingEnqueue) {
@@ -649,7 +649,10 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
       });
     return;
   }
-  if (claim === 'not_claimable') return void runLog.info('run externally terminated before claim, skipping');
+  if (claim === 'not_claimable') {
+    runLog.info('run externally terminated before claim, skipping');
+    return;
+  }
   if (run.trigger === 'review') {
     return executeMemoryReview(
       db,

@@ -48,7 +48,7 @@ const COST_GROUPS: readonly { value: S.CostGroupBy; label: string }[] = [
 ];
 const WINDOW_OPTS = ([7, 30, 90] as const).map((v) => ({ value: String(v), label: `${v} 天` }));
 const HANDOVER_GROUPS: readonly {
-  key: keyof S.HandoverChecklist['items'] & keyof S.HandoverChecklist['counts'];
+  key: keyof S.HandoverChecklist['items'];
   label: string;
 }[] = [
   { key: 'agents', label: '专家' },

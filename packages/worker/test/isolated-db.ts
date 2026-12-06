@@ -116,7 +116,7 @@ export async function createIsolatedDatabases(
         }
       } finally {
         if (locked) await session.unsafe('select pg_advisory_unlock(hashtext($1))', [lockKey]).catch(() => undefined);
-        session.release();
+        await session.release();
       }
     }
 

@@ -128,7 +128,7 @@ function ChatWorkspace(p: {
   agentId: string | null;
   conversationId: string | null;
   detail: ReturnType<typeof Q.useConversation>;
-  agentsError: unknown | null;
+  agentsError: unknown;
   onRetryAgents: () => void;
   output: OutputSelection | null;
 }) {

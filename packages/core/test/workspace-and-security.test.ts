@@ -31,6 +31,16 @@ async function waitUntil(check: () => void, ms = 1_000) {
   }
 }
 
+async function rejectedError(p: Promise<unknown>): Promise<Error> {
+  try {
+    await p;
+  } catch (err) {
+    if (err instanceof Error) return err;
+    throw new Error(`Expected Error rejection, got ${String(err)}`);
+  }
+  throw new Error('Expected promise to reject');
+}
+
 describe('core workspace, security and OpenUI contracts', () => {
   it('renders the official .claude workspace and round-trips all official files', () => {
     const hooks = {
@@ -149,10 +159,10 @@ describe('core workspace, security and OpenUI contracts', () => {
       expect(a).not.toContain(s);
     }
     expect(await Core.decryptSecrets(a, key)).toEqual(plain);
-    await expect(Core.decryptSecrets(a, wrong)).rejects.toThrow();
+    await rejectedError(Core.decryptSecrets(a, wrong));
     const buf = Buffer.from(a, 'base64url');
     buf[buf.length - 1] = (buf[buf.length - 1] ?? 0) ^ 0xff;
-    await expect(Core.decryptSecrets(buf.toString('base64url'), key)).rejects.toThrow();
+    await rejectedError(Core.decryptSecrets(buf.toString('base64url'), key));
   });
 
   it('publishes immutable output snapshots, reads deliverables, and blocks traversal or link escapes', async () => {
@@ -192,21 +202,23 @@ describe('core workspace, security and OpenUI contracts', () => {
         expect(await read(r, 'report.md')).toBe(txt);
       }
 
-      await expect(read('run_1', '../outside.md')).rejects.toBeInstanceOf(Core.AppError);
-      await expect(
-        Core.prepareOutputDraft({
-          root,
-          slug: '../escape',
-          conversationId: 'conv_1',
-          runId: 'run_bad',
-        }),
-      ).rejects.toBeInstanceOf(Core.AppError);
+      expect(await rejectedError(read('run_1', '../outside.md'))).toBeInstanceOf(Core.AppError);
+      expect(
+        await rejectedError(
+          Core.prepareOutputDraft({
+            root,
+            slug: '../escape',
+            conversationId: 'conv_1',
+            runId: 'run_bad',
+          }),
+        ),
+      ).toBeInstanceOf(Core.AppError);
 
       const outside = join(root, 'outside.txt');
       await writeFile(outside, 'secret');
       const d3 = await Core.prepareOutputDraft({ ...id, runId: 'run_3' });
       await symlink(outside, join(d3, 'leak.md'));
-      await expect(pub('run_3', 3)).rejects.toBeInstanceOf(Core.AppError);
+      expect(await rejectedError(pub('run_3', 3))).toBeInstanceOf(Core.AppError);
 
       const snap = join(root, id.slug, 'conversation-outputs', id.conversationId, 'runs/run_1/files');
       const outDir = join(root, 'outside-dir');
@@ -214,7 +226,7 @@ describe('core workspace, security and OpenUI contracts', () => {
       await writeFile(join(outDir, 'table.csv'), 'stolen');
       await rm(join(snap, 'data'), { recursive: true });
       await symlink(outDir, join(snap, 'data'));
-      await expect(read('run_1', 'data/table.csv')).rejects.toMatchObject({
+      expect(await rejectedError(read('run_1', 'data/table.csv'))).toMatchObject({
         code: 'INVALID_INPUT',
       });
     });
@@ -242,16 +254,18 @@ describe('core workspace, security and OpenUI contracts', () => {
       ] as const) {
         await mkdir(Core.personalMemoryDir(root, u), { recursive: true });
         await fn(outFile, Core.personalMemoryPath(root, u));
-        await expect(Core.writePersonalMemoryProjection(root, u, 'hack')).rejects.toThrow(/without links/);
+        expect((await rejectedError(Core.writePersonalMemoryProjection(root, u, 'hack'))).message).toMatch(
+          /without links/,
+        );
         expect(await readFile(outFile, 'utf8')).toBe('untouched');
       }
 
       const outDir = join(root, 'outside-dir');
       await mkdir(outDir);
       await symlink(outDir, Core.personalMemoryDir(root, 'user.linked-dir'));
-      await expect(Core.writePersonalMemoryProjection(root, 'user.linked-dir', 'hack')).rejects.toThrow(
-        /real directory/,
-      );
+      expect(
+        (await rejectedError(Core.writePersonalMemoryProjection(root, 'user.linked-dir', 'hack'))).message,
+      ).toMatch(/real directory/);
       expect(await readdir(outDir)).toEqual([]);
     });
   });
@@ -512,7 +526,7 @@ describe('core workspace, security and OpenUI contracts', () => {
 
       const keyErr = Buffer.alloc(32, 0x32).toString('base64url');
       spy.mockImplementationOnce(() => Promise.reject(new Error('transient derive failure')));
-      await expect(Core.encryptSecrets(plain, keyErr)).rejects.toThrow('transient derive failure');
+      expect((await rejectedError(Core.encryptSecrets(plain, keyErr))).message).toContain('transient derive failure');
       spy.mockImplementation((...args) => origDerive(...args));
       const cErr = await Core.encryptSecrets(plain, keyErr);
       expect(await Core.decryptSecrets(cErr, keyErr)).toEqual(plain);
@@ -602,9 +616,9 @@ describe('core workspace, security and OpenUI contracts', () => {
       const badMount = join(root, 'mount-bad');
       await mkdir(badMount, { recursive: true });
       await symlink(outside, join(badMount, 'leak.txt'));
-      await expect(Core.captureOutputDraft({ ...id, runId: 'run_4', sourceDir: badMount })).rejects.toBeInstanceOf(
-        Core.AppError,
-      );
+      expect(
+        await rejectedError(Core.captureOutputDraft({ ...id, runId: 'run_4', sourceDir: badMount })),
+      ).toBeInstanceOf(Core.AppError);
     });
   });
 });

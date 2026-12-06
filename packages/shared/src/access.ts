@@ -4,7 +4,7 @@ import { offsetQuerySchema } from './base.js';
 import { arr, du, E, en, type Inf, L, obj, T, TS } from './z.js';
 
 export function isValidBusinessId(value: string): boolean {
-  const len = [...value].length;
+  const len = Array.from(value).length;
   return len >= 1 && len <= 160 && !/\p{White_Space}/u.test(value) && !/\p{Cc}/u.test(value);
 }
 export const businessIdSchema = z

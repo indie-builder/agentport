@@ -14,7 +14,6 @@
   ],
   "scripts": {
     "build": "bun ../../scripts/emit-backend-dist.ts --packages=shared",
-    "dev": "tsc -b --watch --preserveWatchOutput",
     "typecheck": "bun check"
   },
   "dependencies": {

@@ -10,6 +10,7 @@ import {
   childProps,
   type RenderProps,
   safeUrl,
+  str,
   uniqueKeys,
   withItemContext,
 } from './shared.js';
@@ -50,7 +51,7 @@ function hasInteractiveNode(node: unknown): boolean {
   if (Array.isArray(node)) return node.some(hasInteractiveNode);
   const el = asEl(node);
   if (!el) return false;
-  const name = String(el.typeName ?? '');
+  const name = str(el.typeName);
   if (INTERACTIVE.has(name)) return true;
   if (name === 'ListItem') return el.props?.action != null;
   return name === 'ListBlock' && Array.isArray(el.props?.items) && el.props.items.some(hasInteractiveNode);
@@ -59,7 +60,7 @@ function hasInteractiveNode(node: unknown): boolean {
 function normalizeBodyNode(node: unknown) {
   const el = asEl(node);
   if (!el) return node;
-  const name = String(el.typeName ?? '');
+  const name = str(el.typeName);
   const p = el.props ?? {};
   if (CARD_CHARTS.has(name)) return { ...el, props: { ...p, height: p.height ?? 192 } };
   if (name === 'EntityList') return { ...el, props: { ...p, size: 'small', header: undefined, footer: undefined } };
@@ -283,7 +284,7 @@ export const CARD_RENDERERS: Record<string, AnyRenderer> = {
     const label = hdr?.title ?? hdr?.value ?? hdr?.alt ?? p?.id ?? `Item ${i + 1}`;
     const bodyItems = Array.isArray(p?.body) ? p.body : [];
     const bodyKeys = uniqueKeys(bodyItems, (n) =>
-      typeof n === 'object' && n !== null ? String((n as ElNode).typeName ?? 'node') : typeof n,
+      typeof n === 'object' && n !== null ? str((n as ElNode).typeName, 'node') : typeof n,
     );
     const headerNode = p?.header ? <div className="min-w-0">{renderNode(p.header)}</div> : null;
     const bodyNode = bodyItems.length ? (
