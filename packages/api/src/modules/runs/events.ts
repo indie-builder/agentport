@@ -23,4 +23,5 @@ export function terminalRunEvent(r: Run): ChatEvent | null {
     ...(r.errorKind !== null && { failureKind: wireFailureKind(r.errorKind) }),
   };
 }
-export const writeChatEvent = (s: SSEStreamingApi, e: ChatEvent) => s.writeSSE({ data: JSON.stringify(e) });
+export const writeChatEvent = (s: SSEStreamingApi, e: ChatEvent, id?: string) =>
+  s.writeSSE({ data: JSON.stringify(e), ...(id ? { id } : {}) });

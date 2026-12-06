@@ -1,6 +1,12 @@
 import { join } from 'node:path';
 
-import { type PublicRunQuestion, type RunErrorKind, type RunStep, STREAM_TTL_SECONDS } from '@agentport/shared';
+import {
+  type PublicRunQuestion,
+  RUN_STREAM_MAXLEN,
+  type RunErrorKind,
+  type RunStep,
+  STREAM_TTL_SECONDS,
+} from '@agentport/shared';
 import * as Bun from 'bun';
 import { Effect } from 'effect';
 
@@ -51,9 +57,10 @@ export async function appendStreamEvent(
   },
   key: string,
   event: unknown,
-  opts?: { refreshTtl?: boolean },
+  opts?: { refreshTtl?: boolean; maxLen?: number },
 ): Promise<void> {
-  const xadd = redis.send('XADD', [key, '*', 'payload', JSON.stringify(event)]);
+  const maxLen = opts?.maxLen ?? RUN_STREAM_MAXLEN;
+  const xadd = redis.send('XADD', [key, 'MAXLEN', '~', String(maxLen), '*', 'payload', JSON.stringify(event)]);
   if (opts?.refreshTtl === false) {
     await xadd;
     return;

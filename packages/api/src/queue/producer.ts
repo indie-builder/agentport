@@ -19,6 +19,7 @@ import {
   DATA_DOMAIN_BUILDS_QUEUE,
   DATA_DOMAIN_ENRICHMENTS_QUEUE,
   EVAL_RUNS_QUEUE,
+  isRedisStreamId,
   KNOWLEDGE_CANCEL_PAYLOAD,
   KNOWLEDGE_JOBS_QUEUE,
   knowledgeCancelKey,
@@ -143,7 +144,12 @@ type ErrEvent = { type: 'error'; message: string };
 const ERR_SHUTDOWN: ErrEvent = { type: 'error', message: SERVER_SHUTDOWN_MESSAGE };
 const ERR_INTERRUPTED: ErrEvent = { type: 'error', message: STREAM_INTERRUPTED_MESSAGE };
 
-export const subscribeRun = (runId: string, cb: (e: ChatEvent) => void | Promise<void>, signal?: AbortSignal) =>
+export const subscribeRun = (
+  runId: string,
+  cb: (e: ChatEvent, streamId?: string) => void | Promise<void>,
+  signal?: AbortSignal,
+  lastEventId?: string,
+) =>
   subscribeStream<ChatEvent>(
     runStreamKey(runId),
     runEventsConnectionName(runId),
@@ -151,11 +157,14 @@ export const subscribeRun = (runId: string, cb: (e: ChatEvent) => void | Promise
     [ERR_SHUTDOWN, ERR_INTERRUPTED],
     cb,
     signal,
+    undefined,
+    lastEventId,
   );
 export const subscribeChannel = (
   channelId: string,
-  cb: (e: ChannelEvent) => void | Promise<void>,
+  cb: (e: ChannelEvent, streamId?: string) => void | Promise<void>,
   signal?: AbortSignal,
+  lastEventId?: string,
 ) =>
   subscribeStream<ChannelEvent>(
     channelStreamKey(channelId),
@@ -165,6 +174,7 @@ export const subscribeChannel = (
     cb,
     signal,
     getChannelClient(),
+    lastEventId,
   );
 
 async function subscribeStream<T>(
@@ -172,9 +182,10 @@ async function subscribeStream<T>(
   connName: string,
   parse: (payload: string) => T | null,
   [shutdownEvent, errorEvent]: [T, T],
-  cb: (event: T) => void | Promise<void>,
+  cb: (event: T, streamId?: string) => void | Promise<void>,
   signal?: AbortSignal,
   replayClient?: RedisClient,
+  lastEventId?: string,
 ): Promise<RunSubscription> {
   if (signal?.aborted) return { close: () => undefined };
   let closed = false;
@@ -182,7 +193,8 @@ async function subscribeStream<T>(
   redis.onclose = (err) => {
     if (!closed) logErr('redis')(err);
   };
-  let lastId = '0-0';
+  const resumeId = lastEventId !== undefined && isRedisStreamId(lastEventId) ? lastEventId : undefined;
+  let lastId = resumeId ?? '0-0';
   const release = () => {
     if (closed) return;
     closed = true;
@@ -206,12 +218,12 @@ async function subscribeStream<T>(
       lastId = id;
       const idx = fields.indexOf('payload');
       const ev = parse((idx >= 0 ? fields[idx + 1] : undefined) ?? '');
-      if (ev) await cb(ev);
+      if (ev) await cb(ev, id);
     }
   };
   try {
     await redis.send('CLIENT', ['SETNAME', connName]);
-    let cursor = '0-0';
+    let cursor = resumeId ? `(${resumeId}` : '0-0';
     for (;;) {
       if (closed) break;
       if (replayClient && !replayClient.connected) await replayClient.connect();

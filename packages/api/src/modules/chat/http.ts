@@ -59,7 +59,8 @@ export function registerChatHttp(app: Hono<H.HttpEnv>, deps: H.NativeHttpDepende
     const unavailableMsg = (r: 'missing' | 'forbidden') =>
       r === 'missing' ? '运行记录已不存在，已停止接收。' : '当前账户已无权读取该运行，已停止接收。';
     const domain = { load, unavailableMsg, prefix: 'sse' };
-    const o = { signal: c.req.raw.signal, runId, initialRun, log: ctx.log, domain };
+    const lastEventId = c.req.header('last-event-id');
+    const o = { signal: c.req.raw.signal, runId, initialRun, log: ctx.log, domain, lastEventId };
     return streamSSE(c, (stream) => relayRunEvents({ ...o, stream }));
   });
   app.get('/api/conversations/:id/outputs/:runId/content', readConv, async (c) => {

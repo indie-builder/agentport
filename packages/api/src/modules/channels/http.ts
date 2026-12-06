@@ -173,7 +173,8 @@ export function registerChannelsHttp(app: Hono<H.HttpEnv>, deps: H.NativeHttpDep
     const guard = () => load().then(okG, () => 'error' as const);
     const unavailableMsg = () => '运行记录已不存在，或当前账户已无权读取该频道运行，已停止接收。';
     const domain = { load: loadRes, guard, unavailableMsg, prefix: 'channel run sse' };
-    const o = { signal: c.req.raw.signal, runId, initialRun: found.run, log: ctx.log, domain };
+    const lastEventId = c.req.header('last-event-id');
+    const o = { signal: c.req.raw.signal, runId, initialRun: found.run, log: ctx.log, domain, lastEventId };
     return streamSSE(c, (stream) => relayRunEvents({ ...o, stream }));
   });
   app.get('/api/channels/:id/runs/:runId/outputs/download', authOnly, async (c) => {

@@ -1,4 +1,4 @@
-import { type ChatEvent, STREAM_INTERRUPTED_MESSAGE } from '@agentport/shared';
+import { type ChatEvent, SSE_HEARTBEAT_MS, STREAM_INTERRUPTED_MESSAGE } from '@agentport/shared';
 import type { SSEStreamingApi } from 'hono/streaming';
 import type { Logger } from 'pino';
 
@@ -14,6 +14,8 @@ export interface RelayRunEventsOptions<TR extends TRun> {
   runId: string;
   initialRun: TR;
   log: Logger;
+  lastEventId?: string | undefined;
+  heartbeatMs?: number | undefined;
   domain: {
     load: () => Promise<LoadRes<TR>>;
     unavailableMsg: (reason: 'missing' | 'forbidden') => string;
@@ -21,7 +23,7 @@ export interface RelayRunEventsOptions<TR extends TRun> {
     prefix: string;
   };
 }
-export async function openSse(stream: SSEStreamingApi, signal: AbortSignal) {
+export async function openSse(stream: SSEStreamingApi, signal: AbortSignal, heartbeatMs = SSE_HEARTBEAT_MS) {
   await stream.write('retry: 3000\n\n');
   const { promise: ended, resolve: done } = Promise.withResolvers<void>();
   const subAbort = new AbortController();
@@ -30,6 +32,7 @@ export async function openSse(stream: SSEStreamingApi, signal: AbortSignal) {
     subAbort,
     closed: false,
     timer: undefined as ReturnType<typeof setTimeout> | undefined,
+    heartbeatTimer: undefined as ReturnType<typeof setInterval> | undefined,
     sub: undefined as { close: () => void } | undefined,
     cleanup() {
       if (s.closed) return;
@@ -37,6 +40,7 @@ export async function openSse(stream: SSEStreamingApi, signal: AbortSignal) {
       done();
       signal.removeEventListener('abort', s.cleanup);
       clearTimeout(s.timer);
+      clearInterval(s.heartbeatTimer);
       subAbort.abort();
       s.sub?.close();
     },
@@ -46,17 +50,39 @@ export async function openSse(stream: SSEStreamingApi, signal: AbortSignal) {
     },
   };
   stream.onAbort(s.cleanup);
-  if (signal.aborted) s.cleanup();
-  else signal.addEventListener('abort', s.cleanup, { once: true });
+  if (signal.aborted) {
+    s.cleanup();
+    return s;
+  }
+  signal.addEventListener('abort', s.cleanup, { once: true });
+  let heartbeatInFlight = false;
+  if (heartbeatMs > 0) {
+    s.heartbeatTimer = setInterval(() => {
+      if (s.closed || heartbeatInFlight) return;
+      if (stream.aborted || stream.closed) {
+        s.cleanup();
+        return;
+      }
+      heartbeatInFlight = true;
+      void Promise.resolve(stream.write(': keep-alive\n\n'))
+        .catch(() => s.cleanup())
+        .finally(() => {
+          heartbeatInFlight = false;
+        });
+    }, heartbeatMs);
+  }
   return s;
 }
 export async function relayRunEvents<TR extends TRun>(o: RelayRunEventsOptions<TR>): Promise<void> {
-  const { stream, signal, runId, initialRun, domain: d, log } = o;
-  const s = await openSse(stream, signal);
+  const { stream, signal, runId, initialRun, domain: d, log, lastEventId, heartbeatMs } = o;
+  const s = await openSse(stream, signal, heartbeatMs);
   let finishing = false;
-  const writeSafe = async (...events: ChatEvent[]) => {
+  const writeSafe = async (...events: Array<ChatEvent | [ChatEvent, string | undefined]>) => {
     try {
-      for (const e of events) await writeChatEvent(stream, e);
+      for (const item of events) {
+        if (Array.isArray(item)) await writeChatEvent(stream, item[0], item[1]);
+        else await writeChatEvent(stream, item);
+      }
       return true;
     } catch (err) {
       log.error({ err, runId }, `${d.prefix} write failed`);
@@ -90,7 +116,7 @@ export async function relayRunEvents<TR extends TRun>(o: RelayRunEventsOptions<T
     return missed ? emitTerm(missed) : sched();
   };
   const errEv: ChatEvent = { type: 'error', message: STREAM_INTERRUPTED_MESSAGE };
-  const onEvent = async (ev: ChatEvent) => {
+  const onEvent = async (ev: ChatEvent, streamId?: string) => {
     if (s.closed || finishing) return;
     if (d.guard) {
       const v = await d.guard().catch(() => 'error' as const);
@@ -103,10 +129,10 @@ export async function relayRunEvents<TR extends TRun>(o: RelayRunEventsOptions<T
     }
     const term = ev.type === 'run_finished' || ev.type === 'error' || ev.type === 'run_unavailable';
     if (term) finishing = true;
-    if (!(await writeSafe(ev)) || term) s.finish();
+    if (!(await writeSafe([ev, streamId])) || term) s.finish();
   };
   try {
-    s.sub = await subscribeRun(runId, onEvent, s.subAbort.signal);
+    s.sub = await subscribeRun(runId, onEvent, s.subAbort.signal, lastEventId);
   } catch (err) {
     log.error({ err, runId }, `${d.prefix} subscribe failed`);
     await writeChatEvent(stream, errEv).catch(() => {});
