@@ -154,7 +154,7 @@ describe('worker sandbox runtime optimizations', () => {
       expect(resolveRunCalls).toBe(2);
     } finally {
       await proxy.close();
-      upstream.stop(true);
+      await upstream.stop(true);
     }
   });
 
@@ -239,7 +239,7 @@ describe('worker sandbox runtime optimizations', () => {
       name: 'sbx-4',
       signal: sig,
     });
-    sbx4.child.stdin.write('{"type":"probe"}\n');
+    await sbx4.child.stdin.write('{"type":"probe"}\n');
     const out4 = await new Response(sbx4.child.stdout).text();
     expect(await sbx4.child.exited).toBe(0);
     expect(out4).toContain('{"type":"ready"}');
@@ -263,7 +263,7 @@ describe('worker sandbox runtime optimizations', () => {
 
     const abortAc = new AbortController();
     abortAc.abort();
-    await expect(
+    expect(
       provider.create({ image: shaImg, workspaceDir: '/tmp/ws', env: {}, signal: abortAc.signal }),
     ).rejects.toThrow(/aborted/);
     await provider.destroyAll();

@@ -306,7 +306,7 @@ export function RunReconciliation({
   const q = useRun(phase.runId, phase.kind !== 'streaming');
   useEffect(() => {
     if (q.data && (phase.kind !== 'streaming' || q.data.run.status === 'cancelled')) {
-      reconcileRun(q.data.run);
+      void reconcileRun(q.data.run);
     }
   }, [q.data, phase.kind, reconcileRun]);
   return q.isError ? <ErrorState error={q.error} onRetry={() => void q.refetch()} /> : null;

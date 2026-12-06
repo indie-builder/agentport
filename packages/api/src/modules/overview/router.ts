@@ -11,7 +11,8 @@ const { agentRuns: R, agents: A, servers: S } = schema;
 const isoOrNull = (v: unknown): string | null => {
   if (v == null) return null;
   if (v instanceof Date) return v.toISOString();
-  const d = new Date(String(v));
+  if (typeof v !== 'string' && typeof v !== 'number') return null;
+  const d = new Date(v);
   return Number.isNaN(d.getTime()) ? null : d.toISOString();
 };
 

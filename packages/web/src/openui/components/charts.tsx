@@ -14,7 +14,7 @@ import {
   ChartTooltipContent,
 } from '../../components/ui/chart.js';
 import { Skeleton } from '../../components/ui/skeleton.js';
-import { type AnyRenderer, asArray, childProps, type RenderProps, SimpleTable } from './shared.js';
+import { type AnyRenderer, asArray, childProps, type RenderProps, SimpleTable, str } from './shared.js';
 
 const DEFAULT_H = 256;
 const TONES = [
@@ -131,7 +131,7 @@ function dedupeEntries<T>(items: readonly T[], nameOf: (x: T) => string) {
 }
 
 function normalizeXY(rawLabels: unknown, rawSeries: unknown): { labels: string[]; series: SeriesEntry[] } {
-  const labels = asArray(rawLabels ?? []).map((l) => String(l ?? ''));
+  const labels = asArray(rawLabels ?? []).map((l) => str(l));
   const rows = asArray(rawSeries ?? []);
   if (rows.length > 0 && Array.isArray(rows[0])) {
     const tab = rows.filter((r): r is unknown[] => Array.isArray(r));
@@ -141,7 +141,7 @@ function normalizeXY(rawLabels: unknown, rawSeries: unknown): { labels: string[]
       values: tab.map((r) => finiteVal(r[i + 1])),
     }));
     return {
-      labels: tab.map((r) => String(r[0] ?? '')),
+      labels: tab.map((r) => str(r[0])),
       series: dedupeEntries(items, (s) => s.category).map(({ item, key, label, sortKey }) => ({
         key,
         label,
@@ -177,7 +177,7 @@ function legendSorter(config: ChartConfig, series: SeriesEntry[] = []) {
   return (item: R.LegendPayload) => {
     const k = typeof item.dataKey === 'string' ? item.dataKey : `${item.value ?? ''}`;
     const v = `${item.value ?? ''}`;
-    return map.get(k) ?? map.get(v) ?? `${config[k]?.label ?? config[v]?.label ?? item.value ?? ''}`;
+    return map.get(k) ?? map.get(v) ?? str(config[k]?.label ?? config[v]?.label ?? item.value);
   };
 }
 

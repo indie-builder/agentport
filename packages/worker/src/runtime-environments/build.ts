@@ -226,7 +226,7 @@ function createBuildLogStream(db: Database, versionId: string, logger: Logger) {
   const timer = setInterval(() => void drain(), LOG_FLUSH_MS);
   timer.unref();
   return {
-    append(chunk: string) {
+    append: (chunk: string) => {
       pending += chunk;
       if (pending.length >= LOG_FLUSH_BYTES) void drain();
     },

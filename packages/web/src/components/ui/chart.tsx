@@ -67,6 +67,14 @@ export function ChartContainer({
   );
 }
 
+function pickKey(...candidates: unknown[]): string {
+  for (const c of candidates) {
+    if (typeof c === 'string') return c;
+    if (typeof c === 'number') return String(c);
+  }
+  return 'value';
+}
+
 function getCfg(config: ChartConfig, payload: unknown, key: string) {
   if (typeof payload !== 'object' || payload === null) return undefined;
   const inner =
@@ -114,7 +122,7 @@ export function ChartTooltipContent({
     const val =
       !labelKey && typeof label === 'string'
         ? (config[label]?.label ?? label)
-        : getCfg(config, item, `${labelKey ?? item?.dataKey ?? item?.name ?? 'value'}`)?.label;
+        : getCfg(config, item, pickKey(labelKey, item?.dataKey, item?.name))?.label;
     if (labelFormatter) return <div className={cn('font-medium', labelClassName)}>{labelFormatter(val, payload)}</div>;
     return val ? <div className={cn('font-medium', labelClassName)}>{val}</div> : null;
   }, [label, labelFormatter, payload, hideLabel, labelClassName, config, labelKey]);
@@ -135,7 +143,7 @@ export function ChartTooltipContent({
         {payload
           .filter((i) => i.type !== 'none')
           .map((item, idx) => {
-            const cfg = getCfg(config, item, `${nameKey ?? item.name ?? item.dataKey ?? 'value'}`);
+            const cfg = getCfg(config, item, pickKey(nameKey, item.name, item.dataKey));
             const c = color ?? item.payload?.fill ?? item.color;
             return (
               <div
@@ -204,7 +212,7 @@ export function ChartLegendContent({
       {payload
         .filter((i) => i.type !== 'none')
         .map((item, idx) => {
-          const cfg = getCfg(config, item, `${nameKey ?? item.dataKey ?? 'value'}`);
+          const cfg = getCfg(config, item, pickKey(nameKey, item.dataKey));
           return (
             <div
               key={idx}

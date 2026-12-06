@@ -106,10 +106,8 @@ export async function withAdvisoryLock<T>(
   const releaseOnce = (destroy: boolean) => {
     if (released) return;
     released = true;
-    if (destroy) {
-      closing = client.close({ timeout: 0 });
-      void closing.catch(() => undefined);
-    } else client.release();
+    closing = destroy ? client.close({ timeout: 0 }) : client.release();
+    void closing.catch(() => undefined);
   };
   const destroyControl = (message: string, cause?: unknown) => {
     broken ??= cause instanceof Error ? cause : new Error(String(cause));

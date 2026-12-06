@@ -40,7 +40,8 @@ export async function ensureDefaultEnvironmentWithRetry(deps: {
 }): Promise<() => Promise<void>> {
   const ensureOnce = async () => {
     if ((await repo.platform.getDefaultRuntimeEnvironment(deps.db)) !== null) {
-      return void (await repo.agents.publishDefaultAgentIfNeeded(deps.db));
+      await repo.agents.publishDefaultAgentIfNeeded(deps.db);
+      return;
     }
     await deps.ensureImage(deps.sandboxImage, deps.signal);
     const imageId = await resolveLocalImageId(deps.sandboxImage);
@@ -100,10 +101,11 @@ export async function syncStaleRuntimeEnvironments(deps: {
         const baseId = await resolveLocalImageId(deps.sandboxImage);
         if (deps.signal.aborted) return;
         if (baseId === null) {
-          return void deps.logger.warn(
+          deps.logger.warn(
             { sandboxImage: deps.sandboxImage },
             'sandbox image not found locally; skipping runtime environment base sync',
           );
+          return;
         }
         for (const env of await repo.platform.listStaleOnlineRuntimeEnvironments(deps.db, baseId, deps.sandboxImage)) {
           if (deps.signal.aborted) break;

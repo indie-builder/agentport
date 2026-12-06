@@ -627,7 +627,7 @@ describe.skipIf(!ready)('chat, runs, outputs, approvals and memory reviews', () 
       await mkdir(outside, { recursive: true });
       await mkdir(join(tmpRoot, base.slug, 'conversation-outputs', base.conversationId), { recursive: true });
       await symlink(outside, runsDir);
-      await expect(
+      expect(
         listWorkspaceOutputs(ctx, { slug: base.slug, conversationId: base.conversationId, limit: 10 }),
       ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
     } finally {

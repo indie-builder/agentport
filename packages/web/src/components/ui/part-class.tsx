@@ -77,7 +77,11 @@ export function vstyled<C extends ElementType, V extends VMap>(
         extra.push(on ? def[0] : def[1]);
         if (opts?.data?.includes(k)) dataAttrs[`data-${k}`] = on;
       } else if (def) {
-        const val = String(rawVal ?? opts?.defaults?.[k] ?? 'default');
+        const rawOpt = rawVal ?? opts?.defaults?.[k];
+        const val =
+          typeof rawOpt === 'string' || typeof rawOpt === 'number' || typeof rawOpt === 'boolean'
+            ? String(rawOpt)
+            : 'default';
         const map = def as Record<string, string>;
         if (val in map) extra.push(map[val] ?? '');
         if (opts?.data?.includes(k)) dataAttrs[`data-${k}`] = val;

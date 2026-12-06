@@ -141,9 +141,9 @@ export const rpc: ApiClient = createORPCClient<ApiClient>(
     fetch: authenticatedFetch,
     customErrorResponseBodyDecoder: (body) => problemToApiError(body),
     interceptors: [
-      async ({ next, ...options }) => {
+      async (options) => {
         try {
-          return await next(options);
+          return await options.next();
         } catch (e) {
           throw toApiError(e);
         }

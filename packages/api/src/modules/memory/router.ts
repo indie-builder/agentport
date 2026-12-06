@@ -52,7 +52,7 @@ async function loadState(c: Ctx, aid: string) {
   const hasIdx = files.some((f) => f.name === IDX);
   const ic = hasIdx ? ((await readMemoryFile(root, slug, IDX))?.content ?? null) : null;
   const policy = pol ?? S.DEFAULT_MEMORY_POLICY;
-  const [topics, pc] = [files.filter((f) => f.name !== IDX), [...personal.content].length];
+  const [topics, pc] = [files.filter((f) => f.name !== IDX), Array.from(personal.content).length];
   return { policy, files, topics, ic, pc, rules };
 }
 type Pol = S.AgentMemoryOverview['policy'];
@@ -147,7 +147,9 @@ export const memoryRouter = os.router({
           .split('\n')
           .find((x) => x.trim() !== '')
           ?.trim() ?? '';
-      return [...l.replace(/^#{1,6}\s*/, '')].slice(0, 120).join('');
+      return Array.from(l.replace(/^#{1,6}\s*/, ''))
+        .slice(0, 120)
+        .join('');
     };
     const recentChanges = recent.map((r) => {
       const name = r.target.kind === 'agent_memory' ? r.target.name : '';

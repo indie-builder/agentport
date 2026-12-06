@@ -26,7 +26,7 @@ function highlightJson(text: string): ReactNode[] {
   return nodes;
 }
 
-export function prettyJson(value: string | unknown): string {
+export function prettyJson(value: unknown): string {
   try {
     return typeof value === 'string'
       ? JSON.stringify(JSON.parse(value), null, 2)
@@ -116,7 +116,7 @@ export function CodeBlock({
   );
 }
 
-export const JsonBlock = ({ value, maxHeight = '20rem' }: { value: string | unknown; maxHeight?: string }) => (
+export const JsonBlock = ({ value, maxHeight = '20rem' }: { value: unknown; maxHeight?: string }) => (
   <CodeBlock code={prettyJson(value)} lineNumbers={false} json maxHeight={maxHeight} />
 );
 

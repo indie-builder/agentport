@@ -252,14 +252,18 @@ async function executeEvalRun(input: {
     anthropicBaseUrl: input.judgeConfig?.anthropicBaseUrl,
   };
   const evalRun = await E.getEvalRun(db, evalRunId);
-  if (evalRun?.status !== 'running') return void logger.info({ evalRunId }, 'eval run no longer running, skipping');
+  if (evalRun?.status !== 'running') {
+    logger.info({ evalRunId }, 'eval run no longer running, skipping');
+    return;
+  }
   if (!(await E.claimEvalRun(db, evalRunId))) {
     const cur = await E.getEvalRun(db, evalRunId);
     const live = cur?.status === 'running' && cur.claimedAt !== null;
     const msg = live
       ? 'eval run already claimed by a live worker, skipping duplicate delivery'
       : 'eval run no longer running, skipping duplicate delivery';
-    return void logger.info({ evalRunId }, msg);
+    logger.info({ evalRunId }, msg);
+    return;
   }
 
   const [agent] = await db

@@ -100,7 +100,7 @@ const joinRecs = (v: unknown, fn: (e: Record<string, unknown>) => string) =>
 function propValue(prop: NotionProp): string {
   const [v, t] = [prop[prop.type], prop.type];
   if (t === 'title' || t === 'rich_text') return richPlain(v);
-  if (t === 'number' || t === 'checkbox') return v == null ? '' : String(v);
+  if (t === 'number' || t === 'checkbox') return typeof v === 'number' || typeof v === 'boolean' ? String(v) : '';
   if (t === 'select' || t === 'status') return isRecord(v) ? K.str(v.name) : '';
   if (t === 'multi_select') return joinRecs(v, (e) => K.str(e.name));
   if (t === 'date')
@@ -117,7 +117,11 @@ function propValue(prop: NotionProp): string {
           })
           .join(', ')
       : '';
-  if (t === 'unique_id') return isRecord(v) && K.optNum(v.number) !== undefined ? `${K.str(v.prefix)}${v.number}` : '';
+  if (t === 'unique_id') {
+    if (!isRecord(v)) return '';
+    const num = K.optNum(v.number);
+    return num !== undefined ? `${K.str(v.prefix)}${num}` : '';
+  }
   if (t === 'created_by' || t === 'last_edited_by')
     return isRecord(v) ? (K.optStr(v.name) ?? K.optStr(v.id) ?? '') : '';
   if (t === 'formula' && isRecord(v)) {

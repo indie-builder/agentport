@@ -30,6 +30,7 @@ import {
   NESTED_CARD_CLS,
   type RenderProps,
   safeUrl,
+  str,
   type TextSize,
   uniqueKeys,
   ValueText,
@@ -132,15 +133,15 @@ function keyedItems(raw: unknown[] | undefined, fallback: string): KeyedEntry[] 
     .map((x) => childProps<{ value?: unknown; trigger?: unknown; content?: unknown }>(x))
     .filter((p) => p !== undefined);
   const keys = uniqueKeys(list, (p) => {
-    const v = p?.value ?? p?.trigger;
-    return v !== undefined && String(v) !== '' ? String(v) : fallback;
+    const s = str(p?.value ?? p?.trigger);
+    return s !== '' ? s : fallback;
   });
   return list.map((itemProps, i) => ({ itemProps, value: keys[i] ?? fallback }));
 }
 
 function groupAriaLabel(entries: readonly KeyedEntry[], fallback: string): string {
   const titles = entries
-    .map((e) => String(e.itemProps?.trigger ?? '').trim())
+    .map((e) => str(e.itemProps?.trigger).trim())
     .filter(Boolean)
     .slice(0, 2);
   return titles.length > 0 ? `${fallback}：${titles.join(' / ')}` : fallback;
@@ -187,7 +188,7 @@ function TabsRenderer({ props, renderNode }: RenderProps<{ items: unknown[] }>) 
       >
         {entries.map(({ itemProps, value }) => (
           <TabsTrigger key={value} value={value} padding="sm" className="flex-none">
-            {String(itemProps?.trigger ?? '')}
+            {str(itemProps?.trigger)}
           </TabsTrigger>
         ))}
       </TabsList>
@@ -224,7 +225,7 @@ function OpenUiAccordion({
     >
       {entries.map(({ itemProps, value: k }) => (
         <AccordionItem key={k} value={k}>
-          <AccordionTrigger>{String(itemProps?.trigger ?? '')}</AccordionTrigger>
+          <AccordionTrigger>{str(itemProps?.trigger)}</AccordionTrigger>
           <AccordionContent>
             <div className="flex flex-col gap-3">{renderNode(itemProps?.content)}</div>
           </AccordionContent>
@@ -301,7 +302,7 @@ function SectionBlockRenderer({ props, renderNode }: RenderProps<{ sections: unk
         {entries.map(({ itemProps, value }, i) => (
           <section key={value} aria-labelledby={`${baseId}-section-${i}`} className="flex flex-col gap-2">
             <h3 id={`${baseId}-section-${i}`} className="text-base font-medium break-words text-fg">
-              {String(itemProps?.trigger ?? '')}
+              {str(itemProps?.trigger)}
             </h3>
             <div className="flex flex-col gap-3">{renderNode(itemProps?.content)}</div>
           </section>
@@ -330,7 +331,7 @@ function StepsRenderer({ props, renderNode }: RenderProps<{ items: unknown[] }>)
     .map((x) => childProps<{ title?: unknown; details?: unknown; status?: unknown }>(x))
     .filter((p) => p !== undefined);
   if (parsed.length === 0) return null;
-  const keys = uniqueKeys(parsed, (p) => String(p?.title ?? '') || 'step');
+  const keys = uniqueKeys(parsed, (p) => str(p?.title) || 'step');
   return (
     <Timeline aria-label="步骤" className="min-w-0">
       {parsed.map((p, i) => {
@@ -348,7 +349,7 @@ function StepsRenderer({ props, renderNode }: RenderProps<{ items: unknown[] }>)
           <TimelineItem key={key} value={key} {...(status === undefined ? {} : { status })}>
             <TimelineMarker>{i + 1}</TimelineMarker>
             <TimelineConnector />
-            <TimelineTitle size="base">{String(p?.title ?? '')}</TimelineTitle>
+            <TimelineTitle size="base">{str(p?.title)}</TimelineTitle>
             {p?.details != null && p.details !== '' ? (
               <TimelineDescription size="base">
                 {typeof p.details === 'string' ? (
@@ -377,7 +378,7 @@ function CarouselRenderer({ props, renderNode }: RenderProps<{ children: unknown
       ? hint
       : slide
           .map((n) =>
-            typeof n === 'object' && n !== null ? String((n as { typeName?: unknown }).typeName ?? 'node') : typeof n,
+            typeof n === 'object' && n !== null ? str((n as { typeName?: unknown }).typeName, 'node') : typeof n,
           )
           .join('+') || 'slide';
   });
@@ -471,7 +472,7 @@ function ListRenderer({
 function FollowUpBlockRenderer({ props }: RenderProps<{ items: unknown[] }>) {
   const trigger = useTriggerAction();
   const streaming = useIsStreaming();
-  const texts = (props.items ?? []).map((x) => String(childProps(x)?.text ?? '')).filter(Boolean);
+  const texts = (props.items ?? []).map((x) => str(childProps(x)?.text)).filter(Boolean);
   if (texts.length === 0) return null;
   const keys = uniqueKeys(texts, (t) => t);
   return (

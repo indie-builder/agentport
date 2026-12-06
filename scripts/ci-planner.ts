@@ -81,6 +81,10 @@ export const BACKEND_TEST_ENTRIES = new Set([
 const WS_SET = new Set<string>(WORKSPACE_PACKAGES);
 const norm = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '');
 const isJsOrTs = (f: string) => /\.(?:[cm]?[jt]sx?)$/.test(f);
+export const isTsConfig = (f: string) =>
+  /^tsconfig(?:\.[^/]+)?\.json$/.test(f) || /^packages\/[^/]+\/tsconfig(?:\.[^/]+)?\.json$/.test(f);
+export const isTypeAwareInput = (f: string) =>
+  isTsConfig(f) || /^packages\/[^/]+\/package\.json$/.test(f) || f === 'packages/core/src/generated/openui.spec.json';
 
 export function parseCiArgs(argv: readonly string[]): CiOptions {
   const o: CiOptions = {
@@ -305,7 +309,7 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
       'lint:oxlint',
       ['run', 'lint:oxlint'],
       fullRun ||
-        changedFiles.some((f) => isJsOrTs(f)) ||
+        changedFiles.some((f) => isJsOrTs(f) || isTypeAwareInput(f)) ||
         changedFiles.includes('.oxlintrc.json') ||
         changedFiles.includes('.gitignore'),
       {
@@ -317,6 +321,7 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
             '.oxlintrc.json',
             '--disable-nested-config',
             '--report-unused-disable-directives',
+            '--type-aware',
             '--max-warnings',
             '0',
             '--threads',

@@ -58,8 +58,8 @@ const makeExec = (i: Parameters<SessionSandboxLease['start']>[0]) => ({
   done: Promise.withResolvers<S.ExecutionSettlement>(),
   settlement: null as S.ExecutionSettlement | null,
   cancelling: null as Promise<S.ExecutionSettlement> | null,
-  onEvent: i.onEvent,
-  onStderr: i.onStderr,
+  onEvent: (event: S.ChatEvent) => i.onEvent(event),
+  onStderr: (text: string) => i.onStderr(text),
 });
 type ActiveExecution = ReturnType<typeof makeExec>;
 
@@ -534,16 +534,14 @@ export class SessionSandboxes {
       e.ready = true;
       const w = e.readyWaiter;
       e.readyWaiter = null;
-      return void w?.resolve();
+      w?.resolve();
+      return;
     }
     const active = e.active?.runId === out.runId ? e.active : null;
     if (out.type === 'stderr') {
-      return active
-        ? active.onStderr(out.text)
-        : void this.opts.logger.debug(
-            { conversationId: e.conversationId, runId: out.runId },
-            S.redactSecrets(out.text),
-          );
+      if (active) active.onStderr(out.text);
+      else this.opts.logger.debug({ conversationId: e.conversationId, runId: out.runId }, S.redactSecrets(out.text));
+      return;
     }
     if (!active) return;
     if (out.type === 'started') {

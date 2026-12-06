@@ -280,7 +280,7 @@ async function main() {
   for (const s of [...plan.stages].sort(
     (a, b) => a.dependsOn.length - b.dependsOn.length || stagePriority(b.stage) - stagePriority(a.stage),
   )) {
-    schedule(s.stage);
+    void schedule(s.stage);
   }
   const results = await Promise.all(plan.stages.map((s) => schedule(s.stage)));
   if (cache) await cache.flush();

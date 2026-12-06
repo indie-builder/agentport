@@ -62,7 +62,8 @@ export type Page<T> = C.CursorPage<T>;
 export type PageOptions = { cursor?: string | null; limit?: number };
 
 export const INSERT_CHUNK = 500;
-export const clampDocumentTitle = (title: string) => [...title].slice(0, KNOWLEDGE_DOCUMENT_TITLE_MAX_CHARS).join('');
+export const clampDocumentTitle = (title: string) =>
+  Array.from(title).slice(0, KNOWLEDGE_DOCUMENT_TITLE_MAX_CHARS).join('');
 export const pageLimit = (o: PageOptions) => Math.min(Math.max(o.limit ?? PAGE_LIMIT_DEFAULT, 1), ADMIN_PAGE_LIMIT_MAX);
 const toDate = (v: Date | string) => (v instanceof Date ? v : new Date(v));
 

@@ -291,10 +291,9 @@ export async function closeProducer(): Promise<void> {
   const openClient = client;
   queues.clear();
   client = undefined;
-  await Promise.allSettled([
-    ...openQueues.map((q) => q.close()),
-    ...[...subscriptions.values()].map((close) => close()),
-  ]);
+  const closingQueues = Promise.allSettled(openQueues.map((q) => q.close()));
+  for (const close of subscriptions.values()) close();
+  await closingQueues;
   if (openClient) openClient.onclose = () => undefined;
   openClient?.close();
   await queueConnection?.quit();

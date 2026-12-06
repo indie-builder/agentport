@@ -319,8 +319,10 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
   const send = async () => {
     if (!canPost || (!input.trim() && useChatStore.getState().pendingAttachments.length === 0)) return;
     if (!notifyAll) return sendMessage(false);
-    if (notifyOver)
-      return void toastError(new Error(`一次最多唤醒 ${CHANNEL_MAX_WAKE_AGENTS} 个智能体，请减少 @ 或关闭通知全部。`));
+    if (notifyOver) {
+      toastError(new Error(`一次最多唤醒 ${CHANNEL_MAX_WAKE_AGENTS} 个智能体，请减少 @ 或关闭通知全部。`));
+      return;
+    }
     setConfirmNotify(true);
   };
   const sendRef = useRef(send);

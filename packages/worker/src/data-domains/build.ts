@@ -48,7 +48,7 @@ function scrub(text: string, secrets: readonly string[]): string {
     .sort((a, b) => b.length - a.length)
     .reduce((result, secret) => {
       const json = JSON.stringify(secret).slice(1, -1);
-      const ascii = [...json]
+      const ascii = Array.from(json)
         .map((c) => (c.charCodeAt(0) >= 0x7f ? `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}` : c))
         .join('');
       const variants = new Set<string>();
@@ -65,7 +65,9 @@ function scrub(text: string, secrets: readonly string[]): string {
           const pct = Array.from(
             new TextEncoder().encode(ch),
             (b) =>
-              `%${[...b.toString(16).toUpperCase().padStart(2, '0')].map((d) => (/[0-9]/.test(d) ? d : `[${d.toLowerCase()}${d}]`)).join('')}`,
+              `%${Array.from(b.toString(16).toUpperCase().padStart(2, '0'))
+                .map((d) => (/[0-9]/.test(d) ? d : `[${d.toLowerCase()}${d}]`))
+                .join('')}`,
           ).join('');
           return `(?:${pct}|${S.escapeRegExp(ch)})`;
         }).join(''),
@@ -104,7 +106,8 @@ async function runDataDomainBuild(
 ) {
   const ver = await repo.platform.getDataDomainVersion(deps.db, versionId);
   if (!ver || ver.dataDomainId !== dataDomainId) {
-    return void deps.logger.warn({ dataDomainId, versionId }, 'data domain build job does not match version');
+    deps.logger.warn({ dataDomainId, versionId }, 'data domain build job does not match version');
+    return;
   }
   const claimed = await repo.platform.claimDataDomainVersionBuild(deps.db, versionId);
   if (!claimed) return;

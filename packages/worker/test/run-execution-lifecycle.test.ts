@@ -121,7 +121,7 @@ describe.skipIf(harness === null)('worker run execution lifecycle', () => {
 
     const ws = opt1?.workspaceDir ?? '';
     expect(await readFile(join(ws, '.claude', 'skills', oldSlug, 'SKILL.md'), 'utf8')).toContain('old body');
-    await expect(lstat(join(ws, '.mcp.json'))).rejects.toThrow(/ENOENT/);
+    expect(lstat(join(ws, '.mcp.json'))).rejects.toThrow(/ENOENT/);
 
     await h.db
       .delete(T.agentSkills)
@@ -142,7 +142,7 @@ describe.skipIf(harness === null)('worker run execution lifecycle', () => {
     const m2 = h.sbx.created.at(-1)?.extraMounts ?? [];
     expect(mountOf(m2, S.MEMORY_CONTAINER_DIR)?.readonly).toBe(true);
     expect(mountOf(m2, subMount)?.readonly).toBe(true);
-    await expect(lstat(join(ws, '.claude', 'skills', oldSlug))).rejects.toThrow(/ENOENT/);
+    expect(lstat(join(ws, '.claude', 'skills', oldSlug))).rejects.toThrow(/ENOENT/);
     expect(await readFile(join(ws, '.claude', 'skills', newSlug, 'SKILL.md'), 'utf8')).toContain('new body');
 
     await setMode('native_auto');
@@ -226,7 +226,7 @@ describe.skipIf(harness === null)('worker run execution lifecycle', () => {
     expect(await readFile(join(outBase, 'runs', fx.runId, 'files', 'report', 'summary.md'), 'utf8')).toBe(
       '# 最终报告\n',
     );
-    await expect(lstat(join(outBase, 'drafts', fx.runId))).rejects.toThrow(/ENOENT/);
+    expect(lstat(join(outBase, 'drafts', fx.runId))).rejects.toThrow(/ENOENT/);
 
     const stream = await h.readStream(fx.runId);
     expect(stream.map((e) => e.type)).toEqual([
@@ -575,7 +575,7 @@ describe.skipIf(harness === null)('worker run execution lifecycle', () => {
         throw new Error('parser crashed');
       },
     };
-    await expect(runIngest(badDeps, badDoc.job, new AbortController().signal)).rejects.toThrow('parser crashed');
+    expect(runIngest(badDeps, badDoc.job, new AbortController().signal)).rejects.toThrow('parser crashed');
     expect(await repo.knowledge.getDocument(h.db, badDoc.documentId)).toMatchObject({
       status: 'failed',
       currentVersionId: null,

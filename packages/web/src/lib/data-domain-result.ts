@@ -78,8 +78,13 @@ function dateValue(text: string): number | null {
   return Number.isFinite(ts) ? ts : null;
 }
 
-export const formatCell = (v: unknown): string =>
-  v == null ? '—' : typeof v === 'object' ? (JSON.stringify(v) ?? '') : String(v);
+export const formatCell = (v: unknown): string => {
+  if (v == null) return '—';
+  if (typeof v === 'string') return v;
+  if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint') return String(v);
+  if (typeof v === 'object') return JSON.stringify(v) ?? '';
+  return '';
+};
 
 export function suggestChartType(columns: string[], rows: unknown[][], dimIdx: number, measIdx: number): ChartType {
   const types = inferColumnTypes(columns, rows);
@@ -121,7 +126,14 @@ export function aggregateChartData(
   const groups = new Map<string, { label: string; values: number[] }>();
   for (const r of rows) {
     const d = r[dimIdx];
-    const k = d == null ? 'null' : typeof d === 'object' ? `json:${JSON.stringify(d)}` : `${typeof d}:${String(d)}`;
+    const k =
+      d == null
+        ? 'null'
+        : typeof d === 'string' || typeof d === 'number' || typeof d === 'boolean' || typeof d === 'bigint'
+          ? `${typeof d}:${String(d)}`
+          : typeof d === 'object'
+            ? `json:${JSON.stringify(d)}`
+            : `${typeof d}:`;
     const g = groups.get(k) ?? { label: formatCell(d), values: [] };
     const v = numVal(r[measIdx]);
     if (v !== null) g.values.push(v);

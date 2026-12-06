@@ -42,7 +42,7 @@ const stamp = () => {
 
 function parseArgs(argv) {
   const o = {
-    routes: [],
+    routes: /** @type {string[]} */ ([]),
     viewports: ['1440x900', '1200x900'],
     out: null,
     seed: 'minimal',
@@ -471,7 +471,13 @@ async function main() {
     return;
   }
   const env = readDotEnv();
-  const state = { services: [], dbName: null, dbUser: null, redisId: null, redisUrl: null };
+  const state = {
+    services: [],
+    dbName: /** @type {string | null} */ (null),
+    dbUser: null,
+    redisId: null,
+    redisUrl: null,
+  };
   activeOpts = opts;
   activeState = state;
   try {

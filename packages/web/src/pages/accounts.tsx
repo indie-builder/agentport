@@ -85,7 +85,7 @@ const nameField = z.string().superRefine((v, ctx) => {
 
 const createSchema = z.object({
   businessId: z.string().superRefine((v, ctx) => {
-    const n = [...v].length;
+    const n = Array.from(v).length;
     const msg =
       n === 0
         ? '请填写业务 ID。'

@@ -219,11 +219,13 @@ export const NATIVE_PLUGIN_TIMEOUT_MS = 120_000;
 export const NATIVE_PLUGIN_WAIT_TIMEOUT_MS = NATIVE_PLUGIN_TIMEOUT_MS + 30_000;
 const githubRepoRe = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._-]*$/;
 const CTRL_POINTS = new Set([0x7f, 0xa0, 0x1680, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff]);
-const hasWsOrCtrl = (v: string) =>
-  [...v].some((ch) => {
+const hasWsOrCtrl = (v: string) => {
+  for (const ch of v) {
     const c = ch.codePointAt(0) ?? 0;
-    return c <= 0x20 || (c >= 0x2000 && c <= 0x200a) || CTRL_POINTS.has(c);
-  });
+    if (c <= 0x20 || (c >= 0x2000 && c <= 0x200a) || CTRL_POINTS.has(c)) return true;
+  }
+  return false;
+};
 const nativeMarketplaceSchema = ne
   .max(500)
   .refine((v) => !hasWsOrCtrl(v), '市场来源不能包含空白或控制字符')

@@ -37,7 +37,7 @@ import { Switch } from '../../components/ui/switch.js';
 import { Textarea } from '../../components/ui/textarea.js';
 import { ToggleGroup, ToggleGroupItem } from '../../components/ui/toggle-group.js';
 import { cn } from '../../lib/cn.js';
-import { type AnyRenderer, childProps, isActionPlan, type RenderProps } from './shared.js';
+import { type AnyRenderer, childProps, isActionPlan, type RenderProps, str } from './shared.js';
 
 type Rules = Record<string, string | number | boolean | undefined>;
 type FieldWiring = {
@@ -233,7 +233,7 @@ function TextFieldControl({ multiline, props }: { multiline: boolean; props: Tex
     id: f.id,
     name: f.name,
     placeholder: props.placeholder ?? '',
-    value: f.value == null ? '' : String(f.value),
+    value: str(f.value),
     disabled: f.streaming,
     ...f.a11y,
     onChange: (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => f.setValue(e.target.value),

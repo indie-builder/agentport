@@ -290,18 +290,19 @@ export function parseOpenApiDocument(text: string): ParsedOpenApi {
 
       for (const p of merged.values()) {
         const pn = typeof p.name === 'string' ? p.name : '';
-        if (!pn) continue;
-        if (p.in === 'path') {
+        const pIn = typeof p.in === 'string' ? p.in : '';
+        if (!pn || !pIn) continue;
+        if (pIn === 'path') {
           pathProps[pn] = paramSchema(p, `${label}.${pn}`);
           required.push(pn);
-        } else if (p.in === 'query') {
+        } else if (pIn === 'query') {
           if (isRead) {
             payloadProps[pn] = paramSchema(p, `${label}.${pn}`);
             if (p.required === true) required.push(pn);
           } else warn(`${label}的 query 参数「${pn}」在 body 模式下无法表达，已忽略`);
-        } else if (p.in === 'header' || p.in === 'cookie') warn(`${label}的 ${p.in} 参数「${pn}」未建模，已忽略`);
-        else if (p.in === 'body') bodyParam = p;
-        else warn(`${label}的 ${p.in} 参数「${pn}」未支持，已忽略`);
+        } else if (pIn === 'header' || pIn === 'cookie') warn(`${label}的 ${pIn} 参数「${pn}」未建模，已忽略`);
+        else if (pIn === 'body') bodyParam = p;
+        else warn(`${label}的 ${pIn} 参数「${pn}」未支持，已忽略`);
       }
 
       if (isRead) {

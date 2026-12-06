@@ -499,7 +499,14 @@ export function DataTable<T extends RowData>({
                               <div className="min-w-0">
                                 {src?.cell
                                   ? src.cell(row.original)
-                                  : String((row.original as Record<string, unknown>)[cell.column.id] ?? '')}
+                                  : (() => {
+                                      const v = (row.original as Record<string, unknown>)[cell.column.id];
+                                      if (typeof v === 'string') return v;
+                                      if (typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint')
+                                        return String(v);
+                                      if (typeof v === 'object' && v !== null) return JSON.stringify(v) ?? '';
+                                      return '';
+                                    })()}
                               </div>
                             </div>
                           </TableCell>

@@ -56,7 +56,7 @@ export function PersonalMemoryPanel(p: {
   const restore = useRef(false);
 
   const content = edit ? edit.draft : (memory.data?.content ?? '');
-  const chars = [...content].length;
+  const chars = Array.from(content).length;
   const over = chars > PERSONAL_MEMORY_MAX_CHARS;
   const dirty = edit !== null && edit.draft !== memory.data?.content;
   const pending = save.isPending || rollback.isPending;

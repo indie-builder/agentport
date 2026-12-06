@@ -44,13 +44,18 @@ const cancelledResult = (n: string) =>
   errResult(`调用已取消：${n}。运行已结束或请求已断开；已发送的上游请求可能仍在处理。`);
 const policyDeniedResult = (n: string) => errResult(`禁止调用：${n}。该工具被策略禁止调用，请联系管理员。`);
 
+const paramString = (v: unknown): string =>
+  typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean' || typeof v === 'bigint'
+    ? String(v)
+    : (JSON.stringify(v) ?? '');
+
 function fillPath(template: string, args: Record<string, unknown>) {
   const rest = { ...args };
   let invalid: string | undefined;
   const path = template.replace(/\{([^{}]+)\}/g, (_m, key: string) => {
     const val = rest[key];
     delete rest[key];
-    const text = val === undefined ? '' : String(val);
+    const text = val === undefined ? '' : paramString(val);
     // encodeURIComponent 不转义点号，`..` 会被 URL 归一化后跳出工具声明的路径段。
     if (text === '.' || text === '..') {
       invalid ??= key;
@@ -81,14 +86,15 @@ async function callUpstream(
   });
   if (signal.aborted || (input.isRunActive && !(await input.isRunActive()))) return cancelledResult(tool.name);
 
-  const init: RequestInit = { method: tool.method, headers: { ...input.headers } };
+  const headers: Record<string, string> = { ...input.headers };
+  const init: RequestInit = { method: tool.method, headers };
   if (tool.paramsIn === 'query') {
     for (const [k, v] of Object.entries(filled.rest)) {
-      if (v !== undefined && v !== null) url.searchParams.set(k, typeof v === 'object' ? JSON.stringify(v) : String(v));
+      if (v !== undefined && v !== null) url.searchParams.set(k, paramString(v));
     }
   } else if (tool.method !== 'GET' && tool.method !== 'DELETE') {
     init.body = JSON.stringify(filled.rest);
-    init.headers = { ...init.headers, 'content-type': 'application/json' };
+    headers['content-type'] = 'application/json';
   }
 
   return runMcpExecution(async () => {

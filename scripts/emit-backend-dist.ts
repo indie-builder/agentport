@@ -1,4 +1,14 @@
-import { existsSync, mkdirSync, readdirSync, renameSync, rmdirSync, rmSync, statSync } from 'node:fs';
+import {
+  existsSync,
+  type FSWatcher,
+  mkdirSync,
+  readdirSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+  watch,
+} from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 
 import {
@@ -156,9 +166,19 @@ export async function emitBackendDist(opts: EmitBackendDistOptions = {}): Promis
   };
 }
 
-function parseCliArgs(argv: readonly string[]): EmitBackendDistOptions {
+interface CliOptions extends EmitBackendDistOptions {
+  watch?: boolean | undefined;
+}
+
+const WATCH_DEBOUNCE_MS = 60;
+
+const formatSummary = (res: EmitBackendDistResult) =>
+  `emit-backend-dist: ${res.packages.length} packages (${res.emitted} emitted, ${res.copied} copied, ${res.skipped} skipped, ${res.removed} removed) in ${res.durationMs}ms`;
+
+function parseCliArgs(argv: readonly string[]): CliOptions {
   let all = false;
   let force = false;
+  let watchMode = false;
   let packages: string[] | undefined;
 
   for (let i = 0; i < argv.length; i += 1) {
@@ -168,6 +188,8 @@ function parseCliArgs(argv: readonly string[]): EmitBackendDistOptions {
       all = true;
     } else if (arg === '--force') {
       force = true;
+    } else if (arg === '--watch') {
+      watchMode = true;
     } else if (arg === '--packages' || arg.startsWith('--packages=')) {
       const val = arg === '--packages' ? argv[++i] : arg.slice('--packages='.length);
       if (!val) throw new Error('[emit-backend-dist] --packages requires a comma-separated package list');
@@ -179,12 +201,107 @@ function parseCliArgs(argv: readonly string[]): EmitBackendDistOptions {
       throw new Error(`[emit-backend-dist] Unknown argument: ${arg}`);
     }
   }
-  return { all, force, packages };
+  return { all, force, watch: watchMode, packages };
+}
+
+async function watchBackendDist(opts: EmitBackendDistOptions): Promise<void> {
+  const root = resolve(opts.root ?? join(dirname(Bun.fileURLToPath(import.meta.url)), '..'));
+  const targetPackages = resolveTargetPackages(opts);
+  const dirtyPackages = new Set<string>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let inFlight: Promise<void> | undefined;
+  let pending = false;
+  let closed = false;
+  const watchers: FSWatcher[] = [];
+
+  const runOnce = async (initial: boolean) => {
+    if (closed) return;
+    if (inFlight) {
+      pending = true;
+      return;
+    }
+    const execute = async () => {
+      let logNext = initial;
+      try {
+        do {
+          pending = false;
+          let stepOpts: EmitBackendDistOptions;
+          if (logNext) {
+            stepOpts = { root, packages: targetPackages, force: opts.force };
+          } else {
+            const batch = [...dirtyPackages];
+            dirtyPackages.clear();
+            if (batch.length === 0) break;
+            stepOpts = { root, packages: batch, force: true };
+          }
+          try {
+            const res = await emitBackendDist(stepOpts);
+            if (logNext || res.emitted > 0 || res.copied > 0 || res.removed > 0) {
+              console.log(formatSummary(res));
+            }
+          } catch (err) {
+            console.error('[emit-backend-dist] watch emit failed:', err);
+          }
+          logNext = false;
+        } while ((pending || dirtyPackages.size > 0) && !closed);
+      } finally {
+        inFlight = undefined;
+      }
+    };
+    inFlight = execute();
+    await inFlight;
+  };
+
+  const scheduleEmit = (pkg: string) => {
+    if (closed) return;
+    dirtyPackages.add(pkg);
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = undefined;
+      void runOnce(false);
+    }, WATCH_DEBOUNCE_MS);
+  };
+
+  const shutdown = async () => {
+    if (closed) return;
+    closed = true;
+    if (timer) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    for (const w of watchers) w.close();
+    if (inFlight) {
+      await Promise.race([inFlight, Bun.sleep(2000)]);
+    }
+    process.exit(0);
+  };
+
+  process.on('SIGINT', () => {
+    void shutdown();
+  });
+  process.on('SIGTERM', () => {
+    void shutdown();
+  });
+
+  for (const pkg of targetPackages) {
+    const srcDir = join(root, 'packages', pkg, 'src');
+    if (!existsSync(srcDir)) continue;
+    const watcher = watch(srcDir, { recursive: true }, () => scheduleEmit(pkg)).on('error', (err) =>
+      console.error(`[emit-backend-dist] watch error (${pkg}):`, err),
+    );
+    watchers.push(watcher);
+  }
+
+  await runOnce(true);
+  console.log(`[emit-backend-dist] watching ${targetPackages.join(', ')}`);
 }
 
 if (import.meta.main) {
-  const res = await emitBackendDist(parseCliArgs(process.argv.slice(2)));
-  console.log(
-    `emit-backend-dist: ${res.packages.length} packages (${res.emitted} emitted, ${res.copied} copied, ${res.skipped} skipped, ${res.removed} removed) in ${res.durationMs}ms`,
-  );
+  const { watch: watchMode, ...emitOpts } = parseCliArgs(process.argv.slice(2));
+  if (watchMode) {
+    await watchBackendDist(emitOpts);
+  } else {
+    const res = await emitBackendDist(emitOpts);
+    console.log(formatSummary(res));
+  }
 }

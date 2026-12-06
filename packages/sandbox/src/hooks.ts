@@ -42,7 +42,7 @@ export function createPersonalMemoryHook(
       .text()
       .catch((e: unknown) => e);
     if (typeof content !== 'string') return fail(`个人记忆读取失败：${S.errorText(content)}`);
-    if ([...content].length > S.PERSONAL_MEMORY_MAX_CHARS) return fail(PERSONAL_LIMIT);
+    if (Array.from(content).length > S.PERSONAL_MEMORY_MAX_CHARS) return fail(PERSONAL_LIMIT);
     if (!content.trim()) return {};
     const hookSpecificOutput = {
       hookEventName: 'UserPromptSubmit' as const,

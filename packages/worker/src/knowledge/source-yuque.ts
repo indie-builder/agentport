@@ -42,9 +42,9 @@ const isPub = (s: string | number | undefined) => s !== undefined && String(s) =
 async function initYuque(config: K.SourceConfig, signal?: AbortSignal) {
   const raw = config.settings.repoId;
   const val = K.reqVal(raw, `yuque repoId must be a positive integer: ${String(raw)}`);
-  if (!/^[1-9]\d*$/.test(val)) throw new Error(`yuque repoId must be a positive integer: ${raw}`);
+  if (!/^[1-9]\d*$/.test(val)) throw new Error(`yuque repoId must be a positive integer: ${val}`);
   const parsed = Number(val);
-  if (!Number.isSafeInteger(parsed)) throw new Error(`yuque repoId is not a safe integer: ${raw}`);
+  if (!Number.isSafeInteger(parsed)) throw new Error(`yuque repoId is not a safe integer: ${val}`);
   const token = K.reqVal(config.credentials.apiToken, 'yuque credentials.apiToken is required');
   const base = trimSlash(config.url.trim() || YUQUE_API);
   const net = K.netOpts(config);

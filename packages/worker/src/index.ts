@@ -142,7 +142,7 @@ const baseSyncDone = syncStaleRuntimeEnvironments({
 const trustedHosts = cfg.KNOWLEDGE_PRIVATE_HOST_ALLOWLIST.split(',')
   .map((h) => h.trim())
   .filter(Boolean);
-const [kbRec, kbW, maintW, rteW, ddBuildW, ddEnrichW] = await Promise.all([
+const [kbRec, kbW, maintW, rteW] = await Promise.all([
   startKnowledgeReconciler(base),
   startKnowledgeWorker({
     ...base,
@@ -157,17 +157,17 @@ const [kbRec, kbW, maintW, rteW, ddBuildW, ddEnrichW] = await Promise.all([
   }),
   startMaintenanceWorker({ ...base, retain, workspacesDir: cfg.WORKSPACES_DIR }),
   startRuntimeEnvironmentBuildWorker({ ...base, sandboxImage: cfg.SANDBOX_IMAGE }),
-  startDataDomainBuildWorker({
-    ...base,
-    wrenRuntimeUrl: cfg.WREN_RUNTIME_URL,
-    secretKey: cfg.APP_SECRET_KEY,
-  }),
-  startDataDomainEnrichmentWorker({
-    ...base,
-    enrichModel: cfg.DATA_DOMAIN_ENRICH_MODEL,
-    anthropicBaseUrl: cfg.ANTHROPIC_BASE_URL,
-  }),
 ]);
+const ddBuildW = startDataDomainBuildWorker({
+  ...base,
+  wrenRuntimeUrl: cfg.WREN_RUNTIME_URL,
+  secretKey: cfg.APP_SECRET_KEY,
+});
+const ddEnrichW = startDataDomainEnrichmentWorker({
+  ...base,
+  enrichModel: cfg.DATA_DOMAIN_ENRICH_MODEL,
+  anthropicBaseUrl: cfg.ANTHROPIC_BASE_URL,
+});
 const probeW = registerSandboxProbe({
   ...sbxBase,
   secretKey: cfg.APP_SECRET_KEY,
