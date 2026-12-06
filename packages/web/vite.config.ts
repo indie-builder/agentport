@@ -100,17 +100,12 @@ export default defineConfig(({ mode }) => ({
             },
             {
               name: 'vendor-tanstack',
-              test: /[\\/]node_modules[\\/]@tanstack[\\/](?:react-router|router-core|react-query|query-core|react-table|table-core|react-store|store|history)[\\/]/,
+              test: /[\\/]node_modules[\\/]@tanstack[\\/](?:react-router|router-core|react-query|query-core|react-store|store|history)[\\/]/,
               priority: 40,
             },
             {
-              name: 'vendor-ui-sdk',
-              test: /[\\/]node_modules[\\/]@ui-sdk[\\/](?:core|react)[\\/]/,
-              priority: 30,
-            },
-            {
               name: 'vendor-markdown',
-              test: /[\\/]node_modules[\\/](?:@streamdown[\\/]|@shikijs[\\/](?!langs[\\/]|themes[\\/])|streamdown|shiki|parse5|marked|micromark|mdast|hast|rehype|remark|unified|oniguruma|remend|entities|property-information|unist-util-|vfile|trough|zwitch|stringify-entities|character-entities-|comma-separated-tokens|space-separated-tokens|web-namespaces|html-void-elements|ccount|escape-string-regexp|markdown-table|longest-streak|estree-util-|inline-style-parser|style-to-object|trim-lines|bail|extend|is-plain-obj|devlop|decode-named-character-reference|html-url-attributes|@ungap[\\/]structured-clone|regex|tailwind-merge)/,
+              test: /[\\/]node_modules[\\/](?:streamdown|parse5|marked|micromark|mdast|hast|rehype|remark|unified|remend|entities|property-information|unist-util-|vfile|trough|zwitch|stringify-entities|character-entities-|comma-separated-tokens|space-separated-tokens|web-namespaces|html-void-elements|ccount|escape-string-regexp|markdown-table|longest-streak|estree-util-|inline-style-parser|style-to-object|trim-lines|bail|extend|is-plain-obj|devlop|decode-named-character-reference|html-url-attributes|@ungap[\\/]structured-clone|tailwind-merge)/,
               priority: 20,
               includeDependenciesRecursively: false,
             },

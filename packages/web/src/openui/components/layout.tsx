@@ -1,6 +1,5 @@
 import { useIsStreaming, useTriggerAction } from '@openuidev/react-lang';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
-import { CircleDot, icons, type LucideIcon } from 'lucide-react';
 import * as React from 'react';
 
 import { Markdown } from '../../components/markdown.js';
@@ -19,6 +18,7 @@ import {
   TimelineTitle,
 } from '../../components/ui/timeline.js';
 import { cn } from '../../lib/cn.js';
+import { resolveOpenUiIcon } from './icon-registry.js';
 import {
   type AnyRenderer,
   asArray,
@@ -35,11 +35,6 @@ import {
   ValueText,
 } from './shared.js';
 
-const CATEGORY_FALLBACKS = Object.fromEntries(
-  'accessibility:Accessibility,account:User,animals:Cat,arrows:ArrowRight,brands:Box,buildings:Building,charts:ChartLine,communication:MessageSquare,connectivity:Wifi,cursors:MousePointer,design:Palette,development:Code,devices:Smartphone,emoji:FaceSlightlySmiling,files:File,finance:DollarSign,food-beverage:CookingPot,gaming:Gamepad,home:House,layout:LayoutGrid,mail:Mail,math:Calculator,medical:HeartPulse,multimedia:ListMusic,nature:TreePine,navigation:MapPin,notifications:Bell,people:Users,photography:Camera,science:Microscope,seasons:Sun,security:Shield,shapes:Circle,shopping:ShoppingCart,social:Share2,sports:Trophy,sustainability:Leaf,text:Type,time:Clock,tools:Wrench,transportation:Car,travel:Plane,weather:Cloud'
-    .split(',')
-    .map((p) => p.split(':') as [string, string]),
-);
 const ICON_BADGE_TONES = {
   neutral: 'bg-chip text-fg',
   info: 'bg-chip text-fg',
@@ -51,19 +46,8 @@ const ICON_BADGE_TONES = {
   soft: 'bg-chip text-muted-foreground',
 } as const;
 
-const lookupIcon = (n: string): LucideIcon | undefined =>
-  Object.hasOwn(icons, n) ? icons[n as keyof typeof icons] : undefined;
-
 function IconRenderer({ props }: RenderProps<{ name: string; category?: string }>) {
-  const raw = String(props.name ?? '');
-  const pascal = raw
-    .trim()
-    .split(/[-_\s]+/)
-    .filter(Boolean)
-    .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
-    .join('');
-  const fb = props.category ? CATEGORY_FALLBACKS[props.category.trim().toLowerCase()] : undefined;
-  const Icon = lookupIcon(pascal) ?? lookupIcon(raw) ?? (fb ? lookupIcon(fb) : undefined) ?? CircleDot;
+  const Icon = resolveOpenUiIcon(String(props.name ?? ''), props.category);
   return <Icon aria-hidden="true" />;
 }
 

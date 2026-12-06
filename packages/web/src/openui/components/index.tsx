@@ -1,14 +1,49 @@
-import type { ComponentType } from 'react';
+import { type ComponentType, lazy, Suspense } from 'react';
 
 import { CARD_RENDERERS } from './cards.js';
-import { CHART_RENDERERS } from './charts.js';
 import { CONTENT_RENDERERS } from './content.js';
 import { DATA_RENDERERS } from './data.js';
 import { FORM_RENDERERS } from './forms.js';
 import { LAYOUT_RENDERERS } from './layout.js';
 import type { AnyRenderer, RenderProps } from './shared.js';
 
+const CHART_NAMES = [
+  'BarChart',
+  'LineChart',
+  'AreaChart',
+  'HorizontalBarChart',
+  'RadarChart',
+  'PieChart',
+  'RadialChart',
+  'SingleStackedBarChart',
+  'ScatterChart',
+] as const;
+
+type ChartName = (typeof CHART_NAMES)[number];
+
+let chartsPromise: Promise<typeof import('./charts.js')> | undefined;
+const loadCharts = () => (chartsPromise ??= import('./charts.js'));
+const CHART_FALLBACK = <div className="h-48 animate-pulse rounded-lg bg-sunken" />;
+
 const NULL: AnyRenderer = () => null;
+
+const lazyChart = (name: ChartName): AnyRenderer => {
+  const LazyChart = lazy<AnyRenderer>(async () => {
+    const { CHART_RENDERERS } = await loadCharts();
+    return { default: CHART_RENDERERS[name] ?? NULL };
+  });
+  return function LazyChartShell(props: RenderProps<never>) {
+    return (
+      <Suspense fallback={CHART_FALLBACK}>
+        <LazyChart {...props} />
+      </Suspense>
+    );
+  };
+};
+
+const LAZY_CHART_RENDERERS: Record<string, AnyRenderer> = Object.fromEntries(
+  CHART_NAMES.map((name) => [name, lazyChart(name)]),
+);
 const NULL_NAMES =
   'Series,Slice,Point,ScatterSeries,Col,SnippetCardItem,OverviewCardItem,ContextCardItem,CompositeCardItem,VisualCardItem,TabItem,AccordionItem,SectionItem,StepsItem,ListItem,FollowUpItem,SelectItem,CheckBoxItem,RadioItem,SwitchItem,ChipItem,OptionCard'.split(
     ',',
@@ -17,7 +52,7 @@ const NULL_NAMES =
 export const OPENUI_RENDERERS: Record<string, ComponentType<RenderProps<unknown>>> = {
   ...Object.fromEntries(NULL_NAMES.map((name) => [name, NULL])),
   ...CONTENT_RENDERERS,
-  ...CHART_RENDERERS,
+  ...LAZY_CHART_RENDERERS,
   ...DATA_RENDERERS,
   ...CARD_RENDERERS,
   ...LAYOUT_RENDERERS,

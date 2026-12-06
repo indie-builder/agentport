@@ -146,7 +146,7 @@
         "@orpc/client": "1.17.3",
         "@orpc/openapi-client": "1.17.3",
         "@shadcn/react": "^0.3.1",
-        "@streamdown/code": "2.0.1",
+        "@shikijs/langs": "4.6.0",
         "@tanstack/react-query": "5.108.5",
         "@tanstack/react-router": "1.170.46",
         "@tanstack/react-table": "9.3.1",
@@ -160,6 +160,7 @@
         "react-dom": "19.3.1",
         "react-hook-form": "7.92.0",
         "recharts": "3.11.3",
+        "shiki": "4.6.0",
         "streamdown": "2.8.1",
         "zod": "catalog:",
         "zustand": "^5.1.0",
@@ -1010,8 +1011,6 @@
     "@standard-schema/spec": ["@standard-schema/spec@1.1.0", "https://registry.npmmirror.com/@standard-schema/spec/-/spec-1.1.0.tgz", {}, "sha512-l2aFy5jALhniG5HgqrD6jXLi/rUWrKvqN/qJx6yoJsgKhblVd+iqqU4RCXavm/jPityDo5TCvKMnpjKnOriy0w=="],
 
     "@standard-schema/utils": ["@standard-schema/utils@0.3.0", "https://registry.npmmirror.com/@standard-schema/utils/-/utils-0.3.0.tgz", {}, "sha512-e7Mew686owMaPJVNNLs55PUvgz371nKgwsc4vxE49zsODpJEnxgxRo2y/OKrqueavXgZNMDVj3DdHFlaSAeU8g=="],
-
-    "@streamdown/code": ["@streamdown/code@2.0.1", "https://registry.npmmirror.com/@streamdown/code/-/code-2.0.1.tgz", { "dependencies": { "shiki": "^4.6.0" }, "peerDependencies": { "react": "^18.0.0 || ^19.0.0" } }, "sha512-7CVujSN7++vwC7ipvWYpMf8WFZjaNtDHd6RGnC0yNsbRQ11nOkfpr+fZOhJmI+kxWk+K9F5Bcjm4b5jLEbsnDQ=="],
 
     "@tabby_ai/hijri-converter": ["@tabby_ai/hijri-converter@1.0.5", "https://registry.npmmirror.com/@tabby_ai/hijri-converter/-/hijri-converter-1.0.5.tgz", {}, "sha512-r5bClKrcIusDoo049dSL8CawnHR6mRdDwhlQuIgZRNty68q0x8k3Lf1BtPAMxRf/GgnHBnIO4ujd3+GQdLWzxQ=="],
 

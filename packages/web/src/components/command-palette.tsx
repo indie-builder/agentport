@@ -2,9 +2,8 @@ import type { AuthMe } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { useNavigate } from '@tanstack/react-router';
 import * as C from '@ui-sdk/react/command';
-import { useShortcut, useShortcutHint } from '@ui-sdk/react/shortcuts';
 import { Search } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 
 import {
   BUILD_MENU,
@@ -24,7 +23,6 @@ import { Button } from './ui/button.js';
 import { Dialog, DialogContent, DialogTitle } from './ui/dialog.js';
 import { Input } from './ui/input.js';
 
-const OPEN_EVENT = 'command-palette:open';
 const SOURCES: readonly { label: string; items: readonly MenuItem[] }[] = [
   { label: '工作', items: WORK_MENU },
   { label: '资源', items: RESOURCE_MENU },
@@ -39,9 +37,16 @@ const ICON_CLS = 'flex size-4 shrink-0 items-center justify-center text-muted-fo
 const KBD_CLS =
   'inline-flex h-[22px] min-w-[22px] items-center justify-center rounded-tag border border-line bg-sunken px-1.5 font-mono text-2xs leading-none text-fg';
 
-export function CommandPalette({ me }: { me: AuthMe | undefined }) {
+export function CommandPalette({
+  me,
+  open,
+  onOpenChange,
+}: {
+  me: AuthMe | undefined;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
   const navigate = useNavigate();
-  const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const composing = useRef(false);
   const dq = useDebouncedValue(query.trim().slice(0, 128), 200);
@@ -55,13 +60,6 @@ export function CommandPalette({ me }: { me: AuthMe | undefined }) {
     items: (search.data?.items ?? []).filter((i) => i.kind === kind),
   })).filter((g) => g.items.length > 0);
 
-  useShortcut('mod+k', () => setOpen(true), { description: '打开命令面板' });
-  useEffect(() => {
-    const show = () => setOpen(true);
-    window.addEventListener(OPEN_EVENT, show);
-    return () => window.removeEventListener(OPEN_EVENT, show);
-  }, []);
-
   const seen = new Set<string>();
   const groups = SOURCES.map((g) => ({
     label: g.label,
@@ -74,7 +72,7 @@ export function CommandPalette({ me }: { me: AuthMe | undefined }) {
   })).filter((g) => g.items.length > 0);
 
   const changeOpen = (next: boolean) => {
-    setOpen(next);
+    onOpenChange(next);
     if (!next) setQuery('');
   };
 
@@ -250,25 +248,5 @@ export function CommandPalette({ me }: { me: AuthMe | undefined }) {
         </C.Command>
       </DialogContent>
     </Dialog>
-  );
-}
-
-export function CommandPaletteTrigger() {
-  const hint = useShortcutHint('mod+k');
-  return (
-    <Button
-      variant="nav"
-      size="nav"
-      aria-label={`搜索（${hint.text}）`}
-      aria-keyshortcuts={hint.ariaKeyshortcuts}
-      onClick={() => window.dispatchEvent(new CustomEvent(OPEN_EVENT))}
-      className="w-full"
-    >
-      <span className="flex w-full min-w-0 items-center gap-2.5">
-        <Search aria-hidden="true" className="shrink-0" />
-        <span className="truncate">搜索…</span>
-        <span className="ml-auto shrink-0 text-xs text-muted-foreground">{hint.text}</span>
-      </span>
-    </Button>
   );
 }

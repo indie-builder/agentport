@@ -1,9 +1,10 @@
-import { code, type ThemeInput } from '@streamdown/code';
 import { Button as ButtonPrimitive } from '@ui-sdk/react/button';
 import { type ComponentProps, memo, useDeferredValue, useMemo } from 'react';
+import type { ThemeRegistration } from 'shiki/core';
 import { type Components, defaultRehypePlugins, defaultRemarkPlugins, Streamdown } from 'streamdown';
 
 import { cn } from '../lib/cn.js';
+import { createCodeHighlighter } from './code-highlighter.js';
 
 const TOKEN_SCOPES: [string[], string][] = [
   [['comment', 'string.quoted.docstring.multi'], 'token-comment'],
@@ -69,7 +70,7 @@ const TOKEN_SCOPES: [string[], string][] = [
   [['markup.underline.link', 'punctuation.definition.metadata.markdown', 'meta.link.inline.markdown'], 'token-link'],
 ];
 
-const grayscaleTheme = (name: string): ThemeInput => ({
+const grayscaleTheme = (name: string): ThemeRegistration => ({
   name,
   type: 'light',
   colors: {
@@ -82,11 +83,11 @@ const grayscaleTheme = (name: string): ThemeInput => ({
   })),
 });
 
-const SHIKI_THEMES: [ThemeInput, ThemeInput] = [
+const SHIKI_THEMES: [ThemeRegistration, ThemeRegistration] = [
   grayscaleTheme('agentport-grayscale-light'),
   grayscaleTheme('agentport-grayscale-dark'),
 ];
-const PLUGINS = { code };
+const PLUGINS = { code: createCodeHighlighter({ themes: SHIKI_THEMES }) };
 const LINK_CLS = 'break-words font-medium text-link underline decoration-line-strong underline-offset-2';
 const CODE_CLS =
   '[&_p]:whitespace-pre-wrap [&_[data-streamdown=inline-code]]:bg-code [&_[data-streamdown=code-block]]:rounded-card [&_[data-streamdown=code-block]]:border-code-block-border [&_[data-streamdown=code-block]]:bg-code-block [&_[data-streamdown=code-block]]:text-code-block-fg [&_[data-streamdown=code-block-body]]:border-code-block-border [&_[data-streamdown=code-block-body]]:bg-transparent';

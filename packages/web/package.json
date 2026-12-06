@@ -30,7 +30,7 @@
     "@orpc/client": "1.17.3",
     "@orpc/openapi-client": "1.17.3",
     "@shadcn/react": "^0.3.1",
-    "@streamdown/code": "2.0.1",
+    "@shikijs/langs": "4.6.0",
     "@tanstack/react-query": "5.108.5",
     "@tanstack/react-router": "1.170.46",
     "@tanstack/react-table": "9.3.1",
@@ -42,6 +42,7 @@
     "react-dom": "19.3.1",
     "react-hook-form": "7.92.0",
     "recharts": "3.11.3",
+    "shiki": "4.6.0",
     "streamdown": "2.8.1",
     "zod": "catalog:",
     "zustand": "^5.1.0"

@@ -1,5 +1,4 @@
-import { ariaKeyshortcuts, formatShortcut, shortcuts, useShortcut } from '@ui-sdk/react/shortcuts';
-import { useState } from 'react';
+import { ariaKeyshortcuts, formatShortcut, type shortcuts } from '@ui-sdk/react/shortcuts';
 
 import { DialogShell } from './dialog-shell.js';
 import { Dialog } from './ui/dialog.js';
@@ -26,19 +25,15 @@ const LABELS: Record<string, string> = {
   End: 'End',
 };
 
-export function KeyboardShortcutsDialog() {
-  const [open, setOpen] = useState(false);
-  const [items, setItems] = useState<ReturnType<typeof shortcuts.list>>([]);
-
-  useShortcut(
-    'shift+?',
-    () => {
-      setItems(shortcuts.list());
-      setOpen(true);
-    },
-    { description: '键盘快捷键' },
-  );
-
+export function KeyboardShortcutsDialog({
+  open,
+  onOpenChange,
+  items,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  items: ReturnType<typeof shortcuts.list>;
+}) {
   const groups = [
     {
       title: '全局',
@@ -55,7 +50,7 @@ export function KeyboardShortcutsDialog() {
   ].filter((g) => g.items.length > 0);
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogShell title="键盘快捷键">
         <div className="flex flex-col gap-4">
           {groups.map((g) => (

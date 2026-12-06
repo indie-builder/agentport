@@ -1,9 +1,9 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router';
-import { useShortcut } from '@ui-sdk/react/shortcuts';
-import { ArrowLeft, Bell, ChevronDown, LogOut, Menu, PanelLeftClose, Wrench, X } from 'lucide-react';
+import { shortcuts, useShortcut, useShortcutHint } from '@ui-sdk/react/shortcuts';
+import { ArrowLeft, Bell, ChevronDown, LogOut, Menu, PanelLeftClose, Search, Wrench, X } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 
 import {
   authenticated,
@@ -22,8 +22,6 @@ import { cn } from '../lib/cn.js';
 import { logoutAccount, meQuery, useUnreadNotificationCount } from '../lib/queries.js';
 import { readStorage, writeStorage } from '../lib/storage.js';
 import { animateBrand, Brand } from './brand.js';
-import { CommandPalette, CommandPaletteTrigger } from './command-palette.js';
-import { KeyboardShortcutsDialog } from './keyboard-shortcuts-dialog.js';
 import { Page, PageBody, PageHeader, PageTopbar } from './page.js';
 import { EmptyState } from './states.js';
 import { Button, buttonVariants } from './ui/button.js';
@@ -45,6 +43,11 @@ const AVATAR_TONES = [
   'bg-avatar-5',
   'bg-avatar-6',
 ] as const;
+
+const LazyCommandPalette = lazy(() => import('./command-palette.js').then((m) => ({ default: m.CommandPalette })));
+const LazyKeyboardShortcutsDialog = lazy(() =>
+  import('./keyboard-shortcuts-dialog.js').then((m) => ({ default: m.KeyboardShortcutsDialog })),
+);
 
 function pickAvatarTone(seed: string): string {
   let n = 0;
@@ -211,6 +214,12 @@ export function AppShell() {
   const [previewing, setPreviewing] = useState(false);
   const [mobileOpen, setMobileOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteMounted, setPaletteMounted] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [shortcutsMounted, setShortcutsMounted] = useState(false);
+  const [shortcutItems, setShortcutItems] = useState<ReturnType<typeof shortcuts.list>>([]);
+  const searchHint = useShortcutHint('mod+k');
   const pointerInSidebar = useRef(false);
   const sidebarLogo = useRef<HTMLButtonElement>(null);
   const sidebarToggle = useRef<HTMLButtonElement>(null);
@@ -256,6 +265,18 @@ export function AppShell() {
     sidebarToggle.current?.focus();
   }, [sidebarMode]);
 
+  const openPalette = () => {
+    setPaletteMounted(true);
+    setPaletteOpen(true);
+  };
+  const openShortcuts = () => {
+    setShortcutItems(shortcuts.list());
+    setShortcutsMounted(true);
+    setShortcutsOpen(true);
+  };
+
+  useShortcut(user ? 'mod+k' : null, openPalette, { description: '打开命令面板' });
+  useShortcut(user ? 'shift+?' : null, openShortcuts, { description: '键盘快捷键' });
   useShortcut(preview && !mobileOpen && !accountOpen ? 'escape' : null, () => {
     if (document.activeElement === sidebarLogo.current) sidebarToggle.current?.focus();
     setPreviewing(false);
@@ -434,7 +455,20 @@ export function AppShell() {
               '[&>button]:size-8 [&>button]:justify-center [&>button]:rounded-tag [&>button]:p-0 [&>button>span]:hidden',
           )}
         >
-          <CommandPaletteTrigger />
+          <Button
+            variant="nav"
+            size="nav"
+            aria-label={`搜索（${searchHint.text}）`}
+            aria-keyshortcuts={searchHint.ariaKeyshortcuts}
+            onClick={openPalette}
+            className="w-full"
+          >
+            <span className="flex w-full min-w-0 items-center gap-2.5">
+              <Search aria-hidden="true" className="shrink-0" />
+              <span className="truncate">搜索…</span>
+              <span className="ml-auto shrink-0 text-xs text-muted-foreground">{searchHint.text}</span>
+            </span>
+          </Button>
         </div>
         <nav
           aria-label="主导航"
@@ -704,8 +738,16 @@ export function AppShell() {
           )}
         </main>
       </div>
-      <CommandPalette me={me.data} />
-      <KeyboardShortcutsDialog />
+      {paletteMounted && (
+        <Suspense fallback={null}>
+          <LazyCommandPalette me={me.data} open={paletteOpen} onOpenChange={setPaletteOpen} />
+        </Suspense>
+      )}
+      {shortcutsMounted && (
+        <Suspense fallback={null}>
+          <LazyKeyboardShortcutsDialog open={shortcutsOpen} onOpenChange={setShortcutsOpen} items={shortcutItems} />
+        </Suspense>
+      )}
     </div>
   );
 }
