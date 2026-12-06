@@ -8,7 +8,7 @@
 
 - **密钥与首启初始化**：`APP_SECRET_KEY` 与 `JWT_SECRET` 须持久化（前者在 `api` 与 `worker` 间必须一致，丢失将无法解密已入库 MCP 凭据；后者为 better-auth 会话签名密钥）。`ADMIN_PASSWORD` 与 `RETAIN_*` 仅首次启动分别初始化 `platform_bootstrap` 与 `platform_settings`，后续不覆盖已有账户或运维设置（开发弱口令需 `ALLOW_WEAK_ADMIN_PASSWORD=true`）。
 - **连接池与反代 Cookie**：`api` 与 `worker` 的 `DB_POOL_MAX` 之和不可逼近 Postgres `max_connections=300`；`CORS_ORIGINS` 须按浏览器 Origin 配置，反代后设 `TRUST_PROXY=1` 以免生产 `Secure` Cookie 被拒。
-- **网关回环与运行时超时**：容器内 worker 自动把 `ANTHROPIC_BASE_URL` 的 loopback 改写为 `host.docker.internal`（宿主直跑不改写）；`AGENT_TIMEOUT_MS` 仅作孤儿 run 对账基准，真实执行超时取 `agent.timeoutMs`。
+- **网关回环与运行时超时**：`api`/`worker` 服务已配置 `host.docker.internal:host-gateway`；容器内 worker 自动把 `ANTHROPIC_BASE_URL` 的 loopback 改写为 `host.docker.internal`（宿主直跑不改写）；`AGENT_TIMEOUT_MS` 仅作孤儿 run 对账基准，真实执行超时取 `agent.timeoutMs`。
 - **沙盒出站与可选服务**：`SANDBOX_EGRESS` 默认 `open`（不隔离出站），`proxy` 必须配 `HTTPS_PROXY`/`HTTP_PROXY` 否则 worker fail-closed，`none` 断网；`DOCLING_URL`（`--profile docling`）与 `WREN_RUNTIME_URL`（`--profile wren`）按需启用；4 组 `*_PRIVATE_HOST_ALLOWLIST` 彼此独立，仅接受精确 `host` 或 `host:port`。
 - **存储与 UID 约束**：Compose 中 api/worker/sandbox 同为 uid 1000，命名卷 `workspaces`/`knowledgedata` 由 `init` 服务 `chown 1000:1000`；`agent-memory/`（0700）与 `conversation-inputs/`（0700/0600）在 Linux 宿主不同 UID 直跑 `bun run dev` 时容器内可能无权限，需持久记忆/附件时请用 Compose。
 
@@ -21,7 +21,7 @@
 - 沙盒镜像单独构建：`docker build --target sandbox -t agentport/sandbox:dev .`（或 `bun run --filter @agentport/sandbox image`），必须从仓库根 context 构建。
 - **Docker socket 风险**：Compose 中 worker 挂载 `/var/run/docker.sock`（Linux 按需设 `DOCKER_GID`），等价宿主 root，仅适合单机自用；升级路径见 [SECURITY.md](SECURITY.md)。
 
-### 2.3 本地开发
+### 2.2 本地开发
 
 ```bash
 bun install && bun run build
@@ -68,11 +68,12 @@ bun run dev                                 # 打开 Portless 输出地址（默
 | 数据库连接耗尽 | 过多 `idle in transaction` 或 `DB_POOL_MAX` 总和逼近 `max_connections=300` | 查 `pg_stat_activity` 终止僵死事务；按需调 `DB_POOL_MAX` |
 | 磁盘或 Redis 内存增长 | 构建缓存/悬空镜像、旧备份、过期流或未清理日志 | `docker builder prune`；核查 `backups/` 与 `maintenance`；查 Redis 大 key（避免全库 `KEYS *`） |
 | 无法登录（429 / Cookie 丢） | 触发 10/min 限流，或生产 HTTP + 非 localhost 导致 `Secure` Cookie 被拒 | 走 `http://localhost` 或 HTTPS；反代设 `TRUST_PROXY=1`；本地排障可临时 `RATE_LIMIT_DISABLED=1` |
-| 本地自建模型网关不通 | `ANTHROPIC_BASE_URL` 指向宿主回环或端口未映射到宿主 | 容器内 worker 自动将 `127.0.0.1` 改写为 `host.docker.internal`；改 `MODEL_PROXY_PORT` 时同步改 compose `ports` |
+| 本地自建模型网关不通 | `ANTHROPIC_BASE_URL` 指向宿主回环、端口未映射，或 Linux Compose 下沙盒走 `bridge` 访问 `127.0.0.1:3426` | 容器内 worker 自动将 `127.0.0.1` 改写为 `host.docker.internal`（依赖 `host-gateway`）；`docker-compose.yml` 依契约将 `MODEL_PROXY_PORT` 仅绑定 `127.0.0.1`（Linux 宿主上 `--network bridge` 沙盒的 `host.docker.internal` 指向 `docker0` 网关而非 `127.0.0.1`，如需 Linux Compose 容器化运行模型代理须宿主机运行 worker 或外挂代理网络）；改 `MODEL_PROXY_PORT` 时同步改 compose `ports` |
 
 ## 6. 测试运行前提与隔离
 
-### 9.2 后端集成测试与 E2E
+<a id="92-后端集成测试与-e2e"></a>
+### 6.1 后端集成测试与 E2E
 
 - **前端静态与视觉验收**：`bun run --filter @agentport/web typecheck`、`build`、`lint:focus`、`lint:design`、`bun run visual:shots --full --route <路径>`（无需共享 PG/Redis）。
 - **后端功能测试（`bun run test` / `test:sharded`）**：`scripts/test-backend.ts` / `scripts/test-backend-sharded.ts` 仅借 `.env` 的 `DATABASE_URL` 作为管理连接，纯单测零容器直跑；集成测试由 `packages/worker/test/global-setup.ts` 与 `packages/worker/test/isolated-db.ts` 基于迁移哈希模板库单连接批量建 / 并行删隔离 PG 库，并优先复用持久化测试 Redis 容器 `agentport_backend_test_redis`（DB 1..15 原子槽位租约，退出即清空归还；槽位占满或超额时回落临时容器，可用 `bun run test:clean` 清理），不碰开发库与共享 Redis、无需停 worker。PG/Docker 不可用时对应集成套件将报错提示缺失基础设施；`bun run test:watch` 会话内复用同一隔离资源。

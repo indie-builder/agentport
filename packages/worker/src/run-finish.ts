@@ -109,7 +109,7 @@ export async function notifyRunTerminal(
     let schedRecipient: string | null = null;
     if (row.trigger === 'schedule' && row.scheduleId !== null) {
       const sched = await repo.ops.getSchedule(db, row.scheduleId);
-      schedRecipient = sched?.createdBy ?? row.initiatedBy;
+      schedRecipient = sched?.executeAsBusinessId ?? row.initiatedBy;
       if (schedRecipient) {
         await repo.notifications.createScheduleFailedNotification(db, {
           businessId: schedRecipient,

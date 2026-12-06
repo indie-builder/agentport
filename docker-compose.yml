@@ -83,6 +83,7 @@ services:
     restart: unless-stopped
     logging: *default-logging
     stop_grace_period: 30s
+    extra_hosts: ['host.docker.internal:host-gateway']
     env_file: .env
     environment:
       NODE_ENV: production
@@ -115,6 +116,7 @@ services:
     logging: *default-logging
     stop_grace_period: 30s
     command: ['bun', 'packages/worker/dist/index.js']
+    extra_hosts: ['host.docker.internal:host-gateway']
     env_file: .env
     environment:
       NODE_ENV: production
@@ -128,7 +130,10 @@ services:
       KNOWLEDGE_WIKI_MODEL: ${KNOWLEDGE_WIKI_MODEL:-}
       KNOWLEDGE_SUMMARY_MODEL: ${KNOWLEDGE_SUMMARY_MODEL:-}
       EVAL_JUDGE_MODEL: ${EVAL_JUDGE_MODEL:-}
+      DATA_DOMAIN_ENRICH_MODEL: ${DATA_DOMAIN_ENRICH_MODEL:-}
       KNOWLEDGE_PRIVATE_HOST_ALLOWLIST: ${KNOWLEDGE_PRIVATE_HOST_ALLOWLIST:-}
+      MODEL_PROVIDER_PRIVATE_HOST_ALLOWLIST: ${MODEL_PROVIDER_PRIVATE_HOST_ALLOWLIST:-}
+      WEBHOOK_PRIVATE_HOST_ALLOWLIST: ${WEBHOOK_PRIVATE_HOST_ALLOWLIST:-}
       HOST_WORKSPACES_DIR: ${HOST_WORKSPACES_DIR:-/var/lib/docker/volumes/agentport_workspaces/_data}
       SANDBOX_IMAGE: ${SANDBOX_IMAGE:-agentport/sandbox:dev}
       SANDBOX_IDLE_TIMEOUT_MS: ${SANDBOX_IDLE_TIMEOUT_MS:-300000}

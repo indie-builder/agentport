@@ -20,7 +20,8 @@ check() {
 for p in /health/live /health/ready; do check GET "$p" 200; done
 [ -n "$ADMIN_PASSWORD" ] || fail "ADMIN_PASSWORD 未设置"
 
-status="$(curl -sS -D "$HEADER_FILE" -o "$BODY_FILE" -w '%{http_code}' -X POST "$BASE_URL/api/auth/login" -H 'content-type: application/json' -d "$(printf '{"username":"%s","password":"%s"}' "$ADMIN_USER" "$ADMIN_PASSWORD")")" || fail "POST /api/auth/login 请求失败"
+LOGIN_BODY="$(ADMIN_USER="$ADMIN_USER" ADMIN_PASSWORD="$ADMIN_PASSWORD" bun -e 'console.log(JSON.stringify({username:process.env.ADMIN_USER,password:process.env.ADMIN_PASSWORD}))')" || fail "生成登录请求体失败"
+status="$(curl -sS -D "$HEADER_FILE" -o "$BODY_FILE" -w '%{http_code}' -X POST "$BASE_URL/api/auth/login" -H 'content-type: application/json' -d "$LOGIN_BODY")" || fail "POST /api/auth/login 请求失败"
 [ "$status" = 200 ] || fail "登录失败（$status）：$(cat "$BODY_FILE")"
 COOKIE="$(sed -n 's/^[Ss]et-[Cc]ookie: *\([^;]*\).*/\1/p' "$HEADER_FILE")"
 [ -n "$COOKIE" ] || fail "登录响应没有 Set-Cookie"

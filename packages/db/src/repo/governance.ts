@@ -546,7 +546,7 @@ export async function handoverChecklist(db: DbHandle, businessId: string) {
       .select({ id: asch.id, name: asch.name, agentName: ag.name, agentId: asch.agentId })
       .from(asch)
       .innerJoin(ag, eq(ag.id, asch.agentId))
-      .where(or(eq(asch.createdBy, businessId), eq(asch.executeAsBusinessId, businessId)))
+      .where(eq(asch.executeAsBusinessId, businessId))
       .orderBy(asc(asch.name)),
     db
       .select({ id: dep.id, name: dep.name, isManager: dm.isManager })

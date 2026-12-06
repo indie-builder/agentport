@@ -111,7 +111,7 @@ async function enqueueRun(
     }
     await repo.notifications
       .createScheduleFailedNotification(db, {
-        businessId: sched.createdBy,
+        businessId: sched.executeAsBusinessId,
         scheduleId: sched.id,
         runId: job.runId,
         title: '定时任务触发失败',

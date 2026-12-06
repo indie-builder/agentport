@@ -14,7 +14,18 @@ done
 BASE_URL="${BASE_URL:-http://localhost:3000}"
 SANDBOX_IMAGE="${SANDBOX_IMAGE:-agentport/sandbox:dev}"
 fail() { echo "UP FAIL: $*" >&2; exit 1; }
-env_get() { sed -n "s/^$1=//p" .env | tail -n 1; }
+env_get() {
+  KEY="$1" bun -e '
+    const k=process.env.KEY; let v="";
+    for(const raw of (await Bun.file(".env").text()).split(/\r?\n/)){
+      const line=raw.replace(/^\s*(?:export\s+)?/,"");
+      if(line.startsWith(`${k}=`)) v=line.slice(k.length+1);
+    }
+    if(v.length>=2&&v.startsWith("\"")&&v.endsWith("\"")) v=v.slice(1,-1).replace(/\\(["\\nrt])/g,(_,c)=>({ "\"":"\"", "\\":"\\", n:"\n", r:"\r", t:"\t" }[c]));
+    else if(v.length>=2&&v.startsWith("\x27")&&v.endsWith("\x27")) v=v.slice(1,-1).replace(/\x27\\\x27\x27/g,"\x27");
+    process.stdout.write(v);
+  '
+}
 
 command -v docker >/dev/null 2>&1 || fail "未找到 docker"
 docker compose version >/dev/null 2>&1 || fail "未找到 docker compose"

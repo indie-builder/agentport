@@ -163,7 +163,7 @@ export const opsRouter = os.router({
       const meta = { runId, previousRunId: prev.id };
       const onRolledBack = async () => {
         const body = `定时任务「${s.name}」重试入队失败，请稍后重试`;
-        const n1 = { businessId: s.createdBy, scheduleId: s.id, runId, title: '定时任务重试失败' };
+        const n1 = { businessId: s.executeAsBusinessId, scheduleId: s.id, runId, title: '定时任务重试失败' };
         const onE = (err: unknown) => log.warn({ err, scheduleId: s.id, runId }, 'schedule notification failed');
         await repo.notifications.createScheduleFailedNotification(db, { ...n1, body }).catch(onE);
         await aud(c, 'schedule.retry_failed', s.id, meta, true);

@@ -112,5 +112,9 @@ elif [ -d "$WORK/knowledge" ]; then
 else log "backup has no knowledge/; leaving $KN_TARGET unchanged"; fi
 
 log "applying migrations"
-DATABASE_URL="$DATABASE_URL" bun run --cwd "$ROOT" db:migrate || die "migrations failed; re-run 'bun run db:migrate'. safety copy: $SAFETY"
+if [ "$PG_CLIENT" = container ] || { compose_available && [ "$PG_CLIENT" = auto ] && case "$DATABASE_URL" in *@postgres:*|*@postgres/*) true ;; *) false ;; esac; }; then
+  compose run --rm --no-deps -T api bun packages/db/scripts/migrate.js || die "migrations failed; re-run 'docker compose run --rm --no-deps api bun packages/db/scripts/migrate.js'. safety copy: $SAFETY"
+else
+  DATABASE_URL="$DATABASE_URL" bun run --cwd "$ROOT" db:migrate || die "migrations failed; re-run 'bun run db:migrate'. safety copy: $SAFETY"
+fi
 echo "RESTORE OK $ARCHIVE"

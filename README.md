@@ -6,8 +6,8 @@ PACE（仓库名 `agentport`）是一个单机优先的智能体运行平台：�
 
 - **MCP 与语义数据**：支持 stdio / 远程 HTTP / HTTP→MCP（运行时挂载 `/mcp/:serverId`，支持 OpenAPI 导入与 `outputSchema`）/ 平台→MCP（`POST /mcp`）/ 托管知识库 MCP / Wren 数据域 MCP（`data_domain`）。
 - **智能体与文件投影**：`CLAUDE.md`、`.mcp.json`、`.claude/{agents,skills,rules,output-styles,hooks,workflows,plugins}`、原生 auto-memory、个人记忆与记忆提案、版本历史/回滚、官方 `.claude/` ZIP 导入导出；支持 Markdown 与 OpenUI 生成式界面。
-- **沙盒运行与协作**：BullMQ 队列 → Docker 会话沙盒复用 → Claude Agent SDK → SSE 流式事件；支持原位工具审批、澄清提问、附件输入、不可变会话成果与固定版本公开分享、多人/多专家频道、定时任务与评估跑批。
-- **治理与安全**：Better Auth 多账户 + 稳定 `businessId` + DB 可配置角色·功能矩阵；AES-256-GCM 密钥加密、模型凭证代理（D-17）、按 run 短期 MCP token、SSRF 拦截与部署白名单、限流与哈希链审计。
+- **沙盒运行与协作**：BullMQ 队列 → Docker 会话沙盒复用 → Claude Agent SDK → SSE 流式事件（周期心跳 + `Last-Event-ID` 断点续传）；支持原位工具审批、澄清提问、附件输入、不可变会话成果与固定版本公开分享、多人/多专家频道、定时任务与评估跑批。
+- **开放 API 与治理安全**：`/api/v1/openapi.json` 原生 OpenAPI v1、统一 `Idempotency-Key` 幂等与 Webhook 投递运维；Better Auth 多账户 + 稳定 `businessId` + DB 可配置角色·功能矩阵；AES-256-GCM 密钥加密、模型凭证代理（D-17）、按 run 短期 MCP token、SSRF 拦截与部署白名单、限流与哈希链审计。
 
 ## 快速开始
 
@@ -32,7 +32,7 @@ docker build --target sandbox -t agentport/sandbox:dev .
 bun run dev                             # 访问 Portless 输出地址（默认 https://agentport.localhost）
 ```
 
-详细环境变量、Portless 配置与本地网关说明见 [docs/OPERATIONS.md §2.3](docs/OPERATIONS.md#23-本地开发)。
+详细环境变量、Portless 配置与本地网关说明见 [docs/OPERATIONS.md §2.2](docs/OPERATIONS.md#22-本地开发)。
 
 ## 常用命令
 

@@ -19,7 +19,7 @@ const CACHE_SUBDIR = join('.cache', 'ci', `v${CACHE_VERSION}`);
 const MTIME_RACE_MS = 1500;
 
 type FileHashEntry = { size: number; mtimeMs: number; ctimeMs: number; sha256: string };
-export type PreparedStageCache = { stage: StageName; hash: string };
+export type PreparedStageCache = { stage: StageName; hash: string; slot: string };
 export type CiCache = {
   checkStage: (
     planned: PlannedStage,
@@ -246,8 +246,16 @@ async function readJsonSafe(p: string) {
   }
 }
 
-const stageFile = (dir: string, stage: StageName) =>
-  join(dir, 'stages', `${stage.replace(/[^a-zA-Z0-9_-]/g, '_')}.json`);
+const stageSlot = (planned: PlannedStage): string => {
+  const base = planned.stage.replace(/[^a-zA-Z0-9_-]/g, '_');
+  if (planned.stage !== 'test') return base;
+  const subsetArgs = planned.args.filter((a, i) => !(i === 0 && a === 'run') && !(i === 1 && a === 'test:sharded'));
+  if (!subsetArgs.length) return base;
+  const digest = new Bun.CryptoHasher('sha256').update(subsetArgs.join('\0')).digest('hex').slice(0, 12);
+  return `${base}.${digest}`;
+};
+
+const stageFile = (dir: string, slot: string) => join(dir, 'stages', `${slot}.json`);
 
 function collectDirSizes(dir: string) {
   if (!existsSync(dir) || !statSync(dir).isDirectory()) return [];
@@ -404,7 +412,7 @@ export async function createCiCache(root: string): Promise<CiCache> {
       const envStat = envPath ? statSync(envPath, { throwIfNoEntry: false }) : null;
       const envMeta = envPath && envStat?.isFile() ? `${envPath}:${envStat.size}:${envStat.mtimeMs}` : 'missing';
       h.update(
-        `shards:${process.env.CI_TEST_SHARDS ?? ''}\0expected:${process.env.CI_TEST_EXPECTED ?? ''}\0pool:${process.env.DB_POOL_MAX ?? ''}\0env:${envMeta}\0`,
+        `shards:${process.env.CI_TEST_SHARDS ?? ''}\0expected:${process.env.CI_TEST_EXPECTED ?? ''}\0pool:${process.env.DB_POOL_MAX ?? ''}\0db:${process.env.DATABASE_URL ?? ''}\0redis:${process.env.REDIS_URL ?? ''}\0skipDist:${process.env.AGENTPORT_SKIP_DIST_CHECK ?? ''}\0env:${envMeta}\0`,
       );
     }
     for (let i = 0; i < selected.length; i += 1) h.update(`${selected[i]}\0${digests[i]}\0`);
@@ -417,10 +425,11 @@ export async function createCiCache(root: string): Promise<CiCache> {
       const t0 = performance.now();
       const hash = await computeStageHash(planned);
       if (!hash) return { hit: false, prepared: null };
-      const prepared: PreparedStageCache = { stage: planned.stage, hash };
+      const slot = stageSlot(planned);
+      const prepared: PreparedStageCache = { stage: planned.stage, hash, slot };
       if (!readEnabled) return { hit: false, prepared };
 
-      const rec = await readJsonSafe(stageFile(cacheDir, planned.stage));
+      const rec = await readJsonSafe(stageFile(cacheDir, slot));
       const valid = isObj(rec) && rec.version === CACHE_VERSION && rec.stage === planned.stage;
       const storedOut = valid && typeof rec.outputDigest === 'string' ? rec.outputDigest : null;
       if (!valid || rec.hash !== hash) return { hit: false, prepared };
@@ -436,7 +445,8 @@ export async function createCiCache(root: string): Promise<CiCache> {
       if (!prepared) return;
       const rec: { version: number; stage: StageName; hash: string; outputDigest?: string } = {
         version: CACHE_VERSION,
-        ...prepared,
+        stage: prepared.stage,
+        hash: prepared.hash,
       };
       if (prepared.stage === 'build:web') {
         const fp = await webDistFingerprint(root);
@@ -447,7 +457,7 @@ export async function createCiCache(root: string): Promise<CiCache> {
         if (!fp) return;
         rec.outputDigest = fp;
       }
-      await writeJsonAtomic(stageFile(cacheDir, prepared.stage), rec);
+      await writeJsonAtomic(stageFile(cacheDir, prepared.slot), rec);
     },
     async flush() {
       if (!indexDirty) return;

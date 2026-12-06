@@ -71,6 +71,9 @@ export const SANDBOX_TRIGGERS = new Set(['docker-compose.yml', '.dockerignore', 
 export const DIST_TOOLING_FILES = new Set(['scripts/emit-backend-dist.ts', 'scripts/check-dist-fresh.ts']);
 export const BACKEND_TEST_ENTRIES = new Set([
   ...DIST_TOOLING_FILES,
+  'scripts/ci.ts',
+  'scripts/ci-planner.ts',
+  'scripts/ci-cache.ts',
   'scripts/test-backend.ts',
   'scripts/test-backend-sharded.ts',
   'scripts/test-env.ts',
