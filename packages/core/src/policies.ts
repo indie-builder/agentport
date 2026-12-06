@@ -45,23 +45,50 @@ const SECRET_RULES = [
 const EMAIL_RE = /[A-Za-z0-9._%+-]+(@[A-Za-z0-9.-]+\.[A-Za-z]{2,})?/g;
 const PII_PATTERNS = [/(?<!\d)1[3-9]\d{9}(?!\d)/g, /(?<!\d)\d{17}[\dXx](?!\d)/g, /(?<!\d)\d{16,19}(?!\d)/g];
 
+const REGEX_CACHE_MAX = 512;
+const regexCache = new Map<string, RegExp>();
+
+function cachedRegExp(source: string, flags: string): RegExp {
+  const key = `${flags}\0${source}`;
+  const hit = regexCache.get(key);
+  if (hit !== undefined) {
+    regexCache.delete(key);
+    regexCache.set(key, hit);
+    hit.lastIndex = 0;
+    return hit;
+  }
+  const compiled = new RegExp(source, flags);
+  if (regexCache.size >= REGEX_CACHE_MAX) {
+    const oldest = regexCache.keys().next().value;
+    if (oldest !== undefined) regexCache.delete(oldest);
+  }
+  regexCache.set(key, compiled);
+  return compiled;
+}
+
 const patternSpans = (re: RegExp, text: string, replacement: string, priority = 1): Span[] => {
-  const flags = re.flags.includes('g') ? re.flags : `${re.flags}g`;
-  return [...text.matchAll(new RegExp(re.source, flags))].flatMap((m) =>
-    m[0].length && m.index !== undefined ? [{ start: m.index, end: m.index + m[0].length, replacement, priority }] : [],
-  );
+  const compiled = re.flags.includes('g') ? re : cachedRegExp(re.source, `${re.flags}g`);
+  compiled.lastIndex = 0;
+  const spans: Span[] = [];
+  for (const m of text.matchAll(compiled)) {
+    if (m[0].length && m.index !== undefined) {
+      spans.push({ start: m.index, end: m.index + m[0].length, replacement, priority });
+    }
+  }
+  return spans;
 };
 
 function policySpans(p: PolicyRule, text: string): Span[] {
   const flags = p.caseSensitive ? 'g' : 'gi';
   if (p.matchType === 'keyword') {
-    return p.pattern ? patternSpans(new RegExp(escapeRegExp(p.pattern), flags), text, '[REDACTED]') : [];
+    return p.pattern ? patternSpans(cachedRegExp(escapeRegExp(p.pattern), flags), text, '[REDACTED]') : [];
   }
-  if (p.matchType === 'regex') return patternSpans(new RegExp(p.pattern, flags), text, '[REDACTED]');
+  if (p.matchType === 'regex') return patternSpans(cachedRegExp(p.pattern, flags), text, '[REDACTED]');
   if (p.matchType === 'secret') {
     return SECRET_RULES.flatMap((r) => patternSpans(r.pattern, text, r.replacement, r.priority));
   }
   const spans = PII_PATTERNS.flatMap((re) => patternSpans(re, text, '[REDACTED]'));
+  EMAIL_RE.lastIndex = 0;
   for (const m of text.matchAll(EMAIL_RE)) {
     if (m[1] !== undefined) {
       spans.push({

@@ -88,14 +88,9 @@ const auditReq = (d: Deps, actor: string, target: string, input: Rec) => {
 };
 const redactParts = (orig: Parts | undefined, pol: ActPol | undefined, text: string, red: readonly string[]) =>
   orig ? ([{ ...orig[0], text }, pol ? pol.apply(red) : orig[1]] as Parts) : undefined;
-async function verifyAgent(d: Deps, agentId: string, disabledMsg: string) {
-  if (!(await chat.agentExists(d.db, agentId))) notFound('agent');
-  if (!(await chat.agentEnabled(d.db, agentId))) fail('AGENT_DISABLED', disabledMsg);
-  await d.authorize('agents.use', { agentId }, C.AGENT_SELECTION_MISSING_MESSAGE);
-}
-async function loadReadyAgent(d: Deps, agentId: string) {
-  await requireRunQueueCapacity();
-  return (await repo.agents.getAgent(d.db, agentId)) ?? notFound('agent');
+async function verifyAgent(d: Deps, agent: repo.agents.AgentRow, disabledMsg: string) {
+  if (!agent.enabled) fail('AGENT_DISABLED', disabledMsg);
+  await d.authorize('agents.use', { agentId: agent.id }, C.AGENT_SELECTION_MISSING_MESSAGE);
 }
 async function checkOutSel(c: Pick<Deps, 'db' | 'config'>, cid: string | undefined, out: S.OutputRef) {
   if (cid === undefined) fail('INVALID_INPUT', '选择已发布成果前，需要先在对应会话里继续');
@@ -169,9 +164,12 @@ export async function startRun(u: User, body: S.ChatRequest, d: Deps, opts?: Sta
   const srcErr = act ? await UI.checkOpenUiActionSource(d.db, cid, act) : null;
   if (srcErr !== null) fail('INVALID_INPUT', srcErr);
   if (out !== undefined) await checkOutSel(d, cid, out);
-  const agentId = body.agentId ?? (await repo.agents.getDefaultAgent(d.db))?.id;
-  if (agentId === undefined) fail('SERVICE_UNAVAILABLE', '通用助手尚未初始化，请稍后重试');
-  await verifyAgent(d, agentId, S.CHAT_AGENT_DISABLED_MESSAGE);
+  const agent =
+    body.agentId === undefined
+      ? ((await repo.agents.getDefaultAgent(d.db)) ?? fail('SERVICE_UNAVAILABLE', '通用助手尚未初始化，请稍后重试'))
+      : ((await repo.agents.getAgent(d.db, body.agentId)) ?? notFound('agent'));
+  const agentId = agent.id;
+  await verifyAgent(d, agent, S.CHAT_AGENT_DISABLED_MESSAGE);
   const uid = u.businessId;
   const reqAgentConv = async (id: string) => {
     const conv = await chat.getConversation(d.db, id);
@@ -187,7 +185,7 @@ export async function startRun(u: User, body: S.ChatRequest, d: Deps, opts?: Sta
     const ex = await chat.findExternalRequestRun(d.db, extReq);
     if (ex) return replayExternal(d, u, ex, extReq);
   }
-  const agent = await loadReadyAgent(d, agentId);
+  await requireRunQueueCapacity();
   const uploads = (atts ?? []).map(C.decodeAttachmentInput).map((a) => ({
     a,
     text: S.isTextAttachment(a.mimeType) ? a.data.toString('utf8') : '',
@@ -279,7 +277,7 @@ export async function startRun(u: User, body: S.ChatRequest, d: Deps, opts?: Sta
   const { run, conversationId } = admitted;
   if (admitted.replayed === true)
     return extReq ? replayExternal(d, u, run, extReq) : { runId: run.id, conversationId, replayed: true as const };
-  await enqueueRunJob(d, { runId: run.id, agentId, conversationId, prompt: message });
+  await enqueueRunJob(d, { runId: run.id, agentId, conversationId, prompt: message }, { fresh: true });
   logEvent(d.log, 'run enqueued', { runId: run.id, queue: S.RUNS_QUEUE });
   const aNames = written?.map((a) => a.filename);
   const attA = written ? { attachmentCount: written.length, attachmentNames: aNames } : {};
@@ -295,9 +293,10 @@ export async function regenerateLastRun(u: User, conversationId: string, d: Deps
   const conv = await chat.getConversation(d.db, conversationId);
   if (!conv) notFound('conversation', '会话不存在或已被删除；请刷新后重试');
   const { agentId } = conv;
-  await verifyAgent(d, agentId, '该智能体已停用，无法重新生成；请到智能体页面启用后再试');
+  const agent = (await repo.agents.getAgent(d.db, agentId)) ?? notFound('agent');
+  await verifyAgent(d, agent, '该智能体已停用，无法重新生成；请到智能体页面启用后再试');
   await authConvUpd(d, conv);
-  const agent = await loadReadyAgent(d, agentId);
+  await requireRunQueueCapacity();
   const last = await chat.getLastUserMessage(d.db, conversationId);
   if (!last || last.runId === null) fail('CONFLICT', S.REGENERATE_MISSING_MESSAGE);
   const origText = chat.messageText(last.content) ?? '';

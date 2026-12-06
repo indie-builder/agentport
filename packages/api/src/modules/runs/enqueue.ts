@@ -64,6 +64,7 @@ export async function enqueueRunOrRollback(
 export async function enqueueRunJob(
   d: { db: Database; log: Logger; requestId: string },
   job: { runId: string; agentId: string; conversationId: string; prompt: string },
+  opts?: { fresh?: boolean },
 ) {
   const [q, id] = [getQueue(), job.runId];
   const markFail = () => cleanupQueuedRunEnqueue(d.db, d.log, id, 'chat enqueue failure cleanup failed');
@@ -77,22 +78,25 @@ export async function enqueueRunJob(
     return j == null ? null : { j, st: await j.getState() };
   };
   const load = () => peek().catch(abort);
-  const found = await load();
-  if (found) {
-    if (isActiveJobState(found.st)) return recover();
-    if (found.st === 'completed' || found.st === 'failed') {
-      const ok = await found.j.remove().then(
-        () => true,
-        () => false,
-      );
-      if (!ok) {
-        const cur = await load();
-        if (cur) return isActiveJobState(cur.st) ? recover() : abort();
+  if (!opts?.fresh) {
+    const found = await load();
+    if (found) {
+      if (isActiveJobState(found.st)) return recover();
+      if (found.st === 'completed' || found.st === 'failed') {
+        const ok = await found.j.remove().then(
+          () => true,
+          () => false,
+        );
+        if (!ok) {
+          const cur = await load();
+          if (cur) return isActiveJobState(cur.st) ? recover() : abort();
+        }
       }
     }
   }
   try {
     await q.add('run', { ...job, requestId: d.requestId }, runEnqueueOptions(id));
+    if (opts?.fresh) return;
   } catch {
     const active = () => peek().then((r) => r != null && isActiveJobState(r.st));
     const raced = await active().catch(() => null);

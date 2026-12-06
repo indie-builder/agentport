@@ -4,7 +4,7 @@ import { join } from 'node:path';
 
 import { personalMemoryDir, prepareOutputDraft, publishOutputSnapshot, sdkSessionDir } from '@agentport/core';
 import { newId, repo, schema } from '@agentport/db';
-import { outputShareSchema, RUN_CANCEL_PAYLOAD, runCancelKey, runStreamKey } from '@agentport/shared';
+import { outputShareSchema, RUN_CANCEL_PAYLOAD, runCancelKey, runStreamKey, utcMonthStart } from '@agentport/shared';
 import { RedisClient } from 'bun';
 
 import { createApprovalEvaluator } from '../src/modules/runs/approval-policy.js';
@@ -246,5 +246,213 @@ describe.skipIf(!ready)('chat, runs, outputs, approvals and memory reviews', () 
     const b2 = await T.has(s.post<Appr>(toolUrl, args, 202), { status: 'approval_required' });
     expect(b2.approvalId).not.toBe(b1.approvalId);
     expect(await s.val<string>(qH, [b2.approvalId])).not.toBe(h1);
+  });
+
+  it('9. providerMonthlyCostUsd / providerUsageByPeriod / selectProviderForModel 语义一致', async () => {
+    const a = await s.agent();
+    const model = T.u('model-cost');
+    const mkProv = (suffix: string, priority: number, budget: string | null) =>
+      s.app.db
+        .insert(schema.modelProviders)
+        .values({
+          id: newId('modelProvider'),
+          name: T.u(`prov-${suffix}`),
+          baseUrl: 'https://api.example.com',
+          credentialEncrypted: 'enc',
+          models: [model],
+          priority,
+          enabled: true,
+          monthlyBudgetUsd: budget,
+        })
+        .returning()
+        .then((r) => r[0]!);
+    const [p1, p2, p3] = await Promise.all([
+      mkProv('p1', 10, '3.6000'),
+      mkProv('p2', 20, null),
+      mkProv('p3', 30, '0.0000'),
+    ]);
+    const t0 = new Date('2026-06-15T12:00:00.000Z');
+    const tStart = new Date('2026-06-01T00:00:00.000Z');
+    const tEnd = new Date('2026-07-01T00:00:00.000Z');
+    const addRun = async (ov: Partial<typeof schema.agentRuns.$inferInsert>) => {
+      const { runId } = await s.run(a.id, { startedAt: t0, status: 'succeeded', ...ov });
+      return runId;
+    };
+    const [r1, r2, r3, r4, r5, r6, r7] = await Promise.all([
+      addRun({
+        providerId: p1.id,
+        servedProviderId: p1.id,
+        providerFailovers: 0,
+        costUsd: '1.2500',
+        inputTokens: 100,
+        outputTokens: 50,
+      }),
+      addRun({
+        providerId: p2.id,
+        servedProviderId: p1.id,
+        providerFailovers: 0,
+        costUsd: '0.7500',
+        inputTokens: 40,
+        outputTokens: 20,
+      }),
+      addRun({
+        providerId: p1.id,
+        servedProviderId: p2.id,
+        providerFailovers: 1,
+        costUsd: '3.0000',
+        inputTokens: 300,
+        outputTokens: 150,
+      }),
+      addRun({
+        providerId: p1.id,
+        servedProviderId: null,
+        providerFailovers: 0,
+        status: 'failed',
+        costUsd: '0.5000',
+        inputTokens: 20,
+        outputTokens: 10,
+      }),
+      addRun({
+        providerId: p1.id,
+        servedProviderId: null,
+        providerFailovers: 0,
+        costUsd: '9.0000',
+        inputTokens: 90,
+        outputTokens: 90,
+      }),
+      addRun({
+        providerId: p1.id,
+        servedProviderId: p1.id,
+        providerFailovers: 0,
+        costUsd: '5.0000',
+        startedAt: new Date('2026-05-31T23:59:00.000Z'),
+      }),
+      addRun({
+        providerId: p1.id,
+        servedProviderId: p1.id,
+        providerFailovers: 0,
+        costUsd: '0.0000',
+        inputTokens: 10,
+        outputTokens: 5,
+      }),
+    ]);
+    await s.app.db.insert(schema.providerRequestLogs).values([
+      { id: newId('modelProviderRequest'), runId: r1, providerId: p1.id, statusCode: 200, durationMs: 10 },
+      { id: newId('modelProviderRequest'), runId: r1, providerId: p1.id, statusCode: 200, durationMs: 10 },
+      { id: newId('modelProviderRequest'), runId: r3, providerId: p1.id, statusCode: 200, durationMs: 10 },
+      {
+        id: newId('modelProviderRequest'),
+        runId: r3,
+        providerId: p1.id,
+        statusCode: 429,
+        errorKind: 'rate_limit',
+        durationMs: 10,
+      },
+      {
+        id: newId('modelProviderRequest'),
+        runId: r3,
+        providerId: p2.id,
+        statusCode: 200,
+        failoverFromProviderId: p1.id,
+        durationMs: 10,
+      },
+      {
+        id: newId('modelProviderRequest'),
+        runId: r3,
+        providerId: p2.id,
+        statusCode: 200,
+        failoverFromProviderId: p1.id,
+        durationMs: 10,
+      },
+    ]);
+    try {
+      expect(await repo.platform.providerMonthlyCostUsd(s.app.db, p1.id, tStart, tEnd)).toBeCloseTo(3.5, 6);
+      expect(await repo.platform.providerMonthlyCostUsd(s.app.db, p2.id, tStart, tEnd)).toBeCloseTo(2.0, 6);
+      expect(await repo.platform.providerMonthlyCostUsd(s.app.db, p3.id, tStart, tEnd)).toBe(0);
+
+      const usage = await repo.platform.providerUsageByPeriod(s.app.db, tStart, tEnd);
+      const u1 = usage.find((x) => x.providerId === p1.id);
+      const u2 = usage.find((x) => x.providerId === p2.id);
+      expect(u1).toMatchObject({ requests: 6, costUsd: expect.closeTo(3.5, 6), inputTokens: 270, outputTokens: 135 });
+      expect(u2).toMatchObject({ requests: 2, costUsd: expect.closeTo(2.0, 6), inputTokens: 200, outputTokens: 100 });
+      expect(usage.find((x) => x.providerId === p3.id)).toBeUndefined();
+
+      const curAt = new Date(Math.max(utcMonthStart().getTime(), Date.now() - 1_000));
+      await Bun.sleep(5);
+      await s.sql('update agent_runs set started_at=$1 where id = any($2::text[])', [
+        curAt,
+        s.app.client.array([r1, r2, r3, r4, r5, r7], 'TEXT'),
+      ]);
+      expect(await repo.platform.selectProviderForModel(s.app.db, model)).toBe(p1.id);
+      await repo.platform.updateModelProvider(s.app.db, p1.id, { monthlyBudgetUsd: 3.5 });
+      expect(await repo.platform.selectProviderForModel(s.app.db, model)).toBe(p2.id);
+      expect(await repo.platform.selectProviderForModel(s.app.db, model, { allowExhausted: true })).toBe(p1.id);
+    } finally {
+      const rArr = s.app.client.array([r1, r2, r3, r4, r5, r6, r7], 'TEXT');
+      const pArr = s.app.client.array([p1.id, p2.id, p3.id], 'TEXT');
+      await s.sql('delete from provider_request_logs where run_id = any($1::text[])', [rArr]);
+      await s.sql('delete from agent_runs where id = any($1::text[])', [rArr]);
+      await s.sql('delete from model_providers where id = any($1::text[])', [pArr]);
+    }
+  });
+
+  it('10. lockRunResources 共享锁允许并发且与 lockAgentBindings 排他锁互斥', async () => {
+    const a = await s.agent();
+    const s1Ready = Promise.withResolvers<void>();
+    const s1Release = Promise.withResolvers<void>();
+    const t1 = s.app.db.transaction(async (tx) => {
+      await repo.lockRunResources(tx, a.id);
+      s1Ready.resolve();
+      await s1Release.promise;
+    });
+    await s1Ready.promise;
+    let t2Done = false;
+    await s.app.db.transaction(async (tx) => {
+      await repo.lockRunResources(tx, a.id);
+      t2Done = true;
+    });
+    expect(t2Done).toBe(true);
+
+    let exAfterShared = false;
+    const exWaitTx = s.app.db.transaction(async (tx) => {
+      await repo.lockAgentBindings(tx);
+      exAfterShared = true;
+    });
+    for (let i = 0; i < 40; i += 1) {
+      const blocked = await s.val<number>(
+        "select count(*)::int from pg_locks where locktype = 'advisory' and not granted",
+      );
+      if ((blocked ?? 0) > 0) break;
+      await Bun.sleep(10);
+    }
+    expect(exAfterShared).toBe(false);
+    s1Release.resolve();
+    await Promise.all([t1, exWaitTx]);
+    expect(exAfterShared).toBe(true);
+
+    const exReady = Promise.withResolvers<void>();
+    const exRelease = Promise.withResolvers<void>();
+    const exTx = s.app.db.transaction(async (tx) => {
+      await repo.lockAgentBindings(tx);
+      exReady.resolve();
+      await exRelease.promise;
+    });
+    await exReady.promise;
+    let sharedAfterEx = false;
+    const shTx = s.app.db.transaction(async (tx) => {
+      await repo.lockRunResources(tx, a.id);
+      sharedAfterEx = true;
+    });
+    for (let i = 0; i < 40; i += 1) {
+      const blocked = await s.val<number>(
+        "select count(*)::int from pg_locks where locktype = 'advisory' and not granted",
+      );
+      if ((blocked ?? 0) > 0) break;
+      await Bun.sleep(10);
+    }
+    expect(sharedAfterEx).toBe(false);
+    exRelease.resolve();
+    await Promise.all([exTx, shTx]);
+    expect(sharedAfterEx).toBe(true);
   });
 });

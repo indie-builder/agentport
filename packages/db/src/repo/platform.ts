@@ -14,23 +14,7 @@ import {
   TERMINAL_RUN_STATUSES,
   utcMonthStart,
 } from '@agentport/shared';
-import {
-  and,
-  asc,
-  desc,
-  eq,
-  gt,
-  gte,
-  inArray,
-  isNotNull,
-  isNull,
-  lt,
-  ne,
-  notExists,
-  or,
-  type SQL,
-  sql,
-} from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, notExists, or, type SQL, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 import type { Database, DbHandle, Transaction } from '../client.js';
@@ -39,6 +23,9 @@ import * as S from '../schema.js';
 import { resourceScopeWhere } from './access.js';
 import * as C from './crud.js';
 import { type CursorPage, lockDefaultRuntimeEnvironment, paginate } from './crud.js';
+import { providerMonthlyCostUsd, providerUsageByPeriod, selectProviderForModel } from './provider-usage.js';
+
+export { providerMonthlyCostUsd, providerUsageByPeriod, selectProviderForModel };
 
 const {
   agentRuns: ar,
@@ -103,39 +90,6 @@ type ModelProviderWrite = {
 // ── Model providers ───────────────────────────────────────────────────────────
 
 const emptyUsage: ProviderUsage = { requests: 0, costUsd: 0, inputTokens: 0, outputTokens: 0 };
-
-export function providerUsageByPeriod(db: DbHandle, start: Date, end: Date) {
-  const successes = db
-    .select({
-      providerId: prl.providerId,
-      requests: sql<number>`count(*)`.as('requests'),
-      totalRequests: sql`sum(count(*)) over ()`.as('total_requests'),
-    })
-    .from(prl)
-    .where(and(eq(prl.runId, ar.id), gte(prl.statusCode, 200), lt(prl.statusCode, 300), isNull(prl.errorKind)))
-    .groupBy(prl.providerId)
-    .as('successes');
-  const attr = sql<
-    string | null
-  >`coalesce(${ar.servedProviderId}, case when ${ar.status} = 'succeeded' or ${ar.providerFailovers} > 0 then null else ${ar.providerId} end)`;
-  const providerId = sql<string>`coalesce(${successes.providerId}, ${attr})`;
-  const reqs = sql`coalesce(${successes.requests}, 1)`;
-  const totalReqs = sql`coalesce(${successes.totalRequests}, 1)`;
-  return db
-    .select({
-      providerId: providerId.as('provider_id'),
-      requests: sql<number>`sum(${reqs})`.mapWith(Number).as('requests'),
-      costUsd: sql<number>`coalesce(sum(${ar.costUsd} * ${reqs} / ${totalReqs}), 0)::float`.as('cost_usd'),
-      inputTokens: sql<number>`coalesce(sum(${ar.inputTokens} * ${reqs} / ${totalReqs}), 0)::float`.as('input_tokens'),
-      outputTokens: sql<number>`coalesce(sum(${ar.outputTokens} * ${reqs} / ${totalReqs}), 0)::float`.as(
-        'output_tokens',
-      ),
-    })
-    .from(ar)
-    .leftJoinLateral(successes, sql`true`)
-    .where(and(gte(ar.startedAt, start), lt(ar.startedAt, end), sql`${providerId} is not null`))
-    .groupBy(providerId);
-}
 
 export async function listModelProviders(db: DbHandle) {
   const now = new Date();
@@ -246,32 +200,6 @@ export async function recordProviderRequest(db: Database, i: ProviderRequestReco
   });
 }
 
-export async function selectProviderForModel(
-  db: DbHandle,
-  model: string | null,
-  opts: { allowExhausted?: boolean } = {},
-) {
-  if (model === null) return null;
-  const now = new Date();
-  const usage = providerUsageByPeriod(db, utcMonthStart(now), now).as('provider_usage');
-  const [row] = await db
-    .select({ id: mp.id })
-    .from(mp)
-    .leftJoin(usage, eq(mp.id, usage.providerId))
-    .where(
-      and(
-        eq(mp.enabled, true),
-        sql`${mp.models} @> ${JSON.stringify([model])}::jsonb`,
-        opts.allowExhausted
-          ? undefined
-          : or(isNull(mp.monthlyBudgetUsd), sql`coalesce(${usage.costUsd}, 0) < ${mp.monthlyBudgetUsd}`),
-      ),
-    )
-    .orderBy(mp.priority, mp.id)
-    .limit(1);
-  return row?.id ?? null;
-}
-
 export const pruneProviderRequestLogs = (db: Database, before: Date) =>
   C.deleteCount(
     db,
@@ -284,24 +212,6 @@ export const pruneProviderRequestLogs = (db: Database, before: Date) =>
     ),
     sql`not exists (select 1 from ${ar} where ${ar.id} = ${prl.runId} and ${ar.startedAt} >= date_trunc('month', now(), 'UTC') and (${ar.providerId} is not null or ${ar.servedProviderId} is not null))`,
   );
-
-export async function providerUsageForModel(
-  db: DbHandle,
-  providerId: string,
-  monthStartAt: Date,
-): Promise<ProviderUsage> {
-  const u = providerUsageByPeriod(db, monthStartAt, new Date()).as('provider_usage');
-  const [r] = await db
-    .select({
-      requests: u.requests,
-      costUsd: u.costUsd,
-      inputTokens: u.inputTokens,
-      outputTokens: u.outputTokens,
-    })
-    .from(u)
-    .where(eq(u.providerId, providerId));
-  return r ?? emptyUsage;
-}
 
 // ── Runtime environments ──────────────────────────────────────────────────────
 

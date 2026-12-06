@@ -3,6 +3,7 @@ export * as agents from './agents.js';
 export * as channels from './channels.js';
 export * as chat from './chat.js';
 export { openui, outputShares } from './chat.js';
+export { lockAgentBindings, lockRunResources } from './crud.js';
 export * as evalRepo from './eval.js';
 export * as governance from './governance.js';
 export * as knowledge from './knowledge.js';

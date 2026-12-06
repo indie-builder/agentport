@@ -8,6 +8,13 @@
       "when": 1796462236422,
       "tag": "0000_baseline",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796529865558,
+      "tag": "0001_yellow_infant_terrible",
+      "breakpoints": true
     }
   ]
 }

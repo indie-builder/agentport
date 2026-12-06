@@ -117,6 +117,9 @@ export const providerRequestLogs = pgTable(
   (t) => [
     index('provider_request_logs_provider_created_idx').on(t.providerId, t.createdAt),
     index('provider_request_logs_run_idx').on(t.runId),
+    index('provider_request_logs_run_ok_idx')
+      .on(t.runId, t.providerId)
+      .where(sql`${t.statusCode} >= 200 and ${t.statusCode} < 300 and ${t.errorKind} is null`),
     index('provider_request_logs_created_idx').on(t.createdAt),
     nullInCheck('provider_request_logs_error_kind_check', t.errorKind, providerErrorKindSchema.options),
   ],

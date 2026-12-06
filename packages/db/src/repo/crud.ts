@@ -596,6 +596,10 @@ const lockXact = async (tx: Transaction, key: string) => {
   await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${key}))`);
 };
 
+const lockXactShared = async (tx: Transaction, key: string) => {
+  await tx.execute(sql`select pg_advisory_xact_lock_shared(hashtext(${key}))`);
+};
+
 export const lockAgentBindings = (tx: Transaction) => lockXact(tx, AGENT_BINDINGS_LOCK_KEY);
 export const lockAuditChain = (tx: Transaction) => lockXact(tx, 'agentport.audit-chain');
 export const lockBootstrap = (tx: Transaction) => lockXact(tx, 'agentport:bootstrap');
@@ -606,7 +610,7 @@ export const lockPolicyApproval = (tx: Transaction, requestedBy: string, payload
   lockXact(tx, `agentport.policy-approval:${JSON.stringify([requestedBy, payloadHash, destination])}`);
 
 export async function lockRunResources(tx: Transaction, agentId: string, subAgentIds?: string[]) {
-  await lockAgentBindings(tx);
+  await lockXactShared(tx, AGENT_BINDINGS_LOCK_KEY);
   const children = await pluck(tx, S.agents, S.agents.id, {
     where: [
       subAgentIds === undefined ? eq(S.agents.parentId, agentId) : inArray(S.agents.id, subAgentIds),
@@ -615,7 +619,7 @@ export async function lockRunResources(tx: Transaction, agentId: string, subAgen
     orderBy: [asc(S.agents.id)],
   });
   for (const id of [...new Set([agentId, ...children])].sort()) {
-    await lockXact(tx, `agent:${id}`);
+    await lockXactShared(tx, `agent:${id}`);
   }
 }
 

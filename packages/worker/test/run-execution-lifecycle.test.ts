@@ -297,6 +297,83 @@ describe.skipIf(harness === null)('worker run execution lifecycle', () => {
     expect(S.redactChatEvent({ type: 'run_finished', status: 'failed', error: `leaked ${realKey}` })).toMatchObject({
       error: 'leaked sk-r***',
     });
+
+    const events: string[] = [];
+    let failServed = false;
+    const servedHold = Promise.withResolvers<void>();
+    const sseTailHold = Promise.withResolvers<void>();
+    const sseUpstream = h.startHttpStub(
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            async start(ctrl) {
+              const enc = new TextEncoder();
+              ctrl.enqueue(enc.encode('event: content_block_start\ndata: {"type":"content_block_start"}\n\n'));
+              if (!failServed) await sseTailHold.promise;
+              ctrl.enqueue(enc.encode('event: message_stop\ndata: {"type":"message_stop"}\n\n'));
+              ctrl.close();
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'text/event-stream' } },
+        ),
+    );
+    const streamProxy = await startModelProxy({
+      logger: h.logger,
+      upstreamBaseUrl: sseUpstream,
+      resolveRun: async (t) => ({ runId: t }),
+      resolveProviders: async () => ({
+        routed: true,
+        blocked: false,
+        providers: [{ providerId: 'prov_stream', baseUrl: new URL(sseUpstream), credential: 'k' }],
+      }),
+      recordProviderServed: async () => {
+        events.push('served:start');
+        if (failServed) throw new Error('db write failed');
+        await servedHold.promise;
+        events.push('served:done');
+      },
+      recordProviderResult: async () => {
+        events.push('result');
+      },
+    });
+    if (!streamProxy) throw new Error('stream proxy failed');
+    try {
+      const runId = newId('run');
+      streamProxy.issueToken(runId);
+      const res = await fetch(`${streamProxy.localUrl}/v1/messages`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${runId}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'claude-test' }),
+      });
+      expect(res.status).toBe(200);
+      expect(events).toEqual(['served:start']);
+      const reader = res.body!.getReader();
+      const firstChunk = await reader.read();
+      expect(new TextDecoder().decode(firstChunk.value)).toContain('content_block_start');
+      expect(events).toEqual(['served:start']);
+      sseTailHold.resolve();
+      const secondChunk = await reader.read();
+      expect(new TextDecoder().decode(secondChunk.value)).toContain('message_stop');
+      const tailRead = reader.read();
+      await Bun.sleep(15);
+      expect(events).toEqual(['served:start']);
+      servedHold.resolve();
+      expect((await tailRead).done).toBe(true);
+      expect(events).toEqual(['served:start', 'served:done', 'result']);
+
+      events.length = 0;
+      failServed = true;
+      const errRes = await fetch(`${streamProxy.localUrl}/v1/messages`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${runId}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: 'claude-test' }),
+      });
+      expect(errRes.status).toBe(200);
+      expect(await errRes.text()).toContain('message_stop');
+      expect(events).toEqual(['served:start', 'result']);
+    } finally {
+      await streamProxy.close();
+    }
   });
 
   it('5. 异常恢复与对账：收敛卡死 run、pendingFinish 停稳交接与评估孤儿对账', async () => {

@@ -292,6 +292,23 @@ describe('core workspace, security and OpenUI contracts', () => {
         text: expected,
       });
     }
+
+    const rxPol = { ...base, id: 'pol_rx', matchType: 'regex' as const, pattern: 'tok_[0-9]+', caseSensitive: true };
+    for (let i = 0; i < 3; i += 1) {
+      expect(
+        Core.evaluateContentPolicy({ text: 'a tok_12 and tok_34', policies: [rxPol], direction: 'outbound' }),
+      ).toMatchObject({ action: 'redact', text: 'a [REDACTED] and [REDACTED]' });
+      expect(Core.evaluateContentPolicy({ text: 'a tok_12', policies: [rxPol], direction: 'outbound' })).toMatchObject({
+        action: 'redact',
+        text: 'a [REDACTED]',
+      });
+    }
+    for (let i = 0; i < 520; i += 1) {
+      const p = { ...rxPol, id: `pol_evict_${i}`, pattern: `secret_pat_${i}` };
+      expect(
+        Core.evaluateContentPolicy({ text: `val secret_pat_${i} ok`, policies: [p], direction: 'outbound' }),
+      ).toMatchObject({ action: 'redact', text: 'val [REDACTED] ok' });
+    }
   });
 
   it('matches the committed OpenUI spec with official/shared definitions and drives reactive Query re-execution', async () => {

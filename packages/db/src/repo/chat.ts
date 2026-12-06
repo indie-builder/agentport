@@ -92,10 +92,6 @@ const convAccess = (a: AccessFilter) => ownerScopeWhere(cv.createdBy, a);
 
 // ── Conversations ──
 
-export const agentExists = (db: Database, id: string) => C.existsWhere(db, ag, eq(ag.id, id));
-export const agentEnabled = async (db: Database, id: string) =>
-  (await C.val(db, ag, ag.enabled, eq(ag.id, id))) ?? false;
-
 export const createConversation = (
   db: DbHandle,
   i: {

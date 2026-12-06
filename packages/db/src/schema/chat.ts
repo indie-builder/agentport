@@ -263,6 +263,12 @@ export const agentRuns = pgTable(
     index('agent_runs_agent_started_idx').on(t.agentId, t.startedAt.desc().nullsLast(), t.id.desc()),
     index('agent_runs_running_idx').on(t.status).where(eq(t.status, 'running')),
     index('agent_runs_status_started_idx').on(t.status, t.startedAt.desc().nullsLast(), t.id.desc()),
+    index('agent_runs_served_provider_cost_idx')
+      .on(t.servedProviderId, t.startedAt, t.costUsd)
+      .where(sql`${t.providerFailovers} = 0 and ${t.servedProviderId} is not null and ${t.costUsd} > 0`),
+    index('agent_runs_provider_fallback_cost_idx')
+      .on(t.startedAt)
+      .where(sql`${t.costUsd} > 0 and (${t.providerFailovers} > 0 or ${t.servedProviderId} is null)`),
     uniqueIndex('agent_runs_channel_trigger_idx')
       .on(t.channelId, t.channelTriggerMessageId, t.agentId)
       .where(isNotNull(t.channelId)),

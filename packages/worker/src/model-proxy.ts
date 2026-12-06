@@ -175,12 +175,13 @@ export async function resolveProviderUpstreams(
   );
   if (!providers.length) return dest === undefined ? { routed: false } : { routed: true, blocked: true };
 
-  const month = S.utcMonthStart();
+  const now = new Date();
+  const month = S.utcMonthStart(now);
   const candidates = await Promise.all(
     providers.map(async (p) => {
       if (p.monthlyBudgetUsd !== null) {
-        const usage = await repo.platform.providerUsageForModel(db, p.id, month);
-        if (usage.costUsd >= Number(p.monthlyBudgetUsd)) return null;
+        const costUsd = await repo.platform.providerMonthlyCostUsd(db, p.id, month, now);
+        if (costUsd >= Number(p.monthlyBudgetUsd)) return null;
       }
       try {
         await assertServerEndpoint(p.baseUrl, {
@@ -344,28 +345,12 @@ async function forwardAttempts(
         clearTimeout(startTimer);
       }
 
-      if (generates && providerId && res.ok && opts.recordProviderServed) {
-        try {
-          await opts.recordProviderServed({ runId: run.runId, providerId });
-        } catch (err) {
-          logger.warn({ err, ...ctx, providerId }, 'model proxy served provider record failed');
-          await res.body?.cancel().catch(() => undefined);
-          await record({
-            statusCode: code,
-            upstreamRequestId: reqId,
-            errorKind: 'upstream',
-            error: '供应商归属写回失败',
-          });
-          return abort.signal.aborted ? abortedRes() : errRes(502, 'proxy_error', 'provider attribution unavailable');
-        }
-        if (abort.signal.aborted) return abortedRes();
-      }
-
       const resHeaders: Record<string, string> = {
         'content-type': ct,
         ...(reqId ? { 'request-id': reqId } : {}),
       };
-      const finalize = async () => {
+      const finalize = async (servedPromise?: Promise<void>) => {
+        await servedPromise?.catch(() => undefined);
         const inc = Boolean(ins && (ins.state.errored || !ins.state.stopped));
         await record({
           statusCode: code,
@@ -383,19 +368,52 @@ async function forwardAttempts(
         };
         logger.info(meta, 'model proxy request');
       };
+      const startServed = () => {
+        if (!generates || !providerId || !res.ok || !opts.recordProviderServed) return undefined;
+        return (async () => {
+          try {
+            await opts.recordProviderServed?.({ runId: run.runId, providerId });
+          } catch (err) {
+            logger.warn({ err, ...ctx, providerId }, 'model proxy served provider record failed');
+            throw err;
+          }
+        })();
+      };
       if (!res.body) {
+        try {
+          await startServed();
+        } catch {
+          await record({
+            statusCode: code,
+            upstreamRequestId: reqId,
+            errorKind: 'upstream',
+            error: '供应商归属写回失败',
+          });
+          return abort.signal.aborted ? abortedRes() : errRes(502, 'proxy_error', 'provider attribution unavailable');
+        }
+        if (abort.signal.aborted) return abortedRes();
         await finalize();
         return new Response(null, { status: code, headers: resHeaders });
       }
-      const stream = buildProxyStream(res.body, prefix, abort, ins, finalize, async (err) => {
-        await record({
-          statusCode: code,
-          upstreamRequestId: reqId,
-          errorKind: 'network',
-          error: '上游响应中断',
-        });
-        logger.warn({ err, ...ctx, providerId, status: code }, 'model upstream response interrupted');
-      });
+      const servedPromise = startServed();
+      void servedPromise?.catch(() => undefined);
+      const stream = buildProxyStream(
+        res.body,
+        prefix,
+        abort,
+        ins,
+        () => finalize(servedPromise),
+        async (err) => {
+          await servedPromise?.catch(() => undefined);
+          await record({
+            statusCode: code,
+            upstreamRequestId: reqId,
+            errorKind: 'network',
+            error: '上游响应中断',
+          });
+          logger.warn({ err, ...ctx, providerId, status: code }, 'model upstream response interrupted');
+        },
+      );
       return new Response(stream, { status: code, headers: resHeaders });
     }
     logger.warn({ runId: ctx.runId, status: 502, lastStatus, lastError }, 'model proxy all providers failed');
