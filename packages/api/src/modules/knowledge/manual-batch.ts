@@ -54,56 +54,51 @@ async function importDoc(
 ) {
   await repo.governance.assertKnowledgeDocumentQuota(d.db, i.baseId);
   const sha = await M.storeBlob(d.config.KNOWLEDGE_DIR, i.data);
-  const doc = await K.createDocument(d.db, {
-    baseId: i.baseId,
-    folderId: i.folderId,
-    title: i.title,
-    sourceType: i.sourceType,
-    sourceId: null,
-    sourceUrl: i.sourceUrl,
-    sourcePath: null,
-    mimeType: i.mimeType,
-    sizeBytes: i.data.length,
-    metadata: { originalFilename: i.originalFilename },
-  });
-  let jobId: string;
-  try {
-    await K.updateDocument(d.db, doc.id, { contentHash: sha });
+  const { doc, job } = await d.db.transaction(async (tx) => {
+    const doc = await K.createDocument(tx, {
+      baseId: i.baseId,
+      folderId: i.folderId,
+      title: i.title,
+      sourceType: i.sourceType,
+      sourceId: null,
+      sourceUrl: i.sourceUrl,
+      sourcePath: null,
+      mimeType: i.mimeType,
+      sizeBytes: i.data.length,
+      contentHash: sha,
+      metadata: { originalFilename: i.originalFilename },
+    });
     if (i.tags.length)
       await K.setDocumentTags(
-        d.db,
+        tx,
         doc.id,
-        (await K.upsertTags(d.db, i.baseId, i.tags)).map((t) => t.id),
+        (await K.upsertTags(tx, i.baseId, i.tags)).map((t) => t.id),
       );
-    jobId = (
-      await M.enqueue(
-        d,
-        {
-          type: 'ingest',
-          documentId: doc.id,
-          publish: i.publish ?? 'automatic',
-          input: {
-            blobSha256: sha,
-            filename: i.originalFilename,
-            mimeType: i.mimeType,
-            expectedCurrentVersionId: null,
-          },
+    const job = await M.createJob(tx, {
+      baseId: i.baseId,
+      documentId: doc.id,
+      payload: {
+        type: 'ingest',
+        documentId: doc.id,
+        publish: i.publish ?? 'automatic',
+        input: {
+          blobSha256: sha,
+          filename: i.originalFilename,
+          mimeType: i.mimeType,
+          expectedCurrentVersionId: null,
         },
-        { baseId: i.baseId, documentId: doc.id },
-      )
-    ).id;
-    await M.auditKnowledge(d, `knowledge.document.${i.sourceType}_imported`, doc.id, {
+      },
+    });
+    await M.writeAuditTx(tx, d, `knowledge.document.${i.sourceType}_imported`, doc.id, {
       sourceType: i.sourceType,
       sourceUrl: i.sourceUrl,
       sizeBytes: i.data.length,
     });
-  } catch (err) {
-    await K.deleteDocument(d.db, doc.id).catch(() => undefined);
-    if (C.isAppError(err)) throw err;
-    C.fail('SERVICE_UNAVAILABLE', '导入任务未能提交，请稍后重试', { cause: err, retryable: true });
-  }
+    return { doc, job };
+  });
+  await M.enqueueAfterCommit(d.log, job);
   await repo.governance.notifyKnowledgeDocumentQuota(d.db, i.baseId);
-  return { documentId: doc.id, jobId };
+  return { documentId: doc.id, jobId: job.id };
 }
 
 async function copyDocument(d: M.KnowledgeDeps, doc: M.DocumentRow): Promise<string> {
@@ -303,21 +298,25 @@ export const baseManualBatchHandlers = {
       if (edited?.count)
         C.fail('CONFLICT', `存在 ${edited.count} 个人工编辑的分块，完整重建会丢弃这些修改；请确认后重试`);
     }
-    const job = await M.enqueue(
-      d,
-      {
-        type: 'reindex',
+    const job = await d.db.transaction(async (tx) => {
+      const created = await M.createJob(tx, {
         baseId: base.id,
-        ...(b.documentIds && { documentIds: b.documentIds }),
+        documentId: null,
+        payload: {
+          type: 'reindex',
+          baseId: base.id,
+          ...(b.documentIds && { documentIds: b.documentIds }),
+          chunksOnly: b.chunksOnly,
+          confirmOverwriteManualChunks: b.confirmOverwriteManualChunks,
+        },
+      });
+      await M.writeAuditTx(tx, d, 'knowledge.base.rebuilt', base.id, {
         chunksOnly: b.chunksOnly,
         confirmOverwriteManualChunks: b.confirmOverwriteManualChunks,
-      },
-      { baseId: base.id, documentId: null },
-    );
-    await M.auditKnowledge(d, 'knowledge.base.rebuilt', base.id, {
-      chunksOnly: b.chunksOnly,
-      confirmOverwriteManualChunks: b.confirmOverwriteManualChunks,
+      });
+      return created;
     });
+    await M.enqueueAfterCommit(d.log, job);
     return { jobId: job.id };
   }),
   batch: M.os.bases.batch.handler(async ({ input, context }) => {
@@ -413,8 +412,8 @@ export const documentManualHandlers = {
     const sha = await M.storeBlob(d.config.KNOWLEDGE_DIR, Buffer.from(input.body.content, 'utf8'));
     const filename =
       typeof doc.metadata.originalFilename === 'string' ? doc.metadata.originalFilename : `${doc.title}.md`;
-    const job = await d.db.transaction((tx) =>
-      M.createJob(tx, {
+    const job = await d.db.transaction(async (tx) => {
+      const created = await M.createJob(tx, {
         baseId: base.id,
         documentId: doc.id,
         payload: {
@@ -428,12 +427,13 @@ export const documentManualHandlers = {
             expectedCurrentVersionId: doc.currentVersionId,
           },
         },
-      }),
-    );
-    await M.enqueueAfterCommit(d.log, job);
-    await M.auditKnowledge(d, 'knowledge.document.manual_draft_saved', doc.id, {
-      versionId: input.body.expectedVersionId,
+      });
+      await M.writeAuditTx(tx, d, 'knowledge.document.manual_draft_saved', doc.id, {
+        versionId: input.body.expectedVersionId,
+      });
+      return created;
     });
+    await M.enqueueAfterCommit(d.log, job);
     return { documentId: doc.id, jobId: job.id };
   }),
   publish: M.os.documents.publish.handler(async ({ input, context }) => {
@@ -445,11 +445,12 @@ export const documentManualHandlers = {
       documentId: doc.id,
       versionId: ver.id,
       expectedVersionId: input.body.expectedVersionId,
+      clearDisabled: true,
+      audit: M.auditEntry(d, 'knowledge.document.published', doc.id, {
+        baseId: doc.baseId,
+        versionId: ver.id,
+      }),
     });
-    const pub =
-      row.status === 'ready' && row.disabledReason === null
-        ? row
-        : ((await K.updateDocument(d.db, row.id, { status: 'ready', disabledReason: null })) ?? row);
-    return M.documentWithTags(d, pub);
+    return M.documentWithTags(d, row);
   }),
 };

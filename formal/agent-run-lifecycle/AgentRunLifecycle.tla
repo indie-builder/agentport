@@ -15,6 +15,8 @@ VARIABLES
   pState,
   pUsed,
   pAddedOrSawActive,
+  pRetriedAdd,
+  pMarkedFailed,
   wState,
   wOutcome,
   wRetryable,
@@ -32,7 +34,7 @@ VARIABLES
 vars == <<
   dbStatus, errorKind, startedAt, pendingFinish, sandboxId,
   jobState, attempts, bullmqStalled,
-  pState, pUsed, pAddedOrSawActive,
+  pState, pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
   wState, wOutcome, wRetryable, wAttempts, activeExec,
   rState, rSnapSandbox, rSnapPending,
   terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -46,6 +48,9 @@ GoneJobStates == {"none", "completed", "failed"}
 IsNeverStartedFailure ==
   dbStatus = "failed" /\ errorKind = "infra" /\ ~startedAt
 
+TerminalFinal ==
+  dbStatus \in TerminalStatuses /\ ~IsNeverStartedFailure
+
 TypeOK ==
   /\ dbStatus \in {"queued", "running", "succeeded", "failed", "cancelled"}
   /\ errorKind \in {"none", "infra", "runtime"}
@@ -57,11 +62,13 @@ TypeOK ==
   /\ bullmqStalled \in BOOLEAN
   /\ pState \in [Producers -> {
        "idle", "get_job", "remove_stale", "recheck_after_remove",
-       "add_job", "check_active_1", "mark_failed_then_recheck",
+       "add_job", "verify_after_add", "check_active_1", "mark_failed_then_recheck",
        "recheck_active_2", "mark_failed", "recover", "done_ok", "done_err"
      }]
   /\ pUsed \in [Producers -> BOOLEAN]
   /\ pAddedOrSawActive \in [Producers -> BOOLEAN]
+  /\ pRetriedAdd \in [Producers -> BOOLEAN]
+  /\ pMarkedFailed \in [Producers -> BOOLEAN]
   /\ wState \in [Workers -> {
        "idle", "initial_read", "claim_tx", "publish_started",
        "attach_sandbox", "run_sandbox", "will_retry_requeue",
@@ -92,6 +99,8 @@ Init ==
   /\ pState = [p \in Producers |-> IF p = "P1" THEN "get_job" ELSE "idle"]
   /\ pUsed = [p \in Producers |-> (p = "P1")]
   /\ pAddedOrSawActive = [p \in Producers |-> FALSE]
+  /\ pRetriedAdd = [p \in Producers |-> FALSE]
+  /\ pMarkedFailed = [p \in Producers |-> FALSE]
   /\ wState = [w \in Workers |-> "idle"]
   /\ wOutcome = [w \in Workers |-> "none"]
   /\ wRetryable = [w \in Workers |-> FALSE]
@@ -118,6 +127,8 @@ ProducerStartReplay(p) ==
      ELSE UNCHANGED <<dbStatus, errorKind, reconciledAsLost>>
   /\ pState' = [pState EXCEPT ![p] = "get_job"]
   /\ pUsed' = [pUsed EXCEPT ![p] = TRUE]
+  /\ pRetriedAdd' = [pRetriedAdd EXCEPT ![p] = FALSE]
+  /\ pMarkedFailed' = [pMarkedFailed EXCEPT ![p] = FALSE]
   /\ UNCHANGED <<
        startedAt, pendingFinish, sandboxId,
        jobState, attempts, bullmqStalled,
@@ -137,12 +148,15 @@ ProducerGetJobOk(p) ==
         /\ pAddedOrSawActive' = [pAddedOrSawActive EXCEPT ![p] = TRUE]
         /\ pState' = [pState EXCEPT ![p] = "recover"]
      \/ /\ jobState \in {"completed", "failed"}
-        /\ pState' = [pState EXCEPT ![p] = "remove_stale"]
+        /\ IF BugMode # "stuck_enqueue_failure" /\ BugMode # "enqueue_terminal_dedup"
+              /\ jobState = "completed" /\ TerminalFinal
+           THEN pState' = [pState EXCEPT ![p] = "done_ok"]
+           ELSE pState' = [pState EXCEPT ![p] = "remove_stale"]
         /\ UNCHANGED pAddedOrSawActive
   /\ UNCHANGED <<
        dbStatus, errorKind, startedAt, pendingFinish, sandboxId,
        jobState, attempts, bullmqStalled,
-       pUsed,
+       pUsed, pRetriedAdd, pMarkedFailed,
        wState, wOutcome, wRetryable, wAttempts, activeExec,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -151,11 +165,11 @@ ProducerGetJobOk(p) ==
 
 ProducerGetJobErr(p) ==
   /\ pState[p] = "get_job"
-  /\ pState' = [pState EXCEPT ![p] = "mark_failed"]
+  /\ pState' = [pState EXCEPT ![p] = IF BugMode = "stuck_enqueue_failure" THEN "mark_failed" ELSE "done_err"]
   /\ UNCHANGED <<
        dbStatus, errorKind, startedAt, pendingFinish, sandboxId,
        jobState, attempts, bullmqStalled,
-       pUsed, pAddedOrSawActive,
+       pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wState, wOutcome, wRetryable, wAttempts, activeExec,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -171,7 +185,7 @@ ProducerRemoveStaleOk(p) ==
   /\ UNCHANGED <<
        dbStatus, errorKind, startedAt, pendingFinish, sandboxId,
        attempts, bullmqStalled,
-       pUsed, pAddedOrSawActive,
+       pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wState, wOutcome, wRetryable, wAttempts, activeExec,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -184,7 +198,7 @@ ProducerRemoveStaleErr(p) ==
   /\ UNCHANGED <<
        dbStatus, errorKind, startedAt, pendingFinish, sandboxId,
        jobState, attempts, bullmqStalled,
-       pUsed, pAddedOrSawActive,
+       pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wState, wOutcome, wRetryable, wAttempts, activeExec,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -196,15 +210,25 @@ ProducerRecheckAfterRemove(p) ==
   /\ \/ /\ jobState \in ActiveJobStates
         /\ pAddedOrSawActive' = [pAddedOrSawActive EXCEPT ![p] = TRUE]
         /\ pState' = [pState EXCEPT ![p] = "recover"]
-     \/ /\ jobState \notin ActiveJobStates
-        /\ pState' = [pState EXCEPT ![p] = "mark_failed"]
+     \/ /\ BugMode # "stuck_enqueue_failure" /\ BugMode # "enqueue_terminal_dedup"
+        /\ jobState = "none"
+        /\ pState' = [pState EXCEPT ![p] = "add_job"]
         /\ UNCHANGED pAddedOrSawActive
-     \/ /\ pState' = [pState EXCEPT ![p] = "mark_failed"]
+     \/ /\ BugMode # "stuck_enqueue_failure" /\ BugMode # "enqueue_terminal_dedup"
+        /\ jobState = "completed" /\ TerminalFinal
+        /\ pState' = [pState EXCEPT ![p] = "done_ok"]
+        /\ UNCHANGED pAddedOrSawActive
+     \/ /\ ~(jobState \in ActiveJobStates)
+        /\ ~(BugMode # "stuck_enqueue_failure" /\ BugMode # "enqueue_terminal_dedup"
+             /\ (jobState = "none" \/ (jobState = "completed" /\ TerminalFinal)))
+        /\ pState' = [pState EXCEPT ![p] = IF BugMode = "stuck_enqueue_failure" THEN "mark_failed" ELSE "done_err"]
+        /\ UNCHANGED pAddedOrSawActive
+     \/ /\ pState' = [pState EXCEPT ![p] = IF BugMode = "stuck_enqueue_failure" THEN "mark_failed" ELSE "done_err"]
         /\ UNCHANGED pAddedOrSawActive
   /\ UNCHANGED <<
        dbStatus, errorKind, startedAt, pendingFinish, sandboxId,
        jobState, attempts, bullmqStalled,
-       pUsed,
+       pUsed, pRetriedAdd, pMarkedFailed,
        wState, wOutcome, wRetryable, wAttempts, activeExec,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -216,15 +240,50 @@ ProducerAddJobOk(p) ==
   /\ IF jobState = "none"
      THEN /\ jobState' = "waiting"
           /\ attempts' = 0
-          /\ pAddedOrSawActive' = [pAddedOrSawActive EXCEPT ![p] = TRUE]
+          /\ pAddedOrSawActive' = [pAddedOrSawActive EXCEPT ![p] = (BugMode = "enqueue_terminal_dedup")]
      ELSE IF jobState \in ActiveJobStates
      THEN /\ UNCHANGED <<jobState, attempts>>
-          /\ pAddedOrSawActive' = [pAddedOrSawActive EXCEPT ![p] = TRUE]
+          /\ pAddedOrSawActive' = [pAddedOrSawActive EXCEPT ![p] = (BugMode = "enqueue_terminal_dedup")]
      ELSE /\ UNCHANGED <<jobState, attempts, pAddedOrSawActive>>
-  /\ pState' = [pState EXCEPT ![p] = "recover"]
+  /\ pState' = [pState EXCEPT ![p] = IF BugMode = "enqueue_terminal_dedup" THEN "recover" ELSE "verify_after_add"]
   /\ UNCHANGED <<
        dbStatus, errorKind, startedAt, pendingFinish, sandboxId,
-       bullmqStalled, pUsed,
+       bullmqStalled, pUsed, pRetriedAdd, pMarkedFailed,
+       wState, wOutcome, wRetryable, wAttempts, activeExec,
+       rState, rSnapSandbox, rSnapPending,
+       terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
+       cancelRequested, reconciledAsLost
+     >>
+
+ProducerVerifyAfterAdd(p) ==
+  /\ pState[p] = "verify_after_add"
+  /\ \/ /\ jobState \in ActiveJobStates
+        /\ pAddedOrSawActive' = [pAddedOrSawActive EXCEPT ![p] = TRUE]
+        /\ pState' = [pState EXCEPT ![p] = "recover"]
+        /\ UNCHANGED pRetriedAdd
+     \/ /\ jobState = "completed" /\ TerminalFinal
+        /\ pState' = [pState EXCEPT ![p] = "done_ok"]
+        /\ UNCHANGED <<pAddedOrSawActive, pRetriedAdd>>
+     \/ /\ jobState \in {"completed", "failed"}
+        /\ ~(jobState = "completed" /\ TerminalFinal)
+        /\ ~pRetriedAdd[p]
+        /\ pRetriedAdd' = [pRetriedAdd EXCEPT ![p] = TRUE]
+        /\ pState' = [pState EXCEPT ![p] = "remove_stale"]
+        /\ UNCHANGED pAddedOrSawActive
+     \/ /\ jobState \in {"completed", "failed"}
+        /\ ~(jobState = "completed" /\ TerminalFinal)
+        /\ pRetriedAdd[p]
+        /\ pState' = [pState EXCEPT ![p] = "check_active_1"]
+        /\ UNCHANGED <<pAddedOrSawActive, pRetriedAdd>>
+     \/ /\ jobState = "none"
+        /\ pState' = [pState EXCEPT ![p] = "check_active_1"]
+        /\ UNCHANGED <<pAddedOrSawActive, pRetriedAdd>>
+     \/ /\ pState' = [pState EXCEPT ![p] = "check_active_1"]
+        /\ UNCHANGED <<pAddedOrSawActive, pRetriedAdd>>
+  /\ UNCHANGED <<
+       dbStatus, errorKind, startedAt, pendingFinish, sandboxId,
+       jobState, attempts, bullmqStalled,
+       pUsed, pMarkedFailed,
        wState, wOutcome, wRetryable, wAttempts, activeExec,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -240,7 +299,7 @@ ProducerAddJobErr(p) ==
   /\ pState' = [pState EXCEPT ![p] = "check_active_1"]
   /\ UNCHANGED <<
        dbStatus, errorKind, startedAt, pendingFinish, sandboxId,
-       bullmqStalled, pUsed, pAddedOrSawActive,
+       bullmqStalled, pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wState, wOutcome, wRetryable, wAttempts, activeExec,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -249,18 +308,30 @@ ProducerAddJobErr(p) ==
 
 ProducerCheckActive1(p) ==
   /\ pState[p] = "check_active_1"
-  /\ \/ /\ jobState \in ActiveJobStates
-        /\ pAddedOrSawActive' = [pAddedOrSawActive EXCEPT ![p] = TRUE]
-        /\ pState' = [pState EXCEPT ![p] = "recover"]
-     \/ /\ jobState \notin ActiveJobStates
-        /\ pState' = [pState EXCEPT ![p] = "mark_failed_then_recheck"]
-        /\ UNCHANGED pAddedOrSawActive
-     \/ /\ pState' = [pState EXCEPT ![p] = "mark_failed"]
-        /\ UNCHANGED pAddedOrSawActive
+  /\ IF BugMode = "stuck_enqueue_failure"
+     THEN \/ /\ jobState \in ActiveJobStates
+             /\ pAddedOrSawActive' = [pAddedOrSawActive EXCEPT ![p] = TRUE]
+             /\ pState' = [pState EXCEPT ![p] = "recover"]
+          \/ /\ jobState \notin ActiveJobStates
+             /\ pState' = [pState EXCEPT ![p] = "mark_failed_then_recheck"]
+             /\ UNCHANGED pAddedOrSawActive
+          \/ /\ pState' = [pState EXCEPT ![p] = "mark_failed"]
+             /\ UNCHANGED pAddedOrSawActive
+     ELSE \/ /\ jobState \in ActiveJobStates
+             /\ pAddedOrSawActive' = [pAddedOrSawActive EXCEPT ![p] = TRUE]
+             /\ pState' = [pState EXCEPT ![p] = "recover"]
+          \/ /\ jobState = "completed"
+             /\ pState' = [pState EXCEPT ![p] = IF TerminalFinal THEN "done_ok" ELSE "done_err"]
+             /\ UNCHANGED pAddedOrSawActive
+          \/ /\ jobState \in {"none", "failed"}
+             /\ pState' = [pState EXCEPT ![p] = "mark_failed_then_recheck"]
+             /\ UNCHANGED pAddedOrSawActive
+          \/ /\ pState' = [pState EXCEPT ![p] = "done_err"]
+             /\ UNCHANGED pAddedOrSawActive
   /\ UNCHANGED <<
        dbStatus, errorKind, startedAt, pendingFinish, sandboxId,
        jobState, attempts, bullmqStalled,
-       pUsed,
+       pUsed, pRetriedAdd, pMarkedFailed,
        wState, wOutcome, wRetryable, wAttempts, activeExec,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -272,12 +343,13 @@ ProducerMarkFailedThenRecheck(p) ==
   /\ IF dbStatus = "queued"
      THEN /\ dbStatus' = "failed"
           /\ errorKind' = "infra"
-     ELSE UNCHANGED <<dbStatus, errorKind>>
+          /\ pMarkedFailed' = [pMarkedFailed EXCEPT ![p] = TRUE]
+     ELSE UNCHANGED <<dbStatus, errorKind, pMarkedFailed>>
   /\ pState' = [pState EXCEPT ![p] = "recheck_active_2"]
   /\ UNCHANGED <<
        startedAt, pendingFinish, sandboxId,
        jobState, attempts, bullmqStalled,
-       pUsed, pAddedOrSawActive,
+       pUsed, pAddedOrSawActive, pRetriedAdd,
        wState, wOutcome, wRetryable, wAttempts, activeExec,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -286,22 +358,46 @@ ProducerMarkFailedThenRecheck(p) ==
 
 ProducerRecheckActive2(p) ==
   /\ pState[p] = "recheck_active_2"
-  /\ \/ /\ jobState \in ActiveJobStates
-        /\ pAddedOrSawActive' = [pAddedOrSawActive EXCEPT ![p] = TRUE]
-        /\ pState' = [pState EXCEPT ![p] = "recover"]
-     \/ /\ jobState \notin ActiveJobStates
-        /\ pState' = [pState EXCEPT ![p] = "done_err"]
-        /\ UNCHANGED pAddedOrSawActive
-     \/ /\ pState' = [pState EXCEPT ![p] = "done_err"]
-        /\ UNCHANGED pAddedOrSawActive
+  /\ IF BugMode = "stuck_enqueue_failure"
+     THEN /\ \/ /\ jobState \in ActiveJobStates
+                /\ pAddedOrSawActive' = [pAddedOrSawActive EXCEPT ![p] = TRUE]
+                /\ pState' = [pState EXCEPT ![p] = "recover"]
+             \/ /\ jobState \notin ActiveJobStates
+                /\ pState' = [pState EXCEPT ![p] = "done_err"]
+                /\ UNCHANGED pAddedOrSawActive
+             \/ /\ pState' = [pState EXCEPT ![p] = "done_err"]
+                /\ UNCHANGED pAddedOrSawActive
+          /\ UNCHANGED <<dbStatus, errorKind, reconciledAsLost>>
+     ELSE /\ \/ /\ jobState \in ActiveJobStates
+                /\ pAddedOrSawActive' = [pAddedOrSawActive EXCEPT ![p] = TRUE]
+                /\ pState' = [pState EXCEPT ![p] = "recover"]
+                /\ UNCHANGED <<dbStatus, errorKind, reconciledAsLost>>
+             \/ /\ jobState = "completed"
+                /\ IF pMarkedFailed[p] /\ IsNeverStartedFailure
+                   THEN /\ dbStatus' = "queued"
+                        /\ errorKind' = "none"
+                        /\ reconciledAsLost' = FALSE
+                   ELSE UNCHANGED <<dbStatus, errorKind, reconciledAsLost>>
+                /\ pState' = [pState EXCEPT ![p] = "done_err"]
+                /\ UNCHANGED pAddedOrSawActive
+             \/ /\ jobState \in {"none", "failed"}
+                /\ pState' = [pState EXCEPT ![p] = "done_err"]
+                /\ UNCHANGED <<dbStatus, errorKind, reconciledAsLost, pAddedOrSawActive>>
+             \/ /\ IF pMarkedFailed[p] /\ IsNeverStartedFailure
+                   THEN /\ dbStatus' = "queued"
+                        /\ errorKind' = "none"
+                        /\ reconciledAsLost' = FALSE
+                   ELSE UNCHANGED <<dbStatus, errorKind, reconciledAsLost>>
+                /\ pState' = [pState EXCEPT ![p] = "done_err"]
+                /\ UNCHANGED pAddedOrSawActive
   /\ UNCHANGED <<
-       dbStatus, errorKind, startedAt, pendingFinish, sandboxId,
+       startedAt, pendingFinish, sandboxId,
        jobState, attempts, bullmqStalled,
-       pUsed,
+       pUsed, pRetriedAdd, pMarkedFailed,
        wState, wOutcome, wRetryable, wAttempts, activeExec,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
-       cancelRequested, reconciledAsLost
+       cancelRequested
      >>
 
 ProducerMarkFailed(p) ==
@@ -314,7 +410,7 @@ ProducerMarkFailed(p) ==
   /\ UNCHANGED <<
        startedAt, pendingFinish, sandboxId,
        jobState, attempts, bullmqStalled,
-       pUsed, pAddedOrSawActive,
+       pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wState, wOutcome, wRetryable, wAttempts, activeExec,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -332,7 +428,7 @@ ProducerRecover(p) ==
   /\ UNCHANGED <<
        startedAt, pendingFinish, sandboxId,
        jobState, attempts, bullmqStalled,
-       pUsed, pAddedOrSawActive,
+       pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wState, wOutcome, wRetryable, wAttempts, activeExec,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -346,7 +442,7 @@ CancelQueued ==
   /\ UNCHANGED <<
        startedAt, pendingFinish, sandboxId,
        jobState, attempts, bullmqStalled,
-       pState, pUsed, pAddedOrSawActive,
+       pState, pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wState, wOutcome, wRetryable, wAttempts, activeExec,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -360,7 +456,7 @@ CancelRemoveQueuedJob ==
   /\ UNCHANGED <<
        dbStatus, errorKind, startedAt, pendingFinish, sandboxId,
        attempts, bullmqStalled,
-       pState, pUsed, pAddedOrSawActive,
+       pState, pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wState, wOutcome, wRetryable, wAttempts, activeExec,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -374,7 +470,7 @@ CancelRunning ==
   /\ UNCHANGED <<
        dbStatus, errorKind, startedAt, pendingFinish, sandboxId,
        jobState, attempts, bullmqStalled,
-       pState, pUsed, pAddedOrSawActive,
+       pState, pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wState, wOutcome, wRetryable, wAttempts, activeExec,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -389,7 +485,7 @@ BullMQStall ==
   /\ UNCHANGED <<
        dbStatus, errorKind, startedAt, pendingFinish, sandboxId,
        attempts,
-       pState, pUsed, pAddedOrSawActive,
+       pState, pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wState, wOutcome, wRetryable, wAttempts, activeExec,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -405,7 +501,7 @@ WorkerPickJob(w) ==
   /\ UNCHANGED <<
        dbStatus, errorKind, startedAt, pendingFinish, sandboxId,
        attempts, bullmqStalled,
-       pState, pUsed, pAddedOrSawActive,
+       pState, pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wOutcome, wRetryable, activeExec,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -422,7 +518,7 @@ WorkerInitialRead(w) ==
   /\ UNCHANGED <<
        dbStatus, errorKind, startedAt, pendingFinish, sandboxId,
        attempts, bullmqStalled,
-       pState, pUsed, pAddedOrSawActive,
+       pState, pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wOutcome, wRetryable, wAttempts, activeExec,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -446,7 +542,7 @@ WorkerClaimTx(w) ==
   /\ UNCHANGED <<
        pendingFinish, sandboxId,
        attempts, bullmqStalled,
-       pState, pUsed, pAddedOrSawActive,
+       pState, pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wOutcome, wRetryable, wAttempts,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -459,7 +555,7 @@ WorkerPublishStartedOk(w) ==
   /\ UNCHANGED <<
        dbStatus, errorKind, startedAt, pendingFinish, sandboxId,
        jobState, attempts, bullmqStalled,
-       pState, pUsed, pAddedOrSawActive,
+       pState, pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wOutcome, wRetryable, wAttempts, activeExec,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -484,7 +580,7 @@ WorkerPublishStartedFail(w) ==
   /\ UNCHANGED <<
        errorKind, pendingFinish, sandboxId,
        bullmqStalled,
-       pState, pUsed, pAddedOrSawActive,
+       pState, pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wOutcome, wRetryable, wAttempts,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -498,7 +594,7 @@ WorkerAttachSandbox(w) ==
   /\ UNCHANGED <<
        dbStatus, errorKind, startedAt, pendingFinish,
        jobState, attempts, bullmqStalled,
-       pState, pUsed, pAddedOrSawActive,
+       pState, pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wOutcome, wRetryable, wAttempts, activeExec,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -531,7 +627,7 @@ WorkerSandboxOutcome(w) ==
   /\ UNCHANGED <<
        dbStatus, errorKind, startedAt, pendingFinish, sandboxId,
        jobState, attempts, bullmqStalled,
-       pState, pUsed, pAddedOrSawActive,
+       pState, pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wAttempts, activeExec,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -555,7 +651,7 @@ WorkerWillRetryRequeue(w) ==
   /\ UNCHANGED <<
        errorKind, pendingFinish, sandboxId,
        bullmqStalled,
-       pState, pUsed, pAddedOrSawActive,
+       pState, pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wAttempts,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -577,7 +673,7 @@ WorkerHandoffPending(w) ==
   /\ UNCHANGED <<
        dbStatus, errorKind, startedAt, sandboxId,
        attempts, bullmqStalled,
-       pState, pUsed, pAddedOrSawActive,
+       pState, pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wAttempts,
        rState, rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -611,7 +707,7 @@ WorkerFinalize(w) ==
   /\ UNCHANGED <<
        startedAt, pendingFinish, sandboxId,
        attempts, bullmqStalled,
-       pState, pUsed, pAddedOrSawActive,
+       pState, pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wAttempts,
        rState, rSnapSandbox, rSnapPending,
        overwrotePendingFinish, cancelRequested, reconciledAsLost
@@ -628,7 +724,7 @@ ReconcileRunningProbe ==
   /\ UNCHANGED <<
        dbStatus, errorKind, startedAt, pendingFinish, sandboxId,
        jobState, attempts, bullmqStalled,
-       pState, pUsed, pAddedOrSawActive,
+       pState, pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wState, wOutcome, wRetryable, wAttempts, activeExec,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
        cancelRequested, reconciledAsLost
@@ -644,7 +740,7 @@ ReconcileRunningRead ==
   /\ UNCHANGED <<
        dbStatus, errorKind, startedAt, pendingFinish, sandboxId,
        jobState, attempts, bullmqStalled,
-       pState, pUsed, pAddedOrSawActive,
+       pState, pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wState, wOutcome, wRetryable, wAttempts, activeExec,
        rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -657,7 +753,7 @@ ReconcileRunningCleanupOk ==
   /\ UNCHANGED <<
        dbStatus, errorKind, startedAt, pendingFinish, sandboxId,
        jobState, attempts, bullmqStalled,
-       pState, pUsed, pAddedOrSawActive,
+       pState, pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wState, wOutcome, wRetryable, wAttempts, activeExec,
        rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -670,7 +766,7 @@ ReconcileRunningCleanupFail ==
   /\ UNCHANGED <<
        dbStatus, errorKind, startedAt, pendingFinish, sandboxId,
        jobState, attempts, bullmqStalled,
-       pState, pUsed, pAddedOrSawActive,
+       pState, pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wState, wOutcome, wRetryable, wAttempts, activeExec,
        rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -685,7 +781,7 @@ ReconcileRunningFinalize ==
                THEN pendingFinish = "none"
                ELSE pendingFinish # "none")
      THEN /\ dbStatus' = IF rSnapPending = "none" THEN "failed" ELSE rSnapPending
-          /\ errorKind' = IF rSnapPending = "none" THEN "none"
+          /\ errorKind' = IF rSnapPending = "none" THEN "infra"
                           ELSE IF rSnapPending = "failed" THEN "runtime" ELSE "none"
           /\ IF rSnapPending = "none" /\ pendingFinish # "none"
              THEN overwrotePendingFinish' = TRUE
@@ -707,7 +803,7 @@ ReconcileRunningFinalize ==
   /\ UNCHANGED <<
        startedAt, sandboxId,
        jobState, attempts, bullmqStalled,
-       pState, pUsed, pAddedOrSawActive,
+       pState, pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wState, wOutcome, wRetryable, wAttempts,
        rSnapSandbox, rSnapPending,
        cancelRequested, reconciledAsLost
@@ -721,7 +817,7 @@ ReconcileQueuedProbe ==
   /\ UNCHANGED <<
        dbStatus, errorKind, startedAt, pendingFinish, sandboxId,
        jobState, attempts, bullmqStalled,
-       pState, pUsed, pAddedOrSawActive,
+       pState, pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wState, wOutcome, wRetryable, wAttempts, activeExec,
        rSnapSandbox, rSnapPending,
        terminalOnStartedCount, startedTerminalStatus, overwrotePendingFinish,
@@ -742,7 +838,7 @@ ReconcileQueuedFinalize ==
   /\ UNCHANGED <<
        startedAt, pendingFinish, sandboxId,
        jobState, attempts, bullmqStalled,
-       pState, pUsed, pAddedOrSawActive,
+       pState, pUsed, pAddedOrSawActive, pRetriedAdd, pMarkedFailed,
        wState, wOutcome, wRetryable, wAttempts, activeExec,
        rSnapSandbox, rSnapPending,
        startedTerminalStatus, overwrotePendingFinish, cancelRequested
@@ -768,6 +864,7 @@ Next ==
        \/ ProducerRemoveStaleErr(p)
        \/ ProducerRecheckAfterRemove(p)
        \/ ProducerAddJobOk(p)
+       \/ ProducerVerifyAfterAdd(p)
        \/ ProducerAddJobErr(p)
        \/ ProducerCheckActive1(p)
        \/ ProducerMarkFailedThenRecheck(p)
@@ -830,7 +927,7 @@ EnqueueOkImpliesJobWasActive ==
   \A p \in Producers :
     (pState[p] = "done_ok" /\ dbStatus = "queued") => pAddedOrSawActive[p]
 
-TerminalFinal ==
+TerminalFinalView ==
   dbStatus \in TerminalStatuses /\ ~IsNeverStartedFailure
 
 MainView ==
@@ -839,7 +936,7 @@ MainView ==
     IF dbStatus = "failed" THEN errorKind ELSE "none",
     startedAt,
     pendingFinish,
-    IF TerminalFinal /\ rState = "idle" THEN FALSE ELSE sandboxId,
+    IF TerminalFinalView /\ rState = "idle" THEN FALSE ELSE sandboxId,
     jobState,
     IF jobState \in ActiveJobStates THEN attempts ELSE 0,
     IF jobState \notin ActiveJobStates /\ (\A p \in Producers : pState[p] \in {"done_ok", "done_err"})
@@ -858,7 +955,7 @@ MainView ==
     terminalOnStartedCount,
     startedTerminalStatus,
     overwrotePendingFinish,
-    IF TerminalFinal /\ (\A w \in Workers : wState[w] \notin {"publish_started", "attach_sandbox", "run_sandbox"})
+    IF TerminalFinalView /\ (\A w \in Workers : wState[w] \notin {"publish_started", "attach_sandbox", "run_sandbox"})
       THEN FALSE
       ELSE cancelRequested
   >>
@@ -876,6 +973,8 @@ FindingView ==
     pState,
     pUsed["P2"],
     pAddedOrSawActive,
+    [p \in Producers |-> IF pState[p] \in {"idle", "done_ok", "done_err"} THEN FALSE ELSE pRetriedAdd[p]],
+    [p \in Producers |-> IF pState[p] \in {"idle", "done_ok", "done_err"} THEN FALSE ELSE pMarkedFailed[p]],
     wState,
     wOutcome,
     wRetryable,
@@ -889,6 +988,43 @@ FindingView ==
     overwrotePendingFinish,
     cancelRequested,
     reconciledAsLost
+  >>
+
+LifecycleView ==
+  <<
+    dbStatus,
+    IF dbStatus = "failed" THEN errorKind ELSE "none",
+    startedAt,
+    pendingFinish,
+    IF TerminalFinalView /\ rState = "idle" THEN FALSE ELSE sandboxId,
+    jobState,
+    IF jobState \in ActiveJobStates THEN attempts ELSE 0,
+    IF jobState \notin ActiveJobStates /\ (\A p \in Producers : pState[p] \in {"done_ok", "done_err"})
+      THEN FALSE
+      ELSE bullmqStalled,
+    pState,
+    pUsed["P2"],
+    [p \in Producers |->
+      IF pState[p] = "done_err" \/ TerminalFinalView
+      THEN FALSE
+      ELSE pAddedOrSawActive[p]],
+    [p \in Producers |-> IF pState[p] \in {"idle", "done_ok", "done_err"} THEN FALSE ELSE pRetriedAdd[p]],
+    [p \in Producers |-> IF pState[p] \in {"idle", "done_ok", "done_err"} THEN FALSE ELSE pMarkedFailed[p]],
+    wState,
+    wOutcome,
+    wRetryable,
+    [w \in Workers |-> IF wState[w] = "idle" THEN 0 ELSE wAttempts[w]],
+    activeExec,
+    rState,
+    IF rState = "running_read" THEN rSnapSandbox ELSE FALSE,
+    IF rState \in {"running_read", "running_cleanup", "running_finalize"} THEN rSnapPending ELSE "none",
+    terminalOnStartedCount,
+    startedTerminalStatus,
+    overwrotePendingFinish,
+    IF TerminalFinalView /\ (\A w \in Workers : wState[w] \notin {"publish_started", "attach_sandbox", "run_sandbox"})
+      THEN FALSE
+      ELSE cancelRequested,
+    IF IsNeverStartedFailure THEN reconciledAsLost ELSE FALSE
   >>
 
 ====

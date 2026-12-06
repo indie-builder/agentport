@@ -1,4 +1,4 @@
-import { mkdir, rm, stat } from 'node:fs/promises';
+import { mkdir, rm } from 'node:fs/promises';
 
 import * as C from '@agentport/core';
 import { type Database, newId, repo } from '@agentport/db';
@@ -36,7 +36,7 @@ function bad(m: string, p?: string): never {
 function conf(m: string): never {
   C.fail('CONFLICT', m);
 }
-const stripRuntime = ({ faqImport: _b, faqImportJobId: _j, ...r }: Record<string, unknown>) => r;
+const stripRuntime = ({ faqImport: _b, faqImportJobId: _j, indexingJobId: _ij, ...r }: Record<string, unknown>) => r;
 const isVec = (m: Record<string, unknown>) => {
   const p = S.knowledgeImageChunkMetadataSchema.safeParse(m);
   return p.success && p.data.imageRole === 'vector';
@@ -268,7 +268,12 @@ const opt = (m: Map<string, string>, k: string | null) => (k === null ? null : g
 const idMap = (xs: ReadonlyArray<{ id: string }>, kind: Parameters<typeof newId>[0]) =>
   new Map(xs.map((x) => [x.id, newId(kind)]));
 
-export async function importKnowledgePackage(db: Database, dir: string, archive: Buffer, ownerBusinessId?: string) {
+export async function importKnowledgePackage(
+  db: Database,
+  dir: string,
+  archive: Buffer,
+  opts: { ownerBusinessId?: string; canPublish: boolean; audit?: { actor: string; requestId?: string } },
+) {
   if (!archive.length) bad('知识包是空的');
   if (archive.length > KNOWLEDGE_PACKAGE_MAX_BYTES)
     C.fail('PAYLOAD_TOO_LARGE', `知识包超过 ${KNOWLEDGE_PACKAGE_MAX_BYTES} 字节`);
@@ -315,6 +320,12 @@ export async function importKnowledgePackage(db: Database, dir: string, archive:
   }
   await validateRefs(m, contents);
   await validateAudio(m, contents, false);
+  const restoresPublished =
+    m.documents.some((d) => d.currentVersionId !== null) ||
+    m.wikiPages.some((p) => p.currentVersionId !== null || p.status === 'published' || p.status === 'stale');
+  if (restoresPublished && !opts.canPublish) {
+    C.fail('FORBIDDEN', '导入包含已发布文档或 Wiki 指针的知识包需要 knowledge.publish 权限');
+  }
 
   const [emb, rer, asr] = await Promise.all([
     K.findModelProfileByName(db, 'embedding', m.base.embeddingProfileName),
@@ -351,7 +362,7 @@ export async function importKnowledgePackage(db: Database, dir: string, archive:
         `缺少匹配的 ASR 模型 profile「${m.base.asrProfileName}」（需启用且 model=${expModel}）；请先创建同名 profile 再导入`,
       );
   }
-  if (await K.getBase(db, m.base.slug)) conf(`知识库 slug「${m.base.slug}」已被占用；请先删除同名知识库再导入`);
+  if (await K.baseSlugExists(db, m.base.slug)) conf(`知识库 slug「${m.base.slug}」已被占用；请先删除同名知识库再导入`);
 
   const [fId, tId, dId, wpId] = [
     idMap(m.folders, 'knowledgeFolder'),
@@ -388,10 +399,18 @@ export async function importKnowledgePackage(db: Database, dir: string, archive:
   };
   const saveBlob = async (expectedSha: string, data: Uint8Array) => {
     if (C.sha256Hex(data) !== expectedSha) bad('原件内容与 manifest 的 sha256 不符');
-    if (!(await stat(C.knowledgeBlobPath(dir, expectedSha)).catch(() => null))) await M.storeBlob(dir, data);
+    await M.touchOrStoreBlob(dir, expectedSha, data);
   };
 
   const [baseId, serverId, createdDirs] = [newId('knowledgeBase'), newId('server'), new Set<string>()];
+  const counts = {
+    folders: m.folders.length,
+    tags: m.tags.length,
+    documents: m.documents.length,
+    versions: vId.size,
+    chunks: cId.size,
+    wikiPages: m.wikiPages.length,
+  };
   try {
     for (const doc of m.documents) {
       const nd = get(dId, doc.id);
@@ -419,7 +438,7 @@ export async function importKnowledgePackage(db: Database, dir: string, archive:
     await K.importKnowledgePackage(db, {
       baseId,
       serverId,
-      ownerBusinessId: ownerBusinessId ?? null,
+      ownerBusinessId: opts.ownerBusinessId ?? null,
       base: {
         slug,
         name,
@@ -439,7 +458,7 @@ export async function importKnowledgePackage(db: Database, dir: string, archive:
       tags: m.tags.map((t) => ({ id: get(tId, t.id), name: t.name })),
       documents: m.documents.map(({ tags: dTags, pending, versions, lastSyncedAt, ...doc }) => {
         const cur = versions.find((v) => v.id === doc.currentVersionId);
-        const st = doc.status === 'disabled' ? 'disabled' : cur?.chunks.length ? 'ready' : 'pending';
+        const st = doc.status === 'disabled' ? 'disabled' : cur?.chunks.some((c) => c.enabled) ? 'ready' : 'pending';
         return {
           ...doc,
           id: get(dId, doc.id),
@@ -485,22 +504,12 @@ export async function importKnowledgePackage(db: Database, dir: string, archive:
           stale: src.stale,
         })),
       })),
+      ...(opts.audit ? { audit: { ...opts.audit, action: 'knowledge.base.imported', input: counts } } : {}),
     });
   } catch (err) {
     await Promise.all([...createdDirs].map((d) => rm(d, { recursive: true, force: true })));
     if (isPgCode(err, '23505')) conf(`知识库 slug「${m.base.slug}」或内置 server 名称已被占用`);
     throw err;
   }
-  return {
-    baseId,
-    serverId,
-    counts: {
-      folders: m.folders.length,
-      tags: m.tags.length,
-      documents: m.documents.length,
-      versions: vId.size,
-      chunks: cId.size,
-      wikiPages: m.wikiPages.length,
-    },
-  };
+  return { baseId, serverId, counts };
 }

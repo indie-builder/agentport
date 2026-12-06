@@ -294,75 +294,41 @@ export async function getRunServerSnapshot(
   runId: string,
   serverId: string,
 ): Promise<AgentDefinitionServer | null> {
-  const [run] = await db
-    .select(C.pickCols(ar, 'agentId', 'agentVersion', 'definitionSnapshot', 'startedAt'))
-    .from(ar)
-    .where(eq(ar.id, runId))
-    .limit(1);
+  const cols = C.pickCols(ar, 'agentId', 'agentVersion', 'definitionSnapshot', 'startedAt', 'serverIds');
+  const [run] = await db.select(cols).from(ar).where(eq(ar.id, runId)).limit(1);
   if (!run) return null;
-  const def =
-    run.definitionSnapshot ??
-    (run.agentVersion !== null ? (await getAgentVersion(db, run.agentId, run.agentVersion))?.definition : null) ??
-    null;
-  const childRefs =
-    def === null
-      ? await db
-          .select(C.pickCols(ag, 'id', 'publishedVersion', 'publishedAt', 'enabled'))
-          .from(ag)
-          .where(eq(ag.parentId, run.agentId))
-          .orderBy(asc(ag.id))
-      : def.resources.subAgents.map(({ id, publishedVersion }) => ({
-          id,
-          publishedVersion,
-          publishedAt: null as Date | null,
-          enabled: true,
-        }));
-  const liveChildren =
-    def === null
-      ? new Map(childRefs.map((c) => [c.id, c.enabled]))
-      : new Map(
-          (
-            await getAgentsByIds(
-              db,
-              childRefs.map((c) => c.id),
-            )
-          ).map((r) => [r.id, r.enabled]),
-        );
+  const ver = run.agentVersion !== null ? await getAgentVersion(db, run.agentId, run.agentVersion) : null;
+  if (run.definitionSnapshot === null && run.agentVersion !== null && !ver?.definition)
+    throw new AppError('FORBIDDEN', '主智能体发布版本不存在，无法确认工具定义');
+  const def = run.definitionSnapshot ?? ver?.definition ?? null;
+  const agC = C.pickCols(ag, 'id', 'publishedVersion', 'publishedAt', 'enabled');
+  const liveRefs = def ? null : await db.select(agC).from(ag).where(eq(ag.parentId, run.agentId)).orderBy(asc(ag.id));
+  const rawRefs = def ? def.resources.subAgents : (liveRefs ?? []);
+  const subIds = rawRefs.map((c) => c.id);
+  const liveRows = liveRefs ?? (subIds.length ? await getAgentsByIds(db, subIds) : []);
+  const liveMap = new Map(liveRows.map((c) => [c.id, c.enabled]));
   const children: { agentId: string; definition: AgentDefinition | null }[] = [];
-  let ambiguous = false;
-  for (const ref of childRefs) {
-    if (liveChildren.get(ref.id) !== true) continue;
-    const ver = ref.publishedVersion === null ? null : await getAgentVersion(db, ref.id, ref.publishedVersion);
-    if (ref.publishedVersion !== null && ver === null) continue;
-    if (
-      def === null &&
-      run.startedAt !== null &&
-      ref.publishedVersion !== null &&
-      (ref.publishedAt === null || ref.publishedAt.getTime() > run.startedAt.getTime())
-    ) {
-      ambiguous = true;
-      continue;
-    }
-    children.push({ agentId: ref.id, definition: ver?.definition ?? null });
+  let failReason: string | null = null;
+  for (const ref of rawRefs) {
+    const pv = ref.publishedVersion;
+    const cVer = pv === null ? null : await getAgentVersion(db, ref.id, pv);
+    const pubAt = 'publishedAt' in ref ? ref.publishedAt : null;
+    const stale = def === null && pv !== null && (!run.startedAt || !pubAt || pubAt > run.startedAt);
+    if (liveMap.get(ref.id) !== true) failReason ??= '子专家已停用或移除，无法确认工具定义';
+    else if (def !== null && pv === null) failReason ??= '子专家未固定发布版本，无法确认工具定义';
+    else if (pv !== null && !cVer?.definition) failReason ??= '子专家发布版本不存在，无法确认工具定义';
+    else if (stale) failReason ??= '子专家在运行开始后重新发布，无法确认工具定义';
+    else children.push({ agentId: ref.id, definition: cVer?.definition ?? null });
   }
   const liveIds = [run.agentId, ...children.filter((c) => c.definition === null).map((c) => c.agentId)];
-  const liveServers = await getBoundServersByAgentIds(db, liveIds);
-  const serversOf = (aid: string, d: AgentDefinition | null): AgentDefinitionServer[] =>
-    d
-      ? d.resources.servers
-      : (liveServers.get(aid) ?? []).map((r) => ({
-          id: r.id,
-          name: r.name,
-          kind: r.kind,
-          config: r.config,
-          secretsEncrypted: r.secretsEncrypted,
-          updatedAt: r.updatedAt.toISOString(),
-        }));
-  const server = [...serversOf(run.agentId, def), ...children.flatMap((c) => serversOf(c.agentId, c.definition))].find(
-    (s) => s.id === serverId,
-  );
-  if (ambiguous) throw new AppError('FORBIDDEN', '子专家在运行开始后重新发布，无法确认工具定义');
-  return server ?? null;
+  const live = liveIds.length ? await getBoundServersByAgentIds(db, liveIds) : null;
+  const of = (aid: string, d: AgentDefinition | null): AgentDefinitionServer[] =>
+    d ? d.resources.servers : (live?.get(aid) ?? []).map((r) => ({ ...r, updatedAt: r.updatedAt.toISOString() }));
+  const all = [...of(run.agentId, def), ...children.flatMap((c) => of(c.agentId, c.definition))];
+  const server = all.find((s) => s.id === serverId);
+  if (failReason && (def === null || !server)) throw new AppError('FORBIDDEN', failReason);
+  if (!server) throw new AppError('FORBIDDEN', '工具所属连接器绑定已移除或变更，无法确认工具定义');
+  return server;
 }
 
 export const getRunConversationId = async (db: Database, runId: string) =>
@@ -539,23 +505,55 @@ export const getApprovalById = (db: DbHandle, i: RunToolKey & { approvalId: stri
     eq(apr.toolName, i.toolName),
   );
 
-export async function supersedeMismatchedApprovals(db: Transaction, i: RunToolKey & { decisionHash: string | null }) {
-  const rows = await db
-    .update(apr)
-    .set({ supersededAt: sql`clock_timestamp()` })
-    .where(
-      and(
-        runToolScope(i),
-        isNotNull(apr.decisionHash),
-        i.decisionHash === null ? undefined : ne(apr.decisionHash, i.decisionHash),
-      ),
-    )
-    .returning({ id: apr.id, channelId: apr.channelId });
-  await Promise.all(
-    rows.map((r) =>
-      markBySource(db, 'approval', r.channelId === null ? `approval:${i.runId}:${r.id}` : `channel-approval:${r.id}`),
+const aprRet = { id: apr.id, runId: apr.runId, channelId: apr.channelId };
+const markRead = (db: Transaction, rows: { id: string; runId: string | null; channelId: string | null }[]) =>
+  Promise.all(
+    rows.flatMap((r) =>
+      r.runId
+        ? [markBySource(db, 'approval', r.channelId ? `channel-approval:${r.id}` : `approval:${r.runId}:${r.id}`)]
+        : [],
     ),
   );
+
+export async function supersedeMismatchedApprovals(db: Transaction, i: RunToolKey & { decisionHash: string | null }) {
+  const h = i.decisionHash === null ? undefined : ne(apr.decisionHash, i.decisionHash);
+  const w = and(runToolScope(i), isNotNull(apr.decisionHash), h);
+  await markRead(
+    db,
+    await db
+      .update(apr)
+      .set({ supersededAt: sql`clock_timestamp()` })
+      .where(w)
+      .returning(aprRet),
+  );
+}
+
+export async function voidPendingToolApprovals(
+  tx: Transaction,
+  serverId: string,
+  names: readonly string[],
+  by: string,
+) {
+  if (!names.length) return [];
+  const pending = [
+    eq(apr.serverId, serverId),
+    inArray(apr.toolName, [...names]),
+    isNull(apr.approvedAt),
+    isNull(apr.deniedAt),
+  ];
+  const now = sql`clock_timestamp()`;
+  const patch = { supersededAt: now, deniedAt: now, deniedByBusinessId: by };
+  const runRows = await tx
+    .update(apr)
+    .set(patch)
+    .where(and(...pending, isNotNull(apr.runId), isNull(apr.supersededAt)))
+    .returning(aprRet);
+  const uiRows = await tx
+    .delete(apr)
+    .where(and(...pending, isNull(apr.runId)))
+    .returning({ id: apr.id });
+  await markRead(tx, runRows);
+  return [...runRows, ...uiRows].map((r) => r.id);
 }
 
 export const lockRunForApproval = (tx: Transaction, runId: string) => C.forUpd(tx, ar, eq(ar.id, runId));

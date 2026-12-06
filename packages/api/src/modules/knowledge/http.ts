@@ -10,6 +10,7 @@ import { zipSync } from 'fflate';
 import type { Hono } from 'hono';
 import { z } from 'zod';
 
+import { hasPermission } from '../../http/access.js';
 import { attachmentResponse } from '../../http/attachment.js';
 import { requestBodyLimit } from '../../http/body-limit.js';
 import { type HttpEnv, requestContext } from '../../http/context.js';
@@ -149,12 +150,16 @@ export function registerKnowledgeHttp(app: Hono<HttpEnv>): void {
   });
 
   app.post('/api/knowledge/bases/import', perm('knowledge.import'), async (c) => {
-    const d = M.depsOf(requestContext(c));
+    const ctx = requestContext(c);
+    const d = M.depsOf(ctx);
     const archive = Buffer.from(await c.req.arrayBuffer());
     if (archive.length > KNOWLEDGE_PACKAGE_MAX_BYTES) fail('PAYLOAD_TOO_LARGE', PAYLOAD_TOO_LARGE_MESSAGE);
-    const result = await importKnowledgePackage(d.db, d.config.KNOWLEDGE_DIR, archive, d.businessId);
+    const result = await importKnowledgePackage(d.db, d.config.KNOWLEDGE_DIR, archive, {
+      ownerBusinessId: d.businessId,
+      canPublish: hasPermission(ctx, 'knowledge.publish'),
+      audit: { actor: d.actor, requestId: d.requestId },
+    });
     await repo.governance.notifyKnowledgeDocumentQuota(d.db, result.baseId);
-    await M.auditKnowledge(d, 'knowledge.base.imported', result.baseId, result.counts);
     return c.json(result, 201);
   });
 

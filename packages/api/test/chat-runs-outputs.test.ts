@@ -177,7 +177,12 @@ describe.skipIf(!ready)('chat, runs, outputs, approvals and memory reviews', () 
     const seed = async (prefix: string) => {
       const { runId } = await s.run(a.id, { runId: T.u('appr-run') });
       const tool = await s.tool(srv.id, prefix, 'ask');
-      const ev = createApprovalEvaluator({ db: s.app.db, runId, serverId: srv.id });
+      const ev = createApprovalEvaluator({
+        db: s.app.db,
+        runId,
+        serverId: srv.id,
+        secretKey: s.app.config.APP_SECRET_KEY,
+      });
       const { decisionHash } = await ev({ ...tool, method: 'GET' });
       const exp = new Date(Date.now() + 60_000);
       const inp = { runId, serverId: srv.id, toolName: tool.name, decisionHash, expiresAt: exp };

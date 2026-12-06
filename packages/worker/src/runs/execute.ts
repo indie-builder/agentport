@@ -405,7 +405,7 @@ async function settleAndFinalize(
   const { id: runId, agentId, conversationId } = run;
   let outcome = initial;
 
-  if (outcome.settlement.state === 'stopped' && st.stableWs) {
+  if (st.stableWs) {
     await rm(join(st.stableWs, '.mcp.json'), { force: true }).catch(async (err) => {
       st.reuseSession = false;
       runLog.error({ err }, 'failed to remove idle workspace mcp credentials');

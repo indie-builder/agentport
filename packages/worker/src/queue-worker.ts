@@ -1,4 +1,5 @@
 import { logEvent } from '@agentport/core/logger';
+import { SUPERVISOR_CANCEL_GRACE_MS } from '@agentport/shared';
 import { createBunRedisClient, type Job, type Processor, Queue, Worker } from 'bullmq';
 import { RedisClient } from 'bun';
 import type { Logger } from 'pino';
@@ -103,6 +104,9 @@ export function startRedisWorker<Data>(opts: {
   };
 }
 
+// CANCEL_GRACE_MS (SUPERVISOR_CANCEL_GRACE_MS + 2s) + docker stop/rm (~6s) + finalize (~5s), within Compose 30s stop grace.
+export const WORKER_RUNS_CLOSE_TIMEOUT_MS = SUPERVISOR_CANCEL_GRACE_MS + 13_000;
+
 export async function waitClose(promise: Promise<unknown>, ms: number): Promise<boolean> {
   let timer: NodeJS.Timeout | undefined;
   const timeout = new Promise<false>((r) => {
@@ -122,6 +126,7 @@ export async function runShutdown(opts: {
   steps: ShutdownStep[];
   finalSteps: ShutdownStep[];
   database: ShutdownStep;
+  runsTimeoutMs?: number;
 }): Promise<number> {
   let failed = false;
   const run = async ([label, close]: ShutdownStep) => {
@@ -136,7 +141,7 @@ export async function runShutdown(opts: {
   };
   opts.abort();
   const [runs, others] = [Promise.all(opts.workers.map(run)), Promise.all(opts.steps.map(run))];
-  const runsOk = await waitClose(runs, 10_000);
+  const runsOk = await waitClose(runs, opts.runsTimeoutMs ?? WORKER_RUNS_CLOSE_TIMEOUT_MS);
   const provOk = await run(opts.provider);
   const othersOk = await waitClose(others, 5_000);
   let finalOk = true;

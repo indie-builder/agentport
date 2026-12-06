@@ -1,4 +1,4 @@
-import { mkdir } from 'node:fs/promises';
+import { mkdir, utimes } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 
 import { knowledgeContract } from '@agentport/contract/knowledge';
@@ -71,12 +71,31 @@ export function defined<T extends Record<string, unknown>>(obj: T): { [K in keyo
   for (const [k, v] of Object.entries(obj)) if (v !== undefined) out[k] = v;
   return out as { [K in keyof T]?: Exclude<T[K], undefined> };
 }
-export const auditKnowledge = (d: KnowledgeDeps, action: string, target: string, input: unknown) =>
-  repo.audit.writeAudit(d.db, d.log, {
+export const auditEntry = (
+  d: KnowledgeDeps,
+  action: string,
+  target?: string,
+  input?: unknown,
+): repo.knowledge.KnowledgeAuditEntry => ({
+  actor: d.actor,
+  action,
+  ...(target === undefined ? {} : { target }),
+  ...(input === undefined ? {} : { input }),
+  requestId: d.requestId,
+});
+
+export const writeAuditTx = (
+  tx: Parameters<typeof repo.audit.writeAuditInTx>[0],
+  d: KnowledgeDeps,
+  action: string,
+  target: string,
+  input?: unknown,
+) =>
+  repo.audit.writeAuditInTx(tx, {
     actor: d.actor,
     action,
     target,
-    input,
+    ...(input === undefined ? {} : { input }),
     status: 'ok',
     requestId: d.requestId,
   });
@@ -223,6 +242,17 @@ export async function storeBlob(dir: string, data: Uint8Array) {
   const sha = C.sha256Hex(data);
   await C.writeKnowledgeBlob(dir, sha, data);
   return sha;
+}
+
+export async function touchOrStoreBlob(dir: string, sha: string, data: Uint8Array) {
+  const target = C.knowledgeBlobPath(dir, sha);
+  const now = new Date();
+  try {
+    await utimes(target, now, now);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+    await C.writeKnowledgeBlob(dir, sha, data);
+  }
 }
 
 export const collectChunks = (db: Database, versionId: string) =>

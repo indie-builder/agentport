@@ -97,14 +97,19 @@ const RUNNING_REF = {
 export async function reconcileOrphanedRuns(
   db: Database,
   logger: Logger,
-  agentTimeoutMs: number,
+  _agentTimeoutMs: number,
   queue: Pick<Queue, 'getJob'>,
   cleanup: ReconcileCleanup,
   options?: { queueProbeTimeoutMs?: number | undefined },
 ): Promise<number> {
   const probeMs = options?.queueProbeTimeoutMs ?? PROBE_TIMEOUT_MS;
-  const cutoff = new Date(Date.now() - agentTimeoutMs - GRACE_MS);
+  const now = new Date();
+  const nowIso = now.toISOString();
   const staleRunning = lt(AR.startedAt, sql`now() - (${AG.timeoutMs} + ${GRACE_MS}) * interval '1 millisecond'`);
+  const staleQueued = lt(
+    AR.createdAt,
+    sql`${nowIso}::timestamptz - (${AG.timeoutMs} + ${GRACE_MS}) * interval '1 millisecond'`,
+  );
   const [running, queued] = await Effect.runPromise(
     Effect.all(
       [
@@ -117,9 +122,10 @@ export async function reconcileOrphanedRuns(
         ),
         withDb(() =>
           db
-            .select({ id: AR.id, conversationId: AR.conversationId })
+            .select({ id: AR.id, conversationId: AR.conversationId, timeoutMs: AG.timeoutMs })
             .from(AR)
-            .where(and(eq(AR.status, 'queued'), lt(AR.createdAt, cutoff))),
+            .innerJoin(AG, eq(AR.agentId, AG.id))
+            .where(and(eq(AR.status, 'queued'), staleQueued)),
         ),
       ],
       { concurrency: 2 },
@@ -165,7 +171,7 @@ export async function reconcileOrphanedRuns(
                   runId: cur.id,
                   event,
                   pending: cur.pendingFinish === null ? 'absent' : 'required',
-                  ...(cur.pendingFinish === null ? { values: { error: LOST_RUN_ERROR, errorKind: null } } : {}),
+                  ...(cur.pendingFinish === null ? { values: { error: LOST_RUN_ERROR, errorKind: 'infra' } } : {}),
                   audit: {
                     action: 'agent.run.reconciled',
                     status: event.status === 'succeeded' ? 'ok' : 'error',
@@ -188,7 +194,7 @@ export async function reconcileOrphanedRuns(
                   runId: c.id,
                   event: LOST_EVENT,
                   fromStatus: 'queued',
-                  queuedBefore: cutoff,
+                  queuedBefore: new Date(now.getTime() - c.timeoutMs - GRACE_MS),
                   values: { error: LOST_RUN_ERROR, errorKind: 'infra' },
                   audit: { action: 'agent.run.reconciled', status: 'error' },
                 }),

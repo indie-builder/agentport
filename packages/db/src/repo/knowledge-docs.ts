@@ -22,24 +22,22 @@ import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
 import * as S from '../schema.js';
 import * as C from './crud.js';
-import { assertKnowledgeDocumentQuota } from './governance.js';
 import {
+  auditInTx,
   clampDocumentTitle,
   disableDocumentsBySourceTx,
   INSERT_CHUNK,
-  type KnowledgeBaseRow,
+  type KnowledgeAuditEntry,
   type KnowledgeChunkRow,
   type KnowledgeDocumentRow,
   type KnowledgeVersionRow,
-  type KnowledgeWikiPageRow,
-  type KnowledgeWikiVersionRow,
   lockWikiSourceScope,
-  markWikiStaleByDocument,
   markWikiStaleByDocumentsTx,
   type Page,
   pageLimit,
   type PageOptions,
   readableDocumentSql,
+  runWithAudit,
   type SourceReadSnapshot,
   sourceScopeAllowsDocument,
   sourceSnapshotMatchesTx,
@@ -48,8 +46,6 @@ import {
 } from './knowledge-bases.js';
 import { createJob } from './knowledge-sync.js';
 import { containsPattern } from './like.js';
-import { writeAuditInTx } from './ops.js';
-import { upsertManagedServer } from './servers.js';
 
 const {
   knowledgeBases: kb,
@@ -57,12 +53,10 @@ const {
   knowledgeDocuments: kd,
   knowledgeDocumentTags: kdt,
   knowledgeDocumentVersions: kdv,
-  knowledgeFolders: kf,
   knowledgeJobs: kj,
   knowledgeSources: ks,
   knowledgeTags: kt,
   knowledgeWikiPages: kwp,
-  knowledgeWikiSources: kws,
   knowledgeWikiVersions: kwv,
 } = S;
 
@@ -73,8 +67,15 @@ export const createDocument = (
   i: Omit<
     typeof kd.$inferInsert,
     'id' | 'status' | 'currentVersionId' | 'contentHash' | 'lastSyncedAt' | 'createdAt' | 'updatedAt'
-  >,
-) => C.insertOne(db, kd, { id: newId('knowledgeDocument'), ...i, title: clampDocumentTitle(i.title) });
+  > & { id?: string; contentHash?: string | null },
+  audit?: KnowledgeAuditEntry,
+) =>
+  runWithAudit(
+    db,
+    audit,
+    (h) => C.insertOne(h, kd, { id: i.id ?? newId('knowledgeDocument'), ...i, title: clampDocumentTitle(i.title) }),
+    (row) => audit && { target: row.id, ...audit },
+  );
 
 export const getDocument = (db: Database, id: string) => C.getById(db, kd, id);
 export const findSourceDocument = (
@@ -228,19 +229,22 @@ export const updateDocument = (
       | 'currentVersionId'
     >
   >,
-) =>
-  C.updateById(
-    db,
-    kd,
-    id,
-    C.patchFields(
-      {
-        ...patch,
-        ...(patch.title === undefined ? {} : { title: clampDocumentTitle(patch.title) }),
-      },
-      { updatedAt: new Date() },
-    ),
+  audit?: KnowledgeAuditEntry,
+) => {
+  const vals = C.patchFields(
+    { ...patch, ...(patch.title === undefined ? {} : { title: clampDocumentTitle(patch.title) }) },
+    { updatedAt: new Date() },
   );
+  return audit
+    ? db.transaction(async (tx) => {
+        const row = await C.updateById(tx, kd, id, vals);
+        if (!row) return null;
+        if (patch.status === 'disabled') await markWikiStaleByDocumentsTx(tx, [row.id]);
+        await auditInTx(tx, { target: row.id, ...audit });
+        return row;
+      })
+    : C.updateById(db, kd, id, vals);
+};
 
 export const setDocumentSummary = (
   db: DbHandle,
@@ -314,7 +318,22 @@ export async function settleProcessingDocument(db: Database, docId: string) {
     .where(and(...base, isNotNull(kd.currentVersionId)));
 }
 
-export const deleteDocument = (db: Database, id: string) => C.deleteById(db, kd, id);
+export const deleteDocument = (db: Database, id: string, audit?: KnowledgeAuditEntry) =>
+  db.transaction(async (tx) => {
+    const row = await C.forUpd(tx, kd, eq(kd.id, id));
+    if (!row) return { deleted: false as const, wikiPagesMarkedStale: 0 };
+    const wikiPagesMarkedStale = await markWikiStaleByDocumentsTx(tx, [id]);
+    await tx.delete(kd).where(eq(kd.id, id));
+    await auditInTx(
+      tx,
+      audit && {
+        ...audit,
+        target: row.id,
+        input: audit.input ?? { baseId: row.baseId, wikiPagesMarkedStale },
+      },
+    );
+    return { deleted: true as const, wikiPagesMarkedStale };
+  });
 export const getReadableDocument = (db: Database, baseId: string, docId: string) =>
   C.getOne(
     db,
@@ -410,12 +429,11 @@ export async function copyDocumentSnapshot(
       const rows = await upsertTags(tx, i.baseId, i.tags);
       await tx.insert(kdt).values(rows.map((t) => ({ documentId: i.newDocumentId, tagId: t.id })));
     }
-    await writeAuditInTx(tx, {
+    await auditInTx(tx, {
       actor: i.audit.actor,
       action: 'knowledge.document.copied',
       target: i.newDocumentId,
       input: { baseId: i.baseId, sourceDocumentId: i.sourceDocumentId },
-      status: 'ok',
       ...(i.audit.requestId === undefined ? {} : { requestId: i.audit.requestId }),
     });
   });
@@ -561,6 +579,7 @@ async function activateVersionTx(
     guard?: PublishGuard;
     verifyWikiIndex: boolean;
     allowDisabledDocument: boolean;
+    clearDisabled?: boolean;
     markWikiStale: boolean;
   },
 ): Promise<ActRes> {
@@ -571,6 +590,13 @@ async function activateVersionTx(
     .where(eq(kd.id, docId))
     .limit(1);
   if (!preview) return rej('NOT_FOUND', KNOWLEDGE_DOCUMENT_NOT_FOUND_MESSAGE);
+  const [base] = await tx
+    .select(C.pickCols(kb, 'status', 'embeddingProfileId', 'asrProfileId', 'settings'))
+    .from(kb)
+    .where(eq(kb.id, preview.baseId))
+    .limit(1)
+    .for('share');
+  if (!base) return rej('NOT_FOUND', KNOWLEDGE_BASE_NOT_FOUND_MESSAGE);
   if (o.verifyWikiIndex && preview.contentKind === 'wiki') {
     const fail = await verifyWikiIndexTx(tx, docId, verId, preview);
     if (fail) return fail;
@@ -635,12 +661,7 @@ async function activateVersionTx(
   ) {
     return rej('CONFLICT', '草稿缺少本版本已成功的索引任务，不能发布');
   }
-  const [base] = await tx
-    .select(C.pickCols(kb, 'status', 'embeddingProfileId', 'asrProfileId', 'settings'))
-    .from(kb)
-    .where(eq(kb.id, doc.baseId))
-    .limit(1);
-  if (!base || base.embeddingProfileId !== ver.embeddingProfileId) {
+  if (base.embeddingProfileId !== ver.embeddingProfileId) {
     return rej('CONFLICT', '版本来自不同的 embedding 模型空间，请重建后再回退');
   }
   if (!(await sourceScopeAllowsDocument(tx, doc))) return rej('CONFLICT', '来源权限已失效，不能切换到该版本');
@@ -668,7 +689,11 @@ async function activateVersionTx(
   const row = await C.updateById(tx, kd, docId, {
     currentVersionId: verId,
     contentHash: ver.blobSha256,
-    ...(o.allowDisabledDocument && doc.status === 'disabled' ? {} : { status: 'ready' as const }),
+    ...(o.clearDisabled
+      ? { status: 'ready' as const, disabledReason: null }
+      : o.allowDisabledDocument && doc.status === 'disabled'
+        ? {}
+        : { status: 'ready' as const }),
     updatedAt: new Date(),
   });
   if (row && o.markWikiStale && doc.currentVersionId !== verId) await markWikiStaleByDocumentsTx(tx, [docId]);
@@ -680,10 +705,10 @@ export async function setCurrentVersion(
   documentId: string,
   versionId: string,
   guard?: PublishGuard,
-  options?: { expectedCurrentVersionId: string | null; forbidUnpublishedDraft?: boolean },
+  options?: { expectedCurrentVersionId: string | null; forbidUnpublishedDraft?: boolean; audit?: KnowledgeAuditEntry },
 ) {
-  const res = await db.transaction((tx) =>
-    activateVersionTx(tx, {
+  const res = await db.transaction(async (tx) => {
+    const out = await activateVersionTx(tx, {
       documentId,
       versionId,
       ...(options !== undefined ? { expectedCurrentVersionId: options.expectedCurrentVersionId } : {}),
@@ -694,25 +719,36 @@ export async function setCurrentVersion(
       verifyWikiIndex: true,
       allowDisabledDocument: false,
       markWikiStale: false,
-    }),
-  );
+    });
+    if (out.ok && out.document) await auditInTx(tx, options?.audit && { target: out.document.id, ...options.audit });
+    return out;
+  });
   return res.ok ? res.document : null;
 }
 
 export async function activateDocumentVersion(
   db: Database,
-  i: { documentId: string; versionId: string; expectedVersionId: string | null },
+  i: {
+    documentId: string;
+    versionId: string;
+    expectedVersionId: string | null;
+    clearDisabled?: boolean;
+    audit?: KnowledgeAuditEntry;
+  },
 ) {
-  const res = await db.transaction((tx) =>
-    activateVersionTx(tx, {
+  const res = await db.transaction(async (tx) => {
+    const out = await activateVersionTx(tx, {
       documentId: i.documentId,
       versionId: i.versionId,
       expectedCurrentVersionId: i.expectedVersionId,
       verifyWikiIndex: false,
       allowDisabledDocument: true,
+      clearDisabled: i.clearDisabled ?? false,
       markWikiStale: true,
-    }),
-  );
+    });
+    if (out.ok && out.document) await auditInTx(tx, i.audit && { target: out.document.id, ...i.audit });
+    return out;
+  });
   if (!res.ok) throw new AppError(res.code, res.message);
   if (!res.document) throw new Error('knowledge document update returned no row');
   return res.document;
@@ -1005,10 +1041,11 @@ export type EditDocumentChunksInput = {
   preparedVersion: Omit<CreateVersionInput, 'documentId' | 'origin' | 'parentVersionId'> & {
     id: string;
   };
+  audit?: KnowledgeAuditEntry;
 };
 
 export async function editDocumentChunks(db: Database, i: EditDocumentChunksInput) {
-  const res = await db.transaction(async (tx) => {
+  return db.transaction(async (tx) => {
     const doc = await C.forUpd(tx, kd, eq(kd.id, i.documentId));
     if (!doc) throw new AppError('NOT_FOUND', KNOWLEDGE_DOCUMENT_NOT_FOUND_MESSAGE);
     if (!doc.currentVersionId || doc.currentVersionId !== i.expectedVersionId) {
@@ -1142,10 +1179,10 @@ export async function editDocumentChunks(db: Database, i: EditDocumentChunksInpu
     if (!updated) throw new Error('knowledge document update returned no row');
     const chunk =
       editedOrd === null ? null : await C.getOne(tx, kc, eq(kc.versionId, ver.id), eq(kc.ordinal, editedOrd));
+    await markWikiStaleByDocumentsTx(tx, [doc.id]);
+    await auditInTx(tx, i.audit && { target: doc.id, ...i.audit });
     return { document: updated, chunk };
   });
-  await markWikiStaleByDocument(db, i.documentId);
-  return res;
 }
 
 // ── FAQ Import ──
@@ -1173,11 +1210,13 @@ export const saveFaqImportDrafts = (
     mode: KnowledgeFaqImportMode;
     expectedState: KnowledgeFaqImportState[];
     drafts: FaqImportDraftInput[];
+    audit?: KnowledgeAuditEntry;
   },
 ) =>
   db.transaction(async (tx) => {
-    const base = await C.getById(tx, kb, i.baseId);
+    const [base] = await tx.select().from(kb).where(eq(kb.id, i.baseId)).limit(1).for('share');
     if (!base) throw new AppError('NOT_FOUND', KNOWLEDGE_BASE_NOT_FOUND_MESSAGE);
+    if (base.status !== 'active') throw new AppError('CONFLICT', '知识库已禁用，启用后再编辑 FAQ');
     if (!i.drafts.length) throw new AppError('INVALID_INPUT', '导入批次没有可写入的 FAQ');
     if (i.drafts.length > FAQ_MAX) throw new AppError('PAYLOAD_TOO_LARGE', `FAQ 导入最多 ${FAQ_MAX} 条`);
     if (new Set(i.drafts.map((d) => d.documentId)).size !== i.drafts.length) {
@@ -1289,6 +1328,7 @@ export const saveFaqImportDrafts = (
       });
       items.push({ documentId: d.documentId, expectedVersionId, jobId: job.id });
     }
+    await auditInTx(tx, i.audit && { target: i.baseId, ...i.audit });
     return { items };
   });
 
@@ -1298,13 +1338,14 @@ export const publishFaqImport = (
     baseId: string;
     importBatchId: string;
     items: Array<{ documentId: string; versionId: string; expectedVersionId: string | null }>;
+    audit?: KnowledgeAuditEntry;
   },
 ) =>
   db.transaction(async (tx) => {
     if (!i.items.length) throw new AppError('INVALID_INPUT', '没有可发布的 FAQ');
     const itemIds = new Set(i.items.map((x) => x.documentId));
     if (itemIds.size !== i.items.length) throw new AppError('INVALID_INPUT', '批发布存在重复 FAQ 文档');
-    const base = await C.getById(tx, kb, i.baseId);
+    const [base] = await tx.select().from(kb).where(eq(kb.id, i.baseId)).limit(1).for('share');
     if (!base) throw new AppError('NOT_FOUND', KNOWLEDGE_BASE_NOT_FOUND_MESSAGE);
     if (base.status !== 'active') throw new AppError('CONFLICT', '知识库已停用，不能发布 FAQ 批次');
     const docs = await tx
@@ -1451,124 +1492,12 @@ export const publishFaqImport = (
       if (!row) throw new AppError('NOT_FOUND', 'FAQ 不存在，可能已被删除');
       published.push(row);
     }
-    if (mode === 'replace' && replaceTargets) {
-      const delIds = replaceTargets.map((t) => t.documentId).filter((id) => !itemIds.has(id));
-      if (delIds.length) await tx.delete(kd).where(inArray(kd.id, delIds));
-    }
+    const delIds =
+      mode === 'replace' && replaceTargets
+        ? replaceTargets.map((t) => t.documentId).filter((id) => !itemIds.has(id))
+        : [];
+    await markWikiStaleByDocumentsTx(tx, [...published.map((r) => r.id), ...delIds]);
+    if (delIds.length) await tx.delete(kd).where(inArray(kd.id, delIds));
+    await auditInTx(tx, i.audit && { target: i.baseId, ...i.audit });
     return published;
   });
-
-// ── Package Import ──
-
-type ImpDoc = Omit<
-  KnowledgeDocumentRow,
-  | 'baseId'
-  | 'sourceConnectionId'
-  | 'createdAt'
-  | 'updatedAt'
-  | 'summary'
-  | 'summaryStatus'
-  | 'summaryVersionId'
-  | 'summaryGeneratedAt'
-  | 'summaryError'
-> & {
-  tagIds: string[];
-  versions: Array<
-    Omit<KnowledgeVersionRow, 'documentId' | 'embeddingProfileId' | 'createdAt'> & {
-      chunks: Array<
-        Omit<
-          KnowledgeChunkRow,
-          'baseId' | 'documentId' | 'versionId' | 'folderId' | 'embedding' | 'searchVector' | 'createdAt' | 'updatedAt'
-        >
-      >;
-    }
-  >;
-};
-
-type ImpWiki = Omit<KnowledgeWikiPageRow, 'baseId' | 'createdAt' | 'updatedAt'> & {
-  versions: Array<Omit<KnowledgeWikiVersionRow, 'pageId' | 'createdAt'>>;
-  sources: Array<{
-    documentId: string | null;
-    versionId: string | null;
-    chunkId: string | null;
-    stale: boolean;
-  }>;
-};
-
-export async function importKnowledgePackage(
-  db: Database,
-  i: {
-    baseId: string;
-    serverId: string;
-    ownerBusinessId: string | null;
-    base: Omit<KnowledgeBaseRow, 'id' | 'serverId' | 'ownerBusinessId' | 'createdAt' | 'updatedAt'>;
-    folders: Array<{ id: string; parentId: string | null; name: string; path: string }>;
-    tags: Array<{ id: string; name: string }>;
-    documents: ImpDoc[];
-    wikiPages: ImpWiki[];
-  },
-) {
-  await db.transaction(async (tx) => {
-    await upsertManagedServer(tx, {
-      kind: 'knowledge',
-      resourceId: i.baseId,
-      slug: i.base.slug,
-      ownerBusinessId: i.ownerBusinessId,
-      serverId: i.serverId,
-    });
-    await tx.insert(kb).values({
-      ...i.base,
-      id: i.baseId,
-      serverId: i.serverId,
-      ownerBusinessId: i.ownerBusinessId,
-    });
-    await assertKnowledgeDocumentQuota(tx, i.baseId, i.documents.length);
-    for (const f of [...i.folders].sort((a, b) => a.path.length - b.path.length)) {
-      await tx.insert(kf).values({ ...f, baseId: i.baseId });
-    }
-    if (i.tags.length) await tx.insert(kt).values(i.tags.map((t) => ({ ...t, baseId: i.baseId })));
-    for (const doc of i.documents) {
-      const { tagIds, versions, currentVersionId, ...cols } = doc;
-      await tx.insert(kd).values({ ...cols, baseId: i.baseId, sourceConnectionId: null, currentVersionId: null });
-      for (const ver of versions) {
-        const { chunks, parentVersionId: _, ...vCols } = ver;
-        await tx.insert(kdv).values({
-          ...vCols,
-          documentId: doc.id,
-          parentVersionId: null,
-          embeddingProfileId: i.base.embeddingProfileId,
-        });
-        await C.insertBatched(
-          tx,
-          kc,
-          chunks.map((c) => ({
-            ...c,
-            baseId: i.baseId,
-            documentId: doc.id,
-            versionId: ver.id,
-            folderId: doc.folderId,
-            embedding: null,
-          })),
-          INSERT_CHUNK,
-        );
-      }
-      for (const ver of versions) {
-        if (ver.parentVersionId !== null) {
-          await tx.update(kdv).set({ parentVersionId: ver.parentVersionId }).where(eq(kdv.id, ver.id));
-        }
-      }
-      if (currentVersionId !== null) await tx.update(kd).set({ currentVersionId }).where(eq(kd.id, doc.id));
-      if (tagIds.length) await tx.insert(kdt).values(tagIds.map((tagId) => ({ documentId: doc.id, tagId })));
-    }
-    for (const page of i.wikiPages) {
-      const { versions, sources, parentId: _, currentVersionId, ...pCols } = page;
-      await tx.insert(kwp).values({ ...pCols, baseId: i.baseId, parentId: null, currentVersionId: null });
-      for (const v of versions) await tx.insert(kwv).values({ ...v, pageId: page.id });
-      if (currentVersionId !== null) await tx.update(kwp).set({ currentVersionId }).where(eq(kwp.id, page.id));
-      if (sources.length) await tx.insert(kws).values(sources.map((s) => ({ ...s, pageId: page.id })));
-    }
-    for (const page of i.wikiPages) {
-      if (page.parentId !== null) await tx.update(kwp).set({ parentId: page.parentId }).where(eq(kwp.id, page.id));
-    }
-  });
-}

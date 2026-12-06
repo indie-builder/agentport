@@ -9,7 +9,7 @@ import {
   knowledgeImageChunkMetadataSchema,
   type KnowledgeSourceProbeResult,
 } from '@agentport/shared';
-import { eq, inArray } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 
 import { type ConnectorNetwork, netOpts, SourceAuthError, type SourceItem } from './connector-kit.js';
 import * as ing from './ingestion.js';
@@ -508,19 +508,47 @@ async function runCleanup(deps: ing.KnowledgeDeps, signal: AbortSignal): Promise
   for (const { payload } of liveJobs)
     if (isRecord(payload.input) && typeof payload.input.blobSha256 === 'string') blobs.add(payload.input.blobSha256);
   const cutoff = Date.now() - 24 * 60 * 60 * 1000;
-  const prune = async (root: string, keep: Set<string>, recursive: boolean) => {
+  const isBlobReferenced = async (sha: string) => {
+    const [row] = await deps.db.execute<{ ok: boolean }>(sql`
+      select (
+        exists (select 1 from ${tVer} where ${tVer.blobSha256} = ${sha})
+        or exists (select 1 from ${tDocs} where ${tDocs.contentHash} = ${sha})
+        or exists (
+          select 1 from ${tJobs}
+          where ${tJobs.status} in ('queued', 'running')
+            and ${tJobs.payload}->'input'->>'blobSha256' = ${sha}
+        )
+      ) as ok
+    `);
+    return row?.ok === true;
+  };
+  const isVersionReferenced = async (verId: string) => {
+    const [row] = await deps.db.execute<{ ok: boolean }>(sql`
+      select exists (select 1 from ${tVer} where ${tVer.id} = ${verId}) as ok
+    `);
+    return row?.ok === true;
+  };
+  const prune = async (
+    root: string,
+    keep: Set<string>,
+    recursive: boolean,
+    isReferenced: (name: string) => Promise<boolean>,
+  ) => {
     for (const parent of await readdir(root).catch(() => [])) {
       ing.checkAborted(signal);
       for (const name of await readdir(join(root, parent)).catch(() => [])) {
         if (keep.has(name)) continue;
         const target = join(root, parent, name);
         const info = await stat(target).catch(() => null);
-        if (info && info.mtimeMs < cutoff) await rm(target, { recursive, force: true });
+        if (!info || info.mtimeMs >= cutoff) continue;
+        if (await isReferenced(name)) continue;
+        const fresh = await stat(target).catch(() => null);
+        if (fresh && fresh.mtimeMs < cutoff) await rm(target, { recursive, force: true });
       }
     }
   };
-  await prune(core.knowledgeBlobsRoot(deps.knowledgeDir), blobs, false);
-  await prune(core.knowledgeDocsRoot(deps.knowledgeDir), new Set(vers.map((r) => r.id)), true);
+  await prune(core.knowledgeBlobsRoot(deps.knowledgeDir), blobs, false, isBlobReferenced);
+  await prune(core.knowledgeDocsRoot(deps.knowledgeDir), new Set(vers.map((r) => r.id)), true, isVersionReferenced);
 }
 
 export async function runKnowledgeJob(

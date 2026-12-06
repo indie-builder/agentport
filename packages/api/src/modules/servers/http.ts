@@ -272,14 +272,8 @@ export function registerServersHttp(app: Hono<HttpEnv>, deps: AppContext & { inv
       if (!(await repo.runs.isRunActive(context.db, runId)) || (await isRunCancelRequested(runId)))
         return c.json({ status: 'cancelled', approvalId: null, expiresAt: null });
       const boundApprovalId = c.req.method === 'GET' ? c.req.query('approvalId') : undefined;
-      const evaluationFailed = (err: unknown) => {
-        context.log.warn({ err, runId, serverId, toolName }, 'tool approval evaluation failed');
-        return boundApprovalId === undefined
-          ? fail('FORBIDDEN', '无法确认工具审批判定，调用未执行')
-          : fail('CONFLICT', APPROVAL_STALE_MESSAGE);
-      };
-      const tool = await getRunApprovalTool(context.db, runId, serverId, toolName).catch(evaluationFailed);
-      if (!tool) {
+      const invalidateAndConflict = async (err?: unknown): Promise<never> => {
+        if (err !== undefined) context.log.warn({ err, runId, serverId, toolName }, 'tool approval evaluation failed');
         await context.db.transaction(async (tx) => {
           await repo.runs.lockRunForApproval(tx, runId);
           await repo.runs.supersedeMismatchedApprovals(tx, {
@@ -289,14 +283,18 @@ export function registerServersHttp(app: Hono<HttpEnv>, deps: AppContext & { inv
             decisionHash: null,
           });
         });
-        if (boundApprovalId !== undefined) fail('CONFLICT', APPROVAL_STALE_MESSAGE);
-        fail('NOT_FOUND', 'approval tool not found');
-      }
-      const decision = await createApprovalEvaluator({ db: context.db, runId, serverId })(
-        tool,
-        undefined,
-        boundApprovalId,
-      ).catch(evaluationFailed);
+        return fail('CONFLICT', APPROVAL_STALE_MESSAGE);
+      };
+      const tool = await getRunApprovalTool(context.db, runId, serverId, toolName, context.config.APP_SECRET_KEY).catch(
+        invalidateAndConflict,
+      );
+      if (!tool) return invalidateAndConflict();
+      const decision = await createApprovalEvaluator({
+        db: context.db,
+        runId,
+        serverId,
+        secretKey: context.config.APP_SECRET_KEY,
+      })(tool, undefined, boundApprovalId).catch(invalidateAndConflict);
       if (decision.effectiveMode === 'deny') {
         await auditToolPolicyDenial(context, {
           runId,

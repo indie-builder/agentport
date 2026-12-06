@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { lstat, mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -179,6 +179,57 @@ describe('session workspace incremental sync and security', () => {
       await refreshSessionDirectory(src, target, true);
       expect(await readFile(join(target, '.claude', 'agent-memory', 'keep.md'), 'utf8')).toBe('kept');
       expect(await readFile(join(target, '.claude', 'settings.json'), 'utf8')).toBe('{"ok":true}');
+    });
+  });
+
+  it('atomically swaps modified workspace files with 0600/0700 permissions and validates critical .claude entries on warm cache hit', async () => {
+    await withTempDir(async (root) => {
+      const paths = await ensureSessionWorkspace(root, 'agent-c', 'conv_3');
+      const files1 = makeWorkspaceFiles({ plugins: [] });
+      await syncWorkspaceToSession(paths.workspaceDir, files1);
+
+      const claudeStat1 = await stat(join(paths.workspaceDir, 'CLAUDE.md'));
+      const settingsStat1 = await stat(join(paths.workspaceDir, '.claude', 'settings.json'));
+      expect(settingsStat1.mode & 0o777).toBe(core.WORKSPACE_FILE_MODE);
+
+      // Modify CLAUDE.md and settings.json: atomic rename produces new inodes, exact 0600 permissions, and zero leftover .tmp files.
+      const files2 = makeWorkspaceFiles({
+        plugins: [],
+        claudeMd: '# Agent v2\n\nUpdated prompt\n',
+        settingsJson: '{"env":{"UPDATED":"1"}}\n',
+      });
+      await syncWorkspaceToSession(paths.workspaceDir, files2);
+
+      const claudeStat2 = await stat(join(paths.workspaceDir, 'CLAUDE.md'));
+      const settingsStat2 = await stat(join(paths.workspaceDir, '.claude', 'settings.json'));
+      expect(claudeStat2.ino).not.toBe(claudeStat1.ino);
+      expect(settingsStat2.ino).not.toBe(settingsStat1.ino);
+      expect(claudeStat2.mode & 0o777).toBe(core.WORKSPACE_FILE_MODE);
+      expect(settingsStat2.mode & 0o777).toBe(core.WORKSPACE_FILE_MODE);
+      expect((await readdir(paths.workspaceDir)).filter((n) => n.endsWith('.tmp'))).toEqual([]);
+      expect((await readdir(join(paths.workspaceDir, '.claude'))).filter((n) => n.endsWith('.tmp'))).toEqual([]);
+
+      // Warm cache hit must still detect missing .claude/settings.json and missing .claude/agents dir.
+      await rm(join(paths.workspaceDir, '.claude', 'settings.json'));
+      await syncWorkspaceToSession(paths.workspaceDir, files2);
+      expect(await readFile(join(paths.workspaceDir, '.claude', 'settings.json'), 'utf8')).toBe(files2.settingsJson);
+      expect((await stat(join(paths.workspaceDir, '.claude', 'settings.json'))).mode & 0o777).toBe(
+        core.WORKSPACE_FILE_MODE,
+      );
+
+      await rm(join(paths.workspaceDir, '.claude', 'agents'), { recursive: true, force: true });
+      await syncWorkspaceToSession(paths.workspaceDir, files2);
+      expect(await readFile(join(paths.workspaceDir, '.claude', 'agents', 'sub-a.md'), 'utf8')).toContain('sub-a');
+
+      // Warm cache hit must reject a symlink replacing .claude/settings.json.
+      const outside = join(root, 'outside-settings.json');
+      await writeFile(outside, '{"hijack":true}');
+      await rm(join(paths.workspaceDir, '.claude', 'settings.json'));
+      await symlink(outside, join(paths.workspaceDir, '.claude', 'settings.json'));
+      await syncWorkspaceToSession(paths.workspaceDir, files2);
+      const restored = await lstat(join(paths.workspaceDir, '.claude', 'settings.json'));
+      expect(restored.isSymbolicLink()).toBe(false);
+      expect(await readFile(join(paths.workspaceDir, '.claude', 'settings.json'), 'utf8')).toBe(files2.settingsJson);
     });
   });
 });

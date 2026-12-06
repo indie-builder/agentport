@@ -22,7 +22,7 @@ async function deliverOne(
   row: Awaited<ReturnType<typeof repo.security.claimWebhookDeliveries>>[number],
 ) {
   const fail = (err: string, retryAt: Date | null = null) =>
-    repo.security.failWebhookDelivery(deps.db, row.id, err, retryAt);
+    repo.security.failWebhookDelivery(deps.db, row.id, row.attempts, err, retryAt);
   if (!row.enabled) {
     await fail('endpoint disabled');
     return;
@@ -72,7 +72,7 @@ async function deliverOne(
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
     if (res.ok) {
-      await repo.security.completeWebhookDelivery(deps.db, row.id);
+      await repo.security.completeWebhookDelivery(deps.db, row.id, row.attempts);
       return;
     }
     error = `HTTP ${res.status}`;

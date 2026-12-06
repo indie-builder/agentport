@@ -591,43 +591,43 @@ async function insertCredentialUser(
   });
 }
 
-export function createAccount(
+const throwAccountConflict = (err: unknown): never => {
+  if (C.isPgConstraint(err, ['23505'], 'user_username_idx')) fail('CONFLICT', '用户名已存在');
+  fail(
+    'CONFLICT',
+    C.isPgConstraint(err, ['23505'], 'user_business_id_idx') ? '该业务 ID 已有账户' : '业务 ID 或用户名已存在',
+  );
+};
+
+export const createAccount = (
   db: DbHandle,
-  i: {
-    businessId: string;
-    username: string;
-    name: string;
-    passwordHash: string;
-    restore: boolean;
-    roleIds?: string[];
-  },
-) {
-  return db.transaction(async (tx) => {
-    if (await getAccountRow(tx, i.businessId)) fail('CONFLICT', '该业务 ID 已有账户');
-    if (await C.existsWhere(tx, au, eq(au.username, i.username))) fail('CONFLICT', '用户名已存在');
-    const history = await hasBusinessHistory(tx, i.businessId);
-    if (history && !i.restore) fail('CONFLICT', '该业务 ID 有历史记录，确认恢复原身份后才能重建账户');
-    if (!history && i.restore) fail('CONFLICT', '该业务 ID 没有可恢复的历史记录');
-    await insertCredentialUser(tx, {
-      name: i.name,
-      username: i.username,
-      businessId: i.businessId,
-      password: i.passwordHash,
-    });
-    if (i.roleIds !== undefined) {
-      const unique = await assertRoleIdsExist(tx, i.roleIds);
-      await tx.delete(ur).where(eq(ur.businessId, i.businessId));
-      if (unique.length > 0) await tx.insert(ur).values(unique.map((roleId) => ({ businessId: i.businessId, roleId })));
-    } else if (!history) {
-      const [def] = await tx.select({ id: ro.id }).from(ro).where(eq(ro.systemKey, 'user')).limit(1);
-      if (!def) fail('CONFLICT', '默认用户角色尚未初始化');
-      await tx.insert(ur).values({ businessId: i.businessId, roleId: def.id });
-    }
-    const row = await getAccountRow(tx, i.businessId);
-    if (!row) throw new AppError('INTERNAL_ERROR', 'account insert returned no row');
-    return accountFromRow(tx, row);
-  });
-}
+  i: { businessId: string; username: string; name: string; passwordHash: string; restore: boolean; roleIds?: string[] },
+) =>
+  C.rethrowUnique(
+    () =>
+      db.transaction(async (tx) => {
+        const { businessId, username, name, passwordHash: password, restore, roleIds } = i;
+        if (await getAccountRow(tx, businessId)) fail('CONFLICT', '该业务 ID 已有账户');
+        if (await C.existsWhere(tx, au, eq(au.username, username))) fail('CONFLICT', '用户名已存在');
+        const history = await hasBusinessHistory(tx, businessId);
+        if (history && !restore) fail('CONFLICT', '该业务 ID 有历史记录，确认恢复原身份后才能重建账户');
+        if (!history && restore) fail('CONFLICT', '该业务 ID 没有可恢复的历史记录');
+        await insertCredentialUser(tx, { name, username, businessId, password });
+        if (roleIds !== undefined) {
+          const unique = await assertRoleIdsExist(tx, roleIds);
+          await tx.delete(ur).where(eq(ur.businessId, businessId));
+          if (unique.length > 0) await tx.insert(ur).values(unique.map((roleId) => ({ businessId, roleId })));
+        } else if (!history) {
+          const [def] = await tx.select({ id: ro.id }).from(ro).where(eq(ro.systemKey, 'user')).limit(1);
+          if (!def) fail('CONFLICT', '默认用户角色尚未初始化');
+          await tx.insert(ur).values({ businessId, roleId: def.id });
+        }
+        const row = await getAccountRow(tx, businessId);
+        if (!row) throw new AppError('INTERNAL_ERROR', 'account insert returned no row');
+        return accountFromRow(tx, row);
+      }),
+    throwAccountConflict,
+  );
 
 export async function updateAccount(db: DbHandle, businessId: string, i: { username?: string; name?: string }) {
   const row = await getAccountRow(db, businessId);
@@ -638,7 +638,10 @@ export async function updateAccount(db: DbHandle, businessId: string, i: { usern
     (await C.existsWhere(db, au, eq(au.username, i.username), ne(au.id, row.id)))
   )
     fail('CONFLICT', '用户名已存在');
-  const updated = await C.updateById(db, au, row.id, C.patchFields(i, { updatedAt: new Date() }));
+  const updated = await C.rethrowUnique(
+    () => C.updateById(db, au, row.id, C.patchFields(i, { updatedAt: new Date() })),
+    throwAccountConflict,
+  );
   return updated && accountFromRow(db, updated);
 }
 
