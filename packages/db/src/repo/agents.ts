@@ -406,36 +406,33 @@ export type AgentListOptions = {
   limit?: number;
 };
 
-type AgentListRow = AgentRow & {
+const { systemPromptMd: _s, hooksConfig: _h, memoryPolicy: _m, allowedTools: _a, ...AGENT_COLS } = getTableColumns(ag);
+type AgentListRow = { [K in keyof typeof AGENT_COLS]: AgentRow[K] } & {
   serverIds: string[] | null;
   isFavorite: boolean;
   lastUsedAt: Date | null;
 };
-
 type AgentPageOptions = AgentListOptions & {
   access: AccessFilter;
-  configAccess?: AccessFilter;
+  configAccess?: AccessFilter | undefined;
   cursor?: string | undefined;
   cursorSort?: string | undefined;
   limit: number;
 };
 
-function agentListing(
-  db: Database,
-  access: AccessFilter,
-  configAccess: AccessFilter | undefined,
-  opts: AgentListOptions,
-) {
-  const cfgScope = configAccess ? readScope(configAccess) : sql`false`;
+function agentListing(db: Database, access: AccessFilter, cfgAcc: AccessFilter | undefined, opts: AgentListOptions) {
+  const cfgScope = cfgAcc ? readScope(cfgAcc) : sql`false`;
   const status = opts.status ?? 'active';
-  const lifeVis =
-    status === 'active' || access.scopes.includes('platform')
-      ? undefined
-      : access.scopes.includes('owned_agents')
-        ? eq(ag.ownerBusinessId, access.businessId)
-        : sql`false`;
+  const own = access.scopes.includes('owned_agents') ? eq(ag.ownerBusinessId, access.businessId) : sql`false`;
+  const lifeVis = status === 'active' || access.scopes.includes('platform') ? undefined : own;
   const fav = sql`exists (select 1 from ${afav} where ${afav.agentId} = ${ag.id} and ${afav.businessId} = ${access.businessId})`;
-  const lastUsedAt = sql<Date | null>`(select max(${ar.createdAt}) from ${ar} where ${ar.agentId} = ${ag.id} and ${ar.initiatedBy} = ${access.businessId})`;
+  const lu = db
+    .select({ lastUsedAt: ar.createdAt })
+    .from(ar)
+    .where(and(eq(ar.initiatedBy, access.businessId), eq(ar.agentId, ag.id)))
+    .orderBy(desc(ar.createdAt))
+    .limit(1)
+    .as('lu');
   const q = opts.q?.trim();
   const scope = and(
     listScope(access),
@@ -454,30 +451,25 @@ function agentListing(
     opts.tag === undefined ? undefined : sql`${ag.tags} @> ${JSON.stringify([opts.tag])}::jsonb`,
     opts.favorite === undefined ? undefined : opts.favorite ? fav : sql`not ${fav}`,
   );
-  const order =
+  const ord =
     opts.sort === 'name'
       ? [asc(ag.name), asc(ag.id)]
       : opts.sort === 'recent'
-        ? [sql`${lastUsedAt} desc nulls last`, asc(ag.name), asc(ag.id)]
+        ? [sql`${lu.lastUsedAt} desc nulls last`, asc(ag.name), asc(ag.id)]
         : [desc(ag.createdAt), desc(ag.id)];
+  const srv = sql<
+    string[] | null
+  >`case when ${cfgScope ?? sql`true`} and not ${ag.isDefault} then coalesce((select array_agg(s.server_id order by s.server_id) from ${asrv} s where s.agent_id = ${ag.id}), '{}'::text[]) else null end`;
   const load = (limit?: number, bound?: SQL) => {
     const query = db
-      .select({
-        ...getTableColumns(ag),
-        serverIds: sql<
-          string[] | null
-        >`case when ${cfgScope ?? sql`true`} and not ${ag.isDefault} then coalesce(array_agg(${asrv.serverId} order by ${asrv.serverId}) filter (where ${asrv.serverId} is not null), '{}'::text[]) else null end`,
-        isFavorite: sql<boolean>`${fav}`,
-        lastUsedAt,
-      })
+      .select({ ...AGENT_COLS, serverIds: srv, isFavorite: sql<boolean>`${fav}`, lastUsedAt: lu.lastUsedAt })
       .from(ag)
-      .leftJoin(asrv, eq(asrv.agentId, ag.id))
+      .leftJoinLateral(lu, sql`true`)
       .where(and(scope, bound))
-      .groupBy(ag.id)
-      .orderBy(...order);
+      .orderBy(...ord);
     return limit === undefined ? query : query.limit(limit);
   };
-  return { scope, lastUsedAt, load };
+  return { scope, lu, load };
 }
 
 export function listAgents(db: Database, options: AgentPageOptions): Promise<C.CursorPage<AgentListRow> | null>;
@@ -495,30 +487,33 @@ export async function listAgents(
 ): Promise<AgentListRow[] | C.CursorPage<AgentListRow> | null> {
   if (!('access' in a)) return agentListing(db, a, cfg, opts).load(opts.limit);
   const { access, configAccess, sort = 'createdAt', cursor, cursorSort, limit } = a;
-  const { scope, lastUsedAt, load } = agentListing(db, access, configAccess, a);
+  const { scope, lu, load } = agentListing(db, access, configAccess, a);
   let bound: SQL | undefined;
   if (cursor !== undefined) {
     if (cursorSort !== sort) return null;
-    const [anc] = await db
-      .select({
-        id: ag.id,
-        name: ag.name,
-        time: C.cursorValueSql<string | null>(sort === 'recent' ? lastUsedAt : ag.createdAt),
-      })
-      .from(ag)
-      .where(and(scope, eq(ag.id, cursor)))
-      .limit(1);
+    const ancCols = {
+      id: ag.id,
+      name: ag.name,
+      time: C.cursorValueSql<string | null>(sort === 'recent' ? lu.lastUsedAt : ag.createdAt),
+    };
+    const ancQ =
+      sort === 'recent'
+        ? db
+            .select(ancCols)
+            .from(ag)
+            .leftJoinLateral(lu, sql`true`)
+        : db.select(ancCols).from(ag);
+    const [anc] = await ancQ.where(and(scope, eq(ag.id, cursor))).limit(1);
     if (!anc) return null;
-    if (sort === 'name') bound = sql`(${ag.name}, ${ag.id}) > (${anc.name}, ${anc.id})`;
-    else if (sort === 'createdAt') {
-      bound = sql`(${ag.createdAt}, ${ag.id}) < (${anc.time}::timestamptz, ${anc.id})`;
-    } else {
-      const after = sql`(${ag.name}, ${ag.id}) > (${anc.name}, ${anc.id})`;
-      bound =
-        anc.time === null
-          ? sql`${lastUsedAt} is null and ${after}`
-          : sql`(${lastUsedAt} is null or ${lastUsedAt} < ${anc.time}::timestamptz or (${lastUsedAt} = ${anc.time}::timestamptz and ${after}))`;
-    }
+    const after = sql`(${ag.name}, ${ag.id}) > (${anc.name}, ${anc.id})`;
+    bound =
+      sort === 'name'
+        ? after
+        : sort === 'createdAt'
+          ? sql`(${ag.createdAt}, ${ag.id}) < (${anc.time}::timestamptz, ${anc.id})`
+          : anc.time === null
+            ? sql`${lu.lastUsedAt} is null and ${after}`
+            : sql`(${lu.lastUsedAt} is null or ${lu.lastUsedAt} < ${anc.time}::timestamptz or (${lu.lastUsedAt} = ${anc.time}::timestamptz and ${after}))`;
   }
   const rows = await load(limit + 1, bound);
   const items = rows.slice(0, limit);

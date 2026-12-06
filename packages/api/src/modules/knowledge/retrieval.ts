@@ -82,14 +82,23 @@ const JOIN = sql`from knowledge_chunks c join knowledge_documents d on d.id = c.
 
 async function vecRows(db: Database, s: Scope, vec: number[], min: number, role: SQL) {
   const lit = `[${vec.join(',')}]`;
-  return z.array(rowSchema).parse(
-    await db.execute(sql`
-      select ${COLS}, 1 - (c.embedding <=> ${lit}::vector) as rank ${JOIN}
-      where ${scopeSql(s)} and v.embedding_profile_id = ${s.profileId} and ${role}
-        and c.embedding is not null and 1 - (c.embedding <=> ${lit}::vector) >= ${min}
-      order by c.embedding <=> ${lit}::vector limit 50
-    `),
-  );
+  const rows = await db.transaction(async (tx) => {
+    await tx.execute(sql`set local hnsw.iterative_scan = relaxed_order`);
+    return tx.execute(sql`
+      select chunk_id, document_id, version_id, heading, content, page_from, page_to,
+        metadata, locator, parent_ordinal, title, source_url, content_kind,
+        wiki_page_id, wiki_version_id, 1 - dist as rank
+      from (
+        select ${COLS}, c.embedding <=> ${lit}::vector as dist ${JOIN}
+        where ${scopeSql(s)} and v.embedding_profile_id = ${s.profileId} and ${role}
+          and c.embedding is not null
+        order by c.embedding <=> ${lit}::vector limit 50
+      ) t
+      where 1 - dist >= ${min}
+      order by dist asc, chunk_id
+    `);
+  });
+  return z.array(rowSchema).parse(rows);
 }
 
 async function loadProfile(db: Database, id: string | null, kind: 'embedding' | 'rerank', secretKey: string) {
@@ -121,51 +130,54 @@ export async function searchKnowledge(
   };
   const warnings: S.KnowledgeSearchWarning[] = [];
   const seg = C.segmentForSearch(query.q);
-  const keyword: Row[] = seg
-    ? await db
-        .execute(
-          sql`
-          select ${COLS}, ts_rank_cd(c.search_vector, plainto_tsquery('simple', ${seg})) as rank ${JOIN}
-          where ${scopeSql(scope)} and coalesce(c.metadata ->> 'imageRole', '') <> 'vector'
-            and c.search_vector @@ plainto_tsquery('simple', ${seg})
-          order by rank desc, c.id limit 50
-        `,
-        )
-        .then((r) => z.array(rowSchema).parse(r))
-        .catch((cause) => C.fail('INTERNAL_ERROR', '关键词检索失败', { cause }))
-    : [];
+  const [keyword, prof] = await Promise.all([
+    seg
+      ? db
+          .execute(
+            sql`
+            select ${COLS}, ts_rank_cd(c.search_vector, plainto_tsquery('simple', ${seg})) as rank ${JOIN}
+            where ${scopeSql(scope)} and coalesce(c.metadata ->> 'imageRole', '') <> 'vector'
+              and c.search_vector @@ plainto_tsquery('simple', ${seg})
+            order by rank desc, c.id limit 50
+          `,
+          )
+          .then((r) => z.array(rowSchema).parse(r))
+          .catch((cause) => C.fail('INTERNAL_ERROR', '关键词检索失败', { cause }))
+      : Promise.resolve([] as Row[]),
+    loadProfile(db, base.embeddingProfileId, 'embedding', opts.secretKey),
+  ]);
 
   let [vector, imageVector, degraded]: [Row[], Row[], boolean] = [[], [], true];
-  const prof = await loadProfile(db, base.embeddingProfileId, 'embedding', opts.secretKey);
   if (prof) {
     const embP = { ...prof, dimensions: S.KNOWLEDGE_EMBEDDING_DIMENSIONS };
     try {
       const [vec] = await C.embedTexts(embP, [seg || query.q], opts.signal, 'search_query');
       if (vec) {
-        vector = await vecRows(
-          db,
-          scope,
-          vec,
-          query.minVectorScore ?? 0.3,
-          sql`coalesce(c.metadata ->> 'imageRole', '') <> 'vector'`,
-        );
-        degraded = false;
-        if (
+        const imageEnabled =
           imgP?.imageVectorEnabled &&
           imgP.enabled &&
           S.supportsKnowledgeImageVectors({
             protocol: prof.embeddingProtocol,
             model: prof.model,
             supportsImageInput: prof.imageInputEnabled,
-          })
-        )
-          imageVector = await vecRows(
+          });
+        const [textVec, imgVec] = await Promise.all([
+          vecRows(
             db,
             scope,
             vec,
-            imgP.imageVectorMinScore,
-            sql`c.metadata ->> 'imageRole' = 'vector'`,
-          ).catch(() => []);
+            query.minVectorScore ?? 0.3,
+            sql`coalesce(c.metadata ->> 'imageRole', '') <> 'vector'`,
+          ),
+          imageEnabled
+            ? vecRows(db, scope, vec, imgP.imageVectorMinScore, sql`c.metadata ->> 'imageRole' = 'vector'`).catch(
+                () => [] as Row[],
+              )
+            : Promise.resolve([] as Row[]),
+        ]);
+        vector = textVec;
+        imageVector = imgVec;
+        degraded = false;
       }
     } catch {
       degraded = true;

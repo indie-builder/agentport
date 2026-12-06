@@ -242,4 +242,32 @@ describe.skipIf(!ready)('agents and resources', () => {
       await dd.close();
     }
   });
+
+  it('8. listAgents sort=recent（LATERAL + keyset 游标分页）与 reference 列表一致', async () => {
+    const tag = T.u('recent');
+    const [aOld, aNew, aUnused] = await Promise.all([
+      s.agent({ name: `${tag}-old` }),
+      s.agent({ name: `${tag}-new` }),
+      s.agent({ name: `${tag}-unused` }),
+    ]);
+    await s.run(aOld.id, { createdAt: new Date('2026-06-01T00:00:00.000Z') });
+    await s.run(aNew.id, { createdAt: new Date('2026-06-02T00:00:00.000Z') });
+
+    const p1 = await s.get<{ items: Array<{ id: string; lastUsedAt: string | null }>; nextCursor: string | null }>(
+      `agents?q=${T.enc(tag)}&sort=recent&limit=2`,
+    );
+    expect(p1.items.map((x) => x.id)).toEqual([aNew.id, aOld.id]);
+    expect(p1.items[0]?.lastUsedAt).toBe('2026-06-02T00:00:00.000Z');
+    expect(p1.items[1]?.lastUsedAt).toBe('2026-06-01T00:00:00.000Z');
+    expect(p1.nextCursor).not.toBeNull();
+
+    const p2 = await s.get<{ items: Array<{ id: string; lastUsedAt: string | null }>; nextCursor: string | null }>(
+      `agents?q=${T.enc(tag)}&sort=recent&limit=2&cursor=${T.enc(p1.nextCursor ?? '')}`,
+    );
+    expect(p2.items.map((x) => x.id)).toEqual([aUnused.id]);
+    expect(p2.items[0]?.lastUsedAt).toBeNull();
+
+    const ref = await s.get<{ items: Array<{ id: string }>; truncated: boolean }>('agents/reference');
+    expect(ref.items.map((x) => x.id)).toEqual(expect.arrayContaining([aOld.id, aNew.id, aUnused.id]));
+  });
 });

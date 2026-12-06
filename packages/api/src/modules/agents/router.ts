@@ -86,7 +86,7 @@ const CONFIG_FIELDS = [
 ] as const;
 
 const toSummary = (
-  r: allRepo.agents.AgentRow,
+  r: Pick<allRepo.agents.AgentRow, (typeof SUMMARY_KEYS)[number]>,
   serverIds?: string[],
   ex: { isFavorite?: boolean; lastUsedAt?: string | null } = {},
 ) =>

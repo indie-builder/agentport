@@ -11,6 +11,7 @@ import type { RequestContext as Ctx } from '../../http/context.js';
 import { requireFound, routerFor } from '../../http/orpc.js';
 import { cursorOption, invalidCursor, mapPage, requireCursorPage } from '../../http/pagination.js';
 import { isoDates, omitIso, pickIso, toIso } from '../../lib/iso.js';
+import * as O from '../../lib/outputs.js';
 import { authorizeRun } from '../runs/access.js';
 import { cancelAgentRun } from '../runs/cancel-run.js';
 import { terminalRunEvent } from '../runs/events.js';
@@ -22,7 +23,7 @@ const chat = repo.chat;
 const os = routerFor(chatContract);
 const [auditConv, auditRun] = [domainAudit('conversation'), domainAudit('agent.run')];
 const CONV_KEYS = ['id', 'agentId', 'title', 'createdAt'] as const;
-const MSG_OMIT = ['senderBusinessId', 'sdkMessageUuid', 'channelMessageId'] as const;
+const MSG_OMIT = ['senderBusinessId', 'sdkMessageUuid', 'channelMessageId', 'searchText'] as const;
 const RM_OPT = { recursive: true, force: true };
 
 const runDeps = (c: Ctx): U.StartRunDependencies => {
@@ -56,6 +57,7 @@ async function copyBranchFiles(
         const drop = { root, slug, conversationId: tid };
         await rm(C.sdkSessionDir(root, slug, tid), RM_OPT).catch(() => {});
         await C.removeConversationOutputs(drop).catch(() => {});
+        O.invalidateWorkspaceOutputsCache(drop.root, drop.slug, drop.conversationId);
         await C.removeConversationInputs(drop).catch(() => {});
       }
       fail('CONFLICT', errMsg);
@@ -172,6 +174,7 @@ export function createChatRouter(options?: { sessionCleanupTimeoutMs?: number | 
         rm(C.sdkSessionDir(root, slug, id), RM_OPT).catch(warn('sdk session cleanup failed')),
         rm(C.sessionSandboxDir(root, slug, id), RM_OPT).catch(warn('session sandbox cleanup failed')),
         C.removeConversationOutputs(dir).catch(warn('output cleanup failed')),
+        Promise.resolve(O.invalidateWorkspaceOutputsCache(dir.root, dir.slug, dir.conversationId)),
         C.removeConversationInputs(dir).catch(warn('input cleanup failed')),
       ];
       await Promise.all(drop);

@@ -169,6 +169,9 @@ export const knowledgeChunks = pgTable(
     uniqueIndex('knowledge_chunks_version_ordinal_idx').on(t.versionId, t.ordinal),
     index('knowledge_chunks_search_idx').using('gin', t.searchVector),
     index('knowledge_chunks_base_document_idx').on(t.baseId, t.documentId),
+    index('knowledge_chunks_parent_lookup_idx')
+      .on(t.versionId, t.parentOrdinal, t.ordinal, t.id)
+      .where(sql`${t.parentOrdinal} is not null`),
     inCheck('knowledge_chunks_kind_check', t.kind, knowledgeChunkKindSchema.options),
     inCheck('knowledge_chunks_index_role_check', t.indexRole, knowledgeChunkIndexRoleSchema.options),
   ],

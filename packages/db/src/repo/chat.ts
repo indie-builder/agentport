@@ -37,6 +37,7 @@ import { getAgentServerIds, getAgentVersion, isAgentInactive } from './agents.js
 import { channelMemberRole, lockChannelRow } from './channels.js';
 import * as C from './crud.js';
 import { assertRunBudget, getDepartmentIdForBusinessId } from './governance.js';
+import { containsPattern } from './like.js';
 import { selectProviderForModel } from './platform.js';
 import { neverStartedFailureFilter } from './runs.js';
 import {
@@ -945,6 +946,7 @@ const normMsgText = () =>
       select string_agg(elem->>'text', E'\\n') from jsonb_array_elements(${msg.content}) as elem where elem->>'type' = 'text'
     ) end`);
 
+type SearchMatchKind = 'id' | 'title' | 'message' | null;
 type SearchOpts = {
   q: string;
   agentId?: string | undefined;
@@ -958,24 +960,25 @@ type SearchRow = {
   agentName: string;
   title: string;
   updatedAt: Date;
-  match: { kind: 'id' | 'title' | 'message'; excerpt: string | null } | null;
+  match: { kind: NonNullable<SearchMatchKind>; excerpt: string | null } | null;
 };
+type SearchPage = { items: SearchRow[]; nextBefore: string | null };
 
-export function searchConversations(
-  db: Database,
-  options: SearchOpts & { before?: never },
-): Promise<{ items: SearchRow[]; nextBefore: string | null }>;
-export function searchConversations(
-  db: Database,
-  options: SearchOpts,
-): Promise<{ items: SearchRow[]; nextBefore: string | null } | null>;
-export async function searchConversations(
-  db: Database,
-  o: SearchOpts,
-): Promise<{ items: SearchRow[]; nextBefore: string | null } | null> {
-  const needle = o.q === '' ? null : sql<string>`lower(${normWs(sql`${o.q}::text`)})`;
-  const idMatch = sql`strpos(lower(${normWs(cv.id)}), ${needle}) > 0`;
+export function searchConversations(db: Database, options: SearchOpts & { before?: never }): Promise<SearchPage>;
+export function searchConversations(db: Database, options: SearchOpts): Promise<SearchPage | null>;
+export async function searchConversations(db: Database, o: SearchOpts): Promise<SearchPage | null> {
+  const normQ = o.q === '' ? null : o.q.replaceAll('\u00a0', ' ').replace(/\s+/g, ' ');
+  const needle = normQ === null ? null : sql<string>`lower(${normQ}::text)`;
+  const idMatch = sql`strpos(lower(${cv.id}), ${needle}) > 0`;
   const titleMatch = sql`strpos(lower(${normWs(cv.title)}), ${needle}) > 0`;
+  const msgMatch = normQ
+    ? and(
+        isNotNull(msg.searchText),
+        Array.from(normQ).length >= 3
+          ? sql`${msg.searchText} like lower(${containsPattern(normQ)})`
+          : sql`strpos(${msg.searchText}, ${needle}) > 0`,
+      )
+    : undefined;
   const res = await C.keysetPage(db, {
     table: cv,
     cursor: o.before,
@@ -987,9 +990,8 @@ export async function searchConversations(
       C.optEq(cv.agentId, o.agentId),
       convAccess(o.access),
       isNull(cv.channelId),
-      needle === null
-        ? undefined
-        : sql`(${idMatch} or ${titleMatch} or exists (select 1 from ${msg} where ${msg.conversationId} = ${cv.id} and ${msg.role} in ('user', 'assistant') and strpos(lower(${normMsgText()}), ${needle}) > 0))`,
+      msgMatch &&
+        sql`(${idMatch} or ${titleMatch} or exists (select 1 from ${msg} where ${msg.conversationId} = ${cv.id} and ${msg.role} in ('user', 'assistant') and ${msgMatch}))`,
     ],
     load: ({ where, limit }: C.LoadArgs) =>
       db
@@ -1000,9 +1002,7 @@ export async function searchConversations(
           title: cv.title,
           updatedAt: cv.lastMessageAt,
           cursorValue: C.cursorValueSql(cv.lastMessageAt),
-          matchKind: sql<
-            'id' | 'title' | 'message' | null
-          >`case when ${idMatch} then 'id' when ${titleMatch} then 'title' when ${needle}::text is not null then 'message' end`,
+          matchKind: sql<SearchMatchKind>`case when ${needle}::text is null then null when ${idMatch} then 'id' when ${titleMatch} then 'title' else 'message' end`,
         })
         .from(cv)
         .innerJoin(ag, eq(ag.id, cv.agentId))
@@ -1012,16 +1012,13 @@ export async function searchConversations(
   });
   if (!res) return null;
   const excerptById = new Map<string, string | null>();
-  if (needle !== null && res.items.length > 0) {
+  const msgHitIds = res.items.filter((r) => r.matchKind === 'message').map((r) => r.id);
+  if (needle !== null && msgMatch !== undefined && msgHitIds.length > 0) {
     const rows = await db.execute<{ conversationId: string; excerpt: string | null }>(sql`
       select distinct on (${msg.conversationId}) ${msg.conversationId} as "conversationId",
         substr(normalized.body, greatest(1, strpos(lower(normalized.body), ${needle}) - ((240 - char_length(${needle})) / 2)::int), 240) as excerpt
       from ${msg} cross join lateral (select ${normMsgText()} as body) normalized
-      where ${msg.conversationId} in (${sql.join(
-        res.items.map((r) => sql`${r.id}`),
-        sql`, `,
-      )})
-        and ${msg.role} in ('user', 'assistant') and strpos(lower(normalized.body), ${needle}) > 0
+      where ${inArray(msg.conversationId, msgHitIds)} and ${msg.role} in ('user', 'assistant') and ${msgMatch}
       order by ${msg.conversationId}, ${msg.createdAt} desc, ${msg.id} desc
     `);
     for (const r of rows) excerptById.set(r.conversationId, r.excerpt);
@@ -1030,11 +1027,11 @@ export async function searchConversations(
     items: res.items.map(({ cursorValue: _, matchKind, ...r }) => ({
       ...r,
       match:
-        needle === null
-          ? null
-          : matchKind === 'id' || matchKind === 'title'
+        matchKind === 'message'
+          ? { kind: 'message' as const, excerpt: excerptById.get(r.id) ?? null }
+          : matchKind
             ? { kind: matchKind, excerpt: null }
-            : { kind: 'message' as const, excerpt: excerptById.get(r.id) ?? null },
+            : null,
     })),
     nextBefore: res.nextCursor,
   };

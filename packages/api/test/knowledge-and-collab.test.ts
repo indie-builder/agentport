@@ -66,22 +66,32 @@ describe.skipIf(!ready)('knowledge, channels, evals, schedules, notifications an
     const up = { filename: 'security.md', mimeType: 'text/markdown', dataBase64 };
     const { documentId: did, jobId } = await s.put<DocJob>(`${kb}/documents/upload`, up, 202);
     await s.sql("update knowledge_jobs set status='succeeded', ended_at=now() where id=$1", [jobId]);
-    const [vid, cid] = [`kdv_${did.slice(4)}`, `kchk_${did.slice(4)}`];
+    const [vid, cid, cid2] = [`kdv_${did.slice(4)}`, `kchk_${did.slice(4)}`, `kchk2_${did.slice(4)}`];
     await s.sql(
       "insert into knowledge_document_versions (id, document_id, version, blob_sha256, markdown_sha256, original_filename, mime_type, size_bytes, parse_status, page_map, images, embedding_profile_id) values ($1, $2, 1, $3, $3, 'security.md', 'text/markdown', $4, 'parsed', '[]', '[]', $5)",
       [vid, did, 'a'.repeat(64), Buffer.byteLength(content), pid],
     );
     await s.sql(
-      "insert into knowledge_chunks (id, base_id, document_id, version_id, ordinal, kind, content, search_text, embedding) values ($1, $2, $3, $4, 0, 'text', $5, $5, $6::vector)",
-      [cid, bid, did, vid, content, `[${vectorFor(content).join(',')}]`],
+      "insert into knowledge_chunks (id, base_id, document_id, version_id, ordinal, parent_ordinal, kind, content, search_text, embedding) values ($1, $2, $3, $4, 0, 1, 'text', $5, $5, $6::vector), ($7, $2, $3, $4, 1, 1, 'text', '补充父段内容', '补充父段内容', $8::vector)",
+      [cid, bid, did, vid, content, `[${vectorFor(content).join(',')}]`, cid2, `[${vectorFor('other').join(',')}]`],
     );
     const qDoc = "update knowledge_documents set status='ready', current_version_id=$2 where id=$1";
     await s.sql(qDoc, [did, vid]);
-    type SRes = { hits: Array<{ documentId: string; chunkId: string }>; degraded: boolean };
+    type SRes = {
+      hits: Array<{ documentId: string; chunkId: string; parentContent: string | null }>;
+      degraded: boolean;
+    };
     const res = await s.get<SRes>(`${kb}/search?q=${T.enc('令牌')}`);
     expect(res.degraded).toBe(false);
-    expect(res.hits.some((h) => h.documentId === did && h.chunkId === cid)).toBe(true);
-    await T.has(s.get(`knowledge/documents/${did}/chunks`), { items: [{ id: cid, content }] });
+    const hit = res.hits.find((h) => h.documentId === did && h.chunkId === cid);
+    expect(hit).toBeDefined();
+    expect(hit?.parentContent).toContain('补充父段内容');
+    await T.has(s.get(`knowledge/documents/${did}/chunks`), {
+      items: [
+        { id: cid, content },
+        { id: cid2, content: '补充父段内容' },
+      ],
+    });
     await T.has(s.get(`knowledge/versions/${vid}/details`), { originalFilename: 'security.md' });
     await s.del(kb);
   });
@@ -202,5 +212,52 @@ describe.skipIf(!ready)('knowledge, channels, evals, schedules, notifications an
     const paths = { '/agents': T.o, '/servers': T.o };
     const doc = { openapi: expect.stringMatching(/^3\.1\./), servers: [{ url: '/api' }], paths };
     await T.has(s.get('openapi.json'), doc);
+  });
+
+  it('8. 频道 SSE 批量消息发送与权限移除即时拦截', async () => {
+    const [owner, member] = await Promise.all([s.account('user'), s.account('user')]);
+    const ch = await owner.api.post<Channel>('channels', { name: T.u('sse-ch') });
+    s.tr.channels.push(ch.id);
+    const cu = `channels/${ch.id}`;
+    await owner.api.post(`${cu}/members`, { businessId: member.businessId, role: 'member' });
+    for (let i = 1; i <= 5; i += 1) await owner.api.post(`${cu}/messages`, { body: `批量频道消息 ${i}` });
+
+    const loginRes = await s.anon.raw(
+      'POST',
+      'auth/login',
+      { username: member.username, password: member.password },
+      200,
+    );
+    const authCookie = loginRes.cookies[0];
+    if (!authCookie) throw new Error('missing member login cookie');
+    const baseUrl = s.listen();
+    const ac = new AbortController();
+    const res = await fetch(`${baseUrl}/api/${cu}/events?after=0`, {
+      headers: { cookie: `${authCookie.name}=${authCookie.value}` },
+      signal: ac.signal,
+    });
+    expect(res.status).toBe(200);
+    const reader = res.body!.getReader();
+    const dec = new TextDecoder();
+    let collected = '';
+    while (!collected.includes('批量频道消息 5')) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      collected += dec.decode(value, { stream: true });
+    }
+    for (let i = 1; i <= 5; i += 1) expect(collected).toContain(`批量频道消息 ${i}`);
+
+    // 移除成员权限后再发消息，频道 SSE 推送 error FORBIDDEN 并终止流
+    await owner.api.del(`${cu}/members/${T.enc(member.businessId)}`);
+    await owner.api.post(`${cu}/messages`, { body: '移除后不应下发的消息' });
+    let tail = '';
+    for (let round = 0; round < 30; round += 1) {
+      const next = await Promise.race([reader.read(), Bun.sleep(100).then(() => ({ value: undefined, done: false }))]);
+      if (next.value) tail += dec.decode(next.value, { stream: true });
+      if (next.done || tail.includes('FORBIDDEN')) break;
+    }
+    ac.abort();
+    expect(tail).toContain('FORBIDDEN');
+    expect(tail).not.toContain('移除后不应下发的消息');
   });
 });

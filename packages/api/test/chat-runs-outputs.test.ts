@@ -1,12 +1,21 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
-import { mkdir, rm, stat, writeFile } from 'node:fs/promises';
+import { realpathSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { personalMemoryDir, prepareOutputDraft, publishOutputSnapshot, sdkSessionDir } from '@agentport/core';
+import {
+  personalMemoryDir,
+  prepareOutputDraft,
+  publishOutputSnapshot,
+  removeConversationOutputs,
+  sdkSessionDir,
+} from '@agentport/core';
 import { newId, repo, schema } from '@agentport/db';
 import { outputShareSchema, RUN_CANCEL_PAYLOAD, runCancelKey, runStreamKey, utcMonthStart } from '@agentport/shared';
 import { RedisClient } from 'bun';
 
+import { listWorkspaceOutputs } from '../src/lib/outputs.js';
 import { createApprovalEvaluator } from '../src/modules/runs/approval-policy.js';
 import { getQueue, publishRun } from '../src/queue/producer.js';
 import { type IdObj, type Items, startSuite, T, type TestSuite } from './helpers.js';
@@ -454,5 +463,194 @@ describe.skipIf(!ready)('chat, runs, outputs, approvals and memory reviews', () 
     exRelease.resolve();
     await Promise.all([exTx, shTx]);
     expect(sharedAfterEx).toBe(true);
+  });
+
+  it('11. searchConversations 覆盖 pg_trgm/strpos、中英文、特殊字符、NBSP/换行、array/object 与触发器同步', async () => {
+    const a = await s.agent();
+    const tag = T.u('srch');
+    const [cObj, cArr, cTool, cFalse] = await Promise.all([
+      s.conv(a.id, `会话一 ${tag}`),
+      s.conv(a.id, `会话二 ${tag}`),
+      s.conv(a.id, `会话三 ${tag}`),
+      s.conv(a.id, `会话四 ${tag}`),
+    ]);
+    await addMsg(cObj, 'user', `Alpha\u00a0\u00a0  Beta 采购单_${tag} 100%_test\\path`);
+    await s.app.db.insert(schema.messages).values({
+      id: newId('message'),
+      conversationId: cArr,
+      role: 'assistant',
+      content: [
+        { type: 'tool_use', id: 'tu_1', name: 'calc', input: {} },
+        { type: 'text', text: `第一段\n\n第二段   BlockArrayCase_${tag}` },
+      ],
+    });
+    const toolMsgId = newId('message');
+    await s.app.db.insert(schema.messages).values({
+      id: toolMsgId,
+      conversationId: cTool,
+      role: 'tool',
+      content: { type: 'text', text: `TOOL_ONLY_${tag}` },
+    });
+    await addMsg(cFalse, 'user', `Alpha Beta 采购单_${tag} 1000xtestypath`);
+
+    // 1-2 字符（strpos）与 >=3 字符（pg_trgm LIKE）+ 跨空白/NBSP + 原大小写摘录
+    const q1 = await s.get<{ items: Array<{ id: string; match: { kind: string; excerpt: string | null } | null }> }>(
+      `conversations/search?q=${T.enc('采购')}&agentId=${T.enc(a.id)}`,
+    );
+    expect(q1.items.map((x) => x.id)).toEqual(expect.arrayContaining([cObj, cFalse]));
+
+    const qWs = await s.get<{ items: Array<{ id: string; match: { kind: string; excerpt: string | null } | null }> }>(
+      `conversations/search?q=${T.enc('alpha   beta')}&agentId=${T.enc(a.id)}`,
+    );
+    const hitObj = qWs.items.find((x) => x.id === cObj);
+    expect(hitObj?.match?.kind).toBe('message');
+    expect(hitObj?.match?.excerpt).toContain('Alpha Beta');
+
+    const qArr = await s.get<{ items: Array<{ id: string; match: { kind: string; excerpt: string | null } | null }> }>(
+      `conversations/search?q=${T.enc(`第一段 第二段 blockarraycase_${tag}`)}`,
+    );
+    expect(qArr.items.map((x) => x.id)).toEqual([cArr]);
+    expect(qArr.items[0]?.match?.excerpt).toContain(`BlockArrayCase_${tag}`);
+
+    // % / _ / \ 字面量精确转义，不误命中 1000xtestypath
+    const qSpecial = await s.get<Items>(`conversations/search?q=${T.enc(`_${tag} 100%_test\\path`)}`);
+    expect(qSpecial.items.map((x) => x.id)).toEqual([cObj]);
+
+    // role = 'tool' 不参与检索；改为 user 后触发器同步使之可检索；再改 content 后旧词失效、新词命中
+    expect((await s.get<Items>(`conversations/search?q=${T.enc(`TOOL_ONLY_${tag}`)}`)).items).toHaveLength(0);
+    await s.sql("update messages set role='user' where id=$1", [toolMsgId]);
+    expect((await s.get<Items>(`conversations/search?q=${T.enc(`TOOL_ONLY_${tag}`)}`)).items.map((x) => x.id)).toEqual([
+      cTool,
+    ]);
+    await s.sql('update messages set content=$2::jsonb where id=$1', [
+      toolMsgId,
+      JSON.stringify({ type: 'text', text: `UPDATED_TRIGGER_${tag}` }),
+    ]);
+    expect((await s.get<Items>(`conversations/search?q=${T.enc(`TOOL_ONLY_${tag}`)}`)).items).toHaveLength(0);
+    expect(
+      (await s.get<Items>(`conversations/search?q=${T.enc(`UPDATED_TRIGGER_${tag}`)}`)).items.map((x) => x.id),
+    ).toEqual([cTool]);
+
+    // GET /conversations/:id 不泄露 searchText
+    const detail = await s.get<{ messages: Array<Record<string, unknown>> }>(`conversations/${cObj}`);
+    expect(detail.messages[0]).not.toHaveProperty('searchText');
+
+    // before 游标分页
+    const p1 = await s.get<{ items: IdObj[]; nextCursor: string | null }>(
+      `conversations/search?q=${T.enc(tag)}&limit=2`,
+    );
+    expect(p1.items).toHaveLength(2);
+    expect(p1.nextCursor).not.toBeNull();
+    const p2 = await s.get<{ items: IdObj[] }>(
+      `conversations/search?q=${T.enc(tag)}&limit=2&cursor=${T.enc(p1.nextCursor ?? '')}`,
+    );
+    expect(p2.items.length).toBeGreaterThanOrEqual(2);
+    expect(p1.items.some((x) => p2.items.some((y) => y.id === x.id))).toBe(false);
+  });
+
+  it('12. listWorkspaceOutputs 缓存命中、新增/删除自动失效与符号链接防御', async () => {
+    const tmpRoot = realpathSync(await mkdtemp(join(tmpdir(), 'out-cache-test-')));
+    try {
+      const ctx = { config: { WORKSPACES_DIR: tmpRoot } };
+      const base = { root: tmpRoot, slug: 'cache-agent', conversationId: 'conv_cache_1' };
+
+      // 目录不存在时返回空且不缓存错误
+      expect(
+        await listWorkspaceOutputs(ctx, { slug: base.slug, conversationId: base.conversationId, limit: 50 }),
+      ).toEqual({
+        items: [],
+        nextCursor: null,
+      });
+
+      const runsDir = join(tmpRoot, base.slug, 'conversation-outputs', base.conversationId, 'runs');
+      await mkdir(runsDir, { recursive: true });
+      const tpl = {
+        version: 1,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        status: 'succeeded',
+        userMessageId: 'msg_u1',
+        afterMessageId: 'msg_a1',
+        files: [{ path: 'report.md', size: 10, sha256: 'a'.repeat(64), mediaType: 'text/markdown', changed: true }],
+      };
+      for (let i = 0; i < 500; i += 1) {
+        const runId = `run_${String(i).padStart(4, '0')}`;
+        const d = join(runsDir, runId);
+        await mkdir(join(d, 'files'), { recursive: true });
+        await writeFile(join(d, 'files', 'report.md'), 'ok');
+        await writeFile(join(d, 'manifest.json'), JSON.stringify({ ...tpl, runId }));
+      }
+      const cold = await listWorkspaceOutputs(ctx, {
+        slug: base.slug,
+        conversationId: base.conversationId,
+        limit: 100,
+      });
+      expect(cold.items).toHaveLength(100);
+
+      const t0 = performance.now();
+      const warm = await listWorkspaceOutputs(ctx, {
+        slug: base.slug,
+        conversationId: base.conversationId,
+        limit: 100,
+      });
+      const warmMs = performance.now() - t0;
+      expect(warm).toEqual(cold);
+      expect(warmMs).toBeLessThan(10);
+
+      // 新增 run 后立即失效并反映新结果
+      const draft = await prepareOutputDraft({ ...base, runId: 'run_0500' });
+      await writeFile(join(draft, 'fresh.md'), '# fresh\n');
+      await publishOutputSnapshot({
+        ...base,
+        runId: 'run_0500',
+        status: 'succeeded',
+        userMessageId: 'msg_u2',
+        afterMessageId: 'msg_a2',
+      });
+      const afterAdd = await listWorkspaceOutputs(ctx, {
+        slug: base.slug,
+        conversationId: base.conversationId,
+        limit: 100,
+      });
+      expect(afterAdd.items[0]).toMatchObject({ runId: 'run_0500', path: 'fresh.md' });
+
+      // 删除后立即失效
+      await removeConversationOutputs(base);
+      expect(
+        await listWorkspaceOutputs(ctx, { slug: base.slug, conversationId: base.conversationId, limit: 100 }),
+      ).toEqual({
+        items: [],
+        nextCursor: null,
+      });
+
+      // runs 路径为符号链接时拒绝读取
+      const outside = join(tmpRoot, 'outside-runs');
+      await mkdir(outside, { recursive: true });
+      await mkdir(join(tmpRoot, base.slug, 'conversation-outputs', base.conversationId), { recursive: true });
+      await symlink(outside, runsDir);
+      await expect(
+        listWorkspaceOutputs(ctx, { slug: base.slug, conversationId: base.conversationId, limit: 10 }),
+      ).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    } finally {
+      await rm(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('13. SSE 消费端分页重放 >128 条流事件无遗漏', async () => {
+    const a = await s.agent();
+    const { runId } = await s.run(a.id, { runId: T.u('sse-150') });
+    for (let i = 0; i < 150; i += 1) {
+      await publishRun(runId, { type: 'text_delta', text: `chunk-${i};` });
+    }
+    await publishRun(runId, { type: 'run_finished', status: 'succeeded' });
+    await s.sql("update agent_runs set status='succeeded', ended_at=now() where id=$1", [runId]);
+    const res = await fetch(`${baseUrl}/api/chat/${runId}/events`, { headers: { cookie: s.cookie } });
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(body).toContain('chunk-0;');
+    expect(body).toContain('chunk-127;');
+    expect(body).toContain('chunk-128;');
+    expect(body).toContain('chunk-149;');
+    expect(body.match(/"type":"text_delta"/g)).toHaveLength(150);
+    expect(body.match(/"type":"run_finished"/g)).toHaveLength(1);
   });
 });

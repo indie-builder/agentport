@@ -44,7 +44,7 @@ let channelClient: RedisClient | undefined;
 let queueConnection: ReturnType<typeof createBunRedisClient> | undefined;
 const queues = new Map<string, Queue>();
 const subscriptions = new Map<RedisClient, () => void>();
-const READ_PAGE_SIZE = 2;
+const READ_PAGE_SIZE = 128;
 type StreamEntry = [string, string[]];
 
 export function configureQueueProducer(url: string, log?: Logger): void {

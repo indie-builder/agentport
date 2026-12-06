@@ -57,11 +57,12 @@ async function streamChannelEvents(
     return writeEv(stream, { type: 'error', code: 'FORBIDDEN', message }).finally(s.finish);
   };
   const send = async (rows: repo.channels.ChannelMessageRow[]) => {
+    if (s.closed || rows.length === 0) return;
+    const ok = await canRead();
+    if (s.closed) return;
+    if (!ok) return lost();
     for (const row of rows) {
       if (s.closed) return;
-      const ok = await canRead();
-      if (s.closed) return;
-      if (!ok) return lost();
       const m = ch.toChannelMessage(row);
       cur = m.seq;
       await writeEv(stream, S.channelMessageCreatedEvent(id, m), String(m.seq));

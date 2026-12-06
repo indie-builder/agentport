@@ -69,6 +69,9 @@ export const conversations = pgTable(
     index('conversations_parent_idx').on(t.parentId),
     index('conversations_last_message_idx').on(t.lastMessageAt.desc(), t.id.desc()),
     index('conversations_created_by_idx').on(t.createdBy),
+    index('conversations_own_list_idx')
+      .on(t.createdBy, t.lastMessageAt.desc(), t.id.desc())
+      .where(sql`${t.channelId} is null`),
     uniqueIndex('conversations_channel_agent_idx').on(t.channelId, t.agentId).where(isNotNull(t.channelId)),
     check('conversations_subject_check', sql`(${t.createdBy} is not null) <> (${t.serviceId} is not null)`),
   ],
@@ -82,6 +85,7 @@ export const messages = pgTable(
     role: enumCol('role', chatMessageRoleSchema.options).notNull(),
     senderBusinessId: text('sender_business_id'),
     content: jsonb('content').$type<unknown>().notNull(),
+    searchText: text('search_text'),
     uiFormat: enumCol('ui_format', uiFormatSchema.options).notNull().default('markdown'),
     uiProgram: text('ui_program'),
     uiState: jsonb('ui_state').$type<unknown>(),
@@ -94,6 +98,9 @@ export const messages = pgTable(
     index('messages_conversation_idx').on(t.conversationId, t.createdAt, t.id),
     index('messages_run_idx').on(t.runId),
     index('messages_sender_idx').on(t.senderBusinessId),
+    index('messages_search_text_trgm_idx')
+      .using('gin', t.searchText.op('gin_trgm_ops'))
+      .where(sql`${t.role} in ('user', 'assistant') and ${t.searchText} is not null`),
     inCheck('messages_role_check', t.role, chatMessageRoleSchema.options),
     inCheck('messages_ui_format_check', t.uiFormat, uiFormatSchema.options),
   ],
@@ -256,6 +263,9 @@ export const agentRuns = pgTable(
       sql`(${t.subjectKind} = 'user' and ${t.initiatedBy} is not null and ${t.serviceId} is null) or (${t.subjectKind} = 'service' and ${t.initiatedBy} is null and ${t.serviceId} in (${sqlList(serviceIdSchema.options)}))`,
     ),
     index('agent_runs_initiated_by_idx').on(t.initiatedBy),
+    index('agent_runs_initiated_agent_created_idx')
+      .on(t.initiatedBy, t.agentId, t.createdAt.desc())
+      .where(sql`${t.initiatedBy} is not null`),
     index('agent_runs_trigger_idx').on(t.trigger),
     index('agent_runs_model_token_idx').on(t.modelTokenHash).where(isNotNull(t.modelTokenHash)),
     index('agent_runs_started_idx').on(t.startedAt.desc().nullsLast(), t.id.desc()),
