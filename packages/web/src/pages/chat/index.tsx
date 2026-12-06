@@ -3,7 +3,7 @@ import { Link, useNavigate, useSearch } from '@tanstack/react-router';
 import * as RS from '@ui-sdk/react/resizable';
 import { Bot } from 'lucide-react';
 import { motion, useReducedMotion } from 'motion/react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type ComponentProps, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { Composer } from '../../components/chat/chat-thread/composer.js';
@@ -45,6 +45,26 @@ const WORKSPACE_TRANSITION = {
   duration: 0.16,
   ease: [0.22, 1, 0.36, 1] as [number, number, number, number],
 };
+
+const ChatThread = memo(function ChatThread(p: Omit<ComponentProps<typeof MessagePane>, 'items'>) {
+  const items = useChatStore((s) => s.items);
+  return <MessagePane {...p} items={items} />;
+});
+
+function ChatRunStatus() {
+  const text = useChatStore((s) => (s.phase.kind !== 'idle' ? runStatusText(s.phase, s.items) : ''));
+  return (
+    <div aria-live="polite" role="status" className="sr-only">
+      {text}
+    </div>
+  );
+}
+
+function ChatRunFooter({ onRetry }: { onRetry: () => void }) {
+  const { phase, items } = useChatStore(useShallow((s) => ({ phase: s.phase, items: s.items })));
+  if (phase.kind === 'idle') return null;
+  return <RunFooter phase={phase} items={items} onRetry={onRetry} />;
+}
 
 function storedHistorySize(): RS.ResizableSize {
   const n = Number(readStorage(HISTORY_WIDTH_KEY));
@@ -115,20 +135,21 @@ function ChatWorkspace(p: {
   const { agents, agentId, conversationId, detail, output } = p;
   const navigate = useNavigate();
   const agentsTruncated = Q.useAgentsTruncated().data ?? false;
-  const agent = agents.find((a) => a.id === agentId) ?? null;
-  const historyAgentId = agentId ?? agents.find((a) => a.isDefault)?.id ?? null;
-  const specialized = agents
-    .filter((a) => a.enabled && !a.isDefault)
-    .map((a) => ({ value: a.id, label: a.name, agent: a }));
-  const agentOptions =
-    specialized.length > 0 || (agent !== null && !agent.isDefault)
+  const agent = useMemo(() => agents.find((a) => a.id === agentId) ?? null, [agents, agentId]);
+  const historyAgentId = agentId ?? (conversationId === null ? (agents.find((a) => a.isDefault)?.id ?? null) : null);
+  const agentOptions = useMemo(() => {
+    const specialized = agents
+      .filter((a) => a.enabled && !a.isDefault)
+      .map((a) => ({ value: a.id, label: a.name, agent: a }));
+    return specialized.length > 0 || (agent !== null && !agent.isDefault)
       ? [{ value: GENERAL_AGENT, label: '通用助手' }, ...specialized]
       : [];
+  }, [agents, agent]);
   const pickerAgentId = agent && !agent.isDefault ? agent.id : GENERAL_AGENT;
 
-  const { items, phase, lastRun, lastRunId, historyOpen, setInput, setHistoryOpen } = useChatStore(
+  const { hasItems, phase, lastRun, lastRunId, historyOpen, setInput, setHistoryOpen } = useChatStore(
     useShallow((s) => ({
-      items: s.items,
+      hasItems: s.items.length > 0,
       phase: s.phase,
       lastRun: s.lastRun,
       lastRunId: s.lastRunId,
@@ -227,9 +248,16 @@ function ChatWorkspace(p: {
     [],
   );
   useEffect(() => {
-    if (!running && items.length === 0) composerRef.current?.focus();
-  }, [running, items.length]);
-  const { resetWorkspace, historyPrefix, setHistoryPrefix } = stream;
+    if (!running && !hasItems) composerRef.current?.focus();
+  }, [running, hasItems]);
+  const {
+    resetWorkspace,
+    historyPrefix,
+    setHistoryPrefix,
+    captureRequest,
+    regenerate: streamRegenerate,
+    retryStream,
+  } = stream;
   useEffect(() => {
     if (useChatStore.getState().conversationId !== conversationId) {
       resetWorkspace(conversationId);
@@ -251,10 +279,13 @@ function ChatWorkspace(p: {
   const deleteMut = Q.useDeleteConversation();
   const deleteBlocker = useFormBlocker(false, deleteMut.isPending);
 
-  const openConversation = (id: string) => {
-    if (id !== conversationId) onConversationChange(id);
-    setHistoryOpen(false);
-  };
+  const openConversation = useCallback(
+    (id: string) => {
+      if (id !== conversationId) onConversationChange(id);
+      setHistoryOpen(false);
+    },
+    [conversationId, onConversationChange, setHistoryOpen],
+  );
   const newConversation = useCallback(
     (carryDraft = false) => {
       resetWorkspace(null, carryDraft);
@@ -271,12 +302,14 @@ function ChatWorkspace(p: {
     newConversation(true);
   }, [deletedId, deleteMut.isPending, deleteBlocker, newConversation]);
 
+  const approveMutate = approveMut.mutate;
+  const denyMutate = denyMut.mutate;
   const decideApproval = useCallback(
     (kind: 'approve' | 'deny', item: ApprovalRequest) => {
       const activeRunId = runId || lastRunId;
       if (!activeRunId || approvalInFlight.current) return;
       approvalInFlight.current = true;
-      (kind === 'approve' ? approveMut : denyMut).mutate(
+      (kind === 'approve' ? approveMutate : denyMutate)(
         { runId: activeRunId, approvalId: item.id },
         {
           onSettled: () => {
@@ -296,25 +329,32 @@ function ChatWorkspace(p: {
         },
       );
     },
-    [runId, lastRunId, approveMut, denyMut],
+    [runId, lastRunId, approveMutate, denyMutate],
   );
 
-  const branch = (id: string, fromMessageId?: string) => {
-    const owns = stream.captureRequest();
-    branchMut.mutate(
-      { id, ...defined({ fromMessageId }) },
-      {
-        onSuccess: (c) => owns() && openConversation(c.id),
-        onError: (e) => owns() && toastError(e),
-      },
-    );
-  };
-  const switchAgent = (id: string | null) => {
-    const nextId = id === GENERAL_AGENT ? null : id;
-    if (nextId === agentId) return;
-    stream.resetWorkspace(null, true);
-    void navigate({ to: '/chat', search: nextId === null ? {} : { agent: nextId } });
-  };
+  const branchMutate = branchMut.mutate;
+  const branch = useCallback(
+    (id: string, fromMessageId?: string) => {
+      const owns = captureRequest();
+      branchMutate(
+        { id, ...defined({ fromMessageId }) },
+        {
+          onSuccess: (c) => owns() && openConversation(c.id),
+          onError: (e) => owns() && toastError(e),
+        },
+      );
+    },
+    [captureRequest, branchMutate, openConversation],
+  );
+  const switchAgent = useCallback(
+    (id: string | null) => {
+      const nextId = id === GENERAL_AGENT ? null : id;
+      if (nextId === agentId) return;
+      resetWorkspace(null, true);
+      void navigate({ to: '/chat', search: nextId === null ? {} : { agent: nextId } });
+    },
+    [agentId, resetWorkspace, navigate],
+  );
   const { hasNextPage, isFetching, fetchNextPage } = detail;
   const loadOlder = useCallback(() => {
     if (!hasNextPage || isFetching || running) return;
@@ -373,23 +413,64 @@ function ChatWorkspace(p: {
   );
   const historyMetrics = useMemo(() => buildHistoryMetrics(detail.data), [detail.data]);
   const outputMaps = useMemo(() => buildOutputMaps(outputs.data?.items), [outputs.data]);
+  const refetchDetail = detail.refetch;
+  const retryDetail = useCallback(() => void refetchDetail(), [refetchDetail]);
+  const fetchMoreOutputs = outputs.fetchNextPage;
+  const runOutputs = useMemo(
+    () => ({
+      ...outputMaps,
+      hasNextPage: outputs.hasNextPage,
+      loadingMore: outputs.isFetchingNextPage,
+      onLoadMore: () => void fetchMoreOutputs(),
+    }),
+    [outputMaps, outputs.hasNextPage, outputs.isFetchingNextPage, fetchMoreOutputs],
+  );
+  const handleSelectOutput = useCallback(
+    (s: OutputSelection) => {
+      setWorkspaceOpen(true);
+      onSelectOutput(s);
+    },
+    [onSelectOutput],
+  );
+  const handleBranchMessage = useCallback(
+    (msgId: string) => {
+      if (conversationId) branch(conversationId, msgId);
+    },
+    [conversationId, branch],
+  );
+  const handleRegenerate = useCallback(() => void streamRegenerate(), [streamRegenerate]);
+  const runFooter = useMemo(
+    () => (phase.kind !== 'idle' ? <ChatRunFooter onRetry={retryStream} /> : null),
+    [phase.kind, retryStream],
+  );
+  const cancelRun = cancelMut.mutate;
+  const handleCancel = useCallback(() => {
+    if (runId) cancelRun(runId, { onError: toastError });
+  }, [runId, cancelRun]);
 
-  const showWelcome =
-    items.length === 0 && !running && !detail.isError && (conversationId === null || !detail.isPending);
+  const hydrated = stream.hydratedRef.current === conversationId;
+  const showWelcome = !hasItems && !running && !detail.isError && (conversationId === null || hydrated);
+  const canShowWelcome = showWelcome && (agentId === null || agent !== null);
+  const welcomeNode = useMemo(() => (canShowWelcome ? <WelcomeState agent={agent} /> : null), [canShowWelcome, agent]);
+  const agentCtx = useMemo<AgentSelectCtx>(
+    () => ({
+      agent,
+      agentId: pickerAgentId,
+      options: agentOptions,
+      truncated: agentsTruncated,
+      onSwitch: switchAgent,
+    }),
+    [agent, pickerAgentId, agentOptions, agentsTruncated, switchAgent],
+  );
   const title = conversationId && detail.data ? titleFromDetail(detail.data) : '未命名会话';
 
-  if (
-    conversationId &&
-    items.length === 0 &&
-    !running &&
-    (detail.isError || stream.hydratedRef.current !== conversationId)
-  ) {
+  if (conversationId && !hasItems && !running && (detail.isError || detail.isPending)) {
     return (
       <Page className="mx-auto h-full min-h-0 w-full max-w-220 overflow-y-auto p-6">
         <PageHeader title="对话" className="sr-only" />
         {detail.isError ? (
           <div className="flex flex-col gap-3">
-            <ErrorState error={detail.error} onRetry={() => void detail.refetch()} />
+            <ErrorState error={detail.error} onRetry={retryDetail} />
             <Button variant="outline" size="sm" className="self-start" onClick={() => onConversationChange(null)}>
               开始新对话
             </Button>
@@ -401,18 +482,14 @@ function ChatWorkspace(p: {
     );
   }
 
-  const agentCtx: AgentSelectCtx = {
-    agent,
-    agentId: pickerAgentId,
-    options: agentOptions,
-    truncated: agentsTruncated,
-    onSwitch: switchAgent,
-  };
   const renderHistory = (inSheet: boolean) => (
     <HistorySidebar
       agentCtx={agentCtx}
       history={history}
-      pending={historyAgentId !== null && conversations.isPending}
+      pending={
+        (historyAgentId !== null && conversations.isPending) ||
+        (conversationId !== null && historyAgentId === null && detail.isPending)
+      }
       error={conversations.isError ? conversations.error : null}
       onRetry={() => void conversations.refetch()}
       conversationId={conversationId}
@@ -498,11 +575,10 @@ function ChatWorkspace(p: {
           onFork={() => conversationId && branch(conversationId)}
           onDelete={(trigger) => conversationId && setDeleteTarget({ id: conversationId, title, trigger })}
         />
-        <MessagePane
-          items={items}
-          loading={detail.isPending && conversationId !== null && !running}
+        <ChatThread
+          loading={conversationId !== null && !running && !hasItems && !hydrated}
           error={detail.isError ? detail.error : null}
-          onRetry={() => void detail.refetch()}
+          onRetry={retryDetail}
           hasOlder={Boolean(stream.historyPrefix?.conversationId === conversationId && detail.hasNextPage)}
           loadingOlder={detail.isFetchingNextPage}
           onLoadOlder={loadOlder}
@@ -513,34 +589,22 @@ function ChatWorkspace(p: {
           liveRunId={runId}
           lastRun={lastRun}
           historyMetrics={historyMetrics}
-          runFooter={
-            phase.kind !== 'idle' ? <RunFooter phase={phase} items={items} onRetry={stream.retryStream} /> : null
-          }
+          runFooter={runFooter}
           currentRunId={runId ?? lastRunId}
-          runOutputs={{
-            ...outputMaps,
-            hasNextPage: outputs.hasNextPage,
-            loadingMore: outputs.isFetchingNextPage,
-            onLoadMore: () => void outputs.fetchNextPage(),
-          }}
-          onSelectOutput={(s) => {
-            setWorkspaceOpen(true);
-            onSelectOutput(s);
-          }}
-          onBranchMessage={(msgId) => conversationId && branch(conversationId, msgId)}
+          runOutputs={runOutputs}
+          onSelectOutput={handleSelectOutput}
+          onBranchMessage={handleBranchMessage}
           branchingMessageId={branchMut.isPending ? (branchMut.variables?.fromMessageId ?? null) : null}
-          onRegenerate={() => void stream.regenerate()}
+          onRegenerate={handleRegenerate}
           regenerating={stream.regenerating}
           running={running}
           openUi={agent?.uiFormat === 'openui'}
           streaming={running && phase.kind !== 'detached'}
           onAction={openUiAction}
           openUiSnapshot={openUiSnapshot}
-          welcome={showWelcome && (agentId === null || agent !== null) ? <WelcomeState agent={agent} /> : null}
+          welcome={welcomeNode}
         />
-        <div aria-live="polite" role="status" className="sr-only">
-          {phase.kind !== 'idle' ? runStatusText(phase, items) : ''}
-        </div>
+        <ChatRunStatus />
         {isActivePhase(phase) && <RunReconciliation phase={phase} reconcileRun={stream.reconcileRun} />}
         {p.agentsError ? (
           <ErrorState error={p.agentsError} onRetry={p.onRetryAgents} title="专家列表刷新失败，保留当前会话" />
@@ -578,9 +642,9 @@ function ChatWorkspace(p: {
           send={stream.send}
           textareaRef={composerRef}
           welcome={showWelcome}
-          historyReady={conversationId === null || (agentId !== null && stream.hydratedRef.current === conversationId)}
+          historyReady={conversationId === null || (agentId !== null && hydrated)}
           cancelling={cancelMut.isPending}
-          onCancel={() => runId && cancelMut.mutate(runId, { onError: toastError })}
+          onCancel={handleCancel}
         />
       </div>
     </Page>

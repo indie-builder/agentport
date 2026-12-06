@@ -1,11 +1,11 @@
 import {
   MessageScroller as MessageScrollerPrimitive,
-  useMessageScroller,
+  useMessageScroller as useMessageScrollerPrimitive,
   useMessageScrollerVisibility,
 } from '@shadcn/react/message-scroller';
 import { ArrowDownIcon } from 'lucide-react';
 import type * as React from 'react';
-import { useCallback, useLayoutEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { styled } from '@/components/ui/part-class';
@@ -23,6 +23,40 @@ const MessageScrollerItem = styled(MessageScrollerPrimitive.Item, 'min-w-0 shrin
   scrollAnchor: false,
 });
 
+function useMessageScroller() {
+  const scroller = useMessageScrollerPrimitive();
+  const frameRef = useRef<number | null>(null);
+  const pendingRef = useRef<Parameters<typeof scroller.scrollToEnd>[0] | undefined>(undefined);
+
+  const cancel = useCallback(() => {
+    if (frameRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(frameRef.current);
+      frameRef.current = null;
+    }
+    pendingRef.current = undefined;
+  }, []);
+
+  useEffect(() => cancel, [cancel]);
+
+  const scrollToEnd = useCallback(
+    (options?: Parameters<typeof scroller.scrollToEnd>[0]) => {
+      if (typeof requestAnimationFrame !== 'function') return scroller.scrollToEnd(options);
+      pendingRef.current = options;
+      if (frameRef.current !== null) return true;
+      frameRef.current = requestAnimationFrame(() => {
+        frameRef.current = null;
+        const next = pendingRef.current;
+        pendingRef.current = undefined;
+        scroller.scrollToEnd(next);
+      });
+      return true;
+    },
+    [scroller],
+  );
+
+  return useMemo(() => ({ ...scroller, scrollToEnd }), [scroller, scrollToEnd]);
+}
+
 function MessageScrollerViewport({
   className,
   onScroll,
@@ -31,9 +65,16 @@ function MessageScrollerViewport({
 }: React.ComponentProps<typeof MessageScrollerPrimitive.Viewport>) {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const frameRef = useRef<number | null>(null);
+  const fadeRef = useRef({ top: '', bottom: '' });
+  const onScrollRef = useRef(onScroll);
+  onScrollRef.current = onScroll;
+
   const setViewportRef = useCallback(
     (node: HTMLDivElement | null) => {
-      viewportRef.current = node;
+      if (viewportRef.current !== node) {
+        viewportRef.current = node;
+        fadeRef.current = { top: '', bottom: '' };
+      }
       if (typeof ref === 'function') ref(node);
       else if (ref) ref.current = node;
     },
@@ -44,28 +85,46 @@ function MessageScrollerViewport({
     if (!el) return;
     const top = el.scrollTop <= 2 ? '0px' : '28px';
     const bottom = el.scrollHeight - el.scrollTop - el.clientHeight <= 2 ? '0px' : '28px';
-    if (el.style.getPropertyValue('--fade-top') !== top) el.style.setProperty('--fade-top', top);
-    if (el.style.getPropertyValue('--fade-bottom') !== bottom) {
+    if (fadeRef.current.top !== top) {
+      fadeRef.current.top = top;
+      el.style.setProperty('--fade-top', top);
+    }
+    if (fadeRef.current.bottom !== bottom) {
+      fadeRef.current.bottom = bottom;
       el.style.setProperty('--fade-bottom', bottom);
     }
   }, []);
+  const scheduleFadeSync = useCallback(() => {
+    if (typeof requestAnimationFrame !== 'function') {
+      syncFade();
+      return;
+    }
+    if (frameRef.current !== null) return;
+    frameRef.current = requestAnimationFrame(() => {
+      frameRef.current = null;
+      syncFade();
+    });
+  }, [syncFade]);
   const handleScroll = useCallback(
     (event: React.UIEvent<HTMLDivElement>) => {
-      onScroll?.(event);
-      if (frameRef.current !== null) return;
-      frameRef.current = requestAnimationFrame(() => {
-        frameRef.current = null;
-        syncFade();
-      });
+      onScrollRef.current?.(event);
+      scheduleFadeSync();
     },
-    [onScroll, syncFade],
+    [scheduleFadeSync],
   );
   useLayoutEffect(() => {
     syncFade();
+    const el = viewportRef.current;
+    const ro = el && typeof ResizeObserver === 'function' ? new ResizeObserver(scheduleFadeSync) : null;
+    if (el && ro) ro.observe(el);
     return () => {
-      if (frameRef.current !== null) cancelAnimationFrame(frameRef.current);
+      ro?.disconnect();
+      if (frameRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(frameRef.current);
+        frameRef.current = null;
+      }
     };
-  }, [syncFade]);
+  }, [syncFade, scheduleFadeSync]);
   return (
     <MessageScrollerPrimitive.Viewport
       data-slot="message-scroller-viewport"

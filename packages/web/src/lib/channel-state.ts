@@ -1,6 +1,102 @@
 import type { ChannelMessage } from '@agentport/shared';
 
+import { api } from './api.js';
 import type { ChatItem } from './chat-state.js';
+
+export type TimelineEntry = {
+  headerAgentId?: string;
+  control?: { runId: string; active: boolean };
+  detailRunId?: string;
+};
+
+export type HistoryTimeline = {
+  items: ChatItem[];
+  meta: Map<ChatItem, TimelineEntry>;
+  persisted: Set<string>;
+};
+
+const EMPTY_STREAM_META = new Map<ChatItem, TimelineEntry>();
+
+export function buildHistoryTimeline(
+  cid: string,
+  bizId: string | null,
+  messages: readonly ChannelMessage[],
+): HistoryTimeline {
+  const items: ChatItem[] = [];
+  const meta = new Map<ChatItem, TimelineEntry>();
+  const persisted = new Set<string>();
+  for (const m of messages) {
+    if (m.kind === 'human') {
+      const attachments = m.attachments.map(({ id, filename, mimeType, size }) => ({
+        ...(id ? { id, downloadUrl: api.channelAttachmentDownloadUrl(cid, m.id, id) } : {}),
+        filename,
+        mimeType,
+        size,
+      }));
+      items.push({
+        kind: 'user',
+        id: m.id,
+        text: m.body,
+        self: m.authorBusinessId === bizId,
+        ...(m.authorBusinessId ? { authorBusinessId: m.authorBusinessId } : {}),
+        ...(attachments.length ? { attachments } : {}),
+      });
+    } else if (m.kind === 'agent') {
+      if (m.runId) persisted.add(m.runId);
+      const item: ChatItem = {
+        kind: 'text',
+        id: m.id,
+        text: m.body,
+        ...(m.runId ? { runId: m.runId } : {}),
+      };
+      items.push(item);
+      if (m.agentId || m.runId)
+        meta.set(item, {
+          ...(m.agentId ? { headerAgentId: m.agentId } : {}),
+          ...(m.runId ? { detailRunId: m.runId } : {}),
+        });
+    } else {
+      const notice: ChatItem = { kind: 'notice', id: m.id, text: m.body, tone: 'muted' };
+      items.push(notice);
+      if (m.runId)
+        meta.set(notice, {
+          detailRunId: m.runId,
+          ...(m.agentId ? { headerAgentId: m.agentId } : {}),
+        });
+    }
+  }
+  return { items, meta, persisted };
+}
+
+export function appendStreamsToTimeline(
+  history: HistoryTimeline,
+  streams: Record<string, { runId: string; agentId: string; status: 'running' | 'done'; items: ChatItem[] }>,
+) {
+  const values = Object.values(streams);
+  if (values.length === 0) return { items: history.items, streamMeta: EMPTY_STREAM_META };
+  const streamItems: ChatItem[] = [];
+  const streamMeta = new Map<ChatItem, TimelineEntry>();
+  for (const s of values) {
+    if (history.persisted.has(s.runId)) continue;
+    const anchor: ChatItem = s.items.length
+      ? { kind: 'text', id: `${s.runId}:anchor`, text: '', runId: s.runId }
+      : {
+          kind: 'notice',
+          id: `${s.runId}:anchor`,
+          tone: 'muted',
+          text: s.status === 'running' ? '等待回复…' : '运行已结束',
+        };
+    streamItems.push(anchor);
+    streamMeta.set(anchor, {
+      headerAgentId: s.agentId,
+      control: { runId: s.runId, active: s.status === 'running' },
+      detailRunId: s.runId,
+    });
+    for (const [idx, part] of s.items.entries()) streamItems.push({ ...part, id: `${s.runId}:${idx}` } as ChatItem);
+  }
+  if (streamItems.length === 0) return { items: history.items, streamMeta: EMPTY_STREAM_META };
+  return { items: [...history.items, ...streamItems], streamMeta };
+}
 
 export function mergeChannelMessages(
   existing: readonly ChannelMessage[],

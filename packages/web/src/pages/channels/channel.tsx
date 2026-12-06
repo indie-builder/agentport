@@ -8,7 +8,7 @@ import {
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
 import { ArrowLeft, Hash, Megaphone } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { type KeyboardEvent as ReactKeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 import { AgentAvatar } from '../../components/agent/agent-avatar.js';
 import { Composer } from '../../components/chat/chat-thread/composer.js';
@@ -20,7 +20,6 @@ import { Badge } from '../../components/ui/badge.js';
 import { Button } from '../../components/ui/button.js';
 import { MentionList, useMentionList } from '../../components/ui/mention-list.js';
 import { authenticated, can } from '../../lib/access.js';
-import { api } from '../../lib/api.js';
 import { readFileBase64 } from '../../lib/browser-files.js';
 import * as CS from '../../lib/channel-state.js';
 import type { ChatItem } from '../../lib/chat-state.js';
@@ -34,11 +33,8 @@ import { ChannelRunControls, ChannelRunSheet, StaleNote } from './channel-run-sh
 import { ChannelHandoffDialog, ChannelSettingsButton, ROLE_LABEL } from './channel-settings.js';
 
 type MentionTarget = { agentId: string; name: string };
-type TimelineEntry = {
-  headerAgentId?: string;
-  control?: { runId: string; active: boolean };
-  detailRunId?: string;
-};
+
+const EMPTY_APPROVALS: never[] = [];
 
 const PANE_BASE = {
   approvalItems: [] as never[],
@@ -80,76 +76,6 @@ const AvatarDot = (p: { text: string; title?: string; cls?: string }) => (
     {p.text}
   </span>
 );
-
-function buildTimeline(
-  cid: string,
-  bizId: string | null,
-  messages: readonly ChannelMessage[],
-  streams: ReturnType<typeof useChannelStream>['streams'],
-) {
-  const items: ChatItem[] = [];
-  const meta = new Map<ChatItem, TimelineEntry>();
-  const persisted = new Set<string>();
-  for (const m of messages) {
-    if (m.kind === 'human') {
-      const attachments = m.attachments.map(({ id, filename, mimeType, size }) => ({
-        ...(id ? { id, downloadUrl: api.channelAttachmentDownloadUrl(cid, m.id, id) } : {}),
-        filename,
-        mimeType,
-        size,
-      }));
-      items.push({
-        kind: 'user',
-        id: m.id,
-        text: m.body,
-        self: m.authorBusinessId === bizId,
-        ...(m.authorBusinessId ? { authorBusinessId: m.authorBusinessId } : {}),
-        ...(attachments.length ? { attachments } : {}),
-      });
-    } else if (m.kind === 'agent') {
-      if (m.runId) persisted.add(m.runId);
-      const item: ChatItem = {
-        kind: 'text',
-        id: m.id,
-        text: m.body,
-        ...(m.runId ? { runId: m.runId } : {}),
-      };
-      items.push(item);
-      if (m.agentId || m.runId)
-        meta.set(item, {
-          ...(m.agentId ? { headerAgentId: m.agentId } : {}),
-          ...(m.runId ? { detailRunId: m.runId } : {}),
-        });
-    } else {
-      const notice: ChatItem = { kind: 'notice', id: m.id, text: m.body, tone: 'muted' };
-      items.push(notice);
-      if (m.runId)
-        meta.set(notice, {
-          detailRunId: m.runId,
-          ...(m.agentId ? { headerAgentId: m.agentId } : {}),
-        });
-    }
-  }
-  for (const s of Object.values(streams)) {
-    if (persisted.has(s.runId)) continue;
-    const anchor: ChatItem = s.items.length
-      ? { kind: 'text', id: `${s.runId}:anchor`, text: '', runId: s.runId }
-      : {
-          kind: 'notice',
-          id: `${s.runId}:anchor`,
-          tone: 'muted',
-          text: s.status === 'running' ? '等待回复…' : '运行已结束',
-        };
-    items.push(anchor);
-    meta.set(anchor, {
-      headerAgentId: s.agentId,
-      control: { runId: s.runId, active: s.status === 'running' },
-      detailRunId: s.runId,
-    });
-    for (const [idx, part] of s.items.entries()) items.push({ ...part, id: `${s.runId}:${idx}` } as ChatItem);
-  }
-  return { items, meta };
-}
 
 function makeOptimistic(cid: string, bizId: string | null, id: string, body: string, files: File[]): ChannelMessage {
   return {
@@ -201,11 +127,27 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
   const agents = Q.useAgents();
   const stream = useChannelStream(ch.id);
   const approvals = Q.useChannelApprovals(ch.id);
-  const ops = {
-    stop: Q.useStopChannelRun(ch.id),
-    approve: Q.useApproveChannelApproval(ch.id),
-    deny: Q.useDenyChannelApproval(ch.id),
-  };
+  const stopMut = Q.useStopChannelRun(ch.id);
+  const approveMut = Q.useApproveChannelApproval(ch.id);
+  const denyMut = Q.useDenyChannelApproval(ch.id);
+  const ops = useMemo(
+    () => ({
+      stop: { isPending: stopMut.isPending, variables: stopMut.variables, mutate: stopMut.mutate },
+      approve: { isPending: approveMut.isPending, variables: approveMut.variables, mutate: approveMut.mutate },
+      deny: { isPending: denyMut.isPending, variables: denyMut.variables, mutate: denyMut.mutate },
+    }),
+    [
+      stopMut.isPending,
+      stopMut.variables,
+      stopMut.mutate,
+      approveMut.isPending,
+      approveMut.variables,
+      approveMut.mutate,
+      denyMut.isPending,
+      denyMut.variables,
+      denyMut.mutate,
+    ],
+  );
   const { mutate: markRead } = Q.useMarkChannelRead(ch.id);
   const olderMut = Q.useLoadOlderChannelMessages(ch.id);
   const postMsg = Q.usePostChannelMessage(ch.id);
@@ -231,20 +173,24 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
   const [runSheetId, setRunSheetId] = useState<string | null>(null);
   const [handoff, setHandoff] = useState<{ runId: string; sourceAgentId: string } | null>(null);
 
-  const agById = new Map((agents.data ?? []).map((a) => [a.id, a]));
-  const memById = new Map(ch.members.map((m) => [m.businessId, m]));
-  const bound = ch.agentBindings.flatMap((b) => {
-    const a = agById.get(b.agentId);
-    return b.status === 'active' && a?.enabled !== false
-      ? [
-          {
-            agentId: b.agentId,
-            name: a?.name ?? shortId(b.agentId),
-            autoWakeOnAll: b.autoWakeOnAll,
-          },
-        ]
-      : [];
-  });
+  const agById = useMemo(() => new Map((agents.data ?? []).map((a) => [a.id, a])), [agents.data]);
+  const memById = useMemo(() => new Map(ch.members.map((m) => [m.businessId, m])), [ch.members]);
+  const bound = useMemo(
+    () =>
+      ch.agentBindings.flatMap((b) => {
+        const a = agById.get(b.agentId);
+        return b.status === 'active' && a?.enabled !== false
+          ? [
+              {
+                agentId: b.agentId,
+                name: a?.name ?? shortId(b.agentId),
+                autoWakeOnAll: b.autoWakeOnAll,
+              },
+            ]
+          : [];
+      }),
+    [ch.agentBindings, agById],
+  );
   const autoWake = bound.filter((a) => a.autoWakeOnAll);
   const wakeOver = autoWake.length > CHANNEL_MAX_WAKE_AGENTS;
   const notifyTargets = [...new Map([...autoWake, ...mentions].map((a) => [a.agentId, a.name])).values()];
@@ -257,11 +203,13 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
   for (const r of stream.activeRuns) runInfo.set(r.runId, { agentId: r.agentId, initiatedBy: r.initiatedBy });
   for (const s of Object.values(stream.streams))
     if (!runInfo.has(s.runId)) runInfo.set(s.runId, { agentId: s.agentId, initiatedBy: s.initiatedBy });
+  const runInfoRef = useRef(runInfo);
+  runInfoRef.current = runInfo;
   const canAnswerFor = (rid: string) =>
     ch.archivedAt === null &&
     (role === 'owner' || role === 'admin' || (role === 'member' && runInfo.get(rid)?.initiatedBy === bizId));
   const activeAg = new Set(stream.activeRuns.map((r) => r.agentId));
-  const pendingApprovals = approvals.data ?? [];
+  const pendingApprovals = approvals.data ?? EMPTY_APPROVALS;
   const waitAg = new Set(
     pendingApprovals.flatMap((a) => {
       const id = runInfo.get(a.runId)?.agentId;
@@ -269,10 +217,16 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
     }),
   );
 
-  const timeline = useMemo(
-    () => buildTimeline(ch.id, bizId, stream.messages, stream.streams),
-    [bizId, ch.id, stream.messages, stream.streams],
+  const historyTimeline = useMemo(
+    () => CS.buildHistoryTimeline(ch.id, bizId, stream.messages),
+    [ch.id, bizId, stream.messages],
   );
+  const timeline = useMemo(
+    () => CS.appendStreamsToTimeline(historyTimeline, stream.streams),
+    [historyTimeline, stream.streams],
+  );
+  const metaRef = useRef({ history: historyTimeline.meta, stream: timeline.streamMeta });
+  metaRef.current = { history: historyTimeline.meta, stream: timeline.streamMeta };
   const hasRunning = stream.activeRuns.length > 0 || Object.values(stream.streams).some((s) => s.status === 'running');
   useEffect(() => {
     lastReadRef.current = Math.max(lastReadRef.current, self?.lastReadSeq ?? 0);
@@ -305,15 +259,19 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
     [markRead],
   );
 
-  const loadOlder = async () => {
-    const first = !olderMut.isPending && stream.messages.find((m) => !m.id.startsWith('local-'));
+  const messagesRef = useRef(stream.messages);
+  messagesRef.current = stream.messages;
+  const loadOlderMutate = olderMut.mutateAsync;
+  const loadOlderPending = olderMut.isPending;
+  const loadOlder = useCallback(async () => {
+    const first = !loadOlderPending && messagesRef.current.find((m) => !m.id.startsWith('local-'));
     if (!first) return;
     try {
-      if ((await olderMut.mutateAsync(first.seq)).length < Q.CHANNEL_MESSAGES_PAGE_SIZE) setOlderExhausted(true);
+      if ((await loadOlderMutate(first.seq)).length < Q.CHANNEL_MESSAGES_PAGE_SIZE) setOlderExhausted(true);
     } catch (e) {
       toastError(e);
     }
-  };
+  }, [loadOlderPending, loadOlderMutate]);
 
   const sendMessage = async (mentionAll: boolean) => {
     const body = input.trim();
@@ -365,17 +323,22 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
       return void toastError(new Error(`一次最多唤醒 ${CHANNEL_MAX_WAKE_AGENTS} 个智能体，请减少 @ 或关闭通知全部。`));
     setConfirmNotify(true);
   };
+  const sendRef = useRef(send);
+  sendRef.current = send;
+  const sendComposer = useCallback(() => sendRef.current(), []);
 
   const mentionOpts = mention ? bound.filter((a) => a.name.toLowerCase().includes(mention.query.toLowerCase())) : [];
-  const changeInput = (next: string, pos: number | null) => {
+  const mentionsRef = useRef(mentions);
+  mentionsRef.current = mentions;
+  const changeInput = useCallback((next: string, pos: number | null) => {
     const at = pos ?? next.length;
     inputRef.current = next;
     setInput(next);
     setCaret(at);
     setMention(CS.mentionQueryAt(next, at));
-    const kept = CS.pruneMentions(next, mentions);
-    if (kept.length !== mentions.length) setMentions((prev) => prev.filter((m) => kept.includes(m.agentId)));
-  };
+    const kept = CS.pruneMentions(next, mentionsRef.current);
+    if (kept.length !== mentionsRef.current.length) setMentions((prev) => prev.filter((m) => kept.includes(m.agentId)));
+  }, []);
   const mentionMenu = useMentionList(
     {
       open: mention !== null && mentionOpts.length > 0,
@@ -400,66 +363,88 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
     },
     textareaRef,
   );
+  const mentionApiRef = useRef(mentionMenu.api);
+  mentionApiRef.current = mentionMenu.api;
+  const handleComposerKeyDown = useCallback(
+    (e: ReactKeyboardEvent<HTMLTextAreaElement>) => mentionApiRef.current.keydown(e.nativeEvent),
+    [],
+  );
 
-  const renderHeader = (item: ChatItem) => {
-    if (item.kind === 'user') {
-      if (item.self !== false) return null;
-      const m = item.authorBusinessId ? memById.get(item.authorBusinessId) : undefined;
+  const renderHeader = useCallback(
+    (item: ChatItem) => {
+      if (item.kind === 'user') {
+        if (item.self !== false) return null;
+        const m = item.authorBusinessId ? memById.get(item.authorBusinessId) : undefined;
+        return (
+          <div className={HDR_ROW}>
+            {m?.image ? (
+              <img src={m.image} alt="" className="size-5 shrink-0 rounded-full object-cover" />
+            ) : (
+              <AvatarDot text={m ? mInit(m) : item.authorBusinessId ? '—' : '成员'} cls="size-5" />
+            )}
+            <span className="min-w-0 truncate font-medium text-fg">
+              {m ? mLabel(m) : item.authorBusinessId ? '已移除的成员' : '成员'}
+            </span>
+          </div>
+        );
+      }
+      const id = (metaRef.current.stream.get(item) ?? metaRef.current.history.get(item))?.headerAgentId;
+      if (!id) return null;
+      const a = agById.get(id);
       return (
         <div className={HDR_ROW}>
-          {m?.image ? (
-            <img src={m.image} alt="" className="size-5 shrink-0 rounded-full object-cover" />
-          ) : (
-            <AvatarDot text={m ? mInit(m) : item.authorBusinessId ? '—' : '成员'} cls="size-5" />
-          )}
-          <span className="min-w-0 truncate font-medium text-fg">
-            {m ? mLabel(m) : item.authorBusinessId ? '已移除的成员' : '成员'}
-          </span>
+          <AgentAvatar agent={a ?? { name: shortId(id), description: '' }} className="size-5" />
+          <span className="min-w-0 truncate font-medium text-fg">{a?.name ?? shortId(id)}</span>
         </div>
       );
-    }
-    const id = timeline.meta.get(item)?.headerAgentId;
-    if (!id) return null;
-    const a = agById.get(id);
-    return (
-      <div className={HDR_ROW}>
-        <AgentAvatar agent={a ?? { name: shortId(id), description: '' }} className="size-5" />
-        <span className="min-w-0 truncate font-medium text-fg">{a?.name ?? shortId(id)}</span>
-      </div>
-    );
-  };
+    },
+    [memById, agById],
+  );
 
-  const renderFooter = (item: ChatItem) => {
-    const e = timeline.meta.get(item);
-    const rid = e?.detailRunId ?? e?.control?.runId;
-    if (!e || !rid) return null;
-    const active = e.control?.active ?? false;
-    const src = e.headerAgentId;
-    return (
-      <ChannelRunControls
-        cid={ch.id}
-        rid={rid}
-        active={active}
-        canAnswer={canAnswerFor(rid)}
-        canHandoff={Boolean(canPost && !active && src && bound.some((a) => a.agentId !== src))}
-        approvals={e.control ? pendingApprovals : []}
-        ops={ops}
-        onOpen={setRunSheetId}
-        onHandoff={() => src && setHandoff({ runId: rid, sourceAgentId: src })}
-      />
-    );
-  };
+  const renderFooter = useCallback(
+    (item: ChatItem) => {
+      const e = metaRef.current.stream.get(item) ?? metaRef.current.history.get(item);
+      const rid = e?.detailRunId ?? e?.control?.runId;
+      if (!e || !rid) return null;
+      const active = e.control?.active ?? false;
+      const src = e.headerAgentId;
+      const canAnswer =
+        ch.archivedAt === null &&
+        (role === 'owner' ||
+          role === 'admin' ||
+          (role === 'member' && runInfoRef.current.get(rid)?.initiatedBy === bizId));
+      return (
+        <ChannelRunControls
+          cid={ch.id}
+          rid={rid}
+          active={active}
+          canAnswer={canAnswer}
+          canHandoff={Boolean(canPost && !active && src && bound.some((a) => a.agentId !== src))}
+          approvals={e.control ? pendingApprovals : EMPTY_APPROVALS}
+          ops={ops}
+          onOpen={setRunSheetId}
+          onHandoff={() => src && setHandoff({ runId: rid, sourceAgentId: src })}
+        />
+      );
+    },
+    [ch.id, ch.archivedAt, role, bizId, canPost, bound, pendingApprovals, ops],
+  );
 
   const mq = stream.messagesQuery;
+  const refetchMessages = mq.refetch;
+  const retryMessages = useCallback(() => void refetchMessages(), [refetchMessages]);
   const persistedCount = stream.messages.filter((m) => !m.id.startsWith('local-')).length;
-  const welcome = (
-    <EmptyState
-      variant="stage"
-      scale="section"
-      icon={<Hash className="size-5" aria-hidden="true" />}
-      title={`欢迎来到 #${ch.name}`}
-      description="发送第一条消息，或输入 @ 召唤已绑定的专家参与协作。"
-    />
+  const welcome = useMemo(
+    () => (
+      <EmptyState
+        variant="stage"
+        scale="section"
+        icon={<Hash className="size-5" aria-hidden="true" />}
+        title={`欢迎来到 #${ch.name}`}
+        description="发送第一条消息，或输入 @ 召唤已绑定的专家参与协作。"
+      />
+    ),
+    [ch.name],
   );
   const sendDenied = ch.archivedAt
     ? '频道已关闭，不能再发送消息。'
@@ -546,7 +531,7 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
           items={timeline.items}
           loading={mq.isPending}
           error={mq.isError ? mq.error : null}
-          onRetry={() => void mq.refetch()}
+          onRetry={retryMessages}
           onLoadOlder={loadOlder}
           hasOlder={!olderExhausted && persistedCount >= Q.CHANNEL_MESSAGES_PAGE_SIZE}
           loadingOlder={olderMut.isPending}
@@ -589,7 +574,7 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
 
         <Composer
           {...COMPOSER_BASE}
-          send={send}
+          send={sendComposer}
           textareaRef={textareaRef}
           historyReady={!mq.isPending}
           enabled={canPost}
@@ -598,7 +583,7 @@ function ChannelWorkspace(p: { channel: ChannelDetail; refreshError: unknown; on
           sendDenied={sendDenied}
           value={input}
           onValueChange={changeInput}
-          onKeyDown={(e) => mentionMenu.api.keydown(e.nativeEvent)}
+          onKeyDown={handleComposerKeyDown}
           placeholder={canPost ? '输入消息，@ 智能体…' : '频道只读'}
         />
         <ConfirmDialog

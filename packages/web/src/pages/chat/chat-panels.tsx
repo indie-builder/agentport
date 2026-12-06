@@ -20,7 +20,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import { type RefObject, useRef, useState } from 'react';
+import { memo, type RefObject, useRef, useState } from 'react';
 
 import { AgentPicker } from '../../components/agent/agent-picker.js';
 import { IconBtn, listRowCls } from '../../components/chat/chat-thread/parts.js';
@@ -213,7 +213,7 @@ export function ChatDeleteDialogs({
   );
 }
 
-export function HistorySidebar(p: {
+export const HistorySidebar = memo(function HistorySidebar(p: {
   agentCtx: AgentSelectCtx;
   history: HistoryEntry[];
   pending: boolean;
@@ -340,9 +340,9 @@ export function HistorySidebar(p: {
       </DM.DropdownMenu>
     </>
   );
-}
+});
 
-export function ChatTopBar(p: {
+export const ChatTopBar = memo(function ChatTopBar(p: {
   agentCtx: AgentSelectCtx;
   title: string;
   conversationId: string | null;
@@ -449,4 +449,4 @@ export function ChatTopBar(p: {
       </Button>
     </div>
   );
-}
+});

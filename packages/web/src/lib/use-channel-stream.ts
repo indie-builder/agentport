@@ -7,11 +7,12 @@ import {
   type TerminalRunStatus,
 } from '@agentport/shared';
 import { useQueryClient } from '@tanstack/react-query';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { mergeChannelMessages } from './channel-state.js';
-import { applyEvent, type ChatItem } from './chat-state.js';
+import { applyEvent, applyTextDeltas, type ChatItem, type TextDeltaEvent } from './chat-state.js';
 import { channelKeys, useChannelMessages, useChannelRuns } from './queries.js';
+import { createFrameBatcher } from './raf-batch.js';
 
 interface ChannelRunStream {
   runId: string;
@@ -35,19 +36,45 @@ export function useChannelStream(channelId: string) {
   const messages = useChannelMessages(channelId);
   const runs = useChannelRuns(channelId);
   const [streams, setStreams] = useState<Record<string, ChannelRunStream>>({});
+  const streamsRef = useRef(streams);
+  streamsRef.current = streams;
   const cursorRef = useRef({ channelId: '', after: -1 });
   const runSources = useRef(new Map<string, EventSource>());
+  const [deltaBatcher] = useState(() =>
+    createFrameBatcher<{ runId: string; ev: TextDeltaEvent }>((batch) => {
+      const byRun = new Map<string, TextDeltaEvent[]>();
+      for (const entry of batch) {
+        const list = byRun.get(entry.runId);
+        if (list) list.push(entry.ev);
+        else byRun.set(entry.runId, [entry.ev]);
+      }
+      setStreams((p) => {
+        let next: Record<string, ChannelRunStream> | null = null;
+        for (const [rid, deltas] of byRun) {
+          const cur = (next ?? p)[rid];
+          if (!cur) continue;
+          const items = applyTextDeltas(cur.items, deltas);
+          if (items !== cur.items) {
+            next ??= { ...p };
+            next[rid] = { ...cur, items };
+          }
+        }
+        return next ?? p;
+      });
+    }),
+  );
 
-  const closeRuns = () => {
+  const closeRuns = useCallback(() => {
+    deltaBatcher.clear();
     for (const s of runSources.current.values()) s.close();
     runSources.current.clear();
-  };
+  }, [deltaBatcher]);
 
   useEffect(() => {
     setStreams({});
     closeRuns();
     cursorRef.current = { channelId: '', after: -1 };
-  }, [channelId]);
+  }, [channelId, closeRuns]);
 
   useEffect(() => {
     if (!messages.isSuccess) return;
@@ -100,6 +127,9 @@ export function useChannelStream(channelId: string) {
   useEffect(() => {
     const active = runs.data ?? [];
     const live = new Set(active.map((r) => r.runId));
+    if (Object.values(streamsRef.current).some((item) => item.status === 'running' && !live.has(item.runId))) {
+      deltaBatcher.flush();
+    }
     setStreams((p) => {
       let next: Record<string, ChannelRunStream> | null = null;
       for (const [id, item] of Object.entries(p)) {
@@ -145,6 +175,11 @@ export function useChannelStream(channelId: string) {
           });
           return;
         }
+        if (ev.type === 'text_delta') {
+          deltaBatcher.enqueue({ runId: run.runId, ev });
+          return;
+        }
+        deltaBatcher.flush();
         setStreams((p) => {
           const cur = p[run.runId];
           if (!cur) return p;
@@ -165,15 +200,9 @@ export function useChannelStream(channelId: string) {
         }
       };
     }
-  }, [channelId, client, runs.data]);
+  }, [channelId, client, runs.data, deltaBatcher]);
 
-  useEffect(
-    () => () => {
-      for (const s of runSources.current.values()) s.close();
-      runSources.current.clear();
-    },
-    [],
-  );
+  useEffect(() => closeRuns, [closeRuns]);
 
   return {
     messages: messages.data ?? [],

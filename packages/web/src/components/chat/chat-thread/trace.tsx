@@ -21,7 +21,7 @@ const DataDomainResultView = lazy(() =>
 
 export type ToolItem = Extract<ChatItem, { kind: 'tool' }>;
 export const NO_KIDS: ToolItem[] = [];
-export const isTool = (item: ChatItem): item is ToolItem => item.kind === 'tool';
+const isTool = (item: ChatItem): item is ToolItem => item.kind === 'tool';
 
 export type ToolCtx = {
   approvalHosts: ReadonlyMap<string, ApprovalRequest>;

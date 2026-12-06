@@ -91,9 +91,9 @@ export function ChannelRunControls(p: {
   canHandoff: boolean;
   approvals: readonly ChannelApproval[];
   ops: {
-    stop: ReturnType<typeof Q.useStopChannelRun>;
-    approve: ReturnType<typeof Q.useApproveChannelApproval>;
-    deny: ReturnType<typeof Q.useDenyChannelApproval>;
+    stop: Pick<ReturnType<typeof Q.useStopChannelRun>, 'isPending' | 'variables' | 'mutate'>;
+    approve: Pick<ReturnType<typeof Q.useApproveChannelApproval>, 'isPending' | 'variables' | 'mutate'>;
+    deny: Pick<ReturnType<typeof Q.useDenyChannelApproval>, 'isPending' | 'variables' | 'mutate'>;
   };
   onOpen: (rid: string) => void;
   onHandoff: () => void;

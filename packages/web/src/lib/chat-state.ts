@@ -6,6 +6,7 @@ import {
   progressTodoSchema,
   type PublicRunQuestion,
   publicRunQuestionSchema,
+  segmentOpenUi,
   streamBlockIdOf,
 } from '@agentport/shared';
 
@@ -205,6 +206,60 @@ export function applyEvent(items: ChatItem[], ev: ChatEvent): ChatItem[] {
     default:
       return items;
   }
+}
+
+export type TextDeltaEvent = Extract<ChatEvent, { type: 'text_delta' }>;
+
+/**
+ * 将同帧内相邻且同块的 text_delta 合并后再应用到消息列表，减少数组克隆与渲染次数。
+ */
+export function applyTextDeltas(items: ChatItem[], deltas: readonly TextDeltaEvent[]): ChatItem[] {
+  let next = items;
+  let i = 0;
+  while (i < deltas.length) {
+    const first = deltas[i] as TextDeltaEvent;
+    const sid = streamBlockIdOf(first);
+    let text = first.text;
+    while (i + 1 < deltas.length) {
+      const peek = deltas[i + 1] as TextDeltaEvent;
+      if (
+        streamBlockIdOf(peek) !== sid ||
+        peek.blockIndex !== first.blockIndex ||
+        peek.parentToolUseId !== first.parentToolUseId
+      ) {
+        break;
+      }
+      text += peek.text;
+      i += 1;
+    }
+    next = applyEvent(next, text === first.text ? first : { ...first, text });
+    i += 1;
+  }
+  return next;
+}
+
+type OpenUiSegment = ReturnType<typeof segmentOpenUi>[number];
+const SEGMENT_CACHE_LIMIT = 128;
+const segmentCache = new Map<string, readonly OpenUiSegment[]>();
+
+/**
+ * 缓存 OpenUI 分段结果（有界 LRU 128 条），避免同一文本在面板与消息体中重复正则分词。
+ */
+export function cachedSegmentOpenUi(text: string): readonly OpenUiSegment[] {
+  const hit = segmentCache.get(text);
+  if (hit !== undefined) {
+    segmentCache.delete(text);
+    segmentCache.set(text, hit);
+    return hit;
+  }
+  const segs: readonly OpenUiSegment[] =
+    text.length === 0 ? [] : text.includes('```') ? segmentOpenUi(text) : [{ kind: 'markdown', text }];
+  if (segmentCache.size >= SEGMENT_CACHE_LIMIT) {
+    const oldest = segmentCache.keys().next().value;
+    if (oldest !== undefined) segmentCache.delete(oldest);
+  }
+  segmentCache.set(text, segs);
+  return segs;
 }
 
 const blockText = (b: unknown): string | null => {

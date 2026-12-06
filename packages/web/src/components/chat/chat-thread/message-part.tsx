@@ -1,8 +1,8 @@
 import { isRecord } from '@agentport/core/record';
-import { type OpenUiAction, openUiStateEnvelopeSchema, type OpenUiToolResult, segmentOpenUi } from '@agentport/shared';
+import { type OpenUiAction, openUiStateEnvelopeSchema, type OpenUiToolResult } from '@agentport/shared';
 import { Component, lazy, memo, type ReactNode, Suspense, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
-import type { ChatItem } from '../../../lib/chat-state.js';
+import { cachedSegmentOpenUi, type ChatItem } from '../../../lib/chat-state.js';
 import { cn } from '../../../lib/cn.js';
 import type { OpenUiApprovalInput, OpenUiStateSaveInput, OpenUiToolCallInput } from '../../../openui/renderer.js';
 import { CollapsibleText, LARGE_CONTENT_CHARS } from '../../code-block.js';
@@ -105,8 +105,8 @@ function AssistantText(p: {
 }) {
   const source = !p.streaming && p.snapshot?.uiProgram ? p.snapshot.uiProgram : p.text;
   const segments = useMemo(
-    () => (p.openUi ? segmentOpenUi(source, p.streaming) : [{ kind: 'markdown' as const, text: source }]),
-    [p.openUi, source, p.streaming],
+    () => (p.openUi ? cachedSegmentOpenUi(source) : [{ kind: 'markdown' as const, text: source }]),
+    [p.openUi, source],
   );
   const stateBlocks = useMemo(() => {
     const parsed = openUiStateEnvelopeSchema.safeParse(p.snapshot?.uiState);
@@ -115,7 +115,7 @@ function AssistantText(p: {
   const prevPrograms = useMemo(() => {
     if (!p.snapshot?.previousUiProgram) return null;
     return new Map(
-      segmentOpenUi(p.snapshot.previousUiProgram).flatMap((s) =>
+      cachedSegmentOpenUi(p.snapshot.previousUiProgram).flatMap((s) =>
         s.kind === 'openui' && s.blockKey !== undefined ? [[s.blockKey, s.text] as const] : [],
       ),
     );
@@ -255,10 +255,7 @@ export const MessagePart = memo(function MessagePart({
   };
   const largePlain =
     item.text.length > LARGE_CONTENT_CHARS &&
-    !(
-      msgOpenUi &&
-      (Boolean(snapshot.uiProgram) || segmentOpenUi(item.text, streaming).some((s) => s.kind === 'openui'))
-    );
+    !(msgOpenUi && (Boolean(snapshot.uiProgram) || cachedSegmentOpenUi(item.text).some((s) => s.kind === 'openui')));
   return (
     <div className="min-w-0">
       {largePlain ? (

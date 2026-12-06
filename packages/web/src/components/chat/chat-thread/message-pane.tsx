@@ -1,10 +1,10 @@
-import { type OpenUiAction, type OutputFile, type PublicRunQuestion, segmentOpenUi } from '@agentport/shared';
+import { type OpenUiAction, type OutputFile, type PublicRunQuestion } from '@agentport/shared';
 import { ArrowDown, GitBranch, LoaderCircle, RotateCcw } from 'lucide-react';
 import { useReducedMotion } from 'motion/react';
-import { type ReactNode, useEffect, useMemo, useRef } from 'react';
+import { memo, type ReactNode, useEffect, useMemo, useRef } from 'react';
 
 import type { ApprovalRequest } from '../../../lib/api.js';
-import { type ChatItem, latestTopLevelTodos } from '../../../lib/chat-state.js';
+import { cachedSegmentOpenUi, type ChatItem, latestTopLevelTodos } from '../../../lib/chat-state.js';
 import type { RunMetrics } from '../../../lib/chat-store.js';
 import { cn } from '../../../lib/cn.js';
 import { formatDateTime } from '../../../lib/format.js';
@@ -48,9 +48,17 @@ function ScrollToLatest({ userItem }: { userItem: UserChatItem | null }) {
   return null;
 }
 
+const EMPTY_APPROVAL_HOSTS = new Map<string, ApprovalRequest>();
+const EMPTY_PLACED = new Set<string>();
+
 const openUiSegState = (text: string): 'none' | 'complete' | 'patch' => {
-  const segs = segmentOpenUi(text, true).filter((s) => s.kind === 'openui');
-  return segs.length === 0 ? 'none' : segs.every((s) => HAS_ROOT.test(s.text)) ? 'complete' : 'patch';
+  let hasOpenUi = false;
+  for (const seg of cachedSegmentOpenUi(text)) {
+    if (seg.kind !== 'openui') continue;
+    hasOpenUi = true;
+    if (!HAS_ROOT.test(seg.text)) return 'patch';
+  }
+  return hasOpenUi ? 'complete' : 'none';
 };
 
 const itemMessageId = (item: ChatItem) =>
@@ -130,28 +138,54 @@ type MessagePaneProps = {
 };
 
 type TurnCtx = {
-  p: MessagePaneProps;
   structure: ReturnType<typeof TR.buildStructure>;
   toolCtx: TR.ToolCtx;
-  placed: Set<string>;
-  previousUiProgram: string | undefined;
-  latestOpenUiSnapshot: OpenUiSnapshot | undefined;
+  running: boolean;
+  openUi: boolean;
+  onAction?: ((action: OpenUiAction) => void) | undefined;
+  openUiSnapshot?: OpenUiSnapshot | undefined;
+  historyMetrics: ReadonlyMap<string, RunMetrics>;
+  byRun?: ReadonlyMap<string, OutputFile[]> | undefined;
+  byAnchor?: ReadonlyMap<string, OutputFile[]> | undefined;
+  onSelectOutput?: ((selection: OutputSelection) => void) | undefined;
+  onBranchMessage?: ((messageId: string) => void) | undefined;
+  branchingMessageId: string | null;
+  renderItemHeader?: ((item: ChatItem) => ReactNode) | undefined;
+  renderItemFooter?: ((item: ChatItem) => ReactNode) | undefined;
 };
 
-function TurnView({
+type LatestTurnCtx = {
+  streaming: boolean;
+  previousUiProgram: string | undefined;
+  latestOpenUiSnapshot: OpenUiSnapshot | undefined;
+  runFooter?: ReactNode;
+  lastRun: RunMetrics | null;
+  currentRunId: string | null;
+  placed: Set<string>;
+  approvalItems: ApprovalRequest[];
+  onRegenerate?: (() => void) | undefined;
+  regenerating?: boolean | undefined;
+  outputsHasNextPage?: boolean | undefined;
+  outputsLoadingMore?: boolean | undefined;
+  onLoadMoreOutputs?: (() => void) | undefined;
+};
+
+const TurnView = memo(function TurnView({
   ctx,
   turn,
   index,
   latest,
   nextIsUser,
+  latestCtx,
 }: {
   ctx: TurnCtx;
   turn: Turn;
   index: number;
   latest: boolean;
   nextIsUser: boolean;
+  latestCtx?: LatestTurnCtx | undefined;
 }) {
-  const { p, structure, toolCtx, placed, previousUiProgram, latestOpenUiSnapshot } = ctx;
+  const { structure, toolCtx } = ctx;
   const firstUser = turn.items.find((i) => i.kind === 'user');
   const messageId = turn.user
     ? turn.items.find((i): i is UserChatItem => i.kind === 'user' && Boolean(i.messageId))?.messageId
@@ -164,16 +198,16 @@ function TurnView({
     </span>
   ) : null;
   const regenerate =
-    p.onRegenerate && latest ? (
+    latest && latestCtx?.onRegenerate ? (
       <IconBtn
         variant="ghost"
         size="icon-sm"
         label="重新生成回复"
-        disabled={p.running || Boolean(p.regenerating)}
-        onClick={p.onRegenerate}
+        disabled={ctx.running || Boolean(latestCtx.regenerating)}
+        onClick={latestCtx.onRegenerate}
         className="shrink-0"
         icon={
-          p.regenerating ? (
+          latestCtx.regenerating ? (
             <LoaderCircle className="animate-spin" aria-hidden="true" />
           ) : (
             <RotateCcw aria-hidden="true" />
@@ -187,21 +221,23 @@ function TurnView({
     ? noReply || latest
       ? turnRunId
       : undefined
-    : (turnRunId ?? (latest ? (p.currentRunId ?? undefined) : undefined));
+    : (turnRunId ?? (latest ? (latestCtx?.currentRunId ?? undefined) : undefined));
   const runFiles = outputRunId
-    ? (p.runOutputs?.byRun.get(outputRunId) ?? [])
+    ? (ctx.byRun?.get(outputRunId) ?? [])
     : !turn.user || noReply || latest
-      ? anchoredOutputs(turn.items, p.runOutputs?.byAnchor)
+      ? anchoredOutputs(turn.items, ctx.byAnchor)
       : [];
-  const historyRun = latest || (turn.user && !noReply) || !turnRunId ? undefined : p.historyMetrics.get(turnRunId);
+  const historyRun = latest || (turn.user && !noReply) || !turnRunId ? undefined : ctx.historyMetrics.get(turnRunId);
   const persistentRun =
     historyRun !== undefined &&
     (historyRun.status === 'failed' || historyRun.status === 'timeout' || Boolean(historyRun.error));
   const turnTodos = turn.user ? undefined : latestTopLevelTodos(turn.items);
   const foldableRoots = turn.user ? [] : TR.foldableToolRoots(turn.items, structure, toolCtx);
   const foldableIds = new Set(foldableRoots.map((t) => t.toolUseId));
+  const isStreaming = latest && Boolean(latestCtx?.streaming);
+  const previousUiProgram = isStreaming ? latestCtx?.previousUiProgram : undefined;
   let tracePlaced = false;
-  let runningPrevUi = latest && p.streaming ? previousUiProgram : undefined;
+  let runningPrevUi = previousUiProgram;
   let partSeq = 0;
 
   return (
@@ -224,7 +260,7 @@ function TurnView({
                         roots={foldableRoots}
                         kids={structure.kids}
                         ctx={toolCtx}
-                        live={latest && p.running}
+                        live={latest && ctx.running}
                       />
                     );
                   }
@@ -237,23 +273,23 @@ function TurnView({
                     />
                   );
                 }
-                const header = p.renderItemHeader?.(item);
-                const footer = p.renderItemFooter?.(item);
-                const topText = latest && p.streaming && item.kind === 'text' && item.parentToolUseId === undefined;
-                const uiState = topText ? openUiSegState(item.text) : 'none';
+                const header = ctx.renderItemHeader?.(item);
+                const footer = ctx.renderItemFooter?.(item);
+                const topText = isStreaming && item.kind === 'text' && item.parentToolUseId === undefined;
+                const itemOpenUi = item.kind === 'text' && (item.uiFormat ? item.uiFormat === 'openui' : ctx.openUi);
+                const uiState = topText && itemOpenUi ? openUiSegState(item.text) : 'none';
                 const itemStreaming =
-                  latest &&
-                  p.streaming &&
+                  isStreaming &&
                   (item.kind !== 'text' ||
                     item.messageId === undefined ||
                     (item.uiProgram === undefined && uiState === 'patch'));
                 const turnSnap = itemStreaming
                   ? runningPrevUi === previousUiProgram
-                    ? latestOpenUiSnapshot
+                    ? latestCtx?.latestOpenUiSnapshot
                     : runningPrevUi === undefined
-                      ? p.openUiSnapshot
-                      : { ...p.openUiSnapshot, previousUiProgram: runningPrevUi }
-                  : p.openUiSnapshot;
+                      ? ctx.openUiSnapshot
+                      : { ...ctx.openUiSnapshot, previousUiProgram: runningPrevUi }
+                  : ctx.openUiSnapshot;
                 if (topText) {
                   const cand = item.uiProgram ?? (uiState === 'complete' ? item.text : null);
                   if (cand) runningPrevUi = cand;
@@ -263,9 +299,9 @@ function TurnView({
                   <MessagePart
                     key={key}
                     item={item}
-                    openUi={p.openUi}
+                    openUi={ctx.openUi}
                     streaming={itemStreaming}
-                    onAction={p.onAction}
+                    onAction={ctx.onAction}
                     {...defined({ openUiSnapshot: turnSnap })}
                   />
                 );
@@ -281,21 +317,21 @@ function TurnView({
               })}
             </MessageGroup>
             {turnTodos && <TodoProgress todos={turnTodos} />}
-            {!turn.user && latest && (
+            {!turn.user && latest && latestCtx && (
               <>
-                {(p.runFooter || p.lastRun || copyReply || regenerate) && (
+                {(latestCtx.runFooter || latestCtx.lastRun || copyReply || regenerate) && (
                   <div className="flex min-w-0 items-start gap-1.5">
                     <div className="min-w-0 flex-1">
-                      {p.runFooter}
-                      {p.lastRun && <RunMetricsLine run={p.lastRun} {...runTitle(p.lastRun)} />}
+                      {latestCtx.runFooter}
+                      {latestCtx.lastRun && <RunMetricsLine run={latestCtx.lastRun} {...runTitle(latestCtx.lastRun)} />}
                     </div>
                     {copyReply}
                     {regenerate}
                   </div>
                 )}
                 {toolCtx.approvals &&
-                  p.approvalItems
-                    .filter((a) => !placed.has(a.id))
+                  latestCtx.approvalItems
+                    .filter((a) => !latestCtx.placed.has(a.id))
                     .map((a) => (
                       <ApprovalCard
                         key={a.id}
@@ -327,29 +363,34 @@ function TurnView({
         ) : (
           !latest && copyReply && <div className="mt-1 flex items-center">{copyReply}</div>
         )}
-        {p.onSelectOutput && runFiles.length > 0 && (
+        {ctx.onSelectOutput && runFiles.length > 0 && (
           <div className="mt-1 flex min-w-0 flex-wrap items-center gap-2">
-            <RunOutputs files={runFiles} onSelect={p.onSelectOutput} />
-            {latest && p.runOutputs?.hasNextPage && (
-              <Button variant="muted" size="none" disabled={p.runOutputs.loadingMore} onClick={p.runOutputs.onLoadMore}>
+            <RunOutputs files={runFiles} onSelect={ctx.onSelectOutput} />
+            {latest && latestCtx?.outputsHasNextPage && (
+              <Button
+                variant="muted"
+                size="none"
+                disabled={Boolean(latestCtx.outputsLoadingMore)}
+                {...defined({ onClick: latestCtx.onLoadMoreOutputs })}
+              >
                 <span className="inline-flex h-7 items-center px-1.5">
-                  {p.runOutputs.loadingMore ? '正在加载…' : '加载更多成果'}
+                  {latestCtx.outputsLoadingMore ? '正在加载…' : '加载更多成果'}
                 </span>
               </Button>
             )}
           </div>
         )}
-        {p.onBranchMessage && messageId && (
+        {ctx.onBranchMessage && messageId && (
           <div className="mt-1 flex justify-end">
-            <span className={cn(REVEAL_CLS, p.branchingMessageId === messageId && 'opacity-100')}>
+            <span className={cn(REVEAL_CLS, ctx.branchingMessageId === messageId && 'opacity-100')}>
               <IconBtn
                 variant="ghost"
                 size="icon-sm"
                 label="从这条消息分支"
-                disabled={p.branchingMessageId !== null || p.running}
-                onClick={() => p.onBranchMessage?.(messageId)}
+                disabled={ctx.branchingMessageId !== null || ctx.running}
+                onClick={() => ctx.onBranchMessage?.(messageId)}
                 icon={
-                  p.branchingMessageId === messageId ? (
+                  ctx.branchingMessageId === messageId ? (
                     <LoaderCircle className="animate-spin" aria-hidden="true" />
                   ) : (
                     <GitBranch aria-hidden="true" />
@@ -362,10 +403,11 @@ function TurnView({
       </div>
     </MS.MessageScrollerItem>
   );
-}
+});
 
 export function MessagePane(p: MessagePaneProps) {
   const reduce = useReducedMotion();
+  const prevTurns = useRef<Turn[]>([]);
   const turns = useMemo(() => {
     const out: Turn[] = [];
     for (const [i, item] of p.items.entries()) {
@@ -376,6 +418,21 @@ export function MessagePane(p: MessagePaneProps) {
     if ((Boolean(p.lastRun) || p.running || p.approvalItems.length > 0) && out.at(-1)?.user) {
       out.push({ id: `turn-${p.items.length}`, user: false, items: [] });
     }
+    const prevList = prevTurns.current;
+    for (let i = 0; i < out.length; i += 1) {
+      const next = out[i] as Turn;
+      const prev = prevList[i];
+      if (
+        prev &&
+        prev.id === next.id &&
+        prev.user === next.user &&
+        prev.items.length === next.items.length &&
+        prev.items.every((it, j) => it === next.items[j])
+      ) {
+        out[i] = prev;
+      }
+    }
+    prevTurns.current = out;
     return out;
   }, [p.items, p.lastRun, p.running, p.approvalItems]);
   const prevTools = useRef<TR.ToolItem[]>([]);
@@ -399,14 +456,25 @@ export function MessagePane(p: MessagePaneProps) {
     () => (previousUiProgram === undefined ? p.openUiSnapshot : { ...p.openUiSnapshot, previousUiProgram }),
     [p.openUiSnapshot, previousUiProgram],
   );
+  const prevLatestTools = useRef<TR.ToolItem[]>([]);
+  const latestTools = useMemo(() => {
+    if (!p.approvals || p.approvalItems.length === 0 || !latestTurn || latestTurn.user) {
+      prevLatestTools.current = TR.NO_KIDS;
+      return TR.NO_KIDS;
+    }
+    return (prevLatestTools.current = TR.stableTools(latestTurn.items, prevLatestTools.current));
+  }, [p.approvals, p.approvalItems.length, latestTurn]);
   const approvalHosts = useMemo(
     () =>
-      !latestTurn || latestTurn.user
-        ? new Map<string, ApprovalRequest>()
-        : TR.assignApprovals(latestTurn.items.filter(TR.isTool), p.approvals ? p.approvalItems : []),
-    [latestTurn, p.approvalItems, p.approvals],
+      latestTools.length === 0 || !p.approvals || p.approvalItems.length === 0
+        ? EMPTY_APPROVAL_HOSTS
+        : TR.assignApprovals(latestTools, p.approvalItems),
+    [latestTools, p.approvalItems, p.approvals],
   );
-  const placed = useMemo(() => new Set([...approvalHosts.values()].map((a) => a.id)), [approvalHosts]);
+  const placed = useMemo(
+    () => (approvalHosts.size === 0 ? EMPTY_PLACED : new Set([...approvalHosts.values()].map((a) => a.id))),
+    [approvalHosts],
+  );
   const toolCtx = useMemo<TR.ToolCtx>(
     () => ({
       approvalHosts,
@@ -416,14 +484,72 @@ export function MessagePane(p: MessagePaneProps) {
     }),
     [approvalHosts, p.approvals, p.questionsByToolUseId, p.liveRunId],
   );
-  const turnCtx: TurnCtx = {
-    p,
-    structure,
-    toolCtx,
-    placed,
-    previousUiProgram,
-    latestOpenUiSnapshot,
-  };
+  const turnCtx = useMemo<TurnCtx>(
+    () => ({
+      structure,
+      toolCtx,
+      running: p.running,
+      openUi: p.openUi,
+      onAction: p.onAction,
+      openUiSnapshot: p.openUiSnapshot,
+      historyMetrics: p.historyMetrics,
+      byRun: p.runOutputs?.byRun,
+      byAnchor: p.runOutputs?.byAnchor,
+      onSelectOutput: p.onSelectOutput,
+      onBranchMessage: p.onBranchMessage,
+      branchingMessageId: p.branchingMessageId,
+      renderItemHeader: p.renderItemHeader,
+      renderItemFooter: p.renderItemFooter,
+    }),
+    [
+      structure,
+      toolCtx,
+      p.running,
+      p.openUi,
+      p.onAction,
+      p.openUiSnapshot,
+      p.historyMetrics,
+      p.runOutputs?.byRun,
+      p.runOutputs?.byAnchor,
+      p.onSelectOutput,
+      p.onBranchMessage,
+      p.branchingMessageId,
+      p.renderItemHeader,
+      p.renderItemFooter,
+    ],
+  );
+  const latestCtx = useMemo<LatestTurnCtx>(
+    () => ({
+      streaming: p.streaming,
+      previousUiProgram,
+      latestOpenUiSnapshot,
+      runFooter: p.runFooter,
+      lastRun: p.lastRun,
+      currentRunId: p.currentRunId,
+      placed,
+      approvalItems: p.approvalItems,
+      onRegenerate: p.onRegenerate,
+      regenerating: p.regenerating,
+      outputsHasNextPage: p.runOutputs?.hasNextPage,
+      outputsLoadingMore: p.runOutputs?.loadingMore,
+      onLoadMoreOutputs: p.runOutputs?.onLoadMore,
+    }),
+    [
+      p.streaming,
+      previousUiProgram,
+      latestOpenUiSnapshot,
+      p.runFooter,
+      p.lastRun,
+      p.currentRunId,
+      placed,
+      p.approvalItems,
+      p.onRegenerate,
+      p.regenerating,
+      p.runOutputs?.hasNextPage,
+      p.runOutputs?.loadingMore,
+      p.runOutputs?.onLoadMore,
+    ],
+  );
   const tail = p.items.at(-1);
 
   return (
@@ -467,16 +593,20 @@ export function MessagePane(p: MessagePaneProps) {
             )}
             {!p.loading &&
               p.items.length > 0 &&
-              turns.map((turn, i) => (
-                <TurnView
-                  key={turn.id}
-                  ctx={turnCtx}
-                  turn={turn}
-                  index={i}
-                  latest={i === turns.length - 1}
-                  nextIsUser={turns[i + 1]?.user === true}
-                />
-              ))}
+              turns.map((turn, i) => {
+                const latest = i === turns.length - 1;
+                return (
+                  <TurnView
+                    key={turn.id}
+                    ctx={turnCtx}
+                    turn={turn}
+                    index={i}
+                    latest={latest}
+                    nextIsUser={turns[i + 1]?.user === true}
+                    latestCtx={latest ? latestCtx : undefined}
+                  />
+                );
+              })}
           </MS.MessageScrollerContent>
         </MS.MessageScrollerViewport>
         {p.items.length > 0 && (

@@ -2,7 +2,7 @@ import type { AgentSummary } from '@agentport/shared';
 import { ATTACHMENT_LIMITS, attachmentMimeForFilename } from '@agentport/shared';
 import { useQuery } from '@tanstack/react-query';
 import { ArrowUp, CircleStop, LoaderCircle, Paperclip, X } from 'lucide-react';
-import { type KeyboardEvent as ReactKeyboardEvent, type RefObject, useState } from 'react';
+import { type KeyboardEvent as ReactKeyboardEvent, memo, type RefObject, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 
 import { can } from '../../../lib/access.js';
@@ -48,7 +48,7 @@ type ComposerProps = {
   placeholder?: string;
 };
 
-export function Composer(p: ComposerProps) {
+export const Composer = memo(function Composer(p: ComposerProps) {
   const me = useQuery(meQuery);
   const s = useChatStore(
     useShallow((st) => ({
@@ -230,4 +230,4 @@ export function Composer(p: ComposerProps) {
       </div>
     </form>
   );
-}
+});
