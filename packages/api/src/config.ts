@@ -52,7 +52,9 @@ const envSchema = z
     }
   });
 
-export type Config = z.infer<typeof envSchema>;
+export type Config = z.infer<typeof envSchema> & {
+  readonly FAST_TEST_PASSWORD_HASH: boolean;
+};
 
 export const getTrustedOrigins = (config: Pick<Config, 'CORS_ORIGINS' | 'SELF_URL'>): string[] => [
   ...config.CORS_ORIGINS.split(',')
@@ -107,5 +109,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     ...config,
     WORKSPACES_DIR: fromRepoRoot(config.WORKSPACES_DIR),
     KNOWLEDGE_DIR: fromRepoRoot(config.KNOWLEDGE_DIR),
+    FAST_TEST_PASSWORD_HASH: config.NODE_ENV !== 'production' && env.AGENTPORT_BACKEND_TEST === '1',
   };
 }

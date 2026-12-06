@@ -5,12 +5,12 @@
   "type": "module",
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
+      "types": "./src/index.ts",
       "default": "./dist/index.js"
     }
   },
   "scripts": {
-    "build": "tsc -b",
+    "build": "bun ../../scripts/emit-backend-dist.ts --packages=shared,core,db",
     "dev": "tsc -b --watch --preserveWatchOutput",
     "typecheck": "bun check",
     "generate": "drizzle-kit generate",

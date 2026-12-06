@@ -4,13 +4,18 @@ import { drizzleAdapter } from 'better-auth/adapters/drizzle';
 import { username } from 'better-auth/plugins/username';
 
 import { type Config, getTrustedOrigins } from '../../config.js';
+import { createPasswordCrypto } from './password.js';
 import { AUTH_COOKIE, AUTH_MAX_AGE_SECONDS } from './types.js';
 
 export function createAuth(cfg: Config, db: dbS.Database) {
   const s1 = { user: dbS.authUsers, session: dbS.authSessions };
   const schema = { ...s1, account: dbS.authAccounts, verification: dbS.authVerifications };
   const database = drizzleAdapter(db, { provider: 'pg', schema });
-  const emailAndPassword = { enabled: true, disableSignUp: true };
+  const emailAndPassword = {
+    enabled: true,
+    disableSignUp: true,
+    password: createPasswordCrypto(cfg.FAST_TEST_PASSWORD_HASH),
+  };
   const session = { expiresIn: AUTH_MAX_AGE_SECONDS };
   const businessId = { type: 'string' as const, required: true, input: false };
   const disabled = { type: 'boolean' as const, required: false, defaultValue: false, input: false };

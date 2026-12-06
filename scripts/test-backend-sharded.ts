@@ -1,20 +1,14 @@
 import { existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
 import { join, relative } from 'node:path';
 
-import {
-  type IsolatedRedis,
-  startRedisContainer,
-  stopRedisContainer,
-  UNAVAILABLE,
-} from '../packages/worker/test/global-setup.js';
-import type { IsolatedDatabase } from '../packages/worker/test/isolated-db.js';
+import { acquireTestRedisSlots, UNAVAILABLE } from '../packages/worker/test/global-setup.js';
+import type { createIsolatedDatabases } from '../packages/worker/test/isolated-db.js';
 import { BACKEND_DIST_PACKAGES, ensureDistFresh } from './check-dist-fresh.js';
 import { loadTestEnv, resolveMainCheckoutRoot } from './test-env.js';
 
 const TEST_FILE_RE = /(?:^|\/)(?:[^/]+\.(?:test|spec)\.[cm]?[jt]sx?|[^/]+_test\.[cm]?[jt]sx?)$/;
 const PURE_UNIT_RE = /^packages\/(?:core|sandbox|shared)\/test(?:\/|$)/;
 const IGNORED_SEGS = new Set(['node_modules', '.git', '.claude', '.agents', 'dist', 'docs', 'scripts', 'data', 'tmp']);
-const REDIS_DBS_PER_CONTAINER = 15;
 const norm = (p: string) => p.replace(/\\/g, '/').replace(/^\.\//, '');
 
 export const isPureUnitTestPath = (relPath: string): boolean => PURE_UNIT_RE.test(norm(relPath));
@@ -231,8 +225,7 @@ async function main() {
       [
         process.execPath,
         'test',
-        '--isolate',
-        `--parallel=${parallel}`,
+        ...(shardFiles.length > 1 ? ['--isolate', `--parallel=${parallel}`] : []),
         '--timeout=20000',
         '--reporter=junit',
         `--reporter-outfile=${outfile}`,
@@ -252,13 +245,14 @@ async function main() {
     return { index, files: shardFiles, code, seconds: (performance.now() - t0) / 1000, outfile };
   };
 
-  const createdDbs: IsolatedDatabase[] = [];
-  const createdRedis: IsolatedRedis[] = [];
+  let dbBatch: Awaited<ReturnType<typeof createIsolatedDatabases>> = null;
+  let redisSlots: Awaited<ReturnType<typeof acquireTestRedisSlots>> = null;
   const intCount = plans.filter((p) => p.kind === 'integration').length;
   let results: Awaited<ReturnType<typeof runShard>>[] = [];
   let setupError: unknown;
   let teardownError: unknown;
   let purePromise: Promise<Awaited<ReturnType<typeof runShard>>> | undefined;
+  const intPromises: Promise<Awaited<ReturnType<typeof runShard>>>[] = [];
   const t0 = performance.now();
 
   try {
@@ -271,55 +265,40 @@ async function main() {
         AGENTPORT_ISOLATED_DB: '0',
       });
     }
-    const intPromises: Promise<Awaited<ReturnType<typeof runShard>>>[] = [];
     if (intCount > 0) {
       loadTestEnv(root);
-      const { createIsolatedDatabase } = await import('../packages/worker/test/isolated-db.js');
-      const [dbRes, rdRes] = await Promise.all([
-        Promise.allSettled(Array.from({ length: intCount }, () => createIsolatedDatabase('backend_test'))),
-        Promise.allSettled(
-          Array.from({ length: Math.ceil(intCount / REDIS_DBS_PER_CONTAINER) }, () => startRedisContainer()),
-        ),
+      const { createIsolatedDatabases } = await import('../packages/worker/test/isolated-db.js');
+      const [dbRes, rdRes] = await Promise.allSettled([
+        createIsolatedDatabases('backend_test', intCount),
+        acquireTestRedisSlots(intCount),
       ]);
       const errs: unknown[] = [];
-      const collect = <T>(settled: PromiseSettledResult<T | null>[], bag: T[]) =>
-        settled.map((r) => {
-          if (r.status === 'fulfilled') {
-            if (r.value) bag.push(r.value);
-            return r.value;
-          }
-          errs.push(r.reason);
-          return null;
-        });
-      const dbSlots = collect(dbRes, createdDbs);
-      const rdSlots = collect(rdRes, createdRedis);
+      if (dbRes.status === 'fulfilled') dbBatch = dbRes.value;
+      else errs.push(dbRes.reason);
+      if (rdRes.status === 'fulfilled') redisSlots = rdRes.value;
+      else errs.push(rdRes.reason);
       if (errs.length) throw errs.length === 1 ? errs[0] : new AggregateError(errs, 'backend tests: setup failed');
       if (!interrupted) {
-        const missing = [
-          ...(dbSlots.some((d) => !d) ? ['PostgreSQL'] : []),
-          ...(rdSlots.some((r) => !r) ? ['Redis'] : []),
-        ];
+        const missing = [...(!dbBatch ? ['PostgreSQL'] : []), ...(!redisSlots ? ['Redis'] : [])];
         if (missing.length) throw new Error(`backend tests: missing infrastructure (${missing.join(', ')})`);
+        if (!dbBatch || !redisSlots) throw new Error('backend tests: missing allocated shard infrastructure');
         console.info(
-          `backend tests: ${createdDbs.length} PostgreSQL database(s), ${createdRedis.length} Redis container(s)`,
+          `backend tests: ${dbBatch.databases.length} PostgreSQL database(s), ${redisSlots.urls.length} Redis slot(s)`,
         );
         let idx = 0;
         for (const [planIdx, plan] of plans.entries()) {
           if (plan.kind !== 'integration') continue;
-          const db = dbSlots[idx];
-          const rd = rdSlots[Math.floor(idx / REDIS_DBS_PER_CONTAINER)];
-          const dbIndex = (idx % REDIS_DBS_PER_CONTAINER) + 1;
+          const db = dbBatch.databases[idx];
+          const redisUrl = redisSlots.urls[idx];
           idx += 1;
-          if (!db || !rd) throw new Error('backend tests: missing allocated shard infrastructure');
-          const rdUrl = new URL(rd.url);
-          rdUrl.pathname = `/${dbIndex}`;
+          if (!db || !redisUrl) throw new Error('backend tests: missing allocated shard infrastructure');
           intPromises.push(
             runShard(planIdx, plan.files, 1, {
               ...process.env,
               AGENTPORT_BACKEND_TEST: '1',
               AGENTPORT_ISOLATED_DB: plan.files.length === 1 ? '1' : '0',
               DATABASE_URL: db.url,
-              REDIS_URL: rdUrl.toString(),
+              REDIS_URL: redisUrl,
               DB_POOL_MAX: process.env.DB_POOL_MAX ?? '4',
             }),
           );
@@ -333,10 +312,10 @@ async function main() {
   } catch (e) {
     setupError = e;
   } finally {
+    await Promise.allSettled([...(purePromise ? [purePromise] : []), ...intPromises]);
     const td = await Promise.allSettled([
-      ...(purePromise ? [purePromise] : []),
-      ...createdDbs.map((d) => d.close()),
-      ...createdRedis.map((r) => stopRedisContainer(r)),
+      dbBatch?.closeAll() ?? Promise.resolve(),
+      redisSlots?.release() ?? Promise.resolve(),
     ]);
     const tdErrs = td.flatMap((r) => (r.status === 'rejected' ? [r.reason] : []));
     if (tdErrs.length)

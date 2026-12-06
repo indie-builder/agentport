@@ -3,7 +3,6 @@ import { ACCOUNT_NOT_FOUND_MESSAGE, fail } from '@agentport/core';
 import { repo } from '@agentport/db';
 import { ACCESS_SCOPES, PERMISSIONS, ROLE_IDS_MISSING_MESSAGE } from '@agentport/shared';
 import { APIError } from 'better-auth/api';
-import { hashPassword } from 'better-auth/crypto';
 import { generateCookie } from 'hono/cookie';
 
 import { requireUser } from '../../http/access.js';
@@ -12,6 +11,7 @@ import type { RequestContext as Ctx } from '../../http/context.js';
 import * as E from '../../http/errors.js';
 import { routerFor } from '../../http/orpc.js';
 import { pickIso } from '../../lib/iso.js';
+import { createPasswordCrypto } from './password.js';
 import { forwardSetCookie, normalizeSession, principalOf, readSession } from './session.js';
 
 const os = routerFor(authContract);
@@ -44,6 +44,7 @@ async function activeSessions(c: Ctx) {
 const mustAcc = <T>(v: T | null | undefined): T => v ?? fail('NOT_FOUND', ACCOUNT_NOT_FOUND_MESSAGE);
 const ok404 = (ok: boolean) => (ok ? { ok: true as const } : fail('NOT_FOUND', ACCOUNT_NOT_FOUND_MESSAGE));
 const withCfl = <T>(fn: () => Promise<T>) => fn().catch((e) => E.rethrowConflict(e, ACC_CFL, ROLE_REF));
+const hashPw = (c: Ctx, pw: string) => createPasswordCrypto(c.config.FAST_TEST_PASSWORD_HASH).hash(pw);
 
 export const authRouter = os.router({
   me: os.me.handler(async ({ context: c }) => {
@@ -117,7 +118,7 @@ export const authRouter = os.router({
     create: os.accounts.create.handler(({ input: { body: b }, context: c }) =>
       withCfl(async () => {
         const { businessId, username, name, roleIds } = b;
-        const passwordHash = await hashPassword(b.password);
+        const passwordHash = await hashPw(c, b.password);
         const r = roleIds !== undefined ? { roleIds } : {};
         const req = { businessId, username, name, passwordHash, restore: b.restore ?? false, ...r };
         return acc.createAccount(c.db, req);
@@ -132,7 +133,7 @@ export const authRouter = os.router({
       return mustAcc(await acc.updateAccount(c.db, p.businessId, { ...u, ...n }));
     }),
     password: os.accounts.password.handler(async ({ input: i, context: c }) =>
-      ok404(await acc.resetPassword(c.db, i.params.businessId, await hashPassword(i.body.password))),
+      ok404(await acc.resetPassword(c.db, i.params.businessId, await hashPw(c, i.body.password))),
     ),
     delete: os.accounts.delete.handler(async ({ input: i, context: c }) =>
       ok404(await acc.deleteAccount(c.db, i.params.businessId)),

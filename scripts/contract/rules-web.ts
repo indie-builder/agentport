@@ -126,13 +126,17 @@ function checkWebFiles(ctx: ContractContext): void {
           ctx.report('web-hardcoded-hex', `${dp}:${ctx.lineAt(src, m.index)}: 硬编码色值 ${m[0]}（用 @theme token）`);
       }
     }
-    if (chkBtn && src.includes('buttonVariants')) {
+    const stripped =
+      (chkBtn && src.includes('buttonVariants')) || chkDark || chkTransAll || chkColorFn || chkTokenScope
+        ? ctx.readStripped(file)
+        : '';
+    if (chkBtn && stripped.includes('buttonVariants') && (stripped.includes('${') || stripped.includes('+'))) {
       const lines = new Set<number>();
       const isBtnCall = (n: { type: string; callee?: { type: string; name?: string } }) =>
         (n.type === 'CallExpression' || n.type === 'OptionalCallExpression') &&
         n.callee?.type === 'Identifier' &&
         n.callee.name === 'buttonVariants';
-      ctx.readModule(file).program.traverse({
+      ctx.traverseAst(file, {
         TemplateLiteral({ node }) {
           for (const e of node.expressions) {
             if (isBtnCall(e) || src.slice(e.start ?? 0, e.end ?? 0).includes('buttonVariants(')) {
@@ -162,8 +166,7 @@ function checkWebFiles(ctx: ContractContext): void {
           );
       }
     }
-    const stripped = chkDark || chkTransAll || chkColorFn || chkTokenScope ? ctx.readStripped(file) : '';
-    const needDark = chkDark && /dark:\S/i.test(stripped);
+    const needDark = chkDark && /dark:[a-z0-9![(\-@*]/i.test(stripped);
     const needTransAll = chkTransAll && transitionAllRe.test(stripped);
     const needColorFn = chkColorFn && !file.includes('/components/ui/') && colorFnRe.test(stripped);
     const forbidBadgeAccent = chkTokenScope && !badgeAccentAllowed.has(dp) && badgeAccentRe.test(stripped);
@@ -202,7 +205,7 @@ function checkWebFiles(ctx: ContractContext): void {
           );
         }
       };
-      ctx.readModule(file).program.traverse({
+      ctx.traverseAst(file, {
         StringLiteral(path) {
           if (!isInTypePosition(path)) checkLiteral(path.node.value, path.node.loc?.start.line ?? 0);
         },

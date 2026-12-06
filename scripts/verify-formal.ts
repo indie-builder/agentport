@@ -1,17 +1,35 @@
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 
+import { resolveMainCheckoutRoot } from './test-env.js';
+
 const ROOT = resolve(import.meta.dir, '..');
 const FORMAL_DIR = join(ROOT, 'formal');
-const JAR_PATH = join(ROOT, '.cache', 'tla2tools-1.7.4.jar');
+const CACHE_DIR = join(ROOT, '.cache');
+export const TLA_JAR_NAME = 'tla2tools-1.7.4.jar';
+const JAR_PATH = join(CACHE_DIR, TLA_JAR_NAME);
+const ENV_CACHE_PATH = join(CACHE_DIR, 'formal-env.json');
 const JAR_URL = 'https://github.com/tlaplus/tlaplus/releases/download/v1.7.4/tla2tools.jar';
 const JAR_SHA256 = '936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88';
 const HEAVY_WORKERS = Math.min(8, Math.max(4, availableParallelism() - 2));
 
-type CheckSpec = { name: string; dir: string; tla: string; cfg: string; workers?: number } & (
+type CheckSpec = { name: string; dir: string; tla: string; cfg: string; workers?: number; heavy?: boolean } & (
   { kind: 'pass' } | { kind: 'expect-fail' | 'finding'; invariant: string }
 );
+
+type FormalEnvCache = {
+  javaEnv: string;
+  javaHome: string;
+  pathEnv: string;
+  javaBin: string;
+  javaSize: number;
+  javaMtimeMs: number;
+  jarPath: string;
+  jarSize: number;
+  jarMtimeMs: number;
+  jarSha256: string;
+};
 
 const CHECKS: CheckSpec[] = [
   {
@@ -21,6 +39,7 @@ const CHECKS: CheckSpec[] = [
     tla: 'AgentRunLifecycle.tla',
     cfg: 'AgentRunLifecycle.cfg',
     workers: HEAVY_WORKERS,
+    heavy: true,
   },
   {
     kind: 'expect-fail',
@@ -37,6 +56,7 @@ const CHECKS: CheckSpec[] = [
     tla: 'AgentRunLifecycle.tla',
     cfg: 'BugPendingFinishOverwrite.cfg',
     invariant: 'NoPendingFinishOverwrite',
+    workers: 2,
   },
   {
     kind: 'expect-fail',
@@ -45,6 +65,7 @@ const CHECKS: CheckSpec[] = [
     tla: 'AgentRunLifecycle.tla',
     cfg: 'BugDoubleTerminalClaim.cfg',
     invariant: 'AtMostOneTerminalWinner',
+    workers: 2,
   },
   {
     kind: 'finding',
@@ -79,6 +100,46 @@ const CHECKS: CheckSpec[] = [
   },
 ];
 
+const statFile = (path: string) => {
+  try {
+    const st = statSync(path);
+    return st.isFile() ? st : null;
+  } catch {
+    return null;
+  }
+};
+
+const CACHE_STR_KEYS = ['javaEnv', 'javaHome', 'pathEnv', 'javaBin', 'jarPath', 'jarSha256'] as const;
+const CACHE_NUM_KEYS = ['javaSize', 'javaMtimeMs', 'jarSize', 'jarMtimeMs'] as const;
+
+function isFormalEnvCache(v: unknown): v is FormalEnvCache {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return false;
+  const r = v as Record<string, unknown>;
+  return (
+    CACHE_STR_KEYS.every((k) => typeof r[k] === 'string') &&
+    CACHE_NUM_KEYS.every((k) => typeof r[k] === 'number' && Number.isFinite(r[k]))
+  );
+}
+
+function readEnvCache(): FormalEnvCache | null {
+  if (!existsSync(ENV_CACHE_PATH)) return null;
+  try {
+    const raw: unknown = JSON.parse(readFileSync(ENV_CACHE_PATH, 'utf8'));
+    return isFormalEnvCache(raw) ? raw : null;
+  } catch {
+    return null;
+  }
+}
+
+export function findLocalTlaJar(root: string): string | null {
+  const localJar = join(root, '.cache', TLA_JAR_NAME);
+  if (statFile(localJar)) return localJar;
+  const mainRoot = resolveMainCheckoutRoot(root);
+  if (!mainRoot) return null;
+  const mainJar = join(mainRoot, '.cache', TLA_JAR_NAME);
+  return statFile(mainJar) ? mainJar : null;
+}
+
 const macJvms = (dir: string) => {
   try {
     return readdirSync(dir)
@@ -91,12 +152,13 @@ const macJvms = (dir: string) => {
 };
 
 async function resolveJava17(): Promise<string> {
+  const whichJava = Bun.which('java');
   const cands = [
     ...(process.env.JAVA ? [process.env.JAVA] : []),
     ...(process.env.JAVA_HOME ? [join(process.env.JAVA_HOME, 'bin', 'java')] : []),
     ...(process.env.HOME ? macJvms(join(process.env.HOME, 'Library/Java/JavaVirtualMachines')) : []),
     ...macJvms('/Library/Java/JavaVirtualMachines'),
-    ...(Bun.which('java') ? [Bun.which('java') as string] : []),
+    ...(whichJava ? [whichJava] : []),
   ];
   for (const bin of cands) {
     if (!(await Bun.file(bin).exists())) continue;
@@ -111,34 +173,80 @@ async function resolveJava17(): Promise<string> {
 
 const sha256 = (bytes: ArrayBuffer | Uint8Array) => new Bun.CryptoHasher('sha256').update(bytes).digest('hex');
 
-async function ensureTlaJar(): Promise<string> {
+async function resolveCachedJava(cached: FormalEnvCache | null) {
+  const javaEnv = process.env.JAVA ?? '';
+  const javaHome = process.env.JAVA_HOME ?? '';
+  const pathEnv = process.env.PATH ?? '';
+  if (cached && cached.javaEnv === javaEnv && cached.javaHome === javaHome && cached.pathEnv === pathEnv) {
+    const st = statFile(cached.javaBin);
+    if (st && st.size === cached.javaSize && st.mtimeMs === cached.javaMtimeMs) {
+      return { bin: cached.javaBin, size: st.size, mtimeMs: st.mtimeMs, javaEnv, javaHome, pathEnv, hit: true };
+    }
+  }
+  const bin = await resolveJava17();
+  const st = statFile(bin);
+  return { bin, size: st?.size ?? 0, mtimeMs: st?.mtimeMs ?? 0, javaEnv, javaHome, pathEnv, hit: false };
+}
+
+async function resolveCachedJar(cached: FormalEnvCache | null) {
+  const cand = findLocalTlaJar(ROOT);
+  const st = cand ? statFile(cand) : null;
+  if (cand && st) {
+    if (
+      cached &&
+      cached.jarPath === cand &&
+      cached.jarSize === st.size &&
+      cached.jarMtimeMs === st.mtimeMs &&
+      cached.jarSha256 === JAR_SHA256
+    ) {
+      return { path: cand, size: st.size, mtimeMs: st.mtimeMs, hit: true };
+    }
+    if (sha256(await Bun.file(cand).arrayBuffer()) === JAR_SHA256) {
+      return { path: cand, size: st.size, mtimeMs: st.mtimeMs, hit: false };
+    }
+  }
   mkdirSync(dirname(JAR_PATH), { recursive: true });
-  if ((await Bun.file(JAR_PATH).exists()) && sha256(await Bun.file(JAR_PATH).arrayBuffer()) === JAR_SHA256)
-    return JAR_PATH;
   const res = await fetch(JAR_URL);
   if (!res.ok) throw new Error(`Failed to download tla2tools.jar: ${res.status} ${res.statusText}`);
   const bytes = new Uint8Array(await res.arrayBuffer());
-  if (sha256(bytes) !== JAR_SHA256) throw new Error(`tla2tools.jar SHA-256 mismatch`);
+  if (sha256(bytes) !== JAR_SHA256) throw new Error('tla2tools.jar SHA-256 mismatch');
   await Bun.write(JAR_PATH, bytes);
-  return JAR_PATH;
+  const dlSt = statFile(JAR_PATH);
+  return { path: JAR_PATH, size: dlSt?.size ?? bytes.byteLength, mtimeMs: dlSt?.mtimeMs ?? 0, hit: false };
+}
+
+async function resolveFormalEnv(): Promise<{ javaBin: string; jarPath: string }> {
+  const cached = readEnvCache();
+  const [java, jar] = await Promise.all([resolveCachedJava(cached), resolveCachedJar(cached)]);
+  if (!java.hit || !jar.hit) {
+    mkdirSync(CACHE_DIR, { recursive: true });
+    const nextCache: FormalEnvCache = {
+      javaEnv: java.javaEnv,
+      javaHome: java.javaHome,
+      pathEnv: java.pathEnv,
+      javaBin: java.bin,
+      javaSize: java.size,
+      javaMtimeMs: java.mtimeMs,
+      jarPath: jar.path,
+      jarSize: jar.size,
+      jarMtimeMs: jar.mtimeMs,
+      jarSha256: JAR_SHA256,
+    };
+    await Bun.write(ENV_CACHE_PATH, `${JSON.stringify(nextCache, null, 2)}\n`);
+  }
+  return { javaBin: java.bin, jarPath: jar.path };
 }
 
 async function runTlc(javaBin: string, jarPath: string, check: CheckSpec) {
   const metaDir = mkdtempSync(join(tmpdir(), 'agentport-tlc-'));
   const javaTmp = join(metaDir, 'tmp');
   mkdirSync(javaTmp);
-  const heavy = (check.workers ?? 1) > 1;
+  const workers = check.workers ?? 1;
   const jvmArgs = [
     `-Djava.io.tmpdir=${javaTmp}`,
-    ...(heavy ? ['-XX:+UseParallelGC'] : ['-XX:TieredStopAtLevel=1', '-Xms64m', '-Xmx256m', '-XX:+UseSerialGC']),
+    ...(check.heavy ? ['-XX:+UseParallelGC'] : ['-XX:TieredStopAtLevel=1', '-Xms64m', '-Xmx256m', '-XX:+UseSerialGC']),
   ];
-  const tlcArgs = [
-    '-nowarning',
-    '-cleanup',
-    '-workers',
-    String(check.workers ?? 1),
-    ...(heavy ? ['-fpbits', '3'] : []),
-  ];
+  const tlcArgs = ['-nowarning', '-cleanup', '-workers', String(workers), ...(workers > 1 ? ['-fpbits', '3'] : [])];
   try {
     const proc = Bun.spawn(
       [
@@ -176,50 +284,54 @@ const summarize = (out: string) => {
     .join(', ');
 };
 
-const started = performance.now();
-const [javaBin, jarPath] = await Promise.all([resolveJava17(), ensureTlaJar()]);
-const outcomes = new Map<CheckSpec, { exitCode: number; output: string }>();
-const heavy = CHECKS.filter((c) => (c.workers ?? 1) > 1);
-const short = CHECKS.filter((c) => (c.workers ?? 1) <= 1);
-let cursor = 0;
+async function main() {
+  const started = performance.now();
+  const { javaBin, jarPath } = await resolveFormalEnv();
+  const outcomes = new Map<CheckSpec, { exitCode: number; output: string }>();
+  const heavy = CHECKS.filter((c) => c.heavy);
+  const short = CHECKS.filter((c) => !c.heavy);
+  let cursor = 0;
 
-await Promise.all([
-  ...heavy.map(async (c) => {
-    outcomes.set(c, await runTlc(javaBin, jarPath, c));
-  }),
-  ...Array.from({ length: Math.min(4, short.length) }, async () => {
-    while (cursor < short.length) {
-      const c = short[cursor++];
-      if (c) outcomes.set(c, await runTlc(javaBin, jarPath, c));
+  await Promise.all([
+    ...heavy.map(async (c) => {
+      outcomes.set(c, await runTlc(javaBin, jarPath, c));
+    }),
+    ...Array.from({ length: Math.min(4, short.length) }, async () => {
+      while (cursor < short.length) {
+        const c = short[cursor++];
+        if (c) outcomes.set(c, await runTlc(javaBin, jarPath, c));
+      }
+    }),
+  ]);
+
+  let failed = false;
+  for (const c of CHECKS) {
+    const res = outcomes.get(c);
+    if (!res) throw new Error(`Missing TLC outcome for ${c.name}`);
+    const summary = summarize(res.output);
+    if (c.kind === 'pass') {
+      if (res.exitCode !== 0) {
+        failed = true;
+        console.error(`FAIL ${c.name} (exit ${res.exitCode})\n${res.output}`);
+      } else console.log(`PASS ${c.name} (${summary})`);
+      continue;
     }
-  }),
-]);
-
-let failed = false;
-for (const c of CHECKS) {
-  const res = outcomes.get(c);
-  if (!res) throw new Error(`Missing TLC outcome for ${c.name}`);
-  const summary = summarize(res.output);
-  if (c.kind === 'pass') {
-    if (res.exitCode !== 0) {
+    const violated = `Invariant ${c.invariant} is violated`;
+    if (res.exitCode === 0) {
       failed = true;
-      console.error(`FAIL ${c.name} (exit ${res.exitCode})\n${res.output}`);
-    } else console.log(`PASS ${c.name} (${summary})`);
-    continue;
+      console.error(
+        c.kind === 'finding'
+          ? `FAIL ${c.name}: Finding 已修复，请将 ${c.invariant} 移回 AgentRunLifecycle.cfg`
+          : `FAIL ${c.name}: expected violation of ${c.invariant}, but TLC passed`,
+      );
+    } else if (!res.output.includes(violated)) {
+      failed = true;
+      console.error(`FAIL ${c.name}: expected "${violated}", got exit ${res.exitCode}\n${res.output}`);
+    } else console.log(`${c.kind === 'finding' ? 'FINDING' : 'BUG-RED'} ${c.name} (${violated}; ${summary})`);
   }
-  const violated = `Invariant ${c.invariant} is violated`;
-  if (res.exitCode === 0) {
-    failed = true;
-    console.error(
-      c.kind === 'finding'
-        ? `FAIL ${c.name}: Finding 已修复，请将 ${c.invariant} 移回 AgentRunLifecycle.cfg`
-        : `FAIL ${c.name}: expected violation of ${c.invariant}, but TLC passed`,
-    );
-  } else if (!res.output.includes(violated)) {
-    failed = true;
-    console.error(`FAIL ${c.name}: expected "${violated}", got exit ${res.exitCode}\n${res.output}`);
-  } else console.log(`${c.kind === 'finding' ? 'FINDING' : 'BUG-RED'} ${c.name} (${violated}; ${summary})`);
+
+  console.log(`formal verification finished in ${((performance.now() - started) / 1000).toFixed(1)}s`);
+  if (failed) process.exit(1);
 }
 
-console.log(`formal verification finished in ${((performance.now() - started) / 1000).toFixed(1)}s`);
-if (failed) process.exit(1);
+if (import.meta.main) await main();

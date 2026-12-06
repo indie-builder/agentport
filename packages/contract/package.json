@@ -4,43 +4,136 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./dist/index.js",
-    "./access": "./dist/base.js",
-    "./errors": "./dist/base.js",
-    "./agents": "./dist/agents.js",
-    "./workflows": "./dist/agents.js",
-    "./skills": "./dist/agents.js",
-    "./market": "./dist/agents.js",
-    "./plugins": "./dist/agents.js",
-    "./memory": "./dist/agents.js",
-    "./memory-reviews": "./dist/agents.js",
-    "./chat": "./dist/runtime.js",
-    "./channels": "./dist/runtime.js",
-    "./runs": "./dist/runtime.js",
-    "./eval": "./dist/runtime.js",
-    "./servers": "./dist/runtime.js",
-    "./data-domains": "./dist/runtime.js",
-    "./runtime-environments": "./dist/runtime.js",
-    "./auth": "./dist/platform.js",
-    "./governance": "./dist/platform.js",
-    "./security": "./dist/platform.js",
-    "./ops": "./dist/platform.js",
-    "./observability": "./dist/platform.js",
-    "./overview": "./dist/platform.js",
-    "./audit": "./dist/platform.js",
-    "./notifications": "./dist/platform.js",
-    "./integrations": "./dist/platform.js",
-    "./model-providers": "./dist/platform.js",
-    "./output-shares": "./dist/platform.js",
-    "./personal": "./dist/platform.js",
-    "./search": "./dist/platform.js",
-    "./knowledge": "./dist/knowledge.js"
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./dist/index.js"
+    },
+    "./access": {
+      "types": "./src/base.ts",
+      "default": "./dist/base.js"
+    },
+    "./errors": {
+      "types": "./src/base.ts",
+      "default": "./dist/base.js"
+    },
+    "./agents": {
+      "types": "./src/agents.ts",
+      "default": "./dist/agents.js"
+    },
+    "./workflows": {
+      "types": "./src/agents.ts",
+      "default": "./dist/agents.js"
+    },
+    "./skills": {
+      "types": "./src/agents.ts",
+      "default": "./dist/agents.js"
+    },
+    "./market": {
+      "types": "./src/agents.ts",
+      "default": "./dist/agents.js"
+    },
+    "./plugins": {
+      "types": "./src/agents.ts",
+      "default": "./dist/agents.js"
+    },
+    "./memory": {
+      "types": "./src/agents.ts",
+      "default": "./dist/agents.js"
+    },
+    "./memory-reviews": {
+      "types": "./src/agents.ts",
+      "default": "./dist/agents.js"
+    },
+    "./chat": {
+      "types": "./src/runtime.ts",
+      "default": "./dist/runtime.js"
+    },
+    "./channels": {
+      "types": "./src/runtime.ts",
+      "default": "./dist/runtime.js"
+    },
+    "./runs": {
+      "types": "./src/runtime.ts",
+      "default": "./dist/runtime.js"
+    },
+    "./eval": {
+      "types": "./src/runtime.ts",
+      "default": "./dist/runtime.js"
+    },
+    "./servers": {
+      "types": "./src/runtime.ts",
+      "default": "./dist/runtime.js"
+    },
+    "./data-domains": {
+      "types": "./src/runtime.ts",
+      "default": "./dist/runtime.js"
+    },
+    "./runtime-environments": {
+      "types": "./src/runtime.ts",
+      "default": "./dist/runtime.js"
+    },
+    "./auth": {
+      "types": "./src/platform.ts",
+      "default": "./dist/platform.js"
+    },
+    "./governance": {
+      "types": "./src/platform.ts",
+      "default": "./dist/platform.js"
+    },
+    "./security": {
+      "types": "./src/platform.ts",
+      "default": "./dist/platform.js"
+    },
+    "./ops": {
+      "types": "./src/platform.ts",
+      "default": "./dist/platform.js"
+    },
+    "./observability": {
+      "types": "./src/platform.ts",
+      "default": "./dist/platform.js"
+    },
+    "./overview": {
+      "types": "./src/platform.ts",
+      "default": "./dist/platform.js"
+    },
+    "./audit": {
+      "types": "./src/platform.ts",
+      "default": "./dist/platform.js"
+    },
+    "./notifications": {
+      "types": "./src/platform.ts",
+      "default": "./dist/platform.js"
+    },
+    "./integrations": {
+      "types": "./src/platform.ts",
+      "default": "./dist/platform.js"
+    },
+    "./model-providers": {
+      "types": "./src/platform.ts",
+      "default": "./dist/platform.js"
+    },
+    "./output-shares": {
+      "types": "./src/platform.ts",
+      "default": "./dist/platform.js"
+    },
+    "./personal": {
+      "types": "./src/platform.ts",
+      "default": "./dist/platform.js"
+    },
+    "./search": {
+      "types": "./src/platform.ts",
+      "default": "./dist/platform.js"
+    },
+    "./knowledge": {
+      "types": "./src/knowledge.ts",
+      "default": "./dist/knowledge.js"
+    }
   },
   "files": [
     "dist"
   ],
   "scripts": {
-    "build": "tsc -b",
+    "build": "bun ../../scripts/emit-backend-dist.ts --packages=shared,contract",
     "dev": "tsc -b --watch --preserveWatchOutput",
     "typecheck": "bun check"
   },

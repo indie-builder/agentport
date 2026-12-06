@@ -1,10 +1,9 @@
-import { existsSync, rmSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 
-import { type CiCache, createCiCache, findInvalidBackendDistPackages, isCacheableStage } from './ci-cache.js';
+import { type CiCache, createCiCache, isCacheableStage } from './ci-cache.js';
 import {
-  BACKEND_PACKAGES,
   parseCiArgs,
   parseGitDiffNameStatus,
   parseGitStatusPorcelain,
@@ -39,23 +38,22 @@ Options:
   --no-cache         Bypass stage cache reads and run all enabled stages live
   -h, --help         Show this help message`;
 
-const UNTHROTTLED = new Set<StageName>(['typecheck:backend', 'test', 'e2e']);
+const UNTHROTTLED = new Set<StageName>(['emit:dist', 'typecheck:backend', 'formal', 'test', 'e2e']);
 const PRIORITY: Partial<Record<StageName, number>> = {
-  formal: 100,
   'build:web': 90,
   'typecheck:tests': 85,
+  'lint:design': 80,
+  'openui:check': 75,
   'lint:contract': 70,
   'lint:deadcode': 65,
+  'typecheck:e2e': 63,
+  'typecheck:scripts': 62,
+  'typecheck:web': 61,
   'lint:db': 60,
-  'lint:design': 55,
-  'openui:check': 50,
-  'typecheck:e2e': 45,
   'lint:ratchet': 40,
-  'typecheck:scripts': 35,
   'lint:oxlint': 32,
   'lint:fmt': 30,
   'lint:lines': 20,
-  'typecheck:web': 15,
   'audit:high': 10,
   'lint:docs': 5,
   'lint:focus': 2,
@@ -137,7 +135,7 @@ function resolveSpawnTarget(planned: PlannedStage) {
 async function executeStage(
   planned: PlannedStage,
   verbose: boolean,
-  typecheckRan: boolean,
+  distFreshChecked: boolean,
   acquire: <T>(p: number, fn: () => Promise<T>) => Promise<T>,
   cache: CiCache | null,
   cacheRead: boolean,
@@ -158,13 +156,8 @@ async function executeStage(
 
   const runSpawn = async (): Promise<StageResult> => {
     const t0 = performance.now();
-    if (planned.stage === 'typecheck:backend') {
-      const pkgs =
-        probe && !probe.hit && probe.backendDistMismatch ? BACKEND_PACKAGES : findInvalidBackendDistPackages(ROOT);
-      for (const pkg of pkgs) rmSync(join(ROOT, 'packages', pkg, 'tsconfig.tsbuildinfo'), { force: true });
-    }
     const env =
-      typecheckRan && (planned.stage === 'test' || planned.stage === 'openui:check')
+      distFreshChecked && (planned.stage === 'test' || planned.stage === 'openui:check')
         ? { ...process.env, AGENTPORT_DIST_FRESH_CHECKED: '1' }
         : process.env;
     const { cmd, cwd } = resolveSpawnTarget(planned);
@@ -239,7 +232,7 @@ const verbose = options.verbose && !options.json;
 const cacheRead = !options.noCache && process.env.CI_NO_CACHE !== '1';
 const cache = plan.stages.some((s) => s.enabled && isCacheableStage(s.stage)) ? await createCiCache(ROOT) : null;
 const byName = new Map(plan.stages.map((s) => [s.stage, s]));
-const tcRan = Boolean(byName.get('typecheck:backend')?.enabled);
+const distFreshChecked = Boolean(byName.get('emit:dist')?.enabled);
 const envConc = Number(process.env.CI_SIDECAR_CONCURRENCY?.trim() || Number.NaN);
 const conc =
   Number.isSafeInteger(envConc) && envConc > 0
@@ -254,7 +247,7 @@ const schedule = (name: StageName): Promise<StageResult> => {
   const planned = byName.get(name);
   if (!planned) throw new Error(`Missing planned stage: ${name}`);
   const p = (async (): Promise<StageResult> => {
-    if (!planned.enabled) return executeStage(planned, verbose, tcRan, acquire, cache, cacheRead);
+    if (!planned.enabled) return executeStage(planned, verbose, distFreshChecked, acquire, cache, cacheRead);
     const deps = await Promise.all(planned.dependsOn.filter((d) => byName.get(d)?.enabled).map(schedule));
     const failed = deps.find((d) => d.status !== 'PASS');
     if (failed) {
@@ -267,7 +260,7 @@ const schedule = (name: StageName): Promise<StageResult> => {
         ...(planned.fixHint ? { fixHint: planned.fixHint } : {}),
       };
     }
-    return executeStage(planned, verbose, tcRan, acquire, cache, cacheRead);
+    return executeStage(planned, verbose, distFreshChecked, acquire, cache, cacheRead);
   })();
   promises.set(name, p);
   return p;

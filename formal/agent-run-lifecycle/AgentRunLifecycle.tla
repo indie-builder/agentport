@@ -830,4 +830,65 @@ EnqueueOkImpliesJobWasActive ==
   \A p \in Producers :
     (pState[p] = "done_ok" /\ dbStatus = "queued") => pAddedOrSawActive[p]
 
+TerminalFinal ==
+  dbStatus \in TerminalStatuses /\ ~IsNeverStartedFailure
+
+MainView ==
+  <<
+    dbStatus,
+    IF dbStatus = "failed" THEN errorKind ELSE "none",
+    startedAt,
+    pendingFinish,
+    IF TerminalFinal /\ rState = "idle" THEN FALSE ELSE sandboxId,
+    jobState,
+    IF jobState \in ActiveJobStates THEN attempts ELSE 0,
+    IF jobState \notin ActiveJobStates /\ (\A p \in Producers : pState[p] \in {"done_ok", "done_err"})
+      THEN FALSE
+      ELSE bullmqStalled,
+    [p \in Producers |-> IF pState[p] \in {"done_ok", "done_err"} THEN "done" ELSE pState[p]],
+    pUsed["P2"],
+    wState,
+    wOutcome,
+    wRetryable,
+    [w \in Workers |-> IF wState[w] = "idle" THEN 0 ELSE wAttempts[w]],
+    activeExec,
+    rState,
+    IF rState = "running_read" THEN rSnapSandbox ELSE FALSE,
+    IF rState \in {"running_read", "running_cleanup", "running_finalize"} THEN rSnapPending ELSE "none",
+    terminalOnStartedCount,
+    startedTerminalStatus,
+    overwrotePendingFinish,
+    IF TerminalFinal /\ (\A w \in Workers : wState[w] \notin {"publish_started", "attach_sandbox", "run_sandbox"})
+      THEN FALSE
+      ELSE cancelRequested
+  >>
+
+FindingView ==
+  <<
+    dbStatus,
+    IF dbStatus = "failed" THEN errorKind ELSE "none",
+    startedAt,
+    pendingFinish,
+    sandboxId,
+    jobState,
+    attempts,
+    bullmqStalled,
+    pState,
+    pUsed["P2"],
+    pAddedOrSawActive,
+    wState,
+    wOutcome,
+    wRetryable,
+    [w \in Workers |-> IF wState[w] = "idle" THEN 0 ELSE wAttempts[w]],
+    activeExec,
+    rState,
+    IF rState = "running_read" THEN rSnapSandbox ELSE FALSE,
+    IF rState \in {"running_read", "running_cleanup", "running_finalize"} THEN rSnapPending ELSE "none",
+    terminalOnStartedCount,
+    startedTerminalStatus,
+    overwrotePendingFinish,
+    cancelRequested,
+    reconciledAsLost
+  >>
+
 ====

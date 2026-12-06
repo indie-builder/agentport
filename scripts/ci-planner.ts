@@ -1,3 +1,5 @@
+import { availableParallelism } from 'node:os';
+
 export const BACKEND_PACKAGES = ['shared', 'contract', 'core', 'db', 'sandbox', 'worker', 'api'] as const;
 const WORKSPACE_PACKAGES = [...BACKEND_PACKAGES, 'web'] as const;
 type WorkspacePackage = (typeof WORKSPACE_PACKAGES)[number];
@@ -14,6 +16,7 @@ export type StageName =
   | 'lint:ratchet'
   | 'lint:lines'
   | 'lint:docs'
+  | 'emit:dist'
   | 'typecheck:backend'
   | 'typecheck:web'
   | 'typecheck:scripts'
@@ -26,7 +29,7 @@ export type StageName =
   | 'e2e'
   | 'audit:high';
 
-export type DirectExecSpec =
+type DirectExecSpec =
   { kind: 'bun'; args: string[]; cwd?: string } | { kind: 'bin'; bin: string; args: string[]; cwd?: string };
 
 export type PlannedStage = {
@@ -63,8 +66,10 @@ const DIRECT_DEPENDENTS: Record<WorkspacePackage, readonly WorkspacePackage[]> =
   web: [],
 };
 const FULL_RUN_CONFIGS = new Set(['package.json', 'bun.lock', 'tsconfig.json', 'tsconfig.base.json', 'bunfig.toml']);
-const SANDBOX_TRIGGERS = new Set(['docker-compose.yml', '.dockerignore', 'scripts/up.sh']);
-const BACKEND_TEST_ENTRIES = new Set([
+export const SANDBOX_TRIGGERS = new Set(['docker-compose.yml', '.dockerignore', 'scripts/up.sh']);
+export const DIST_TOOLING_FILES = new Set(['scripts/emit-backend-dist.ts', 'scripts/check-dist-fresh.ts']);
+export const BACKEND_TEST_ENTRIES = new Set([
+  ...DIST_TOOLING_FILES,
   'scripts/test-backend.ts',
   'scripts/test-backend-sharded.ts',
   'scripts/test-env.ts',
@@ -236,6 +241,7 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
   const openuiActive = fullRun || changedFiles.some(isOpenuiTrigger);
   const dbActive = fullRun || changedFiles.some(isDbTrigger);
   const testSupChg = changedFiles.some((f) => f.startsWith('tests/support/'));
+  const distToolingChg = changedFiles.some((f) => DIST_TOOLING_FILES.has(f));
   const backendEntryChg = changedFiles.some((f) => BACKEND_TEST_ENTRIES.has(f));
   const sandboxChg = changedFiles.some((f) => SANDBOX_TRIGGERS.has(f));
   const testPkgs = BACKEND_PACKAGES.filter((p) => affSet.has(p) || (p === 'sandbox' && sandboxChg));
@@ -246,7 +252,8 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
     changedFiles.includes('tsconfig.tests.json') ||
     ((openuiActive || sandboxChg || testSupChg || backendEntryChg) && !options.fast);
   const tcWeb = fullRun || webAff || (openuiActive && !options.fast);
-  const testActive = fullRun || testPkgs.length > 0 || testSupChg || backendEntryChg;
+  const testActive = fullRun || testPkgs.length > 0 || testSupChg || backendEntryChg || distToolingChg;
+  const emitDistActive = tcBackend || dbActive || webAff || openuiActive || testActive || distToolingChg || options.e2e;
   const coreInTest = testActive && !options.fast && (fullRun || testSupChg || backendEntryChg || affSet.has('core'));
   const testFlags =
     fullRun || testSupChg || backendEntryChg || !testPkgs.length ? [] : [`--packages=${testPkgs.join(',')}`];
@@ -275,11 +282,10 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
     };
   };
   const bunExec = (...args: string[]): DirectExecSpec => ({ kind: 'bun', args });
-  const tscExec = (...args: string[]): DirectExecSpec => ({
-    kind: 'bin',
-    bin: 'node_modules/.bin/tsc',
-    args,
-  });
+  const cpus = availableParallelism();
+  const backendThreads = String(Math.max(4, Math.floor(cpus / 2)));
+  const checkThreads = String(Math.max(2, Math.floor(cpus / 3)));
+  const designThreads = String(Math.max(2, Math.floor(cpus / 4)));
 
   const stages: PlannedStage[] = [
     mk(
@@ -312,6 +318,8 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
             '--report-unused-disable-directives',
             '--max-warnings',
             '0',
+            '--threads',
+            checkThreads,
           ],
         },
         fixHint: 'bun run lint:fix',
@@ -331,7 +339,7 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
         exec: {
           kind: 'bin',
           bin: 'packages/web/node_modules/.bin/oxlint',
-          args: ['--max-warnings', '0', 'src'],
+          args: ['--max-warnings', '0', '--threads', designThreads, 'src'],
           cwd: 'packages/web',
         },
       },
@@ -350,7 +358,7 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
     mk('lint:db', ['run', 'lint:db'], dbActive, {
       exec: bunExec('scripts/check-db-migrations.ts'),
       fixHint: 'bun run db:generate',
-      dependsOn: ['typecheck:backend'],
+      dependsOn: ['emit:dist'],
     }),
     mk(
       'lint:deadcode',
@@ -360,7 +368,7 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
           (f) => isJsOrTs(f) || f === 'package.json' || f.endsWith('/package.json') || f === 'knip.json',
         ) ||
         deleted.some((f) => /^(?:packages|scripts|tests)\//.test(f)),
-      { exec: { kind: 'bin', bin: 'node_modules/.bin/knip', args: ['--no-progress'] } },
+      { exec: bunExec('node_modules/knip/bin/knip.js', '--no-progress', '--cache', '--cache-location', '.cache/knip') },
     ),
     mk(
       'lint:ratchet',
@@ -389,12 +397,14 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
         deleted.some((f) => /^(?:packages|scripts|tests)\//.test(f)),
       { exec: bunExec('scripts/check-docs.mjs') },
     ),
-    mk('typecheck:backend', ['run', 'typecheck:backend'], tcBackend, {
-      exec: tscExec('-b', 'tsconfig.json'),
+    mk('emit:dist', ['scripts/emit-backend-dist.ts'], emitDistActive, {
+      exec: bunExec('scripts/emit-backend-dist.ts'),
+    }),
+    mk('typecheck:backend', ['check', '-b', 'tsconfig.json'], tcBackend, {
+      exec: bunExec('check', '--threads', backendThreads, '-b', 'tsconfig.json'),
     }),
     mk('typecheck:web', ['run', 'typecheck:web'], tcWeb, {
-      exec: bunExec('check', '-p', 'packages/web'),
-      dependsOn: ['typecheck:backend'],
+      exec: bunExec('check', '--threads', checkThreads, '-p', 'packages/web'),
     }),
     mk(
       'typecheck:scripts',
@@ -404,7 +414,7 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
         testSupChg ||
         changedFiles.includes('tsconfig.scripts.json') ||
         changedFiles.some((f) => f.startsWith('scripts/')),
-      { exec: bunExec('check', '-p', 'tsconfig.scripts.json'), dependsOn: ['typecheck:backend'] },
+      { exec: bunExec('check', '--threads', checkThreads, '-p', 'tsconfig.scripts.json') },
     ),
     mk(
       'typecheck:e2e',
@@ -413,13 +423,13 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
         anyBackend ||
         changedFiles.includes('tsconfig.e2e.json') ||
         changedFiles.some((f) => f.startsWith('tests/')),
-      { exec: bunExec('check', '-p', 'tsconfig.e2e.json'), dependsOn: ['typecheck:backend'] },
+      { exec: bunExec('check', '--threads', checkThreads, '-p', 'tsconfig.e2e.json') },
     ),
     mk(
       'typecheck:tests',
       ['run', 'typecheck:tests'],
       fullRun || changedFiles.includes('tsconfig.tests.json') || TEST_CHECKED_PACKAGES.some((p) => affSet.has(p)),
-      { exec: bunExec('check', '-p', 'tsconfig.tests.json'), dependsOn: ['typecheck:backend'] },
+      { exec: bunExec('check', '--threads', checkThreads, '-p', 'tsconfig.tests.json') },
     ),
     mk('formal', ['run', 'verify:formal'], fullRun || changedFiles.some(isFormalTrigger), {
       exec: bunExec('scripts/verify-formal.ts'),
@@ -433,7 +443,7 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
         cwd: 'packages/web',
       },
       fastSkipped: true,
-      dependsOn: ['typecheck:backend'],
+      dependsOn: ['emit:dist'],
     }),
     mk(
       'openui:check',
@@ -443,13 +453,13 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
         exec: bunExec('scripts/check-openui.mjs', ...(coreInTest ? ['--no-tests'] : [])),
         fastSkipped: true,
         fixHint: 'bun run openui:spec',
-        dependsOn: ['typecheck:backend'],
+        dependsOn: ['emit:dist'],
       },
     ),
     mk('test', ['run', 'test:sharded', ...testFlags], testActive, {
       exec: bunExec('scripts/test-backend-sharded.ts', ...testFlags),
       fastSkipped: true,
-      dependsOn: ['typecheck:backend'],
+      dependsOn: ['emit:dist'],
     }),
   ];
 
@@ -457,7 +467,15 @@ export function planCi(input: { options: CiOptions; changedFiles: string[]; dele
     stages.push(
       mk('e2e', ['run', 'e2e:suite'], true, {
         fastSkipped: true,
-        dependsOn: ['typecheck:backend', 'typecheck:web', 'typecheck:e2e', 'build:web', 'openui:check', 'test'],
+        dependsOn: [
+          'emit:dist',
+          'typecheck:backend',
+          'typecheck:web',
+          'typecheck:e2e',
+          'build:web',
+          'openui:check',
+          'test',
+        ],
       }),
     );
   }
