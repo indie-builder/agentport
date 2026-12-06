@@ -47,14 +47,17 @@ async function reembedMissing(deps: ing.KnowledgeDeps, doc: ing.DocRow, signal: 
   const imgMeta = (c: (typeof chunks)[number]) => knowledgeImageChunkMetadataSchema.safeParse(c.metadata).data ?? null;
   const cands = chunks.filter((c) => c.embedding === null && c.indexRole !== 'parent' && (imgOn || !imgMeta(c)));
   const textLike = cands.filter((c) => imgMeta(c)?.imageRole !== 'vector');
-  const vecs = await ing.embedAll(
-    client,
-    textLike.map((c) => c.content),
-    signal,
-  );
-  for (const [i, c] of textLike.entries()) {
+  if (textLike.length) {
+    const vecs = await ing.embedAll(
+      client,
+      textLike.map((c) => c.content),
+      signal,
+    );
     ing.checkAborted(signal);
-    await kr.patchChunk(deps.db, c.id, { embedding: vecs[i] ?? null });
+    await kr.patchChunkEmbeddings(
+      deps.db,
+      textLike.map((c, i) => ({ id: c.id, embedding: vecs[i] ?? null })),
+    );
   }
   const vecChunks = cands.flatMap((c) => {
     const m = imgMeta(c);
@@ -63,19 +66,26 @@ async function reembedMissing(deps: ing.KnowledgeDeps, doc: ing.DocRow, signal: 
   if (!vecChunks.length) return;
   if (!client.imageVectors) throw new Error('当前 embedding profile 不支持图片向量，无法补齐 vector 分块');
   const whitelist = new Map((ver.images ?? []).map((i) => [i.name, i.mimeType]));
-  for (const { chunk, image } of vecChunks) {
-    ing.checkAborted(signal);
-    const mimeType = whitelist.get(image.name);
-    if (!mimeType) throw new Error(`图片 ${image.name} 不在版本清单中`);
-    const path = core.knowledgeVersionImagePath(deps.knowledgeDir, doc.id, vid, image.name);
-    const data = await Bun.file(path)
-      .arrayBuffer()
-      .then((b) => Buffer.from(b))
-      .catch(() => null);
-    if (!data) throw new Error(`图片 ${image.name} 的文件缺失`);
-    const embedding = await client.embedImage({ mimeType, dataBase64: data.toString('base64') }, signal);
-    await kr.patchChunk(deps.db, chunk.id, { embedding });
-  }
+  const imgUpdates = await ing.runBounded(
+    vecChunks,
+    signal,
+    async ({ chunk, image }, ts) => {
+      ing.checkAborted(ts);
+      const mimeType = whitelist.get(image.name);
+      if (!mimeType) throw new Error(`图片 ${image.name} 不在版本清单中`);
+      const path = core.knowledgeVersionImagePath(deps.knowledgeDir, doc.id, vid, image.name);
+      const data = await Bun.file(path)
+        .arrayBuffer()
+        .then((b) => Buffer.from(b))
+        .catch(() => null);
+      if (!data) throw new Error(`图片 ${image.name} 的文件缺失`);
+      const embedding = await client.embedImage({ mimeType, dataBase64: data.toString('base64') }, ts);
+      return { id: chunk.id, embedding };
+    },
+    4,
+  );
+  ing.checkAborted(signal);
+  await kr.patchChunkEmbeddings(deps.db, imgUpdates);
 }
 
 async function rebuildFaq(deps: ing.KnowledgeDeps, doc: ing.DocRow, jobId: string, signal: AbortSignal) {

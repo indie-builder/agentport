@@ -760,33 +760,18 @@ export type NewChunk = {
 
 export async function insertChunks(
   db: DbHandle,
-  i: {
-    baseId: string;
-    documentId: string;
-    versionId: string;
-    folderId: string | null;
-    chunks: NewChunk[];
-  },
-) {
-  if (!i.chunks.length) return [];
-  const rows = i.chunks.map((c) => ({
-    id: newId('knowledgeChunk'),
-    baseId: i.baseId,
-    documentId: i.documentId,
-    versionId: i.versionId,
-    folderId: i.folderId,
-    ...c,
-  }));
-  const out: KnowledgeChunkRow[] = [];
-  for (let off = 0; off < rows.length; off += INSERT_CHUNK) {
-    out.push(
-      ...(await db
-        .insert(kc)
-        .values(rows.slice(off, off + INSERT_CHUNK))
-        .returning()),
-    );
-  }
-  return out;
+  {
+    chunks,
+    ...scope
+  }: { baseId: string; documentId: string; versionId: string; folderId: string | null; chunks: NewChunk[] },
+): Promise<void> {
+  if (!chunks.length) return;
+  await C.insertBatched(
+    db,
+    kc,
+    chunks.map((c) => ({ id: newId('knowledgeChunk'), ...scope, ...c })),
+    INSERT_CHUNK,
+  );
 }
 
 export const replaceChunks = (
@@ -823,9 +808,8 @@ export const replaceChunks = (
       throw new AppError('CONFLICT', '草稿索引任务已失效或取消');
     }
     await tx.delete(kc).where(eq(kc.versionId, i.versionId));
-    const inserted = await insertChunks(tx, i);
+    await insertChunks(tx, i);
     if (i.isAborted()) throw new AppError('CONFLICT', '草稿索引任务已取消');
-    return inserted;
   });
 
 export async function readVersionText(db: Database, versionId: string, maxChars: number) {
@@ -974,14 +958,26 @@ export async function countEditedChunks(db: DbHandle, verId: string) {
   return ch !== null && typeof ch === 'object' && Object.keys(ch).length > 0 ? 1 : 0;
 }
 
+const EMBEDDING_PATCH_BATCH = 200;
+
 export const getChunk = (db: Database, id: string) => C.getById(db, kc, id);
-export const patchChunk = (
-  db: Database,
-  id: string,
-  patch: C.PatchOf<
-    Pick<KnowledgeChunkRow, 'content' | 'heading' | 'searchText' | 'embedding' | 'enabled' | 'editedByUser'>
-  >,
-) => C.updateById(db, kc, id, C.patchFields(patch, { updatedAt: new Date() }));
+
+export async function patchChunkEmbeddings(
+  db: DbHandle,
+  updates: ReadonlyArray<{ id: string; embedding: number[] | null }>,
+): Promise<void> {
+  for (let off = 0; off < updates.length; off += EMBEDDING_PATCH_BATCH) {
+    const batch = updates.slice(off, off + EMBEDDING_PATCH_BATCH);
+    const values = sql.join(
+      batch.map((u) => sql`(${u.id}, ${u.embedding === null ? null : `[${u.embedding.join(',')}]`})`),
+      sql`, `,
+    );
+    await db.execute(sql`
+      update knowledge_chunks as c set embedding = v.embedding::vector, updated_at = now()
+      from (values ${values}) as v(id, embedding) where c.id = v.id
+    `);
+  }
+}
 
 export type EditDocumentChunksInput = {
   documentId: string;
@@ -1132,7 +1128,7 @@ export async function editDocumentChunks(db: Database, i: EditDocumentChunksInpu
       parentVersionId: i.expectedVersionId,
       metadata: { ...baseMeta, manualChanges: changes },
     });
-    const inserted = await insertChunks(tx, {
+    await insertChunks(tx, {
       baseId: doc.baseId,
       documentId: doc.id,
       versionId: ver.id,
@@ -1144,7 +1140,9 @@ export async function editDocumentChunks(db: Database, i: EditDocumentChunksInpu
       updatedAt: new Date(),
     });
     if (!updated) throw new Error('knowledge document update returned no row');
-    return { document: updated, chunk: editedOrd === null ? null : (inserted[editedOrd] ?? null) };
+    const chunk =
+      editedOrd === null ? null : await C.getOne(tx, kc, eq(kc.versionId, ver.id), eq(kc.ordinal, editedOrd));
+    return { document: updated, chunk };
   });
   await markWikiStaleByDocument(db, i.documentId);
   return res;

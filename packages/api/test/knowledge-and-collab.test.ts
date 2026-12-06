@@ -3,9 +3,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { repo } from '@agentport/db';
+import { newId, repo } from '@agentport/db';
 import type { Channel, KnowledgeFaq } from '@agentport/shared';
+import type { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 
+import { searchKnowledge } from '../src/modules/knowledge/retrieval.js';
 import { getEvalQueue, getQueue } from '../src/queue/producer.js';
 import { getScheduleQueue } from '../src/queue/schedule.js';
 import { type IdObj, startSuite, T, type TestSuite } from './helpers.js';
@@ -259,5 +262,151 @@ describe.skipIf(!ready)('knowledge, channels, evals, schedules, notifications an
     ac.abort();
     expect(tail).toContain('FORBIDDEN');
     expect(tail).not.toContain('移除后不应下发的消息');
+  });
+
+  it('9. 知识库 editDocumentChunks 无全量 returning 回归与 vecRows EXPLAIN (ANALYZE, BUFFERS) <= 6ms', async () => {
+    const { pid, bid, kb } = await newKb();
+    const content = '第一段初始内容';
+    const up = {
+      filename: 'chunks.md',
+      mimeType: 'text/markdown',
+      dataBase64: Buffer.from(content).toString('base64'),
+    };
+    const { documentId: did, jobId } = await s.put<{ documentId: string; jobId: string }>(
+      `${kb}/documents/upload`,
+      up,
+      202,
+    );
+    await s.sql("update knowledge_jobs set status='succeeded', ended_at=now() where id=$1", [jobId]);
+    const [vid, cid] = [`kdv_${did.slice(4)}`, `kchk_${did.slice(4)}`];
+    await s.sql(
+      "insert into knowledge_document_versions (id, document_id, version, blob_sha256, markdown_sha256, original_filename, mime_type, size_bytes, parse_status, page_map, images, embedding_profile_id) values ($1, $2, 1, $3, $3, 'chunks.md', 'text/markdown', $4, 'parsed', '[]', '[]', $5)",
+      [vid, did, 'b'.repeat(64), Buffer.byteLength(content), pid],
+    );
+    await repo.knowledge.insertChunks(s.app.db, {
+      baseId: bid,
+      documentId: did,
+      versionId: vid,
+      folderId: null,
+      chunks: [
+        {
+          ordinal: 0,
+          kind: 'text',
+          heading: null,
+          content,
+          searchText: content,
+          embedding: vectorFor(content),
+          pageFrom: null,
+          pageTo: null,
+          tokenCount: 6,
+        },
+      ],
+    });
+    await s.sql("update knowledge_documents set status='ready', current_version_id=$2 where id=$1", [did, vid]);
+    const list1 = await s.get<{ items: Array<{ id: string; content: string }> }>(`knowledge/documents/${did}/chunks`);
+    expect(list1.items).toHaveLength(1);
+    const firstChunkId = list1.items[0]?.id ?? cid;
+
+    const added = await s.post<{
+      document: { currentVersionId: string };
+      chunk: { id: string; content: string } | null;
+    }>(
+      `knowledge/documents/${did}/chunks`,
+      { expectedVersionId: vid, content: '新增分段内容', heading: '补充', enabled: true },
+      201,
+    );
+    expect(added.chunk?.content).toBe('新增分段内容');
+    const v2 = added.document.currentVersionId;
+    const patched = await s.patch<{
+      document: { currentVersionId: string };
+      chunk: { id: string; content: string } | null;
+    }>(`knowledge/chunks/${added.chunk?.id}`, { expectedVersionId: v2, content: '修改后分段内容' });
+    expect(patched.chunk?.content).toBe('修改后分段内容');
+    const v3 = patched.document.currentVersionId;
+    const removed = await s.raw('DELETE', `knowledge/chunks/${patched.chunk?.id}`, { expectedVersionId: v3 }, 200);
+    expect(removed.json<{ chunk: unknown }>()).toMatchObject({ chunk: null });
+    expect(firstChunkId).toBeTruthy();
+
+    // Seed 2,200 chunks in targetBase + 6,600 chunks in distractor bases (8,800 total) and check EXPLAIN (ANALYZE, BUFFERS)
+    const distractorBases = await Promise.all([newKb(), newKb(), newKb()]);
+    const allBases = [bid, ...distractorBases.map((d) => d.bid)];
+    const docIds: string[] = [];
+    const verIds: string[] = [];
+    const docBaseIds: string[] = [];
+    for (const baseId of allBases) {
+      for (let d = 0; d < 10; d += 1) {
+        docIds.push(newId('knowledgeDocument'));
+        verIds.push(newId('knowledgeVersion'));
+        docBaseIds.push(baseId);
+      }
+    }
+    await s.sql(
+      "insert into knowledge_documents (id, base_id, title, source_type, content_kind, mime_type, status, current_version_id) select d, b, 'Doc ' || idx, 'upload', 'document', 'text/markdown', 'ready', null from unnest($1::text[], $2::text[]) with ordinality as t(d, b, idx)",
+      [s.app.client.array(docIds, 'TEXT'), s.app.client.array(docBaseIds, 'TEXT')],
+    );
+    await s.sql(
+      "insert into knowledge_document_versions (id, document_id, version, blob_sha256, markdown_sha256, original_filename, mime_type, size_bytes, parse_status, embedding_profile_id) select v, d, 1, repeat('c', 64), repeat('c', 64), 'd.md', 'text/markdown', 10, 'parsed', $3 from unnest($1::text[], $2::text[]) as t(v, d)",
+      [s.app.client.array(verIds, 'TEXT'), s.app.client.array(docIds, 'TEXT'), pid],
+    );
+    await s.sql(
+      'update knowledge_documents set current_version_id = t.v from unnest($1::text[], $2::text[]) as t(d, v) where id = t.d',
+      [s.app.client.array(docIds, 'TEXT'), s.app.client.array(verIds, 'TEXT')],
+    );
+    const orthoVecs = Array.from({ length: 20 }, (_, k) => {
+      const arr = Array.from({ length: 1024 }, (__, j) => (k === 0 ? (j === 0 ? 1 : 0) : j % 20 === k ? 1 : 0));
+      return `[${arr.join(',')}]`;
+    });
+    const bulkChunkIds = Array.from({ length: 8800 }, () => newId('knowledgeChunk'));
+    await s.sql(
+      "with vecs as (select idx, v::vector as vec from unnest($1::text[]) with ordinality as u(v, idx)), docs as (select d, v, b, idx from unnest($2::text[], $3::text[], $4::text[]) with ordinality as t(d, v, b, idx)) insert into knowledge_chunks (id, base_id, document_id, version_id, ordinal, index_role, kind, heading, content, search_text, embedding, enabled) select c.cid, docs.b, docs.d, docs.v, ((c.ord - 1) % 220), 'leaf', 'text', 'h', '令牌内容 ' || c.ord, '令牌内容 ' || c.ord, vecs.vec, true from unnest($5::text[]) with ordinality as c(cid, ord) join docs on docs.idx = ((c.ord - 1) / 220) + 1 join vecs on vecs.idx = case when c.ord <= 10 then 1 else ((c.ord - 1) % 19) + 2 end",
+      [
+        s.app.client.array(orthoVecs, 'TEXT'),
+        s.app.client.array(docIds, 'TEXT'),
+        s.app.client.array(verIds, 'TEXT'),
+        s.app.client.array(docBaseIds, 'TEXT'),
+        s.app.client.array(bulkChunkIds, 'TEXT'),
+      ],
+    );
+    await s.sql('analyze knowledge_chunks; analyze knowledge_documents; analyze knowledge_document_versions');
+
+    const dialect = new PgDialect();
+    const captured: Array<{ sql: string; params: unknown[] }> = [];
+    let txUsed = false;
+    const origExec = s.app.db.execute.bind(s.app.db);
+    const wrappedDb = Object.assign(Object.create(s.app.db), {
+      execute: (q: SQL) => {
+        const built = dialect.sqlToQuery(q);
+        if (built.sql.includes('<=>')) captured.push(built);
+        return origExec(q);
+      },
+      transaction: () => {
+        txUsed = true;
+        throw new Error('vecRows should not wrap query in transaction');
+      },
+    });
+
+    const searchRes = await searchKnowledge(
+      wrappedDb,
+      bid,
+      { q: '令牌', folders: [], tags: [], limit: 10, rerank: false },
+      { secretKey: s.cfg.APP_SECRET_KEY },
+    );
+    expect(searchRes.degraded).toBe(false);
+    expect(searchRes.hits.length).toBeGreaterThan(0);
+    expect(txUsed).toBe(false);
+    const vecQ = captured[0];
+    if (!vecQ) throw new Error('expected captured vecRows query');
+
+    const explainRows = await s.sql<{ 'QUERY PLAN': string }>(`explain (analyze, buffers) ${vecQ.sql}`, vecQ.params);
+    const planText = explainRows.map((r) => r['QUERY PLAN']).join('\n');
+    expect(planText).not.toContain('Subquery Scan');
+    const execMatch = /Execution Time:\s*([\d.]+)\s*ms/.exec(planText);
+    const execMs = execMatch ? Number(execMatch[1]) : Number.POSITIVE_INFINITY;
+    const hitMatch = /Buffers: shared hit=(\d+)(?: read=(\d+))?/.exec(planText);
+    const buffers = hitMatch ? Number(hitMatch[1]) + Number(hitMatch[2] ?? 0) : Number.POSITIVE_INFINITY;
+    expect(execMs).toBeLessThanOrEqual(6);
+    expect(buffers).toBeLessThanOrEqual(8200);
+
+    for (const b of [kb, ...distractorBases.map((d) => d.kb)]) await s.del(b);
   });
 });

@@ -136,12 +136,14 @@ async function withModelRetry<T>(call: () => Promise<T>, signal?: AbortSignal): 
   }
 }
 
-async function runBounded<T, R>(
+export async function runBounded<T, R>(
   items: readonly T[],
   signal: AbortSignal,
   task: (item: T, s: AbortSignal) => Promise<R>,
-) {
-  const limit = pLimit(2);
+  concurrency = 2,
+): Promise<R[]> {
+  if (!items.length) return [];
+  const limit = pLimit(concurrency);
   const ac = new AbortController();
   const ts = AbortSignal.any([signal, ac.signal]);
   let firstErr: unknown;
@@ -198,10 +200,15 @@ type EmbedClient = Awaited<ReturnType<typeof embeddingClient>>;
 export async function embedAll(client: EmbedClient, texts: string[], signal: AbortSignal) {
   const batches = Array.from({ length: Math.ceil(texts.length / 32) }, (_, i) => texts.slice(i * 32, (i + 1) * 32));
   return (
-    await runBounded(batches, signal, (b, ts) => {
-      checkAborted(ts);
-      return client.embed(b, ts);
-    })
+    await runBounded(
+      batches,
+      signal,
+      (b, ts) => {
+        checkAborted(ts);
+        return client.embed(b, ts);
+      },
+      6,
+    )
   ).flat();
 }
 
@@ -498,8 +505,15 @@ export async function ingestContent(
   await Bun.write(core.knowledgeVersionMarkdownPath(knowledgeDir, doc.id, ver.id), parsed.markdown);
   if (parsed.images.length) {
     await mkdir(core.knowledgeVersionImagesDir(knowledgeDir, doc.id, ver.id), { recursive: true });
-    for (const img of parsed.images)
-      await Bun.write(core.knowledgeVersionImagePath(knowledgeDir, doc.id, ver.id, img.name), img.data);
+    await runBounded(
+      parsed.images,
+      input.signal,
+      async (img, ts) => {
+        checkAborted(ts);
+        await Bun.write(core.knowledgeVersionImagePath(knowledgeDir, doc.id, ver.id, img.name), img.data);
+      },
+      8,
+    );
   }
   await setStep(deps, input.jobId, 'indexing', 80);
   checkAborted(input.signal);

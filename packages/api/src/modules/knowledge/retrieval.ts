@@ -82,22 +82,12 @@ const JOIN = sql`from knowledge_chunks c join knowledge_documents d on d.id = c.
 
 async function vecRows(db: Database, s: Scope, vec: number[], min: number, role: SQL) {
   const lit = `[${vec.join(',')}]`;
-  const rows = await db.transaction(async (tx) => {
-    await tx.execute(sql`set local hnsw.iterative_scan = relaxed_order`);
-    return tx.execute(sql`
-      select chunk_id, document_id, version_id, heading, content, page_from, page_to,
-        metadata, locator, parent_ordinal, title, source_url, content_kind,
-        wiki_page_id, wiki_version_id, 1 - dist as rank
-      from (
-        select ${COLS}, c.embedding <=> ${lit}::vector as dist ${JOIN}
-        where ${scopeSql(s)} and v.embedding_profile_id = ${s.profileId} and ${role}
-          and c.embedding is not null
-        order by c.embedding <=> ${lit}::vector limit 50
-      ) t
-      where 1 - dist >= ${min}
-      order by dist asc, chunk_id
-    `);
-  });
+  const rows = await db.execute(sql`
+    select ${COLS}, 1 - (c.embedding <=> ${lit}::vector) as rank ${JOIN}
+    where ${scopeSql(s)} and v.embedding_profile_id = ${s.profileId} and ${role}
+      and c.embedding is not null and (c.embedding <=> ${lit}::vector) <= ${1 - min}
+    order by c.embedding <=> ${lit}::vector, c.id limit 50
+  `);
   return z.array(rowSchema).parse(rows);
 }
 

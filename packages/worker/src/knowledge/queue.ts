@@ -55,6 +55,9 @@ const sdkHandlers = {
   summary: runKnowledgeSummary,
   tag_generate: runKnowledgeTagging,
 } as const;
+const LONG_JOB_TYPES = new Set(['reindex', 'sync']);
+const LONG_JOB_LIMIT = 2;
+const LONG_DEFER_MS = 1_000;
 
 export async function startKnowledgeWorker(config: KnowledgeWorkerConfig) {
   const parsing = createParsingAdapter({
@@ -92,13 +95,28 @@ export async function startKnowledgeWorker(config: KnowledgeWorkerConfig) {
   const scanner = new RedisClient(config.redisUrl);
   scanner.onclose = (err) => config.logger.warn({ err }, 'knowledge cancel watch error');
   const active = new Set<AbortController>();
+  let activeLong = 0;
+  const delayedLong = new Set<string>();
   let closing = false;
   const finish = async (id: string, inp: repo.knowledge.FinishJobInput) =>
     (await repo.knowledge.finishJob(config.db, id, inp)) !== null;
+  const deferLong = async (job: Job<KnowledgeJobQueuePayload>, token?: string): Promise<never> => {
+    await job.moveToDelayed(Date.now() + LONG_DEFER_MS, token);
+    delayedLong.add(job.id ?? job.data.jobId);
+    throw new DelayedError();
+  };
 
   const worker = new Worker(
     KNOWLEDGE_JOBS_QUEUE,
     async (job: Job<KnowledgeJobQueuePayload>, token?: string) => {
+      const bullJobId = job.id ?? job.data.jobId;
+      delayedLong.delete(bullJobId);
+      if (activeLong >= LONG_JOB_LIMIT) {
+        const peek = await repo.knowledge.getJob(config.db, job.data.jobId);
+        if (peek?.status === 'queued' && LONG_JOB_TYPES.has(peek.type) && activeLong >= LONG_JOB_LIMIT) {
+          return deferLong(job, token);
+        }
+      }
       const row = await repo.knowledge.claimJob(config.db, job.data.jobId);
       if (!row) {
         if ((await repo.knowledge.getJob(config.db, job.data.jobId))?.status === 'running') {
@@ -106,6 +124,15 @@ export async function startKnowledgeWorker(config: KnowledgeWorkerConfig) {
           throw new DelayedError();
         }
         return;
+      }
+      let holdsLong = false;
+      if (LONG_JOB_TYPES.has(row.type)) {
+        if (activeLong >= LONG_JOB_LIMIT) {
+          await repo.knowledge.requeueKnowledgeJob(config.db, row.id);
+          return deferLong(job, token);
+        }
+        activeLong += 1;
+        holdsLong = true;
       }
       const ac = new AbortController();
       active.add(ac);
@@ -163,13 +190,25 @@ export async function startKnowledgeWorker(config: KnowledgeWorkerConfig) {
         }
         terminal = await finish(row.id, { status: 'failed', error });
       } finally {
+        if (holdsLong) {
+          activeLong -= 1;
+          const nextId = delayedLong.values().next().value;
+          if (nextId !== undefined) {
+            delayedLong.delete(nextId);
+            if (!closing)
+              void followups
+                .getJob(nextId)
+                .then((j) => j?.promote())
+                .catch(() => undefined);
+          }
+        }
         active.delete(ac);
         clearTimeout(timer);
         clearInterval(watch);
         if (terminal) await scanner.del(cancelKey).catch(() => undefined);
       }
     },
-    { ...qOpts, concurrency: 2, autorun: false },
+    { ...qOpts, concurrency: 4, autorun: false },
   );
   worker.on('failed', (job, err) => config.logger.warn({ jobId: job?.id, err }, 'knowledge job failed'));
   await worker.waitUntilReady();

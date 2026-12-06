@@ -319,14 +319,29 @@ export function chunkBlocks(
       atomicGroup = atomic;
     }
   }
+  let lineStarts: number[] | null = null;
+  const getLineStarts = () => (lineStarts ??= splitLines(markdown).offsets);
   return groups.flatMap((group) =>
-    chunkDocument({ markdown, blocks: group, images: [], pageMap: [] }, { chunkSize: maxChars, chunkOverlap: overlap }),
+    chunkDocumentWithLines(
+      { markdown, blocks: group, images: [], pageMap: [] },
+      { chunkSize: maxChars, chunkOverlap: overlap },
+      getLineStarts,
+    ),
   );
 }
 
 export function chunkDocument(
   parsed: ParsedDocument,
   options?: { chunkSize?: number; chunkOverlap?: number },
+): ParsedBlock[] {
+  let lineStarts: number[] | null = null;
+  return chunkDocumentWithLines(parsed, options, () => (lineStarts ??= splitLines(parsed.markdown).offsets));
+}
+
+function chunkDocumentWithLines(
+  parsed: ParsedDocument,
+  options: { chunkSize?: number; chunkOverlap?: number } | undefined,
+  getLineStarts: () => number[],
 ): ParsedBlock[] {
   const chunkSize = options?.chunkSize ?? 1200;
   const chunkOverlap = options?.chunkOverlap ?? 200;
@@ -358,7 +373,7 @@ export function chunkDocument(
       typeof locator.startOffset === 'number' && typeof locator.endOffset === 'number'
         ? mapContentOffsets(parsed.markdown, locator.startOffset, locator.endOffset, content)
         : null;
-    const lineStarts = mapped ? splitLines(parsed.markdown).offsets : [];
+    const lineStarts = mapped ? getLineStarts() : [];
     for (let start = 0; start < content.length;) {
       let end = cpBoundary(content, Math.min(start + chunkSize, content.length));
       if (end <= start) end = start + cpLen(content, start);
