@@ -24,6 +24,7 @@ import {
   isNotNull,
   isNull,
   lt,
+  or,
   type SQL,
   sql,
 } from 'drizzle-orm';
@@ -570,7 +571,7 @@ export const listRecentFailedRuns = (db: Database, limit = 20) =>
 export async function agentStats(db: Database, agentId: string, since: Date) {
   const utcDay = sql`date_trunc('day', ${ar.createdAt} AT TIME ZONE 'UTC')`;
   const cond = and(eq(ar.agentId, agentId), sql`${ar.createdAt} >= ${since.toISOString()}`);
-  const [[agg], daily] = await Promise.all([
+  const [aggRows, daily] = await Promise.all([
     db
       .select({
         runCount: sql<number>`count(*)::int`,
@@ -596,66 +597,38 @@ export async function agentStats(db: Database, agentId: string, since: Date) {
       .groupBy(utcDay)
       .orderBy(utcDay),
   ]);
-  return {
-    agg: agg ?? {
-      runCount: 0,
-      running: 0,
-      failed: 0,
-      succeeded: 0,
-      totalCost: 0,
-      totalTokens: 0,
-      latencyP50: null,
-      latencyP99: null,
-      lastRunStartTime: null,
-    },
-    daily,
-  };
+  return { agg: C.mustFirst(aggRows, 'agentStats'), daily };
 }
 
 export async function runWindowStats(db: DbHandle, since: Date) {
   const fin = inArray(ar.status, [...FINISHED_RUN_STATUSES]);
-  const [row] = await db
-    .select({
-      total: sql<number>`count(*)::int`,
-      finished: sql<number>`count(*) filter (where ${fin})::int`,
-      succeeded: sql<number>`count(*) filter (where ${ar.status} = 'succeeded')::int`,
-      failed: sql<number>`count(*) filter (where ${ar.status} = 'failed')::int`,
-      timeout: sql<number>`count(*) filter (where ${ar.status} = 'timeout')::int`,
-      cancelled: sql<number>`count(*) filter (where ${ar.status} = 'cancelled')::int`,
-      running: sql<number>`count(*) filter (where ${ar.status} = 'running')::int`,
-      p50LatencyMs: sql<
-        number | null
-      >`percentile_cont(0.5) within group (order by ${ar.latencyMs}) filter (where ${fin})`,
-      p95LatencyMs: sql<
-        number | null
-      >`percentile_cont(0.95) within group (order by ${ar.latencyMs}) filter (where ${fin})`,
-      p99LatencyMs: sql<
-        number | null
-      >`percentile_cont(0.99) within group (order by ${ar.latencyMs}) filter (where ${fin})`,
-      latencySamples: sql<number>`count(${ar.latencyMs}) filter (where ${fin})::int`,
-      costUsd: sql<number>`coalesce(sum(${ar.costUsd}), 0)::float`,
-      inputTokens: sql<number>`coalesce(sum(${ar.inputTokens}), 0)::float`,
-      outputTokens: sql<number>`coalesce(sum(${ar.outputTokens}), 0)::float`,
-    })
-    .from(ar)
-    .where(sql`coalesce(${ar.startedAt}, ${ar.createdAt}) >= ${since}`);
-  return (
-    row ?? {
-      total: 0,
-      finished: 0,
-      succeeded: 0,
-      failed: 0,
-      timeout: 0,
-      cancelled: 0,
-      running: 0,
-      p50LatencyMs: null,
-      p95LatencyMs: null,
-      p99LatencyMs: null,
-      latencySamples: 0,
-      costUsd: 0,
-      inputTokens: 0,
-      outputTokens: 0,
-    }
+  return C.mustFirst(
+    await db
+      .select({
+        total: sql<number>`count(*)::int`,
+        finished: sql<number>`count(*) filter (where ${fin})::int`,
+        succeeded: sql<number>`count(*) filter (where ${ar.status} = 'succeeded')::int`,
+        failed: sql<number>`count(*) filter (where ${ar.status} = 'failed')::int`,
+        timeout: sql<number>`count(*) filter (where ${ar.status} = 'timeout')::int`,
+        cancelled: sql<number>`count(*) filter (where ${ar.status} = 'cancelled')::int`,
+        running: sql<number>`count(*) filter (where ${ar.status} = 'running')::int`,
+        p50LatencyMs: sql<
+          number | null
+        >`percentile_cont(0.5) within group (order by ${ar.latencyMs}) filter (where ${fin})`,
+        p95LatencyMs: sql<
+          number | null
+        >`percentile_cont(0.95) within group (order by ${ar.latencyMs}) filter (where ${fin})`,
+        p99LatencyMs: sql<
+          number | null
+        >`percentile_cont(0.99) within group (order by ${ar.latencyMs}) filter (where ${fin})`,
+        latencySamples: sql<number>`count(${ar.latencyMs}) filter (where ${fin})::int`,
+        costUsd: sql<number>`coalesce(sum(${ar.costUsd}), 0)::float`,
+        inputTokens: sql<number>`coalesce(sum(${ar.inputTokens}), 0)::float`,
+        outputTokens: sql<number>`coalesce(sum(${ar.outputTokens}), 0)::float`,
+      })
+      .from(ar)
+      .where(or(gte(ar.startedAt, since), and(isNull(ar.startedAt), gte(ar.createdAt, since)))),
+    'runWindowStats',
   );
 }
 
@@ -760,24 +733,17 @@ export const updateSchedule = (
   id: string,
   patch: Partial<Omit<ScheduleWrite, 'agentId'>>,
   expectedUpdatedAt?: string,
-) =>
-  C.updateById(
+) => {
+  const { name, cron, timezone, missedPolicy, prompt, enabled } = patch;
+  return C.updateFresh(
     db,
     asch,
     id,
-    C.patchFields(
-      {
-        name: patch.name,
-        cron: patch.cron,
-        timezone: patch.timezone,
-        missedPolicy: patch.missedPolicy,
-        prompt: patch.prompt,
-        enabled: patch.enabled,
-      },
-      { updatedAt: C.touchUpdatedAt(asch.updatedAt) },
-    ),
-    expectedUpdatedAt !== undefined ? C.notStale(asch.updatedAt, new Date(expectedUpdatedAt)) : undefined,
+    C.patchFields({ name, cron, timezone, missedPolicy, prompt, enabled }),
+    expectedUpdatedAt !== undefined ? new Date(expectedUpdatedAt) : undefined,
+    '该定时任务已被修改，请刷新后重试',
   );
+};
 
 export const listSchedulesForSync = (db: Database) =>
   db.select(C.pickCols(asch, 'id', 'cron', 'enabled', 'timezone', 'missedPolicy', 'lastRunAt', 'createdAt')).from(asch);
@@ -990,25 +956,33 @@ export async function pruneRuns(db: Database, olderThanDays: number, opts: { ret
   const days = positive(olderThanDays, 'olderThanDays');
   const retained = sql`${msg.id} = any(${sql.param(db.$client.array(opts.retainedMessageIds ?? [], 'TEXT'))}::text[])`;
   const hasAtt = sql`coalesce(case when jsonb_typeof(${msg.content}->'attachments') = 'array' then jsonb_array_length(${msg.content}->'attachments') else 0 end, 0) > 0`;
-  const [row] = await db.execute(sql`
-    with doomed as (
-      select ${ar.id} as id from ${ar}
-      where ${ar.status} in (${TERMINAL_SQL})
-        and (${ar.startedAt} is null or ${ar.startedAt} < date_trunc('month', now(), 'UTC') or (${ar.providerId} is null and ${ar.servedProviderId} is null))
-        and coalesce(${ar.endedAt}, ${ar.startedAt}) < now() - make_interval(days => ${days})
-    ),
-    detached as (
-      update ${msg} set run_id = null where ${msg.runId} in (select id from doomed)
-        and (${retained} or (${msg.role} = 'user' and jsonb_typeof(${msg.content}->'attachments') = 'array' and jsonb_array_length(${msg.content}->'attachments') > 0))
-      returning 1
-    ),
-    deleted as (
-      delete from ${msg} where ${msg.runId} in (select id from doomed) and not ${retained} and not (${msg.role} = 'user' and ${hasAtt}) returning 1
-    ),
-    pruned as (delete from ${ar} where ${ar.id} in (select id from doomed) returning 1)
-    select (select count(*)::int from deleted) as messages, (select count(*)::int from pruned) as runs
-  `);
-  return { runs: Number(row?.runs ?? 0), messages: Number(row?.messages ?? 0) };
+  let runs = 0;
+  let messages = 0;
+  while (true) {
+    const [row] = await db.execute(sql`
+      with doomed as (
+        select r.id from ${ar} r
+        where r.status in (${TERMINAL_SQL})
+          and (r.started_at is null or r.started_at < date_trunc('month', now(), 'UTC') or (r.provider_id is null and r.served_provider_id is null))
+          and coalesce(r.ended_at, r.started_at) < now() - make_interval(days => ${days})
+        limit ${C.PRUNE_BATCH}
+      ),
+      detached as (
+        update ${msg} set run_id = null where ${msg.runId} in (select id from doomed)
+          and (${retained} or (${msg.role} = 'user' and jsonb_typeof(${msg.content}->'attachments') = 'array' and jsonb_array_length(${msg.content}->'attachments') > 0))
+        returning 1
+      ),
+      deleted as (
+        delete from ${msg} where ${msg.runId} in (select id from doomed) and not ${retained} and not (${msg.role} = 'user' and ${hasAtt}) returning 1
+      ),
+      pruned as (delete from ${ar} where ${ar.id} in (select id from doomed) returning 1)
+      select (select count(*)::int from deleted) as messages, (select count(*)::int from pruned) as runs
+    `);
+    const batchRuns = Number(row?.runs ?? 0);
+    runs += batchRuns;
+    messages += Number(row?.messages ?? 0);
+    if (batchRuns < C.PRUNE_BATCH) return { runs, messages };
+  }
 }
 
 export async function pruneOrphanMessages(
@@ -1017,18 +991,34 @@ export async function pruneOrphanMessages(
   opts: { retainedMessageIds?: string[] } = {},
 ) {
   const days = positive(olderThanDays, 'olderThanDays');
-  const res = await db.execute(sql`
-    delete from ${msg}
-    where ${msg.runId} is null and ${msg.createdAt} < now() - make_interval(days => ${days})
-      and not (${msg.id} = any(${sql.param(db.$client.array(opts.retainedMessageIds ?? [], 'TEXT'))}::text[]))
-      and coalesce(case when jsonb_typeof(${msg.content}->'attachments') = 'array' then jsonb_array_length(${msg.content}->'attachments') else 0 end, 0) = 0
-      and not exists (select 1 from conversations c where c.id = ${msg.conversationId} and c.branch_of_message_id is not null)
-  `);
-  return (res as typeof res & { count: number }).count;
+  const retained = sql`${sql.param(db.$client.array(opts.retainedMessageIds ?? [], 'TEXT'))}::text[]`;
+  return C.pruneInBatches(async (limit) =>
+    C.execCount(
+      await db.execute(sql`
+        delete from ${msg} where ${msg.id} in (
+          select m.id from ${msg} m
+          where m.run_id is null and m.created_at < now() - make_interval(days => ${days})
+            and not (m.id = any(${retained}))
+            and coalesce(case when jsonb_typeof(m.content->'attachments') = 'array' then jsonb_array_length(m.content->'attachments') else 0 end, 0) = 0
+            and not exists (select 1 from conversations c where c.id = m.conversation_id and c.branch_of_message_id is not null)
+          limit ${limit}
+        )
+      `),
+    ),
+  );
 }
 
-export const pruneChannelMessages = (db: Database, olderThanDays: number) =>
-  db
-    .delete(chm)
-    .where(sql`${chm.createdAt} < now() - make_interval(days => ${positive(olderThanDays, 'olderThanDays')})`)
-    .returning({ id: chm.id, channelId: chm.channelId });
+export async function pruneChannelMessages(db: Database, olderThanDays: number) {
+  const days = positive(olderThanDays, 'olderThanDays');
+  const out: { id: string; channelId: string }[] = [];
+  while (true) {
+    const sub = db
+      .select({ id: chm.id })
+      .from(chm)
+      .where(sql`${chm.createdAt} < now() - make_interval(days => ${days})`)
+      .limit(C.PRUNE_BATCH);
+    const batch = await db.delete(chm).where(inArray(chm.id, sub)).returning({ id: chm.id, channelId: chm.channelId });
+    out.push(...batch);
+    if (batch.length < C.PRUNE_BATCH) return out;
+  }
+}

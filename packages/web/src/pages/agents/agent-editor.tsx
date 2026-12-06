@@ -141,19 +141,27 @@ export function AgentEditor({
   const allow = (id: PermissionId) => hasAnyGrant(permissions, id);
   const availableTabs = tabItems.filter((i) => (full !== null || i.id !== 'config') && canOpenTab(i.id, permissions));
   const me = useQuery(meQuery);
-  const [canServers, canSkills, canPlugins, canKnowledge, canRuntimeEnvs] = [
-    Boolean(full) && can(me.data, 'servers.read'),
-    Boolean(full) && can(me.data, 'skills.read'),
-    Boolean(full) && can(me.data, 'plugins.read'),
-    can(me.data, 'knowledge.read'),
-    Boolean(full) && can(me.data, 'runtime_environments.read'),
+  const navigate = useNavigate({ from: '/agents/$agentId' });
+  const search = useSearch({ from: '/_shell/agents/$agentId' });
+  const permittedTab = (v: unknown): TabId => {
+    const req = normalizeTab(v);
+    return availableTabs.some((i) => i.id === req) ? (req as TabId) : (availableTabs[0]?.id ?? 'overview');
+  };
+  const tab = permittedTab(search.tab);
+  const onConfig = Boolean(full) && tab === 'config';
+  const canKnowledge = can(me.data, 'knowledge.read');
+  const [canServers, canSkills, canPlugins, canRuntimeEnvs] = [
+    onConfig && can(me.data, 'servers.read'),
+    onConfig && can(me.data, 'skills.read'),
+    onConfig && can(me.data, 'plugins.read'),
+    onConfig && can(me.data, 'runtime_environments.read'),
   ];
   const update = useUpdateAgent();
   const publish = usePublishAgent();
   const offline = useOfflineAgent();
-  const options = useAgentOptions(Boolean(full) && allow('agents.bindings.manage'));
+  const options = useAgentOptions(onConfig && allow('agents.bindings.manage'));
   const servers = useServers(canServers);
-  const knowledgeBases = useKnowledgeBases(Boolean(full) && canKnowledge);
+  const knowledgeBases = useKnowledgeBases(onConfig && canKnowledge);
   const skills = useSkills({ enabled: canSkills });
   const plugins = usePlugins({ enabled: canPlugins });
   const agents = useExperts();
@@ -163,8 +171,6 @@ export function AgentEditor({
   useDrainPages(servers);
   useDrainPages(runtimeEnvs);
 
-  const navigate = useNavigate({ from: '/agents/$agentId' });
-  const search = useSearch({ from: '/_shell/agents/$agentId' });
   const [baseline, setBaseline] = useState(full);
   const [conflict, setConflict] = useState(false);
   const [overlay, setOverlay] = useState<Overlay>(null);
@@ -177,11 +183,6 @@ export function AgentEditor({
   const [childPending, setChildPending] = useState(false);
   const dupTriggerRef = useRef<HTMLButtonElement>(null);
 
-  const permittedTab = (v: unknown): TabId => {
-    const req = normalizeTab(v);
-    return availableTabs.some((i) => i.id === req) ? (req as TabId) : (availableTabs[0]?.id ?? 'overview');
-  };
-  const tab = permittedTab(search.tab);
   const isSubAgent = (full?.parentId ?? summary.parentId ?? null) !== null;
   const instruction = activeInstruction(asInstruction(search.tab) ?? search.instruction, permissions, isSubAgent);
   const [activeSection, setActiveSectionState] = useState<SectionId>(search.section ?? 'identity');
@@ -205,13 +206,7 @@ export function AgentEditor({
     view?: MemoryView | undefined;
     file?: string | undefined;
     usageDays?: 7 | 30 | 90 | undefined;
-  }) =>
-    navigate({
-      to: '/agents/$agentId',
-      params: { agentId },
-      search: (c) => ({ ...c, ...next }),
-      replace: true,
-    });
+  }) => navigate({ to: '/agents/$agentId', params: { agentId }, search: (c) => ({ ...c, ...next }), replace: true });
 
   const [optimisticTab, commitTab, resetTab] = useOptimisticValue(tab);
   const setTab = (next: TabId) => commitTab(next, () => navigateSearch({ tab: next }));
@@ -219,10 +214,16 @@ export function AgentEditor({
   const rhf = useZodForm(agentFormSchema, {
     defaultValues: draftFromInput(full ? toInput(full) : emptyInput),
   });
-  const { control } = rhf;
+  const { control, reset } = rhf;
   const dirty = Boolean(full) && rhf.formState.isDirty;
   const pending =
     update.isPending || reloading || rollingBack || externalPending || publish.isPending || offline.isPending;
+  useEffect(() => {
+    if (!full || dirty || pending || (baseline?.id === full.id && baseline.updatedAt === full.updatedAt)) return;
+    setBaseline(full);
+    reset(draftFromInput(toInput(full)));
+    setConflict(false);
+  }, [full, baseline, dirty, pending, reset]);
   const guarded = dirty || childDirty;
   const locked = pending || childPending;
   const configDisabled = pending || !allow('agents.config.update');
@@ -286,10 +287,11 @@ export function AgentEditor({
     },
   });
   const prevChildView = useRef({ instruction, view: search.view });
-  if (prevChildView.current.instruction !== instruction || prevChildView.current.view !== search.view) {
+  useEffect(() => {
+    if (prevChildView.current.instruction === instruction && prevChildView.current.view === search.view) return;
     prevChildView.current = { instruction, view: search.view };
     confirmedSwitch.current = null;
-  }
+  }, [instruction, search.view]);
   useEffect(() => {
     settleNavigationRef.current = () => blocker.reset?.();
   }, [blocker, settleNavigationRef]);
@@ -382,7 +384,7 @@ export function AgentEditor({
   }, [canServers, servers.data, kbOpts, serverIds]);
   const boundSkills = useMemo(() => skillCat.filter((s) => skillIds.includes(s.id)), [skillCat, skillIds]);
   const subDetails = useQueries({
-    queries: full ? subAgentIds.map((id) => agentDetailQuery(id, true)) : [],
+    queries: onConfig ? subAgentIds.map((id) => agentDetailQuery(id, true)) : [],
   });
   const boundSubAgents = useMemo(() => {
     const subById = new Map(subDetails.flatMap((q) => (q.data ? [[q.data.id, q.data] as const] : [])));
@@ -408,7 +410,7 @@ export function AgentEditor({
   }, [agents.data, subAgentIds, skillCat, subDetails]);
 
   const generatedIds = boundServers.filter((s) => s.kind === 'generated').map((s) => s.id);
-  const toolQueries = useQueries({ queries: full ? generatedIds.map((id) => toolsQuery(id)) : [] });
+  const toolQueries = useQueries({ queries: onConfig ? generatedIds.map((id) => toolsQuery(id)) : [] });
   const serversState = canServers ? servers : options;
   const toolCount = toolQueries.reduce((n, q) => n + (q.data?.filter((t) => t.enabled).length ?? 0), 0);
   const unknownServers = boundServers.length - generatedIds.length;
@@ -1035,11 +1037,7 @@ export function AgentEditor({
                     disallowedTools={disallowedToolsDraft}
                     builtinEnabled={(t) =>
                       builtinOn(
-                        {
-                          subAgentIds,
-                          allowedTools: allowedToolsDraft,
-                          disallowedTools: disallowedToolsDraft,
-                        },
+                        { subAgentIds, allowedTools: allowedToolsDraft, disallowedTools: disallowedToolsDraft },
                         t,
                       )
                     }

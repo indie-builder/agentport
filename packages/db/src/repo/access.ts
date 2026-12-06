@@ -71,24 +71,19 @@ export const getResourceGrant = async (db: DbHandle, kind: ResourceKind, resourc
       .limit(1),
   );
 
-export async function listResourceGrantIds(
+export const listResourceGrantIds = (
   db: DbHandle,
   kind: ResourceKind,
   businessId: string,
   level: ResourceAccessLevel,
-) {
-  const rows = await db
-    .select({ id: rg.resourceId })
-    .from(rg)
-    .where(
-      and(
-        eq(rg.resourceKind, kind),
-        eq(rg.businessId, businessId),
-        level === 'manage' ? eq(rg.canManage, true) : sql`(${rg.canUse} or ${rg.canManage})`,
-      ),
-    );
-  return rows.map((r) => r.id);
-}
+) =>
+  C.pluck(db, rg, rg.resourceId, {
+    where: [
+      eq(rg.resourceKind, kind),
+      eq(rg.businessId, businessId),
+      level === 'manage' ? eq(rg.canManage, true) : sql`(${rg.canUse} or ${rg.canManage})`,
+    ],
+  });
 
 export { resourceScopeWhere } from './crud.js';
 
@@ -120,15 +115,10 @@ export async function lockAdminMutation(tx: Transaction) {
   return row?.revision ?? 0;
 }
 
-const toSummary = (r: { id: string; name: string; systemKey: RoleSummary['systemKey'] }): RoleSummary => ({
+const toSummary = (r: { id: string; name: string; systemKey: RoleSummary['systemKey'] }) => ({
   id: r.id,
   name: r.name,
   systemKey: r.systemKey,
-});
-
-const toGrant = (r: { permissionId: string; scope: string }): PermissionGrant => ({
-  permissionId: r.permissionId as PermissionId,
-  scope: r.scope as AccessScope,
 });
 
 async function loadRoles(db: DbHandle): Promise<Role[]> {
@@ -142,7 +132,10 @@ async function loadRoles(db: DbHandle): Promise<Role[]> {
   const byRole = Map.groupBy(grantRows, (r) => r.roleId);
   return roleRows.map((r) => ({
     ...toSummary(r),
-    grants: (byRole.get(r.id) ?? []).map(toGrant),
+    grants: (byRole.get(r.id) ?? []).map((g) => ({
+      permissionId: g.permissionId as PermissionId,
+      scope: g.scope as AccessScope,
+    })),
     createdAt: r.createdAt.toISOString(),
     updatedAt: r.updatedAt.toISOString(),
   }));
@@ -167,12 +160,24 @@ export async function getUserAccess(db: DbHandle, businessId: string) {
   for (const r of rows) {
     if (!roleMap.has(r.roleId)) roleMap.set(r.roleId, { id: r.roleId, name: r.name, systemKey: r.systemKey ?? null });
     if (r.permissionId !== null && r.scope !== null) {
-      const g = toGrant({ permissionId: r.permissionId, scope: r.scope });
-      grantMap.set(`${g.permissionId}\u0000${g.scope}`, g);
+      grantMap.set(`${r.permissionId}\u0000${r.scope}`, {
+        permissionId: r.permissionId as PermissionId,
+        scope: r.scope as AccessScope,
+      });
     }
   }
   return { roles: [...roleMap.values()], grants: [...grantMap.values()] };
 }
+
+const MISSING_AGENT_REL = {
+  exists: false,
+  isDefault: false,
+  ownerBusinessId: null,
+  canUse: false,
+  canMaintain: false,
+  organizationVisible: false,
+  inactive: false,
+};
 
 export async function getAgentRelation(db: DbHandle, agentId: string, businessId: string) {
   const [agent] = await db
@@ -192,16 +197,7 @@ export async function getAgentRelation(db: DbHandle, agentId: string, businessId
     .from(ag)
     .where(eq(ag.id, agentId))
     .limit(1);
-  if (!agent)
-    return {
-      exists: false,
-      isDefault: false,
-      ownerBusinessId: null,
-      canUse: false,
-      canMaintain: false,
-      organizationVisible: false,
-      inactive: false,
-    };
+  if (!agent) return MISSING_AGENT_REL;
   const inactive = isAgentInactive(agent);
   const organizationVisible =
     agent.visibility === 'organization' && agent.publishedVersion !== null && agent.enabled && !inactive;
@@ -224,8 +220,8 @@ export async function getAgentRelation(db: DbHandle, agentId: string, businessId
 export const roleExists = (db: DbHandle, roleId: string) => C.existsWhere(db, ro, eq(ro.id, roleId));
 
 export async function getRoleMatrix(db: DbHandle): Promise<RoleMatrix> {
-  const [b] = await db.select({ revision: pb.rolesRevision }).from(pb).where(eq(pb.id, BOOTSTRAP_ID)).limit(1);
-  return { revision: b?.revision ?? 0, roles: await loadRoles(db) };
+  const revision = (await C.val(db, pb, pb.rolesRevision, eq(pb.id, BOOTSTRAP_ID))) ?? 0;
+  return { revision, roles: await loadRoles(db) };
 }
 
 async function replaceGrants(tx: Transaction, roleId: string, grants: readonly PermissionGrant[]) {
@@ -449,17 +445,30 @@ export async function hasBusinessHistory(db: DbHandle, businessId: string) {
   return r?.exists === true;
 }
 
+const idFromSql = sql`from (${identityIds}) ids left join ${au} u on u.business_id = ids.business_id`;
+const idColsSql = sql`ids.business_id as "businessId", coalesce(u.name, ids.business_id) as name, (u.id is not null and u.disabled = false) as "accountActive"`;
+
+export async function findMissingBusinessIds(db: DbHandle, ids: string[]) {
+  const unique = [...new Set(ids)];
+  if (unique.length === 0) return [];
+  const list = sql.join(
+    unique.map((id) => sql`${id}`),
+    sql`, `,
+  );
+  const found = await db.execute<{ id: string }>(
+    sql`select ids.business_id as id from (${identityIds}) ids where ids.business_id in (${list})`,
+  );
+  const have = new Set(found.map((r) => r.id));
+  return unique.filter((id) => !have.has(id));
+}
+
 export async function listIdentities(db: DbHandle, i: { q?: string; limit: number; offset: number }) {
   const f = idSearchFilter(i.q);
   const [items, total] = await Promise.all([
-    db.execute<IdentitySummary & Record<string, unknown>>(sql`
-      select ids.business_id as "businessId", coalesce(u.name, ids.business_id) as name, (u.id is not null and u.disabled = false) as "accountActive"
-      from (${identityIds}) ids left join ${au} u on u.business_id = ids.business_id ${sqlWhere([f])}
-      order by ids.business_id asc limit ${i.limit} offset ${i.offset}
-    `),
-    db.execute<{ total: number }>(
-      sql`select count(*)::int as total from (${identityIds}) ids left join ${au} u on u.business_id = ids.business_id ${sqlWhere([f])}`,
+    db.execute<IdentitySummary & Record<string, unknown>>(
+      sql`select ${idColsSql} ${idFromSql} ${sqlWhere([f])} order by ids.business_id asc limit ${i.limit} offset ${i.offset}`,
     ),
+    db.execute<{ total: number }>(sql`select count(*)::int as total ${idFromSql} ${sqlWhere([f])}`),
   ]);
   return { items: items as IdentitySummary[], total: total[0]?.total ?? 0 };
 }
@@ -471,18 +480,14 @@ export async function listIdentityPage(
   const f = idSearchFilter(i.q);
   if (i.cursor?.includes('\u0000')) return null;
   if (i.cursor !== undefined) {
-    const [anchor] = await db.execute<{ businessId: string }>(sql`
-      select ids.business_id as "businessId" from (${identityIds}) ids left join ${au} u on u.business_id = ids.business_id
-      ${sqlWhere([sql`ids.business_id = ${i.cursor}`, f])} limit 1
-    `);
+    const [anchor] = await db.execute<{ businessId: string }>(
+      sql`select ids.business_id as "businessId" ${idFromSql} ${sqlWhere([sql`ids.business_id = ${i.cursor}`, f])} limit 1`,
+    );
     if (!anchor) return null;
   }
-  const rows = (await db.execute<IdentitySummary & Record<string, unknown>>(sql`
-    select ids.business_id as "businessId", coalesce(u.name, ids.business_id) as name, (u.id is not null and u.disabled = false) as "accountActive"
-    from (${identityIds}) ids left join ${au} u on u.business_id = ids.business_id
-    ${sqlWhere([i.cursor !== undefined ? sql`ids.business_id > ${i.cursor}` : undefined, f])}
-    order by ids.business_id asc limit ${i.limit + 1}
-  `)) as IdentitySummary[];
+  const rows = (await db.execute<IdentitySummary & Record<string, unknown>>(
+    sql`select ${idColsSql} ${idFromSql} ${sqlWhere([i.cursor !== undefined ? sql`ids.business_id > ${i.cursor}` : undefined, f])} order by ids.business_id asc limit ${i.limit + 1}`,
+  )) as IdentitySummary[];
   const items = rows.slice(0, i.limit);
   return { items, nextCursor: rows.length > i.limit ? (items.at(-1)?.businessId ?? null) : null };
 }
@@ -567,8 +572,7 @@ async function insertCredentialUser(
   tx: Transaction,
   i: { name: string; username: string; businessId: string; password: string },
 ) {
-  const now = new Date();
-  const id = crypto.randomUUID();
+  const [now, id] = [new Date(), crypto.randomUUID()];
   await tx.insert(au).values({
     id,
     name: i.name,
@@ -733,12 +737,8 @@ export const ensureBootstrap = (
     await lockBootstrap(tx);
     await ensureDefaultAgent(tx, i.adminBusinessId);
     await ensureAdminRolePermissions(tx);
-    const [init] = await tx
-      .select({ adminBusinessId: pb.adminBusinessId })
-      .from(pb)
-      .where(eq(pb.id, BOOTSTRAP_ID))
-      .limit(1);
-    if (init?.adminBusinessId != null) return;
+    const init = await C.val(tx, pb, pb.adminBusinessId, eq(pb.id, BOOTSTRAP_ID));
+    if (init != null) return;
     const [existingAdmin] = await tx
       .select({ businessId: au.businessId })
       .from(ur)

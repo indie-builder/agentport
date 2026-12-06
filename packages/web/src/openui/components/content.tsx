@@ -6,13 +6,13 @@ import { Markdown } from '../../components/markdown.js';
 import { StatusBadge } from '../../components/status-badge.js';
 import { Button } from '../../components/ui/button.js';
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '../../components/ui/dialog.js';
-import { Skeleton } from '../../components/ui/skeleton.js';
 import { cn } from '../../lib/cn.js';
 import {
   type AnyRenderer,
   type CardSource,
   CardSourceContext,
   type RenderProps,
+  SafeImage,
   safeUrl,
   ValueText,
 } from './shared.js';
@@ -132,90 +132,6 @@ function formatTextWithCitations(text: string, sources: readonly CardSource[]): 
   }
   flush();
   return out;
-}
-
-const IMG_STYLES = {
-  reserved: {
-    wrap: 'aspect-[3/2] w-full overflow-hidden rounded-card bg-sunken',
-    fb: 'aspect-[3/2] w-full overflow-y-auto rounded-card bg-sunken p-3',
-    img: 'h-full w-full object-contain',
-    alt: 'text-xs',
-  },
-  preview: {
-    wrap: 'flex max-h-[65vh] w-full items-center justify-center overflow-hidden rounded-card bg-sunken',
-    fb: 'flex min-h-48 w-full items-center justify-center rounded-card bg-sunken p-4',
-    img: 'max-h-[65vh] w-auto max-w-full object-contain',
-    alt: 'text-sm',
-  },
-  thumb: {
-    wrap: '',
-    fb: 'flex aspect-square w-full items-center justify-center overflow-y-auto rounded-card bg-sunken p-3',
-    img: 'aspect-square w-full rounded-card object-cover',
-    alt: 'text-xs',
-  },
-} as const;
-
-function SafeImage({
-  src,
-  alt,
-  variant,
-}: {
-  src: string;
-  alt: string;
-  variant: 'reserved' | 'block' | 'thumb' | 'preview';
-}) {
-  const [failed, setFailed] = React.useState(false);
-  const [loaded, setLoaded] = React.useState(false);
-  const url = safeUrl(src);
-  if (failed || !url) {
-    if (variant === 'block')
-      return alt ? (
-        <p className="rounded-card bg-sunken p-3 text-center text-xs text-muted-foreground [overflow-wrap:anywhere]">
-          {alt}
-        </p>
-      ) : null;
-    const s = IMG_STYLES[variant];
-    return (
-      <div className={s.fb}>
-        {alt ? (
-          <span className={cn('block text-center text-muted-foreground [overflow-wrap:anywhere]', s.alt)}>{alt}</span>
-        ) : null}
-      </div>
-    );
-  }
-  if (variant === 'block') {
-    return (
-      <div className="grid min-w-0 overflow-hidden rounded-card">
-        {!loaded ? (
-          <Skeleton
-            role="status"
-            aria-busy="true"
-            aria-label="图片加载中"
-            className="col-start-1 row-start-1 h-48 w-full rounded-card"
-          />
-        ) : null}
-        <img
-          src={url}
-          alt={alt}
-          loading="lazy"
-          onLoad={() => setLoaded(true)}
-          onError={() => setFailed(true)}
-          className="col-start-1 row-start-1 block h-auto w-full"
-        />
-      </div>
-    );
-  }
-  const s = IMG_STYLES[variant];
-  const img = (
-    <img
-      src={url}
-      alt={alt}
-      loading={variant === 'preview' ? undefined : 'lazy'}
-      onError={() => setFailed(true)}
-      className={s.img}
-    />
-  );
-  return s.wrap ? <div className={s.wrap}>{img}</div> : img;
 }
 
 function TextContent({ props }: RenderProps<{ text: string; size?: string }>) {
@@ -392,17 +308,16 @@ export const CONTENT_RENDERERS: Record<string, AnyRenderer> = {
   }>) => {
     if (!props.src) return null;
     const vertical = props.layout === 'vertical';
-    const url = safeUrl(props.src);
     return (
       <div className={cn('flex min-w-0 gap-3', vertical ? 'flex-col items-start' : 'items-center')}>
-        {url ? (
-          <div
-            className="size-(--media-size) shrink-0 overflow-hidden rounded-icon bg-sunken"
-            style={{ '--media-size': `${props.imageSize ?? 40}px` } as React.CSSProperties}
-          >
-            <img src={url} alt={props.alt ?? props.title ?? ''} loading="lazy" className="h-full w-full object-cover" />
-          </div>
-        ) : null}
+        <SafeImage
+          key={props.src}
+          src={props.src}
+          alt={props.alt ?? props.title ?? ''}
+          variant="icon"
+          className="size-(--media-size)"
+          style={{ '--media-size': `${props.imageSize ?? 40}px` } as React.CSSProperties}
+        />
         <ValueText value={props.title} subtext={props.subtitle} bold={props.bold} size={vertical ? 'sm' : 'xs'} />
       </div>
     );

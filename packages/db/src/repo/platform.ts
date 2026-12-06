@@ -14,7 +14,7 @@ import {
   TERMINAL_RUN_STATUSES,
   utcMonthStart,
 } from '@agentport/shared';
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, lt, ne, notExists, or, type SQL, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, inArray, isNotNull, lt, ne, notExists, or, type SQL, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
 import type { Database, DbHandle, Transaction } from '../client.js';
@@ -200,17 +200,36 @@ export async function recordProviderRequest(db: Database, i: ProviderRequestReco
   });
 }
 
+const TERMINAL_RUN_SQL = sql.join(
+  TERMINAL_RUN_STATUSES.map((s) => sql`${s}`),
+  sql`, `,
+);
+
 export const pruneProviderRequestLogs = (db: Database, before: Date) =>
-  C.deleteCount(
-    db,
-    prl,
-    lt(prl.createdAt, before),
-    or(
-      isNull(prl.runId),
-      sql`not exists (select 1 from ${ar} where ${ar.id} = ${prl.runId})`,
-      sql`exists (select 1 from ${ar} where ${ar.id} = ${prl.runId} and ${inArray(ar.status, [...TERMINAL_RUN_STATUSES])} and coalesce(${ar.endedAt}, ${ar.startedAt}) < ${before})`,
+  C.pruneInBatches(async (limit) =>
+    C.execCount(
+      await db.execute(sql`
+        delete from ${prl} where ${prl.id} in (
+          select l.id from ${prl} l
+          where l.created_at < ${before}
+            and (
+              l.run_id is null
+              or not exists (select 1 from ${ar} r where r.id = l.run_id)
+              or exists (
+                select 1 from ${ar} r
+                where r.id = l.run_id and r.status in (${TERMINAL_RUN_SQL})
+                  and coalesce(r.ended_at, r.started_at) < ${before}
+              )
+            )
+            and not exists (
+              select 1 from ${ar} r
+              where r.id = l.run_id and r.started_at >= date_trunc('month', now(), 'UTC')
+                and (r.provider_id is not null or r.served_provider_id is not null)
+            )
+          limit ${limit}
+        )
+      `),
     ),
-    sql`not exists (select 1 from ${ar} where ${ar.id} = ${prl.runId} and ${ar.startedAt} >= date_trunc('month', now(), 'UTC') and (${ar.providerId} is not null or ${ar.servedProviderId} is not null))`,
   );
 
 // ── Runtime environments ──────────────────────────────────────────────────────

@@ -11,7 +11,7 @@ import { MessagePane } from '../../components/chat/chat-thread/message-pane.js';
 import { RunFooter, RunReconciliation, runStatusText } from '../../components/chat/chat-thread/parts.js';
 import { ConversationOutputs, type OutputSelection } from '../../components/chat/conversation-outputs.js';
 import { ConversationSearch } from '../../components/chat/conversation-search.js';
-import { Page, PageHeader } from '../../components/page.js';
+import { Page, PageHeader, PageNote } from '../../components/page.js';
 import { EmptyState, ErrorState, LoadingState } from '../../components/states.js';
 import { Button, buttonVariants } from '../../components/ui/button.js';
 import { defined } from '../../components/ui/part-class.js';
@@ -109,6 +109,7 @@ export function ChatPage() {
   return (
     <ChatWorkspace
       agents={agents.data ?? EMPTY_AGENTS}
+      agentsReady={agents.isSuccess}
       agentId={activeAgentId}
       conversationId={conversationId}
       detail={detail}
@@ -125,6 +126,7 @@ export function ChatPage() {
 
 function ChatWorkspace(p: {
   agents: AgentSummary[];
+  agentsReady: boolean;
   agentId: string | null;
   conversationId: string | null;
   detail: ReturnType<typeof Q.useConversation>;
@@ -450,6 +452,7 @@ function ChatWorkspace(p: {
   }, [runId, cancelRun]);
 
   const hydrated = stream.hydratedRef.current === conversationId;
+  const agentUnavailable = Boolean(conversationId && agentId && !agent && p.agentsReady);
   const showWelcome = !hasItems && !running && !detail.isError && (conversationId === null || hydrated);
   const canShowWelcome = showWelcome && (agentId === null || agent !== null);
   const welcomeNode = useMemo(() => (canShowWelcome ? <WelcomeState agent={agent} /> : null), [canShowWelcome, agent]);
@@ -637,9 +640,31 @@ function ChatWorkspace(p: {
             ))}
           </div>
         )}
+        {agentUnavailable && (
+          <div className="mx-auto w-full max-w-220 shrink-0 px-6 pb-1">
+            <PageNote
+              title="当前专家不可用，无法继续发送消息"
+              description="该专家可能已归档、删除或不在可用列表中。"
+              action={
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => {
+                    resetWorkspace(null);
+                    void navigate({ to: '/chat', search: {}, replace: true });
+                  }}
+                >
+                  开始新对话
+                </Button>
+              }
+            />
+          </div>
+        )}
         <Composer
           agent={agent}
           enabled={agentId === null || agent !== null}
+          {...(agentUnavailable ? { placeholder: '所属专家不可用，无法继续发送' } : {})}
           send={stream.send}
           textareaRef={composerRef}
           welcome={showWelcome}

@@ -191,49 +191,29 @@ export function AgentsPage() {
         (!q || `${a.name} ${a.slug} ${a.description} ${a.role?.trim() || '通用助手'}`.toLowerCase().includes(q)),
     );
   }, [agents.data, lifecycle, status, role, hasRoleData, query]);
+  const drainAgents = Boolean(
+    query.trim() || role || (lifecycle === 'active' && status !== 'enabled') || (agents.data && filtered.length === 0),
+  );
+  useDrainPages({ ...agents, hasNextPage: drainAgents && agents.hasNextPage });
 
   const badgeAgent = badgeId ? ((agents.data ?? []).find((a) => a.id === badgeId) ?? null) : null;
-  const activeFilters = (
-    [
-      query.trim() && {
-        key: 'q',
-        label: '关键词',
-        value: query.trim(),
-        onRemove: () => setSearch({ q: undefined }, true),
-      },
-      lifecycle !== 'active' && {
-        key: 'lifecycle',
-        label: '生命周期',
-        value: lifecycle === 'archived' ? '已归档' : '已删除',
-        onRemove: () => setSearch({ lifecycle: undefined }),
-      },
-      lifecycle === 'active' &&
-        status !== 'enabled' && {
-          key: 'status',
-          label: '状态',
-          value: status === 'all' ? '全部' : '已停用',
-          onRemove: () => setSearch({ status: undefined }),
-        },
-      role && {
-        key: 'role',
-        label: '角色',
-        value: role,
-        onRemove: () => setSearch({ role: undefined }),
-      },
-      tag && {
-        key: 'tag',
-        label: '标签',
-        value: tag,
-        onRemove: () => setSearch({ tag: undefined }),
-      },
-      favoriteOnly && {
-        key: 'favorite',
-        label: '收藏',
-        value: '仅看收藏',
-        onRemove: () => setSearch({ favorite: undefined }),
-      },
-    ] as Array<EmptyFilterChip | false>
-  ).filter((x): x is EmptyFilterChip => Boolean(x));
+  const chip = (key: string, label: string, value: string | false, onRemove: () => void): EmptyFilterChip[] =>
+    value ? [{ key, label, value, onRemove }] : [];
+  const activeFilters: EmptyFilterChip[] = [
+    ...chip('q', '关键词', query.trim() || false, () => setSearch({ q: undefined }, true)),
+    ...chip('lifecycle', '生命周期', lifecycle !== 'active' && (lifecycle === 'archived' ? '已归档' : '已删除'), () =>
+      setSearch({ lifecycle: undefined }),
+    ),
+    ...chip(
+      'status',
+      '状态',
+      lifecycle === 'active' && status !== 'enabled' && (status === 'all' ? '全部' : '已停用'),
+      () => setSearch({ status: undefined }),
+    ),
+    ...chip('role', '角色', role || false, () => setSearch({ role: undefined })),
+    ...chip('tag', '标签', tag || false, () => setSearch({ tag: undefined })),
+    ...chip('favorite', '收藏', favoriteOnly && '仅看收藏', () => setSearch({ favorite: undefined })),
+  ];
 
   const hasFilter = Boolean(
     query.trim() || tag || favoriteOnly || role || (lifecycle === 'active' && status !== 'enabled'),
@@ -279,6 +259,9 @@ export function AgentsPage() {
     },
   ];
 
+  const track = (e: { currentTarget: HTMLElement }) => {
+    triggerRef.current = e.currentTarget;
+  };
   const toggleFavorite = (a: AgentSummary) => {
     if (pendingFavs.has(a.id)) return;
     setPendingFavs((p) => new Set(p).add(a.id));
@@ -407,7 +390,12 @@ export function AgentsPage() {
         </PageToolbar>
       </PageTopbar>
       <PageBody>
-        {agents.isPending && <LoadingState rows={4} layout="cards" />}
+        {(agents.isPending ||
+          (agents.data &&
+            agents.hasNextPage &&
+            !agents.isFetchNextPageError &&
+            filtered.length === 0 &&
+            !showCreateCards)) && <LoadingState rows={4} layout="cards" />}
         {agents.isError && !agents.isFetchNextPageError && (
           <ErrorState error={agents.error} onRetry={() => void agents.refetch()} />
         )}
@@ -603,15 +591,9 @@ export function AgentsPage() {
                               variant="ghost"
                               size="icon-sm"
                               aria-label={`操作 ${a.name}`}
-                              onFocus={(e) => {
-                                triggerRef.current = e.currentTarget;
-                              }}
-                              onPointerDown={(e) => {
-                                triggerRef.current = e.currentTarget;
-                              }}
-                              onClick={(e) => {
-                                triggerRef.current = e.currentTarget;
-                              }}
+                              onFocus={track}
+                              onPointerDown={track}
+                              onClick={track}
                             >
                               <EllipsisVertical />
                             </Button>
@@ -672,7 +654,7 @@ export function AgentsPage() {
             })}
           </ul>
         )}
-        <CursorListFooter query={agents} errorTitle="列表没有加载完" />
+        <CursorListFooter query={agents} autoDrain={drainAgents} errorTitle="列表没有加载完" />
       </PageBody>
 
       <Dialog open={badgeAgent !== null} onOpenChange={(open) => !open && setBadgeId(null)}>

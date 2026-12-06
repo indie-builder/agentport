@@ -925,48 +925,96 @@ function decodeImageCursor(raw: string): { u: string; d: string; n: string } | n
   return { u, d, n };
 }
 
+type ImageAssetRow = {
+  is_anchor: boolean;
+  document_id: string | null;
+  document_title: string | null;
+  version_id: string | null;
+  name: string | null;
+  mime_type: string | null;
+  page: string | null;
+  caption: string | null;
+  ocr_text: string | null;
+  updated_at: Date | string | null;
+  updated_at_cursor: string;
+};
+
+type ValidImageRow = ImageAssetRow & {
+  document_id: string;
+  document_title: string;
+  version_id: string;
+  name: string;
+  mime_type: string;
+  updated_at: Date | string;
+};
+
 export async function listImageAssets(db: Database, baseId: string, f: PageOptions & { q?: string } = {}) {
   const limit = pageLimit(f);
   const cursor = f.cursor == null ? null : decodeImageCursor(f.cursor);
   if (f.cursor != null && cursor === null) return null;
-  const qFilter = f.q
-    ? sql`and (x.name ilike ${containsPattern(f.q)} or x.caption ilike ${containsPattern(f.q)} or x.ocr_text ilike ${containsPattern(f.q)})`
+  const qWhere = f.q
+    ? sql`where (img->>'name' ilike ${containsPattern(f.q)} or ct.caption ilike ${containsPattern(f.q)} or ct.ocr_text ilike ${containsPattern(f.q)})`
     : sql``;
-  const imgChunk = (role: string) =>
-    sql`(select string_agg(c.content, E'\\n' order by c.ordinal) from knowledge_chunks c where c.version_id = v.id and c.kind = 'image' and c.enabled and c.metadata->'image'->>'name' = img->>'name' and c.metadata->>'imageRole' = ${role})`;
-  const images = sql`(
-    select d.id as document_id, d.title as document_title, v.id as version_id,
-      img->>'name' as name, img->>'mimeType' as mime_type, img->>'page' as page,
-      ${imgChunk('caption')} as caption, ${imgChunk('ocr')} as ocr_text,
-      d.updated_at as updated_at, ${C.cursorValueSql(sql`d.updated_at`)} as updated_at_cursor
-    from knowledge_documents d
-    join knowledge_document_versions v on v.id = d.current_version_id and v.document_id = d.id
-    cross join lateral jsonb_array_elements(v.images) as img
-    where d.base_id = ${baseId} and d.content_kind = 'document' and ${readableDocumentSql('d')}
-  ) x`;
-  let bound = sql`true`;
-  if (cursor) {
-    const [anc] = (await db.execute(sql`
-      select x.updated_at_cursor from ${images} where x.document_id = ${cursor.d} and x.name = ${cursor.n} ${qFilter} limit 1
-    `)) as { updated_at_cursor: string }[];
-    if (!anc) return null;
-    bound = sql`(x.updated_at, x.document_id, x.name) < (${anc.updated_at_cursor}::timestamptz, ${cursor.d}, ${cursor.n})`;
-  }
-  const rows = (await db.execute(sql`
-    select * from ${images} where ${bound} ${qFilter}
-    order by x.updated_at desc, x.document_id desc, x.name desc limit ${limit + 1}
-  `)) as Array<{
-    document_id: string;
-    document_title: string;
-    version_id: string;
-    name: string;
-    mime_type: string;
-    page: string | null;
-    caption: string | null;
-    ocr_text: string | null;
-    updated_at: Date | string;
-    updated_at_cursor: string;
-  }>;
+  const baseCtes = sql`
+    with docs as (
+      select d.id as document_id, d.title as document_title, v.id as version_id,
+        v.images, d.updated_at, ${C.cursorValueSql(sql`d.updated_at`)} as updated_at_cursor
+      from knowledge_documents d
+      join knowledge_document_versions v on v.id = d.current_version_id and v.document_id = d.id
+      where d.base_id = ${baseId} and d.content_kind = 'document' and ${readableDocumentSql('d')}
+        and v.images <> '[]'::jsonb
+    ),
+    chunk_text as (
+      select c.version_id,
+        c.metadata->'image'->>'name' as name,
+        string_agg(c.content, E'\\n' order by c.ordinal) filter (where c.metadata->>'imageRole' = 'caption') as caption,
+        string_agg(c.content, E'\\n' order by c.ordinal) filter (where c.metadata->>'imageRole' = 'ocr') as ocr_text
+      from knowledge_chunks c
+      where c.version_id in (select version_id from docs)
+        and c.kind = 'image' and c.enabled and c.metadata->>'imageRole' in ('caption', 'ocr')
+      group by c.version_id, c.metadata->'image'->>'name'
+    ),
+    imgs as (
+      select d.document_id, d.document_title, d.version_id,
+        img->>'name' as name, img->>'mimeType' as mime_type, img->>'page' as page,
+        ct.caption, ct.ocr_text, d.updated_at, d.updated_at_cursor
+      from docs d
+      cross join lateral jsonb_array_elements(d.images) as img
+      left join chunk_text ct on ct.version_id = d.version_id and ct.name = img->>'name'
+      ${qWhere}
+    )
+  `;
+  const rawRows = (await db.execute(
+    cursor
+      ? sql`
+          ${baseCtes},
+          anc as (select updated_at_cursor from imgs where document_id = ${cursor.d} and name = ${cursor.n} limit 1)
+          select true as is_anchor, null::text as document_id, null::text as document_title, null::text as version_id,
+            null::text as name, null::text as mime_type, null::text as page,
+            null::text as caption, null::text as ocr_text, null::timestamptz as updated_at, updated_at_cursor
+          from anc
+          union all
+          (
+            select false as is_anchor, x.document_id, x.document_title, x.version_id,
+              x.name, x.mime_type, x.page, x.caption, x.ocr_text, x.updated_at, x.updated_at_cursor
+            from imgs x
+            join anc on (x.updated_at, x.document_id, x.name) < (anc.updated_at_cursor::timestamptz, ${cursor.d}, ${cursor.n})
+            order by x.updated_at desc, x.document_id desc, x.name desc limit ${limit + 1}
+          )
+          order by is_anchor desc, updated_at desc, document_id desc, name desc
+        `
+      : sql`
+          ${baseCtes}
+          select false as is_anchor, x.document_id, x.document_title, x.version_id,
+            x.name, x.mime_type, x.page, x.caption, x.ocr_text, x.updated_at, x.updated_at_cursor
+          from imgs x
+          order by x.updated_at desc, x.document_id desc, x.name desc limit ${limit + 1}
+        `,
+  )) as ImageAssetRow[];
+  if (cursor && rawRows[0]?.is_anchor !== true) return null;
+  const rows = (cursor ? rawRows.slice(1) : rawRows).filter(
+    (r): r is ValidImageRow => !r.is_anchor && r.document_id !== null,
+  );
   const page = rows.slice(0, limit);
   const last = rows.length > limit ? page.at(-1) : undefined;
   return {

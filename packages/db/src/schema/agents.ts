@@ -73,10 +73,7 @@ export const skillFiles = pgTable(
     content: text('content').notNull().default(''),
     ...createdAtCol(),
   },
-  (t) => [
-    uniqueIndex('skill_files_skill_path_idx').on(t.skillId, t.path),
-    index('skill_files_skill_idx').on(t.skillId),
-  ],
+  (t) => [uniqueIndex('skill_files_skill_path_idx').on(t.skillId, t.path)],
 );
 
 export const plugins = pgTable(
@@ -110,10 +107,7 @@ export const pluginFiles = pgTable(
     executable: boolean('executable').notNull().default(false),
     ...createdAtCol(),
   },
-  (t) => [
-    uniqueIndex('plugin_files_plugin_path_idx').on(t.pluginId, t.path),
-    index('plugin_files_plugin_idx').on(t.pluginId),
-  ],
+  (t) => [uniqueIndex('plugin_files_plugin_path_idx').on(t.pluginId, t.path)],
 );
 
 export const agents = pgTable(
@@ -184,7 +178,7 @@ export const agentFavorites = pgTable(
     agentId: fk('agent_id', () => agents.id),
     ...createdAtCol(),
   },
-  (t) => [primaryKey({ columns: [t.businessId, t.agentId] }), index('agent_favorites_business_idx').on(t.businessId)],
+  (t) => [primaryKey({ columns: [t.businessId, t.agentId] })],
 );
 
 export const agentSkills = pgTable(
@@ -214,10 +208,7 @@ export const agentRules = pgTable(
     globs: text('globs').notNull().default(''),
     ...timestamps(),
   },
-  (t) => [
-    uniqueIndex('agent_rules_agent_slug_idx').on(t.agentId, t.slug),
-    index('agent_rules_agent_idx').on(t.agentId),
-  ],
+  (t) => [uniqueIndex('agent_rules_agent_slug_idx').on(t.agentId, t.slug)],
 );
 
 export const agentOutputStyles = pgTable(
@@ -249,10 +240,7 @@ export const agentWorkflows = pgTable(
     content: text('content').notNull(),
     ...timestamps(),
   },
-  (t) => [
-    uniqueIndex('agent_workflows_agent_slug_idx').on(t.agentId, t.slug),
-    index('agent_workflows_agent_idx').on(t.agentId),
-  ],
+  (t) => [uniqueIndex('agent_workflows_agent_slug_idx').on(t.agentId, t.slug)],
 );
 
 export const agentHookFiles = pgTable(
@@ -265,10 +253,7 @@ export const agentHookFiles = pgTable(
     executable: boolean('executable').notNull().default(false),
     ...timestamps(),
   },
-  (t) => [
-    uniqueIndex('agent_hook_files_agent_path_idx').on(t.agentId, t.path),
-    index('agent_hook_files_agent_idx').on(t.agentId),
-  ],
+  (t) => [uniqueIndex('agent_hook_files_agent_path_idx').on(t.agentId, t.path)],
 );
 
 export const agentServers = pgTable(

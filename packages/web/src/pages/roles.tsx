@@ -46,11 +46,7 @@ const formSchema = z
     for (const idxs of seen.values()) {
       if (idxs.length > 1)
         for (const i of idxs)
-          ctx.addIssue({
-            code: 'custom',
-            path: ['roles', i, 'name'],
-            message: '角色名称不能重复。',
-          });
+          ctx.addIssue({ code: 'custom', path: ['roles', i, 'name'], message: '角色名称不能重复。' });
     }
   });
 
@@ -203,7 +199,9 @@ export function RolesPage() {
   const [error, setError] = React.useState<string | null>(null);
   const [modal, setModal] = React.useState<Modal>(null);
   const [addingRole, setAddingRole] = React.useState(false);
-  if (modal) lastModal.current = modal;
+  React.useEffect(() => {
+    if (modal) lastModal.current = modal;
+  }, [modal]);
 
   const query = search.q ?? '';
   const perms = catalog.data?.permissions ?? NO_PERMS;

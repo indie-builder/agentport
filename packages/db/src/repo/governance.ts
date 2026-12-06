@@ -26,7 +26,7 @@ import { and, asc, count, desc, eq, getTableColumns, gte, inArray, lt, ne, or, s
 import type { Database, DbHandle, Transaction } from '../client.js';
 import { newId } from '../id.js';
 import * as S from '../schema.js';
-import { getAgentRelation, getIdentity, getUserAccess, hasBusinessHistory } from './access.js';
+import { findMissingBusinessIds, getAgentRelation, getIdentity, getUserAccess, hasBusinessHistory } from './access.js';
 import * as C from './crud.js';
 import { createNotification, type CursorPage, cursorValueSql, keysetPage, type LoadArgs } from './crud.js';
 import { ilikeContains } from './like.js';
@@ -48,9 +48,8 @@ const {
   servers: sv,
 } = S;
 
-export { resourceTables } from './crud.js';
-
-const { resourceTables } = C;
+const { resourceTables, listAlertRecipientBusinessIds } = C;
+export { listAlertRecipientBusinessIds, resourceTables };
 
 // ── Resources & Grants ────────────────────────────────────────────────────────
 
@@ -86,6 +85,14 @@ export async function listGovernanceResources(
   );
 }
 
+const withAccount = <
+  T extends { businessId: string; name: string | null; userId: string | null; disabled: boolean | null },
+>({
+  userId,
+  disabled,
+  ...r
+}: T) => ({ ...r, name: r.name ?? r.businessId, accountActive: userId !== null && disabled === false });
+
 export async function listResourceGrants(db: DbHandle, kind: ResourceKind, resourceId: string) {
   const rows = await db
     .select({
@@ -98,11 +105,7 @@ export async function listResourceGrants(db: DbHandle, kind: ResourceKind, resou
     .leftJoin(au, eq(au.businessId, rg.businessId))
     .where(and(eq(rg.resourceKind, kind), eq(rg.resourceId, resourceId)))
     .orderBy(asc(rg.businessId));
-  return rows.map(({ userId, disabled, ...r }) => ({
-    ...r,
-    name: r.name ?? r.businessId,
-    accountActive: userId !== null && disabled === false,
-  }));
+  return rows.map(withAccount);
 }
 
 export function upsertResourceGrant(db: Database, i: ResourceGrantInput) {
@@ -161,14 +164,7 @@ const toDepartment = (
   ...r,
   createdAt: r.createdAt.toISOString(),
   updatedAt: r.updatedAt.toISOString(),
-  members: members
-    .filter((m) => m.departmentId === r.id)
-    .map((m) => ({
-      businessId: m.businessId,
-      name: m.name ?? m.businessId,
-      isManager: m.isManager,
-      accountActive: m.userId !== null && m.disabled === false,
-    })),
+  members: members.filter((m) => m.departmentId === r.id).map(({ departmentId: _, ...m }) => withAccount(m)),
 });
 
 export async function listDepartments(
@@ -226,19 +222,29 @@ export async function deleteDepartment(db: Database, id: string) {
 }
 
 export async function setDepartmentMembers(db: Database, id: string, i: DepartmentMembersInput) {
-  await db.transaction(async (tx) => {
-    if (!(await C.forUpd(tx, dep, eq(dep.id, id)))) fail('NOT_FOUND', '部门不存在');
-    const ids = i.members.map((m) => m.businessId);
-    if (new Set(ids).size !== ids.length) fail('INVALID_INPUT', '部门成员不能重复');
-    if ((await Promise.all(ids.map((b) => hasBusinessHistory(tx, b)))).some((ok) => !ok))
-      fail('INVALID_INPUT', '成员必须是已登记的业务身份');
-    await tx.delete(dm).where(eq(dm.departmentId, id));
-    if (ids.length > 0) {
-      await tx.delete(dm).where(inArray(dm.businessId, ids));
-      await tx.insert(dm).values(i.members.map((m) => ({ departmentId: id, ...m })));
-    }
-    await tx.update(dep).set({ updatedAt: new Date() }).where(eq(dep.id, id));
-  });
+  const members = [...i.members].sort((a, b) =>
+    a.businessId < b.businessId ? -1 : a.businessId > b.businessId ? 1 : 0,
+  );
+  const ids = members.map((m) => m.businessId);
+  if (new Set(ids).size !== ids.length) fail('INVALID_INPUT', '部门成员不能重复');
+  await C.rethrowUnique(
+    () =>
+      db.transaction(async (tx) => {
+        if (!(await C.forUpd(tx, dep, eq(dep.id, id)))) fail('NOT_FOUND', '部门不存在');
+        if ((await findMissingBusinessIds(tx, ids)).length > 0) fail('INVALID_INPUT', '成员必须是已登记的业务身份');
+        await tx.delete(dm).where(eq(dm.departmentId, id));
+        if (ids.length > 0) {
+          await tx.delete(dm).where(inArray(dm.businessId, ids));
+          await tx.insert(dm).values(members.map((m) => ({ departmentId: id, ...m })));
+        }
+        await tx.update(dep).set({ updatedAt: new Date() }).where(eq(dep.id, id));
+      }),
+    (err) => {
+      if (C.isPgConstraint(err, ['23505'], 'department_members_business_idx'))
+        fail('CONFLICT', '部分成员刚被分配到其他部门，请刷新后重试');
+      throw err;
+    },
+  );
   const d = await getDepartmentById(db, id);
   if (!d) fail('NOT_FOUND', '部门不存在');
   return d;
@@ -258,26 +264,54 @@ function monthWindow(now = new Date()) {
   };
 }
 
-async function budgetScopeName(db: DbHandle, kind: BudgetScopeKind, id: string) {
-  if (kind === 'user') return (await getIdentity(db, id))?.name ?? null;
-  const t = kind === 'department' ? dep : kind === 'agent' ? ag : resourceTables[kind];
-  const [row] = await db.select({ name: t.name }).from(t).where(eq(t.id, id)).limit(1);
-  return row?.name ?? null;
+const scopeTable = (kind: Exclude<BudgetScopeKind, 'user'>) =>
+  kind === 'department' ? dep : kind === 'agent' ? ag : resourceTables[kind];
+
+async function budgetScopeNames(db: DbHandle, kind: BudgetScopeKind, ids: string[]) {
+  const uniq = [...new Set(ids)];
+  if (uniq.length === 0) return new Map<string, string>();
+  const rows =
+    kind === 'user'
+      ? await db.select({ id: au.businessId, name: au.name }).from(au).where(inArray(au.businessId, uniq))
+      : await db
+          .select({ id: scopeTable(kind).id, name: scopeTable(kind).name })
+          .from(scopeTable(kind))
+          .where(inArray(scopeTable(kind).id, uniq));
+  return new Map(rows.map((r) => [r.id, r.name]));
 }
 
-async function usedBudget(db: DbHandle, kind: BudgetScopeKind, id: string) {
-  if (kind === 'knowledge_base') return C.countWhere(db, kd, eq(kd.baseId, id));
-  const { since, until } = monthWindow();
-  if (kind === 'data_domain')
-    return C.countWhere(db, ddql, eq(ddql.dataDomainId, id), gte(ddql.createdAt, since), lt(ddql.createdAt, until));
-  const scope =
-    kind === 'agent' ? eq(ar.agentId, id) : kind === 'user' ? eq(ar.initiatedBy, id) : eq(ar.departmentId, id);
-  const [r] = await db
-    .select({ used: sql<number>`coalesce(sum(${ar.costUsd}),0)::float` })
-    .from(ar)
-    .where(and(scope, gte(ar.startedAt, since), lt(ar.startedAt, until)));
-  return r?.used ?? 0;
+async function budgetScopeName(db: DbHandle, kind: BudgetScopeKind, id: string) {
+  if (kind === 'user') return (await getIdentity(db, id))?.name ?? null;
+  return (await budgetScopeNames(db, kind, [id])).get(id) ?? null;
 }
+
+async function usedBudgets(db: DbHandle, kind: BudgetScopeKind, ids: string[]) {
+  const uniq = [...new Set(ids)];
+  if (uniq.length === 0) return new Map<string, number>();
+  const { since, until } = monthWindow();
+  if (kind === 'knowledge_base' || kind === 'data_domain') {
+    const [tbl, idCol, extra] =
+      kind === 'knowledge_base'
+        ? ([kd, kd.baseId, undefined] as const)
+        : ([ddql, ddql.dataDomainId, and(gte(ddql.createdAt, since), lt(ddql.createdAt, until))] as const);
+    const rows = await db
+      .select({ id: idCol, used: count() })
+      .from(tbl)
+      .where(and(inArray(idCol, uniq), extra))
+      .groupBy(idCol);
+    return new Map(rows.map((r) => [r.id, Number(r.used)]));
+  }
+  const col = kind === 'agent' ? ar.agentId : kind === 'user' ? ar.initiatedBy : ar.departmentId;
+  const rows = await db
+    .select({ id: col, used: sql<number>`coalesce(sum(${ar.costUsd}),0)::float` })
+    .from(ar)
+    .where(and(inArray(col, uniq), gte(ar.startedAt, since), lt(ar.startedAt, until)))
+    .groupBy(col);
+  return new Map(rows.flatMap((r) => (r.id === null ? [] : [[r.id, r.used]])));
+}
+
+const usedBudget = async (db: DbHandle, kind: BudgetScopeKind, id: string) =>
+  (await usedBudgets(db, kind, [id])).get(id) ?? 0;
 
 const formatBudget = (r: typeof bl.$inferSelect, scopeName: string, used: number) => ({
   ...r,
@@ -307,15 +341,23 @@ export async function listBudgetStatuses(db: DbHandle, i: { cursor?: string | un
         .limit(limit),
   });
   if (!page) return null;
+  const namesByKind = new Map<BudgetScopeKind, Map<string, string>>();
+  const usedByKind = new Map<BudgetScopeKind, Map<string, number>>();
+  await Promise.all(
+    [...Map.groupBy(page.items, (r) => r.scopeKind)].map(async ([kind, rows]) => {
+      const ids = rows.map((r) => r.scopeId);
+      const [names, used] = await Promise.all([budgetScopeNames(db, kind, ids), usedBudgets(db, kind, ids)]);
+      namesByKind.set(kind, names);
+      usedByKind.set(kind, used);
+    }),
+  );
   return {
-    items: await Promise.all(
-      page.items.map(async ({ cursorValue: _, ...r }) => {
-        const [name, used] = await Promise.all([
-          budgetScopeName(db, r.scopeKind, r.scopeId),
-          usedBudget(db, r.scopeKind, r.scopeId),
-        ]);
-        return formatBudget(r, name ?? r.scopeId, used);
-      }),
+    items: page.items.map(({ cursorValue: _, ...r }) =>
+      formatBudget(
+        r,
+        namesByKind.get(r.scopeKind)?.get(r.scopeId) ?? r.scopeId,
+        usedByKind.get(r.scopeKind)?.get(r.scopeId) ?? 0,
+      ),
     ),
     nextCursor: page.nextCursor,
   };
@@ -325,14 +367,8 @@ export async function upsertBudget(db: Database, i: BudgetInput) {
   const expected =
     i.scopeKind === 'knowledge_base' ? 'documents' : i.scopeKind === 'data_domain' ? 'queries_month' : 'cost_usd_month';
   if (i.metric !== expected) fail('INVALID_INPUT', '预算范围与指标不匹配');
-  if (
-    !Number.isFinite(i.limitValue) ||
-    i.limitValue < 0 ||
-    !Number.isFinite(i.alertRatio) ||
-    i.alertRatio < 0 ||
-    i.alertRatio > 1
-  )
-    fail('INVALID_INPUT', '预算限额或告警比例无效');
+  const okNum = (v: number, max = Infinity) => Number.isFinite(v) && v >= 0 && v <= max;
+  if (!okNum(i.limitValue) || !okNum(i.alertRatio, 1)) fail('INVALID_INPUT', '预算限额或告警比例无效');
   const scopeName = await budgetScopeName(db, i.scopeKind, i.scopeId);
   if (scopeName === null) fail('INVALID_INPUT', '预算范围不存在');
   const values = {
@@ -443,55 +479,37 @@ async function notifyBudget(db: Database, kind: BudgetScopeKind, id: string) {
   if (used < limit * Number(row.alertRatio)) return;
   const tier = used >= limit ? 'exceeded' : 'alert';
   const name = (await budgetScopeName(db, kind, id)) ?? id;
-  const [admins, managers, owners] = await Promise.all([
-    listAlertRecipientBusinessIds(db),
+  const extraQ =
     kind === 'department'
       ? db
           .select({ businessId: dm.businessId })
           .from(dm)
           .innerJoin(au, eq(au.businessId, dm.businessId))
           .where(and(eq(dm.departmentId, id), eq(dm.isManager, true), eq(au.disabled, false)))
-      : Promise.resolve([]),
-    kind === 'knowledge_base' || kind === 'data_domain'
-      ? db
-          .select({ businessId: au.businessId })
-          .from(resourceTables[kind])
-          .innerJoin(au, eq(au.businessId, resourceTables[kind].ownerBusinessId))
-          .where(and(eq(resourceTables[kind].id, id), eq(au.disabled, false)))
-      : Promise.resolve([]),
-  ]);
-  const recipients = new Set([
-    ...admins,
-    ...managers.map((m) => m.businessId),
-    ...owners.map((o) => o.businessId),
-    ...(kind === 'user' ? [id] : []),
-  ]);
+      : kind === 'knowledge_base' || kind === 'data_domain'
+        ? db
+            .select({ businessId: au.businessId })
+            .from(resourceTables[kind])
+            .innerJoin(au, eq(au.businessId, resourceTables[kind].ownerBusinessId))
+            .where(and(eq(resourceTables[kind].id, id), eq(au.disabled, false)))
+        : Promise.resolve([]);
+  const [admins, extra] = await Promise.all([listAlertRecipientBusinessIds(db), extraQ]);
+  const recipients = new Set([...admins, ...extra.map((e) => e.businessId), ...(kind === 'user' ? [id] : [])]);
   const sourceId = `budget:${kind}:${id}:${row.metric}:${monthWindow().key}:${tier}`;
+  const payload = JSON.stringify({ kind, scopeId: id, name, used, limit, metric: row.metric, tier });
+  const title = `${SCOPE_LABELS[kind]}${tier === 'exceeded' ? '预算或配额已用尽' : '预算或配额即将用尽'}`;
   await Promise.all(
     [...recipients].map((businessId) =>
       db.transaction(async (tx) => {
         await createNotification(tx, {
           businessId,
           kind: 'budget_alert',
-          title: `${SCOPE_LABELS[kind]}${tier === 'exceeded' ? '预算或配额已用尽' : '预算或配额即将用尽'}`,
+          title,
           body: `「${name}」已使用 ${used}，限额 ${limit}`,
           link: '/governance?tab=budgets',
           sourceId,
         });
-        await enqueueWebhookEvent(tx, {
-          eventType: 'budget.alert',
-          sourceId,
-          ownerBusinessId: businessId,
-          payload: JSON.stringify({
-            kind,
-            scopeId: id,
-            name,
-            used,
-            limit,
-            metric: row.metric,
-            tier,
-          }),
-        });
+        await enqueueWebhookEvent(tx, { eventType: 'budget.alert', sourceId, ownerBusinessId: businessId, payload });
       }),
     ),
   );
@@ -546,20 +564,15 @@ export async function handoverChecklist(db: DbHandle, businessId: string) {
     runtimeEnvironments: resourceRows[5] ?? [],
     schedules,
   };
+  const counts = Object.fromEntries(Object.entries(items).map(([k, v]) => [k, v.length])) as Record<
+    keyof typeof items,
+    number
+  >;
   return {
     businessId,
     name: identity.name,
     status: account ? (account.disabled ? ('disabled' as const) : ('active' as const)) : ('deleted' as const),
-    counts: {
-      agents: items.agents.length,
-      knowledgeBases: items.knowledgeBases.length,
-      dataDomains: items.dataDomains.length,
-      skills: items.skills.length,
-      servers: items.servers.length,
-      plugins: items.plugins.length,
-      runtimeEnvironments: items.runtimeEnvironments.length,
-      schedules: items.schedules.length,
-    },
+    counts,
     items,
     departments,
   };
@@ -629,7 +642,7 @@ export function transferAll(
     );
     if (schedOk.some((ok) => !ok)) fail('INVALID_INPUT', '接收人缺少执行待转定时任务所需的专家权限');
     const owner = { ownerBusinessId: toBusinessId, updatedAt: new Date() };
-    const byKind: Record<ResourceKind, string[]> = {
+    const byKind = {
       knowledge_base: baseIds,
       data_domain: domainIds,
       skill: cl.items.skills.map((r) => r.id),
@@ -639,16 +652,7 @@ export function transferAll(
     };
     const [agentCnt, resCnts, schedCnt] = await Promise.all([
       cl.items.agents.length
-        ? C.updateCount(
-            tx,
-            ag,
-            owner,
-            eq(ag.ownerBusinessId, fromBusinessId),
-            inArray(
-              ag.id,
-              cl.items.agents.map((r) => r.id),
-            ),
-          )
+        ? C.updateCount(tx, ag, owner, eq(ag.ownerBusinessId, fromBusinessId), inArray(ag.id, [...movedAgents]))
         : Promise.resolve(0),
       Promise.all(
         (Object.entries(resourceTables) as [ResourceKind, (typeof resourceTables)[ResourceKind]][]).map(
@@ -716,75 +720,75 @@ export async function costSummary(db: DbHandle, i: { days: number; groupBy: Cost
 }
 
 export async function getAlertSettings(db: DbHandle): Promise<AlertSettings> {
-  const r = await C.getById(db, ps, 'singleton');
+  const [r, d] = [await C.getById(db, ps, 'singleton'), ALERT_DEFAULTS];
   return {
     runFailures: {
-      enabled: r?.alertRunFailuresEnabled ?? ALERT_DEFAULTS.runFailures.enabled,
-      threshold: r?.alertRunFailuresThreshold ?? ALERT_DEFAULTS.runFailures.threshold,
-      windowMinutes: r?.alertRunFailuresWindowMinutes ?? ALERT_DEFAULTS.runFailures.windowMinutes,
+      enabled: r?.alertRunFailuresEnabled ?? d.runFailures.enabled,
+      threshold: r?.alertRunFailuresThreshold ?? d.runFailures.threshold,
+      windowMinutes: r?.alertRunFailuresWindowMinutes ?? d.runFailures.windowMinutes,
     },
     queueFailed: {
-      enabled: r?.alertQueueFailedEnabled ?? ALERT_DEFAULTS.queueFailed.enabled,
-      threshold: r?.alertQueueFailedThreshold ?? ALERT_DEFAULTS.queueFailed.threshold,
+      enabled: r?.alertQueueFailedEnabled ?? d.queueFailed.enabled,
+      threshold: r?.alertQueueFailedThreshold ?? d.queueFailed.threshold,
     },
     queueWaiting: {
-      enabled: r?.alertQueueWaitingEnabled ?? ALERT_DEFAULTS.queueWaiting.enabled,
-      threshold: r?.alertQueueWaitingThreshold ?? ALERT_DEFAULTS.queueWaiting.threshold,
+      enabled: r?.alertQueueWaitingEnabled ?? d.queueWaiting.enabled,
+      threshold: r?.alertQueueWaitingThreshold ?? d.queueWaiting.threshold,
     },
     updatedAt: r?.updatedAt.toISOString() ?? new Date(0).toISOString(),
   };
 }
 
+async function upsertPlatformSingleton(db: Database, values: Partial<typeof ps.$inferInsert>, updatedBy?: string) {
+  const row = { ...values, updatedAt: new Date(), ...(updatedBy !== undefined ? { updatedBy } : {}) };
+  await C.upsertOne(db, ps, { id: 'singleton', ...row }, ps.id, row);
+}
+
 export async function updateAlertSettings(db: Database, i: AlertSettings, updatedBy?: string) {
-  const values = {
-    alertRunFailuresEnabled: i.runFailures.enabled,
-    alertRunFailuresThreshold: i.runFailures.threshold,
-    alertRunFailuresWindowMinutes: i.runFailures.windowMinutes,
-    alertQueueFailedEnabled: i.queueFailed.enabled,
-    alertQueueFailedThreshold: i.queueFailed.threshold,
-    alertQueueWaitingEnabled: i.queueWaiting.enabled,
-    alertQueueWaitingThreshold: i.queueWaiting.threshold,
-    updatedAt: new Date(),
-    ...(updatedBy !== undefined ? { updatedBy } : {}),
-  };
-  await C.upsertOne(db, ps, { id: 'singleton', ...values }, ps.id, values);
+  await upsertPlatformSingleton(
+    db,
+    {
+      alertRunFailuresEnabled: i.runFailures.enabled,
+      alertRunFailuresThreshold: i.runFailures.threshold,
+      alertRunFailuresWindowMinutes: i.runFailures.windowMinutes,
+      alertQueueFailedEnabled: i.queueFailed.enabled,
+      alertQueueFailedThreshold: i.queueFailed.threshold,
+      alertQueueWaitingEnabled: i.queueWaiting.enabled,
+      alertQueueWaitingThreshold: i.queueWaiting.threshold,
+    },
+    updatedBy,
+  );
   return getAlertSettings(db);
 }
 
 export async function getSloSettings(db: DbHandle): Promise<SloSettings> {
-  const r = await C.getById(db, ps, 'singleton');
+  const [r, s] = [await C.getById(db, ps, 'singleton'), SLO_DEFAULTS];
   return {
-    enabled: r?.sloEnabled ?? SLO_DEFAULTS.enabled,
-    windowMinutes: r?.sloWindowMinutes ?? SLO_DEFAULTS.windowMinutes,
-    runSuccessTarget:
-      r?.sloRunSuccessTarget === undefined ? SLO_DEFAULTS.runSuccessTarget : Number(r.sloRunSuccessTarget),
-    runP95LatencyMs: r?.sloRunP95LatencyMs ?? SLO_DEFAULTS.runP95LatencyMs,
-    queueOldestWaitMs: r?.sloQueueOldestWaitMs ?? SLO_DEFAULTS.queueOldestWaitMs,
+    enabled: r?.sloEnabled ?? s.enabled,
+    windowMinutes: r?.sloWindowMinutes ?? s.windowMinutes,
+    runSuccessTarget: r?.sloRunSuccessTarget === undefined ? s.runSuccessTarget : Number(r.sloRunSuccessTarget),
+    runP95LatencyMs: r?.sloRunP95LatencyMs ?? s.runP95LatencyMs,
+    queueOldestWaitMs: r?.sloQueueOldestWaitMs ?? s.queueOldestWaitMs,
     providerErrorRateTarget:
-      r?.sloProviderErrorRateTarget === undefined
-        ? SLO_DEFAULTS.providerErrorRateTarget
-        : Number(r.sloProviderErrorRateTarget),
+      r?.sloProviderErrorRateTarget === undefined ? s.providerErrorRateTarget : Number(r.sloProviderErrorRateTarget),
   };
 }
 
 export async function updateSloSettings(db: Database, i: SloSettings, updatedBy?: string): Promise<SloSettings> {
-  const values = {
-    sloEnabled: i.enabled,
-    sloWindowMinutes: i.windowMinutes,
-    sloRunSuccessTarget: String(i.runSuccessTarget),
-    sloRunP95LatencyMs: i.runP95LatencyMs,
-    sloQueueOldestWaitMs: i.queueOldestWaitMs,
-    sloProviderErrorRateTarget: String(i.providerErrorRateTarget),
-    updatedAt: new Date(),
-    ...(updatedBy !== undefined ? { updatedBy } : {}),
-  };
-  await C.upsertOne(db, ps, { id: 'singleton', ...values }, ps.id, values);
+  await upsertPlatformSingleton(
+    db,
+    {
+      sloEnabled: i.enabled,
+      sloWindowMinutes: i.windowMinutes,
+      sloRunSuccessTarget: String(i.runSuccessTarget),
+      sloRunP95LatencyMs: i.runP95LatencyMs,
+      sloQueueOldestWaitMs: i.queueOldestWaitMs,
+      sloProviderErrorRateTarget: String(i.providerErrorRateTarget),
+    },
+    updatedBy,
+  );
   return getSloSettings(db);
 }
-
-export { listAlertRecipientBusinessIds } from './crud.js';
-
-const { listAlertRecipientBusinessIds } = C;
 
 export const countRecentFailedRuns = (db: DbHandle, since: Date) =>
   C.countWhere(db, ar, inArray(ar.status, [...FAILED_RUN_STATUSES]), gte(ar.endedAt, since));
