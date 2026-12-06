@@ -1,7 +1,7 @@
 import { appendStreamEvent, isRetryableFailure, RunFailure } from '@agentport/core';
 import * as S from '@agentport/shared';
 import { RedisClient } from 'bun';
-import { Deferred, Effect, Exit, type Scope } from 'effect';
+import { Deferred, Effect, Exit } from 'effect';
 import type { Logger } from 'pino';
 
 import { SandboxCleanupError } from './sandbox/docker.js';
@@ -19,6 +19,7 @@ interface SandboxRunInput {
   lease: SessionSandboxLease;
   env: Record<string, string>;
   signal?: AbortSignal;
+  cancel?: RunCancelHandle;
   logger: Logger;
   questions?: {
     request(
@@ -305,8 +306,36 @@ function getCancelSub(logger: Logger) {
   return sub;
 }
 
-export const publishRun = (runId: string, event: S.ChatEvent, logger: Logger) =>
-  appendStreamEvent(getPub(logger), S.runStreamKey(runId), event);
+const RUN_STREAM_TTL_INTERVAL = 64;
+const RUN_STREAM_COUNT_MAX = 4096;
+const ALWAYS_REFRESH_EVENTS = new Set<S.ChatEvent['type']>([
+  'run_started',
+  'run_finished',
+  'replay_truncated',
+  'run_unavailable',
+  'error',
+  'run_warning',
+]);
+const runStreamCounts = new Map<string, number>();
+
+function shouldRefreshRunStreamTtl(runId: string, event: S.ChatEvent): boolean {
+  const count = runStreamCounts.get(runId) ?? 0;
+  if (event.type === 'run_finished') {
+    runStreamCounts.delete(runId);
+    return true;
+  }
+  if (!runStreamCounts.has(runId) && runStreamCounts.size >= RUN_STREAM_COUNT_MAX) {
+    const oldest = runStreamCounts.keys().next().value;
+    if (oldest !== undefined) runStreamCounts.delete(oldest);
+  }
+  runStreamCounts.set(runId, count + 1);
+  return count === 0 || count % RUN_STREAM_TTL_INTERVAL === 0 || ALWAYS_REFRESH_EVENTS.has(event.type);
+}
+
+export const publishRun = (runId: string, event: S.ChatEvent, logger: Logger, opts?: { refreshTtl?: boolean }) =>
+  appendStreamEvent(getPub(logger), S.runStreamKey(runId), event, {
+    refreshTtl: opts?.refreshTtl ?? shouldRefreshRunStreamTtl(runId, event),
+  });
 export const clearRunCancel = async (runId: string, logger: Logger) => {
   await getPub(logger).send('DEL', [S.runCancelKey(runId)]);
 };
@@ -335,6 +364,7 @@ export async function closeRunnerClient() {
   const clients = [publisher, cancelSub];
   publisher = cancelSub = undefined;
   cancelHandlers.clear();
+  runStreamCounts.clear();
   for (const c of clients) {
     if (!c) continue;
     c.onclose = () => undefined;
@@ -342,39 +372,90 @@ export async function closeRunnerClient() {
   }
 }
 
-function subscribeCancel(
+export interface RunCancelHandle {
+  readonly ready: Promise<void>;
+  readonly isCancelled: boolean;
+  onCancel(fn: () => void): () => void;
+  close(): void;
+}
+
+export function openRunCancel(runId: string, logger: Logger, signal?: AbortSignal): RunCancelHandle {
+  const [redis, ch, listeners] = [getCancelSub(logger), S.runCancelKey(runId), new Set<() => void>()];
+  let [cancelled, closed] = [Boolean(signal?.aborted), false];
+  const trigger = () => {
+    if (cancelled || closed) return;
+    cancelled = true;
+    const cbs = Array.from(listeners);
+    listeners.clear();
+    for (const fn of cbs) fn();
+  };
+  const subFn = (_m: string, got: string) => {
+    if (got === ch) trigger();
+  };
+  const set = cancelHandlers.get(ch) ?? new Set();
+  set.add(subFn);
+  cancelHandlers.set(ch, set);
+  signal?.addEventListener('abort', trigger, { once: true });
+
+  const ready = (async () => {
+    await redis.subscribe(ch, subFn);
+    if (!closed && (await getPub(logger).exists(ch))) trigger();
+  })();
+  ready.catch(() => undefined);
+
+  return {
+    ready,
+    get isCancelled() {
+      return cancelled || Boolean(signal?.aborted);
+    },
+    onCancel(fn: () => void) {
+      if (cancelled || signal?.aborted) {
+        cancelled = true;
+        fn();
+        return () => undefined;
+      }
+      listeners.add(fn);
+      return () => void listeners.delete(fn);
+    },
+    close() {
+      if (closed) return;
+      closed = true;
+      listeners.clear();
+      const s = cancelHandlers.get(ch);
+      s?.delete(subFn);
+      if (s?.size === 0) cancelHandlers.delete(ch);
+      signal?.removeEventListener('abort', trigger);
+      void Promise.resolve()
+        .then(() => redis.unsubscribe(ch, subFn))
+        .catch((err) => logger.warn({ err, runId }, 'cancel unsubscribe failed'));
+    },
+  };
+}
+
+function watchRunCancel(
   runId: string,
   logger: Logger,
   onCancel: () => void,
   signal?: AbortSignal,
-): Effect.Effect<void, RunFailure, Scope.Scope> {
-  return Effect.gen(function* () {
-    const [redis, ch] = [getCancelSub(logger), S.runCancelKey(runId)];
-    const fn = (_m: string, got: string) => {
-      if (got === ch) onCancel();
-    };
-    yield* Effect.acquireRelease(
+  external?: RunCancelHandle,
+) {
+  return Effect.acquireRelease(
+    Effect.sync(() => {
+      const handle = external ?? openRunCancel(runId, logger, signal);
+      const unsub = handle.onCancel(onCancel);
+      if (external && signal) {
+        signal.addEventListener('abort', onCancel, { once: true });
+        if (signal.aborted) onCancel();
+      }
+      return { handle, unsub };
+    }),
+    ({ handle, unsub }) =>
       Effect.sync(() => {
-        const set = cancelHandlers.get(ch) ?? new Set();
-        set.add(fn);
-        cancelHandlers.set(ch, set);
-        signal?.addEventListener('abort', onCancel, { once: true });
-        if (signal?.aborted) onCancel();
+        unsub();
+        if (external && signal) signal.removeEventListener('abort', onCancel);
+        if (!external) handle.close();
       }),
-      () =>
-        Effect.sync(() => {
-          const set = cancelHandlers.get(ch);
-          set?.delete(fn);
-          if (set?.size === 0) cancelHandlers.delete(ch);
-          signal?.removeEventListener('abort', onCancel);
-          void Promise.resolve()
-            .then(() => redis.unsubscribe(ch, fn))
-            .catch((err) => logger.warn({ err, runId }, 'cancel unsubscribe failed'));
-        }),
-    );
-    yield* Effect.tryPromise({ try: () => redis.subscribe(ch, fn), catch: infraErr });
-    if (yield* Effect.tryPromise({ try: () => getPub(logger).exists(ch), catch: infraErr })) onCancel();
-  });
+  ).pipe(Effect.map(({ handle }) => handle));
 }
 
 export function acquireSessionSandbox(
@@ -383,6 +464,7 @@ export function acquireSessionSandbox(
   spec: SessionSandboxSpec,
   signal: AbortSignal,
   logger: Logger,
+  externalCancel?: RunCancelHandle,
 ): Promise<SessionSandboxLease> {
   const msgOf = (t: boolean) =>
     t ? `sandbox acquire timed out after ${ACQUIRE_MS}ms` : 'cancelled during sandbox acquire';
@@ -391,16 +473,17 @@ export function acquireSessionSandbox(
       Effect.gen(function* () {
         const cancelled = yield* Deferred.make<void>();
         const aborter = new AbortController();
-        const isC = () => Deferred.isDoneUnsafe(cancelled) || signal.aborted;
         const onCancel = () => {
           Deferred.doneUnsafe(cancelled, Exit.succeed(undefined));
           aborter.abort();
         };
+        const handle = yield* watchRunCancel(runId, logger, onCancel, signal, externalCancel);
+        const isC = () => Deferred.isDoneUnsafe(cancelled) || signal.aborted || handle.isCancelled;
         const deadline = Date.now() + ACQUIRE_MS;
         const prep = yield* Effect.result(
           Effect.raceAllFirst([
             Effect.gen(function* () {
-              yield* subscribeCancel(runId, logger, onCancel, signal);
+              yield* Effect.tryPromise({ try: () => handle.ready, catch: infraErr });
               return isC() ? 'cancelled' : 'prepared';
             }),
             Deferred.await(cancelled).pipe(Effect.map(() => 'cancelled' as const)),
@@ -541,6 +624,8 @@ function makeSandboxEffect(
     });
 
     const cancelled = yield* Deferred.make<void>();
+    const onCancelled = () => Deferred.doneUnsafe(cancelled, Exit.succeed(undefined));
+    const handle = yield* watchRunCancel(runId, logger, onCancelled, input.signal, input.cancel);
     let execution: SandboxExecution | undefined;
     let startRequested = false;
     qRt.attach((cmd) => execution?.send(cmd), new Date(Date.now() + input.timeoutMs));
@@ -552,13 +637,10 @@ function makeSandboxEffect(
     const starting = yield* Effect.result(
       Effect.raceAllFirst([
         Effect.gen(function* () {
-          yield* subscribeCancel(
-            runId,
-            logger,
-            () => Deferred.doneUnsafe(cancelled, Exit.succeed(undefined)),
-            input.signal,
-          );
-          if (Deferred.isDoneUnsafe(cancelled) || input.signal?.aborted) return { kind: 'cancelled' as const };
+          yield* Effect.tryPromise({ try: () => handle.ready, catch: infraErr });
+          if (Deferred.isDoneUnsafe(cancelled) || input.signal?.aborted || handle.isCancelled) {
+            return { kind: 'cancelled' as const };
+          }
           const exec = yield* Effect.tryPromise({ try: startLease, catch: infraErr });
           return { kind: 'started' as const, execution: exec };
         }),
@@ -669,11 +751,7 @@ function makeSandboxEffect(
 }
 
 export async function runInSandbox(input: SandboxRunInput): Promise<SandboxRunOutcome> {
-  const st: {
-    events: S.ChatEvent[];
-    qRt?: ReturnType<typeof createQuestionRuntime>;
-    pOver: boolean;
-  } = {
+  const st: { events: S.ChatEvent[]; qRt?: ReturnType<typeof createQuestionRuntime>; pOver: boolean } = {
     events: [],
     pOver: false,
   };

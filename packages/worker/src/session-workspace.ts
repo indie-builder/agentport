@@ -1,69 +1,241 @@
-import { chmod, cp, lstat, mkdir, readdir, rm, writeFile } from 'node:fs/promises';
-import { join, relative, resolve } from 'node:path';
+import { chmod, cp, lstat, mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises';
+import { join, relative, resolve, sep } from 'node:path';
 
 import * as core from '@agentport/core';
 import { toWorkspaceInput } from '@agentport/core/workspace-input';
 import { type Database, idPrefixes, plugins as pluginsTable, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { inArray } from 'drizzle-orm';
+import pLimit from 'p-limit';
 import type { Logger } from 'pino';
 
 export const runWorkspaceDir = (root: string, slug: string, runId: string) => join(root, slug, runId);
 export const toHostWorkspacePath = (i: { workspacesDir: string; hostWorkspacesDir: string }, dir: string) =>
   join(i.hostWorkspacesDir, relative(i.workspacesDir, dir));
 
-const writeText = (p: string, content: string, exec = false) =>
-  writeFile(p, content, {
-    encoding: 'utf8',
-    mode: exec ? core.WORKSPACE_DIR_MODE : core.WORKSPACE_FILE_MODE,
-  });
+const WORKSPACE_IO_CONCURRENCY = 16;
+const WORKSPACE_SYNC_CACHE_MAX = 256;
 
-async function writeTree(
-  dir: string,
-  entries: ReadonlyArray<{ path: string; content: string; executable?: boolean }>,
-  keepEmpty = false,
-) {
-  await rm(dir, { recursive: true, force: true });
-  if (!entries.length && !keepEmpty) return;
-  await mkdir(dir, { mode: core.WORKSPACE_DIR_MODE, recursive: true });
-  for (const e of entries) {
-    const dst = join(dir, e.path);
-    if (e.path.includes('/')) await mkdir(join(dst, '..'), { mode: core.WORKSPACE_DIR_MODE, recursive: true });
-    await writeText(dst, e.content, e.executable);
-  }
+interface WorkspaceSyncState {
+  treeHash: string;
+  files: Map<string, { hash: string; executable: boolean }>;
 }
 
-async function materializeWorkspace(rootDir: string, f: core.WorkspaceFiles) {
-  const c = join(rootDir, '.claude');
-  const mapSlug = <T extends { slug: string; content: string }>(arr: T[], ext: string) =>
-    arr.map((x) => ({ path: `${x.slug}.${ext}`, content: x.content }));
-  await writeTree(join(c, 'agents'), mapSlug(f.subAgents, 'md'), true);
-  await writeText(join(rootDir, '.mcp.json'), f.mcpJson);
-  await Bun.write(join(rootDir, 'CLAUDE.md'), f.claudeMd);
-  const skills = f.skills.flatMap((s) => [
-    { path: `${s.slug}/SKILL.md`, content: s.content },
-    ...s.files.map((x) => ({ path: `${s.slug}/${x.path}`, content: x.content })),
-  ]);
-  await writeTree(join(c, 'skills'), skills);
-  await writeTree(join(c, 'workflows'), mapSlug(f.workflows, 'js'));
-  await writeTree(join(c, 'rules'), mapSlug(f.rules, 'md'));
-  await writeTree(join(c, 'output-styles'), mapSlug(f.outputStyles, 'md'));
-  await writeTree(join(c, 'hooks'), f.hookFiles);
-  await writeTree(
-    join(c, 'plugins'),
-    f.plugins.flatMap((p) => p.files.map((x) => ({ ...x, path: `${p.slug}/${x.path}` }))),
-  );
-  if (f.plugins.length) await chmod(join(c, 'plugins'), core.WORKSPACE_DIR_MODE);
-  await writeText(join(c, 'settings.json'), f.settingsJson);
-  await chmod(rootDir, core.WORKSPACE_DIR_MODE);
-  await chmod(c, core.WORKSPACE_DIR_MODE);
-  await chmod(join(rootDir, '.mcp.json'), core.WORKSPACE_FILE_MODE);
-}
+const workspaceSyncCache = new Map<string, WorkspaceSyncState>();
 
 const assertRealDir = async (dir: string, label: string) => {
   const info = await lstat(dir);
   if (!info.isDirectory() || info.isSymbolicLink()) throw new Error(`${label}: ${dir}`);
 };
+
+function expandStaticWorkspace(f: core.WorkspaceFiles) {
+  const entries: Array<{ path: string; content: string; executable: boolean }> = [
+    { path: 'CLAUDE.md', content: f.claudeMd, executable: false },
+    { path: '.claude/settings.json', content: f.settingsJson, executable: false },
+    ...f.subAgents.map((s) => ({ path: `.claude/agents/${s.slug}.md`, content: s.content, executable: false })),
+    ...f.skills.flatMap((s) => [
+      { path: `.claude/skills/${s.slug}/SKILL.md`, content: s.content, executable: false },
+      ...s.files.map((x) => ({ path: `.claude/skills/${s.slug}/${x.path}`, content: x.content, executable: false })),
+    ]),
+    ...f.workflows.map((w) => ({ path: `.claude/workflows/${w.slug}.js`, content: w.content, executable: false })),
+    ...f.rules.map((r) => ({ path: `.claude/rules/${r.slug}.md`, content: r.content, executable: false })),
+    ...f.outputStyles.map((s) => ({
+      path: `.claude/output-styles/${s.slug}.md`,
+      content: s.content,
+      executable: false,
+    })),
+    ...f.hookFiles.map((h) => ({
+      path: `.claude/hooks/${h.path}`,
+      content: h.content,
+      executable: Boolean(h.executable),
+    })),
+    ...f.plugins.flatMap((p) =>
+      p.files.map((x) => ({
+        path: `.claude/plugins/${p.slug}/${x.path}`,
+        content: x.content,
+        executable: Boolean(x.executable),
+      })),
+    ),
+  ];
+  entries.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+
+  const desiredDirs = new Set<string>(['.claude', '.claude/agents']);
+  const fileMap = new Map<string, { hash: string; executable: boolean }>();
+  const treeHasher = new Bun.CryptoHasher('sha256');
+  for (const e of entries) {
+    const hash = core.sha256Hex(e.content);
+    fileMap.set(e.path, { hash, executable: e.executable });
+    treeHasher.update(`${e.path}\0${e.executable ? '1' : '0'}\0${hash}\n`);
+    const parts = e.path.split('/');
+    for (let i = 1; i < parts.length; i += 1) desiredDirs.add(parts.slice(0, i).join('/'));
+  }
+  return { entries, fileMap, desiredDirs, treeHash: treeHasher.digest('hex') };
+}
+
+async function writeMcpJson(rootDir: string, content: string): Promise<void> {
+  const mcpPath = join(rootDir, '.mcp.json');
+  const existing = await lstat(mcpPath).catch(() => null);
+  if (existing && (existing.isSymbolicLink() || !existing.isFile() || existing.nlink !== 1)) {
+    throw new Error(`Session .mcp.json must be a regular file without links: ${mcpPath}`);
+  }
+  const tempPath = join(rootDir, `.mcp.json.${crypto.randomUUID()}.tmp`);
+  let renamed = false;
+  try {
+    await writeFile(tempPath, content, { encoding: 'utf8', mode: core.WORKSPACE_FILE_MODE, flag: 'wx' });
+    await chmod(tempPath, core.WORKSPACE_FILE_MODE);
+    await rename(tempPath, mcpPath);
+    renamed = true;
+  } finally {
+    if (!renamed) await rm(tempPath, { force: true }).catch(() => undefined);
+  }
+}
+
+export async function syncWorkspaceToSession(stableWs: string, f: core.WorkspaceFiles): Promise<void> {
+  const { entries, fileMap, desiredDirs, treeHash } = expandStaticWorkspace(f);
+  const cached = workspaceSyncCache.get(stableWs);
+  const claudeDir = join(stableWs, '.claude');
+  if (cached && cached.treeHash === treeHash) {
+    const [wsInfo, claudeInfo, claudeMdInfo, memInfo] = await Promise.all([
+      lstat(stableWs).catch(() => null),
+      lstat(claudeDir).catch(() => null),
+      lstat(join(stableWs, 'CLAUDE.md')).catch(() => null),
+      lstat(join(claudeDir, 'agent-memory')).catch(() => null),
+    ]);
+    if (
+      wsInfo &&
+      !wsInfo.isSymbolicLink() &&
+      wsInfo.isDirectory() &&
+      claudeInfo &&
+      !claudeInfo.isSymbolicLink() &&
+      claudeInfo.isDirectory() &&
+      claudeMdInfo &&
+      !claudeMdInfo.isSymbolicLink() &&
+      claudeMdInfo.isFile() &&
+      claudeMdInfo.nlink === 1 &&
+      (!memInfo || (!memInfo.isSymbolicLink() && memInfo.isDirectory()))
+    ) {
+      workspaceSyncCache.delete(stableWs);
+      workspaceSyncCache.set(stableWs, cached);
+      if ((wsInfo.mode & 0o777) !== core.WORKSPACE_DIR_MODE) await chmod(stableWs, core.WORKSPACE_DIR_MODE);
+      if ((claudeInfo.mode & 0o777) !== core.WORKSPACE_DIR_MODE) await chmod(claudeDir, core.WORKSPACE_DIR_MODE);
+      await writeMcpJson(stableWs, f.mcpJson);
+      return;
+    }
+    workspaceSyncCache.delete(stableWs);
+  }
+
+  try {
+    await assertRealDir(stableWs, 'Session target must be a real directory');
+    await chmod(stableWs, core.WORKSPACE_DIR_MODE);
+    const claudeInfo = await lstat(claudeDir).catch(() => null);
+    if (claudeInfo && (!claudeInfo.isDirectory() || claudeInfo.isSymbolicLink())) {
+      throw new Error(`Session target .claude must be a real directory: ${claudeDir}`);
+    }
+    if (!claudeInfo) await mkdir(claudeDir, { recursive: true, mode: core.WORKSPACE_DIR_MODE });
+    await chmod(claudeDir, core.WORKSPACE_DIR_MODE);
+
+    const memDir = join(claudeDir, 'agent-memory');
+    const memInfo = await lstat(memDir).catch(() => null);
+    if (memInfo && (!memInfo.isDirectory() || memInfo.isSymbolicLink())) {
+      throw new Error(`Session memory mount must be a real directory: ${memDir}`);
+    }
+
+    const limit = pLimit(WORKSPACE_IO_CONCURRENCY);
+    const existingFiles = new Set<string>();
+    const existingDirs = new Set<string>();
+    const stalePaths = new Set<string>();
+    const walk = async (dir: string, prefix: string): Promise<void> => {
+      const dirents = await readdir(dir, { withFileTypes: true });
+      const nested: Array<Promise<void>> = [];
+      for (const d of dirents) {
+        const rel = prefix ? `${prefix}/${d.name}` : d.name;
+        if (rel === '.mcp.json' || rel === '.claude/agent-memory') continue;
+        if (d.isSymbolicLink() || (!d.isDirectory() && !d.isFile())) {
+          stalePaths.add(rel);
+        } else if (d.isDirectory()) {
+          if (!desiredDirs.has(rel)) stalePaths.add(rel);
+          else {
+            existingDirs.add(rel);
+            nested.push(limit(() => walk(join(dir, d.name), rel)));
+          }
+        } else if (!fileMap.has(rel)) {
+          stalePaths.add(rel);
+        } else {
+          existingFiles.add(rel);
+        }
+      }
+      if (nested.length) await Promise.all(nested);
+    };
+    await walk(stableWs, '');
+
+    if (stalePaths.size) {
+      await Promise.all(
+        [...stalePaths].map((rel) => limit(() => rm(join(stableWs, rel), { recursive: true, force: true }))),
+      );
+    }
+
+    const dirsByDepth = new Map<number, string[]>();
+    for (const rel of desiredDirs) {
+      if (rel === '.claude' || existingDirs.has(rel)) continue;
+      const depth = rel.split('/').length;
+      const list = dirsByDepth.get(depth);
+      if (list) list.push(rel);
+      else dirsByDepth.set(depth, [rel]);
+    }
+    for (const depth of [...dirsByDepth.keys()].sort((a, b) => a - b)) {
+      const layer = dirsByDepth.get(depth) ?? [];
+      await Promise.all(
+        layer.map((rel) =>
+          limit(async () => {
+            const d = join(stableWs, rel);
+            await mkdir(d, { recursive: true, mode: core.WORKSPACE_DIR_MODE });
+            await chmod(d, core.WORKSPACE_DIR_MODE);
+          }),
+        ),
+      );
+    }
+    if (existingDirs.size) {
+      await Promise.all(
+        [...existingDirs]
+          .filter((rel) => rel !== '.claude')
+          .map((rel) => limit(() => chmod(join(stableWs, rel), core.WORKSPACE_DIR_MODE))),
+      );
+    }
+
+    await Promise.all(
+      entries.map((e) =>
+        limit(async () => {
+          const meta = fileMap.get(e.path);
+          const prev = cached?.files.get(e.path);
+          if (
+            existingFiles.has(e.path) &&
+            prev &&
+            meta &&
+            prev.hash === meta.hash &&
+            prev.executable === e.executable
+          ) {
+            return;
+          }
+          const dst = join(stableWs, e.path);
+          const mode = e.executable ? core.WORKSPACE_DIR_MODE : core.WORKSPACE_FILE_MODE;
+          if (existingFiles.has(e.path)) await rm(dst, { force: true });
+          await writeFile(dst, e.content, { encoding: 'utf8', mode, flag: 'wx' });
+          await chmod(dst, mode);
+        }),
+      ),
+    );
+    await writeMcpJson(stableWs, f.mcpJson);
+
+    if (workspaceSyncCache.size >= WORKSPACE_SYNC_CACHE_MAX) {
+      const oldest = workspaceSyncCache.keys().next().value;
+      if (oldest !== undefined) workspaceSyncCache.delete(oldest);
+    }
+    workspaceSyncCache.set(stableWs, { treeHash, files: fileMap });
+  } catch (err) {
+    workspaceSyncCache.delete(stableWs);
+    throw err;
+  }
+}
 
 export async function ensureSessionWorkspace(
   root: string,
@@ -106,27 +278,45 @@ export async function ensureSessionWorkspace(
       join(paths.workspaceDir, '.claude', 'agent-memory', s),
     ]),
   ];
-  for (const dir of dirs) {
-    await mkdir(dir, { recursive: true, mode: core.WORKSPACE_DIR_MODE });
-    await assertRealDir(dir, 'Session path must be a real directory');
-    await chmod(dir, core.WORKSPACE_DIR_MODE);
+  const dirsByDepth = new Map<number, string[]>();
+  for (const dir of new Set(dirs.map((d) => resolve(d)))) {
+    const depth = dir.split(sep).length;
+    const layer = dirsByDepth.get(depth);
+    if (layer) layer.push(dir);
+    else dirsByDepth.set(depth, [dir]);
+  }
+  for (const depth of [...dirsByDepth.keys()].sort((a, b) => a - b)) {
+    const layer = dirsByDepth.get(depth) ?? [];
+    await Promise.all(
+      layer.map(async (dir) => {
+        await mkdir(dir, { recursive: true, mode: core.WORKSPACE_DIR_MODE });
+        await assertRealDir(dir, 'Session path must be a real directory');
+        await chmod(dir, core.WORKSPACE_DIR_MODE);
+      }),
+    );
   }
   return { ...paths, subAgentMemoryDirs };
 }
 
 export async function refreshSessionDirectory(source: string, target: string, preserveMemoryMount = false) {
-  const check = async (p: string) => {
+  const limit = pLimit(WORKSPACE_IO_CONCURRENCY);
+  const check = async (p: string): Promise<void> => {
     const info = await lstat(p);
     if (info.isSymbolicLink() || (!info.isDirectory() && (!info.isFile() || info.nlink !== 1))) {
       throw new Error(`Session copy requires regular files without links: ${p}`);
     }
-    if (info.isDirectory()) for (const n of await readdir(p)) await check(join(p, n));
+    if (info.isDirectory()) {
+      const names = await readdir(p);
+      await Promise.all(names.map((n) => limit(() => check(join(p, n)))));
+    }
   };
   await check(source);
   await assertRealDir(target, 'Session target must be a real directory');
   const replace = async (from: string, to: string, skip?: string) => {
-    for (const n of await readdir(to)) if (n !== skip) await rm(join(to, n), { recursive: true, force: true });
-    for (const n of await readdir(from)) if (n !== skip) await cp(join(from, n), join(to, n), { recursive: true });
+    const toNames = (await readdir(to)).filter((n) => n !== skip);
+    await Promise.all(toNames.map((n) => limit(() => rm(join(to, n), { recursive: true, force: true }))));
+    const fromNames = (await readdir(from)).filter((n) => n !== skip);
+    await Promise.all(fromNames.map((n) => limit(() => cp(join(from, n), join(to, n), { recursive: true }))));
   };
   if (!preserveMemoryMount) return replace(source, target);
 
@@ -146,8 +336,8 @@ export async function refreshSessionDirectory(source: string, target: string, pr
   }
   await mkdir(dstC, { recursive: true, mode: core.WORKSPACE_DIR_MODE });
   if (!srcInfo) {
-    for (const n of await readdir(dstC))
-      if (n !== 'agent-memory') await rm(join(dstC, n), { recursive: true, force: true });
+    const dstNames = (await readdir(dstC)).filter((n) => n !== 'agent-memory');
+    await Promise.all(dstNames.map((n) => limit(() => rm(join(dstC, n), { recursive: true, force: true }))));
     return;
   }
   await replace(srcC, dstC, 'agent-memory');
@@ -265,9 +455,8 @@ async function loadAgentPlugins(
     });
 }
 
-export async function assembleRunWorkspace(input: {
+export interface PrepareRunWorkspaceInput {
   db: Database;
-  workspacesDir: string;
   apiUrl: string;
   secretKey: string;
   logger: Logger;
@@ -277,20 +466,10 @@ export async function assembleRunWorkspace(input: {
   children: Array<{ row: AgentRow; def: S.AgentDefinition | null }>;
   uiFormat: 'markdown' | 'openui';
   memoryPolicy: S.MemoryPolicy;
-}) {
-  const {
-    db,
-    workspacesDir,
-    apiUrl,
-    secretKey,
-    logger,
-    runId,
-    agent: eff,
-    def,
-    children,
-    uiFormat,
-    memoryPolicy,
-  } = input;
+}
+
+export async function prepareRunWorkspace(input: PrepareRunWorkspaceInput) {
+  const { db, apiUrl, secretKey, logger, runId, agent: eff, def, children, uiFormat, memoryPolicy } = input;
   const { agents: A, servers: SV, runs: R, chat: C } = repo;
   const agentId = eff.id;
   const effChildren = children.map((c) => c.row);
@@ -318,14 +497,6 @@ export async function assembleRunWorkspace(input: {
   const serverRows = core.unionById([...bindings.values()]);
   const runToken = crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: 'base64url', omitPadding: true });
   const exp = new Date(Date.now() + eff.timeoutMs + 5 * 60_000);
-  await R.setRunMcpToken(
-    db,
-    runId,
-    core.hashMcpToken(runToken),
-    exp,
-    core.hashMcpToken(runId),
-    serverRows.map((s) => s.id),
-  );
 
   const genServers = serverRows.filter((s) => s.kind === 'generated');
   const liveGenIds = genServers.filter((s) => s.tools === undefined).map((s) => s.id);
@@ -334,7 +505,15 @@ export async function assembleRunWorkspace(input: {
     SV.listAgentPluginBindings(db, agentId).then((rs): S.Agent['pluginBindings'] =>
       rs.map(({ plugin, allowHooks, allowMcp }) => ({ pluginId: plugin.id, allowHooks, allowMcp })),
     );
-  const [liveTools, skillFiles, rules, styleRows, workflows, pluginBindings, rawHooks] = await Promise.all([
+  const [, liveTools, skillFiles, rules, styleRows, workflows, pluginBindings, rawHooks] = await Promise.all([
+    R.setRunMcpToken(
+      db,
+      runId,
+      core.hashMcpToken(runToken),
+      exp,
+      core.hashMcpToken(runId),
+      serverRows.map((s) => s.id),
+    ),
     liveGenIds.length ? SV.listEnabledGeneratedToolNames(db, liveGenIds) : [],
     SV.getSkillFilesBySkillIds(db, liveSkillIds),
     memoryPolicy.injectRules ? (def?.rules ?? A.listRules(db, agentId)) : [],
@@ -372,20 +551,21 @@ export async function assembleRunWorkspace(input: {
 
   const parentServers = serverNames.get(agentId) ?? [];
   const skillsWithFiles = skillsByAgent.get(agentId) ?? [];
-  const runPlugins = await loadAgentPlugins(db, logger, eff, pluginBindings, def?.resources.plugins ?? null);
-  const servers = await Promise.all(
-    serverRows.map(async (s) => ({
-      name: s.name,
-      entry: await toMcpEntry(s, apiUrl, secretKey, runId, runToken),
-    })),
-  );
-  const parsedAgent = parseAgent({ ...eff, uiFormat, serverNames: parentServers });
-  const openuiTools =
+  const [runPlugins, servers, openuiTools] = await Promise.all([
+    loadAgentPlugins(db, logger, eff, pluginBindings, def?.resources.plugins ?? null),
+    Promise.all(
+      serverRows.map(async (s) => ({
+        name: s.name,
+        entry: await toMcpEntry(s, apiUrl, secretKey, runId, runToken),
+      })),
+    ),
     uiFormat === 'openui'
       ? def
-        ? C.listOpenUiToolsFromSnapshot(eff, def.resources.servers)
-        : await C.listOpenUiTools(db, eff.id)
-      : [];
+        ? Promise.resolve(C.listOpenUiToolsFromSnapshot(eff, def.resources.servers))
+        : C.listOpenUiTools(db, eff.id)
+      : Promise.resolve([]),
+  ]);
+  const parsedAgent = parseAgent({ ...eff, uiFormat, serverNames: parentServers });
   const files = core.renderWorkspace(
     toWorkspaceInput({
       agent: parsedAgent,
@@ -408,11 +588,8 @@ export async function assembleRunWorkspace(input: {
       memoryPolicy,
     }),
   );
-  const dir = runWorkspaceDir(workspacesDir, eff.slug, runId);
-  await materializeWorkspace(dir, files);
-  logger.debug({ runId, dir, mode: core.WORKSPACE_FILE_MODE.toString(8) }, 'workspace permissions applied');
   return {
-    dir,
+    files,
     parentServers,
     serverRows,
     serverNames,

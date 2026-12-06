@@ -46,6 +46,28 @@ export const lstatOrNull = (p: string): Promise<Stats | null> =>
 const statOrNull = (p: string): Promise<Stats | null> =>
   stat(p).catch((e: unknown) => (hasErrorCode(e, 'ENOENT') ? null : Promise.reject(e)));
 export const rmQuiet = (p: string) => rm(p, { recursive: true, force: true });
+export const OUTPUT_FILE_TOO_BIG_MSG = '产出文件超过单文件上限';
+
+export function domainErrorMessage(domain: FsDomain, kind: keyof (typeof DOMAIN_ERRS)[FsDomain]): string {
+  return DOMAIN_ERRS[domain][kind];
+}
+
+export async function mapLimit<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+): Promise<R[]> {
+  if (items.length === 0) return [];
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    for (let idx = next++; idx < items.length; idx = next++) {
+      out[idx] = await fn(items[idx] as T, idx);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
 
 async function segmentsProblem(physRoot: string, segs: readonly string[]): Promise<'link' | 'outside' | null> {
   let phys = physRoot;
@@ -107,23 +129,56 @@ export async function readBoundedRegularFile(
   maxBytes?: number,
 ): Promise<Buffer> {
   const info = await assertRegularFile(full, domain, path);
-  const tooBig = () => fail('INVALID_INPUT', '产出文件超过单文件上限', { path: `/${path}` });
+  const tooBig = () => fail('INVALID_INPUT', OUTPUT_FILE_TOO_BIG_MSG, { path: `/${path}` });
   if (maxBytes !== undefined && info.size > maxBytes) tooBig();
   if (maxBytes === undefined) return readFile(full);
   const handle = await open(full, 'r');
   try {
-    if ((await handle.stat()).size > maxBytes) tooBig();
+    const statSize = (await handle.stat()).size;
+    if (statSize > maxBytes) tooBig();
+    const chunkCap = Math.min(maxBytes + 1, Math.max(64 * 1024, statSize + 1));
     const chunks: Buffer[] = [];
     let off = 0;
     while (off <= maxBytes) {
-      const buf = Buffer.alloc(Math.min(64 * 1024, maxBytes + 1 - off));
-      const { bytesRead } = await handle.read(buf, 0, buf.length, off);
+      const want = Math.min(chunkCap, maxBytes + 1 - off);
+      const buf = Buffer.allocUnsafe(want);
+      const { bytesRead } = await handle.read(buf, 0, want, off);
       if (bytesRead === 0) break;
       chunks.push(buf.subarray(0, bytesRead));
       off += bytesRead;
     }
     if (off > maxBytes) tooBig();
-    return Buffer.concat(chunks);
+    return chunks.length === 1 ? (chunks[0] ?? Buffer.alloc(0)) : Buffer.concat(chunks);
+  } finally {
+    await handle.close();
+  }
+}
+
+export async function hashBoundedRegularFile(
+  full: string,
+  domain: FsDomain,
+  path: string,
+  maxBytes: number,
+): Promise<{ sha256: string; size: number }> {
+  const info = await assertRegularFile(full, domain, path);
+  const tooBig = () => fail('INVALID_INPUT', OUTPUT_FILE_TOO_BIG_MSG, { path: `/${path}` });
+  if (info.size > maxBytes) tooBig();
+  const handle = await open(full, 'r');
+  try {
+    const statSize = (await handle.stat()).size;
+    if (statSize > maxBytes) tooBig();
+    const buf = Buffer.allocUnsafe(Math.min(256 * 1024, maxBytes + 1));
+    const hasher = new Bun.CryptoHasher('sha256');
+    let off = 0;
+    while (off <= maxBytes) {
+      const want = Math.min(buf.length, maxBytes + 1 - off);
+      const { bytesRead } = await handle.read(buf, 0, want, off);
+      if (bytesRead === 0) break;
+      off += bytesRead;
+      if (off > maxBytes) tooBig();
+      hasher.update(buf.subarray(0, bytesRead));
+    }
+    return { sha256: hasher.digest('hex'), size: off };
   } finally {
     await handle.close();
   }
@@ -167,11 +222,16 @@ export async function withStagingDir(
 }
 
 export async function writeFileTree(baseDir: string, files: ReadonlyArray<{ path: string; data: Buffer }>) {
+  if (files.length === 0) return;
+  const dirs = new Set<string>();
   for (const f of files) {
-    const dest = join(baseDir, ...f.path.split('/'));
-    await mkdir(dirname(dest), { recursive: true });
-    await Bun.write(dest, f.data);
+    const dir = dirname(join(baseDir, ...f.path.split('/')));
+    if (dir !== baseDir) dirs.add(dir);
   }
+  await Promise.all([...dirs].map((d) => mkdir(d, { recursive: true })));
+  await mapLimit(files, 8, async (f) => {
+    await Bun.write(join(baseDir, ...f.path.split('/')), f.data);
+  });
 }
 
 async function ensureRealDir(dir: string, mode: number, prefix: string): Promise<void> {

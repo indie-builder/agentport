@@ -1,4 +1,4 @@
-import { describe, expect, it, mock } from 'bun:test';
+import { describe, expect, it, mock, spyOn } from 'bun:test';
 import { link, mkdir, mkdtemp, readdir, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -496,5 +496,115 @@ describe('core workspace, security and OpenUI contracts', () => {
     ].join('\n');
     expect(Core.declaredOpenUiTools(prog)).toEqual(new Set(['tool_a', 'tool_b']));
     expect(Core.declaredOpenUiTools('')).toEqual(new Set());
+  });
+
+  it('caches HKDF key derivation per key, evicts beyond bound, and never caches failures', async () => {
+    const origDerive = crypto.subtle.deriveKey.bind(crypto.subtle);
+    const spy = spyOn(crypto.subtle, 'deriveKey');
+    try {
+      const keyA = Buffer.alloc(32, 0x31).toString('base64url');
+      const plain = { API_KEY: 'sk-cache-test' };
+      const c1 = await Core.encryptSecrets(plain, keyA);
+      const c2 = await Core.encryptSecrets(plain, keyA);
+      expect(await Core.decryptSecrets(c1, keyA)).toEqual(plain);
+      expect(await Core.decryptSecrets(c2, keyA)).toEqual(plain);
+      expect(spy).toHaveBeenCalledTimes(1);
+
+      const keyErr = Buffer.alloc(32, 0x32).toString('base64url');
+      spy.mockImplementationOnce(() => Promise.reject(new Error('transient derive failure')));
+      await expect(Core.encryptSecrets(plain, keyErr)).rejects.toThrow('transient derive failure');
+      spy.mockImplementation((...args) => origDerive(...args));
+      const cErr = await Core.encryptSecrets(plain, keyErr);
+      expect(await Core.decryptSecrets(cErr, keyErr)).toEqual(plain);
+      expect(spy).toHaveBeenCalledTimes(3);
+
+      for (let i = 0; i < 16; i += 1) {
+        const k = Buffer.alloc(32, 0x40 + i).toString('base64url');
+        await Core.encryptSecrets(plain, k);
+      }
+      expect(spy).toHaveBeenCalledTimes(19);
+      await Core.encryptSecrets(plain, keyA);
+      expect(spy).toHaveBeenCalledTimes(20);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('skips EXPIRE in appendStreamEvent only when refreshTtl is false', async () => {
+    const send = mock(async () => '1-0');
+    const expire = mock(async () => 1);
+    const redis = { send, expire };
+
+    await Core.appendStreamEvent(redis, 'stream:run_1', { type: 'run_started' });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(expire).toHaveBeenCalledTimes(1);
+
+    await Core.appendStreamEvent(redis, 'stream:run_1', { type: 'text_delta' }, { refreshTtl: false });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(expire).toHaveBeenCalledTimes(1);
+
+    await Core.appendStreamEvent(redis, 'stream:run_1', { type: 'run_finished' }, { refreshTtl: true });
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(expire).toHaveBeenCalledTimes(2);
+  });
+
+  it('discards unchanged multi-file output drafts and detects same-size byte modifications', async () => {
+    await withTempRoot(async (root) => {
+      const id = { root, slug: 'agent-out', conversationId: 'conv_fast' };
+      const payloadA = Buffer.alloc(1024 * 1024, 0x41);
+      const payloadB = Buffer.alloc(1024 * 1024, 0x42);
+
+      const d1 = await Core.prepareOutputDraft({ ...id, runId: 'run_1' });
+      await writeFile(join(d1, 'a.bin'), payloadA);
+      await mkdir(join(d1, 'sub'), { recursive: true });
+      await writeFile(join(d1, 'sub', 'b.bin'), payloadB);
+      await Core.publishOutputSnapshot({
+        ...id,
+        runId: 'run_1',
+        status: 'succeeded',
+        userMessageId: 'u1',
+        afterMessageId: 'a1',
+      });
+
+      await Core.prepareOutputDraft({ ...id, runId: 'run_2', sourceRunId: 'run_1' });
+      const mount2 = join(root, 'mount-2');
+      await mkdir(join(mount2, 'sub'), { recursive: true });
+      await writeFile(join(mount2, 'a.bin'), payloadA);
+      await writeFile(join(mount2, 'sub', 'b.bin'), payloadB);
+      await Core.captureOutputDraft({ ...id, runId: 'run_2', sourceDir: mount2 });
+      await Core.publishOutputSnapshot({
+        ...id,
+        runId: 'run_2',
+        status: 'succeeded',
+        userMessageId: 'u2',
+        afterMessageId: 'a2',
+      });
+      const afterUnchanged = await Core.listOutputFiles({ ...id, limit: 20 });
+      expect(new Set(afterUnchanged.items.map((x) => x.runId))).toEqual(new Set(['run_1']));
+
+      const d3 = await Core.prepareOutputDraft({ ...id, runId: 'run_3' });
+      const modifiedSameSize = Buffer.from(payloadA);
+      modifiedSameSize[modifiedSameSize.length - 1] = 0x5a;
+      await writeFile(join(d3, 'a.bin'), modifiedSameSize);
+      await Core.publishOutputSnapshot({
+        ...id,
+        runId: 'run_3',
+        status: 'succeeded',
+        userMessageId: 'u3',
+        afterMessageId: 'a3',
+      });
+      const r3Files = await Core.listOutputFiles({ ...id, runId: 'run_3', limit: 20 });
+      expect(r3Files.items.map((x) => x.path)).toEqual(['a.bin']);
+      expect((await Core.readOutputFile({ ...id, runId: 'run_3', path: 'a.bin' })).data).toEqual(modifiedSameSize);
+
+      const outside = join(root, 'outside-capture.txt');
+      await writeFile(outside, 'leak');
+      const badMount = join(root, 'mount-bad');
+      await mkdir(badMount, { recursive: true });
+      await symlink(outside, join(badMount, 'leak.txt'));
+      await expect(Core.captureOutputDraft({ ...id, runId: 'run_4', sourceDir: badMount })).rejects.toBeInstanceOf(
+        Core.AppError,
+      );
+    });
   });
 });

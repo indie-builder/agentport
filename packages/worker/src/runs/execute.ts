@@ -91,6 +91,15 @@ function claimRun(db: Db, runId: string, trigger: typeof AR.$inferSelect.trigger
   });
 }
 
+const settleAll = async <T extends readonly Promise<unknown>[]>(
+  promises: T,
+): Promise<{ [K in keyof T]: Awaited<T[K]> }> => {
+  const results = await Promise.allSettled(promises);
+  const failed = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+  if (failed) throw failed.reason;
+  return results.map((r) => (r as PromiseFulfilledResult<unknown>).value) as { [K in keyof T]: Awaited<T[K]> };
+};
+
 async function executeRunInSandbox(
   deps: RunAgentJobDeps,
   run: typeof AR.$inferSelect,
@@ -113,6 +122,7 @@ async function executeRunInSandbox(
     { agentId, agentVersion: run.agentVersion ?? null, definitionSnapshot: snap },
     { requireVersion: true, logger: runLog },
   );
+  if (def && !def.resources.runtimeEnvironment) throw new Error('运行定义缺少固定的运行环境');
   const eff = def ? H.applyAgentDef(def) : agent;
   st.slug = eff.slug;
   const baseMem = resolveWorkspaceMemoryPolicy(def?.memoryPolicy ?? agent.memoryPolicy, {
@@ -120,23 +130,24 @@ async function executeRunInSandbox(
     channelId: run.channelId,
   });
   const memPolicy = snap ? { ...baseMem, writeMode: 'proposal_only' as const } : baseMem;
-  const children = await H.loadChildren(db, agentId, def);
-  const effChildren = children.map((c) => c.row);
-
   const personalBizId =
     subject.kind === 'user' && run.channelId === null && memPolicy.injectPersonalMemory
       ? subject.businessId
       : undefined;
-  if (personalBizId) {
-    await repo.locks.withAdvisoryLock(
-      client,
-      repo.locks.memoryTargetLockKey({ kind: 'personal' }, personalBizId),
-      async () => {
-        const pref = await repo.access.getUserPreference(db, personalBizId);
-        await core.writePersonalMemoryProjection(workspacesDir, personalBizId, pref?.content ?? '');
-      },
-    );
-  }
+  const [children] = await Promise.all([
+    H.loadChildren(db, agentId, def),
+    personalBizId
+      ? repo.locks.withAdvisoryLock(
+          client,
+          repo.locks.memoryTargetLockKey({ kind: 'personal' }, personalBizId),
+          async () => {
+            const pref = await repo.access.getUserPreference(db, personalBizId);
+            await core.writePersonalMemoryProjection(workspacesDir, personalBizId, pref?.content ?? '');
+          },
+        )
+      : Promise.resolve(),
+  ]);
+  const effChildren = children.map((c) => c.row);
 
   const paths = await WS.ensureSessionWorkspace(
     workspacesDir,
@@ -145,191 +156,207 @@ async function executeRunInSandbox(
     personalBizId,
     effChildren.map((r) => r.slug),
   );
-  if (def && !def.resources.runtimeEnvironment) throw new Error('运行定义缺少固定的运行环境');
   const rteVer =
     !def || agent.isDefault ? {} : { runtimeEnvironmentVersionId: def.resources.runtimeEnvironment?.versionId ?? null };
   const subAgentMemoryDirs = paths.subAgentMemoryDirs.map((d) => ({
     slug: d.slug,
     memoryDir: hostPath(d.memoryDir),
   }));
-  const lease = await RC.acquireSessionSandbox(
-    runId,
-    sessionSandboxes,
-    {
-      agentId,
-      conversationId,
-      runtimeEnvironmentId: def?.resources.runtimeEnvironment?.id ?? eff.runtimeEnvironmentId,
-      ...rteVer,
-      workspaceDir: hostPath(paths.workspaceDir),
-      outputsDir: hostPath(paths.outputsDir),
-      inputsDir: hostPath(paths.inputsDir),
-      ...memoryMountFor(memPolicy, hostPath(paths.memoryDir)),
-      sessionsDir: hostPath(paths.sessionsDir),
-      ...(paths.personalDir ? { personalDir: hostPath(paths.personalDir) } : {}),
-      subAgentMemoryDirs,
-    },
-    sandboxClosing.signal,
-    runLog,
-  );
-  [st.lease, st.stableWs, st.stableOut] = [lease, paths.workspaceDir, paths.outputsDir];
-
-  const rte = lease.runtimeEnvironment;
-  await db
-    .update(AR)
-    .set({
-      sandboxId: lease.sandboxId,
-      runtimeEnvironmentId: rte.environmentId,
-      runtimeEnvironmentName: rte.environmentName,
-      runtimeEnvironmentVersionId: rte.versionId,
-      runtimeEnvironmentImageId: rte.imageId,
-    })
-    .where(eq(AR.id, runId));
-
   st.runUiFormat = run.channelId === null && eff.uiFormat === 'openui' ? 'openui' : 'markdown';
   const msgWhere = and(
     eq(MSG.runId, replacesRunId ?? runId),
     eq(MSG.role, 'user'),
     eq(MSG.conversationId, conversationId),
   );
-  const [sdkState, [userMsg]] = await Promise.all([
-    C.getConversationSdkState(db, conversationId),
-    db
-      .select({ id: MSG.id, content: MSG.content, sdkMessageUuid: MSG.sdkMessageUuid })
-      .from(MSG)
-      .where(msgWhere)
-      .limit(1),
-  ]);
-  if (!sdkState) throw new Error(`conversation ${conversationId} not found`);
-  if (!userMsg) throw new Error(`user message for run ${runId} not found`);
-  st.userMsgId = userMsg.id;
 
-  const chosenOut = Out.selectedOutput(userMsg.content);
-  const basePrompt = Out.promptWithOpenUiAction(data.regenerateContent?.openuiAction ?? userMsg.content, prompt);
-  const taskPrompt = Out.promptWithAttachments(
-    Out.promptWithSelectedOutput(basePrompt, chosenOut),
-    S.messageAttachments(userMsg.content),
-  );
-  const userMessageUuid = userMsg.sdkMessageUuid ?? crypto.randomUUID();
-  if (!userMsg.sdkMessageUuid)
-    await db.update(MSG).set({ sdkMessageUuid: userMessageUuid }).where(eq(MSG.id, userMsg.id));
-
-  const ws = await WS.assembleRunWorkspace({
-    db,
-    workspacesDir,
-    apiUrl: config.SANDBOX_API_URL,
-    secretKey: config.APP_SECRET_KEY,
-    logger,
-    runId,
-    agent: eff,
-    def,
-    children,
-    uiFormat: st.runUiFormat,
-    memoryPolicy: memPolicy,
-  });
-  await WS.refreshSessionDirectory(ws.dir, st.stableWs, true);
-  runLog.info({ workspaceDir: ws.dir }, 'agent run started');
-  st.sessionsDir = paths.sessionsDir;
-
-  const srcOut = chosenOut ? { sourceRunId: chosenOut.runId, sourcePath: chosenOut.path } : {};
-  const preparedOut = await Out.prepareRunOutputs({
-    workspacesDir,
-    hostWorkspacesDir,
-    slug: st.slug,
-    conversationId,
-    runId,
-    ...srcOut,
-  });
-  st.outputsHostPath = preparedOut.hostPath;
-  await WS.refreshSessionDirectory(preparedOut.dir, st.stableOut);
-  st.outPrepared = true;
-
-  const startedAt = Date.now();
-  const resumeSessionId = replacesRunId !== undefined && jobForkFrom === undefined ? null : sdkState.sdkSessionId;
-  const forkFrom = replacesRunId !== undefined ? jobForkFrom : (sdkState.forkFromSdkMessageUuid ?? undefined);
-  const task: S.SandboxTaskInput = {
-    prompt: taskPrompt,
-    model: eff.model,
-    maxTurns: eff.maxTurns,
-    maxBudgetUsd: Number(eff.maxBudgetUsd),
-    permissionMode: S.permissionModeSchema.parse(eff.permissionMode),
-    mcpServers: ws.parentServers,
-    mcpServerIds: Object.fromEntries(ws.serverRows.map((s) => [s.name, s.id])),
-    mcpApprovalTools: ws.mcpApprovalTools,
-    skills: ws.skillsWithFiles.map((s) => s.slug),
-    hasWorkflows: ws.hasWorkflows,
-    extraAllowedTools: eff.allowedTools,
-    extraDisallowedTools: eff.disallowedTools,
-    ...(eff.effort ? { effort: S.effortSchema.parse(eff.effort) } : {}),
-    allowSubAgents: ws.hasSubAgents,
-    maxFieldBytes: config.SANDBOX_MAX_FIELD_BYTES,
-    plugins: ws.runPlugins.map((p) => ({
-      path: `${S.WORKSPACE_CONTAINER_DIR}/.claude/plugins/${p.slug}`,
-      runtimeName: p.runtimeName,
-      skills: p.skillNames,
-      mcpServers: p.mcpServerNames,
-      hasAgents: p.hasAgents,
-    })),
-    subAgents: effChildren.map((r) => ({
-      slug: r.slug,
-      servers: ws.serverNames.get(r.id) ?? [],
-      skills: (ws.skillsByAgent.get(r.id) ?? []).map((s) => s.slug),
-    })),
-    userMessageUuid,
-    memoryPolicy: memPolicy,
-    ...(run.channelId ? { tokenAccounting: 'channel' as const } : {}),
-    ...(resumeSessionId ? { resumeSessionId } : {}),
-    ...(forkFrom ? { forkFromMessageUuid: forkFrom } : {}),
-  };
-
-  const questions = {
-    request: async (ev: { requestId: string; toolUseId: string; questions: S.NativeQuestion[] }, expiresAt: Date) => {
-      const q = await R.createQuestion(db, { runId, ...ev, expiresAt });
-      if (run.initiatedBy) {
-        const note = {
-          businessId: run.initiatedBy,
-          kind: 'question' as const,
-          title: '运行需要你的回答',
-          body: ev.questions[0]?.question ?? '运行正在等待你的回答',
-          link: run.channelId ? `/channels/${run.channelId}` : `/runs/${runId}`,
-          sourceId: `question:${runId}:${ev.requestId}`,
-        };
-        await repo.notifications
-          .createNotification(db, note)
-          .catch((e) => runLog.warn({ err: e, runId, requestId: ev.requestId }, 'question notification failed'));
-      }
-      return q;
-    },
-    list: () => R.listQuestions(db, runId),
-    close: (reason: string, reqId?: string) => R.closeQuestions(db, runId, reason, reqId),
-    expireStale: () => R.expireStaleQuestions(db, { runId }).then(() => undefined),
-  };
-  const inst = run.channelId
-    ? {
-        instructions: {
-          list: () => R.listPendingRunInstructions(db, runId),
-          markDelivered: (id: string) => R.markRunInstructionDelivered(db, id),
+  const cancel = RC.openRunCancel(runId, runLog, sandboxClosing.signal);
+  try {
+    const [leaseRes, sdkStateRes, userMsgRes, wsRes] = await Promise.allSettled([
+      RC.acquireSessionSandbox(
+        runId,
+        sessionSandboxes,
+        {
+          agentId,
+          conversationId,
+          runtimeEnvironmentId: def?.resources.runtimeEnvironment?.id ?? eff.runtimeEnvironmentId,
+          ...rteVer,
+          workspaceDir: hostPath(paths.workspaceDir),
+          outputsDir: hostPath(paths.outputsDir),
+          inputsDir: hostPath(paths.inputsDir),
+          ...memoryMountFor(memPolicy, hostPath(paths.memoryDir)),
+          sessionsDir: hostPath(paths.sessionsDir),
+          ...(paths.personalDir ? { personalDir: hostPath(paths.personalDir) } : {}),
+          subAgentMemoryDirs,
         },
-      }
-    : {};
+        sandboxClosing.signal,
+        runLog,
+        cancel,
+      ),
+      C.getConversationSdkState(db, conversationId),
+      db
+        .select({ id: MSG.id, content: MSG.content, sdkMessageUuid: MSG.sdkMessageUuid })
+        .from(MSG)
+        .where(msgWhere)
+        .limit(1),
+      WS.prepareRunWorkspace({
+        db,
+        apiUrl: config.SANDBOX_API_URL,
+        secretKey: config.APP_SECRET_KEY,
+        logger,
+        runId,
+        agent: eff,
+        def,
+        children,
+        uiFormat: st.runUiFormat,
+        memoryPolicy: memPolicy,
+      }),
+    ]);
+    if (leaseRes.status === 'rejected') throw leaseRes.reason;
+    const lease = leaseRes.value;
+    [st.lease, st.stableWs, st.stableOut] = [lease, paths.workspaceDir, paths.outputsDir];
+    if (sdkStateRes.status === 'rejected') throw sdkStateRes.reason;
+    if (userMsgRes.status === 'rejected') throw userMsgRes.reason;
+    if (wsRes.status === 'rejected') throw wsRes.reason;
+    const sdkState = sdkStateRes.value;
+    const [userMsg] = userMsgRes.value;
+    const ws = wsRes.value;
+    if (!sdkState) throw new Error(`conversation ${conversationId} not found`);
+    if (!userMsg) throw new Error(`user message for run ${runId} not found`);
+    st.userMsgId = userMsg.id;
 
-  const outcome = await RC.runInSandbox({
-    runId,
-    timeoutMs: eff.timeoutMs,
-    task,
-    lease,
-    signal: sandboxClosing.signal,
-    env: H.createSandboxEnvFactory(config, modelProxy)(config.SANDBOX_API_URL, runId),
-    logger: runLog,
-    questions,
-    ...inst,
-  });
-  st.latencyMs = Date.now() - startedAt;
-  st.leaseReleased = outcome.leaseReleased === true;
-  st.reuseSession =
-    outcome.settlement.state === 'stopped' &&
-    (outcome.status === 'succeeded' || outcome.status === 'cancelled') &&
-    !st.leaseReleased;
-  return outcome;
+    const chosenOut = Out.selectedOutput(userMsg.content);
+    const basePrompt = Out.promptWithOpenUiAction(data.regenerateContent?.openuiAction ?? userMsg.content, prompt);
+    const taskPrompt = Out.promptWithAttachments(
+      Out.promptWithSelectedOutput(basePrompt, chosenOut),
+      S.messageAttachments(userMsg.content),
+    );
+    const userMessageUuid = userMsg.sdkMessageUuid ?? crypto.randomUUID();
+    const rte = lease.runtimeEnvironment;
+    const srcOut = chosenOut ? { sourceRunId: chosenOut.runId, sourcePath: chosenOut.path } : {};
+
+    await settleAll([
+      db
+        .update(AR)
+        .set({
+          sandboxId: lease.sandboxId,
+          runtimeEnvironmentId: rte.environmentId,
+          runtimeEnvironmentName: rte.environmentName,
+          runtimeEnvironmentVersionId: rte.versionId,
+          runtimeEnvironmentImageId: rte.imageId,
+        })
+        .where(eq(AR.id, runId)),
+      userMsg.sdkMessageUuid
+        ? Promise.resolve()
+        : db.update(MSG).set({ sdkMessageUuid: userMessageUuid }).where(eq(MSG.id, userMsg.id)),
+      WS.syncWorkspaceToSession(paths.workspaceDir, ws.files),
+      (async () => {
+        const preparedOut = await Out.prepareRunOutputs({
+          workspacesDir,
+          hostWorkspacesDir,
+          slug: st.slug,
+          conversationId,
+          runId,
+          ...srcOut,
+        });
+        st.outputsHostPath = preparedOut.hostPath;
+        await WS.refreshSessionDirectory(preparedOut.dir, paths.outputsDir);
+        st.outPrepared = true;
+      })(),
+    ]);
+    runLog.info({ workspaceDir: paths.workspaceDir }, 'agent run started');
+    st.sessionsDir = paths.sessionsDir;
+
+    const startedAt = Date.now();
+    const resumeSessionId = replacesRunId !== undefined && jobForkFrom === undefined ? null : sdkState.sdkSessionId;
+    const forkFrom = replacesRunId !== undefined ? jobForkFrom : (sdkState.forkFromSdkMessageUuid ?? undefined);
+    const task: S.SandboxTaskInput = {
+      prompt: taskPrompt,
+      model: eff.model,
+      maxTurns: eff.maxTurns,
+      maxBudgetUsd: Number(eff.maxBudgetUsd),
+      permissionMode: S.permissionModeSchema.parse(eff.permissionMode),
+      mcpServers: ws.parentServers,
+      mcpServerIds: Object.fromEntries(ws.serverRows.map((s) => [s.name, s.id])),
+      mcpApprovalTools: ws.mcpApprovalTools,
+      skills: ws.skillsWithFiles.map((s) => s.slug),
+      hasWorkflows: ws.hasWorkflows,
+      extraAllowedTools: eff.allowedTools,
+      extraDisallowedTools: eff.disallowedTools,
+      ...(eff.effort ? { effort: S.effortSchema.parse(eff.effort) } : {}),
+      allowSubAgents: ws.hasSubAgents,
+      maxFieldBytes: config.SANDBOX_MAX_FIELD_BYTES,
+      plugins: ws.runPlugins.map((p) => ({
+        path: `${S.WORKSPACE_CONTAINER_DIR}/.claude/plugins/${p.slug}`,
+        runtimeName: p.runtimeName,
+        skills: p.skillNames,
+        mcpServers: p.mcpServerNames,
+        hasAgents: p.hasAgents,
+      })),
+      subAgents: effChildren.map((r) => ({
+        slug: r.slug,
+        servers: ws.serverNames.get(r.id) ?? [],
+        skills: (ws.skillsByAgent.get(r.id) ?? []).map((s) => s.slug),
+      })),
+      userMessageUuid,
+      memoryPolicy: memPolicy,
+      ...(run.channelId ? { tokenAccounting: 'channel' as const } : {}),
+      ...(resumeSessionId ? { resumeSessionId } : {}),
+      ...(forkFrom ? { forkFromMessageUuid: forkFrom } : {}),
+    };
+
+    const questions = {
+      request: async (ev: { requestId: string; toolUseId: string; questions: S.NativeQuestion[] }, expiresAt: Date) => {
+        const q = await R.createQuestion(db, { runId, ...ev, expiresAt });
+        if (run.initiatedBy) {
+          const note = {
+            businessId: run.initiatedBy,
+            kind: 'question' as const,
+            title: '运行需要你的回答',
+            body: ev.questions[0]?.question ?? '运行正在等待你的回答',
+            link: run.channelId ? `/channels/${run.channelId}` : `/runs/${runId}`,
+            sourceId: `question:${runId}:${ev.requestId}`,
+          };
+          await repo.notifications
+            .createNotification(db, note)
+            .catch((e) => runLog.warn({ err: e, runId, requestId: ev.requestId }, 'question notification failed'));
+        }
+        return q;
+      },
+      list: () => R.listQuestions(db, runId),
+      close: (reason: string, reqId?: string) => R.closeQuestions(db, runId, reason, reqId),
+      expireStale: () => R.expireStaleQuestions(db, { runId }).then(() => undefined),
+    };
+    const inst = run.channelId
+      ? {
+          instructions: {
+            list: () => R.listPendingRunInstructions(db, runId),
+            markDelivered: (id: string) => R.markRunInstructionDelivered(db, id),
+          },
+        }
+      : {};
+
+    const outcome = await RC.runInSandbox({
+      runId,
+      timeoutMs: eff.timeoutMs,
+      task,
+      lease,
+      signal: sandboxClosing.signal,
+      cancel,
+      env: H.createSandboxEnvFactory(config, modelProxy)(config.SANDBOX_API_URL, runId),
+      logger: runLog,
+      questions,
+      ...inst,
+    });
+    st.latencyMs = Date.now() - startedAt;
+    st.leaseReleased = outcome.leaseReleased === true;
+    st.reuseSession =
+      outcome.settlement.state === 'stopped' &&
+      (outcome.status === 'succeeded' || outcome.status === 'cancelled') &&
+      !st.leaseReleased;
+    return outcome;
+  } finally {
+    cancel.close();
+  }
 }
 
 async function settleAndFinalize(
@@ -555,7 +582,7 @@ async function settleAndFinalize(
 }
 
 export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void> {
-  const { db, config, logger, workspacesDir, sandboxClosing, modelProxy } = deps;
+  const { db, config, logger, sandboxClosing, modelProxy } = deps;
   const parsed = S.agentRunJobSchema.safeParse(job.data);
   if (!parsed.success) throw new Error(`invalid job payload: ${parsed.error.message}`);
   const { runId, replacesRunId, requestId } = parsed.data;
@@ -658,10 +685,6 @@ export async function runAgentJob(job: Job, deps: RunAgentJobDeps): Promise<void
     }
     await settleAndFinalize(deps, job, run, replacesRunId, runLog, st, outcome, releaseNoReuse);
   } finally {
-    await rm(WS.runWorkspaceDir(workspacesDir, st.slug, runId), {
-      recursive: true,
-      force: true,
-    }).catch((err) => runLog.warn({ err }, 'workspace cleanup failed'));
     if (st.lease && !st.leaseReleased) {
       await st.lease
         .release({ reuse: st.reuseSession })

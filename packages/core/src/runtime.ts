@@ -51,11 +51,14 @@ export async function appendStreamEvent(
   },
   key: string,
   event: unknown,
+  opts?: { refreshTtl?: boolean },
 ): Promise<void> {
-  await Promise.all([
-    redis.send('XADD', [key, '*', 'payload', JSON.stringify(event)]),
-    redis.expire(key, STREAM_TTL_SECONDS),
-  ]);
+  const xadd = redis.send('XADD', [key, '*', 'payload', JSON.stringify(event)]);
+  if (opts?.refreshTtl === false) {
+    await xadd;
+    return;
+  }
+  await Promise.all([xadd, redis.expire(key, STREAM_TTL_SECONDS)]);
 }
 
 export const ANTHROPIC_DEFAULT_BASE_URL = 'https://api.anthropic.com';
@@ -169,33 +172,50 @@ export async function readCappedText(
   label: string,
   options: CapOptions = {},
 ): Promise<string> {
-  return new TextDecoder().decode(await readCappedBytes(response, limit, label, options));
+  return UTF8_DECODER.decode(await readCappedBytes(response, limit, label, options));
 }
 
 const SECRETS_IV_LEN = 12;
 const SECRETS_TAG_LEN = 16;
-const SECRETS_INFO = new TextEncoder().encode('agentport:secrets:v1');
+const SECRETS_KEY_CACHE_MAX = 16;
+const UTF8_ENCODER = new TextEncoder();
+const UTF8_DECODER = new TextDecoder();
+const SECRETS_INFO = UTF8_ENCODER.encode('agentport:secrets:v1');
+const secretsKeyCache = new Map<string, Promise<CryptoKey>>();
 
-async function deriveSecretsKey(keyB64url: string): Promise<CryptoKey> {
-  const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(keyB64url), 'HKDF', false, ['deriveKey']);
-  return crypto.subtle.deriveKey(
-    { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: SECRETS_INFO },
-    base,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt', 'decrypt'],
-  );
+function deriveSecretsKey(keyB64url: string): Promise<CryptoKey> {
+  const hit = secretsKeyCache.get(keyB64url);
+  if (hit !== undefined) {
+    secretsKeyCache.delete(keyB64url);
+    secretsKeyCache.set(keyB64url, hit);
+    return hit;
+  }
+  const pending = (async () => {
+    const base = await crypto.subtle.importKey('raw', UTF8_ENCODER.encode(keyB64url), 'HKDF', false, ['deriveKey']);
+    return crypto.subtle.deriveKey(
+      { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: SECRETS_INFO },
+      base,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['encrypt', 'decrypt'],
+    );
+  })().catch((err) => {
+    if (secretsKeyCache.get(keyB64url) === pending) secretsKeyCache.delete(keyB64url);
+    throw err;
+  });
+  if (secretsKeyCache.size >= SECRETS_KEY_CACHE_MAX) {
+    const oldest = secretsKeyCache.keys().next().value;
+    if (oldest !== undefined) secretsKeyCache.delete(oldest);
+  }
+  secretsKeyCache.set(keyB64url, pending);
+  return pending;
 }
 
 export async function encryptSecrets(obj: Record<string, string>, keyB64url: string): Promise<string> {
   const key = await deriveSecretsKey(keyB64url);
   const iv = crypto.getRandomValues(new Uint8Array(SECRETS_IV_LEN));
   const encrypted = new Uint8Array(
-    await crypto.subtle.encrypt(
-      { name: 'AES-GCM', iv, tagLength: 128 },
-      key,
-      new TextEncoder().encode(JSON.stringify(obj)),
-    ),
+    await crypto.subtle.encrypt({ name: 'AES-GCM', iv, tagLength: 128 }, key, UTF8_ENCODER.encode(JSON.stringify(obj))),
   );
   const split = encrypted.length - SECRETS_TAG_LEN;
   const out = new Uint8Array(SECRETS_IV_LEN + encrypted.length);
@@ -218,7 +238,7 @@ export async function decryptSecrets(payload: string, keyB64url: string): Promis
     key,
     data,
   );
-  const parsed: unknown = JSON.parse(new TextDecoder().decode(plain));
+  const parsed: unknown = JSON.parse(UTF8_DECODER.decode(plain));
   if (!isRecord(parsed)) throw new Error('secrets payload is not an object');
   const out: Record<string, string> = {};
   for (const [k, v] of Object.entries(parsed)) {

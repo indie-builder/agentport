@@ -1,4 +1,4 @@
-import { mkdir, opendir, readdir, rm } from 'node:fs/promises';
+import { lstat, mkdir, opendir, readdir, realpath, rm } from 'node:fs/promises';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 
 import {
@@ -20,8 +20,12 @@ import { sha256Hex } from './runtime.js';
 import {
   assertRegularFile,
   type ConvId,
+  domainErrorMessage,
+  hashBoundedRegularFile,
   lstatOrNull,
+  mapLimit,
   mediaTypeOf,
+  OUTPUT_FILE_TOO_BIG_MSG,
   physicalRootOf,
   readBoundedRegularFile,
   rmQuiet,
@@ -36,6 +40,8 @@ const MAX_ENTRIES = 20_000;
 const MAX_FILE_BYTES = 32 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 256 * 1024 * 1024;
 const MAX_DEPTH = 16;
+const OUTPUT_IO_CONCURRENCY = 8;
+const TOTAL_BYTES_EXCEEDED_MSG = '产出总字节超过上限';
 
 const cmp = (a: string, b: string) => (a === b ? 0 : a < b ? -1 : 1);
 const ownerId = (v: string, field: string) =>
@@ -101,21 +107,25 @@ async function loadManifest(i: ConvId, runId: string, physRoot?: string): Promis
   return parsed.data;
 }
 
-async function publishedVersions(i: ConvId) {
-  const phys = await physicalRootOf(i.root, 'output', 'runs');
+async function publishedVersions(i: ConvId, physRoot?: string) {
+  const phys = physRoot ?? (await physicalRootOf(i.root, 'output', 'runs'));
   const dir = await outPath(i, [...convSegs(i), 'runs'], 'runs', phys);
   const entries = await readdir(dir, { withFileTypes: true }).catch((e: unknown) =>
     hasErrorCode(e, 'ENOENT') ? [] : Promise.reject(e),
   );
-  const versions: Array<{ runId: string; manifest: OutputManifest }> = [];
+  const runIds: string[] = [];
   for (const e of entries) {
     if (e.name.startsWith('.')) continue;
-    if (e.isSymbolicLink()) fail('INVALID_INPUT', '产出路径不能经过符号链接', { path: `/${e.name}` });
-    if (!e.isDirectory()) continue;
-    const manifest = await loadManifest(i, e.name, phys);
-    if (manifest) versions.push({ runId: e.name, manifest });
+    if (e.isSymbolicLink()) fail('INVALID_INPUT', domainErrorMessage('output', 'link'), { path: `/${e.name}` });
+    if (e.isDirectory()) runIds.push(e.name);
   }
-  return versions.sort((a, b) => cmp(b.manifest.createdAt, a.manifest.createdAt) || cmp(b.runId, a.runId));
+  const loaded = await mapLimit(runIds, OUTPUT_IO_CONCURRENCY, async (runId) => {
+    const manifest = await loadManifest(i, runId, phys);
+    return manifest ? { runId, manifest } : null;
+  });
+  return loaded
+    .filter((v): v is { runId: string; manifest: OutputManifest } => v !== null)
+    .sort((a, b) => cmp(b.manifest.createdAt, a.manifest.createdAt) || cmp(b.runId, a.runId));
 }
 
 export async function outputMessageAnchors(i: ConvId): Promise<string[]> {
@@ -127,47 +137,129 @@ export async function outputMessageAnchors(i: ConvId): Promise<string[]> {
   return [...ids];
 }
 
-async function draftEntries(
-  i: ConvId,
-  dir: string,
-  budget: { files: number; entries: number; bytes: number },
-  prefix = '',
-  depth = 0,
-): Promise<Array<{ path: string; data: Buffer }>> {
-  if (depth > MAX_DEPTH) fail('INVALID_INPUT', '产出目录层级过深', { path: `/${prefix}` });
-  await outPath(i, relative(resolve(i.root), dir).split(sep), 'draft');
-  const reader = await opendir(dir);
-  const files: Array<{ path: string; data: Buffer }> = [];
-  try {
-    for await (const e of reader) {
-      if (++budget.entries > MAX_ENTRIES) fail('INVALID_INPUT', '产出目录项超过上限', { path: `/${prefix}` });
-      const path = prefix ? `${prefix}/${e.name}` : e.name;
-      const full = join(dir, e.name);
-      if (e.isDirectory()) {
-        files.push(...(await draftEntries(i, full, budget, path, depth + 1)));
-        continue;
-      }
-      const safe = safePath(path);
-      if (++budget.files > MAX_FILES) fail('INVALID_INPUT', '产出文件数超过上限', { path: `/${safe}` });
-      const data = await readRegular(i, full, safe, Math.min(MAX_FILE_BYTES, MAX_TOTAL_BYTES - budget.bytes));
-      budget.bytes += data.length;
-      if (budget.bytes > MAX_TOTAL_BYTES) fail('INVALID_INPUT', '产出总字节超过上限', { path: `/${safe}` });
-      files.push({ path: safe, data });
-    }
-  } finally {
-    await reader.close().catch((e: unknown) => (hasErrorCode(e, 'ERR_DIR_CLOSED') ? undefined : Promise.reject(e)));
-  }
-  return files.sort((a, b) => cmp(a.path, b.path));
+interface ScannedDraftFile {
+  path: string;
+  full: string;
+  size: number;
 }
 
-async function copySnapshot(i: ConvId, m: OutputManifest, target: string) {
-  const convDir = join(resolve(i.root), ...convSegs(i));
-  for (const f of m.files) {
-    const data = await readRegular(i, join(convDir, 'runs', m.runId, 'files', ...f.path.split('/')), f.path);
-    const dest = await outPath(i, [...relative(resolve(i.root), target).split(sep), ...f.path.split('/')], f.path);
-    await mkdir(dirname(dest), { recursive: true });
-    await Bun.write(dest, data);
+async function scanDraftFiles(
+  i: ConvId,
+  rootDir: string,
+  label: string,
+  physRoot?: string,
+): Promise<ScannedDraftFile[]> {
+  const phys = physRoot ?? (await physicalRootOf(i.root, 'output', label));
+  await outPath(i, relative(resolve(i.root), rootDir).split(sep), label, phys);
+  const budget = { files: 0, entries: 0, bytes: 0 };
+
+  const walk = async (dir: string, prefix: string, depth: number): Promise<ScannedDraftFile[]> => {
+    if (depth > MAX_DEPTH) fail('INVALID_INPUT', '产出目录层级过深', { path: `/${prefix}` });
+    const reader = await opendir(dir);
+    const subdirs: Array<{ path: string; full: string }> = [];
+    const fileTargets: Array<{ path: string; full: string }> = [];
+    try {
+      for await (const e of reader) {
+        if (++budget.entries > MAX_ENTRIES) fail('INVALID_INPUT', '产出目录项超过上限', { path: `/${prefix}` });
+        const path = prefix ? `${prefix}/${e.name}` : e.name;
+        const full = join(dir, e.name);
+        if (e.isSymbolicLink()) fail('INVALID_INPUT', domainErrorMessage('output', 'link'), { path: `/${path}` });
+        if (e.isDirectory()) {
+          subdirs.push({ path, full });
+          continue;
+        }
+        const safe = safePath(path);
+        if (++budget.files > MAX_FILES) fail('INVALID_INPUT', '产出文件数超过上限', { path: `/${safe}` });
+        fileTargets.push({ path: safe, full });
+      }
+    } finally {
+      await reader.close().catch((e: unknown) => (hasErrorCode(e, 'ERR_DIR_CLOSED') ? undefined : Promise.reject(e)));
+    }
+
+    const [nested, files] = await Promise.all([
+      mapLimit(subdirs, OUTPUT_IO_CONCURRENCY, async (sub) => {
+        const info = await lstat(sub.full);
+        if (info.isSymbolicLink() || !info.isDirectory()) {
+          fail('INVALID_INPUT', domainErrorMessage('output', 'link'), { path: `/${sub.path}` });
+        }
+        const actual = await realpath(sub.full);
+        if (actual !== phys && !actual.startsWith(`${phys}${sep}`)) {
+          fail('INVALID_INPUT', domainErrorMessage('output', 'outside'), { path: `/${sub.path}` });
+        }
+        return walk(sub.full, sub.path, depth + 1);
+      }),
+      mapLimit(fileTargets, OUTPUT_IO_CONCURRENCY, async (f): Promise<ScannedDraftFile> => {
+        const info = await assertRegularFile(f.full, 'output', f.path);
+        if (info.size > MAX_FILE_BYTES) {
+          fail('INVALID_INPUT', OUTPUT_FILE_TOO_BIG_MSG, { path: `/${f.path}` });
+        }
+        budget.bytes += info.size;
+        if (budget.bytes > MAX_TOTAL_BYTES) fail('INVALID_INPUT', TOTAL_BYTES_EXCEEDED_MSG, { path: `/${f.path}` });
+        return { path: f.path, full: f.full, size: info.size };
+      }),
+    ]);
+    return [...files, ...nested.flat()];
+  };
+
+  const collected = await walk(rootDir, '', 0);
+  return collected.sort((a, b) => cmp(a.path, b.path));
+}
+
+async function ensureTargetDirs(baseDir: string, paths: readonly string[]): Promise<void> {
+  const dirs = new Set<string>();
+  for (const p of paths) {
+    const dir = dirname(join(baseDir, ...p.split('/')));
+    if (dir !== baseDir) dirs.add(dir);
   }
+  if (dirs.size === 0) return;
+  await Promise.all([...dirs].map((d) => mkdir(d, { recursive: true })));
+}
+
+async function verifyTrustedSubdirs(physRoot: string, baseDir: string, relPaths: readonly string[]): Promise<void> {
+  const dirsByDepth = new Map<number, string[]>();
+  const seen = new Set<string>();
+  for (const rel of relPaths) {
+    const parts = rel.split('/');
+    for (let d = 1; d < parts.length; d += 1) {
+      const sub = parts.slice(0, d).join('/');
+      if (seen.has(sub)) continue;
+      seen.add(sub);
+      const list = dirsByDepth.get(d);
+      if (list) list.push(sub);
+      else dirsByDepth.set(d, [sub]);
+    }
+  }
+  for (const depth of [...dirsByDepth.keys()].sort((a, b) => a - b)) {
+    const subs = dirsByDepth.get(depth) ?? [];
+    await mapLimit(subs, OUTPUT_IO_CONCURRENCY, async (sub) => {
+      const full = join(baseDir, ...sub.split('/'));
+      const info = await lstatOrNull(full);
+      if (!info) return;
+      if (info.isSymbolicLink() || !info.isDirectory()) {
+        fail('INVALID_INPUT', domainErrorMessage('output', 'link'), { path: `/${sub}` });
+      }
+      const actual = await realpath(full);
+      if (actual !== physRoot && !actual.startsWith(`${physRoot}${sep}`)) {
+        fail('INVALID_INPUT', domainErrorMessage('output', 'outside'), { path: `/${sub}` });
+      }
+    });
+  }
+}
+
+async function copySnapshot(i: ConvId, m: OutputManifest, target: string, physRoot?: string) {
+  if (m.files.length === 0) return;
+  const phys = physRoot ?? (await physicalRootOf(i.root, 'output', 'runs'));
+  const [srcRoot, dstRoot] = await Promise.all([
+    outPath(i, [...convSegs(i), 'runs', m.runId, 'files'], 'files', phys),
+    outPath(i, relative(resolve(i.root), target).split(sep), 'target', phys),
+  ]);
+  const safePaths = m.files.map((f) => safePath(f.path));
+  await Promise.all([verifyTrustedSubdirs(phys, srcRoot, safePaths), ensureTargetDirs(dstRoot, safePaths)]);
+  await mapLimit(safePaths, OUTPUT_IO_CONCURRENCY, async (p) => {
+    const segs = p.split('/');
+    const data = await readBoundedRegularFile(join(srcRoot, ...segs), 'output', p);
+    await Bun.write(join(dstRoot, ...segs), data);
+  });
 }
 
 const discardDraft = async (convRoot: string, runId: string) => {
@@ -201,18 +293,24 @@ export async function prepareOutputDraft(i: DraftId & { sourceRunId?: string; so
   }
   const sourcePath = i.sourcePath === undefined ? undefined : safePath(i.sourcePath);
   if (i.sourceRunId !== undefined) ownerId(i.sourceRunId, 'runId');
+  const phys = await physicalRootOf(i.root, 'output', 'drafts');
   const segs = convSegs(i);
-  const convRoot = await outPath(i, segs, 'conversationId');
+  const convRoot = await outPath(i, segs, 'conversationId', phys);
   const runId = ownerId(i.runId, 'runId');
-  const draftDir = await outPath(i, [...segs, 'drafts', runId], runId);
+  const draftDir = await outPath(i, [...segs, 'drafts', runId], runId, phys);
   const existing = await lstatOrNull(draftDir);
   if (existing) {
     if (existing.isSymbolicLink() || !existing.isDirectory())
       fail('INVALID_INPUT', '产出草稿目录非法', { path: `/${runId}` });
     return draftDir;
   }
-  const latest = (await publishedVersions(i))[0]?.manifest ?? null;
-  const source = i.sourceRunId === undefined ? latest : await loadManifest(i, ownerId(i.sourceRunId, 'runId'));
+  const versions = await publishedVersions(i, phys);
+  const latest = versions[0]?.manifest ?? null;
+  const source =
+    i.sourceRunId === undefined
+      ? latest
+      : (versions.find((v) => v.runId === i.sourceRunId)?.manifest ??
+        (await loadManifest(i, ownerId(i.sourceRunId, 'runId'), phys)));
   if (i.sourceRunId !== undefined && !source) fail('NOT_FOUND', '所选产出快照不存在', { path: `/${i.sourceRunId}` });
   const baseline = latest ?? source;
   const initial = i.sourceRunId !== undefined && sourcePath === undefined ? source : baseline;
@@ -221,12 +319,16 @@ export async function prepareOutputDraft(i: DraftId & { sourceRunId?: string; so
     runId,
     draftDir,
     async (staging) => {
-      if (initial) await copySnapshot(i, initial, staging);
       if (sourcePath !== undefined && source) {
-        const selected = await readOutputFile({ ...i, runId: source.runId, path: sourcePath });
+        const [, selected] = await Promise.all([
+          initial ? copySnapshot(i, initial, staging, phys) : Promise.resolve(),
+          readOutputFile({ ...i, runId: source.runId, path: sourcePath }),
+        ]);
         await writeFileTree(staging, [{ path: sourcePath, data: selected.data }]);
+      } else if (initial) {
+        await copySnapshot(i, initial, staging, phys);
       }
-      const baseFile = await outPath(i, [...segs, 'drafts', `${runId}.base`], runId);
+      const baseFile = await outPath(i, [...segs, 'drafts', `${runId}.base`], runId, phys);
       await Bun.write(baseFile, baseline?.runId ?? '');
     },
     { onError: () => rmQuiet(join(convRoot, 'drafts', `${runId}.base`)) },
@@ -235,72 +337,125 @@ export async function prepareOutputDraft(i: DraftId & { sourceRunId?: string; so
 }
 
 export async function captureOutputDraft(i: DraftId & { sourceDir: string }): Promise<void> {
+  const phys = await physicalRootOf(i.root, 'output', 'sourceDir');
   const segs = convSegs(i);
-  const convRoot = await outPath(i, segs, 'conversationId');
+  const [convRoot, draftDir, srcDir] = await Promise.all([
+    outPath(i, segs, 'conversationId', phys),
+    outPath(i, [...segs, 'drafts', ownerId(i.runId, 'runId')], i.runId, phys),
+    outPath(i, relative(resolve(i.root), resolve(i.sourceDir)).split(sep), 'sourceDir', phys),
+  ]);
   const runId = ownerId(i.runId, 'runId');
-  const draftDir = await outPath(i, [...segs, 'drafts', runId], runId);
-  const srcDir = await outPath(i, relative(resolve(i.root), resolve(i.sourceDir)).split(sep), 'sourceDir');
   const info = await lstatOrNull(srcDir);
   if (!info) fail('NOT_FOUND', '产出挂载目录不存在', { path: '/sourceDir' });
   if (info.isSymbolicLink() || !info.isDirectory()) fail('INVALID_INPUT', '产出挂载目录非法', { path: '/sourceDir' });
-  const files = await draftEntries(i, srcDir, { files: 0, entries: 0, bytes: 0 });
-  await withStagingDir(join(convRoot, 'drafts'), runId, draftDir, (s) => writeFileTree(s, files), {
-    replaceMsg: '产出草稿目录非法',
-  });
+  const entries = await scanDraftFiles(i, srcDir, 'sourceDir', phys);
+  await withStagingDir(
+    join(convRoot, 'drafts'),
+    runId,
+    draftDir,
+    async (staging) => {
+      await ensureTargetDirs(
+        staging,
+        entries.map((e) => e.path),
+      );
+      let totalBytes = 0;
+      await mapLimit(entries, OUTPUT_IO_CONCURRENCY, async (e) => {
+        const data = await readBoundedRegularFile(e.full, 'output', e.path, MAX_FILE_BYTES);
+        totalBytes += data.length;
+        if (totalBytes > MAX_TOTAL_BYTES) fail('INVALID_INPUT', TOTAL_BYTES_EXCEEDED_MSG, { path: `/${e.path}` });
+        await Bun.write(join(staging, ...e.path.split('/')), data);
+      });
+    },
+    { replaceMsg: '产出草稿目录非法' },
+  );
 }
 
 export async function publishOutputSnapshot(
   i: DraftId & { status: OutputStatus; userMessageId: string; afterMessageId: string },
 ): Promise<void> {
+  const phys = await physicalRootOf(i.root, 'output', 'draft');
   const segs = convSegs(i);
-  const convRoot = await outPath(i, segs, 'conversationId');
   const runId = ownerId(i.runId, 'runId');
-  const draftDir = await outPath(i, [...segs, 'drafts', runId], runId);
-  const draftInfo = await lstatOrNull(draftDir);
+  const [convRoot, draftDir, snapshotDir, basePath] = await Promise.all([
+    outPath(i, segs, 'conversationId', phys),
+    outPath(i, [...segs, 'drafts', runId], runId, phys),
+    outPath(i, [...segs, 'runs', runId], runId, phys),
+    outPath(i, [...segs, 'drafts', `${runId}.base`], runId, phys),
+  ]);
+  const [draftInfo, snapshotInfo, baseBuf] = await Promise.all([
+    lstatOrNull(draftDir),
+    lstatOrNull(snapshotDir),
+    readBoundedRegularFile(basePath, 'output', `${runId}.base`).catch((e: unknown) =>
+      isNotFound(e) ? Buffer.from('') : Promise.reject(e),
+    ),
+  ]);
   if (!draftInfo) return;
   if (draftInfo.isSymbolicLink() || !draftInfo.isDirectory()) {
     fail('INVALID_INPUT', '产出草稿目录非法', { path: `/${runId}` });
   }
-  const snapshotDir = await outPath(i, [...segs, 'runs', runId], runId);
-  if (await lstatOrNull(snapshotDir)) return discardDraft(convRoot, runId);
-  const basePath = await outPath(i, [...segs, 'drafts', `${runId}.base`], runId);
-  const baseRunId = (
-    await readRegular(i, basePath, `${runId}.base`).catch((e: unknown) =>
-      isNotFound(e) ? Buffer.from('') : Promise.reject(e),
-    )
-  )
-    .toString('utf8')
-    .trim();
-  const base = baseRunId ? await loadManifest(i, baseRunId) : null;
-  const files = await draftEntries(i, draftDir, { files: 0, entries: 0, bytes: 0 });
-  if (files.length === 0 && (!base || base.files.length === 0)) return discardDraft(convRoot, runId);
+  if (snapshotInfo) return discardDraft(convRoot, runId);
+  const baseRunId = baseBuf.toString('utf8').trim();
+  const [base, entries] = await Promise.all([
+    baseRunId ? loadManifest(i, baseRunId, phys) : Promise.resolve(null),
+    scanDraftFiles(i, draftDir, 'draft', phys),
+  ]);
+  if (entries.length === 0 && (!base || base.files.length === 0)) return discardDraft(convRoot, runId);
+
   const baseMap = new Map(base?.files.map((f) => [f.path, f]) ?? []);
-  const mFiles = files.map((f) => {
-    const prev = baseMap.get(f.path);
-    const sha256 = sha256Hex(f.data);
-    return {
-      path: f.path,
-      size: f.data.length,
-      sha256,
-      mediaType: mediaTypeOf(f.path),
-      changed: !prev || prev.sha256 !== sha256 || prev.size !== f.data.length,
-    };
-  });
-  if (base && base.files.length === mFiles.length && mFiles.every((f) => baseMap.get(f.path)?.sha256 === f.sha256)) {
-    return discardDraft(convRoot, runId);
+  const samePathsAndSizes =
+    base !== null && base.files.length === entries.length && entries.every((e) => baseMap.get(e.path)?.size === e.size);
+
+  let hashed: Array<{ sha256: string; size: number }> | null = null;
+  if (samePathsAndSizes) {
+    let totalBytes = 0;
+    hashed = await mapLimit(entries, OUTPUT_IO_CONCURRENCY, async (e) => {
+      const h = await hashBoundedRegularFile(e.full, 'output', e.path, MAX_FILE_BYTES);
+      totalBytes += h.size;
+      if (totalBytes > MAX_TOTAL_BYTES) fail('INVALID_INPUT', TOTAL_BYTES_EXCEEDED_MSG, { path: `/${e.path}` });
+      return h;
+    });
+    if (entries.every((e, idx) => baseMap.get(e.path)?.sha256 === hashed?.[idx]?.sha256)) {
+      return discardDraft(convRoot, runId);
+    }
   }
-  const manifest = outputManifestSchema.parse({
-    version: 1,
-    runId,
-    createdAt: new Date().toISOString(),
-    status: i.status,
-    userMessageId: i.userMessageId,
-    afterMessageId: i.afterMessageId,
-    files: mFiles,
-  });
+
+  const manifestEntry = (path: string, size: number, sha256: string) => {
+    const prev = baseMap.get(path);
+    return {
+      path,
+      size,
+      sha256,
+      mediaType: mediaTypeOf(path),
+      changed: !prev || prev.sha256 !== sha256 || prev.size !== size,
+    };
+  };
+
   await withStagingDir(join(convRoot, 'runs'), runId, snapshotDir, async (staging) => {
-    await mkdir(join(staging, 'files'), { recursive: true });
-    await writeFileTree(join(staging, 'files'), files);
+    const filesDir = join(staging, 'files');
+    await mkdir(filesDir, { recursive: true });
+    await ensureTargetDirs(
+      filesDir,
+      entries.map((e) => e.path),
+    );
+    let totalBytes = 0;
+    const mFiles = await mapLimit(entries, OUTPUT_IO_CONCURRENCY, async (e, idx) => {
+      const data = await readBoundedRegularFile(e.full, 'output', e.path, MAX_FILE_BYTES);
+      totalBytes += data.length;
+      if (totalBytes > MAX_TOTAL_BYTES) fail('INVALID_INPUT', TOTAL_BYTES_EXCEEDED_MSG, { path: `/${e.path}` });
+      const pre = hashed?.[idx];
+      const sha256 = pre && pre.size === data.length ? pre.sha256 : sha256Hex(data);
+      await Bun.write(join(filesDir, ...e.path.split('/')), data);
+      return manifestEntry(e.path, data.length, sha256);
+    });
+    const manifest = outputManifestSchema.parse({
+      version: 1,
+      runId,
+      createdAt: new Date().toISOString(),
+      status: i.status,
+      userMessageId: i.userMessageId,
+      afterMessageId: i.afterMessageId,
+      files: mFiles,
+    });
     await Bun.write(join(staging, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   });
   await discardDraft(convRoot, runId);
