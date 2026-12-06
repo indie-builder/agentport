@@ -22,11 +22,11 @@ const sigGroup = (pid: number | undefined, sig: NodeJS.Signals) => {
   if (pid && pid > 1 && pid !== process.pid) quietly(() => process.kill(-pid, sig));
 };
 
-function liveProcesses(rootPid: number): number[] {
+function liveProcesses(rootPid: number, keepWarm = false): number[] {
   let entries: string[] | undefined;
   if (process.platform === 'linux') quietly(() => (entries = readdirSync('/proc')));
   if (!entries) {
-    if (rootPid <= 1 || rootPid === process.pid) return [];
+    if (keepWarm || rootPid <= 1 || rootPid === process.pid) return [];
     try {
       process.kill(-rootPid, 0);
       return [rootPid];
@@ -34,16 +34,17 @@ function liveProcesses(rootPid: number): number[] {
       return (err as NodeJS.ErrnoException).code === 'EPERM' ? [rootPid] : [];
     }
   }
-  const byPid = new Map<number, [number, number, string]>();
+  const byPid = new Map<number, [number, number, string, string]>();
   for (const e of entries) {
     if (!/^\d+$/.test(e)) continue;
     quietly(() => {
       const raw = readFileSync(`/proc/${e}/stat`, 'utf8');
-      const end = raw.lastIndexOf(')');
-      if (end === -1) return;
+      const [start, end] = [raw.indexOf('('), raw.lastIndexOf(')')];
+      if (start === -1 || end === -1) return;
+      const comm = raw.slice(start + 1, end);
       const [state, pp, pg] = raw.slice(end + 2).split(' ');
       const [ppid, pgid] = [Number(pp), Number(pg)];
-      if (state && Number.isFinite(ppid) && Number.isFinite(pgid)) byPid.set(Number(e), [ppid, pgid, state]);
+      if (state && Number.isFinite(ppid) && Number.isFinite(pgid)) byPid.set(Number(e), [ppid, pgid, state, comm]);
     });
   }
   const dedicated = process.pid === 1 || process.ppid === 1;
@@ -56,12 +57,28 @@ function liveProcesses(rootPid: number): number[] {
     }
     return false;
   };
+  let warmClaudeKept = false;
   const live: number[] = [];
-  for (const [pid, [ppid, pgid, state]] of byPid) {
+  for (const [pid, [ppid, pgid, state, comm]] of [...byPid.entries()].sort((a, b) => a[0] - b[0])) {
     const match = pgid === rootPid || descends(pid) || (dedicated && ppid === 1);
-    if (pid !== process.pid && pid !== 1 && state !== 'Z' && match) live.push(pid);
+    if (pid === process.pid || pid === 1 || state === 'Z' || !match) continue;
+    if (keepWarm) {
+      if (pid === rootPid) continue;
+      if (!warmClaudeKept && ppid === rootPid && comm === 'claude') {
+        warmClaudeKept = true;
+        continue;
+      }
+    }
+    live.push(pid);
   }
-  return live.sort((a, b) => a - b);
+  return live;
+}
+
+function envEquals(a: Record<string, string>, b: Record<string, string>): boolean {
+  const keys = Object.keys(a);
+  if (keys.length !== Object.keys(b).length) return false;
+  for (const k of keys) if (a[k] !== b[k]) return false;
+  return true;
 }
 
 async function settleRun(rootPid: number | undefined, graceMs: number, exit: RunExit): Promise<S.ExecutionSettlement> {
@@ -93,16 +110,30 @@ export async function runSupervisor(opts: {
   const reject = (runId: string, code: RejectCode, message: string) => emit({ type: 'rejected', runId, code, message });
   const stderr = (runId: string, text: string) => emit({ type: 'stderr', runId, text });
   let active: ReturnType<typeof spawnRun> | undefined;
+  let warm: ReturnType<typeof spawnRun> | undefined;
 
   function spawnRun(input: Extract<S.SupervisorInput, { type: 'start' }>) {
-    const { runId } = input;
+    const persistentKey = input.task.persistentKey;
+    const baseEnv = { ...input.env };
+    let runId = input.runId;
+    let lastRunId = input.runId;
+    let sessionId: string | undefined;
     const proc = Bun.spawn([process.execPath, runnerPath], {
       detached: true,
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, ...input.env },
     });
     const [exitP, startP] = [Promise.withResolvers<RunExit>(), Promise.withResolvers<void>()];
-    let [started, startSettled, cancelling, exited] = [false, false, false, false];
+    let [everStarted, turnStarted, startSettled, cancelling, exited, turnActive, sawRunFinished] = [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+    ];
+    let turnStartP: Promise<void> = startP.promise;
     let [startError, outputError] = [undefined as string | undefined, undefined as string | undefined];
 
     const failStart = (error: string) => {
@@ -127,11 +158,37 @@ export async function runSupervisor(opts: {
       try {
         raw = JSON.parse(line);
       } catch {
-        return stderr(runId, '[supervisor] runner emitted non-JSON output\n');
+        return stderr(lastRunId, '[supervisor] runner emitted non-JSON output\n');
       }
-      const p = S.chatEventSchema.safeParse(raw);
-      if (!p.success) stderr(runId, '[supervisor] runner emitted a non-contract event\n');
-      else emit({ type: 'event', runId, event: p.data });
+      const p = S.runnerOutputSchema.safeParse(raw);
+      if (!p.success) return void stderr(lastRunId, '[supervisor] runner emitted a non-contract event\n');
+      if (p.data.type === 'turn_idle') {
+        if (p.data.sessionId) sessionId = p.data.sessionId;
+        if (!turnActive || cancelling || !sawRunFinished || persistentKey === undefined) {
+          if (turnActive && !cancelling) {
+            cancelling = true;
+            quietly(() => proc.kill('SIGTERM'));
+          }
+          return;
+        }
+        if (liveProcesses(proc.pid, true).length > 0) {
+          // 发现除 runner 与单 claude 外的遗留子进程，强制走标准退出清理确保零孤儿残留。
+          cancelling = true;
+          quietly(() => proc.kill('SIGTERM'));
+          return;
+        }
+        const settledId = runId;
+        turnActive = false;
+        if (active === handle) active = undefined;
+        warm = handle;
+        emit({ type: 'settled', runId: settledId, code: 0, signal: null, stopped: true });
+        return;
+      }
+      if (p.data.type === 'run_finished') {
+        sawRunFinished = true;
+        if (p.data.sessionId) sessionId = p.data.sessionId;
+      }
+      if (turnActive) emit({ type: 'event', runId, event: p.data });
     };
     const pumpOut = (async () => {
       for (let line = await out.next(); line !== null; line = await out.next()) onOutLine(line);
@@ -139,9 +196,9 @@ export async function runSupervisor(opts: {
     const pumpErr = (async () => {
       const dec = new TextDecoder();
       try {
-        for await (const c of errStream.chunks) stderr(runId, dec.decode(c, { stream: true }));
+        for await (const c of errStream.chunks) stderr(lastRunId, dec.decode(c, { stream: true }));
         const rest = dec.decode();
-        if (rest) stderr(runId, rest);
+        if (rest) stderr(lastRunId, rest);
       } catch {}
     })();
     const pumpDone = Promise.all([pumpOut, pumpErr]).then(() => undefined);
@@ -154,7 +211,7 @@ export async function runSupervisor(opts: {
     void writeLine(proc.stdin, `${JSON.stringify(input.task)}\n`).then(
       () => {
         if (startSettled) return;
-        startSettled = started = true;
+        startSettled = everStarted = turnStarted = true;
         emit({ type: 'started', runId });
         startP.resolve();
       },
@@ -162,14 +219,60 @@ export async function runSupervisor(opts: {
     );
 
     const handle = {
-      runId,
+      get runId() {
+        return runId;
+      },
+      canReuseFor(next: Extract<S.SupervisorInput, { type: 'start' }>) {
+        return (
+          !exited &&
+          proc.exitCode === null &&
+          proc.signalCode === null &&
+          !cancelling &&
+          !outputError &&
+          !turnActive &&
+          persistentKey !== undefined &&
+          next.task.persistentKey === persistentKey &&
+          (!next.task.resumeSessionId || !sessionId || next.task.resumeSessionId === sessionId) &&
+          envEquals(baseEnv, next.env)
+        );
+      },
+      async beginNextTurn(next: Extract<S.SupervisorInput, { type: 'start' }>) {
+        if (exited || cancelling || proc.exitCode !== null) return false;
+        runId = lastRunId = next.runId;
+        sawRunFinished = false;
+        turnActive = true;
+        turnStarted = false;
+        const turnP = Promise.withResolvers<void>();
+        turnStartP = turnP.promise;
+        const cmd: S.RunnerNextTurn = {
+          type: 'next_turn',
+          runId: next.runId,
+          prompt: next.task.prompt,
+          userMessageUuid: next.task.userMessageUuid,
+        };
+        try {
+          await writeLine(proc.stdin, `${JSON.stringify(cmd)}\n`);
+          if (exited || cancelling) {
+            turnActive = false;
+            return false;
+          }
+          turnStarted = true;
+          emit({ type: 'started', runId: next.runId });
+          return true;
+        } catch {
+          turnActive = false;
+          return false;
+        } finally {
+          turnP.resolve();
+        }
+      },
       cancel() {
-        if (cancelling || exited) return;
+        if (cancelling || exited || !turnActive) return;
         cancelling = true;
         quietly(() => proc.kill('SIGTERM'));
       },
       forward(cmd: S.SandboxInputCommand) {
-        if (exited || proc.exitCode !== null)
+        if (exited || proc.exitCode !== null || !turnActive)
           return reject(runId, 'NOT_ACTIVE', `run ${runId} is no longer accepting input`);
         void writeLine(proc.stdin, `${JSON.stringify(cmd)}\n`).catch((err: unknown) =>
           reject(runId, 'NOT_ACTIVE', `failed to forward input: ${S.errorText(err)}`),
@@ -178,6 +281,7 @@ export async function runSupervisor(opts: {
       async shutdown() {
         if (!exited) {
           cancelling = true;
+          quietly(() => void Promise.resolve(proc.stdin.end()).catch(() => {}));
           quietly(() => proc.kill('SIGTERM'));
           await Promise.race([exitP.promise, Bun.sleep(graceMs)]);
           if (!exited) sigGroup(proc.pid, 'SIGKILL');
@@ -189,12 +293,14 @@ export async function runSupervisor(opts: {
     const clear = () => {
       quietly(() => void Promise.resolve(proc.stdin.end()).catch(() => {}));
       if (active === handle) active = undefined;
+      if (warm === handle) warm = undefined;
     };
     const finish = (async () => {
       const exit = await exitP.promise;
-      await Promise.race([startP.promise, Bun.sleep(1_000)]);
+      if (warm === handle) warm = undefined;
+      await Promise.race([turnStartP, Bun.sleep(1_000)]);
       failStart(startError ?? 'runner exited before accepting the task');
-      if (!started) {
+      if (!everStarted) {
         out.close();
         errStream.cancel();
         if (!exited) quietly(() => proc.kill('SIGTERM'));
@@ -211,14 +317,16 @@ export async function runSupervisor(opts: {
         if (st.state === 'stopped') st = { state: 'unconfirmed', error: `runner stdio stayed open after ${graceMs}ms` };
       }
       if (outputError) st = { state: 'unconfirmed', error: outputError };
-      if (st.state === 'stopped') emit({ type: 'settled', runId, code: st.code, signal: st.signal, stopped: true });
-      else emit({ type: 'settled', runId, ...exit, stopped: false, error: st.error });
+      if (turnActive && turnStarted) {
+        if (st.state === 'stopped') emit({ type: 'settled', runId, code: st.code, signal: st.signal, stopped: true });
+        else emit({ type: 'settled', runId, ...exit, stopped: false, error: st.error });
+      }
       clear();
     })();
     return handle;
   }
 
-  const handleLine = (line: string) => {
+  const handleLine = async (line: string) => {
     let raw: unknown;
     try {
       raw = JSON.parse(line);
@@ -234,6 +342,19 @@ export async function runSupervisor(opts: {
     const input = parsed.data;
     if (input.type === 'start') {
       if (active) return reject(input.runId, 'BUSY', `run ${active.runId} is still active`);
+      if (warm) {
+        const prev = warm;
+        if (prev.canReuseFor(input)) {
+          warm = undefined;
+          active = prev;
+          if (await prev.beginNextTurn(input)) return;
+          if (active === prev) active = undefined;
+          await prev.shutdown();
+        } else {
+          warm = undefined;
+          await prev.shutdown();
+        }
+      }
       try {
         active = spawnRun(input);
       } catch (err) {
@@ -254,9 +375,9 @@ export async function runSupervisor(opts: {
   });
   emit({ type: 'ready' });
   try {
-    for (let line = await reader.next(); line !== null; line = await reader.next()) handleLine(line);
+    for (let line = await reader.next(); line !== null; line = await reader.next()) await handleLine(line);
   } finally {
-    await active?.shutdown();
+    await (active ?? warm)?.shutdown();
     reader.close();
   }
 }

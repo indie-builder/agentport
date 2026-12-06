@@ -90,7 +90,7 @@ async function writeMcpJson(rootDir: string, content: string): Promise<void> {
   }
 }
 
-export async function syncWorkspaceToSession(stableWs: string, f: core.WorkspaceFiles): Promise<void> {
+export async function syncWorkspaceToSession(stableWs: string, f: core.WorkspaceFiles): Promise<string> {
   const { entries, fileMap, desiredDirs, treeHash } = expandStaticWorkspace(f);
   const cached = workspaceSyncCache.get(stableWs);
   const claudeDir = join(stableWs, '.claude');
@@ -119,7 +119,7 @@ export async function syncWorkspaceToSession(stableWs: string, f: core.Workspace
       if ((wsInfo.mode & 0o777) !== core.WORKSPACE_DIR_MODE) await chmod(stableWs, core.WORKSPACE_DIR_MODE);
       if ((claudeInfo.mode & 0o777) !== core.WORKSPACE_DIR_MODE) await chmod(claudeDir, core.WORKSPACE_DIR_MODE);
       await writeMcpJson(stableWs, f.mcpJson);
-      return;
+      return treeHash;
     }
     workspaceSyncCache.delete(stableWs);
   }
@@ -231,6 +231,7 @@ export async function syncWorkspaceToSession(stableWs: string, f: core.Workspace
       if (oldest !== undefined) workspaceSyncCache.delete(oldest);
     }
     workspaceSyncCache.set(stableWs, { treeHash, files: fileMap });
+    return treeHash;
   } catch (err) {
     workspaceSyncCache.delete(stableWs);
     throw err;

@@ -58,13 +58,21 @@ interface RunBehavior {
 class SandboxControl implements SandboxProvider {
   created: SandboxCreateOptions[] = [];
   started: string[] = [];
+  startFrames: Array<{ runId: string; task: S.SandboxTaskInput; env: Record<string, string> }> = [];
   destroyFails = 0;
   behavior: RunBehavior = {};
   releaseHeld: (() => void) | null = null;
   private finishChild: (() => void) | null = null;
 
   reset() {
-    [this.created, this.started, this.destroyFails, this.behavior, this.releaseHeld] = [[], [], 0, {}, null];
+    [this.created, this.started, this.startFrames, this.destroyFails, this.behavior, this.releaseHeld] = [
+      [],
+      [],
+      [],
+      0,
+      {},
+      null,
+    ];
   }
 
   async create(options: SandboxCreateOptions): Promise<Sandbox> {
@@ -93,12 +101,18 @@ class SandboxControl implements SandboxProvider {
     child.stdin.on('data', (chunk: Buffer) => {
       buf += String(chunk);
       for (let nl = buf.indexOf('\n'); nl !== -1; nl = buf.indexOf('\n')) {
-        const frame = JSON.parse(buf.slice(0, nl)) as { type: string; runId?: string };
+        const frame = JSON.parse(buf.slice(0, nl)) as {
+          type: string;
+          runId?: string;
+          task?: S.SandboxTaskInput;
+          env?: Record<string, string>;
+        };
         buf = buf.slice(nl + 1);
         if (frame.type === 'start' && frame.runId !== undefined) {
           const { runId } = frame;
           const b = { ...this.behavior };
           this.started.push(runId);
+          if (frame.task && frame.env) this.startFrames.push({ runId, task: frame.task, env: frame.env });
           emit({ type: 'started', runId });
           void (async () => {
             if (b.outputFile && outDir) {
@@ -193,6 +207,9 @@ async function createWorkerLifecycleHarness(isolated: IsolatedDatabase, redisUrl
       localUrl: 'http://127.0.0.1:0',
       issueToken: (id) => `tok-${id}`,
       revokeToken: () => undefined,
+      bindSessionRun: () => undefined,
+      unbindSessionRun: () => undefined,
+      revokeSessionToken: () => undefined,
       close: async () => undefined,
     },
   };

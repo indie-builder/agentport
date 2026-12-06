@@ -14,9 +14,19 @@ export interface SandboxCreateOptions {
   signal?: AbortSignal;
 }
 
+export interface SandboxChild {
+  readonly stdin: { write(data: string | Uint8Array): number | Promise<number> };
+  readonly stdout: ReadableStream<Uint8Array>;
+  readonly stderr: ReadableStream<Uint8Array>;
+  readonly exited: Promise<number>;
+  readonly exitCode: number | null;
+  readonly signalCode: NodeJS.Signals | number | null;
+  kill(signal?: NodeJS.Signals | number): void;
+}
+
 export interface Sandbox {
   id: string;
-  child: Bun.Subprocess<'pipe', 'pipe', 'pipe'>;
+  child: SandboxChild;
 }
 
 export class SandboxCleanupError extends Error {
@@ -124,10 +134,15 @@ const errDetail = (s: string) => {
   return line ? `: ${line}` : '';
 };
 
-async function dockerCmd(args: string[], timeoutMs?: number) {
-  const r = await runDockerProcess({ args, tailLimit: OUTPUT_TAIL, timeoutMs });
+async function dockerCmd(
+  args: string[],
+  timeoutMs?: number,
+  signal?: AbortSignal,
+  run: typeof runDockerProcess = runDockerProcess,
+) {
+  const r = await run({ args, tailLimit: OUTPUT_TAIL, timeoutMs, signal });
   const missing = r.code !== 0 && /no such (container|object|image)/i.test(r.stderr);
-  return { ok: r.code === 0, missing, stdout: r.stdout, stderr: r.stderr };
+  return { ok: r.code === 0, missing, aborted: r.aborted, code: r.code, stdout: r.stdout, stderr: r.stderr };
 }
 
 export async function resolveLocalImageId(image: string): Promise<string | null> {
@@ -137,11 +152,16 @@ export async function resolveLocalImageId(image: string): Promise<string | null>
   throw new Error(`docker image inspect ${image} failed${errDetail(r.stderr)}`);
 }
 
-const CREATE_BASE = 'create --pull=never --rm -i --add-host host.docker.internal:host-gateway'.split(' ');
+const RUN_BASE = 'run --pull=never --rm -i --add-host host.docker.internal:host-gateway'.split(' ');
+const isImmutableImage = (image: string) => /^(sha256:)?[a-f0-9]{64}$/i.test(image);
+const isMissingImageError = (stderr: string) => /no such image|unable to find image/i.test(stderr);
+const defaultSpawnRun = (args: string[]): SandboxChild =>
+  Bun.spawn(['docker', ...args], { stdio: ['pipe', 'pipe', 'pipe'] });
 
 export class DockerSandboxProvider implements SandboxProvider {
   private readonly running = new Set<string>();
   private readonly pending = new Set<Promise<unknown>>();
+  private readonly verifiedImages = new Set<string>();
   private readonly closed = new AbortController();
 
   constructor(
@@ -151,8 +171,14 @@ export class DockerSandboxProvider implements SandboxProvider {
       pids: number;
       egress: 'open' | 'none' | 'proxy';
       closing?: AbortSignal;
+      runCmd?: typeof runDockerProcess;
+      spawnRun?: (args: string[]) => SandboxChild;
     },
   ) {}
+
+  private cmd(args: string[], timeoutMs?: number, signal?: AbortSignal) {
+    return dockerCmd(args, timeoutMs, signal, this.opts.runCmd);
+  }
 
   async create(options: SandboxCreateOptions): Promise<Sandbox> {
     const sigs = [options.signal, this.opts.closing, this.closed.signal].filter(
@@ -171,6 +197,7 @@ export class DockerSandboxProvider implements SandboxProvider {
 
   private async createSandbox(o: SandboxCreateOptions, sig: AbortSignal): Promise<Sandbox> {
     const name = o.name ?? `agentport-${process.pid}-${Date.now()}`;
+    const cacheHit = this.verifiedImages.has(o.image);
     await this.ensureImage(o.image, sig);
     if (sig.aborted) throw abortErr();
     const mounts = o.extraMounts ?? [];
@@ -186,8 +213,8 @@ export class DockerSandboxProvider implements SandboxProvider {
       '--pids-limit',
       String(this.opts.pids),
     ];
-    const created = await dockerCmd([
-      ...CREATE_BASE,
+    const runArgs = [
+      ...RUN_BASE,
       ...limits,
       ...dockerHardeningArgs({ mountConfigTmpfs: !cfgMounted }),
       ...(o.init ? ['--init'] : []),
@@ -200,8 +227,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       ...(o.entrypoint ? ['--entrypoint', o.entrypoint] : []),
       o.image,
       ...(o.command ?? []),
-    ]);
-    if (!created.ok) throw new Error(`docker create ${name} failed${errDetail(created.stderr)}`);
+    ];
     this.running.add(name);
     const rollback = async (why: string) => {
       await this.removeContainer(name).catch((err) => {
@@ -209,19 +235,169 @@ export class DockerSandboxProvider implements SandboxProvider {
       });
       this.running.delete(name);
     };
-    if (sig.aborted) {
-      await rollback('create abort');
-      throw abortErr();
-    }
+    const spawn = () => (this.opts.spawnRun ?? defaultSpawnRun)(runArgs);
+    let proc: SandboxChild;
     try {
-      return {
-        id: name,
-        child: Bun.spawn(['docker', 'start', '-ai', name], { stdio: ['pipe', 'pipe', 'pipe'] }),
-      };
+      proc = spawn();
     } catch (err) {
-      await rollback('start spawn failure');
+      await rollback('run spawn failure');
       throw err;
     }
+    if (sig.aborted) {
+      proc.kill('SIGKILL');
+      await rollback('run abort');
+      throw abortErr();
+    }
+    const child = cacheHit && !isImmutableImage(o.image) ? this.wrapCacheRetryChild(proc, o.image, sig, spawn) : proc;
+    return { id: name, child };
+  }
+
+  private wrapCacheRetryChild(
+    initialProc: SandboxChild,
+    image: string,
+    sig: AbortSignal,
+    respawn: () => SandboxChild,
+  ): SandboxChild {
+    let proc = initialProc;
+    let [hasStdout, retried, killed, settled] = [false, false, false, false];
+    const stdinReplay: Array<string | Uint8Array> = [];
+    const stderrChunks: Uint8Array[] = [];
+    let stderrTail = '';
+    const dec = new TextDecoder();
+    const exited = Promise.withResolvers<number>();
+    let outCtrl!: ReadableStreamDefaultController<Uint8Array>;
+    let errCtrl!: ReadableStreamDefaultController<Uint8Array>;
+    const safeEnqueue = (ctrl: ReadableStreamDefaultController<Uint8Array>, chunk: Uint8Array) => {
+      try {
+        ctrl.enqueue(chunk);
+      } catch {}
+    };
+    const safeClose = (ctrl: ReadableStreamDefaultController<Uint8Array>) => {
+      try {
+        ctrl.close();
+      } catch {}
+    };
+    const flushStderr = () => {
+      for (const c of stderrChunks.splice(0)) safeEnqueue(errCtrl, c);
+    };
+
+    const stdout = new ReadableStream<Uint8Array>({
+      start: (c) => {
+        outCtrl = c;
+      },
+    });
+    const stderr = new ReadableStream<Uint8Array>({
+      start: (c) => {
+        errCtrl = c;
+      },
+    });
+
+    const attach = (p: SandboxChild, canRetry: boolean) => {
+      const outPump = (async () => {
+        const reader = p.stdout.getReader();
+        try {
+          for (let r = await reader.read(); !r.done; r = await reader.read()) {
+            if (!hasStdout) {
+              hasStdout = true;
+              stdinReplay.length = 0;
+              flushStderr();
+            }
+            safeEnqueue(outCtrl, r.value);
+          }
+        } catch {
+        } finally {
+          reader.releaseLock();
+        }
+      })();
+      const errPump = (async () => {
+        const reader = p.stderr.getReader();
+        try {
+          for (let r = await reader.read(); !r.done; r = await reader.read()) {
+            if (hasStdout || !canRetry) {
+              safeEnqueue(errCtrl, r.value);
+            } else {
+              stderrChunks.push(r.value);
+              stderrTail = (stderrTail + dec.decode(r.value, { stream: true })).slice(-OUTPUT_TAIL);
+            }
+          }
+          if (!hasStdout && canRetry) {
+            stderrTail = (stderrTail + dec.decode()).slice(-OUTPUT_TAIL);
+          }
+        } catch {
+        } finally {
+          reader.releaseLock();
+        }
+      })();
+      void Promise.all([outPump, errPump, p.exited]).then(async ([, , code]) => {
+        const shouldRetry =
+          canRetry &&
+          !hasStdout &&
+          !retried &&
+          !killed &&
+          !sig.aborted &&
+          code !== 0 &&
+          isMissingImageError(stderrTail);
+        if (shouldRetry) {
+          retried = true;
+          this.verifiedImages.delete(image);
+          stderrChunks.length = 0;
+          stderrTail = '';
+          try {
+            await this.ensureImage(image, sig);
+            if (sig.aborted || killed) throw abortErr();
+            proc = respawn();
+            for (const chunk of stdinReplay.splice(0)) void Promise.resolve(proc.stdin.write(chunk)).catch(() => {});
+            attach(proc, false);
+            return;
+          } catch (err) {
+            const msg = `${err instanceof Error ? err.message : String(err)}\n`;
+            safeEnqueue(errCtrl, new TextEncoder().encode(msg));
+            settled = true;
+            safeClose(outCtrl);
+            safeClose(errCtrl);
+            exited.resolve(code);
+            return;
+          }
+        }
+        flushStderr();
+        settled = true;
+        safeClose(outCtrl);
+        safeClose(errCtrl);
+        exited.resolve(code);
+      });
+    };
+
+    attach(proc, true);
+
+    return {
+      stdin: {
+        write(data) {
+          if (!hasStdout && !retried) stdinReplay.push(data);
+          try {
+            const w = proc.stdin.write(data);
+            if (w instanceof Promise && !hasStdout && !retried) {
+              return w.catch(() => (typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength));
+            }
+            return w;
+          } catch {
+            return typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
+          }
+        },
+      },
+      stdout,
+      stderr,
+      exited: exited.promise,
+      get exitCode() {
+        return settled ? proc.exitCode : null;
+      },
+      get signalCode() {
+        return settled ? proc.signalCode : null;
+      },
+      kill(signal) {
+        killed = true;
+        proc.kill(signal);
+      },
+    };
   }
 
   async destroy(sandbox: Sandbox) {
@@ -255,31 +431,32 @@ export class DockerSandboxProvider implements SandboxProvider {
   }
 
   async ensureImage(image: string, signal: AbortSignal) {
-    const r = await dockerCmd(['image', 'inspect', image], CLEANUP_MS);
-    if (r.ok) return;
+    if (this.verifiedImages.has(image)) return;
+    const r = await this.cmd(['image', 'inspect', image], CLEANUP_MS);
+    if (r.ok) {
+      this.verifiedImages.add(image);
+      return;
+    }
     if (!r.missing) throw new Error(`docker image inspect ${image} failed${errDetail(r.stderr)}`);
-    if (/^(sha256:)?[a-f0-9]{64}$/i.test(image)) {
+    if (isImmutableImage(image)) {
       throw new Error(`sandbox image ${image} is not present locally; refusing to pull an immutable image id`);
     }
-    const pulled = await runDockerProcess({
-      args: ['pull', image],
-      tailLimit: OUTPUT_TAIL,
-      signal,
-    }).catch((err) => {
+    const pulled = await this.cmd(['pull', image], undefined, signal).catch((err) => {
       throw signal.aborted ? abortErr() : err;
     });
     if (signal.aborted || pulled.aborted) throw abortErr();
-    if (pulled.code !== 0) throw new Error(`docker pull ${image} failed${errDetail(pulled.stderr)}`);
+    if (!pulled.ok) throw new Error(`docker pull ${image} failed${errDetail(pulled.stderr)}`);
+    this.verifiedImages.add(image);
   }
 
   private async removeContainer(id: string) {
-    const r = await dockerCmd(['rm', '-f', id], CLEANUP_MS);
+    const r = await this.cmd(['rm', '-f', id], CLEANUP_MS);
     if (r.ok || r.missing) return;
     if (!/removal of container .* is already in progress/i.test(r.stderr)) {
       throw new Error(`docker rm -f ${id} failed${errDetail(r.stderr)}`);
     }
     for (const end = Date.now() + CLEANUP_MS; Date.now() < end;) {
-      const i = await dockerCmd(['container', 'inspect', '--format', '{{.Id}}', id], CLEANUP_MS);
+      const i = await this.cmd(['container', 'inspect', '--format', '{{.Id}}', id], CLEANUP_MS);
       if (i.missing) return;
       if (!i.ok) throw new Error(`docker inspect ${id} failed${errDetail(i.stderr)}`);
       await Bun.sleep(100);
@@ -288,7 +465,7 @@ export class DockerSandboxProvider implements SandboxProvider {
   }
 
   private async stopAndRemove(id: string) {
-    await dockerCmd(['stop', '--time', '5', id], CLEANUP_MS).catch(() => {});
+    await this.cmd(['stop', '--time', '5', id], CLEANUP_MS).catch(() => {});
     await this.removeContainer(id);
   }
 }

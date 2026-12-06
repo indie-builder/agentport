@@ -61,19 +61,20 @@ const provider = new DockerSandboxProvider({
   egress: cfg.SANDBOX_EGRESS,
   closing: sandboxClosing.signal,
 });
+const modelProxy = await startWorkerModelProxy(db, cfg, logger);
 const sessionSandboxes = new SessionSandboxes({
   provider,
   idleTimeoutMs: cfg.SANDBOX_IDLE_TIMEOUT_MS,
   maxActive: cfg.SANDBOX_MAX_ACTIVE,
   resolveRuntimeEnvironment,
   logger,
+  onSessionDestroy: (token) => modelProxy.revokeSessionToken(token),
 });
 const sessionCleanup = await startSessionCleanupChannel({
   redisUrl: cfg.REDIS_URL,
   logger,
   sessions: sessionSandboxes,
 });
-const modelProxy = await startWorkerModelProxy(db, cfg, logger);
 await sweepStaleWorkspaces(db, workspacesDir, logger);
 
 const base = { db, logger, redisUrl: cfg.REDIS_URL };

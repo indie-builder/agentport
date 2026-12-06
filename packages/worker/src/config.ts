@@ -116,6 +116,7 @@ export function sdkEnv(cwd: string, baseUrl: string | undefined): Record<string,
     HOME: cwd,
     CLAUDE_CONFIG_DIR: cwd,
     CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
+    CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
   };
   for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN'] as const) {
     if (process.env[k]) env[k] = process.env[k];

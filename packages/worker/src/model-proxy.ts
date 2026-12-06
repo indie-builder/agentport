@@ -32,11 +32,20 @@ export type ProviderResolution =
   | { routed: true; blocked: true }
   | { routed: true; blocked: false; providers: [ProviderUpstream, ...ProviderUpstream[]] };
 
+interface SessionRunBinding {
+  runId: string;
+  conversationId?: string;
+  agentId?: string;
+}
+
 export interface ModelProxy {
   url: string;
   localUrl: string;
   issueToken: (runId: string) => string;
   revokeToken: (runId: string) => void;
+  bindSessionRun: (token: string, binding: SessionRunBinding) => void;
+  unbindSessionRun: (token: string, runId?: string) => void;
+  revokeSessionToken: (token: string) => void;
   close: () => Promise<void>;
 }
 
@@ -430,6 +439,7 @@ export async function startModelProxy(opts: StartProxyOpts): Promise<ModelProxy 
   if (!cred && !opts.resolveProviders) return null;
 
   const activeRuns = new Set<string>();
+  const sessionBindings = new Map<string, SessionRunBinding | null>();
   const upstream = new URL(upstreamBaseUrl);
 
   async function handle(req: Request, ctx: ReqCtx): Promise<Response> {
@@ -447,13 +457,23 @@ export async function startModelProxy(opts: StartProxyOpts): Promise<ModelProxy 
       logger.warn({ path: url.pathname, status: 401 }, 'model proxy rejected token: missing');
       return errRes(401, 'unauthorized', 'missing token');
     }
-    const run = await opts.resolveRun(token);
-    if (!run || !activeRuns.has(run.runId)) {
-      logger.warn(
-        { path: url.pathname, status: 401, ...(run ? { runId: run.runId } : {}) },
-        'model proxy rejected token: invalid or revoked',
-      );
-      return errRes(401, 'unauthorized', 'invalid token');
+    let run: SessionRunBinding | null;
+    if (sessionBindings.has(token)) {
+      run = sessionBindings.get(token) ?? null;
+      if (!run) {
+        logger.warn({ path: url.pathname, status: 401 }, 'model proxy rejected session token: no active run');
+        return errRes(401, 'unauthorized', 'invalid token');
+      }
+    } else {
+      const resolved = await opts.resolveRun(token);
+      if (!resolved || !activeRuns.has(resolved.runId)) {
+        logger.warn(
+          { path: url.pathname, status: 401, ...(resolved ? { runId: resolved.runId } : {}) },
+          'model proxy rejected token: invalid or revoked',
+        );
+        return errRes(401, 'unauthorized', 'invalid token');
+      }
+      run = resolved;
     }
     ctx.runId = run.runId;
     ctx.startedAt = startedAt;
@@ -524,8 +544,21 @@ export async function startModelProxy(opts: StartProxyOpts): Promise<ModelProxy 
     revokeToken: (runId) => {
       activeRuns.delete(runId);
     },
+    bindSessionRun: (token, binding) => {
+      sessionBindings.set(token, binding);
+    },
+    unbindSessionRun: (token, runId) => {
+      const cur = sessionBindings.get(token);
+      if (cur !== undefined && (runId === undefined || cur?.runId === runId)) {
+        sessionBindings.set(token, null);
+      }
+    },
+    revokeSessionToken: (token) => {
+      sessionBindings.delete(token);
+    },
     async close() {
       activeRuns.clear();
+      sessionBindings.clear();
       await server.stop();
     },
   };

@@ -143,8 +143,11 @@ export async function runRunner(): Promise<void> {
   const ac = new AbortController();
   const onSigterm = () => ac.abort();
   process.once('SIGTERM', onSigterm);
+  const persistent = task.persistentKey !== undefined;
+  let idleWaiting = false;
   let emittedTerminal = false;
   let initSessionId: string | undefined;
+  let [prevTotalCostUsd, prevModelInputTokens, prevModelOutputTokens] = [0, 0, 0];
   const assistantUsage = new Map<string, { inputTokens: number; outputTokens: number }>();
   const emit = (event: S.ChatEvent) => {
     if (event.type === 'run_finished') emittedTerminal = true;
@@ -199,15 +202,82 @@ export async function runRunner(): Promise<void> {
     closeQueue();
   });
 
+  let activeQuery: ReturnType<typeof query> | undefined;
+  let finalResult: SDKResultMessage | undefined;
+  let finalCancelled = false;
+  const openBlocks = new Map<string, { index: number; kind: string }>();
+  const todoIds = new Set<string>();
+  const pTag = (id: string | null) => (id ? { parentToolUseId: id } : {});
+  const emitTurnFinished = (result: SDKResultMessage, cancelled: boolean) => {
+    if (emittedTerminal) return;
+    const rawModel = tokenUsage(result.modelUsage);
+    const snap = channelRun ? tokenUsage(Object.fromEntries(assistantUsage)) : undefined;
+    const usage = snap
+      ? {
+          inputTokens: Math.max(inTokens(result.usage), snap.inputTokens ?? 0),
+          outputTokens: Math.max(result.usage.output_tokens, snap.outputTokens ?? 0),
+        }
+      : rawModel.inputTokens !== undefined || rawModel.outputTokens !== undefined
+        ? {
+            ...(rawModel.inputTokens !== undefined
+              ? { inputTokens: Math.max(0, rawModel.inputTokens - prevModelInputTokens) }
+              : {}),
+            ...(rawModel.outputTokens !== undefined
+              ? { outputTokens: Math.max(0, rawModel.outputTokens - prevModelOutputTokens) }
+              : {}),
+          }
+        : {};
+    const costUsd = Math.max(0, result.total_cost_usd - prevTotalCostUsd);
+    prevTotalCostUsd = result.total_cost_usd;
+    if (rawModel.inputTokens !== undefined) prevModelInputTokens = rawModel.inputTokens;
+    if (rawModel.outputTokens !== undefined) prevModelOutputTokens = rawModel.outputTokens;
+    const ok = !cancelled && result.subtype === 'success' && !result.is_error;
+    const errMsg = result.subtype === 'success' ? result.result : `${result.subtype}: ${result.errors.join('; ')}`;
+    const errInfo = cancelled
+      ? { failureKind: 'cancelled' as const }
+      : ok
+        ? {}
+        : { error: errMsg, failureKind: 'agent' as const };
+    emit({
+      type: 'run_finished',
+      status: cancelled ? 'cancelled' : ok ? 'succeeded' : 'failed',
+      costUsd,
+      turns: result.num_turns,
+      sessionId: result.session_id,
+      ...usage,
+      ...errInfo,
+    });
+  };
+
   const handleInputLine = (line: string) => {
-    let cmd: S.SandboxInputCommand;
+    let cmd: S.RunnerCommand;
     try {
-      cmd = S.sandboxInputCommandSchema.parse(JSON.parse(line));
+      cmd = S.runnerCommandSchema.parse(JSON.parse(line));
     } catch {
       return log('ignored a malformed stdin command');
     }
+    if (cmd.type === 'next_turn') {
+      if (!persistent || !idleWaiting || qClosed) return log('ignored unexpected next_turn command');
+      idleWaiting = false;
+      emittedTerminal = false;
+      finalResult = undefined;
+      finalCancelled = false;
+      initSessionId = undefined;
+      assistantUsage.clear();
+      openBlocks.clear();
+      todoIds.clear();
+      const uuid = cmd.userMessageUuid as NonNullable<SDKUserMessage['uuid']>;
+      queue.push({
+        type: 'user',
+        message: { role: 'user', content: cmd.prompt },
+        parent_tool_use_id: null,
+        uuid,
+        client_composed: true,
+      });
+      return wakeQueue();
+    }
     if (cmd.type === 'user_message') {
-      if (qClosed) return log('dropped an instruction: input stream is closed');
+      if (qClosed || idleWaiting) return log('dropped an instruction: input stream is closed');
       const uuid = cmd.uuid as NonNullable<SDKUserMessage['uuid']>;
       queue.push({
         type: 'user',
@@ -271,14 +341,8 @@ export async function runRunner(): Promise<void> {
     });
   };
 
-  let activeQuery: ReturnType<typeof query> | undefined;
-  let finalResult: SDKResultMessage | undefined;
-  let finalCancelled = false;
-  const openBlocks = new Map<string, { index: number; kind: string }>();
-  const todoIds = new Set<string>();
-  const pTag = (id: string | null) => (id ? { parentToolUseId: id } : {});
-
   const handleMsg = (msg: SDKMessage): boolean => {
+    if (emittedTerminal) return true;
     if (msg.type === 'system' && msg.subtype === 'init') {
       initSessionId = msg.session_id;
       const failed = msg.mcp_servers?.filter((s) => s.status !== 'connected') ?? [];
@@ -374,9 +438,25 @@ export async function runRunner(): Promise<void> {
         emit({ type: 'assistant_block_stop', blockIndex: ev.index });
       }
     } else if (msg.type === 'result') {
+      const cancelled = ac.signal.aborted;
+      if (!cancelled && queue.length > 0) {
+        finalResult = msg;
+        finalCancelled = false;
+        return true;
+      }
+      const ok = !cancelled && msg.subtype === 'success' && !msg.is_error;
+      // maxBudgetUsd 在 streaming-input 模式下按进程累计，累计达 80% 时回收常驻进程避免下轮误触预算上限。
+      const stayWarm = persistent && ok && !stopped && !qClosed && msg.total_cost_usd < task.maxBudgetUsd * 0.8;
+      if (stayWarm) {
+        emitTurnFinished(msg, false);
+        finalResult = undefined;
+        idleWaiting = true;
+        process.stdout.write(`${JSON.stringify({ type: 'turn_idle', sessionId: msg.session_id })}\n`);
+        return true;
+      }
       finalResult = msg;
-      finalCancelled = ac.signal.aborted;
-      if (finalCancelled || !queue.length) closeQueue();
+      finalCancelled = cancelled;
+      closeQueue();
     }
     return true;
   };
@@ -463,34 +543,7 @@ export async function runRunner(): Promise<void> {
     });
     for await (const msg of activeQuery) if (!handleMsg(msg)) break;
 
-    if (finalResult && !emittedTerminal) {
-      const snap = channelRun ? tokenUsage(Object.fromEntries(assistantUsage)) : undefined;
-      const usage = snap
-        ? {
-            inputTokens: Math.max(inTokens(finalResult.usage), snap.inputTokens ?? 0),
-            outputTokens: Math.max(finalResult.usage.output_tokens, snap.outputTokens ?? 0),
-          }
-        : tokenUsage(finalResult.modelUsage);
-      const ok = !finalCancelled && finalResult.subtype === 'success' && !finalResult.is_error;
-      const errMsg =
-        finalResult.subtype === 'success'
-          ? finalResult.result
-          : `${finalResult.subtype}: ${finalResult.errors.join('; ')}`;
-      const errInfo = finalCancelled
-        ? { failureKind: 'cancelled' as const }
-        : ok
-          ? {}
-          : { error: errMsg, failureKind: 'agent' as const };
-      emit({
-        type: 'run_finished',
-        status: finalCancelled ? 'cancelled' : ok ? 'succeeded' : 'failed',
-        costUsd: finalResult.total_cost_usd,
-        turns: finalResult.num_turns,
-        sessionId: finalResult.session_id,
-        ...usage,
-        ...errInfo,
-      });
-    }
+    if (finalResult && !emittedTerminal) emitTurnFinished(finalResult, finalCancelled);
   } catch (err) {
     const message = S.errorText(err);
     log(`query failed: ${message}`);

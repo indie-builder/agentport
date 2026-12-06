@@ -101,12 +101,13 @@ export function createSandboxEnvFactory(
   config: Pick<Config, 'SANDBOX_EGRESS' | 'HTTPS_PROXY' | 'HTTP_PROXY' | 'NO_PROXY' | 'no_proxy'>,
   modelProxy: Pick<ModelProxy, 'url' | 'issueToken'>,
 ) {
-  return (apiUrl: string, runId: string): Record<string, string> => {
+  return (apiUrl: string, runId: string, sessionToken?: string): Record<string, string> => {
     const env: Record<string, string> = {
+      ...S.SANDBOX_RUNTIME_ENV,
       SANDBOX_API_URL: apiUrl,
       CLAUDE_CONFIG_DIR: S.CONFIG_CONTAINER_DIR,
       ANTHROPIC_BASE_URL: modelProxy.url,
-      ANTHROPIC_AUTH_TOKEN: modelProxy.issueToken(runId),
+      ANTHROPIC_AUTH_TOKEN: sessionToken ?? modelProxy.issueToken(runId),
       ANTHROPIC_API_KEY: '',
     };
     if (config.SANDBOX_EGRESS === 'proxy') {

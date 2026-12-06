@@ -1,4 +1,4 @@
-import { afterAll, beforeEach, describe, expect, it } from 'bun:test';
+import { afterAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { lstat, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -580,5 +580,62 @@ describe.skipIf(harness === null)('worker run execution lifecycle', () => {
       status: 'failed',
       currentVersionId: null,
     });
+  });
+
+  it('7. 同会话无 MCP 多轮复用生成一致 persistentKey 与会话级代理绑定，绑定 MCP 后回落 per-run token', async () => {
+    const user = await h.seedUser();
+    const bindSpy = spyOn(h.runDeps.modelProxy, 'bindSessionRun');
+    const unbindSpy = spyOn(h.runDeps.modelProxy, 'unbindSessionRun');
+    try {
+      const r1 = await h.seedRun({ businessId: user.businessId });
+      await runAgentJob(r1.job, h.runDeps);
+
+      const r2 = await h.seedRun({
+        businessId: user.businessId,
+        agentId: r1.agentId,
+        conversationId: r1.conversationId,
+      });
+      await runAgentJob(r2.job, h.runDeps);
+
+      expect(h.sbx.created).toHaveLength(1);
+      expect(h.sbx.startFrames).toHaveLength(2);
+      const [f1, f2] = h.sbx.startFrames;
+      expect(f1?.task.persistentKey ?? '').toMatch(/^[a-f0-9]{64}$/);
+      expect(f2?.task.persistentKey).toBe(f1?.task.persistentKey);
+      expect(f1?.env.ANTHROPIC_AUTH_TOKEN ?? '').toMatch(/^stok_/);
+      expect(f2?.env.ANTHROPIC_AUTH_TOKEN).toBe(f1?.env.ANTHROPIC_AUTH_TOKEN);
+      expect(f1?.env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC).toBe('1');
+      expect(bindSpy.mock.calls.map(([tok, b]) => [tok, b.runId])).toEqual([
+        [f1?.env.ANTHROPIC_AUTH_TOKEN ?? '', r1.runId],
+        [f1?.env.ANTHROPIC_AUTH_TOKEN ?? '', r2.runId],
+      ]);
+      expect(unbindSpy.mock.calls).toEqual([
+        [f1?.env.ANTHROPIC_AUTH_TOKEN ?? '', r1.runId],
+        [f1?.env.ANTHROPIC_AUTH_TOKEN ?? '', r2.runId],
+      ]);
+
+      const srvId = newId('server');
+      await h.db.insert(T.servers).values({
+        id: srvId,
+        name: `mcp-${srvId.slice(4, 10)}`,
+        kind: 'http',
+        config: { url: 'https://mcp.example.com/sse', headers: {} },
+      });
+      await h.db.insert(T.agentServers).values({ agentId: r1.agentId, serverId: srvId });
+
+      const r3 = await h.seedRun({
+        businessId: user.businessId,
+        agentId: r1.agentId,
+        conversationId: r1.conversationId,
+      });
+      await runAgentJob(r3.job, h.runDeps);
+
+      const f3 = h.sbx.startFrames[2];
+      expect(f3?.task.persistentKey).toBeUndefined();
+      expect(f3?.env.ANTHROPIC_AUTH_TOKEN).toBe(`tok-${r3.runId}`);
+    } finally {
+      bindSpy.mockRestore();
+      unbindSpy.mockRestore();
+    }
   });
 });

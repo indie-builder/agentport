@@ -32,6 +32,7 @@ export interface SandboxExecution {
 
 export interface SessionSandboxLease {
   sandboxId: string;
+  sessionToken: string;
   runtimeEnvironment: S.ResolvedRuntimeEnvironment;
   start(input: {
     runId: string;
@@ -65,6 +66,7 @@ type ActiveExecution = ReturnType<typeof makeExec>;
 const makeEntry = (spec: SessionSandboxSpec, runId: string) => ({
   conversationId: spec.conversationId,
   agentId: spec.agentId,
+  sessionToken: `stok_${crypto.getRandomValues(new Uint8Array(32)).toBase64({ alphabet: 'base64url', omitPadding: true })}`,
   spec,
   sandbox: null as Sandbox | null,
   runtimeEnvironment: null as S.ResolvedRuntimeEnvironment | null,
@@ -140,6 +142,7 @@ const specMatches = (a: SessionSandboxSpec, b: SessionSandboxSpec) => {
 export class SessionSandboxes {
   private readonly entries = new Map<string, SessionEntry>();
   private readonly pending = new Set<Promise<unknown>>();
+  private readonly backgroundDestroys = new Set<Promise<void>>();
   private readonly closed = new AbortController();
   private useSeq = 0;
   private closePromise: Promise<void> | null = null;
@@ -151,6 +154,7 @@ export class SessionSandboxes {
       maxActive: number;
       logger: Logger;
       resolveRuntimeEnvironment: RuntimeEnvironmentResolver;
+      onSessionDestroy?: (sessionToken: string) => void;
     },
   ) {}
 
@@ -278,7 +282,7 @@ export class SessionSandboxes {
         spec.runtimeEnvironmentVersionId,
       );
       if (sig.aborted) throw abortErr();
-      await this.reclaimForCreate(e);
+      this.reclaimForCreate(e);
       if (sig.aborted) throw abortErr();
       e.sandbox = await this.opts.provider.create({
         image: e.runtimeEnvironment.imageId,
@@ -341,6 +345,7 @@ export class SessionSandboxes {
     if (!e.runtimeEnvironment) throw new Error(`session sandbox has no runtime environment: ${e.conversationId}`);
     return {
       sandboxId: e.sandbox?.id ?? '',
+      sessionToken: e.sessionToken,
       runtimeEnvironment: e.runtimeEnvironment,
       start: (input) => this.start(e, st, input),
       release: ({ reuse }) => {
@@ -415,7 +420,7 @@ export class SessionSandboxes {
     e.idleTimer = timer;
   }
 
-  private async reclaimForCreate(e: SessionEntry) {
+  private reclaimForCreate(e: SessionEntry) {
     const live = [...this.entries.values()].filter((i) => i !== e && i.sandbox !== null);
     if (live.length < this.opts.maxActive) return;
     const victim = live
@@ -437,9 +442,14 @@ export class SessionSandboxes {
         maxActive: this.opts.maxActive,
       });
     }
-    await this.destroyEntry(victim).catch((err) =>
-      this.warn(victim, 'session sandbox reclaim failed', { err, sandboxId: victim.sandbox?.id }),
-    );
+    this.clearIdle(victim);
+    this.drop(victim);
+    const bg = this.destroyEntry(victim)
+      .catch((err) => this.warn(victim, 'session sandbox reclaim failed', { err, sandboxId: victim.sandbox?.id }))
+      .finally(() => {
+        this.backgroundDestroys.delete(bg);
+      });
+    this.backgroundDestroys.add(bg);
   }
 
   private destroyEntry(e: SessionEntry): Promise<void> {
@@ -456,6 +466,7 @@ export class SessionSandboxes {
   }
 
   private async performDestroy(e: SessionEntry) {
+    this.opts.onSessionDestroy?.(e.sessionToken);
     if (e.active) this.settle(e, e.active, unconfirmed('session sandbox was destroyed before the run settled'));
     if (e.sandbox) {
       try {
@@ -614,17 +625,20 @@ export class SessionSandboxes {
     await Promise.allSettled(this.pending);
     const entries = [...this.entries.values()];
     const ids = entries.map((e) => e.sandbox?.id ?? e.conversationId);
-    const res = await Promise.allSettled(
-      entries.map(async (e) => {
+    const res = await Promise.allSettled([
+      ...entries.map(async (e) => {
         if (e.active) this.settle(e, e.active, unconfirmed('worker is shutting down'));
         await this.destroyEntry(e);
       }),
-    );
-    const fails = res.flatMap((r, i) =>
-      r.status === 'rejected'
-        ? [new Error(`session sandbox cleanup failed: ${ids[i] ?? 'unknown'}`, { cause: r.reason })]
-        : [],
-    );
+      ...this.backgroundDestroys,
+    ]);
+    const fails = res
+      .slice(0, entries.length)
+      .flatMap((r, i) =>
+        r.status === 'rejected'
+          ? [new Error(`session sandbox cleanup failed: ${ids[i] ?? 'unknown'}`, { cause: r.reason })]
+          : [],
+      );
     if (fails.length) throw new AggregateError(fails, `session sandbox cleanup failed: ${ids.join(', ')}`);
   }
 }

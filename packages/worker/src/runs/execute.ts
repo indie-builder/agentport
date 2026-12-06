@@ -59,6 +59,18 @@ const makeState = () => ({
 });
 type ExecState = ReturnType<typeof makeState>;
 
+function computeRunnerConfigKey(task: S.SandboxTaskInput, wsTreeHash: string): string {
+  const {
+    prompt: _prompt,
+    userMessageUuid: _userMessageUuid,
+    resumeSessionId: _resumeSessionId,
+    forkFromMessageUuid: _forkFromMessageUuid,
+    persistentKey: _persistentKey,
+    ...stableTask
+  } = task;
+  return core.sha256Hex(JSON.stringify({ task: stableTask, wsTreeHash }));
+}
+
 function claimRun(db: Db, runId: string, trigger: typeof AR.$inferSelect.trigger) {
   return db.transaction(async (tx) => {
     const [cur] = await tx
@@ -234,7 +246,7 @@ async function executeRunInSandbox(
     const rte = lease.runtimeEnvironment;
     const srcOut = chosenOut ? { sourceRunId: chosenOut.runId, sourcePath: chosenOut.path } : {};
 
-    await settleAll([
+    const [, , wsTreeHash] = await settleAll([
       db
         .update(AR)
         .set({
@@ -269,7 +281,7 @@ async function executeRunInSandbox(
     const startedAt = Date.now();
     const resumeSessionId = replacesRunId !== undefined && jobForkFrom === undefined ? null : sdkState.sdkSessionId;
     const forkFrom = replacesRunId !== undefined ? jobForkFrom : (sdkState.forkFromSdkMessageUuid ?? undefined);
-    const task: S.SandboxTaskInput = {
+    const baseTask: S.SandboxTaskInput = {
       prompt: taskPrompt,
       model: eff.model,
       maxTurns: eff.maxTurns,
@@ -303,6 +315,16 @@ async function executeRunInSandbox(
       ...(resumeSessionId ? { resumeSessionId } : {}),
       ...(forkFrom ? { forkFromMessageUuid: forkFrom } : {}),
     };
+    // 常驻复用严格排除 MCP（含插件与子智能体 MCP）及重生成/分叉场景，确保 per-run MCP token 隔离不变。
+    const persistentEligible =
+      replacesRunId === undefined &&
+      forkFrom === undefined &&
+      ws.serverRows.length === 0 &&
+      ws.parentServers.length === 0 &&
+      !ws.runPlugins.some((p) => p.mcpServerNames.length > 0) &&
+      effChildren.every((r) => (ws.serverNames.get(r.id)?.length ?? 0) === 0);
+    const persistentKey = persistentEligible ? computeRunnerConfigKey(baseTask, wsTreeHash) : undefined;
+    const task: S.SandboxTaskInput = persistentKey ? { ...baseTask, persistentKey } : baseTask;
 
     const questions = {
       request: async (ev: { requestId: string; toolUseId: string; questions: S.NativeQuestion[] }, expiresAt: Date) => {
@@ -335,18 +357,28 @@ async function executeRunInSandbox(
         }
       : {};
 
-    const outcome = await RC.runInSandbox({
-      runId,
-      timeoutMs: eff.timeoutMs,
-      task,
-      lease,
-      signal: sandboxClosing.signal,
-      cancel,
-      env: H.createSandboxEnvFactory(config, modelProxy)(config.SANDBOX_API_URL, runId),
-      logger: runLog,
-      questions,
-      ...inst,
-    });
+    const envFactory = H.createSandboxEnvFactory(config, modelProxy);
+    const env = persistentKey
+      ? envFactory(config.SANDBOX_API_URL, runId, lease.sessionToken)
+      : envFactory(config.SANDBOX_API_URL, runId);
+    if (persistentKey) modelProxy.bindSessionRun(lease.sessionToken, { runId, conversationId, agentId });
+    let outcome: RC.SandboxRunOutcome;
+    try {
+      outcome = await RC.runInSandbox({
+        runId,
+        timeoutMs: eff.timeoutMs,
+        task,
+        lease,
+        signal: sandboxClosing.signal,
+        cancel,
+        env,
+        logger: runLog,
+        questions,
+        ...inst,
+      });
+    } finally {
+      if (persistentKey) modelProxy.unbindSessionRun(lease.sessionToken, runId);
+    }
     st.latencyMs = Date.now() - startedAt;
     st.leaseReleased = outcome.leaseReleased === true;
     st.reuseSession =

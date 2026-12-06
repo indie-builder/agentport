@@ -214,6 +214,7 @@ export const PORTABLE_TODO_ENV = {
 } as const;
 export const SANDBOX_RUNTIME_ENV = {
   CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1',
+  CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: '1',
   CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: '1',
   ...PORTABLE_TODO_ENV,
 } as const;
@@ -304,7 +305,7 @@ export const agentRunJobSchema = T(
 );
 export type AgentRunJob = Inf<typeof agentRunJobSchema>;
 export const sandboxTaskSchema = TS(
-  'prompt,model,maxTurns:pi,maxFieldBytes:pio,mcpServers:sa0,mcpServerIds:sr0,skills:sa0,hasWorkflows:b0,extraAllowedTools:sa0,extraDisallowedTools:sa0,allowSubAgents:b0,resumeSessionId:so,userMessageUuid:uuid,forkFromMessageUuid:uuido,tokenAccounting:e?:default|channel',
+  'prompt,model,maxTurns:pi,maxFieldBytes:pio,mcpServers:sa0,mcpServerIds:sr0,skills:sa0,hasWorkflows:b0,extraAllowedTools:sa0,extraDisallowedTools:sa0,allowSubAgents:b0,resumeSessionId:so,userMessageUuid:uuid,forkFromMessageUuid:uuido,tokenAccounting:e?:default|channel,persistentKey:neo:128',
   {
     maxBudgetUsd: n.positive(),
     permissionMode: permissionModeSchema.optional(),
@@ -591,6 +592,12 @@ export const supervisorOutputSchema = du('type', [
   T('type:l:rejected,runId,code:e:BUSY|NOT_ACTIVE|INVALID_COMMAND|SPAWN_FAILED,message'),
 ]);
 export type SupervisorOutput = Inf<typeof supervisorOutputSchema>;
+export const runnerTurnIdleSchema = T('type:l:turn_idle,sessionId:so');
+export const runnerOutputSchema = z.union([chatEventSchema, runnerTurnIdleSchema]);
+export const runnerNextTurnSchema = T('type:l:next_turn,runId:ne,prompt:s,userMessageUuid:uuid');
+export type RunnerNextTurn = Inf<typeof runnerNextTurnSchema>;
+export const runnerCommandSchema = z.union([sandboxInputCommandSchema, runnerNextTurnSchema]);
+export type RunnerCommand = Inf<typeof runnerCommandSchema>;
 export const SESSION_CLEANUP_REQUEST_CHANNEL = 'session-cleanup:requests';
 export const SESSION_CLEANUP_TIMEOUT_MS = 10_000;
 export const sessionCleanupAckChannel = (requestId: string): string => `session-cleanup:ack:${requestId}`;

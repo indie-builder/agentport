@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 
 import type { SupervisorInputFrame, SupervisorOutput } from '@agentport/shared';
-import type { Options, PreToolUseHookInput } from '@anthropic-ai/claude-agent-sdk';
+import type { Options, PreToolUseHookInput, SDKMessage, SDKUserMessage } from '@anthropic-ai/claude-agent-sdk';
 
 import { createFileBoundaryHook } from '../src/hooks.js';
 import { openNdjson } from '../src/ndjson.js';
@@ -13,16 +13,28 @@ import { runSupervisor } from '../src/session-supervisor.js';
 
 const fixture = Bun.fileURLToPath(new URL('./fixtures/session-child.mjs', import.meta.url));
 const UUID = '11111111-2222-4333-8444-555555555555';
-const io = { lines: [] as string[], options: undefined as Options | undefined, closed: false };
+const UUID2 = '22222222-3333-4444-8555-666666666666';
+const io = {
+  lines: [] as string[],
+  nextLine: undefined as (() => Promise<string | null>) | undefined,
+  options: undefined as Options | undefined,
+  queryImpl: undefined as
+    | ((p: { prompt: string | AsyncIterable<SDKUserMessage>; options: Options }) => AsyncGenerator<SDKMessage, void> & {
+        close(): void;
+      })
+    | undefined,
+  closed: false,
+};
 
 mock.module('../src/ndjson.js', () => ({
   ...require('../src/ndjson.js'),
-  openStdinLines: () => ({ next: async () => io.lines.shift() ?? null, close() {} }),
+  openStdinLines: () => ({ next: async () => (io.nextLine ? io.nextLine() : (io.lines.shift() ?? null)), close() {} }),
 }));
 mock.module('@anthropic-ai/claude-agent-sdk', () => ({
   forkSession: async () => ({ sessionId: 'forked-session' }),
-  query: ({ options }: { options: Options }) => {
+  query: ({ prompt, options }: { prompt: string | AsyncIterable<SDKUserMessage>; options: Options }) => {
     io.options = options;
+    if (io.queryImpl) return io.queryImpl({ prompt, options });
     const msgs = [
       { type: 'system', subtype: 'init', session_id: 's-init', mcp_servers: [], plugins: [] },
       {
@@ -248,5 +260,174 @@ describe('sandbox supervisor and runner protocol', () => {
     } finally {
       await rm(root, { recursive: true, force: true });
     }
+  });
+
+  it('reuses persistent runner across turns, restarts on key/env change or cancel, and computes per-turn deltas', async () => {
+    const [stdin, stdout] = [new PassThrough(), new PassThrough()];
+    const [out, outputs] = [openNdjson(stdout), [] as SupervisorOutput[]];
+    open.push({ stdin, done: runSupervisor({ stdin, stdout, runnerPath: fixture, graceMs: 100 }) });
+    const send = (f: SupervisorInputFrame) => stdin.write(`${JSON.stringify(f)}\n`);
+    const waitFor = async <T extends SupervisorOutput['type']>(
+      type: T,
+      pred: (o: Extract<SupervisorOutput, { type: T }>) => boolean = () => true,
+    ): Promise<Extract<SupervisorOutput, { type: T }>> => {
+      for (;;) {
+        const line = await Promise.race([out.next(), Bun.sleep(5_000).then(() => null)]);
+        if (!line) throw new Error(`timeout for ${type}; saw ${outputs.map((o) => o.type).join(',')}`);
+        const o = JSON.parse(line) as SupervisorOutput;
+        outputs.push(o);
+        if (o.type === type && pred(o as Extract<SupervisorOutput, { type: T }>))
+          return o as Extract<SupervisorOutput, { type: T }>;
+      }
+    };
+    const runTurn = async (
+      runId: string,
+      prompt: string,
+      opts: { persistentKey?: string; resumeSessionId?: string; env?: Record<string, string> } = {},
+    ) => {
+      const task = {
+        prompt,
+        model: 'm',
+        maxTurns: 1,
+        maxBudgetUsd: 1,
+        userMessageUuid: UUID,
+        ...(opts.persistentKey ? { persistentKey: opts.persistentKey } : {}),
+        ...(opts.resumeSessionId ? { resumeSessionId: opts.resumeSessionId } : {}),
+      };
+      send({ type: 'start', runId, task, env: opts.env ?? { TOK: 's1' } });
+      await waitFor('started', (o) => o.runId === runId);
+      const ev = await waitFor('event', (o) => o.runId === runId && o.event.type === 'text_delta');
+      const settled = await waitFor('settled', (o) => o.runId === runId);
+      return { text: ev.event.type === 'text_delta' ? ev.event.text : '', settled };
+    };
+
+    await waitFor('ready');
+    const t1 = await runTurn('p1', 'one', { persistentKey: 'cfg-a' });
+    const t2 = await runTurn('p2', 'two', { persistentKey: 'cfg-a', resumeSessionId: 'session-cfg-a' });
+    const t3 = await runTurn('p3', 'three', { persistentKey: 'cfg-a', resumeSessionId: 'session-cfg-a' });
+    const pid1 = t1.text.split(':')[1];
+    expect(t2.text).toBe(`warm:${pid1}:two:`);
+    expect(t3.text).toBe(`warm:${pid1}:three:`);
+    expect(t1.settled.stopped).toBe(true);
+    expect(t2.settled.stopped).toBe(true);
+    expect(t3.settled.stopped).toBe(true);
+
+    const t4 = await runTurn('p4', 'four', { persistentKey: 'cfg-b', resumeSessionId: 'session-cfg-a' });
+    const pid4 = t4.text.split(':')[1];
+    expect(pid4).not.toBe(pid1);
+
+    const t5 = await runTurn('p5', 'five', { persistentKey: 'cfg-b', env: { TOK: 's2' } });
+    const pid5 = t5.text.split(':')[1];
+    expect(pid5).not.toBe(pid4);
+
+    send({
+      type: 'start',
+      runId: 'p6',
+      task: {
+        prompt: 'hang-turn',
+        model: 'm',
+        maxTurns: 1,
+        maxBudgetUsd: 1,
+        userMessageUuid: UUID,
+        persistentKey: 'cfg-b',
+      },
+      env: { TOK: 's2' },
+    });
+    await waitFor('started', (o) => o.runId === 'p6');
+    const ev6 = await waitFor('event', (o) => o.runId === 'p6' && o.event.type === 'text_delta');
+    const pid6 = ev6.event.type === 'text_delta' ? ev6.event.text.split(':')[1] : '';
+    expect(pid6).toBe(pid5);
+    send({ type: 'cancel', runId: 'p6' });
+    expect(await waitFor('settled', (o) => o.runId === 'p6')).toMatchObject({ stopped: true });
+
+    const t7 = await runTurn('p7', 'seven', { persistentKey: 'cfg-b' });
+    expect(t7.text.split(':')[1]).not.toBe(pid5);
+
+    const qIn: Array<string | null> = [
+      JSON.stringify({
+        prompt: 'first',
+        model: 'test-model',
+        maxTurns: 2,
+        maxBudgetUsd: 1,
+        userMessageUuid: UUID,
+        persistentKey: 'k1',
+      }),
+    ];
+    let qWait: ((v: string | null) => void) | undefined;
+    const pushLine = (l: string | null) => {
+      if (qWait) {
+        const r = qWait;
+        qWait = undefined;
+        r(l);
+      } else qIn.push(l);
+    };
+    const nextLine = () =>
+      qIn.length ? Promise.resolve(qIn.shift()!) : new Promise<string | null>((r) => (qWait = r));
+    const seenPrompts: string[] = [];
+    Object.assign(io, {
+      lines: [],
+      nextLine,
+      closed: false,
+      queryImpl: ({ prompt }: { prompt: string | AsyncIterable<SDKUserMessage> }) => {
+        const gen = (async function* () {
+          if (typeof prompt === 'string') return;
+          let turn = 0;
+          for await (const msg of prompt) {
+            turn += 1;
+            seenPrompts.push(String(msg.message.content));
+            yield {
+              type: 'system',
+              subtype: 'init',
+              session_id: 's-warm',
+              mcp_servers: [],
+              plugins: [],
+            } as unknown as SDKMessage;
+            yield {
+              type: 'assistant',
+              parent_tool_use_id: null,
+              uuid: UUID,
+              message: { content: [{ type: 'text', text: `reply-${turn}` }] },
+            } as unknown as SDKMessage;
+            yield {
+              type: 'result',
+              subtype: 'success',
+              is_error: false,
+              total_cost_usd: 0.05 * turn,
+              num_turns: 1,
+              session_id: 's-warm',
+              modelUsage: { m: { inputTokens: 100 * turn, outputTokens: 20 * turn } },
+            } as unknown as SDKMessage;
+          }
+        })();
+        return Object.assign(gen, { close: () => (io.closed = true) });
+      },
+    });
+    const outFrames: Array<Record<string, unknown>> = [];
+    const outSpy = spyOn(process.stdout, 'write').mockImplementation((c) => {
+      const parsed = JSON.parse(String(c)) as Record<string, unknown>;
+      outFrames.push(parsed);
+      if (parsed.type === 'turn_idle' && seenPrompts.length === 1) {
+        pushLine(JSON.stringify({ type: 'next_turn', runId: 'r2', prompt: 'second', userMessageUuid: UUID2 }));
+      } else if (parsed.type === 'turn_idle' && seenPrompts.length === 2) {
+        pushLine(null);
+      }
+      return true;
+    });
+    const errSpy = spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      await (await import('../src/runner.js')).runRunner();
+    } finally {
+      outSpy.mockRestore();
+      errSpy.mockRestore();
+      io.nextLine = undefined;
+      io.queryImpl = undefined;
+    }
+    expect(seenPrompts).toEqual(['first', 'second']);
+    const finished = outFrames.filter((f) => f.type === 'run_finished');
+    expect(finished).toHaveLength(2);
+    expect(finished[0]).toMatchObject({ status: 'succeeded', costUsd: 0.05, inputTokens: 100, outputTokens: 20 });
+    expect(finished[1]?.costUsd).toBeCloseTo(0.05, 8);
+    expect(finished[1]).toMatchObject({ status: 'succeeded', inputTokens: 100, outputTokens: 20 });
+    expect(outFrames.filter((f) => f.type === 'turn_idle')).toHaveLength(2);
   });
 });

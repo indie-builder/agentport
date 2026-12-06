@@ -98,6 +98,7 @@ describe.skipIf(!redisReady)('worker runner-client stream TTL cadence and cancel
     };
     const fakeLease: SessionSandboxLease = {
       sandboxId: 'sbx_test',
+      sessionToken: 'stok_test',
       runtimeEnvironment: {
         environmentId: 'rte_1',
         environmentName: 'default',
@@ -163,6 +164,7 @@ describe.skipIf(!redisReady)('worker runner-client stream TTL cadence and cancel
     let started = false;
     const fakeLease: SessionSandboxLease = {
       sandboxId: 'sbx_mid',
+      sessionToken: 'stok_mid',
       runtimeEnvironment: {
         environmentId: 'rte_1',
         environmentName: 'default',
