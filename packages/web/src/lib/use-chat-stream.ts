@@ -330,7 +330,7 @@ export function useChatStream({
         batcher.flush();
         src.close();
         srcRef.current = null;
-        if (errored && attempt === 0) return dispatchPhase({ type: 'error' });
+        if (errored) return dispatchPhase({ type: 'error' });
         if (attempt < 3) {
           dispatchPhase({
             type: 'retry',

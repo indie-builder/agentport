@@ -1,24 +1,50 @@
+import { logEvent } from '@agentport/core/logger';
 import { createBunRedisClient, type Job, type Processor, Queue, Worker } from 'bullmq';
 import { RedisClient } from 'bun';
 import type { Logger } from 'pino';
 
+export function createBullConnection(redisUrl: string) {
+  const tracked = new Set<RedisClient>();
+  const track = (c: RedisClient): RedisClient => {
+    tracked.add(c);
+    const orig = c.duplicate.bind(c);
+    c.duplicate = async () => track(await orig());
+    return c;
+  };
+  const connection = createBunRedisClient(track(new RedisClient(redisUrl)));
+  connection.on('error', () => undefined);
+  return {
+    connection,
+    close: async () => {
+      await connection.quit().catch(() => undefined);
+      connection.status = 'end';
+      for (const c of tracked) c.close();
+      tracked.clear();
+    },
+  };
+}
+
 export function openQueue<T = unknown>(
   redisUrl: string,
   name: string,
-  opts?: { prefix?: string; onError?: (err: Error) => void },
+  opts?: { prefix?: string; onError?: (err: Error) => void; logger?: Logger },
 ) {
-  const connection = createBunRedisClient(new RedisClient(redisUrl));
+  const conn = createBullConnection(redisUrl);
   const queue = new Queue<T>(name, {
-    connection,
+    connection: conn.connection,
     ...(opts?.prefix === undefined ? {} : { prefix: opts.prefix }),
   });
-  if (opts?.onError) queue.on('error', opts.onError);
+  const logger = opts?.logger;
+  const onError =
+    opts?.onError ??
+    (logger ? (err: Error) => logEvent(logger, 'queue error', { queue: name }, 'error', { err }) : () => undefined);
+  queue.on('error', onError);
   return {
     queue,
-    connection,
+    connection: conn.connection,
     close: async () => {
       await queue.close().catch(() => undefined);
-      await connection.quit().catch(() => undefined);
+      await conn.close();
     },
   };
 }
@@ -31,6 +57,7 @@ export async function withQueue<T, R>(
 ): Promise<R> {
   const h = openQueue<T>(redisUrl, name, onError ? { onError } : undefined);
   try {
+    await h.queue.waitUntilReady();
     return await fn(h.queue);
   } finally {
     await h.close();
@@ -53,22 +80,25 @@ export function startRedisWorker<Data>(opts: {
   const onAbort = () => closing.abort();
   opts.externalSignal?.addEventListener('abort', onAbort, { once: true });
   if (opts.externalSignal?.aborted) closing.abort();
-  const connection = createBunRedisClient(new RedisClient(opts.redisUrl));
+  const conn = createBullConnection(opts.redisUrl);
   const worker = new Worker<Data>(opts.queue, opts.processor(closing.signal), {
-    connection,
+    connection: conn.connection,
     ...(opts.prefix === undefined ? {} : { prefix: opts.prefix }),
     concurrency: opts.concurrency ?? 1,
   });
+  worker.on('error', (err) => logEvent(opts.logger, 'queue error', { queue: opts.queue }, 'error', { err }));
   worker.on('failed', (job, err) => {
     if (opts.onFailed) return void opts.onFailed(job, err);
     const meta = { jobId: job?.id, ...(opts.includeErrorInFailedLog ? { err } : {}) };
     opts.logger.warn(meta, opts.failureMessage ?? `${opts.queue} job failed`);
   });
   return {
+    waitUntilReady: () => worker.waitUntilReady(),
     close: async () => {
       closing.abort();
       opts.externalSignal?.removeEventListener('abort', onAbort);
-      await worker.close().finally(() => connection.quit());
+      await worker.close().catch(() => undefined);
+      await conn.close();
     },
   };
 }

@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { businessIdSchema } from './access.js';
 import {
+  idempotencyKeySchema,
   pageQuerySchema,
   runErrorKindSchema,
   runStatusSchema,
@@ -212,6 +213,7 @@ export const externalRunStatusSchema = T(
   },
 );
 export type ExternalRunStatus = Inf<typeof externalRunStatusSchema>;
-export const inboundWebhookPayloadSchema = TS('eventId:ne:200,conversationId:neo', {
+export const inboundWebhookPayloadSchema = TS('conversationId:neo', {
+  eventId: idempotencyKeySchema,
   message: extMsgSchema,
 });

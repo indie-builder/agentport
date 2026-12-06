@@ -484,6 +484,145 @@ describe.skipIf(!ready)('integrations webhooks, external runs & output share ded
     expect(replayRes.status).toBe(200);
     const replayed = externalRunAcceptedSchema.parse(await replayRes.json());
     expect(replayed).toMatchObject({ runId: accepted.runId, replayed: true });
+
+    // Agent 停用后，已受理的外部 Idempotency-Key 重放（v1/runs 与 inbound webhook）仍应返回原运行
+    const v1Key = T.u('v1-disabled-idem');
+    const v1First = await v1
+      .with({ 'idempotency-key': v1Key })
+      .post<{ runId: string; conversationId: string }>('v1/runs', { agentId: ag.id, message: 'before disable' }, 202);
+    s.tr.runs.push(v1First.runId);
+
+    const runArr = s.app.client.array([accepted.runId, v1First.runId], 'TEXT');
+    await s.sql("update agent_runs set status='succeeded', ended_at=now() where id = any($1::text[])", [runArr]);
+    await owner.api.patch(`agents/${ag.id}`, { enabled: false });
+
+    const v1Replay = await v1
+      .with({ 'idempotency-key': v1Key })
+      .post<{ runId: string; replayed?: boolean }>('v1/runs', { agentId: ag.id, message: 'before disable' }, 200);
+    expect(v1Replay).toMatchObject({ runId: v1First.runId, replayed: true });
+
+    const whReplayAfterDisable = await s.app.app.request(
+      new Request(`http://localhost/api/webhooks/inbound/${inEp.id}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-agentport-timestamp': ts,
+          'x-agentport-signature': sig,
+          'idempotency-key': eventId,
+        },
+        body: rawBody,
+      }),
+    );
+    expect(whReplayAfterDisable.status).toBe(200);
+    expect(externalRunAcceptedSchema.parse(await whReplayAfterDisable.json())).toMatchObject({
+      runId: accepted.runId,
+      replayed: true,
+    });
+
+    // 全新 Idempotency-Key 在停用状态下仍应被拒绝（409 AGENT_DISABLED）
+    await v1
+      .with({ 'idempotency-key': T.u('v1-new-disabled') })
+      .prob('POST', 'v1/runs', 'AGENT_DISABLED', { agentId: ag.id, message: 'new after disable' });
+    await owner.api.patch(`agents/${ag.id}`, { enabled: true });
+
+    // Inbound webhook 畸形 JSON、流读取失败与含控制字符的 eventId 均返回 400 INVALID_INPUT
+    const badJsonBody = '{not-json';
+    const badJsonSig = signWebhook(inEp.secret, ts, badJsonBody);
+    const badJsonRes = await s.app.app.request(
+      new Request(`http://localhost/api/webhooks/inbound/${inEp.id}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-agentport-timestamp': ts,
+          'x-agentport-signature': badJsonSig,
+        },
+        body: badJsonBody,
+      }),
+    );
+    expect(badJsonRes.status).toBe(400);
+    expect(problemSchema.parse(await badJsonRes.json()).code).toBe('INVALID_INPUT');
+
+    const ctrlEventId = `evt\x07bad-${T.u('ctrl')}`;
+    const ctrlBody = JSON.stringify({ eventId: ctrlEventId, message: 'ctrl test' });
+    const ctrlSig = signWebhook(inEp.secret, ts, ctrlBody);
+    const ctrlRes = await s.app.app.request(
+      new Request(`http://localhost/api/webhooks/inbound/${inEp.id}`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-agentport-timestamp': ts,
+          'x-agentport-signature': ctrlSig,
+        },
+        body: ctrlBody,
+      }),
+    );
+    expect(ctrlRes.status).toBe(400);
+    expect(problemSchema.parse(await ctrlRes.json()).code).toBe('INVALID_INPUT');
+    const badKeyRows = await s.sql<{ id: string }>(
+      'select id from external_request_keys where source_id = $1 and idempotency_key = $2',
+      [inEp.id, ctrlEventId],
+    );
+    expect(badKeyRows).toHaveLength(0);
+
+    const brokenStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new Error('aborted upload stream'));
+      },
+    });
+    const streamErrRes = await s.app.app.request(
+      new Request(`http://localhost/api/webhooks/inbound/${inEp.id}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-length': '20' },
+        body: brokenStream,
+      }),
+    );
+    expect(streamErrRes.status).toBe(400);
+    expect(problemSchema.parse(await streamErrRes.json()).code).toBe('INVALID_INPUT');
+
+    // 入队 503 失败后重放成功时，必须补写幂等审计记录（且再次重放保持单条）
+    const outageKey = T.u('v1-outage-replay');
+    const q = getQueue();
+    const origAdd = q.add.bind(q);
+    try {
+      q.add = (async () => {
+        throw new Error('simulated enqueue failure');
+      }) as typeof q.add;
+      await v1
+        .with({ 'idempotency-key': outageKey })
+        .prob('POST', 'v1/runs', 'SERVICE_UNAVAILABLE', { agentId: ag.id, message: 'outage message' });
+    } finally {
+      q.add = origAdd;
+    }
+    const failedRunId = await s.val<string>(
+      'select run_id from external_request_keys where source_id = $1 and idempotency_key = $2',
+      [tok.id, outageKey],
+    );
+    expect(failedRunId).toBeTruthy();
+    s.tr.runs.push(failedRunId!);
+    expect(
+      await s.sql("select id from audit_log where target = $1 and action = 'integration.api_run.submitted'", [
+        failedRunId!,
+      ]),
+    ).toHaveLength(0);
+
+    const recovered = await v1
+      .with({ 'idempotency-key': outageKey })
+      .post<{ runId: string; replayed?: boolean }>('v1/runs', { agentId: ag.id, message: 'outage message' }, 200);
+    expect(recovered).toMatchObject({ runId: failedRunId, replayed: true });
+    expect(
+      await s.sql("select id from audit_log where target = $1 and action = 'integration.api_run.submitted'", [
+        failedRunId!,
+      ]),
+    ).toHaveLength(1);
+
+    await v1
+      .with({ 'idempotency-key': outageKey })
+      .post<{ runId: string; replayed?: boolean }>('v1/runs', { agentId: ag.id, message: 'outage message' }, 200);
+    expect(
+      await s.sql("select id from audit_log where target = $1 and action = 'integration.api_run.submitted'", [
+        failedRunId!,
+      ]),
+    ).toHaveLength(1);
   });
 
   it('5. DELETE /api/me/output-shares/:id is removed while DELETE /api/output-shares/:id remains active', async () => {

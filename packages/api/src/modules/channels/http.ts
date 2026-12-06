@@ -44,6 +44,7 @@ async function streamChannelEvents(
   subj: { businessId: string },
   cur: number,
   items: repo.channels.ChannelMessageRow[],
+  streamCursor: string,
 ) {
   const s = await openSse(stream, signal);
   let [pollMs, polling, tail] = [FALLBACK_MS, false, Promise.resolve()];
@@ -130,14 +131,17 @@ async function streamChannelEvents(
     if (!s.closed) await writeEv(stream, ev).catch((err) => die('channel sse write failed', err));
   };
   try {
-    s.sub = await subscribeChannel(id, onEv, s.subAbort.signal);
+    s.sub = await subscribeChannel(id, onEv, s.subAbort.signal, streamCursor);
   } catch (err) {
     log.warn({ err, channelId: id }, 'channel sse subscribe failed; DB polling continues');
     poll(POLL_MS);
     return s.ended;
   }
   if (s.closed) s.sub.close();
-  else poll(FALLBACK_MS);
+  else {
+    void enq();
+    poll(FALLBACK_MS);
+  }
   await s.ended;
 }
 
@@ -149,14 +153,16 @@ export function registerChannelsHttp(app: Hono<H.HttpEnv>, deps: H.NativeHttpDep
     const acc = await ch.getChannelReadAccess(ctx.db, subj, p.id);
     if (!acc) fail('NOT_FOUND', E.CHANNEL_NOT_FOUND_MESSAGE);
     if (q.after > acc.maxSeq) fail('INVALID_INPUT', '事件游标超过频道当前消息序号');
-    const lastId = parseCur(c.req.header('Last-Event-ID'));
+    const rawLastEventId = c.req.header('Last-Event-ID');
+    const lastId = parseCur(rawLastEventId);
     const cur = lastId === undefined ? q.after : Math.min(Math.max(q.after, lastId), acc.maxSeq);
+    const streamCursor = rawLastEventId !== undefined && S.isRedisStreamId(rawLastEventId) ? rawLastEventId : '$';
     const init = await ch.listMessages(ctx.db, subj, p.id, { after: cur, limit: BATCH });
     if (init.kind === 'not_found') fail('NOT_FOUND', E.CHANNEL_NOT_FOUND_MESSAGE);
     await auditChRead(ctx, { id: p.id, createdBy: init.createdBy });
     beginSse(c, deps.timeout);
     const sig = c.req.raw.signal;
-    return streamSSE(c, (s) => streamChannelEvents(s, sig, ctx, p.id, subj, cur, init.items));
+    return streamSSE(c, (s) => streamChannelEvents(s, sig, ctx, p.id, subj, cur, init.items, streamCursor));
   });
   app.get('/api/channels/:id/runs/:runId/events', authOnly, async (c) => {
     const [ctx, { id, runId }] = [H.requestContext(c), H.parseRequest(c, runReq).params];

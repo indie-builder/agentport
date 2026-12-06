@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { appendStreamEvent, personalMemoryDir } from '@agentport/core';
 import {
+  channelStreamKey,
   isRedisStreamId,
   RUN_STREAM_MAXLEN,
   RUN_TRANSIENT_MAX_EVENTS,
@@ -16,7 +17,7 @@ import type { SSEStreamingApi } from 'hono/streaming';
 
 import { writeChatEvent } from '../src/modules/runs/events.js';
 import { openSse } from '../src/modules/runs/stream.js';
-import { getQueue, publishRun } from '../src/queue/producer.js';
+import { getQueue, publishChannelEventSafely, publishRun } from '../src/queue/producer.js';
 import { startSuite, T, type TestSuite } from './helpers.js';
 
 function createMockStream(onWrite?: (chunk: string | Uint8Array) => void | Promise<void>) {
@@ -277,5 +278,221 @@ describe.skipIf(!ready)('SSE Last-Event-ID resume & Redis MAXLEN integration', (
     expect(body).not.toContain('already-seen-2');
     expect(body).toContain('live-delta-3');
     expect(body).toContain('"type":"run_finished"');
+  });
+
+  it('closes cleanly without terminal_missing or duplicate run_finished when Last-Event-ID is at or past terminal tail', async () => {
+    const a = await s.agent();
+    const { runId } = await s.run(a.id, { runId: T.u('sse-terminal-tail') });
+    await publishRun(runId, { type: 'text_delta', text: 'part-1' });
+    await publishRun(runId, { type: 'run_finished', status: 'succeeded' });
+    await s.sql("update agent_runs set status='succeeded', ended_at=now() where id=$1", [runId]);
+
+    const entries = (await redis.send('XRANGE', [runStreamKey(runId), '-', '+'])) as Array<[string, string[]]>;
+    const terminalId = entries[1]![0];
+    const [ms, seq] = terminalId.split('-').map(Number);
+    const futureId = `${ms! + 1000}-${seq}`;
+
+    for (const id of [terminalId, futureId]) {
+      const res = await fetch(`${baseUrl}/api/chat/${runId}/events`, {
+        headers: { cookie: s.cookie, 'Last-Event-ID': id },
+      });
+      expect(res.status).toBe(200);
+      const body = await res.text();
+      expect(body).not.toContain('replay_truncated');
+      expect(body).not.toContain('terminal_missing');
+      expect(body).not.toContain('run_finished');
+    }
+
+    // 若流中仅有非终态事件而 DB 已终态，即便从末尾 id 续传仍应补发 terminal_missing 与 run_finished
+    const { runId: missingTermRunId } = await s.run(a.id, { runId: T.u('sse-missing-term') });
+    await publishRun(missingTermRunId, { type: 'text_delta', text: 'partial-only' });
+    await s.sql("update agent_runs set status='succeeded', ended_at=now() where id=$1", [missingTermRunId]);
+    const partialEntries = (await redis.send('XRANGE', [runStreamKey(missingTermRunId), '-', '+'])) as Array<
+      [string, string[]]
+    >;
+    const partialId = partialEntries[0]![0];
+    const missingTermRes = await fetch(`${baseUrl}/api/chat/${missingTermRunId}/events`, {
+      headers: { cookie: s.cookie, 'Last-Event-ID': partialId },
+    });
+    expect(missingTermRes.status).toBe(200);
+    const missingTermBody = await missingTermRes.text();
+    expect(missingTermBody).toContain('"reason":"terminal_missing"');
+    expect(missingTermBody).toContain('"type":"run_finished"');
+
+    // 若 Redis 流已过期清空而 DB 已终态，携带任意 Last-Event-ID 也必须触发 terminal_missing 恢复
+    await redis.del(runStreamKey(runId));
+    const expiredRes = await fetch(`${baseUrl}/api/chat/${runId}/events`, {
+      headers: { cookie: s.cookie, 'Last-Event-ID': terminalId },
+    });
+    expect(expiredRes.status).toBe(200);
+    const expiredBody = await expiredRes.text();
+    expect(expiredBody).toContain('"reason":"terminal_missing"');
+    expect(expiredBody).toContain('"type":"run_finished"');
+  });
+
+  it('emits replay_truncated with reason=retention when Last-Event-ID predates trimmed head', async () => {
+    const a = await s.agent();
+    const { runId } = await s.run(a.id, { runId: T.u('sse-retention') });
+    const streamKey = runStreamKey(runId);
+    for (let i = 0; i < 6; i += 1) {
+      await publishRun(runId, { type: 'text_delta', text: `chunk-${i}` });
+    }
+    await publishRun(runId, { type: 'run_finished', status: 'succeeded' });
+    await s.sql("update agent_runs set status='succeeded', ended_at=now() where id=$1", [runId]);
+
+    const entries = (await redis.send('XRANGE', [streamKey, '-', '+'])) as Array<[string, string[]]>;
+    const evictedId = entries[1]![0];
+    const retainedHeadId = entries[3]![0];
+    await redis.send('XTRIM', [streamKey, 'MINID', retainedHeadId]);
+
+    // 1. Last-Event-ID 早于裁剪后的 head：先发出 retention，再重放保留窗口内的事件
+    const resEvicted = await fetch(`${baseUrl}/api/chat/${runId}/events`, {
+      headers: { cookie: s.cookie, 'Last-Event-ID': evictedId },
+    });
+    expect(resEvicted.status).toBe(200);
+    const framesEvicted = parseSseFrames(await resEvicted.text())
+      .filter((f) => f.data)
+      .map((f) => JSON.parse(f.data!) as { type: string; reason?: string; text?: string });
+    expect(framesEvicted[0]).toEqual({ type: 'replay_truncated', reason: 'retention' });
+    expect(framesEvicted.some((e) => e.text === 'chunk-3')).toBe(true);
+    expect(framesEvicted.some((e) => e.text === 'chunk-1')).toBe(false);
+    expect(framesEvicted.at(-1)).toMatchObject({ type: 'run_finished', status: 'succeeded' });
+
+    // 2. Last-Event-ID 为 0-0 且流已被裁剪：同样发出 retention
+    const resZero = await fetch(`${baseUrl}/api/chat/${runId}/events`, {
+      headers: { cookie: s.cookie, 'Last-Event-ID': '0-0' },
+    });
+    expect(await resZero.text()).toContain('"reason":"retention"');
+
+    // 3. Last-Event-ID 等于 retained head：未丢失任何后续事件，不应发 retention
+    const resHead = await fetch(`${baseUrl}/api/chat/${runId}/events`, {
+      headers: { cookie: s.cookie, 'Last-Event-ID': retainedHeadId },
+    });
+    const headBody = await resHead.text();
+    expect(headBody).not.toContain('"reason":"retention"');
+    expect(headBody).toContain('chunk-4');
+    expect(headBody).toContain('"type":"run_finished"');
+  });
+
+  it('channel SSE fresh connection skips historical Redis events and receives only live events', async () => {
+    const ch = await s.post<{ id: string }>('channels', { name: T.u('sse-live-only') });
+    s.tr.channels.push(ch.id);
+    extraKeys.push(channelStreamKey(ch.id));
+
+    await publishChannelEventSafely(s.app.log, ch.id, {
+      type: 'run.started',
+      channelId: ch.id,
+      runId: 'run_hist_1',
+      agentId: 'agt_hist_1',
+    });
+    await publishChannelEventSafely(s.app.log, ch.id, {
+      type: 'run.finished',
+      channelId: ch.id,
+      runId: 'run_hist_1',
+      agentId: 'agt_hist_1',
+      status: 'succeeded',
+    });
+
+    const ac = new AbortController();
+    const res = await fetch(`${baseUrl}/api/channels/${ch.id}/events?after=0`, {
+      headers: { cookie: s.cookie },
+      signal: ac.signal,
+    });
+    expect(res.status).toBe(200);
+
+    const reader = res.body!.getReader();
+    const dec = new TextDecoder();
+    let collected = '';
+    const readFor = async (ms: number, stopOn?: string) => {
+      const deadline = Date.now() + ms;
+      while (Date.now() < deadline) {
+        const next = await Promise.race([
+          reader.read(),
+          Bun.sleep(Math.max(10, deadline - Date.now())).then(() => ({ value: undefined, done: false })),
+        ]);
+        if (next.value) collected += dec.decode(next.value, { stream: true });
+        if (next.done || (stopOn && collected.includes(stopOn))) break;
+      }
+    };
+
+    // 新连接初始化后不应收到历史 Redis 事件
+    await readFor(150);
+    expect(collected).not.toContain('run_hist_1');
+
+    // 并发发布实时频道事件（验证 channelClient 并发连接合并与实时订阅投递）
+    await Promise.all([
+      publishChannelEventSafely(s.app.log, ch.id, {
+        type: 'run.started',
+        channelId: ch.id,
+        runId: 'run_live_1',
+        agentId: 'agt_live_1',
+      }),
+      publishChannelEventSafely(s.app.log, ch.id, {
+        type: 'run.finished',
+        channelId: ch.id,
+        runId: 'run_live_1',
+        agentId: 'agt_live_1',
+        status: 'succeeded',
+      }),
+    ]);
+    await readFor(1000, 'run_live_1');
+    ac.abort();
+    expect(collected).toContain('run_live_1');
+    expect(collected).not.toContain('run_hist_1');
+  });
+
+  it('recovers Queue cache after waitUntilReady init failure when Redis becomes reachable', async () => {
+    const unusedSrv = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
+    const deadPort = unusedSrv.port;
+    unusedSrv.stop(true);
+    const script = `
+      import { createServer, createConnection } from 'node:net';
+      import { configureQueueProducer, getQueue, closeProducer } from './packages/api/src/queue/producer.js';
+      setTimeout(() => { console.error('SCRIPT_TIMEOUT'); process.exit(2); }, 5000).unref();
+      const u = new URL(${JSON.stringify(s.cfg.REDIS_URL)});
+      configureQueueProducer('redis://127.0.0.1:${deadPort}' + u.pathname);
+      const q1 = getQueue();
+      let err1;
+      try { await q1.waitUntilReady(); } catch (e) { err1 = e; }
+      if (!err1) throw new Error('expected init failure');
+      await Bun.sleep(20);
+      const sockets = new Set();
+      const proxy = createServer((c) => {
+        sockets.add(c);
+        c.pause();
+        const up = createConnection(Number(u.port || 6379), u.hostname, () => {
+          c.pipe(up);
+          up.pipe(c);
+          c.resume();
+        });
+        sockets.add(up);
+        up.on('error', () => c.destroy());
+        c.on('error', () => up.destroy());
+        c.on('close', () => {
+          sockets.delete(c);
+          up.destroy();
+        });
+        up.on('close', () => {
+          sockets.delete(up);
+          c.destroy();
+        });
+      });
+      await new Promise((r) => proxy.listen(${deadPort}, '127.0.0.1', r));
+      const q2 = getQueue();
+      if (q2 === q1) throw new Error('expected evicted Queue instance');
+      await q2.waitUntilReady();
+      await closeProducer();
+      for (const sock of sockets) sock.destroy();
+      await new Promise((r) => proxy.close(r));
+      console.log('QUEUE_RECOVERED');
+      process.exit(0);
+    `;
+    const run = Bun.spawnSync([process.execPath, '-e', script], {
+      cwd: new URL('../../..', import.meta.url).pathname,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    expect(run.exitCode, run.stderr.toString()).toBe(0);
+    expect(run.stdout.toString()).toContain('QUEUE_RECOVERED');
   });
 });

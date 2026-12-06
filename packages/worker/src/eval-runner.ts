@@ -6,8 +6,7 @@ import { isRecord } from '@agentport/core/record';
 import { type Database, newId, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { type Options, query, type SDKMessage, type SDKResultSuccess } from '@anthropic-ai/claude-agent-sdk';
-import { createBunRedisClient, Queue, QueueEvents, UnrecoverableError } from 'bullmq';
-import { RedisClient } from 'bun';
+import { Queue, QueueEvents, UnrecoverableError } from 'bullmq';
 import { eq } from 'drizzle-orm';
 import type { Logger } from 'pino';
 import { z } from 'zod';
@@ -16,6 +15,7 @@ import { checkRunPromptPolicy } from './content-policy.js';
 import { resolveAgentVersionSnapshot } from './handlers.js';
 import { MESSAGES_NOT_SAVED_ERROR, MESSAGES_NOT_SAVED_MARKER } from './messages.js';
 import { hermeticQueryOptions, runOneShotSdkQuery } from './one-shot-sdk.js';
+import { createBullConnection } from './queue-worker.js';
 import { loadUserAgentAccess } from './runs/run-access.js';
 import { resolveTmpDir } from './tmp.js';
 
@@ -45,11 +45,16 @@ function failureDiag(error: unknown): { errorName: string; errorCode?: string } 
 
 let runQueue: Queue<S.AgentRunJob> | undefined;
 let runQueueEvents: QueueEvents | undefined;
-let connection: ReturnType<typeof createBunRedisClient> | undefined;
+let connHandle: ReturnType<typeof createBullConnection> | undefined;
 
-const getConn = (url: string) => (connection ??= createBunRedisClient(new RedisClient(url)));
-const getRunQueue = (url: string) =>
-  (runQueue ??= new Queue<S.AgentRunJob>(S.RUNS_QUEUE, { connection: getConn(url) }));
+const getConn = (url: string) => (connHandle ??= createBullConnection(url)).connection;
+function getRunQueue(url: string, log: Logger): Queue<S.AgentRunJob> {
+  if (!runQueue) {
+    runQueue = new Queue<S.AgentRunJob>(S.RUNS_QUEUE, { connection: getConn(url) });
+    runQueue.on('error', (err) => logEvent(log, 'queue error', { queue: S.RUNS_QUEUE }, 'error', { err }));
+  }
+  return runQueue;
+}
 function getRunQueueEvents(url: string, log: Logger): QueueEvents {
   if (!runQueueEvents) {
     runQueueEvents = new QueueEvents(S.RUNS_QUEUE, { connection: getConn(url) });
@@ -60,8 +65,8 @@ function getRunQueueEvents(url: string, log: Logger): QueueEvents {
 
 export async function closeEvalRunQueue() {
   await Promise.allSettled([runQueue?.close(), runQueueEvents?.close()]);
-  await connection?.quit();
-  connection = runQueue = runQueueEvents = undefined;
+  await connHandle?.close();
+  connHandle = runQueue = runQueueEvents = undefined;
 }
 
 async function gradeCase(
@@ -182,17 +187,19 @@ async function runOneCase(
   const run = admitted.run;
   ctx.runId = run.id;
   const qe = getRunQueueEvents(redisUrl, log);
+  const rq = getRunQueue(redisUrl, log);
   let job: Awaited<ReturnType<Queue<S.AgentRunJob>['add']>>;
   try {
-    await qe.waitUntilReady();
+    await Promise.all([qe.waitUntilReady(), rq.waitUntilReady()]);
     const payload = {
       runId: run.id,
       agentId: input.agentId,
       conversationId: admitted.conversationId,
       prompt,
     };
-    job = await getRunQueue(redisUrl).add('run', payload, S.runEnqueueOptions(run.id));
+    job = await rq.add('run', payload, S.runEnqueueOptions(run.id));
   } catch (err) {
+    await closeEvalRunQueue().catch(() => undefined);
     return { ok: false, output: S.errorText(err) };
   }
 

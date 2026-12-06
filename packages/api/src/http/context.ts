@@ -28,11 +28,17 @@ export type RequestContext = AppContext & {
   startedAt: number;
   route?: string;
   limit: (max: number, bucket: string) => Promise<void>;
+  limitGlobal: () => Promise<void>;
 };
 
 export type HttpEnv = {
   Bindings: { remoteAddress?: string };
-  Variables: { context: RequestContext; bodyLimitApplied?: boolean; requestFailed?: boolean };
+  Variables: {
+    context: RequestContext;
+    bodyLimitApplied?: boolean;
+    requestFailed?: boolean;
+    globalRateLimited?: boolean;
+  };
 };
 export type HttpContext = Context<HttpEnv>;
 

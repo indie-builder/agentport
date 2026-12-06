@@ -259,7 +259,9 @@ export class DockerSandboxProvider implements SandboxProvider {
     respawn: () => SandboxChild,
   ): SandboxChild {
     let proc = initialProc;
-    let [hasStdout, retried, killed, settled] = [false, false, false, false];
+    let [hasStdout, retryStarted, respawned, killed, settled] = [false, false, false, false, false];
+    const killAc = new AbortController();
+    const retrySig = AbortSignal.any([sig, killAc.signal]);
     const stdinReplay: Array<string | Uint8Array> = [];
     const stderrChunks: Uint8Array[] = [];
     let stderrTail = '';
@@ -332,32 +334,43 @@ export class DockerSandboxProvider implements SandboxProvider {
         const shouldRetry =
           canRetry &&
           !hasStdout &&
-          !retried &&
+          !retryStarted &&
           !killed &&
           !sig.aborted &&
           code !== 0 &&
           isMissingImageError(stderrTail);
         if (shouldRetry) {
-          retried = true;
+          retryStarted = true;
           this.verifiedImages.delete(image);
           stderrChunks.length = 0;
           stderrTail = '';
-          try {
-            await this.ensureImage(image, sig);
-            if (sig.aborted || killed) throw abortErr();
-            proc = respawn();
-            for (const chunk of stdinReplay.splice(0)) void Promise.resolve(proc.stdin.write(chunk)).catch(() => {});
-            attach(proc, false);
-            return;
-          } catch (err) {
-            const msg = `${err instanceof Error ? err.message : String(err)}\n`;
-            safeEnqueue(errCtrl, new TextEncoder().encode(msg));
-            settled = true;
-            safeClose(outCtrl);
-            safeClose(errCtrl);
-            exited.resolve(code);
-            return;
-          }
+          const retry = (async () => {
+            try {
+              await this.ensureImage(image, retrySig);
+              if (sig.aborted || killed) throw abortErr();
+              const nextProc = respawn();
+              proc = nextProc;
+              for (const chunk of stdinReplay.splice(0)) {
+                try {
+                  void Promise.resolve(nextProc.stdin.write(chunk)).catch(() => {});
+                } catch {}
+              }
+              respawned = true;
+              attach(nextProc, false);
+            } catch (err) {
+              const msg = `${err instanceof Error ? err.message : String(err)}\n`;
+              safeEnqueue(errCtrl, new TextEncoder().encode(msg));
+              settled = true;
+              safeClose(outCtrl);
+              safeClose(errCtrl);
+              exited.resolve(code);
+            }
+          })();
+          this.pending.add(retry);
+          void retry.finally(() => {
+            this.pending.delete(retry);
+          });
+          return;
         }
         flushStderr();
         settled = true;
@@ -372,10 +385,13 @@ export class DockerSandboxProvider implements SandboxProvider {
     return {
       stdin: {
         write(data) {
-          if (!hasStdout && !retried) stdinReplay.push(data);
+          if (!hasStdout && !respawned && !settled) stdinReplay.push(data);
+          if (retryStarted && !respawned) {
+            return typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength;
+          }
           try {
             const w = proc.stdin.write(data);
-            if (w instanceof Promise && !hasStdout && !retried) {
+            if (w instanceof Promise && !hasStdout && !respawned) {
               return w.catch(() => (typeof data === 'string' ? Buffer.byteLength(data) : data.byteLength));
             }
             return w;
@@ -395,6 +411,7 @@ export class DockerSandboxProvider implements SandboxProvider {
       },
       kill(signal) {
         killed = true;
+        killAc.abort();
         proc.kill(signal);
       },
     };

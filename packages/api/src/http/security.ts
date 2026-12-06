@@ -29,20 +29,47 @@ function rateLimitKey(c: HttpContext): string {
 
 export function createSecurity(context: AppContext) {
   const disabled = resolveRuntimeFlags(context.config).rateLimitDisabled;
-  const redis = disabled
-    ? undefined
-    : new RedisClient(context.config.REDIS_URL, {
-        connectionTimeout: 3_000,
-        idleTimeout: 3_000,
-        autoReconnect: false,
-      });
-  if (redis) redis.onclose = () => undefined;
+  let redis: RedisClient | undefined;
+  let connecting: Promise<RedisClient> | undefined;
   const limiters = new Map<string, MiddlewareHandler<HttpEnv>>();
   const trustedOrigins = getTrustedOrigins(context.config);
   let closed = false;
 
+  async function ensureRedis(): Promise<RedisClient> {
+    if (closed) throw new Error('rate-limit store closed');
+    if (!redis) {
+      const created = new RedisClient(context.config.REDIS_URL, {
+        connectionTimeout: 3_000,
+        idleTimeout: 3_000,
+        autoReconnect: false,
+      });
+      created.onclose = () => {
+        if (redis === created) redis = undefined;
+      };
+      redis = created;
+    }
+    if (redis.connected) return redis;
+    const target = redis;
+    if (!connecting) {
+      const pending = target
+        .connect()
+        .then(() => target)
+        .catch((err) => {
+          if (redis === target) redis = undefined;
+          target.onclose = () => undefined;
+          target.close();
+          throw err;
+        })
+        .finally(() => {
+          if (connecting === pending) connecting = undefined;
+        });
+      connecting = pending;
+    }
+    return connecting;
+  }
+
   async function limit(c: HttpContext, max: number, bucket: string): Promise<void> {
-    if (disabled || !redis) return;
+    if (disabled) return;
     const key = `${bucket}:${max}`;
     let limiter = limiters.get(key);
     if (!limiter) {
@@ -53,11 +80,11 @@ export function createSecurity(context: AppContext) {
         store: new RedisStore({
           prefix: `http:rl:${key}:`,
           client: {
-            scriptLoad: (script) => redis.send('SCRIPT', ['LOAD', script]),
-            evalsha: (sha, keys, args) =>
-              redis.send('EVALSHA', [sha, String(keys.length), ...keys, ...args.map(String)]),
-            decr: (k) => redis.decr(k),
-            del: (k) => redis.del(k),
+            scriptLoad: async (script) => (await ensureRedis()).send('SCRIPT', ['LOAD', script]),
+            evalsha: async (sha, keys, args) =>
+              (await ensureRedis()).send('EVALSHA', [sha, String(keys.length), ...keys, ...args.map(String)]),
+            decr: async (k) => (await ensureRedis()).decr(k),
+            del: async (k) => (await ensureRedis()).del(k),
           },
         }),
         handler: () => {
@@ -67,8 +94,7 @@ export function createSecurity(context: AppContext) {
       limiters.set(key, limiter);
     }
     try {
-      if (closed) throw new Error('rate-limit store closed');
-      if (!redis.connected) await redis.connect();
+      await ensureRedis();
       await limiter(c, async () => undefined);
     } catch (error) {
       if (error instanceof AppError) throw error;
@@ -88,12 +114,15 @@ export function createSecurity(context: AppContext) {
     }
   }
 
+  async function limitGlobal(c: HttpContext): Promise<void> {
+    if (!c.req.path.startsWith('/api/') || c.get('globalRateLimited')) return;
+    c.set('globalRateLimited', true);
+    await limit(c, 600, 'global');
+  }
+
   return {
     limit,
-    apiLimit: (async (c, next) => {
-      await limit(c, 600, 'global');
-      await next();
-    }) satisfies MiddlewareHandler<HttpEnv>,
+    limitGlobal,
     middleware: [
       secureHeaders({
         contentSecurityPolicy: {
@@ -117,8 +146,13 @@ export function createSecurity(context: AppContext) {
     ],
     close: async () => {
       closed = true;
-      if (redis) redis.onclose = () => undefined;
-      redis?.close();
+      const open = redis;
+      redis = undefined;
+      connecting = undefined;
+      if (open) {
+        open.onclose = () => undefined;
+        open.close();
+      }
     },
   };
 }

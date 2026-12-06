@@ -1,3 +1,4 @@
+import { logEvent } from '@agentport/core/logger';
 import { type Database, newId, repo, schema } from '@agentport/db';
 import * as S from '@agentport/shared';
 import { getNextMillis, Queue, Worker } from 'bullmq';
@@ -214,22 +215,44 @@ export function startScheduleScheduler(input: {
 }) {
   const qh = openQueue<S.ScheduleTriggerJob>(input.redisUrl, S.SCHEDULE_TRIGGERS_QUEUE, {
     ...(input.prefix === undefined ? {} : { prefix: input.prefix }),
-    onError: (err) => input.logger.error({ err }, 'schedule queue error'),
+    onError: (err) => logEvent(input.logger, 'queue error', { queue: S.SCHEDULE_TRIGGERS_QUEUE }, 'error', { err }),
   });
   const opts = {
     connection: qh.connection,
     ...(input.prefix === undefined ? {} : { prefix: input.prefix }),
   };
   const runsQueue = new Queue<S.AgentRunJob>(S.RUNS_QUEUE, opts);
+  runsQueue.on('error', (err) => logEvent(input.logger, 'queue error', { queue: S.RUNS_QUEUE }, 'error', { err }));
   const worker = new Worker<S.ScheduleTriggerJob>(
     S.SCHEDULE_TRIGGERS_QUEUE,
     (job) => processScheduleTrigger({ db: input.db, logger: input.logger, runsQueue }, job),
-    { ...opts, concurrency: 1 },
+    { ...opts, concurrency: 1, autorun: false },
+  );
+  worker.on('error', (err) =>
+    logEvent(input.logger, 'queue error', { queue: S.SCHEDULE_TRIGGERS_QUEUE }, 'error', { err }),
   );
   worker.on('failed', (job, err) => input.logger.error({ jobId: job?.id, err }, 'schedule trigger failed'));
 
+  let closed = false;
+  const ready = Promise.all([qh.queue.waitUntilReady(), runsQueue.waitUntilReady(), worker.waitUntilReady()]).then(
+    () => undefined,
+  );
+  void ready.then(
+    () => {
+      if (!closed) {
+        worker
+          .run()
+          .catch((err: unknown) =>
+            logEvent(input.logger, 'queue error', { queue: S.SCHEDULE_TRIGGERS_QUEUE }, 'error', { err }),
+          );
+      }
+    },
+    (err: unknown) => logEvent(input.logger, 'queue error', { queue: S.SCHEDULE_TRIGGERS_QUEUE }, 'error', { err }),
+  );
+
   const syncTask = startSingleFlight(() =>
     (async () => {
+      await ready;
       const rows = await repo.ops.listSchedulesForSync(input.db);
       const desired = new Map(rows.filter((r) => r.enabled).map((r) => [r.id, r]));
       const existing = new Map((await qh.queue.getJobSchedulers()).map((e) => [e.key, e]));
@@ -256,11 +279,13 @@ export function startScheduleScheduler(input: {
 
   return {
     sync: syncTask.run,
+    waitUntilReady: () => ready,
     close: async () => {
+      closed = true;
       await stopTicker();
       await syncTask.idle();
-      await worker.close();
-      await runsQueue.close();
+      await worker.close().catch(() => undefined);
+      await runsQueue.close().catch(() => undefined);
       await qh.close();
     },
   };

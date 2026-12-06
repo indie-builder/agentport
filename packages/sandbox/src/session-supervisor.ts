@@ -124,13 +124,14 @@ export async function runSupervisor(opts: {
       env: { ...process.env, ...input.env },
     });
     const [exitP, startP] = [Promise.withResolvers<RunExit>(), Promise.withResolvers<void>()];
-    let [everStarted, turnStarted, startSettled, cancelling, exited, turnActive, sawRunFinished] = [
+    let [everStarted, turnStarted, startSettled, cancelling, exited, turnActive, sawRunFinished, usedNextTurn] = [
       false,
       false,
       false,
       false,
       false,
       true,
+      false,
       false,
     ];
     let turnStartP: Promise<void> = startP.promise;
@@ -257,6 +258,7 @@ export async function runSupervisor(opts: {
             return false;
           }
           turnStarted = true;
+          usedNextTurn = true;
           emit({ type: 'started', runId: next.runId });
           return true;
         } catch {
@@ -318,6 +320,26 @@ export async function runSupervisor(opts: {
       }
       if (outputError) st = { state: 'unconfirmed', error: outputError };
       if (turnActive && turnStarted) {
+        if (
+          usedNextTurn &&
+          !sawRunFinished &&
+          st.state === 'stopped' &&
+          st.code === 0 &&
+          st.signal === null &&
+          !cancelling
+        ) {
+          emit({
+            type: 'event',
+            runId,
+            event: {
+              type: 'run_finished',
+              status: 'failed',
+              failureKind: 'infra',
+              error: 'warm runner exited before completing next turn',
+              ...(sessionId ? { sessionId } : {}),
+            },
+          });
+        }
         if (st.state === 'stopped') emit({ type: 'settled', runId, code: st.code, signal: st.signal, stopped: true });
         else emit({ type: 'settled', runId, ...exit, stopped: false, error: st.error });
       }

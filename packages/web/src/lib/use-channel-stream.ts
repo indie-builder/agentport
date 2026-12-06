@@ -166,7 +166,22 @@ export function useChannelStream(channelId: string) {
         `/api/channels/${encodeURIComponent(channelId)}/runs/${encodeURIComponent(run.runId)}/events`,
       );
       runSources.current.set(run.runId, source);
+      let closed = false;
+      const closeRunSource = () => {
+        if (closed || runSources.current.get(run.runId) !== source) return;
+        closed = true;
+        deltaBatcher.flush();
+        source.close();
+        setStreams((p) => {
+          const cur = p[run.runId];
+          if (!cur || cur.status === 'done') return p;
+          return { ...p, [run.runId]: { ...cur, status: 'done' } };
+        });
+        void client.invalidateQueries({ queryKey: channelKeys.runs(channelId) });
+        void client.invalidateQueries({ queryKey: channelKeys.approvals(channelId) });
+      };
       source.onmessage = (msg) => {
+        if (closed || runSources.current.get(run.runId) !== source) return;
         const ev = parseJsonAs(msg.data, chatEventSchema);
         if (!ev) return;
         if (ev.type === 'question_requested' || ev.type === 'question_updated' || ev.type === 'question_closed') {
@@ -180,6 +195,7 @@ export function useChannelStream(channelId: string) {
           return;
         }
         deltaBatcher.flush();
+        const terminal = ev.type === 'run_finished' || ev.type === 'error' || ev.type === 'run_unavailable';
         setStreams((p) => {
           const cur = p[run.runId];
           if (!cur) return p;
@@ -190,15 +206,14 @@ export function useChannelStream(channelId: string) {
             if (text) items = [...items, { kind: 'notice', tone: 'muted', text }];
             return { ...p, [run.runId]: { ...cur, items, status: 'done' } };
           }
-          return { ...p, [run.runId]: { ...cur, items } };
+          return {
+            ...p,
+            [run.runId]: { ...cur, items, ...(terminal ? { status: 'done' as const } : {}) },
+          };
         });
-        if (ev.type === 'run_finished') {
-          source.close();
-          runSources.current.delete(run.runId);
-          void client.invalidateQueries({ queryKey: channelKeys.runs(channelId) });
-          void client.invalidateQueries({ queryKey: channelKeys.approvals(channelId) });
-        }
+        if (terminal) closeRunSource();
       };
+      source.onerror = closeRunSource;
     }
   }, [channelId, client, runs.data, deltaBatcher]);
 

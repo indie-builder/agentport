@@ -31,7 +31,16 @@ export async function enforceAccess(context: RequestContext, access: RouteAccess
 
 export function access(access: RouteAccess): MiddlewareHandler<HttpEnv> {
   return async (context, next) => {
-    await enforceAccess(context.get('context'), access);
+    const req = context.get('context');
+    try {
+      await enforceAccess(req, access);
+    } catch (error) {
+      await req.limitGlobal();
+      throw error;
+    }
+    if (access.kind !== 'service') {
+      await req.limitGlobal();
+    }
     await next();
   };
 }

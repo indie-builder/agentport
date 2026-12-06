@@ -269,6 +269,150 @@ describe('worker sandbox runtime optimizations', () => {
     await provider.destroyAll();
   });
 
+  it('replays stdin written during ensureImage pull and awaits in-flight retry in destroyAll()', async () => {
+    const pullStarted = Promise.withResolvers<void>();
+    const pullRelease = Promise.withResolvers<void>();
+    let tagMissing = false;
+    let spawnAttempt = 0;
+    const respawnedWrites: string[] = [];
+
+    const provider = new DockerSandboxProvider({
+      memory: '1g',
+      cpus: 1,
+      pids: 128,
+      egress: 'open',
+      runCmd: async ({ args, signal }) => {
+        if (args[0] === 'image' && args[1] === 'inspect') {
+          return tagMissing
+            ? { code: 1, aborted: false, stdout: '', stderr: 'No such image' }
+            : { code: 0, aborted: false, stdout: 'sha256:aaa', stderr: '' };
+        }
+        if (args[0] === 'pull') {
+          pullStarted.resolve();
+          await new Promise<void>((res) => {
+            const onAbort = () => res();
+            signal?.addEventListener('abort', onAbort, { once: true });
+            void pullRelease.promise.then(() => {
+              signal?.removeEventListener('abort', onAbort);
+              res();
+            });
+          });
+          if (signal?.aborted) return { code: null, aborted: true, stdout: '', stderr: '' };
+          tagMissing = false;
+          return { code: 0, aborted: false, stdout: 'Pulled', stderr: '' };
+        }
+        return { code: 0, aborted: false, stdout: '', stderr: '' };
+      },
+      spawnRun: () => {
+        spawnAttempt += 1;
+        if (spawnAttempt === 2 || spawnAttempt === 4) {
+          return makeFakeProc({
+            exitCode: 125,
+            stderrChunks: ['docker: Error response from daemon: No such image: agentport/sandbox:dev\n'],
+          }).child;
+        }
+        return makeFakeProc({
+          stdoutChunks: ['{"type":"ready"}\n'],
+          delayMs: 10,
+          onWrite: (t) => {
+            if (spawnAttempt === 3) respawnedWrites.push(t);
+          },
+        }).child;
+      },
+    });
+
+    const sig = new AbortController().signal;
+    await provider.create({
+      image: 'agentport/sandbox:dev',
+      workspaceDir: '/tmp/ws',
+      env: {},
+      name: 'w-warm',
+      signal: sig,
+    });
+
+    // 命中缓存后触发缺失镜像重试：pull 进行中写入的 stdin 帧必须缓冲并在 respawn 后按序重放。
+    tagMissing = true;
+    const sbx = await provider.create({
+      image: 'agentport/sandbox:dev',
+      workspaceDir: '/tmp/ws',
+      env: {},
+      name: 'w-retry',
+      signal: sig,
+    });
+    sbx.child.stdin.write('{"seq":1}\n');
+    await pullStarted.promise;
+    sbx.child.stdin.write('{"seq":2}\n');
+    pullRelease.resolve();
+    const out = await new Response(sbx.child.stdout).text();
+    expect(await sbx.child.exited).toBe(0);
+    expect(out).toContain('{"type":"ready"}');
+    sbx.child.stdin.write('{"seq":3}\n');
+    expect(respawnedWrites).toEqual(['{"seq":1}\n', '{"seq":2}\n', '{"seq":3}\n']);
+
+    // destroyAll() 必须等待正在进行的 cache retry pull 完结并中止，而不是提前返回。
+    const pull2Started = Promise.withResolvers<void>();
+    const pull2Release = Promise.withResolvers<void>();
+    let attempt2 = 0;
+    const provider2 = new DockerSandboxProvider({
+      memory: '1g',
+      cpus: 1,
+      pids: 128,
+      egress: 'open',
+      runCmd: async ({ args, signal }) => {
+        if (args[0] === 'image' && args[1] === 'inspect') {
+          return tagMissing
+            ? { code: 1, aborted: false, stdout: '', stderr: 'No such image' }
+            : { code: 0, aborted: false, stdout: 'sha256:bbb', stderr: '' };
+        }
+        if (args[0] === 'pull') {
+          pull2Started.resolve();
+          await pull2Release.promise;
+          if (signal?.aborted) return { code: null, aborted: true, stdout: '', stderr: '' };
+          return { code: 0, aborted: false, stdout: 'Pulled', stderr: '' };
+        }
+        return { code: 0, aborted: false, stdout: '', stderr: '' };
+      },
+      spawnRun: () => {
+        attempt2 += 1;
+        if (attempt2 === 2) {
+          return makeFakeProc({
+            exitCode: 125,
+            stderrChunks: ['No such image: agentport/sandbox:dev\n'],
+          }).child;
+        }
+        return makeFakeProc({ stdoutChunks: ['{"type":"ready"}\n'] }).child;
+      },
+    });
+    tagMissing = false;
+    await provider2.create({
+      image: 'agentport/sandbox:dev',
+      workspaceDir: '/tmp/ws',
+      env: {},
+      name: 'd-warm',
+      signal: sig,
+    });
+    tagMissing = true;
+    const sbx2 = await provider2.create({
+      image: 'agentport/sandbox:dev',
+      workspaceDir: '/tmp/ws',
+      env: {},
+      name: 'd-retry',
+      signal: sig,
+    });
+    await pull2Started.promise;
+    let destroyedAll = false;
+    const destroyingAll = provider2.destroyAll().then(() => {
+      destroyedAll = true;
+    });
+    await Bun.sleep(20);
+    expect(destroyedAll).toBe(false);
+    pull2Release.resolve();
+    await destroyingAll;
+    expect(destroyedAll).toBe(true);
+    expect(await sbx2.child.exited).toBe(125);
+    await provider.destroyAll();
+  });
+
   it('evicts idle session sandboxes asynchronously on reclaim and waits for them on close()', async () => {
     const destroyed: string[] = [];
     const revokedTokens: string[] = [];
@@ -361,5 +505,158 @@ describe('worker sandbox runtime optimizations', () => {
     await closing;
     expect(closeDone).toBe(true);
     expect(revokedTokens).toContain(lease2.sessionToken);
+  });
+
+  it('blocks concurrent acquire for the evicted conversationId while destroying and excludes destroying entries from live count', async () => {
+    const events: string[] = [];
+    const destroyGate = Promise.withResolvers<void>();
+    let seq = 0;
+
+    const provider: SandboxProvider = {
+      async create(options): Promise<Sandbox> {
+        const id = options.name ?? `sbx-${++seq}`;
+        events.push(`create:${id}`);
+        const exited = Promise.withResolvers<number>();
+        const child = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          exitCode: null as number | null,
+          signalCode: null as NodeJS.Signals | null,
+          exited: exited.promise,
+          kill: () => {
+            child.exitCode = 0;
+            child.stdout.end();
+            child.stderr.end();
+            exited.resolve(0);
+          },
+        });
+        setTimeout(() => child.stdout.write(`${JSON.stringify({ type: 'ready' })}\n`), 0);
+        return { id, child: child as unknown as Sandbox['child'] };
+      },
+      async destroy(sbx) {
+        events.push(`destroy-start:${sbx.id}`);
+        if (sbx.id === 'sbx-conv1-a') await destroyGate.promise;
+        events.push(`destroy-end:${sbx.id}`);
+        sbx.child.kill('SIGKILL');
+      },
+      async destroyById(id) {
+        events.push(`destroyById:${id}`);
+      },
+    };
+
+    const sessions = new SessionSandboxes({
+      provider,
+      idleTimeoutMs: 60_000,
+      maxActive: 1,
+      logger,
+      resolveRuntimeEnvironment: async () => ({
+        environmentId: 'rte_1',
+        environmentName: 'default',
+        versionId: 'rtv_1',
+        imageId: `sha256:${'d'.repeat(64)}`,
+      }),
+    });
+
+    const spec = (conversationId: string) => ({
+      agentId: 'agt_1',
+      conversationId,
+      runtimeEnvironmentId: null,
+      workspaceDir: `/tmp/ws-${conversationId}`,
+      outputsDir: `/tmp/out-${conversationId}`,
+      inputsDir: `/tmp/in-${conversationId}`,
+      sessionsDir: `/tmp/ses-${conversationId}`,
+    });
+
+    // 覆盖原有默认命名以便断言精确匹配。
+    let nameIdx = 0;
+    const origCreate = provider.create.bind(provider);
+    provider.create = (opts) =>
+      origCreate({
+        ...opts,
+        ...(opts.workspaceDir.endsWith('conv_1') ? { name: nameIdx++ === 0 ? 'sbx-conv1-a' : 'sbx-conv1-b' } : {}),
+      });
+
+    const l1 = await sessions.acquire(spec('conv_1'), new AbortController().signal, 'run_1');
+    await l1.release({ reuse: true });
+
+    // conv_2 触发驱逐 conv_1，conv_1 处于 destroying 状态。
+    const l2 = await sessions.acquire(spec('conv_2'), new AbortController().signal, 'run_2');
+    expect(events).toContain('destroy-start:sbx-conv1-a');
+
+    // 同 conversationId 新请求在 destroy 完成前不得提前创建第二个容器。
+    let conv1bAcquired = false;
+    const conv1bPromise = sessions.acquire(spec('conv_1'), new AbortController().signal, 'run_3').then((lease) => {
+      conv1bAcquired = true;
+      return lease;
+    });
+    await Bun.sleep(25);
+    expect(conv1bAcquired).toBe(false);
+    expect(events).not.toContain('create:sbx-conv1-b');
+
+    destroyGate.resolve();
+    const l1b = await conv1bPromise;
+    expect(conv1bAcquired).toBe(true);
+    expect(events.indexOf('destroy-end:sbx-conv1-a')).toBeLessThan(events.indexOf('create:sbx-conv1-b'));
+    await l2.release({ reuse: false });
+    await l1b.release({ reuse: false });
+    await sessions.close();
+
+    // maxActive=2 下，处于 destroying 的条目不计入 live，不应误驱逐仍然空闲的 conv_y。
+    const evicted2: string[] = [];
+    const gate2 = Promise.withResolvers<void>();
+    let n2 = 0;
+    const provider2: SandboxProvider = {
+      async create(): Promise<Sandbox> {
+        const id = `m2-${++n2}`;
+        const exited = Promise.withResolvers<number>();
+        const child = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(),
+          stdout: new PassThrough(),
+          stderr: new PassThrough(),
+          exitCode: null as number | null,
+          signalCode: null as NodeJS.Signals | null,
+          exited: exited.promise,
+          kill: () => {
+            child.exitCode = 0;
+            child.stdout.end();
+            child.stderr.end();
+            exited.resolve(0);
+          },
+        });
+        setTimeout(() => child.stdout.write(`${JSON.stringify({ type: 'ready' })}\n`), 0);
+        return { id, child: child as unknown as Sandbox['child'] };
+      },
+      async destroy(sbx) {
+        evicted2.push(sbx.id);
+        if (sbx.id === 'm2-1') await gate2.promise;
+        sbx.child.kill('SIGKILL');
+      },
+      async destroyById() {},
+    };
+    const sessions2 = new SessionSandboxes({
+      provider: provider2,
+      idleTimeoutMs: 60_000,
+      maxActive: 2,
+      logger,
+      resolveRuntimeEnvironment: async () => ({
+        environmentId: 'rte_1',
+        environmentName: 'default',
+        versionId: 'rtv_1',
+        imageId: `sha256:${'e'.repeat(64)}`,
+      }),
+    });
+    const lx = await sessions2.acquire(spec('conv_x'), new AbortController().signal, 'rx');
+    await lx.release({ reuse: true });
+    const ly = await sessions2.acquire(spec('conv_y'), new AbortController().signal, 'ry');
+    await ly.release({ reuse: true });
+    // conv_z 驱逐最旧的 conv_x (m2-1)，此时 m2-1 在 destroying 中；若误计入 live，conv_w 会再驱逐 conv_y (m2-2)。
+    const lz = await sessions2.acquire(spec('conv_z'), new AbortController().signal, 'rz');
+    await lz.release({ reuse: false });
+    const lw = await sessions2.acquire(spec('conv_w'), new AbortController().signal, 'rw');
+    expect(evicted2).toEqual(['m2-1', 'm2-3']);
+    gate2.resolve();
+    await lw.release({ reuse: false });
+    await sessions2.close();
   });
 });

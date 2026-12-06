@@ -80,6 +80,7 @@ export async function buildApp(
       remoteAddress,
       startedAt: performance.now(),
       limit: (max, bucket) => security.limit(c, max, bucket),
+      limitGlobal: () => security.limitGlobal(c),
     };
     c.set('context', req);
     await next();
@@ -127,7 +128,6 @@ export async function buildApp(
     ),
   );
   for (const mw of security.middleware) app.use('*', mw);
-  app.use('/api/*', security.apiLimit);
   registerHealthHttp(app);
   let bootstrapRun: Promise<void> | undefined;
   const bootstrap = () => {

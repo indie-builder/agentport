@@ -421,7 +421,7 @@ export class SessionSandboxes {
   }
 
   private reclaimForCreate(e: SessionEntry) {
-    const live = [...this.entries.values()].filter((i) => i !== e && i.sandbox !== null);
+    const live = [...this.entries.values()].filter((i) => i !== e && i.sandbox !== null && !i.destroying);
     if (live.length < this.opts.maxActive) return;
     const victim = live
       .filter(
@@ -443,7 +443,6 @@ export class SessionSandboxes {
       });
     }
     this.clearIdle(victim);
-    this.drop(victim);
     const bg = this.destroyEntry(victim)
       .catch((err) => this.warn(victim, 'session sandbox reclaim failed', { err, sandboxId: victim.sandbox?.id }))
       .finally(() => {

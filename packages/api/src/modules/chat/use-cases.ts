@@ -164,13 +164,27 @@ export async function startRun(u: User, body: S.ChatRequest, d: Deps, opts?: Sta
   const srcErr = act ? await UI.checkOpenUiActionSource(d.db, cid, act) : null;
   if (srcErr !== null) fail('INVALID_INPUT', srcErr);
   if (out !== undefined) await checkOutSel(d, cid, out);
+  const uid = u.businessId;
+  const extReq = opts?.externalRequest;
+  if (extReq !== undefined) {
+    const ex = await chat.findExternalRequestRun(d.db, extReq);
+    if (ex) {
+      if (ex.initiatedBy !== uid) {
+        await d.authorize(
+          'runs.read',
+          { objectId: ex.id, createdBy: ex.initiatedBy, privateContent: true },
+          C.ORIGINAL_RUN_UNAVAILABLE_MESSAGE,
+        );
+      }
+      return replayExternal(d, u, ex, extReq);
+    }
+  }
   const agent =
     body.agentId === undefined
       ? ((await repo.agents.getDefaultAgent(d.db)) ?? fail('SERVICE_UNAVAILABLE', '通用助手尚未初始化，请稍后重试'))
       : ((await repo.agents.getAgent(d.db, body.agentId)) ?? notFound('agent'));
   const agentId = agent.id;
   await verifyAgent(d, agent, S.CHAT_AGENT_DISABLED_MESSAGE);
-  const uid = u.businessId;
   const reqAgentConv = async (id: string) => {
     const conv = await chat.getConversation(d.db, id);
     if (!conv || conv.agentId !== agentId) notFound('conversation', S.CONVERSATION_NOT_IN_AGENT_MESSAGE);
@@ -180,11 +194,6 @@ export async function startRun(u: User, body: S.ChatRequest, d: Deps, opts?: Sta
     await d.authorize('conversations.create', { createdBy: uid });
     if (opts?.trigger === 'event') await d.authorize('conversations.update', { createdBy: uid }, CONVERSATION_MISSING);
   } else await authConvUpd(d, await reqAgentConv(cid));
-  const extReq = opts?.externalRequest;
-  if (extReq !== undefined) {
-    const ex = await chat.findExternalRequestRun(d.db, extReq);
-    if (ex) return replayExternal(d, u, ex, extReq);
-  }
   await requireRunQueueCapacity();
   const uploads = (atts ?? []).map(C.decodeAttachmentInput).map((a) => ({
     a,

@@ -239,14 +239,15 @@ function ChatWorkspace(p: {
   const sendRef = useRef(stream.send);
   sendRef.current = stream.send;
 
-  useEffect(
-    () => () => {
-      const s = useChatStore.getState();
-      s.resetConversation(null);
-      s.setHistoryOpen(false);
-    },
-    [],
-  );
+  useEffect(() => {
+    const s = useChatStore.getState();
+    if (s.pendingAttachments.length > 0) s.setPendingAttachments([]);
+    return () => {
+      const cur = useChatStore.getState();
+      cur.resetConversation(null);
+      cur.setHistoryOpen(false);
+    };
+  }, []);
   useEffect(() => {
     if (!running && !hasItems) composerRef.current?.focus();
   }, [running, hasItems]);

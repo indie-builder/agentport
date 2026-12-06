@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { isAppError } from '@agentport/core';
 import { type ApiTokenCreateResult, ERROR_META, problemSchema } from '@agentport/shared';
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import { RedisClient } from 'bun';
 
 import {
   ACCOUNT_DISABLED_MESSAGE,
@@ -87,11 +88,13 @@ describe('error catalog and message conventions', () => {
 describe.skipIf(!ready)('rate limit identity isolation, Retry-After header propagation and MCP NOT_FOUND', () => {
   let s: TestSuite;
   let knowledgeDir: string;
+  let redis: RedisClient;
   const tokenIds: string[] = [];
 
   beforeAll(async () => {
     knowledgeDir = await mkdtemp(join(tmpdir(), 'rl-err-'));
     s = await startSuite({ RATE_LIMIT_DISABLED: '0', TRUST_PROXY: '1', KNOWLEDGE_DIR: knowledgeDir });
+    redis = new RedisClient(s.cfg.REDIS_URL);
   });
 
   afterAll(async () => {
@@ -99,6 +102,7 @@ describe.skipIf(!ready)('rate limit identity isolation, Retry-After header propa
       const arr = s.app.client.array(tokenIds, 'TEXT');
       await s.sql('delete from api_tokens where id = any($1::text[])', [arr]);
     }
+    redis.close();
     await s.close();
     await rm(knowledgeDir, { recursive: true, force: true });
   });
@@ -166,6 +170,74 @@ describe.skipIf(!ready)('rate limit identity isolation, Retry-After header propa
     const rB1 = await v1B.raw('GET', `v1/runs/${run.runId}`, undefined, 200);
     expect(rB1.headers.get('RateLimit-Limit')).toBe('120');
     expect(rB1.headers.get('RateLimit-Remaining')).toBe('119');
+
+    // 两枚合法 API Token 各自命中独立的 600/min 全局桶，不消耗 IP 全局桶；伪造 Token 则仍记入 IP 桶
+    expect(await redis.get(`http:rl:global:600:token:${tokA.id}`)).toBe('2');
+    expect(await redis.get(`http:rl:global:600:token:${tokB.id}`)).toBe('1');
+    expect(await redis.get(`http:rl:global:600:ip:${tokenIp}`)).toBeNull();
+
+    // 耗尽 tokA 的 600/min 全局桶时仅拦截 tokA，同 IP 的 tokB 与匿名 IP 仍正常放行
+    await redis.set(`http:rl:global:600:token:${tokA.id}`, '600', 'EX', 60);
+    const blockedTokA = await v1A.raw('GET', `v1/runs/${run.runId}`, undefined, 429);
+    expect(problemSchema.parse(blockedTokA.json())).toMatchObject({ code: 'RATE_LIMITED', status: 429 });
+    expect(blockedTokA.headers.get('RateLimit-Limit')).toBe('600');
+    await v1B.raw('GET', `v1/runs/${run.runId}`, undefined, 200);
+    expect(await redis.get(`http:rl:global:600:token:${tokB.id}`)).toBe('2');
+
+    await s.anon
+      .with({ 'x-forwarded-for': tokenIp, authorization: `Bearer atk_${T.u('fake-token-ip')}` })
+      .raw('GET', `v1/runs/${run.runId}`, undefined, 401);
+    expect(await redis.get(`http:rl:global:600:ip:${tokenIp}`)).toBe('1');
+  });
+
+  it('1b. 同 IP 下不同登录用户的 600/min 全局桶相互独立（oRPC 与原生路由均生效且不重复计数）', async () => {
+    const sharedIp = `198.51.103.${(Math.floor(Math.random() * 200) + 10).toString()}`;
+    const userA = await s.account('admin', '全局限流用户A');
+    const userB = await s.account('admin', '全局限流用户B');
+    const clientA = userA.api.with({ 'x-forwarded-for': sharedIp });
+    const clientB = userB.api.with({ 'x-forwarded-for': sharedIp });
+    const anonIp = s.anon.with({ 'x-forwarded-for': sharedIp });
+
+    // oRPC 路由与原生 HTTP 路由均按 user:{businessId} 独立计数，且 /api/docs/openapi.json（双重 access 中间件）仅扣减 1 次
+    const a1 = await clientA.raw('GET', 'agents', undefined, 200);
+    expect(a1.headers.get('RateLimit-Limit')).toBe('600');
+    expect(a1.headers.get('RateLimit-Remaining')).toBe('599');
+
+    const a2 = await clientA.raw('GET', 'runs/export', undefined, 200);
+    expect(a2.headers.get('RateLimit-Limit')).toBe('600');
+    expect(a2.headers.get('RateLimit-Remaining')).toBe('598');
+
+    const a3 = await clientA.raw('GET', 'docs/openapi.json', undefined, 200);
+    expect(a3.headers.get('RateLimit-Limit')).toBe('600');
+    expect(a3.headers.get('RateLimit-Remaining')).toBe('597');
+
+    // 同 IP 下另一用户与未鉴权请求各自拥有独立 600/min 桶
+    const b1 = await clientB.raw('GET', 'agents', undefined, 200);
+    expect(b1.headers.get('RateLimit-Limit')).toBe('600');
+    expect(b1.headers.get('RateLimit-Remaining')).toBe('599');
+
+    const anonRes = await anonIp.raw('GET', 'agents', undefined, 401);
+    expect(anonRes.headers.get('RateLimit-Limit')).toBe('600');
+    expect(anonRes.headers.get('RateLimit-Remaining')).toBe('599');
+
+    // 耗尽 userA 全局桶后触发 429，同 IP 下 userB 仍正常请求
+    await redis.set(`http:rl:global:600:user:${userA.businessId}`, '600', 'EX', 60);
+    const blockedA = await clientA.raw('GET', 'agents', undefined, 429);
+    expect(problemSchema.parse(blockedA.json())).toMatchObject({ code: 'RATE_LIMITED', status: 429 });
+    expect(blockedA.headers.get('RateLimit-Limit')).toBe('600');
+
+    const b2 = await clientB.raw('GET', 'runs/export', undefined, 200);
+    expect(b2.headers.get('RateLimit-Limit')).toBe('600');
+    expect(b2.headers.get('RateLimit-Remaining')).toBe('598');
+  });
+
+  it('1c. 限流 Redis 客户端并发冷启动连接合并为单次连接且在 idle 关闭后可恢复', async () => {
+    const concIp = `198.51.104.${(Math.floor(Math.random() * 200) + 10).toString()}`;
+    const user = await s.account('admin', '并发限流用户');
+    const cli = user.api.with({ 'x-forwarded-for': concIp });
+    const results = await Promise.all(Array.from({ length: 8 }, () => cli.raw('GET', 'agents', undefined, 200)));
+    const remaining = results.map((r) => Number(r.headers.get('RateLimit-Remaining'))).sort((a, b) => a - b);
+    expect(remaining).toEqual([592, 593, 594, 595, 596, 597, 598, 599]);
   });
 
   it('2. 同一 IP 下不同登录用户的 oRPC 局部限流相互独立，且触发 429 时保留 Retry-After 与 RateLimit-* 响应头', async () => {

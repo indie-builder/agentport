@@ -62,7 +62,10 @@ export type NotificationRow = typeof ntf.$inferSelect;
 
 // ── Advisory locks ────────────────────────────────────────────────────────────
 
-const { AGENT_BINDINGS_LOCK_KEY, lockAuditChain, lockRunResources } = C;
+const { AGENT_BINDINGS_LOCK_KEY, lockAuditChain } = C;
+
+const lockXactShared = (tx: Transaction, key: string) =>
+  tx.execute(sql`select pg_advisory_xact_lock_shared(hashtext(${key}))`);
 
 export const memoryTargetLockKey = (
   target: { kind: 'personal' } | { kind: 'agent_memory' | 'agent_rule'; agentId: string },
@@ -845,18 +848,19 @@ function admitScheduleRun(
       .where(i.mode === 'retry' ? and(eq(asch.id, i.scheduleId), eq(asch.enabled, true)) : eq(asch.id, i.scheduleId))
       .limit(1);
     if (!owner) return 'duplicate' as const;
-    const [pre] = await tx
-      .select({ publishedVersion: ag.publishedVersion })
-      .from(ag)
-      .where(eq(ag.id, owner.agentId))
-      .limit(1);
-    const preDef =
-      pre?.publishedVersion == null
+    // Acquire binding lock before reading publishedVersion/subAgentIds so no publish can add a sub-agent after lock selection.
+    await lockXactShared(tx, AGENT_BINDINGS_LOCK_KEY);
+    const publishedVersion = await C.val(tx, ag, ag.publishedVersion, eq(ag.id, owner.agentId));
+    const def =
+      publishedVersion === null
         ? null
-        : ((await getAgentVersion(tx, owner.agentId, pre.publishedVersion))?.definition ?? null);
-    await lockRunResources(tx, owner.agentId, preDef?.agent.subAgentIds);
+        : ((await getAgentVersion(tx, owner.agentId, publishedVersion))?.definition ?? null);
+    const subIds = def?.agent.subAgentIds;
+    const scope = subIds === undefined ? eq(ag.parentId, owner.agentId) : inArray(ag.id, subIds);
+    const children = subIds?.length === 0 ? [] : await C.pluck(tx, ag, ag.id, { where: [scope, eq(ag.enabled, true)] });
+    for (const id of [...new Set([owner.agentId, ...children])].sort()) await lockXactShared(tx, `agent:${id}`);
     const [agent] = await tx
-      .select(C.pickCols(ag, 'enabled', 'archivedAt', 'deletedAt', 'model', 'publishedVersion'))
+      .select(C.pickCols(ag, 'enabled', 'archivedAt', 'deletedAt', 'model'))
       .from(ag)
       .where(eq(ag.id, owner.agentId))
       .limit(1);
@@ -888,12 +892,6 @@ function admitScheduleRun(
       if (!claimed) return 'duplicate' as const;
       schedule = claimed;
     }
-    const def =
-      agent.publishedVersion === pre?.publishedVersion
-        ? preDef
-        : agent.publishedVersion === null
-          ? null
-          : ((await getAgentVersion(tx, owner.agentId, agent.publishedVersion))?.definition ?? null);
     try {
       await assertRunBudget(tx, {
         agentId: schedule.agentId,
@@ -919,7 +917,7 @@ function admitScheduleRun(
       trigger: 'schedule' as const,
       subjectKind: 'user' as const,
       initiatedBy: schedule.executeAsBusinessId,
-      agentVersion: agent.publishedVersion,
+      agentVersion: publishedVersion,
       model: def?.agent.model ?? agent.model,
       departmentId: await getDepartmentIdForBusinessId(tx, schedule.executeAsBusinessId),
       serverIds: def === null ? await getAgentServerIds(tx, schedule.agentId) : def.agent.serverIds,
